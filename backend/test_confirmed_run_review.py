@@ -45,6 +45,26 @@ class ConfirmedRunReviewTests(unittest.TestCase):
         self.assertEqual(r["condition_evidence"],"not_required")
         self.assertFalse(r["execution_eligible"])
 
+    def test_inconsistent_candle_cannot_trigger_review(self):
+        rows = self.samples[("NSE","NSE-TEST")]
+        minute = rows[0][0]
+        rows[0] = (minute,100.,95.,99.,108.,1)
+        result,calls,_=self.run_review()
+        self.assertEqual(result["state"],"review_evidence_unavailable")
+        self.assertEqual(calls,0)
+
+    def test_review_monitor_fences_future_or_cross_session_broker_marks(self):
+        self.state["markers"].append(dict(kind="exit",timestamp=(self.now+timedelta(seconds=1)).isoformat()))
+        result,calls,queries=self.run_review()
+        self.assertEqual((result["state"],calls,queries),("broker_fill_timeline_conflict",0,0))
+        self.state["markers"].pop()
+        result,calls,_=self.run_review()
+        self.assertEqual(calls,1)
+        self.assertEqual(result["monitor"]["open_legs"],1)
+        self.assertEqual(result["monitor"]["entry_fill_markers"],1)
+        self.assertEqual(result["monitor"]["broker_evidence_age_seconds"],180)
+        self.assertFalse(result["monitor"]["execution_eligible"])
+
     def test_pending_and_prior_session_skip_lookup(self):
         self.state["pending_bindings"]=["pending"]
         r,n,q=self.run_review()
