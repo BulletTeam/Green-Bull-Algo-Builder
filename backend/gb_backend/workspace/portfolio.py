@@ -1,6 +1,7 @@
 """Owner-scoped portfolio workspace operations."""
 import json
 import re
+from datetime import datetime
 from decimal import Decimal
 from . import shared
 from .shared import (
@@ -13,6 +14,49 @@ from .shared import (
     positive,
     revision,
 )
+
+
+
+_BROKER_BOOKS=("holdings","positions","orders","trades","limits")
+_GROWW_SEGMENT_BOOKS=tuple(book+"_"+segment for book in ("positions","orders","trades") for segment in ("cash","fno"))
+
+
+def _report_observation_time(value):
+    if not isinstance(value,str) or len(value)>40:
+        return None
+    try:
+        stamp=datetime.fromisoformat(value)
+        return value if stamp.utcoffset() is not None else None
+    except (TypeError,ValueError,OverflowError):
+        return None
+
+
+def _portfolio_book(provider,name,report):
+    unavailable=dict(state="unavailable",complete=False,count=None,data=None)
+    if not isinstance(report,dict):
+        return unavailable
+    if report.get("applicable") is False:
+        # Only the Groww adapter reports explicitly inactive per-segment books.
+        if (provider=="groww" and name in _GROWW_SEGMENT_BOOKS and
+                report.get("ok") is False and report.get("error")=="segment_not_active"):
+            return dict(unavailable,state="not_applicable")
+        return unavailable
+    available=report.get("ok") is True or report.get("state")=="observed"
+    data=report.get("data") if available else None
+    expected_type=dict if name in ("margin","limits") else list
+    if not isinstance(data,expected_type):
+        return unavailable
+    exact_count=True
+    count=None
+    if isinstance(data,list):
+        count=report.get("count",len(data))
+        exact_count=type(count) is int and count==len(data) and len(data)<=200
+        if type(count) is not int or count<len(data):
+            count=None
+        data=data[:200]
+    complete=(exact_count and report.get("truncated") is not True and
+              (report.get("complete") is True or provider=="kotak" and "complete" not in report))
+    return dict(state="reported" if complete else "partial",complete=complete,count=count,data=data)
 
 
 def insert_holding(c,owner,mid,symbol,exchange,quantity,price):
@@ -195,27 +239,21 @@ class PortfolioMixin:
                     if provider in ("dhan","upstox"):r=self.native_account_snapshot(token,{"id":str(account)})
                     elif provider=="groww":r=self.groww_snapshot(token,{"id":str(account)})
                     else:r=self.kotak_session_refresh(token,{"id":str(account)})
+                    if not isinstance(r,dict):raise Denied("invalid_report")
                     if r.get("account_id")!=str(account) or r.get("provider")!=provider:
                         raise Denied("stale_or_missing")
-                    if r.get("live_orders_enabled") is not False:raise Denied("invalid_report")
-                    books={}
-                    for name,raw in r.get("reports",{}).items():
-                        if not isinstance(raw,dict):raise Denied("invalid_report")
-                        available=raw.get("ok") is True or raw.get("state")=="observed"
-                        data=raw.get("data") if available else None
-                        count=raw.get("count",len(data)) if isinstance(data,list) else None
-                        truncated=raw.get("truncated") is True or isinstance(data,list) and len(data)>200
-                        complete=available and raw.get("complete") is not False and not truncated and isinstance(data,(list,dict))
-                        if isinstance(data,list):data=data[:200]
-                        state="not_applicable" if raw.get("applicable") is False else "reported" if complete else "partial" if available else "unavailable"
-                        books[name]=dict(state=state,complete=complete,count=count,data=data)
-                    required=("holdings","margin","positions_cash","positions_fno","orders_cash","orders_fno","trades_cash","trades_fno") if provider=="groww" else ("holdings","positions","orders","trades","limits")
-                    for name in required:books.setdefault(name,dict(state="unavailable",complete=False,count=None,data=None))
+                    if r.get("live_orders_enabled") is not False or not isinstance(r.get("reports"),dict):
+                        raise Denied("invalid_report")
+                    required=("holdings","margin")+_GROWW_SEGMENT_BOOKS if provider=="groww" else _BROKER_BOOKS
+                    books={name:_portfolio_book(provider,name,r["reports"].get(name)) for name in required}
                     verified=r.get("account_ucc_matched") is True or r.get("account_independently_verified") is True
-                    complete=verified and r.get("complete") is True and all(books[k]["complete"] or books[k]["state"]=="not_applicable" for k in required)
+                    observed_at=_report_observation_time(r.get("observed_at"))
+                    complete=(verified and observed_at is not None and r.get("complete") is True
+                              and all(book["complete"] or book["state"]=="not_applicable" for book in books.values()))
                     item.update(state="reported" if complete else "partial",complete=complete,
-                        observed_at=r.get("observed_at"),reports=books,account_identity_verified=verified)
+                        observed_at=observed_at,reports=books,account_identity_verified=verified)
                     if not verified:item["reason"]="account_identity_unverified"
+                    elif observed_at is None:item["reason"]="observation_time_unavailable"
                 except Denied as exc:
                     if exc.code in ("not_found","stale_or_missing","forbidden"):raise
                     item["reason"]=exc.code if exc.code in ("rate_limited","kotak_session_required","broker_vault_unavailable") else "broker_report_unavailable"
