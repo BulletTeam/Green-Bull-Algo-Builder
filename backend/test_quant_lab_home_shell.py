@@ -16,13 +16,19 @@ class QuantLabHomeShellTests(unittest.TestCase):
         self.assertIn('id="t-home"',doc)
         self.assertIn('/api/workspace/quant-lab/startup',doc)
         self.assertNotIn('/api/mkt/global',doc)
-        self.assertNotIn('/api/auth/login',doc)
+        self.assertIn("['login','signup','logout'].includes(action)",doc)
+        self.assertIn("fetch('/api/auth/'+action",doc)
+        self.assertNotIn('/api/auth/logout-all',doc)
+        self.assertIn('id="auth" class="card" hidden',doc)
+        self.assertIn('id="quantSignOut"',doc)
+        self.assertIn("bootQuantShell(data.uid)",doc)
         self.assertNotIn('@@CSS@@',doc)
         self.assertNotIn('@@JS@@',doc)
         script=doc.split('<script>',1)[1].split('</script>',1)[0]
         digest=base64.b64encode(sha256(script.encode()).digest()).decode()
         self.assertIn("script-src 'sha256-"+digest+"'",csp)
         self.assertIn("connect-src 'self'",csp)
+        self.assertIn("form-action 'none'",csp)
         self.assertIn("frame-ancestors 'none'",csp)
 
     def test_scanner_reuses_canonical_component_without_legacy_api(self):

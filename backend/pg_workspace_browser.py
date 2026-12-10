@@ -53,6 +53,32 @@ def _quant_scanner(browser, origin, alice, bob):
         expect(p.locator("#t-quant-labs")).to_be_hidden()
         expect(p.locator("#t-quant-analysis")).to_be_hidden()
         assert anonymous.request.get(origin+"/api/workspace/labs/layout").status==401
+        expect(p.locator("#auth")).to_be_visible()
+        fresh=p.locator("#login")
+        fresh.get_by_label("Username").fill("alice")
+        fresh.get_by_label("Password").fill("ci-fixture-password-123")
+        with p.expect_response(lambda r:r.url==origin+"/api/auth/login") as signed:
+            fresh.get_by_role("button",name="Sign in",exact=True).click()
+        assert signed.value.ok,signed.value.status
+        assert signed.value.json()["uid"]==alice_uid
+        cookies_fresh=anonymous.cookies(origin)
+        assert len(cookies_fresh)==1 and cookies_fresh[0]["httpOnly"] and cookies_fresh[0]["secure"]
+        assert cookies_fresh[0]["sameSite"]=="Strict" and cookies_fresh[0]["path"]=="/"
+        expect(p.locator("#auth")).to_be_hidden()
+        expect(fresh.get_by_label("Password")).to_have_value("")
+        expect(p.locator("#t-home")).to_contain_text("ওয়াচলিস্ট")
+        expect(p.locator("#dinfo")).to_contain_text("alice")
+        p.locator("#quantNavScan").click()
+        expect(p.locator("#t-scan")).to_be_visible()
+        with p.expect_response(lambda r:r.url==origin+"/api/auth/logout") as signed_out:
+            p.locator("#quantSignOut").click()
+        assert signed_out.value.ok,signed_out.value.status
+        assert anonymous.request.get(origin+path+"/library").status==401
+        expect(p.locator("#auth")).to_be_visible()
+        expect(p.locator("#quantNav")).to_be_hidden()
+        expect(p.locator("#t-scan")).to_be_hidden()
+        assert p.url==url
+
     p=alice.new_page()
     errors=[]; requests=[]
     p.on("pageerror",lambda e:errors.append(str(e)))
@@ -217,7 +243,7 @@ def _quant_scanner(browser, origin, alice, bob):
         p.close()
     archived=alice.request.post(origin+path+"/archive",headers={"Origin":origin},data={"scan_id":saved["scan_id"]})
     assert archived.ok,archived.text()
-    print("QUANT LAB WORKSPACE BROWSER PASS: stored Scanner, Instrument, Chart, Swing and Long-term evidence, Portfolio Lab, Builder and archive Results share one session; stale account denied",flush=True)
+    print("QUANT LAB WORKSPACE BROWSER PASS: fresh canonical sign-in/sign-out plus stored Scanner, Instrument, Chart, Swing and Long-term evidence, Portfolio Lab, Builder and archive Results share one session; stale account denied",flush=True)
 
 
 def _signed_in_strategy_builder(browser, origin):
