@@ -17138,9 +17138,18 @@ main>*{position:relative;z-index:1}
 .heat{grid-template-columns:repeat(2,1fr)!important;gap:8px}
 .heat div{padding:12px 12px;text-align:left;border-radius:14px}.heat b{font-size:14px}.heat i{font-size:16px;display:block;margin-top:2px}
 @media(min-width:900px){.dgrid .heat{grid-template-columns:repeat(3,1fr)!important}.dgrid .heat div{padding:9px 10px}.dgrid .heat b{font-size:12.5px}.dgrid .heat i{font-size:14px}}
-/* চার্ট বক্স */
-.lbox{height:380px!important}
-@media(max-width:600px){.lbox{height:300px!important}}
+/* Chart controls stay usable on a phone, with a bounded plot height on tall displays. */
+.lcard .lbox{height:380px!important;height:clamp(248px,48svh,480px)!important}
+.lcard .lctl,#t-mchart .frow,#t-mchart .chips{gap:8px;flex-wrap:wrap;min-width:0}
+.lcard .lctl select,#t-mchart .frow select{min-width:0;max-width:100%}
+:where(.lcard,#t-mchart,#chOv) :is(button,select,summary,input):focus-visible{
+  outline:2px solid #73f8ad;outline-offset:2px
+}
+@media(max-width:640px),(pointer:coarse){
+  :where(.lcard,#t-mchart,#chOv) :is(button,select,summary){min-height:44px}
+  :where(.lcard,#t-mchart,#chOv) button{min-width:44px}
+}
+:where(.lcard,#t-mchart,#chOv) .chart-empty[hidden]{display:none}
 /* মসৃণতা: পেজ ট্রানজিশন, ভারী ইফেক্ট ছাঁটাই */
 main>section:not([hidden]){animation:pgIn .28s cubic-bezier(.2,.7,.2,1)}
 @keyframes pgIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
@@ -17152,7 +17161,10 @@ button,.btn,.chipb,nav button,.ni{transition:background-color .15s,border-color 
 button:active{transform:scale(.97)}
 @media(max-width:899px){.lcard,.card,header.top,.tick{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}
   .st:after{display:none}}
-@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+@media(prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation:none!important;transition:none!important}
+  html{scroll-behavior:auto!important}
+}
 html{scroll-behavior:smooth;-webkit-tap-highlight-color:transparent}
 @media(max-width:600px){.st{padding:11px 12px;gap:10px}.st .ic{width:42px;height:42px;border-radius:12px}.st .ic svg{width:23px;height:23px}.st b{font-size:19px}.st small{font-size:11px}.st>div{min-width:0}}
 /* ---------- Omni-AI ড্রয়ার ও বার্তা-কার্ড ---------- */
