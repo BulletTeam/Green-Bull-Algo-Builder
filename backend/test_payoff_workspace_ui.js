@@ -64,3 +64,21 @@ r=run([leg('BUY','CE',100,5),leg('SELL','CE',100,5)]);
 assert.equal(r.pop,0);assert.equal(r.flat.length,2);
 assert.throws(()=>run([{...leg('BUY','CE',100,5),qty:-1}]),/Invalid payoff leg/);
 console.log('Exact payoff distribution, unavailable IV, expiry and invalid input PASS');
+
+// An entry replay can only contain fills present at its selected minute.
+const openBasket = {...trade, basket:true, legs:[
+  {...recorded, role:'hedge', qty:3, entry:5},
+  {...recorded, act:'BUY', opt:'CE', strike:105, qty:2, entry:2},
+  {...recorded, in:'11:00', qty:100, entry:90}
+]};
+const originalBasket = JSON.stringify(openBasket);
+const replay = entry(openBasket);
+assert.equal(replay.recordedEntry, true);
+assert.deepEqual(Array.from(replay.legs, x => [x.act, x.opt, x.qty, x.premium]),
+                 [['SELL','PE',3,5], ['BUY','CE',2,2]]);
+const payoff = calc(replay, {spot:0,iv:0,day:0});
+for(let i=0; i<payoff.xs.length; i++) {
+  const terminal = payoff.xs[i];
+  near(payoff.ex[i], 3*(5-Math.max(95-terminal,0)) + 2*(Math.max(terminal-105,0)-2));
+}
+assert.equal(JSON.stringify(openBasket), originalBasket);
