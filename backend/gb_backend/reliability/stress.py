@@ -38,9 +38,13 @@ def evaluate(rows,*,warning=DEFAULT_WARNING,critical=DEFAULT_CRITICAL):
     output=dict(state="unavailable",direction=None,severity=None,windows=[],
                 policy="alert_only",warning_pct=str(w),critical_pct=str(c),
                 coverage_verified=False,execution_eligible=False,
+                coverage=dict(benchmark="unavailable",sector="unavailable",breadth="unavailable",
+                              depth="unavailable",exchange_halt="unavailable",account_exposure="unavailable"),
                 observed_gap=dict(state="unavailable",reason="no_contiguous_same_session_previous_close",
                                   policy="diagnostic_only",execution_eligible=False))
-    if not rows:return output
+    if not isinstance(rows,(list,tuple)):
+        return dict(output,reason="invalid_observations")
+    if not rows:return dict(output,reason="missing_observations")
     valid=[]
     try:
         for r in rows[-5:]:
@@ -137,15 +141,43 @@ def evaluate_snapshot(snapshot,*,expected_instrument=None,now_ms=None,**kwargs):
                 observation_source=identity[0],observation_segment=identity[1],observation_token=identity[2],
                 scope="instrument_observation")
 
+def additional_alerts(evidence):
+    """Supplement the primary excursion without authorizing execution."""
+    if evidence.get("state") not in ("normal","warning","critical"):
+        return []
+    best={}
+    for window in evidence.get("windows",[]):
+        for direction in ("up","down"):
+            state=window.get(direction+"_state")
+            if state not in ("warning","critical"):continue
+            item=dict(kind="observed_excursion",direction=direction,state=state,
+                      return_pct=window[direction+"_pct"],last_ms=window["last_ms"],
+                      minutes=window["minutes"])
+            previous=best.get(direction)
+            if previous is None or abs(Decimal(item["return_pct"]))>abs(Decimal(previous["return_pct"])):
+                best[direction]=item
+    primary=evidence.get("direction")
+    alerts=[v for k,v in best.items() if k!=primary or v["state"]!=evidence.get("state")]
+    gap=evidence.get("observed_gap",{})
+    if gap.get("state") in ("warning","critical"):
+        alerts.append(dict(kind="observed_opening_gap",direction=gap["direction"],
+                           state=gap["state"],return_pct=gap["return_pct"],
+                           last_ms=gap["current_ms"],minutes=1))
+    return alerts
+
+
 def replay(rows,**kwargs):
     """Bounded archive replay. Never use it to announce a current crash."""
-    samples=list(rows[-480:]);events=[];counts={"normal":0,"warning":0,"critical":0,"unavailable":0}
+    if not isinstance(rows,(list,tuple)):
+        raise ValueError("invalid replay observations")
+    samples=list(rows[-480:]);events=[];diagnostics=[];counts={"normal":0,"warning":0,"critical":0,"unavailable":0}
     for i in range(len(samples)):
         r=evaluate(samples[max(0,i-4):i+1],**kwargs)
         counts[r["state"]]+=1
+        diagnostics.extend(additional_alerts(r))
         if r["state"] in ("warning","critical"):
             events.append({k:r[k] for k in ("state","direction","return_pct","minutes","last_ms")})
-    return dict(samples=len(samples),counts=counts,events=events[-50:],live=False,
+    return dict(samples=len(samples),counts=counts,events=events[-50:],diagnostic_events=diagnostics[-50:],live=False,
                 coverage_verified=False,execution_eligible=False,policy="historical_replay_only")
 
 class StressObserver:
@@ -173,16 +205,24 @@ class StressObserver:
             snapshot=sessions.snapshot(key,revision,expected=lease)
             evidence=evaluate_snapshot(snapshot,expected_instrument=instrument,now_ms=time_ns()//1000000,
                                        warning=self.warning,critical=self.critical)
-            if evidence["state"] not in ("warning","critical"):return
-            bucket=evidence["last_ms"]//300000
+            if evidence["state"] not in ("normal","warning","critical"):return
             scope=sha256(repr((key.owner,key.account,instrument,revision)).encode()).hexdigest()
-            eid="stress:"+scope+":"+str(bucket)+":"+evidence["direction"]+":"+evidence["state"]
-            label=" ".join(instrument)
-            msg=("Observed "+label+" "+evidence["direction"]+" price stress: "+evidence["return_pct"]+
-                 "% / "+str(evidence["minutes"])+" minute bucket(s). Groww diagnostic; alert only, incomplete observations.")
-            c.execute(text("""INSERT INTO gb_private.notifications(owner_id,event_id,category,severity,execution_mode,message)
-                VALUES(:u,:e,'market',:s,'informational',:m) ON CONFLICT DO NOTHING"""),
-                dict(u=key.owner,e=eid,s=evidence["state"],m=msg))
+            alerts=additional_alerts(evidence)
+            if evidence["state"] in ("warning","critical"):
+                alerts.insert(0,dict(kind="primary",**{k:evidence[k] for k in
+                    ("direction","state","return_pct","minutes","last_ms")}))
+            for alert in alerts:
+                bucket=alert["last_ms"]//300000
+                prefix="stress:" if alert["kind"]=="primary" else "stress_diagnostic:"+alert["kind"]+":"
+                eid=prefix+scope+":"+str(bucket)+":"+alert["direction"]+":"+alert["state"]
+                threshold=evidence["critical_pct"] if alert["state"]=="critical" else evidence["warning_pct"]
+                msg=("Observed "+" ".join(instrument)+" "+alert["direction"]+" "+alert["kind"]+": "+
+                     alert["return_pct"]+"% / "+str(alert["minutes"])+" minute bucket(s); threshold "+
+                     threshold+"%; observation "+str(alert["last_ms"])+" ms UTC. Groww diagnostic; "+
+                     "alert only, market-wide and account exposure unverified.")
+                c.execute(text("""INSERT INTO gb_private.notifications(owner_id,event_id,category,severity,execution_mode,message)
+                    VALUES(:u,:e,'market',:s,'informational',:m) ON CONFLICT DO NOTHING"""),
+                    dict(u=key.owner,e=eid,s=alert["state"],m=msg))
 
     def _loop(self):
         while not self.stop.is_set():

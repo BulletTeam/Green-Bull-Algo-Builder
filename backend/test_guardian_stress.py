@@ -176,3 +176,26 @@ class StressObservedGapTests(TestCase):
         g=evaluate([bar(0,100,95),bar(1,95,95)])["observed_gap"]
         self.assertEqual(g["return_pct"],"0.0000")
         self.assertEqual(g["state"],"normal")
+
+
+class StressAdditionalAlertTests(TestCase):
+    def test_both_directions_preserved(self):
+        from gb_backend.reliability.stress import additional_alerts
+        evidence=evaluate([{**bar(0),"high":"104","low":"97"}])
+        alerts=additional_alerts(evidence)
+        self.assertEqual([(a["direction"],a["state"]) for a in alerts],[("down","critical")])
+        self.assertEqual(evidence["coverage"]["account_exposure"],"unavailable")
+        self.assertFalse(evidence["execution_eligible"])
+
+    def test_gap_replay_separate_from_primary(self):
+        result=replay([bar(0),bar(1,97,97)])
+        self.assertEqual(result["counts"]["normal"],2)
+        self.assertEqual(result["diagnostic_events"][0]["kind"],"observed_opening_gap")
+        self.assertFalse(result["execution_eligible"])
+
+    def test_invalid_collection_not_an_event(self):
+        from gb_backend.reliability.stress import additional_alerts
+        for rows in ({},None,42):
+            evidence=evaluate(rows)
+            self.assertEqual(evidence["reason"],"invalid_observations")
+            self.assertEqual(additional_alerts(evidence),[])
