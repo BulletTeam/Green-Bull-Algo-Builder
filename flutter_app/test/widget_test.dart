@@ -128,7 +128,11 @@ void main() {
     await tester.scrollUntilVisible(find.byKey(const Key('updateArchive')), 175);
     expect(find.text('42 বার'), findsOneWidget);
     expect(calls, [false]);
-    await tester.tap(find.byKey(const Key('updateArchive')));
+    final update = find.byKey(const Key('updateArchive'));
+    await tester.ensureVisible(update);
+    await tester.pumpAndSettle();
+    expect(update.hitTestable(), findsOneWidget);
+    await tester.tap(update);
     await tester.pumpAndSettle();
     expect(calls, [false, true, false]);
     expect(
@@ -197,6 +201,9 @@ void main() {
     await acknowledgeRisk(tester);
     final check = find.byKey(const Key('checkArchive'));
     await tester.scrollUntilVisible(check, 175);
+    await tester.ensureVisible(check);
+    await tester.pumpAndSettle();
+    expect(check.hitTestable(), findsOneWidget);
     await tester.tap(check);
     await tester.pump();
     expect(find.text('আর্কাইভ যাচাই চলছে'), findsOneWidget);
