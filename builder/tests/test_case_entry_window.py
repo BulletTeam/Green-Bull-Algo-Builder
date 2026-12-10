@@ -53,3 +53,25 @@ class EntryWindowTests(unittest.TestCase):
             cfg=gb.sell_norm(gb.unified_to_sell_cfg(st,st["cases"][0]))
             self.assertEqual(cfg["entry"]["end_time"],"09:25")
             self.assertEqual(cfg["exit"]["time"],"15:15")
+
+    def test_delayed_fill_cannot_open_at_squareoff_without_explicit_case_end(self):
+        self.G["sqoff"]="09:25"
+        self.cs.update(trigger="cond",entry_start="",entry_end="")
+        self.assertEqual(self.minutes(delay=2),[560,561,562])
+        self.B=SimpleNamespace(e=np.zeros(0,dtype=int),day=np.zeros(0,dtype=int),n=0)
+        self.ent=np.zeros(0,dtype=bool)
+        self.assertEqual(self.minutes(),[])
+
+    def test_premium_scope_does_not_reduce_basket_to_primary_leg(self):
+        expiry=gb.day_int("2026-12-10")
+        key=(expiry,"CE",100.)
+        data=SimpleNamespace(opt={key:object()})
+        v=SimpleNamespace(t=self.B.e,_cache={})
+        self.B.c=np.full(len(self.B.e),100.)
+        with patch.object(gb,"BASE_TF",1):
+            settings=gb.norm_settings(dict(general=dict(tf=1,chart="prem"),cases=[
+                dict(legs=[gb.default_leg("SELL","CE"),gb.default_leg("BUY","PE","hedge")]),
+                dict(action="BUY",opt="CE")]))
+        with patch.object(gb,"contract_view",return_value=v),              patch.object(gb,"compute_sources",return_value=({},self.B)),              patch.object(gb,"eval_cond",return_value=self.ent):
+            reports=gb.prem_signals(data,settings,{expiry})
+        self.assertEqual(set(reports[key]),{1})

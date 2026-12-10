@@ -135,3 +135,18 @@ class ConditionGrammarTests(unittest.TestCase):
                     self.row("close","XOR")):
             with self.subTest(row=row),self.assertRaises(ValueError):
                 gb.eval_cond(self.S,[row],self.n)
+
+class ConditionFiniteHistoryTest(unittest.TestCase):
+    def test_crosses_require_both_previous_observations(self):
+        source={"close":[98,101,98,102,float("inf")],"ema1":[float("nan"),100,100,100,100]}
+        condition=dict(l="close",r="ema1",op="cross_above")
+        self.assertEqual(gb.eval_slot(source,condition,5).tolist(),[False,False,False,True,False])
+        source["close"][-2]=102
+        self.assertFalse(gb.eval_slot(source,dict(condition,op="above"),5)[-1])
+
+    def test_series_alignment_and_future_shifts_are_rejected(self):
+        slot=dict(l="close",r="number",num=0,op="above")
+        with self.assertRaisesRegex(ValueError,"Condition series length mismatch"):
+            gb.eval_slot({"close":[10]},slot,2)
+        with self.assertRaisesRegex(ValueError,"nonnegative integer"):
+            gb.eval_slot({"close":[9,10]},dict(slot,ls=-1),2)

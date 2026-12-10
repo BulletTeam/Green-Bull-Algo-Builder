@@ -786,33 +786,35 @@ def compute_sources(D, tf, ind):
 # =====================================================================
 
 def eval_slot(S, sl, n):
-    l, r = sl["l"], sl["r"]
-    if l not in S:
-        raise ValueError("অজানা বাম সোর্স: %s" % l)
-    lv = shift_arr(S[l], sl.get("ls", 0))
-    if r == "number":
-        rv = np.full(n, float(sl.get("num", 0)))
-    else:
-        if r not in S:
-            raise ValueError("অজানা ডান সোর্স: %s" % r)
-        rv = shift_arr(S[r], sl.get("rs", 0)) * float(sl.get("mul", 1))
-    op = sl["op"]
-    with np.errstate(invalid="ignore"):
-        if op == "above":
-            return lv > rv
-        if op == "below":
-            return lv < rv
-        lp = shift_arr(lv, 1)
-        if op == "rising":
-            return lv > lp
-        if op == "falling":
-            return lv < lp
-        rp = shift_arr(rv, 1)
-        rp = np.where(np.isnan(rp), rv, rp)     # লেভেল সবে তৈরি হলে (যেমন ORB) আগের মান = বর্তমান ধরা হয়
-        if op == "cross_above":
-            return (lv > rv) & (lp <= rp)
-        if op == "cross_below":
-            return (lv < rv) & (lp >= rp)
+    """Use only observed finite samples; a newly available line cannot cross
+    retrospectively. This evaluator is shared by historical and runtime review.
+    """
+    def series(key, lag):
+        if key not in S:
+            raise ValueError("অজানা কন্ডিশন সোর্স: %s" % key)
+        if type(lag) is not int or lag<0:
+            raise ValueError("Condition shift must be a nonnegative integer")
+        values=np.asarray(S[key],dtype=float)
+        if values.shape!=(n,):
+            raise ValueError("Condition series length mismatch")
+        return shift_arr(values,lag)
+    l,r,op=sl["l"],sl["r"],sl["op"]
+    lv=series(l,sl.get("ls",0))
+    with np.errstate(invalid="ignore",over="ignore"):
+        if op in ("rising","falling"):
+            lp=shift_arr(lv,1)
+            return np.isfinite(lv)&np.isfinite(lp)&(lv>lp if op=="rising" else lv<lp)
+        if r=="number":
+            rv=np.full(n,float(sl.get("num",0)),dtype=float)
+        else:
+            rv=series(r,sl.get("rs",0))*float(sl.get("mul",1))
+        finite=np.isfinite(lv)&np.isfinite(rv)
+        if op=="above":return finite&(lv>rv)
+        if op=="below":return finite&(lv<rv)
+        lp,rp=shift_arr(lv,1),shift_arr(rv,1)
+        known=finite&np.isfinite(lp)&np.isfinite(rp)
+        if op=="cross_above":return known&(lv>rv)&(lp<=rp)
+        if op=="cross_below":return known&(lv<rv)&(lp>=rp)
     raise ValueError("অজানা অপারেটর: %s" % op)
 
 
@@ -941,22 +943,45 @@ def case_templates():
     }
 
 
+def strategy_number(value,label,*,minimum=0,maximum=10**12,integer=False):
+    """Bad data is an explicit invalid strategy, not an option to disable risk."""
+    if isinstance(value,bool):raise ValueError("Invalid "+label)
+    try:n=float(value)
+    except (TypeError,ValueError,OverflowError):raise ValueError("Invalid "+label) from None
+    if not math.isfinite(n) or not minimum<=n<=maximum or (integer and not n.is_integer()):
+        raise ValueError("Invalid "+label)
+    return int(n) if integer else n
+
+
+def strategy_strike(raw,defaults,*,name="Case"):
+    if not isinstance(raw,dict):raise ValueError("Invalid strike settings")
+    sk=deep_merge(defaults,raw)
+    mode=sk["mode"]
+    if mode not in ("offset","prem","delta"):raise ValueError("Invalid strike mode")
+    for k in ("off","prem","delta","band"):
+        sk[k]=strategy_number(sk[k],name+" strike "+k,minimum=-10000 if k=="off" else 0,
+                              maximum=1 if k=="delta" else 10**8,integer=k=="off")
+    if mode in ("prem","delta") and sk[mode]<=0:
+        raise ValueError("Invalid dynamic strike target")
+    if mode in ("prem","delta"):sk["search_steps"]=basket_search_steps(sk["search_steps"])
+    return sk
+
+
 def _norm_leg(lg, name="Case"):
     d = default_leg()
-    lg = lg or {}
-    out = deep_merge(d, {k: v for k, v in lg.items() if k not in ("strike",)})
-    sk = deep_merge(d["strike"], lg.get("strike") or {})
-    if sk.get("mode") not in ("offset", "prem", "delta"):
-        sk["mode"] = "offset"
-    for k in ("off", "prem", "delta", "band"):
-        sk[k] = float(sk.get(k, 0) or 0)
-    sk["off"] = int(sk["off"])
-    out["strike"] = sk
-    out["action"] = "SELL" if str(out.get("action", "BUY")).upper() == "SELL" else "BUY"
-    out["opt"] = "PE" if str(out.get("opt", "CE")).upper() == "PE" else "CE"
-    out["role"] = "hedge" if out.get("role") == "hedge" else "main"
-    out["exp"] = "next" if out.get("exp") in ("next", 1) else "near"
-    out["lots"] = max(1, int(float(out.get("lots", 1) or 1)))
+    if not isinstance(lg,dict):raise ValueError("Invalid strategy leg")
+    out=deep_merge(d,{k:v for k,v in lg.items() if k!="strike"})
+    out["strike"]=strategy_strike(lg.get("strike",{}),d["strike"],name=name)
+    side,opt=str(out["action"]).upper(),str(out["opt"]).upper()
+    if side not in ("BUY","SELL") or opt not in ("CE","PE"):
+        raise ValueError("Invalid option leg identity")
+    if out["role"] not in ("main","hedge"):raise ValueError("Invalid option leg role")
+    exp=out["exp"]
+    if exp not in ("near","next",0,1) or isinstance(exp,bool):
+        raise ValueError("Invalid option leg expiry")
+    out["action"],out["opt"]=side,opt
+    out["exp"]="next" if exp in ("next",1) else "near"
+    out["lots"]=strategy_number(out["lots"],"option leg lots",minimum=1,maximum=10000,integer=True)
     return out
 
 
@@ -1069,6 +1094,8 @@ def norm_settings(inp, *, mapped_binding=None, source_interval=None):
     if cases is None:
         cases = d["cases"]
     st["cases"] = []
+    if not isinstance(cases,list) or any(not isinstance(c,dict) for c in cases):
+        raise ValueError("Invalid strategy cases")
     for i, c in enumerate(cases):
         dc = default_case(i + 1)
         m = deep_merge({k: v for k, v in dc.items() if k not in ("entry", "exit")}, {k: v for k, v in c.items() if k not in ("entry", "exit")})
@@ -1080,6 +1107,7 @@ def norm_settings(inp, *, mapped_binding=None, source_interval=None):
             validate_condition_groups(m[part])
         # ---- Tier-3 লেগ: পুরনো Case-এ legs না থাকলে নিজে থেকে ১-লেগে মোড়ানো (অটো-মাইগ্রেশন) ----
         raw_legs = c.get("legs")
+        if raw_legs is not None and not isinstance(raw_legs,list):raise ValueError("Invalid strategy legs")
         if raw_legs and len(raw_legs) == 1 and any(k not in c for k in LEG_KEYS):
             lg1 = _norm_leg(raw_legs[0])            # শুধু legs দেওয়া একক-লেগ (যেমন LLM আউটপুট): লেগই প্রামাণিক
             for k in LEG_KEYS:
@@ -1094,31 +1122,25 @@ def norm_settings(inp, *, mapped_binding=None, source_interval=None):
             raise ValueError("Invalid case trigger")
         entry_window_minute(m["entry_time"])
         bk = deep_merge(dc["basket"], m.get("basket") or {})
-        bk["mtm_sl"], bk["mtm_tp"] = max(0.0, float(bk.get("mtm_sl") or 0)), max(0.0, float(bk.get("mtm_tp") or 0))
+        bk["mtm_sl"],bk["mtm_tp"]=(strategy_number(bk[k],k) for k in ("mtm_sl","mtm_tp"))
         bk["on_leg_sl"] = bk.get("on_leg_sl") if bk.get("on_leg_sl") in ("none", "cost", "exit_all") else "none"
-        bk["reentry"] = max(0, min(5, int(float(bk.get("reentry") or 0))))
-        if bk.get("reentry_mode") not in ("asap","recost"):
-            bk["reentry_mode"]="asap"
-        for _k in ("lock_at", "lock_to", "trail_step", "trail_lock", "adj_delta"):
-            try:
-                bk[_k] = max(0.0, float(bk.get(_k) or 0))
-            except (TypeError, ValueError):
-                bk[_k] = 0.0
-        try:
-            bk["adj_ratio"] = max(1.1, float(bk.get("adj_ratio") or 2.0))
-            bk["hedge_prem"] = max(0.5, float(bk.get("hedge_prem") or 10))
-            bk["adj_max"] = max(0, min(5, int(float(bk.get("adj_max") if bk.get("adj_max") is not None else 2))))
-        except (TypeError, ValueError):
-            bk["adj_ratio"], bk["hedge_prem"], bk["adj_max"] = 2.0, 10.0, 2
+        bk["reentry"]=strategy_number(bk["reentry"],"basket re-entry count",maximum=5,integer=True)
+        if bk["reentry_mode"] not in ("asap","recost"):raise ValueError("Invalid basket re-entry mode")
+        for k in ("lock_at","lock_to","trail_step","trail_lock"):
+            bk[k]=strategy_number(bk[k],k)
+        bk["adj_delta"]=strategy_number(bk["adj_delta"],"basket adjustment delta",maximum=1)
+        bk["adj_ratio"]=max(1.1,strategy_number(bk["adj_ratio"],"basket adjustment ratio") or 2.0)
+        bk["hedge_prem"]=strategy_number(bk["hedge_prem"],"hedge premium",minimum=.5)
+        bk["adj_max"]=strategy_number(bk["adj_max"],"basket adjustment count",maximum=5,integer=True)
         bk["adjust"], bk["auto_hedge"] = bool(bk.get("adjust")), bool(bk.get("auto_hedge"))
         bk["adjust_search_steps"]=basket_search_steps(bk.get("adjust_search_steps",5))
         m["basket"] = bk
         st["cases"].append(m)
     G = st["general"]
     for k in ("tf", "lots", "max_trades", "min_dte", "split"):
-        G[k] = int(float(G[k]))
+        G[k]=strategy_number(G[k],k,minimum=1 if k in ("tf","lots") else 0,maximum=10000,integer=True)
     for k in ("capital", "day_loss", "day_profit", "brokerage", "slip", "charges_pct", "risk_pct"):
-        G[k] = float(G[k])
+        G[k]=strategy_number(G[k],k,minimum=1 if k=="capital" else 0)
     G["max_lots"] = max(1, int(float(G.get("max_lots", 20) or 20)))
     G["max_dte"] = max(0, int(float(G.get("max_dte", 60) or 0)))
     G["dows"] = sorted({int(x) for x in (G.get("dows") or []) if 0 <= int(x) <= 4}) or [0, 1, 2, 3, 4]
@@ -1129,6 +1151,8 @@ def norm_settings(inp, *, mapped_binding=None, source_interval=None):
     G["delay"] = max(0, min(5, int(float(G.get("delay", 0) or 0))))
     if G.get("size_mode") not in ("fixed", "compound", "risk"):
         G["size_mode"] = "fixed"
+    if type(base_tf) is not int or base_tf<1:raise ValueError("Invalid source candle interval")
+    if G["chart"] not in ("spot","prem"):raise ValueError("Invalid strategy chart basis")
     if G["tf"] % base_tf != 0 or G["tf"] < base_tf:
         raise ValueError("চার্ট TF %d মিনিটের গুণিতক হতে হবে (ডেটার ক্যান্ডেল %d মিনিট)" % (base_tf, base_tf))
     for c in st["cases"]:
@@ -1143,7 +1167,10 @@ def norm_settings(inp, *, mapped_binding=None, source_interval=None):
         if len(c["legs"]) == 1 and c["action"] == "SELL" and c["tp"].get("mode") == "pct":
             c["tp"]["val"] = min(max(float(c["tp"].get("val", 50) or 50), 0.05), 95.0)
         if len(c["legs"]) == 1:
-            sk=c["strike"]
+            sk=strategy_strike(c["strike"],default_case()["strike"],name=c["name"])
+            c["strike"]=sk
+            if c["action"] not in ("BUY","SELL") or c["opt"] not in ("CE","PE"):
+                raise ValueError("Invalid option leg identity")
             if sk.get("mode")=="delta" and G["chart"]=="prem" and c["on"]:
                 raise ValueError("Delta strike selection requires spot-signal mode")
             if sk.get("mode") in ("prem","delta"):
@@ -1496,6 +1523,8 @@ def contract_view(D, ct):
 def case_entry_signals(G,cs,B,ent,*,delay=0,premium=False):
     """Restrict entries only; preserve legacy premium triggers if no window."""
     emod=B.e%1440
+    if B.n==0:return np.zeros(0,dtype=bool)
+    if type(delay) is not int or delay<0:raise ValueError("Invalid entry fill delay")
     first=np.r_[True,B.day[1:]!=B.day[:-1]]
     explicit=bool(cs.get("entry_end") or cs.get("entry_start"))
     trig=cs["trigger"] if not premium or explicit else "cond"
@@ -1513,20 +1542,30 @@ def case_entry_signals(G,cs,B,ent,*,delay=0,premium=False):
             prev[first]=False
             sig=ent&~prev
     mask=sig&(emod>=start)&(emod<=end)
+    # Even legacy setups without a Case-specific cutoff cannot open on/after
+    # square-off as a result of modeled delay or incomplete observations.
+    mask &= (emod+delay<entry_window_minute(G["sqoff"]))
     if cs.get("entry_end"):
         mask &= (emod+delay<=end)
     return mask
+
+
+def premium_backtest_cases(st):
+    # A premium signal belongs to one contract. Do not silently execute the
+    # primary leg of an unsupported basket and report it as tested.
+    return [(i,c) for i,c in enumerate(st["cases"]) if c["on"] and len(c["legs"])==1]
 
 
 def prem_signals(D, st, exset):
     """প্রতিটা কন্ট্র্যাক্টের প্রিমিয়াম চার্টে সিগন্যাল/এক্সিট সময় বের করে (ছোট অ্যারে হিসেবে ক্যাশ হয়)"""
     G = st["general"]
     ck = json.dumps([G["tf"], G["fresh"], G["win_from"], G["win_to"], st["ind"],
-                     G["sqoff"], [[c["opt"], c["on"], c["trigger"], c["entry_time"], c["entry_start"], c["entry_end"], c["entry"], c["exit"]] for c in st["cases"]]], sort_keys=True)
+                     G["sqoff"], [[c["opt"], c["on"], len(c["legs"]), c["trigger"], c["entry_time"], c["entry_start"], c["entry_end"], c["entry"], c["exit"]] for c in st["cases"]]], sort_keys=True)
     pc = D.__dict__.setdefault("_pc", {})
     store = pc.setdefault(ck, {})
     if len(pc) > 3:
         pc.pop(next(iter(pc)))
+    cases=premium_backtest_cases(st)
     for (ex, typ, stk), ct in D.opt.items():
         if ex not in exset or (ex, typ, stk) in store:
             continue
@@ -1534,8 +1573,8 @@ def prem_signals(D, st, exset):
         V = contract_view(D, ct)
         if len(V.t) > 5:
             S, B = compute_sources(V, G["tf"], st["ind"])
-            for ci, cs in enumerate(st["cases"]):
-                if not cs["on"] or cs["opt"] != typ:
+            for ci, cs in cases:
+                if cs["opt"] != typ:
                     continue
                 ent = eval_cond(S, cs["entry"], B.n)
                 ent = case_entry_signals(G,cs,B,ent,premium=True)
@@ -1978,8 +2017,8 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
     else:
         sk_f = {}
 
-    PS = prem_signals(D, st, {ex for _, ex in eligible}) if PM else None
-    pcases = [(ci, cs) for ci, cs in enumerate(st["cases"]) if cs["on"]] if PM else []
+    pcases=premium_backtest_cases(st) if PM else []
+    PS=prem_signals(D,st,{ex for _,ex in eligible}) if pcases else None
     skipped = {"ডেটা নেই (কন্ট্র্যাক্টে বার নেই)": 0, "স্ট্রাইক পাওয়া যায়নি": 0}
     skipped.update(sk_f)
     trades = []
@@ -2154,8 +2193,9 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
             if (G["day_loss"] > 0 and dpnl <= -G["day_loss"]) or (G["day_profit"] > 0 and dpnl >= G["day_profit"]):
                 break
 
-    if PM and any(c["on"] and len(c["legs"]) > 1 for c in st["cases"]):
-        skipped["প্রিমিয়াম-চার্ট মোডে মাল্টি-লেগ বাদ"] = 1
+    unsupported_baskets=sum(c["on"] and len(c["legs"])>1 for c in st["cases"]) if PM else 0
+    if unsupported_baskets:
+        skipped["প্রিমিয়াম-চার্ট মোডে মাল্টি-লেগ বাদ"]=unsupported_baskets
     for (ci, cs, sg, xs) in mcases:
         etimes = {}
         for d, ex in eligible:
@@ -2680,7 +2720,9 @@ def _bar_at(ct, t):
     tt = ct[0]
     j = int(np.searchsorted(tt, t))
     if j < len(tt) and tt[j] == t:
-        return float(ct[1][j]), float(ct[2][j]), float(ct[3][j]), float(ct[4][j])
+        o,h,l,c=(float(ct[k][j]) for k in (1,2,3,4))
+        if all(math.isfinite(v) and v>0 for v in (o,h,l,c)) and h>=max(o,c) and l<=min(o,c):
+            return o,h,l,c
     return None
 
 
@@ -3249,6 +3291,9 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
         sqt = d * 1440 + sq_m
         entry_deadline=d*1440+entry_window_minute(E["end_time"]) if E.get("end_time") else sqt
         if E.get("end_time") and te>entry_deadline:continue
+        if te>=sqt:
+            sk("Basket entry is not before square-off")
+            continue
         if time_stop and time_stop > 0:
             sqt = min(sqt, te + int(time_stop))
         strict=bool(getattr(D,"_strict_paper",False))
@@ -3333,6 +3378,8 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
         nadj = 0
         roll_pending=None
         done_reason = None
+        pending_close=None
+        last_joint_mark=None
         events = []
         all_legs = list(legs)
         t_end = te
@@ -3344,6 +3391,17 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
                     b = _bar_at(x["ct"], t)
                     if b is not None:
                         bars[id(x)] = b
+            if pending_close is not None:
+                # Preserve the request; close together only at the next common
+                # observed open. Do not fill a missing leg at its older mark.
+                remaining=[x for x in all_legs if x["open"]]
+                if all(id(x) in bars for x in remaining):
+                    for x in remaining:
+                        x["last"]=bars[id(x)][0];x["last_observed"]=t
+                    last_joint_mark=t
+                    done_reason=pending_close
+                    break
+                continue
             stopped = []
             # Adjustment signal is from an earlier completed candle. Use
             # exact next available open for both the close and replacement.
@@ -3404,6 +3462,7 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
                     continue
                 o_, h_, l_, c_ = bars[id(x)]
                 x["last"] = c_
+                x["last_observed"]=t
                 hit,targets=basket_leg_signal(x,bars[id(x)])
                 for p,n,tag in targets:
                     fill=(max(p,o_) if x["side"]==1 else min(p,o_)) if t>x["t_in"] else p
@@ -3450,11 +3509,14 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
                 else:
                     mtm += (px - x["entry"]) * x["side"] * x["qty"]
             # side: SELL=-1 → (px-entry)*(-1) = entry-px  ✓.  BUY=+1 ✓
-            peak, low = max(peak, mtm), min(low, mtm)
+            complete=all(id(x) in bars for x in open_l)
+            if complete:
+                last_joint_mark=t
+                peak,low=max(peak,mtm),min(low,mtm)
             if not open_l and not pend:
                 done_reason = "সব লেগ SL/TP-তে"
                 break
-            mtm_reason = basket_mtm_exit_reason(mtm, peak, sl_b, tp_b, lock_at, lock_to, tr_step, tr_lock)
+            mtm_reason=basket_mtm_exit_reason(mtm,peak,sl_b,tp_b,lock_at,lock_to,tr_step,tr_lock) if complete else None
             if mtm_reason is not None:
                 done_reason = mtm_reason
             # Observe completed bars, schedule at most one bounded roll.
@@ -3467,17 +3529,27 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
                     if signal is not None:roll_pending=signal
             done_reason = basket_signal_exit_reason(done_reason,t,te,xset)
             if done_reason:
-                break
+                if complete:break
+                pending_close=done_reason
+                done_reason=None
+                pend.clear()
+                roll_pending=None
         if now is not None and not done_reason and t_end < sqt:
             is_open_now = True
+        if any(x["open"] for x in all_legs) and last_joint_mark!=t_end:
+            sk("Incomplete contemporaneous basket marks")
+            if not is_open_now:continue
+        if last_joint_mark is None:
+            sk("Complete basket valuation unavailable")
+            continue
         # শেষ: সেল লেগ আগে, হেজ পরে ক্লোজ (খরচের হিসাবে একই)
         for x in sorted([y for y in all_legs if y["open"]], key=lambda y: 0 if y["act"] == "SELL" else 1):
             x["open"] = False
             x["exit_raw"] = x["last"]
             x["exit_is_mark"] = bool(is_open_now)
             x["exit"] = x["last"] - x["side"] * slip
-            x["t_out"] = t_end
-            x["why"] = done_reason or "Square-off"
+            x["t_out"]=x.get("last_observed",x["t_in"]) if is_open_now else t_end
+            x["why"]=done_reason or ("OPEN" if is_open_now else "Square-off")
         gross = costs = turn = 0.0
         ltxt = []
         for x in all_legs:
@@ -3516,7 +3588,7 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
                          **({"exit_details":exits,"rem":remaining//leg_lot if marked else 0} if exits else {})})
         costs += chg / 100.0 * turn
         net = gross - costs
-        reason = done_reason or "Square-off"
+        reason=done_reason or ("OPEN" if is_open_now else "Square-off")
         trades.append({"date": day_str(d), "case": cfg["name"], "side": cfg["template"], "expiry": day_str(ex), "in": hm_str(te % 1440), "out": hm_str(t_end % 1440),
                        "reason": reason, "lots": mult, "lot_size": int(lot), "qty": int(sum(x["qty"] for x in legs if x["act"] == "SELL")),
                        "liquidity": {"state":"basket_depth_unknown","liquidity_verified":False,"execution_eligible":False},
@@ -3639,9 +3711,8 @@ def sell_preview(D, raw, date_str=None, expiry_str=None):
             raise ValueError("No eligible expiry on the selected observation date")
     te = d * 1440 + hm(E["time"])
     i = int(np.searchsorted(D.t, te))
-    if i >= len(D.t) or D.t[i] // 1440 != d or D.t[i] % 1440 >= 930:
-        raise ValueError("No eligible historical spot bar at or after preview time")
-    te = int(D.t[i])
+    if i>=len(D.t) or D.t[i]!=te or not OPEN_MIN<=te%1440<930:
+        raise ValueError("Exact historical spot bar unavailable at preview time")
     # Existing selector's strict mode refuses future option bars. A shallow
     # view avoids mutating the shared historical dataset or its trading rules.
     view = copy.copy(D)
@@ -19933,11 +20004,29 @@ async function renderFund() {
   };
   draw();
 }
-/* ---------- AI Advisor v4: Promotion Gate, ঝুঁকি-পরিসংখ্যান, ব্লক-বুটস্ট্র্যাপ MC, অ্যাসিড টেস্ট ---------- */
+/* ---------- GB AI Strategy Research: Promotion Gate, ঝুঁকি-পরিসংখ্যান, ব্লক-বুটস্ট্র্যাপ MC, অ্যাসিড টেস্ট ---------- */
 const AIV4 = {res: null, req: '', busy: false, signature: null, dataset: null, error: ''};
 function advisorSignature() { return JSON.stringify([S, AIOPT.case, AIV4.req]); }
 function advisorCurrent() { return AIV4.signature === advisorSignature() && AIV4.dataset === META; }
-const GATE_UI = {VERIFIED: ['যাচাইকৃত', 'up'], SANDBOX: ['স্যান্ডবক্স — শুধু পেপার-ট্রেডিং', 'warn'], REJECTED: ['প্রত্যাখ্যাত', 'dn']};
+// Keep context and transport behind the existing authenticated GB AI entry.
+function gbAdvisorContext() {
+  if (!advisorCurrent() || !AIV4.res || AIV4.busy) return null;
+  const gate = AIV4.res.promotion_gate || {};
+  if (!['VERIFIED', 'SANDBOX', 'REJECTED'].includes(gate.status)) return null;
+  const dq = AIV4.res.quant?.dsr?.dsr;
+  return {status: gate.status, dsr: Number.isFinite(dq) ? dq : null,
+    failed: (Array.isArray(gate.checks) ? gate.checks : []).filter(x => x && x.ok === false)
+      .slice(0, 12).map(x => ({rule: String(x.rule ?? '').slice(0, 150),
+        value: typeof x.value === 'number' && Number.isFinite(x.value) ? x.value : 'not_available'}))};
+}
+function gbAIChatRequest(message, context, {allowPublicModel = false, remember = false} = {}) {
+  const question = typeof message === 'string' ? message.trim() : '';
+  if (!question || question.length > 2000) return Promise.reject(new Error('১ থেকে ২০০০ অক্ষরের প্রশ্ন দিন।'));
+  // The server gets owner identity/credentials only from its authenticated session.
+  return api('/api/ai/chat', {message: question, ui_context: context || {},
+    allow_llm: allowPublicModel === true, remember: remember === true});
+}
+const GATE_UI = {VERIFIED: ['ঐতিহাসিক যাচাই পাস', 'up'], SANDBOX: ['স্যান্ডবক্স — শুধু পেপার-ট্রেডিং', 'warn'], REJECTED: ['প্রত্যাখ্যাত', 'dn']};
 async function runAdviseV4() {
   if (AIV4.busy || BUSY) return;
   const on = (S.cases || []).map((c, i) => [i, c]).filter(x => x[1].on);
@@ -19957,7 +20046,7 @@ async function runAdviseV4() {
       return;
     }
     AIV4.signature = signature; AIV4.dataset = dataset; AIV4.res = r;
-  } catch (e) { AIV4.error = String(e.message || e); }
+  } catch (e) { AIV4.error = 'Strategy Research চালানো যায়নি। আবার চেষ্টা করুন।'; }
   finally {
     AIV4.busy = false;
     if (CUR_TAB === 'sai' && GBAI.sub === 'advisor') renderScreenAI();
@@ -20036,7 +20125,7 @@ function drawAdvisorEvidence(root, A) {
 function advV4Card(root) {
   const ta = h('textarea', {rows: 2, placeholder: 'শর্ত (ঐচ্ছিক): যেমন ড্রডাউন ৮% এর মধ্যে, ব্রেকইভেন অপরিবর্তিত, SL সর্বোচ্চ ২৫%', style: 'width:100%', on: {input: () => { AIV4.req = ta.value; AIV4.res = null; const old = $('#advisorEvidence', root); if (old) old.remove(); }}}); ta.value = AIV4.req;
   const cs = h('select', {on: {change: e => { AIOPT.case = parseInt(e.target.value); renderScreenAI(); }}}); (S.cases || []).forEach((c, i) => { if (c.on) cs.append(h('option', {value: i, selected: i === AIOPT.case}, c.name)); });
-  root.append(h('div', {class: 'h2'}, 'GB AI Advisor — Strategy Intelligence'), h('div', {class: 'note'}, 'নির্বাচন শুধু TRAIN-ডেটায়; TEST-ডেটা, ২× স্লিপেজ, Deflated Sharpe ও প্যারামিটার-পারটারবেশনে যাচাই। ফল VERIFIED, SANDBOX বা REJECTED। এই বিশ্লেষণ কোনো অর্ডার পাঠায় না।'),
+  root.append(h('div', {class: 'h2'}, 'Strategy Research'), h('div', {class: 'note'}, 'নির্বাচন শুধু TRAIN-ডেটায়; TEST-ডেটা, ২× স্লিপেজ, Deflated Sharpe ও প্যারামিটার-পারটারবেশনে যাচাই। ফল VERIFIED, SANDBOX বা REJECTED। ঐতিহাসিক ফল; অর্ডার পাঠায় না বা Live অনুমতি দেয় না।'),
     h('div', {class: 'card'}, h('div', {class: 'body', style: 'flex-direction:column;align-items:stretch'}, F('Case', cs), F('শর্ত', ta), h('button', {class: 'btn p', disabled: AIV4.busy, on: {click: runAdviseV4}}, AIV4.busy ? 'বিশ্লেষণ চলছে…' : 'বিশ্লেষণ চালান'))));
   if (AIV4.error) root.append(h('p', {class:'note', role:'status'}, AIV4.error));
   if (AIV4.res && advisorCurrent()) {
@@ -20089,6 +20178,193 @@ async function renderPortfolioAnalytics() {
     panel('P&L অবদান (অ্যাট্রিবিউশন)', r.holdings.slice().sort((a, b_) => b_.pnl - a.pnl).map(x => h('div', {class: 'bar2'}, h('span', {}, x.sym), h('div', {class: 'bt'}, h('i', {class: x.pnl < 0 ? 'neg' : '', style: 'width:' + Math.abs(x.pnl) / mxp * 100 + '%'})), h('b', {class: pctCls(x.pnl)}, inr(x.pnl))))))); 
 }
 /* ---------- Omni-AI: সবপাতার জন্য একক সহকারী (ড্রয়ার) + পূর্ণ-পর্দার Screen AI ---------- */
+function gbScreenVisionHeader(bytes){
+ const view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+ const limit=(width,height,type)=>{
+  if(width<128||height<96||width>4096||height>4096||width*height>8388608)throw Error('Unsupported screenshot dimensions');
+  return {width,height,type};
+ };
+ const png=[137,80,78,71,13,10,26,10];
+ if(bytes.length>=29&&png.every((b,i)=>bytes[i]===b)&&view.getUint32(8)===13&&view.getUint32(12)===0x49484452)
+  return limit(view.getUint32(16),view.getUint32(20),'image/png');
+ if(bytes.length>=4&&view.getUint16(0)===0xffd8){
+  // Read a bounded header, not EXIF or image metadata. The decoder independently verifies it.
+  for(let offset=2;offset+4<=bytes.length;){
+   if(bytes[offset++]!==255)break;
+   while(offset<bytes.length&&bytes[offset]===255)offset++;
+   if(offset+3>bytes.length)break;
+   const marker=bytes[offset++],length=view.getUint16(offset);
+   if(marker===0xda||marker===0xd9||length<2||offset+length>bytes.length)break;
+   if([0xc0,0xc1,0xc2].includes(marker)&&length>=8)
+    return limit(view.getUint16(offset+5),view.getUint16(offset+3),'image/jpeg');
+   offset+=length;
+  }
+ }
+ throw Error('Choose a readable PNG or JPEG screenshot');
+}
+function gbScreenVisionGeometry(width,height,rgba){
+ // Detect pixel components, not OHLC. Geometry is never treated as verified market data.
+ if(!Number.isInteger(width)||!Number.isInteger(height)||width<100||height<60||width>960||height>680||
+    !(rgba instanceof Uint8ClampedArray)||rgba.length!==width*height*4)throw Error('Unsupported image dimensions');
+ const unreadable=(reason)=>({state:'unreadable',reason,marketDataMatched:false,live:false,executionEligible:false});
+ const mask=new Int8Array(width*height),queue=new Int32Array(mask.length);
+ let colored=0;
+ for(let i=0,j=0;i<mask.length;i++,j+=4){
+  const r=rgba[j],g=rgba[j+1],b=rgba[j+2],a=rgba[j+3];
+  if(a<200)continue;
+  if(g>=75&&g-r>=30&&g-b>=-12)mask[i]=1;
+  else if(r>=85&&r-g>=35&&r-b>=20)mask[i]=-1;
+  if(mask[i])colored++;
+ }
+ if(colored<48||colored>mask.length*.22)return unreadable('Clear red and green candles were not detected');
+ const pieces=[];
+ for(let i=0;i<mask.length;i++){
+  const color=mask[i];if(!color)continue;
+  let end=0,left=width,right=-1,high=height,low=-1;
+  const add=(j)=>{if(mask[j]===color){mask[j]=0;queue[end++]=j;}};
+  add(i);
+  for(let start=0;start<end;start++){
+   const j=queue[start],x=j%width,y=(j-x)/width;
+   if(x<left)left=x;if(x>right)right=x;if(y<high)high=y;if(y>low)low=y;
+   if(x>0)add(j-1);if(x+1<width)add(j+1);
+   if(y>0)add(j-width);if(y+1<height)add(j+width);
+  }
+  const span=right-left+1,tall=low-high+1;
+  if(end>=30&&(span>Math.max(18,width*.08)||tall>height*.85))
+   return unreadable('Colored markup, another pane, or a non-candlestick plot was detected');
+  if(end<7||span<2||tall<4||span>Math.max(16,width*.05)||left===0||right+1===width||high===0||low+1===height)continue;
+  const rows=new Uint16Array(tall);
+  for(let p=0;p<end;p++)rows[Math.floor(queue[p]/width)-high]++;
+  const body=[];
+  for(let y=0;y<tall;y++)if(rows[y]>=Math.max(2,Math.ceil(span*.6)))body.push(y+high);
+  if(body.length<2||body.at(-1)-body[0]+1!==body.length)continue;
+  const upper=body[0],lower=body.at(-1);
+  pieces.push({x:(left+right)/2,width:span,highY:high,lowY:low,openY:color>0?lower:upper,closeY:color>0?upper:lower,direction:color>0?'up':'down'});
+  if(pieces.length>150)return unreadable('Too many candidate candle shapes; crop to one chart');
+ }
+ pieces.sort((a,b)=>a.x-b.x);
+ const median=(xs)=>[...xs].sort((a,b)=>a-b)[Math.floor(xs.length/2)];
+ const spacing=median(pieces.slice(1).map((v,i)=>v.x-pieces[i].x)),bodyWidth=median(pieces.map(v=>v.width));
+ if(pieces.length<12||pieces.length>120||spacing<3||spacing<bodyWidth+1||
+    !pieces.some(p=>p.direction==='up')||!pieces.some(p=>p.direction==='down')||
+    pieces.slice(1).some((v,i)=>Math.abs(v.x-pieces[i].x-spacing)>Math.max(2,spacing*.22))||
+    pieces.some(v=>Math.abs(v.width-bodyWidth)>Math.max(2,bodyWidth*.46)))
+  return unreadable('One uninterrupted, evenly spaced candle sequence is required');
+ const peaks=[],troughs=[];
+ for(let i=1;i<pieces.length-1;i++){
+  const p=pieces[i],a=pieces[i-1],b=pieces[i+1];
+  if(p.highY+1<Math.min(a.highY,b.highY))peaks.push({x:p.x,y:p.highY,kind:'high'});
+  if(p.lowY-1>Math.max(a.lowY,b.lowY))troughs.push({x:p.x,y:p.lowY,kind:'low'});
+ }
+ const drift=(v)=>v.length<2?0:v.at(-2).y-v.at(-1).y;
+ const a=drift(peaks),b=drift(troughs),structure=a>2&&b>2?'rising_swings':a< -2&&b< -2?'falling_swings':'mixed_or_insufficient';
+ return {state:'image_structure_only',candles:pieces,pivots:[...peaks,...troughs].sort((a,b)=>a.x-b.x),
+  structure,marketDataMatched:false,instrument:null,interval:null,priceLevels:null,indicators:null,live:false,executionEligible:false};
+}
+function gbScreenChartMatch(candles, report, symbol, lastDay) {
+  const day = t => new Date(t * 1000).toISOString().slice(0, 10);
+  const validDate = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(lastDay) && Number.isFinite(Date.parse(lastDay)) &&
+    new Date(Date.parse(lastDay)).toISOString().slice(0, 10) === lastDay;
+  if (!validDate || !Array.isArray(candles) || candles.length < 12 || candles.length > 120 ||
+    !report || report.error || report.demo !== false || report.source !== 'yahoo_local' ||
+    report.sym !== symbol || !Array.isArray(report.candles) || report.candles.length > 500) {
+    throw Error('নির্বাচিত স্টকের সংরক্ষিত দৈনিক ডেটা যাচাই হয়নি।');
+  }
+  if (report.candles.some((b,i,a)=>!Number.isSafeInteger(b?.t)||b.t<946684800||b.t>4102444800||(i&&a[i-1].t>=b.t)) ||
+      !report.candles.length || report.asof !== day(report.candles.at(-1).t)) {
+    throw Error('সংরক্ষিত দিনের তথ্য মেলেনি।');
+  }
+  const idx = report.candles.findIndex(b => day(b.t) === lastDay);
+  if (idx < candles.length-1) throw Error('নির্বাচিত দিনে যথেষ্ট সংরক্ষিত ক্যান্ডেল নেই।');
+  const bars = report.candles.slice(idx + 1 - candles.length, idx + 1);
+  const real = [], pixels = [];
+  bars.forEach(({o,h,l,c},i)=>{
+    const p = candles[i], y = [p?.openY,p?.highY,p?.lowY,p?.closeY];
+    if (![o,h,l,c].every(v=>Number.isFinite(v)&&v>0) || h<Math.max(o,c) || l>Math.min(o,c) ||
+        o===c || !y.every(Number.isFinite) || (c>o?'up':'down')!==p.direction)
+      throw Error('ক্যান্ডেলের দিক বা দামের পরিসর মেলেনি।');
+    real.push(o,h,l,c); pixels.push(...y);
+  });
+  const min = Math.min(...real), span = Math.max(...real)-min;
+  if (span<=0 || Math.max(...pixels)-Math.min(...pixels)<36) throw Error('তুলনার জন্য যথেষ্ট দামের পরিবর্তন নেই।');
+  const x = real.map(v=>(v-min)/span), mean = a=>a.reduce((n,v)=>n+v,0)/a.length;
+  const xm=mean(x),ym=mean(pixels);
+  const slope=x.reduce((n,v,i)=>n+(v-xm)*(pixels[i]-ym),0)/x.reduce((n,v)=>n+(v-xm)**2,0);
+  const err=x.map((v,i)=>Math.abs(pixels[i]-ym-slope*(v-xm)));
+  if (!Number.isFinite(slope) || slope>=0 || Math.max(...err)>2.5 || Math.sqrt(mean(err.map(v=>v*v)))>1.05)
+    throw Error('ছবির ক্যান্ডেল সংরক্ষিত দামের সঙ্গে মেলেনি।');
+  return {first:day(bars[0].t),last:lastDay,count:bars.length,source:report.source,
+    sma20:bars.length>=20?mean(bars.slice(-20).map(b=>b.c)):null,executionEligible:false};
+}
+function gbScreenChartVision() {
+  const box = h('details', {class:'card'}, h('summary',{},'Chart Vision'));
+  const image = h('input',{type:'file',accept:'image/png,image/jpeg','aria-label':'ক্যান্ডেল স্ক্রিনশট'});
+  const symbol = h('input',{type:'text',maxLength:40,'aria-label':'NSE স্টক সিম্বল',placeholder:'NSE স্টক সিম্বল'});
+  const last = h('input',{type:'date','aria-label':'শেষ দৃশ্যমান দৈনিক ক্যান্ডেল'});
+  const out = h('div',{role:'status','aria-live':'polite'});
+  const market = h('div',{role:'status','aria-live':'polite'});
+  const match = h('button',{type:'button',class:'btn',disabled:true},'সংরক্ষিত দৈনিক ডেটার সঙ্গে মেলান');
+  let candidate=null, version=0, request=0;
+  const reset = () => { request++; market.replaceChildren(); match.disabled=!candidate||!symbol.value.trim()||!last.value; };
+  symbol.oninput=last.oninput=reset;
+  image.onchange=async()=>{
+    const rev=++version,file=image.files?.[0];
+    candidate=null;out.replaceChildren();reset();
+    if(!file)return;
+    image.value='';
+    const active=()=>rev===version&&box.isConnected&&CUR_TAB==='sai'&&GBAI.sub==='chat';
+    let bitmap;
+    out.textContent='ছবির ক্যান্ডেল এই ডিভাইসেই পড়া হচ্ছে…';
+    try {
+      if (!file.size || file.size>5*1024*1024) throw Error('সর্বোচ্চ ৫ MiB-এর পরিষ্কার PNG বা JPEG ছবি দিন।');
+      const header=gbScreenVisionHeader(new Uint8Array(await file.slice(0,65536).arrayBuffer()));
+      if(!active())return;
+      bitmap=await createImageBitmap(file,{imageOrientation:'none'});
+      if(!active())return;
+      if(bitmap.width!==header.width||bitmap.height!==header.height)throw Error('ছবির মাত্রা মিলছে না।');
+      const s=Math.min(1,960/bitmap.width,680/bitmap.height);
+      const canvas=h('canvas',{role:'img','aria-label':'স্ক্রিনশটের চিহ্নিত উঁচু ও নিচু বিন্দু',style:'max-width:100%;height:auto'});
+      canvas.width=Math.floor(bitmap.width*s); canvas.height=Math.floor(bitmap.height*s);
+      const ctx=canvas.getContext('2d',{willReadFrequently:true});
+      ctx.drawImage(bitmap,0,0,canvas.width,canvas.height);
+      const v=gbScreenVisionGeometry(canvas.width,canvas.height,ctx.getImageData(0,0,canvas.width,canvas.height).data);
+      if(v.state!=='image_structure_only'){out.textContent=v.reason+'। ইন্ডিকেটর দেখানো হয়নি।';return;}
+      candidate=v.candles;
+      const labels={rising_swings:'উঠতি সুইং',falling_swings:'নামতি সুইং',mixed_or_insufficient:'সুইংয়ের দিক স্পষ্ট নয়'};
+      out.replaceChildren(h('p',{},labels[v.structure]+' · '+v.candles.length+'টি দৃশ্যমান ক্যান্ডেল'),
+        canvas,h('p',{},'হলুদ: লোকাল হাই। নীল: লোকাল লো। এই চিহ্নগুলো ছবির, দামের স্তর নয়।'));
+      for(const p of v.pivots) {
+        ctx.beginPath();ctx.strokeStyle=p.kind==='high'?'#ffd36e':'#80ddff';ctx.lineWidth=2;
+        ctx.arc(p.x,p.y,4,0,Math.PI*2);ctx.stroke();
+      }
+      reset();
+    } catch(e) { if(active()) out.textContent='ছবি পড়া যায়নি। '+(e.message||'পরিষ্কার একটি চার্ট দিন।'); }
+    finally { if(bitmap)bitmap.close(); }
+  };
+  match.onclick=async()=>{
+    const candles=candidate,key=symbol.value.trim().toUpperCase(),day=last.value,req=++request;
+    if(!candles||!/^[A-Z][A-Z0-9&.-]{0,39}$/.test(key)||!day){market.textContent='একটি NSE স্টক এবং শেষ ক্যান্ডেলের তারিখ দিন।';return;}
+    const active=()=>req===request&&candidate===candles&&box.isConnected&&CUR_TAB==='sai'&&GBAI.sub==='chat';
+    match.disabled=true;market.textContent='সংরক্ষিত দৈনিক ক্যান্ডেল যাচাই হচ্ছে…';
+    try {
+      // Symbol is restricted to NSE equity. The existing market chart path is DB-first for this shape.
+      // No pixels, private settings, account info or model key are sent.
+      const report=await api('/api/mkt/chart',{sym:key,lang:'bn'});
+      if (!active())return;
+      const result=gbScreenChartMatch(candles,report,key,day);
+      market.textContent=key+' · '+result.first+' থেকে '+result.last+' · '+result.count+
+        'টি সংরক্ষিত দৈনিক ক্যান্ডেলের সঙ্গে ছবির আকার মিলেছে। SMA 20: '+
+        (result.sma20===null?'যথেষ্ট মেলা ক্যান্ডেল নেই':result.sma20.toFixed(4))+
+        '। ছবির পরিচয় বা লাইভ দাম যাচাই নয়; কোনো অর্ডার যায়নি।';
+    } catch(e) {if(active())market.textContent=(e.message||'মেলা ডেটা পাওয়া যায়নি।')+' ইন্ডিকেটর দেখানো হয়নি।';}
+    finally {if(active())match.disabled=false;}
+  };
+  box.append(h('div',{class:'body',style:'display:grid;gap:8px'},
+    h('p',{},'একটি পরিষ্কার লাল-সবুজ ক্যান্ডেল চার্ট দিন, কোনো আঁকা রেখা বা ইন্ডিকেটর ছাড়া। ছবি এই ট্যাবেই থাকে।'),
+    image,out,symbol,last,match,market));
+  return box;
+}
+
 const GBAI = {sub: 'chat'};
 const OMNI = {log: [], busy: false, open: false, prefill: ''};
 const OMNI_VERDICT = {BUY_NOW: ['এন্ট্রি-যোগ্য', 'up'], SELL_NOW: ['বিক্রয়-কাঠামো', 'up'], BUY_ON_PULLBACK: ['পুলব্যাকে এন্ট্রি', 'warn'], HOLD: ['হোল্ড', 'neu'], TRAIL: ['ট্রেইল-SL', 'info'], BOOK_PARTIAL: ['আংশিক বুক', 'info'],
@@ -20105,7 +20381,9 @@ function collectAIContext() {
   try { if (CUR_TAB === 'stock') c.symbol = SK.sym; else if (CUR_TAB === 'mchart') c.symbol = MC.sym; else if (CUR_TAB === 'fund' && typeof FD !== 'undefined' && FD.sym) c.symbol = FD.sym; } catch (e) {}
   try { c.instrument_type = (META && META.info && META.info.name) ? 'FNO' : ''; c.instrument = INAME(); } catch (e) {}
   try { c.settings_snapshot = {cases: (S.cases || []).map(x => ({name: x.name, action: x.action, opt: x.opt, legs: (x.legs || []).length}))}; } catch (e) {}
-  if (OMNI.advisor && CUR_TAB === 'sai' && GBAI.sub === 'advisor') c.advisor = OMNI.advisor;
+  if (CUR_TAB === 'sai' && GBAI.sub === 'advisor') {
+    const evidence=gbAdvisorContext(); if(evidence)c.advisor=evidence;
+  }
   try { if (LAST && LAST.stats && LAST.stats.all) { const a = LAST.stats.all; c.last_backtest = {n: a.n, net: a.net, dd: a.dd, dd_pct: a.dd_pct, pf: a.pf, win: a.win}; } } catch (e) {}
   return c;
 }
@@ -20203,12 +20481,14 @@ function renderAIMessage(r) {
   box.append(h('div', {class: 'omet'}, r.llm_used ? 'ভাষা: LLM-মার্জিত · সংখ্যা: গণনা-ইঞ্জিন' : 'নিয়ম-ভিত্তিক গণনা'));
   return box;
 }
-async function omniAsk(q) {
-  if (OMNI.busy || !q) return; OMNI.busy = true; OMNI.log.push({w: 'u', t: q}); omniPaint();
-  let key = ''; try { key = (document.querySelector('#aikey') || {}).value || ''; } catch (e) {}
-  try { const r = await api('/api/ai/chat', {message: q, ui_context: collectAIContext(), key}); OMNI.log.push({w: 'a', r}); }
-  catch (e) { OMNI.log.push({w: 'a', r: {error: String(e)}}); }
-  OMNI.busy = false; omniPaint();
+async function omniAsk(q, allowPublicModel=false) {
+  if (OMNI.busy || !q) return;
+  OMNI.busy = true; OMNI.log.push({w:'u',t:q}); omniPaint();
+  try {
+    const r = await gbAIChatRequest(q, collectAIContext(), {allowPublicModel});
+    OMNI.log.push({w:'a',r:r && typeof r==='object'?r:{error:'GB AI উত্তর পাওয়া যায়নি।'}});
+  } catch (e) { OMNI.log.push({w:'a',r:{error:'GB AI-এর উত্তর পাওয়া যায়নি। আবার চেষ্টা করুন।'}}); }
+  finally {OMNI.busy=false; omniPaint();}
 }
 function omniPaint() {
   document.querySelectorAll('.omni-log').forEach(box => {
@@ -20221,10 +20501,19 @@ function omniPaint() {
   document.querySelectorAll('.omni-chips').forEach(c => { c.innerHTML = ''; (OMNI_CHIPS[CUR_TAB] || OMNI_CHIPS.home).forEach(t => c.append(h('button', {class: 'chipb', on: {click: () => omniAsk(t)}}, t))); });
 }
 function omniBody() {
-  const inp = h('input', {class: 'omni-in', placeholder: 'প্রশ্ন লিখুন…', value: OMNI.prefill, on: {keydown: e => { if (e.key === 'Enter' && inp.value.trim()) { omniAsk(inp.value.trim()); inp.value = ''; } }}});
+  const model = h('input',{type:'checkbox','aria-label':'এই উত্তরে পাবলিক তথ্যের জন্য LLM ব্যবহার করুন'});
+  const submit = () => {
+    if(OMNI.busy||!inp.value.trim())return;
+    const q=inp.value.trim(),allow=model.checked;
+    inp.value='';model.checked=false;omniAsk(q,allow);
+  };
+  const inp = h('input', {class:'omni-in',maxLength:2000,placeholder:'প্রশ্ন লিখুন…',value:OMNI.prefill,
+    on:{keydown:e=>{if(e.key==='Enter'&&!e.isComposing)submit();}}});
   OMNI.prefill = '';
-  const send = h('button', {class: 'btn p', 'aria-label': 'পাঠান', html: ic('send'), on: {click: () => { if (inp.value.trim()) { omniAsk(inp.value.trim()); inp.value = ''; } }}});
-  return h('div', {class: 'omni-wrap'}, h('div', {class: 'omni-log chat'}), h('div', {class: 'omni-chips chips'}), h('div', {class: 'frow omni-input'}, inp, send));
+  const send = h('button',{class:'btn p','aria-label':'পাঠান',html:ic('send'),on:{click:submit}});
+  return h('div',{class:'omni-wrap'},h('div',{class:'omni-log chat'}),h('div',{class:'omni-chips chips'}),
+    h('div',{class:'frow omni-input'},inp,send),h('label',{},model,' শুধু এই উত্তরে পাবলিক বাজারের তথ্য বোঝাতে LLM'));
+
 }
 function mountOmniAI() {
   if ($('#omni')) return;
@@ -20249,7 +20538,7 @@ function renderScreenAI() {
   const bar = tabs([['chat', 'সহকারী'], ['advisor', 'স্ট্র্যাটেজি অ্যাডভাইজার']], GBAI.sub, k => { GBAI.sub = k; renderScreenAI(); });
   root.append(bar);
   if (GBAI.sub === 'advisor') { const host = h('div', {}); root.append(host); renderAI(host); return; }
-  root.append(h('div', {class: 'aihero'}, h('div', {class: 'aiart'}), h('div', {}, h('h3', {}, 'GB AI'), h('p', {}, 'ইকুইটি ও F&O প্ল্যান, পোর্টফোলিও, স্ট্র্যাটেজি যাচাই, অ্যাপ-নির্দেশিকা এবং (আপনার নির্দেশে) পেপার-অর্ডার প্রস্তাব — একই জায়গায়'))), h('div', {class: 'card', style: 'padding:10px'}, omniBody()));
+  root.append(h('div', {class: 'aihero'}, h('div', {class: 'aiart'}), h('div', {}, h('h3', {}, 'GB AI'), h('p', {}, 'ইকুইটি ও F&O প্ল্যান, পোর্টফোলিও, স্ট্র্যাটেজি যাচাই, অ্যাপ-নির্দেশিকা এবং (আপনার নির্দেশে) পেপার-অর্ডার প্রস্তাব — একই জায়গায়'))), h('div', {class: 'card', style: 'padding:10px'}, omniBody()), gbScreenChartVision());
   omniPaint();
 }
 /* ---------- Omni-AI ইনলাইন উইজেট: স্ক্যানার স্কোর, এক্সিকিউশন-প্ল্যান, পোর্টফোলিও শিল্ড, আচরণ-স্ট্রিপ ---------- */
