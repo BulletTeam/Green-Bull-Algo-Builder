@@ -129,6 +129,42 @@ def dhan_identity(key,endpoint,raw):
                   metadata=dict(endpoint=endpoint,spec=spec,security_id=sid))
 
 
+def dhan_contract_master(evidence,*,source_series=None,now=None):
+    """Normalize observed contract metadata, not candles or permission to trade.
+
+    A master row may enrich a matching explicit-security archive. It must
+    never turn a relative rolling selector into a fixed contract identity.
+    """
+    from ..brokers.dhan.dhan_manifest import (
+        evidence_digest, future_terms, option_terms, validate_future_evidence,
+        validate_option_evidence,
+    )
+    if not isinstance(evidence,dict):
+        raise ValueError("invalid Dhan contract metadata")
+    instrument=evidence.get("instrument")
+    if instrument not in ("FUTIDX","FUTSTK","OPTIDX","OPTSTK"):
+        raise ValueError("unsupported Dhan contract metadata")
+    spec=dict(exchangeSegment=evidence.get("exchange_segment"),
+              securityId=evidence.get("security_id"),instrument=instrument)
+    source_id=None
+    if source_series is not None:
+        verify_identity(source_series)
+        if source_series["archive"]!="dhan" or source_series["identity_kind"]!="provider_security":
+            raise ValueError("rolling or proxy observations cannot bind exact contract metadata")
+        spec=source_series["metadata"]["spec"]
+        source_id=source_series["series_id"]
+    is_option=instrument.startswith("OPT")
+    checked=(validate_option_evidence if is_option else validate_future_evidence)(evidence,spec,now=now)
+    terms=(option_terms if is_option else future_terms)(checked)
+    return dict(contract_id=digest(["dhan","observed_contract",*terms]),
+                source_series_id=source_id,provider="dhan",instrument_kind=instrument,
+                exchange_segment=checked["exchange_segment"],security_id=checked["security_id"],
+                underlying_security_id=checked["underlying_security_id"],expiry=checked["expiry"],
+                strike=checked.get("strike_price"),option_type=checked.get("option_type"),
+                lot_size=checked["lot_size"],tick_size=None,source=dict(checked["source"]),
+                evidence_digest=evidence_digest(checked),bars_verified=False,order_authority=False)
+
+
 def upstox_option_identity(key,underlying,expiry,strike,side,weekly,lot,symbol):
     if not isinstance(key,str) or not UPSTOX_KEY.fullmatch(key):
         raise ValueError("invalid archived Upstox contract key")
