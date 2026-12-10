@@ -585,7 +585,7 @@ def portfolio_extras(members,results):
     for i,a in enumerate(results):
         for j in range(i+1,len(results)):
             b=results[j];r=relationships(a["bars"],b["bars"])
-            pairs.append(dict(left=a["symbol"],right=b["symbol"],left_exchange=members[i]["exchange"],right_exchange=members[j]["exchange"],pairs=r["pairs"],correlation=r["correlation"],relative_strength=r["relative_strength"],lags=r["lags"]))
+            pairs.append(dict(left=a["symbol"],right=b["symbol"],left_exchange=members[i]["exchange"],right_exchange=members[j]["exchange"],pairs=r["pairs"],correlation=r["correlation"],relative_strength=r["relative_strength"],lags=r["lags"],matched_fit=r["matched_fit"],trailing_fits=r["trailing_fits"]))
     allocation=base["allocation"]
     total=sum(Decimal(m["weight"]) for m in members)
     weights=[Decimal(m["weight"])/total for m in members] if total else []

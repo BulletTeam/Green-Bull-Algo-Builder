@@ -361,6 +361,13 @@ function dockFill(data,l,panels=l.panels){
    const pairs=data.extras.correlation;
    labTable(host,['Left','Right','Matched pairs','Correlation'],pairs.map(x=>[x.left_exchange+':'+x.left,x.right_exchange+':'+x.right,x.pairs,x.correlation]));
    dockCorrelationHeatmap(host,rows,pairs);
+   const fitted=pairs.filter(x=>x.matched_fit&&Array.isArray(x.trailing_fits));
+   if(fitted.length){
+    host.append(node('h4','Matched return fit'),node('p','Left return on right, using matched observations only. Trailing windows require contiguous intervals; not a forecast.'));
+    labTable(host,['Left','Right','Window','Pairs','From','To','Slope','Intercept (pp)','R²','Fit state'],fitted.flatMap(x=>
+     [{...x.matched_fit,window:'All matched'},...x.trailing_fits].map(f=>[x.left_exchange+':'+x.left,x.right_exchange+':'+x.right,
+      f.window,f.pairs,f.start??null,f.end??null,f.slope_left_on_right,f.intercept_pp,f.r_squared,f.state.replaceAll('_',' ')])));
+   }
    labTable(host,['Left','Right','Observations','From','To','Relative strength (%)'],pairs.flatMap(x=>x.relative_strength.map(y=>[x.left_exchange+':'+x.left,x.right_exchange+':'+x.right,y.observations,y.start,y.end,y.relative_pct])));
    labTable(host,['Left','Right','Lag','Pairs','Correlation'],pairs.flatMap(x=>x.lags.map(y=>[x.left,x.right,y.lag,y.pairs,y.correlation])));
   }else if(p.tool==='concentration'){

@@ -13,6 +13,36 @@ def rows(n):
     return out
 
 class ResearchEvidenceTests(TestCase):
+    def test_matched_fit_and_contiguous_trailing_windows(self):
+        from gb_backend.ai.research_evidence import paired_return_statistics
+        right=[Decimal(i) for i in range(-10,10)]
+        left=[2*x+Decimal("0.5") for x in right]
+        r=paired_return_statistics(left,right)
+        self.assertEqual(r["slope_left_on_right"],"2.0000")
+        self.assertEqual(r["intercept_pp"],"0.5000")
+        self.assertEqual(r["correlation"],"1.0000")
+        self.assertEqual(r["r_squared"],"1.0000")
+        self.assertEqual(r["residual_std_pp"],"0.0000")
+        self.assertEqual(r["pairs"],20)
+        self.assertEqual(paired_return_statistics(left,[Decimal(0)]*20)["state"],"constant_reference")
+        self.assertIsNone(paired_return_statistics(left[:9],right[:9])["slope_left_on_right"])
+        sample=rows(90)
+        full=relationships(sample,sample)
+        self.assertEqual([x["pairs"] for x in full["trailing_fits"]],[20,60])
+        self.assertEqual(full["matched_fit"]["slope_left_on_right"],"1.0000")
+        partial=relationships(sample,[r for i,r in enumerate(sample) if i!=65])
+        self.assertEqual([x["pairs"] for x in partial["trailing_fits"]],[20,0])
+        self.assertEqual(partial["trailing_fits"][0]["available_contiguous_pairs"],23)
+        self.assertIsNone(partial["trailing_fits"][1]["correlation"])
+
+    def test_paired_fit_refuses_unbounded_or_invalid_return_input(self):
+        from gb_backend.ai.research_evidence import paired_return_statistics
+        for a,b in (([Decimal("NaN")],[Decimal(0)]),([Decimal(-100)],[Decimal(0)]),
+                    ([Decimal("1e22")],[Decimal(0)]),(["12"],[Decimal(0)]),
+                    ([Decimal(1)],[]),((x for x in ()),[])):
+            with self.subTest(a=a,b=b),self.assertRaises(ValueError):
+                paired_return_statistics(a,b)
+
     def test_movement_and_residual(self):
         r=evidence(rows(20),[])
         m=r["movement"]
