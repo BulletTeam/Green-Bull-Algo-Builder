@@ -22,3 +22,15 @@ class Tests(unittest.TestCase):
         cache = GrowwSessionCache(b"x"*32)
         self.assertIsNone(cache.encode("a","acct",b"r","fixture-issued",None))
         self.assertIsNone(cache.read("a","acct",b"r",None))
+
+
+    def test_invalid_cached_token_and_forged_deadline_not_reused(self):
+        from credential_vault import seal
+        now=datetime(2026,12,2,15,tzinfo=timezone.utc)
+        cache=GrowwSessionCache(b"x"*32,lambda:now)
+        expiry=(now+timedelta(hours=1)).isoformat()
+        self.assertIsNone(cache.encode("a","acct",b"r","bad\nheader",expiry))
+        for access,end in (("bad\nheader",expiry),("valid",(now+timedelta(days=3)).isoformat())):
+            blob=seal(cache.key,cache.scope("a","acct",b"r"),
+                      {"access":access,"verified":now.isoformat(),"expires":end})
+            self.assertIsNone(cache.read("a","acct",b"r",blob))

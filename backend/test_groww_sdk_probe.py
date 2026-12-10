@@ -45,4 +45,13 @@ class Tests(unittest.TestCase):
         for args in [('','FIXTURE',INSTR,5),('fake','?',INSTR,5),('fake','FIXTURE',[],5),('fake','FIXTURE',INSTR,1)]:
             with self.assertRaises(ValueError):run_probe(*args)
 
+
+    def test_invalid_subscription_and_token_never_spawn(self):
+        from unittest.mock import patch
+        with patch("groww_sdk_probe.mp.get_context") as spawn:
+            for token,instruments in (("bad\nheader",INSTR),("fake",INSTR*2),
+                ("fake",[dict(exchange="NSE",segment="FNO",exchange_token="bad")])):
+                with self.assertRaises(ValueError):run_probe(token,"FIXTURE",instruments,5)
+            spawn.assert_not_called()
+
 if __name__=='__main__':unittest.main()

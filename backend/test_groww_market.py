@@ -113,3 +113,12 @@ class Tests(unittest.TestCase):
         self.assertIsNone(contract_evidence(rows,**args)["buy_allowed"])
         rows["NSE-TESTCE"]["freeze_quantity_raw"]=""
         with self.assertRaisesRegex(NeoError,"contract_metadata_unavailable"):contract_evidence(rows,**args)
+
+
+    def test_quote_identity_and_fractional_staleness(self):
+        for body in ({"last_price":10,"exchange":"BSE"},{"last_price":10,"trading_symbol":"OTHER"},None):
+            with self.assertRaises(NeoError):normalize(body,"NSE","NIFTY",NOW)
+        with self.assertRaises(NeoError):
+            normalize({"last_price":10},"NSE","NIFTY",NOW.replace(tzinfo=None))
+        quote=normalize({"last_price":10,"last_trade_time":MS-60001},"NSE","NIFTY",NOW)
+        self.assertEqual(quote["freshness"],"stale_at_fetch")

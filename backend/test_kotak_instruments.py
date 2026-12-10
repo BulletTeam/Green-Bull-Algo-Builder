@@ -40,3 +40,12 @@ class Tests(unittest.TestCase):
         self.assertFalse(s.request.call_args.kwargs["allow_redirects"])
         r.status_code=302
         with self.assertRaises(NeoError):download(s,URL)
+
+
+    def test_download_rejects_untrusted_url_before_transport(self):
+        s=MagicMock()
+        for value in (URL.replace("lapi.kotaksecurities.com","evil.example"),URL+"?x=1",
+                      URL.replace("2026-12-02","2026-02-30"),None):
+            with self.assertRaises(NeoError):download(s,value)
+        s.request.assert_not_called()
+        with self.assertRaises(NeoError):select_link(None,"nse_cm",DAY)

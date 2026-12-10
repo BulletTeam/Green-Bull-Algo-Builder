@@ -105,3 +105,25 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.s.request.call_count,2)
     def test_lowercase_success_status(self):
         self.assertEqual(k.normalize({"stat":"ok","stCode":200,"data":[]},"trades"),[])
+
+
+    def test_invalid_numeric_scope_and_order_overfill(self):
+        for value in ("0E-100000","1E-100000","0E+100000"):
+            with self.assertRaises(k.NeoError):k.number(value)
+        order={"nOrdNo":"one","trdSym":"TEST","qty":1,"fldQty":2,"ordSt":"open"}
+        with self.assertRaisesRegex(k.NeoError,"invalid_order_fill_quantity"):
+            k.normalize({"stat":"Ok","stCode":200,"data":[order]},"orders")
+        with self.assertRaises(k.NeoError):k.normalize(None,"positions")
+        pos={"trdSym":"TEST","exSeg":"nse_cm","prod":"CNC","qty":2}
+        with self.assertRaisesRegex(k.NeoError,"duplicate_report_scope"):
+            k.normalize({"stat":"Ok","stCode":200,"data":[pos,pos]},"positions")
+
+    def test_transport_failure_stops_remaining_books_and_exposes_coverage(self):
+        self.s.request.side_effect=[Response({"data":[]}),RuntimeError("private-fixture")]
+        report=k.fetch_reports(self.s,"https://cis.kotaksecurities.com",{})
+        self.assertEqual(self.s.request.call_count,2)
+        self.assertEqual(report["coverage"]["holdings"],"reported")
+        self.assertEqual(report["coverage"]["positions"],"unavailable")
+        self.assertEqual(report["coverage"]["orders"],"not_fetched")
+        self.assertFalse(report["execution_eligible"])
+        self.assertNotIn("private-fixture",str(report))
