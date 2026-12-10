@@ -120,3 +120,56 @@ class PreparedMathTests(TestCase):
         self.assertEqual(stats["evicted"],2)
         self.assertLessEqual(stats["bytes"],1024)
         self.assertEqual(stats["inflight"],0)
+
+    def test_saturated_budget_never_executes_untracked_work(self):
+        from gb_backend.ai.prepared_math import PreparedBusy, background_preparation
+        cache=PreparedMath(max_bytes=64,max_inflight=1,max_pending=1,wait_seconds=.15)
+        entered=Event();release=Event()
+        def slow():
+            entered.set()
+            if not release.wait(5):raise RuntimeError("fixture timeout")
+            return 1
+        with ThreadPoolExecutor(max_workers=2) as ex:
+            leader=ex.submit(cache.get,"a",[],slow)
+            try:
+                self.assertTrue(entered.wait(2))
+                follower=ex.submit(cache.get,"a",[],lambda:self.fail("duplicate compute"))
+                from time import monotonic,sleep
+                deadline=monotonic()+1
+                while cache.stats()["pending"]!=1 and monotonic()<deadline:sleep(.001)
+                self.assertEqual(cache.stats()["pending"],1)
+                # Oversize input must not bypass admission.
+                with self.assertRaises(PreparedBusy):cache.get("b",["x"*128],lambda:self.fail("unbounded computation"))
+                with background_preparation(),self.assertRaises(PreparedBusy):
+                    cache.get("c",[],lambda:self.fail("background bypass"))
+                with self.assertRaises(PreparedBusy):follower.result(timeout=2)
+                self.assertEqual(cache.stats()["running"],1)
+            finally:release.set()
+            self.assertEqual(leader.result(timeout=2),1)
+        self.assertEqual(cache.stats()["running"],0)
+        self.assertEqual(cache.stats()["pending"],0)
+        self.assertEqual(cache.get("b",["x"*128],lambda:2),2)
+
+    def test_background_reserves_foreground_capacity(self):
+        from gb_backend.ai.prepared_math import PreparedBusy,background_preparation
+        cache=PreparedMath(max_inflight=2)
+        entered=Event();release=Event()
+        def work():
+            with background_preparation():
+                return cache.get("warm",[],lambda:(entered.set(),release.wait(5),1)[-1])
+        with ThreadPoolExecutor(max_workers=2) as ex:
+            leader=ex.submit(work)
+            try:
+                self.assertTrue(entered.wait(2))
+                with background_preparation(),self.assertRaises(PreparedBusy):
+                    cache.get("other",[],lambda:self.fail("consumed foreground reserve"))
+                self.assertEqual(cache.get("foreground",[],lambda:7),7)
+                self.assertEqual(cache.stats()["peak_running"],2)
+            finally:release.set()
+            self.assertEqual(leader.result(timeout=2),1)
+
+    def test_canonical_stream_digest_matches_encoded_source(self):
+        from hashlib import sha256
+        source=[{"b":"হ্যালো","a":[1,2,3]}]
+        encoded=PreparedMath.encode(["v1",source])
+        self.assertEqual(PreparedMath.key("v1",source),(sha256(encoded).digest(),len(encoded)))

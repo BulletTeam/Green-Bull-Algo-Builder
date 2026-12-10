@@ -12,6 +12,7 @@ from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from .research_evidence import canonical
+from .prepared_math import PreparedBusy, background_preparation
 
 LOG=logging.getLogger(__name__)
 IST=ZoneInfo("Asia/Kolkata")
@@ -65,6 +66,7 @@ class ResearchMonitor:
         self.entries=OrderedDict();self.cursor=None;self.generation=0
         self.sweep_day=None;self.last_sweep_day=None
         self.last_sweep=None;self.last_cycle=None;self.page_error=False
+        self.deferred=0;self.backpressure=False
         self.counts=dict(checked=0,recomputed=0,unchanged=0,failed=0,evicted=0)
         self.sweep_counts=dict.fromkeys(self.counts,0)
         self.last_completed_sweep=None
@@ -92,7 +94,8 @@ class ResearchMonitor:
         # A second invocation cannot race the worker's cursor or publish a
         # second result for the same page. Do not queue an overlapping sweep.
         if self.stop.is_set() or not self.cycle_lock.acquire(blocking=False):return
-        try:self._cycle()
+        try:
+            with background_preparation():self._cycle()
         finally:self.cycle_lock.release()
     def _cycle(self):
         try:
@@ -116,7 +119,7 @@ class ResearchMonitor:
                 self.page_error=True;self.last_cycle=stamp()
             LOG.warning("Research catalog page unavailable")
             return
-        with self.lock:self.page_error=False
+        with self.lock:self.page_error=False;self.backpressure=False
         for item,key in zip(items,keys):
             if self.stop.is_set():return
             try:
@@ -140,6 +143,12 @@ class ResearchMonitor:
                             source_sha256=source,checked_at=stamp(),checked_day=day,generation=self.generation,
                             result=result)
                 if not self._record(key,record,"unchanged" if unchanged else "recomputed"):return
+            except PreparedBusy:
+                # A busy budget is not missing data. Do not advance the cursor
+                # or replace the last validated receipt with a false failure.
+                with self.lock:
+                    self.backpressure=True;self.deferred+=1;self.last_cycle=stamp()
+                return
             except Exception:
                 if self.stop.is_set():return
                 if not self._record(key,dict(id=key,symbol=item["symbol"],exchange=item["exchange"],state="unavailable",
@@ -176,6 +185,7 @@ class ResearchMonitor:
                         "running" if self.thread is not None and self.thread.is_alive() else
                         "degraded" if self.thread is not None else "not_started",
                         scope=dict(SCOPE),last_sweep=self.last_sweep,last_cycle=self.last_cycle,
+                        backpressure=self.backpressure,deferred=self.deferred,
                         current_day=day,sweep_day=self.sweep_day,last_sweep_day=self.last_sweep_day,
                         completed_sweeps=self.generation,retained=len(self.entries),counters=dict(self.counts),
                         current_sweep=dict(day=self.sweep_day,counters=dict(self.sweep_counts),in_progress=self.cursor is not None),
