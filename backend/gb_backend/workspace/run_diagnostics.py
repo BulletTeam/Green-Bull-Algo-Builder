@@ -60,6 +60,35 @@ def _bars(chart):
             result.append(bar)
     return result
 
+def shared_run_monitor(evidence,stop_requested):
+    """Recipient-safe observed run summary; no account-wide or net P&L inference."""
+    legs=evidence["legs"]
+    pending=len(evidence["pending_bindings"])
+    counts={}
+    for status in evidence["dispatch_states"].values():
+        counts[status]=counts.get(status,0)+1
+    cancels={}
+    for receipt in evidence.get("cancel_states",{}).values():
+        status=receipt["state"]
+        cancels[status]=cancels.get(status,0)+1
+    observed=bool(legs) and evidence.get("state")!="awaiting_reconciliation"
+    pnl_state="unavailable" if not observed else "partial" if pending else "observed_gross"
+    return {
+        "orders":{"recorded_attempts":evidence["recorded_attempts"],
+                  "pending_reconciliation":pending,"dispatch_counts":counts,"cancel_counts":cancels},
+        "positions":{"state":"unavailable" if not observed else "partial" if pending else "observed_run_only",
+                     "open_legs":sum(l["remaining_quantity"]>0 for l in legs) if observed else None,
+                     "account_scope_complete":evidence.get("complete_account_position") is True},
+        "pnl":{"state":pnl_state,"realized_gross":evidence.get("realized_gross") if observed else None,
+               "unrealized":None,"net":None,"fees_included":evidence.get("fees_included") is True},
+        "reconciliation":{"state":"pending" if pending else "unavailable" if not observed else "observed_run_only"},
+        "broker_errors":{"state":"unavailable"},"latency":{"state":"unavailable"},
+        "emergency":{"stop_requested":stop_requested is True,
+                     "worker_acknowledged":None,"account_latch":"unavailable"},
+        "execution_eligible":False
+    }
+
+
 class RunDiagnosticsMixin:
     def create_run_share(self,token,b):
         run_id=uid(b["run_id"]);name=username(b["recipient"])
@@ -164,6 +193,7 @@ class RunDiagnosticsMixin:
                     feed["last_observed_second"]=_candle(cached.get("last_observed_second"),1000)
             except (Denied,ValueError,KeyError):
                 pass
+            feed["data_state"]="not_authorized" if not allowed else ("observed" if feed["bars"] or feed["current"] else "unavailable")
             result={**_metadata(grant),"execution_mode":"live","instrument":row["instrument"],
                     "status":row["status"],"checkpoint_version":row["version"],
                     "updated_at":row["updated_at"].isoformat(),"session_day":row["session_day"],
@@ -171,6 +201,7 @@ class RunDiagnosticsMixin:
                     "execution":{**_fields(evidence,("source","state","recorded_attempts","realized_gross","fees_included")),
                                  "pending_count":len(evidence["pending_bindings"]),"legs":legs,
                                  "dispatch_states":list(evidence["dispatch_states"].values())},
+                    "monitor":shared_run_monitor(evidence,row["stop_requested"]),
                     "markers":markers,"markers_truncated":chart["markers_truncated"],
                     "signals":{"state":"unavailable","items":[]},
                     "feed":feed,"strategy":dict(strategy) if strategy is not None else None,
