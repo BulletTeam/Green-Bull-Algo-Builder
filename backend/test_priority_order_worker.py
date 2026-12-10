@@ -237,4 +237,26 @@ os._exit(0)
             w.close()
 
 
+
+class ObservationRiskIsolationTests(unittest.TestCase):
+    def test_observation_snapshot_cannot_clear_emergency_latch(self):
+        from observation_candles import ObservationCandles
+        start=1796200000000
+        candle=ObservationCandles('fixture','nse_cm','2885',60,
+                                  session_bounds=lambda _: (start,start+600000))
+        owner,account=uuid4(),uuid4()
+        worker=PriorityOrderWorker(owner,account,max_quantity=10,max_gross='1000',clock=lambda:1000000000)
+        self.addCleanup(worker.close)
+        worker.emergency_stop()
+        for offset,price in ((1,'100'),(61000,'80'),(181000,'130')):
+            candle.push(dict(source='fixture',segment='nse_cm',token='2885',
+                             broker_time_ms=start+offset,ltp=price,execution_eligible=False))
+            observation=candle.snapshot()
+            self.assertFalse(observation['execution_eligible'])
+            self.assertTrue(worker.metrics()['emergency_latched'])
+        self.assertEqual(candle.snapshot()['unobserved_buckets_before'],1)
+        intent=Intent(owner,account,uuid4(),'TEST','NSE','buy',2,'100')
+        with self.assertRaisesRegex(ValueError,'unavailable'):
+            worker.submit(replace(intent,priority=0))
+
 if __name__=='__main__':unittest.main()
