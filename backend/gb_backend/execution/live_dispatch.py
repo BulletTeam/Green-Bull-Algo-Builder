@@ -164,6 +164,7 @@ def validate_certified_limit(report,account,candidate,now):
     if (not isinstance(account,UUID) or not isinstance(candidate,dict)
             or not isinstance(candidate.get("contract"),dict)
             or not candidate["contract"] or candidate.get("side") not in ("buy","sell")
+            or ("product" in candidate and candidate["product"]!="MIS")
             or type(candidate.get("quantity")) is not int
             or not 1<=candidate["quantity"]<=999999999):
         raise Denied("execution_preflight_not_certified")
@@ -219,6 +220,19 @@ def _authorize_entry_stress(c,owner,attempt,report,now):
         raise Denied(decision["blockers"][0])
 
 
+def _reserved_limit_candidate(attempt):
+    """Preflight margin and account-risk evidence currently covers FNO MIS only.
+
+    Reject any other reserved product BEFORE a durable dispatch claim. A valid
+    reconciliation binding for NRML/CASH is not evidence of dispatch support.
+    """
+    terms=attempt["terms"]
+    if terms.get("segment")!="FNO" or terms.get("product")!="MIS":
+        raise Denied("execution_product_not_certified")
+    return dict(contract=attempt["contract"],side=terms["side"],
+                quantity=terms["quantity"],product=terms["product"])
+
+
 def _authorize_reserved_submission(c,owner,attempt_id,report,now):
     from .pg_order_lifecycle import require_active_live_run,read_live_run_state,live_account_risk_scope
     attempt=read_live_attempt(c,owner,attempt_id)
@@ -227,7 +241,7 @@ def _authorize_reserved_submission(c,owner,attempt_id,report,now):
     if local.date().isoformat()!=terms["session_day"]:
         raise Denied("dispatch_session_changed")
     if not 555<=local.hour*60+local.minute<930:raise Denied("outside_regular_session")
-    candidate=dict(contract=attempt["contract"],side=terms["side"],quantity=terms["quantity"])
+    candidate=_reserved_limit_candidate(attempt)
     if not isinstance(report,dict) or report.get("depth_source")!="groww_sdk_market_depth":
         raise Denied("execution_depth_source_unverified")
     proof=validate_certified_limit(report,attempt["account_id"],candidate,now)
@@ -306,8 +320,7 @@ def _active_groww_transport(auth,owner,attempt_id,account,terms,action,report=No
         def clock():
             now=auth.groww_sessions.clock()
             if action=="submit":
-                validate_certified_limit(report,account,dict(contract=attempt["contract"],
-                    side=terms["side"],quantity=terms["quantity"]),now)
+                validate_certified_limit(report,account,_reserved_limit_candidate(attempt),now)
             return now
         with requests.Session() as session:
             session.trust_env=False
