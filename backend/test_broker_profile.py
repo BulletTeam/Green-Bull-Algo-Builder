@@ -103,4 +103,19 @@ class Tests(unittest.TestCase):
             adapter.return_value.submit.assert_not_called()
             adapter.return_value.cancel.assert_not_called()
 
+
+    def test_broker_vault_scope_and_authenticated_invalid_payload(self):
+        from uuid import uuid4
+        from broker_vault import encrypt_token,decrypt_profile,scope
+        from credential_vault import seal
+        owner,account=uuid4(),uuid4()
+        key=b"x"*32
+        blob=encrypt_token(key,owner,account,"dhan","fixture")
+        self.assertEqual(decrypt_profile(key,owner,account,"dhan",blob),{"access_token":"fixture"})
+        for u,a,p in ((uuid4(),account,"dhan"),(owner,uuid4(),"dhan"),(owner,account,"upstox"),
+                       (owner,account,"reserved"),("bad:owner",account,"dhan")):
+            with self.assertRaises(ValueError):decrypt_profile(key,u,a,p,blob)
+        forged=seal(key,scope(owner,account,"groww"),{"access_token":"bad\nheader"})
+        with self.assertRaises(ValueError):decrypt_profile(key,owner,account,"groww",forged)
+
 if __name__=='__main__': unittest.main()
