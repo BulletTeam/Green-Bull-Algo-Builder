@@ -435,7 +435,8 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
             bound_ops=get_ops if request.method=='GET' else post_ops if request.method=='POST' else {}
             account_bound=path in bound_ops and (
                 path in {'/api/workspace/strategies','/api/workspace/holdings','/api/workspace/brokers',
-                         '/api/workspace/trading/runs','/api/workspace/instrument/research','/api/workspace/research',
+                         '/api/workspace/trading/runs','/api/workspace/trading/templates','/api/workspace/trading/chart',
+                         '/api/workspace/instrument/research','/api/workspace/research',
                          '/api/workspace/strategies/save','/api/workspace/strategies/export',
                          '/api/workspace/backtest/coverage','/api/workspace/backtest/saved','/api/workspace/backtest/payoff',
                          '/api/workspace/gb-ai/command'}

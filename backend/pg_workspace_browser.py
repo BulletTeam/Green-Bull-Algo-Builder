@@ -188,6 +188,24 @@ def _quant_scanner(browser, origin, alice, bob):
         if bound["state"]!="verified":
             expect(p.locator("#quantResultsReport")).to_contain_text("Available trading days: unavailable")
             expect(p.locator("#quantResultsReport").get_by_role("button",name="Run historical backtest")).to_be_disabled()
+        p.locator("#quantNavLibrary").click()
+        with p.expect_response(lambda r:r.url==origin+"/api/workspace/trading/templates") as templates:
+            entry.get_by_role("button",name="Select for Paper / Live",exact=True).click()
+        assert templates.value.ok and templates.value.request.header_value("x-gb-principal")==alice_uid
+        expected=[v for v in templates.value.json()["items"] if v["strategy_id"]==saved_strategy["strategy_id"]]
+        assert len(expected)==1 and expected[0]["snapshot_hash"]==saved_strategy["snapshot_hash"]
+        expect(p.locator("#t-paper")).to_be_visible()
+        with p.expect_response(lambda r:r.url==origin+"/api/workspace/strategies/review") as review:
+            p.locator("#quantRunReview").click()
+        assert review.value.ok,review.value.text()
+        assert review.value.request.post_data_json=={"strategy_id":saved_strategy["strategy_id"],"snapshot_hash":saved_strategy["snapshot_hash"]}
+        assert review.value.json()["execution_eligible"] is False
+        expect(p.locator("#quantRunReviewDetail")).to_contain_text("2 legs")
+        with p.expect_response(lambda r:r.url==origin+"/api/workspace/trading/runs") as rec:
+            p.locator("#quantRunMode").select_option("live")
+        assert rec.value.ok and rec.value.json()["live_orders_enabled"] is False
+        expect(p.locator("#quantRunStatus")).to_contain_text("saved live checkpoints")
+        assert not [r for r in requests if r.endswith(("/trading/live-start","/trading/start","/trading/reconcile"))]
         p.locator("#quantNavBuilder").click()
         p.locator("#builderName").fill("Local draft edit")
         p.locator("#builderLibrary").select_option(saved_strategy["strategy_id"])
