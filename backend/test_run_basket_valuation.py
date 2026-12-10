@@ -106,3 +106,16 @@ class SharedRunMonitorTests(unittest.TestCase):
         self.assertTrue(out["emergency"]["stop_requested"])
         self.assertIsNone(out["emergency"]["worker_acknowledged"])
         self.assertNotIn("secret-",str(out))
+
+    def test_unrecognized_order_labels_and_invalid_gross_are_never_shared(self):
+        from gb_backend.workspace.run_diagnostics import shared_run_monitor
+        evidence=dict(legs=[{"remaining_quantity":2}],pending_bindings=[],
+            dispatch_states={"private-order":"private broker failure"},
+            cancel_states={"private-cancel":{"state":"private cancel runtime"}},recorded_attempts=1,
+            state="complete",realized_gross="private number",fees_included=False)
+        out=shared_run_monitor(evidence,False)
+        self.assertEqual(out["orders"]["dispatch_counts"],{"unavailable":1})
+        self.assertEqual(out["orders"]["cancel_counts"],{"unavailable":1})
+        self.assertEqual(out["pnl"]["state"],"unavailable")
+        self.assertIsNone(out["pnl"]["realized_gross"])
+        self.assertNotIn("private",str(out))
