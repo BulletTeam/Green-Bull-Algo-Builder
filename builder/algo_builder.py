@@ -5636,6 +5636,18 @@ _DC_GROUPS = {'gb_exchange.db': ('exchange_jobs', 'SELECT status,count(*) FROM r
               'gb_shareholding.db': ('filing_jobs', 'SELECT status,count(*) FROM shp_filings GROUP BY status')}
 
 
+def dc_legacy_denial():
+    """A loopback peer is not an authenticated private-desk owner.
+
+    The standalone Builder has no trusted identity principal; central
+    coverage belongs to the HTTPS Desk Admin. Local scheduler functions
+    remain internal operator utilities, never legacy browser authority.
+    """
+    return {'error': 'admin_authentication_required',
+            'detail': 'Open the authenticated Desk Admin Control Centre.',
+            'state': 'unauthorized'}
+
+
 def dc_home():
     source = DATA.get('src') or {}
     return _DCPath(source.get('db_dir') or _dc_os.environ.get('GB_HOME') or _DCPath.home()/'greenbull-data').expanduser().resolve()
@@ -16295,31 +16307,18 @@ class BuilderRequestHandler(BaseHTTPRequestHandler):
             return self._json({"error": str(e)}, 500)
 
 
-# Restrict the market-data control surface to the local browser, and POST only.
+# The legacy Builder has no authenticated owner identity.
+# Keep this boundary closed even for same-origin localhost requests.
 class DataCenterRequestHandler(BuilderRequestHandler):
     def do_GET(self):
-        if self.path != '/api/data-center/status':
-            return super().do_GET()
-        if not dc_local_request(self.client_address[0], self.headers.get('Host', '')):
-            return self._json({'error': 'localhost only'}, 403)
-        return self._json(dc_summary(dc_home()))
+        if self.path.split('?', 1)[0].rstrip('/') == '/api/data-center' or self.path.startswith('/api/data-center/'):
+            return self._json(dc_legacy_denial(), 403)
+        return super().do_GET()
 
     def do_POST(self):
-        if self.path != '/api/data-center/control':
-            return super().do_POST()
-        if not dc_local_request(self.client_address[0], self.headers.get('Host', ''), self.headers.get('Origin'), True):
-            return self._json({'error': 'same-origin localhost only'}, 403)
-        try:
-            size = int(self.headers.get('Content-Length', 0))
-            if not 0 < size <= 256 or self.headers.get('Content-Type', '').split(';')[0] != 'application/json':
-                return self._json({'error': 'invalid request'}, 400)
-            body = _dc_json.loads(self.rfile.read(size))
-            if not isinstance(body, dict):
-                raise ValueError('invalid body')
-            result = dc_control(dc_home(), DATA.get('backend') or _DCPath(__file__).resolve().parent.parent/'backend', body.get('action'))
-            return self._json(result)
-        except (ValueError, OSError) as exc:
-            return self._json({'error': str(exc)[:200]}, 400)
+        if self.path.split('?', 1)[0].rstrip('/') == '/api/data-center' or self.path.startswith('/api/data-center/'):
+            return self._json(dc_legacy_denial(), 403)
+        return super().do_POST()
 # The existing Profile Hub has no login. Keep credentials on the local origin.
 class BrokerRequestHandler(DataCenterRequestHandler):
     def do_GET(self):
@@ -19012,15 +19011,15 @@ function renderDataDatasets(root) {
 
 /* ---------- Data Manager ওয়ার্কস্পেস (৬ ট্যাব) ---------- */
 const DMS = {tab: 'ds'};
-const DMT = [['dc', 'Data Center', 'data'], ['ds', 'Datasets', 'data'], ['qa', 'Quality', 'shield'], ['pv', 'Providers', 'globe'], ['st', 'Storage', 'wallet'], ['io', 'Import / Export', 'paper'], ['lg', 'Logs & Symbols', 'bell']];
+const DMT = [['ds', 'Datasets', 'data'], ['qa', 'Quality', 'shield'], ['pv', 'Providers', 'globe'], ['st', 'Storage', 'wallet'], ['io', 'Import / Export', 'paper'], ['lg', 'Logs & Symbols', 'bell']];
 const dmApi = (p, b) => api('/api/dm/' + p, b);
 const fmtB = n => n > 1e9 ? (n / 1e9).toFixed(2) + ' GB' : n > 1e6 ? (n / 1e6).toFixed(1) + ' MB' : (n / 1e3).toFixed(0) + ' KB';
 async function renderData() {
   const root = $('#t-data'); root.innerHTML = ''; if (!META) return;
+  if (!DMT.some(([key]) => key === DMS.tab)) DMS.tab = 'ds';
   const body = h('div', {});
   root.append(h('div', {class: 'seg'}, DMT.map(([k, l, i]) => h('button', {class: DMS.tab === k ? 'on' : '', html: ic(i) + '<span>' + l + '</span>', on: {click: () => { DMS.tab = k; renderData(); }}}))), body);
   try {
-    if (DMS.tab === 'dc') { await dcRender(body); return; }
     if (DMS.tab === 'ds') { const box = h('div', {}); body.append(box); renderDataDatasets(box); return; }
     if (DMS.tab === 'qa') {
       const r = await dmApi('health'); if (!r.loaded) return body.append(emptyState('ডেটা লোড নেই', 'Datasets ট্যাবে ডেটা লোড করুন'));
@@ -19056,43 +19055,14 @@ async function renderData() {
     }
   } catch (e) { body.append(emptyState('ডেটা পাওয়া যায়নি', String(e))); }
 }
-/* Data Center rendering, called directly by the Data Manager. */
-async function dcFetch(path, action) {
-  const opts = action ? {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({action})} : {};
-  const res = await fetch('/api/data-center/' + path, {...opts, cache:'no-store'});
-  const data = await res.json();
-  if (!res.ok || data.error) throw new Error(data.error || 'HTTP ' + res.status);
-  return data;
-}
+/* Central Data Centre is an authenticated Desk Admin capability.
+ * The standalone Builder intentionally has no central-data authority.
+ * Retain a safe fallback for old navigation state or callers.
+ */
 async function dcRender(body) {
-  const format = n => n == null ? '—' : Number(n).toLocaleString('en-IN');
-  body.replaceChildren(h('div', {class:'note'}, 'Data Center loading…'));
-  try {
-    const r = await dcFetch('status');
-    if (!body.isConnected) return;
-    const state = r.pause_requested ? 'Pause requested / paused' : r.running === true ? 'Scheduler lock active' : r.running === false ? 'Not running' : 'Unknown';
-    const msg = h('div', {class:'note'}, 'Pause stops new batches after the active batch finishes. Exit status is not proof of data coverage.');
-    const controls = ['start','pause','resume'].map(action => h('button', {class:'btn', on:{click:async e=>{
-      e.currentTarget.disabled = true;
-      try { const x = await dcFetch('control',action); msg.textContent = x.state; }
-      catch(err) { msg.textContent = String(err); }
-      finally { setTimeout(()=>{if(body.isConnected) dcRender(body);},1000); }
-    }}}, action[0].toUpperCase()+action.slice(1)));
-    controls.push(h('button',{class:'btn',on:{click:()=>dcRender(body)}},'Refresh'));
-    const kpi = (label,value) => h('div',{class:'kpi'},h('small',{},label),h('b',{},value));
-    const table = (headers,rows) => h('div',{class:'card tbl'},h('table',{},h('thead',{},h('tr',{},headers.map(v=>h('th',{},v)))),h('tbody',{},rows.map(row=>h('tr',{},row.map(v=>h('td',{},v)))))));
-    const countLabels = {exchange_eod_rows:'Exchange EOD records',delivery_rows:'NSE delivery records',corporate_action_events:'Corporate action events',active_stocks:'NSE active stocks',stocks_with_prices:'Stocks with Yahoo prices',equity_candles:'Equity daily candles',financial_snapshots:'Financial snapshots',dhan_series:'Dhan series',dhan_candles:'Dhan candles',shareholding_filings:'Shareholding filings',stored_xbrl:'Stored XBRL',normalized_facts:'Normalized facts',calendar_days:'Calendar days',gap_candidates:'Gap candidates',upstox_spot_candles:'Upstox spot candles',upstox_futures_candles:'Upstox futures candles',upstox_contracts:'Upstox option contracts',upstox_option_candles:'Upstox option candles'};
-    const universe = r.metrics.active_stocks, covered = r.metrics.stocks_with_prices;
-    const coverage = universe > 0 && covered != null ? (100*covered/universe).toFixed(1)+'% (any price history)' : '—';
-    body.replaceChildren(h('div',{class:'h2'},'GREEN BULL DATA CENTER'),h('div',{class:'card',style:'padding:12px'},h('b',{},state),h('div',{class:'frow'},controls),msg),
-      h('div',{class:'kpirow'},kpi('Free storage',r.free_bytes==null?'—':fmtB(r.free_bytes)),kpi('Universe coverage',coverage),kpi('Database files',format(r.files.length))),
-      h('div',{class:'note'},'Dhan credential: '+(r.tokens.dhan?'present (not verified)':'missing')+' · Upstox credential: '+(r.tokens.upstox?'present (not verified)':'missing')),
-      h('div',{class:'h2'},'Stored data'),table(['Dataset','Records'],Object.entries(countLabels).map(([k,label])=>[label,format(r.metrics[k])])),
-      h('div',{class:'h2'},'Database storage'),table(['Database','Size incl. WAL'],r.files.map(f=>[f.name,fmtB(f.bytes)])),
-      h('div',{class:'h2'},'Job status'),table(['Source','Status','Count'],Object.entries(r.groups).flatMap(([k,v])=>v?Object.entries(v).map(([s,n])=>[k,s,format(n)]):[[k,'unknown','—']])),
-      h('div',{class:'h2'},'Last scheduler stages'),table(['Stage','Last result','Time'],Object.entries(r.stages).map(([k,v])=>[k,v.status,new Date(v.at*1000).toLocaleString()])),
-      h('div',{class:'note'},r.errors.length?'Some counts unavailable or timed out: '+r.errors.join(', '):'— means no verified count; no synthetic statistics.'));
-  } catch(e) { if(body.isConnected) body.replaceChildren(h('div',{class:'note'},String(e)),h('button',{class:'btn',on:{click:()=>dcRender(body)}},'Retry')); }
+  if (!body || !body.isConnected) return;
+  body.replaceChildren(h('div',{class:'note',role:'status'},
+    'Central Data Centre requires an authenticated owner. Open the HTTPS Desk Admin Control Centre.'));
 }
 /* ---------- Optimize: 2D Heatmap ও 1D স্টেবিলিটি কার্ভ ---------- */
 let HMM = 'net';

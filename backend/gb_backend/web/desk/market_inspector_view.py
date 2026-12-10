@@ -65,6 +65,7 @@ function marketTable(host,columns,rows){
  table.append(body);wrap.append(table);host.append(wrap);
 }
 function marketOverview(host,r){
+ if($('admin').hidden)return;
  const h=r.source_health;
  if(h){
   host.append(node('h4','Source scheduler health'),node('p',h.note),
@@ -94,11 +95,17 @@ function marketRangeText(ranges){
  return ranges.map(([a,b])=>time(a)+'–'+time(b)).join(', ')||'None';
 }
 function marketExport(host,name,r){
+ if($('admin').hidden)return;
+ const gen=epoch;
  const b=node('button','Export exact JSON evidence');b.type='button';
- b.onclick=()=>scanDownloadBlob(name,new Blob([JSON.stringify(r,null,2)],{type:'application/json'}));
+ b.onclick=()=>{
+  if(gen!==epoch||$('admin').hidden||!b.isConnected||!host.contains(b))return;
+  scanDownloadBlob(name,new Blob([JSON.stringify(r,null,2)],{type:'application/json'}));
+ };
  host.append(node('p','Evidence SHA-256 '+r.evidence_sha256),b);
 }
 function marketInspectRender(host,r){
+ if($('admin').hidden)return;
  host.append(node('p',r.method),node('p','Read at '+r.read_at+' · stored only'));
  for(const x of r.items){
   const details=node('details','');details.className='market-inspector-details';details.open=true;
