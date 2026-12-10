@@ -24,6 +24,14 @@ One canonical authority per capability; no production migration, secrets, fabric
 
 **Readiness:** inventory and all unchecked acceptance conditions mapped; A01 has executable contracts. Other ownership paths and batches below are audit candidates, not approved final per-file contracts. Static call edges are lexical/import evidence, not proof of authenticated runtime reachability. Complete semantic contracts and branch review before freezing the roadmap. Do not equate this draft with Phase 0 completion.
 
+## Broker integration coding rule — 2026-12-08
+
+The [shared execution rule in the Master Blueprint](MASTER_BLUEPRINT.md#shared-execution-core-broker-adapters-only-owner-decision-2026-12-08) applies to Kotak, Groww, Upstox, Dhan and any future broker. Before writing a broker file, audit the existing common dispatch, risk, account binding, order ledger, and reconciliation modules and the target adapter. Assign each requirement to its existing owning file. Write a provider-specific file only for a genuine API/session/protocol or capability difference; this is not permission to clone an engine or to move all logic into one large base file.
+
+1. Prove that the owner-selected saved execution account resolves to the correct registered adapter, independently of the market-data source. Block missing, mismatched, or uncertified routes; do not fall back to another broker.
+2. Reuse the same risk checks, claim/submit/cancel coordination, ledger, fill handling, and uncertain-outcome recovery. For Kotak, connect only native API/session and response handling to those existing contracts; preserve every Live gate.
+3. Reuse shared contract tests and add only broker wire-shape/capability fixtures. Cover exact account routing, reject/partial fill/cancel, timeout without resend and read-only recovery. Validate and push each finished file before touching the next. Exact-head CI and separately authorized runtime evidence remain release gates; no real order is sent in development.
+
 ## Open PR reuse / supersession decisions
 
 | PR | Exact head | Decision before implementation |

@@ -198,12 +198,18 @@ Each typed Lab has a persistent top-of-workspace master selector, even when its 
 
 ## 10 — Paper and Live Trading
 
+### Shared execution core; broker adapters only (owner decision, 2026-12-08)
+
+This is a coding rule, not additional feature scope. Keep one shared Paper/Live execution core for strategy evaluation, payoff and risk/reward, basket progression, risk and limits, order intents and dispatch, a durable order/fill ledger, duplicate prevention, and reconciliation/recovery. Paper supplies its simulated execution adapter. Live resolves the owner's explicitly selected, saved execution account on the run and uses its registered broker adapter; data-provider selection is independent. Missing, mismatched, unsupported, or uncertified routes stop before an order is sent. Never retry an uncertain submission by sending another order; reconcile the original attempt. Never silently switch brokers.
+
+Per-broker code is limited to API-specific auth/session and wire translation: native instrument identifiers and constraints, account/quote/depth/margin observations, submit/cancel, order and fill status, and explicit broker capability/transport requirements. Adapters return normalized facts to the common engine; they do not own payoff, risk policy, dispatch decisions, or a second ledger/retry engine. Reuse the existing shared modules and adapters before adding files. Test the shared lifecycle once with reusable fixtures and test each adapter's actual wire contract separately. Kotak is the first Live integration priority; existing Live gates and owner-authorized broker evidence still apply.
+
 - [x] **GB-10-01** — One Trading page with Paper/Live mode selector and shared feature layout.
 - [ ] **GB-10-02** — One strategy evaluator, risk and basket lifecycle; only execution adapters differ; parity tests for identical input/event fixtures.
 - [ ] **GB-10-03** — Immutable owner/run/mode/account/route/revision binding and independently chosen data, backup data and execution accounts.
 - [ ] **GB-10-04** — Server-owned concurrent strategy lifecycle, independent of app/logout; durable checkpoint, restart and reconciliation.
 - [ ] **GB-10-05** — Paper simulated acknowledgement/fill lifecycle with realistic provenance and no real order sends.
-- [ ] **GB-10-06** — Live actual order ledger with durable claim, idempotency, acknowledgement versus confirmed fill, partial fills, reject/cancel and uncertain-order recovery.
+- [ ] **GB-10-06** — Live actual order ledger with durable claim, idempotency, acknowledgement versus confirmed fill, partial fills, reject/cancel and uncertain-order recovery. The ledger, claim and recovery rules are shared across brokers; the chosen adapter supplies normalized responses.
 - [ ] **GB-10-07** — Full multi-leg/multi-case parity: strike selection, next expiry, partial booking, roll, hedge, SL/TP, re-entry and dynamic adjustments.
 - [ ] **GB-10-08** — Exact account/instrument/tick/lot/freeze mapping, margin, depth freshness, exposure, daily loss, spread and kill switch.
 - [ ] **GB-10-09** — Run monitor: orders, positions, P&L, signals, actual trades, broker errors, latency, reconciliation and emergency stop.
@@ -213,7 +219,7 @@ Each typed Lab has a persistent top-of-workspace master selector, even when its 
 ## 11 — Broker accounts and portfolio
 
 - [ ] **GB-11-01** — Six extensible broker slots; Dhan, Upstox, Kotak Neo, Groww and two reserved slots.
-- [ ] **GB-11-02** — Owner-authorized independent account selection with per-strategy overrides; no hardcoded pairing or silent fallback.
+- [ ] **GB-11-02** — Owner-authorized independent account selection with per-strategy overrides; no hardcoded pairing or silent fallback. The selected saved execution account selects an adapter, never a separate engine.
 - [ ] **GB-11-03** — Encrypted account-scoped credential vault and broker-rule-compliant built-in TOTP.
 - [ ] **GB-11-04** — Daily/expiry-based connection reuse; no repeated authentication on normal app login; safe renewal and reconciliation.
 - [ ] **GB-11-05** — Dhan account/catalog/feed/portfolio and certified order adapter integration.
