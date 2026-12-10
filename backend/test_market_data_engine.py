@@ -224,3 +224,19 @@ class Tests(unittest.TestCase):
             self.start(Feed([(T,100)]),attempts=1,retry_ms=retry)
             self.assertTrue(until(self.chart))
             self.assertTrue(self.e.stop(self.key,REV))
+
+    def test_chart_snapshot_explicit_states_and_nonblocking_history(self):
+        def read(token='2885'):
+            return self.e.chart_snapshot(self.key,REV,'nse_cm',token,60000)
+        self.assertEqual(read()['state'],'inactive')
+        self.start(Feed([(T,100)]))
+        self.assertTrue(until(lambda:read()['state']=='available'))
+        self.assertEqual(read()['source_time_ms'],T)
+        self.assertFalse(read()['execution_eligible'])
+        self.assertEqual(read('not-subscribed')['state'],'missing')
+        history=self.e.histories[self.key][1]
+        with history.lock:
+            self.assertEqual(read()['state'],'pending')
+        self.assertTrue(until(lambda:read()['state']=='available'))
+        self.assertTrue(self.e.stop(self.key,REV))
+        self.assertEqual(read()['state'],'inactive')
