@@ -48,10 +48,20 @@ def _signed_in_strategy_builder(browser, origin):
         page.goto(origin+"/strategy-builder")
         expect(page.locator("#status")).to_contain_text("Workspace-এ ফিরে সাইন ইন করো।")
         expect(page.locator("#builderEditor")).to_be_hidden()
+        startup_url=origin+"/api/workspace/quant-lab/startup"
+        assert context.request.get(startup_url).status==401
         for who, ctx in (("alice",context),("bob",other)):
             login=ctx.request.post(origin+"/api/auth/login",headers={"Origin":origin},
                                    data={"username":who,"password":"ci-fixture-password-123"})
             assert login.ok,login.text()
+            startup=ctx.request.get(startup_url)
+            assert startup.ok,startup.text()
+            ready=startup.json()
+            assert ready["product"]=="Green Bull The Quant Analysis Lab"
+            assert ready["session"]["username"]==who
+            assert [row["instrument"] for row in ready["spot"]]==["BN","FIN","N50","SEN"]
+            assert all(row["coverage_verified"] is False for row in ready["spot"])
+            assert ready["execution_eligible"] is False
         page.goto(origin)
         page.get_by_role("link",name="Strategy Builder",exact=True).click()
         expect(page.locator("#builderPrincipal")).to_contain_text("alice")

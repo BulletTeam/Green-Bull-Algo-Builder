@@ -297,8 +297,8 @@ window.addEventListener('pageshow',async e=>{
 """
 
 @lru_cache(maxsize=1)
-def builder_javascript():
-    """Serve the exact inputs and controls used by the existing Builder."""
+def builder_rule_metadata():
+    """Use one copy of the original Quant Analysis Lab rule definitions."""
     settings = runpy.run_path(str(_BUILDER_ROOT / "src_py/40_settings.py"),
                               init_globals={"BASE_TF": 1, "copy": copy})
     indicators = ast.parse((_BUILDER_ROOT / "src_py/20_indicators.py").read_text(encoding="utf-8"))
@@ -308,8 +308,14 @@ def builder_javascript():
                and node.targets[0].id in {"SOURCES", "OPS"}}
     if choices.keys() != {"sources", "ops"}:
         raise ValueError("Builder rule metadata is incomplete")
-    metadata = dict(choices, defaults=settings["default_settings"](), case=settings["default_case"](),
-                    slot=settings["slot"](), case_templates=settings["case_templates"]())
+    return dict(choices, defaults=settings["default_settings"](), case=settings["default_case"](),
+                slot=settings["slot"](), case_templates=settings["case_templates"]())
+
+
+@lru_cache(maxsize=1)
+def builder_javascript():
+    """Serve the exact inputs and controls used by the existing Builder."""
+    metadata = builder_rule_metadata()
     core = (_BUILDER_ROOT / "ui/js/00_core.js").read_text(encoding="utf-8")
     controls = (_BUILDER_ROOT / "ui/js/10_build.js").read_text(encoding="utf-8")
     # Document-local draft tracking; platform mutation remains owner-scoped.
