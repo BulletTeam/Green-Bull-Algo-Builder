@@ -61,6 +61,14 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
         post_ops['/api/admin/data-center/derivatives/bars']=('derivative_archive_bars',{'series_id','first','last','as_of','after'})
         post_ops['/api/admin/data-center/derivatives/receipt']=('derivative_archive_receipt',{'digest'})
 
+    desk_ai={}
+    if operational and all(hasattr(auth,k) for k in ('workspace','gb_ai_command','instrument_research')):
+        from .desk_gb_ai import desk_ai_request
+        desk_ai={f'/api/workspace/gb-ai/{op}':op for op in ('query','history','forget')}
+        if hasattr(auth,'_stored_instrument_research'):
+            desk_ai.update({f'/api/workspace/gb-ai/{op}':op for op in ('blind-lock','blind-reveal','blind-forget')})
+            desk_ai['/api/admin/gb-ai/blind-research']='blind-audit'
+
     if operational and hasattr(auth,'gb_ai_command'):
         post_ops['/api/workspace/gb-ai/command']=('gb_ai_command',{'command','context'})
 
@@ -365,6 +373,8 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
                         finally:stream_slots.release()
                 return BoundedChartResponse(frames(),media_type='application/x-ndjson',
                     headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','X-Accel-Buffering':'no'})
+            if path in desk_ai:
+                return response(await run_in_threadpool(desk_ai_request,auth,token,desk_ai[path],body))
             if operational and path in post_ops:
                 method,keys=post_ops[path]
                 allowed=(set(body)==keys or (method=='save_holding' and set(body)==keys|{'id','revision'})
@@ -408,7 +418,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
         routes.extend([Route('/api/workspace/history',dispatch,methods=['GET']),Route('/api/workspace/history/snapshot',dispatch,methods=['GET'])])
         if operational:
             routes.extend(Route(p,dispatch,methods=['GET']) for p in get_ops)
-            routes.extend(Route(p,dispatch,methods=['POST']) for p in post_ops)
+            routes.extend(Route(p,dispatch,methods=['POST']) for p in (*post_ops,*desk_ai))
             if chart_stream_enabled:routes.append(Route(chart_stream_path,dispatch,methods=['POST']))
         routes.extend(panel_routes(origin))
     return Starlette(routes=routes,debug=False,lifespan=lifespan)

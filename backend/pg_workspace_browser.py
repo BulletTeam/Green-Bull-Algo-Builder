@@ -375,11 +375,76 @@ def exercise_browser(pools,directory,root):
             page.locator("#gbResearchOpen").click()
             expect(page.locator("#gbPanel")).to_be_visible()
             expect(page.locator("#gbContext")).to_contain_text("NSE FIXTUREA")
+            from base64 import b64decode
+            png=page.evaluate("""() => {
+                const c=document.createElement('canvas'); c.width=380;c.height=225;
+                const ctx=c.getContext('2d');
+                ctx.fillStyle='#101820';ctx.fillRect(0,0,c.width,c.height);
+                const ys=[118,112,94,82,97,101,112,104,79,65,75,90,97,82,71,48,62,77,85,66];
+                for(let i=0;i<ys.length;i++){
+                    const x=24+16*i,y=ys[i];ctx.fillStyle=i%3?'#089981':'#f23645';
+                    ctx.fillRect(x,y,1,26);ctx.fillRect(x-3,y+5,7,14);
+                }
+                return c.toDataURL('image/png').split(',')[1];
+            }""")
+            page.locator("#gbVision summary").click()
+            page.locator("#gbVisionFile").set_input_files({"name":"raw-candle-fixture.png","mimeType":"image/png","buffer":b64decode(png)})
+            page.locator("#gbVisionScan").click()
+            expect(page.locator("#gbVisionResult")).to_contain_text("Recent visible swings rise")
+            expect(page.locator("#gbVisionResult")).to_contain_text("stored market-data match are unverified")
+            expect(page.locator("#gbVisionResult canvas")).to_have_count(1)
+            page.locator("#gbClose").click()
+            expect(page.locator("#gbVisionResult")).to_be_empty()
+            page.locator("#gbResearchOpen").click()
+            expect(page.locator("#gbVisionFile")).to_have_value("")
+            page.locator("#gbBlind summary").click()
+            expect(page.locator("#gbBlindReveal")).to_be_disabled()
+            page.locator("#gbBlindCutoff").fill("2026-01-06")
+            with page.expect_request(lambda r:r.url.endswith("/api/workspace/gb-ai/blind-lock")) as locked:
+                page.locator("#gbBlindLock").click()
+            assert locked.value.post_data_json["through_day"]=="2026-01-06"
+            expect(page.locator("#gbBlindBaseline")).to_contain_text("Later data not fetched")
+            expect(page.locator("#gbBlindResult")).to_be_empty()
+            expect(page.locator("#gbBlindOwner")).to_be_hidden()
+            assert page.evaluate("""async()=>{const r=await fetch('/api/admin/gb-ai/blind-research',
+               {method:'POST',headers:{'Content-Type':'application/json'},body:'{"before":null}'});
+               return r.status===403;}""")
+            page.locator("#gbBlindThrough").fill("2026-01-07")
+            page.locator("#gbBlindReveal").click()
+            expect(page.locator("#gbBlindResult")).to_contain_text("No new observation after the cutoff")
             page.locator("#gbCommand").fill("Hey GB risk")
             page.locator("#gbSubmit").click()
             expect(page.locator("#gbResult")).to_contain_text("Historical observations only")
             expect(page.locator("#gbResult")).to_contain_text("2026-01-06")
             expect(page.locator("#gbResult")).to_contain_text("Sample max drawdown")
+            page.locator("#gbHistory summary").click()
+            page.locator("#gbHistoryLoad").click()
+            expect(page.locator("#gbHistoryStatus")).to_have_text("No saved answers.")
+            page.locator("#gbRemember").check()
+            page.locator("#gbSubmit").click()
+            expect(page.locator("#gbResult")).to_contain_text("Saved to your private history.")
+            expect(page.locator("#gbRemember")).not_to_be_checked()
+            page.locator("#gbHistoryLoad").click()
+            expect(page.locator("#gbHistoryList")).to_contain_text("Hey GB risk")
+            assert page.evaluate("async()=>{const h=await api('/api/workspace/gb-ai/history',{before:null});"
+                                 "return h.items.length===1 && !!h.items[0].context_id && h.items[0].source==='deterministic';}")
+            with browser.new_context(ignore_https_errors=True) as other:
+                foreign=other.request.post(origin+"/api/auth/login",headers={"Origin":origin},
+                    data={"username":"bob","password":"ci-fixture-password-123"})
+                assert foreign.ok
+                result=other.request.post(origin+"/api/workspace/gb-ai/history",headers={"Origin":origin},
+                    data={"before":None})
+                assert result.ok and result.json()["items"]==[]
+                assert other.request.post(origin+"/api/workspace/gb-ai/forget",headers={"Origin":origin},
+                    data={}).json()["deleted"]==0
+            page.locator("#gbHistoryLoad").click()
+            expect(page.locator("#gbHistoryList")).to_contain_text("Hey GB risk")
+            page.locator("#gbHistoryForget").click()
+            expect(page.locator("#gbHistoryList")).to_contain_text("Hey GB risk")
+            page.locator("#gbHistoryForget").click()
+            expect(page.locator("#gbHistoryStatus")).to_have_text("Saved answers removed.")
+            page.locator("#gbHistoryLoad").click()
+            expect(page.locator("#gbHistoryStatus")).to_have_text("No saved answers.")
             page.locator("#gbClose").click()
             expect(page.locator("#gbPanel")).to_be_hidden()
             page.locator("#gbBacktestOpen").click()
@@ -402,6 +467,12 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#gbResult")).to_contain_text("Liquidity & Mean Reversion")
             expect(page.locator("#gbResult")).to_contain_text("Fitted half-life")
             expect(page.locator("#gbResult")).to_contain_text("Unavailable")
+            page.locator("#gbLevels").click()
+            expect(page.locator("#gbResult")).to_contain_text("Confirmed historical swing levels")
+            expect(page.locator("#gbResult")).to_contain_text("No confirmed swing levels")
+            page.locator("#gbGaps").click()
+            expect(page.locator("#gbResult")).to_contain_text("Historical opening gap fills")
+            expect(page.locator("#gbResult")).to_contain_text("insufficient evidence for a fill rate")
             page.locator("#gbLoadJournal").click()
             expect(page.locator("#gbJournalResult")).to_contain_text("FIXTUREB")
             page.locator("#gbThroughDay").fill("2000-01-01")
@@ -561,6 +632,29 @@ def exercise_browser(pools,directory,root):
             page.locator("#dockCanvas .dock-panel").filter(has=page.get_by_text("Relative Strength Matrix",exact=True)).get_by_role("button",name="Close",exact=True).click()
             page.locator("#dockTools").get_by_role("button",name="Market Microscope",exact=True).click()
             expect(page.locator("#dockCanvas")).to_contain_text("OHLC anatomy")
+            canvas=page.locator("#dockCanvas .dock-panel")
+            initial_panel_count=canvas.count()
+            page.locator("#gbLauncher").click()
+            page.locator("#gbCopilot summary").click()
+            page.locator("#gbCopilotList").click()
+            page.locator("#gbCopilotTool").select_option(label="Market Microscope · 1")
+            page.locator("#gbCopilotMember").select_option("NSE:FIXTUREB")
+            with page.expect_request(lambda r:r.url.endswith("/api/workspace/labs/evidence") and
+                                     len(r.post_data_json["members"])==1) as receipt_request:
+                page.locator("#gbCopilotRead").click()
+            assert receipt_request.value.post_data_json["members"][0]["symbol"]=="FIXTUREB"
+            expect(page.locator("#gbCopilotResult")).to_contain_text("Evidence SHA-256")
+            expect(page.locator("#gbCopilotResult")).not_to_contain_text("FIXTUREA")
+            expect(canvas).to_have_count(initial_panel_count)
+            page.get_by_role("button",name="Apply new research note",exact=True).click()
+            expect(canvas).to_have_count(initial_panel_count+1)
+            new_note=canvas.last
+            assert "NSE:FIXTUREB" in new_note.get_by_label("Research note",exact=True).input_value()
+            assert "Evidence SHA-256" in new_note.get_by_label("Research note",exact=True).input_value()
+            page.locator("#gbClose").click()
+            expect(page.locator("#gbCopilotResult")).to_be_empty()
+            new_note.get_by_role("button",name="Close",exact=True).click()
+            expect(canvas).to_have_count(initial_panel_count)
             page.locator("#dockTools").get_by_role("button",name="What-if Comparison",exact=True).click()
             page.get_by_label("Spot shock (%)",exact=True).fill("-10")
             page.get_by_role("button",name="Compare what-if scenario",exact=True).click()
@@ -985,6 +1079,20 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#runShareCode")).to_have_value("")
             login("owner")
             expect(page.locator("#admin")).to_be_visible(timeout=15000)
+            audit=page.evaluate("async()=>await api('/api/admin/gb-ai/blind-research',{before:null})")
+            assert audit["state"]=="owner_audit" and audit["items"]==[]
+            locked=page.evaluate("""async()=>await api('/api/workspace/gb-ai/blind-lock',
+                {context:{exchange:'NSE',symbol:'FIXTUREA'},through_day:'2026-01-06'})""")
+            assert locked["as_of"]=="2026-01-06" and len(locked["evidence_sha256"])==64
+            revealed=page.evaluate("""async id=>{try{await api('/api/workspace/gb-ai/blind-reveal',
+                {receipt_id:id,through_day:'2026-01-07'});return 'unexpected_result';}
+                catch(e){return e.message;}}""",locked["receipt_id"])
+            assert revealed=="no_new_blind_observation"
+            page.locator("#gbBlindAudit").click()
+            expect(page.locator("#gbBlindAuditRows")).to_contain_text(locked["evidence_sha256"])
+            audit=page.evaluate("async()=>await api('/api/admin/gb-ai/blind-research',{before:null})")
+            assert len(audit['items'])==1 and audit['items'][0]['event']=='blind_lock'
+            assert audit['items'][0]['summary']['digest']==locked["evidence_sha256"]
             expect(page.locator("#guardianStatus")).to_contain_text("Observer: observed")
             expect(page.locator("#guardianChecks article")).to_have_count(9)
             expect(page.locator("#guardianChecks")).to_contain_text("Prepared research math")
