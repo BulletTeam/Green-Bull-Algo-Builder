@@ -34,6 +34,32 @@ class TestLiveReconciliation(unittest.TestCase):
             self.assertEqual([x.args[0] for x in self.auth.reconcile_saved_live_attempt.call_args_list],
                              [self.a,self.b,self.a])
             self.assertEqual(lookup.call_args.args[-1],self.attempt)
+    def test_heartbeat_reports_stalled_and_refuses_overlapping_cycle(self):
+        tick=[100.]
+        self.worker._monotonic=lambda:tick[0]
+        def observed():
+            self.assertEqual(self.worker.health()["state"],"processing")
+            self.assertEqual(self.worker._supervised_cycle("readonly",lambda:"unexpected"),"busy")
+            tick[0]+=self.worker.interval+61
+            self.assertEqual(self.worker.health()["state"],"stalled")
+            return "observed"
+        self.assertEqual(self.worker._supervised_cycle("readonly",observed),"observed")
+        self.assertEqual(self.worker.health()["state"],"idle")
+        self.assertEqual(self.worker.health()["last_outcome"],"observed")
+        self.assertEqual(self.worker.health()["failures"],0)
+
+    def test_recovery_exception_summary_never_exports_broker_details(self):
+        def fail():
+            raise RuntimeError("private user and broker response")
+        with self.assertLogs("gb_backend.execution.live_reconciliation",level="WARNING"):
+            self.assertEqual(self.worker._supervised_cycle("readonly",fail),"unavailable")
+        health=self.worker.health()
+        self.assertEqual((health["last_outcome"],health["failures"]),("unavailable",1))
+        self.assertNotIn("private",str(health))
+        self.assertFalse(health["live_orders_enabled"])
+        self.assertTrue(self.worker.close(timeout=0))
+        self.assertEqual(self.worker.health()["state"],"stopped")
+
     def test_empty_and_closed(self):
         with patch("gb_backend.execution.live_reconciliation.next_pending_live_attempt",return_value=None):
             self.assertEqual(self.worker.cycle(),"idle")

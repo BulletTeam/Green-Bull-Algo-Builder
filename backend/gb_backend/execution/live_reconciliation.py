@@ -5,7 +5,8 @@ fallback. Explicit service configuration enables this worker; all existing
 Live execution gates remain unchanged. PostgreSQL is the durable source.
 """
 from datetime import datetime,timezone
-from threading import Event,Thread
+from threading import Event,Lock,Thread,current_thread
+from time import monotonic
 from uuid import UUID
 from sqlalchemy import text
 from desk_auth import Denied
@@ -583,6 +584,10 @@ class LiveReconciliation:
         self.day=None
         self.stop=Event()
         self.thread=None
+        self._cycle_lock=Lock()
+        self._health_lock=Lock()
+        self._monotonic=monotonic
+        self._heartbeat=dict(phase=None,started=None,finished=None,last_outcome=None,failures=0)
 
     def _active_page(self,after):
         with self.auth.identity.transaction() as c:
@@ -739,32 +744,62 @@ class LiveReconciliation:
             return "processed"
         return "idle"
 
-    def _loop(self):
+    def health(self):
+        """Process health, not proof that a broker or a ledger is available."""
+        with self._health_lock:
+            status=dict(self._heartbeat)
+        now=self._monotonic()
+        running=status["started"] is not None and status["finished"] is None
+        age=now-status["started"] if running else None
+        stopped=self.stop.is_set() and (self.thread is None or not self.thread.is_alive())
+        state=("stopped" if stopped else "stalled" if running and age>self.interval+60 else
+               "processing" if running else "idle" if status["finished"] is not None else "not_started")
+        return dict(state=state,phase=status["phase"],cycle_age_seconds=age,
+                    last_outcome=status["last_outcome"],failures=status["failures"],
+                    live_orders_enabled=False,execution_eligible=False)
+
+    def _supervised_cycle(self,phase,callback):
+        """Serialize cycles and never retry an ambiguous operation in-place."""
         import logging
-        logger=logging.getLogger(__name__)
-        cycles=[fn for enabled,fn in ((self.reconcile_live,self.cycle),
-            (self.recover_paper,self.paper_cycle),(self.review_live,self.review_cycle)) if enabled]
-        if self.active_execution:
-            # Keep readonly recovery pacing independent of active run rotation.
-            from time import monotonic
-            due=monotonic();turn=0
-            while not self.stop.is_set():
-                try:self.active_cycle()
-                except Exception:logger.warning("Server active cycle unavailable")
-                if monotonic()>=due:
-                    try:cycles[turn]()
-                    except Exception:logger.warning("Server recovery cycle unavailable")
-                    turn=(turn+1)%len(cycles);due=monotonic()+self.interval
-                self.stop.wait(2)
-            return
+        if self.stop.is_set():
+            return "stopped"
+        if not self._cycle_lock.acquire(blocking=False):
+            return "busy"
+        try:
+            with self._health_lock:
+                self._heartbeat.update(phase=phase,started=self._monotonic(),finished=None)
+            try:
+                result=callback()
+            except Exception:
+                logging.getLogger(__name__).warning("Server recovery cycle unavailable")
+                result="unavailable"
+            # Never copy callback dicts, credentials, account identifiers or
+            # private error text into a process health response.
+            known={"stopped","idle","observed","recovered","unavailable","reviewed","processed","disabled","outside_regular_session"}
+            label=result if isinstance(result,str) and result in known else "unavailable"
+            with self._health_lock:
+                self._heartbeat.update(finished=self._monotonic(),last_outcome=label,
+                    failures=self._heartbeat["failures"]+int(label=="unavailable"))
+            return label
+        finally:
+            self._cycle_lock.release()
+
+    def _loop(self):
+        cycles=[(name,fn) for enabled,name,fn in (
+            (self.reconcile_live,"readonly",self.cycle),
+            (self.recover_paper,"paper",self.paper_cycle),
+            (self.review_live,"review",self.review_cycle)) if enabled]
+        due=self._monotonic()
         turn=0
         while not self.stop.is_set():
-            try:cycles[turn]()
-            except Exception:
-                # Never log credentials, owner IDs, raw broker errors or terms.
-                logger.warning("Server recovery cycle unavailable")
-            turn=(turn+1)%len(cycles)
-            self.stop.wait(self.interval)
+            if self.active_execution:
+                self._supervised_cycle("active",self.active_cycle)
+            if not self.active_execution or self._monotonic()>=due:
+                phase,fn=cycles[turn]
+                self._supervised_cycle(phase,fn)
+                turn=(turn+1)%len(cycles)
+                due=self._monotonic()+self.interval
+            self.stop.wait(2 if self.active_execution else self.interval)
 
     def start(self):
         if self.thread is not None or self.stop.is_set():
@@ -772,6 +807,10 @@ class LiveReconciliation:
         self.thread=Thread(target=self._loop,name="gb-live-reconciliation",daemon=True)
         self.thread.start()
 
-    def close(self):
+    def close(self,timeout=5):
+        if type(timeout) not in (int,float) or not 0<=timeout<=60:
+            raise ValueError("invalid shutdown timeout")
         self.stop.set()
-        if self.thread is not None:self.thread.join()
+        if self.thread is not None and self.thread is not current_thread():
+            self.thread.join(timeout)
+        return self.thread is None or not self.thread.is_alive()
