@@ -513,3 +513,17 @@ class TestExecutionDepth(unittest.TestCase):
         with self.assertRaises(NeoError):attach_execution_depth(quote,depth,contract,"buy",51,now)
         with self.assertRaises(NeoError):attach_execution_depth(quote,depth,contract,"buy",50,now+dt.timedelta(seconds=3))
         with self.assertRaises(NeoError):attach_execution_depth(dict(quote,ask="100.10"),depth,contract,"buy",50,now)
+
+
+class PortfolioEvidenceTests(unittest.TestCase):
+    def test_duplicate_scope_null_funds_and_overfill_rejected(self):
+        from groww_readonly import positions,margin,trades
+        pos=dict(exchange="NSE",trading_symbol="TEST",product="MIS",quantity=2)
+        with self.assertRaisesRegex(NeoError,"duplicate_position_scope"):positions({"positions":[pos,pos]},"CASH")
+        with self.assertRaises(NeoError):margin({"clear_cash":None})
+        s=Mock();s.request.return_value=ok(order_list=[dict(order(),filled_quantity=3)])
+        with self.assertRaisesRegex(NeoError,"invalid_order_fill_quantity"):orders(s,{},"CASH")
+        s.request.return_value=ok(trade_list=[dict(groww_order_id="ORDER1",groww_trade_id="FILL",segment="CASH",
+                    trading_symbol="OTHER",quantity=1,price=10)])
+        with self.assertRaisesRegex(NeoError,"unexpected_trade_scope"):
+            trades(s,{},[dict(order_id="ORDER1",segment="CASH",symbol="TEST")],True)
