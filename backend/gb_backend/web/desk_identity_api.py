@@ -18,6 +18,7 @@ from desk_auth import DEFAULT_DB, DeskAuth, Denied, SESSION_TTL
 
 COOKIE = '__Host-gb_session'
 MAX_BODY = 8192
+STRATEGY_SAVE = '/api/workspace/strategies/save'
 
 
 def unique_json_object(pairs):
@@ -444,8 +445,11 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
             if request.headers.get('content-type','').split(';')[0].strip().lower() != 'application/json':
                 return response({'error':'json_required'},415)
             raw = bytearray()
-            # Only this authorized layout write accepts a larger bounded document.
+            # Large bodies are restricted to the authenticated, bounded editors.
             body_limit=32768 if path=='/api/workspace/labs/projects/save' and operational and hasattr(auth,'save_lab_project') else MAX_BODY
+            if path==STRATEGY_SAVE and path in post_ops:
+                await run_in_threadpool(auth.me,token)
+                body_limit=132000
             if path=='/api/workspace/notifications/delivery/receipt' and path in post_ops:body_limit=18432
             if path=='/api/workspace/labs/sheet/xlsx/import' and operational and hasattr(auth,'lab_sheet_xlsx_import'):body_limit=44000
             if path=='/api/workspace/labs/attachments/create' and operational and hasattr(auth,'create_lab_attachment'):
@@ -531,6 +535,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
             if operational and path in post_ops:
                 method,keys=post_ops[path]
                 allowed=(set(body)==keys or (method=='save_holding' and set(body)==keys|{'id','revision'})
+                         or (path==STRATEGY_SAVE and set(body)==keys|{'principal_uid'} and isinstance(body['principal_uid'],str) and len(body['principal_uid'])==36)
                          or (method=='gb_ai_command' and set(body)==keys|{'through_day'})
                          or (method=='lab_financial_history' and set(body)==keys|{'through_day'})
                          or (method=='market_inspection' and set(body)==keys|{'index_source'})

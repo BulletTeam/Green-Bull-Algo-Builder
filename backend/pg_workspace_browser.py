@@ -36,6 +36,53 @@ def _notification_preferences(page):
     return pane,prefs
 
 
+def _signed_in_strategy_builder(browser, origin):
+    """Drive the same origin and two genuine account sessions on real PG."""
+    with browser.new_context(ignore_https_errors=True,viewport={"width":390,"height":844},
+                             is_mobile=True,has_touch=True) as context, \
+         browser.new_context(ignore_https_errors=True) as other:
+        page=context.new_page()
+        errors=[]
+        page.on("pageerror",lambda exc:errors.append(str(exc)))
+        page.on("dialog",lambda dialog:dialog.accept())
+        page.goto(origin+"/strategy-builder")
+        expect(page.locator("#status")).to_contain_text("Workspace-এ ফিরে সাইন ইন করো।")
+        expect(page.locator("#builderEditor")).to_be_hidden()
+        for who, ctx in (("alice",context),("bob",other)):
+            login=ctx.request.post(origin+"/api/auth/login",headers={"Origin":origin},
+                                   data={"username":who,"password":"ci-fixture-password-123"})
+            assert login.ok,login.text()
+        page.goto(origin)
+        page.get_by_role("link",name="Strategy Builder",exact=True).click()
+        expect(page.locator("#builderPrincipal")).to_contain_text("alice")
+        page.locator("#builderName").fill("Browser test · two-leg")
+        page.locator("#builderInstrument").select_option("BN")
+        page.get_by_role("button",name="➕ লেগ যোগ করুন (মাল্টি-লেগ বানান)").click()
+        expect(page.locator("#t-build")).to_contain_text("লেগ 2:")
+        with page.expect_response(lambda r:r.url.endswith("/api/workspace/strategies/save")) as saved_request:
+            page.get_by_role("button",name="Save to Secure Library").click()
+        result=saved_request.value
+        assert result.ok,result.text()
+        saved=result.json()
+        assert saved["is_public"] is False and saved["instrument"]=="BN"
+        body={"strategy_id":saved["strategy_id"]}
+        other_library=other.request.get(origin+"/api/workspace/strategies").json()
+        assert all(row["strategy_id"]!=body["strategy_id"] for row in other_library["items"])
+        assert other.request.post(origin+"/api/workspace/strategies/export",headers={"Origin":origin},data=body).status==404
+        # A same-browser account switch may not save the previous account's draft.
+        foreign=other.request.post(origin+"/api/workspace/strategies/save",headers={"Origin":origin},
+                                   data=result.request.post_data_json)
+        assert foreign.status==401,foreign.text()
+        page.locator("#builderName").fill("Uncommitted edit")
+        page.locator("#builderLibrary").select_option(saved["strategy_id"])
+        page.get_by_role("button",name="Load into Builder").click()
+        expect(page.locator("#builderName")).to_have_value("Browser test · two-leg")
+        assert page.evaluate("localStorage.getItem('ab_S2')===null")
+        assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+        assert not errors,errors
+    print("SIGNED-IN STRATEGY BUILDER PASS: same-origin editor, two legs, private save/reload, principal isolation",flush=True)
+
+
 def _workspace_chart_modes(browser,origin):
     from uuid import uuid4
 
@@ -2552,7 +2599,9 @@ def exercise_browser(pools,directory,root):
             assert "BROWSER" not in page.locator("#holdings").inner_text()
             assert not errors,errors
             logout()
-            ctx.close();browser.close()
+            ctx.close()
+            _signed_in_strategy_builder(browser,origin)
+            browser.close()
         print("PRIVATE DESK HTTPS BROWSER PASS: sign-in/out, manual holding create/edit, watchlist, write-only token, account isolation, admin panel",flush=True)
     finally:
         server.should_exit=True

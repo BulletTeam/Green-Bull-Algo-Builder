@@ -136,6 +136,8 @@ class TradingMixin:
     def save_library_strategy(self,token,b):
         from ..strategy.pg_strategy_library import save
         with self.workspace(token) as (c,owner):
+            if 'principal_uid' in b and b['principal_uid'] != str(owner):
+                raise Denied('authentication_required')
             return save(c,owner,b["name"],b["instrument"],b["settings"])
 
     def adopt_library_strategy(self,token,b):
