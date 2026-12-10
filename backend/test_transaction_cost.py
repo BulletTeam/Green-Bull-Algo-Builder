@@ -64,6 +64,36 @@ class T(unittest.TestCase):
         self.assertEqual(last["known_shortfall"],last["known_fees"]+50)
         self.assertEqual(last["unknown_components"],["sebi","stamp","other"])
 
+    def test_partial_execution_cost_is_not_extrapolated_to_unfilled_quantity(self):
+        fills=[(4,"105"),(3,"98")]
+        q=execution_quality(S,"SELL",10,"100",fills,as_of="2026-12-01")
+        self.assertEqual((q["status"],q["filled_qty"],q["unfilled_qty"]),("partial",7,3))
+        self.assertAlmostEqual(q["slippage_amount"],D(-14))
+        known=sum(fill_cost(S,"SELL",qty,px)["total"] for qty,px in fills)
+        self.assertEqual(q["explicit_cost"],known)
+        self.assertAlmostEqual(q["implementation_shortfall"],known-D(14))
+        self.assertEqual(q["cost_coverage"],"partial")
+        self.assertEqual(q["unknown_components"],["sebi","stamp","other"])
+
+    def test_invalid_observation_provenance_or_stress_input_fails_closed(self):
+        from gb_backend.execution.transaction_cost import cost_stress
+        for rule in ({"flat":1,"gst":"false"},{"flat":1,"sides":["BUY","BUY"]},
+                     {"flat":"1e1000000000"},{"flat":"0.00000000000000000001"}):
+            with self.subTest(rule=rule),self.assertRaises(ValueError):
+                validate_schedule(dict(S,rules={"brokerage":rule}))
+        for invalid in ("20260202","2026-02-30","not a date"):
+            with self.subTest(invalid=invalid),self.assertRaises(ValueError):
+                fill_cost(S,"BUY",1,100,as_of=invalid)
+        for shocks in ([],[0,0],[True],[-1],[5001],list(range(33))):
+            with self.subTest(shocks=shocks),self.assertRaises(ValueError):
+                cost_stress(S,"BUY",1,100,shocks)
+        with self.assertRaises(ValueError):slippage_bps("SELL",100,0)
+        with self.assertRaises(ValueError):execution_quality(S,"BUY",10,10,[(1,)])
+        hypothetical=dict(S,effective_from="not_applicable_hypothetical")
+        self.assertFalse(cost_stress(hypothetical,"BUY",1,100,[0])["execution_eligible"])
+        with self.assertRaisesRegex(ValueError,"not effective"):
+            cost_stress(hypothetical,"BUY",1,100,[0],as_of="2026-12-01")
+
     def test_drag(self):
         self.assertEqual(round_trip_drag(1000, 50), {'net_pnl': D(950), 'cost_drag_pct': D(5)})
         self.assertIsNone(round_trip_drag(-10, 5)['cost_drag_pct'])
