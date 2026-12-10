@@ -174,3 +174,51 @@ class PositionBookValidationTests(TestCase):
         over_limit=dict(ok=True,complete=True,data=[{}]*201)
         book=_portfolio_book("groww","positions_cash",over_limit)
         self.assertEqual((book["state"],book["count"],len(book["data"])),("partial",201,200))
+
+
+class BrokerPortfolioHTTPTests(TestCase):
+    def test_report_endpoint_requires_an_explicit_same_origin_owned_selection(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from starlette.testclient import TestClient
+        from gb_backend.web.desk_identity_api import COOKIE,create_app
+        from gb_backend.security.desk_auth import Denied
+
+        origin="https://desk.example"
+        owned,other=str(uuid4()),str(uuid4())
+        endpoint="/api/workspace/brokers/portfolio"
+        unsupported=lambda *a,**kw: None
+        shape={name:unsupported for name in ("notes","add_note","delete_note","deactivate",
+               "admin_users","reactivate","imports","import_snapshot","holdings")}
+
+        def fetch(token, request):
+            if request["account_ids"] != [owned]:
+                raise Denied("not_found")
+            self.assertEqual(token,"fixture-session")
+            return {"source":"selected_broker_observations",
+                    "accounts":[{"account_id":owned,"provider":"dhan","state":"partial","reports":{}}],
+                    "complete":False,"live_orders_enabled":False}
+
+        report=Mock(side_effect=fetch)
+        app=create_app(None,origin,auth=SimpleNamespace(**shape,broker_portfolio=report))
+        with TestClient(app,base_url=origin) as client:
+            self.assertEqual(client.get(endpoint).status_code,405)
+            self.assertEqual(client.post(endpoint,headers={"Origin":"https://other.example"},
+                                         json={"account_ids":[owned]}).status_code,403)
+            self.assertEqual(client.post(endpoint,headers={"Origin":origin},
+                                         json={"account_ids":[owned]}).status_code,401)
+            client.cookies.set(COOKIE,"fixture-session",domain="desk.example")
+            for value in ([],[owned,owned],["not-a-uuid"],[owned]*7):
+                self.assertEqual(client.post(endpoint,headers={"Origin":origin},
+                                             json={"account_ids":value}).status_code,400)
+            self.assertEqual(client.post(endpoint,headers={"Origin":origin},
+                            json={"account_ids":[owned],"access_token":"not-accepted"}).status_code,400)
+            report.assert_not_called()
+            inaccessible=client.post(endpoint,headers={"Origin":origin},json={"account_ids":[other]})
+            self.assertEqual(inaccessible.status_code,404)
+            self.assertEqual(inaccessible.json(),{"error":"not_found"})
+            response=client.post(endpoint,headers={"Origin":origin},json={"account_ids":[owned]})
+            self.assertEqual(response.status_code,200)
+            self.assertEqual(response.headers["cache-control"],"no-store")
+            self.assertEqual(response.json()["accounts"][0]["account_id"],owned)
+            self.assertFalse(response.json()["live_orders_enabled"])
