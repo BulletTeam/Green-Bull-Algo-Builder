@@ -16,32 +16,7 @@ from .shared import (
 )
 
 
-STRESS_MODES=("alert_only","block_new_orders")
-STRESS_FRESH_SECONDS=300
-
-
-def stress_gate(policy,evidence):
-    """Pure per-account stress decision, identical for Paper and Live (no mode input).
-
-    evidence is the server-observed worst state ("warning"/"critical") in the last
-    STRESS_FRESH_SECONDS, or None when nothing was observed or the feed is not
-    verified. Only an explicitly authorized block_new_orders policy plus CRITICAL
-    evidence blocks; everything else is alert-only. It never closes positions.
-    """
-    mode=(policy or {}).get("mode","alert_only")
-    authorized=bool((policy or {}).get("authorized"))
-    if mode not in STRESS_MODES:raise ValueError("invalid stress mode")
-    state=evidence if evidence in ("warning","critical") else "unavailable" if evidence is None else "normal"
-    out=dict(mode=mode,authorized=authorized,state=state,action="none",blockers=[],
-             note="alert_only_default" if mode=="alert_only" else None)
-    if state not in ("warning","critical"):return out
-    out["action"]="alert_only"
-    if mode=="block_new_orders":
-        if not authorized:out["note"]="policy_not_authorized"
-        elif state=="critical":
-            out.update(action="block",blockers=["stress_protection_block"],note=None)
-        else:out["note"]="warning_does_not_block"
-    return out
+from ..reliability.stress import STRESS_MODES, stress_gate
 
 
 class ExecutionMixin:
@@ -67,15 +42,12 @@ class ExecutionMixin:
               RETURNING mode,authorized""",u=u,i=mid,m=mode,a=authorized).mappings().one()
             return {"id":str(mid),"mode":row["mode"],"authorized":row["authorized"]}
 
-    def _stress_decision(self,connection,owner,account_id):
+    def _stress_decision(self,connection,owner,account_id,*,evidence=None):
         policy=q(connection,"""SELECT mode,authorized FROM gb_private.stress_policy
             WHERE owner_id=:o AND account_id=:a""",o=owner,a=account_id).mappings().first()
-        # Evidence = notices written by the authorized observed-price StressObserver only.
-        worst=q(connection,"""SELECT CASE WHEN bool_or(severity='critical') THEN 'critical' ELSE 'warning' END
-            FROM gb_private.notifications WHERE owner_id=:o AND category='market'
-            AND event_id LIKE 'stress:%' AND severity IN ('warning','critical')
-            AND recorded_at>clock_timestamp()-make_interval(secs=>:s)""",o=owner,s=STRESS_FRESH_SECONDS).scalar()
-        return stress_gate(dict(policy) if policy else None,worst)
+        # Notifications are presentation-only. Manual tickets have no pinned
+        # run, route, credential or instrument evidence and cannot clear protection.
+        return stress_gate(dict(policy) if policy else None,evidence)
 
     def safety_policies(self,token):
         with self.workspace(token) as (c,u):
