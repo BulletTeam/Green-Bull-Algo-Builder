@@ -11526,15 +11526,18 @@ DEFAULT_FOLDERS = [GENERAL_FOLDER, "Option Buying", "Option Selling", "Live Read
 
 
 def _atomic_write(path, obj):
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(obj, f, ensure_ascii=False, indent=1)
-        f.flush()
-        try:
+    # Private same-directory temporary file, never follow a predictable symlink.
+    import tempfile
+    parent=os.path.dirname(os.path.abspath(path))
+    fd,tmp=tempfile.mkstemp(prefix=".vault-",dir=parent)
+    try:
+        with os.fdopen(fd,"w",encoding="utf-8") as f:
+            json.dump(obj,f,ensure_ascii=False,indent=1,allow_nan=False)
+            f.flush()
             os.fsync(f.fileno())
-        except Exception:
-            pass
-    os.replace(tmp, path)
+        os.replace(tmp,path)
+    finally:
+        if os.path.exists(tmp):os.unlink(tmp)
 
 
 class StrategyVault:
@@ -11666,7 +11669,9 @@ class StrategyVault:
         return rec
 
     def _path(self, sid, trash=False):
-        sid = os.path.basename(str(sid))
+        import re
+        if not isinstance(sid,str) or not re.fullmatch(r"(?:st_)?[A-Za-z0-9_-]{1,128}",sid):
+            raise ValueError("Invalid strategy identity")
         if not sid.startswith("st_"):
             sid = "st_" + sid
         return os.path.join(self._p("trash" if trash else "strategies"), sid + ".json")
@@ -11806,7 +11811,10 @@ class DBVault:
         self.S = store
 
     def _u(self):
-        return get_current_user()
+        owner=get_current_user()
+        if not isinstance(owner,str) or not owner.strip():
+            raise ValueError("Authenticated strategy owner required")
+        return owner
 
     def root(self):
         return getattr(self.S, "path", "AppStore")
@@ -11893,7 +11901,13 @@ class DBVault:
 
 
 def vault_backend():
-    return DBVault(STORE) if STORE is not None else VAULT
+    # Legacy local strategy storage is not the encrypted broker credential vault.
+    # Never fall back to its global namespace when an authenticated store exists.
+    if STORE is not None:
+        scoped=DBVault(STORE)
+        scoped._u()
+        return scoped
+    return VAULT
 
 
 def vault_api(op, b):
@@ -20883,7 +20897,7 @@ function renderAvatar() {
   el.querySelector('.dot').className = 'dot ' + (it.length ? (it[0][1] === 'g' ? 'g' : it[0][1] === 'y' ? 'y' : 'r') : '');
 }
 function pfield(obj, key, label, secret) {
-  const inp = h('input', {type: secret ? 'password' : 'text', value: obj[key] == null ? '' : obj[key], autocomplete: 'off', placeholder: secret && obj['has_' + key] ? '(সেভ করা আছে — বদলাতে নতুনটা লিখুন)' : ''});
+  const inp = h('input', {type: secret ? 'password' : 'text', value: secret ? (obj['has_' + key] ? '••••' : '') : (obj[key] == null ? '' : obj[key]), autocomplete: 'off', placeholder: secret && obj['has_' + key] ? '(সেভ করা আছে — বদলাতে নতুনটা লিখুন)' : ''});
   inp.addEventListener('focus', () => { if (String(inp.value).includes('••••')) inp.select(); });
   inp.addEventListener('input', () => { obj[key] = inp.value; });
   const row = h('div', {class: 'row2'}, inp);
@@ -20918,16 +20932,20 @@ async function openProfile() {
       pnum(P.prefs, 'default_capital', 'ডিফল্ট ক্যাপিটাল ₹'), pnum(P.prefs, 'default_lots', 'ডিফল্ট লট'), pnum(P.prefs, 'daily_kill_switch', '⛔ দৈনিক Kill-Switch লস ₹ (0 = বন্ধ)'),
       pnum(P.prefs, 'feed_fail_stop', 'ফিড টানা ব্যর্থ হলে বন্ধ (বার)'), pnum(P.prefs, 'default_brokerage', 'ডিফল্ট ব্রোকারেজ ₹/অর্ডার'), pnum(P.prefs, 'default_slip', 'ডিফল্ট স্লিপেজ (পয়েন্ট)'), pnum(P.prefs, 'default_charges_pct', 'ডিফল্ট চার্জ %')));
     // ২) ব্রোকার হাব
-    const bsel = h('select', {}); Object.keys(BROKERS).forEach(k => bsel.append(h('option', {value: k, selected: P.brokers.active === k}, BROKERS[k][0] + (k === 'upstox' ? '' : ' (শুধু সংরক্ষণ)'))));
+    const bsel = h('select', {}); const visible = ['dhan','upstox','kotak','groww']; visible.forEach(k => bsel.append(h('option', {value: k, selected: P.brokers.active === k}, BROKERS[k][0] + (k === 'upstox' ? '' : ' (শুধু সংরক্ষণ)'))));
     bsel.addEventListener('change', () => P.brokers.active = bsel.value);
     const st = {today: '🟢 আজকের টোকেন', old: '🟡 পুরনো টোকেন — আজ নতুন দিন', missing: '🔴 টোকেন নেই'}[PD.profile.upstox_token_status];
     const bo = h('div', {class: 'note', style: 'margin:0'}, '');
-    const bcards = Object.keys(BROKERS).map(k => { const [nm, fl] = BROKERS[k]; const b = P.brokers[k];
+    const bcards = visible.map(k => { const [nm, fl] = BROKERS[k]; const b = P.brokers[k];
+      if (!b) return h('div',{class:'card'},nm+' — profile unavailable');
       return h('details', {class: 'card', open: k === 'upstox'}, h('summary', {}, nm + (k === 'upstox' ? '  —  ' + st : '') + (b.updated_at ? '' : '')), h('div', {class: 'pb'}, fl.map(f => pfield(b, f[0], f[1], f[2])),
         b.updated_at ? h('div', {class: 'guide'}, 'টোকেন সর্বশেষ বদল: ' + b.updated_at.replace('T', ' ')) : null)); });
-    inn.append(sec('🏦 ব্রোকার হাব', false, F('সক্রিয় ব্রোকার (লাইভ ফিড)', bsel), bcards,
+    inn.append(sec('🏦 ব্রোকার হাব', false, F('Saved data preference (not live activation)', bsel), bcards,
+      h('div',{class:'card'},'Slot 5 · Reserved — unavailable'),h('div',{class:'card'},'Slot 6 · Reserved — unavailable'),
       h('button', {class: 'btn s', on: {click: async () => { if (!await saveProf(true)) return; bo.textContent = 'টেস্ট চলছে…'; try { const r = await api('/api/profile/test-broker', {inst: (META.info.inst || 'N50')}); bo.innerHTML = (r.checks || []).map(c => (c.ok ? '✅ ' : '❌ ') + c.name + ' — ' + String(c.detail).replace(/</g, '&lt;')).join('<br>'); } catch (e) { bo.textContent = String(e); } }}}, '🔌 ব্রোকার টেস্ট'), bo,
       h('div', {class: 'guide'}, 'Upstox টোকেন সেভ করলে আপনার upstox_token.txt-ও আপডেট হয়, তাই downloader.py/options.py আগের মতোই চলে।')));
+    // Sharing requires server-side recipient/category authorization. Never save a local grant.
+    inn.append(sec('Profile sharing', false,h('div',{class:'note',role:'status'},'Sharing unavailable in local Builder. No recipient has been granted access here. Use the authenticated desk when sharing is enabled.')));
     // ৩) অ্যালার্ট
     const A = P.alerts, ao = h('div', {class: 'note', style: 'margin:0'});
     const tst = ch => h('button', {class: 'btn s', on: {click: async () => { if (!await saveProf(true)) return; ao.textContent = 'পাঠানো হচ্ছে…'; const r = await api('/api/profile/test-alert', {channel: ch}); ao.textContent = r.msg || r.error || ''; }}}, '📨 ' + ch + ' টেস্ট');
@@ -20988,6 +21006,20 @@ BROKERS.fyers=['FYERS',[['app_id','App ID'],['api_secret','App Secret',1],['acce
 BROKERS.breeze=['ICICI Breeze',[['api_key','API Key',1],['api_secret','API Secret',1],['session_token','API Session Token',1]]];
 BROKERS.shoonya=['Shoonya',[['user_id','User ID'],['vendor_code','Vendor Code'],['api_key','API Key',1],['token','Session Token',1]]];
 BROKERS.groww=['Groww',[['ucc','Groww UCC'],['access_token','Read-only access token (paper)',1]]];
+
+
+/* Display registry only. The secure desk still validates every assigned account. */
+const PROFILE_BROKER_SLOTS=Object.freeze([
+  Object.freeze({slot:1,provider:'dhan',label:'Dhan'}),
+  Object.freeze({slot:2,provider:'upstox',label:'Upstox'}),
+  Object.freeze({slot:3,provider:'kotak',label:'Kotak Neo'}),
+  Object.freeze({slot:4,provider:'groww',label:'Groww'}),
+  Object.freeze({slot:5,provider:null,label:'Reserved 1'}),
+  Object.freeze({slot:6,provider:null,label:'Reserved 2'})
+]);
+function profileBrokerSlots(){
+  return PROFILE_BROKER_SLOTS.map(s=>({...s,reserved:s.provider===null}));
+}
 /* ---------- Alerts Center ---------- */
 const AL = {tab: 'active', rules: null, ev: null, kind: '', draft: null, meta: null};
 const AL_DESC = (r) => { const c = r.cond || {}; const m = {price: () => 'দাম ' + (c.op || '>') + ' ' + c.value, rsi: () => 'RSI(' + (c.n || 14) + ') ' + (c.op || '>') + ' ' + c.value, ema_cross: () => 'EMA' + (c.fast || 20) + '/' + (c.slow || 50) + (c.dir === 'down' ? ' নিচে-ক্রস' : ' উপরে-ক্রস'),
@@ -21164,7 +21196,7 @@ async function renderSettings() {
 }
 /* Add Data Engine actions to the existing Settings > Broker pane. */
 function appendBrokerDataSettings(pane){
-  const names=['upstox','dhan','angel','kotak','fyers','breeze','shoonya'];
+  const slots=profileBrokerSlots();
   const run=async (action,k,msg,button)=>{
     button.disabled=true;
     try {
@@ -21179,10 +21211,12 @@ function appendBrokerDataSettings(pane){
   };
   pane.append(panel('Market Data Engine — Broker connections',
     h('div',{class:'note'},'Save credentials above. Upstox prefers Analytics Token for data when present. Use for Data Engine writes a private local token file; it does not place orders. Test checks only a historical sample. Removing the local token does not revoke it at the broker; stop active sync first.'),
-    names.map(k=>{
+    slots.map(slot=>{
+      if(slot.reserved)return h('div',{class:'card','data-slot':slot.slot},h('b',{},slot.label),h('div',{class:'note'},'Reserved · unavailable'));
+      const k=slot.provider;
       const supported=k==='upstox'||k==='dhan';
-      const msg=h('div',{class:'note',id:'bc-result-'+k},supported?'Not tested in this session':'Credentials can be saved; data adapter pending');
-      return h('div',{class:'card',style:'padding:12px'},h('b',{},BROKERS[k][0]),msg,supported?h('div',{class:'frow'},
+      const msg=h('div',{class:'note',id:'bc-result-'+k},supported?'Not tested in this session':'Data Engine adapter unavailable; use secure desk for account reports');
+      return h('div',{class:'card',style:'padding:12px'},h('b',{},slot.label),msg,supported?h('div',{class:'frow'},
         h('button',{class:'btn',on:{click:e=>run('test',k,msg,e.currentTarget)}},'Save & Test'),
         h('button',{class:'btn p',on:{click:e=>run('activate',k,msg,e.currentTarget)}},'Save & Use for Data Engine'),
         h('button',{class:'btn',on:{click:e=>{if(confirm('Remove the local data token? Unsaved edits will be discarded.')) run('disable',k,msg,e.currentTarget);}}},'Remove Data Token')):null);

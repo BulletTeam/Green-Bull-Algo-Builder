@@ -79,3 +79,32 @@ class RecordOwnershipTests(unittest.TestCase):
             save(dict(row, **{content:"updated"}))
             self.assertEqual(obj.db.execute(f"SELECT user_id,{content} FROM {table}").fetchall(),
                              [("first", "updated")])
+
+
+class StrategyVaultBoundaryTests(unittest.TestCase):
+    def scope(self):
+        import threading,json
+        return runpy.run_path(str(SRC/"96_vault.py"),init_globals=dict(
+            threading=threading,os=os,json=json,DATA={}))
+
+    def test_private_atomic_write_preserves_original_on_invalid_payload(self):
+        import json
+        scope=self.scope()
+        with tempfile.TemporaryDirectory() as root:
+            path=Path(root)/"record.json"
+            scope["_atomic_write"](str(path),{"value":1})
+            self.assertEqual(path.stat().st_mode&0o777,0o600)
+            with self.assertRaises(ValueError):
+                scope["_atomic_write"](str(path),{"value":float("nan")})
+            self.assertEqual(json.loads(path.read_text()),{"value":1})
+            self.assertEqual(list(Path(root).iterdir()),[path])
+
+    def test_vault_identity_not_path_alias_and_missing_owner_denied(self):
+        scope=self.scope()
+        with tempfile.TemporaryDirectory() as root:
+            vault=scope["StrategyVault"](root)
+            for invalid in ("../abc","a/b","",None):
+                with self.assertRaises(ValueError):vault._path(invalid)
+        owner=scope["DBVault"]._u
+        with patch.dict(owner.__globals__,{"get_current_user":lambda:None}):
+            with self.assertRaises(ValueError):owner(object())

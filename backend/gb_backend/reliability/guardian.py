@@ -117,8 +117,43 @@ def collect(identity,market,directory,desk_port=8443):
                 identity_db=db_probe(identity),market_db=db_probe(market),disk=disk_probe(directory),
                 memory=memory_probe(),load=load_probe())
 
+# Only fixed probe evidence may enter the durable host journal. Reject raw
+# exception strings, arbitrary payloads, nested values and secret fields.
+EVIDENCE_TEXT={
+    "kind":frozenset(("tcp_listener","http_liveness","select_1","host_memory","host_load")),
+    "reason":frozenset(("unreachable","unexpected_health_response","health_request_unavailable",
+                       "not_configured","query_unavailable","disk_probe_unavailable",
+                       "memory_probe_unavailable","load_probe_unavailable","probe_failed"))
+}
+EVIDENCE_NUMERIC=frozenset(("port","latency_ms","free_bytes","total_bytes","free_pct",
+                            "available_bytes","available_pct","load_1m","logical_cpus","interval_seconds"))
+
+def validate_cycle(samples):
+    import math
+    if not isinstance(samples,dict) or set(samples)!=set(CHECKS):
+        raise ValueError("invalid health checks")
+    validated={}
+    for name in CHECKS:
+        sample=samples[name]
+        if not isinstance(sample,dict) or set(sample)!={"state","evidence"} or sample["state"] not in STATES:
+            raise ValueError("invalid health state")
+        evidence=sample["evidence"]
+        if not isinstance(evidence,dict):raise ValueError("invalid health evidence")
+        for key,value in evidence.items():
+            if key in EVIDENCE_TEXT:
+                if not isinstance(value,str) or value not in EVIDENCE_TEXT[key]:raise ValueError("invalid health evidence")
+            elif key in EVIDENCE_NUMERIC:
+                if type(value) not in (int,float) or not 0<=value<=10**18 or not math.isfinite(value):
+                    raise ValueError("invalid health evidence")
+                if key in ("free_pct","available_pct") and value>100:raise ValueError("invalid health evidence")
+                if key=="interval_seconds" and (type(value) is not int or not 15<=value<=300):
+                    raise ValueError("invalid health evidence")
+            else:raise ValueError("invalid health evidence")
+        validated[name]=dict(state=sample["state"],evidence=dict(evidence))
+    return validated
+
 def record_cycle(identity,samples):
-    if set(samples)!=set(CHECKS):raise ValueError("invalid health checks")
+    samples=validate_cycle(samples)
     with identity.transaction() as c:
         c.execute(text("SELECT pg_advisory_xact_lock(:key)"),dict(key=LOCK))
         for name in CHECKS:
@@ -211,7 +246,7 @@ def deliver_notices(identity,workspace):
         rows=c.execute(text("""SELECT incident_id,check_id,severity,resolved_at,opened_delivery,resolved_delivery,critical_seen,critical_delivery
             FROM gb_identity.guardian_incidents
             WHERE NOT opened_delivery OR (critical_seen AND NOT critical_delivery) OR (resolved_at IS NOT NULL AND NOT resolved_delivery)
-            ORDER BY first_seen LIMIT 16""")).mappings().all()
+            ORDER BY (critical_seen AND NOT critical_delivery) DESC,first_seen LIMIT 16""")).mappings().all()
     for r in rows:
         for phase in ("opened","critical","resolved"):
             if r[phase+"_delivery"] or (phase=="resolved" and r["resolved_at"] is None) or (phase=="critical" and not r["critical_seen"]):continue
@@ -261,9 +296,9 @@ def main(argv=None):
         failures=0
         while not stop.is_set():
             write_heartbeat(directory,interval=args.interval,phase="sampling")
-            samples=collect(pools["identity"],pools["reader"],args.runtime_dir,args.desk_port)
-            for sample in samples.values():sample['evidence']['interval_seconds']=args.interval
             try:
+                samples=collect(pools["identity"],pools["reader"],args.runtime_dir,args.desk_port)
+                for sample in samples.values():sample['evidence']['interval_seconds']=args.interval
                 record_cycle(pools["identity"],samples)
                 deliver_notices(pools["identity"],pools["workspace"])
                 record_daily_report(pools["identity"])

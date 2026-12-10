@@ -8,9 +8,20 @@ const pane=h('pane',{}),calls=[];
 function find(n,fn){if(!n||typeof n!=='object')return null;if(fn(n))return n;for(const c of n.children||[]){const r=find(c,fn);if(r)return r;}return null;}
 const ctx={BROKERS:{upstox:['Upstox',[]],angel:['Angel',[]],kotak:['Kotak',[]],dhan:['Dhan',[]]},SET:{sec:'broker'},PROF:{},renderSettings:async()=>{pane.children=[];if(ctx.SET.sec==='broker')ctx.appendBrokerDataSettings(pane);},$:sel=>sel==='#t-settings .setpane'?pane:find(pane,n=>n.attrs?.id===sel.slice(1)),h,panel:(...a)=>h('panel',{},...a),saveProf:async()=>{calls.push('save');return true;},api:async(p,b)=>{calls.push([p,b.broker]);return {status:'saved_for_data_engine'};},confirm:()=>true};
 vm.createContext(ctx);
+const profileSource=fs.readFileSync(src('88_profile.js'),'utf8');
+assert.match(profileSource,/const visible = \['dhan','upstox','kotak','groww'\]/);
+assert.match(profileSource,/Slot 5 · Reserved/);
+assert.match(profileSource,/Slot 6 · Reserved/);
+assert.match(profileSource,/No recipient has been granted access here/);
+assert.ok(profileSource.includes("value: secret ?"));
 assert.match(fs.readFileSync(src('91_settings.js'),'utf8'),/if \(S_ === 'broker'\) appendBrokerDataSettings\(pane\);/);
 for(const name of ['88a_broker_fields.js','91a_broker_data_settings.js'])vm.runInContext(fs.readFileSync(src(name),'utf8'),ctx);
 (async()=>{
+ const slots=JSON.parse(JSON.stringify(ctx.profileBrokerSlots()));
+ assert.deepEqual(slots.map(x=>x.provider),['dhan','upstox','kotak','groww',null,null]);
+ assert.deepEqual(slots.map(x=>x.slot),[1,2,3,4,5,6]);
+ assert.equal(slots.filter(x=>x.reserved).length,2);
+ slots[0].provider='wrong';assert.equal(ctx.profileBrokerSlots()[0].provider,'dhan');
  assert.ok(ctx.BROKERS.breeze[1].some(x=>x[0]==='session_token'&&x[2]));
  assert.ok(ctx.BROKERS.upstox[1].some(x=>x[0]==='analytics_token'&&x[2]));
  await ctx.renderSettings();
@@ -19,8 +30,10 @@ for(const name of ['88a_broker_fields.js','91a_broker_data_settings.js'])vm.runI
  assert.ok(use); await use.attrs.on.click({currentTarget:use});
  assert.deepEqual(calls,['save',['/api/profile/data-broker-activate','dhan']]);
  assert.equal(ctx.$('#bc-result-dhan').textContent,'saved_for_data_engine');
- const fyers=find(pane,n=>n.children?.some(x=>x?.attrs?.id==='bc-result-fyers'));
- assert.equal(find(fyers,n=>n.tag==='button'),null);
+ const reserved=find(pane,n=>n.attrs?.['data-slot']===5);
+ assert.ok(reserved);assert.equal(find(reserved,n=>n.tag==='button'),null);
+ assert.equal(find(pane,n=>n.attrs?.id==='bc-result-fyers'),null);
+ assert.ok(ctx.$('#bc-result-groww'));
  // Legacy data-engine settings are separate from the six-slot secure registry.
  // A failed or partial operation must never look like a connected live broker.
  for(const status of ['token_missing','probe_failed','http_401','rate_limited','adapter_pending']){
