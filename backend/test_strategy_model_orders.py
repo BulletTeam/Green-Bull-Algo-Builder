@@ -153,6 +153,35 @@ class ModelOrders(unittest.TestCase):
         self.assertTrue(first.keys()<=final.keys())
         self.assertEqual(len(final),4)
 
+    def test_cross_expiry_roll_keeps_old_fills_stable_and_requires_exact_lineage(self):
+        self.contracts.extend([
+            dict(self.contracts[0],option_type="PE",expiry="2026-12-17",
+                 groww_symbol="NSE-FIXTURE-PE",exchange_token="101"),
+            dict(self.contracts[0],strike="24100",expiry="2026-12-17",
+                 groww_symbol="NSE-FIXTURE-ROLL",exchange_token="102")])
+        def leg(act,opt,strike,expiry,offset,qty,closed,reason):
+            entry=self.start+offset
+            return dict(act=act,opt=opt,strike=strike,expiry=expiry,qty=qty,lots=qty//65,
+                        lot_size=65,entry_minute=entry,entry=100,
+                        exit_minute=entry+1,exit=105,exit_is_mark=not closed,why=reason,
+                        **{"in":f"09:{16+offset:02d}"})
+        a=leg("SELL","CE",24000,"2026-12-10",0,65,True,"Adjust (roll)")
+        b=leg("BUY","PE",24000,"2026-12-17",0,130,False,"OPEN")
+        c=leg("SELL","CE",24100,"2026-12-17",2,65,False,"OPEN")
+        basket=dict(basket=True,date="2026-12-03",case_index=0,entry_minute=self.start,
+                    open=True,legs=[a,b])
+        self.s.update(now=self.start+4,today=[basket])
+        before=self.plan()
+        basket["legs"].append(c)
+        after=self.plan()
+        self.assertEqual({k:after[k] for k in before},before)
+        added=[v for k,v in after.items() if k not in before]
+        self.assertEqual(len(added),1)
+        self.assertEqual((added[0]["contract"]["expiry"],added[0]["event"]["phase"],added[0]["side"]),
+                         ("2026-12-17","entry","sell"))
+        basket["entry_minute"]=self.start+1
+        with self.assertRaisesRegex(ValueError,"invalid basket lineage"):self.plan()
+
     def test_recovery_reconciles_open_runner_without_replaying_prior_fills(self):
         owner,account=uuid4(),uuid4()
         module="gb_backend.execution.strategy_model_orders"
