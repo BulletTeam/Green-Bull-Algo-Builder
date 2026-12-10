@@ -15611,6 +15611,44 @@ def paper_needs_spot_volume(settings):
     return False
 
 
+def paper_hold_contracts(today, settings, feed_state, *, bound):
+    """Pin open and re-entry series to the same canonical contract as the ledger.
+    A display label or another case's re-entry rule is not contract evidence.
+    """
+    hold=set()
+    for trade in today:
+        if not trade.get("open"):continue
+        if trade.get("basket"):
+            index=trade.get("case_index")
+            cases=settings["cases"]
+            if type(index) is not int or not 0<=index<len(cases) or not cases[index]["on"]:
+                if bound:raise ValueError("Paper basket case evidence unavailable")
+                continue
+            reentry=bool(cases[index]["basket"].get("reentry"))
+            legs=trade.get("legs")
+            if not isinstance(legs,list) or not legs:
+                raise ValueError("Paper basket contract evidence unavailable")
+            active=[(lg.get("opt"),lg.get("strike"),lg.get("expiry")) for lg in legs
+                    if lg.get("exit_is_mark") or reentry]
+        else:
+            active=[(trade.get("option_type"),trade.get("option_strike"),trade.get("expiry"))]
+            if not bound and (not active[0][0] or active[0][1] is None):
+                display=str(trade.get("side","")).split()
+                active=[(display[1],display[2],None)] if len(display)==3 else []
+        for opt,strike,expiry in active:
+            try:
+                price=float(strike)
+                if opt not in ("CE","PE") or isinstance(strike,bool) or not math.isfinite(price) or price<=0:
+                    raise ValueError
+                if (bound or expiry is not None) and (not isinstance(expiry,str) or
+                        dt.date.fromisoformat(expiry).isoformat()!=expiry):
+                    raise ValueError
+            except (TypeError,ValueError,OverflowError):
+                raise ValueError("Open Paper contract evidence unavailable") from None
+            hold.add(feed_state.contract_key(opt,price,expiry))
+    return hold
+
+
 def paper_live(sess):
     """লাইভ পেপার: প্রতি মিনিটে ফিড টেনে আজকের দিন আবার হিসাব। একটি দিনের সেশন (বাজার বন্ধে শেষ)।"""
     D = sess.get("_data") or DATA["D"]
@@ -15696,17 +15734,11 @@ def paper_live(sess):
             continue
         t_net = time.time()
         try:
-            LS.hold_keys=set()
-            for _o in sess.get("today",[]):
-                if not _o.get("open"):continue
-                if _o.get("basket"):
-                    LS.hold_keys.update(LS.contract_key(lg["opt"],lg["strike"],lg["expiry"])
-                                        for lg in _o["legs"] if lg.get("exit_is_mark") or
-                                        any(c["on"] and c["name"]==_o["case"] and c["basket"].get("reentry")
-                                            for c in sess["settings"]["cases"]))
-                else:
-                    _p=_o["side"].split()
-                    if len(_p)==3:LS.hold_keys.add((_p[1],float(_p[2])))
+            try:
+                LS.hold_keys=paper_hold_contracts(sess.get("today",[]),sess["settings"],LS,bound=bound)
+            except (ValueError,TypeError,KeyError,AttributeError):
+                sess.update(status="interrupted",msg="Open Paper position could not be verified; saved state retained")
+                return
             if strict and paper_feed_binding(sess) != binding:
                 sess.update(status="interrupted", msg="Groww account changed; saved position retained")
                 return
@@ -16192,8 +16224,6 @@ def paper_list():
         except Exception:
             pass
     return {"list": res[::-1]}
-
-
 UPD = {"running": False, "log": [], "started": ""}
 
 
