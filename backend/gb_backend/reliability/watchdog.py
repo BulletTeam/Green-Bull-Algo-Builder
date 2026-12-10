@@ -4,39 +4,61 @@ import json
 import signal
 import subprocess
 import sys
+import time
 from threading import Event
 from pathlib import Path
 from .heartbeat import inspect_heartbeat,private_dir
 
-def supervise(command,*,restart_budget=3,stop=None,wait_seconds=15,directory=None):
+def supervise(command,*,restart_budget=3,stop=None,wait_seconds=15,directory=None,interval=30):
     if type(restart_budget) is not int or not 0<=restart_budget<=5:raise ValueError("invalid budget")
+    if type(interval) is not int or not 15<=interval<=300:raise ValueError("invalid interval")
+    if type(wait_seconds) is not int or not 1<=wait_seconds<=120:raise ValueError("invalid backoff")
     stop=stop or Event()
     for attempt in range(restart_budget+1):
         if stop.is_set():return 0
-        child=subprocess.Popen(command)
         try:
-            last=None;polls=0
-            while not stop.is_set() and child.poll() is None:
-                if directory is not None and polls%15==0:
-                    status=inspect_heartbeat(directory,expected_pid=child.pid)
-                    state=status["state"]
-                    if state!=last:
-                        print(json.dumps(dict(event="guardian_heartbeat",state=state)),flush=True)
-                        last=state
-                polls+=1
-                stop.wait(1)
-            if stop.is_set():return 0
-            code=child.returncode
-        finally:
-            if child.poll() is None:
-                child.terminate()
-                try:child.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    child.kill();child.wait()
-            else:child.wait()
+            child=subprocess.Popen(command)
+        except OSError:
+            print(json.dumps(dict(event="guardian_launch_failed",attempt=attempt)),flush=True)
+            code=1
+        else:
+            started=time.monotonic()
+            next_check=started
+            last=None;bad=0;restart=False
+            try:
+                while not stop.is_set() and child.poll() is None:
+                    now=time.monotonic()
+                    if directory is not None and now>=next_check:
+                        next_check=now+15
+                        status=inspect_heartbeat(directory,expected_pid=child.pid,require_lock=True)
+                        state=status["state"]
+                        if state!=last:
+                            print(json.dumps(dict(event="guardian_heartbeat",state=state)),flush=True)
+                            last=state
+                        # A journal outage is not a dead supervisor. Require two
+                        # unhealthy observations after a bounded startup grace.
+                        if now-started>=max(120,2*interval+60) and state in ("stale","stopped","unavailable"):
+                            bad+=1
+                        else:bad=0
+                        if bad>=2 and child.poll() is None:
+                            restart=True
+                            print(json.dumps(dict(event="guardian_unresponsive",state=state)),flush=True)
+                            break
+                    stop.wait(1)
+                if stop.is_set():return 0
+                code=1 if restart else child.returncode
+            finally:
+                if child.poll() is None:
+                    child.terminate()
+                    try:child.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        child.kill();child.wait()
+                else:child.wait()
         # Clean or intentional exits are never restarted.
         if code==0:return 0
-        if attempt==restart_budget:return 1
+        if attempt==restart_budget:
+            print(json.dumps(dict(event="guardian_restart_budget_exhausted",budget=restart_budget)),flush=True)
+            return 1
         print(json.dumps(dict(event="guardian_restart",attempt=attempt+1,budget=restart_budget)),flush=True)
         if stop.wait(min(120,wait_seconds*2**attempt)):return 0
     return 1
@@ -67,7 +89,7 @@ def main(argv=None):
         for sig in (signal.SIGINT,signal.SIGTERM):signal.signal(sig,lambda *_:stop.set())
         return supervise([sys.executable,"-m","gb_backend.reliability.guardian",
             "--runtime-dir",str(directory),"--pg-port",str(a.pg_port),"--desk-port",str(a.desk_port),
-            "--interval",str(a.interval)],restart_budget=a.restart_budget,stop=stop,directory=directory)
+            "--interval",str(a.interval)],restart_budget=a.restart_budget,stop=stop,directory=directory,interval=a.interval)
     finally:os.close(fd)
 
 if __name__=="__main__":raise SystemExit(main())
