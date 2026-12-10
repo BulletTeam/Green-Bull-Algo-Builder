@@ -12,7 +12,7 @@ class BasketCloseCoordinationTests(unittest.TestCase):
         self.owner,self.run,self.short,self.long,self.account=(uuid4() for _ in range(5))
         self.now=datetime(2026,12,3,10,0,tzinfo=IST)
         self.contract=dict(trading_symbol="NIFTYTEST",exchange="NSE",segment="FNO")
-        self.leg=dict(leg_id=str(self.short),contract=dict(symbol="NIFTYTEST",exchange="NSE",segment="FNO",product="MIS"),exit_attempts=[],remaining_quantity=10)
+        self.leg=dict(leg_id=str(self.short),contract=dict(symbol="NIFTYTEST",exchange="NSE",segment="FNO",product="MIS"),exit_attempts=[],remaining_quantity=10,entry_side="sell")
         self.state=dict(account_id=str(self.account),session_day="2026-12-03",pending_bindings=[],
                         legs=[self.leg])
         self.candidate=dict(leg_id=str(self.short),contract=self.contract,side="buy",quantity=10)
@@ -46,6 +46,22 @@ class BasketCloseCoordinationTests(unittest.TestCase):
         self.assertEqual(b["event_index"],2)
         self.assertNotEqual(a["attempt_id"],b["attempt_id"])
         self.assertEqual(b["terms"]["quantity"],5)
+
+    def test_review_must_match_confirmed_residual_and_session(self):
+        for changes,status in (
+            ({"remaining_quantity":5},"confirmed_exit_quantity_changed"),
+            ({"entry_side":"buy"},"confirmed_exit_side_mismatch"),
+            ({"contract_identity":{"exchange":"BSE"}},"confirmed_exit_contract_changed"),
+        ):
+            with self.subTest(status=status), patch.dict(self.leg,changes):
+                self.assertEqual(self.reserve()[0]["state"],status)
+                self.assertEqual(self.reserve()[1],0)
+        self.state["session_day"]="2026-12-02"
+        self.assertEqual((self.reserve()[0]["state"],self.reserve()[1]),("session_changed",0))
+        self.state["session_day"]="2026-12-03"
+        self.review["legs"]=[]
+        self.assertEqual((self.reserve()[0]["state"],self.reserve()[1]),
+                         ("basket_exit_evidence_unavailable",0))
 
     def test_pending_and_zero_fill_never_reserve(self):
         self.state["pending_bindings"]=["pending"]
