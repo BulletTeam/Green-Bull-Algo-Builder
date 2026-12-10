@@ -159,6 +159,130 @@ def _workspace_chart_modes(browser,origin):
         print("WORKSPACE CHART LINK PASS: observed candles, independent controls/zoom, project and owner isolation, stale receipt fence")
 
 
+def exercise_candle_geometry(browser):
+    """Actual local Chromium; no feed, network, order, or simulated raw price."""
+    from gb_backend.web.desk_chart_view import CHART_CSS, CHART_JS
+    context=browser.new_context(viewport={"width":390,"height":844},device_scale_factor=2,
+                                is_mobile=True,has_touch=True,reduced_motion="no-preference")
+    try:
+        page=context.new_page()
+        network=[]
+        page.on("request",lambda request:network.append(request.url))
+        page.route("**/*",lambda route:route.abort())
+        page.set_content('<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><style>'
+                         +CHART_CSS+'</style><div id="geometry"></div>')
+        page.add_script_tag(content=CHART_JS)
+        evidence=page.evaluate(r"""async()=>{
+          const host=document.querySelector('#geometry'), minute=60000;
+          const start=Date.UTC(2026,11,1,3,45), stamp=start+90*minute;
+          const ck=(ok,why)=>{if(!ok)throw Error(why)};
+          const nextFrame=()=>new Promise(resolve=>requestAnimationFrame(resolve));
+          const wait=t=>new Promise(resolve=>setTimeout(resolve,t));
+          const closed=Array.from({length:90},(_,i)=>({start_ms:start+i*minute,open:100+i*.5,high:150,low:90,close:110+i*.4}));
+          const fixture=(close, opts={})=>({state:'receiving',mode:'market_window_observation',
+            instrument:['NSE','CASH',opts.token||'fixture-a'],interval_seconds:60,execution_eligible:false,
+            chart:{generation:1,execution_eligible:false,closed,current:{start_ms:opts.time||stamp,
+              open:118,high:126,low:116,close}},...opts.extra});
+          const chart=new DeskCandleChart(host);chart.enableMinuteTimeframes(60);
+          let fullRenders=0;const paintTimes=[];
+          const draw=chart.render.bind(chart),paint=chart.paintLiveGeometry.bind(chart);
+          chart.render=()=>{fullRenders++;return draw();};
+          chart.paintLiveGeometry=(...args)=>{
+            const moving=!!chart.liveMotion,start=performance.now(),result=paint(...args);
+            if(moving)paintTimes.push(performance.now()-start);
+            return result;
+          };
+          const body=()=>Number(chart.liveGeometry.body.getAttribute('y'));
+          const raw=n=>chart.bars.at(-1).c===n&&chart.info.textContent.includes('C '+n+'.00')&&chart.liveGeometry.priceLabel.textContent===n+'.00';
+          chart.update(fixture(120));await nextFrame();await nextFrame();await wait(135);
+          ck(raw(120),'initial receipt/labels not exact');
+          const initialY=body(), oldFull=fullRenders;
+          const oldHistorical=chart.plot.querySelector('[data-candle]:not([data-candle="'+stamp+'"])');
+          const oldX=oldHistorical.getAttribute('x'),oldY=oldHistorical.getAttribute('y');
+          chart.update(fixture(125));
+          ck(raw(125),'latest OHLC/axis badge not exact immediately');
+          ck(body()===initialY&&chart.liveMotion,'current candle jumped instead of easing');
+          const duration=chart.liveMotion.duration,to125=chart.liveGeometry.project(125),to121=chart.liveGeometry.project(121);
+          ck(duration>=32&&duration<=120,'motion deadline unbounded');
+          let intermediate=null;
+          for(let i=0;i<10;i++){
+           await nextFrame();const y=body();
+           if(y<to121-.2&&y>to125+.25){intermediate=y;break;}
+          }
+          ck(intermediate!==null,'no intermediate on-screen position');
+          ck(fullRenders-oldFull<=1,'whole chart re-rendered for animation frames');
+          ck(oldHistorical.getAttribute('x')===oldX&&oldHistorical.getAttribute('y')===oldY,'historical geometry changed');
+          chart.update(fixture(121));
+          ck(raw(121),'retarget held stale numeric price');
+          ck(body()===intermediate,'retarget jumped from previously painted position');
+          let previous=intermediate;
+          for(let i=0;i<15&&chart.liveMotion;i++){
+           await nextFrame();const value=body();
+           ck(value>=previous-.02&&value<=to121+.02,'retarget overshot/reversed');
+           previous=value;
+          }
+          ck(Math.abs(body()-to121)<.03&&!chart.liveMotion,'finished away from exact latest position');
+          // Cadence adapts but repeated snapshots never enqueue a new target.
+          for(let i=0;i<10;i++)chart.update(fixture(121.1+i*.1));
+          const burst=chart.liveMotion.duration;
+          ck(burst>=32&&burst<duration,'fast observations did not shorten the bounded easing');
+          const active=chart.liveMotion;
+          chart.update(fixture(122));
+          ck(chart.liveMotion===active,'identical snapshot started a new transition');
+          chart.zoom(1.2);ck(!chart.liveMotion,'zoom left pending motion');
+          chart.update(fixture(124));ck(chart.liveMotion,'second update did not animate');
+          chart.pan(10);ck(!chart.liveMotion&&!chart.liveGeometry,'historical pan retained active current overlay');
+          chart.update(fixture(125));
+          ck(!chart.liveMotion&&chart.info.textContent.includes('C 125.00'),'panning held stale latest text');
+          chart.pan(-10000);chart.update(fixture(123));ck(chart.liveMotion,'return to latest lost animation');
+          chart.setTimeframe(300);ck(!chart.liveMotion,'timeframe change retained animation');
+          chart.setTimeframe(60);chart.update(fixture(124));ck(chart.liveMotion,'reopened interval lost animation');
+          chart.update(fixture(124,{time:stamp+minute}));ck(!chart.liveMotion,'new bar animated from another bar');
+          chart.update(fixture(121,{token:'fixture-b'}));ck(!chart.liveMotion&&chart.instrument[2]==='fixture-b','instrument inherited motion');
+          chart.update(fixture(124,{token:'fixture-b'}));ck(chart.liveMotion,'new source failed to animate');
+          Object.defineProperty(document,'hidden',{configurable:true,value:true});
+          document.dispatchEvent(new Event('visibilitychange'));
+          ck(!chart.liveMotion&&raw(124),'hidden page kept animation/raw labels stale');
+          delete document.hidden;
+          chart.update(fixture(123,{token:'fixture-b'}));ck(chart.liveMotion,'visible page did not resume');
+          chart.update(fixture(122,{token:'fixture-b',extra:{state:'stopped'}}));
+          ck(!chart.liveMotion&&!chart.liveGeometry,'stopped source kept motion');
+          chart.update(fixture(121,{token:'fixture-b'}));chart.update(fixture(124,{token:'fixture-b'}));ck(chart.liveMotion,'dispose setup');
+          await wait(2);chart.dispose();ck(!chart.liveMotion&&!chart.liveMotionFrame&&!host.children.length,'disposal leaked motion/DOM');
+          const stored=new DeskCandleChart(host);
+          stored.updateStoredMinutes({exchange:'INDEX',timeframe:'intraday',symbol:'fixture',source:'local_fixture',
+             live:false,execution_eligible:false,chart_minutes:closed});
+          stored.startReplay();stored.moveReplay(2);
+          ck(stored.replayAt===2&&!stored.liveMotion&&!stored.liveGeometry,'stored replay animated a candle');
+          stored.dispose();
+          const sorted=paintTimes.sort((a,b)=>a-b);
+          return {observedFrames:sorted.length,firstDurationMs:duration,rapidDurationMs:burst,
+                   currentGeometryCpuMsP95:sorted[Math.ceil(sorted.length*.95)-1]};
+        }""")
+        page.emulate_media(reduced_motion="reduce")
+        gpu_active=page.evaluate(r"""()=>{
+          const host=document.querySelector('#geometry'),chart=new DeskCandleChart(host),t=Date.UTC(2026,11,1,3,45);
+          const update=close=>chart.update({state:'receiving',mode:'bounded_diagnostic',instrument:['NSE','CASH','fixture'],
+            execution_eligible:false,interval_seconds:60,chart:{generation:1,execution_eligible:false,closed:[],
+            current:{start_ms:t,open:120,high:130,low:110,close}}});
+          update(120);update(125);
+          if(chart.liveMotion||chart.liveMotionFrame||chart.bars[0].c!==125||
+             Number(chart.liveGeometry.body.getAttribute('y'))!==chart.liveGeometry.project(125))
+            throw Error('Reduced-motion chart did not snap to exact geometry');
+          chart.toggleGPU();
+          const gpu=Boolean(chart.gpu&&!chart.gpu.canvas.hidden);
+          if(!chart.liveGeometry.body.isConnected||chart.plot.querySelectorAll('[data-candle="'+t+'"]').length!==1)
+            throw Error('GPU/fallback did not retain exactly one current overlay');
+          chart.dispose();
+          return gpu;
+        }""")
+        assert not network, network
+        print("CHART CURRENT GEOMETRY PASS: exact O/H/L/C, interruption, adaptive cadence, unchanged historical nodes, cleanup; "
+              +str(dict(evidence,webglActive=gpu_active)),flush=True)
+    finally:
+        context.close()
+
+
 def exercise_browser(pools,directory,root):
     cert=root/"ci-cert.pem";key=root/"ci-key.pem"
     subprocess.run(["openssl","req","-x509","-newkey","rsa:2048","-nodes","-days","1","-subj","/CN=127.0.0.1","-addext","subjectAltName=IP:127.0.0.1","-keyout",str(key),"-out",str(cert)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
@@ -177,6 +301,7 @@ def exercise_browser(pools,directory,root):
         assert server.started,"TLS fixture failed to start"
         with sync_playwright() as pw:
             browser=pw.chromium.launch(headless=True)
+            exercise_candle_geometry(browser)
             _workspace_chart_modes(browser,origin)
             ctx=browser.new_context(ignore_https_errors=True,viewport={"width":390,"height":844},is_mobile=True,has_touch=True)
             page=ctx.new_page()
