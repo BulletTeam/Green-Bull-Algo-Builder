@@ -30,3 +30,48 @@ class LocalMarketTests(unittest.TestCase):
             worker.return_value.start.side_effect = RuntimeError("unavailable")
             self.assertEqual(c.post("/update").status_code, 503)
             self.assertFalse(market._state["running"])
+
+
+class BuilderGlobalIndexApiTests(unittest.TestCase):
+    def test_global_quote_coverage_distinguishes_stale_missing_and_demo(self):
+        import datetime as dt
+        import math
+        from concurrent.futures import ThreadPoolExecutor
+        from pathlib import Path
+
+        day=dt.date(2025,1,10)
+        epoch=dt.date(1970,1,1)
+        def history(first,last):
+            return [((d-epoch).days*86400+9*3600+15*60,90,105,88,c,None)
+                    for d,c in ((first,100),(last,102))]
+        symbols=["^NSEI","^INDIAVIX","^FTSE","^GSPC","^IXIC","^HSI"]
+        normal=history(day-dt.timedelta(days=1),day)
+        responses={"^NSEI":(normal,False,None),
+                   "^INDIAVIX":(normal,False,None),
+                   "^FTSE":(history(day-dt.timedelta(days=10),day-dt.timedelta(days=9)),False,None),
+                   "^GSPC":(normal,True,None),
+                   "^IXIC":(normal,False,"provider incomplete"),
+                   "^HSI":(normal[::-1],False,None)}
+        src=Path(__file__).resolve().parents[1]/"builder/src_py/84c_mkt_api.py"
+        ns=dict(dt=dt,math=math,ThreadPoolExecutor=ThreadPoolExecutor,
+                _DB_INDEX={"^NSEI":"N50"},db_market_today=lambda:day,
+                GLOBAL_IDX=[(s,s) for s in symbols],md_daily=responses.__getitem__)
+        exec(compile(src.read_text(),str(src),"exec"),ns)
+        report=ns["mkt_global"]()
+        items={r["sym"]:r for r in report["items"]}
+        self.assertIsNone(items["^FTSE"]["ltp"])
+        self.assertEqual(items["^FTSE"]["state"],"stale")
+        self.assertEqual(items["^FTSE"]["asof"],"2025-01-01")
+        self.assertEqual(items["^GSPC"]["state"],"demo_blocked")
+        self.assertEqual(items["^IXIC"]["state"],"unavailable")
+        self.assertEqual(items["^HSI"]["state"],"unavailable")
+        for sym in symbols[2:]:
+            self.assertIsNone(items[sym]["ltp"])
+            self.assertIsNone(items[sym]["pct"])
+            self.assertEqual(items[sym]["spark"],[])
+        self.assertEqual(items["^NSEI"]["source"],"db")
+        self.assertEqual(items["^INDIAVIX"]["source"],"web")
+        self.assertEqual(items["^NSEI"]["ltp"],102)
+        self.assertEqual(items["^NSEI"]["state"],"observed")
+        self.assertEqual(report["market_status"],"unverified")
+        self.assertFalse(report["demo"])

@@ -1,13 +1,11 @@
 """Interactive Groww token exchange; no persistence or automatic approval."""
-import base64
-import binascii
 import hashlib
-import hmac
-import struct
+import math
 import json
 import re
 import time
 from kotak_readonly import secret,NeoError,unique,reject_constant
+from ...security.totp import generate
 
 URL="https://api.groww.in/v1/token/api/access"
 
@@ -44,29 +42,18 @@ def request(session,method,url,headers,**kwargs):
     except Exception:raise ExchangeError("token_exchange_transport_failure") from None
 
 def totp_code(seed,now):
-    """RFC 6238 SHA1, six digits, 30-second interval (Groww SDK defaults)."""
-    if not isinstance(seed,str) or not 16<=len(seed)<=256:
-        raise NeoError("invalid_totp_secret_format")
-    seed=seed.strip().upper()
-    if not re.fullmatch(r"[A-Z2-7]+={0,6}",seed):
-        raise NeoError("invalid_totp_secret_format")
-    seed=seed.rstrip("=")
-    try:
-        key=base64.b32decode(seed+"="*((-len(seed))%8))
-    except (ValueError,binascii.Error):
-        raise NeoError("invalid_totp_secret_format") from None
-    if len(key)<10:raise NeoError("invalid_totp_secret_format")
-    if type(now) not in (int,float) or not 0<=now<2**63:
-        raise NeoError("invalid_clock")
-    digest=hmac.digest(key,struct.pack(">Q",int(now)//30),"sha1")
-    offset=digest[-1]&15
-    value=(struct.unpack_from(">I",digest,offset)[0]&0x7fffffff)%1000000
-    return f"{value:06d}"
+    """Keep the broker's fixed SHA1/6-digit/30-second policy."""
+    try:return generate(seed,now,digits=6,period=30,algorithm="sha1")
+    except ValueError as exc:raise NeoError(str(exc)) from None
+
 
 def exchange(session,api_key,mode,proof,clock=time.time,*,return_expiry=False):
     key=secret(api_key)
     if mode=="approval":
-        stamp=str(int(clock()))
+        now=clock()
+        if type(now) not in (int,float) or not 10**9<=now<10**10 or not math.isfinite(now):
+            raise NeoError("invalid_clock")
+        stamp=str(int(now))
         if not re.fullmatch(r"[0-9]{10}",stamp):raise NeoError("invalid_clock")
         checksum=hashlib.sha256((secret(proof)+stamp).encode("utf-8")).hexdigest()
         body={"key_type":"approval","checksum":checksum,"timestamp":stamp}
@@ -79,6 +66,7 @@ def exchange(session,api_key,mode,proof,clock=time.time,*,return_expiry=False):
     # Official token exchange only. No redirects or credential logging.
     response=request(session,"POST",URL,{"Authorization":"Bearer "+key,
                      "Content-Type":"application/json","Accept":"application/json"},json=body)
+    if not isinstance(response,dict):raise NeoError("invalid_token_exchange_response")
     active=response.get("isActive")
     if response.get("error") or response.get("status")=="FAILURE":
         raise NeoError("token_exchange_not_active")

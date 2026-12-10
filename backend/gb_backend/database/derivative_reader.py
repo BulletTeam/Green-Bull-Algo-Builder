@@ -6,7 +6,8 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import text
 from .derivative_identity import ARCHIVES,INDICES,INSTRUMENTS,integer
-from .derivative_plans import completed_range,epoch_bounds,verify_future_contract_evidence
+from .derivative_plans import (completed_range,epoch_bounds,verify_future_contract_evidence,
+                               verify_option_contract_evidence)
 from .reference_plans import digest,hash_text
 from .market_inspector import calendar_rows
 from .derivative_quality import summarize
@@ -240,6 +241,28 @@ def _future_evidence(c,identity,scope):
                 note="Observed provider master snapshots only. No inference of earlier contract terms or listing inception.")
 
 
+def _option_evidence(c,identity,scope,*,now=None):
+    unavailable=dict(items=[],exchange_verified=False,execution_eligible=False)
+    if (identity["archive"]!="dhan" or identity["identity_kind"]!="provider_security"
+            or identity["instrument_kind"] not in ("OPTIDX","OPTSTK")):
+        return dict(unavailable,state="not_applicable")
+    # Use a single bounded, previously sealed page for the exact series.
+    # Relative rolling rows and other provider IDs cannot supply these terms.
+    rows=q(c,"""SELECT source_scope->'option_contract_evidence'
+        FROM gb_market.derivative_batches
+        WHERE series_id=:sid AND source_scope ? 'option_contract_evidence'
+        ORDER BY jsonb_array_length(source_scope->'option_contract_evidence') DESC,imported_at DESC,digest DESC
+        LIMIT 1""",sid=identity["series_id"]).scalar_one_or_none()
+    if rows is None:
+        return dict(unavailable,state="not_retained")
+    verify_option_contract_evidence(identity,rows,now or datetime.now(timezone.utc))
+    cutoff=datetime.fromisoformat(scope["as_of"]) if scope["as_of"] else None
+    entries=[entry for entry in rows if cutoff is None or
+             datetime.fromisoformat(entry["evidence"]["source"]["observed_at"])<=cutoff]
+    return dict(unavailable,state="provider_master_observed" if entries else "not_observed_at_cutoff",
+                items=entries,note="Scoped provider-master metadata, not proof of exchange listing, coverage or execution authorization.")
+
+
 def inspect(pool,body):
     require_reader(pool)
     scope=read_scope(body)
@@ -253,10 +276,12 @@ def inspect(pool,body):
         cal=calendar_rows(c,scope["first"],scope["last"])
         jobs=_job_rows(c,identity,scope)
         future_contract_evidence=_future_evidence(c,identity,scope)
+        option_contract_evidence=_option_evidence(c,identity,scope)
         read_at=q(c,"SELECT now()").scalar_one().isoformat()
     quality=summarize(identity,dates,rows,cal)
     return seal(dict(scope=scope,identity=identity,quality=quality,jobs=jobs,
-                     future_contract_evidence=future_contract_evidence,read_at=read_at,
+                     future_contract_evidence=future_contract_evidence,
+                     option_contract_evidence=option_contract_evidence,read_at=read_at,
                      **identity_flags(identity),snapshot_atomic=True,
                      limitations=["Archived observations only; no live order or execution authority.",
                         "Dhan rolling relative strikes and legacy futures proxy rows are never treated as exact contracts.",

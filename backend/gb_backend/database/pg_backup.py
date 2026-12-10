@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
 from uuid import uuid4
@@ -151,11 +152,43 @@ def archive_info(path):
     return {"bytes": size, "sha256": digest(path)}
 
 
+def unique_manifest_fields(pairs):
+    value={}
+    for key,item in pairs:
+        if key in value:raise ValueError("Duplicate backup manifest field")
+        value[key]=item
+    return value
+
+
+@contextmanager
+def verified_archive(path,record):
+    """Validate the exact private file descriptor handed to pg_restore."""
+    fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+    with os.fdopen(fd,"rb") as source:
+        info=os.fstat(source.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid()
+                or info.st_mode&0o077 or info.st_nlink!=1):
+            raise PermissionError("Unsafe file")
+        def check():
+            source.seek(0)
+            h=hashlib.sha256();size=0
+            for chunk in iter(lambda:source.read(1024*1024),b""):
+                size+=len(chunk)
+                if size>record["bytes"]:raise ValueError("PostgreSQL archive checksum mismatch")
+                h.update(chunk)
+            if size!=record["bytes"] or h.hexdigest()!=record["sha256"]:
+                raise ValueError("PostgreSQL archive checksum mismatch")
+            source.seek(0)
+        check()
+        yield source
+        check()
+
+
 def read_manifest(destination):
     path = regular(destination / MANIFEST, private=True)
     if path.stat().st_size > MAX_MANIFEST:
         raise ValueError("Oversized PostgreSQL backup manifest")
-    value = json.loads(path.read_text(encoding="utf-8"))
+    value = json.loads(path.read_text(encoding="utf-8"),object_pairs_hook=unique_manifest_fields)
     if (not isinstance(value, dict) or set(value) != {"version","created_at","quiesced_attested","databases"}
             or type(value["version"]) is not int or value["version"] != 1 or value["quiesced_attested"] is not True
             or not isinstance(value["databases"], dict) or set(value["databases"]) != set(DATABASES)):
@@ -192,7 +225,7 @@ def verify(destination, *, timeout=300):
         path = destination / (target + ".dump")
         if archive_info(path) != {k:record[k] for k in ("bytes","sha256")}:
             raise ValueError("PostgreSQL archive checksum mismatch")
-        with path.open("rb") as source:
+        with verified_archive(path,record) as source:
             run_tool("pg_restore", ["--list"], stdin=source, timeout=timeout)
     return manifest
 
@@ -264,7 +297,7 @@ def rehearse(destination,password,*,port=5433,timeout=1800,confirm_scratch=False
     expected=verify(destination,timeout=timeout)
     for target,record in expected["databases"].items():
         with scratch_database(password,port) as name:
-            with (destination/(target+".dump")).open("rb") as source:
+            with verified_archive(destination/(target+".dump"),record) as source:
                 run_tool("pg_restore",[*connection_flags(port,name),"--single-transaction",
                          "--exit-on-error","--no-owner"],password,stdin=source,timeout=timeout)
             with psycopg.connect(dbname=name,**admin_args(password,port)) as c:
