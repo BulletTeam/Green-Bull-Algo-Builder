@@ -144,8 +144,7 @@ async function sendToSecureLibrary(){
   }catch(e){toastMsg(e.message);}
   finally{busy=false;}
 }
-load.onclick=async()=>{
-  const row=items.get(library.value);
+async function loadSavedRevision(row){
   if(!row||!user||busy||!discard())return;
   const gen=epoch;busy=true;
   try{
@@ -161,7 +160,8 @@ load.onclick=async()=>{
     toastMsg('Library revision লোড হয়েছে। এডিট করলে আসলটা বদলাবে না।');
   }catch(e){toastMsg(e.message);}
   finally{busy=false;}
-};
+}
+load.onclick=()=>loadSavedRevision(items.get(library.value));
 instrument.onchange=()=>{if(S&&user){instrumentState();markDraftChanged();renderBuild();}};
 label.oninput=()=>markDraftChanged();
 function clearSavedActions(){
@@ -273,6 +273,14 @@ async function boot(){
     document.getElementById('builderPrincipal').textContent=me.username+' · '+me.role;
     editor.hidden=false;toastMsg('স্ট্র্যাটেজি তৈরি করো, অথবা Strategy Library থেকে লোড করো।');
     await refreshLibrary(gen);
+    if(gen!==epoch||!window.location.hash)return;
+    const requested=new URLSearchParams(window.location.hash.slice(1));
+    const row=items.get(requested.get('revision'));
+    if(!row||requested.get('snapshot')!==row.snapshot_hash){
+      toastMsg('এই saved revision বর্তমান Strategy Library-তে পাওয়া যায়নি।');return;
+    }
+    library.value=row.strategy_id;
+    await loadSavedRevision(row);
   }catch(e){toastMsg(e.message);}
 }
 document.addEventListener('visibilitychange',async()=>{
