@@ -284,12 +284,13 @@ def desk_ai_request(auth, token, operation, body):
     return {**result, "memory": {"state": "saved", "turn_id": saved["turn_id"]}}
 
 AI_HTML = """
-<section id="gbPanel" hidden>
-<div class="gb-ai-header"><h2>GB AI</h2><button id="gbClose" type="button" aria-label="Close GB AI">Close</button></div>
+<section id="gbPanel" role="dialog" aria-labelledby="gbChatTitle" hidden>
+<div class="gb-ai-header" id="gbChatHeader"><h2 id="gbChatTitle">GB AI</h2><button id="gbChatMove" type="button" aria-label="Move GB AI chat with arrow keys" title="Drag the header to move chat">Move</button><button id="gbClose" type="button" aria-label="Close GB AI">Close</button></div>
 <p id="gbContext"></p>
+<ol id="gbChatThread" role="log" aria-label="GB AI conversation" aria-live="polite" aria-relevant="additions text"></ol>
 <p>Read-only instrument and journal research. No broker actions or external uploads.</p>
 <p>Indicators use stored observations. Optional local model review uses verified numbers only, not your question, image, account details or history. Voice unavailable.</p>
-<form id="gbForm"><label>Command<input id="gbCommand" maxlength="160" autocomplete="off" required placeholder="Hey GB research"></label><label>History through (IST, optional)<input id="gbThroughDay" type="date"></label><button id="gbSubmit" type="submit">Run command</button><label><input id="gbRemember" type="checkbox"> Save answer privately</label><label><input id="gbExplain" type="checkbox"> Review evidence with the local model</label></form>
+<form id="gbForm"><label>Command<input id="gbCommand" maxlength="160" autocomplete="off" required placeholder="Hey GB research"></label><label>History through (IST, optional)<input id="gbThroughDay" type="date"></label><button id="gbSubmit" type="submit">Send</button><label><input id="gbRemember" type="checkbox"> Save answer privately</label><label><input id="gbExplain" type="checkbox"> Review evidence with the local model</label></form>
 <details id="gbHistory"><summary>Private history</summary><p>Opt in per answer. History is not sent to models. Do not enter passwords or tokens.</p><div class="gb-ai-quick"><button id="gbHistoryLoad" type="button">Load history</button><button id="gbHistoryMore" type="button" disabled>Older answers</button><button id="gbHistoryForget" type="button">Forget all chat answers</button></div><p id="gbHistoryStatus" role="status"></p><ol id="gbHistoryList"></ol></details>
 <div class="gb-ai-quick"><button type="button" id="gbHelp">Help</button><button type="button" id="gbResearch">Research</button><button type="button" id="gbRisk">Risk</button><button type="button" id="gbBacktest">Backtest</button><button type="button" id="gbWalkforward">Walk-forward</button><button type="button" id="gbRegime">Regime &amp; data audit</button><button type="button" id="gbStructure">Liquidity &amp; mean reversion</button><button type="button" id="gbLevels">Swing levels</button><button type="button" id="gbGaps">Opening gaps</button></div>
 <details id="gbVision"><summary>Chart Vision · local image</summary><p>Use one red/green candlestick chart without overlays or drawings (PNG or JPEG). Images stay in this tab.</p><label>Candlestick screenshot<input id="gbVisionFile" type="file" accept="image/png,image/jpeg"></label><button id="gbVisionScan" type="button" disabled>Analyze screenshot</button><div id="gbVisionResult" role="status"></div><label>Last visible daily candle (IST)<input id="gbVisionLast" type="date"></label><button id="gbVisionMatch" type="button" disabled>Compare with stored daily chart</button><div id="gbVisionMarket" role="status"></div></details>
@@ -301,8 +302,24 @@ AI_HTML = """
 AI_CSS = """
 #gbLauncher,#gbResearchOpen{background:#183c32;color:#a5e6cc;border-color:#367762}
 #workspace.instrument-open>#gbLauncher{display:inline-block!important}
-#gbPanel{background:#121d24;color:#e7f4ea;border:1px solid #367762}
-.gb-ai-header{display:flex;align-items:center;justify-content:space-between;gap:12px}.gb-ai-header h2{margin:0;color:#80e2bc}
+#gbLauncher{position:fixed;z-index:55;right:16px;bottom:max(16px,env(safe-area-inset-bottom));margin:0;border-radius:999px;min-height:44px;box-shadow:0 6px 22px #0008}
+#gbLauncher[aria-expanded="true"]{visibility:hidden}
+#gbPanel{position:fixed;z-index:56;right:12px;bottom:max(12px,env(safe-area-inset-bottom));margin:0;padding:12px;
+ width:min(410px,calc(100vw - 24px));max-height:min(690px,calc(100vh - 24px));max-height:min(690px,calc(100dvh - 24px));
+ overflow:auto;overscroll-behavior:contain;background:#121d24;color:#e7f4ea;border:1px solid #367762;box-shadow:0 12px 48px #000a}
+.gb-ai-header{position:sticky;top:-12px;z-index:1;display:flex;align-items:center;gap:8px;margin:-12px -12px 0;padding:7px 12px;
+ background:#192b34;border-bottom:1px solid #367762;touch-action:none;user-select:none;cursor:grab}
+.gb-ai-header h2{flex:1;margin:0;color:#80e2bc}.gb-ai-header button{margin:0}.gb-ai-header:active{cursor:grabbing}
+#gbChatThread{display:flex;flex-direction:column;gap:8px;margin:8px 0;padding:8px;list-style:none;min-height:76px;
+ max-height:32vh;overflow:auto;overscroll-behavior:contain;background:#101820;border-radius:10px}
+#gbChatThread:empty::before{content:"Ask GB about stored research";color:#b3c8cf;font-size:13px}
+#gbChatThread li{max-width:88%;padding:8px 10px;border-radius:12px;min-width:0;white-space:pre-wrap;overflow-wrap:anywhere}
+#gbChatThread .gb-chat-user{align-self:flex-end;background:#236752;color:#fff}
+#gbChatThread .gb-chat-assistant{align-self:flex-start;background:#263944;color:#e7f4ea}
+#gbChatThread small{display:block;font-size:11px;font-weight:700;margin-bottom:2px}
+#gbForm{display:flex;align-items:flex-end;flex-wrap:wrap;gap:6px}
+#gbForm label:first-child{flex:1 1 180px;min-width:0}#gbCommand{width:100%}
+#gbPanel #gbSubmit{flex:0 0 auto}
 .gb-ai-quick{display:flex;gap:6px;flex-wrap:wrap}.gb-ai-quick button{font-size:13px}
 #gbPanel :focus-visible{outline:2px solid #a5edb9;outline-offset:2px}
 #gbVision,#gbCopilot,#gbBlind,#gbHistory,#gbOptionReview{border:1px solid #367762;border-radius:8px;padding:12px;margin-top:12px}#gbVision canvas{display:block;max-width:100%;height:auto}
@@ -1017,22 +1034,98 @@ $('gbHistoryForget').onclick=async()=>{
   if(active())out.textContent=r.state==='forgotten'?'Saved answers removed.':'Confirmation unavailable.';
  }catch(e){if(active())out.textContent='Could not remove saved answers: '+e.message;}
 };
+let gbChatEpoch=-1,gbChatPosition=null,gbChatPointer=null,gbChatReturnFocus=null;
+const gbChatPanel=$('gbPanel'),gbChatHeader=$('gbChatHeader'),gbChatThread=$('gbChatThread');
+function gbChatSession(){
+ if(gbChatEpoch===epoch)return;
+ gbChatEpoch=epoch;gbChatPosition=null;gbChatPointer=null;gbChatReturnFocus=null;
+ gbChatThread.replaceChildren();
+ for(const key of ['left','right','top','bottom','max-height'])gbChatPanel.style.removeProperty(key);
+}
+function gbChatBubble(side,value){
+ gbChatSession();
+ const line=node('li','');line.className='gb-chat-'+side;
+ line.append(node('small',side==='user'?'You':'GB AI'),node('span',String(value).slice(0,1600)));
+ gbChatThread.append(line);
+ while(gbChatThread.childElementCount>40)gbChatThread.firstElementChild.remove();
+ gbChatThread.scrollTop=gbChatThread.scrollHeight;
+}
+function gbChatBounds(){
+ const v=window.visualViewport;
+ return {x:v?.offsetLeft||0,y:v?.offsetTop||0,w:v?.width||innerWidth,h:v?.height||innerHeight};
+}
+function gbChatMoveTo(x,y){
+ const b=gbChatBounds(),r=gbChatPanel.getBoundingClientRect();
+ const clamp=(n,m,s,d)=>Math.max(m+8,Math.min(n,m+s-d-8));
+ gbChatPosition={x:clamp(x,b.x,b.w,r.width),y:clamp(y,b.y,b.h,r.height)};
+ Object.assign(gbChatPanel.style,{left:gbChatPosition.x+'px',top:gbChatPosition.y+'px',right:'auto',bottom:'auto'});
+}
+function gbChatFit(){
+ if(gbChatPanel.hidden)return;
+ const b=gbChatBounds();
+ gbChatPanel.style.maxHeight=Math.max(64,Math.min(650,b.h-20,Math.floor(b.h*.72)))+'px';
+ if(gbChatPosition)gbChatMoveTo(gbChatPosition.x,gbChatPosition.y);
+ else gbChatPanel.style.bottom=Math.max(12,innerHeight-(b.y+b.h)+12)+'px';
+}
+function gbWireChatMovement(){
+ if(typeof window==='undefined'||!gbChatHeader?.addEventListener)return;
+ gbChatHeader.addEventListener('pointerdown',e=>{
+ if(!e.isPrimary||e.button!==0||e.target.closest('#gbClose'))return;
+ const r=gbChatPanel.getBoundingClientRect();
+ try{gbChatHeader.setPointerCapture(e.pointerId);}catch(_){return;}
+ gbChatPointer={id:e.pointerId,dx:e.clientX-r.left,dy:e.clientY-r.top};
+});
+gbChatHeader.addEventListener('pointermove',e=>{
+ if(gbChatPointer?.id===e.pointerId&&!gbChatPanel.hidden)gbChatMoveTo(e.clientX-gbChatPointer.dx,e.clientY-gbChatPointer.dy);
+});
+for(const type of ['pointerup','pointercancel','lostpointercapture'])gbChatHeader.addEventListener(type,e=>{
+ if(gbChatPointer?.id===e.pointerId)gbChatPointer=null;
+});
+$('gbChatMove').addEventListener('keydown',e=>{
+ const delta={ArrowUp:[0,-24],ArrowDown:[0,24],ArrowLeft:[-24,0],ArrowRight:[24,0]}[e.key];
+ if(!delta)return;
+ e.preventDefault();const r=gbChatPanel.getBoundingClientRect();
+ gbChatMoveTo(r.left+delta[0],r.top+delta[1]);
+});
+window.addEventListener('resize',gbChatFit);
+window.visualViewport?.addEventListener('resize',gbChatFit);
+window.visualViewport?.addEventListener('scroll',gbChatFit);
+}
+function closeGBChat(){
+ const target=gbChatReturnFocus;
+ resetGB();
+ if(target?.isConnected&&!$('workspace').hidden&&target.getClientRects().length)target.focus({preventScroll:true});
+}
+if(typeof window!=='undefined'&&gbChatPanel?.addEventListener){
+ gbWireChatMovement();
+ gbChatPanel.addEventListener('keydown',e=>{
+  if(e.key==='Escape'){e.preventDefault();e.stopPropagation();closeGBChat();}
+ });
+ $('gbLauncher').setAttribute('aria-controls','gbPanel');
+ $('gbLauncher').setAttribute('aria-expanded','false');
+}
 function resetGB(){
+ gbChatSession();gbChatPointer=null;$('gbLauncher').setAttribute('aria-expanded','false');
  gbContextMode='instrument';gbRevision++;gbJournalRevision++;gbScoreRequest++;gbHistoryClear();$('gbHistory').open=false;gbResetVision();gbResetOptions();gbResetCopilot();gbResetBlind();stopScoreTimer();$('gbAutoScore').checked=false;$('gbScorecardResult').replaceChildren();$('gbJournalResult').replaceChildren();$('gbSaveAnalysis').disabled=true;clearGBValidation();$('gbPanel').hidden=true;$('gbForm').reset();$('gbResult').replaceChildren();$('gbContext').textContent='';$('gbSubmit').disabled=false;
 }
 function openGB(){
  if($('workspace').hidden)return;
+ gbChatSession();const trigger=document.activeElement;
  resetGB();$('gbPanel').hidden=false;
+ if(!gbChatPanel.contains(trigger))gbChatReturnFocus=trigger;
+ $('gbLauncher').setAttribute('aria-expanded','true');
+ gbChatFit();
  const c=instrumentSelection;
  $('gbSaveAnalysis').disabled=!c;
  $('gbContext').textContent=c?'Instrument: '+c.exchange+' '+c.symbol:'Use an exact exchange:symbol';
  $('gbCommand').value=c?'Hey GB research':'Hey GB';
- $('gbPanel').scrollIntoView({block:'start'});$('gbCommand').focus();
+ gbChatThread.scrollTop=gbChatThread.scrollHeight;
+ $('gbCommand').focus({preventScroll:true});
 }
 $('gbLauncher').onclick=openGB;
 $('gbResearchOpen').onclick=openGB;
 $('gbBacktestOpen').onclick=()=>{openGB();$('gbCommand').value='Hey GB backtest';$('gbForm').requestSubmit();};
-$('gbClose').onclick=resetGB;
+$('gbClose').onclick=closeGBChat;
 for(const [hook,id,label,task] of [
  ['advancedBack','gbFromChart','GB AI · Chart research','structure'],
  ['tradingStart','gbFromTrading','GB AI · Strategy research','backtest']]){
@@ -1066,7 +1159,9 @@ $('gbForm').onsubmit=async e=>{
   (mode==='strategy'||gbInstrumentKey(context)===gbInstrumentKey(instrumentSelection));
  clearGBValidation();$('gbSubmit').disabled=true;$('gbResult').textContent='Loading stored evidence…';
  try{
-  const query={command:$('gbCommand').value,context};
+  const query={command:$('gbCommand').value.trim(),context};
+  if(!query.command){$('gbResult').textContent='Enter a research command.';return;}
+  gbChatBubble('user',query.command);
   if($('gbThroughDay').value)query.through_day=$('gbThroughDay').value;
   const remember=$('gbRemember').checked,explain=$('gbExplain').checked;
   $('gbRemember').checked=false;$('gbExplain').checked=false;
@@ -1133,7 +1228,8 @@ $('gbForm').onsubmit=async e=>{
   if(r.walkforward)drawGBWalkforward(r.walkforward);
   for(const warning of r.limitations||[])result.append(node('p',warning));
   if(r.task==='help'||r.task==='unsupported'){const list=node('ul','');for(const cmd of r.commands)list.append(node('li',cmd));result.append(list);}
- }catch(e){if(active()){clearGBValidation();$('gbResult').textContent=e.message;}}
+  gbChatBubble('assistant',r.message);
+ }catch(e){if(active()){clearGBValidation();$('gbResult').textContent=e.message;gbChatBubble('assistant',e.message);}}
  finally{if(gen===epoch&&rev===gbRevision)$('gbSubmit').disabled=false;}
 };
 """
