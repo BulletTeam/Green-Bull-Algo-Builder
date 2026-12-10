@@ -116,11 +116,22 @@ class PgIdentity(WorkspaceMixin,MarketMixin,AttachmentMixin):
                 ORDER BY (i.resolved_at IS NULL) DESC,i.last_seen DESC,i.incident_id LIMIT 100""").mappings().all()
             controls=query(c,"""SELECT playbook,enabled,updated_at FROM gb_identity.guardian_playbook_policy
                 ORDER BY playbook""").mappings().all()
-            actions=query(c,"""SELECT e.action,e.incident_id,e.playbook,e.created_at,
-                COALESCE(actor.username,'Guardian watchdog') AS actor, assignee.username AS assignee
-                FROM gb_identity.guardian_actions e LEFT JOIN gb_identity.users actor ON actor.uid=e.actor
-                LEFT JOIN gb_identity.users assignee ON assignee.uid=e.assignee
-                ORDER BY e.created_at DESC,e.event_id LIMIT 50""").mappings().all()
+            actions=query(c,"""SELECT action,incident_id,playbook,created_at,actor,assignee FROM (
+                (SELECT e.event_id,e.action,e.incident_id,e.playbook,e.created_at,
+                    COALESCE(actor.username,'Guardian watchdog') AS actor, assignee.username AS assignee
+                 FROM gb_identity.guardian_actions e LEFT JOIN gb_identity.users actor ON actor.uid=e.actor
+                 LEFT JOIN gb_identity.users assignee ON assignee.uid=e.assignee
+                 ORDER BY e.created_at DESC,e.event_id LIMIT 50)
+                UNION ALL
+                (SELECT r.run_id,'notice_retry_started',r.incident_id,'retry_idempotent_job',r.started_at,
+                    'Guardian journal',NULL::text FROM gb_identity.guardian_notice_recovery r
+                 ORDER BY r.started_at DESC,r.run_id LIMIT 50)
+                UNION ALL
+                (SELECT r.run_id,'notice_retry_'||f.outcome,r.incident_id,'retry_idempotent_job',f.finished_at,
+                    'Guardian journal',NULL::text FROM gb_identity.guardian_notice_recovery_result f
+                 JOIN gb_identity.guardian_notice_recovery r ON r.run_id=f.run_id
+                 ORDER BY f.finished_at DESC,r.run_id LIMIT 50)
+                ) events ORDER BY created_at DESC,event_id LIMIT 50""").mappings().all()
             pending=query(c,"""SELECT count(*) FROM gb_identity.guardian_incidents
                 WHERE NOT opened_delivery OR (critical_seen AND NOT critical_delivery) OR (resolved_at IS NOT NULL AND NOT resolved_delivery)""").scalar_one()
             samples=query(c,"""SELECT check_id,bucket,state,evidence FROM gb_identity.guardian_samples
@@ -141,7 +152,8 @@ class PgIdentity(WorkspaceMixin,MarketMixin,AttachmentMixin):
         return dict(prepared_math=PUBLIC_MATH.stats(),checks=checks,incidents=[serialize(r) for r in incidents],pending_delivery=pending,
                     heartbeat=heartbeat,resource_samples=[serialize(r) for r in samples],daily_reports=[serialize(r) for r in reports],
                     supervisor_state="not_observed" if not checks else "stale" if any(r["stale"] for r in checks) else "observed",
-                    playbooks=[dict(serialize(r),runtime="guardian_watchdog" if r["playbook"]=="restart_worker" else None)
+                    playbooks=[dict(serialize(r),runtime={"restart_worker":"guardian_watchdog",
+                        "retry_idempotent_job":"guardian_notice_journal"}.get(r["playbook"]))
                                for r in controls],action_history=[serialize(r) for r in actions],
                     recovery_authority=False)
 
