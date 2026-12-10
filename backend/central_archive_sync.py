@@ -497,13 +497,14 @@ def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("command",choices=("sync","status","init","reset-checkpoint","enable-derivatives"))
     p.add_argument("--home",type=Path,default=Path(os.environ.get("GB_HOME",str(Path.home()/"greenbull-data"))))
-    p.add_argument("--directory",type=Path)
-    p.add_argument("--port",type=int,default=5433)
+    p.add_argument("--directory",type=Path,default=os.environ.get("GB_RUNTIME_DIR") or None)
+    p.add_argument("--port",type=int,default=os.environ.get("GB_PG_PORT") or 5433)
     p.add_argument("--pg-data-dir",type=Path,default=Path(os.environ.get("GB_PG_DATA",str(Path.home()/"greenbull-pg/data"))))
     p.add_argument("--first")
     p.add_argument("--include-derivatives",action="store_true",help="explicitly enable large derivative archive lanes on init")
     p.add_argument("--confirm-local",action="store_true")
     a=p.parse_args(argv)
+    if not 1<=a.port<=65535:p.error("PostgreSQL port must be between 1 and 65535")
     home=a.home.expanduser()
     config_path=home/".pg_archive_sync.enabled";path=home/"pg_archive_checkpoint.json"
     pool=None
@@ -538,7 +539,7 @@ def main(argv=None):
             from pg_provision import DEFAULT_DIR,credentials
             from credential_vault import LocalVault
             from pg_runtime import RuntimePool
-            pw=credentials(LocalVault(a.directory or DEFAULT_DIR),a.port)
+            pw=credentials(LocalVault((a.directory or DEFAULT_DIR).expanduser()),a.port)
             pool=RuntimePool("ingest",pw["ingest"],port=a.port,pool_size=1)
             if a.command=="reset-checkpoint":
                 if not a.confirm_local:raise ValueError("explicit checkpoint reset required")

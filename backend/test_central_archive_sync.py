@@ -58,6 +58,28 @@ class SyncTests(unittest.TestCase):
         sync.atomic_write(self.home/".pg_archive_sync.enabled",self.settings)
         self.assertIn("pg_archive",[j[0] for j in central_sync.plan(self.home,{},TODAY)])
 
+    def test_unattended_archive_uses_the_configured_server_vault_and_port(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        vault_dir=self.home/"stage"/"runtime"
+        opt_dir=self.home/"override"/"runtime"
+        statefile=self.home/".pg_archive_sync.enabled"
+        sync.atomic_write(statefile,self.settings)
+        with patch.dict(os.environ,{"GB_RUNTIME_DIR":str(vault_dir),"GB_PG_PORT":"6543"}), \
+                patch("credential_vault.LocalVault") as vault, \
+                patch("pg_provision.credentials",return_value={"ingest":"fixture"}) as credentials, \
+                patch("pg_runtime.RuntimePool",return_value=self.pool) as factory, \
+                patch.object(sync,"restore_checkpoint",return_value=self.state), \
+                patch.object(sync,"cycle",return_value=[]), redirect_stdout(StringIO()):
+            self.assertEqual(sync.main(["sync","--home",str(self.home)]),0)
+            vault.assert_called_once_with(vault_dir)
+            credentials.assert_called_once_with(vault.return_value,6543)
+            factory.assert_called_once_with("ingest","fixture",port=6543,pool_size=1)
+            self.assertEqual(sync.main(["sync","--home",str(self.home),"--directory",str(opt_dir),"--port","5437"]),0)
+            vault.assert_called_with(opt_dir)
+            credentials.assert_called_with(vault.return_value,5437)
+            factory.assert_called_with("ingest","fixture",port=5437,pool_size=1)
+
     def test_rotation_and_cursor_advances_after_durable_receipt(self):
         def plan(home,lane,cursor,settings,today):
             return dict(test=lane),dict(first="fixture"),dict(after=ISIN) if lane=="actions" else None
