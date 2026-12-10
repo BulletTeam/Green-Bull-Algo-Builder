@@ -1,4 +1,4 @@
-> **Development plan (frozen 2026-12-09):** [AGENTS.md](AGENTS.md) - 688 files = 339 complete + 318 partial + 31 not started; 349 attempts. Agents follow [AGENTS.md](AGENTS.md).
+> **Development plan (frozen 2026-12-09):** [AGENTS.md](AGENTS.md) is the single agent workflow. 688 files in scope; 349 remaining file tasks across 35 batches.
 
 ## Canonical database legacy archive completion — PR #206 (2026-12-06)
 

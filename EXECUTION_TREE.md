@@ -2,13 +2,11 @@
 
 Baseline GitHub main `4784d9955044836e4f0ac7389970ced622911200`, 50/181 checked, 131 open. Local Git snapshot reconstructed from the supplied ZIP; it is not the upstream commit object. Exact main CI: Integrated 47610081726, Android 47610081713.
 
-> **SUPERSEDED 2026-12-09 as the work queue by [AGENTS.md](AGENTS.md) (688 files = 339 complete + 318 partial + 31 not started; 349 attempts).** This ledger (584 rows at baseline 4784d99) stays as historical mapping/evidence; the frozen plan covers all 657 tracked files at main 0b339c7 plus 31 reserved new files.
+> **Historical ledger only.** [AGENTS.md](AGENTS.md) is the only active agent workflow and batch queue (349 remaining file tasks across 35 batches). The mapping below is retained for evidence.
 
-## Mandatory Project Tree file queue — owner instruction 2026-12-06
+## Historical file queue notes (superseded)
 
-[AGENTS.md](AGENTS.md) is the controlling file-first policy. The owner prohibits section-wise/feature-wise implementation and hopping between unfinished files. The inventories, acceptance mappings and historical candidate batches below are reference material only. Use them to derive a dependency-ordered list of unique file paths for the assigned scope; do not execute the section or batch headings as work orders.
-
-Before editing, audit current main and all relevant dependencies and tests read-only, map every remaining feature responsibility and connection to its owning file, and record the ordered queue. Complete one file's whole contract, including imports, exports, validation, errors and interfaces; verify, commit and push it before writing the next file. A test file has its own ordered turn. Generated Builder outputs are final build steps, not manual patches. An unresolved blocker stops the active queue. Only an explicitly documented integration regression permits reopening a completed file.
+Use the current batch list in `AGENTS.md`. The feature mapping and candidate queues below are retained for reference, not as work orders.
 
 Maintain this ledger for each assigned queue (one row per unique path, not one row per feature):
 
