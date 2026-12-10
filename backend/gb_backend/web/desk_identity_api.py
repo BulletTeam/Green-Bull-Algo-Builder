@@ -84,6 +84,18 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
         post_ops['/api/workspace/notifications/list']=('notification_list',{'before'})
         post_ops['/api/workspace/notifications/mark']=('notification_mark',{'event_id','read'})
 
+    if operational and hasattr(auth,'notice_preferences'):
+        get_ops['/api/workspace/notifications/preferences']='notice_preferences'
+        post_ops['/api/workspace/notifications/preferences/save']=('save_notice_preference',{'category','enabled'})
+        post_ops['/api/workspace/notifications/quiet-hours/save']=('save_quiet_hours',{'start_minute','end_minute'})
+        get_ops['/api/announcements']='announcements'
+        post_ops['/api/admin/announcements/create']=('announcement_create',{'message','severity','expires_hours'})
+        post_ops['/api/admin/announcements/withdraw']=('announcement_withdraw',{'announcement_id'})
+
+    if operational and hasattr(auth,'stress_policies'):
+        get_ops['/api/workspace/stress/policies']='stress_policies'
+        post_ops['/api/workspace/stress/policies/save']=('save_stress_policy',{'id','mode','authorized'})
+
     if operational and hasattr(auth,'chart_drawings'):
         post_ops['/api/workspace/charts/drawings/read']=('chart_drawings',{'instrument_id'})
         post_ops['/api/workspace/charts/drawings/save']=('save_chart_drawings',{'instrument_id','revision','drawings'})

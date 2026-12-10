@@ -712,7 +712,7 @@ async function refreshGuardian(){
  try{
   const r=await api('/api/admin/guardian');
   if(gen!==epoch||rev!==guardianRev||$('admin').hidden)return;
-  $('guardianStatus').textContent='Observer: '+r.supervisor_state.replaceAll('_',' ')+' · '+r.pending_delivery+' pending incident deliveries · alert-only';
+  $('guardianStatus').textContent='Observer: '+r.supervisor_state.replaceAll('_',' ')+' · '+r.pending_delivery+' pending incident deliveries · alert-only · assign/resolve and playbook controls: not available';
   if(r.heartbeat)$('guardianStatus').textContent+=' · Local heartbeat: '+r.heartbeat.state+(r.heartbeat.age_seconds===undefined?'':' ('+r.heartbeat.age_seconds+'s old)');
   renderGuardianHistory(r.resource_samples||[],r.daily_reports||[]);
   $('guardianChecks').replaceChildren();$('guardianIncidents').replaceChildren();
@@ -823,6 +823,49 @@ async function loadNotifications(append=false,badgeOnly=false){
  }catch(e){if(gen===epoch&&rev===notificationRevision){$('notificationBadge').textContent='—';$('notificationStatus').textContent=e.message;}}
  finally{if(gen===epoch&&rev===notificationRevision){notificationBusy=false;$('notificationRefresh').disabled=false;$('notificationOlder').disabled=false;scheduleNotifications();}}
 }
+
+const NOTICE_CATS=['strategy','order','system','market'];
+function hhmm(min){return String(Math.floor(min/60)).padStart(2,'0')+':'+String(min%60).padStart(2,'0');}
+function minutes(v){const m=/^([0-9]{2}):([0-9]{2})$/.exec(v||'');return m?Number(m[1])*60+Number(m[2]):null;}
+async function loadNoticePrefs(){
+ if($('workspace').hidden)return;const gen=epoch;
+ try{
+  const p=await api('/api/workspace/notifications/preferences');if(gen!==epoch)return;
+  const host=$('noticeCategories');host.replaceChildren();
+  for(const row of p.categories){
+   const label=node('label',row.category+' ');const box=document.createElement('input');box.type='checkbox';box.checked=row.enabled;
+   box.onchange=async()=>{box.disabled=true;try{await api('/api/workspace/notifications/preferences/save',{category:row.category,enabled:box.checked});$('noticePrefStatus').textContent='Saved '+row.category;}catch(e){box.checked=!box.checked;$('noticePrefStatus').textContent=e.message;}finally{box.disabled=false;}};
+   label.append(box);host.append(label);
+  }
+  host.append(node('p','Critical notices are always delivered. Android background: '+p.channels.android_background.replaceAll('_',' ')+' · external channels: '+p.channels.external.replaceAll('_',' ')+'.'));
+  $('quietStart').value=p.quiet_hours?hhmm(p.quiet_hours.start_minute):'';$('quietEnd').value=p.quiet_hours?hhmm(p.quiet_hours.end_minute):'';
+  const a=await api('/api/announcements');if(gen!==epoch)return;
+  $('announcementItems').replaceChildren();
+  for(const item of a.items){const row=node('article','');row.append(node('strong',item.severity.toUpperCase()+' · '+item.message),node('p',new Date(item.created_at).toLocaleString()+(item.expires_at?' · until '+new Date(item.expires_at).toLocaleString():'')));
+   if(!$('admin').hidden){const b=node('button','Withdraw');b.type='button';b.onclick=async()=>{b.disabled=true;try{await api('/api/admin/announcements/withdraw',{announcement_id:item.id});await loadNoticePrefs();}catch(e){$('noticePrefStatus').textContent=e.message;b.disabled=false;}};row.append(b);}
+   $('announcementItems').append(row);}
+  if(!a.items.length)$('announcementItems').append(node('p','No active announcements.'));
+  $('announceForm').hidden=$('admin').hidden;
+  const s=await api('/api/workspace/stress/policies');if(gen!==epoch)return;
+  $('stressPolicies').replaceChildren();
+  for(const acct of s.items){
+   const row=node('article','');row.append(node('strong','Account '+acct.id.slice(0,8)));
+   const mode=document.createElement('select');for(const [v,t] of [['alert_only','Alert only (default)'],['block_new_orders','Block new orders on critical stress']]){const o=document.createElement('option');o.value=v;o.textContent=t;o.selected=acct.mode===v;mode.append(o);}
+   const auth=document.createElement('input');auth.type='checkbox';auth.checked=acct.authorized;const al=node('label','Operator authorization ');al.append(auth);
+   const save=node('button','Save policy');save.type='button';
+   save.onclick=async()=>{save.disabled=true;try{await api('/api/workspace/stress/policies/save',{id:acct.id,mode:mode.value,authorized:auth.checked});$('noticePrefStatus').textContent='Policy saved';}catch(e){$('noticePrefStatus').textContent=e.message;}finally{save.disabled=false;}};
+   row.append(mode,al,save);$('stressPolicies').append(row);
+  }
+  if(!s.items.length)$('stressPolicies').append(node('p','No broker accounts assigned.'));
+ }catch(e){if(gen===epoch)$('noticePrefStatus').textContent='Preferences unavailable: '+e.message;}
+}
+$('noticePrefs').addEventListener('toggle',()=>{if($('noticePrefs').open)loadNoticePrefs();});
+$('quietSave').onclick=async()=>{const s=minutes($('quietStart').value),e=minutes($('quietEnd').value);
+ if(s===null||e===null||s===e){$('noticePrefStatus').textContent='Enter two different times.';return;}
+ try{await api('/api/workspace/notifications/quiet-hours/save',{start_minute:s,end_minute:e});$('noticePrefStatus').textContent='Quiet hours saved (IST); critical notices still arrive.';}catch(x){$('noticePrefStatus').textContent=x.message;}};
+$('quietClear').onclick=async()=>{try{await api('/api/workspace/notifications/quiet-hours/save',{start_minute:null,end_minute:null});$('quietStart').value='';$('quietEnd').value='';$('noticePrefStatus').textContent='Quiet hours cleared.';}catch(x){$('noticePrefStatus').textContent=x.message;}};
+$('announceForm').onsubmit=async ev=>{ev.preventDefault();const f=new FormData($('announceForm')),h=f.get('hours');
+ try{await api('/api/admin/announcements/create',{message:String(f.get('message')),severity:String(f.get('severity')),expires_hours:h===''?null:Number(h)});$('announceForm').reset();await loadNoticePrefs();}catch(x){$('noticePrefStatus').textContent=x.message;}};
 $('notificationRefresh').onclick=()=>loadNotifications();
 $('notificationOlder').onclick=()=>loadNotifications(true);
 document.addEventListener('visibilitychange',()=>{if(document.hidden)clearTimeout(notificationTimer);else if(!$('workspace').hidden)loadNotifications(false,notificationHistory);});
