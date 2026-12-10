@@ -185,7 +185,88 @@ async function connectSaved(items){
 }
 $('connectBrokers').onclick=()=>connectSaved(connectItems);
 function clearGroww(){growwRevision++;$('growwResult').replaceChildren();clearBrokerPortfolio('groww');}
-function clear(){ epoch++;clearDerivativeArchive();clearMarketInspector();$('marketReferenceStatus').replaceChildren();clearGuardian();clearNotifications();clearLab(true);clearTradingRuns();portfolioGeneration++;portfolioMutation=null;clearPortfolioValuation();resetPortfolioEdit();$('holdingSave').disabled=false;$('watch').querySelector('button').disabled=false;for(const id of ['holdings','watchlist'])$(id).removeAttribute('aria-busy');$('portfolioStatus').textContent='Checking manual records…';$('portfolioRefresh').disabled=false;resetInstrumentFlow();clearChart();$('chartForm').reset();$('chartForm').hidden=true;$('chartAccount').replaceChildren();clearCentralSharing();clearRouting();invalidateConnections();$('brokerProfile').reset();$('brokerProfile').hidden=true;$('profileSelect').replaceChildren();clearGroww();$('growwSelect').replaceChildren();$('growwValuationExchange').value='';$('growwFetch').hidden=true;stopKotakUI();for(const id of ['login','signup','invite','holding','watch','brokerToken','assignBroker','kotakFetch','safetyForm'])$(id).reset();for(const id of ['holdings','watchlist','brokers','brokerSelect'])$(id).replaceChildren();$('intentJournal').replaceChildren();$('safety').replaceChildren();$('safetySelect').replaceChildren();$('safetyForm').hidden=true;$('kotakResult').replaceChildren();$('kotakSelect').replaceChildren();$('kotakFetch').hidden=true;$('auth').hidden=false;$('workspace').hidden=true;$('admin').hidden=true;$('users').replaceChildren();$('marketStatus').replaceChildren();$('imports').replaceChildren();$('history').replaceChildren();$('inviteResult').textContent='';$('principal').textContent='';$('next').hidden=true;cursor=null; }
+
+const profileShareBase='/api/workspace/profile-sharing';
+let profileShareRevision=0,profileShareSearchRevision=0,profileShareBusy=false,profileShareReady=false,profileShareEnabled=false,profileShareCursor=null;
+function profileShareButtons(){
+ $('profileShareToggle').disabled=!profileShareReady||profileShareBusy;
+ $('profileShareRefresh').disabled=profileShareBusy;
+ $('profileShareSearch').hidden=!profileShareReady||!profileShareEnabled;
+ $('profileShareGrant').hidden=!profileShareReady||!profileShareEnabled;
+ $('profileShareSearch').querySelector('button').disabled=profileShareBusy;
+ $('profileShareGrant').querySelector('button').disabled=profileShareBusy||!$('profileShareRecipient').value;
+ $('profileShareMore').hidden=!profileShareCursor;
+ $('profileShareMore').disabled=profileShareBusy;
+ for(const button of $('profileShareItems').querySelectorAll('button'))button.disabled=profileShareBusy||!profileShareReady;
+}
+function clearProfileSharing(){
+ profileShareRevision++;profileShareSearchRevision++;profileShareBusy=false;profileShareReady=false;profileShareEnabled=false;profileShareCursor=null;
+ $('profileShareSearch').reset();$('profileShareGrant').reset();$('profileShareRecipient').replaceChildren();
+ $('profileShareItems').replaceChildren();$('profileShareSearchStatus').textContent='';
+ $('profileShareStatus').textContent='Checking sharing permission availability…';$('profileShareToggle').textContent='Sharing unavailable';
+ profileShareButtons();
+}
+async function refreshProfileSharing(more=false){
+ if(profileShareBusy||$('workspace').hidden||more&&!profileShareCursor)return;
+ const gen=epoch,rev=++profileShareRevision;profileShareSearchRevision++;
+ profileShareBusy=true;profileShareButtons();
+ if(!more){profileShareReady=false;profileShareCursor=null;$('profileShareItems').replaceChildren();$('profileShareRecipient').replaceChildren();$('profileShareSearchStatus').textContent='';}
+ try{
+  const r=await api(more?profileShareBase+'/list':profileShareBase,more?{after:profileShareCursor}:undefined);
+  if(gen!==epoch||rev!==profileShareRevision)return;
+  if(typeof r.enabled!=='boolean'||r.reader_state!=='unavailable'||!Array.isArray(r.items))throw Error('Invalid permissions response');
+  profileShareReady=true;profileShareEnabled=r.enabled;profileShareCursor=r.next;
+  $('profileShareToggle').textContent=r.enabled?'Disable & revoke all permissions':'Enable sharing permissions';
+  $('profileShareStatus').textContent=r.enabled?'Sharing permissions enabled · category data access unavailable':'Sharing disabled · no active permissions';
+  if(!r.enabled){$('profileShareItems').replaceChildren();profileShareCursor=null;}
+  else for(const item of r.items){
+   const row=node('article',(item.username||'Recipient unavailable')+' · '+item.category+' · permission recorded');
+   const btn=node('button','Revoke');btn.type='button';
+   // Existing rows remain valid while loading another page of the same session.
+   btn.onclick=()=>{if(gen===epoch&&row.isConnected&&profileShareReady&&profileShareEnabled&&confirm('Revoke this category permission?'))profileShareWrite('/revoke',{grant_id:item.grant_id});};
+   row.append(btn);$('profileShareItems').append(row);
+  }
+  if(!more&&r.enabled&&!r.items.length)$('profileShareItems').append(node('p','No active permissions.'));
+ }catch(e){if(gen===epoch&&rev===profileShareRevision){profileShareReady=false;profileShareCursor=null;$('profileShareItems').replaceChildren();$('profileShareStatus').textContent='Sharing unavailable: '+e.message;}}
+ finally{if(gen===epoch&&rev===profileShareRevision){profileShareBusy=false;profileShareButtons();}}
+}
+async function profileShareWrite(path,body){
+ if(!profileShareReady||profileShareBusy||$('workspace').hidden)return;
+ const gen=epoch,rev=++profileShareRevision;profileShareSearchRevision++;profileShareBusy=true;profileShareButtons();
+ let error=null;
+ try{const r=await api(profileShareBase+path,body);if(r.reader_state!=='unavailable')throw Error('Invalid permissions response');}
+ catch(e){error=e.message;}
+ finally{if(gen===epoch&&rev===profileShareRevision){profileShareBusy=false;await refreshProfileSharing();if(gen===epoch&&error)$('profileShareStatus').textContent='Permission change not confirmed: '+error+' · refresh to verify';}}
+}
+$('profileShareRefresh').onclick=()=>refreshProfileSharing();
+$('profileShareMore').onclick=()=>refreshProfileSharing(true);
+$('profileShareToggle').onclick=()=>{
+ if(!profileShareReady||profileShareBusy)return;
+ if(profileShareEnabled&&!confirm('Disable sharing and revoke every active category permission?'))return;
+ profileShareWrite('/toggle',{enabled:!profileShareEnabled});
+};
+$('profileSharePrefix').oninput=()=>{profileShareSearchRevision++;$('profileShareRecipient').replaceChildren();$('profileShareSearchStatus').textContent='Search again';profileShareButtons();};
+$('profileShareRecipient').onchange=profileShareButtons;
+$('profileShareSearch').onsubmit=async e=>{
+ e.preventDefault();if(!profileShareReady||!profileShareEnabled||profileShareBusy)return;
+ const gen=epoch,rev=profileShareRevision,search=++profileShareSearchRevision;
+ $('profileShareRecipient').replaceChildren();profileShareButtons();$('profileShareSearchStatus').textContent='Searching…';
+ try{
+  const r=await api(profileShareBase+'/search',{prefix:$('profileSharePrefix').value.trim().toLowerCase()});
+  if(gen!==epoch||rev!==profileShareRevision||search!==profileShareSearchRevision)return;
+  for(const item of r.items){const option=node('option',item.username);option.value=item.recipient_id;$('profileShareRecipient').append(option);}
+  $('profileShareSearchStatus').textContent=r.items.length?'Select a recipient and categories':'No matching active members';
+ }catch(e){if(gen===epoch&&rev===profileShareRevision&&search===profileShareSearchRevision)$('profileShareSearchStatus').textContent='Search unavailable: '+e.message;}
+ finally{if(gen===epoch&&rev===profileShareRevision&&search===profileShareSearchRevision)profileShareButtons();}
+};
+$('profileShareGrant').onsubmit=e=>{
+ e.preventDefault();if(!profileShareReady||!profileShareEnabled||profileShareBusy)return;
+ const recipient_id=$('profileShareRecipient').value,categories=Array.from($('profileShareGrant').querySelectorAll('input[name=category]:checked')).map(x=>x.value);
+ if(!recipient_id||!categories.length){$('profileShareSearchStatus').textContent='Choose a recipient and at least one category';return;}
+ if(confirm('Record the selected permissions? Actual category data access is not available yet.'))profileShareWrite('/grant',{recipient_id,categories});
+};
+
+function clear(){ epoch++;clearProfileSharing();clearDerivativeArchive();clearMarketInspector();$('marketReferenceStatus').replaceChildren();clearGuardian();clearNotifications();clearLab(true);clearTradingRuns();portfolioGeneration++;portfolioMutation=null;clearPortfolioValuation();resetPortfolioEdit();$('holdingSave').disabled=false;$('watch').querySelector('button').disabled=false;for(const id of ['holdings','watchlist'])$(id).removeAttribute('aria-busy');$('portfolioStatus').textContent='Checking manual records…';$('portfolioRefresh').disabled=false;resetInstrumentFlow();clearChart();$('chartForm').reset();$('chartForm').hidden=true;$('chartAccount').replaceChildren();clearCentralSharing();clearRouting();invalidateConnections();$('brokerProfile').reset();$('brokerProfile').hidden=true;$('profileSelect').replaceChildren();clearGroww();$('growwSelect').replaceChildren();$('growwValuationExchange').value='';$('growwFetch').hidden=true;stopKotakUI();for(const id of ['login','signup','invite','holding','watch','brokerToken','assignBroker','kotakFetch','safetyForm'])$(id).reset();for(const id of ['holdings','watchlist','brokers','brokerSelect'])$(id).replaceChildren();$('intentJournal').replaceChildren();$('safety').replaceChildren();$('safetySelect').replaceChildren();$('safetyForm').hidden=true;$('kotakResult').replaceChildren();$('kotakSelect').replaceChildren();$('kotakFetch').hidden=true;$('auth').hidden=false;$('workspace').hidden=true;$('admin').hidden=true;$('users').replaceChildren();$('marketStatus').replaceChildren();$('imports').replaceChildren();$('history').replaceChildren();$('inviteResult').textContent='';$('principal').textContent='';$('next').hidden=true;cursor=null; }
 function node(tag,text){const e=document.createElement(tag);e.textContent=text;return e;}
 let tradingRevision=0,tradingTemplates=[],tradingWarmup=false,tradingStarting=false,tradingCapacity=null;
 let libraryRevision=0,libraryBusy=false;
@@ -828,7 +909,7 @@ $('notificationOlder').onclick=()=>loadNotifications(true);
 document.addEventListener('visibilitychange',()=>{if(document.hidden)clearTimeout(notificationTimer);else if(!$('workspace').hidden)loadNotifications(false,notificationHistory);});
 async function refresh(){
  clear();const gen=epoch;let me;try{me=await api('/api/auth/me');if(gen!==epoch)return;}catch(e){if(e.message!=='authentication_required')msg(e.message);return;}
- $('auth').hidden=true;$('workspace').hidden=false;$('principal').textContent=me.username+' · '+me.role;loadNotifications();
+ $('auth').hidden=true;$('workspace').hidden=false;$('principal').textContent=me.username+' · '+me.role;loadNotifications();refreshProfileSharing();
  // Independent authorized reads warm concurrently; never start a run or broker action speculatively.
  const historyRead=api('/api/workspace/history').then(value=>({value}),error=>({error}));
  try{const r=await api('/api/workspace/imports');if(gen!==epoch)return;$('imports').replaceChildren();for(const i of r.items)$('imports').append(node('article',i.holdings+' holdings · '+i.watchlists+' watchlists · '+i.created_at));if(!r.items.length)$('imports').textContent='No imported snapshots';}catch(e){msg(e.message);}

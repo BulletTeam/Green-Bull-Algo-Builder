@@ -49,6 +49,16 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
               '/api/workspace/brokers/token':('set_broker_token',{'id','access_token'}),
               '/api/workspace/brokers/clear':('clear_broker_token',{'id'})}
 
+    if operational and all(hasattr(auth,method) for method in (
+            'profile_sharing_status','profile_sharing_toggle','profile_sharing_search','profile_sharing_grant','profile_sharing_revoke')):
+        sharing='/api/workspace/profile-sharing'
+        get_ops[sharing]='profile_sharing_status'
+        post_ops[sharing+'/list']=('profile_sharing_status',{'after'})
+        post_ops[sharing+'/toggle']=('profile_sharing_toggle',{'enabled'})
+        post_ops[sharing+'/search']=('profile_sharing_search',{'prefix'})
+        post_ops[sharing+'/grant']=('profile_sharing_grant',{'recipient_id','categories'})
+        post_ops[sharing+'/revoke']=('profile_sharing_revoke',{'grant_id'})
+
     if operational and hasattr(auth,'market_reference_status'):
         get_ops['/api/admin/data-center/reference']='market_reference_status'
         post_ops['/api/admin/data-center/inspect']=('market_inspection',{'first','last','isins','indices'})

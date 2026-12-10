@@ -22,6 +22,43 @@ def exercise_workspace(pools,directory):
         def post(c,path,data,status=200):
             r=c.post(path,json=data);assert r.status_code==status,(path,r.status_code,r.text)
             return r.json()
+
+        # Real authenticated permission metadata; no category data access is enabled.
+        from uuid import UUID
+        shares="/api/workspace/profile-sharing"
+        assert a.get(shares).json()=={"enabled":False,"reader_state":"unavailable","categories":["profile","portfolio","watchlist","strategies","runs"],"items":[],"next":None}
+        with client() as anonymous:assert anonymous.get(shares).status_code==401
+        post(a,shares+"/search",{"prefix":"bob"},403)
+        post(a,shares+"/toggle",{"enabled":"yes"},400)
+        post(a,shares+"/toggle",{"enabled":True})
+        matches=post(a,shares+"/search",{"prefix":"bob"})["items"]
+        assert len(matches)==1 and matches[0]["username"]=="bob"
+        bob_id=matches[0]["recipient_id"]
+        alice_id=a.get("/api/auth/me").json()["uid"]
+        post(a,shares+"/grant",{"recipient_id":bob_id,"categories":["credentials"]},400)
+        post(a,shares+"/grant",{"recipient_id":alice_id,"categories":["profile"]},403)
+        post(a,shares+"/grant",{"recipient_id":bob_id,"categories":["profile"],"owner_id":alice_id},400)
+        body={"recipient_id":bob_id,"categories":["profile","portfolio"]}
+        grants=post(a,shares+"/grant",body)["grant_ids"]
+        assert len(set(grants))==2 and post(a,shares+"/grant",body)["grant_ids"]==grants
+        listed=a.get(shares).json()
+        assert listed["enabled"] and listed["reader_state"]=="unavailable"
+        assert {x["category"] for x in listed["items"]}=={"profile","portfolio"}
+        assert all(x["username"]=="bob" for x in listed["items"])
+        assert b.get(shares).json()["items"]==[]
+        assert o.get(shares).json()["items"]==[]
+        post(b,shares+"/revoke",{"grant_id":grants[0]},404)
+        post(o,shares+"/revoke",{"grant_id":grants[0]},404)
+        with pools["workspace"].workspace(UUID(bob_id)) as w:
+            assert w.execute(text("SELECT gb_private.profile_share_allowed(:owner,'profile')"),{"owner":UUID(alice_id)}).scalar_one() is True
+            assert w.execute(text("SELECT gb_private.profile_share_allowed(:owner,'runs')"),{"owner":UUID(alice_id)}).scalar_one() is False
+        post(a,shares+"/revoke",{"grant_id":grants[0]})
+        assert len(a.get(shares).json()["items"])==1
+        post(a,shares+"/toggle",{"enabled":False})
+        assert a.get(shares).json()["items"]==[]
+        with pools["workspace"].workspace(UUID(bob_id)) as w:
+            assert w.execute(text("SELECT gb_private.profile_share_allowed(:owner,'portfolio')"),{"owner":UUID(alice_id)}).scalar_one() is False
+        assert "Profile sharing permissions" in a.get("/").text
         # Real PostgreSQL incident lifecycle and private, idempotent delivery.
         # Health samples below are explicit fault-injection fixtures, not host measurements.
         from gb_backend.reliability.guardian import CHECKS,record_cycle,deliver_notices
