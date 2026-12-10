@@ -434,7 +434,8 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
             expected=request.headers.get('x-gb-principal')
             scan_bound=(request.method=='GET' and path in (
                 '/api/workspace/scans/library','/api/workspace/strategies')
-                or request.method=='POST' and path in post_ops and path.startswith('/api/workspace/scans/'))
+                or request.method=='POST' and path in post_ops and (path.startswith('/api/workspace/scans/')
+                    or path=='/api/workspace/instrument/research'))
             if operational and scan_bound and expected is not None:
                 actual=await run_in_threadpool(auth.me,token)
                 if actual['uid']!=expected:
