@@ -162,3 +162,65 @@ class PortfolioMixin:
         with self.workspace(token) as (c,u):
             if q(c,"DELETE FROM gb_private.watch_items WHERE id=:i",i=uid(b["id"])).rowcount!=1:raise Denied("not_found")
         return {"ok":True}
+
+
+    def broker_portfolio(self,token,b):
+        """Explicit read-only account selection. Never net across separate accounts."""
+        if not isinstance(b,dict) or set(b)!={"account_ids"} or not isinstance(b["account_ids"],list) or not 1<=len(b["account_ids"])<=6:
+            raise ValueError("invalid portfolio account selection")
+        ids=[uid(x) for x in b["account_ids"]]
+        if len(set(ids))!=len(ids):raise ValueError("duplicate portfolio account")
+        def inventory(c,owner):
+            out={}
+            for account in ids:
+                row=q(c,"""SELECT a.provider,a.canonical_account_id,v.envelope
+                    FROM gb_private.broker_accounts a LEFT JOIN gb_private.broker_credentials v
+                    ON v.owner_id=a.owner_id AND v.account_id=a.account_id
+                    WHERE a.owner_id=:u AND a.account_id=:i""",u=owner,i=account).mappings().first()
+                if row is None:raise Denied("not_found")
+                out[account]=(row["provider"],row["canonical_account_id"],bytes(row["envelope"]) if row["envelope"] is not None else None)
+            return out
+        with self.workspace(token) as (c,owner):
+            selected=inventory(c,owner)
+        results=[]
+        for account in ids:
+            provider,_,envelope=selected[account]
+            item=dict(account_id=str(account),provider=provider,source=provider+"_account_observation",
+                      state="unavailable",complete=False,observed_at=None,reports=None,
+                      account_identity_verified=False,execution_eligible=False,live_orders_enabled=False)
+            if envelope is None:item["reason"]="credentials_missing"
+            elif provider not in ("dhan","upstox","kotak","groww"):item["reason"]="adapter_unavailable"
+            else:
+                try:
+                    if provider in ("dhan","upstox"):r=self.native_account_snapshot(token,{"id":str(account)})
+                    elif provider=="groww":r=self.groww_snapshot(token,{"id":str(account)})
+                    else:r=self.kotak_session_refresh(token,{"id":str(account)})
+                    if r.get("account_id")!=str(account) or r.get("provider")!=provider:
+                        raise Denied("stale_or_missing")
+                    if r.get("live_orders_enabled") is not False:raise Denied("invalid_report")
+                    books={}
+                    for name,raw in r.get("reports",{}).items():
+                        if not isinstance(raw,dict):raise Denied("invalid_report")
+                        available=raw.get("ok") is True or raw.get("state")=="observed"
+                        data=raw.get("data") if available else None
+                        count=raw.get("count",len(data)) if isinstance(data,list) else None
+                        truncated=raw.get("truncated") is True or isinstance(data,list) and len(data)>200
+                        complete=available and raw.get("complete") is not False and not truncated and isinstance(data,(list,dict))
+                        if isinstance(data,list):data=data[:200]
+                        state="not_applicable" if raw.get("applicable") is False else "reported" if complete else "partial" if available else "unavailable"
+                        books[name]=dict(state=state,complete=complete,count=count,data=data)
+                    required=("holdings","margin","positions_cash","positions_fno","orders_cash","orders_fno","trades_cash","trades_fno") if provider=="groww" else ("holdings","positions","orders","trades","limits")
+                    for name in required:books.setdefault(name,dict(state="unavailable",complete=False,count=None,data=None))
+                    verified=r.get("account_ucc_matched") is True or r.get("account_independently_verified") is True
+                    complete=verified and r.get("complete") is True and all(books[k]["complete"] or books[k]["state"]=="not_applicable" for k in required)
+                    item.update(state="reported" if complete else "partial",complete=complete,
+                        observed_at=r.get("observed_at"),reports=books,account_identity_verified=verified)
+                    if not verified:item["reason"]="account_identity_unverified"
+                except Denied as exc:
+                    if exc.code in ("not_found","stale_or_missing","forbidden"):raise
+                    item["reason"]=exc.code if exc.code in ("rate_limited","kotak_session_required","broker_vault_unavailable") else "broker_report_unavailable"
+            results.append(item)
+        with self.workspace(token) as (c,principal):
+            if principal!=owner or inventory(c,principal)!=selected:raise Denied("stale_or_missing")
+        return dict(source="selected_broker_observations",accounts=results,complete=all(x["complete"] for x in results),
+                    atomic_snapshot=False,account_total_pnl=None,execution_eligible=False,live_orders_enabled=False)

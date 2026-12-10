@@ -89,3 +89,29 @@ class PositionBookValidationTests(TestCase):
         with self.assertRaises(ValueError):validate(broken)
         broken=deepcopy(layout);broken["labs"][0]["panels"][1]["context"]["book"]["positions"][0]["instrument"]="NSE:B"
         with self.assertRaises(ValueError):validate(broken)
+
+
+    def test_broker_portfolio_keeps_accounts_separate_and_partial(self):
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+        from unittest.mock import Mock,patch
+        from gb_backend.workspace.portfolio import PortfolioMixin
+        owner,a,b=uuid4(),uuid4(),uuid4()
+        selected={a:dict(provider="dhan",canonical_account_id="A",envelope=b"a"),
+                  b:dict(provider="upstox",canonical_account_id="B",envelope=None)}
+        def query(c,sql,**kw):
+            self.assertEqual(kw["u"],owner)
+            result=Mock();result.mappings.return_value.first.return_value=selected[kw["i"]]
+            return result
+        host=SimpleNamespace(workspace=lambda _:nullcontext((object(),owner)),native_account_snapshot=Mock(
+            return_value=dict(provider="dhan",account_id=str(a),account_ucc_matched=True,complete=False,
+                live_orders_enabled=False,reports={"holdings":{"state":"observed","complete":True,"data":[]}})))
+        with patch("gb_backend.workspace.portfolio.q",side_effect=query):
+            out=PortfolioMixin.broker_portfolio(host,"fixture",{"account_ids":[str(a),str(b)]})
+        host.native_account_snapshot.assert_called_once_with("fixture",{"id":str(a)})
+        self.assertFalse(out["complete"])
+        self.assertEqual(out["accounts"][0]["reports"]["holdings"]["data"],[])
+        self.assertEqual(out["accounts"][0]["reports"]["orders"]["state"],"unavailable")
+        self.assertEqual(out["accounts"][1]["reason"],"credentials_missing")
+        self.assertIsNone(out["account_total_pnl"])
+        self.assertFalse(out["execution_eligible"])
