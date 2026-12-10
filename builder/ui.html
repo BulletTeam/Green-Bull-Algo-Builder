@@ -1917,7 +1917,7 @@ function tabifyResults() {
   const keys=available.map(([key])=>key);
   for(const [key,label,icon] of available) {
     const button=h('button',{type:'button',id:'gb-result-tab-'+key,'data-k':key,role:'tab',
-      'aria-controls':'gb-result-panel-'+key,html:ic(icon)+'<span>'+label+'</span>',
+      'aria-label':label,'aria-controls':'gb-result-panel-'+key,html:ic(icon)+'<span>'+label+'</span>',
       on:{click:()=>pick(key),keydown:event=>{
         const i=keys.indexOf(key), last=keys.length-1;
         const next=({ArrowLeft:(i+last)%keys.length,ArrowRight:(i+1)%keys.length,Home:0,End:last})[event.key];
