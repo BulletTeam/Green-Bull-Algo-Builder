@@ -119,3 +119,26 @@ class LabTests(TestCase):
         with self.assertRaises(ValueError):validate(state)
         a["benchmark"]=reference;a["kind"]="stock"
         with self.assertRaises(ValueError):validate(state)
+
+    def test_restore_tracks_all_revisions_even_when_their_lab_is_inactive(self):
+        import json
+        from gb_backend.ai.lab_layout import strategy_references
+
+        stock, options = lab("stock"), lab("options")
+        strategy_id = str(uuid4())
+        master, pinned = [dict(strategy_id=strategy_id, snapshot_hash=digest * 64) for digest in ("1", "2")]
+        options["strategy"] = master
+        group_id = str(uuid4())
+        options["groups"] = [dict(id=group_id, name="Review", context=dict(members=[], strategy=pinned))]
+        options["panels"] += [
+            dict(id=str(uuid4()), tool="payoff", wide=False, note="", group_id=group_id),
+            dict(id=str(uuid4()), tool="strategy", wide=False, note="", context=dict(members=[], strategy=pinned)),
+        ]
+        persisted = json.dumps(dict(active=stock["id"], labs=[stock, options]))
+        restored = validate(json.loads(persisted))
+        self.assertEqual(list(strategy_references(restored)), [master, pinned])
+        self.assertEqual(restored["labs"][0], stock)
+        restored["labs"][1]["panels"][1]["group_id"] = stock["id"]
+        with self.assertRaises(ValueError):
+            validate(restored)
+        self.assertEqual(validate(json.loads(persisted))["labs"][1], options)
