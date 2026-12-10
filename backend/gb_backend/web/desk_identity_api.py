@@ -58,6 +58,11 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
         post_ops[sharing+'/search']=('profile_sharing_search',{'prefix'})
         post_ops[sharing+'/grant']=('profile_sharing_grant',{'recipient_id','categories'})
         post_ops[sharing+'/revoke']=('profile_sharing_revoke',{'grant_id'})
+        if all(hasattr(auth,method) for method in (
+                'profile_sharing_publish','profile_sharing_incoming','profile_sharing_read')):
+            post_ops[sharing+'/publish']=('profile_sharing_publish',{'grant_id','consent_version'})
+            post_ops[sharing+'/incoming']=('profile_sharing_incoming',{'after'})
+            post_ops[sharing+'/read']=('profile_sharing_read',{'grant_id','offset'})
 
     if operational and hasattr(auth,'market_reference_status'):
         get_ops['/api/admin/data-center/reference']='market_reference_status'

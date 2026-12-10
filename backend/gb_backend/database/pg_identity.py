@@ -413,7 +413,7 @@ class PgIdentity(WorkspaceMixin,MarketMixin,AttachmentMixin):
             uid=actor["uid"]
             with self.workspaces.workspace(uid) as w:
                 enabled=query(w,"SELECT enabled FROM gb_private.profile_share_settings WHERE owner_id=:u",u=uid).scalar_one_or_none() is True
-                rows=query(w,"""SELECT grant_id,recipient_id,category,created_at
+                rows=query(w,"""SELECT grant_id,recipient_id,category,created_at,data_consent_version
                     FROM gb_private.profile_share_grants
                     WHERE owner_id=:u AND revoked_at IS NULL
                     AND (CAST(:after AS uuid) IS NULL OR grant_id>CAST(:after AS uuid))
@@ -422,9 +422,10 @@ class PgIdentity(WorkspaceMixin,MarketMixin,AttachmentMixin):
             names={row["uid"]:row["username"] for row in query(c,
                 "SELECT uid,username FROM gb_identity.users WHERE uid=ANY(CAST(:ids AS uuid[]))",
                 ids=ids).mappings().all()} if ids else {}
-            return {"enabled":enabled,"reader_state":"unavailable","categories":list(self.PROFILE_SHARE_CATEGORIES),
+            return {"enabled":enabled,"reader_state":"ready","categories":list(self.PROFILE_SHARE_CATEGORIES),
                     "items":[{"grant_id":str(row["grant_id"]),"recipient_id":str(row["recipient_id"]),
                               "username":names.get(row["recipient_id"]),"category":row["category"],
+                              "data_published":row["data_consent_version"]==1,
                               "created_at":row["created_at"].isoformat()} for row in rows[:100]],
                     "next":str(rows[99]["grant_id"]) if len(rows)>100 else None}
 
@@ -433,7 +434,7 @@ class PgIdentity(WorkspaceMixin,MarketMixin,AttachmentMixin):
         if type(value) is not bool:raise Denied("invalid_request")
         with self.workspace(token) as (c,uid):
             enabled=query(c,"SELECT gb_private.profile_share_toggle(:value)",value=value).scalar_one()
-        return {"enabled":enabled,"reader_state":"unavailable"}
+        return {"enabled":enabled,"reader_state":"ready"}
 
     def profile_sharing_search(self,token,body):
         prefix=username(body["prefix"])
@@ -460,14 +461,41 @@ class PgIdentity(WorkspaceMixin,MarketMixin,AttachmentMixin):
             if getattr(exc.orig,"sqlstate",None)=="42501" or getattr(exc.orig,"pgcode",None)=="42501":
                 raise Denied("forbidden") from None
             raise
-        return {"grant_ids":grants,"reader_state":"unavailable"}
+        return {"grant_ids":grants,"reader_state":"ready"}
 
     def profile_sharing_revoke(self,token,body):
         grant=self._profile_share_uuid(body["grant_id"])
         with self.workspace(token) as (c,uid):
             if query(c,"SELECT gb_private.profile_share_revoke(:id)",id=grant).scalar_one() is not True:
                 raise Denied("not_found")
-        return {"revoked":True,"reader_state":"unavailable"}
+        return {"revoked":True,"reader_state":"ready"}
+
+    def profile_sharing_publish(self,token,body):
+        grant=self._profile_share_uuid(body["grant_id"])
+        version=body["consent_version"]
+        if type(version) is not int or version!=1:raise Denied("invalid_request")
+        with self.workspace(token) as (c,_):
+            if query(c,"SELECT gb_private.profile_share_publish(:id,:version)",id=grant,version=version).scalar_one() is not True:
+                raise Denied("not_found")
+        return {"published":True,"reader_state":"ready"}
+
+    def profile_sharing_incoming(self,token,body):
+        after=None if body["after"] is None else self._profile_share_uuid(body["after"])
+        with self.workspace(token) as (c,_):
+            rows=query(c,"SELECT grant_id,username,category FROM gb_private.profile_share_incoming(:after)",
+                       after=after).mappings().all()
+        return {"items":[{"grant_id":str(row["grant_id"]),"username":row["username"],"category":row["category"]}
+                         for row in rows[:100]],"next":str(rows[99]["grant_id"]) if len(rows)>100 else None}
+
+    def profile_sharing_read(self,token,body):
+        grant=self._profile_share_uuid(body["grant_id"])
+        offset=body["offset"]
+        if type(offset) is not int or not 0<=offset<=100000:raise Denied("invalid_request")
+        with self.workspace(token) as (c,_):
+            data=query(c,"SELECT gb_private.profile_share_read(:id,:offset)",id=grant,offset=offset).scalar_one()
+            if data is None:raise Denied("not_found")
+        rows=data["items"]
+        return {**data,"items":rows[:50],"next":offset+50 if len(rows)>50 and offset+50<=100000 else None}
 
     def notes(self,token):
         with self.workspace(token) as (c,uid):
