@@ -54,14 +54,28 @@ def _signed_in_strategy_builder(browser, origin):
             login=ctx.request.post(origin+"/api/auth/login",headers={"Origin":origin},
                                    data={"username":who,"password":"ci-fixture-password-123"})
             assert login.ok,login.text()
+            if who=="alice":
+                added=ctx.request.post(origin+"/api/workspace/watchlist/add",headers={"Origin":origin},
+                                       data={"symbol":"GBHOMEQATEST","exchange":"NSE"})
+                assert added.ok,added.text()
+                home_watch_id=added.json()["id"]
             startup=ctx.request.get(startup_url)
             assert startup.ok,startup.text()
             ready=startup.json()
             assert ready["product"]=="Green Bull The Quant Analysis Lab"
             assert ready["session"]["username"]==who
             assert [row["instrument"] for row in ready["spot"]]==["BN","FIN","N50","SEN"]
-            assert all(row["coverage_verified"] is False for row in ready["spot"])
+            assert all(row["coverage_verified"] is False and row["live"] is False
+                       and len(row["recent_observations"])<=24 for row in ready["spot"])
+            assert ready["home"]["market_session"]=="unverified"
+            watch=ready["home"]["watchlist"]
+            assert watch["state"]=="available"
+            assert ({"symbol":"GBHOMEQATEST","exchange":"NSE"} in watch["items"])==(who=="alice")
+            assert all(set(item)=={"symbol","exchange"} for item in watch["items"])
             assert ready["execution_eligible"] is False
+        removed=context.request.post(origin+"/api/workspace/watchlist/delete",headers={"Origin":origin},
+                                     data={"id":home_watch_id})
+        assert removed.ok,removed.text()
         page.goto(origin)
         launcher=page.locator("#gbLauncher")
         expect(launcher).to_be_visible()

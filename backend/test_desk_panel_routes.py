@@ -78,6 +78,10 @@ class QuantLabStartupTests(TestCase):
                 raise Denied('invalid_token')
             return {'uid':'fixture-uid','username':'alice','role':'trader','private':'not returned'}
 
+        def watchlist(self, token):
+            self.me(token)
+            return {'items':[{'id':'private-row-id','symbol':'RELIANCE','exchange':'NSE'}]}
+
     def test_same_https_session_real_rule_metadata_and_selected_market_reader(self):
         app=create_app(None,'https://desk.example',auth=self.Sessions())
         with TestClient(app,base_url='https://desk.example') as c, \
@@ -97,6 +101,8 @@ class QuantLabStartupTests(TestCase):
             self.assertIn('case_templates',b['metadata'])
             self.assertFalse(b['spot'][0]['coverage_verified'])
             self.assertFalse(b['execution_eligible'])
+            self.assertEqual(b['home'],{'watchlist':{'state':'available','items':[{'symbol':'RELIANCE','exchange':'NSE'}]},
+                                       'market_session':'unverified'})
             load.assert_called_once_with(self.Sessions.market_reader)
 
     def test_no_legacy_data_fallback(self):
