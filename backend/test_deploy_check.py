@@ -55,14 +55,11 @@ class Tests(unittest.TestCase):
         import contextlib
         import io
         import hashlib
-        db=self.home/"gb.db"
-        with sqlite3.connect(db) as connection:
-            connection.execute("CREATE TABLE fixture(id INTEGER)")
-            connection.execute("INSERT INTO fixture VALUES(1)")
-        connection.close()
+        db=self.home/"fixture.txt"
+        db.write_bytes(b"preserve existing data")
         before=hashlib.sha256(db.read_bytes()).hexdigest()
         with patch.object(m,"HOME",self.home),patch.object(m.shutil,"disk_usage",
-                return_value=Mock(free=m.RESERVE)),patch.object(m.importlib,"import_module"), \
+                return_value=Mock(free=m.RESERVE)),patch.object(m,"importlib",Mock()), \
                 patch.object(m,"live",return_value={"dhan":"http_401","upstox":"ok:1"}) as live, \
                 contextlib.redirect_stdout(io.StringIO()):
             with patch("sys.argv",["deploy_check.py"]):
@@ -72,6 +69,7 @@ class Tests(unittest.TestCase):
                 self.assertEqual(m.main(),1)
             live.assert_called_once()
         self.assertEqual(hashlib.sha256(db.read_bytes()).hexdigest(),before)
+        self.assertEqual(list(self.home.iterdir()),[db])
 
     def test_fault_injection_database_disk_and_guardian_heartbeat(self):
         from gb_backend.reliability.guardian import db_probe,disk_probe,ingestion_guard
