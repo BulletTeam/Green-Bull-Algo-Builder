@@ -156,3 +156,23 @@ class StressSnapshotScopeTests(TestCase):
         s=self.snapshot()
         s["chart"]["closed"]=[None]
         self.assertEqual(evaluate_snapshot(s)["reason"],"invalid_observations")
+
+
+class StressObservedGapTests(TestCase):
+    def test_gap_up_down(self):
+        for price,direction,expected in [(97,"down","-3.0000"),(103,"up","3.0000")]:
+            r=evaluate([bar(0),bar(1,price,price)])
+            g=r["observed_gap"]
+            self.assertEqual((g["state"],g["direction"],g["return_pct"]),("critical",direction,expected))
+            self.assertFalse(g["execution_eligible"])
+            self.assertEqual(g["policy"],"diagnostic_only")
+            self.assertEqual(r["state"],"normal")
+
+    def test_missing_and_session_boundary(self):
+        for rows in ([bar(0)],[bar(0),bar(2,97,97)],[bar(-1),bar(0,97,97)]):
+            self.assertEqual(evaluate(rows)["observed_gap"]["state"],"unavailable")
+
+    def test_previous_close(self):
+        g=evaluate([bar(0,100,95),bar(1,95,95)])["observed_gap"]
+        self.assertEqual(g["return_pct"],"0.0000")
+        self.assertEqual(g["state"],"normal")

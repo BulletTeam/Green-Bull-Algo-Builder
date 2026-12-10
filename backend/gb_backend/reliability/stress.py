@@ -37,7 +37,9 @@ def evaluate(rows,*,warning=DEFAULT_WARNING,critical=DEFAULT_CRITICAL):
     w,c=policy(warning,critical)
     output=dict(state="unavailable",direction=None,severity=None,windows=[],
                 policy="alert_only",warning_pct=str(w),critical_pct=str(c),
-                coverage_verified=False,execution_eligible=False)
+                coverage_verified=False,execution_eligible=False,
+                observed_gap=dict(state="unavailable",reason="no_contiguous_same_session_previous_close",
+                                  policy="diagnostic_only",execution_eligible=False))
     if not rows:return output
     valid=[]
     try:
@@ -55,6 +57,16 @@ def evaluate(rows,*,warning=DEFAULT_WARNING,critical=DEFAULT_CRITICAL):
     readings=[]
     with localcontext() as ctx:
         ctx.prec=40
+        # A price discontinuity is not a missing observation. Only compare
+        # consecutive nominal-session buckets; do not infer an overnight gap
+        # or a move across a missing bucket without reviewed session evidence.
+        if len(valid)>=2 and valid[-1][0]-valid[-2][0]==MINUTE and _session(valid[-2][0])==(session,True):
+            previous,current=valid[-2:]
+            gap=100*(current[1]/previous[2]-1)
+            output["observed_gap"]=dict(state="critical" if abs(gap)>=c else "warning" if abs(gap)>=w else "normal",
+                direction="down" if gap<0 else "up" if gap>0 else "flat",return_pct=format(gap,".4f"),
+                previous_ms=previous[0],current_ms=current[0],previous_close=str(previous[2]),current_open=str(current[1]),
+                policy="diagnostic_only",execution_eligible=False)
         for n in WINDOWS:
             bars=valid[-n:]
             if len(bars)!=n or any(_session(r[0])!=(session,True) for r in bars) or any(b[0]-a[0]!=MINUTE for a,b in zip(bars,bars[1:])):
