@@ -1,6 +1,6 @@
 import unittest
 from datetime import date, timedelta
-from decimal import Decimal as D
+from decimal import Decimal as D, ROUND_UP, localcontext
 from gb_ai_quant import features, cost_sensitivity
 
 
@@ -52,6 +52,26 @@ class Tests(unittest.TestCase):
         self.assertEqual(r[0]['benchmark_return_pct'],'-1.0000')
         self.assertEqual(r[1]['rule_return_pct'],'9.7802')
         self.assertLess(D(r[-1]['rule_return_pct']),D(r[1]['rule_return_pct']))
+
+    def test_cost_scenarios_require_verified_pairs_and_real_signal_type(self):
+        self.assertEqual(cost_sensitivity([]),[])
+        for sample in ([(0,D(100),D(110))],[(True,D(100),D(0))],
+                       [(True,D('NaN'),D(110))],[(True,D(100))]):
+            with self.subTest(sample=sample),self.assertRaises(ValueError):
+                cost_sensitivity(sample)
+
+    def test_consistent_features_under_caller_context(self):
+        sample=rows(90,lambda i:100+i%7)
+        expected=features(sample)
+        with localcontext() as ctx:
+            ctx.rounding=ROUND_UP
+            ctx.Emax=4
+            self.assertEqual(features(sample),expected)
+
+    def test_extreme_prices_are_not_used_to_invent_an_indicator(self):
+        sample=rows(61)
+        sample[-2].update(open='1e-100000',high='1e-100000',low='1e-100000',close='1e-100000')
+        with self.assertRaises(ValueError):features(sample)
 
     def test_bad_history(self):
         a=rows(90);a[1]['day']=a[0]['day']
