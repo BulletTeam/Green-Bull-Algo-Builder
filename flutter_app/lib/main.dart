@@ -14,7 +14,10 @@ class GreenBullApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => MaterialApp(
-    theme: ThemeData(colorSchemeSeed: Colors.green),
+    theme: ThemeData(colorSchemeSeed: const Color(0xFF10B981), useMaterial3: true),
+    darkTheme: ThemeData(colorSchemeSeed: const Color(0xFF10B981), brightness: Brightness.dark, useMaterial3: true,
+        scaffoldBackgroundColor: const Color(0xFF0B1210)),
+    themeMode: ThemeMode.system,
     home: LaunchRiskGate(child: MarketStatus(request: request, openBuilder: openBuilder, openDesk: openDesk, notices: notices)),
   );
 }
@@ -177,7 +180,7 @@ class _MarketStatusState extends State<MarketStatus> {
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: const Text('Green Bull')),
-    body: ListView(
+    body: Center(child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 720), child: ListView(
       padding: const EdgeInsets.all(16),
       children: [
         Text('মার্কেট ডেটা', style: Theme.of(context).textTheme.headlineSmall),
@@ -233,6 +236,6 @@ class _MarketStatusState extends State<MarketStatus> {
           child: const Text('ডেটা আপডেট'),
         ),
       ],
-    ),
+    ))),
   );
 }

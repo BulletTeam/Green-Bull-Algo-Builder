@@ -115,10 +115,14 @@ test -x "$analyzer"
 test "$("$analyzer" manifest debuggable "$apk")" = false
 test "$("$analyzer" manifest application-id "$apk")" = app.greenbull.green_bull
 mkdir -p "$src/build"
+commit=$(git -C "$src" rev-parse HEAD 2>/dev/null || echo unknown)
+apk_sha=$(sha256sum "$apk" | cut -d' ' -f1)
+built_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+provenance="source_commit=$commit\napk_sha256=$apk_sha\nbuilt_utc=$built_utc\n"
 if [ "$mode" = --ci-test ]; then
-  printf 'mode=release-build-ci-only\nmanifest_debuggable=false\napk_signature_verified=true\ndistributable=false\n' > "$src/build/release-verification.txt"
+  printf "mode=release-build-ci-only\nmanifest_debuggable=false\napk_signature_verified=true\ndistributable=false\n$provenance" > "$src/build/release-verification.txt"
 else
   cp "$apk" "$src/build/green-bull-release.apk"
-  printf 'mode=release-signed-client\nmanifest_debuggable=false\napk_signature_verified=true\nbackend_bundled=false\nlive_orders_enabled=false\n' > "$src/build/release-verification.txt"
+  printf "mode=release-signed-client\nmanifest_debuggable=false\napk_signature_verified=true\nbackend_bundled=false\nlive_orders_enabled=false\n$provenance" > "$src/build/release-verification.txt"
   (cd "$src/build" && sha256sum green-bull-release.apk > SHA256SUMS)
 fi
