@@ -272,7 +272,18 @@ def exercise_observed_orders(pools,u,v):
     except Denied:pass
     else:raise AssertionError("live gate opened")
     assert not send_calls
-    assert _dispatch_once(w.workspace,u,attempt_id,lost_response,lambda:stamp)["state"]=="unknown"
+    from unittest.mock import patch
+    from datetime import timedelta
+    transport_start=stamp
+    # Wall-clock reordering cannot contaminate the monotonic elapsed measurement.
+    transport_return=stamp-timedelta(seconds=1)
+    with patch("gb_backend.execution.live_dispatch._sample_adapter_clock",
+               side_effect=[(transport_start,1000000),(transport_return,15123456)]):
+        assert _dispatch_once(w.workspace,u,attempt_id,lost_response,lambda:stamp)["state"]=="unknown"
+    with w.workspace(u) as c:
+        saved_timing=c.execute(text("""SELECT adapter_started_at,adapter_returned_at,adapter_elapsed_us
+            FROM gb_private.broker_dispatch_outcomes WHERE attempt_id=:a"""),{"a":attempt_id}).one()
+        assert saved_timing==(transport_start,transport_return,14123)
     try:_dispatch_once(w.workspace,u,attempt_id,lost_response,lambda:stamp)
     except Denied:pass
     else:raise AssertionError("duplicate submission allowed")

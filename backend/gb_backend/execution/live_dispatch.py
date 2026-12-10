@@ -7,7 +7,8 @@ It does not create orders, infer fills, bind an unverified broker ID or
 accept browser credentials. An independent active-run authorization and
 broker certification must precede any future real dispatch.
 """
-from datetime import datetime
+from datetime import datetime, timezone
+from time import monotonic_ns
 from decimal import Decimal, localcontext
 from uuid import UUID,uuid4
 from desk_auth import Denied
@@ -59,7 +60,25 @@ def normalize_ack(terms,ack):
     return dict(ack)
 
 
-def record_dispatch_outcome(c,owner,attempt_id,claim_id,ack=None):
+def _sample_adapter_clock():
+    """Timing is best-effort; it can never influence an order or its outcome."""
+    try:
+        return datetime.now(timezone.utc),monotonic_ns()
+    except Exception:
+        return None
+
+
+def _adapter_timing(start,end):
+    if start is None or end is None:return None
+    started,t0=start
+    returned,t1=end
+    delta=t1-t0
+    if not 0<=delta<=3_600_000_000_000:return None
+    # Wall time is for chronology only; use a monotonic clock for elapsed time.
+    return dict(adapter_started_at=started,adapter_returned_at=returned,adapter_elapsed_us=delta//1000)
+
+
+def record_dispatch_outcome(c,owner,attempt_id,claim_id,ack=None,*,transport=None):
     import json
     attempt=read_live_attempt(c,owner,attempt_id)
     claim=q(c,"""SELECT claim_id FROM gb_private.broker_dispatch_claims
@@ -72,15 +91,21 @@ def record_dispatch_outcome(c,owner,attempt_id,claim_id,ack=None):
           WHERE owner_id=:u AND binding_id=:a""",u=owner,a=attempt_id).scalar()
         if bound is not None and (bound["reference"]!=ack["reference"] or bound["order_id"]!=ack["order_id"]):
             raise ValueError("dispatch acknowledgement identity conflict")
-    prior=q(c,"""SELECT outcome,acknowledgement FROM gb_private.broker_dispatch_outcomes
+    prior=q(c,"""SELECT outcome,acknowledgement,adapter_started_at,adapter_returned_at,adapter_elapsed_us
+        FROM gb_private.broker_dispatch_outcomes
         WHERE owner_id=:u AND attempt_id=:a""",u=owner,a=attempt_id).mappings().first()
     result=dict(outcome=outcome,acknowledgement=ack)
+    timed=transport is not None
+    evidence=transport if timed else dict(adapter_started_at=None,adapter_returned_at=None,adapter_elapsed_us=None)
     if prior is not None:
-        if dict(prior)!=result:raise ValueError("dispatch outcome immutable")
+        if any(prior[k]!=v for k,v in result.items()) or timed and any(prior[k]!=v for k,v in evidence.items()):
+            raise ValueError("dispatch outcome immutable")
         return result
-    q(c,"""INSERT INTO gb_private.broker_dispatch_outcomes(owner_id,attempt_id,claim_id,outcome,acknowledgement)
-        VALUES(:u,:a,:c,:o,CAST(:ack AS jsonb))""",u=owner,a=attempt_id,c=claim_id,o=outcome,
-        ack=json.dumps(ack,allow_nan=False) if ack is not None else None)
+    q(c,"""INSERT INTO gb_private.broker_dispatch_outcomes(owner_id,attempt_id,claim_id,outcome,acknowledgement,
+        adapter_started_at,adapter_returned_at,adapter_elapsed_us)
+        VALUES(:u,:a,:c,:o,CAST(:ack AS jsonb),:adapter_started_at,:adapter_returned_at,:adapter_elapsed_us)""",
+        u=owner,a=attempt_id,c=claim_id,o=outcome,
+        ack=json.dumps(ack,allow_nan=False) if ack is not None else None,**evidence)
     return result
 
 
@@ -109,12 +134,16 @@ def _dispatch_once(workspace,owner,attempt_id,submit,clock,*,authorize=None):
         now=clock()
         if authorize is not None:authorize(c,now)
         attempt=claim_dispatch(c,owner,attempt_id,claim_id,now)
+    start=_sample_adapter_clock()
     try:
-        ack=normalize_ack(attempt["terms"],submit(owner,attempt["account_id"],attempt["terms"]))
+        try:raw=submit(owner,attempt["account_id"],attempt["terms"])
+        finally:end=_sample_adapter_clock()
+        ack=normalize_ack(attempt["terms"],raw)
     except Exception:
         ack=None
+    transport=_adapter_timing(start,end)
     with workspace(owner) as c:
-        record_dispatch_outcome(c,owner,attempt_id,claim_id,ack)
+        record_dispatch_outcome(c,owner,attempt_id,claim_id,ack,transport=transport)
         return dispatch_state(c,owner,attempt_id)
 
 
