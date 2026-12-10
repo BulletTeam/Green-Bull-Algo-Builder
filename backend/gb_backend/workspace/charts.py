@@ -75,16 +75,26 @@ class ChartsMixin:
         with self.workspace(token) as (c,owner):
             key,rev,_,_,_,_=self._run_observation_scope(c,owner,run_id)
             result=self.chart_sessions.snapshot(key,rev)
-            mode=q(c,"SELECT execution_mode FROM gb_private.strategy_runs WHERE owner_id=:u AND run_id=:r",
-                   u=owner,r=run_id).scalar()
-            if mode=="live":
-                from pg_paper_checkpoints import read_chart
-                evidence=read_chart(c,owner,run_id)
-                result.update(execution_mode="live",run_checkpoint=True,
-                    marker_source="groww_order_trade_observation",
-                    markers=evidence["markers"],
-                    markers_truncated=evidence["markers_truncated"],
-                    execution_account_id=evidence["execution_evidence"]["account_id"])
+            from pg_paper_checkpoints import read_chart
+            evidence=read_chart(c,owner,run_id)
+            mode=evidence["execution_mode"]
+            route=evidence["route_binding"]
+            role=route["source_role"]
+            selected=route["data_account_id" if role=="primary" else "backup_account_id"]
+            if (mode not in ("live","paper") or evidence["run_id"]!=str(run_id)
+                    or selected!=str(key.account)):
+                raise Denied("stale_or_missing")
+            execution_account=route["execution_account_id"]
+            if mode=="live" and evidence["execution_evidence"]["account_id"]!=execution_account:
+                raise Denied("stale_or_missing")
+            result.update(execution_mode=mode,run_checkpoint=True,
+                marker_source=evidence["marker_source"],
+                markers=evidence["markers"],
+                markers_truncated=evidence["markers_truncated"],
+                execution_account_id=execution_account,
+                marker_state="unavailable" if evidence["marker_source"]=="unavailable" else
+                    ("available" if evidence["markers"] else "empty"),
+                markers_simulated=mode=="paper")
         return {**result,"run_id":str(run_id),"data_account_id":str(key.account),
                 "execution_eligible":False,"live_orders_enabled":False}
 
