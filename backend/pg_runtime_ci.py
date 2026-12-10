@@ -1662,6 +1662,36 @@ def exercise_schema_evidence(pools):
     print('SCHEMA EVIDENCE PASS: exact head, read-only revision, source basis FK, filing chronology, append-only ACLs', flush=True)
 
 
+def exercise_runtime_privilege_drift(pools,admin_args):
+    """Check fail-closed checkout and restore each ACL on the disposable cluster."""
+    from sqlalchemy.exc import DisconnectionError,InvalidRequestError
+    reader=pools["reader"]
+    cases=(
+        ("postgres","TEMPORARY ON DATABASE gb_market",
+         "SELECT has_database_privilege('gb_reader_login','gb_market','TEMP')"),
+        ("postgres","CONNECT ON DATABASE gb_core",
+         "SELECT has_database_privilege('gb_reader_login','gb_core','CONNECT')"),
+        ("gb_market","INSERT ON TABLE public.alembic_version",
+         "SELECT has_table_privilege('gb_reader_login','public.alembic_version','INSERT')"),
+    )
+    for db,privilege,has_privilege in cases:
+        assert reader.check_ready()
+        with psycopg.connect(dbname=db,autocommit=True,**admin_args) as admin:
+            assert admin.execute(has_privilege).fetchone()==(False,)
+            admin.execute("GRANT "+privilege+" TO gb_reader_login")
+            try:
+                assert admin.execute(has_privilege).fetchone()==(True,)
+                try:reader.check_ready()
+                except (DisconnectionError,InvalidRequestError):pass
+                else:raise AssertionError("Reader checkout accepted changed fixture ACL")
+                assert pools["ingest"].check_ready()
+            finally:
+                admin.execute("REVOKE "+privilege+" FROM gb_reader_login")
+            assert admin.execute(has_privilege).fetchone()==(False,)
+        assert reader.check_ready()
+    print("RUNTIME ACL PASS: drift rejected on checkout, other service unaffected, original grants restored",flush=True)
+
+
 def main():
     if os.environ.get("GITHUB_ACTIONS")!="true" or os.environ.get("GB_PG_DISPOSABLE")!="yes":
         raise SystemExit("Disposable CI cluster required")
@@ -1693,6 +1723,7 @@ def main():
         for service in SERVICES:
             pools[service]=RuntimePool(service,pw[service],port=port,pool_size=1)
         print("SERVICE VAULT PASS: real provision, encrypted persistence, idempotent rerun, cross-DB login denied",flush=True)
+        exercise_runtime_privilege_drift(pools,args)
         # A brand-new empty migrated database must serve canonical HTTPS startup
         # without legacy SQLite, owner rows or provider data.
         from unittest.mock import patch
