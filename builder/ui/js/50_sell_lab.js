@@ -14,6 +14,11 @@ function jG(S, K, T, s, typ, r) {
 }
 // Exact piecewise-linear terminal payoff. Probability uses the full
 // lognormal distribution, not a renormalized sample inside the chart viewport.
+function payoffProxyIV(P) {
+  // The replay adapter contains a legacy default even when no IV was recorded.
+  if (P.recordedEntry && P.iv_basis !== 'mean_available_selected_leg_implied_volatility') return null;
+  return Number.isFinite(P.atm_iv) && P.atm_iv > 0 ? P.atm_iv : null;
+}
 function payoffCalc(P, w) {
   const finite = (v) => typeof v === 'number' && Number.isFinite(v);
   if(!P || !finite(P.spot) || P.spot<=0 || !finite(P.T_days) || P.T_days<0 ||
@@ -27,7 +32,7 @@ function payoffCalc(P, w) {
       throw Error('Invalid payoff leg');
   }
   const sg=l=>l.act==='BUY'?1:-1, S0=P.spot;
-  const iv0=finite(P.atm_iv)&&P.atm_iv>0?P.atm_iv/100:null;
+  const proxyIV=payoffProxyIV(P), iv0=proxyIV===null?null:proxyIV/100;
   const modelIV=l=>finite(l.iv)&&l.iv>0?l.iv/100:iv0;
   const vol=l=>modelIV(l)===null?null:modelIV(l)*(1+w.iv/100);
   const mixed=!!P.mixed_expiry||P.legs.some(l=>l.ex!==P.expiry);
@@ -108,6 +113,9 @@ function drawPayoff(box = $('#sell_pay'), P = SELLP, scenario = SELLW) {
   if (!box || !P) return;
   box.innerHTML = '';
   box.append(h('h3', {}, '📉 Payoff — ' + P.date + ' এন্ট্রি, এক্সপায়ারি ' + P.expiry + ' (' + P.T_days.toFixed(2) + ' দিন বাকি)'));
+  const entrySource = P.recordedEntry ? 'ট্রেড রেকর্ডের এন্ট্রি' :
+    P.source === 'historical_dataset' ? 'ঐতিহাসিক ডেটাসেটের এন্ট্রি' : 'পর্যবেক্ষণের উৎস অজানা';
+  box.append(h('p', {class:'note'}, entrySource + ' · ' + P.date + ' ' + (P.time || 'সময় অজানা') + ' · বর্তমান LTP অনুপলব্ধ'));
   box.append(tbl(['লেগ', 'Expiry', 'স্ট্রাইক', 'লট/Qty', 'প্রিমিয়াম', 'IV%', 'Δ', 'Θ/দিন', 'ν'], P.legs.map(l => [l.act + ' ' + l.opt + (l.role === 'hedge' ? ' (হেজ)' : ''), l.ex, l.strike, l.lots + ' / ' + l.qty, '₹' + l.premium, l.iv == null ? '–' : l.iv, l.delta, l.theta, l.vega])));
   const cv = h('canvas', {style: 'width:100%;height:260px;background:#10151d;border-radius:10px;touch-action:none'}); box.append(cv);
   const out = h('div'); const mk = (lb, key, mn, mx, st) => { const i = h('input', {type: 'range', min: mn, max: mx, step: st, value: scenario[key], style: 'width:100%'}); const sp = h('span', {}, scenario[key]); i.addEventListener('input', () => { scenario[key] = parseFloat(i.value); sp.textContent = scenario[key]; redraw(); }); return h('label', {class: 'f', style: 'flex:1 1 100%'}, h('span', {}, lb + ': ', sp), i); };
@@ -134,7 +142,7 @@ function drawPayoff(box = $('#sell_pay'), P = SELLP, scenario = SELLW) {
       ['সর্বোচ্চ লাভ (এক্সপায়ারি)', lim(C.mx, C.unlimProfit)], ['সর্বোচ্চ লস (এক্সপায়ারি)', lim(C.mn, C.unlimLoss)],
       ['ব্রেকইভেন', (C.be.length||C.flat.length)?[...C.be.map(v=>Math.round(v)),...C.flat.map(([a,b])=>Math.round(a)+'–'+(b===null?'∞':Math.round(b)))].join(' / '):'–'], ['লাভের সম্ভাবনা (POP, IV-ভিত্তিক)', C.pop==null?'Unavailable':C.pop.toFixed(0) + '%'],
       ['±1SD / ±2SD রেঞ্জ', C.sd===null?'Unavailable':Math.round(P.spot * (1 - C.sd)) + '–' + Math.round(P.spot * (1 + C.sd)) + ' / ' + Math.round(P.spot * (1 - 2 * C.sd)) + '–' + Math.round(P.spot * (1 + 2 * C.sd))],
-      ['এখনকার (T+0) P&L এই স্লাইডারে', C.now===null?'Unavailable':pn(C.now)], ['Net Δ (qty)', C.nd===null?'Unavailable':C.nd.toFixed(1)], ['Net Θ প্রতিদিন', C.nt===null?'Unavailable':pn(C.nt)], ['Net ν প্রতি ১ vol-pt', C.nv===null?'Unavailable':pn(C.nv)], ['আনুমানিক মার্জিন', P.margin==null?'Unavailable':inr(P.margin)]]));
+      ['এখনকার (T+0) P&L এই স্লাইডারে', C.now===null?'Unavailable':pn(C.now)], ['Net Δ (qty)', C.nd===null?'Unavailable':C.nd.toFixed(1)], ['Net Θ প্রতিদিন', C.nt===null?'Unavailable':pn(C.nt)], ['Net ν প্রতি ১ vol-pt', C.nv===null?'Unavailable':pn(C.nv)], ['আনুমানিক মার্জিন', C.mixed||P.margin==null?'Unavailable':inr(P.margin)]]));
     out.append(h('div', {class: 'note'}, (C.mixed?'Green = selected expiry horizon; later legs retain modeled time value. Global extrema, breakeven, POP and margin are not certified for mixed expiries. ':'Green = same-expiry intrinsic payoff; ')+'Yellow = scenario MTM (Black-Scholes). Before trading costs; fixed hypothetical quantity, not realized returns. POP uses the full zero-drift lognormal model, including tails. Missing leg IV uses the labeled scenario proxy when available; otherwise modeled marks are unavailable.'));
   }
   setTimeout(redraw, 0);
@@ -143,11 +151,11 @@ function drawPayoff(box = $('#sell_pay'), P = SELLP, scenario = SELLW) {
   const gcv = h('canvas', {style: 'width:100%;height:200px;background:#10151d;border-radius:10px'});
   gb.append(h('h3', {}, '📐 Greeks কার্ভ — স্পট বনাম Net Δ (সবুজ) ও Net Θ/দিন (হলুদ)'), gcv);
   setTimeout(() => {
-    if(P.legs.some(l=>!(Number.isFinite(l.iv)&&l.iv>0)&&!(Number.isFinite(P.atm_iv)&&P.atm_iv>0))){gb.append(h('p',{class:'note'},'Greeks unavailable: no volatility input.'));return;}
+    if(P.legs.some(l=>!(Number.isFinite(l.iv)&&l.iv>0)&&payoffProxyIV(P)===null)){gb.append(h('p',{class:'note'},'Greeks unavailable: no volatility input.'));return;}
     if(P.legs.some(l=>l.T_days<=0)){gb.append(h('p',{class:'note'},'Greeks unavailable at expiry.'));return;}
     const W = gcv.clientWidth || 340, H = 200, dpr = Math.min(window.devicePixelRatio || 1, 2); gcv.width = W * dpr; gcv.height = H * dpr; const g = gcv.getContext('2d'); g.scale(dpr, dpr);
     const sg = l => l.act === 'BUY' ? 1 : -1, lo = P.spot * 0.9, hi = P.spot * 1.1, N = 120, xs = [], dl = [], th = [];
-    for (let i = 0; i <= N; i++) { const S = lo + (hi - lo) * i / N; let a = 0, b = 0; P.legs.forEach(l => { const iv = ((l.iv>0?l.iv:P.atm_iv)/100), gg = jG(S, l.strike, Math.max(l.T_days, 0.01) / 365, iv, l.opt, P.rf), q = l.qty * sg(l); a += gg.delta * q; b += gg.theta * q; }); xs.push(S); dl.push(a); th.push(b); }
+    for (let i = 0; i <= N; i++) { const S = lo + (hi - lo) * i / N; let a = 0, b = 0; P.legs.forEach(l => { const iv = ((l.iv>0?l.iv:payoffProxyIV(P))/100), gg = jG(S, l.strike, Math.max(l.T_days, 0.01) / 365, iv, l.opt, P.rf), q = l.qty * sg(l); a += gg.delta * q; b += gg.theta * q; }); xs.push(S); dl.push(a); th.push(b); }
     const L = 6, Rr = 6, Tp = 8, B = 20, X = v => L + (W - L - Rr) * (v - lo) / (hi - lo);
     const sc = (arr, y0, y1) => { const mn = Math.min(...arr, 0), mx = Math.max(...arr, 0), rg = Math.max(mx - mn, 1e-9); return v => y0 + (y1 - y0) * (1 - (v - mn) / rg); };
     const Yd = sc(dl, Tp, H - B), Yt = sc(th, Tp, H - B);
