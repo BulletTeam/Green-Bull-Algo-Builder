@@ -8,6 +8,7 @@ from gb_backend.ai.research_artifacts import dataset, pinned_results, literal_cs
 from gb_backend.ai.research_evidence import evidence,canonical
 from gb_backend.ai.research_sheet import evaluate_sheet
 from gb_backend.web.desk import lab_dock
+from gb_backend.web.desk_chart_view import CHART_JS
 
 ID='12345678-1234-4234-8234-123456789abc'
 BARS=[dict(day=f'2025-01-{i:02}',open='100',high='130',low='90',close=str(100+i),volume='25',fetched_at='2025-02-01T00:00:00Z') for i in range(1,13)]
@@ -22,7 +23,7 @@ if(!crypto.randomUUID){let seq=1;crypto.randomUUID=()=>"12345678-1234-4234-8234-
 function node(tag,text){const e=document.createElement(tag);e.textContent=text??'';return e;}
 function labTable(host,headers,rows){const t=node('table','');const head=t.createTHead().insertRow();for(const h of headers)head.append(node('th',h));const b=t.createTBody();for(const row of rows){const tr=b.insertRow();for(const x of row)tr.append(node('td',x??'Unavailable'));}host.append(t);}
 async function api(path,args,signal){const r=await fixtureApi(path,args??null);if(r.error)throw Error(r.error);return r;}
-'''+lab_dock.JS+'</script></body></html>'
+'''+CHART_JS+'\n'+lab_dock.JS+'</script></body></html>'
 
 class Fixture:
     saved=None
