@@ -171,6 +171,40 @@ class BasketCloseCoordinationTests(unittest.TestCase):
             self.assertEqual(run(rows)["state"],"reserved_for_review")
             self.assertEqual(stage.call_count,2)
 
+    def test_basket_monitor_waits_for_partial_then_reserves_only_residual(self):
+        """Simulate broker-independent confirmed state transitions, not transport."""
+        short=self.leg
+        long_contract=dict(trading_symbol="NIFTYHEDGE",exchange="NSE",segment="FNO")
+        long=dict(short,entry_side="buy",leg_id=str(self.long),contract_identity=long_contract,
+                  contract=dict(symbol="NIFTYHEDGE",exchange="NSE",segment="FNO",product="MIS"),
+                  exit_attempts=[])
+        long_candidate=dict(leg_id=str(self.long),side="sell",quantity=10,contract=long_contract)
+        self.state["legs"]=[long,short]
+        self.review["legs"]=[self.candidate,long_candidate]
+        first,count=self.reserve()
+        self.assertEqual((first["leg_id"],first["terms"]["quantity"],count),(str(self.short),10,1))
+        self.assertFalse(first["execution_eligible"])
+        self.state["pending_bindings"]=[first["attempt_id"]]
+        pending,count=self.reserve()
+        self.assertEqual((pending["state"],pending["pending_bindings"],count),
+                         ("pending_reconciliation",[first["attempt_id"]],0))
+        self.state["pending_bindings"]=[]
+        short.update(remaining_quantity=5,exit_attempts=[
+            {"binding_id":first["attempt_id"],"filled_quantity":5}])
+        blocked,count=self.reserve()
+        self.assertEqual((blocked["state"],count),("confirmed_exit_quantity_changed",0))
+        self.candidate["quantity"]=self.limit["quantity"]=5
+        residual,count=self.reserve()
+        self.assertEqual((residual["event_index"],residual["terms"]["quantity"],count),(2,5,1))
+        self.assertNotEqual(first["attempt_id"],residual["attempt_id"])
+        short["remaining_quantity"]=0
+        self.review["legs"]=[long_candidate]
+        hedge,count=self.reserve(dict(self.limit,side="sell",quantity=10,contract=long_contract))
+        self.assertEqual((hedge["leg_id"],hedge["terms"]["side"],count),(str(self.long),"sell",1))
+        self.state["basket_abort_requested"]=True
+        stopped,count=self.reserve()
+        self.assertEqual((stopped["state"],count),("basket_recovery_required",0))
+
     def test_abort_recovery_reserves_short_before_hedge(self):
         short=dict(self.leg,entry_side="sell",contract_identity=dict(self.contract,lot_size=5))
         long=dict(self.leg,leg_id=str(self.long),entry_side="buy",
