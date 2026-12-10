@@ -76,11 +76,65 @@ def _pctl(a, q):
 DOWN = ["সোম", "মঙ্গল", "বুধ", "বৃহ", "শুক্র", "শনি", "রবি"]
 
 
+def backtest_pnl_evidence(trades, capital):
+    """Closed-trade report; per-leg gross never allocates unobserved costs."""
+    def numeric(v):
+        return isinstance(v, (int, float, np.integer, np.floating)) and not isinstance(v, bool) and np.isfinite(v)
+
+    def money(v):
+        return round(float(v), 2)
+
+    closed = [t for t in trades if not t.get("open")]
+    basket = [t for t in closed if t.get("basket")]
+    single = [t for t in closed if not t.get("basket")]
+
+    def sums(rows):
+        return dict(count=len(rows), **{k: money(math.fsum(t[k] for t in rows))
+                                        for k in ("gross", "costs", "net")})
+
+    pn = np.array([t["net"] for t in closed], dtype=float)
+    if not np.isfinite(pn).all():
+        raise ValueError("Nonfinite trade P&L")
+    groups = {}
+    missing = unreconciled = 0
+    for trade in basket:
+        legs = trade.get("legs")
+        if (not legs or any(not isinstance(l, dict) or l.get("act") not in ("BUY","SELL")
+                            or l.get("opt") not in ("CE","PE") or not numeric(l.get("pnl")) for l in legs)):
+            missing += 1
+            continue
+        if abs(math.fsum(l["pnl"] for l in legs) - trade["gross"]) > .005 * (len(legs) + 1) + 1e-8:
+            unreconciled += 1
+            continue
+        for leg in legs:
+            key = (leg["act"], leg["opt"], str(leg.get("role") or "unspecified"))
+            groups.setdefault(key, []).append(leg["pnl"])
+
+    leg_rows = [dict(action=act, option=opt, role=role, count=len(values),
+                     gross=money(math.fsum(values)), net=None) for (act,opt,role),values in sorted(groups.items())]
+    known = len(basket) - missing - unreconciled
+    dd, _, _, _ = _trade_drawdown(pn)
+    return dict(
+        status="observed" if len(closed) else "no_closed_trades",
+        basis="closed_trade_model_not_intraday_mark_to_market",
+        equity=[money(x) for x in float(capital) + np.r_[0.0, np.cumsum(pn)]]
+            if numeric(capital) and capital > 0 else None,
+        max_drawdown=money(dd.min()) if len(dd) else None,
+        open_excluded=len(trades) - len(closed), basket=sums(basket), single=sums(single),
+        distribution={key: money(np.percentile(pn,q)) if len(pn) else None
+                      for key,q in (("p10",10),("median",50),("p90",90))},
+        leg_gross=dict(status=("not_applicable" if not basket else "observed" if known == len(basket) else "partial"),
+                       observed_baskets=known, missing_baskets=missing, unreconciled_baskets=unreconciled,
+                       cost_allocation="not_observed", groups=leg_rows),
+        costs_basis="simulated_trade_costs_not_actual_broker_tariffs",
+    )
+
+
 def analyze(trades, cap, base):
     """ট্রেড তালিকা থেকে বিস্তারিত বিশ্লেষণ: টাইমিং, DD, RR, MAE/MFE, SL/TP what-if"""
+    out = {"pnl_evidence": backtest_pnl_evidence(trades, cap)}
     if not trades:
-        return {}
-    out = {}
+        return out
 
     def grp(keyf, order=None):
         g = {}

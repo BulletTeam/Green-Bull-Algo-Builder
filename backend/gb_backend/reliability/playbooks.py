@@ -17,6 +17,40 @@ OUTCOMES = ("recovered", "rolled_back", "escalated", "isolated", "disabled",
 MAX_AUDIT = 500
 
 
+def with_durable_permission(pool, name, begin, *, record_restart=False):
+    """Start an approved action only while the persisted enable decision is locked.
+
+    Do not turn a failed permission read into a retry. The callback should only
+    begin the bounded action; it must never wait for the child to finish.
+    """
+    from sqlalchemy import text
+
+    if name not in APPROVED:
+        raise ValueError("playbook not approved")
+    if record_restart and name != "restart_worker":
+        raise ValueError("not a Guardian watchdog action")
+    entered = False
+    try:
+        with pool.transaction() as conn:
+            enabled = conn.execute(text("""SELECT enabled FROM gb_identity.guardian_playbook_policy
+                WHERE playbook=:p FOR SHARE"""),dict(p=name)).scalar_one_or_none()
+            if enabled is not True:
+                return None
+            if record_restart:
+                from uuid import uuid4
+                conn.execute(text("""INSERT INTO gb_identity.guardian_actions
+                    (event_id,action,playbook) VALUES(:id,'restart_started',:p)"""),dict(id=uuid4(),p=name))
+            # The transaction rolls back the attempted journal entry if the
+            # process cannot start. A cleanup/commit error must not hide a child we already started.
+            result = begin()
+            entered = True
+            return result
+    except Exception:
+        if entered:
+            return result
+        return None
+
+
 class Playbook:
     def __init__(self, name, action, *, health, reconcile=None, rollback=None,
                  retry_budget=2, backoff=(1.0, 2.0, 4.0), breaker_failures=3,
@@ -155,3 +189,29 @@ class PlaybookRunner:
         if book.reconcile is not None and book.reconcile(target, ctx) is not True:
             failed.append("reconciliation_failed")
         return failed + invariant_failures(ctx, self._clock())
+
+
+_NOTICE_SEVERITY = {"escalated": "critical", "isolated": "warning", "circuit_open": "warning",
+                    "rolled_back": "warning", "disabled": "info", "recovered": "info"}
+
+
+def to_admin_notice(entry):
+    """Redacted, deterministic admin notice (category 'system') for one audit entry.
+
+    Only the playbook name, outcome and attempt count are used: never targets,
+    exception text, evidence or credentials. event_id is stable per (playbook,
+    outcome, audit time) so a re-delivered entry cannot create a duplicate notice.
+    Returns None for outcomes that need no admin attention ('busy').
+    """
+    outcome = entry.get("outcome")
+    if outcome not in _NOTICE_SEVERITY:
+        return None
+    name = entry["playbook"]
+    if name not in APPROVED:
+        raise ValueError("playbook not approved")
+    attempts = entry.get("attempts", 0)
+    return dict(event_id="playbook:%s:%s:%d" % (name, outcome, int(entry["at"])),
+                category="system", severity=_NOTICE_SEVERITY[outcome],
+                execution_mode="informational",
+                message="Recovery %s: %s (%d attempt%s)" % (outcome.replace("_", " "), name.replace("_", " "),
+                                                         attempts, "" if attempts == 1 else "s"))

@@ -11,6 +11,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 HOME = Path(os.environ.get('GB_HOME', str(Path.home() / 'greenbull-data')))
+IST = dt.timezone(dt.timedelta(hours=5, minutes=30))
 STATEMENTS = ('income_stmt', 'balance_sheet', 'cashflow')
 INFO = {'marketCap':'market_cap', 'trailingPE':'pe', 'priceToBook':'pb',
         'returnOnEquity':'roe_fraction', 'debtToEquity':'debt_equity_percent',
@@ -44,6 +45,19 @@ def day(x):
     return dt.date.fromisoformat(str(x)[:10]).isoformat()
 
 
+def _acquisition_local(value):
+    if not isinstance(value,str):raise ValueError("invalid acquisition timestamp")
+    stamp=dt.datetime.fromisoformat(value)
+    return stamp.astimezone(IST) if stamp.utcoffset() is not None else stamp.replace(tzinfo=IST)
+
+
+def _acquisition_key(value):
+    # Existing archives retain the original time string; compare an IST
+    # projection only. Malformed legacy receipts remain unavailable.
+    try:return _acquisition_local(value).isoformat(timespec="microseconds")
+    except (ValueError,OverflowError):return None
+
+
 def filing_day(value):
     """Parse a source-reported date or timestamp, never a period/fetch fallback."""
     if not isinstance(value,str): raise ValueError('invalid filing date')
@@ -55,7 +69,7 @@ def filing_day(value):
     try:
         stamp=dt.datetime.fromisoformat(value)
         if stamp.tzinfo is not None:
-            stamp=stamp.astimezone(dt.timezone(dt.timedelta(hours=5,minutes=30)))
+            stamp=stamp.astimezone(IST)
         return stamp.date().isoformat()
     except ValueError:
         pass
@@ -83,7 +97,7 @@ def statement_publications(payload, isin, dataset, dates, observed):
                   if record.get(k) not in (None,'')),None)
         if raw is None: continue
         date=filing_day(raw)
-        if not period <= date <= day(observed): raise ValueError('filing outside observation bounds')
+        if not period <= date <= _acquisition_local(observed).date().isoformat(): raise ValueError('filing outside observation bounds')
         if period in published and published[period]!=date:
             raise ValueError('ambiguous statement filing revision')
         published[period]=date
@@ -92,12 +106,13 @@ def statement_publications(payload, isin, dataset, dates, observed):
 
 def financial_rows(isin, dataset, observed, raw, version):
     payload = json.loads(raw)
+    acquired=_acquisition_local(observed).date().isoformat()
     if dataset == 'info':
         if not isinstance(payload, dict): raise ValueError('invalid info')
         for key, metric in INFO.items():
             v = num(payload.get(key))
             if v is not None:
-                yield ('yahoo',isin,dataset,day(observed),observed,metric,'',v,None,None,version)
+                yield ('yahoo',isin,dataset,acquired,observed,metric,'',v,None,None,version)
         return
     if dataset.removeprefix('quarterly_') not in STATEMENTS: return
     labels, periods, values = (payload[k] for k in ('index','columns','data'))
@@ -110,12 +125,17 @@ def financial_rows(isin, dataset, observed, raw, version):
         if not isinstance(metric,str) or len(row)!=len(dates): raise ValueError('invalid statement shape')
         for period, x in zip(dates,row):
             v = num(x)
-            if v is not None and period <= day(observed):
+            if v is not None and period <= acquired:
                 yield ('yahoo',isin,dataset,period,observed,metric,'',v,None,published.get(period),version)
 
 
 def ownership_rows(filing, version):
     key, isin, period, published, promoter, public, observed, compressed = filing
+    period=filing_day(period)
+    published=filing_day(published) if published not in (None,"","-") else None
+    acquired=_acquisition_local(observed).date().isoformat()
+    if period>acquired or published is not None and not period<=published<=acquired:
+        raise ValueError('ownership filing outside observation bounds')
     for metric,x in [('promoter_pct',promoter),('public_pct',public)]:
         v=num(x)
         if v is not None and 0 <= v <= 100:
@@ -179,14 +199,15 @@ def store(c, source, identity, digest, rows):
 def asof(c, isin, dataset, cutoff):
     # Conservative observation-time PIT: even old filings acquired today cannot be used yesterday.
     # Unknown statement publication is ineligible and cannot shadow a verified revision.
+    c.create_function("gb_acquisition_key",1,_acquisition_key,deterministic=True)
     return c.execute('''SELECT metric,period,value,unit,observed_at FROM facts f
-        WHERE isin=? AND dataset=? AND substr(observed_at,1,10) < ?
+        WHERE isin=? AND dataset=? AND substr(gb_acquisition_key(f.observed_at),1,10) < ?
           AND (published_day < ? OR (published_day IS NULL AND dataset IN ('info','ownership','ownership_xbrl')))
           AND NOT EXISTS (SELECT 1 FROM facts n WHERE n.isin=f.isin AND n.dataset=f.dataset
             AND n.metric=f.metric AND n.period=f.period AND n.context=f.context
-            AND n.source=f.source AND substr(n.observed_at,1,10) < ?
+            AND n.source=f.source AND substr(gb_acquisition_key(n.observed_at),1,10) < ?
             AND (n.published_day < ? OR (n.published_day IS NULL AND n.dataset IN ('info','ownership','ownership_xbrl')))
-            AND n.observed_at>f.observed_at) ORDER BY period,metric''',
+            AND gb_acquisition_key(n.observed_at)>gb_acquisition_key(f.observed_at)) ORDER BY period,metric''',
         (isin,dataset,cutoff,cutoff,cutoff,cutoff)).fetchall()
 
 

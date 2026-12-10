@@ -7,6 +7,13 @@ from broker_session_policy import groww_deadline
 from credential_vault import seal, unseal
 
 
+def _access(value):
+    return isinstance(value,str) and 1<=len(value)<=16384 and all(33<=ord(x)<=126 for x in value)
+
+def _aware(value):
+    return isinstance(value,datetime) and value.utcoffset() is not None
+
+
 @dataclass(frozen=True)
 class IssuedSession:
     verified_at: datetime
@@ -28,7 +35,7 @@ class GrowwSessionCache:
     def encode(self, owner, account, envelope, access, expiry):
         now = self.clock()
         deadline = groww_deadline(now, expiry)
-        if self.key is None or deadline is None:
+        if self.key is None or deadline is None or not _access(access):
             return None
         return seal(self.key, self.scope(owner, account, envelope), {
             "access": access, "verified": now.isoformat(), "expires": deadline.isoformat(),
@@ -39,9 +46,13 @@ class GrowwSessionCache:
             return None
         try:
             data = unseal(self.key, self.scope(owner, account, envelope), bytes(ciphertext))
+            if not isinstance(data,dict) or set(data)!={"access","verified","expires"} or not _access(data["access"]):return None
             start = datetime.fromisoformat(data["verified"])
             end = datetime.fromisoformat(data["expires"])
-            if start <= self.clock() < end:
+            now=self.clock()
+            if not all(_aware(x) for x in (start,end,now)):return None
+            if groww_deadline(start,data["expires"])!=end:return None
+            if start <= now < end:
                 return IssuedSession(start, end, data["access"])
         except (ValueError, TypeError, KeyError):
             pass

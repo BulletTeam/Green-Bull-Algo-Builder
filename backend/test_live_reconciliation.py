@@ -34,6 +34,32 @@ class TestLiveReconciliation(unittest.TestCase):
             self.assertEqual([x.args[0] for x in self.auth.reconcile_saved_live_attempt.call_args_list],
                              [self.a,self.b,self.a])
             self.assertEqual(lookup.call_args.args[-1],self.attempt)
+    def test_heartbeat_reports_stalled_and_refuses_overlapping_cycle(self):
+        tick=[100.]
+        self.worker._monotonic=lambda:tick[0]
+        def observed():
+            self.assertEqual(self.worker.health()["state"],"processing")
+            self.assertEqual(self.worker._supervised_cycle("readonly",lambda:"unexpected"),"busy")
+            tick[0]+=self.worker.interval+61
+            self.assertEqual(self.worker.health()["state"],"stalled")
+            return "observed"
+        self.assertEqual(self.worker._supervised_cycle("readonly",observed),"observed")
+        self.assertEqual(self.worker.health()["state"],"idle")
+        self.assertEqual(self.worker.health()["last_outcome"],"observed")
+        self.assertEqual(self.worker.health()["failures"],0)
+
+    def test_recovery_exception_summary_never_exports_broker_details(self):
+        def fail():
+            raise RuntimeError("private user and broker response")
+        with self.assertLogs("gb_backend.execution.live_reconciliation",level="WARNING"):
+            self.assertEqual(self.worker._supervised_cycle("readonly",fail),"unavailable")
+        health=self.worker.health()
+        self.assertEqual((health["last_outcome"],health["failures"]),("unavailable",1))
+        self.assertNotIn("private",str(health))
+        self.assertFalse(health["live_orders_enabled"])
+        self.assertTrue(self.worker.close(timeout=0))
+        self.assertEqual(self.worker.health()["state"],"stopped")
+
     def test_empty_and_closed(self):
         with patch("gb_backend.execution.live_reconciliation.next_pending_live_attempt",return_value=None):
             self.assertEqual(self.worker.cycle(),"idle")
@@ -365,3 +391,25 @@ class TestLiveReconciliation(unittest.TestCase):
             with self.assertRaises(ValueError):worker.active_cycle()
             drive.assert_not_called()
 
+
+class LiveRunChartScopeTests(unittest.TestCase):
+    def test_conflicting_broker_account_never_becomes_chart_evidence(self):
+        from contextlib import nullcontext
+        from gb_backend.workspace.trading import TradingMixin
+        owner,run,data,execution,other=[uuid4() for _ in range(5)]
+        host=SimpleNamespace(workspace=lambda token:nullcontext((None,owner)),
+                             reconcile_saved_live_attempt=Mock())
+        chart=dict(run_id=str(run),execution_mode='live',markers=[],
+                   route_binding=dict(source_role='primary',data_account_id=str(data),
+                                      backup_account_id=None,execution_account_id=str(execution)),
+                   execution_evidence=dict(account_id=str(other),pending_bindings=['unknown']))
+        with patch('pg_paper_checkpoints.read_chart',return_value=chart):
+            with self.assertRaises(Denied):
+                TradingMixin.bound_paper_chart(host,'token',{'run_id':str(run)})
+            chart['execution_evidence']['account_id']=str(execution)
+            result=TradingMixin.bound_paper_chart(host,'token',{'run_id':str(run)})
+        self.assertFalse(result['execution_eligible'])
+        self.assertFalse(result['live_orders_enabled'])
+        self.assertFalse(result['markers_simulated'])
+        self.assertEqual(result['execution_evidence']['pending_bindings'],['unknown'])
+        host.reconcile_saved_live_attempt.assert_not_called()

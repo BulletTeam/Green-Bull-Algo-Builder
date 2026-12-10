@@ -5,6 +5,13 @@ from datetime import datetime, timedelta, timezone
 from dataclasses import dataclass
 from threading import Lock
 
+
+def _aware(value):
+    return isinstance(value,datetime) and value.utcoffset() is not None
+
+def _scope(value):
+    return isinstance(value,str) and 1<=len(value)<=256 and all(33<=ord(c)<=126 for c in value)
+
 IST=timezone(timedelta(hours=5,minutes=30))
 UTC=timezone.utc
 
@@ -13,7 +20,7 @@ def groww_deadline(now,expiry):
     Unrecognized/missing expiry cannot authorize reuse. A naive timestamp is
     interpreted as IST conservatively, not as a guaranteed broker timezone.
     """
-    if not isinstance(now,datetime) or now.tzinfo is None:
+    if not _aware(now):
         raise ValueError("aware current time required")
     try:
         if type(expiry) is int and 10**9 <= expiry < 10**10:
@@ -58,9 +65,10 @@ class SessionValidity:
             if item.expires_at<=now:del self.items[key]
 
     def record(self,item,now):
-        if not isinstance(item,Validity) or item.provider not in ("groww","kotak"):
+        if (not isinstance(item,Validity) or item.provider not in ("groww","kotak","dhan","upstox")
+                or not all(_scope(x) for x in (item.owner,item.account,item.credential_revision))):
             raise ValueError("invalid broker validity")
-        if any(not isinstance(x,datetime) or x.tzinfo is None for x in (now,item.verified_at,item.expires_at)):
+        if any(not _aware(x) for x in (now,item.verified_at,item.expires_at)):
             raise ValueError("aware timestamps required")
         if not item.verified_at<=now<item.expires_at:
             raise ValueError("invalid validity interval")
@@ -69,9 +77,15 @@ class SessionValidity:
             key=(item.owner,item.account)
             if key not in self.items and len(self.items)>=self.capacity:
                 raise ValueError("validity capacity reached")
+            old=self.items.get(key)
+            if old is not None and (old.verified_at>item.verified_at or
+                    (old.verified_at==item.verified_at and old!=item)):
+                raise ValueError("stale validity evidence")
             self.items[key]=item
 
     def get(self,owner,account,provider,revision,now):
+        if not _aware(now) or not all(_scope(x) for x in (owner,account,provider,revision)):
+            raise ValueError("invalid validity lookup")
         with self.lock:
             self._prune(now)
             item=self.items.get((owner,account))

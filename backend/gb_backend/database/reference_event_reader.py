@@ -23,6 +23,9 @@ def _day(value):
 def event_scope(body, *, now=None):
     """Validate a single instrument, inclusive date window, category and cursor."""
     now = now or datetime.now(timezone.utc)
+    if not isinstance(now,datetime) or now.utcoffset() is None:
+        raise ValueError('invalid event cutoff')
+    cutoff=now.astimezone(timezone.utc)
     required = {'instrument_id', 'first', 'last', 'category'}
     allowed = required | {'after', 'limit'}
     if not isinstance(body, dict) or not required <= set(body) <= allowed:
@@ -42,8 +45,16 @@ def event_scope(body, *, now=None):
     after = body.get('after')
     after_day, after_digest = None, None
     if after is not None:
-        if not isinstance(after, dict) or set(after) != {'event_day', 'evidence_digest'}:
+        keys={'event_day','evidence_digest'}
+        if not isinstance(after,dict) or not keys<=set(after)<=keys|{'as_of'}:
             raise ValueError('invalid event cursor')
+        if 'as_of' in after:
+            value=after['as_of']
+            if not isinstance(value,str) or len(value)>40:raise ValueError('invalid event cutoff')
+            try:stamp=datetime.fromisoformat(value)
+            except ValueError as exc:raise ValueError('invalid event cutoff') from exc
+            if stamp.utcoffset() is None or stamp>now:raise ValueError('invalid event cutoff')
+            cutoff=stamp.astimezone(timezone.utc)
         after_day = _day(after['event_day'])
         after_digest = after['evidence_digest']
         if (after_day > last or not isinstance(after_digest, str)
@@ -51,7 +62,7 @@ def event_scope(body, *, now=None):
             raise ValueError('invalid event cursor')
     return dict(instrument_id=identity, first=first, last=last, category=category,
                 after_day=after_day, after_digest=after_digest, limit=limit,
-                cutoff=now)
+                cutoff=cutoff)
 
 
 def _query(c, sql, **params):
@@ -72,14 +83,16 @@ def _read_events(pool, scope):
             raise ValueError('unknown event instrument')
         receipt = _query(c, """SELECT plan_digest,captured_at,coverage
               FROM gb_market.equity_event_imports WHERE instrument_id=:instrument_id
-              AND captured_at<=:cutoff ORDER BY captured_at DESC,plan_digest DESC LIMIT 1""",
+              AND captured_at<=:cutoff AND imported_at<=:cutoff
+              ORDER BY captured_at DESC,plan_digest DESC LIMIT 1""",
               instrument_id=scope['instrument_id'], cutoff=scope['cutoff']).mappings().one_or_none()
         rows = _query(c, """SELECT o.evidence_digest,o.dataset,o.source,o.category,o.date_kind,
               o.event_day,o.event_end_day,o.observed_at,o.raw_payload
               FROM gb_market.equity_event_observations o
               JOIN gb_market.equity_event_imports r ON r.plan_digest=o.first_plan_digest
               WHERE o.instrument_id=:instrument_id AND o.event_day<=:last AND o.event_end_day>=:first
-                AND o.observed_at<=:cutoff AND r.captured_at<=:cutoff
+                AND o.observed_at<=r.captured_at AND r.captured_at<=:cutoff
+                AND r.imported_at<=:cutoff AND r.instrument_id=o.instrument_id
                 AND (CAST(:category AS text) IS NULL OR o.category=:category)
                 AND (CAST(:after_day AS date) IS NULL OR
                      (o.event_day,o.evidence_digest)>(:after_day,:after_digest))
@@ -89,9 +102,11 @@ def _read_events(pool, scope):
             latest = dict(_query(c, """SELECT o.dataset,max(o.observed_at)
                   FROM gb_market.equity_event_observations o
                   JOIN gb_market.equity_event_imports r ON r.plan_digest=o.first_plan_digest
-                  WHERE o.instrument_id=:instrument_id AND o.observed_at<=:captured_at
-                    AND r.captured_at<=:captured_at GROUP BY o.dataset""",
-                  instrument_id=scope['instrument_id'], captured_at=receipt['captured_at']).all())
+                  WHERE o.instrument_id=:instrument_id AND o.observed_at<=r.captured_at
+                    AND r.captured_at<=:captured_at AND r.imported_at<=:cutoff
+                    AND r.instrument_id=o.instrument_id GROUP BY o.dataset""",
+                  instrument_id=scope['instrument_id'],captured_at=receipt['captured_at'],
+                  cutoff=scope['cutoff']).all())
             coverage = {key: coverage_at(receipt['coverage'][key], latest.get(key),
                                         receipt['captured_at'], now=scope['cutoff'])
                         for key in COVERAGE_KEYS}
@@ -104,6 +119,7 @@ def _read_events(pool, scope):
     cursor = None
     if len(rows) > scope['limit']:
         cursor = {key: items[-1][key] for key in ('event_day', 'evidence_digest')}
+        cursor['as_of']=scope['cutoff'].isoformat()
     return dict(instrument_id=str(identity['instrument_id']), isin=identity['isin'],
                 symbol=identity['symbol'], first=scope['first'].isoformat(),
                 last=scope['last'].isoformat(), category=scope['category'],

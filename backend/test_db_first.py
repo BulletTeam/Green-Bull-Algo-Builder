@@ -28,6 +28,16 @@ class Tests(unittest.TestCase):
     def test_prices_local_completed_only(self):
         rows,demo,err=self.ns['md_daily']('ABC')
         self.assertEqual([r[4] for r in rows],[11,12]); self.assertFalse(demo); self.assertIsNone(err)
+    def test_warm_daily_cache_copies_and_invalidates_on_database_change(self):
+        from unittest.mock import patch
+        first=self.ns['db_market_daily'](self.home,'ABC')
+        first.clear()
+        with patch.dict(self.ns,{'db_market_open':lambda *args: self.fail('warm DB roundtrip')}):
+            self.assertEqual([r[4] for r in self.ns['db_market_daily'](self.home,'ABC')],[11,12])
+        self.c.execute("update daily_bars set close=12.5 where day='2026-11-30'")
+        self.c.commit()
+        self.assertEqual(self.ns['db_market_daily'](self.home,'ABC')[-1][4],12.5)
+
     def test_timestamp_independent(self):
         rows,_,_=self.ns['md_daily']('ABC')
         self.assertEqual(dt.date(1970,1,1)+dt.timedelta(days=rows[-1][0]//86400),dt.date(2026,11,30))
@@ -48,15 +58,32 @@ class Tests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'XYZ'): self.ns['db_require_portfolio']([{'symbol':'ABC'},{'symbol':'XYZ'}])
     def test_benchmark_missing_blocks_verdict(self):
         self.assertIsNone(self.ns['analyze_equity_full']('ABC')['verdict'])
+    def _write_benchmark_fixture(self, first_day, minutes_by_offset):
+        from contextlib import closing
+        start=(first_day-dt.date(1970,1,1)).days*1440
+        with closing(sqlite3.connect(self.home/'gb.db')) as conn,conn:
+            conn.execute('create table bars(instr,t,o,h,l,c,v)')
+            for offset,minutes in minutes_by_offset:
+                conn.executemany('insert into bars values(?,?,?,?,?,?,?)',
+                    [('N50',start+offset+t,10,12,9,11,0) for t in minutes])
+
     def test_benchmark_regular_minutes(self):
-        with sqlite3.connect(self.home/'gb.db') as c:
-            c.execute('create table bars(instr,t,o,h,l,c,v)')
-            start=(dt.date(2026,11,27)-dt.date(1970,1,1)).days*1440
-            for offset,n in [(0,375),(3*1440,375),(2*1440,1)]:
-                c.executemany('insert into bars values(?,?,?,?,?,?,?)',[('N50',start+offset+555+i,10,12,9,11,0) for i in range(n)])
-        c.close()
+        self._write_benchmark_fixture(dt.date(2026,11,27),
+            [(0,range(555,930)),(3*1440,range(555,930)),(2*1440,[555])])
         rows,demo,err=self.ns['md_daily']('^NSEI')
         self.assertEqual(len(rows),2); self.assertIsNone(err)
+
+    def test_benchmark_duplicate_cannot_replace_missing_minute(self):
+        complete=list(range(555,930))
+        duplicate=list(complete)
+        duplicate[10]=duplicate[9]
+        self._write_benchmark_fixture(dt.date(2026,11,26),
+            [(0,complete),(1440,duplicate),(4*1440,complete)])
+        rows,demo,error=self.ns['md_daily']('^NSEI')
+        self.assertIsNone(error)
+        self.assertFalse(demo)
+        self.assertEqual([dt.date(1970,1,1)+dt.timedelta(days=r[0]//86400) for r in rows],
+                         [dt.date(2026,11,26),dt.date(2026,11,30)])
     def test_screen_ai_no_data(self):
         self.assertIn('insufficient',self.ns['mkt_ai']({'sym':'XYZ'},'key')['text'])
     def test_portfolio_alignment(self):

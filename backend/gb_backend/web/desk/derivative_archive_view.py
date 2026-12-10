@@ -239,11 +239,66 @@ function derivativeSummaryRender(host,r){
  marketExport(host,'greenbull-derivative-summary.json',r);
  derivativeExportWorkbook(host,'Export derivative summary Excel','greenbull-derivative-summary.xlsx',()=>derivativeSummaryWorkbook(r));
 }
+// An OI change is comparable only across adjacent same-session bars of
+// this selected archive series. Do not interpolate across absent rows.
+function derivativeOiTimeflow(r){
+ const minutes=r?.identity?.interval_minutes,items=r?.items;
+ if(!Array.isArray(items)||items.length>500)return [];
+ const span=Number.isSafeInteger(minutes)&&minutes>0&&minutes<=1440?minutes*60:null;
+ const read=x=>{
+  if(x?.oi_zero_ambiguous===true)return [null,'legacy_zero_ambiguous'];
+  if(x?.oi===null||x?.oi===undefined)return [null,'oi_missing'];
+  const raw=typeof x.oi==='string'?x.oi:Number.isSafeInteger(x.oi)?String(x.oi):'';
+  if(!/^\d{1,19}$/.test(raw)||BigInt(raw)>9223372036854775807n)return [null,'oi_invalid'];
+  return [BigInt(raw),'observed'];
+ };
+ let previous=null;
+ return items.map(x=>{
+  const [value,kind]=read(x),ts=x?.ts,day=x?.trade_day;
+  const clock=Number.isSafeInteger(ts)&&ts>0&&typeof day==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(day);
+  let delta=null,status=kind;
+  if(value!==null){
+   if(!span||!clock)status='timing_unavailable';
+   else if(!previous)status='page_start';
+   else if(previous.value===null)status='prior_oi_missing';
+   else if(previous.day!==day)status='new_session';
+   else if(ts-previous.ts!==span)status='gap_or_revision';
+   else {delta=(value-previous.value).toString();status='change_observed';}
+  }
+  previous=clock?{ts,day,value}:null;
+  return {ts,trade_day:day,oi:value?.toString()??null,delta,status};
+ });
+}
+function derivativeOiPlot(host,flow){
+ const valid=flow.filter(x=>x.oi!==null);
+ if(valid.length<2){host.append(node('p','Not enough verified OI observations to plot.'));return;}
+ const lo=valid.reduce((v,x)=>BigInt(x.oi)<v?BigInt(x.oi):v,BigInt(valid[0].oi));
+ const hi=valid.reduce((v,x)=>BigInt(x.oi)>v?BigInt(x.oi):v,lo),range=hi-lo||1n;
+ const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+ svg.setAttribute('viewBox','0 0 480 112');svg.setAttribute('role','img');
+ svg.setAttribute('aria-label','Observed open interest. Gaps break the line. Exact values are in the table.');
+ svg.style.cssText='width:100%;max-width:540px;display:block';
+ let path='';
+ for(const [i,x] of flow.entries()){
+  if(x.oi===null)continue;
+  const px=(8+i*464/Math.max(1,flow.length-1)).toFixed(2);
+  const py=(96-Number((BigInt(x.oi)-lo)*84000n/range)/1000).toFixed(2);
+  path+=(x.status==='change_observed'?'L':'M')+px+' '+py+' ';
+  const dot=document.createElementNS(svg.namespaceURI,'circle');
+  dot.setAttribute('cx',px);dot.setAttribute('cy',py);dot.setAttribute('r','2');dot.setAttribute('fill','#7eddb2');
+  svg.append(dot);
+ }
+ const line=document.createElementNS(svg.namespaceURI,'path');
+ line.setAttribute('d',path);line.setAttribute('fill','none');line.setAttribute('stroke','#7eddb2');
+ svg.prepend(line);host.append(svg);
+}
 function derivativeBarsWorkbook(r){
  const fields=['ts','trade_day','observed_at','revision_epoch','open','high','low','close','volume','oi','iv','observed_strike','spot','volume_zero_ambiguous','oi_zero_ambiguous','batch_digest'];
  return scanWorkbook([{name:'Provenance',rows:[['Field','Value'],['Series',r.identity.series_id],['First',r.scope.first],['Last',r.scope.last],
   ['After',r.scope.after],['Next',r.next],['Cutoff',r.scope.as_of],['Evidence SHA-256',r.evidence_sha256],['Limitation',r.note]]},
-  {name:'Stored bars',rows:[fields,...r.items.map(x=>fields.map(k=>x[k]))]}]);
+  {name:'Stored bars',rows:[fields,...r.items.map(x=>fields.map(k=>x[k]))]},
+ {name:'OI timeflow',rows:[['Timestamp IST','Trade day','Exact OI','Adjacent OI change','Evidence state'],
+  ...derivativeOiTimeflow(r).map(x=>[derivativeTime(x.ts),x.trade_day,x.oi,x.delta,x.status])]}]);
 }
 async function derivativeReceipt(digest){
  if(!derivativeSelection||$('admin').hidden)return;
@@ -264,6 +319,13 @@ function derivativeBarsRender(host,r){
  marketTable(host,['Timestamp IST','Open','High','Low','Close','Volume','OI','IV raw','Observed strike','Spot','Source acquisition'],
   r.items.map(x=>[derivativeTime(x.ts),x.open,x.high,x.low,x.close,quantity(x,'volume'),quantity(x,'oi'),x.iv,x.observed_strike,x.spot,x.observed_at]));
  if(!r.items.length)host.append(node('p','No stored observations in this page.'));
+ const flow=derivativeOiTimeflow(r),changes=node('details','');
+ changes.append(node('summary','OI timeflow · archived observations'),
+   node('p','Changes are unavailable across missing OI, session gaps and page boundaries. Not a live quote.'));
+ derivativeOiPlot(changes,flow);
+ marketTable(changes,['Timestamp IST','OI (units)','Change from preceding bar','Evidence state'],
+   flow.map(x=>[derivativeTime(x.ts),x.oi,x.delta,x.status]));
+ host.append(changes);
  const provenance=node('details','');provenance.append(node('summary','Import batch receipts for these rows'));
  for(const digest of new Set(r.items.map(x=>x.batch_digest))){
   const b=node('button','Read receipt '+digest.slice(0,16));b.type='button';b.onclick=()=>derivativeReceipt(digest);provenance.append(b);

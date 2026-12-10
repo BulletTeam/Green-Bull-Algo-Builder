@@ -20,6 +20,53 @@ DEFAULT_WARNING=Decimal("0.75")
 DEFAULT_CRITICAL=Decimal("1.50")
 LOG=logging.getLogger(__name__)
 
+STRESS_MODES=("alert_only","block_new_orders")
+
+
+def stress_gate(policy,evidence):
+    """Shared prospective-entry review; never authority to trade or close."""
+    policy=policy or {}
+    mode=policy.get("mode","alert_only")
+    authorized=policy.get("authorized") is True
+    if mode not in STRESS_MODES:
+        raise ValueError("invalid stress mode")
+    state=evidence if evidence in ("normal","warning","critical") else "unavailable"
+    result=dict(mode=mode,authorized=authorized,state=state,action="none",blockers=[],
+                note="alert_only_default" if mode=="alert_only" else None)
+    if mode=="block_new_orders" and authorized:
+        if state in ("unavailable","critical"):
+            blocker="stress_protection_block" if state=="critical" else "stress_evidence_unavailable"
+            return dict(result,action="block",blockers=[blocker])
+        if state=="warning":
+            return dict(result,action="alert_only",note="warning_does_not_block")
+    if state in ("warning","critical"):
+        return dict(result,action="alert_only",note=result["note"] or "policy_not_authorized")
+    return result
+
+
+def run_stress_evidence(snapshot,*,route,data_account,instrument,now_ms):
+    """Only current, exact run-scoped observations from the selected account.
+
+    A data account may differ from the execution account. Today's observer
+    cannot certify that relationship for protection, so do not transfer stress
+    evidence across accounts, even when both belong to the same owner.
+    """
+    if not isinstance(route,dict):
+        return dict(state="unavailable",reason="unverified_execution_route")
+    role=route.get("source_role")
+    selected={"primary":"data_account_id","backup":"backup_account_id"}.get(role)
+    providers=route.get("providers")
+    if (selected is None or not isinstance(providers,dict) or
+            not data_account or route.get(selected)!=data_account or
+            route.get("execution_account_id")!=data_account or
+            providers.get(selected)!="groww" or providers.get("execution_account_id")!="groww"):
+        return dict(state="unavailable",reason="unverified_execution_route")
+    if (not isinstance(snapshot,dict) or snapshot.get("mode")!="strategy_run_observation" or
+            snapshot.get("execution_eligible") is not False):
+        return dict(state="unavailable",reason="missing_pinned_run_observation")
+    return evaluate_snapshot(snapshot,expected_instrument=instrument,now_ms=now_ms)
+
+
 def policy(warning=DEFAULT_WARNING,critical=DEFAULT_CRITICAL):
     try:
         w,c=Decimal(str(warning)),Decimal(str(critical))
