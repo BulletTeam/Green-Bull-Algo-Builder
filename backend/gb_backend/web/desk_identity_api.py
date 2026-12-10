@@ -279,7 +279,8 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
     if operational and hasattr(auth,'builder_history'):
         post_ops['/api/workspace/backtest/history/inspect']=('builder_history',{'instrument','first','last','spot_source','option_archive'})
     if operational and hasattr(auth,'backtest_saved_strategy'):
-        post_ops['/api/workspace/backtest/saved']=('backtest_saved_strategy',{'strategy_id','snapshot_hash','first','last','spot_source','option_archive'})
+        post_ops['/api/workspace/backtest/saved']=('backtest_saved_strategy',{'strategy_id','snapshot_hash','days','coverage_token'})
+        post_ops['/api/workspace/backtest/coverage']=('backtest_saved_strategy',{'strategy_id','snapshot_hash'})
     if operational and hasattr(auth,'strategy_library'):
         get_ops['/api/workspace/strategies']='strategy_library'
         post_ops['/api/workspace/strategies/save']=('save_library_strategy',{'name','instrument','settings'})
@@ -526,6 +527,8 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
                          or (method=='save_safety_policy' and set(body)==keys|{'max_account_gross','max_daily_loss','daily_cost_reserve','max_spread_bps'})
                          or (method=='paper_feed_probe' and keys<=set(body)<=keys|{'source_role','route_override'}))
                 if not allowed:return response({'error':'invalid_request'},400)
+                if path=='/api/workspace/backtest/coverage':
+                    return response(await run_in_threadpool(auth.backtest_saved_strategy,token,body,coverage_only=True))
                 return response(await run_in_threadpool(getattr(auth,method),token,body))
             if admin_panel and path=='/api/admin/reactivate' and set(body)=={'username'}:
                 return response(await run_in_threadpool(auth.reactivate,token,body['username']))

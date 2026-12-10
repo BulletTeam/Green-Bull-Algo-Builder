@@ -552,22 +552,41 @@ def exercise_browser(pools,directory,root):
                 requests_backtest.append(body)
                 route.fulfill(json=dict(strategy_id=saved["strategy_id"],snapshot_hash=saved["snapshot_hash"],
                     instrument="N50",backtest_performed=True,execution_eligible=False,live_orders_enabled=False,
-                    dataset=dict(spot_rows=375,option_rows=750),
+                    dataset=dict(spot_rows=375,option_rows=750,
+                                 scope=dict(spot_source="legacy_gb_spot",option_archive="upstox_option")),
                     result=dict(stats=dict(all=dict(n=1,net=40,win=100,dd=0)),meta=dict(days=1,skipped={}),
                         trades=[dict(date="2026-11-26",**{"in":"09:30","out":"10:00"},side="BUY CE",qty=65,net=40,
                                      liquidity=dict(state="unknown"))]),limitations=["Historical only"]))
+            def covered_fixture(route):
+                assert route.request.post_data_json==dict(strategy_id=saved["strategy_id"],snapshot_hash=saved["snapshot_hash"])
+                route.fulfill(json=dict(strategy_id=saved["strategy_id"],snapshot_hash=saved["snapshot_hash"],
+                    instrument="N50",state="verified",through_date="2026-11-27",max_days=2,
+                    spot_source="legacy_gb_spot",coverage_token="b"*64,
+                    execution_eligible=False,live_orders_enabled=False))
             page.route("**/api/workspace/backtest/saved",historical_fixture)
+            page.route("**/api/workspace/backtest/coverage",covered_fixture)
             strategy.get_by_text("Backtest saved revision",exact=True).click()
-            strategy.get_by_label("First historical date").fill("2026-11-26")
-            strategy.get_by_label("Last historical date").fill("2026-11-27")
-            strategy.get_by_label("Stored spot source").select_option("legacy_gb_spot")
-            strategy.get_by_role("button",name="Run historical backtest").click()
+            duration=strategy.get_by_label("Trading days",exact=True)
+            submit=strategy.get_by_role("button",name="Run historical backtest")
+            expect(duration).to_have_attribute("max","2")
+            expect(strategy).to_contain_text("Available: 2 trading days through 2026-11-27")
+            expect(strategy.get_by_label("Stored spot source")).to_have_count(0)
+            expect(strategy.get_by_label("First historical date")).to_have_count(0)
+            duration.fill("3")
+            expect(submit).to_be_disabled()
+            assert not requests_backtest
+            duration.fill("2")
+            expect(submit).to_be_enabled()
+            submit.click()
             expect(strategy).to_contain_text("Historical simulation · not a live certification")
             expect(strategy).to_contain_text("Trades 1 · Net ₹40")
             expect(strategy).to_contain_text("unknown")
             assert requests_backtest==[dict(strategy_id=saved["strategy_id"],snapshot_hash=saved["snapshot_hash"],
-                first="2026-11-26",last="2026-11-27",spot_source="legacy_gb_spot",option_archive="upstox_option")]
+                days=2,coverage_token="b"*64)]
+            expect(strategy).to_contain_text("Legacy GB stored index")
+            expect(strategy).to_contain_text("Upstox exact archived options")
             page.unroute("**/api/workspace/backtest/saved")
+            page.unroute("**/api/workspace/backtest/coverage")
             strategy.get_by_role("button",name="Select for Paper / Live").click()
             assert page.evaluate("location.hash")=="#deskPaper"
             expect(page.locator("#tradingTemplate option:checked")).to_contain_text("BROWSER STRATEGY")

@@ -261,20 +261,25 @@ def exercise_workspace(pools,directory):
         # Actual authenticated HTTP and owner RLS, with no market reader in
         # this workspace fixture. The simulation may not start without it.
         backtest_path="/api/workspace/backtest/saved"
-        history={**review_body,"first":"2026-11-26","last":"2026-11-27",
-                 "spot_source":"upstox","option_archive":"upstox_option"}
+        coverage_path="/api/workspace/backtest/coverage"
+        history={**review_body,"days":1,"coverage_token":"a"*64}
         with client() as anonymous:
+            post(anonymous,coverage_path,review_body,401)
             post(anonymous,backtest_path,history,401)
+        post(b,coverage_path,review_body,404)
         post(b,backtest_path,history,404)
         post(a,backtest_path,{**history,"snapshot_hash":"0"*64},404)
         post(a,backtest_path,{**history,"settings":settings},400)
         post(a,backtest_path,{**history,"instrument":"BN"},400)
-        assert post(a,backtest_path,history,400)["error"]=="market_service_unavailable"
-        # Reader connected but an unbound spot-only archive cannot be used
-        # as a fabricated option backtest; no database or broker mutation.
+        assert post(a,coverage_path,review_body,400)["error"]=="market_service_unavailable"
         auth.market_reader=pools["reader"]
         try:
             post(a,backtest_path,{**history,"option_archive":None},400)
+            post(a,backtest_path,{**history,"spot_source":"upstox_spot"},400)
+            missing=post(a,coverage_path,review_body)
+            assert missing["state"]=="unavailable" and missing["max_days"] is None
+            assert missing["through_date"] is None and missing["coverage_token"] is None
+            assert post(a,backtest_path,history,400)["error"]=="archive_coverage_unavailable"
         finally:
             auth.market_reader=None
         assert a.get(library).json()["items"]==[original]
