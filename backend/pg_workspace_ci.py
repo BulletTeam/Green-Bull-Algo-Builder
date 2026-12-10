@@ -23,10 +23,10 @@ def exercise_workspace(pools,directory):
             r=c.post(path,json=data);assert r.status_code==status,(path,r.status_code,r.text)
             return r.json()
 
-        # Real authenticated permission metadata; no category data access is enabled.
+        # Real authenticated metadata-only grants and explicit category data publication.
         from uuid import UUID
         shares="/api/workspace/profile-sharing"
-        assert a.get(shares).json()=={"enabled":False,"reader_state":"unavailable","categories":["profile","portfolio","watchlist","strategies","runs"],"items":[],"next":None}
+        assert a.get(shares).json()=={"enabled":False,"reader_state":"ready","categories":["profile","portfolio","watchlist","strategies","runs"],"items":[],"next":None}
         with client() as anonymous:assert anonymous.get(shares).status_code==401
         post(a,shares+"/search",{"prefix":"bob"},403)
         post(a,shares+"/toggle",{"enabled":"yes"},400)
@@ -42,7 +42,7 @@ def exercise_workspace(pools,directory):
         grants=post(a,shares+"/grant",body)["grant_ids"]
         assert len(set(grants))==2 and post(a,shares+"/grant",body)["grant_ids"]==grants
         listed=a.get(shares).json()
-        assert listed["enabled"] and listed["reader_state"]=="unavailable"
+        assert listed["enabled"] and listed["reader_state"]=="ready"
         assert {x["category"] for x in listed["items"]}=={"profile","portfolio"}
         assert all(x["username"]=="bob" for x in listed["items"])
         assert b.get(shares).json()["items"]==[]
@@ -50,12 +50,58 @@ def exercise_workspace(pools,directory):
         post(b,shares+"/revoke",{"grant_id":grants[0]},404)
         post(o,shares+"/revoke",{"grant_id":grants[0]},404)
         with pools["workspace"].workspace(UUID(bob_id)) as w:
-            assert w.execute(text("SELECT gb_private.profile_share_allowed(:owner,'profile')"),{"owner":UUID(alice_id)}).scalar_one() is True
+            assert w.execute(text("SELECT gb_private.profile_share_allowed(:owner,'profile')"),{"owner":UUID(alice_id)}).scalar_one() is False
             assert w.execute(text("SELECT gb_private.profile_share_allowed(:owner,'runs')"),{"owner":UUID(alice_id)}).scalar_one() is False
+        read={"grant_id":grants[0],"offset":0}
+        publish={"grant_id":grants[0],"consent_version":1}
+        post(b,shares+"/read",read,404)
+        assert post(b,shares+"/incoming",{"after":None})["items"]==[]
+        assert all(not x["data_published"] for x in a.get(shares).json()["items"])
+        post(b,shares+"/publish",publish,404)
+        post(o,shares+"/publish",publish,404)
+        post(a,shares+"/publish",dict(publish,consent_version=True),400)
+        post(a,shares+"/publish",dict(publish,consent_version=2),400)
+        assert post(a,shares+"/publish",publish)["published"] is True
+        with pools["workspace"].workspace(UUID(bob_id)) as w:
+            assert w.execute(text("SELECT gb_private.profile_share_allowed(:owner,'profile')"),{"owner":UUID(alice_id)}).scalar_one() is True
+        incoming=post(b,shares+"/incoming",{"after":None})
+        assert incoming["items"]==[{"grant_id":grants[0],"username":"alice","category":"profile"}]
+        assert post(b,shares+"/read",read)=={"username":"alice","category":"profile","items":[{"username":"alice"}],"next":None}
+        post(o,shares+"/read",read,404)
+        post(a,shares+"/read",read,404)
+        post(b,shares+"/read",dict(read,offset=True),400)
+        post(b,shares+"/read",dict(read,owner_id=alice_id),400)
+        holding=post(a,"/api/workspace/holdings/save",{"symbol":"SHARETEST","exchange":"NSE","quantity":"3","average_price":"1"})
+        holding_read={"grant_id":grants[1],"offset":0}
+        post(b,shares+"/read",holding_read,404)
+        post(a,shares+"/publish",{"grant_id":grants[1],"consent_version":1})
+        assert post(b,shares+"/read",holding_read)["items"]==[
+            {"symbol":"SHARETEST","exchange":"NSE","quantity":"3.000000","average_price":"1.000000"}]
+        assert b.get("/api/workspace/holdings").json()["items"]==[]
+        post(a,"/api/workspace/holdings/delete",{"id":holding["id"],"revision":1})
+        more_grants=post(a,shares+"/grant",{"recipient_id":bob_id,"categories":["watchlist","strategies","runs"]})["grant_ids"]
+        allowed_fields={
+            "watchlist":{"symbol","exchange"}, "strategies":{"name","instrument","created_at"},
+            "runs":{"instrument","mode","status","updated_at"},
+        }
+        for grant,kind in zip(more_grants,allowed_fields):
+            post(a,shares+"/publish",{"grant_id":grant,"consent_version":1})
+            view=post(b,shares+"/read",{"grant_id":grant,"offset":0})
+            assert view["category"]==kind and all(set(row)==allowed_fields[kind] for row in view["items"])
+            post(a,shares+"/revoke",{"grant_id":grant})
+        post(o,"/api/admin/deactivate",{"username":"alice"})
+        post(b,shares+"/read",read,404)
+        assert post(b,shares+"/incoming",{"after":None})["items"]==[]
+        post(o,"/api/admin/reactivate",{"username":"alice"})
+        post(a,"/api/auth/login",{"username":"alice","password":"ci-fixture-password-123"})
+
         post(a,shares+"/revoke",{"grant_id":grants[0]})
+        post(b,shares+"/read",read,404)
         assert len(a.get(shares).json()["items"])==1
         post(a,shares+"/toggle",{"enabled":False})
         assert a.get(shares).json()["items"]==[]
+        post(b,shares+"/read",holding_read,404)
+        assert post(b,shares+"/incoming",{"after":None})["items"]==[]
         with pools["workspace"].workspace(UUID(bob_id)) as w:
             assert w.execute(text("SELECT gb_private.profile_share_allowed(:owner,'portfolio')"),{"owner":UUID(alice_id)}).scalar_one() is False
         assert "Profile sharing permissions" in a.get("/").text
