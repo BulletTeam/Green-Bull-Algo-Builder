@@ -8,6 +8,10 @@ from unittest.mock import patch
 # Tests use a fake ingestion API, avoiding network and external packages.
 fake = types.ModuleType('equity_ingest')
 fake.DATASETS = ('info','income_stmt')
+class InvalidCompletedPriceResponse(ValueError):
+    def __init__(self,*,maximum_scope):
+        self.maximum_scope=maximum_scope
+fake.InvalidCompletedPriceResponse=InvalidCompletedPriceResponse
 fake.now = lambda: '2026-12-01T18:00:00+05:30'
 def mark(c,i,d,status,detail=''):
     c.execute('INSERT OR REPLACE INTO sync_state VALUES (?,?,?,?)',(i,d,fake.now(),status))
@@ -42,6 +46,18 @@ class Tests(unittest.TestCase):
             self.assertEqual(m.run(self.c,'prices',10,lambda _:None,0),3)
             save.assert_called_once()
         self.assertEqual(self.c.execute('select count(*) from sync_state').fetchone()[0],0)
+    def test_bad_max_history_retries_only_with_a_bounded_provider_request(self):
+        with patch.object(fake,'save_prices',side_effect=[InvalidCompletedPriceResponse(maximum_scope=True),3]) as save:
+            self.assertEqual(m.run(self.c,'prices',1,lambda _:None,0),0)
+            self.assertEqual([x.kwargs for x in save.call_args_list],[{},{"recent_only":True}])
+            self.assertEqual(self.c.execute('select status from sync_state').fetchone()[0],'ok')
+
+    def test_bad_bounded_response_is_not_retried_as_history(self):
+        with patch.object(fake,'save_prices',side_effect=InvalidCompletedPriceResponse(maximum_scope=False)) as save:
+            self.assertEqual(m.run(self.c,'prices',1,lambda _:None,0),0)
+            save.assert_called_once()
+            self.assertEqual(self.c.execute('select status from sync_state').fetchone()[0],'error')
+
     def test_no_data(self):
         with patch.object(fake,'save_snapshot',return_value=False):
             m.run(self.c,'fundamentals',1,lambda _:None,0)
