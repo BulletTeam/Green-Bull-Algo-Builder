@@ -1,7 +1,7 @@
 """Import selected scalar evidence from normalize_data's archive into the market DB."""
 import json
 import re
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 from sqlalchemy import text
@@ -20,16 +20,63 @@ METRICS = {
 }
 
 
+MAX_FACTS = 10000
+FACT_FIELDS = frozenset(("isin","source","dataset","metric","period","observed_at",
+                         "published_day","version","value","unit"))
+
+
+def _verified_fact(fact):
+    from .pg_market import isin_valid, iso_day, stamp
+
+    if not isinstance(fact,dict) or set(fact)!=FACT_FIELDS:
+        raise ValueError("Invalid financial fact fields")
+    isin_valid(fact["isin"])
+    dataset,source,metric=fact["dataset"],fact["source"],fact["metric"]
+    if dataset not in DATASETS or source!=("nse" if dataset=="ownership" else "yahoo"):
+        raise ValueError("Unexpected financial source")
+    version,unit=fact["version"],fact["unit"]
+    if (not isinstance(metric,str) or not 1<=len(metric)<=128 or not metric.strip()
+            or any(ord(ch)<32 for ch in metric)
+            or not isinstance(version,str) or not re.fullmatch("[0-9a-f]{64}",version)
+            or (unit is not None and (not isinstance(unit,str) or len(unit)>128
+                                     or any(ord(ch)<32 for ch in unit)))):
+        raise ValueError("Invalid financial identity")
+    if dataset in ("info","ownership") and metric not in METRICS[dataset]:
+        raise ValueError("Invalid financial metric for dataset")
+    period,published=fact["period"],fact["published_day"]
+    try:
+        day=iso_day(period)
+        if published is not None and iso_day(published)<day:
+            raise ValueError("filing before period")
+    except (TypeError,ValueError) as exc:
+        raise ValueError("Invalid financial filing date") from exc
+    try:
+        observed=stamp(fact["observed_at"],max(period,published or period))
+    except (TypeError,ValueError,OverflowError) as exc:
+        raise ValueError("Invalid financial observation timestamp") from exc
+    raw=fact["value"]
+    if type(raw) not in (int,float,str) or len(str(raw))>128:
+        raise ValueError("Invalid financial number")
+    try:
+        number=Decimal(str(raw))
+    except InvalidOperation as exc:
+        raise ValueError("Invalid financial number") from exc
+    if not number.is_finite() or abs(number.adjusted())>1000:
+        raise ValueError("Invalid financial number")
+    if dataset=="ownership" and (not 0<=number<=100 or unit not in (None,"percent")):
+        raise ValueError("Invalid ownership percentage")
+    return dict(fact,observed_at=observed,value=str(number))
+
+
 def read_facts(db, isins, start, end):
-    from pg_market import iso_day, stamp
     marks = ','.join('?' for _ in isins)
     datasets = ','.join('?' for _ in DATASETS)
     rows = db.execute(f"""SELECT isin,source,dataset,metric,period,observed_at,published_day,
                                  version,value,unit,rowid FROM facts
         WHERE isin IN ({marks}) AND period BETWEEN ? AND ? AND dataset IN ({datasets}) AND context=''
-        ORDER BY isin,dataset,metric,period,observed_at,rowid LIMIT 10001""",
-        (*isins, start, end, *DATASETS)).fetchall()
-    if not 1 <= len(rows) <= 10000:
+        ORDER BY isin,dataset,metric,period,observed_at,rowid LIMIT ?""",
+        (*isins, start, end, *DATASETS, MAX_FACTS+1)).fetchall()
+    if not 1 <= len(rows) <= MAX_FACTS:
         raise ValueError("Select a nonempty financial batch of at most 10000 facts")
     # Older normalizer versions retained duplicate scalar observations when
     # only a filing's XBRL attachment changed. Replay the earliest retained
@@ -37,17 +84,11 @@ def read_facts(db, isins, start, end):
     # silently select a value when the same observation has conflicting facts.
     result = {}
     for isin, source, dataset, metric, period, observed, published, version, value, unit, rowid in rows:
-        if source != ('nse' if dataset == 'ownership' else 'yahoo'):
-            raise ValueError("Unexpected financial source")
-        if not isinstance(metric, str) or not 1 <= len(metric) <= 128 or not re.fullmatch('[0-9a-f]{64}', version):
-            raise ValueError("Invalid financial identity")
-        number = Decimal(str(value))
-        if not number.is_finite() or (published and iso_day(published) < iso_day(period)):
-            raise ValueError("Invalid financial evidence")
-        timestamp = stamp(observed, max(period, published or period))
-        fact=dict(isin=isin, source=source, dataset=dataset, metric=metric, period=period,
-                  observed_at=timestamp, published_day=published, version=version,
-                  value=str(number), unit=unit)
+        fact=_verified_fact(dict(isin=isin,source=source,dataset=dataset,metric=metric,period=period,
+                                 observed_at=observed,published_day=published,version=version,
+                                 value=value,unit=unit))
+        timestamp=fact["observed_at"]
+        number=Decimal(fact["value"])
         key=(isin,dataset,metric,period,timestamp)
         prior=result.get(key)
         if prior is not None:
@@ -61,6 +102,20 @@ def read_facts(db, isins, start, end):
 
 
 def insert_facts(c, rows):
+    # Check the entire receipt before a write. Equivalent timezone spellings
+    # still represent one observation; a replay within one receipt is not a row.
+    if not isinstance(rows,(list,tuple)) or not 1<=len(rows)<=MAX_FACTS:
+        raise ValueError("Select a nonempty financial batch of at most 10000 facts")
+    verified=[]
+    seen=set()
+    for raw in rows:
+        fact=_verified_fact(raw)
+        key=tuple(fact[k] for k in ("isin","dataset","metric","period","observed_at"))
+        if key in seen:
+            raise ValueError("Duplicate financial observation in import receipt")
+        seen.add(key)
+        verified.append(fact)
+    rows=verified
     # Resolve existing NSE identities only. A missing catalog item, conflicting
     # revision, or unexpected duplicate aborts the entire receipt transaction.
     for offset in range(0, len(rows), 500):
