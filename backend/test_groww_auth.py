@@ -100,3 +100,22 @@ class Tests(unittest.TestCase):
             self.assertNotIn("synthetic-access",err.getvalue())
             profile.assert_called_once()
             self.assertEqual(profile.call_args.args[2],"/user/detail")
+
+
+    def test_broker_totp_uses_shared_fixed_policy(self):
+        from gb_backend.brokers.groww import groww_auth
+        with patch.object(groww_auth,"generate",return_value="012345") as gen:
+            self.assertEqual(totp_code("fixture",59),"012345")
+            gen.assert_called_once_with("fixture",59,digits=6,period=30,algorithm="sha1")
+        with patch.object(groww_auth,"generate",side_effect=ValueError("invalid_totp_secret_format")):
+            with self.assertRaisesRegex(NeoError,"invalid_totp_secret_format"):totp_code("private-value",59)
+
+    def test_approval_clock_and_response_type_fail_closed(self):
+        with patch("groww_auth.request") as req:
+            for clock in (lambda:True,lambda:float("nan"),lambda:"1796200000",lambda:0):
+                with self.assertRaisesRegex(NeoError,"invalid_clock"):
+                    exchange(Mock(),"fixture-key","approval","fixture-secret",clock)
+            req.assert_not_called()
+            req.return_value=[]
+            with self.assertRaisesRegex(NeoError,"invalid_token_exchange_response"):
+                exchange(Mock(),"fixture-key","totp","012345")

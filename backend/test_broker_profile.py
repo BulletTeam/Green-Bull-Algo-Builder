@@ -84,4 +84,23 @@ class Tests(unittest.TestCase):
             self.assertEqual(req('POST',p,b,{'Origin':'http://'+host,'Content-Type':'application/json'})[1]['status'],'saved_for_data_engine')
         finally: s.shutdown(); s.server_close(); t.join()
 
+    def test_probe_rejects_header_injection_and_untrusted_status(self):
+        request=Mock()
+        for value in (None,False,"abc\nheader","a b",""):
+            self.assertEqual(probe.probe("dhan",value,request,dt.date(2026,12,1)),"probe_failed")
+        self.assertEqual(request.mock_calls,[])
+        with patch.object(probe,"dhan_probe",return_value="private-token"):
+            self.assertEqual(probe.probe("dhan","fixture",request,dt.date(2026,12,1)),"probe_failed")
+
+    def test_account_probe_is_separate_from_data_probe(self):
+        from gb_backend.brokers.common import native_execution
+        with patch.object(native_execution,"NativeExecution") as adapter:
+            adapter.return_value.verify.return_value=True
+            self.assertEqual(probe.account_probe("dhan","fixture","TEST",Mock()),"account_verified_read_only")
+            adapter.return_value.verify.side_effect=RuntimeError("private-token")
+            self.assertEqual(probe.account_probe("upstox","fixture","TEST",Mock()),"account_verification_failed")
+            self.assertEqual(probe.account_probe("groww","fixture","TEST",Mock()),"probe_failed")
+            adapter.return_value.submit.assert_not_called()
+            adapter.return_value.cancel.assert_not_called()
+
 if __name__=='__main__': unittest.main()
