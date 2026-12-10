@@ -67,3 +67,31 @@ class Tests(unittest.TestCase):
         self.assertEqual(result["issue_counts"]["duplicate_order_identity"],1)
         self.assertEqual(result["issue_counts"]["invalid_fill_quantity"],1)
         self.assertFalse(result["execution_eligible"])
+
+
+    def test_invalid_order_identity_and_truncated_position_book(self):
+        f=fixture()
+        f["reports"]["orders"]["data"][0]["quantity"]=True
+        f["reports"]["positions"]["truncated"]=True
+        result=inspect(f)
+        self.assertEqual(result["state"],"incomplete")
+        self.assertEqual(result["missing_reports"],["positions"])
+        self.assertEqual(result["issue_counts"]["invalid_order_identity"],1)
+        self.assertEqual(result["issue_counts"]["unmatched_trade_order"],1)
+        self.assertEqual(result["orders_checked"],0)
+        self.assertEqual(result["cash_positions_checked"],0)
+        self.assertFalse(result["full_reconciliation"])
+        self.assertFalse(result["live_orders_enabled"])
+        self.assertNotIn("TEST-EQ",str(result))
+
+    def test_duplicate_order_does_not_use_arbitrary_fill_total(self):
+        f=fixture()
+        duplicate=deepcopy(f["reports"]["orders"]["data"][0])
+        duplicate["filled_quantity"]=1
+        f["reports"]["orders"]["data"].append(duplicate)
+        result=inspect(f)
+        self.assertEqual(result["state"],"review_required")
+        self.assertEqual(result["issue_counts"]["duplicate_order_identity"],1)
+        self.assertNotIn("order_trade_quantity_difference",result["issue_counts"])
+        self.assertIn("local_order_ledger_not_reconciled",result["blockers"])
+        self.assertFalse(result["execution_eligible"])
