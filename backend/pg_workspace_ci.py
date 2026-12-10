@@ -960,7 +960,28 @@ def exercise_workspace(pools,directory):
                 with client() as anonymous:post(anonymous,ai_url,body,401)
                 post(o,ai_url,dict(body,owner_id="forged"),400)
                 ai_snapshot.assert_not_called()
+                catalog_url=ai_url+"/indicators"
+                with client() as anonymous:
+                    assert anonymous.get(catalog_url).status_code==401
+                catalog=o.get(catalog_url)
+                assert catalog.status_code==200,catalog.text
+                ids={i["id"] for i in catalog.json()["indicators"]}
+                assert {"sma","vwap","pivots","cpr","smc"}<=ids
                 research=post(o,ai_url,body)
+                assert "studies" not in research
+                requested=[dict(id="sma",params=dict(period=2,source="close")),dict(id="sma",params=dict(period=200)),
+                           dict(id="vwap"),dict(id="pivots"),dict(id="cpr")]
+                studies=post(o,ai_url,dict(body,studies=requested))["studies"]
+                assert studies["timestamps_ms"]==[i["start_ms"] for i in research["bars"]]
+                assert studies["indicators"][0]["series"]["value"][-1]==170.5
+                assert all(item["state"]=="unavailable" for item in studies["indicators"][1:])
+                assert all(value is None for value in studies["indicators"][1]["series"]["value"])
+                assert post(o,ai_url,dict(body,studies=requested,generation=1))["studies"]["timestamps_ms"]==[]
+                post(o,ai_url,dict(body,studies=[dict(id="sma",params=dict(color="red"))]),400)
+                post(o,ai_url,dict(body,studies=None),400)
+                post(o,ai_url,dict(body,studies=requested,candles=selected[:1]),400)
+                post(o,ai_url,dict(body,studies=requested,candles=selected),413)
+                post(a,ai_url,dict(body,studies=requested),404)
                 key_ai,_=ai_snapshot.call_args.args
                 assert key_ai.account==UUID(ga) and key_ai.provider=="groww"
                 assert research["quality"]["bars_used"]==20 and research["quality"]["source_age_ms"]==100

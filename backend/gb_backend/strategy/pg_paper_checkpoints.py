@@ -286,6 +286,7 @@ def read_chart(c,owner,run_id):
                     route_binding=row["route_binding"],checkpoint_status=row["status"],version=row["version"],
                     observed_minute=None,bars=[],markers=markers,markers_truncated=len(fills)>400,
                     chart_spot_available=spot is not None,chart_spot=spot,
+                    observation_only=row["snapshot"].get("chart_only") is True,
                     marker_source="groww_order_trade_observation",source="live_run_broker_evidence",
                     execution_evidence=evidence,worker_liveness="not_started",live_orders_enabled=False,
                     server_review=live_review_checkpoint_status(row["snapshot"],evidence))

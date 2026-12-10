@@ -726,9 +726,10 @@ def exercise_market(pools,root):
         assert c.post(lab,json={**selection,"owner_id":"other"}).status_code==400
         assert c.post(lab,json={**selection,"window":21}).status_code==400
         weekly=c.post(lab,json={**selection,"timeframe":"weekly","window":20}).json()
-        assert len(weekly["bars"])==20 and weekly["bars"][-1]["source_bars"]>0
+        assert weekly["bars"]==[] and weekly["period_quality"]["rejected"]
         missing=c.post(lab,json={**selection,"symbol":"MISSING"}).json()
         assert missing["financial"]==[] and missing["status"]=="catalog_unavailable"
+
 
         assert c.post("/api/auth/logout",json={}).status_code==200
         assert c.post(lab,json=selection).status_code==401
@@ -917,3 +918,91 @@ def exercise_scoped_financial_import(pools):
         assert not measured["live"] and not measured["execution_eligible"]
         assert c.post("/api/auth/logout",json={}).status_code==200
     print("SCOPED FINANCIAL IMPORT PASS: hash-bound writes, UTC-equivalent duplicates, IST filing cutoff and atomic HTTP snapshot",flush=True)
+
+def exercise_calendar_chart(pools):
+    origin="https://desk.example"
+    auth=PgIdentity(pools["identity"],pools["workspace"],market_reader=pools["reader"])
+    with TestClient(create_app(None,origin,auth=auth),base_url=origin,headers={"Origin":origin}) as client:
+        scope=dict(symbol="PERIODFIXTURE",exchange="BSE",timeframe="monthly",window=20)
+        assert client.post("/api/workspace/research",json=scope).status_code==401
+        assert client.post("/api/auth/login",json=dict(username="alice",password="ci-fixture-password-123")).status_code==200
+        _exercise_calendar_chart(pools,client)
+
+
+def _exercise_calendar_chart(pools,client):
+    """Real authorized PG/HTTPS reads over controlled calendar/bars, no providers."""
+    from gb_backend.database.reference_plans import session_row,calendar_source_review,report
+    from gb_backend.database.reference_store import apply_reference
+    start,finish=date(2024,2,1),date(2024,4,1)
+    days=[start+timedelta(days=i) for i in range((finish-start).days)]
+    symbol,ident="PERIODFIXTURE",uuid.uuid4()
+    source="https://www.bseindia.com/calendar"
+    acquired="2024-04-01T08:00:00+00:00"
+    sessions=[]
+    ingest=pools["ingest"]
+    with ingest.transaction() as c:
+        c.execute(text("""INSERT INTO gb_market.instruments(instrument_id,exchange,canonical_key,symbol,isin)
+             VALUES(:i,'BSE','BSE:PERIODFIXTURE',:s,'INE123Z01001')"""),dict(i=ident,s=symbol))
+        for day in days:
+            opened=day.weekday()<5 and day!=date(2024,2,20)
+            key=day.isoformat()
+            row=session_row("BSE_EQ",key,"open" if opened else "closed",source,
+                            [("09:15","15:30",source)] if opened else [])
+            row["source_review"]=calendar_source_review(key,dict(fetched_at=acquired,valid_from=start.isoformat(),valid_through=days[-1].isoformat()))
+            sessions.append(row)
+            if not opened or day==date(2024,3,18):continue
+            c.execute(text("""INSERT INTO gb_market.daily_observations(instrument_id,trade_day,provider,observed_at,open,high,low,close,volume)
+                 VALUES(:i,:day,'yahoo',:at,100,115,90,110,25)"""),dict(i=ident,day=day,at=acquired))
+            c.execute(text("""INSERT INTO gb_market.daily_price_basis(instrument_id,trade_day,provider,observed_at,basis)
+                 VALUES(:i,:day,'yahoo',:at,'auto_adjust_false')"""),dict(i=ident,day=day,at=acquired))
+    plan=dict(version=1,kind="calendar",source="official_exchange_circular",
+              scope=dict(first=start.isoformat(),last=days[-1].isoformat()),observations=sessions)
+    assert apply_reference(ingest,plan,report(plan)["sha256"])["state"]=="imported"
+    member=dict(exchange="BSE",symbol=symbol)
+    history=client.post("/api/workspace/labs/data",json=dict(kind="stock",members=[dict(member,weight="1")],strategy=None))
+    assert history.status_code==200,history.text
+    chart=history.json()["results"][0]
+    assert chart["chart_period_quality"]["daily"]=="stored_observations_only"
+    assert [b["period_start"] for b in chart["chart_months"]]==["2024-02-01"]
+    feb=chart["chart_months"][0]
+    assert feb["period_end"]=="2024-03-01" and feb["day"]=="2024-02-29"
+    assert feb["source_bars"]==feb["expected_sessions"]==20 and feb["volume"]=="500"
+    assert (feb["open"],feb["high"],feb["low"],feb["close"])==("100.00000000","115.00000000","90.00000000","110.00000000")
+    assert chart["chart_period_quality"]["monthly"]["rejected"]==[dict(period_start="2024-03-01",reason="session_observations_mismatch")]
+    report=client.post("/api/workspace/research",json=dict(member,timeframe="monthly",window=20))
+    assert report.status_code==200,report.text
+    monthly=report.json()
+    assert monthly["bars"]==chart["chart_months"] and monthly["quality"]["observations"]==1
+    assert not monthly["live"] and not monthly["execution_eligible"]
+    weekly=client.post("/api/workspace/research",json=dict(member,timeframe="weekly",window=20)).json()
+    assert [w["period_start"] for w in weekly["bars"]]==["2024-03-25"]
+    assert weekly["period_quality"]["completed"]>len(weekly["bars"]) and weekly["period_quality"]["current_period_excluded"]
+    assert len(chart["chart_weeks"])==weekly["period_quality"]["completed"]
+    print("CALENDAR CHART PASS: daily observed vs reviewed week/month, leap date, explicit holiday, missing session, same scoped research bars",flush=True)
+    from gb_backend.database.pg_index_minutes import research_calendar_periods, EPOCH
+    with ingest.transaction() as c:
+        sql=text("""INSERT INTO gb_market.index_minute_bars(instrument,source,minute,open,high,low,close,volume)
+              SELECT 'SEN',:source,:base+m,100,115,90,110,0 FROM generate_series(555,:last) m""")
+        for row in sessions:
+            if row["status"]!="open":continue
+            key=date.fromisoformat(row["trade_day"])
+            base=(key-EPOCH).days*1440
+            c.execute(sql,dict(source="legacy_gb_spot",base=base,last=928 if key==date(2024,3,18) else 929))
+            if key==date(2024,3,18):
+                c.execute(sql,dict(source="upstox_spot",base=base,last=929))
+    today=date(2024,4,1)
+    reader=pools["reader"]
+    monthly=research_calendar_periods(reader,"SEN","monthly",20,today)
+    assert monthly["source"]=="legacy_gb_spot" and monthly["chart_periods"]==monthly["bars"]
+    assert [b["period_start"] for b in monthly["bars"]]==["2024-02-01"] and monthly["bars"][0]["source_bars"]==20
+    assert monthly["period_quality"]["rejected_day_counts"]["minute_grid_incomplete"]==1
+    assert monthly["technical"]["bar_count"]==1 and monthly["bars"][0]["fetched_at"] is None
+    daily=research_calendar_periods(reader,"SEN","daily",60,today)
+    assert all(b["source_bars"]==375 and b["expected_minutes"]==375 and b["fetched_at"] is None for b in daily["chart_periods"])
+    assert "2024-03-18" not in [b["day"] for b in daily["chart_periods"]]
+    assert daily["bars"][0]["day"]=="2024-03-19" and daily["as_of"]=="2024-03-29"
+    route="/api/workspace/research"
+    result=client.post(route,json=dict(symbol="SEN",exchange="INDEX",timeframe="monthly",window=20))
+    assert result.status_code==200 and not result.json()["live"] and not result.json()["execution_eligible"],result.text
+    assert client.post(route,json=dict(symbol="OPT:123",exchange="INDEX",timeframe="monthly",window=20)).status_code==400
+    print("INDEX CALENDAR CHART PASS: 375 exact legacy source minutes, no alternate fill, read-only and honest acquisition clock",flush=True)

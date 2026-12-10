@@ -222,23 +222,34 @@ function clearResearch(){
 }
 function researchChart(bars=researchData?.bars?.slice(-researchRange),host=$('researchMini'),cursor=$('researchCrosshair'),timeframe='daily',onSelect=null){
  host.replaceChildren();cursor.textContent='';
- if(!bars?.length){host.textContent='No stored price observations';return;}
+ const period=timeframe==='monthly'||timeframe==='weekly';
+ if(!bars?.length){host.textContent=period?'No verified completed periods':'No stored price observations';return;}
+ const validated=period?deskStoredPeriodRows(bars,timeframe):null;
+ if(period&&!validated){host.textContent='No verified completed periods';return;}
+ const labelFor=b=>period?b.period_start:b.day;
  const values=bars.map(b=>Number(b.close));
  if(values.some(v=>!Number.isFinite(v)||v<=0))return;
  const low=Math.min(...values),high=Math.max(...values),pad=Math.max((high-low)*.1,high*.002);
  const lo=low-pad,hi=high+pad,w=340,h=172,left=9,right=274,top=10,bottom=140;
  const x=i=>left+(right-left)*(bars.length===1?.5:i/(bars.length-1)),y=p=>top+(hi-p)/(hi-lo)*(bottom-top);
- const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 340 172');svg.setAttribute('role','img');svg.setAttribute('aria-label','Stored '+timeframe+' close chart, observations equally spaced');
+ const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 340 172');svg.setAttribute('role','img');svg.setAttribute('aria-label','Stored '+timeframe+' close chart');
  const add=(tag,attrs,label)=>{const el=document.createElementNS(svg.namespaceURI,tag);for(const [k,v] of Object.entries(attrs))el.setAttribute(k,String(v));if(label!==undefined)el.textContent=label;svg.append(el);return el;};
  for(let i=0;i<4;i++){const p=hi-(hi-lo)*i/3,yy=y(p);add('line',{x1:left,x2:right,y1:yy,y2:yy,stroke:'#343e50'});add('text',{x:right+4,y:yy+3,fill:'#a8b2c6','font-size':9},p.toFixed(2));}
- add('polyline',{points:values.map((v,i)=>x(i)+','+y(v)).join(' '),stroke:'#21bba0','stroke-width':2,fill:'none'});
- add('text',{x:left,y:158,fill:'#a8b2c6','font-size':10},bars[0].day);
- add('text',{x:right-62,y:158,fill:'#a8b2c6','font-size':10},bars.at(-1).day);
+ let start=0;
+ const lineThrough=end=>{
+  if(end===start+1)add('circle',{cx:x(start),cy:y(values[start]),r:2,fill:'#21bba0','data-research-period':labelFor(bars[start])});
+  else add('polyline',{points:values.slice(start,end).map((v,i)=>x(start+i)+','+y(v)).join(' '),stroke:'#21bba0','stroke-width':2,fill:'none','data-research-period':labelFor(bars[start])});
+  start=end;
+ };
+ for(let i=1;i<bars.length;i++)if(period&&!deskAdjacent(validated[i-1],validated[i],null))lineThrough(i);
+ lineThrough(bars.length);
+ add('text',{x:left,y:158,fill:'#a8b2c6','font-size':10},labelFor(bars[0]));
+ add('text',{x:right-62,y:158,fill:'#a8b2c6','font-size':10},labelFor(bars.at(-1)));
  const vline=add('line',{stroke:'#a8b2c6','stroke-dasharray':'3 3',y1:top,y2:bottom});
  const hline=add('line',{stroke:'#a8b2c6','stroke-dasharray':'3 3',x1:left,x2:right});
  const dot=add('circle',{r:3,fill:'#21bba0',stroke:'#fff'});
  let selected=bars.length-1;
- function select(i,commit=false){selected=i;const b=bars[i],xx=x(i),yy=y(values[i]);for(const k of ['x1','x2'])vline.setAttribute(k,xx);for(const k of ['y1','y2'])hline.setAttribute(k,yy);dot.setAttribute('cx',xx);dot.setAttribute('cy',yy);cursor.textContent=b.day+' · O '+b.open+' H '+b.high+' L '+b.low+' C '+b.close+' · Volume '+(b.volume??'Unavailable');if(commit&&onSelect)onSelect(b,i);}
+ function select(i,commit=false){selected=i;const b=bars[i],xx=x(i),yy=y(values[i]);for(const k of ['x1','x2'])vline.setAttribute(k,xx);for(const k of ['y1','y2'])hline.setAttribute(k,yy);dot.setAttribute('cx',xx);dot.setAttribute('cy',yy);cursor.textContent=(period?b.period_start+' to '+b.period_end+' (exclusive)':b.day)+' · O '+b.open+' H '+b.high+' L '+b.low+' C '+b.close+' · Volume '+(b.volume??'Unavailable');if(commit&&onSelect)onSelect(b,i);}
  svg.addEventListener('pointermove',e=>{const rect=svg.getBoundingClientRect(),xx=(e.clientX-rect.left)*w/rect.width;select(Math.max(0,Math.min(bars.length-1,Math.round((xx-left)/(right-left)*(bars.length-1)))));});
  if(onSelect){
   svg.tabIndex=0;svg.setAttribute('aria-label','Stored close chart; click a point or use Left and Right to inspect evidence');
@@ -441,6 +452,15 @@ async function runStream(action,expected=null){
      throw Error('Unexpected actual run stream scope');
   }
   if(action==='start'){
+   const bound=runChartRoute;
+   if(bound?.observationOnly){
+    const instrument=r.instrument;
+    if(r.execution_eligible!==false||r.interval_seconds!==60||!Array.isArray(instrument)||instrument.length!==3||
+     !['NSE','BSE'].includes(instrument[0])||instrument[1]!=='CASH'||typeof instrument[2]!=='string'||
+     !/^[0-9]{1,20}$/.test(instrument[2])||(bound.instrument&&JSON.stringify(instrument)!==JSON.stringify(bound.instrument)))
+     throw Error('Verified chart instrument unavailable');
+    bound.instrument=instrument;
+   }
    $('runStreamStatus').textContent='Connecting to verified run data account…';$('runStreamStop').disabled=false;
    await runStream('read',rev);return;
   }
@@ -686,17 +706,23 @@ async function readRunChart(){
    if(!e||e.source!=='live_run_broker_evidence'||e.run_id!==r.run_id||e.account_id!==route.execution_account_id||
       e.execution_mode!=='live'||e.live_orders_enabled!==false||!Array.isArray(r.markers)||
       r.markers.some(m=>m.source!=='groww_order_trade_observation'))throw Error('Unexpected actual-fill scope');
-   $('advancedRunStatus').textContent='Live run · '+r.instrument+' · Read-only · Data account '+account+
+   const observationOnly=r.observation_only===true;
+   if(item.observation_only&&!observationOnly)throw Error('Unexpected read-only checkpoint identity');
+   $('advancedRunStatus').textContent=(observationOnly?'Observe only':'Live run')+' · '+r.instrument+' · Read-only · Data account '+account+
      ' · Execution account '+e.account_id+' · '+e.state+' · Real order activation disabled';
-   const spot=r.chart_spot;
-   runChartRoute=r.chart_spot_available===true&&spot&&route.providers?.[route.source_role==='backup'?'backup_account_id':'data_account_id']==='groww'?
-    {data:account,execution:e.account_id,instrument:[spot.exchange,spot.segment,spot.exchange_token]}:null;
+   const spot=r.chart_spot,provider=route.providers?.[route.source_role==='backup'?'backup_account_id':'data_account_id'];
+   const prior=runChartRoute;
+   const exactSpot=r.chart_spot_available===true&&spot?[spot.exchange,spot.segment,spot.exchange_token]:
+    observationOnly&&prior?.observationOnly&&prior.data===account&&prior.execution===e.account_id?prior.instrument:null;
+   runChartRoute=provider==='groww'&&typeof account==='string'&&account&&typeof e.account_id==='string'&&e.account_id&&
+    (exactSpot||observationOnly)?{data:account,execution:e.account_id,instrument:exactSpot,observationOnly}:null;
    $('runStreamPanel').hidden=!runChartRoute;
    const historyHost=$('advancedRunChart');
-   historyHost.replaceChildren(node('p',runChartRoute?
-    'Load completed minute history for the saved session, or start same-day market observations below to overlay exact run fills. Missing candles are not reconstructed.':
+   historyHost.replaceChildren(node('p',observationOnly?
+    'Read-only strategy review never places orders. Start market observations separately; no candles or signals appear until the data scope is verified.':
+    runChartRoute?'Load completed minute history for the saved session, or start same-day market observations below to overlay exact run fills. Missing candles are not reconstructed.':
     'Verified spot candles unavailable for this saved run. Actual fill timestamps are listed below; no reconstructed candles.'));
-   if(runChartRoute){
+   if(runChartRoute?.instrument){
     const historyRoute=runChartRoute,historyButton=node('button','Load session history'),historyStatus=node('p',''),plot=node('div',''),payoff=node('div','');
     historyButton.type='button';historyStatus.setAttribute('role','status');
     historyHost.append(historyButton,historyStatus,plot,payoff);

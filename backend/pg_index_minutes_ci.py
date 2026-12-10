@@ -53,6 +53,10 @@ def exercise_minutes(pools,root):
     except Denied:pass
     from pg_index_minutes import research_minutes
     r=research_minutes(pools["reader"],"N50",5,today)
+    warm=research_minutes(pools["reader"],"N50",5,today,study_warmup=True)
+    assert "study_minutes" not in r and len(warm["study_minutes"])==1000
+    assert warm["study_minutes"][-480:]==r["chart_minutes"]==warm["chart_minutes"]
+    assert warm["study_minutes"][0]["start_ms"]<r["chart_minutes"][0]["start_ms"]
     cycles=r["cycle_evidence"]
     assert cycles["observed_minutes"]+cycles["excluded_minutes"]==r["observations"]
     assert sum(x["count"] for x in cycles["buckets"])==cycles["observed_minutes"]
@@ -84,6 +88,20 @@ def exercise_minutes(pools,root):
         assert len(ai["bars"])==20 and all(i["observed_minutes"]==3 for i in ai["bars"])
         assert ai["bars"][-1]["close"]==r["chart_minutes"][-1]["close"] and ai["engines"]["technical"]["metrics"]["sma20"]=="24000.0000",ai["bars"][-1]
         assert ai["live"] is False and ai["execution_eligible"] is False and ai["live_orders_enabled"] is False
+        studies=browser.post(path_ai,json=dict(body_ai,studies=[dict(id="sma",params={"period":20}),dict(id="volume")]))
+        assert studies.status_code==200, studies.text
+        traces=studies.json()["studies"]
+        assert traces["timestamps_ms"]==[i["start_ms"] for i in ai["bars"]]
+        assert traces["indicators"][0]["series"]["value"][-1]==24000
+        assert traces["indicators"][1]["series"]["value"][-1]==30
+        response=browser.post(path_ai,json=dict(body_ai,timeframe_seconds=60,window=120,
+            studies=[dict(id="sma",params={"period":200})]))
+        assert response.status_code==200,response.text
+        warm_research=response.json(); study=warm_research["studies"]
+        assert "study_minutes" not in warm_research
+        assert study["timestamps_ms"]==[row["start_ms"] for row in warm_research["bars"]]
+        assert len(study["timestamps_ms"])==120
+        assert study["indicators"][0]["series"]["value"]==[24000]*120
         stale=browser.post(path_ai,json=dict(body_ai,anchor_ms=body_ai["anchor_ms"]-60000)).json()
         assert stale["state"]=="stale" and stale["quality"]["reason"]=="chart_anchor_changed" and stale["bars"]==[]
         assert browser.post(path_ai,json=dict(body_ai,timeframe_seconds=86400)).status_code==400

@@ -184,3 +184,119 @@ class AdvancedScanTests(TestCase):
             history_coverage([],"20250301")
         with self.assertRaises(ValueError):
             history_transitions([],[],"2025-02-29")
+
+
+class ChartIndicatorTests(TestCase):
+    @staticmethod
+    def candles(n, *, start=1_740_000_000_000, step=60_000):
+        return [dict(time_ms=start+i*step, open=100+i, high=102+i, low=99+i,
+                     close=101+i, volume=10+i) for i in range(n)]
+
+    def calculate(self, bars, keys, **kwargs):
+        from gb_backend.ai.advanced_scan import calculate_chart_indicators
+        requests = [dict(id=k) if isinstance(k, str) else k for k in keys]
+        return calculate_chart_indicators(bars, requests, **kwargs)
+
+    def test_full_catalog_groups_are_calculated_and_json_safe(self):
+        import json
+        from gb_backend.ai.advanced_scan import chart_indicator_catalog
+        catalog = chart_indicator_catalog()
+        catalog_ids = [item["id"] for item in catalog["indicators"] if "intraday" not in item["requires"]]
+        candles = self.candles(60)
+        result = {}
+        for start in range(0, len(catalog_ids), catalog["max_selections"]):
+            response = self.calculate(candles, catalog_ids[start:start+catalog["max_selections"]])
+            json.dumps(response, allow_nan=False)
+            self.assertEqual(response["timestamps_ms"], [r["time_ms"] for r in candles])
+            result.update((item["id"], item) for item in response["indicators"])
+        self.assertEqual(set(result), set(catalog_ids))
+        self.assertTrue(all(item["state"] == "observed" for item in result.values()))
+        self.assertEqual(result["sma"]["series"]["value"][-1], 150.5)
+        self.assertEqual(result["ema"]["series"]["value"][18], None)
+        self.assertEqual(result["rsi"]["series"]["value"][-1], 100)
+        self.assertEqual(result["donchian"]["series"]["upper"][-1], 160)
+        self.assertEqual(result["atr"]["series"]["value"][-1], 3)
+        self.assertEqual(result["dmi"]["series"]["adx"][25], None)
+        self.assertEqual(result["dmi"]["series"]["di_minus"][-1], 0)
+        self.assertEqual(result["supertrend"]["series"]["direction"][-1], 1)
+        macd = result["macd"]["series"]
+        self.assertAlmostEqual(macd["line"][-1] - macd["signal"][-1], macd["histogram"][-1])
+        bb = result["bollinger"]["series"]
+        self.assertAlmostEqual(bb["upper"][-1] + bb["lower"][-1], 2*bb["middle"][-1])
+
+    def test_closed_series_and_config_validation(self):
+        candles = self.candles(3)
+        for bad in (list(reversed(candles)), [dict(candles[0], closed=False)],
+                    [dict(candles[0], high=1)], [dict(candles[0], volume=-1)],
+                    [dict(candles[0], open=float("inf"))]):
+            with self.assertRaises(ValueError):
+                self.calculate(bad, ["sma"])
+        for bad in (["ADX"], ["sma", "sma"],
+                    [dict(id="sma", params={"period": True})],
+                    [dict(id="macd", params={"fast": 40, "slow": 26})],
+                    [dict(id="bollinger", params={"width": float("nan")})]):
+            with self.assertRaises(ValueError):
+                self.calculate(candles, bad)
+        response = self.calculate(candles, [{"id": "sma", "params": {"period": 2, "source": "high"}}])
+        self.assertEqual(response["indicators"][0]["series"]["value"], [None, 102.5, 103.5])
+
+    def test_unknown_volume_and_unreviewed_gap_stay_visible(self):
+        candles = self.candles(6)
+        candles[3]["volume"] = None
+        candles[2]["volume"] = 0
+        candles.pop(1)
+        response = self.calculate(candles, ["volume", dict(id="rvol", params={"period": 2}),
+                                         dict(id="sma", params={"period": 2}), "vwap"], timeframe_seconds=60)
+        volume, rvol, sma, vwap = response["indicators"]
+        self.assertEqual(volume["series"]["value"], [10, 0, None, 14, 15])
+        self.assertEqual(rvol["series"]["value"][:4], [None]*4)
+        self.assertEqual(sma["series"]["value"], [None, None, 103.5, 104.5, 105.5])
+        self.assertEqual(vwap["state"], "unavailable")
+        self.assertEqual(vwap["reason"], "reviewed_intraday_session_required")
+
+    def test_reviewed_session_studies_no_lookahead_and_no_volume_fallback(self):
+        start, dt = 1_740_000_000_000, 60_000
+        later = start+300*dt
+        opening = self.candles(8, start=start)
+        next_day = self.candles(8, start=later)
+        sessions = [(start, start+8*dt), (later, later+8*dt)]
+        keys = ["vwap", dict(id="orb", params={"minutes": 3}), "pivots", "cpr", "smc"]
+        response = self.calculate(opening+next_day, keys, timeframe_seconds=60, reviewed_sessions=sessions)
+        vwap, orb, pivots, cpr, smc = response["indicators"]
+        self.assertAlmostEqual(vwap["series"]["value"][0], (102+99+101)/3)
+        self.assertAlmostEqual(vwap["series"]["value"][0], vwap["series"]["value"][8])
+        self.assertEqual(orb["series"]["high"][:4], [None, None, 104, 104])
+        self.assertEqual(pivots["series"]["pivot"][:8], [None]*8)
+        self.assertAlmostEqual(pivots["series"]["pivot"][8], (109+99+108)/3)
+        self.assertGreaterEqual(cpr["series"]["top"][8], cpr["series"]["bottom"][8])
+        self.assertEqual(smc["series"]["bos"][:7], [None]*6+[0])
+        self.assertIsNone(smc["series"]["bos"][8])
+        self.assertTrue(all(item["state"] == "observed" for item in response["indicators"]))
+        opening[1]["volume"] = None
+        opening[0]["volume"] = 0
+        response = self.calculate(opening[:3] + next_day, keys, timeframe_seconds=60, reviewed_sessions=sessions)
+        self.assertEqual(response["indicators"][0]["series"]["value"][:3], [None]*3)
+        self.assertEqual(response["indicators"][2]["state"], "unavailable")
+
+    def test_structure_publishes_only_on_confirmation(self):
+        start, dt = 1_740_000_000_000, 60_000
+        candles = [dict(time_ms=start+i*dt, high=v+5, low=v-5, open=v, close=v)
+                   for i, v in enumerate((100, 101, 102, 110, 103, 102, 101, 118))]
+        result = self.calculate(candles, ["smc"], timeframe_seconds=60,
+                                reviewed_sessions=[(start, start+8*dt)])["indicators"][0]
+        self.assertEqual(result["series"]["swing_high"], [None]*6+[115, 115])
+        self.assertEqual(result["series"]["bos"], [None]*6+[0, 1])
+
+    def test_reviewed_short_final_bar_does_not_fake_full_opening_range(self):
+        start, step = 1_740_000_000_000, 180_000
+        later = start + 300*step
+        candles = self.candles(2,start=start,step=step)
+        candles[-1]["end_ms"] = start + step + 60_000
+        nxt = self.candles(1,start=later,step=step)
+        studies = self.calculate(candles+nxt, ["pivots", "cpr", dict(id="orb",params={"minutes":6})],
+                                  timeframe_seconds=180,
+                                  reviewed_sessions=[(start,candles[-1]["end_ms"]), (later,later+step)])
+        pivots,cpr,orb = studies["indicators"]
+        self.assertAlmostEqual(pivots["series"]["pivot"][-1], (103+99+102)/3)
+        self.assertEqual(cpr["state"], "observed")
+        self.assertEqual(orb["state"], "unavailable")

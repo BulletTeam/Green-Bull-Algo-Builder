@@ -804,19 +804,28 @@ class MarketMixin:
     def workspace_research(self,token,body):
         from gb_backend.ai.workspace_research import selection
         timeframe, window = body["timeframe"], body["window"]
-        if body["exchange"]=="INDEX" and timeframe=="intraday":
-            from .pg_index_minutes import research_minutes
+        if body["exchange"]=="INDEX":
+            from .pg_index_minutes import research_minutes,research_calendar_periods
             with self.identity.transaction() as c:
                 self.principal(c,token)
-            return research_minutes(self.market_reader,body["symbol"],window,dt.datetime.now(IST).date())
+            now=dt.datetime.now(IST).date()
+            if timeframe=="intraday":
+                return research_minutes(self.market_reader,body["symbol"],window,now)
+            return research_calendar_periods(self.market_reader,body["symbol"],timeframe,window,now)
         selection(timeframe, window)
         # Genesis uses the same bounded raw history, while other engines keep
         # the user's selected observation window. Financial evidence is read
         # within the same repeatable-read snapshot as the stored price history.
         limit = MAX_HISTORY
         data = self.instrument_research(token, body, history_limit=limit, include_facts=True,
-                                        include_financial_history=True)
+                                        include_financial_history=True,include_calendar=timeframe in ("weekly","monthly"))
         return self._prepare_workspace_report(data,timeframe,window,dt.datetime.now(IST).date())
+
+    def workspace_chart_indicator_catalog(self,token):
+        from gb_backend.ai.advanced_scan import chart_indicator_catalog
+        with self.identity.transaction() as c:
+            self.principal(c,token)
+        return chart_indicator_catalog()
 
     def workspace_chart_research(self,token,body):
         """Authenticated research on exactly the chart's source, identity and closed minutes."""
@@ -830,6 +839,12 @@ class MarketMixin:
         if not isinstance(instrument,dict):raise ValueError("invalid chart identity")
         scope=dict(source=kind,instrument=dict(instrument),timeframe_seconds=seconds,
                    window=window,anchor_ms=anchor,generation=generation)
+        selections=None
+        if "studies" in body:
+            from gb_backend.ai.advanced_scan import validate_chart_indicator_selections
+            selections=validate_chart_indicator_selections(body["studies"])
+        def analyze(rows=(), **kwargs):
+            return chart_research(scope,rows,now_ms=now_ms(),studies=selections,**kwargs)
         def now_ms():return int(self.groww_sessions.clock().timestamp()*1000)
         if kind in ("groww_chart","strategy_run_chart"):
             run=kind=="strategy_run_chart"
@@ -851,7 +866,7 @@ class MarketMixin:
                     if row is None:raise Denied("not_found")
                     key,revision,actual,*_=self._run_observation_scope(c,owner,identifier)
                     if actual!=(ex,segment,exchange_token):
-                        return chart_research(scope,now_ms=now_ms(),reason="different_chart_scope")
+                        return analyze(reason="different_chart_scope")
                 else:
                     row=self._chart_account(c,owner,identifier)
                     if row is None:raise Denied("not_found")
@@ -860,17 +875,17 @@ class MarketMixin:
                 snapshot=self.chart_sessions.snapshot(key,revision)
             scope["source_detail"]="groww_sdk_snapshot"
             if (snapshot.get("mode")=="strategy_run_observation")!=run:
-                return chart_research(scope,now_ms=now_ms(),reason="different_chart_session")
+                return analyze(reason="different_chart_session")
             chart=snapshot.get("chart")
             if snapshot.get("state")!="receiving" or not isinstance(chart,dict):
-                return chart_research(scope,now_ms=now_ms(),reason="source_stale_or_missing")
+                return analyze(reason="source_stale_or_missing")
             if snapshot.get("instrument")!=[ex,segment,exchange_token] or snapshot.get("interval_seconds")!=60:
-                return chart_research(scope,now_ms=now_ms(),reason="different_chart_scope")
+                return analyze(reason="different_chart_scope")
             if chart.get("generation")!=generation:
-                return chart_research(scope,now_ms=now_ms(),reason="chart_generation_changed")
+                return analyze(reason="chart_generation_changed")
             rows=chart.get("closed")
             if not isinstance(rows,list) or not rows or rows[-1].get("start_ms")!=anchor:
-                return chart_research(scope,now_ms=now_ms(),reason="chart_anchor_changed")
+                return analyze(reason="chart_anchor_changed")
             minute_segment=ex.lower()+("_cm" if segment=="CASH" else "_fo")
             source_ident=("groww_sdk_snapshot",minute_segment,exchange_token)
             second=chart.get("last_observed_second") or {}
@@ -881,8 +896,8 @@ class MarketMixin:
                     (current.get("source"),current.get("segment"),current.get("token"))!=source_ident or
                     type(current.get("start_ms")) is not int or current["start_ms"]<anchor+60000 or
                     any(r.get("volume") is not None for r in rows)):
-                return chart_research(scope,now_ms=now_ms(),reason="unverified_chart_observation")
-            return chart_research(scope,rows,now_ms=now_ms(),source_time_ms=second.get("last_observed_ms"))
+                return analyze(reason="unverified_chart_observation")
+            return analyze(rows,source_time_ms=second.get("last_observed_ms"))
         if kind=="index_archive":
             if (set(instrument)!={"symbol","days"} or generation is not None or
                     instrument["symbol"] not in INSTRUMENTS or type(instrument["days"]) is not int or
@@ -891,21 +906,27 @@ class MarketMixin:
             with self.identity.transaction() as c:
                 initial=self.principal(c,token)["uid"]
             archive=research_minutes(self.market_reader,instrument["symbol"],instrument["days"],
-                                     self.groww_sessions.clock().astimezone(IST).date())
+                                     self.groww_sessions.clock().astimezone(IST).date(),
+                                     **({"study_warmup":True} if selections else {}))
             with self.identity.transaction() as c:
                 if self.principal(c,token)["uid"]!=initial:raise Denied("stale_or_missing")
             scope["source_detail"]=SOURCE
             if (archive.get("source")!=SOURCE or archive.get("symbol")!=instrument["symbol"] or
                     archive.get("window")!=instrument["days"] or archive.get("timeframe")!="intraday" or
                     archive.get("live") is not False or archive.get("execution_eligible") is not False):
-                return chart_research(scope,now_ms=now_ms(),reason="different_chart_scope")
+                return analyze(reason="different_chart_scope")
             rows=archive.get("chart_minutes")
             if not isinstance(rows,list) or not rows:
-                return chart_research(scope,now_ms=now_ms(),reason="archive_empty")
+                return analyze(reason="archive_empty")
             if rows[-1].get("start_ms")!=anchor:
-                return chart_research(scope,now_ms=now_ms(),reason="chart_anchor_changed")
+                return analyze(reason="chart_anchor_changed")
+            if selections:
+                retained=archive.get("study_minutes")
+                if not isinstance(retained,list) or not len(rows)<=len(retained)<=1000 or retained[-len(rows):]!=rows:
+                    return analyze(reason="different_chart_scope")
+                rows=retained
             days={x["day"]:x["state"] for x in archive["session_coverage"]["days"]}
-            return chart_research(scope,rows,now_ms=now_ms(),source_time_ms=anchor+60000,reviewed_days=days)
+            return analyze(rows,source_time_ms=anchor+60000,reviewed_days=days)
         raise ValueError("unsupported chart research source")
 
     @staticmethod
@@ -917,7 +938,7 @@ class MarketMixin:
             report=analyze(data,timeframe,window,today=today,history_capped=len(data["bars"])==MAX_HISTORY)
             report["evidence_sha256"]=canonical(report)[1]
             return report
-        return PUBLIC_MATH.get("workspace-daily-weekly-v5",[data,timeframe,window,MAX_HISTORY,today.isoformat()],prepare)
+        return PUBLIC_MATH.get("workspace-calendar-periods-v6",[data,timeframe,window,MAX_HISTORY,today.isoformat()],prepare)
 
     def _research_monitor_page(self,after,limit,today):
         """Bounded public catalog scan, excluding explicitly inactive listings."""
@@ -967,17 +988,15 @@ class MarketMixin:
         if kind=="options":
             review=self.review_strategy_revision(token,strategy) if strategy else None
             return dict(kind=kind,review=review,live=False,execution_eligible=False)
-        results=[self.instrument_research(token,m) for m in members]
-        from gb_backend.ai.workspace_research import week,weekly_bars
+        from gb_backend.ai.workspace_research import completed_periods
+        results=[self.instrument_research(token,m,include_calendar=True) for m in members]
         today=dt.datetime.now(IST).date()
         for result in results:
-            # Chart-only projection of this exact stored snapshot, not a feed.
-            bars=result["bars"]
-            result["chart_weeks"]=[
-                dict(bar,week_start=week(bar["day"]).isoformat())
-                for bar in weekly_bars(bars,today,len(bars)>=MAX_BARS)
-                if bar["price_basis"]!="mixed"
-            ]
+            calendar=result.pop("reviewed_calendar",{})
+            result["chart_weeks"],weeks=completed_periods(result["bars"],calendar,"weekly",today)
+            result["chart_months"],months=completed_periods(result["bars"],calendar,"monthly",today)
+            for bar in result["chart_weeks"]:bar["week_start"]=bar["period_start"]
+            result["chart_period_quality"]=dict(daily="stored_observations_only",weekly=weeks,monthly=months)
         from gb_backend.ai.lab_analytics import portfolio_extras
         report=dict(kind=kind,results=results,portfolio=portfolio(members,results) if kind=="portfolio" else None,
                     extras=portfolio_extras(members,results),live=False,execution_eligible=False,snapshot_atomic=False)
@@ -1506,7 +1525,7 @@ class MarketMixin:
         from gb_backend.ai.research_evidence import canonical
         selection=body["selection"];expected=body["evidence_sha256"]
         if (not isinstance(selection,dict) or set(selection)!={"symbol","exchange","timeframe","window"}
-            or selection["timeframe"] not in ("daily","weekly")
+            or selection["timeframe"] not in ("daily","weekly","monthly")
             or not isinstance(expected,str) or not re.fullmatch("[0-9a-f]{64}",expected)):
             raise ValueError("invalid research snapshot")
         # Recompute server-side; never accept a client-provided calculation or market snapshot.
@@ -1617,14 +1636,14 @@ class MarketMixin:
                     report=report,canonical_json=row["report"],private=True)
 
     def instrument_research(self,token,body,*,history_limit=MAX_BARS,through_day=None,include_facts=False,
-                            include_financial_history=False):
+                            include_financial_history=False,include_calendar=False):
         with self.identity.transaction() as c:
             self.principal(c,token)
         return self._stored_instrument_research(body,history_limit=history_limit,through_day=through_day,
-                    include_facts=include_facts,include_financial_history=include_financial_history)
+                    include_facts=include_facts,include_financial_history=include_financial_history,include_calendar=include_calendar)
 
     def _stored_instrument_research(self,body,*,history_limit=MAX_BARS,through_day=None,include_facts=False,
-                                    include_financial_history=False,today=None):
+                                    include_financial_history=False,today=None,include_calendar=False):
         """Server-only public market reader; no owner/private data access."""
         if history_limit not in (MAX_BARS,MAX_HISTORY,MAX_REGIME_BARS):raise ValueError('invalid history limit')
         today=today or dt.datetime.now(IST).date()
@@ -1671,6 +1690,25 @@ class MarketMixin:
                   AND (CAST(:cutoff AS timestamptz) IS NULL OR d.observed_at<:cutoff)
                 ORDER BY d.trade_day DESC,d.observed_at DESC LIMIT :n""",
                 i=match["instrument_id"],day_limit=day_limit,cutoff=cutoff if through_day else None,n=history_limit).mappings().all()
+            if rows and include_calendar:
+                from .market_inspector import calendar_rows
+                from gb_backend.market_data.chart_sessions import reviewed_calendar_day
+                from gb_backend.ai.workspace_research import period_end,period_start
+                oldest,newest=rows[-1]["trade_day"],rows[0]["trade_day"]
+                first=max(min(period_start(oldest,"weekly"),period_start(oldest,"monthly")),
+                          day_limit-dt.timedelta(days=366*6))
+                last=min(day_limit-dt.timedelta(days=1),max(
+                    period_end(period_start(newest,"weekly"),"weekly"),
+                    period_end(period_start(newest,"monthly"),"monthly"))-dt.timedelta(days=1))
+                segment=f"{exchange}_EQ"
+                reviewed={}
+                if first<=last:
+                    evidence=calendar_rows(c,first.isoformat(),last.isoformat())
+                    for (lane,day) in evidence:
+                        if lane==segment:
+                            reviewed[day]=reviewed_calendar_day(evidence,segment,day)
+                result["reviewed_calendar"]=reviewed
+
         bars=[{"day":x["trade_day"].isoformat(),"fetched_at":x["observed_at"].isoformat(),
                **{k:str(x[k]) for k in ("open","high","low","close")},
                "volume":str(x["volume"]) if x["volume"] is not None else None,

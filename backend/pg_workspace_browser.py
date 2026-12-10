@@ -3,6 +3,7 @@ import socket
 import subprocess
 import threading
 import time
+import uuid
 import uvicorn
 from playwright.sync_api import sync_playwright,expect
 from broker_vault import load_key
@@ -97,14 +98,19 @@ def _workspace_chart_modes(browser,origin):
         assert 0<zoomed<before_zoom
         frames.nth(1).select_option("weekly")
         expect(frames.nth(0)).to_have_value("daily")
-        expect(charts.nth(1).locator("[data-candle]").last).to_be_visible()
-        expect(page.locator("#dockCanvas .gb-chart-info").nth(1)).to_contain_text("completed-week observed")
+        # This stock fixture has observations but no full reviewed calendar
+        # or explicit price basis. Weekly must remain unavailable, not synthetic.
+        expect(charts.nth(1).locator("[data-candle]")).to_have_count(0)
+        expect(page.locator("#dockCanvas").get_by_text("no eligible completed weeks")).to_be_visible()
         note.fill("Unsaved private chart notes")
         mode.select_option("linked")
         expect(mode).to_be_enabled();expect(status).to_contain_text("layout unchanged")
         follow.check();expect(follow).to_be_enabled()
         frames.nth(0).select_option("weekly")
         expect(frames.nth(1)).to_have_value("weekly")
+        expect(charts.nth(0).locator("[data-candle]")).to_have_count(0)
+        frames.nth(0).select_option("daily")
+        expect(frames.nth(1)).to_have_value("daily")
         # Move within one real observed candle in the rendered SVG, then verify
         # no cursor arrives before the separate cursor control is enabled.
         def move():
@@ -283,6 +289,127 @@ def exercise_candle_geometry(browser):
         context.close()
 
 
+def exercise_indicator_controls(browser,origin):
+    """390 px real Desk renderer; intercept the authorized transport with test-only data."""
+    context=browser.new_context(ignore_https_errors=True,viewport={"width":390,"height":844},
+                                is_mobile=True,has_touch=True)
+    try:
+        page=context.new_page()
+        captured=[];pending=[];errors=[]
+        page.on("pageerror",lambda error:errors.append(str(error)))
+        catalog=dict(max_bars=1500,max_selections=12,indicators=[
+            dict(id="cpr",label="Central pivot range",group="Session levels",pane="price",
+                 params={},series=["top","pivot","bottom"],requires=["previous_complete_session"]),
+            dict(id="rsi",label="Relative strength index",group="Momentum",pane="rsi",
+                 params=dict(period=dict(default=14,type="integer",min=2,max=250)),
+                 series=["value"],requires=[]),
+        ])
+        page.route("**/api/workspace/research/chart/indicators",lambda route:route.fulfill(json=catalog))
+        start=1796096700000//60000*60000
+        def exact_reply(route):
+            body=route.request.post_data_json;captured.append(body)
+            if body["generation"]==2:
+                pending.append(route);return
+            idict=body["instrument"];assert idict["run_id"] in ("fixture-one","fixture-two"),body
+            stamp=[start,start+60000,start+120000]
+            numbers={"cpr":dict(top=[104,None,106],pivot=[103,None,105],bottom=[102,None,104]),
+                     "rsi":dict(value=[48,None,61])}
+            r=[dict(id=item["id"],params=item["params"],state="observed",reason=None,
+                    series=numbers[item["id"]]) for item in body["studies"]]
+            encoded={key:value for key,value in body.items() if key!="studies"}
+            if body["generation"]==3:encoded["instrument"]={**idict,"run_id":"foreign"}
+            route.fulfill(json=dict(**encoded,state="observed",execution_eligible=False,live_orders_enabled=False,
+                                    studies=dict(timestamps_ms=stamp,indicators=r)))
+        page.route("**/api/workspace/research/chart",exact_reply)
+        page.goto(origin)
+        page.evaluate(r"""stamp=>{
+          const host=document.createElement('div');host.id='studyChartFixture';document.body.prepend(host);
+          const row=(m,o,h,l,c)=>({start_ms:stamp+m*60000,open:o,high:h,low:l,close:c,volume:'5'});
+          const chart=new DeskCandleChart(host,{liveRunTimeframes:true});
+          window.studyChart=chart;
+          window.studyFixture={mode:'strategy_run_observation',state:'receiving',instrument:['NSE','CASH','FIXTURE'],
+             execution_mode:'live',execution_eligible:false,live_orders_enabled:false,run_checkpoint:true,run_id:'fixture-one',
+             data_account_id:'fixture-data',execution_account_id:'fixture-execution',interval_seconds:60,
+             marker_source:'groww_order_trade_observation',
+             markers:[{kind:'entry',time_ms:stamp+1000,contract_label:'Verified fill fixture',quantity:2,premium:'24.5',
+                       source:'groww_order_trade_observation'}],
+             chart:{generation:1,execution_eligible:false,closed:[row(0,100,105,98,102),row(1,101,108,100,104),row(2,103,109,101,105)],
+                    current:row(3,104,109,102,107)}};
+          chart.update(studyFixture);
+        }""",start)
+        host=page.locator("#studyChartFixture")
+        raw=page.evaluate("JSON.stringify(studyChart.bars)")
+        expect(host.locator("[data-actual-marker] title")).to_contain_text("Premium ₹24.5")
+        host.locator(".gb-chart-indicators summary").click()
+        search=host.get_by_role("searchbox",name="Search indicators")
+        choose=host.get_by_role("combobox",name="Choose indicator")
+        search.fill("pivot")
+        choose.select_option("cpr")
+        host.get_by_role("button",name="Add indicator").click()
+        expect(host.locator(".gb-chart-plot [data-chart-indicator='cpr']")).to_have_count(6)
+        expect(host.locator(".gb-chart-plot polyline[data-chart-indicator='cpr']")).to_have_count(0)
+        search.fill("strength")
+        choose.select_option("rsi")
+        host.get_by_role("button",name="Add indicator").click()
+        expect(host.locator(".gb-indicator-panes [data-chart-indicator='rsi']")).to_have_count(2)
+        expect(host.locator(".gb-chart-plot [data-chart-indicator='rsi']")).to_have_count(0)
+        assert captured[-1]["studies"]==[{"id":"cpr","params":{}},{"id":"rsi","params":{"period":14}}]
+        period=host.get_by_role("spinbutton",name="Relative strength index period")
+        with page.expect_request(lambda r:r.url.endswith("/research/chart") and
+                any(item["id"]=="rsi" and item["params"].get("period")==9 for item in r.post_data_json["studies"])):
+            period.fill("9");period.press("Tab")
+        expect(host.locator(".gb-indicator-panes [data-chart-indicator='rsi']")).to_have_count(2)
+        assert captured[-1]["studies"][-1]["params"]=={"period":9},captured[-1]
+        period.fill("999");period.press("Tab")
+        expect(period).to_have_value("9")
+        old_count=len(captured)
+        color=host.get_by_label("Central pivot range pivot color",exact=True)
+        color.evaluate("e=>{e.value='#ff9900';e.dispatchEvent(new Event('input',{bubbles:true}));}")
+        width=host.get_by_role("spinbutton",name="Central pivot range pivot thickness")
+        width.fill("4");width.press("Tab")
+        expect(host.locator("[data-indicator-series=pivot][stroke='#ff9900'][stroke-width='4']")).to_have_count(2)
+        assert len(captured)==old_count
+        assert page.evaluate("JSON.stringify(studyChart.bars)")==raw
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        show=host.get_by_role("checkbox",name="Show Relative strength index")
+        show.uncheck()
+        expect(host.locator(".gb-indicator-panes")).to_be_hidden()
+        show.check()
+        expect(host.locator(".gb-indicator-panes [data-chart-indicator='rsi']")).to_have_count(2)
+        # A data-account replacement invalidates immediately even when the route
+        # request's run, generation, timeframe and observed candles are unchanged.
+        with page.expect_request(lambda r:r.url.endswith("/research/chart") and r.post_data_json["generation"]==1):
+            assert page.evaluate(r"""()=>{
+              const r=structuredClone(studyFixture);r.data_account_id='different-fixture-data';
+              studyChart.update(r);return studyChart.svg.querySelectorAll('[data-chart-indicator]').length===0;
+            }""")
+        expect(host.locator(".gb-indicator-panes [data-chart-indicator='rsi']")).to_have_count(2)
+        with page.expect_request(lambda r:r.url.endswith("/research/chart") and r.post_data_json["generation"]==2):
+            page.evaluate(r"""()=>{
+              const r=structuredClone(studyFixture);r.chart.generation=2;r.run_id='fixture-two';studyChart.update(r);
+            }""")
+        expect(host.locator("[data-chart-indicator]")).to_have_count(0)
+        page.evaluate(r"""()=>{
+          const r=structuredClone(studyFixture);r.chart.generation=3;r.run_id='fixture-two';studyChart.update(r);
+        }""")
+        expect(host.locator(".gb-chart-indicators [role=status]")).to_contain_text("no fallback")
+        expect(host.locator("[data-chart-indicator]")).to_have_count(0)
+        with page.expect_request(lambda r:r.url.endswith("/research/chart") and r.post_data_json["timeframe_seconds"]==300):
+            host.get_by_role("combobox",name="Live run chart timeframe").select_option("300")
+        expect(host.locator("[data-chart-indicator]")).to_have_count(0)
+        for route in pending:
+            try:route.abort()
+            except Exception:pass   # already aborted by the real selection fence
+        page.evaluate("studyChart.clearData()")
+        expect(host.locator("[data-chart-indicator]")).to_have_count(0)
+        page.evaluate("studyChart.dispose()")
+        expect(host.locator(".gb-chart-indicators")).to_have_count(0)
+        assert not errors,errors
+        print("CHART INDICATORS BROWSER PASS: catalogue, settings, style, panes, stale cancellation and exact raw chart",flush=True)
+    finally:
+        context.close()
+
+
 def exercise_browser(pools,directory,root):
     cert=root/"ci-cert.pem";key=root/"ci-key.pem"
     subprocess.run(["openssl","req","-x509","-newkey","rsa:2048","-nodes","-days","1","-subj","/CN=127.0.0.1","-addext","subjectAltName=IP:127.0.0.1","-keyout",str(key),"-out",str(cert)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
@@ -302,12 +429,22 @@ def exercise_browser(pools,directory,root):
         with sync_playwright() as pw:
             browser=pw.chromium.launch(headless=True)
             exercise_candle_geometry(browser)
+            exercise_indicator_controls(browser,origin)
             _workspace_chart_modes(browser,origin)
             ctx=browser.new_context(ignore_https_errors=True,viewport={"width":390,"height":844},is_mobile=True,has_touch=True)
             page=ctx.new_page()
             errors=[]
             page.on("pageerror",lambda e:errors.append(str(e)))
             page.goto(origin)
+            expect(page.locator(".desk-brand h1")).to_have_text("Green Bull Private Desk")
+            expect(page.locator("#login")).to_be_visible()
+            expect(page.locator("#signup")).to_be_hidden()
+            registration=page.locator("#deskRegistration summary")
+            registration.focus()
+            registration.press("Enter")
+            expect(page.locator("#signup")).to_be_visible()
+            registration.press("Enter")
+            expect(page.locator("#signup")).to_be_hidden()
             def login(name):
                 page.locator('#login [name=username]').fill(name)
                 page.locator('#login [name=password]').fill("ci-fixture-password-123")
@@ -1438,7 +1575,7 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#labPanels")).to_be_empty()
             page.locator("#labWindow").select_option("20")
             page.locator("#labForm button").click()
-            expect(page.locator("#labStatus")).to_contain_text("20 observations")
+            expect(page.locator("#labStatus")).to_contain_text("weekly · 0 observations")
             page.locator("#labExchange").select_option("INDEX")
             page.locator("#labSymbol").fill("N50")
             page.locator("#labForm button").click()
@@ -1447,7 +1584,7 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#labPanels")).to_contain_text("Historical price stress replay")
             expect(page.locator("#labChart [data-candle]").first).to_be_visible()
             page.evaluate("window.indexSvg=labStoredRenderer.svg")
-            page.locator("#labChart select").select_option("300")
+            page.locator("#labChart").get_by_role("combobox",name="Stored chart timeframe").select_option("300")
             assert page.evaluate("labStoredRenderer.step===300000&&labStoredRenderer.svg===window.indexSvg")
             # Authenticate and exercise the real chart's opt-in, exact timeframe and stale-response boundary.
             # This instrument data is from the disposable DB; the analysis HTTP receipt is controlled here.
@@ -1464,7 +1601,7 @@ def exercise_browser(pools,directory,root):
              if(b.source!=='index_archive'||b.instrument.symbol!=='N50'||b.timeframe_seconds!==300||b.window!==20||
                b.generation!==null||b.anchor_ms!==labStoredRenderer.bars.at(-1).lastMinute)throw Error('wrong chart research scope');
             }""")
-            chart.locator("select").select_option("900")
+            chart.get_by_role("combobox",name="Stored chart timeframe").select_option("900")
             page.wait_for_function("() => window.chartResearchProof.pending.length===2")
             page.evaluate("""()=>{const [a,b]=window.chartResearchProof.pending;
              if(!a.signal.aborted||b.body.timeframe_seconds!==900)throw Error('old timeframe not fenced');
@@ -1716,6 +1853,7 @@ def exercise_browser(pools,directory,root):
                 route.fulfill(json=dict(run_id=fixture_run,attempt_id=fixture_attempt,
                     state="open",pending_bindings=[],execution_mode="live",
                     source="live_run_broker_evidence",execution_eligible=False,live_orders_enabled=False))
+            chart_observe_phase=[False]
             def live_chart_fixture(route):
                 assert route.request.post_data_json=={"run_id":fixture_run}
                 attempt=dict(binding_id=fixture_attempt,event_index=1,requested_quantity=2,
@@ -1726,7 +1864,9 @@ def exercise_browser(pools,directory,root):
                         filled_notional="110",average_fill_price="110",observation_version=1,terminal=True)
                 route.fulfill(json=dict(run_id=fixture_run,instrument="N50",execution_mode="live",
                     checkpoint_status="interrupted",version=1,live_orders_enabled=False,bars=[],
-                    chart_spot_available=True,chart_spot=dict(exchange="NSE",segment="CASH",exchange_token="26000"),
+                    observation_only=chart_observe_phase[0],
+                    chart_spot_available=not chart_observe_phase[0],
+                    chart_spot=None if chart_observe_phase[0] else dict(exchange="NSE",segment="CASH",exchange_token="26000"),
                     route_binding=dict(source_role="primary",data_account_id=fixture_data,
                                        execution_account_id=fixture_execution,providers={"data_account_id":"groww"}),
                     execution_evidence=dict(source="live_run_broker_evidence",run_id=fixture_run,
@@ -1741,6 +1881,57 @@ def exercise_browser(pools,directory,root):
                                   source="groww_order_trade_observation")],markers_truncated=False))
             page.route("**/api/workspace/trading/runs",live_runs_fixture)
             page.route("**/api/workspace/trading/chart",live_chart_fixture)
+            observe=page.get_by_role("button",name="Observe strategy (read-only)",exact=True)
+            expect(observe).to_be_visible()
+            expect(observe).to_be_disabled()
+            observe_calls=[]
+            trading_requests=[]
+            def record_trading_request(req):
+                if req.method=="POST" and "/api/workspace/trading/" in req.url:
+                    trading_requests.append(req.url.split("/api/workspace/trading/")[-1])
+            def observe_fixture(route):
+                observe_calls.append(route.request.post_data_json)
+                route.fulfill(json=dict(run_id=fixture_run,execution_mode="live",observation_only=True,
+                                        execution_eligible=False,live_orders_enabled=False))
+            page.on("request",record_trading_request)
+            page.route("**/api/workspace/trading/observe",observe_fixture)
+            scoped=page.evaluate("""id=>{const t=tradingTemplates.find(t=>t.instrument==='N50');
+              if(!t)throw Error('No fixture strategy');
+              $('tradingTemplate').value=String(tradingTemplates.indexOf(t)+1);
+              paperFeedSelection={id,routing_revision:1};updateTradingStart();
+              return {source_id:t.source_id,strategy_id:t.strategy_id,snapshot_hash:t.snapshot_hash,
+               route:paperFeedSelection,confirm_observation:true};}""",fixture_data)
+            expect(observe).to_be_enabled()
+            expect(page.locator("#tradingStart")).to_be_disabled()
+            assert not observe_calls and not trading_requests
+            chart_observe_phase[0]=True
+            observe.click()
+            expect(page.locator("#advancedRunStatus")).to_contain_text("Observe only")
+            expect(page.locator("#runStreamStart")).to_be_enabled()
+            assert observe_calls==[scoped]
+            assert trading_requests==["observe","chart"],trading_requests
+            assert page.locator("#advancedRunChart [data-candle]").count()==0
+            def chart_observe_stream(route):
+                assert route.request.post_data_json=={"run_id":fixture_run}
+                base=dict(run_id=fixture_run,data_account_id=fixture_data,live_orders_enabled=False,execution_eligible=False)
+                if route.request.url.endswith("/start"):
+                    route.fulfill(json=dict(base,started=True,instrument=["NSE","CASH","26000"],interval_seconds=60))
+                else:
+                    minute=1796272200000
+                    route.fulfill(json=dict(base,state="stopped",execution_mode="live",execution_account_id=fixture_execution,
+                        marker_source="groww_order_trade_observation",markers=[],run_checkpoint=True,interval_seconds=60,
+                        instrument=["NSE","CASH","26000"],chart=dict(generation=1,current=None,
+                            closed=[dict(start_ms=minute,open=25,high=26,low=24,close=26)])))
+            page.route("**/api/workspace/trading/stream/*",chart_observe_stream)
+            page.locator("#runStreamStart").click()
+            expect(page.locator("#runStreamChart [data-candle]")).to_have_count(1)
+            assert trading_requests==["observe","chart","stream/start","stream/read"],trading_requests
+            page.unroute("**/api/workspace/trading/stream/*",chart_observe_stream)
+            chart_observe_phase[0]=False
+            page.remove_listener("request",record_trading_request)
+            page.unroute("**/api/workspace/trading/observe",observe_fixture)
+            page.locator("#advancedBack").click()
+            page.evaluate("()=>{paperFeedSelection=null;$('tradingTemplate').value='';updateTradingStart();}")
             page.locator("#tradingRefresh").click()
             expect(page.locator("#tradingRuns")).to_contain_text("ACTUAL-RENDERER-FIXTURE")
             page.locator("#tradingRuns").get_by_role("button",name="Show Trades on Chart").click()
@@ -2186,3 +2377,81 @@ def exercise_browser(pools,directory,root):
         server.should_exit=True
         thread.join(timeout=10)
         sock.close()
+
+
+def exercise_calendar_browser(pools,directory,root):
+    """Serve actual reviewed PostgreSQL candles to the authenticated APK Desk UI."""
+    cert=root/"calendar-browser-cert.pem";key=root/"calendar-browser-key.pem"
+    subprocess.run(["openssl","req","-x509","-newkey","rsa:2048","-nodes","-days","1","-subj","/CN=127.0.0.1",
+                    "-addext","subjectAltName=IP:127.0.0.1","-keyout",str(key),"-out",str(cert)],
+                   check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    sock=socket.socket();sock.bind(("127.0.0.1",0));port=sock.getsockname()[1]
+    origin=f"https://127.0.0.1:{port}"
+    auth=PgIdentity(pools["identity"],pools["workspace"],market_reader=pools["reader"])
+    server=uvicorn.Server(uvicorn.Config(create_app(None,origin,auth=auth),host="127.0.0.1",port=port,
+                           ssl_certfile=str(cert),ssl_keyfile=str(key),log_level="error",access_log=False))
+    thread=threading.Thread(target=lambda:server.run(sockets=[sock]),daemon=True);thread.start()
+    try:
+        deadline=time.monotonic()+10
+        while not server.started and time.monotonic()<deadline:time.sleep(.05)
+        assert server.started
+        with sync_playwright() as pw:
+            browser=pw.chromium.launch(headless=True)
+            with browser.new_context(ignore_https_errors=True,viewport={"width":390,"height":844},is_mobile=True,has_touch=True) as ctx:
+                page=ctx.new_page();errors=[];page.on("pageerror",lambda exc:errors.append(str(exc)))
+                page.goto(origin)
+                page.locator('#login [name=username]').fill("alice")
+                page.locator('#login [name=password]').fill("ci-fixture-password-123")
+                page.locator('#login button').click()
+                expect(page.locator("#principal")).to_contain_text("alice",timeout=15000)
+                page.get_by_role("link",name="Research Workspace",exact=True).click()
+                page.locator("#labExchange").select_option("BSE")
+                page.locator("#labSymbol").fill("PERIODFIXTURE")
+                page.locator("#labTimeframe").select_option("monthly")
+                page.locator("#labWindow").select_option("20")
+                with page.expect_response(lambda r:r.url.endswith("/api/workspace/research")) as pending:
+                    page.locator("#labForm button").click()
+                data=pending.value.json()
+                assert pending.value.ok and data["timeframe"]=="monthly" and [b["period_start"] for b in data["bars"]]==["2024-02-01"]
+                expect(page.locator("#labChart [data-research-period]")).to_have_count(1)
+                expect(page.locator("#labCursor")).to_contain_text("2024-02-01 to 2024-03-01 (exclusive)")
+                lab,panel=str(uuid.uuid4()),str(uuid.uuid4())
+                layout=dict(active=lab,labs=[dict(id=lab,name="Reviewed chart fixture",kind="stock",
+                    members=[dict(exchange="BSE",symbol="PERIODFIXTURE",weight="1")],strategy=None,
+                    panels=[dict(id=panel,tool="chart",wide=False,note="")])])
+                draft=ctx.request.post(origin+"/api/workspace/labs/projects/save",
+                    headers={"Origin":origin},data=dict(project_id=str(uuid.uuid4()),revision=0,name="Reviewed chart",layout=layout))
+                assert draft.ok,draft.text()
+                page.locator("#dockListProjects").click()
+                page.locator("#dockProjects").select_option(draft.json()["project_id"])
+                page.locator("#dockOpenProject").click()
+                frame=page.get_by_role("combobox",name="Chart timeframe",exact=True)
+                frame.select_option("monthly")
+                month=page.locator("#dockCanvas [data-candle][data-period-start='2024-02-01']")
+                expect(month).to_have_attribute("data-period-end","2024-03-01")
+                expect(page.locator("#dockCanvas [data-candle]")).to_have_count(1)
+                expect(page.locator("#dockCanvas .gb-chart-info")).to_contain_text("reviewed completed month")
+                assert page.evaluate("""() => {
+                  const make=(a,b,open)=>({period_start:a,period_end:b,day:a,coverage_state:'complete_reviewed_sessions',
+                   open,high:open+2,low:open-1,close:open+1,volume:null});
+                  const raw=[make('2024-01-01','2024-02-01',10),make('2024-02-01','2024-03-01',20),make('2024-04-01','2024-05-01',30)];
+                  const bars=deskStoredPeriodRows(raw,'monthly');
+                  const ha=deskHeikinAshiDrawing(bars,null),ordinal=bars.map(b=>deskMonthOrdinal(b.t));
+                  const istDay=deskIsoDay(new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date()));
+                  const current=deskMonthOrdinal(istDay),date=n=>new Date(deskMonthTime(n)).toISOString().slice(0,10);
+                  return !deskStoredPeriodRows([make(date(current),date(current+1),30)],'monthly')&&bars[1].periodEnd-bars[1].t===29*86400000&&deskAdjacent(bars[0],bars[1],null)&&
+                   !deskAdjacent(bars[1],bars[2],null)&&ha[1].o!==20.5&&ha[2].o===30.5&&
+                   ordinal[1]-ordinal[0]===1&&ordinal[2]-ordinal[1]===2&&
+                   !deskStoredPeriodRows([make('2024-02-01','2024-03-02',20)],'monthly');
+                }""")
+                page.locator("#labExchange").select_option("INDEX")
+                page.locator("#labSymbol").fill("SEN")
+                page.locator("#labTimeframe").select_option("monthly")
+                page.locator("#labForm button").click()
+                expect(page.locator("#labCursor")).to_contain_text("No verified completed periods")
+                expect(page.locator("#labChart [data-candle]")).to_have_count(0)
+                assert not errors,errors
+            browser.close()
+        print("CALENDAR DESK HTTPS PASS: authenticated reviewed March boundary, no partial period, explicit source absence, month ordinal gaps and HA reset",flush=True)
+    finally:
+        server.should_exit=True;thread.join(15);sock.close()

@@ -58,6 +58,34 @@ class WorkspaceResearchTests(unittest.TestCase):
         self.assertEqual(weeks[0]['source_bars'],7)
         self.assertIsNone(weeks[0]['volume'])
 
+    def test_calendar_periods_are_elapsed_exact_and_basis_checked(self):
+        from gb_backend.ai.workspace_research import completed_periods,contiguous_period_suffix
+        source=history(125)
+        for row in source['bars']:row['price_basis']='auto_adjust_false'
+        calendar={row['day']:dict(status='open',source_review=dict(date=row['day'])) for row in source['bars']}
+        source['reviewed_calendar']=calendar
+        today=date(2025,5,2)
+        for row in source['bars']:
+            if row['day']=='2025-02-03':row['volume']=None
+            if row['day']=='2025-04-15':row['price_basis']='mixed'
+        calendar.pop('2025-03-01')
+        result,meta=completed_periods(source['bars'],calendar,'monthly',today)
+        self.assertEqual([(r['period_start'],r['period_end']) for r in result],
+                         [('2025-01-01','2025-02-01'),('2025-02-01','2025-03-01')])
+        self.assertIsNone(result[1]['volume'])
+        self.assertEqual(result[1]['source_bars'],28)
+        self.assertEqual([r['reason'] for r in meta['rejected']],['calendar_unknown','unverified_price_basis'])
+        self.assertTrue(meta['current_period_excluded'])
+        report=analyze(source,'monthly',20,today=today)
+        self.assertEqual(report['bars'],result)
+        self.assertFalse(report['period_quality']['latest_elapsed_period_available'])
+        self.assertFalse(report['execution_eligible'])
+        calendar['2025-03-01']=dict(status='closed',source_review=dict(date='2025-03-01'))
+        _,meta=completed_periods(source['bars'],calendar,'monthly',today)
+        self.assertEqual(meta['rejected'][0]['reason'],'session_observations_mismatch')
+        different=dict(result[1],price_basis='explicit_other')
+        self.assertEqual(contiguous_period_suffix([result[0],different]),[different])
+
     def test_flat_history_and_intraday_boundaries(self):
         source=history(30)
         for r in source['bars']:r.update(open='4',high='4',low='4',close='4',volume='0')
@@ -290,6 +318,47 @@ class ExactChartResearchTests(unittest.TestCase):
         self.assertEqual(result['state'],'partial')
         self.assertFalse(result['quality']['calendar_verified'])
         self.assertTrue(result['quality']['latest_closed_bucket_complete'])
+
+
+    def test_one_minute_pivots_cpr_and_long_sma_warm_from_same_reviewed_chain(self):
+        from datetime import datetime
+        from gb_backend.ai.workspace_research import chart_research
+        t=int(datetime.fromisoformat("2026-11-30T09:15:00+05:30").timestamp()*1000)
+        unit=60000
+        def session(start,count,o,h,l,c):
+            return [dict(start_ms=start+i*unit,open=o,high=h,low=l,close=c,volume=2,
+                         calendar_known=True,session_start_ms=start,session_end_ms=start+375*unit)
+                    for i in range(count)]
+        prior=session(t,375,100,120,90,108)
+        today=session(t+1440*unit,100,129,132,127,130)
+        rows=prior+today
+        selected=[dict(id="pivots",params={}),dict(id="cpr",params={}),
+                  dict(id="sma",params={"period":200,"source":"close"})]
+        days={"2026-11-30":"grid_observed","2026-12-01":"grid_observed"}
+        scope=self.scope(rows,seconds=60,window=120)
+        anchor=scope["anchor_ms"]
+        result=chart_research(scope,rows,now_ms=anchor+unit,reviewed_days=days,studies=selected)
+        stamps=result["studies"]["timestamps_ms"]
+        self.assertEqual(stamps,[b["start_ms"] for b in result["bars"]])
+        self.assertEqual(len(stamps),120)
+        pivots,cpr,ma=result["studies"]["indicators"]
+        self.assertEqual([pivots["series"][s][-1] for s in ("pivot","r1","s1")],[106,122,92])
+        self.assertEqual([cpr["series"][s][-1] for s in ("top","pivot","bottom")],[107,106,105])
+        self.assertEqual(ma["series"]["value"][-1],119)
+        self.assertTrue(all(len(v)==len(stamps) for item in (pivots,cpr,ma) for v in item["series"].values()))
+        self.assertTrue(all(item["state"]=="observed" for item in (pivots,cpr,ma)))
+        self.assertFalse(result["live"] or result["execution_eligible"] or result["live_orders_enabled"])
+        without=chart_research(scope,today,now_ms=anchor+unit,reviewed_days=days,studies=selected)
+        live=chart_research(dict(scope,source="groww_chart"),today,
+                            now_ms=anchor+unit,source_time_ms=anchor+unit,studies=selected)
+        for missing in (without,live):
+            missing_p,missing_c,missing_ma=missing["studies"]["indicators"]
+            self.assertEqual([missing_p["reason"],missing_c["reason"]],["previous_complete_session_required"]*2)
+            self.assertTrue(all(item["state"]=="unavailable" for item in (missing_p,missing_c,missing_ma)))
+            self.assertTrue(all(v is None for item in (missing_p,missing_c,missing_ma)
+                                for series in item["series"].values() for v in series))
+        gap=chart_research(scope,prior[:47]+prior[48:]+today,now_ms=anchor+unit,reviewed_days=days,studies=selected)
+        self.assertTrue(all(item["state"]=="unavailable" for item in gap["studies"]["indicators"][:2]))
 
     def test_no_daily_substitution_and_strict_selection(self):
         from gb_backend.ai.workspace_research import chart_research

@@ -123,7 +123,7 @@ function monitorEvidenceState(monitor,item){
 function engineItemMatchesScope(receipt,item){
  const scope=receipt?.scope;
  return receipt?.live===false&&receipt.execution_eligible===false&&item?.live===false&&item.execution_eligible===false&&
-  ['daily','weekly'].includes(scope?.timeframe)&&[20,60,120].includes(scope?.window)&&
+  ['daily','weekly','monthly'].includes(scope?.timeframe)&&[20,60,120].includes(scope?.window)&&
   item.timeframe===scope.timeframe&&item.window===scope.window&&
   Number.isInteger(item.observations)&&item.observations>=0&&item.observations<=scope.window&&
   ((item.observations===0&&item.as_of===null)||(item.observations>0&&typeof item.as_of==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(item.as_of)))&&

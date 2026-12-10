@@ -285,17 +285,17 @@ def desk_ai_request(auth, token, operation, body):
 
 AI_HTML = """
 <section id="gbPanel" hidden>
-<div class="gb-ai-header"><h2>GB AI v5</h2><button id="gbClose" type="button" aria-label="Close GB AI">Close</button></div>
-<p>Green Bull AI · Hey GB</p><p id="gbContext"></p>
-<p>Read-only research on your selected instrument and saved journal. No broker action or external upload.</p>
-<p>Voice is unavailable. Indicator values come only from stored observations. Optional model review shares only the verified numeric observations, never your question, image, account details or chat history.</p>
-<form id="gbForm"><label>Command<input id="gbCommand" maxlength="160" autocomplete="off" required placeholder="Hey GB research"></label><label>History through (IST, optional)<input id="gbThroughDay" type="date"></label><button id="gbSubmit" type="submit">Ask GB</button><label><input id="gbRemember" type="checkbox"> Remember this answer in my private history</label><label><input id="gbExplain" type="checkbox"> Ask the configured local model to highlight evidence</label></form>
-<details id="gbHistory"><summary>My GB AI history</summary><p>Off unless selected for each answer. History is not sent to models. Do not enter passwords or tokens.</p><div class="gb-ai-quick"><button id="gbHistoryLoad" type="button">Load history</button><button id="gbHistoryMore" type="button" disabled>Older answers</button><button id="gbHistoryForget" type="button">Forget all chat answers</button></div><p id="gbHistoryStatus" role="status"></p><ol id="gbHistoryList"></ol></details>
+<div class="gb-ai-header"><h2>GB AI</h2><button id="gbClose" type="button" aria-label="Close GB AI">Close</button></div>
+<p id="gbContext"></p>
+<p>Read-only instrument and journal research. No broker actions or external uploads.</p>
+<p>Indicators use stored observations. Optional local model review uses verified numbers only, not your question, image, account details or history. Voice unavailable.</p>
+<form id="gbForm"><label>Command<input id="gbCommand" maxlength="160" autocomplete="off" required placeholder="Hey GB research"></label><label>History through (IST, optional)<input id="gbThroughDay" type="date"></label><button id="gbSubmit" type="submit">Run command</button><label><input id="gbRemember" type="checkbox"> Save answer privately</label><label><input id="gbExplain" type="checkbox"> Review evidence with the local model</label></form>
+<details id="gbHistory"><summary>Private history</summary><p>Opt in per answer. History is not sent to models. Do not enter passwords or tokens.</p><div class="gb-ai-quick"><button id="gbHistoryLoad" type="button">Load history</button><button id="gbHistoryMore" type="button" disabled>Older answers</button><button id="gbHistoryForget" type="button">Forget all chat answers</button></div><p id="gbHistoryStatus" role="status"></p><ol id="gbHistoryList"></ol></details>
 <div class="gb-ai-quick"><button type="button" id="gbHelp">Help</button><button type="button" id="gbResearch">Research</button><button type="button" id="gbRisk">Risk</button><button type="button" id="gbBacktest">Backtest</button><button type="button" id="gbWalkforward">Walk-forward</button><button type="button" id="gbRegime">Regime &amp; data audit</button><button type="button" id="gbStructure">Liquidity &amp; mean reversion</button><button type="button" id="gbLevels">Swing levels</button><button type="button" id="gbGaps">Opening gaps</button></div>
-<details id="gbVision"><summary>Chart Vision · local image</summary><p>Choose a clean red/green candlestick screenshot without overlays, drawings or extra charts. PNG or JPEG only. The image stays in this tab.</p><label>Candlestick screenshot<input id="gbVisionFile" type="file" accept="image/png,image/jpeg"></label><button id="gbVisionScan" type="button" disabled>Analyze screenshot</button><div id="gbVisionResult" role="status"></div><label>Last visible daily candle (IST)<input id="gbVisionLast" type="date"></label><button id="gbVisionMatch" type="button" disabled>Compare with selected instrument’s stored daily chart</button><div id="gbVisionMarket" role="status"></div></details>
-<details id="gbOptionReview"><summary>Options LTP intelligence · hypothetical model</summary><p>Choose an open Options Lab model panel. It uses only the panel’s selected contract assumptions, never a broker request or a live quote.</p><button id="gbOptionPanels" type="button">List visible options models</button><label>Options model panel<select id="gbOptionPanel"></select></label><button id="gbOptionRun" disabled type="button">Review selected model</button><div id="gbOptionResult" role="status"></div></details><details id="gbCopilot"><summary>Workspace Copilot · selected evidence</summary><p>Review one visible stock or portfolio tool and one instrument. Only its stored evidence is read; notes, other tools, account secrets and orders are excluded.</p><button id="gbCopilotList" type="button">List visible evidence tools</button><label>Workspace evidence tool<select id="gbCopilotTool"></select></label><label>Evidence instrument<select id="gbCopilotMember"></select></label><button id="gbCopilotRead" type="button" disabled>Review selected evidence</button><div id="gbCopilotResult" role="status"></div></details>
-<details id="gbBlind"><summary>Blind Market Research · historical exercise</summary><p>Lock a rule reading using only observations through a past date. Later observations are fetched only when you reveal them. Lock and reveal save a private evidence receipt. This is not a forecast or a full point-in-time replay.</p><label>Analysis cutoff (IST)<input id="gbBlindCutoff" type="date"></label><button id="gbBlindLock" type="button" disabled>Lock historical analysis</button><p id="gbBlindBaseline" role="status"></p><label>Reveal through (IST)<input id="gbBlindThrough" type="date" disabled></label><button id="gbBlindReveal" type="button" disabled>Reveal later observation</button><p id="gbBlindResult" role="status"></p><button id="gbBlindForget" type="button">Delete my blind research receipts</button><div id="gbBlindOwner" hidden><h4>Owner · Blind research evidence audit</h4><button id="gbBlindAudit" type="button">Load my evidence receipts</button><button id="gbBlindAuditMore" disabled type="button">Older receipts</button><p id="gbBlindAuditStatus" role="status"></p><ol id="gbBlindAuditRows"></ol></div></details>
-<article id="gbJournal"><h3>Analysis Journal · Self Evaluation</h3><p>Save a server-calculated historical rule snapshot, then evaluate observations strictly after the capture date. Not an AI forecast.</p><div class="gb-ai-quick"><button type="button" id="gbSaveAnalysis">Save selected instrument analysis</button><button type="button" id="gbLoadJournal">Load journal</button></div><div id="gbJournalResult" role="status"></div><article id="gbScorecard"><h4>Analysis Outcome Scorecard</h4><p>Descriptive evaluation of saved rules, not model prediction accuracy.</p><label><input id="gbAutoScore" type="checkbox"> Auto-refresh scorecard every 60 seconds while this panel is open and the tab is visible</label><p>Reads stored observations only; does not import data or monitor after logout.</p><div id="gbScorecardResult" role="status"></div></article></article><div id="gbResult" role="status" aria-live="polite"></div><article id="gbValidation" hidden><h3>AI Analysis Backtest Lab</h3><div id="gbValidationResult" role="status"></div></article>
+<details id="gbVision"><summary>Chart Vision · local image</summary><p>Use one red/green candlestick chart without overlays or drawings (PNG or JPEG). Images stay in this tab.</p><label>Candlestick screenshot<input id="gbVisionFile" type="file" accept="image/png,image/jpeg"></label><button id="gbVisionScan" type="button" disabled>Analyze screenshot</button><div id="gbVisionResult" role="status"></div><label>Last visible daily candle (IST)<input id="gbVisionLast" type="date"></label><button id="gbVisionMatch" type="button" disabled>Compare with stored daily chart</button><div id="gbVisionMarket" role="status"></div></details>
+<details id="gbOptionReview"><summary>Options LTP · model review</summary><p>Review assumptions from an open Options Lab model. No broker requests or live quotes.</p><button id="gbOptionPanels" type="button">List options models</button><label>Options model panel<select id="gbOptionPanel"></select></label><button id="gbOptionRun" disabled type="button">Review selected model</button><div id="gbOptionResult" role="status"></div></details><details id="gbCopilot"><summary>Workspace evidence review</summary><p>Read stored evidence for one visible stock or portfolio tool and one instrument. Excludes notes, other tools, account secrets and orders.</p><button id="gbCopilotList" type="button">List visible evidence tools</button><label>Workspace evidence tool<select id="gbCopilotTool"></select></label><label>Evidence instrument<select id="gbCopilotMember"></select></label><button id="gbCopilotRead" type="button" disabled>Review selected evidence</button><div id="gbCopilotResult" role="status"></div></details>
+<details id="gbBlind"><summary>Blind Market Research</summary><p>Lock a historical rule at a cutoff. Later observations load only on reveal. Both actions save private evidence. No forecast or full point-in-time replay.</p><label>Analysis cutoff (IST)<input id="gbBlindCutoff" type="date"></label><button id="gbBlindLock" type="button" disabled>Lock historical analysis</button><p id="gbBlindBaseline" role="status"></p><label>Reveal through (IST)<input id="gbBlindThrough" type="date" disabled></label><button id="gbBlindReveal" type="button" disabled>Reveal later observation</button><p id="gbBlindResult" role="status"></p><button id="gbBlindForget" type="button">Delete my blind research receipts</button><div id="gbBlindOwner" hidden><h4>Owner · Evidence audit</h4><button id="gbBlindAudit" type="button">Load my evidence receipts</button><button id="gbBlindAuditMore" disabled type="button">Older receipts</button><p id="gbBlindAuditStatus" role="status"></p><ol id="gbBlindAuditRows"></ol></div></details>
+<article id="gbJournal"><h3>Analysis Journal</h3><p>Save a server-calculated historical rule. Evaluate observations after capture. Not a forecast.</p><div class="gb-ai-quick"><button type="button" id="gbSaveAnalysis">Save selected instrument analysis</button><button type="button" id="gbLoadJournal">Load journal</button></div><div id="gbJournalResult" role="status"></div><article id="gbScorecard"><h4>Outcome Scorecard</h4><p>Evaluates saved rules, not model accuracy.</p><label><input id="gbAutoScore" type="checkbox"> Refresh every 60 seconds while this panel and tab are visible</label><p>Stored data only. No imports or monitoring after logout.</p><div id="gbScorecardResult" role="status"></div></article></article><div id="gbResult" role="status" aria-live="polite"></div><article id="gbValidation" hidden><h3>Historical Rule Validation</h3><div id="gbValidationResult" role="status"></div></article>
 </section>
 """
 AI_CSS = """
@@ -442,17 +442,17 @@ $('gbVisionMatch').onclick=async()=>{
  const gen=epoch,out=$('gbVisionMarket'),req=++gbVisionRevision;
  const active=()=>gen===epoch&&req===gbVisionRevision&&candidate===gbVisionCandidate&&last===$('gbVisionLast').value&&
    gbInstrumentKey(member)===gbInstrumentKey(instrumentSelection)&&!$('gbPanel').hidden&&!$('workspace').hidden;
- $('gbVisionMatch').disabled=true;out.textContent='Comparing with stored daily market observations; no image upload…';
+ $('gbVisionMatch').disabled=true;out.textContent='Comparing stored daily candles. Image stays in this tab.';
  try{
   const report=await api('/api/workspace/instrument/research',{exchange:member.exchange,symbol:member.symbol});
   if(!active())return;
   const matched=gbMatchDaily(candidate,report,member,last);
   out.replaceChildren(node('p',member.exchange+' '+member.symbol+' · '+matched.count+' daily candles match the selected stored window ('+
-    matched.first+' to '+matched.last+'). This checks shape against the selected window, not the screenshot’s labels.'),
-   node('p','Source: stored Yahoo daily data · last observation acquired '+matched.fetched+
+    matched.first+' to '+matched.last+'). Shape match only; screenshot labels unverified.'),
+   node('p','Source: stored Yahoo daily data · Acquired '+matched.fetched+
     ' · unadjusted price basis · SMA 20: '+(matched.sma20===null?'insufficient matching observations':matched.sma20.toFixed(4))),
    node('p','Historical range '+matched.low+' to '+matched.high+
-    '. A move outside this range would invalidate the range reading; verify new prices and costs separately. No trade signal or execution.'));
+    '. Outside move invalidates the range. Verify new prices and costs. No trade signal or execution.'));
  }catch(e){if(active())out.textContent=e.message+'. No indicators shown.';}
  finally{if(active())$('gbVisionMatch').disabled=false;}
 };
@@ -467,7 +467,7 @@ $('gbVisionScan').onclick=async()=>{
  if(!file||$('gbPanel').hidden||$('workspace').hidden)return;
  const gen=epoch,req=++gbVisionRevision,out=$('gbVisionResult');
  const current=()=>gen===epoch&&req===gbVisionRevision&&!$('gbPanel').hidden&&!$('workspace').hidden;
- gbVisionCandidate=null;gbClearVisionMatch();$('gbVisionScan').disabled=true;out.textContent='Checking candle shapes locally…';
+ gbVisionCandidate=null;gbClearVisionMatch();$('gbVisionScan').disabled=true;out.textContent='Analyzing candles locally…';
  let bitmap=null;
  try{
   if(!file.size||file.size>GB_VISION_MAX_FILE)throw Error('Screenshot must be 5 MB or less');
@@ -492,7 +492,7 @@ $('gbVisionScan').onclick=async()=>{
   }
   gbVisionCandidate=result.candles;gbClearVisionMatch();
   canvas.setAttribute('role','img');canvas.setAttribute('aria-label','Selected screenshot with labeled visual swing points');
-  out.append(canvas,node('p','Gold rings: local highs. Blue rings: local lows. These marks do not identify tradable price levels.'));
+  out.append(canvas,node('p','Gold rings: local highs. Blue rings: local lows. Not tradable levels.'));
  }catch(e){if(current())out.textContent=e.message||'Screenshot could not be analyzed';}
  finally{bitmap?.close();if(current())$('gbVisionScan').disabled=false;}
 };
@@ -525,11 +525,11 @@ $('gbOptionRun').onclick=async()=>{
  const host=$('gbOptionResult'),panel=gbVisibleOptionModels().find(p=>p.id===$('gbOptionPanel').value);
  if(!panel||$('gbPanel').hidden||$('workspace').hidden)return;
  const lab=dockCurrent(),draft=dockPanelContext(panel,lab).draft;
- if(!draft?.legs?.length){host.textContent='Choose exact contracts and enter explicit assumptions in the selected model.';return;}
+ if(!draft?.legs?.length){host.textContent='Select exact contracts and model assumptions.';return;}
  const gen=epoch,rev=++gbOptionRev,req=dockRequest,change=dockMutation;
  const active=()=>epoch===gen&&gbOptionRev===rev&&dockRequest===req&&dockMutation===change&&panel.id===$('gbOptionPanel').value&&
    dockCurrent()===lab&&gbVisibleOptionModels().includes(panel)&&!$('gbPanel').hidden&&!$('workspace').hidden;
- $('gbOptionRun').disabled=true;host.textContent='Reading the selected hypothetical model…';
+ $('gbOptionRun').disabled=true;host.textContent='Loading model assumptions…';
  try{
   const r=await api('/api/workspace/labs/options/model',{draft});
   if(!active())return;
@@ -537,7 +537,7 @@ $('gbOptionRun').onclick=async()=>{
      r.legs.length!==draft.legs.length||r.legs.length>12||r.legs.some((x,i)=>!Number.isFinite(x.model_price)||
        x.expiry!==draft.legs[i].expiry||x.option_type!==draft.legs[i].option_type||Number(x.strike)!==Number(draft.legs[i].strike)))
    throw Error('Options model scope did not match the selected draft');
-  host.replaceChildren(node('p','Hypothetical forward premium and reverse analysis; observed LTP is unavailable for this selected model. No order or market quote.'));
+  host.replaceChildren(node('p','Modeled premium and reverse analysis. Observed LTP unavailable. No orders or market quotes.'));
   for(const item of r.legs)host.append(node('p',item.expiry+' · '+item.strike+' '+item.option_type+
     ' · assumed entry '+item.entry+' · model premium '+item.model_price+' · inverse spot '+
     (item.inverse_spot?.value??'unavailable')+' · inverse IV '+(item.inverse_iv_pct?.value??'unavailable')));
@@ -609,7 +609,7 @@ $('gbCopilotList').onclick=()=>{
  select.replaceChildren(new Option('Choose visible evidence tool',''));
  for(const [i,p] of panels.entries())select.append(new Option(DOCK_TOOLS[p.tool][0]+' · '+(i+1),p.id));
  gbCopilotMembers();
- if(!panels.length)$('gbCopilotResult').textContent='Open a visible Workspace evidence tool first, such as Research Timeline.';
+ if(!panels.length)$('gbCopilotResult').textContent='Open a Workspace evidence tool first.';
 };
 $('gbCopilotTool').onchange=gbCopilotMembers;
 $('gbCopilotMember').onchange=()=>{
@@ -625,7 +625,7 @@ $('gbCopilotRead').onclick=async()=>{
   const next=gbCopilotTarget();
   return next?.lab===target.lab&&next.panel===target.panel&&gbInstrumentKey(next.member)===memberKey;
  };
- $('gbCopilotRead').disabled=true;out.textContent='Reading only the selected receipt…';
+ $('gbCopilotRead').disabled=true;out.textContent='Loading selected evidence…';
  try{
   const data=await api('/api/workspace/labs/evidence',{kind:target.lab.kind,members:[member]});
   if(!current())return;
@@ -633,7 +633,7 @@ $('gbCopilotRead').onclick=async()=>{
   out.replaceChildren(node('p',review.instrument+' · '+review.count+' stored observations'),
    node('p','Evidence SHA-256 '+review.receipt),node('h4','Review before applying'),node('pre','+ '+review.note.replaceAll('\n','\n+ ')));
   const add=(tool,note)=>{
-   if(!current()){out.textContent='Workspace selection changed. Review again before applying.';return;}
+   if(!current()){out.textContent='Selection changed. Review before applying.';return;}
    if(target.lab.panels.length>=8){out.append(node('p','Lab is full; no change applied.'));return;}
    if(!DOCK_TOOLS[tool]?.[1].includes(target.lab.kind))return;
    const panel={id:dockId(),tool,wide:false,note};
@@ -697,7 +697,7 @@ async function gbLoadBlindAudit(older){
  if(older&&!gbBlindAuditNext)return;
  const gen=epoch,rev=++gbBlindAuditRevision,host=$('gbBlindAuditStatus');
  const active=()=>gen===epoch&&rev===gbBlindAuditRevision&&$('admin')?.hidden===false&&!$('gbBlindOwner').hidden;
- $('gbBlindAuditMore').disabled=true;host.textContent='Reading owner-scoped evidence receipts…';
+ $('gbBlindAuditMore').disabled=true;host.textContent='Loading private evidence…';
  try{
   const r=await api('/api/admin/gb-ai/blind-research',{before:gbBlindAuditNext});
   if(!active())return;
@@ -722,7 +722,7 @@ $('gbBlindForget').onclick=async()=>{
  try{
   const r=await api('/api/workspace/gb-ai/blind-forget',{});
   if(active()&&r.state==='forgotten'){
-   gbClearBlind();gbResetBlindAudit();$('gbBlindResult').textContent='Your saved blind research receipts were removed.';
+   gbClearBlind();gbResetBlindAudit();$('gbBlindResult').textContent='Blind research receipts removed.';
   }
  }catch(e){if(active())$('gbBlindResult').textContent=e.message;}
 };
@@ -777,7 +777,7 @@ $('gbBlindLock').onclick=async()=>{
  gbClearBlind();const gen=epoch,req=gbBlindRevision,status=$('gbBlindBaseline');
  const active=()=>gen===epoch&&req===gbBlindRevision&&!$('gbPanel').hidden&&!$('workspace').hidden&&
   gbInstrumentKey(member)===gbInstrumentKey(instrumentSelection);
- status.textContent='Reading only the historical prefix…';$('gbBlindLock').disabled=true;
+ status.textContent='Loading observations through cutoff…';$('gbBlindLock').disabled=true;
  try{
   const query=gbBlindQuery(member,cutoff);
   const r=await api('/api/workspace/gb-ai/blind-lock',{context:query.context,through_day:cutoff});
@@ -788,7 +788,7 @@ $('gbBlindLock').onclick=async()=>{
   const x=gbBlindReceipt;
   status.textContent=x.instrument+' · locked through '+cutoff+' · last stored close '+x.close+' ('+x.observationDay+') · '+x.source+
    ' · '+(x.rule?'Historical rule state: '+x.rule:'Historical rule unavailable; insufficient sample')+
-   '. Later data not fetched for this exercise. Evidence SHA-256 '+x.digest;
+   '. Later data not fetched. Evidence SHA-256 '+x.digest;
   $('gbBlindThrough').disabled=false;
  }catch(e){if(active())status.textContent=e.message;}
  finally{if(active())$('gbBlindLock').disabled=false;}
@@ -799,7 +799,7 @@ $('gbBlindReveal').onclick=async()=>{
  const gen=epoch,req=++gbBlindRevision,out=$('gbBlindResult');
  const active=()=>gen===epoch&&req===gbBlindRevision&&gbBlindReceipt===baseline&&!$('gbPanel').hidden&&!$('workspace').hidden&&
   gbInstrumentKey(instrumentSelection)===baseline.instrument;
- $('gbBlindReveal').disabled=true;out.textContent='Reading held-out observations through the chosen date…';
+ $('gbBlindReveal').disabled=true;out.textContent='Loading later observations…';
  try{
   const r=await api('/api/workspace/gb-ai/blind-reveal',{receipt_id:baseline.receiptId,through_day:day});
   if(!active())return;
@@ -807,7 +807,7 @@ $('gbBlindReveal').onclick=async()=>{
    throw Error('Server evidence receipt did not match the locked baseline');
   const outcome=gbBlindReveal(r,baseline,day);
   out.textContent='Later stored close '+outcome.close+' on '+outcome.observationDay+' was '+outcome.direction+' versus the locked baseline. '+
-   'This is an observed comparison, not a fill, accuracy certification or trade result.';
+   'Observation only. Not a fill, an accuracy check or a trade result.';
  }catch(e){if(active())out.textContent=e.message==='no_new_blind_observation'?'No new observation after the cutoff in that window':e.message;}
  finally{if(active())$('gbBlindReveal').disabled=false;}
 };
@@ -883,7 +883,7 @@ async function loadJournal(){
    const card=node('article','');card.append(node('p',journalEntry(entry)),node('p','Rule: '+entry.rule.rule+' · '+entry.evidence_count+' evidence observations'));
    const btn=node('button','Evaluate outcome');btn.type='button';btn.onclick=async()=>{
     if(!journalActive(gen,rev))return;
-    btn.disabled=true;out.textContent='Checking subsequent observations…';
+    btn.disabled=true;out.textContent='Loading later observations…';
     try{
      const r=await api('/api/workspace/gb-ai/journal/evaluate',{entry_id:entry.entry_id});
      if(!journalActive(gen,rev))return;
@@ -903,7 +903,7 @@ $('gbSaveAnalysis').onclick=async()=>{
  if(!instrumentSelection||$('gbThroughDay').value||$('gbPanel').hidden||$('workspace').hidden)return;
  const gen=epoch,rev=++gbJournalRevision,selection={...instrumentSelection},host=$('gbJournalResult');
  stopScoreTimer();$('gbAutoScore').checked=false;
- $('gbSaveAnalysis').disabled=true;$('gbScorecardResult').replaceChildren();host.textContent='Saving historical evidence…';
+ $('gbSaveAnalysis').disabled=true;$('gbScorecardResult').replaceChildren();host.textContent='Saving evidence…';
  try{
   const p=await api('/api/workspace/gb-ai/journal',selection);
   if(!journalActive(gen,rev))return;
@@ -985,7 +985,7 @@ async function gbLoadHistory(older){
  if(older&&!gbHistoryNext)return;
  const before=older?gbHistoryNext:null,gen=epoch,req=++gbHistoryRev,out=$('gbHistoryStatus');
  const active=()=>gen===epoch&&req===gbHistoryRev&&!$('gbPanel').hidden&&!$('workspace').hidden&&$('gbHistory').open;
- $('gbHistoryMore').disabled=true;out.textContent='Reading your private history…';
+ $('gbHistoryMore').disabled=true;out.textContent='Loading private history…';
  try{
   const r=await api('/api/workspace/gb-ai/history',{before});
   if(!active())return;
@@ -1007,7 +1007,7 @@ $('gbHistoryForget').onclick=async()=>{
  if($('gbPanel').hidden||$('workspace').hidden||!$('gbHistory').open)return;
  if(!gbConfirmForget){
   gbConfirmForget=true;$('gbHistoryForget').textContent='Confirm forgetting all answers';
-  $('gbHistoryStatus').textContent='This permanently removes your saved answers. Click again to confirm.';
+  $('gbHistoryStatus').textContent='Click again to permanently delete saved answers.';
   return;
  }
  gbHistoryClear();const gen=epoch,req=gbHistoryRev,out=$('gbHistoryStatus');
@@ -1025,7 +1025,7 @@ function openGB(){
  resetGB();$('gbPanel').hidden=false;
  const c=instrumentSelection;
  $('gbSaveAnalysis').disabled=!c;
- $('gbContext').textContent=c?'Instrument context: '+c.exchange+' '+c.symbol:'Desk context · use an exact exchange:symbol';
+ $('gbContext').textContent=c?'Instrument: '+c.exchange+' '+c.symbol:'Use an exact exchange:symbol';
  $('gbCommand').value=c?'Hey GB research':'Hey GB';
  $('gbPanel').scrollIntoView({block:'start'});$('gbCommand').focus();
 }
@@ -1045,8 +1045,8 @@ for(const [hook,id,label,task] of [
     gbContextMode='strategy';$('gbSaveAnalysis').disabled=true;
     const selected=$('tradingTemplate')?.selectedOptions?.[0];
     $('gbContext').textContent=selected?.value?'Selected revision: '+selected.textContent+
-      ' · Research only. Enter an exact NSE/BSE symbol; the strategy is not changed or run.':
-      'Strategy research only. Enter an exact NSE/BSE symbol; no saved revision is selected.';
+      ' · Research only. Enter an exact NSE/BSE symbol. Strategy unchanged; no run.':
+      'Research only. Enter an exact NSE/BSE symbol. No revision selected.';
    }
   };
   host.after(button);
@@ -1064,7 +1064,7 @@ $('gbForm').onsubmit=async e=>{
  const context=mode==='instrument'&&instrumentSelection?{...instrumentSelection}:null;
  const active=()=>gen===epoch&&rev===gbRevision&&mode===gbContextMode&&!$('gbPanel').hidden&&!$('workspace').hidden&&
   (mode==='strategy'||gbInstrumentKey(context)===gbInstrumentKey(instrumentSelection));
- clearGBValidation();$('gbSubmit').disabled=true;$('gbResult').textContent='Checking stored evidence…';
+ clearGBValidation();$('gbSubmit').disabled=true;$('gbResult').textContent='Loading stored evidence…';
  try{
   const query={command:$('gbCommand').value,context};
   if($('gbThroughDay').value)query.through_day=$('gbThroughDay').value;
@@ -1085,12 +1085,12 @@ $('gbForm').onsubmit=async e=>{
    const m=r.model_review;
    if(m?.state==='selected_evidence'&&Array.isArray(m.items)&&m.items.length<=3&&
       m.items.every(x=>r.evidence.some(v=>x.label===v.label&&x.value===String(v.value)))){
-    result.append(node('h3','Local model · evidence highlights'));
+    result.append(node('h3','Evidence selected by the local model'));
     const list=node('ul','');for(const item of m.items)list.append(node('li',item.label+': '+item.value));result.append(list);
    }else{
-    const states={not_configured:'Local model not configured on this Desk.',no_evidence:'No verified evidence for model review.',
-     busy:'Local model is busy.',unavailable:'Local model is not responding.',invalid_configuration:'Local model configuration is invalid.',
-     invalid_response:'Local model did not return valid evidence citations.'};
+    const states={not_configured:'Local model not configured.',no_evidence:'No verified evidence to review.',
+     busy:'Local model busy.',unavailable:'Local model did not respond.',invalid_configuration:'Invalid local model configuration.',
+     invalid_response:'Local model returned invalid citations.'};
     result.append(node('p',states[m?.state]||'Local model review unavailable.'));
    }
   }
@@ -1099,10 +1099,10 @@ $('gbForm').onsubmit=async e=>{
   if(r.through_day)result.append(node('p','Stored observations through '+r.through_day+' (IST). Later revisions excluded.'));
   if(r.fetched_at)result.append(node('p','Fetched: '+r.fetched_at));
   if(r.evidence.length){const list=node('ul','');for(const v of r.evidence)list.append(node('li',v.label+': '+(v.value??'Unavailable')));result.append(list);}
-  if(r.rule_analysis)result.append(node('p','Historical rule state (not an order): '+r.rule_analysis.signal+' · ER14 '+r.rule_analysis.efficiency_ratio14+' · '+r.rule_analysis.as_of));
+  if(r.rule_analysis)result.append(node('p','Historical rule (not an order): '+r.rule_analysis.signal+' · ER14 '+r.rule_analysis.efficiency_ratio14+' · '+r.rule_analysis.as_of));
   gbDrawLevelsAndGaps(result,r);
   if(r.quant_features){
-   result.append(node('h3','Quant X-Ray · v4-derived features'),node('p','Observation-based historical statistics, not annualized. No statistical significance or trade recommendation implied.'));
+   result.append(node('h3','Quant X-Ray'),node('p','Historical, non-annualized statistics. No significance or trade recommendation implied.'));
    const fields=[['variance_ratio5_60','5-step variance ratio (60 returns)'],['trend90_r2','Log trend R² (90 observations)'],['trend90_log_slope_pct','Log trend slope % per observation (90 observations)'],['true_range_ratio10_50','True range mean ratio 10/50'],['contracting_ranges30','Three consecutive 10-observation ranges contracting'],['downside_deviation60_pct','Downside deviation % (60 returns, zero target)']];
    const grid=node('div','');grid.className='research-grid';
    for(const [key,label] of fields){const box=node('div','');box.className='research-metric';const value=r.quant_features[key];box.append(node('span',label),node('strong',value===true?'Yes':value===false?'No':value??'Unavailable'));grid.append(box);}
@@ -1111,17 +1111,17 @@ $('gbForm').onsubmit=async e=>{
   if(r.regime_analysis){
    const v=r.regime_analysis,q=v.quality;
    if(v.scope!=='instrument_only'||v.live!==false||v.execution_eligible!==false)throw Error('Invalid regime scope');
-   result.append(node('h3','Instrument Regime · v4-derived'),node('p',v.regime??'Insufficient history · minimum 120 observations'),node('p','Sample: '+q.observations+' / '+v.history_cap+' observations · '+(q.first_day??'Unavailable')+' to '+(q.last_day??'Unavailable')));
+   result.append(node('h3','Instrument Regime'),node('p',v.regime??'Insufficient history · minimum 120 observations'),node('p','Sample: '+q.observations+' / '+v.history_cap+' observations · '+(q.first_day??'Unavailable')+' to '+(q.last_day??'Unavailable')));
    const grid=node('div','');grid.className='research-grid';
    const fields=[['Calendar age (days)',q.calendar_age_days],['Gaps > 7 calendar days',q.gaps_over_7_calendar_days],['Close moves ≥ 20%',q.close_jumps_ge_20_pct],['Missing volume',q.missing_volume],['Zero volume',q.zero_volume]];
    if(v.metrics){const m=v.metrics;fields.push(['MA window (observations)',m.ma_window],['Above MA',m.above_ma?'Yes':'No'],['MA',m.ma],['Shifted SMA50 change %',m.slope50_pct],['20-return log volatility %',m.log_vol20_pct],['Median log volatility %',m.log_vol_median_pct],['70th percentile log volatility %',m.log_vol_p70_pct],['Sample peak drawdown %',m.drawdown_from_sample_peak_pct]);}
    for(const [label,value] of fields){const box=node('div','');box.className='research-metric';box.append(node('span',label),node('strong',value??'Unavailable'));grid.append(box);}
-   result.append(node('h4','Historical Data Quality Audit'),node('p',q.review_required?'Review flags present · inspect source before interpreting regime.':'No configured review flags in the available sample; completeness not verified.'),grid);
+   result.append(node('h4','Historical Data Quality Audit'),node('p',q.review_required?'Review flags present. Check the source.':'No configured flags in this sample. Completeness unverified.'),grid);
    for(const warning of v.limitations)result.append(node('p',warning));
   }
   if(r.structure_analysis){
    const v=r.structure_analysis,m=v.metrics;
-   result.append(node('h3','Liquidity & Mean Reversion · v4-derived'),node('p','Sample: '+v.observations+' stored observations'));
+   result.append(node('h3','Liquidity & Mean Reversion'),node('p','Sample: '+v.observations+' stored observations'));
    if(v.version==='v5_structure_v2'||v.observation_receipt_version===2)result.append(node('p','Observation SHA-256 '+v.observation_sha256));
    const grid=node('div','');grid.className='research-grid';
    const fields=[['Amihud proxy (×10⁹, 60 returns)',m.amihud60_scaled],['Mean close × volume proxy (60)',m.mean_turnover_proxy60],['Volume mean ratio 5/50',m.volume_ratio5_50],['OU regression beta (60)',m.ou_beta60],['Fitted half-life (observations)',m.ou_half_life_observations],['Log EMA50 deviation',m.ema50_log_deviation],['Centered deviation z-score',m.ema50_deviation_z]];

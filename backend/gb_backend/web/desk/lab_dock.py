@@ -138,7 +138,7 @@ function dockGroups(host,l){
  row.append(name,dockButton('Capture linked group',()=>{const n=name.value.trim();if(!n||l.groups?.length>=4||l.groups?.some(g=>g.name.toLowerCase()===n.toLowerCase()))return;(l.groups??=[]).push({id:dockId(),name:n,context:dockCapture(l)});dockChange();}));
  for(const g of l.groups||[]){row.append(node('strong',g.name),dockButton('Update group '+g.name+' from master',()=>{g.context=dockCapture(l);dockChange();}),dockButton('Remove group '+g.name,()=>{for(const p of l.panels)if(p.group_id===g.id){p.context=structuredClone(g.context);delete p.group_id;}l.groups=l.groups.filter(x=>x!==g);dockChange();}));}
  host.append(row);
- if(l.kind!=='options'){const scope=l.engine_scope||{timeframe:'daily',window:120};const [fLabel,f]=dockChoice('Research engine timeframe',[['daily','Daily'],['weekly','Completed weeks']],scope.timeframe),[wLabel,w]=dockChoice('Research engine window',[['20','20'],['60','60'],['120','120']],String(scope.window));f.onchange=w.onchange=()=>{l.engine_scope={timeframe:f.value,window:Number(w.value)};dockChange();};host.append(fLabel,wLabel);}
+ if(l.kind!=='options'){const scope=l.engine_scope||{timeframe:'daily',window:120};const [fLabel,f]=dockChoice('Research engine timeframe',DESK_CALENDAR_FRAMES,scope.timeframe),[wLabel,w]=dockChoice('Research engine window',[['20','20'],['60','60'],['120','120']],String(scope.window));f.onchange=w.onchange=()=>{l.engine_scope={timeframe:f.value,window:Number(w.value)};dockChange();};host.append(fLabel,wLabel);}
 }
 function dockAdd(tool,index){
  const l=dockCurrent();if(!DOCK_TOOLS[tool]?.[1].includes(l.kind)||l.panels.length>=8)return;
@@ -299,7 +299,7 @@ function dockFill(data,l,panels=l.panels){
     for(const note of c.normalization_notes||[])host.append(node('p',note));}continue;
   }
   const rows=data.results||[];
-  if(!rows.length){host.textContent='Add instruments in the master selector.';continue;}
+  if(!rows.length){host.textContent=l.kind==='options'&&p.tool==='chart'?'Stored 1D / 1W / 1M unavailable for this option contract without verified history.':'Add instruments in the master selector.';continue;}
   const provenance=node('details','');provenance.append(node('summary','Selected context evidence'));labTable(provenance,['Instrument','Source','Last observation','Acquired','Evidence state'],rows.map(r=>[r.exchange+':'+r.symbol,r.source,r.bars.at(-1)?.day,r.bars.at(-1)?.fetched_at,r.status]));host.append(provenance);
   if(p.tool==='chart'){
    const scope=JSON.stringify(rows.map(r=>[r.exchange,r.symbol,r.instrument?.id]));
@@ -307,7 +307,7 @@ function dockFill(data,l,panels=l.panels){
    let state=dockChartStates.get(key);
    if(!state||state.scope!==scope){state={scope,timeframe:'daily',member:'0',windows:new Map()};dockChartStates.set(key,state);}
    const pick=node('select','');pick.setAttribute('aria-label','Selected basket member');for(const [i,r] of rows.entries())pick.append(new Option(r.exchange+' '+r.symbol,String(i)));pick.value=state.member;
-   const [label,frame]=dockChoice('Chart timeframe',[['daily','Daily'],['weekly','Completed weeks']],state.timeframe);
+   const [label,frame]=dockChoice('Chart timeframe',DESK_CALENDAR_FRAMES,state.timeframe);
    frame.setAttribute('aria-label','Chart timeframe');
    const plot=node('div',''),info=node('p','');host.append(pick,label,info,plot);
    const view={id:p.id,lab:l.id,state,frame,chart:new DeskCandleChart(plot,{onCursor:time=>dockChartCursorFrom(view,time)})};
@@ -321,8 +321,10 @@ function dockFill(data,l,panels=l.panels){
     const key=[pick.value,timeframe,dockChartLinks('timeframe')].join(':');
     if(key===view.windowKey)return;
     view.remember();view.windowKey=key;
-    info.textContent=timeframe==='weekly'?'Completed calendar weeks · stored observed sessions only · no missing sessions filled':'Stored daily observations';
-    if(timeframe==='weekly'&&!r.chart_weeks?.length)info.textContent+=' · no eligible completed weeks';
+    const period=timeframe==='monthly'?'month':timeframe==='weekly'?'week':null;
+    const sample=timeframe==='monthly'?r.chart_months:timeframe==='weekly'?r.chart_weeks:r.bars;
+    info.textContent=period?'Completed calendar '+period+'s · reviewed sessions only · Not live':'Stored daily observations · Not live';
+    if(period&&!sample?.length)info.textContent+=' · no eligible completed '+period+'s';
     view.chart.updateStored(r,timeframe);
     const saved=state.windows.get(key)??{count:60,offset:0};
     if(view.chart.count!==saved.count||view.chart.offset!==saved.offset){
@@ -331,7 +333,7 @@ function dockFill(data,l,panels=l.panels){
    };
    pick.onchange=()=>{state.member=pick.value;dockChartClearCursor();view.show();};
    frame.onchange=()=>{
-    if(!['daily','weekly'].includes(frame.value))return;
+    if(!DESK_CALENDAR_FRAMES.some(([key])=>key===frame.value))return;
     if(dockChartLinks('timeframe')){
      dockLinkedFrames.set(l.id,frame.value);dockChartClearCursor();
      for(const target of dockCharts.values())if(target.lab===l.id)target.show();

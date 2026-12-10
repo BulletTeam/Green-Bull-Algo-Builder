@@ -98,6 +98,34 @@ a.equal(deskAdjacent(raw[1],raw[2],s),false);
 a.equal(deskAdjacent(raw[2],raw[3],s),false);
 """)
 
+    def test_indicator_catalogue_and_values_are_strictly_scoped_and_null_preserving(self):
+        self._desk_javascript(r"""
+const a=require('node:assert/strict'),stamp=1776000000000;
+const r={id:'smc',pane:'price',group:'Structure',label:'Confirmed structure',
+ params:{},requires:['reviewed_session_open'],series:['swing_high','bos']};
+const settings={max_bars:1500,max_selections:12,indicators:[r]};
+const spec=deskReadIndicatorCatalogue(settings).indicators.get('smc');
+a.deepEqual(spec.series.map(l=>l.kind),['line','event']);
+a.equal(deskReadIndicatorCatalogue({...settings,indicators:[r,r]}),null);
+a.equal(deskReadIndicatorCatalogue({...settings,indicators:[{...r,params:{period:{type:'integer',default:2.1,min:1,max:5}}}]}),null);
+const request={source:'strategy_run_chart',instrument:{run_id:'mine',exchange:'NSE',segment:'CASH',exchange_token:'42'},
+    generation:1,timeframe_seconds:60,anchor_ms:stamp+60000,window:120};
+const row={id:'smc',params:{},state:'observed',reason:null,series:{swing_high:[null,105],bos:[null,0]}};
+const receipt={...request,state:'observed',execution_eligible:false,live_orders_enabled:false,
+    studies:{timestamps_ms:[stamp,stamp+60000],indicators:[row]}};
+const chosen=[{spec,params:{}}];
+a.deepEqual(deskReadStudyReply(receipt,request,chosen).indicators.get('smc').series.bos,[null,0]);
+for(const bad of [
+ {...receipt,instrument:{...request.instrument,run_id:'other'}},
+ {...receipt,generation:2},{...receipt,timeframe_seconds:300},{...receipt,live_orders_enabled:true},
+ {...receipt,studies:{...receipt.studies,timestamps_ms:[stamp,stamp]}},
+ {...receipt,studies:{...receipt.studies,timestamps_ms:[stamp,stamp+120000]}},
+ {...receipt,studies:{...receipt.studies,indicators:[{...row,params:{period:14}}]}},
+ {...receipt,studies:{...receipt.studies,indicators:[{...row,series:{...row.series,bos:[null,'0']}}]}},
+ {...receipt,studies:{...receipt.studies,indicators:[{...row,state:'unavailable'}]}},
+])a.equal(deskReadStudyReply(bad,request,chosen),null);
+""")
+
 class Engine:
     def __init__(self):self.workers={};self.stuck=False
     def start_groww(self,key,revision,instruments,factory,**kwargs):

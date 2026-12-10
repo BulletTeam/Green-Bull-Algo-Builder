@@ -14,7 +14,7 @@ HTML = """
 </section>
 <form id="labForm"><label>Exchange<select id="labExchange"><option>NSE</option><option>BSE</option><option value="INDEX">Index-minute archive</option></select></label>
 <label>Catalog symbol<input id="labSymbol" required maxlength="40" autocapitalize="characters"></label>
-<label>Timeframe<select id="labTimeframe"><option value="daily">Daily</option><option value="weekly">Completed weeks</option></select></label>
+<label>Timeframe<select id="labTimeframe"><option value="daily">1D</option><option value="weekly">1W</option><option value="monthly">1M</option></select></label>
 <label>Observations<select id="labWindow"><option>20</option><option>60</option><option selected>120</option></select></label>
 <button>Run research</button></form><p id="labIndexHint" hidden>Index archive keys: N50, BN, FIN, SEN. The window covers calendar days ending at the last stored session.</p><p id="labStatus" role="status"></p>
 <div id="labChart"></div><output id="labCursor"></output><section id="labXray" aria-label="Market X-Ray" hidden></section><div id="labPanels"></div>
@@ -472,15 +472,22 @@ $('scanXLSX').onclick=()=>{
 $('scanEvidence').onclick=()=>{if(scanPage)scanDownloadBlob('greenbull-scan-evidence.json',new Blob([JSON.stringify(scanPage,null,2)],{type:'application/json'}));};
 $('scanHistoryEvidence').onclick=()=>{if(scanHistory)scanDownloadBlob('greenbull-scan-history.json',new Blob([JSON.stringify(scanHistory,null,2)],{type:'application/json'}));};
 renderScanFilters();renderScanColumns();
+function labWindowControls(){
+ const minute=$('labTimeframe').value==='intraday';
+ const choices=minute?[5,10,20]:[20,60,120];
+ $('labWindow').replaceChildren(...choices.map(n=>new Option(n,n)));
+ $('labWindow').value=minute?'5':'120';
+}
 function labSourceControls(){
  const index=$('labExchange').value==='INDEX';
  $('labIndexHint').hidden=!index;
- const options=(id,choices)=>$(id).replaceChildren(...choices.map(([label,value])=>new Option(label,value)));
- options('labTimeframe',index?[['1 minute','intraday']]:[['Daily','daily'],['Completed weeks','weekly']]);
- options('labWindow',index?[[5,5],[10,10],[20,20]]:[[20,20],[60,60],[120,120]]);
- $('labWindow').value=index?'5':'120';
+ const choices=DESK_CALENDAR_FRAMES.map(([value,label])=>new Option(label,value));
+ if(index)choices.unshift(new Option('1 minute','intraday'));
+ $('labTimeframe').replaceChildren(...choices);
+ labWindowControls();
 }
 $('labExchange').onchange=()=>{clearLab();labSourceControls();};
+$('labTimeframe').onchange=()=>{clearLab();labWindowControls();};
 function renderDistributionEvidence(host,d){
  labTable(host,['Lower (%)','Upper (%)','Count','Frequency (%)','Wilson low (%)','Wilson high (%)'],d.bins.map(x=>[x.lower??'−∞',x.upper??'+∞',x.count,x.frequency_pct,x.wilson_low_pct,x.wilson_high_pct]));
  if(!d.calibration){host.append(node('p','Calibration unavailable for this older saved snapshot.'));return;}
@@ -539,12 +546,25 @@ function renderLab(r){
   }
   return;
  }
+ if(r.exchange==='INDEX'){
+  const host=$('labChart'),count=r.chart_periods?.length??0;host.replaceChildren();
+  $('labStatus').textContent=[r.symbol,r.source,r.timeframe,count+' verified stored periods','Not live'].join(' · ');
+  $('labCursor').textContent=count?'Completed regular reviewed archive only · no live instrument or contract mapping.':'No verified completed periods for this stored index.';
+  if(!count)return;
+  const plot=node('div','');host.append(plot);labStoredRenderer=new DeskCandleChart(plot);
+  labStoredRenderer.updateStored(r,r.timeframe);
+  const t=labPanel('Period-matched historical research','Uses the latest contiguous verified periods only. Incomplete periods, option contracts, and the current period are not used.');
+  t.open=true;
+  labTable(t,['Measure','Value'],Object.entries(r.technical??{}));
+  return;
+ }
  const quality=r.quality, id=r.instrument;
  $('labStatus').textContent=[r.exchange+' '+r.symbol,id?.isin??r.status.replaceAll('_',' '),
    r.source.replaceAll('_',' '),r.timeframe,quality.observations+' observations',
    quality.first_day&&quality.first_day+' to '+quality.last_day,
    quality.calendar_age_days!==null&&quality.calendar_age_days+' days since last observation'].filter(x=>x!==null&&x!==false).join(' · ');
  if(!id)return;
+ if(r.period_quality&&!r.bars.length)$('labCursor').textContent='No verified completed periods for this instrument.';
  renderChartXray(r);
  const t=r.technical;
  const trend=labPanel('Technical & Trend Genesis','Support and resistance use the previous 20 observed lows and highs. The closing price tests that range. SMA uses closing prices and Wilder RSI uses 14 changes. The 90-observation trend fits log closes by least squares.');

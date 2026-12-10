@@ -260,6 +260,8 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
     if operational and hasattr(auth,'workspace_research'):
         post_ops['/api/workspace/research']=('workspace_research',{'symbol','exchange','timeframe','window'})
     if operational and hasattr(auth,'workspace_chart_research'):
+        if hasattr(auth,'workspace_chart_indicator_catalog'):
+            get_ops['/api/workspace/research/chart/indicators']='workspace_chart_indicator_catalog'
         post_ops['/api/workspace/research/chart']=('workspace_chart_research',
             {'source','instrument','timeframe_seconds','window','anchor_ms','generation'})
 
@@ -308,6 +310,9 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
             post_ops['/api/workspace/trading/reconcile']=('reconcile_live_run_attempt',{'run_id','attempt_id'})
         if hasattr(auth,'read_live_run_history'):
             post_ops['/api/workspace/trading/history']=('read_live_run_history',{'run_id'})
+        if hasattr(auth,'create_strategy_chart_observation'):
+            post_ops['/api/workspace/trading/observe']=('create_strategy_chart_observation',
+                {'source_id','strategy_id','snapshot_hash','route','confirm_observation'})
         if hasattr(auth,'start_run_observation'):
             post_ops['/api/workspace/trading/stream/start']=('start_run_observation',{'run_id'})
             post_ops['/api/workspace/trading/stream/read']=('read_run_observation',{'run_id'})
@@ -524,6 +529,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
                          or (method=='gb_ai_command' and set(body)==keys|{'through_day'})
                          or (method=='lab_financial_history' and set(body)==keys|{'through_day'})
                          or (method=='market_inspection' and set(body)==keys|{'index_source'})
+                         or (method=='workspace_chart_research' and set(body)==keys|{'studies'})
                          or (method=='lab_data' and keys<=set(body)<=keys|{'benchmark','book'} and body.get('kind')=='portfolio')
                          or (method=='groww_snapshot' and set(body)==keys|{'valuation_exchange'})
                          or (method=='preview_order' and keys<=set(body)<=keys|{'protection','asset_kind'})

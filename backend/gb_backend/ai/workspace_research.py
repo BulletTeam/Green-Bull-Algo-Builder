@@ -13,7 +13,7 @@ from .research_evidence import evidence
 from .market_workbench import financial_history
 
 WINDOWS = (20, 60, MAX_BARS)
-TIMEFRAMES = ('daily', 'weekly')
+TIMEFRAMES = ('daily', 'weekly', 'monthly')
 
 
 def selection(timeframe, window):
@@ -45,6 +45,69 @@ def weekly_bars(rows, today, capped):
                            price_basis=(bars[0].get("price_basis") or "unknown")
                            if len({r.get("price_basis") or "unknown" for r in bars})==1 else "mixed"))
     return result
+
+
+def period_start(day, timeframe):
+    if timeframe == 'weekly':
+        return day - timedelta(days=day.weekday())
+    if timeframe == 'monthly':
+        return day.replace(day=1)
+    raise ValueError('invalid calendar timeframe')
+
+
+def period_end(start, timeframe):
+    if timeframe == 'weekly':
+        return start + timedelta(days=7)
+    if timeframe == 'monthly':
+        return (start.replace(day=28) + timedelta(days=4)).replace(day=1)
+    raise ValueError('invalid calendar timeframe')
+
+
+def completed_periods(rows, calendar, timeframe, today):
+    """Project only elapsed periods with one exact bar per explicitly reviewed open day."""
+    from .research_evidence import canonical
+    current = period_start(today, timeframe)
+    bars, rejected = [], []
+    for start, observations in groupby(rows, lambda row: period_start(date.fromisoformat(row['day']), timeframe)):
+        finish = period_end(start, timeframe)
+        if finish > current:
+            continue
+        sample = list(observations)
+        keys = [(start + timedelta(days=i)).isoformat() for i in range((finish-start).days)]
+        reviewed = [calendar.get(k) for k in keys]
+        if any(not r or r.get('status') not in ('open', 'closed') or not r.get('source_review') for r in reviewed):
+            rejected.append(dict(period_start=start.isoformat(), reason='calendar_unknown'))
+            continue
+        required = [k for k, r in zip(keys, reviewed) if r['status'] == 'open']
+        if not required or required != [r['day'] for r in sample]:
+            rejected.append(dict(period_start=start.isoformat(), reason='session_observations_mismatch'))
+            continue
+        basis = {r.get('price_basis') or 'unknown' for r in sample}
+        if len(basis) != 1 or basis.intersection(('unknown','mixed')):
+            rejected.append(dict(period_start=start.isoformat(), reason='unverified_price_basis'))
+            continue
+        volume = [r['volume'] for r in sample]
+        bars.append(dict(day=sample[-1]['day'],period_start=start.isoformat(),
+                         period_end=finish.isoformat(),coverage_state='complete_reviewed_sessions',
+                         open=sample[0]['open'],close=sample[-1]['close'],high=max((r['high'] for r in sample),key=D),
+                         low=min((r['low'] for r in sample),key=D),volume=str(sum(map(int,volume))) if None not in volume else None,
+                         source_bars=len(sample),expected_sessions=len(required),price_basis=next(iter(basis)),
+                         fetched_at=(max((r['fetched_at'] for r in sample),key=datetime.fromisoformat)
+                                     if all(r.get('fetched_at') for r in sample) else None),
+                         calendar_evidence_sha256=canonical(reviewed)[1],observation_evidence_sha256=canonical(sample)[1]))
+    return bars, dict(completed=len(bars), rejected=rejected, current_period_start=current.isoformat(),
+                      current_period_excluded=True, end_exclusive=True)
+
+
+def contiguous_period_suffix(bars):
+    """Do not compute a one-period return across an omitted period."""
+    first = len(bars)
+    for i in range(len(bars)-1,-1,-1):
+        if i+1<len(bars) and (bars[i]['period_end'] != bars[i+1]['period_start'] or
+                              bars[i]['price_basis'] != bars[i+1]['price_basis']):
+            break
+        first = i
+    return bars[first:]
 
 
 def fmt(value):
@@ -204,7 +267,7 @@ def time_cycles(rows, timeframe):
     increments = []
     last = None
     for row in rows:
-        day = date.fromisoformat(row['day'])
+        day = date.fromisoformat(row['period_start'] if timeframe=='monthly' else row['day'])
         close = D(row['close'])
         label = day.strftime('%a') if timeframe == 'daily' else day.strftime('%b')
         groups[label].append(100*(close/D(row['open'])-1))
@@ -233,7 +296,7 @@ def time_cycles(rows, timeframe):
         periodicity.append(dict(lag=lag, pairs=len(xs), correlation=fmt(corr),
                                 state="descriptive" if corr is not None else "insufficient_or_constant"))
     return dict(seasonality=seasonal, periodicity=periodicity,return_observations=len(increments),
-                method="Observed open-to-close returns by weekday or last-observation month; close-to-close autocorrelation uses observation lags, not verified session intervals. Small samples, dependence, missing sessions and multiple comparisons limit interpretation. No periodic forecast.")
+                method="Open-to-close returns bucketed by weekday for daily, closing month for weekly, or calendar month for monthly. Close-to-close autocorrelation uses observation lags; daily session coverage is not verified. Small samples, dependence, missing sessions and multiple comparisons limit interpretation. No periodic forecast.")
 
 
 def fuse(trend, facts, volume, cycle, volatility, *, genesis=None, financial=None):
@@ -264,9 +327,17 @@ def analyze(data, timeframe, window, *, today=None, history_capped=False):
     today = today or datetime.now(ZoneInfo('Asia/Kolkata')).date()
     daily = data['bars']
     facts = data.get('facts', [])
+    period_quality = None
+    if timeframe in ('weekly','monthly'):
+        projected,period_quality=completed_periods(daily,data.get('reviewed_calendar',{}),timeframe,today)
+        full=contiguous_period_suffix(projected)
+        period_quality['continuous_observations']=len(full)
+        period_quality['latest_elapsed_period_available']=bool(full and full[-1]['period_end']==period_quality['current_period_start'])
+        period_quality['daily_input_capped']=history_capped
+    else:
+        full=daily
     with localcontext() as ctx:
         ctx.prec = 48
-        full = weekly_bars(daily,today,history_capped) if timeframe == 'weekly' else daily
         bars = full[-window:]
         metrics = summarize(bars)
         quant = gb_ai_quant.features(bars)
@@ -293,13 +364,15 @@ def analyze(data, timeframe, window, *, today=None, history_capped=False):
                           implied_volatility_status="not_available_in_daily_equity_source",
                           method="Observation-based realized volatility, drawdown, ATR, bands and historical instrument regime; no annualization or inferred contract IV.")
         advanced=evidence(bars,facts)
-    return dict(symbol=data['symbol'], exchange=data['exchange'], instrument=data['instrument'],
+    result=dict(symbol=data['symbol'], exchange=data['exchange'], instrument=data['instrument'],
                 source=data['source'], status=data['status'], timeframe=timeframe, window=window,
                 bars=bars, as_of=bars[-1]['day'] if bars else None, live=False, execution_eligible=False,
                 quality=regime['quality'], technical=trend,trend_genesis=genesis,financial=facts,
                 fundamental_evidence=financial,volume=volume,time=cycle,volatility=volatility,
                 fusion=fuse(trend,facts,volume,cycle,volatility,genesis=genesis,financial=financial),
                 advanced_evidence=advanced)
+    if period_quality is not None:result['period_quality']=period_quality
+    return result
 
 
 def intraday_cycles(rows):
@@ -488,13 +561,14 @@ def _chart_candles(rows, seconds, anchor_ms, reviewed_days):
     return [code(g) for g in chain],len(groups)-len(complete),last_closed_complete
 
 
-def chart_research(scope, rows=(), *, now_ms, source_time_ms=None, reviewed_days=None, reason=None):
+def chart_research(scope, rows=(), *, now_ms, source_time_ms=None, reviewed_days=None, reason=None, studies=None):
     """Bounded exact-timeframe technical evidence, never an order recommendation."""
     from .research_evidence import canonical
     seconds,window,anchor=scope['timeframe_seconds'],scope['window'],scope['anchor_ms']
     chart_research_selection(seconds,window,anchor)
     historical=scope['source']=='index_archive'
     unavailable=lambda why:dict(state='unavailable',reason=why)
+    exact_chain=[]
     bars=[]
     excluded=0
     last_closed_complete=False
@@ -502,8 +576,8 @@ def chart_research(scope, rows=(), *, now_ms, source_time_ms=None, reviewed_days
     stale=(not historical and reason is None and (age is None or age>2000))
     if stale:reason='source_stale_or_missing'
     if reason is None:
-        bars,excluded,last_closed_complete=_chart_candles(rows,seconds,anchor,reviewed_days or {})
-        bars=bars[-window:]
+        exact_chain,excluded,last_closed_complete=_chart_candles(rows,seconds,anchor,reviewed_days or {})
+        bars=exact_chain[-window:]
         if not bars:reason='no_fully_observed_closed_candle'
     n=len(bars)
     calendar=bool(bars and all(x['calendar_state']=='reviewed' for x in bars))
@@ -549,5 +623,34 @@ def chart_research(scope, rows=(), *, now_ms, source_time_ms=None, reviewed_days
              'source_stale_or_missing') else 'unavailable' if reason else 'partial' if quality['reason'] or not historical else 'observed',
             'quality':quality,'engines':engines,'bars':bars,'signal':signal,
             'live':False,'execution_eligible':False,'live_orders_enabled':False}
+    if studies is not None:
+        from .advanced_scan import calculate_chart_indicators
+        # Warm up on the bounded exact same-source chain, not the display
+        # window. A 120-point response cannot itself hold a regular 375-minute
+        # prior session, and truncating first also breaks longer rolling studies.
+        exact = [dict(row,time_ms=row['start_ms']) for row in exact_chain] if last_closed_complete else []
+        # Calendar bounds come only from the canonical source. The complete
+        # chart chain has already fenced missing and unreviewed intervening dates.
+        intervals = {}
+        if studies and exact and last_closed_complete:
+            left = (exact[0]['time_ms'] + _CHART_IST)//_CHART_DAY
+            right = (exact[-1]['time_ms'] + _CHART_IST)//_CHART_DAY
+            for row in rows:
+                start,end,state = _chart_session(row)
+                day = (row['start_ms'] + _CHART_IST)//_CHART_DAY
+                if left <= day <= right:
+                    intervals.setdefault(day,set()).add((start,end) if state == 'reviewed' else None)
+        sessions = ()
+        if intervals and all(len(spans)==1 and None not in spans for spans in intervals.values()):
+            sessions = tuple(next(iter(spans)) for _,spans in sorted(intervals.items()))
+        projection=calculate_chart_indicators(exact,studies,timeframe_seconds=seconds,reviewed_sessions=sessions)
+        projection['timestamps_ms']=projection['timestamps_ms'][-window:]
+        for item in projection['indicators']:
+            item['series']={line:values[-window:] for line,values in item['series'].items()}
+            if not last_closed_complete:
+                item['reason']=quality['reason']
+            elif not any(value is not None for values in item['series'].values() for value in values):
+                item.update(state='unavailable',reason=item['reason'] or 'no_verified_value_in_display_window')
+        result['studies']=projection
     result['evidence_sha256']=canonical(result)[1]
     return result

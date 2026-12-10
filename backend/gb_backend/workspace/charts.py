@@ -62,6 +62,29 @@ class ChartsMixin:
         return FeedKey(owner,mid,"groww"),rev,instrument,status,ucc,now
 
 
+    def create_strategy_chart_observation(self,token,b):
+        """Explicit read-only review of one saved owner strategy; no trading start."""
+        import json,os
+        from uuid import uuid5
+        from groww_paper_candles import IST
+        from ..execution.live_reconciliation import register_saved_live_supervisor
+        if b.get("confirm_observation") is not True:raise Denied("explicit_chart_observation_confirmation_required")
+        if os.environ.get("GB_LIVE_STRATEGY_REVIEW")!="full_readonly":
+            raise Denied("chart_readonly_review_unavailable")
+        if b["source_id"]!=b["strategy_id"]:raise Denied("not_found")
+        selected=uid(b["strategy_id"])
+        owner,route,_=self._bind_paper_worker(token,b["route"])
+        session=self.groww_sessions.clock().astimezone(IST).date().isoformat()
+        key=json.dumps([str(selected),b["snapshot_hash"],route,session],sort_keys=True,separators=(",",":"))
+        run_id=uuid5(owner,"read-only strategy chart:"+key)
+        saved=register_saved_live_supervisor(self,owner,run_id,strategy_id=selected,
+            strategy_revision=b["snapshot_hash"],route=route,active=False,session_token=token,chart_only=True)
+        if saved.get("chart_only") is not True or saved.get("session_day")!=session:
+            raise Denied("session_changed")
+        return dict(run_id=str(run_id),execution_mode="live",observation_only=True,
+                    execution_eligible=False,live_orders_enabled=False)
+
+
     def start_run_observation(self,token,b):
         run_id=uid(b["run_id"])
         with self.workspace(token) as (c,owner):
@@ -70,7 +93,8 @@ class ChartsMixin:
             factory=shared.market_chart_factory(status.access,ucc,seconds=seconds)
             started=self.chart_sessions.start(key,rev,inst,60,factory,mode="strategy_run_observation")
         return {"run_id":str(run_id),"started":started,"max_session_seconds":seconds,
-                "data_account_id":str(key.account),"execution_eligible":False,"live_orders_enabled":False}
+                "data_account_id":str(key.account),"instrument":list(inst),"interval_seconds":60,
+                "execution_eligible":False,"live_orders_enabled":False}
 
 
     def read_run_observation(self,token,b):

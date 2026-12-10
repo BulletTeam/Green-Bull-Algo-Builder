@@ -172,7 +172,7 @@ def coordinate_saved_live_action(workspace,owner,run_id,*,clock,read_limit,engin
 
 def _saved_market_scope(c,owner,run_id):
     from .pg_order_lifecycle import q
-    row=q(c,"""SELECT instrument,route_binding,dataset_digest FROM gb_private.strategy_runs
+    row=q(c,"""SELECT instrument,route_binding,dataset_digest,snapshot->'chart_only' AS chart_only FROM gb_private.strategy_runs
         WHERE owner_id=:u AND run_id=:r AND execution_mode='live'""",u=owner,r=run_id).mappings().first()
     if row is None:raise Denied("not_found")
     run,settings,state,fence=_saved_action_scope(c,owner,run_id,row["route_binding"])
@@ -201,7 +201,7 @@ def _minute(now):
 
 
 def register_saved_live_supervisor(auth,owner,run_id,*,strategy_id,strategy_revision,route,
-                                   active=False,session_token=None):
+                                   active=False,session_token=None,chart_only=False):
     """Trusted-host registration of an explicitly selected review-only run.
 
     This uses the same active owner-owned strategy library selection and
@@ -212,7 +212,9 @@ def register_saved_live_supervisor(auth,owner,run_id,*,strategy_id,strategy_revi
     from .pg_order_lifecycle import register_live_observation_run,_normalized_review_settings
     from .live_dispatch import live_runtime_available
     from gb_backend.strategy.pg_strategy_library import lock_active_revision
-    if type(active) is not bool:raise ValueError("invalid live run mode")
+    if type(active) is not bool or type(chart_only) is not bool or (active and chart_only):
+        raise ValueError("invalid live run mode")
+    if chart_only and session_token is None:raise Denied("authentication_required")
     if active and (session_token is None or not live_runtime_available(auth)):raise Denied("live_mutations_disabled")
     if not all(isinstance(x,UUID) for x in (owner,run_id,strategy_id)):
         raise ValueError("invalid supervisor registration")
@@ -240,8 +242,8 @@ def register_saved_live_supervisor(auth,owner,run_id,*,strategy_id,strategy_revi
                 if principal!=owner:raise Denied("not_found")
                 yield c
     with registration_scope() as c:
-        if active:
-            if not live_runtime_available(auth):raise Denied("live_mutations_disabled")
+        if active and not live_runtime_available(auth):raise Denied("live_mutations_disabled")
+        if active or chart_only:
             lock_active_revision(c,owner,strategy_id,strategy_revision,instrument=template["instrument"])
         latest=selected_template(c,owner,str(strategy_id),str(strategy_id),strategy_revision)
         if latest!=template or _bound_live_data(auth,c,owner,route)!=binding:
@@ -252,7 +254,7 @@ def register_saved_live_supervisor(auth,owner,run_id,*,strategy_id,strategy_revi
         return register_live_observation_run(c,owner,run_id,strategy_id=strategy_id,
             strategy_revision=strategy_revision,dataset_digest=digest,
             instrument=template["instrument"],name=template["name"],route=route,
-            session_day=session_day.isoformat(),active=active)
+            session_day=session_day.isoformat(),active=active,chart_only=chart_only)
 
 
 def prepare_saved_live_bundle(auth,owner,run_id,now,*,audit_market_scope=None):
@@ -379,15 +381,30 @@ def supervise_saved_live_run(auth,owner,run_id):
         if bundle is not None:
             if sampled!=fence or _minute(after)!=sample_minute:
                 return dict(base,state="decision_window_changed")
-            action=reserve_next_saved_live_action(c,owner,run_id,now=after,
-                closed_rule_observations=closed_rules if audit_market_scope else None,**bundle)
-            if action["state"]=="reserved_for_review":
-                raise ValueError("read-only supervisor cannot reserve an order")
-            count=int(action["state"]=="fresh_execution_limit_required" and isinstance(action.get("candidate"),dict))
-            decision="candidate_ready" if count else action["state"]
+            if row.get("chart_only") is True:
+                # Browser-created observation runs never enter any reservation
+                # or execution coordinator. Ignore modeled trades entirely.
+                action={}
+                decision="builder_signal_unavailable"
+                if audit_market_scope and not current["recorded_attempts"] and not current["legs"]:
+                    try:
+                        from .pg_order_lifecycle import _normalized_review_settings
+                        revision,_=_normalized_review_settings(bundle["engine"],settings)
+                        bundle["engine"].paper_eval(bundle["dataset"],revision,sample_minute,
+                            closed_rule_observations=closed_rules)
+                    except (ValueError,KeyError,TypeError,OverflowError,IndexError):
+                        pass
+                    if closed_rules:decision="builder_entry_observed"
+            else:
+                action=reserve_next_saved_live_action(c,owner,run_id,now=after,
+                    closed_rule_observations=closed_rules if audit_market_scope else None,**bundle)
+                if action["state"]=="reserved_for_review":
+                    raise ValueError("read-only supervisor cannot reserve an order")
+                count=int(action["state"]=="fresh_execution_limit_required" and isinstance(action.get("candidate"),dict))
+                decision="candidate_ready" if count else action["state"]
         review=dict(base,account_id=current["account_id"],session_day=current["session_day"],
             state=decision,reviewed_at=after.isoformat(),candidates=[{} for _ in range(count)])
-        if audit_market_scope and closed_rules:
+        if audit_market_scope and (closed_rules or row.get("chart_only") is True):
             review["_builder_signal_audit"]=dict(audit_market_scope,events=[list(e) for e in closed_rules])
         # Optional actual execution-account preflight runs outside owner lock.
         # Never persist quote prices, margins, or a reservation in this cycle.

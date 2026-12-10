@@ -49,11 +49,41 @@ for perm in ('android.permission.INTERNET', 'android.permission.POST_NOTIFICATIO
 app = tree.getroot().find('application')
 app.set(f'{{{uri}}}networkSecurityConfig', '@xml/network_security_config')
 app.set(f'{{{uri}}}label', 'Green Bull')
+app.set(f'{{{uri}}}icon', '@drawable/gb_launcher')
+app.set(f'{{{uri}}}roundIcon', '@drawable/gb_launcher')
 ET.SubElement(app, 'activity', {f'{{{uri}}}name': '.BuilderActivity', f'{{{uri}}}exported': 'false'})
 ET.SubElement(app, 'activity', {f'{{{uri}}}name': '.SecureDeskActivity', f'{{{uri}}}exported': 'false'})
 ET.SubElement(app, 'service', {f'{{{uri}}}name': '.NotificationService', f'{{{uri}}}exported': 'false',
                                f'{{{uri}}}permission': 'android.permission.BIND_JOB_SERVICE'})
 tree.write(path, encoding='utf-8', xml_declaration=True)
+# Render the same small bull silhouette as Private Desk. Keep detail inside
+# the adaptive icon safe area; the base drawable also gives Android 24/25 an
+# actual Green Bull icon instead of Flutter's generated template.
+res = Path('android/app/src/main/res')
+for name in ('drawable', 'drawable-v26', 'drawable-v33', 'values'):
+    (res / name).mkdir(parents=True, exist_ok=True)
+mark = ("M24,35 C29,42 38,43 44,38 L50,42 H58 L64,38 "
+        "C70,43 79,42 84,35 C83,48 76,53 67,54 L65,67 "
+        "L57,76 H51 L43,67 L41,54 C32,53 25,48 24,35 Z")
+details = "M43,54 L49,58 M65,54 L59,58 M51,66 H57"
+head = (f'<vector xmlns:android="{uri}" android:width="108dp" android:height="108dp" '
+        'android:viewportWidth="108" android:viewportHeight="108">')
+glyph = (f'<path android:fillColor="#37D6A0" android:pathData="{mark}"/>'
+         f'<path android:fillColor="#00000000" android:strokeColor="#0D1C16" '
+         f'android:strokeWidth="3.2" android:strokeLineCap="round" android:pathData="{details}"/>')
+tile = ('<path android:fillColor="#0D1C16" android:pathData="M21,5 H87 Q103,5 103,21 '
+        'V87 Q103,103 87,103 H21 Q5,103 5,87 V21 Q5,5 21,5 Z"/>')
+(res / 'drawable' / 'gb_launcher.xml').write_text(head + tile + glyph + '</vector>', encoding='utf-8')
+(res / 'drawable' / 'gb_launcher_foreground.xml').write_text(head + glyph + '</vector>', encoding='utf-8')
+(res / 'values' / 'gb_launcher_colors.xml').write_text(
+    '<resources><color name="gb_launcher_background">#0D1C16</color></resources>', encoding='utf-8')
+adaptive = (f'<adaptive-icon xmlns:android="{uri}">'
+            '<background android:drawable="@color/gb_launcher_background"/>'
+            '<foreground android:drawable="@drawable/gb_launcher_foreground"/>')
+(res / 'drawable-v26' / 'gb_launcher.xml').write_text(adaptive + '</adaptive-icon>', encoding='utf-8')
+(res / 'drawable-v33' / 'gb_launcher.xml').write_text(
+    adaptive + '<monochrome android:drawable="@drawable/gb_launcher_foreground"/></adaptive-icon>',
+    encoding='utf-8')
 # Flutter's generated project defaults release to debug signing. Replace
 # that exact assignment; fail if the template changes rather than silently
 # using the debug certificate. All secrets remain environment variables.

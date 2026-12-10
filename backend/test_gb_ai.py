@@ -7,6 +7,30 @@ from gb_ai import parse_command, reply
 S = {'exchange':'NSE','symbol':'TEST'}
 
 
+class GBReleaseCopyTests(unittest.TestCase):
+    def test_release_copy_preserves_public_grammar_and_evidence_limits(self):
+        from gb_backend.ai.gb_ai import HELP, parse_command, reply
+        from gb_backend.web.desk_gb_ai import AI_HTML, AI_JS
+
+        help_reply = reply('help', None)
+        self.assertEqual(help_reply['commands'], list(HELP))
+        self.assertEqual(parse_command('Hey GB risk NSE:TEST', None),
+                         ('risk', {'exchange': 'NSE', 'symbol': 'TEST'}))
+        self.assertIn('read-only', help_reply['message'])
+        self.assertIn('voice is unavailable', help_reply['message'])
+        self.assertFalse(help_reply['execution_eligible'])
+        self.assertFalse(help_reply['model_connected'])
+        self.assertNotIn('Hey!', help_reply['message'])
+        self.assertIn('No orders', reply('unsupported', None)['message'])
+        self.assertIn('No broker actions or external uploads', AI_HTML)
+        self.assertIn('not your question, image, account details or history', AI_HTML)
+        self.assertIn('placeholder="Hey GB research"', AI_HTML)
+        self.assertIn('Evidence selected by the local model', AI_JS)
+        self.assertIn('Completeness unverified', AI_JS)
+        for phrase in ('GB AI v5</h2>', ' · v4-derived', 'demo mode'):
+            self.assertNotIn(phrase, AI_HTML + AI_JS)
+
+
 class Tests(unittest.TestCase):
     def test_wake_and_help(self):
         self.assertEqual(parse_command('Hey GB',None),('help',None))

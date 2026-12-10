@@ -99,3 +99,45 @@ class RunObservationTests(TestCase):
                          "unavailable")
         self.assertEqual(builder_signal_projection(dict(receipt,events=[[0,start,start+4,4]]),row,self.run,bars)["state"],
                          "unavailable")
+
+    def test_explicit_observation_entry_never_opts_into_orders(self):
+        import os
+        from uuid import UUID
+        request=dict(source_id=str(self.run),strategy_id=str(self.run),snapshot_hash="a"*64,
+                     route={"id":str(self.data),"routing_revision":1},confirm_observation=True)
+        self.host._bind_paper_worker=Mock(return_value=(self.owner,self.route,None))
+        self.host.groww_sessions=SimpleNamespace(clock=lambda:datetime(2026,12,4,4,tzinfo=timezone.utc))
+        with patch.dict(os.environ,{"GB_LIVE_STRATEGY_REVIEW":"full_readonly","GB_LIVE_EXECUTION":"on"}), \
+             patch("gb_backend.execution.live_reconciliation.register_saved_live_supervisor",
+                   return_value=dict(chart_only=True,session_day="2026-12-04")) as register:
+            with self.assertRaisesRegex(Denied,"confirmation_required"):
+                ChartsMixin.create_strategy_chart_observation(self.host,"scope",dict(request,confirm_observation=1))
+            with self.assertRaisesRegex(Denied,"not_found"):
+                ChartsMixin.create_strategy_chart_observation(self.host,"scope",dict(request,source_id=str(uuid4())))
+            register.assert_not_called()
+            result=ChartsMixin.create_strategy_chart_observation(self.host,"scope",request)
+            self.assertEqual(ChartsMixin.create_strategy_chart_observation(self.host,"scope",request),result)
+            self.assertTrue(result["observation_only"])
+            self.assertFalse(result["execution_eligible"])
+            self.assertFalse(result["live_orders_enabled"])
+            for call in register.call_args_list:
+                self.assertEqual(call.args,(self.host,self.owner,UUID(result["run_id"])))
+                self.assertEqual(call.kwargs,dict(strategy_id=self.run,strategy_revision="a"*64,
+                    route=self.route,active=False,session_token="scope",chart_only=True))
+        with patch.dict(os.environ,{"GB_LIVE_STRATEGY_REVIEW":"readonly","GB_LIVE_EXECUTION":"on"}):
+            with self.assertRaisesRegex(Denied,"chart_readonly_review_unavailable"):
+                ChartsMixin.create_strategy_chart_observation(self.host,"scope",request)
+
+    def test_stream_start_returns_exact_market_instrument_from_owner_scope(self):
+        from datetime import timedelta
+        now=datetime(2026,12,4,4,tzinfo=timezone.utc)
+        self.host._run_observation_scope.return_value=(SimpleNamespace(account=self.data),"generation",
+            ("NSE","CASH","26000"),SimpleNamespace(access="synthetic",expires_at=now+timedelta(hours=2)),"ucc",now)
+        self.host.chart_sessions.start=Mock(return_value=True)
+        with patch("gb_backend.workspace.charts.shared.market_chart_factory",return_value=object()):
+            result=ChartsMixin.start_run_observation(self.host,"scope",{"run_id":str(self.run)})
+        self.assertEqual(result["instrument"],["NSE","CASH","26000"])
+        self.assertEqual(result["interval_seconds"],60)
+        self.assertEqual(result["data_account_id"],str(self.data))
+        self.assertFalse(result["live_orders_enabled"])
+        self.assertNotIn("generation",result)

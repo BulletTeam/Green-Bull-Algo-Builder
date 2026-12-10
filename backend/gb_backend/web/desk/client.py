@@ -557,14 +557,17 @@ $('librarySave').onsubmit=e=>{
 };
 $('libraryDiscard').onclick=()=>{if(libraryBusy)return;$('librarySave').reset();builderDraftStaged=false;$('libraryStatus').textContent='Draft discarded.';};
 $('libraryRefresh').onclick=refreshTradingRuns;
-let tradingLiveAvailable=false;
+let tradingLiveAvailable=false,tradingObserving=false;
 function updateTradingStart(){
  const live=$('tradingMode').value==='live';
  $('tradingStart').textContent=live?(tradingLiveAvailable?'Start Live strategy':'Start Live strategy (disabled)'):'Start Paper strategy';
- $('tradingStart').disabled=(live&&!tradingLiveAvailable)||tradingStarting||!tradingWarmup||!paperFeedSelection||!$('tradingTemplate').value||(!live&&tradingCapacity?.available===0);
+ $('tradingStart').disabled=(live&&!tradingLiveAvailable)||tradingStarting||tradingObserving||!tradingWarmup||!paperFeedSelection||!$('tradingTemplate').value||(!live&&tradingCapacity?.available===0);
+ $('tradingObservePanel').hidden=!live;
+ $('tradingObserve').disabled=!live||tradingStarting||tradingObserving||!paperFeedSelection||!$('tradingTemplate').value;
 }
 function clearTradingTemplates(){
- tradingTemplates=[];tradingWarmup=false;tradingStarting=false;tradingCapacity=null;tradingLiveAvailable=false;
+ tradingTemplates=[];tradingWarmup=false;tradingStarting=false;tradingCapacity=null;tradingLiveAvailable=false;tradingObserving=false;
+ $('tradingObservePanel').hidden=true;$('tradingObserve').disabled=true;$('tradingObserveStatus').textContent='';
  $('tradingTemplate').replaceChildren(new Option('Select strategy',''));
  $('tradingStartStatus').textContent='Select your saved strategy and data route below.';
  $('tradingStart').disabled=true;
@@ -585,6 +588,34 @@ $('tradingStart').onclick=async()=>{
   await refreshTradingRuns();
  }catch(e){if(gen===epoch)$('tradingStartStatus').textContent=e.message;}
  finally{if(gen===epoch){tradingStarting=false;updateTradingStart();}}
+};
+$('tradingObserve').onclick=async()=>{
+ const button=$('tradingObserve'),status=$('tradingObserveStatus');
+ const template=tradingTemplates[Number($('tradingTemplate').value)-1],route=paperFeedSelection;
+ if(!template||!route||button.disabled||$('tradingMode').value!=='live')return;
+ const gen=epoch,rev=tradingRevision,routeRev=paperFeedGeneration;
+ const current=()=>gen===epoch&&rev===tradingRevision&&routeRev===paperFeedGeneration&&
+  route===paperFeedSelection&&$('tradingMode').value==='live'&&!$('workspace').hidden&&
+  tradingTemplates[Number($('tradingTemplate').value)-1]===template;
+ tradingObserving=true;updateTradingStart();status.textContent='Opening read-only strategy observation…';
+ try{
+  const r=await api('/api/workspace/trading/observe',{
+   source_id:template.source_id,strategy_id:template.strategy_id,snapshot_hash:template.snapshot_hash,
+   route,confirm_observation:true,
+  });
+  if(!current())return;
+  if(typeof r.run_id!=='string'||!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(r.run_id)||
+   r.execution_mode!=='live'||r.observation_only!==true||r.execution_eligible!==false||r.live_orders_enabled!==false)
+   throw Error('Unexpected read-only observation receipt');
+  status.textContent='Read-only observation created. Real orders remain disabled.';
+  openRunChart({run_id:r.run_id,instrument:template.instrument,name:template.name,execution_mode:'live',observation_only:true});
+ }catch(e){
+  const reason={chart_readonly_review_unavailable:'This host has not enabled read-only strategy review.',
+   chart_observation_limit:'The read-only observation limit is reached. Check your existing runs.',
+   explicit_chart_observation_confirmation_required:'The server did not accept read-only observation confirmation.'};
+  if(current())status.textContent=Object.hasOwn(reason,e.message)?reason[e.message]:'Observation unavailable: '+e.message;
+ }
+ finally{if(gen===epoch){tradingObserving=false;updateTradingStart();}}
 };
 let diagnosticRevision=0,diagnosticTimer=null,diagnosticShare=null,diagnosticRenderer=null;
 function clearRunDiagnostics(){

@@ -232,14 +232,15 @@ def _require_pinned_case_scope(snapshot,owner,run_id,account,strategy_id,revisio
 
 
 def register_live_observation_run(c,owner,run_id,*,strategy_id,strategy_revision,
-                                  dataset_digest,instrument,name,route,session_day,active=False):
+                                  dataset_digest,instrument,name,route,session_day,active=False,chart_only=False):
     """Register an explicitly identified, stopped observation-only run.
 
     Trusted host only. No strategy start, dispatch permission or simulated fills.
     The host must have selected the real strategy revision and original route.
     """
     from datetime import date
-    if type(active) is not bool:raise ValueError("invalid live run mode")
+    if type(active) is not bool or type(chart_only) is not bool or (active and chart_only):
+        raise ValueError("invalid live run mode")
     from routing_preferences import parse,pin_run_route
     import re
     if (not all(isinstance(x,UUID) for x in (owner,run_id,strategy_id))
@@ -264,8 +265,10 @@ def register_live_observation_run(c,owner,run_id,*,strategy_id,strategy_revision
                    u=owner,a=mid).scalar()
         if provider is None:raise Denied("not_found")
         providers[field]=provider
-    if providers!=route.get("providers") or providers["execution_account_id"]!="groww":
+    if providers!=route.get("providers") or (not chart_only and providers["execution_account_id"]!="groww"):
         raise ValueError("unsupported execution account")
+    if chart_only and providers.get("data_account_id" if route["source_role"]=="primary" else "backup_account_id")!="groww":
+        raise ValueError("unsupported observation data account")
     route_fields={key:route[key] for key in ("data_mode","data_account_id","backup_account_id","execution_account_id","revision")}
     override={key:route_fields[key] for key in ("data_account_id","backup_account_id","execution_account_id")} if route["scope"]=="temporary_override" else None
     pin=pin_run_route(owner=owner,run=run_id,mode="live",strategy=strategy_id,
@@ -285,6 +288,7 @@ def register_live_observation_run(c,owner,run_id,*,strategy_id,strategy_revision
     status="running" if active else "interrupted"
     snapshot=dict(id=str(run_id),name=name,execution_mode="live",source="live_supervisor" if active else "live_observation_only",
                   session_day=session_day,route_digest=pin.digest,live_orders_enabled=False,execution_eligible=False)
+    if chart_only:snapshot["chart_only"]=True
     prior=q(c,"""SELECT strategy_id,strategy_revision,dataset_digest,instrument,route_binding,
         snapshot,execution_mode,status,stop_requested FROM gb_private.strategy_runs
         WHERE owner_id=:u AND run_id=:r""",u=owner,r=run_id).mappings().first()
@@ -302,6 +306,10 @@ def register_live_observation_run(c,owner,run_id,*,strategy_id,strategy_revision
                     if k not in ("_initial_basket_plan","_first_basket_roll","_basket_roll_history","_basket_abort","_basket_reentries","_live_review_checkpoint","_live_cancel_journal","_confirmed_case_binding")}!=snapshot):
             raise ValueError("run identity conflict")
         return snapshot
+    if chart_only and q(c,"""SELECT count(*) FROM gb_private.strategy_runs WHERE owner_id=:u
+        AND execution_mode='live' AND snapshot->>'chart_only'='true' AND snapshot->>'session_day'=:day""",
+        u=owner,day=session_day).scalar_one()>=8:
+        raise Denied("chart_observation_limit")
     q(c,"""INSERT INTO gb_private.strategy_runs(owner_id,run_id,strategy_id,strategy_revision,
          execution_mode,instrument,data_account_id,backup_account_id,execution_account_id,
          route_binding,dataset_digest,snapshot,status,stop_requested)
@@ -427,6 +435,7 @@ def stage_live_order_attempt(c,owner,run_id,attempt_id,leg_id,event_index,expect
                 or not 1<=target_quantity<=999999999 or event_index==0):
             raise ValueError("invalid exit target attribution")
     run=_live_run(c,owner,run_id);account=run["execution_account_id"]
+    if run["snapshot"].get("chart_only") is True:raise Denied("live_order_mutations_disabled_for_chart")
     if run["snapshot"].get("source")=="live_supervisor":require_active_live_run(c,owner,run_id,entry=event_index==0)
     terms=_original_terms(expected)
     if terms["session_day"]!=run["snapshot"]["session_day"]:
@@ -616,7 +625,9 @@ def _live_builder_signal_evidence(run,evidence,stamp):
             or evidence.get("completed_minutes")!=list(range(opening,minute))):
         return None
     observations=evidence.get("events")
-    if not isinstance(observations,list) or not 0<len(observations)<=128:return None
+    if (not isinstance(observations,list) or len(observations)>128
+            or (not observations and run["snapshot"].get("chart_only") is not True)):
+        return None
     events={}
     for event in observations:
         if (not isinstance(event,list) or len(event)!=4 or any(type(x) is not int for x in event)):
@@ -659,11 +670,15 @@ def record_live_review_checkpoint(c,owner,run_id,state,review):
     record=dict(reviewed_at=stamp.isoformat(),decision_state=review["state"],
         candidate_count=len(review["candidates"]),evidence_digest=_review_evidence_digest(actual))
     builder=_live_builder_signal_evidence(run,review.get("_builder_signal_audit"),stamp)
-    if builder is None and isinstance(prior,dict):
-        last=prior.get("builder_signal_review")
-        if (isinstance(last,dict) and last.get("route")==run["route_binding"]
-                and last.get("strategy_revision")==run["strategy_revision"]):
+    last=prior.get("builder_signal_review") if isinstance(prior,dict) else None
+    if (isinstance(last,dict) and last.get("route")==run["route_binding"]
+            and last.get("strategy_revision")==run["strategy_revision"]):
+        if builder is None:
             builder=last
+        elif all(last.get(k)==builder[k] for k in ("route_generation","spot","instrument")):
+            # Observed historical hits survive subsequent no-hit reviews.
+            hits={(e["time_ms"],e["case_index"]):e for e in last["events"]+builder["events"]}
+            builder["events"]=[hits[k] for k in sorted(hits)[-128:]]
     if builder is not None:record["builder_signal_review"]=builder
     if prior==record:return True
     updated=q(c,"""UPDATE gb_private.strategy_runs
@@ -693,7 +708,7 @@ def read_live_builder_signals(c,owner,run_id,route_generation,*,instrument=None)
     spot=receipt["spot"]
     keys=("exchange","segment","exchange_token")
     if instrument is not None and tuple(spot[k] for k in keys)!=tuple(instrument):return None,payload
-    return spot,dict(payload,state="observed",events=receipt["events"])
+    return spot,dict(payload,state="observed",events=receipt["events"]) if receipt["events"] else payload
 
 
 def live_review_checkpoint_status(snapshot,state):
