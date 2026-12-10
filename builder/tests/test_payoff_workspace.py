@@ -199,3 +199,38 @@ class ContemporaneousBasketTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"Exact historical spot bar"):
                 gb.sell_preview(data,{"entry":{"time":"09:20"}})
             setup.assert_not_called()
+
+    def test_open_marks_report_each_contract_observation_without_invented_fill(self):
+        d=gb.day_int("2026-12-03")
+        t=d*1440+560
+        near,far=d+7,d+14
+        def contract(minutes,prices):
+            a=gb.np.array(prices,dtype=float)
+            return gb.np.array(minutes),a,a,a,a
+        ce=contract([t,t+1,t+2],[100,100,90])
+        pe=contract([t,t+1],[100,100])
+        data=SimpleNamespace(du=gb.np.array([d]),expiries=[near,far],exp_range={near:(t,t+2),far:(t,t+1)},
+            exp_lot={near:65,far:50},opt={(near,"CE",100.):ce,(far,"PE",100.):pe},
+            opt_contract_lot={(near,"CE",100.):65,(far,"PE",100.):50},_strict_paper=True)
+        legs=[dict(act=act,opt=opt,strike=100.,lots=1,ex=ex,role=role,ct=ct,j0=0,sl=0,tp=0)
+              for act,opt,ex,role,ct in (("SELL","CE",near,"core",ce),("BUY","PE",far,"hedge",pe))]
+        raw=dict(entry={"time":"09:20"},exit={"time":"09:24"},
+                 general={"slip":0,"brokerage":0,"charges_pct":0})
+        with patch.object(gb,"_iv_hist_all",return_value={}),              patch.object(gb,"_sell_day_setup",return_value=(legs,100.)):
+            modeled=gb.sell_backtest(data,raw,now=t+3)
+            incomplete=gb.sell_backtest(data,raw)
+        self.assertEqual(incomplete["trades"],[])
+        self.assertEqual(incomplete["meta"]["skipped"]["Incomplete contemporaneous basket marks"],1)
+        opened=modeled["trades"][0]
+        self.assertEqual((opened["open"],opened["reason"]),(True,"OPEN"))
+        self.assertEqual([(x["qty"],x["expiry"],x["exit_minute"],x["exit_is_mark"]) for x in opened["legs"]],
+                         [(65,gb.day_str(near),t+2,True),(50,gb.day_str(far),t+1,True)])
+        from uuid import uuid4
+        from gb_backend.execution.strategy_model_orders import model_orders
+        opened.update(basket=True,entry_minute=t,case_index=0)
+        contracts=[dict(expiry=lg["expiry"],option_type=lg["opt"],strike=lg["strike"],
+                        lot_size=lg["lot_size"],tick_size="0.05",groww_symbol="NSE-FIXTURE-"+lg["opt"],
+                        exchange_token=str(i+100)) for i,lg in enumerate(opened["legs"])]
+        orders=model_orders(uuid4(),dict(now=t+3,execution_started_minute=t,closed=[],today=[opened]),
+                            contracts,"NSE")
+        self.assertEqual([item["event"]["phase"] for item in orders.values()],["entry","entry"])
