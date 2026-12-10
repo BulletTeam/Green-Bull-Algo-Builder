@@ -16,7 +16,7 @@ const deskQuickMap={
  advancedScreener:['deskResearch','deskCharts','deskLibrary','gbPanel','deskPortfolio'],
  labDock:['advancedScreener','deskPortfolio','gbPanel','deskCharts','deskLibrary'],
  deskPortfolio:['labDock','deskReports','deskCharts','gbPanel','deskExecution'],
- deskBrokers:['deskRouting','deskReports','deskPortfolio','deskExecution','deskNotifications'],
+ deskBrokers:['deskRouting','deskReports','deskPortfolio','admin','deskExecution','deskNotifications'],
  deskRouting:['deskBrokers','deskCharts','deskPaper','deskExecution','deskReports'],
  deskLibrary:['deskPaper','labDock','advancedScreener','deskCharts','gbPanel'],
  deskPaper:['deskLibrary','deskExecution','deskCharts','deskArchive','deskNotifications'],
@@ -31,29 +31,47 @@ const deskQuickMap={
  gbPanel:['deskResearch','deskCharts','deskLibrary','deskPortfolio','advancedScreener'],
  admin:['deskBrokers','deskRouting','deskReports','deskNotifications','deskExecution']
 };
-let deskQuickCurrent=null,deskQuickFrame=0,deskQuickPreferred=null;
+let deskQuickCurrent=null,deskQuickSignature=null,deskQuickFrame=0,deskQuickPreferred=null;
 function deskQuickVisible(id){
  const el=$(id);return !!el&&!el.hidden&&el.getClientRects().length>0;
 }
-function deskQuickRender(id){
- if($('workspace').hidden){$('deskQuick').hidden=true;$('deskQuickActions').replaceChildren();$('deskQuickContext').textContent='';deskQuickCurrent=null;deskQuickPreferred=null;return;}
- $('deskQuick').hidden=false;
- if(id===deskQuickCurrent)return;
- deskQuickCurrent=id;$('deskQuickContext').textContent=deskQuickLabels[id]||'Green Bull';
- const actions=$('deskQuickActions');actions.replaceChildren();
+function deskQuickAllowed(id){
+ const el=$(id);
+ if($('workspace').hidden||!el||!Object.hasOwn(deskQuickLabels,id))return false;
+ // The AI and instrument panels can intentionally be hidden before opening.
+ // Admin is different: its hidden state is the authenticated role boundary.
+ if(id==='gbPanel')return !!$('gbLauncher')&&!$('gbLauncher').hidden;
+ if(id==='instrumentHome'||id==='instrumentAdvanced')return !!instrumentSelection;
+ return !el.hidden;
+}
+function deskQuickTargets(id){
  let targets=deskQuickMap[id]||deskQuickMap.deskResearch;
- // A run chart has no independent instrument identity. Never invent one.
  if(id==='instrumentAdvanced'&&!instrumentSelection)targets=targets.map(x=>x==='instrumentHome'?'deskCharts':x);
  if(id==='gbPanel'&&instrumentSelection)targets=targets.map(x=>x==='deskCharts'?'instrumentAdvanced':x);
- for(const target of [...new Set(targets)]){
-  if(!$(target))continue;
-  const b=node('button',deskQuickLabels[target]);b.type='button';b.dataset.quickTarget=target;
-  b.setAttribute('aria-label','Quick: '+deskQuickLabels[target]);b.onclick=()=>deskQuickGo(target);actions.append(b);
+ return [...new Set(targets)].filter(x=>x!==id&&deskQuickAllowed(x)).slice(0,5);
+}
+function deskQuickRender(id){
+ const actions=$('deskQuickActions');
+ if($('workspace').hidden){
+  $('deskQuick').hidden=true;actions.replaceChildren();$('deskQuickContext').textContent='';
+  deskQuickCurrent=null;deskQuickSignature=null;deskQuickPreferred=null;return;
  }
- actions.scrollLeft=0;
+ const targets=deskQuickTargets(id),signature=[epoch,id,...targets].join('|');
+ $('deskQuick').hidden=false;
+ if(signature===deskQuickSignature)return;
+ const changed=id!==deskQuickCurrent;
+ deskQuickCurrent=id;deskQuickSignature=signature;$('deskQuickContext').textContent=deskQuickLabels[id]||'Green Bull';
+ actions.replaceChildren();const gen=epoch;
+ for(const target of targets){
+  const button=node('button',deskQuickLabels[target]);button.type='button';button.dataset.quickTarget=target;
+  button.setAttribute('aria-label','Quick: '+deskQuickLabels[target]);
+  button.onclick=()=>{if(gen===epoch&&button.isConnected&&deskQuickAllowed(target))deskQuickGo(target);};
+  actions.append(button);
+ }
+ if(changed)actions.scrollLeft=0;
 }
 function deskQuickGo(id){
- if($('workspace').hidden||!Object.hasOwn(deskQuickLabels,id))return;
+ if(!deskQuickAllowed(id))return;
  if(id==='gbPanel'){openGB();deskQuickPreferred=id;deskQuickRender(id);return;}
  if(id==='instrumentHome'||id==='instrumentAdvanced'){
   if(instrumentSelection){resetGB();showInstrumentPage(id);$(id).scrollIntoView({block:'start'});deskQuickPreferred=id;deskQuickRender(id);return;}
@@ -74,11 +92,13 @@ function deskQuickSync(){
  if(!$('gbPanel').hidden){deskQuickRender('gbPanel');return;}
  for(const id of ['orderTicket','instrumentAdvanced','instrumentHome'])if(deskQuickVisible(id)){deskQuickRender(id);return;}
  const line=$('deskQuick').getBoundingClientRect().bottom+24;
- const candidates=['labDock','advancedScreener',...Array.from($('deskPanels').children).map(x=>x.id),'admin'].filter(deskQuickVisible);
- const active=candidates.filter(id=>{const b=$(id).getBoundingClientRect();return b.top<=line&&b.bottom>line;});
- if(deskQuickPreferred&&active.includes(deskQuickPreferred)){deskQuickRender(deskQuickPreferred);return;}
- if(active.length){deskQuickPreferred=null;deskQuickRender(active[0]);return;}
- const nearest=candidates.sort((a,b)=>Math.abs($(a).getBoundingClientRect().top-line)-Math.abs($(b).getBoundingClientRect().top-line))[0];
+ const candidates=['labDock','advancedScreener',...Array.from($('deskPanels').children).map(x=>x.id),'admin']
+  .filter(deskQuickVisible).map(id=>({id,bounds:$(id).getBoundingClientRect()}));
+ const active=candidates.filter(({bounds})=>bounds.top<=line&&bounds.bottom>line);
+ if(deskQuickPreferred&&active.some(x=>x.id===deskQuickPreferred)){deskQuickRender(deskQuickPreferred);return;}
+ if(active.length){deskQuickPreferred=null;deskQuickRender(active[0].id);return;}
+ let nearest=null,distance=Infinity;
+ for(const candidate of candidates){const d=Math.abs(candidate.bounds.top-line);if(d<distance){nearest=candidate.id;distance=d;}}
  deskQuickRender(nearest||'deskResearch');
 }
 function deskQuickSchedule(){if(!deskQuickFrame)deskQuickFrame=requestAnimationFrame(deskQuickSync);}
