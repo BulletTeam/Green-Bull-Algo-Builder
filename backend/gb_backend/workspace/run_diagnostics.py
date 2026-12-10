@@ -61,26 +61,49 @@ def _bars(chart):
             result.append(bar)
     return result
 
+
+_DISPATCH={"not_claimed","unknown","acknowledged"}
+_CANCEL={"not_requested","unknown","acknowledged","filled_confirmed","cancelled_confirmed","rejected_confirmed"}
+
+
+def _public_status(value, allowed):
+    return value if isinstance(value,str) and value in allowed else "unavailable"
+
+
+def _public_gross(value):
+    if type(value) not in (str,int,float) or len(str(value))>48:
+        return None
+    try:
+        number=Decimal(str(value))
+    except InvalidOperation:
+        return None
+    if not number.is_finite() or abs(number)>Decimal("1e20") or number.as_tuple().exponent<-8:
+        return None
+    return format(number,"f")
+
+
 def shared_run_monitor(evidence,stop_requested):
     """Recipient-safe observed run summary; no account-wide or net P&L inference."""
     legs=evidence["legs"]
     pending=len(evidence["pending_bindings"])
     counts={}
     for status in evidence["dispatch_states"].values():
+        status=_public_status(status,_DISPATCH)
         counts[status]=counts.get(status,0)+1
     cancels={}
     for receipt in evidence.get("cancel_states",{}).values():
-        status=receipt["state"]
+        status=_public_status(receipt.get("state") if isinstance(receipt,dict) else None,_CANCEL)
         cancels[status]=cancels.get(status,0)+1
     observed=bool(legs) and evidence.get("state")!="awaiting_reconciliation"
-    pnl_state="unavailable" if not observed else "partial" if pending else "observed_gross"
+    gross=_public_gross(evidence.get("realized_gross")) if observed else None
+    pnl_state="unavailable" if gross is None else "partial" if pending else "observed_gross"
     return {
         "orders":{"recorded_attempts":evidence["recorded_attempts"],
                   "pending_reconciliation":pending,"dispatch_counts":counts,"cancel_counts":cancels},
         "positions":{"state":"unavailable" if not observed else "partial" if pending else "observed_run_only",
                      "open_legs":sum(l["remaining_quantity"]>0 for l in legs) if observed else None,
                      "account_scope_complete":evidence.get("complete_account_position") is True},
-        "pnl":{"state":pnl_state,"realized_gross":evidence.get("realized_gross") if observed else None,
+        "pnl":{"state":pnl_state,"realized_gross":gross,
                "unrealized":None,"net":None,"fees_included":evidence.get("fees_included") is True},
         "reconciliation":{"state":"pending" if pending else "unavailable" if not observed else "observed_run_only"},
         "broker_errors":{"state":"unavailable"},"latency":{"state":"unavailable"},
@@ -386,9 +409,10 @@ class RunDiagnosticsMixin:
                     "status":row["status"],"checkpoint_version":row["version"],
                     "updated_at":row["updated_at"].isoformat(),"session_day":row["session_day"],
                     "stop_requested":row["stop_requested"],"worker_liveness":evidence["worker_liveness"],
-                    "execution":{**_fields(evidence,("source","state","recorded_attempts","realized_gross","fees_included")),
+                    "execution":{**_fields(evidence,("source","state","recorded_attempts","fees_included")),
+                                 "realized_gross":_public_gross(evidence.get("realized_gross")),
                                  "pending_count":len(evidence["pending_bindings"]),"legs":legs,
-                                 "dispatch_states":list(evidence["dispatch_states"].values())},
+                                 "dispatch_states":[_public_status(x,_DISPATCH) for x in evidence["dispatch_states"].values()]},
                     "monitor":shared_run_monitor(evidence,row["stop_requested"]),
                     "markers":markers,"markers_truncated":chart["markers_truncated"],
                     "signals":{"state":"unavailable","items":[]},

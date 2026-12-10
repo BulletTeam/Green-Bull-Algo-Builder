@@ -58,6 +58,8 @@ class StrategyLibraryIntegrityTests(unittest.TestCase):
             self.assertEqual(selected["settings"]["general"]["lots"],2)
             read.return_value=dict(selected,strategy_id=str(uuid4()))
             with self.assertRaises(Denied):selected_template(connection,owner,sid,sid,digest)
+            read.return_value=dict(selected,revision_hash="b"*64)
+            with self.assertRaises(Denied):selected_template(connection,owner,sid,sid,digest)
             changed=deepcopy(selected);changed["settings"]["general"]["lots"]=3
             read.return_value=changed
             with self.assertRaises(Denied):selected_template(connection,owner,sid,sid,digest)

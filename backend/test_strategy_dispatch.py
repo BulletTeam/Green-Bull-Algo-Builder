@@ -178,3 +178,20 @@ class Tests(unittest.TestCase):
         self.assertEqual(rejected,['local_feed_receipt_regressed'])
         self.assertEqual([row['ltp'] for row in seen],['101','102'])
         self.assertTrue(all(row['execution_eligible'] is False for row in seen))
+
+
+    def test_clock_failure_fences_and_clears_inflight_counter(self):
+        approved=[True]
+        def clock():
+            if approved[0]:return 1000
+            raise OSError("private clock failure")
+        def handler(_):
+            approved[0]=False
+        d=self.lane({"paper":handler},clock=clock)
+        d.submit(1,[tick()],1000)
+        self.assertTrue(until(lambda:d.metrics()["paper"]["error"]=="strategy_clock_unavailable"))
+        m=d.metrics()["paper"]
+        self.assertEqual((m["inflight"],m["pending"],m["evaluated"],m["discarded"]),(0,0,0,1))
+        self.assertNotIn("private",str(m))
+        with self.assertRaisesRegex(ValueError,"invalid receipt clock"):
+            d.submit(1,[tick()],1000)

@@ -188,6 +188,63 @@ def evaluate_snapshot(snapshot,*,expected_instrument=None,now_ms=None,**kwargs):
                 observation_source=identity[0],observation_segment=identity[1],observation_token=identity[2],
                 scope="instrument_observation")
 
+
+def evaluate_verified_scopes(snapshots,declared,*,now_ms,warning=DEFAULT_WARNING,critical=DEFAULT_CRITICAL):
+    """Read-only evidence for an externally verified, explicitly named set.
+
+    The trusted collector, not a browser, supplies its expected instruments
+    and feed names. An unavailable lane remains an unavailable lane. No
+    instrument excursion is promoted to a market event or verified halt.
+    """
+    categories=("benchmark","sector","instrument","derivatives")
+    if (not isinstance(snapshots,dict) or not isinstance(declared,dict)
+            or not 1<=len(declared)<=128 or set(snapshots)-set(declared)):
+        raise ValueError("invalid stress bundle")
+    if type(now_ms) is not int or not 946684800000<=now_ms<=4102444800000:
+        raise ValueError("invalid stress bundle clock")
+    ids=set()
+    for scope_key,expected in declared.items():
+        if (not isinstance(scope_key,tuple) or len(scope_key)!=2 or scope_key[0] not in categories
+                or not isinstance(scope_key[1],str) or not 1<=len(scope_key[1])<=80
+                or not isinstance(expected,dict) or set(expected)!={"instrument","source"}):
+            raise ValueError("invalid stress bundle scope")
+        ident=expected["instrument"]
+        if (not isinstance(ident,tuple) or len(ident)!=3 or ident[0] not in ("NSE","BSE")
+                or ident[1] not in ("CASH","FNO") or not isinstance(ident[2],str) or not ident[2]
+                or (scope_key[0]=="derivatives")!=(ident[1]=="FNO")
+                or not isinstance(expected["source"],str) or not expected["source"]
+                or ident in ids):
+            raise ValueError("invalid or duplicate stress instrument binding")
+        ids.add(ident)
+    by={key:[] for key in categories}
+    for (scope,key),expected in sorted(declared.items()):
+        e=evaluate_snapshot(snapshots.get((scope,key)),expected_instrument=expected["instrument"],
+                            now_ms=now_ms,warning=warning,critical=critical)
+        if e["state"]!="unavailable" and e.get("observation_source")!=expected["source"]:
+            e=dict(state="unavailable",reason="observation_provider_mismatch")
+        by[scope].append({"key":key,**{name:e[name] for name in
+            ("state","direction","return_pct","close_return_pct","last_ms","reason") if name in e}})
+    available=lambda rows:sum(row["state"]!="unavailable" for row in rows)
+    coverage={k:"observed" if rows and available(rows)==len(rows) else "partial" if available(rows)
+              else "unavailable" for k,rows in by.items()}
+    instruments=by["instrument"]
+    breadth=dict(state="unavailable",expected=len(instruments),observed=available(instruments))
+    if len(instruments)>=3 and breadth["observed"]==len(instruments):
+        changes=[Decimal(row["close_return_pct"]) for row in instruments]
+        breadth.update(state="observed_universe_only",falling=sum(v<0 for v in changes),
+                       rising=sum(v>0 for v in changes),flat=sum(v==0 for v in changes))
+    coverage.update(breadth=breadth["state"],depth="unavailable",exchange_halt="unavailable",
+                    account_exposure="unavailable")
+    return dict(coverage=coverage,breadth=breadth,instruments=instruments,
+                benchmarks=by["benchmark"],sectors=by["sector"],derivatives=by["derivatives"],
+                execution_eligible=False,live_orders_enabled=False,policy="diagnostic_only")
+
+
+def diagnostic_event_id(scope,kind,bucket,direction,state):
+    """Never publish local instrument alerts into the legacy owner-wide gate."""
+    return "stress_diagnostic:"+kind+":"+scope+":"+str(bucket)+":"+direction+":"+state
+
+
 def additional_alerts(evidence):
     """Supplement the primary excursion without authorizing execution."""
     if evidence.get("state") not in ("normal","warning","critical"):
@@ -260,8 +317,7 @@ class StressObserver:
                     ("direction","state","return_pct","minutes","last_ms")}))
             for alert in alerts:
                 bucket=alert["last_ms"]//300000
-                prefix="stress:" if alert["kind"]=="primary" else "stress_diagnostic:"+alert["kind"]+":"
-                eid=prefix+scope+":"+str(bucket)+":"+alert["direction"]+":"+alert["state"]
+                eid=diagnostic_event_id(scope,alert["kind"],bucket,alert["direction"],alert["state"])
                 threshold=evidence["critical_pct"] if alert["state"]=="critical" else evidence["warning_pct"]
                 msg=("Observed "+" ".join(instrument)+" "+alert["direction"]+" "+alert["kind"]+": "+
                      alert["return_pct"]+"% / "+str(alert["minutes"])+" minute bucket(s); threshold "+

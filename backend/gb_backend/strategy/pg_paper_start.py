@@ -50,7 +50,8 @@ def selected_template(c,owner,source_id,strategy_id,snapshot_hash):
     except (TypeError,ValueError,AttributeError):
         raise Denied("not_found") from None
     saved=own_selected(c,owner,source_id,strategy_id,snapshot_hash)
-    if not isinstance(saved,dict) or saved.get("strategy_id")!=strategy_id:
+    if (not isinstance(saved,dict) or saved.get("strategy_id")!=strategy_id
+            or ("revision_hash" in saved and saved["revision_hash"]!=snapshot_hash)):
         raise Denied("not_found")
     if saved.get("instrument") not in INSTRUMENTS:raise Denied("invalid_instrument")
     # The immutable content is checked again at this start boundary, then copied

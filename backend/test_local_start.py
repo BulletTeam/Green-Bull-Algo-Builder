@@ -85,6 +85,20 @@ class LocalStartTests(unittest.TestCase):
         second.kill.assert_called_once()
 
 
+    @patch("local_start.subprocess.Popen")
+    def test_stuck_owned_child_prevents_replacement(self,popen):
+        child=Mock()
+        child.poll.return_value=7
+        child.wait.side_effect=subprocess.TimeoutExpired("private fixture",5)
+        popen.return_value=child
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(local_start.supervise([(["fixture"],".")],restart_attempts=2),1)
+        self.assertEqual([c.kwargs["timeout"] for c in child.wait.call_args_list],[5,2])
+        self.assertIn("cannot confirm child shutdown",err.getvalue())
+        self.assertNotIn("private fixture",err.getvalue())
+        child.kill.assert_called_once()
+        popen.assert_called_once()
+
     @patch("local_start.time.sleep")
     @patch("local_start.subprocess.Popen")
     def test_bounded_restart_reaps_pair_before_relaunch(self, popen, sleep):
