@@ -26,6 +26,29 @@ def q(c,statement,**params):
     return c.execute(text(statement),params)
 
 
+def quant_lab_spot_inventory(pool):
+    """Return actual stored bounds, not a certificate of continuous coverage."""
+    if pool.service != "reader":
+        raise ValueError("market reader required")
+    from .market_inspector import INDEX_SEGMENTS
+    with pool.transaction() as c:
+        # Two bounded index lookups per instrument rather than scanning history
+        # at application startup. A provider is never substituted silently.
+        rows=q(c,"""SELECT u.instrument,
+           (SELECT minute FROM gb_market.index_minute_bars
+            WHERE instrument=u.instrument AND source=:provider ORDER BY minute LIMIT 1) AS first_minute,
+           (SELECT minute FROM gb_market.index_minute_bars
+            WHERE instrument=u.instrument AND source=:provider ORDER BY minute DESC LIMIT 1) AS last_minute
+          FROM unnest(CAST(:instruments AS text[])) AS u(instrument) ORDER BY u.instrument""",
+          instruments=sorted(INSTRUMENTS),provider=UPSTOX_SOURCE).mappings().all()
+    def iso(minute):
+        return (EPOCH+timedelta(days=minute//1440)).isoformat() if minute is not None else None
+    return [dict(instrument=row["instrument"], segment=INDEX_SEGMENTS[row["instrument"]],
+                 first=iso(row["first_minute"]), last=iso(row["last_minute"]),
+                 source=UPSTOX_SOURCE, state="stored" if row["first_minute"] is not None else "unavailable",
+                 interval_minutes=1, coverage_verified=False) for row in rows]
+
+
 def request_scope(body,*,today=None):
     if not isinstance(body,dict) or set(body)!={"instrument","first","last","spot_source","option_archive"}:
         raise ValueError("invalid historical dataset scope")

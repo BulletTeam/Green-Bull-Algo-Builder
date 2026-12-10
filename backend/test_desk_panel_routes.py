@@ -7,6 +7,7 @@ from starlette.testclient import TestClient
 from gb_backend.web.desk.routes import panel_routes
 from gb_backend.workspace.trading import TradingMixin
 from desk_auth import Denied
+from gb_backend.web.desk_identity_api import COOKIE, QUANT_STARTUP, create_app
 
 class DeskPanelRouteTests(TestCase):
     def test_single_shell_and_same_origin_assets(self):
@@ -65,3 +66,44 @@ class DeskPanelRouteTests(TestCase):
             self.assertEqual(Auth().save_library_strategy("token",dict(draft,principal_uid=str(owner))),
                              {"strategy_id":"saved"})
             save.assert_called_once_with(store,owner,"Call","N50",{})
+
+
+class QuantLabStartupTests(TestCase):
+    class Sessions:
+        market_reader = object()
+        notes = add_note = delete_note = deactivate = admin_users = reactivate = imports = import_snapshot = holdings = lambda *args: None
+
+        def me(self, token):
+            if token != 'session':
+                raise Denied('invalid_token')
+            return {'uid':'fixture-uid','username':'alice','role':'trader','private':'not returned'}
+
+    def test_same_https_session_real_rule_metadata_and_selected_market_reader(self):
+        app=create_app(None,'https://desk.example',auth=self.Sessions())
+        with TestClient(app,base_url='https://desk.example') as c, \
+             patch('gb_backend.database.builder_history.quant_lab_spot_inventory',
+                   return_value=[{'instrument':'N50','state':'stored','coverage_verified':False}]) as load:
+            self.assertEqual(c.get(QUANT_STARTUP).status_code,401)
+            self.assertEqual(c.get(QUANT_STARTUP,headers={'Origin':'https://unrelated.example'}).status_code,403)
+            load.assert_not_called()
+            c.cookies.set(COOKIE,'session')
+            res=c.get(QUANT_STARTUP)
+            self.assertEqual(res.status_code,200)
+            self.assertEqual(res.headers['cache-control'],'no-store')
+            b=res.json()
+            self.assertEqual(b['product'],'Green Bull The Quant Analysis Lab')
+            self.assertEqual(b['session'],{'uid':'fixture-uid','username':'alice','role':'trader'})
+            self.assertIn('entry',b['metadata']['case'])
+            self.assertIn('case_templates',b['metadata'])
+            self.assertFalse(b['spot'][0]['coverage_verified'])
+            self.assertFalse(b['execution_eligible'])
+            load.assert_called_once_with(self.Sessions.market_reader)
+
+    def test_no_legacy_data_fallback(self):
+        auth=self.Sessions()
+        auth.market_reader=None
+        with TestClient(create_app(None,'https://desk.example',auth=auth),base_url='https://desk.example') as c:
+            c.cookies.set(COOKIE,'session')
+            r=c.get(QUANT_STARTUP)
+            self.assertEqual(r.status_code,503)
+            self.assertEqual(r.json(),{'error':'canonical_market_reader_unavailable'})
