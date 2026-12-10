@@ -21,8 +21,9 @@ def upgrade():
     op.execute("""CREATE TABLE gb_private.notice_quiet_hours(
         owner_id uuid PRIMARY KEY REFERENCES gb_identity.users(uid),
         start_minute smallint NOT NULL CHECK(start_minute BETWEEN 0 AND 1439),
-        end_minute smallint NOT NULL CHECK(end_minute BETWEEN 0 AND 1439 AND end_minute<>start_minute),
-        tz text NOT NULL DEFAULT 'Asia/Kolkata' CHECK(length(tz) BETWEEN 1 AND 64))""")
+        end_minute smallint NOT NULL CHECK(end_minute BETWEEN 0 AND 1439),
+        tz text NOT NULL DEFAULT 'Asia/Kolkata' CHECK(length(tz) BETWEEN 1 AND 64),
+        CONSTRAINT notice_quiet_hours_distinct CHECK(end_minute<>start_minute))""")
     for table in ("notice_preferences", "notice_quiet_hours"):
         op.execute("REVOKE ALL ON gb_private." + table + " FROM PUBLIC")
         op.execute("GRANT SELECT,INSERT,UPDATE,DELETE ON gb_private." + table + " TO gb_core_runtime")
