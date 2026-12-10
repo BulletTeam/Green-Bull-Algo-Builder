@@ -372,6 +372,15 @@ def exercise_workspace(pools,directory):
         except DBAPIError:pass
         post(b,"/api/workspace/brokers/clear",{"id":mid},404)
         post(a,"/api/workspace/brokers/clear",{"id":mid})
+        report_path="/api/workspace/brokers/portfolio"
+        report_selection={"account_ids":[mid]}
+        blocked=post(b,report_path,report_selection,404)
+        assert blocked=={"error":"not_found"}
+        snapshot=post(a,report_path,report_selection)
+        assert snapshot["live_orders_enabled"] is False and snapshot["execution_eligible"] is False
+        assert snapshot["accounts"][0]["reason"]=="credentials_missing"
+        assert snapshot["accounts"][0]["reports"] is None and not snapshot["complete"]
+
         assert not a.get("/api/workspace/brokers").json()["items"][0]["configured"]
         assert a.get("/api/order/place").status_code==404
         assert "Manual holdings" in a.get("/").text
