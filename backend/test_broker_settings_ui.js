@@ -17,6 +17,11 @@ assert.ok(profileSource.includes("value: secret ?"));
 assert.match(fs.readFileSync(src('91_settings.js'),'utf8'),/if \(S_ === 'broker'\) appendBrokerDataSettings\(pane\);/);
 for(const name of ['88a_broker_fields.js','91a_broker_data_settings.js'])vm.runInContext(fs.readFileSync(src(name),'utf8'),ctx);
 (async()=>{
+ const slots=JSON.parse(JSON.stringify(ctx.profileBrokerSlots()));
+ assert.deepEqual(slots.map(x=>x.provider),['dhan','upstox','kotak','groww',null,null]);
+ assert.deepEqual(slots.map(x=>x.slot),[1,2,3,4,5,6]);
+ assert.equal(slots.filter(x=>x.reserved).length,2);
+ slots[0].provider='wrong';assert.equal(ctx.profileBrokerSlots()[0].provider,'dhan');
  assert.ok(ctx.BROKERS.breeze[1].some(x=>x[0]==='session_token'&&x[2]));
  assert.ok(ctx.BROKERS.upstox[1].some(x=>x[0]==='analytics_token'&&x[2]));
  await ctx.renderSettings();
