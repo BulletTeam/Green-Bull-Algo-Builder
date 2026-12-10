@@ -210,6 +210,7 @@ def _require_pinned_case_scope(snapshot,owner,run_id,account,strategy_id,revisio
             or binding["strategy_revision"]!=revision
             or not isinstance(binding["legs"],dict) or not 1<=len(binding["legs"])<=24):
         raise ValueError("invalid confirmed case binding")
+    model_indices=[]
     for leg_id,leg in binding["legs"].items():
         if (not isinstance(leg,dict) or set(leg)!={"trade_key","side","quantity","contract","signal_minute"}
                 or not isinstance(leg["trade_key"],str) or not 1<=len(leg["trade_key"])<=512
@@ -229,6 +230,15 @@ def _require_pinned_case_scope(snapshot,owner,run_id,account,strategy_id,revisio
                 or json.dumps(identity,separators=(",",":"))!=leg["trade_key"]
                 or str(uuid5(run_id,leg["trade_key"]+":0"))!=leg_id):
             raise ValueError("invalid confirmed case leg")
+        if len(identity)==8:
+            if (identity[5]!="basket" or type(identity[6]) is not int or identity[6]!=identity[0]
+                    or type(identity[7]) is not int or not 0<=identity[7]<24):
+                raise ValueError("invalid confirmed case leg")
+            model_indices.append(identity[7])
+        else:model_indices.append(None)
+    if model_indices!=[None] and (None in model_indices or len(model_indices)<2
+            or sorted(model_indices)!=list(range(len(model_indices)))):
+        raise ValueError("invalid confirmed case leg indices")
 
 
 def register_live_observation_run(c,owner,run_id,*,strategy_id,strategy_revision,
@@ -557,7 +567,12 @@ def read_live_run_state(c,owner,run_id):
     cancels=run["snapshot"].get("_live_cancel_journal",{})
     cancel_states={str(row["attempt_id"]):cancel_projection(cancels[str(row["attempt_id"])],row["version"],row["observation"])
         for row in rows if str(row["attempt_id"]) in cancels}
-    return dict(state,**({"cancel_states":cancel_states} if cancel_states else {}),run_id=str(run_id),execution_mode="live",source="live_run_broker_evidence",
+    case_scope={}
+    if scope:
+        case_scope={"confirmed_case_scope":dict(case_index=scope["case_index"],initial_legs=[
+            dict(leg_id=lid,model_index=(identity[7] if len(identity)==8 else None))
+            for lid,pin in scope["legs"].items() for identity in [json.loads(pin["trade_key"])]])}
+    return dict(state,**case_scope,**({"cancel_states":cancel_states} if cancel_states else {}),run_id=str(run_id),execution_mode="live",source="live_run_broker_evidence",
                 recorded_attempts=len(rows),worker_liveness="not_checked" if run["snapshot"].get("source")=="live_supervisor" else "not_started",
                 first_roll_recorded=bool(run["snapshot"].get("_first_basket_roll")),
                 basket_abort_requested=bool(run["snapshot"].get("_basket_abort")),
@@ -786,6 +801,58 @@ def _normalized_review_settings(engine,settings):
     return st,[x for x in st["cases"] if x["on"]]
 
 
+def pinned_static_case_order(state, settings):
+    """Resolve immutable initial model indices back to the saved spec order.
+
+    The shared basket engine stably sorts BUY legs before SELL legs at entry.
+    Do not join duplicate side/option pairs by guess. Generated hedges and
+    post-roll/re-entry lineages are handled by their existing scoped paths.
+    """
+    scope=state.get("confirmed_case_scope")
+    if scope is None:
+        return None  # legacy single-case observation review remains separate
+    if (not isinstance(scope,dict) or set(scope)!={"case_index","initial_legs"}
+            or type(scope["case_index"]) is not int):
+        raise ValueError("invalid case scope")
+    cases=settings["cases"]
+    index=scope["case_index"]
+    if not 0<=index<len(cases) or cases[index]["on"] is not True or sum(cs["on"] is True for cs in cases)!=1:
+        raise ValueError("case scope does not match immutable revision")
+    specs=cases[index]["legs"]
+    actual={l["leg_id"]:l for l in state["legs"]}
+    pins=scope["initial_legs"]
+    if (not isinstance(pins,list) or not 1<=len(pins)<=24 or len(pins)!=len(specs)
+            or len(actual)!=len(state["legs"])
+            or len(actual)!=len(pins)):
+        raise ValueError("incomplete initial case binding")
+    by_index={}
+    for pin in pins:
+        if not isinstance(pin,dict) or set(pin)!={"leg_id","model_index"}:
+            raise ValueError("invalid case leg projection")
+        lid=pin["leg_id"]
+        model_index=pin["model_index"]
+        if len(specs)==1:
+            if model_index is not None:raise ValueError("single-leg scope mismatch")
+            model_index=0
+        if (type(model_index) is not int or not 0<=model_index<len(specs)
+                or model_index in by_index or lid not in actual or lid in by_index.values()):
+            raise ValueError("invalid case leg index")
+        by_index[model_index]=lid
+    # This is the exact stable ordering in _sell_day_setup: buys first,
+    # preserving the original relative order within each side.
+    model_order=sorted(range(len(specs)),key=lambda i:specs[i]["action"]!="BUY")
+    ordered=[None]*len(specs)
+    for model_index,saved_index in enumerate(model_order):
+        lid=by_index[model_index]
+        spec=specs[saved_index]
+        leg=actual[lid]
+        if (leg["entry_side"]!=spec["action"].lower()
+                or leg["contract_identity"]["option_type"]!=spec["opt"]):
+            raise ValueError("case leg does not match saved spec")
+        ordered[saved_index]=lid
+    return ordered
+
+
 def review_confirmed_single_leg_exit(c,owner,run_id,leg_id,*,engine,settings,contract,bars,now,exit_signal_minutes=None):
     """Trusted host review using the existing Builder single-leg evaluator.
 
@@ -839,6 +906,10 @@ def review_confirmed_single_leg_exit(c,owner,run_id,leg_id,*,engine,settings,con
     if len(cases)!=1 or len(cases[0]["legs"])!=1:
         return blocked("single_leg_strategy_required")
     cs=cases[0];G=st["general"]
+    if state.get("confirmed_case_scope") is not None:
+        try:order=pinned_static_case_order(state,st)
+        except (ValueError,TypeError,KeyError,IndexError):return blocked("case_leg_mapping_unavailable")
+        if order!=[str(leg_id)]:return blocked("case_leg_mapping_unavailable")
     target_progress=leg["target_progress"]
     target_evidence=None
     if target_progress:
@@ -994,6 +1065,11 @@ def review_confirmed_basket_exit(c,owner,run_id,*,engine,settings,leg_ids,bars,n
             specs=[by_id[str(lid)] for lid in leg_ids]
         except (KeyError,TypeError,ValueError,InvalidOperation,ZeroDivisionError):
             return blocked("auto_hedge_checkpoint_unavailable")
+    if state.get("confirmed_case_scope") is not None and not (reentry or mixed or R["auto_hedge"]):
+        try:order=pinned_static_case_order(state,st)
+        except (ValueError,TypeError,KeyError,IndexError):return blocked("case_leg_mapping_unavailable")
+        if not isinstance(leg_ids,list) or [str(x) for x in leg_ids]!=order:
+            return blocked("case_leg_mapping_unavailable")
     if (not isinstance(leg_ids,list) or len(leg_ids)!=len(specs)
             or len(leg_ids)!=len(state["legs"]) or not all(isinstance(x,UUID) for x in leg_ids)
             or len(set(leg_ids))!=len(leg_ids)):

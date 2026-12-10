@@ -179,3 +179,21 @@ class LiveInitialCaseBindingTests(unittest.TestCase):
                 route=route,session_day="2026-12-10")
             self.assertEqual(result,snap)
             self.assertFalse(any("INSERT" in call.args[1] for call in q.call_args_list))
+
+    def test_basket_pin_requires_complete_distinct_model_indices(self):
+        import json
+        from uuid import uuid5
+        from gb_backend.execution import pg_order_lifecycle as ledger
+        self.binding["legs"]={}
+        def add(index,symbol):
+            key=json.dumps([555,1,"BUY",symbol,"2026-12-10","basket",555,index],separators=(",",":"))
+            lid=str(uuid5(self.run,key+":0"))
+            self.binding["legs"][lid]=dict(trade_key=key,side="buy",quantity=65,
+                contract=dict(self.contract,groww_symbol=symbol),signal_minute=555)
+            return lid
+        add(0,"NSE-A");bad=add(0,"NSE-B")
+        with self.assertRaisesRegex(ValueError,"invalid confirmed case leg indices"):
+            ledger._require_pinned_case_scope(self.row["snapshot"],self.owner,self.run,self.account,self.strategy,self.revision)
+        del self.binding["legs"][bad]
+        add(1,"NSE-B")
+        ledger._require_pinned_case_scope(self.row["snapshot"],self.owner,self.run,self.account,self.strategy,self.revision)
