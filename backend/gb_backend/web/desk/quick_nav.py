@@ -1,5 +1,5 @@
 """Context-specific navigation over existing authenticated Desk surfaces."""
-HTML = """<nav id="deskQuick" aria-label="Related page shortcuts" hidden><span id="deskQuickContext"></span><div id="deskQuickActions"></div></nav>"""
+HTML = """<nav id="deskQuick" aria-label="Related page shortcuts" hidden><span id="deskQuickContext"></span><div id="deskQuickActions"></div><button id="quickLiveTicket" type="button" hidden>Order setup</button></nav>"""
 CSS = """
 #deskQuick{position:sticky;top:0;z-index:30;display:flex;align-items:center;gap:10px;min-width:0;margin:0 0 10px;padding:8px 10px;border:1px solid #385647;border-radius:9px;background:#101b16;color:#d9efe2;box-shadow:0 6px 16px #0004}
 #deskQuickContext{color:#efc06a;font-size:11px;font-weight:700;white-space:nowrap}
@@ -50,7 +50,10 @@ function deskQuickTargets(id){
  if(id==='gbPanel'&&instrumentSelection)targets=targets.map(x=>x==='deskCharts'?'instrumentAdvanced':x);
  return [...new Set(targets)].filter(x=>x!==id&&deskQuickAllowed(x)).slice(0,5);
 }
+const deskTicketContexts=new Set(['deskPaper','deskExecution','deskCharts','instrumentAdvanced','instrumentHome']);
+$('quickLiveTicket').onclick=()=>{if(deskTicketContexts.has(deskQuickCurrent)&&!$('workspace').hidden)openTicket();};
 function deskQuickRender(id){
+ $('quickLiveTicket').hidden=$('workspace').hidden||!deskTicketContexts.has(id);
  const actions=$('deskQuickActions');
  if($('workspace').hidden){
   $('deskQuick').hidden=true;actions.replaceChildren();$('deskQuickContext').textContent='';

@@ -144,6 +144,48 @@ def exercise_browser(pools,directory,root):
             page.get_by_role("button",name="Quick: Trading",exact=True).click()
             expect(page.locator("#deskQuickContext")).to_have_text("Trading")
             expect(page.locator("#deskQuickActions button")).to_have_count(5)
+            # The static, authorized order controls are ready without a preview,
+            # submission, speculative broker call, or selection-changing request.
+            observed_order_requests=[]
+            def watch_order_request(request):
+                if request.method=="POST" and ("/api/workspace/orders/" in request.url or
+                                               "/api/workspace/trading/live-start" in request.url):
+                    observed_order_requests.append(request.url)
+            page.on("request",watch_order_request)
+            page.locator("#quickLiveTicket").click()
+            popup=page.get_by_role("dialog",name="Order setup")
+            expect(popup).to_be_visible()
+            expect(popup.locator('#ticketAccount')).to_contain_text('FIXTURE123')
+            popup.locator("#ticketSymbol").fill("BROWSER")
+            popup.locator("#ticketSide").select_option("buy")
+            popup.locator("#ticketQuantity").fill("2")
+            popup.locator("#ticketPrice").fill("12.5")
+            popup.locator("#ticketStopLoss").fill("12")
+            popup.locator("#ticketTarget1").fill("13")
+            popup.locator("#ticketTarget2").fill("14")
+            popup.locator("#ticketTrail").fill("0.25")
+            popup.locator("#ticketBreakEven").fill("12.75")
+            assert not observed_order_requests,"incomplete draft contacted an order endpoint"
+            with page.expect_request(lambda r:r.url.endswith("/api/workspace/orders/preview")) as preview_request:
+                popup.locator("#ticketExchange").select_option("NSE")
+            assert preview_request.value.post_data_json["protection"]==dict(stop_loss="12",
+                target1="13",target2="14",trail_distance="0.25",break_even_trigger="12.75")
+            expect(popup.locator("#ticketResult")).to_contain_text("Reviewed settings (not placed)")
+            expect(popup.locator("#ticketResult")).to_contain_text("Target 2 ₹14")
+            popup.locator("#ticketPreview").click()
+            assert len(observed_order_requests)==1,"fresh identical preview did not reuse its receipt"
+            with page.expect_request(lambda r:r.url.endswith("/api/workspace/orders/preview")) as changed_preview:
+                popup.locator("#ticketTarget2").fill("15")
+            assert changed_preview.value.post_data_json["protection"]["target2"]=="15"
+            expect(popup.locator("#ticketResult")).to_contain_text("Target 2 ₹15")
+            popup.locator("#ticketKind").select_option("future")
+            expect(popup.locator("#ticketResult")).to_contain_text("Cash fallback is blocked")
+            expect(popup.locator("#ticketPreview")).to_be_disabled()
+            page.keyboard.press("Escape")
+            expect(popup).to_be_hidden()
+            expect(page.locator("#deskQuickContext")).to_have_text("Trading")
+            assert len(observed_order_requests)==2 and all(r.endswith("/orders/preview") for r in observed_order_requests)
+            page.remove_listener("request",watch_order_request)
             expect(page.locator("#deskNavigation a")).to_have_count(11)
             expect(page.locator("#deskPanels > .desk-panel")).to_have_count(11)
             assert page.evaluate("Array.from(document.querySelectorAll('#deskNavigation a')).every(a=>document.querySelectorAll(a.getAttribute('href')).length===1)")
@@ -1025,7 +1067,10 @@ def exercise_browser(pools,directory,root):
             page.locator("#holdings").get_by_role("button",name="NSE BROWSER",exact=True).click()
             page.locator("#instrumentSell").click()
             expect(page.locator("#orderTicket")).to_be_visible()
-            logout()
+            # Session cancellation closes and clears a modal even when normal
+            # pointer access to the underlying page is correctly inert.
+            page.evaluate("()=>$('logout').click()")
+            expect(page.locator("#auth")).to_be_visible(timeout=10000)
             expect(page.locator("#orderTicket")).to_be_hidden()
             expect(page.locator("#ticketTitle")).to_be_empty()
             expect(page.locator("#ticketAccount option")).to_have_count(0)

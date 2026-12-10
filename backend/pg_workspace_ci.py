@@ -375,6 +375,34 @@ def exercise_workspace(pools,directory):
         post(a, preview_path, dict(preview, quantity=True), 400)
         with client() as anonymous:
             post(anonymous, preview_path, preview, 401)
+        protection={"stop_loss":"095.500","target1":"110.25","target2":"120.250000",
+                    "trail_distance":"4.000","break_even_trigger":"105"}
+        payload=dict(preview,asset_kind="cash",protection=protection)
+        normalized=dict(protection,stop_loss="95.5",target2="120.25",trail_distance="4")
+        assert post(a,preview_path,payload)==dict(result,protection_preview=normalized)
+        optional_fields=dict.fromkeys(protection)
+        assert post(a,preview_path,dict(preview,protection=optional_fields))["protection_preview"]==optional_fields
+        assert post(a,preview_path,dict(preview,asset_kind="cash"))==result
+        sell=dict(payload,side="sell",protection={"stop_loss":"104","target1":"95","target2":"90",
+                    "trail_distance":None,"break_even_trigger":"98"})
+        assert post(a,preview_path,sell)["protection_preview"]==sell["protection"]
+        post(b,preview_path,payload,404)
+        with client() as anonymous:post(anonymous,preview_path,payload,401)
+        assert post(a,preview_path,dict(payload,asset_kind="options"),400)["error"]=="unsupported_asset_kind"
+        assert post(a,preview_path,dict(payload,asset_kind=None),400)["error"]=="unsupported_asset_kind"
+        post(a,preview_path,dict(payload,execution_mode="live"),400)
+        for invalid in (None,list(protection),{"stop_loss":"95"},dict(protection,risk_override=True),
+                        dict(protection,stop_loss="100.125"),dict(protection,target1="99"),
+                        dict(protection,target2="109"),dict(protection,target1=None),
+                        dict(protection,trail_distance="100.125"),dict(protection,break_even_trigger="90"),
+                        dict(protection,stop_loss="NaN"),dict(protection,target1="1e20"),
+                        dict(protection,target1=110.25),dict(protection,target1=True)):
+            assert post(a,preview_path,dict(payload,protection=invalid),400)["error"]=="invalid_protection"
+        assert post(a,preview_path,dict(sell,protection=dict(sell["protection"],stop_loss="99")),400)["error"]=="invalid_protection"
+        assert post(a,preview_path,dict(sell,protection=dict(sell["protection"],target2="96")),400)["error"]=="invalid_protection"
+        with auth.workspace(a.cookies["__Host-gb_session"]) as (c,u):
+            for table in ("order_intents","order_execution_events","execution_safety"):
+                assert c.execute(text("SELECT count(*) FROM gb_private."+table)).scalar_one()==0
         assert result["safety"]["policy_blockers"]==["risk_limits_unconfigured"]
         limits="/api/workspace/safety/limits"
         latch="/api/workspace/safety/latch"
@@ -418,6 +446,8 @@ def exercise_workspace(pools,directory):
         from uuid import uuid4
         intent_path="/api/workspace/orders/intents"
         intent={**preview,"request_id":str(uuid4())}
+        post(a,intent_path,dict(intent,protection=protection),400)
+        post(a,intent_path,dict(intent,asset_kind="cash"),400)
         post(b,intent_path,intent,404)
         with client() as anonymous:post(anonymous,intent_path,intent,401)
         first=post(a,intent_path,intent)
