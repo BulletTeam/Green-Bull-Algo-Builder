@@ -68,3 +68,19 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(totals["realised_fno"]["state"],"not_applicable")
         self.assertIsNone(totals["account_total_pnl"])
         self.assertNotIn("holding_cost",portfolio_totals({**r,"account_ucc_matched":False}))
+
+
+    def test_dhan_totals_preserve_account_and_completeness(self):
+        report={"source":"dhan_account_observation","account_ucc_matched":True,"reports":{
+            "holdings":{"state":"observed","complete":True,"data":[
+                {"isin":"A","exchange":"NSE","security_id":"1","quantity":2,"average_price":"12.50"}]},
+            "orders":{"state":"unavailable","complete":False,"data":None}}}
+        out=portfolio_totals(report)
+        self.assertEqual(out["holding_cost"]["value"],"25.00")
+        self.assertEqual(out["coverage"],{"holdings":"reported","orders":"unavailable"})
+        self.assertIsNone(out["account_total_pnl"])
+        self.assertFalse(out["execution_eligible"])
+        report["reports"]["holdings"]["complete"]=False
+        self.assertIsNone(portfolio_totals(report)["holding_cost"]["value"])
+        report["account_ucc_matched"]=False
+        self.assertNotIn("holding_cost",portfolio_totals(report))
