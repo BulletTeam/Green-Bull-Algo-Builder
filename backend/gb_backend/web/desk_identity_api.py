@@ -193,6 +193,9 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
         get_ops['/api/workspace/labs/projects']='lab_projects'
         post_ops['/api/workspace/labs/projects/read']=('read_lab_project',{'project_id'})
         post_ops['/api/workspace/labs/projects/save']=('save_lab_project',{'project_id','name','revision','layout'})
+        if hasattr(auth,'save_lab_chart_preferences'):
+            post_ops['/api/workspace/labs/projects/chart-preferences']=(
+                'save_lab_chart_preferences',{'project_id','mode','crosshair','timeframe'})
         if hasattr(auth,'lab_project_history'):
             post_ops['/api/workspace/labs/projects/history']=('lab_project_history',{'project_id'})
             post_ops['/api/workspace/labs/projects/revision']=('read_lab_project_revision',{'project_id','revision'})

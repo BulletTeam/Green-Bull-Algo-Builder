@@ -878,6 +878,16 @@ class MarketMixin:
             review=self.review_strategy_revision(token,strategy) if strategy else None
             return dict(kind=kind,review=review,live=False,execution_eligible=False)
         results=[self.instrument_research(token,m) for m in members]
+        from gb_backend.ai.workspace_research import week,weekly_bars
+        today=dt.datetime.now(IST).date()
+        for result in results:
+            # Chart-only projection of this exact stored snapshot, not a feed.
+            bars=result["bars"]
+            result["chart_weeks"]=[
+                dict(bar,week_start=week(bar["day"]).isoformat())
+                for bar in weekly_bars(bars,today,len(bars)>=MAX_BARS)
+                if bar["price_basis"]!="mixed"
+            ]
         from gb_backend.ai.lab_analytics import portfolio_extras
         report=dict(kind=kind,results=results,portfolio=portfolio(members,results) if kind=="portfolio" else None,
                     extras=portfolio_extras(members,results),live=False,execution_eligible=False,snapshot_atomic=False)
@@ -939,6 +949,16 @@ class MarketMixin:
         if body['kind']=='options':raise ValueError('equity comparison only')
         with self.identity.transaction() as c:self.principal(c,token)
         results=[self.instrument_research(token,m) for m in members]
+        from gb_backend.ai.workspace_research import week,weekly_bars
+        today=dt.datetime.now(IST).date()
+        for result in results:
+            # Chart-only projection of this exact stored snapshot, not a feed.
+            bars=result["bars"]
+            result["chart_weeks"]=[
+                dict(bar,week_start=week(bar["day"]).isoformat())
+                for bar in weekly_bars(bars,today,len(bars)>=MAX_BARS)
+                if bar["price_basis"]!="mixed"
+            ]
         report=price_equation(results,body['assumptions'])
         with self.identity.transaction() as c:self.principal(c,token)
         return report
@@ -991,6 +1011,16 @@ class MarketMixin:
         members,_=selection(body["kind"],body["members"],None)
         with self.identity.transaction() as c:self.principal(c,token)
         results=[self.instrument_research(token,m) for m in members]
+        from gb_backend.ai.workspace_research import week,weekly_bars
+        today=dt.datetime.now(IST).date()
+        for result in results:
+            # Chart-only projection of this exact stored snapshot, not a feed.
+            bars=result["bars"]
+            result["chart_weeks"]=[
+                dict(bar,week_start=week(bar["day"]).isoformat())
+                for bar in weekly_bars(bars,today,len(bars)>=MAX_BARS)
+                if bar["price_basis"]!="mixed"
+            ]
         return evaluate_sheet(cells,results)
 
     def lab_sheet_snapshot(self,token,body):
@@ -1127,11 +1157,27 @@ class MarketMixin:
         from gb_backend.ai.lab_layout import ident
         project=uuid.UUID(ident(body["project_id"]))
         with self.workspace(token) as (c,owner):
-            row=q(c,"""SELECT name,revision,layout FROM gb_private.lab_projects
+            row=q(c,"""SELECT name,revision,layout,chart_preferences FROM gb_private.lab_projects
                          WHERE owner_id=:u AND project_id=:p""",u=owner,p=project).mappings().first()
             if row is None:raise Denied("not_found")
         layout=self._authorized_lab_layout(token,row["layout"])
-        return dict(project_id=str(project),name=row["name"],revision=row["revision"],layout=layout)
+        return dict(project_id=str(project),name=row["name"],revision=row["revision"],
+                    layout=layout,chart_preferences=row["chart_preferences"])
+
+    def save_lab_chart_preferences(self,token,body):
+        """Save only presentation preferences; never evaluate or publish a layout."""
+        from gb_backend.ai.lab_layout import ident
+        project=uuid.UUID(ident(body["project_id"]))
+        mode,crosshair,timeframe=(body[k] for k in ("mode","crosshair","timeframe"))
+        if mode not in ("independent","linked") or type(crosshair) is not bool or type(timeframe) is not bool:
+            raise ValueError("invalid chart preferences")
+        value=dict(mode=mode,crosshair=crosshair,timeframe=timeframe)
+        with self.workspace(token) as (c,owner):
+            saved=q(c,"""UPDATE gb_private.lab_projects SET chart_preferences=CAST(:prefs AS jsonb)
+                         WHERE owner_id=:u AND project_id=:p RETURNING chart_preferences""",
+                    prefs=json.dumps(value),u=owner,p=project).scalar()
+            if saved is None:raise Denied("not_found")
+        return dict(project_id=str(project),chart_preferences=saved)
 
     def save_lab_project(self,token,body):
         from gb_backend.ai.lab_layout import ident,label
@@ -1146,8 +1192,8 @@ class MarketMixin:
                 if q(c,"SELECT count(*) FROM gb_private.lab_projects WHERE owner_id=:u",u=owner).scalar_one()>=12:
                     raise Denied("project_limit")
                 new=q(c,"""INSERT INTO gb_private.lab_projects(owner_id,project_id,name,revision,layout)
-                      VALUES(:u,:p,:n,1,CAST(:l AS jsonb)) ON CONFLICT DO NOTHING RETURNING revision""",
-                      u=owner,p=project,n=name,l=raw).scalar()
+                      VALUES(:u,:p,:n,1,CAST(:l AS jsonb)) ON CONFLICT DO NOTHING RETURNING revision,chart_preferences""",
+                      u=owner,p=project,n=name,l=raw).mappings().first()
             else:
                 duplicate=q(c,"""SELECT 1 FROM gb_private.lab_projects WHERE owner_id=:u
                                    AND name=:n AND project_id<>:p""",u=owner,n=name,p=project).scalar()
@@ -1161,10 +1207,11 @@ class MarketMixin:
                       WHERE owner_id=:u AND project_id=:p AND revision=:r""",u=owner,p=project,r=rev)
                 new=q(c,"""UPDATE gb_private.lab_projects SET revision=revision+1,name=:n,
                            layout=CAST(:l AS jsonb),updated_at=clock_timestamp()
-                           WHERE owner_id=:u AND project_id=:p AND revision=:r RETURNING revision""",
-                           u=owner,p=project,n=name,l=raw,r=rev).scalar()
+                           WHERE owner_id=:u AND project_id=:p AND revision=:r RETURNING revision,chart_preferences""",
+                           u=owner,p=project,n=name,l=raw,r=rev).mappings().first()
             if new is None:raise Denied("stale_or_missing")
-        return dict(project_id=str(project),name=name,revision=new,layout=layout)
+        return dict(project_id=str(project),name=name,revision=new["revision"],layout=layout,
+                    chart_preferences=new["chart_preferences"])
 
     def save_lab_layout(self,token,body):
         layout=self._authorized_lab_layout(token,body["layout"]);revision=body["revision"]

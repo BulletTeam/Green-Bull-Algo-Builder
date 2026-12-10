@@ -34,6 +34,131 @@ def _notification_preferences(page):
     return pane,prefs
 
 
+def _workspace_chart_modes(browser,origin):
+    from uuid import uuid4
+
+    def project(ctx,name,symbol="FIXTUREB"):
+        lab=str(uuid4())
+        panels=[dict(id=str(uuid4()),tool=tool,wide=False,note="")
+                for tool in ("chart","chart","notes")]
+        layout=dict(active=lab,labs=[dict(id=lab,name="Chart settings fixture",kind="stock",
+                    members=[dict(exchange="NSE",symbol=symbol,weight="1")],strategy=None,panels=panels)])
+        response=post(ctx,"save",dict(project_id=str(uuid4()),revision=0,name=name,layout=layout))
+        assert response.ok,response.text()
+        return response.json()
+
+    def post(ctx,action,body):
+        return ctx.request.post(origin+"/api/workspace/labs/projects/"+action,
+                                headers={"Origin":origin},data=body)
+
+    def login(ctx,name):
+        res=ctx.request.post(origin+"/api/auth/login",headers={"Origin":origin},
+                              data={"username":name,"password":"ci-fixture-password-123"})
+        assert res.ok,res.text()
+
+    def reopen(page,p):
+        page.get_by_role("link",name="Research Workspace",exact=True).click()
+        page.locator("#dockListProjects").click()
+        expect(page.locator("#dockProjects option[value='"+p["project_id"]+"']")).to_have_count(1)
+        page.locator("#dockProjects").select_option(p["project_id"])
+        page.locator("#dockOpenProject").click()
+        expect(page.locator("#dockProjectStatus")).to_contain_text("Opened project "+p["name"])
+
+    with browser.new_context(ignore_https_errors=True,viewport={"width":1380,"height":900}) as alice, \
+         browser.new_context(ignore_https_errors=True) as bob:
+        login(alice,"alice");login(bob,"bob")
+        a=project(alice,"Chart setup A");b=project(alice,"Chart setup B")
+        other=project(bob,"Chart setup A")
+        first=post(alice,"read",{"project_id":a["project_id"]}).json()
+        wanted=dict(mode="linked",crosshair=True,timeframe=True)
+        assert not post(bob,"chart-preferences",dict(project_id=a["project_id"],**wanted)).ok
+        assert not post(bob,"read",{"project_id":a["project_id"]}).ok
+        assert not post(alice,"chart-preferences",dict(project_id=a["project_id"],mode="linked",
+                                                        crosshair="true",timeframe=False)).ok
+        page=alice.new_page()
+        page.on("dialog",lambda dialog:dialog.accept())
+        page.goto(origin);reopen(page,a)
+        mode=page.get_by_role("combobox",name="Chart mode",exact=True)
+        follow=page.get_by_label("Sync timeframe",exact=True)
+        cursor=page.get_by_label("Sync crosshair",exact=True)
+        status=page.locator("#dockChartPrefsStatus")
+        charts=page.locator("#dockCanvas .gb-chart-plot")
+        frames=page.get_by_label("Chart timeframe",exact=True)
+        linked=charts.nth(1).locator("[data-linked-cursor]")
+        note=page.get_by_label("Research note",exact=True)
+        expect(charts).to_have_count(2)
+        expect(charts.nth(0).locator("[data-candle]").last).to_be_visible()
+        expect(mode).to_have_value("independent")
+        expect(cursor).to_be_disabled()
+        candles=charts.nth(0).locator("[data-candle]")
+        before_zoom=candles.count()
+        charts.nth(0).locator("..").get_by_role("button",name="+",exact=True).click()
+        zoomed=candles.count()
+        assert 0<zoomed<before_zoom
+        frames.nth(1).select_option("weekly")
+        expect(frames.nth(0)).to_have_value("daily")
+        expect(charts.nth(1).locator("[data-candle]").last).to_be_visible()
+        expect(page.locator("#dockCanvas .gb-chart-info").nth(1)).to_contain_text("completed-week observed")
+        note.fill("Unsaved private chart notes")
+        mode.select_option("linked")
+        expect(mode).to_be_enabled();expect(status).to_contain_text("layout unchanged")
+        follow.check();expect(follow).to_be_enabled()
+        frames.nth(0).select_option("weekly")
+        expect(frames.nth(1)).to_have_value("weekly")
+        # Move within one real observed candle in the rendered SVG, then verify
+        # no cursor arrives before the separate cursor control is enabled.
+        def move():
+            charts.nth(0).locator("[data-candle]").last.evaluate("""c=>{const r=c.getBoundingClientRect();
+              c.closest(".gb-chart-plot").dispatchEvent(new PointerEvent("pointermove",
+                {clientX:r.x+r.width/2,clientY:c.closest("svg").getBoundingClientRect().y+100}));}""")
+        move();expect(linked).to_have_count(0)
+        cursor.check();expect(cursor).to_be_enabled()
+        move();expect(linked).to_have_count(1)
+        charts.nth(0).dispatch_event("pointerleave")
+        expect(linked).to_have_count(0)
+        follow.uncheck();expect(follow).to_be_enabled()
+        expect(frames.nth(0)).to_have_value("daily")
+        expect(frames.nth(1)).to_have_value("weekly")
+        expect(cursor).to_be_checked()
+        expect(candles).to_have_count(zoomed)
+        expect(note).to_have_value("Unsaved private chart notes")
+        saved=post(alice,"read",{"project_id":a["project_id"]}).json()
+        assert saved["chart_preferences"]==dict(wanted,timeframe=False),saved
+        assert all(saved[k]==first[k] for k in ("layout","revision","name"))
+        assert len(post(alice,"history",{"project_id":a["project_id"]}).json()["items"])==1
+        reopen(page,b)
+        expect(mode).to_have_value("independent");expect(cursor).not_to_be_checked()
+        reopen(page,a)
+        expect(mode).to_have_value("linked");expect(cursor).to_be_checked();expect(follow).not_to_be_checked()
+        expect(note).to_be_empty()
+        second=alice.new_page();second.goto(origin);reopen(second,a)
+        expect(second.get_by_role("combobox",name="Chart mode",exact=True)).to_have_value("linked")
+        stranger=bob.new_page();stranger.goto(origin);reopen(stranger,other)
+        expect(stranger.get_by_role("combobox",name="Chart mode",exact=True)).to_have_value("independent")
+        expect(stranger.get_by_label("Sync crosshair",exact=True)).not_to_be_checked()
+        # Deliver a successful but superseded project preference receipt after
+        # logging out in this same document. It must not populate signed-out DOM.
+        pending=[]
+        path="**/api/workspace/labs/projects/chart-preferences"
+        page.route(path,lambda route:pending.append(route))
+        cursor.uncheck()
+        expect(status).to_have_text("Saving chart preferences…")
+        deadline=time.monotonic()+5
+        while not pending and time.monotonic()<deadline:page.wait_for_timeout(20)
+        assert len(pending)==1
+        receipt=post(alice,"chart-preferences",pending[0].request.post_data_json)
+        assert receipt.ok
+        page.locator("#logout").click()
+        expect(page.locator("#auth")).to_be_visible()
+        with page.expect_response(lambda r:r.url.endswith("/projects/chart-preferences")):
+            pending[0].fulfill(json=receipt.json())
+        expect(page.locator("#dockChartControls")).to_be_hidden()
+        expect(status).to_be_empty()
+        expect(page.locator("#dockChartMode")).to_have_value("independent")
+        page.unroute(path)
+        print("WORKSPACE CHART LINK PASS: observed candles, independent controls/zoom, project and owner isolation, stale receipt fence")
+
+
 def exercise_browser(pools,directory,root):
     cert=root/"ci-cert.pem";key=root/"ci-key.pem"
     subprocess.run(["openssl","req","-x509","-newkey","rsa:2048","-nodes","-days","1","-subj","/CN=127.0.0.1","-addext","subjectAltName=IP:127.0.0.1","-keyout",str(key),"-out",str(cert)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
@@ -52,6 +177,7 @@ def exercise_browser(pools,directory,root):
         assert server.started,"TLS fixture failed to start"
         with sync_playwright() as pw:
             browser=pw.chromium.launch(headless=True)
+            _workspace_chart_modes(browser,origin)
             ctx=browser.new_context(ignore_https_errors=True,viewport={"width":390,"height":844},is_mobile=True,has_touch=True)
             page=ctx.new_page()
             errors=[]
