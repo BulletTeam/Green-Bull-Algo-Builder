@@ -20,6 +20,7 @@ class LiveTickCache:
         self.connected = False
         self.batches = 0
         self.ticks = 0
+        self.superseded_ticks = 0
 
     def start(self):
         with self.lock:
@@ -40,24 +41,36 @@ class LiveTickCache:
             raise ValueError('invalid batch')
         prepared = {}
         for row in rows:
-            if row.get('execution_eligible') is not False:
+            if not isinstance(row, dict) or row.get('execution_eligible') is not False:
                 raise ValueError('invalid provenance')
-            key = (row['segment'], row.get('index'), row['token'])
+            segment, index, token = row.get('segment'), row.get('index'), row.get('token')
+            if (not isinstance(segment, str) or not segment or len(segment)>32
+                    or not isinstance(token, str) or not token or len(token)>64
+                    or (index is not None and (not isinstance(index,str) or not index or len(index)>128))):
+                raise ValueError('invalid tick identity')
+            key = (segment, index, token)
             prepared[key] = deepcopy(row)
         with self.lock:
             if not self.connected or generation != self.generation:
                 raise ValueError('inactive generation')
+            now = self.clock()
+            if type(received_ns) is not int or not 0 <= received_ns <= now:
+                raise ValueError('invalid receipt clock')
             if len(self.rows.keys() | prepared.keys()) > self.capacity:
                 self.connected = False
                 self.rows.clear()
                 raise ValueError('cache capacity exceeded')
-            now = self.clock()
-            if type(received_ns) is not int or not 0 <= received_ns <= now:
-                raise ValueError('invalid receipt clock')
-            self.rows.update((k, (received_ns, v)) for k, v in prepared.items())
+            # A delayed producer must not overwrite a newer local receipt.
+            # Multiple updates from the same receipt retain decoder order.
+            for key, value in prepared.items():
+                prior = self.rows.get(key)
+                if prior is not None and prior[0] > received_ns:
+                    self.superseded_ticks += 1
+                    continue
+                self.rows[key] = (received_ns, value)
             self.ticks += len(rows)
             self.batches += 1
-            self.latencies.append(self.clock() - received_ns)
+            self.latencies.append(now - received_ns)
 
     def latest(self, segment, token, max_age_ms, *, index=None):
         if type(max_age_ms) is not int or not 1 <= max_age_ms <= 60000:
@@ -77,7 +90,7 @@ class LiveTickCache:
             values = sorted(self.latencies)
             def percentile(p):
                 return values[(len(values)*p+99)//100-1]/1000000 if values else None
-            return {'batches': self.batches, 'ticks': self.ticks, 'sample_count': len(values),
+            return {'batches': self.batches, 'ticks': self.ticks, 'superseded_ticks': self.superseded_ticks, 'sample_count': len(values),
                     'receive_to_cache_p50_ms': percentile(50), 'receive_to_cache_p95_ms': percentile(95),
                     'receive_to_cache_p99_ms': percentile(99), 'connected': self.connected,
                     'cached_instruments': len(self.rows), 'execution_eligible': False}
