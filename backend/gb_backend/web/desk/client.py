@@ -328,7 +328,7 @@ $('profileShareGrant').onsubmit=e=>{
  if(confirm('Record the selected permissions? Data remains private until you separately publish each category.'))profileShareWrite('/grant',{recipient_id,categories});
 };
 
-function clear(){ epoch++;deskOwner=false;$('deskAdminOpen').hidden=true;closeDeskAdmin(false);clearProfileSharing();clearDerivativeArchive();clearMarketInspector();$('marketReferenceStatus').replaceChildren();clearGuardian();clearNotifications();clearLab(true);clearTradingRuns();portfolioGeneration++;portfolioMutation=null;clearPortfolioValuation();resetPortfolioEdit();$('holdingSave').disabled=false;$('watch').querySelector('button').disabled=false;for(const id of ['holdings','watchlist'])$(id).removeAttribute('aria-busy');$('portfolioStatus').textContent='Checking manual records…';$('portfolioRefresh').disabled=false;resetInstrumentFlow();clearChart();$('chartForm').reset();$('chartForm').hidden=true;$('chartAccount').replaceChildren();clearCentralSharing();clearRouting();invalidateConnections();$('brokerProfile').reset();$('brokerProfile').hidden=true;$('profileSelect').replaceChildren();clearGroww();$('growwSelect').replaceChildren();$('growwValuationExchange').value='';$('growwFetch').hidden=true;stopKotakUI();for(const id of ['login','signup','invite','holding','watch','brokerToken','assignBroker','kotakFetch','safetyForm'])$(id).reset();for(const id of ['holdings','watchlist','brokers','brokerSelect'])$(id).replaceChildren();$('intentJournal').replaceChildren();$('safety').replaceChildren();$('safetySelect').replaceChildren();$('safetyForm').hidden=true;$('kotakResult').replaceChildren();$('kotakSelect').replaceChildren();$('kotakFetch').hidden=true;$('auth').hidden=false;$('workspace').hidden=true;$('admin').hidden=true;$('users').replaceChildren();$('marketStatus').replaceChildren();$('imports').replaceChildren();$('history').replaceChildren();$('inviteResult').textContent='';$('principal').textContent='';$('next').hidden=true;cursor=null; }
+function clear(){ epoch++;deskOwner=false;$('deskAdminOpen').hidden=true;$('deskSettings').open=false;closeDeskAdmin(false);clearProfileSharing();clearDerivativeArchive();clearMarketInspector();$('marketReferenceStatus').replaceChildren();clearGuardian();clearNotifications();clearLab(true);clearTradingRuns();portfolioGeneration++;portfolioMutation=null;clearPortfolioValuation();resetPortfolioEdit();$('holdingSave').disabled=false;$('watch').querySelector('button').disabled=false;for(const id of ['holdings','watchlist'])$(id).removeAttribute('aria-busy');$('portfolioStatus').textContent='Checking manual records…';$('portfolioRefresh').disabled=false;resetInstrumentFlow();clearChart();$('chartForm').reset();$('chartForm').hidden=true;$('chartAccount').replaceChildren();clearCentralSharing();clearRouting();invalidateConnections();$('brokerProfile').reset();$('brokerProfile').hidden=true;$('profileSelect').replaceChildren();clearGroww();$('growwSelect').replaceChildren();$('growwValuationExchange').value='';$('growwFetch').hidden=true;stopKotakUI();for(const id of ['login','signup','invite','holding','watch','brokerToken','assignBroker','kotakFetch','safetyForm'])$(id).reset();for(const id of ['holdings','watchlist','brokers','brokerSelect'])$(id).replaceChildren();$('intentJournal').replaceChildren();$('safety').replaceChildren();$('safetySelect').replaceChildren();$('safetyForm').hidden=true;$('kotakResult').replaceChildren();$('kotakSelect').replaceChildren();$('kotakFetch').hidden=true;$('auth').hidden=false;$('workspace').hidden=true;$('admin').hidden=true;$('users').replaceChildren();$('marketStatus').replaceChildren();$('imports').replaceChildren();$('history').replaceChildren();$('inviteResult').textContent='';$('principal').textContent='';$('next').hidden=true;cursor=null; }
 function node(tag,text){const e=document.createElement(tag);e.textContent=text;return e;}
 let tradingRevision=0,tradingTemplates=[],tradingWarmup=false,tradingStarting=false,tradingCapacity=null;
 let libraryRevision=0,libraryBusy=false;
@@ -1252,17 +1252,18 @@ async function refresh(){
  if(gen===epoch)await intentJournal();
  if(gen===epoch)await refreshTradingRuns();
 }
-function closeDeskAdmin(returnToWorkspace){
+function closeDeskAdmin(focusSettings){
  $('admin').hidden=true;$('deskAdminOpen').setAttribute('aria-expanded','false');
  clearTimeout(guardianTimer);guardianTimer=null;
- if(returnToWorkspace&&!$('workspace').hidden){
+ if(focusSettings&&deskOwner&&$('deskSettings').open&&!$('workspace').hidden){
   $('deskAdminOpen').focus({preventScroll:true});
-  $('deskNavigation').scrollIntoView({block:'start'});
+  $('deskAdminOpen').scrollIntoView({block:'nearest'});
  }
 }
 $('deskAdminClose').onclick=()=>closeDeskAdmin(true);
+$('deskSettings').addEventListener('toggle',()=>{if(!$('deskSettings').open)closeDeskAdmin(false);});
 $('deskAdminOpen').onclick=async()=>{
- if(!deskOwner||$('workspace').hidden)return;
+ if(!deskOwner||$('workspace').hidden||!$('deskSettings').open)return;
  if(!$('admin').hidden){closeDeskAdmin(false);return;}
  const gen=epoch,active=()=>gen===epoch&&deskOwner&&!$('admin').hidden;
  $('admin').hidden=false;$('deskAdminOpen').setAttribute('aria-expanded','true');
