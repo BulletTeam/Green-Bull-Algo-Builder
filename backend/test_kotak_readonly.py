@@ -127,3 +127,22 @@ class Tests(unittest.TestCase):
         self.assertEqual(report["coverage"]["orders"],"not_fetched")
         self.assertFalse(report["execution_eligible"])
         self.assertNotIn("private-fixture",str(report))
+
+
+    def test_normalized_books_preserve_scope_and_failure_not_empty(self):
+        from kotak_portfolio_report import portfolio_totals
+        holding={"symbol":"TEST","exchangeSegment":"nse_cm","quantity":2,"averagePrice":10,"mktValue":24}
+        self.s.request.side_effect=[Response({"data":[holding]}),
+            Response({"stat":"Ok","stCode":200,"data":[]}),Response({},401)]
+        report=k.fetch_reports(self.s,"https://cis.kotaksecurities.com",{})
+        self.assertEqual(self.s.request.call_count,3)
+        self.assertFalse(report["complete"])
+        self.assertEqual(report["coverage"]["positions"],"reported")
+        self.assertEqual(report["coverage"]["orders"],"unavailable")
+        self.assertEqual(report["coverage"]["trades"],"not_fetched")
+        self.assertFalse(report["execution_eligible"])
+        report["provider"]="kotak"
+        totals=portfolio_totals(report)
+        self.assertEqual(totals["holding_market_value"]["value"],"24")
+        self.assertFalse(totals["account_identity_verified"])
+        self.assertIsNone(totals["account_total_pnl"])
