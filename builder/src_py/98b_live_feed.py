@@ -506,6 +506,13 @@ def live_selftest(inst, provider="upstox"):
     """সাবধানী কানেকশন টেস্ট: প্রতিটি ধাপের status ও কয়টা বার এল — সমস্যা হলে এই আউটপুট পাঠান।"""
     out = []
 
+    def status_code(value):
+        return str(value) if type(value) is int and 100<=value<=599 else "unavailable"
+
+    def summary():
+        return {"checks":out,"all_ok":bool(out) and all(c["ok"] for c in out),
+                "scope":"read_only_connectivity","execution_eligible":False,"live_orders_enabled":False}
+
     def ck(name, ok, detail):
         out.append({"name": name, "ok": bool(ok), "detail": detail})
     try:
@@ -513,7 +520,7 @@ def live_selftest(inst, provider="upstox"):
         has = feed.has_token()
         ck("ব্রোকার টোকেন", has, "প্রোফাইল/টোকেন-ফাইলে পাওয়া গেছে" if has else "নেই — নির্বাচিত ব্রোকারের প্রোফাইল যাচাই করুন")
         if not has:
-            return {"checks": out, "all_ok": False}
+            return summary()
         state = LiveState(feed, inst, 0, 0)
         if getattr(feed, "strict_complete", False) is True:
             minute = ist_now()[0]
@@ -522,12 +529,12 @@ def live_selftest(inst, provider="upstox"):
 
         st, rows = feed.spot_today(state.key)
         rows = paper_feed_rows(rows, ist_now()[0])
-        spot_ok = st == 200 and bool(rows)
+        spot_ok = type(st) is int and st == 200 and bool(rows)
         ck("স্পট আজকের ১-মিনিট ক্যান্ডেল", spot_ok,
-           "status %s, %d বার%s" % (st, len(rows), (", শেষ " + hm_str(rows[-1][0]) + " IST") if rows else ""))
+           "status %s, %d বার%s" % (status_code(st), len(rows), (", শেষ " + hm_str(rows[-1][0]) + " IST") if rows else ""))
         st, cons = feed.contracts(state.key)
-        ck("চলতি অপশন কন্ট্র্যাক্ট তালিকা", st == 200 and bool(cons), "status %s, %d কন্ট্র্যাক্ট" % (st, len(cons)))
-        if st == 200 and cons:
+        ck("চলতি অপশন কন্ট্র্যাক্ট তালিকা", type(st) is int and st == 200 and bool(cons), "status %s, %d কন্ট্র্যাক্ট" % (status_code(st), len(cons)))
+        if type(st) is int and st == 200 and cons:
             state.select_contracts(cons, ist_now()[0] // 1440)
             ck("এক্সপায়ারি", True, state.expiry.isoformat())
         calls = [k for k in state.contracts or {} if k[0] == "CE" and math.isfinite(k[1])]
@@ -536,12 +543,12 @@ def live_selftest(inst, provider="upstox"):
             strike = min(calls, key=lambda k: abs(k[1] - rows[-1][4]))
             st, bars = feed.option_today(state.contracts[strike][0])
             bars = paper_feed_rows(bars, ist_now()[0])
-            ck(name, st == 200 and bool(bars), "%s স্ট্রাইক %s: status %s, %d বার%s" %
-               (state.expiry, strike[1], st, len(bars), (", শেষ " + hm_str(bars[-1][0]) + " IST") if bars else ""))
+            ck(name, type(st) is int and st == 200 and bool(bars), "%s স্ট্রাইক %s: status %s, %d বার%s" %
+               (state.expiry, strike[1], status_code(st), len(bars), (", শেষ " + hm_str(bars[-1][0]) + " IST") if bars else ""))
         else:
             ck(name, False, "আজকের স্পট বা নির্বাচিত এক্সপায়ারির কল কন্ট্র্যাক্ট পাওয়া যায়নি")
-    except Exception as e:
-        ck("ত্রুটি", False, "%s: %s" % (type(e).__name__, e))
-    return {"checks": out, "all_ok": all(c["ok"] for c in out)}
+    except Exception:
+        ck("ত্রুটি", False, "নির্বাচিত ফিডের সংযোগ বা ডেটা যাচাই করা যায়নি")
+    return summary()
 
 
