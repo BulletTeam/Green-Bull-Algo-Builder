@@ -344,8 +344,14 @@ class TradingMixin:
 
     def lab_execution_quality(self,token,body):
         from gb_backend.ai.market_workbench import execution_quality
-        chart=self.bound_paper_chart(token,{'run_id':body['run_id']})
-        return execution_quality(chart,body['reference_prices'])
+        from pg_paper_checkpoints import read_chart
+        from .run_diagnostics import read_owner_execution_timing
+        run_id=uid(body["run_id"])
+        with self.workspace(token) as (c,owner):
+            chart=read_chart(c,owner,run_id)
+            timing=(read_owner_execution_timing(c,owner,run_id,chart["execution_evidence"])
+                    if chart["execution_mode"]=="live" else None)
+        return execution_quality(chart,body["reference_prices"],timing_receipt=timing)
 
     def bound_paper_run(self,token,run_id):
         from pg_paper_checkpoints import read_run

@@ -519,6 +519,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
                          or (method=='market_inspection' and set(body)==keys|{'index_source'})
                          or (method=='lab_data' and keys<=set(body)<=keys|{'benchmark','book'} and body.get('kind')=='portfolio')
                          or (method=='groww_snapshot' and set(body)==keys|{'valuation_exchange'})
+                         or (method=='preview_order' and keys<=set(body)<=keys|{'protection','asset_kind'})
                          or (method=='save_safety_policy' and set(body)==keys|{'max_account_gross','max_daily_loss','daily_cost_reserve','max_spread_bps'})
                          or (method=='paper_feed_probe' and keys<=set(body)<=keys|{'source_role','route_override'}))
                 if not allowed:return response({'error':'invalid_request'},400)

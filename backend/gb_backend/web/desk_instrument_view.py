@@ -20,14 +20,23 @@ INSTRUMENT_HTML = """
 <div id="advancedChartMount"></div>
 <div id="advancedRunPanel" hidden><p id="advancedRunStatus" role="status"></p><button id="advancedRunRefresh" type="button">Refresh checkpoint</button><div id="advancedRunChart"></div><div id="advancedRunMarkers"></div><div id="runStreamPanel"><h3>Groww market observations</h3><p>One-minute observed candles, internal one-second OHLC. Not a complete tick tape, not execution prices or fills.</p><button id="runStreamStart" type="button">Start market observations</button><button id="runStreamStop" type="button" disabled>Stop observations</button><p id="runStreamStatus" role="status"></p><div id="runStreamChart"></div></div></div>
 <div id="advancedTradeActions" class="trade-actions"><button id="advancedSell" class="sell-ticket" type="button">Sell</button><button id="advancedBuy" class="buy-ticket" type="button">Buy</button></div></section>
-<section id="orderTicket" hidden><button id="ticketBack" type="button">← Back</button><h2 id="ticketTitle"></h2><p id="ticketIdentity"></p>
+<dialog id="orderTicket" aria-labelledby="ticketTitle"><button id="ticketBack" type="button">Close order popup</button><h2 id="ticketTitle"></h2><p id="ticketIdentity"></p>
 <p>Cash limit-order illustration only. Not a paper fill, live order, or verified instrument. No order is sent to a broker.</p>
-<form id="ticketForm"><label>Execution broker account<select id="ticketAccount" required></select></label>
+<form id="ticketForm"><label>Symbol<input id="ticketSymbol" maxlength="32" required></label>
+<label>Exchange<select id="ticketExchange" required><option value="">Choose exchange</option><option>NSE</option><option>BSE</option></select></label>
+<label>Instrument type<select id="ticketKind"><option value="cash">Cash</option><option value="index">Index</option><option value="option">Option</option><option value="future">Future</option><option value="premium">Option premium</option></select></label>
+<label>Side<select id="ticketSide" required><option value="">Choose side</option><option value="buy">Buy</option><option value="sell">Sell</option></select></label>
+<label>Execution broker account<select id="ticketAccount" required></select></label>
 <label>Mode<input value="Preview only" readonly></label><label>Order type<input value="Cash limit" readonly></label>
 <label>Quantity<input id="ticketQuantity" type="number" min="1" max="999999999" step="1" required></label>
 <label>Limit price (INR)<input id="ticketPrice" inputmode="decimal" required pattern="[0-9]{1,14}(\\.[0-9]{1,6})?"></label>
+<label>Stop-loss price<input id="ticketStopLoss" inputmode="decimal" maxlength="21" pattern="[0-9]{1,14}(\\.[0-9]{1,6})?"></label>
+<label>Target 1 price<input id="ticketTarget1" inputmode="decimal" maxlength="21" pattern="[0-9]{1,14}(\\.[0-9]{1,6})?"></label>
+<label>Target 2 price<input id="ticketTarget2" inputmode="decimal" maxlength="21" pattern="[0-9]{1,14}(\\.[0-9]{1,6})?"></label>
+<label>Trailing stop distance<input id="ticketTrail" inputmode="decimal" maxlength="21" pattern="[0-9]{1,14}(\\.[0-9]{1,6})?"></label>
+<label>Break-even trigger price<input id="ticketBreakEven" inputmode="decimal" maxlength="21" pattern="[0-9]{1,14}(\\.[0-9]{1,6})?"></label>
 <button id="ticketPreview" type="submit">Review preview</button></form>
-<div id="ticketResult" role="status"></div></section>
+<div id="ticketResult" role="status"></div></dialog>
 """
 INSTRUMENT_CSS = """
 .research-header h2{margin:4px 0}.research-header p{margin:6px 0;color:#a8b2c6}.research-header strong{font-size:30px;color:#e7f4ea}.research-row{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}.research-nav{display:flex;gap:8px;overflow-x:auto;padding:12px 0}.research-nav a{white-space:nowrap;color:#adebc7;text-decoration:none;background:#20342c;border-radius:7px;padding:7px 10px;font-size:13px}.research-card{background:#171e29;border:1px solid #343e50;border-radius:10px;padding:12px;margin:12px 0}.research-card h3{margin:0 0 8px;font-size:17px}.research-card p{color:#b6c1d2;font-size:13px;line-height:1.5}.ai-research{border-color:#326f60;background:#142b29}.research-state{font-size:12px;color:#c2d2cd}.research-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.research-metric{background:#111721;border-radius:8px;padding:9px;overflow-wrap:anywhere}.research-metric span{font-size:11px;color:#a8b2c6;display:block}.research-metric strong{font-size:16px}#researchMini svg{display:block;width:100%;height:auto;touch-action:pan-y}#researchCrosshair{min-height:32px;font-size:12px;color:#b6c1d2}.research-range{font-size:12px;padding:6px 10px}#instrumentHome .trade-actions{position:sticky;bottom:0;background:#111721;padding:6px 0;border-top:1px solid #394052}
@@ -43,7 +52,11 @@ INSTRUMENT_CSS = """
 #advancedRunChart canvas,#runStreamChart canvas{display:block;max-width:100%}
 #advancedRunChart table{max-width:100%;overflow-wrap:normal}
 #advancedRunChart input[type=range]{min-width:0;max-width:100%}
-#workspace.instrument-open>:not(#principal):not(#logout):not(#logoutAll){display:none!important}#workspace.instrument-open~#admin{display:none!important}#ticketResult{overflow-wrap:anywhere}#instrumentHome,#instrumentAdvanced,#orderTicket{background:#111721;border-color:#394052}
+#workspace.instrument-open>:not(#principal):not(#logout):not(#logoutAll){display:none!important}#workspace.instrument-open~#admin{display:none!important}#ticketResult{overflow-wrap:anywhere}
+#orderTicket{box-sizing:border-box;width:min(32rem,calc(100% - 24px));max-height:calc(100vh - 24px);overflow:auto;color:#eaf1f7;border:1px solid #394052;border-radius:12px;padding:16px}
+#orderTicket::backdrop{background:#000a}
+@media(max-width:600px){#orderTicket{width:100%;max-width:100%;margin:auto auto 0;border-radius:18px 18px 0 0;max-height:calc(100dvh - 12px);padding-bottom:max(16px,env(safe-area-inset-bottom))}}#ticketForm{display:grid;gap:8px;grid-template-columns:repeat(auto-fit,minmax(125px,1fr))}
+#ticketForm label{min-width:0}#ticketForm input,#ticketForm select{width:100%;min-width:0;box-sizing:border-box}#instrumentHome,#instrumentAdvanced,#orderTicket{background:#111721;border-color:#394052}
 """
 INSTRUMENT_CSS += """
 #researchPatterns{position:relative;z-index:0;isolation:isolate;min-width:0;max-width:100%;overflow-wrap:anywhere}
@@ -129,8 +142,8 @@ function tbl(headers,rows){
 _run_renderer = ("(() => {"+_payoff_view+_payoff_asset.read_text(encoding="utf-8")
                  +"\nreturn {drawPayoff,impliedCloseIV};})()") if _payoff_asset.is_file() else "null"
 INSTRUMENT_JS = "const runPayoffTools="+_run_renderer+";const drawRunPayoff=runPayoffTools?.drawPayoff;\n" + r"""
-let instrumentSelection=null,ticketSide=null,ticketOrigin='home',ticketRevision=0,instrumentAccounts=[],instrumentHoldings=[],instrumentRouting=null;
-const instrumentPages=['instrumentHome','instrumentAdvanced','orderTicket'];
+let instrumentSelection=null,ticketScope=null,ticketRevision=0,instrumentAccounts=[],instrumentHoldings=[],instrumentRouting=null;
+const instrumentPages=['instrumentHome','instrumentAdvanced'];
 let researchRevision=0,researchData=null,researchRange=60;
 let storedRenderer=null,storedLayout=null,storedSaveBusy=false;
 function clearStoredHistory(){
@@ -283,7 +296,8 @@ async function loadInstrumentResearch(useWarm=false){
   const r=warmed&&!warmed.error?warmed.value:await api('/api/workspace/instrument/research',selection);
   if(gen!==epoch||rev!==researchRevision)return;
   if(r.symbol!==selection.symbol||r.exchange!==selection.exchange||r.live!==false||r.execution_eligible!==false)throw Error('Invalid research scope');
-  researchData=r;$('researchStatus').textContent=r.status.replaceAll('_',' ')+' · '+r.bars.length+' stored daily observations · Not live';
+  researchData=r;updateOrderTicketChartReference();
+  $('researchStatus').textContent=r.status.replaceAll('_',' ')+' · '+r.bars.length+' stored daily observations · Not live';
   $('researchAIStatus').textContent='AI not connected · '+r.bars.length+' stored observations available for research; no live analysis.';
   $('researchDetails').append(node('p','Exchange: '+r.exchange+' · Symbol: '+r.symbol),node('p','Catalog ISIN: '+(r.instrument?.isin||'Unavailable')),node('p','Source: stored Yahoo daily OHLCV. Corporate actions, session coverage and broker token mapping not verified.'));
   if(r.bars.length){const last=r.bars.at(-1);$('researchPrice').textContent='₹'+last.close;$('researchDate').textContent='Stored close · '+last.day+' · fetched '+last.fetched_at;}
@@ -324,15 +338,29 @@ $('researchCompareForm').onsubmit=async e=>{
 $('researchRefresh').onclick=loadInstrumentResearch;
 for(const btn of document.querySelectorAll('.research-range'))btn.onclick=()=>{researchRange=Number(btn.dataset.bars);researchChart();};
 
-function hideInstrumentPages(){for(const id of instrumentPages)$(id).hidden=true;}
+let ticketPreviewController=null,ticketPreviewTimer=null,ticketPreviewCache=null;
+const ticketPreviewTTL=1500;
+function invalidateTicketPreview(){
+ ticketRevision++;clearTimeout(ticketPreviewTimer);ticketPreviewTimer=null;ticketPreviewCache=null;
+ if(ticketPreviewController){ticketPreviewController.abort();ticketPreviewController=null;}
+}
+function closeOrderTicket(){
+ invalidateTicketPreview();ticketScope=null;
+ const dialog=$('orderTicket');
+ if(dialog.open)dialog.close();
+ $('ticketForm').reset();$('ticketResult').replaceChildren();$('ticketAccount').replaceChildren();
+ $('ticketTitle').textContent='';$('ticketIdentity').textContent='';
+}
+function hideInstrumentPages(){closeOrderTicket();for(const id of instrumentPages)$(id).hidden=true;}
 function restoreChartMount(){if($('chartDiagnostic').parentElement!==$('chartOriginalMount'))$('chartOriginalMount').append($('chartDiagnostic'));}
 function resetInstrumentFlow(){
- clearInstrumentWarm();clearRunChart();resetGB();clearResearch();ticketRevision++;instrumentSelection=null;ticketSide=null;ticketOrigin='home';instrumentAccounts=[];instrumentHoldings=[];instrumentRouting=null;
+ clearInstrumentWarm();clearRunChart();resetGB();clearResearch();ticketRevision++;instrumentSelection=null;ticketScope=null;instrumentAccounts=[];instrumentHoldings=[];instrumentRouting=null;
  hideInstrumentPages();restoreChartMount();$('workspace').classList.remove('instrument-open');$('ticketForm').reset();$('ticketAccount').replaceChildren();
  for(const id of ['instrumentTitle','instrumentIdentity','instrumentHolding','advancedTitle','ticketTitle','ticketIdentity','ticketResult'])$(id).replaceChildren();
 }
 function updateInstrumentContext(holdings,accounts,routing){
  instrumentHoldings=holdings.slice();instrumentAccounts=accounts.slice();instrumentRouting=routing;
+ if($('orderTicket').open){populateTicketAccounts($('ticketAccount').value);scheduleTicketPreview();}
 }
 function showInstrumentPage(id){
  if(!instrumentSelection||$('workspace').hidden)return;
@@ -346,7 +374,7 @@ function showInstrumentPage(id){
 function openInstrument(item){
  if($('workspace').hidden)return;
  resetGB();
- clearChart();clearResearch();$('chartForm').reset();instrumentSelection={symbol:item.symbol,exchange:item.exchange};ticketSide=null;
+ clearChart();clearResearch();$('chartForm').reset();instrumentSelection={symbol:item.symbol,exchange:item.exchange};
  $('instrumentTitle').textContent=item.symbol;$('instrumentIdentity').textContent=item.exchange+' · Unverified symbol';
  const h=instrumentHoldings.find(x=>x.symbol===item.symbol&&x.exchange===item.exchange);
  $('instrumentHolding').textContent=h?'Manual quantity '+h.quantity+' · Average ₹'+h.average_price:'No manual holding recorded';
@@ -357,18 +385,33 @@ function instrumentLink(item,generation){
  for(const event of ['pointerenter','focus','pointerdown'])btn.addEventListener(event,()=>warmInstrument(item,generation));
  btn.onclick=()=>{if(generation===epoch)openInstrument(item);};return btn;
 }
-function backToWorkspace(){clearRunChart();resetGB();clearResearch();clearChart();ticketRevision++;hideInstrumentPages();restoreChartMount();$('workspace').classList.remove('instrument-open');instrumentSelection=null;ticketSide=null;$('ticketForm').reset();$('ticketResult').replaceChildren();}
-function openTicket(side,origin){
- if(!instrumentSelection||!['buy','sell'].includes(side))return;
- ticketSide=side;ticketOrigin=origin;$('ticketForm').reset();$('ticketResult').replaceChildren();
- $('ticketTitle').textContent=(side==='buy'?'Buy':'Sell')+' · '+instrumentSelection.symbol;
- $('ticketIdentity').textContent=instrumentSelection.exchange+' · Cash limit preview';
- const sel=$('ticketAccount');sel.replaceChildren();const empty=node('option','Select assigned execution account');empty.value='';sel.append(empty);
+function backToWorkspace(){clearRunChart();resetGB();clearResearch();clearChart();ticketRevision++;hideInstrumentPages();restoreChartMount();$('workspace').classList.remove('instrument-open');instrumentSelection=null;}
+function populateTicketAccounts(preferred){
+ const sel=$('ticketAccount');sel.replaceChildren();
+ const empty=node('option','Select assigned execution account');empty.value='';sel.append(empty);
  for(const a of instrumentAccounts){const option=node('option',a.provider+' · '+a.account);option.value=a.id;sel.append(option);}
- const preferred=instrumentRouting?.execution_account_id;
- if(instrumentAccounts.some(a=>a.id===preferred))sel.value=preferred;
+ if(preferred&&instrumentAccounts.some(a=>a.id===preferred))sel.value=preferred;
  $('ticketPreview').disabled=!instrumentAccounts.length;
- showInstrumentPage('orderTicket');
+}
+function openTicket(side=null){
+ if($('workspace').hidden||(side!==null&&!['buy','sell'].includes(side)))return;
+ closeOrderTicket();
+ ticketScope=instrumentSelection?{...instrumentSelection,kind:'cash'}:
+   runChartSelection?{symbol:runChartSelection.instrument,exchange:'NSE',kind:'index'}:null;
+ const symbol=$('ticketSymbol'),exchange=$('ticketExchange'),kind=$('ticketKind');
+ symbol.readOnly=!!ticketScope;exchange.disabled=!!ticketScope;kind.disabled=!!ticketScope;
+ symbol.value=ticketScope?.symbol||'';exchange.value=ticketScope?.exchange||'';kind.value=ticketScope?.kind||'cash';
+ $('ticketSide').value=side||'';
+ $('ticketTitle').textContent=ticketScope&&side?(side==='buy'?'Buy':'Sell')+' · '+ticketScope.symbol:'Order setup';
+ populateTicketAccounts(instrumentRouting?.execution_account_id);
+ $('orderTicket').showModal();updateOrderTicketChartReference();scheduleTicketPreview();
+}
+function updateOrderTicketChartReference(){
+ if(!$('orderTicket').open)return;
+ const chartClose=(researchData?.symbol===ticketScope?.symbol&&researchData?.exchange===ticketScope?.exchange)
+  ?researchData?.bars?.at(-1):null;
+ $('ticketIdentity').textContent=ticketScope?ticketScope.exchange+' · '+ticketScope.kind+' · '+
+     (chartClose?'Stored chart close ₹'+chartClose.close+' ('+chartClose.day+'); not a live quote.':'No quoted price inferred.'):'Choose the exact instrument and broker account.';
 }
 let runChartSelection=null,runChartRevision=0,runChartRenderer=null,runChartTimer=null;
 let runStreamRevision=0,runStreamTimer=null,runStreamRenderer=null,runChartRoute=null;
@@ -770,20 +813,58 @@ $('advancedRunRefresh').onclick=readRunChart;
 $('instrumentBack').onclick=backToWorkspace;
 $('instrumentExpand').onclick=()=>showInstrumentPage('instrumentAdvanced');
 $('advancedBack').onclick=()=>{if(runChartSelection)backToWorkspace();else showInstrumentPage('instrumentHome');};
-for(const [id,side,origin] of [['instrumentBuy','buy','home'],['instrumentSell','sell','home'],['advancedBuy','buy','advanced'],['advancedSell','sell','advanced']])$(id).onclick=()=>openTicket(side,origin);
-$('ticketBack').onclick=()=>{ticketSide=null;$('ticketForm').reset();$('ticketResult').replaceChildren();showInstrumentPage(ticketOrigin==='advanced'?'instrumentAdvanced':'instrumentHome');};
-$('ticketForm').oninput=()=>{ticketRevision++;$('ticketResult').replaceChildren();$('ticketPreview').disabled=!instrumentAccounts.length;};
-$('ticketForm').onsubmit=async e=>{
- e.preventDefault();if(!instrumentSelection||!ticketSide||$('orderTicket').hidden||$('workspace').hidden)return;
- const gen=epoch,rev=++ticketRevision,btn=$('ticketPreview'),side=ticketSide;
- const body={account_id:$('ticketAccount').value,symbol:instrumentSelection.symbol,exchange:instrumentSelection.exchange,side,quantity:Number($('ticketQuantity').value),limit_price:$('ticketPrice').value};
- btn.disabled=true;$('ticketResult').textContent='Checking preview…';
+for(const [id,side] of [['instrumentBuy','buy'],['instrumentSell','sell'],['advancedBuy','buy'],['advancedSell','sell']])$(id).onclick=()=>openTicket(side);
+$('ticketBack').onclick=closeOrderTicket;
+$('orderTicket').addEventListener('cancel',e=>{e.preventDefault();closeOrderTicket();});
+const ticketProtectionFields={stop_loss:'ticketStopLoss',target1:'ticketTarget1',target2:'ticketTarget2',
+ trail_distance:'ticketTrail',break_even_trigger:'ticketBreakEven'};
+function ticketPreviewRequest(){
+ const form=$('ticketForm'),asset=ticketScope?.kind||$('ticketKind').value;
+ if(!$('orderTicket').open||$('workspace').hidden||asset!=='cash'||!form.checkValidity())return null;
+ const account=$('ticketAccount').value,side=$('ticketSide').value;
+ const symbol=ticketScope?.symbol||$('ticketSymbol').value.trim().toUpperCase(),exchange=ticketScope?.exchange||$('ticketExchange').value;
+ if(!['buy','sell'].includes(side)||!symbol||!['NSE','BSE'].includes(exchange)||!instrumentAccounts.some(a=>a.id===account))return null;
+ return {account_id:account,symbol,exchange,side,quantity:Number($('ticketQuantity').value),limit_price:$('ticketPrice').value.trim(),asset_kind:asset,
+  protection:Object.fromEntries(Object.entries(ticketProtectionFields).map(([key,id])=>[key,$(id).value.trim()||null]))};
+}
+function paintTicketPreview(result){
+ const panel=$('ticketResult');
+ panel.replaceChildren(node('p','Illustrative gross value ₹'+result.gross_value),node('p',result.safety.configured_limits_pass?'Configured quantity/gross checks passed':'Configured risk checks blocked'),
+  node('p','Policy: '+(result.safety.policy_blockers.join(', ')||'No configured-limit blocker')),node('p','Execution blocked: '+result.safety.execution_blockers.join(', ')),node('p','Not sent to broker'));
+ if(result.protection_preview){
+  const names={stop_loss:'Stop-loss',target1:'Target 1',target2:'Target 2',trail_distance:'Trailing distance',break_even_trigger:'Break-even trigger'};
+  const configured=Object.entries(names).filter(([k])=>result.protection_preview[k]!=null)
+   .map(([k,name])=>name+' ₹'+result.protection_preview[k]);
+  if(configured.length)panel.append(node('p','Reviewed settings (not placed): '+configured.join(' · ')));
+ }
+}
+async function fetchTicketPreview(){
+ clearTimeout(ticketPreviewTimer);ticketPreviewTimer=null;
+ const body=ticketPreviewRequest();if(!body)return;
+ const gen=epoch,rev=ticketRevision,key=JSON.stringify(body),button=$('ticketPreview');
+ if(ticketPreviewCache?.key===key&&performance.now()-ticketPreviewCache.at<ticketPreviewTTL){
+  paintTicketPreview(ticketPreviewCache.result);return;
+ }
+ if(ticketPreviewController)return;
+ const controller=new AbortController();ticketPreviewController=controller;
+ $('ticketResult').textContent='Checking read-only preview…';
  try{
-  const result=await api('/api/workspace/orders/preview',body);
-  if(gen!==epoch||rev!==ticketRevision||$('orderTicket').hidden)return;
-  if(result.live_orders_enabled!==false||result.safety.execution_eligible!==false||result.symbol!==body.symbol||result.exchange!==body.exchange||result.side!==body.side||result.account_id!==body.account_id){throw Error('Unexpected preview response');}
-  $('ticketResult').replaceChildren(node('p','Illustrative gross value ₹'+result.gross_value),node('p',result.safety.configured_limits_pass?'Configured quantity/gross checks passed':'Configured risk checks blocked'),node('p','Policy: '+(result.safety.policy_blockers.join(', ')||'No configured-limit blocker')),node('p','Execution blocked: '+result.safety.execution_blockers.join(', ')),node('p','Not sent to broker'));
- }catch(e){if(gen===epoch&&rev===ticketRevision)$('ticketResult').textContent=e.message;}
- finally{if(gen===epoch&&rev===ticketRevision)btn.disabled=false;}
-};
+  const result=await api('/api/workspace/orders/preview',body,controller.signal);
+  if(gen!==epoch||rev!==ticketRevision||!$('orderTicket').open||ticketPreviewController!==controller)return;
+  if(result.live_orders_enabled!==false||result.safety.execution_eligible!==false||result.symbol!==body.symbol||result.exchange!==body.exchange||
+     result.side!==body.side||result.account_id!==body.account_id||(Object.values(body.protection).some(Boolean)&&!result.protection_preview)){
+   throw Error('Unexpected preview response');}
+  ticketPreviewCache={key,result,at:performance.now()};paintTicketPreview(result);
+ }catch(e){if(gen===epoch&&rev===ticketRevision&&ticketPreviewController===controller)$('ticketResult').textContent=e.message;}
+ finally{if(ticketPreviewController===controller){ticketPreviewController=null;if($('orderTicket').open)button.disabled=!ticketPreviewRequest();}}
+}
+function scheduleTicketPreview(){
+ invalidateTicketPreview();$('ticketResult').replaceChildren();const asset=ticketScope?.kind||$('ticketKind').value;
+ if(asset!=='cash')$('ticketResult').textContent='This instrument type needs a verified broker contract route. Cash fallback is blocked.';
+ const body=ticketPreviewRequest();$('ticketPreview').disabled=!body;
+ if(body)ticketPreviewTimer=setTimeout(fetchTicketPreview,180);
+}
+$('ticketForm').addEventListener('input',scheduleTicketPreview);
+$('ticketForm').addEventListener('change',scheduleTicketPreview);
+$('ticketForm').onsubmit=e=>{e.preventDefault();fetchTicketPreview();};
 """

@@ -19,6 +19,38 @@ from .shared import (
 from ..reliability.stress import STRESS_MODES, stress_gate
 
 
+_PROTECTION_FIELDS = ("stop_loss", "target1", "target2", "trail_distance", "break_even_trigger")
+
+
+def _protection_preview(proposal, side, limit):
+    """Validate a non-executable cash preview using the ticket's exact limit."""
+    if not isinstance(proposal, dict) or set(proposal) != set(_PROTECTION_FIELDS):
+        raise Denied("invalid_protection")
+    def number(value):
+        if value is None:
+            return None
+        try:
+            return positive(value)
+        except Denied:
+            raise Denied("invalid_protection") from None
+    parsed = {name: number(proposal[name]) for name in _PROTECTION_FIELDS}
+    stop, first, second, trail, breakeven = (parsed[name] for name in _PROTECTION_FIELDS)
+    # A buy's adverse side is lower; a sell reverses that relation.
+    def favorable(price, entry):
+        return price > entry if side == "buy" else price < entry
+    if ((stop is not None and not favorable(limit, stop))
+            or any(price is not None and not favorable(price, limit) for price in (first, second, breakeven))
+            or (second is not None and (first is None or not favorable(second, first)))
+            or (trail is not None and trail >= limit)):
+        raise Denied("invalid_protection")
+    def decimal_string(value):
+        if value is None:
+            return None
+        fixed = format(value, "f")
+        return fixed.rstrip("0").rstrip(".") if "." in fixed else fixed
+    return {name: decimal_string(value) for name, value in parsed.items()}
+
+
 class ExecutionMixin:
     def stress_policies(self,token):
         with self.workspace(token) as (c,u):
@@ -103,7 +135,13 @@ class ExecutionMixin:
 
     def preview_order(self, token, body):
         with self.workspace(token) as (connection, owner):
-            return self._preview_order(connection,owner,body)
+            if body.get("asset_kind", "cash") != "cash":
+                raise Denied("unsupported_asset_kind")
+            preview = self._preview_order(connection,owner,body)
+            if "protection" in body:
+                preview["protection_preview"] = _protection_preview(
+                    body["protection"], preview["side"], Decimal(preview["limit_price"]))
+            return preview
 
 
     def _preview_order(self,connection,owner,body):
