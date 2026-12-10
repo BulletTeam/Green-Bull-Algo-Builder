@@ -14626,6 +14626,7 @@ class PaperReplayStore:
 
 
 REPLAY_STORE = None
+REPLAY_STOPPING = False
 
 
 def replay_dataset_digest(D):
@@ -14683,16 +14684,31 @@ def archive_replay(sess):
 
 def start_replay_supervisor(directory):
     global REPLAY_STORE
-    REPLAY_STORE = PaperReplayStore(directory)
-    pending = REPLAY_STORE.pending()
-    dataset = DATA["D"]
-    digest = replay_dataset_digest(dataset) if pending else None
+    with PAPER_CONTROL:
+        if REPLAY_STORE is not None or REPLAY_STOPPING:
+            raise RuntimeError("Replay supervisor already active or stopping")
+        store = PaperReplayStore(directory)
+        try:
+            pending = store.pending()
+            dataset = DATA["D"]
+            digest = replay_dataset_digest(dataset) if pending else None
+        except BaseException:
+            store.close()
+            raise
+        REPLAY_STORE = store
     for uid, sess in pending:
         owner = STORE.get_user(uid)
-        if owner is None:
-            REPLAY_STORE.archived(uid,sess["id"])
-            continue
         sess["_uid"] = uid
+        if owner is None:
+            # Missing identity is not proof of deletion or safe archival.
+            # Retain the original checkpoint for authorized review; no launch.
+            sess.update(status="interrupted", msg="Replay owner unavailable; checkpoint retained",
+                        recovery_disposition="owner_unavailable")
+            REPLAY_STORE.save(sess)
+            continue
+        if sess.get("recovery_disposition")=="owner_unavailable":
+            # An explicit review is needed even if the identity later returns.
+            continue
         if sess["status"] == "running" and sess["mode"] == "live" and sess.get("now"):
             sess["feed_recovery"] = {
                 "checkpoint_minute": sess["now"], "result": "unchecked",
@@ -14712,57 +14728,81 @@ def start_replay_supervisor(directory):
 
 
 def launch_replay(sess, dataset, recovering=False):
-    slot = replay_slot(sess["_uid"],sess["id"])
-    wake = threading.Event()
-    sess.update(_slot=slot, _wake=wake, _data=dataset)
-    if not recovering:
-        try:
-            replay_store_for(sess).save(sess, new=True)
-        except Exception:
-            REPLAY_SLOTS.pop((sess["_uid"],sess["id"]), None)
-            raise
-    slot.update(sess=sess, stop=False, shutdown=False)
-
-    def run():
-        try:
-            (paper_live if sess["mode"] == "live" else paper_replay)(sess)
-        except Exception as exc:
-            if "_checkpoint_store" in sess:
-                sess.update(status="interrupted", msg="Bound strategy failed; review saved state")
-            else:
-                traceback.print_exc()
-                sess.update(status="error", msg=str(exc))
-        with PAPER_CONTROL:
-            if slot["shutdown"] and sess["status"] == "running" and not sess.get("killed"):
-                return
-            if sess["status"] == "running":
-                sess["status"] = "stopped" if slot["stop"] else "done"
+    with PAPER_CONTROL:
+        if REPLAY_STOPPING:
+            raise RuntimeError("Replay supervisor stopping")
+        key = (sess["_uid"],sess["id"])
+        slot = replay_slot(*key)
+        if slot["thread"] is not None and slot["thread"].is_alive():
+            raise RuntimeError("Replay worker already active")
+        wake = threading.Event()
+        sess.update(_slot=slot, _wake=wake, _data=dataset)
+        if not recovering:
             try:
-                checkpoint_replay(sess)
-                archive_replay(sess)
-            finally:
-                sess.pop("_data", None)
-                sess.pop("_feed_cache", None)
-                sess.pop("_bound_feed", None)
+                replay_store_for(sess).save(sess, new=True)
+            except Exception:
+                REPLAY_SLOTS.pop((sess["_uid"],sess["id"]), None)
+                raise
+        slot.update(sess=sess, stop=False, shutdown=False)
 
-    slot["thread"] = threading.Thread(target=run, daemon=True)
-    slot["thread"].start()
+        def run():
+            try:
+                (paper_live if sess["mode"] == "live" else paper_replay)(sess)
+            except Exception as exc:
+                if "_checkpoint_store" in sess:
+                    sess.update(status="interrupted", msg="Bound strategy failed; review saved state")
+                else:
+                    traceback.print_exc()
+                    sess.update(status="error", msg=str(exc))
+            with PAPER_CONTROL:
+                if slot["shutdown"] and sess["status"] == "running" and not sess.get("killed"):
+                    return
+                if sess["status"] == "running":
+                    sess["status"] = "stopped" if slot["stop"] else "done"
+                try:
+                    checkpoint_replay(sess)
+                    archive_replay(sess)
+                finally:
+                    sess.pop("_data", None)
+                    sess.pop("_feed_cache", None)
+                    sess.pop("_bound_feed", None)
+
+        slot["thread"] = threading.Thread(target=run, daemon=True)
+        try:
+            slot["thread"].start()
+        except BaseException:
+            # The durable checkpoint remains authoritative for a later recovery.
+            if not slot["thread"].is_alive():
+                REPLAY_SLOTS.pop(key,None)
+                sess.pop("_slot",None)
+                sess.pop("_wake",None)
+                sess.pop("_data",None)
+            raise
 
 
 def stop_replay_supervisor():
-    global REPLAY_STORE
+    global REPLAY_STORE,REPLAY_STOPPING
     with PAPER_CONTROL:
+        if REPLAY_STOPPING:
+            raise RuntimeError("Replay supervisor already stopping")
+        REPLAY_STOPPING = True
         slots = list(REPLAY_SLOTS.values())
         for slot in slots:
             if slot["thread"] and slot["thread"].is_alive():
                 slot.update(shutdown=True, stop=True)
                 slot["sess"]["_wake"].set()
-    for slot in slots:
-        if slot["thread"]:
-            slot["thread"].join()
-    REPLAY_SLOTS.clear()
-    REPLAY_STORE.close()
-    REPLAY_STORE = None
+    try:
+        for slot in slots:
+            if slot["thread"] and slot["thread"].ident is not None:
+                slot["thread"].join()
+        with PAPER_CONTROL:
+            REPLAY_SLOTS.clear()
+            if REPLAY_STORE is not None:
+                REPLAY_STORE.close()
+                REPLAY_STORE = None
+    finally:
+        with PAPER_CONTROL:
+            REPLAY_STOPPING = False
 LIVE_KEYS = {"BN": "NSE_INDEX|Nifty Bank", "N50": "NSE_INDEX|Nifty 50", "FIN": "NSE_INDEX|Nifty Fin Service",
              "SEN": "BSE_INDEX|SENSEX"}
 
