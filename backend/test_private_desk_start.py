@@ -50,6 +50,55 @@ class PrivateDeskStartTests(unittest.TestCase):
                     private_desk_start.main(self.argv + options)
         call.assert_not_called()
 
+    @patch("private_desk_start.subprocess.call", return_value=0)
+    def test_vps_https_origin_does_not_publish_listener_or_trust_forwarded_headers(self, call):
+        origin = "https://desk.example.test"
+        self.assertEqual(private_desk_start.main(self.argv + ["--vps-origin", origin]), 0)
+        cmd = call.call_args.args[0]
+        self.assertEqual(cmd[cmd.index("--host") + 1], "127.0.0.1")
+        self.assertIn("--no-proxy-headers", cmd)
+        self.assertEqual(call.call_args.kwargs["env"]["GB_AUTH_ORIGIN"], origin)
+        self.assertEqual(private_desk_start.vps_https_origin("https://1.1.1.1"), "https://1.1.1.1")
+
+    @patch("private_desk_start.subprocess.call")
+    def test_reject_ambiguous_vps_origins(self, call):
+        for origin in ("", "http://desk.example.test", "https://desk.example.test/",
+                       "https://desk.example.test:443", "https://desk.example.test?x",
+                       "https://desk.example.test#x", "https://user@desk.example.test",
+                       "https://desk.example.test%2f", "https://Desk.example.test",
+                       "https://desk.example.test\n", "https://desk.example.test.",
+                       "https://127.0.0.1", "https://10.0.0.1", "https://224.0.0.1",
+                       "https://999.1.1.1", "https://1.2.3.0x8", "https://[::1]"):
+            with self.subTest(origin=origin), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    private_desk_start.main(self.argv + ["--vps-origin", origin])
+        call.assert_not_called()
+
+    def test_vps_origin_login_remains_https_only_and_same_origin(self):
+        from starlette.testclient import TestClient
+        from desk_auth import DeskAuth
+        from desk_identity_api import create_app
+
+        origin = "https://desk.example.test"
+        _, _, env = private_desk_start.launch_spec(self.argv + ["--vps-origin", origin])
+        db = self.key.parent / "test-identity.db"
+        password = "fixture-only-password"
+        DeskAuth(db).bootstrap_owner("owner", password)
+        credentials = {"username": "owner", "password": password}
+        app = create_app(db, env["GB_AUTH_ORIGIN"])
+        with TestClient(app, base_url=origin) as client:
+            self.assertEqual(client.get("/api/auth/me").status_code, 401)
+            self.assertEqual(client.post("/api/auth/login", json=credentials,
+                                        headers={"Origin": "https://127.0.0.1:8443"}).status_code, 403)
+            self.assertEqual(client.get("/api/auth/me", headers={"Host": "wrong.example.test",
+                             "X-Forwarded-Host": "desk.example.test"}).status_code, 403)
+            login = client.post("/api/auth/login", json=credentials, headers={"Origin": origin})
+            self.assertEqual(login.status_code, 200)
+            self.assertIn("secure", login.headers["set-cookie"].lower())
+            self.assertEqual(client.get("/api/auth/me").json()["username"], "owner")
+        with TestClient(app, base_url="http://desk.example.test") as client:
+            self.assertEqual(client.get("/api/auth/me").status_code, 403)
+
     @patch("private_desk_start.subprocess.call")
     def test_reject_public_key_permissions_and_symlink(self, call):
         with contextlib.redirect_stderr(io.StringIO()):

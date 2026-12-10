@@ -3,14 +3,15 @@ import 'package:material_ui/material_ui.dart';
 import 'local_api.dart';
 import 'builder_launcher.dart';
 
-void main() => runApp(const GreenBullApp());
+void main() => runApp(const GreenBullApp(vpsDesk: bool.fromEnvironment('GB_VPS_DESK')));
 
 class GreenBullApp extends StatelessWidget {
-  const GreenBullApp({super.key, this.request = localRequest, this.openBuilder = openLocalBuilder, this.openDesk = openPrivateDesk, this.notices = const NoticeControls()});
+  const GreenBullApp({super.key, this.request = localRequest, this.openBuilder = openLocalBuilder, this.openDesk = openPrivateDesk, this.notices = const NoticeControls(), this.vpsDesk = false});
   final Future<Map<String, dynamic>> Function(bool) request;
   final Future<void> Function() openBuilder;
   final Future<void> Function() openDesk;
   final NoticeControls notices;
+  final bool vpsDesk;
 
   @override
   Widget build(BuildContext context) => MaterialApp(
@@ -18,7 +19,65 @@ class GreenBullApp extends StatelessWidget {
     theme: _greenBullTheme(Brightness.light),
     darkTheme: _greenBullTheme(Brightness.dark),
     themeMode: ThemeMode.dark,
-    home: LaunchRiskGate(child: MarketStatus(request: request, openBuilder: openBuilder, openDesk: openDesk, notices: notices)),
+    home: LaunchRiskGate(child: vpsDesk
+        ? _VpsDeskHome(openDesk: openDesk)
+        : MarketStatus(request: request, openBuilder: openBuilder, openDesk: openDesk, notices: notices)),
+  );
+}
+
+class _VpsDeskHome extends StatefulWidget {
+  const _VpsDeskHome({required this.openDesk});
+  final Future<void> Function() openDesk;
+
+  @override
+  State<_VpsDeskHome> createState() => _VpsDeskHomeState();
+}
+
+class _VpsDeskHomeState extends State<_VpsDeskHome> {
+  bool opening = false;
+  bool failed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) open();
+    });
+  }
+
+  Future<void> open() async {
+    if (opening) return;
+    setState(() {
+      opening = true;
+      failed = false;
+    });
+    try {
+      await widget.openDesk();
+    } catch (_) {
+      if (mounted) setState(() => failed = true);
+    } finally {
+      if (mounted) setState(() => opening = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('Green Bull')),
+    body: Center(child: Padding(
+      padding: const EdgeInsets.all(24),
+      child: Column(mainAxisSize: MainAxisSize.min, children: [
+        if (failed) const Padding(
+          padding: EdgeInsets.only(bottom: 12),
+          child: Text('VPS ডেস্ক খোলা যায়নি।', textAlign: TextAlign.center),
+        ),
+        FilledButton.icon(
+          key: const Key('openVpsDesk'),
+          onPressed: opening ? null : open,
+          icon: const Icon(Icons.lock_outline),
+          label: Text(failed ? 'আবার চেষ্টা করুন' : 'Secure Private Desk'),
+        ),
+      ]),
+    )),
   );
 }
 

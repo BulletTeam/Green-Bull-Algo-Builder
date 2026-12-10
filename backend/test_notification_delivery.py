@@ -13,6 +13,7 @@ V = ROOT / "backend" / "pg_migrations" / "core" / "versions"
 M087 = (V / "087_notification_delivery.py").read_text(encoding="utf-8")
 M088 = (V / "088_notification_prefs.py").read_text(encoding="utf-8")
 SERVICE = (ROOT / "flutter_app" / "android_src" / "NotificationService.kt").read_text(encoding="utf-8")
+DESK = (ROOT / "flutter_app" / "android_src" / "SecureDeskActivity.kt").read_text(encoding="utf-8")
 MAIN = (ROOT / "flutter_app" / "android_src" / "MainActivity.kt").read_text(encoding="utf-8")
 BUILD = (ROOT / "flutter_app" / "build.sh").read_text(encoding="utf-8")
 DART = (ROOT / "flutter_app" / "lib" / "main.dart").read_text(encoding="utf-8")
@@ -84,9 +85,19 @@ class AndroidDelivery(unittest.TestCase):
         self.assertIn("catch (_: Exception)", SERVICE)
         self.assertIn("instanceFollowRedirects = false", SERVICE)
 
-    def test_fixed_loopback_https_origin_only(self):
-        self.assertIn('"https://127.0.0.1:8443/api/workspace/notifications/delivery"', SERVICE)
-        self.assertEqual(len(re.findall(r"https?://", SERVICE)), 2)
+    def test_delivery_uses_only_the_signed_desk_https_origin(self):
+        # The APK builder validates the one origin before embedding it; the
+        # worker must not pick another host or accept redirect/TLS overrides.
+        self.assertIn("vps_https_origin(configured)", BUILD)
+        self.assertIn('"https://127.0.0.1:8443"', DESK)
+        self.assertIn("getString(R.string.gb_private_desk_origin)", DESK)
+        self.assertIn("private val origin by lazy { SecureDeskActivity.origin(this) }", SERVICE)
+        self.assertIn('getCookie("$origin/")', SERVICE)
+        self.assertIn('URL("$origin/api/workspace/notifications/delivery/$action")'
+                      '.openConnection() as HttpsURLConnection', SERVICE)
+        self.assertIn('setRequestProperty("Origin", origin)', SERVICE)
+        self.assertIn("instanceFollowRedirects = false", SERVICE)
+        self.assertNotRegex(SERVICE, r"https?://|[Hh]ostnameVerifier|[Ss]slSocketFactory")
 
     def test_critical_has_high_importance_channel_and_is_not_deduped_away_by_rate_limit(self):
         self.assertIn("IMPORTANCE_HIGH", SERVICE)
@@ -103,7 +114,10 @@ class AndroidDelivery(unittest.TestCase):
         self.assertLess(poll.index('request("claim"'),poll.index("post(fresh.size, critical)"))
         self.assertLess(poll.index("post(fresh.size, critical)"),poll.index(".commit()"))
         self.assertLess(poll.index(".commit()"),poll.index('request("receipt"'))
-        self.assertIn("prefs.getString(SCOPE, null) == scope", poll)
+        self.assertIn('if (SecureDeskActivity.isVps(this)) "$origin|$scope" else scope', poll)
+        self.assertIn("prefs.getString(SCOPE, null) == localScope", poll)
+        self.assertIn("putString(SCOPE, localScope)", poll)
+        self.assertNotIn("putString(SCOPE, scope)", poll)
 
     def test_permission_flow_and_manifest(self):
         for token in ("POST_NOTIFICATIONS", "enableNotifications", "disableNotifications", "notificationState"):

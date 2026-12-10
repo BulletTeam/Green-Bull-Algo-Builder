@@ -513,6 +513,7 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#connectBrokers")).to_be_enabled(timeout=15000)
             expect(page.locator("#holdings")).to_contain_text("TEST",timeout=15000)
             expect(page.locator("#admin")).to_be_hidden()
+            expect(page.locator("#deskAdminOpen")).to_be_hidden()
             # Real session and PostgreSQL account registry; no provider network in CI.
             records=page.evaluate("async()=> (await api('/api/workspace/brokers')).items")
             account=next(i for i in records if i["provider"]=="upstox" and i["account"]=="FIXTURE123")
@@ -1813,8 +1814,24 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#libraryItems")).to_be_empty()
             expect(page.locator("#runShareDetail")).to_be_empty()
             expect(page.locator("#runShareCode")).to_have_value("")
+            admin_reads=[]
+            page.on("request", lambda request: admin_reads.append(request.url)
+                    if "/api/admin/" in request.url else None)
             login("owner")
-            expect(page.locator("#admin")).to_be_visible(timeout=15000)
+            expect(page.locator("#login button")).to_be_enabled(timeout=15000)
+            expect(page.locator("#workspace h2").first).to_have_text("Trading workspace")
+            expect(page.locator("#deskNavigation a").first).to_have_text("Trading")
+            expect(page.locator("#deskNavigation a")).to_have_count(11)
+            expect(page.locator("#admin")).to_be_hidden()
+            expect(page.locator("#deskAdminOpen")).to_be_visible()
+            assert not admin_reads, admin_reads
+            page.locator("#deskAdminOpen").click()
+            expect(page.locator("#admin")).to_be_visible()
+            page.locator("#deskAdminClose").click()
+            expect(page.locator("#admin")).to_be_hidden()
+            expect(page.locator("#deskAdminOpen")).to_be_focused()
+            page.locator("#deskAdminOpen").click()
+            expect(page.locator("#admin")).to_be_visible()
             audit=page.evaluate("async()=>await api('/api/admin/gb-ai/blind-research',{before:null})")
             assert audit["state"]=="owner_audit" and audit["items"]==[]
             locked=page.evaluate("""async()=>await api('/api/workspace/gb-ai/blind-lock',
