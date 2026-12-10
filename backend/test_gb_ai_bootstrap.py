@@ -1,5 +1,5 @@
 import unittest
-from decimal import Decimal as D
+from decimal import Decimal as D, ROUND_UP, localcontext
 from gb_ai_bootstrap import simulate, MIN_PERIODS, MAX_PERIODS
 from gb_ai_walkforward import walkforward
 from test_gb_ai_walkforward import rows
@@ -33,6 +33,25 @@ class Tests(unittest.TestCase):
     def test_invalid(self):
         for p in ([(D(0),D(1))],[(D('NaN'),D(1))],[(D(1),D(1))]*(MAX_PERIODS+1)):
             with self.assertRaises(ValueError):simulate(p)
+
+    def test_pair_shape_and_type_are_validated_before_sampling(self):
+        for sample in (None, [(D(1),)], [(D(1),D(1),D(1))], [D(1)], [(D(1),1)]):
+            with self.subTest(sample=sample), self.assertRaises(ValueError):
+                simulate(sample)
+
+    def test_extreme_magnitude_is_an_explicit_unavailable_state(self):
+        result=simulate([(D('1e999999'),D(1))]*MIN_PERIODS)
+        self.assertEqual(result['status'],'magnitude_unavailable')
+        self.assertIsNone(result['metrics'])
+
+    def test_caller_decimal_context_cannot_change_resampling(self):
+        sample=[(D('1.000001666666'),D(1))]*MIN_PERIODS
+        expected=simulate(sample)
+        with localcontext() as ctx:
+            ctx.prec=5
+            ctx.rounding=ROUND_UP
+            ctx.Emax=4
+            self.assertEqual(simulate(sample),expected)
 
     def test_walkforward_uses_test_only(self):
         self.assertIsNone(walkforward(rows(145))['bootstrap'])
