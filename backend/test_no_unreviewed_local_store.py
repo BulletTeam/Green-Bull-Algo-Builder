@@ -150,7 +150,7 @@ review("backend/dashboard_browser.py", AUDIT, "Browser smoke test market fixture
        ("main", "sqlite3.connect(Path(home)/'gb_opt.db')"))
 review("backend/test_db_first.py", AUDIT, "DB-first reader fixtures",
        ("Tests.setUp", "sqlite3.connect(self.home/'gb_equity.db')"),
-       ("Tests.test_benchmark_regular_minutes", "sqlite3.connect(self.home/'gb.db')"))
+       ("Tests._write_benchmark_fixture", "sqlite3.connect(self.home/'gb.db')"))
 review("backend/test_deploy_check.py", AUDIT, "Deployment integrity fixture",
        ("Tests.test_integrity", "sqlite3.connect(p)"))
 review("backend/test_equity_batch.py", AUDIT, "In-memory equity ingestion fixture",
