@@ -11526,15 +11526,18 @@ DEFAULT_FOLDERS = [GENERAL_FOLDER, "Option Buying", "Option Selling", "Live Read
 
 
 def _atomic_write(path, obj):
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(obj, f, ensure_ascii=False, indent=1)
-        f.flush()
-        try:
+    # Private same-directory temporary file, never follow a predictable symlink.
+    import tempfile
+    parent=os.path.dirname(os.path.abspath(path))
+    fd,tmp=tempfile.mkstemp(prefix=".vault-",dir=parent)
+    try:
+        with os.fdopen(fd,"w",encoding="utf-8") as f:
+            json.dump(obj,f,ensure_ascii=False,indent=1,allow_nan=False)
+            f.flush()
             os.fsync(f.fileno())
-        except Exception:
-            pass
-    os.replace(tmp, path)
+        os.replace(tmp,path)
+    finally:
+        if os.path.exists(tmp):os.unlink(tmp)
 
 
 class StrategyVault:
@@ -11666,7 +11669,9 @@ class StrategyVault:
         return rec
 
     def _path(self, sid, trash=False):
-        sid = os.path.basename(str(sid))
+        import re
+        if not isinstance(sid,str) or not re.fullmatch(r"(?:st_)?[A-Za-z0-9_-]{1,128}",sid):
+            raise ValueError("Invalid strategy identity")
         if not sid.startswith("st_"):
             sid = "st_" + sid
         return os.path.join(self._p("trash" if trash else "strategies"), sid + ".json")
@@ -11806,7 +11811,10 @@ class DBVault:
         self.S = store
 
     def _u(self):
-        return get_current_user()
+        owner=get_current_user()
+        if not isinstance(owner,str) or not owner.strip():
+            raise ValueError("Authenticated strategy owner required")
+        return owner
 
     def root(self):
         return getattr(self.S, "path", "AppStore")
@@ -11893,7 +11901,13 @@ class DBVault:
 
 
 def vault_backend():
-    return DBVault(STORE) if STORE is not None else VAULT
+    # Legacy local strategy storage is not the encrypted broker credential vault.
+    # Never fall back to its global namespace when an authenticated store exists.
+    if STORE is not None:
+        scoped=DBVault(STORE)
+        scoped._u()
+        return scoped
+    return VAULT
 
 
 def vault_api(op, b):
