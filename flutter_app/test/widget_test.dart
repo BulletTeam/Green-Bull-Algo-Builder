@@ -170,8 +170,7 @@ void main() {
       expect(tester.getSize(desk).height, greaterThanOrEqualTo(48));
       expect(tester.getTopLeft(desk).dx, greaterThanOrEqualTo(0));
       expect(tester.getBottomRight(desk).dx, lessThanOrEqualTo(width));
-      expect(Theme.of(tester.element(desk)).brightness,
-             width == 360 ? Brightness.light : Brightness.dark);
+      expect(Theme.of(tester.element(desk)).brightness, Brightness.dark);
       await tester.scrollUntilVisible(find.byKey(const Key('checkArchive')), 200);
       expect(find.text('শেষ সংরক্ষিত দিন: 2026-12-08'), findsOneWidget);
       expect(find.textContaining('বাজারের বর্তমান দাম নয়'), findsOneWidget);

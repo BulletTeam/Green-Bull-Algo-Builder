@@ -1,3 +1,5 @@
+import 'dart:ui' show FontFeature;
+
 import 'package:material_ui/material_ui.dart';
 
 import 'local_api.dart';
@@ -17,7 +19,7 @@ class GreenBullApp extends StatelessWidget {
     debugShowCheckedModeBanner: false,
     theme: _greenBullTheme(Brightness.light),
     darkTheme: _greenBullTheme(Brightness.dark),
-    themeMode: ThemeMode.system,
+    themeMode: ThemeMode.dark,
     home: LaunchRiskGate(child: MarketStatus(request: request, openBuilder: openBuilder, openDesk: openDesk, notices: notices)),
   );
 }
@@ -211,17 +213,21 @@ class _MarketStatusState extends State<MarketStatus> {
         }
         rows[row.key as String] = Map<String, dynamic>.from(values);
       }
-      if (mounted) setState(() {
-        spot = rows;
-        observed = true;
-        unavailable = false;
-        updating = update['running'] as bool;
-      });
+      if (mounted) {
+        setState(() {
+          spot = rows;
+          observed = true;
+          unavailable = false;
+          updating = update['running'] as bool;
+        });
+      }
     } catch (_) {
-      if (mounted) setState(() {
-        unavailable = true;
-        updating = false;
-      });
+      if (mounted) {
+        setState(() {
+          unavailable = true;
+          updating = false;
+        });
+      }
     } finally {
       if (mounted) setState(() => busy = false);
     }
@@ -400,9 +406,14 @@ class _ArchiveRow extends StatelessWidget {
         alignment: WrapAlignment.spaceBetween, spacing: 12, runSpacing: 3,
         children: [
           Text(instrument, style: theme.textTheme.labelLarge),
-          Text('${data['bars']} বার', style: theme.textTheme.bodyMedium),
+          Text('${data['bars']} বার', style: theme.textTheme.bodyMedium?.copyWith(
+            fontFeatures: const [FontFeature.tabularFigures()],
+          )),
           if (date != null) Text('শেষ সংরক্ষিত দিন: $date',
-            style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            )),
         ],
       ),
     );
