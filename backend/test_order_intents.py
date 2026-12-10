@@ -100,3 +100,82 @@ class Tests(unittest.TestCase):
                                       ("sell",0,False),("sell",True,False)):
             with self.subTest(side=side,quantity=quantity,pending=pending),self.assertRaises(ValueError):
                 validate_confirmed_exit("buy",5,side,quantity,pending=pending)
+
+
+class LiveInitialCaseBindingTests(unittest.TestCase):
+    def setUp(self):
+        import json
+        from uuid import uuid4,uuid5
+
+        self.owner,self.run,self.account,self.strategy=(uuid4() for _ in range(4))
+        self.revision="a"*64
+        self.contract=dict(groww_symbol="NSE-FIXTURE",expiry="2026-12-10",option_type="CE",
+                           strike="24000",lot_size=65,tick_size="0.05",exchange="NSE")
+        trade_key=json.dumps([555,1,"BUY","NSE-FIXTURE","2026-12-10"],separators=(",",":"))
+        self.leg=uuid5(self.run,trade_key+":0")
+        self.binding=dict(version=1,owner_id=str(self.owner),run_id=str(self.run),
+            account_id=str(self.account),strategy_id=str(self.strategy),strategy_revision=self.revision,
+            case_index=1,legs={str(self.leg):dict(trade_key=trade_key,side="buy",quantity=65,
+                                           contract=self.contract,signal_minute=555)})
+        self.row=dict(execution_account_id=self.account,strategy_id=self.strategy,strategy_revision=self.revision,
+            instrument="N50",execution_mode="live",status="interrupted",stop_requested=True,
+            snapshot=dict(source="live_observation_only",_confirmed_case_binding=self.binding))
+
+    def test_live_scope_reads_only_pinned_case_owner_and_revision(self):
+        from unittest.mock import patch
+        from uuid import uuid4
+        from gb_backend.execution import pg_order_lifecycle as ledger
+
+        with patch.object(ledger,"q") as q:
+            q.return_value.mappings.return_value.first.return_value=self.row
+            self.assertEqual(ledger._live_run(None,self.owner,self.run),self.row)
+            for key in ("owner_id","run_id","account_id","strategy_id","strategy_revision","version","case_index"):
+                saved=self.binding[key]
+                self.binding[key]=True if key in ("version","case_index") else str(uuid4())
+                with self.subTest(field=key),self.assertRaisesRegex(ValueError,"invalid confirmed case binding"):
+                    ledger._live_run(None,self.owner,self.run)
+                self.binding[key]=saved
+            leg=self.binding["legs"][str(self.leg)]
+            bad=leg.pop("trade_key")
+            leg["trade_key"]=bad.replace('"BUY"','"SELL"')
+            with self.assertRaisesRegex(ValueError,"invalid confirmed case leg"):
+                ledger._live_run(None,self.owner,self.run)
+            del self.row["snapshot"]["_confirmed_case_binding"]
+            legacy=ledger._live_run(None,self.owner,self.run)
+            self.assertNotIn("_confirmed_case_binding",legacy["snapshot"])
+
+    def test_leg_scope_conflict_stops_before_fill_projection(self):
+        from unittest.mock import patch
+        from uuid import uuid4
+        from gb_backend.execution import pg_order_lifecycle as ledger
+
+        event=dict(leg_id=self.leg,event_index=0,original=dict(side="buy",quantity=65),
+                   contract=dict(self.contract,strike="24100"),terms=None,provider=None,
+                   attempt_id=uuid4(),target_tag=None,target_quantity=None,
+                   version=None,observation=None,dispatch_claim=None,dispatch_outcome=None)
+        with patch.object(ledger,"_live_run",return_value=self.row),patch.object(ledger,"q") as q,                 patch("gb_backend.execution.order_intents.project_observed_basket",
+                      return_value={"legs":[]}) as project:
+            q.return_value.mappings.return_value.all.return_value=[event]
+            with self.assertRaisesRegex(ValueError,"confirmed case attempt binding mismatch"):
+                ledger.read_live_run_state(None,self.owner,self.run)
+            project.assert_not_called()
+
+    def test_existing_case_bound_run_can_be_registered_idempotently(self):
+        from unittest.mock import patch
+        from gb_backend.execution import pg_order_lifecycle as ledger
+
+        route=dict(data_mode="own",data_account_id=str(self.account),backup_account_id=None,
+            execution_account_id=str(self.account),revision=1,source_role="primary",scope="saved_default",
+            live_orders_enabled=False,providers={"data_account_id":"groww","execution_account_id":"groww"})
+        snap=dict(id=str(self.run),name="Fixture",execution_mode="live",source="live_observation_only",
+                  session_day="2026-12-10",live_orders_enabled=False,execution_eligible=False)
+        prior=dict(self.row,dataset_digest="0"*64,route_binding=route,
+                   snapshot=dict(snap,_confirmed_case_binding=self.binding))
+        with patch.object(ledger,"q") as q:
+            q.return_value.scalar.return_value="groww"
+            q.return_value.mappings.return_value.first.return_value=prior
+            result=ledger.register_live_observation_run(None,self.owner,self.run,strategy_id=self.strategy,
+                strategy_revision=self.revision,dataset_digest="0"*64,instrument="N50",name="Fixture",
+                route=route,session_day="2026-12-10")
+            self.assertEqual(result,snap)
+            self.assertFalse(any("INSERT" in call.args[1] for call in q.call_args_list))
