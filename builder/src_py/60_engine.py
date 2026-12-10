@@ -26,6 +26,8 @@ def contract_view(D, ct):
 def case_entry_signals(G,cs,B,ent,*,delay=0,premium=False):
     """Restrict entries only; preserve legacy premium triggers if no window."""
     emod=B.e%1440
+    if B.n==0:return np.zeros(0,dtype=bool)
+    if type(delay) is not int or delay<0:raise ValueError("Invalid entry fill delay")
     first=np.r_[True,B.day[1:]!=B.day[:-1]]
     explicit=bool(cs.get("entry_end") or cs.get("entry_start"))
     trig=cs["trigger"] if not premium or explicit else "cond"
@@ -43,20 +45,30 @@ def case_entry_signals(G,cs,B,ent,*,delay=0,premium=False):
             prev[first]=False
             sig=ent&~prev
     mask=sig&(emod>=start)&(emod<=end)
+    # Even legacy setups without a Case-specific cutoff cannot open on/after
+    # square-off as a result of modeled delay or incomplete observations.
+    mask &= (emod+delay<entry_window_minute(G["sqoff"]))
     if cs.get("entry_end"):
         mask &= (emod+delay<=end)
     return mask
+
+
+def premium_backtest_cases(st):
+    # A premium signal belongs to one contract. Do not silently execute the
+    # primary leg of an unsupported basket and report it as tested.
+    return [(i,c) for i,c in enumerate(st["cases"]) if c["on"] and len(c["legs"])==1]
 
 
 def prem_signals(D, st, exset):
     """প্রতিটা কন্ট্র্যাক্টের প্রিমিয়াম চার্টে সিগন্যাল/এক্সিট সময় বের করে (ছোট অ্যারে হিসেবে ক্যাশ হয়)"""
     G = st["general"]
     ck = json.dumps([G["tf"], G["fresh"], G["win_from"], G["win_to"], st["ind"],
-                     G["sqoff"], [[c["opt"], c["on"], c["trigger"], c["entry_time"], c["entry_start"], c["entry_end"], c["entry"], c["exit"]] for c in st["cases"]]], sort_keys=True)
+                     G["sqoff"], [[c["opt"], c["on"], len(c["legs"]), c["trigger"], c["entry_time"], c["entry_start"], c["entry_end"], c["entry"], c["exit"]] for c in st["cases"]]], sort_keys=True)
     pc = D.__dict__.setdefault("_pc", {})
     store = pc.setdefault(ck, {})
     if len(pc) > 3:
         pc.pop(next(iter(pc)))
+    cases=premium_backtest_cases(st)
     for (ex, typ, stk), ct in D.opt.items():
         if ex not in exset or (ex, typ, stk) in store:
             continue
@@ -64,8 +76,8 @@ def prem_signals(D, st, exset):
         V = contract_view(D, ct)
         if len(V.t) > 5:
             S, B = compute_sources(V, G["tf"], st["ind"])
-            for ci, cs in enumerate(st["cases"]):
-                if not cs["on"] or cs["opt"] != typ:
+            for ci, cs in cases:
+                if cs["opt"] != typ:
                     continue
                 ent = eval_cond(S, cs["entry"], B.n)
                 ent = case_entry_signals(G,cs,B,ent,premium=True)
@@ -113,6 +125,59 @@ def partial_target_plan(tg,L,raw_e,side,sl0,tp):
     return books
 
 
+def single_leg_size(G, prior_realized, raw_entry, side, stop_mode, stop_value, lot):
+    """Whole-lot model size. Risk mode uses exact nominal stop distance.
+
+    Excludes gap risk, fees, slippage and broker margin; not a live risk
+    authorization. Invalid or insufficient budget produces no model entry.
+    Fixed mode preserves explicitly configured quantity.
+    """
+    from fractions import Fraction
+
+    def number(v):
+        if isinstance(v, bool):
+            raise ValueError("Boolean sizing input")
+        return Fraction(str(v))
+
+    try:
+        lots = number(G["lots"])
+        units = number(lot)
+        entry = number(raw_entry)
+        if lots <= 0 or lots.denominator != 1 or units <= 0 or units.denominator != 1 or entry <= 0:
+            return 0, "invalid_sizing_input"
+        mode = G["size_mode"]
+        if mode == "fixed":
+            return int(lots), None
+        capital = number(G["capital"])
+        maximum = number(G["max_lots"])
+        equity = capital + number(prior_realized)
+        if capital <= 0 or maximum <= 0 or maximum.denominator != 1:
+            return 0, "invalid_sizing_input"
+        if equity <= 0:
+            return 0, "capital_exhausted"
+        if mode == "compound":
+            result = min(int(maximum), (lots * equity) // capital)
+        elif mode == "risk":
+            if stop_mode not in ("pct", "pts"):
+                return 0, "risk_stop_required"
+            risk_pct, stop = number(G["risk_pct"]), number(stop_value)
+            if not 0 < risk_pct <= 100 or stop <= 0 or side not in (1, -1):
+                return 0, "invalid_sizing_input"
+            distance = entry * stop / 100 if stop_mode == "pct" else stop
+            stop_price = entry - side * distance
+            if side == 1:
+                stop_price = max(Fraction(1, 20), stop_price)
+            distance = (entry - stop_price) * side
+            if distance <= 0 or stop_price <= 0:
+                return 0, "risk_stop_required"
+            result = min(int(maximum), (equity * risk_pct / 100) // (distance * units))
+        else:
+            return 0, "invalid_sizing_input"
+        return (result, None) if result > 0 else (0, "risk_budget_below_one_lot" if mode == "risk" else "equity_below_one_lot")
+    except (ValueError, TypeError, ZeroDivisionError, KeyError, OverflowError):
+        return 0, "invalid_sizing_input"
+
+
 def evaluate_leg_trade(cs, xs, ct, j, te, day_end, lot, G, size_state, now, sq, slip, sl_first,
                        *, confirmed_entry=None, confirmed_targets=None):
     """Shared single-leg exit evaluator. Normal path is the existing model.
@@ -154,12 +219,9 @@ def evaluate_leg_trade(cs, xs, ct, j, te, day_end, lot, G, size_state, now, sq, 
     if review:
         L=confirmed_entry[1]//lot
     else:
-        L = G["lots"]
-        _cur = max(G["capital"] + size_state["cum"], 0.2 * G["capital"])
-        if G["size_mode"] == "compound":
-            L = max(1, min(G["max_lots"], int(G["lots"] * _cur / G["capital"])))
-        elif G["size_mode"] == "risk" and sl0 is not None and abs(raw_e - sl0) * lot > 0:
-            L = max(1, min(G["max_lots"], int(_cur * G["risk_pct"] / 100.0 // (abs(raw_e - sl0) * lot))))
+        L, sizing_reason = single_leg_size(G, size_state["cum"], raw_e, side, sm, sv, lot)
+        if sizing_reason:
+            return dict(state=sizing_reason, quantity=0)
     tg = cs.get("tg", {})
     books = partial_target_plan(tg,L,raw_e,side,sl0,tp)
     # The model path is unchanged. Review replays only actual attributed fills;
@@ -400,7 +462,7 @@ def evaluate_leg_trade(cs, xs, ct, j, te, day_end, lot, G, size_state, now, sq, 
                 risk=float(abs(raw_e - sl0) * qty) if sl0 is not None else None,
                 ret=float((exit_eff - entry_eff) * side / entry_eff * 100) if entry_eff else 0.0)
 
-def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=None):
+def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=None, closed_rule_observations=None):
     st = norm_settings(raw)
     G = st["general"]
     PM = G.get("chart") == "prem"
@@ -429,6 +491,17 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
         if ent is None and cs["trigger"]!="time":
             continue
         sg_ = case_entry_signals(G,cs,B,ent,delay=G["delay"]*int(D.base))
+        # Optional inert audit sink: capture the rule's completed candle before
+        # contract selection, fill delay, or a model/broker order can occur.
+        if (type(closed_rule_observations) is list and type(now) is int
+                and getattr(D,"_strict_paper",False) is True and int(D.base)==1):
+            eligible=np.flatnonzero(sg_ & B.coverage_complete & (B.day==now//1440)
+                                    & (B.anchor_end<=now) & (B.anchor_end==B.e)
+                                    & ((B.anchor_end-B.anchor_t)==B.tf))
+            for i in eligible[-128:]:
+                closed_rule_observations.append((ci,int(B.anchor_t[i]),int(B.anchor_end[i]),int(B.tf)))
+            del closed_rule_observations[:-128]
+
         ex = hit[1]
         xs = set(B.e[ex].tolist()) if ex is not None else set()
         (mcases if len(cs["legs"]) > 1 else cases).append((ci, cs, sg_, xs))
@@ -458,8 +531,8 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
     else:
         sk_f = {}
 
-    PS = prem_signals(D, st, {ex for _, ex in eligible}) if PM else None
-    pcases = [(ci, cs) for ci, cs in enumerate(st["cases"]) if cs["on"]] if PM else []
+    pcases=premium_backtest_cases(st) if PM else []
+    PS=prem_signals(D,st,{ex for _,ex in eligible}) if pcases else None
     skipped = {"ডেটা নেই (কন্ট্র্যাক্টে বার নেই)": 0, "স্ট্রাইক পাওয়া যায়নি": 0}
     skipped.update(sk_f)
     trades = []
@@ -601,6 +674,11 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
                 if not exact_lot:raise ValueError("Exact single-leg contract lot unavailable")
                 lot=int(exact_lot)
             r = evaluate_leg_trade(cs,xs,ct,j,te,day_end,lot,G,size_state,now,sq,slip,sl_first)
+            if "state" in r:
+                reason = r["state"]
+                skipped[reason] = skipped.get(reason, 0) + 1
+                cursor = te
+                continue
             entry_evidence=option_liquidity(D,key,min(te,int(ct[0][j])),r["qty"],lot,slip)
             exit_details=[]
             for event in r["exit_events"]:
@@ -629,8 +707,9 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
             if (G["day_loss"] > 0 and dpnl <= -G["day_loss"]) or (G["day_profit"] > 0 and dpnl >= G["day_profit"]):
                 break
 
-    if PM and any(c["on"] and len(c["legs"]) > 1 for c in st["cases"]):
-        skipped["প্রিমিয়াম-চার্ট মোডে মাল্টি-লেগ বাদ"] = 1
+    unsupported_baskets=sum(c["on"] and len(c["legs"])>1 for c in st["cases"]) if PM else 0
+    if unsupported_baskets:
+        skipped["প্রিমিয়াম-চার্ট মোডে মাল্টি-লেগ বাদ"]=unsupported_baskets
     for (ci, cs, sg, xs) in mcases:
         etimes = {}
         for d, ex in eligible:
@@ -710,8 +789,10 @@ def advanced_stats(trades, cap, days_list, Sx=None, D=None):
     by = {}
     for t in trades:
         by[t["date"]] = by.get(t["date"], 0.0) + t["net"]
-    days = list(days_list) if days_list else sorted(by)
+    days = sorted(set(days_list or ()) | set(by))
     dp = np.array([by.get(d, 0.0) for d in days], float)
+    # This is the selected dataset's eligible-day ledger, not evidence that
+    # every exchange session or historical contract was acquired.
     nd = len(dp)
     mu, sd = float(dp.mean()), float(dp.std(ddof=1)) if nd > 1 else 0.0
     dn = dp[dp < 0]
@@ -738,11 +819,25 @@ def advanced_stats(trades, cap, days_list, Sx=None, D=None):
     mfe = np.array([abs(t["mfe"]) for t in trades], float)
     mae = np.array([abs(t["mae"]) for t in trades], float)
     eratio = float(mfe.mean() / mae.mean()) if mae.mean() > 0 else 0.0
-    dep = np.array([(t.get("deployed") or t["entry"] * t["qty"]) for t in trades], float)
+    # Do not substitute a signed basket credit or an assumed margin for
+    # missing deployment evidence. A zero or unknown denominator is not ROI.
+    deployment = []
+    for t in trades:
+        v = t.get("deployed")
+        if v is None and not t.get("basket") and str(t.get("side","")).startswith("BUY "):
+            v = t["entry"] * t["qty"]
+        deployment.append(float(v) if v is not None and np.isfinite(v) and v > 0 else None)
+    dep = np.array([v for v in deployment if v is not None], float)
+    complete_deployment = len(dep) == len(trades)
     out = {"sharpe": float(sharpe), "sortino": float(sortino), "calmar": float(calmar), "sqn": sqn, "eratio": eratio,
            "ann_net": ann, "ann_pct": 100.0 * ann / cap if cap else 0.0, "uw_max": int(best), "uw_now": int(uw), "days": nd,
-           "avg_deployed": float(dep.mean()), "roi_deployed": float(100.0 * sum(t["net"] for t in trades) / dep.sum()) if dep.sum() > 0 else 0.0,
-           "daily_win": float(100.0 * (dp > 0).sum() / max(1, (dp != 0).sum()))}
+           "avg_deployed": float(dep.mean()) if len(dep) else None,
+           "roi_deployed": float(100.0 * sum(t["net"] for t in trades) / dep.sum()) if complete_deployment and len(dep) else None,
+           "deployment_coverage":{"observed":len(dep),"total":len(trades)},
+           "daily_win": float(100.0 * sum(v>0 for v in by.values()) / len(by)),
+           "sample_scope":{"eligible_days":nd,"traded_days":len(by),"zero_trade_days":nd-len(by),
+                           "exchange_calendar_certified":False,"annualization_sessions":252,
+                           "equity_basis":"daily_net_model_pnl","regime_basis":"entry_observation"}}
     # রেজিম
     reg = {}
     if Sx is not None:
@@ -753,7 +848,10 @@ def advanced_stats(trades, cap, days_list, Sx=None, D=None):
             g = {}
             for t in trades:
                 try:
-                    v = float(a[t["ib"]])
+                    idx = int(t["ib"])
+                    if idx < 0 or idx >= len(a):
+                        continue
+                    v = float(a[idx])
                 except Exception:
                     continue
                 if not np.isfinite(v):
@@ -770,11 +868,26 @@ def advanced_stats(trades, cap, days_list, Sx=None, D=None):
             reg["adx"] = bucket("adx", [20, 30], ["ADX<20 (রেঞ্জ)", "ADX 20-30", "ADX>30 (ট্রেন্ড)"])
             a = Sx.get("atr")
             if a is not None:
-                vv = np.array([a[t["ib"]] for t in trades], float)
-                ok = vv[np.isfinite(vv)]
-                if len(ok) >= 9:
-                    q1, q2 = np.percentile(ok, [33.3, 66.7])
-                    reg["atr"] = bucket("atr", [q1, q2], ["কম অস্থিরতা (ATR)", "মাঝারি অস্থিরতা", "বেশি অস্থিরতা"])
+                # Expanding historical thresholds use only values preceding
+                # the entry index; never fit regimes on future trades.
+                groups = {}
+                labels = ["কম অস্থিরতা (ATR)", "মাঝারি অস্থিরতা", "বেশি অস্থিরতা"]
+                for t in trades:
+                    idx = int(t["ib"])
+                    if idx < 9 or idx >= len(a) or not np.isfinite(a[idx]):
+                        continue
+                    prior = np.asarray(a[max(0,idx-252):idx], float)
+                    prior = prior[np.isfinite(prior)]
+                    if len(prior) < 9:
+                        continue
+                    q1,q2 = np.percentile(prior,[33.3,66.7])
+                    label = labels[int(np.searchsorted([q1,q2],float(a[idx]),side="right"))]
+                    groups.setdefault(label,[]).append(t)
+                reg["atr"] = []
+                for label in labels:
+                    if label in groups:
+                        st = calc_stats(groups[label],cap)
+                        reg["atr"].append({k:st[k] for k in ("n","win","net","pf","exp")} | {"k":label})
             reg["rsi"] = bucket("rsi", [40, 60], ["RSI<40", "RSI 40-60", "RSI>60"])
         except Exception:
             pass
@@ -784,7 +897,9 @@ def advanced_stats(trades, cap, days_list, Sx=None, D=None):
             gg = {}
             for t in trades:
                 j = int(np.searchsorted(D.du, day_int(t["date"])))
-                if j <= 0 or j >= len(D.du):
+                if j <= 0 or j >= len(D.du) or int(D.du[j]) != day_int(t["date"]):
+                    continue
+                if not np.isfinite(D.dO[j]) or not np.isfinite(D.dC[j-1]) or D.dC[j-1] <= 0:
                     continue
                 gp = (D.dO[j] / D.dC[j - 1] - 1) * 100
                 k = "Gap-Up (>0.3%)" if gp > 0.3 else ("Gap-Down (<-0.3%)" if gp < -0.3 else "Flat গ্যাপ")
@@ -809,20 +924,31 @@ def advanced_stats(trades, cap, days_list, Sx=None, D=None):
                     j0 = int(np.searchsorted(ct[0], te))
                     if j0 >= len(ct[0]) or ct[0][j0] != te:
                         continue
-                    j1 = int(np.searchsorted(ct[0], te + h_, "right"))
-                    e0 = float(ct[1][j0])
-                    if e0 <= 0 or j1 <= j0:
+                    # Forward excursion is descriptive counterfactual
+                    # research, not actual post-exit strategy P&L. Require a
+                    # complete contiguous observed horizon within the session.
+                    base = int(getattr(D,"base",BASE_TF))
+                    if base <= 0 or h_ % base or te % 1440 + h_ > 930:
                         continue
-                    hh, ll = float(ct[2][j0:j1].max()), float(ct[3][j0:j1].min())
+                    j1 = int(np.searchsorted(ct[0], te + h_, "left"))
+                    expected = np.arange(te,te+h_,base)
+                    if not np.array_equal(ct[0][j0:j1],expected):
+                        continue
+                    e0 = float(ct[1][j0])
+                    high,low = ct[2][j0:j1],ct[3][j0:j1]
+                    if not np.isfinite(e0) or e0 <= 0 or not np.all(np.isfinite(high)) or not np.all(np.isfinite(low)):
+                        continue
+                    hh, ll = float(high.max()), float(low.min())
                     sd = 1 if sp_[0] == "BUY" else -1
                     f_, a_ = ((hh - e0), (e0 - ll)) if sd == 1 else ((e0 - ll), (hh - e0))
                     fav.append(100 * max(f_, 0) / e0)
                     adv.append(100 * max(a_, 0) / e0)
                 if fav:
-                    ed.append({"min": h_, "n": len(fav), "mfe": float(np.mean(fav)), "mae": float(np.mean(adv)), "ratio": float(np.mean(fav) / np.mean(adv)) if np.mean(adv) > 0 else 0.0})
+                    ed.append({"min":h_,"n":len(fav),"total":len(trades),"mfe":float(np.mean(fav)),
+                               "mae":float(np.mean(adv)),"ratio":float(np.mean(fav)/np.mean(adv)) if np.mean(adv)>0 else None})
             out["eratio_decay"] = ed
             # টপ-৫ ড্রডাউন + স্থবিরতা + সিঙ্কড চার্ট
-            dts = list(days_list) if days_list else sorted(by)
+            dts = days
             eqd = np.cumsum(dp)
             pk = np.maximum.accumulate(np.r_[0.0, eqd])[1:]
             ddd = eqd - pk
@@ -834,7 +960,7 @@ def advanced_stats(trades, cap, days_list, Sx=None, D=None):
                         j += 1
                     seg = ddd[i:j]
                     k_ = int(np.argmin(seg)) + i
-                    per.append({"from": dts[i - 1] if i > 0 else dts[0], "trough": dts[k_], "to": dts[j] if j < len(dts) else None, "dd": float(seg.min()), "days": int(j - i + 1)})
+                    per.append({"from": dts[i - 1] if i > 0 else dts[0], "trough": dts[k_], "to": dts[j] if j < len(dts) else None, "dd": float(seg.min()), "days": int(j - i)})
                     i = j
                 else:
                     i += 1
@@ -852,11 +978,24 @@ def advanced_stats(trades, cap, days_list, Sx=None, D=None):
             spot_b = []
             for dd_ in dts:
                 j = int(np.searchsorted(D.du, day_int(dd_)))
-                v = float(D.dC[min(j, len(D.dC) - 1)])
+                if j >= len(D.du) or int(D.du[j]) != day_int(dd_):
+                    spot_b.append(None)
+                    continue
+                v = float(D.dC[j])
+                if not np.isfinite(v) or v <= 0:
+                    spot_b.append(None)
+                    continue
                 sp0 = v if sp0 is None else sp0
-                spot_b.append(round(cap * (v / sp0 - 1), 0))
-            step = max(1, len(dts) // 400)
-            out["sync"] = {"dates": dts[::step], "eq": [round(float(x), 0) for x in eqd[::step]], "dd": [round(float(x), 0) for x in ddd[::step]], "spot": spot_b[::step]}
+                spot_b.append(round(cap*(v/sp0-1),0))
+            # Retain the final observation and deepest drawdown when sampling.
+            step = max(1,len(dts)//400)
+            selected = sorted(set(range(0,len(dts),step)) | {len(dts)-1,int(np.argmin(ddd))})
+            out["sync"] = {"dates":[dts[i] for i in selected],
+                           "eq":[round(float(eqd[i]),2) for i in selected],
+                           "dd":[round(float(ddd[i]),2) for i in selected],
+                           "spot":[spot_b[i] for i in selected],
+                           "benchmark_observed":sum(v is not None for v in spot_b),
+                           "benchmark_base_date":next((d for d,v in zip(dts,spot_b) if v is not None),None)}
     except Exception as e:
         out["adv_err"] = str(e)
     out["regime"] = {k: v for k, v in reg.items() if v}

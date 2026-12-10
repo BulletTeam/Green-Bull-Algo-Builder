@@ -159,5 +159,30 @@ class BackupTests(unittest.TestCase):
             self.assertEqual(admin.execute.call_count,2)
 
 
+    def test_exact_restore_descriptor_rechecked_and_manifest_duplicates_denied(self):
+        m=self.fixture()
+        path=self.dest/"core.dump"
+        with self.assertRaisesRegex(ValueError,"checksum mismatch"):
+            with b.verified_archive(path,m["databases"]["core"]) as stream:
+                self.assertEqual(stream.read(),b"PGDMPcore")
+                path.write_bytes(b"PGDMPbad!")
+        original=self.dest/b.MANIFEST
+        data=original.read_text()
+        original.write_text(data.replace('"version": 1','"version": 1, "version": 1',1))
+        with self.assertRaisesRegex(ValueError,"Duplicate backup manifest field"):
+            b.read_manifest(self.dest)
+
+    def test_rehearsal_checks_archive_again_before_restore(self):
+        from contextlib import nullcontext
+        manifest=self.fixture()
+        with patch.object(b,"verify",return_value=manifest), \
+             patch.object(b,"scratch_database",return_value=nullcontext("gb_rehearsal_test")), \
+             patch.object(b,"run_tool") as run:
+            (self.dest/"core.dump").write_bytes(b"changed after verify")
+            with self.assertRaisesRegex(ValueError,"checksum mismatch"):
+                b.rehearse(self.dest,"fixture",confirm_scratch=True)
+            run.assert_not_called()
+
+
 if __name__=="__main__":
     unittest.main()

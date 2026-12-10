@@ -49,12 +49,21 @@ def reported_amount(item, fields, identity, *, nonnegative=False):
 
 def portfolio_totals(report):
     books=report.get("reports",{})
-    result={"source":"broker_report_rows","live":False,"account_total_pnl":None}
+    result={"source":"broker_report_rows","live":False,"account_total_pnl":None,
+            "execution_eligible":False,"account_identity_verified":report.get("account_ucc_matched") is True or report.get("account_independently_verified") is True,
+            "coverage":{k:("not_applicable" if isinstance(v,dict) and v.get("applicable") is False else
+                "unavailable" if not isinstance(v,dict) or v.get("ok") is not True else
+                "partial" if v.get("complete") is False or v.get("truncated") is True else "reported") for k,v in books.items()}}
     if report.get("provider")=="groww" and report.get("account_ucc_matched") is True:
         result["holding_cost"]=reported_amount(books.get("holdings"),("quantity","average_price"),("isin",),nonnegative=True)
         for segment in ("cash","fno"):
             result["realised_"+segment]=reported_amount(books.get("positions_"+segment),
                 ("realised_pnl",),("exchange","symbol","product"))
+    elif (report.get("provider")=="dhan" or report.get("source")=="dhan_account_observation") and report.get("account_ucc_matched") is True:
+        item=books.get("holdings",{})
+        normalized=dict(item,ok=item.get("state")=="observed" and item.get("complete") is True)
+        result["holding_cost"]=reported_amount(normalized,("quantity","average_price"),("isin","exchange","security_id"),nonnegative=True)
+        result["coverage"]={k:("reported" if isinstance(v,dict) and v.get("state")=="observed" and v.get("complete") is True else "partial" if isinstance(v,dict) and v.get("state")=="observed" else "unavailable") for k,v in books.items()}
     elif report.get("provider")=="kotak":
         result["holding_market_value"]=reported_amount(books.get("holdings"),("market_value",),
             ("segment","symbol"),nonnegative=True)

@@ -36,7 +36,10 @@ def reserve_next_basket_close(c,owner,run_id,*,engine,settings,leg_ids,bars,
         return result(review["state"])
     # Always close short exposure first. Do not reserve another leg until
     # this attempt is terminal and its actual filled quantity is reconciled.
-    candidate=review["legs"][0]
+    candidates=review.get("legs")
+    if not isinstance(candidates,list) or not candidates or not isinstance(candidates[0],dict):
+        return result("basket_exit_evidence_unavailable")
+    candidate=candidates[0]
     return _reserve_reviewed_exit(c,owner,run_id,state,candidate,review,now,
                                   limit_evidence,catalog,namespace="basket-close")
 
@@ -102,7 +105,24 @@ def reserve_single_leg_close(c,owner,run_id,leg_id,*,engine,settings,contract,ba
 def _reserve_reviewed_exit(c,owner,run_id,state,candidate,review,now,limit_evidence,catalog,*,namespace):
     base=dict(run_id=str(run_id),execution_eligible=False,live_orders_enabled=False)
     def result(status,**fields):return dict(base,state=status,**fields)
-    leg=next(l for l in state["legs"] if l["leg_id"]==candidate["leg_id"])
+    # Under the run lock, a stale review may not exceed the current residual
+    # quantity or reverse the direction of the confirmed position.
+    matches=[l for l in state["legs"] if l["leg_id"]==candidate.get("leg_id")]
+    if len(matches)!=1:
+        return result("confirmed_exit_leg_unavailable")
+    leg=matches[0]
+    remaining=leg.get("remaining_quantity")
+    qty=candidate.get("quantity")
+    if type(remaining) is not int or type(qty) is not int or not 0<qty<=remaining:
+        return result("confirmed_exit_quantity_changed",leg_id=leg["leg_id"])
+    side=leg.get("entry_side")
+    if side not in ("buy","sell") or candidate.get("side")!=("buy" if side=="sell" else "sell"):
+        return result("confirmed_exit_side_mismatch",leg_id=leg["leg_id"])
+    identity=leg.get("contract_identity")
+    if identity is not None and candidate.get("contract")!=identity:
+        return result("confirmed_exit_contract_changed",leg_id=leg["leg_id"])
+    if state["session_day"]!=now.astimezone(IST).date().isoformat():
+        return result("session_changed")
     if leg["exit_attempts"]:
         previous=leg["exit_attempts"][-1]
         cancel=state.get("cancel_states",{}).get(previous["binding_id"],{})

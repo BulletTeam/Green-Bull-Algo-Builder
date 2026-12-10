@@ -33,6 +33,9 @@ MAX_CHECKPOINT=32768
 MIN_FREE=1_000_000_000
 DEFAULT_RESERVE=5_000_000_000
 MAX_RETRY=21600
+IMPORTED=("imported","already_imported")
+RETRY_CURRENT=("failed","source_unavailable","paused","low_storage")
+RECEIPT_STATES=(*IMPORTED,"source_empty",*RETRY_CURRENT)
 
 
 def now():
@@ -48,6 +51,18 @@ def bounded_int(v,lo,hi):
     return v
 
 
+def _unique_fields(pairs):
+    result={}
+    for key,value in pairs:
+        if key in result:raise ValueError("duplicate worker state field")
+        result[key]=value
+    return result
+
+
+def _reject_constant(value):
+    raise ValueError("non-finite worker state value")
+
+
 def read_private(path,default=None):
     path=Path(path)
     try:fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW)
@@ -60,7 +75,7 @@ def read_private(path,default=None):
             fd=-1
             raw=f.read(MAX_CHECKPOINT+1)
         if len(raw)>MAX_CHECKPOINT:raise ValueError("oversized worker state")
-        result=json.loads(raw)
+        result=json.loads(raw,object_pairs_hook=_unique_fields,parse_constant=_reject_constant)
         if not isinstance(result,dict):raise ValueError("invalid worker state")
         return result
     finally:
@@ -99,7 +114,8 @@ def worker_lock(path,*,legacy_readable=False):
 
 
 def config(raw,today):
-    if not isinstance(raw,dict) or set(raw)!={"version","first","datasets","reserve_bytes","steps_per_cycle"} or raw["version"]!=1:
+    if (not isinstance(raw,dict) or set(raw)!={"version","first","datasets","reserve_bytes","steps_per_cycle"}
+            or type(raw["version"]) is not int or raw["version"]!=1):
         raise ValueError("invalid archive sync configuration")
     first=iso(raw["first"])
     if first>=today or first<date(1990,1,1):
@@ -128,7 +144,8 @@ def previous_settings(settings):
 
 def validate_state(state,settings):
     if state is None:return initial_state(settings)
-    if not isinstance(state,dict) or set(state)!={"version","settings_digest","next_lane","lanes"} or state["version"]!=1:
+    if (not isinstance(state,dict) or set(state)!={"version","settings_digest","next_lane","lanes"}
+            or type(state["version"]) is not int or state["version"]!=1):
         raise ValueError("invalid checkpoint")
     if state["settings_digest"]!=reference_plans.digest(settings):
         # The one supported configuration extension retains all old lane
@@ -148,6 +165,8 @@ def validate_state(state,settings):
             raise ValueError("invalid lane checkpoint")
         bounded_int(item["failures"],0,100)
         bounded_int(item["next_at"],0,2**63-1)
+        if item["last_state"] is not None and item["last_state"] not in RECEIPT_STATES:
+            raise ValueError("invalid lane checkpoint state")
         if item["cursor"] is not None and not isinstance(item["cursor"],dict):
             raise ValueError("invalid lane cursor")
     return state
@@ -225,6 +244,52 @@ def page_isins(path,lane,cursor,last):
     return ids,len(rows)>size
 
 
+def derivative_archive_evidence(archive,plan):
+    """Describe exactly what this archive page proves, independently of its window."""
+    evidence=dict(provider="dhan" if archive=="dhan" else "upstox",identity_kind=None,
+                  contract_mapping="unavailable",expiry=None,strike=None,lot_size=None,
+                  coverage="no_observations",coverage_verified=False,observed_through=None)
+    if plan is None:return evidence
+    identity=plan["identity"]
+    kind=identity["identity_kind"]
+    future=plan["scope"].get("future_contract_evidence")
+    terms=future[-1]["evidence"] if future else identity
+    evidence.update(identity_kind=kind,expiry=terms.get("expiry"),
+                    strike=identity["strike"],lot_size=terms.get("lot_size"),
+                    contract_mapping="provider_future_evidence" if future else {
+                        "rolling_relative":"rolling_relative_only",
+                        "provider_security":"provider_security_only",
+                        "expired_option":"archived_contract_only",
+                        "continuous_future_proxy":"continuous_proxy_only",
+                    }[kind])
+    if plan["observations"]:
+        evidence.update(coverage="observed_page_only",
+                        observed_through=max(row["trade_day"] for row in plan["observations"]))
+    return evidence
+
+
+class ArchiveCursorStalled(ValueError):
+    """A would-be derivative checkpoint does not move strictly forward."""
+
+
+def validate_derivative_advance(lane,cursor,nxt,settings,today):
+    if nxt is None:return
+    validate_cursor(lane,nxt,settings,today)
+    if nxt["end"]!=cursor["end"] or nxt["first"]<cursor["first"]:
+        raise ArchiveCursorStalled("archive cursor moved outside its original window")
+    if nxt["first"]>cursor["first"]:
+        if nxt["after"] is not None:
+            raise ArchiveCursorStalled("new archive window retains the old page key")
+        return
+    old,new=cursor["after"],nxt["after"]
+    if new is not None:
+        if old is None or new["key"]>old["key"]:return
+        if (new["key"]==old["key"] and old["time"] is not None
+                and (new["time"] is None or new["time"]>old["time"])):
+            return
+    raise ArchiveCursorStalled("archive page did not advance")
+
+
 def step_plan(home,lane,cursor,settings,today):
     """Return exact immutable source plan, scope and next cursor; no mutation."""
     validate_cursor(lane,cursor,settings,today)
@@ -246,8 +311,8 @@ def step_plan(home,lane,cursor,settings,today):
     if lane in DERIVATIVE_LANES:
         archive=derivative_plans.LANE_ARCHIVE[lane]
         plan,next_key=derivative_plans.read_page(path,archive,scope["first"],scope["last"],cursor["after"],today=today)
-        if plan is not None:
-            scope.update(archive=archive,series_id=plan["identity"]["series_id"],after=cursor["after"])
+        scope.update(archive=archive,after=cursor["after"],archive_evidence=derivative_archive_evidence(archive,plan))
+        if plan is not None:scope["series_id"]=plan["identity"]["series_id"]
         nxt=dict(cursor,after=next_key) if next_key is not None else advance_window(cursor,last)
         return plan,scope,nxt
     if lane=="calendar":
@@ -278,13 +343,32 @@ def dataset(lane):
     return "daily" if lane.startswith("daily_") else lane
 
 
+def checked_result(result):
+    """Only a validated success or empty-source receipt may certify a page."""
+    if (not isinstance(result,dict) or result.get("state") not in RECEIPT_STATES
+            or not {"state","observations","sha256"}<=set(result)):
+        raise ValueError("invalid archive import receipt")
+    count=bounded_int(result["observations"],0,2**63-1)
+    checksum=result["sha256"]
+    if checksum is not None:reference_plans.hash_text(checksum)
+    if result["state"] in IMPORTED:
+        if checksum is None:raise ValueError("import receipt requires digest")
+    elif count:
+        raise ValueError("non-successful receipt cannot certify observations")
+    return result
+
+
 def apply(pool,lane,plan):
     if plan is None:return dict(state="source_empty",observations=0,sha256=None)
     if lane in DERIVATIVE_LANES:
         info=derivative_plans.report(plan)
         result=derivative_store.apply_plan(pool,plan,info["sha256"])
-        if result["state"] not in ("imported","already_imported") or result["sha256"]!=info["sha256"]:
+        if (result["state"] not in ("imported","already_imported") or result["sha256"]!=info["sha256"]
+                or type(result["observations"]) is not int or result["observations"]!=info["observations"]):
             raise ValueError("derivative receipt mismatch")
+        # The importer can persist series/job metadata without any market bars.
+        # Keep the durable digest, but never report it as observed market data.
+        if not result["observations"]:return dict(result,state="source_empty")
         return result
     if lane=="index_minute":adapter=pg_index_minutes
     elif lane in ("calendar","actions","universe"):adapter=reference_plans
@@ -294,7 +378,9 @@ def apply(pool,lane,plan):
         return dict(state="source_empty",observations=0,sha256=info["sha256"])
     run=reference_store.apply_reference if adapter is reference_plans else adapter.apply_plan
     result=run(pool,plan,info["sha256"])
-    if result["state"] not in ("imported","already_imported") or result["sha256"]!=info["sha256"]:
+    if (not isinstance(result,dict) or result.get("state") not in IMPORTED
+            or result.get("sha256")!=info["sha256"] or type(result.get("observations")) is not int
+            or result["observations"]!=info["observations"]):
         raise ValueError("canonical importer receipt mismatch")
     return result
 
@@ -360,21 +446,34 @@ def cycle(home,pool,settings,state,path,*,clock=now,free=None,paused=None,
         old=states.get(lane,dict(cursor=None,next_at=0,failures=0,last_state=None))
         cursor=old["cursor"] if old["cursor"] is not None else first_cursor(lane,settings,today)
         scope=dict(lane=lane,cursor=cursor)
-        nxt=cursor;error=None
+        nxt=cursor;error=None;phase="plan"
         try:
             if cursor is None:
                 result=dict(state="source_empty",observations=0,sha256=None);nxt=None
             else:
                 plan,details,nxt=plan_fn(home,lane,cursor,settings,today)
                 scope.update(details)
+                if lane in DERIVATIVE_LANES:validate_derivative_advance(lane,cursor,nxt,settings,today)
                 stop=ingestion_guard(home,settings["reserve_bytes"],free=free,paused=paused)
                 if stop:
                     result=dict(state=stop,observations=0,sha256=None);nxt=cursor
-                else:result=apply_fn(pool,lane,plan)
+                else:
+                    phase="apply"
+                    result=checked_result(apply_fn(pool,lane,plan))
+                    if result["state"] in RETRY_CURRENT:nxt=cursor
         except FileNotFoundError:
-            result=dict(state="source_unavailable",observations=0,sha256=None);error="source_missing";nxt=cursor
+            if phase=="plan":
+                result=dict(state="source_unavailable",observations=0,sha256=None);error="source_missing"
+            else:
+                result=dict(state="failed",observations=0,sha256=None);error="apply_input_missing"
+            nxt=cursor
+        except ArchiveCursorStalled:
+            result=dict(state="failed",observations=0,sha256=None);error="cursor_stalled";nxt=cursor
+        except TimeoutError:
+            result=dict(state="failed",observations=0,sha256=None);error=phase+"_timeout";nxt=cursor
         except Exception as exc:
             result=dict(state="failed",observations=0,sha256=None);error=type(exc).__name__;nxt=cursor
+        if error:scope["failure_phase"]=phase
         finished=clock()
         receipt=dict(run_id=run_id,sequence=sequence,dataset=dataset(lane),scope=scope,
                      state=result["state"],observations=result["observations"],source_digest=result["sha256"],

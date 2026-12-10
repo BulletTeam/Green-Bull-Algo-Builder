@@ -1,0 +1,167 @@
+"""Exact archive -> backtest / paper -> confirmed review fixture comparisons.
+
+The confirmed-review adapter receives scoped simulated ledger observations.
+No provider, broker mutation, or live runtime is called or certified.
+"""
+import hashlib
+import json
+from datetime import datetime, timedelta
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+from uuid import uuid4
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "builder"))
+import algo_builder as gb
+from gb_backend.execution import pg_order_lifecycle as ledger
+from groww_paper_candles import IST
+
+
+class StrategyParity(unittest.TestCase):
+    date = "2026-12-03"
+
+    def setUp(self):
+        self.day = gb.day_int(self.date)
+        self.start = self.day*1440+555
+        self.near, self.next = map(gb.day_int, ("2026-12-10","2026-12-17"))
+        d = self.d = gb.Data()
+        self.previous = gb.BASE_TF
+        self.addCleanup(setattr,gb,"BASE_TF",self.previous)
+        d.t = gb.np.arange(self.start,self.start+6)
+        d.o = d.h = d.l = d.c = gb.np.full(6,24000.)
+        d.v = gb.np.full(6,100.)
+        d._bars, d._cache = {}, {}
+        d.exp_range = {exp:(self.start,self.start+5) for exp in (self.near,self.next)}
+        d.exp_lot = {exp:10 for exp in d.exp_range}
+        d.opt, d.opt_liq, d.opt_contract_lot, d.strikes = {},{},{},{}
+        for exp in d.exp_range:
+            for opt in ("CE","PE"):
+                for strike in (23950.,24000.,24050.):
+                    initial=(100 if opt=="CE" else 50) +(10 if exp==self.next else 0) + abs(strike-24000)/5
+                    change=2 if opt=="CE" else -2
+                    px = gb.np.array([initial,initial,initial+change,initial+change,
+                                      initial+change,initial+change],float)
+                    key=exp,opt,strike
+                    d.opt[key]=(d.t,px.copy(),px.copy(),px.copy(),px.copy())
+                    d.opt_contract_lot[key]=10
+                    d.opt_liq[key]=(gb.np.full(6,100 if opt=="CE" else 80),gb.np.ones(6),1)
+        gb._spot_finish(d,lambda _:None)
+        gb._opt_finish(d,lambda _:None)
+        gb._historical_input(d,"fixture",self.date,self.date,"observed")
+        self.raw=dict(general=dict(tf=1,win_from="09:15",sqoff="09:20",
+            **{"from":self.date,"to":self.date},slip=0,brokerage=0,charges_pct=0),
+            cases=[dict(on=True,name="Paired fixture",entry=[],exit=[],trigger="time",entry_time="09:16",
+                 basket=dict(mtm_tp=20),legs=[dict(action="BUY",opt="CE",role="hedge",sl={"mode":"none"},tp={"mode":"none"}),
+                                            dict(action="SELL",opt="PE",role="main",sl={"mode":"none"},tp={"mode":"none"})])])
+
+    def live_review(self,trade,*,missing=False,ohlc=False):
+        owner,run=uuid4(),uuid4()
+        legs,markers,keys,ids=[],[],{},[]
+        entry=datetime.fromisoformat(self.date+"T"+trade["in"]).replace(tzinfo=IST)
+        now=entry+timedelta(minutes=2)
+        for l in trade["legs"]:
+            lid=uuid4()
+            ids.append(lid)
+            symbol="fixture-"+l["opt"]+"-"+l["expiry"]+"-"+str(l["strike"])
+            legs.append(dict(leg_id=str(lid),entry_side=l["act"].lower(),
+                remaining_quantity=l["qty"],entry_quantity=l["qty"],closed_quantity=0,
+                remaining_cost=str(l["entry"]*l["qty"]),average_entry_price=str(l["entry"]),
+                exit_attempts=[],target_progress={},contract_identity=dict(
+                    exchange="NSE",groww_symbol=symbol,option_type=l["opt"],lot_size=l["lot_size"])))
+            markers.append(dict(leg_id=str(lid),kind="entry",timestamp=entry.isoformat(),
+                                quantity=l["qty"],premium=l["entry"]))
+            key=(gb.day_int(l["expiry"]),l["opt"],l["strike"])
+            keys["NSE",symbol]=float(self.d.opt[key][4][2])
+        snap=dict(account_id=str(uuid4()),session_day=self.date,pending_bindings=[],legs=legs,markers=markers)
+        digest=hashlib.sha256(json.dumps(self.raw,sort_keys=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()
+        query=SimpleNamespace(scalar=lambda:digest,scalars=lambda:SimpleNamespace(all=lambda:[entry.isoformat()]))
+        with patch.object(ledger,"_live_run"),patch.object(ledger,"q",return_value=query), \
+             patch.object(ledger,"read_live_run_state",return_value=snap):
+            return ledger.review_confirmed_basket_exit(None,owner,run,engine=gb,settings=self.raw,
+                       leg_ids=ids,bars=[] if missing else [(self.start+2,keys)],now=now,
+                       leg_samples={key:[(self.start+2,v,v,v,v)] for key,v in keys.items()} if ohlc else None)
+
+    def test_same_basket_input_closed_paper_and_confirmed_tp_review(self):
+        with patch.object(gb,"make_feed",side_effect=AssertionError("no external feed")):
+            result=gb.backtest(self.d,self.raw,light="trades")
+            trade,=result["trades"]
+            replay,=gb.paper_eval(self.d,self.raw,self.start+3)
+            self.assertEqual(trade,replay)
+            self.assertEqual((trade["reason"],trade["net"]),("Basket TP",40))
+            review=self.live_review(trade)
+            self.assertEqual((review["state"],review["reason"]),("basket_exit_signal_review",trade["reason"]))
+            self.assertEqual(review["trigger_minute"],self.start+2)
+            self.assertEqual([x["quantity"] for x in review["legs"]],[10,10])
+            self.assertFalse(review["live_orders_enabled"] or review["execution_eligible"])
+            self.assertEqual(self.live_review(trade,missing=True)["state"],"incomplete_basket_marks")
+
+    def test_premium_next_expiry_and_receipt_round_trip(self):
+        leg=self.raw["cases"][0]["legs"][0]
+        leg.update(exp="next",strike=dict(mode="prem",prem=110,search_steps=3))
+        result=gb.backtest(self.d,self.raw,light="trades")
+        trade,=result["trades"]
+        replay,=gb.paper_eval(self.d,self.raw,self.start+3)
+        self.assertEqual(trade,replay)
+        self.assertEqual((trade["legs"][0]["expiry"],trade["legs"][0]["strike"]),("2026-12-17",24000.))
+        report=gb.backtest_job_report(self.d,self.raw,{"inst":"N50"},result)
+        self.assertEqual(gb.backtest(self.d,report["settings"],light="trades"),result)
+        self.assertEqual(report["archive"]["dataset_sha256"],gb.replay_dataset_digest(self.d))
+
+    def test_basket_stop_for_identical_adverse_marks(self):
+        self.raw["cases"][0]["basket"] = {"mtm_sl":20}
+        for opt, price in (("CE",98),("PE",52)):
+            for col in self.d.opt[(self.near,opt,24000.)][1:]:
+                col[2:]=price
+        trade,=gb.backtest(self.d,self.raw,light="trades")["trades"]
+        self.assertEqual((trade["reason"],trade["net"]),("Basket SL",-40))
+        self.assertEqual([trade],gb.paper_eval(self.d,self.raw,self.start+3))
+        self.assertEqual(self.live_review(trade)["reason"],"Basket SL")
+
+    def test_partial_booking_retains_runner_and_requires_full_review_candle(self):
+        case=self.raw["cases"][0]
+        case["basket"]={}
+        leg=case["legs"][0]
+        leg.update(lots=2,tg=dict(on=True,unit="pct",t1=dict(val=1,qty=50)))
+        trade,=gb.backtest(self.d,self.raw,light="trades")["trades"]
+        paper,=gb.paper_eval(self.d,self.raw,self.start+6)
+        self.assertEqual(paper,trade)
+        fills=trade["legs"][0]["exit_details"]
+        self.assertEqual([(x["why"],x["quantity"]) for x in fills],
+                         [("T1",10),("Square-off",10)])
+        self.assertEqual(self.live_review(trade)["state"],"complete_basket_leg_ohlc_required")
+        r=self.live_review(trade,ohlc=True)
+        self.assertEqual((r["state"],r["target_tag"],r["target_quantity"]),
+                         ("basket_exit_signal_review","T1",10))
+        self.assertEqual(len(r["legs"]),1)
+        self.assertFalse(r["live_orders_enabled"])
+
+    def test_dynamic_roll_uses_only_next_contract_open_after_confirmed_signal(self):
+        case=self.raw["cases"][0]
+        case["basket"]={}
+        case["legs"][0].update(action="SELL",role="main")
+        original,=gb.backtest(self.d,self.raw,light="trades")["trades"]
+        for col in self.d.opt[(self.near,"PE",23950.)][1:]:
+            col[3:]=101
+        case["basket"]=dict(adjust=True,adj_ratio=2.05,adj_delta=0,adj_max=1,adjust_search_steps=2)
+        review=self.live_review(original)
+        self.assertEqual((review["state"],review["trigger_minute"]),
+                         ("basket_adjustment_signal_review",self.start+2))
+        self.assertEqual((review["adjustment_target_premium"],review["adjustment_quantity"]),(102,10))
+        modeled,=gb.backtest(self.d,self.raw,light="trades")["trades"]
+        self.assertEqual([modeled],gb.paper_eval(self.d,self.raw,self.start+6))
+        rolled=[l for l in modeled["legs"] if l["why"]=="Adjust (roll)"]
+        self.assertEqual([(l["opt"],l["strike"],l["exit_minute"]) for l in rolled],
+                         [("PE",24000.,self.start+3)])
+        self.assertTrue(any(l["strike"]==23950. and l["entry_minute"]==self.start+3 for l in modeled["legs"]))
+        self.assertEqual(review["legs"],[])
+
+    def test_dynamic_live_without_checkpoint_does_not_infer_hedge_fills(self):
+        self.raw["cases"][0]["basket"]["auto_hedge"]=True
+        trade,=gb.backtest(self.d,self.raw,light="trades")["trades"]
+        self.assertEqual(self.live_review(trade)["state"],"auto_hedge_completion_required")
+
+
+if __name__ == "__main__":
+    unittest.main()

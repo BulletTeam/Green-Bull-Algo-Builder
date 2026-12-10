@@ -51,6 +51,54 @@ class Tests(unittest.TestCase):
         self.assertEqual([c[2]['segment'] for c in self.calls],['CASH','FNO'])
         self.assertEqual(self.calls[0][2]['now'].tzinfo,IST)
 
+    def test_previous_day_selection_is_fenced_before_candle_request(self):
+        self.feed.contracts(self.key)
+        self.feed.set_minute(self.minute+1440)
+        with self.assertRaises(ValueError):self.feed.option_today('NSE-FIXTURE-CE')
+        with self.assertRaises(ValueError):self.feed.spot_identity()
+        self.assertFalse(self.calls)
+        self.feed.contracts(self.key)
+        self.assertEqual(len(self.feed.spot_today(self.key)[1]),2)
+
+    def test_cache_clock_regression_cannot_preserve_old_rows(self):
+        from groww_builder_feed import PaperMinuteCache
+        clock=[20]
+        cache=PaperMinuteCache(clock=lambda:clock[0])
+        cache.put(('fixture-scope',),[(1,100,102,99,101,10)])
+        clock[0]=19
+        self.assertIsNone(cache.get(('fixture-scope',)))
+        clock[0]=20
+        self.assertIsNone(cache.get(('fixture-scope',)))
+
+    def test_contract_selection_waits_for_in_progress_public_read(self):
+        from threading import Event,Thread
+        self.feed.contracts(self.key)
+        entered=Event();release=Event();started=Event();selected=Event()
+        failures=[]
+        def read(*args):
+            entered.set()
+            if not release.wait(2):raise RuntimeError("fixture wait timed out")
+            return 200,[]
+        def replace():
+            started.set()
+            try:self.feed.contracts(self.key)
+            except Exception as exc:failures.append(exc)
+            finally:selected.set()
+        with patch.object(self.feed,'_read',side_effect=read):
+            reading=Thread(target=self.feed.spot_today,args=(self.key,))
+            reading.start()
+            self.assertTrue(entered.wait(1))
+            refreshing=Thread(target=replace)
+            refreshing.start()
+            try:
+                self.assertTrue(started.wait(1))
+                self.assertFalse(selected.wait(.15))
+            finally:
+                release.set()
+                reading.join(2);refreshing.join(2)
+        self.assertTrue(selected.is_set())
+        self.assertFalse(failures)
+
     def test_gap_rejected(self):
         self.feed.contracts(self.key)
         self.gap=True

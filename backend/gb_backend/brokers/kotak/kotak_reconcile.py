@@ -5,22 +5,41 @@ TERMINAL={"complete","cancelled","rejected"}
 CASH={"nse_cm","bse_cm"}
 
 def inspect(report):
-    books=report["reports"]
+    books=report.get("reports",{}) if isinstance(report,dict) else {}
+    if not isinstance(books,dict):books={}
     issues=Counter()
-    missing=[k for k in ("holdings","limits","orders","trades","positions")
-             if not books.get(k,{}).get("ok")]
+    def usable(k):
+        item=books.get(k)
+        if not isinstance(item,dict) or item.get("ok") is not True or item.get("complete") is False or item.get("truncated") is True:return False
+        data=item.get("data")
+        return isinstance(data,dict) if k=="limits" else isinstance(data,list) and all(isinstance(r,dict) for r in data)
+    missing=[k for k in ("holdings","limits","orders","trades","positions") if not usable(k)]
     def rows(k):
         return books.get(k,{}).get("data",[]) if k not in missing else []
-    orders={r["order_id"]:r for r in rows("orders")}
+    orders={}
+    ambiguous_orders=set()
+    for r in rows("orders"):
+        oid=r.get("order_id")
+        if not isinstance(oid,str) or not oid or not isinstance(r.get("status"),str) or type(r.get("quantity")) is not int or r["quantity"]<0 or not isinstance(r.get("symbol"),str):
+            issues["invalid_order_identity"]+=1
+            continue
+        if oid in orders:
+            ambiguous_orders.add(oid)
+            issues["duplicate_order_identity"]+=1
+        orders[oid]=r
     trades=rows("trades")
     positions=rows("positions")
     order_totals=Counter()
     cash_totals=Counter()
     seen=set()
-    uncertain_orders=set()
+    uncertain_orders=set(ambiguous_orders)
     uncertain_cash=False
     for trade in trades:
-        oid=trade["order_id"]
+        oid=trade.get("order_id")
+        if not isinstance(oid,str) or not oid or not isinstance(trade.get("symbol"),str):
+            issues["invalid_trade_identity"]+=1
+            uncertain_cash=True
+            continue
         fill=trade.get("fill_id")
         segment=trade.get("segment")
         if not fill or not segment:
@@ -35,8 +54,8 @@ def inspect(report):
             uncertain_cash=True
             continue
         seen.add(key)
-        qty=trade["filled_quantity"]
-        if qty<=0:
+        qty=trade.get("filled_quantity")
+        if type(qty) is not int or qty<=0:
             issues["invalid_fill_quantity"]+=1
             uncertain_orders.add(oid)
             uncertain_cash=True
@@ -63,14 +82,18 @@ def inspect(report):
         filled=order.get("filled_quantity")
         if filled is None:
             issues["order_fill_quantity_missing"]+=1
-        elif filled>order["quantity"] or (state=="complete" and filled!=order["quantity"]):
+        elif type(filled) is not int or filled<0 or filled>order["quantity"] or (state=="complete" and filled!=order["quantity"]):
             issues["order_fill_quantity_invalid"]+=1
-        if "trades" not in missing and oid not in uncertain_orders and filled is not None:
+        if "trades" not in missing and oid not in uncertain_orders and type(filled) is int:
             if order_totals[oid]!=filled:issues["order_trade_quantity_difference"]+=1
     cash_checked=0
     position_keys=set()
     for pos in positions:
-        key=(pos["segment"],pos["symbol"],pos["product"])
+        key=tuple(pos.get(k) for k in ("segment","symbol","product"))
+        if any(not isinstance(x,str) or not x for x in key):
+            issues["invalid_position_scope"]+=1
+            uncertain_cash=True
+            continue
         if key in position_keys:
             issues["duplicate_position_scope"]+=1
             uncertain_cash=True
