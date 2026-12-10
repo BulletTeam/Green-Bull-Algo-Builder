@@ -56,7 +56,7 @@ class ConfirmedRunReviewTests(unittest.TestCase):
     def test_review_monitor_fences_future_or_cross_session_broker_marks(self):
         self.state["markers"].append(dict(kind="exit",timestamp=(self.now+timedelta(seconds=1)).isoformat()))
         result,calls,queries=self.run_review()
-        self.assertEqual((result["state"],calls,queries),("broker_fill_timeline_conflict",0,0))
+        self.assertEqual((result["state"],calls,queries),("broker_fill_timeline_conflict",0,1))
         self.state["markers"].pop()
         result,calls,_=self.run_review()
         self.assertEqual(calls,1)

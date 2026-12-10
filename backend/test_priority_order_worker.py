@@ -225,22 +225,22 @@ os._exit(0)
             w.close()
 
     def test_restart_does_not_accept_fill_totals_without_evidence(self):
+        import hashlib
         import json
-        import sqlite3
         with tempfile.TemporaryDirectory() as directory:
             w=self.worker(journal_dir=directory)
             i=self.intent()
-            w.submit(i);w.start();self.drain(w);w.close()
-            db=Path(directory)/"simulation.db"
-            with sqlite3.connect(db) as conn:
+            w.submit(i);w.start();self.drain(w)
+            with w.journal.db as conn:
                 raw,=conn.execute("SELECT snapshot FROM orders").fetchone()
                 forged=dict(json.loads(raw),filled_quantity=1,filled_notional="100")
-                new=json.dumps(forged)
-                conn.execute("UPDATE orders SET snapshot=?",(new,))
+                conn.execute("UPDATE orders SET snapshot=?",(json.dumps(forged),))
+            w.close()
+            db=Path(directory)/"simulation.db"
+            before=hashlib.sha256(db.read_bytes()).digest()
             with self.assertRaisesRegex(ValueError,"journal fill evidence mismatch"):
                 self.worker(journal_dir=directory)
-            with sqlite3.connect(db) as conn:
-                self.assertEqual(conn.execute("SELECT snapshot FROM orders").fetchone(),(new,))
+            self.assertEqual(hashlib.sha256(db.read_bytes()).digest(),before)
 
     def test_clock_loss_blocks_one_intent_without_worker_death(self):
         ticks=iter([1000,None,2000,3000,4000])

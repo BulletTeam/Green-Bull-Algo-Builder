@@ -199,10 +199,6 @@ def project_confirmed_review(c,owner,run_id,state,samples,now,*,engine=None,spot
     def blocked(reason):return dict(base,state=reason,candidates=[])
     status=review_scope(state,now)
     if status:return blocked(status)
-    try:
-        base["monitor"]=confirmed_monitor(state,now)
-    except (TypeError,ValueError,KeyError,OverflowError):
-        return blocked("broker_fill_timeline_conflict")
     # Resolve only the immutable revision retained on THIS run, never a public
     # strategy owned by another user or the newest edited revision.
     settings=q(c,"""SELECT l.settings FROM gb_private.strategy_runs r
@@ -212,6 +208,10 @@ def project_confirmed_review(c,owner,run_id,state,samples,now,*,engine=None,spot
         WHERE r.owner_id=:u AND r.run_id=:r AND r.execution_mode='live'""",
         u=owner,r=run_id).scalar()
     if settings is None:return blocked("saved_revision_unavailable")
+    try:
+        base["monitor"]=confirmed_monitor(state,now)
+    except (TypeError,ValueError,KeyError,OverflowError):
+        return blocked("broker_fill_timeline_conflict")
     try:
         if engine is None:
             builder=str(Path(__file__).resolve().parents[3]/"builder")
