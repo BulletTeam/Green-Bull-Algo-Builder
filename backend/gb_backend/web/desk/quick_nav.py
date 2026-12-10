@@ -39,7 +39,7 @@ function deskQuickAllowed(id){
  const el=$(id);
  if($('workspace').hidden||!el||!Object.hasOwn(deskQuickLabels,id))return false;
  // The AI and instrument panels can intentionally be hidden before opening.
- // Admin is different: its hidden state is the authenticated role boundary.
+ // Admin is opt-in for owners; advertise the shortcut only when already open.
  if(id==='gbPanel')return !!$('gbLauncher')&&!$('gbLauncher').hidden;
  if(id==='instrumentHome'||id==='instrumentAdvanced')return !!instrumentSelection;
  return !el.hidden;
