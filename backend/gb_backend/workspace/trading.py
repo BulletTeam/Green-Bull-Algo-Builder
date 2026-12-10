@@ -315,9 +315,31 @@ class TradingMixin:
 
 
     def bound_paper_chart(self,token,b):
+        """Return an exact historical run projection; never resolve today's route."""
         from pg_paper_checkpoints import read_chart
+        run_id=uid(b["run_id"])
         with self.workspace(token) as (c,owner):
-            return read_chart(c,owner,uid(b["run_id"]))
+            chart=read_chart(c,owner,run_id)
+            route=chart.get("route_binding")
+            mode=chart.get("execution_mode")
+            if (chart.get("run_id")!=str(run_id) or mode not in ("paper","live")
+                    or not isinstance(route,dict) or route.get("source_role") not in ("primary","backup")):
+                raise Denied("stale_or_missing")
+            role=route["source_role"]
+            account=route.get("data_account_id" if role=="primary" else "backup_account_id")
+            execution=route.get("execution_account_id")
+            try:
+                data_id=str(uid(account))
+                execution_id=str(uid(execution))
+            except (TypeError,ValueError,AttributeError,Denied):
+                raise Denied("stale_or_missing") from None
+            if mode=="live":
+                evidence=chart.get("execution_evidence")
+                if (not isinstance(evidence,dict) or evidence.get("account_id")!=execution_id):
+                    raise Denied("stale_or_missing")
+            return {**chart,"data_account_id":data_id,"execution_account_id":execution_id,
+                    "markers_simulated":mode=="paper","execution_eligible":False,
+                    "live_orders_enabled":False}
 
 
     def lab_execution_quality(self,token,body):
