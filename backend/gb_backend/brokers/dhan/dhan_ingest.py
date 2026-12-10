@@ -10,11 +10,13 @@ import time
 from pathlib import Path
 from zoneinfo import ZoneInfo
 from .dhan_manifest import (MAX_FUTURE_REVISIONS,valid_security_id,validate_future_evidence,
-                            future_terms,evidence_digest)
+                            future_terms,validate_option_evidence,option_terms,evidence_digest)
 
 IST = ZoneInfo('Asia/Kolkata')
 FIELDS = ('open','high','low','close','volume','iv','oi','strike','spot')
 HOME = Path(os.environ.get('GB_HOME', str(Path.home() / 'greenbull-data')))
+MAX_OPTION_EVIDENCE = 100000
+MAX_OPTION_REVISIONS = 64
 
 
 def connect(path):
@@ -38,12 +40,20 @@ def connect(path):
     CREATE INDEX IF NOT EXISTS future_contract_lookup
         ON future_contract_evidence(segment,security_id,observed_at);
     CREATE INDEX IF NOT EXISTS future_contract_series
-        ON future_contract_evidence(series_id,observed_at);''')
+        ON future_contract_evidence(series_id,observed_at);
+    CREATE TABLE IF NOT EXISTS option_contract_evidence (
+        underlying_series_id TEXT NOT NULL REFERENCES series(id),
+        segment TEXT NOT NULL, security_id TEXT NOT NULL, observed_at TEXT NOT NULL,
+        evidence_digest TEXT NOT NULL, payload TEXT NOT NULL,
+        PRIMARY KEY(underlying_series_id,evidence_digest));
+    CREATE INDEX IF NOT EXISTS option_contract_lookup
+        ON option_contract_evidence(segment,security_id,observed_at);''')
     return c
 
 
 def windows(start, end, days):
-    if days <= 0: raise ValueError('window size must be positive')
+    if type(days) is not int or not 1<=days<=366 or type(start) is not dt.date or type(end) is not dt.date:
+        raise ValueError('invalid window scope')
     while start < end:
         stop = min(start + dt.timedelta(days=days), end)
         yield start.isoformat(), stop.isoformat()
@@ -58,6 +68,9 @@ def retain_future(c,key,spec,item):
     sid=str(spec.get('securityId'))
     if not valid_security_id(sid):raise ValueError('invalid future security ID')
     segment=spec.get('exchangeSegment')
+    if c.execute("SELECT 1 FROM option_contract_evidence WHERE segment=? AND security_id=? LIMIT 1",
+                 (segment,str(int(sid)))).fetchone():
+        raise ValueError('retained option/future contract identity conflict')
     previous=c.execute("""SELECT series_id,evidence_digest,payload FROM future_contract_evidence
         WHERE segment=? AND security_id=? ORDER BY observed_at,evidence_digest""",
         (segment,str(int(sid)))).fetchall()
@@ -97,17 +110,70 @@ def retain_future(c,key,spec,item):
               (key,segment,str(int(sid)),evidence['source']['observed_at'],checksum,payload))
 
 
+def retain_options(c,underlying_key,spec,item):
+    """Record exact master terms separately from relative rolling candles."""
+    options=item.get('option_contract_evidence',[])
+    if not isinstance(options,list) or len(options)>MAX_OPTION_EVIDENCE:
+        raise ValueError('invalid bounded option evidence collection')
+    if not options:return
+    parent=spec.get('instrument')
+    segment=spec.get('exchangeSegment')
+    expected={'INDEX':'OPTIDX','EQUITY':'OPTSTK'}.get(parent)
+    underlying=str(spec.get('securityId'))
+    if (item['endpoint']!='intraday' or expected is None or not valid_security_id(underlying)
+            or segment!={'INDEX':'IDX_I','EQUITY':'NSE_EQ'}[parent]):
+        raise ValueError('option evidence underlying scope mismatch')
+    for evidence in options:
+        if not isinstance(evidence,dict):
+            raise ValueError('invalid option master evidence')
+        option_segment=evidence.get('exchange_segment')
+        sid=evidence.get('security_id')
+        validate_option_evidence(evidence,dict(exchangeSegment=option_segment,
+                                               securityId=sid,instrument=expected))
+        if (evidence['underlying_security_id']!=underlying
+                or (parent=='EQUITY' and option_segment!='NSE_FNO')):
+            raise ValueError('option evidence underlying scope mismatch')
+        identity=(option_segment,str(int(sid)))
+        if c.execute("SELECT 1 FROM future_contract_evidence WHERE segment=? AND security_id=? LIMIT 1",
+                     identity).fetchone():
+            raise ValueError('retained option/future contract identity conflict')
+        prior=c.execute("""SELECT underlying_series_id,evidence_digest,payload FROM option_contract_evidence
+            WHERE segment=? AND security_id=? ORDER BY observed_at,evidence_digest""",identity).fetchall()
+        observations=[(series,d,json.loads(raw)) for series,d,raw in prior]
+        if any(option_terms(old)!=option_terms(evidence) for _,_,old in observations):
+            raise ValueError('retained option contract identity conflict')
+        digest=evidence_digest(evidence)
+        previous=[(d,old) for series,d,old in observations if series==underlying_key]
+        if any(d==digest for d,_ in previous):continue
+        terms=lambda value:{k:v for k,v in value.items() if k!='source'}
+        observed_at=evidence['source']['observed_at']
+        if any(old['source']['observed_at']==observed_at and terms(old)!=terms(evidence)
+               for _,_,old in observations):
+            raise ValueError('conflicting option metadata at acquisition time')
+        if previous:
+            latest=previous[-1][1]
+            if terms(latest)==terms(evidence):continue
+            if observed_at<=latest['source']['observed_at']:
+                raise ValueError('out-of-order option metadata change')
+        if len(previous)>=MAX_OPTION_REVISIONS:
+            raise ValueError('option metadata revision bound exceeded')
+        payload=json.dumps(evidence,sort_keys=True,separators=(',',':'),ensure_ascii=False,allow_nan=False)
+        c.execute("INSERT INTO option_contract_evidence VALUES (?,?,?,?,?,?)",
+                  (underlying_key,*identity,observed_at,digest,payload))
+
+
 def persist_manifest_evidence(c,manifest):
     """Persist selected master rows even if a downloader run is delayed."""
     with c:
         for item in manifest:
-            if item.get('future_contract_evidence') is None:continue
+            if item.get('future_contract_evidence') is None and 'option_contract_evidence' not in item:continue
             endpoint,spec=item['endpoint'],item['spec']
-            if endpoint!='intraday':raise ValueError('unsupported future metadata endpoint')
+            if endpoint!='intraday':raise ValueError('unsupported contract metadata endpoint')
             raw=json.dumps(spec,sort_keys=True,separators=(',',':'))
             key=hashlib.sha256((endpoint+raw).encode()).hexdigest()
             c.execute('INSERT OR IGNORE INTO series VALUES (?,?,?)',(key,endpoint,raw))
             retain_future(c,key,spec,item)
+            retain_options(c,key,spec,item)
 
 
 def plan(c, manifest, end):
@@ -133,6 +199,7 @@ def plan(c, manifest, end):
         with c:
             c.execute('INSERT OR IGNORE INTO series VALUES (?,?,?)',(key,endpoint,raw))
             retain_future(c,key,spec,item)
+            retain_options(c,key,spec,item)
             cursor, finish = start.isoformat(), stop.isoformat()
             existing = c.execute('SELECT start,end FROM jobs WHERE series_id=? AND end>? AND start<? ORDER BY start,end',
                                  (key,cursor,finish)).fetchall()
@@ -145,12 +212,23 @@ def plan(c, manifest, end):
 
 
 def decode(payload, endpoint, spec, lo, hi):
+    if endpoint not in ('historical','intraday','rollingoption'):
+        raise ValueError('unsupported endpoint')
+    first,last=dt.date.fromisoformat(lo),dt.date.fromisoformat(hi)
+    if first.isoformat()!=lo or last.isoformat()!=hi or first>=last:
+        raise ValueError('invalid requested window')
     if endpoint == 'rollingoption':
-        payload = payload['data']['ce' if spec['drvOptionType']=='CALL' else 'pe']
+        side=spec.get('drvOptionType')
+        if side not in ('CALL','PUT') or not isinstance(payload,dict) or not isinstance(payload.get('data'),dict):
+            raise ValueError('invalid rolling option response')
+        payload = payload['data'].get('ce' if side=='CALL' else 'pe')
     if payload is None or not isinstance(payload,dict) or 'timestamp' not in payload:
         raise ValueError('invalid response')
     ts = payload['timestamp']
-    if not isinstance(ts,list):
+    # The date window itself bounds the maximum number of distinct bars.
+    # This also bounds the allocation of absent optional arrays.
+    maximum=(last-first).days*(1 if endpoint=='historical' else 1440)
+    if not isinstance(ts,list) or len(ts)>maximum:
         raise ValueError('invalid timestamp array')
     arrays = {}
     for f in FIELDS:
@@ -163,7 +241,7 @@ def decode(payload, endpoint, spec, lo, hi):
             raise ValueError('array length mismatch')
         arrays[f] = a
     rows = []
-    seen = set()
+    seen = set();daily_seen=set()
     for i,t in enumerate(ts):
         if type(t) is not int or t < 0 or t in seen:
             raise ValueError('invalid or duplicate timestamp')
@@ -176,6 +254,9 @@ def decode(payload, endpoint, spec, lo, hi):
             raise ValueError('invalid timestamp') from None
         if not lo <= day < hi:
             raise ValueError('timestamp outside requested window')
+        if endpoint=='historical':
+            if day in daily_seen:raise ValueError('duplicate daily observation')
+            daily_seen.add(day)
         vals = [arrays[f][i] for f in FIELDS]
         # Validate the complete response before committing any bars. The SQLite
         # cache uses REAL for counts: reject values outside its safe integer range
@@ -194,7 +275,7 @@ def decode(payload, endpoint, spec, lo, hi):
         if None in (o,h,l,cl) or min(o,h,l,cl)<=5e-9 or h<max(o,l,cl) or l>min(o,cl):
             raise ValueError('invalid OHLC')
         rows.append((t,*vals))
-    return rows
+    return sorted(rows,key=lambda row:row[0])
 
 
 class AuthError(Exception): pass
@@ -202,6 +283,7 @@ class RateError(Exception): pass
 
 
 def fetch(endpoint,spec,lo,hi):
+    if endpoint not in ('historical','intraday','rollingoption'):raise ValueError('unsupported endpoint')
     import requests
     token = os.environ.get('DHAN_ACCESS_TOKEN')
     if not token:
@@ -210,7 +292,8 @@ def fetch(endpoint,spec,lo,hi):
     if endpoint=='intraday':
         body.update(fromDate=lo+' 00:00:00',toDate=hi+' 00:00:00')
     r = requests.post('https://api.dhan.co/v2/charts/'+endpoint,json=body,
-                      headers={'access-token':token},timeout=(10,90))
+                      headers={'access-token':token},timeout=(10,90),allow_redirects=False)
+    if 300<=r.status_code<400:raise ValueError('unexpected provider redirect')
     if r.status_code in (401,403): raise AuthError('authorization failed')
     if r.status_code==429: raise RateError('rate limit')
     r.raise_for_status()
@@ -218,6 +301,8 @@ def fetch(endpoint,spec,lo,hi):
 
 
 def run(c, limit=100, requester=fetch, delay=1):
+    if type(limit) is not int or not 1<=limit<=10000 or type(delay) not in (int,float) or not 0<=delay<=60:
+        raise ValueError('invalid acquisition budget')
     # Reserve capacity for contracts that will expire, without starving old spot/options.
     jobs = c.execute('''WITH ready AS (
         SELECT j.series_id,j.start,j.end,j.attempts,s.endpoint,s.spec,
@@ -254,7 +339,7 @@ def main():
     p.add_argument('--manifest',type=Path,default=HOME/'dhan_manifest.json')
     p.add_argument('--limit',type=int,default=100)
     a=p.parse_args()
-    if a.limit<1: p.error('limit must be positive')
+    if not 1<=a.limit<=10000: p.error('limit must be between 1 and 10000')
     import fcntl
     HOME.mkdir(parents=True,exist_ok=True)
     with open(HOME/'.dhan_sync.lock','a') as lock:

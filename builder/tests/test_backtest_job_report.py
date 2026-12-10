@@ -1,0 +1,51 @@
+import sys
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from test_option_liquidity import Tests as OptionFixture
+import algo_builder as gb
+
+
+class JobReport(unittest.TestCase):
+    def test_report_captures_normalized_inputs_without_secrets(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as home:
+            D,key,_=OptionFixture().fixture(home)
+            cfg={"general":{"slip":1.25,"api_token":"not-in-report"},"secret":"not-in-report"}
+            result={"meta":{"days":1,"skipped":{"missing":2}}}
+            src={"inst":"N50","mode":"db","db_dir":home,"token":"not-in-report"}
+            receipt=gb.backtest_job_report(D,cfg,src,result)
+            self.assertEqual(receipt["settings"]["general"]["slip"],1.25)
+            self.assertEqual(receipt["archive"]["dataset_sha256"],gb.replay_dataset_digest(D))
+            self.assertEqual(receipt["archive"]["coverage"]["option_contracts"],2)
+            self.assertEqual(receipt["outcome"]["skipped"],{"missing":2})
+            self.assertFalse(receipt["coverage_certified"])
+            self.assertNotIn(home,str(receipt))
+            self.assertNotIn("not-in-report",str(receipt))
+
+    def test_queued_job_rejects_standard_workspace_change(self):
+        saved=gb.DATA.copy()
+        gb.DATA.update(D=object(),src={"mode":"db"})
+        try:
+            with patch.object(gb,"backtest") as engine, patch.object(gb.traceback,"print_exc"), gb.RUN_LOCK:
+                jid=gb.start_job("run",{"settings":{}})
+                gb.DATA["D"]=object()
+                gb.RUN_LOCK.release()
+                try:
+                    for _ in range(100):
+                        if gb.JOBS[jid]["status"]=="error":
+                            break
+                        time.sleep(.01)
+                    self.assertIn("Workspace changed",gb.JOBS[jid].get("error",""))
+                    engine.assert_not_called()
+                finally:
+                    gb.RUN_LOCK.acquire()
+        finally:
+            gb.DATA.update(saved)
+
+    def test_unknown_kind_not_a_sweep(self):
+        with self.assertRaisesRegex(ValueError,"Unknown backtest job"):
+            gb.start_job("something_else",{})

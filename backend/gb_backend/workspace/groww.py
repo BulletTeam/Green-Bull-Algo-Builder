@@ -60,17 +60,21 @@ class GrowwMixin:
     def lab_historical_expiries(self,token,body):
         # Explicit null account means the selected shared central archive,
         # never an automatic fallback after an authorized broker failure.
+        from gb_backend.ai.market_workbench import seal
+        scope=dict(year=body['year'],month=body['month'])
         if body['account_id'] is None:
             from gb_backend.database.derivative_reader import lab_expiries
-            return self._lab_archived_read(token,lambda p:lab_expiries(p,body['underlying'],body['year'],body['month']))
+            return self._lab_archived_read(token,lambda p:dict(lab_expiries(p,body['underlying'],body['year'],body['month']),**scope))
         from gb_backend.brokers.groww.groww_historical_research import expiry_list,IST
-        return self._lab_historical_read(token,body['account_id'],lambda s,t,n:dict(underlying=body['underlying'],
-            expiries=expiry_list(s,t,body['underlying'],body['year'],body['month'],n.astimezone(IST).date()),source='groww_historical_expiries'))
+        return seal(self._lab_historical_read(token,body['account_id'],lambda s,t,n:dict(underlying=body['underlying'],
+            expiries=expiry_list(s,t,body['underlying'],body['year'],body['month'],n.astimezone(IST).date()),source='groww_historical_expiries',**scope)))
 
     def lab_historical_contracts(self,token,body):
+        from gb_backend.ai.market_workbench import seal
+        scope=dict(prefix=body['prefix'],after=body['after'])
         if body['account_id'] is None:
             from gb_backend.database.derivative_reader import lab_contracts
-            return self._lab_archived_read(token,lambda p:lab_contracts(p,body['underlying'],body['expiry'],body['prefix'],body['after']))
+            return self._lab_archived_read(token,lambda p:dict(lab_contracts(p,body['underlying'],body['expiry'],body['prefix'],body['after']),**scope))
         from gb_backend.brokers.groww.groww_historical_research import expiry_list,contract_list,IST
         from datetime import date
         from gb_backend.ai.market_workbench import iso_day
@@ -81,8 +85,8 @@ class GrowwMixin:
             if body['expiry'] not in expiry_list(s,t,body['underlying'],expiry.year,expiry.month,n.astimezone(IST).date()):raise ValueError('unlisted expiry')
             rows=[r for r in contract_list(s,t,body['underlying'],body['expiry']) if r['strike'].startswith(prefix)]
             return dict(underlying=body['underlying'],expiry=body['expiry'],contracts=rows[after:after+100],next=after+100 if len(rows)>after+100 else None,
-                        source='groww_historical_contracts',lot_tick_verified=False)
-        return self._lab_historical_read(token,body['account_id'],read)
+                        source='groww_historical_contracts',lot_tick_verified=False,**scope)
+        return seal(self._lab_historical_read(token,body['account_id'],read))
 
     def lab_historical_options(self,token,body):
         from gb_backend.brokers.groww.groww_historical_research import completed_session

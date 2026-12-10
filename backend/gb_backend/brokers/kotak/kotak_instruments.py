@@ -16,9 +16,10 @@ MAX_ROWS=500000
 REQUIRED={"pSymbol","pExchSeg","pTrdSymbol"}
 
 def master_link(value,segment,today):
-    if segment not in SEGMENTS or not isinstance(value,str):
+    if segment not in SEGMENTS or not isinstance(value,str) or type(today) is not dt.date:
         raise NeoError("invalid_master_link")
-    p=urlsplit(value)
+    try:p=urlsplit(value)
+    except ValueError:raise NeoError("invalid_master_link") from None
     if p.scheme!="https" or p.netloc!="lapi.kotaksecurities.com" or p.query or p.fragment:
         raise NeoError("invalid_master_link")
     pattern=r"/wso2-scripmaster/v1/prod/(\d{4}-\d{2}-\d{2})/(transformed(?:-v1)?)/("+segment+r"(?:-v1)?\.csv)"
@@ -31,7 +32,7 @@ def master_link(value,segment,today):
 
 def select_link(data,segment,today):
     if segment not in SEGMENTS:raise NeoError("unsupported_segment")
-    body=data.get("data")
+    body=data.get("data") if isinstance(data,dict) else None
     paths=body.get("filesPaths") if isinstance(body,dict) else None
     if not isinstance(paths,list) or len(paths)>32 or any(not isinstance(x,str) for x in paths):
         raise NeoError("invalid_master_list")
@@ -61,7 +62,7 @@ def parse(raw,segment):
             if key in found:raise NeoError("duplicate_master_token")
             # Retain the raw expiry and lot fields; do not guess scaling or expiry.
             item={"segment":segment,"token":token,"trading_symbol":symbol}
-            for col,out in (("pISIN","isin"),("lLotSize","lot_raw"),("lExpiryDate","expiry_raw"),("pOptionType","option_type")):
+            for col,out in (("pISIN","isin"),("lLotSize","lot_raw"),("lExpiryDate","expiry_raw"),("pOptionType","option_type"),("dTickSize","tick_raw"),("lFreezeQty","freeze_raw"),("dStrikePrice","strike_raw")):
                 if col in row:item[out]=row[col]
             if segment.endswith("_fo"):
                 for col,out in (("pSymbolName","underlying_raw"),("pInstType","instrument_type"),
@@ -194,6 +195,13 @@ def verify_nse_index_option_tick(mapping,today,*,limit_price=None):
                 execution_eligible=False,live_orders_enabled=False)
 
 def download(session,url):
+    # Validate the public file URL even when called directly, not just by fetch.
+    if not isinstance(url,str):raise NeoError("invalid_master_link")
+    match=re.fullmatch(r"https://lapi\.kotaksecurities\.com/wso2-scripmaster/v1/prod/([0-9]{4}-[0-9]{2}-[0-9]{2})/transformed(?:-v1)?/((?:nse|bse)_(?:cm|fo))(?:-v1)?\.csv",url)
+    if not match:raise NeoError("invalid_master_link")
+    try:day=dt.date.fromisoformat(match[1])
+    except ValueError:raise NeoError("invalid_master_date") from None
+    master_link(url,match[2],day)
     # No API token, broker session headers, or redirects to the file host.
     try:
         with session.request("GET",url,headers={"Accept":"text/csv"},timeout=(5,20),

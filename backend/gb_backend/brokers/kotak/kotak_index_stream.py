@@ -48,7 +48,7 @@ def dividers(data):
 
 def decode(frame,scales,received_at):
     if not isinstance(frame,bytes) or not 0<len(frame)<=MAX_FRAME:raise NeoError("invalid_feed_frame")
-    offset=0;result=[]
+    offset=0;result=[];index_tokens={};token_indices={}
     while offset<len(frame):
         if len(frame)-offset<9:raise NeoError("truncated_feed_packet")
         size,code,exchange,level,_,seq,mask=struct.unpack_from("<HHbBBBB",frame,offset)
@@ -62,10 +62,17 @@ def decode(frame,scales,received_at):
         matches=[sym for segment,sym in INDICES if segment==ex and sym.casefold()==name.casefold()]
         if len(matches)!=1:continue
         scale=scales.get(ex)
-        if not scale:raise NeoError("missing_feed_divider")
+        if type(scale) is not int or not 1<=scale<=100000000:raise NeoError("missing_feed_divider")
         token=struct.unpack_from("<I",p,9)[0]
+        if token==0:raise NeoError("invalid_index_token")
+        identity=(ex,matches[0]);key=(ex,token)
+        if (identity in index_tokens and index_tokens[identity]!=token or
+                key in token_indices and token_indices[key]!=identity):
+            raise NeoError("ambiguous_index_identity")
+        index_tokens[identity]=token;token_indices[key]=identity
         raw=struct.unpack_from("<i",p,29)[0]
         stamp=struct.unpack_from("<Q",p,33)[0]
+        if token==0:raise NeoError("invalid_index_token")
         if raw<=0:raise NeoError("invalid_index_price")
         result.append({"segment":ex,"index":matches[0],"token":str(token),
             "value":str(Decimal(raw)/scale),"exchange_time_raw":str(stamp),
@@ -98,6 +105,7 @@ def run_connection(ws,ucc,sid,deadline,emit,clock=time.monotonic,*,scrips=(),dep
                     tokens=",".join(ex+"|"+sym for ex,sym in INDICES)
                 ws.send(json.dumps({"event":event,"inputtoken":tokens,"ack_symbol":True}))
                 if on_authenticated is not None:on_authenticated()
+            elif code==1117:raise NeoError("unexpected_feed_reauthentication")
             elif code==1109 and data.get("error_code")!=0:raise NeoError("feed_subscription_denied")
         elif scales is not None:
             received=dt.datetime.now(dt.timezone.utc).isoformat()
@@ -139,8 +147,8 @@ def dedicated_kotak_runner(open_session, *, subscriptions=(), depth=False, secon
                            publish_batch=lambda rows,received:context.publish(generation,rows,received),
                            check_writer=context.check)
         finally:
-            context.disconnected(generation)
-            ws.close(timeout=1)
+            try:context.disconnected(generation)
+            finally:ws.close(timeout=1)
     return runner
 
 

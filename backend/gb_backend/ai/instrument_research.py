@@ -9,10 +9,36 @@ def _mean(values):
     return sum(values)/len(values)
 
 
+def _validated_ohlc(rows,*,intraday=False):
+    """One observation contract for the summary and chart indicators."""
+    if not isinstance(rows,(list,tuple)) or len(rows)>MAX_BARS:
+        raise ValueError('invalid bar history bound')
+    previous=None
+    closes=[];highs=[];lows=[]
+    for row in rows:
+        try:
+            if intraday:
+                day=row['start_ms']
+                if type(day) is not int or day<946684800000 or day%60000:
+                    raise ValueError('invalid candle timestamp')
+            else:
+                raw_day=row['day']
+                day=date.fromisoformat(raw_day)
+                if day.isoformat()!=raw_day:raise ValueError('invalid day')
+            if previous is not None and day<=previous:
+                raise ValueError('invalid day order')
+            o,h,l,c=(Decimal(str(row[k])) for k in ('open','high','low','close'))
+        except (InvalidOperation,KeyError,TypeError) as exc:
+            raise ValueError('invalid bar') from exc
+        if not all(v.is_finite() and 0<v<Decimal('1e12') for v in (o,h,l,c)) or l>min(o,c) or h<max(o,c):
+            raise ValueError('invalid bar')
+        closes.append(c);highs.append(h);lows.append(l);previous=day
+    return closes,highs,lows
+
+
 def chart_sma_series(rows):
-    """Same SMA arithmetic as descriptive research; sample-aligned overlay."""
-    if len(rows)>MAX_BARS:raise ValueError('too many bars')
-    closes=[Decimal(str(row['close'])) for row in rows]
+    """Same validated input and SMA arithmetic as descriptive research."""
+    closes,_,_=_validated_ohlc(rows)
     result=[]
     with localcontext() as ctx:
         ctx.prec=40
@@ -23,25 +49,8 @@ def chart_sma_series(rows):
     return result
 
 
-def summarize(rows):
-    if len(rows) > MAX_BARS:
-        raise ValueError('too many bars')
-    closes = []
-    highs = []
-    lows = []
-    previous = None
-    for row in rows:
-        day = date.fromisoformat(row['day'])
-        if previous is not None and day <= previous:
-            raise ValueError('invalid day order')
-        previous = day
-        try:
-            o,h,l,c = (Decimal(str(row[k])) for k in ('open','high','low','close'))
-        except InvalidOperation:
-            raise ValueError('invalid bar') from None
-        if not all(v.is_finite() and 0<v<Decimal('1e12') for v in (o,h,l,c)) or l>min(o,c) or h<max(o,c):
-            raise ValueError('invalid bar')
-        closes.append(c);highs.append(h);lows.append(l)
+def summarize(rows,*,intraday=False):
+    closes,highs,lows=_validated_ohlc(rows,intraday=intraday)
     def fmt(n):
         return format(n.quantize(Decimal('0.0001')), 'f') if n is not None else None
     with localcontext() as ctx:

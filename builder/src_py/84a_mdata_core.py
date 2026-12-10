@@ -48,13 +48,43 @@ class YahooData:
 
     def daily(self, sym, rng="2y"):
         t = _http("https://query1.finance.yahoo.com/v8/finance/chart/%s?range=%s&interval=1d" % (_ysym(sym), rng))
-        j = json.loads(t)["chart"]["result"][0]
-        q = j["indicators"]["quote"][0]
+        try:
+            result = json.loads(t)["chart"]["result"]
+            if not isinstance(result, list) or len(result) != 1:
+                raise ValueError("ambiguous daily price result")
+            j = result[0]
+            if j["meta"]["symbol"] != _ysym(sym).replace("%26", "&"):
+                raise ValueError("daily price instrument mismatch")
+            times = j["timestamp"]
+            q = j["indicators"]["quote"][0]
+            if not isinstance(times, list) or not 2 <= len(times) <= 3000:
+                raise ValueError("invalid daily timestamp count")
+            columns = [q[k] for k in ("open","high","low","close")]
+            columns.append(q.get("volume", [None]*len(times)))
+            if any(not isinstance(c,list) or len(c)!=len(times) for c in columns):
+                raise ValueError("incomplete daily price columns")
+        except (AttributeError,KeyError,IndexError,TypeError) as exc:
+            raise ValueError("invalid daily price envelope") from exc
         rows = []
-        for i, ts in enumerate(j["timestamp"]):
-            if q["close"][i] is None or q["open"][i] is None:
+        previous_day = -1
+        for ts,o,h,l,c,v in zip(times,*columns):
+            if type(ts) is not int or not 0 < ts < 2**40:
+                raise ValueError("invalid daily timestamp")
+            stamp = ts + 19800   # legacy Builder convention: naive IST epoch seconds
+            day = stamp // 86400
+            if day <= previous_day:
+                raise ValueError("unordered or duplicate daily price observations")
+            previous_day = day
+            if all(p is None for p in (o,h,l,c)):
                 continue
-            rows.append((int(ts) + 19800, q["open"][i], q["high"][i], q["low"][i], q["close"][i], q["volume"][i] or 0))
+            if (any(type(p) not in (int,float) or not 0 < p < 10**12 for p in (o,h,l,c))
+                    or l > min(o,c) or h < max(o,c)):
+                raise ValueError("invalid daily price observation")
+            if v is not None:
+                if type(v) not in (int,float) or not 0 <= v < 2**63 or v != int(v):
+                    raise ValueError("invalid daily volume observation")
+                v = int(v)
+            rows.append((stamp,o,h,l,c,v))
         if len(rows) < 2:
             raise ValueError("ডেটা নেই")
         return rows
