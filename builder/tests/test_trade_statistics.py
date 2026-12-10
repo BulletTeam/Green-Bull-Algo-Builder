@@ -1,0 +1,84 @@
+"""Trade outcome and drawdown semantics for the shared Builder statistics."""
+import math
+from pathlib import Path
+import sys
+import unittest
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import algo_builder as gb
+
+
+class TradeStatisticsTests(unittest.TestCase):
+    def trade(self, net, day="2026-01-05", **extra):
+        row = dict(date=day, net=net, gross=net+1, costs=1, hold=5,
+                   r=None, mae=2.0, mfe=10.0, ret=0.0, rret=0.0,
+                   side="BUY CE 100", dte=3, entry=100, case="Case 1",
+                   reason="Square-off", dow=gb.DOWN[0],
+                   **{"in": "09:20", "out": "09:25"})
+        row.update(extra)
+        return row
+
+    def test_flat_outcome_is_neither_loss_nor_win_and_breaks_streak(self):
+        rows = [self.trade(x) for x in (-10, 0, -20, 30)]
+        stats = gb.calc_stats(rows, 1000)
+        self.assertEqual((stats["wins"], stats["losses"], stats["flat"]), (1, 2, 1))
+        self.assertEqual(stats["mcl"], 1)
+        self.assertEqual(stats["avg_l"], -15)
+        self.assertEqual(stats["pf"], 1)
+        self.assertEqual(stats["rr"], 2)
+        self.assertEqual(stats["win"], 25)
+        self.assertEqual(stats["dd"], -30)
+
+    def test_initial_capital_peak_and_recovery(self):
+        rows = [self.trade(-10), self.trade(-20, "2026-01-06"),
+                self.trade(30, "2026-01-07")]
+        result = gb.analyze(rows, 1000, 1)
+        info = result["dd_info"]
+        self.assertEqual(result["dd"], [-10, -30, 0])
+        self.assertIsNone(info["peak_date"])
+        self.assertTrue(info["peak_at_initial_capital"])
+        self.assertEqual(info["trough_date"], "2026-01-06")
+        self.assertEqual(info["rec_date"], "2026-01-07")
+        self.assertEqual(info["trades_in_dd"], 2)
+        self.assertEqual(info["state"], "recovered")
+
+    def test_last_equal_high_and_unrecovered_drawdown(self):
+        dd, peak, trough, recovery = gb._trade_drawdown([10, 0, -3, -2])
+        np.testing.assert_array_equal(dd, [0, 0, -3, -5])
+        self.assertEqual((peak, trough, recovery), (2, 4, None))
+        info = gb.analyze([self.trade(10), self.trade(0)], 1000, 1)["dd_info"]
+        self.assertEqual(info["state"], "no_drawdown")
+        self.assertIsNone(info["trough_date"])
+        self.assertEqual(info["trades_in_dd"], 0)
+
+    def test_basket_grouping_and_excursion_excludes_flat(self):
+        rows = [self.trade(10, side="Basket", basket=True, rret=15),
+                self.trade(0, mae=100, mfe=100),
+                self.trade(-5, mae=4, mfe=5)]
+        result = gb.analyze(rows, 1000, 1)
+        self.assertEqual({g["k"] for g in result["by_type"]}, {"BASKET", "CE"})
+        exc = result["exc"]
+        self.assertEqual((exc["nw"], exc["nl"], exc["flat"]), (1, 1, 1))
+        self.assertEqual(exc["mae_l"], [4]*4)
+        self.assertEqual(exc["give_avg"], 0)
+        self.assertEqual(exc["l_touch"]["10"], 0)
+
+    def test_metric_state_distinguishes_unbounded_and_missing(self):
+        self.assertEqual(gb.calc_stats([], 1000)["profit_factor_state"], "no_trades")
+        self.assertEqual(gb.calc_stats([self.trade(0)], 1000)["profit_factor_state"], "undefined")
+        self.assertEqual(gb.calc_stats([self.trade(1)], 1000)["profit_factor_state"], "unbounded")
+        self.assertEqual(gb.calc_stats([self.trade(100), self.trade(-1)], 1000)["profit_factor_state"], "capped")
+        self.assertEqual(gb.tail_risk_stats([1, 2], 1000)["state"], "insufficient_sample")
+        self.assertEqual(gb.tail_risk_stats([1, 2, 3, 4, 5], -1)["state"], "invalid_capital")
+        self.assertEqual(gb.tail_risk_stats([1, 2, 3, 4, 5], 1000)["omega_ratio_state"], "unbounded")
+        self.assertEqual(gb.deflated_sharpe_ratio([1]*12, 1)["state"], "zero_variance")
+        with self.assertRaises(ValueError):
+            gb.deflated_sharpe_ratio(list(range(12)), 2, sr_var=-1)
+        with self.assertRaises(ValueError):
+            gb.calc_stats([self.trade(math.nan)], 1000)
+
+
+if __name__ == "__main__":
+    unittest.main()

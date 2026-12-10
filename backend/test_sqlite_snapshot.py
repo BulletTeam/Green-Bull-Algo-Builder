@@ -95,3 +95,37 @@ class SnapshotTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             backup.rehearse(self.destination, scratch)
         self.assertEqual(list(scratch.iterdir()), [])
+
+    def test_rehearsal_rejects_ambiguous_manifest_before_scratch_write(self):
+        import json
+        expected = backup.create(self.source, self.destination)
+        original = self.source.read_bytes()
+        snapshot = (self.destination / "snapshot.db").read_bytes()
+        scratch = self.root / "scratch"
+        scratch.mkdir(mode=0o700)
+        manifest = self.destination / "manifest.json"
+        for invalid in (json.dumps({**expected, "version": True}),
+                        json.dumps(expected)[:-1] + ',"version":1}',
+                        json.dumps({**expected, "bytes": float(expected["bytes"])})):
+            with self.subTest(manifest=invalid):
+                manifest.write_text(invalid)
+                with self.assertRaises(ValueError):
+                    backup.rehearse(self.destination, scratch)
+                self.assertEqual(list(scratch.iterdir()), [])
+                self.assertEqual(self.source.read_bytes(), original)
+                self.assertEqual((self.destination / "snapshot.db").read_bytes(), snapshot)
+
+    def test_rehearsal_never_uses_a_hardlinked_snapshot(self):
+        backup.create(self.source, self.destination)
+        scratch = self.root / "scratch"
+        scratch.mkdir(mode=0o700)
+        target = self.destination / "snapshot.db"
+        alias = self.root / "alias.db"
+        try:
+            alias.hardlink_to(target)
+        except OSError as exc:
+            self.skipTest("filesystem does not support hardlinks: " + type(exc).__name__)
+        with self.assertRaises(PermissionError):
+            backup.rehearse(self.destination, scratch)
+        self.assertEqual(list(scratch.iterdir()), [])
+        self.assertEqual(alias.read_bytes(), target.read_bytes())

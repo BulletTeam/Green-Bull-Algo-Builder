@@ -81,3 +81,89 @@ class Tests(unittest.TestCase):
             self.assertEqual(store.version,9)
             self.assertFalse(store.recovery_pending)
         self.assertEqual(outcomes,["rollback","commit"])
+
+
+    def test_recovery_binding_rejects_corrupt_or_changed_snapshot(self):
+        from copy import deepcopy
+        from pg_paper_checkpoints import validate_recovery_binding
+        owner,rid=uuid4(),uuid4()
+        route={"live_orders_enabled":False,"execution_account_id":str(uuid4())}
+        old=dict(id=str(rid),execution_mode="paper",mode="live",status="running",
+                 live_orders_enabled=False,feed_binding={"owner":str(owner),"route":route},
+                 saved_strategy_revision="a"*64,strategy_id=str(uuid4()),
+                 strategy_revision="b"*64,inst="N50",replay_data_sha256="c"*64,
+                 now=100,execution_started_minute=99,feed_day=1)
+        row={"snapshot":old}
+        self.assertEqual(validate_recovery_binding(row,deepcopy(old),owner,rid,route),"a"*64)
+        for field,value in (("saved_strategy_revision","b"*64),("now",101),("feed_day",2),
+                            ("replay_data_sha256","d"*64),("execution_started_minute",98)):
+            with self.subTest(field=field),self.assertRaises(Denied):
+                validate_recovery_binding(row,dict(old,**{field:value}),owner,rid,route)
+        for field,value in (("id",str(uuid4())),("live_orders_enabled",True),("feed_binding",{}),
+                            ("saved_strategy_revision",None)):
+            with self.subTest(field=field),self.assertRaises(Denied):
+                validate_recovery_binding({"snapshot":dict(old,**{field:value})},old,owner,rid,route)
+
+    def test_stale_worker_cannot_cancel_reclaimed_checkpoint(self):
+        from contextlib import contextmanager
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock
+        from pg_paper_checkpoints import PgPaperCheckpoints
+        owner,rid=uuid4(),uuid4()
+        connection=MagicMock()
+        connection.execute.return_value.rowcount=0
+        @contextmanager
+        def workspace(u):
+            self.assertEqual(u,owner)
+            yield connection
+        store=PgPaperCheckpoints(SimpleNamespace(workspaces=SimpleNamespace(workspace=workspace)),
+                                 owner,{"live_orders_enabled":False})
+        store.run_id=rid
+        store.version=4
+        with self.assertRaisesRegex(RuntimeError,"paper stop conflict"):
+            store.cancel(str(owner),str(rid))
+        sql,params=connection.execute.call_args.args
+        self.assertIn("version=:v",str(sql))
+        self.assertEqual(params["v"],4)
+
+
+    def test_corrupt_committed_markers_do_not_fall_back_to_model_trades(self):
+        rid=uuid4()
+        minute=(date(2026,12,3)-date(1970,1,1)).days*1440+555
+        row=dict(execution_mode="paper",instrument="N50",status="running",version=4,route_binding={},
+                 snapshot=dict(id=str(rid),execution_mode="paper",now=minute+2,
+                    closed=[dict(date="2026-12-03",**{"in":"09:15"},side="BUY CE",qty=1,entry=100)],
+                    chart_bars=[[minute,100,101,99,100]]))
+        marker=dict(id=str(uuid4()),kind="entry",minute=minute,quantity=1,
+                    contract_label="BUY CE",premium=100,source="paper_model_ledger")
+        evidence=dict(source="paper_model_ledger",synthetic_only=True,live_orders_enabled=False,
+                      committed_markers=[marker],committed_orders=1)
+        row["snapshot"]["execution_evidence"]=evidence
+        valid=checkpoint_chart(row,rid)
+        self.assertEqual(valid["marker_source"],"paper_model_ledger")
+        self.assertEqual(len(valid["markers"]),1)
+        for invalid in (dict(evidence,committed_markers=[marker,marker],committed_orders=2),
+                        dict(evidence,synthetic_only=False),
+                        dict(evidence,committed_markers=[dict(marker,minute=minute+2)])):
+            row["snapshot"]["execution_evidence"]=invalid
+            out=checkpoint_chart(row,rid)
+            self.assertEqual(out["marker_source"],"unavailable")
+            self.assertEqual(out["markers"],[])
+            self.assertFalse(out["live_orders_enabled"])
+
+    def test_recovery_scope_fences_run_mode_and_owner_before_database(self):
+        from unittest.mock import Mock
+        from pg_paper_checkpoints import PgPaperCheckpoints
+        owner,rid=uuid4(),uuid4()
+        route={"live_orders_enabled":False}
+        auth=Mock()
+        store=PgPaperCheckpoints(auth,owner,route)
+        sess=dict(_uid=str(owner),id=str(rid),mode="live",execution_mode="paper",
+                  live_orders_enabled=False,feed_binding={"owner":str(owner),"route":route})
+        self.assertEqual(store._scope(sess),rid)
+        for invalid in (dict(sess,_uid=str(uuid4())),dict(sess,execution_mode="live"),
+                        dict(sess,live_orders_enabled=True),dict(sess,feed_binding={})):
+            with self.assertRaises(ValueError):store._scope(invalid)
+        store.run_id=uuid4()
+        with self.assertRaises(ValueError):store._scope(sess)
+        self.assertEqual(auth.mock_calls,[])

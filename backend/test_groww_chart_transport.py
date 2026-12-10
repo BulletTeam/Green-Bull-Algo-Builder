@@ -86,4 +86,17 @@ class Tests(unittest.TestCase):
             with self.assertRaises(ValueError):chart_factory('fake','FIXTURE',**kwargs)
         with self.assertRaises(ValueError):chart_factory('fake','?')
 
+
+    def test_snapshot_receipt_regression_preserves_previous_observation(self):
+        from groww_stream import GrowwLtpSnapshots
+        adapter=GrowwLtpSnapshots([dict(exchange="NSE",segment="CASH",exchange_token="1")])
+        now=1796200000000
+        def snapshot(t,p):
+            return {"ltp":{"NSE":{"CASH":{"1":{"tsInMillis":t,"ltp":p}}}}}
+        self.assertEqual(len(adapter.normalize(snapshot(now,"100"),now)),1)
+        with self.assertRaisesRegex(ValueError,"receipt clock regressed"):
+            adapter.normalize(snapshot(now-1,"101"),now-1)
+        self.assertEqual(adapter.normalize(snapshot(now,"100"),now),[])
+        self.assertEqual(adapter.normalize(snapshot(now+1,"102"),now+1)[0]["ltp"],"102")
+
 if __name__=='__main__':unittest.main()

@@ -69,6 +69,58 @@ def _send_wa(al, text):
     return _http_get_post("https://api.callmebot.com/whatsapp.php?phone=%s&text=%s&apikey=%s" % (quote(str(w.get("phone", "")).replace(" ", "")), quote(text), quote(str(w.get("apikey", "")))))
 
 
+CRITICAL_EVENTS = ("KILL", "FEED_ERROR")   # never deduped, rate-limited or muted by quiet hours
+_RECENT = {}
+RETRY_DELAYS = (1.0, 3.0)                  # 3 attempts total, bounded backoff
+DEDUPE_SECONDS = 60
+MAX_RECENT = 256
+
+
+def in_quiet_hours(quiet, hhmm):
+    """quiet = {"start": "HH:MM", "end": "HH:MM"}; wraps midnight; invalid/missing = not quiet."""
+    try:
+        a, b = quiet["start"], quiet["end"]
+        for t in (a, b, hhmm):
+            h, m = t.split(":")
+            if not (0 <= int(h) <= 23 and 0 <= int(m) <= 59):
+                return False
+    except Exception:
+        return False
+    if a == b:
+        return False
+    return (a <= hhmm < b) if a < b else (hhmm >= a or hhmm < b)
+
+
+def is_duplicate(key, now):
+    """Repeat of the same non-critical event within DEDUPE_SECONDS; bounded memory."""
+    last = _RECENT.get(key)
+    _RECENT[key] = now
+    if len(_RECENT) > MAX_RECENT:
+        for k in sorted(_RECENT, key=_RECENT.get)[:len(_RECENT) - MAX_RECENT]:
+            _RECENT.pop(k, None)
+    return last is not None and now - last < DEDUPE_SECONDS
+
+
+def deliver(channels, al, text, sleep=None):
+    """Try each channel up to len(RETRY_DELAYS)+1 times; returns {channel: attempts|None}.
+    None = every attempt failed. Never raises and never records message secrets."""
+    sleep = sleep or time.sleep
+    out = {}
+    for f in channels:
+        out[f.__name__] = None
+        for n in range(len(RETRY_DELAYS) + 1):
+            if n:
+                sleep(RETRY_DELAYS[n - 1])
+            try:
+                st, _ = f(al, text)
+                if 200 <= st < 300:
+                    out[f.__name__] = n + 1
+                    break
+            except Exception:
+                pass
+    return out
+
+
 def send_alert(uid, event_type, title, body=""):
     """ইভেন্ট-টগল দেখে Telegram/WhatsApp-এ ডেমন-থ্রেডে (১২ সেকেন্ড টাইমআউট) পাঠায় — লাইভ লুপ কখনো আটকায় না"""
     if STORE is None:
@@ -85,6 +137,12 @@ def send_alert(uid, event_type, title, body=""):
     key = ALERT_EVENT_MAP.get(event_type, event_type)
     if not al.get("events", {}).get(key, False):
         return False
+    critical = event_type in CRITICAL_EVENTS
+    if not critical:
+        if in_quiet_hours(al.get("quiet"), time.strftime("%H:%M")):
+            return False
+        if is_duplicate((uid, event_type, title), time.time()):
+            return False
     text = "%s\n%s" % (title, body) if body else title
     chans = []
     if al.get("telegram", {}).get("on") and al["telegram"].get("token") and al["telegram"].get("chat_id"):
@@ -95,9 +153,12 @@ def send_alert(uid, event_type, title, body=""):
         return False
 
     def go():
-        for f in chans:
+        result = deliver(chans, al, text)
+        failed = sorted(k for k, v in result.items() if v is None)
+        if failed:   # disclose unavailable channels; critical failures are loud
             try:
-                f(al, text)
+                log_event(uid, "data", "critical" if critical else "warning", "অ্যালার্ট ডেলিভারি ব্যর্থ",
+                          "চ্যানেল: " + ", ".join(failed))
             except Exception:
                 pass
     threading.Thread(target=go, daemon=True).start()

@@ -98,6 +98,25 @@ class ResearchMonitorTests(TestCase):
         self.assertEqual(r["items"][0]["id"],self.ids[-1])
         with self.assertRaises(ValueError):self.m.snapshot(self.ids*3)
 
+    def test_compute_backpressure_retries_same_identity_without_false_failure(self):
+        from gb_backend.ai.prepared_math import PreparedBusy
+        original=self.m.prepare
+        def busy(data,today):raise PreparedBusy("fixture")
+        self.m.prepare=busy
+        self.m.cycle()
+        state=self.m.snapshot(self.ids)
+        self.assertTrue(state["backpressure"])
+        self.assertEqual(state["deferred"],1)
+        self.assertEqual(state["counters"]["failed"],0)
+        self.assertEqual(state["items"],[])
+        self.assertIsNone(self.m.cursor)
+        self.m.prepare=original
+        self.sweep()
+        state=self.m.snapshot(self.ids)
+        self.assertFalse(state["backpressure"])
+        self.assertEqual(state["completed_sweeps"],1)
+        self.assertEqual(self.calls,self.ids)
+
 
 class IntradayCycleTests(TestCase):
     def test_reviewed_spans_missing_minutes_and_unknown_sessions(self):

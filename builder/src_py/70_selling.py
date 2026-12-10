@@ -35,6 +35,16 @@ def bs_iv(price, S, K, T, typ, r=_RF):
     """ভেক্টরাইজড বাইসেকশন IV (বার্ষিক, দশমিকে, যেমন 0.14). অসম্ভব দাম হলে nan"""
     price, S, K, T = (np.asarray(a, float) for a in (price, S, K, T))
     price, S, K, T = np.broadcast_arrays(price, S, K, T)
+    if typ not in ("CE","PE") or not math.isfinite(float(r)):
+        raise ValueError("Invalid option type or risk-free rate")
+    valid=np.isfinite(price)&np.isfinite(S)&np.isfinite(K)&np.isfinite(T)&(price>0)&(S>0)&(K>0)&(T>0)
+    # Work only on positive finite model inputs. Invalid cells remain NaN.
+    S=np.where(valid,S,1.0);K=np.where(valid,K,1.0);T=np.where(valid,T,1.0)
+    price=np.where(valid,price,0.0)
+    discounted=K*np.exp(-r*T)
+    lower=np.maximum(S-discounted if typ=="CE" else discounted-S,0.0)
+    upper=S if typ=="CE" else discounted
+    valid=valid&(price>lower)&(price<upper)
     lo = np.full(price.shape, 0.005)
     hi = np.full(price.shape, 4.0)
     for _ in range(46):
@@ -44,8 +54,7 @@ def bs_iv(price, S, K, T, typ, r=_RF):
         lo = np.where(up, mid, lo)
         hi = np.where(up, hi, mid)
     iv = 0.5 * (lo + hi)
-    intr = np.maximum((S - K) if typ == "CE" else (K - S), 0.0)
-    bad = (price <= 0) | (price < intr * 0.999) | (iv > 3.99) | (iv < 0.0051)
+    bad = (~valid) | (iv > 3.99) | (iv < 0.0051)
     return np.where(bad, np.nan, iv)
 
 
@@ -115,17 +124,33 @@ def sell_norm(raw):
     for k in ("name", "template"):
         if raw.get(k):
             d[k] = str(raw[k])
-    if raw.get("legs"):
+    if "legs" in raw:
+        if not isinstance(raw["legs"],list) or not raw["legs"]:
+            raise ValueError("Basket requires explicit nonempty legs")
         d["legs"] = []
         for lg in raw["legs"]:
+            if not isinstance(lg,dict):
+                raise ValueError("Invalid basket leg")
             s = lg.get("strike") or {}
-            d["legs"].append({"act": "SELL" if str(lg.get("act", "SELL")).upper() == "SELL" else "BUY",
-                              "opt": "PE" if str(lg.get("opt", "CE")).upper() == "PE" else "CE",
-                              "strike": {"mode": s.get("mode", "atm") if s.get("mode") in ("atm", "pts", "prem", "delta") else "atm", "val": float(s.get("val", 0) or 0),
-                                         "search_steps": basket_search_steps(s.get("search_steps",45))},
-                              "lots": max(1, int(lg.get("lots", 1) or 1)), "sl": float(lg.get("sl", 0) or 0), "tp": float(lg.get("tp", 0) or 0),
+            act,opt=str(lg.get("act","SELL")).upper(),str(lg.get("opt","CE")).upper()
+            mode=s.get("mode","atm")
+            value=float(s.get("val",0) or 0)
+            lots,exp=lg.get("lots",1),lg.get("exp",0)
+            if act not in ("BUY","SELL") or opt not in ("CE","PE") or mode not in ("atm","pts","prem","delta"):
+                raise ValueError("Invalid basket action, option type or strike mode")
+            if not math.isfinite(value) or (mode=="atm" and value!=int(value)) or (mode=="prem" and value<=0) or (mode=="delta" and not 0<value<=1):
+                raise ValueError("Invalid basket strike target")
+            if type(lots) not in (int,float) or not math.isfinite(lots) or lots!=int(lots) or lots<1:
+                raise ValueError("Invalid basket leg lots")
+            if type(exp) not in (int,float) or not math.isfinite(exp) or exp!=int(exp) or not 0<=exp<=1:
+                raise ValueError("Unsupported basket expiry offset")
+            if lg.get("role","core") not in ("core","hedge"):
+                raise ValueError("Invalid basket leg role")
+            d["legs"].append({"act":act,"opt":opt,
+                              "strike":{"mode":mode,"val":value,"search_steps":basket_search_steps(s.get("search_steps",45))},
+                              "lots":int(lots), "sl": float(lg.get("sl", 0) or 0), "tp": float(lg.get("tp", 0) or 0),
                               "sl_mode":lg.get("sl_mode","pct"),"tp_mode":lg.get("tp_mode","pct"),
-                              "role": "hedge" if lg.get("role") == "hedge" else "core", "exp": int(lg.get("exp", 0) or 0),
+                              "role":lg.get("role","core"),"exp":int(exp),
                               "be": lg.get("be"), "trail": lg.get("trail"),"tg":normalize_partial_targets(lg.get("tg"))})
     if not d["legs"]:
         raise ValueError("কমপক্ষে একটি লেগ দিন")
@@ -175,13 +200,22 @@ def _bar_at(ct, t):
     tt = ct[0]
     j = int(np.searchsorted(tt, t))
     if j < len(tt) and tt[j] == t:
-        return float(ct[1][j]), float(ct[2][j]), float(ct[3][j]), float(ct[4][j])
+        o,h,l,c=(float(ct[k][j]) for k in (1,2,3,4))
+        if all(math.isfinite(v) and v>0 for v in (o,h,l,c)) and h>=max(o,c) and l<=min(o,c):
+            return o,h,l,c
     return None
 
 
 def _spot_at(D, t):
-    i = int(np.searchsorted(D.t, t, "right")) - 1
-    return float(D.o[i]) if i >= 0 and D.t[i] == t else (float(D.c[i]) if i >= 0 else None)
+    """Exact open, or bounded same-session preceding close in research only."""
+    i=int(np.searchsorted(D.t,t,"right"))-1
+    if i<0 or int(D.t[i])//1440!=int(t)//1440:
+        return None
+    age=int(t)-int(D.t[i])
+    if age>10 or (age and getattr(D,"_strict_paper",False)):
+        return None
+    price=float(D.o[i] if age==0 else D.c[i])
+    return price if math.isfinite(price) and price>0 else None
 
 
 def _find_ct(D, ex, typ, stk, te):
@@ -189,7 +223,12 @@ def _find_ct(D, ex, typ, stk, te):
     if ct is None:
         return None
     j = int(np.searchsorted(ct[0], te))
-    if j >= len(ct[0]) or ct[0][j] - te > 10 or (getattr(D,"_strict_paper",False) and ct[0][j]!=te):
+    # A next available candle is not a fill at the requested timestamp.
+    # Keep historical and bound basket execution on the same exact grid.
+    if j >= len(ct[0]) or int(ct[0][j])!=int(te):
+        return None
+    price=float(ct[1][j])
+    if not math.isfinite(price) or price<=0:
         return None
     return ct, j
 
@@ -240,7 +279,7 @@ def _pick_strike(D, ex, typ, spec, te, spot, avoid_beyond=None):
             ct_ = D.opt.get((ex, typ, float(s_)))
             if ct_ is not None:
                 j_ = int(np.searchsorted(ct_[0], te, side="right")) - 1
-                if j_ >= 0 and te - int(ct_[0][j_]) <= 10:
+                if j_ >= 0 and int(ct_[0][j_])//1440==int(te)//1440 and te-int(ct_[0][j_])<=10:
                     r = (ct_, j_)
         if r is None:
             if strict_catalog:
@@ -356,6 +395,8 @@ def _sell_day_setup(D, cfg, d, ex, te, auto_hedge=True):
         if k >= len(exps):
             return None, "পরের এক্সপায়ারি নেই"
         e2 = exps[k]
+        if e2 < d:
+            return None,"Expiry precedes entry session"
         stk = _pick_strike(D, e2, lg["opt"], lg["strike"], te, spot)
         if stk is None:
             return None, "স্ট্রাইক পাওয়া যায়নি"
@@ -382,7 +423,10 @@ def _sell_day_setup(D, cfg, d, ex, te, auto_hedge=True):
                 lot=getattr(D,"opt_contract_lot",{}).get(key)
                 if getattr(D,"_strict_paper",False) and not lot:
                     raise ValueError("Exact auto-hedge contract lot unavailable")
-                return int(lot or D.exp_lot.get(x["ex"],1))
+                if lot is None:lot=D.exp_lot.get(x["ex"])
+                if lot is None or not math.isfinite(lot) or lot<=0 or int(lot)!=lot:
+                    raise ValueError("Auto-hedge lot metadata unavailable")
+                return int(lot)
             need=sum(x["lots"]*contract_lot(x) for x in sh)-sum(x["lots"]*contract_lot(x) for x in lo)
             if need<=0:continue
             cand=basket_exact_candidates(D,expiry,typ,te,spot,rules["adjust_search_steps"],protective)
@@ -727,6 +771,9 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
         sqt = d * 1440 + sq_m
         entry_deadline=d*1440+entry_window_minute(E["end_time"]) if E.get("end_time") else sqt
         if E.get("end_time") and te>entry_deadline:continue
+        if te>=sqt:
+            sk("Basket entry is not before square-off")
+            continue
         if time_stop and time_stop > 0:
             sqt = min(sqt, te + int(time_stop))
         strict=bool(getattr(D,"_strict_paper",False))
@@ -754,7 +801,15 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
         if legs0 is None:
             sk(spot)
             continue
-        lot = D.exp_lot.get(ex, 1)
+        lot = D.exp_lot.get(ex)
+        if lot is None:
+            # Margin helpers may use the base expiry lot; don't invent it.
+            sk("Basket expiry lot metadata unavailable")
+            continue
+        if not math.isfinite(lot) or lot<=0 or int(lot)!=lot:
+            sk("Invalid basket expiry lot metadata")
+            continue
+        lot=int(lot)
         # Whole basket ratios are frozen at entry; only prior closed case
         # returns can change the next basket's size.
         mult=basket_size_multiplier(cfg,realized)
@@ -766,15 +821,20 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
         for i, lg in enumerate(legs0):
             side = -1 if lg["act"] == "SELL" else 1
             raw_e = float(lg["ct"][1][lg["j0"]])
-            leg_lot=lot
-            if later_expiry or R["auto_hedge"] or R["adjust"]:
-                key=(lg["ex"],lg["opt"],float(lg["strike"]))
-                exact=getattr(D,"opt_contract_lot",{}).get(key)
-                if strict and not exact:
-                    raise ValueError("Exact basket contract lot unavailable")
-                leg_lot=exact or D.exp_lot.get(lg["ex"],lot)
-            legs.append(basket_open_leg(lg,raw_e,lg["lots"]*mult*int(leg_lot),leg_lot,
+            key=(lg["ex"],lg["opt"],float(lg["strike"]))
+            exact=getattr(D,"opt_contract_lot",{}).get(key)
+            if strict and (later_expiry or R["auto_hedge"] or R["adjust"]) and exact is None:
+                raise ValueError("Exact basket contract lot unavailable")
+            leg_lot=exact if exact is not None else D.exp_lot.get(lg["ex"])
+            if leg_lot is None or not math.isfinite(leg_lot) or leg_lot<=0 or int(leg_lot)!=leg_lot:
+                legs=[]
+                sk("Basket contract lot metadata unavailable")
+                break
+            leg_lot=int(leg_lot)
+            legs.append(basket_open_leg(lg,raw_e,lg["lots"]*mult*leg_lot,leg_lot,
                                         lg["ct"][0][lg["j0"]],slip,R["reentry_max"]))
+        if len(legs)!=len(legs0):
+            continue
         margin = sell_margin([dict(act=x["act"], opt=x["opt"], strike=x["strike"], qty=x["qty"], entry=x["entry_raw"]) for x in legs], spot, cfg, lot)
         if cfg["margin"].get("flat_naked"):
             has_h = any(x["act"] == "BUY" for x in legs)
@@ -798,6 +858,8 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
         nadj = 0
         roll_pending=None
         done_reason = None
+        pending_close=None
+        last_joint_mark=None
         events = []
         all_legs = list(legs)
         t_end = te
@@ -809,6 +871,17 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
                     b = _bar_at(x["ct"], t)
                     if b is not None:
                         bars[id(x)] = b
+            if pending_close is not None:
+                # Preserve the request; close together only at the next common
+                # observed open. Do not fill a missing leg at its older mark.
+                remaining=[x for x in all_legs if x["open"]]
+                if all(id(x) in bars for x in remaining):
+                    for x in remaining:
+                        x["last"]=bars[id(x)][0];x["last_observed"]=t
+                    last_joint_mark=t
+                    done_reason=pending_close
+                    break
+                continue
             stopped = []
             # Adjustment signal is from an earlier completed candle. Use
             # exact next available open for both the close and replacement.
@@ -831,9 +904,10 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
                                     key=(win["ex"],win["opt"],strike)
                                     lot_new=getattr(D,"opt_contract_lot",{}).get(key)
                                     if strict and not lot_new:raise ValueError("Exact rolled contract lot unavailable")
-                                    lot_new=int(lot_new or D.exp_lot.get(win["ex"],win["lot_size"]))
+                                    if lot_new is None:lot_new=D.exp_lot.get(win["ex"])
                                     remaining=win.get("remaining_qty",win["qty"])
-                                    if remaining%lot_new==0:
+                                    if lot_new is not None and math.isfinite(lot_new) and lot_new>0 and int(lot_new)==lot_new and remaining%int(lot_new)==0:
+                                        lot_new=int(lot_new)
                                         close=bars[id(win)][0]
                                         win.update(open=False,exit_raw=close,exit=close-win["side"]*slip,
                                                    t_out=t,why="Adjust (roll)")
@@ -868,6 +942,7 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
                     continue
                 o_, h_, l_, c_ = bars[id(x)]
                 x["last"] = c_
+                x["last_observed"]=t
                 hit,targets=basket_leg_signal(x,bars[id(x)])
                 for p,n,tag in targets:
                     fill=(max(p,o_) if x["side"]==1 else min(p,o_)) if t>x["t_in"] else p
@@ -914,11 +989,14 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
                 else:
                     mtm += (px - x["entry"]) * x["side"] * x["qty"]
             # side: SELL=-1 → (px-entry)*(-1) = entry-px  ✓.  BUY=+1 ✓
-            peak, low = max(peak, mtm), min(low, mtm)
+            complete=all(id(x) in bars for x in open_l)
+            if complete:
+                last_joint_mark=t
+                peak,low=max(peak,mtm),min(low,mtm)
             if not open_l and not pend:
                 done_reason = "সব লেগ SL/TP-তে"
                 break
-            mtm_reason = basket_mtm_exit_reason(mtm, peak, sl_b, tp_b, lock_at, lock_to, tr_step, tr_lock)
+            mtm_reason=basket_mtm_exit_reason(mtm,peak,sl_b,tp_b,lock_at,lock_to,tr_step,tr_lock) if complete else None
             if mtm_reason is not None:
                 done_reason = mtm_reason
             # Observe completed bars, schedule at most one bounded roll.
@@ -931,17 +1009,27 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
                     if signal is not None:roll_pending=signal
             done_reason = basket_signal_exit_reason(done_reason,t,te,xset)
             if done_reason:
-                break
+                if complete:break
+                pending_close=done_reason
+                done_reason=None
+                pend.clear()
+                roll_pending=None
         if now is not None and not done_reason and t_end < sqt:
             is_open_now = True
+        if any(x["open"] for x in all_legs) and last_joint_mark!=t_end:
+            sk("Incomplete contemporaneous basket marks")
+            if not is_open_now:continue
+        if last_joint_mark is None:
+            sk("Complete basket valuation unavailable")
+            continue
         # শেষ: সেল লেগ আগে, হেজ পরে ক্লোজ (খরচের হিসাবে একই)
         for x in sorted([y for y in all_legs if y["open"]], key=lambda y: 0 if y["act"] == "SELL" else 1):
             x["open"] = False
             x["exit_raw"] = x["last"]
             x["exit_is_mark"] = bool(is_open_now)
             x["exit"] = x["last"] - x["side"] * slip
-            x["t_out"] = t_end
-            x["why"] = done_reason or "Square-off"
+            x["t_out"]=x.get("last_observed",x["t_in"]) if is_open_now else t_end
+            x["why"]=done_reason or ("OPEN" if is_open_now else "Square-off")
         gross = costs = turn = 0.0
         ltxt = []
         for x in all_legs:
@@ -980,7 +1068,7 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
                          **({"exit_details":exits,"rem":remaining//leg_lot if marked else 0} if exits else {})})
         costs += chg / 100.0 * turn
         net = gross - costs
-        reason = done_reason or "Square-off"
+        reason=done_reason or ("OPEN" if is_open_now else "Square-off")
         trades.append({"date": day_str(d), "case": cfg["name"], "side": cfg["template"], "expiry": day_str(ex), "in": hm_str(te % 1440), "out": hm_str(t_end % 1440),
                        "reason": reason, "lots": mult, "lot_size": int(lot), "qty": int(sum(x["qty"] for x in legs if x["act"] == "SELL")),
                        "liquidity": {"state":"basket_depth_unknown","liquidity_verified":False,"execution_eligible":False},
@@ -1103,9 +1191,8 @@ def sell_preview(D, raw, date_str=None, expiry_str=None):
             raise ValueError("No eligible expiry on the selected observation date")
     te = d * 1440 + hm(E["time"])
     i = int(np.searchsorted(D.t, te))
-    if i >= len(D.t) or D.t[i] // 1440 != d or D.t[i] % 1440 >= 930:
-        raise ValueError("No eligible historical spot bar at or after preview time")
-    te = int(D.t[i])
+    if i>=len(D.t) or D.t[i]!=te or not OPEN_MIN<=te%1440<930:
+        raise ValueError("Exact historical spot bar unavailable at preview time")
     # Existing selector's strict mode refuses future option bars. A shallow
     # view avoids mutating the shared historical dataset or its trading rules.
     view = copy.copy(D)
@@ -1137,20 +1224,23 @@ def sell_preview(D, raw, date_str=None, expiry_str=None):
         leg_lots = int(lg["lots"]) * mult
         T = _T_years(lg["ex"], te)
         iv = float(bs_iv(px, spot, lg["strike"], T, lg["opt"]))
-        g = bs_greeks(spot, lg["strike"], T, iv if np.isfinite(iv) else 0.2, lg["opt"])
+        g = bs_greeks(spot,lg["strike"],T,iv,lg["opt"]) if np.isfinite(iv) else None
+        greek=lambda key,places:round(float(g[key]),places) if g is not None and np.isfinite(g[key]) else None
         res.append({"act": lg["act"], "opt": lg["opt"], "strike": lg["strike"], "lots": leg_lots, "qty": leg_lots * int(leg_lot), "lot_size": int(leg_lot), "lot_source": lot_source, "premium": round(px, 2),
-                    "iv": round(iv * 100, 2) if np.isfinite(iv) else None, "delta": round(float(g["delta"]), 3), "theta": round(float(max(g["theta"], -px)), 2),
-                    "vega": round(float(g["vega"]), 2), "gamma": round(float(g["gamma"]), 5), "T_days": round(T * 365, 6), "role": lg["role"], "ex": day_str(lg["ex"])})
+                    "iv":round(iv*100,2) if np.isfinite(iv) else None,"delta":greek("delta",3),"theta":greek("theta",2),
+                    "vega":greek("vega",2),"gamma":greek("gamma",5),"T_days":round(T*365,6),"role":lg["role"],"ex":day_str(lg["ex"])})
         ivs.append(iv)
-    atm_iv = float(np.nanmean([v for v in ivs if np.isfinite(v)])) if any(np.isfinite(v) for v in ivs) else 0.2
+    atm_iv = float(np.mean([v for v in ivs if np.isfinite(v)])) if any(np.isfinite(v) for v in ivs) else None
     mixed = any(x["ex"] != day_str(ex) for x in res)
     m = None if mixed else sell_margin([dict(act=x["act"], opt=x["opt"], strike=x["strike"], qty=x["qty"], entry=x["premium"]) for x in res], spot, cfg, lot)
     stk = D.strikes.get((ex, "CE"))
     return {"date": day_str(d), "time": hm_str(te % 1440), "expiry": day_str(ex), "source": "historical_dataset",
             "available_expiries": [day_str(e) for e in eligible], "spot": round(spot, 2), "lot": lot, "legs": res,
             "size_mode":cfg["size"]["mode"],"basket_units":mult,
-            "atm_iv": round(atm_iv * 100, 2), "margin": None if m is None else round(m, 0), "mixed_expiry": mixed,
-            "T_days": round(_T_years(ex, te) * 365, 6), "rf": _RF, "strike_step": float(np.median(np.diff(stk))) if stk is not None and len(stk) > 1 else 100.0}
+            "atm_iv":round(atm_iv*100,2) if atm_iv is not None else None,
+            "iv_basis":"mean_available_selected_leg_implied_volatility" if atm_iv is not None else None,
+            "margin":None if m is None else round(m,0),"mixed_expiry":mixed,
+            "T_days": round(_T_years(ex, te) * 365, 6), "rf": _RF, "strike_step": float(np.median(np.diff(stk))) if stk is not None and len(stk)>1 else None}
 
 
 

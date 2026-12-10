@@ -55,11 +55,24 @@ class ReferencePlanTests(unittest.TestCase):
         self.assertFalse(plans.report(p)["provider_verified"])
         self.assertEqual(len(plans.report(p)["sha256"]),64)
 
+    def test_calendar_plan_rejects_noncanonical_version_and_minute_types(self):
+        from copy import deepcopy
+        plan=plans.calendar_plan(self.calendar(),DAY,NEXT,today=TODAY)
+        self.assertEqual(store._verify_plan(plan),plans.report(plan))
+        for version in (True,1.0):
+            with self.subTest(version=version),self.assertRaises(ValueError):
+                store._verify_plan(dict(plan,version=version))
+        for minute in (True,555.0,"555"):
+            altered=deepcopy(plan)
+            altered["observations"][0]["spans"][0][0]=minute
+            with self.subTest(minute=minute),self.assertRaisesRegex(ValueError,"calendar row"):
+                store._verify_plan(altered)
+
     def test_official_calendar_subset_and_unknown_days(self):
         path=self.root/"official.db"
         raw=(Path(__file__).parent/"reference_data/nse_reviewed_sessions.csv").read_bytes()
         with connect(path) as c:
-            self.assertEqual(import_sessions(c,raw),42)
+            self.assertEqual(import_sessions(c,raw),152)
         rows=plans.calendar_plan(path,"2025-10-21","2026-01-26",today=TODAY)["observations"]
         by={x["trade_day"]:x for x in rows if x["segment"]=="NSE_EQ"}
         self.assertEqual(by["2025-10-21"]["spans"],[[825,885]])
@@ -72,9 +85,9 @@ class ReferencePlanTests(unittest.TestCase):
     def test_official_circular_source_plan(self):
         raw=(Path(__file__).parent/'reference_data/nse_reviewed_sessions.csv').read_bytes()
         batches=list(plans.official_calendar_plans(raw,today=TODAY))
-        self.assertEqual(len(batches),3)
+        self.assertEqual(len(batches),6)
         rows={(r['segment'],r['trade_day']):r for p in batches for r in p['observations']}
-        self.assertEqual(len(rows),40)  # two declared future Christmas rows excluded
+        self.assertEqual(len(rows),150)  # two declared future Christmas rows excluded
         for p in batches:self.assertEqual(store._verify_plan(p),plans.report(p))
         eq=rows['NSE_EQ','2026-01-15'];self.assertEqual(eq['status'],'closed')
         self.assertTrue(eq['source_url'].endswith('CMTR72260.pdf'))
@@ -90,9 +103,60 @@ class ReferencePlanTests(unittest.TestCase):
         self.assertEqual(reviewed_calendar_day(rows,'NSE_EQ','2030-01-01')['status'],'unknown')
         self.assertEqual(reviewed_calendar_day(rows,'NSE_EQ','2024-03-02')['source_review'],split['source_review'])
 
+    def test_historical_exchange_circulars(self):
+        from gb_backend.market_data.chart_sessions import reviewed_calendar_day
+        from gb_backend.market_data.observation_gaps import classify_reviewed_gap
+        raw=(Path(__file__).parent/'reference_data/nse_reviewed_sessions.csv').read_bytes()
+        rows={(r['segment'],r['trade_day']):r
+              for p in plans.official_calendar_plans(raw,today=TODAY)
+              for r in p['observations']}
+        # Annual trading holiday circulars (not settlement holidays);
+        # Muhurat normal-market circulars supersede the annual holiday entry.
+        expected={
+            '2021': ('01-26 03-11 03-29 04-02 04-14 04-21 04-25 05-01 05-13 07-21 08-15 08-19 09-10 10-02 10-15 11-05 11-19 12-25',
+                     '11-04', ('CMTR46623','FAOP46625'), ('CMTR50050','FAOP50049')),
+            '2022': ('01-26 03-01 03-18 04-10 04-14 04-15 05-01 05-03 07-10 08-09 08-15 08-31 10-02 10-05 10-26 11-08 12-25',
+                     '10-24', ('CMTR50560','FAOP50561'), ('CMTR54023','FAOP54024')),
+            '2023': ('01-26 02-18 03-07 03-30 04-04 04-07 04-14 04-22 05-01 07-29 08-15 09-19 10-02 10-24 11-14 11-27 12-25',
+                     '11-12', ('CMTR54757','FAOP54759'), ('CMTR59124','FAOP59126')),
+        }
+        prefix='https://nsearchives.nseindia.com/content/circulars/'
+        for year,(holidays,muhurat,annual,special) in expected.items():
+            closed={year+'-'+d for d in holidays.split()}
+            day=year+'-'+muhurat
+            for i,segment in enumerate(('NSE_EQ','NSE_FNO')):
+                with self.subTest(year=year,segment=segment):
+                    actual={d:r for (seg,d),r in rows.items()
+                            if seg==segment and d.startswith(year+'-')}
+                    self.assertEqual(set(actual),closed|{day})
+                    for d in closed:
+                        row=actual[d]
+                        self.assertEqual((row['status'],row['spans'],row['source_url']),
+                                         ('closed',[],prefix+annual[i]+'.pdf'))
+                        self.assertEqual((row['source_review']['valid_from'],row['source_review']['valid_through']),
+                                         (year+'-01-01',year+'-12-31'))
+                    row=actual[day]
+                    self.assertEqual((row['status'],row['spans'],row['source_url']),
+                                     ('open',[[1095,1155]],prefix+special[i]+'.pdf'))
+                    self.assertEqual(row['source_review']['valid_from'],day)
+                    self.assertEqual(row['source_review']['valid_through'],day)
+                    for row in actual.values():
+                        self.assertIsNotNone(dt.datetime.fromisoformat(row['source_review']['fetched_at']).utcoffset())
+                    reviewed=reviewed_calendar_day(rows,segment,day)
+                    self.assertEqual(classify_reviewed_gap(reviewed,[])['missing_ranges'],[[1095,1155]])
+        # No assumed weekdays, mock Saturdays or superseded June dates.
+        # The original June amendment circulars could not be retrieved.
+        for segment in ('NSE_EQ','NSE_FNO'):
+            for day in ('2020-01-26','2020-01-27','2022-09-03','2023-06-28','2023-06-29','2023-11-13'):
+                with self.subTest(segment=segment,day=day):
+                    unknown=reviewed_calendar_day(rows,segment,day)
+                    self.assertEqual(unknown['status'],'unknown')
+                    self.assertEqual(classify_reviewed_gap(unknown,[])['kind'],'unknown')
+
     def test_official_circular_rejects_invalid_provenance(self):
         raw=(Path(__file__).parent/'reference_data/nse_reviewed_sessions.csv').read_bytes()
-        p=list(plans.official_calendar_plans(raw,today=TODAY))[0]
+        p=next(p for p in plans.official_calendar_plans(raw,today=TODAY)
+               if p['scope']['first'].startswith('2024-'))
         row=p['observations'][0]
         for change in ({'valid_through':'2024-03-01'},{'fetched_at':'2099-01-01T00:00:00+00:00'}, {'fetched_at':'2026-01-01'}):
             invalid=dict(row,source_review=dict(row['source_review'],**change))
@@ -107,7 +171,7 @@ class ReferencePlanTests(unittest.TestCase):
             with self.assertRaises(InterruptedError):load_official_calendar(pool,raw,today=TODAY,check=Mock(side_effect=InterruptedError('paused')))
             publish.assert_not_called()
             load_official_calendar(pool,raw,today=TODAY)
-            self.assertEqual(publish.call_count,3)
+            self.assertEqual(publish.call_count,6)
             for call in publish.call_args_list:
                 self.assertEqual(call.args[2],plans.report(call.args[1])['sha256'])
 
@@ -168,6 +232,70 @@ class ReferencePlanTests(unittest.TestCase):
             row=p["observations"][0]
             self.assertEqual(hashlib.sha256(row["raw_payload"].encode()).hexdigest(),row["event_digest"])
             self.assertEqual(row["source_url"],ACTION_URL)
+
+    def test_action_report_cannot_lose_some_or_all_of_its_rows(self):
+        from contextlib import closing
+        path=self.actions()
+        with closing(actions_connect(path)) as c:
+            with c:
+                c.execute("DELETE FROM action_observations WHERE event=(SELECT min(event) FROM action_observations)")
+            with self.assertRaisesRegex(ValueError,"action report row count mismatch"):
+                plans.actions_plan(path,limit=1)
+            with c:c.execute("DELETE FROM action_observations")
+            with self.assertRaisesRegex(ValueError,"action report row count mismatch"):
+                plans.actions_plan(path)
+
+    def test_action_payload_never_uses_last_duplicate_key_as_evidence(self):
+        raw=('{"SYMBOL":"OTHER","SYMBOL":"FIXTUREA","SERIES":"EQ",'
+             '"PURPOSE":"Dividend","EX-DATE":"05-Jan-2026","RECORD DATE":"-"}')
+        stamp="2026-01-06T09:30:00+00:00"
+        with self.assertRaisesRegex(ValueError,"duplicate action payload key"):
+            plans.action_row("a"*64,hashlib.sha256(raw.encode()).hexdigest(),ACTION_URL,
+                             stamp,"FIXTUREA","EQ",DAY,None,"Dividend",'["dividend"]',raw,now=NOW)
+
+    def test_action_import_cannot_claim_a_different_page(self):
+        plan=plans.actions_plan(self.actions())
+        rows=plan["observations"]
+        first=[rows[0]["report_digest"],rows[0]["event_digest"]]
+        bad=(
+            dict(plan,scope=dict(after=None,limit=1)),
+            dict(plan,scope=dict(after=first,limit=500)),
+            dict(plan,observations=list(reversed(rows))),
+            dict(plan,next=first),
+        )
+        for item in bad:
+            with self.subTest(scope=item["scope"],cursor=item["next"]), \
+                    self.assertRaisesRegex(ValueError,"action (page|cursor)"):
+                store._verify_plan(item)
+
+    def test_action_import_binds_report_to_single_acquisition(self):
+        plan=plans.actions_plan(self.actions())
+        rows=plan["observations"]
+        first=rows[0]["observed_at"]
+        second=(dt.datetime.fromisoformat(first)-dt.timedelta(seconds=1)).isoformat()
+        bad=dict(plan,observations=[rows[0],dict(rows[1],observed_at=second)])
+        with self.assertRaisesRegex(ValueError,"action report acquisition"):
+            store._verify_plan(bad)
+
+    def test_action_import_refuses_existing_report_metadata_drift(self):
+        from contextlib import nullcontext
+        plan=plans.actions_plan(self.actions(),limit=1)
+        connection=Mock()
+        pool=Mock(service="ingest")
+        pool.transaction.return_value=nullcontext(connection)
+        def query(c,statement,**params):
+            self.assertIs(c,connection)
+            result=Mock()
+            if "SELECT 1 FROM gb_market.reference_batches" in statement:result.scalar.return_value=None
+            if "SELECT EXISTS" in statement:result.scalar_one.return_value=True
+            else:result.scalar_one.return_value=1
+            return result
+        with patch.object(store,"q",side_effect=query) as capture:
+            with self.assertRaisesRegex(ValueError,"action report acquisition"):
+                store.apply_reference(pool,plan,plans.report(plan)["sha256"])
+        calls=[x.args[1] for x in capture.call_args_list]
+        self.assertTrue(any("pg_advisory_xact_lock" in sql for sql in calls))
+        self.assertFalse(any("INSERT INTO gb_market.action_report_observations" in sql for sql in calls))
 
     def test_action_mutation_and_orphan_rejected(self):
         path=self.actions()
@@ -487,3 +615,19 @@ class UniverseRefreshTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 refresh_fixture(self.c,fixture_csv(self.rows[:-1]),"2025-12-02",self.pool)
         self.assertEqual(self.snapshot(),before)
+
+
+class SyncOverviewEvidenceTests(unittest.TestCase):
+    def test_latest_receipt_only_not_verified_health(self):
+        recent=NOW-dt.timedelta(seconds=45)
+        rows=[dict(dataset="equity",state="failed",finished_at=recent),
+              dict(dataset="equity",state="complete",finished_at=recent-dt.timedelta(days=1)),
+              dict(dataset="index",state="complete",finished_at=NOW+dt.timedelta(seconds=1))]
+        out=inspector.sync_observation_summary(rows,NOW)
+        self.assertEqual(out["items"][0]["last_state"],"failed")
+        self.assertEqual(out["items"][0]["age_seconds"],45)
+        self.assertEqual(out["items"][1]["freshness"],"unknown")
+        self.assertIsNone(out["items"][1]["age_seconds"])
+        self.assertFalse(out["complete"])
+        self.assertFalse(out["execution_eligible"])
+        self.assertEqual(inspector.sync_observation_summary([],NOW)["state"],"unavailable")
