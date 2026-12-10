@@ -9,6 +9,31 @@ from broker_vault import load_key
 from pg_identity import PgIdentity
 from desk_identity_api import create_app
 
+def _notification_preferences(page):
+    """Use real Desk routes, authenticated cookies and PostgreSQL storage."""
+    page.locator("#notificationLink").click()
+    pane=page.locator("#noticePrefs")
+    expect(pane).to_be_visible(timeout=15000)
+    # The details element can stay expanded across a same-tab account switch.
+    # Reopen it so this check reads server state for the current account.
+    summary=pane.locator("summary")
+    if pane.evaluate("(details)=>details.open"):
+        summary.click()
+    with page.expect_response(
+        lambda r:r.url.endswith("/api/workspace/notifications/preferences")
+        and r.request.method=="GET",timeout=15000
+    ) as pending:
+        summary.click()
+    response=pending.value
+    assert response.ok,response.status
+    prefs=response.json()
+    assert prefs["critical_always_delivered"] is True
+    assert prefs["channels"]["android_background"]=="requires_permission_and_signed_in_session"
+    expect(pane.locator("#noticeCategories")).to_contain_text("Critical notices are always delivered")
+    expect(pane.locator("#noticeCategories")).to_contain_text("requires permission and signed in session")
+    return pane,prefs
+
+
 def exercise_browser(pools,directory,root):
     cert=root/"ci-cert.pem";key=root/"ci-key.pem"
     subprocess.run(["openssl","req","-x509","-newkey","rsa:2048","-nodes","-days","1","-subj","/CN=127.0.0.1","-addext","subjectAltName=IP:127.0.0.1","-keyout",str(key),"-out",str(cert)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
@@ -76,6 +101,30 @@ def exercise_browser(pools,directory,root):
             expect(notice.get_by_role("button",name="Mark unread",exact=True)).to_be_visible()
             notice.get_by_role("button",name="Mark unread",exact=True).click()
             expect(notice.get_by_role("button",name="Mark read",exact=True)).to_be_visible()
+            pane,alice_defaults=_notification_preferences(page)
+            assert alice_defaults["quiet_hours"] is None
+            market_pref=pane.get_by_role("checkbox",name="market")
+            expect(market_pref).to_be_checked()
+            market_pref.uncheck()
+            expect(pane.locator("#noticePrefStatus")).to_have_text("Saved market")
+            pane.locator("#quietStart").fill("22:15")
+            pane.locator("#quietEnd").fill("06:30")
+            pane.get_by_role("button",name="Save quiet hours").click()
+            expect(pane.locator("#noticePrefStatus")).to_contain_text("critical notices still arrive")
+            _,alice_saved=_notification_preferences(page)
+            assert alice_saved["quiet_hours"]==dict(start_minute=1335,end_minute=390,tz="Asia/Kolkata")
+            expect(market_pref).not_to_be_checked()
+            expect(pane.locator("#quietStart")).to_have_value("22:15")
+            expect(pane.locator("#quietEnd")).to_have_value("06:30")
+            expect(pane.locator("#announceForm")).to_be_hidden()
+            # A hidden button is not an authorization boundary.
+            assert page.evaluate("""async()=> {
+                try {
+                    await api('/api/admin/announcements/create',
+                              {message:'UNAUTHORIZED BROWSER FIXTURE',severity:'info',expires_hours:1});
+                    return false;
+                } catch(x) { return x.message==='forbidden'; }
+            }""")
             notice.get_by_role("button",name="View related run").click()
             expect(page.locator("#tradingMode")).to_have_value("live")
             expect(page.locator("#tradingRuns")).to_contain_text("PRIVATE DIAGNOSTIC NAME")
@@ -949,6 +998,13 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#deskQuickActions button")).to_have_count(0)
             login("bob")
             expect(page.locator("#brokers")).to_have_text("No assigned account",timeout=15000)
+            pane,bob_prefs=_notification_preferences(page)
+            assert bob_prefs["quiet_hours"] is None
+            expect(pane.get_by_role("checkbox",name="market")).to_be_checked()
+            expect(pane.locator("#quietStart")).to_have_value("")
+            expect(pane.locator("#quietEnd")).to_have_value("")
+            expect(pane.locator("#announceForm")).to_be_hidden()
+            expect(page.locator("#notificationItems")).not_to_contain_text("Strategy checkpoint: interrupted")
             assert "BROWSER" not in page.locator("#holdings").inner_text()
             assert "BROWSER" not in page.locator("#watchlist").inner_text()
             expect(page.locator("#holdingSave")).to_be_enabled()
@@ -993,6 +1049,21 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#guardianIncidents")).to_contain_text("Recovered")
             expect(page.locator("#guardianIncidents")).to_contain_text("Acknowledged")
             expect(page.locator("#notificationItems")).to_contain_text("System observation: disk critical")
+            pane,owner_prefs=_notification_preferences(page)
+            assert owner_prefs["quiet_hours"] is None
+            form=pane.locator("#announceForm")
+            expect(form).to_be_visible()
+            announcement="DISPOSABLE CI NOTIFICATION RECEIPT"
+            form.locator("[name=message]").fill(announcement)
+            form.locator("[name=severity]").select_option("warning")
+            form.locator("[name=hours]").fill("1")
+            form.get_by_role("button",name="Publish announcement").click()
+            published=pane.locator("#announcementItems article").filter(has_text=announcement)
+            expect(published).to_contain_text("WARNING")
+            published.get_by_role("button",name="Withdraw").click()
+            expect(published).to_have_count(0)
+            expect(pane.locator("#announcementItems")).not_to_contain_text("UNAUTHORIZED BROWSER FIXTURE")
+            page.get_by_role("link",name="Trading",exact=True).click()
             expect(page.locator("#tradingTemplate option")).to_have_count(2)
             expect(page.locator("#tradingStartStatus")).to_contain_text("warm-up source not configured")
             expect(page.locator("#tradingStart")).to_be_disabled()

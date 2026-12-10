@@ -13,7 +13,7 @@ import json
 from gb_backend.brokers.dhan.dhan_manifest import (
     MAX_FUTURE_REVISIONS,validate_future_evidence,future_terms,evidence_digest,
 )
-from .reference_plans import source,digest,hash_text
+from .reference_plans import source,digest,hash_text,canonical
 from .derivative_identity import (
     ARCHIVES,INDICES,integer,count,decimal_number,dhan_identity,
     upstox_option_identity,upstox_future_identity,verify_identity,dhan_contract_master,
@@ -93,9 +93,11 @@ def revision_epoch(value,ts,now):
 def ohlc(values,*,paise=False,positive=False):
     if len(values)!=4:raise ValueError("invalid OHLC shape")
     if paise:values=[Decimal(integer(x))/100 for x in values]
-    try:raw=[Decimal(str(x)) if x is not None and not isinstance(x,bool) else None for x in values]
+    if any(type(x) not in (str,int,float,Decimal) or len(str(x))>96 for x in values):
+        raise ValueError("invalid archived OHLC")
+    try:raw=[Decimal(str(x)) for x in values]
     except (InvalidOperation,TypeError,ValueError):raise ValueError("invalid archived OHLC") from None
-    if any(x is None or not x.is_finite() for x in raw):
+    if any(not x.is_finite() for x in raw):
         raise ValueError("missing or nonfinite archive OHLC")
     if not raw[2]<=min(raw[0],raw[3])<=max(raw[0],raw[3])<=raw[1]:
         raise ValueError("archive OHLC ordering")
@@ -368,9 +370,11 @@ def report(plan):
 
 
 def verify_plan(plan,*,now=None,today=None):
-    if not isinstance(plan,dict) or set(plan)!={"version","archive","identity","scope","observations","jobs"} or plan["version"]!=1:
+    if not isinstance(plan,dict) or set(plan)!={"version","archive","identity","scope","observations","jobs"} or type(plan["version"]) is not int or plan["version"]!=1:
         raise ValueError("invalid derivative plan")
-    now=now or datetime.now(timezone.utc)
+    if now is None:now=datetime.now(timezone.utc)
+    if not isinstance(now,datetime) or now.utcoffset() is None:
+        raise ValueError("aware archive acquisition clock required")
     archive=plan["archive"]
     identity=verify_identity(plan["identity"])
     if archive!=identity["archive"]:raise ValueError("archive scope mismatch")
@@ -419,7 +423,7 @@ def verify_plan(plan,*,now=None,today=None):
                 paise=[count(Decimal(x)*100) for x in values]
                 expected=option_row((wall,*paise,r["volume"],r["oi"]),identity)
             else:expected=future_row((wall,r["volume"],r["oi"]))
-        if expected!=r or type(r["revision_epoch"]) is not int or type(r["volume_zero_ambiguous"]) is not bool or type(r["oi_zero_ambiguous"]) is not bool:
+        if canonical(expected)!=canonical(r):
             raise ValueError("observation normalization mismatch")
         _check_exact_option_observation(r,option_contract)
         if previous and previous["time"] is not None:
@@ -431,6 +435,6 @@ def verify_plan(plan,*,now=None,today=None):
         if key in seen or not key[0]<=scope["last"] or not key[1]>scope["first"]:
             raise ValueError("job outside source scope or duplicate")
         seen.add(key)
-        if job_snapshot(*key,job["status"],job["attempts"],job["reported_rows"])!=job:
+        if canonical(job_snapshot(*key,job["status"],job["attempts"],job["reported_rows"]))!=canonical(job):
             raise ValueError("invalid source job evidence")
     return report(plan)

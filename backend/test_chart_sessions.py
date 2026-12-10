@@ -1,5 +1,6 @@
 import unittest
 from collections import namedtuple
+from unittest.mock import patch
 from uuid import uuid4
 from chart_sessions import ChartSessions
 
@@ -115,6 +116,33 @@ class Tests(unittest.TestCase):
             self.assertIsNone(self.service.stream_reader(self.a,R)()['chart'])
             with self.assertRaisesRegex(ValueError,'chart_service_closed'):self.start()
         finally:self.engine.close=close
+
+    def test_stuck_revocation_fences_only_exact_account_without_resubscribing(self):
+        other_account=self.a._replace(account=uuid4())
+        other_owner=self.b  # Shares the account ID, not the owner.
+        with patch.object(self.engine,'start_groww',wraps=self.engine.start_groww) as subscribe, \
+                patch.object(self.engine,'candles',wraps=self.engine.candles) as read_candles:
+            self.assertTrue(self.start())
+            self.assertTrue(self.start(other_account))
+            self.assertTrue(self.start(other_owner))
+            self.assertFalse(self.start())
+            readers=[self.service.stream_reader(key,R) for key in (self.a,other_account,other_owner)]
+            self.engine.stuck=True
+            self.service.invalidate(owner=self.a.owner,account=self.a.account)
+            # The worker can physically still have a cached chart after an
+            # unsuccessful stop. Only its exact revoked lease is fenced.
+            self.engine.workers[self.a]['state']='receiving'
+            self.assertEqual(readers[0](),dict(state='inactive',chart=None,execution_eligible=False))
+            self.assertIsNone(self.service.stream_reader(self.a,R)()['chart'])
+            read_candles.assert_not_called()
+            for reader in readers[1:]:
+                for _ in range(3):
+                    result=reader()
+                    self.assertEqual(result['instrument'],list(I))
+                    self.assertEqual(result['chart']['current']['close'],'100')
+                    self.assertFalse(result['execution_eligible'])
+            self.assertEqual(subscribe.call_count,3)
+            self.assertEqual({call.args[0] for call in read_candles.call_args_list},{other_account,other_owner})
 
     def test_closed(self):
         self.service.close()

@@ -329,22 +329,22 @@ A327,builder/ARCHITECTURE.md,,,
 A328,builder/ui/js/00_core.js,,,
 A329,builder/ui/js/75_tabs.js,,,
 A330,builder/ui/js/76_shell.js,,,
-A331,builder/ui/js/99_init.js,,,
-A332,flutter_app/build.sh,,,
-A333,flutter_app/lib/builder_launcher.dart,,,
-A334,flutter_app/lib/local_api.dart,,,
-A335,flutter_app/lib/main.dart,,,
-A336,backend/pg_migrations/core/versions/087_notification_delivery.py,,,
-A337,backend/pg_migrations/core/versions/088_notification_prefs.py,,,
-A338,backend/test_notification_delivery.py,,,
-A339,flutter_app/android_src/NotificationService.kt,,,
-A340,builder/src_py/97d_store_alerts.py,,,
-A341,builder/ui/js/89_alerts.js,,,
-A342,flutter_app/android_src/MainActivity.kt,,,
-A343,backend/pg_migrations/core/versions/089_stress_policy.py,,,
-A344,backend/test_stress_replay.py,,,
-A345,backend/gb_backend/workspace/execution.py,,,
-A346,backend/gb_backend/reliability/playbooks.py,,,
-A347,backend/test_fault_injection.py,,,
-A348,backend/test_playbooks.py,,,
-A349,builder/ui/js/89a_reliability_centre.js,,,
+A331,builder/ui/js/99_init.js,22371e3,Android CI 48487438897,"coded+CI; owner-verify: device/Doze/reboot, market-hour validation"
+A332,flutter_app/build.sh,22371e3,Android CI 48487438897,"coded+CI; owner-verify: device/Doze/reboot, market-hour validation"
+A333,flutter_app/lib/builder_launcher.dart,22371e3,Android CI 48487438897,"coded+CI; owner-verify: device/Doze/reboot, market-hour validation"
+A334,flutter_app/lib/local_api.dart,22371e3,Android CI 48487438897,"coded+CI; owner-verify: device/Doze/reboot, market-hour validation"
+A335,flutter_app/lib/main.dart,22371e3,Android CI 48487438897,"coded+CI; owner-verify: device/Doze/reboot, market-hour validation"
+A336,backend/pg_migrations/core/versions/087_notification_delivery.py,0ee9da6,Integrated 48484299033 + Android CI,test_notification_delivery.py (contract); DB fns not yet called by a worker; device unverified
+A337,backend/pg_migrations/core/versions/088_notification_prefs.py,0ee9da6,Integrated 48484299033 + Android CI,test_notification_delivery.py (contract); DB fns not yet called by a worker; device unverified
+A338,backend/test_notification_delivery.py,0ee9da6,Integrated 48484299033 + Android CI,test_notification_delivery.py (contract); DB fns not yet called by a worker; device unverified
+A339,flutter_app/android_src/NotificationService.kt,0ee9da6,Integrated 48484299033 + Android CI,test_notification_delivery.py (contract); DB fns not yet called by a worker; device unverified
+A340,builder/src_py/97d_store_alerts.py,0ee9da6,Integrated 48484299033 + Android CI,test_notification_delivery.py (contract); DB fns not yet called by a worker; device unverified
+A341,builder/ui/js/89_alerts.js,4d9f462,Integrated 48487377148 + Android 48487377154,"tests in test_notification_delivery/test_fault_injection; owner-verify: device, live stress, PG delivery worker"
+A342,flutter_app/android_src/MainActivity.kt,4d9f462,Integrated 48487377148 + Android 48487377154,"tests in test_notification_delivery/test_fault_injection; owner-verify: device, live stress, PG delivery worker"
+A343,backend/pg_migrations/core/versions/089_stress_policy.py,7d05616,Integrated 48284008815 (head 1394c7c) success,PG CI: migration applied; no dedicated policy test yet
+A344,backend/test_stress_replay.py,ad67b15,Integrated 48284008815 (head 1394c7c) success,unit tests
+A345,backend/gb_backend/workspace/execution.py,4d9f462,Integrated 48487377148 + Android 48487377154,"tests in test_notification_delivery/test_fault_injection; owner-verify: device, live stress, PG delivery worker"
+A346,backend/gb_backend/reliability/playbooks.py,b816d55,Integrated 48284008815 (head 1394c7c) success,unit tests
+A347,backend/test_fault_injection.py,4d9f462,Integrated 48487377148 + Android 48487377154,"tests in test_notification_delivery/test_fault_injection; owner-verify: device, live stress, PG delivery worker"
+A348,backend/test_playbooks.py,b816d55,Integrated 48284008815 (head 1394c7c) success,unit tests
+A349,builder/ui/js/89a_reliability_centre.js,4d9f462,Integrated 48487377148 + Android 48487377154,"tests in test_notification_delivery/test_fault_injection; owner-verify: device, live stress, PG delivery worker"

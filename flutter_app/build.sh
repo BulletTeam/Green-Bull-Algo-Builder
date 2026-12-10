@@ -44,12 +44,15 @@ path = Path('android/app/src/main/AndroidManifest.xml')
 uri = 'http://schemas.android.com/apk/res/android'
 ET.register_namespace('android', uri)
 tree = ET.parse(path)
-tree.getroot().insert(0, ET.Element('uses-permission', {f'{{{uri}}}name':'android.permission.INTERNET'}))
+for perm in ('android.permission.INTERNET', 'android.permission.POST_NOTIFICATIONS', 'android.permission.RECEIVE_BOOT_COMPLETED'):
+    tree.getroot().insert(0, ET.Element('uses-permission', {f'{{{uri}}}name': perm}))
 app = tree.getroot().find('application')
 app.set(f'{{{uri}}}networkSecurityConfig', '@xml/network_security_config')
 app.set(f'{{{uri}}}label', 'Green Bull')
 ET.SubElement(app, 'activity', {f'{{{uri}}}name': '.BuilderActivity', f'{{{uri}}}exported': 'false'})
 ET.SubElement(app, 'activity', {f'{{{uri}}}name': '.SecureDeskActivity', f'{{{uri}}}exported': 'false'})
+ET.SubElement(app, 'service', {f'{{{uri}}}name': '.NotificationService', f'{{{uri}}}exported': 'false',
+                               f'{{{uri}}}permission': 'android.permission.BIND_JOB_SERVICE'})
 tree.write(path, encoding='utf-8', xml_declaration=True)
 # Flutter's generated project defaults release to debug signing. Replace
 # that exact assignment; fail if the template changes rather than silently
@@ -112,10 +115,14 @@ test -x "$analyzer"
 test "$("$analyzer" manifest debuggable "$apk")" = false
 test "$("$analyzer" manifest application-id "$apk")" = app.greenbull.green_bull
 mkdir -p "$src/build"
+commit=$(git -C "$src" rev-parse HEAD 2>/dev/null || echo unknown)
+apk_sha=$(sha256sum "$apk" | cut -d' ' -f1)
+built_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+provenance="source_commit=$commit\napk_sha256=$apk_sha\nbuilt_utc=$built_utc\n"
 if [ "$mode" = --ci-test ]; then
-  printf 'mode=release-build-ci-only\nmanifest_debuggable=false\napk_signature_verified=true\ndistributable=false\n' > "$src/build/release-verification.txt"
+  printf "mode=release-build-ci-only\nmanifest_debuggable=false\napk_signature_verified=true\ndistributable=false\n$provenance" > "$src/build/release-verification.txt"
 else
   cp "$apk" "$src/build/green-bull-release.apk"
-  printf 'mode=release-signed-client\nmanifest_debuggable=false\napk_signature_verified=true\nbackend_bundled=false\nlive_orders_enabled=false\n' > "$src/build/release-verification.txt"
+  printf "mode=release-signed-client\nmanifest_debuggable=false\napk_signature_verified=true\nbackend_bundled=false\nlive_orders_enabled=false\n$provenance" > "$src/build/release-verification.txt"
   (cd "$src/build" && sha256sum green-bull-release.apk > SHA256SUMS)
 fi
