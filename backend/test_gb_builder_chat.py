@@ -1,0 +1,44 @@
+"""Builder chat consumes only the active editor and its matching visible report."""
+from pathlib import Path
+import ast
+import shutil
+import subprocess
+import unittest
+
+
+class BuilderChatTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "Node required for Builder chat checks")
+    def test_only_open_matching_report_can_produce_tuning_guidance(self):
+        path=Path(__file__).parent/"gb_backend/web/desk/routes.py"
+        module=ast.parse(path.read_text())
+        src=next(ast.literal_eval(node.value) for node in module.body if isinstance(node,ast.Assign) and
+                 any(getattr(target,"id",None)=="_BUILDER_GB_AI_JS" for target in node.targets))
+        src=src.split("\ngbWireChatMovement();",1)[0]
+        test=r"""
+const assert=require('node:assert/strict');
+let user={uid:'one'},epoch=1,dirty=false,S={general:{lots:1},cases:[]};
+const identity={strategy_id:'saved',snapshot_hash:'exact'};
+let savedRevision={...identity};
+const panel={open:true,isConnected:true};
+const report={...identity,dataset:{},backtest_performed:true,execution_eligible:false,live_orders_enabled:false,
+ result:{stats:{all:{n:20,net:100,dd:-240,win:45}},meta:{days:5},
+ trades:Array.from({length:20},(_,i)=>({date:'2026-12-0'+(1+i%5)}))}};
+assert.match(gbTuneVisibleBacktest().summary,/রিপোর্ট সামনে নেই/);
+gbAcceptVisibleBacktest(identity,report,panel);
+assert.match(gbTuneVisibleBacktest().summary,/ড্রডাউন ₹240/);
+assert.match(gbTuneVisibleBacktest().notes[0],/lot size কমানোর প্রভাব তুলনা/);
+assert.equal(S.general.lots,1);
+panel.open=false;
+assert.match(gbTuneVisibleBacktest().summary,/রিপোর্ট সামনে নেই/);
+panel.open=true;gbForgetVisibleBacktest(panel);
+gbAcceptVisibleBacktest(identity,{...report,execution_eligible:true},panel);
+assert.match(gbTuneVisibleBacktest().summary,/রিপোর্ট সামনে নেই/);
+gbAcceptVisibleBacktest(identity,report,panel);
+S.general.lots=2;
+assert.match(gbTuneVisibleBacktest().summary,/রিপোর্ট সামনে নেই/);
+S.general.lots=1;epoch++;
+assert.match(gbTuneVisibleBacktest().summary,/রিপোর্ট সামনে নেই/);
+assert.deepEqual(gbReviewCurrentDraft(S).issues,['কোনো Case চালু নেই।']);
+"""
+        completed=subprocess.run(["node"],input=src+"\n"+test,text=True,capture_output=True,timeout=15)
+        self.assertEqual(completed.returncode,0,completed.stderr)

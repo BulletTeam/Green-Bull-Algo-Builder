@@ -1,6 +1,6 @@
 """Bounded offline SQLite -> PostgreSQL market importer and read-only data center.
-Supports stored NSE catalog, Yahoo daily OHLCV and normalized financial facts. No network calls,
-network access or live quotes. Daily optional source fields retain adjusted-close provenance.
+Supports stored NSE catalog, Yahoo daily OHLCV and normalized financial facts. Import/read
+routines do not access live quotes or fetching services. GB AI news is a separate explicit public read. Daily optional source fields retain adjusted-close provenance.
 """
 import argparse
 import datetime as dt
@@ -740,6 +740,24 @@ class MarketMixin:
             through=dt.date.fromisoformat(value)
             if through>=dt.datetime.now(IST).date():
                 raise ValueError("select a completed IST day")
+        if task=="news":
+            if through is not None:raise ValueError("history cutoff is not available for news")
+            from ..ai.gb_ai_news import TITLES, public_company_news
+            report=None
+            if selection is not None:
+                now=dt.datetime.now(IST).date()
+                company=TITLES.get(selection["symbol"])
+                if company is None and self.market_reader is not None:
+                    with self.market_reader.transaction() as market:
+                        rows=q(market, """SELECT u.name FROM gb_market.instruments i
+                           JOIN LATERAL (SELECT o.name FROM gb_market.universe_observations o
+                             WHERE o.instrument_id=i.instrument_id AND o.observed_day<=:now
+                             ORDER BY o.observed_day DESC LIMIT 1) u ON true
+                           WHERE i.exchange=:exchange AND i.symbol=:symbol LIMIT 2""",
+                           now=now,**selection).scalars().all()
+                    if len(rows)==1:company=rows[0]
+                report=public_company_news(company,selection["exchange"]) if company else dict(state="unknown_instrument",items=[])
+            return reply(task,selection,news=report)
         data=None
         if selection and task in ("research","risk","backtest","walkforward","regime","structure"):
             data=self.instrument_research(token,selection,history_limit=limit,through_day=through)

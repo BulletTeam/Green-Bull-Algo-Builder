@@ -1123,7 +1123,7 @@ class DeskCandleChart {
   if(this.paintTimer!==null){clearTimeout(this.paintTimer);this.paintTimer=null;}
   this.lastPaint=performance.now();
   const svg=this.svg;if(this.gpu)this.gpu.canvas.hidden=true;
-  if(!this.bars.length){this.nodes.clear();svg.replaceChildren();svg.style.display='none';this.info.textContent='No recent observation';return;}
+  if(!this.bars.length){this.nodes.clear();svg.replaceChildren();svg.style.display='none';this.info.textContent='No recent observation';this.onStoredViewport?.(null);return;}
   svg.style.display='';
   this.layoutWidth=this.plot.clientWidth;
   const w=Math.max(240,Math.floor(this.layoutWidth||320)),h=340,left=8,right=w-74,top=12,bottom=h-28;
@@ -1134,6 +1134,7 @@ class DeskCandleChart {
   const start=month?deskMonthTime(startSlot):end-(this.count-1)*this.step;
   const tAt=i=>month?deskMonthTime(startSlot+i):start+i*this.step;
   const bars=this.bars.filter(b=>b.t>=start&&b.t<=end),slot=(right-left)/this.count;this.slot=slot;
+  this.onStoredViewport?.(this.stored&&!this.minuteMode&&!month&&this.step===DESK_DAY_MS?{startMs:start,endMs:end}:null);
   const price=deskChartPrice;
   const time=t=>this.stored&&(month||this.step>=DESK_DAY_MS)?(month?'Month of ':this.step===DESK_WEEK_MS?'Week of ':'')+new Date(t).toISOString().slice(0,month?7:10):this.timeFormat.format(new Date(t));
   const info=b=>{this.infoAuthority=b.t;this.info.textContent=this.exactBarInfo(b);};

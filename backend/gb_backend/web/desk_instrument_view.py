@@ -149,7 +149,7 @@ let storedRenderer=null,storedLayout=null,storedSaveBusy=false;
 function clearStoredHistory(){
  storedRenderer?.dispose();storedRenderer=null;storedLayout=null;storedSaveBusy=false;$('storedChart').replaceChildren();
  $('storedAdvancedPanel').hidden=true;$('storedChartStatus').textContent='';$('storedDrawingStatus').textContent='';
- $('storedGPU').setAttribute('aria-pressed','false');storedDrawingControls();
+ $('storedGPU').setAttribute('aria-pressed','false');storedDrawingControls();gbPopupChartView(null);
 }
 function storedDrawingControls(){
  for(const id of ['storedHorizontal','storedTrend','storedClear','storedSave'])$(id).disabled=!storedRenderer?.bars.length||!storedLayout||storedSaveBusy;
@@ -161,7 +161,10 @@ function renderStoredHistory(){
  if(!r||r.symbol!==instrumentSelection.symbol||r.exchange!==instrumentSelection.exchange||!r.instrument?.id||!r.bars.length){
   $('storedChartStatus').textContent=r?'No stored price history available':'Preparing stored history…';storedDrawingControls();return;
  }
- if(!storedRenderer)storedRenderer=new DeskCandleChart($('storedChart'));
+ if(!storedRenderer){
+  storedRenderer=new DeskCandleChart($('storedChart'));
+  storedRenderer.onStoredViewport=gbPopupChartView;
+ }
  storedRenderer.updateStored(r);
  if(storedLayout?.instrument_id===r.instrument.id&&!storedRenderer.layoutLoaded){
   storedRenderer.setDrawings(storedLayout.drawings);storedRenderer.layoutLoaded=true;

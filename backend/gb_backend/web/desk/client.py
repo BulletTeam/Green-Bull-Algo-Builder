@@ -34,7 +34,7 @@ function savedBacktestPanel(s,row){
    run.disabled=busy||!usable();
   }catch(e){if(gen===epoch&&req===token&&row.isConnected)coverageLine.textContent='Available trading days: unavailable. '+e.message;}
  }
- panel.ontoggle=()=>{if(panel.open)check();};
+ panel.ontoggle=()=>{if(panel.open)check();else if(typeof gbForgetVisibleBacktest==='function')gbForgetVisibleBacktest(panel);};
  form.append(coverageLine,label,run);panel.append(form,output);
  form.onsubmit=async e=>{
   e.preventDefault();if(busy||!row.isConnected)return;
@@ -42,6 +42,7 @@ function savedBacktestPanel(s,row){
    output.textContent=availability?'Choose between 1 and '+availability.max_days+' verified trading days.':'Archive coverage is unavailable.';
    run.disabled=true;return;
   }
+  if(typeof gbForgetVisibleBacktest==='function')gbForgetVisibleBacktest(panel);
   const gen=epoch;busy=true;run.disabled=true;output.textContent='Rechecking archive coverage and running the saved revision…';
   try{
    const r=await api('/api/workspace/backtest/saved',{...identity,days:Number(days.value),coverage_token:availability.coverage_token});
@@ -65,6 +66,7 @@ function savedBacktestPanel(s,row){
     return;
    }
    if(r.backtest_performed!==true||!r.result||!Array.isArray(r.result.trades))throw Error('Invalid historical result scope');
+   if(panel.open&&typeof gbAcceptVisibleBacktest==='function')gbAcceptVisibleBacktest(identity,r,panel);
    const a=r.result.stats?.all||{},meta=r.result.meta||{};
    const shown=v=>v==null?'Unavailable':String(v);
    output.replaceChildren(node('h4','Historical simulation · not a live certification'),
