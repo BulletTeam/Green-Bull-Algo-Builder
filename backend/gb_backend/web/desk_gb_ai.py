@@ -194,10 +194,38 @@ def desk_blind_request(auth, token, operation, body):
         return {**result, "receipt_id": str(receipt), "baseline_sha256": locked["digest"]}
 
 
+POPUP_SETTINGS_KEY = "desk_popup_ui"
+POPUP_DEFAULTS = {"urgent": True, "market": True, "analysis": True, "screen_context": False}
+
+
+def desk_popup_settings(auth, token, operation, body):
+    """Only explicit same-session display settings; no account or trade action."""
+    from gb_backend.ai.gb_ai_memory import AIMemory
+    save = operation == "popup-settings-save"
+    if set(body) != (set(POPUP_DEFAULTS) if save else set()) or any(type(v) is not bool for v in body.values()):
+        raise ValueError("invalid chat popup settings")
+    with auth.workspace(token) as (conn, owner):
+        if save:
+            AIMemory(conn, owner).save_preference(POPUP_SETTINGS_KEY, canonical(body)[0], remember=True)
+            value = dict(body)
+        else:
+            raw = conn.execute(text("""SELECT value FROM gb_private.ai_preferences
+               WHERE owner_id=:owner AND preference_key=:key"""),
+               {"owner": owner, "key": POPUP_SETTINGS_KEY}).scalar_one_or_none()
+            value = dict(POPUP_DEFAULTS) if raw is None else json.loads(raw)
+            if not isinstance(value, dict) or set(value) != set(POPUP_DEFAULTS) or any(type(v) is not bool for v in value.values()):
+                raise ValueError("invalid stored chat popup settings")
+    preferences = auth.notice_preferences(token) if callable(getattr(auth, "notice_preferences", None)) else {}
+    return {"settings": value, "quiet_hours": preferences.get("quiet_hours"),
+            "critical_inbox_unchanged": True, "execution_eligible": False}
+
+
 def desk_ai_request(auth, token, operation, body):
     """Called only by the existing HTTPS identity dispatcher, never by an agent."""
     if operation.startswith("blind-"):
         return desk_blind_request(auth, token, operation, body)
+    if operation in ("popup-settings", "popup-settings-save"):
+        return desk_popup_settings(auth, token, operation, body)
     from gb_backend.ai.gb_ai_memory import AIMemory
     if operation in ("history", "forget"):
         expected = {"before"} if operation == "history" else set()
@@ -284,6 +312,10 @@ def desk_ai_request(auth, token, operation, body):
     return {**result, "memory": {"state": "saved", "turn_id": saved["turn_id"]}}
 
 AI_HTML = """
+<aside id="gbPopupAlert" role="region" aria-label="GB AI message preview" hidden>
+<button id="gbAlertPreview" type="button" aria-controls="gbAlertActions" aria-expanded="false"><strong>GB AI</strong> <span id="gbAlertText" role="status"></span></button>
+<div id="gbAlertActions" hidden><button id="gbAlertSee" type="button">See analysis</button><button id="gbAlertIgnore" type="button">Ignore</button><button id="gbAlertChat" type="button">Open chat</button></div>
+</aside>
 <section id="gbPanel" role="dialog" aria-labelledby="gbChatTitle" hidden>
 <div class="gb-ai-header" id="gbChatHeader"><h2 id="gbChatTitle">GB AI</h2><button id="gbChatMove" type="button" aria-label="Move GB AI chat with arrow keys" title="Drag the header to move chat">Move</button><button id="gbClose" type="button" aria-label="Close GB AI">Close</button></div>
 <p id="gbContext"></p>
@@ -304,6 +336,12 @@ AI_CSS = """
 #workspace.instrument-open>#gbLauncher{display:inline-block!important}
 #gbLauncher{position:fixed;z-index:55;right:16px;bottom:max(16px,env(safe-area-inset-bottom));margin:0;border-radius:999px;min-height:44px;box-shadow:0 6px 22px #0008}
 #gbLauncher[aria-expanded="true"]{visibility:hidden}
+#gbPopupAlert{position:fixed;right:16px;bottom:max(66px,calc(env(safe-area-inset-bottom) + 54px));z-index:55;
+ width:min(360px,calc(100vw - 32px));padding:8px;border:1px solid #367762;border-radius:12px;background:#14262e;color:#ecf7ff;box-shadow:0 6px 22px #0008}
+#gbPopupAlert[data-urgent="true"]{border-color:#ffc46b}
+#gbAlertPreview{width:100%;margin:0;text-align:left;white-space:normal;overflow-wrap:anywhere}
+#gbAlertActions:not([hidden]){display:flex;flex-wrap:wrap;gap:5px;margin-top:8px}
+#gbAlertActions button{margin:0;min-height:42px}
 #gbPanel{position:fixed;z-index:56;right:12px;bottom:max(12px,env(safe-area-inset-bottom));margin:0;padding:12px;
  width:min(410px,calc(100vw - 24px));max-height:min(690px,calc(100vh - 24px));max-height:min(690px,calc(100dvh - 24px));
  overflow:auto;overscroll-behavior:contain;background:#121d24;color:#e7f4ea;border:1px solid #367762;box-shadow:0 12px 48px #000a}
@@ -1036,10 +1074,132 @@ $('gbHistoryForget').onclick=async()=>{
 };
 let gbChatEpoch=-1,gbChatPosition=null,gbChatPointer=null,gbChatReturnFocus=null;
 const gbChatPanel=$('gbPanel'),gbChatHeader=$('gbChatHeader'),gbChatThread=$('gbChatThread');
+const gbPopupFields=['urgent','market','analysis','screen_context'];
+let gbPopupPrefs=null,gbPopupQuiet=null,gbAlertRevision=0,gbShownAlert=null,gbAlertItems=[],gbAlertIgnored=new Set(),gbAlertContext=null;
+function gbPopupReset(){
+ gbPopupPrefs=null;gbPopupQuiet=null;gbAlertRevision++;gbShownAlert=null;gbAlertItems=[];gbAlertIgnored.clear();gbAlertContext=null;
+ if(!$('gbPopupAlert')?.addEventListener)return;
+ $('gbPopupAlert').hidden=true;$('gbAlertActions').hidden=true;$('gbAlertText').textContent='';
+ $('gbAlertPreview').setAttribute('aria-expanded','false');
+ const form=$('gbPopupSettings');
+ form.reset();form.querySelector('fieldset').disabled=true;$('gbPopupSettingsStatus').textContent='';
+}
+function gbPopupQuietNow(){
+ const q=gbPopupQuiet;if(!q)return false;
+ const now=new Date(Date.now()+19800000),minute=now.getUTCHours()*60+now.getUTCMinutes();
+ return q.start_minute<q.end_minute?minute>=q.start_minute&&minute<q.end_minute:minute>=q.start_minute||minute<q.end_minute;
+}
+function gbPopupContextMember(){
+ if($('workspace').hidden||document.hidden||!instrumentSelection||($('instrumentHome').hidden&&$('instrumentAdvanced').hidden))return null;
+ const {exchange,symbol}=instrumentSelection;
+ if(!['NSE','BSE'].includes(exchange)||typeof symbol!=='string'||!/^[A-Z0-9][A-Z0-9&._-]{0,39}$/.test(symbol))return null;
+ return {exchange,symbol};
+}
+function gbPopupUseContext(report){
+ if(!gbPopupPrefs?.screen_context||!gbPopupPrefs.analysis)return;
+ const member=gbPopupContextMember();
+ if(!member||!report||report.live!==false||report.execution_eligible!==false||report.source!=='stored_yahoo_daily'
+    ||report.exchange!==member.exchange||report.symbol!==member.symbol||report.status!=='stored_history'
+    ||!Array.isArray(report.bars)||!report.bars.length)return;
+ const last=report.bars.at(-1);
+ if(typeof last?.day!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(last.day)
+    ||!/^[0-9]{1,12}(?:\.[0-9]{1,12})?$/.test(String(last.close))||Number(last.close)<=0)return;
+ const key=member.exchange+':'+member.symbol;
+ const details=[['Stored close',String(last.close)],['Observation date (IST)',last.day]];
+ for(const [metric,label] of [['rsi14','RSI 14'],['atr14','ATR 14'],['return_volatility20_pct','20-return volatility %']]){
+  const value=report.metrics?.[metric];
+  if((typeof value==='number'||typeof value==='string')&&String(value).length<=28&&Number.isFinite(Number(value)))details.push([label,String(value)]);
+ }
+ gbAlertContext={key:'ctx:'+key+':'+last.day,member:key,priority:1,title:'Stored analysis ready · '+key,
+   note:'Review the current instrument’s stored observations. Not a live quote or trade signal.',details};
+ gbPopupRenderAlert();
+}
+function gbPopupRememberIgnored(key){
+ if(gbAlertIgnored.size>=80)gbAlertIgnored.delete(gbAlertIgnored.values().next().value);
+ gbAlertIgnored.add(key);
+}
+function gbPopupSetNotices(items,gen){
+ if(gen!==epoch||!Array.isArray(items))return;
+ const now=Date.now();
+ gbAlertItems=items.slice(0,50).filter(i=>{
+  const stamp=Date.parse(i?.recorded_at);
+  return !i?.read_at&&typeof i?.event_id==='string'&&i.event_id.length===36&&typeof i.message==='string'
+   &&Number.isFinite(stamp)&&stamp<=now+60000&&now-stamp<=30*60000&&(i.severity==='critical'||i.category==='market');
+ }).map(i=>({key:'notice:'+i.event_id,priority:i.severity==='critical'?3:2,
+      title:i.message.slice(0,230),note:'Saved '+i.category+' notification. No orders are sent.',
+      details:[['Severity',i.severity],['Recorded',i.recorded_at]],recorded:i.recorded_at}));
+ gbPopupRenderAlert();
+}
+function gbPopupRenderAlert(){
+ const host=$('gbPopupAlert');if(!host?.addEventListener)return;
+ const quiet=gbPopupQuietNow(),m=gbPopupContextMember(),mkey=m?m.exchange+':'+m.symbol:null;
+ let candidate=null;
+ if(gbPopupPrefs&&gbChatPanel.hidden&&!$('workspace').hidden&&!document.hidden){
+  const rows=gbAlertItems.filter(x=>!gbAlertIgnored.has(x.key)&&(x.priority===3?gbPopupPrefs.urgent:gbPopupPrefs.market&&!quiet));
+  if(!quiet&&gbPopupPrefs.screen_context&&gbPopupPrefs.analysis&&gbAlertContext?.member===mkey&&!gbAlertIgnored.has(gbAlertContext.key))rows.push(gbAlertContext);
+  candidate=rows.sort((a,b)=>b.priority-a.priority||(b.recorded||'').localeCompare(a.recorded||''))[0]||null;
+ }
+ if(gbShownAlert?.key!==candidate?.key){
+  $('gbAlertActions').hidden=true;$('gbAlertPreview').setAttribute('aria-expanded','false');
+ }
+ gbShownAlert=candidate;host.hidden=!candidate;
+ if(!candidate){$('gbAlertText').textContent='';return;}
+ const value=(candidate.priority===3?'Urgent · ':'')+candidate.title;
+ if($('gbAlertText').textContent!==value)$('gbAlertText').textContent=value;
+ host.dataset.urgent=String(candidate.priority===3);
+}
+function gbPopupLoadSettings(){
+ if(!$('gbPopupSettings')?.addEventListener||$('workspace').hidden)return;
+ const gen=epoch,rev=++gbAlertRevision;
+ const status=$('gbPopupSettingsStatus');
+ status.textContent='Loading your GB AI settings…';
+ void api('/api/workspace/gb-ai/popup-settings',{}).then(r=>{
+  if(gen!==epoch||rev!==gbAlertRevision||$('workspace').hidden)return;
+  gbPopupUseSettings(r);status.textContent='Saved for this account.';
+ }).catch(e=>{if(gen===epoch&&rev===gbAlertRevision){status.textContent='GB AI settings unavailable.';}});
+}
+function gbPopupUseSettings(r){
+ if(!r||r.execution_eligible!==false||r.critical_inbox_unchanged!==true||
+    !r.settings||!gbPopupFields.every(k=>typeof r.settings[k]==='boolean'))throw Error('invalid popup settings');
+ const q=r.quiet_hours;
+ if(q&&(![q.start_minute,q.end_minute].every(x=>Number.isInteger(x)&&x>=0&&x<1440)||q.start_minute===q.end_minute))throw Error('invalid quiet hours');
+ gbPopupPrefs=r.settings;gbPopupQuiet=q;
+ const form=$('gbPopupSettings');
+ for(const k of gbPopupFields)form.elements[k].checked=gbPopupPrefs[k];
+ form.querySelector('fieldset').disabled=false;
+ if(gbPopupPrefs.screen_context&&typeof researchData==='object'&&researchData)gbPopupUseContext(researchData);
+ gbPopupRenderAlert();
+}
+function gbWirePopupNotices(){
+ const host=$('gbPopupAlert'),settings=$('gbPopupSettings');if(!host?.addEventListener||!settings?.addEventListener)return;
+ $('gbAlertPreview').onclick=()=>{if(!gbShownAlert)return;const actions=$('gbAlertActions');actions.hidden=!actions.hidden;
+  $('gbAlertPreview').setAttribute('aria-expanded',String(!actions.hidden));};
+ $('gbAlertIgnore').onclick=()=>{if(!gbShownAlert)return;gbPopupRememberIgnored(gbShownAlert.key);gbPopupRenderAlert();};
+ $('gbAlertChat').onclick=()=>openGB();
+ $('gbAlertSee').onclick=()=>{
+  const item=gbShownAlert;if(!item)return;
+  gbPopupRememberIgnored(item.key);openGB();
+  const out=$('gbResult');out.replaceChildren(node('h3',item.title),node('p',item.note));
+  labTable(out,['Evidence','Value'],item.details);out.scrollIntoView({block:'nearest'});
+ };
+ settings.onsubmit=async e=>{
+  e.preventDefault();if(!gbPopupPrefs||$('workspace').hidden)return;
+  const gen=epoch,rev=++gbAlertRevision,f=settings.querySelector('fieldset');
+  const raw=Object.fromEntries(gbPopupFields.map(key=>[key,settings.elements[key].checked]));
+  f.disabled=true;
+  try{const r=await api('/api/workspace/gb-ai/popup-settings-save',raw);if(gen!==epoch||rev!==gbAlertRevision)return;
+   gbPopupUseSettings(r);$('gbPopupSettingsStatus').textContent='Saved for this account.';
+  }catch(e){if(gen===epoch&&rev===gbAlertRevision){f.disabled=false;$('gbPopupSettingsStatus').textContent='Save failed. Previous settings are still in effect.';}}
+ };
+ $('gbPopupPositionReset').onclick=()=>{
+  gbChatPosition=null;for(const key of ['left','right','top','bottom'])gbChatPanel.style.removeProperty(key);gbChatFit();
+ };
+}
+
 function gbChatSession(){
  if(gbChatEpoch===epoch)return;
  gbChatEpoch=epoch;gbChatPosition=null;gbChatPointer=null;gbChatReturnFocus=null;
- gbChatThread.replaceChildren();
+ gbPopupReset();gbChatThread.replaceChildren();
  for(const key of ['left','right','top','bottom','max-height'])gbChatPanel.style.removeProperty(key);
 }
 function gbChatBubble(side,value){
@@ -1093,11 +1253,11 @@ window.visualViewport?.addEventListener('scroll',gbChatFit);
 }
 function closeGBChat(){
  const target=gbChatReturnFocus;
- resetGB();
+ resetGB();gbPopupRenderAlert();
  if(target?.isConnected&&!$('workspace').hidden&&target.getClientRects().length)target.focus({preventScroll:true});
 }
 if(typeof window!=='undefined'&&gbChatPanel?.addEventListener){
- gbWireChatMovement();
+ gbWireChatMovement();gbWirePopupNotices();
  gbChatPanel.addEventListener('keydown',e=>{
   if(e.key==='Escape'){e.preventDefault();e.stopPropagation();closeGBChat();}
  });
@@ -1114,7 +1274,7 @@ function openGB(){
  resetGB();$('gbPanel').hidden=false;
  if(!gbChatPanel.contains(trigger))gbChatReturnFocus=trigger;
  $('gbLauncher').setAttribute('aria-expanded','true');
- gbChatFit();
+ gbPopupRenderAlert();gbChatFit();
  const c=instrumentSelection;
  $('gbSaveAnalysis').disabled=!c;
  $('gbContext').textContent=c?'Instrument: '+c.exchange+' '+c.symbol:'Use an exact exchange:symbol';

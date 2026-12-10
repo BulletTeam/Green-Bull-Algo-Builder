@@ -415,3 +415,34 @@ class WorkspaceCopilotTests(unittest.TestCase):
         self.assertEqual(result['unknown'],[dict(panel_id='p1',reason='stale')])
 
 if __name__=='__main__':unittest.main()
+
+
+class ChatPopupSettingsTests(unittest.TestCase):
+    def test_invalid_setting_does_not_open_workspace_or_accept_owner_id(self):
+        from unittest.mock import Mock
+        from gb_backend.web.desk_gb_ai import desk_ai_request,POPUP_DEFAULTS
+        auth=Mock()
+        for body in ({**POPUP_DEFAULTS,'owner_id':'other'},{**POPUP_DEFAULTS,'screen_context':'yes'},{}):
+            with self.assertRaisesRegex(ValueError,'popup settings'):
+                desk_ai_request(auth,'signed-by-browser','popup-settings-save',body)
+        auth.workspace.assert_not_called()
+
+    def test_settings_are_saved_as_one_explicit_owner_scoped_record(self):
+        from contextlib import nullcontext
+        from unittest.mock import Mock,patch
+        from uuid import uuid4
+        from gb_backend.web.desk_gb_ai import desk_ai_request,POPUP_DEFAULTS,POPUP_SETTINGS_KEY
+        auth=Mock();owner=uuid4();connection=Mock()
+        auth.workspace.return_value=nullcontext((connection,owner))
+        auth.notice_preferences.return_value={'quiet_hours':None}
+        body={**POPUP_DEFAULTS,'screen_context':True}
+        with patch('gb_backend.ai.gb_ai_memory.AIMemory') as memory:
+            receipt=desk_ai_request(auth,'signed-by-browser','popup-settings-save',body)
+        auth.workspace.assert_called_once_with('signed-by-browser')
+        memory.assert_called_once_with(connection,owner)
+        args,kw=memory.return_value.save_preference.call_args
+        self.assertEqual(args[0],POPUP_SETTINGS_KEY)
+        self.assertEqual(json.loads(args[1]),body)
+        self.assertEqual(kw,{'remember':True})
+        self.assertTrue(receipt['critical_inbox_unchanged'])
+        self.assertFalse(receipt['execution_eligible'])

@@ -19,6 +19,7 @@ from desk_auth import DEFAULT_DB, DeskAuth, Denied, SESSION_TTL
 COOKIE = '__Host-gb_session'
 MAX_BODY = 8192
 STRATEGY_SAVE = '/api/workspace/strategies/save'
+QUANT_STARTUP = '/api/workspace/quant-lab/startup'
 
 
 def unique_json_object(pairs):
@@ -135,7 +136,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
     desk_ai={}
     if operational and all(hasattr(auth,k) for k in ('workspace','gb_ai_command','instrument_research')):
         from .desk_gb_ai import desk_ai_request
-        desk_ai={f'/api/workspace/gb-ai/{op}':op for op in ('query','history','forget')}
+        desk_ai={f'/api/workspace/gb-ai/{op}':op for op in ('query','history','forget','popup-settings','popup-settings-save')}
         if hasattr(auth,'_stored_instrument_research'):
             desk_ai.update({f'/api/workspace/gb-ai/{op}':op for op in ('blind-lock','blind-reveal','blind-forget')})
             desk_ai['/api/admin/gb-ai/blind-research']='blind-audit'
@@ -411,6 +412,19 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
         token = request.cookies.get(COOKIE, '')
         try:
             if request.method == 'GET':
+                if path == QUANT_STARTUP:
+                    user=await run_in_threadpool(auth.me,token)
+                    reader=getattr(auth,'market_reader',None)
+                    if reader is None:
+                        return response({'error':'canonical_market_reader_unavailable'},503)
+                    from .desk.routes import builder_rule_metadata
+                    from gb_backend.database.builder_history import quant_lab_spot_inventory
+                    rules=await run_in_threadpool(builder_rule_metadata)
+                    spot=await run_in_threadpool(quant_lab_spot_inventory,reader)
+                    return response({'product':'Green Bull The Quant Analysis Lab','session':{
+                        'uid':user['uid'],'username':user['username'],'role':user['role']},
+                        'metadata':rules,'spot':spot,'manual_download_required':False,
+                        'execution_eligible':False})
                 if path in feature_get:
                     me=await run_in_threadpool(auth.me,token)
                     if path=='/api/admin/features':
@@ -584,6 +598,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
                        Route('/api/workspace/imports',dispatch,methods=['GET']),Route('/api/workspace/imports/snapshot',dispatch,methods=['GET'])])
         routes.extend([Route('/api/workspace/history',dispatch,methods=['GET']),Route('/api/workspace/history/snapshot',dispatch,methods=['GET'])])
         if operational:
+            routes.append(Route(QUANT_STARTUP,dispatch,methods=['GET']))
             routes.extend(Route(p,dispatch,methods=['GET']) for p in get_ops)
             routes.extend(Route(p,dispatch,methods=['POST']) for p in (*post_ops,*desk_ai))
             if chart_stream_enabled:routes.append(Route(chart_stream_path,dispatch,methods=['POST']))

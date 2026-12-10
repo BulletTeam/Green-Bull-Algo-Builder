@@ -48,10 +48,20 @@ def _signed_in_strategy_builder(browser, origin):
         page.goto(origin+"/strategy-builder")
         expect(page.locator("#status")).to_contain_text("Workspace-এ ফিরে সাইন ইন করো।")
         expect(page.locator("#builderEditor")).to_be_hidden()
+        startup_url=origin+"/api/workspace/quant-lab/startup"
+        assert context.request.get(startup_url).status==401
         for who, ctx in (("alice",context),("bob",other)):
             login=ctx.request.post(origin+"/api/auth/login",headers={"Origin":origin},
                                    data={"username":who,"password":"ci-fixture-password-123"})
             assert login.ok,login.text()
+            startup=ctx.request.get(startup_url)
+            assert startup.ok,startup.text()
+            ready=startup.json()
+            assert ready["product"]=="Green Bull The Quant Analysis Lab"
+            assert ready["session"]["username"]==who
+            assert [row["instrument"] for row in ready["spot"]]==["BN","FIN","N50","SEN"]
+            assert all(row["coverage_verified"] is False for row in ready["spot"])
+            assert ready["execution_eligible"] is False
         page.goto(origin)
         launcher=page.locator("#gbLauncher")
         expect(launcher).to_be_visible()
@@ -91,6 +101,62 @@ def _signed_in_strategy_builder(browser, origin):
         bob_page.locator("#gbLauncher").click()
         expect(bob_page.locator("#gbChatThread li")).to_have_count(0)
         bob_page.close()
+        quiet_url=origin+"/api/workspace/notifications/quiet-hours/save"
+        quiet=context.request.get(origin+"/api/workspace/notifications/preferences").json()["quiet_hours"]
+        quiet_response=context.request.post(quiet_url,headers={"Origin":origin},
+                                            data={"start_minute":None,"end_minute":None})
+        assert quiet_response.ok,quiet_response.text()
+        settings=page.locator("#deskSettings > summary")
+        settings.click()
+        gb_settings=page.locator("#gbAISettings")
+        gb_settings.locator("summary").click()
+        recognize=gb_settings.get_by_label("Use the current instrument or chart as context")
+        expect(recognize).to_be_enabled()
+        expect(recognize).not_to_be_checked()
+        recognize.check()
+        gb_settings.get_by_role("button",name="Save GB AI settings").click()
+        expect(gb_settings.locator("#gbPopupSettingsStatus")).to_have_text("Saved for this account.")
+        endpoint=origin+"/api/workspace/gb-ai/popup-settings"
+        headers={"Origin":origin}
+        assert context.request.post(endpoint,headers=headers,data={}).json()["settings"]["screen_context"] is True
+        assert other.request.post(endpoint,headers=headers,data={}).json()["settings"]["screen_context"] is False
+        settings.click()
+
+        # Explicit fresh private notice fixtures. These exercise the popup,
+        # not real broker alerts or real orders.
+        from datetime import datetime, timezone
+        timestamp=datetime.now(timezone.utc).isoformat()
+        def fixture_notice(severity,category,message):
+            return dict(event_id=str(uuid.uuid4()),severity=severity,category=category,message=message,
+                        recorded_at=timestamp,read_at=None,execution_mode=None,run_id=None)
+        notices=[fixture_notice("critical","system","Popup fixture · urgent"),
+                 fixture_notice("warning","market","Popup fixture · market"),
+                 fixture_notice("warning","market","Popup fixture · open chat")]
+        pattern="**/api/workspace/notifications/list"
+        page.route(pattern,lambda route:route.fulfill(json=dict(items=notices,unread=len(notices),next=None)))
+        page.locator("#notificationRefresh").click()
+        preview=page.locator("#gbAlertPreview")
+        expect(preview).to_contain_text("Popup fixture · urgent")
+        preview.click()
+        page.get_by_role("button",name="See analysis",exact=True).click()
+        expect(chat).to_be_visible()
+        expect(page.locator("#gbResult")).to_contain_text("Popup fixture · urgent")
+        chat.get_by_role("button",name="Close GB AI").click()
+        expect(preview).to_contain_text("Popup fixture · market")
+        preview.click()
+        page.get_by_role("button",name="Ignore",exact=True).click()
+        expect(preview).to_contain_text("Popup fixture · open chat")
+        preview.click()
+        page.get_by_role("button",name="Open chat",exact=True).click()
+        expect(chat).to_be_visible()
+        expect(page.locator("#gbAlertPreview")).to_be_hidden()
+        expect(page.locator("#gbResult")).to_be_empty()
+        chat.get_by_role("button",name="Close GB AI").click()
+        page.unroute(pattern)
+        if quiet:
+            restored=context.request.post(quiet_url,headers=headers,
+                                          data={key:quiet[key] for key in ("start_minute","end_minute")})
+            assert restored.ok,restored.text()
         page.get_by_role("link",name="Strategy Builder",exact=True).click()
         expect(page.locator("#builderPrincipal")).to_contain_text("alice")
         page.locator("#builderName").fill("Browser test · two-leg")
