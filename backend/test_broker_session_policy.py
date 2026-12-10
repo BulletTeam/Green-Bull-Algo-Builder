@@ -44,3 +44,18 @@ class Tests(unittest.TestCase):
         r.record(Validity("a","acct","groww","r",now,now+timedelta(hours=1)),now)
         with self.assertRaises(ValueError):
             r.record(Validity("b","acct","kotak","r",now,now+timedelta(hours=1)),now)
+
+
+    def test_native_validity_and_stale_renewal_cannot_overwrite_new_evidence(self):
+        now=datetime(2026,12,2,10,tzinfo=timezone.utc)
+        for provider in ("dhan","upstox","groww","kotak"):
+            r=SessionValidity()
+            active=Validity("owner","account",provider,"revision",now,now+timedelta(hours=1))
+            r.record(active,now)
+            older=Validity("owner","account",provider,"old",now-timedelta(seconds=1),now+timedelta(hours=2))
+            with self.assertRaisesRegex(ValueError,"stale validity"):
+                r.record(older,now)
+            self.assertEqual(r.get("owner","account",provider,"revision",now),active)
+            self.assertIsNone(r.get("owner","account",provider,"old",now))
+            with self.assertRaises(ValueError):r.get("owner","account",provider,"revision",now.replace(tzinfo=None))
+            self.assertIsNone(r.get("owner","account",provider,"revision",active.expires_at))
