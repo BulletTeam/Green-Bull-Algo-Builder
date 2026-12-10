@@ -16,6 +16,7 @@ function el(id){if(!elements.has(id))elements.set(id,{id,hidden:false,childNodes
 const c={META:{info:{name:'fixture'}},S:{general:{capital:100}},LAST:null,LASTRUN:null,GBAI:{},
  document:{querySelector:el,getElementById:el,querySelectorAll:()=>[],createElement:el,documentElement:{style:{setProperty(){}}}},
  $:el,window:{addEventListener(k,v){events[k]=v},scrollTo(){}},location:{hash:''},
+ gbBindCatalogWarm(){},gbWarmVisibleCatalog(){},GB_CATALOG_TABS:new Set(),
  h:(...x)=>x,gbUIState:(state,detail)=>({state,detail}),gbFailureState:()=> 'error',shellClose(){},
  renderBuild(){renders.push('build')},renderPresets(){},renderBacktestComparison(){},drawEq(){},SCAT_REDRAW:null,setTimeout:()=>0,
  renderResults(r){c.LAST=r;renders.push('result')},runJob:p=>new Promise(resolve=>jobs.push({p,resolve}))};

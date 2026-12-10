@@ -1024,6 +1024,7 @@ let marketReferenceRev=0;
 async function marketReferenceStatus(){
  const gen=epoch,rev=++marketReferenceRev,host=$('marketReferenceStatus');
  if($('admin').hidden)return;
+ refreshSchedulerControls();
  host.textContent='Checking reference archives…';
  try{
   const r=await api('/api/admin/data-center/reference');
@@ -1118,7 +1119,7 @@ async function loadNoticePrefs(){
   $('stressPolicies').replaceChildren();
   for(const acct of s.items){
    const row=node('article','');row.append(node('strong','Account '+acct.id.slice(0,8)));
-   const mode=document.createElement('select');for(const [v,t] of [['alert_only','Alert only (default)'],['block_new_orders','Block new orders on critical stress']]){const o=document.createElement('option');o.value=v;o.textContent=t;o.selected=acct.mode===v;mode.append(o);}
+   const mode=document.createElement('select');for(const [v,t] of [['alert_only','Alert only (default)'],['block_new_orders','Hold entry review when critical or unavailable']]){const o=document.createElement('option');o.value=v;o.textContent=t;o.selected=acct.mode===v;mode.append(o);}
    const auth=document.createElement('input');auth.type='checkbox';auth.checked=acct.authorized;const al=node('label','Operator authorization ');al.append(auth);
    const save=node('button','Save policy');save.type='button';
    save.onclick=async()=>{save.disabled=true;try{await api('/api/workspace/stress/policies/save',{id:acct.id,mode:mode.value,authorized:auth.checked});$('noticePrefStatus').textContent='Policy saved';}catch(e){$('noticePrefStatus').textContent=e.message;}finally{save.disabled=false;}};

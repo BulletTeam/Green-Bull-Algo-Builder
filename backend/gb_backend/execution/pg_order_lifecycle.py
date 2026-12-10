@@ -195,6 +195,42 @@ def read_observed_basket_state(c,owner,account,legs):
         for leg in legs])
 
 
+def _require_pinned_case_scope(snapshot,owner,run_id,account,strategy_id,revision):
+    """Validate any new binding; never infer a case for older ledgers."""
+    from uuid import uuid5
+
+    if "_confirmed_case_binding" not in snapshot:
+        return
+    binding=snapshot["_confirmed_case_binding"]
+    keys={"version","owner_id","run_id","account_id","strategy_id","strategy_revision","case_index","legs"}
+    if (not isinstance(binding,dict) or set(binding)!=keys or type(binding["version"]) is not int
+            or binding["version"]!=1 or type(binding["case_index"]) is not int or binding["case_index"]<0
+            or binding["owner_id"]!=str(owner) or binding["run_id"]!=str(run_id)
+            or binding["account_id"]!=str(account) or binding["strategy_id"]!=str(strategy_id)
+            or binding["strategy_revision"]!=revision
+            or not isinstance(binding["legs"],dict) or not 1<=len(binding["legs"])<=24):
+        raise ValueError("invalid confirmed case binding")
+    for leg_id,leg in binding["legs"].items():
+        if (not isinstance(leg,dict) or set(leg)!={"trade_key","side","quantity","contract","signal_minute"}
+                or not isinstance(leg["trade_key"],str) or not 1<=len(leg["trade_key"])<=512
+                or not isinstance(leg["contract"],dict)
+                or type(leg["signal_minute"]) is not int or leg["signal_minute"]<=0
+                or type(leg["quantity"]) is not int or leg["quantity"]<=0
+                or leg["side"] not in ("buy","sell")):
+            raise ValueError("invalid confirmed case leg")
+        try:identity=json.loads(leg["trade_key"])
+        except ValueError:raise ValueError("invalid confirmed case leg") from None
+        if (not isinstance(identity,list) or len(identity) not in (5,8)
+                or type(identity[0]) is not int or identity[0]!=leg["signal_minute"]
+                or type(identity[1]) is not int or identity[1]!=binding["case_index"]
+                or identity[2]!=leg["side"].upper()
+                or not isinstance(identity[3],str) or identity[3]!=leg["contract"].get("groww_symbol")
+                or not isinstance(identity[4],str) or identity[4]!=leg["contract"].get("expiry")
+                or json.dumps(identity,separators=(",",":"))!=leg["trade_key"]
+                or str(uuid5(run_id,leg["trade_key"]+":0"))!=leg_id):
+            raise ValueError("invalid confirmed case leg")
+
+
 def register_live_observation_run(c,owner,run_id,*,strategy_id,strategy_revision,
                                   dataset_digest,instrument,name,route,session_day,active=False):
     """Register an explicitly identified, stopped observation-only run.
@@ -248,11 +284,13 @@ def register_live_observation_run(c,owner,run_id,*,strategy_id,strategy_revision
         snapshot,execution_mode,status,stop_requested FROM gb_private.strategy_runs
         WHERE owner_id=:u AND run_id=:r""",u=owner,r=run_id).mappings().first()
     if prior is not None:
+        _require_pinned_case_scope(prior["snapshot"],owner,run_id,selected["execution_account_id"],
+                                   strategy_id,strategy_revision)
         if (prior["execution_mode"]!="live" or prior["status"]!=status or prior["stop_requested"]!=(not active)
                 or prior["strategy_id"]!=strategy_id or prior["strategy_revision"]!=strategy_revision
                 or prior["dataset_digest"]!=dataset_digest or prior["instrument"]!=instrument
                 or prior["route_binding"]!=route or {k:v for k,v in prior["snapshot"].items()
-                    if k not in ("_initial_basket_plan","_first_basket_roll","_basket_roll_history","_basket_abort","_basket_reentries","_live_review_checkpoint","_live_cancel_journal")}!=snapshot):
+                    if k not in ("_initial_basket_plan","_first_basket_roll","_basket_roll_history","_basket_abort","_basket_reentries","_live_review_checkpoint","_live_cancel_journal","_confirmed_case_binding")}!=snapshot):
             raise ValueError("run identity conflict")
         return snapshot
     q(c,"""INSERT INTO gb_private.strategy_runs(owner_id,run_id,strategy_id,strategy_revision,
@@ -268,8 +306,8 @@ def register_live_observation_run(c,owner,run_id,*,strategy_id,strategy_revision
 
 def _live_run(c,owner,run_id):
     _observed_scope(c,owner,run_id)
-    row=q(c,"""SELECT execution_account_id,instrument,execution_mode,status,stop_requested,snapshot
-         FROM gb_private.strategy_runs WHERE owner_id=:u AND run_id=:r""",
+    row=q(c,"""SELECT execution_account_id,instrument,execution_mode,status,stop_requested,snapshot,
+         strategy_id,strategy_revision FROM gb_private.strategy_runs WHERE owner_id=:u AND run_id=:r""",
          u=owner,r=run_id).mappings().first()
     if row is None:raise Denied("not_found")
     source=row["snapshot"].get("source")
@@ -278,6 +316,9 @@ def _live_run(c,owner,run_id):
         row["status"]=="stopped" and row["stop_requested"])
     if row["execution_mode"]!="live" or not (observation or active):
         raise ValueError("not a live ledger run")
+    if "_confirmed_case_binding" in row["snapshot"]:
+        _require_pinned_case_scope(row["snapshot"],owner,run_id,row["execution_account_id"],
+                                   row["strategy_id"],row["strategy_revision"])
     return row
 
 
@@ -466,7 +507,15 @@ def read_live_run_state(c,owner,run_id):
         u=owner,r=run_id).mappings().all()
     if len(rows)>512:raise ValueError("live run attempt capacity")
     legs={};contracts={};targets={}
+    scope=run["snapshot"].get("_confirmed_case_binding")
     for row in rows:
+        if scope and row["event_index"]==0:
+            pinned=scope["legs"].get(str(row["leg_id"]))
+            if pinned and (row["original"]["side"]!=pinned["side"]
+                    or row["original"]["quantity"]!=pinned["quantity"]
+                    or any(row["contract"].get(field)!=value for field,value in pinned["contract"].items()
+                           if field!="data_provider")):
+                raise ValueError("confirmed case attempt binding mismatch")
         terms=row["terms"]
         if terms is None:
             terms=dict(row["original"],order_id="UNRESOLVED")

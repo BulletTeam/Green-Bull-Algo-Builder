@@ -188,6 +188,63 @@ class StressExecutionSafetyTests(unittest.TestCase):
         self.assertEqual(stress_gate(authorized,"warning")["blockers"],[])
         self.assertEqual(stress_gate(authorized,None)["state"],"unavailable")
 
+    def test_manual_review_never_reads_owner_notification_as_account_evidence(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock,patch
+        from uuid import uuid4
+        from gb_backend.workspace.execution import ExecutionMixin
+        owner,account=uuid4(),uuid4()
+        connection=Mock()
+        host=SimpleNamespace(_stress_decision=lambda c,o,a: ExecutionMixin._stress_decision(None,c,o,a))
+        with patch("gb_backend.workspace.execution.q") as query:
+            provider,limits,policy=Mock(),Mock(),Mock()
+            provider.scalar.return_value="groww"
+            limits.mappings.return_value.first.return_value={"max_quantity":10,"max_gross":1000,"emergency_latched":False}
+            policy.mappings.return_value.first.return_value={"mode":"block_new_orders","authorized":True}
+            query.side_effect=[provider,limits,policy]
+            report=ExecutionMixin._preview_order(host,connection,owner,dict(
+                account_id=str(account),symbol="TEST",exchange="NSE",side="buy",quantity=1,limit_price="10"))
+        self.assertEqual(len(query.call_args_list),3)
+        self.assertEqual(query.call_args.kwargs,dict(o=owner,a=account))
+        self.assertNotIn("notifications",str(query.mock_calls))
+        self.assertEqual(report["stress"]["state"],"unavailable")
+        self.assertIn("stress_evidence_unavailable",report["safety"]["policy_blockers"])
+        self.assertFalse(report["safety"]["configured_limits_pass"])
+        self.assertFalse(report["live_orders_enabled"])
+
+    def test_pinned_run_stress_rejects_stale_cross_account_and_diagnostic_evidence(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        from uuid import uuid4
+        from gb_backend.reliability.stress import run_stress_evidence,stress_gate
+        account,other=str(uuid4()),str(uuid4())
+        pinned=("NSE","CASH","42")
+        stamp=int(datetime(2026,12,4,9,16,tzinfo=ZoneInfo("Asia/Kolkata")).timestamp()*1000)
+        route=dict(source_role="primary",data_account_id=account,execution_account_id=account,
+            providers=dict(data_account_id="groww",execution_account_id="groww"))
+        chart=dict(state="receiving",interval_seconds=60,instrument=list(pinned),
+            mode="strategy_run_observation",execution_eligible=False,
+            chart=dict(generation=1,closed=[],execution_eligible=False,
+                current=dict(start_ms=stamp,source="groww_sdk",segment="nse_cm",token="42",
+                             open="100",high="101",low="95",close="95")))
+        args=dict(route=route,data_account=account,instrument=pinned,now_ms=stamp+1000)
+        gate={"mode":"block_new_orders","authorized":True}
+        review=run_stress_evidence(chart,**args)
+        self.assertEqual(review["state"],"critical")
+        self.assertEqual(stress_gate(gate,review["state"])["blockers"],["stress_protection_block"])
+        cases=[(chart,dict(args,now_ms=stamp+63000),"stale_or_future_bucket"),
+               (dict(chart,mode="bounded_diagnostic"),args,"missing_pinned_run_observation"),
+               (dict(chart,state="inactive"),args,"inactive_or_non_minute_feed"),
+               (chart,dict(args,route=dict(route,execution_account_id=other)),"unverified_execution_route"),
+               (chart,dict(args,data_account=other),"unverified_execution_route"),
+               (chart,dict(args,instrument=("NSE","CASH","41")),"observation_instrument_mismatch")]
+        for observation,params,reason in cases:
+            with self.subTest(reason=reason):
+                result=run_stress_evidence(observation,**params)
+                self.assertEqual(result["reason"],reason)
+                self.assertEqual(stress_gate(gate,result["state"])["blockers"],["stress_evidence_unavailable"])
+                self.assertEqual(stress_gate(None,result["state"])["blockers"],[])
+
     def test_unknown_or_duplicate_fill_cannot_become_account_risk_basis(self):
         from execution_safety import account_risk_basis
         terms=dict(order_id="O1",symbol="TESTCE",product="MIS",segment="FNO",exchange="NSE",

@@ -386,6 +386,22 @@ def exercise_workspace(pools,directory):
         assert post(a,limits,policy)["max_quantity"]==3
         assert post(a,preview_path,preview)["safety"]["configured_limits_pass"]
         assert not post(a,preview_path,preview)["safety"]["execution_eligible"]
+        # Old user-facing alerts cannot become entry authorization evidence.
+        # The stress policy is read from real owner-scoped rows, not UI input.
+        with auth.workspace(a.cookies["__Host-gb_session"]) as (c,u):
+            c.execute(text("""INSERT INTO gb_private.notifications(owner_id,event_id,category,
+                severity,execution_mode,message) VALUES(:u,'stress:fixture:other-account',
+                'market','critical','informational','diagnostic only')"""),dict(u=u))
+        diagnostic=post(a,preview_path,preview)
+        assert diagnostic["safety"]["configured_limits_pass"]
+        assert diagnostic["stress"]["state"]=="unavailable"
+        auth.save_stress_policy(a.cookies["__Host-gb_session"],{"id":mid,"mode":"block_new_orders","authorized":True})
+        protected=post(a,preview_path,preview)
+        assert protected["safety"]["policy_blockers"]==["stress_evidence_unavailable"]
+        assert protected["stress"]["state"]=="unavailable" and not protected["live_orders_enabled"]
+        auth.save_stress_policy(a.cookies["__Host-gb_session"],{"id":mid,"mode":"alert_only","authorized":False})
+        assert post(a,preview_path,preview)["safety"]["configured_limits_pass"]
+
         assert post(a,preview_path,{**preview,"quantity":4})["safety"]["policy_blockers"]==["quantity_limit_exceeded","gross_limit_exceeded"]
         assert post(a,latch,{"id":mid})["emergency_latched"]
         assert post(a,limits,{**policy,"max_quantity":10})["emergency_latched"]
@@ -1132,6 +1148,14 @@ def exercise_workspace(pools,directory):
                     assert observed["chart"]["last_observed_second"]["interval_ms"]==1000
                     assert observed["chart"]["current"]["close"]=="24001"
                     assert observed["data_account_id"]==ga and not observed["execution_eligible"]
+                    stress=observed["stress_review"]
+                    assert stress["reason"]=="unverified_execution_route" and stress["authority"]=="read_only"
+                    assert stress["execution_account_id"]==ka and not stress["blockers"]
+                    fresh.save_stress_policy(new.cookies[COOKIE],{"id":ka,"mode":"block_new_orders","authorized":True})
+                    protected=post(new,run_stream+"read",rb)["stress_review"]
+                    assert protected["blockers"]==["stress_evidence_unavailable"]
+                    fresh.save_stress_policy(new.cookies[COOKIE],{"id":ka,"mode":"alert_only","authorized":False})
+
                     assert post(new,chart_read,{"id":ga})["chart"] is None
                     post(a,run_stream+"stop",rb,404)
                     deadline=time.monotonic()+2
@@ -1394,4 +1418,42 @@ def exercise_workspace(pools,directory):
     with pools["workspace"]._engine.begin() as c:
         for t in ("manual_holdings","watch_items","broker_credentials"):
             assert c.execute(text("SELECT count(*) FROM gb_private."+t)).scalar_one()==0
+        # Controls use a separate private fixture directory and the real owner
+        # session; only the process creation and storage facts are simulated.
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        scheduler="/api/admin/data-center/scheduler"
+        with TemporaryDirectory() as storage, patch("central_sync.HOME",Path(storage)), patch(
+                "gb_backend.database.market_inspector._run_scheduler",return_value=True) as start, patch(
+                "gb_backend.database.market_inspector.shutil",SimpleNamespace(
+                    disk_usage=lambda _:SimpleNamespace(free=9_000_000_000))):
+            with client() as anonymous:
+                assert anonymous.get(scheduler).status_code==401
+                post(anonymous,scheduler,{"action":"start"},401)
+            for other in (a,b):
+                assert other.get(scheduler).status_code==403
+                post(other,scheduler,{"action":"pause"},403)
+            assert o.post(scheduler,headers={"Origin":"https://external.example"},json={"action":"start"}).status_code==403
+            assert o.get(scheduler).json()["state"]=="idle"
+            post(o,scheduler,{"action":"start","argv":["unexpected"]},400)
+            post(o,scheduler,{"action":"not-approved"},400)
+            start.assert_not_called()
+            began=post(o,scheduler,{"action":"start"})
+            assert began["result"]=="start_requested" and began["audit_state"]=="recorded"
+            paused=post(o,scheduler,{"action":"pause"})
+            assert paused["status"]["state"]=="paused"
+            assert post(o,scheduler,{"action":"start"},400)["error"]=="resume_required"
+            resumed=post(o,scheduler,{"action":"resume"})
+            assert resumed["status"]["paused"] is False
+            assert start.call_count==2
+            with pools["identity"].transaction() as c:
+                entries=c.execute(text("SELECT action,target FROM gb_identity.audit WHERE action LIKE 'central_scheduler_%'")).all()
+            assert len(entries)==8
+            for result,action,outcome in ((began,"start","start_requested"),(paused,"pause","pause_requested"),
+                                          (resumed,"resume","start_requested")):
+                assert ("central_scheduler_request",result["request_id"]+":"+action) in entries
+                assert ("central_scheduler_result",result["request_id"]+":"+outcome) in entries
+            assert any(act=="central_scheduler_result" and value.endswith(":resume_required") for act,value in entries)
     print("WORKSPACE VAULT PASS: manual holdings CRUD, optimistic revision, watchlist, owner assignment, duplicate denial, encrypted scoped token, no live routes",flush=True)

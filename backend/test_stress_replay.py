@@ -6,7 +6,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from gb_backend.reliability.stress import evaluate, evaluate_snapshot, replay
-from gb_backend.workspace.execution import stress_gate
+from gb_backend.reliability.stress import stress_gate
 
 IST = ZoneInfo("Asia/Kolkata")
 BASE = int(datetime(2026, 12, 4, 9, 15, tzinfo=IST).timestamp() * 1000)
@@ -102,12 +102,12 @@ class PolicyGate(unittest.TestCase):
         self.assertEqual(stress_gate(None, "critical")["action"], "alert_only")
         self.assertEqual(stress_gate(None, None)["state"], "unavailable")
 
-    def test_block_needs_explicit_mode_authorization_and_critical(self):
+    def test_opted_in_gate_blocks_critical_or_unavailable_evidence(self):
         policy = dict(mode="block_new_orders", authorized=True)
         self.assertEqual(stress_gate(policy, "critical")["blockers"], ["stress_protection_block"])
         self.assertEqual(stress_gate(policy, "critical")["action"], "block")
         self.assertEqual(stress_gate(policy, "warning")["blockers"], [])
-        self.assertEqual(stress_gate(policy, None)["blockers"], [])
+        self.assertEqual(stress_gate(policy, None)["blockers"], ["stress_evidence_unavailable"])
         unauth = dict(mode="block_new_orders", authorized=False)
         r = stress_gate(unauth, "critical")
         self.assertEqual((r["blockers"], r["note"]), ([], "policy_not_authorized"))

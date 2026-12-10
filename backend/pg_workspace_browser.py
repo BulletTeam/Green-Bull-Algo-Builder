@@ -1422,6 +1422,38 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#marketReferenceStatus")).to_contain_text("Reviewed reference archives")
             expect(page.locator("#marketReferenceStatus")).to_contain_text("Source scheduler health")
             expect(page.locator("#marketReferenceStatus")).to_contain_text("Recent archive synchronization receipts")
+            # Retain only a fixture scheduler lock. The owner entry point
+            # still uses the real HTTPS session, action API and pause gate.
+            import fcntl as scheduler_fcntl
+            from pathlib import Path as SchedulerPath
+            from tempfile import TemporaryDirectory as SchedulerDirectory
+            from types import SimpleNamespace as SchedulerNamespace
+            from unittest.mock import patch as scheduler_patch
+            with SchedulerDirectory() as scheduler_dir:
+                fixture_home=SchedulerPath(scheduler_dir)
+                with (fixture_home/".central_sync.lock").open("w") as fixture_lock:
+                    def fake_scheduler(home):
+                        assert home==fixture_home
+                        scheduler_fcntl.flock(fixture_lock,scheduler_fcntl.LOCK_EX|scheduler_fcntl.LOCK_NB)
+                        return True
+                    with scheduler_patch("central_sync.HOME",fixture_home), scheduler_patch(
+                            "gb_backend.database.market_inspector._run_scheduler",side_effect=fake_scheduler) as fixture_start, scheduler_patch(
+                            "gb_backend.database.market_inspector.shutil",SchedulerNamespace(disk_usage=lambda _:SchedulerNamespace(free=9_000_000_000))):
+                        page.get_by_role("button",name="Check scheduler state",exact=True).click()
+                        expect(page.locator("#marketSchedulerStatus")).to_contain_text("Idle")
+                        expect(page.get_by_role("button",name="Pause synchronization",exact=True)).to_be_disabled()
+                        page.once("dialog",lambda dialog:dialog.accept())
+                        page.get_by_role("button",name="Start synchronization",exact=True).click()
+                        expect(page.locator("#marketSchedulerStatus")).to_contain_text("Start requested")
+                        page.get_by_role("button",name="Pause synchronization",exact=True).click()
+                        expect(page.locator("#marketSchedulerStatus")).to_contain_text("Pause requested")
+                        assert (fixture_home/".central_sync.pause").is_file()
+                        page.once("dialog",lambda dialog:dialog.accept())
+                        page.get_by_role("button",name="Resume synchronization",exact=True).click()
+                        expect(page.locator("#marketSchedulerStatus")).to_contain_text("Resume requested")
+                        assert not (fixture_home/".central_sync.pause").exists()
+                        fixture_start.assert_called_once_with(fixture_home)
+
             page.locator("#marketInspectFirst").fill("2026-11-26")
             page.locator("#marketInspectLast").fill("2026-11-28")
             page.locator("#marketInspectForm").get_by_label("NIFTY 50",exact=True).check()
