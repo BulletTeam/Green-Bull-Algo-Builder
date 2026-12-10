@@ -128,3 +128,27 @@ class Tests(unittest.TestCase):
         m=d.metrics()["s"]
         self.assertIsNone(m["error"])
         self.assertEqual((m["discarded"],m["pending"]),(1,0))
+
+
+    def test_receipt_regression_fences_both_readonly_lanes(self):
+        now=1000000
+        d=self.lane({"paper":lambda _:None,"live":lambda _:None},clock=lambda:now)
+        d.submit(1,[tick()],now)
+        self.assertTrue(until(lambda:all(m["evaluated"]==1 for m in d.metrics().values())))
+        d.submit(1,[tick()],now-1)
+        d.submit(1,[tick()],now)
+        for m in d.metrics().values():
+            self.assertEqual(m["error"],"strategy_receipt_regression")
+            self.assertEqual((m["evaluated"],m["discarded"],m["pending"]),(1,2,0))
+            self.assertFalse(m["execution_eligible"])
+
+    def test_fatal_callback_never_accepts_new_work(self):
+        def handler(_):raise SystemExit("private failure")
+        d=self.lane({"s":handler},max_age_ms=60000)
+        d.submit(1,[tick()],monotonic_ns())
+        self.assertTrue(until(lambda:not d.metrics()["s"]["worker_alive"]))
+        d.submit(1,[tick()],monotonic_ns())
+        m=d.metrics()["s"]
+        self.assertEqual(m["error"],"strategy_worker_terminated")
+        self.assertEqual((m["evaluated"],m["discarded"],m["pending"]),(0,2,0))
+        self.assertNotIn("private",str(m))
