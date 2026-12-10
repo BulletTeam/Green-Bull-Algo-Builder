@@ -164,6 +164,8 @@ review("backend/test_gap_recovery.py", AUDIT, "In-memory gap source fixtures",
 review("backend/test_market_summary.py", AUDIT, "In-memory market summary fixtures",
        ("MarketSummaryTests.test_empty", "sqlite3.connect(':memory:')"),
        ("MarketSummaryTests.test_quality_and_single_statement", "sqlite3.connect(':memory:')"))
+review("backend/test_sqlite_snapshot_descriptor.py", AUDIT, "Temporary snapshot descriptor verification fixture only",
+       ("SnapshotDescriptorTests.setUp", "sqlite3.connect(self.source)"))
 review("backend/test_sqlite_snapshot.py", AUDIT, "Temporary snapshot and WAL fixtures",
        ("SnapshotTests.setUp", "sqlite3.connect(self.source)"),
        ("SnapshotTests.test_wal_committed_rows_included", "sqlite3.connect(self.source)"),

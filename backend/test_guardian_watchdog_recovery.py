@@ -25,6 +25,6 @@ class WatchdogRecoveryTests(TestCase):
 
     def test_retry_settings_fail_closed(self):
         with patch("subprocess.Popen") as launch:
-            for delay in (0,-1,121,True):
+            for delay in (-1,121,True,1.5):
                 with self.assertRaises(ValueError):supervise(["guardian"],wait_seconds=delay)
         launch.assert_not_called()

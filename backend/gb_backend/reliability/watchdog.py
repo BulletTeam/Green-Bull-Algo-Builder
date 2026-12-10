@@ -12,7 +12,7 @@ from .heartbeat import inspect_heartbeat,private_dir
 def supervise(command,*,restart_budget=3,stop=None,wait_seconds=15,directory=None,interval=30):
     if type(restart_budget) is not int or not 0<=restart_budget<=5:raise ValueError("invalid budget")
     if type(interval) is not int or not 15<=interval<=300:raise ValueError("invalid interval")
-    if type(wait_seconds) is not int or not 1<=wait_seconds<=120:raise ValueError("invalid backoff")
+    if type(wait_seconds) is not int or not 0<=wait_seconds<=120:raise ValueError("invalid backoff")
     stop=stop or Event()
     for attempt in range(restart_budget+1):
         if stop.is_set():return 0
