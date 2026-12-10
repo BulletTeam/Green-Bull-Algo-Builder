@@ -14,6 +14,44 @@ Future<void> acknowledgeRisk(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('VPS build opens only the signed-in Desk after risk acknowledgement', (tester) async {
+    var desk = 0;
+    var localCalls = 0;
+    await tester.pumpWidget(GreenBullApp(
+      vpsDesk: true,
+      request: (_) async { localCalls++; return <String, dynamic>{}; },
+      openBuilder: () async { localCalls++; },
+      openDesk: () async { desk++; },
+    ));
+    await tester.pumpAndSettle();
+    expect(desk, 0);
+    expect(localCalls, 0);
+    await acknowledgeRisk(tester);
+    expect(desk, 1);
+    expect(localCalls, 0);
+    expect(find.byKey(const Key('openVpsDesk')), findsOneWidget);
+    expect(find.byKey(const Key('openLocalBuilder')), findsNothing);
+    await tester.pumpAndSettle();
+    expect(desk, 1);
+  });
+
+  testWidgets('VPS Desk start failure offers retry without a local fallback', (tester) async {
+    var desk = 0;
+    await tester.pumpWidget(GreenBullApp(
+      vpsDesk: true,
+      openDesk: () async {
+        if (++desk == 1) throw StateError('offline');
+      },
+    ));
+    await acknowledgeRisk(tester);
+    expect(find.text('VPS ডেস্ক খোলা যায়নি।'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('openVpsDesk')));
+    await tester.pumpAndSettle();
+    expect(desk, 2);
+    expect(find.text('VPS ডেস্ক খোলা যায়নি।'), findsNothing);
+    expect(find.byKey(const Key('checkArchive')), findsNothing);
+  });
+
   testWidgets('fresh launch requires versioned risk acknowledgement without server effects', (tester) async {
     final calls = <bool>[];
     var launches = 0;

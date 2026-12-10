@@ -19,14 +19,14 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
-import java.net.HttpURLConnection
 import java.net.URL
+import javax.net.ssl.HttpsURLConnection
 
 /**
  * Background delivery of Green Bull notices when the app is closed.
  *
  * A periodic JobScheduler job claims the signed-in owner's pending deliveries from the
- * fixed loopback HTTPS desk using the existing WebView session cookie. It never
+ * configured HTTPS desk using its existing WebView session cookie. It never
  * stores credentials, never posts message text or trading data to the lock
  * screen (generic public text only) and does nothing when not signed in, when
  * the permission is missing or when the desk is unreachable.
@@ -39,10 +39,8 @@ class NotificationService : JobService() {
         private const val PREFS = "gb_notice_state"
         private const val SEEN = "seen_ids"
         private const val MAX_SEEN = 200
-        private const val DELIVERY = "https://127.0.0.1:8443/api/workspace/notifications/delivery"
         private const val SCOPE = "scope"
         private const val MAX_REPLY = 32768
-        private const val ORIGIN = "https://127.0.0.1:8443"
 
         fun canPost(context: Context): Boolean =
             Build.VERSION.SDK_INT < 33 ||
@@ -81,6 +79,7 @@ class NotificationService : JobService() {
     }
 
     @Volatile private var worker: Thread? = null
+    private val origin by lazy { SecureDeskActivity.origin(this) }
 
     override fun onStartJob(params: JobParameters): Boolean {
         val thread = Thread {
@@ -98,11 +97,11 @@ class NotificationService : JobService() {
     }
 
     private fun sessionCookie(): String? = try {
-        CookieManager.getInstance().getCookie("$ORIGIN/")?.takeIf { it.isNotBlank() }
+        CookieManager.getInstance().getCookie("$origin/")?.takeIf { it.isNotBlank() }
     } catch (_: Exception) { null }
 
     private fun request(action: String, cookie: String, payload: JSONObject): JSONObject? {
-        val connection = URL("$DELIVERY/$action").openConnection() as HttpURLConnection
+        val connection = URL("$origin/api/workspace/notifications/delivery/$action").openConnection() as HttpsURLConnection
         try {
             connection.requestMethod = "POST"
             connection.connectTimeout = 10_000
@@ -110,7 +109,7 @@ class NotificationService : JobService() {
             connection.instanceFollowRedirects = false
             connection.doOutput = true
             connection.setRequestProperty("Cookie", cookie)
-            connection.setRequestProperty("Origin", ORIGIN)
+            connection.setRequestProperty("Origin", origin)
             connection.setRequestProperty("Content-Type", "application/json")
             connection.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
             if (connection.responseCode != 200) return null
@@ -144,6 +143,7 @@ class NotificationService : JobService() {
         val batch = request("claim", cookie, JSONObject()) ?: return
         val scope = batch.getString("scope")
         if (!scope.matches(Regex("[0-9a-f]{64}"))) return
+        val localScope = if (SecureDeskActivity.isVps(this)) "$origin|$scope" else scope
         val entries = batch.getJSONArray("items")
         if (entries.length() !in 1..20) return
         val claims = (0 until entries.length()).map { index ->
@@ -153,7 +153,7 @@ class NotificationService : JobService() {
         if (claims.any { it.id.isEmpty() || it.attempt !in 1..8 }) return
         if (Thread.currentThread().isInterrupted || sessionCookie() != cookie) return
         val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
-        var seen = if (prefs.getString(SCOPE, null) == scope) {
+        var seen = if (prefs.getString(SCOPE, null) == localScope) {
             (prefs.getString(SEEN, "") ?: "").split('\n').filter { it.isNotEmpty() }
         } else emptyList()
         val accepted = JSONArray()
@@ -173,7 +173,7 @@ class NotificationService : JobService() {
                 seen = remember(seen, fresh.map { it.fingerprint })
                 // Persist before receipt; if receipt is lost, a repeat claim
                 // can be acknowledged without alerting the same device twice.
-                prefs.edit().putString(SCOPE, scope).putString(SEEN, seen.joinToString("\n")).commit()
+                prefs.edit().putString(SCOPE, localScope).putString(SEEN, seen.joinToString("\n")).commit()
             }
             for (claim in group) {
                 accepted.put(JSONObject().put("event_id", claim.id).put("attempt", claim.attempt))

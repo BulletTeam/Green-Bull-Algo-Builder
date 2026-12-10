@@ -1,6 +1,22 @@
 #!/usr/bin/env bash
 set -euo pipefail
 src=$(cd "$(dirname "$0")" && pwd)
+desk_origin=$(PYTHONDONTWRITEBYTECODE=1 python3 - "$src/../backend" <<'PY'
+import os
+import sys
+
+sys.path.insert(0, sys.argv[1])
+from private_desk_start import vps_https_origin
+
+configured = os.environ.get('GB_ANDROID_DESK_ORIGIN', '')
+try:
+    print(vps_https_origin(configured) if configured else 'https://127.0.0.1:8443')
+except ValueError as exc:
+    raise SystemExit(str(exc)) from None
+PY
+)
+vps_desk=false
+if [ "$desk_origin" != 'https://127.0.0.1:8443' ]; then vps_desk=true; fi
 umask 077
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -37,8 +53,9 @@ cp "$src/android_src/"*.kt android/app/src/main/kotlin/app/greenbull/green_bull/
 mkdir -p test android/app/src/main/res/xml
 cp "$src/test/widget_test.dart" test/widget_test.dart
 cp "$src/network_security_config.xml" android/app/src/main/res/xml/
-python3 - <<'PY'
+python3 - "$desk_origin" <<'PY'
 from pathlib import Path
+import sys
 import xml.etree.ElementTree as ET
 path = Path('android/app/src/main/AndroidManifest.xml')
 uri = 'http://schemas.android.com/apk/res/android'
@@ -62,6 +79,9 @@ tree.write(path, encoding='utf-8', xml_declaration=True)
 res = Path('android/app/src/main/res')
 for name in ('drawable', 'drawable-v26', 'drawable-v33', 'values'):
     (res / name).mkdir(parents=True, exist_ok=True)
+desk_values = ET.Element('resources')
+ET.SubElement(desk_values, 'string', {'name': 'gb_private_desk_origin', 'translatable': 'false'}).text = sys.argv[1]
+ET.ElementTree(desk_values).write(res / 'values' / 'gb_private_desk.xml', encoding='utf-8', xml_declaration=True)
 mark = ("M24,35 C29,42 38,43 44,38 L50,42 H58 L64,38 "
         "C70,43 79,42 84,35 C83,48 76,53 67,54 L65,67 "
         "L57,76 H51 L43,67 L41,54 C32,53 25,48 24,35 Z")
@@ -108,7 +128,7 @@ dart "$src/tool/check_api.dart"
 flutter pub get
 flutter analyze
 flutter test
-flutter build apk --release
+flutter build apk --release --dart-define="GB_VPS_DESK=$vps_desk"
 apk=build/app/outputs/flutter-apk/app-release.apk
 sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?Android SDK required}}"
 signer=$(find "$sdk/build-tools" -type f -name apksigner | sort -V | tail -1)
@@ -148,7 +168,7 @@ mkdir -p "$src/build"
 commit=$(git -C "$src" rev-parse HEAD 2>/dev/null || echo unknown)
 apk_sha=$(sha256sum "$apk" | cut -d' ' -f1)
 built_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-provenance="source_commit=$commit\napk_sha256=$apk_sha\nbuilt_utc=$built_utc\n"
+provenance="source_commit=$commit\napk_sha256=$apk_sha\nbuilt_utc=$built_utc\nvps_desk=$vps_desk\n"
 if [ "$mode" = --ci-test ]; then
   printf "mode=release-build-ci-only\nmanifest_debuggable=false\napk_signature_verified=true\ndistributable=false\n$provenance" > "$src/build/release-verification.txt"
 else
