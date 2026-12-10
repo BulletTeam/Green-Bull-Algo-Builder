@@ -89,3 +89,20 @@ class PositionBookValidationTests(TestCase):
         with self.assertRaises(ValueError):validate(broken)
         broken=deepcopy(layout);broken["labs"][0]["panels"][1]["context"]["book"]["positions"][0]["instrument"]="NSE:B"
         with self.assertRaises(ValueError):validate(broken)
+
+    def test_two_listings_keep_separate_costs_and_scenario_shocks_after_import(self):
+        positions = [dict(exchange=exchange, symbol="INFY", quantity=qty, average_price=price)
+                     for exchange, qty, price in (("BSE", "3", "1200.50"), ("NSE", "2", "1250.25"))]
+        saved = deepcopy(positions)
+        members = [member("INFY", "NSE"), member("INFY", "BSE")]
+        imported = imported_book(positions)
+        scenario = {"name": "NSE-only shock", "shocks": {"NSE:INFY": "-10.00"}, "cost": "0.50"}
+        imported["scenarios"].append(scenario)
+        valid = validate_book("portfolio", members, imported)
+        self.assertEqual([(p["instrument"], p["quantity"], p["entry_price"]) for p in valid["positions"]],
+                         [("NSE:INFY", "2", "1250.25"), ("BSE:INFY", "3", "1200.5")])
+        valid["scenarios"][0]["shocks"]["NSE:INFY"] = "-30"
+        self.assertEqual(imported["scenarios"][0]["shocks"], {"NSE:INFY": "-10.00"})
+        self.assertEqual(positions, saved)
+        with self.assertRaises(ValueError):
+            validate_book("portfolio", members[:1], imported)
