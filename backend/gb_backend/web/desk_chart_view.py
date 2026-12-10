@@ -195,6 +195,15 @@ function deskReadIndicatorCatalogue(data){
  // The first consumer uses the existing chart research window contract.
  return {maxBars:Math.min(120,data.max_bars),maxSelections:data.max_selections,indicators};
 }
+function deskReadCalendarStudyReply(reply,request,selected,closed){
+ if(!reply||!['symbol','exchange','timeframe','window','evidence_sha256','view'].every(key=>reply[key]===request[key])||
+    reply.live!==false||reply.execution_eligible!==false||
+    !['observed','stale','unavailable'].includes(reply.state))return null;
+ if(reply.state!=='observed')return {timestamps:[],indicators:new Map(),calendarState:reply.state};
+ const times=new Set(closed.map(b=>b.t));
+ const result=deskReadStudySeries(reply.studies,request.window,selected,t=>times.has(t));
+ return result?{...result,calendarState:reply.state}:null;
+}
 function deskReadStudyReply(reply,request,selected){
  const instrument=reply?.instrument,keys=Object.keys(request.instrument);
  if(reply?.source!==request.source||reply.generation!==request.generation||reply.anchor_ms!==request.anchor_ms||
@@ -203,11 +212,13 @@ function deskReadStudyReply(reply,request,selected){
     !['observed','partial','unavailable'].includes(reply.state)||
     !instrument||typeof instrument!=='object'||Array.isArray(instrument)||
     Object.keys(instrument).length!==keys.length||keys.some(k=>instrument[k]!==request.instrument[k]))return null;
- const s=reply.studies;
- if(!Array.isArray(s?.timestamps_ms)||s.timestamps_ms.length>request.window||
+ return deskReadStudySeries(reply.studies,request.window,selected,t=>t<=request.anchor_ms);
+}
+function deskReadStudySeries(s,window,selected,validTime){
+ if(!Array.isArray(s?.timestamps_ms)||s.timestamps_ms.length>window||
     !Array.isArray(s.indicators)||s.indicators.length!==selected.length)return null;
  const timestamps=s.timestamps_ms;
- if(timestamps.some((t,i)=>!Number.isSafeInteger(t)||t<0||t>request.anchor_ms||
+ if(timestamps.some((t,i)=>!Number.isSafeInteger(t)||t<0||!validTime(t)||
     i!==0&&t<=timestamps[i-1]))return null;
  const indicators=new Map();
  for(const row of s.indicators){
@@ -649,12 +660,14 @@ class DeskCandleChart {
  }
  updateIndicatorStatus(){
   if(!this.indicatorDetails)return;
-  this.indicatorDetails.hidden=!this.liveRunTimeframes&&!this.researchInput&&!this.indicatorSettings.size;
-  this.indicatorRefresh.disabled=!this.researchInput||!this.fullBars||!!this.replaySource||
+  const scope=this.calendarStudyInput||this.researchInput;
+  this.indicatorDetails.hidden=!this.liveRunTimeframes&&!scope&&!this.indicatorSettings.size;
+  this.indicatorRefresh.disabled=!scope||!this.fullBars||!!this.replaySource||
     ![...this.indicatorSettings.values()].some(item=>item.enabled)||this.indicatorTimer!==null||this.indicatorAbort!==null;
   if(this.indicatorCatalogue){
    const message=this.indicatorStatusText||
-    (this.researchInput?'Observed closed candles only · styles do not affect strategy or fills':
+    (this.calendarStudyInput?'Stored completed periods only · not live':
+     this.researchInput?'Observed closed candles only · styles do not affect strategy or fills':
      'Exact closed candles unavailable for indicators in this chart scope.');
    if(this.indicatorState.textContent!==message)this.indicatorState.textContent=message;
   }
@@ -679,34 +692,37 @@ class DeskCandleChart {
  }
  refreshIndicators(){
   if(!this.indicatorDetails)return;
-  const r=this.researchInput,interval=this.minuteMode?this.displayInterval:this.step/1000;
+  const calendar=this.calendarStudyInput,r=this.researchInput,interval=this.minuteMode?this.displayInterval:this.step/1000;
   const selected=[...this.indicatorSettings.values()].filter(item=>item.enabled);
-  if(!selected.length||!r||!this.fullBars||this.replaySource||this.disposed||!this.host.isConnected||document.hidden||
-      !DESK_CHART_TIMEFRAMES.includes(interval)){
+  if(!selected.length||(!calendar&&(!r||!DESK_CHART_TIMEFRAMES.includes(interval)))||
+      !this.fullBars||this.replaySource||this.disposed||!this.host.isConnected||document.hidden){
    if(this.indicatorScope||this.indicatorResponse)this.cancelIndicators();
    this.updateIndicatorStatus();return;
   }
-  const {revision,...input}=r,body={...input,timeframe_seconds:interval,window:this.indicatorCatalogue.maxBars,
+  const {revision,...input}=r||{},body={...(calendar||{...input,timeframe_seconds:interval,window:this.indicatorCatalogue.maxBars}),
       studies:selected.map(item=>({id:item.spec.id,params:item.params}))};
-  const closed=this.fullBars.filter(b=>b.t<=body.anchor_ms);
+  const closed=calendar?this.fullBars:this.fullBars.filter(b=>b.t<=body.anchor_ms);
   // A provider revision that changes O/H/L/C at the same anchor is a new scope.
   const scope=JSON.stringify([this.indicatorOrigin,body,closed]);
   if(scope===this.indicatorScope)return;
   this.cancelIndicators({redraw:false});this.indicatorScope=scope;
-  this.indicatorStatusText='Checking exact closed candles…';this.requestViewRender();
+  this.indicatorStatusText=calendar?'Checking exact stored periods…':'Checking exact closed candles…';this.requestViewRender();
   this.indicatorTimer=setTimeout(async()=>{
    this.indicatorTimer=null;const c=new AbortController();this.indicatorAbort=c;
    const still=()=>!this.disposed&&this.host.isConnected&&!document.hidden&&!this.replaySource&&
     this.indicatorScope===scope&&this.indicatorAbort===c;
    const timeout=setTimeout(()=>c.abort(),4500);
    try{
-    const response=await fetch('/api/workspace/research/chart',{method:'POST',cache:'no-store',credentials:'same-origin',
+    const response=await fetch(calendar?'/api/workspace/research/chart/calendar-studies':'/api/workspace/research/chart',{method:'POST',cache:'no-store',credentials:'same-origin',
       headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:c.signal});
     if(!response.ok)throw Error('Unavailable');
     const j=await response.json();if(!still())return;
-    this.indicatorResponse=deskReadStudyReply(j,body,selected);
+    this.indicatorResponse=calendar?deskReadCalendarStudyReply(j,body,selected,closed):deskReadStudyReply(j,body,selected);
     if(!this.indicatorResponse)throw Error('Scope mismatch');
-    this.indicatorStatusText=this.indicatorResponse.timestamps.length?'Exact closed-candle indicators':'No exact indicator values for this scope.';
+    this.indicatorStatusText=this.indicatorResponse.calendarState==='stale'?
+     'Stored chart revision changed. Reload the stored chart before using these indicators.':
+     this.indicatorResponse.timestamps.length?(calendar?'Exact stored-period indicators · not live':'Exact closed-candle indicators'):
+     'No exact indicator values for this scope.';
    }catch{
     if(still()){this.indicatorResponse=null;this.indicatorStatusText='Indicator values unavailable for these exact candles; no fallback.';}
    }finally{clearTimeout(timeout);if(still()){this.indicatorAbort=null;this.updateIndicatorStatus();this.requestViewRender();}}
@@ -821,11 +837,15 @@ class DeskCandleChart {
       !['N50','BN','FIN','SEN'].includes(result.symbol)))||(!index&&(!equity||!result.instrument?.id))){this.clearData();return;}
   const bars=index?result.chart_periods:timeframe==='monthly'?result.chart_months:timeframe==='weekly'?result.chart_weeks:result.bars;
   if(!Array.isArray(bars)||!bars.length){this.clearData();return;}
+  const evidence=index?result.evidence_sha256:result.chart_receipts?.[timeframe],window=index?result.window:120;
+  const studyInput=DESK_CALENDAR_FRAMES.some(([f])=>f===timeframe)&&[20,60,120].includes(window)&&
+     typeof evidence==='string'&&/^[0-9a-f]{64}$/.test(evidence)?
+   {symbol:result.symbol,exchange:result.exchange,timeframe,window,evidence_sha256:evidence,...(index?{}:{view:'lab'})}:null;
   this.stored=true;this.minuteMode=false;this.linkedTime=null;
   this.sma=calendar?[]:(result.chart_sma||[]).map(b=>({t:deskIsoDay(b.day),sma20:b.sma20,sma50:b.sma50}));
   this.update({instrument:[result.exchange,result.symbol,...(index?[result.source]:[])],
    interval_seconds:timeframe==='monthly'?null:timeframe==='weekly'?604800:86400,
-   stored_history:true,stored_period:calendar?timeframe:null,evidence_sha256:result.evidence_sha256,
+   stored_history:true,stored_period:calendar?timeframe:null,evidence_sha256:studyInput?.evidence_sha256??result.evidence_sha256,calendar_study_input:studyInput,
    chart:{generation:index?result.symbol+':'+result.source:result.instrument.id,
     closed:calendar?bars:bars.map(b=>({...b,start_ms:deskIsoDay(b.day)})),current:null}});
  }
@@ -1019,7 +1039,7 @@ class DeskCandleChart {
   return this.calendarFrame==='monthly'?deskMonthOrdinal(last)-deskMonthOrdinal(first):Math.round((last-first)/this.step);
  }
  clearData(){
-  this.calendarFrame=null;
+  this.calendarFrame=null;this.calendarStudyInput=null;
   this.stopLiveMotion();this.liveGeometry=null;this.liveMotionSource=null;this.displayCache=null;
   this.researchInput=null;this.researchClosed=null;this.researchClosedRevision=null;this.runLayerMode=null;this.builderSignals=null;this.markerMinuteTimes=null;this.indicatorOrigin=null;this.cancelResearch();this.cancelIndicators({redraw:false});
   this.endReplay({restore:false});this.bars=[];this.markers=[];this.projectAnchor=null;this.linkedTime=null;
@@ -1046,6 +1066,7 @@ class DeskCandleChart {
   this.inputSignature=inputSignature;this.stored=stored;this.calendarFrame=frame;
   if(!stored)this.sma=[];
   this.markers=[];this.endReplay({restore:false});
+  this.calendarStudyInput=stored&&!data.current?result.calendar_study_input??null:null;
   this.indicatorOrigin=id;this.setResearchInput(result,data,bars,step);this.setBuilderSignals(result,bars,step);
   if(this.minuteMode&&step===60000&&(result.run_checkpoint!==true||this.liveRunTimeframes&&this.runLayerMode==='live')){
    const signature=JSON.stringify([id,bars]);

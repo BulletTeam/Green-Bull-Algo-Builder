@@ -402,6 +402,58 @@ def exercise_indicator_controls(browser,origin):
             except Exception:pass   # already aborted by the real selection fence
         page.evaluate("studyChart.clearData()")
         expect(host.locator("[data-chart-indicator]")).to_have_count(0)
+        calendar_requests=[]
+        def calendar_reply(route):
+            body=route.request.post_data_json;calendar_requests.append(body)
+            response={key:value for key,value in body.items() if key!="studies"}
+            assert body["exchange"]=="NSE" and body["symbol"]=="FIXTURE" and body["view"]=="lab",body
+            assert body["window"]==120 and body["timeframe"] in ("daily","weekly","monthly"),body
+            if body["evidence_sha256"]=="d"*64:
+                route.fulfill(json=dict(**response,state="stale",live=False,execution_eligible=False,studies=None))
+                return
+            dates={"daily":[1704067200000,1704153600000],"weekly":[1704067200000,1704672000000],
+                   "monthly":[1704067200000,1706745600000]}
+            timestamps=dates[body["timeframe"]].copy()
+            if body["evidence_sha256"]=="e"*64:timestamps[1]+=86400000  # not a plotted period start
+            rows=[dict(id=x["id"],params=x["params"],state="unavailable" if x["id"]=="cpr" else "observed",
+                       reason="requires_intraday_session" if x["id"]=="cpr" else None,
+                       series={key:[None,None] for key in ("top","pivot","bottom")} if x["id"]=="cpr" else {"value":[42,51]})
+                  for x in body["studies"]]
+            route.fulfill(json=dict(**response,state="observed",live=False,execution_eligible=False,
+                                    studies=dict(timestamps_ms=timestamps,indicators=rows)))
+        page.route("**/api/workspace/research/chart/calendar-studies",calendar_reply)
+        page.evaluate(r"""()=>{
+          const row=(day,start,end)=>({day,period_start:start,period_end:end,coverage_state:'complete_reviewed_sessions',
+            open:'100',high:'110',low:'95',close:'107',volume:'42'});
+          window.closedCalendar={exchange:'NSE',symbol:'FIXTURE',live:false,execution_eligible:false,instrument:{id:'equity-fixture'},
+            chart_receipts:{daily:'a'.repeat(64),weekly:'b'.repeat(64),monthly:'c'.repeat(64)},
+            bars:[row('2024-01-01'),row('2024-01-02')],
+            chart_weeks:[row('2024-01-05','2024-01-01','2024-01-08'),row('2024-01-12','2024-01-08','2024-01-15')],
+            chart_months:[row('2024-01-31','2024-01-01','2024-02-01'),row('2024-02-29','2024-02-01','2024-03-01')]};
+          studyChart.updateStored(closedCalendar,'monthly');
+        }""")
+        expect(host.locator(".gb-chart-indicators [role=status]")).to_contain_text("stored-period indicators")
+        expect(host.locator(".gb-indicator-panes [data-chart-indicator='rsi']")).to_have_count(1)
+        expect(host.locator("[data-chart-indicator='cpr']")).to_have_count(0)
+        assert page.evaluate("studyChart.bars[1].periodFinish")=="2024-03-01"
+        assert page.evaluate("""()=>{
+          studyChart.updateStored(closedCalendar,'weekly');
+          return !studyChart.indicatorResponse&&!studyChart.indicatorPanes.querySelector('[data-chart-indicator]');
+        }""")
+        expect(host.locator(".gb-indicator-panes [data-chart-indicator='rsi']")).to_have_count(1)
+        page.evaluate("studyChart.updateStored(closedCalendar,'daily')")
+        expect(host.locator(".gb-chart-indicators [role=status]")).to_contain_text("stored-period indicators")
+        assert [(r["timeframe"],r["evidence_sha256"][0]) for r in calendar_requests]==[
+            ("monthly","c"),("weekly","b"),("daily","a")]
+        page.evaluate("""()=>{closedCalendar.chart_receipts.daily='d'.repeat(64);studyChart.updateStored(closedCalendar,'daily');}""")
+        expect(host.locator(".gb-chart-indicators [role=status]")).to_contain_text("revision changed")
+        expect(host.locator("[data-chart-indicator]")).to_have_count(0)
+        page.evaluate("""()=>{closedCalendar.chart_receipts.daily='e'.repeat(64);studyChart.updateStored(closedCalendar,'daily');}""")
+        expect(host.locator(".gb-chart-indicators [role=status]")).to_contain_text("no fallback")
+        expect(host.locator("[data-chart-indicator]")).to_have_count(0)
+        page.evaluate("""()=>{delete closedCalendar.chart_receipts.daily;studyChart.updateStored(closedCalendar,'daily');}""")
+        expect(host.get_by_role("button",name="Refresh values")).to_be_disabled()
+        assert len(calendar_requests)==5
         page.evaluate("studyChart.dispose()")
         expect(host.locator(".gb-chart-indicators")).to_have_count(0)
         assert not errors,errors
@@ -2413,6 +2465,25 @@ def exercise_calendar_browser(pools,directory,root):
                     page.locator("#labForm button").click()
                 data=pending.value.json()
                 assert pending.value.ok and data["timeframe"]=="monthly" and [b["period_start"] for b in data["bars"]]==["2024-02-01"]
+                endpoint=origin+"/api/workspace/research/chart/calendar-studies"
+                req=dict(symbol=data["symbol"],exchange=data["exchange"],timeframe=data["timeframe"],
+                         window=data["window"],evidence_sha256=data["evidence_sha256"],
+                         studies=[dict(id="sma",params={"period":2}),dict(id="volume"),dict(id="cpr")])
+                study_response=ctx.request.post(endpoint,headers={"Origin":origin},data=req)
+                assert study_response.ok,study_response.text()
+                study=study_response.json()
+                assert study["state"]=="observed" and study["studies"]["timestamps_ms"]==[1706745600000]
+                sma, volume, cpr=study["studies"]["indicators"]
+                assert sma["series"]["value"]==[None] and sma["reason"]=="insufficient_closed_candles"
+                observation=data["bars"][0]["volume"]
+                assert volume["series"]["value"]==[None if observation is None else float(observation)]
+                assert cpr["reason"]=="requires_reviewed_intraday_sessions"
+                stale=ctx.request.post(endpoint,headers={"Origin":origin},data=dict(req,evidence_sha256="1"*64))
+                assert stale.ok and stale.json()["state"]=="stale" and stale.json()["studies"]["timestamps_ms"]==[]
+                forged=ctx.request.post(endpoint,headers={"Origin":origin},data=dict(req,bars=data["bars"]))
+                assert forged.status==400
+                synthetic_month=ctx.request.post(endpoint,headers={"Origin":origin},data=dict(req,timeframe=2592000))
+                assert synthetic_month.status==400
                 expect(page.locator("#labChart [data-research-period]")).to_have_count(1)
                 expect(page.locator("#labCursor")).to_contain_text("2024-02-01 to 2024-03-01 (exclusive)")
                 lab,panel=str(uuid.uuid4()),str(uuid.uuid4())
@@ -2425,6 +2496,14 @@ def exercise_calendar_browser(pools,directory,root):
                 page.locator("#dockListProjects").click()
                 page.locator("#dockProjects").select_option(draft.json()["project_id"])
                 page.locator("#dockOpenProject").click()
+                lab_receipt=ctx.request.post(origin+"/api/workspace/labs/data",headers={"Origin":origin},
+                    data=dict(kind="stock",members=[dict(exchange="BSE",symbol="PERIODFIXTURE",weight="1")],strategy=None))
+                assert lab_receipt.ok,lab_receipt.text()
+                lab_row=lab_receipt.json()["results"][0]
+                assert set(lab_row["chart_receipts"])=={"daily","weekly","monthly"}
+                lab_study=ctx.request.post(endpoint,headers={"Origin":origin},data=dict(req,view="lab",window=120,
+                    evidence_sha256=lab_row["chart_receipts"]["monthly"]))
+                assert lab_study.ok and lab_study.json()["studies"]["timestamps_ms"]==[1706745600000],lab_study.text()
                 frame=page.get_by_role("combobox",name="Chart timeframe",exact=True)
                 frame.select_option("monthly")
                 month=page.locator("#dockCanvas [data-candle][data-period-start='2024-02-01']")

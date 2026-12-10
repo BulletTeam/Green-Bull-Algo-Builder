@@ -259,6 +259,9 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
 
     if operational and hasattr(auth,'workspace_research'):
         post_ops['/api/workspace/research']=('workspace_research',{'symbol','exchange','timeframe','window'})
+    if operational and hasattr(auth,'workspace_calendar_chart_studies'):
+        post_ops['/api/workspace/research/chart/calendar-studies']=('workspace_calendar_chart_studies',
+            {'symbol','exchange','timeframe','window','evidence_sha256','studies'})
     if operational and hasattr(auth,'workspace_chart_research'):
         if hasattr(auth,'workspace_chart_indicator_catalog'):
             get_ops['/api/workspace/research/chart/indicators']='workspace_chart_indicator_catalog'
@@ -530,6 +533,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
                          or (method=='lab_financial_history' and set(body)==keys|{'through_day'})
                          or (method=='market_inspection' and set(body)==keys|{'index_source'})
                          or (method=='workspace_chart_research' and set(body)==keys|{'studies'})
+                         or (method=='workspace_calendar_chart_studies' and set(body)==keys|{'view'})
                          or (method=='lab_data' and keys<=set(body)<=keys|{'benchmark','book'} and body.get('kind')=='portfolio')
                          or (method=='groww_snapshot' and set(body)==keys|{'valuation_exchange'})
                          or (method=='preview_order' and keys<=set(body)<=keys|{'protection','asset_kind'})

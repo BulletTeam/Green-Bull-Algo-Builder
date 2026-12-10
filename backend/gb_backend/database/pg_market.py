@@ -821,6 +821,54 @@ class MarketMixin:
                                         include_financial_history=True,include_calendar=timeframe in ("weekly","monthly"))
         return self._prepare_workspace_report(data,timeframe,window,dt.datetime.now(IST).date())
 
+    def workspace_calendar_chart_studies(self,token,body):
+        """Reopen precisely the authorized stored chart receipt; never consume caller prices."""
+        from gb_backend.ai.advanced_scan import validate_chart_indicator_selections
+        from gb_backend.ai.workspace_research import calendar_chart_studies,lab_calendar_chart,selection
+        symbol,exchange,frame,window=(body[k] for k in ("symbol","exchange","timeframe","window"))
+        expected=body["evidence_sha256"]
+        selection(frame,window)
+        if (type(expected) is not str or not re.fullmatch(r"[a-f0-9]{64}",expected)
+                or type(symbol) is not str or not 1<=len(symbol)<=40
+                or exchange not in ("NSE","BSE","INDEX")
+                or ("view" in body and (body["view"]!="lab" or exchange=="INDEX" or window!=MAX_BARS))):
+            raise ValueError("invalid stored chart scope")
+        studies=validate_chart_indicator_selections(body["studies"])
+        scope={k:v for k,v in body.items() if k!="studies"}
+        today=dt.datetime.now(IST).date()
+        calendar=None
+        with self.identity.transaction() as c:
+            owner=self.principal(c,token)["uid"]
+        if exchange=="INDEX":
+            from .pg_index_minutes import research_calendar_periods
+            receipt=research_calendar_periods(self.market_reader,symbol,frame,window,today)
+            actual=receipt["evidence_sha256"]
+            # Compute only on the loader's newest contiguous valid period series.
+            bars=receipt["bars"]
+        elif body.get("view")=="lab":
+            data=self._stored_instrument_research(scope,include_calendar=True,today=today)
+            chart=lab_calendar_chart(data,today)
+            bars=chart[{"daily":"bars","weekly":"chart_weeks","monthly":"chart_months"}[frame]]
+            actual=chart["chart_receipts"][frame]
+            calendar=data.get("reviewed_calendar",{})
+        else:
+            data=self._stored_instrument_research(scope,history_limit=MAX_HISTORY,include_facts=True,
+                      include_financial_history=True,include_calendar=True,today=today)
+            receipt=self._prepare_workspace_report(data,frame,window,today)
+            actual=receipt["evidence_sha256"]
+            bars=receipt["bars"]
+            calendar=data.get("reviewed_calendar",{})
+        with self.identity.transaction() as c:
+            if self.principal(c,token)["uid"]!=owner:raise Denied("stale_or_missing")
+        reason=None if actual==expected else "chart_receipt_changed"
+        state="stale" if reason else "observed" if bars else "unavailable"
+        if not reason and not bars:reason="no_verified_closed_period"
+        result=calendar_chart_studies(bars if state=="observed" else [],frame,studies,today=today,calendar=calendar,
+                                      reviewed_daily_suffix=exchange=="INDEX" and frame=="daily")
+        if state!="observed":
+            for item in result["indicators"]:item["reason"]=reason
+        return dict(**scope,state=state,reason=reason,studies=result,live=False,execution_eligible=False)
+
     def workspace_chart_indicator_catalog(self,token):
         from gb_backend.ai.advanced_scan import chart_indicator_catalog
         with self.identity.transaction() as c:
@@ -988,15 +1036,9 @@ class MarketMixin:
         if kind=="options":
             review=self.review_strategy_revision(token,strategy) if strategy else None
             return dict(kind=kind,review=review,live=False,execution_eligible=False)
-        from gb_backend.ai.workspace_research import completed_periods
-        results=[self.instrument_research(token,m,include_calendar=True) for m in members]
+        from gb_backend.ai.workspace_research import lab_calendar_chart
         today=dt.datetime.now(IST).date()
-        for result in results:
-            calendar=result.pop("reviewed_calendar",{})
-            result["chart_weeks"],weeks=completed_periods(result["bars"],calendar,"weekly",today)
-            result["chart_months"],months=completed_periods(result["bars"],calendar,"monthly",today)
-            for bar in result["chart_weeks"]:bar["week_start"]=bar["period_start"]
-            result["chart_period_quality"]=dict(daily="stored_observations_only",weekly=weeks,monthly=months)
+        results=[lab_calendar_chart(self.instrument_research(token,m,include_calendar=True),today) for m in members]
         from gb_backend.ai.lab_analytics import portfolio_extras
         report=dict(kind=kind,results=results,portfolio=portfolio(members,results) if kind=="portfolio" else None,
                     extras=portfolio_extras(members,results),live=False,execution_eligible=False,snapshot_atomic=False)

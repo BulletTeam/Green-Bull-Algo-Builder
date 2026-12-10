@@ -654,3 +654,72 @@ def chart_research(scope, rows=(), *, now_ms, source_time_ms=None, reviewed_days
         result['studies']=projection
     result['evidence_sha256']=canonical(result)[1]
     return result
+
+
+
+def lab_calendar_chart(data, today):
+    """Project the exact Lab plot rows and bind a per-frame receipt."""
+    from .research_evidence import canonical
+    chart = dict(data)
+    calendar = chart.pop('reviewed_calendar',{})
+    chart['chart_weeks'],weeks = completed_periods(chart['bars'],calendar,'weekly',today)
+    chart['chart_months'],months = completed_periods(chart['bars'],calendar,'monthly',today)
+    for bar in chart['chart_weeks']:
+        bar['week_start'] = bar['period_start']
+    chart['chart_period_quality'] = dict(daily='stored_observations_only',weekly=weeks,monthly=months)
+    basis = {key:chart[key] for key in ('instrument','exchange','symbol','source')}
+    chart['chart_receipts'] = {
+        frame:canonical(dict(**basis,timeframe=frame,bars=chart[key],
+                             reviewed_calendar=calendar if frame=='daily' else None))[1]
+        for frame,key in (('daily','bars'),('weekly','chart_weeks'),('monthly','chart_months'))
+    }
+    return chart
+
+
+def calendar_chart_studies(bars, timeframe, selections, *, today, calendar=None, reviewed_daily_suffix=False):
+    """Read-only plots from receipt-bound elapsed rows; never roll across unknown gaps."""
+    from .advanced_scan import calculate_chart_indicators
+    from datetime import timezone
+    selection(timeframe,20)
+    canonical, boundaries = [], []
+    last_start = last_end = last_basis = None
+    for row in bars:
+        day = date.fromisoformat(row['day'])
+        start = date.fromisoformat(row.get('period_start',row['day']))
+        end = date.fromisoformat(row['period_end']) if row.get('period_end') else start+timedelta(days=1)
+        if timeframe=='daily':
+            if start!=day or end!=start+timedelta(days=1) or end>today:
+                raise ValueError('invalid elapsed daily bar')
+        elif (start!=period_start(day,timeframe) or end!=period_end(start,timeframe)
+              or end>today or row.get('coverage_state')!='complete_reviewed_sessions'):
+            raise ValueError('invalid elapsed calendar bar')
+        if last_start is not None and last_start>=start:
+            raise ValueError('invalid calendar bar chronology')
+        basis = row.get('price_basis')
+        if last_start is not None:
+            connected = basis==last_basis and basis not in (None,'unknown','mixed')
+            if timeframe!='daily':
+                connected = connected and last_end==start
+            elif reviewed_daily_suffix:
+                # The archive reader proves the latest contiguous accepted sequence
+                # against all source-calendar dates before handing it to this path.
+                connected = connected and row.get('coverage_state')=='complete_reviewed_minutes'
+            elif calendar is not None and (start-last_start).days <= 32:
+                for i in range((start-last_start).days+1):
+                    expected = 'open' if i in (0,(start-last_start).days) else 'closed'
+                    review = calendar.get((last_start+timedelta(days=i)).isoformat())
+                    if not review or review.get('status')!=expected or not review.get('source_review'):
+                        connected = False
+                        break
+            else:
+                # Without independent equity session observations, do not bridge a missing day.
+                connected = connected and last_end==start
+            if not connected:
+                boundaries.append(len(canonical))
+        canonical.append(dict(row,time_ms=int(datetime.combine(start,datetime.min.time(),tzinfo=timezone.utc).timestamp()*1000)))
+        last_start,last_end,last_basis=start,end,basis
+    result=calculate_chart_indicators(canonical,selections,break_before=boundaries)
+    for item in result['indicators']:
+        if item['id'] in ('vwap','orb','pivots','cpr','smc'):
+            item['reason']='requires_reviewed_intraday_sessions'
+    return result

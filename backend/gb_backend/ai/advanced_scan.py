@@ -557,7 +557,7 @@ def _chart_standard_values(key, p, arrays):
     return (out,)
 
 
-def calculate_chart_indicators(rows, selections, *, timeframe_seconds=None, reviewed_sessions=()):
+def calculate_chart_indicators(rows, selections, *, timeframe_seconds=None, reviewed_sessions=(), break_before=()):
     """Calculate read-only traces on server-verified, closed chart bars, never fetch data.
 
     For non-intraday charts the loader must have verified the canonical period sequence.
@@ -580,8 +580,11 @@ def calculate_chart_indicators(rows, selections, *, timeframe_seconds=None, revi
     # Keep known complete session transitions; never bridge an unreviewed or missing interval.
     permitted = {right[0] for left, right in zip(groups, groups[1:])
                  if left[2] and right[0] < right[1] and left[1] == right[0]}
-    cuts = [0] + [i for i in range(1, len(stamps)) if dt is not None
-                  and stamps[i] != ends[i-1] and i not in permitted] + [len(stamps)]
+    if any(type(index) is not int or not 0<index<len(stamps) for index in break_before):
+        raise ValueError("invalid indicator history boundaries")
+    breaks = set(break_before) | {i for i in range(1,len(stamps)) if dt is not None
+                                  and stamps[i] != ends[i-1] and i not in permitted}
+    cuts = [0, *sorted(breaks), len(stamps)]
     if dt is not None and any(a > b for a, b in zip(ends, stamps[1:])):
         raise ValueError("overlapping chart candles")
     arrays = np.array(values, dtype=float).reshape((-1, 5)).T

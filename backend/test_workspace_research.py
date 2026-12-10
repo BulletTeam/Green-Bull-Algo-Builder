@@ -470,3 +470,44 @@ class ExactChartResearchTests(unittest.TestCase):
             scoped.assert_not_called()
             snapshot.assert_not_called()
         host._chart_account.assert_not_called()
+
+
+class CalendarChartStudyTests(unittest.TestCase):
+    @staticmethod
+    def row(a,b,c):
+        return dict(day=a,period_start=a,period_end=b,coverage_state='complete_reviewed_sessions',
+                    price_basis='raw',open=c,high=c+2,low=c-2,close=c,volume=5)
+
+    def test_month_exact_gaps_warmup_and_session_studies_unavailable(self):
+        from gb_backend.ai.workspace_research import calendar_chart_studies
+        rows=[self.row('2024-01-01','2024-02-01',10),self.row('2024-02-01','2024-03-01',20),
+              self.row('2024-04-01','2024-05-01',50)]
+        studies=[dict(id='sma',params=dict(period=2)),dict(id='volume'),dict(id='vwap'),dict(id='cpr')]
+        result=calendar_chart_studies(rows,'monthly',studies,today=date(2024,5,4))
+        self.assertEqual(result['timestamps_ms'][2]-result['timestamps_ms'][1],60*86400000)
+        sma,volume,vwap,cpr=result['indicators']
+        self.assertEqual(sma['series']['value'],[None,15,None])
+        self.assertEqual(sma['state'],'partial')
+        self.assertEqual(volume['series']['value'],[5,5,5])
+        for session in (vwap,cpr):
+            self.assertEqual(session['reason'],'requires_reviewed_intraday_sessions')
+            self.assertTrue(all(all(v is None for v in line) for line in session['series'].values()))
+        with self.assertRaises(ValueError):
+            calendar_chart_studies(rows,'monthly',studies,today=date(2024,4,30))
+
+    def test_daily_equity_crosses_only_reviewed_nontrading_gap_and_weekly_uses_exact_boundary(self):
+        from gb_backend.ai.workspace_research import calendar_chart_studies
+        daily=[self.row('2024-02-02','2024-02-03',10),self.row('2024-02-05','2024-02-06',20)]
+        studies=[dict(id='sma',params=dict(period=2))]
+        known={f'2024-02-0{i}':dict(status='open' if i in (2,5) else 'closed',source_review=True)
+               for i in range(2,6)}
+        params=dict(today=date(2024,3,1))
+        calc=lambda calendar:calendar_chart_studies(daily,'daily',studies,calendar=calendar,**params)['indicators'][0]
+        self.assertEqual(calc(known)['series']['value'],[None,15])
+        self.assertEqual(calc({})['series']['value'],[None,None])
+        weekly=[self.row('2024-02-05','2024-02-12',10),self.row('2024-02-12','2024-02-19',20)]
+        exact=calendar_chart_studies(weekly,'weekly',studies,**params)
+        self.assertEqual(exact['indicators'][0]['series']['value'],[None,15])
+        weekly[0]['period_end']='2024-02-11'
+        with self.assertRaises(ValueError):
+            calendar_chart_studies(weekly,'weekly',studies,**params)
