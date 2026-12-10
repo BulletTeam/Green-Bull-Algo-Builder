@@ -14,6 +14,24 @@ Future<void> acknowledgeRisk(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('offline VPS Desk retries without opening local Builder', (tester) async {
+    var desk = 0;
+    var builder = 0;
+    await tester.pumpWidget(GreenBullApp(
+      vpsDesk: true,
+      request: (_) async => throw StateError('unexpected local request'),
+      openBuilder: () async { builder++; },
+      openDesk: () async { desk++; throw StateError('offline'); },
+    ));
+    await acknowledgeRisk(tester);
+    expect(find.text('VPS ডেস্ক খোলা যায়নি।'), findsOneWidget);
+    expect(desk, 1);
+    expect(builder, 0);
+    await tester.tap(find.byKey(const Key('openVpsDesk')));
+    await tester.pumpAndSettle();
+    expect(desk, 2);
+    expect(builder, 0);
+  });
   testWidgets('VPS build opens only the signed-in Desk after risk acknowledgement', (tester) async {
     var desk = 0;
     var localCalls = 0;
