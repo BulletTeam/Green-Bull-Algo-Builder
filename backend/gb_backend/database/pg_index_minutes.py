@@ -219,13 +219,16 @@ def main():
 if __name__=="__main__":raise SystemExit(main())
 
 
-def research_minutes(pool, instrument, days, today):
-    """Read one exact index key, anchoring the calendar window at the last stored session."""
-    from gb_backend.ai.workspace_research import intraday_cycles
+def research_minutes(pool, instrument, days, today, *, study_warmup=False):
+    """One exact index and window, with optional internal-only closed study history."""
+    if type(study_warmup) is not bool:raise ValueError("invalid study history request")
+    from gb_backend.ai.workspace_research import intraday_cycles, intraday_cycle_evidence
     from gb_backend.reliability.stress import replay
-    from gb_backend.database.market_inspector import calendar_rows,INDEX_SEGMENTS
+    from gb_backend.database.market_inspector import calendar_rows,index_day,INDEX_SEGMENTS
     if instrument not in INSTRUMENTS or type(days) is not int or days not in (5, 10, 20):
         raise ValueError('Select an index and a supported calendar window')
+    if type(today) is not dt.date or today>dt.datetime.now(IST).date():
+        raise ValueError('Select a completed archive cutoff')
     if pool is None:
         from desk_auth import Denied
         raise Denied('market_service_unavailable')
@@ -234,41 +237,138 @@ def research_minutes(pool, instrument, days, today):
         end = c.execute(text("""SELECT max(minute) FROM gb_market.index_minute_bars
             WHERE instrument=:i AND source=:s AND minute<:cutoff"""),
             dict(i=instrument,s=SOURCE,cutoff=(today-EPOCH).days*1440)).scalar_one()
-        rows = [];calendar={}
+        last_day=(EPOCH+dt.timedelta(days=end//1440) if end is not None
+                  else today-dt.timedelta(days=1))
+        first_day=last_day-dt.timedelta(days=days-1)
+        rows=[]
         if end is not None:
-            rows = c.execute(text("""SELECT minute,open,high,low,close,volume FROM gb_market.index_minute_bars
+            rows=c.execute(text("""SELECT minute,open,high,low,close,volume FROM gb_market.index_minute_bars
                 WHERE instrument=:i AND source=:s AND minute BETWEEN :first AND :last
-                ORDER BY minute LIMIT :cap"""), dict(i=instrument,s=SOURCE,
-                first=(end//1440-days+1)*1440,last=end,cap=days*1440)).mappings().all()
-            first_day=EPOCH+dt.timedelta(days=end//1440-days+1)
-            last_day=EPOCH+dt.timedelta(days=end//1440)
-            calendar=calendar_rows(c,first_day.isoformat(),last_day.isoformat())
+                ORDER BY minute LIMIT :cap"""),dict(i=instrument,s=SOURCE,
+                first=(first_day-EPOCH).days*1440,last=end,cap=days*1440)).mappings().all()
+        calendar=calendar_rows(c,first_day.isoformat(),last_day.isoformat())
+    # Give every selected calendar day a state, including holidays and days
+    # with no bars at all. A foreign or unknown review cannot fill a missing
+    # session. Keep existing observations and their volume precision unchanged.
+    grouped={}
+    for r in rows:
+        day=(EPOCH+dt.timedelta(days=r["minute"]//1440)).isoformat()
+        grouped.setdefault(day,[]).append(dict(minute=r["minute"]%1440,volume=r["volume"]))
+    calendar_days=[(first_day+dt.timedelta(days=i)).isoformat() for i in range(days)]
+    coverage=dict(anchor="archived_day" if end is not None else "last_completed_day_no_archive",
+                  uncovered_recent_calendar_days=(today-last_day).days-1 if end is not None else None,
+                  days=[index_day(instrument,day,calendar,grouped.get(day,[])) for day in calendar_days])
     def label(m):
         return f'{EPOCH+dt.timedelta(days=m//1440)} {m%1440//60:02}:{m%60:02}'
     session_count = len({r['minute']//1440 for r in rows})
-    chart_minutes=[]
-    for r in rows[-480:]:
+    exact_minutes=[]
+    # The same canonical query supplied these rows. Do not broaden the
+    # instrument, days or provider, and preserve the public chart's 480 cap.
+    for r in rows[-(1000 if study_warmup else 480):]:
         minute=r['minute'];day=(EPOCH+dt.timedelta(days=minute//1440)).isoformat()
         evidence=calendar.get((INDEX_SEGMENTS[instrument],day))
         span=next(((a,b) for a,b in evidence['spans'] if a<=minute%1440<b),None) if evidence else None
         midnight=(minute//1440)*1440*60000-19800000
-        chart_minutes.append(dict(start_ms=minute*60000-19800000,**{
+        exact_minutes.append(dict(start_ms=minute*60000-19800000,**{
             k:str(r[k]) if r[k] is not None else None for k in ('open','high','low','close','volume')},
             calendar_known=evidence is not None,calendar_digest=evidence['evidence_digest'] if evidence else None,
             session_start_ms=midnight+span[0]*60000 if span else None,
             session_end_ms=midnight+span[1]*60000 if span else None))
+    chart_minutes=exact_minutes[-480:]
     return dict(exchange='INDEX',symbol=instrument,source=SOURCE,timeframe='intraday',window=days,
+                **({'study_minutes':exact_minutes} if study_warmup else {}),
                 status='stored_history' if rows else 'no_history',live=False,execution_eligible=False,
                 observations=len(rows),sessions=session_count,first=label(rows[0]['minute']) if rows else None,
                 last=label(end) if end is not None else None,calendar_verified=False,provider_verified=False,
-                buckets=intraday_cycles(rows),chart_minutes=chart_minutes,stress_replay=replay(chart_minutes),bars=[dict(day=label(r['minute']), **{
+                session_coverage=coverage,buckets=intraday_cycles(rows),cycle_evidence=intraday_cycle_evidence(rows,calendar,INDEX_SEGMENTS[instrument]),
+                chart_minutes=chart_minutes,stress_replay=replay(chart_minutes),bars=[dict(day=label(r['minute']), **{
                     k:str(r[k]) if r[k] is not None else None for k in ('open','high','low','close','volume')})
                     for r in rows[-120:]])
+
+def research_calendar_periods(pool,instrument,timeframe,window,today):
+    """Exact stored index reference only, never a Groww/live or option contract chart."""
+    from .market_inspector import calendar_rows, INDEX_SEGMENTS
+    from gb_backend.ai.workspace_research import selection, completed_periods, contiguous_period_suffix, time_cycles
+    from gb_backend.ai.instrument_research import summarize
+    from gb_backend.ai.research_evidence import canonical
+    from gb_backend.market_data.chart_sessions import reviewed_calendar_day
+
+    selection(timeframe,window)
+    if instrument not in INSTRUMENTS or type(today) is not dt.date or today>dt.datetime.now(IST).date():
+        raise ValueError("invalid index calendar scope")
+    if pool is None or pool.service!="reader":
+        from desk_auth import Denied
+        raise Denied("market_service_unavailable")
+    cap=185 if timeframe=="daily" else 370
+    first=today-dt.timedelta(days=cap)
+    last=today-dt.timedelta(days=1)
+    lo,hi=(first-EPOCH).days*1440,(today-EPOCH).days*1440
+    segment=INDEX_SEGMENTS[instrument]
+    with pool.transaction() as c:
+        c.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        c.exec_driver_sql("SET LOCAL statement_timeout = '4s'")
+        review=calendar_rows(c,first.isoformat(),last.isoformat())
+        # Uniqueness of (instrument,source,minute), 375 distinct keys and
+        # exact endpoints together prove the contiguous regular session.
+        rows=c.execute(text("""SELECT minute/1440 AS day_index,count(*) AS observed,min(minute) AS first,max(minute) AS last,
+               (array_agg(open ORDER BY minute))[1] AS open,max(high) AS high,min(low) AS low,
+               (array_agg(close ORDER BY minute DESC))[1] AS close,
+               CASE WHEN count(volume)=count(*) THEN sum(volume) END AS volume
+            FROM gb_market.index_minute_bars
+            WHERE instrument=:i AND source=:s AND minute>=:lo AND minute<:hi
+            GROUP BY minute/1440 ORDER BY minute/1440"""),
+            dict(i=instrument,s=SOURCE,lo=lo,hi=hi)).mappings().all()
+    calendar={day:reviewed_calendar_day(review,lane,day) for lane,day in review if lane==segment}
+    daily, rejected = [], {}
+    by_day={r["day_index"]:r for r in rows}
+    for index in range(lo//1440,hi//1440):
+        day=EPOCH+dt.timedelta(days=index); key=day.isoformat()
+        reviewed=calendar.get(key)
+        obs=by_day.get(index)
+        if not reviewed or not reviewed["source_review"]:
+            rejected[key]="calendar_unknown";continue
+        if reviewed["status"]=="closed" and not obs:
+            continue
+        if reviewed["status"]!="open" or reviewed["spans"]!=[[555,930]]:
+            rejected[key]="not_reviewed_regular_session";continue
+        base=index*1440
+        if not obs or (obs["observed"],obs["first"],obs["last"])!=(375,base+555,base+929):
+            rejected[key]="minute_grid_incomplete";continue
+        daily.append(dict(day=key,**{k:str(obs[k]) if obs[k] is not None else None
+                    for k in ("open","high","low","close","volume")},
+                    period_start=key,period_end=(day+dt.timedelta(days=1)).isoformat(),
+                    coverage_state="complete_reviewed_minutes",expected_minutes=375,source_bars=375,
+                    price_basis="stored_index_spot",fetched_at=None,
+                    calendar_evidence_sha256=canonical(reviewed)[1]))
+    if timeframe=="daily":
+        complete=daily
+        cutoff=max((key for key in rejected if daily and key<daily[-1]["day"]),default="")
+        contiguous=[r for r in daily if r["day"]>cutoff]
+        status=dict(completed=len(complete),current_period_excluded=True,end_exclusive=True)
+    else:
+        # When irregular/unknown/missing days exist, the exact per-day
+        # observations cannot match the period's required reviewed date set.
+        safe_calendar={day:r for day,r in calendar.items() if rejected.get(day)!="not_reviewed_regular_session"}
+        complete,status=completed_periods(daily,safe_calendar,timeframe,today)
+        contiguous=contiguous_period_suffix(complete)
+    research=contiguous[-window:]
+    status.update(continuous_observations=len(contiguous),period_history_calendar_days=cap,
+                  rejected_day_counts={reason:sum(v==reason for v in rejected.values()) for reason in sorted(set(rejected.values()))},
+                  current_period_excluded=True)
+    result=dict(exchange="INDEX",symbol=instrument,instrument_key=instrument,source=SOURCE,timeframe=timeframe,window=window,
+                chart_periods=complete[-window:],bars=research,period_quality=status,status="stored_history" if complete else "no_proven_period",
+                live=False,execution_eligible=False,as_of=research[-1]["day"] if research else None,
+                calendar_scope="regular_reviewed_sessions_only",provider_verified=False,acquired_at_available=False,
+                technical=summarize(research),time=time_cycles(research,timeframe))
+    return dict(result,evidence_sha256=canonical(result)[1])
+
 
 def setup_scan_minutes(pool,instrument,start,end):
     """Read only the exact stored instrument and closed date window; never fill gaps."""
     if instrument not in INSTRUMENTS or type(start) is not dt.date or type(end) is not dt.date or not 0<=(end-start).days<7:
         raise ValueError("invalid setup scan archive scope")
+    if end>=dt.datetime.now(IST).date():
+        raise ValueError("setup scan requires a closed date window")
     if pool is None:
         from desk_auth import Denied
         raise Denied("market_service_unavailable")

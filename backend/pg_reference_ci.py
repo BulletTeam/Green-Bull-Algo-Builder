@@ -132,6 +132,7 @@ def exercise_reference(pools,root):
             assert c.post("/api/auth/logout",json={}).status_code==200
     print("MARKET REFERENCE PASS: immutable calendar/actions/membership, actual gap classification, receipts and owner-only reads",flush=True)
     exercise_universe_identity(pools)
+    exercise_action_report_pages(pools,root)
 
 
 def exercise_universe_snapshot(pools,root):
@@ -314,7 +315,78 @@ def exercise_a02_acquisition(pools,root):
                 closed=c.post(route,json=dict(first='2026-01-15',last='2026-01-16',isins=[],indices=['N50'])).json()['items'][0]['days']
                 assert closed[0]['expected_minutes']==0 and closed[1]['expected_minutes'] is None
             assert c.post('/api/auth/logout',json={}).status_code==200
+    exercise_yahoo_history(pools)
     print('A02 ACQUISITION PASS: canonical ingestion, exact calendar, central watermark, guard and authenticated inspector',flush=True)
+
+
+def exercise_yahoo_history(pools):
+    """Replay a recorded maximum Yahoo response against the full recorded NSE membership."""
+    import gzip
+    from contextlib import contextmanager
+    from pathlib import Path
+    from test_reference_coverage import refresh_fixture
+    from test_yahoo_history_archive import recording
+    from gb_backend.database import pg_market as pg
+
+    data=recording()
+    isin,symbol=data["isin"],data["symbol"]
+    raw=gzip.decompress((Path(__file__).parent/"fixtures/gb_01_02/EQUITY_L_2026-12-07.csv.gz").read_bytes())
+    acquired=dt.datetime.fromisoformat(data["rows"][0][-1])
+    day=acquired.astimezone(pg.IST).date()
+    with pools["ingest"].transaction() as conn:
+        outer=conn.begin_nested()
+        try:
+            class ArchiveTransaction:
+                service="ingest"
+                @contextmanager
+                def transaction(self):
+                    with conn.begin_nested():
+                        yield conn
+            pool=ArchiveTransaction()
+            with sqlite3.connect(":memory:") as cache:
+                cache.executescript(SCHEMA)
+                assert refresh_fixture(cache,raw,"2026-12-07",pool)==2651
+            def publish():
+                return pg.publish_yahoo_rows(pool,isin,symbol,data["rows"],json.dumps(data["request"]),lambda:None)
+            def status():
+                return pg.yahoo_history_coverage(conn,day)
+            assert status()["instruments"]==2651
+            initial=status()["counts"]["missing_max"]
+            interrupted=publish()
+            assert next(interrupted)==248
+            interrupted.close()
+            assert not pg.yahoo_acquisition_state(pool,isin,symbol,day)["full"]
+            assert status()["counts"]["missing_max"]==initial
+            assert sum(publish())==sum(publish())==len(data["rows"])
+            receipts=conn.execute(text("""SELECT scope FROM gb_market.sync_run_receipts
+                WHERE scope->>'kind'='yahoo_response' AND scope->>'isin'=:isin"""),dict(isin=isin)).scalars().all()
+            assert len(receipts)==1
+            manifest=receipts[0]
+            batches=conn.execute(text("""SELECT sum(observation_count) FROM gb_market.import_batches
+                WHERE digest=ANY(:ids) AND kind='daily'"""),dict(ids=manifest["batch_digests"])).scalar_one()
+            assert batches==manifest["rows"]==634 and len(manifest["batch_digests"])==3
+            assert (manifest["first"],manifest["last"])==("2024-05-15","2026-12-04")
+            assert pg.yahoo_acquisition_state(pool,isin,symbol,day)["last"]=="2026-12-04"
+            assert not pg.yahoo_acquisition_state(pool,isin,symbol+"-OTHER",day)["full"]
+            assert status()["counts"]["missing_max"]==initial-1 and status()["with_max_response"]>=1
+            assert pg.yahoo_history_coverage(conn,day+dt.timedelta(days=1))["counts"]["stale_acquisition"]>=1
+            identity=pg.instrument(isin,symbol)["instrument_id"]
+            page=pg.instrument_history(pool,identity,daily_limit=250)
+            items=page["daily_observations"]
+            while page["daily_next"]:
+                page=pg.instrument_history(pool,identity,daily_after=page["daily_next"],daily_limit=250)
+                items.extend(page["daily_observations"])
+            assert len(items)==634
+            for item,source in zip(items,data["rows"]):
+                assert (item["trade_day"],item["price_basis"])==(source[1],"auto_adjust_false")
+                assert item["close"]==str(pg.price(source[6])) and item["volume"]==source[7]
+                assert item["adjusted_close"]==str(pg.price(source[8]))
+            pg.record_yahoo_attempt(pool,isin,symbol,data["request"],None,dt.datetime.now(dt.timezone.utc),
+                                    "failed",0,"TimeoutError")
+            assert status()["counts"]["failed"]>=1 and status()["with_max_response"]>=1
+        finally:
+            outer.rollback()
+    print("YAHOO ARCHIVE PASS: 634 recorded days, 3 durable batches, 2651 NSE members",flush=True)
 
 
 def exercise_spot_acquisition(pools,root):
@@ -389,7 +461,7 @@ def exercise_a03_calendar(pools,root):
     raw=(Path(__file__).parent/'reference_data/nse_reviewed_sessions.csv').read_bytes()
     first=load_official_calendar(ingest,raw)
     second=load_official_calendar(ingest,raw)
-    assert len(first)==3 and all(x['state']=='imported' for x in first)
+    assert len(first)==6 and all(x['state']=='imported' for x in first)
     assert all(x['state']=='already_imported' for x in second)
     with reader.transaction() as c:
         count=c.execute(text('SELECT count(*) FROM gb_market.reviewed_session_sources')).scalar_one()
@@ -402,6 +474,17 @@ def exercise_a03_calendar(pools,root):
         holiday=reviewed_calendar_day(inspector.calendar_rows(c,'2026-01-15','2026-01-16'),'NSE_EQ','2026-01-15')
         assert holiday['status']=='closed' and holiday['source_review']['valid_through']=='2026-01-15'
         assert reviewed_calendar_day(rows,'NSE_EQ','2024-03-03')['status']=='unknown'
+        for segment in ('NSE_EQ','NSE_FNO'):
+            for day in ('2021-11-04','2022-10-24','2023-11-12'):
+                historical=reviewed_calendar_day(inspector.calendar_rows(c,day,day),segment,day)
+                assert historical['status']=='open' and historical['spans']==[[1095,1155]]
+                assert historical['source_review']['valid_from']==historical['source_review']['valid_through']==day
+                assert historical['source_url'].startswith('https://nsearchives.nseindia.com/content/circulars/')
+            for day in ('2022-03-18','2023-03-07'):
+                historical=reviewed_calendar_day(inspector.calendar_rows(c,day,day),segment,day)
+                assert historical['status']=='closed' and historical['spans']==[]
+            for day in ('2020-01-27','2023-06-28','2023-06-29'):
+                assert reviewed_calendar_day(inspector.calendar_rows(c,day,day),segment,day)['status']=='unknown'
     for pool in (reader,ingest):
         try:
             with pool.transaction() as c:c.execute(text('DELETE FROM gb_market.reviewed_session_sources'))
@@ -511,3 +594,129 @@ def exercise_universe_identity(pools):
             else:raise AssertionError('closed listing interval rewritten')
         finally:outer.rollback()
     print('GB-01-01 RUN2 PASS: exact snapshot replay, ISIN rename, absence, relisting, metadata, historical prices and reader isolation',flush=True)
+
+
+def exercise_equity_events(pools,root,auth,owner_token,trader_token):
+    """Disposable real-PG fixture: extraction, evidence, replay, owner gate and ACLs."""
+    from pathlib import Path
+    from zoneinfo import ZoneInfo
+    from desk_auth import Denied
+    from gb_backend.database.pg_market import instrument
+    from gb_backend.database.reference_event_plans import event_plan,validate_event_plan
+    from gb_backend.database.reference_event_store import apply_event_plan
+    from gb_backend.database.reference_event_reader import owner_event_search
+    ingest,reader=pools['ingest'],pools['reader']
+    now=dt.datetime.now(dt.timezone.utc)
+    stamp=now-dt.timedelta(days=1)
+    day=stamp.astimezone(ZoneInfo('Asia/Kolkata')).date()
+    fiscal=(day-dt.timedelta(days=40)).isoformat()
+    upcoming=(day+dt.timedelta(days=7)).isoformat()
+    dividend=(day+dt.timedelta(days=5)).isoformat()
+    suffix=uuid.uuid4().hex[:6].upper()
+    isin='INEEVT'+suffix
+    ident=instrument(isin,'EVT'+suffix)
+    instrument_id=uuid.UUID(ident['instrument_id'])
+    path=Path(root)/('equity-events-'+suffix+'.db')
+    raw=json.dumps({'Earnings Date':[upcoming,upcoming],'Ex-Dividend Date':dividend})
+    history=json.dumps(dict(index=[fiscal],columns=['epsActual'],data=[[12.5]]))
+    with sqlite3.connect(path) as c:
+        c.executescript(SCHEMA)
+        for dataset,payload in (('calendar',raw),('earnings_history',history)):
+            c.execute('INSERT INTO snapshots VALUES(?,?,?,?,?,?)',
+                      (isin,dataset,day.isoformat(),'yahoo',payload,stamp.isoformat()))
+            c.execute('INSERT INTO sync_state VALUES(?,?,?,?,?,?)',
+                      (isin,dataset,stamp.isoformat(),stamp.isoformat(),'ok',''))
+    with ingest.transaction() as c:
+        c.execute(text("""INSERT INTO gb_market.instruments
+             (instrument_id,exchange,canonical_key,symbol,isin)
+             VALUES(:instrument_id,:exchange,:canonical_key,:symbol,:isin)"""),
+             dict(ident,instrument_id=instrument_id))
+    plan=event_plan(path,isin,now=now)
+    digest=validate_event_plan(plan,now=now)
+    check_failure(lambda:apply_event_plan(ingest,plan,'0'*64,now=now))
+    check_failure(lambda:apply_event_plan(reader,plan,digest,now=now))
+    result=apply_event_plan(ingest,plan,digest,now=now)
+    assert result['state']=='imported' and result['inserted_observations']==3
+    replay=apply_event_plan(ingest,plan,digest,now=now)
+    assert replay['state']=='already_imported' and replay['inserted_observations']==0
+    query=dict(instrument_id=str(instrument_id),first=fiscal,last=upcoming,category='earnings',limit=1)
+    for token in ('not-a-valid-session',trader_token):
+        try:owner_event_search(auth,token,query)
+        except Denied:pass
+        else:raise AssertionError('non-owner obtained event evidence')
+    page=owner_event_search(auth,owner_token,query)
+    assert page['coverage']==dict(earnings_history='available',calendar='available',announcements='missing')
+    assert page['observations'][0]['date_kind']=='fiscal_period_end'
+    assert page['observations'][0]['raw_payload']==history and page['next']
+    next_page=owner_event_search(auth,owner_token,dict(query,after=page['next']))
+    assert next_page['observations'][0]['date_kind']=='expected_earnings_date'
+    assert next_page['observations'][0]['raw_payload']==raw and next_page['next'] is None
+    events=owner_event_search(auth,owner_token,dict(query,category='event'))
+    assert len(events['observations'])==1 and events['observations'][0]['event_day']==dividend
+    announcements=owner_event_search(auth,owner_token,dict(query,category='announcement'))
+    assert announcements['observations']==[] and announcements['coverage']['announcements']=='missing'
+    assert not announcements['exchange_announcements_verified']
+    for role,statements in ((reader,("DELETE FROM gb_market.equity_event_observations WHERE false",
+                                     "UPDATE gb_market.equity_event_imports SET observation_count=0 WHERE false",
+                                     "INSERT INTO gb_market.equity_event_imports SELECT * FROM gb_market.equity_event_imports WHERE false")),
+                            (ingest,("UPDATE gb_market.equity_event_observations SET raw_payload='{}' WHERE false",
+                                     "DELETE FROM gb_market.equity_event_imports WHERE false",
+                                     "TRUNCATE gb_market.equity_event_observations"))):
+        for statement in statements:
+            try:
+                with role.transaction() as c:c.execute(text(statement))
+            except DBAPIError as exc:assert exc.orig.sqlstate in ('42501','25006','55000')
+            else:raise AssertionError('event evidence mutation allowed')
+    with sqlite3.connect(path) as c:
+        c.execute("UPDATE sync_state SET status='error' WHERE dataset='calendar'")
+    later=dt.datetime.now(dt.timezone.utc)
+    failed_plan=event_plan(path,isin,now=later)
+    failed=apply_event_plan(ingest,failed_plan,validate_event_plan(failed_plan,now=later),now=later)
+    assert failed['inserted_observations']==0 and failed['coverage']['calendar']=='failed'
+    current=owner_event_search(auth,owner_token,dict(query,category=None,limit=20))
+    assert len(current['observations'])==3 and current['coverage']['calendar']=='failed'
+    print('GB-01-08 EVENT PASS: actual PG raw evidence, replay, owner isolation, category/date filters, immutable roles, failure coverage',flush=True)
+
+
+
+def exercise_action_report_pages(pools,root):
+    """A paged reviewed report cannot be rebound to another source or cursor."""
+    from contextlib import closing
+    from copy import deepcopy
+
+    path=root/"reviewed-action-page-fixture.db"
+    raw=(b"SYMBOL,SERIES,PURPOSE,EX-DATE,RECORD DATE\n"
+         b"PAGEDFIX,EQ,Dividend,05-Jan-2026,06-Jan-2026\n"
+         b"PAGEDFIX,EQ,Bonus,06-Jan-2026,07-Jan-2026\n")
+    with closing(actions_connect(path)) as conn:
+        assert import_actions(conn,raw,ACTIONS)==2
+    first=plans.actions_plan(path,limit=1)
+    last=plans.actions_plan(path,after=first["next"],limit=1)
+    ingest,reader=pools["ingest"],pools["reader"]
+    def apply(plan):
+        return store.apply_reference(ingest,plan,plans.report(plan)["sha256"])
+    assert apply(first)["state"]=="imported"
+    assert apply(first)["state"]=="already_imported"
+    key=first["observations"][0]["report_digest"]
+    wrong=deepcopy(last)
+    wrong["observations"][0]["source_url"]="https://www.nseindia.com/companies-listing"
+    skipped=deepcopy(last)
+    selected=last["observations"][0]
+    skipped["scope"]["after"]=[selected["report_digest"],selected["event_digest"]]
+    for candidate,reason in ((wrong,"action report acquisition conflict"),(skipped,"action page order or cursor mismatch")):
+        try:apply(candidate)
+        except ValueError as exc:assert reason in str(exc),str(exc)
+        else:raise AssertionError("Invalid action page accepted")
+        with reader.transaction() as c:
+            assert c.execute(text("SELECT count(*) FROM gb_market.action_report_observations WHERE report_digest=:r"),
+                             {"r":key}).scalar_one()==1
+            assert not c.execute(text("SELECT 1 FROM gb_market.reference_batches WHERE digest=:d"),
+                                 {"d":plans.report(candidate)["sha256"]}).scalar()
+    assert apply(last)["state"]=="imported"
+    with reader.transaction() as c:
+        rows=c.execute(text("""SELECT event_digest,source_url,raw_payload
+                               FROM gb_market.action_report_observations
+                               WHERE report_digest=:r ORDER BY event_digest"""),{"r":key}).all()
+    collected=first["observations"]+last["observations"]
+    assert [tuple(r) for r in rows]==[(r["event_digest"],ACTIONS,r["raw_payload"]) for r in collected]
+    print("REVIEWED ACTION PAGES PASS: provenance conflict rollback, exact keyset and immutable receipts",flush=True)

@@ -26,6 +26,8 @@ def contract_view(D, ct):
 def case_entry_signals(G,cs,B,ent,*,delay=0,premium=False):
     """Restrict entries only; preserve legacy premium triggers if no window."""
     emod=B.e%1440
+    if B.n==0:return np.zeros(0,dtype=bool)
+    if type(delay) is not int or delay<0:raise ValueError("Invalid entry fill delay")
     first=np.r_[True,B.day[1:]!=B.day[:-1]]
     explicit=bool(cs.get("entry_end") or cs.get("entry_start"))
     trig=cs["trigger"] if not premium or explicit else "cond"
@@ -43,20 +45,30 @@ def case_entry_signals(G,cs,B,ent,*,delay=0,premium=False):
             prev[first]=False
             sig=ent&~prev
     mask=sig&(emod>=start)&(emod<=end)
+    # Even legacy setups without a Case-specific cutoff cannot open on/after
+    # square-off as a result of modeled delay or incomplete observations.
+    mask &= (emod+delay<entry_window_minute(G["sqoff"]))
     if cs.get("entry_end"):
         mask &= (emod+delay<=end)
     return mask
+
+
+def premium_backtest_cases(st):
+    # A premium signal belongs to one contract. Do not silently execute the
+    # primary leg of an unsupported basket and report it as tested.
+    return [(i,c) for i,c in enumerate(st["cases"]) if c["on"] and len(c["legs"])==1]
 
 
 def prem_signals(D, st, exset):
     """প্রতিটা কন্ট্র্যাক্টের প্রিমিয়াম চার্টে সিগন্যাল/এক্সিট সময় বের করে (ছোট অ্যারে হিসেবে ক্যাশ হয়)"""
     G = st["general"]
     ck = json.dumps([G["tf"], G["fresh"], G["win_from"], G["win_to"], st["ind"],
-                     G["sqoff"], [[c["opt"], c["on"], c["trigger"], c["entry_time"], c["entry_start"], c["entry_end"], c["entry"], c["exit"]] for c in st["cases"]]], sort_keys=True)
+                     G["sqoff"], [[c["opt"], c["on"], len(c["legs"]), c["trigger"], c["entry_time"], c["entry_start"], c["entry_end"], c["entry"], c["exit"]] for c in st["cases"]]], sort_keys=True)
     pc = D.__dict__.setdefault("_pc", {})
     store = pc.setdefault(ck, {})
     if len(pc) > 3:
         pc.pop(next(iter(pc)))
+    cases=premium_backtest_cases(st)
     for (ex, typ, stk), ct in D.opt.items():
         if ex not in exset or (ex, typ, stk) in store:
             continue
@@ -64,8 +76,8 @@ def prem_signals(D, st, exset):
         V = contract_view(D, ct)
         if len(V.t) > 5:
             S, B = compute_sources(V, G["tf"], st["ind"])
-            for ci, cs in enumerate(st["cases"]):
-                if not cs["on"] or cs["opt"] != typ:
+            for ci, cs in cases:
+                if cs["opt"] != typ:
                     continue
                 ent = eval_cond(S, cs["entry"], B.n)
                 ent = case_entry_signals(G,cs,B,ent,premium=True)
@@ -113,6 +125,59 @@ def partial_target_plan(tg,L,raw_e,side,sl0,tp):
     return books
 
 
+def single_leg_size(G, prior_realized, raw_entry, side, stop_mode, stop_value, lot):
+    """Whole-lot model size. Risk mode uses exact nominal stop distance.
+
+    Excludes gap risk, fees, slippage and broker margin; not a live risk
+    authorization. Invalid or insufficient budget produces no model entry.
+    Fixed mode preserves explicitly configured quantity.
+    """
+    from fractions import Fraction
+
+    def number(v):
+        if isinstance(v, bool):
+            raise ValueError("Boolean sizing input")
+        return Fraction(str(v))
+
+    try:
+        lots = number(G["lots"])
+        units = number(lot)
+        entry = number(raw_entry)
+        if lots <= 0 or lots.denominator != 1 or units <= 0 or units.denominator != 1 or entry <= 0:
+            return 0, "invalid_sizing_input"
+        mode = G["size_mode"]
+        if mode == "fixed":
+            return int(lots), None
+        capital = number(G["capital"])
+        maximum = number(G["max_lots"])
+        equity = capital + number(prior_realized)
+        if capital <= 0 or maximum <= 0 or maximum.denominator != 1:
+            return 0, "invalid_sizing_input"
+        if equity <= 0:
+            return 0, "capital_exhausted"
+        if mode == "compound":
+            result = min(int(maximum), (lots * equity) // capital)
+        elif mode == "risk":
+            if stop_mode not in ("pct", "pts"):
+                return 0, "risk_stop_required"
+            risk_pct, stop = number(G["risk_pct"]), number(stop_value)
+            if not 0 < risk_pct <= 100 or stop <= 0 or side not in (1, -1):
+                return 0, "invalid_sizing_input"
+            distance = entry * stop / 100 if stop_mode == "pct" else stop
+            stop_price = entry - side * distance
+            if side == 1:
+                stop_price = max(Fraction(1, 20), stop_price)
+            distance = (entry - stop_price) * side
+            if distance <= 0 or stop_price <= 0:
+                return 0, "risk_stop_required"
+            result = min(int(maximum), (equity * risk_pct / 100) // (distance * units))
+        else:
+            return 0, "invalid_sizing_input"
+        return (result, None) if result > 0 else (0, "risk_budget_below_one_lot" if mode == "risk" else "equity_below_one_lot")
+    except (ValueError, TypeError, ZeroDivisionError, KeyError, OverflowError):
+        return 0, "invalid_sizing_input"
+
+
 def evaluate_leg_trade(cs, xs, ct, j, te, day_end, lot, G, size_state, now, sq, slip, sl_first,
                        *, confirmed_entry=None, confirmed_targets=None):
     """Shared single-leg exit evaluator. Normal path is the existing model.
@@ -154,12 +219,9 @@ def evaluate_leg_trade(cs, xs, ct, j, te, day_end, lot, G, size_state, now, sq, 
     if review:
         L=confirmed_entry[1]//lot
     else:
-        L = G["lots"]
-        _cur = max(G["capital"] + size_state["cum"], 0.2 * G["capital"])
-        if G["size_mode"] == "compound":
-            L = max(1, min(G["max_lots"], int(G["lots"] * _cur / G["capital"])))
-        elif G["size_mode"] == "risk" and sl0 is not None and abs(raw_e - sl0) * lot > 0:
-            L = max(1, min(G["max_lots"], int(_cur * G["risk_pct"] / 100.0 // (abs(raw_e - sl0) * lot))))
+        L, sizing_reason = single_leg_size(G, size_state["cum"], raw_e, side, sm, sv, lot)
+        if sizing_reason:
+            return dict(state=sizing_reason, quantity=0)
     tg = cs.get("tg", {})
     books = partial_target_plan(tg,L,raw_e,side,sl0,tp)
     # The model path is unchanged. Review replays only actual attributed fills;
@@ -400,7 +462,7 @@ def evaluate_leg_trade(cs, xs, ct, j, te, day_end, lot, G, size_state, now, sq, 
                 risk=float(abs(raw_e - sl0) * qty) if sl0 is not None else None,
                 ret=float((exit_eff - entry_eff) * side / entry_eff * 100) if entry_eff else 0.0)
 
-def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=None):
+def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=None, closed_rule_observations=None):
     st = norm_settings(raw)
     G = st["general"]
     PM = G.get("chart") == "prem"
@@ -429,6 +491,17 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
         if ent is None and cs["trigger"]!="time":
             continue
         sg_ = case_entry_signals(G,cs,B,ent,delay=G["delay"]*int(D.base))
+        # Optional inert audit sink: capture the rule's completed candle before
+        # contract selection, fill delay, or a model/broker order can occur.
+        if (type(closed_rule_observations) is list and type(now) is int
+                and getattr(D,"_strict_paper",False) is True and int(D.base)==1):
+            eligible=np.flatnonzero(sg_ & B.coverage_complete & (B.day==now//1440)
+                                    & (B.anchor_end<=now) & (B.anchor_end==B.e)
+                                    & ((B.anchor_end-B.anchor_t)==B.tf))
+            for i in eligible[-128:]:
+                closed_rule_observations.append((ci,int(B.anchor_t[i]),int(B.anchor_end[i]),int(B.tf)))
+            del closed_rule_observations[:-128]
+
         ex = hit[1]
         xs = set(B.e[ex].tolist()) if ex is not None else set()
         (mcases if len(cs["legs"]) > 1 else cases).append((ci, cs, sg_, xs))
@@ -458,8 +531,8 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
     else:
         sk_f = {}
 
-    PS = prem_signals(D, st, {ex for _, ex in eligible}) if PM else None
-    pcases = [(ci, cs) for ci, cs in enumerate(st["cases"]) if cs["on"]] if PM else []
+    pcases=premium_backtest_cases(st) if PM else []
+    PS=prem_signals(D,st,{ex for _,ex in eligible}) if pcases else None
     skipped = {"ডেটা নেই (কন্ট্র্যাক্টে বার নেই)": 0, "স্ট্রাইক পাওয়া যায়নি": 0}
     skipped.update(sk_f)
     trades = []
@@ -601,6 +674,11 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
                 if not exact_lot:raise ValueError("Exact single-leg contract lot unavailable")
                 lot=int(exact_lot)
             r = evaluate_leg_trade(cs,xs,ct,j,te,day_end,lot,G,size_state,now,sq,slip,sl_first)
+            if "state" in r:
+                reason = r["state"]
+                skipped[reason] = skipped.get(reason, 0) + 1
+                cursor = te
+                continue
             entry_evidence=option_liquidity(D,key,min(te,int(ct[0][j])),r["qty"],lot,slip)
             exit_details=[]
             for event in r["exit_events"]:
@@ -629,8 +707,9 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
             if (G["day_loss"] > 0 and dpnl <= -G["day_loss"]) or (G["day_profit"] > 0 and dpnl >= G["day_profit"]):
                 break
 
-    if PM and any(c["on"] and len(c["legs"]) > 1 for c in st["cases"]):
-        skipped["প্রিমিয়াম-চার্ট মোডে মাল্টি-লেগ বাদ"] = 1
+    unsupported_baskets=sum(c["on"] and len(c["legs"])>1 for c in st["cases"]) if PM else 0
+    if unsupported_baskets:
+        skipped["প্রিমিয়াম-চার্ট মোডে মাল্টি-লেগ বাদ"]=unsupported_baskets
     for (ci, cs, sg, xs) in mcases:
         etimes = {}
         for d, ex in eligible:

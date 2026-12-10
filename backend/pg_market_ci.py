@@ -273,10 +273,68 @@ def exercise_market(pools,root):
         assert {f["metric"]:f["value"] for f in lab_data["financial"]}=={"pe":"12.5","debt_equity_percent":"0.0"}
         assert all(f["version"]==version and f["published_day"] is None for f in lab_data["financial"])
         assert lab_data["quality"]["observations"]==120 and not lab_data["live"] and not lab_data["execution_eligible"]
+        from gb_backend.ai.research_evidence import canonical as evidence_canonical
+        genesis=lab_data["trend_genesis"]
+        assert genesis["history_count"]==266 and len(genesis["channels"])==30
+        raw=genesis["source_history"]
+        restored=[{k:v for j,(k,v) in enumerate(zip(raw["columns"],values))
+                    if j not in raw["absent_columns"].get(str(i),[])} for i,values in enumerate(raw["rows"])]
+        assert evidence_canonical(restored)[1]==genesis["source_history_sha256"]
+        assert restored[-120:]==lab_data["bars"]
+        assert lab_data["fundamental_evidence"]["status"]=="historical_facts"
+        assert any(x["metric"]=="pe" and Decimal(x["value"])==Decimal("12.5")
+                   for x in lab_data["fundamental_evidence"]["valuations"])
+        assert sum(x["observations"] for x in lab_data["volume"]["direction_groups"])==120
+        assert sum(x["count"] for x in lab_data["time"]["seasonality"])==120
+        assert lab_data["volatility"]["risk"]["atr14"] is not None
+        assert lab_data["volatility"]["implied_volatility"] is None
+        assert len(lab_data["fusion"]["engine_states"])==5
+        assert len(evidence_canonical(lab_data)[0].encode())<524288
         engines=c.post('/api/workspace/labs/engines',json=dict(kind='stock',members=[dict(exchange='NSE',symbol='FIXTUREB',weight='1')],scope=dict(timeframe='daily',window=120)))
         assert engines.status_code==200,engines.text
         er=engines.json();assert er['items'][0]['source_evidence_sha256']==lab_data['evidence_sha256']
         assert er['items'][0]['financial']['groups']['info'] and not er['execution_eligible']
+        projected=er["items"][0]
+        assert projected["trend"]["genesis"]["source_history_sha256"]==genesis["source_history_sha256"]
+        assert projected["trend"]["genesis"]["source_history_in_canonical_report"]
+        assert "source_history" not in projected["trend"]["genesis"]
+        assert projected["financial"]["analysis"]==lab_data["fundamental_evidence"]
+        assert projected["cycle"]==lab_data["time"] and projected["regime"]==lab_data["volatility"]
+        assert projected["fusion"]==lab_data["fusion"]
+        print("DEEP RESEARCH ENGINES PASS: extended canonical history, thirty channels, financial periods, participation, cycle, regime, fusion and evidence digest",flush=True)
+        # Same canonical reader, no login/token or user-private records needed
+        # for the server's public stored-market sweep.
+        monitor=auth.make_research_monitor(batch=8)
+        auth.research_monitor=monitor
+        target=lab_data["instrument"]["id"]
+        try:
+            for _ in range(20):
+                monitor.cycle()
+                if monitor.snapshot([target])["completed_sweeps"]:break
+            first=monitor.snapshot([target])
+            assert first["completed_sweeps"]==1 and len(first["items"])==1,first
+            item=first["items"][0]
+            assert item["state"]=="checked" and item["result"]["report_sha256"]==lab_data["evidence_sha256"],item
+            assert item["result"]["history_count"]==266
+            assert item["result"]["engine_states"]==lab_data["fusion"]["engine_states"]
+            monitored=c.post('/api/workspace/labs/engines',json=dict(kind='stock',
+                members=[dict(exchange='NSE',symbol='FIXTUREB',weight='1')],scope=dict(timeframe='daily',window=120)))
+            assert monitored.status_code==200,monitored.text
+            receipt=monitored.json()
+            assert receipt["monitor"]["items"]==first["items"]
+            assert receipt["items"][0]["source_evidence_sha256"]==lab_data["evidence_sha256"]
+            assert not receipt["monitor"]["execution_eligible"] and not receipt["monitor"]["live"]
+            for _ in range(20):
+                monitor.cycle()
+                if monitor.snapshot([target])["completed_sweeps"]==2:break
+            repeat=monitor.snapshot([target])
+            assert repeat["completed_sweeps"]==2 and repeat["counters"]["unchanged"]>=1,repeat
+            assert repeat["items"][0]["source_sha256"]==item["source_sha256"]
+            print("CONTINUOUS RESEARCH PASS: canonical five-engine receipt, keyset sweep, unchanged evidence and authorized monitor projection",flush=True)
+        finally:
+            monitor.close()
+            del auth.research_monitor
+
         assert c.post('/api/workspace/labs/engines',json=dict(kind='options',members=[],scope=dict(timeframe='daily',window=120))).status_code==400
         eq=c.post('/api/workspace/labs/equation',json=dict(kind='portfolio',members=[dict(exchange='NSE',symbol='FIXTUREB',weight='1')],assumptions=dict(mode='linear',coefficients={'NSE:FIXTUREB':'2'},offset='1',solve_for=None,target=None)))
         assert eq.status_code==200,eq.text
@@ -432,6 +490,24 @@ def exercise_market(pools,root):
         assert saved.json()=={"revision":1,"layout":state}
         assert c.post(dock+"/save",json={"revision":0,"layout":state}).status_code==400
         assert c.get(dock+"/layout").json()==saved.json()
+        import base64
+        attachment_api=dock+"/attachments"
+        file_scope=dict(project_id=None,lab_id=lab_id,panel_id=state["labs"][0]["panels"][0]["id"])
+        file_body=dict(file_scope,revision=1,attachment_id=str(uuid4()),filename="evidence.txt",
+                       content_type="text/plain",data=base64.b64encode(b"fixture research evidence").decode())
+        attached=c.post(attachment_api+"/create",json=file_body)
+        assert attached.status_code==200,attached.text
+        meta=attached.json()
+        assert meta["size_bytes"]==25 and meta["layout_revision"]==1
+        assert c.post(attachment_api+"/create",json=file_body).json()==meta
+        assert c.post(attachment_api+"/create",json=dict(file_body,filename="changed.txt")).status_code==400
+        assert c.post(attachment_api+"/create",json=dict(file_body,attachment_id=str(uuid4()),revision=2)).status_code==400
+        assert c.post(attachment_api+"/create",json=dict(file_body,attachment_id=str(uuid4()),panel_id=state["labs"][0]["panels"][1]["id"])).status_code==404
+        assert c.post(attachment_api+"/list",json=file_scope).json()["items"]==[meta]
+        downloaded=c.post(attachment_api+"/read",json={"attachment_id":meta["attachment_id"]})
+        assert downloaded.status_code==200 and downloaded.json()["data"]==file_body["data"] and downloaded.json()["download_only"]
+        assert downloaded.headers["cache-control"]=="no-store"
+        assert c.post(attachment_api+"/create",json=dict(file_body,data="x"*360000)).status_code==413
         day=stored["report"]["bars"][-1]["day"]
         ds=c.post(dock+"/dataset",json={"report_id":stored["report_id"],"start":day,"end":day})
         assert ds.status_code==200,ds.text
@@ -464,6 +540,13 @@ def exercise_market(pools,root):
         assert c.post(dock+"/projects/save",json=named).status_code==400
         assert c.post(dock+"/projects/read",json={"project_id":pid}).json()==first.json()
         assert c.get(dock+"/projects").json()["items"][0]["project_id"]==pid
+        project_scope=dict(file_scope,project_id=pid)
+        project_file=dict(file_body,project_id=pid,attachment_id=str(uuid4()))
+        project_upload=c.post(attachment_api+"/create",json=project_file)
+        assert project_upload.status_code==200,project_upload.text
+        project_meta=project_upload.json()
+        assert c.post(attachment_api+"/list",json=project_scope).json()["items"]==[project_meta]
+        assert c.post(attachment_api+"/list",json=file_scope).json()["items"]==[meta]
         second=c.post(dock+"/projects/save",json={**named,"revision":1,"name":"Renamed research"})
         assert second.status_code==200 and second.json()["revision"]==2,second.text
         assert c.post(dock+"/projects/save",json={**named,"revision":1}).status_code==400
@@ -489,6 +572,10 @@ def exercise_market(pools,root):
         assert c.post(dock+"/projects/read",json={"project_id":pid}).status_code==404
         assert c.post(dock+"/projects/history",json={"project_id":pid}).status_code==404
         assert c.post(dock+"/projects/revision",json={"project_id":pid,"revision":1}).status_code==404
+        assert c.post(attachment_api+"/list",json=project_scope).json()["items"]==[]
+        assert c.post(attachment_api+"/read",json={"attachment_id":project_meta["attachment_id"]}).status_code==404
+        assert c.post(attachment_api+"/delete",json={"attachment_id":project_meta["attachment_id"],"sha256":project_meta["sha256"]}).status_code==404
+        assert c.post(attachment_api+"/create",json=project_file).status_code==400
         assert c.post(dock+"/sheet/snapshot",json=args).status_code==404
         assert c.post(dock+"/sheet/xlsx/export",json=args).status_code==404
         assert c.post(dock+"/dataset",json={"report_id":ds["report_id"],"start":day,"end":day}).status_code==404
@@ -496,6 +583,11 @@ def exercise_market(pools,root):
         assert c.post(dock+"/save",json={"revision":1,"layout":state}).status_code==400
         assert c.post("/api/auth/logout",json={}).status_code==200
         assert c.post("/api/auth/login",json={"username":"alice","password":"ci-fixture-password-123"}).status_code==200
+        assert c.post(attachment_api+"/read",json={"attachment_id":project_meta["attachment_id"]}).json()["layout_revision"]==1
+        assert c.post(attachment_api+"/delete",json={"attachment_id":project_meta["attachment_id"],"sha256":"0"*64}).status_code==404
+        assert c.post(attachment_api+"/delete",json={"attachment_id":project_meta["attachment_id"],"sha256":project_meta["sha256"]}).json()["deleted"]
+        assert c.post(attachment_api+"/read",json={"attachment_id":project_meta["attachment_id"]}).status_code==404
+        # Leave the default-layout attachment for the actual backup rehearsal.
         scan="/api/workspace/scans"
         strategy_scope="/api/workspace/strategies"
         setup=scan+"/strategy-setup"
@@ -634,9 +726,10 @@ def exercise_market(pools,root):
         assert c.post(lab,json={**selection,"owner_id":"other"}).status_code==400
         assert c.post(lab,json={**selection,"window":21}).status_code==400
         weekly=c.post(lab,json={**selection,"timeframe":"weekly","window":20}).json()
-        assert len(weekly["bars"])==20 and weekly["bars"][-1]["source_bars"]>0
+        assert weekly["bars"]==[] and weekly["period_quality"]["rejected"]
         missing=c.post(lab,json={**selection,"symbol":"MISSING"}).json()
         assert missing["financial"]==[] and missing["status"]=="catalog_unavailable"
+
 
         assert c.post("/api/auth/logout",json={}).status_code==200
         assert c.post(lab,json=selection).status_code==401
@@ -726,6 +819,7 @@ def exercise_market(pools,root):
         assert c.post('/api/workspace/labs/financial-history',json=dict(payload,through_day='9999-12-31')).status_code==400
         print('A03 FINANCIAL CUTOFF PASS: filing and acquisition, unknown statement dates, authenticated query',flush=True)
         assert c.post("/api/auth/logout",json={}).status_code==200
+    exercise_scoped_financial_import(pools)
     print("CENTRAL MARKET PASS: production SQLite schema, append-only OHLCV, exact retry, conflict rollback, coverage, owner-only HTTP",flush=True)
 
 
@@ -765,3 +859,150 @@ def exercise_universe_catalog(pool, identity, first, renamed, absent, relisted, 
     assert page['daily_next'] is not None
     next_page=instrument_history(pool,identity,daily_limit=1,daily_after=page['daily_next'])
     assert next_page['daily_observations']==history['daily_observations'][1:] and next_page['daily_next'] is None
+
+
+
+def exercise_scoped_financial_import(pools):
+    """Persist only exact financial scope and verify real archive cutoff and HTTP."""
+    from copy import deepcopy
+    from gb_backend.database.financial_facts import latest_facts
+    from gb_backend.database.pg_market import instrument
+
+    ingest,reader=pools["ingest"],pools["reader"]
+    isin="INE777Z01009"
+    identity=instrument(isin,"FIN-FIXTURE")
+    with ingest.transaction() as c:
+        c.execute(text("""INSERT INTO gb_market.instruments
+                          (instrument_id,exchange,canonical_key,symbol,isin)
+                          VALUES(:instrument_id,:exchange,:canonical_key,:symbol,:isin)"""),identity)
+
+    fact=dict(isin=isin,source="nse",dataset="ownership",metric="promoter_pct",
+              period="2025-03-31",published_day="2025-05-02",observed_at="2025-05-01T20:00:00+00:00",
+              value="0",unit="percent",version="a"*64)
+    approved=dict(version=1,kind="financial",instruments=[isin],start="2025-03-01",
+                  end="2025-03-31",observations=[fact])
+    wrong=deepcopy(approved)
+    wrong["observations"][0]["period"]="2025-04-01"
+    duplicated=deepcopy(approved)
+    duplicated["observations"].append(dict(fact,observed_at="2025-05-02T01:30:00+05:30"))
+    for candidate,reason in ((wrong,"Invalid financial import scope"),(duplicated,"Duplicate financial observation")):
+        checksum=report(candidate)["sha256"]
+        try:apply_plan(ingest,candidate,checksum)
+        except ValueError as exc:assert reason in str(exc),str(exc)
+        else:raise AssertionError("Out-of-scope or duplicate financial observation accepted")
+        with reader.transaction() as c:
+            assert not c.execute(text("SELECT 1 FROM gb_market.import_batches WHERE digest=:d"),{"d":checksum}).scalar()
+            assert not c.execute(text("SELECT 1 FROM gb_market.financial_facts WHERE instrument_id=:i"),
+                                 {"i":uuid.UUID(identity["instrument_id"])}).scalar()
+
+    checksum=report(approved)["sha256"]
+    assert apply_plan(ingest,approved,checksum)["state"]=="imported"
+    assert apply_plan(ingest,approved,checksum)["state"]=="already_imported"
+    with reader.transaction() as c:
+        key=uuid.UUID(identity["instrument_id"])
+        assert not latest_facts(c,key,through_day=date(2025,5,1))
+        (actual,)=latest_facts(c,key,through_day=date(2025,5,2))
+        assert actual["value"]=="0" and actual["published_day"]=="2025-05-02"
+
+    auth=PgIdentity(pools["identity"],pools["workspace"],market_reader=reader)
+    origin="https://desk.example"
+    with TestClient(create_app(None,origin,auth=auth),base_url=origin,headers={"Origin":origin}) as c:
+        endpoint="/api/workspace/labs/financial-history"
+        payload=dict(member=dict(exchange="NSE",symbol=identity["symbol"],weight="1"),through_day="2025-05-02")
+        assert c.post(endpoint,json=payload).status_code==401
+        assert c.post("/api/auth/login",json=dict(username="alice",password="ci-fixture-password-123")).status_code==200
+        response=c.post(endpoint,json=payload)
+        assert response.status_code==200,response.text
+        measured=response.json()
+        assert measured["snapshot_atomic"] and measured["through_day"]=="2025-05-02"
+        assert not measured["live"] and not measured["execution_eligible"]
+        assert c.post("/api/auth/logout",json={}).status_code==200
+    print("SCOPED FINANCIAL IMPORT PASS: hash-bound writes, UTC-equivalent duplicates, IST filing cutoff and atomic HTTP snapshot",flush=True)
+
+def exercise_calendar_chart(pools):
+    origin="https://desk.example"
+    auth=PgIdentity(pools["identity"],pools["workspace"],market_reader=pools["reader"])
+    with TestClient(create_app(None,origin,auth=auth),base_url=origin,headers={"Origin":origin}) as client:
+        scope=dict(symbol="PERIODFIXTURE",exchange="BSE",timeframe="monthly",window=20)
+        assert client.post("/api/workspace/research",json=scope).status_code==401
+        assert client.post("/api/auth/login",json=dict(username="alice",password="ci-fixture-password-123")).status_code==200
+        _exercise_calendar_chart(pools,client)
+
+
+def _exercise_calendar_chart(pools,client):
+    """Real authorized PG/HTTPS reads over controlled calendar/bars, no providers."""
+    from gb_backend.database.reference_plans import session_row,calendar_source_review,report
+    from gb_backend.database.reference_store import apply_reference
+    start,finish=date(2024,2,1),date(2024,4,1)
+    days=[start+timedelta(days=i) for i in range((finish-start).days)]
+    symbol,ident="PERIODFIXTURE",uuid.uuid4()
+    source="https://www.bseindia.com/calendar"
+    acquired="2024-04-01T08:00:00+00:00"
+    sessions=[]
+    ingest=pools["ingest"]
+    with ingest.transaction() as c:
+        c.execute(text("""INSERT INTO gb_market.instruments(instrument_id,exchange,canonical_key,symbol,isin)
+             VALUES(:i,'BSE','BSE:PERIODFIXTURE',:s,'INE123Z01001')"""),dict(i=ident,s=symbol))
+        for day in days:
+            opened=day.weekday()<5 and day!=date(2024,2,20)
+            key=day.isoformat()
+            row=session_row("BSE_EQ",key,"open" if opened else "closed",source,
+                            [("09:15","15:30",source)] if opened else [])
+            row["source_review"]=calendar_source_review(key,dict(fetched_at=acquired,valid_from=start.isoformat(),valid_through=days[-1].isoformat()))
+            sessions.append(row)
+            if not opened or day==date(2024,3,18):continue
+            c.execute(text("""INSERT INTO gb_market.daily_observations(instrument_id,trade_day,provider,observed_at,open,high,low,close,volume)
+                 VALUES(:i,:day,'yahoo',:at,100,115,90,110,25)"""),dict(i=ident,day=day,at=acquired))
+            c.execute(text("""INSERT INTO gb_market.daily_price_basis(instrument_id,trade_day,provider,observed_at,basis)
+                 VALUES(:i,:day,'yahoo',:at,'auto_adjust_false')"""),dict(i=ident,day=day,at=acquired))
+    plan=dict(version=1,kind="calendar",source="official_exchange_circular",
+              scope=dict(first=start.isoformat(),last=days[-1].isoformat()),observations=sessions)
+    assert apply_reference(ingest,plan,report(plan)["sha256"])["state"]=="imported"
+    member=dict(exchange="BSE",symbol=symbol)
+    history=client.post("/api/workspace/labs/data",json=dict(kind="stock",members=[dict(member,weight="1")],strategy=None))
+    assert history.status_code==200,history.text
+    chart=history.json()["results"][0]
+    assert chart["chart_period_quality"]["daily"]=="stored_observations_only"
+    assert [b["period_start"] for b in chart["chart_months"]]==["2024-02-01"]
+    feb=chart["chart_months"][0]
+    assert feb["period_end"]=="2024-03-01" and feb["day"]=="2024-02-29"
+    assert feb["source_bars"]==feb["expected_sessions"]==20 and feb["volume"]=="500"
+    assert (feb["open"],feb["high"],feb["low"],feb["close"])==("100.00000000","115.00000000","90.00000000","110.00000000")
+    assert chart["chart_period_quality"]["monthly"]["rejected"]==[dict(period_start="2024-03-01",reason="session_observations_mismatch")]
+    report=client.post("/api/workspace/research",json=dict(member,timeframe="monthly",window=20))
+    assert report.status_code==200,report.text
+    monthly=report.json()
+    assert monthly["bars"]==chart["chart_months"] and monthly["quality"]["observations"]==1
+    assert not monthly["live"] and not monthly["execution_eligible"]
+    weekly=client.post("/api/workspace/research",json=dict(member,timeframe="weekly",window=20)).json()
+    assert [w["period_start"] for w in weekly["bars"]]==["2024-03-25"]
+    assert weekly["period_quality"]["completed"]>len(weekly["bars"]) and weekly["period_quality"]["current_period_excluded"]
+    assert len(chart["chart_weeks"])==weekly["period_quality"]["completed"]
+    print("CALENDAR CHART PASS: daily observed vs reviewed week/month, leap date, explicit holiday, missing session, same scoped research bars",flush=True)
+    from gb_backend.database.pg_index_minutes import research_calendar_periods, EPOCH
+    with ingest.transaction() as c:
+        sql=text("""INSERT INTO gb_market.index_minute_bars(instrument,source,minute,open,high,low,close,volume)
+              SELECT 'SEN',:source,:base+m,100,115,90,110,0 FROM generate_series(555,:last) m""")
+        for row in sessions:
+            if row["status"]!="open":continue
+            key=date.fromisoformat(row["trade_day"])
+            base=(key-EPOCH).days*1440
+            c.execute(sql,dict(source="legacy_gb_spot",base=base,last=928 if key==date(2024,3,18) else 929))
+            if key==date(2024,3,18):
+                c.execute(sql,dict(source="upstox_spot",base=base,last=929))
+    today=date(2024,4,1)
+    reader=pools["reader"]
+    monthly=research_calendar_periods(reader,"SEN","monthly",20,today)
+    assert monthly["source"]=="legacy_gb_spot" and monthly["chart_periods"]==monthly["bars"]
+    assert [b["period_start"] for b in monthly["bars"]]==["2024-02-01"] and monthly["bars"][0]["source_bars"]==20
+    assert monthly["period_quality"]["rejected_day_counts"]["minute_grid_incomplete"]==1
+    assert monthly["technical"]["bar_count"]==1 and monthly["bars"][0]["fetched_at"] is None
+    daily=research_calendar_periods(reader,"SEN","daily",60,today)
+    assert all(b["source_bars"]==375 and b["expected_minutes"]==375 and b["fetched_at"] is None for b in daily["chart_periods"])
+    assert "2024-03-18" not in [b["day"] for b in daily["chart_periods"]]
+    assert daily["bars"][0]["day"]=="2024-03-19" and daily["as_of"]=="2024-03-29"
+    route="/api/workspace/research"
+    result=client.post(route,json=dict(symbol="SEN",exchange="INDEX",timeframe="monthly",window=20))
+    assert result.status_code==200 and not result.json()["live"] and not result.json()["execution_eligible"],result.text
+    assert client.post(route,json=dict(symbol="OPT:123",exchange="INDEX",timeframe="monthly",window=20)).status_code==400
+    print("INDEX CALENDAR CHART PASS: 375 exact legacy source minutes, no alternate fill, read-only and honest acquisition clock",flush=True)

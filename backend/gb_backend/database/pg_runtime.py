@@ -45,6 +45,21 @@ class RuntimePool:
                         FROM pg_roles WHERE rolname<>current_user AND pg_has_role(current_user,oid,'MEMBER')""")
                     if cur.fetchall()!=[(group,False,False,False,False,False,False)]:
                         raise DisconnectionError("Unexpected runtime role membership")
+                    # Membership alone does not prove inherited rights. A changed
+                    # database/table ACL must be fenced before returning a connection.
+                    other="gb_market" if db=="gb_core" else "gb_core"
+                    cur.execute("""SELECT
+                        pg_catalog.pg_has_role(current_user,CAST(%s AS name),'USAGE'),
+                        pg_catalog.has_database_privilege(current_user,current_database(),'CONNECT'),
+                        pg_catalog.has_database_privilege(current_user,current_database(),'CREATE'),
+                        pg_catalog.has_database_privilege(current_user,current_database(),'TEMP'),
+                        pg_catalog.has_database_privilege(current_user,CAST(%s AS name),'CONNECT'),
+                        pg_catalog.has_schema_privilege(current_user,'public','CREATE'),
+                        pg_catalog.has_table_privilege(current_user,'public.alembic_version',
+                            'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')""",(group,other))
+                    privileges=cur.fetchone()
+                    if privileges is None or tuple(privileges)!=(True,True,False,False,False,False,False):
+                        raise DisconnectionError("Unexpected runtime privilege")
                     # The runtime can read (never write) the migration revision.
                     # Refuse a partially upgraded or mismatched database.
                     cur.execute("SELECT version_num FROM public.alembic_version")
@@ -78,6 +93,13 @@ class RuntimePool:
         if self.service!="workspace" or not isinstance(trusted_uid,UUID):
             raise ValueError("Workspace requires a server-authenticated UUID")
         return self._transaction(trusted_uid)
+
+    def check_ready(self):
+        """Force the real checkout identity/schema guard without user data or writes."""
+        with self._engine.connect() as conn:
+            if conn.exec_driver_sql("SELECT 1").scalar_one()!=1:
+                raise RuntimeError("Runtime database readiness failed")
+        return True
 
     def dispose(self):
         self._engine.dispose()

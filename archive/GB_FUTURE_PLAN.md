@@ -1,4 +1,9 @@
 # GB AI V5 — The Ultimate Boss
+
+## Mandatory file-first development — owner directive (2026-12-06)
+
+All contributors must follow [AGENTS.md](AGENTS.md) and the dependency-ordered Project Tree file ledger in [EXECUTION_TREE.md](EXECUTION_TREE.md). Section/feature/page/batch headings are reference mappings, not implementation queues. Audit the full assigned file contract and dependencies read-only; **complete one file in one coherent pass, validate, commit and push it before writing the next file**. No scattered partial edits or routine revisits. Stop the active queue on a blocker; only documented integration regressions justify reopening. Respect other contributors' ownership and never overwrite their changes. Report verified completed files X/N after each task. Check [MASTER_BLUEPRINT.md](MASTER_BLUEPRINT.md) features only when all mapped files and end-to-end evidence are verified; section completion follows feature checks. Finish the assigned queue before final integration and merge. Existing CI, live safety and generated build requirements remain mandatory. Historical workflow descriptions below do not override this policy.
+
 ## Future development blueprint (owner-approved direction)
 
 **Status: FUTURE / DEFERRED — planning only.** Recorded 2026-12-06.

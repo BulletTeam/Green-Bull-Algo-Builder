@@ -6,14 +6,13 @@ SLOT_KEYS=("on","join","l","ls","op","r","rs","mul","num","group_open","group_cl
 
 
 def slot_definition(slot):
-    """Decimals remain strings across JavaScript JSON serialization."""
-    result=dict(on=bool(slot["on"]),join=str(slot["join"]),l=str(slot["l"]),
+    """Serialize exact groups and preserve decimal text in browser receipts."""
+    groups={key:slot.get(key,0) for key in ("group_open","group_close")}
+    if any(type(value) is not int or not 0<=value<=8 for value in groups.values()):
+        raise ValueError("invalid condition group boundary")
+    return dict(on=bool(slot["on"]),join=str(slot["join"]),l=str(slot["l"]),
                 ls=str(slot["ls"]),op=str(slot["op"]),r=str(slot["r"]),rs=str(slot["rs"]),
-                mul=str(slot["mul"]),num=str(slot["num"]))
-    # Preserve the exact parentheses in saved-strategy research receipts.
-    for key in ("group_open","group_close"):
-        if slot.get(key,0):result[key]=str(slot[key])
-    return result
+                mul=str(slot["mul"]),num=str(slot["num"]),**groups)
 
 
 def slot_supported(slot,available):

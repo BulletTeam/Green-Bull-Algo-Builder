@@ -44,5 +44,36 @@ class AuthTests(unittest.TestCase):
             store.logout(token)
             self.assertIsNone(store.sessions.resolve(token))
 
+    def test_session_owner_and_expiry_are_explicit(self):
+        from contextlib import closing
+        with tempfile.TemporaryDirectory() as tmp:
+            path=str(Path(tmp)/"auth.db")
+            store=core["AuthSessionStore"](path)
+            with patch("time.time",return_value=200):
+                for owner,ttl in (("   ",30),("alice",True),("alice",0),("alice",86401),("x"*129,30)):
+                    with self.subTest(owner=owner[:15],ttl=ttl),self.assertRaises(ValueError):
+                        store.issue(owner,ttl)
+                alice=store.issue("alice",30)
+                bob=store.issue("bob",30)
+                self.assertEqual((store.resolve(alice),store.resolve(bob)),("alice","bob"))
+                store.revoke_user("alice")
+                self.assertIsNone(store.resolve(alice))
+                self.assertEqual(store.resolve(bob),"bob")
+                with closing(sqlite3.connect(path)) as db,db:
+                    db.execute("UPDATE auth_sessions SET user_id=? WHERE digest=?",(" ",core["auth_session_digest"](bob)))
+                self.assertIsNone(store.resolve(bob))
+
+    def test_account_labels_cannot_create_ambiguous_owner(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            account=core["AuthAccountStore"](str(Path(tmp)/"auth.db"))
+            for uid in (" ","alice\n"," alice","alice\x00"):
+                self.assertIsNone(account.authenticate(uid,"fixture-password"))
+                with self.assertRaises(ValueError):account.provision(uid,"fixture-password")
+            alice="alice"
+            account.provision(alice,"fixture-password")
+            token=account.login(alice,"fixture-password")
+            self.assertEqual(account.sessions.resolve(token),alice)
+            self.assertIsNone(account.login("Alice","fixture-password"))
+
 if __name__ == "__main__":
     unittest.main()

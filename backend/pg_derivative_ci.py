@@ -129,6 +129,28 @@ def exercise_derivatives(pools,root):
     assert second["items"][0]["ts"]>opt["items"][-1]["ts"]
     assert reader.inspect(read,dict(scope,series_id=oc))["quality"]["observations"]==n
     reject(lambda:reader.bars(read,dict(scope,series_id=oc,as_of=cutoff,after=None)))
+    # The shared Builder now accepts the exact same PostgreSQL archive without
+    # materializing a SQLite mirror or implicitly selecting another provider.
+    from gb_backend.database.builder_history import read_dataset,load_builder_dataset
+    from gb_backend.database.pg_index_minutes import SOURCE,UPSTOX_SOURCE
+    dataset_request=dict(instrument="N50",first=FIRST,last=LAST,spot_source=SOURCE,option_archive="upstox_option")
+    raw,dataset=read_dataset(read,dataset_request)
+    assert dataset["spot_rows"]==750 and dataset["option_rows"]==n
+    assert dataset["option_contracts"]==1 and dataset["option_volume_precision_limited"]==1
+    assert dataset["dataset_sha256"]==digest(raw) and not dataset["execution_eligible"]
+    gb,loaded,receipt=load_builder_dataset(read,dataset_request)
+    assert receipt==dataset and loaded.base==1 and len(loaded.t)==750
+    k=(gb.day_int(LAST),"CE",26000.0)
+    assert loaded.opt[k][4][0]==102.5 and loaded.opt_contract_lot[k]==65
+    assert gb.np.isnan(loaded.opt_liq[k][0][0]) and gb.np.isnan(loaded.opt_liq[k][0][1])
+    assert gb.np.isnan(loaded.opt_liq[k][1][0])
+    missing=dict(dataset_request,spot_source=UPSTOX_SOURCE)
+    assert read_dataset(read,missing)[1]["state"]=="no_spot_history"
+    reject(lambda:load_builder_dataset(read,missing))
+    reject(lambda:read_dataset(ingest,dataset_request))
+    reject(lambda:read_dataset(read,dict(dataset_request,option_archive="dhan")))
+    assert read_dataset(read,dict(dataset_request,option_archive=None))[1]["option_rows"]==0
+    print("BUILDER HISTORY PASS: exact canonical PostgreSQL sources, shared engine input, unknown liquidity and no fallback",flush=True)
     # Existing historical pricing/OI/levels engine now reads the central
     # archive via the same API, not a parallel model implementation.
     from gb_backend.ai.derivative_research import historical_research
@@ -174,6 +196,12 @@ def exercise_derivatives(pools,root):
                 (key,wall(FIRST,m),premium,premium+100,premium-100,premium,10,oi if m!=558 else None)
                 for m in (555,556,558)])
             c.execute("INSERT INTO ostate VALUES(?,?,?,?)",(key,1,3,"2026-11-28T10:00:00"))
+        automatic_day=(dt.date.fromisoformat("2026-10-13")-plans.EPOCH).days*1440
+        c.execute("INSERT INTO contracts VALUES(?,?,?,?,?,?,?,?,?)",
+                  (3,"NSE_FO|91301|15-10-2026","N50","2026-10-15",26000,"CE",1,65,"FIXTURE NIFTY 26000 CE"))
+        c.executemany("INSERT INTO obars VALUES(?,?,?,?,?,?,?,?)",[
+            (3,automatic_day+m,10000,10100,9900,10000,500,1500) for m in range(555,930)])
+        c.execute("INSERT INTO ostate VALUES(3,1,375,?)",("2026-10-16T10:00:00",))
     paired_ids=[]
     for plan in pages(paired,"upstox_option"):
         assert store.apply_plan(ingest,plan,plans.report(plan)["sha256"])["state"]=="imported"
@@ -185,10 +213,16 @@ def exercise_derivatives(pools,root):
     origin="https://desk.example";base="/api/admin/data-center/derivatives"
     with TestClient(create_app(None,origin,auth=auth),base_url=origin,headers={"Origin":origin}) as c:
         assert c.get(base).status_code==401
+        history_inspect="/api/workspace/backtest/history/inspect"
+        assert c.post(history_inspect,json=dataset_request).status_code==401
         assert c.post("/api/workspace/labs/options/history/read",json=paired_request).status_code==401
         for name,status in (("alice",403),("owner",200)):
             assert c.post("/api/auth/login",json=dict(username=name,password="ci-fixture-password-123")).status_code==200
             assert c.get(base).status_code==status
+            history_receipt=c.post(history_inspect,json=dataset_request)
+            assert history_receipt.status_code==200,history_receipt.text
+            assert history_receipt.json()==dataset
+            assert c.post(history_inspect,json=dict(dataset_request,option_archive="dhan")).status_code==400
             history="/api/workspace/labs/options/history"
             assert c.post(history+"/expiries",json=dict(account_id=None,underlying="NIFTY",year=2026,month=11)).json()["expiries"]==[LAST]
             assert c.post(history+"/contracts",json=dict(account_id=None,underlying="NIFTY",expiry=LAST,prefix="26000",after=0)).json()["contracts"][0]["symbol"]==oc
@@ -223,4 +257,113 @@ def exercise_derivatives(pools,root):
                 assert c.post(base+"/catalog",json=dict(catalog_scope(),security_id="13")).status_code==400
             assert c.post("/api/auth/logout",json={}).status_code==200
     print("A3 EXACT PAIR PASS: canonical archive, authenticated synthetic/straddle, missing spot, selected OI and descriptive parity",flush=True)
+    exercise_dhan_option_receipts(pools)
+    exercise_automatic_saved_backtest(pools,root,paired)
     print("DERIVATIVE ARCHIVE PASS: exact provider identities, immutable revisions, null/OI provenance, bounded reads and owner authorization",flush=True)
+
+
+
+def exercise_automatic_saved_backtest(pools,root,archive):
+    """Actual saved revision, HTTPS authentication, PostgreSQL and shared evaluator."""
+    from broker_vault import load_key
+    from gb_backend.database.pg_index_minutes import SOURCE,apply_plan,report as spot_report
+
+    first="2026-10-13"
+    day=(dt.date.fromisoformat(first)-plans.EPOCH).days*1440
+    ingest=pools["ingest"]
+    calendar=dict(version=1,kind="calendar",source="reviewed_sqlite_sessions",
+                  scope=dict(first=first,last=first),observations=[
+                  session_row(segment,first,"open",URL,[("09:15","15:30",URL)])
+                  for segment in ("NSE_EQ","NSE_FNO")])
+    apply_reference(ingest,calendar,reference_report(calendar)["sha256"])
+    spot=dict(version=1,source=SOURCE,instrument="N50",first=first,last=first,rows=[
+        dict(minute=day+m,open="26000",high="26001",low="25999",close="26000",volume=100)
+        for m in range(555,930)])
+    assert apply_plan(ingest,spot,spot_report(spot)["sha256"])["state"]=="imported"
+    cursor=None
+    while True:
+        page,cursor=plans.read_page(archive,"upstox_option",first,first,cursor,200,
+                                   today=dt.date(2026,12,6),now=dt.datetime(2026,12,6,12,tzinfo=dt.timezone.utc))
+        if not page:break
+        assert store.apply_plan(ingest,page,plans.report(page)["sha256"])["state"]=="imported"
+        if cursor is None:break
+    auth=PgIdentity(pools["identity"],pools["workspace"],pools["account"],load_key(root/"runtime"),pools["reader"])
+    origin="https://desk.example"
+    app=create_app(None,origin,auth=auth)
+    with TestClient(app,base_url=origin,headers={"Origin":origin}) as alice:
+        login=alice.post("/api/auth/login",json={"username":"alice","password":"ci-fixture-password-123"})
+        assert login.status_code==200,login.text
+        saved=alice.post("/api/workspace/strategies/save",json={
+            "name":"Automatic archive fixture","instrument":"N50",
+            "settings":{"general":{"from":first,"to":first,"tf":1,"win_from":"09:15","win_to":"09:20","sqoff":"09:25"},
+                        "ind":{},"cases":[{"trigger":"time","entry_time":"09:16","action":"BUY","opt":"CE",
+                        "entry":[],"exit":[],"strike":{"mode":"offset","off":0},
+                        "sl":{"mode":"none"},"tp":{"mode":"none"},"time_stop":1}]}})
+        assert saved.status_code==200,saved.text
+        item=saved.json()
+        identity={k:item[k] for k in ("strategy_id","snapshot_hash")}
+        preflight=alice.post("/api/workspace/backtest/coverage",json=identity)
+        assert preflight.status_code==200,preflight.text
+        coverage=preflight.json()
+        assert (coverage["state"],coverage["through_date"],coverage["max_days"])==("verified",first,1),coverage
+        assert coverage["spot_source"]==SOURCE and coverage["covered_dates"]==[first]
+        params=dict(identity,days=1,coverage_token=coverage["coverage_token"])
+        oversized=alice.post("/api/workspace/backtest/saved",json=dict(params,days=2))
+        assert oversized.status_code==400 and oversized.json()["error"]=="backtest_duration_exceeds_archive",oversized.text
+        stale=alice.post("/api/workspace/backtest/saved",json=dict(params,coverage_token="0"*64))
+        assert stale.status_code==400 and stale.json()["error"]=="archive_coverage_changed",stale.text
+        r=alice.post("/api/workspace/backtest/saved",json=params)
+        assert r.status_code==200,r.text
+        result=r.json()
+        assert result["backtest_performed"] and result["result"]["trades"],result
+        assert result["dataset"]["scope"]["spot_source"]==SOURCE
+        assert result["dataset"]["scope"]["option_archive"]=="upstox_option"
+        assert result["dataset"]["calendar_verified"] and result["dataset"]["reviewed_spot_minutes"]==375
+        assert result["dataset"]["reviewed_open_dates"]==[first]
+        assert result["execution_eligible"] is False and result["live_orders_enabled"] is False
+        assert not alice.post("/api/workspace/backtest/saved",json={**params,"spot_source":SOURCE}).is_success
+        archived=alice.post("/api/workspace/strategies/archive",json={
+            "strategy_id":item["strategy_id"],"visibility_revision":item["visibility_revision"]})
+        assert archived.is_success,archived.text
+        assert alice.post("/api/workspace/backtest/saved",json=params).status_code==404
+    print("AUTOMATIC SAVED BACKTEST PASS: actual HTTPS, PostgreSQL, shared evaluator; forged and stale limits rejected",flush=True)
+
+
+def exercise_dhan_option_receipts(pools):
+    """Durable SQL proof for exact option-master append and as-of contracts."""
+    from test_derivative_archive import OptionStoreTests
+
+    fixture=OptionStoreTests()
+    fixture.setUp()
+    try:
+        ingest,read=pools["ingest"],pools["reader"]
+        latest=fixture.plan
+        series=fixture.series["series_id"]
+        first=deepcopy(latest)
+        first["scope"]["option_contract_evidence"]=fixture.entries[:1]
+        replacement=deepcopy(latest)
+        replacement["scope"]["option_contract_evidence"]=fixture.entries[1:]
+
+        def apply(plan):
+            return store.apply_plan(ingest,plan,plans.verify_plan(plan)["sha256"])
+
+        assert apply(first)["state"]=="imported"
+        reject(lambda:apply(replacement))
+        with read.transaction() as c:
+            n=c.execute(text("""SELECT count(*) FROM gb_market.derivative_batches
+                               WHERE series_id=:id"""),{"id":series}).scalar_one()
+            assert n==1,"rejected revision left a receipt"
+        assert apply(latest)["state"]=="imported"
+        assert apply(latest)["state"]=="already_imported"
+        first_instant=fixture.entries[0]["evidence"]["source"]["observed_at"]
+        old=reader.inspect(read,dict(series_id=series,first=FIRST,last=LAST,as_of=first_instant))
+        new=reader.inspect(read,dict(series_id=series,first=FIRST,last=LAST,as_of=None))
+        for receipt,expected in ((old,[65]),(new,[65,75])):
+            option=receipt["option_contract_evidence"]
+            verify_receipt(receipt)
+            assert option["state"]=="provider_master_observed"
+            assert [r["evidence"]["lot_size"] for r in option["items"]]==expected
+            assert not option["exchange_verified"] and not option["execution_eligible"]
+        print("DHAN EXACT OPTION RECEIPTS PASS: rejected replacement, idempotence and as-of lot evidence",flush=True)
+    finally:
+        fixture.doCleanups()

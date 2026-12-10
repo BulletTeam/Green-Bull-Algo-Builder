@@ -76,11 +76,15 @@ def next_expired_paper_run(c,owner,session_day,after=None):
     return None if row is None else dict(row)
 
 
-def shutdown_bound_paper_workers(auth):
-    """Drain only this service's existing Builder workers, preserving checkpoints."""
+def shutdown_bound_paper_workers(auth,*,timeout=5):
+    """Bound the drain without erasing another service's checkpoint or lease."""
     import sys
+    from time import monotonic
+    if type(timeout) not in (int,float) or not 0<=timeout<=60:
+        raise ValueError("invalid paper shutdown timeout")
     engine=sys.modules.get("algo_builder")
-    if engine is None:return
+    if engine is None:
+        return dict(state="not_running",pending_workers=0,live_orders_enabled=False)
     threads=[]
     with engine.PAPER_CONTROL:
         for slot in list(engine.REPLAY_SLOTS.values()):
@@ -91,13 +95,18 @@ def shutdown_bound_paper_workers(auth):
                 slot.update(shutdown=True,stop=True)
                 sess["_wake"].set()
                 threads.append(thread)
-    for thread in threads:thread.join()
+    limit=monotonic()+timeout
+    for thread in threads:
+        thread.join(max(0,limit-monotonic()))
+    remaining=sum(t.is_alive() for t in threads)
+    return dict(state="shutdown_pending" if remaining else "stopped",pending_workers=remaining,
+                live_orders_enabled=False)
 
 
-def recovery_candidate(c,owner,run_id,version):
+def recovery_candidate(c,owner,run_id,version,*,allow_owner_interrupt=False):
     """Read the private candidate; only a later versioned CAS can claim it."""
-    if type(version) is not int or not 1<=version<9223372036854775807:
-        raise ValueError("invalid checkpoint version")
+    if type(version) is not int or not 1<=version<9223372036854775807 or type(allow_owner_interrupt) is not bool:
+        raise ValueError("invalid checkpoint version or recovery scope")
     row=q(c,"""SELECT snapshot,route_binding,instrument,strategy_id,strategy_revision,dataset_digest,
                execution_mode,status,stop_requested,version,
                updated_at<=clock_timestamp()-make_interval(secs=>:ttl) AS expired
@@ -106,12 +115,13 @@ def recovery_candidate(c,owner,run_id,version):
     if row is None:raise Denied("not_found")
     if row["version"]!=version or row["status"]!="running" or not row["expired"]:
         raise Denied("recovery_not_available")
-    if row["execution_mode"]!="paper":raise Denied("recovery_not_available")
+    if row["execution_mode"]!="paper" or (row["stop_requested"] and not allow_owner_interrupt):
+        raise Denied("recovery_not_available")
     return dict(row)
 
 def interrupt_expired(c,owner,run_id,version):
     """Release an orphan only by explicit owner action; preserve all model evidence."""
-    row=recovery_candidate(c,owner,run_id,version)
+    row=recovery_candidate(c,owner,run_id,version,allow_owner_interrupt=True)
     s=copy.deepcopy(row["snapshot"])
     s.update(status="interrupted",msg="Expired worker checkpoint retained for review",
              recovery_disposition="owner_interrupted_expired")
@@ -137,6 +147,41 @@ def request_stop(c,owner,run_id):
     return {"run_id":str(run_id),"checkpoint_status":row["status"],"stop_requested":requested,
             "worker_acknowledged":requested and row["stop_observed"] is True and row["status"] in ("stopped","interrupted"),
             "live_orders_enabled":False}
+
+def builder_signal_projection(receipt,row,run_id,bars):
+    """Project only scope-bound Builder observations, never Paper model fills."""
+    base=dict(state="unavailable",source="builder_closed_bar_review",events=[],execution_eligible=False)
+    snapshot=row["snapshot"]
+    obs=receipt if isinstance(receipt,dict) else {}
+    binding=snapshot.get("feed_binding")
+    chart=snapshot.get("chart_spot")
+    if (not isinstance(binding,dict) or binding.get("authority")!="postgresql"
+            or binding.get("provider")!="groww" or binding.get("route")!=row["route_binding"]
+            or binding.get("instrument")!=row["instrument"] or not isinstance(chart,dict)
+            or obs.get("run_id")!=str(run_id) or obs.get("strategy_revision")!=row.get("strategy_revision")
+            or obs.get("binding")!=binding or obs.get("chart_spot")!=chart
+            or obs.get("observed_minute")!=snapshot.get("now") or not bars):
+        return base
+    events=obs.get("events")
+    if not isinstance(events,list) or len(events)>128:return base
+    times={b["start_ms"] for b in bars}
+    found={}
+    for observation in events:
+        if (not isinstance(observation,list) or len(observation)!=4
+                or any(type(x) is not int for x in observation)):
+            return base
+        case,start,end,tf=observation
+        if (not 0<=case<32 or not 1<=tf<=375 or end-start!=tf or end>obs["observed_minute"]
+                or start//1440!=obs["observed_minute"]//1440 or not 555<=start%1440<930
+                or (start%1440-555)%tf or end%1440>930):
+            return base
+        t=start*60000-IST_SHIFT_MS
+        if not all(t+i*60000 in times for i in range(tf)):
+            continue
+        found[(t,case)]=dict(kind="entry_rule",case_index=case,time_ms=t,
+                             bar_close_ms=end*60000-IST_SHIFT_MS,interval_seconds=tf*60)
+    return dict(base,state="observed",events=[found[k] for k in sorted(found)])
+
 
 def checkpoint_chart(row,run_id):
     """Use only persisted sample and model trade evidence. Never query a broker."""
@@ -227,10 +272,11 @@ def checkpoint_chart(row,run_id):
         "version":row["version"],"observed_minute":now,"bars":bars,"markers":markers,
         "markers_truncated":truncated,"marker_source":marker_source,"source":"checkpoint_completed_spot",
         "execution_evidence":s.get("execution_evidence"),
+        "builder_signals":builder_signal_projection(s.get("_builder_entry_rules"),row,run_id,bars),
         "worker_liveness":"not_checked","live_orders_enabled":False}
 
 def read_chart(c,owner,run_id):
-    row=q(c,"""SELECT snapshot,execution_mode,instrument,route_binding,status,version
+    row=q(c,"""SELECT snapshot,execution_mode,instrument,route_binding,status,version,strategy_revision
                FROM gb_private.strategy_runs WHERE owner_id=:u AND run_id=:r""",
           u=owner,r=run_id).mappings().first()
     if row is None:raise Denied("not_found")
@@ -250,10 +296,33 @@ def read_chart(c,owner,run_id):
                     route_binding=row["route_binding"],checkpoint_status=row["status"],version=row["version"],
                     observed_minute=None,bars=[],markers=markers,markers_truncated=len(fills)>400,
                     chart_spot_available=spot is not None,chart_spot=spot,
+                    observation_only=row["snapshot"].get("chart_only") is True,
                     marker_source="groww_order_trade_observation",source="live_run_broker_evidence",
                     execution_evidence=evidence,worker_liveness="not_started",live_orders_enabled=False,
                     server_review=live_review_checkpoint_status(row["snapshot"],evidence))
     return checkpoint_chart(row,run_id)
+
+def validate_recovery_binding(row,sess,owner,run_id,binding):
+    """Fence the immutable persisted identity before a recovery CAS."""
+    old=row.get("snapshot")
+    if not isinstance(old,dict):
+        raise Denied("recovery_not_available")
+    feed=old.get("feed_binding")
+    saved=old.get("saved_strategy_revision")
+    if (not isinstance(feed,dict) or feed.get("owner")!=str(owner)
+            or feed.get("route")!=binding or old.get("id")!=str(run_id)
+            or old.get("execution_mode")!="paper" or old.get("mode")!="live"
+            or old.get("live_orders_enabled") is not False
+            or old.get("status")!="running"
+            or not isinstance(saved,str) or len(saved)!=64
+            or any(ch not in "0123456789abcdef" for ch in saved)
+            or sess.get("saved_strategy_revision")!=saved
+            or any(old.get(k)!=sess.get(k) for k in
+                   ("strategy_id","strategy_revision","inst","replay_data_sha256","now",
+                    "execution_started_minute","feed_day"))):
+        raise Denied("recovery_not_available")
+    return saved
+
 
 class PgPaperCheckpoints:
     def __init__(self,auth,owner,binding,*,saved_revision=None):
@@ -282,6 +351,11 @@ class PgPaperCheckpoints:
             run_id=self._scope(sess)
             snapshot={k:v for k,v in sess.items() if not k.startswith("_")}
             if "_feed_cache" in sess:snapshot["_feed_cache"]=sess["_feed_cache"]
+            evidence=sess.get("_closed_builder_entry_rules")
+            if model_contracts is not None and not new and type(evidence) is list and len(evidence)<=128:
+                snapshot["_builder_entry_rules"]=dict(run_id=str(run_id),strategy_revision=sess["strategy_revision"],
+                    binding=sess["feed_binding"],chart_spot=sess.get("chart_spot"),observed_minute=sess.get("now"),
+                    events=evidence)
             # Reuse the Builder's clean conversion for numpy scalar values.
             def default(x):
                 if type(x).__module__.split(".")[0]=="numpy" and hasattr(x,"item"):
@@ -336,6 +410,9 @@ class PgPaperCheckpoints:
                         summary=commit_model_orders(c,self.owner,run_id,account,
                             row["snapshot"],json.loads(raw),model_contracts,exchange)
                         snapshot["execution_evidence"]=summary
+                        if self.recovery_pending:
+                            snapshot["checkpoint_reconciliation"]={"state":"verified_model_ledger",
+                                "claimed_version":self.version,"execution_eligible":False}
                         raw=encode()
                     version=q(c,"""UPDATE gb_private.strategy_runs
                         SET snapshot=CAST(:snapshot AS jsonb),status=:status,version=version+1,
@@ -347,6 +424,8 @@ class PgPaperCheckpoints:
                 self.version=version
                 if model_contracts is not None:
                     sess["execution_evidence"]=summary
+                    if self.recovery_pending:
+                        sess["checkpoint_reconciliation"]=snapshot["checkpoint_reconciliation"]
                     self.recovery_pending=False
 
     def claim_recovery(self,sess,version):
@@ -361,12 +440,14 @@ class PgPaperCheckpoints:
                         or row["strategy_revision"]!=sess["strategy_revision"]
                         or row["instrument"]!=sess["inst"]):
                     raise Denied("recovery_not_available")
+                saved=validate_recovery_binding(row,sess,self.owner,run_id,self.binding)
                 new=q(c,"""UPDATE gb_private.strategy_runs SET version=version+1,updated_at=clock_timestamp()
                      WHERE owner_id=:u AND run_id=:r AND version=:v AND status='running'
                      AND NOT stop_requested AND updated_at<=clock_timestamp()-make_interval(secs=>:ttl)
                      RETURNING version""",u=self.owner,r=run_id,v=version,ttl=RECOVERY_SECONDS).scalar()
                 if new is None:raise Denied("recovery_not_available")
             self.run_id,self.version=run_id,new
+            self.saved_revision=saved
             self.recovery_pending=True
 
     def stop_requested(self):
@@ -386,8 +467,8 @@ class PgPaperCheckpoints:
             if owner!=str(self.owner) or UUID(sid)!=self.run_id:raise ValueError("paper scope mismatch")
             with self.auth.workspaces.workspace(self.owner) as c:
                 if q(c,"""UPDATE gb_private.strategy_runs SET stop_requested=true
-                          WHERE owner_id=:u AND run_id=:r AND status='running'""",
-                     u=self.owner,r=self.run_id).rowcount!=1:raise RuntimeError("paper stop conflict")
+                          WHERE owner_id=:u AND run_id=:r AND status='running' AND version=:v""",
+                     u=self.owner,r=self.run_id,v=self.version).rowcount!=1:raise RuntimeError("paper stop conflict")
 
     def archived(self,owner,sid):
         if owner!=str(self.owner) or UUID(sid)!=self.run_id:raise ValueError("paper scope mismatch")

@@ -13,10 +13,10 @@ import json
 from gb_backend.brokers.dhan.dhan_manifest import (
     MAX_FUTURE_REVISIONS,validate_future_evidence,future_terms,evidence_digest,
 )
-from .reference_plans import source,digest,hash_text
+from .reference_plans import source,digest,hash_text,canonical
 from .derivative_identity import (
     ARCHIVES,INDICES,integer,count,decimal_number,dhan_identity,
-    upstox_option_identity,upstox_future_identity,verify_identity,
+    upstox_option_identity,upstox_future_identity,verify_identity,dhan_contract_master,
 )
 
 IST=ZoneInfo("Asia/Kolkata")
@@ -93,9 +93,11 @@ def revision_epoch(value,ts,now):
 def ohlc(values,*,paise=False,positive=False):
     if len(values)!=4:raise ValueError("invalid OHLC shape")
     if paise:values=[Decimal(integer(x))/100 for x in values]
-    try:raw=[Decimal(str(x)) if x is not None and not isinstance(x,bool) else None for x in values]
+    if any(type(x) not in (str,int,float,Decimal) or len(str(x))>96 for x in values):
+        raise ValueError("invalid archived OHLC")
+    try:raw=[Decimal(str(x)) for x in values]
     except (InvalidOperation,TypeError,ValueError):raise ValueError("invalid archived OHLC") from None
-    if any(x is None or not x.is_finite() for x in raw):
+    if any(not x.is_finite() for x in raw):
         raise ValueError("missing or nonfinite archive OHLC")
     if not raw[2]<=min(raw[0],raw[3])<=max(raw[0],raw[3])<=raw[1]:
         raise ValueError("archive OHLC ordering")
@@ -286,6 +288,45 @@ def _future_contract_evidence(c,identity,now):
     return verify_future_contract_evidence(identity,entries,now) if entries else []
 
 
+def verify_option_contract_evidence(identity,entries,now):
+    if not isinstance(entries,list) or not 1<=len(entries)<=64:
+        raise ValueError("invalid option contract evidence bound")
+    previous=None
+    for entry in entries:
+        if not isinstance(entry,dict) or set(entry)!={"digest","evidence"}:
+            raise ValueError("invalid option contract evidence entry")
+        current=dhan_contract_master(entry["evidence"],source_series=identity,now=now)
+        if current["option_type"] is None:
+            raise ValueError("option evidence requires a Dhan option")
+        if entry["digest"]!=current["evidence_digest"]:
+            raise ValueError("option contract evidence digest mismatch")
+        if previous and (previous["contract_id"]!=current["contract_id"]
+                or previous["source"]["observed_at"]>=current["source"]["observed_at"]):
+            raise ValueError("conflicting or unordered option contract evidence")
+        previous=current
+    return previous
+
+
+def _option_contract_evidence(c,identity,now):
+    if (identity["archive"]!="dhan" or identity["identity_kind"]!="provider_security"
+            or identity["instrument_kind"] not in ("OPTIDX","OPTSTK")):
+        return []
+    if not c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='option_contract_evidence'").fetchone():
+        return []
+    rows=c.execute("""SELECT DISTINCT evidence_digest,payload,observed_at FROM option_contract_evidence
+        WHERE segment=? AND security_id=? ORDER BY observed_at,evidence_digest LIMIT 65""",
+        (identity["segment"],str(int(identity["metadata"]["security_id"])))).fetchall()
+    return [dict(digest=d,evidence=json.loads(raw)) for d,raw,_ in rows]
+
+
+def _check_exact_option_observation(row,contract):
+    if contract is None:return
+    if row["trade_day"]>contract["expiry"]:
+        raise ValueError("option observation after master expiry")
+    if row["observed_strike"] is not None and row["observed_strike"]!=decimal_number(contract["strike"],positive=True):
+        raise ValueError("option observation strike contradicts exact master evidence")
+
+
 def read_page(path,archive,first,last,after=None,limit=MAX_PAGE,*,today=None,now=None):
     if archive not in ARCHIVES:raise ValueError("unknown derivative archive")
     now=now or datetime.now(timezone.utc)
@@ -308,9 +349,14 @@ def read_page(path,archive,first,last,after=None,limit=MAX_PAGE,*,today=None,now
         else:
             observations,jobs,state,last_key,more=_future_page(c,key,lo,hi,prior,limit)
         contract_evidence=_future_contract_evidence(c,identity,now)
+        option_evidence=_option_contract_evidence(c,identity,now)
+    if option_evidence:
+        option_contract=verify_option_contract_evidence(identity,option_evidence,now)
+        for row in observations:_check_exact_option_observation(row,option_contract)
     scope=dict(first=first,last=last,after=after,source_native_key=key,limit=limit,
                legacy_downloader_state=state)
     if contract_evidence:scope["future_contract_evidence"]=contract_evidence
+    if option_evidence:scope["option_contract_evidence"]=option_evidence
     next_cursor=dict(key=key,time=last_key if more else None)
     plan=dict(version=1,archive=archive,identity=identity,scope=scope,observations=observations,jobs=jobs)
     return plan,next_cursor
@@ -324,18 +370,21 @@ def report(plan):
 
 
 def verify_plan(plan,*,now=None,today=None):
-    if not isinstance(plan,dict) or set(plan)!={"version","archive","identity","scope","observations","jobs"} or plan["version"]!=1:
+    if not isinstance(plan,dict) or set(plan)!={"version","archive","identity","scope","observations","jobs"} or type(plan["version"]) is not int or plan["version"]!=1:
         raise ValueError("invalid derivative plan")
-    now=now or datetime.now(timezone.utc)
+    if now is None:now=datetime.now(timezone.utc)
+    if not isinstance(now,datetime) or now.utcoffset() is None:
+        raise ValueError("aware archive acquisition clock required")
     archive=plan["archive"]
     identity=verify_identity(plan["identity"])
     if archive!=identity["archive"]:raise ValueError("archive scope mismatch")
     scope=plan["scope"]
     required_scope={"first","last","after","source_native_key","limit","legacy_downloader_state"}
-    if not isinstance(scope,dict) or not required_scope<=set(scope)<=required_scope|{"future_contract_evidence"}:
+    if not isinstance(scope,dict) or not required_scope<=set(scope)<=required_scope|{"future_contract_evidence","option_contract_evidence"}:
         raise ValueError("invalid derivative source scope")
     if "future_contract_evidence" in scope:
         verify_future_contract_evidence(identity,scope["future_contract_evidence"],now)
+    option_contract=verify_option_contract_evidence(identity,scope["option_contract_evidence"],now) if "option_contract_evidence" in scope else None
     a,b=completed_range(scope["first"],scope["last"],today or now.astimezone(IST).date())
     limit=integer(scope["limit"],1,MAX_PAGE)
     native=source_key(archive,scope["source_native_key"])
@@ -374,8 +423,9 @@ def verify_plan(plan,*,now=None,today=None):
                 paise=[count(Decimal(x)*100) for x in values]
                 expected=option_row((wall,*paise,r["volume"],r["oi"]),identity)
             else:expected=future_row((wall,r["volume"],r["oi"]))
-        if expected!=r or type(r["revision_epoch"]) is not int or type(r["volume_zero_ambiguous"]) is not bool or type(r["oi_zero_ambiguous"]) is not bool:
+        if canonical(expected)!=canonical(r):
             raise ValueError("observation normalization mismatch")
+        _check_exact_option_observation(r,option_contract)
         if previous and previous["time"] is not None:
             native_time=ts if archive=="dhan" else wall
             if native_time<=previous["time"]:raise ValueError("observation before cursor")
@@ -385,6 +435,6 @@ def verify_plan(plan,*,now=None,today=None):
         if key in seen or not key[0]<=scope["last"] or not key[1]>scope["first"]:
             raise ValueError("job outside source scope or duplicate")
         seen.add(key)
-        if job_snapshot(*key,job["status"],job["attempts"],job["reported_rows"])!=job:
+        if canonical(job_snapshot(*key,job["status"],job["attempts"],job["reported_rows"]))!=canonical(job):
             raise ValueError("invalid source job evidence")
     return report(plan)

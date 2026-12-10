@@ -37,6 +37,18 @@ _DC_GROUPS = {'gb_exchange.db': ('exchange_jobs', 'SELECT status,count(*) FROM r
               'gb_shareholding.db': ('filing_jobs', 'SELECT status,count(*) FROM shp_filings GROUP BY status')}
 
 
+def dc_legacy_denial():
+    """A loopback peer is not an authenticated private-desk owner.
+
+    The standalone Builder has no trusted identity principal; central
+    coverage belongs to the HTTPS Desk Admin. Local scheduler functions
+    remain internal operator utilities, never legacy browser authority.
+    """
+    return {'error': 'admin_authentication_required',
+            'detail': 'Open the authenticated Desk Admin Control Centre.',
+            'state': 'unauthorized'}
+
+
 def dc_home():
     source = DATA.get('src') or {}
     return _DCPath(source.get('db_dir') or _dc_os.environ.get('GB_HOME') or _DCPath.home()/'greenbull-data').expanduser().resolve()

@@ -39,6 +39,79 @@ function dtl(key, def, ...kids) {
   e.addEventListener('toggle', () => { OPEN[key] = e.open; try { sessionStorage.setItem('ab_open', JSON.stringify(OPEN)); } catch (_) {} });
   return e;
 }
+// The historical subject is independent of the active options workspace.
+const mappedDraft = {asset:'EQUITY', segment:'NSE_EQ', security_id:'', interval:'15', day:''};
+function mappedSessionPanel() {
+  const segments = {EQUITY:['NSE_EQ','BSE_EQ'], INDEX:['IDX_I'], FUTIDX:['NSE_FNO','BSE_FNO'],
+    FUTSTK:['NSE_FNO','BSE_FNO'], OPTIDX:['NSE_FNO','BSE_FNO'], OPTSTK:['NSE_FNO','BSE_FNO']};
+  const labels = {EQUITY:'Equity', INDEX:'Index', FUTIDX:'Index future', FUTSTK:'Stock future',
+    OPTIDX:'Index option', OPTSTK:'Stock option'};
+  const binding = S.general.mapped_series;
+  if (binding) Object.assign(mappedDraft,{asset:binding.instrument,segment:binding.segment,
+    security_id:binding.security_id,interval:String(binding.interval)});
+  const output = h('div',{class:'note',role:'status',style:'flex:1 1 100%'});
+  const subject = h('select',{'aria-label':'Instrument',disabled:!!binding}, ...Object.entries(labels).map(([k,v]) =>
+    h('option',{value:k,selected:mappedDraft.asset===k},v)));
+  const exchange = h('select',{'aria-label':'Segment',disabled:!!binding});
+  function exchanges() {
+    exchange.replaceChildren(...segments[subject.value].map(k =>
+      h('option',{value:k,selected:k===mappedDraft.segment},k)));
+    mappedDraft.segment = exchange.value;
+  }
+  exchanges();
+  const security = h('input',{type:'text',disabled:!!binding,inputmode:'numeric',maxlength:20,value:mappedDraft.security_id});
+  const date = h('input',{type:'date',value:mappedDraft.day});
+  const interval = h('select',{'aria-label':'Source candle interval',disabled:!!binding}, ...[1,5,15,25].map(n =>
+    h('option',{value:n,selected:String(n)===mappedDraft.interval},n+' min')));
+  subject.onchange = () => { mappedDraft.asset=subject.value; exchanges(); };
+  let revision = 0;
+  const button = h('button',{class:'btn g',type:'button'},'Review draft conditions');
+  const body = h('div',{class:'body'},F('Instrument',subject),F('Segment',exchange),
+    F('Dhan security ID',security),F('Source candle interval',interval),F('Historical date (IST)',date),
+    button,output,h('div',{class:'note'},'Uses the selected instrument’s historical candles for entry and exit conditions. Counts are signal observations. Position sizing and simulated fills are outside this review.'));
+  if (binding) body.append(h('button',{type:'button',class:'btn s',on:{click:()=>{
+    delete S.general.mapped_series; setActive(null); persist(); renderBuild();
+  }}},'Detach instrument from draft'));
+  body.addEventListener('input', () => {
+    Object.assign(mappedDraft,{security_id:security.value,day:date.value,interval:interval.value,segment:exchange.value});
+    revision++; output.replaceChildren(); button.disabled=false;
+  });
+  button.onclick = async () => {
+    if (!/^[0-9]{1,20}$/.test(security.value) || !date.value) {
+      output.textContent='Enter a security ID and historical date.'; return;
+    }
+    const version=++revision, snapshot=JSON.stringify(S);
+    button.disabled=true; output.textContent='Reading historical session…';
+    try {
+      const r=await api('/api/strategy/mapped-session',{instrument:subject.value,segment:exchange.value,
+        security_id:security.value,interval:Number(interval.value),day:date.value,settings:JSON.parse(snapshot)});
+      if (version!==revision) return;
+      if (snapshot!==JSON.stringify(S)) { output.textContent='Draft changed. Review again.'; return; }
+      if (r.error) throw new Error(r.error);
+      if (r.state!=='reviewed') { output.textContent=r.state.replaceAll('_',' '); return; }
+      output.replaceChildren(h('b',{},r.instrument+' · '+r.segment+' '+r.security_id+' · '+r.day+' IST'),
+        h('div',{},r.bars+' historical candles · Dhan · '+r.interval+' min'));
+      if (!binding) output.append(h('button',{type:'button',class:'btn g',on:{click:()=>{
+        if (snapshot!==JSON.stringify(S)) { output.textContent='Draft changed. Review again.'; return; }
+        S.general.mapped_series=r.binding; setActive(null); persist(); renderBuild();
+      }}},'Bind this instrument to draft'));
+      if (!r.cases.length) output.append(h('div',{},'No enabled cases.'));
+      for (const c of r.cases) {
+        output.append(h('b',{},c.name));
+        for (const part of ['entry','exit']) {
+          const state=c[part+'_state'];
+          output.append(h('div',{},part+' · '+(state==='evaluated' ?
+            c[part+'_matches']+' matches / '+c[part+'_unknown']+' unknown' : state.replaceAll('_',' '))));
+          if (c[part+'_times']?.length) output.append(h('div',{},c[part+'_times'].join(', ')));
+        }
+      }
+    } catch (err) { if (version===revision) output.textContent=err.message; }
+    finally { if (version===revision) button.disabled=false; }
+  };
+  const title = binding ? 'Bound instrument · '+binding.instrument+' · '+binding.segment+' '+binding.security_id :
+    'Historical instrument rule review';
+  return dtl('mapped-session', !!binding, h('summary',{},title), body);
+}
 function renderBuild() {
   SW = [];
   const root = $('#t-build');
@@ -47,9 +120,11 @@ function renderBuild() {
 
   root.append(h('div', {class: 'card'}, h('div', {class: 'body'},
     h('b', {}, 'Strategy Workspace'),
-    h('button',{class:'btn p',on:{click:()=>sendToSecureLibrary()}},'Save to Secure Library'),
-    h('button', {id:'strategy_payoff', class:'btn g', disabled:!S.cases.length, on:{click:()=>openPayoff(Math.max(0,S.cases.findIndex(c=>c.on)))}}, 'Payoff & Risk'),
+    S.general.mapped_series ? h('button',{class:'btn p',on:{click:()=>showTab('pre')}},'Save in private Builder Vault') :
+      h('button',{class:'btn p',on:{click:()=>sendToSecureLibrary()}},'Save to Secure Library'),
+    h('button', {id:'strategy_payoff', class:'btn g', disabled:!S.cases.length || !!S.general.mapped_series, on:{click:()=>openPayoff(Math.max(0,S.cases.findIndex(c=>c.on)))}}, 'Payoff & Risk'),
     h('div', {class:'note', style:'flex:1 1 100%'}, 'Single BUY/SELL বা multi-leg case বেছে hypothetical payoff দেখুন। Historical preview; live expiry/quote নয়।'))));
+  if (document.body.dataset.privateBuilder) root.append(mappedSessionPanel());
   root.append(dtl('gen', true, h('summary', {}, '① সাধারণ সেটিংস'),
     h('div', {class: 'body'},
       META.datasets ? F('ইনডেক্স (কোন ডেটায় ব্যাকটেস্ট)', h('select', {on: {change: async ev => { ev.target.disabled = true; const ok = await loadDS(ev.target.value); if (!ok) renderBuild(); }}}, ...META.datasets.map(d => h('option', {value: d.inst, selected: d.inst === META.info.inst}, d.name + (d.contracts ? '' : ' (অপশন নেই)'))))) : null,
@@ -232,9 +307,18 @@ function applyTemplate(ci, key) {
   } else { c.legs = JJ(T.legs); c.action = c.legs[0].action; c.opt = c.legs[0].opt; }
   persist(); renderBuild(); $('#status').textContent = '✓ টেমপ্লেট বসেছে: ' + T.name + ' — এবার Run দিন';
 }
+function singleLegRepresentable(l) {
+  // The legacy single-leg runtime has one near-expiry unit and no hedge role.
+  return !!l && l.exp==='near' && Number(l.lots)===1 && l.role==='main';
+}
 function backToSingle(c) {
   const l = c.legs[0];
+  if (!singleLegRepresentable(l)) {
+    toastMsg('একক লেগে ফেরার আগে কাছের এক্সপায়ারি, লট ×১ এবং মূল ভূমিকা বাছুন।');
+    return false;
+  }
   c.action = l.action; c.opt = l.opt; c.strike = JJ(l.strike); c.sl = JJ(l.sl); c.tp = JJ(l.tp); c.trail = JJ(l.trail); c.be = JJ(l.be); c.tg = JJ(l.tg || c.tg); c.legs = null;
+  return true;
 }
 function legCard(ci, k) {
   const c = S.cases[ci], lg = c.legs[k], p = 'cases.' + ci + '.legs.' + k;
@@ -270,26 +354,59 @@ function legCard(ci, k) {
   box.append(FC('Breakeven', chkCtl(p + '.be.on', rb)));
   if (lg.be.on) box.append(F('BE ট্রিগার %', numCtl(p + '.be.val', 'লেগ BE', 1)));
   box.append(...tgBlock({...lg,name:c.name+' leg '+(k+1)},p,Number(S.general.lots)*Number(lg.lots)));
-  box.append(h('button', {class: 'btn d s', on: {click: () => { c.legs.splice(k, 1); if (c.legs.length === 1) backToSingle(c); persist(); renderBuild(); }}}, '🗑 লেগ মুছুন'));
+  box.append(h('button', {class: 'btn d s', on: {click: () => {
+    if (c.legs.length===2 && !singleLegRepresentable(c.legs[1-k])) {
+      toastMsg('অবশিষ্ট লেগের পরের এক্সপায়ারি, লট বা হেজ একক-লেগে রাখা যায় না। আগে লেগের সেটিং বদলান।');
+      return;
+    }
+    c.legs.splice(k,1);
+    if (c.legs.length===1) backToSingle(c);
+    persist();renderBuild();
+  }}}, '🗑 লেগ মুছুন'));
   return box;
+}
+function payoffDay(value) {
+  if (typeof value!=='string' || !/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(value)) return false;
+  const ms=Date.parse(value);
+  return Number.isFinite(ms) && new Date(ms).toISOString().slice(0,10)===value;
+}
+function payoffPreviewMatches(r, day, expiry) {
+  return !!r && r.source==='historical_dataset' && r.date===day &&
+    payoffDay(day) && payoffDay(r.expiry) && r.expiry>=day && (!expiry || r.expiry===expiry) &&
+    typeof r.time==='string' && /^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/.test(r.time) &&
+    Array.isArray(r.legs) && r.legs.length>0 && r.legs.every(l=>l &&
+      (l.act==='BUY'||l.act==='SELL') && (l.opt==='CE'||l.opt==='PE') &&
+      payoffDay(l.ex) && l.ex>=r.expiry && Number.isSafeInteger(l.qty) && l.qty>0 &&
+      Number.isFinite(l.premium) && l.premium>0);
+}
+function payoffCatalogExpiries(r, instrument) {
+  if (!r || r.error || r.instrument!==instrument || !Array.isArray(r.expiries) ||
+      !r.expiries.length || r.expiries.length>120 || !r.expiries.every(payoffDay) ||
+      new Set(r.expiries).size!==r.expiries.length) return null;
+  const dates=[...r.expiries].sort();
+  return dates[0]===r.default_expiry ? dates : null;
 }
 async function openPayoff(ci) {
   let ov = $('#payoff_ov'); if (ov) ov.remove();
-  if (!S.cases.length) return;
+  if (!S?.cases?.length || !META?.info) return;
+  if (S.general?.mapped_series) {
+    toastMsg('এই mapped research series-এর জন্য যাচাইকৃত option payoff নেই।');
+    return;
+  }
   const info = META.info, settings = JSON.parse(JSON.stringify(S));
   ov = h('div', {id:'payoff_ov', style:'position:fixed;inset:0;z-index:60;background:#0b0f14;overflow:auto;padding:10px'});
   const cs = h('select', {'aria-label':'Payoff case'}, ...settings.cases.map((c,k)=>h('option',{value:String(k)},c.name+(c.on?'':' (disabled case)'))));
   cs.value=String(ci);
   const pd=h('input',{type:'date',value:info.spot_to||'',min:info.spot_from||'',max:info.spot_to||'','aria-label':'Historical observation date'});
   const ep=h('select', {'aria-label':'Historical expiry'});
-  const box=h('div',{id:'sell_pay'}), notice=h('div',{class:'note'});
+  const box=h('div',{id:'sell_pay'}), notice=h('div',{class:'note',role:'status','aria-live':'polite'});
   const goBtn=h('button',{class:'btn p s'},'Calculate');
   let busy=false;
   const choices=()=>{
     ep.innerHTML='';
     ep.append(h('option',{value:''},'Auto — nearest eligible historical expiry'));
     const day=pd.value;
-    (info.expiries||[]).filter(e=>day&&e.expiry>=day&&e.from<=day&&e.to>=day)
+    (info.expiries||[]).filter(e=>payoffDay(day)&&payoffDay(e?.expiry)&&payoffDay(e.from)&&payoffDay(e.to)&&e.expiry>=day&&e.from<=day&&e.to>=day)
       .sort((a,b)=>a.expiry.localeCompare(b.expiry)).forEach(e=>ep.append(h('option',{value:e.expiry},e.expiry)));
     ep.value='';
     box.innerHTML='';
@@ -297,19 +414,24 @@ async function openPayoff(ci) {
   };
   const go=async()=>{
     if(busy||!ov.isConnected||META.info!==info)return;
-    if(!pd.value){notice.textContent='Select a historical observation date';return;}
+    if(!payoffDay(pd.value)){notice.textContent='Select a historical observation date';return;}
+    const day=pd.value,expiry=ep.value,caseIndex=Number(cs.value);
     busy=true; [cs,pd,ep,goBtn].forEach(x=>x.disabled=true);
     box.textContent='Calculating…';
     try{
-      const r=await runJob({kind:'sellprev',settings,opts:{case:Number(cs.value),date:pd.value,expiry:ep.value||null}},'Payoff');
+      const r=await runJob({kind:'sellprev',settings,opts:{case:caseIndex,date:day,expiry:expiry||null}},'Payoff');
       if(!ov.isConnected)return;
       if(!r||META.info!==info){box.textContent='Preview unavailable; no current or historical quote was substituted.';return;}
-      if(r.date!==pd.value||(ep.value&&r.expiry!==ep.value)){box.textContent='Preview does not match selected date/expiry';return;}
+      if(day!==pd.value||expiry!==ep.value||caseIndex!==Number(cs.value)||!payoffPreviewMatches(r,day,expiry)){
+        box.textContent='Historical preview evidence is invalid or does not match the selected case/date/expiry.';
+        return;
+      }
       notice.textContent='Historical '+r.date+' '+r.time+' IST · Selected expiry '+r.expiry+' · Hypothetical open-position payoff before costs; not actual fills.'+
         (r.size_mode&&r.size_mode!=='fixed'?' · '+r.size_mode+' sizing at configured starting capital: '+r.basket_units+' basket units.':
           r.size_mode==='fixed'&&settings.general.size_mode!=='fixed'?' · Single-leg preview uses configured lots, not simulated dynamic trade size.':'');
       SELLP=r; SELLW={spot:0,iv:0,day:0}; drawPayoff();
-    }finally{busy=false;[cs,pd,ep,goBtn].forEach(x=>x.disabled=false);}
+    }catch(_){if(ov.isConnected)box.textContent='Historical preview unavailable; no quote was substituted.';}
+    finally{busy=false;[cs,pd,ep,goBtn].forEach(x=>x.disabled=false);}
   };
   pd.addEventListener('change',choices);
   cs.addEventListener('change',()=>{box.innerHTML='';notice.textContent='Case changed — Calculate to refresh.';});
@@ -337,13 +459,14 @@ async function openPayoff(ci) {
     try{
       const r=await api('/api/payoff/current-expiries',{source,instrument:info.inst});
       if(rev!==currentRev||!ov.isConnected||META.info!==info)return;
-      if(r.error||r.instrument!==info.inst||!Array.isArray(r.expiries)||!r.expiries.includes(r.default_expiry)){
+      const dates=payoffCatalogExpiries(r,info.inst);
+      if(!dates){
         currentStatus.textContent='Current catalog unavailable; no historical expiry substituted.';return;
       }
-      r.expiries.forEach(e=>currentExpiry.append(h('option',{value:e},e)));
+      dates.forEach(e=>currentExpiry.append(h('option',{value:e},e)));
       catalogStatus='Listed expiry from Groww public catalog · '+r.as_of_ist+' · nominal 15:30 IST cutoff; master freshness and exchange calendar not independently verified. Live premiums are not loaded. Current selection does not change historical settings.';
       currentExpiry.disabled=false;
-      if(manualExpiry && !r.expiries.includes(manualExpiry)){
+      if(manualExpiry && !dates.includes(manualExpiry)){
         currentExpiry.prepend(h('option',{value:''},'Choose a listed expiry'));
         currentExpiry.value='';
         currentStatus.textContent='Previously selected expiry '+manualExpiry+' is no longer listed. Choose another expiry.';
@@ -390,7 +513,7 @@ function caseCard(ci) {
     c.legs.forEach((lg, k) => body.append(legCard(ci, k)));
     body.append(h('div', {style: 'flex:1 1 100%;display:flex;gap:7px;flex-wrap:wrap'},
       h('button', {class: 'btn s', on: {click: () => { c.legs.push(Object.assign(JJ(c.legs[c.legs.length - 1]), {role: 'hedge', action: 'BUY'})); persist(); renderBuild(); }}}, '➕ লেগ যোগ'),
-      h('button', {class: 'btn s', on: {click: () => { if (confirm('শুধু প্রথম লেগ রেখে একক-লেগে ফিরবেন?')) { backToSingle(c); persist(); renderBuild(); } }}}, '◀ একক-লেগে ফিরুন')));
+      h('button', {class: 'btn s', on: {click: () => { if (confirm('শুধু প্রথম লেগ রেখে একক-লেগে ফিরবেন?') && backToSingle(c)) { persist(); renderBuild(); } }}}, '◀ একক-লেগে ফিরুন')));
     body.append(h('div', {class: 'sub'}, h('b', {style: 'color:var(--tx)'}, 'বাস্কেট নিয়ম (সব লেগ একসাথে)'), h('span', {})));
     body.append(F('বাস্কেট MTM SL ₹/লট (0=বন্ধ)', numCtl(p + '.basket.mtm_sl', c.name + ' বাস্কেট SL', 100)), F('বাস্কেট MTM টার্গেট ₹/লট (0=বন্ধ)', numCtl(p + '.basket.mtm_tp', c.name + ' বাস্কেট TP', 100)),
       F('মূল লেগ SL হলে', selCtl(p + '.basket.on_leg_sl', [['none', 'কিছু নয়'], ['cost', 'বাকি মূল লেগের SL = কস্ট'], ['exit_all', 'সব লেগ স্কোয়ার-অফ']])),

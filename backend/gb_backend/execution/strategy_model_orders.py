@@ -1,4 +1,4 @@
-"""Commit existing Builder single-leg model orders via the existing reducer.
+"""Commit existing Builder single-leg and basket model orders via the existing reducer.
 Only simulated evidence; never dispatch or imply actual broker fills.
 """
 import json
@@ -16,9 +16,13 @@ MAX_ORDERS=1000
 
 def positive(value):
     if type(value) not in (int,float,str):raise ValueError("invalid model number")
-    try:n=Decimal(str(value))
+    raw=str(value)
+    if len(raw)>64:raise ValueError("invalid model number")
+    try:n=Decimal(raw)
     except InvalidOperation:raise ValueError("invalid model number") from None
-    if not n.is_finite() or n<=0:raise ValueError("invalid model number")
+    if (not n.is_finite() or n<=0 or n>Decimal("100000000000000")
+            or n.adjusted() < -12 or n.normalize().as_tuple().exponent < -12):
+        raise ValueError("invalid model number")
     return n
 
 def minute(day,clock):
@@ -80,7 +84,7 @@ def model_orders(run_id,snapshot,contracts,exchange):
     now=snapshot["now"];start=snapshot["execution_started_minute"]
     if type(now) is not int or type(start) is not int or not 0<start<=now or now//1440!=start//1440:
         raise ValueError("invalid model session")
-    catalog={}
+    catalog={};symbols=set();tokens=set()
     for item in contracts:
         expiry=item["expiry"];exp=date.fromisoformat(expiry)
         typ=item["option_type"];strike=positive(item["strike"]);lot=item["lot_size"]
@@ -91,7 +95,9 @@ def model_orders(run_id,snapshot,contracts,exchange):
                 or not re.fullmatch(r"[0-9]{1,20}",token)):
             raise ValueError("invalid contract identity")
         key=(expiry,typ,strike)
-        if key in catalog:raise ValueError("ambiguous contract")
+        if key in catalog or symbol in symbols or token in tokens:
+            raise ValueError("ambiguous contract")
+        symbols.add(symbol);tokens.add(token)
         catalog[key]={"data_provider":"groww","exchange":exchange,"segment":"FNO",
                       "groww_symbol":symbol,"exchange_token":token,"expiry":expiry,
                       "option_type":typ,"strike":format(strike.normalize(),"f"),
@@ -100,6 +106,7 @@ def model_orders(run_id,snapshot,contracts,exchange):
     if len(trades)>MAX_ORDERS:raise ValueError("strategy order capacity exceeded")
     result={};trade_ids=set()
     for t in model_legs(trades):
+        if len(result)>=MAX_ORDERS:raise ValueError("strategy order capacity exceeded")
         side=t["side"].split()[0];typ=t["option_type"]
         if side not in ("BUY","SELL") or t["side"].split()[1]!=typ:
             raise ValueError("unsupported model leg")
@@ -116,6 +123,9 @@ def model_orders(run_id,snapshot,contracts,exchange):
         if type(case) is not int or case<0:raise ValueError("invalid case identity")
         identity=[entry,case,side,contract["groww_symbol"],contract["expiry"]]
         if "basket_leg_index" in t:
+            basket_start=t["basket_entry_minute"]
+            if type(basket_start) is not int or not start<=basket_start<=entry:
+                raise ValueError("invalid basket lineage")
             identity.extend(["basket",t["basket_entry_minute"],t["basket_leg_index"]])
         key=json.dumps(identity,separators=(",",":"))
         if key in trade_ids:raise ValueError("ambiguous model trade")
@@ -123,6 +133,7 @@ def model_orders(run_id,snapshot,contracts,exchange):
         def add(phase,index,when,n,price,action):
             if type(when) is not int or not entry<=when<now or when//1440!=now//1440:
                 raise ValueError("unobserved model event")
+            if len(result)>=MAX_ORDERS:raise ValueError("strategy order capacity exceeded")
             rid=uuid5(run_id,key+":"+str(index))
             result[rid]={"contract":contract,"side":action,"quantity":quantity(n,lot),
                         "price":format(positive(price).normalize(),"f"),
@@ -134,7 +145,9 @@ def model_orders(run_id,snapshot,contracts,exchange):
         exited=0;index=0;previous=entry;marked=False
         for e in t["exit_details"]:
             if e.get("kind")=="mark":
-                if marked or not t["open"] or e["quantity"]!=qty-exited:
+                when=e.get("minute")
+                if (marked or not t["open"] or type(e.get("quantity")) is not int
+                        or e["quantity"]!=qty-exited or type(when) is not int or not previous<=when<now):
                     raise ValueError("invalid open model mark")
                 marked=True
                 continue
@@ -334,7 +347,8 @@ def confirmed_auto_hedge_specs(engine,cfg,plan,actual):
     return specs
 
 
-def _review_initial_live_entry(c,owner,run_id,*,engine,dataset,route,contracts,now,basket_prefix=False):
+def _review_initial_live_entry(c,owner,run_id,*,engine,dataset,route,contracts,now,
+                               basket_prefix=False,include_case_binding=False,closed_rule_observations=None):
     """Trusted host, read-only first-entry review for a stopped Live run.
 
     Dataset and catalog must be assembled by the exact authenticated feed,
@@ -354,7 +368,7 @@ def _review_initial_live_entry(c,owner,run_id,*,engine,dataset,route,contracts,n
     base=dict(run_id=str(run_id),source="initial_entry_model_review",
               execution_eligible=False,live_orders_enabled=False)
     def blocked(reason):return dict(base,state=reason,candidates=[])
-    row=q(c,"""SELECT r.instrument,r.route_binding,l.settings
+    row=q(c,"""SELECT r.instrument,r.route_binding,r.strategy_id,r.strategy_revision,l.settings
         FROM gb_private.strategy_runs r
         JOIN gb_private.strategy_library l ON l.owner_id=r.owner_id
           AND l.strategy_id=r.strategy_id AND l.revision_hash=r.strategy_revision
@@ -402,7 +416,9 @@ def _review_initial_live_entry(c,owner,run_id,*,engine,dataset,route,contracts,n
                     or sorted(l["opt"] for l in cfg["legs"] if l["act"]=="SELL" and l["role"]=="core")!=["CE","PE"]):
                 return blocked("dynamic_basket_requires_fill_replay")
     try:
-        trades=engine.clean(engine.paper_eval(dataset,st,cutoff))
+        options=(dict(closed_rule_observations=closed_rule_observations)
+                 if type(closed_rule_observations) is list and st["general"]["chart"]=="spot" else {})
+        trades=engine.clean(engine.paper_eval(dataset,st,cutoff,**options))
         if not trades:return blocked("awaiting_entry_signal")
         if len(trades)!=1 or not trades[0]["open"] or trades[0]["entry_minute"]!=cutoff-1:
             return blocked("historical_or_competing_model_trade")
@@ -422,14 +438,102 @@ def _review_initial_live_entry(c,owner,run_id,*,engine,dataset,route,contracts,n
         try:auto_hedge_entry_specs(engine,cfg,candidates)
         except (ValueError,KeyError,TypeError,InvalidOperation,ZeroDivisionError):
             return blocked("auto_hedge_entry_unavailable")
-    return dict(base,state="initial_entry_signal_review",candidates=candidates,
+    binding={}
+    if include_case_binding:
+        try:
+            binding={"_case_binding":_initial_case_binding(owner,run_id,state["account_id"],row,st,orders)}
+        except (ValueError,TypeError,KeyError,IndexError):
+            return blocked("initial_case_binding_unavailable")
+    return dict(base,state="initial_entry_signal_review",candidates=candidates,**binding,
                 session_day=state["session_day"],**({"auto_hedge":True} if auto_hedge else {}),
                 **({"reentry_enabled":True} if len(case["legs"])>1 and rules["reentry_max"] else {}),
                 **({"mixed_roll_enabled":True} if mixed_roll else {}))
 
 
+CASE_BINDING_KEY="_confirmed_case_binding"
+
+
+def _initial_case_binding(owner,run_id,account_id,revision,settings,orders):
+    """Bind exactly the case selected by the canonical model before reservation.
+
+    Retain the original trade key, not a best-effort join by side or strike.
+    The current single-case execution gate is still authoritative.
+    """
+    from uuid import UUID
+
+    account=UUID(account_id)
+    strategy=UUID(str(revision["strategy_id"]))
+    digest=revision["strategy_revision"]
+    if not isinstance(digest,str) or not re.fullmatch(r"[0-9a-f]{64}",digest):
+        raise ValueError("invalid saved revision")
+    legs={}
+    selected_case=None
+    for leg_id,order in orders.items():
+        event=order["event"]
+        trade_key=event["trade_key"]
+        identity=json.loads(trade_key)
+        if not isinstance(identity,list) or len(identity) not in (5,8):
+            raise ValueError("invalid model trade identity")
+        entry,case,side,symbol,expiry=identity[:5]
+        contract=order["contract"]
+        if (type(case) is not int or not 0<=case<len(settings["cases"])
+                or settings["cases"][case]["on"] is not True
+                or (selected_case is not None and selected_case!=case)
+                or type(entry) is not int or entry!=event["minute"] or event["phase"]!="entry"
+                or event["event_index"]!=0 or side not in ("BUY","SELL")
+                or side.lower()!=order["side"] or symbol!=contract["groww_symbol"]
+                or expiry!=contract["expiry"] or uuid5(run_id,trade_key+":0")!=leg_id
+                or json.dumps(identity,separators=(",",":"))!=trade_key):
+            raise ValueError("model case identity conflict")
+        if len(identity)==8:
+            marker,basket_minute,leg_index=identity[5:]
+            if (marker!="basket" or type(basket_minute) is not int or basket_minute!=entry
+                    or type(leg_index) is not int or leg_index<0
+                    or event.get("basket_entry_minute")!=basket_minute or event.get("basket_leg_index")!=leg_index):
+                raise ValueError("basket case identity conflict")
+        selected_case=case
+        legs[str(leg_id)]=dict(trade_key=trade_key,side=order["side"],quantity=order["quantity"],
+                               contract=contract,signal_minute=entry)
+    if not legs:
+        raise ValueError("case binding requires entries")
+    return dict(version=1,owner_id=str(owner),run_id=str(run_id),account_id=str(account),
+                strategy_id=str(strategy),strategy_revision=digest,case_index=selected_case,legs=legs)
+
+
+def _pin_initial_case_binding(c,owner,run_id,binding,receipt,plan=None):
+    """Same owner-locked transaction as the initial ledger reservation."""
+    from .pg_order_lifecycle import q
+    if (binding["owner_id"]!=str(owner) or binding["run_id"]!=str(run_id)
+            or receipt["leg_id"] not in binding["legs"]):
+        raise ValueError("initial case checkpoint conflict")
+    changed=q(c,"""UPDATE gb_private.strategy_runs
+        SET snapshot=CASE WHEN CAST(:plan AS jsonb) IS NULL
+            THEN jsonb_set(snapshot,'{_confirmed_case_binding}',CAST(:binding AS jsonb))
+            ELSE jsonb_set(jsonb_set(snapshot,'{_confirmed_case_binding}',CAST(:binding AS jsonb)),
+                           '{_initial_basket_plan}',CAST(:plan AS jsonb)) END,
+            version=version+1,updated_at=clock_timestamp()
+        WHERE owner_id=:u AND run_id=:r AND execution_mode='live'
+          AND execution_account_id=CAST(:a AS uuid) AND strategy_id=CAST(:s AS uuid)
+          AND strategy_revision=:revision
+          AND ((status='interrupted' AND stop_requested AND snapshot->>'source'='live_observation_only')
+               OR (status='running' AND snapshot->>'source'='live_supervisor'))
+          AND NOT (snapshot ? '_initial_basket_plan')
+          AND NOT (snapshot ? '_confirmed_case_binding')
+          AND EXISTS (SELECT 1 FROM gb_private.broker_run_attempts a
+                      WHERE a.owner_id=:u AND a.run_id=:r AND a.account_id=CAST(:a AS uuid)
+                        AND a.attempt_id=CAST(:attempt AS uuid) AND a.leg_id=CAST(:leg AS uuid)
+                        AND a.event_index=0) RETURNING version""",u=owner,r=run_id,
+        a=binding["account_id"],s=binding["strategy_id"],revision=binding["strategy_revision"],
+        attempt=receipt["attempt_id"],leg=receipt["leg_id"],
+        binding=json.dumps(binding,sort_keys=True,allow_nan=False),
+        plan=json.dumps(plan,allow_nan=False) if plan is not None else None).scalar()
+    if changed is None:
+        # The staged attempt and the checkpoint update must roll back together.
+        raise ValueError("initial case checkpoint conflict")
+
+
 def reserve_initial_live_entry(c,owner,run_id,*,engine,dataset,route,contracts,now,
-                               limit_evidence,catalog):
+                               limit_evidence,catalog,closed_rule_observations=None):
     """Reserve only the next reviewed initial leg, never submit or infer fills.
 
     Single-leg behavior is unchanged. Fixed baskets pin the shared evaluator's
@@ -441,7 +545,7 @@ def reserve_initial_live_entry(c,owner,run_id,*,engine,dataset,route,contracts,n
     from datetime import datetime
     from hashlib import sha256
     from groww_paper_candles import IST
-    from .pg_order_lifecycle import _live_run,read_live_run_state,_confirmed_observations_at,q
+    from .pg_order_lifecycle import _live_run,read_live_run_state,_confirmed_observations_at
     if not isinstance(now,datetime) or now.utcoffset() is None:
         raise ValueError("invalid entry review clock")
     run=_live_run(c,owner,run_id)
@@ -452,18 +556,37 @@ def reserve_initial_live_entry(c,owner,run_id,*,engine,dataset,route,contracts,n
     base=dict(run_id=str(run_id),source="initial_entry_reservation",
               execution_eligible=False,live_orders_enabled=False)
     def blocked(reason):return dict(base,state=reason)
+    pinned=run.get("snapshot",{}).get(CASE_BINDING_KEY)
     if plan is not None:
+        if pinned is None:return blocked("legacy_case_binding_unavailable")
+        if (not isinstance(plan,dict) or type(plan.get("decision_minute")) is not int
+                or not isinstance(plan.get("reserved_at"),str)):
+            return blocked("initial_case_binding_changed")
+        try:reserved_at=datetime.fromisoformat(plan["reserved_at"])
+        except ValueError:return blocked("initial_case_binding_changed")
+        if reserved_at.utcoffset() is None:return blocked("initial_case_binding_changed")
         local=now.astimezone(IST)
         minute=(local.date()-EPOCH).days*1440+local.hour*60+local.minute
-        if minute!=plan["decision_minute"] or now<datetime.fromisoformat(plan["reserved_at"]):
+        if minute!=plan["decision_minute"] or now<reserved_at:
             return blocked("basket_entry_window_expired")
     review=_review_initial_live_entry(c,owner,run_id,engine=engine,dataset=dataset,
-        route=route,contracts=contracts,now=now,basket_prefix=plan is not None)
+        route=route,contracts=contracts,now=now,basket_prefix=plan is not None,include_case_binding=True,
+        closed_rule_observations=closed_rule_observations)
     if review["state"]!="initial_entry_signal_review":return review
     candidates=sorted(review["candidates"],key=lambda d:(d["side"]!="buy",d["candidate_id"]))
+    binding=review["_case_binding"]
+    if plan is not None:
+        try:match=json.dumps(pinned,sort_keys=True,allow_nan=False)==json.dumps(binding,sort_keys=True,allow_nan=False)
+        except (ValueError,TypeError,OverflowError):match=False
+        if not match:return blocked("initial_case_binding_changed")
+    elif pinned is not None:
+        return blocked("initial_case_binding_already_pinned")
     if len(candidates)==1 and plan is None:
-        return _reserve_initial_candidate(c,owner,run_id,candidates[0],review["session_day"],
+        result=_reserve_initial_candidate(c,owner,run_id,candidates[0],review["session_day"],
                                           now=now,limit_evidence=limit_evidence,catalog=catalog)
+        if result["state"]=="reserved_for_review":
+            _pin_initial_case_binding(c,owner,run_id,binding,result)
+        return result
     if not 2<=len(candidates)<=24:
         return blocked("basket_entry_capacity_or_identity")
     # Pin the entire candidate set, not just the previously filled leg.
@@ -510,16 +633,7 @@ def reserve_initial_live_entry(c,owner,run_id,*,engine,dataset,route,contracts,n
                                        now=now,limit_evidence=limit_evidence,catalog=catalog)
     if result["state"]!="reserved_for_review":return result
     if index==0:
-        # Same transaction and owner lock as the first reservation. A failed
-        # write raises; callers must roll back the whole reservation.
-        changed=q(c,"""UPDATE gb_private.strategy_runs
-            SET snapshot=jsonb_set(snapshot,'{_initial_basket_plan}',CAST(:p AS jsonb)),
-                version=version+1,updated_at=clock_timestamp()
-            WHERE owner_id=:u AND run_id=:r AND execution_mode='live'
-              AND ((status='interrupted' AND stop_requested AND snapshot->>'source'='live_observation_only') OR (status='running' AND snapshot->>'source'='live_supervisor'))
-              AND NOT (snapshot ? '_initial_basket_plan') RETURNING version""",
-            u=owner,r=run_id,p=json.dumps(plan,allow_nan=False)).scalar()
-        if changed is None:raise ValueError("basket entry checkpoint conflict")
+        _pin_initial_case_binding(c,owner,run_id,binding,result,plan)
     return dict(result,basket=True,confirmed_legs=index,total_legs=len(candidates))
 
 

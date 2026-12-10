@@ -5,6 +5,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from .market_inspector import minute_ranges,empty_calendar
+from .reference_plans import checked_day
 from gap_recovery import compare_grid
 from gb_backend.ai.derivative_research import consecutive_oi_delta
 
@@ -49,7 +50,8 @@ def oi_changes(identity,rows):
     if not comparable_oi(identity) or not interval:
         return dict(state="identity_or_interval_unavailable",pairs=0,missing_pairs=0,
                     increases=None,decreases=None,unchanged=None,net_change_units=None,
-                    change_coverage_verified=False,events=[])
+                    change_coverage_verified=False,comparison_basis=None,contract_certified=False,events=[])
+    basis="archived_option_contract" if identity["identity_kind"]=="expired_option" else "same_provider_security_id"
     changes=[];missing=0
     for left,right in zip(rows,rows[1:]):
         a,b=actual_count(left,"oi"),actual_count(right,"oi")
@@ -63,7 +65,7 @@ def oi_changes(identity,rows):
                 pairs=len(changes),missing_pairs=missing,increases=sum(v>0 for v in deltas),
                 decreases=sum(v<0 for v in deltas),unchanged=sum(v==0 for v in deltas),
                 net_change_units=str(sum(deltas)) if deltas else None,
-                change_coverage_verified=False,events=changes)
+                change_coverage_verified=False,comparison_basis=basis,contract_certified=False,events=changes)
 
 
 def _grid(identity,day,rows,calendar):
@@ -91,14 +93,24 @@ def _grid(identity,day,rows,calendar):
 
 
 def _prices(rows):
-    valid=[r for r in rows if r["close"] is not None]
-    if not valid:return dict(open=None,high=None,low=None,close=None,observations=0)
+    valid=[r for r in rows if all(r[k] is not None for k in ("open","high","low","close"))]
+    unknown=len(rows)-len(valid)
+    if not valid:return dict(open=None,high=None,low=None,close=None,observations=0,unknown_observations=unknown)
     return dict(open=valid[0]["open"],high=fmt(max(dec(r["high"]) for r in valid)),
-                low=fmt(min(dec(r["low"]) for r in valid)),close=valid[-1]["close"],observations=len(valid))
+                low=fmt(min(dec(r["low"]) for r in valid)),close=valid[-1]["close"],
+                observations=len(valid),unknown_observations=unknown)
 
 
 def summarize_day(identity,day,rows,calendar):
+    if checked_day(day)!=day:raise ValueError("invalid archive day")
     if any(r["trade_day"]!=day for r in rows):raise ValueError("cross-day observation")
+    for row in rows:
+        try:
+            ts=row["ts"]
+            if type(ts) is not int or ts<0 or datetime.fromtimestamp(ts,IST).date().isoformat()!=day:
+                raise ValueError("observation timestamp does not match trade day")
+        except (OSError,OverflowError):
+            raise ValueError("observation timestamp outside archive day bounds") from None
     if any(a["ts"]>=b["ts"] for a,b in zip(rows,rows[1:])):raise ValueError("unordered observed timestamps")
     with localcontext() as ctx:
         ctx.prec=48
@@ -118,8 +130,15 @@ def summarize_day(identity,day,rows,calendar):
 
 
 def summarize(identity,dates,rows,calendar):
+    if not isinstance(dates,(list,tuple)) or len(dates)>366:
+        raise ValueError("invalid bounded quality date scope")
+    if any(checked_day(day)!=day for day in dates) or any(a>=b for a,b in zip(dates,dates[1:])):
+        raise ValueError("quality date scope must contain unique ascending dates")
+    selected=set(dates)
     groups={}
-    for r in rows:groups.setdefault(r["trade_day"],[]).append(r)
+    for r in rows:
+        if r["trade_day"] not in selected:raise ValueError("observation outside requested quality date scope")
+        groups.setdefault(r["trade_day"],[]).append(r)
     daily=[summarize_day(identity,day,groups.get(day,[]),calendar) for day in dates]
     return dict(days=daily,observed_days=sum(bool(d["observations"]) for d in daily),
                 observations=len(rows),

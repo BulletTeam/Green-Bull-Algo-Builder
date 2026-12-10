@@ -1,18 +1,24 @@
 # GREEN BULL — MASTER BLUEPRINT / COMPLETION TRACKER
 
-Target architecture agreed in the 2026-12-05 blueprint discussion. This is the canonical feature checklist; [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md) retains technical progress and evidence, [AGENTS.md](AGENTS.md) governs development, and [builder/ARCHITECTURE.md](builder/ARCHITECTURE.md) records implementation details.
+Target architecture agreed in the 2026-12-05 blueprint discussion. This is the canonical feature checklist; [archive/DEVELOPMENT_STATUS.md](archive/DEVELOPMENT_STATUS.md) retains technical progress and evidence, [AGENTS.md](AGENTS.md) governs development, and [builder/ARCHITECTURE.md](builder/ARCHITECTURE.md) records implementation details.
 
-**Current progress: 51/181 checked items (130 open); includes the owner-approved limited Paper cost scope.** See the completion evidence below.
+**Current progress: 54/181 checked items (127 open); includes the owner-approved limited Paper cost scope.** See the completion evidence below.
+
+## File-first certification plan (frozen 2026-12-09)
+
+Completion is certified through [AGENTS.md](AGENTS.md): **688 files = 339 complete + 318 partial + 31 not started; 349 attempts**. Per-file feature checks: plan/batches/; item-to-file map: [plan/ITEM_FILE_MATRIX.csv](plan/ITEM_FILE_MATRIX.csv) (all 127 open items mapped). An item here is ticked only when every file mapped to it is DONE in `plan/PROGRESS.csv` and its end-to-end acceptance passes. Project finished = 349/349 attempts done + 181/181 items verified + exact-head CI green + owner live certification for `[~]` items.
 
 ## Completion rules
+
+**Owner directive (2026-12-06): file-wise development only.** Follow [AGENTS.md](AGENTS.md) and the ordered file ledger in [EXECUTION_TREE.md](EXECUTION_TREE.md). This feature checklist is an output of completed files, not a work queue. Audit all responsibilities per file, finish the entire file in one pass, validate, commit and push before touching the next file. No section-wise switching, scattered patches or routine revisits. Stop at blocked files. Report complete files X/N after each task; count only verified files. Tick features only after every mapped file and end-to-end acceptance check is verified, and sections only when every required item is checked. Merge the assigned file queue only at the end after exact-head CI. This supersedes earlier priority/batch instructions.
 
 - `[ ]` = pending, partial, not independently audited, or blocked. `[x]` = every acceptance condition for that item is verified; append a link to the implementing merged commit/PR, exact CI run, and real/device evidence where necessary.
 - `[~]` = code complete with green exact-head CI, awaiting owner live/device certification; not counted as checked.
 - Do not tick an item merely because its file, UI, API, test fixture or merged PR exists. Distinguish real data, simulations, unavailable sources and prospective analysis.
-- Recheck current main, source, tests and exact-head CI before coding; reuse existing modules. One coherent vertical slice, no duplicated engines, no fake data, no unapproved live order or production migration.
+- Recheck current main, source, tests and exact-head CI before coding; reuse existing modules. One complete file at a time, no duplicated engines, no fake data, no unapproved live order or production migration.
 - For each completion, update this file, README, architecture and development status in the same change. Update the count from checked feature items. Reopen any item on regression.
 - PostgreSQL is the final database. One GB AI + LLM, one shared chart, one Paper/Live engine. Standalone Strategy Optimizer is excluded. Do not interpret this blueprint as authorization to bypass existing risk or provider gates.
-- Work priority after the blueprint request: audit existing Workspace/Instrument Home research and consolidate its five independent engines with evidence; continue other sections by dependency. Preserve existing trading safety gates and the outstanding real-market certification work.
+- Historical feature priority is not an implementation order; derive the assigned dependency-ordered file queue from the Project Tree. Preserve existing trading safety gates and the outstanding real-market certification work.
 
 ## Scope amendment — 2026-12-05
 
@@ -40,8 +46,8 @@ Each typed Lab has a persistent top-of-workspace master selector, even when its 
 
 ## 01 — Central data and database
 
-- [ ] **GB-01-01** — NSE active instrument universe with stable instrument IDs, delistings and exchange metadata.
-- [ ] **GB-01-02** — Historical equity OHLCV ingestion (Yahoo Finance), full available coverage, provenance and adjusted/unadjusted distinction.
+- [x] **GB-01-01** — NSE active instrument universe with stable instrument IDs, delistings and exchange metadata. (Accepted on PR #199 exact head f69f71e, CI green incl. real PostgreSQL: ISIN-anchored stable IDs, symbol-change/delist/relist intervals, nullable exchange metadata, truncated-file rejection with no mass delisting, point-in-time catalog/history, reader isolation. Verified on recorded fixture only; live NSE EQUITY_L download is owner-verified later.)
+- [x] **GB-01-02** — Historical equity OHLCV ingestion (Yahoo Finance), full available coverage, provenance and adjusted/unadjusted distinction. (Accepted on PR #209 exact head bd0f6af, CI green incl. real PostgreSQL with recorded real Yahoo response (634 days, 3 batches) and real NSE snapshot (2,651 members): response linked to all committed pages, duplicate-day rejection, interruption/replay, raw vs adjusted basis, missing/stale/failed coverage states. The full-universe live Yahoo backfill is an owner/device run, not executed here.)
 - [ ] **GB-01-03** — Historical spot/index candles with verified session calendar and gaps.
 - [ ] **GB-01-04** — Historical futures price, volume and OI.
 - [ ] **GB-01-05** — Dhan expired options history with contract/expiry/strike/lot metadata.
@@ -49,7 +55,7 @@ Each typed Lab has a persistent top-of-workspace master selector, even when its 
 - [ ] **GB-01-07** — Fundamentals, valuation ratios and historical shareholding filings.
 - [ ] **GB-01-08** — Corporate actions, earnings, announcements and events.
 - [ ] **GB-01-09** — Live feeds with selected account, timestamps, freshness, reconnect and bounded backfill.
-- [ ] **GB-01-10** — Daily missing-data detection, incremental fetch, retry, pause/resume and low-storage guard.
+- [x] **GB-01-10** — Daily missing-data detection, incremental fetch, retry, pause/resume and low-storage guard. (Accepted 2026-12-08 on merged main 07f8d62, CI green incl. real PostgreSQL: Yahoo response watermark/incremental fetch and coverage states missing_max/stale/failed/source_empty/paused/low_storage (PR #209), gap repair against reviewed sessions, durable PostgreSQL checkpoint resume and storage stop before spawn (test_central_pause, test_central_archive_sync, test_data_center, test_equity_batch). Fixture/recorded evidence; real device/VPS runs are owner-verified.)
 - [ ] **GB-01-11** — PostgreSQL central source of truth, role separation, migrations and reconciliation; local caches only.
 - [x] **GB-01-12** — Admin coverage dashboard, Smart Data Inspector, source health and missing/unknown evidence.
 
@@ -277,7 +283,7 @@ Each typed Lab has a persistent top-of-workspace master selector, even when its 
 
 ## Workspace acceptance — reviewed and merged
 
-[PR #160](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/160) connects the five research views, PostgreSQL financial facts and shared chart. [Local integration and observed public-market evidence](DEVELOPMENT_STATUS.md#workspace-research-delivery-candidate) include RELIANCE, a sparse instrument, a missing identity and an index-minute fixture. Merged at `34f0429fc5bff9a1ab658576f5167e9977344803`; exact PR-head Integrated 47479776006 and Android 47479776013 passed. Chart integration merged at `2c7b2f20d419cf0355284de3bce2fd583ac737ed`; exact PR-head Integrated 47493008253 and Android 47493008321 passed. The five audited software items below are complete at their stated scope. GB-03-03 remains open for full financial/profitability evidence and GB-03-04 for actual volume-at-price and available verified depth/order-flow integration. No claim of full market data coverage.
+[PR #160](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/160) connects the five research views, PostgreSQL financial facts and shared chart. [Local integration and observed public-market evidence](archive/DEVELOPMENT_STATUS.md#workspace-research-delivery-candidate) include RELIANCE, a sparse instrument, a missing identity and an index-minute fixture. Merged at `34f0429fc5bff9a1ab658576f5167e9977344803`; exact PR-head Integrated 47479776006 and Android 47479776013 passed. Chart integration merged at `2c7b2f20d419cf0355284de3bce2fd583ac737ed`; exact PR-head Integrated 47493008253 and Android 47493008321 passed. The five audited software items below are complete at their stated scope. GB-03-03 remains open for full financial/profitability evidence and GB-03-04 for actual volume-at-price and available verified depth/order-flow integration. No claim of full market data coverage.
 
 **GB-15/16 candidate evidence (PR #163):** Independent host observation, scoped downside/upside stress and historical replay extended with private lock-backed local heartbeat, independent check CLI and opt-in Guardian-only bounded process-exit recovery, fixed market HTTP liveness, five-minute resource history with seven-day telemetry-only retention, daily observed-sample reports and unacknowledged critical reminders, owner-only resource plots/report history, and notification write/poll serialization. Prior head Integrated 47496607924 failed the browser notification read-state assertion; Android 47496607941 passed. Regression corrected; fresh combined CI pending. No additional checkbox ticked. Full external uptime monitor, domain readiness hooks, cross-provider stress verification, hung-worker recovery and trading-safe recovery playbooks remain open. No new real-order authority.
 

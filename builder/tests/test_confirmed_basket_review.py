@@ -64,6 +64,39 @@ class ConfirmedBasketReviewTests(unittest.TestCase):
         self.assertFalse(result["execution_eligible"])
         self.assertFalse(result["live_orders_enabled"])
 
+    def test_confirmed_profit_lock_stages_only_same_position_and_quantity(self):
+        from gb_backend.execution import basket_close_coordination as coordination
+        for leg in self.state["legs"]:
+            ident=leg["contract_identity"]
+            ident.update(trading_symbol=ident["groww_symbol"],segment="FNO")
+            leg.update(exit_attempts=[],
+                       contract=dict(symbol=ident["trading_symbol"],exchange="NSE",segment="FNO",product="MIS"))
+        decision=self.review()
+        self.assertEqual(decision["state"],"basket_exit_signal_review")
+        self.assertEqual(decision["legs"][0]["leg_id"],str(self.short))
+        candidate=decision["legs"][0]
+        ev=dict(account_id=self.state["account_id"],contract=candidate["contract"],
+                side=candidate["side"],quantity=candidate["quantity"],
+                limit_price="95.05",observed_at=self.now)
+        with patch.object(coordination,"stage_live_order_attempt",
+                          side_effect=lambda *a,**k:dict(terms=a[6])) as stage:
+            def reserve(evidence):
+                return coordination._reserve_reviewed_exit(None,self.owner,self.run,self.state,
+                    candidate,decision,self.now,evidence,{},namespace="basket-close")
+            self.state["legs"][0]["remaining_quantity"]=5
+            self.assertEqual(reserve(ev)["state"],"confirmed_exit_quantity_changed")
+            self.state["legs"][0]["remaining_quantity"]=10
+            self.assertEqual(reserve(dict(ev,observed_at=self.now-timedelta(seconds=8)))["state"],
+                             "stale_or_mismatched_execution_limit")
+            stage.assert_not_called()
+            result=reserve(ev)
+            self.assertEqual((result["state"],result["terms"]["limit_price"]),
+                             ("reserved_for_review","95.05"))
+            self.assertNotEqual(result["terms"]["limit_price"],decision["gross"])
+            self.assertFalse(result["execution_eligible"])
+            self.assertFalse(result["live_orders_enabled"])
+            stage.assert_called_once()
+
     def test_missing_or_competing_evidence_blocks(self):
         self.assertEqual(self.review(self.bars[:1])["state"],"incomplete_basket_marks")
         self.state["pending_bindings"]=["pending"]
