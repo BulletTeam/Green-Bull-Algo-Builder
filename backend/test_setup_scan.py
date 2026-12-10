@@ -123,3 +123,51 @@ class SavedSetupScanTests(TestCase):
         self.assertEqual(day["observation_sha256"],observation_digest(self.rows))
         self.assertEqual(case["full_setup_state"],"unknown_contract_and_execution_evidence")
         self.assertFalse(receipt["execution_eligible"])
+
+    def test_grouped_receipt_preserves_saved_expression_and_shared_truth(self):
+        slot=self.engine.slot
+        rows=[slot("close","above","number",100),
+              dict(slot("close","below","number",100,join="OR"),group_open=1),
+              dict(slot("high","above","number",200),group_close=1)]
+        self.settings["cases"][0]["entry"]=rows
+        grouped=scan(self.saved,self.rows,self.day,self.day,engine=self.engine)
+        result=grouped["days"][0]["cases"][0]
+        self.assertEqual(result["matches"],3)
+        self.assertEqual(result["unknown_bars"],0)
+        self.assertEqual(grouped,seal_page(grouped))
+        self.assertFalse(grouped["execution_eligible"])
+        receipt=grouped["cases"][0]["entry_conditions"]
+        for index, key in ((1,"group_open"),(2,"group_close")):
+            self.assertIs(type(receipt[index][key]),int)
+            self.assertEqual(receipt[index][key],1)
+        self.assertEqual([x["state"] for x in result["samples"][0]["conditions"]],
+                         ["match","no_match","no_match"])
+        rows[1].pop("group_open");rows[2].pop("group_close")
+        flat=scan(self.saved,self.rows,self.day,self.day,engine=self.engine)
+        self.assertEqual(flat["days"][0]["cases"][0]["matches"],0)
+        self.assertNotEqual(grouped["cases"],flat["cases"])
+
+    def test_grouped_unknown_operand_not_reported_as_complete_evidence(self):
+        slot=self.engine.slot
+        self.settings["cases"][0]["entry"]=[
+            slot("close","above","number",100),
+            dict(slot("volume","above","number",0,join="OR"),group_open=1),
+            dict(slot("high","above","number",100),group_close=1)]
+        result=scan(self.saved,self.rows,self.day,self.day,engine=self.engine)["days"][0]["cases"][0]
+        self.assertEqual(result["state"],"unknown")
+        self.assertEqual((result["matches"],result["unknown_bars"]),(0,3))
+        self.assertEqual(result["samples"],[])
+        for row in self.rows:row["volume"]="1"
+        result=scan(self.saved,self.rows,self.day,self.day,engine=self.engine)["days"][0]["cases"][0]
+        self.assertEqual((result["matches"],result["unknown_bars"]),(3,0))
+
+    def test_malformed_saved_parentheses_fail_closed(self):
+        case=self.settings["cases"][0]
+        slot=self.engine.slot
+        for rows in ([dict(slot(),group_open=1)],
+                     [dict(slot(),group_close=1)],
+                     [dict(slot(),on=False,group_open=1,group_close=1)],
+                     [dict(slot(),group_open=1.5,group_close=1)]):
+            case["entry"]=rows
+            with self.subTest(rows=rows),self.assertRaises(ValueError):
+                scan(self.saved,self.rows,self.day,self.day,engine=self.engine)

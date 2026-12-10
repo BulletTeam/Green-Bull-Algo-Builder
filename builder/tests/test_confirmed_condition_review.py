@@ -177,6 +177,20 @@ class ConditionGrammarTests(unittest.TestCase):
             with self.subTest(row=row),self.assertRaises(ValueError):
                 gb.eval_cond(self.S,[row],self.n)
 
+    def test_normalization_preserves_group_fields_in_saved_and_replayed_settings(self):
+        grouped=[self.row("close",group_open=1),self.row("open","OR",group_close=1)]
+        raw={"general":{"tf":1},"cases":[{"entry":grouped,"exit":grouped}]}
+        st,_=_normalized_review_settings(gb,raw)
+        case=st["cases"][0]
+        self.assertEqual(case["entry"],case["exit"])
+        self.assertEqual(case["entry"][0]["group_open"],1)
+        self.assertEqual(case["entry"][1]["group_close"],1)
+        gb.np.testing.assert_array_equal(gb.eval_cond(self.S,case["entry"],self.n),
+                                         gb.eval_cond(self.S,grouped,self.n))
+        bad={"general":{"tf":1},"cases":[{"entry":[self.row("close",group_open=1)]}]}
+        with self.assertRaises(ValueError):_normalized_review_settings(gb,bad)
+
+
 
 class ConfirmedPaperExitParityTests(unittest.TestCase):
     """Exercise the real Paper evaluator and confirmed, non-mutating review."""
