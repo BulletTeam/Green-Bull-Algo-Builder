@@ -2,6 +2,7 @@ import unittest
 from datetime import date,timedelta
 from decimal import Decimal as D
 from gb_ai_structure import structure
+from gb_ai_regime import analyze
 
 TODAY=date(2026,1,1)
 
@@ -42,6 +43,25 @@ class Tests(unittest.TestCase):
         m=structure(rows(120,lambda i:D(100)*D('1.01')**i),TODAY)['metrics']
         self.assertEqual(m['ou_beta60'],'-0.0392')
         self.assertEqual(m['ou_half_life_observations'],'17.3264')
+
+    def test_cached_regime_cannot_bypass_validation_or_supply_unrelated_quality(self):
+        sample=rows(10)
+        wrong=analyze(sample[:-1],TODAY)
+        with self.assertRaises(ValueError):structure(sample,TODAY,regime=wrong)
+        valid=analyze(sample,TODAY)
+        sample[-1]['close']='NaN'
+        with self.assertRaises(ValueError):structure(sample,TODAY,regime=valid)
+
+    def test_confirmed_pivots_are_anchored_and_do_not_look_beyond_the_sample(self):
+        sample=rows(8,lambda i:[98,100,110,104,101,94,102,107][i])
+        result=structure(sample,TODAY)
+        annotations=result['annotations']
+        self.assertEqual([(a['kind'],a['day'],a['confirmed_by'],a['price']) for a in annotations],
+            [('swing_high',sample[2]['day'],sample[4]['day'],'110.0000'),
+             ('swing_low',sample[5]['day'],sample[7]['day'],'94.0000')])
+        self.assertEqual([x['kind'] for x in structure(sample[:-1],TODAY)['annotations']],['swing_high'])
+        self.assertFalse(result['execution_eligible'])
+        self.assertEqual(structure(rows(8,lambda i:100),TODAY)['annotations'],[])
 
     def test_invalid(self):
         for a in (rows(121),rows(50,volume=lambda i:-1)):
