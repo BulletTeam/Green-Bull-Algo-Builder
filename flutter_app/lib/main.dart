@@ -6,15 +6,16 @@ import 'builder_launcher.dart';
 void main() => runApp(const GreenBullApp());
 
 class GreenBullApp extends StatelessWidget {
-  const GreenBullApp({super.key, this.request = localRequest, this.openBuilder = openLocalBuilder, this.openDesk = openPrivateDesk});
+  const GreenBullApp({super.key, this.request = localRequest, this.openBuilder = openLocalBuilder, this.openDesk = openPrivateDesk, this.notices = const NoticeControls()});
   final Future<Map<String, dynamic>> Function(bool) request;
   final Future<void> Function() openBuilder;
   final Future<void> Function() openDesk;
+  final NoticeControls notices;
 
   @override
   Widget build(BuildContext context) => MaterialApp(
     theme: ThemeData(colorSchemeSeed: Colors.green),
-    home: LaunchRiskGate(child: MarketStatus(request: request, openBuilder: openBuilder, openDesk: openDesk)),
+    home: LaunchRiskGate(child: MarketStatus(request: request, openBuilder: openBuilder, openDesk: openDesk, notices: notices)),
   );
 }
 
@@ -92,11 +93,29 @@ class _LaunchRiskGateState extends State<LaunchRiskGate> {
   }
 }
 
+/// Injectable Android notification controls (real platform channel by default).
+class NoticeControls {
+  const NoticeControls({this.state = notificationState, this.enable = enableNotifications, this.disable = disableNotifications});
+  final Future<Map<String, dynamic>> Function() state;
+  final Future<Map<String, dynamic>> Function() enable;
+  final Future<Map<String, dynamic>> Function() disable;
+}
+
+String noticeStatusText(Map<String, dynamic>? s) {
+  if (s == null) return 'নোটিফিকেশন অবস্থা জানা যায়নি।';
+  final permission = s['permission'];
+  final scheduled = s['scheduled'] == true;
+  if (permission == 'denied') return 'নোটিফিকেশন বন্ধ: Android অনুমতি দেওয়া হয়নি।';
+  if (scheduled) return 'অ্যাপ বন্ধ থাকলেও নোটিশ আসবে (প্রায় ১৫ মিনিট পরপর, সাইন-ইন থাকলে)। লক স্ক্রিনে কোনো ট্রেডিং তথ্য দেখায় না।';
+  return 'নোটিফিকেশন চালু করা হয়নি।';
+}
+
 class MarketStatus extends StatefulWidget {
-  const MarketStatus({super.key, required this.request, required this.openBuilder, required this.openDesk});
+  const MarketStatus({super.key, required this.request, required this.openBuilder, required this.openDesk, this.notices = const NoticeControls()});
   final Future<Map<String, dynamic>> Function(bool) request;
   final Future<void> Function() openBuilder;
   final Future<void> Function() openDesk;
+  final NoticeControls notices;
 
   @override
   State<MarketStatus> createState() => _MarketStatusState();
@@ -107,11 +126,22 @@ class _MarketStatusState extends State<MarketStatus> {
   String message = '';
   bool busy = false;
   bool updating = false;
+  Map<String, dynamic>? noticeState;
 
   @override
   void initState() {
     super.initState();
     refresh(false);
+    loadNotice(widget.notices.state);
+  }
+
+  Future<void> loadNotice(Future<Map<String, dynamic>> Function() action) async {
+    try {
+      final next = await action();
+      if (mounted) setState(() => noticeState = next);
+    } catch (_) {
+      if (mounted) setState(() => noticeState = null);
+    }
   }
 
   Future<void> refresh(bool start) async {
@@ -188,6 +218,12 @@ class _MarketStatusState extends State<MarketStatus> {
           child: const Text('Secure Private Desk'),
         ),
         const Text('HTTPS Login (8443) · অ্যাপের ভিতরে Trading workspace। বৈধ TLS certificate আবশ্যক। Local Builder এই লগইনে সুরক্ষিত নয়।'),
+        Text(noticeStatusText(noticeState), key: const Key('noticeStatus')),
+        OutlinedButton(
+          key: const Key('toggleNotices'),
+          onPressed: () => loadNotice(noticeState?['scheduled'] == true ? widget.notices.disable : widget.notices.enable),
+          child: Text(noticeState?['scheduled'] == true ? 'নোটিফিকেশন বন্ধ করুন' : 'নোটিফিকেশন চালু করুন'),
+        ),
         OutlinedButton(
           onPressed: busy ? null : () => refresh(false),
           child: const Text('অবস্থা দেখুন'),

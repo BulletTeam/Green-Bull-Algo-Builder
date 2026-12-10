@@ -44,12 +44,15 @@ path = Path('android/app/src/main/AndroidManifest.xml')
 uri = 'http://schemas.android.com/apk/res/android'
 ET.register_namespace('android', uri)
 tree = ET.parse(path)
-tree.getroot().insert(0, ET.Element('uses-permission', {f'{{{uri}}}name':'android.permission.INTERNET'}))
+for perm in ('android.permission.INTERNET', 'android.permission.POST_NOTIFICATIONS', 'android.permission.RECEIVE_BOOT_COMPLETED'):
+    tree.getroot().insert(0, ET.Element('uses-permission', {f'{{{uri}}}name': perm}))
 app = tree.getroot().find('application')
 app.set(f'{{{uri}}}networkSecurityConfig', '@xml/network_security_config')
 app.set(f'{{{uri}}}label', 'Green Bull')
 ET.SubElement(app, 'activity', {f'{{{uri}}}name': '.BuilderActivity', f'{{{uri}}}exported': 'false'})
 ET.SubElement(app, 'activity', {f'{{{uri}}}name': '.SecureDeskActivity', f'{{{uri}}}exported': 'false'})
+ET.SubElement(app, 'service', {f'{{{uri}}}name': '.NotificationService', f'{{{uri}}}exported': 'false',
+                               f'{{{uri}}}permission': 'android.permission.BIND_JOB_SERVICE'})
 tree.write(path, encoding='utf-8', xml_declaration=True)
 # Flutter's generated project defaults release to debug signing. Replace
 # that exact assignment; fail if the template changes rather than silently
