@@ -41,6 +41,17 @@ class MasterKeyTests(unittest.TestCase):
             self.load()
         self.assertEqual(self.key.read_bytes(), b"")
 
+    def test_shared_key_fails_closed_without_replacing_existing_key(self):
+        self.key.write_text("private-fixture")
+        self.db.write_bytes(b"existing fixture database")
+        self.key.chmod(0o640)
+        with self.assertRaises(PermissionError):
+            self.load()
+        self.assertEqual(self.key.read_text(), "private-fixture")
+        self.assertEqual(self.key.stat().st_mode & 0o777, 0o640)
+        self.key.chmod(0o600)
+        self.assertEqual(self.load(), "private-fixture")
+
     def test_missing_key_for_existing_database(self):
         self.db.write_bytes(b"synthetic existing file")
         with self.assertRaises(ValueError):
@@ -79,3 +90,27 @@ class RecordOwnershipTests(unittest.TestCase):
             save(dict(row, **{content:"updated"}))
             self.assertEqual(obj.db.execute(f"SELECT user_id,{content} FROM {table}").fetchall(),
                              [("first", "updated")])
+
+    def test_same_chart_research_thread_is_isolated_on_read_and_clear(self):
+        import sqlite3
+        import threading
+
+        core = runpy.run_path(str(SRC / "97a_store_core.py"))
+        store = runpy.run_path(str(SRC / "97b_store_sqlite.py"), init_globals=core)["SQLiteStore"]
+        obj = object.__new__(store)
+        obj.lock = threading.RLock()
+        obj.db = sqlite3.connect(":memory:")
+        obj.db.row_factory = sqlite3.Row
+        self.addCleanup(obj.db.close)
+        obj._schema()
+        for owner in ("first", "second"):
+            for thread in ("chart:shared-name", "other"):
+                obj._chat_insert(dict(msg_id=f"{owner}:{thread}", user_id=owner, thread_key=thread,
+                    tab="chart", role="user", content=f"{owner} chart", meta_json="{}", created_at="now"))
+        self.assertEqual([r["content"] for r in obj._chat_fetch("second","chart:shared-name",10)],
+                         ["second chart"])
+        self.assertEqual(obj.clear_ai_chat("second","chart:shared-name"),1)
+        self.assertEqual(obj._chat_fetch("second","chart:shared-name",10),[])
+        self.assertEqual([r["content"] for r in obj._chat_fetch("first","chart:shared-name",10)],
+                         ["first chart"])
+        self.assertEqual(len(obj._chat_fetch("second","other",10)),1)
