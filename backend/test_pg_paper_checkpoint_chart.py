@@ -81,3 +81,47 @@ class Tests(unittest.TestCase):
             self.assertEqual(store.version,9)
             self.assertFalse(store.recovery_pending)
         self.assertEqual(outcomes,["rollback","commit"])
+
+
+    def test_recovery_binding_rejects_corrupt_or_changed_snapshot(self):
+        from copy import deepcopy
+        from pg_paper_checkpoints import validate_recovery_binding
+        owner,rid=uuid4(),uuid4()
+        route={"live_orders_enabled":False,"execution_account_id":str(uuid4())}
+        old=dict(id=str(rid),execution_mode="paper",mode="live",status="running",
+                 live_orders_enabled=False,feed_binding={"owner":str(owner),"route":route},
+                 saved_strategy_revision="a"*64,strategy_id=str(uuid4()),
+                 strategy_revision="b"*64,inst="N50",replay_data_sha256="c"*64,
+                 now=100,execution_started_minute=99,feed_day=1)
+        row={"snapshot":old}
+        self.assertEqual(validate_recovery_binding(row,deepcopy(old),owner,rid,route),"a"*64)
+        for field,value in (("saved_strategy_revision","b"*64),("now",101),("feed_day",2),
+                            ("replay_data_sha256","d"*64),("execution_started_minute",98)):
+            with self.subTest(field=field),self.assertRaises(Denied):
+                validate_recovery_binding(row,dict(old,**{field:value}),owner,rid,route)
+        for field,value in (("id",str(uuid4())),("live_orders_enabled",True),("feed_binding",{}),
+                            ("saved_strategy_revision",None)):
+            with self.subTest(field=field),self.assertRaises(Denied):
+                validate_recovery_binding({"snapshot":dict(old,**{field:value})},old,owner,rid,route)
+
+    def test_stale_worker_cannot_cancel_reclaimed_checkpoint(self):
+        from contextlib import contextmanager
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock
+        from pg_paper_checkpoints import PgPaperCheckpoints
+        owner,rid=uuid4(),uuid4()
+        connection=MagicMock()
+        connection.execute.return_value.rowcount=0
+        @contextmanager
+        def workspace(u):
+            self.assertEqual(u,owner)
+            yield connection
+        store=PgPaperCheckpoints(SimpleNamespace(workspaces=SimpleNamespace(workspace=workspace)),
+                                 owner,{"live_orders_enabled":False})
+        store.run_id=rid
+        store.version=4
+        with self.assertRaisesRegex(RuntimeError,"paper stop conflict"):
+            store.cancel(str(owner),str(rid))
+        sql,params=connection.execute.call_args.args
+        self.assertIn("version=:v",str(sql))
+        self.assertEqual(params["v"],4)

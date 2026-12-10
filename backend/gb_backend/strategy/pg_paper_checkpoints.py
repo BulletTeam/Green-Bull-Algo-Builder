@@ -255,6 +255,28 @@ def read_chart(c,owner,run_id):
                     server_review=live_review_checkpoint_status(row["snapshot"],evidence))
     return checkpoint_chart(row,run_id)
 
+def validate_recovery_binding(row,sess,owner,run_id,binding):
+    """Fence the immutable persisted identity before a recovery CAS."""
+    old=row.get("snapshot")
+    if not isinstance(old,dict):
+        raise Denied("recovery_not_available")
+    feed=old.get("feed_binding")
+    saved=old.get("saved_strategy_revision")
+    if (not isinstance(feed,dict) or feed.get("owner")!=str(owner)
+            or feed.get("route")!=binding or old.get("id")!=str(run_id)
+            or old.get("execution_mode")!="paper" or old.get("mode")!="live"
+            or old.get("live_orders_enabled") is not False
+            or old.get("status")!="running"
+            or not isinstance(saved,str) or len(saved)!=64
+            or any(ch not in "0123456789abcdef" for ch in saved)
+            or sess.get("saved_strategy_revision")!=saved
+            or any(old.get(k)!=sess.get(k) for k in
+                   ("strategy_id","strategy_revision","inst","replay_data_sha256","now",
+                    "execution_started_minute","feed_day"))):
+        raise Denied("recovery_not_available")
+    return saved
+
+
 class PgPaperCheckpoints:
     def __init__(self,auth,owner,binding,*,saved_revision=None):
         if not isinstance(owner,UUID) or binding.get("live_orders_enabled") is not False:
@@ -336,6 +358,9 @@ class PgPaperCheckpoints:
                         summary=commit_model_orders(c,self.owner,run_id,account,
                             row["snapshot"],json.loads(raw),model_contracts,exchange)
                         snapshot["execution_evidence"]=summary
+                        if self.recovery_pending:
+                            snapshot["checkpoint_reconciliation"]={"state":"verified_model_ledger",
+                                "claimed_version":self.version,"execution_eligible":False}
                         raw=encode()
                     version=q(c,"""UPDATE gb_private.strategy_runs
                         SET snapshot=CAST(:snapshot AS jsonb),status=:status,version=version+1,
@@ -347,6 +372,8 @@ class PgPaperCheckpoints:
                 self.version=version
                 if model_contracts is not None:
                     sess["execution_evidence"]=summary
+                    if self.recovery_pending:
+                        sess["checkpoint_reconciliation"]=snapshot["checkpoint_reconciliation"]
                     self.recovery_pending=False
 
     def claim_recovery(self,sess,version):
@@ -361,12 +388,14 @@ class PgPaperCheckpoints:
                         or row["strategy_revision"]!=sess["strategy_revision"]
                         or row["instrument"]!=sess["inst"]):
                     raise Denied("recovery_not_available")
+                saved=validate_recovery_binding(row,sess,self.owner,run_id,self.binding)
                 new=q(c,"""UPDATE gb_private.strategy_runs SET version=version+1,updated_at=clock_timestamp()
                      WHERE owner_id=:u AND run_id=:r AND version=:v AND status='running'
                      AND NOT stop_requested AND updated_at<=clock_timestamp()-make_interval(secs=>:ttl)
                      RETURNING version""",u=self.owner,r=run_id,v=version,ttl=RECOVERY_SECONDS).scalar()
                 if new is None:raise Denied("recovery_not_available")
             self.run_id,self.version=run_id,new
+            self.saved_revision=saved
             self.recovery_pending=True
 
     def stop_requested(self):
@@ -386,8 +415,8 @@ class PgPaperCheckpoints:
             if owner!=str(self.owner) or UUID(sid)!=self.run_id:raise ValueError("paper scope mismatch")
             with self.auth.workspaces.workspace(self.owner) as c:
                 if q(c,"""UPDATE gb_private.strategy_runs SET stop_requested=true
-                          WHERE owner_id=:u AND run_id=:r AND status='running'""",
-                     u=self.owner,r=self.run_id).rowcount!=1:raise RuntimeError("paper stop conflict")
+                          WHERE owner_id=:u AND run_id=:r AND status='running' AND version=:v""",
+                     u=self.owner,r=self.run_id,v=self.version).rowcount!=1:raise RuntimeError("paper stop conflict")
 
     def archived(self,owner,sid):
         if owner!=str(self.owner) or UUID(sid)!=self.run_id:raise ValueError("paper scope mismatch")
