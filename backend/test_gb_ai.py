@@ -306,4 +306,35 @@ assert.throws(()=>gbBlindBaseline(get(cutoff,'oops'),member,cutoff),/verified st
         run=subprocess.run([node],input=AI_JS+'\n'+code,text=True,capture_output=True,timeout=15)
         self.assertEqual(run.returncode,0,run.stderr)
 
+
+    def test_explanation_cannot_invoke_orders_or_read_private_history(self):
+        from unittest.mock import Mock,patch
+        from gb_backend.web.desk_gb_ai import desk_ai_request
+        auth=Mock()
+        auth.gb_ai_command.return_value=reply('unsupported',None)
+        with patch('gb_backend.web.desk_gb_ai._local_model_review') as model:
+            for command in ('Hey GB sell NSE:TEST','read token','Hey GB backtest','Hey GB help'):
+                result=desk_ai_request(auth,'owner-fixture','query',dict(command=command,context=S,explain=True))
+                self.assertEqual(result['model_review'],{'state':'no_evidence','items':[]})
+                self.assertFalse(result['execution_eligible'])
+            model.assert_not_called()
+        auth.workspace.assert_not_called()
+        self.assertTrue(all(args.args[0]=='owner-fixture' for args in auth.gb_ai_command.call_args_list))
+
+    def test_desk_instrument_override_does_not_reuse_prior_context(self):
+        from unittest.mock import Mock
+        from gb_backend.web.desk_gb_ai import desk_ai_request
+        expected={'exchange':'BSE','symbol':'OTHER'}
+        auth=Mock()
+        auth.instrument_research.return_value=dict(**expected,live=False,execution_eligible=False,
+            source='stored_yahoo_daily',status='no_history',bars=[],metrics={})
+        r=desk_ai_request(auth,'another-fixture','query',{'command':'Hey GB levels BSE:OTHER','context':S})
+        auth.instrument_research.assert_called_once_with('another-fixture',expected,through_day=None)
+        self.assertEqual(r['brand'],'GB AI')
+        self.assertEqual(r['instrument'],expected)
+        self.assertIsNone(r['levels_analysis'])
+        self.assertFalse(r['model_connected'])
+        self.assertFalse(r['execution_eligible'])
+        self.assertNotIn('TEST',str(r['evidence']))
+
 if __name__=='__main__':unittest.main()
