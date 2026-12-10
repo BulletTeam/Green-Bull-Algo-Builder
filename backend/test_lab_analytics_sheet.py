@@ -153,3 +153,31 @@ class DepthAndSurfaceTests(TestCase):
         summary=expiry_intelligence({"2026-12-31":[dict(strike="100",option_type="CE"),dict(strike="100",option_type="PE"),dict(strike="105",option_type="CE")]},date(2026,12,1))[0]
         self.assertEqual((summary["nominal_dte"],summary["strikes"],summary["paired_strikes"]),(30,2,1))
         self.assertEqual(summary["strike_gaps"],["5"])
+
+
+class FrozenObservationSheetTests(TestCase):
+    def test_derived_cell_traces_exact_recorded_day_and_fails_closed_on_ambiguity(self):
+        import gzip
+        import json
+        from pathlib import Path
+
+        recording = Path(__file__).parent / "fixtures/gb_01_02/AADHARHFC.NS.json.gz"
+        raw = json.loads(gzip.decompress(recording.read_bytes()))
+        first, last = raw["rows"][0], raw["rows"][-1]
+        bars = [{"day": row[1], "close": str(row[6]), "fetched_at": row[-1]} for row in (first, last)]
+        from hashlib import sha256
+        report = {"symbol": raw["symbol"], "exchange": "NSE", "bars": bars,
+                  "report_id": "recorded-yahoo-response", "evidence_sha256": sha256(recording.read_bytes()).hexdigest()}
+        cells = {"A1": "NSE:" + raw["symbol"], "A2": first[1], "B1": "=GB.CLOSEAT(A1,A2)",
+                 "B2": "=GB.PRICE(A1)", "C1": "=B2-B1"}
+        result = evaluate_sheet(cells, [report])
+        from decimal import Decimal
+        self.assertEqual(Decimal(result["cells"]["C1"]["value"]), Decimal(str(last[6])) - Decimal(str(first[6])))
+        self.assertEqual({e["day"] for e in result["lineage"]["C1"]}, {first[1], last[1]})
+        self.assertEqual({e["evidence_sha256"] for e in result["lineage"]["C1"]}, {report["evidence_sha256"]})
+        self.assertFalse(result["execution_eligible"])
+        for reports in ([], [report, report]):
+            with self.subTest(count=len(reports)):
+                out = evaluate_sheet(cells, reports)
+                self.assertEqual(out["cells"]["C1"], {"value": None, "error": "UNAVAILABLE"})
+                self.assertNotIn("C1", out["lineage"])
