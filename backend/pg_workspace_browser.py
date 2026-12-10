@@ -76,6 +76,19 @@ def _quant_scanner(browser, origin, alice, bob):
         p.locator("#scanResults").get_by_role("button",name="Conditions",exact=True).click()
         expect(p.locator("#labDetail")).to_contain_text("FIXTUREB")
         p.locator("#labDetailClose").click()
+        with p.expect_response(lambda r:r.url==origin+"/api/workspace/instrument/research") as instrument:
+            p.locator("#scanResults").get_by_role("button",name="Instrument",exact=True).click()
+        receipt=instrument.value
+        assert receipt.ok,receipt.text()
+        body=receipt.json()
+        assert receipt.request.header_value("x-gb-principal")==alice_uid
+        assert (body["exchange"],body["symbol"],body["source"])==("NSE","FIXTUREB","stored_yahoo_daily")
+        assert body["bars"] and body["live"] is False and body["execution_eligible"] is False
+        expect(p.locator("#quantInstrumentData")).to_contain_text("₹"+str(body["bars"][-1]["close"]))
+        p.locator("#quantChartOpen").click()
+        expect(p.locator("#quantChartPlot svg")).to_be_visible()
+        expect(p.locator("#quantChartStatus")).to_contain_text("NSE · FIXTUREB")
+        assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
         p.locator("#quantNavHome").click()
         p.locator("#quantNavScan").click()
         expect(p.locator("#scanSymbols")).to_have_value("FIXTUREB")
