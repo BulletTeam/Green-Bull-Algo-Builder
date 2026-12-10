@@ -66,3 +66,68 @@ class ConfirmedRunReviewTests(unittest.TestCase):
         self.cases[0]["exit"]=[dict(on=True)]
         r,n,q=self.run_review()
         self.assertEqual((r["state"],n),("condition_exit_evidence_required",0))
+
+
+    def test_multileg_review_preserves_case_order_and_exact_contract_minutes(self):
+        other=uuid4()
+        pe=dict(self.contract,groww_symbol="NSE-OTHER",trading_symbol="OTHER",option_type="PE")
+        self.state["legs"].insert(0,dict(leg_id=str(other),entry_side="sell",
+                                        remaining_quantity=2,contract_identity=pe))
+        self.cases=[dict(exit=[],basket={},legs=[dict(action="BUY",opt="CE"),
+                                                dict(action="SELL",opt="PE")])]
+        first=self.samples[("NSE","NSE-TEST")][0][0]
+        self.samples[("NSE","NSE-OTHER")]=[(first+i,60.,65.,59.,62.+i,1) for i in range(2)]
+        outcome=dict(state="basket_exit_signal_review",reason="T1",trigger_minute=first,
+                     legs=[dict(leg_id=str(self.leg),contract=self.contract,side="sell",quantity=1,
+                                target_tag="T1",target_quantity=1),
+                           dict(leg_id=str(other),contract=pe,side="buy",quantity=2)])
+        engine=SimpleNamespace()
+        with patch.object(review,"q") as q,patch.object(review,"_normalized_review_settings",
+                return_value=({},self.cases)),patch.object(review,"review_confirmed_basket_exit",
+                return_value=outcome) as evaluator:
+            q.return_value.scalar.return_value=self.settings
+            result=review.project_confirmed_review(None,self.owner,self.run,self.state,
+                                                   self.samples,self.now,engine=engine)
+            self.assertEqual(result["state"],"basket_exit_signal_review")
+            self.assertEqual(result["candidates"],[
+                dict(leg_id=str(self.leg),side="sell",quantity=1,target_tag="T1",target_quantity=1,symbol="TEST"),
+                dict(leg_id=str(other),side="buy",quantity=2,symbol="OTHER")])
+            self.assertFalse(result["execution_eligible"])
+            self.assertFalse(result["live_orders_enabled"])
+            args=evaluator.call_args.kwargs
+            self.assertEqual(args["leg_ids"],[self.leg,other])
+            self.assertEqual(args["bars"],[(first+i,{("NSE","NSE-TEST"):108.,
+                                                    ("NSE","NSE-OTHER"):62.+i}) for i in range(2)])
+            self.assertEqual(args["leg_samples"][("NSE","NSE-OTHER")][0],(first,60.,65.,59.,62.))
+            self.samples[("NSE","NSE-OTHER")].pop()
+            evaluator.reset_mock()
+            result=review.project_confirmed_review(None,self.owner,self.run,self.state,
+                                                   self.samples,self.now,engine=engine)
+            self.assertEqual(result["state"],"incomplete_post_fill_bars")
+            self.assertEqual(result["candidates"],[])
+            evaluator.assert_not_called()
+
+    def test_unresolved_multi_case_and_basket_abort_never_make_candidates(self):
+        self.cases.append(dict(self.cases[0]))
+        result,calls,lookups=self.run_review()
+        self.assertEqual((result["state"],calls,lookups),("case_leg_mapping_unavailable",0,1))
+        self.assertEqual(result["candidates"],[])
+        self.state["basket_abort_requested"]=True
+        result,calls,lookups=self.run_review()
+        self.assertEqual((result["state"],calls,lookups),("basket_recovery_required",0,0))
+        self.assertEqual(result["candidates"],[])
+        self.assertFalse(result["execution_eligible"])
+
+    def test_pending_run_review_and_monitor_agree_without_order_authority(self):
+        from gb_backend.workspace.run_diagnostics import shared_run_monitor
+        self.state.update(pending_bindings=["fixture-pending"],dispatch_states={"fixture":"unknown"},
+                          recorded_attempts=1,state="partial",realized_gross="0")
+        result,calls,lookups=self.run_review()
+        monitor=shared_run_monitor(self.state,True)
+        self.assertEqual((result["state"],calls,lookups),("pending_reconciliation",0,0))
+        self.assertEqual(monitor["reconciliation"]["state"],"pending")
+        self.assertEqual(monitor["orders"]["pending_reconciliation"],1)
+        self.assertTrue(monitor["emergency"]["stop_requested"])
+        self.assertIsNone(monitor["emergency"]["worker_acknowledged"])
+        self.assertFalse(monitor["execution_eligible"])
+        self.assertFalse(result["live_orders_enabled"])
