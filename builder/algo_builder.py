@@ -10943,7 +10943,7 @@ def db_market_isin(c,sym):
     return rows[0][0]
 
 
-def db_market_daily(home,sym,today=None):
+def _db_market_daily_uncached(home,sym,today=None):
     today=today or db_market_today()
     first=(today-_db_dt.timedelta(days=740)).isoformat()
     if sym in _DB_INDEX:
@@ -10954,19 +10954,65 @@ def db_market_daily(home,sym,today=None):
         with _db_closing(db_market_open(home,'gb.db')) as c:
             raw=c.execute('''SELECT t,o,h,l,c,v FROM bars WHERE instr=? AND t>=? AND t<? ORDER BY t''',(_DB_INDEX[sym],lo,hi))
             grouped={}
+            invalid=set()
             for t,o,h,l,cl,v in raw:
+                if type(t) is not int or not 555 <= t%1440 < 930: continue
                 d=(epoch+_db_dt.timedelta(days=t//1440)).isoformat()
-                if not all(x is not None and _db_math.isfinite(x) for x in (o,h,l,cl)): continue
-                if not 555 <= t%1440 < 930: continue
-                if d not in grouped: grouped[d]=[o,h,l,cl,0.0,0]
-                r=grouped[d]; r[1]=max(r[1],h); r[2]=min(r[2],l); r[3]=cl; r[4]+=v or 0; r[5]+=1
-            rows=[(d,*r[:5]) for d,r in grouped.items() if r[5]==375]
+                if (not all(type(x) in (int,float) and _db_math.isfinite(x) and x>0 for x in (o,h,l,cl))
+                        or h<max(o,l,cl) or l>min(o,cl)
+                        or type(v) not in (int,float) or not _db_math.isfinite(v) or v<0):
+                    invalid.add(d)
+                    continue
+                if d not in grouped: grouped[d]=[o,h,l,cl,0.0,set()]
+                r=grouped[d]
+                if t%1440 in r[5]:
+                    invalid.add(d)
+                    continue
+                r[1]=max(r[1],h); r[2]=min(r[2],l); r[3]=cl; r[4]+=v; r[5].add(t%1440)
+            rows=[(d,*r[:5]) for d,r in grouped.items() if d not in invalid and len(r[5])==375]
     else:
         with _db_closing(db_market_open(home,'gb_equity.db')) as c:
             isin=db_market_isin(c,sym)
             rows=c.execute('''SELECT day,open,high,low,close,volume FROM daily_bars
                  WHERE isin=? AND source='yahoo' AND day>=? AND day<? ORDER BY day''',(isin,first,today.isoformat())).fetchall()
     return db_validate_daily(rows,today)
+
+
+_DB_DAILY_CACHE={}
+_DB_DAILY_LOCK=threading.Lock()
+
+
+def _db_daily_file_revision(path):
+    # Include SQLite sidecars: a WAL commit need not modify the main file.
+    result=[]
+    for suffix in ('','-wal','-journal'):
+        try:
+            stat=_DBPath(str(path)+suffix).stat()
+            result.append((stat.st_dev,stat.st_ino,stat.st_size,stat.st_mtime_ns,stat.st_ctime_ns))
+        except FileNotFoundError:
+            if not suffix:raise
+            result.append(None)
+    return tuple(result)
+
+
+def db_market_daily(home,sym,today=None):
+    today=today or db_market_today()
+    path=_DBPath(home).resolve()/('gb.db' if sym in _DB_INDEX else 'gb_equity.db')
+    revision=_db_daily_file_revision(path)
+    key=(str(path),sym,today)
+    with _DB_DAILY_LOCK:
+        hit=_DB_DAILY_CACHE.get(key)
+        if hit and hit[0]==revision and revision[2] is None:
+            return list(hit[1])
+    rows=_db_market_daily_uncached(home,sym,today)
+    after=_db_daily_file_revision(path)
+    if revision==after and revision[2] is None:
+        with _DB_DAILY_LOCK:
+            _DB_DAILY_CACHE.pop(key,None)
+            _DB_DAILY_CACHE[key]=(revision,tuple(rows))
+            while len(_DB_DAILY_CACHE)>32:
+                _DB_DAILY_CACHE.pop(next(iter(_DB_DAILY_CACHE)))
+    return list(rows)
 
 
 def db_validate_daily(rows,today):

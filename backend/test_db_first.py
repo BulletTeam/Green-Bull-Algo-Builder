@@ -28,6 +28,16 @@ class Tests(unittest.TestCase):
     def test_prices_local_completed_only(self):
         rows,demo,err=self.ns['md_daily']('ABC')
         self.assertEqual([r[4] for r in rows],[11,12]); self.assertFalse(demo); self.assertIsNone(err)
+    def test_warm_daily_cache_copies_and_invalidates_on_database_change(self):
+        from unittest.mock import patch
+        first=self.ns['db_market_daily'](self.home,'ABC')
+        first.clear()
+        with patch.dict(self.ns,{'db_market_open':lambda *args: self.fail('warm DB roundtrip')}):
+            self.assertEqual([r[4] for r in self.ns['db_market_daily'](self.home,'ABC')],[11,12])
+        self.c.execute("update daily_bars set close=12.5 where day='2026-11-30'")
+        self.c.commit()
+        self.assertEqual(self.ns['db_market_daily'](self.home,'ABC')[-1][4],12.5)
+
     def test_timestamp_independent(self):
         rows,_,_=self.ns['md_daily']('ABC')
         self.assertEqual(dt.date(1970,1,1)+dt.timedelta(days=rows[-1][0]//86400),dt.date(2026,11,30))
