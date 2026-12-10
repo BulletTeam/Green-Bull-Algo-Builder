@@ -55,6 +55,27 @@ def upgrade_event_schema(op):
         (instrument_id,dataset,observed_at DESC)""")
     op.execute("""CREATE INDEX equity_event_latest_import ON gb_market.equity_event_imports
         (instrument_id,captured_at DESC,plan_digest DESC)""")
+    op.execute("""CREATE INDEX equity_event_acquisition_identity ON gb_market.equity_event_observations
+        (instrument_id,dataset,source,observed_at)""")
+    # Keep receipt chronology true even for direct, permissioned batch inserts.
+    # The transition table lets one statement check the whole set under the
+    # existing ingest role rather than granting the function elevated rights.
+    op.execute("""CREATE FUNCTION gb_market.check_equity_event_receipt() RETURNS trigger
+        LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+        BEGIN
+            IF EXISTS (SELECT 1 FROM inserted_event_rows o
+                JOIN gb_market.equity_event_imports r
+                  ON r.plan_digest=o.first_plan_digest AND r.instrument_id=o.instrument_id
+                WHERE o.observed_at>r.captured_at) THEN
+                RAISE EXCEPTION 'Event observation follows its acquisition receipt' USING ERRCODE='23514';
+            END IF;
+            RETURN NULL;
+        END;
+        $$""")
+    op.execute("REVOKE ALL ON FUNCTION gb_market.check_equity_event_receipt() FROM PUBLIC")
+    op.execute("""CREATE TRIGGER equity_event_receipt_chronology AFTER INSERT ON gb_market.equity_event_observations
+        REFERENCING NEW TABLE AS inserted_event_rows
+        FOR EACH STATEMENT EXECUTE FUNCTION gb_market.check_equity_event_receipt()""")
     op.execute("""CREATE FUNCTION gb_market.reject_equity_event_mutation() RETURNS trigger
         LANGUAGE plpgsql SET search_path=pg_catalog AS $$
         BEGIN
