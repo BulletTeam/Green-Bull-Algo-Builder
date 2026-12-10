@@ -30,8 +30,10 @@ for(const name of ['88a_broker_fields.js','91a_broker_data_settings.js'])vm.runI
  assert.ok(use); await use.attrs.on.click({currentTarget:use});
  assert.deepEqual(calls,['save',['/api/profile/data-broker-activate','dhan']]);
  assert.equal(ctx.$('#bc-result-dhan').textContent,'saved_for_data_engine');
- const fyers=find(pane,n=>n.children?.some(x=>x?.attrs?.id==='bc-result-fyers'));
- assert.equal(find(fyers,n=>n.tag==='button'),null);
+ const reserved=find(pane,n=>n.attrs?.['data-slot']===5);
+ assert.ok(reserved);assert.equal(find(reserved,n=>n.tag==='button'),null);
+ assert.equal(find(pane,n=>n.attrs?.id==='bc-result-fyers'),null);
+ assert.ok(ctx.$('#bc-result-groww'));
  // Legacy data-engine settings are separate from the six-slot secure registry.
  // A failed or partial operation must never look like a connected live broker.
  for(const status of ['token_missing','probe_failed','http_401','rate_limited','adapter_pending']){
