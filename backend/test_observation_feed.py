@@ -41,3 +41,20 @@ class Tests(unittest.TestCase):
             c=ObservationCandles('groww_sdk_snapshot','nse_cm','2885',i)
             c.push(self.s.normalize(snap(T+i,100+i),T+i)[0]);self.assertEqual(c.snapshot()['interval_ms'],i*1000)
         with self.assertRaises(ValueError):ObservationCandles('s','e','t',True)
+
+    def test_normalized_ticks_keep_session_alignment_and_gap(self):
+        start=T+123000
+        end=start+750000
+        c=ObservationCandles('groww_sdk_snapshot','nse_cm','2885',300,
+                             session_bounds=lambda _: (start,end))
+        for t,price in ((start+1,100),(start+2,103)):
+            self.assertIsNone(c.push(self.s.normalize(snap(t,price),t)[0]))
+        t=start+601000
+        closed=c.push(self.s.normalize(snap(t,110),t)[0])
+        self.assertEqual((closed['start_ms'],closed['high']),(start,'103'))
+        now=c.snapshot()
+        self.assertEqual(now['unobserved_buckets_before'],1)
+        self.assertEqual(now['end_ms'],end)
+        self.assertEqual(now['last_observed_ms'],t)
+        self.assertFalse(now['execution_eligible'])
+        self.assertFalse(now['continuity_verified'])
