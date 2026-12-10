@@ -1,5 +1,5 @@
 """User-added research docks. Existing data and chart adapters, no execution."""
-from . import lab_tools, lab_artifacts, lab_market_workbench, lab_engine_views, portfolio_book_view
+from . import lab_tools, lab_artifacts, lab_market_workbench, lab_engine_views, portfolio_book_view, option_risk_view
 from gb_backend.ai.lab_layout import tool_registry
 import json
 HTML = """
@@ -130,7 +130,7 @@ function dockChange(){dockMutation++;dockSelectionRequest++;dockRemember();rende
 function dockTouch(){dockMutation++;dockRemember();}
 function dockContext(l=dockCurrent()){const value={kind:l.kind,members:l.members,strategy:l.strategy};if(l.kind==='portfolio'&&l.benchmark)value.benchmark=l.benchmark;if(l.kind==='portfolio'&&l.book)value.book=l.book;return value;}
 function dockPanelContext(p,l){const group=l.groups?.find(g=>g.id===p.group_id);return group?{kind:l.kind,...group.context}:p.context?{kind:l.kind,...p.context}:l;}
-function dockCapture(l){const value={members:l.members,strategy:l.strategy};if(l.draft)value.draft=l.draft;if(l.engine_scope)value.engine_scope=l.engine_scope;if(l.benchmark)value.benchmark=l.benchmark;if(l.book)value.book=l.book;return structuredClone(value);}
+function dockCapture(l){const value={members:l.members,strategy:l.strategy};if(l.draft)value.draft=l.draft;if(l.engine_scope)value.engine_scope=l.engine_scope;if(l.benchmark)value.benchmark=l.benchmark;if(l.book)value.book=l.book;if(l.risk_terms)value.risk_terms=l.risk_terms;return structuredClone(value);}
 function dockPin(p,l){delete p.group_id;p.context=dockCapture(l);dockChange();}
 function dockGroups(host,l){
  const row=node('div','');row.className='dock-controls';
@@ -166,7 +166,7 @@ function dockSelector(l){
  host.append(rename,dockButton('Close Lab',()=>{if(!confirm('Close this research lab and its local notes?'))return;dockState.labs=dockState.labs.filter(x=>x!==l);if(!dockState.labs.length){dockState=null;dockMutation++;dockRemember();renderDock();return;}dockState.active=dockState.labs[0].id;dockChange();}));
  dockGroups(host,l);
  if(l.kind==='options'){
-  dockOptionMaster(host,l);
+  dockOptionMaster(host,l);dockRiskMaster(host,l);
   host.append(node('h4','Select saved strategy revision'),node('p','Configuration review only; no automatic conversion into listed contracts.'));
   if(l.strategy)host.append(node('p','Selected revision '+l.strategy.snapshot_hash.slice(0,12)),dockButton('Remove strategy',()=>{l.strategy=null;dockChange();}));
   const results=node('div','');host.append(dockButton('Load Strategy Library',async()=>{
@@ -253,7 +253,7 @@ function dockEditPanelContext(p,l,panel){
  }else{
   const base=copy.draft??l.draft;
   if(base){const chosen=copy.draft?.legs??[];const legs=base.legs.map((leg,i)=>{const check=node('input','');check.type='checkbox';check.checked=Boolean(chosen[i]);check.setAttribute('aria-label','Include option leg '+(i+1)+' in tool');const label=node('label',leg.expiry+' '+leg.strike+' '+leg.option_type+' '+leg.side);label.append(check);choices.append(label);return {leg,check};});
-   box.collect=()=>{copy.draft={...base,legs:legs.filter(x=>x.check.checked).map(x=>x.leg)};};}
+   box.collect=()=>{const next={...base,legs:legs.filter(x=>x.check.checked).map(x=>x.leg)};if(!riskSameLegs(copy.draft,next))delete copy.risk_terms;copy.draft=next;};}
   if(copy.strategy)choices.append(dockButton('Clear tool strategy reference',()=>{copy.strategy=null;choices.append(node('p','Strategy reference cleared'));}));
  }
  box.append(choices,dockButton('Apply independent selection',()=>{if([...choices.querySelectorAll('input[type=number]')].some(x=>!x.disabled&&!x.checkValidity()))return;box.collect?.();bookPrune(copy.book,copy.members);p.context=copy;dockChange();}),dockButton('Cancel tool selection',()=>box.remove()));panel.insertBefore(box,panel.querySelector('.dock-body'));
@@ -288,6 +288,7 @@ function dockFill(data,l,panels=l.panels){
   const host=$('dockCanvas').querySelector('[data-panel="'+p.id+'"] .dock-body');if(!host)continue;host.replaceChildren();
   if(DOCK_ENGINE_TOOLS.includes(p.tool)){dockEngineView(host,p.tool,data.engines);continue;}
   if(p.tool==='depth'){dockDepth(host,dockPanelContext(p,l));continue;}
+  if(DOCK_RISK_TOOLS.includes(p.tool)){dockRiskFill(host,p.tool,data.risk);continue;}
   if(DOCK_MODEL_TOOLS.includes(p.tool)){dockModelFill(host,p.tool,data.model);if(['parity','exposure'].includes(p.tool))dockHistoricalResearch(host,dockPanelContext(p,l),p.tool,false);continue;}
   if(DOCK_EVIDENCE_TOOLS.includes(p.tool)){dockEvidenceFill(host,p.tool,data.evidence?.items||[],p,l);continue;}
   if(p.tool==='scenario'){dockScenario(host,dockPanelContext(p,l),p);continue;}
@@ -403,8 +404,8 @@ async function dockRead(force=false){
  if(force){dockEvidenceCache.clear();dockModelCache=null;}
  const groups=new Map();
  for(const p of panels){
-  const selected=dockPanelContext(p,l),context=dockContext(selected),draft=selected.draft??null,scope=selected.engine_scope||{timeframe:'daily',window:120},key=JSON.stringify([context,draft,scope]);
-  if(!groups.has(key))groups.set(key,{context,draft,scope,panels:[]});groups.get(key).panels.push(p);
+  const selected=dockPanelContext(p,l),context=dockContext(selected),draft=selected.draft??null,scope=selected.engine_scope||{timeframe:'daily',window:120},riskTerms=selected.risk_terms??null,key=JSON.stringify([context,draft,scope,riskTerms]);
+  if(!groups.has(key))groups.set(key,{context,draft,scope,riskTerms,panels:[]});groups.get(key).panels.push(p);
  }
  $('dockDataStatus').textContent='Loading selected research context…';
  let errors=0;
@@ -429,6 +430,18 @@ async function dockRead(force=false){
     if(!valid())return;
     if(model.model_only!==true||model.execution_eligible!==false)throw Error('Invalid model result');
     dockModelCache={key:mk,data:model};data={...data,model};
+   }
+   if(l.kind==='options'&&group.draft?.legs?.length&&group.panels.some(p=>DOCK_RISK_TOOLS.includes(p.tool))){
+    const rk='risk:'+JSON.stringify([group.draft,group.riskTerms]),cached=dockEvidenceCache.get(rk);
+    let risk=cached&&performance.now()-cached.at<15000?cached.data:null;
+    if(!risk){
+     risk=await api('/api/workspace/labs/options/risk',{draft:group.draft,terms:group.riskTerms},controller.signal);
+     if(!valid())return;
+     if(risk.execution_eligible!==false||risk.model_only!==true||risk.live!==false||risk.draft.underlying!==group.draft.underlying||risk.identities.length!==group.draft.legs.length)throw Error('Invalid option risk receipt');
+     if(dockEvidenceCache.size>=8)dockEvidenceCache.delete(dockEvidenceCache.keys().next().value);
+     dockEvidenceCache.set(rk,{at:performance.now(),data:risk});
+    }
+    data={...data,risk};
    }
    if(group.panels.some(p=>DOCK_EVIDENCE_TOOLS.includes(p.tool))){
     const evidenceKey='evidence:'+contextKey,cachedEvidence=dockEvidenceCache.get(evidenceKey);
@@ -582,6 +595,6 @@ $('dockOpenProject').onclick=async()=>{
  finally{if(gen===epoch&&req===dockProjectRequest){dockProjectBusy=false;dockProjectControls();}}
 };
 """
-CSS += lab_tools.CSS + portfolio_book_view.CSS + '''\n.dock-panel.dock-size-compact .dock-body{max-height:240px;overflow:auto}.dock-panel.dock-size-regular .dock-body{max-height:420px;overflow:auto}.dock-panel.dock-size-tall .dock-body{max-height:640px;overflow:auto}.dock-panel header select{max-width:100%}.dock-panel header label{min-width:0}#dockSelection label{max-width:100%}\n'''
-JS = 'const DOCK_REGISTRY='+json.dumps(tool_registry(),ensure_ascii=True)+';\n'+lab_tools.JS + lab_artifacts.JS + lab_market_workbench.JS + lab_engine_views.JS + portfolio_book_view.JS + JS + '\nclearDock();\n'
+CSS += lab_tools.CSS + portfolio_book_view.CSS + option_risk_view.CSS + '''\n.dock-panel.dock-size-compact .dock-body{max-height:240px;overflow:auto}.dock-panel.dock-size-regular .dock-body{max-height:420px;overflow:auto}.dock-panel.dock-size-tall .dock-body{max-height:640px;overflow:auto}.dock-panel header select{max-width:100%}.dock-panel header label{min-width:0}#dockSelection label{max-width:100%}\n'''
+JS = 'const DOCK_REGISTRY='+json.dumps(tool_registry(),ensure_ascii=True)+';\n'+lab_tools.JS + lab_artifacts.JS + lab_market_workbench.JS + lab_engine_views.JS + portfolio_book_view.JS + option_risk_view.JS + JS + '\nclearDock();\n'
 

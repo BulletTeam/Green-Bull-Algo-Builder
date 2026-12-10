@@ -210,6 +210,8 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
             post_ops['/api/workspace/labs/portfolio/import']=('lab_portfolio_import',{'holding_ids'})
         post_ops['/api/workspace/labs/options/catalog']=('lab_option_catalog',{'underlying','expiry','prefix','after'})
         post_ops['/api/workspace/labs/options/model']=('lab_option_model',{'draft'})
+        if hasattr(auth,'lab_option_risk'):
+            post_ops['/api/workspace/labs/options/risk']=('lab_option_risk',{'draft','terms'})
         if hasattr(auth,'lab_historical_options'):
             post_ops['/api/workspace/labs/options/history/expiries']=('lab_historical_expiries',{'account_id','underlying','year','month'})
             post_ops['/api/workspace/labs/options/history/contracts']=('lab_historical_contracts',{'account_id','underlying','expiry','prefix','after'})

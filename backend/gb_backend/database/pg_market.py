@@ -1155,6 +1155,13 @@ class MarketMixin:
         with self.identity.transaction() as c:self.principal(c,token)
         return model(body["draft"])
 
+    def lab_option_risk(self,token,body):
+        from gb_backend.ai.option_risk_analysis import analyze
+        with self.identity.transaction() as c:self.principal(c,token)
+        report=analyze(body["draft"],body["terms"])
+        with self.identity.transaction() as c:self.principal(c,token)
+        return report
+
     def lab_sheet(self,token,body):
         from gb_backend.ai.research_sheet import evaluate_sheet,validate_cells
         from gb_backend.ai.lab_layout import selection

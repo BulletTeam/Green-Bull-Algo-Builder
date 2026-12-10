@@ -17,6 +17,8 @@ TOOLS={
     "concentration":("portfolio",),
     "stress":("portfolio",),
     "payoff":("options",),
+    "option_risk":("options",),
+    "option_sensitivity":("options",),
     "greeks":("options",),
     "premium":("options",),
     "vol_scenario":("options",),
@@ -67,6 +69,8 @@ TOOL_METADATA={
     "concentration":("Portfolio Concentration","Portfolio"),
     "stress":("Portfolio Stress Scenarios","Portfolio"),
     "payoff":("Option Payoff & Scenario","Derivatives"),
+    "option_risk":("Option Expiry Risk & Break-even","Derivatives"),
+    "option_sensitivity":("Option Sensitivity Matrix","Derivatives"),
     "greeks":("Combined & Leg Greeks","Derivatives"),
     "premium":("Option Model Premium","Derivatives"),
     "vol_scenario":("IV Sensitivity","Derivatives"),
@@ -167,7 +171,7 @@ def benchmark_selection(kind,value):
 
 def context(kind,value):
     """An explicit selection override, not an observed-data snapshot."""
-    if not isinstance(value,dict) or set(value)-{"draft","engine_scope","benchmark","book"}!={"members","strategy"}:
+    if not isinstance(value,dict) or set(value)-{"draft","engine_scope","benchmark","book","risk_terms"}!={"members","strategy"}:
         raise ValueError("invalid tool context")
     members,strategy=selection(kind,value["members"],value["strategy"])
     result=dict(members=members,strategy=strategy)
@@ -183,6 +187,9 @@ def context(kind,value):
         if kind!="options":raise ValueError("invalid option scope")
         from .lab_analytics import validate_draft
         result["draft"]=validate_draft(value["draft"])
+    if "risk_terms" in value:
+        from .option_risk_terms import normalize_context
+        result["risk_terms"]=normalize_context(kind,result.get("draft"),value["risk_terms"])
     return result
 
 def strategy_references(layout):
@@ -201,7 +208,7 @@ def validate(layout):
     if not isinstance(layout,dict) or set(layout)!={"active","labs"} or not isinstance(layout["labs"],list) or not 1<=len(layout["labs"])<=4:raise ValueError("invalid layout")
     result=[];seen=set()
     for lab in layout["labs"]:
-        if not isinstance(lab,dict) or set(lab)-{"draft","engine_scope","groups","benchmark","book"}!={"id","name","kind","members","strategy","panels"}:raise ValueError("invalid lab")
+        if not isinstance(lab,dict) or set(lab)-{"draft","engine_scope","groups","benchmark","book","risk_terms"}!={"id","name","kind","members","strategy","panels"}:raise ValueError("invalid lab")
         i=ident(lab["id"])
         if i in seen:raise ValueError("duplicate lab")
         seen.add(i)
@@ -254,6 +261,9 @@ def validate(layout):
             if lab["kind"]!="options":raise ValueError("invalid option scope")
             from .lab_analytics import validate_draft
             item["draft"]=validate_draft(lab["draft"])
+        if "risk_terms" in lab:
+            from .option_risk_terms import normalize_context
+            item["risk_terms"]=normalize_context(lab["kind"],item.get("draft"),lab["risk_terms"])
         result.append(item)
     if ident(layout["active"]) not in seen:raise ValueError("invalid active lab")
     return dict(active=layout["active"],labs=result)
