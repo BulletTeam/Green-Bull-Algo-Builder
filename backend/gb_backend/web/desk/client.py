@@ -523,7 +523,30 @@ async function refreshTradingRuns(){
    const row=node('article',(i.name||i.run_id)+' · '+i.instrument+' · '+i.status+' · Checkpoint '+i.version);row.dataset.runId=i.run_id;row.tabIndex=-1;
    const open=node('button','Show Trades on Chart');open.type='button';
    open.onclick=()=>{if(gen===epoch&&rev===tradingRevision)openRunChart(i);};row.append(open);
-   if(i.execution_mode==='live'){const share=node('button','Share run');share.type='button';share.onclick=()=>{if(gen===epoch&&rev===tradingRevision)createDiagnosticShare(i);};row.append(share);}
+   if(i.execution_mode==='live'){
+    const share=node('button','Share run');share.type='button';
+    share.onclick=()=>{if(gen===epoch&&rev===tradingRevision)createDiagnosticShare(i);};row.append(share);
+    const report=node('section',''),show=node('button','Execution Report');show.type='button';report.hidden=true;
+    report.setAttribute('aria-label','Live execution report');show.setAttribute('aria-expanded','false');
+    show.onclick=async()=>{
+     if(gen!==epoch||rev!==tradingRevision)return;
+     report.hidden=!report.hidden;show.setAttribute('aria-expanded',String(!report.hidden));
+     show.textContent=report.hidden?'Execution Report':'Hide execution report';
+     if(report.hidden)return;
+     show.disabled=true;report.replaceChildren(node('p','Loading stored execution evidence…'));
+     try{
+      const result=await api('/api/workspace/labs/execution-quality',{run_id:i.run_id,reference_prices:{}});
+      if(gen!==epoch||rev!==tradingRevision||!row.isConnected)return;
+      if(result.run_id!==i.run_id||result.execution_mode!=='live'||result.execution_eligible!==false||!result.timing_receipt)
+       throw Error('Stored execution report is unavailable');
+      report.replaceChildren();dockExecutionTiming(report,result.timing_receipt);
+      if(result.rows.length)labTable(report,['Contract','Provider fill time','Side','Quantity','Fill premium'],
+       result.rows.map(x=>[x.contract,new Date(x.time_ms).toISOString(),x.side,x.quantity,x.premium]));
+     }catch(e){if(gen===epoch&&rev===tradingRevision&&row.isConnected)report.replaceChildren(node('p','Execution Report unavailable: '+e.message));}
+     finally{if(gen===epoch&&rev===tradingRevision&&row.isConnected)show.disabled=false;}
+    };
+    row.append(show,report);
+   }
    if(i.recovery_candidate===true){
     row.append(node('p','Worker heartbeat expired · checkpoint retained. Recover only if the original inputs and minute still match.'));
     for(const [action,label,disabled] of [['recover','Recover saved Paper run',!tradingWarmup||i.stop_requested],

@@ -174,7 +174,7 @@ def transaction_cost(assumptions):
         method='User-supplied hypothetical fill. Canonical schedule math computes brokerage and generic sell charge; other statutory charges are unknown, not zero. Total includes signed adverse slippage and explicit additional cost only. Not a verified fill, current statutory tariff, or broker invoice.'))
 
 
-def execution_quality(chart, reference_prices):
+def execution_quality(chart, reference_prices, *, timing_receipt=None):
     """Selected run evidence only; no external broker lookup or fabricated fees.
 
     Benchmarks are explicitly user-authored prices for each exact fill ID.
@@ -214,4 +214,5 @@ def execution_quality(chart, reference_prices):
         benchmarked_reference_notional=fmt(covered_notional) if covered_notional else None,
         signed_slippage=fmt(cost) if covered_notional else None,weighted_slippage_bps=fmt(cost/covered_notional*10000) if covered_notional else None,
         actual_fees=None,markers_truncated=chart['markers_truncated'],
+        **({'timing_receipt':timing_receipt} if actual and timing_receipt is not None else {}),
         method='Exact selected owner run fill projection. Actual and simulated evidence never mixed. Benchmarks are user-authored, not verified arrival prices. Actual fees and net execution cost unavailable; notional is not P&L. Truncated fills are not whole-run totals.'))

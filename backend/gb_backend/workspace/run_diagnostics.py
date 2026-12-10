@@ -6,7 +6,8 @@ owner-supplied SQL. A viewer never starts/stops a feed or an execution worker.
 """
 import hashlib
 import secrets
-from decimal import Decimal,InvalidOperation
+from datetime import datetime
+from decimal import Decimal,InvalidOperation,localcontext
 from uuid import uuid4
 from sqlalchemy import text
 from desk_auth import Denied,username
@@ -87,6 +88,95 @@ def shared_run_monitor(evidence,stop_requested):
                      "worker_acknowledged":None,"account_latch":"unavailable"},
         "execution_eligible":False
     }
+
+
+EXECUTION_RECEIPT_LIMIT=40
+
+
+def _execution_stamp(value):
+    if isinstance(value,str) and len(value)<=64:
+        try:value=datetime.fromisoformat(value)
+        except ValueError:return None
+    return value if isinstance(value,datetime) and value.utcoffset() is not None else None
+
+
+def _clock_delta_ms(start,end):
+    if start is None or end is None or end<start:return None
+    delta=end-start
+    return delta.days*86400000+delta.seconds*1000+delta.microseconds//1000
+
+
+def read_owner_execution_timing(c,owner,run_id,evidence):
+    """Use the validated owner run ledger and stored clocks only, never route I/O."""
+    if (evidence.get("run_id")!=str(run_id) or evidence.get("execution_mode")!="live"
+            or evidence.get("source")!="live_run_broker_evidence"):
+        raise ValueError("invalid timing receipt scope")
+    rows=q(c,"""SELECT a.attempt_id,a.terms->>'symbol' AS symbol,a.terms->>'side' AS side,
+                   a.recorded_at AS reserved_at,d.claimed_at AS claimed_at,
+                   o.outcome AS outcome,o.recorded_at AS outcome_recorded_at,
+                   latest.observed_at AS gb_fetch_completed_at,latest.recorded_at AS observation_saved_at
+        FROM gb_private.broker_run_attempts a
+        LEFT JOIN gb_private.broker_dispatch_claims d ON d.owner_id=a.owner_id AND d.attempt_id=a.attempt_id
+        LEFT JOIN gb_private.broker_dispatch_outcomes o ON o.owner_id=a.owner_id
+          AND o.attempt_id=a.attempt_id AND o.claim_id=d.claim_id
+        LEFT JOIN LATERAL (SELECT x.observation->>'observed_at' AS observed_at,x.recorded_at
+          FROM gb_private.broker_order_observations x
+          WHERE x.owner_id=a.owner_id AND x.binding_id=a.attempt_id
+          ORDER BY x.version DESC LIMIT 1) latest ON true
+        WHERE a.owner_id=:u AND a.run_id=:r AND a.execution_mode='live'
+        ORDER BY a.recorded_at DESC,a.attempt_id DESC LIMIT :limit""",
+        u=owner,r=run_id,limit=EXECUTION_RECEIPT_LIMIT+1).mappings().all()
+    selected=rows[:EXECUTION_RECEIPT_LIMIT]
+    fills={str(row["attempt_id"]):[] for row in selected}
+    for fill in evidence["markers"]:
+        if fill.get("source")=="groww_order_trade_observation" and fill.get("binding_id") in fills:
+            fills[fill["binding_id"]].append(fill)
+    def iso(value):return value.isoformat() if value is not None else None
+    items=[]
+    for row in selected:
+        attempt=str(row["attempt_id"])
+        reserved,claimed,outcome,saved=(_execution_stamp(row[k]) for k in (
+            "reserved_at","claimed_at","outcome_recorded_at","observation_saved_at"))
+        fetched=_execution_stamp(row["gb_fetch_completed_at"])
+        provider_times=[_execution_stamp(fill["timestamp"]) for fill in fills[attempt]]
+        if not all(provider_times):provider_times=[]
+        with localcontext() as ctx:
+            ctx.prec=40
+            units=sum(fill["quantity"] for fill in fills[attempt])
+            notional=sum((Decimal(fill["premium"])*fill["quantity"] for fill in fills[attempt]),Decimal(0))
+            average=format(notional/units,"f") if units else None
+        items.append(dict(attempt_id=attempt,symbol=row["symbol"],side=row["side"],
+            gb_reserved_at=iso(reserved),gb_dispatch_claimed_at=iso(claimed),
+            gb_outcome_recorded_at=iso(outcome),dispatch_outcome=row["outcome"],
+            gb_latest_fetch_completed_at=iso(fetched),gb_latest_observation_saved_at=iso(saved),
+            gb_reservation_to_claim_ms=_clock_delta_ms(reserved,claimed),
+            gb_claim_to_outcome_persisted_ms=_clock_delta_ms(claimed,outcome),
+            provider_first_confirmed_fill_at=iso(min(provider_times)) if provider_times else None,
+            provider_last_confirmed_fill_at=iso(max(provider_times)) if provider_times else None,
+            confirmed_fill_quantity=units if units else None,confirmed_fill_vwap=average,
+            client_submit_at=None,server_receive_at=None,order_decision_at=None,
+            gb_processing_before_reservation_ms=None,actual_transport_send_at=None,
+            actual_transport_return_at=None,broker_accepted_at=None,
+            transport_roundtrip_ms=None,market_wait_ms=None,
+            comparable_decision_quote=None,measured_slippage=None,
+            measured_slippage_state="decision_quote_not_persisted"))
+    return dict(state="observed" if items else "unavailable",attempts=items,
+        truncated=len(rows)>len(selected),slippage_state="decision_quote_not_persisted",
+        stage_availability={
+            "ui_submit_and_server_receive":"not_persisted",
+            "gb_processing_before_reservation":"not_measured",
+            "gb_reservation_to_claim":"ledger_timestamps_when_both_present",
+            "gb_claim_to_outcome_persistence":"ledger_timestamps_when_both_present",
+            "outbound_transport_and_return":"not_persisted",
+            "broker_api_plus_network_roundtrip":"not_measured",
+            "broker_acceptance_provider_time":"not_persisted",
+            "provider_market_wait":"not_measured_without_comparable_provider_acceptance",
+            "provider_confirmed_fill":"validated_provider_trade_timestamp_when_present",
+            "comparable_decision_quote":"not_persisted",
+        },
+        method="GB reservation, claim and outcome timestamps are ledger times, not broker or network latency. "
+               "Confirmed fill times are provider trade timestamps. A comparable decision quote is not persisted.",
+        execution_eligible=False,live_orders_enabled=False)
 
 
 class RunDiagnosticsMixin:

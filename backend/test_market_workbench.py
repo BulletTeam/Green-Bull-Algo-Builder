@@ -141,3 +141,78 @@ class MarketWorkbenchTests(unittest.TestCase):
             self.assertRaises(ValueError,hist.completed_session,None,'test','NIFTY',EXP,[PE],DAY,now);fetch.assert_not_called()
 
 if __name__=='__main__':unittest.main()
+
+
+class DurableExecutionReceiptTests(unittest.TestCase):
+    def setUp(self):
+        from uuid import uuid4
+        from datetime import timedelta
+        self.owner,self.run,self.attempt,self.other=(uuid4() for _ in range(4))
+        self.base=datetime.fromisoformat("2026-12-10T09:17:00+05:30")
+        at=lambda delta:self.base+timedelta(milliseconds=delta)
+        self.rows=[dict(attempt_id=self.attempt,symbol="TEST",side="sell",
+            reserved_at=at(0),claimed_at=at(25),outcome="acknowledged",outcome_recorded_at=at(270),
+            gb_fetch_completed_at=at(400).isoformat(),observation_saved_at=at(470)),
+            dict(attempt_id=self.other,symbol="OTHER",side="buy",reserved_at=at(0),
+                 claimed_at=at(-10),outcome="unknown",outcome_recorded_at=at(20),
+                 gb_fetch_completed_at=None,observation_saved_at=None)]
+        self.evidence=dict(run_id=str(self.run),execution_mode="live",source="live_run_broker_evidence",
+            markers=[dict(binding_id=str(self.attempt),fill_id="first",side="sell",quantity=2,premium="101",
+                          timestamp=at(300).isoformat(),source="groww_order_trade_observation"),
+                     dict(binding_id=str(self.attempt),fill_id="last",side="sell",quantity=1,premium="104",
+                          timestamp=at(350).isoformat(),source="groww_order_trade_observation"),
+                     dict(binding_id=str(self.other),fill_id="model",side="buy",quantity=20,premium="5",
+                          timestamp=at(200).isoformat(),source="paper_model_ledger")])
+
+    def test_timing_only_uses_exact_owner_scope_and_distinct_clocks(self):
+        from unittest.mock import patch
+        from gb_backend.workspace.run_diagnostics import read_owner_execution_timing
+        with patch("gb_backend.workspace.run_diagnostics.q") as query:
+            query.return_value.mappings.return_value.all.return_value=self.rows
+            reply=read_owner_execution_timing(None,self.owner,self.run,self.evidence)
+            sql=query.call_args.args[1]
+            self.assertIn("a.owner_id=:u AND a.run_id=:r",sql)
+            self.assertEqual(query.call_args.kwargs,dict(u=self.owner,r=self.run,limit=41))
+            self.assertNotIn("limit_price",sql)
+        actual,unconfirmed=reply["attempts"]
+        self.assertEqual(actual["gb_reservation_to_claim_ms"],25)
+        self.assertEqual(actual["gb_claim_to_outcome_persisted_ms"],245)
+        self.assertEqual(actual["provider_first_confirmed_fill_at"],self.evidence["markers"][0]["timestamp"])
+        self.assertEqual(actual["provider_last_confirmed_fill_at"],self.evidence["markers"][1]["timestamp"])
+        self.assertEqual(actual["gb_latest_fetch_completed_at"],self.rows[0]["gb_fetch_completed_at"])
+        self.assertEqual((actual["confirmed_fill_quantity"],actual["confirmed_fill_vwap"]),(3,"102"))
+        self.assertIsNone(unconfirmed["confirmed_fill_quantity"])
+        self.assertIsNone(unconfirmed["provider_first_confirmed_fill_at"])
+        self.assertIsNone(unconfirmed["gb_reservation_to_claim_ms"])
+        self.assertIsNone(actual["transport_roundtrip_ms"])
+        self.assertIsNone(actual["market_wait_ms"])
+        self.assertIsNone(actual["measured_slippage"])
+        self.assertEqual(actual["measured_slippage_state"],"decision_quote_not_persisted")
+        self.assertFalse(reply["execution_eligible"])
+
+    def test_existing_owner_report_seals_timing_separate_from_manual_benchmark(self):
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from gb_backend.workspace.trading import TradingMixin
+        from gb_backend.ai.market_workbench import seal
+        marker=self.evidence["markers"][0]
+        marker_id=marker["binding_id"]+":"+marker["fill_id"]
+        chart=dict(run_id=str(self.run),execution_mode="live",version=1,
+            marker_source="groww_order_trade_observation",markers_truncated=False,markers=[
+                dict(id=marker_id,quantity=2,premium="101",contract_label="TEST",time_ms=1000,
+                     source="groww_order_trade_observation")],execution_evidence=self.evidence)
+        connection=object()
+        host=SimpleNamespace(workspace=lambda _:nullcontext((connection,self.owner)))
+        with patch("pg_paper_checkpoints.read_chart",return_value=chart) as read, \
+                patch("gb_backend.workspace.run_diagnostics.q") as query:
+            query.return_value.mappings.return_value.all.return_value=self.rows
+            result=TradingMixin.lab_execution_quality(host,"fixture",{
+                "run_id":str(self.run),"reference_prices":{marker_id:"103"}})
+            read.assert_called_once_with(connection,self.owner,self.run)
+            self.assertIs(query.call_args.args[0],connection)
+        self.assertEqual(result["rows"][0]["reference_source"],"user_authored")
+        self.assertEqual(Decimal(result["rows"][0]["slippage"]),4)
+        self.assertIsNone(result["timing_receipt"]["attempts"][0]["measured_slippage"])
+        sha=result.pop("evidence_sha256")
+        self.assertEqual(seal(result)["evidence_sha256"],sha)

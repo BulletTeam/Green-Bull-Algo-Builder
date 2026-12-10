@@ -462,6 +462,58 @@ def exercise_workspace(pools,directory):
         with auth.workspace(a.cookies["__Host-gb_session"]) as (c,owner):
             c.execute(text("UPDATE gb_private.strategy_runs SET status=status WHERE owner_id=:u AND run_id=:r"),{"u":owner,"r":diag_run})
         assert sum(x["run_id"]==str(diag_run) for x in post(a,notices,{"before":None})["items"])==1
+        # Read the Execution Report through authenticated HTTPS and real PG/RLS.
+        # These are fixture observations through ledger writers, never a transport.
+        from gb_backend.execution.pg_order_lifecycle import (stage_live_order_attempt,
+            bind_observed_order,record_observed_order)
+        from gb_backend.execution.live_dispatch import record_dispatch_outcome
+        from groww_readonly import execution_binding
+        attempt,leg,claim=uuid4(),uuid4(),uuid4()
+        terms=dict(reference="GBTIMINGFIXTURE",symbol="NIFTYTIMING",exchange="NSE",segment="FNO",
+                   product="MIS",side="buy",quantity=2,limit_price="101",session_day="2026-12-03")
+        terms_bound=execution_binding(dict(terms,order_id="TIMINGFIXTUREORDER"))
+        catalog={"NSE-NIFTY":dict(exchange="NSE",segment="CASH",exchange_token="1",
+            trading_symbol="NIFTY",groww_symbol="NSE-NIFTY",instrument_type="INDEX"),
+            "NSE-NIFTYTIMING":dict(exchange="NSE",segment="FNO",exchange_token="2",
+            trading_symbol="NIFTYTIMING",groww_symbol="NSE-NIFTYTIMING",instrument_type="CE",
+            underlying_symbol_raw="NIFTY",underlying_exchange_token_raw="1",expiry_date_raw="2026-12-10",
+            strike_price_raw="25000",lot_size_raw="1",tick_size_raw="0.05")}
+        broker_fill_stamp="2026-12-03T09:30:00.070+05:30"
+        ob_stamp="2026-12-03T09:30:00.210+05:30"
+        with auth.workspace(a.cookies["__Host-gb_session"]) as (c,owner):
+            stage_live_order_attempt(c,owner,diag_run,attempt,leg,0,terms,catalog)
+            c.execute(text("""INSERT INTO gb_private.broker_dispatch_claims(owner_id,attempt_id,claim_id,claimed_at)
+                SELECT owner_id,attempt_id,:claim,recorded_at+interval '7 milliseconds'
+                FROM gb_private.broker_run_attempts WHERE owner_id=:u AND attempt_id=:a"""),
+                {"claim":claim,"u":owner,"a":attempt})
+            record_dispatch_outcome(c,owner,attempt,claim,dict(reference=terms["reference"],
+                order_id=terms_bound["order_id"],broker_status="OPEN",state="awaiting_reconciliation",
+                confirmed_fill=False,execution_eligible=False))
+            bind_observed_order(c,owner,UUID(diag_account),attempt,terms_bound)
+            record_observed_order(c,owner,attempt,UUID(diag_account),dict(
+                source="groww_order_trade_observation",account_ucc_matched=True,account_id=diag_account,
+                order_binding=terms_bound,order_id=terms_bound["order_id"],reference=terms["reference"],
+                broker_status="OPEN",state="partially_filled",quantity=2,filled_quantity=1,
+                remaining_quantity=1,filled_notional="99",fills=[dict(fill_id="TIMINGFILL",
+                exchange_trade_id="TIMINGTRADE",exchange_order_id="TIMINGEXCHANGE",quantity=1,price="99",
+                timestamp=broker_fill_stamp)],observed_at=ob_stamp,atomic_snapshot=False,
+                execution_eligible=False,live_orders_enabled=False))
+        report_path="/api/workspace/labs/execution-quality"
+        payload={"run_id":str(diag_run),"reference_prices":{}}
+        timing_result=post(a,report_path,payload)
+        timing,=timing_result["timing_receipt"]["attempts"]
+        assert timing["gb_reservation_to_claim_ms"]==7
+        assert timing["provider_first_confirmed_fill_at"].startswith("2026-12-03T09:30:00.070")
+        assert timing["gb_latest_fetch_completed_at"].startswith("2026-12-03T09:30:00.210")
+        assert timing["confirmed_fill_quantity"]==1 and timing["confirmed_fill_vwap"]=="99"
+        assert timing["broker_accepted_at"] is None and timing["market_wait_ms"] is None
+        assert timing["transport_roundtrip_ms"] is None and timing["measured_slippage"] is None
+        assert timing["measured_slippage_state"]=="decision_quote_not_persisted"
+        assert timing_result["signed_slippage"] is None and timing_result["execution_eligible"] is False
+        assert diag_account not in str(timing_result) and terms_bound["order_id"] not in str(timing_result)
+        post(b,report_path,payload,404)
+        with client() as anonymous:post(anonymous,report_path,payload,401)
+        print("EXECUTION REPORT PASS: authorized PostgreSQL ledger clocks, confirmed provider fill, no guessed latency or slippage",flush=True)
         shares="/api/workspace/run-shares"
         post(b,shares+"/create",{"run_id":str(diag_run),"recipient":"alice"},404)
         grant=post(a,shares+"/create",{"run_id":str(diag_run),"recipient":"bob"})
@@ -473,6 +525,8 @@ def exercise_workspace(pools,directory):
         assert len(b.get(shares).json()["incoming"])==1
         private=post(b,shares+"/read",ref)
         assert private["strategy"] is None and private["permission"]=="read_only"
+        assert "timing_receipt" not in private
+        post(b,report_path,payload,404)  # chart share cannot grant private timing receipt
         assert private["execution_eligible"] is False and private["signals"]["state"]=="unavailable"
         assert "PRIVATE DIAGNOSTIC NAME" not in str(private) and diag_account not in str(private)
         assert private["feed"]["bars"]==[]
