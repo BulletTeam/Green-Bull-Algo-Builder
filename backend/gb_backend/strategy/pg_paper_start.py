@@ -37,14 +37,18 @@ def selected_template(c,owner,source_id,strategy_id,snapshot_hash):
     Route selection and account authorization remain in the authenticated
     trading service; this function never chooses or changes any account.
     """
-    if (not isinstance(owner,UUID) or not isinstance(source_id,str)
-            or not isinstance(strategy_id,str) or source_id!=strategy_id
-            or not revision_hash_valid(snapshot_hash)):
+    if (not isinstance(owner,UUID) or not isinstance(strategy_id,str)
+            or not 1<=len(strategy_id)<=128 or not isinstance(snapshot_hash,str)
+            or len(snapshot_hash)!=64):
         raise Denied("invalid_strategy")
+    # Preserve the existing indistinguishable not-found response for archive,
+    # unknown and mismatched IDs/revisions; never reveal resource existence.
+    if not isinstance(source_id,str) or source_id!=strategy_id or not revision_hash_valid(snapshot_hash):
+        raise Denied("not_found")
     try:
         if str(UUID(strategy_id))!=strategy_id:raise ValueError("noncanonical ID")
     except (TypeError,ValueError,AttributeError):
-        raise Denied("invalid_strategy") from None
+        raise Denied("not_found") from None
     saved=own_selected(c,owner,source_id,strategy_id,snapshot_hash)
     if not isinstance(saved,dict) or saved.get("strategy_id")!=strategy_id:
         raise Denied("not_found")
