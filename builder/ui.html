@@ -3233,11 +3233,29 @@ async function renderFund() {
   };
   draw();
 }
-/* ---------- AI Advisor v4: Promotion Gate, ঝুঁকি-পরিসংখ্যান, ব্লক-বুটস্ট্র্যাপ MC, অ্যাসিড টেস্ট ---------- */
+/* ---------- GB AI Strategy Research: Promotion Gate, ঝুঁকি-পরিসংখ্যান, ব্লক-বুটস্ট্র্যাপ MC, অ্যাসিড টেস্ট ---------- */
 const AIV4 = {res: null, req: '', busy: false, signature: null, dataset: null, error: ''};
 function advisorSignature() { return JSON.stringify([S, AIOPT.case, AIV4.req]); }
 function advisorCurrent() { return AIV4.signature === advisorSignature() && AIV4.dataset === META; }
-const GATE_UI = {VERIFIED: ['যাচাইকৃত', 'up'], SANDBOX: ['স্যান্ডবক্স — শুধু পেপার-ট্রেডিং', 'warn'], REJECTED: ['প্রত্যাখ্যাত', 'dn']};
+// Keep context and transport behind the existing authenticated GB AI entry.
+function gbAdvisorContext() {
+  if (!advisorCurrent() || !AIV4.res || AIV4.busy) return null;
+  const gate = AIV4.res.promotion_gate || {};
+  if (!['VERIFIED', 'SANDBOX', 'REJECTED'].includes(gate.status)) return null;
+  const dq = AIV4.res.quant?.dsr?.dsr;
+  return {status: gate.status, dsr: Number.isFinite(dq) ? dq : null,
+    failed: (Array.isArray(gate.checks) ? gate.checks : []).filter(x => x && x.ok === false)
+      .slice(0, 12).map(x => ({rule: String(x.rule ?? '').slice(0, 150),
+        value: typeof x.value === 'number' && Number.isFinite(x.value) ? x.value : 'not_available'}))};
+}
+function gbAIChatRequest(message, context, {allowPublicModel = false, remember = false} = {}) {
+  const question = typeof message === 'string' ? message.trim() : '';
+  if (!question || question.length > 2000) return Promise.reject(new Error('১ থেকে ২০০০ অক্ষরের প্রশ্ন দিন।'));
+  // The server gets owner identity/credentials only from its authenticated session.
+  return api('/api/ai/chat', {message: question, ui_context: context || {},
+    allow_llm: allowPublicModel === true, remember: remember === true});
+}
+const GATE_UI = {VERIFIED: ['ঐতিহাসিক যাচাই পাস', 'up'], SANDBOX: ['স্যান্ডবক্স — শুধু পেপার-ট্রেডিং', 'warn'], REJECTED: ['প্রত্যাখ্যাত', 'dn']};
 async function runAdviseV4() {
   if (AIV4.busy || BUSY) return;
   const on = (S.cases || []).map((c, i) => [i, c]).filter(x => x[1].on);
@@ -3257,7 +3275,7 @@ async function runAdviseV4() {
       return;
     }
     AIV4.signature = signature; AIV4.dataset = dataset; AIV4.res = r;
-  } catch (e) { AIV4.error = String(e.message || e); }
+  } catch (e) { AIV4.error = 'Strategy Research চালানো যায়নি। আবার চেষ্টা করুন।'; }
   finally {
     AIV4.busy = false;
     if (CUR_TAB === 'sai' && GBAI.sub === 'advisor') renderScreenAI();
@@ -3336,7 +3354,7 @@ function drawAdvisorEvidence(root, A) {
 function advV4Card(root) {
   const ta = h('textarea', {rows: 2, placeholder: 'শর্ত (ঐচ্ছিক): যেমন ড্রডাউন ৮% এর মধ্যে, ব্রেকইভেন অপরিবর্তিত, SL সর্বোচ্চ ২৫%', style: 'width:100%', on: {input: () => { AIV4.req = ta.value; AIV4.res = null; const old = $('#advisorEvidence', root); if (old) old.remove(); }}}); ta.value = AIV4.req;
   const cs = h('select', {on: {change: e => { AIOPT.case = parseInt(e.target.value); renderScreenAI(); }}}); (S.cases || []).forEach((c, i) => { if (c.on) cs.append(h('option', {value: i, selected: i === AIOPT.case}, c.name)); });
-  root.append(h('div', {class: 'h2'}, 'GB AI Advisor — Strategy Intelligence'), h('div', {class: 'note'}, 'নির্বাচন শুধু TRAIN-ডেটায়; TEST-ডেটা, ২× স্লিপেজ, Deflated Sharpe ও প্যারামিটার-পারটারবেশনে যাচাই। ফল VERIFIED, SANDBOX বা REJECTED। এই বিশ্লেষণ কোনো অর্ডার পাঠায় না।'),
+  root.append(h('div', {class: 'h2'}, 'Strategy Research'), h('div', {class: 'note'}, 'নির্বাচন শুধু TRAIN-ডেটায়; TEST-ডেটা, ২× স্লিপেজ, Deflated Sharpe ও প্যারামিটার-পারটারবেশনে যাচাই। ফল VERIFIED, SANDBOX বা REJECTED। ঐতিহাসিক ফল; অর্ডার পাঠায় না বা Live অনুমতি দেয় না।'),
     h('div', {class: 'card'}, h('div', {class: 'body', style: 'flex-direction:column;align-items:stretch'}, F('Case', cs), F('শর্ত', ta), h('button', {class: 'btn p', disabled: AIV4.busy, on: {click: runAdviseV4}}, AIV4.busy ? 'বিশ্লেষণ চলছে…' : 'বিশ্লেষণ চালান'))));
   if (AIV4.error) root.append(h('p', {class:'note', role:'status'}, AIV4.error));
   if (AIV4.res && advisorCurrent()) {
