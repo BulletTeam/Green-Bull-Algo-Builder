@@ -2,6 +2,9 @@
 
 Plan is frozen: 688 files = 339 complete + 318 partial + 31 new (`*` below = create it). 349 files to work = 35 batches of 10. **Your job is coding, not reading documents.**
 
+## MAIN RULE (owner)
+Once you start a batch you finish ALL its files before stopping. Never end with some files untouched. If a check needs a device, owner certification or another file, implement everything codeable (explicit unavailable/failed states, fail-closed), compile/test what runs here, mark the leftover as `owner-verify` in the PR and move on. Done = coded + offline tests + CI green; physical-device/live proof is the owner's later step.
+
 ## Your loop
 1. Find the FIRST batch below with `[ ]` that has no open PR. (`bg/` = `backend/gb_backend/`.) If its files already have commits titled `Bnn/k path`, continue from the next file.
 2. Open `plan/batches/Bnn.md` — it lists, per file, exactly what to code. Read nothing else except the source/test files you edit.
