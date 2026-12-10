@@ -59,6 +59,10 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
         post_ops[sharing+'/grant']=('profile_sharing_grant',{'recipient_id','categories'})
         post_ops[sharing+'/revoke']=('profile_sharing_revoke',{'grant_id'})
 
+    if operational and hasattr(auth,'market_scheduler_status') and hasattr(auth,'market_scheduler_control'):
+        get_ops['/api/admin/data-center/scheduler']='market_scheduler_status'
+        post_ops['/api/admin/data-center/scheduler/control']=('market_scheduler_control',{'action'})
+
     if operational and hasattr(auth,'market_reference_status'):
         get_ops['/api/admin/data-center/reference']='market_reference_status'
         post_ops['/api/admin/data-center/inspect']=('market_inspection',{'first','last','isins','indices'})

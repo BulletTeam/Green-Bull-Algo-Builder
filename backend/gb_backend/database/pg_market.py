@@ -1551,6 +1551,30 @@ class MarketMixin:
         self._admin_market_reader(token)
         return result
 
+    def market_scheduler_status(self,token):
+        from gb_backend.reliability.scheduler_control import status
+        with self.identity.transaction() as c:
+            if self.principal(c,token)["role"]!="owner":raise Denied("forbidden")
+            return status()
+
+    def market_scheduler_control(self,token,body):
+        from gb_backend.reliability.scheduler_control import ACTIONS,control
+        action=body["action"]
+        if not isinstance(action,str) or action not in ACTIONS:raise ValueError("invalid scheduler action")
+        # Persist the authenticated intent before filesystem effects, then
+        # recheck the current identity inside the execution transaction.
+        with self.identity.transaction() as c:
+            actor=self.principal(c,token)
+            if actor["role"]!="owner":raise Denied("forbidden")
+            self.audit(c,actor["uid"],"central_sync_"+action+"_requested")
+        with self.identity.transaction() as c:
+            actor=self.principal(c,token)
+            if actor["role"]!="owner":raise Denied("forbidden")
+            try:receipt=control(action)
+            except (OSError,ValueError):receipt={"state":"unavailable","live_orders_enabled":False}
+            self.audit(c,actor["uid"],"central_sync_"+action+"_"+receipt["state"])
+            return receipt
+
     def market_reference_status(self,token):
         from .market_inspector import overview
         result=overview(self._admin_market_reader(token))

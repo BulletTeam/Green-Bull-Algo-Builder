@@ -72,6 +72,7 @@ function marketOverview(host,r){
    node('p','Journal '+h.journal_state+' · scheduler '+(h.paused?'Paused':'Not paused')+' · archive '+(h.archive_paused?'Paused':'Not paused')+
     ' · source free bytes '+(h.source_free_bytes??'Unavailable')+' · PostgreSQL free bytes '+(h.postgres_free_bytes??'Unavailable')));
   marketTable(host,['Source job','Configured','State','Last outcome','Last attempt'],h.jobs.map(j=>[j.job,j.configured,j.state,j.outcome,j.last_attempt_at]));
+  marketSchedulerPanel(host);
  }
  host.append(node('h4','Reviewed reference archives'));
  marketTable(host,['Archive','Batches','Imported row attempts','Latest import'],r.reference_batches.map(x=>[x.kind,x.batches,x.attempted_rows,x.last_import]));
@@ -88,6 +89,42 @@ function marketOverview(host,r){
   host.append(d);
  }
  if(!r.sync_receipts.length)host.append(node('p','No central archive worker receipts recorded.'));
+}
+function marketSchedulerPanel(host){
+ if($('admin').hidden)return;
+ const gen=epoch,section=node('article',''),status=node('p','Checking scheduler control…');
+ const buttons={};
+ const current=()=>gen===epoch&&!$('admin').hidden&&section.isConnected;
+ section.append(node('h4','Central ingestion scheduler'),node('p','Owner only. Host opt-in required. Changes ingestion, not trading. A lock is not data coverage evidence.'),status);
+ let busy=false;
+ for(const [action,label] of [['start','Start'],['pause','Pause'],['resume','Resume']]){
+  const button=node('button',label);button.type='button';button.disabled=true;buttons[action]=button;
+  button.onclick=async()=>{
+   if(!current()||busy||button.disabled||!confirm(label+' central data ingestion?'))return;
+   busy=true;Object.values(buttons).forEach(b=>b.disabled=true);status.textContent='Requesting '+action+'…';
+   let outcome;
+   try{const receipt=await api('/api/admin/data-center/scheduler/control',{action});if(receipt.live_orders_enabled!==false)throw Error('Unexpected scheduler receipt');outcome=receipt.state;}
+   catch(e){outcome='Not confirmed: '+e.message;}
+   finally{busy=false;if(current())await refresh(outcome);}
+  };
+  section.append(button);
+ }
+ const reload=node('button','Refresh scheduler state');reload.type='button';reload.onclick=()=>{if(current()&&!busy)refresh();};section.append(reload);
+ async function refresh(outcome){
+  if(!current()||busy)return;
+  busy=true;reload.disabled=true;Object.values(buttons).forEach(b=>b.disabled=true);
+  try{
+   const r=await api('/api/admin/data-center/scheduler');
+   if(!current())return;
+   if(r.live_orders_enabled!==false)throw Error('Unexpected scheduler state');
+   status.textContent=(outcome?outcome+' · ':'')+'Worker '+(r.running===true?'lock held':r.running===false?'not observed':'unknown')+' · pause '+(r.pause_requested===true?'requested':r.pause_requested===false?'not requested':'unknown')+' · '+(r.enabled?'host control enabled':'host control disabled');
+   if(r.state==='observed'&&r.enabled===true&&typeof r.running==='boolean'&&typeof r.pause_requested==='boolean'){
+    buttons.start.disabled=r.running||r.pause_requested;buttons.pause.disabled=r.pause_requested;buttons.resume.disabled=!r.pause_requested;
+   }
+  }catch(e){if(current())status.textContent=(outcome?outcome+' · ':'')+'Scheduler state unavailable: '+e.message;}
+  finally{busy=false;if(current())reload.disabled=false;}
+ }
+ host.append(section);refresh();
 }
 function marketRangeText(ranges){
  if(ranges===null||ranges===undefined)return 'Unavailable';

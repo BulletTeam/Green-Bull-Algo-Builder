@@ -12,6 +12,7 @@ import sys
 import time
 from pathlib import Path
 from gb_backend.reliability.guardian import ingestion_guard
+from gb_backend.reliability.scheduler_control import scheduler_lease
 
 IST = dt.timezone(dt.timedelta(hours=5, minutes=30))
 ROOT = Path(__file__).resolve().parent
@@ -183,6 +184,7 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument('command', choices=['sync', 'status', 'loop'])
     p.add_argument('--min-free-gb', type=float, default=5)
+    p.add_argument('--inherited-lock-fd', type=int, help=argparse.SUPPRESS)
     a = p.parse_args()
     if not 1 <= a.min_free_gb <= 100: p.error('invalid reserve')
     HOME.mkdir(parents=True, exist_ok=True)
@@ -190,9 +192,8 @@ def main():
     if a.command == 'status':
         print(path.read_text() if path.exists() else '{}')
         return
-    with open(HOME / '.central_sync.lock', 'a') as lock:
-        try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
+    with scheduler_lease(HOME,a.inherited_lock_fd) as lock:
+        if lock is None:
             print('Central sync already running')
             return
         state = json.loads(path.read_text()) if path.exists() else {}
@@ -203,6 +204,12 @@ def main():
                   lambda args, timeout: guarded(args, HOME, env, int(a.min_free_gb*1e9), timeout),
                   paused=lambda: (HOME / '.central_sync.pause').exists())
             if a.command == 'sync': break
-            time.sleep(900)
+            # Wake promptly after a pause/resume transition rather than waiting
+            # for the entire idle interval. No new jobs while paused.
+            paused=(HOME/'.central_sync.pause').exists()
+            deadline=time.monotonic()+900
+            while time.monotonic()<deadline:
+                if (HOME/'.central_sync.pause').exists()!=paused:break
+                time.sleep(min(2,max(0,deadline-time.monotonic())))
 
 if __name__ == '__main__': main()
