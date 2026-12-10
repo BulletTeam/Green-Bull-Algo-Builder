@@ -238,5 +238,31 @@ class LocalStartTests(unittest.TestCase):
             with contextlib.redirect_stderr(io.StringIO()),self.assertRaises(SystemExit):
                 local_start.main(args)
 
+
+    @patch("local_start.subprocess.Popen")
+    def test_observer_survives_bounded_service_restart(self,popen):
+        watcher,first,second=Mock(),Mock(),Mock()
+        watcher.poll.return_value=None
+        first.poll.return_value=5
+        second.poll.return_value=7
+        popen.side_effect=[watcher,first,second]
+        with patch("local_start.time.sleep"):
+            code=local_start.supervise([(["service"],".")],restart_attempts=1,
+                                        observer_spec=(["watchdog"],"."))
+        self.assertEqual(code,7)
+        self.assertEqual(popen.call_count,3)
+        self.assertEqual([x.args[0] for x in popen.call_args_list],
+                         [["watchdog"],["service"],["service"]])
+        first.wait.assert_called_once_with(timeout=5)
+        second.wait.assert_called_once_with(timeout=5)
+        watcher.terminate.assert_called_once()
+        watcher.wait.assert_called_once_with(timeout=15)
+
+    @patch("local_start.subprocess.Popen")
+    def test_no_services_cannot_start_orphan_observer(self,popen):
+        with self.assertRaises(ValueError):
+            local_start.supervise([],observer_spec=(["watchdog"],"."))
+        popen.assert_not_called()
+
 if __name__ == "__main__":
     unittest.main()
