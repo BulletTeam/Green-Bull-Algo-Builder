@@ -50,6 +50,9 @@ def _quant_scanner(browser, origin, alice, bob):
         expect(p.locator("#t-home")).to_contain_text("সাইন ইন দরকার")
         expect(p.locator("#quantNav")).to_be_hidden()
         assert anonymous.request.get(origin+path+"/library").status==401
+        expect(p.locator("#t-quant-labs")).to_be_hidden()
+        expect(p.locator("#t-quant-analysis")).to_be_hidden()
+        assert anonymous.request.get(origin+"/api/workspace/labs/layout").status==401
     p=alice.new_page()
     errors=[]; requests=[]
     p.on("pageerror",lambda e:errors.append(str(e)))
@@ -89,6 +92,39 @@ def _quant_scanner(browser, origin, alice, bob):
         expect(p.locator("#quantChartPlot svg")).to_be_visible()
         expect(p.locator("#quantChartStatus")).to_contain_text("NSE · FIXTUREB")
         assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        p.locator("#quantNavInstrument").click()
+        expect(p.locator("#quantSymbol")).to_have_value("FIXTUREB")
+        research_path=origin+"/api/workspace/research"
+        for control,frame in (("#quantSwingOpen","daily"),("#quantLongOpen","weekly")):
+            with p.expect_response(lambda r:r.url==research_path) as report:
+                p.locator(control).click()
+            assert report.value.ok,report.value.text()
+            data=report.value.json()
+            assert report.value.request.header_value("x-gb-principal")==alice_uid
+            assert report.value.request.post_data_json["timeframe"]==frame
+            assert (data["symbol"],data["exchange"],data["timeframe"])==("FIXTUREB","NSE",frame)
+            assert data["execution_eligible"] is False and data["live"] is False
+            expect(p.locator("#t-quant-analysis")).to_be_visible()
+            expect(p.locator("#labStatus")).to_contain_text("NSE FIXTUREB")
+            expect(p.locator("#labPanels")).to_contain_text("Master Research Fusion")
+            expect(p.locator("#labTimeframe")).to_have_value(frame)
+            assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            p.locator("#quantNavInstrument").click()
+        p.locator("#quantNavLabs").click()
+        expect(p.locator("#t-quant-labs")).to_be_visible()
+        expect(p.locator("#t-quant-analysis")).to_be_hidden()
+        p.locator("#dockKind").select_option("portfolio")
+        p.locator("#dockNew").click()
+        expect(p.locator("#dockSelection")).to_contain_text("Add to Portfolio")
+        p.get_by_label("Catalog symbol prefix",exact=True).fill("FIXTUREB")
+        with p.expect_response(lambda r:r.url.endswith("/api/workspace/labs/catalog")) as lookup:
+            p.get_by_role("button",name="Find instruments",exact=True).click()
+        assert lookup.value.ok,lookup.value.text()
+        assert lookup.value.request.header_value("x-gb-principal")==alice_uid
+        p.get_by_role("button",name="Add FIXTUREB",exact=True).click()
+        p.locator("#dockTools").get_by_role("button",name="Portfolio Allocation",exact=True).click()
+        expect(p.locator("#dockCanvas")).to_contain_text("100.0000")
+        assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
         p.locator("#quantNavHome").click()
         p.locator("#quantNavScan").click()
         expect(p.locator("#scanSymbols")).to_have_value("FIXTUREB")
@@ -108,6 +144,9 @@ def _quant_scanner(browser, origin, alice, bob):
         # A changed session cannot save another account's already-rendered draft.
         alice.add_cookies(bob.cookies())
         assert alice.request.get(origin+"/api/auth/me").json()["uid"]==bob_uid
+        stale=alice.request.get(origin+"/api/workspace/labs/layout",headers={"X-GB-Principal":alice_uid})
+        assert stale.status==409 and stale.json()["error"]=="profile_session_changed"
+
         p.locator("#scanName").fill("Must not be saved under the changed session")
         with p.expect_response(lambda r:r.url==origin+path+"/save") as denied:
             p.locator("#scanSave").click()
@@ -115,6 +154,9 @@ def _quant_scanner(browser, origin, alice, bob):
         expect(p.locator("#t-scan")).to_be_hidden()
         expect(p.locator("#t-home")).to_contain_text("সাইন ইন দরকার")
         expect(p.locator("#scanLibrary")).to_be_empty()
+        expect(p.locator("#labSymbol")).to_have_value("")
+        expect(p.locator("#labPanels")).to_be_empty()
+        expect(p.locator("#dockSelection")).to_be_empty()
         assert all(x["name"]!="Must not be saved under the changed session" for x in
                    bob.request.get(origin+path+"/library").json()["items"])
         assert not errors,errors
@@ -124,7 +166,7 @@ def _quant_scanner(browser, origin, alice, bob):
         p.close()
     archived=alice.request.post(origin+path+"/archive",headers={"Origin":origin},data={"scan_id":saved["scan_id"]})
     assert archived.ok,archived.text()
-    print("QUANT LAB SCANNER BROWSER PASS: real stored scan and private revision, same login, stale account denied",flush=True)
+    print("QUANT LAB WORKSPACE BROWSER PASS: stored Scanner, Instrument, Chart, Swing and Long-term evidence, and Portfolio Lab share one session; stale account denied",flush=True)
 
 
 def _signed_in_strategy_builder(browser, origin):

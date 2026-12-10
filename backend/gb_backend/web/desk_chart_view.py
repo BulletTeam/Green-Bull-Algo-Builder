@@ -1284,4 +1284,45 @@ class DeskCandleChart {
  }
 }
 """
+RESEARCH_CLOSE_CHART_JS = r"""
+function renderResearchCloseChart(bars,host,cursor,timeframe='daily',onSelect=null){
+ host.replaceChildren();cursor.textContent='';
+ const period=timeframe==='monthly'||timeframe==='weekly';
+ if(!bars?.length){host.textContent=period?'No verified completed periods':'No stored price observations';return;}
+ const validated=period?deskStoredPeriodRows(bars,timeframe):null;
+ if(period&&!validated){host.textContent='No verified completed periods';return;}
+ const labelFor=b=>period?b.period_start:b.day;
+ const values=bars.map(b=>Number(b.close));
+ if(values.some(v=>!Number.isFinite(v)||v<=0))return;
+ const low=Math.min(...values),high=Math.max(...values),pad=Math.max((high-low)*.1,high*.002);
+ const lo=low-pad,hi=high+pad,w=340,h=172,left=9,right=274,top=10,bottom=140;
+ const x=i=>left+(right-left)*(bars.length===1?.5:i/(bars.length-1)),y=p=>top+(hi-p)/(hi-lo)*(bottom-top);
+ const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 340 172');svg.setAttribute('role','img');svg.setAttribute('aria-label','Stored '+timeframe+' close chart');
+ const add=(tag,attrs,label)=>{const el=document.createElementNS(svg.namespaceURI,tag);for(const [k,v] of Object.entries(attrs))el.setAttribute(k,String(v));if(label!==undefined)el.textContent=label;svg.append(el);return el;};
+ for(let i=0;i<4;i++){const p=hi-(hi-lo)*i/3,yy=y(p);add('line',{x1:left,x2:right,y1:yy,y2:yy,stroke:'#343e50'});add('text',{x:right+4,y:yy+3,fill:'#a8b2c6','font-size':9},p.toFixed(2));}
+ let start=0;
+ const lineThrough=end=>{
+  if(end===start+1)add('circle',{cx:x(start),cy:y(values[start]),r:2,fill:'#21bba0','data-research-period':labelFor(bars[start])});
+  else add('polyline',{points:values.slice(start,end).map((v,i)=>x(start+i)+','+y(v)).join(' '),stroke:'#21bba0','stroke-width':2,fill:'none','data-research-period':labelFor(bars[start])});
+  start=end;
+ };
+ for(let i=1;i<bars.length;i++)if(period&&!deskAdjacent(validated[i-1],validated[i],null))lineThrough(i);
+ lineThrough(bars.length);
+ add('text',{x:left,y:158,fill:'#a8b2c6','font-size':10},labelFor(bars[0]));
+ add('text',{x:right-62,y:158,fill:'#a8b2c6','font-size':10},labelFor(bars.at(-1)));
+ const vline=add('line',{stroke:'#a8b2c6','stroke-dasharray':'3 3',y1:top,y2:bottom});
+ const hline=add('line',{stroke:'#a8b2c6','stroke-dasharray':'3 3',x1:left,x2:right});
+ const dot=add('circle',{r:3,fill:'#21bba0',stroke:'#fff'});
+ let selected=bars.length-1;
+ function select(i,commit=false){selected=i;const b=bars[i],xx=x(i),yy=y(values[i]);for(const k of ['x1','x2'])vline.setAttribute(k,xx);for(const k of ['y1','y2'])hline.setAttribute(k,yy);dot.setAttribute('cx',xx);dot.setAttribute('cy',yy);cursor.textContent=(period?b.period_start+' to '+b.period_end+' (exclusive)':b.day)+' · O '+b.open+' H '+b.high+' L '+b.low+' C '+b.close+' · Volume '+(b.volume??'Unavailable');if(commit&&onSelect)onSelect(b,i);}
+ svg.addEventListener('pointermove',e=>{const rect=svg.getBoundingClientRect(),xx=(e.clientX-rect.left)*w/rect.width;select(Math.max(0,Math.min(bars.length-1,Math.round((xx-left)/(right-left)*(bars.length-1)))));});
+ if(onSelect){
+  svg.tabIndex=0;svg.setAttribute('aria-label','Stored close chart; click a point or use Left and Right to inspect evidence');
+  svg.addEventListener('click',e=>{const rect=svg.getBoundingClientRect(),xx=(e.clientX-rect.left)*w/rect.width;select(Math.max(0,Math.min(bars.length-1,Math.round((xx-left)/(right-left)*(bars.length-1)))),true);});
+  svg.addEventListener('keydown',e=>{if(!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;e.preventDefault();select(e.key==='Home'?0:e.key==='End'?bars.length-1:Math.max(0,Math.min(bars.length-1,selected+(e.key==='ArrowLeft'?-1:1))),true);});
+ }
+ host.append(svg);select(bars.length-1,Boolean(onSelect));return i=>select(i,true);
+}
+"""
+
 CHART_CSS = """#chartView{background:#131722;border:1px solid #343b49;border-radius:8px;color:#d1d4dc;overflow:hidden}.gb-chart-toolbar{display:flex;gap:4px;padding:6px;flex-wrap:wrap}.gb-chart-toolbar button,.gb-chart-toolbar select{background:#242936;border:1px solid #394052;color:#d1d4dc;padding:5px 12px;margin:0}.gb-chart-info{font:12px system-ui,sans-serif;min-height:30px;padding:4px 8px;overflow-wrap:anywhere}.gb-chart-plot{touch-action:none;cursor:crosshair;outline-offset:-2px}.gb-chart-plot{position:relative}.gb-chart-plot svg{display:block;position:relative}.gb-chart-gpu{position:absolute;inset:0;width:100%;height:340px;pointer-events:none}.gb-chart-gpu[hidden]{display:none}.gb-chart-toolbar input[type=range]{max-width:150px;min-width:60px}.gb-chart-toolbar output{font-size:11px;align-self:center}.gb-chart-style-caption{color:#bfd7ee;max-width:100%;overflow-wrap:anywhere}.gb-chart-toolbar select{max-width:100%;min-height:34px}.gb-chart-expanded{position:fixed!important;inset:8px!important;z-index:1000;background:#131722;overflow:auto;padding:8px;box-shadow:0 0 0 100vmax #0009}.gb-chart-expanded .gb-chart-plot{min-width:0}.gb-chart-toolbar [hidden],.gb-chart-layers [hidden]{display:none!important}.gb-chart-layers{font:12px system-ui,sans-serif;padding:4px 8px;overflow-wrap:anywhere}.gb-chart-layers summary{color:#a6d8ff;cursor:pointer}.gb-chart-plot svg:not([data-research-scope]) [data-ai-reading]{display:none}.gb-chart-layers p{margin:4px 0}.gb-chart-indicators{margin:5px 6px 0;border:1px solid #343b49;border-radius:6px;padding:6px 8px;font:12px system-ui,sans-serif;color:#d1d4dc}.gb-chart-indicators summary{cursor:pointer;color:#a6d8ff}.gb-indicator-tools{display:flex;gap:5px 8px;flex-wrap:wrap;align-items:baseline;max-width:100%;margin:4px 0}.gb-indicator-tools label{display:flex;gap:5px;align-items:center;max-width:100%;overflow-wrap:anywhere}.gb-indicator-tools input:not([type=checkbox]),.gb-indicator-tools select,.gb-indicator-tools button{flex-shrink:1;min-height:32px;max-width:100%;box-sizing:border-box;color:#d1d4dc;background:#242936;border:1px solid #394052}.gb-indicator-tools input[type=number]{width:58px}.gb-indicator-tools input[type=color]{width:42px}.gb-indicator-tools select{min-width:0}.gb-indicator-settings{min-inline-size:0;margin:7px 0;padding:5px 6px;border:1px solid #394052}.gb-indicator-trace-status{color:#bfd7ee}.gb-indicator-panes section{border-top:1px solid #394052;margin-top:3px}.gb-indicator-panes h4{font:12px system-ui,sans-serif;color:#bfd7ee;margin:5px 8px 0}.gb-indicator-panes svg{display:block}"""

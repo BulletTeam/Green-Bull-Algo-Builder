@@ -429,14 +429,15 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
         path = request.url.path
         token = request.cookies.get(COOKIE, '')
         try:
-            # The integrated shell binds each scan operation to the principal
-            # that owns the displayed draft. Another tab may switch the cookie.
+            # The integrated shell binds account-scoped drafts and research to
+            # the principal displayed in this browser, even if another tab signs in.
             expected=request.headers.get('x-gb-principal')
-            scan_bound=(request.method=='GET' and path in (
-                '/api/workspace/scans/library','/api/workspace/strategies')
-                or request.method=='POST' and path in post_ops and (path.startswith('/api/workspace/scans/')
-                    or path=='/api/workspace/instrument/research'))
-            if operational and scan_bound and expected is not None:
+            bound_ops=get_ops if request.method=='GET' else post_ops if request.method=='POST' else {}
+            account_bound=path in bound_ops and (
+                path in {'/api/workspace/strategies','/api/workspace/holdings','/api/workspace/brokers',
+                         '/api/workspace/trading/runs','/api/workspace/instrument/research','/api/workspace/research'}
+                or path.startswith(('/api/workspace/scans/','/api/workspace/labs/','/api/workspace/research/')))
+            if operational and account_bound and expected is not None:
                 actual=await run_in_threadpool(auth.me,token)
                 if actual['uid']!=expected:
                     return response({'error':'profile_session_changed'},409)
