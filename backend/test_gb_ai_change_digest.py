@@ -36,6 +36,23 @@ class Digest(unittest.TestCase):
         self.assertEqual([c["to"] for c in r["changes"] if c["kind"] == "run_state"], ["stopped", "running"])
         self.assertEqual(r["worsened"], 1)
 
+    def test_coverage_loss_not_silently_ignored(self):
+        a=dict(datasets={"a":{"state":"partial","coverage_pct":90},"b":{"state":"partial","coverage_pct":80}})
+        b=dict(datasets={"a":{"state":"partial","coverage_pct":None},"b":{"state":"partial","coverage_pct":79.5}})
+        r=digest(a,b)
+        self.assertEqual(r["worsened"],2)
+        self.assertEqual(r["changes"][0]["kind"],"coverage_unavailable")
+        self.assertEqual(r["changes"][1]["delta_pct"],-0.5)
+        self.assertEqual(digest(b,a)["changes"][0]["kind"],"coverage_available")
+
+    def test_malformed_snapshot_never_looks_unchanged(self):
+        for bad in ({"datasets":[]},{"datasets":{"x":{"state":"bogus"}}},
+                    {"datasets":{"x":{"state":"partial","coverage_pct":True}}},
+                    {"datasets":{"x":{"state":"partial","coverage_pct":float("nan")}}},
+                    {"alerts":[{}]},{"runs":{"a":None}}):
+            with self.subTest(bad=bad),self.assertRaises(ValueError):digest(PREV,bad)
+        with self.assertRaises(ValueError):digest([],PREV)
+
     def test_current_required(self):
         with self.assertRaises(ValueError):
             digest(PREV, None)
