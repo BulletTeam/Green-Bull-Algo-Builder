@@ -43,6 +43,30 @@ class GrowwBuilderTests(unittest.TestCase):
         self.assertEqual(len(restored.spot),3)
         self.assertTrue(all(len(rows)==3 for rows in restored.opt.values()))
 
+    def test_prefetched_future_does_not_change_completed_replay_or_saved_payload(self):
+        self.assertTrue(self.state.refresh(self.minute))
+        history=gb.Data()
+        history.t=gb.np.array([self.minute-1442,self.minute-1441],dtype="int64")
+        history.day=history.t//1440
+        history.o=history.h=history.l=history.c=gb.np.full(2,24000.)
+        history.v=gb.np.ones(2)
+        history.base=1
+        before=self.state.build(history,self.minute)
+        receipt=gb.replay_dataset_digest(before)
+        self.assertTrue(self.state.refresh(self.minute+1))
+        self.assertGreaterEqual(self.state.spot[-1][0],self.minute)
+        for key in self.state.opt:
+            stamp,*_=self.state.opt[key][-1]
+            # Deliberately extreme candles already in the prefetch window.
+            # The completed input passed to a replay must never see them.
+            self.state.opt[key][-1]=(stamp,90000,90001,89999,90000,10)
+        after=self.state.build(history,self.minute)
+        self.assertEqual(gb.replay_dataset_digest(after),receipt)
+        self.assertTrue(all(row[0]<self.minute for record in self.state.checkpoint(through=self.minute)["options"]
+                            for row in record[-1]))
+        self.assertTrue(all(gb.np.max(contract[0])<self.minute for contract in after.opt.values()))
+        self.assertTrue(after._strict_paper)
+
     def test_missing_option_does_not_publish_partial_update(self):
         self.assertTrue(self.state.refresh(self.minute))
         saved=dict(self.state.opt)
@@ -197,6 +221,16 @@ class GrowwBuilderTests(unittest.TestCase):
             self.assertEqual(back[0]["option_strike"],24100.)
             self.assertEqual(back[0]["option_strike"],paper[0]["option_strike"])
             self.assertEqual(back[0]["qty"],paper[0]["qty"])
+            # Removing the option quotes prevents an order/model trade, but
+            # does not erase the strictly observed Builder spot-rule hit.
+            D.opt={}
+            D.expiries=[]
+            observed=[]
+            self.assertEqual(gb.paper_eval(D,st,self.minute+1,closed_rule_observations=observed),[])
+            self.assertEqual(observed,[(0,self.minute-2,self.minute-1,1)])
+            before_close=[]
+            gb.paper_eval(D,st,self.minute-2,closed_rule_observations=before_close)
+            self.assertEqual(before_close,[])
 
     def test_basket_partial_targets_retain_only_runner_and_tighten_stop(self):
         d=gb.day_int("2026-12-03")
@@ -566,3 +600,34 @@ class VolumeEvidenceTests(unittest.TestCase):
         self.assertTrue(gb.paper_needs_spot_volume(settings))
         case.update(trigger="time",exit=[gb.slot("close","below","vwap")])
         self.assertTrue(gb.paper_needs_spot_volume(settings))
+
+
+class PaperContractContinuityTests(unittest.TestCase):
+    def test_case_binding_and_far_expiry_survive_quote_reselection(self):
+        near=gb.dt.date(2026,12,10)
+        far=gb.dt.date(2026,12,17)
+        state=gb.LiveState(None,"N50",0,0)
+        state.expiry=near;state.next_expiry=far
+        settings={"cases":[dict(on=True,name="Same",basket={"reentry":1}),
+                           dict(on=True,name="Same",basket={"reentry":0})]}
+        sold=dict(opt="CE",strike=24000,expiry=near.isoformat(),exit_is_mark=False)
+        hedge=dict(opt="CE",strike=24000,expiry=far.isoformat(),exit_is_mark=True)
+        basket=dict(basket=True,open=True,case="Same",case_index=1,legs=[sold,hedge])
+        self.assertEqual(gb.paper_hold_contracts([basket],settings,state,bound=True),
+                         {("CE",24000.,far.isoformat())})
+        basket["case_index"]=0
+        self.assertEqual(gb.paper_hold_contracts([basket],settings,state,bound=True),
+                         {("CE",24000.),("CE",24000.,far.isoformat())})
+        basket["case_index"]=2
+        with self.assertRaisesRegex(ValueError,"case evidence"):
+            gb.paper_hold_contracts([basket],settings,state,bound=True)
+
+    def test_bound_single_uses_contract_fields_not_display_label(self):
+        state=gb.LiveState(None,"N50",0,0)
+        state.expiry=gb.dt.date(2026,12,10)
+        leg={"open":True,"side":"Untranslated study label","option_type":"PE",
+             "option_strike":24100,"expiry":"2026-12-10"}
+        self.assertEqual(gb.paper_hold_contracts([leg],{"cases":[]},state,bound=True),{("PE",24100.)})
+        del leg["expiry"]
+        with self.assertRaisesRegex(ValueError,"Open Paper contract evidence"):
+            gb.paper_hold_contracts([leg],{"cases":[]},state,bound=True)

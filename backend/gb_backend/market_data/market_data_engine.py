@@ -1,6 +1,6 @@
 """Internal read-only orchestration of dedicated feeds and observation history."""
 from collections import deque
-from threading import Lock
+from threading import BoundedSemaphore, Event, Lock, Thread
 from time import monotonic_ns, time_ns
 from dedicated_feed_worker import DedicatedFeedRegistry, FeedKey, FeedError
 from groww_stream import GrowwLtpSnapshots, SEGMENTS
@@ -10,7 +10,7 @@ from observation_gaps import ObservationGaps
 
 
 class _History:
-    def __init__(self, keys, interval, limit):
+    def __init__(self, keys, interval, limit, backfill, max_buckets, max_span_ms, timeout_ms, slot):
         self.keys = frozenset(keys)
         self.interval = interval
         self.limit = limit
@@ -19,10 +19,19 @@ class _History:
         self.bars = {}
         self.seconds = {}
         self.gaps = {}
+        self.backfill = backfill
+        self.max_buckets = min(limit,max_buckets)
+        self.max_span_ms = max_span_ms
+        self.timeout_ms = timeout_ms
+        self.slot = slot
+        self.remaining = self.max_buckets
+        self.deadline = None
 
     def activate(self, generation):
         with self.lock:
             self.generation = generation
+            self.remaining = self.max_buckets
+            self.deadline = None
             self.bars.clear()
             self.seconds.clear()
 
@@ -32,7 +41,70 @@ class _History:
             self.bars.clear()
             self.seconds.clear()
 
-    def push(self, generation, rows):
+    def _recover(self, tracker, gap, key, cancel):
+        if gap['reason']!='reconnect':
+            tracker.unfilled(gap,'not_reconnect')
+            return []
+        count=gap['unobserved_buckets']
+        if not count or gap['clock_regression']:
+            tracker.unfilled(gap,'no_recoverable_buckets')
+            return []
+        if self.backfill is None:
+            tracker.unfilled(gap,'hook_unavailable')
+            return []
+        if count>self.remaining or count*tracker.interval>self.max_span_ms:
+            tracker.unfilled(gap,'limit_exceeded')
+            return []
+        # One shared count/time budget per connection generation across instruments.
+        if self.deadline is None:
+            self.deadline=monotonic_ns()+self.timeout_ms*1000000
+        if monotonic_ns()>=self.deadline:
+            tracker.unfilled(gap,'timeout')
+            return []
+        if cancel.is_set():
+            tracker.unfilled(gap,'cancelled')
+            return []
+        if not self.slot.acquire(blocking=False):
+            tracker.unfilled(gap,'hook_busy')
+            return []
+        self.remaining-=count
+        result=[]
+        done=Event()
+        deadline=self.deadline
+        def fetch():
+            try:
+                result.append((True,self.backfill(segment=key[0],token=key[1],
+                    start_ms=gap['start_ms'],end_ms=gap['end_ms'],
+                    interval_ms=tracker.interval,limit=count,deadline_ns=deadline)))
+            except Exception:
+                result.append((False,None))
+            finally:
+                self.slot.release()
+                done.set()
+        # A blocking provider cannot stall the feed forever. At most one
+        # historical hook is outstanding per engine, including after timeout.
+        try:
+            Thread(target=fetch,daemon=True,name='gb-history-backfill').start()
+        except Exception:
+            self.slot.release()
+            tracker.unfilled(gap,'provider_failed')
+            return []
+        while not cancel.is_set():
+            remaining=(deadline-monotonic_ns())/1000000000
+            if remaining<=0:break
+            if done.wait(min(remaining,.025)):break
+        if cancel.is_set():
+            tracker.unfilled(gap,'cancelled')
+            return []
+        if not done.is_set() or monotonic_ns()>=deadline:
+            tracker.unfilled(gap,'timeout')
+            return []
+        if not result or not result[0][0]:
+            tracker.unfilled(gap,'provider_failed')
+            return []
+        return tracker.recover(gap,result[0][1],*key,max_buckets=count,max_span_ms=self.max_span_ms)
+
+    def push(self, generation, rows, cancel):
         with self.lock:
             if generation != self.generation or generation is None:
                 raise FeedError('inactive candle generation')
@@ -49,18 +121,26 @@ class _History:
                 self.seconds[key].push(row)
                 closed = acc.push(row)
                 if key not in self.gaps:self.gaps[key] = ObservationGaps(self.interval*1000,self.limit)
-                self.gaps[key].observe(generation,row['broker_time_ms'])
+                tracker=self.gaps[key]
+                gap=tracker.observe(generation,row['broker_time_ms'])
+                if gap is not None:
+                    history.extend(self._recover(tracker,gap,key,cancel))
                 if closed is not None:
                     history.append(closed)
 
-    def snapshot(self, key):
-        with self.lock:
+    def snapshot(self, key, *, blocking=True):
+        # Chart readers must not queue behind a slow historical backfill.
+        if not self.lock.acquire(blocking=blocking):
+            return None
+        try:
             if self.generation is None or key not in self.bars:
                 return None
             acc, history = self.bars[key]
             return {'generation': self.generation, 'closed': [dict(x) for x in history],
                     'current': acc.snapshot(), 'last_observed_second':self.seconds[key].snapshot(),
                     'gaps': self.gaps[key].snapshot(), 'execution_eligible': False}
+        finally:
+            self.lock.release()
 
 
 class MarketDataEngine:
@@ -80,11 +160,21 @@ class MarketDataEngine:
         self.lock = Lock()
         self.histories = {}
         self.closed = False
+        self.backfill_slot = BoundedSemaphore(1)
 
     def start_groww(self, key, revision, instruments, open_feed, *,
                     interval_seconds=1, poll_ms=100, max_age_ms=2000,
                     attempts=2, retry_ms=1000, strategy_handlers=None,
-                    wall_clock=lambda:time_ns()//1000000, callback_mode=False):
+                    wall_clock=lambda:time_ns()//1000000, callback_mode=False,
+                    backfill=None, backfill_max_buckets=120, backfill_max_span_ms=300000,
+                    backfill_timeout_ms=1000):
+        # Trusted, already authorized historical reader; never dispatched live.
+        # Hook receives exact instrument/range, count limit and monotonic deadline.
+        if (backfill is not None and not callable(backfill) or
+                type(backfill_max_buckets) is not int or not 1<=backfill_max_buckets<=1000 or
+                type(backfill_max_span_ms) is not int or not 1000<=backfill_max_span_ms<=3600000 or
+                type(backfill_timeout_ms) is not int or not 1<=backfill_timeout_ms<=5000):
+            raise ValueError('invalid backfill policy')
         if type(callback_mode) is not bool:raise ValueError('invalid callback mode')
         if not isinstance(key, FeedKey) or key.provider != 'groww' or not callable(open_feed):
             raise ValueError('invalid feed scope or factory')
@@ -96,7 +186,8 @@ class MarketDataEngine:
         subscriptions = normalizer.subscriptions()
         keys = [(SEGMENTS[(r['exchange'],r['segment'])],r['exchange_token']) for r in subscriptions]
         ObservationCandles('groww_sdk_snapshot', *keys[0], interval_seconds)
-        history = _History(keys,interval_seconds,self.history_limit)
+        history = _History(keys,interval_seconds,self.history_limit,backfill,backfill_max_buckets,
+                           backfill_max_span_ms,backfill_timeout_ms,self.backfill_slot)
 
         def runner(ctx):
             try:
@@ -128,7 +219,7 @@ class MarketDataEngine:
                                 rows=adapter.normalize(snapshot,wall_clock())
                             if rows:
                                 ctx.publish(gen,rows,received)
-                                history.push(gen,rows)
+                                history.push(gen,rows,ctx.cancel)
                             if inbox is None:ctx.cancel.wait(poll_ms/1000)
                         return
                     except (ConnectionError,TimeoutError):
@@ -157,17 +248,38 @@ class MarketDataEngine:
     def latest(self,key,revision,segment,token,max_age_ms=500,*,index=None):
         return self.registry.latest(key,revision,segment,token,max_age_ms,index=index)
 
-    def candles(self,key,revision,segment,token,max_age_ms=2000):
+    def chart_snapshot(self,key,revision,segment,token,max_age_ms=2000):
+        """Read-only, scoped chart state. Never invent missing observations."""
+        def unavailable(state):
+            return {'state':state,'chart':None,'execution_eligible':False}
         with self.lock:
             entry=self.histories.get(key)
-            if entry is None:return None
+            if entry is None:return unavailable('inactive')
             if entry[0]!=revision:raise FeedError('credential_revision_changed')
-            # Do not expose disconnected or stale observations as active chart data.
+            history=entry[1]
+            if (segment,token) not in history.keys:return unavailable('missing')
+            status=self.registry.status(key,revision)
+            if status is None:return unavailable('inactive')
+            if status['state']!='receiving':return unavailable(status['state'])
             observation=self.registry.latest(key,revision,segment,token,max_age_ms)
-            if observation is None:return None
-            chart=entry[1].snapshot((segment,token))
-            if chart is None or chart['generation']!=observation.get('feed_generation'):return None
-            return chart
+            if observation is None:return unavailable('stale_or_missing')
+            chart=history.snapshot((segment,token),blocking=False)
+            if chart is None or chart['generation']!=observation.get('feed_generation'):
+                return unavailable('pending')
+            # Publishing precedes candle aggregation. A chart can be behind even
+            # within the same generation; never label it as a fresh snapshot.
+            current=chart['last_observed_second']
+            latest=self.registry.latest(key,revision,segment,token,max_age_ms)
+            if latest is None:return unavailable('stale_or_missing')
+            if (latest.get('feed_generation')!=chart['generation'] or
+                    current is None or current['start_ms']!=latest['broker_time_ms']//1000*1000 or
+                    current['close']!=latest['ltp']):
+                return unavailable('pending')
+            return {'state':'available','chart':chart,
+                    'source_time_ms':latest['broker_time_ms'],'execution_eligible':False}
+
+    def candles(self,key,revision,segment,token,max_age_ms=2000):
+        return self.chart_snapshot(key,revision,segment,token,max_age_ms)['chart']
 
     def status(self,key,revision):
         return self.registry.status(key,revision)

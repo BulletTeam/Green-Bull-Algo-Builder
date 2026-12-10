@@ -18,7 +18,7 @@ async function renderAlerts() {
     body.append(h('div', {class: 'sg'}, kpi('bell', 'সক্রিয় নিয়ম', R.filter(r => r.enabled).length + ' / ' + R.length), kpi('bolt', 'ট্রিগার হয়েছে', fired.length + ' বার', fired[0] ? tsFmt(fired[0].ts) : 'এখনও নয়', 'p'),
       kpi('warn', 'অপঠিত', AL.ev.unread, '', 'y'), kpi('plug', 'ডেটা উৎস', AL.meta.source.pref.toUpperCase(), AL.meta.last_run ? 'শেষ চেক ' + tsFmt(AL.meta.last_run) : 'চেক হয়নি', 'b')));
     if (demo) body.append(h('div', {class: 'card', style: 'padding:10px 14px;border-color:#f4c03e66;margin-bottom:12px'}, h('span', {html: ic('warn')}), ' বাজার-ডেটার আসল উৎস পাওয়া যাচ্ছে না (DEMO ডেটা)। নকল দামে ভুল অ্যালার্ট এড়াতে এই নিয়মগুলো পজ আছে — ইন্টারনেট/Yahoo চালু হলে নিজে থেকে সক্রিয় হবে।'));
-    body.append(tabs([['active', 'সক্রিয় (' + R.length + ')'], ['trig', 'ট্রিগার্ড (' + fired.length + ')'], ['new', 'অ্যালার্ট বিল্ডার'], ['hist', 'ইতিহাস (' + E.length + ')'], ['pref', 'নোটিফিকেশন']], AL.tab, k => { AL.tab = k; draw(); }));
+    body.append(tabs([['active', 'সক্রিয় (' + R.length + ')'], ['trig', 'ট্রিগার্ড (' + fired.length + ')'], ['new', 'অ্যালার্ট বিল্ডার'], ['hist', 'ইতিহাস (' + E.length + ')'], ['pref', 'নোটিফিকেশন'], ['rel', 'Reliability']], AL.tab, k => { AL.tab = k; draw(); }));
     const box = h('div', {}); body.append(box);
     if (AL.tab === 'active') {
       if (!R.length) box.append(emptyBox('bell', 'কোনো অ্যালার্ট নিয়ম নেই', '"নতুন অ্যালার্ট" দিয়ে দাম, RSI, EMA/MACD ক্রস, ব্রেকআউট, ভলিউম স্পাইক, পোর্টফোলিও বা SL/টার্গেট নিয়ম বানান।'));
@@ -34,6 +34,7 @@ async function renderAlerts() {
       box.append(h('div', {class: 'frow'}, selOpt(ks.map(k => [k, k ? AL.meta.kinds[k] : 'সব ধরন']), AL.kind, v => { AL.kind = v; draw(); }), h('button', {class: 'btn danger', on: {click: async () => { if (confirm('সব ইতিহাস মুছবেন?')) { await api('/api/alerts/clear', {}); draw(true); } }}}, 'ইতিহাস মুছুন')), evTable(E.filter(x => !AL.kind || x.kind === AL.kind)));
     }
     if (AL.tab === 'new') box.append(alBuilder(draw));
+    if (AL.tab === 'rel') await renderReliabilityCentre(box);
     if (AL.tab === 'pref') {
       await loadProf(); const A = PROF && PROF.profile.alerts;
       box.append(h('div', {class: 'grid2'}, panel('চ্যানেল', h('div', {class: 'kv'}, h('span', {}, 'Telegram'), h('span', {}, A && A.telegram.on && A.telegram.has_token ? badge('সংযুক্ত', 'ok') : badge('বন্ধ', 'off')), h('span', {}, 'WhatsApp'), h('span', {}, A && A.whatsapp.on && A.whatsapp.has_apikey ? badge('সংযুক্ত', 'ok') : badge('বন্ধ', 'off')), h('span', {}, 'অ্যাপ-ভেতরে (বেল)'), h('span', {}, badge('সবসময় চালু', 'ok'))),

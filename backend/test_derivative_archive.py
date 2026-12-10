@@ -110,7 +110,82 @@ def pages(path,archive,limit=2000):
     raise AssertionError("archive keyset did not terminate")
 
 
+class FuturesProxyTests(unittest.TestCase):
+    def test_futures_catalog_uses_exact_matching_contract_and_rejects_ambiguity(self):
+        import futures
+        ex=dt.date(2026,11,26)
+        key="NSE_INDEX|Nifty 50"
+        right=dict(underlying_key=key,expiry=ex.isoformat(),instrument_type="FUT",
+                   segment="NSE_FO",instrument_key="NSE_FO|12345|26-11-2026")
+        wrong=dict(right,underlying_key="NSE_INDEX|Nifty Bank",instrument_key="NSE_FO|22345|26-11-2026")
+        self.assertEqual(futures.select_expired_contract([wrong,right],key,ex),right["instrument_key"])
+        self.assertIsNone(futures.select_expired_contract([wrong],key,ex))
+        self.assertIsNone(futures.select_expired_contract(
+            [right,dict(right,instrument_key="NSE_FO|32345|26-11-2026")],key,ex))
+
+    def test_futures_candle_keeps_prices_and_unknown_counts(self):
+        import futures
+        ex=dt.date(2026,11,26)
+        candle=["2026-11-26T09:15:00+05:30",100,105,95,102,None,0]
+        rows=futures.parse_futures_candles([candle],ex,ex)
+        self.assertEqual(rows[0][1:],(100,105,95,102,None,0))
+        self.assertEqual(futures.keep_rows([candle])[0][1:],(None,0))
+        self.assertEqual(futures.parse_futures_candles(
+            [["2026-11-25T09:15:00+05:30",100,105,95,102,1,2]],ex,ex),[])
+        with self.assertRaises(ValueError):
+            futures.parse_futures_candles([candle, [*candle[:5],2,0]],ex,ex)
+
+    def test_futures_partial_source_does_not_write_proxy_or_report_success(self):
+        from unittest.mock import patch, Mock
+        import futures
+        ex=dt.date(2026,11,26)
+        key=futures.INSTR["N50"]["key"]
+        contract=dict(underlying_key=key,expiry=ex.isoformat(),instrument_type="FUT",
+                      segment="NSE_FO",instrument_key="NSE_FO|12345|26-11-2026")
+        with patch.object(futures.upstox,"get_expiries",return_value=[ex]), \
+             patch.object(futures.upstox,"get_futures",return_value=(200,[contract])), \
+             patch.object(futures.upstox,"fetch_option_1m",return_value=(
+                 False,[["2026-11-26T09:15:00+05:30",100,105,95,102,1,2]])), \
+             patch.object(futures,"last_complete_day",return_value=ex), \
+             patch.object(futures.store,"conn",return_value=Mock()), \
+             patch.object(futures.store,"fut_is_done",return_value=False), \
+             patch.object(futures.store,"fut_save") as saved:
+            self.assertIs(futures.run("N50"),False)
+        saved.assert_not_called()
+
+
 class IdentityTests(unittest.TestCase):
+    def test_dhan_option_master_identity_is_exact_metadata_not_candle_certification(self):
+        spec=dict(securityId="70",exchangeSegment="NSE_FNO",instrument="OPTIDX",interval="1")
+        evidence=dict(exchange_segment="NSE_FNO",security_id="70",instrument="OPTIDX",
+            underlying_security_id="13",underlying_symbol="NIFTY",symbol="NIFTY 24000 CE",
+            expiry="2026-12-31",lot_size=65,strike_price="24000",option_type="CE",
+            source=dict(kind="local_csv",url=None,sha256="a"*64,observed_at="2026-11-26T02:00:00+00:00"))
+        exact,endpoint,raw=dhan_spec('intraday',**spec)
+        series=ident.dhan_identity(exact,endpoint,raw)
+        result=ident.dhan_contract_master(evidence,source_series=series,now=NOW)
+        self.assertEqual((result["source_series_id"],result["expiry"],result["strike"],result["lot_size"]),
+                         (series["series_id"],"2026-12-31","24000",65))
+        self.assertFalse(result["bars_verified"])
+        self.assertFalse(result["order_authority"])
+        self.assertIsNone(result["tick_size"])
+        revised=dict(evidence,lot_size=75)
+        self.assertEqual(ident.dhan_contract_master(revised,now=NOW)["contract_id"],result["contract_id"])
+        self.assertNotEqual(ident.dhan_contract_master(revised,now=NOW)["evidence_digest"],result["evidence_digest"])
+        with self.assertRaisesRegex(ValueError,"scope"):
+            ident.dhan_contract_master(dict(evidence,security_id="71"),source_series=series,now=NOW)
+
+    def test_rolling_candle_cannot_bind_exact_dhan_option_terms(self):
+        k,endpoint,raw=dhan_spec('rollingoption',securityId="13",exchangeSegment="NSE_FNO",instrument="OPTIDX",
+                 interval="1",expiryFlag="WEEK",expiryCode=1,strike="ATM",drvOptionType="CALL")
+        rolling=ident.dhan_identity(k,endpoint,raw)
+        evidence=dict(exchange_segment="NSE_FNO",security_id="13",instrument="OPTIDX",
+            underlying_security_id="13",underlying_symbol="NIFTY",symbol="NIFTY 24000 CE",
+            expiry="2026-12-31",lot_size=65,strike_price="24000",option_type="CE",
+            source=dict(kind="local_csv",url=None,sha256="a"*64,observed_at="2026-11-26T02:00:00+00:00"))
+        with self.assertRaisesRegex(ValueError,"proxy|rolling"):
+            ident.dhan_contract_master(evidence,source_series=rolling,now=NOW)
+
     def test_dhan_digest_and_role(self):
         raw=dhan_spec("rollingoption",securityId=13,exchangeSegment="NSE_FNO",instrument="OPTIDX",
                       interval="1",expiryFlag="WEEK",expiryCode=1,strike="ATM-3",drvOptionType="PUT")
@@ -158,8 +233,57 @@ class IdentityTests(unittest.TestCase):
         for val in (True,"NaN","Infinity",-1,"999999999999.999999999"):
             with self.assertRaises(ValueError):ident.decimal_number(val)
 
+    def test_canonical_identity_rejects_boolean_and_float_substitution(self):
+        option=ident.upstox_option_identity("NSE_FO|101|27-11-2026","N50",LAST,26000,"CE",1,65,"NIFTY 26000 CE")
+        self.assertEqual(ident.verify_identity(option),option)
+        for row in (dict(option,interval_minutes=True),dict(option,lot_size=65.0),
+                    dict(option,metadata=dict(option["metadata"],identity_certified=0)),
+                    dict(option,metadata=dict(option["metadata"],weekly=1))):
+            with self.subTest(row=row),self.assertRaises(ValueError):
+                ident.verify_identity(row)
+        for value in ("1"*1000,object()):
+            with self.assertRaises(ValueError):ident.count(value)
+            with self.assertRaises(ValueError):ident.decimal_number(value)
+
 
 class ArchivePlanTests(unittest.TestCase):
+    def test_exact_dhan_option_master_terms_flow_through_archive_plan_only(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path=Path(directory)/'dhan.db'
+            fixture_dhan(path)
+            evidence=dict(exchange_segment="NSE_FNO",security_id="70",instrument="OPTIDX",
+                underlying_security_id="13",underlying_symbol="NIFTY",symbol="NIFTY 24000 CE",
+                expiry=LAST,lot_size=65,strike_price="24000",option_type="CE",
+                source=dict(kind="local_csv",url=None,sha256="a"*64,observed_at="2026-11-26T02:00:00+00:00"))
+            item=dict(endpoint="intraday",spec=dict(securityId="13",exchangeSegment="IDX_I",instrument="INDEX",interval="1"),
+                      start=FIRST,option_contract_evidence=[evidence])
+            exact,endpoint,raw=dhan_spec('intraday',securityId="70",exchangeSegment="NSE_FNO",instrument="OPTIDX",interval="1",oi=True)
+            stamp=epoch(FIRST,555)
+            with dhan_ingest.connect(path) as con:
+                dhan_ingest.persist_manifest_evidence(con,[item])
+                con.execute("INSERT INTO series VALUES(?,?,?)",(exact,endpoint,raw))
+                con.execute("INSERT INTO bars VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (exact,stamp,10,12,9,11,2,3,0,24000,None,stamp+60))
+            cursor=None;found={}
+            for _ in range(8):
+                page,cursor=plans.read_page(path,'dhan',FIRST,LAST,cursor,today=TODAY,now=NOW)
+                if page is None:break
+                found[page['identity']['source_key']]=page
+            selected=found[exact]
+            scoped=selected["scope"]["option_contract_evidence"]
+            self.assertEqual(scoped[0]["evidence"],evidence)
+            self.assertEqual(plans.verify_plan(selected,now=NOW,today=TODAY)["observations"],1)
+            relative=next(p for p in found.values() if p["identity"]["identity_kind"]=="rolling_relative")
+            self.assertNotIn("option_contract_evidence",relative["scope"])
+            counterfeit=deepcopy(selected)
+            counterfeit["scope"]["option_contract_evidence"][0]["evidence"]["lot_size"]=1
+            with self.assertRaisesRegex(ValueError,"digest"):
+                plans.verify_plan(counterfeit,now=NOW,today=TODAY)
+            mismatch=deepcopy(selected)
+            mismatch["observations"][0]["observed_strike"]="24100.00000000"
+            with self.assertRaisesRegex(ValueError,"strike"):
+                plans.verify_plan(mismatch,now=NOW,today=TODAY)
+
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.root=Path(self.temp.name)
     def tearDown(self):self.temp.cleanup()
@@ -268,6 +392,115 @@ class ArchivePlanTests(unittest.TestCase):
         p["scope"]["legacy_downloader_state"]["access_token"]="secret"
         with self.assertRaises(ValueError):plans.verify_plan(p,now=NOW)
 
+    def test_plan_does_not_confuse_normalized_integers_and_booleans(self):
+        path=self.root/"option.db";fixture_options(path)
+        original=pages(path,"upstox_option")[0]
+        self.assertEqual(plans.verify_plan(original,now=NOW),plans.report(original))
+        for key,value in (("version",True),("version",1.0)):
+            with self.subTest(value=value),self.assertRaises(ValueError):
+                plans.verify_plan(dict(original,**{key:value}),now=NOW)
+        for key,value in (("volume",0.0),("oi",0.0),("revision_epoch",0.0),
+                          ("volume_zero_ambiguous",1),("oi_zero_ambiguous",1)):
+            altered=deepcopy(original);altered["observations"][0][key]=value
+            with self.subTest(key=key),self.assertRaises(ValueError):
+                plans.verify_plan(altered,now=NOW)
+        with self.assertRaises(ValueError):
+            plans.verify_plan(original,now=NOW.replace(tzinfo=None))
+
+
+class OptionStoreTests(unittest.TestCase):
+    def setUp(self):
+        from gb_backend.brokers.dhan.dhan_manifest import evidence_digest
+        self.temp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        path=Path(self.temp.name)/"exact-options.db"
+        self.key,endpoint,raw=dhan_spec("intraday",securityId="70",exchangeSegment="NSE_FNO",
+                                         instrument="OPTIDX",interval="1",oi=True)
+        old=dict(exchange_segment="NSE_FNO",security_id="70",instrument="OPTIDX",
+            underlying_security_id="13",underlying_symbol="NIFTY",symbol="NIFTY 24000 CE",
+            expiry=LAST,lot_size=65,strike_price="24000",option_type="CE",
+            source=dict(kind="local_csv",url=None,sha256="a"*64,observed_at="2026-11-26T02:00:00+00:00"))
+        newer=dict(old,lot_size=75,source=dict(old["source"],sha256="b"*64,
+                                             observed_at="2026-11-27T02:00:00+00:00"))
+        self.entries=[dict(digest=evidence_digest(v),evidence=v) for v in (old,newer)]
+        with dhan_ingest.connect(path) as c:
+            spec=dict(securityId="13",exchangeSegment="IDX_I",instrument="INDEX",interval="1")
+            dhan_ingest.persist_manifest_evidence(c,[dict(endpoint="intraday",spec=spec,start=FIRST,
+                                                           option_contract_evidence=[old,newer])])
+            c.execute("INSERT INTO series VALUES(?,?,?)",(self.key,endpoint,raw))
+            t=epoch(FIRST,555)
+            c.execute("INSERT INTO bars VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                      (self.key,t,10,12,9,11,2,3,100,24000,None,t+60))
+        cursor=None
+        for _ in range(8):
+            page,cursor=plans.read_page(path,"dhan",FIRST,LAST,cursor,today=TODAY,now=NOW)
+            if page is None:
+                self.fail("exact option source not present")
+            if page["identity"]["source_key"]==self.key:
+                self.plan=page
+                break
+        else:
+            self.fail("exact option source page not found")
+        self.series=self.plan["identity"]
+        self.assertEqual(self.plan["scope"]["option_contract_evidence"],self.entries)
+
+    def _apply(self, plan, evidence, retained=None, *, expect_error=None):
+        from contextlib import nullcontext
+        from unittest.mock import Mock,patch
+        from gb_backend.database import derivative_store as storage
+        retained=retained or self.series
+        rows=[dict(series_id=retained["series_id"],source_key=retained["source_key"],
+                   metadata=retained["metadata"],evidence=evidence)] if evidence else []
+        queries=[]
+        def sql(conn,statement,**params):
+            self.assertIs(conn,c)
+            queries.append((statement,params))
+            result=Mock()
+            if "SELECT 1 FROM gb_market.derivative_batches" in statement:
+                result.scalar.return_value=None
+            if "DISTINCT ON" in statement:
+                result.mappings.return_value.all.return_value=rows
+            if "SELECT count(*)" in statement:
+                result.scalar_one.return_value=len(json.loads(params["rows"]))
+            return result
+        c=object()
+        pool=Mock(service="ingest")
+        pool.transaction.return_value=nullcontext(c)
+        sha=plans.verify_plan(plan,now=NOW,today=TODAY)["sha256"]
+        with patch.object(storage,"q",side_effect=sql),patch.object(storage,"datetime") as clock, \
+                patch.object(storage,"verify_plan",side_effect=lambda p:plans.verify_plan(p,now=NOW,today=TODAY)):
+            clock.now.return_value=NOW
+            if expect_error:
+                with self.assertRaisesRegex(ValueError,expect_error):
+                    storage.apply_plan(pool,plan,sha)
+                self.assertFalse(any("INSERT INTO" in statement for statement,_ in queries))
+            else:
+                self.assertEqual(storage.apply_plan(pool,plan,sha)["state"],"imported")
+        return queries
+
+    def test_option_store_cannot_replace_retained_revision(self):
+        p=deepcopy(self.plan)
+        p["scope"]["option_contract_evidence"]=self.entries[1:]
+        self._apply(p,self.entries[:1],expect_error="option contract evidence history is not append-only")
+
+    def test_option_store_rejects_conflicting_alternate_series(self):
+        from gb_backend.brokers.dhan.dhan_manifest import evidence_digest
+        other=ident.dhan_identity(*dhan_spec("intraday",securityId="70",exchangeSegment="NSE_FNO",
+                                            instrument="OPTIDX",interval="5",oi=True))
+        conflict=dict(self.entries[0]["evidence"],strike_price="24100")
+        self._apply(self.plan,[dict(digest=evidence_digest(conflict),evidence=conflict)],
+                    other,expect_error="conflicting retained option contract identity")
+
+    def test_option_store_allows_append_after_lock_and_preserves_receipt(self):
+        queries=self._apply(self.plan,self.entries[:1])
+        i=next(i for i,(s,_) in enumerate(queries) if "DISTINCT ON" in s)
+        self.assertIn("pg_advisory_xact_lock",queries[0][0])
+        self.assertIn("LIMIT 65",queries[i][0])
+        self.assertEqual(queries[i][1],dict(seg="NSE_FNO",sid="70"))
+        insert=next((i,p) for i,(s,p) in enumerate(queries) if "INSERT INTO gb_market.derivative_batches" in s)
+        self.assertGreater(insert[0],i)
+        self.assertEqual(json.loads(insert[1]["scope"])["option_contract_evidence"],self.entries)
+
 
 class QualityTests(unittest.TestCase):
     def setUp(self):
@@ -319,6 +552,68 @@ class QualityTests(unittest.TestCase):
         unknown=quality.summarize_day(p["identity"],FIRST,p["observations"],{})
         self.assertIsNone(unknown["grid"]["expected_minutes"])
         self.assertIsNone(unknown["grid"]["missing_ranges"])
+
+    def test_quality_rejects_unrequested_days_and_timestamp_mismatches(self):
+        path=self.root/"option.db";fixture_options(path)
+        p=pages(path,"upstox_option")[0]
+        with self.assertRaisesRegex(ValueError,"scope"):
+            quality.summarize(p["identity"],[LAST],p["observations"],self.calendar)
+        with self.assertRaisesRegex(ValueError,"scope"):
+            quality.summarize(p["identity"],[FIRST,FIRST],p["observations"],self.calendar)
+        row=dict(p["observations"][0],ts=epoch(LAST,555))
+        with self.assertRaisesRegex(ValueError,"timestamp.*day"):
+            quality.summarize_day(p["identity"],FIRST,[row],self.calendar)
+
+    def test_partial_prices_are_unknown_and_oi_basis_is_explicit(self):
+        path=self.root/"option.db";fixture_options(path)
+        p=pages(path,"upstox_option")[0]
+        rows=[dict(p["observations"][0],low=None)]
+        day=quality.summarize_day(p["identity"],FIRST,rows,self.calendar)
+        self.assertIsNone(day["prices"]["close"])
+        self.assertEqual(day["prices"]["unknown_observations"],1)
+        self.assertEqual(day["oi_changes"]["comparison_basis"],"archived_option_contract")
+        self.assertFalse(day["oi_changes"]["contract_certified"])
+
+    def test_reader_option_master_evidence_is_cutoff_scoped_and_not_certified(self):
+        from unittest.mock import Mock,patch
+        from gb_backend.brokers.dhan.dhan_manifest import evidence_digest
+        exact,endpoint,raw=dhan_spec('intraday',securityId="70",exchangeSegment="NSE_FNO",instrument="OPTIDX",interval="1")
+        identity=ident.dhan_identity(exact,endpoint,raw)
+        evidence=dict(exchange_segment="NSE_FNO",security_id="70",instrument="OPTIDX",
+            underlying_security_id="13",underlying_symbol="NIFTY",symbol="NIFTY 24000 CE",
+            expiry=LAST,lot_size=65,strike_price="24000",option_type="CE",
+            source=dict(kind="local_csv",url=None,sha256="a"*64,observed_at="2026-11-26T02:00:00+00:00"))
+        changed=dict(evidence,lot_size=75,source=dict(evidence["source"],sha256="b"*64,
+                                                   observed_at="2026-11-27T02:00:00+00:00"))
+        rows=[dict(digest=evidence_digest(v),evidence=v) for v in (evidence,changed)]
+        conn=Mock()
+        with patch.object(reader,"q") as query:
+            query.return_value.scalar_one_or_none.return_value=rows
+            result=reader._option_evidence(conn,identity,dict(as_of="2026-11-26T12:00:00+00:00"),now=NOW)
+            self.assertEqual([e["evidence"]["lot_size"] for e in result["items"]],[65])
+            self.assertEqual(result["state"],"provider_master_observed")
+            self.assertFalse(result["exchange_verified"])
+            self.assertFalse(result["execution_eligible"])
+            self.assertIn("LIMIT 1",query.call_args.args[1])
+            self.assertEqual(query.call_args.kwargs["sid"],identity["series_id"])
+            empty=reader._option_evidence(conn,identity,dict(as_of="2026-11-25T12:00:00+00:00"),now=NOW)
+            self.assertEqual(empty["state"],"not_observed_at_cutoff")
+            tampered=deepcopy(rows)
+            tampered[0]["evidence"]["lot_size"]=1
+            query.return_value.scalar_one_or_none.return_value=tampered
+            with self.assertRaisesRegex(ValueError,"digest"):
+                reader._option_evidence(conn,identity,dict(as_of=None),now=NOW)
+
+    def test_reader_never_looks_up_exact_option_metadata_for_rolling_series(self):
+        from unittest.mock import Mock,patch
+        k,endpoint,raw=dhan_spec('rollingoption',securityId="13",exchangeSegment="NSE_FNO",instrument="OPTIDX",
+                 interval="1",expiryFlag="WEEK",expiryCode=1,strike="ATM",drvOptionType="CALL")
+        identity=ident.dhan_identity(k,endpoint,raw)
+        with patch.object(reader,"q") as query:
+            r=reader._option_evidence(Mock(),identity,dict(as_of=None),now=NOW)
+        query.assert_not_called()
+        self.assertEqual(r["state"],"not_applicable")
+        self.assertFalse(r["exchange_verified"])
 
     def test_reader_scope_validation_and_legacy_cutoff(self):
         scope=dict(series_id="a"*64,first=FIRST,last=LAST,as_of="2026-11-26T18:00:00+05:30")

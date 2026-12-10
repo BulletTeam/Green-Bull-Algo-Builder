@@ -94,9 +94,14 @@ def native_contract(provider,canonical,mapping):
     if provider=="upstox":
         if not re.fullmatch(ex+r"_FO\|[0-9]{1,20}",key):raise NeoError("invalid_native_instrument")
     elif not re.fullmatch(r"[0-9]{1,20}",key):raise NeoError("invalid_native_instrument")
+    # Distinct broker trading symbols are allowed only when the independently
+    # resolved canonical order symbol is present in the trusted catalog row.
+    order_symbol=canonical.get("order_symbol",symbol)
+    if not isinstance(order_symbol,str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9&._ -]{0,127}",order_symbol):
+        raise NeoError("invalid_native_order_symbol")
     freeze=mapping.get("freeze_quantity")
     if type(freeze) is not int or freeze<canonical["lot_size"]:raise NeoError("native_freeze_quantity_unverified")
-    return dict(provider=provider,instrument_key=key,trading_symbol=symbol,freeze_quantity=freeze,
+    return dict(provider=provider,instrument_key=key,trading_symbol=symbol,order_symbol=order_symbol,freeze_quantity=freeze,
         **{k:canonical[k] for k in keys})
 
 
@@ -137,6 +142,8 @@ class NativeExecution:
                 "side","quantity","limit_price","session_day"}:raise NeoError("invalid_native_terms")
         terms=execution_binding(dict(original,order_id="UNRESOLVED"))
         terms.pop("order_id")
+        if not isinstance(contract,dict) or terms["symbol"] != contract.get("order_symbol",contract.get("trading_symbol")):
+            raise NeoError("native_order_symbol_mismatch")
         if (contract.get("provider")!=self.provider or terms["exchange"]!=contract["exchange"]
                 or terms["segment"]!="FNO" or terms["product"]!="MIS"
                 or terms["quantity"]%contract["lot_size"] or terms["quantity"]>contract["freeze_quantity"]
@@ -223,10 +230,11 @@ class NativeExecution:
         if order_id is not None and oid!=order_id:raise NeoError("native_order_id_mismatch")
         if _exact_qty(qty,positive=True)!=terms["quantity"] or _exact_price(price)!=Decimal(terms["limit_price"]):
             raise NeoError("native_order_terms_mismatch")
-        _day(_time(when,p),terms)
+        stamp=_time(when,p)
+        _day(stamp,terms)
         if not isinstance(state,str) or not re.fullmatch(r"[A-Za-z_ ]{1,64}",state):
             raise NeoError("native_order_status_invalid")
-        return oid,state.upper().replace(" ","_"),_exact_qty(filled)
+        return oid,state.upper().replace(" ","_"),_exact_qty(filled),stamp
 
     def _fills(self,terms,contract,oid):
         p=self.provider;ex=terms["exchange"];side=terms["side"].upper()
@@ -237,9 +245,9 @@ class NativeExecution:
                 params={"order_id":oid}),"upstox"))
         else:
             report=request(self.session,"GET",self.base+"/quick/user/trades",self.headers)
-            # Kotak can report an empty trade book as 5203. This is only
-            # absence of trade rows: recover() still requires a stable matching
-            # order and checks its filled quantity against these rows.
+            # An empty trade book is not proof that an order was never sent.
+            # recover() separately requires a stable matching order and an
+            # observed filled quantity consistent with this empty result.
             if isinstance(report,dict) and documented_empty(report,"trades"):
                 return []
             rows=_rows(_data(report,"kotak"))
@@ -271,10 +279,11 @@ class NativeExecution:
     def recover(self,original,contract,order_id=None):
         """Reference lookup and exact actual-fill reconciliation, no mutation."""
         terms=self._terms(original,contract);start=self.clock();self.verify()
-        before=self._order(terms,contract,order_id);oid,status,filled=before
+        before=self._order(terms,contract,order_id);oid,status,filled,order_stamp=before
         fills=self._fills(terms,contract,oid)
         if self._order(terms,contract,oid)!=before:raise NeoError("native_order_changed")
         self.verify();now=self.clock();_day(now,terms)
+        if order_stamp>now:raise NeoError("native_order_from_future")
         if not 0<=(now-start).total_seconds()<=60:raise NeoError("native_observation_stale")
         record=dict(intent=SimpleNamespace(quantity=terms["quantity"],side=terms["side"],
             limit_price=terms["limit_price"]),state="accepted",version=0,filled_quantity=0,filled_notional=Decimal(0))

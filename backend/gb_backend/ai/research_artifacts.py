@@ -1,10 +1,11 @@
 """Private research artifacts, sourced exclusively from authorized saved reports."""
 import csv
 import io
+import json
 import re
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal, localcontext
-from .lab_layout import ident, label, selection
+from .lab_layout import ident, label, selection, member
 from .lab_analytics import number, scenario_compare
 from .research_evidence import canonical
 from .instrument_research import summarize
@@ -34,29 +35,72 @@ def notebook(value):
                 tasks=[dict(text=label(t['text'],120),done=t['done']) for t in tasks],reports=report_ids(value['reports']))
 
 
+def _daily_receipt(receipt):
+    """Verify the immutable report again at the cross-tool import boundary."""
+    if not isinstance(receipt,dict):raise ValueError("invalid research receipt")
+    try:
+        report_id=ident(receipt["report_id"])
+        digest=receipt["evidence_sha256"]
+        report=receipt["report"]
+    except (KeyError,TypeError) as exc:
+        raise ValueError("invalid research receipt") from exc
+    if not isinstance(digest,str) or not re.fullmatch(r"[a-f0-9]{64}",digest) or not isinstance(report,dict):
+        raise ValueError("invalid research receipt")
+    raw,actual=canonical(report)
+    if actual!=digest:raise ValueError("research receipt digest mismatch")
+    report=json.loads(raw)
+    if (report.get("timeframe")!="daily" or report.get("live") is not False
+            or report.get("execution_eligible") is not False):
+        raise ValueError("read-only daily report required")
+    try:member(dict(exchange=report["exchange"],symbol=report["symbol"],weight="1"))
+    except KeyError as exc:raise ValueError("invalid report instrument") from exc
+    bars=report.get("bars")
+    if not isinstance(bars,list) or not bars:raise ValueError("daily report observations required")
+    metrics=summarize(bars)
+    # Cross-tool formulas rely on the actual acquisition stamp and exact
+    # reported count. A valid digest alone does not certify these fields.
+    for bar in bars:
+        stamp=bar.get("fetched_at")
+        try:
+            acquired=datetime.fromisoformat(stamp.replace("Z","+00:00")) if isinstance(stamp,str) and len(stamp)<=64 else None
+        except ValueError as exc:
+            raise ValueError("invalid report acquisition timestamp") from exc
+        if acquired is None or acquired.utcoffset() is None:
+            raise ValueError("invalid report acquisition timestamp")
+        volume=bar.get("volume")
+        if volume is not None:
+            if type(volume) not in (str,int) or not re.fullmatch(r"[0-9]{1,19}",str(volume)) or int(volume)>9223372036854775807:
+                raise ValueError("invalid report volume")
+    if report.get("as_of")!=bars[-1]["day"]:raise ValueError("research receipt observation scope mismatch")
+    return report_id,digest,report,metrics
+
+
 def pinned_results(members,receipts):
-    allowed={(m['exchange'],m['symbol']) for m in members};seen=set();result=[]
+    members,_=selection("portfolio",members,None)
+    if not isinstance(receipts,list) or len(receipts)>8:raise ValueError("invalid report references")
+    allowed={(m["exchange"],m["symbol"]) for m in members};seen=set();ids=set();result=[]
     for receipt in receipts:
-        r=receipt['report'];key=(r['exchange'],r['symbol'])
-        if key not in allowed or key in seen or r['timeframe']!='daily' or not r['bars']:
-            raise ValueError('saved report outside selected daily scope')
-        seen.add(key)
-        result.append(dict(exchange=key[0],symbol=key[1],bars=r['bars'],metrics=summarize(r['bars']),
-                           report_id=receipt['report_id'],evidence_sha256=receipt['evidence_sha256']))
+        report_id,digest,r,metrics=_daily_receipt(receipt)
+        key=(r["exchange"],r["symbol"])
+        if key not in allowed or key in seen or report_id in ids:
+            raise ValueError("saved report outside selected daily scope")
+        seen.add(key);ids.add(report_id)
+        result.append(dict(exchange=key[0],symbol=key[1],bars=r["bars"],metrics=metrics,
+                           report_id=report_id,evidence_sha256=digest))
     return result
 
 
 def dataset(receipt,start,end):
-    a,b=date.fromisoformat(start),date.fromisoformat(end)
-    if a.isoformat()!=start or b.isoformat()!=end or a>b:raise ValueError('invalid range')
-    r=receipt['report']
-    if r['timeframe']!='daily':raise ValueError('daily report required')
-    rows=[x for x in r['bars'] if start<=x['day']<=end]
-    if not 1<=len(rows)<=12:raise ValueError('select one to twelve observed rows')
-    cells={};symbol=r['exchange']+':'+r['symbol']
+    try:a,b=date.fromisoformat(start),date.fromisoformat(end)
+    except (TypeError,ValueError) as exc:raise ValueError("invalid range") from exc
+    if a.isoformat()!=start or b.isoformat()!=end or a>b:raise ValueError("invalid range")
+    report_id,digest,r,_=_daily_receipt(receipt)
+    rows=[x for x in r["bars"] if start<=x["day"]<=end]
+    if not 1<=len(rows)<=12:raise ValueError("select one to twelve observed rows")
+    cells={};symbol=r["exchange"]+":"+r["symbol"]
     for i,row in enumerate(rows,1):
-        cells.update({f'A{i}':symbol,f'B{i}':row['day'],f'C{i}':f'=GB.CLOSEAT(A{i},B{i})',f'D{i}':f'=GB.VOLUMEAT(A{i},B{i})'})
-    return dict(cells=cells,rows=rows,report_id=receipt['report_id'],evidence_sha256=receipt['evidence_sha256'],live=False,execution_eligible=False)
+        cells.update({f"A{i}":symbol,f"B{i}":row["day"],f"C{i}":f"=GB.CLOSEAT(A{i},B{i})",f"D{i}":f"=GB.VOLUMEAT(A{i},B{i})"})
+    return dict(cells=cells,rows=rows,report_id=report_id,evidence_sha256=digest,live=False,execution_eligible=False)
 
 
 def literal_csv(raw):

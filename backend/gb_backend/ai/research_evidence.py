@@ -3,7 +3,9 @@
 No interpolation, fabricated trades, future predictions or parameter optimizer.
 All returns are observation-to-observation, not verified exchange-session returns.
 """
+from datetime import date
 from decimal import Decimal as D, localcontext, InvalidOperation
+from .instrument_research import MAX_BARS, _validated_ohlc
 from hashlib import sha256
 import json
 from statistics import mean
@@ -17,8 +19,28 @@ LIMITATIONS=["Latest stored revisions, not verified point-in-time history.",
 def fmt(v):
     return None if v is None else format(v,".4f")
 
+def _close_history(rows):
+    """Bounded ordered date/close evidence, without requiring OHLC from a
+    close-only relationship consumer. No silent dedup or price coercion."""
+    if not isinstance(rows,(list,tuple)) or len(rows)>MAX_BARS:
+        raise ValueError("invalid research observation bound")
+    out=[];previous=None
+    for row in rows:
+        try:
+            day=row["day"];parsed=date.fromisoformat(day)
+            close=D(str(row["close"]))
+        except (KeyError,TypeError,ValueError,InvalidOperation) as exc:
+            raise ValueError("invalid research close evidence") from exc
+        if (parsed.isoformat()!=day or (previous is not None and day<=previous)
+                or not close.is_finite() or not D("1e-8")<=close<D("1e12")):
+            raise ValueError("invalid research close evidence")
+        previous=day;out.append((day,close))
+    return out
+
+
 def _returns(rows):
-    return [100*(D(b["close"])/D(a["close"])-1) for a,b in zip(rows,rows[1:])]
+    history=_close_history(rows)
+    return [100*(b[1]/a[1]-1) for a,b in zip(history,history[1:])]
 
 def movement(rows):
     """Exact simple-return attribution in percentage points on previous close."""
@@ -142,8 +164,8 @@ def _pearson(xs,ys):
 def relationships(left,right):
     """Match exact adjacent observation endpoints; do not forward-fill gaps."""
     def pairs(rows):
-        return {(a["day"],b["day"]):100*(D(b["close"])/D(a["close"])-1)
-                for a,b in zip(rows,rows[1:])}
+        history=_close_history(rows)
+        return {(a[0],b[0]):100*(b[1]/a[1]-1) for a,b in zip(history,history[1:])}
     with localcontext() as ctx:
         ctx.prec=48
         a,b=pairs(left),pairs(right);keys=sorted(a.keys()&b.keys())
@@ -210,6 +232,14 @@ def chart_xray(rows):
     Source revisions are latest stored, not certified acquisition-time history.
     Missing volume or insufficient prior bars remain unavailable.
     """
+    _validated_ohlc(rows)
+    _close_history(rows)
+    for row in rows:
+        value=row.get("volume")
+        if value is not None:
+            try:v=D(str(value))
+            except InvalidOperation as exc:raise ValueError("invalid research volume") from exc
+            if not v.is_finite() or v<0 or v!=v.to_integral_value():raise ValueError("invalid research volume")
     result=[]
     with localcontext() as ctx:
         ctx.prec=48
@@ -228,9 +258,11 @@ def chart_xray(rows):
 
 
 def evidence(rows,facts):
+    _validated_ohlc(rows)
+    _close_history(rows)
     with localcontext() as ctx:
         ctx.prec=48
-        return dict(version=METHOD_VERSION,limitations=LIMITATIONS,
+        return dict(version=METHOD_VERSION,limitations=list(LIMITATIONS),
                     microscope=microscope(rows),telescope=horizons(rows),movement=movement(rows),
                     distribution=distribution(rows),dna=dna(rows),financial_ratios=financial_ratios(facts),
                     xray=chart_xray(rows),

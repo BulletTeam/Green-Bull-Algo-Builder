@@ -45,9 +45,11 @@ class AccountsMixin:
         with self.workspace(token) as (c,u):
             rows=q(c,"""SELECT a.account_id,a.provider,a.canonical_account_id,a.verified_at,
               EXISTS(SELECT 1 FROM gb_private.broker_credentials v WHERE v.account_id=a.account_id AND v.owner_id=a.owner_id) AS configured
-              FROM gb_private.broker_accounts a ORDER BY a.provider,a.account_id LIMIT 100""").mappings().all()
+              FROM gb_private.broker_accounts a WHERE a.owner_id=:u ORDER BY a.provider,a.account_id LIMIT 100""",u=u).mappings().all()
+            slots=q(c,"SELECT slot,provider,display_name,reserved FROM gb_private.broker_slots ORDER BY slot").mappings().all()
+            if len(slots)!=6 or [r["slot"] for r in slots]!=list(range(1,7)):raise Denied("broker_slots_unavailable")
             return {"items":[{"id":str(r["account_id"]),"provider":r["provider"],"account":r["canonical_account_id"],"configured":r["configured"],"verified":False,"live_orders_enabled":False} for r in rows],
-                    "vault_available":self.broker_key is not None}
+                    "slots":[dict(r) for r in slots],"vault_available":self.broker_key is not None}
 
     def routing_preferences(self,token):
         with self.workspace(token) as (c,u):
@@ -102,9 +104,10 @@ class AccountsMixin:
             report=self._kotak_snapshot(token,{"id":str(mid)},"auto")
             if report.get("session_retained") is True:
                 return {"id":str(mid),"provider":provider,"status":"session_retained",
-                        "remaining_seconds":report["remaining_seconds"],"account_verified":False,
+                        "remaining_seconds":report["remaining_seconds"],
+                        "account_verified":report.get("account_independently_verified") is True,
                         "refresh_available":True,"live_orders_enabled":False,"execution_eligible":False}
-            verified=False
+            verified=report.get("account_independently_verified") is True
             connected=report.get("refresh_available") is True and report.get("complete") is True
         elif provider in ("dhan","upstox"):
             from broker_vault import decrypt_token
@@ -156,7 +159,7 @@ class AccountsMixin:
         if self.broker_key is None:raise Denied("broker_vault_unavailable")
         mid=uid(b["id"])
         with self.workspace(token) as (c,u):
-            p=q(c,"SELECT provider FROM gb_private.broker_accounts WHERE account_id=:i",i=mid).scalar()
+            p=q(c,"SELECT provider FROM gb_private.broker_accounts WHERE account_id=:i AND owner_id=:u",i=mid,u=u).scalar()
             if p is None:raise Denied("not_found")
             envelope=encrypt_token(self.broker_key,u,mid,p,b["access_token"])
             q(c,"""INSERT INTO gb_private.broker_credentials(owner_id,account_id,envelope) VALUES(:u,:i,:v)
@@ -168,8 +171,40 @@ class AccountsMixin:
     def clear_broker_token(self,token,b):
         with self.workspace(token) as (c,u):
             mid=uid(b["id"])
-            if q(c,"SELECT 1 FROM gb_private.broker_accounts WHERE account_id=:i",i=mid).scalar() is None:raise Denied("not_found")
-            q(c,"DELETE FROM gb_private.broker_credentials WHERE account_id=:i",i=mid)
+            if q(c,"SELECT 1 FROM gb_private.broker_accounts WHERE account_id=:i AND owner_id=:u",i=mid,u=u).scalar() is None:raise Denied("not_found")
+            q(c,"DELETE FROM gb_private.broker_credentials WHERE account_id=:i AND owner_id=:u",i=mid,u=u)
         self.kotak_sessions.discard(account=mid)
         self.chart_sessions.invalidate(account=mid)
         return {"configured":False,"verified":False,"live_orders_enabled":False}
+
+
+    def native_account_snapshot(self,token,b):
+        """Explicit owner-selected Dhan/Upstox account, no route substitution."""
+        if not isinstance(b,dict) or set(b)!={"id"}:raise ValueError("invalid account request")
+        mid=uid(b["id"])
+        if self.broker_key is None:raise Denied("broker_vault_unavailable")
+        def binding(c,owner):
+            row=q(c,"""SELECT a.provider,a.canonical_account_id,v.envelope
+                FROM gb_private.broker_accounts a JOIN gb_private.broker_credentials v
+                ON v.owner_id=a.owner_id AND v.account_id=a.account_id
+                WHERE a.owner_id=:u AND a.account_id=:i AND a.provider IN ('dhan','upstox')""",
+                u=owner,i=mid).mappings().first()
+            if row is None:raise Denied("not_found")
+            return row["provider"],row["canonical_account_id"],bytes(row["envelope"])
+        with self.workspace(token) as (c,owner):
+            selected=binding(c,owner)
+        provider,canonical,envelope=selected
+        from broker_vault import decrypt_token
+        from gb_backend.brokers.dhan.dhan_account import DhanAccount
+        from gb_backend.brokers.upstox.upstox import account_snapshot
+        import requests
+        try:
+            access=decrypt_token(self.broker_key,owner,mid,provider,envelope)
+            with requests.Session() as session:
+                session.trust_env=False
+                if provider=="dhan":result=DhanAccount(session,owner,mid,canonical,access).snapshot()
+                else:result=account_snapshot(session,owner,mid,canonical,access)
+        except (ValueError,NeoError):raise Denied("broker_account_verification_failed") from None
+        with self.workspace(token) as (c,principal):
+            if principal!=owner or binding(c,principal)!=selected:raise Denied("stale_or_missing")
+        return dict(result,provider=provider,account_id=str(mid),execution_eligible=False,live_orders_enabled=False)

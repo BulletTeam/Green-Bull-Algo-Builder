@@ -18,8 +18,8 @@ function drawHealth(root, A) {
 function drawAI2(root, A) {
   const sg = v => (v > 0 ? '+' : '') + inr(v).replace('₹', '₹');
   const pc = v => '<span class="' + (v >= 0 ? 'pos' : 'neg') + '">' + (v >= 0 ? '+' : '−') + '₹' + Math.abs(Math.round(v)).toLocaleString('en-IN') + '</span>';
-  const V = A.validation, lv = {pass: '✅ টেকসই', keep: '👌 বদল দরকার নেই', warn: '⚠️ সতর্কতা', fail: '❌ যাচাইয়ে টেকেনি'}[V.level] || V.level;
-  root.append(h('h3', {}, '🔬 Advisor v3 — ' + A.case + ' (' + A.n_base + ' ট্রেড, ' + A.K + ' সময়-ভাগ, ' + A.runs + ' রান, ' + A.secs.toFixed(0) + 's)'));
+  const V = A.validation || {level:'warn',msgs:['যাচাইয়ের তথ্য পাওয়া যায়নি।']}, lv = {pass: '✅ টেকসই', keep: '👌 বদল দরকার নেই', warn: '⚠️ সতর্কতা', fail: '❌ যাচাইয়ে টেকেনি'}[V.level] || V.level;
+  root.append(h('h3', {}, '🔬 GB AI · Strategy Research — ' + A.case + ' (' + A.n_base + ' ট্রেড, ' + A.K + ' সময়-ভাগ, ' + A.runs + ' রান, ' + A.secs.toFixed(0) + 's)'));
   root.append(h('div', {class: 'card'}, h('div', {class: 'body'}, h('div', {style: 'flex:1 1 100%', html: '<b>' + lv + '</b><br>' + V.msgs.map(m => '• ' + m).join('<br>')}))));
   const row = (n, x) => [n, x.all.n, pc(x.all.net), x.all.pf.toFixed(2), pc(x.train.net), pc(x.test.net), (x.seg_pos * 100).toFixed(0) + '%'];
   const fmtV = v => v === null || v === undefined ? 'নেই' : Array.isArray(v) ? (v[0] === 'rr' ? 'RR ' + v[1] : v[0] === 'pct' ? 'ট্রেইল ' + v[1] + '% (চালু ' + v[2] + '%)' : v[0] === 'step' ? 'স্টেপ ' + v[1] + '% → ' + v[2] + '%' : v.join(', ')) : (typeof v === 'boolean' ? (v ? 'চালু' : 'বন্ধ') : String(v));
@@ -102,27 +102,93 @@ function drawAI2(root, A) {
   (A.warnings || []).forEach(w => root.append(h('div', {class: 'note'}, '⚠ ' + w)));
 }
 
-// The Advisor page has exactly one analysis engine: V4.
-let AIOPT = {case: 0};
-function renderAI(host) {
-  const root = host || $('#t-sai'); root.innerHTML = '';
-  const on = (S.cases || []).map((c, i) => [i, c.name, c.on]).filter(x => x[2]);
-  if (on.length) {
-    if (!on.some(x => x[0] === AIOPT.case)) AIOPT.case = on[0][0];
-    advV4Card(root);
-  } else {
-    root.append(h('div', {class: 'note'}, 'বিশ্লেষণের জন্য অন্তত একটি Case চালু করুন (Algo Builder)।'));
-  }
-  /* ---- LLM কো-পাইলট (ঐচ্ছিক) ---- */
-  const lk = {value: ''}, lm = {value: ''};   /* Key/মডেল এখন প্রোফাইল হাব থেকে */
-  const prov = profStrip();
-  const li = h('textarea', {rows: 2, placeholder: 'আইডিয়া লিখুন, বা চার্ট দেখতে লিখুন: /chart BN 5 — যেমন: "১৫ মিনিটের ORB ব্রেকআউটে ADX ২০-র ওপরে হলে CE কিনব"', style: 'width:100%;flex:1 1 100%;background:#0b130f;color:inherit;border:1px solid var(--line);border-radius:10px;padding:8px;font:inherit'});
-  const lo = h('div', {class: 'note', style: 'flex:1 1 100%;margin:0'});
-  root.append(h('div', {class: 'h2'}, 'GB AI — আইডিয়া থেকে Case (LLM ঐচ্ছিক)'));
-  root.append(h('div', {class: 'card'}, h('div', {class: 'body'}, prov, li,
-    h('button', {class: 'btn p', on: {click: async () => { lo.textContent = 'ভাবছে…'; const cc = chartCmd(li.value); if (cc) { lo.textContent = ''; lo.after(cc); return; } const r = await api('/api/copilot', {mode: 'idea', text: li.value, key: lk.value.trim(), model: lm.value.trim()}); if (r.error) { lo.textContent = '⚠ ' + r.error; return; } S.cases.push(r.case); persist(); renderBuild(); lo.textContent = '✓ নতুন Case যোগ হয়েছে: ' + r.case.name + ' — Strategy ট্যাবে দেখে নিন, তারপর Run দিন।'; }}}, '💡 আইডিয়া → Case'),
-    h('button', {class: 'btn s', on: {click: async () => { if (!AIV4.res) { lo.textContent = 'আগে বিশ্লেষণ চালান।'; return; } lo.textContent = 'ব্যাখ্যা তৈরি হচ্ছে…'; const A = AIV4.res; const pl = {engine: A.engine, promotion_gate: A.promotion_gate, quant: A.quant, recommended_plan: A.recommended_plan, perturb: A.perturb, slip2x_net: A.slip2x_net}; const r = await api('/api/copilot', {mode: 'explain', payload: pl, key: lk.value.trim(), model: lm.value.trim()}); lo.textContent = r.error ? '⚠ ' + r.error : r.text; lo.style.whiteSpace = 'pre-wrap'; }}}, '🗣 ফলাফল ব্যাখ্যা'),
-    lo, h('div', {class: 'note', style: 'flex:1 1 100%;margin:0'}, 'LLM কোনো গণিত করে না — শুধু আইডিয়াকে Case-এ রূপ দেয় (আমাদের ইঞ্জিন যাচাই করে) ও ফলাফল বোঝায়। Key ইন্টারনেটের মাধ্যমে Anthropic-এ যায়; না দিলে পুরো সিস্টেম আগের মতোই অফলাইনে চলে।'))));
+// Strategy research and contextual help use the existing GB AI surface.
+let AIOPT={case:0};
+
+function gbAIContextSeed(ctx) {
+  const sym=String(ctx && ctx.symbol || '').toUpperCase();
+  return /^[A-Z0-9][A-Z0-9&._-]{0,39}$/.test(sym)
+    ? sym+' এর সংরক্ষিত বাজার ডেটা দিয়ে বিশ্লেষণ করো'
+    : 'এই কাজের জন্য GB AI কীভাবে সাহায্য করতে পারে?';
 }
 
+function gbAIChartPayload(file,Reader=FileReader) {
+  const max=1536*1024;
+  if (!file || !Number.isInteger(file.size) || file.size<1 || file.size>max
+      || !(file.type==='image/png' || (!file.type && /\.png$/i.test(file.name || '')))) {
+    return Promise.reject(new Error('শুধু PNG চার্ট ছবি দিন (সর্বোচ্চ ১.৫ MiB)।'));
+  }
+  return new Promise((resolve,reject)=>{
+    const reader=new Reader();
+    reader.onerror=()=>reject(new Error('চার্ট ছবিটি পড়া যায়নি।'));
+    reader.onabort=reader.onerror;
+    reader.onload=()=>{
+      const match=/^data:image\/png;base64,([A-Za-z0-9+/=]+)$/i.exec(String(reader.result || ''));
+      if (!match || match[1].length>Math.ceil(max/3)*4) {
+        reject(new Error('চার্ট ছবির ফরম্যাট অবৈধ।'));return;
+      }
+      resolve({chart_image:{mime:'image/png',data:match[1]},allow_llm:false,remember:false});
+    };
+    reader.readAsDataURL(file);
+  });
+}
 
+function renderAI(host) {
+  const root=host || $('#t-sai');
+  root.innerHTML='';
+  const enabled=(S.cases || []).map((c,i)=>[i,c.name,c.on]).filter(c=>c[2]);
+  if (enabled.length) {
+    if (!enabled.some(c=>c[0]===AIOPT.case)) AIOPT.case=enabled[0][0];
+    advV4Card(root);
+  } else {
+    root.append(h('div',{class:'note'},'বিশ্লেষণের জন্য Algo Builder-এ অন্তত একটি Case চালু করুন।'));
+  }
+  const li=h('textarea',{rows:2,placeholder:'এই কাজ বা স্ট্র্যাটেজি নিয়ে প্রশ্ন লিখুন…',
+    'aria-label':'GB AI প্রশ্ন',style:'width:100%;flex:1 1 100%;background:#0b130f;color:inherit;border:1px solid var(--line);border-radius:10px;padding:8px;font:inherit'});
+  const report=h('div',{class:'note',role:'status','aria-live':'polite',style:'flex:1 1 100%;white-space:pre-wrap'});
+  let generation=0;
+  const picker=h('input',{type:'file',accept:'image/png,.png','aria-label':'চার্টের PNG ছবি',
+    on:{change:async ()=>{
+      const file=picker.files && picker.files[0];
+      if (!file) return;
+      const request=++generation;
+      const current=()=>report.isConnected && request===generation;
+      picker.value='';
+      report.textContent='চার্ট ছবি যাচাই হচ্ছে…';
+      try {
+        const payload=await gbAIChartPayload(file);
+        if (!current()) return;
+        const answer=await api('/api/ai/chat',payload);
+        if (!current()) return;
+        const chart=answer && answer.quant_xray && answer.quant_xray.chart_vision;
+        report.textContent=answer && !answer.error && chart && chart.status==='image_received_unmatched'
+          ? (answer.summary_bn || 'ছবি গ্রহণ হয়েছে; মেলা বাজার ডেটা যাচাই হয়নি।')
+          : 'চার্ট যাচাই সম্পূর্ণ হয়নি। বৈধ PNG দিয়ে আবার চেষ্টা করুন।';
+      } catch (e) {
+        if (current()) report.textContent=String(e && e.message || 'চার্ট ছবিটি পড়া যায়নি।');
+      }
+    }}});
+  const ask=()=>{
+    ++generation;
+    const query=li.value && li.value.trim() || gbAIContextSeed(collectAIContext());
+    const localChart=typeof chartCmd==='function' && query.startsWith('/chart') ? chartCmd(query) : null;
+    if (localChart) {report.textContent='';report.after(localChart);return;}
+    openOmniAI(query);
+  };
+  const explain=()=>{
+    ++generation;
+    const A=AIV4.res;
+    if (!A) {report.textContent='আগে Strategy Research চালান।';return;}
+    const gate=A.promotion_gate || {};
+    const checks=(Array.isArray(gate.failed)?gate.failed:[]).filter(x=>x && x.rule);
+    const steps=A.recommended_plan && A.recommended_plan.steps || [];
+    report.textContent=[gate.message || 'যাচাইয়ের রায় অনুপলব্ধ।',
+       ...checks.map(x=>x.rule+' · '+(x.value == null?'অনুপলব্ধ':x.value)),
+       ...(Array.isArray(steps)?steps:[])].join('\n');
+  };
+  root.append(h('div',{class:'h2'},'GB AI'),h('div',{class:'card'},h('div',{class:'body'},li,
+    h('button',{class:'btn p',on:{click:ask}},'GB AI-কে জিজ্ঞাসা করুন'),
+    h('button',{class:'btn s',on:{click:explain}},'যাচাইয়ের ফল বুঝুন'),
+    h('label',{},'পরিষ্কার চার্টের PNG ছবি দিন ',picker),report,
+    h('div',{class:'note',style:'flex:1 1 100%'},'ছবি এই সেশনেই পরীক্ষা হয়, চ্যাটে সেভ বা LLM-এ পাঠানো হয় না। মেলা বাজার ডেটা ছাড়া ইন্ডিকেটর দেখানো হয় না।'))));
+}
