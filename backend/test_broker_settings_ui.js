@@ -21,6 +21,33 @@ for(const name of ['88a_broker_fields.js','91a_broker_data_settings.js'])vm.runI
  assert.equal(ctx.$('#bc-result-dhan').textContent,'saved_for_data_engine');
  const fyers=find(pane,n=>n.children?.some(x=>x?.attrs?.id==='bc-result-fyers'));
  assert.equal(find(fyers,n=>n.tag==='button'),null);
+ // Legacy data-engine settings are separate from the six-slot secure registry.
+ // A failed or partial operation must never look like a connected live broker.
+ for(const status of ['token_missing','probe_failed','http_401','rate_limited','adapter_pending']){
+   ctx.api=async()=>({status});
+   await ctx.renderSettings();
+   const card=find(pane,n=>n.children?.some(x=>x?.attrs?.id==='bc-result-dhan'));
+   const test=find(card,n=>n.tag==='button'&&n.children.includes('Save & Test'));
+   await test.attrs.on.click({currentTarget:test});
+   assert.equal(ctx.$('#bc-result-dhan').textContent,status);
+   assert.equal(test.disabled,false);
+ }
+ ctx.api=async()=>{throw Error('fixture private transport failure');};
+ await ctx.renderSettings();
+ const card=find(pane,n=>n.children?.some(x=>x?.attrs?.id==='bc-result-dhan'));
+ const test=find(card,n=>n.tag==='button'&&n.children.includes('Save & Test'));
+ await test.attrs.on.click({currentTarget:test});
+ assert.equal(ctx.$('#bc-result-dhan').textContent,'Broker operation failed');
+ assert.equal(test.disabled,false);
+ // The secure registry is the backend source of truth, not legacy broker labels.
+ const migration=path.join(__dirname,'pg_migrations/core/versions/067_broker_slots.py');
+ const registry=fs.readFileSync(migration,'utf8');
+ for(const [slot,provider] of [[1,'dhan'],[2,'upstox'],[3,'kotak'],[4,'groww']])
+   assert.ok(registry.includes("("+slot+",'"+provider+"'"));
+ assert.ok(registry.includes("(5,NULL,'Reserved 1',true),(6,NULL,'Reserved 2',true)"));
+ const accounts=fs.readFileSync(path.join(__dirname,'gb_backend/workspace/accounts.py'),'utf8');
+ assert.match(accounts,/SELECT slot,provider,display_name,reserved FROM gb_private\.broker_slots ORDER BY slot/);
+ assert.match(accounts,/"slots":\[dict\(r\) for r in slots\]/);
  ctx.SET.sec='general';await ctx.renderSettings();assert.equal(pane.children.length,0);
  console.log('Profile broker UI wiring: PASS');
 })().catch(e=>{console.error(e);process.exitCode=1;});
