@@ -91,6 +91,19 @@ class ModelOrders(unittest.TestCase):
         with self.assertRaises(ValueError):self.plan()
 
 
+    def test_unobserved_marks_and_reused_contract_tokens_fail_closed(self):
+        mark=self.t["exit_details"][-1]
+        for minute in (self.start,self.s["now"],None):
+            mark["minute"]=minute
+            with self.subTest(minute=minute),self.assertRaisesRegex(ValueError,"open model mark"):
+                self.plan()
+        mark["minute"]=self.start+1
+        self.contracts.append(dict(self.contracts[0],option_type="PE",groww_symbol="NSE-FIXTURE-PE"))
+        with self.assertRaisesRegex(ValueError,"ambiguous contract"):self.plan()
+        self.contracts.pop()
+        self.t["entry"]="1e-100"
+        with self.assertRaisesRegex(ValueError,"invalid model number"):self.plan()
+
     def test_basket_two_sides_and_independent_exits(self):
         self.contracts.append(dict(self.contracts[0],option_type="PE",groww_symbol="NSE-FIXTURE-PE",exchange_token="101"))
         legs=[dict(act="SELL",opt=typ,strike=24000,expiry="2026-12-10",qty=65,lots=1,lot_size=65,
