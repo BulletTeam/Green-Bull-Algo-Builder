@@ -161,16 +161,27 @@ def tg_send(sess_or_cfg, text):
 
 
 def paper_kill_finish(sess, today, why):
-    """Kill-Switch: খোলা ট্রেড বর্তমান MTM-এ বন্ধ ধরে সেশন থামানো"""
+    """Stop model evaluation without inventing fills from a last mark.
+
+    A loss limit or lost feed is a stop request, not exit-price evidence.
+    Preserve unresolved paper positions and already observed closed trades.
+    """
     with PLOCK:
-        for t in today:
-            if t["open"]:
-                t["open"] = False
-                t["reason"] = "Kill-Switch"
+        unresolved = [t for t in today if t["open"]]
         sess["killed"] = True
         sess["kill_why"] = why
-    paper_event(sess, sess.get("now", 0), "KILL", "⛔ Kill-Switch: %s — সব ট্রেড বন্ধ, সেশন থামল" % why)
-    paper_finalize_day(sess, today)
+        if unresolved:
+            sess.update(status="interrupted", today=list(today), open=unresolved[0],
+                        msg="Paper stop requested; open model position retained for review",
+                        stop_disposition="unresolved_model_position")
+        else:
+            sess["stop_disposition"] = "no_open_model_position"
+    paper_event(sess, sess.get("now", 0), "KILL",
+                "Paper stop: %s — %s" % (why, sess["stop_disposition"]))
+    if not unresolved:
+        paper_finalize_day(sess, today)
+    elif "_slot" not in sess:
+        paper_save(sess)
     sess.get("_slot", PAPER)["stop"] = True
 
 
