@@ -395,6 +395,80 @@ class PgIdentity(WorkspaceMixin,MarketMixin,AttachmentMixin):
             if active is None:raise Denied("authentication_required")
             with self.workspaces.workspace(owner) as w:yield w
 
+
+    PROFILE_SHARE_CATEGORIES = ("profile","portfolio","watchlist","strategies","runs")
+
+    @staticmethod
+    def _profile_share_uuid(value):
+        if not isinstance(value,str):
+            raise Denied("invalid_request")
+        try:return uuid.UUID(value)
+        except (ValueError,TypeError,AttributeError):raise Denied("invalid_request") from None
+
+    def profile_sharing_status(self,token,body=None):
+        after=None if body is None or body["after"] is None else self._profile_share_uuid(body["after"])
+        # The session and active identity remain locked during the scoped read.
+        with self.identity.transaction() as c:
+            actor=self.principal(c,token)
+            uid=actor["uid"]
+            with self.workspaces.workspace(uid) as w:
+                enabled=query(w,"SELECT enabled FROM gb_private.profile_share_settings WHERE owner_id=:u",u=uid).scalar_one_or_none() is True
+                rows=query(w,"""SELECT grant_id,recipient_id,category,created_at
+                    FROM gb_private.profile_share_grants
+                    WHERE owner_id=:u AND revoked_at IS NULL
+                    AND (CAST(:after AS uuid) IS NULL OR grant_id>CAST(:after AS uuid))
+                    ORDER BY grant_id LIMIT 101""",u=uid,after=after).mappings().all() if enabled else []
+            ids=list({str(row["recipient_id"]) for row in rows[:100]})
+            names={row["uid"]:row["username"] for row in query(c,
+                "SELECT uid,username FROM gb_identity.users WHERE uid=ANY(CAST(:ids AS uuid[]))",
+                ids=ids).mappings().all()} if ids else {}
+            return {"enabled":enabled,"reader_state":"unavailable","categories":list(self.PROFILE_SHARE_CATEGORIES),
+                    "items":[{"grant_id":str(row["grant_id"]),"recipient_id":str(row["recipient_id"]),
+                              "username":names.get(row["recipient_id"]),"category":row["category"],
+                              "created_at":row["created_at"].isoformat()} for row in rows[:100]],
+                    "next":str(rows[99]["grant_id"]) if len(rows)>100 else None}
+
+    def profile_sharing_toggle(self,token,body):
+        value=body["enabled"]
+        if type(value) is not bool:raise Denied("invalid_request")
+        with self.workspace(token) as (c,uid):
+            enabled=query(c,"SELECT gb_private.profile_share_toggle(:value)",value=value).scalar_one()
+        return {"enabled":enabled,"reader_state":"unavailable"}
+
+    def profile_sharing_search(self,token,body):
+        prefix=username(body["prefix"])
+        with self.workspace(token) as (c,uid):
+            if query(c,"SELECT enabled FROM gb_private.profile_share_settings WHERE owner_id=:u",u=uid).scalar_one_or_none() is not True:
+                raise Denied("forbidden")
+            rows=query(c,"SELECT recipient_id,username FROM gb_private.profile_share_search(:prefix)",prefix=prefix).mappings().all()
+            return {"items":[{"recipient_id":str(row["recipient_id"]),"username":row["username"]} for row in rows]}
+
+    def profile_sharing_grant(self,token,body):
+        recipient=self._profile_share_uuid(body["recipient_id"])
+        categories=body["categories"]
+        if (not isinstance(categories,list) or not 1<=len(categories)<=len(self.PROFILE_SHARE_CATEGORIES)
+                or any(not isinstance(kind,str) or kind not in self.PROFILE_SHARE_CATEGORIES for kind in categories)
+                or len(set(categories))!=len(categories)):
+            raise Denied("invalid_request")
+        from sqlalchemy.exc import DBAPIError
+        try:
+            with self.workspace(token) as (c,uid):
+                if recipient==uid:raise Denied("forbidden")
+                grants=[str(query(c,"SELECT gb_private.profile_share_grant(:id,:recipient,:kind)",
+                    id=uuid.uuid4(),recipient=recipient,kind=kind).scalar_one()) for kind in categories]
+        except DBAPIError as exc:
+            if getattr(exc.orig,"sqlstate",None)=="42501" or getattr(exc.orig,"pgcode",None)=="42501":
+                raise Denied("forbidden") from None
+            raise
+        return {"grant_ids":grants,"reader_state":"unavailable"}
+
+    def profile_sharing_revoke(self,token,body):
+        grant=self._profile_share_uuid(body["grant_id"])
+        with self.workspace(token) as (c,uid):
+            if query(c,"SELECT gb_private.profile_share_revoke(:id)",id=grant).scalar_one() is not True:
+                raise Denied("not_found")
+        return {"revoked":True,"reader_state":"unavailable"}
+
     def notes(self,token):
         with self.workspace(token) as (c,uid):
             rows=query(c,"""SELECT memory_id,payload,created_at FROM gb_private.ai_memory
