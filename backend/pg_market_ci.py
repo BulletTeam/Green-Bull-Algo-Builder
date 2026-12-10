@@ -818,6 +818,7 @@ def exercise_market(pools,root):
         assert c.post('/api/workspace/labs/financial-history',json=dict(payload,through_day='9999-12-31')).status_code==400
         print('A03 FINANCIAL CUTOFF PASS: filing and acquisition, unknown statement dates, authenticated query',flush=True)
         assert c.post("/api/auth/logout",json={}).status_code==200
+    exercise_scoped_financial_import(pools)
     print("CENTRAL MARKET PASS: production SQLite schema, append-only OHLCV, exact retry, conflict rollback, coverage, owner-only HTTP",flush=True)
 
 
@@ -857,3 +858,62 @@ def exercise_universe_catalog(pool, identity, first, renamed, absent, relisted, 
     assert page['daily_next'] is not None
     next_page=instrument_history(pool,identity,daily_limit=1,daily_after=page['daily_next'])
     assert next_page['daily_observations']==history['daily_observations'][1:] and next_page['daily_next'] is None
+
+
+
+def exercise_scoped_financial_import(pools):
+    """Persist only exact financial scope and verify real archive cutoff and HTTP."""
+    from copy import deepcopy
+    from gb_backend.database.financial_facts import latest_facts
+    from gb_backend.database.pg_market import instrument
+
+    ingest,reader=pools["ingest"],pools["reader"]
+    isin="INE777Z01009"
+    identity=instrument(isin,"FIN-FIXTURE")
+    with ingest.transaction() as c:
+        c.execute(text("""INSERT INTO gb_market.instruments
+                          (instrument_id,exchange,canonical_key,symbol,isin)
+                          VALUES(:instrument_id,:exchange,:canonical_key,:symbol,:isin)"""),identity)
+
+    fact=dict(isin=isin,source="nse",dataset="ownership",metric="promoter_pct",
+              period="2025-03-31",published_day="2025-05-02",observed_at="2025-05-01T20:00:00+00:00",
+              value="0",unit="percent",version="a"*64)
+    approved=dict(version=1,kind="financial",instruments=[isin],start="2025-03-01",
+                  end="2025-03-31",observations=[fact])
+    wrong=deepcopy(approved)
+    wrong["observations"][0]["period"]="2025-04-01"
+    duplicated=deepcopy(approved)
+    duplicated["observations"].append(dict(fact,observed_at="2025-05-02T01:30:00+05:30"))
+    for candidate,reason in ((wrong,"Invalid financial import scope"),(duplicated,"Duplicate financial observation")):
+        checksum=report(candidate)["sha256"]
+        try:apply_plan(ingest,candidate,checksum)
+        except ValueError as exc:assert reason in str(exc),str(exc)
+        else:raise AssertionError("Out-of-scope or duplicate financial observation accepted")
+        with reader.transaction() as c:
+            assert not c.execute(text("SELECT 1 FROM gb_market.import_batches WHERE digest=:d"),{"d":checksum}).scalar()
+            assert not c.execute(text("SELECT 1 FROM gb_market.financial_facts WHERE instrument_id=:i"),
+                                 {"i":uuid.UUID(identity["instrument_id"])}).scalar()
+
+    checksum=report(approved)["sha256"]
+    assert apply_plan(ingest,approved,checksum)["state"]=="imported"
+    assert apply_plan(ingest,approved,checksum)["state"]=="already_imported"
+    with reader.transaction() as c:
+        key=uuid.UUID(identity["instrument_id"])
+        assert not latest_facts(c,key,through_day=date(2025,5,1))
+        (actual,)=latest_facts(c,key,through_day=date(2025,5,2))
+        assert actual["value"]=="0" and actual["published_day"]=="2025-05-02"
+
+    auth=PgIdentity(pools["identity"],pools["workspace"],market_reader=reader)
+    origin="https://desk.example"
+    with TestClient(create_app(None,origin,auth=auth),base_url=origin,headers={"Origin":origin}) as c:
+        endpoint="/api/workspace/labs/financial-history"
+        payload=dict(member=dict(exchange="NSE",symbol=identity["symbol"],weight="1"),through_day="2025-05-02")
+        assert c.post(endpoint,json=payload).status_code==401
+        assert c.post("/api/auth/login",json=dict(username="alice",password="ci-fixture-password-123")).status_code==200
+        response=c.post(endpoint,json=payload)
+        assert response.status_code==200,response.text
+        measured=response.json()
+        assert measured["snapshot_atomic"] and measured["through_day"]=="2025-05-02"
+        assert not measured["live"] and not measured["execution_eligible"]
+        assert c.post("/api/auth/logout",json={}).status_code==200
+    print("SCOPED FINANCIAL IMPORT PASS: hash-bound writes, UTC-equivalent duplicates, IST filing cutoff and atomic HTTP snapshot",flush=True)
