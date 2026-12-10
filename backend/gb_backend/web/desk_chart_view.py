@@ -1,9 +1,32 @@
-"""Self-hosted observed candle chart; no external assets or data requests."""
+"""Self-hosted observed candle chart with opt-in, same-origin research reads."""
 CHART_JS = r"""
 // One validated minute layer for all existing desk chart consumers. Reviewed
 // split-session anchors take precedence. Unknown sessions remain nominal;
 // no absent candles, volume, or completeness are inferred.
 const DESK_CHART_TIMEFRAMES=[60,180,300,900,1800,3600];
+const DESK_DRAW_STYLES=Object.freeze({
+ candlestick:'Candlestick',line:'Line',ohlc:'OHLC Bar',heikin_ashi:'Heikin-Ashi',
+});
+const deskAdjacent=(prior,bar,step)=>prior&&bar.t-prior.t===step&&
+ (!prior.sessionKey||!bar.sessionKey||prior.sessionKey===bar.sessionKey);
+function deskHeikinAshiDrawing(raw,step){
+ // Local picture only. Reset recursion at unobserved gaps or split sessions;
+ // never overwrite stored/live evidence, infer a bar, or compute a trade.
+ let before=null,prior=null;
+ return raw.map(b=>{
+  const c=b.o/4+b.h/4+b.l/4+b.c/4;
+  const o=deskAdjacent(before,b,step)?prior.o/2+prior.c/2:b.o/2+b.c/2;
+  const draw={t:b.t,o,h:Math.max(b.h,o,c),l:Math.min(b.l,o,c),c};
+  before=b;prior=draw;return draw;
+ });
+}
+const DESK_AI_CONDITIONS={
+ above_prior_range:'closed above prior range',below_prior_range:'closed below prior range',
+ inside_prior_range:'closed inside prior range',above_sma20:'closed above SMA20',
+ below_sma20:'closed below SMA20',at_sma20:'closed at SMA20',
+};
+const deskAICondition=signal=>signal?.authority==='read_only'&&signal.basis==='exact_closed_candles'&&
+ signal.state==='observed_condition'&&Object.hasOwn(DESK_AI_CONDITIONS,signal.condition)?DESK_AI_CONDITIONS[signal.condition]:null;
 const DESK_DAY_MS=86400000,DESK_IST_MS=19800000,DESK_WEEK_MS=7*DESK_DAY_MS;
 const DESK_MONDAY_MS=4*DESK_DAY_MS; // 1970-01-05 UTC
 const deskWeekStart=t=>t-((t-DESK_MONDAY_MS)%DESK_WEEK_MS+DESK_WEEK_MS)%DESK_WEEK_MS;
@@ -101,19 +124,45 @@ function deskRunMarkers(result){
   Number.isFinite(deskPrice(m.premium))&&deskPrice(m.premium)>0).slice(0,400);
 }
 class DeskCandleChart {
- constructor(host,{onCursor}={}){
+ constructor(host,{onCursor,liveRunTimeframes=false}={}){
   this.host=host;this.onCursor=onCursor;this.linkedTime=null;this.bars=[];this.count=60;this.offset=0;this.hover=null;this.drag=null;this.identity='';this.totalSlots=0;this.slot=1;this.markers=[];
   this.toolbar=document.createElement('div');this.toolbar.className='gb-chart-toolbar';
   this.info=document.createElement('div');this.info.className='gb-chart-info';
   this.plot=document.createElement('div');this.plot.className='gb-chart-plot';this.plot.tabIndex=0;this.plot.setAttribute('aria-label','Candlestick chart. Drag to pan or use zoom buttons.');
   this.measurements=document.createElement('div');this.measurements.className='gb-chart-measurements';this.measurements.setAttribute('aria-label','Mathematical drawing measurements');this.measurements.hidden=true;
-  this.host.append(this.toolbar,this.info,this.plot,this.measurements);
+  this.layers=document.createElement('div');this.layers.className='gb-chart-layers';this.layers.hidden=true;
+  this.builderLayer=document.createElement('div');this.builderLayer.hidden=true;
+  this.researchLayer=document.createElement('div');this.researchLayer.hidden=true;
+  this.layers.append(this.builderLayer,this.researchLayer);
+  this.host.append(this.toolbar,this.info,this.layers,this.plot,this.measurements);
+  this.layerVisibility={builder:true,fills:true};this.builderSignals=null;this.runLayerMode=null;
+  this.researchEnabled=false;this.researchInput=null;this.researchScope=null;this.researchAbort=null;this.researchTimer=null;
+  this.researchResult=null;this.researchState='';this.researchClosed=null;this.researchClosedRevision=null;
+  this.onResearchVisibility=()=>{if(document.hidden)this.cancelResearch();else this.refreshResearch();};
+  document.addEventListener('visibilitychange',this.onResearchVisibility);
   this.svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
   this.svg.setAttribute('width','100%');this.svg.setAttribute('height','340');this.svg.setAttribute('role','img');
   this.svg.setAttribute('aria-label','Observed candlestick chart with IST time and INR price axes');
   this.svg.style.display='none';this.plot.append(this.svg);
   this.nodes=new Map();this.paintTimer=null;this.lastPaint=-Infinity;this.signature=null;
   this.masterMinutes=null;this.masterIdentity=null;this.displayInterval=null;this.minuteMode=false;
+  this.liveRunTimeframes=liveRunTimeframes;this.markerMinuteTimes=null;
+  if(liveRunTimeframes){
+   this.enableMinuteTimeframes(60);
+   this.runFrame=document.createElement('select');this.runFrame.setAttribute('aria-label','Live run chart timeframe');
+   for(const tf of DESK_CHART_TIMEFRAMES)this.runFrame.append(new Option(tf===3600?'1H':tf/60+'m',String(tf)));
+   this.runFrame.onchange=()=>this.setTimeframe(Number(this.runFrame.value));this.toolbar.append(this.runFrame);
+  }
+  this.displayStyle='candlestick';this.displayCache=null;
+  if(liveRunTimeframes){
+   this.styleSelect=document.createElement('select');
+   this.styleSelect.setAttribute('aria-label','Chart style');
+   for(const [name,label] of Object.entries(DESK_DRAW_STYLES))this.styleSelect.append(new Option(label,name));
+   this.styleSelect.onchange=()=>this.setDisplayStyle(this.styleSelect.value);
+   this.styleCaption=document.createElement('output');this.styleCaption.className='gb-chart-style-caption';
+   this.styleCaption.setAttribute('aria-live','polite');
+   this.toolbar.append(this.styleSelect,this.styleCaption);
+  }
   this.timeframeCache=new Map();this.masterSignature=null;this.fullBars=null;
   this.replayAt=null;this.replayTimer=null;this.replaySource=null;this.disposed=false;
   this.inputSignature=null;this.replayChanged=false;
@@ -145,6 +194,17 @@ class DeskCandleChart {
   this.replayLabel=document.createElement('output');this.toolbar.append(this.replayLabel);
   this.expandButton=actionButton('Expand chart',()=>this.expand());
   this.screenshotButton=actionButton('Save chart PNG',()=>this.saveScreenshot());
+  this.builderToggle=actionButton('Builder signals',()=>{this.layerVisibility.builder=!this.layerVisibility.builder;this.render();});
+  this.fillToggle=actionButton('Fills / model markers',()=>{this.layerVisibility.fills=!this.layerVisibility.fills;this.render();});
+  this.researchToggle=actionButton('GB AI research',()=>{this.researchEnabled=!this.researchEnabled;if(this.researchEnabled&&this.researchInput&&this.fullBars){
+   const index=this.fullBars.findIndex(b=>b.t===this.researchInput.anchor_ms);
+   this.researchClosedRevision=this.researchInput.revision=JSON.stringify(this.fullBars.slice(0,index+1));
+  }this.refreshResearch();});
+  this.builderToggle.hidden=this.fillToggle.hidden=this.researchToggle.hidden=true;
+  this.engineDetails=document.createElement('details');
+  this.researchSummary=document.createElement('summary');this.engineDetails.append(this.researchSummary);
+  this.researchEvidence=document.createElement('div');this.engineDetails.append(this.researchEvidence);
+  this.researchLayer.append(this.engineDetails);
   this.plot.addEventListener('wheel',e=>{e.preventDefault();this.zoom(e.deltaY>0?1.2:.83);},{passive:false});
   this.plot.addEventListener('keydown',e=>{if(e.key==='Escape'&&this.host.classList.contains('gb-chart-expanded'))this.expand();});
   if(typeof ResizeObserver==='function'){
@@ -194,7 +254,7 @@ class DeskCandleChart {
   return false;
  }
  liveMotionKey(bar){
-  return this.liveMotionSource&&bar&&bar.t===this.bars.at(-1)?.t&&
+  return this.displayStyle==='candlestick'&&this.liveMotionSource&&bar&&bar.t===this.bars.at(-1)?.t&&
    this.offset===0&&!this.replaySource&&!this.stored
     ?JSON.stringify([this.identity,this.liveMotionSource.scope,bar.t]):null;
  }
@@ -261,6 +321,130 @@ class DeskCandleChart {
   if(this.disposed||this.linkedTime===time)return;
   this.linkedTime=time;this.requestViewRender();
  }
+ cancelResearch(){
+  clearTimeout(this.researchTimer);this.researchTimer=null;
+  if(this.researchResult)this.requestViewRender();
+  if(this.svg)delete this.svg.dataset.researchScope;
+  this.researchAbort?.abort();this.researchAbort=null;
+  this.researchScope=null;this.researchResult=null;this.researchState='';
+  this.updateLayerLegend();
+ }
+ setResearchInput(result,data,bars,step){
+  const closed=data.closed.length,archive=result.chart_research_archive,anchor=closed?bars[closed-1].t:null;
+  this.researchInput=null;
+  if(data.closed!==this.researchClosed){this.researchClosed=data.closed;this.researchClosedRevision=null;}
+  if(step!==60000||anchor===null)return;
+  let source,instrument,generation;
+  if(result.stored_history===true&&archive&&typeof archive.symbol==='string'&&Number.isSafeInteger(archive.days)){
+   source='index_archive';instrument={symbol:archive.symbol,days:archive.days};generation=null;
+  }else if(result.state==='receiving'&&result.execution_eligible===false&&data.execution_eligible===false&&
+   ['bounded_diagnostic','market_window_observation','strategy_run_observation'].includes(result.mode)&&
+   Number.isSafeInteger(data.generation)&&data.generation>0&&Array.isArray(result.instrument)&&
+   result.instrument.length===3&&result.instrument.every(x=>typeof x==='string'&&x.length>0)){
+   const [exchange,segment,exchange_token]=result.instrument;
+   if(result.mode==='strategy_run_observation'){
+    if(result.run_checkpoint!==true||result.execution_mode!=='live'||typeof result.run_id!=='string'||!result.run_id)return;
+    source='strategy_run_chart';instrument={run_id:result.run_id,exchange,segment,exchange_token};
+   }else{
+    const account=this.host.id==='chartView'?document.getElementById('chartAccount')?.value:null;
+    if(typeof account!=='string'||!account)return;
+    source='groww_chart';instrument={account_id:account,exchange,segment,exchange_token};
+   }
+   generation=data.generation;
+  }else return;
+  this.researchInput={source,instrument,generation,anchor_ms:anchor,
+    revision:this.researchEnabled?(this.researchClosedRevision??=JSON.stringify(bars.slice(0,closed))):null};
+ }
+ refreshResearch(){
+  const r=this.researchInput,interval=this.minuteMode?this.displayInterval:this.step/1000;
+  if(!this.researchEnabled||!r||this.replaySource||this.disposed||!this.host.isConnected||document.hidden||
+     !DESK_CHART_TIMEFRAMES.includes(interval)){
+   this.cancelResearch();return;
+  }
+  const {revision,...input}=r,body={...input,timeframe_seconds:interval,window:20};
+  const scope=JSON.stringify([body,revision]);
+  if(scope===this.researchScope)return;
+  this.cancelResearch();this.researchScope=scope;this.researchState='Checking exact closed candles…';this.updateLayerLegend();
+  this.researchTimer=setTimeout(async()=>{
+   this.researchTimer=null;const c=new AbortController();this.researchAbort=c;
+   const still=()=>!this.disposed&&this.host.isConnected&&!document.hidden&&!this.replaySource&&
+    this.researchScope===scope&&this.researchAbort===c;
+   const timeout=setTimeout(()=>c.abort(),4500);
+   try{
+    const response=await fetch('/api/workspace/research/chart',{method:'POST',cache:'no-store',credentials:'same-origin',
+     headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:c.signal});
+    if(!response.ok)throw Error('Research unavailable');
+    const j=await response.json();if(!still())return;
+    const matches=Object.keys(body.instrument).every(k=>j.instrument?.[k]===body.instrument[k])&&
+     Object.keys(j.instrument||{}).length===Object.keys(body.instrument).length;
+    if(!matches||j.source!==body.source||j.generation!==body.generation||j.anchor_ms!==body.anchor_ms||
+       j.window!==body.window||j.timeframe_seconds!==body.timeframe_seconds||j.execution_eligible!==false||
+       j.live_orders_enabled!==false||!['observed','partial','unavailable','stale'].includes(j.state))
+     throw Error('Research response does not match this chart');
+    this.researchResult=j;
+    this.researchState='';
+   }catch{
+    if(still()){this.researchResult=null;this.researchState='Unavailable for these exact candles; no fallback.';}
+   }finally{clearTimeout(timeout);if(still()){this.researchAbort=null;this.updateLayerLegend();this.requestViewRender();}}
+  },160);
+ }
+ updateLayerLegend(){
+  if(!this.researchToggle)return;
+  const toggle=(button,show,pressed)=>{button.hidden=!show;button.setAttribute('aria-pressed',String(pressed));};
+  toggle(this.builderToggle,Boolean(this.runLayerMode),this.layerVisibility.builder);
+  toggle(this.fillToggle,Boolean(this.runLayerMode),this.layerVisibility.fills);
+  toggle(this.researchToggle,Boolean(this.researchInput),this.researchEnabled);
+  this.builderLayer.hidden=!this.runLayerMode;
+  this.researchLayer.hidden=!this.researchEnabled||!this.researchInput||Boolean(this.replaySource);
+  this.layers.hidden=this.builderLayer.hidden&&this.researchLayer.hidden;
+  if(this.runLayerMode){
+   const receipt=this.exactBuilderSignals(),visible=this.layerVisibility.builder;
+   const msg=receipt?receipt.length+' closed-bar rule hit(s); not fills':'unavailable for this run / timeframe';
+   this.builderLayer.textContent='◆ Builder strategy signals · '+(visible?msg:'hidden')+' | ● '+(this.runLayerMode==='live'?'Actual broker fills':'Paper model / simulated fills')+' · '+(this.layerVisibility.fills?'execution evidence, not signals':'hidden');
+  }
+  if(this.researchLayer.hidden){if(this.layerResearchDrawn){this.layerResearchDrawn=null;this.researchEvidence.replaceChildren();this.researchSummary.textContent='';}return;}
+  const r=this.researchResult,interval=r?.timeframe_seconds??(this.minuteMode?this.displayInterval:this.step/1000);
+  const label='◇ GB AI research (read-only) · '+interval/60+'m · ';
+  if(this.layerResearchDrawn?.result===r&&this.layerResearchDrawn.label===label&&this.layerResearchDrawn.state===this.researchState)return;
+  this.layerResearchDrawn={result:r,label,state:this.researchState};
+  if(!r){this.researchSummary.textContent=label+(this.researchState||'Unavailable');this.researchEvidence.replaceChildren();return;}
+  const signal=['observed','partial'].includes(r.state)?deskAICondition(r.signal):null;
+  this.researchSummary.textContent=label+(signal||r.state)+' · not a Builder signal or order';
+  const q=r.quality||{};
+  const row=text=>{const p=document.createElement('p');p.textContent=text;return p;};
+  const reason=value=>typeof value==='string'?value.slice(0,160).replaceAll('_',' '):'';
+  this.researchEvidence.replaceChildren(row((r.source==='index_archive'?'Stored index minutes':'Observed Groww minutes')+
+   ' · Closed minute anchor '+this.timeFormat.format(r.anchor_ms)+' IST · '+(q.bars_used??'—')+'/'+(q.requested_bars??'—')+' exact candles'+
+   (q.calendar_verified===true?' · reviewed calendar':' · calendar unverified')+
+   (Number.isSafeInteger(q.missing_volume_bars)?' · '+q.missing_volume_bars+' missing volume bars':'')+
+   (q.reason?' · '+reason(q.reason):'')));
+  if(!['observed','partial'].includes(r.state))return;
+  for(const [key,name] of [['technical','Technical'],['structure','Market structure'],['volume','Volume / participation'],
+   ['volatility','Volatility'],['fundamentals','Fundamentals'],['cycles','Time / cycles']]){
+   const e=r.engines?.[key];if(!e)continue;
+   const facts=[...Object.entries(e),...Object.entries(e.metrics||{})].filter(([k,v])=>k!=='state'&&k!=='reason'&&
+    (typeof v==='number'&&Number.isFinite(v)||typeof v==='string')).slice(0,8).map(([k,v])=>reason(k)+': '+String(v).slice(0,60));
+   this.researchEvidence.append(row(name+' · '+(reason(e.state)||'unavailable')+(e.reason?' · '+reason(e.reason):'')+(facts.length?' · '+facts.join(' · '):'')));
+  }
+ }
+ setBuilderSignals(result,bars,step){
+  this.runLayerMode=result.run_checkpoint===true&&['paper','live'].includes(result.execution_mode)?result.execution_mode:null;
+  const receipt=result.builder_signals;
+  this.builderSignals=null;
+  if(this.runLayerMode!=='live'||receipt?.source!=='builder_closed_bar_review'||receipt.state!=='observed'||
+   receipt.execution_eligible!==false||!Array.isArray(receipt.events)||!receipt.events.length||receipt.events.length>128)return;
+  const closed=new Set(bars.slice(0,result.chart.closed.length).map(b=>b.t));
+  const events=receipt.events.filter(e=>e?.kind==='entry_rule'&&DESK_CHART_TIMEFRAMES.includes(e.interval_seconds)&&
+   Number.isSafeInteger(e.time_ms)&&Number.isSafeInteger(e.bar_close_ms)&&e.bar_close_ms===e.time_ms+e.interval_seconds*1000&&
+   closed.has(e.time_ms)&&closed.has(e.bar_close_ms-step)&&Number.isInteger(e.case_index)&&e.case_index>=0&&e.case_index<40);
+  if(events.length===receipt.events.length)this.builderSignals=events;
+ }
+ exactBuilderSignals(){
+  const r=this.builderSignals,tf=this.step/1000;if(!r)return null;
+  const events=r.filter(e=>e.interval_seconds===tf&&this.bars.some(b=>b.t===e.time_ms&&
+   (!this.masterMinutes||b.lastMinute===e.bar_close_ms-60000&&b.observed===tf/60)));
+  return events.length?events:null;
+ }
  updateStored(result,timeframe='daily'){
   if(result?.live!==false||result?.execution_eligible!==false||!result.instrument?.id||!Array.isArray(result.bars)){this.clearData();return;}
   this.stored=true;this.minuteMode=false;this.linkedTime=null;
@@ -277,6 +461,7 @@ class DeskCandleChart {
      result?.execution_eligible!==false||!Array.isArray(result.chart_minutes)){this.clearData();return;}
   this.stored=true;this.enableMinuteTimeframes(this.displayInterval||60);this.sma=[];
   this.update({instrument:['INDEX',result.symbol,result.source],interval_seconds:60,stored_history:true,evidence_sha256:result.evidence_sha256,
+   chart_research_archive:{symbol:result.symbol,days:result.window},
    chart:{generation:result.symbol+':'+result.source,closed:result.chart_minutes,current:null}});
  }
  setDrawings(drawings,{record=false}={}){
@@ -341,7 +526,7 @@ class DeskCandleChart {
   if(!this.stored||this.replaySource)return;
   const rows=this.masterMinutes||this.fullBars;if(!rows?.length)return;
   this.stopLiveMotion();this.replayChanged=false;
-  this.replaySource=rows;this.replayAt=0;this.seekReplay(0);
+  this.replaySource=rows;this.replayAt=0;this.cancelResearch();this.seekReplay(0);
  }
  seekReplay(index){
   if(!this.replaySource||!Number.isInteger(index)||index<0||index>=this.replaySource.length)return;
@@ -365,6 +550,7 @@ class DeskCandleChart {
   const was=this.replaySource;this.replayAt=null;this.replaySource=null;
   if(was&&restore){if(this.masterMinutes&&this.minuteMode)this.projectMinutes(true);
    else if(this.fullBars){this.bars=this.fullBars;this.offset=0;this.totalSlots=Math.round((this.bars.at(-1).t-this.bars[0].t)/this.step)+1;this.render();}}
+  if(was&&restore)this.refreshResearch();
   this.updateControls();
  }
  beginDrawing(kind){if(!this.stored||!['horizontal','trendline'].includes(kind))return;this.drawMode=kind;this.anchor=null;}
@@ -410,13 +596,26 @@ class DeskCandleChart {
   if(!DESK_CHART_TIMEFRAMES.includes(interval))throw Error('Unsupported chart timeframe');
   this.minuteMode=true;this.displayInterval=interval;
  }
+ setDisplayStyle(style){
+  if(!this.styleSelect||!Object.hasOwn(DESK_DRAW_STYLES,style)||this.disposed)return false;
+  if(style===this.displayStyle)return true;
+  this.stopLiveMotion();this.liveGeometry=null;this.displayCache=null;
+  this.displayStyle=style;this.render();return true;
+ }
+ drawingBars(){
+  if(this.displayStyle!=='heikin_ashi')return this.bars;
+  const saved=this.displayCache;
+  if(saved?.raw===this.bars&&saved.identity===this.identity&&saved.step===this.step)return saved.bars;
+  const bars=deskHeikinAshiDrawing(this.bars,this.step);
+  this.displayCache={raw:this.bars,identity:this.identity,step:this.step,bars};return bars;
+ }
  setTimeframe(interval){
   if(!this.minuteMode||!DESK_CHART_TIMEFRAMES.includes(interval))return false;
   if(interval!==this.displayInterval){this.stopLiveMotion();this.liveGeometry=null;}
   this.displayInterval=interval;
   if(!this.masterMinutes)return false;
   if(this.replaySource){this.step=interval*1000;this.seekReplay(this.replayAt);return true;}
-  this.projectMinutes(true);return true;
+  this.projectMinutes(true);this.refreshResearch();return true;
  }
  projectMinutes(immediate=false){
   const step=this.displayInterval*1000,bars=this.timeframeCache.get(this.displayInterval)||aggregateDeskMinutes(this.masterMinutes,this.displayInterval);
@@ -436,14 +635,16 @@ class DeskCandleChart {
   if(this.disposed)return;
   this.clearData();this.disposed=true;
   document.removeEventListener('visibilitychange',this.onMotionVisibility);
+  document.removeEventListener('visibilitychange',this.onResearchVisibility);
   this.motionMedia?.removeEventListener?.('change',this.onMotionPreference);this.resizeObserver?.disconnect();this.resizeObserver=null;
   this.host.classList.remove('gb-chart-expanded');
   if(this.viewFrame!==null){cancelAnimationFrame(this.viewFrame);this.viewFrame=null;}
   if(this.gpu){const {gl,canvas}=this.gpu;this.gpu=null;canvas.remove();gl.getExtension('WEBGL_lose_context')?.loseContext();}
-  for(const el of [this.toolbar,this.info,this.plot,this.measurements])el.remove();
+  for(const el of [this.toolbar,this.info,this.layers,this.plot,this.measurements])el.remove();
  }
  clearData(){
-  this.stopLiveMotion();this.liveGeometry=null;this.liveMotionSource=null;
+  this.stopLiveMotion();this.liveGeometry=null;this.liveMotionSource=null;this.displayCache=null;
+  this.researchInput=null;this.researchClosed=null;this.researchClosedRevision=null;this.runLayerMode=null;this.builderSignals=null;this.markerMinuteTimes=null;this.cancelResearch();
   this.endReplay({restore:false});this.bars=[];this.markers=[];this.projectAnchor=null;this.linkedTime=null;
   this.masterMinutes=null;this.masterIdentity=null;this.masterSignature=null;this.timeframeCache.clear();this.fullBars=null;
   this.signature=null;this.inputSignature=null;this.replayChanged=false;this.identity='';this.render();
@@ -466,7 +667,8 @@ class DeskCandleChart {
   this.inputSignature=inputSignature;this.stored=stored;
   if(!stored)this.sma=[];
   this.markers=[];this.endReplay({restore:false});
-  if(this.minuteMode&&step===60000&&result.run_checkpoint!==true){
+  this.setResearchInput(result,data,bars,step);this.setBuilderSignals(result,bars,step);
+  if(this.minuteMode&&step===60000&&(result.run_checkpoint!==true||this.liveRunTimeframes&&this.runLayerMode==='live')){
    const signature=JSON.stringify([id,bars]);
    if(signature!==this.masterSignature){
     // Reuse unchanged earlier buckets across current-minute revisions and
@@ -474,7 +676,10 @@ class DeskCandleChart {
     this.timeframeCache=prepareDeskTimeframes(this.masterMinutes,this.timeframeCache,bars,this.masterIdentity===id);
     this.masterMinutes=bars;this.masterIdentity=id;this.masterSignature=signature;
    }
-   this.fullBars=bars;this.instrument=result.instrument;this.projectMinutes(liveBoundary);return;
+   const nextMarkers=deskRunMarkers(result),layerSignature=JSON.stringify([nextMarkers,this.builderSignals]);
+   const changedLayer=this.layerSignature!==layerSignature;this.layerSignature=layerSignature;this.markers=nextMarkers;
+   this.markerMinuteTimes=result.run_checkpoint===true?new Set(bars.map(b=>b.t)):null;
+   this.fullBars=bars;this.instrument=result.instrument;this.projectMinutes(liveBoundary||changedLayer);this.refreshResearch();this.updateLayerLegend();return;
   }
   // An older non-minute diagnostic cannot supply finer candles. Render the
   // actual interval and discard any previously cached master observations.
@@ -484,7 +689,8 @@ class DeskCandleChart {
   else if(this.offset>0&&oldLast!==undefined)this.offset+=Math.max(0,Math.round((bars.at(-1).t-oldLast)/step));
   this.markers=deskRunMarkers(result);
   this.step=step;this.bars=bars;this.instrument=result.instrument;this.totalSlots=Math.round((bars.at(-1).t-bars[0].t)/step)+1;this.clamp();
-  const signature=JSON.stringify([id,bars,this.markers,this.inputSignature,this.replayChanged]);
+  const signature=JSON.stringify([id,bars,this.markers,this.builderSignals,this.inputSignature,this.replayChanged]);
+  this.refreshResearch();
   if(signature!==this.signature||liveBoundary){this.signature=signature;this.publishCurrentLiveBar();this.scheduleRender(changedIdentity||liveBoundary);}
  }
  drawingMeasurements(){
@@ -500,7 +706,19 @@ class DeskCandleChart {
  render(){
   if(this.disposed)return;
   const renderStart=performance.now();
-  this.updateControls();this.drawingMeasurements();
+  this.updateControls();this.updateLayerLegend();this.drawingMeasurements();
+  if(this.runFrame)this.runFrame.hidden=!this.masterMinutes;
+  const style=this.displayStyle,derived=style==='heikin_ashi',candlestick=style==='candlestick';
+  if(this.styleSelect){
+   this.styleSelect.value=style;this.styleSelect.disabled=!this.bars.length;
+   const caption=derived?'Derived drawing only · observed OHLC and prices remain exact':'';
+   if(this.styleCaption.textContent!==caption)this.styleCaption.textContent=caption;
+   this.styleCaption.hidden=!derived||!this.bars.length;
+  }
+  const title=DESK_DRAW_STYLES[style]+(derived?' (derived drawing; observed OHLC remains exact)':'')+
+   ' chart with IST time and INR price axes';
+  deskSetAttr(this.svg,'aria-label',title);
+  deskSetAttr(this.plot,'aria-label',title+'. Drag to pan or use zoom buttons.');
   if(this.viewFrame!==null){cancelAnimationFrame(this.viewFrame);this.viewFrame=null;}
   if(this.paintTimer!==null){clearTimeout(this.paintTimer);this.paintTimer=null;}
   this.lastPaint=performance.now();
@@ -532,7 +750,11 @@ class DeskCandleChart {
   const finish=()=>{for(const [id,el] of this.nodes)if(!used.has(id)){el.remove();this.nodes.delete(id);}};
   const background=add('rect',{width:w,height:h,fill:'#131722'});
   if(!bars.length){add('text',{x:left+8,y:40,fill:'#a0a9bd','font-size':12},'No observations in this window');finish();return;}
-  const low=Math.min(...bars.map(b=>b.l)),high=Math.max(...bars.map(b=>b.h)),pad=Math.max((high-low)*.09,high*.0001,.000001),lo=low-pad,hi=high+pad;
+  // Include raw highs/lows in the scale regardless of style; fill/Builder/
+  // AI marks and the current-price badge always refer to observed bars.
+  const visual=derived?this.drawingBars().filter(b=>b.t>=start&&b.t<=end):bars;
+  const limits=derived?[...bars,...visual]:bars;
+  const low=Math.min(...limits.map(b=>b.l)),high=Math.max(...limits.map(b=>b.h)),pad=Math.max((high-low)*.09,high*.0001,.000001),lo=low-pad,hi=high+pad;
   const x=t=>left+((t-start)/this.step+.5)*slot,y=p=>top+(hi-p)/(hi-lo)*(bottom-top);
   const line=(x1,y1,x2,y2,color,dash,key=null)=>add('line',{x1,y1,x2,y2,stroke:color,'stroke-dasharray':dash||'none'},undefined,key);
   const label=(x,y,s,color='#a0a9bd')=>add('text',{x,y,fill:color,'font-size':10,'font-family':'system-ui,sans-serif'},s);
@@ -542,17 +764,37 @@ class DeskCandleChart {
   this.projectAnchor=(xx,yy)=>xx>=left&&xx<=right&&yy>=top&&yy<=bottom?{time_ms:Math.round(start+((xx-left)/slot-.5)*this.step),price:Math.round((hi-(yy-top)/(bottom-top)*(hi-lo))*10000)/10000}:null;
   const liveKey=this.liveMotionKey(last),prior=this.liveGeometry;
   if(prior?.key!==liveKey){this.stopLiveMotion();this.liveGeometry=null;}
-  const gpu=this.gpuCandles(liveKey?bars.filter(b=>b.t!==last.t):bars,x,y,w,h,slot);
+  const gpu=candlestick&&this.gpuCandles(liveKey?bars.filter(b=>b.t!==last.t):bars,x,y,w,h,slot);
   if(gpu)background.setAttribute('fill','transparent');else if(this.gpu)this.gpu.canvas.hidden=true;
   let overlay=null;
-  for(const b of bars){
+  if(style==='line'){
+   let segment=[];
+   const drawSegment=()=>{
+    if(!segment.length)return;
+    const first=segment[0],key='close-'+first.t,drawing={'data-close-line':first.t,stroke:'#6aa9ff','stroke-width':1.75};
+    if(segment.length===1)add('circle',{...drawing,cx:x(first.t),cy:y(first.c),r:1.8,fill:'#6aa9ff'},undefined,key);
+    else add('polyline',{...drawing,points:segment.map(b=>x(b.t)+','+y(b.c)).join(' '),fill:'none',
+                         'stroke-linejoin':'round'},undefined,key);
+    segment=[];
+   };
+   for(const b of bars){
+    if(segment.length&&!deskAdjacent(segment.at(-1),b,this.step))drawSegment();
+    segment.push(b);
+   }
+   drawSegment();
+  }else for(const b of visual){
    const current=liveKey&&b.t===last.t;
    if(gpu&&!current)continue;
    const xx=x(b.t),color=b.c>=b.o?'#089981':'#f23645',bw=Math.max(1,Math.min(16,slot*.68));
    const points=current&&prior?.key===liveKey?prior.visual:[b.o,b.h,b.l,b.c].map(y);
    const [open,high,low,close]=points;
+   if(style==='ohlc'){
+    const d='M '+xx+' '+high+' V '+low+' M '+(xx-bw/2)+' '+open+' H '+xx+' M '+xx+' '+close+' H '+(xx+bw/2);
+    add('path',{'data-ohlc-bar':b.t,d,stroke:color,'stroke-width':1.35,fill:'none'},undefined,'ohlc-'+b.t);
+    continue;
+   }
    const wick=line(xx,high,xx,low,color,null,'wick-'+b.t);
-   const body=add('rect',{'data-candle':b.t,x:xx-bw/2,y:Math.min(open,close),width:bw,height:Math.max(1,Math.abs(close-open)),fill:color},undefined,'candle-'+b.t);
+   const body=add('rect',{[derived?'data-heikin-ashi':'data-candle']:b.t,x:xx-bw/2,y:Math.min(open,close),width:bw,height:Math.max(1,Math.abs(close-open)),fill:color},undefined,'candle-'+b.t);
    if(current)overlay={key:liveKey,wick,body,visual:points,target:prior?.key===liveKey?prior.target:points,
      revision:prior?.key===liveKey?prior.revision:this.liveMotionSource.revision,project:p=>Math.max(top,Math.min(bottom,y(p)))};
   }
@@ -574,14 +816,37 @@ class DeskCandleChart {
     }
    }
   }
-  for(const m of this.markers){
+  for(const m of this.layerVisibility.fills?this.markers:[]){
    const actual=m.source==='groww_order_trade_observation';
+   if(actual&&this.markerMinuteTimes&&!this.markerMinuteTimes.has(Math.floor(m.time_ms/60000)*60000))continue;
    const b=bars.find(b=>actual?b.t<=m.time_ms&&m.time_ms<b.t+this.step:b.t===m.time_ms);if(!b)continue;
    const xx=actual?x(b.t)+(m.time_ms-b.t)/this.step*slot-slot/2:x(b.t);
    const color=m.kind==='entry'?'#6aa9ff':m.kind==='partial'?'#f5c542':'#ef8a9a';
    const yy=Math.max(top+6,y(b.h)-10);
    const dot=add('circle',{[actual?'data-actual-marker':'data-model-marker']:m.kind,cx:xx,cy:yy,r:4,fill:color,stroke:'#131722'});
    const tip=dot.firstElementChild||document.createElementNS(svg.namespaceURI,'title');const description=(actual?'Actual broker fill ':'Paper model ')+m.kind+' · '+m.contract_label+' · Qty '+m.quantity+' · Premium ₹'+m.premium+(actual?' · '+new Date(m.time_ms).toISOString():'');if(tip.textContent!==description)tip.textContent=description;if(!tip.parentNode)dot.append(tip);
+  }
+  if(this.layerVisibility.builder)for(const event of this.exactBuilderSignals()||[]){
+   const b=bars.find(b=>b.t===event.time_ms);if(!b)continue;
+   const xx=x(b.t),yy=Math.min(bottom-8,y(b.l)+11);
+   const marker=add('polygon',{points:`${xx},${yy-5} ${xx+5},${yy} ${xx},${yy+5} ${xx-5},${yy}`,fill:'#da9ff0',stroke:'#331a44','data-builder-signal':event.kind});
+   const tip=marker.firstElementChild||document.createElementNS(svg.namespaceURI,'title');
+   const description='Builder entry rule · case '+(event.case_index+1)+' · '+event.interval_seconds/60+'m bar closed '+this.timeFormat.format(event.bar_close_ms)+' IST · not a fill';
+   if(tip.textContent!==description)tip.textContent=description;if(!tip.parentNode)marker.append(tip);
+  }
+  const research=this.researchResult,reading=research?.signal;
+  if(this.researchEnabled&&deskAICondition(reading)&&
+   ['observed','partial'].includes(research.state)&&Number.isSafeInteger(reading.candle_ms)){
+   const b=bars.find(b=>b.t===reading.candle_ms&&(b.lastMinute??b.t)<=research.anchor_ms);
+   if(b){
+    const xx=x(b.t),yy=Math.min(bottom-8,y(b.l)+23);
+    const marker=add('polygon',{points:`${xx},${yy-5} ${xx+5},${yy} ${xx},${yy+5} ${xx-5},${yy}`,fill:'none',stroke:'#8dd9ff',
+     'stroke-width':1.6,'data-ai-reading':reading.condition});
+    const tip=marker.firstElementChild||document.createElementNS(svg.namespaceURI,'title');
+    const description='GB AI research · '+deskAICondition(reading)+' · '+research.timeframe_seconds/60+'m · not a Builder signal or order';
+    if(tip.textContent!==description)tip.textContent=description;if(!tip.parentNode)marker.append(tip);
+    this.svg.dataset.researchScope='current';
+   }
   }
   if(last.t<=end&&last.t>=start){
    const yy=y(last.c),color=last.c>=last.o?'#089981':'#f23645';
@@ -607,4 +872,4 @@ class DeskCandleChart {
  }
 }
 """
-CHART_CSS = """#chartView{background:#131722;border:1px solid #343b49;border-radius:8px;color:#d1d4dc;overflow:hidden}.gb-chart-toolbar{display:flex;gap:4px;padding:6px;flex-wrap:wrap}.gb-chart-toolbar button{background:#242936;border:1px solid #394052;color:#d1d4dc;padding:5px 12px;margin:0}.gb-chart-info{font:12px system-ui,sans-serif;min-height:30px;padding:4px 8px;overflow-wrap:anywhere}.gb-chart-plot{touch-action:none;cursor:crosshair;outline-offset:-2px}.gb-chart-plot{position:relative}.gb-chart-plot svg{display:block;position:relative}.gb-chart-gpu{position:absolute;inset:0;width:100%;height:340px;pointer-events:none}.gb-chart-gpu[hidden]{display:none}.gb-chart-toolbar input[type=range]{max-width:150px;min-width:60px}.gb-chart-toolbar output{font-size:11px;align-self:center}.gb-chart-expanded{position:fixed!important;inset:8px!important;z-index:1000;background:#131722;overflow:auto;padding:8px;box-shadow:0 0 0 100vmax #0009}.gb-chart-expanded .gb-chart-plot{min-width:0}.gb-chart-toolbar [hidden]{display:none!important}"""
+CHART_CSS = """#chartView{background:#131722;border:1px solid #343b49;border-radius:8px;color:#d1d4dc;overflow:hidden}.gb-chart-toolbar{display:flex;gap:4px;padding:6px;flex-wrap:wrap}.gb-chart-toolbar button,.gb-chart-toolbar select{background:#242936;border:1px solid #394052;color:#d1d4dc;padding:5px 12px;margin:0}.gb-chart-info{font:12px system-ui,sans-serif;min-height:30px;padding:4px 8px;overflow-wrap:anywhere}.gb-chart-plot{touch-action:none;cursor:crosshair;outline-offset:-2px}.gb-chart-plot{position:relative}.gb-chart-plot svg{display:block;position:relative}.gb-chart-gpu{position:absolute;inset:0;width:100%;height:340px;pointer-events:none}.gb-chart-gpu[hidden]{display:none}.gb-chart-toolbar input[type=range]{max-width:150px;min-width:60px}.gb-chart-toolbar output{font-size:11px;align-self:center}.gb-chart-style-caption{color:#bfd7ee;max-width:100%;overflow-wrap:anywhere}.gb-chart-toolbar select{max-width:100%;min-height:34px}.gb-chart-expanded{position:fixed!important;inset:8px!important;z-index:1000;background:#131722;overflow:auto;padding:8px;box-shadow:0 0 0 100vmax #0009}.gb-chart-expanded .gb-chart-plot{min-width:0}.gb-chart-toolbar [hidden],.gb-chart-layers [hidden]{display:none!important}.gb-chart-layers{font:12px system-ui,sans-serif;padding:4px 8px;overflow-wrap:anywhere}.gb-chart-layers summary{color:#a6d8ff;cursor:pointer}.gb-chart-plot svg:not([data-research-scope]) [data-ai-reading]{display:none}.gb-chart-layers p{margin:4px 0}"""

@@ -70,6 +70,7 @@ class BasketValuationTests(unittest.TestCase):
 
         with patch("pg_paper_checkpoints.read_chart",return_value=snapshot), \
              patch("gb_backend.workspace.shared.fetch_paper_candles",side_effect=fetch), \
+             patch("gb_backend.execution.pg_order_lifecycle.read_live_builder_signals",return_value=(None,{})), \
              patch("gb_backend.execution.confirmed_run_review.q") as lookup:
             lookup.return_value.scalar.return_value=None
             history=ChartsMixin.read_live_run_history(host,"session",{"run_id":str(run)})

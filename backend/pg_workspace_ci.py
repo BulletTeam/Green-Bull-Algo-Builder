@@ -261,20 +261,25 @@ def exercise_workspace(pools,directory):
         # Actual authenticated HTTP and owner RLS, with no market reader in
         # this workspace fixture. The simulation may not start without it.
         backtest_path="/api/workspace/backtest/saved"
-        history={**review_body,"first":"2026-11-26","last":"2026-11-27",
-                 "spot_source":"upstox","option_archive":"upstox_option"}
+        coverage_path="/api/workspace/backtest/coverage"
+        history={**review_body,"days":1,"coverage_token":"a"*64}
         with client() as anonymous:
+            post(anonymous,coverage_path,review_body,401)
             post(anonymous,backtest_path,history,401)
+        post(b,coverage_path,review_body,404)
         post(b,backtest_path,history,404)
         post(a,backtest_path,{**history,"snapshot_hash":"0"*64},404)
         post(a,backtest_path,{**history,"settings":settings},400)
         post(a,backtest_path,{**history,"instrument":"BN"},400)
-        assert post(a,backtest_path,history,400)["error"]=="market_service_unavailable"
-        # Reader connected but an unbound spot-only archive cannot be used
-        # as a fabricated option backtest; no database or broker mutation.
+        assert post(a,coverage_path,review_body,400)["error"]=="market_service_unavailable"
         auth.market_reader=pools["reader"]
         try:
             post(a,backtest_path,{**history,"option_archive":None},400)
+            post(a,backtest_path,{**history,"spot_source":"upstox_spot"},400)
+            missing=post(a,coverage_path,review_body)
+            assert missing["state"]=="unavailable" and missing["max_days"] is None
+            assert missing["through_date"] is None and missing["coverage_token"] is None
+            assert post(a,backtest_path,history,400)["error"]=="archive_coverage_unavailable"
         finally:
             auth.market_reader=None
         assert a.get(library).json()["items"]==[original]
@@ -933,6 +938,45 @@ def exercise_workspace(pools,directory):
             assert snapshot["chart"]["current"]["close"]=="101"
             assert snapshot["interval_seconds"]==60 and snapshot["chart"]["current"]["interval_ms"]==60000
             assert not snapshot["execution_eligible"] and "synthetic-issued-token" not in str(snapshot)
+            # Real account, role, session and HTTPS checks, with an exact frozen
+            # in-memory chart feed fixture rather than a live broker call.
+            from datetime import datetime,timezone
+            ai_url="/api/workspace/research/chart"
+            midnight=(int(time.time())//86400)*86400000-19800000
+            first=midnight+555*60000
+            selected=[dict(source="groww_sdk_snapshot",segment="nse_cm",token="2885",
+                           interval_ms=60000,start_ms=first+i*60000,open=str(100+i),
+                           high=str(102+i),low=str(99+i),close=str(101+i),volume=None,
+                           execution_eligible=False) for i in range(72)]
+            anchor=selected[-1]["start_ms"]
+            stamp=anchor+61000
+            fixture_chart=dict(snapshot["chart"],generation=2,closed=selected,
+                  current=dict(selected[-1],start_ms=anchor+60000,close="9999"),
+                  last_observed_second=dict(selected[-1],last_observed_ms=stamp))
+            body=dict(source="groww_chart",instrument={"account_id":ga,"exchange":"NSE","segment":"CASH","exchange_token":"2885"},
+                      generation=2,anchor_ms=anchor,window=20,timeframe_seconds=180)
+            with patch.object(auth.chart_sessions,"snapshot",return_value={**snapshot,"chart":fixture_chart}) as ai_snapshot,                     patch.object(auth.groww_sessions,"clock",return_value=datetime.fromtimestamp((stamp+100)/1000,timezone.utc)):
+                post(a,ai_url,body,404)
+                with client() as anonymous:post(anonymous,ai_url,body,401)
+                post(o,ai_url,dict(body,owner_id="forged"),400)
+                ai_snapshot.assert_not_called()
+                research=post(o,ai_url,body)
+                key_ai,_=ai_snapshot.call_args.args
+                assert key_ai.account==UUID(ga) and key_ai.provider=="groww"
+                assert research["quality"]["bars_used"]==20 and research["quality"]["source_age_ms"]==100
+                assert research["engines"]["volume"]["state"]=="unavailable"
+                assert not research["execution_eligible"] and not research["live_orders_enabled"]
+                assert research["bars"][-1]["close"]=="172" and all(x["close"]!="9999" for x in research["bars"])
+                assert research["signal"]["state"]=="observed_condition" and research["signal"]["authority"]=="read_only"
+                revised=post(o,ai_url,dict(body,timeframe_seconds=60))
+                assert revised["engines"]["technical"]["metrics"]["sma20"]!=research["engines"]["technical"]["metrics"]["sma20"]
+                assert post(o,ai_url,dict(body,generation=1))["quality"]["reason"]=="chart_generation_changed"
+                assert post(o,ai_url,dict(body,anchor_ms=anchor-60000))["quality"]["reason"]=="chart_anchor_changed"
+                assert post(o,ai_url,dict(body,instrument=dict(body["instrument"],exchange_token="2886")))["quality"]["reason"]=="different_chart_scope"
+                fixture_chart["last_observed_second"]["last_observed_ms"]=stamp-2100
+                assert post(o,ai_url,body)["state"]=="stale"
+            print("LIVE CHART RESEARCH HTTPS PG PASS: saved-account RLS, exact closed candle timeframe, stale/no fallback and separate signal",flush=True)
+
             stress_path="/api/workspace/charts/stress"
             post(a,stress_path,{"id":ga},404)
             post(o,stress_path,{"id":ga,"owner_id":"forged"},400)

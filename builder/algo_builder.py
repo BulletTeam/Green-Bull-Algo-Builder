@@ -2095,7 +2095,7 @@ def evaluate_leg_trade(cs, xs, ct, j, te, day_end, lot, G, size_state, now, sq, 
                 risk=float(abs(raw_e - sl0) * qty) if sl0 is not None else None,
                 ret=float((exit_eff - entry_eff) * side / entry_eff * 100) if entry_eff else 0.0)
 
-def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=None):
+def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=None, closed_rule_observations=None):
     st = norm_settings(raw)
     G = st["general"]
     PM = G.get("chart") == "prem"
@@ -2124,6 +2124,17 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
         if ent is None and cs["trigger"]!="time":
             continue
         sg_ = case_entry_signals(G,cs,B,ent,delay=G["delay"]*int(D.base))
+        # Optional inert audit sink: capture the rule's completed candle before
+        # contract selection, fill delay, or a model/broker order can occur.
+        if (type(closed_rule_observations) is list and type(now) is int
+                and getattr(D,"_strict_paper",False) is True and int(D.base)==1):
+            eligible=np.flatnonzero(sg_ & B.coverage_complete & (B.day==now//1440)
+                                    & (B.anchor_end<=now) & (B.anchor_end==B.e)
+                                    & ((B.anchor_end-B.anchor_t)==B.tf))
+            for i in eligible[-128:]:
+                closed_rule_observations.append((ci,int(B.anchor_t[i]),int(B.anchor_end[i]),int(B.tf)))
+            del closed_rule_observations[:-128]
+
         ex = hit[1]
         xs = set(B.e[ex].tolist()) if ex is not None else set()
         (mcases if len(cs["legs"]) > 1 else cases).append((ci, cs, sg_, xs))
@@ -15056,7 +15067,7 @@ def paper_view(D, now, tf, warm=25):
     return V
 
 
-def paper_eval(D, settings, now, *, closed=()):
+def paper_eval(D, settings, now, *, closed=(), closed_rule_observations=None):
     """আজকের (now-এর দিনের) ট্রেড-তালিকা, এখন পর্যন্ত জানা তথ্যে।"""
     st = copy.deepcopy(settings)
     G = st["general"]
@@ -15076,7 +15087,9 @@ def paper_eval(D, settings, now, *, closed=()):
                 if trade.get("basket") and not trade.get("open") and trade["date"]<G["from"]:
                     ci=trade["case_index"]
                     prior[ci]=prior.get(ci,0)+trade["net"]
-            return backtest(V, st, light="trades", now=now,prior_basket_pnl=prior)["trades"]
+            audit=({"closed_rule_observations":closed_rule_observations}
+                   if closed_rule_observations is not None else {})
+            return backtest(V, st, light="trades", now=now,prior_basket_pnl=prior,**audit)["trades"]
         finally:
             BASE_TF = previous_base
 
@@ -15136,7 +15149,12 @@ def paper_event(sess, now, kind, msg):
 
 
 def paper_tick(sess, D, now):
-    today = paper_eval(D, sess["settings"], now,closed=sess["closed"])
+    # Only a PostgreSQL-owned saved Paper worker may carry an observation out
+    # of the engine. Legacy/replay sessions are not evidence for a live chart.
+    receipt=([] if "_checkpoint_store" in sess and getattr(D,"_strict_paper",False) is True
+             and sess["settings"]["general"]["chart"]=="spot" else None)
+    audit={"closed_rule_observations":receipt} if receipt is not None else {}
+    today = paper_eval(D, sess["settings"], now,closed=sess["closed"],**audit)
     paper_diff(sess, today, now)
     day = now // 1440
     a = int(np.searchsorted(D.t, day * 1440, "left"))
@@ -15147,6 +15165,10 @@ def paper_tick(sess, D, now):
     dpnl = float(sum(t["net"] for t in today))
     with PLOCK:
         sess["now"] = int(now)
+        if receipt is not None:
+            sess["_closed_builder_entry_rules"]=receipt
+        else:
+            sess.pop("_closed_builder_entry_rules",None)
         sess["day"] = day_str(day)
         sess["today"] = [t for t in today]
         sess["open"] = next((t for t in today if t["open"]), None)

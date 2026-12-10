@@ -818,6 +818,96 @@ class MarketMixin:
                                         include_financial_history=True)
         return self._prepare_workspace_report(data,timeframe,window,dt.datetime.now(IST).date())
 
+    def workspace_chart_research(self,token,body):
+        """Authenticated research on exactly the chart's source, identity and closed minutes."""
+        from gb_backend.ai.workspace_research import chart_research,chart_research_selection
+        from gb_backend.market_data.dedicated_feed_worker import FeedKey
+        from gb_backend.brokers.groww.groww_stream import GrowwLtpSnapshots
+        from .pg_index_minutes import INSTRUMENTS,SOURCE,research_minutes
+        kind,instrument=body["source"],body["instrument"]
+        seconds,window,anchor,generation=(body[k] for k in ("timeframe_seconds","window","anchor_ms","generation"))
+        chart_research_selection(seconds,window,anchor)
+        if not isinstance(instrument,dict):raise ValueError("invalid chart identity")
+        scope=dict(source=kind,instrument=dict(instrument),timeframe_seconds=seconds,
+                   window=window,anchor_ms=anchor,generation=generation)
+        def now_ms():return int(self.groww_sessions.clock().timestamp()*1000)
+        if kind in ("groww_chart","strategy_run_chart"):
+            run=kind=="strategy_run_chart"
+            id_field="run_id" if run else "account_id"
+            if (set(instrument)!={id_field,"exchange","segment","exchange_token"} or
+                    type(generation) is not int or not 1<=generation<=2**53-1):
+                raise ValueError("invalid live chart identity")
+            requested_id=instrument[id_field]
+            if not isinstance(requested_id,str):raise ValueError("invalid chart scope")
+            identifier=uuid.UUID(requested_id)
+            if str(identifier)!=requested_id:raise ValueError("invalid chart scope")
+            ex,segment,exchange_token=(instrument[k] for k in ("exchange","segment","exchange_token"))
+            if any(type(v) is not str for v in (ex,segment,exchange_token)):raise ValueError("invalid chart identity")
+            GrowwLtpSnapshots([dict(exchange=ex,segment=segment,exchange_token=exchange_token)])
+            with self.workspace(token) as (c,owner):
+                if run:
+                    row=q(c,"""SELECT 1 FROM gb_private.strategy_runs
+                        WHERE owner_id=:u AND run_id=:r FOR SHARE""",u=owner,r=identifier).scalar()
+                    if row is None:raise Denied("not_found")
+                    key,revision,actual,*_=self._run_observation_scope(c,owner,identifier)
+                    if actual!=(ex,segment,exchange_token):
+                        return chart_research(scope,now_ms=now_ms(),reason="different_chart_scope")
+                else:
+                    row=self._chart_account(c,owner,identifier)
+                    if row is None:raise Denied("not_found")
+                    key=FeedKey(owner,identifier,"groww")
+                    revision=self.groww_sessions.revision(bytes(row["groww_session"] or row["envelope"]))
+                snapshot=self.chart_sessions.snapshot(key,revision)
+            scope["source_detail"]="groww_sdk_snapshot"
+            if (snapshot.get("mode")=="strategy_run_observation")!=run:
+                return chart_research(scope,now_ms=now_ms(),reason="different_chart_session")
+            chart=snapshot.get("chart")
+            if snapshot.get("state")!="receiving" or not isinstance(chart,dict):
+                return chart_research(scope,now_ms=now_ms(),reason="source_stale_or_missing")
+            if snapshot.get("instrument")!=[ex,segment,exchange_token] or snapshot.get("interval_seconds")!=60:
+                return chart_research(scope,now_ms=now_ms(),reason="different_chart_scope")
+            if chart.get("generation")!=generation:
+                return chart_research(scope,now_ms=now_ms(),reason="chart_generation_changed")
+            rows=chart.get("closed")
+            if not isinstance(rows,list) or not rows or rows[-1].get("start_ms")!=anchor:
+                return chart_research(scope,now_ms=now_ms(),reason="chart_anchor_changed")
+            minute_segment=ex.lower()+("_cm" if segment=="CASH" else "_fo")
+            source_ident=("groww_sdk_snapshot",minute_segment,exchange_token)
+            second=chart.get("last_observed_second") or {}
+            current=chart.get("current") or {}
+            if (any((r.get("source"),r.get("segment"),r.get("token"))!=source_ident or
+                        r.get("interval_ms")!=60000 or r.get("execution_eligible") is not False for r in rows) or
+                    (second.get("source"),second.get("segment"),second.get("token"))!=source_ident or
+                    (current.get("source"),current.get("segment"),current.get("token"))!=source_ident or
+                    type(current.get("start_ms")) is not int or current["start_ms"]<anchor+60000 or
+                    any(r.get("volume") is not None for r in rows)):
+                return chart_research(scope,now_ms=now_ms(),reason="unverified_chart_observation")
+            return chart_research(scope,rows,now_ms=now_ms(),source_time_ms=second.get("last_observed_ms"))
+        if kind=="index_archive":
+            if (set(instrument)!={"symbol","days"} or generation is not None or
+                    instrument["symbol"] not in INSTRUMENTS or type(instrument["days"]) is not int or
+                    instrument["days"] not in (5,10,20)):
+                raise ValueError("invalid archive chart identity")
+            with self.identity.transaction() as c:
+                initial=self.principal(c,token)["uid"]
+            archive=research_minutes(self.market_reader,instrument["symbol"],instrument["days"],
+                                     self.groww_sessions.clock().astimezone(IST).date())
+            with self.identity.transaction() as c:
+                if self.principal(c,token)["uid"]!=initial:raise Denied("stale_or_missing")
+            scope["source_detail"]=SOURCE
+            if (archive.get("source")!=SOURCE or archive.get("symbol")!=instrument["symbol"] or
+                    archive.get("window")!=instrument["days"] or archive.get("timeframe")!="intraday" or
+                    archive.get("live") is not False or archive.get("execution_eligible") is not False):
+                return chart_research(scope,now_ms=now_ms(),reason="different_chart_scope")
+            rows=archive.get("chart_minutes")
+            if not isinstance(rows,list) or not rows:
+                return chart_research(scope,now_ms=now_ms(),reason="archive_empty")
+            if rows[-1].get("start_ms")!=anchor:
+                return chart_research(scope,now_ms=now_ms(),reason="chart_anchor_changed")
+            days={x["day"]:x["state"] for x in archive["session_coverage"]["days"]}
+            return chart_research(scope,rows,now_ms=now_ms(),source_time_ms=anchor+60000,reviewed_days=days)
+        raise ValueError("unsupported chart research source")
+
     @staticmethod
     def _prepare_workspace_report(data,timeframe,window,today):
         from gb_backend.ai.workspace_research import analyze

@@ -33,13 +33,13 @@ def _fmt(x):
     return None if x is None or not x.is_finite() or abs(x)>D('1e27') else format(x.quantize(D('0.0001')), 'f')
 
 
-def features(rows):
+def features(rows,*,intraday=False):
     if not isinstance(rows,(list,tuple)) or len(rows)>120:
         raise ValueError('invalid observation history')
     try:
         prices=[tuple(_price(r[k]) for k in ('open','high','low','close')) for r in rows]
         with localcontext(CALC_CONTEXT):
-            summarize(rows)
+            summarize(rows,intraday=intraday)
     except (KeyError,TypeError):
         raise ValueError('invalid observation history') from None
     result = dict(variance_ratio5_60=None, trend90_r2=None,

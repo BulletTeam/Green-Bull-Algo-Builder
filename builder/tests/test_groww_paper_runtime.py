@@ -221,6 +221,16 @@ class GrowwBuilderTests(unittest.TestCase):
             self.assertEqual(back[0]["option_strike"],24100.)
             self.assertEqual(back[0]["option_strike"],paper[0]["option_strike"])
             self.assertEqual(back[0]["qty"],paper[0]["qty"])
+            # Removing the option quotes prevents an order/model trade, but
+            # does not erase the strictly observed Builder spot-rule hit.
+            D.opt={}
+            D.expiries=[]
+            observed=[]
+            self.assertEqual(gb.paper_eval(D,st,self.minute+1,closed_rule_observations=observed),[])
+            self.assertEqual(observed,[(0,self.minute-2,self.minute-1,1)])
+            before_close=[]
+            gb.paper_eval(D,st,self.minute-2,closed_rule_observations=before_close)
+            self.assertEqual(before_close,[])
 
     def test_basket_partial_targets_retain_only_runner_and_tighten_stop(self):
         d=gb.day_int("2026-12-03")

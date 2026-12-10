@@ -5,6 +5,23 @@ from .gb_ai_regime import CALC_CONTEXT, validated_observations
 MAX_BARS = 120
 
 
+def swing_annotations(rows,*,intraday=False):
+    """Confirmed two-sided swings, with no prediction beyond the supplied snapshot."""
+    highs=[D(str(r['high'])) for r in rows]
+    lows=[D(str(r['low'])) for r in rows]
+    stamp='start_ms' if intraday else 'day'
+    annotations=[]
+    for i in range(2,len(rows)-2):
+        neighbors=(i-2,i-1,i+1,i+2)
+        for kind,series,test in (
+                ('swing_high',highs,lambda a,b:a>b),('swing_low',lows,lambda a,b:a<b)):
+            if all(test(series[i],series[j]) for j in neighbors):
+                annotations.append(dict(kind=kind,**{stamp:rows[i][stamp]},confirmed_by=rows[i+2][stamp],
+                                        price=format(series[i].quantize(D('0.0001')),'f'),
+                                        basis='closed_candle_ohlc' if intraday else 'historical_ohlc'))
+    return annotations[-12:]
+
+
 def structure(rows, today=None, *, regime=None):
     if not isinstance(rows,(list,tuple)) or len(rows)>MAX_BARS:
         raise ValueError('invalid structure observation bound')
@@ -27,17 +44,7 @@ def structure(rows, today=None, *, regime=None):
     with localcontext(CALC_CONTEXT):
         def mean(a):return sum(a,D(0))/len(a)
         def fmt(x):return format(x.quantize(D('0.0001')),'f')
-        highs=[D(str(r['high'])) for r in rows]
-        lows=[D(str(r['low'])) for r in rows]
-        annotations=[]
-        for i in range(2,n-2):
-            neighbors=(i-2,i-1,i+1,i+2)
-            for kind,series,test in (
-                    ('swing_high',highs,lambda a,b:a>b),('swing_low',lows,lambda a,b:a<b)):
-                if all(test(series[i],series[j]) for j in neighbors):
-                    annotations.append(dict(kind=kind,day=rows[i]['day'],confirmed_by=rows[i+2]['day'],
-                                            price=fmt(series[i]),basis='historical_ohlc'))
-        result['annotations']=annotations[-12:]
+        result['annotations']=swing_annotations(rows)
         if n>=61 and all(x is not None and x>0 for x in v[-60:]):
             turnover=[p*q for p,q in zip(c[-60:],v[-60:])]
             ret=[abs(b/a-1) for a,b in zip(c[-61:],c[-60:])]

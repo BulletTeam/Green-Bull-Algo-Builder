@@ -43,6 +43,14 @@ class ChartsMixin:
         elif not history and row["execution_mode"]=="paper" and s.get("feed_day")==day:
             spot=s.get("chart_spot")
         else:raise Denied("run_observation_unavailable")
+        mid=uid(route["data_account_id" if role=="primary" else "backup_account_id"])
+        override={k:route[k] for k in ("data_account_id","backup_account_id","execution_account_id")} if route["scope"]=="temporary_override" else None
+        ucc,envelope,issued,status,binding=self._paper_route_selection(c,owner,mid,route["revision"],role,override)
+        if binding!=route:raise Denied("stale_or_missing")
+        rev=sha256(issued+run_id.bytes).hexdigest()
+        if spot is None and row["execution_mode"]=="live":
+            from gb_backend.execution.pg_order_lifecycle import read_live_builder_signals
+            spot,_=read_live_builder_signals(c,owner,run_id,rev)
         identity={"N50":("NSE","NIFTY"),"BN":("NSE","BANKNIFTY"),"SEN":("BSE","SENSEX")}.get(row["instrument"])
         if (not isinstance(spot,dict) or identity is None or
                 (spot.get("exchange"),spot.get("trading_symbol"))!=identity
@@ -50,11 +58,6 @@ class ChartsMixin:
             raise Denied("run_observation_unavailable")
         sub={k:spot[k] for k in ("exchange","segment","exchange_token")}
         GrowwLtpSnapshots([sub])
-        mid=uid(route["data_account_id" if role=="primary" else "backup_account_id"])
-        override={k:route[k] for k in ("data_account_id","backup_account_id","execution_account_id")} if route["scope"]=="temporary_override" else None
-        ucc,envelope,issued,status,binding=self._paper_route_selection(c,owner,mid,route["revision"],role,override)
-        if binding!=route:raise Denied("stale_or_missing")
-        rev=sha256(issued+run_id.bytes).hexdigest()
         instrument=tuple(sub[k] for k in ("exchange","segment","exchange_token"))
         return FeedKey(owner,mid,"groww"),rev,instrument,status,ucc,now
 
@@ -104,7 +107,13 @@ class ChartsMixin:
             result["stress_review"]=dict(decision,scope="prospective_entry_review",
                 authority="read_only",execution_account_id=execution,
                 reason=stress_evidence.get("reason"),observation_bucket_start_ms=stress_evidence.get("last_ms"))
-            result.update(execution_mode=mode,run_checkpoint=True,
+            builder_signals=evidence.get("builder_signals")
+            if mode=="live" and result.get("instrument")==list(inst):
+                from gb_backend.execution.pg_order_lifecycle import read_live_builder_signals
+                _,builder_signals=read_live_builder_signals(c,owner,run_id,rev,instrument=inst)
+            if not isinstance(builder_signals,dict) or result.get("instrument")!=list(inst):
+                builder_signals=dict(state="unavailable",source="builder_closed_bar_review",events=[],execution_eligible=False)
+            result.update(execution_mode=mode,run_checkpoint=True,builder_signals=builder_signals,
                 marker_source=evidence["marker_source"],
                 markers=evidence["markers"],
                 markers_truncated=evidence["markers_truncated"],
@@ -167,6 +176,10 @@ class ChartsMixin:
                 evidence=read_chart(c,owner,run_id)
                 session_day=date.fromisoformat(evidence["execution_evidence"]["session_day"])
                 spot=evidence["chart_spot"]
+                if spot is None:
+                    from gb_backend.execution.pg_order_lifecycle import read_live_builder_signals
+                    spot,_=read_live_builder_signals(c,owner,run_id,rev,instrument=inst)
+                    if spot is None:raise Denied("run_observation_unavailable")
             cutoff=now if session_day==now.astimezone(IST).date() else datetime.combine(session_day,time(15,30),tzinfo=IST)
             bounds(cutoff)
             evidence_state=evidence["execution_evidence"]
@@ -204,9 +217,11 @@ class ChartsMixin:
                 if after!=owner:raise Denied("stale_or_missing")
                 k2,r2,i2,s2,u2,_=self._run_observation_scope(c,owner,run_id,history=True)
                 fresh=read_chart(c,owner,run_id)
+                from gb_backend.execution.pg_order_lifecycle import read_live_builder_signals
+                observed_spot,builder_signals=read_live_builder_signals(c,owner,run_id,r2,instrument=i2)
                 if (key,rev,inst,status.access,ucc)!=(k2,r2,i2,s2.access,u2) or (
                     fresh["execution_evidence"]["session_day"]!=session_day.isoformat()
-                    or fresh["chart_spot"]!=spot or fresh["route_binding"]!=evidence["route_binding"]):
+                    or (fresh["chart_spot"] or observed_spot)!=spot or fresh["route_binding"]!=evidence["route_binding"]):
                     raise Denied("stale_or_missing")
                 # Review only the same evidence snapshot sampled above. Any
                 # intervening fill invalidates the option history for this review.
@@ -230,7 +245,7 @@ class ChartsMixin:
                 execution_account_id=fresh["execution_evidence"]["account_id"],instrument=list(inst),
                 interval_seconds=60,run_checkpoint=True,session_day=session_day.isoformat(),
                 source="groww_completed_minute_history",marker_source="groww_order_trade_observation",
-                markers=fresh["markers"],markers_truncated=fresh["markers_truncated"],
+                markers=fresh["markers"],markers_truncated=fresh["markers_truncated"],builder_signals=builder_signals,
                 payoff_basis=payoff,basket_valuation=valuation,exit_review=exit_review,matched_markers=matched,expected_minutes=sample["expected_minutes"],
                 missing_minutes=sample["missing_minutes"],
                 chart=dict(generation=str(run_id)+":history",closed=bars,current=None),

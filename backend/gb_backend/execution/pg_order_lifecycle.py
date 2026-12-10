@@ -593,6 +593,46 @@ def _review_evidence_digest(state):
         ensure_ascii=False,allow_nan=False).encode("utf-8")).hexdigest()
 
 
+def _live_builder_signal_evidence(run,evidence,stamp):
+    """Seal only rule-bar identities from the same routed supervisor sample."""
+    from datetime import date
+    from groww_paper_candles import IST
+    import re
+    if not isinstance(evidence,dict) or evidence.get("route")!=run["route_binding"]:return None
+    spot=evidence.get("spot")
+    scope={"N50":("NSE","NIFTY"),"BN":("NSE","BANKNIFTY"),"SEN":("BSE","SENSEX")}.get(run["instrument"])
+    if (not isinstance(spot,dict) or scope is None or (spot.get("exchange"),spot.get("trading_symbol"))!=scope
+            or spot.get("segment")!="CASH" or spot.get("groww_symbol")!="-".join(scope)
+            or not re.fullmatch(r"[0-9]{1,20}",str(spot.get("exchange_token","")))
+            or type(spot.get("exchange_token")) is not str
+            or not re.fullmatch(r"[a-f0-9]{64}",str(evidence.get("route_generation","")))):
+        return None
+    local=stamp.astimezone(IST)
+    day=(local.date()-date(1970,1,1)).days*1440
+    minute=day+local.hour*60+local.minute
+    opening=day+555
+    if (not opening<minute<day+930 or type(evidence.get("observed_minute")) is not int
+            or evidence["observed_minute"]!=minute
+            or evidence.get("completed_minutes")!=list(range(opening,minute))):
+        return None
+    observations=evidence.get("events")
+    if not isinstance(observations,list) or not 0<len(observations)<=128:return None
+    events={}
+    for event in observations:
+        if (not isinstance(event,list) or len(event)!=4 or any(type(x) is not int for x in event)):
+            return None
+        case,start,end,tf=event
+        if not 0<=case<32 or not 1<=tf<=375 or not opening<=start<end<=minute or end-start!=tf or (start-opening)%tf:
+            return None
+        anchor=start*60000-19800000
+        events[(anchor,case)]=dict(kind="entry_rule",case_index=case,time_ms=anchor,
+                                   bar_close_ms=end*60000-19800000,interval_seconds=tf*60)
+    return dict(spot={k:spot[k] for k in ("exchange","segment","exchange_token","trading_symbol","groww_symbol")},
+                instrument=run["instrument"],strategy_revision=run["strategy_revision"],
+                route=run["route_binding"],route_generation=evidence["route_generation"],
+                events=[events[k] for k in sorted(events)])
+
+
 def record_live_review_checkpoint(c,owner,run_id,state,review):
     """Persist server-owned, non-executable review status under the owner lock.
 
@@ -618,6 +658,13 @@ def record_live_review_checkpoint(c,owner,run_id,state,review):
     if prior and stamp<datetime.fromisoformat(prior["reviewed_at"]):return False
     record=dict(reviewed_at=stamp.isoformat(),decision_state=review["state"],
         candidate_count=len(review["candidates"]),evidence_digest=_review_evidence_digest(actual))
+    builder=_live_builder_signal_evidence(run,review.get("_builder_signal_audit"),stamp)
+    if builder is None and isinstance(prior,dict):
+        last=prior.get("builder_signal_review")
+        if (isinstance(last,dict) and last.get("route")==run["route_binding"]
+                and last.get("strategy_revision")==run["strategy_revision"]):
+            builder=last
+    if builder is not None:record["builder_signal_review"]=builder
     if prior==record:return True
     updated=q(c,"""UPDATE gb_private.strategy_runs
         SET snapshot=jsonb_set(snapshot,'{_live_review_checkpoint}',CAST(:p AS jsonb)),
@@ -628,6 +675,25 @@ def record_live_review_checkpoint(c,owner,run_id,state,review):
         RETURNING version""",u=owner,r=run_id,p=json.dumps(record,allow_nan=False),
         prior=json.dumps(prior,allow_nan=False)).scalar()
     return updated is not None
+
+
+def read_live_builder_signals(c,owner,run_id,route_generation,*,instrument=None):
+    """Return only chart presentation fields from the current authorized route."""
+    payload=dict(state="unavailable",source="builder_closed_bar_review",events=[],execution_eligible=False)
+    run=q(c,"""SELECT snapshot,route_binding,instrument,strategy_revision
+        FROM gb_private.strategy_runs WHERE owner_id=:u AND run_id=:r AND execution_mode='live'""",
+        u=owner,r=run_id).mappings().first()
+    if run is None:return None,payload
+    record=run["snapshot"].get("_live_review_checkpoint")
+    receipt=record.get("builder_signal_review") if isinstance(record,dict) else None
+    if (not isinstance(receipt,dict) or receipt.get("route_generation")!=route_generation
+            or receipt.get("route")!=run["route_binding"] or receipt.get("instrument")!=run["instrument"]
+            or receipt.get("strategy_revision")!=run["strategy_revision"]):
+        return None,payload
+    spot=receipt["spot"]
+    keys=("exchange","segment","exchange_token")
+    if instrument is not None and tuple(spot[k] for k in keys)!=tuple(instrument):return None,payload
+    return spot,dict(payload,state="observed",events=receipt["events"])
 
 
 def live_review_checkpoint_status(snapshot,state):

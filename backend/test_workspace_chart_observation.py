@@ -66,3 +66,36 @@ class RunObservationTests(TestCase):
         with self.assertRaises(Denied):
             self.read(self.evidence(),locked_route=locked)
         self.host._stress_decision.assert_not_called()
+
+    def test_builder_receipt_requires_matching_chart_and_never_replaces_markers(self):
+        evidence=self.evidence()
+        signals=dict(state="observed",source="builder_closed_bar_review",execution_eligible=False,
+                     events=[dict(kind="entry_rule",time_ms=1796200000000,bar_close_ms=1796200060000,
+                                  interval_seconds=60,case_index=0)])
+        evidence["builder_signals"]=signals
+        self.host.chart_sessions.snapshot.return_value["instrument"]=["NSE","CASH","26000"]
+        observed=self.read(evidence)
+        self.assertEqual(observed["builder_signals"],signals)
+        self.assertEqual(observed["markers"],[self.marker])
+        self.host.chart_sessions.snapshot.return_value["instrument"]=["NSE","CASH","other"]
+        self.assertEqual(self.read(evidence)["builder_signals"]["state"],"unavailable")
+
+    def test_checkpoint_rule_requires_exact_revision_and_observed_closed_data(self):
+        from gb_backend.strategy.pg_paper_checkpoints import IST_SHIFT_MS,builder_signal_projection
+        start=19999*1440+555
+        binding=dict(authority="postgresql",provider="groww",owner=str(self.owner),
+                     route=self.route,instrument="N50")
+        spot=dict(exchange="NSE",segment="CASH",exchange_token="26000")
+        snapshot=dict(feed_binding=binding,chart_spot=spot,now=start+3)
+        row=dict(snapshot=snapshot,instrument="N50",route_binding=self.route,strategy_revision="a"*64)
+        receipt=dict(run_id=str(self.run),strategy_revision=row["strategy_revision"],binding=binding,
+                     chart_spot=spot,observed_minute=start+3,events=[[0,start,start+3,3]])
+        bars=[dict(start_ms=(start+i)*60000-IST_SHIFT_MS) for i in range(3)]
+        projection=builder_signal_projection(receipt,row,self.run,bars)
+        self.assertEqual(projection["events"],[dict(kind="entry_rule",case_index=0,time_ms=bars[0]["start_ms"],
+                               bar_close_ms=bars[-1]["start_ms"]+60000,interval_seconds=180)])
+        self.assertEqual(builder_signal_projection(receipt,row,self.run,bars[:-1])["events"],[])
+        self.assertEqual(builder_signal_projection(dict(receipt,strategy_revision="b"*64),row,self.run,bars)["state"],
+                         "unavailable")
+        self.assertEqual(builder_signal_projection(dict(receipt,events=[[0,start,start+4,4]]),row,self.run,bars)["state"],
+                         "unavailable")

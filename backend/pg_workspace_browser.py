@@ -552,22 +552,41 @@ def exercise_browser(pools,directory,root):
                 requests_backtest.append(body)
                 route.fulfill(json=dict(strategy_id=saved["strategy_id"],snapshot_hash=saved["snapshot_hash"],
                     instrument="N50",backtest_performed=True,execution_eligible=False,live_orders_enabled=False,
-                    dataset=dict(spot_rows=375,option_rows=750),
+                    dataset=dict(spot_rows=375,option_rows=750,
+                                 scope=dict(spot_source="legacy_gb_spot",option_archive="upstox_option")),
                     result=dict(stats=dict(all=dict(n=1,net=40,win=100,dd=0)),meta=dict(days=1,skipped={}),
                         trades=[dict(date="2026-11-26",**{"in":"09:30","out":"10:00"},side="BUY CE",qty=65,net=40,
                                      liquidity=dict(state="unknown"))]),limitations=["Historical only"]))
+            def covered_fixture(route):
+                assert route.request.post_data_json==dict(strategy_id=saved["strategy_id"],snapshot_hash=saved["snapshot_hash"])
+                route.fulfill(json=dict(strategy_id=saved["strategy_id"],snapshot_hash=saved["snapshot_hash"],
+                    instrument="N50",state="verified",through_date="2026-11-27",max_days=2,
+                    spot_source="legacy_gb_spot",coverage_token="b"*64,
+                    execution_eligible=False,live_orders_enabled=False))
             page.route("**/api/workspace/backtest/saved",historical_fixture)
+            page.route("**/api/workspace/backtest/coverage",covered_fixture)
             strategy.get_by_text("Backtest saved revision",exact=True).click()
-            strategy.get_by_label("First historical date").fill("2026-11-26")
-            strategy.get_by_label("Last historical date").fill("2026-11-27")
-            strategy.get_by_label("Stored spot source").select_option("legacy_gb_spot")
-            strategy.get_by_role("button",name="Run historical backtest").click()
+            duration=strategy.get_by_label("Trading days",exact=True)
+            submit=strategy.get_by_role("button",name="Run historical backtest")
+            expect(duration).to_have_attribute("max","2")
+            expect(strategy).to_contain_text("Available: 2 trading days through 2026-11-27")
+            expect(strategy.get_by_label("Stored spot source")).to_have_count(0)
+            expect(strategy.get_by_label("First historical date")).to_have_count(0)
+            duration.fill("3")
+            expect(submit).to_be_disabled()
+            assert not requests_backtest
+            duration.fill("2")
+            expect(submit).to_be_enabled()
+            submit.click()
             expect(strategy).to_contain_text("Historical simulation · not a live certification")
             expect(strategy).to_contain_text("Trades 1 · Net ₹40")
             expect(strategy).to_contain_text("unknown")
             assert requests_backtest==[dict(strategy_id=saved["strategy_id"],snapshot_hash=saved["snapshot_hash"],
-                first="2026-11-26",last="2026-11-27",spot_source="legacy_gb_spot",option_archive="upstox_option")]
+                days=2,coverage_token="b"*64)]
+            expect(strategy).to_contain_text("Legacy GB stored index")
+            expect(strategy).to_contain_text("Upstox exact archived options")
             page.unroute("**/api/workspace/backtest/saved")
+            page.unroute("**/api/workspace/backtest/coverage")
             strategy.get_by_role("button",name="Select for Paper / Live").click()
             assert page.evaluate("location.hash")=="#deskPaper"
             expect(page.locator("#tradingTemplate option:checked")).to_contain_text("BROWSER STRATEGY")
@@ -1430,6 +1449,46 @@ def exercise_browser(pools,directory,root):
             page.evaluate("window.indexSvg=labStoredRenderer.svg")
             page.locator("#labChart select").select_option("300")
             assert page.evaluate("labStoredRenderer.step===300000&&labStoredRenderer.svg===window.indexSvg")
+            # Authenticate and exercise the real chart's opt-in, exact timeframe and stale-response boundary.
+            # This instrument data is from the disposable DB; the analysis HTTP receipt is controlled here.
+            page.evaluate("""()=>{const old=window.fetch;const pending=[];window.chartResearchProof={old,pending};
+             window.fetch=(url,options)=>url==='/api/workspace/research/chart'?new Promise(resolve=>{
+              pending.push({body:JSON.parse(options.body),signal:options.signal,resolve});
+             }):old(url,options);}""")
+            chart = page.locator("#labChart")
+            toggle = chart.get_by_role("button",name="GB AI research",exact=True)
+            assert not page.evaluate("window.chartResearchProof.pending.length")
+            toggle.click()
+            page.wait_for_function("() => window.chartResearchProof.pending.length===1")
+            page.evaluate("""()=>{const p=window.chartResearchProof.pending[0],b=p.body;
+             if(b.source!=='index_archive'||b.instrument.symbol!=='N50'||b.timeframe_seconds!==300||b.window!==20||
+               b.generation!==null||b.anchor_ms!==labStoredRenderer.bars.at(-1).lastMinute)throw Error('wrong chart research scope');
+            }""")
+            chart.locator("select").select_option("900")
+            page.wait_for_function("() => window.chartResearchProof.pending.length===2")
+            page.evaluate("""()=>{const [a,b]=window.chartResearchProof.pending;
+             if(!a.signal.aborted||b.body.timeframe_seconds!==900)throw Error('old timeframe not fenced');
+             const reply=(p,condition)=>p.resolve(new Response(JSON.stringify({...p.body,state:'observed',execution_eligible:false,
+              live_orders_enabled:false,quality:{bars_used:20,requested_bars:20,missing_volume_bars:2,calendar_verified:true},
+              engines:{technical:{state:'observed',rs_index:55},fundamentals:{state:'not_applicable',reason:'requires_other_evidence'}},
+              signal:{state:'observed_condition',authority:'read_only',condition,basis:'exact_closed_candles',candle_ms:labStoredRenderer.bars.at(-1).t}})));
+             reply(b,'inside_prior_range');reply(a,'above_prior_range');
+            }""")
+            expect(chart.locator(".gb-chart-layers summary")).to_contain_text("15m · closed inside prior range")
+            expect(chart.locator("[data-ai-reading]")).to_have_count(1)
+            expect(chart.locator("[data-builder-signal], [data-actual-marker]")).to_have_count(0)
+            chart.locator(".gb-chart-layers summary").click()
+            expect(chart.locator(".gb-chart-layers")).to_contain_text("20/20 exact candles")
+            expect(chart.locator(".gb-chart-layers")).to_contain_text("Fundamentals · not applicable")
+            toggle.click()
+            expect(chart.locator("[data-ai-reading]")).to_have_count(0)
+            expect(chart.locator(".gb-chart-layers")).to_be_hidden()
+            toggle.click()
+            page.wait_for_function("() => window.chartResearchProof.pending.length===3")
+            chart.get_by_role("button",name="Replay stored history").click()
+            assert page.evaluate("window.chartResearchProof.pending[2].signal.aborted")
+            expect(chart.locator(".gb-chart-layers")).to_be_hidden()
+            page.evaluate("()=>{window.fetch=window.chartResearchProof.old;delete window.chartResearchProof;}")
             page.locator("#labExchange").select_option("NSE")
             page.locator("#labSymbol").fill("UNKNOWN")
             page.locator("#labForm button").click()
@@ -1705,6 +1764,9 @@ def exercise_browser(pools,directory,root):
                     marker_source="groww_order_trade_observation",run_checkpoint=True,
                     instrument=["NSE","CASH","26000"],interval_seconds=60,
                     continuity_verified=False,expected_minutes=375,missing_minutes=374,matched_markers=1,
+                    builder_signals=dict(state="observed",source="builder_closed_bar_review",execution_eligible=False,
+                        events=[dict(kind="entry_rule",time_ms=candle_ms,bar_close_ms=candle_ms+60000,
+                            interval_seconds=60,case_index=0)]),
                     exit_review=dict(source="confirmed_run_exit_review",run_id=fixture_run,account_id=fixture_execution,
                         session_day="2026-12-03",reviewed_at="2026-12-03T10:05:00+05:30",state="exit_signal_review",
                         execution_eligible=False,live_orders_enabled=False,reason="T1",historical_trigger=True,
@@ -1725,6 +1787,13 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#advancedRunChart")).to_contain_text("Missing 374")
             expect(page.locator("#advancedRunChart [data-actual-marker]")).to_have_count(1)
             expect(page.locator("#advancedRunChart [data-model-marker]")).to_have_count(0)
+            history_chart=page.locator("#advancedRunChart")
+            expect(history_chart.locator("[data-builder-signal] title")).to_contain_text("Builder entry rule")
+            history_chart.get_by_role("combobox",name="Live run chart timeframe").select_option("300")
+            expect(history_chart.locator("[data-builder-signal]")).to_have_count(0)
+            expect(history_chart.locator("[data-actual-marker]")).to_have_count(1)
+            history_chart.get_by_role("combobox",name="Live run chart timeframe").select_option("60")
+            expect(history_chart.locator("[data-builder-signal]")).to_have_count(1)
             expect(page.locator("#advancedRunChart")).to_contain_text("Actual-fill position payoff")
             expect(page.locator("#advancedRunChart")).to_contain_text("Confirmed-fill exit review")
             expect(page.locator("#advancedRunChart")).to_contain_text("Condition evidence: complete same-session bars")
@@ -1779,6 +1848,30 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#runStreamChart [data-actual-marker]")).to_have_count(1)
             expect(page.locator("#runStreamChart [data-model-marker]")).to_have_count(0)
             expect(page.locator("#runStreamChart [data-actual-marker] title")).to_contain_text("Actual broker fill")
+            run_chart = page.locator("#runStreamChart")
+            style=run_chart.get_by_role("combobox",name="Chart style")
+            expect(style).to_be_visible()
+            assert style.evaluate("(s)=>Array.from(s.options).map(x=>x.text)")==[
+                "Candlestick","Line","OHLC Bar","Heikin-Ashi"]
+            expect(style).to_have_value("candlestick")
+            raw_chart_info=run_chart.locator(".gb-chart-info").inner_text()
+            for mode,shape in (("line","[data-close-line]"),("ohlc","[data-ohlc-bar]"),
+                               ("heikin_ashi","[data-heikin-ashi]"),("candlestick","[data-candle]")):
+                style.select_option(mode)
+                expect(run_chart.locator(shape)).to_have_count(1)
+                expect(run_chart.locator(".gb-chart-info")).to_have_text(raw_chart_info)
+                expect(run_chart.locator("[data-actual-marker] title")).to_contain_text("Premium ₹99")
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                if mode=="heikin_ashi":
+                    expect(run_chart.locator(".gb-chart-style-caption")).to_contain_text("Derived drawing only")
+                    expect(run_chart.locator("[data-candle]")).to_have_count(0)
+                else:expect(run_chart.locator(".gb-chart-style-caption")).to_be_hidden()
+            expect(run_chart.locator(".gb-chart-layers")).to_contain_text("Builder strategy signals · unavailable")
+            expect(run_chart.locator("[data-builder-signal]")).to_have_count(0)
+            run_chart.get_by_role("button",name="Fills / model markers").click()
+            expect(run_chart.locator("[data-actual-marker]")).to_have_count(0)
+            run_chart.get_by_role("button",name="Fills / model markers").click()
+            expect(run_chart.locator("[data-actual-marker]")).to_have_count(1)
             page.unroute("**/api/workspace/trading/stream/*",valid_live_stream)
             expect(page.locator("#advancedTradeActions")).to_be_hidden()
             page.route("**/api/workspace/trading/reconcile",live_reconcile_fixture)
@@ -2034,6 +2127,56 @@ def exercise_browser(pools,directory,root):
             page.get_by_role("button",name="Search derivative archive",exact=True).click()
             page.get_by_role("button",name="Inspect N50 nearest-month volume/OI proxy",exact=True).click()
             expect(page.locator("#derivativeIdentity")).to_contain_text("exact expiry and OHLC are not available")
+            if hasattr(auth,"workspace_chart_research"):
+                # Real signed-in API, account record, vault and production renderer.
+                # Only the in-memory observation cache and its clock are fixture data.
+                from datetime import datetime,timezone
+                browser_scope=page.evaluate("""async()=>{const b=(await api('/api/workspace/brokers')).items
+                 .find(x=>x.provider==='groww'&&x.account==='GROWWFIXTURE');
+                 await api('/api/workspace/brokers/token',{id:b.id,access_token:'browser-locally-seeded-observation-only'});
+                 await operational();return b.id;}""")
+                page.get_by_role("link",name="Charts",exact=True).click()
+                assert page.locator("#chartAccount").input_value()==browser_scope
+                first=int(datetime(2026,12,3,3,45,tzinfo=timezone.utc).timestamp()*1000)
+                def live_bar(i,price):
+                    return dict(source="groww_sdk_snapshot",segment="nse_cm",token="2885",interval_ms=60000,
+                                start_ms=first+i*60000,open=str(price),high=str(price+2),low=str(price-1),
+                                close=str(price+1),volume=None,execution_eligible=False)
+                live_rows=[live_bar(i,100+i) for i in range(72)]
+                stamp=live_rows[-1]["start_ms"]+61000
+                observation=dict(mode="market_window_observation",state="receiving",execution_eligible=False,
+                    instrument=["NSE","CASH","2885"],interval_seconds=60,
+                    chart=dict(generation=29,closed=live_rows,current=live_bar(72,800),
+                        last_observed_second=dict(live_bar(72,800),last_observed_ms=stamp),
+                        execution_eligible=False))
+                from unittest.mock import patch as chart_patch
+                with chart_patch.object(auth.chart_sessions,"snapshot",return_value=observation) as captured, chart_patch.object(
+                    auth.groww_sessions,"clock",return_value=datetime.fromtimestamp((stamp+100)/1000,timezone.utc)):
+                    page.evaluate("""async id=>drawChart(await api('/api/workspace/charts/groww/snapshot',{id}))""",browser_scope)
+                    live_chart=page.locator("#chartView")
+                    live_research=live_chart.get_by_role("button",name="GB AI research",exact=True)
+                    captured.assert_called_once()
+                    with page.expect_response(lambda r:r.url.endswith("/api/workspace/research/chart")) as pending:
+                        live_research.click()
+                    one=pending.value.json()
+                    assert pending.value.ok and one["timeframe_seconds"]==60 and one["generation"]==29
+                    assert one["instrument"]["account_id"]==browser_scope and one["bars"][-1]["close"]=="172"
+                    assert all(row["close"]!="801" for row in one["bars"]) and not one["execution_eligible"]
+                    expect(live_chart.locator(".gb-chart-layers summary")).to_contain_text("1m · closed above SMA20")
+                    expect(live_chart.locator("[data-ai-reading]")).to_have_count(1)
+                    with page.expect_response(lambda r:r.url.endswith("/api/workspace/research/chart")) as pending:
+                        page.locator("#chartInterval").select_option("180")
+                    three=pending.value.json()
+                    assert pending.value.ok and three["timeframe_seconds"]==180 and three["anchor_ms"]==one["anchor_ms"]
+                    assert one["engines"]["technical"]["metrics"]["sma20"]!=three["engines"]["technical"]["metrics"]["sma20"]
+                    assert three["engines"]["volume"]["state"]=="unavailable"
+                    expect(live_chart.locator(".gb-chart-layers summary")).to_contain_text("3m · closed above SMA20")
+                    expect(live_chart.locator("[data-ai-reading]")).to_have_count(1)
+                    assert not live_chart.locator("[data-builder-signal], [data-actual-marker]").count()
+                    page.evaluate("()=>clearChart()")
+                    expect(live_chart).to_be_empty()
+                page.evaluate("id=>api('/api/workspace/brokers/clear',{id})",browser_scope)
+                print("LIVE CHART AI BROWSER PASS: actual TLS account and exact 1m/3m API, forming candle excluded, no Builder/fill conflation",flush=True)
             assert "BROWSER" not in page.locator("#holdings").inner_text()
             assert not errors,errors
             logout()

@@ -71,6 +71,33 @@ p.disposed=true;
 assert.doesNotThrow(()=>p.update(null));
 """)
 
+    def test_chart_style_drawing_uses_raw_evidence_and_restarts_across_gaps(self):
+        self._desk_javascript(r"""
+const a=require('node:assert/strict'),s=60000,t=Date.parse('2025-09-08T09:15:00+05:30');
+const raw=Object.freeze([
+ Object.freeze({t,o:100,h:110,l:95,c:108,sessionKey:'one'}),
+ Object.freeze({t:t+s,o:108,h:115,l:99,c:101,sessionKey:'one'}),
+ Object.freeze({t:t+s*3,o:111,h:115,l:105,c:113,sessionKey:'one'}),
+ Object.freeze({t:t+s*4,o:120,h:121,l:115,c:116,sessionKey:'two'}),
+]);
+const before=JSON.stringify(raw),chart=Object.create(DeskCandleChart.prototype);
+Object.assign(chart,{displayStyle:'heikin_ashi',displayCache:null,bars:raw,step:s,identity:'run-a'});
+const ha=chart.drawingBars();
+a.deepEqual(ha.map(x=>[x.o,x.h,x.l,x.c]),[[104,110,95,103.25],[103.625,115,99,105.75],[112,115,105,111],[118,121,115,118]]);
+a.equal(chart.drawingBars(),ha);a.equal(JSON.stringify(raw),before);
+chart.identity='run-b';
+a.notEqual(chart.drawingBars(),ha);
+const scopeB=chart.drawingBars();chart.step=5*s;
+a.notEqual(chart.drawingBars(),scopeB);
+a.equal(chart.drawingBars()[1].o,104.5);
+chart.displayStyle='line';a.equal(chart.drawingBars(),raw);
+chart.displayStyle='ohlc';a.equal(chart.drawingBars(),raw);
+chart.displayStyle='heikin_ashi';chart.liveMotionSource={scope:'fixture'};
+a.equal(chart.liveMotionKey(raw.at(-1)),null);
+a.equal(deskAdjacent(raw[1],raw[2],s),false);
+a.equal(deskAdjacent(raw[2],raw[3],s),false);
+""")
+
 class Engine:
     def __init__(self):self.workers={};self.stuck=False
     def start_groww(self,key,revision,instruments,factory,**kwargs):

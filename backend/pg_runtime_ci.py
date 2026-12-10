@@ -1104,12 +1104,34 @@ def exercise_observed_orders(pools,u,v):
         _,_,_,fence=_saved_market_scope(c,u,hedge_run)
         bundle=dict(engine=gb,route=route,catalog=hc,samples={},spot_samples=None,
             dataset=hd,contracts=hcontracts)
+        # Capture the existing canonical rule evaluation on synthetic, complete
+        # authenticated feed input. Only the transport is substituted.
+        from gb_backend.execution.pg_order_lifecycle import read_live_builder_signals
+        issued=b"fixture-auth-generation"
+        captured_generation=hashlib.sha256(issued+hedge_run.bytes).hexdigest()
+        def prepare_fixture(*args,audit_market_scope):
+            minute=_minute(decision)
+            audit_market_scope.update(route=route,spot=catalog["NSE-NIFTY"],
+                route_generation=captured_generation,observed_minute=minute,
+                completed_minutes=list(range(minute-minute%1440+555,minute)))
+            return bundle,fence,minute
         with patch("gb_backend.execution.live_reconciliation.prepare_saved_live_bundle",
-                   return_value=(bundle,fence,_minute(decision))):
+                   side_effect=prepare_fixture):
             supervised=supervise_saved_live_run(host,u,hedge_run)
         assert supervised["state"]=="candidate_ready" and supervised["candidate_count"]==1,supervised
         assert supervised["live_orders_enabled"] is False
         assert read_live_run_state(c,u,hedge_run)["recorded_attempts"]==0
+        spot,signals=read_live_builder_signals(c,u,hedge_run,captured_generation,instrument=("NSE","CASH","1"))
+        assert spot["exchange_token"]=="1" and signals["state"]=="observed",signals
+        assert signals["events"] and all(e["kind"]=="entry_rule"
+            and e["bar_close_ms"]<=int(decision.timestamp()*1000) for e in signals["events"]),signals
+        assert read_live_builder_signals(c,u,hedge_run,"f"*64)[1]["state"]=="unavailable"
+        assert read_live_builder_signals(c,u,hedge_run,captured_generation,instrument=("NSE","CASH","2"))[1]["state"]=="unavailable"
+        assert read_chart(c,u,hedge_run)["markers"]==[]
+        from gb_backend.workspace.charts import ChartsMixin
+        host._paper_route_selection=lambda *args:("synthetic-account",b"envelope",issued,SimpleNamespace(access="fixture"),route)
+        assert ChartsMixin._run_observation_scope(host,c,u,hedge_run)[2]==("NSE","CASH","1")
+        print("LIVE BUILDER SIGNAL PG PASS: canonical closed candle, scoped route, no order/fill or Live activation")
         def next_action(when,limit=None,rows=None,spot=None,ds=None,contracts=None,selected_route=route):
             return reserve_next_saved_live_action(c,u,hedge_run,engine=gb,route=selected_route,now=when,
                 catalog=hc,samples=rows or {},spot_samples=spot,dataset=ds,contracts=contracts,

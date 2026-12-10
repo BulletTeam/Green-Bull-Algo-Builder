@@ -462,7 +462,7 @@ def evaluate_leg_trade(cs, xs, ct, j, te, day_end, lot, G, size_state, now, sq, 
                 risk=float(abs(raw_e - sl0) * qty) if sl0 is not None else None,
                 ret=float((exit_eff - entry_eff) * side / entry_eff * 100) if entry_eff else 0.0)
 
-def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=None):
+def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=None, closed_rule_observations=None):
     st = norm_settings(raw)
     G = st["general"]
     PM = G.get("chart") == "prem"
@@ -491,6 +491,17 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
         if ent is None and cs["trigger"]!="time":
             continue
         sg_ = case_entry_signals(G,cs,B,ent,delay=G["delay"]*int(D.base))
+        # Optional inert audit sink: capture the rule's completed candle before
+        # contract selection, fill delay, or a model/broker order can occur.
+        if (type(closed_rule_observations) is list and type(now) is int
+                and getattr(D,"_strict_paper",False) is True and int(D.base)==1):
+            eligible=np.flatnonzero(sg_ & B.coverage_complete & (B.day==now//1440)
+                                    & (B.anchor_end<=now) & (B.anchor_end==B.e)
+                                    & ((B.anchor_end-B.anchor_t)==B.tf))
+            for i in eligible[-128:]:
+                closed_rule_observations.append((ci,int(B.anchor_t[i]),int(B.anchor_end[i]),int(B.tf)))
+            del closed_rule_observations[:-128]
+
         ex = hit[1]
         xs = set(B.e[ex].tolist()) if ex is not None else set()
         (mcases if len(cs["legs"]) > 1 else cases).append((ci, cs, sg_, xs))

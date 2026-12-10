@@ -348,7 +348,7 @@ def confirmed_auto_hedge_specs(engine,cfg,plan,actual):
 
 
 def _review_initial_live_entry(c,owner,run_id,*,engine,dataset,route,contracts,now,
-                               basket_prefix=False,include_case_binding=False):
+                               basket_prefix=False,include_case_binding=False,closed_rule_observations=None):
     """Trusted host, read-only first-entry review for a stopped Live run.
 
     Dataset and catalog must be assembled by the exact authenticated feed,
@@ -416,7 +416,9 @@ def _review_initial_live_entry(c,owner,run_id,*,engine,dataset,route,contracts,n
                     or sorted(l["opt"] for l in cfg["legs"] if l["act"]=="SELL" and l["role"]=="core")!=["CE","PE"]):
                 return blocked("dynamic_basket_requires_fill_replay")
     try:
-        trades=engine.clean(engine.paper_eval(dataset,st,cutoff))
+        options=(dict(closed_rule_observations=closed_rule_observations)
+                 if type(closed_rule_observations) is list and st["general"]["chart"]=="spot" else {})
+        trades=engine.clean(engine.paper_eval(dataset,st,cutoff,**options))
         if not trades:return blocked("awaiting_entry_signal")
         if len(trades)!=1 or not trades[0]["open"] or trades[0]["entry_minute"]!=cutoff-1:
             return blocked("historical_or_competing_model_trade")
@@ -531,7 +533,7 @@ def _pin_initial_case_binding(c,owner,run_id,binding,receipt,plan=None):
 
 
 def reserve_initial_live_entry(c,owner,run_id,*,engine,dataset,route,contracts,now,
-                               limit_evidence,catalog):
+                               limit_evidence,catalog,closed_rule_observations=None):
     """Reserve only the next reviewed initial leg, never submit or infer fills.
 
     Single-leg behavior is unchanged. Fixed baskets pin the shared evaluator's
@@ -568,7 +570,8 @@ def reserve_initial_live_entry(c,owner,run_id,*,engine,dataset,route,contracts,n
         if minute!=plan["decision_minute"] or now<reserved_at:
             return blocked("basket_entry_window_expired")
     review=_review_initial_live_entry(c,owner,run_id,engine=engine,dataset=dataset,
-        route=route,contracts=contracts,now=now,basket_prefix=plan is not None,include_case_binding=True)
+        route=route,contracts=contracts,now=now,basket_prefix=plan is not None,include_case_binding=True,
+        closed_rule_observations=closed_rule_observations)
     if review["state"]!="initial_entry_signal_review":return review
     candidates=sorted(review["candidates"],key=lambda d:(d["side"]!="buy",d["candidate_id"]))
     binding=review["_case_binding"]

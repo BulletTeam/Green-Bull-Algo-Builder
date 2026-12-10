@@ -449,7 +449,7 @@ async function runStream(action,expected=null){
    clearRunStream();$('runStreamStatus').textContent='Observations stopped';return;
   }
   if(r.chart){
-   if(!runStreamRenderer)runStreamRenderer=new DeskCandleChart($('runStreamChart'));
+   if(!runStreamRenderer)runStreamRenderer=new DeskCandleChart($('runStreamChart'),{liveRunTimeframes:item.execution_mode==='live'});
    runStreamRenderer.update(r);
    const second=r.chart.last_observed_second;
    $('runStreamStatus').textContent='Observed only · '+(second?'1s O/H/L/C '+[second.open,second.high,second.low,second.close].join(' / '):'Waiting for observation')+
@@ -719,7 +719,7 @@ async function readRunChart(){
          h.expected_minutes<1||h.expected_minutes>375||h.missing_minutes<0||
          h.chart.closed.length+h.missing_minutes!==h.expected_minutes)
        throw Error('Unexpected actual run history scope');
-      if(!historyRenderer)historyRenderer=new DeskCandleChart(plot);
+      if(!historyRenderer)historyRenderer=new DeskCandleChart(plot,{liveRunTimeframes:true});
       historyRenderer.update(h);
       appendActualRunPayoff(payoff,h);
       appendConfirmedRunReview(payoff,h);

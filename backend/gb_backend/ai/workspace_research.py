@@ -393,3 +393,161 @@ def intraday_cycle_evidence(rows,calendar,segment):
                 observed_minutes=sum(x["observations"] for x in coverage),
                 method="Within reviewed session spans or explicitly unverified nominal spans; half-hour open-to-close distributions, exact contiguous same-span close-to-close horizons, source volume coverage. No gap filling or forecast.",
                 live=False,execution_eligible=False)
+
+
+# Same minute options as Desk chart; neither defaults to daily on missing data.
+CHART_RESEARCH_SECONDS = (60, 180, 300, 900, 1800, 3600)
+_CHART_MINUTE = 60000
+_CHART_DAY = 86400000
+_CHART_IST = 19800000
+_CHART_ENGINES = ('technical', 'structure', 'volume', 'volatility', 'fundamentals', 'cycles')
+
+
+def chart_research_selection(timeframe_seconds, window, anchor_ms):
+    if (type(timeframe_seconds) is not int or timeframe_seconds not in CHART_RESEARCH_SECONDS
+            or type(window) is not int or window not in (20,60,120)
+            or type(anchor_ms) is not int or not 946684800000<=anchor_ms<4102444800000
+            or anchor_ms % _CHART_MINUTE):
+        raise ValueError('invalid chart research selection')
+
+
+def _chart_session(row):
+    t=row['start_ms']
+    midnight=(t+_CHART_IST)//_CHART_DAY*_CHART_DAY-_CHART_IST
+    if row.get('calendar_known') is True:
+        start,end=row.get('session_start_ms'),row.get('session_end_ms')
+        if (type(start) is int and type(end) is int and not start%_CHART_MINUTE and not end%_CHART_MINUTE
+                and midnight<=start<=t<end<=midnight+_CHART_DAY):
+            return start,end,'reviewed'
+        return t,t+_CHART_MINUTE,'outside_reviewed_grid'
+    nominal=midnight+555*_CHART_MINUTE
+    return (midnight,nominal,'nominal_unknown') if t<nominal else (nominal,midnight+_CHART_DAY,'nominal_unknown')
+
+
+def _chart_candles(rows, seconds, anchor_ms, reviewed_days):
+    """No hole filling. Exact display bucket geometry, excluding open/incomplete buckets."""
+    if not isinstance(rows,list) or len(rows)>1000:
+        raise ValueError('invalid chart history bound')
+    step=seconds*1000
+    groups=[]
+    previous=0
+    for row in rows:
+        if not isinstance(row,dict):raise ValueError('invalid chart observation')
+        t=row.get('start_ms')
+        if type(t) is not int or t%_CHART_MINUTE or not max(previous+1,946684800000)<=t<=anchor_ms:
+            raise ValueError('invalid chart chronology')
+        previous=t
+        o,h,l,c=(gb_ai_quant._price(row.get(k)) for k in ('open','high','low','close'))
+        if not l<=min(o,c)<=max(o,c)<=h:raise ValueError('invalid chart OHLC')
+        v=row.get('volume')
+        if v is not None:
+            if (type(v) not in (str,int) or not str(v).isascii()
+                    or not str(v).isdecimal() or len(str(v))>19):
+                raise ValueError('invalid chart volume')
+            v=int(v)
+        begin,end,calendar=_chart_session(row)
+        start=begin+(t-begin)//step*step
+        close_at=min(start+step,end)
+        key=(start,begin,end,calendar)
+        if groups and groups[-1]['key']==key:
+            g=groups[-1]
+            g['high']=max(g['high'],h);g['low']=min(g['low'],l);g['close']=c
+            g['last']=t;g['count']+=1
+            g['volume']=None if g['volume'] is None or v is None else g['volume']+v
+        else:
+            groups.append(dict(key=key,start_ms=start,end_ms=close_at,first=t,last=t,count=1,
+                               open=o,high=h,low=l,close=c,volume=v))
+    complete=[g for g in groups if g['key'][3]!='outside_reviewed_grid' and
+              g['end_ms']<=anchor_ms+_CHART_MINUTE and g['first']==g['start_ms'] and
+              g['last']==g['end_ms']-_CHART_MINUTE and g['count']==(g['end_ms']-g['start_ms'])//_CHART_MINUTE]
+    def connects(a,b):
+        if a['end_ms']==b['start_ms']:return True
+        # Overnight/split-session price changes are not gaps only when both
+        # fully reviewed boundary sessions and all intervening dates are known.
+        _,_,a_close,a_review=a['key'];_,b_open,_,b_review=b['key']
+        if (a_review,b_review)!=('reviewed','reviewed') or a['end_ms']!=a_close or b['start_ms']!=b_open:
+            return False
+        day=lambda ms:datetime.fromtimestamp(ms/1000,ZoneInfo('Asia/Kolkata')).date()
+        first,last=day(a['start_ms']),day(b['start_ms'])
+        return (reviewed_days.get(first.isoformat())=='grid_observed'
+                and reviewed_days.get(last.isoformat())=='grid_observed'
+                and all(reviewed_days.get((first+timedelta(days=i)).isoformat())=='closed'
+                        for i in range(1,(last-first).days)))
+    chain=[]
+    for g in complete:
+        if chain and not connects(chain[-1],g):chain=[]
+        chain.append(g)
+    def code(g):
+        return {k:str(g[k]) for k in ('open','high','low','close')} | {
+            'start_ms':g['start_ms'],'end_ms':g['end_ms'],'observed_minutes':g['count'],
+            'calendar_state':g['key'][3],'volume':str(g['volume']) if g['volume'] is not None else None}
+    # If the latest nominally closed bucket itself was incomplete, earlier
+    # data may still be described but must not be presented as a current signal.
+    closed=[g for g in groups if g['end_ms']<=anchor_ms+_CHART_MINUTE]
+    last_closed_complete=bool(chain and closed and chain[-1] is closed[-1])
+    return [code(g) for g in chain],len(groups)-len(complete),last_closed_complete
+
+
+def chart_research(scope, rows=(), *, now_ms, source_time_ms=None, reviewed_days=None, reason=None):
+    """Bounded exact-timeframe technical evidence, never an order recommendation."""
+    from .research_evidence import canonical
+    seconds,window,anchor=scope['timeframe_seconds'],scope['window'],scope['anchor_ms']
+    chart_research_selection(seconds,window,anchor)
+    historical=scope['source']=='index_archive'
+    unavailable=lambda why:dict(state='unavailable',reason=why)
+    bars=[]
+    excluded=0
+    last_closed_complete=False
+    age=(now_ms-source_time_ms if type(source_time_ms) is int and source_time_ms<=now_ms else None)
+    stale=(not historical and reason is None and (age is None or age>2000))
+    if stale:reason='source_stale_or_missing'
+    if reason is None:
+        bars,excluded,last_closed_complete=_chart_candles(rows,seconds,anchor,reviewed_days or {})
+        bars=bars[-window:]
+        if not bars:reason='no_fully_observed_closed_candle'
+    n=len(bars)
+    calendar=bool(bars and all(x['calendar_state']=='reviewed' for x in bars))
+    quality=dict(bars_used=n,requested_bars=window,missing_volume_bars=sum(x['volume'] is None for x in bars),
+                 calendar_verified=calendar,provider_coverage_verified=False,source_age_ms=age,
+                 source_time_ms=source_time_ms,historical=historical,excluded_buckets=excluded,
+                 latest_closed_bucket_complete=last_closed_complete,
+                 reason=reason or ('closed_bucket_incomplete' if not last_closed_complete else
+                         'insufficient_window' if n<window else 'unreviewed_session' if not calendar else None))
+    eligible=bool(not reason and last_closed_complete and n>=window)
+    signal=dict(state='unavailable' if reason else 'insufficient',condition=None,candle_ms=None,
+                authority='read_only',basis='exact_closed_candles')
+    engines={k:unavailable(reason or 'insufficient_candles') for k in _CHART_ENGINES}
+    engines['fundamentals']=dict(state='unsupported',reason='no_candle_resolved_fundamental_observations')
+    engines['cycles']=dict(state='insufficient',reason='use_repeated_reviewed_sessions_for_cycle_inference')
+    if bars:
+        with localcontext() as ctx:
+            ctx.prec=48
+            metrics=summarize(bars,intraday=True)
+            quant=gb_ai_quant.features(bars,intraday=True)
+            trend=technical(bars,metrics,quant)
+            engines['technical']=dict(state='observed' if n>=20 else 'insufficient',
+                                      metrics=trend,observations=n)
+            engines['structure']=dict(state='observed' if n>=5 else 'insufficient',observations=n,
+                         swings=gb_ai_structure.swing_annotations(bars,intraday=True))
+            engines['volume']=dict(state='unavailable' if quality['missing_volume_bars']==n else
+                          'partial' if quality['missing_volume_bars'] else 'observed',
+                          reason='reported_volume_missing' if quality['missing_volume_bars'] else None,
+                          profile=volume_profile(bars),direction_groups=participation(bars))
+            engines['volatility']=dict(state='observed' if n>=21 else 'insufficient',
+                       metrics=risk_metrics(bars),range_ratio10_50=quant['true_range_ratio10_50'],
+                       annualized=False,implied_volatility=None)
+        if eligible and n>=21 and trend['breakout']:
+            signal.update(state='observed_condition',condition=trend['breakout'].replace(' ','_'),
+                          candle_ms=bars[-1]['start_ms'],metric='prior20_range',
+                          prior20_low=trend['prior20_low'],prior20_high=trend['prior20_high'])
+        elif eligible and trend['sma20'] is not None:
+            close,ma=D(bars[-1]['close']),D(trend['sma20'])
+            signal.update(state='observed_condition',condition='above_sma20' if close>ma else
+                          'below_sma20' if close<ma else 'at_sma20',candle_ms=bars[-1]['start_ms'],
+                          metric='sma20',reference=trend['sma20'])
+    result={**scope,'state':'stale' if stale or reason in ('chart_anchor_changed','chart_generation_changed',
+             'source_stale_or_missing') else 'unavailable' if reason else 'partial' if quality['reason'] or not historical else 'observed',
+            'quality':quality,'engines':engines,'bars':bars,'signal':signal,
+            'live':False,'execution_eligible':False,'live_orders_enabled':False}
+    result['evidence_sha256']=canonical(result)[1]
+    return result

@@ -60,6 +60,35 @@ def exercise_minutes(pools,root):
     assert not cycles["live"] and not cycles["execution_eligible"]
     assert len(cycles["horizons"])==10
     print("INTRADAY RESEARCH PASS: full archive buckets, contiguous horizons and reviewed/unknown calendar coverage",flush=True)
+    # Same actual canonical archive and authenticated HTTPS entry point the
+    # selected chart uses. Inputs are read from disposable PG, never a broker.
+    from pg_identity import PgIdentity
+    from desk_identity_api import create_app
+    from starlette.testclient import TestClient
+    auth=PgIdentity(pools["identity"],pools["workspace"],pools["account"],None,pools["reader"])
+    origin="https://desk.example"
+    path_ai="/api/workspace/research/chart"
+    body_ai=dict(source="index_archive",instrument={"symbol":"N50","days":5},generation=None,
+                 anchor_ms=r["chart_minutes"][-1]["start_ms"],timeframe_seconds=180,window=20)
+    # Other suites deliberately exercise login-throttling in this same disposable DB.
+    # Reset only fixture counters before opening a separate browser session here.
+    with pools["identity"].transaction() as c:c.execute(text("DELETE FROM gb_identity.attempts"))
+    with TestClient(create_app(None,origin,auth=auth),base_url=origin,headers={"Origin":origin}) as browser:
+        assert browser.post(path_ai,json=body_ai).status_code==401
+        signed=browser.post("/api/auth/login",json={"username":"alice","password":"ci-fixture-password-123"})
+        assert signed.status_code==200,signed.text
+        response=browser.post(path_ai,json=body_ai)
+        assert response.status_code==200,response.text
+        ai=response.json()
+        assert ai["source_detail"]=="legacy_gb_spot" and ai["quality"]["historical"]
+        assert len(ai["bars"])==20 and all(i["observed_minutes"]==3 for i in ai["bars"])
+        assert ai["bars"][-1]["close"]==r["chart_minutes"][-1]["close"] and ai["engines"]["technical"]["metrics"]["sma20"]=="24000.0000",ai["bars"][-1]
+        assert ai["live"] is False and ai["execution_eligible"] is False and ai["live_orders_enabled"] is False
+        stale=browser.post(path_ai,json=dict(body_ai,anchor_ms=body_ai["anchor_ms"]-60000)).json()
+        assert stale["state"]=="stale" and stale["quality"]["reason"]=="chart_anchor_changed" and stale["bars"]==[]
+        assert browser.post(path_ai,json=dict(body_ai,timeframe_seconds=86400)).status_code==400
+    print("EXACT TIMEFRAME RESEARCH PG PASS: session-bound HTTPS, canonical archive minutes and no daily fallback",flush=True)
+
     stress=r["stress_replay"]
     assert stress["samples"]==480 and stress["counts"]["normal"]==480
     assert not stress["live"] and not stress["execution_eligible"] and not stress["events"]

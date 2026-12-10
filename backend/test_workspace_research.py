@@ -217,3 +217,187 @@ class WorkspaceResearchTests(unittest.TestCase):
         self.assertEqual((change["current_candidates"],change["prior_candidates"]),(1,1))
         self.assertEqual(canonical(out),canonical(report(list(reversed(facts)))))
         self.assertTrue(all(x["kind"]=="acquisition" for x in out["recent_events"]))
+
+
+class ExactChartResearchTests(unittest.TestCase):
+    START=1796874300000 # one minute-aligned timestamp; resolved to an IST session below
+
+    def rows(self,n=72,*,reviewed=True):
+        start=self.START
+        start=((start+19800000)//86400000)*86400000-19800000+555*60000
+        return [dict(start_ms=start+i*60000,open=str(100+i),high=str(102+i),low=str(99+i),
+                     close=str(101+i),volume=str(i) if i%11 else None,calendar_known=reviewed,
+                     session_start_ms=start if reviewed else None,session_end_ms=start+375*60000 if reviewed else None)
+                for i in range(n)]
+
+    def scope(self,rows,*,seconds=180,window=20,source='index_archive'):
+        return dict(source=source,instrument={'symbol':'N50','days':5},timeframe_seconds=seconds,
+                    window=window,anchor_ms=rows[-1]['start_ms'],generation=None)
+
+    def test_same_minutes_different_timeframe_exact_ohlc_and_independent_engines(self):
+        from gb_backend.ai.workspace_research import chart_research
+        from gb_backend.ai.research_evidence import canonical
+        rows=self.rows()
+        stamp=rows[-1]['start_ms']+60000
+        a=chart_research(self.scope(rows),rows,now_ms=stamp+30*86400000,source_time_ms=stamp)
+        b=chart_research(self.scope(rows,seconds=60),rows,now_ms=stamp+30*86400000,source_time_ms=stamp)
+        self.assertEqual((a['state'],b['state']),('observed','observed'))
+        self.assertNotEqual(a['engines']['technical']['metrics']['sma20'],b['engines']['technical']['metrics']['sma20'])
+        self.assertEqual(a['bars'][-1]['open'],rows[-3]['open'])
+        self.assertEqual(a['bars'][-1]['high'],rows[-1]['high'])
+        self.assertEqual(a['bars'][-1]['close'],rows[-1]['close'])
+        self.assertEqual(a['bars'][-1]['observed_minutes'],3)
+        self.assertEqual(a['signal']['candle_ms'],rows[-3]['start_ms'])
+        self.assertEqual(a['signal']['authority'],'read_only')
+        self.assertTrue(a['quality']['historical'])
+        self.assertEqual(a['engines']['volume']['state'],'partial')
+        self.assertEqual(a['engines']['fundamentals']['state'],'unsupported')
+        self.assertEqual(a['engines']['cycles']['state'],'insufficient')
+        self.assertEqual(a['engines']['volatility']['state'],'insufficient')
+        self.assertEqual(a['engines']['structure']['state'],'observed')
+        for result in (a,b):
+            receipt=dict(result)
+            self.assertEqual(receipt.pop('evidence_sha256'),canonical(receipt)[1])
+            self.assertFalse(result['execution_eligible'] or result['live_orders_enabled'] or result['live'])
+
+    def test_gap_open_bucket_and_unknown_volume_are_not_repaired(self):
+        from gb_backend.ai.workspace_research import chart_research
+        rows=[dict(r,volume=None) for r in self.rows(74)]
+        scope=self.scope(rows)
+        result=chart_research(scope,rows[:58]+rows[59:],now_ms=scope['anchor_ms']+60000)
+        self.assertEqual(result['state'],'partial')
+        self.assertEqual(result['quality']['bars_used'],4)
+        self.assertEqual(result['quality']['excluded_buckets'],2)
+        self.assertEqual(result['bars'][-1]['start_ms'],rows[69]['start_ms'])
+        self.assertEqual(result['engines']['volume']['state'],'unavailable')
+        self.assertIsNone(result['signal']['condition'])
+        self.assertTrue(all(r['volume'] is None for r in result['bars']))
+        closed_missing=chart_research(scope,rows[:70]+rows[71:],now_ms=scope['anchor_ms']+60000)
+        self.assertFalse(closed_missing['quality']['latest_closed_bucket_complete'])
+        self.assertIsNone(closed_missing['signal']['condition'])
+
+    def test_stale_and_future_live_evidence_never_returns_engine_values(self):
+        from gb_backend.ai.workspace_research import chart_research
+        rows=self.rows(reviewed=False)
+        scope=self.scope(rows,source='groww_chart')
+        stamp=scope['anchor_ms']+60000
+        for bad in (None,stamp-2001,stamp+1):
+            result=chart_research(scope,rows,now_ms=stamp,source_time_ms=bad)
+            self.assertEqual(result['state'],'stale')
+            self.assertEqual(result['bars'],[])
+            self.assertIsNone(result['signal']['condition'])
+        result=chart_research(scope,rows,now_ms=stamp,source_time_ms=stamp)
+        self.assertEqual(result['state'],'partial')
+        self.assertFalse(result['quality']['calendar_verified'])
+        self.assertTrue(result['quality']['latest_closed_bucket_complete'])
+
+    def test_no_daily_substitution_and_strict_selection(self):
+        from gb_backend.ai.workspace_research import chart_research
+        rows=self.rows()
+        scope=self.scope(rows)
+        for wrong in (dict(scope,timeframe_seconds=86400),dict(scope,anchor_ms=True),
+                      dict(scope,timeframe_seconds=180.0),dict(scope,window=5)):
+            with self.assertRaises(ValueError):
+                chart_research(wrong,rows,now_ms=scope['anchor_ms'])
+        result=chart_research(scope,now_ms=scope['anchor_ms'],reason='archive_empty')
+        self.assertEqual(result['state'],'unavailable')
+        self.assertEqual(result['timeframe_seconds'],180)
+        self.assertEqual(result['bars'],[])
+
+    def test_live_backend_requires_exact_identity_generation_and_existing_lease(self):
+        from contextlib import nullcontext
+        from datetime import datetime,timezone
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from uuid import uuid4
+        from desk_auth import Denied
+        from gb_backend.database.pg_market import MarketMixin
+        rows=self.rows(reviewed=False)
+        chart_scope=dict(source='groww_chart',instrument=dict(account_id=str(uuid4()),
+                     exchange='NSE',segment='FNO',exchange_token='2885'),timeframe_seconds=180,
+                     anchor_ms=rows[-1]['start_ms'],generation=4,window=20)
+        owner=uuid4()
+        anchor=chart_scope['anchor_ms']
+        stamp=anchor+61000
+        rows=[dict(row,source='groww_sdk_snapshot',segment='nse_fo',token='2885',interval_ms=60000,
+                   execution_eligible=False,volume=None) for row in rows]
+        snapshot=dict(state='receiving',mode='market_window_observation',
+                      instrument=['NSE','FNO','2885'],interval_seconds=60,
+                      chart=dict(generation=4,closed=rows,
+                                 current=dict(rows[-1],start_ms=anchor+60000),
+                                 last_observed_second=dict(rows[-1],last_observed_ms=stamp)))
+        mock=Mock(return_value=snapshot)
+        host=SimpleNamespace(
+            workspace=lambda token:nullcontext(("fixture transaction",owner)),
+            _chart_account=Mock(return_value=dict(groww_session=b'lease',envelope=b'fixture')),
+            groww_sessions=SimpleNamespace(clock=lambda:datetime.fromtimestamp((stamp+150)/1000,timezone.utc),
+                                           revision=Mock(return_value='lease-revision')),
+            chart_sessions=SimpleNamespace(snapshot=mock),
+            instrument_research=Mock(side_effect=AssertionError('unexpected daily fallback')))
+        def run(body):return MarketMixin.workspace_chart_research(host,'session',body)
+        out=run(chart_scope)
+        self.assertEqual(out['source_detail'],'groww_sdk_snapshot')
+        self.assertEqual(out['signal']['state'],'observed_condition')
+        self.assertEqual(out['engines']['volume']['state'],'unavailable')
+        self.assertEqual(out['quality']['source_age_ms'],150)
+        self.assertFalse(out['quality']['historical'])
+        key,revision=mock.call_args.args
+        self.assertEqual((key.owner,str(key.account),key.provider,revision),
+                         (owner,chart_scope['instrument']['account_id'],'groww','lease-revision'))
+        self.assertEqual(run(dict(chart_scope,generation=3))['quality']['reason'],'chart_generation_changed')
+        self.assertEqual(run(dict(chart_scope,anchor_ms=anchor-60000))['quality']['reason'],'chart_anchor_changed')
+        self.assertEqual(run(dict(chart_scope,instrument=dict(chart_scope['instrument'],exchange_token='2886')))['quality']['reason'],'different_chart_scope')
+        with self.assertRaises(ValueError):
+            run(dict(chart_scope,instrument=dict(chart_scope['instrument'],exchange='nse')))
+        snapshot['chart']['closed'][-1]['token']='8888'
+        self.assertEqual(run(chart_scope)['quality']['reason'],'unverified_chart_observation')
+        host._chart_account.return_value=None
+        mock.reset_mock()
+        with self.assertRaises(Denied):
+            run(chart_scope)
+        mock.assert_not_called()
+        host.instrument_research.assert_not_called()
+
+    def test_pinned_run_research_never_uses_ordinary_account_lease(self):
+        from contextlib import nullcontext
+        from datetime import datetime,timezone
+        from types import SimpleNamespace
+        from unittest.mock import Mock,patch
+        from uuid import uuid4
+        from desk_auth import Denied
+        from gb_backend.database.pg_market import MarketMixin
+        from gb_backend.market_data.dedicated_feed_worker import FeedKey
+        owner,run,account=uuid4(),uuid4(),uuid4()
+        rows=self.rows(reviewed=False)
+        anchor=rows[-1]['start_ms'];stamp=anchor+61000
+        rows=[dict(r,source='groww_sdk_snapshot',segment='nse_cm',token='2885',interval_ms=60000,
+                   execution_eligible=False,volume=None) for r in rows]
+        chart=dict(generation=7,closed=rows,current=dict(rows[-1],start_ms=anchor+60000),
+                   last_observed_second=dict(rows[-1],last_observed_ms=stamp))
+        scoped=Mock(return_value=(FeedKey(owner,account,'groww'),'run-lease',('NSE','CASH','2885'),None,None,None))
+        snapshot=Mock(return_value=dict(state='receiving',mode='strategy_run_observation',
+                      instrument=['NSE','CASH','2885'],interval_seconds=60,chart=chart))
+        host=SimpleNamespace(workspace=lambda token:nullcontext(('real scope',owner)),
+                 _run_observation_scope=scoped,_chart_account=Mock(side_effect=AssertionError('wrong lease lookup')),
+                 groww_sessions=SimpleNamespace(clock=lambda:datetime.fromtimestamp((stamp+100)/1000,timezone.utc)),
+                 chart_sessions=SimpleNamespace(snapshot=snapshot))
+        scope=dict(source='strategy_run_chart',instrument=dict(run_id=str(run),exchange='NSE',
+                    segment='CASH',exchange_token='2885'),generation=7,anchor_ms=anchor,window=20,timeframe_seconds=180)
+        with patch('gb_backend.database.pg_market.q') as query:
+            query.return_value.scalar.return_value=1
+            out=MarketMixin.workspace_chart_research(host,'signed',scope)
+            self.assertEqual(out['signal']['state'],'observed_condition')
+            self.assertEqual(out['source'],'strategy_run_chart')
+            self.assertEqual(query.call_args.kwargs,dict(u=owner,r=run))
+            scoped.assert_called_once_with('real scope',owner,run)
+            snapshot.assert_called_once_with(FeedKey(owner,account,'groww'),'run-lease')
+            snapshot.reset_mock()
+            wrong=dict(scope,instrument=dict(scope['instrument'],exchange_token='8'))
+            self.assertEqual(MarketMixin.workspace_chart_research(host,'signed',wrong)['quality']['reason'],'different_chart_scope')
+            snapshot.assert_not_called()
+            scoped.reset_mock()
+            query.return_value.scalar.return_value=None
+            with self.assertRaises(Denied):MarketMixin.workspace_chart_research(host,'signed',scope)
+            scoped.assert_not_called()
+            snapshot.assert_not_called()
+        host._chart_account.assert_not_called()

@@ -53,7 +53,7 @@ def _saved_action_scope(c,owner,run_id,route):
 
 def reserve_next_saved_live_action(c,owner,run_id,*,engine,route,now,catalog,
                                    samples,spot_samples=None,dataset=None,contracts=None,
-                                   limit_evidence=None):
+                                   limit_evidence=None,closed_rule_observations=None):
     """Trusted-host next-action coordination for the existing stopped run ledger.
 
     Empty limit evidence previews the exact candidate without a reservation.
@@ -93,7 +93,7 @@ def reserve_next_saved_live_action(c,owner,run_id,*,engine,route,now,catalog,
     if not state["recorded_attempts"] or initial is not None and len(state["legs"])<expected:
         if dataset is None or contracts is None:return result("entry_dataset_required")
         return reserve_initial_live_entry(c,owner,run_id,engine=engine,dataset=dataset,
-            route=route,contracts=contracts,**common)
+            route=route,contracts=contracts,closed_rule_observations=closed_rule_observations,**common)
     roll=snap.get("_first_basket_roll")
     if roll and not any(l["leg_id"]==roll["replacement_leg_id"] for l in state["legs"]):
         # A pinned close must be terminal before its original replacement.
@@ -255,7 +255,7 @@ def register_saved_live_supervisor(auth,owner,run_id,*,strategy_id,strategy_revi
             session_day=session_day.isoformat(),active=active)
 
 
-def prepare_saved_live_bundle(auth,owner,run_id,now):
+def prepare_saved_live_bundle(auth,owner,run_id,now,*,audit_market_scope=None):
     """Build a complete same-minute input with the very same Paper feed and builder.
 
     The original route, warmup digest, historical contracts and session must
@@ -321,6 +321,14 @@ def prepare_saved_live_bundle(auth,owner,run_id,now):
         latest,_,_,current=_saved_market_scope(c,owner,run_id)
         if latest!=row or current!=fence:raise Denied("execution_evidence_changed")
         if _bound_live_data(auth,c,owner,row["route_binding"])!=binding:raise Denied("stale_or_missing")
+    if type(audit_market_scope) is dict and st["general"]["chart"]=="spot":
+        from hashlib import sha256
+        try:instrument=feed.spot_identity()
+        except (AttributeError,ValueError,KeyError,TypeError):instrument=None
+        if isinstance(instrument,dict) and isinstance(issued,bytes):
+            audit_market_scope.update(route=row["route_binding"],spot=instrument,
+                                      route_generation=sha256(issued+run_id.bytes).hexdigest(),
+                                      observed_minute=minute,completed_minutes=expected)
     return dict(engine=engine,route=row["route_binding"],catalog=feed.catalog,
         samples=samples,spot_samples=spot,dataset=dataset,contracts=feed.mapping["options"]),fence,minute
 
@@ -346,8 +354,9 @@ def supervise_saved_live_run(auth,owner,run_id):
         attempt=UUID(state["pending_bindings"][0])
         auth.reconcile_saved_live_attempt(owner,run_id,attempt)
         return dict(base,state="pending_reconciliation_observed")
+    audit_market_scope={}
     try:
-        bundle,sampled,sample_minute=prepare_saved_live_bundle(auth,owner,run_id,now)
+        bundle,sampled,sample_minute=prepare_saved_live_bundle(auth,owner,run_id,now,audit_market_scope=audit_market_scope)
     except Denied as exc:
         decision=str(exc)
         if decision not in ("outside_regular_session","saved_revision_unavailable","session_changed",
@@ -366,17 +375,20 @@ def supervise_saved_live_run(auth,owner,run_id):
         if latest!=row or version!=fence:return dict(base,state="execution_evidence_changed")
         if after<now or after.astimezone(IST).date().isoformat()!=state["session_day"]:
             return dict(base,state="session_changed")
-        count=0
+        count=0;closed_rules=[]
         if bundle is not None:
             if sampled!=fence or _minute(after)!=sample_minute:
                 return dict(base,state="decision_window_changed")
-            action=reserve_next_saved_live_action(c,owner,run_id,now=after,**bundle)
+            action=reserve_next_saved_live_action(c,owner,run_id,now=after,
+                closed_rule_observations=closed_rules if audit_market_scope else None,**bundle)
             if action["state"]=="reserved_for_review":
                 raise ValueError("read-only supervisor cannot reserve an order")
             count=int(action["state"]=="fresh_execution_limit_required" and isinstance(action.get("candidate"),dict))
             decision="candidate_ready" if count else action["state"]
         review=dict(base,account_id=current["account_id"],session_day=current["session_day"],
             state=decision,reviewed_at=after.isoformat(),candidates=[{} for _ in range(count)])
+        if audit_market_scope and closed_rules:
+            review["_builder_signal_audit"]=dict(audit_market_scope,events=[list(e) for e in closed_rules])
         # Optional actual execution-account preflight runs outside owner lock.
         # Never persist quote prices, margins, or a reservation in this cycle.
         candidate=action.get("candidate") if bundle is not None and count else None

@@ -9,7 +9,7 @@ def _mean(values):
     return sum(values)/len(values)
 
 
-def _validated_ohlc(rows):
+def _validated_ohlc(rows,*,intraday=False):
     """One observation contract for the summary and chart indicators."""
     if not isinstance(rows,(list,tuple)) or len(rows)>MAX_BARS:
         raise ValueError('invalid bar history bound')
@@ -17,9 +17,15 @@ def _validated_ohlc(rows):
     closes=[];highs=[];lows=[]
     for row in rows:
         try:
-            raw_day=row['day']
-            day=date.fromisoformat(raw_day)
-            if day.isoformat()!=raw_day or previous is not None and day<=previous:
+            if intraday:
+                day=row['start_ms']
+                if type(day) is not int or day<946684800000 or day%60000:
+                    raise ValueError('invalid candle timestamp')
+            else:
+                raw_day=row['day']
+                day=date.fromisoformat(raw_day)
+                if day.isoformat()!=raw_day:raise ValueError('invalid day')
+            if previous is not None and day<=previous:
                 raise ValueError('invalid day order')
             o,h,l,c=(Decimal(str(row[k])) for k in ('open','high','low','close'))
         except (InvalidOperation,KeyError,TypeError) as exc:
@@ -43,8 +49,8 @@ def chart_sma_series(rows):
     return result
 
 
-def summarize(rows):
-    closes,highs,lows=_validated_ohlc(rows)
+def summarize(rows,*,intraday=False):
+    closes,highs,lows=_validated_ohlc(rows,intraday=intraday)
     def fmt(n):
         return format(n.quantize(Decimal('0.0001')), 'f') if n is not None else None
     with localcontext() as ctx:
