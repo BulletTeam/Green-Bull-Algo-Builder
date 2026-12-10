@@ -178,6 +178,72 @@ class PgIdentity(WorkspaceMixin,MarketMixin,AttachmentMixin):
             if row is None:raise Denied("not_found")
         return dict(event_id=event_id,read_at=row["read_at"].isoformat() if row["read_at"] else None)
 
+    NOTICE_CATEGORIES=("strategy","order","system","market")
+
+    def notice_preferences(self,token):
+        """Owner-scoped. Critical notices ignore every preference; disclosed here."""
+        with self.workspace(token) as (c,owner):
+            prefs={r["category"]:r["enabled"] for r in query(c,"SELECT category,enabled FROM gb_private.notice_preferences WHERE owner_id=:u",u=owner).mappings()}
+            quiet=query(c,"SELECT start_minute,end_minute,tz FROM gb_private.notice_quiet_hours WHERE owner_id=:u",u=owner).mappings().first()
+        return dict(categories=[dict(category=k,enabled=prefs.get(k,True)) for k in self.NOTICE_CATEGORIES],
+                    quiet_hours=dict(quiet) if quiet else None,critical_always_delivered=True,
+                    channels=dict(in_app="available",android_background="requires_permission_and_signed_in_session",external="builder_profile_only"))
+
+    def save_notice_preference(self,token,body):
+        category,enabled=body["category"],body["enabled"]
+        if category not in self.NOTICE_CATEGORIES or type(enabled) is not bool:raise ValueError("invalid notice preference")
+        with self.workspace(token) as (c,owner):
+            query(c,"""INSERT INTO gb_private.notice_preferences(owner_id,category,enabled) VALUES(:u,:c,:e)
+                ON CONFLICT(owner_id,category) DO UPDATE SET enabled=excluded.enabled""",u=owner,c=category,e=enabled)
+        return dict(category=category,enabled=enabled)
+
+    def save_quiet_hours(self,token,body):
+        start,end=body["start_minute"],body["end_minute"]
+        if start is None and end is None:
+            with self.workspace(token) as (c,owner):
+                query(c,"DELETE FROM gb_private.notice_quiet_hours WHERE owner_id=:u",u=owner)
+            return dict(quiet_hours=None)
+        for v in (start,end):
+            if type(v) is not int or not 0<=v<=1439:raise ValueError("invalid quiet hours")
+        if start==end:raise ValueError("invalid quiet hours")
+        with self.workspace(token) as (c,owner):
+            query(c,"""INSERT INTO gb_private.notice_quiet_hours(owner_id,start_minute,end_minute) VALUES(:u,:s,:e)
+                ON CONFLICT(owner_id) DO UPDATE SET start_minute=excluded.start_minute,end_minute=excluded.end_minute""",u=owner,s=start,e=end)
+        return dict(quiet_hours=dict(start_minute=start,end_minute=end,tz="Asia/Kolkata"))
+
+    def announcements(self,token):
+        with self.identity.transaction() as c:
+            self.principal(c,token)
+            rows=query(c,"""SELECT announcement_id,message,severity,created_at,expires_at FROM gb_identity.announcements
+                WHERE withdrawn_at IS NULL AND (expires_at IS NULL OR expires_at>clock_timestamp())
+                ORDER BY created_at DESC LIMIT 20""").mappings().all()
+        return dict(items=[dict(id=str(r["announcement_id"]),message=r["message"],severity=r["severity"],
+                    created_at=r["created_at"].isoformat(),expires_at=r["expires_at"].isoformat() if r["expires_at"] else None) for r in rows])
+
+    def announcement_create(self,token,body):
+        message,severity,hours=body["message"],body["severity"],body["expires_hours"]
+        if not isinstance(message,str) or not 1<=len(message.strip())<=500 or severity not in ("info","warning"):
+            raise ValueError("invalid announcement")
+        if hours is not None and (type(hours) is not int or not 1<=hours<=720):raise ValueError("invalid announcement")
+        with self.mutate() as c:
+            actor=self.principal(c,token)
+            if actor["role"]!="owner":raise Denied("forbidden")
+            ident=uuid.uuid4()
+            query(c,"""INSERT INTO gb_identity.announcements(announcement_id,created_by,message,severity,expires_at)
+                VALUES(:i,:u,:m,:s,CASE WHEN CAST(:h AS integer) IS NULL THEN NULL ELSE clock_timestamp()+make_interval(hours=>CAST(:h AS integer)) END)""",
+                i=ident,u=uuid.UUID(actor["uid"]),m=message.strip(),s=severity,h=hours)
+        return dict(id=str(ident))
+
+    def announcement_withdraw(self,token,body):
+        if not isinstance(body["announcement_id"],str):raise ValueError("invalid announcement")
+        ident=uuid.UUID(body["announcement_id"])
+        with self.mutate() as c:
+            if self.principal(c,token)["role"]!="owner":raise Denied("forbidden")
+            done=query(c,"""UPDATE gb_identity.announcements SET withdrawn_at=clock_timestamp()
+                WHERE announcement_id=:i AND withdrawn_at IS NULL RETURNING 1""",i=ident).scalar()
+            if done is None:raise Denied("not_found")
+        return dict(id=str(ident),withdrawn=True)
+
     def me(self,token):
         with self.identity.transaction() as c:return public(self.principal(c,token))
 

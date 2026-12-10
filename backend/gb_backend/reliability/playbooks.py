@@ -155,3 +155,29 @@ class PlaybookRunner:
         if book.reconcile is not None and book.reconcile(target, ctx) is not True:
             failed.append("reconciliation_failed")
         return failed + invariant_failures(ctx, self._clock())
+
+
+_NOTICE_SEVERITY = {"escalated": "critical", "isolated": "warning", "circuit_open": "warning",
+                    "rolled_back": "warning", "disabled": "info", "recovered": "info"}
+
+
+def to_admin_notice(entry):
+    """Redacted, deterministic admin notice (category 'system') for one audit entry.
+
+    Only the playbook name, outcome and attempt count are used: never targets,
+    exception text, evidence or credentials. event_id is stable per (playbook,
+    outcome, audit time) so a re-delivered entry cannot create a duplicate notice.
+    Returns None for outcomes that need no admin attention ('busy').
+    """
+    outcome = entry.get("outcome")
+    if outcome not in _NOTICE_SEVERITY:
+        return None
+    name = entry["playbook"]
+    if name not in APPROVED:
+        raise ValueError("playbook not approved")
+    attempts = entry.get("attempts", 0)
+    return dict(event_id="playbook:%s:%s:%d" % (name, outcome, int(entry["at"])),
+                category="system", severity=_NOTICE_SEVERITY[outcome],
+                execution_mode="informational",
+                message="Recovery %s: %s (%d attempt%s)" % (outcome.replace("_", " "), name.replace("_", " "),
+                                                         attempts, "" if attempts == 1 else "s"))

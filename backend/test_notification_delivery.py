@@ -108,6 +108,44 @@ class AndroidDelivery(unittest.TestCase):
         self.assertIn("লক স্ক্রিনে কোনো ট্রেডিং তথ্য দেখায় না", DART)
 
 
+class DeskWiring(unittest.TestCase):
+    API = (ROOT / "backend" / "gb_backend" / "web" / "desk_identity_api.py").read_text(encoding="utf-8")
+    IDENT = (ROOT / "backend" / "gb_backend" / "database" / "pg_identity.py").read_text(encoding="utf-8")
+    MARK = (ROOT / "backend" / "gb_backend" / "web" / "desk" / "markup.py").read_text(encoding="utf-8")
+    CLIENT = (ROOT / "backend" / "gb_backend" / "web" / "desk" / "client.py").read_text(encoding="utf-8")
+
+    def test_every_route_has_a_backend_method(self):
+        for route, method in [("/api/workspace/notifications/preferences", "notice_preferences"),
+                              ("/api/workspace/notifications/preferences/save", "save_notice_preference"),
+                              ("/api/workspace/notifications/quiet-hours/save", "save_quiet_hours"),
+                              ("/api/announcements", "announcements"),
+                              ("/api/admin/announcements/create", "announcement_create"),
+                              ("/api/admin/announcements/withdraw", "announcement_withdraw"),
+                              ("/api/workspace/stress/policies", "stress_policies"),
+                              ("/api/workspace/stress/policies/save", "save_stress_policy")]:
+            self.assertIn(route, self.API)
+            self.assertIn("def " + method, self.IDENT + (ROOT / "backend" / "gb_backend" / "workspace" / "execution.py").read_text(encoding="utf-8"))
+
+    def test_announcement_writes_are_owner_only_and_validated(self):
+        self.assertEqual(self.IDENT.count('if actor["role"]!="owner":raise Denied("forbidden")') >= 1, True)
+        self.assertIn("1<=len(message.strip())<=500", self.IDENT)
+        self.assertIn("1<=hours<=720", self.IDENT)
+
+    def test_quiet_hours_validation_rejects_equal_or_out_of_range(self):
+        self.assertIn("if start==end:raise ValueError", self.IDENT)
+        self.assertIn("0<=v<=1439", self.IDENT)
+
+    def test_ui_controls_exist_and_every_element_id_is_defined(self):
+        for ident in ("noticeCategories", "quietStart", "quietEnd", "quietSave", "quietClear", "noticePrefStatus",
+                      "announcementItems", "announceForm", "stressPolicies", "noticePrefs"):
+            self.assertIn('id="%s"' % ident, self.MARK)
+            self.assertIn("$('%s')" % ident, self.CLIENT)
+
+    def test_ui_states_critical_is_never_suppressed(self):
+        self.assertIn("Critical notices ignore every preference", self.MARK)
+        self.assertIn("Default is alert-only", self.MARK)
+
+
 def load_store_alerts():
     import json, os, threading, time
     code = (ROOT / "builder" / "src_py" / "97d_store_alerts.py").read_text(encoding="utf-8")
