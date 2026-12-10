@@ -81,4 +81,28 @@ s.checkpoint(o,r,lease,47); os._exit(23)
         public=Path(self.path)/'public';public.mkdir();public.chmod(0o755)
         with self.assertRaises(PermissionError):StrategyRecovery(public)
 
+
+    def test_recovery_version_conflict_preserves_other_owner_and_run(self):
+        other,other_run=uuid4(),uuid4()
+        with StrategyRecovery(self.path) as s:
+            s.create(self.owner,self.run,self.strategy,REV)
+            s.create(other,other_run,self.strategy,REV)
+            lease=s.claim(self.owner,self.run,REV,expected_version=0)
+            other_lease=s.claim(other,other_run,REV,expected_version=0)
+            s.checkpoint(self.owner,self.run,lease,47)
+            s.checkpoint(other,other_run,other_lease,21)
+        with StrategyRecovery(self.path) as s:
+            a=s.status(self.owner,self.run);b=s.status(other,other_run)
+            self.assertEqual((a["cursor"],b["cursor"]),(47,21))
+            self.assertEqual((a["state"],b["state"]),("recovery_required","recovery_required"))
+            for owner,run,version in ((self.owner,self.run,a["version"]-1),(other,self.run,a["version"])):
+                with self.assertRaises(RecoveryError):s.claim(owner,run,REV,recover=True,expected_version=version)
+            self.assertEqual(s.status(self.owner,self.run),a)
+            self.assertEqual(s.status(other,other_run),b)
+            fresh=s.claim(self.owner,self.run,REV,recover=True,expected_version=a["version"])
+            with self.assertRaises(RecoveryError):s.finish(self.owner,self.run,lease,stopped=True)
+            s.finish(self.owner,self.run,fresh,stopped=True)
+            self.assertEqual(s.status(other,other_run),b)
+            self.assertFalse(s.status(self.owner,self.run)["live_orders_enabled"])
+
 if __name__=='__main__':unittest.main()
