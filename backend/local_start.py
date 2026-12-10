@@ -34,12 +34,22 @@ def supervise(commands, *, restart_attempts=0, restart_delay=2, observer_spec=No
                     child.terminate()
                 except ProcessLookupError:
                     pass
+        reaped=True
         for child in children:
             try:
                 child.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
-                child.kill()
-                child.wait()
+                try:
+                    child.kill()
+                except ProcessLookupError:
+                    pass
+                try:
+                    child.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    reaped=False
+                    print("Local supervisor cannot confirm child shutdown; manual review required",
+                          file=sys.stderr,flush=True)
+        return reaped
 
     previous = signal.signal(signal.SIGTERM, request_stop)
     try:
@@ -73,7 +83,9 @@ def supervise(commands, *, restart_attempts=0, restart_delay=2, observer_spec=No
                         time.sleep(0.2)
             finally:
                 # Never launch another pair until all owned children are reaped.
-                cleanup(children)
+                reaped=cleanup(children)
+            if not reaped:
+                return 1
             if stopping:
                 return 130
             # Clean exit may be intentional: do not restart. Do not restart
