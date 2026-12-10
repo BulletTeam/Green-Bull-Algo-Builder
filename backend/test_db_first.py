@@ -57,6 +57,21 @@ class Tests(unittest.TestCase):
         c.close()
         rows,demo,err=self.ns['md_daily']('^NSEI')
         self.assertEqual(len(rows),2); self.assertIsNone(err)
+    def test_benchmark_duplicate_cannot_replace_missing_minute(self):
+        with sqlite3.connect(self.home/'gb.db') as c:
+            c.execute('create table bars(instr,t,o,h,l,c,v)')
+            start=(dt.date(2026,11,26)-dt.date(1970,1,1)).days*1440
+            for offset in (0,1440,4*1440):
+                times=list(range(555,930))
+                if offset==1440:
+                    times[10]=times[9]
+                c.executemany('insert into bars values(?,?,?,?,?,?,?)',
+                    [('N50',start+offset+t,10,12,9,11,1) for t in times])
+        rows,demo,error=self.ns['md_daily']('^NSEI')
+        self.assertIsNone(error)
+        self.assertFalse(demo)
+        self.assertEqual([dt.date(1970,1,1)+dt.timedelta(days=r[0]//86400) for r in rows],
+                         [dt.date(2026,11,26),dt.date(2026,11,30)])
     def test_screen_ai_no_data(self):
         self.assertIn('insufficient',self.ns['mkt_ai']({'sym':'XYZ'},'key')['text'])
     def test_portfolio_alignment(self):
