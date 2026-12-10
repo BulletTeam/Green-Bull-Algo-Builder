@@ -113,3 +113,109 @@ class AccountRiskTests(unittest.TestCase):
             dict(contract=dict(exchange="NSE",trading_symbol="TESTCE"),side="sell",quantity=70),
             dict(bid="90",ask="92",limit_price="90"))
         self.assertIn("daily_loss_limit_reached",result["blockers"])
+
+
+class StressExecutionSafetyTests(unittest.TestCase):
+    def test_observer_diagnostic_alerts_never_masquerade_as_gate_evidence(self):
+        from collections import namedtuple
+        from contextlib import nullcontext
+        from datetime import datetime
+        from threading import Lock
+        from types import SimpleNamespace
+        from unittest.mock import Mock,patch
+        from uuid import uuid4
+        from zoneinfo import ZoneInfo
+        from gb_backend.reliability.stress import StressObserver
+        owner,account=uuid4(),uuid4()
+        key=namedtuple("Key","owner account")(owner,account)
+        instrument=("NSE","CASH","1")
+        revision="fixture-revision"
+        lease=(revision,instrument,60,"bounded_diagnostic")
+        stamp=int(datetime(2026,12,4,9,16,tzinfo=ZoneInfo("Asia/Kolkata")).timestamp()*1000)
+        def bar(t,opening,high,low,close):
+            return dict(start_ms=t,source="fixture",segment="nse_cm",token="1",
+                        open=str(opening),high=str(high),low=str(low),close=str(close))
+        chart=dict(state="receiving",interval_seconds=60,instrument=list(instrument),
+                   chart=dict(current=bar(stamp,100,104,97,100),closed=[],
+                              execution_eligible=False,generation=1))
+        connection=Mock()
+        sessions=SimpleNamespace(lock=Lock(),sessions={key:lease},snapshot=Mock(return_value=chart))
+        auth=SimpleNamespace(chart_sessions=sessions,
+            paper_worker_workspace=Mock(return_value=nullcontext(connection)),
+            _chart_account=Mock(return_value={"groww_session":b"fixture","envelope":b"fixture"}),
+            groww_sessions=SimpleNamespace(revision=Mock(return_value=revision)))
+        observer=StressObserver(auth)
+        with patch("gb_backend.reliability.stress.time_ns",return_value=(stamp+1000)*1000000):
+            observer.cycle()
+            first=[call.args[1] for call in connection.execute.call_args_list]
+            self.assertEqual(len(first),2)
+            self.assertTrue(first[0]["e"].startswith("stress:"))
+            self.assertTrue(first[1]["e"].startswith("stress_diagnostic:observed_excursion:"))
+            self.assertEqual([x["u"] for x in first],[owner,owner])
+            self.assertEqual([x["s"] for x in first],["critical","critical"])
+            self.assertTrue(all("alert only" in x["m"] for x in first))
+            self.assertTrue(all("ON CONFLICT DO NOTHING" in str(call.args[0])
+                                for call in connection.execute.call_args_list))
+            connection.reset_mock()
+            observer.cycle()
+            self.assertEqual([call.args[1]["e"] for call in connection.execute.call_args_list],
+                             [item["e"] for item in first])
+            sessions.snapshot.assert_called_with(key,revision,expected=lease)
+            connection.reset_mock()
+            chart["chart"]["closed"]=[bar(stamp-60000,100,100,100,100)]
+            chart["chart"]["current"]=bar(stamp,97,97,97,97)
+            observer.cycle()
+            self.assertEqual(connection.execute.call_count,1)
+            gap=connection.execute.call_args.args[1]
+            self.assertTrue(gap["e"].startswith("stress_diagnostic:observed_opening_gap:"))
+            self.assertNotIn("fixture-revision",gap["m"])
+            connection.reset_mock()
+            chart["chart"]["current"]["token"]="another"
+            observer.cycle()
+            connection.execute.assert_not_called()
+
+    def test_explicit_policy_and_missing_stress_evidence(self):
+        from gb_backend.workspace.execution import stress_gate
+        for state in ("warning","critical",None):
+            out=stress_gate(None,state)
+            self.assertEqual(out["mode"],"alert_only")
+            self.assertEqual(out["blockers"],[])
+        for mode in ("alert_only","block_new_orders"):
+            policy=dict(mode=mode,authorized=False)
+            self.assertEqual(stress_gate(policy,"critical")["blockers"],[])
+        authorized={"mode":"block_new_orders","authorized":True}
+        self.assertEqual(stress_gate(authorized,"critical")["blockers"],["stress_protection_block"])
+        self.assertEqual(stress_gate(authorized,"warning")["blockers"],[])
+        self.assertEqual(stress_gate(authorized,None)["state"],"unavailable")
+
+    def test_unknown_or_duplicate_fill_cannot_become_account_risk_basis(self):
+        from execution_safety import account_risk_basis
+        terms=dict(order_id="O1",symbol="TESTCE",product="MIS",segment="FNO",exchange="NSE",
+                   side="sell",quantity=2)
+        order=dict(order_id="O1",symbol="TESTCE",segment="FNO",status="EXECUTED",
+                   quantity=2,filled_quantity=2)
+        position=dict(exchange="NSE",trading_symbol="TESTCE",product="MIS",quantity=-2,
+                      net_carry_forward_quantity=0,carry_forward_credit_quantity=0,
+                      carry_forward_debit_quantity=0)
+        fill=dict(exchange_trade_id="T1",quantity=1,price="100")
+        observation=dict(order_binding=terms,state="filled",filled_quantity=2,
+                         filled_notional="200",broker_status="EXECUTED",fills=[fill,dict(fill)])
+        for observed in (None,dict(observation,state="accepted"),observation):
+            with self.subTest(observed=observed),self.assertRaises(ValueError):
+                account_risk_basis([dict(terms=terms,observation=observed)],[order],[position])
+        observation["fills"]=[fill,dict(fill,exchange_trade_id="T2")]
+        net,cash=account_risk_basis([dict(terms=terms,observation=observation)],[order],[position])
+        self.assertEqual(net,{("NSE","TESTCE"):-2})
+        self.assertEqual(cash,Decimal("200"))
+        from execution_safety import evaluate_account_risk
+        policy=dict(max_account_gross="1000",max_daily_loss="100",daily_cost_reserve="10",
+                    max_spread_bps="100")
+        candidate=dict(contract=dict(exchange="NSE",trading_symbol="TESTCE"),side="buy",quantity=2)
+        marks={("NSE","TESTCE"):dict(bid="109",ask="110")}
+        close=evaluate_account_risk(policy,(net,cash),marks,candidate,
+                                    dict(bid="108",ask="110",limit_price="110"))
+        self.assertTrue(close["risk_reducing"])
+        self.assertEqual(close["blockers"],["spread_limit_exceeded"])
+        with self.assertRaises(ValueError):
+            evaluate_account_risk(policy,(net,cash),marks,candidate,
+                                  dict(bid="108",ask="110",limit_price="109"))
