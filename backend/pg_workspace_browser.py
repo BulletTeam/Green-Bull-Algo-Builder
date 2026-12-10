@@ -1892,6 +1892,10 @@ def exercise_browser(pools,directory,root):
             assert not admin_reads, admin_reads
             page.locator("#deskAdminOpen").click()
             expect(page.locator("#deskSettings #admin")).to_be_visible()
+            expect(page.locator("#admin #assignBroker")).to_have_count(0)
+            expect(page.locator("#admin #invite")).to_be_visible()
+            expect(page.locator("#deskBrokers #brokerToken")).to_have_count(1)
+            expect(page.locator("#deskBrokers #brokerProfile")).to_have_count(1)
             page.locator("#deskAdminClose").click()
             expect(page.locator("#admin")).to_be_hidden()
             expect(page.locator("#deskAdminOpen")).to_be_focused()
