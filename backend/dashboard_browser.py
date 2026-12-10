@@ -365,8 +365,27 @@ def main():
                 page.on('pageerror',lambda e:errors.append(str(e)))
                 page.route('**/*',lambda route:route.continue_() if route.request.url.startswith('http://127.0.0.1:') else route.abort())
                 url='http://127.0.0.1:%d/'%actual.server_port
+                catalog_requests=[]
+                page.on('request',lambda req:catalog_requests.append(req.method)
+                        if urlparse(req.url).path=='/api/mkt/universe' else None)
                 page.goto(url,wait_until='domcontentloaded')
                 page.wait_for_function("META !== null && S !== null")
+                expect(page.locator('#splash')).to_be_hidden(timeout=10000)
+                page.wait_for_function("gbUniverseCache?.symbols?.includes('TEST0000')")
+                assert catalog_requests==['GET'],catalog_requests
+                chart_shortcut=page.locator('#gbQuickTabs [data-quick-tab=mchart]')
+                chart_shortcut.click()
+                expect(page.locator('#t-mchart select').first.locator('option[value=TEST0000]')).to_have_count(1)
+                assert catalog_requests==['GET'],catalog_requests
+                page.evaluate("""()=>{
+                    const scope=gbCatalogScope;
+                    gbUniverseCache.expires=Date.now()-1;
+                    gbSyncUniverseScope();
+                    if(gbUniverseCache||UNI_CACHE)throw Error('Expired catalog retained');
+                    if(gbCatalogScope!==scope)throw Error('Unexpected data scope change');
+                }""")
+                page.evaluate("showTab('home')")
+                print('CATALOG WARM NAV PASS: one bounded stored catalog GET, shared with actual shortcut and evicted at expiry',flush=True)
                 page.evaluate("navigator.serviceWorker.ready")
                 page.evaluate("openAppPanel()")
                 expect(page.locator('#app-panel')).to_contain_text('Real order execution: DISABLED',timeout=10000)

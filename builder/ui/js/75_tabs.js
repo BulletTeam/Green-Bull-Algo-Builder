@@ -62,7 +62,7 @@ function renderQuickTabs(t){
     if(id===t||!gbTabAvailable(target))continue;
     const b=document.createElement('button');b.type='button';
     b.dataset.quickTab=id;b.textContent=target[1];b.title='Open '+target[1];b.setAttribute('aria-label','Open '+target[1]);
-    b.addEventListener('click',()=>showTab(id));nav.append(b);
+    gbBindCatalogWarm(b,id);b.addEventListener('click',()=>showTab(id));nav.append(b);
   }
   nav.scrollLeft=0;
 
@@ -119,11 +119,24 @@ function showTab(t) {
         if(root&&!LAST&&!root.childNodes.length)root.append(gbUIState('empty','Run a backtest to view historical results'));
         renderBacktestComparison();drawEq();setTimeout(()=>{if(current())(SCAT_REDRAW||(()=>0))();},0);
       }
-      else task=window[pg[4]]();
+      else if(GB_CATALOG_TABS.has(t)){
+        task=Promise.resolve(gbCatalogUnlock).then(()=>{
+          if(!current())return;
+          const enter=(scope,retry)=>gbShellUniverse().then(
+            ()=>{if(current()&&gbSyncUniverseScope()===scope)return window[pg[4]]();},
+            err=>{
+              if(!current())return;
+              const next=gbSyncUniverseScope();
+              if(retry&&next!==scope)return enter(next,false);
+              throw err;
+            });
+          return enter(gbSyncUniverseScope(),true);
+        });
+      }else task=window[pg[4]]();
       Promise.resolve(task).then(finish,fail);
     }
   }catch(e){fail(e);}
-  pgHead(t);renderQuickTabs(t);shellClose();
+  pgHead(t);renderQuickTabs(t);shellClose();gbWarmVisibleCatalog();
   if(previous!==t)window.scrollTo({top:0,left:0,behavior:'instant'});
   try{if(location.hash!=='#'+t)location.hash=t;}catch(e){}
 }

@@ -3971,7 +3971,7 @@ function renderQuickTabs(t){
     if(id===t||!gbTabAvailable(target))continue;
     const b=document.createElement('button');b.type='button';
     b.dataset.quickTab=id;b.textContent=target[1];b.title='Open '+target[1];b.setAttribute('aria-label','Open '+target[1]);
-    b.addEventListener('click',()=>showTab(id));nav.append(b);
+    gbBindCatalogWarm(b,id);b.addEventListener('click',()=>showTab(id));nav.append(b);
   }
   nav.scrollLeft=0;
 
@@ -4028,11 +4028,24 @@ function showTab(t) {
         if(root&&!LAST&&!root.childNodes.length)root.append(gbUIState('empty','Run a backtest to view historical results'));
         renderBacktestComparison();drawEq();setTimeout(()=>{if(current())(SCAT_REDRAW||(()=>0))();},0);
       }
-      else task=window[pg[4]]();
+      else if(GB_CATALOG_TABS.has(t)){
+        task=Promise.resolve(gbCatalogUnlock).then(()=>{
+          if(!current())return;
+          const enter=(scope,retry)=>gbShellUniverse().then(
+            ()=>{if(current()&&gbSyncUniverseScope()===scope)return window[pg[4]]();},
+            err=>{
+              if(!current())return;
+              const next=gbSyncUniverseScope();
+              if(retry&&next!==scope)return enter(next,false);
+              throw err;
+            });
+          return enter(gbSyncUniverseScope(),true);
+        });
+      }else task=window[pg[4]]();
       Promise.resolve(task).then(finish,fail);
     }
   }catch(e){fail(e);}
-  pgHead(t);renderQuickTabs(t);shellClose();
+  pgHead(t);renderQuickTabs(t);shellClose();gbWarmVisibleCatalog();
   if(previous!==t)window.scrollTo({top:0,left:0,behavior:'instant'});
   try{if(location.hash!=='#'+t)location.hash=t;}catch(e){}
 }
@@ -4066,8 +4079,9 @@ window.addEventListener('resize',gbSyncHeaderHeight);gbSyncHeaderHeight();
 /* ---------- গ্লোবাল শেল: সাইডবার, ড্রয়ার, নিচের নেভ, সার্চ, বেল, ফুলস্ক্রিন ---------- */
 const BNAV = ['home', 'scan', 'sai', 'pf'];            // নিচের নেভ (মাঝে বুল = GB AI); বাকিটা "Menu" ড্রয়ারে
 function navBtn(p,cls){
-  return h('button',{'data-tab':p[0],type:'button',class:cls||'','aria-label':p[1],
+  const button=h('button',{'data-tab':p[0],type:'button',class:cls||'','aria-label':p[1],
     on:{click:()=>showTab(p[0])}},h('span',{html:ic(p[3]),'aria-hidden':'true'}),h('span',{},p[1]));
+  gbBindCatalogWarm(button,p[0]);return button;
 }
 let gbShellBound=false,gbDrawerFocus=null;
 function buildShell() {
@@ -4115,7 +4129,7 @@ function shellOpen(){
   gbDrawerFocus=document.activeElement;d.hidden=false;
   const panel=$('#drawer .dpn');if(panel){panel.setAttribute('role','dialog');panel.setAttribute('aria-modal','true');panel.setAttribute('aria-label','Navigation menu');}
   for(const button of [$('#menubtn'),$('#bnav .menu')])if(button)button.setAttribute('aria-expanded','true');
-  $('#dclose')?.focus();
+  $('#dclose')?.focus();gbWarmVisibleCatalog('#drawer');
 }
 function shellClose(){
   const d=$('#drawer'),wasOpen=d&&!d.hidden;
@@ -4125,44 +4139,122 @@ function shellClose(){
   const bell=$('#bellpn');if(bell)bell.hidden=true;
   gbCloseSearch();
 }
-/* Search only registered local surfaces and a bounded, verified universe read. */
-let gbSearchGeneration=0,gbUniverseCache=null;
+/* Share one small, short-lived stored catalog across search and route entry.
+   No private account, broker, strategy, quote or execution route is warmed. */
+const GB_CATALOG_TABS=new Set(['stock','mchart','fund']);
+const GB_CATALOG_ROWS=10000,GB_CATALOG_BYTES=1024*1024,GB_CATALOG_TTL=45000;
+let gbSearchGeneration=0,gbUniverseCache=null,gbCatalogScope=null,gbCatalogWarm=null,gbCatalogRetryAt=0,gbCatalogUnlock=null;
 function gbCloseSearch(){
   gbSearchGeneration++;const box=$('#gsr'),input=$('#gs');
   if(box){box.hidden=true;box.replaceChildren();}if(input)input.setAttribute('aria-expanded','false');
 }
-function gbShellUniverse(){
-  const meta=META,now=Date.now();
-  if(!meta)return Promise.reject(new Error('market_service_unavailable'));
-  if(gbUniverseCache&&gbUniverseCache.meta===meta){
-    if(gbUniverseCache.pending)return gbUniverseCache.pending;
-    if(now-gbUniverseCache.at<60000&&gbUniverseCache.symbols)return Promise.resolve(gbUniverseCache.symbols);
+function gbCatalogProfile(){return typeof PROF!=='undefined'&&typeof PROF?.active==='string'?PROF.active:null;}
+function gbSyncUniverseScope(){
+  const profile=gbCatalogProfile(),meta=META;
+  if(!gbCatalogScope||gbCatalogScope.profile!==profile||gbCatalogScope.meta!==meta){
+    if(gbUniverseCache?.controller)gbUniverseCache.controller.abort();
+    gbUniverseCache=null;UNI_CACHE=null;gbCatalogRetryAt=0;gbCatalogScope={profile,meta};
   }
-  const entry={meta,at:0,symbols:null,pending:null};gbUniverseCache=entry;
-  entry.pending=Promise.resolve().then(()=>mk('universe')).then(r=>{
-    if(r?.error)throw new Error(r.error);
-    if(!Array.isArray(r?.items)||r.items.length>10000)throw new Error('unavailable');
-    const symbols=[...new Set(r.items.map(x=>x?.sym).filter(s=>typeof s==='string'&&s.length>0&&s.length<=40))];
-    if(r.items.length&&!symbols.length)throw new Error('unavailable');
-    if(gbUniverseCache===entry&&META===meta){entry.symbols=symbols;entry.at=Date.now();UNI_CACHE=symbols;}
-    return symbols;
-  }).finally(()=>{entry.pending=null;});
+  if(gbUniverseCache&&!gbUniverseCache.pending&&Date.now()>=gbUniverseCache.expires){
+    gbUniverseCache=null;UNI_CACHE=null;
+  }
+  return gbCatalogScope;
+}
+async function gbReadStoredCatalog(signal){
+  const r=await fetch('/api/mkt/universe',{method:'GET',mode:'same-origin',credentials:'same-origin',redirect:'error',cache:'no-store',signal});
+  if(!r.ok){const error=new Error('market_service_unavailable');error.status=r.status;throw error;}
+  if(!r.body||Number(r.headers.get('Content-Length')||0)>GB_CATALOG_BYTES)throw new Error('catalog_response_exceeds_budget');
+  const reader=r.body.getReader(),decoder=new TextDecoder('utf-8',{fatal:true}),parts=[];
+  let bytes=0,complete=false;
+  try{
+    for(;;){
+      const {value,done}=await reader.read();
+      if(done){complete=true;break;}
+      bytes+=value.byteLength;
+      if(bytes>GB_CATALOG_BYTES)throw new Error('catalog_response_exceeds_budget');
+      parts.push(decoder.decode(value,{stream:true}));
+    }
+    parts.push(decoder.decode());
+    return JSON.parse(parts.join(''));
+  }finally{
+    if(!complete)reader.cancel().catch(()=>{});
+    reader.releaseLock();
+  }
+}
+function gbShellUniverse(){
+  const scope=gbSyncUniverseScope();
+  if(!scope.meta)return Promise.reject(new Error('market_service_unavailable'));
+  if(gbUniverseCache?.pending)return gbUniverseCache.pending;
+  if(gbUniverseCache?.symbols)return Promise.resolve(gbUniverseCache.symbols);
+  const controller=new AbortController(),entry={scope,controller,expires:0,symbols:null,pending:null};
+  gbUniverseCache=entry;
+  const timeout=setTimeout(()=>controller.abort(),4000);
+  entry.pending=Promise.resolve().then(()=>gbReadStoredCatalog(controller.signal)).then(r=>{
+    if(gbSyncUniverseScope()!==scope||gbUniverseCache!==entry||controller.signal.aborted)throw new Error('stale_revision');
+    if(r?.error||!Array.isArray(r?.items)||r.items.length>GB_CATALOG_ROWS)throw new Error('market_service_unavailable');
+    const symbols=[];
+    for(const row of r.items){
+      if(typeof row?.sym!=='string'||!row.sym.trim()||row.sym.length>40)throw new Error('market_service_unavailable');
+      symbols.push(row.sym);
+    }
+    entry.symbols=Object.freeze([...new Set(symbols)]);entry.expires=Date.now()+GB_CATALOG_TTL;
+    UNI_CACHE=entry.symbols;return entry.symbols;
+  }).catch(e=>{
+    if(gbUniverseCache===entry){gbUniverseCache=null;UNI_CACHE=null;}
+    throw e;
+  }).finally(()=>{clearTimeout(timeout);entry.pending=null;entry.controller=null;});
   return entry.pending;
+}
+function gbCatalogVisible(control){
+  if(!control?.isConnected||!control.getClientRects().length)return false;
+  const box=control.getBoundingClientRect();
+  return box.width>0&&box.height>0&&box.bottom>0&&box.right>0&&box.top<innerHeight&&box.left<innerWidth;
+}
+function gbCatalogNetworkAllowed(){
+  const network=navigator.connection;
+  return navigator.onLine!==false&&!network?.saveData&&!['slow-2g','2g'].includes(network?.effectiveType);
+}
+function gbQueueCatalogWarm(target,control){
+  if(!GB_CATALOG_TABS.has(target)||!gbCatalogVisible(control)||document.hidden||!gbCatalogNetworkAllowed())return;
+  const scope=gbSyncUniverseScope();
+  if(!scope.meta||!scope.profile||gbUniverseCache||gbCatalogWarm||Date.now()<gbCatalogRetryAt)return;
+  const run=()=>{
+    gbCatalogWarm=null;
+    if(document.hidden||!gbCatalogVisible(control)||gbSyncUniverseScope()!==scope||!gbCatalogNetworkAllowed())return;
+    gbShellUniverse().catch(()=>{if(gbCatalogScope===scope)gbCatalogRetryAt=Date.now()+5000;});
+  };
+  // Only one speculative job can be queued; it never competes with an
+  // existing catalog request. A click consumes the same single flight.
+  gbCatalogWarm=typeof requestIdleCallback==='function'?requestIdleCallback(run,{timeout:250}):setTimeout(run,60);
+}
+function gbBindCatalogWarm(control,target){
+  if(!GB_CATALOG_TABS.has(target))return;
+  const warm=()=>gbQueueCatalogWarm(target,control);
+  control.addEventListener('pointerenter',warm,{passive:true});control.addEventListener('focus',warm);
+}
+function gbWarmVisibleCatalog(selector='#gbQuickTabs'){
+  for(const control of document.querySelectorAll(selector+' button')){
+    const id=control.dataset.quickTab||control.dataset.tab;
+    if(GB_CATALOG_TABS.has(id)&&gbCatalogVisible(control)){gbQueueCatalogWarm(id,control);return;}
+  }
 }
 function initSearch(){
   const gs=$('#gs'),box=$('#gsr');
   gs.setAttribute('aria-controls','gsr');gs.setAttribute('aria-expanded','false');
   box.setAttribute('aria-label','Search results');
   gs.addEventListener('input',async()=>{
-    const q=gs.value.trim().toLowerCase().slice(0,64),gen=++gbSearchGeneration,meta=META;
+    const q=gs.value.trim().toLowerCase().slice(0,64),gen=++gbSearchGeneration;
     box.replaceChildren();if(!q){gbCloseSearch();return;}
     box.hidden=false;gs.setAttribute('aria-expanded','true');
     const pages=PAGES.filter(p=>gbTabAvailable(p)&&p[1].toLowerCase().includes(q)).slice(0,4);
-    const current=()=>gen===gbSearchGeneration&&META===meta&&gs.value.trim().toLowerCase().slice(0,64)===q&&!box.hidden;
+    let scope=null;
+    const current=()=>gen===gbSearchGeneration&&(!scope||gbSyncUniverseScope()===scope)&&gs.value.trim().toLowerCase().slice(0,64)===q&&!box.hidden;
     pages.forEach(p=>box.append(h('button',{type:'button',on:{click:()=>{if(!current())return;gs.value='';gbCloseSearch();showTab(p[0]);}}},
       h('span',{html:ic(p[3])}),p[1],h('small',{},'পেজ'))));
     const evidence=h('div',{});box.append(evidence);evidence.append(gbUIState('loading','Reading stored instrument catalog'));
     try{
+      if(gbCatalogUnlock)await gbCatalogUnlock;
+      if(!current())return;scope=gbSyncUniverseScope();
       const symbols=await gbShellUniverse();if(!current())return;
       const matched=symbols.filter(s=>s.toLowerCase().includes(q)).slice(0,6);evidence.replaceChildren();
       for(const s of matched)evidence.append(h('button',{type:'button',on:{click:()=>{if(!current())return;gs.value='';gbCloseSearch();openMChart(s);}}},
@@ -4952,17 +5044,41 @@ async function openAppPanel(){
   }catch(e){if(dlg.isConnected)details.textContent='Readiness unavailable: '+e.message;}
 }
 
-(async function init() {
-  buildShell();
+const GB_PERF = {marks: {}, budgetMs: {shell: 800, meta: 3000, firstTab: 4000}, over: []};
+function perfMark(name) {
+  const t = Math.round(performance.now()); GB_PERF.marks[name] = t;
+  try { performance.mark('gb:' + name); } catch (e) {}
+  const b = GB_PERF.budgetMs[name]; if (b && t > b) GB_PERF.over.push(name + ':' + t + '>' + b);
+}
+function perfReport() {
+  // Startup timings only (no user, symbol or account data); kept per browser session, bounded to 20 runs.
   try {
-    META = await homeRequest('/api/meta',undefined,20000);
+    const k = 'gb_perf_runs', runs = JSON.parse(sessionStorage.getItem(k) || '[]');
+    runs.push({at: Date.now(), marks: GB_PERF.marks, over: GB_PERF.over}); sessionStorage.setItem(k, JSON.stringify(runs.slice(-20)));
+  } catch (e) {}
+}
+(async function init() {
+  buildShell(); perfMark('shell');
+  try {
+    META = await homeRequest('/api/meta',undefined,20000); perfMark('meta');
     const i = META.info; setBase(i.base || 5);
     setHeader(i);
     let saved = null; try { saved = JSON.parse(localStorage.getItem('ab_S2')); } catch (e) {}
     S = fixSettings(saved || META.defaults);
     if (S.general.tf % (i.base || 5)) S.general.tf = i.base || 5;
-    showTab((location.hash || '').slice(1) || 'home');
-    loadProf(); loadTicker(); pollBell();
+    const profileReady=loadProf();
+    // A slow profile read must not hold an explicitly selected local page
+    // forever. The catalog still fences any profile change at response time.
+    gbCatalogUnlock=new Promise(resolve=>{
+      const timer=setTimeout(resolve,1500);
+      const settled=()=>{clearTimeout(timer);resolve();};
+      profileReady.then(settled,settled);
+    });
+    showTab((location.hash || '').slice(1) || 'home'); perfMark('firstTab');
+    requestAnimationFrame(() => setTimeout(perfReport, 0));
+    gbCatalogUnlock.then(()=>{gbCatalogUnlock=null;});
+    profileReady.then(()=>gbWarmVisibleCatalog(),()=>{});
+    loadTicker(); pollBell();
     setInterval(()=>{if(!document.hidden)loadTicker();},30000);
     setInterval(()=>{if(!document.hidden)pollBell();},60000);
   } catch (e) {
