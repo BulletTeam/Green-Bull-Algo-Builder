@@ -252,3 +252,41 @@ class GuardianDeliveryContractTests(TestCase):
         c.reset_mock()
         with self.assertRaises(ValueError):record_cycle(identity,{})
         c.execute.assert_not_called()
+
+
+class GuardianRedactionTests(TestCase):
+    def test_invalid_late_probe_preflight_never_writes_any_evidence(self):
+        from unittest.mock import Mock
+        from gb_backend.reliability.guardian import CHECKS,record_cycle
+        identity=Mock()
+        for evidence in ({"token":"fixture-secret"},{"reason":"fixture-secret"},
+                         {"latency_ms":True},{"free_pct":101},{"load_1m":float("nan")},
+                         {"kind":{"nested":"fixture-secret"}}):
+            samples={name:dict(state="healthy",evidence={}) for name in CHECKS}
+            samples["load"]=dict(state="critical",evidence=evidence)
+            with self.assertRaisesRegex(ValueError,"invalid health evidence") as err:
+                record_cycle(identity,samples)
+            self.assertNotIn("fixture-secret",str(err.exception))
+            identity.transaction.assert_not_called()
+
+    def test_probe_snapshot_validation_copies_evidence(self):
+        from gb_backend.reliability.guardian import CHECKS,validate_cycle
+        samples={name:dict(state="healthy",evidence={"interval_seconds":30}) for name in CHECKS}
+        samples["market_db"]=dict(state="critical",evidence={"kind":"select_1","reason":"query_unavailable","interval_seconds":30})
+        clean=validate_cycle(samples)
+        samples["market_db"]["evidence"]["reason"]="changed"
+        self.assertEqual(clean["market_db"]["evidence"]["reason"],"query_unavailable")
+
+    def test_pending_critical_incidents_are_selected_before_noncritical_backlog(self):
+        from contextlib import nullcontext
+        from unittest.mock import Mock
+        from uuid import uuid4
+        from gb_backend.reliability.guardian import deliver_notices
+        c=Mock()
+        c.execute.return_value.scalar_one_or_none.return_value=uuid4()
+        c.execute.return_value.mappings.return_value.all.return_value=[]
+        identity=Mock(transaction=lambda:nullcontext(c))
+        deliver_notices(identity,Mock())
+        sql=str(c.execute.call_args_list[-1].args[0])
+        self.assertIn("ORDER BY (critical_seen AND NOT critical_delivery) DESC",sql)
+        self.assertIn("LIMIT 16",sql)
