@@ -75,6 +75,47 @@ class Tests(unittest.TestCase):
         self.service.start(self.a,R,I,60,lambda _:None,mode='strategy_run_observation')
         self.assertIsNone(self.service.stream_reader(self.a,R)()['chart'])
 
+    def test_revocation_fences_old_and_new_readers_even_when_worker_stuck(self):
+        self.start()
+        old=self.service.stream_reader(self.a,R)
+        self.engine.stuck=True
+        self.service.invalidate(owner=self.a.owner)
+        # Simulate a worker publishing late, after revocation.
+        self.engine.workers[self.a]['state']='receiving'
+        self.assertEqual(old()['state'],'inactive')
+        self.assertIsNone(self.service.stream_reader(self.a,R)()['chart'])
+        self.assertIsNone(self.service.snapshot(self.a,R)['chart'])
+        with self.assertRaisesRegex(ValueError,'chart_worker_stopping'):self.start()
+        self.engine.stuck=False
+        self.assertTrue(self.service.stop(self.a))
+        self.assertTrue(self.start())
+        self.assertIsNone(old()['chart'])
+        self.assertIsNotNone(self.service.stream_reader(self.a,R)()['chart'])
+
+    def test_dead_worker_slot_not_reused_until_stop_confirmed(self):
+        self.start()
+        self.engine.workers[self.a]['worker_alive']=False
+        self.engine.stuck=True
+        self.assertIsNone(self.service.snapshot(self.a,R)['chart'])
+        with self.assertRaisesRegex(ValueError,'chart_worker_stopping'):self.start()
+        self.assertEqual(len(self.service.sessions),1)
+        self.engine.stuck=False
+        self.assertTrue(self.start())
+        self.assertIsNotNone(self.service.snapshot(self.a,R)['chart'])
+
+    def test_failed_service_close_revokes_all_readers(self):
+        self.start()
+        reader=self.service.stream_reader(self.a,R)
+        close=self.engine.close
+        self.engine.close=lambda:False
+        try:
+            self.assertFalse(self.service.close())
+            self.assertEqual(reader()['state'],'inactive')
+            self.assertIsNone(self.service.snapshot(self.a,R)['chart'])
+            self.assertIsNone(self.service.stream_reader(self.a,R)()['chart'])
+            with self.assertRaisesRegex(ValueError,'chart_service_closed'):self.start()
+        finally:self.engine.close=close
+
     def test_closed(self):
         self.service.close()
         with self.assertRaises(ValueError):self.start()
