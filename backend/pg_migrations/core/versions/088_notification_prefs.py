@@ -21,8 +21,11 @@ def upgrade():
     op.execute("""CREATE TABLE gb_private.notice_quiet_hours(
         owner_id uuid PRIMARY KEY REFERENCES gb_identity.users(uid),
         start_minute smallint NOT NULL CHECK(start_minute BETWEEN 0 AND 1439),
-        end_minute smallint NOT NULL CHECK(end_minute BETWEEN 0 AND 1439 AND end_minute<>start_minute),
-        tz text NOT NULL DEFAULT 'Asia/Kolkata' CHECK(length(tz) BETWEEN 1 AND 64))""")
+        end_minute smallint NOT NULL,
+        tz text NOT NULL DEFAULT 'Asia/Kolkata',
+        CONSTRAINT notice_quiet_end_range CHECK(end_minute BETWEEN 0 AND 1439),
+        CONSTRAINT notice_quiet_distinct CHECK(end_minute<>start_minute),
+        CONSTRAINT notice_quiet_tz_len CHECK(length(tz) BETWEEN 1 AND 64))""")
     for table in ("notice_preferences", "notice_quiet_hours"):
         op.execute("REVOKE ALL ON gb_private." + table + " FROM PUBLIC")
         op.execute("GRANT SELECT,INSERT,UPDATE,DELETE ON gb_private." + table + " TO gb_core_runtime")
@@ -37,8 +40,9 @@ def upgrade():
         message text NOT NULL CHECK(length(message) BETWEEN 1 AND 500),
         severity text NOT NULL CHECK(severity IN ('info','warning')),
         created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-        expires_at timestamptz CHECK(expires_at IS NULL OR expires_at>created_at),
-        withdrawn_at timestamptz)""")
+        expires_at timestamptz,
+        withdrawn_at timestamptz,
+        CONSTRAINT announcement_expiry_after_create CHECK(expires_at IS NULL OR expires_at>created_at))""")
     op.execute("REVOKE ALL ON gb_identity.announcements FROM PUBLIC")
     op.execute("GRANT SELECT,INSERT ON gb_identity.announcements TO gb_identity_runtime")
     op.execute("GRANT UPDATE(withdrawn_at) ON gb_identity.announcements TO gb_identity_runtime")

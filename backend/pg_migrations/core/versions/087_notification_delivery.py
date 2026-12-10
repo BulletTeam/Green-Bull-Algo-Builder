@@ -14,11 +14,12 @@ depends_on = None
 
 def upgrade():
     op.execute("""ALTER TABLE gb_private.notifications
-        ADD COLUMN delivery_attempts smallint NOT NULL DEFAULT 0 CHECK(delivery_attempts BETWEEN 0 AND 8),
+        ADD COLUMN delivery_attempts smallint NOT NULL DEFAULT 0,
         ADD COLUMN next_attempt_at timestamptz,
         ADD COLUMN delivered_at timestamptz,
         ADD COLUMN acknowledged_at timestamptz,
-        ADD COLUMN escalated_at timestamptz""")
+        ADD COLUMN escalated_at timestamptz,
+        ADD CONSTRAINT notice_attempts_range CHECK(delivery_attempts BETWEEN 0 AND 8)""")
     op.execute("""CREATE INDEX notification_pending_delivery ON gb_private.notifications(owner_id,recorded_at)
         WHERE delivered_at IS NULL AND delivery_attempts<8""")
     op.execute("""GRANT UPDATE(delivery_attempts,next_attempt_at,delivered_at,acknowledged_at,escalated_at)
