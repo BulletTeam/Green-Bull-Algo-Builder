@@ -402,11 +402,13 @@ class Bars:
 
 def get_bars(D, tf):
     tf = int(tf)
+    if not 1 <= tf <= 1440:
+        raise ValueError('invalid chart timeframe')
     if tf in D._bars:
         return D._bars[tf]
     key = D.day * 1000 + (D.mod - OPEN_MIN) // tf
-    ch = np.flatnonzero(np.r_[True, key[1:] != key[:-1]])
-    en = np.r_[ch[1:], len(key)]
+    ch = np.flatnonzero(np.r_[True, key[1:] != key[:-1]]) if len(key) else np.empty(0, dtype='int64')
+    en = np.r_[ch[1:], len(key)] if len(ch) else ch
     B = Bars()
     B.tf = tf
     B.o = D.o[ch]
@@ -419,6 +421,21 @@ def get_bars(D, tf):
     B.day = D.day[ch]
     B.mod = D.mod[ch]
     B.n = len(ch)
+    # Expose the regular-session geometry separately from legacy strategy
+    # timestamps. Missing base bars are not manufactured or marked complete.
+    base = int(getattr(D, "base", 1))
+    if base <= 0:
+        raise ValueError("invalid base timeframe")
+    B.anchor_t = B.day * 1440 + OPEN_MIN + ((B.mod - OPEN_MIN) // tf) * tf
+    B.anchor_end = np.minimum(B.anchor_t + tf, B.day * 1440 + OPEN_MIN + 375)
+    duration = B.anchor_end - B.anchor_t
+    B.observed = en - ch
+    B.expected = np.maximum(0, duration // base)
+    # Count bad edges only inside each group, not across session boundaries.
+    bad = np.r_[0, np.cumsum(np.diff(D.t) != base)]
+    B.coverage_complete = ((duration > 0) & (duration % base == 0) &
+        (B.observed == B.expected) & (B.t == B.anchor_t) &
+        (D.t[en - 1] + base == B.anchor_end) & (bad[en - 1] == bad[ch]))
     D._bars[tf] = B
     return B
 
