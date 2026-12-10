@@ -9,13 +9,70 @@ from .gb_ai_swing_levels import levels as swing_levels
 from .gb_ai_gap_stats import gap_fill_stats
 from .instrument_research import summarize
 
-# One registry shared by the parser, command help and authenticated reader.
-RESEARCH_TASKS=("research","risk","backtest","walkforward","regime","structure","levels","gaps")
-HELP=("Hey GB","Hey GB help")+tuple(
-    command for task in RESEARCH_TASKS for command in ("Hey GB "+task,"Hey GB "+task+" NSE:RELIANCE"))
-PATTERN = re.compile(r'(?i:hey gb)(?: (?P<task>help|'+ '|'.join(RESEARCH_TASKS)+
-                     r')(?: (?P<exchange>NSE|BSE):(?P<symbol>[A-Z0-9][A-Z0-9&._-]{0,39}))?)?',
-                     re.ASCII | re.IGNORECASE)
+# One grammar for the read-only backend and the browser's scope check.
+RESEARCH_TASKS = ("research", "risk", "backtest", "walkforward", "regime", "structure", "levels", "gaps")
+SYMBOL = r"[A-Za-z0-9][A-Za-z0-9&._-]{0,39}"
+NEWS_ALIASES = {
+    "রিলায়েন্স": "RELIANCE", "রিলায়েন্স": "RELIANCE",
+    "রিলায়েন্স ইন্ডাস্ট্রিজ": "RELIANCE", "রিলায়েন্স ইন্ডাস্ট্রিজ": "RELIANCE",
+    "reliance industries": "RELIANCE",
+}
+PROMPT_PATTERNS = {
+    "command": r"^(help|news|" + "|".join(RESEARCH_TASKS) + r")(?: (NSE|BSE):(" + SYMBOL + r"))?$",
+    "prefix": r"^(?:hey gb)(?:[ ,:]+|$)",
+    "bn_news": r"^(.{1,64}?)(?:\s*এর|ের)?\s+(?:খবর(?:\s+(?:কি|কী))?|(?:কি|কী)\s+খবর|আপডেট(?:\s+(?:কি|কী))?)[?।!]*$",
+    "en_news": r"^(?:latest )?news(?: (?:on|for|about))? (.{1,64}?)[?!]*$",
+    "bn_strategy": r"^(?:আমার\s+)?(?:স্ট্র্যাটেজি|স্ট্রাটেজি)(?:টা|টি|\s+টা)?\s+(?:চেক|রিভিউ|বিশ্লেষণ)\s*(?:করো?|করুন)?[?।!,]*$",
+    "en_strategy": r"^(?:check|review) (?:my |the |selected )?strategy[?!,]*$",
+    "bn_tune": r"^(?:backtest|ব্যাকটেস্ট)\s+(?:রিপোর্ট|report)(?:টা|টি|\s+টা)?\s*(?:টা\s*)?(?:বিশ্লেষণ|anyalisis|analysis|analyze|দেখে)?\s*(?:করে\s*)?(?:স্ট্র্যাটেজি|স্ট্রাটেজি|strategy)(?:টা|টি|\s+টা)?\s+(?:টিউন|tune)\s*(?:করো?|করুন)?[?।!,]*$",
+    "en_tune": r"^(?:analyze|analyse|review) (?:the |my )?backtest report and tune (?:the |my )?strategy[?!,]*$",
+    "swing_review": r"^(?:এখানে\s+)?(?:কি\s+|কী\s+)?(?:কোনো\s+)?(?:সুইং|swing)\s+(?:সেটআপ|setup|এন্ট্রি|entry|স্ট্র্যাটেজি|strategy)(?:\s*/\s*(?:সেটআপ|setup|এন্ট্রি|entry|স্ট্র্যাটেজি|strategy)){0,3}(?:\s+(?:নেওয়া|নেওয়া)\s+যেতে\s+পারে|\s+আছে|\s+দেখাও)?[?।!]*$",
+    "swing_en": r"^(?:is there (?:any |a )?|any |show (?:a |the )?)?swing (?:setup|entry|strategy)(?: here| on this chart)?[?!]*$",
+    "ticker": r"^(?:(NSE|BSE):)?(" + SYMBOL + r")$",
+}
+HELP = ("help", "Hey GB help", "রিলায়েন্সের খবর কী?", "আমার স্ট্র্যাটেজি টা চেক করো",
+        "ব্যাকটেস্ট রিপোর্টটা দেখে স্ট্র্যাটেজি টিউন করো") + tuple(
+    command for task in (*RESEARCH_TASKS, "news")
+    for command in (task, task + " NSE:RELIANCE"))
+RE = {key: re.compile(pattern, re.IGNORECASE) for key, pattern in PROMPT_PATTERNS.items()}
+
+
+def _prompt_text(command):
+    cleaned=RE["prefix"].sub("", command.strip(), count=1).strip()
+    return re.sub(r" +", " ", re.sub(r" +([?।!,])", r"\1", cleaned))
+
+
+def classify_prompt(command):
+    """Parse specified phrases only. Never interpret an imperative as a broker action."""
+    if any(ord(c) < 32 or ord(c) == 127 for c in command.strip()):
+        return "unsupported", None
+    command = _prompt_text(command)
+    if not command:
+        return "help", None
+    for pattern, state in (("swing_review", "swing_review"), ("swing_en", "swing_review"),
+                           ("bn_strategy", "strategy_review"), ("en_strategy", "strategy_review"),
+                           ("bn_tune", "backtest_tune"), ("en_tune", "backtest_tune")):
+        if RE[pattern].fullmatch(command):
+            return state, None
+    match = RE["command"].fullmatch(command)
+    if match and command.isascii():
+        task, exchange, symbol = match.groups()
+        task = task.lower()
+        if task == "help" and symbol:
+            return "unsupported", None
+        return task, dict(exchange=exchange.upper(), symbol=symbol.upper()) if symbol else None
+    match = RE["bn_news"].fullmatch(command) or RE["en_news"].fullmatch(command)
+    if match:
+        raw = match[1].strip()
+        aliased = NEWS_ALIASES.get(raw.lower())
+        if aliased:
+            return "news", dict(exchange="NSE", symbol=aliased)
+        ticker = RE["ticker"].fullmatch(raw)
+        if ticker and raw.isascii():
+            exchange, symbol = ticker.groups()
+            return "news", dict(exchange=(exchange or "NSE").upper(), symbol=symbol.upper())
+        return "news", None
+    return "unsupported", None
 
 
 def parse_command(command, context):
@@ -26,30 +83,46 @@ def parse_command(command, context):
             raise ValueError('invalid_context')
         if context['exchange'] not in ('NSE','BSE') or not isinstance(context['symbol'],str) or not re.fullmatch(r'[A-Z0-9][A-Z0-9&._-]{0,39}',context['symbol'],re.ASCII):
             raise ValueError('invalid_context')
-    match = PATTERN.fullmatch(command.strip())
-    if not match:
-        return 'unsupported', None
-    task = (match['task'] or 'help').lower()
-    if task == 'help':
-        return ('unsupported' if match['symbol'] else 'help'), None
-    if match['symbol']:
-        return task, {'exchange':match['exchange'].upper(),'symbol':match['symbol'].upper()}
+    task, explicit = classify_prompt(command)
+    if explicit is not None:
+        return task, explicit
+    if task in ("unsupported", "help", "strategy_review", "backtest_tune", "swing_review"):
+        return task, None
+    if task == "news" and not RE["command"].fullmatch(_prompt_text(command)):
+        return task, None  # Do not substitute the open symbol for an unrecognized name.
     return task, dict(context) if context else None
 
 
-def reply(task, selection, research=None):
+def reply(task, selection, research=None, *, news=None):
     result = dict(brand='GB AI', mode='deterministic_read_only', model_connected=False,
                   voice_enabled=False, live=False, execution_eligible=False, commands=list(HELP),
                   task=task, instrument=selection, evidence=[], source=None, as_of=None,
                   research_version='v5_foundation', rule_analysis=None, validation=None,
                   quant_features=None, walkforward=None, regime_analysis=None, structure_analysis=None,
                   levels_analysis=None, gap_analysis=None)
-    if task == 'unsupported' or task not in ('help',*RESEARCH_TASKS):
+    if task == 'unsupported' or task not in ('help', 'news', 'strategy_review', 'backtest_tune', 'swing_review', *RESEARCH_TASKS):
         result['task']='unsupported'
         result['instrument']=None
         result['message'] = 'Unsupported command. No orders or settings changes.'
     elif task == 'help':
         result['message'] = 'Choose a read-only command below. Local model review is optional; voice is unavailable.'
+    elif task == 'strategy_review':
+        result['message'] = 'কোন স্ট্র্যাটেজি দেখব? Trading-এ সেভ করা স্ট্র্যাটেজিটা নির্বাচন করো।'
+    elif task == 'swing_review':
+        result['message'] = 'শেয়ারের Advanced Chart খুলে এই প্রশ্নটা করো। একই চার্টের যাচাই করা বন্ধ ক্যান্ডেল দরকার।'
+    elif task == 'backtest_tune':
+        result['message'] = 'কোন রিপোর্ট দেখব? সেভ করা স্ট্র্যাটেজির সম্পন্ন ব্যাকটেস্ট রিপোর্টটা খোলো।'
+    elif task == 'news':
+        report = news if news is not None else dict(state='unavailable', items=[])
+        result['news_state'] = report['state'] if selection else 'select_instrument'
+        result['headlines'] = report['items'] if selection else []
+        result['message'] = {
+            'available':'উৎসে প্রকাশিত সাম্প্রতিক শিরোনাম। এগুলো ট্রেডিং সিগন্যাল নয়।',
+            'empty':'এই উৎসে গত সাত দিনের মেলানো খবর পাওয়া যায়নি।',
+            'unavailable':'এই মুহূর্তে খবরের উৎস থেকে যাচাইযোগ্য ফল পাওয়া যায়নি।',
+            'unknown_instrument':'এই শেয়ারের সক্রিয় টিকার বা কোম্পানির নাম মেলেনি।',
+            'select_instrument':'কোন শেয়ারের খবর? নাম বা NSE:RELIANCE-এর মতো টিকার লিখো।',
+        }[result['news_state']]
     elif selection is None:
         result['message'] = 'Select an instrument or enter exchange:symbol.'
     else:

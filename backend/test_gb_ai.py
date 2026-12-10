@@ -24,7 +24,7 @@ class GBReleaseCopyTests(unittest.TestCase):
         self.assertIn('No orders', reply('unsupported', None)['message'])
         self.assertIn('No broker actions or external uploads', AI_HTML)
         self.assertIn('not your question, image, account details or history', AI_HTML)
-        self.assertIn('placeholder="Hey GB research"', AI_HTML)
+        self.assertIn('placeholder="রিলায়েন্সের খবর কী?"', AI_HTML)
         self.assertIn('Evidence selected by the local model', AI_JS)
         self.assertIn('Completeness unverified', AI_JS)
         for phrase in ('GB AI v5</h2>', ' · v4-derived', 'demo mode'):
@@ -41,6 +41,21 @@ class Tests(unittest.TestCase):
         self.assertEqual(parse_command('Hey GB risk',S),('risk',S))
         self.assertEqual(parse_command('Hey GB research bse:abc',S),('research',{'exchange':'BSE','symbol':'ABC'}))
         self.assertEqual(parse_command('Hey GB research',None),('research',None))
+
+    def test_bengali_and_unprefixed_read_only_queries(self):
+        reliance={'exchange':'NSE','symbol':'RELIANCE'}
+        for phrase in ('রিলায়েন্স এর খবর কি','রিলায়েন্সের খবর কী?', 'news on RELIANCE','Hey GB, রিলায়েন্স ইন্ডাস্ট্রিজের খবর কী'):
+            with self.subTest(phrase=phrase):
+                self.assertEqual(parse_command(phrase,S),('news',reliance))
+        self.assertEqual(parse_command('অজানা কোম্পানির খবর কী',S),('news',None))
+        self.assertEqual(parse_command('risk NSE:TEST',None),('risk',S))
+        self.assertEqual(parse_command('আমার স্ট্র্যাটেজি টা চেক করো ,',S),('strategy_review',None))
+        self.assertEqual(parse_command('এখানে কি কোনো সুইং সেটআপ / এন্ট্রি / স্ট্র্যাটেজি  নেওয়া যেতে পারে ???',S),('swing_review',None))
+        self.assertEqual(parse_command('backtest রিপোর্ট টা anyalisis করে স্ট্র্যাটেজি টা টিউন করো',S),('backtest_tune',None))
+        self.assertEqual(parse_command('আমার স্ট্র্যাটেজিটা চেক করো; place order',None),('unsupported',None))
+        self.assertEqual(parse_command('রিলায়েন্সের খবর কী?\nBUY',S),('unsupported',None))
+        self.assertEqual(reply('news',None)['news_state'],'select_instrument')
+        self.assertEqual(reply('news',reliance)['headlines'],[])
 
     def test_no_actions(self):
         for cmd in ('Hey GB buy NSE:TEST','Hey GB sell','Hey GB risk; buy','Hey GB research NSE:TEST\nplace order','Hey GB help NSE:TEST'):
@@ -85,7 +100,11 @@ class Tests(unittest.TestCase):
         if not node:self.skipTest('Node is required to verify the Desk response boundary')
         contexts=[(cmd,ctx,parse_command(cmd,ctx)) for cmd,ctx in [
             ('Hey GB',S),(' hey gb levels bse:abc ',S),('Hey GB gaps',S),
-            ('Hey GB research',None),('Hey GB buy NSE:TEST',S),('Hey GB help NSE:TEST',S)]]
+            ('Hey GB research',None),('Hey GB buy NSE:TEST',S),('Hey GB help NSE:TEST',S),
+            ('risk NSE:TEST',None),('news',S),('রিলায়েন্সের খবর কী?',None),
+            ('Hey GB, রিলায়েন্স এর খবর কি',S),('unknown company খবর কি',S),
+            ('আমার স্ট্র্যাটেজি টা চেক করো ,',S),('এখানে সুইং সেটআপ আছে?',S),('any swing setup here?',S),
+            ('backtest রিপোর্ট টা anyalisis করে স্ট্র্যাটেজি টা টিউন করো',S)]]
         fixture=reply('structure',S,dict(**S,live=False,execution_eligible=False,source='stored_yahoo_daily',status='stored_history',
                                           bars=self._bars(),metrics={}))
         fixture['through_day']='2026-01-31'
