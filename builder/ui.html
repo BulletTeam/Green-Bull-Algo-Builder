@@ -1935,7 +1935,85 @@ function heatCell(v, mx) {
   return '<td style="background:' + (v >= 0 ? 'rgba(38,194,129,' : 'rgba(255,93,93,') + a.toFixed(2) + ');text-align:center;font-size:10.5px;padding:3px 2px">' + (v === 0 ? '' : (Math.abs(v) >= 1000 ? (v / 1000).toFixed(1) + 'k' : Math.round(v))) + '</td>';
 }
 let SCAT_REDRAW = null;
+function backtestScenarioInput(name,slippage,brokerage,charges,extra,baselineDelay) {
+  const title=name.trim();
+  if(!title || title.length>60 || title.toLowerCase()==='baseline') throw new Error('পরিস্থিতির আলাদা নাম দিন।');
+  if([slippage,brokerage,charges].some(x=>!Number.isFinite(x)||x<0||x>10)) throw new Error('গুণক ০ থেকে ১০-এর মধ্যে দিন।');
+  if(!Number.isInteger(extra)||extra<0||!Number.isInteger(baselineDelay)||extra+baselineDelay>5)
+    throw new Error('মোট এন্ট্রি দেরি সর্বোচ্চ ৫টি সোর্স বার।');
+  return {name:title,slippage_multiplier:slippage,brokerage_multiplier:brokerage,
+    charges_multiplier:charges,extra_delay_bars:extra};
+}
+
+function backtestClosedPnlCard(evidence) {
+  if(!evidence) return null;
+  const cash=x=>Number.isFinite(x)?inr(x):'–';
+  const {basket,single,distribution:d,leg_gross:legs}=evidence;
+  const row=(heading,...cells)=>h('tr',{},h('th',{scope:'row'},heading),cells.map(c=>h('td',{},c)));
+  const box=h('section',{'data-result-panel':'st','aria-label':'Historical modeled P&L'},
+    h('h3',{},'বন্ধ হওয়া ট্রেড: P&L ও খরচ'),
+    h('div',{class:'scroll'},h('table',{},
+      h('thead',{},h('tr',{},['ধরন','ট্রেড','গ্রস','মডেল খরচ','নেট'].map(x=>h('th',{},x)))),
+      h('tbody',{},[row('বাস্কেট',basket.count,cash(basket.gross),cash(basket.costs),cash(basket.net)),
+        row('এক লেগ',single.count,cash(single.gross),cash(single.costs),cash(single.net))]))),
+    h('p',{class:'note'},'প্রতি ট্রেড নেট P&L · P10 '+cash(d.p10)+' · Median '+cash(d.median)+' · P90 '+cash(d.p90)+
+      '। খোলা ট্রেড বাদ: '+evidence.open_excluded+'। খরচ মডেলভিত্তিক, ব্রোকারের চার্জ নয়।'));
+  if(legs.status!=='not_applicable'){
+    box.append(h('p',{class:'note'},'লেগ গ্রস মিলেছে '+legs.observed_baskets+' বাস্কেটে। প্রমাণ নেই '+legs.missing_baskets+
+      'টিতে, গ্রস মেলেনি '+legs.unreconciled_baskets+'টিতে। লেগ-ভিত্তিক ফি ভাগ ধরে নেওয়া হয়নি।'));
+    if(legs.groups.length)box.append(h('div',{class:'scroll'},h('table',{},
+      h('thead',{},h('tr',{},['লেগ','সংখ্যা','গ্রস'].map(x=>h('th',{},x)))),
+      h('tbody',{},legs.groups.map(l=>row([l.action,l.option,l.role].join(' · '),l.count,cash(l.gross)))))));
+  }
+  return box;
+}
+
+function backtestCostScenarioCard(result) {
+  const box=h('section',{'data-result-panel':'rk',class:'card','aria-label':'Cost scenario comparison'},
+    h('h3',{},'খরচের পরিস্থিতি তুলনা'));
+  const settings=result?.report?.settings;
+  if(!settings) {
+    box.append(h('p',{class:'note'},'রান সেটিং পাওয়া যায়নি। আবার ব্যাকটেস্ট চালিয়ে তুলনা করুন।'));
+    return box;
+  }
+  const name=h('input',{required:true,value:'Higher costs',maxlength:60}),
+    slip=h('input',{type:'number',required:true,min:0,max:10,step:.1,value:2}),
+    brokerage=h('input',{type:'number',required:true,min:0,max:10,step:.1,value:1}),
+    charges=h('input',{type:'number',required:true,min:0,max:10,step:.1,value:1}),
+    delay=h('input',{type:'number',required:true,min:0,max:5-settings.general.delay,step:1,value:0});
+  const response=h('div',{'aria-live':'polite'}),button=h('button',{type:'submit',class:'btn p'},'পরিস্থিতি চালিয়ে তুলনা');
+  const field=(label,entry)=>h('label',{},h('span',{},label),entry);
+  const form=h('form',{class:'body'},
+    field('নাম',name),field('স্লিপেজ ×',slip),field('ব্রোকারেজ ×',brokerage),
+    field('অন্যান্য চার্জ ×',charges),field('অতিরিক্ত সোর্স বার',delay),button);
+  form.addEventListener('submit',async event=>{
+    event.preventDefault();
+    if(LAST!==result){response.textContent='এই রিপোর্ট আর নির্বাচিত নেই।';return;}
+    let scenario;
+    try{scenario=backtestScenarioInput(name.value,slip.valueAsNumber,brokerage.valueAsNumber,charges.valueAsNumber,
+        delay.valueAsNumber,settings.general.delay);}
+    catch(err){response.textContent=err.message;return;}
+    button.disabled=true;response.textContent='তুলনা চলছে…';
+    try {
+      const r=await runJob({kind:'stress',settings,opts:{scenarios:[scenario]}},'খরচ তুলনা');
+      if(LAST!==result)return;
+      if(r?.basis!=='same_archive_shared_backtest_model'||!Array.isArray(r.rows)) {
+        response.textContent='তুলনার ফল পাওয়া যায়নি।';return;
+      }
+      const cell=x=>h('td',{},x);
+      response.replaceChildren(h('div',{class:'scroll'},h('table',{},
+        h('thead',{},h('tr',{},['পরিস্থিতি','ট্রেড','গ্রস','খরচ','নেট','নেট বদল','Max DD','দেরি'].map(x=>h('th',{},x)))),
+        h('tbody',{},r.rows.map(x=>h('tr',{},
+          h('th',{scope:'row'},x.k),[x.n,inr(x.gross),inr(x.costs),inr(x.net),inr(x.delta_net),
+            inr(x.dd),x.assumptions.delay].map(cell)))))));
+    } finally {button.disabled=false;}
+  });
+  box.append(h('p',{class:'note'},'রিপোর্টের সেটিং ও বর্তমানে লোড করা আর্কাইভে বেসলাইন এবং নির্বাচিত পরিস্থিতি আলাদা করে চলে। এটি অপ্টিমাইজার বা লাইভ ফিলের প্রমাণ নয়।'),form,response);
+  return box;
+}
+
 function drawAdv(root, V) {
+  const closed=backtestClosedPnlCard(LAST?.an?.pnl_evidence);if(closed)root.append(closed);
   root.append(h('h3', {}, '📐 রিস্ক-অ্যাডজাস্টেড মেট্রিক্স'));
   const coverage=V.sample_scope;
   if(coverage)root.append(h('div',{class:'note'},'Eligible dataset days: '+coverage.eligible_days+' · traded days: '+coverage.traded_days+' · no model trade: '+coverage.zero_trade_days+' · 252-session annualization assumption, not independently verified exchange coverage.'));
@@ -1987,7 +2065,7 @@ function drawAdv(root, V) {
   root.append(h('h3', {}, '🎯 MAE বনাম MFE (প্রতি ট্রেড)'));
   const cv = h('canvas', {style: 'width:100%;height:230px;background:#10151d;border-radius:10px'});
   root.append(cv);
-  root.append(h('div', {class: 'note'}, 'অনুভূমিক = সর্বোচ্চ উল্টো যাওয়া (MAE %), উল্লম্ব = সর্বোচ্চ ফেভারে যাওয়া (MFE %)। সবুজ = জেতা, লাল = হারা। লাল বিন্দু বাঁ-নিচে জমলে SL আরও টাইট করা যায়; সবুজ ডানে ছড়ালে SL ঢিলে রাখা দরকার।'));
+  root.append(h('div', {class: 'note'}, 'অনুভূমিক = সর্বোচ্চ উল্টো যাওয়া (MAE %), উল্লম্ব = সর্বোচ্চ ফেভারে যাওয়া (MFE %)। সবুজ = জেতা, লাল = হারা। ঐতিহাসিক বণ্টন দেখে স্টপ বদলানোর সিদ্ধান্ত নেওয়া যায় না। আলাদা ডেটায় নিয়ম যাচাই করুন।'));
   const draw = () => {
     if (!cv.isConnected || !cv.clientWidth) return;
     const W = cv.clientWidth || 340, H = 230, dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -2019,14 +2097,7 @@ function drawAdv(root, V) {
   const MN = ['জানু', 'ফেব্রু', 'মার্চ', 'এপ্রি', 'মে', 'জুন', 'জুলা', 'আগ', 'সেপ্টে', 'অক্টো', 'নভে', 'ডিসে'];
   root.append(h('h3', {}, '📅 মাসিক হিটম্যাপ (নেট ₹)'));
   root.append(h('div', {class: 'scroll', html: '<table><tr><th></th>' + MN.map(m => '<th>' + m + '</th>').join('') + '</tr>' + ys.map(y => '<tr><th>' + y + '</th>' + MN.map((m, i) => hmm[y + '-' + (i + 1)] == null ? '<td></td>' : heatCell(hmm[y + '-' + (i + 1)], m2)).join('') + '</tr>').join('') + '</table>'}));
-  /* স্ট্রেস টেস্ট */
-  const box = h('div');
-  root.append(h('h3', {}, '🧪 স্লিপেজ / খরচ স্ট্রেস টেস্ট'));
-  root.append(h('div', {class: 'card'}, h('div', {class: 'body'}, h('button', {class: 'btn p', on: {click: async () => {
-    const r = await runJob({kind: 'stress', settings: S}, 'স্ট্রেস টেস্ট');
-    if (r) { box.innerHTML = ''; box.append(tbl(['পরিস্থিতি', 'ট্রেড', 'নেট ₹', 'PF', 'Win%', 'Max DD'], r.rows.map(x => [x.k, x.n, pn(x.net), f2(x.pf), x.win.toFixed(0) + '%', inr(x.dd)]))); box.append(h('div', {class: 'note'}, 'Modeled slippage and fee stress only; positive results do not certify live fills or future profitability.')); }
-  }}}, '▶ স্ট্রেস টেস্ট চালান'), h('div', {class: 'note', style: 'flex:1 1 100%;margin:0'}, 'আসল ইঞ্জিনে ৬ বার চালায় (স্লিপেজ ২×/৩×, ব্রোকারেজ ১.৫×, +১/+২ ক্যান্ডেল দেরিতে এন্ট্রি)।'))));
-  root.append(box);
+  root.append(backtestCostScenarioCard(LAST));
 }
 /* ---------- একটি ট্রেডের চার্ট (স্পট + প্রিমিয়াম) ---------- */
 const COLS = ['#f1c40f', '#c678dd', '#56b6c2', '#e5894f', '#98c379', '#e06c9f'];
