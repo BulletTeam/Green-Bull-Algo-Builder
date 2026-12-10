@@ -196,6 +196,12 @@ def exercise_derivatives(pools,root):
                 (key,wall(FIRST,m),premium,premium+100,premium-100,premium,10,oi if m!=558 else None)
                 for m in (555,556,558)])
             c.execute("INSERT INTO ostate VALUES(?,?,?,?)",(key,1,3,"2026-11-28T10:00:00"))
+        automatic_day=(dt.date.fromisoformat("2026-10-13")-plans.EPOCH).days*1440
+        c.execute("INSERT INTO contracts VALUES(?,?,?,?,?,?,?,?,?)",
+                  (3,"NSE_FO|91301|15-10-2026","N50","2026-10-15",26000,"CE",1,65,"FIXTURE NIFTY 26000 CE"))
+        c.executemany("INSERT INTO obars VALUES(?,?,?,?,?,?,?,?)",[
+            (3,automatic_day+m,10000,10100,9900,10000,500,1500) for m in range(555,930)])
+        c.execute("INSERT INTO ostate VALUES(3,1,375,?)",("2026-10-16T10:00:00",))
     paired_ids=[]
     for plan in pages(paired,"upstox_option"):
         assert store.apply_plan(ingest,plan,plans.report(plan)["sha256"])["state"]=="imported"
@@ -252,18 +258,17 @@ def exercise_derivatives(pools,root):
             assert c.post("/api/auth/logout",json={}).status_code==200
     print("A3 EXACT PAIR PASS: canonical archive, authenticated synthetic/straddle, missing spot, selected OI and descriptive parity",flush=True)
     exercise_dhan_option_receipts(pools)
-    exercise_automatic_saved_backtest(pools,root)
+    exercise_automatic_saved_backtest(pools,root,paired)
     print("DERIVATIVE ARCHIVE PASS: exact provider identities, immutable revisions, null/OI provenance, bounded reads and owner authorization",flush=True)
 
 
 
-def exercise_automatic_saved_backtest(pools,root):
+def exercise_automatic_saved_backtest(pools,root,archive):
     """Actual saved revision, HTTPS authentication, PostgreSQL and shared evaluator."""
     from broker_vault import load_key
-    from store import OPT_SCHEMA
     from gb_backend.database.pg_index_minutes import SOURCE,apply_plan,report as spot_report
 
-    first="2026-10-13";expiry="2026-10-15"
+    first="2026-10-13"
     day=(dt.date.fromisoformat(first)-plans.EPOCH).days*1440
     ingest=pools["ingest"]
     calendar=dict(version=1,kind="calendar",source="reviewed_sqlite_sessions",
@@ -275,14 +280,6 @@ def exercise_automatic_saved_backtest(pools,root):
         dict(minute=day+m,open="26000",high="26001",low="25999",close="26000",volume=100)
         for m in range(555,930)])
     assert apply_plan(ingest,spot,spot_report(spot)["sha256"])["state"]=="imported"
-    archive=root/"automatic-backtest-archive-fixture.db"
-    with sqlite3.connect(archive) as c:
-        for ddl in OPT_SCHEMA:c.execute(ddl)
-        c.execute("INSERT INTO contracts VALUES(?,?,?,?,?,?,?,?,?)",
-                  (1,"NSE_FO|91301|15-10-2026","N50",expiry,26000,"CE",1,65,"FIXTURE NIFTY 26000 CE"))
-        c.executemany("INSERT INTO obars VALUES(?,?,?,?,?,?,?,?)",[
-            (1,day+m,10000,10100,9900,10000,500,1500) for m in range(555,930)])
-        c.execute("INSERT INTO ostate VALUES(1,1,375,?)",("2026-10-16T10:00:00",))
     cursor=None
     while True:
         page,cursor=plans.read_page(archive,"upstox_option",first,first,cursor,200,
