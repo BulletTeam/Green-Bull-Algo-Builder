@@ -112,3 +112,30 @@ class Tests(unittest.TestCase):
         self.assertTrue(self.s.valid(self.token,self.account,entry))
         self.s.discard(owner=self.owner)
         self.assertFalse(self.s.valid(self.token,self.account,entry))
+
+
+    def test_concurrent_refresh_leases_and_rotation_are_isolated(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        self.put(auto=True)
+        self.now=COOLDOWN
+        barrier=Barrier(4)
+        def acquire(_):
+            barrier.wait()
+            try:return self.take()
+            except Denied as exc:return exc.code
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results=list(pool.map(acquire,range(4)))
+        entries=[x for x in results if not isinstance(x,str)]
+        self.assertEqual(len(entries),1)
+        self.assertEqual(results.count("rate_limited"),3)
+        lease=entries[0]
+        lease.headers["Auth"]="mutated"
+        self.now+=COOLDOWN
+        self.assertEqual(self.take().headers["Auth"],"fixture")
+        self.s.put(self.token,self.account,self.owner,b"rotated","https://fixture",
+                   {"Auth":"new-fixture"},auto=True)
+        self.assertFalse(self.s.valid(self.token,self.account,lease))
+        self.assertEqual(self.s.auto_remaining(self.owner,self.account,b"rotated"),TTL)
+        self.s.discard(owner=self.owner)
+        self.assertFalse(self.s.claim_expired_auto(self.owner,self.account,b"rotated"))

@@ -84,3 +84,30 @@ class ReportTests(unittest.TestCase):
         self.assertIsNone(portfolio_totals(report)["holding_cost"]["value"])
         report["account_ucc_matched"]=False
         self.assertNotIn("holding_cost",portfolio_totals(report))
+
+
+    def test_partial_source_coverage_is_not_complete_valuation(self):
+        report=fixture()
+        report["reports"]["holdings"]["truncated"]=True
+        report["reports"]["holdings"]["count"]=2
+        totals=portfolio_totals(report)
+        self.assertEqual(totals["coverage"]["holdings"],"partial")
+        self.assertEqual(totals["coverage"]["orders"],"unavailable")
+        self.assertEqual(totals["coverage"]["positions"],"reported")
+        self.assertEqual(totals["holding_market_value"]["state"],"incomplete")
+        self.assertIsNone(totals["holding_market_value"]["value"])
+        self.assertFalse(totals["account_identity_verified"])
+        self.assertFalse(totals["execution_eligible"])
+        self.assertIsNone(totals["account_total_pnl"])
+        self.assertIn("Reported market value sum: Unavailable",render(report))
+
+    def test_reported_zero_not_same_as_missing_and_reserved_source(self):
+        report=fixture()
+        report["reports"]["holdings"]["data"]=[]
+        self.assertEqual(portfolio_totals(report)["holding_market_value"]["value"],"0")
+        report["reports"]["holdings"]={"ok":False}
+        self.assertIsNone(portfolio_totals(report)["holding_market_value"]["value"])
+        report["provider"]="reserved"
+        result=portfolio_totals(report)
+        self.assertNotIn("holding_market_value",result)
+        self.assertIsNone(result["account_total_pnl"])
