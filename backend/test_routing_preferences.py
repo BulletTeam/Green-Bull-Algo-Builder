@@ -50,4 +50,28 @@ class Tests(unittest.TestCase):
             with self.assertRaises(ValueError):resolve_probe_route(saved,1,invalid)
         with self.assertRaisesRegex(ValueError,"stale_or_missing"):resolve_probe_route(saved,2,override)
 
+
+    def test_route_override_is_complete_and_does_not_mutate_saved_selection(self):
+        saved=parse(dict(self.body,revision=3))
+        no_backup=dict(data_account_id=self.b,backup_account_id=None,execution_account_id=self.a)
+        chosen=resolve_probe_route(saved,3,no_backup)
+        self.assertIsNone(chosen["backup_account_id"])
+        self.assertEqual(str(chosen["execution_account_id"]),self.a)
+        self.assertEqual(str(saved["execution_account_id"]),self.c)
+        for field in no_backup:
+            incomplete={k:v for k,v in no_backup.items() if k!=field}
+            with self.assertRaises(ValueError):resolve_probe_route(saved,3,incomplete)
+        with self.assertRaises(ValueError):resolve_probe_route(None,3,no_backup)
+        self.assertFalse(public(chosen)["routing_active"])
+        self.assertFalse(public(chosen)["live_orders_enabled"])
+
+    def test_central_route_never_implicitly_selects_a_personal_data_account(self):
+        central=parse(dict(self.body,data_mode="central_groww",data_account_id=None,revision=5))
+        result=public(resolve_probe_route(central,5))
+        self.assertIsNone(result["data_account_id"])
+        self.assertEqual(result["backup_account_id"],self.b)
+        self.assertEqual(result["execution_account_id"],self.c)
+        self.assertFalse(result["central_feed_enabled"])
+        self.assertFalse(result["live_orders_enabled"])
+
 if __name__ == '__main__':unittest.main()
