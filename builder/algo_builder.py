@@ -86,6 +86,15 @@ def _spot_finish(D, log, view=False):
     D.day = D.t // 1440
     D.mod = D.t % 1440
     global BASE_TF
+    if not len(D.t):
+        if not view:
+            raise ValueError("No spot candles inside the trading session")
+        D.base = BASE_TF
+        D.du = D.day
+        D.dO, D.dH, D.dL, D.dC = D.o, D.h, D.l, D.c
+        return
+    if np.any(np.diff(D.t) <= 0):
+        raise ValueError("Duplicate or unordered spot candle minute")
     if not view:
         dd = np.diff(D.t)[np.diff(D.day) == 0]
         BASE_TF = int(np.median(dd)) if len(dd) else 5
@@ -106,6 +115,29 @@ def _opt_finish(D, log):
     D.strikes = {k: np.array(sorted(v), dtype="float64") for k, v in D.strikes.items()}
     D.expiries = sorted(D.exp_range.keys())
     log("অপশন ডেটা: %d এক্সপায়ারি, %d কন্ট্র্যাক্ট" % (len(D.expiries), len(D.opt)))
+
+
+
+def _historical_input(D, source, requested_from, requested_to, options):
+    """Coverage of the reads, not a claim of complete historical listings."""
+    D.historical_input = dict(
+        source=source, requested_from=requested_from, requested_to=requested_to,
+        observed_from=day_str(D.du[0]), observed_to=day_str(D.du[-1]),
+        spot_days=int(len(D.du)), spot_bars=int(len(D.t)),
+        options=options, option_contracts=len(D.opt),
+        point_in_time_universe_verified=False,
+        limits=["observed_bars_not_exchange_coverage",
+                "listed_and_delisted_contract_history_not_certified",
+                "option_ohlc_not_executable_quotes"],
+    )
+
+
+def _read_archive(path):
+    from pathlib import Path
+    import sqlite3
+    conn = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True, timeout=30)
+    conn.execute("BEGIN")
+    return conn
 
 
 def option_liquidity(D, key, entry_minute, quantity, model_lot, slip):
@@ -222,6 +254,8 @@ def load_data(spot_csv, opt_dir, log=print):
             D.exp_range[ex] = (lo, hi)
         log("  লোড: %s (%d সারি)" % (os.path.basename(f), len(df)))
     _opt_finish(D, log)
+    _historical_input(D, "csv_archive", None, None,
+                      "observed" if D.opt else "no_option_rows")
     return D
 
 
@@ -239,7 +273,7 @@ def _load_db_raw(db_dir, inst, d0=None, d1=None, log=print, spot_only=False, opt
     D = Data()
     D._bars = {}
     D._cache = {}
-    con = sqlite3.connect(sp_path, timeout=30)
+    con = _read_archive(sp_path)
     try:
         first, last = con.execute("SELECT MIN(t), MAX(t) FROM bars WHERE instr=?", (inst,)).fetchone()
         if last is None:
@@ -278,7 +312,7 @@ def _load_db_raw(db_dir, inst, d0=None, d1=None, log=print, spot_only=False, opt
     D.exp_range = {}
     D.expiries = []
     if not spot_only and os.path.exists(op_path):
-        oc = sqlite3.connect(op_path, timeout=30)
+        oc = _read_archive(op_path)
         try:
             ks = oc.execute("SELECT cid, expiry, otype, strike, lot FROM contracts WHERE instr=? AND expiry>=? AND expiry<=?",
                             (inst, day_str(day0), day_str(day1 + 45))).fetchall()
@@ -302,6 +336,11 @@ def _load_db_raw(db_dir, inst, d0=None, d1=None, log=print, spot_only=False, opt
                 b = np.array([row[:5] for row in r], dtype="int64")
                 ex = day_int(ex_s)
                 key = (ex, str(typ), float(stk))
+                if key in D.opt:
+                    raise ValueError("Ambiguous historical option identity: %s %s %s" %
+                                     (ex_s, typ, stk))
+                if np.any(np.diff(b[:, 0]) <= 0):
+                    raise ValueError("Duplicate or unordered option candle minute")
                 D.opt[key] = (b[:, 0].copy(), b[:, 1] / 100.0, b[:, 2] / 100.0,
                               b[:, 3] / 100.0, b[:, 4] / 100.0)
                 D.opt_liq[key] = (np.array([row[5] for row in r],dtype="float64") if "v" in cols else None,
@@ -319,7 +358,28 @@ def _load_db_raw(db_dir, inst, d0=None, d1=None, log=print, spot_only=False, opt
         finally:
             oc.close()
     _opt_finish(D, log)
+    option_state = ("not_requested" if spot_only else "observed" if D.opt else
+                    "no_option_rows" if os.path.exists(op_path) else "archive_missing")
+    _historical_input(D, "sqlite_archive", d0, d1, option_state)
     return D
+
+
+def _archive_cache_signature(db_dir):
+    # WAL commits can be visible without touching the main DB file. Bypass the
+    # cache while a writer has a populated WAL, including on older installs.
+    sig = []
+    for fn in ("gb.db", "gb_opt.db"):
+        pth = os.path.join(db_dir, fn)
+        for suffix in ("", "-wal", "-journal"):
+            try:
+                stt = os.stat(pth + suffix)
+            except FileNotFoundError:
+                sig.append((fn, suffix, None))
+                continue
+            if suffix and stt.st_size:
+                return None
+            sig.append((fn, suffix, stt.st_ino, stt.st_size, stt.st_mtime_ns, stt.st_ctime_ns))
+    return tuple(sig)
 
 
 def load_db(db_dir, inst, d0=None, d1=None, log=print, spot_only=False, option_limit=None):
@@ -329,12 +389,10 @@ def load_db(db_dir, inst, d0=None, d1=None, log=print, spot_only=False, option_l
     import pickle, hashlib
     global BASE_TF
     try:
-        sig = []
-        for fn in ("gb.db", "gb_opt.db"):
-            pth = os.path.join(db_dir, fn)
-            stt = os.stat(pth) if os.path.exists(pth) else None
-            sig.append("%s:%s:%s" % (fn, stt.st_size if stt else 0, int(stt.st_mtime) if stt else 0))
-        key = hashlib.md5(("|".join(sig) + "|%s|%s|%s|v2-option-liquidity" % (inst, d0, d1)).encode()).hexdigest()[:12]
+        sig = _archive_cache_signature(db_dir)
+        if sig is None:
+            return _load_db_raw(db_dir, inst, d0, d1, log)
+        key = hashlib.sha256(repr((sig, inst, d0, d1, "v3-historical-input")).encode()).hexdigest()[:20]
         cdir = os.path.join(db_dir, "cache")
         cf = os.path.join(cdir, "D_%s_%s.pkl" % (inst, key))
     except Exception:
@@ -352,14 +410,21 @@ def load_db(db_dir, inst, d0=None, d1=None, log=print, spot_only=False, option_l
             log("ক্যাশ পড়া গেল না (%s), নতুন করে লোড হচ্ছে" % e)
     D = _load_db_raw(db_dir, inst, d0, d1, log)
     try:
+        if _archive_cache_signature(db_dir) != sig:
+            return D
+        import tempfile
         os.makedirs(cdir, exist_ok=True)
-        for old in glob.glob(os.path.join(cdir, "D_%s_*.pkl" % inst)):
-            os.remove(old)
         D._bars, D._cache = {}, {}
-        tmp = cf + ".tmp"
-        with open(tmp, "wb") as f:
-            pickle.dump(D, f, protocol=5)
-        os.replace(tmp, cf)
+        # Unique temp per load, and readers only ever see a complete pickle.
+        with tempfile.NamedTemporaryFile(dir=cdir, prefix="snapshot-", delete=False) as f:
+            tmp = f.name
+            try:
+                pickle.dump(D, f, protocol=5)
+                f.close()
+                os.replace(tmp, cf)
+            finally:
+                if os.path.exists(tmp):
+                    os.unlink(tmp)
         log("ক্যাশ সেভ হয়েছে — পরেরবার দ্রুত খুলবে (%.0f MB)" % (os.path.getsize(cf) / 1e6))
     except Exception as e:
         log("ক্যাশ সেভ হয়নি: %s" % e)
@@ -1283,11 +1348,65 @@ def _pctl(a, q):
 DOWN = ["সোম", "মঙ্গল", "বুধ", "বৃহ", "শুক্র", "শনি", "রবি"]
 
 
+def backtest_pnl_evidence(trades, capital):
+    """Closed-trade report; per-leg gross never allocates unobserved costs."""
+    def numeric(v):
+        return isinstance(v, (int, float, np.integer, np.floating)) and not isinstance(v, bool) and np.isfinite(v)
+
+    def money(v):
+        return round(float(v), 2)
+
+    closed = [t for t in trades if not t.get("open")]
+    basket = [t for t in closed if t.get("basket")]
+    single = [t for t in closed if not t.get("basket")]
+
+    def sums(rows):
+        return dict(count=len(rows), **{k: money(math.fsum(t[k] for t in rows))
+                                        for k in ("gross", "costs", "net")})
+
+    pn = np.array([t["net"] for t in closed], dtype=float)
+    if not np.isfinite(pn).all():
+        raise ValueError("Nonfinite trade P&L")
+    groups = {}
+    missing = unreconciled = 0
+    for trade in basket:
+        legs = trade.get("legs")
+        if (not legs or any(not isinstance(l, dict) or l.get("act") not in ("BUY","SELL")
+                            or l.get("opt") not in ("CE","PE") or not numeric(l.get("pnl")) for l in legs)):
+            missing += 1
+            continue
+        if abs(math.fsum(l["pnl"] for l in legs) - trade["gross"]) > .005 * (len(legs) + 1) + 1e-8:
+            unreconciled += 1
+            continue
+        for leg in legs:
+            key = (leg["act"], leg["opt"], str(leg.get("role") or "unspecified"))
+            groups.setdefault(key, []).append(leg["pnl"])
+
+    leg_rows = [dict(action=act, option=opt, role=role, count=len(values),
+                     gross=money(math.fsum(values)), net=None) for (act,opt,role),values in sorted(groups.items())]
+    known = len(basket) - missing - unreconciled
+    dd, _, _, _ = _trade_drawdown(pn)
+    return dict(
+        status="observed" if len(closed) else "no_closed_trades",
+        basis="closed_trade_model_not_intraday_mark_to_market",
+        equity=[money(x) for x in float(capital) + np.r_[0.0, np.cumsum(pn)]]
+            if numeric(capital) and capital > 0 else None,
+        max_drawdown=money(dd.min()) if len(dd) else None,
+        open_excluded=len(trades) - len(closed), basket=sums(basket), single=sums(single),
+        distribution={key: money(np.percentile(pn,q)) if len(pn) else None
+                      for key,q in (("p10",10),("median",50),("p90",90))},
+        leg_gross=dict(status=("not_applicable" if not basket else "observed" if known == len(basket) else "partial"),
+                       observed_baskets=known, missing_baskets=missing, unreconciled_baskets=unreconciled,
+                       cost_allocation="not_observed", groups=leg_rows),
+        costs_basis="simulated_trade_costs_not_actual_broker_tariffs",
+    )
+
+
 def analyze(trades, cap, base):
     """ট্রেড তালিকা থেকে বিস্তারিত বিশ্লেষণ: টাইমিং, DD, RR, MAE/MFE, SL/TP what-if"""
+    out = {"pnl_evidence": backtest_pnl_evidence(trades, cap)}
     if not trades:
-        return {}
-    out = {}
+        return out
 
     def grp(keyf, order=None):
         g = {}
@@ -5014,6 +5133,52 @@ def tc_round_trip_drag(gross_pnl, total_cost):
     """Cost as share of gross P&L; None when gross P&L is not positive."""
     g, c = tc_d(gross_pnl, 'gross_pnl', _TcD('-1e30')), tc_d(total_cost, 'total_cost')
     return {'net_pnl': g - c, 'cost_drag_pct': (c / g * 100) if g > 0 else None}
+
+
+def tc_backtest_scenarios(D, raw, scenarios, progress=None):
+    """Re-run the shared evaluator on user-selected model assumptions, never optimize."""
+    if not isinstance(scenarios, list) or not 1 <= len(scenarios) <= 6:
+        raise ValueError("Select one to six cost scenarios")
+    baseline = norm_settings(raw, source_interval=D.base)
+    g = baseline["general"]
+    seen = {"baseline"}
+    specs = [("Baseline", 1.0, 1.0, 1.0, 0)]
+    keys = {"name", "slippage_multiplier", "brokerage_multiplier", "charges_multiplier", "extra_delay_bars"}
+    for item in scenarios:
+        if not isinstance(item, dict) or set(item) - keys:
+            raise ValueError("Invalid cost scenario fields")
+        name = item.get("name")
+        if not isinstance(name, str) or not (0 < len(name.strip()) <= 60) or not name.isprintable():
+            raise ValueError("Invalid cost scenario name")
+        name = name.strip()
+        if name.casefold() in seen:
+            raise ValueError("Duplicate cost scenario name")
+        seen.add(name.casefold())
+        multipliers = []
+        for key in ("slippage_multiplier", "brokerage_multiplier", "charges_multiplier"):
+            n = tc_d(item.get(key, 1), key)
+            if n > 10:
+                raise ValueError(key + " must be between 0 and 10")
+            multipliers.append(float(n))
+        extra = item.get("extra_delay_bars", 0)
+        if type(extra) is not int or not 0 <= extra <= 5 - g["delay"]:
+            raise ValueError("Total delay must be between 0 and 5 source bars")
+        specs.append((name, *multipliers, extra))
+
+    rows = []
+    for i, (name, slip, brokerage, charges, extra) in enumerate(specs):
+        setting = copy.deepcopy(baseline)
+        assumed = dict(slip=g["slip"]*slip, brokerage=g["brokerage"]*brokerage,
+                       charges_pct=g["charges_pct"]*charges, delay=g["delay"]+extra)
+        setting["general"].update(assumed)
+        stats = backtest(D, setting, light=True)["stats"]["all"]
+        row = {k: stats[k] for k in ("n", "gross", "costs", "net", "dd", "win", "pf", "profit_factor_state", "exp")}
+        row.update(k=name, assumptions=assumed,
+                   delta_net=round(row["net"]-rows[0]["net"],2) if rows else 0.0)
+        rows.append(row)
+        if progress:
+            progress((i+1)/len(specs))
+    return dict(rows=rows, basis="same_archive_shared_backtest_model", live_certified=False)
 # ============================================================
 # Paper Trading (ম্যানুয়াল ভার্চুয়াল অ্যাকাউন্ট) — সম্পূর্ণ সিমুলেটেড, কোনো ব্রোকার-কল নেই
 # * MARKET / LIMIT / SL / SL-M, ইকুইটি (CNC) ও ইন্ট্রাডে (MIS, ২০% মার্জিন, শর্টসহ)
@@ -16247,16 +16412,76 @@ def run_update(backend_dir, db_dir):
         UPD["running"] = False
 
 
+
+def backtest_job_report(D, raw, src, result):
+    """Replay receipt for a result. Never put workspace paths or auth in exports."""
+    import hashlib
+    normalized = norm_settings(raw, source_interval=D.base)
+
+    # Retain only settings consumed by the engine. The web form's deep
+    # merger preserves extra fields, which are not report inputs.
+    def select(values, schema):
+        return {key: (select(values[key], shape) if isinstance(shape, dict)
+                      and isinstance(values[key], dict) else values[key])
+                for key, shape in schema.items() if key in values}
+
+    settings = select(normalized, {k:v for k,v in default_settings().items() if k!="cases"})
+    settings["cases"] = []
+    case_schema = {k:v for k,v in default_case(1).items() if k not in ("entry","exit","legs")}
+    leg_schema = leg_from_case(default_case(1))
+    for case in normalized["cases"]:
+        kept = select(case, case_schema)
+        for name in ("entry","exit"):
+            kept[name] = [select(row,slot()) for row in case[name]]
+        kept["legs"] = [select(leg,leg_schema) for leg in case["legs"]]
+        settings["cases"].append(kept)
+    settings = clean(settings)
+    raw_settings = json.dumps(settings, ensure_ascii=False, sort_keys=True, separators=(",",":"), allow_nan=False)
+    try:
+        with open(__file__, "rb") as f:
+            engine_sha = hashlib.sha256(f.read()).hexdigest()
+    except OSError:
+        engine_sha = None
+    m = result.get("meta") or {}
+    return dict(
+        schema_version=1, engine_sha256=engine_sha,
+        settings=settings, settings_sha256=hashlib.sha256(raw_settings.encode("utf-8")).hexdigest(),
+        archive=dict(instrument=src.get("inst") or None, base_minutes=D.base,
+                     dataset_sha256=replay_dataset_digest(D),
+                     coverage=getattr(D,"historical_input",None)),
+        outcome={k:m[k] for k in ("days","from","to","split_date","skipped","warn") if k in m},
+        coverage_certified=False, live_certified=False,
+        limitations=["hash_identifies_loaded_archive_not_embedded_candles",
+                     "no_point_in_time_exchange_universe_attestation",
+                     "historical_fill_model_not_broker_execution"],
+    )
+
+
+_JOB_LOCK = threading.Lock()
+_BACKTEST_JOB_KINDS = {"run","sell","sellprev","portfolio","stress","advise_v4","advise2","advise","multi","sweep"}
+
+
+class BacktestQueueFull(Exception):
+    pass
+
+
 def start_job(kind, payload):
-    # Capture the workspace identity, never silently run a queued mobile
-    # job against a different dataset if another client switches it.
-    job_src=DATA.get("src") or {}
-    expected_data=DATA["D"] if job_src.get("mobile_runtime") else None
-    JOB_N[0] += 1
-    jid = str(JOB_N[0])
-    JOBS[jid] = {"status": "queued", "progress": 0.0}
-    for old in list(JOBS.keys())[:-20]:
-        JOBS.pop(old, None)
+    if kind not in _BACKTEST_JOB_KINDS:
+        raise ValueError("Unknown backtest job")
+    # Reject a workspace switch rather than quietly replaying a different
+    # dataset, even when running outside the mobile deployment.
+    expected_data = DATA["D"]
+    job_src = dict(DATA.get("src") or {})
+    payload = copy.deepcopy(payload)
+    with _JOB_LOCK:
+        while len(JOBS) >= 20:
+            terminal = next((jid for jid,job in JOBS.items() if job["status"] in ("done","error")),None)
+            if terminal is None:
+                raise BacktestQueueFull("Backtest queue is full; retry after jobs finish")
+            JOBS.pop(terminal)
+        JOB_N[0] += 1
+        jid = str(JOB_N[0])
+        JOBS[jid] = {"status": "queued", "progress": 0.0}
 
     def work():
         with RUN_LOCK:
@@ -16266,13 +16491,16 @@ def start_job(kind, payload):
                 prog = lambda p: JOBS[jid].__setitem__("progress", float(p))
                 if (DATA.get("src") or {}).get("market_only"):
                     raise ValueError("Backtest workspace is not loaded")
-                if expected_data is not None and expected_data is not DATA["D"]:
+                if expected_data is not DATA["D"]:
                     raise ValueError("Workspace changed before job started; rerun")
                 if (DATA.get("src") or {}).get("mobile_runtime") and kind=="multi":
                     raise ValueError("Multi-dataset job requires standard mode")
                 D = DATA["D"]
+                if D is None:
+                    raise ValueError("Backtest workspace is not loaded")
                 if kind == "run":
                     res = backtest(D, payload["settings"], progress=prog)
+                    res["report"] = backtest_job_report(D, payload["settings"], job_src, res)
                     try:
                         a_ = ((res.get("stats") or {}).get("all") or {})
                         LAST_RUN_SUMMARY["txt"] = "ট্রেড %s, নেট %s, উইন%% %s, PF %s, MaxDD%% %s" % (a_.get("n"), a_.get("net"), a_.get("win"), a_.get("pf"), a_.get("dd_pct"))
@@ -16292,7 +16520,9 @@ def start_job(kind, payload):
                 elif kind == "portfolio":
                     res = portfolio_run(D, payload["settings"], progress=prog)
                 elif kind == "stress":
-                    res = stress_test(D, payload["settings"])
+                    opts = payload.get("opts") or {}
+                    res = (tc_backtest_scenarios(D, payload["settings"], opts["scenarios"], progress=prog)
+                           if "scenarios" in opts else stress_test(D, payload["settings"]))
                 elif kind == "advise_v4":
                     res = advise_v4(D, payload["settings"], payload.get("opts", {}), progress=prog)
                 elif kind == "advise2":
@@ -16479,7 +16709,12 @@ class BuilderRequestHandler(BaseHTTPRequestHandler):
                     return self._json({"error":"Load a bounded backtest workspace in Data Manager first"},409)
                 if src.get("mobile_runtime") and body.get("kind")=="multi":
                     return self._json({"error":"Multi-dataset job requires standard mode"},409)
-                return self._json({"id": start_job(body["kind"], body)})
+                try:
+                    return self._json({"id": start_job(body.get("kind"), body)})
+                except ValueError as exc:
+                    return self._json({"error":str(exc)},400)
+                except BacktestQueueFull as exc:
+                    return self._json({"error":str(exc)},429)
             if u.path == "/api/update":
                 src = DATA.get("src")
                 bd = DATA.get("backend") or ""
@@ -18468,6 +18703,83 @@ function grpTable(root, title, arr, note) {
     arr.map(r => [r.k, r.n, r.win.toFixed(0) + '%', pn(r.net), statsRatio(r,'pf'), pn(r.exp), statsRatio(r,'rr'), inr(r.dd)])));
   if (note) root.append(h('div', {class: 'note'}, note));
 }
+function backtestReportDocument(result) {
+  const r=result?.report;
+  if(r?.schema_version!==1 || !/^[a-f0-9]{64}$/.test(r.settings_sha256||'') ||
+    !/^[a-f0-9]{64}$/.test(r.archive?.dataset_sha256||'')) return null;
+  return {receipt:r,stats:result.stats,analytics:result.an??null,
+    equity:result.equity??[],trades:result.trades??[]};
+}
+
+function backtestReportCard(result) {
+  const p=backtestReportDocument(result);
+  if(!p) return h('div',{class:'note'},'এই পুরোনো ফলের রান-রিপোর্ট নেই। নতুন ব্যাকটেস্ট চালালে সেটিং ও ডেটার পরিচয় পাওয়া যাবে।');
+  const {receipt:r}=p, a=r.archive, c=a.coverage;
+  const status={observed:'বার পাওয়া গেছে',archive_missing:'অপশন আর্কাইভ নেই',
+    no_option_rows:'এই সময়ে অপশন বার নেই',not_requested:'অপশন লোড করা হয়নি'};
+  const save=()=>{
+    const blob=new Blob([JSON.stringify(p,null,2)],{type:'application/json'});
+    const url=URL.createObjectURL(blob);
+    const link=h('a',{href:url,download:'gb-backtest-'+r.settings_sha256.slice(0,12)+'.json'});
+    try { document.body.append(link);link.click(); } finally { link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000); }
+  };
+  return h('section',{class:'card','data-result-panel':'ov','aria-label':'Backtest report'},
+    h('h3',{},'ব্যাকটেস্ট রিপোর্ট'),
+    h('p',{},'ডেটা: '+(a.instrument||'নাম অনুপলব্ধ')+' · '+a.base_minutes+' মিনিট · '+
+      (c?((c.observed_from||'–')+' → '+(c.observed_to||'–')+' · '+(status[c.options]||'অপশন কভারেজ অজানা')):'লোড করা দিনের কভারেজ অজানা')),
+    h('p', {class:'note'},'রিপোর্টে ব্যবহৃত সেটিং ও ডেটার SHA-256 আছে। ক্যান্ডেল ফাইল এতে নেই। সম্পূর্ণ এক্সচেঞ্জ কভারেজ বা আসল অর্ডার ফিল যাচাই করা হয়নি।'),
+    h('button',{type:'button',class:'btn s',on:{click:save}},'⬇ রান রিপোর্ট JSON'));
+}
+
+function historicalBasketMarkers(leg,bars) {
+  const exact=new Set(bars.map(b=>b.time));
+  const pts=[{minute:leg.entry_minute,label:'Entry',kind:'entry'}];
+  if(Array.isArray(leg.exit_details)&&leg.exit_details.length) {
+    for(const event of leg.exit_details) pts.push({minute:event.minute,
+      label:event.kind==='mark'?'Mark (not exit)':event.why||'Exit',kind:event.kind==='mark'?'mark':'exit'});
+  } else {
+    pts.push({minute:leg.exit_minute,label:leg.exit_is_mark?'Mark (not exit)':'Exit',
+      kind:leg.exit_is_mark?'mark':'exit'});
+  }
+  return pts.filter(p=>Number.isSafeInteger(p.minute)&&exact.has(p.minute*60)).map(p=>({
+    time:p.minute*60,text:p.label,position:p.kind==='entry'?'belowBar':'aboveBar',
+    shape:p.kind==='entry'?'arrowUp':p.kind==='exit'?'arrowDown':'circle',
+    color:p.kind==='entry'?'#26c281':p.kind==='exit'?'#ff5d5d':'#f5c542'}));
+}
+
+async function openBacktestResultChart(result,index) {
+  if(LAST!==result || !Number.isSafeInteger(index) || index<0 || index>=result.trades.length) return;
+  const trade=result.trades[index], report=backtestReportDocument(result);
+  if(!trade.basket || !report || !Array.isArray(trade.legs)||!trade.legs.length) return openChart(index);
+  const dialog=h('dialog', {style:'width:min(92vw,820px);max-height:85vh;color:inherit;background:#131922'},
+    h('h3',{},'বাস্কেট লেগ রিপ্লে · '+trade.date),
+    h('p',{class:'note'},'মার্কার শুধু রেকর্ড করা সময়ের ক্যান্ডেলে দেখায়। ফাঁকা ক্যান্ডেল বা MTM-কে এক্সিট ধরা হয় না।'));
+  const legSelect=h('select',{'aria-label':'Replay basket leg'},trade.legs.map((l,i)=>h('option',{value:i},
+    [l.act,l.opt,l.strike,l.expiry,l.in].join(' · '))));
+  const status=h('div',{class:'note',role:'status'}),area=h('div',{style:'height:300px;min-width:0'});
+  dialog.append(legSelect,status,area,h('button',{type:'button',class:'btn s',on:{click:()=>dialog.close()}},'বন্ধ'));
+  let chart=null, seq=0;
+  const draw=async()=>{
+    const request=++seq, l=trade.legs[Number(legSelect.value)];
+    if(chart){chart.destroy();chart=null;}
+    status.textContent='ক্যান্ডেল লোড হচ্ছে…';
+    try {
+      const data=await api('/api/chart',{settings:report.receipt.settings,date:trade.date,case:trade.case,
+        side:[l.act,l.opt,l.strike].join(' '),expiry:l.expiry,in:l.in,out:l.out,entry:l.entry,exit:l.exit});
+      if(request!==seq||!dialog.open || LAST!==result) return;
+      const bars=(data?.prem||[]).map(b=>({time:b.t,open:b.o,high:b.h,low:b.l,close:b.c})).filter(okBar);
+      if(data?.error||!bars.length) { status.textContent='এই লেগের ক্যান্ডেল পাওয়া যায়নি।';return; }
+      const marks=historicalBasketMarkers(l,bars);
+      chart=makeChartWrap(area,false);
+      chart.setData(bars);chart.setMarkers(marks);
+      status.textContent=marks.length?marks.map(m=>m.text).join(' · '):'রেকর্ড করা মার্কারের সময়ের ক্যান্ডেল নেই।';
+    } catch(error) {if(request===seq&&dialog.open)status.textContent='লেগের ক্যান্ডেল লোড করা যায়নি।';}
+  };
+  legSelect.addEventListener('change',draw);
+  dialog.addEventListener('close',()=>{seq++;if(chart) chart.destroy();dialog.remove();},{once:true});
+  document.body.append(dialog);dialog.showModal();await draw();
+}
+
 function renderResults(res) {
   renderResultContent(res);
   try { tabifyResults(); } catch (e) { console.error(e); }
@@ -18477,6 +18789,7 @@ function renderResultContent(res) {
   LAST = res;
   const root = $('#t-res'); root.innerHTML = '';
   const A = res.stats.all, T = res.stats.train, E = res.stats.test, M = res.meta, N = res.an || {};
+  root.append(backtestReportCard(res));
   if (!A.n) {
     root.append(h('div', {class: 'warn'}, 'কোনো ট্রেড হয়নি। শর্ত কড়া হতে পারে, বা সময়সীমা/ডেটা মেলেনি। ' + JSON.stringify(M.skipped)));
     return;
@@ -18572,7 +18885,7 @@ function renderResultContent(res) {
   root.append(h('div',{style:'display:flex;flex-wrap:wrap;gap:8px;align-items:center'},daySelect,countLabel));
   const jn = h('input', {type: 'number', inputmode: 'numeric', placeholder: 'ট্রেড নং (১ থেকে ' + res.trades.length + ')', style: 'flex:1'});
   root.append(h('div', {style: 'display:flex;gap:6px;align-items:center'}, jn,
-    h('button', {class: 'btn p s', on: {click: () => { const n = parseInt(jn.value); if (n >= 1 && n <= res.trades.length) openChart(n - 1); else alert('১ থেকে ' + res.trades.length + ' এর মধ্যে নম্বর দিন'); }}}, '📈 চার্ট দেখুন'),
+    h('button', {class: 'btn p s', on: {click: () => { const n = parseInt(jn.value); if (n >= 1 && n <= res.trades.length) openBacktestResultChart(res,n - 1); else alert('১ থেকে ' + res.trades.length + ' এর মধ্যে নম্বর দিন'); }}}, '📈 চার্ট দেখুন'),
     h('button', {class: 'btn s', on: {click: dlCsv}}, '⬇ CSV')));
   root.append(h('div', {class: 'note'}, 'যেকোনো ট্রেডের সারিতে ট্যাপ করলে স্পট ও প্রিমিয়াম চার্ট খুলবে। Volume/OI = আগের সম্পূর্ণ option candle-এর provider-reported মান; bid/ask depth অজানা হলে liquidity verified নয়। Lot mismatch বা missing data থাকলে বাস্তব execution অনুমোদিত নয়। P&L এখনও fixed slippage simulation।'));
   const tb = h('div', {class: 'scroll', style: 'margin-top:6px;max-height:520px', html: '<table><tr><th>#</th><th>তারিখ</th><th>ট্রেড</th><th>ইন</th><th>আউট</th><th>এন্ট্রি</th><th>এক্সিট</th><th>Lots × size</th><th>Qty*</th><th>Prev vol</th><th>OI</th><th>Liquidity</th><th>কারণ</th><th>MAE%</th><th>MFE%</th><th>R</th><th>নেট ₹</th></tr>' +
@@ -18592,20 +18905,65 @@ function renderResultContent(res) {
   root.append(tb);
 }
 
-/* ---------- Backtest Results: লম্বা এক-কলাম → ৬ ট্যাবের ওয়ার্কস্পেস (রেন্ডার-পরবর্তী গ্রুপিং) ---------- */
+/* ---------- Backtest Results: Overview, evidence, and detailed panels ---------- */
 const RES_TABS = [['ov', 'Overview', 'chart'], ['st', 'Statistics', 'analytics'], ['bk', 'Breakdown', 'data'], ['rk', 'Risk Lab', 'bulb'], ['hm', 'Heatmaps', 'scan'], ['tr', 'Trades', 'paper']];
-const RES_MAP = [[/পুরো পরিসংখ্যান|রিস্ক-অ্যাডজাস্টেড|টপ-৫ ড্রডাউন/, 'st'], [/টাইমিং|সপ্তাহের দিন|এক্সিটের কারণ|Case অনুযায়ী|CE \/ PE|DTE|হোল্ডিং|প্রিমিয়াম \(|বছর অনুযায়ী|মাস অনুযায়ী/, 'bk'],
-  [/SL \/ টার্গেট|মার্কেট রেজিম|ই-রেশিও|E-Ratio|MAE বনাম|স্ট্রেস টেস্ট/i, 'rk'], [/হিটম্যাপ/, 'hm'], [/ট্রেড তালিকা/, 'tr'], [/ইকুইটি|ড্রডাউন কার্ভ/, 'ov']];
-let RES_CUR = 'ov';
+const RES_KEYS = new Set(RES_TABS.map(([key])=>key));
+const RES_MAP = [[/পুরো পরিসংখ্যান|রিস্ক-অ্যাডজাস্টেড|টপ-৫ ড্রডাউন|Train \/ Test/, 'st'],
+  [/টাইমিং|সপ্তাহের দিন|এক্সিটের কারণ|Case অনুযায়ী|CE \/ PE|DTE|হোল্ডিং|প্রিমিয়াম \(|বছর অনুযায়ী|মাস অনুযায়ী/, 'bk'],
+  [/SL \/ টার্গেট|মার্কেট রেজিম|ই-রেশিও|E-Ratio|MAE|MFE|স্ট্রেস টেস্ট|Cost scenario/i, 'rk'],
+  [/হিটম্যাপ/, 'hm'], [/ট্রেড তালিকা|Daily Trade Details/i, 'tr'], [/ইকুইটি|ড্রডাউন কার্ভ|ব্যাকটেস্ট রিপোর্ট/, 'ov']];
+let RES_CUR='ov';
+
+function backtestResultPanel(node,current) {
+  const explicit=node.dataset?.resultPanel;
+  if(RES_KEYS.has(explicit)) return explicit;
+  if(node.tagName==='H3') return RES_MAP.find(([re])=>re.test(node.textContent))?.[1]||'bk';
+  return current;
+}
+
 function tabifyResults() {
-  const root = $('#t-res'); if (!root || root.querySelector('.rtabs')) return;
-  const kids = [...root.children], panels = {}; RES_TABS.forEach(([k]) => panels[k] = h('div', {class: 'rpanel', 'data-p': k}));
-  let cur = 'ov';
-  kids.forEach(e => { if (e.tagName === 'H3') { const t = e.textContent; const m = RES_MAP.find(([re]) => re.test(t)); cur = m ? m[1] : 'bk'; } panels[cur].append(e); });
-  // Overview-এ মূল সূচক ছাড়া কিছু না থাকলে ফাঁকা থাকবে না
-  const bar = h('div', {class: 'seg rtabs'}); const pick = k => { RES_CUR = k; bar.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.k === k)); Object.entries(panels).forEach(([x, p]) => p.hidden = x !== k); if (k === 'ov' && typeof drawEq === 'function') setTimeout(drawEq, 0); if (k === 'rk' && SCAT_REDRAW) setTimeout(SCAT_REDRAW, 0); };
-  RES_TABS.forEach(([k, l, i]) => bar.append(h('button', {'data-k': k, html: ic(i) + '<span>' + l + '</span>', on: {click: () => pick(k)}})));
-  root.innerHTML = ''; root.append(bar, ...Object.values(panels)); pick(RES_CUR);
+  const root=$('#t-res');
+  if(!root||root.querySelector('.rtabs')) return;
+  const nodes=[...root.children],panels={},buttons={};
+  for(const [key] of RES_TABS) panels[key]=h('div',{class:'rpanel','data-p':key,
+    id:'gb-result-panel-'+key,role:'tabpanel','aria-labelledby':'gb-result-tab-'+key,tabindex:0});
+  let current='ov';
+  for(const node of nodes) {
+    const target=backtestResultPanel(node,current);
+    if(node.tagName==='H3') current=target;
+    panels[target].append(node);
+  }
+  const available=RES_TABS.filter(([key])=>panels[key].childElementCount>0);
+  if(!available.length) return;
+  const bar=h('div',{class:'seg rtabs',role:'tablist','aria-label':'Backtest results'});
+  const pick=(key,focus=false)=>{
+    if(!buttons[key]) return;
+    RES_CUR=key;
+    for(const [x,button] of Object.entries(buttons)){
+      const selected=x===key;
+      button.classList.toggle('on',selected);
+      button.setAttribute('aria-selected',String(selected));
+      button.tabIndex=selected?0:-1;
+      panels[x].hidden=!selected;
+    }
+    if(focus) buttons[key].focus();
+    if(key==='ov'&&typeof drawEq==='function') setTimeout(drawEq,0);
+    if(key==='rk'&&typeof SCAT_REDRAW==='function') setTimeout(SCAT_REDRAW,0);
+  };
+  const keys=available.map(([key])=>key);
+  for(const [key,label,icon] of available) {
+    const button=h('button',{type:'button',id:'gb-result-tab-'+key,'data-k':key,role:'tab',
+      'aria-label':label,'aria-controls':'gb-result-panel-'+key,html:ic(icon)+'<span>'+label+'</span>',
+      on:{click:()=>pick(key),keydown:event=>{
+        const i=keys.indexOf(key), last=keys.length-1;
+        const next=({ArrowLeft:(i+last)%keys.length,ArrowRight:(i+1)%keys.length,Home:0,End:last})[event.key];
+        if(!Number.isInteger(next)) return;
+        event.preventDefault();pick(keys[next],true);
+      }}});
+    buttons[key]=button;bar.append(button);
+  }
+  root.replaceChildren(bar,...keys.map(key=>panels[key]));
+  pick(keys.includes(RES_CUR)?RES_CUR:keys[0]);
 }
 /* ---------- উন্নত অ্যানালিটিক্স ও চার্ট ---------- */
 function heatCell(v, mx) {
@@ -18613,7 +18971,85 @@ function heatCell(v, mx) {
   return '<td style="background:' + (v >= 0 ? 'rgba(38,194,129,' : 'rgba(255,93,93,') + a.toFixed(2) + ');text-align:center;font-size:10.5px;padding:3px 2px">' + (v === 0 ? '' : (Math.abs(v) >= 1000 ? (v / 1000).toFixed(1) + 'k' : Math.round(v))) + '</td>';
 }
 let SCAT_REDRAW = null;
+function backtestScenarioInput(name,slippage,brokerage,charges,extra,baselineDelay) {
+  const title=name.trim();
+  if(!title || title.length>60 || title.toLowerCase()==='baseline') throw new Error('পরিস্থিতির আলাদা নাম দিন।');
+  if([slippage,brokerage,charges].some(x=>!Number.isFinite(x)||x<0||x>10)) throw new Error('গুণক ০ থেকে ১০-এর মধ্যে দিন।');
+  if(!Number.isInteger(extra)||extra<0||!Number.isInteger(baselineDelay)||extra+baselineDelay>5)
+    throw new Error('মোট এন্ট্রি দেরি সর্বোচ্চ ৫টি সোর্স বার।');
+  return {name:title,slippage_multiplier:slippage,brokerage_multiplier:brokerage,
+    charges_multiplier:charges,extra_delay_bars:extra};
+}
+
+function backtestClosedPnlCard(evidence) {
+  if(!evidence) return null;
+  const cash=x=>Number.isFinite(x)?inr(x):'–';
+  const {basket,single,distribution:d,leg_gross:legs}=evidence;
+  const row=(heading,...cells)=>h('tr',{},h('th',{scope:'row'},heading),cells.map(c=>h('td',{},c)));
+  const box=h('section',{'data-result-panel':'st','aria-label':'Historical modeled P&L'},
+    h('h3',{},'বন্ধ হওয়া ট্রেড: P&L ও খরচ'),
+    h('div',{class:'scroll'},h('table',{},
+      h('thead',{},h('tr',{},['ধরন','ট্রেড','গ্রস','মডেল খরচ','নেট'].map(x=>h('th',{},x)))),
+      h('tbody',{},[row('বাস্কেট',basket.count,cash(basket.gross),cash(basket.costs),cash(basket.net)),
+        row('এক লেগ',single.count,cash(single.gross),cash(single.costs),cash(single.net))]))),
+    h('p',{class:'note'},'প্রতি ট্রেড নেট P&L · P10 '+cash(d.p10)+' · Median '+cash(d.median)+' · P90 '+cash(d.p90)+
+      '। খোলা ট্রেড বাদ: '+evidence.open_excluded+'। খরচ মডেলভিত্তিক, ব্রোকারের চার্জ নয়।'));
+  if(legs.status!=='not_applicable'){
+    box.append(h('p',{class:'note'},'লেগ গ্রস মিলেছে '+legs.observed_baskets+' বাস্কেটে। প্রমাণ নেই '+legs.missing_baskets+
+      'টিতে, গ্রস মেলেনি '+legs.unreconciled_baskets+'টিতে। লেগ-ভিত্তিক ফি ভাগ ধরে নেওয়া হয়নি।'));
+    if(legs.groups.length)box.append(h('div',{class:'scroll'},h('table',{},
+      h('thead',{},h('tr',{},['লেগ','সংখ্যা','গ্রস'].map(x=>h('th',{},x)))),
+      h('tbody',{},legs.groups.map(l=>row([l.action,l.option,l.role].join(' · '),l.count,cash(l.gross)))))));
+  }
+  return box;
+}
+
+function backtestCostScenarioCard(result) {
+  const box=h('section',{'data-result-panel':'rk',class:'card','aria-label':'Cost scenario comparison'},
+    h('h3',{},'খরচের পরিস্থিতি তুলনা'));
+  const settings=result?.report?.settings;
+  if(!settings) {
+    box.append(h('p',{class:'note'},'রান সেটিং পাওয়া যায়নি। আবার ব্যাকটেস্ট চালিয়ে তুলনা করুন।'));
+    return box;
+  }
+  const name=h('input',{required:true,value:'Higher costs',maxlength:60}),
+    slip=h('input',{type:'number',required:true,min:0,max:10,step:.1,value:2}),
+    brokerage=h('input',{type:'number',required:true,min:0,max:10,step:.1,value:1}),
+    charges=h('input',{type:'number',required:true,min:0,max:10,step:.1,value:1}),
+    delay=h('input',{type:'number',required:true,min:0,max:5-settings.general.delay,step:1,value:0});
+  const response=h('div',{'aria-live':'polite'}),button=h('button',{type:'submit',class:'btn p'},'পরিস্থিতি চালিয়ে তুলনা');
+  const field=(label,entry)=>h('label',{},h('span',{},label),entry);
+  const form=h('form',{class:'body'},
+    field('নাম',name),field('স্লিপেজ ×',slip),field('ব্রোকারেজ ×',brokerage),
+    field('অন্যান্য চার্জ ×',charges),field('অতিরিক্ত সোর্স বার',delay),button);
+  form.addEventListener('submit',async event=>{
+    event.preventDefault();
+    if(LAST!==result){response.textContent='এই রিপোর্ট আর নির্বাচিত নেই।';return;}
+    let scenario;
+    try{scenario=backtestScenarioInput(name.value,slip.valueAsNumber,brokerage.valueAsNumber,charges.valueAsNumber,
+        delay.valueAsNumber,settings.general.delay);}
+    catch(err){response.textContent=err.message;return;}
+    button.disabled=true;response.textContent='তুলনা চলছে…';
+    try {
+      const r=await runJob({kind:'stress',settings,opts:{scenarios:[scenario]}},'খরচ তুলনা');
+      if(LAST!==result)return;
+      if(r?.basis!=='same_archive_shared_backtest_model'||!Array.isArray(r.rows)) {
+        response.textContent='তুলনার ফল পাওয়া যায়নি।';return;
+      }
+      const cell=x=>h('td',{},x);
+      response.replaceChildren(h('div',{class:'scroll'},h('table',{},
+        h('thead',{},h('tr',{},['পরিস্থিতি','ট্রেড','গ্রস','খরচ','নেট','নেট বদল','Max DD','দেরি'].map(x=>h('th',{},x)))),
+        h('tbody',{},r.rows.map(x=>h('tr',{},
+          h('th',{scope:'row'},x.k),[x.n,inr(x.gross),inr(x.costs),inr(x.net),inr(x.delta_net),
+            inr(x.dd),x.assumptions.delay].map(cell)))))));
+    } finally {button.disabled=false;}
+  });
+  box.append(h('p',{class:'note'},'রিপোর্টের সেটিং ও বর্তমানে লোড করা আর্কাইভে বেসলাইন এবং নির্বাচিত পরিস্থিতি আলাদা করে চলে। এটি অপ্টিমাইজার বা লাইভ ফিলের প্রমাণ নয়।'),form,response);
+  return box;
+}
+
 function drawAdv(root, V) {
+  const closed=backtestClosedPnlCard(LAST?.an?.pnl_evidence);if(closed)root.append(closed);
   root.append(h('h3', {}, '📐 রিস্ক-অ্যাডজাস্টেড মেট্রিক্স'));
   const coverage=V.sample_scope;
   if(coverage)root.append(h('div',{class:'note'},'Eligible dataset days: '+coverage.eligible_days+' · traded days: '+coverage.traded_days+' · no model trade: '+coverage.zero_trade_days+' · 252-session annualization assumption, not independently verified exchange coverage.'));
@@ -18665,7 +19101,7 @@ function drawAdv(root, V) {
   root.append(h('h3', {}, '🎯 MAE বনাম MFE (প্রতি ট্রেড)'));
   const cv = h('canvas', {style: 'width:100%;height:230px;background:#10151d;border-radius:10px'});
   root.append(cv);
-  root.append(h('div', {class: 'note'}, 'অনুভূমিক = সর্বোচ্চ উল্টো যাওয়া (MAE %), উল্লম্ব = সর্বোচ্চ ফেভারে যাওয়া (MFE %)। সবুজ = জেতা, লাল = হারা। লাল বিন্দু বাঁ-নিচে জমলে SL আরও টাইট করা যায়; সবুজ ডানে ছড়ালে SL ঢিলে রাখা দরকার।'));
+  root.append(h('div', {class: 'note'}, 'অনুভূমিক = সর্বোচ্চ উল্টো যাওয়া (MAE %), উল্লম্ব = সর্বোচ্চ ফেভারে যাওয়া (MFE %)। সবুজ = জেতা, লাল = হারা। ঐতিহাসিক বণ্টন দেখে স্টপ বদলানোর সিদ্ধান্ত নেওয়া যায় না। আলাদা ডেটায় নিয়ম যাচাই করুন।'));
   const draw = () => {
     if (!cv.isConnected || !cv.clientWidth) return;
     const W = cv.clientWidth || 340, H = 230, dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -18697,14 +19133,7 @@ function drawAdv(root, V) {
   const MN = ['জানু', 'ফেব্রু', 'মার্চ', 'এপ্রি', 'মে', 'জুন', 'জুলা', 'আগ', 'সেপ্টে', 'অক্টো', 'নভে', 'ডিসে'];
   root.append(h('h3', {}, '📅 মাসিক হিটম্যাপ (নেট ₹)'));
   root.append(h('div', {class: 'scroll', html: '<table><tr><th></th>' + MN.map(m => '<th>' + m + '</th>').join('') + '</tr>' + ys.map(y => '<tr><th>' + y + '</th>' + MN.map((m, i) => hmm[y + '-' + (i + 1)] == null ? '<td></td>' : heatCell(hmm[y + '-' + (i + 1)], m2)).join('') + '</tr>').join('') + '</table>'}));
-  /* স্ট্রেস টেস্ট */
-  const box = h('div');
-  root.append(h('h3', {}, '🧪 স্লিপেজ / খরচ স্ট্রেস টেস্ট'));
-  root.append(h('div', {class: 'card'}, h('div', {class: 'body'}, h('button', {class: 'btn p', on: {click: async () => {
-    const r = await runJob({kind: 'stress', settings: S}, 'স্ট্রেস টেস্ট');
-    if (r) { box.innerHTML = ''; box.append(tbl(['পরিস্থিতি', 'ট্রেড', 'নেট ₹', 'PF', 'Win%', 'Max DD'], r.rows.map(x => [x.k, x.n, pn(x.net), f2(x.pf), x.win.toFixed(0) + '%', inr(x.dd)]))); box.append(h('div', {class: 'note'}, 'Modeled slippage and fee stress only; positive results do not certify live fills or future profitability.')); }
-  }}}, '▶ স্ট্রেস টেস্ট চালান'), h('div', {class: 'note', style: 'flex:1 1 100%;margin:0'}, 'আসল ইঞ্জিনে ৬ বার চালায় (স্লিপেজ ২×/৩×, ব্রোকারেজ ১.৫×, +১/+২ ক্যান্ডেল দেরিতে এন্ট্রি)।'))));
-  root.append(box);
+  root.append(backtestCostScenarioCard(LAST));
 }
 /* ---------- একটি ট্রেডের চার্ট (স্পট + প্রিমিয়াম) ---------- */
 const COLS = ['#f1c40f', '#c678dd', '#56b6c2', '#e5894f', '#98c379', '#e06c9f'];
