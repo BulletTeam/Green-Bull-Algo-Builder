@@ -8,6 +8,7 @@ from decimal import Decimal,InvalidOperation,localcontext
 from hashlib import sha256
 import logging
 from threading import Event,Thread
+from time import time_ns
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import text
@@ -82,19 +83,47 @@ def evaluate(rows,*,warning=DEFAULT_WARNING,critical=DEFAULT_CRITICAL):
                 return_pct=row["return_pct"],close_return_pct=row["close_return_pct"],
                 trigger_kind=row["trigger_kind"],minutes=row["minutes"],last_ms=t)
 
-def evaluate_snapshot(snapshot,**kwargs):
+def evaluate_snapshot(snapshot,*,expected_instrument=None,now_ms=None,**kwargs):
+    """Check chart identity and, for live callers, the current minute bucket.
+
+    A bucket timestamp is not a tick timestamp; the chart service separately
+    checks the latest broker observation age before returning the snapshot.
+    """
+    def unavailable(reason):
+        return dict(evaluate([],**kwargs),reason=reason)
     if not isinstance(snapshot,dict) or snapshot.get("state")!="receiving" or snapshot.get("interval_seconds")!=60:
-        return dict(evaluate([],**kwargs),reason="inactive_or_non_minute_feed")
+        return unavailable("inactive_or_non_minute_feed")
     chart=snapshot.get("chart")
-    if not chart or not chart.get("current"):
-        return dict(evaluate([],**kwargs),reason="stale_or_missing_observation")
-    rows=[*chart.get("closed",[])[-4:],chart["current"]]
+    if not isinstance(chart,dict) or not chart.get("current"):
+        return unavailable("stale_or_missing_observation")
+    closed=chart.get("closed",[])
+    if not isinstance(closed,list) or not isinstance(chart["current"],dict):
+        return unavailable("invalid_observations")
+    rows=[*closed[-4:],chart["current"]]
+    if any(not isinstance(b,dict) for b in rows):
+        return unavailable("invalid_observations")
     identity=tuple(rows[-1].get(k) for k in ("source","segment","token"))
     if not all(isinstance(v,str) and v for v in identity) or any(tuple(b.get(k) for k in ("source","segment","token"))!=identity for b in rows):
-        return dict(evaluate([],**kwargs),reason="observation_identity_changed")
+        return unavailable("observation_identity_changed")
     if chart.get("execution_eligible") is not False:
-        return dict(evaluate([],**kwargs),reason="unverified_observation_scope")
-    return dict(evaluate(rows,**kwargs),source="authorized_observed_price",generation=chart.get("generation"))
+        return unavailable("unverified_observation_scope")
+    if expected_instrument is not None:
+        if not isinstance(expected_instrument,(tuple,list)) or len(expected_instrument)!=3:
+            return unavailable("invalid_expected_instrument")
+        ex,seg,token=expected_instrument
+        if ex not in ("NSE","BSE") or seg not in ("CASH","FNO") or not isinstance(token,str) or not token:
+            return unavailable("invalid_expected_instrument")
+        if snapshot.get("instrument")!=list(expected_instrument) or identity[1:]!=(ex.lower()+("_cm" if seg=="CASH" else "_fo"),token):
+            return unavailable("observation_instrument_mismatch")
+    if now_ms is not None:
+        stamp=rows[-1].get("start_ms")
+        if type(now_ms) is not int or type(stamp) is not int or not 946684800000<=now_ms<=4102444800000:
+            return unavailable("invalid_observation_clock")
+        if stamp>now_ms+2000 or now_ms-stamp>=MINUTE+2000:
+            return unavailable("stale_or_future_bucket")
+    return dict(evaluate(rows,**kwargs),source="authorized_observed_price",generation=chart.get("generation"),
+                observation_source=identity[0],observation_segment=identity[1],observation_token=identity[2],
+                scope="instrument_observation")
 
 def replay(rows,**kwargs):
     """Bounded archive replay. Never use it to announce a current crash."""
@@ -130,7 +159,8 @@ class StressObserver:
             if row is None:return
             if self.auth.groww_sessions.revision(bytes(row["groww_session"] or row["envelope"]))!=revision:return
             snapshot=sessions.snapshot(key,revision,expected=lease)
-            evidence=evaluate_snapshot(snapshot,warning=self.warning,critical=self.critical)
+            evidence=evaluate_snapshot(snapshot,expected_instrument=instrument,now_ms=time_ns()//1000000,
+                                       warning=self.warning,critical=self.critical)
             if evidence["state"] not in ("warning","critical"):return
             bucket=evidence["last_ms"]//300000
             scope=sha256(repr((key.owner,key.account,instrument,revision)).encode()).hexdigest()

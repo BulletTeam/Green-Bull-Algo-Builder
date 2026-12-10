@@ -128,3 +128,31 @@ class StressExtremaTests(TestCase):
         r=evaluate([bar(0,100,98)])
         self.assertEqual(r["return_pct"],"-2.0000")
         self.assertEqual(r["trigger_kind"],"close_return")
+
+
+class StressSnapshotScopeTests(TestCase):
+    def snapshot(self):
+        return dict(state="receiving",interval_seconds=60,instrument=["NSE","CASH","1"],
+                    chart=dict(current=bar(0,100,97),closed=[],generation=1,execution_eligible=False))
+
+    def test_matching_identity(self):
+        r=evaluate_snapshot(self.snapshot(),expected_instrument=("NSE","CASH","1"),now_ms=BASE+1000)
+        self.assertEqual(r["state"],"critical")
+        self.assertEqual(r["scope"],"instrument_observation")
+        self.assertFalse(r["execution_eligible"])
+
+    def test_mismatching_identity(self):
+        s=self.snapshot()
+        s["chart"]["current"]["token"]="2"
+        self.assertEqual(evaluate_snapshot(s,expected_instrument=("NSE","CASH","1"))["reason"],
+                         "observation_instrument_mismatch")
+
+    def test_stale_future(self):
+        for stamp in (BASE-3000,BASE+62000):
+            self.assertEqual(evaluate_snapshot(self.snapshot(),now_ms=stamp)["reason"],
+                             "stale_or_future_bucket")
+
+    def test_malformed_history(self):
+        s=self.snapshot()
+        s["chart"]["closed"]=[None]
+        self.assertEqual(evaluate_snapshot(s)["reason"],"invalid_observations")
