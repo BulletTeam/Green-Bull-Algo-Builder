@@ -149,8 +149,9 @@ class StressExecutionSafetyTests(unittest.TestCase):
             observer.cycle()
             first=[call.args[1] for call in connection.execute.call_args_list]
             self.assertEqual(len(first),2)
-            self.assertTrue(first[0]["e"].startswith("stress:"))
+            self.assertTrue(first[0]["e"].startswith("stress_diagnostic:primary:"))
             self.assertTrue(first[1]["e"].startswith("stress_diagnostic:observed_excursion:"))
+            self.assertFalse(any(row["e"].startswith("stress:") for row in first))
             self.assertEqual([x["u"] for x in first],[owner,owner])
             self.assertEqual([x["s"] for x in first],["critical","critical"])
             self.assertTrue(all("alert only" in x["m"] for x in first))
