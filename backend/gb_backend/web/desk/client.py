@@ -507,7 +507,15 @@ function renderStrategyLibrary(result,templates){
   const choose=node('button','Select for Paper / Live');choose.type='button';
   choose.onclick=()=>{if(row.isConnected)selectSavedTradingRevision(s);};
   row.append(copy,toggle,load,review,remove,choose,detail);
-  if(['N50','BN','SEN','FIN'].includes(s.instrument))row.append(savedBacktestPanel(s,row));
+  if(['N50','BN','SEN','FIN'].includes(s.instrument)){
+   if(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(s.strategy_id) &&
+      /^[a-f0-9]{64}$/.test(s.snapshot_hash)){
+    const edit=node('a','Open in Strategy Builder');
+    edit.href='/strategy-builder#'+new URLSearchParams({revision:s.strategy_id,snapshot:s.snapshot_hash});
+    row.append(edit);
+   }
+   row.append(savedBacktestPanel(s,row));
+  }
   else row.append(node('p','Central index-option backtest unavailable for this instrument.'));
   items.append(row);
  }
