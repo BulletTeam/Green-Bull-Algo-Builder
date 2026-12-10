@@ -33,4 +33,41 @@ class Tests(unittest.TestCase):
             self.assertEqual([r['metrics'][k] for k in ('exchange_eod_rows','delivery_rows','corporate_action_events')],[1,2,1])
             self.assertEqual(r['groups']['exchange_jobs'],{'stored':1})
 
+
+class ReferenceAdminBoundaryTests(unittest.TestCase):
+    def test_non_owner_never_reads_central_reference_data(self):
+        from contextlib import nullcontext
+        from unittest.mock import Mock, patch
+        from gb_backend.database.pg_market import MarketMixin
+        from desk_auth import Denied
+        auth=MarketMixin()
+        auth.identity=Mock(transaction=lambda:nullcontext(object()))
+        auth.market_reader=Mock()
+        operations=(('market_reference_status','overview',()),('market_inspection','inspect',({},)),('market_action_search','action_search',({},)))
+        for role in ('trader','researcher','team_lead'):
+            auth.principal=Mock(return_value={'role':role})
+            for method,reader,args in operations:
+                with self.subTest(role=role,method=method), patch('gb_backend.database.market_inspector.'+reader) as read:
+                    with self.assertRaisesRegex(Denied,'forbidden'):getattr(auth,method)('fixture',*args)
+                    read.assert_not_called()
+
+    def test_role_is_rechecked_before_returning_central_evidence(self):
+        from contextlib import nullcontext
+        from unittest.mock import Mock, patch
+        from gb_backend.database.pg_market import MarketMixin
+        from desk_auth import Denied
+        auth=MarketMixin()
+        auth.identity=Mock(transaction=lambda:nullcontext(object()))
+        auth.market_reader=Mock()
+        operations=(('market_reference_status','overview',()),('market_inspection','inspect',({},)),('market_action_search','action_search',({},)))
+        for method,reader,args in operations:
+            auth.principal=Mock(side_effect=[{'role':'owner'},{'role':'researcher'}])
+            with self.subTest(method=method), patch('gb_backend.database.market_inspector.'+reader,return_value={'private':'fixture'}) as read:
+                with self.assertRaisesRegex(Denied,'forbidden'):getattr(auth,method)('fixture',*args)
+                read.assert_called_once_with(auth.market_reader,*args)
+        auth.principal=Mock(return_value={'role':'owner'})
+        with patch('gb_backend.database.market_inspector.overview',return_value={'state':'fixture'}) as read:
+            self.assertEqual(auth.market_reference_status('fixture'),{'state':'fixture'})
+            read.assert_called_once_with(auth.market_reader)
+
 if __name__=='__main__': unittest.main()
