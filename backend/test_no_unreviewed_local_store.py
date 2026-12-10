@@ -89,8 +89,7 @@ review("backend/gb_backend/execution/priority_order_worker.py", PRIMARY, "Durabl
        ("_DurableSimulation.__init__", "sqlite3.connect(dbpath, timeout=2, check_same_thread=False)"))
 
 review("builder/src_py/10_data.py", PRIMARY, "Runtime backtest spot/options history and dataset catalog",
-       ("_load_db_raw", "sqlite3.connect(sp_path, timeout=30)"),
-       ("_load_db_raw", "sqlite3.connect(op_path, timeout=30)"),
+       ("_read_archive", "sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True, timeout=30)"),
        ("datasets_info", "sqlite3.connect(os.path.join(db_dir, 'gb.db'), timeout=30)"),
        ("datasets_info", "sqlite3.connect(op, timeout=30)"))
 review("builder/src_py/84d_alerts_engine.py", PRIMARY, "Local alerts persistence",
