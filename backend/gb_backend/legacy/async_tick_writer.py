@@ -60,6 +60,9 @@ class AsyncTickWriter:
                 self._fail_locked('writer_backpressure')
                 raise WriterError('writer_backpressure')
             self._queue.append((kind, payload, n))
+            # Seal the producer side atomically with the terminal marker: no
+            # event can slip in behind a marker the worker is about to commit.
+            if kind=='finish':self._closing=True
             self._pending += n
             self._high_water = max(self._high_water, self._pending)
             self._cv.notify()
@@ -112,19 +115,25 @@ class AsyncTickWriter:
                     self._fail('writer_close_failure')
             self._ready.set()
 
+    @staticmethod
+    def _bounded_wait(timeout):
+        if type(timeout) not in (int,float) or not 0<=timeout<=60:
+            raise ValueError('invalid writer timeout')
+
     def finish(self, attempt, timeout=10):
+        self._bounded_wait(timeout)
         self._submit('finish', (attempt, 'probe_finished'), 1)
-        with self._cv:
-            self._closing = True
-            self._cv.notify_all()
         self._thread.join(timeout)
-        if self._thread.is_alive():
-            self._fail('writer_finish_timeout')
-        self.check()
         with self._cv:
-            self._complete = True
+            if self._thread.is_alive():
+                self._fail_locked('writer_finish_timeout')
+            if not self._error and (self._pending or self._queue):
+                self._fail_locked('writer_incomplete_finish')
+            if self._error:raise WriterError(self._error)
+            self._complete=True
 
     def close(self, timeout=10):
+        self._bounded_wait(timeout)
         # Abort is never a normal finish; an in-flight transaction may still commit.
         with self._cv:
             if not self._complete:

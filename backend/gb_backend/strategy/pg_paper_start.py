@@ -2,13 +2,14 @@
 PostgreSQL remains the sole runtime authority. Archived sessions are never resumed.
 """
 import json
+from copy import deepcopy
 from datetime import datetime
 from uuid import UUID,uuid5
 from sqlalchemy import text
 from desk_auth import Denied
 from groww_paper_candles import IST
 from pg_index_minutes import SOURCE
-from .pg_strategy_library import own_items,own_selected
+from .pg_strategy_library import own_items,own_selected,revision_hash_valid,verify_saved_revision
 
 INSTRUMENTS=("N50","BN","SEN")
 
@@ -31,13 +32,32 @@ def templates(c,owner):
             "archived_items":archived["items"],"truncated":saved["truncated"] or archived["truncated"]}
 
 def selected_template(c,owner,source_id,strategy_id,snapshot_hash):
-    if (not isinstance(strategy_id,str) or not 1<=len(strategy_id)<=128
-            or not isinstance(snapshot_hash,str) or len(snapshot_hash)!=64):
+    """Resolve only a canonical owner-owned immutable Library revision.
+
+    Route selection and account authorization remain in the authenticated
+    trading service; this function never chooses or changes any account.
+    """
+    if (not isinstance(owner,UUID) or not isinstance(strategy_id,str)
+            or not 1<=len(strategy_id)<=128 or not isinstance(snapshot_hash,str)
+            or len(snapshot_hash)!=64):
         raise Denied("invalid_strategy")
+    # Preserve the existing indistinguishable not-found response for archive,
+    # unknown and mismatched IDs/revisions; never reveal resource existence.
+    if not isinstance(source_id,str) or source_id!=strategy_id or not revision_hash_valid(snapshot_hash):
+        raise Denied("not_found")
+    try:
+        if str(UUID(strategy_id))!=strategy_id:raise ValueError("noncanonical ID")
+    except (TypeError,ValueError,AttributeError):
+        raise Denied("not_found") from None
     saved=own_selected(c,owner,source_id,strategy_id,snapshot_hash)
-    if saved is None:raise Denied("not_found")
-    if saved['instrument'] not in INSTRUMENTS:raise Denied('invalid_instrument')
-    return saved
+    if not isinstance(saved,dict) or saved.get("strategy_id")!=strategy_id:
+        raise Denied("not_found")
+    if saved.get("instrument") not in INSTRUMENTS:raise Denied("invalid_instrument")
+    # The immutable content is checked again at this start boundary, then copied
+    # so a mutable caller cannot modify the selected settings by aliasing them.
+    verify_saved_revision(dict(saved,revision_hash=snapshot_hash))
+    return deepcopy(saved)
+
 
 def archive_selected(c,owner,source_id,strategy_id,snapshot_hash):
     if (not isinstance(strategy_id,str) or not 1<=len(strategy_id)<=128
@@ -77,7 +97,9 @@ class PostgresWarmup:
 
     def __call__(self,instrument):
         if instrument not in INSTRUMENTS:raise Denied("invalid_instrument")
-        local=self.clock().astimezone(IST);today=local.date()
+        now=self.clock()
+        if not isinstance(now,datetime) or now.utcoffset() is None:raise Denied("invalid_warmup_clock")
+        local=now.astimezone(IST);today=local.date()
         if today.weekday()>=5 or local.hour*60+local.minute>=930:raise Denied("market_session_closed")
         from datetime import timedelta
         from gb_backend.database.builder_history import load_builder_dataset
@@ -85,18 +107,35 @@ class PostgresWarmup:
                    last=(today-timedelta(days=1)).isoformat(),spot_source=SOURCE,option_archive=None)
         try:gb,D,receipt=load_builder_dataset(self.pool,scope,today=today)
         except ValueError:raise Denied("warmup_unavailable") from None
-        day=gb.day_int(today.isoformat())
-        np=gb.np
-        t=D.t;days=np.unique(t//1440)
-        if not np.isfinite(np.column_stack((D.o,D.h,D.l,D.c,D.v))).all():
+        if (receipt.get("state")!="stored_history" or receipt.get("scope")!=scope
+                or receipt.get("spot_rows")!=len(D.t) or receipt.get("option_rows")!=0
+                or receipt.get("live") is not False or receipt.get("execution_eligible") is not False):
             raise Denied("invalid_warmup")
-        if len(days)<5 or day-int(days[-1])>7 or np.any(np.diff(t)<=0):raise Denied("incomplete_warmup")
-        # Preserve the stronger warm-up gate, independent of the historical
-        # dataset connector: every observed nominal session must be complete.
-        for d in days:
-            if not np.array_equal(t[t//1440==d],np.arange(d*1440+555,d*1440+930)):
-                raise Denied("incomplete_warmup")
-        if (np.any(D.o<=0) or np.any(D.h<=0) or np.any(D.l<=0) or np.any(D.c<=0)
-                or np.any(D.l>np.minimum(D.o,D.c)) or np.any(D.h<np.maximum(D.o,D.c)) or np.any(D.v<0)):
-            raise Denied("invalid_warmup")
+        validate_warmup(gb,D,today,scope["first"])
         return gb,D
+
+
+def validate_warmup(gb,D,today,first):
+    """Require exact complete observed past sessions, not a live-data certificate."""
+    np=gb.np
+    day=gb.day_int(today.isoformat())
+    minimum=gb.day_int(first)
+    t=np.asarray(D.t)
+    if (D.base!=1 or t.ndim!=1 or not np.issubdtype(t.dtype,np.integer)
+            or not len(t) or np.any(np.diff(t)<=0)):
+        raise Denied("incomplete_warmup")
+    days=np.unique(t//1440)
+    if len(days)<5 or int(days[0])<minimum or not 1<=day-int(days[-1])<=7:
+        raise Denied("incomplete_warmup")
+    # A missing observed minute or a future/current-day bar must never
+    # silently become a complete warm-up. Holiday coverage remains unverified.
+    for d in days:
+        if not np.array_equal(t[t//1440==d],np.arange(d*1440+555,d*1440+930)):
+            raise Denied("incomplete_warmup")
+    arrays=[np.asarray(getattr(D,k)) for k in ("o","h","l","c","v")]
+    if any(a.shape!=t.shape or not np.isfinite(a).all() for a in arrays):
+        raise Denied("invalid_warmup")
+    o,h,l,c,v=arrays
+    if (np.any(o<=0) or np.any(h<=0) or np.any(l<=0) or np.any(c<=0)
+            or np.any(l>np.minimum(o,c)) or np.any(h<np.maximum(o,c)) or np.any(v<0)):
+        raise Denied("invalid_warmup")

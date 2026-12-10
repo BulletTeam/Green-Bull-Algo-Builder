@@ -5,6 +5,7 @@ from . import research, quick_nav, market_inspector_view, derivative_archive_vie
 JS="""'use strict';
 const $=id=>document.getElementById(id);
 let cursor=null, epoch=0, kotakId=null, kotakTimer=null, kotakBusy=false;
+let deskOwner=false;
 let routingRevision=0,centralSharingRevision=0;
 let paperFeedSelection=null,paperFeedGeneration=0,paperFeedBusy=false,paperRouteAccounts=[],paperRouteDefault=null;
 function invalidatePaperFeed(){
@@ -159,7 +160,7 @@ function renderBrokerPortfolio(provider,r,id){
  host.append(node('p',provider==='groww'?'Realised P&L totals cover complete reported position rows per segment, not the full account. Account total/live P&L unavailable; optional quote illustration is separate.':'Market value sums complete reported holding rows, not a verified live valuation. Independently verified account P&L unavailable.'));
  return true;
 }
-function invalidateConnections(){clearGroww();clearKotakReport();stopKotakUI();connectRevision++;$('brokerConnections').replaceChildren();connectItems=[];$('connectBrokers').hidden=true;$('connectBrokers').disabled=false;}
+function invalidateConnections(){clearBrokerReport();clearGroww();clearKotakReport();stopKotakUI();connectRevision++;$('brokerConnections').replaceChildren();connectItems=[];$('connectBrokers').hidden=true;$('connectBrokers').disabled=false;}
 function profileFields(){const f=$('brokerProfile'),opt=$('profileSelect').selectedOptions[0],k=opt&&opt.dataset.provider==='kotak';$('kotakProfileFields').hidden=!k;for(const name of ['mobile','mpin']){f.elements[name].required=!!k;if(!k)f.elements[name].value='';}}
 $('profileSelect').onchange=profileFields;
 async function connectSaved(items){
@@ -185,7 +186,149 @@ async function connectSaved(items){
 }
 $('connectBrokers').onclick=()=>connectSaved(connectItems);
 function clearGroww(){growwRevision++;$('growwResult').replaceChildren();clearBrokerPortfolio('groww');}
-function clear(){ epoch++;clearDerivativeArchive();clearMarketInspector();$('marketReferenceStatus').replaceChildren();clearGuardian();clearNotifications();clearLab(true);clearTradingRuns();portfolioGeneration++;portfolioMutation=null;clearPortfolioValuation();resetPortfolioEdit();$('holdingSave').disabled=false;$('watch').querySelector('button').disabled=false;for(const id of ['holdings','watchlist'])$(id).removeAttribute('aria-busy');$('portfolioStatus').textContent='Checking manual records…';$('portfolioRefresh').disabled=false;resetInstrumentFlow();clearChart();$('chartForm').reset();$('chartForm').hidden=true;$('chartAccount').replaceChildren();clearCentralSharing();clearRouting();invalidateConnections();$('brokerProfile').reset();$('brokerProfile').hidden=true;$('profileSelect').replaceChildren();clearGroww();$('growwSelect').replaceChildren();$('growwValuationExchange').value='';$('growwFetch').hidden=true;stopKotakUI();for(const id of ['login','signup','invite','holding','watch','brokerToken','assignBroker','kotakFetch','safetyForm'])$(id).reset();for(const id of ['holdings','watchlist','brokers','brokerSelect'])$(id).replaceChildren();$('intentJournal').replaceChildren();$('safety').replaceChildren();$('safetySelect').replaceChildren();$('safetyForm').hidden=true;$('kotakResult').replaceChildren();$('kotakSelect').replaceChildren();$('kotakFetch').hidden=true;$('auth').hidden=false;$('workspace').hidden=true;$('admin').hidden=true;$('users').replaceChildren();$('marketStatus').replaceChildren();$('imports').replaceChildren();$('history').replaceChildren();$('inviteResult').textContent='';$('principal').textContent='';$('next').hidden=true;cursor=null; }
+
+const profileShareBase='/api/workspace/profile-sharing';
+const shareCategoryDetails={profile:'username',portfolio:'manual holdings, quantities and average prices',watchlist:'watchlist symbols and exchanges',strategies:'saved strategy names, instruments and creation times',runs:'run instruments, mode, status and update times'};
+let profileInboxRequest=0,profileReadRequest=0,profileInboxCursor=null;
+function clearProfileInbox(){
+ profileInboxRequest++;profileReadRequest++;profileInboxCursor=null;
+ $('profileShareIncomingMore').hidden=true;$('profileShareIncoming').disabled=false;
+ $('profileShareIncomingStatus').textContent='';$('profileShareIncomingItems').replaceChildren();$('profileShareReadItems').replaceChildren();
+}
+async function loadProfileInbox(more=false){
+ if($('workspace').hidden||more&&!profileInboxCursor)return;
+ if(!more)clearProfileInbox();
+ const gen=epoch,call=++profileInboxRequest,after=profileInboxCursor;
+ $('profileShareIncoming').disabled=true;$('profileShareIncomingMore').disabled=true;
+ $('profileShareIncomingStatus').textContent='Loading shared categories…';
+ try{
+  const r=await api(profileShareBase+'/incoming',{after});
+  if(gen!==epoch||call!==profileInboxRequest)return;
+  if(!Array.isArray(r.items))throw Error('Invalid shared categories');
+  profileInboxCursor=r.next;
+  $('profileShareIncomingMore').hidden=!r.next;
+  for(const item of r.items){
+   if(!Object.hasOwn(shareCategoryDetails,item.category))continue;
+   const row=node('article',item.username+' · '+item.category);
+   const btn=node('button','View '+item.category);btn.type='button';
+   btn.onclick=()=>{if(gen===epoch&&row.isConnected)readProfileShare(item);};
+   row.append(btn);$('profileShareIncomingItems').append(row);
+  }
+  $('profileShareIncomingStatus').textContent=r.items.length?'Choose a shared category to view.':'No more shared categories.';
+ }catch(e){if(gen===epoch&&call===profileInboxRequest){clearProfileInbox();$('profileShareIncomingStatus').textContent='Shared categories unavailable: '+e.message;}}
+ finally{if(gen===epoch&&call===profileInboxRequest){$('profileShareIncoming').disabled=false;$('profileShareIncomingMore').disabled=false;}}
+}
+async function readProfileShare(item,offset=0){
+ if($('workspace').hidden)return;
+ const gen=epoch,call=++profileReadRequest,box=$('profileShareReadItems');
+ box.replaceChildren(node('p','Loading shared '+item.category+'…'));
+ try{
+  const r=await api(profileShareBase+'/read',{grant_id:item.grant_id,offset});
+  if(gen!==epoch||call!==profileReadRequest)return;
+  if(r.category!==item.category||r.username!==item.username||!Array.isArray(r.items))throw Error('Invalid shared category response');
+  box.replaceChildren(node('h5',r.username+' · '+r.category+' · Read only'));
+  if(!r.items.length)box.append(node('p','No records in this category.'));
+  const fields={profile:['username'],portfolio:['symbol','exchange','quantity','average_price'],watchlist:['symbol','exchange'],strategies:['name','instrument','created_at'],runs:['instrument','mode','status','updated_at']}[r.category];
+  for(const entry of r.items){
+   const row=node('dl','');
+   for(const key of fields)if(typeof entry[key]==='string')row.append(node('dt',key.replaceAll('_',' ')),node('dd',entry[key]));
+   box.append(row);
+  }
+  if(r.next!==null){
+   const next=node('button','Next records');next.type='button';next.onclick=()=>{if(gen===epoch&&call===profileReadRequest)readProfileShare(item,r.next);};box.append(next);
+  }
+ }catch(e){if(gen===epoch&&call===profileReadRequest)box.replaceChildren(node('p','Shared category unavailable. Access may have been revoked.'));}
+}
+$('profileShareIncoming').onclick=()=>loadProfileInbox();
+$('profileShareIncomingMore').onclick=()=>loadProfileInbox(true);
+let profileShareRevision=0,profileShareSearchRevision=0,profileShareBusy=false,profileShareReady=false,profileShareEnabled=false,profileShareCursor=null;
+function profileShareButtons(){
+ $('profileShareToggle').disabled=!profileShareReady||profileShareBusy;
+ $('profileShareRefresh').disabled=profileShareBusy;
+ $('profileShareSearch').hidden=!profileShareReady||!profileShareEnabled;
+ $('profileShareGrant').hidden=!profileShareReady||!profileShareEnabled;
+ $('profileShareSearch').querySelector('button').disabled=profileShareBusy;
+ $('profileShareGrant').querySelector('button').disabled=profileShareBusy||!$('profileShareRecipient').value;
+ $('profileShareMore').hidden=!profileShareCursor;
+ $('profileShareMore').disabled=profileShareBusy;
+ for(const button of $('profileShareItems').querySelectorAll('button'))button.disabled=profileShareBusy||!profileShareReady;
+}
+function clearProfileSharing(){
+ clearProfileInbox();profileShareRevision++;profileShareSearchRevision++;profileShareBusy=false;profileShareReady=false;profileShareEnabled=false;profileShareCursor=null;
+ $('profileShareSearch').reset();$('profileShareGrant').reset();$('profileShareRecipient').replaceChildren();
+ $('profileShareItems').replaceChildren();$('profileShareSearchStatus').textContent='';
+ $('profileShareStatus').textContent='Checking sharing permission availability…';$('profileShareToggle').textContent='Sharing unavailable';
+ profileShareButtons();
+}
+async function refreshProfileSharing(more=false){
+ if(profileShareBusy||$('workspace').hidden||more&&!profileShareCursor)return;
+ const gen=epoch,rev=++profileShareRevision;profileShareSearchRevision++;
+ profileShareBusy=true;profileShareButtons();
+ if(!more){profileShareReady=false;profileShareCursor=null;$('profileShareItems').replaceChildren();$('profileShareRecipient').replaceChildren();$('profileShareSearchStatus').textContent='';}
+ try{
+  const r=await api(more?profileShareBase+'/list':profileShareBase,more?{after:profileShareCursor}:undefined);
+  if(gen!==epoch||rev!==profileShareRevision)return;
+  if(typeof r.enabled!=='boolean'||r.reader_state!=='ready'||!Array.isArray(r.items))throw Error('Invalid permissions response');
+  profileShareReady=true;profileShareEnabled=r.enabled;profileShareCursor=r.next;
+  $('profileShareToggle').textContent=r.enabled?'Disable & revoke all permissions':'Enable sharing permissions';
+  $('profileShareStatus').textContent=r.enabled?'Sharing permissions enabled · unpublished categories remain private':'Sharing disabled · no active permissions';
+  if(!r.enabled){$('profileShareItems').replaceChildren();profileShareCursor=null;}
+  else for(const item of r.items){
+   const row=node('article',(item.username||'Recipient unavailable')+' · '+item.category+(item.data_published?' · data published':' · permission only'));
+   const btn=node('button','Revoke');btn.type='button';
+   // Existing rows remain valid while loading another page of the same session.
+   btn.onclick=()=>{if(gen===epoch&&row.isConnected&&profileShareReady&&profileShareEnabled&&confirm('Revoke this category permission?'))profileShareWrite('/revoke',{grant_id:item.grant_id});};
+   row.append(btn);
+   if(!item.data_published&&item.username&&Object.hasOwn(shareCategoryDetails,item.category)){
+    const publish=node('button','Publish '+item.category);publish.type='button';
+    publish.onclick=()=>{if(gen===epoch&&row.isConnected&&profileShareReady&&profileShareEnabled&&
+     confirm('Allow '+item.username+' to read your '+shareCategoryDetails[item.category]+' until you revoke this permission?'))
+      profileShareWrite('/publish',{grant_id:item.grant_id,consent_version:1});};
+    row.append(publish);
+   }
+   $('profileShareItems').append(row);
+  }
+  if(!more&&r.enabled&&!r.items.length)$('profileShareItems').append(node('p','No active permissions.'));
+ }catch(e){if(gen===epoch&&rev===profileShareRevision){profileShareReady=false;profileShareCursor=null;$('profileShareItems').replaceChildren();$('profileShareStatus').textContent='Sharing unavailable: '+e.message;}}
+ finally{if(gen===epoch&&rev===profileShareRevision){profileShareBusy=false;profileShareButtons();}}
+}
+async function profileShareWrite(path,body){
+ if(!profileShareReady||profileShareBusy||$('workspace').hidden)return;
+ const gen=epoch,rev=++profileShareRevision;profileShareSearchRevision++;profileShareBusy=true;profileShareButtons();
+ let error=null;
+ try{const r=await api(profileShareBase+path,body);if(r.reader_state!=='ready')throw Error('Invalid permissions response');}
+ catch(e){error=e.message;}
+ finally{if(gen===epoch&&rev===profileShareRevision){profileShareBusy=false;await refreshProfileSharing();if(gen===epoch&&error)$('profileShareStatus').textContent='Permission change not confirmed: '+error+' · refresh to verify';}}
+}
+$('profileShareRefresh').onclick=()=>refreshProfileSharing();
+$('profileShareMore').onclick=()=>refreshProfileSharing(true);
+$('profileShareToggle').onclick=()=>{
+ if(!profileShareReady||profileShareBusy)return;
+ if(profileShareEnabled&&!confirm('Disable sharing and revoke every active category permission?'))return;
+ profileShareWrite('/toggle',{enabled:!profileShareEnabled});
+};
+$('profileSharePrefix').oninput=()=>{profileShareSearchRevision++;$('profileShareRecipient').replaceChildren();$('profileShareSearchStatus').textContent='Search again';profileShareButtons();};
+$('profileShareRecipient').onchange=profileShareButtons;
+$('profileShareSearch').onsubmit=async e=>{
+ e.preventDefault();if(!profileShareReady||!profileShareEnabled||profileShareBusy)return;
+ const gen=epoch,rev=profileShareRevision,search=++profileShareSearchRevision;
+ $('profileShareRecipient').replaceChildren();profileShareButtons();$('profileShareSearchStatus').textContent='Searching…';
+ try{
+  const r=await api(profileShareBase+'/search',{prefix:$('profileSharePrefix').value.trim().toLowerCase()});
+  if(gen!==epoch||rev!==profileShareRevision||search!==profileShareSearchRevision)return;
+  for(const item of r.items){const option=node('option',item.username);option.value=item.recipient_id;$('profileShareRecipient').append(option);}
+  $('profileShareSearchStatus').textContent=r.items.length?'Select a recipient and categories':'No matching active members';
+ }catch(e){if(gen===epoch&&rev===profileShareRevision&&search===profileShareSearchRevision)$('profileShareSearchStatus').textContent='Search unavailable: '+e.message;}
+ finally{if(gen===epoch&&rev===profileShareRevision&&search===profileShareSearchRevision)profileShareButtons();}
+};
+$('profileShareGrant').onsubmit=e=>{
+ e.preventDefault();if(!profileShareReady||!profileShareEnabled||profileShareBusy)return;
+ const recipient_id=$('profileShareRecipient').value,categories=Array.from($('profileShareGrant').querySelectorAll('input[name=category]:checked')).map(x=>x.value);
+ if(!recipient_id||!categories.length){$('profileShareSearchStatus').textContent='Choose a recipient and at least one category';return;}
+ if(confirm('Record the selected permissions? Data remains private until you separately publish each category.'))profileShareWrite('/grant',{recipient_id,categories});
+};
+
+function clear(){ epoch++;deskOwner=false;$('deskAdminOpen').hidden=true;$('deskSettings').open=false;closeDeskAdmin(false);clearProfileSharing();clearDerivativeArchive();clearMarketInspector();$('marketReferenceStatus').replaceChildren();clearGuardian();clearNotifications();clearLab(true);clearTradingRuns();portfolioGeneration++;portfolioMutation=null;clearPortfolioValuation();resetPortfolioEdit();$('holdingSave').disabled=false;$('watch').querySelector('button').disabled=false;for(const id of ['holdings','watchlist'])$(id).removeAttribute('aria-busy');$('portfolioStatus').textContent='Checking manual records…';$('portfolioRefresh').disabled=false;resetInstrumentFlow();clearChart();$('chartForm').reset();$('chartForm').hidden=true;$('chartAccount').replaceChildren();clearCentralSharing();clearRouting();invalidateConnections();$('brokerProfile').reset();$('brokerProfile').hidden=true;$('profileSelect').replaceChildren();clearGroww();$('growwSelect').replaceChildren();$('growwValuationExchange').value='';$('growwFetch').hidden=true;stopKotakUI();for(const id of ['login','signup','invite','holding','watch','brokerToken','assignBroker','kotakFetch','safetyForm'])$(id).reset();for(const id of ['holdings','watchlist','brokers','brokerSelect'])$(id).replaceChildren();$('intentJournal').replaceChildren();$('safety').replaceChildren();$('safetySelect').replaceChildren();$('safetyForm').hidden=true;$('kotakResult').replaceChildren();$('kotakSelect').replaceChildren();$('kotakFetch').hidden=true;$('auth').hidden=false;$('workspace').hidden=true;$('admin').hidden=true;$('users').replaceChildren();$('marketStatus').replaceChildren();$('imports').replaceChildren();$('history').replaceChildren();$('inviteResult').textContent='';$('principal').textContent='';$('next').hidden=true;cursor=null; }
 function node(tag,text){const e=document.createElement(tag);e.textContent=text;return e;}
 let tradingRevision=0,tradingTemplates=[],tradingWarmup=false,tradingStarting=false,tradingCapacity=null;
 let libraryRevision=0,libraryBusy=false;
@@ -209,6 +352,108 @@ async function libraryMutation(path,payload,button){
   await refreshTradingRuns();
  }catch(e){if(gen===epoch)$('libraryStatus').textContent=e.message;}
  finally{if(gen===epoch){libraryBusy=false;if(button&&button.isConnected)button.disabled=false;}}
+}
+function savedBacktestPanel(s,row){
+ const panel=node('details','');panel.append(node('summary','Backtest saved revision'));
+ const form=node('form',''),output=node('div','');output.setAttribute('role','status');
+ const label=node('label','Trading days'),days=node('input','');days.type='number';days.name='days';
+ days.min='1';days.step='1';days.inputMode='numeric';days.required=true;days.disabled=true;label.append(days);
+ const coverageLine=node('p','Open to check the saved archive coverage.');coverageLine.setAttribute('role','status');
+ const run=node('button','Run historical backtest');run.type='submit';run.disabled=true;
+ const identity={strategy_id:s.strategy_id,snapshot_hash:s.snapshot_hash};
+ let availability=null,busy=false,token=0;
+ const usable=()=>availability?.state==='verified'&&days.validity.valid&&Number.isInteger(Number(days.value))
+    &&Number(days.value)>=1&&Number(days.value)<=availability.max_days;
+ days.oninput=()=>{run.disabled=busy||!usable();};
+ async function check(){
+  const gen=epoch,req=++token;availability=null;days.disabled=true;run.disabled=true;
+  coverageLine.textContent='Checking stored trading sessions…';
+  try{
+   const r=await api('/api/workspace/backtest/coverage',identity);
+   if(gen!==epoch||req!==token||!row.isConnected)return;
+   if(r.strategy_id!==s.strategy_id||r.snapshot_hash!==s.snapshot_hash||r.instrument!==s.instrument||
+      r.execution_eligible!==false||r.live_orders_enabled!==false)throw Error('Invalid archive coverage response');
+   if(r.state!=='verified'||!Number.isInteger(r.max_days)||r.max_days<1||r.max_days>31||
+      typeof r.coverage_token!=='string'||!/^[0-9a-f]{64}$/.test(r.coverage_token)||!r.through_date){
+    coverageLine.textContent='Available trading days: unavailable. The stored archive could not verify this strategy’s window.';return;
+   }
+   availability=r;days.max=String(r.max_days);days.disabled=false;if(!days.value)days.value='1';
+   const source={upstox_spot:'Upstox stored index',legacy_gb_spot:'Legacy GB stored index'}[r.spot_source]||'Verified archive';
+   coverageLine.textContent='Available: '+r.max_days+' trading day'+(r.max_days===1?'':'s')+
+     ' through '+r.through_date+' (IST) · '+source+' · exact archived options. Today is excluded unless archive publication is verified.';
+   run.disabled=busy||!usable();
+  }catch(e){if(gen===epoch&&req===token&&row.isConnected)coverageLine.textContent='Available trading days: unavailable. '+e.message;}
+ }
+ panel.ontoggle=()=>{if(panel.open)check();};
+ form.append(coverageLine,label,run);panel.append(form,output);
+ form.onsubmit=async e=>{
+  e.preventDefault();if(busy||!row.isConnected)return;
+  if(!usable()){
+   output.textContent=availability?'Choose between 1 and '+availability.max_days+' verified trading days.':'Archive coverage is unavailable.';
+   run.disabled=true;return;
+  }
+  const gen=epoch;busy=true;run.disabled=true;output.textContent='Rechecking archive coverage and running the saved revision…';
+  try{
+   const r=await api('/api/workspace/backtest/saved',{...identity,days:Number(days.value),coverage_token:availability.coverage_token});
+   if(gen!==epoch||!row.isConnected)return;
+   if(r.strategy_id!==s.strategy_id||r.snapshot_hash!==s.snapshot_hash||r.instrument!==s.instrument||
+      r.execution_eligible!==false||r.live_orders_enabled!==false||!r.dataset)throw Error('Invalid historical result scope');
+   const d=r.dataset,spot=d.scope?.spot_source,options=d.scope?.option_archive;
+   const labels={upstox_spot:'Upstox stored index',legacy_gb_spot:'Legacy GB stored index',upstox_option:'Upstox exact archived options'};
+   if(r.backtest_performed===false&&r.result===null){
+    const reasons={reviewed_calendar_unavailable:'Reviewed exchange calendar unavailable',unsupported_or_conflicting_session:'Session is unsupported or calendars conflict',
+     missing_archived_spot_minutes:'Archived index minutes missing',missing_exact_archived_options:'Exact archived options missing',
+     same_day_archive_publication_unverified:'Today’s completed archive publication is not verified',
+     missing_strategy_expiry_archive:'No verified archived options for this strategy’s expiry on this date'};
+    output.replaceChildren(node('h4','Backtest not run: archived inputs unavailable'));
+    if(spot)output.append(node('p','Stored spot checked: '+(labels[spot]||spot)));
+    for(const gap of d.gaps||[])output.append(node('p',gap.date+' · '+(reasons[gap.reason]||'Required historical evidence unavailable')+
+     (gap.missing_minutes?(' · '+gap.missing_minutes+' minutes') : '')));
+    if(d.state==='no_reviewed_open_sessions')output.append(node('p','No reviewed open sessions in these dates.'));
+    if(d.engine_skips)output.append(node('p','The selected strategy required unavailable archive inputs: '+JSON.stringify(d.engine_skips)));
+    if(!d.gaps?.length&&!d.engine_skips&&d.state!=='no_reviewed_open_sessions')output.append(node('p','No verified historical data could be selected for this window.'));
+    return;
+   }
+   if(r.backtest_performed!==true||!r.result||!Array.isArray(r.result.trades))throw Error('Invalid historical result scope');
+   const a=r.result.stats?.all||{},meta=r.result.meta||{};
+   const shown=v=>v==null?'Unavailable':String(v);
+   output.replaceChildren(node('h4','Historical simulation · not a live certification'),
+    node('p','Stored sources: '+(labels[spot]||'Unavailable')+' · '+(labels[options]||'Unavailable')),
+    node('p','Revision '+s.snapshot_hash.slice(0,12)+' · Spot rows '+shown(d.spot_rows)+' · Option rows '+shown(d.option_rows)),
+    node('p','Trades '+shown(a.n)+' · Net ₹'+shown(a.net)+' · Win % '+shown(a.win)+' · Drawdown ₹'+shown(a.dd)),
+    node('p','Observed sessions '+shown(meta.days)+' · Coverage not certified · No real orders authorized.'));
+   if(meta.skipped&&Object.keys(meta.skipped).length)output.append(node('p','Skipped observations: '+JSON.stringify(meta.skipped)));
+   const tradeHost=node('div',''),pager=node('div','');let offset=0;
+   const paint=()=>{
+    tradeHost.replaceChildren();pager.replaceChildren();
+    const rows=r.result.trades.slice(offset,offset+25);
+    if(!rows.length){tradeHost.append(node('p','No simulated trades in this window.'));return;}
+    labTable(tradeHost,['Date','Entry','Exit','Contract','Qty','Net ₹','Liquidity'],rows.map(t=>[
+      shown(t.date),shown(t.in),shown(t.out),shown(t.side),shown(t.qty),shown(t.net),
+      t.basket?'Per-leg evidence':shown(t.liquidity?.state)]));
+    for(const t of rows){if(!t.basket||!Array.isArray(t.legs))continue;
+     const legs=node('details','');legs.append(node('summary','Basket '+shown(t.date)+' '+shown(t.in)));
+     labTable(legs,['Leg','Strike','Expiry','Entry','Exit','Qty','Liquidity'],t.legs.map(k=>[
+       [k.act,k.opt].join(' '),shown(k.strike),shown(k.expiry),shown(k.entry),shown(k.exit),shown(k.qty),shown(k.liquidity?.state)]));tradeHost.append(legs);}
+    pager.append(node('span',(offset+1)+'–'+(offset+rows.length)+' / '+r.result.trades.length));
+    for(const [label,delta] of [['Previous trades',-25],['Next trades',25]]){const btn=node('button',label);btn.type='button';btn.disabled=offset+delta<0||offset+delta>=r.result.trades.length;btn.onclick=()=>{offset+=delta;paint();};pager.append(btn);}
+   };
+   paint();output.append(tradeHost,pager);
+   for(const note of r.limitations||[])output.append(node('p',String(note)));
+  }catch(error){if(gen===epoch&&row.isConnected){
+   output.textContent='Backtest unavailable: '+error.message;
+   if(['archive_coverage_changed','backtest_duration_exceeds_archive','archive_coverage_unavailable'].includes(error.message))await check();
+  }}
+  finally{if(gen===epoch&&row.isConnected){busy=false;run.disabled=!usable();}}
+ };
+ return panel;
+}
+function selectSavedTradingRevision(s){
+ const index=tradingTemplates.findIndex(t=>t.strategy_id===s.strategy_id&&t.snapshot_hash===s.snapshot_hash);
+ if(index<0){$('libraryStatus').textContent='This revision is not an eligible trading template.';return;}
+ $('tradingTemplate').value=String(index+1);updateTradingStart();
+ const link=document.querySelector('#deskNavigation a[href="#deskPaper"]');if(link)link.click();
+ $('tradingTemplate').focus();
 }
 function renderStrategyLibrary(result,templates){
  const items=$('libraryItems'),archive=$('libraryArchived');items.replaceChildren();archive.replaceChildren();
@@ -255,7 +500,12 @@ function renderStrategyLibrary(result,templates){
    }catch(e){if(gen===epoch&&row.isConnected)detail.textContent=e.message;}
    finally{if(gen===epoch&&row.isConnected)review.disabled=false;}
   };
-  row.append(copy,toggle,load,review,remove,detail);items.append(row);
+  const choose=node('button','Select for Paper / Live');choose.type='button';
+  choose.onclick=()=>{if(row.isConnected)selectSavedTradingRevision(s);};
+  row.append(copy,toggle,load,review,remove,choose,detail);
+  if(['N50','BN','SEN','FIN'].includes(s.instrument))row.append(savedBacktestPanel(s,row));
+  else row.append(node('p','Central index-option backtest unavailable for this instrument.'));
+  items.append(row);
  }
  if(result.truncated)items.append(node('p','Showing the latest 100 saved strategies.'));
  const legacy=templates;
@@ -308,14 +558,17 @@ $('librarySave').onsubmit=e=>{
 };
 $('libraryDiscard').onclick=()=>{if(libraryBusy)return;$('librarySave').reset();builderDraftStaged=false;$('libraryStatus').textContent='Draft discarded.';};
 $('libraryRefresh').onclick=refreshTradingRuns;
-let tradingLiveAvailable=false;
+let tradingLiveAvailable=false,tradingObserving=false;
 function updateTradingStart(){
- const live=$('tradingMode').value==='live';
+ const live=$('tradingMode').value==='live',refreshing=$('tradingRefresh').disabled;
  $('tradingStart').textContent=live?(tradingLiveAvailable?'Start Live strategy':'Start Live strategy (disabled)'):'Start Paper strategy';
- $('tradingStart').disabled=(live&&!tradingLiveAvailable)||tradingStarting||!tradingWarmup||!paperFeedSelection||!$('tradingTemplate').value||(!live&&tradingCapacity?.available===0);
+ $('tradingStart').disabled=refreshing||(live&&!tradingLiveAvailable)||tradingStarting||tradingObserving||!tradingWarmup||!paperFeedSelection||!$('tradingTemplate').value||(!live&&tradingCapacity?.available===0);
+ $('tradingObservePanel').hidden=!live;
+ $('tradingObserve').disabled=refreshing||!live||tradingStarting||tradingObserving||!paperFeedSelection||!$('tradingTemplate').value;
 }
 function clearTradingTemplates(){
- tradingTemplates=[];tradingWarmup=false;tradingStarting=false;tradingCapacity=null;tradingLiveAvailable=false;
+ tradingTemplates=[];tradingWarmup=false;tradingStarting=false;tradingCapacity=null;tradingLiveAvailable=false;tradingObserving=false;
+ $('tradingObservePanel').hidden=true;$('tradingObserve').disabled=true;$('tradingObserveStatus').textContent='';
  $('tradingTemplate').replaceChildren(new Option('Select strategy',''));
  $('tradingStartStatus').textContent='Select your saved strategy and data route below.';
  $('tradingStart').disabled=true;
@@ -336,6 +589,34 @@ $('tradingStart').onclick=async()=>{
   await refreshTradingRuns();
  }catch(e){if(gen===epoch)$('tradingStartStatus').textContent=e.message;}
  finally{if(gen===epoch){tradingStarting=false;updateTradingStart();}}
+};
+$('tradingObserve').onclick=async()=>{
+ const button=$('tradingObserve'),status=$('tradingObserveStatus');
+ const template=tradingTemplates[Number($('tradingTemplate').value)-1],route=paperFeedSelection;
+ if(!template||!route||button.disabled||$('tradingMode').value!=='live')return;
+ const gen=epoch,rev=tradingRevision,routeRev=paperFeedGeneration;
+ const current=()=>gen===epoch&&rev===tradingRevision&&routeRev===paperFeedGeneration&&
+  route===paperFeedSelection&&$('tradingMode').value==='live'&&!$('workspace').hidden&&
+  tradingTemplates[Number($('tradingTemplate').value)-1]===template;
+ tradingObserving=true;updateTradingStart();status.textContent='Opening read-only strategy observation…';
+ try{
+  const r=await api('/api/workspace/trading/observe',{
+   source_id:template.source_id,strategy_id:template.strategy_id,snapshot_hash:template.snapshot_hash,
+   route,confirm_observation:true,
+  });
+  if(!current())return;
+  if(typeof r.run_id!=='string'||!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(r.run_id)||
+   r.execution_mode!=='live'||r.observation_only!==true||r.execution_eligible!==false||r.live_orders_enabled!==false)
+   throw Error('Unexpected read-only observation receipt');
+  status.textContent='Read-only observation created. Real orders remain disabled.';
+  openRunChart({run_id:r.run_id,instrument:template.instrument,name:template.name,execution_mode:'live',observation_only:true});
+ }catch(e){
+  const reason={chart_readonly_review_unavailable:'This host has not enabled read-only strategy review.',
+   chart_observation_limit:'The read-only observation limit is reached. Check your existing runs.',
+   explicit_chart_observation_confirmation_required:'The server did not accept read-only observation confirmation.'};
+  if(current())status.textContent=Object.hasOwn(reason,e.message)?reason[e.message]:'Observation unavailable: '+e.message;
+ }
+ finally{if(gen===epoch){tradingObserving=false;updateTradingStart();}}
 };
 let diagnosticRevision=0,diagnosticTimer=null,diagnosticShare=null,diagnosticRenderer=null;
 function clearRunDiagnostics(){
@@ -432,8 +713,8 @@ function clearTradingRuns(){
 }
 async function refreshTradingRuns(){
  const gen=epoch,rev=++tradingRevision,mode=$('tradingMode').value,btn=$('tradingRefresh');
- $('tradingRuns').replaceChildren();$('paperFeedCheck').hidden=false;$('tradingStartPanel').hidden=false;updateTradingStart();
- btn.disabled=true;$('tradingStatus').textContent=mode==='live'?'Live execution disabled. Loading shared strategy setup…':'Loading saved paper runs…';
+ btn.disabled=true;$('tradingRuns').replaceChildren();$('paperFeedCheck').hidden=false;$('tradingStartPanel').hidden=false;updateTradingStart();
+ $('tradingStatus').textContent=mode==='live'?'Live execution disabled. Loading shared strategy setup…':'Loading saved paper runs…';
  try{
   const r=await api('/api/workspace/trading/runs');
   if(gen!==epoch||rev!==tradingRevision)return;
@@ -460,7 +741,30 @@ async function refreshTradingRuns(){
    const row=node('article',(i.name||i.run_id)+' · '+i.instrument+' · '+i.status+' · Checkpoint '+i.version);row.dataset.runId=i.run_id;row.tabIndex=-1;
    const open=node('button','Show Trades on Chart');open.type='button';
    open.onclick=()=>{if(gen===epoch&&rev===tradingRevision)openRunChart(i);};row.append(open);
-   if(i.execution_mode==='live'){const share=node('button','Share run');share.type='button';share.onclick=()=>{if(gen===epoch&&rev===tradingRevision)createDiagnosticShare(i);};row.append(share);}
+   if(i.execution_mode==='live'){
+    const share=node('button','Share run');share.type='button';
+    share.onclick=()=>{if(gen===epoch&&rev===tradingRevision)createDiagnosticShare(i);};row.append(share);
+    const report=node('section',''),show=node('button','Execution Report');show.type='button';report.hidden=true;
+    report.setAttribute('aria-label','Live execution report');show.setAttribute('aria-expanded','false');
+    show.onclick=async()=>{
+     if(gen!==epoch||rev!==tradingRevision)return;
+     report.hidden=!report.hidden;show.setAttribute('aria-expanded',String(!report.hidden));
+     show.textContent=report.hidden?'Execution Report':'Hide execution report';
+     if(report.hidden)return;
+     show.disabled=true;report.replaceChildren(node('p','Loading stored execution evidence…'));
+     try{
+      const result=await api('/api/workspace/labs/execution-quality',{run_id:i.run_id,reference_prices:{}});
+      if(gen!==epoch||rev!==tradingRevision||!row.isConnected)return;
+      if(result.run_id!==i.run_id||result.execution_mode!=='live'||result.execution_eligible!==false||!result.timing_receipt)
+       throw Error('Stored execution report is unavailable');
+      report.replaceChildren();dockExecutionTiming(report,result.timing_receipt);
+      if(result.rows.length)labTable(report,['Contract','Provider fill time','Side','Quantity','Fill premium'],
+       result.rows.map(x=>[x.contract,new Date(x.time_ms).toISOString(),x.side,x.quantity,x.premium]));
+     }catch(e){if(gen===epoch&&rev===tradingRevision&&row.isConnected)report.replaceChildren(node('p','Execution Report unavailable: '+e.message));}
+     finally{if(gen===epoch&&rev===tradingRevision&&row.isConnected)show.disabled=false;}
+    };
+    row.append(show,report);
+   }
    if(i.recovery_candidate===true){
     row.append(node('p','Worker heartbeat expired · checkpoint retained. Recover only if the original inputs and minute still match.'));
     for(const [action,label,disabled] of [['recover','Recover saved Paper run',!tradingWarmup||i.stop_requested],
@@ -494,7 +798,7 @@ async function refreshTradingRuns(){
   }
   $('tradingStatus').textContent=(rows.length?rows.length+' saved '+mode+' runs':'No saved '+mode+' runs')+(r.truncated?' · list limited':'')+(mode==='live'?(tradingLiveAvailable?' · Live execution available':' · Live execution disabled; read-only observations'):(tradingCapacity?' · '+tradingCapacity.active+' / '+tradingCapacity.limit+' active Paper checkpoints':'')+' · Checkpoint state; expired heartbeat is not proof of process death');
  }catch(e){if(gen===epoch&&rev===tradingRevision)$('tradingStatus').textContent=e.message;}
- finally{if(gen===epoch&&rev===tradingRevision)btn.disabled=false;}
+ finally{if(gen===epoch&&rev===tradingRevision){btn.disabled=false;updateTradingStart();}}
 }
 $('tradingMode').onchange=refreshTradingRuns;$('tradingRefresh').onclick=refreshTradingRuns;
 async function users(after=''){
@@ -567,6 +871,98 @@ async function portfolioWrite(path,body,btn,done,message){
  finally{if(gen===epoch&&portfolioMutation===mutation){portfolioMutation=null;btn.disabled=false;}}
 }
 $('portfolioRefresh').onclick=portfolioRefresh;
+let brokerReportRequest=null;
+const brokerReportKinds={holdings:'Holdings',positions:'Positions',orders:'Orders',trades:'Trades',limits:'Margins and limits',margin:'Margin',
+ positions_cash:'Cash positions',positions_fno:'F&O positions',orders_cash:'Cash orders',orders_fno:'F&O orders',trades_cash:'Cash trades',trades_fno:'F&O trades'};
+const brokerReportStates={reported:'Reported',partial:'Partial',unavailable:'Unavailable',not_applicable:'Not applicable'};
+const brokerReportReasons={credentials_missing:'No credential stored',adapter_unavailable:'Adapter unavailable',account_identity_unverified:'Broker did not independently verify identity',
+ observation_time_unavailable:'Observation time unavailable',rate_limited:'Broker read limit reached',kotak_session_required:'Start your existing Kotak read-only session',
+ broker_vault_unavailable:'Broker vault unavailable',broker_report_unavailable:'Broker report unavailable'};
+function clearBrokerReport(){
+ if(brokerReportRequest){brokerReportRequest.abort();brokerReportRequest=null;}
+ const view=$('combinedBrokerReports');if(view)view.remove();
+}
+function brokerReportBook(title,book){
+ const group=node('details','');const state=brokerReportStates[book.state]||'Unavailable';
+ const total=Number.isSafeInteger(book.count)&&book.count>=0?' · '+book.count+' observed rows':'';
+ group.append(node('summary',title+' · '+state+total));
+ group.addEventListener('toggle',()=>{
+  if(!group.open||group.children.length>1)return;
+  if(!book.data||typeof book.data!=='object'){group.append(node('p','No usable observations.'));return;}
+  const data=Array.isArray(book.data)?book.data.slice(0,200):[book.data];
+  if(!data.length){group.append(node('p',book.state==='reported'?'No rows reported.':'No rows available in this partial report.'));return;}
+  // Show only normalized account observations, never markup returned by an adapter.
+  const pre=node('pre',JSON.stringify(data,null,2));pre.tabIndex=0;pre.setAttribute('aria-label',title+' observations');group.append(pre);
+ },false);
+ return group;
+}
+function validBrokerReport(report,ids,choices){
+ if(!report||report.source!=='selected_broker_observations'||report.atomic_snapshot!==false||
+    report.execution_eligible!==false||report.live_orders_enabled!==false||
+    !Array.isArray(report.accounts)||report.accounts.length!==ids.length)return false;
+ const pending=new Set(ids);
+ return report.accounts.every(account=>account&&pending.delete(account.account_id)&&choices.get(account.account_id)?.provider===account.provider&&
+    account.execution_eligible===false&&account.live_orders_enabled===false);
+}
+function renderBrokerReadViews(registry){
+ clearBrokerReport();
+ const host=$('deskReports');if(!host)return;
+ const panel=node('section','');panel.id='combinedBrokerReports';
+ panel.setAttribute('aria-label','Combined read-only broker reports');
+ panel.append(node('h4','Combined broker reports'),node('p','Select up to six configured accounts. Reports are fetched on request, not combined as a single balance. No order action.'));
+ const slots=registry.slots;
+ if(!Array.isArray(slots)||slots.length!==6||slots.some((s,i)=>!s||s.slot!==i+1||
+    typeof s.reserved!=='boolean'||typeof s.display_name!=='string'||(!s.reserved&&typeof s.provider!=='string'))){
+  panel.append(node('p','Broker registry unavailable. Provider-specific reports below may still work.'));host.querySelector('header').after(panel);return;
+ }
+ const choices=new Map(), fields=node('fieldset','');fields.append(node('legend','Select broker accounts'));
+ for(const slot of slots){
+  const accounts=registry.items.filter(i=>i.provider===slot.provider);
+  if(slot.reserved){fields.append(node('p',slot.display_name+' · Reserved'));continue;}
+  fields.append(node('p',slot.display_name+(accounts.length?'':' · No assigned account')));
+  for(const a of accounts){
+   const label=node('label',a.account+(a.configured?'':' · No credential stored'));
+   const check=node('input','');check.type='checkbox';check.value=a.id;
+   check.disabled=!registry.vault_available||a.configured!==true;label.prepend(check);fields.append(label);
+   choices.set(a.id,a);
+  }
+ }
+ const button=node('button','Fetch selected broker reports');button.type='button';
+ const status=node('p','Select an account to fetch its reports.');status.id='combinedBrokerStatus';status.setAttribute('role','status');
+ const output=node('div','');output.id='combinedBrokerOutput';
+ const selected=()=>Array.from(fields.querySelectorAll('input:checked'),b=>b.value);
+ const update=()=>{
+  if(brokerReportRequest){brokerReportRequest.abort();brokerReportRequest=null;}
+  output.replaceChildren();const n=selected().length;button.disabled=n===0||n>6;
+  status.textContent=!registry.vault_available?'Broker vault unavailable.':n>6?'Choose at most six accounts.':n?n+' selected. Reports are not requested yet.':'Select a configured account.';
+ };
+ fields.onchange=update;
+ button.onclick=async()=>{
+  const ids=selected();if(button.disabled||!ids.length||ids.length>6)return;
+  const generation=epoch,controller=new AbortController();
+  brokerReportRequest=controller;button.disabled=true;output.replaceChildren();status.textContent='Fetching selected read-only reports…';
+  try{
+   const report=await api('/api/workspace/brokers/portfolio',{account_ids:ids},controller.signal);
+   if(generation!==epoch||brokerReportRequest!==controller||!panel.isConnected)return;
+   if(!validBrokerReport(report,ids,choices))throw Error('Unverified broker report response');
+   status.textContent=report.complete===true?'Reports received; observation times can differ.':'Some reports are incomplete or unavailable. No totals were inferred.';
+   for(const account of report.accounts){
+    const label=choices.get(account.account_id);
+    const row=node('article','');row.append(node('h5',label.provider+' · '+label.account));
+    const state=brokerReportStates[account.state]||'Unavailable';
+    const timestamp=typeof account.observed_at==='string'?account.observed_at:'Time unavailable';
+    row.append(node('p',state+' · '+timestamp+' · '+(account.account_identity_verified===true?'Broker identity verified':'Broker identity unverified')));
+    if(account.reason)row.append(node('p',brokerReportReasons[account.reason]||'Report incomplete'));
+    for(const [name,title] of Object.entries(brokerReportKinds)){
+     if(account.reports&&account.reports[name])row.append(brokerReportBook(title,account.reports[name]));
+    }
+    output.append(row);
+   }
+  }catch(e){if(generation===epoch&&brokerReportRequest===controller&&panel.isConnected)status.textContent='Broker reports unavailable: '+e.message;}
+  finally{if(brokerReportRequest===controller){brokerReportRequest=null;if(generation===epoch&&panel.isConnected)button.disabled=false;}}
+ };
+ panel.append(fields,button,status,output);host.querySelector('header').after(panel);update();
+}
 async function operational(){
  clearGroww();clearKotakReport();
  const generation=epoch;
@@ -575,6 +971,7 @@ async function operational(){
  await portfolio;
  if(generation!==epoch)return;
  for(const id of ['brokers','brokerSelect'])$(id).replaceChildren();
+ renderBrokerReadViews(b);
  function action(row,label,path,body){const btn=node('button',label);btn.onclick=async()=>{if(generation!==epoch||!confirm(label+'?'))return;if(path==='/api/workspace/brokers/clear')invalidateConnections();btn.disabled=true;try{await api(path,body);if(generation===epoch)await operational();}catch(e){if(generation===epoch)msg(e.message);}finally{btn.disabled=false;}};row.append(btn);}
  updateInstrumentContext(instrumentHoldings,b.items,routing);
  for(const i of b.items){const row=node('article',i.provider+' · '+i.account+' · '+(i.configured?'Token stored':'No token')+' · Unverified');action(row,'Remove token','/api/workspace/brokers/clear',{id:i.id});$('brokers').append(row);const option=node('option',i.provider+' · '+i.account);option.value=i.id;$('brokerSelect').append(option);}
@@ -616,7 +1013,7 @@ $('intentRefresh').onclick=intentJournal;
 let guardianRev=0,guardianTimer=null;
 function clearGuardian(){
  guardianRev++;clearTimeout(guardianTimer);guardianTimer=null;
- for(const id of ['guardianStatus','guardianChecks','guardianIncidents','guardianHistory','guardianReports'])$(id).replaceChildren();
+ for(const id of ['guardianStatus','guardianChecks','guardianIncidents','guardianHistory','guardianReports','guardianPlaybooks','guardianActions'])$(id).replaceChildren();
  $('guardianRefresh').disabled=false;
 }
 function scheduleGuardian(){
@@ -649,10 +1046,36 @@ async function refreshGuardian(){
  try{
   const r=await api('/api/admin/guardian');
   if(gen!==epoch||rev!==guardianRev||$('admin').hidden)return;
-  $('guardianStatus').textContent='Observer: '+r.supervisor_state.replaceAll('_',' ')+' · '+r.pending_delivery+' pending incident deliveries · alert-only';
+  $('guardianStatus').textContent='Observer: '+r.supervisor_state.replaceAll('_',' ')+' · '+r.pending_delivery+' pending incident deliveries · no trade recovery authority';
   if(r.heartbeat)$('guardianStatus').textContent+=' · Local heartbeat: '+r.heartbeat.state+(r.heartbeat.age_seconds===undefined?'':' ('+r.heartbeat.age_seconds+'s old)');
   renderGuardianHistory(r.resource_samples||[],r.daily_reports||[]);
   $('guardianChecks').replaceChildren();$('guardianIncidents').replaceChildren();
+  function control(label,path,payload){
+   const btn=node('button',label);btn.type='button';btn.onclick=async()=>{
+    if(gen!==epoch||rev!==guardianRev||$('admin').hidden)return;
+    btn.disabled=true;
+    try{await api('/api/admin/guardian/'+path,payload());if(gen===epoch)await refreshGuardian();}
+    catch(e){if(gen===epoch&&rev===guardianRev)$('guardianStatus').textContent='Change failed: '+e.message;}
+    finally{btn.disabled=false;}
+   };
+   return btn;
+  }
+  $('guardianPlaybooks').replaceChildren();
+  for(const rule of r.playbooks||[]){
+   const article=node('article','');const name=rule.playbook.replaceAll('_',' ');
+   article.append(node('strong',name),node('p',(rule.enabled?'Enabled':'Disabled')+
+    (({guardian_watchdog:' · isolated Guardian watchdog only',
+       guardian_notice_journal:' · one retry of the private incident notice journal only'})[rule.runtime]||
+       ' · no production action is registered')));
+   article.append(control((rule.enabled?'Disable ':'Enable ')+name,'playbook-policy',()=>({playbook:rule.playbook,enabled:!rule.enabled})));
+   $('guardianPlaybooks').append(article);
+  }
+  $('guardianActions').replaceChildren();
+  for(const event of r.action_history||[]){
+   $('guardianActions').append(node('article',event.created_at+' · '+event.actor+' · '+event.action+' · '+
+     (event.playbook||event.incident_id)+(event.assignee?' · assigned to '+event.assignee:'')));
+  }
+  if(!(r.action_history||[]).length)$('guardianActions').append(node('p','No recorded admin actions.'));
   if(r.prepared_math){const a=node('article','');a.append(node('strong','Prepared research math · this process'),node('p',Object.entries(r.prepared_math).map(([k,v])=>k+' '+v).join(' · ')));$('guardianChecks').append(a);}
   for(const check of r.checks){
    const a=node('article','');a.append(node('strong',check.check_id.replaceAll('_',' ')),
@@ -664,7 +1087,16 @@ async function refreshGuardian(){
   for(const item of r.incidents){
    const a=node('article','');a.append(node('strong',item.check_id.replaceAll('_',' ')+' · '+item.severity),
     node('p',(item.resolved_at?'Recovered '+item.resolved_at:'Open')+' · '+item.occurrences+' samples · First seen '+item.first_seen+' · Last seen '+item.last_seen),
-    node('p',item.acknowledged_at?'Acknowledged '+item.acknowledged_at:'Awaiting acknowledgement'));
+    node('p',item.acknowledged_at?'Acknowledged '+item.acknowledged_at:'Awaiting acknowledgement'),
+    node('p',item.assigned_username?'Assigned to '+item.assigned_username:'Unassigned'),
+    node('p',item.workflow_resolved_at?'Admin workflow closed '+item.workflow_resolved_at:'Admin workflow open'));
+   if(!item.workflow_resolved_at){
+    const label=node('label','Assign to active username ');
+    const input=node('input','');input.type='text';input.maxLength=32;input.value=item.assigned_username||'';label.append(input);
+    a.append(label,control('Assign incident','assign',()=>({incident_id:item.incident_id,username:input.value.trim()})));
+    if(item.assigned_username)a.append(control('Remove assignment','assign',()=>({incident_id:item.incident_id,username:null})));
+    a.append(control('Close admin workflow','resolve',()=>({incident_id:item.incident_id})));
+   }
    if(!item.acknowledged_at){const btn=node('button','Acknowledge incident');btn.type='button';btn.onclick=async()=>{
     if(gen!==epoch||$('admin').hidden)return;btn.disabled=true;
     try{await api('/api/admin/guardian/acknowledge',{incident_id:item.incident_id});if(gen===epoch)await refreshGuardian();}
@@ -674,7 +1106,7 @@ async function refreshGuardian(){
    $('guardianIncidents').append(a);
   }
   if(!r.incidents.length)$('guardianIncidents').append(node('p','No recorded incidents.'));
- }catch(e){if(gen===epoch&&rev===guardianRev){for(const id of ['guardianChecks','guardianIncidents','guardianHistory','guardianReports'])$(id).replaceChildren();$('guardianStatus').textContent='Observation unavailable: '+e.message;}}
+ }catch(e){if(gen===epoch&&rev===guardianRev){for(const id of ['guardianChecks','guardianIncidents','guardianHistory','guardianReports','guardianPlaybooks','guardianActions'])$(id).replaceChildren();$('guardianStatus').textContent='Observation unavailable: '+e.message;}}
  finally{if(gen===epoch&&rev===guardianRev){$('guardianRefresh').disabled=false;scheduleGuardian();}}
 }
 $('guardianRefresh').onclick=refreshGuardian;
@@ -693,6 +1125,7 @@ let marketReferenceRev=0;
 async function marketReferenceStatus(){
  const gen=epoch,rev=++marketReferenceRev,host=$('marketReferenceStatus');
  if($('admin').hidden)return;
+ refreshSchedulerControls();
  host.textContent='Checking reference archives…';
  try{
   const r=await api('/api/admin/data-center/reference');
@@ -760,12 +1193,57 @@ async function loadNotifications(append=false,badgeOnly=false){
  }catch(e){if(gen===epoch&&rev===notificationRevision){$('notificationBadge').textContent='—';$('notificationStatus').textContent=e.message;}}
  finally{if(gen===epoch&&rev===notificationRevision){notificationBusy=false;$('notificationRefresh').disabled=false;$('notificationOlder').disabled=false;scheduleNotifications();}}
 }
+
+const NOTICE_CATS=['strategy','order','system','market'];
+function hhmm(min){return String(Math.floor(min/60)).padStart(2,'0')+':'+String(min%60).padStart(2,'0');}
+function minutes(v){const m=/^([0-9]{2}):([0-9]{2})$/.exec(v||'');return m?Number(m[1])*60+Number(m[2]):null;}
+async function loadNoticePrefs(){
+ if($('workspace').hidden)return;const gen=epoch;
+ try{
+  const p=await api('/api/workspace/notifications/preferences');if(gen!==epoch)return;
+  const host=$('noticeCategories');host.replaceChildren();
+  for(const row of p.categories){
+   const label=node('label',row.category+' ');const box=document.createElement('input');box.type='checkbox';box.checked=row.enabled;
+   box.onchange=async()=>{box.disabled=true;try{await api('/api/workspace/notifications/preferences/save',{category:row.category,enabled:box.checked});$('noticePrefStatus').textContent='Saved '+row.category;}catch(e){box.checked=!box.checked;$('noticePrefStatus').textContent=e.message;}finally{box.disabled=false;}};
+   label.append(box);host.append(label);
+  }
+  host.append(node('p','Critical notices are always delivered. Android background: '+p.channels.android_background.replaceAll('_',' ')+' · external channels: '+p.channels.external.replaceAll('_',' ')+'.'));
+  $('quietStart').value=p.quiet_hours?hhmm(p.quiet_hours.start_minute):'';$('quietEnd').value=p.quiet_hours?hhmm(p.quiet_hours.end_minute):'';
+  const a=await api('/api/announcements');if(gen!==epoch)return;
+  $('announcementItems').replaceChildren();
+  for(const item of a.items){const row=node('article','');row.append(node('strong',item.severity.toUpperCase()+' · '+item.message),node('p',new Date(item.created_at).toLocaleString()+(item.expires_at?' · until '+new Date(item.expires_at).toLocaleString():'')));
+   if(deskOwner){const b=node('button','Withdraw');b.type='button';b.onclick=async()=>{b.disabled=true;try{await api('/api/admin/announcements/withdraw',{announcement_id:item.id});await loadNoticePrefs();}catch(e){$('noticePrefStatus').textContent=e.message;b.disabled=false;}};row.append(b);}
+   $('announcementItems').append(row);}
+  if(!a.items.length)$('announcementItems').append(node('p','No active announcements.'));
+  $('announceForm').hidden=!deskOwner;
+  const s=await api('/api/workspace/stress/policies');if(gen!==epoch)return;
+  $('stressPolicies').replaceChildren();
+  for(const acct of s.items){
+   const row=node('article','');row.append(node('strong','Account '+acct.id.slice(0,8)));
+   const mode=document.createElement('select');for(const [v,t] of [['alert_only','Alert only (default)'],['block_new_orders','Hold entry review when critical or unavailable']]){const o=document.createElement('option');o.value=v;o.textContent=t;o.selected=acct.mode===v;mode.append(o);}
+   const auth=document.createElement('input');auth.type='checkbox';auth.checked=acct.authorized;const al=node('label','Operator authorization ');al.append(auth);
+   const save=node('button','Save policy');save.type='button';
+   save.onclick=async()=>{save.disabled=true;try{await api('/api/workspace/stress/policies/save',{id:acct.id,mode:mode.value,authorized:auth.checked});$('noticePrefStatus').textContent='Policy saved';}catch(e){$('noticePrefStatus').textContent=e.message;}finally{save.disabled=false;}};
+   row.append(mode,al,save);$('stressPolicies').append(row);
+  }
+  if(!s.items.length)$('stressPolicies').append(node('p','No broker accounts assigned.'));
+ }catch(e){if(gen===epoch)$('noticePrefStatus').textContent='Preferences unavailable: '+e.message;}
+}
+$('noticePrefs').addEventListener('toggle',()=>{if($('noticePrefs').open)loadNoticePrefs();});
+$('quietSave').onclick=async()=>{const s=minutes($('quietStart').value),e=minutes($('quietEnd').value);
+ if(s===null||e===null||s===e){$('noticePrefStatus').textContent='Enter two different times.';return;}
+ try{await api('/api/workspace/notifications/quiet-hours/save',{start_minute:s,end_minute:e});$('noticePrefStatus').textContent='Quiet hours saved (IST); critical notices still arrive.';}catch(x){$('noticePrefStatus').textContent=x.message;}};
+$('quietClear').onclick=async()=>{try{await api('/api/workspace/notifications/quiet-hours/save',{start_minute:null,end_minute:null});$('quietStart').value='';$('quietEnd').value='';$('noticePrefStatus').textContent='Quiet hours cleared.';}catch(x){$('noticePrefStatus').textContent=x.message;}};
+$('announceForm').onsubmit=async ev=>{ev.preventDefault();const f=new FormData($('announceForm')),h=f.get('hours');
+ try{await api('/api/admin/announcements/create',{message:String(f.get('message')),severity:String(f.get('severity')),expires_hours:h===''?null:Number(h)});$('announceForm').reset();await loadNoticePrefs();}catch(x){$('noticePrefStatus').textContent=x.message;}};
 $('notificationRefresh').onclick=()=>loadNotifications();
 $('notificationOlder').onclick=()=>loadNotifications(true);
 document.addEventListener('visibilitychange',()=>{if(document.hidden)clearTimeout(notificationTimer);else if(!$('workspace').hidden)loadNotifications(false,notificationHistory);});
 async function refresh(){
  clear();const gen=epoch;let me;try{me=await api('/api/auth/me');if(gen!==epoch)return;}catch(e){if(e.message!=='authentication_required')msg(e.message);return;}
- $('auth').hidden=true;$('workspace').hidden=false;$('principal').textContent=me.username+' · '+me.role;loadNotifications();
+ $('auth').hidden=true;$('workspace').hidden=false;$('principal').textContent=me.username+' · '+me.role;
+ deskOwner=me.role==='owner';$('deskAdminOpen').hidden=!deskOwner;
+ loadNotifications();refreshProfileSharing();
  // Independent authorized reads warm concurrently; never start a run or broker action speculatively.
  const historyRead=api('/api/workspace/history').then(value=>({value}),error=>({error}));
  try{const r=await api('/api/workspace/imports');if(gen!==epoch)return;$('imports').replaceChildren();for(const i of r.items)$('imports').append(node('article',i.holdings+' holdings · '+i.watchlists+' watchlists · '+i.created_at));if(!r.items.length)$('imports').textContent='No imported snapshots';}catch(e){msg(e.message);}
@@ -773,9 +1251,29 @@ async function refresh(){
  if(gen!==epoch)return;try{await operational();if(gen===epoch)connectSaved(connectItems).catch(e=>{if(gen===epoch)msg(e.message);});}catch(e){msg(e.message);}
  if(gen===epoch)await intentJournal();
  if(gen===epoch)await refreshTradingRuns();
- if(gen!==epoch)return;
- if(me.role==='owner'){$('admin').hidden=false;refreshGuardian();await centralSharing();if(gen!==epoch)return;try{await users();}catch(e){msg(e.message);}if(gen===epoch){await marketStatus();await marketReferenceStatus();}}
 }
+function closeDeskAdmin(focusSettings){
+ $('admin').hidden=true;$('deskAdminOpen').setAttribute('aria-expanded','false');
+ clearTimeout(guardianTimer);guardianTimer=null;
+ if(focusSettings&&deskOwner&&$('deskSettings').open&&!$('workspace').hidden){
+  $('deskAdminOpen').focus({preventScroll:true});
+  $('deskAdminOpen').scrollIntoView({block:'nearest'});
+ }
+}
+$('deskAdminClose').onclick=()=>closeDeskAdmin(true);
+$('deskSettings').addEventListener('toggle',()=>{if(!$('deskSettings').open)closeDeskAdmin(false);});
+$('deskAdminOpen').onclick=async()=>{
+ if(!deskOwner||$('workspace').hidden||!$('deskSettings').open)return;
+ if(!$('admin').hidden){closeDeskAdmin(false);return;}
+ const gen=epoch,active=()=>gen===epoch&&deskOwner&&!$('admin').hidden;
+ $('admin').hidden=false;$('deskAdminOpen').setAttribute('aria-expanded','true');
+ $('deskAdminClose').focus({preventScroll:true});$('admin').scrollIntoView({block:'start'});
+ refreshGuardian();
+ await centralSharing();if(!active())return;
+ try{await users();}catch(e){if(active())msg(e.message);}
+ if(active())await marketStatus();
+ if(active())await marketReferenceStatus();
+};
 function form(id,path,done){$(id).onsubmit=async e=>{e.preventDefault();const btn=$(id).querySelector('button');btn.disabled=true;try{const gen=epoch;const r=await api(path,Object.fromEntries(new FormData($(id))));if(gen!==epoch)return;$(id).reset();await done(r);}catch(e){msg(e.message);}finally{btn.disabled=false;}};}
 form('login','/api/auth/login',async()=>{msg('Signed in');await refresh();});
 form('signup','/api/auth/signup',async()=>msg('Registered. Sign in with your password.'));
@@ -927,7 +1425,7 @@ $('safetyForm').onsubmit=async e=>{
 };
 form('assignBroker','/api/admin/brokers/assign',async()=>{msg('Account assigned; not verified');await operational();});
 $('next').onclick=async()=>{try{if(cursor)await users(cursor);}catch(e){msg(e.message);}};
-for(const [id,path] of [['logout','logout'],['logoutAll','logout-all']])$(id).onclick=async()=>{try{epoch++;resetInstrumentFlow();clearChart();$('workspace').hidden=true;$('admin').hidden=true;await api('/api/auth/'+path,{});clear();msg('Signed out');}catch(e){clear();msg('Sign out failed: '+e.message);}};
+for(const [id,path] of [['logout','logout'],['logoutAll','logout-all']])$(id).onclick=async()=>{try{epoch++;clearBrokerReport();resetInstrumentFlow();clearChart();$('workspace').hidden=true;$('admin').hidden=true;await api('/api/auth/'+path,{});clear();msg('Signed out');}catch(e){clear();msg('Sign out failed: '+e.message);}};
 let chartGeneration=0,chartTimer=null,chartRenderer=null,chartRequest=null,chartWanted=false;
 function cancelChartRead(){chartGeneration++;clearTimeout(chartTimer);chartTimer=null;if(chartRequest)chartRequest.abort();chartRequest=null;}
 function clearChart(){$('chartStressStatus').textContent='';chartWanted=false;cancelChartRead();chartRenderer?.dispose();chartRenderer=null;$('chartView').replaceChildren();$('chartStatus').textContent=$('chartAccount').options.length?'':'No configured Groww account';}
@@ -946,11 +1444,31 @@ function drawChart(result){
  chartRenderer.update(result);
  if(data&&result.interval_seconds!==60)$('chartStatus').textContent+=' · Existing '+result.interval_seconds/60+'m session; restart for local timeframe switching';
 }
+function chartFrameResult(frame,previous){
+ if(!frame||typeof frame!=='object')throw Error('Invalid chart frame');
+ const safeChart=c=>c&&c.execution_eligible===false&&Number.isSafeInteger(c.generation)&&c.generation>=1;
+ if(frame.kind==='snapshot'){
+  const r=frame.result;
+  if(!r||r.execution_eligible!==false||!['connecting','receiving','stopping','stopped','failed','inactive'].includes(r.state))
+   throw Error('Invalid chart snapshot');
+  if(r.chart!==null&&(!safeChart(r.chart)||!Array.isArray(r.chart.closed)||r.chart.closed.length>2048||
+    !Array.isArray(r.instrument)||r.instrument.length!==3||r.instrument.some(x=>typeof x!=='string'||!x)||
+    ![60,300,900,3600].includes(r.interval_seconds)))throw Error('Invalid chart scope');
+  if(previous?.chart&&r.chart&&(JSON.stringify(r.instrument)!==JSON.stringify(previous.instrument)||
+    r.interval_seconds!==previous.interval_seconds||r.mode!==previous.mode||r.chart.generation<previous.chart.generation))throw Error('Chart identity changed');
+  return r;
+ }
+ if(frame.kind==='current'&&previous?.chart&&safeChart(frame.chart)&&
+    frame.chart.generation===previous.chart.generation&&!Object.hasOwn(frame.chart,'closed')){
+  return {...previous,chart:{...frame.chart,closed:previous.chart.closed}};
+ }
+ throw Error('Chart stream interrupted');
+}
 async function readChart(gen=epoch,rev=chartGeneration,id=$('chartAccount').value){
  if(gen!==epoch||rev!==chartGeneration||!id||$('workspace').hidden||document.hidden||chartRequest)return;
  chartWanted=true;clearTimeout(chartTimer);
  const controller=new AbortController();chartRequest=controller;
- const current=()=>gen===epoch&&rev===chartGeneration&&chartRequest===controller&&!document.hidden;
+ const current=()=>gen===epoch&&rev===chartGeneration&&chartRequest===controller&&!document.hidden&&!$('workspace').hidden&&id===$('chartAccount').value;
  const timeout=setTimeout(()=>controller.abort(),2500);
  let result=null,ended=false;
  try{
@@ -971,13 +1489,8 @@ async function readChart(gen=epoch,rev=chartGeneration,id=$('chartAccount').valu
      const line=pending.slice(0,split);pending=pending.slice(split+1);
      if(line.length>1000000||ended)throw Error('Invalid chart frame');
      const frame=JSON.parse(line);
-     if(frame.kind==='snapshot'&&frame.result&&frame.result.execution_eligible===false){
-      result=frame.result;drawChart(result);
-     }else if(frame.kind==='current'&&result?.chart&&frame.chart&&
-       frame.chart.generation===result.chart.generation&&!Object.hasOwn(frame.chart,'closed')){
-      result={...result,chart:{...frame.chart,closed:result.chart.closed}};drawChart(result);
-     }else if(frame.kind==='end'&&result){ended=true;}
-     else throw Error('Chart stream interrupted');
+     if(frame.kind==='end'&&result){ended=true;}
+     else{result=chartFrameResult(frame,result);drawChart(result);}
     }
     if(pending.length>1000000)throw Error('Chart frame too large');
    }
@@ -987,14 +1500,14 @@ async function readChart(gen=epoch,rev=chartGeneration,id=$('chartAccount').valu
   if(['connecting','receiving'].includes(result.state))chartTimer=setTimeout(()=>readChart(gen,rev,id),50);
   else chartWanted=false;
  }catch(e){
-  if(current()){chartWanted=false;chartRenderer?.clearData();$('chartStatus').textContent=controller.signal.aborted?'Chart stream timed out':e.message;}
+  if(current()){chartWanted=false;chartRenderer?.clearData();$('chartStressStatus').textContent='';$('chartStatus').textContent=controller.signal.aborted?'Chart stream timed out':e.message;}
  }finally{
   clearTimeout(timeout);if(chartRequest===controller)chartRequest=null;
  }
 }
 document.addEventListener('visibilitychange',()=>{
  if(!chartWanted)return;
- if(document.hidden){cancelChartRead();chartRenderer?.clearData();$('chartStatus').textContent='Chart paused while hidden';}
+ if(document.hidden){cancelChartRead();chartRenderer?.clearData();$('chartStressStatus').textContent='';$('chartStatus').textContent='Chart paused while hidden';}
  else readChart();
 });
 $('chartAccount').onchange=clearChart;

@@ -50,4 +50,61 @@ class Tests(unittest.TestCase):
         with patch.dict(os.environ,{},clear=True):
             self.assertEqual(m.live(self.home,r,dt.date(2026,12,1)),{'dhan':'error:RuntimeError','upstox':'error:RuntimeError'})
 
+
+    def test_deploy_probe_is_opt_in_and_cannot_certify_failed_broker(self):
+        import contextlib
+        import io
+        import hashlib
+        db=self.home/"fixture.txt"
+        db.write_bytes(b"preserve existing data")
+        before=hashlib.sha256(db.read_bytes()).hexdigest()
+        with patch.object(m,"HOME",self.home),patch.object(m.shutil,"disk_usage",
+                return_value=Mock(free=m.RESERVE)),patch.object(m,"importlib",Mock()), \
+                patch.object(m,"live",return_value={"dhan":"http_401","upstox":"ok:1"}) as live, \
+                contextlib.redirect_stdout(io.StringIO()):
+            with patch("sys.argv",["deploy_check.py"]):
+                self.assertEqual(m.main(),0)
+            live.assert_not_called()
+            with patch("sys.argv",["deploy_check.py","--live"]):
+                self.assertEqual(m.main(),1)
+            live.assert_called_once()
+        self.assertEqual(hashlib.sha256(db.read_bytes()).hexdigest(),before)
+        self.assertEqual(list(self.home.iterdir()),[db])
+
+    def test_fault_injection_database_disk_and_guardian_heartbeat(self):
+        from gb_backend.reliability.guardian import db_probe,disk_probe,ingestion_guard
+        from gb_backend.reliability.heartbeat import inspect_heartbeat,write_heartbeat
+        pool=Mock()
+        pool.transaction.side_effect=RuntimeError("private database failure")
+        self.assertEqual(db_probe(pool),{"state":"critical",
+            "evidence":{"kind":"select_1","reason":"query_unavailable"}})
+        self.assertEqual(db_probe(None)["state"],"unavailable")
+        with patch("shutil.disk_usage",return_value=(10**10,10**10-100,100)):
+            self.assertEqual(disk_probe(self.home)["state"],"critical")
+        self.assertEqual(ingestion_guard(self.home,free=lambda:100),"low_storage")
+        with patch("shutil.disk_usage",side_effect=OSError("private path")):
+            self.assertEqual(disk_probe(self.home)["state"],"unavailable")
+            self.assertEqual(ingestion_guard(self.home),"low_storage")
+        write_heartbeat(self.home,interval=30,phase="journal_unavailable")
+        heartbeat=inspect_heartbeat(self.home)
+        self.assertEqual(heartbeat["state"],"degraded")
+        self.assertNotIn("private",str(heartbeat))
+
+    def test_supervisor_death_does_not_restart_or_mutate_trading_peer(self):
+        import contextlib
+        import io
+        import local_start
+        watcher,service=Mock(),Mock()
+        watcher.poll.return_value=2
+        service.poll.side_effect=[None,7,7]
+        with patch("local_start.subprocess.Popen",side_effect=[watcher,service]) as launch, \
+                patch("local_start.time.sleep"),contextlib.redirect_stderr(io.StringIO()) as out:
+            status=local_start.supervise([(["fixture-service"],".")],
+                observer_spec=(["fixture-watchdog"],"."))
+        self.assertEqual(status,7)
+        self.assertIn("monitoring unavailable",out.getvalue())
+        self.assertEqual(launch.call_count,2)
+        service.terminate.assert_not_called()
+        service.kill.assert_not_called()
+
 if __name__=='__main__': unittest.main()

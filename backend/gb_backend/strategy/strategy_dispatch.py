@@ -24,10 +24,13 @@ class StrategyDispatch:
         self.max_rows=max_rows
         self.max_batches=max_batches
         self.max_age_ns=max_age_ms*1000000
+        if not callable(clock):raise ValueError('invalid dispatch clock')
         self.generation=None
+        self.last_generation=0
+        self.last_received_ns=None
         self.closed=False
         self.lanes={k:dict(queue=deque(),pending=0,error=None,evaluated=0,discarded=0,
-                          thread=Thread(target=self._run,args=(k,v),daemon=True)) for k,v in handlers.items()}
+                          inflight=0,stale=0,thread=Thread(target=self._run,args=(k,v),daemon=True)) for k,v in handlers.items()}
         try:
             for lane in self.lanes.values():lane['thread'].start()
         except BaseException:
@@ -41,26 +44,35 @@ class StrategyDispatch:
     def activate(self,generation):
         with self.cv:
             if self.closed:raise ValueError('dispatch closed')
-            if type(generation) is not int or generation<=0 or self.generation is not None:
+            if type(generation) is not int or generation<=self.last_generation or self.generation is not None:
                 raise ValueError('invalid dispatch generation')
             self.generation=generation
+            self.last_generation=generation
+            self.last_received_ns=None
 
     def invalidate(self,generation):
         with self.cv:
-            if generation==self.generation:
+            if type(generation) is int and generation==self.generation:
                 self.generation=None
                 for lane in self.lanes.values():self._clear(lane)
 
     def submit(self,generation,rows,received_ns):
-        if not isinstance(rows,list) or not 1<=len(rows)<=20000 or any(r.get('execution_eligible') is not False for r in rows):
+        if not isinstance(rows,list) or not 1<=len(rows)<=20000 or any(not isinstance(r,dict) or r.get('execution_eligible') is not False for r in rows):
             raise ValueError('invalid strategy batch')
-        if type(received_ns) is not int or not 0<=received_ns<=self.clock():raise ValueError('invalid receipt clock')
+        now=self.clock()
+        if type(now) is not int or type(received_ns) is not int or not 0<=received_ns<=now:raise ValueError('invalid receipt clock')
         # Single snapshot; each worker copies it before invoking its evaluator.
         snapshot=deepcopy(rows) if len(rows)<=self.max_rows else None
         with self.cv:
-            if self.closed or generation is None or generation!=self.generation:
+            if self.closed or type(generation) is not int or generation!=self.generation:
                 raise ValueError('inactive dispatch generation')
+            regression=self.last_received_ns is not None and received_ns<self.last_received_ns
+            if not regression:self.last_received_ns=received_ns
             for lane in self.lanes.values():
+                if not lane['thread'].is_alive() and not lane['error']:
+                    lane['error']='strategy_worker_unavailable';self._clear(lane)
+                if regression and not lane['error']:
+                    lane['error']='strategy_receipt_regression';self._clear(lane)
                 if lane['error']:
                     lane['discarded']+=len(rows);continue
                 if snapshot is None or lane['pending']+len(rows)>self.max_rows or len(lane['queue'])>=self.max_batches:
@@ -75,24 +87,40 @@ class StrategyDispatch:
                 self.cv.wait_for(lambda:self.closed or lane['queue'])
                 if self.closed:return
                 gen,rows,received=lane['queue'].popleft()
-                age=self.clock()-received
+                now=self.clock()
+                age=now-received if type(now) is int else -1
                 if age<0 or age>self.max_age_ns:
-                    lane['error']='strategy_stale_receipt';lane['pending']-=len(rows);lane['discarded']+=len(rows);self._clear(lane);continue
+                    lane['error']='strategy_stale_receipt';lane['pending']-=len(rows);lane['discarded']+=len(rows);lane['stale']+=len(rows);self._clear(lane);continue
+                lane['inflight']=len(rows)
             error=None
+            fatal=False
             try:handler(deepcopy(rows))
-            except Exception:error='strategy_evaluation_failed'
+            except BaseException as exc:
+                fatal=not isinstance(exc,Exception)
+                error='strategy_worker_terminated' if fatal else 'strategy_evaluation_failed'
             with self.cv:
                 lane['pending']-=len(rows)
-                if error:
+                lane['inflight']=0
+                now=self.clock()
+                if not error and (type(now) is not int or now<received or now-received>self.max_age_ns):
+                    error='strategy_stale_completion'
+                    lane['stale']+=len(rows)
+                # Do not let an invalidated generation's callback failure clear
+                # a newer generation's queue. No old result is counted.
+                if error and not self.closed and (gen==self.generation or fatal):
                     lane['error']=error;self._clear(lane)
-                if self.closed or gen!=self.generation or lane['error']:
+                if self.closed or gen!=self.generation or lane['error'] or error:
                     lane['discarded']+=len(rows)
                 else:lane['evaluated']+=len(rows)
+                if fatal:return
 
     def metrics(self):
         with self.cv:
             return {k:{'pending':v['pending'],'evaluated':v['evaluated'],'discarded':v['discarded'],
-                       'error':v['error'],'worker_alive':v['thread'].is_alive(),'execution_eligible':False}
+                       'error':v['error'],'worker_alive':v['thread'].is_alive(),'execution_eligible':False,
+                       'inflight':v['inflight'],'queued_rows':v['pending']-v['inflight'],
+                       'stale':v['stale'],'generation':self.generation,
+                       'last_received_ns':self.last_received_ns}
                     for k,v in self.lanes.items()}
 
     def close(self):

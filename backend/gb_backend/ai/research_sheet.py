@@ -27,17 +27,20 @@ def evaluate_sheet(cells,results):
     for r in results:
         for key in (r["symbol"],r["exchange"]+":"+r["symbol"]):
             by.setdefault(key,[]).append(r)
+    def bounded(v):
+        if isinstance(v,Decimal):
+            if not v.is_finite() or v.copy_abs()>Decimal("1e20"):raise CellError("NUM")
+            # Fixed-point output must remain bounded even when tiny values
+            # are repeatedly multiplied through dependent formula cells.
+            if v.as_tuple().exponent < -128:
+                if v.is_zero():return Decimal(0)
+                raise CellError("NUM")
+        return v
     def num(v):
-        if isinstance(v,Decimal):return v
         try:
             if isinstance(v,str) and not re.fullmatch(r"[+-]?[0-9]+(?:\.[0-9]+)?",v):raise CellError("VALUE")
-            d=Decimal(str(v))
-            if not d.is_finite() or d.copy_abs()>Decimal("1e20"):raise CellError("NUM")
-            return d
+            return bounded(v if isinstance(v,Decimal) else Decimal(str(v)))
         except DecimalException:raise CellError("VALUE") from None
-    def bounded(v):
-        if isinstance(v,Decimal) and (not v.is_finite() or v.copy_abs()>Decimal("1e20")):raise CellError("NUM")
-        return v
     def read(key):
         if key in active:raise CellError("CYCLE")
         if key in cache:
@@ -50,12 +53,12 @@ def evaluate_sheet(cells,results):
         try:
             if raw.startswith("="):
                 formula=raw[1:].strip()
-                # Only rectangular ranges in the four aggregate functions.
+                # Only rectangular ranges in the allowlisted aggregate functions.
                 def expand(m):
                     a,b=m.group(2),m.group(3)
                     x1,x2=sorted((ord(a[0]),ord(b[0])));y1,y2=sorted((int(a[1:]),int(b[1:])))
                     return m.group(1)+"("+",".join(chr(x)+str(y) for y in range(y1,y2+1) for x in range(x1,x2+1))+")"
-                formula=re.sub(r"\b(SUM|AVG|MIN|MAX|COUNT|STDEV|MEDIAN)\(([A-F](?:[1-9]|1[0-2])):([A-F](?:[1-9]|1[0-2]))\)",expand,formula)
+                formula=re.sub(r"\b(SUM|AVG|MIN|MAX|COUNT|STDEV|MEDIAN)\(\s*([A-F](?:[1-9]|1[0-2]))\s*:\s*([A-F](?:[1-9]|1[0-2]))\s*\)",expand,formula)
                 try:tree=ast.parse(formula,mode="eval")
                 except (SyntaxError,ValueError):raise CellError("FORMULA") from None
                 if sum(1 for _ in ast.walk(tree))>180:raise CellError("LIMIT")
@@ -77,8 +80,18 @@ def evaluate_sheet(cells,results):
                         return bounded(a/b)
                     if isinstance(n,ast.Call) and not n.keywords:
                         if isinstance(n.func,ast.Name) and n.func.id in ("SUM","AVG","MIN","MAX","COUNT","STDEV","MEDIAN") and 1<=len(n.args)<=72:
-                            values=[num(visit(x)) for x in n.args];fn=n.func.id
+                            values=[];fn=n.func.id
+                            for argument in n.args:
+                                value=visit(argument)
+                                # Empty/text cells are not observations. Ignore
+                                # them only as direct aggregate references;
+                                # formula errors and missing market data still
+                                # propagate rather than becoming zero.
+                                if isinstance(argument,ast.Name) and CELL.fullmatch(argument.id) and not isinstance(value,Decimal):
+                                    continue
+                                values.append(num(value))
                             if fn=="COUNT":return Decimal(len(values))
+                            if not values:raise CellError("UNAVAILABLE")
                             if fn=="MEDIAN":
                                 ordered=sorted(values);mid=len(ordered)//2
                                 return bounded(ordered[mid] if len(ordered)%2 else (ordered[mid-1]+ordered[mid])/2)
@@ -103,7 +116,8 @@ def evaluate_sheet(cells,results):
                             else:
                                 v=bar.get("close" if field=="PRICE" else "volume") if field in ("PRICE","VOLUME") else r.get("metrics",{}).get("rsi14" if field=="RSI" else "sma20")
                             if v is None:raise CellError("UNAVAILABLE")
-                            ref=dict(symbol=r["symbol"],exchange=r["exchange"],field=field,day=bar["day"],fetched_at=bar["fetched_at"])
+                            ref=dict(symbol=r["symbol"],exchange=r["exchange"],field=field,day=bar["day"],fetched_at=bar["fetched_at"],
+                                     unit="index_0_100" if field=="RSI" else "reported_volume" if field in ("VOLUME","VOLUMEAT") else "INR")
                             if r.get("report_id"):ref.update(report_id=r["report_id"],evidence_sha256=r["evidence_sha256"])
                             evidence.setdefault(key,[]).append(ref)
                             return num(v)
@@ -132,4 +146,4 @@ def evaluate_sheet(cells,results):
     lineage={key:inherited(key,set()) for key in cells}
     return dict(cells=out,evidence=evidence,lineage={k:v for k,v in lineage.items() if v},
                 dependencies={k:sorted(v) for k,v in dependencies.items()},
-                live=False,execution_eligible=False,method="bounded_decimal_sheet_v2")
+                live=False,execution_eligible=False,method="bounded_decimal_sheet_v3")

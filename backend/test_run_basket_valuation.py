@@ -70,6 +70,7 @@ class BasketValuationTests(unittest.TestCase):
 
         with patch("pg_paper_checkpoints.read_chart",return_value=snapshot), \
              patch("gb_backend.workspace.shared.fetch_paper_candles",side_effect=fetch), \
+             patch("gb_backend.execution.pg_order_lifecycle.read_live_builder_signals",return_value=(None,{})), \
              patch("gb_backend.execution.confirmed_run_review.q") as lookup:
             lookup.return_value.scalar.return_value=None
             history=ChartsMixin.read_live_run_history(host,"session",{"run_id":str(run)})
@@ -81,3 +82,52 @@ class BasketValuationTests(unittest.TestCase):
         self.assertEqual(result["state"],"missing_contract_close")
         self.assertEqual(result["legs"][0]["close"],"105")
         self.assertNotIn("gross",result)
+
+    def test_paper_and_live_markers_never_share_execution_identity(self):
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from uuid import uuid4
+        from gb_backend.workspace.trading import TradingMixin
+        owner,run,primary,backup,execution=[uuid4() for _ in range(5)]
+        host=SimpleNamespace(workspace=lambda token:nullcontext((None,owner)))
+        marker=dict(kind='partial',time_ms=self.bars[0]['start_ms'],premium='105',quantity=2)
+        route=dict(source_role='backup',data_account_id=str(primary),
+                   backup_account_id=str(backup),execution_account_id=str(execution))
+        for mode in ('paper','live'):
+            with self.subTest(mode=mode):
+                evidence=dict(run_id=str(run),execution_mode=mode,route_binding=route,
+                              markers=[dict(marker,source='paper_model_ledger' if mode=='paper'
+                                            else 'groww_order_trade_observation')],
+                              execution_evidence={'account_id':str(execution)})
+                with patch('pg_paper_checkpoints.read_chart',return_value=evidence):
+                    result=TradingMixin.bound_paper_chart(host,'token',{'run_id':str(run)})
+                self.assertEqual(result['data_account_id'],str(backup))
+                self.assertEqual(result['execution_account_id'],str(execution))
+                self.assertEqual(result['markers'],evidence['markers'])
+                self.assertEqual(result['markers_simulated'],mode=='paper')
+                self.assertFalse(result['live_orders_enabled'])
+
+class SharedRunMonitorTests(unittest.TestCase):
+    def test_missing_and_pending_evidence_is_not_complete_pnl(self):
+        from gb_backend.workspace.run_diagnostics import shared_run_monitor
+        base=dict(legs=[],pending_bindings=[],dispatch_states={},recorded_attempts=0,
+                  state="awaiting_reconciliation",realized_gross="0",fees_included=False)
+        out=shared_run_monitor(base,False)
+        self.assertIsNone(out["pnl"]["realized_gross"])
+        self.assertIsNone(out["positions"]["open_legs"])
+        self.assertFalse(out["execution_eligible"])
+        pending=dict(base,legs=[{"remaining_quantity":5}],pending_bindings=["secret-binding"],
+                     dispatch_states={"secret-attempt":"unknown"},recorded_attempts=1,
+                     state="partial",realized_gross="12.5",
+                     cancel_states={"secret-attempt":{"state":"unknown","purpose":"cancel"}})
+        out=shared_run_monitor(pending,True)
+        self.assertEqual(out["orders"]["dispatch_counts"],{"unknown":1})
+        self.assertEqual(out["orders"]["cancel_counts"],{"unknown":1})
+        self.assertEqual(out["pnl"]["state"],"partial")
+        self.assertEqual(out["pnl"]["realized_gross"],"12.5")
+        self.assertIsNone(out["pnl"]["net"])
+        self.assertEqual(out["reconciliation"]["state"],"pending")
+        self.assertTrue(out["emergency"]["stop_requested"])
+        self.assertIsNone(out["emergency"]["worker_acknowledged"])
+        self.assertNotIn("secret-",str(out))

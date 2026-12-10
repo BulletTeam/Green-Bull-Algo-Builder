@@ -89,8 +89,7 @@ review("backend/gb_backend/execution/priority_order_worker.py", PRIMARY, "Durabl
        ("_DurableSimulation.__init__", "sqlite3.connect(dbpath, timeout=2, check_same_thread=False)"))
 
 review("builder/src_py/10_data.py", PRIMARY, "Runtime backtest spot/options history and dataset catalog",
-       ("_load_db_raw", "sqlite3.connect(sp_path, timeout=30)"),
-       ("_load_db_raw", "sqlite3.connect(op_path, timeout=30)"),
+       ("_read_archive", "sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True, timeout=30)"),
        ("datasets_info", "sqlite3.connect(os.path.join(db_dir, 'gb.db'), timeout=30)"),
        ("datasets_info", "sqlite3.connect(op, timeout=30)"))
 review("builder/src_py/84d_alerts_engine.py", PRIMARY, "Local alerts persistence",
@@ -150,7 +149,7 @@ review("backend/dashboard_browser.py", AUDIT, "Browser smoke test market fixture
        ("main", "sqlite3.connect(Path(home)/'gb_opt.db')"))
 review("backend/test_db_first.py", AUDIT, "DB-first reader fixtures",
        ("Tests.setUp", "sqlite3.connect(self.home/'gb_equity.db')"),
-       ("Tests.test_benchmark_regular_minutes", "sqlite3.connect(self.home/'gb.db')"))
+       ("Tests._write_benchmark_fixture", "sqlite3.connect(self.home/'gb.db')"))
 review("backend/test_deploy_check.py", AUDIT, "Deployment integrity fixture",
        ("Tests.test_integrity", "sqlite3.connect(p)"))
 review("backend/test_equity_batch.py", AUDIT, "In-memory equity ingestion fixture",
@@ -164,6 +163,8 @@ review("backend/test_gap_recovery.py", AUDIT, "In-memory gap source fixtures",
 review("backend/test_market_summary.py", AUDIT, "In-memory market summary fixtures",
        ("MarketSummaryTests.test_empty", "sqlite3.connect(':memory:')"),
        ("MarketSummaryTests.test_quality_and_single_statement", "sqlite3.connect(':memory:')"))
+review("backend/test_sqlite_snapshot_descriptor.py", AUDIT, "Temporary snapshot descriptor verification fixture only",
+       ("SnapshotDescriptorTests.setUp", "sqlite3.connect(self.source)"))
 review("backend/test_sqlite_snapshot.py", AUDIT, "Temporary snapshot and WAL fixtures",
        ("SnapshotTests.setUp", "sqlite3.connect(self.source)"),
        ("SnapshotTests.test_wal_committed_rows_included", "sqlite3.connect(self.source)"),
@@ -206,6 +207,15 @@ review("backend/test_reference_coverage.py", AUDIT, "Temporary reference conflic
        ("ReferencePlanTests.test_universe_observations_preserve_historical_symbol_and_active", "sqlite3.connect(path)"),
        ("AcquisitionTests.setUp", "sqlite3.connect(self.path)"),
        ("UniverseRefreshTests.setUp", "sqlite3.connect(':memory:')"))
+review("backend/event_ingest.py", AUDIT, "Read-only equity event evidence source (PR #216)",
+       ("read_equity_events", "sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True, timeout=5)"))
+review("backend/pg_reference_ci.py", AUDIT, "Equity event import fixtures (PR #216)",
+       ("exercise_equity_events", "sqlite3.connect(path)", 2))
+review("backend/test_event_ingest.py", AUDIT, "Event ingest fixtures",
+       ("EventIngestTests.put", "sqlite3.connect(self.path)"),
+       ("EventIngestTests.setUp", "sqlite3.connect(self.path)"))
+review("backend/test_normalize_data.py", AUDIT, "Filing-date archive fixture (PR #211)",
+       ("FilingDates.test_all_statement_frequencies_from_archive", "sqlite3.connect(home / 'gb_equity.db')"))
 
 
 def tracked_api(name):

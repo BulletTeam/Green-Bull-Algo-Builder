@@ -2,24 +2,43 @@
 #  পরিসংখ্যান
 # =====================================================================
 
+def _trade_drawdown(pn):
+    """Trade-list cumulative P&L, including the initial zero P&L peak.
+
+    This is not intraday mark-to-market drawdown. Preserve input ordering
+    so equity and trade-chart indices refer to the same observations.
+    """
+    equity = np.r_[0.0, np.cumsum(np.asarray(pn, float))]
+    peaks = np.maximum.accumulate(equity)
+    dd = equity - peaks
+    trough = int(np.argmin(dd))
+    if dd[trough] >= 0:
+        return dd[1:], None, None, None
+    peak = int(np.flatnonzero(equity[:trough] == peaks[trough])[-1])
+    recovered = np.flatnonzero(equity[trough + 1:] >= peaks[trough])
+    recovery = trough + 1 + int(recovered[0]) if len(recovered) else None
+    return dd[1:], peak, trough, recovery
+
+
 def calc_stats(trs, capital):
     n = len(trs)
     z = dict(n=0, win=0.0, net=0.0, gross=0.0, costs=0.0, pf=0.0, exp=0.0, avg_w=0.0, avg_l=0.0,
              dd=0.0, dd_pct=0.0, mcl=0, mcw=0, best=0.0, worst=0.0, rr=0.0, rec=0.0, hold=0.0,
-             avg_r=None, pm=0.0, nm=0, dd_len=0, skew=0.0, cvar95_trade=0.0, kelly_q=0.0)
+             avg_r=None, pm=0.0, nm=0, dd_len=0, skew=0.0, cvar95_trade=0.0, kelly_q=0.0, wins=0, losses=0, flat=0,
+             profit_factor_state="no_trades", payoff_ratio_state="no_trades", drawdown_basis="trade_list_cumulative_pnl")
     if n == 0:
         return z
     pn = np.array([t["net"] for t in trs], float)
-    wins, loss = pn[pn > 0], pn[pn <= 0]
+    if not np.all(np.isfinite(pn)):
+        raise ValueError("Nonfinite trade P&L")
+    wins, loss = pn[pn > 0], pn[pn < 0]
     lsum = abs(loss.sum())
     pf = (wins.sum() / lsum) if lsum > 0 else (99.0 if wins.sum() > 0 else 0.0)
-    eq = np.cumsum(pn)
-    peaks = np.maximum.accumulate(np.r_[0.0, eq])[1:]
-    ddv = eq - peaks
+    ddv, _, _, _ = _trade_drawdown(pn)
     dd = float(ddv.min())
     mcl = mcw = cur = cw = 0
     for x in pn:
-        cur = cur + 1 if x <= 0 else 0
+        cur = cur + 1 if x < 0 else 0
         cw = cw + 1 if x > 0 else 0
         mcl, mcw = max(mcl, cur), max(mcw, cw)
     dl = best_dl = 0
@@ -43,7 +62,11 @@ def calc_stats(trs, capital):
                 hold=float(np.mean([t.get("hold", 0) for t in trs])),
                 avg_r=float(np.mean(rs)) if rs else None, pm=float(pm), nm=len(mon), dd_len=int(best_dl),
                 skew=_skew(pn), cvar95_trade=_cvar_pos(pn, 0.05),
-                kelly_q=quarter_kelly(float(100 * (pn > 0).mean()), aw, al))
+                kelly_q=quarter_kelly(float(100 * (pn > 0).mean()), aw, al),
+                wins=int(len(wins)), losses=int(len(loss)), flat=int(np.sum(pn == 0)),
+                profit_factor_state=("finite" if lsum > 0 and pf <= 99 else "capped" if lsum > 0 else "unbounded" if len(wins) else "undefined"),
+                payoff_ratio_state="finite" if len(loss) and len(wins) else "unavailable",
+                drawdown_basis="trade_list_cumulative_pnl")
 
 
 def _pctl(a, q):
@@ -53,11 +76,65 @@ def _pctl(a, q):
 DOWN = ["সোম", "মঙ্গল", "বুধ", "বৃহ", "শুক্র", "শনি", "রবি"]
 
 
+def backtest_pnl_evidence(trades, capital):
+    """Closed-trade report; per-leg gross never allocates unobserved costs."""
+    def numeric(v):
+        return isinstance(v, (int, float, np.integer, np.floating)) and not isinstance(v, bool) and np.isfinite(v)
+
+    def money(v):
+        return round(float(v), 2)
+
+    closed = [t for t in trades if not t.get("open")]
+    basket = [t for t in closed if t.get("basket")]
+    single = [t for t in closed if not t.get("basket")]
+
+    def sums(rows):
+        return dict(count=len(rows), **{k: money(math.fsum(t[k] for t in rows))
+                                        for k in ("gross", "costs", "net")})
+
+    pn = np.array([t["net"] for t in closed], dtype=float)
+    if not np.isfinite(pn).all():
+        raise ValueError("Nonfinite trade P&L")
+    groups = {}
+    missing = unreconciled = 0
+    for trade in basket:
+        legs = trade.get("legs")
+        if (not legs or any(not isinstance(l, dict) or l.get("act") not in ("BUY","SELL")
+                            or l.get("opt") not in ("CE","PE") or not numeric(l.get("pnl")) for l in legs)):
+            missing += 1
+            continue
+        if abs(math.fsum(l["pnl"] for l in legs) - trade["gross"]) > .005 * (len(legs) + 1) + 1e-8:
+            unreconciled += 1
+            continue
+        for leg in legs:
+            key = (leg["act"], leg["opt"], str(leg.get("role") or "unspecified"))
+            groups.setdefault(key, []).append(leg["pnl"])
+
+    leg_rows = [dict(action=act, option=opt, role=role, count=len(values),
+                     gross=money(math.fsum(values)), net=None) for (act,opt,role),values in sorted(groups.items())]
+    known = len(basket) - missing - unreconciled
+    dd, _, _, _ = _trade_drawdown(pn)
+    return dict(
+        status="observed" if len(closed) else "no_closed_trades",
+        basis="closed_trade_model_not_intraday_mark_to_market",
+        equity=[money(x) for x in float(capital) + np.r_[0.0, np.cumsum(pn)]]
+            if numeric(capital) and capital > 0 else None,
+        max_drawdown=money(dd.min()) if len(dd) else None,
+        open_excluded=len(trades) - len(closed), basket=sums(basket), single=sums(single),
+        distribution={key: money(np.percentile(pn,q)) if len(pn) else None
+                      for key,q in (("p10",10),("median",50),("p90",90))},
+        leg_gross=dict(status=("not_applicable" if not basket else "observed" if known == len(basket) else "partial"),
+                       observed_baskets=known, missing_baskets=missing, unreconciled_baskets=unreconciled,
+                       cost_allocation="not_observed", groups=leg_rows),
+        costs_basis="simulated_trade_costs_not_actual_broker_tariffs",
+    )
+
+
 def analyze(trades, cap, base):
     """ট্রেড তালিকা থেকে বিস্তারিত বিশ্লেষণ: টাইমিং, DD, RR, MAE/MFE, SL/TP what-if"""
+    out = {"pnl_evidence": backtest_pnl_evidence(trades, cap)}
     if not trades:
-        return {}
-    out = {}
+        return out
 
     def grp(keyf, order=None):
         g = {}
@@ -84,7 +161,7 @@ def analyze(trades, cap, base):
     out["by_dow"] = grp(lambda t: t["dow"], DOWN)
     out["by_reason"] = grp(lambda t: t["reason"])
     out["by_case"] = grp(lambda t: t["case"])
-    out["by_type"] = grp(lambda t: t["side"].split()[1])
+    out["by_type"] = grp(lambda t: "BASKET" if t.get("basket") else t["side"].split()[1] if len(t["side"].split()) > 1 else t["side"])
     dl = ["০ দিন (এক্সপায়ারি দিন)", "১ দিন", "২ দিন", "৩-৫ দিন", "৬-১০ দিন", "১১-২০ দিন", "২১+ দিন"]
     out["by_dte"] = grp(lambda t: bucket(t["dte"], [0, 1, 2, 5, 10, 20], dl), dl)
     hl = ["≤৯ মিনিট", "১০-১৯ মিনিট", "২০-৩৯ মিনিট", "৪০-৫৯ মিনিট", "১-২ ঘণ্টা", "২ ঘণ্টার বেশি"]
@@ -92,23 +169,21 @@ def analyze(trades, cap, base):
     pl = ["<১০০", "১০০-২৫০", "২৫০-৪০০", "৪০০-৭০০", "৭০০-১০০০", "১০০০+"]
     out["by_prem"] = grp(lambda t: bucket(t["entry"], [100, 250, 400, 700, 1000], pl), pl)
 
-    # ড্রডাউন
+    # Trade-list drawdown: the initial zero P&L peak is not a trade.
     pn = np.array([t["net"] for t in trades], float)
-    eq = np.cumsum(pn)
-    pk = np.maximum.accumulate(np.r_[0.0, eq])[1:]
-    dd = eq - pk
-    k = int(np.argmin(dd))
-    pi = int(np.argmax(eq[:k + 1] == pk[k])) if dd[k] < 0 else 0
-    rec = None
-    for j in range(k + 1, len(eq)):
-        if eq[j] >= pk[k]:
-            rec = j
-            break
+    dd, peak, trough, recovery = _trade_drawdown(pn)
+    def date_at(i):
+        return trades[i - 1]["date"] if i is not None and i > 0 else None
     out["dd"] = [round(float(x), 1) for x in dd]
-    out["dd_info"] = {"max": float(dd[k]), "pct": float(100 * dd[k] / cap) if cap else 0.0,
-                      "peak_date": trades[pi]["date"] if dd[k] < 0 else None, "trough_date": trades[k]["date"],
-                      "rec_date": trades[rec]["date"] if rec is not None else None,
-                      "trades_in_dd": int(k - pi), "recovered": rec is not None}
+    worst = float(dd.min())
+    out["dd_info"] = {"max": worst, "pct": float(100 * worst / cap) if cap else 0.0,
+                      "peak_date": date_at(peak), "trough_date": date_at(trough),
+                      "rec_date": date_at(recovery),
+                      "trades_in_dd": trough - peak if trough is not None else 0,
+                      "recovered": recovery is not None,
+                      "peak_at_initial_capital": peak == 0,
+                      "basis": "trade_list_cumulative_pnl",
+                      "state": "no_drawdown" if trough is None else "recovered" if recovery is not None else "unrecovered"}
     # দিন অনুযায়ী
     dm = {}
     for t in trades:
@@ -116,7 +191,7 @@ def analyze(trades, cap, base):
     dv = [dm[d] for d in sorted(dm)]
     cl = mx = 0
     for x in dv:
-        cl = cl + 1 if x <= 0 else 0
+        cl = cl + 1 if x < 0 else 0
         mx = max(mx, cl)
     out["days"] = {"n": len(dv), "win": float(100 * np.mean([x > 0 for x in dv])), "best": float(max(dv)),
                    "worst": float(min(dv)), "avg": float(np.mean(dv)), "mcl": int(mx),
@@ -126,16 +201,19 @@ def analyze(trades, cap, base):
     mfe = np.array([t["mfe"] for t in trades], float)
     ret = np.array([t["ret"] for t in trades], float)
     w = pn > 0
+    lost = pn < 0
     rr_ = np.array([t.get("rret", t["ret"]) for t in trades], float)    # স্লিপেজ ছাড়া, MFE-র সাথে একই ভিত্তি
-    gb = (mfe - rr_)[w]
+    gb = np.maximum(mfe - rr_, 0)[w]
     out["exc"] = {
         "mae_w": [_pctl(mae[w], q) for q in (50, 75, 90, 100)],
-        "mae_l": [_pctl(mae[~w], q) for q in (50, 75, 90, 100)],
+        "mae_l": [_pctl(mae[lost], q) for q in (50, 75, 90, 100)],
         "mfe_w": [_pctl(mfe[w], q) for q in (25, 50, 75, 90)],
-        "mfe_l": [_pctl(mfe[~w], q) for q in (25, 50, 75, 90)],
+        "mfe_l": [_pctl(mfe[lost], q) for q in (25, 50, 75, 90)],
         "give_med": _pctl(gb, 50), "give_avg": float(gb.mean()) if len(gb) else 0.0,
-        "l_touch": {str(x): float(100 * np.mean(mfe[~w] >= x)) if (~w).any() else 0.0 for x in (5, 10, 20, 30)},
-        "nw": int(w.sum()), "nl": int((~w).sum())}
+        "l_touch": {str(x): float(100 * np.mean(mfe[lost] >= x)) if lost.any() else 0.0 for x in (5, 10, 20, 30)},
+        "nw": int(w.sum()), "nl": int(lost.sum()), "flat": int(np.sum(pn == 0)),
+        "coverage": {"winning_trades": int(w.sum()), "losing_trades": int(lost.sum()),
+                     "excursions_are_trade_model_observations": True}}
     return out
 
 
@@ -208,7 +286,8 @@ def tail_risk_stats(daily_pnl, capital, rf=0.07):
     x = np.asarray(daily_pnl, float)
     x = x[np.isfinite(x)]
     z = dict(n=int(len(x)), sharpe_rf=0.0, skew=0.0, kurt=0.0, kurt_raw=3.0, var95=0.0, cvar95=0.0, ulcer_index=0.0, omega_ratio=0.0)
-    if len(x) < 5 or not capital:
+    z["state"] = "insufficient_sample" if len(x) < 5 else "invalid_capital"
+    if len(x) < 5 or not math.isfinite(float(capital or 0)) or float(capital or 0) <= 0:
         return z
     r = x / float(capital)
     sd = r.std(ddof=1)
@@ -219,7 +298,8 @@ def tail_risk_stats(daily_pnl, capital, rf=0.07):
     gain, loss = x[x > 0].sum(), abs(x[x < 0].sum())
     return dict(n=int(len(x)), sharpe_rf=float(sh), skew=_skew(x), kurt=_kurt_raw(x) - 3.0, kurt_raw=_kurt_raw(x),
                 var95=float(max(0.0, -np.percentile(x, 5))), cvar95=_cvar_pos(x, 0.05), ulcer_index=float(np.sqrt((ddp ** 2).mean())),
-                omega_ratio=float(gain / loss) if loss > 1e-12 else (99.0 if gain > 0 else 0.0))
+                omega_ratio=float(gain / loss) if loss > 1e-12 else (99.0 if gain > 0 else 0.0),
+                state="observed", omega_ratio_state="finite" if loss > 1e-12 else "unbounded" if gain > 0 else "undefined")
 
 
 def deflated_sharpe_ratio(daily_pnl, n_trials, sr_var=None, capital=None):
@@ -229,8 +309,11 @@ def deflated_sharpe_ratio(daily_pnl, n_trials, sr_var=None, capital=None):
     x = x[np.isfinite(x)]
     n_trials = max(int(n_trials or 1), 1)
     out = {"sr": 0.0, "sr0": 0.0, "dsr": 0.0, "p_value": 1.0, "pass": False, "n_trials": n_trials, "n_days": int(len(x))}
+    out["state"] = "insufficient_sample" if len(x) < 10 else "zero_variance"
     if len(x) < 10 or x.std(ddof=1) < 1e-12:
         return out
+    if sr_var is not None and (not math.isfinite(float(sr_var)) or float(sr_var) < 0):
+        raise ValueError("Invalid Sharpe estimator variance")
     T = len(x)
     sr = float(x.mean() / x.std(ddof=1))                      # দৈনিক শার্প (স্কেল-মুক্ত)
     g3, g4 = _skew(x), _kurt_raw(x)
@@ -243,7 +326,7 @@ def deflated_sharpe_ratio(daily_pnl, n_trials, sr_var=None, capital=None):
     else:
         sr0 = 0.0
     dsr = _std_ncdf((sr - sr0) * math.sqrt(T - 1.0) / math.sqrt(den))
-    out.update(sr=float(sr * math.sqrt(252.0)), sr0=float(sr0 * math.sqrt(252.0)), dsr=float(dsr), p_value=float(1.0 - dsr), **{"pass": bool(dsr >= 0.90)})
+    out.update(state="observed", sr=float(sr * math.sqrt(252.0)), sr0=float(sr0 * math.sqrt(252.0)), dsr=float(dsr), p_value=float(1.0 - dsr), **{"pass": bool(dsr >= 0.90)})
     return out
 
 
@@ -252,7 +335,7 @@ def quarter_kelly(win_rate_pct, avg_win, avg_loss, cap_frac=0.05):
     try:
         p = min(max(float(win_rate_pct) / 100.0, 0.0), 1.0)
         b = float(avg_win) / abs(float(avg_loss)) if avg_loss and float(avg_loss) != 0 else 0.0
-        if b <= 0 or not math.isfinite(b):
+        if b <= 0 or not math.isfinite(b) or not math.isfinite(p) or not math.isfinite(float(cap_frac)) or cap_frac < 0:
             return 0.0
         k = 0.25 * (p * b - (1.0 - p)) / b
         return float(min(max(k, 0.0), cap_frac))
