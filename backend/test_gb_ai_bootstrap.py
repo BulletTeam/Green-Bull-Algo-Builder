@@ -42,4 +42,37 @@ class Tests(unittest.TestCase):
         self.assertEqual(r['bootstrap']['status'],'historical_resampling')
         self.assertEqual(r['bootstrap']['metrics']['excess_p95_pp'],'0.0000')
 
+
+    def test_distilled_receipt_binds_cutoff_instrument_and_acquisition(self):
+        from copy import deepcopy
+        from datetime import date
+        from unittest.mock import Mock
+        from gb_backend.web.desk_gb_ai import _distilled_blind_data
+        auth=Mock()
+        context={'exchange':'NSE','symbol':'FIXTURE'}
+        day=date(2020,1,2)
+        sample=rows(2)
+        for b in sample:b['fetched_at']=b['day']+'T13:00:00Z'
+        data={**context,'source':'stored_yahoo_daily','live':False,'execution_eligible':False,
+              'status':'stored_history','instrument':{'id':'immutable-instrument'},'bars':sample,'metrics':{'latest_close':'101'}}
+        auth._stored_instrument_research.return_value=data
+        a,ident=_distilled_blind_data(auth,context,day)
+        auth._stored_instrument_research.assert_called_once_with(context,through_day=day)
+        self.assertEqual(ident,'immutable-instrument')
+        self.assertEqual(a['brand'],'GB AI')
+        self.assertEqual(a['through_day'],'2020-01-02')
+        self.assertFalse(a['execution_eligible'])
+        other=deepcopy(data)
+        other['bars'][0]['fetched_at']='2020-01-01T14:00:00Z'
+        auth._stored_instrument_research.return_value=other
+        b,_=_distilled_blind_data(auth,context,day)
+        self.assertNotEqual(a['evidence_sha256'],b['evidence_sha256'])
+        self.assertEqual(a['evidence'],b['evidence'])
+
+    def test_large_bootstrap_outcome_is_explicitly_unavailable(self):
+        r=simulate([(D(100),D(1))]*MIN_PERIODS)
+        self.assertEqual(r['status'],'magnitude_unavailable')
+        self.assertIsNone(r['metrics'])
+        self.assertIn('not calibrated',r['limitations'][1])
+
 if __name__=='__main__':unittest.main()
