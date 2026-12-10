@@ -1,5 +1,6 @@
 import unittest
 from datetime import date,timedelta
+from decimal import ROUND_UP,localcontext
 from gb_ai_regime import analyze,MAX_REGIME_BARS
 
 TODAY=date(2026,1,1)
@@ -38,6 +39,29 @@ class Tests(unittest.TestCase):
         self.assertEqual(q['gaps_over_7_calendar_days'],1);self.assertEqual(q['close_jumps_ge_20_pct'],1)
         self.assertEqual(q['missing_volume'],1);self.assertEqual(q['zero_volume'],1)
         self.assertTrue(q['review_required']);self.assertFalse(q['session_coverage_verified'])
+
+    def test_explicit_archive_freshness_never_implies_execution_readiness(self):
+        history=rows(120)
+        stale=analyze(history,TODAY)
+        self.assertEqual(stale['quality']['evidence_state'],'stale_archive')
+        self.assertFalse(stale['execution_eligible'])
+        fresh=rows(2)
+        fresh[0]['day']='2025-12-29';fresh[1]['day']='2025-12-30'
+        self.assertEqual(analyze(fresh,TODAY)['quality']['evidence_state'],'historical_only')
+        fresh[1]['volume']=None
+        self.assertEqual(analyze(fresh,TODAY)['quality']['evidence_state'],'review_required')
+
+    def test_no_future_receipt_or_nonnumeric_observation(self):
+        for change in ({'fetched_at':'2026-01-02T00:01:00+05:30'}, {'close':'not-a-price'}, {'volume':'1e40'}):
+            sample=rows(2);sample[-1].update(change)
+            with self.subTest(change=change),self.assertRaises(ValueError):analyze(sample,TODAY)
+
+    def test_regime_is_independent_of_caller_rounding(self):
+        sample=rows(120,lambda i:300-i)
+        expected=analyze(sample,TODAY)
+        with localcontext() as ctx:
+            ctx.rounding=ROUND_UP
+            self.assertEqual(analyze(sample,TODAY),expected)
 
     def test_reject_invalid(self):
         for change in ({'day':'2026-01-01'},{'day':'2025-01-01'},{'volume':'-1'},

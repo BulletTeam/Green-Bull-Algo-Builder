@@ -20199,21 +20199,151 @@ async function loadPaperList() {
 }
 
 /* ---------- Paper Trading ওয়ার্কস্টেশন: ম্যানুয়াল ভার্চুয়াল অ্যাকাউন্ট + স্ট্র্যাটেজি রিপ্লে/লাইভ ---------- */
-const PM = {tab: 'term', st: null, side: 'BUY', f: {sym: 'RELIANCE', product: 'MIS', otype: 'MARKET', qty: 1, price: '', trigger: '', sl: '', target: ''}, q: null, jr: null, risk: 1};
+const PM = {tab: 'term', generation: 0, side: 'BUY', f: {sym: 'RELIANCE', product: 'MIS', otype: 'MARKET', qty: 1, price: '', trigger: '', sl: '', target: ''}, q: null, jr: null, risk: 1};
 const PMT = [['term', 'Terminal', 'chart'], ['hist', 'Trade History', 'data'], ['jour', 'Journal', 'paper'], ['perf', 'Analytics', 'analytics'], ['cost', 'Cost & Execution', 'data'], ['strat', 'Strategy Replay / Live', 'flask']];
 const pmApi = (p, b) => homeRequest('/api/pm/' + p,b||{},20000);
 async function renderPaperPage() {
-  const root = $('#t-paper'); root.innerHTML = '';
-  if (!UNI_CACHE) { try { UNI_CACHE = (await mk('universe')).items.map(x => x.sym); } catch (e) {} }
-  const body = h('div', {});
-  root.append(h('div', {class: 'simban'}, h('span', {html: ic('shield')}), h('b', {}, 'SIMULATED'), h('span', {}, 'এটি ভার্চুয়াল অ্যাকাউন্ট — এখান থেকে কখনও আসল ব্রোকার-অর্ডার যায় না।')),
-    h('div', {class: 'seg'}, PMT.map(([k, l, i]) => h('button', {class: PM.tab === k ? 'on' : '', html: ic(i) + '<span>' + l + '</span>', on: {click: () => { PM.tab = k; renderPaperPage(); }}}))), body);
-  if (PM.tab === 'strat') { const box = h('div', {}); body.append(box); window.PP_ROOT = box; renderPaper(); paperPoll(); return; }
-  window.PP_ROOT = null;
-  body.append(aiPsychStrip());
-  body.append(h('div', {class: 'note'}, 'লোড হচ্ছে…'));
-  try { PM.st = await pmApi('status'); } catch (e) { body.innerHTML = ''; body.append(emptyState('Paper স্টোর পাওয়া যায়নি', String(e))); return; }
-  body.innerHTML = ''; ({term: pmTerm, hist: pmHist, jour: pmJour, perf: pmPerf, cost: pmCost})[PM.tab](body, PM.st);
+  const root=$('#t-paper'),generation=++PM.generation,tab=PM.tab;
+  const active=()=>PM.generation===generation&&PM.tab===tab&&CUR_TAB==='paper';
+  root.replaceChildren();
+  if(!UNI_CACHE){try{UNI_CACHE=(await mk('universe')).items.map(x=>x.sym);}catch(_){}}
+  if(!active())return;
+  const body=h('div',{}),notice=aiPsychStrip(),stage=h('div',{role:'status'});
+  root.append(h('div',{class:'simban'},h('span',{html:ic('shield')}),h('b',{},'SIMULATED'),
+      h('span',{},'এটি ভার্চুয়াল অ্যাকাউন্ট; এখান থেকে আসল ব্রোকার অর্ডার যায় না।')),
+    h('div',{class:'seg'},PMT.map(([k,l,i])=>h('button',{class:tab===k?'on':'','aria-pressed':String(tab===k),
+        html:ic(i)+'<span>'+l+'</span>',on:{click:()=>{PM.tab=k;renderPaperPage();}}}))),notice,body);
+  if(tab==='strat'){
+    const box=h('div',{}),evidence=paperRunEvidenceCard(active);body.append(evidence,box);
+    box.addEventListener('change',event=>{if(event.target.matches('#pp-active select'))evidence.clearEvidence();});
+    window.PP_ROOT=box;renderPaper();paperPoll();return;
+  }
+  window.PP_ROOT=null;
+  stage.textContent='লোড হচ্ছে…';body.append(stage);
+  try{
+    const state=await pmApi('status');
+    if(!active()||!body.isConnected)return;
+    if(!state?.account||!Array.isArray(state.orders)||!Array.isArray(state.positions)||!Array.isArray(state.trades))
+      throw new Error('Invalid status payload');
+    body.replaceChildren();
+    ({term:pmTerm,hist:pmHist,jour:pmJour,perf:pmPerf,cost:pmCost})[tab](body,state);
+  }catch(_){
+    if(active()&&body.isConnected)body.replaceChildren(emptyState('Paper স্টোর পাওয়া যায়নি','এই ট্যাবটি আবার খুলে চেষ্টা করুন।'));
+  }
+}
+function paperRunMarkers(run,id){
+  if(!run||run.id!==id||run.execution_mode!=='paper'||run.live_orders_enabled!==false||
+     !['replay','live'].includes(run.mode)||typeof run.inst!=='string'||!run.inst)
+    throw new Error('Run evidence unavailable for this Paper session');
+  const events=[];let missing=0;
+  const clock=s=>typeof s==='string'&&/^([01]\d|2[0-3]):[0-5]\d$/.test(s);
+  const numberMinute=s=>Number(s.slice(0,2))*60+Number(s.slice(3));
+  const price=p=>Number.isFinite(p)&&p>=0;
+  const qty=n=>Number.isSafeInteger(n)&&n>0;
+  const validDay=day=>typeof day==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(day)&&
+    Number.isFinite(Date.parse(day+'T00:00:00Z'))&&new Date(day+'T00:00:00Z').toISOString().slice(0,10)===day;
+  const closed=Array.isArray(run.trades)?run.trades:[];
+  const data=closed.slice(-100).concat(run.open?[run.open]:[]);missing+=closed.length-Math.min(closed.length,100);
+  for(const [index,t] of data.entries()){
+    if(!t||!validDay(t.date)){missing++;continue;}
+    const legs=t.basket===true?(Array.isArray(t.legs)?t.legs:[]):[t];
+    if(!legs.length||legs.length>24){missing++;continue;}
+    for(const [j,l] of legs.entries()){
+      if(!l||!clock(l.in)||!price(l.entry)||!qty(l.qty)||!validDay(l.expiry)||l.expiry<t.date){missing++;continue;}
+      const label=t.basket===true?[l.act,l.opt,l.strike].join(' '):l.side;
+      if(typeof label!=='string'||!/^(BUY|SELL) (CE|PE) \d+(\.\d+)?$/.test(label)){missing++;continue;}
+      const entryMin=numberMinute(l.in),utc=Date.parse(t.date+'T00:00:00Z')/60000;
+      if(Number.isSafeInteger(l.entry_minute)&&l.entry_minute!==utc+entryMin){missing++;continue;}
+      const add=(kind,tm,px,units)=>events.push({day:t.date,t:tm,price:px,qty:units,kind,contract:label,
+        expiry:l.expiry,leg:(index+1)+'.'+(j+1)});
+      add('Entry',l.in,l.entry,l.qty);
+      const exits=Array.isArray(l.exit_details)?l.exit_details:[];
+      if(!exits.length){
+        // Older single-leg snapshots may contain only the aggregate terminal
+        // price. Do not turn it or open-position MTM into a fill receipt.
+        if(!t.open||l.exit!==undefined)missing++;
+        continue;
+      }
+      if(exits.length>40){missing++;continue;}
+      let units=0,prev=entryMin;
+      for(const ev of exits){
+        if(!ev||!['exit','mark'].includes(ev.kind)||!clock(ev.time)||!price(ev.price)||!qty(ev.quantity)||
+           numberMinute(ev.time)<prev||units+ev.quantity>l.qty||
+           (Number.isSafeInteger(ev.minute)&&ev.minute!==utc+numberMinute(ev.time))){missing++;continue;}
+        prev=numberMinute(ev.time);
+        if(ev.kind==='exit')units+=ev.quantity;
+        add(ev.kind==='mark'?'MTM, not a fill':units===l.qty?'Exit':'Partial exit',ev.time,ev.price,ev.quantity);
+      }
+    }
+  }
+  return {events:events.slice(-500),missing:missing+Math.max(0,events.length-500)};
+}
+function paperRunPlot(events,day){
+  const visible=events.filter(e=>e.day===day),svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+  svg.setAttribute('viewBox','0 0 520 180');svg.setAttribute('role','img');
+  svg.setAttribute('aria-label','Recorded Paper premium events for '+day);
+  svg.style.cssText='width:100%;display:block;background:#101a17;border-radius:8px';
+  const add=(tag,attrs,label)=>{
+    const e=document.createElementNS(svg.namespaceURI,tag);
+    for(const [key,val] of Object.entries(attrs))e.setAttribute(key,String(val));
+    if(label)e.textContent=label;svg.append(e);return e;
+  };
+  const values=visible.map(e=>e.price),lo=Math.min(...values),hi=Math.max(...values);
+  const left=42,right=505,top=18,bottom=146;
+  const X=t=>left+Math.max(0,Math.min(375,t-555))*(right-left)/375;
+  const Y=v=>bottom-(v-lo)*(bottom-top)/Math.max(hi-lo,.01);
+  [555,660,780,930].forEach(t=>{
+    add('line',{x1:X(t),x2:X(t),y1:top,y2:bottom,stroke:'#3e5c4d'});
+    add('text',{x:X(t),y:166,fill:'#b1c9bd','font-size':11,'text-anchor':'middle'},
+      String(Math.floor(t/60)).padStart(2,'0')+':'+String(t%60).padStart(2,'0'));
+  });
+  for(const e of visible){
+    const [hh,mm]=e.t.split(':').map(Number);
+    if(hh*60+mm<555||hh*60+mm>930)continue;
+    const c=add('circle',{cx:X(hh*60+mm),cy:Y(e.price),r:4,
+      fill:e.kind==='Entry'?'#21e296':e.kind.startsWith('MTM')?'#bfa8ff':'#ffc76a'});
+    const title=document.createElementNS(svg.namespaceURI,'title');
+    title.textContent=e.t+' IST · '+e.contract+' · '+e.expiry+' · '+e.kind+' · ₹'+e.price+' × '+e.qty;c.append(title);
+  }
+  return svg;
+}
+function paperRunEvidenceCard(active){
+  const card=h('section',{class:'card','aria-label':'Paper run evidence'}),out=h('div',{role:'status'});
+  let revision=0;
+  const button=h('button',{class:'btn',on:{click:async()=>{
+    const id=typeof PP==='object'?PP.selected:'',token=++revision;
+    if(!/^[A-Za-z0-9_-]{1,64}$/.test(id)){out.textContent='আগে নির্দিষ্ট Paper session বাছুন।';return;}
+    const current=()=>active()&&card.isConnected&&token===revision&&PP.selected===id;
+    out.textContent='নির্বাচিত Paper run যাচাই হচ্ছে…';
+    try{
+      const res=await homeRequest('/api/paper/status?id='+encodeURIComponent(id),undefined,10000);
+      if(!current())return;
+      const run=res.sess,{events,missing}=paperRunMarkers(run,id);
+      const validAccount=x=>typeof x==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(x);
+      const binding=run.feed_binding||{},route=binding.route||{};
+      const account=route.source_role==='backup'?route.backup_account_id:route.data_account_id;
+      const mode=run.mode==='live'?'Paper · live market data':'Paper · historical replay';
+      out.replaceChildren(h('p',{class:'note'},id+' · '+run.inst+' · '+mode+' · '+String(run.status||'Unknown')+
+        ' · Data account '+(validAccount(account)?account:'unverified')+' · This is not broker execution.'));
+      if(!events.length){out.append(h('p',{class:'note'},'এই রানটির যাচাই করা ট্রেড-মার্কার পাওয়া যায়নি।'));return;}
+      if(missing)out.append(h('p',{class:'note'},'কিছু মার্কার বাদ গেছে: পুরনো বা অসম্পূর্ণ রেকর্ডকে ফিল হিসেবে দেখানো হয় না।'));
+      const holder=h('div',{}),days=[...new Set(events.map(e=>e.day))].sort().reverse();
+      const draw=day=>{
+        if(!current())return;
+        const trs=events.filter(e=>e.day===day).sort((a,b)=>a.t.localeCompare(b.t));
+        holder.replaceChildren(paperRunPlot(trs,day),h('p',{class:'note'},'রেকর্ড করা সিমুলেটেড প্রিমিয়াম; বাজারের ক্যান্ডেল বা আসল ফিল নয়।'),
+          h('div',{class:'scroll'},h('table',{},h('thead',{},h('tr',{},['Leg','Contract','Expiry','IST','Event','Price','Qty'].map(x=>h('th',{},x)))),
+          h('tbody',{},trs.map(e=>h('tr',{},[e.leg,e.contract,e.expiry,e.t,e.kind,e.price,e.qty].map(x=>h('td',{},x))))))));
+      };
+      out.append(h('label',{},'Session date ',h('select',{'aria-label':'Paper session chart date',on:{change:e=>draw(e.target.value)}},
+        days.map(day=>h('option',{value:day},day)))),holder);
+      draw(days[0]);
+    }catch(_){if(current())out.textContent='নির্বাচিত Paper run-এর চার্ট প্রমাণ অনুপলব্ধ।';}
+  }}},'Show selected Paper trades on chart');
+  card.append(h('h3',{},'Paper run evidence'),button,
+    h('p',{class:'note'},'Live fills ও প্রাপক-নির্দিষ্ট, মেয়াদযুক্ত read-only share: authenticated Trading workspace।'),out);
+  card.clearEvidence=()=>{revision++;out.replaceChildren();};
+  return card;
 }
 function emptyState(t, s) { return h('div', {class: 'empty'}, h('b', {}, t), h('span', {}, s || '')); }
 const pmInr = v => Number.isFinite(v)?(v < 0 ? '−' : '') + '₹' + Math.abs(v).toLocaleString('en-IN', {maximumFractionDigits: 0}):'—';
@@ -20541,7 +20671,7 @@ function loadLW() {
 function fmtP(x) { return typeof x !== 'number' || !Number.isFinite(x) ? '—' : x.toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2}); }
 /* অভিন্ন চার্ট-র‍্যাপার: LW বা canvas — দুটোর ইন্টারফেস একই */
 const okNum = v => typeof v === 'number' && isFinite(v);
-const okBar = b => b && okNum(b.time) && okNum(b.open) && okNum(b.high) && okNum(b.low) && okNum(b.close) && b.low > 0 && b.high >= Math.max(b.open,b.close,b.low) && b.low <= Math.min(b.open,b.close);
+const okBar = b => b && Number.isSafeInteger(b.time) && okNum(b.open) && okNum(b.high) && okNum(b.low) && okNum(b.close) && b.low > 0 && b.high >= Math.max(b.open,b.close,b.low) && b.low <= Math.min(b.open,b.close);
 function makeChartWrap(el, lw) {
   const BARS = new Map(), IND = new Map(); let MK = [];
   const sorted = () => [...BARS.values()].sort((a, b) => a.time - b.time);
@@ -20569,6 +20699,7 @@ function makeChartWrap(el, lw) {
       setMarkers(mk) { MK = mk; cs.setMarkers([...mk].sort((a, b) => a.time - b.time)); },
       addMarkers(mk) { MK = MK.concat(mk); cs.setMarkers([...MK].sort((a, b) => a.time - b.time)); },
       probe() { const b = sorted(); if (!b.length) return true; const lb = b[b.length - 1], y = cs.priceToCoordinate(lb.close), x = chart.timeScale().timeToCoordinate(lb.time); return y != null && isFinite(y) && x != null && isFinite(x) && x >= 0 && x <= el.clientWidth + 4 && y >= 0 && y <= el.clientHeight; },
+      screenshot:()=>chart.takeScreenshot(),
       dump() { return {bars: sorted(), ind: new Map([...IND].map(([k, m]) => [k, [...m.entries()].sort((a, b) => a[0] - b[0]).map(([time, value]) => ({time, value}))])), mk: MK}; },
       destroy() { try { ro.disconnect(); chart.remove(); } catch (e) {} }
     };
@@ -20576,9 +20707,9 @@ function makeChartWrap(el, lw) {
     return api_;
   }
   /* canvas ফলব্যাক — CDN না এলেও চার্ট দেখায় */
-  const cv = document.createElement('canvas'); el.append(cv); let view = 90, off = 0;
+  const cv = document.createElement('canvas');cv.setAttribute('role','img');cv.setAttribute('aria-label','Market history chart');el.append(cv); let view = 90, off = 0;
   const draw = () => {
-    const dpr = window.devicePixelRatio || 1, W = el.clientWidth, H = el.clientHeight; cv.width = W * dpr; cv.height = H * dpr;
+    const dpr = Math.min(window.devicePixelRatio || 1,2), W = el.clientWidth, H = el.clientHeight; cv.width = W * dpr; cv.height = H * dpr;
     const g = cv.getContext('2d'); g.scale(dpr, dpr); g.clearRect(0, 0, W, H);
     const all = sorted(); if (!all.length || W < 90 || H < 50) return;
     off = Math.min(Math.max(0,off),Math.max(0,all.length-1));
@@ -20598,7 +20729,7 @@ function makeChartWrap(el, lw) {
     g.fillStyle = '#7f948a'; const fm = t => { const d = new Date(t * 1000); return String(d.getUTCDate()).padStart(2,'0')+'/'+String(d.getUTCMonth()+1).padStart(2,'0')+' '+String(d.getUTCHours()).padStart(2,'0')+':'+String(d.getUTCMinutes()).padStart(2,'0'); };
     [0, .5, 1].forEach(f => { const b = bars[Math.min(bars.length - 1, Math.floor(f * (bars.length - 1)))]; g.fillText(fm(b.time), Math.max(0, f * (W - PW) - 12), H - 4); });
   };
-  const LINE_COL = {}; let dr = 0; const sched = () => { cancelAnimationFrame(dr); dr = requestAnimationFrame(draw); };
+  const LINE_COL={};let dr=0;const sched=()=>{if(!dr)dr=requestAnimationFrame(()=>{dr=0;draw();});};
   let px = null; cv.addEventListener('pointerdown', e => { px = e.clientX; }); cv.addEventListener('pointerup', () => { px = null; });
   cv.addEventListener('pointermove', e => { if (px == null) return; const dx = e.clientX - px; if (Math.abs(dx) > 6) { off = Math.max(0, off + (dx > 0 ? 1 : -1) * Math.ceil(Math.abs(dx) / 12)); px = e.clientX; sched(); } });
   cv.addEventListener('wheel', e => { e.preventDefault(); view = Math.max(20, Math.min(400, view + (e.deltaY > 0 ? 10 : -10))); sched(); }, {passive: false});
@@ -20607,63 +20738,135 @@ function makeChartWrap(el, lw) {
     setData(bars) { BARS.clear(); off=0; bars.filter(okBar).forEach(b => BARS.set(b.time, b)); sched(); }, update(bars) { bars.filter(okBar).forEach(b => BARS.set(b.time, b)); sched(); },
     setInd(id, color, data) { LINE_COL[id] = color; IND.set(id, new Map(data.map(d => [d.time, d.value]))); sched(); },
     updInd(id, color, pts) { LINE_COL[id] = color; const m = IND.get(id) || new Map(); IND.set(id, m); pts.forEach(p => p.value == null ? m.delete(p.time) : m.set(p.time, p.value)); sched(); },
-    setMarkers(mk) { MK = mk; sched(); }, addMarkers(mk) { MK = MK.concat(mk); sched(); }, destroy() { ro.disconnect(); cv.remove(); }};
+    setMarkers(mk) { MK = mk; sched(); }, addMarkers(mk) { MK = MK.concat(mk); sched(); }, screenshot:()=>cv,destroy() { ro.disconnect(); cancelAnimationFrame(dr);cv.remove(); }};
 }
-function liveChartCard(o) {
-  const bs = (META && META.info && META.info.base) || 5, tfs = [...new Set([1, 3, 5, 10, 15, 30, 60].filter(x => x % bs === 0).concat([bs, bs * 2]))].sort((a, b) => a - b);
-  o = Object.assign({symbol: (META && META.info && META.info.inst) || 'BN', tf: tfs.find(x => x >= 5) || bs, feed: 'auto', days: 5, open: true}, o || {});
-  const ST = {es: null, chart: null, hist: null, prevClose: null, gen: 0};
-  const bSym = h('span', {class: 'lbadge'}, o.symbol), bTf = h('span', {class: 'lbadge'}, o.tf + 'm'), bFeed = h('span', {class: 'lbadge'}, '…');
-  const ltp = h('span', {class: 'lltp'}, '—'), chg = h('span', {class: 'lchg'}, '');
-  const sum = h('summary', {}, h('span', {html: ic('chart', 16)}), bSym, bTf, bFeed, h('span', {style: 'font-size:10px;color:var(--mut)'}, 'IST'), ltp, chg);
-  const box = h('div', {class: 'lbox'}), stat = h('div', {class: 'lstat'}, ''), empty = h('div',{class:'chart-empty'},'Loading candles…');
-  const asof = h('div',{class:'note chart-asof'},'Awaiting price timestamp');
-  let lastMeta=null;
-  const selS = h('select', {}, ['BN', 'N50', 'FIN', 'SEN'].map(x => h('option', {value: x, selected: x === o.symbol}, x)));
-  const selT = h('select', {}, tfs.map(x => h('option', {value: x, selected: x === +o.tf}, x + ' মিনিট')));
-  const selF = h('select', {}, [['auto', 'Auto'], ['upstox', 'Upstox লাইভ'], ['replay', 'রিপ্লে (ডেমো)'], ['db', 'শুধু ডেটাবেস']].map(([v, t]) => h('option', {value: v, selected: v === o.feed}, t)));
-  const ovs = {ema20: ['EMA 20', true], ema50: ['EMA 50', true], st: ['Supertrend', true]};
-  const ovc = Object.entries(ovs).map(([k, [t, on]]) => { const c = h('input', {type: 'checkbox', checked: on}); c.dataset.k = k; c.addEventListener('change', start); return h('label', {}, c, t); });
-  const ctl = h('div', {class: 'lctl'}, selS, selT, selF, ovc, h('button', {class: 'btn s', on: {click: start}}, '↻'));
-  const card = h('details', {class: 'lcard', open: o.open}, sum, h('div', {class: 'lbody'}, ctl, box, asof, stat));
-  const setStat = (t, on) => { stat.innerHTML = ''; stat.append(h('span', {class: 'lst-dot' + (on ? ' on' : '')}), t || ''); };
-  const stop = () => { ST.gen++; if (ST.es) { ST.es.close(); ST.es = null; } };
-  const showLtp = (v, pc) => { ltp.textContent = fmtP(v); chg.textContent=''; if (Number.isFinite(pc) && pc>0 && Number.isFinite(v)) { const d = v - pc, p = d / pc * 100; chg.textContent = (d >= 0 ? '▲ ' : '▼ ') + Math.abs(d).toFixed(2) + ' (' + (d >= 0 ? '+' : '') + p.toFixed(2) + '%)'; chg.className = 'lchg ' + (d >= 0 ? 'up' : 'dn'); } };
-  async function start() {
-    stop(); const gen = ST.gen;
-    if (ST.chart) { ST.chart.destroy(); ST.chart = null; } box.replaceChildren();
-    lastMeta=null; bFeed.textContent='LOADING'; showLtp(null,null); asof.textContent='Awaiting price timestamp';
-    empty.textContent='Loading candles…'; empty.hidden=false; box.append(empty);
-    setStat('চার্ট লোড হচ্ছে…', false);
-    const lw = o.renderer === 'canvas' ? false : await loadLW(); if (gen !== ST.gen || !card.isConnected) return;
-    try { ST.chart = makeChartWrap(box, lw); } catch(e) {box.replaceChildren(empty);ST.chart=makeChartWrap(box,false);}
-    box.append(empty);
-    let cfg = ''; if(o.signals!==false){try { cfg = (await api('/api/chart/cfg', {settings: S})).cfg; } catch (e) {}}
-    if(gen!==ST.gen || !card.isConnected || !card.open)return;
-    const ov = ['ema:20', 'ema:50', 'st:10:3'].filter((x, i) => ovc[i].querySelector('input').checked).join(',');
-    const url = '/api/chart/stream?symbol=' + selS.value + '&tf=' + selT.value + '&feed=' + selF.value + '&days=' + o.days + '&ov=' + encodeURIComponent(ov) + (cfg ? '&cfg=' + cfg : '') + (o.signals===false?'&signals=0':'');
-    bSym.textContent = selS.value; bTf.textContent = selT.value + 'm';
-    const es = new EventSource(url); ST.es = es; const cols = {};
-    const showMeta = d => {lastMeta=d; bFeed.textContent=d.source==='replay'?'REPLAY':d.source==='upstox'?'UPSTOX':'DB';
-      asof.textContent=(d.asof?'As of '+d.asof+' IST':'No verified candle timestamp')+' · '+(d.market_status||'Market status unavailable')+(d.stale?' · STALE':'');};
-    const failChart = msg => {setStat(msg,false); if(!lastMeta){empty.hidden=false;empty.textContent=msg; bFeed.textContent='UNAVAILABLE';}};
-    es.addEventListener('history', e => { if (gen !== ST.gen) return; const d = JSON.parse(e.data); ST.prevClose = d.prev_close;
-      showMeta(d); bTf.textContent = d.tf + 'm';
-      const bars=(d.bars||[]).filter(okBar); ST.chart.setData(bars); (d.ind||[]).forEach(i=>{cols[i.id]=i.color;ST.chart.setInd(i.id,i.color,i.data||[]);});
-      empty.hidden=bars.length>0; empty.textContent=d.note||'No verified candles — select DB or open Data Center'; showLtp(bars.length?bars[bars.length-1].close:null,d.prev_close);
-      if (ST.chart.kind === 'lw') setTimeout(() => { if (gen !== ST.gen || !ST.chart || ST.chart.kind !== 'lw') return; let ok = true; try { ok = ST.chart.probe(); } catch (e) { ok = false; }
-        if (!ok) { const dm = ST.chart.dump(); ST.chart.destroy(); box.innerHTML = ''; ST.chart = makeChartWrap(box, false); ST.chart.setData(dm.bars); dm.ind.forEach((v, k) => ST.chart.setInd(k, cols[k] || '#2ee27d', v)); if (dm.mk.length) ST.chart.setMarkers(dm.mk); setStat('LW চার্ট আঁকতে পারেনি — ইন-বিল্ট চার্টে দেখানো হচ্ছে', true); } }, 700);
-      setStat(d.note || (bars.length ? bars.length+' verified-format candles · '+(d.feed==='upstox'?'Upstox polling':'Stored history') : 'No verified candles'), bars.length>0 && !d.stale);
-      if(d.feed==='db' && o.signals===false){es.close(); if(ST.es===es)ST.es=null;} });
-    es.addEventListener('bar', e => { if (gen !== ST.gen) return; const d = JSON.parse(e.data), bars=(d.bars||[]).filter(okBar); if(!bars.length)return; ST.chart.update(bars); (d.ind||[]).forEach(i => { cols[i.id] = i.color; ST.chart.updInd(i.id, i.color, i.points||[]); }); empty.hidden=true;showMeta(d);showLtp(d.ltp, d.prev_close || ST.prevClose);setStat(d.stale?'Last available candle is stale':'Candles received',!d.stale); });
-    es.addEventListener('signals', e => { if (gen !== ST.gen) return; const d = JSON.parse(e.data); d.append ? ST.chart.addMarkers(d.markers) : ST.chart.setMarkers(d.markers); });
-    es.addEventListener('status', e => { if (gen !== ST.gen) return; const msg=JSON.parse(e.data).msg; if(msg)failChart(msg); });
-    es.onerror = () => { if (gen === ST.gen) failChart('Chart connection interrupted — retry / select DB'); };
+function legacyChartSnapshot(d,symbol,tf) {
+  if(!d||d.symbol!==symbol||d.tf!==tf||d.feed!=='db'||d.source!=='db'||d.tz!=='IST'||
+     typeof d.stale!=='boolean'||!Array.isArray(d.bars)||d.bars.length>30000)return null;
+  const maxBar=4102444800,retained=d.bars.slice(-4096);
+  if(d.bars.some((b,i)=>!okBar(b)||b.time<=0||b.time>maxBar||(i&&b.time<=d.bars[i-1].time)))return null;
+  const stamp=retained.length?new Date(retained.at(-1).time*1000).toISOString().slice(0,16).replace('T',' '):null;
+  if(stamp!==d.asof)return null;
+  const times=new Set(retained.map(b=>b.time)),ids=new Set();
+  const indicators=(Array.isArray(d.ind)?d.ind:[]).slice(0,16).flatMap(i=>{
+    if(!i||!/^([a-z][a-z0-9_]{0,20})$/.test(i.id)||ids.has(i.id)||!Array.isArray(i.data))return [];
+    ids.add(i.id);
+    const points=new Map();
+    for(const p of i.data.slice(-4096))if(p&&times.has(p.time)&&Number.isFinite(p.value))points.set(p.time,p);
+    return [{id:i.id,color:/^#[a-f0-9]{6}$/i.test(i.color)?i.color:'#2ee27d',
+             data:[...points.values()].sort((a,b)=>a.time-b.time)}];
+  });
+  return {bars:retained,indicators,asof:stamp,stale:d.stale,
+    prevClose:Number.isFinite(d.prev_close)&&d.prev_close>0?d.prev_close:null,
+    marketStatus:typeof d.market_status==='string'?d.market_status.slice(0,90):'Market status unavailable'};
+}
+function liveChartCard(options) {
+  const symbols=['BN','N50','FIN','SEN'],scope=META?.info,bs=Number.isSafeInteger(scope?.base)&&scope.base>0?scope.base:5;
+  const tfs=[...new Set([bs,bs*2,...[1,3,5,10,15,30,60].filter(x=>x%bs===0)])].sort((a,b)=>a-b);
+  const o=options||{},chosen=symbols.includes(o.symbol)?o.symbol:symbols.includes(scope?.inst)?scope.inst:'BN';
+  const tf=tfs.includes(+o.tf)?+o.tf:tfs.find(x=>x>=5)||bs,days=Number.isSafeInteger(o.days)?Math.max(1,Math.min(30,o.days)):5;
+  const ST={es:null,chart:null,gen:0,sel:null,points:0,series:new Map(),cache:new Map(),perf:[],timer:null,watch:null};
+  const bSym=h('span',{class:'lbadge'},chosen),bTf=h('span',{class:'lbadge'},tf+'m'),
+        bFeed=h('span',{class:'lbadge'},'STORED'),ltp=h('span',{class:'lltp'},'—'),chg=h('span',{class:'lchg'},'');
+  const box=h('div',{class:'lbox'}),stat=h('div',{class:'lstat',role:'status'}),empty=h('div',{class:'chart-empty'},'Loading candles…');
+  const asof=h('div',{class:'note chart-asof'},'Awaiting price timestamp'),perf=h('small',{class:'note'});
+  const selS=h('select',{'aria-label':'Chart instrument'},symbols.map(s=>h('option',{value:s,selected:s===chosen},s)));
+  const selT=h('select',{'aria-label':'Chart timeframe'},tfs.map(x=>h('option',{value:x,selected:x===tf},x+' মিনিট')));
+  const overlays=[['ema:20','EMA 20'],['ema:50','EMA 50'],['st:10:3','Supertrend']].map(([id,label])=>{
+    const input=h('input',{type:'checkbox',checked:true,on:{change:()=>start()}});
+    return {id,input,control:h('label',{},input,label)};
+  });
+  const full=h('button',{class:'btn s','aria-label':'Fullscreen chart',on:{click:async()=>{
+    try{
+      if(document.fullscreenElement===card)await document.exitFullscreen();
+      else if(card.requestFullscreen)await card.requestFullscreen();
+      else setStat('এই ডিভাইসে fullscreen অনুপলব্ধ।');
+    }catch(_){setStat('Fullscreen অনুপলব্ধ।');}
+  }}},'⤢');
+  const capture=h('button',{class:'btn s','aria-label':'Download chart screenshot',disabled:true,on:{click:()=>{
+    if(!ST.sel||!ST.points)return;
+    try{
+      const canvas=ST.chart?.screenshot?.()||box.querySelector('canvas');
+      if(!canvas)throw Error();
+      const link=h('a',{download:'GB-'+ST.sel.symbol+'-'+ST.sel.tf+'m-stored.png',href:canvas.toDataURL('image/png')});
+      link.click();
+    }catch(_){setStat('চার্টের ছবি অনুপলব্ধ।');}
+  }}},'Save PNG');
+  const ctl=h('div',{class:'lctl'},selS,selT,overlays.map(i=>i.control),
+    h('button',{class:'btn s','aria-label':'Refresh chart history',on:{click:()=>start(true)}},'↻'),full,capture);
+  const card=h('details',{class:'lcard',open:o.open!==false},
+    h('summary',{},h('span',{html:ic('chart',16)}),bSym,bTf,bFeed,h('span',{},'IST'),ltp,chg),
+    h('div',{class:'lbody'},ctl,box,asof,stat,perf,h('p',{class:'note'},
+      'Stored market history · Live feed, account-scoped fills, drawings and OI/IV/Greeks are in the authenticated Trading workspace when available.')));
+  const setStat=(t,on=false)=>stat.replaceChildren(h('span',{class:'lst-dot'+(on?' on':'')}),t);
+  const terminate=()=>{ST.es?.close();ST.es=null;clearTimeout(ST.timer);ST.timer=null;};
+  const live=(gen)=>gen===ST.gen&&card.open&&card.isConnected;
+  function showLtp(v,pc) {
+    ltp.textContent=fmtP(v);chg.textContent='';
+    if(Number.isFinite(v)&&pc>0){const p=(v/pc-1)*100,d=v-pc;chg.textContent=(d>=0?'+':'')+d.toFixed(2)+' ('+p.toFixed(2)+'%)';chg.className='lchg '+(d>=0?'up':'dn');}
   }
-  const watch = setInterval(() => { if (!card.isConnected) { stop(); if (ST.chart) { ST.chart.destroy(); ST.chart = null; } clearInterval(watch); } }, 3000);
-  card.addEventListener('toggle', () => { if (card.open && !ST.es && !ST.chart) start(); else if(!card.open){stop();if(ST.chart){ST.chart.destroy();ST.chart=null;}} });
-  selS.addEventListener('change', start); selT.addEventListener('change', start); selF.addEventListener('change', start);
-  card.start = start; card.stop = () => {stop();if(ST.chart){ST.chart.destroy();ST.chart=null;}}; if (o.open) setTimeout(()=>{if(!ST.es && !ST.chart)start();}, 50);
+  function draw(data,gen,cached=false) {
+    const received=performance.now();
+    if(!ST.chart)ST.chart=makeChartWrap(box,o.renderer!=='canvas'&&!!window.LightweightCharts);
+    box.append(empty);
+    ST.chart.setData(data.bars);ST.points=data.bars.length;
+    const next=new Map(data.indicators.map(i=>[i.id,i.color]));
+    for(const [id,color] of ST.series)if(!next.has(id))ST.chart.setInd(id,color,[]);
+    for(const x of data.indicators)ST.chart.setInd(x.id,x.color,x.data);
+    ST.chart.setMarkers([]);ST.series=next;
+    capture.disabled=!ST.points;empty.hidden=!!ST.points;empty.textContent='No verified stored candles.';
+    const last=data.bars.at(-1);
+    bFeed.textContent=data.stale?'STALE':'DB';showLtp(last?.close,data.prevClose);
+    asof.textContent=(data.asof?'As of '+data.asof+' IST':'No verified candle timestamp')+' · '+data.marketStatus;
+    setStat(ST.points?ST.points+' stored candles'+(cached?' · warm snapshot':''):'No verified candles',!!ST.points&&!data.stale);
+    requestAnimationFrame(()=>requestAnimationFrame(()=>{
+      if(!live(gen))return;
+      ST.perf.push(performance.now()-received);if(ST.perf.length>32)ST.perf.shift();
+      const sorted=[...ST.perf].sort((a,b)=>a-b),ms=p=>Math.round(sorted[Math.ceil(sorted.length*p)-1]);
+      perf.textContent='Browser display delay p50/p95/p99: '+[.5,.95,.99].map(ms).join(' / ')+' ms · not feed latency';
+    }));
+  }
+  function finish(gen,message){
+    if(!live(gen))return;
+    terminate();ST.points=0;capture.disabled=true;empty.hidden=false;empty.textContent=message;
+    bFeed.textContent='UNAVAILABLE';setStat(message);
+  }
+  function start(force=false){
+    const gen=++ST.gen;
+    terminate();if(!live(gen))return;
+    const symbol=selS.value,tf=Number(selT.value),ov=overlays.filter(i=>i.input.checked).map(i=>i.id).join(',');
+    const key=[symbol,tf,days,ov].join('|');
+    ST.sel={symbol,tf};bSym.textContent=symbol;bTf.textContent=tf+'m';
+    if(META?.info!==scope){ST.cache.clear();ST.chart?.setData([]);box.append(empty);finish(gen,'Dataset changed; reopen this chart.');return;}
+    const cached=ST.cache.get(key);
+    if(force!==true&&cached&&performance.now()-cached.received<60000){draw(cached.data,gen,true);return;}
+    ST.chart?.setData([]);ST.chart?.setMarkers([]);ST.points=0;capture.disabled=true;
+    box.append(empty);empty.hidden=false;empty.textContent='Loading stored candles…';showLtp(null,null);
+    bFeed.textContent='LOADING';asof.textContent='Awaiting price timestamp';setStat('Reading stored candles…');
+    // The legacy stream has no account/run identity on signal events. Only
+    // request a finite DB snapshot and do not subscribe to those messages.
+    const url='/api/chart/stream?'+new URLSearchParams({symbol,tf,feed:'db',days,ov,signals:'0'});
+    let es;
+    try{es=new EventSource(url);}catch(_){finish(gen,'Stored history unavailable.');return;}
+    ST.es=es;ST.timer=setTimeout(()=>finish(gen,'Stored history timed out; refresh to retry.'),15000);
+    es.addEventListener('history',event=>{
+      if(!live(gen)||ST.es!==es)return;
+      let data;try{data=legacyChartSnapshot(JSON.parse(event.data),symbol,tf);}catch(_){}
+      if(!data){finish(gen,'Snapshot rejected: candle identity or time does not match.');return;}
+      terminate();
+      if(data.bars.length){
+        ST.cache.delete(key);ST.cache.set(key,{data,received:performance.now()});
+        while(ST.cache.size>8)ST.cache.delete(ST.cache.keys().next().value);
+      }
+      draw(data,gen);
+    });
+    es.onerror=()=>{if(ST.es===es)finish(gen,'Stored history connection interrupted; refresh to retry.');};
+  }
+  const stop=()=>{ST.gen++;terminate();if(ST.chart){ST.chart.destroy();ST.chart=null;}ST.points=0;ST.series.clear();capture.disabled=true;};
+  ST.watch=setInterval(()=>{if(!card.isConnected){stop();ST.cache.clear();clearInterval(ST.watch);}},3000);
+  card.addEventListener('toggle',()=>{if(card.open){if(!ST.es&&!ST.chart)start();}else stop();});
+  selS.addEventListener('change',start);selT.addEventListener('change',start);
+  card.start=start;card.stop=stop;if(o.open!==false)setTimeout(()=>{if(!ST.es&&!ST.chart)start();},50);
   return card;
 }
 function chartCmd(text) {
