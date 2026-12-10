@@ -31,7 +31,7 @@ class Tests(unittest.TestCase):
                 self.assertIn("VALUES ('"+name+"_001')", sql)
 
     def test_runtime_schema_acl_migrations(self):
-        self.assertEqual(HEADS, {'core': 'core_089', 'market': 'market_011'})
+        self.assertEqual(HEADS, {'core': 'core_067', 'market': 'market_011'})
         roles = {'core': 'gb_identity_runtime,gb_core_runtime,gb_account_admin',
                  'market': 'gb_market_ingest,gb_market_reader'}
         for name in roles:
@@ -68,6 +68,11 @@ class Tests(unittest.TestCase):
                     self.assertIn('GRANT UPDATE(valid_to) ON gb_market.instrument_symbol_history TO gb_market_ingest', sql)
                     self.assertIn('GRANT UPDATE(absent_from,evidence_digest_to) ON gb_market.instrument_listing_intervals TO gb_market_ingest', sql)
                 else:
+                    self.assertIn('CREATE TABLE gb_private.broker_slots',sql)
+                    self.assertIn("CONSTRAINT broker_slots_known",sql)
+                    self.assertIn("(5,NULL,'Reserved 1',true),(6,NULL,'Reserved 2',true)",sql)
+                    self.assertIn("GRANT SELECT ON gb_private.broker_slots TO gb_core_runtime,gb_account_admin",sql)
+                    self.assertNotIn("GRANT INSERT ON gb_private.broker_slots",sql)
                     self.assertIn('CREATE TABLE gb_private.lab_attachments',sql)
                     self.assertIn("CHECK(category IN ('app_history','paper_history','app_auxiliary','paper_auxiliary','alerts_history'))",sql)
                     self.assertIn("DROP CONSTRAINT legacy_history_category_check",sql)
