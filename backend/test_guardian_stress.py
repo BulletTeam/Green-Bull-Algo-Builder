@@ -99,3 +99,32 @@ class HeartbeatWatchdogTests(TestCase):
             response.read.return_value=b'{"unrelated":true}'
             self.assertEqual(market_http_probe()["state"],"critical")
             conn.return_value.request.assert_called_with("GET","/health",headers={"Connection":"close"})
+
+
+class StressExtremaTests(TestCase):
+    def test_recovered_crash_and_spike(self):
+        for low,high,direction in [(97,100,"down"),(100,103,"up")]:
+            with self.subTest(direction=direction):
+                r=evaluate([{**bar(0),"high":str(high),"low":str(low)}])
+                self.assertEqual(r["state"],"critical")
+                self.assertEqual(r["direction"],direction)
+                self.assertEqual(r["close_return_pct"],"0.0000")
+                self.assertEqual(r["return_pct"],"-3.0000" if direction=="down" else "3.0000")
+                self.assertEqual(r["trigger_kind"],"observed_excursion")
+                self.assertFalse(r["execution_eligible"])
+
+    def test_both_directions_and_coverage(self):
+        r=evaluate([{**bar(0),"high":"104","low":"97"}])
+        self.assertEqual(r["windows"][0]["up_state"],"critical")
+        self.assertEqual(r["windows"][0]["down_state"],"critical")
+        self.assertFalse(r["coverage_verified"])
+
+    def test_gapped_window_not_inferred(self):
+        r=evaluate([{**bar(0),"low":"97"},bar(4)])
+        self.assertEqual(r["state"],"normal")
+        self.assertEqual(r["windows"][1]["state"],"unavailable")
+
+    def test_close_return_unchanged(self):
+        r=evaluate([bar(0,100,98)])
+        self.assertEqual(r["return_pct"],"-2.0000")
+        self.assertEqual(r["trigger_kind"],"close_return")

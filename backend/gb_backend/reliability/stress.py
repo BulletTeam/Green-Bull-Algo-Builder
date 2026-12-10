@@ -32,7 +32,7 @@ def _session(t):
     return (when.date(), when.weekday()<5 and 555<=when.hour*60+when.minute<930)
 
 def evaluate(rows,*,warning=DEFAULT_WARNING,critical=DEFAULT_CRITICAL):
-    """Compare first observed open to last observed close over 1/5 minute buckets."""
+    """Compare observed excursions from the first open over 1/5 minute buckets."""
     w,c=policy(warning,critical)
     output=dict(state="unavailable",direction=None,severity=None,windows=[],
                 policy="alert_only",warning_pct=str(w),critical_pct=str(c),
@@ -46,7 +46,7 @@ def evaluate(rows,*,warning=DEFAULT_WARNING,critical=DEFAULT_CRITICAL):
             if valid and t<=valid[-1][0]:raise ValueError()
             o,h,l,p=(Decimal(str(r[k])) for k in ("open","high","low","close"))
             if not all(x.is_finite() and 0<x<Decimal("1e12") for x in (o,h,l,p)) or not l<=min(o,p)<=max(o,p)<=h:raise ValueError()
-            valid.append((t,o,p))
+            valid.append((t,o,p,h,l))
     except (KeyError,ValueError,TypeError,InvalidOperation,OverflowError,OSError):
         return dict(output,reason="invalid_observations")
     t=valid[-1][0];session,inside=_session(t)
@@ -59,16 +59,28 @@ def evaluate(rows,*,warning=DEFAULT_WARNING,critical=DEFAULT_CRITICAL):
             if len(bars)!=n or any(_session(r[0])!=(session,True) for r in bars) or any(b[0]-a[0]!=MINUTE for a,b in zip(bars,bars[1:])):
                 output["windows"].append(dict(minutes=n,state="unavailable",reason="insufficient_or_gapped_buckets"))
                 continue
-            change=100*(bars[-1][2]/bars[0][1]-1)
-            severity="critical" if abs(change)>=c else "warning" if abs(change)>=w else "normal"
+            opening=bars[0][1]
+            close_change=100*(bars[-1][2]/opening-1)
+            up=100*(max(r[3] for r in bars)/opening-1)
+            down=100*(min(r[4] for r in bars)/opening-1)
+            def level(value):
+                return "critical" if abs(value)>=c else "warning" if abs(value)>=w else "normal"
+            # Prefer close evidence on a tie; otherwise retain the largest
+            # observed excursion, even if the close has already recovered.
+            change=max((close_change,up,down),key=abs)
+            severity=level(change)
+            kind="close_return" if change==close_change else "observed_excursion"
             row=dict(minutes=n,state=severity,direction="down" if change<0 else "up" if change>0 else "flat",
-                     return_pct=format(change,".4f"),first_ms=bars[0][0],last_ms=t,
-                     first_price=str(bars[0][1]),last_price=str(bars[-1][2]))
+                     return_pct=format(change,".4f"),close_return_pct=format(close_change,".4f"),
+                     up_pct=format(up,".4f"),down_pct=format(down,".4f"),
+                     up_state=level(up),down_state=level(down),trigger_kind=kind,
+                     first_ms=bars[0][0],last_ms=t,first_price=str(opening),last_price=str(bars[-1][2]))
             readings.append((change,row));output["windows"].append(row)
     if not readings:return output
     change,row=max(readings,key=lambda pair:abs(pair[0]))
     return dict(output,state=row["state"],severity=row["state"],direction=row["direction"],
-                return_pct=row["return_pct"],minutes=row["minutes"],last_ms=t)
+                return_pct=row["return_pct"],close_return_pct=row["close_return_pct"],
+                trigger_kind=row["trigger_kind"],minutes=row["minutes"],last_ms=t)
 
 def evaluate_snapshot(snapshot,**kwargs):
     if not isinstance(snapshot,dict) or snapshot.get("state")!="receiving" or snapshot.get("interval_seconds")!=60:
