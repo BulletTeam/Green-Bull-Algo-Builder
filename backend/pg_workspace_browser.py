@@ -36,6 +36,84 @@ def _notification_preferences(page):
     return pane,prefs
 
 
+def _quant_scanner(browser, origin, alice, bob):
+    # The private route in this test mounts the real shell against canonical PG,
+    # not the original Termux HTTP backend or a mocked Scanner transport.
+    url=origin+"/quant-lab-fixture"
+    alice_uid=alice.request.get(origin+"/api/auth/me").json()["uid"]
+    bob_uid=bob.request.get(origin+"/api/auth/me").json()["uid"]
+    cookies=alice.cookies()
+    path="/api/workspace/scans"
+    with browser.new_context(ignore_https_errors=True) as anonymous:
+        p=anonymous.new_page()
+        p.goto(url)
+        expect(p.locator("#t-home")).to_contain_text("সাইন ইন দরকার")
+        expect(p.locator("#quantNav")).to_be_hidden()
+        assert anonymous.request.get(origin+path+"/library").status==401
+    p=alice.new_page()
+    errors=[]; requests=[]
+    p.on("pageerror",lambda e:errors.append(str(e)))
+    p.on("request",lambda r:requests.append(r.url))
+    p.on("dialog",lambda d:d.accept())
+    try:
+        p.goto(url)
+        expect(p.locator("#t-home")).to_contain_text("ওয়াচলিস্ট")
+        expect(p.locator("#t-scan")).to_be_hidden()
+        p.locator("#quantNavScan").click()
+        expect(p.locator("#t-scan")).to_be_visible()
+        expect(p.locator("#t-home")).to_be_hidden()
+        p.locator("#scanSymbols").fill("FIXTUREB")
+        p.locator("#scanState").select_option("all")
+        with p.expect_response(lambda r:r.url==origin+path+"/run") as run:
+            p.locator("#scanRun").click()
+        r=run.value
+        assert r.ok,r.text()
+        data=r.json()
+        assert r.request.header_value("x-gb-principal")==alice_uid
+        assert data["live"] is False and data["execution_eligible"] is False
+        assert [row["symbol"] for row in data["items"]]==["FIXTUREB"],data
+        expect(p.locator("#scanResults")).to_contain_text("FIXTUREB")
+        p.locator("#scanResults").get_by_role("button",name="Conditions",exact=True).click()
+        expect(p.locator("#labDetail")).to_contain_text("FIXTUREB")
+        p.locator("#labDetailClose").click()
+        p.locator("#quantNavHome").click()
+        p.locator("#quantNavScan").click()
+        expect(p.locator("#scanSymbols")).to_have_value("FIXTUREB")
+        assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        name="Quant Lab private scan"
+        p.locator("#scanName").fill(name)
+        with p.expect_response(lambda r:r.url==origin+path+"/save") as save:
+            p.locator("#scanSave").click()
+        assert save.value.ok,save.value.text()
+        saved=save.value.json()
+        row=p.locator("#scanLibrary article").filter(has_text=name)
+        expect(row).to_contain_text(name)
+        row.get_by_role("button",name="Load saved scan",exact=True).click()
+        expect(p.locator("#scanStatus")).to_contain_text("Loaded immutable")
+        assert not any(x["scan_id"]==saved["scan_id"] for x in
+                       bob.request.get(origin+path+"/library").json()["items"])
+        # A changed session cannot save another account's already-rendered draft.
+        alice.add_cookies(bob.cookies())
+        assert alice.request.get(origin+"/api/auth/me").json()["uid"]==bob_uid
+        p.locator("#scanName").fill("Must not be saved under the changed session")
+        with p.expect_response(lambda r:r.url==origin+path+"/save") as denied:
+            p.locator("#scanSave").click()
+        assert denied.value.status==409,denied.value.text()
+        expect(p.locator("#t-scan")).to_be_hidden()
+        expect(p.locator("#t-home")).to_contain_text("সাইন ইন দরকার")
+        expect(p.locator("#scanLibrary")).to_be_empty()
+        assert all(x["name"]!="Must not be saved under the changed session" for x in
+                   bob.request.get(origin+path+"/library").json()["items"])
+        assert not errors,errors
+        assert not [r for r in requests if not r.startswith(origin+"/") or "/api/mkt/" in r],requests
+    finally:
+        alice.add_cookies(cookies)
+        p.close()
+    archived=alice.request.post(origin+path+"/archive",headers={"Origin":origin},data={"scan_id":saved["scan_id"]})
+    assert archived.ok,archived.text()
+    print("QUANT LAB SCANNER BROWSER PASS: real stored scan and private revision, same login, stale account denied",flush=True)
+
+
 def _signed_in_strategy_builder(browser, origin):
     """Drive the same origin and two genuine account sessions on real PG."""
     with browser.new_context(ignore_https_errors=True,viewport={"width":390,"height":844},
@@ -73,6 +151,7 @@ def _signed_in_strategy_builder(browser, origin):
             assert ({"symbol":"GBHOMEQATEST","exchange":"NSE"} in watch["items"])==(who=="alice")
             assert all(set(item)=={"symbol","exchange"} for item in watch["items"])
             assert ready["execution_eligible"] is False
+        _quant_scanner(browser,origin,context,other)
         removed=context.request.post(origin+"/api/workspace/watchlist/delete",headers={"Origin":origin},
                                      data={"id":home_watch_id})
         assert removed.ok,removed.text()
@@ -682,6 +761,15 @@ def exercise_browser(pools,directory,root):
     origin="https://127.0.0.1:"+str(port)
     auth=PgIdentity(pools["identity"],pools["workspace"],pools["account"],load_key(directory),pools["reader"])
     app=create_app(None,origin,auth=auth)
+    from starlette.responses import HTMLResponse
+    from starlette.routing import Route
+    from gb_backend.web.desk.quant_lab_shell import quant_lab_preview_document
+
+    async def quant_lab_fixture(_):
+        doc,policy=quant_lab_preview_document()
+        return HTMLResponse(doc,headers={"Content-Security-Policy":policy,"Cache-Control":"no-store"})
+
+    app.routes.append(Route("/quant-lab-fixture",quant_lab_fixture,methods=["GET"]))
     server=uvicorn.Server(uvicorn.Config(app,host="127.0.0.1",port=port,ssl_certfile=str(cert),ssl_keyfile=str(key),log_level="error",access_log=False))
     thread=threading.Thread(target=lambda:server.run(sockets=[sock]),daemon=True)
     thread.start()

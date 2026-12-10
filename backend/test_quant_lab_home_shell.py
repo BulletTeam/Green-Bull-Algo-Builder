@@ -6,6 +6,7 @@ import subprocess
 import unittest
 
 from gb_backend.web.desk.quant_lab_shell import HOME_JS,quant_lab_preview_document
+from gb_backend.web.desk.research import SCAN_HTML, SCAN_JS
 
 
 class QuantLabHomeShellTests(unittest.TestCase):
@@ -23,6 +24,21 @@ class QuantLabHomeShellTests(unittest.TestCase):
         self.assertIn("script-src 'sha256-"+digest+"'",csp)
         self.assertIn("connect-src 'self'",csp)
         self.assertIn("frame-ancestors 'none'",csp)
+
+    def test_scanner_reuses_canonical_component_without_legacy_api(self):
+        doc,csp=quant_lab_preview_document()
+        self.assertEqual(doc.count('id="advancedScreener"'),1)
+        self.assertIn(SCAN_HTML,doc)
+        self.assertIn(SCAN_JS,doc)
+        self.assertIn('id="quantNav" aria-label="Quant Lab pages" hidden',doc)
+        self.assertIn("'X-GB-Principal':owner",doc)
+        self.assertNotIn('/api/mkt/scan',doc)
+        self.assertNotIn('/api/workspace/trading/',doc)
+        self.assertNotIn("/api/admin/",doc)
+        if shutil.which("node"):
+            script=doc.split('<script>',1)[1].split('</script>',1)[0]
+            checked=subprocess.run(["node","--check"],input=script,text=True,capture_output=True,timeout=15)
+            self.assertEqual(checked.returncode,0,checked.stderr)
 
     @unittest.skipUnless(shutil.which("node"),"Node required for Dashboard contract")
     def test_requires_current_session_and_real_archived_receipts(self):
