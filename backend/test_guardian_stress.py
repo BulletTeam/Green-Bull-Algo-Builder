@@ -199,3 +199,56 @@ class StressAdditionalAlertTests(TestCase):
             evidence=evaluate(rows)
             self.assertEqual(evidence["reason"],"invalid_observations")
             self.assertEqual(additional_alerts(evidence),[])
+
+
+class GuardianDeliveryContractTests(TestCase):
+    def test_critical_notice_retry_uses_identical_scoped_event(self):
+        from contextlib import nullcontext
+        from unittest.mock import Mock
+        from uuid import uuid4
+        from gb_backend.reliability.guardian import deliver_notices
+        owner,incident=uuid4(),uuid4()
+        record=dict(incident_id=incident,check_id="market_db",severity="critical",
+                    resolved_at=None,opened_delivery=True,resolved_delivery=False,
+                    critical_seen=True,critical_delivery=False)
+        c=Mock();w=Mock()
+        c.execute.return_value.scalar_one_or_none.return_value=owner
+        c.execute.return_value.scalar.return_value=owner
+        c.execute.return_value.mappings.return_value.all.return_value=[record]
+        identity=Mock(transaction=lambda:nullcontext(c))
+        workspace=Mock();workspace.workspace.return_value=nullcontext(w)
+        w.execute.side_effect=RuntimeError("fixture delivery failure")
+        with self.assertRaises(RuntimeError):deliver_notices(identity,workspace)
+        attempted=w.execute.call_args.args[1]
+        self.assertFalse(any("SET critical_delivery=true" in str(x.args[0]) for x in c.execute.call_args_list))
+        w.execute.side_effect=None
+        deliver_notices(identity,workspace)
+        self.assertEqual(w.execute.call_args.args[1],attempted)
+        self.assertEqual(attempted["u"],owner)
+        self.assertEqual(attempted["id"],"guardian:"+str(incident)+":critical")
+        self.assertEqual(attempted["severity"],"critical")
+        self.assertIn("ON CONFLICT DO NOTHING",str(w.execute.call_args.args[0]))
+        self.assertTrue(any("SET critical_delivery=true" in str(x.args[0]) for x in c.execute.call_args_list))
+        self.assertNotIn("fixture delivery failure",str(attempted))
+
+    def test_health_cycle_correlates_same_check_and_retains_critical(self):
+        from contextlib import nullcontext
+        from unittest.mock import Mock
+        from gb_backend.reliability.guardian import CHECKS,record_cycle
+        c=Mock();identity=Mock(transaction=lambda:nullcontext(c))
+        samples={k:dict(state="healthy",evidence={}) for k in CHECKS}
+        samples["market_db"]=dict(state="critical",evidence={"reason":"query_unavailable"})
+        record_cycle(identity,samples)
+        samples["market_db"]["state"]="warning"
+        record_cycle(identity,samples)
+        incidents=[x for x in c.execute.call_args_list if "INSERT INTO gb_identity.guardian_incidents" in str(x.args[0])]
+        self.assertEqual([x.args[1]["state"] for x in incidents],["critical","warning"])
+        for call in incidents:
+            sql=str(call.args[0])
+            self.assertIn("ON CONFLICT(check_id) WHERE resolved_at IS NULL",sql)
+            self.assertIn("critical_seen OR EXCLUDED.critical_seen",sql)
+            self.assertIn("occurrences+1",sql)
+        self.assertEqual([x.args[1]["check"] for x in incidents],["market_db","market_db"])
+        c.reset_mock()
+        with self.assertRaises(ValueError):record_cycle(identity,{})
+        c.execute.assert_not_called()
