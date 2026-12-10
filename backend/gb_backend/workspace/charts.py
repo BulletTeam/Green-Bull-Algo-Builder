@@ -71,22 +71,37 @@ class ChartsMixin:
 
 
     def read_run_observation(self,token,b):
+        from ..reliability.stress import run_stress_evidence, stress_gate
         run_id=uid(b["run_id"])
         with self.workspace(token) as (c,owner):
-            key,rev,_,_,_,_=self._run_observation_scope(c,owner,run_id)
+            # Keep the route and credential revision pinned together through
+            # this read. The returned stress decision is review-only.
+            row=q(c,"""SELECT execution_mode,route_binding FROM gb_private.strategy_runs
+                WHERE owner_id=:u AND run_id=:r FOR SHARE""",u=owner,r=run_id).mappings().first()
+            if row is None:raise Denied("not_found")
+            key,rev,inst,_,_,now=self._run_observation_scope(c,owner,run_id)
             result=self.chart_sessions.snapshot(key,rev)
-            mode=q(c,"SELECT execution_mode FROM gb_private.strategy_runs WHERE owner_id=:u AND run_id=:r",
-                   u=owner,r=run_id).scalar()
-            if mode=="live":
+            route=row["route_binding"]
+            execution=route.get("execution_account_id")
+            evidence=run_stress_evidence(result,route=route,data_account=str(key.account),
+                instrument=inst,now_ms=int(now.timestamp()*1000))
+            state=evidence["state"]
+            decision=(self._stress_decision(c,owner,uid(execution),evidence=state)
+                      if execution is not None else stress_gate(None,None))
+            result["stress_review"]=dict(decision,scope="prospective_entry_review",
+                authority="read_only",execution_account_id=execution,
+                reason=evidence.get("reason"),observation_bucket_start_ms=evidence.get("last_ms"))
+            if row["execution_mode"]=="live":
                 from pg_paper_checkpoints import read_chart
-                evidence=read_chart(c,owner,run_id)
+                chart=read_chart(c,owner,run_id)
                 result.update(execution_mode="live",run_checkpoint=True,
                     marker_source="groww_order_trade_observation",
-                    markers=evidence["markers"],
-                    markers_truncated=evidence["markers_truncated"],
-                    execution_account_id=evidence["execution_evidence"]["account_id"])
+                    markers=chart["markers"],
+                    markers_truncated=chart["markers_truncated"],
+                    execution_account_id=chart["execution_evidence"]["account_id"])
         return {**result,"run_id":str(run_id),"data_account_id":str(key.account),
                 "execution_eligible":False,"live_orders_enabled":False}
+
 
 
     def read_live_run_history(self,token,b):

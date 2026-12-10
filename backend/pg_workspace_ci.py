@@ -268,6 +268,22 @@ def exercise_workspace(pools,directory):
         assert post(a,limits,policy)["max_quantity"]==3
         assert post(a,preview_path,preview)["safety"]["configured_limits_pass"]
         assert not post(a,preview_path,preview)["safety"]["execution_eligible"]
+        # Old user-facing alerts cannot become entry authorization evidence.
+        # The stress policy is read from real owner-scoped rows, not UI input.
+        with auth.workspace(a.cookies["__Host-gb_session"]) as (c,u):
+            c.execute(text("""INSERT INTO gb_private.notifications(owner_id,event_id,category,
+                severity,execution_mode,message) VALUES(:u,'stress:fixture:other-account',
+                'market','critical','informational','diagnostic only')"""),dict(u=u))
+        diagnostic=post(a,preview_path,preview)
+        assert diagnostic["safety"]["configured_limits_pass"]
+        assert diagnostic["stress"]["state"]=="unavailable"
+        auth.save_stress_policy(a.cookies["__Host-gb_session"],{"id":mid,"mode":"block_new_orders","authorized":True})
+        protected=post(a,preview_path,preview)
+        assert protected["safety"]["policy_blockers"]==["stress_evidence_unavailable"]
+        assert protected["stress"]["state"]=="unavailable" and not protected["live_orders_enabled"]
+        auth.save_stress_policy(a.cookies["__Host-gb_session"],{"id":mid,"mode":"alert_only","authorized":False})
+        assert post(a,preview_path,preview)["safety"]["configured_limits_pass"]
+
         assert post(a,preview_path,{**preview,"quantity":4})["safety"]["policy_blockers"]==["quantity_limit_exceeded","gross_limit_exceeded"]
         assert post(a,latch,{"id":mid})["emergency_latched"]
         assert post(a,limits,{**policy,"max_quantity":10})["emergency_latched"]
@@ -1005,6 +1021,14 @@ def exercise_workspace(pools,directory):
                     assert observed["chart"]["last_observed_second"]["interval_ms"]==1000
                     assert observed["chart"]["current"]["close"]=="24001"
                     assert observed["data_account_id"]==ga and not observed["execution_eligible"]
+                    stress=observed["stress_review"]
+                    assert stress["reason"]=="unverified_execution_route" and stress["authority"]=="read_only"
+                    assert stress["execution_account_id"]==ka and not stress["blockers"]
+                    fresh.save_stress_policy(new.cookies[COOKIE],{"id":ka,"mode":"block_new_orders","authorized":True})
+                    protected=post(new,run_stream+"read",rb)["stress_review"]
+                    assert protected["blockers"]==["stress_evidence_unavailable"]
+                    fresh.save_stress_policy(new.cookies[COOKIE],{"id":ka,"mode":"alert_only","authorized":False})
+
                     assert post(new,chart_read,{"id":ga})["chart"] is None
                     post(a,run_stream+"stop",rb,404)
                     deadline=time.monotonic()+2
