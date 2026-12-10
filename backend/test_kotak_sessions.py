@@ -65,6 +65,23 @@ class Tests(unittest.TestCase):
         self.now=TTL
         self.assertIsNone(self.s.auto_remaining(self.owner,self.account,self.envelope))
 
+    def test_verified_account_proof_is_bounded_by_owner_envelope_and_expiry(self):
+        self.put(auto=True)
+        self.assertEqual(self.s.auto_status(self.owner,self.account,self.envelope),(TTL,False))
+        self.s.put(self.token,self.account,self.owner,self.envelope,"https://fixture",
+                   {"Auth":"fixture"},auto=True,account_verified=True)
+        self.assertEqual(self.s.auto_status(self.owner,self.account,self.envelope),(TTL,True))
+        self.assertIsNone(self.s.auto_status(uuid.uuid4(),self.account,self.envelope))
+        self.assertIsNone(self.s.auto_status(self.owner,uuid.uuid4(),self.envelope))
+        self.now=COOLDOWN
+        self.assertIs(self.take().account_verified,True)
+        self.assertIsNone(self.s.auto_status(self.owner,self.account,b"changed"))
+        self.assertIsNone(self.s.auto_status(self.owner,self.account,self.envelope))
+        self.s.put(self.token,self.account,self.owner,self.envelope,"https://fixture",
+                   {"Auth":"fixture"},auto=True,account_verified=True)
+        self.now+=TTL
+        self.assertIsNone(self.s.auto_status(self.owner,self.account,self.envelope))
+
     def test_expired_auto_claim_once_without_session_material(self):
         self.put(auto=True)
         self.now=TTL
