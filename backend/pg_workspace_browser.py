@@ -140,8 +140,17 @@ def _quant_scanner(browser, origin, alice, bob):
         assert save_strategy.value.request.header_value("x-gb-principal")==alice_uid
         assert not saved_strategy["is_public"] and saved_strategy["instrument"]=="BN"
         expect(p.locator("#status")).to_contain_text("সেভ হয়েছে")
+        p.locator("#quantNavLibrary").click()
+        entry=p.locator("#libraryItems article").filter(has_text=label)
+        expect(entry).to_contain_text("Private")
+        entry.get_by_role("link",name="Open in Strategy Builder",exact=True).click()
+        expect(p.locator("#t-quant-builder")).to_be_visible()
+        expect(p.locator("#builderName")).to_have_value(label)
+        assert p.url==url
+        p.locator("#quantNavLibrary").click()
+
         with p.expect_response(lambda r:r.url.endswith("/api/workspace/backtest/coverage")) as coverage:
-            p.locator("#quantNavResults").click()
+            entry.get_by_role("button",name="Open in Backtest Results",exact=True).click()
         assert coverage.value.ok,coverage.value.text()
         bound=coverage.value.json()
         assert coverage.value.request.header_value("x-gb-principal")==alice_uid
@@ -198,6 +207,7 @@ def _quant_scanner(browser, origin, alice, bob):
         expect(p.locator("#dockSelection")).to_be_empty()
         expect(p.locator("#builderName")).to_have_value("")
         expect(p.locator("#quantResultsReport")).to_be_empty()
+        expect(p.locator("#libraryItems")).to_be_empty()
         assert all(x["name"]!="Must not be saved under the changed session" for x in
                    bob.request.get(origin+path+"/library").json()["items"])
         assert not errors,errors

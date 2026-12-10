@@ -439,7 +439,8 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
                          '/api/workspace/strategies/save','/api/workspace/strategies/export',
                          '/api/workspace/backtest/coverage','/api/workspace/backtest/saved','/api/workspace/backtest/payoff',
                          '/api/workspace/gb-ai/command'}
-                or path.startswith(('/api/workspace/scans/','/api/workspace/labs/','/api/workspace/research/')))
+                or path.startswith(('/api/workspace/scans/','/api/workspace/labs/','/api/workspace/research/',
+                                    '/api/workspace/strategies/')))
             if operational and account_bound and expected is not None:
                 actual=await run_in_threadpool(auth.me,token)
                 if actual['uid']!=expected:
