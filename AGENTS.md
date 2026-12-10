@@ -1,26 +1,30 @@
-# Green Bull — AI instructions (the ONLY file you read; then your batch file)
+# Green Bull agent rules
 
-Plan is frozen: 688 files = 339 complete + 318 partial + 31 new (`*` below = create it). 349 files to work = 35 batches of 10. **Your job is coding, not reading documents.**
+This file is the single workflow and reporting policy. An assigned `plan/batches/Bnn.md` supplies the file order and acceptance checks only. Historical roadmaps and archived instructions do not override this file.
+
+The plan is frozen: 688 files (339 complete, 318 partial, 31 new), with 349 remaining file tasks in 35 batches. B01–B34 have 10 files each; B35 has 9. An attempt means one complete batch, not one file.
 
 ## MAIN RULE (owner)
-Once you start a batch you finish ALL its files before stopping. Never end with some files untouched. If a check needs a device, owner certification or another file, implement everything codeable (explicit unavailable/failed states, fail-closed), compile/test what runs here, mark the leftover as `owner-verify` in the PR and move on. Done = coded + offline tests + CI green; physical-device/live proof is the owner's later step.
 
-## Your loop
-1. Find the FIRST batch below with `[ ]` that has no open PR. (`bg/` = `backend/gb_backend/`.) If its files already have commits titled `Bnn/k path`, continue from the next file.
-2. Open `plan/batches/Bnn.md` — it lists, per file, exactly what to code. Read nothing else except the source/test files you edit.
-3. Take the files one by one (a `.md` file in a batch is maintainer work: skip it, the maintainer does it): finish a file completely (PARTIAL = complete every check, NEW = create it, with its test), run its tests, commit as `Bnn/k path`, push, then the next. No revisiting, no skipping, no files outside the batch (except its paired test, `python builder/make.py` outputs, migration head lists).
-4. After all files: open one PR; in the LAST commit change that batch's `[ ]` to `[x]` here and append ` — PR #n, head <sha>`. PR description max 10 lines (file -> test, CI). Do not edit any other document.
-5. Anything missing/blocked: leave `[ ]`, write the file and reason in the PR description, stop.
+**One batch = one attempt = one PR.** Continue through every listed file in order. Finish, test, commit and push each file before the next. A single file commit is never a completed batch or a reason to stop. Do not send unsolicited per-file or partial progress reports. Send one completion report only after every listed file is accounted for and exact-head CI is green: batch ID, 10/10 (9/9 for B35), PR and any `owner-verify` checks.
+
+## Execution and closeout
+
+1. Follow the owner's assigned batch. If none is assigned, pick the first unchecked batch without an open PR. Resume an assigned open PR from its next outstanding file, without repeating completed work. `bg/` means `backend/gb_backend/`.
+2. Read this file, your assigned batch file and the source, tests and interfaces needed for those files. Do not use other batch lists as work orders. Keep the listed order and scope. For each item, complete its codeable checks, test against the prior baseline where applicable, commit as `Bnn/k path`, and push to your branch. Allowed companion edits: paired tests, generated Builder output, and migration head lists. Do not edit maintainer-owned `.md` items unless the owner assigns them; require the maintainer's verified evidence to count them.
+3. For checks that require a physical device, owner certification or a file owned by a different batch, finish everything codeable, test the implemented path and explicit fail-closed unavailable state, and identify the remaining check as `owner-verify` in the same PR. Continue through the batch. A code defect, unimplemented in-scope work, or missing, pending or failing required CI is **not** `owner-verify`: fix it or leave the batch open; do not report completion or skip to the next batch.
+4. When all listed files and required offline checks pass on the exact code head, close out in the same PR. In the final documentation-only commit, tick just this batch below and append ` — PR #n, head <green code SHA>`. Record file/test evidence, required CI and any `owner-verify` checks in at most 10 PR-description lines. Do not edit other project documents during batch implementation. A batch tick certifies offline completion only; it does not certify live or device operation.
 
 ## Hard rules
-- Done = each check has a test that fails on old main and passes now; end-to-end path; missing/stale/failed states explicit; no stubs, no invented data; CI green.
+
+- Require real tests and end-to-end evidence. New regressions need a test that fails on the prior baseline and passes after the fix. Show missing, stale and failed states explicitly; no stubs or invented data.
 - Live trading stays closed: never touch `GB_LIVE_EXECUTION`, `LIVE_MUTATIONS_CERTIFIED`, `certified_live_account_risk`, paper warm-up. Broker code = fixture tests, fail-closed.
 - No secrets in code/logs. Credentials only in the existing encrypted vault. No hardcoded broker pairing; user picks data/execution accounts.
 - One Trading page and one strategy engine for Paper and Live; only the execution adapter differs. Only saved Strategy Library revisions may start runs.
 - Builder: edit `builder/src_py` and `builder/ui`, then `python builder/make.py`; never hand-edit generated files. Migrations extend the two existing PostgreSQL DBs; number blocks core 067-096 (07 AI 077-086), update `pg_migrate.py` heads and `test_pg_migrate.py`. New backend modules use relative imports.
-- Migration `down_revision` = the current head in `pg_migrate.HEADS` when you create it (numbers are labels; the chain follows landing order). core_089 already landed on core_047: your next migration chains on core_089 and updates `HEADS`/`test_pg_migrate.py`.
 - Migrations: give EVERY CHECK an explicit `CONSTRAINT name` (auto-named multi-column/ALTER checks broke the pg_backup restore fingerprint in CI). Chain `down_revision` on the current head.
-- Plan numbers change only by owner amendment. Old long rules: `archive/AGENTS_OLD.md` (do not read unless a rule is disputed).
+- A new migration's `down_revision` is the actual current head in `pg_migrate.HEADS`. Revision numbers are labels; the chain follows landing order.
+- Change frozen scope, file counts or ownership only by explicit owner amendment. [Archived agent rules](archive/AGENTS_OLD.md) are reference only.
 
 ## Batches
 - [ ] **B01** (10 files): `backend/central_archive_sync.py`, `backend/database_inventory.py`, `backend/futures.py`, `bg/brokers/dhan/dhan_ingest.py`, `bg/brokers/dhan/dhan_manifest.py`, `bg/brokers/groww/groww_builder_feed.py`, `bg/database/derivative_identity.py`, `bg/database/derivative_plans.py`, `bg/database/derivative_quality.py`, `bg/database/derivative_reader.py`
