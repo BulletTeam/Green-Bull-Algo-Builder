@@ -4573,7 +4573,7 @@ function renderReliabilityCentre(box) {
   box.innerHTML = '';
   box.append(panel('Reliability Centre',
     h('p', {}, 'সার্ভিস স্ট্যাটাস, heartbeat, incident (acknowledge সহ), রিসোর্স গ্রাফ ও দৈনিক রিপোর্ট শুধু মালিকের লগইন করা Secure Desk-এর Admin অংশে আছে।'),
-    h('p', {}, h('small', {}, 'Assign/resolve, recovery-attempt ইতিহাস ও playbook বন্ধ/চালু: ব্যাকএন্ডে এখনো নেই — অনুপলব্ধ। এই পাতা কোনো অবস্থা অনুমান করে না।')),
+    h('p', {}, h('small', {}, 'Incident assign/close, admin action history ও recovery policy Secure Desk-এ আছে। Incident close করলেও service status বা alerts বদলায় না।')),
     h('a', {class: 'btn', href: REL_DESK_URL, target: '_blank', rel: 'noopener'}, 'Secure Desk (Admin) খুলুন')));
 }
 /* ---------- Settings (প্রোফাইল-API + লোকাল UI পছন্দ) ---------- */

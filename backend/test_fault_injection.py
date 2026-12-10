@@ -47,6 +47,20 @@ class FaultInjection(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(sum(e["event"] == "guardian_restart" for e in events), 2)
 
+    def test_watchdog_rechecks_durable_policy_before_starting_replacement(self):
+        class MissingPolicy:
+            def transaction(self):
+                raise RuntimeError("database unavailable")
+        def blocked(begin):
+            return pb.with_durable_permission(MissingPolicy(),"restart_worker",begin)
+        out = io.StringIO()
+        with redirect_stdout(out), patch.object(watchdog.subprocess,"Popen",wraps=watchdog.subprocess.Popen) as start:
+            code = watchdog.supervise([sys.executable, "-c", "import sys; sys.exit(3)"],
+                                      restart_budget=3, wait_seconds=0, stop=Event(),restart=blocked)
+        self.assertEqual(code,1)
+        self.assertEqual(start.call_count,1)
+        self.assertIn("guardian_restart_blocked",out.getvalue())
+
     def test_clean_exit_is_not_restarted(self):
         out = io.StringIO()
         with redirect_stdout(out):

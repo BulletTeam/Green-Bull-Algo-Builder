@@ -679,7 +679,7 @@ $('intentRefresh').onclick=intentJournal;
 let guardianRev=0,guardianTimer=null;
 function clearGuardian(){
  guardianRev++;clearTimeout(guardianTimer);guardianTimer=null;
- for(const id of ['guardianStatus','guardianChecks','guardianIncidents','guardianHistory','guardianReports'])$(id).replaceChildren();
+ for(const id of ['guardianStatus','guardianChecks','guardianIncidents','guardianHistory','guardianReports','guardianPlaybooks','guardianActions'])$(id).replaceChildren();
  $('guardianRefresh').disabled=false;
 }
 function scheduleGuardian(){
@@ -712,10 +712,34 @@ async function refreshGuardian(){
  try{
   const r=await api('/api/admin/guardian');
   if(gen!==epoch||rev!==guardianRev||$('admin').hidden)return;
-  $('guardianStatus').textContent='Observer: '+r.supervisor_state.replaceAll('_',' ')+' · '+r.pending_delivery+' pending incident deliveries · alert-only · assign/resolve and playbook controls: not available';
+  $('guardianStatus').textContent='Observer: '+r.supervisor_state.replaceAll('_',' ')+' · '+r.pending_delivery+' pending incident deliveries · no trade recovery authority';
   if(r.heartbeat)$('guardianStatus').textContent+=' · Local heartbeat: '+r.heartbeat.state+(r.heartbeat.age_seconds===undefined?'':' ('+r.heartbeat.age_seconds+'s old)');
   renderGuardianHistory(r.resource_samples||[],r.daily_reports||[]);
   $('guardianChecks').replaceChildren();$('guardianIncidents').replaceChildren();
+  function control(label,path,payload){
+   const btn=node('button',label);btn.type='button';btn.onclick=async()=>{
+    if(gen!==epoch||rev!==guardianRev||$('admin').hidden)return;
+    btn.disabled=true;
+    try{await api('/api/admin/guardian/'+path,payload());if(gen===epoch)await refreshGuardian();}
+    catch(e){if(gen===epoch&&rev===guardianRev)$('guardianStatus').textContent='Change failed: '+e.message;}
+    finally{btn.disabled=false;}
+   };
+   return btn;
+  }
+  $('guardianPlaybooks').replaceChildren();
+  for(const rule of r.playbooks||[]){
+   const article=node('article','');const name=rule.playbook.replaceAll('_',' ');
+   article.append(node('strong',name),node('p',(rule.enabled?'Enabled':'Disabled')+
+    (rule.runtime?' · isolated Guardian watchdog only':' · no production action is registered')));
+   article.append(control((rule.enabled?'Disable ':'Enable ')+name,'playbook-policy',()=>({playbook:rule.playbook,enabled:!rule.enabled})));
+   $('guardianPlaybooks').append(article);
+  }
+  $('guardianActions').replaceChildren();
+  for(const event of r.action_history||[]){
+   $('guardianActions').append(node('article',event.created_at+' · '+event.actor+' · '+event.action+' · '+
+     (event.playbook||event.incident_id)+(event.assignee?' · assigned to '+event.assignee:'')));
+  }
+  if(!(r.action_history||[]).length)$('guardianActions').append(node('p','No recorded admin actions.'));
   if(r.prepared_math){const a=node('article','');a.append(node('strong','Prepared research math · this process'),node('p',Object.entries(r.prepared_math).map(([k,v])=>k+' '+v).join(' · ')));$('guardianChecks').append(a);}
   for(const check of r.checks){
    const a=node('article','');a.append(node('strong',check.check_id.replaceAll('_',' ')),
@@ -727,7 +751,16 @@ async function refreshGuardian(){
   for(const item of r.incidents){
    const a=node('article','');a.append(node('strong',item.check_id.replaceAll('_',' ')+' · '+item.severity),
     node('p',(item.resolved_at?'Recovered '+item.resolved_at:'Open')+' · '+item.occurrences+' samples · First seen '+item.first_seen+' · Last seen '+item.last_seen),
-    node('p',item.acknowledged_at?'Acknowledged '+item.acknowledged_at:'Awaiting acknowledgement'));
+    node('p',item.acknowledged_at?'Acknowledged '+item.acknowledged_at:'Awaiting acknowledgement'),
+    node('p',item.assigned_username?'Assigned to '+item.assigned_username:'Unassigned'),
+    node('p',item.workflow_resolved_at?'Admin workflow closed '+item.workflow_resolved_at:'Admin workflow open'));
+   if(!item.workflow_resolved_at){
+    const label=node('label','Assign to active username ');
+    const input=node('input','');input.type='text';input.maxLength=32;input.value=item.assigned_username||'';label.append(input);
+    a.append(label,control('Assign incident','assign',()=>({incident_id:item.incident_id,username:input.value.trim()})));
+    if(item.assigned_username)a.append(control('Remove assignment','assign',()=>({incident_id:item.incident_id,username:null})));
+    a.append(control('Close admin workflow','resolve',()=>({incident_id:item.incident_id})));
+   }
    if(!item.acknowledged_at){const btn=node('button','Acknowledge incident');btn.type='button';btn.onclick=async()=>{
     if(gen!==epoch||$('admin').hidden)return;btn.disabled=true;
     try{await api('/api/admin/guardian/acknowledge',{incident_id:item.incident_id});if(gen===epoch)await refreshGuardian();}
@@ -737,7 +770,7 @@ async function refreshGuardian(){
    $('guardianIncidents').append(a);
   }
   if(!r.incidents.length)$('guardianIncidents').append(node('p','No recorded incidents.'));
- }catch(e){if(gen===epoch&&rev===guardianRev){for(const id of ['guardianChecks','guardianIncidents','guardianHistory','guardianReports'])$(id).replaceChildren();$('guardianStatus').textContent='Observation unavailable: '+e.message;}}
+ }catch(e){if(gen===epoch&&rev===guardianRev){for(const id of ['guardianChecks','guardianIncidents','guardianHistory','guardianReports','guardianPlaybooks','guardianActions'])$(id).replaceChildren();$('guardianStatus').textContent='Observation unavailable: '+e.message;}}
  finally{if(gen===epoch&&rev===guardianRev){$('guardianRefresh').disabled=false;scheduleGuardian();}}
 }
 $('guardianRefresh').onclick=refreshGuardian;

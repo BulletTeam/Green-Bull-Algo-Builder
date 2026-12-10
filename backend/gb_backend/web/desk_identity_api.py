@@ -79,6 +79,10 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
     if operational and hasattr(auth,'guardian_status'):
         get_ops['/api/admin/guardian']='guardian_status'
         post_ops['/api/admin/guardian/acknowledge']=('guardian_acknowledge',{'incident_id'})
+        if all(hasattr(auth,method) for method in ('guardian_assign','guardian_resolve','guardian_playbook_policy')):
+            post_ops['/api/admin/guardian/assign']=('guardian_assign',{'incident_id','username'})
+            post_ops['/api/admin/guardian/resolve']=('guardian_resolve',{'incident_id'})
+            post_ops['/api/admin/guardian/playbook-policy']=('guardian_playbook_policy',{'playbook','enabled'})
 
     if operational and hasattr(auth,'notification_list'):
         post_ops['/api/workspace/notifications/list']=('notification_list',{'before'})

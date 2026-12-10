@@ -39,6 +39,41 @@ def exercise_workspace(pools,directory):
         post(a,guardian+"/acknowledge",{"incident_id":incident_id},403)
         first=post(o,guardian+"/acknowledge",{"incident_id":incident_id})
         assert post(o,guardian+"/acknowledge",{"incident_id":incident_id})==first
+        for path,body in (
+            ("assign",{"incident_id":incident_id,"username":"alice"}),
+            ("resolve",{"incident_id":incident_id}),
+            ("playbook-policy",{"playbook":"restart_worker","enabled":True}),
+        ):
+            post(a,guardian+"/"+path,body,403)
+            with client() as anonymous:post(anonymous,guardian+"/"+path,body,401)
+        post(o,guardian+"/assign",{"incident_id":incident_id,"username":"missing"},404)
+        assignment=post(o,guardian+"/assign",{"incident_id":incident_id,"username":"alice"})
+        assert post(o,guardian+"/assign",{"incident_id":incident_id,"username":"alice"})==assignment
+        assert post(o,guardian+"/assign",{"incident_id":incident_id,"username":None})["assigned_username"] is None
+        assert post(o,guardian+"/assign",{"incident_id":incident_id,"username":"alice"})==assignment
+        closure=post(o,guardian+"/resolve",{"incident_id":incident_id})
+        assert post(o,guardian+"/resolve",{"incident_id":incident_id})==closure
+        record=next(x for x in o.get(guardian).json()["incidents"] if x["incident_id"]==incident_id)
+        assert not record["resolved_at"] and record["workflow_resolved_at"]
+        assert record["assigned_username"]=="alice"
+        assert o.post(guardian+"/resolve",json={"incident_id":incident_id},headers={"Origin":"https://other.example"}).status_code==403
+        from gb_backend.reliability.playbooks import with_durable_permission
+        pool=pools["identity"]
+        assert with_durable_permission(pool,"restart_worker",lambda:"started") is None
+        controls=guardian+"/playbook-policy"
+        post(o,controls,{"playbook":"start_orders","enabled":True},400)
+        post(o,controls,{"playbook":"restart_worker","enabled":"true"},400)
+        assert post(o,controls,{"playbook":"restart_worker","enabled":True})["enabled"]
+        assert with_durable_permission(pool,"restart_worker",lambda:"started",record_restart=True)=="started"
+        post(o,controls,{"playbook":"restart_worker","enabled":False})
+        assert with_durable_permission(pool,"restart_worker",lambda:"started") is None
+        audit=o.get(guardian).json()["action_history"]
+        assert [x["action"] for x in reversed(audit)]==["acknowledge","assign","assign","assign","resolve","enable","restart_started","disable"]
+        assert all(x["actor"]==("Guardian watchdog" if x["action"]=="restart_started" else "owner") for x in audit)
+        try:
+            with pool.transaction() as conn:conn.execute(text("DELETE FROM gb_identity.guardian_actions"))
+        except DBAPIError as exc:assert exc.orig.sqlstate=="42501"
+        else:raise AssertionError("Guardian audit journal was mutable")
         critical={**healthy,"disk":dict(state="critical",evidence={"free_bytes":1000000,"interval_seconds":30})}
         record_cycle(pools["identity"],critical)
         record_cycle(pools["identity"],critical)

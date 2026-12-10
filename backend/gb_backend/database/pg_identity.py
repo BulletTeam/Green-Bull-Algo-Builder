@@ -107,10 +107,20 @@ class PgIdentity(WorkspaceMixin,MarketMixin,AttachmentMixin):
             health=query(c,"""SELECT check_id,state,evidence,sampled_at,
                 GREATEST(0,extract(epoch FROM clock_timestamp()-sampled_at))::bigint AS age_seconds
                 FROM gb_identity.guardian_health ORDER BY check_id""").mappings().all()
-            incidents=query(c,"""SELECT incident_id,check_id,severity,evidence,first_seen,last_seen,
-                occurrences,acknowledged_at,resolved_at,opened_delivery,resolved_delivery,critical_seen,critical_delivery
-                FROM gb_identity.guardian_incidents
-                ORDER BY (resolved_at IS NULL) DESC,last_seen DESC,incident_id LIMIT 100""").mappings().all()
+            incidents=query(c,"""SELECT i.incident_id,i.check_id,i.severity,i.evidence,i.first_seen,i.last_seen,
+                i.occurrences,i.acknowledged_at,i.resolved_at,i.opened_delivery,i.resolved_delivery,
+                i.critical_seen,i.critical_delivery,i.workflow_resolved_at,
+                CASE WHEN u.active THEN u.username END AS assigned_username
+                FROM gb_identity.guardian_incidents i
+                LEFT JOIN gb_identity.users u ON u.uid=i.assigned_to
+                ORDER BY (i.resolved_at IS NULL) DESC,i.last_seen DESC,i.incident_id LIMIT 100""").mappings().all()
+            controls=query(c,"""SELECT playbook,enabled,updated_at FROM gb_identity.guardian_playbook_policy
+                ORDER BY playbook""").mappings().all()
+            actions=query(c,"""SELECT e.action,e.incident_id,e.playbook,e.created_at,
+                COALESCE(actor.username,'Guardian watchdog') AS actor, assignee.username AS assignee
+                FROM gb_identity.guardian_actions e LEFT JOIN gb_identity.users actor ON actor.uid=e.actor
+                LEFT JOIN gb_identity.users assignee ON assignee.uid=e.assignee
+                ORDER BY e.created_at DESC,e.event_id LIMIT 50""").mappings().all()
             pending=query(c,"""SELECT count(*) FROM gb_identity.guardian_incidents
                 WHERE NOT opened_delivery OR (critical_seen AND NOT critical_delivery) OR (resolved_at IS NOT NULL AND NOT resolved_delivery)""").scalar_one()
             samples=query(c,"""SELECT check_id,bucket,state,evidence FROM gb_identity.guardian_samples
@@ -131,18 +141,85 @@ class PgIdentity(WorkspaceMixin,MarketMixin,AttachmentMixin):
         return dict(prepared_math=PUBLIC_MATH.stats(),checks=checks,incidents=[serialize(r) for r in incidents],pending_delivery=pending,
                     heartbeat=heartbeat,resource_samples=[serialize(r) for r in samples],daily_reports=[serialize(r) for r in reports],
                     supervisor_state="not_observed" if not checks else "stale" if any(r["stale"] for r in checks) else "observed",
+                    playbooks=[dict(serialize(r),runtime="guardian_watchdog" if r["playbook"]=="restart_worker" else None)
+                               for r in controls],action_history=[serialize(r) for r in actions],
                     recovery_authority=False)
 
+    def _guardian_owner(self,c,token):
+        actor=self.principal(c,token)
+        if actor["role"]!="owner":raise Denied("forbidden")
+        return actor["uid"]
+
+    def _guardian_audit(self,c,actor,action,*,incident=None,assignee=None,playbook=None):
+        query(c,"""INSERT INTO gb_identity.guardian_actions
+            (event_id,actor,action,incident_id,assignee,playbook)
+            VALUES(:e,:a,:op,:i,:u,:p)""",e=uuid.uuid4(),a=actor,op=action,i=incident,u=assignee,p=playbook)
+
+    def _guardian_incident(self,c,body):
+        value=body["incident_id"]
+        if not isinstance(value,str) or len(value)!=36:raise ValueError("invalid incident")
+        incident=uuid.UUID(value)
+        row=query(c,"""SELECT assigned_to,acknowledged_at,workflow_resolved_at
+            FROM gb_identity.guardian_incidents WHERE incident_id=:i FOR UPDATE""",i=incident).mappings().first()
+        if row is None:raise Denied("not_found")
+        return incident,row
+
     def guardian_acknowledge(self,token,body):
-        if not isinstance(body["incident_id"],str):raise ValueError("invalid incident")
-        incident=uuid.UUID(body["incident_id"])
         with self.identity.transaction() as c:
-            if self.principal(c,token)["role"]!="owner":raise Denied("forbidden")
-            row=query(c,"""UPDATE gb_identity.guardian_incidents
-                SET acknowledged_at=COALESCE(acknowledged_at,clock_timestamp())
-                WHERE incident_id=:i RETURNING acknowledged_at""",i=incident).scalar()
-            if row is None:raise Denied("not_found")
-        return dict(incident_id=str(incident),acknowledged_at=row.isoformat())
+            actor=self._guardian_owner(c,token)
+            incident,row=self._guardian_incident(c,body)
+            when=row["acknowledged_at"]
+            if when is None:
+                when=query(c,"""UPDATE gb_identity.guardian_incidents SET acknowledged_at=clock_timestamp()
+                    WHERE incident_id=:i RETURNING acknowledged_at""",i=incident).scalar_one()
+                self._guardian_audit(c,actor,"acknowledge",incident=incident)
+        return dict(incident_id=str(incident),acknowledged_at=when.isoformat())
+
+    def guardian_assign(self,token,body):
+        with self.identity.transaction() as c:
+            actor=self._guardian_owner(c,token)
+            name=body["username"]
+            assignee=None
+            if name is not None:
+                name=username(name)
+                assignee=query(c,"""SELECT uid FROM gb_identity.users WHERE username=:n AND active
+                    FOR SHARE""",n=name).scalar_one_or_none()
+                if assignee is None:raise Denied("not_found")
+            incident,row=self._guardian_incident(c,body)
+            if row["workflow_resolved_at"] is not None:raise Denied("not_found")
+            if assignee!=row["assigned_to"]:
+                query(c,"UPDATE gb_identity.guardian_incidents SET assigned_to=:u WHERE incident_id=:i",u=assignee,i=incident)
+                self._guardian_audit(c,actor,"assign",incident=incident,assignee=assignee)
+        return dict(incident_id=str(incident),assigned_username=name)
+
+    def guardian_resolve(self,token,body):
+        # Operator workflow closure must never mark a failed probe healthy or
+        # suppress its alerts. The observer alone manages resolved_at.
+        with self.identity.transaction() as c:
+            actor=self._guardian_owner(c,token)
+            incident,row=self._guardian_incident(c,body)
+            when=row["workflow_resolved_at"]
+            if when is None:
+                when=query(c,"""UPDATE gb_identity.guardian_incidents
+                    SET workflow_resolved_at=clock_timestamp(),workflow_resolved_by=:a
+                    WHERE incident_id=:i RETURNING workflow_resolved_at""",a=actor,i=incident).scalar_one()
+                self._guardian_audit(c,actor,"resolve",incident=incident)
+        return dict(incident_id=str(incident),workflow_resolved_at=when.isoformat())
+
+    def guardian_playbook_policy(self,token,body):
+        from gb_backend.reliability.playbooks import APPROVED
+        with self.identity.transaction() as c:
+            actor=self._guardian_owner(c,token)
+            name,enabled=body["playbook"],body["enabled"]
+            if name not in APPROVED or type(enabled) is not bool:raise ValueError("invalid playbook policy")
+            current=query(c,"""SELECT enabled FROM gb_identity.guardian_playbook_policy
+                WHERE playbook=:p FOR UPDATE""",p=name).scalar_one_or_none()
+            if current is None:raise Denied("not_found")
+            if current!=enabled:
+                query(c,"""UPDATE gb_identity.guardian_playbook_policy SET enabled=:v,
+                    updated_at=clock_timestamp(),updated_by=:a WHERE playbook=:p""",v=enabled,a=actor,p=name)
+                self._guardian_audit(c,actor,"enable" if enabled else "disable",playbook=name)
+        return dict(playbook=name,enabled=enabled,recovery_authority=False)
 
     def notification_list(self,token,body):
         before=body["before"]
