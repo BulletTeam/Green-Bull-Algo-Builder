@@ -38,6 +38,41 @@ class MarketWorkbenchTests(unittest.TestCase):
         self.assertEqual(Decimal(r['bands'][0]['median']),25);self.assertEqual(Decimal(r['bands'][0]['low']),Decimal('17.5'))
         self.assertTrue(all(e['kind']=='acquisition' for e in r['events']));event=r['events'][1];self.assertEqual(event['pre_event']['day'],'2025-01-01');self.assertEqual(event['after'][0]['day'],'2025-01-03');self.assertEqual(Decimal(event['after'][0]['relative_pct']),50)
         self.assertIsNone(r['bands'][1]['median'])
+    def test_valuation_bands_exclude_incomparable_or_ambiguous_observations(self):
+        facts=[dict(dataset='info',metric='pe',value=str(v),source='yahoo',
+                    observed_at=f'2025-01-0{i+1}T12:00:00+05:30',published_day=None,
+                    period='2024-12-31',version='a'*64,unit='ratio') for i,v in enumerate([10,20,30,40])]
+        baseline=financial_history([],facts)['bands'][0]
+        self.assertEqual(baseline['median'],'25.00000000')
+        for label,bad in (
+                ('unlabeled ratio',facts[:-1]+[dict(facts[-1],unit=None)]),
+                ('mixed source',facts[:-1]+[dict(facts[-1],source='other_fixture')]),
+                ('same instant',facts+[dict(facts[-1],observed_at='2025-01-04T06:30:00+00:00',
+                                           value='99',version='b'*64)])):
+            with self.subTest(label=label):
+                band=financial_history([],bad)['bands'][0]
+                self.assertIsNone(band['median'])
+                self.assertIsNotNone(band['reason'])
+
+    def test_valuation_band_counts_exclude_every_ambiguous_same_instant_report(self):
+        from gb_backend.ai.research_evidence import canonical
+
+        facts=[dict(dataset='info',metric='pe',value=str(v),source='yahoo',
+                    observed_at=f'2025-01-0{i+1}T12:00:00+05:30',published_day=None,
+                    period='2024-12-31',version='a'*64,unit='ratio')
+               for i,v in enumerate([10,20,30,40,50,0,-7])]
+        # A conflicting collection of the same instant cannot be averaged or
+        # resolved by input order, even when a distinct UTC offset is used.
+        facts.append(dict(facts[4],observed_at='2025-01-05T06:30:00Z',value='999',version='b'*64))
+        report=financial_history([],facts)
+        band=report['bands'][0]
+        self.assertEqual((band['low'],band['median'],band['high']),('17.50000000','25.00000000','32.50000000'))
+        self.assertEqual((band['observations'],band['comparable_observations'],band['positive_observations']),(8,6,4))
+        self.assertIsNone(band['reason'])
+        self.assertEqual(financial_history([],list(reversed(facts)))['bands'][0],band)
+        self.assertEqual(report['evidence_sha256'],canonical({k:v for k,v in report.items() if k!='evidence_sha256'})[1])
+        self.assertFalse(report['execution_eligible'])
+
     def test_financial_asof_cutoff(self):
         from gb_backend.database.financial_facts import financial_cutoff,latest_facts,research_history
         from unittest.mock import MagicMock
@@ -141,3 +176,90 @@ class MarketWorkbenchTests(unittest.TestCase):
             self.assertRaises(ValueError,hist.completed_session,None,'test','NIFTY',EXP,[PE],DAY,now);fetch.assert_not_called()
 
 if __name__=='__main__':unittest.main()
+
+
+class HistoricalCatalogReceiptTests(unittest.TestCase):
+    def test_archive_catalog_receipt_binds_exact_query(self):
+        from unittest.mock import patch
+        from gb_backend.ai.market_workbench import seal
+        from gb_backend.workspace.groww import GrowwMixin
+        class Fixture(GrowwMixin):
+            def _lab_archived_read(self,token,fn):
+                return seal(dict(fn("fixture"),account_id=None,archive_source=True))
+        auth=Fixture()
+        request={"account_id":None,"underlying":"NIFTY","year":2025,"month":1}
+        with patch("gb_backend.database.derivative_reader.lab_expiries",return_value={"underlying":"NIFTY","expiries":["2025-01-23"]}):
+            result=auth.lab_historical_expiries("fixture",request)
+        self.assertEqual((result["year"],result["month"]),(2025,1))
+        request={"account_id":None,"underlying":"NIFTY","expiry":"2025-01-23","prefix":"240","after":100}
+        with patch("gb_backend.database.derivative_reader.lab_contracts",return_value={"underlying":"NIFTY","expiry":request["expiry"],"contracts":[],"next":None}):
+            result=auth.lab_historical_contracts("fixture",request)
+        self.assertEqual((result["prefix"],result["after"]),("240",100))
+        self.assertFalse(result["execution_eligible"])
+
+    def test_authorized_catalog_fixture_seals_exact_provider_scope(self):
+        from gb_backend.workspace.groww import GrowwMixin
+        class Fixture(GrowwMixin):
+            def _lab_historical_read(self,token,account_id,reader):
+                return dict(reader(None,None,datetime(2025,2,1,tzinfo=IST)),account_id=account_id)
+        auth=Fixture()
+        base={"account_id":"fixture","underlying":"NIFTY"}
+        with patch.object(hist,"expiry_list",return_value=["2025-01-23"]),patch.object(hist,"contract_list",return_value=[]):
+            expires=auth.lab_historical_expiries("fixture",dict(base,year=2025,month=1))
+            contracts=auth.lab_historical_contracts("fixture",dict(base,expiry="2025-01-23",prefix="240",after=100))
+        self.assertEqual((expires["year"],expires["month"],expires["account_id"]),(2025,1,"fixture"))
+        self.assertEqual((contracts["prefix"],contracts["after"]),("240",100))
+        for r in (expires,contracts):
+            self.assertEqual(len(r["evidence_sha256"]),64)
+            self.assertFalse(r["live"])
+            self.assertFalse(r["execution_eligible"])
+
+
+class MarketFinancialEvidenceTests(unittest.TestCase):
+    def _plan(self):
+        isin="INE000A01001"
+        return dict(version=1,kind="financial",instruments=[isin],start="2025-03-01",end="2025-03-31",
+                    observations=[dict(isin=isin,source="yahoo",dataset="income_stmt",metric="Net Income",
+                        period="2025-03-31",published_day=None,observed_at="2025-06-01T12:00:00+00:00",
+                        value="1",version="a"*64,unit=None)])
+
+    def test_financial_receipt_digest_does_not_authorize_scope_mismatch(self):
+        import contextlib
+        from unittest.mock import Mock
+        from gb_backend.database import pg_market
+        for mutate in (lambda p:p["observations"][0].update(isin="INE000B01002"),
+                       lambda p:p["observations"][0].update(period="2025-04-01"),
+                       lambda p:p["instruments"].append(p["instruments"][0])):
+            p=self._plan()
+            mutate(p)
+            pool=Mock(service="ingest")
+            pool.transaction.return_value=contextlib.nullcontext(Mock())
+            with patch.object(pg_market,"q") as query,patch.object(pg_market.financial_facts,"insert_facts") as write:
+                query.return_value.scalar.return_value=None
+                with self.assertRaisesRegex(ValueError,"financial import scope"):
+                    pg_market.apply_plan(pool,p,pg_market.report(p)["sha256"])
+            pool.transaction.assert_not_called()
+            write.assert_not_called()
+
+    def test_financial_lab_prices_and_facts_share_one_snapshot(self):
+        import contextlib
+        from unittest.mock import Mock
+        from gb_backend.database.pg_market import MarketMixin
+        market=MarketMixin()
+        market.identity=Mock()
+        market.identity.transaction.return_value=contextlib.nullcontext("identity-check")
+        market.market_reader=Mock()
+        market.market_reader.transaction.return_value=contextlib.nullcontext(Mock())
+        market.principal=Mock()
+        fixture=dict(exchange="NSE",symbol="FIXTURE",instrument=dict(id="a02d7040-ccba-4554-802e-09025cf3eea5"),
+                     bars=[],financial_history=dict(facts=[],truncated=[],per_metric_limit=16))
+        market.instrument_research=Mock(return_value=fixture)
+        with patch("gb_backend.database.financial_facts.research_history",return_value=fixture["financial_history"]) as second:
+            result=market.lab_financial_history("token",dict(member=dict(exchange="NSE",symbol="FIXTURE",weight="1"),
+                                                              through_day=DAY))
+        self.assertTrue(result["snapshot_atomic"])
+        self.assertEqual(result["through_day"],DAY)
+        self.assertTrue(market.instrument_research.call_args.kwargs["include_financial_history"])
+        market.market_reader.transaction.assert_not_called()
+        second.assert_not_called()
+        market.principal.assert_called_once_with("identity-check","token")

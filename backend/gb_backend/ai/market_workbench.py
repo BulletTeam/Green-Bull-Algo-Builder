@@ -125,15 +125,32 @@ def financial_history(rows, facts):
                 events.setdefault(k,[]).append(f)
         bands=[]
         for metric in ('pe','pb'):
-            sample=[D(v['value']) for v in vals if v['metric']==metric]
-            positive=sorted(x for x in sample if x>0)
+            observations=[v for v in vals if v['metric']==metric]
+            sources={(v['source'],v['unit']) for v in observations}
+            comparable=len(sources)==1 and all(source and unit=='ratio' for source,unit in sources)
+            # Normalized aware datetimes compare by instant, even when the
+            # inputs retain different UTC-offset spellings for provenance.
+            grouped={}
+            for v in observations:
+                grouped.setdefault(datetime.fromisoformat(v['observed_at']),[]).append(v)
+            sample=[]
+            if comparable:
+                for group in grouped.values():
+                    if len(group)!=1:continue
+                    try:value=D(str(group[0]['value']))
+                    except DecimalException:continue
+                    if value.is_finite():sample.append(value)
+            positive=sorted(value for value in sample if value>0)
             def quantile(p):
                 if not positive:return None
                 pos=D(len(positive)-1)*D(p);i=int(pos);w=pos-i
                 return positive[i]*(1-w)+positive[min(i+1,len(positive)-1)]*w
-            bands.append(dict(metric=metric,observations=len(sample),positive_observations=len(positive),
-                low=fmt(quantile('.25')) if len(positive)>=4 else None,median=fmt(median(positive)) if len(positive)>=4 else None,
-                high=fmt(quantile('.75')) if len(positive)>=4 else None,reason=None if len(positive)>=4 else 'at least four positive reported ratio observations required'))
+            enough=len(positive)>=4
+            reason=(None if enough else 'incompatible or unknown ratio units/source' if observations and not comparable
+                    else 'at least four positive unambiguous reported ratio observations required')
+            bands.append(dict(metric=metric,observations=len(observations),comparable_observations=len(sample),
+                positive_observations=len(positive),low=fmt(quantile('.25')) if enough else None,
+                median=fmt(median(positive)) if enough else None,high=fmt(quantile('.75')) if enough else None,reason=reason))
         observed={r['day']:r for r in rows};days=sorted(observed)
         timeline=[]
         for (kind,day,dataset,period),refs in sorted(events.items()):

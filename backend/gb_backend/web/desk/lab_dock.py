@@ -21,7 +21,8 @@ JS = r"""
 const DOCK_TOOLS=Object.fromEntries(Object.entries(DOCK_REGISTRY).map(([key,r])=>[key,[r.title,r.kinds]]));
 const DOCK_EVIDENCE_TOOLS=["microscope","telescope","dna","movement","distribution","timeline","replay","workbench","financial","research_export"];
 let dockState=null,dockVersion=0,dockMutation=0,dockRequest=0,dockSelectionRequest=0,dockPersist=0,dockRenderers=[],dockCache=null,dockDataTask=null;
-let dockProject=null,dockProjectRequest=0,dockProjectBusy=false,dockFocus=null,dockReadController=null;
+let dockProject=null,dockProjectRequest=0,dockProjectBusy=false,dockLayoutBusy=false,dockFocus=null,dockReadController=null;
+const dockPersistenceBusy=()=>dockProjectBusy||dockLayoutBusy;
 let dockUndoStack=[],dockRedoStack=[],dockLastState=null;
 const DOCK_TEMPLATES={stock:['chart','metrics','relative_strength','notes'],portfolio:['allocation','performance','correlation','stress'],options:['payoff','greeks','premium','scenario']};
 function dockHistoryControls(){$('dockUndo').disabled=!dockUndoStack.length;$('dockRedo').disabled=!dockRedoStack.length;}
@@ -51,7 +52,7 @@ function dockNew(kind,template=false){
 }
 function dockDispose(){for(const c of dockRenderers)c.dispose();dockRenderers=[];dockReadController?.abort();dockReadController=null;}
 function clearDock(){
- dockResetRevisions();dockProjectRequest++;dockProject=null;dockProjectBusy=false;dockFocus=null;dockEvidenceCache.clear();$('dockProjects').replaceChildren();$('dockProjectName').value='';$('dockProjectStatus').textContent='';$('dockUpdateProject').disabled=true;$('dockOpenProject').disabled=true;$('dockSaveAs').disabled=true;$('dockListProjects').disabled=false;
+ dockResetRevisions();dockProjectRequest++;dockProject=null;dockProjectBusy=false;dockLayoutBusy=false;dockFocus=null;dockEvidenceCache.clear();$('dockProjects').replaceChildren();$('dockProjectName').value='';$('dockProjectStatus').textContent='';$('dockUpdateProject').disabled=true;$('dockOpenProject').disabled=true;$('dockSaveAs').disabled=true;$('dockListProjects').disabled=false;
  dockRequest++;dockSelectionRequest++;dockPersist++;dockMutation++;dockDispose();dockCache=null;dockDataTask=null;dockModelCache=null;dockVersion=0;dockState=null;
  for(const id of ['dockTabs','dockSelection','dockTools','dockCanvas','dockStatus','dockDataStatus'])$(id).replaceChildren();
  $('dockSearch').value='';$('dockSlot').replaceChildren();$('dockKind').value='stock';$('dockSave').disabled=true;$('dockLoad').disabled=false;$('dockRefresh').disabled=true;
@@ -272,6 +273,15 @@ function dockFill(data,l,panels=l.panels){
    const c=data.comparison;if(c){
     host.append(node('h4',c.reference?'Benchmark comparison · '+c.reference.exchange+':'+c.reference.symbol:'Observed interval risk'),node('p',c.method));
     labTable(host,['Measure','Value'],[['Evidence state',c.state],['Common observations',c.common_days],['Aligned basket return (%)',c.return_pct],['Benchmark return (%)',c.benchmark_return_pct],['Excess return (pp)',c.excess_return_pp],['Aligned drawdown (%)',c.drawdown_pct],['Basket interval volatility (%)',c.observed_interval_volatility_pct],['Benchmark interval volatility (%)',c.benchmark_interval_volatility_pct],['Tracking error per interval (%)',c.tracking_error_per_interval_pct]]);
+    if(c.reference&&Object.hasOwn(c,'benchmark_max_drawdown_pct')){
+     const fit=c.matched_return_fit,active=c.active_return_intervals;
+     host.append(node('h4','Matched benchmark risk'),node('p','Observed aligned return intervals, not annualized statistics or a prediction.'));
+     labTable(host,['Measure','Value'],[['Benchmark drawdown (%)',c.benchmark_max_drawdown_pct],
+      ['Mean active interval return (pp)',c.mean_active_return_pp],['Intervals above benchmark',active?.above??null],
+      ['Intervals equal benchmark',active?.equal??null],['Intervals below benchmark',active?.below??null],
+      ['Fit sample',fit?.pairs??null],['Correlation',fit?.correlation??null],['Basket-on-reference slope',fit?.slope_left_on_right??null],
+      ['Intercept (pp)',fit?.intercept_pp??null],['R²',fit?.r_squared??null],['Residual std (pp)',fit?.residual_std_pp??null],['Fit state',fit?.state??'unavailable']]);
+    }
     labTable(host,['Instrument','Observations','First','Last','Evidence'],c.coverage.map(x=>[x.exchange+':'+x.symbol+(x.role?' (benchmark)':''),x.observations,x.first_day,x.last_day,x.status]));
     if(c.reference)labTable(host,['Day','Basket base 100','Benchmark base 100','Difference'],c.series.map(x=>[x.day,x.basket,x.benchmark,x.difference]));
     host.append(node('p','Evidence SHA-256 '+c.evidence_sha256));
@@ -298,7 +308,7 @@ async function dockRead(force=false){
  for(const [key,group] of groups){
   if(!valid())return;
   try{
-   const contextKey=JSON.stringify(group.context),cached=dockEvidenceCache.get(contextKey);
+   const contextKey=JSON.stringify([gen,group.context]),cached=dockEvidenceCache.get(contextKey);
    let data=cached&&performance.now()-cached.at<15000?cached.data:null;
    if(!data){
     data=await api('/api/workspace/labs/data',group.context,controller.signal);
@@ -309,7 +319,7 @@ async function dockRead(force=false){
     dockEvidenceCache.set(contextKey,{at:performance.now(),data});
    }
    if(l.kind==='options'&&group.draft&&group.panels.some(p=>DOCK_MODEL_TOOLS.includes(p.tool))){
-    const mk=JSON.stringify(group.draft);
+    const mk=JSON.stringify([gen,group.draft]);
     let model=dockModelCache?.key===mk?dockModelCache.data:null;
     if(!model)model=await api('/api/workspace/labs/options/model',{draft:group.draft},controller.signal);
     if(!valid())return;
@@ -329,7 +339,7 @@ async function dockRead(force=false){
     data={...data,evidence:report};
    }
    if(group.panels.some(p=>DOCK_ENGINE_TOOLS.includes(p.tool))){
-    const ek='engines:'+JSON.stringify([group.context,group.scope]),cached=dockEvidenceCache.get(ek);
+    const ek='engines:'+JSON.stringify([gen,group.context,group.scope]),cached=dockEvidenceCache.get(ek);
     let engines=cached&&performance.now()-cached.at<15000?cached.data:null;
     if(!engines){engines=await api('/api/workspace/labs/engines',{kind:l.kind,members:group.context.members,scope:group.scope},controller.signal);if(!valid())return;if(engines.live!==false||engines.execution_eligible!==false)throw Error('Invalid engine evidence');if(dockEvidenceCache.size>=8)dockEvidenceCache.delete(dockEvidenceCache.keys().next().value);dockEvidenceCache.set(ek,{at:performance.now(),data:engines});}
     data={...data,engines};
@@ -344,7 +354,7 @@ async function dockRead(force=false){
 }
 function renderDock(force=false){
  dockRequest++;dockDispose();$('dockDataStatus').textContent='';$('dockTabs').replaceChildren();$('dockSelection').replaceChildren();$('dockCanvas').replaceChildren();
- $('dockSave').disabled=!dockState;$('dockRefresh').disabled=!dockState;$('dockSaveAs').disabled=!dockState||dockProjectBusy;$('dockUpdateProject').disabled=!dockState||!dockProject||dockProjectBusy;
+ dockProjectControls();$('dockRefresh').disabled=!dockState;
  if(!dockState){$('dockTools').replaceChildren();$('dockSlot').replaceChildren();$('dockCanvas').append(node('p','Create a blank Lab or restore your saved workspace.'));return;}
  for(const l of dockState.labs){const b=dockButton(l.name,()=>{dockState.active=l.id;dockChange();});b.className=l.id===dockState.active?'dock-active':'';b.setAttribute('aria-pressed',String(l.id===dockState.active));$('dockTabs').append(b);}
  const l=dockCurrent();if(dockFocus&&!l.panels.some(p=>p.id===dockFocus))dockFocus=null;dockSelector(l);dockPalette();l.panels.forEach((p,i)=>{if(!dockFocus||dockFocus===p.id){const panel=dockPanel(p,i,l);if(dockFocus)panel.classList.add('dock-wide');$('dockCanvas').append(panel);}});
@@ -354,33 +364,35 @@ function renderDock(force=false){
 $('dockNew').onclick=()=>dockNew($('dockKind').value);$('dockTemplate').onclick=()=>dockNew($('dockKind').value,true);$('dockSearch').oninput=dockPalette;
 $('dockRefresh').onclick=()=>{if(dockState)renderDock(true);};
 $('dockSave').onclick=async()=>{
- if(!dockState)return;const gen=epoch,req=++dockPersist,mutation=dockMutation;
- $('dockSave').disabled=true;
- try{const r=await api('/api/workspace/labs/save',{revision:dockVersion,layout:structuredClone(dockState)});if(gen!==epoch||req!==dockPersist)return;dockVersion=r.revision;$('dockStatus').textContent='Saved revision '+r.revision+(mutation!==dockMutation?' · local edits not saved':'');}
+ if(!dockState||dockPersistenceBusy())return;const gen=epoch,req=++dockPersist,mutation=dockMutation;
+ dockLayoutBusy=true;dockProjectControls();
+ try{const r=await api('/api/workspace/labs/save',{revision:dockVersion,layout:structuredClone(dockState)});if(gen!==epoch||req!==dockPersist)return;if(r?.revision!==dockVersion+1)throw Error('Invalid workspace save receipt');dockVersion=r.revision;$('dockStatus').textContent='Saved revision '+r.revision+(mutation!==dockMutation?' · local edits not saved':'');}
  catch(e){if(gen===epoch&&req===dockPersist)$('dockStatus').textContent=e.message;}
- finally{if(gen===epoch&&req===dockPersist)$('dockSave').disabled=!dockState;}
+ finally{if(gen===epoch&&req===dockPersist){dockLayoutBusy=false;dockProjectControls();}}
 };
 $('dockLoad').onclick=async()=>{
- if(dockProjectBusy)return;
+ if(dockPersistenceBusy())return;
  if(dockState&&!confirm('Restore saved workspace? Unsaved local changes will be replaced.'))return;
- const gen=epoch,req=++dockPersist,mutation=dockMutation;$('dockLoad').disabled=true;
- try{const r=await api('/api/workspace/labs/layout');if(gen!==epoch||req!==dockPersist||mutation!==dockMutation)return;
+ const gen=epoch,req=++dockPersist,mutation=dockMutation;dockLayoutBusy=true;dockProjectControls();
+ try{const r=await api('/api/workspace/labs/layout');if(gen!==epoch||req!==dockPersist)return;
+  if(mutation!==dockMutation){$('dockStatus').textContent='Workspace changed during restore · local edits retained';return;}
+  if(!Number.isSafeInteger(r?.revision)||r.revision<0||(r.revision===0?r.layout!==null:!r.layout||!Array.isArray(r.layout.labs)))throw Error('Invalid workspace restore receipt');
   dockVersion=r.revision;dockState=r.layout;dockProject=null;dockResetRevisions();dockFocus=null;dockEvidenceCache.clear();dockCache=null;dockDataTask=null;dockModelCache=null;dockChange();dockResetHistory();$('dockStatus').textContent=r.layout?'Restored revision '+r.revision:'No saved workspace';
  }catch(e){if(gen===epoch&&req===dockPersist)$('dockStatus').textContent=e.message;}
- finally{if(gen===epoch&&req===dockPersist)$('dockLoad').disabled=false;}
+ finally{if(gen===epoch&&req===dockPersist){dockLayoutBusy=false;dockProjectControls();}}
 };
 function dockResetRevisions(){
  dockRevisionRequest++;dockRevisionProject=null;$('dockRevisions').replaceChildren();$('dockRevisionStatus').textContent='';
  $('dockLoadRevisions').disabled=true;$('dockRestoreRevision').disabled=true;$('dockExportRevision').disabled=true;
 }
 function dockRevisionControls(){
- $('dockLoadRevisions').disabled=!dockProject||dockProjectBusy;
- const ready=dockProject&&!dockProjectBusy&&dockRevisionProject===dockProject.project_id&&$('dockRevisions').value;
+ $('dockLoadRevisions').disabled=!dockProject||dockPersistenceBusy();
+ const ready=dockProject&&!dockPersistenceBusy()&&dockRevisionProject===dockProject.project_id&&$('dockRevisions').value;
  $('dockRestoreRevision').disabled=!ready;$('dockExportRevision').disabled=!ready;
 }
 $('dockRevisions').onchange=dockRevisionControls;
 $('dockLoadRevisions').onclick=async()=>{
- if(!dockProject||dockProjectBusy)return;
+ if(!dockProject||dockPersistenceBusy())return;
  const gen=epoch,req=++dockRevisionRequest,id=dockProject.project_id;dockRevisionProject=null;$('dockRevisions').replaceChildren();dockRevisionControls();
  try{const r=await api('/api/workspace/labs/projects/history',{project_id:id});if(gen!==epoch||req!==dockRevisionRequest||dockProject?.project_id!==id)return;
   dockRevisionProject=id;for(const x of r.items)$('dockRevisions').append(new Option('Revision '+x.revision+' · '+x.name+(x.current?' · current':''),String(x.revision)));
@@ -388,7 +400,7 @@ $('dockLoadRevisions').onclick=async()=>{
  }catch(e){if(gen===epoch&&req===dockRevisionRequest)$('dockRevisionStatus').textContent=e.message;}finally{if(gen===epoch&&req===dockRevisionRequest)dockRevisionControls();}
 };
 async function dockUseRevision(restore){
- if(!dockProject||dockProjectBusy||dockRevisionProject!==dockProject.project_id||!$('dockRevisions').value)return;
+ if(!dockProject||dockPersistenceBusy()||dockRevisionProject!==dockProject.project_id||!$('dockRevisions').value)return;
  if(restore&&!confirm('Replace the local workspace with this revision? Update project explicitly to save as a new revision.'))return;
  const gen=epoch,req=++dockRevisionRequest,project=dockProject,mutation=dockMutation,revision=Number($('dockRevisions').value);
  dockProjectBusy=true;dockProjectControls();
@@ -402,13 +414,17 @@ async function dockUseRevision(restore){
 $('dockRestoreRevision').onclick=()=>dockUseRevision(true);
 $('dockExportRevision').onclick=()=>dockUseRevision(false);
 function dockProjectControls(){
+ const busy=dockPersistenceBusy();
  dockRevisionControls();
- $('dockSaveAs').disabled=!dockState||dockProjectBusy;
- $('dockUpdateProject').disabled=!dockState||!dockProject||dockProjectBusy;
- $('dockListProjects').disabled=dockProjectBusy;
- $('dockOpenProject').disabled=dockProjectBusy||!$('dockProjects').value;
+ $('dockSave').disabled=!dockState||busy;
+ $('dockLoad').disabled=busy;
+ $('dockSaveAs').disabled=!dockState||busy;
+ $('dockUpdateProject').disabled=!dockState||!dockProject||busy;
+ $('dockListProjects').disabled=busy;
+ $('dockOpenProject').disabled=busy||!$('dockProjects').value;
 }
 async function dockListProjects(){
+ if(dockPersistenceBusy())return;
  const gen=epoch,req=++dockProjectRequest;
  dockProjectBusy=true;dockProjectControls();
  try{
@@ -421,13 +437,14 @@ async function dockListProjects(){
  finally{if(gen===epoch&&req===dockProjectRequest){dockProjectBusy=false;dockProjectControls();}}
 }
 async function dockSaveProject(update){
- if(!dockState||dockProjectBusy||update&&!dockProject||$('dockLoad').disabled)return;
+ if(!dockState||dockPersistenceBusy()||update&&!dockProject)return;
  const name=$('dockProjectName').value.trim();if(!name){$('dockProjectStatus').textContent='Enter project name';return;}
  const gen=epoch,req=++dockProjectRequest,mutation=dockMutation,project=update?dockProject:{project_id:dockId(),revision:0};
  dockProjectBusy=true;dockProjectControls();
  try{
   const r=await api('/api/workspace/labs/projects/save',{...project,name,layout:structuredClone(dockState)});
   if(gen!==epoch||req!==dockProjectRequest)return;
+  if(r?.project_id!==project.project_id||r.revision!==project.revision+1)throw Error('Invalid project save receipt');
   dockProject={project_id:r.project_id,revision:r.revision};dockResetRevisions();
   $('dockProjectStatus').textContent='Saved project '+r.name+' · revision '+r.revision+(mutation!==dockMutation?' · local edits not saved':'');
   const select=$('dockProjects'),old=[...select.options].find(x=>x.value===r.project_id);
@@ -441,12 +458,13 @@ $('dockProjects').onchange=dockProjectControls;
 $('dockSaveAs').onclick=()=>dockSaveProject(false);
 $('dockUpdateProject').onclick=()=>dockSaveProject(true);
 $('dockOpenProject').onclick=async()=>{
- const project_id=$('dockProjects').value;if(!project_id||dockProjectBusy||$('dockLoad').disabled)return;
+ const project_id=$('dockProjects').value;if(!project_id||dockPersistenceBusy())return;
  if(dockState&&!confirm('Open saved project? Unsaved local changes will be replaced.'))return;
  const gen=epoch,req=++dockProjectRequest,mutation=dockMutation;dockProjectBusy=true;dockProjectControls();
  try{
   const r=await api('/api/workspace/labs/projects/read',{project_id});
   if(gen!==epoch||req!==dockProjectRequest||mutation!==dockMutation)return;
+  if(r?.project_id!==project_id||!Number.isSafeInteger(r.revision)||r.revision<1||!Array.isArray(r.layout?.labs))throw Error('Invalid project restore receipt');
   dockProject={project_id:r.project_id,revision:r.revision};dockResetRevisions();$('dockProjectName').value=r.name;dockState=r.layout;dockFocus=null;dockEvidenceCache.clear();dockModelCache=null;dockChange();dockResetHistory();
   $('dockProjectStatus').textContent='Opened project '+r.name+' · revision '+r.revision;
  }catch(e){if(gen===epoch&&req===dockProjectRequest)$('dockProjectStatus').textContent=e.message;}

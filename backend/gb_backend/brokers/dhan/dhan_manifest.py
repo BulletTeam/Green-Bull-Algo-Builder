@@ -11,6 +11,8 @@ import re
 from decimal import Decimal, InvalidOperation
 import os
 import sqlite3
+import stat
+import tempfile
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -369,6 +371,60 @@ def preserve_starts(new, old):
     return new
 
 
+def publish_manifest(path,new):
+    """Preserve old contract evidence and publish one complete refresh under the ingest lock."""
+    import fcntl
+    from . import dhan_ingest
+    lock_fd=os.open(path.parent/'.dhan_sync.lock',os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
+    try:
+        lock_stat=os.fstat(lock_fd)
+        if (not stat.S_ISREG(lock_stat.st_mode) or lock_stat.st_uid!=os.getuid()
+                or lock_stat.st_mode&0o022 or lock_stat.st_nlink!=1):
+            raise PermissionError('unsafe Dhan ingest lock')
+        fcntl.flock(lock_fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        try:
+            manifest_fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+        except FileNotFoundError:
+            old=[]
+        else:
+            with os.fdopen(manifest_fd,'r',encoding='utf-8') as f:
+                info=os.fstat(f.fileno())
+                if (not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid()
+                        or info.st_mode&0o022 or info.st_nlink!=1):
+                    raise PermissionError('unsafe Dhan manifest')
+                raw=f.read(64*1024*1024+1)
+            if len(raw)>64*1024*1024:
+                raise ValueError('oversized Dhan manifest')
+            old=json.loads(raw)
+            if not isinstance(old,list):
+                raise ValueError('invalid prior Dhan manifest')
+        new=preserve_starts(new,old)
+        # Expired contracts can disappear from a later master file. Keep both
+        # generations' evidence, but publish only the selected new downloads.
+        c=dhan_ingest.connect(path.parent/'gb_dhan.db')
+        try:
+            dhan_ingest.persist_manifest_evidence(c,[*old,*new])
+        finally:
+            c.close()
+        fd,tmp=tempfile.mkstemp(prefix='.dhan-manifest-',dir=path.parent)
+        try:
+            with os.fdopen(fd,'w',encoding='utf-8') as out:
+                json.dump(new,out,indent=2,allow_nan=False)
+                out.flush()
+                os.fsync(out.fileno())
+            os.replace(tmp,path)
+            root_fd=os.open(path.parent,os.O_RDONLY|os.O_DIRECTORY)
+            try:
+                os.fsync(root_fd)
+            finally:
+                os.close(root_fd)
+        finally:
+            if os.path.exists(tmp):os.unlink(tmp)
+    finally:
+        os.close(lock_fd)
+    return new
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('--start', required=True, type=dt.date.fromisoformat)
@@ -392,22 +448,7 @@ def main():
                 sha256=hashlib.sha256(raw).hexdigest(),observed_at=observed.isoformat())
     today=observed.astimezone(ZoneInfo('Asia/Kolkata')).date()
     new,stats=build(parse(raw.decode('utf-8-sig')),equities,today,a.start,a.stock_options,a.band,source=source)
-    path = HOME / 'dhan_manifest.json'
-    if path.exists():
-        new = preserve_starts(new, json.loads(path.read_text()))
-    # Persist metadata before replacing the current manifest. The same lock
-    # protects the downloader and prevents an expiring contract from losing
-    # its only observed master row when the next CSV no longer contains it.
-    import fcntl
-    from . import dhan_ingest
-    with open(HOME/'.dhan_sync.lock','a') as lock:
-        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        c=dhan_ingest.connect(HOME/'gb_dhan.db')
-        try:dhan_ingest.persist_manifest_evidence(c,new)
-        finally:c.close()
-        tmp = path.with_suffix('.tmp')
-        tmp.write_text(json.dumps(new, indent=2))
-        os.replace(tmp, path)
+    new=publish_manifest(HOME / 'dhan_manifest.json',new)
     print(json.dumps(dict(stats, series=len(new))))
 
 

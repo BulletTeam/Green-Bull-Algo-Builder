@@ -62,5 +62,20 @@ class StrategyLibraryIntegrityTests(unittest.TestCase):
             read.return_value=changed
             with self.assertRaises(Denied):selected_template(connection,owner,sid,sid,digest)
 
+    def test_owner_scan_selection_returns_an_independent_revision_snapshot(self):
+        from unittest.mock import patch
+
+        owner,sid=uuid4(),str(uuid4())
+        record=dict(self.row,strategy_id=sid)
+        original=deepcopy(record['settings'])
+        with patch.object(library,'_q') as query:
+            query.return_value.mappings.return_value.first.return_value=record
+            selected=library.own_selected(object(),owner,sid,sid,record['revision_hash'])
+            self.assertEqual(selected['settings'],original)
+            selected['settings']['general']['lots']=9
+            selected['settings']['cases'].append({'fixture':True})
+            self.assertEqual(record['settings'],original)
+            next_selected=library.own_selected(object(),owner,sid,sid,record['revision_hash'])
+            self.assertEqual(next_selected['settings'],original)
 
 if __name__=="__main__":unittest.main()

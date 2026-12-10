@@ -156,12 +156,26 @@ function renderStoredHistory(){
  $('storedChartStatus').textContent=r.bars.length+' cached daily observations · '+r.source.replaceAll('_',' ')+' · Not live';
  storedDrawingControls();
 }
+function storedDrawingReceipt(layout,identity,revision=null){
+ if(!layout||layout.instrument_id!==identity||!Number.isSafeInteger(layout.revision)||layout.revision<0||
+    (revision!==null&&layout.revision!==revision)||!Array.isArray(layout.drawings)||layout.drawings.length>32)return false;
+ return layout.drawings.every(d=>{
+  if(!d||!['horizontal','trendline'].includes(d.kind)||!Array.isArray(d.anchors)||
+     d.anchors.length!==(d.kind==='horizontal'?1:2))return false;
+  return d.anchors.every(a=>a&&Number.isSafeInteger(a.time_ms)&&a.time_ms>=946684800000&&a.time_ms<=4102444800000&&
+    typeof a.price==='number'&&Number.isFinite(a.price)&&a.price>0&&a.price<1e12)&&
+    (d.anchors.length===1||d.anchors[0].time_ms!==d.anchors[1].time_ms);
+ });
+}
+function storedDrawingFingerprint(drawings){
+ return JSON.stringify(drawings.map(d=>[d.kind,d.anchors.map(a=>[a.time_ms,a.price])]));
+}
 async function preloadStoredDrawings(r,gen,rev){
  if(!r.instrument?.id||!r.bars.length)return;
  try{
   const layout=await api('/api/workspace/charts/drawings/read',{instrument_id:r.instrument.id});
   if(gen!==epoch||rev!==researchRevision||researchData!==r)return;
-  if(layout.instrument_id!==r.instrument.id||!Array.isArray(layout.drawings))throw Error('Invalid chart layout scope');
+  if(!storedDrawingReceipt(layout,r.instrument.id))throw Error('Invalid chart layout scope');
   storedLayout=layout;
   $('storedDrawingStatus').textContent='Saved drawings loaded';renderStoredHistory();
  }catch(e){if(gen===epoch&&rev===researchRevision){$('storedDrawingStatus').textContent=e.message;storedDrawingControls();}}
@@ -173,12 +187,15 @@ $('storedGPU').onclick=()=>{if(!storedRenderer)return;storedRenderer.toggleGPU()
 $('storedSave').onclick=async()=>{
  if(!storedRenderer||!storedLayout||storedSaveBusy)return;
  const gen=epoch,rev=researchRevision,renderer=storedRenderer,layout=storedLayout;
+ const drawings=structuredClone(renderer.drawings),sent=storedDrawingFingerprint(drawings);
  storedSaveBusy=true;renderer.drawMode=null;renderer.anchor=null;storedDrawingControls();
  try{
-  const saved=await api('/api/workspace/charts/drawings/save',{instrument_id:layout.instrument_id,revision:layout.revision,drawings:renderer.drawings});
+  const saved=await api('/api/workspace/charts/drawings/save',{instrument_id:layout.instrument_id,revision:layout.revision,drawings});
   if(gen!==epoch||rev!==researchRevision||renderer!==storedRenderer)return;
-  if(saved.instrument_id!==layout.instrument_id||saved.revision!==layout.revision+1)throw Error('Invalid saved drawing revision');
-  storedLayout=saved;$('storedDrawingStatus').textContent='Drawings saved · revision '+saved.revision;
+  if(!storedDrawingReceipt(saved,layout.instrument_id,layout.revision+1)||storedDrawingFingerprint(saved.drawings)!==sent)
+   throw Error('Invalid saved drawing revision or content');
+  storedLayout=saved;$('storedDrawingStatus').textContent='Drawings saved · revision '+saved.revision+
+   (storedDrawingFingerprint(renderer.drawings)!==sent?' · Further local edits are unsaved':'');
  }catch(e){if(gen===epoch&&rev===researchRevision)$('storedDrawingStatus').textContent=e.message+' · Refresh instrument before retrying';}
  finally{if(gen===epoch&&rev===researchRevision){storedSaveBusy=false;storedDrawingControls();}}
 };
@@ -721,6 +738,7 @@ async function readRunChart(){
     ' · Data account '+(account||'Unavailable')+' · Saved completed spot candles, not live fills or worker heartbeat';
   if(!runChartRenderer)runChartRenderer=new DeskCandleChart($('advancedRunChart'));
   runChartRenderer.update({instrument:[r.instrument,'Paper checkpoint'],interval_seconds:60,run_checkpoint:true,
+    run_id:r.run_id,execution_mode:r.execution_mode,data_account_id:account,marker_source:r.marker_source,
     chart:{closed:r.bars,current:null,generation:r.run_id},markers:r.markers});
   const out=$('advancedRunMarkers');out.replaceChildren(node('h3','Paper model trade evidence'));
   if(r.execution_evidence&&r.execution_evidence.source==='paper_model_ledger')

@@ -1,4 +1,4 @@
-"""Commit existing Builder single-leg model orders via the existing reducer.
+"""Commit existing Builder single-leg and basket model orders via the existing reducer.
 Only simulated evidence; never dispatch or imply actual broker fills.
 """
 import json
@@ -16,9 +16,13 @@ MAX_ORDERS=1000
 
 def positive(value):
     if type(value) not in (int,float,str):raise ValueError("invalid model number")
-    try:n=Decimal(str(value))
+    raw=str(value)
+    if len(raw)>64:raise ValueError("invalid model number")
+    try:n=Decimal(raw)
     except InvalidOperation:raise ValueError("invalid model number") from None
-    if not n.is_finite() or n<=0:raise ValueError("invalid model number")
+    if (not n.is_finite() or n<=0 or n>Decimal("100000000000000")
+            or n.adjusted() < -12 or n.normalize().as_tuple().exponent < -12):
+        raise ValueError("invalid model number")
     return n
 
 def minute(day,clock):
@@ -80,7 +84,7 @@ def model_orders(run_id,snapshot,contracts,exchange):
     now=snapshot["now"];start=snapshot["execution_started_minute"]
     if type(now) is not int or type(start) is not int or not 0<start<=now or now//1440!=start//1440:
         raise ValueError("invalid model session")
-    catalog={}
+    catalog={};symbols=set();tokens=set()
     for item in contracts:
         expiry=item["expiry"];exp=date.fromisoformat(expiry)
         typ=item["option_type"];strike=positive(item["strike"]);lot=item["lot_size"]
@@ -91,7 +95,9 @@ def model_orders(run_id,snapshot,contracts,exchange):
                 or not re.fullmatch(r"[0-9]{1,20}",token)):
             raise ValueError("invalid contract identity")
         key=(expiry,typ,strike)
-        if key in catalog:raise ValueError("ambiguous contract")
+        if key in catalog or symbol in symbols or token in tokens:
+            raise ValueError("ambiguous contract")
+        symbols.add(symbol);tokens.add(token)
         catalog[key]={"data_provider":"groww","exchange":exchange,"segment":"FNO",
                       "groww_symbol":symbol,"exchange_token":token,"expiry":expiry,
                       "option_type":typ,"strike":format(strike.normalize(),"f"),
@@ -100,6 +106,7 @@ def model_orders(run_id,snapshot,contracts,exchange):
     if len(trades)>MAX_ORDERS:raise ValueError("strategy order capacity exceeded")
     result={};trade_ids=set()
     for t in model_legs(trades):
+        if len(result)>=MAX_ORDERS:raise ValueError("strategy order capacity exceeded")
         side=t["side"].split()[0];typ=t["option_type"]
         if side not in ("BUY","SELL") or t["side"].split()[1]!=typ:
             raise ValueError("unsupported model leg")
@@ -116,6 +123,9 @@ def model_orders(run_id,snapshot,contracts,exchange):
         if type(case) is not int or case<0:raise ValueError("invalid case identity")
         identity=[entry,case,side,contract["groww_symbol"],contract["expiry"]]
         if "basket_leg_index" in t:
+            basket_start=t["basket_entry_minute"]
+            if type(basket_start) is not int or not start<=basket_start<=entry:
+                raise ValueError("invalid basket lineage")
             identity.extend(["basket",t["basket_entry_minute"],t["basket_leg_index"]])
         key=json.dumps(identity,separators=(",",":"))
         if key in trade_ids:raise ValueError("ambiguous model trade")
@@ -123,6 +133,7 @@ def model_orders(run_id,snapshot,contracts,exchange):
         def add(phase,index,when,n,price,action):
             if type(when) is not int or not entry<=when<now or when//1440!=now//1440:
                 raise ValueError("unobserved model event")
+            if len(result)>=MAX_ORDERS:raise ValueError("strategy order capacity exceeded")
             rid=uuid5(run_id,key+":"+str(index))
             result[rid]={"contract":contract,"side":action,"quantity":quantity(n,lot),
                         "price":format(positive(price).normalize(),"f"),
@@ -134,7 +145,9 @@ def model_orders(run_id,snapshot,contracts,exchange):
         exited=0;index=0;previous=entry;marked=False
         for e in t["exit_details"]:
             if e.get("kind")=="mark":
-                if marked or not t["open"] or e["quantity"]!=qty-exited:
+                when=e.get("minute")
+                if (marked or not t["open"] or type(e.get("quantity")) is not int
+                        or e["quantity"]!=qty-exited or type(when) is not int or not previous<=when<now):
                     raise ValueError("invalid open model mark")
                 marked=True
                 continue

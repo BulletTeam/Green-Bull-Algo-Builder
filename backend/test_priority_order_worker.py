@@ -224,6 +224,37 @@ os._exit(0)
             self.assertEqual(w.metrics()['pending'],0)
             w.close()
 
+    def test_restart_does_not_accept_fill_totals_without_evidence(self):
+        import hashlib
+        import json
+        with tempfile.TemporaryDirectory() as directory:
+            w=self.worker(journal_dir=directory)
+            i=self.intent()
+            w.submit(i);w.start();self.drain(w)
+            with w.journal.db as conn:
+                raw,=conn.execute("SELECT snapshot FROM orders").fetchone()
+                forged=dict(json.loads(raw),filled_quantity=1,filled_notional="100")
+                conn.execute("UPDATE orders SET snapshot=?",(json.dumps(forged),))
+            w.close()
+            db=Path(directory)/"simulation.db"
+            before=hashlib.sha256(db.read_bytes()).digest()
+            with self.assertRaisesRegex(ValueError,"journal fill evidence mismatch"):
+                self.worker(journal_dir=directory)
+            self.assertEqual(hashlib.sha256(db.read_bytes()).digest(),before)
+
+    def test_clock_loss_blocks_one_intent_without_worker_death(self):
+        ticks=iter([1000,None,2000,3000,4000])
+        def clock():
+            val=next(ticks)
+            if val is None:raise OSError("fixture clock missing")
+            return val
+        w=self.worker(clock=clock)
+        first,second=self.intent(),self.intent()
+        w.submit(first);w.start();self.drain(w)
+        self.assertEqual(w.status(first.request_id)["reason"],"simulation_clock_unavailable")
+        w.submit(second);self.drain(w)
+        self.assertEqual(w.status(second.request_id)["state"],"simulated_accepted")
+
     def test_journal_failure_blocks_new_changes(self):
         with tempfile.TemporaryDirectory() as directory:
             w=self.worker(journal_dir=directory)
@@ -236,5 +267,27 @@ os._exit(0)
             with self.assertRaisesRegex(ValueError,'unavailable'):w.submit(self.intent())
             w.close()
 
+
+
+class ObservationRiskIsolationTests(unittest.TestCase):
+    def test_observation_snapshot_cannot_clear_emergency_latch(self):
+        from observation_candles import ObservationCandles
+        start=1796200000000
+        candle=ObservationCandles('fixture','nse_cm','2885',60,
+                                  session_bounds=lambda _: (start,start+600000))
+        owner,account=uuid4(),uuid4()
+        worker=PriorityOrderWorker(owner,account,max_quantity=10,max_gross='1000',clock=lambda:1000000000)
+        self.addCleanup(worker.close)
+        worker.emergency_stop()
+        for offset,price in ((1,'100'),(61000,'80'),(181000,'130')):
+            candle.push(dict(source='fixture',segment='nse_cm',token='2885',
+                             broker_time_ms=start+offset,ltp=price,execution_eligible=False))
+            observation=candle.snapshot()
+            self.assertFalse(observation['execution_eligible'])
+            self.assertTrue(worker.metrics()['emergency_latched'])
+        self.assertEqual(candle.snapshot()['unobserved_buckets_before'],1)
+        intent=Intent(owner,account,uuid4(),'TEST','NSE','buy',2,'100')
+        with self.assertRaisesRegex(ValueError,'unavailable'):
+            worker.submit(replace(intent,priority=0))
 
 if __name__=='__main__':unittest.main()

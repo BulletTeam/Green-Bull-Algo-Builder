@@ -282,7 +282,30 @@ def report(plan):
         "observations":len(plan["observations"]),"instruments_with_history":len({r["isin" if financial else "instrument_id"] for r in plan["observations"]}),
         "start":plan.get("start"),"end":plan.get("end"),"source":"normalized Yahoo/NSE financial archives" if financial else "stored SQLite NSE catalog / Yahoo OHLCV","live":False}
 
+def _verify_financial_import_scope(plan):
+    error="Invalid financial import scope"
+    keys={"version","kind","instruments","start","end","observations"}
+    if set(plan)!=keys or type(plan["version"]) is not int or plan["version"]!=1:
+        raise ValueError(error)
+    instruments,observations=plan["instruments"],plan["observations"]
+    if (not isinstance(instruments,list) or not 1<=len(instruments)<=MAX_ISINS
+            or not isinstance(observations,list) or not 1<=len(observations)<=financial_facts.MAX_FACTS):
+        raise ValueError(error)
+    try:
+        selected={isin_valid(i) for i in instruments}
+        start,end=iso_day(plan["start"]),iso_day(plan["end"])
+        if len(selected)!=len(instruments) or not 0<=(end-start).days<MAX_DAYS or end>dt.datetime.now(IST).date():
+            raise ValueError(error)
+        for row in observations:
+            if (not isinstance(row,dict) or row.get("isin") not in selected
+                    or not start<=iso_day(row.get("period"))<=end):
+                raise ValueError(error)
+    except (TypeError,ValueError) as exc:
+        raise ValueError(error) from exc
+
+
 def apply_plan(pool,plan,expected):
+    if plan.get("kind")=="financial":_verify_financial_import_scope(plan)
     r=report(plan)
     if expected!=r["sha256"]:raise ValueError("Plan changed or confirmation mismatch")
     if pool.service!="ingest":raise ValueError("Ingest pool required")
@@ -926,15 +949,15 @@ class MarketMixin:
         members,_=selection('stock',[body['member']],None)
         through=financial_facts.financial_cutoff(body['through_day'])['through'] if 'through_day' in body else None
         if 'through_day' in body and through is None:raise ValueError('invalid financial cutoff')
-        data=self.instrument_research(token,members[0],through_day=through)
+        # One market snapshot supplies both the bars and their financial evidence.
+        # A concurrent ingest must not splice later facts into an earlier read.
+        data=self.instrument_research(token,members[0],through_day=through,include_financial_history=True)
         if data['instrument'] is None:raise Denied('not_found')
-        with self.market_reader.transaction() as c:
-            c.exec_driver_sql('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')
-            sample=financial_facts.research_history(c,uuid.UUID(data['instrument']['id']),through_day=through)
+        sample=data['financial_history']
         report=financial_history(data['bars'],sample['facts'])
         with self.identity.transaction() as c:self.principal(c,token)
         return seal(dict(exchange=data['exchange'],symbol=data['symbol'],instrument=data['instrument'],report=report,
-                         truncated=sample['truncated'],per_metric_limit=sample['per_metric_limit'],snapshot_atomic=False,
+                         truncated=sample['truncated'],per_metric_limit=sample['per_metric_limit'],snapshot_atomic=True,
                          through_day=through.isoformat() if through else None))
 
     def lab_transaction_cost(self,token,body):

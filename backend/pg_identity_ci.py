@@ -75,6 +75,49 @@ def exercise(pools):
         assert login(d,"bob").status_code==200
         assert d.get("/api/admin/users").status_code==403
         assert d.post("/api/admin/reactivate",json={"username":"alice"}).status_code==403
+        # Effective server capabilities, not APK or broker certification.
+        profile="/api/workspace/profile/sharing"
+        prefs="/api/workspace/notifications/preferences"
+        caps=a.get("/api/admin/features")
+        assert caps.status_code==200,caps.text
+        methods=caps.json()
+        assert methods["community"] is True and methods["blind_research"] is True
+        assert methods["execution_eligible"] is False and methods["android_delivery"]=="unverified_device"
+        for visitor in (b,d):
+            assert visitor.get("/api/admin/features").status_code in (401,403)
+        assert d.post("/api/admin/announcements/create",json={
+            "message":"disposable fixture", "severity":"info", "expires_hours":1}).status_code==403
+        assert d.post("/api/admin/gb-ai/blind-research",json={"before":None}).status_code==403
+        assert d.post(profile+"/grant",json={"recipient":"owner","categories":["password_hash"],"revision":0}).status_code==400
+        assert d.post(profile+"/toggle",json={"enabled":True,"revision":0,"owner_id":owner["uid"]}).status_code==400
+        if methods["profile_sharing"]=="schema_unavailable":
+            assert d.get(profile).json()=={"error":"profile_sharing_unavailable"}
+            assert d.post(profile+"/toggle",json={"enabled":True,"revision":0}).status_code==503
+        else:
+            assert d.get(profile).status_code==200
+        if methods["notification_settings"]=="schema_unavailable":
+            assert d.get(prefs).json()=={"error":"notification_settings_unavailable"}
+        else:
+            assert d.post(prefs+"/save",json={"category":"market","enabled":False}).status_code==200
+            assert all(x["enabled"] for x in a.get(prefs).json()["categories"])
+            assert any(x=={"category":"market","enabled":False} for x in d.get(prefs).json()["categories"])
+            quiet="/api/workspace/notifications/quiet-hours/save"
+            assert d.post(quiet,json={"start_minute":23*60,"end_minute":5*60}).status_code==200
+            assert a.get(prefs).json()["quiet_hours"] is None
+            assert d.get(prefs).json()["critical_always_delivered"] is True
+            created=a.post("/api/admin/announcements/create",json={
+                "message":"disposable fixture","severity":"info","expires_hours":1})
+            assert created.status_code==200,created.text
+            aid=created.json()["id"]
+            assert aid in [i["id"] for i in d.get("/api/announcements").json()["items"]]
+            assert d.post("/api/admin/announcements/withdraw",json={"announcement_id":aid}).status_code==403
+            assert a.post("/api/admin/announcements/withdraw",json={"announcement_id":aid}).status_code==200
+            assert aid not in [i["id"] for i in d.get("/api/announcements").json()["items"]]
+
+            # Leave the browser's independent Bob preference fixture at defaults.
+            assert d.post(prefs+"/save",json={"category":"market","enabled":True}).status_code==200
+            assert d.post(quiet,json={"start_minute":None,"end_minute":None}).json()=={"quiet_hours":None}
+
         print("ADMIN HTTP PASS: owner account listing/reactivation, old session denied, secure panel assets",flush=True)
         assert a.get("/api/meta").status_code==404
         assert a.get("/api/pm/status").status_code==404

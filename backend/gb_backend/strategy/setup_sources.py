@@ -62,11 +62,22 @@ def session_sources(engine, data, timeframe, params, available):
     np=engine.np
     sources,bars=engine.compute_sources(data,timeframe,params)
     selected={key:sources[key] for key in available}
-    if not np.isfinite(data.v).all():
-        for key in VOLUME & available:
-            selected[key]=np.full(bars.n,np.nan)
-    elif "vwap" in selected:
-        # The Builder uses typical-price fallback when cumulative volume is
-        # zero. For observed-volume research that fallback is unavailable.
-        selected["vwap"]=np.where(np.cumsum(bars.v)>0,selected["vwap"],np.nan)
+    # get_bars uses reduceat: any missing constituent minute propagates
+    # to the aggregate. Do not discard earlier or later independent bars.
+    valid=np.isfinite(bars.v)&(bars.v>=0)
+    if "volume" in selected:
+        selected["volume"]=np.where(valid,selected["volume"],np.nan)
+    for key in ("volsma","rvol"):
+        if key in selected:
+            width=params["vol"]["len"]
+            ready=np.zeros(bars.n,dtype=bool)
+            if bars.n>=width:
+                ready[width-1:]=np.lib.stride_tricks.sliding_window_view(valid,width).all(axis=1)
+            selected[key]=np.where(ready&np.isfinite(selected[key]),selected[key],np.nan)
+    if "vwap" in selected:
+        # Session VWAP cannot recover after a missing constituent, unlike
+        # finite-window indicators. Never expose the zero-volume fallback.
+        prefix=np.logical_and.accumulate(valid)
+        total=np.cumsum(np.where(valid,bars.v,0))
+        selected["vwap"]=np.where(prefix&(total>0)&np.isfinite(selected["vwap"]),selected["vwap"],np.nan)
     return selected,bars

@@ -7,7 +7,8 @@ const DESK_CHART_TIMEFRAMES=[60,180,300,900,1800,3600];
 const DESK_DAY_MS=86400000,DESK_IST_MS=19800000;
 function deskSession(b){
  const day=Math.floor((b.t+DESK_IST_MS)/DESK_DAY_MS)*DESK_DAY_MS-DESK_IST_MS;
- if(Number.isSafeInteger(b.sessionStart)&&Number.isSafeInteger(b.sessionEnd)&&
+ if(b.calendarKnown===true&&Number.isSafeInteger(b.sessionStart)&&Number.isSafeInteger(b.sessionEnd)&&
+    b.sessionStart%60000===0&&b.sessionEnd%60000===0&&
     day<=b.sessionStart&&b.sessionStart<=b.t&&b.t<b.sessionEnd&&b.sessionEnd<=day+DESK_DAY_MS)
   return {start:b.sessionStart,end:b.sessionEnd,kind:'reviewed'};
  if(b.calendarKnown===true)return {start:b.t,end:b.t+60000,kind:'outside_reviewed_grid'};
@@ -15,7 +16,7 @@ function deskSession(b){
  return {start:b.t<nominal?day:nominal,end:b.t<nominal?nominal:day+DESK_DAY_MS,kind:'nominal_unknown'};
 }
 function deskVolume(value){
- if(value===null||value===undefined||value==='')return null;
+ if(typeof value!=='number'&&typeof value!=='string')return null;
  if(typeof value==='number'&&!Number.isSafeInteger(value))return null;
  const s=String(value);if(!/^[0-9]{1,19}$/.test(s))return null;
  return BigInt(s).toString();
@@ -40,37 +41,60 @@ function aggregateDeskMinutes(minutes,interval){
 function prepareDeskTimeframes(previous,cache,minutes,sameIdentity){
  const next=new Map();
  let prefix=0;
- if(sameIdentity&&previous?.length&&minutes[0].t===previous[0].t){
+ if(sameIdentity&&previous?.length&&minutes.length&&minutes[0].t===previous[0].t){
   while(prefix<previous.length&&prefix<minutes.length&&JSON.stringify(previous[prefix])===JSON.stringify(minutes[prefix]))prefix++;
  }
  for(const tf of DESK_CHART_TIMEFRAMES){
   const prior=cache.get(tf);
   if(prefix===minutes.length&&prefix===previous?.length&&prior){next.set(tf,prior);continue;}
   if(prefix>0&&prior){
-   // Recalculate only from the earliest affected bucket (including its
-   // unchanged prefix members), retaining older immutable display buckets.
-   const affected=minutes[Math.min(prefix,minutes.length-1)],session=deskSession(affected),step=tf*1000;
-   const bucket=session.start+Math.floor((affected.t-session.start)/step)*step;
-   const split=minutes.findIndex(b=>b.t>=bucket);
-   if(split>=0){next.set(tf,[...prior.filter(b=>b.t<bucket),...aggregateDeskMinutes(minutes.slice(split),tf)]);continue;}
+   // With a corrected session grid the old and new bucket starts can differ.
+   // A changed minute cannot join a bucket starting more than tf-1 minutes
+   // before it. Preserve only complete groups of rows preceding that bound.
+   const firstChanged=Math.min(previous[prefix]?.t??Infinity,minutes[prefix]?.t??Infinity);
+   const earliestPossible=firstChanged-(tf*1000-60000);
+   const affected=prior.findIndex(b=>b.lastMinute>=earliestPossible);
+   const stable=affected<0?prior:prior.slice(0,affected);
+   const lastStable=stable.at(-1)?.lastMinute??-Infinity;
+   const split=minutes.findIndex(b=>b.t>lastStable);
+   next.set(tf,[...stable,...aggregateDeskMinutes(split<0?[]:minutes.slice(split),tf)]);
+   continue;
   }
   next.set(tf,aggregateDeskMinutes(minutes,tf));
  }
  return next;
 }
+function deskPrice(value){
+ return typeof value==='number'||(typeof value==='string'&&/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(value))
+  ?Number(value):NaN;
+}
 function deskDecodeBars(rows,step){
- if(!Array.isArray(rows)||rows.length>1001)return null;
+ if(!Array.isArray(rows)||rows.length>1001||!Number.isSafeInteger(step)||step<=0)return null;
  let previous=-1;
  const out=[];
  for(const b of rows){
-  const t=Number(b.start_ms),o=Number(b.open),h=Number(b.high),l=Number(b.low),c=Number(b.close);
-  if(![t,o,h,l,c].every(Number.isFinite)||!Number.isSafeInteger(t)||t%step!==0||
+  if(!b||typeof b!=='object'||Array.isArray(b))return null;
+  const t=typeof b.start_ms==='number'?b.start_ms:typeof b.start_ms==='string'&&/^\d+$/.test(b.start_ms)?Number(b.start_ms):NaN;
+  const o=deskPrice(b.open),h=deskPrice(b.high),l=deskPrice(b.low),c=deskPrice(b.close);
+  if(![t,o,h,l,c].every(Number.isFinite)||!Number.isSafeInteger(t)||t<0||t>8640000000000000||t%step!==0||
     l<=0||l>Math.min(o,c)||h<Math.max(o,c)||t<=previous)return null;
   previous=t;
   out.push({t,o,h,l,c,v:deskVolume(b.volume),sessionStart:b.session_start_ms??null,
             sessionEnd:b.session_end_ms??null,calendarKnown:b.calendar_known===true});
  }
  return out;
+}
+function deskRunMarkers(result){
+ if(result.run_checkpoint!==true||!Array.isArray(result.markers))return [];
+ const mode=result.execution_mode,source=result.marker_source;
+ const allowed=mode==='live'&&source==='groww_order_trade_observation'?source:
+  mode==='paper'&&source==='paper_model_ledger'?source:
+  mode==='paper'&&source==='legacy_model_snapshot'?'paper_model':null;
+ if(allowed===null)return [];
+ return result.markers.filter(m=>m&&m.source===allowed&&['entry','partial','exit'].includes(m.kind)&&
+  Number.isSafeInteger(m.time_ms)&&m.time_ms>=0&&m.time_ms<=8640000000000000&&Number.isSafeInteger(m.quantity)&&m.quantity>0&&
+  typeof m.contract_label==='string'&&m.contract_label.trim().length>0&&m.contract_label.length<=100&&
+  Number.isFinite(deskPrice(m.premium))&&deskPrice(m.premium)>0).slice(0,400);
 }
 class DeskCandleChart {
  constructor(host){
@@ -88,6 +112,7 @@ class DeskCandleChart {
   this.masterMinutes=null;this.masterIdentity=null;this.displayInterval=null;this.minuteMode=false;
   this.timeframeCache=new Map();this.masterSignature=null;this.fullBars=null;
   this.replayAt=null;this.replayTimer=null;this.replaySource=null;this.disposed=false;
+  this.inputSignature=null;this.replayChanged=false;
   this.undoStack=[];this.redoStack=[];this.viewFrame=null;this.resizeObserver=null;
   this.renderSamples=[];this.lastSourceRevision=null;
   this.stored=false;this.sma=[];this.drawings=[];this.drawMode=null;this.anchor=null;this.projectAnchor=null;
@@ -138,14 +163,14 @@ class DeskCandleChart {
   this.stored=true;this.minuteMode=false;
   const day=b=>Date.parse(b.day+'T00:00:00Z');
   this.sma=(result.chart_sma||[]).map(b=>({t:day(b),sma20:b.sma20,sma50:b.sma50}));
-  this.update({instrument:[result.exchange,result.symbol],interval_seconds:86400,stored_history:true,
+  this.update({instrument:[result.exchange,result.symbol],interval_seconds:86400,stored_history:true,evidence_sha256:result.evidence_sha256,
    chart:{generation:result.instrument.id,closed:result.bars.map(b=>({...b,start_ms:day(b)})),current:null}});
  }
  updateStoredMinutes(result){
   if(result?.exchange!=='INDEX'||result?.timeframe!=='intraday'||result?.live!==false||
      result?.execution_eligible!==false||!Array.isArray(result.chart_minutes)){this.clearData();return;}
   this.stored=true;this.enableMinuteTimeframes(this.displayInterval||60);this.sma=[];
-  this.update({instrument:['INDEX',result.symbol,result.source],interval_seconds:60,stored_history:true,
+  this.update({instrument:['INDEX',result.symbol,result.source],interval_seconds:60,stored_history:true,evidence_sha256:result.evidence_sha256,
    chart:{generation:result.symbol+':'+result.source,closed:result.chart_minutes,current:null}});
  }
  setDrawings(drawings,{record=false}={}){
@@ -208,6 +233,7 @@ class DeskCandleChart {
  startReplay(){
   if(!this.stored||this.replaySource)return;
   const rows=this.masterMinutes||this.fullBars;if(!rows?.length)return;
+  this.replayChanged=false;
   this.replaySource=rows;this.replayAt=0;this.seekReplay(0);
  }
  seekReplay(index){
@@ -299,25 +325,35 @@ class DeskCandleChart {
   if(immediate||signature!==this.signature){this.signature=signature;this.scheduleRender(immediate||changed);}
  }
  dispose(){
+  if(this.disposed)return;
   this.clearData();this.disposed=true;this.resizeObserver?.disconnect();this.resizeObserver=null;
   this.host.classList.remove('gb-chart-expanded');
   if(this.viewFrame!==null){cancelAnimationFrame(this.viewFrame);this.viewFrame=null;}
   if(this.gpu){const {gl,canvas}=this.gpu;this.gpu=null;canvas.remove();gl.getExtension('WEBGL_lose_context')?.loseContext();}
+  for(const el of [this.toolbar,this.info,this.plot,this.measurements])el.remove();
  }
  clearData(){
   this.endReplay({restore:false});this.bars=[];this.markers=[];this.projectAnchor=null;
   this.masterMinutes=null;this.masterIdentity=null;this.masterSignature=null;this.timeframeCache.clear();this.fullBars=null;
-  this.signature=null;this.identity='';this.render();
+  this.signature=null;this.inputSignature=null;this.replayChanged=false;this.identity='';this.render();
  }
  update(result){
+  if(this.disposed)return;
+  if(!result){this.clearData();return;}
   const data=result.chart,step=Number(result.interval_seconds)*1000;
-  this.markers=[];
   if(!data||!Array.isArray(data.closed)||(!data.current&&result.run_checkpoint!==true&&result.stored_history!==true)||!([60000,300000,900000,3600000].includes(step)||(result.stored_history===true&&step===86400000))){this.clearData();return;}
-  const id=JSON.stringify([result.instrument,result.interval_seconds,data.generation]);
+  const id=JSON.stringify([result.instrument,result.interval_seconds,data.generation,
+   result.run_checkpoint===true?[result.run_id,result.execution_mode,result.data_account_id,result.execution_account_id]:null]);
   const oldLast=this.bars.at(-1)?.t;
   const bars=deskDecodeBars([...data.closed,...(data.current?[data.current]:[])],step);
   if(!bars?.length){this.clearData();return;}
-  this.endReplay({restore:false});
+  const stored=result.stored_history===true;
+  const inputSignature=stored?JSON.stringify([id,bars,this.sma,result.evidence_sha256??null]):null;
+  if(stored&&this.replaySource&&inputSignature===this.inputSignature)return;
+  this.replayChanged=stored&&(Boolean(this.replaySource)||this.replayChanged&&inputSignature===this.inputSignature);
+  this.inputSignature=inputSignature;this.stored=stored;
+  if(!stored)this.sma=[];
+  this.markers=[];this.endReplay({restore:false});
   if(this.minuteMode&&step===60000&&result.run_checkpoint!==true){
    const signature=JSON.stringify([id,bars]);
    if(signature!==this.masterSignature){
@@ -334,12 +370,9 @@ class DeskCandleChart {
   const changedIdentity=id!==this.identity;
   if(changedIdentity){this.identity=id;this.offset=0;this.hover=null;}
   else if(this.offset>0&&oldLast!==undefined)this.offset+=Math.max(0,Math.round((bars.at(-1).t-oldLast)/step));
-  if(result.run_checkpoint===true&&Array.isArray(result.markers)){
-   const actual=result.execution_mode==='live'&&result.marker_source==='groww_order_trade_observation';
-   this.markers=result.markers.filter(m=>(actual?m.source==='groww_order_trade_observation':['paper_model','paper_model_ledger'].includes(m.source))&&['entry','partial','exit'].includes(m.kind)&&Number.isSafeInteger(m.time_ms)).slice(0,400);
-  }
+  this.markers=deskRunMarkers(result);
   this.step=step;this.bars=bars;this.instrument=result.instrument;this.totalSlots=Math.round((bars.at(-1).t-bars[0].t)/step)+1;this.clamp();
-  const signature=JSON.stringify([id,bars,this.markers]);
+  const signature=JSON.stringify([id,bars,this.markers,this.inputSignature,this.replayChanged]);
   if(signature!==this.signature){this.signature=signature;this.scheduleRender(changedIdentity);}
  }
  drawingMeasurements(){
@@ -368,7 +401,7 @@ class DeskCandleChart {
   const bars=this.bars.filter(b=>b.t>=start&&b.t<=end),slot=(right-left)/this.count;this.slot=slot;
   const price=v=>v.toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:4});
   const time=t=>this.stored&&this.step===86400000?new Date(t).toISOString().slice(0,10):this.timeFormat.format(new Date(t));
-  const info=b=>this.info.textContent=(this.instrument||[]).join(' · ')+' | O '+price(b.o)+'  H '+price(b.h)+'  L '+price(b.l)+'  C '+price(b.c)+(this.stored?' · Stored '+(this.step===86400000?'daily':'minute-derived')+' OHLC · Not live':' · Observed OHLC')+(this.minuteMode&&this.masterMinutes?' · '+(this.step/60000)+'m · '+(b.coverageComplete?'Reviewed grid observed':'Incomplete / unverified'):'')+(b.v!==null&&b.v!==undefined?' · V '+b.v:'')+(this.replaySource?' · Replay':'');
+  const info=b=>this.info.textContent=(this.instrument||[]).join(' · ')+' | O '+price(b.o)+'  H '+price(b.h)+'  L '+price(b.l)+'  C '+price(b.c)+(this.stored?' · Stored '+(this.step===86400000?'daily':'minute-derived')+' OHLC · Not live':' · Observed OHLC')+(this.minuteMode&&this.masterMinutes?' · '+(this.step/60000)+'m · '+(b.coverageComplete?'Reviewed grid observed':'Incomplete / unverified'):'')+(b.v!==null&&b.v!==undefined?' · V '+b.v:'')+(this.replaySource?' · Replay':this.replayChanged?' · Replay ended: stored evidence changed':'');
   info(last);
   const viewBox='0 0 '+w+' '+h;if(svg.getAttribute('viewBox')!==viewBox)svg.setAttribute('viewBox',viewBox);
   const used=new Set();let ordinal=0,previous=null;

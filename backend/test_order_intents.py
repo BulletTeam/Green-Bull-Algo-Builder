@@ -119,6 +119,7 @@ class LiveInitialCaseBindingTests(unittest.TestCase):
                                            contract=self.contract,signal_minute=555)})
         self.row=dict(execution_account_id=self.account,strategy_id=self.strategy,strategy_revision=self.revision,
             instrument="N50",execution_mode="live",status="interrupted",stop_requested=True,
+            route_binding={"providers":{"execution_account_id":"groww"}},
             snapshot=dict(source="live_observation_only",_confirmed_case_binding=self.binding))
 
     def test_live_scope_reads_only_pinned_case_owner_and_revision(self):

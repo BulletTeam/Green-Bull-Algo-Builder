@@ -82,6 +82,30 @@ class BasketValuationTests(unittest.TestCase):
         self.assertEqual(result["legs"][0]["close"],"105")
         self.assertNotIn("gross",result)
 
+    def test_paper_and_live_markers_never_share_execution_identity(self):
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from uuid import uuid4
+        from gb_backend.workspace.trading import TradingMixin
+        owner,run,primary,backup,execution=[uuid4() for _ in range(5)]
+        host=SimpleNamespace(workspace=lambda token:nullcontext((None,owner)))
+        marker=dict(kind='partial',time_ms=self.bars[0]['start_ms'],premium='105',quantity=2)
+        route=dict(source_role='backup',data_account_id=str(primary),
+                   backup_account_id=str(backup),execution_account_id=str(execution))
+        for mode in ('paper','live'):
+            with self.subTest(mode=mode):
+                evidence=dict(run_id=str(run),execution_mode=mode,route_binding=route,
+                              markers=[dict(marker,source='paper_model_ledger' if mode=='paper'
+                                            else 'groww_order_trade_observation')],
+                              execution_evidence={'account_id':str(execution)})
+                with patch('pg_paper_checkpoints.read_chart',return_value=evidence):
+                    result=TradingMixin.bound_paper_chart(host,'token',{'run_id':str(run)})
+                self.assertEqual(result['data_account_id'],str(backup))
+                self.assertEqual(result['execution_account_id'],str(execution))
+                self.assertEqual(result['markers'],evidence['markers'])
+                self.assertEqual(result['markers_simulated'],mode=='paper')
+                self.assertFalse(result['live_orders_enabled'])
 
 class SharedRunMonitorTests(unittest.TestCase):
     def test_missing_and_pending_evidence_is_not_complete_pnl(self):

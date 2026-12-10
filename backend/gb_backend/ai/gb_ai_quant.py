@@ -2,8 +2,22 @@
 
 Observation-based, never annualized or used as an execution signal.
 """
-from decimal import Decimal as D, localcontext
-from instrument_research import summarize
+from decimal import Context, Decimal as D, InvalidOperation, ROUND_HALF_EVEN, localcontext
+from .instrument_research import summarize
+
+CALC_CONTEXT=Context(prec=40,rounding=ROUND_HALF_EVEN,Emin=-6000,Emax=6000)
+MIN_PRICE=D('0.00000001')
+MAX_PRICE=D('1e12')
+
+
+def _price(v):
+    try:
+        amount=v if isinstance(v,D) else D(str(v))
+    except (InvalidOperation,ValueError,TypeError):
+        raise ValueError('invalid evidenced price') from None
+    if not amount.is_finite() or not MIN_PRICE<=amount<MAX_PRICE:
+        raise ValueError('invalid evidenced price')
+    return amount
 
 
 def _mean(x):
@@ -16,17 +30,23 @@ def _variance(x):
 
 
 def _fmt(x):
-    return None if x is None else format(x.quantize(D('0.0001')), 'f')
+    return None if x is None or not x.is_finite() or abs(x)>D('1e27') else format(x.quantize(D('0.0001')), 'f')
 
 
 def features(rows):
-    summarize(rows)
+    if not isinstance(rows,(list,tuple)) or len(rows)>120:
+        raise ValueError('invalid observation history')
+    try:
+        prices=[tuple(_price(r[k]) for k in ('open','high','low','close')) for r in rows]
+        with localcontext(CALC_CONTEXT):
+            summarize(rows)
+    except (KeyError,TypeError):
+        raise ValueError('invalid observation history') from None
     result = dict(variance_ratio5_60=None, trend90_r2=None,
                   trend90_log_slope_pct=None, true_range_ratio10_50=None,
                   contracting_ranges30=None, downside_deviation60_pct=None)
-    with localcontext() as ctx:
-        ctx.prec = 40
-        c = [D(str(r['close'])) for r in rows]
+    with localcontext(CALC_CONTEXT):
+        c=[r[3] for r in prices]
         n = len(c)
         if n >= 61:
             # v4 variance_ratio: overlapping q-step log returns / q * 1-step variance.
@@ -48,12 +68,12 @@ def features(rows):
             syy = sum((v-ym)**2 for v in y)
             sxy = sum(a*(b-ym) for a,b in zip(x,y))
             if syy > D('1e-18'):
-                result['trend90_r2'] = _fmt(sxy*sxy/(sxx*syy))
+                result['trend90_r2'] = _fmt(min(D(1),max(D(0),sxy*sxy/(sxx*syy))))
                 result['trend90_log_slope_pct'] = _fmt(100*sxy/sxx)
         if n >= 60:
             # v4 vcp_squeeze: simple average true ranges and three ten-observation ranges.
-            h = [D(str(r['high'])) for r in rows]
-            l = [D(str(r['low'])) for r in rows]
+            h=[r[1] for r in prices]
+            l=[r[2] for r in prices]
             tr = [max(h[i]-l[i],abs(h[i]-c[i-1]),abs(l[i]-c[i-1])) for i in range(1,n)]
             baseline = _mean(tr[-50:])
             if baseline > 0:
@@ -65,17 +85,27 @@ def features(rows):
 
 def cost_sensitivity(periods):
     """Same frozen signals and open prices, alternate illustrative round-trip costs."""
-    out = []
-    with localcontext() as ctx:
-        ctx.prec = 40
+    if not isinstance(periods,(tuple,list)) or len(periods)>190:
+        raise ValueError('invalid historical cost sample')
+    if not periods:
+        return []
+    resolved=[]
+    for row in periods:
+        if not isinstance(row,(list,tuple)) or len(row)!=3 or type(row[0]) is not bool:
+            raise ValueError('invalid historical cost factor')
+        resolved.append((row[0],_price(row[1]),_price(row[2])))
+    out=[]
+    with localcontext(CALC_CONTEXT):
         for bps in (0,10,25,50):
             cost = D(bps)/10000
             rule = benchmark = D(1)
-            for active,entry,exit_ in periods:
+            for active,entry,exit_ in resolved:
                 factor = exit_*(1-cost)/(entry*(1+cost))
                 benchmark *= factor
                 if active:
                     rule *= factor
+                if max(rule,benchmark)>D('1e18'):
+                    raise ValueError('sensitivity magnitude outside display bounds')
             out.append(dict(cost_bps_per_side=bps,rule_return_pct=_fmt(100*(rule-1)),
                             benchmark_return_pct=_fmt(100*(benchmark-1))))
     return out

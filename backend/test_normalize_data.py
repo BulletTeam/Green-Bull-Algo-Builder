@@ -26,6 +26,43 @@ class Tests(unittest.TestCase):
         self.assertEqual(m.asof(self.c,'I','income_stmt','2026-12-01'),[])
         self.assertEqual(m.asof(self.c,'I','income_stmt','2026-12-02')[0][2],100)
         self.assertEqual(m.asof(self.c,'I','income_stmt','2026-12-04')[0][2],120)
+    def test_filing_and_info_use_ist_acquisition_day(self):
+        observed="2025-05-20T20:00:00+00:00"
+        payload=json.loads(self.statement())
+        payload["filings"]=[dict(period="2025-03-31",published_day="2025-05-21")]
+        rows=list(m.financial_rows("I","income_stmt",observed,json.dumps(payload),"a"))
+        self.assertEqual(rows[0][9],"2025-05-21")
+        info=list(m.financial_rows("I","info",observed,'{"trailingPE":12}',"b"))
+        self.assertEqual(info[0][3],"2025-05-21")
+        with self.assertRaisesRegex(ValueError,"filing outside observation bounds"):
+            list(m.financial_rows("I","income_stmt","2025-05-21T01:00:00+10:00",json.dumps(payload),"c"))
+
+    def test_asof_orders_acquisitions_across_explicit_offsets(self):
+        self.put("2025-05-20T20:00:00+00:00",100,"a","2025-05-20")
+        self.put("2025-05-21T01:00:00+03:00",120,"b","2025-05-20")
+        self.put("2025-05-21T01:00:00-08:00",140,"c","2025-05-20")
+        self.assertEqual(m.asof(self.c,"I","income_stmt","2025-05-21"),[])
+        (row,)=m.asof(self.c,"I","income_stmt","2025-05-22")
+        self.assertEqual(row[2],140)
+        self.assertEqual(row[4],"2025-05-21T01:00:00-08:00")
+
+    def test_ist_midnight_keeps_next_day_revision_out_of_prior_cutoff(self):
+        before="2025-05-20T18:29:59.999999+00:00"
+        midnight="2025-05-20T18:30:00+00:00"
+        self.assertTrue(self.put(before,100,"prior","2025-05-20"))
+        self.assertTrue(self.put(midnight,125,"revision","2025-05-20"))
+        (prior,)=m.asof(self.c,"I","income_stmt","2025-05-21")
+        (later,)=m.asof(self.c,"I","income_stmt","2025-05-22")
+        self.assertEqual((prior[2],prior[4]),(100,before))
+        self.assertEqual((later[2],later[4]),(125,midnight))
+        self.assertEqual(self.c.execute("SELECT count(*) FROM facts").fetchone()[0],2)
+
+    def test_ownership_cannot_claim_filing_after_acquisition(self):
+        row=("f","I","2025-03-31","2025-05-22",60,None,"2025-05-20T20:00:00+00:00",None)
+        with self.assertRaisesRegex(ValueError,"ownership filing outside observation bounds"):
+            list(m.ownership_rows(row,"digest"))
+        self.assertEqual(list(m.ownership_rows(row[:3]+(None,)+row[4:],"digest"))[0][9],None)
+
     def test_bad_shape(self):
         rows=m.financial_rows('I','income_stmt','2026-12-01','{}','a')
         self.assertFalse(m.store(self.c,'yahoo','x','a',rows))
@@ -83,6 +120,50 @@ class Tests(unittest.TestCase):
         self.c.execute('INSERT INTO facts VALUES (?,?,?,?,?,?,?,?,?,?,?)',row[:7]+(61,)+row[8:10]+('b'*64,))
         with self.assertRaisesRegex(ValueError,'Conflicting financial observations'):
             read()
+
+class FinancialWriteEvidence(unittest.TestCase):
+    def fact(self, **fields):
+        return dict(dict(isin="INE000A01001",source="yahoo",dataset="income_stmt",metric="Net Income",
+                         period="2025-03-31",published_day="2025-05-01",
+                         observed_at="2025-05-01T17:00:00+05:30",version="a"*64,value="0",unit=None),
+                    **fields)
+
+    def assert_not_written(self, rows, error):
+        from gb_backend.database.financial_facts import insert_facts
+        from unittest.mock import Mock
+        connection=Mock()
+        connection.execute.return_value.scalar_one.return_value=len(rows)
+        with self.assertRaisesRegex(ValueError,error):
+            insert_facts(connection,rows)
+        connection.execute.assert_not_called()
+
+    def test_writes_reject_acquisition_before_reported_filing(self):
+        self.assert_not_written([self.fact(published_day="2025-05-02")],"financial observation timestamp")
+
+    def test_duplicate_acquisition_instants_cannot_inflate_receipt(self):
+        self.assert_not_written([self.fact(),self.fact(observed_at="2025-05-01T11:30:00Z",
+                                  version="b"*64)],"Duplicate financial observation")
+
+    def test_writes_reject_empty_or_impossible_ownership(self):
+        self.assert_not_written([],"nonempty")
+        fact=self.fact(source="nse",dataset="ownership",metric="promoter_pct",value="100.01",unit="percent")
+        self.assert_not_written([fact],"Invalid ownership percentage")
+
+    def test_batch_validation_keeps_unpublished_and_zero_without_inventing_unit(self):
+        from gb_backend.database.financial_facts import insert_facts
+        from unittest.mock import Mock
+        connection=Mock()
+        connection.execute.return_value.scalar_one.return_value=1
+        original=self.fact(published_day=None)
+        insert_facts(connection,[original])
+        write=connection.execute.call_args_list[0].args[1]
+        (row,)=json.loads(write["batch"])
+        self.assertEqual(row["observed_at"],"2025-05-01T11:30:00+00:00")
+        self.assertIsNone(row["published_day"])
+        self.assertIsNone(row["unit"])
+        self.assertEqual(row["value"],"0")
+        self.assertEqual(original["observed_at"],"2025-05-01T17:00:00+05:30")
+
 
 class FilingDates(unittest.TestCase):
     def setUp(self):

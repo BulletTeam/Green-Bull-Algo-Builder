@@ -131,3 +131,18 @@ class Tests(unittest.TestCase):
         with self.assertRaisesRegex(NeoError,"unexpected_feed_reauthentication"):
             run_connection(ws,"TEST","fixture-sid",10,emit,lambda:0)
         emit.assert_not_called()
+
+    def test_index_identity_and_scale_are_exact_within_batch(self):
+        def token(p,value):
+            b=bytearray(p)
+            struct.pack_into("<I",b,9,value)
+            return bytes(b)
+        scale={"nse_cm":100}
+        self.assertEqual(len(decode(packet()+packet(),scale,"now")),2)
+        for frame in (token(packet(),0),packet()+token(packet(),124),
+                      packet()+packet("Nifty Bank")):
+            with self.subTest(frame=frame),self.assertRaises(NeoError):
+                decode(frame,scale,"now")
+        for value in (True,0,-1,100.0,100000001):
+            with self.subTest(scale=value),self.assertRaisesRegex(NeoError,"missing_feed_divider"):
+                decode(packet(),{"nse_cm":value},"now")

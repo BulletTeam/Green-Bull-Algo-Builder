@@ -5,14 +5,16 @@ import os
 from playwright.sync_api import sync_playwright, expect
 from gb_backend.ai.lab_layout import validate
 from gb_backend.ai.research_artifacts import dataset, pinned_results, literal_csv, board
-from gb_backend.ai.research_evidence import evidence
+from gb_backend.ai.research_evidence import evidence,canonical
 from gb_backend.ai.research_sheet import evaluate_sheet
 from gb_backend.web.desk import lab_dock
 
 ID='12345678-1234-4234-8234-123456789abc'
 BARS=[dict(day=f'2025-01-{i:02}',open='100',high='130',low='90',close=str(100+i),volume='25',fetched_at='2025-02-01T00:00:00Z') for i in range(1,13)]
-REPORT=dict(report_id=ID,evidence_sha256='a'*64,report=dict(exchange='NSE',symbol='FIXTURE',timeframe='daily',bars=BARS,as_of=BARS[-1]['day']))
-ITEM=dict(exchange='NSE',symbol='FIXTURE',source='fixture',status='ok',evidence_sha256='b'*64,report=evidence(BARS,[]))
+REPORT_SOURCE=dict(exchange='NSE',symbol='FIXTURE',timeframe='daily',bars=BARS,as_of=BARS[-1]['day'],live=False,execution_eligible=False)
+REPORT=dict(report_id=ID,evidence_sha256=canonical(REPORT_SOURCE)[1],report=REPORT_SOURCE)
+ITEM_REPORT=evidence(BARS,[])
+ITEM=dict(exchange='NSE',symbol='FIXTURE',source='fixture',status='ok',evidence_sha256=canonical(ITEM_REPORT)[1],report=ITEM_REPORT)
 HTML='<html><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>'+lab_dock.CSS+'</style></head><body>'+lab_dock.HTML+'''<script>
 const $=id=>document.getElementById(id);let epoch=1;
 // about:blank fixture only; production uses browser secure-context UUIDs.
@@ -35,7 +37,9 @@ class Fixture:
                 r=dict(evaluate_sheet(b['cells'],pinned_results(b['members'],[REPORT])),snapshot_mode=True)
             elif path.endswith('/sheet/import'):r=dict(cells=literal_csv(b['csv']))
             elif path.endswith('/sheet'):r=evaluate_sheet(b['cells'],pinned_results(b['members'],[REPORT]))
-            elif path.endswith('/dataset'):r=dataset(REPORT,b['start'],b['end']) if b['report_id']==ID else None
+            elif path.endswith('/dataset'):
+                r=dataset(REPORT,b['start'],b['end']) if b['report_id']==ID else None
+                if r and getattr(self,'mismatched_dataset',False):r['report_id']='stale-fixture'
             elif path.endswith('/scenario/board'):r=board(b['kind'],b['members'],b['draft'],b['branches'])
             elif path.endswith('/data'):r=dict(kind=b['kind'],results=[dict(symbol='FIXTURE',bars=BARS)] if b['members'] else [],live=False,execution_eligible=False)
             elif path.endswith('/evidence'):r=dict(items=[ITEM] if b['members'] else [],live=False,execution_eligible=False)
@@ -60,7 +64,11 @@ def run():
         note.get_by_role('button',name='Load saved research snapshots',exact=True).click();note.get_by_label('Saved research snapshot',exact=True).select_option(ID);note.get_by_role('button',name='Link saved evidence',exact=True).click();expect(note).to_contain_text('Saved evidence '+ID)
         sheet=add('Research Spreadsheet');sheet.get_by_label('CSV literal values',exact=True).fill('1,2');sheet.get_by_role('button',name='Import CSV values',exact=True).click();expect(sheet.get_by_label('Cell A1',exact=True)).to_have_value('1')
         sheet.get_by_label('Cell F12',exact=True).fill('=SUM(A1:B1)');sheet.get_by_role('button',name='Calculate sheet',exact=True).click();expect(sheet.get_by_label('Cell F12',exact=True).locator('..').locator('output')).to_have_text('3')
-        work=add('Cross-tool Data Workbench');work.get_by_role('button',name='Load saved research snapshots',exact=True).click();work.get_by_label('Saved research snapshot',exact=True).select_option(ID);work.get_by_label('Dataset first observation',exact=True).fill('2025-01-01');work.get_by_label('Dataset last observation',exact=True).fill('2025-01-02');work.get_by_role('button',name='Preview saved dataset',exact=True).click();expect(work).to_contain_text('Saved evidence '+REPORT['evidence_sha256'])
+        work=add('Cross-tool Data Workbench');work.get_by_role('button',name='Load saved research snapshots',exact=True).click();work.get_by_label('Saved research snapshot',exact=True).select_option(ID);work.get_by_label('Dataset first observation',exact=True).fill('2025-01-01');work.get_by_label('Dataset last observation',exact=True).fill('2025-01-02');fixture.mismatched_dataset=True
+        work.get_by_role('button',name='Preview saved dataset',exact=True).click();expect(work).to_contain_text('Dataset evidence scope mismatch')
+        expect(sheet.get_by_label('Cell A1',exact=True)).to_have_value('1')
+        fixture.mismatched_dataset=False
+        work.get_by_role('button',name='Preview saved dataset',exact=True).click();expect(work).to_contain_text('Saved evidence '+REPORT['evidence_sha256'])
         page.once('dialog',lambda d:d.accept());work.get_by_role('button',name='Map dataset to sheet',exact=True).click();expect(sheet.get_by_label('Cell C1',exact=True)).to_have_value('=GB.CLOSEAT(A1,B1)');sheet.get_by_role('button',name='Calculate sheet',exact=True).click();expect(sheet.get_by_label('Cell C1',exact=True).locator('..').locator('output')).to_have_text('101')
         scenario=add('What-if Comparison');scenario.get_by_label('Scenario branch name',exact=True).fill('Stress');scenario.get_by_label('Shock override NSE:FIXTURE (%)',exact=True).fill('-10');scenario.get_by_role('button',name='Add scenario branch',exact=True).click();scenario.get_by_role('button',name='Compare saved branches',exact=True).click();expect(scenario).to_contain_text('-10.000000')
         page.locator('#dockSave').click();expect(page.locator('#dockStatus')).to_contain_text('Saved revision');page.once('dialog',lambda d:d.accept());page.locator('#dockLoad').click();expect(page.locator('#dockStatus')).to_contain_text('Restored revision');expect(note.get_by_label('Notebook title',exact=True)).to_have_value('Journal');expect(note.get_by_label('Verify',exact=True)).to_be_checked();expect(sheet.get_by_label('Cell C1',exact=True)).to_have_value('=GB.CLOSEAT(A1,B1)');expect(scenario).to_contain_text('Stress')

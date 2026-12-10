@@ -77,6 +77,31 @@ class InitialEntryReviewTests(unittest.TestCase):
         self.db.mappings.return_value.first.return_value=None
         self.assertEqual(self.review()["state"],"active_saved_revision_required")
 
+    def test_partial_or_duplicate_minute_never_reaches_evaluator(self):
+        from copy import copy
+        for unexpected in (self.minute, self.minute-1):
+            with self.subTest(unexpected=unexpected):
+                dataset=copy(self.dataset)
+                dataset.t=gb.np.append(dataset.t,unexpected)
+                with patch.object(gb,"paper_eval") as evaluate:
+                    result=self.review(dataset=dataset)
+                evaluate.assert_not_called()
+                self.assertEqual(result["state"],"entry_history_incomplete")
+                self.assertFalse(result["execution_eligible"])
+                self.assertFalse(result.get("candidates"))
+
+    def test_model_does_not_substitute_an_expiry_or_choose_an_ambiguous_contract(self):
+        near=self.contracts[0]
+        far=dict(near,expiry="2026-12-17",groww_symbol="NSE-FAR-CE",exchange_token="200")
+        for candidates in ([far], [near,dict(near,exchange_token="999")]):
+            with self.subTest(candidates=candidates):
+                result=self.review(contracts=candidates)
+                self.assertEqual(result["state"],"entry_model_evidence_unavailable")
+                self.assertFalse(result.get("candidates"))
+                self.assertFalse(result["live_orders_enabled"])
+        self.assertEqual(
+            self.review(contracts=[far,near])["candidates"][0]["contract"]["exchange_token"],"100")
+
     def test_historical_model_not_replayed(self):
         st,_=ledger._normalized_review_settings(gb,self.raw)
         trades=gb.clean(gb.paper_eval(self.dataset,st,self.minute))
