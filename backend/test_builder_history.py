@@ -134,6 +134,30 @@ class SavedBacktestTests(unittest.TestCase):
         self.assertEqual(gb.SRC_CACHE.keys(),old_src.keys())
         self.assertEqual(gb.ADV_CACHE.keys(),old_adv.keys())
 
+    def test_saved_payoff_uses_exact_historical_bar_and_no_execution(self):
+        before=gb.BASE_TF
+        with self.patch.object(h,"_automatic_history",return_value=(self.raw,self.receipt)):
+            result=h.preview_saved_payoff(self.pool,self.saved,FIRST,LAST,0,today=TODAY)
+        self.assertEqual(result["state"],"observed")
+        self.assertEqual(result["preview"]["source"],"historical_dataset")
+        self.assertEqual(result["preview"]["time"],"09:20")
+        self.assertEqual(result["preview"]["legs"][0]["premium"],100)
+        self.assertEqual(result["preview"]["legs"][0]["qty"],65)
+        self.assertEqual(result["dataset"]["dataset_sha256"],"b"*64)
+        self.assertFalse(result["execution_eligible"])
+        self.assertFalse(result["live_orders_enabled"])
+        self.assertEqual(gb.BASE_TF,before)
+
+    def test_saved_payoff_preserves_missing_archive_and_requires_exact_case(self):
+        with self.patch.object(h,"_automatic_history",return_value=(None,{"gaps":[{"date":FIRST}]})) as read:
+            result=h.preview_saved_payoff(self.pool,self.saved,FIRST,None,0,today=TODAY)
+            self.assertIsNone(result["preview"])
+            self.assertEqual(result["state"],"unavailable")
+            self.assertEqual(result["dataset"]["gaps"],[{"date":FIRST}])
+            with self.assertRaisesRegex(ValueError,"invalid case"):
+                h.preview_saved_payoff(self.pool,self.saved,FIRST,None,True,today=TODAY)
+            self.assertEqual(read.call_count,1)
+
     def test_missing_lot_and_mismatched_revision_scope_rejected(self):
         self.contract["lot_size"]=None
         with self.assertRaisesRegex(ValueError,"contract lots"):

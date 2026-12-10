@@ -77,6 +77,19 @@ def _signed_in_strategy_builder(browser, origin):
         page.locator("#builderLibrary").select_option(saved["strategy_id"])
         page.get_by_role("button",name="Load into Builder").click()
         expect(page.locator("#builderName")).to_have_value("Browser test · two-leg")
+        with page.expect_response(lambda r:r.url.endswith("/api/workspace/backtest/coverage")) as checked:
+            page.get_by_text("Backtest saved revision",exact=True).click()
+        assert checked.value.ok,checked.value.text()
+        assert checked.value.json()["snapshot_hash"]==saved["snapshot_hash"]
+        page.get_by_role("button",name="Payoff & Risk",exact=True).click()
+        date=page.get_by_label("Historical observation date")
+        date.fill("2002-01-02")
+        with page.expect_response(lambda r:r.url.endswith("/api/workspace/backtest/payoff")) as payoff:
+            page.get_by_role("button",name="Calculate from archive",exact=True).click()
+        assert payoff.value.ok,payoff.value.text()
+        report=payoff.value.json()
+        assert report["state"]=="unavailable" and report["preview"] is None
+        assert report["snapshot_hash"]==saved["snapshot_hash"] and not report["execution_eligible"]
         assert page.evaluate("localStorage.getItem('ab_S2')===null")
         assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
         assert not errors,errors
