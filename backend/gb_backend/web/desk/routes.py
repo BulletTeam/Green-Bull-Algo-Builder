@@ -342,7 +342,7 @@ def panel_routes(origin):
         # A direct link may open the public sign-in shell. It carries no
         # authenticated snapshot, user identity or implicit execution action.
         return HTMLResponse(HTML.replace(
-            '<nav id="deskNavigation" aria-label="Workspace sections">',
-            '<nav id="deskNavigation" aria-label="Workspace sections"><a href="/strategy-builder">Strategy Builder</a>',
+            '<a href="#deskLibrary">Strategy Library</a>',
+            '<a href="#deskLibrary">Strategy Library</a><a href="/strategy-builder">Strategy Builder</a>',
             1),headers=SECURITY_HEADERS)
     return [Route(p,serve,methods=["GET"]) for p in ("/","/desk.js","/desk.css","/strategy-builder","/strategy-builder.js","/strategy-builder.css")]

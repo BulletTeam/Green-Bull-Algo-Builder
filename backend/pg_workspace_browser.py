@@ -719,9 +719,10 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#deskQuickContext")).to_have_text("Trading")
             assert len(observed_order_requests)==2 and all(r.endswith("/orders/preview") for r in observed_order_requests)
             page.remove_listener("request",watch_order_request)
-            expect(page.locator("#deskNavigation a")).to_have_count(11)
+            expect(page.locator('#deskNavigation a[href^="#"]')).to_have_count(11)
+            expect(page.locator('#deskNavigation a[href="/strategy-builder"]')).to_have_count(1)
             expect(page.locator("#deskPanels > .desk-panel")).to_have_count(11)
-            assert page.evaluate("Array.from(document.querySelectorAll('#deskNavigation a')).every(a=>document.querySelectorAll(a.getAttribute('href')).length===1)")
+            assert page.evaluate("Array.from(document.querySelectorAll('#deskNavigation a')).filter(a=>a.hash&&a.pathname===location.pathname).every(a=>document.querySelectorAll(a.getAttribute('href')).length===1)")
             assert page.evaluate("document.getElementById('brokerProfile').closest('.desk-panel').id")=="deskBrokers"
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             # The earlier real PostgreSQL workspace probe committed Alice's
@@ -1940,7 +1941,8 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#login button")).to_be_enabled(timeout=15000)
             expect(page.locator("#workspace h2").first).to_have_text("Trading workspace")
             expect(page.locator("#deskNavigation a").first).to_have_text("Trading")
-            expect(page.locator("#deskNavigation a")).to_have_count(11)
+            expect(page.locator('#deskNavigation a[href^="#"]')).to_have_count(11)
+            expect(page.locator('#deskNavigation a[href="/strategy-builder"]')).to_have_count(1)
             expect(page.locator("#deskNavigation #deskAdminOpen")).to_have_count(0)
             expect(page.locator("#admin")).to_be_hidden()
             expect(page.locator("#deskAdminOpen")).to_be_hidden()
