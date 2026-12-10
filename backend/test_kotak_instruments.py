@@ -49,3 +49,19 @@ class Tests(unittest.TestCase):
             with self.assertRaises(NeoError):download(s,value)
         s.request.assert_not_called()
         with self.assertRaises(NeoError):select_link(None,"nse_cm",DAY)
+
+
+    def test_derivative_master_preserves_raw_metadata_and_segment(self):
+        header=b"pSymbol,pExchSeg,pTrdSymbol,lLotSize,lExpiryDate,pOptionType,dTickSize,lFreezeQty,dStrikePrice\n"
+        option=b"123,nse_fo,TESTCE,50,1798675200,CE,5,1000,2500000\n"
+        rows=parse(header+option,"nse_fo")
+        result=lookup(rows,"nse_fo","TESTCE")
+        self.assertEqual(result["token"],"123")
+        self.assertEqual((result["lot_raw"],result["tick_raw"],result["freeze_raw"],result["strike_raw"]),
+                         ("50","5","1000","2500000"))
+        self.assertEqual(result["expiry_raw"],"1798675200")
+        self.assertEqual(result["option_type"],"CE")
+        with self.assertRaises(NeoError):lookup(rows,"nse_cm","TESTCE")
+        result["token"]="changed"
+        self.assertEqual(lookup(rows,"nse_fo","TESTCE")["token"],"123")
+        with self.assertRaises(NeoError):parse(header+option,"bse_fo")
