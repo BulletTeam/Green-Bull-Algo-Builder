@@ -6,7 +6,7 @@ import subprocess
 import unittest
 
 from gb_backend.web.desk.quant_lab_shell import HOME_JS,quant_lab_preview_document
-from gb_backend.web.desk.research import SCAN_HTML, SCAN_JS
+from gb_backend.web.desk.research import INSTRUMENT_ANALYSIS_HTML, SCAN_HTML, SCAN_JS, WORKSPACE_HTML
 
 
 class QuantLabHomeShellTests(unittest.TestCase):
@@ -33,12 +33,27 @@ class QuantLabHomeShellTests(unittest.TestCase):
         self.assertIn('id="quantNav" aria-label="Quant Lab pages" hidden',doc)
         self.assertIn("'X-GB-Principal':owner",doc)
         self.assertNotIn('/api/mkt/scan',doc)
-        self.assertNotIn('/api/workspace/trading/',doc)
+        self.assertNotIn('/api/workspace/orders/',doc)
         self.assertNotIn("/api/admin/",doc)
         if shutil.which("node"):
             script=doc.split('<script>',1)[1].split('</script>',1)[0]
             checked=subprocess.run(["node","--check"],input=script,text=True,capture_output=True,timeout=15)
             self.assertEqual(checked.returncode,0,checked.stderr)
+
+    def test_reuses_distinct_existing_research_views_without_provider_fetch(self):
+        doc,_=quant_lab_preview_document()
+        self.assertIn(INSTRUMENT_ANALYSIS_HTML,doc)
+        self.assertIn(WORKSPACE_HTML,doc)
+        for key in ("t-quant-labs","t-quant-analysis","labDetail","labForm","dockCanvas"):
+            self.assertEqual(doc.count(f'id="{key}"'),1,key)
+        self.assertIn("researchChart=renderResearchCloseChart",doc)
+        self.assertIn("quantInstrumentReport,'daily'",doc)
+        self.assertIn("quantInstrumentReport,'weekly'",doc)
+        allowlist=doc.split("const postOperations=new Set([",1)[1].split("]);",1)[0]
+        self.assertIn("'labs/engines'",allowlist)
+        self.assertNotIn("options/depth",allowlist)
+        self.assertNotIn("options/history",allowlist)
+        self.assertNotIn("orders",allowlist)
 
     @unittest.skipUnless(shutil.which("node"),"Node required for Dashboard contract")
     def test_requires_current_session_and_real_archived_receipts(self):

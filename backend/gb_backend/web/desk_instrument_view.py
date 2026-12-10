@@ -1,6 +1,8 @@
 """Authenticated desk instrument navigation and non-executable order tickets."""
 from pathlib import Path
 
+from .desk_chart_view import RESEARCH_CLOSE_CHART_JS
+
 INSTRUMENT_HTML = """
 <section id="instrumentHome" hidden><div class="research-top"><button id="instrumentBack" type="button">← Workspace</button>
 <div class="research-header"><h2 id="instrumentTitle"></h2><p id="instrumentIdentity"></p><strong id="researchPrice">—</strong><p id="researchDate">Stored history only · not live</p></div><div class="trade-actions research-trade"><button id="instrumentSell" class="sell-ticket" type="button">Sell</button><button id="instrumentBuy" class="buy-ticket" type="button">Buy</button></div></div>
@@ -142,7 +144,7 @@ function tbl(headers,rows){
 """
 _run_renderer = ("(() => {"+_payoff_view+_payoff_asset.read_text(encoding="utf-8")
                  +"\nreturn {drawPayoff,impliedCloseIV};})()") if _payoff_asset.is_file() else "null"
-INSTRUMENT_JS = "const runPayoffTools="+_run_renderer+";const drawRunPayoff=runPayoffTools?.drawPayoff;\n" + r"""
+INSTRUMENT_JS = "const runPayoffTools="+_run_renderer+";const drawRunPayoff=runPayoffTools?.drawPayoff;\n" + RESEARCH_CLOSE_CHART_JS + r"""
 let instrumentSelection=null,ticketScope=null,ticketRevision=0,instrumentAccounts=[],instrumentHoldings=[],instrumentRouting=null;
 const instrumentPages=['instrumentHome','instrumentAdvanced'];
 let researchRevision=0,researchData=null,researchRange=60;
@@ -225,42 +227,7 @@ function clearResearch(){
  $('researchPrice').textContent='—';$('researchDate').textContent='Stored history only · not live';
 }
 function researchChart(bars=researchData?.bars?.slice(-researchRange),host=$('researchMini'),cursor=$('researchCrosshair'),timeframe='daily',onSelect=null){
- host.replaceChildren();cursor.textContent='';
- const period=timeframe==='monthly'||timeframe==='weekly';
- if(!bars?.length){host.textContent=period?'No verified completed periods':'No stored price observations';return;}
- const validated=period?deskStoredPeriodRows(bars,timeframe):null;
- if(period&&!validated){host.textContent='No verified completed periods';return;}
- const labelFor=b=>period?b.period_start:b.day;
- const values=bars.map(b=>Number(b.close));
- if(values.some(v=>!Number.isFinite(v)||v<=0))return;
- const low=Math.min(...values),high=Math.max(...values),pad=Math.max((high-low)*.1,high*.002);
- const lo=low-pad,hi=high+pad,w=340,h=172,left=9,right=274,top=10,bottom=140;
- const x=i=>left+(right-left)*(bars.length===1?.5:i/(bars.length-1)),y=p=>top+(hi-p)/(hi-lo)*(bottom-top);
- const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 340 172');svg.setAttribute('role','img');svg.setAttribute('aria-label','Stored '+timeframe+' close chart');
- const add=(tag,attrs,label)=>{const el=document.createElementNS(svg.namespaceURI,tag);for(const [k,v] of Object.entries(attrs))el.setAttribute(k,String(v));if(label!==undefined)el.textContent=label;svg.append(el);return el;};
- for(let i=0;i<4;i++){const p=hi-(hi-lo)*i/3,yy=y(p);add('line',{x1:left,x2:right,y1:yy,y2:yy,stroke:'#343e50'});add('text',{x:right+4,y:yy+3,fill:'#a8b2c6','font-size':9},p.toFixed(2));}
- let start=0;
- const lineThrough=end=>{
-  if(end===start+1)add('circle',{cx:x(start),cy:y(values[start]),r:2,fill:'#21bba0','data-research-period':labelFor(bars[start])});
-  else add('polyline',{points:values.slice(start,end).map((v,i)=>x(start+i)+','+y(v)).join(' '),stroke:'#21bba0','stroke-width':2,fill:'none','data-research-period':labelFor(bars[start])});
-  start=end;
- };
- for(let i=1;i<bars.length;i++)if(period&&!deskAdjacent(validated[i-1],validated[i],null))lineThrough(i);
- lineThrough(bars.length);
- add('text',{x:left,y:158,fill:'#a8b2c6','font-size':10},labelFor(bars[0]));
- add('text',{x:right-62,y:158,fill:'#a8b2c6','font-size':10},labelFor(bars.at(-1)));
- const vline=add('line',{stroke:'#a8b2c6','stroke-dasharray':'3 3',y1:top,y2:bottom});
- const hline=add('line',{stroke:'#a8b2c6','stroke-dasharray':'3 3',x1:left,x2:right});
- const dot=add('circle',{r:3,fill:'#21bba0',stroke:'#fff'});
- let selected=bars.length-1;
- function select(i,commit=false){selected=i;const b=bars[i],xx=x(i),yy=y(values[i]);for(const k of ['x1','x2'])vline.setAttribute(k,xx);for(const k of ['y1','y2'])hline.setAttribute(k,yy);dot.setAttribute('cx',xx);dot.setAttribute('cy',yy);cursor.textContent=(period?b.period_start+' to '+b.period_end+' (exclusive)':b.day)+' · O '+b.open+' H '+b.high+' L '+b.low+' C '+b.close+' · Volume '+(b.volume??'Unavailable');if(commit&&onSelect)onSelect(b,i);}
- svg.addEventListener('pointermove',e=>{const rect=svg.getBoundingClientRect(),xx=(e.clientX-rect.left)*w/rect.width;select(Math.max(0,Math.min(bars.length-1,Math.round((xx-left)/(right-left)*(bars.length-1)))));});
- if(onSelect){
-  svg.tabIndex=0;svg.setAttribute('aria-label','Stored close chart; click a point or use Left and Right to inspect evidence');
-  svg.addEventListener('click',e=>{const rect=svg.getBoundingClientRect(),xx=(e.clientX-rect.left)*w/rect.width;select(Math.max(0,Math.min(bars.length-1,Math.round((xx-left)/(right-left)*(bars.length-1)))),true);});
-  svg.addEventListener('keydown',e=>{if(!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;e.preventDefault();select(e.key==='Home'?0:e.key==='End'?bars.length-1:Math.max(0,Math.min(bars.length-1,selected+(e.key==='ArrowLeft'?-1:1))),true);});
- }
- host.append(svg);select(bars.length-1,Boolean(onSelect));return i=>select(i,true);
+ return renderResearchCloseChart(bars,host,cursor,timeframe,onSelect);
 }
 // Short-lived, one-shot intent warming of public stored historical research.
  // Never prefetch drawings, account data, orders, live data or credentials.

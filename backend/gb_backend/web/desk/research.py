@@ -11,12 +11,7 @@ SCAN_HTML = """
 """
 DETAIL_HTML = """<dialog id="labDetail"><h3 id="labDetailTitle">Movement calculation</h3><div id="labDetailBody"></div><button id="labDetailClose" type="button">Close calculation</button></dialog>"""
 
-HTML = """
-<div class="desk-panel" id="deskResearch" role="region" aria-labelledby="labHeading">
-<header class="desk-panel-head"><h3 id="labHeading">Research Workspace</h3></header>
-""" + lab_dock.HTML + """
-<h3>Standalone research and screener</h3>
-""" + SCAN_HTML + """
+INSTRUMENT_ANALYSIS_HTML = """
 <form id="labForm"><label>Exchange<select id="labExchange"><option>NSE</option><option>BSE</option><option value="INDEX">Index-minute archive</option></select></label>
 <label>Catalog symbol<input id="labSymbol" required maxlength="40" autocapitalize="characters"></label>
 <label>Timeframe<select id="labTimeframe"><option value="daily">1D</option><option value="weekly">1W</option><option value="monthly">1M</option></select></label>
@@ -24,11 +19,17 @@ HTML = """
 <button>Run research</button></form><p id="labIndexHint" hidden>Index archive keys: N50, BN, FIN, SEN. The window covers calendar days ending at the last stored session.</p><p id="labStatus" role="status"></p>
 <div id="labChart"></div><output id="labCursor"></output><section id="labXray" aria-label="Market X-Ray" hidden></section><div id="labPanels"></div>
 <section id="labEvidence" hidden class="research-card"><h3>Market Evidence Workbench</h3><p id="labEvidenceStatus" role="status"></p><div id="labEvidenceViews"></div><button id="labSave" type="button" disabled>Save exact research snapshot</button><button id="labExport" type="button" disabled>Export saved report (JSON)</button></section>
-""" + DETAIL_HTML + """
 <section class="research-card"><h3>Instrument relationships</h3><p>Exact matched daily return intervals; no filled gaps, no causal inference.</p><form id="labCompareForm"><label>Left exchange<select id="labLeftExchange"><option>NSE</option><option>BSE</option></select></label><label>Left symbol<input id="labLeft" required maxlength="40"></label><label>Right exchange<select id="labRightExchange"><option>NSE</option><option>BSE</option></select></label><label>Right symbol<input id="labRight" required maxlength="40"></label><button>Compare observed returns</button></form><p id="labCompareStatus" role="status"></p><div id="labCompareResults"></div></section>
 <section class="research-card"><h3>Private Research Library</h3><p>Immutable server-computed snapshots · private to your account · up to 100 reports.</p><button id="labLibraryRefresh" type="button">Refresh research library</button><p id="labLibraryStatus" role="status"></p><div id="labLibrary"></div><h4>Explicit research sharing</h4><p>Recipient-bound read-only snapshots expire within 24 hours. Share only data you are permitted to redistribute; revocation prevents future access, not copies already viewed.</p><button id="labSharesRefresh" type="button">Refresh research shares</button><p id="labSharesStatus" role="status"></p><div id="labShares"></div></section>
-</div>
 """
+
+WORKSPACE_HTML = lab_dock.HTML
+HTML = """
+<div class="desk-panel" id="deskResearch" role="region" aria-labelledby="labHeading">
+<header class="desk-panel-head"><h3 id="labHeading">Research Workspace</h3></header>
+""" + WORKSPACE_HTML + "<h3>Standalone research and screener</h3>" + SCAN_HTML + (
+    INSTRUMENT_ANALYSIS_HTML + DETAIL_HTML + "</div>"
+)
 
 SCAN_CSS = """
 #advancedScreener{min-width:0;margin:10px 0}.scan-controls,.scan-condition{display:flex;gap:6px;flex-wrap:wrap;align-items:end}.scan-controls label,.scan-condition label{flex:1 1 7rem;min-width:0}.scan-controls input,.scan-controls select,.scan-condition input,.scan-condition select{width:100%;box-sizing:border-box}#scanColumns{display:flex;flex-wrap:wrap;gap:8px;min-width:0}#scanColumns label{display:inline-flex;align-items:center;gap:4px}#scanColumns input[type=checkbox]{width:auto;min-width:16px;min-height:16px}.scan-condition>.scan-controls{min-width:0;max-width:100%;flex:1 1 12rem}.scan-group{border:1px solid currentColor;border-radius:6px;padding:6px;margin:5px 0;min-width:0}.scan-condition{border-bottom:1px solid #64748b;padding:5px 0}.scan-condition button,.scan-group button{margin:2px}.scan-results-wrap{overflow:auto;max-height:24rem}#scanLibrary article{overflow-wrap:anywhere}#labDetail pre{white-space:pre-wrap;overflow-wrap:anywhere}#labDetail{max-width:min(90vw,40rem);max-height:80vh;overflow:auto}
@@ -315,7 +316,7 @@ const scanRowActions=[
 ];
 """
 
-JS = """
+ANALYSIS_JS = """
 let labRequest=0,labStoredRenderer=null,labReport=null,labSaved=null,labComparison=0,labLibraryRevision=0,labShareRevision=0;
 function clearLab(reset=false){
  if(reset){clearScan();clearDock();resetSetupScan();}
@@ -391,7 +392,7 @@ function exportResearch(saved){
  finally{setTimeout(()=>URL.revokeObjectURL(url),1000);}
 }
 $('labSave').onclick=async()=>{
- if(!labReport||$('workspace').hidden)return;
+ if(!labReport||!researchViewActive())return;
  const report=labReport,gen=epoch,rev=labRequest;$('labSave').disabled=true;
  try{
   const selection={symbol:report.symbol,exchange:report.exchange,timeframe:report.timeframe,window:report.window};
@@ -403,13 +404,13 @@ $('labSave').onclick=async()=>{
  finally{if(gen===epoch&&rev===labRequest)$('labSave').disabled=false;}
 };
 $('labExport').onclick=async()=>{
- if(!labSaved||$('workspace').hidden)return;
+ if(!labSaved||!researchViewActive())return;
  const gen=epoch,rev=labRequest,saved=labSaved;
  try{const r=await api('/api/workspace/research/read',{report_id:saved.report_id});if(gen===epoch&&rev===labRequest)exportResearch(r);}
  catch(e){if(gen===epoch&&rev===labRequest)$('labEvidenceStatus').textContent=e.message;}
 };
 async function refreshResearchLibrary(){
- if($('workspace').hidden)return;
+ if(!researchViewActive())return;
  const gen=epoch,rev=++labLibraryRevision;$('labLibraryRefresh').disabled=true;
  try{
   const r=await api('/api/workspace/research/library');if(gen!==epoch||rev!==labLibraryRevision)return;
@@ -455,7 +456,7 @@ async function refreshResearchLibrary(){
 }
 $('labLibraryRefresh').onclick=refreshResearchLibrary;
 async function refreshResearchShares(){
- if($('workspace').hidden)return;
+ if(!researchViewActive())return;
  const gen=epoch,rev=++labShareRevision,host=$('labShares'),status=$('labSharesStatus');host.replaceChildren();$('labSharesRefresh').disabled=true;
  const valid=()=>gen===epoch&&rev===labShareRevision;
  try{
@@ -487,7 +488,7 @@ async function refreshResearchShares(){
 $('labSharesRefresh').onclick=refreshResearchShares;
 $('labCompareForm').oninput=()=>{labComparison++;$('labCompareResults').replaceChildren();$('labCompareStatus').textContent='';$('labCompareForm').querySelector('button').disabled=false;};
 $('labCompareForm').onsubmit=async event=>{
- event.preventDefault();if($('workspace').hidden)return;
+ event.preventDefault();if(!researchViewActive())return;
  const gen=epoch,rev=++labComparison,button=$('labCompareForm').querySelector('button');
  const selection={left:{symbol:$('labLeft').value.trim().toUpperCase(),exchange:$('labLeftExchange').value},right:{symbol:$('labRight').value.trim().toUpperCase(),exchange:$('labRightExchange').value}};
  button.disabled=true;$('labCompareResults').replaceChildren();$('labCompareStatus').textContent='Matching observed return intervals…';
@@ -498,7 +499,7 @@ $('labCompareForm').onsubmit=async event=>{
  }catch(e){if(gen===epoch&&rev===labComparison)$('labCompareStatus').textContent=e.message;}
  finally{if(gen===epoch&&rev===labComparison)button.disabled=false;}
 };
-""" + DESK_SCAN_ACTIONS_JS + SCAN_JS + """
+""" + """
 function labWindowControls(){
  const minute=$('labTimeframe').value==='intraday';
  const choices=minute?[5,10,20]:[20,60,120];
@@ -631,7 +632,7 @@ function renderLab(r){
 }
 $('labForm').oninput=()=>clearLab();
 $('labForm').onsubmit=async event=>{
- event.preventDefault();if($('workspace').hidden)return;
+ event.preventDefault();if(!researchViewActive())return;
  clearLab();const request=labRequest,gen=epoch;
  const selection={symbol:$('labSymbol').value.trim().toUpperCase(),exchange:$('labExchange').value,timeframe:$('labTimeframe').value,window:Number($('labWindow').value)};
  $('labStatus').textContent='Loading stored research…';
@@ -642,6 +643,11 @@ $('labForm').onsubmit=async event=>{
   renderLab(r);
  }catch(error){if(request===labRequest&&gen===epoch){clearLab();$('labStatus').textContent=error.message;}}
 };
+""" + lab_dock.JS
+
+JS = """
+const researchViewActive=()=>!$('workspace').hidden;
+""" + DESK_SCAN_ACTIONS_JS + SCAN_JS + ANALYSIS_JS + """
 function openCurrentInstrumentResearch(timeframe){
  if(!instrumentSelection||$('workspace').hidden)return;
  const {exchange,symbol}=instrumentSelection;backToWorkspace();
@@ -655,4 +661,3 @@ $('researchAISwing').onclick=()=>openCurrentInstrumentResearch('daily');
 $('researchAILong').onclick=()=>openCurrentInstrumentResearch('weekly');
 """
 CSS += lab_dock.CSS
-JS += lab_dock.JS
