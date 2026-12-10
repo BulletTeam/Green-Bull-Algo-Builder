@@ -4,6 +4,8 @@ import time
 from threading import Lock
 from desk_auth import Denied,digest
 from hashlib import sha256
+from types import MappingProxyType
+from uuid import UUID
 
 TTL=900
 COOLDOWN=30
@@ -19,6 +21,14 @@ class Entry:
     expires: float
     next_fetch: float
     account_verified: bool = False
+
+@dataclass(frozen=True,repr=False)
+class VerifiedWorkerLease:
+    """Short-lived session copy for a trusted host, not an execution permit."""
+    base: str
+    headers: MappingProxyType
+    expires: float
+    _entry: Entry
 
 class KotakSessions:
     def __init__(self,clock=time.monotonic):
@@ -104,6 +114,39 @@ class KotakSessions:
             lease=replace(v,headers=dict(v.headers))
             lease._entry=v
             return lease
+
+    def _verified_worker_entry(self,owner,account,envelope):
+        if not isinstance(owner,UUID) or not isinstance(account,UUID) or not isinstance(envelope,bytes):
+            raise Denied("kotak_session_required")
+        v=self.entries.get(self.auto_key(owner,account))
+        if (v is None or v.owner!=owner or v.credential!=sha256(envelope).digest()
+                or v.account_verified is not True):
+            raise Denied("kotak_session_required")
+        return v
+
+    def borrow_verified_worker(self,owner,account,envelope):
+        """Host-only: borrow an already verified opt-in auto session.
+
+        Does not log in, extend expiry, fall back to a browser session or
+        grant live authorization. Use the shared fetch lock around broker I/O.
+        Recheck the lease and current profile after a read and immediately
+        before any independently authorized mutation.
+        """
+        with self.lock:
+            now=self.clock()
+            self.prune(now)
+            v=self._verified_worker_entry(owner,account,envelope)
+            if now<v.next_fetch:raise Denied("rate_limited")
+            v.next_fetch=now+COOLDOWN
+            return VerifiedWorkerLease(v.base,MappingProxyType(dict(v.headers)),v.expires,v)
+
+    def verified_worker_valid(self,owner,account,envelope,lease):
+        """Reject discarded, superseded, expired or rotated session leases."""
+        if not isinstance(lease,VerifiedWorkerLease):return False
+        with self.lock:
+            self.prune(self.clock())
+            try:return self._verified_worker_entry(owner,account,envelope) is lease._entry
+            except Denied:return False
 
     def valid(self,token,account,entry):
         with self.lock:
