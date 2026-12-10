@@ -48,6 +48,22 @@ class T(unittest.TestCase):
         with self.assertRaises(ValueError):
             execution_quality(S, 'BUY', 10, 100, [(11, 100)])
 
+    def test_trade_date_and_stress_keep_model_cost_separate(self):
+        from gb_backend.execution.transaction_cost import cost_stress
+        with self.assertRaisesRegex(ValueError,"not effective"):
+            fill_cost(S,"BUY",10,100,as_of="2025-12-31")
+        known=fill_cost(S,"BUY",10,100,as_of="2026-01-02")
+        self.assertEqual(known["cost_coverage"],"partial")
+        stress=cost_stress(S,"SELL",10,1000,[50,0],as_of="2026-01-02")
+        self.assertFalse(stress["execution_eligible"])
+        self.assertIsNone(stress["actual_fees"])
+        first,last=stress["scenarios"]
+        self.assertEqual(first["shock_bps"],0)
+        self.assertEqual(last["modeled_fill"],995)
+        self.assertEqual(last["slippage_amount"],50)
+        self.assertEqual(last["known_shortfall"],last["known_fees"]+50)
+        self.assertEqual(last["unknown_components"],["sebi","stamp","other"])
+
     def test_drag(self):
         self.assertEqual(round_trip_drag(1000, 50), {'net_pnl': D(950), 'cost_drag_pct': D(5)})
         self.assertIsNone(round_trip_drag(-10, 5)['cost_drag_pct'])
