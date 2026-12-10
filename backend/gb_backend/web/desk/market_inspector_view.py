@@ -1,6 +1,16 @@
 """Admin data inspector controls rendered on the existing Data Centre."""
 HTML="""
 <section id="marketInspector" aria-label="Smart Data Inspector">
+<section id="marketScheduler" aria-label="Central data scheduler" hidden>
+<h4>Central data scheduler</h4>
+<p>Start or resume the existing host data scheduler. Pause preserves its progress. No trading order is sent.</p>
+<p id="marketSchedulerStatus" role="status"></p>
+<button id="marketSchedulerStart" type="button" disabled>Start synchronization</button>
+<button id="marketSchedulerPause" type="button" disabled>Pause synchronization</button>
+<button id="marketSchedulerResume" type="button" disabled>Resume synchronization</button>
+<button id="marketSchedulerRefresh" type="button">Check scheduler state</button>
+</section>
+
 <h4>Stored data reconciliation</h4>
 <p>Compare exact stored dates against reviewed exchange evidence. Unknown calendars and membership are not missing-data claims.</p>
 <form id="marketInspectForm">
@@ -49,7 +59,66 @@ CSS="""
 """
 JS=r"""
 let marketInspectRevision=0,marketActionRevision=0,marketActionCursor=null,marketActionScope=null;
+let schedulerRevision=0,schedulerBusy=false,schedulerStatus=null;
+const schedulerButtons={start:'marketSchedulerStart',pause:'marketSchedulerPause',resume:'marketSchedulerResume'};
+const schedulerStateText={idle:'Idle',active:'Scheduler lock is held',starting:'Start requested; awaiting the scheduler lock',
+ paused:'Pause requested; the current job stops at a guarded checkpoint',unavailable:'Scheduler status unavailable'};
+const schedulerResultText={start_requested:'Start requested',already_requested:'Scheduler already started or starting',
+ resume_requested:'Resume requested',pause_requested:'Pause requested'};
+const schedulerErrors={scheduler_busy:'Another scheduler control request is active',resume_required:'Use Resume to clear the pause',
+ low_storage:'Not enough free storage for synchronization',legacy_scheduler_running:'The legacy updater already holds its lock',
+ archive_paused:'The archive scheduler is separately paused',scheduler_start_unavailable:'Could not start the scheduler',
+ scheduler_state_unavailable:'Host scheduler state unavailable',scheduler_audit_unavailable:'Scheduler audit storage unavailable; no request was applied',forbidden:'This requires an owner session'};
+function drawSchedulerStatus(message){
+ const ok=schedulerStatus&&Object.hasOwn(schedulerStateText,schedulerStatus.state);
+ const controlAllowed=ok&&!schedulerStatus.legacy_running&&!(schedulerStatus.archive_enabled&&schedulerStatus.archive_paused);
+ const active=ok&&(schedulerStatus.state==='active'||schedulerStatus.state==='starting');
+ const enabled={start:controlAllowed&&schedulerStatus.state==='idle',
+  pause:active,resume:controlAllowed&&schedulerStatus.state==='paused'};
+ for(const [act,id] of Object.entries(schedulerButtons))$(id).disabled=schedulerBusy||!enabled[act];
+ $('marketSchedulerRefresh').disabled=schedulerBusy;
+ const label=ok?schedulerStateText[schedulerStatus.state]:'Scheduler status unavailable';
+ const details=ok?(schedulerStatus.legacy_running?' · Legacy updater locks synchronization':'')+
+  (schedulerStatus.archive_paused?' · Archive scheduler remains separately paused':''):'';
+ $('marketSchedulerStatus').textContent=(message?message+' · ':'')+label+details+
+  '. Status does not verify feed coverage. Resume takes effect on the scheduler’s next scan.';
+}
+function resetSchedulerControls(){
+ schedulerRevision++;schedulerBusy=false;schedulerStatus=null;
+ $('marketScheduler').hidden=true;
+ drawSchedulerStatus('');
+}
+async function refreshSchedulerControls(action=null){
+ if($('admin').hidden||schedulerBusy)return;
+ if(action&&(!Object.hasOwn(schedulerButtons,action)||$(schedulerButtons[action]).disabled))return;
+ if(action&&action!=='pause'&&!confirm('Request '+action+' for owner data synchronization? No trading action.'))return;
+ const gen=epoch,revision=++schedulerRevision;
+ const isCurrent=()=>gen===epoch&&revision===schedulerRevision&&!$('admin').hidden;
+ schedulerBusy=true;
+ $('marketScheduler').hidden=false;
+ drawSchedulerStatus('Checking host scheduler');
+ let message='';
+ try{
+  const path='/api/admin/data-center/scheduler';
+  const result=action?await api(path,{action}):await api(path);
+  if(!isCurrent())return;
+  schedulerStatus=action?result.status:result;
+  if(action){
+   message=schedulerResultText[result.result]||'Request received';
+   if(result.audit_state==='request_recorded_outcome_unavailable')message+='; audit outcome unavailable, check host status before retrying';
+  }
+ }catch(e){
+  if(!isCurrent())return;
+  if(!action)schedulerStatus=null;
+  message=Object.hasOwn(schedulerErrors,e.message)?schedulerErrors[e.message]:'Scheduler request unavailable';
+ }finally{
+  if(isCurrent()){schedulerBusy=false;drawSchedulerStatus(message);}
+ }
+}
+for(const [action,id] of Object.entries(schedulerButtons))$(id).onclick=()=>refreshSchedulerControls(action);
+$('marketSchedulerRefresh').onclick=()=>refreshSchedulerControls();
 function clearMarketInspector(){
+ resetSchedulerControls();
  marketInspectRevision++;marketActionRevision++;marketActionCursor=null;marketActionScope=null;
  for(const id of ['marketInspectForm','marketActionForm']){$(id).reset();$(id).querySelector('button').disabled=false;}
  for(const id of ['marketInspectStatus','marketInspectResult','marketActionStatus','marketActionResult'])$(id).replaceChildren();
@@ -65,6 +134,7 @@ function marketTable(host,columns,rows){
  table.append(body);wrap.append(table);host.append(wrap);
 }
 function marketOverview(host,r){
+ if($('admin').hidden)return;
  const h=r.source_health;
  if(h){
   host.append(node('h4','Source scheduler health'),node('p',h.note),
@@ -94,11 +164,17 @@ function marketRangeText(ranges){
  return ranges.map(([a,b])=>time(a)+'–'+time(b)).join(', ')||'None';
 }
 function marketExport(host,name,r){
+ if($('admin').hidden)return;
+ const gen=epoch;
  const b=node('button','Export exact JSON evidence');b.type='button';
- b.onclick=()=>scanDownloadBlob(name,new Blob([JSON.stringify(r,null,2)],{type:'application/json'}));
+ b.onclick=()=>{
+  if(gen!==epoch||$('admin').hidden||!b.isConnected||!host.contains(b))return;
+  scanDownloadBlob(name,new Blob([JSON.stringify(r,null,2)],{type:'application/json'}));
+ };
  host.append(node('p','Evidence SHA-256 '+r.evidence_sha256),b);
 }
 function marketInspectRender(host,r){
+ if($('admin').hidden)return;
  host.append(node('p',r.method),node('p','Read at '+r.read_at+' · stored only'));
  for(const x of r.items){
   const details=node('details','');details.className='market-inspector-details';details.open=true;

@@ -2,11 +2,16 @@
 import argparse
 import datetime as dt
 import importlib
+import hashlib
+import hmac
+import json
 import math
 import os
 import shutil
+import re
+import ssl
+import subprocess
 import sqlite3
-import sys
 from contextlib import closing
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -82,13 +87,111 @@ def live(home, requests, today):
     return out
 
 
+
+def file_digest(path, expected):
+    """Compare an existing artifact to out-of-band release evidence."""
+    if path is None:
+        return "not_provided"
+    if not isinstance(expected,str) or not re.fullmatch(r"[0-9a-fA-F]{64}",expected):
+        return "expected_hash_missing_or_invalid"
+    try:
+        digest=hashlib.sha256()
+        with Path(path).open("rb") as f:
+            for chunk in iter(lambda:f.read(1024*1024),b""):
+                digest.update(chunk)
+    except OSError:
+        return "unavailable"
+    return "hash_verified" if hmac.compare_digest(digest.hexdigest(),expected.lower()) else "hash_mismatch"
+
+
+def apk_evidence(path, expected, signer):
+    status=file_digest(path,expected)
+    if status!="hash_verified":
+        return status
+    if not isinstance(signer,str) or not re.fullmatch(r"[0-9a-fA-F]{64}",signer):
+        return "expected_signer_missing_or_invalid"
+    verify=shutil.which("apksigner")
+    if not verify:
+        return "signer_tool_unavailable"
+    try:
+        r=subprocess.run([verify,"verify","--print-certs",str(Path(path).resolve())],
+                         capture_output=True,text=True,check=False,timeout=30)
+    except (OSError,subprocess.TimeoutExpired):
+        return "signer_check_unavailable"
+    if r.returncode:
+        return "signature_invalid"
+    matches=re.findall(r"(?im)^Signer #[0-9]+ certificate SHA-256 digest:\s*([0-9a-f]{64})\s*$",r.stdout)
+    if len(matches)!=1 or not hmac.compare_digest(matches[0].lower(),signer.lower()):
+        return "signer_mismatch"
+    return "hash_and_pinned_signer_verified"
+
+
+def tls_evidence(cert, key):
+    """Check the local pair without enabling a listener or exporting secrets."""
+    if cert is None or key is None:
+        return "not_provided"
+    try:
+        p=Path(key)
+        if p.is_symlink() or not p.is_file() or p.stat().st_mode & 0o077:
+            return "key_permissions_invalid"
+        from cryptography import x509
+        certificate=x509.load_pem_x509_certificate(Path(cert).read_bytes())
+        now=dt.datetime.now(dt.timezone.utc)
+        if not certificate.not_valid_before_utc <= now < certificate.not_valid_after_utc:
+            return "certificate_not_current"
+        ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        # An encrypted key may need a separate operator procedure; do not
+        # prompt for secrets in a deployment check.
+        ctx.load_cert_chain(str(cert),str(key),password=lambda: "")
+        return "local_pair_valid"
+    except (OSError,ValueError,ImportError):
+        return "certificate_or_key_unavailable"
+
+
+def release_review(home, *, apk=None, apk_hash=None, signer_hash=None,
+                   tls_cert=None, tls_key=None, backup=None, backup_hash=None):
+    """Evidence only. Never deploy, restore, probe trading, repair, or certify."""
+    checks=dict(apk=apk_evidence(apk,apk_hash,signer_hash),
+                tls=tls_evidence(tls_cert,tls_key),backup=file_digest(backup,backup_hash),
+                databases=integrity(home))
+    owner_verify=["authorized_broker_account_and_market_hours","physical_android_and_termux",
+                  "deployed_tls_chain_and_hostname","backup_restore_rehearsal","approved_release"]
+    findings={k:v for k,v in checks.items() if k!="databases" and v not in
+              ("local_pair_valid","hash_and_pinned_signer_verified","hash_verified")}
+    findings.update({k:v for k,v in checks["databases"].items() if v!="ok"})
+    return dict(**checks,status="owner_verification_required",owner_verify=owner_verify,
+                live_execution_verified=False,apk_device_verified=False,deployed=False,
+                admin_review=findings)
+
+
+def available_disk_home(home):
+    for candidate in (home,*home.parents):
+        if candidate.is_dir():
+            return candidate
+    return home
+
+
 def main():
     p=argparse.ArgumentParser()
     p.add_argument('--live',action='store_true',help='request a seven-day Nifty sample from each broker; do not store it')
+    p.add_argument('--release-evidence',action='store_true',help='offline JSON release evidence, never certification')
+    for arg in ('apk','apk-sha256','signer-sha256','tls-cert','tls-key','backup','backup-sha256'):
+        p.add_argument('--'+arg)
     a=p.parse_args()
-    HOME.mkdir(parents=True,exist_ok=True)
+    if a.release_evidence:
+        if a.live:
+            p.error('--release-evidence is offline; do not combine it with --live')
+        print(json.dumps(release_review(HOME,apk=a.apk,apk_hash=a.apk_sha256,signer_hash=a.signer_sha256,
+              tls_cert=a.tls_cert,tls_key=a.tls_key,backup=a.backup,backup_hash=a.backup_sha256),sort_keys=True))
+        return 1  # Signal that this check cannot authorize production deployment.
+    if any((a.apk,a.apk_sha256,a.signer_sha256,a.tls_cert,a.tls_key,a.backup,a.backup_sha256)):
+        p.error('artifact inputs require --release-evidence')
     ok=True
-    free=shutil.disk_usage(HOME).free
+    try:
+        free=shutil.disk_usage(available_disk_home(HOME)).free
+    except OSError:
+        print('Free bytes: unavailable')
+        return 1
     print('Free bytes:',free)
     ok &= free>=RESERVE
     for name in MODULES:

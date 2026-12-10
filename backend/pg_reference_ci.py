@@ -132,6 +132,7 @@ def exercise_reference(pools,root):
             assert c.post("/api/auth/logout",json={}).status_code==200
     print("MARKET REFERENCE PASS: immutable calendar/actions/membership, actual gap classification, receipts and owner-only reads",flush=True)
     exercise_universe_identity(pools)
+    exercise_action_report_pages(pools,root)
 
 
 def exercise_universe_snapshot(pools,root):
@@ -675,3 +676,47 @@ def exercise_equity_events(pools,root,auth,owner_token,trader_token):
     current=owner_event_search(auth,owner_token,dict(query,category=None,limit=20))
     assert len(current['observations'])==3 and current['coverage']['calendar']=='failed'
     print('GB-01-08 EVENT PASS: actual PG raw evidence, replay, owner isolation, category/date filters, immutable roles, failure coverage',flush=True)
+
+
+
+def exercise_action_report_pages(pools,root):
+    """A paged reviewed report cannot be rebound to another source or cursor."""
+    from contextlib import closing
+    from copy import deepcopy
+
+    path=root/"reviewed-action-page-fixture.db"
+    raw=(b"SYMBOL,SERIES,PURPOSE,EX-DATE,RECORD DATE\n"
+         b"PAGEDFIX,EQ,Dividend,05-Jan-2026,06-Jan-2026\n"
+         b"PAGEDFIX,EQ,Bonus,06-Jan-2026,07-Jan-2026\n")
+    with closing(actions_connect(path)) as conn:
+        assert import_actions(conn,raw,ACTIONS)==2
+    first=plans.actions_plan(path,limit=1)
+    last=plans.actions_plan(path,after=first["next"],limit=1)
+    ingest,reader=pools["ingest"],pools["reader"]
+    def apply(plan):
+        return store.apply_reference(ingest,plan,plans.report(plan)["sha256"])
+    assert apply(first)["state"]=="imported"
+    assert apply(first)["state"]=="already_imported"
+    key=first["observations"][0]["report_digest"]
+    wrong=deepcopy(last)
+    wrong["observations"][0]["source_url"]="https://www.nseindia.com/companies-listing"
+    skipped=deepcopy(last)
+    selected=last["observations"][0]
+    skipped["scope"]["after"]=[selected["report_digest"],selected["event_digest"]]
+    for candidate,reason in ((wrong,"action report acquisition conflict"),(skipped,"action page order or cursor mismatch")):
+        try:apply(candidate)
+        except ValueError as exc:assert reason in str(exc),str(exc)
+        else:raise AssertionError("Invalid action page accepted")
+        with reader.transaction() as c:
+            assert c.execute(text("SELECT count(*) FROM gb_market.action_report_observations WHERE report_digest=:r"),
+                             {"r":key}).scalar_one()==1
+            assert not c.execute(text("SELECT 1 FROM gb_market.reference_batches WHERE digest=:d"),
+                                 {"d":plans.report(candidate)["sha256"]}).scalar()
+    assert apply(last)["state"]=="imported"
+    with reader.transaction() as c:
+        rows=c.execute(text("""SELECT event_digest,source_url,raw_payload
+                               FROM gb_market.action_report_observations
+                               WHERE report_digest=:r ORDER BY event_digest"""),{"r":key}).all()
+    collected=first["observations"]+last["observations"]
+    assert [tuple(r) for r in rows]==[(r["event_digest"],ACTIONS,r["raw_payload"]) for r in collected]
+    print("REVIEWED ACTION PAGES PASS: provenance conflict rollback, exact keyset and immutable receipts",flush=True)

@@ -153,3 +153,215 @@ class DepthAndSurfaceTests(TestCase):
         summary=expiry_intelligence({"2026-12-31":[dict(strike="100",option_type="CE"),dict(strike="100",option_type="PE"),dict(strike="105",option_type="CE")]},date(2026,12,1))[0]
         self.assertEqual((summary["nominal_dte"],summary["strikes"],summary["paired_strikes"]),(30,2,1))
         self.assertEqual(summary["strike_gaps"],["5"])
+
+
+class ScenarioReceiptAndPortfolioIdentityTests(TestCase):
+    def test_scenario_receipt_determinism_and_branch_independence(self):
+        from gb_backend.ai.lab_analytics import scenario_compare
+        members=[dict(exchange="NSE",symbol="ABC",weight="1")]
+        a=dict(spot_shift_pct=-10,iv_shift_pp=0,elapsed_days=0,rate_shift_pp=0,cost=0)
+        x=scenario_compare("stock",members,None,a,source_as_of="2026-12-01T10:00:00+05:30")
+        y=scenario_compare("stock",members,None,a,source_as_of="2026-12-01T04:30:00Z")
+        self.assertEqual(x["version"],y["version"])
+        self.assertEqual(x["source_state"],"user_assumed")
+        self.assertFalse(x["observed"])
+        self.assertFalse(x["execution_eligible"])
+        self.assertNotEqual(x["version"],scenario_compare("stock",members,None,dict(a,spot_shift_pct=-20),source_as_of="2026-12-01T04:30:00Z")["version"])
+        x["scenario"][0]["weight"]="99"
+        a["spot_shift_pct"]=50
+        self.assertEqual(x["baseline"][0]["weight"],"1")
+        self.assertEqual(x["assumptions"]["spot_shift_pct"],-10)
+        self.assertEqual(members[0]["weight"],"1")
+        self.assertEqual(scenario_compare("stock",members,None,a)["source_state"],"missing")
+        with self.assertRaises(ValueError):
+            scenario_compare("stock",members,None,a,source_as_of="2026-12-01")
+
+    def test_portfolio_exact_history_alignment_and_missing_identity(self):
+        from gb_backend.ai.lab_analytics import _aligned_histories
+        members=[dict(exchange="NSE",symbol="ABC",weight="1"),dict(exchange="BSE",symbol="ABC",weight="3")]
+        a=dict(symbol="ABC",exchange="NSE",bars=[dict(day="2026-12-01",close="10")])
+        b=dict(symbol="ABC",exchange="BSE",bars=[dict(day="2026-12-01",close="20")])
+        rows,verified=_aligned_histories(members,[b,a])
+        self.assertEqual(rows,[a,b])
+        self.assertTrue(verified)
+        for bad in ([a], [a,a], [a,dict(symbol="ABC",bars=[])],
+                    [a,dict(b,bars=[dict(day="2026-12-01",close="0")])],
+                    [a,dict(b,bars=b["bars"]*2)]):
+            with self.assertRaises(ValueError):
+                _aligned_histories(members,bad)
+        rows,verified=_aligned_histories(members[:1],[dict(symbol="ABC",bars=[])])
+        self.assertFalse(verified)
+        out=portfolio_extras(members[:1],rows)
+        self.assertEqual(out["history_identity_state"],"exchange_unverified")
+        self.assertEqual(out["coverage_state"],"insufficient_common_history")
+
+
+class SelectedContractEvidenceTests(TestCase):
+    def test_exact_token_expiry_side_strike_lots_and_freshness(self):
+        from gb_backend.ai.lab_analytics import selected_contracts
+        from datetime import timedelta
+        now=datetime(2026,12,1,4,tzinfo=timezone.utc)
+        spot=dict(exchange="NSE",segment="CASH",exchange_token="1",trading_symbol="NIFTY",instrument_type="INDEX",groww_symbol="NSE-NIFTY")
+        def opt(typ,token):
+            return dict(exchange="NSE",segment="FNO",exchange_token=token,trading_symbol="FIXTURE",instrument_type=typ,
+                groww_symbol="NSE-"+typ,underlying_symbol_raw="NIFTY",underlying_exchange_token_raw="1",
+                expiry_date_raw="2026-12-31",strike_price_raw="26000",lot_size_raw="65",tick_size_raw="0.05")
+        catalog={"spot":spot,"ce":opt("CE","2"),"pe":opt("PE","3")}
+        leg=dict(expiry="2026-12-31",option_type="CE",strike=26000,quantity=130,side="SELL",entry=100,iv_pct=20,exchange_token="2")
+        draft=dict(underlying="NIFTY",spot=26000,valuation_day="2026-12-01",rate_pct=7,legs=[leg])
+        def resolve(d=draft,cat=catalog,age=0):
+            return selected_contracts(d,cat,catalog_acquired_at=(now-timedelta(seconds=age)).isoformat(),as_of=now)
+        row=resolve()["legs"][0]
+        self.assertEqual((row["state"],row["lots"],row["signed_units"]),("catalog_matched",2,-130))
+        self.assertIsNone(row["observed_premium"])
+        self.assertFalse(row["execution_eligible"])
+        for change in (dict(exchange_token="3"),dict(strike=26100),dict(option_type="PE"),dict(expiry="2027-01-07")):
+            self.assertEqual(resolve(dict(draft,legs=[dict(leg,**change)]))["legs"][0]["state"],"unresolved_contract")
+        self.assertEqual(resolve(dict(draft,legs=[dict(leg,quantity=66)]))["legs"][0]["state"],"quantity_not_whole_lots")
+        self.assertEqual(resolve(age=121)["catalog_state"],"stale")
+        self.assertEqual(resolve(dict(draft,valuation_day="2026-11-30"))["catalog_state"],"historical_catalog_unavailable")
+        self.assertEqual(resolve(cat={})["catalog_state"],"failed")
+        self.assertEqual(selected_contracts(draft)["catalog_state"],"missing")
+        with self.assertRaises(ValueError):resolve(age=-1)
+        self.assertEqual(model(draft)["contract_evidence"]["legs"][0]["state"],"missing")
+        self.assertEqual(model(draft,catalog=catalog,catalog_acquired_at=now.isoformat(),as_of=now)["contract_evidence"]["legs"][0]["state"],"catalog_matched")
+
+
+class ExtendedScenarioTests(TestCase):
+    def setUp(self):
+        self.a=dict(spot_shift_pct=0,iv_shift_pp=0,elapsed_days=0,rate_shift_pp=0,cost=0)
+        self.members=[dict(exchange="NSE",symbol="ABC",weight="1"),dict(exchange="NSE",symbol="XYZ",weight="3")]
+
+    def test_equity_valuation_and_volume_are_independent(self):
+        from gb_backend.ai.lab_analytics import scenario_compare
+        e=dict(eps=10,pe=20,volume=1000,earnings_shift_pct=10,multiple_shift_pct=-20,volume_shift_pct=50)
+        out=scenario_compare("stock",self.members[:1],None,dict(self.a,equity_inputs=e))
+        self.assertAlmostEqual(out["after_return_pct"],-12)
+        self.assertAlmostEqual(out["valuation"]["scenario_model_price"],176)
+        self.assertEqual(out["valuation"]["scenario_volume"],1500)
+        self.assertFalse(out["valuation"]["volume_affects_price"])
+        self.assertFalse(out["execution_eligible"])
+        for a in (dict(self.a,spot_shift_pct=10,equity_inputs=e),
+                  dict(self.a,equity_inputs=dict(earnings_shift_pct=10)),
+                  dict(self.a,equity_inputs=dict(volume_shift_pct=5))):
+            with self.assertRaises(ValueError):
+                scenario_compare("stock",self.members[:1],None,a)
+
+    def test_portfolio_cash_weights_member_scope_and_no_mutation(self):
+        from gb_backend.ai.lab_analytics import scenario_compare
+        p=dict(cash_weight_pct=20,member_shocks={"NSE:ABC":10,"NSE:XYZ":-10},cash_shock_pct=0)
+        out=scenario_compare("portfolio",self.members,None,dict(self.a,portfolio_inputs=p))
+        self.assertAlmostEqual(out["after_return_pct"],-4)
+        self.assertAlmostEqual(sum(x["weight_pct"] for x in out["contributions"]),100)
+        self.assertAlmostEqual(sum(x["contribution_pp"] for x in out["contributions"]),-4)
+        self.assertEqual(self.members[0]["weight"],"1")
+        out=scenario_compare("portfolio",self.members,None,dict(self.a,portfolio_inputs=dict(p,member_weights={"NSE:ABC":3,"NSE:XYZ":1})))
+        self.assertAlmostEqual(out["after_return_pct"],4)
+        with self.assertRaises(ValueError):
+            scenario_compare("portfolio",self.members,None,dict(self.a,portfolio_inputs=dict(member_shocks={"BSE:ABC":20})))
+
+    def test_options_changed_strike_drops_identity_and_reconciles_waterfall(self):
+        from gb_backend.ai.lab_analytics import scenario_compare
+        leg=dict(expiry="2026-12-31",option_type="CE",strike=26000,quantity=65,side="BUY",entry=100,iv_pct=20,exchange_token="2")
+        draft=dict(underlying="NIFTY",spot=26000,valuation_day="2026-12-01",rate_pct=7,legs=[leg])
+        a=dict(self.a,cost=30,option_overrides=[dict(leg=1,strike=26100,entry=90,quantity=130)])
+        out=scenario_compare("options",[],draft,a)
+        self.assertEqual(out["baseline"]["legs"][0]["exchange_token"],"2")
+        self.assertIsNone(out["scenario"]["legs"][0]["exchange_token"])
+        self.assertEqual(draft["legs"][0]["quantity"],65)
+        self.assertEqual(out["scenario"]["legs"][0]["quantity"],130)
+        self.assertAlmostEqual(sum(x["delta_pnl"] for x in out["waterfall"]),out["delta_pnl"],places=3)
+        self.assertTrue(out["sensitivity"]["spot"])
+        self.assertFalse(out["execution_eligible"])
+        with self.assertRaises(ValueError):
+            scenario_compare("options",[],draft,dict(self.a,option_overrides=[dict(leg=1,strike=26100)]))
+
+
+class ContextGenerationTests(TestCase):
+    def test_shared_context_pinned_group_revision_and_lab_isolation(self):
+        from uuid import UUID
+        from gb_backend.ai.lab_analytics import context_snapshot,accepts_context_result
+        def uid(i):return str(UUID(int=i))
+        def selection(symbol):return dict(members=[dict(exchange="NSE",symbol=symbol,weight="1")],strategy=None)
+        def panel(i,tool,**kw):return dict(id=uid(i),tool=tool,wide=False,note="",**kw)
+        lab=dict(id=uid(1),name="Lab",kind="stock",**selection("ABC"),
+                 groups=[dict(id=uid(4),name="Linked",context=selection("XYZ"))],
+                 panels=[panel(10,"chart"),panel(11,"metrics"),panel(12,"chart",context=selection("PIN")),
+                         panel(13,"chart",group_id=uid(4)),panel(14,"notes")])
+        other=dict(id=uid(2),name="Other",kind="stock",**selection("ABC"),panels=[panel(10,"chart")])
+        layout=dict(active=uid(1),labs=[lab,other])
+        def snap(rev=1,lid=1,owner=99,stamp="2026-12-01T10:00:00+05:30"):
+            return context_snapshot(layout,owner_id=uid(owner),lab_id=uid(lid),revision=rev,timeframe="1m",as_of=stamp)
+        a=snap()
+        p=a["panels"]
+        self.assertEqual(p[uid(10)]["subscription"],p[uid(11)]["subscription"])
+        self.assertEqual(p[uid(10)]["scope"]["as_of"],"2026-12-01T04:30:00+00:00")
+        self.assertEqual(p[uid(12)]["scope"]["selection"]["members"][0]["symbol"],"PIN")
+        self.assertEqual(p[uid(13)]["scope"]["selection"]["members"][0]["symbol"],"XYZ")
+        self.assertEqual(p[uid(14)]["state"],"not_subscribed")
+        self.assertNotEqual(p[uid(10)]["subscription"],snap(lid=2)["panels"][uid(10)]["subscription"])
+        self.assertNotEqual(p[uid(10)]["subscription"],snap(owner=98)["panels"][uid(10)]["subscription"])
+        self.assertTrue(accepts_context_result(a,uid(10),p[uid(10)]["ticket"]))
+        self.assertFalse(accepts_context_result(snap(rev=2),uid(10),p[uid(10)]["ticket"]))
+        self.assertEqual(p[uid(10)]["subscription"],snap(rev=2)["panels"][uid(10)]["subscription"])
+        lab["members"][0]["symbol"]="NEW"
+        b=snap(rev=3)["panels"]
+        self.assertEqual(b[uid(10)]["scope"]["selection"]["members"][0]["symbol"],"NEW")
+        self.assertEqual(p[uid(10)]["scope"]["selection"]["members"][0]["symbol"],"ABC")
+        self.assertEqual(b[uid(12)]["subscription"],p[uid(12)]["subscription"])
+        self.assertEqual(b[uid(13)]["subscription"],p[uid(13)]["subscription"])
+        lab["members"]=[]
+        self.assertEqual(snap(rev=4)["panels"][uid(10)]["state"],"missing_members")
+        with self.assertRaises(ValueError):snap(stamp="2026-12-01T10:00:00")
+        with self.assertRaises(ValueError):snap(lid=3)
+
+
+class DeskResearchRenderReceipts(__import__("unittest").TestCase):
+    def test_research_model_and_sheet_require_bounded_matching_receipts(self):
+        import shutil,subprocess
+        from pathlib import Path
+        node=shutil.which("node")
+        if not node:self.skipTest("Node unavailable")
+        src=Path(__file__).parent/"gb_backend"/"web"/"desk"/"lab_tools.py"
+        code=r"""
+const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
+const raw=fs.readFileSync(process.argv[1],'utf8'),a=raw.indexOf('function modelDraftMatches('),b=raw.indexOf('function dockOptionMaster(',a);
+assert.ok(a>=0&&b>a,'Model and sheet UI receipt checks missing');
+const c=vm.createContext({});vm.runInContext(raw.slice(a,b),c);
+const model=vm.runInContext('modelDraftMatches',c),sheet=vm.runInContext('sheetEvidenceForGrid',c);
+const leg={option_type:'CE',side:'SELL',strike:'26000',expiry:'2026-12-30',quantity:65,exchange_token:'fixture'};
+const draft={legs:[leg]},base={model_only:true,execution_eligible:false,quotes_available:false,legs:[{...leg,strike:26000,signed_units:-65}]};
+assert.equal(model(base,draft),true);
+assert.equal(model({...base,legs:[{...leg,signed_units:65}]},draft),false);
+assert.equal(model({...base,quotes_available:true},draft),false);
+const result={execution_eligible:false,live:false,cells:{A1:{value:'0'}},lineage:{}};
+assert.equal(Object.keys(sheet(result,{A1:{}})).length,0);
+assert.throws(()=>sheet({...result,lineage:{B1:[]}},{A1:{}}));
+assert.throws(()=>sheet({...result,lineage:{A1:[null]}},{A1:{}}));
+"""
+        result=subprocess.run([node,"-e",code,str(src)],capture_output=True,text=True,check=False)
+        self.assertEqual(result.returncode,0,result.stderr)
+
+class WorkspaceScenarioBoundaryTests(TestCase):
+    def test_context_tickets_bind_scenario_selection_and_signed_modeled_legs(self):
+        from uuid import uuid4
+        from gb_backend.ai.lab_analytics import context_snapshot, accepts_context_result
+        owner,lid,first,second=(str(uuid4()) for _ in range(4))
+        leg=dict(expiry="2026-12-31",option_type="CE",strike="26000",quantity=130,side="SELL",entry="100",iv_pct="20",exchange_token="20")
+        draft=dict(underlying="NIFTY",spot="26100",valuation_day="2026-12-01",rate_pct="7",
+                   legs=[leg,dict(leg,option_type="PE",side="BUY",quantity=65,exchange_token="21")])
+        panels=[dict(id=pid,tool=tool,wide=False,note="") for pid,tool in ((first,"payoff"),(second,"greeks"))]
+        state=dict(active=lid,labs=[dict(id=lid,name="Options",kind="options",members=[],strategy=None,draft=draft,panels=panels)])
+        def snapshot(version):
+            return context_snapshot(state,owner_id=owner,lab_id=lid,revision=1,timeframe="1d",
+                                    as_of="2026-12-01T10:00:00+05:30",scenario_version=version)
+        a,b=(snapshot(x*64) for x in ("a","b"))
+        self.assertEqual(len(a["subscriptions"]),1)
+        self.assertEqual(a["panels"][first]["scope"]["selection"],a["panels"][second]["scope"]["selection"])
+        self.assertFalse(accepts_context_result(b,first,a["panels"][first]["ticket"]))
+        self.assertTrue(accepts_context_result(b,first,b["panels"][first]["ticket"]))
+        observed=model(a["panels"][first]["scope"]["selection"]["draft"])
+        self.assertEqual([x["signed_units"] for x in observed["legs"]],[-130,65])
+        self.assertFalse(observed["execution_eligible"])
+        self.assertFalse(observed["quotes_available"])
+        self.assertEqual(observed["contract_evidence"]["catalog_state"],"missing")

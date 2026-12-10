@@ -233,4 +233,90 @@ class ManifestTests(unittest.TestCase):
                                        source=dict(self.source,observed_at='2026-12-01T12:00:00+00:00'))
         self.assertEqual(preserve_starts(newer,old),newer)
 
+    def test_refresh_preserves_disappeared_option_in_archive_without_new_request(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock, patch
+        import dhan_manifest
+        import dhan_ingest
+        old,_,options=self.option_evidence()
+        new=[item for item in old if item['endpoint']!='rollingoption']
+        new=[{key:value for key,value in item.items() if key!='option_contract_evidence'} for item in new]
+        with tempfile.TemporaryDirectory() as directory:
+            home=Path(directory)
+            path=home/'dhan_manifest.json'
+            path.write_text(json.dumps(old))
+            (home/'gb_equity.db').touch()
+            csv=home/'snapshot.csv'
+            csv.write_text("test fixture")
+            fake_legacy=MagicMock()
+            fake_legacy.__enter__.return_value.execute.return_value=[]
+            with patch.object(dhan_manifest,'HOME',home), \
+                 patch.object(dhan_manifest,'sqlite3',SimpleNamespace(connect=lambda path:fake_legacy)), \
+                 patch.object(dhan_manifest,'parse',return_value=[]), \
+                 patch.object(dhan_manifest,'build',return_value=(new,{})), \
+                 patch('sys.argv',['dhan_manifest','--start','2025-01-01','--csv',str(csv)]):
+                dhan_manifest.main()
+            stored=json.loads(path.read_text())
+            self.assertFalse(any(item['endpoint']=='rollingoption' for item in stored))
+            store=dhan_ingest.connect(home/'gb_dhan.db')
+            try:
+                rows=store.execute('select security_id from option_contract_evidence order by security_id').fetchall()
+                self.assertEqual({sid for sid, in rows},set(options))
+                self.assertEqual(store.execute('select count(*) from jobs').fetchone()[0],0)
+            finally:
+                store.close()
+
+    def test_manifest_refresh_does_not_replace_symlink_target(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        import dhan_manifest
+        new,_,_=self.option_evidence()
+        with tempfile.TemporaryDirectory() as directory:
+            p=Path(directory)/'dhan_manifest.json'
+            target=Path(directory)/'do-not-touch'
+            target.write_text(json.dumps([]))
+            p.symlink_to(target)
+            with self.assertRaises(OSError):
+                dhan_manifest.publish_manifest(p,new)
+            self.assertTrue(p.is_symlink())
+            self.assertEqual(target.read_text(),'[]')
+
+    def test_refresh_does_not_read_manifest_while_download_lock_is_held(self):
+        import fcntl
+        import json
+        import tempfile
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock, patch
+        import dhan_manifest
+
+        old,_,_=self.option_evidence()
+        with tempfile.TemporaryDirectory() as directory:
+            home=Path(directory)
+            manifest=home/'dhan_manifest.json'
+            original=json.dumps(old)
+            manifest.write_text(original)
+            csv=home/'snapshot.csv'
+            csv.write_text('master fixture')
+            (home/'gb_equity.db').touch()
+            legacy=MagicMock()
+            legacy.__enter__.return_value.execute.return_value=[]
+            with (home/'.dhan_sync.lock').open('a') as lock:
+                fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                with patch.object(dhan_manifest,'HOME',home), \
+                     patch.object(dhan_manifest,'sqlite3',SimpleNamespace(connect=lambda path:legacy)), \
+                     patch.object(dhan_manifest,'parse',return_value=[]), \
+                     patch.object(dhan_manifest,'build',return_value=(old,{})), \
+                     patch.object(dhan_manifest,'preserve_starts',wraps=preserve_starts) as reconcile, \
+                     patch('sys.argv',['dhan_manifest','--start','2025-01-01','--csv',str(csv)]):
+                    with self.assertRaises(BlockingIOError):
+                        dhan_manifest.main()
+                    reconcile.assert_not_called()
+            self.assertEqual(manifest.read_text(),original)
+            self.assertFalse((home/'gb_dhan.db').exists())
+
 if __name__=='__main__': unittest.main()

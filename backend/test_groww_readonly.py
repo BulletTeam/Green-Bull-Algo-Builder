@@ -513,3 +513,94 @@ class TestExecutionDepth(unittest.TestCase):
         with self.assertRaises(NeoError):attach_execution_depth(quote,depth,contract,"buy",51,now)
         with self.assertRaises(NeoError):attach_execution_depth(quote,depth,contract,"buy",50,now+dt.timedelta(seconds=3))
         with self.assertRaises(NeoError):attach_execution_depth(dict(quote,ask="100.10"),depth,contract,"buy",50,now)
+
+
+class PortfolioEvidenceTests(unittest.TestCase):
+    def test_duplicate_scope_null_funds_and_overfill_rejected(self):
+        from groww_readonly import positions,margin,trades
+        pos=dict(exchange="NSE",trading_symbol="TEST",product="MIS",quantity=2)
+        with self.assertRaisesRegex(NeoError,"duplicate_position_scope"):positions({"positions":[pos,pos]},"CASH")
+        with self.assertRaises(NeoError):margin({"clear_cash":None})
+        s=Mock();s.request.return_value=ok(order_list=[dict(order(),filled_quantity=3)])
+        with self.assertRaisesRegex(NeoError,"invalid_order_fill_quantity"):orders(s,{},"CASH")
+        s.request.return_value=ok(trade_list=[dict(groww_order_id="ORDER1",groww_trade_id="FILL",segment="CASH",
+                    trading_symbol="OTHER",quantity=1,price=10)])
+        with self.assertRaisesRegex(NeoError,"unexpected_trade_scope"):
+            trades(s,{},[dict(order_id="ORDER1",segment="CASH",symbol="TEST")],True)
+
+
+class TestHistoricalReceiptScope(unittest.TestCase):
+    def _check_receipt(self, result, scope):
+        from gb_backend.ai.research_evidence import canonical
+        self.assertEqual({k:result.get(k) for k in scope},scope)
+        payload=dict(result)
+        digest=payload.pop("evidence_sha256")
+        self.assertEqual(digest,canonical(payload)[1])
+        self.assertFalse(payload["live"])
+        self.assertFalse(payload["execution_eligible"])
+
+    def test_shared_archive_seals_requested_month_and_contract_page(self):
+        from contextlib import nullcontext
+        from unittest.mock import Mock,patch
+        from gb_backend.database import derivative_reader
+        from gb_backend.workspace.groww import GrowwMixin
+        host=GrowwMixin();host.market_reader=object()
+        host.workspace=Mock(side_effect=lambda _:nullcontext((object(),"owner-fixture")))
+        host._lab_historical_read=Mock(side_effect=AssertionError("unexpected broker read"))
+        with patch.object(derivative_reader,"lab_expiries",return_value={"expiries":[]}) as expiries, \
+                patch.object(derivative_reader,"lab_contracts",return_value={"contracts":[]}) as contracts:
+            year=dict(year=2026,month=11)
+            self._check_receipt(host.lab_historical_expiries(
+                "owner-token",dict(account_id=None,underlying="N50",**year)),year)
+            page=dict(prefix="24",after=1)
+            result=host.lab_historical_contracts("owner-token",dict(account_id=None,
+                       underlying="N50",expiry="2026-11-10",**page))
+            self._check_receipt(result,page)
+        expiries.assert_called_once_with(host.market_reader,"N50",2026,11)
+        contracts.assert_called_once_with(host.market_reader,"N50","2026-11-10","24",1)
+        self.assertEqual(host.workspace.call_count,4)
+        host._lab_historical_read.assert_not_called()
+
+    def test_private_historical_listing_seals_the_authorized_source_and_page(self):
+        import datetime as dt
+        from unittest.mock import Mock,patch
+        from gb_backend.brokers.groww import groww_historical_research as history
+        from gb_backend.workspace.groww import GrowwMixin
+        host=GrowwMixin()
+        now=dt.datetime(2026,12,2,tzinfo=dt.timezone.utc)
+        def private(token,account,read):
+            self.assertEqual((token,account),("owner-token","private-account-fixture"))
+            return dict(read(None,"mock-access",now),account_id=account,acquired_at=now.isoformat())
+        host._lab_historical_read=Mock(side_effect=private)
+        host._lab_archived_read=Mock(side_effect=AssertionError("unexpected archive fallback"))
+        base=dict(account_id="private-account-fixture",underlying="N50")
+        with patch.object(history,"expiry_list",return_value=["2026-11-10"]), \
+                patch.object(history,"contract_list",return_value=[{"strike":"24500"},{"strike":"24600"}]):
+            year=dict(year=2026,month=11)
+            result=host.lab_historical_expiries("owner-token",dict(base,**year))
+            self._check_receipt(result,dict(year,account_id=base["account_id"]))
+            page=dict(prefix="24",after=1)
+            result=host.lab_historical_contracts("owner-token",dict(base,expiry="2026-11-10",**page))
+            self._check_receipt(result,dict(page,account_id=base["account_id"]))
+            self.assertEqual(result["contracts"],[{"strike":"24600"}])
+        self.assertEqual(host._lab_historical_read.call_count,2)
+        host._lab_archived_read.assert_not_called()
+
+    def test_empty_archive_receipts_are_not_interchangeable_between_pages(self):
+        from contextlib import nullcontext
+        from unittest.mock import Mock,patch
+        from gb_backend.database import derivative_reader
+        from gb_backend.workspace.groww import GrowwMixin
+        host=GrowwMixin();host.market_reader=object()
+        host.workspace=Mock(side_effect=lambda _:nullcontext((object(),"owner-fixture")))
+        host._lab_historical_read=Mock(side_effect=AssertionError("unexpected broker fallback"))
+        base=dict(account_id=None,underlying="N50",expiry="2026-11-10",prefix="24")
+        with patch.object(derivative_reader,"lab_contracts",return_value={"contracts":[],"next":None}) as listing:
+            a=host.lab_historical_contracts("owner-token",dict(base,after=0))
+            b=host.lab_historical_contracts("owner-token",dict(base,after=100))
+        self.assertNotEqual(a["evidence_sha256"],b["evidence_sha256"])
+        for i,receipt in enumerate((a,b)):
+            self._check_receipt(receipt,{"prefix":"24","after":100*i})
+            self.assertEqual(receipt["contracts"],[])
+        self.assertEqual([call.args[-1] for call in listing.call_args_list],[0,100])
+        host._lab_historical_read.assert_not_called()

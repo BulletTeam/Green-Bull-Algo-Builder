@@ -1,8 +1,12 @@
 # GREEN BULL — MASTER BLUEPRINT / COMPLETION TRACKER
 
-Target architecture agreed in the 2026-12-05 blueprint discussion. This is the canonical feature checklist; [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md) retains technical progress and evidence, [AGENTS.md](AGENTS.md) governs development, and [builder/ARCHITECTURE.md](builder/ARCHITECTURE.md) records implementation details.
+Target architecture agreed in the 2026-12-05 blueprint discussion. This is the canonical feature checklist; [archive/DEVELOPMENT_STATUS.md](archive/DEVELOPMENT_STATUS.md) retains technical progress and evidence, [AGENTS.md](AGENTS.md) governs development, and [builder/ARCHITECTURE.md](builder/ARCHITECTURE.md) records implementation details.
 
 **Current progress: 54/181 checked items (127 open); includes the owner-approved limited Paper cost scope.** See the completion evidence below.
+
+## File-first certification plan (frozen 2026-12-09)
+
+Completion is certified through [AGENTS.md](AGENTS.md): **688 files = 339 complete + 318 partial + 31 not started; 349 attempts**. Per-file feature checks: plan/batches/; item-to-file map: [plan/ITEM_FILE_MATRIX.csv](plan/ITEM_FILE_MATRIX.csv) (all 127 open items mapped). An item here is ticked only when every file mapped to it is DONE in `plan/PROGRESS.csv` and its end-to-end acceptance passes. Project finished = 349/349 attempts done + 181/181 items verified + exact-head CI green + owner live certification for `[~]` items.
 
 ## Completion rules
 
@@ -285,7 +289,7 @@ Per-broker code is limited to API-specific auth/session and wire translation: na
 
 ## Workspace acceptance — reviewed and merged
 
-[PR #160](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/160) connects the five research views, PostgreSQL financial facts and shared chart. [Local integration and observed public-market evidence](DEVELOPMENT_STATUS.md#workspace-research-delivery-candidate) include RELIANCE, a sparse instrument, a missing identity and an index-minute fixture. Merged at `34f0429fc5bff9a1ab658576f5167e9977344803`; exact PR-head Integrated 47479776006 and Android 47479776013 passed. Chart integration merged at `2c7b2f20d419cf0355284de3bce2fd583ac737ed`; exact PR-head Integrated 47493008253 and Android 47493008321 passed. The five audited software items below are complete at their stated scope. GB-03-03 remains open for full financial/profitability evidence and GB-03-04 for actual volume-at-price and available verified depth/order-flow integration. No claim of full market data coverage.
+[PR #160](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/160) connects the five research views, PostgreSQL financial facts and shared chart. [Local integration and observed public-market evidence](archive/DEVELOPMENT_STATUS.md#workspace-research-delivery-candidate) include RELIANCE, a sparse instrument, a missing identity and an index-minute fixture. Merged at `34f0429fc5bff9a1ab658576f5167e9977344803`; exact PR-head Integrated 47479776006 and Android 47479776013 passed. Chart integration merged at `2c7b2f20d419cf0355284de3bce2fd583ac737ed`; exact PR-head Integrated 47493008253 and Android 47493008321 passed. The five audited software items below are complete at their stated scope. GB-03-03 remains open for full financial/profitability evidence and GB-03-04 for actual volume-at-price and available verified depth/order-flow integration. No claim of full market data coverage.
 
 **GB-15/16 candidate evidence (PR #163):** Independent host observation, scoped downside/upside stress and historical replay extended with private lock-backed local heartbeat, independent check CLI and opt-in Guardian-only bounded process-exit recovery, fixed market HTTP liveness, five-minute resource history with seven-day telemetry-only retention, daily observed-sample reports and unacknowledged critical reminders, owner-only resource plots/report history, and notification write/poll serialization. Prior head Integrated 47496607924 failed the browser notification read-state assertion; Android 47496607941 passed. Regression corrected; fresh combined CI pending. No additional checkbox ticked. Full external uptime monitor, domain readiness hooks, cross-provider stress verification, hung-worker recovery and trading-safe recovery playbooks remain open. No new real-order authority.
 

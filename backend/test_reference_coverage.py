@@ -55,6 +55,19 @@ class ReferencePlanTests(unittest.TestCase):
         self.assertFalse(plans.report(p)["provider_verified"])
         self.assertEqual(len(plans.report(p)["sha256"]),64)
 
+    def test_calendar_plan_rejects_noncanonical_version_and_minute_types(self):
+        from copy import deepcopy
+        plan=plans.calendar_plan(self.calendar(),DAY,NEXT,today=TODAY)
+        self.assertEqual(store._verify_plan(plan),plans.report(plan))
+        for version in (True,1.0):
+            with self.subTest(version=version),self.assertRaises(ValueError):
+                store._verify_plan(dict(plan,version=version))
+        for minute in (True,555.0,"555"):
+            altered=deepcopy(plan)
+            altered["observations"][0]["spans"][0][0]=minute
+            with self.subTest(minute=minute),self.assertRaisesRegex(ValueError,"calendar row"):
+                store._verify_plan(altered)
+
     def test_official_calendar_subset_and_unknown_days(self):
         path=self.root/"official.db"
         raw=(Path(__file__).parent/"reference_data/nse_reviewed_sessions.csv").read_bytes()
@@ -219,6 +232,70 @@ class ReferencePlanTests(unittest.TestCase):
             row=p["observations"][0]
             self.assertEqual(hashlib.sha256(row["raw_payload"].encode()).hexdigest(),row["event_digest"])
             self.assertEqual(row["source_url"],ACTION_URL)
+
+    def test_action_report_cannot_lose_some_or_all_of_its_rows(self):
+        from contextlib import closing
+        path=self.actions()
+        with closing(actions_connect(path)) as c:
+            with c:
+                c.execute("DELETE FROM action_observations WHERE event=(SELECT min(event) FROM action_observations)")
+            with self.assertRaisesRegex(ValueError,"action report row count mismatch"):
+                plans.actions_plan(path,limit=1)
+            with c:c.execute("DELETE FROM action_observations")
+            with self.assertRaisesRegex(ValueError,"action report row count mismatch"):
+                plans.actions_plan(path)
+
+    def test_action_payload_never_uses_last_duplicate_key_as_evidence(self):
+        raw=('{"SYMBOL":"OTHER","SYMBOL":"FIXTUREA","SERIES":"EQ",'
+             '"PURPOSE":"Dividend","EX-DATE":"05-Jan-2026","RECORD DATE":"-"}')
+        stamp="2026-01-06T09:30:00+00:00"
+        with self.assertRaisesRegex(ValueError,"duplicate action payload key"):
+            plans.action_row("a"*64,hashlib.sha256(raw.encode()).hexdigest(),ACTION_URL,
+                             stamp,"FIXTUREA","EQ",DAY,None,"Dividend",'["dividend"]',raw,now=NOW)
+
+    def test_action_import_cannot_claim_a_different_page(self):
+        plan=plans.actions_plan(self.actions())
+        rows=plan["observations"]
+        first=[rows[0]["report_digest"],rows[0]["event_digest"]]
+        bad=(
+            dict(plan,scope=dict(after=None,limit=1)),
+            dict(plan,scope=dict(after=first,limit=500)),
+            dict(plan,observations=list(reversed(rows))),
+            dict(plan,next=first),
+        )
+        for item in bad:
+            with self.subTest(scope=item["scope"],cursor=item["next"]), \
+                    self.assertRaisesRegex(ValueError,"action (page|cursor)"):
+                store._verify_plan(item)
+
+    def test_action_import_binds_report_to_single_acquisition(self):
+        plan=plans.actions_plan(self.actions())
+        rows=plan["observations"]
+        first=rows[0]["observed_at"]
+        second=(dt.datetime.fromisoformat(first)-dt.timedelta(seconds=1)).isoformat()
+        bad=dict(plan,observations=[rows[0],dict(rows[1],observed_at=second)])
+        with self.assertRaisesRegex(ValueError,"action report acquisition"):
+            store._verify_plan(bad)
+
+    def test_action_import_refuses_existing_report_metadata_drift(self):
+        from contextlib import nullcontext
+        plan=plans.actions_plan(self.actions(),limit=1)
+        connection=Mock()
+        pool=Mock(service="ingest")
+        pool.transaction.return_value=nullcontext(connection)
+        def query(c,statement,**params):
+            self.assertIs(c,connection)
+            result=Mock()
+            if "SELECT 1 FROM gb_market.reference_batches" in statement:result.scalar.return_value=None
+            if "SELECT EXISTS" in statement:result.scalar_one.return_value=True
+            else:result.scalar_one.return_value=1
+            return result
+        with patch.object(store,"q",side_effect=query) as capture:
+            with self.assertRaisesRegex(ValueError,"action report acquisition"):
+                store.apply_reference(pool,plan,plans.report(plan)["sha256"])
+        calls=[x.args[1] for x in capture.call_args_list]
+        self.assertTrue(any("pg_advisory_xact_lock" in sql for sql in calls))
+        self.assertFalse(any("INSERT INTO gb_market.action_report_observations" in sql for sql in calls))
 
     def test_action_mutation_and_orphan_rejected(self):
         path=self.actions()
@@ -538,3 +615,19 @@ class UniverseRefreshTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 refresh_fixture(self.c,fixture_csv(self.rows[:-1]),"2025-12-02",self.pool)
         self.assertEqual(self.snapshot(),before)
+
+
+class SyncOverviewEvidenceTests(unittest.TestCase):
+    def test_latest_receipt_only_not_verified_health(self):
+        recent=NOW-dt.timedelta(seconds=45)
+        rows=[dict(dataset="equity",state="failed",finished_at=recent),
+              dict(dataset="equity",state="complete",finished_at=recent-dt.timedelta(days=1)),
+              dict(dataset="index",state="complete",finished_at=NOW+dt.timedelta(seconds=1))]
+        out=inspector.sync_observation_summary(rows,NOW)
+        self.assertEqual(out["items"][0]["last_state"],"failed")
+        self.assertEqual(out["items"][0]["age_seconds"],45)
+        self.assertEqual(out["items"][1]["freshness"],"unknown")
+        self.assertIsNone(out["items"][1]["age_seconds"])
+        self.assertFalse(out["complete"])
+        self.assertFalse(out["execution_eligible"])
+        self.assertEqual(inspector.sync_observation_summary([],NOW)["state"],"unavailable")

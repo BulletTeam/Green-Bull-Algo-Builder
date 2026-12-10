@@ -85,6 +85,20 @@ class LocalStartTests(unittest.TestCase):
         second.kill.assert_called_once()
 
 
+    @patch("local_start.subprocess.Popen")
+    def test_stuck_owned_child_prevents_replacement(self,popen):
+        child=Mock()
+        child.poll.return_value=7
+        child.wait.side_effect=subprocess.TimeoutExpired("private fixture",5)
+        popen.return_value=child
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(local_start.supervise([(["fixture"],".")],restart_attempts=2),1)
+        self.assertEqual([c.kwargs["timeout"] for c in child.wait.call_args_list],[5,2])
+        self.assertIn("cannot confirm child shutdown",err.getvalue())
+        self.assertNotIn("private fixture",err.getvalue())
+        child.kill.assert_called_once()
+        popen.assert_called_once()
+
     @patch("local_start.time.sleep")
     @patch("local_start.subprocess.Popen")
     def test_bounded_restart_reaps_pair_before_relaunch(self, popen, sleep):
@@ -192,6 +206,77 @@ class LocalStartTests(unittest.TestCase):
                 with self.assertRaises(SystemExit):
                     local_start.main(argv)
         supervise.assert_not_called()
+
+
+    @patch("local_start.subprocess.Popen")
+    def test_guardian_watchdog_failure_does_not_restart_services(self,popen):
+        observer,service=Mock(),Mock()
+        observer.poll.return_value=2
+        service.poll.return_value=7
+        popen.side_effect=[observer,service]
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            result=local_start.supervise([(["service"],".")],restart_attempts=0,
+                                          observer_spec=(["watchdog"],"."))
+        self.assertEqual(result,7)
+        self.assertIn("monitoring unavailable",err.getvalue())
+        observer.wait.assert_called_once_with()
+        service.terminate.assert_not_called()
+        self.assertEqual(popen.call_count,2)
+
+    @patch("local_start.subprocess.Popen")
+    def test_guardian_launch_failure_explicit_and_service_still_reaped(self,popen):
+        service=Mock();service.poll.return_value=4
+        popen.side_effect=[OSError("private detail"),service]
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(local_start.supervise([(["service"],".")],
+                observer_spec=(["watchdog"],".")),4)
+        self.assertIn("monitoring not active",err.getvalue())
+        self.assertNotIn("private detail",err.getvalue())
+        service.wait.assert_called_once_with(timeout=5)
+
+    @patch("local_start.supervise",return_value=0)
+    def test_guardian_cli_uses_validated_desk_runtime(self,supervise):
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory);cert=root/"cert.pem";key=root/"key.pem"
+            cert.write_text("fixture");key.write_text("fixture");key.chmod(0o600)
+            argv=["app","--cert",str(cert),"--key",str(key),"--runtime-dir",str(root),
+                  "--pg-port","5434","--guardian","--guardian-interval","45",
+                  "--guardian-restart-budget","0"]
+            self.assertEqual(local_start.main(argv),0)
+            observer,cwd=supervise.call_args.kwargs["observer_spec"]
+            self.assertEqual(observer,[sys.executable,"-m","gb_backend.reliability.watchdog","supervise",
+                "--runtime-dir",str(root),"--pg-port","5434","--desk-port","8443",
+                "--interval","45","--restart-budget","0"])
+            self.assertEqual(cwd,local_start.ROOT/"backend")
+        for args in (["both","--guardian"],["app","--guardian-interval","45"]):
+            with contextlib.redirect_stderr(io.StringIO()),self.assertRaises(SystemExit):
+                local_start.main(args)
+
+
+    @patch("local_start.subprocess.Popen")
+    def test_observer_survives_bounded_service_restart(self,popen):
+        watcher,first,second=Mock(),Mock(),Mock()
+        watcher.poll.return_value=None
+        first.poll.return_value=5
+        second.poll.return_value=7
+        popen.side_effect=[watcher,first,second]
+        with patch("local_start.time.sleep"):
+            code=local_start.supervise([(["service"],".")],restart_attempts=1,
+                                        observer_spec=(["watchdog"],"."))
+        self.assertEqual(code,7)
+        self.assertEqual(popen.call_count,3)
+        self.assertEqual([x.args[0] for x in popen.call_args_list],
+                         [["watchdog"],["service"],["service"]])
+        first.wait.assert_called_once_with(timeout=5)
+        second.wait.assert_called_once_with(timeout=5)
+        watcher.terminate.assert_called_once()
+        watcher.wait.assert_called_once_with(timeout=15)
+
+    @patch("local_start.subprocess.Popen")
+    def test_no_services_cannot_start_orphan_observer(self,popen):
+        with self.assertRaises(ValueError):
+            local_start.supervise([],observer_spec=(["watchdog"],"."))
+        popen.assert_not_called()
 
 if __name__ == "__main__":
     unittest.main()
