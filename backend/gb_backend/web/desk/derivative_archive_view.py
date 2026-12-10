@@ -176,6 +176,21 @@ async function derivativeSearch(next=false){
 $('derivativeCatalogForm').onsubmit=e=>{e.preventDefault();derivativeSearch();};
 $('derivativeCatalogNext').onclick=()=>derivativeSearch(true);
 $('derivativeReadForm').oninput=()=>{derivativeResetRead();$('derivativeReadStatus').textContent='Date or cutoff changed; inspect again.';};
+// Assign each archived, comparable change to the window in which it ended.
+function derivativeOiBuckets(events){
+ const buckets=new Map();
+ for(const event of events){
+  const start=Math.floor(event.to_ts/900)*900;
+  const bucket=buckets.get(start)||{pairs:0,added:0n,removed:0n};
+  const delta=BigInt(event.delta);
+  bucket.pairs++;
+  if(delta>0n)bucket.added+=delta;
+  if(delta<0n)bucket.removed-=delta;
+  buckets.set(start,bucket);
+ }
+ return Array.from(buckets).sort(([a],[b])=>a-b).map(([start,b])=>
+  [start,b.pairs,String(b.added),String(b.removed),String(b.added-b.removed)]);
+}
 function derivativeSummaryWorkbook(r){
  const q=r.quality,i=r.identity;
  const summary=[['Field','Value'],['Series',i.series_id],['Archive',i.archive],['Identity',i.identity_kind],
@@ -184,19 +199,21 @@ function derivativeSummaryWorkbook(r){
  const prices=[['Day','Observations','Open','High','Low','Close','Observed strike values','IV raw min','IV raw max','Spot min','Spot max']];
  const quantities=[['Day','Known volume observations','Unknown volume','Ambiguous volume zeros','Known volume sum','All-observed volume sum','Known OI observations','Unknown OI','Ambiguous OI zeros','First OI','Last OI']];
  const changes=[['Day','State','Pairs','Missing pairs','Increases','Decreases','Unchanged','Net change units']];
+ const buckets=[['Day','15-minute window start (IST)','Observed pairs','OI added','OI removed','Net change']];
  const events=[['Day','From timestamp','To timestamp','OI before','OI after','Delta']];
  const grids=[['Day','State','Expected minutes','Observed grid minutes','Missing nominal ranges','Extra ranges','Calendar digest']];
  for(const d of q.days){
   prices.push([d.day,d.observations,d.prices.open,d.prices.high,d.prices.low,d.prices.close,d.observed_strikes.join(', '),d.iv_raw_min,d.iv_raw_max,d.spot_min,d.spot_max]);
   quantities.push([d.day,d.volume.known_observations,d.volume.unknown_observations,d.volume.ambiguous_zero_observations,d.volume.observed_known_sum,d.volume.all_observed_sum,d.oi.known_observations,d.oi.unknown_observations,d.oi.ambiguous_zero_observations,d.oi.first_observation,d.oi.last_observation]);
   changes.push([d.day,d.oi_changes.state,d.oi_changes.pairs,d.oi_changes.missing_pairs,d.oi_changes.increases,d.oi_changes.decreases,d.oi_changes.unchanged,d.oi_changes.net_change_units]);
+  for(const [start,...totals] of derivativeOiBuckets(d.oi_changes.events))buckets.push([d.day,derivativeTime(start),...totals]);
   for(const e of d.oi_changes.events)events.push([d.day,e.from_ts,e.to_ts,e.before,e.after,e.delta]);
   grids.push([d.day,d.grid.state,d.grid.expected_minutes,d.grid.observed_grid_minutes,marketRangeText(d.grid.missing_ranges),marketRangeText(d.grid.extra_ranges),d.grid.calendar?.evidence_digest]);
  }
  const jobs=[['First','End exclusive','Status','Attempts','Reported rows','Snapshot digest','Imported at'],
   ...r.jobs.items.map(x=>[x.first_day,x.end_exclusive,x.status,x.attempts,x.reported_rows,x.snapshot_digest,x.imported_at])];
  return scanWorkbook([{name:'Provenance',rows:summary},{name:'Observed prices',rows:prices},{name:'Volume and OI',rows:quantities},
-  {name:'OI changes',rows:changes},{name:'OI pair evidence',rows:events},{name:'Nominal grid',rows:grids},{name:'Source jobs',rows:jobs}]);
+  {name:'OI changes',rows:changes},{name:'Observed OI timeflow',rows:buckets},{name:'OI pair evidence',rows:events},{name:'Nominal grid',rows:grids},{name:'Source jobs',rows:jobs}]);
 }
 function derivativeExportWorkbook(host,label,name,build){
  const b=node('button',label);b.type='button';b.onclick=()=>scanDownloadBlob(name,build());host.append(b);
@@ -219,12 +236,18 @@ function derivativeSummaryRender(host,r){
  marketTable(host,['Day','Nominal grid state','Expected minutes','Observed grid minutes','Missing nominal ranges','Extra ranges'],
   q.days.map(d=>[d.day,d.grid.state,d.grid.expected_minutes,d.grid.observed_grid_minutes,marketRangeText(d.grid.missing_ranges),marketRangeText(d.grid.extra_ranges)]));
  for(const d of q.days){
-  if(!d.oi_changes.events.length)continue;
-  const detail=node('details','');detail.append(node('summary',d.day+' · '+d.oi_changes.events.length+' observed OI changes'));
+  if(!d.oi_changes.events.length){
+   host.append(node('p',d.day+' · OI timeflow unavailable: '+d.oi_changes.state));
+   continue;
+  }
+  const detail=node('details','');detail.append(node('summary',d.day+' · OI timeflow · '+d.oi_changes.events.length+' comparable pairs'));
   // Build large evidence tables only on demand. Full events remain in the export.
   detail.addEventListener('toggle',()=>{
    if(!detail.open||detail.dataset.loaded)return;
    detail.dataset.loaded='1';
+   detail.append(node('p','Each 15-minute window includes observed pairs ending in that window. Gaps have no inferred OI change.'));
+   marketTable(detail,['Window start IST','Pairs','OI added','OI removed','Net change'],
+    derivativeOiBuckets(d.oi_changes.events).map(([start,...totals])=>[derivativeTime(start),...totals]));
    marketTable(detail,['From IST','To IST','Before','After','Delta'],d.oi_changes.events.slice(0,200).map(x=>[derivativeTime(x.from_ts),derivativeTime(x.to_ts),x.before,x.after,x.delta]));
    if(d.oi_changes.events.length>200)detail.append(node('p','First 200 pairs displayed. Export the full pair evidence.'));
   });
