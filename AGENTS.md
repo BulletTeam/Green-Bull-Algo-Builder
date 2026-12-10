@@ -2,6 +2,9 @@
 
 Plan is frozen: 688 files = 339 complete + 318 partial + 31 new (`*` below = create it). 349 files to work = 35 batches of 10. **Your job is coding, not reading documents.**
 
+## MAIN RULE (owner)
+Once you start a batch you finish ALL its files before stopping. Never end with some files untouched. If a check needs a device, owner certification or another file, implement everything codeable (explicit unavailable/failed states, fail-closed), compile/test what runs here, mark the leftover as `owner-verify` in the PR and move on. Done = coded + offline tests + CI green; physical-device/live proof is the owner's later step.
+
 ## Your loop
 1. Find the FIRST batch below with `[ ]` that has no open PR. (`bg/` = `backend/gb_backend/`.) If its files already have commits titled `Bnn/k path`, continue from the next file.
 2. Open `plan/batches/Bnn.md` — it lists, per file, exactly what to code. Read nothing else except the source/test files you edit.
@@ -16,6 +19,7 @@ Plan is frozen: 688 files = 339 complete + 318 partial + 31 new (`*` below = cre
 - One Trading page and one strategy engine for Paper and Live; only the execution adapter differs. Only saved Strategy Library revisions may start runs.
 - Builder: edit `builder/src_py` and `builder/ui`, then `python builder/make.py`; never hand-edit generated files. Migrations extend the two existing PostgreSQL DBs; number blocks core 067-096 (07 AI 077-086), update `pg_migrate.py` heads and `test_pg_migrate.py`. New backend modules use relative imports.
 - Migration `down_revision` = the current head in `pg_migrate.HEADS` when you create it (numbers are labels; the chain follows landing order). core_089 already landed on core_047: your next migration chains on core_089 and updates `HEADS`/`test_pg_migrate.py`.
+- Migrations: give EVERY CHECK an explicit `CONSTRAINT name` (auto-named multi-column/ALTER checks broke the pg_backup restore fingerprint in CI). Chain `down_revision` on the current head.
 - Plan numbers change only by owner amendment. Old long rules: `archive/AGENTS_OLD.md` (do not read unless a rule is disputed).
 
 ## Batches
@@ -52,5 +56,5 @@ Plan is frozen: 688 files = 339 complete + 318 partial + 31 new (`*` below = cre
 - [ ] **B31** (10 files): `builder/src_py/96_vault.py`, `builder/ui/js/88_profile.js`, `builder/ui/js/88a_broker_fields.js`, `builder/ui/js/91a_broker_data_settings.js`, `backend/pg_migrations/core/versions/068_profile_shares.py`*, `backend/test_profile_sharing.py`*, `backend/test_restore_rehearsal.py`*, `bg/database/market_inspector.py`, `bg/database/pg_backup.py`, `bg/reliability/guardian.py`
 - [ ] **B32** (10 files): `bg/reliability/heartbeat.py`, `bg/reliability/watchdog.py`, `bg/security/desk_auth.py`, `bg/web/desk/market_inspector_view.py`, `backend/sqlite_snapshot.py`, `backend/test_data_center_ui.js`, `backend/test_reference_integration.py`, `backend/test_sqlite_snapshot.py`, `builder/src_py/84g_data_center.py`, `builder/ui/js/47b_data_center.js`
 - [ ] **B33** (10 files): `builder/ui/js/92_profilepage.js`, `archive/DEVELOPMENT_STATUS.md` (maintainer), `MASTER_BLUEPRINT.md`, `README.md`, `bg/web/desk/quick_nav.py`, `bg/web/desk/routes.py`, `builder/ARCHITECTURE.md`, `builder/ui/js/00_core.js`, `builder/ui/js/75_tabs.js`, `builder/ui/js/76_shell.js`
-- [ ] **B34** (10 files): `builder/ui/js/99_init.js`, `flutter_app/build.sh`, `flutter_app/lib/builder_launcher.dart`, `flutter_app/lib/local_api.dart`, `flutter_app/lib/main.dart`, `backend/pg_migrations/core/versions/087_notification_delivery.py`*, `backend/pg_migrations/core/versions/088_notification_prefs.py`*, `backend/test_notification_delivery.py`*, `flutter_app/android_src/NotificationService.kt`*, `builder/src_py/97d_store_alerts.py`
+- [x] **B34** (10 files) — maintainer, main 22371e3, CI green; owner-verify: device/Doze/reboot, market-hour validation: `builder/ui/js/99_init.js`, `flutter_app/build.sh`, `flutter_app/lib/builder_launcher.dart`, `flutter_app/lib/local_api.dart`, `flutter_app/lib/main.dart`, `backend/pg_migrations/core/versions/087_notification_delivery.py`*, `backend/pg_migrations/core/versions/088_notification_prefs.py`*, `backend/test_notification_delivery.py`*, `flutter_app/android_src/NotificationService.kt`*, `builder/src_py/97d_store_alerts.py`
 - [ ] **B35** (9 files; Claude working B35-B30; pushed A343,A344,A346,A348 (+A345,A347,A349 partial, CI pending); A341/A342 blocked on earlier-batch files): `builder/ui/js/89_alerts.js`, `flutter_app/android_src/MainActivity.kt`, `backend/pg_migrations/core/versions/089_stress_policy.py`*, `backend/test_stress_replay.py`*, `bg/workspace/execution.py`, `bg/reliability/playbooks.py`*, `backend/test_fault_injection.py`*, `backend/test_playbooks.py`*, `builder/ui/js/89a_reliability_centre.js`*

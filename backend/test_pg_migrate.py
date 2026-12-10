@@ -16,6 +16,14 @@ class Tests(unittest.TestCase):
         for name in ('core', 'market'):
             self.assertEqual(ScriptDirectory.from_config(config_for(name)).get_current_head(), HEADS[name])
 
+    def test_closure_head_preserves_both_existing_core_upgrade_paths(self):
+        revisions=ScriptDirectory.from_config(config_for('core'))
+        merged=revisions.get_revision(HEADS['core'])
+        self.assertEqual(set(merged.down_revision), {'core_091','core_092'})
+        self.assertEqual(revisions.get_revision('core_091').down_revision,'core_068')
+        self.assertEqual(revisions.get_revision('core_092').down_revision,'core_088')
+        self.assertEqual(len(revisions.get_heads()),1)
+
     def test_offline_sql(self):
         for name in ('core', 'market'):
             with self.subTest(name=name):
@@ -31,7 +39,7 @@ class Tests(unittest.TestCase):
                 self.assertIn("VALUES ('"+name+"_001')", sql)
 
     def test_runtime_schema_acl_migrations(self):
-        self.assertEqual(HEADS, {'core': 'core_068', 'market': 'market_011'})
+        self.assertEqual(HEADS, {'core': 'core_093', 'market': 'market_011'})
         roles = {'core': 'gb_identity_runtime,gb_core_runtime,gb_account_admin',
                  'market': 'gb_market_ingest,gb_market_reader'}
         for name in roles:

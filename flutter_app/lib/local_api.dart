@@ -13,6 +13,7 @@ Future<Map<String, dynamic>> localRequest(bool update) async {
         .bind(response)
         .join()
         .timeout(const Duration(seconds: 10));
+    if (text.length > 1000000) throw const HttpException('Response too large');
     return jsonDecode(text) as Map<String, dynamic>;
   } finally {
     client.close(force: true);

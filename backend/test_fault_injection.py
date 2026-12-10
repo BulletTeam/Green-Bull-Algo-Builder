@@ -47,6 +47,20 @@ class FaultInjection(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(sum(e["event"] == "guardian_restart" for e in events), 2)
 
+    def test_watchdog_rechecks_durable_policy_before_starting_replacement(self):
+        class MissingPolicy:
+            def transaction(self):
+                raise RuntimeError("database unavailable")
+        def blocked(begin):
+            return pb.with_durable_permission(MissingPolicy(),"restart_worker",begin)
+        out = io.StringIO()
+        with redirect_stdout(out), patch.object(watchdog.subprocess,"Popen",wraps=watchdog.subprocess.Popen) as start:
+            code = watchdog.supervise([sys.executable, "-c", "import sys; sys.exit(3)"],
+                                      restart_budget=3, wait_seconds=0, stop=Event(),restart=blocked)
+        self.assertEqual(code,1)
+        self.assertEqual(start.call_count,1)
+        self.assertIn("guardian_restart_blocked",out.getvalue())
+
     def test_clean_exit_is_not_restarted(self):
         out = io.StringIO()
         with redirect_stdout(out):
@@ -137,6 +151,24 @@ class FaultInjection(unittest.TestCase):
         last = r.audit[-1]
         self.assertEqual((last["playbook"], last["target"], last["outcome"]),
                          ("restart_worker", "w1", "escalated"))
+
+    def test_failed_recovery_becomes_critical_redacted_admin_notice(self):
+        r = runner()
+        def boom(t, c):
+            raise RuntimeError("token=abc123")
+        r.register(pb.Playbook("reconnect_feed", boom, health=lambda *a: True, retry_budget=0))
+        r.run("reconnect_feed", "feed-secret-target", ctx())
+        n = pb.to_admin_notice(r.audit[-1])
+        self.assertEqual((n["category"], n["severity"], n["execution_mode"]), ("system", "critical", "informational"))
+        self.assertNotIn("abc123", repr(n))
+        self.assertNotIn("secret", repr(n))
+        self.assertLessEqual(len(n["message"]), 256)
+        self.assertEqual(n, pb.to_admin_notice(r.audit[-1]))          # deterministic id: no duplicates
+
+    def test_busy_and_unapproved_entries(self):
+        self.assertIsNone(pb.to_admin_notice(dict(playbook="restart_worker", outcome="busy", at=1)))
+        with self.assertRaises(ValueError):
+            pb.to_admin_notice(dict(playbook="place_order", outcome="escalated", at=1))
 
     def test_admin_can_disable_playbook_and_change_is_audited(self):
         r = runner()

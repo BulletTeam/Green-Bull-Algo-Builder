@@ -59,6 +59,11 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
         post_ops[sharing+'/search']=('profile_sharing_search',{'prefix'})
         post_ops[sharing+'/grant']=('profile_sharing_grant',{'recipient_id','categories'})
         post_ops[sharing+'/revoke']=('profile_sharing_revoke',{'grant_id'})
+        if all(hasattr(auth,method) for method in (
+                'profile_sharing_publish','profile_sharing_incoming','profile_sharing_read')):
+            post_ops[sharing+'/publish']=('profile_sharing_publish',{'grant_id','consent_version'})
+            post_ops[sharing+'/incoming']=('profile_sharing_incoming',{'after'})
+            post_ops[sharing+'/read']=('profile_sharing_read',{'grant_id','offset'})
 
     if operational and hasattr(auth,'market_reference_status'):
         get_ops['/api/admin/data-center/reference']='market_reference_status'
@@ -90,10 +95,29 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
     if operational and hasattr(auth,'guardian_status'):
         get_ops['/api/admin/guardian']='guardian_status'
         post_ops['/api/admin/guardian/acknowledge']=('guardian_acknowledge',{'incident_id'})
+        if all(hasattr(auth,method) for method in ('guardian_assign','guardian_resolve','guardian_playbook_policy')):
+            post_ops['/api/admin/guardian/assign']=('guardian_assign',{'incident_id','username'})
+            post_ops['/api/admin/guardian/resolve']=('guardian_resolve',{'incident_id'})
+            post_ops['/api/admin/guardian/playbook-policy']=('guardian_playbook_policy',{'playbook','enabled'})
 
     if operational and hasattr(auth,'notification_list'):
         post_ops['/api/workspace/notifications/list']=('notification_list',{'before'})
         post_ops['/api/workspace/notifications/mark']=('notification_mark',{'event_id','read'})
+        if hasattr(auth,'notification_delivery_claim') and hasattr(auth,'notification_delivery_receipt'):
+            post_ops['/api/workspace/notifications/delivery/claim']=('notification_delivery_claim',set())
+            post_ops['/api/workspace/notifications/delivery/receipt']=('notification_delivery_receipt',{'items'})
+
+    if operational and hasattr(auth,'notice_preferences'):
+        get_ops['/api/workspace/notifications/preferences']='notice_preferences'
+        post_ops['/api/workspace/notifications/preferences/save']=('save_notice_preference',{'category','enabled'})
+        post_ops['/api/workspace/notifications/quiet-hours/save']=('save_quiet_hours',{'start_minute','end_minute'})
+        get_ops['/api/announcements']='announcements'
+        post_ops['/api/admin/announcements/create']=('announcement_create',{'message','severity','expires_hours'})
+        post_ops['/api/admin/announcements/withdraw']=('announcement_withdraw',{'announcement_id'})
+
+    if operational and hasattr(auth,'stress_policies'):
+        get_ops['/api/workspace/stress/policies']='stress_policies'
+        post_ops['/api/workspace/stress/policies/save']=('save_stress_policy',{'id','mode','authorized'})
 
     if operational and hasattr(auth,'chart_drawings'):
         post_ops['/api/workspace/charts/drawings/read']=('chart_drawings',{'instrument_id'})
@@ -327,6 +351,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
             raw = bytearray()
             # Only this authorized layout write accepts a larger bounded document.
             body_limit=32768 if path=='/api/workspace/labs/projects/save' and operational and hasattr(auth,'save_lab_project') else MAX_BODY
+            if path=='/api/workspace/notifications/delivery/receipt' and path in post_ops:body_limit=18432
             if path=='/api/workspace/labs/sheet/xlsx/import' and operational and hasattr(auth,'lab_sheet_xlsx_import'):body_limit=44000
             if path=='/api/workspace/labs/attachments/create' and operational and hasattr(auth,'create_lab_attachment'):
                 from gb_backend.database.lab_attachments import MAX_ENCODED

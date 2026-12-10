@@ -9,7 +9,7 @@ from threading import Event
 from pathlib import Path
 from .heartbeat import inspect_heartbeat,private_dir
 
-def supervise(command,*,restart_budget=3,stop=None,wait_seconds=15,directory=None,interval=30):
+def supervise(command,*,restart_budget=3,stop=None,wait_seconds=15,directory=None,interval=30,restart=None):
     if type(restart_budget) is not int or not 0<=restart_budget<=5:raise ValueError("invalid budget")
     if type(interval) is not int or not 15<=interval<=300:raise ValueError("invalid interval")
     if type(wait_seconds) is not int or not 0<=wait_seconds<=120:raise ValueError("invalid backoff")
@@ -17,14 +17,20 @@ def supervise(command,*,restart_budget=3,stop=None,wait_seconds=15,directory=Non
     for attempt in range(restart_budget+1):
         if stop.is_set():return 0
         try:
-            child=subprocess.Popen(command)
+            if attempt and restart is not None:
+                child=restart(lambda:subprocess.Popen(command))
+                if child is None:
+                    print(json.dumps(dict(event="guardian_restart_blocked",reason="policy_disabled_or_unavailable")),flush=True)
+                    return 1
+            else:
+                child=subprocess.Popen(command)
         except OSError:
             print(json.dumps(dict(event="guardian_launch_failed",attempt=attempt)),flush=True)
             code=1
         else:
             started=time.monotonic()
             next_check=started
-            last=None;bad=0;restart=False
+            last=None;bad=0;unresponsive=False
             try:
                 while not stop.is_set() and child.poll() is None:
                     now=time.monotonic()
@@ -41,12 +47,12 @@ def supervise(command,*,restart_budget=3,stop=None,wait_seconds=15,directory=Non
                             bad+=1
                         else:bad=0
                         if bad>=2 and child.poll() is None:
-                            restart=True
+                            unresponsive=True
                             print(json.dumps(dict(event="guardian_unresponsive",state=state)),flush=True)
                             break
                     stop.wait(1)
                 if stop.is_set():return 0
-                code=1 if restart else child.returncode
+                code=1 if unresponsive else child.returncode
             finally:
                 if child.poll() is None:
                     child.terminate()
@@ -64,7 +70,10 @@ def supervise(command,*,restart_budget=3,stop=None,wait_seconds=15,directory=Non
     return 1
 
 def main(argv=None):
-    from pg_provision import DEFAULT_DIR
+    from pg_provision import DEFAULT_DIR,credentials
+    from pg_runtime import RuntimePool
+    from credential_vault import LocalVault
+    from .playbooks import with_durable_permission
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("mode",choices=["check","supervise"])
     p.add_argument("--runtime-dir",type=Path,default=DEFAULT_DIR)
@@ -82,14 +91,27 @@ def main(argv=None):
     import fcntl,os
     # One watchdog per private runtime; no arbitrary command from the CLI.
     fd=os.open(directory/"guardian-watchdog.lock",os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
+    pool=None
     try:
         try:fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
         except BlockingIOError:return 2
         stop=Event()
         for sig in (signal.SIGINT,signal.SIGTERM):signal.signal(sig,lambda *_:stop.set())
+        def permitted(begin):
+            nonlocal pool
+            if pool is None:
+                try:
+                    pw=credentials(LocalVault(directory),a.pg_port)
+                    pool=RuntimePool("identity",pw["identity"],port=a.pg_port,pool_size=1)
+                except Exception:
+                    return None
+            return with_durable_permission(pool,"restart_worker",begin,record_restart=True)
         return supervise([sys.executable,"-m","gb_backend.reliability.guardian",
             "--runtime-dir",str(directory),"--pg-port",str(a.pg_port),"--desk-port",str(a.desk_port),
-            "--interval",str(a.interval)],restart_budget=a.restart_budget,stop=stop,directory=directory,interval=a.interval)
-    finally:os.close(fd)
+            "--interval",str(a.interval)],restart_budget=a.restart_budget,stop=stop,directory=directory,interval=a.interval,restart=permitted)
+    finally:
+        try:
+            if pool is not None:pool.dispose()
+        finally:os.close(fd)
 
 if __name__=="__main__":raise SystemExit(main())

@@ -187,6 +187,59 @@ $('connectBrokers').onclick=()=>connectSaved(connectItems);
 function clearGroww(){growwRevision++;$('growwResult').replaceChildren();clearBrokerPortfolio('groww');}
 
 const profileShareBase='/api/workspace/profile-sharing';
+const shareCategoryDetails={profile:'username',portfolio:'manual holdings, quantities and average prices',watchlist:'watchlist symbols and exchanges',strategies:'saved strategy names, instruments and creation times',runs:'run instruments, mode, status and update times'};
+let profileInboxRequest=0,profileReadRequest=0,profileInboxCursor=null;
+function clearProfileInbox(){
+ profileInboxRequest++;profileReadRequest++;profileInboxCursor=null;
+ $('profileShareIncomingMore').hidden=true;$('profileShareIncoming').disabled=false;
+ $('profileShareIncomingStatus').textContent='';$('profileShareIncomingItems').replaceChildren();$('profileShareReadItems').replaceChildren();
+}
+async function loadProfileInbox(more=false){
+ if($('workspace').hidden||more&&!profileInboxCursor)return;
+ if(!more)clearProfileInbox();
+ const gen=epoch,call=++profileInboxRequest,after=profileInboxCursor;
+ $('profileShareIncoming').disabled=true;$('profileShareIncomingMore').disabled=true;
+ $('profileShareIncomingStatus').textContent='Loading shared categories…';
+ try{
+  const r=await api(profileShareBase+'/incoming',{after});
+  if(gen!==epoch||call!==profileInboxRequest)return;
+  if(!Array.isArray(r.items))throw Error('Invalid shared categories');
+  profileInboxCursor=r.next;
+  $('profileShareIncomingMore').hidden=!r.next;
+  for(const item of r.items){
+   if(!Object.hasOwn(shareCategoryDetails,item.category))continue;
+   const row=node('article',item.username+' · '+item.category);
+   const btn=node('button','View '+item.category);btn.type='button';
+   btn.onclick=()=>{if(gen===epoch&&row.isConnected)readProfileShare(item);};
+   row.append(btn);$('profileShareIncomingItems').append(row);
+  }
+  $('profileShareIncomingStatus').textContent=r.items.length?'Choose a shared category to view.':'No more shared categories.';
+ }catch(e){if(gen===epoch&&call===profileInboxRequest){clearProfileInbox();$('profileShareIncomingStatus').textContent='Shared categories unavailable: '+e.message;}}
+ finally{if(gen===epoch&&call===profileInboxRequest){$('profileShareIncoming').disabled=false;$('profileShareIncomingMore').disabled=false;}}
+}
+async function readProfileShare(item,offset=0){
+ if($('workspace').hidden)return;
+ const gen=epoch,call=++profileReadRequest,box=$('profileShareReadItems');
+ box.replaceChildren(node('p','Loading shared '+item.category+'…'));
+ try{
+  const r=await api(profileShareBase+'/read',{grant_id:item.grant_id,offset});
+  if(gen!==epoch||call!==profileReadRequest)return;
+  if(r.category!==item.category||r.username!==item.username||!Array.isArray(r.items))throw Error('Invalid shared category response');
+  box.replaceChildren(node('h5',r.username+' · '+r.category+' · Read only'));
+  if(!r.items.length)box.append(node('p','No records in this category.'));
+  const fields={profile:['username'],portfolio:['symbol','exchange','quantity','average_price'],watchlist:['symbol','exchange'],strategies:['name','instrument','created_at'],runs:['instrument','mode','status','updated_at']}[r.category];
+  for(const entry of r.items){
+   const row=node('dl','');
+   for(const key of fields)if(typeof entry[key]==='string')row.append(node('dt',key.replaceAll('_',' ')),node('dd',entry[key]));
+   box.append(row);
+  }
+  if(r.next!==null){
+   const next=node('button','Next records');next.type='button';next.onclick=()=>{if(gen===epoch&&call===profileReadRequest)readProfileShare(item,r.next);};box.append(next);
+  }
+ }catch(e){if(gen===epoch&&call===profileReadRequest)box.replaceChildren(node('p','Shared category unavailable. Access may have been revoked.'));}
+}
+$('profileShareIncoming').onclick=()=>loadProfileInbox();
+$('profileShareIncomingMore').onclick=()=>loadProfileInbox(true);
 let profileShareRevision=0,profileShareSearchRevision=0,profileShareBusy=false,profileShareReady=false,profileShareEnabled=false,profileShareCursor=null;
 function profileShareButtons(){
  $('profileShareToggle').disabled=!profileShareReady||profileShareBusy;
@@ -200,7 +253,7 @@ function profileShareButtons(){
  for(const button of $('profileShareItems').querySelectorAll('button'))button.disabled=profileShareBusy||!profileShareReady;
 }
 function clearProfileSharing(){
- profileShareRevision++;profileShareSearchRevision++;profileShareBusy=false;profileShareReady=false;profileShareEnabled=false;profileShareCursor=null;
+ clearProfileInbox();profileShareRevision++;profileShareSearchRevision++;profileShareBusy=false;profileShareReady=false;profileShareEnabled=false;profileShareCursor=null;
  $('profileShareSearch').reset();$('profileShareGrant').reset();$('profileShareRecipient').replaceChildren();
  $('profileShareItems').replaceChildren();$('profileShareSearchStatus').textContent='';
  $('profileShareStatus').textContent='Checking sharing permission availability…';$('profileShareToggle').textContent='Sharing unavailable';
@@ -214,17 +267,25 @@ async function refreshProfileSharing(more=false){
  try{
   const r=await api(more?profileShareBase+'/list':profileShareBase,more?{after:profileShareCursor}:undefined);
   if(gen!==epoch||rev!==profileShareRevision)return;
-  if(typeof r.enabled!=='boolean'||r.reader_state!=='unavailable'||!Array.isArray(r.items))throw Error('Invalid permissions response');
+  if(typeof r.enabled!=='boolean'||r.reader_state!=='ready'||!Array.isArray(r.items))throw Error('Invalid permissions response');
   profileShareReady=true;profileShareEnabled=r.enabled;profileShareCursor=r.next;
   $('profileShareToggle').textContent=r.enabled?'Disable & revoke all permissions':'Enable sharing permissions';
-  $('profileShareStatus').textContent=r.enabled?'Sharing permissions enabled · category data access unavailable':'Sharing disabled · no active permissions';
+  $('profileShareStatus').textContent=r.enabled?'Sharing permissions enabled · unpublished categories remain private':'Sharing disabled · no active permissions';
   if(!r.enabled){$('profileShareItems').replaceChildren();profileShareCursor=null;}
   else for(const item of r.items){
-   const row=node('article',(item.username||'Recipient unavailable')+' · '+item.category+' · permission recorded');
+   const row=node('article',(item.username||'Recipient unavailable')+' · '+item.category+(item.data_published?' · data published':' · permission only'));
    const btn=node('button','Revoke');btn.type='button';
    // Existing rows remain valid while loading another page of the same session.
    btn.onclick=()=>{if(gen===epoch&&row.isConnected&&profileShareReady&&profileShareEnabled&&confirm('Revoke this category permission?'))profileShareWrite('/revoke',{grant_id:item.grant_id});};
-   row.append(btn);$('profileShareItems').append(row);
+   row.append(btn);
+   if(!item.data_published&&item.username&&Object.hasOwn(shareCategoryDetails,item.category)){
+    const publish=node('button','Publish '+item.category);publish.type='button';
+    publish.onclick=()=>{if(gen===epoch&&row.isConnected&&profileShareReady&&profileShareEnabled&&
+     confirm('Allow '+item.username+' to read your '+shareCategoryDetails[item.category]+' until you revoke this permission?'))
+      profileShareWrite('/publish',{grant_id:item.grant_id,consent_version:1});};
+    row.append(publish);
+   }
+   $('profileShareItems').append(row);
   }
   if(!more&&r.enabled&&!r.items.length)$('profileShareItems').append(node('p','No active permissions.'));
  }catch(e){if(gen===epoch&&rev===profileShareRevision){profileShareReady=false;profileShareCursor=null;$('profileShareItems').replaceChildren();$('profileShareStatus').textContent='Sharing unavailable: '+e.message;}}
@@ -234,7 +295,7 @@ async function profileShareWrite(path,body){
  if(!profileShareReady||profileShareBusy||$('workspace').hidden)return;
  const gen=epoch,rev=++profileShareRevision;profileShareSearchRevision++;profileShareBusy=true;profileShareButtons();
  let error=null;
- try{const r=await api(profileShareBase+path,body);if(r.reader_state!=='unavailable')throw Error('Invalid permissions response');}
+ try{const r=await api(profileShareBase+path,body);if(r.reader_state!=='ready')throw Error('Invalid permissions response');}
  catch(e){error=e.message;}
  finally{if(gen===epoch&&rev===profileShareRevision){profileShareBusy=false;await refreshProfileSharing();if(gen===epoch&&error)$('profileShareStatus').textContent='Permission change not confirmed: '+error+' · refresh to verify';}}
 }
@@ -263,7 +324,7 @@ $('profileShareGrant').onsubmit=e=>{
  e.preventDefault();if(!profileShareReady||!profileShareEnabled||profileShareBusy)return;
  const recipient_id=$('profileShareRecipient').value,categories=Array.from($('profileShareGrant').querySelectorAll('input[name=category]:checked')).map(x=>x.value);
  if(!recipient_id||!categories.length){$('profileShareSearchStatus').textContent='Choose a recipient and at least one category';return;}
- if(confirm('Record the selected permissions? Actual category data access is not available yet.'))profileShareWrite('/grant',{recipient_id,categories});
+ if(confirm('Record the selected permissions? Data remains private until you separately publish each category.'))profileShareWrite('/grant',{recipient_id,categories});
 };
 
 function clear(){ epoch++;clearProfileSharing();clearDerivativeArchive();clearMarketInspector();$('marketReferenceStatus').replaceChildren();clearGuardian();clearNotifications();clearLab(true);clearTradingRuns();portfolioGeneration++;portfolioMutation=null;clearPortfolioValuation();resetPortfolioEdit();$('holdingSave').disabled=false;$('watch').querySelector('button').disabled=false;for(const id of ['holdings','watchlist'])$(id).removeAttribute('aria-busy');$('portfolioStatus').textContent='Checking manual records…';$('portfolioRefresh').disabled=false;resetInstrumentFlow();clearChart();$('chartForm').reset();$('chartForm').hidden=true;$('chartAccount').replaceChildren();clearCentralSharing();clearRouting();invalidateConnections();$('brokerProfile').reset();$('brokerProfile').hidden=true;$('profileSelect').replaceChildren();clearGroww();$('growwSelect').replaceChildren();$('growwValuationExchange').value='';$('growwFetch').hidden=true;stopKotakUI();for(const id of ['login','signup','invite','holding','watch','brokerToken','assignBroker','kotakFetch','safetyForm'])$(id).reset();for(const id of ['holdings','watchlist','brokers','brokerSelect'])$(id).replaceChildren();$('intentJournal').replaceChildren();$('safety').replaceChildren();$('safetySelect').replaceChildren();$('safetyForm').hidden=true;$('kotakResult').replaceChildren();$('kotakSelect').replaceChildren();$('kotakFetch').hidden=true;$('auth').hidden=false;$('workspace').hidden=true;$('admin').hidden=true;$('users').replaceChildren();$('marketStatus').replaceChildren();$('imports').replaceChildren();$('history').replaceChildren();$('inviteResult').textContent='';$('principal').textContent='';$('next').hidden=true;cursor=null; }
@@ -853,7 +914,7 @@ $('intentRefresh').onclick=intentJournal;
 let guardianRev=0,guardianTimer=null;
 function clearGuardian(){
  guardianRev++;clearTimeout(guardianTimer);guardianTimer=null;
- for(const id of ['guardianStatus','guardianChecks','guardianIncidents','guardianHistory','guardianReports'])$(id).replaceChildren();
+ for(const id of ['guardianStatus','guardianChecks','guardianIncidents','guardianHistory','guardianReports','guardianPlaybooks','guardianActions'])$(id).replaceChildren();
  $('guardianRefresh').disabled=false;
 }
 function scheduleGuardian(){
@@ -886,10 +947,34 @@ async function refreshGuardian(){
  try{
   const r=await api('/api/admin/guardian');
   if(gen!==epoch||rev!==guardianRev||$('admin').hidden)return;
-  $('guardianStatus').textContent='Observer: '+r.supervisor_state.replaceAll('_',' ')+' · '+r.pending_delivery+' pending incident deliveries · alert-only';
+  $('guardianStatus').textContent='Observer: '+r.supervisor_state.replaceAll('_',' ')+' · '+r.pending_delivery+' pending incident deliveries · no trade recovery authority';
   if(r.heartbeat)$('guardianStatus').textContent+=' · Local heartbeat: '+r.heartbeat.state+(r.heartbeat.age_seconds===undefined?'':' ('+r.heartbeat.age_seconds+'s old)');
   renderGuardianHistory(r.resource_samples||[],r.daily_reports||[]);
   $('guardianChecks').replaceChildren();$('guardianIncidents').replaceChildren();
+  function control(label,path,payload){
+   const btn=node('button',label);btn.type='button';btn.onclick=async()=>{
+    if(gen!==epoch||rev!==guardianRev||$('admin').hidden)return;
+    btn.disabled=true;
+    try{await api('/api/admin/guardian/'+path,payload());if(gen===epoch)await refreshGuardian();}
+    catch(e){if(gen===epoch&&rev===guardianRev)$('guardianStatus').textContent='Change failed: '+e.message;}
+    finally{btn.disabled=false;}
+   };
+   return btn;
+  }
+  $('guardianPlaybooks').replaceChildren();
+  for(const rule of r.playbooks||[]){
+   const article=node('article','');const name=rule.playbook.replaceAll('_',' ');
+   article.append(node('strong',name),node('p',(rule.enabled?'Enabled':'Disabled')+
+    (rule.runtime?' · isolated Guardian watchdog only':' · no production action is registered')));
+   article.append(control((rule.enabled?'Disable ':'Enable ')+name,'playbook-policy',()=>({playbook:rule.playbook,enabled:!rule.enabled})));
+   $('guardianPlaybooks').append(article);
+  }
+  $('guardianActions').replaceChildren();
+  for(const event of r.action_history||[]){
+   $('guardianActions').append(node('article',event.created_at+' · '+event.actor+' · '+event.action+' · '+
+     (event.playbook||event.incident_id)+(event.assignee?' · assigned to '+event.assignee:'')));
+  }
+  if(!(r.action_history||[]).length)$('guardianActions').append(node('p','No recorded admin actions.'));
   if(r.prepared_math){const a=node('article','');a.append(node('strong','Prepared research math · this process'),node('p',Object.entries(r.prepared_math).map(([k,v])=>k+' '+v).join(' · ')));$('guardianChecks').append(a);}
   for(const check of r.checks){
    const a=node('article','');a.append(node('strong',check.check_id.replaceAll('_',' ')),
@@ -901,7 +986,16 @@ async function refreshGuardian(){
   for(const item of r.incidents){
    const a=node('article','');a.append(node('strong',item.check_id.replaceAll('_',' ')+' · '+item.severity),
     node('p',(item.resolved_at?'Recovered '+item.resolved_at:'Open')+' · '+item.occurrences+' samples · First seen '+item.first_seen+' · Last seen '+item.last_seen),
-    node('p',item.acknowledged_at?'Acknowledged '+item.acknowledged_at:'Awaiting acknowledgement'));
+    node('p',item.acknowledged_at?'Acknowledged '+item.acknowledged_at:'Awaiting acknowledgement'),
+    node('p',item.assigned_username?'Assigned to '+item.assigned_username:'Unassigned'),
+    node('p',item.workflow_resolved_at?'Admin workflow closed '+item.workflow_resolved_at:'Admin workflow open'));
+   if(!item.workflow_resolved_at){
+    const label=node('label','Assign to active username ');
+    const input=node('input','');input.type='text';input.maxLength=32;input.value=item.assigned_username||'';label.append(input);
+    a.append(label,control('Assign incident','assign',()=>({incident_id:item.incident_id,username:input.value.trim()})));
+    if(item.assigned_username)a.append(control('Remove assignment','assign',()=>({incident_id:item.incident_id,username:null})));
+    a.append(control('Close admin workflow','resolve',()=>({incident_id:item.incident_id})));
+   }
    if(!item.acknowledged_at){const btn=node('button','Acknowledge incident');btn.type='button';btn.onclick=async()=>{
     if(gen!==epoch||$('admin').hidden)return;btn.disabled=true;
     try{await api('/api/admin/guardian/acknowledge',{incident_id:item.incident_id});if(gen===epoch)await refreshGuardian();}
@@ -911,7 +1005,7 @@ async function refreshGuardian(){
    $('guardianIncidents').append(a);
   }
   if(!r.incidents.length)$('guardianIncidents').append(node('p','No recorded incidents.'));
- }catch(e){if(gen===epoch&&rev===guardianRev){for(const id of ['guardianChecks','guardianIncidents','guardianHistory','guardianReports'])$(id).replaceChildren();$('guardianStatus').textContent='Observation unavailable: '+e.message;}}
+ }catch(e){if(gen===epoch&&rev===guardianRev){for(const id of ['guardianChecks','guardianIncidents','guardianHistory','guardianReports','guardianPlaybooks','guardianActions'])$(id).replaceChildren();$('guardianStatus').textContent='Observation unavailable: '+e.message;}}
  finally{if(gen===epoch&&rev===guardianRev){$('guardianRefresh').disabled=false;scheduleGuardian();}}
 }
 $('guardianRefresh').onclick=refreshGuardian;
@@ -997,6 +1091,49 @@ async function loadNotifications(append=false,badgeOnly=false){
  }catch(e){if(gen===epoch&&rev===notificationRevision){$('notificationBadge').textContent='—';$('notificationStatus').textContent=e.message;}}
  finally{if(gen===epoch&&rev===notificationRevision){notificationBusy=false;$('notificationRefresh').disabled=false;$('notificationOlder').disabled=false;scheduleNotifications();}}
 }
+
+const NOTICE_CATS=['strategy','order','system','market'];
+function hhmm(min){return String(Math.floor(min/60)).padStart(2,'0')+':'+String(min%60).padStart(2,'0');}
+function minutes(v){const m=/^([0-9]{2}):([0-9]{2})$/.exec(v||'');return m?Number(m[1])*60+Number(m[2]):null;}
+async function loadNoticePrefs(){
+ if($('workspace').hidden)return;const gen=epoch;
+ try{
+  const p=await api('/api/workspace/notifications/preferences');if(gen!==epoch)return;
+  const host=$('noticeCategories');host.replaceChildren();
+  for(const row of p.categories){
+   const label=node('label',row.category+' ');const box=document.createElement('input');box.type='checkbox';box.checked=row.enabled;
+   box.onchange=async()=>{box.disabled=true;try{await api('/api/workspace/notifications/preferences/save',{category:row.category,enabled:box.checked});$('noticePrefStatus').textContent='Saved '+row.category;}catch(e){box.checked=!box.checked;$('noticePrefStatus').textContent=e.message;}finally{box.disabled=false;}};
+   label.append(box);host.append(label);
+  }
+  host.append(node('p','Critical notices are always delivered. Android background: '+p.channels.android_background.replaceAll('_',' ')+' · external channels: '+p.channels.external.replaceAll('_',' ')+'.'));
+  $('quietStart').value=p.quiet_hours?hhmm(p.quiet_hours.start_minute):'';$('quietEnd').value=p.quiet_hours?hhmm(p.quiet_hours.end_minute):'';
+  const a=await api('/api/announcements');if(gen!==epoch)return;
+  $('announcementItems').replaceChildren();
+  for(const item of a.items){const row=node('article','');row.append(node('strong',item.severity.toUpperCase()+' · '+item.message),node('p',new Date(item.created_at).toLocaleString()+(item.expires_at?' · until '+new Date(item.expires_at).toLocaleString():'')));
+   if(!$('admin').hidden){const b=node('button','Withdraw');b.type='button';b.onclick=async()=>{b.disabled=true;try{await api('/api/admin/announcements/withdraw',{announcement_id:item.id});await loadNoticePrefs();}catch(e){$('noticePrefStatus').textContent=e.message;b.disabled=false;}};row.append(b);}
+   $('announcementItems').append(row);}
+  if(!a.items.length)$('announcementItems').append(node('p','No active announcements.'));
+  $('announceForm').hidden=$('admin').hidden;
+  const s=await api('/api/workspace/stress/policies');if(gen!==epoch)return;
+  $('stressPolicies').replaceChildren();
+  for(const acct of s.items){
+   const row=node('article','');row.append(node('strong','Account '+acct.id.slice(0,8)));
+   const mode=document.createElement('select');for(const [v,t] of [['alert_only','Alert only (default)'],['block_new_orders','Block new orders on critical stress']]){const o=document.createElement('option');o.value=v;o.textContent=t;o.selected=acct.mode===v;mode.append(o);}
+   const auth=document.createElement('input');auth.type='checkbox';auth.checked=acct.authorized;const al=node('label','Operator authorization ');al.append(auth);
+   const save=node('button','Save policy');save.type='button';
+   save.onclick=async()=>{save.disabled=true;try{await api('/api/workspace/stress/policies/save',{id:acct.id,mode:mode.value,authorized:auth.checked});$('noticePrefStatus').textContent='Policy saved';}catch(e){$('noticePrefStatus').textContent=e.message;}finally{save.disabled=false;}};
+   row.append(mode,al,save);$('stressPolicies').append(row);
+  }
+  if(!s.items.length)$('stressPolicies').append(node('p','No broker accounts assigned.'));
+ }catch(e){if(gen===epoch)$('noticePrefStatus').textContent='Preferences unavailable: '+e.message;}
+}
+$('noticePrefs').addEventListener('toggle',()=>{if($('noticePrefs').open)loadNoticePrefs();});
+$('quietSave').onclick=async()=>{const s=minutes($('quietStart').value),e=minutes($('quietEnd').value);
+ if(s===null||e===null||s===e){$('noticePrefStatus').textContent='Enter two different times.';return;}
+ try{await api('/api/workspace/notifications/quiet-hours/save',{start_minute:s,end_minute:e});$('noticePrefStatus').textContent='Quiet hours saved (IST); critical notices still arrive.';}catch(x){$('noticePrefStatus').textContent=x.message;}};
+$('quietClear').onclick=async()=>{try{await api('/api/workspace/notifications/quiet-hours/save',{start_minute:null,end_minute:null});$('quietStart').value='';$('quietEnd').value='';$('noticePrefStatus').textContent='Quiet hours cleared.';}catch(x){$('noticePrefStatus').textContent=x.message;}};
+$('announceForm').onsubmit=async ev=>{ev.preventDefault();const f=new FormData($('announceForm')),h=f.get('hours');
+ try{await api('/api/admin/announcements/create',{message:String(f.get('message')),severity:String(f.get('severity')),expires_hours:h===''?null:Number(h)});$('announceForm').reset();await loadNoticePrefs();}catch(x){$('noticePrefStatus').textContent=x.message;}};
 $('notificationRefresh').onclick=()=>loadNotifications();
 $('notificationOlder').onclick=()=>loadNotifications(true);
 document.addEventListener('visibilitychange',()=>{if(document.hidden)clearTimeout(notificationTimer);else if(!$('workspace').hidden)loadNotifications(false,notificationHistory);});

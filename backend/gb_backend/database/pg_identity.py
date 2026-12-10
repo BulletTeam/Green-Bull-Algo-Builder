@@ -107,10 +107,20 @@ class PgIdentity(WorkspaceMixin,MarketMixin,AttachmentMixin):
             health=query(c,"""SELECT check_id,state,evidence,sampled_at,
                 GREATEST(0,extract(epoch FROM clock_timestamp()-sampled_at))::bigint AS age_seconds
                 FROM gb_identity.guardian_health ORDER BY check_id""").mappings().all()
-            incidents=query(c,"""SELECT incident_id,check_id,severity,evidence,first_seen,last_seen,
-                occurrences,acknowledged_at,resolved_at,opened_delivery,resolved_delivery,critical_seen,critical_delivery
-                FROM gb_identity.guardian_incidents
-                ORDER BY (resolved_at IS NULL) DESC,last_seen DESC,incident_id LIMIT 100""").mappings().all()
+            incidents=query(c,"""SELECT i.incident_id,i.check_id,i.severity,i.evidence,i.first_seen,i.last_seen,
+                i.occurrences,i.acknowledged_at,i.resolved_at,i.opened_delivery,i.resolved_delivery,
+                i.critical_seen,i.critical_delivery,i.workflow_resolved_at,
+                CASE WHEN u.active THEN u.username END AS assigned_username
+                FROM gb_identity.guardian_incidents i
+                LEFT JOIN gb_identity.users u ON u.uid=i.assigned_to
+                ORDER BY (i.resolved_at IS NULL) DESC,i.last_seen DESC,i.incident_id LIMIT 100""").mappings().all()
+            controls=query(c,"""SELECT playbook,enabled,updated_at FROM gb_identity.guardian_playbook_policy
+                ORDER BY playbook""").mappings().all()
+            actions=query(c,"""SELECT e.action,e.incident_id,e.playbook,e.created_at,
+                COALESCE(actor.username,'Guardian watchdog') AS actor, assignee.username AS assignee
+                FROM gb_identity.guardian_actions e LEFT JOIN gb_identity.users actor ON actor.uid=e.actor
+                LEFT JOIN gb_identity.users assignee ON assignee.uid=e.assignee
+                ORDER BY e.created_at DESC,e.event_id LIMIT 50""").mappings().all()
             pending=query(c,"""SELECT count(*) FROM gb_identity.guardian_incidents
                 WHERE NOT opened_delivery OR (critical_seen AND NOT critical_delivery) OR (resolved_at IS NOT NULL AND NOT resolved_delivery)""").scalar_one()
             samples=query(c,"""SELECT check_id,bucket,state,evidence FROM gb_identity.guardian_samples
@@ -131,18 +141,85 @@ class PgIdentity(WorkspaceMixin,MarketMixin,AttachmentMixin):
         return dict(prepared_math=PUBLIC_MATH.stats(),checks=checks,incidents=[serialize(r) for r in incidents],pending_delivery=pending,
                     heartbeat=heartbeat,resource_samples=[serialize(r) for r in samples],daily_reports=[serialize(r) for r in reports],
                     supervisor_state="not_observed" if not checks else "stale" if any(r["stale"] for r in checks) else "observed",
+                    playbooks=[dict(serialize(r),runtime="guardian_watchdog" if r["playbook"]=="restart_worker" else None)
+                               for r in controls],action_history=[serialize(r) for r in actions],
                     recovery_authority=False)
 
+    def _guardian_owner(self,c,token):
+        actor=self.principal(c,token)
+        if actor["role"]!="owner":raise Denied("forbidden")
+        return actor["uid"]
+
+    def _guardian_audit(self,c,actor,action,*,incident=None,assignee=None,playbook=None):
+        query(c,"""INSERT INTO gb_identity.guardian_actions
+            (event_id,actor,action,incident_id,assignee,playbook)
+            VALUES(:e,:a,:op,:i,:u,:p)""",e=uuid.uuid4(),a=actor,op=action,i=incident,u=assignee,p=playbook)
+
+    def _guardian_incident(self,c,body):
+        value=body["incident_id"]
+        if not isinstance(value,str) or len(value)!=36:raise ValueError("invalid incident")
+        incident=uuid.UUID(value)
+        row=query(c,"""SELECT assigned_to,acknowledged_at,workflow_resolved_at
+            FROM gb_identity.guardian_incidents WHERE incident_id=:i FOR UPDATE""",i=incident).mappings().first()
+        if row is None:raise Denied("not_found")
+        return incident,row
+
     def guardian_acknowledge(self,token,body):
-        if not isinstance(body["incident_id"],str):raise ValueError("invalid incident")
-        incident=uuid.UUID(body["incident_id"])
         with self.identity.transaction() as c:
-            if self.principal(c,token)["role"]!="owner":raise Denied("forbidden")
-            row=query(c,"""UPDATE gb_identity.guardian_incidents
-                SET acknowledged_at=COALESCE(acknowledged_at,clock_timestamp())
-                WHERE incident_id=:i RETURNING acknowledged_at""",i=incident).scalar()
-            if row is None:raise Denied("not_found")
-        return dict(incident_id=str(incident),acknowledged_at=row.isoformat())
+            actor=self._guardian_owner(c,token)
+            incident,row=self._guardian_incident(c,body)
+            when=row["acknowledged_at"]
+            if when is None:
+                when=query(c,"""UPDATE gb_identity.guardian_incidents SET acknowledged_at=clock_timestamp()
+                    WHERE incident_id=:i RETURNING acknowledged_at""",i=incident).scalar_one()
+                self._guardian_audit(c,actor,"acknowledge",incident=incident)
+        return dict(incident_id=str(incident),acknowledged_at=when.isoformat())
+
+    def guardian_assign(self,token,body):
+        with self.identity.transaction() as c:
+            actor=self._guardian_owner(c,token)
+            name=body["username"]
+            assignee=None
+            if name is not None:
+                name=username(name)
+                assignee=query(c,"""SELECT uid FROM gb_identity.users WHERE username=:n AND active
+                    FOR SHARE""",n=name).scalar_one_or_none()
+                if assignee is None:raise Denied("not_found")
+            incident,row=self._guardian_incident(c,body)
+            if row["workflow_resolved_at"] is not None:raise Denied("not_found")
+            if assignee!=row["assigned_to"]:
+                query(c,"UPDATE gb_identity.guardian_incidents SET assigned_to=:u WHERE incident_id=:i",u=assignee,i=incident)
+                self._guardian_audit(c,actor,"assign",incident=incident,assignee=assignee)
+        return dict(incident_id=str(incident),assigned_username=name)
+
+    def guardian_resolve(self,token,body):
+        # Operator workflow closure must never mark a failed probe healthy or
+        # suppress its alerts. The observer alone manages resolved_at.
+        with self.identity.transaction() as c:
+            actor=self._guardian_owner(c,token)
+            incident,row=self._guardian_incident(c,body)
+            when=row["workflow_resolved_at"]
+            if when is None:
+                when=query(c,"""UPDATE gb_identity.guardian_incidents
+                    SET workflow_resolved_at=clock_timestamp(),workflow_resolved_by=:a
+                    WHERE incident_id=:i RETURNING workflow_resolved_at""",a=actor,i=incident).scalar_one()
+                self._guardian_audit(c,actor,"resolve",incident=incident)
+        return dict(incident_id=str(incident),workflow_resolved_at=when.isoformat())
+
+    def guardian_playbook_policy(self,token,body):
+        from gb_backend.reliability.playbooks import APPROVED
+        with self.identity.transaction() as c:
+            actor=self._guardian_owner(c,token)
+            name,enabled=body["playbook"],body["enabled"]
+            if name not in APPROVED or type(enabled) is not bool:raise ValueError("invalid playbook policy")
+            current=query(c,"""SELECT enabled FROM gb_identity.guardian_playbook_policy
+                WHERE playbook=:p FOR UPDATE""",p=name).scalar_one_or_none()
+            if current is None:raise Denied("not_found")
+            if current!=enabled:
+                query(c,"""UPDATE gb_identity.guardian_playbook_policy SET enabled=:v,
+                    updated_at=clock_timestamp(),updated_by=:a WHERE playbook=:p""",v=enabled,a=actor,p=name)
+                self._guardian_audit(c,actor,"enable" if enabled else "disable",playbook=name)
+        return dict(playbook=name,enabled=enabled,recovery_authority=False)
 
     def notification_list(self,token,body):
         before=body["before"]
@@ -173,10 +250,150 @@ class PgIdentity(WorkspaceMixin,MarketMixin,AttachmentMixin):
             raise ValueError("invalid notification acknowledgement")
         with self.workspace(token) as (c,owner):
             row=query(c,"""UPDATE gb_private.notifications
-                SET read_at=CASE WHEN :read THEN COALESCE(read_at,clock_timestamp()) ELSE NULL END
+                SET read_at=CASE WHEN :read THEN COALESCE(read_at,clock_timestamp()) ELSE NULL END,
+                        acknowledged_at=CASE WHEN :read THEN COALESCE(acknowledged_at,clock_timestamp()) ELSE acknowledged_at END
                 WHERE owner_id=:u AND event_id=:id RETURNING read_at""",u=owner,id=event_id,read=read).mappings().first()
             if row is None:raise Denied("not_found")
         return dict(event_id=event_id,read_at=row["read_at"].isoformat() if row["read_at"] else None)
+
+    def notification_delivery_claim(self,token,body):
+        """Claim bounded due Android deliveries for the authenticated workspace only."""
+        with self.workspace(token) as (c,owner):
+            # One device per workspace owns the initial attempt. A different
+            # device may redeliver after lease expiry; the inbox always remains.
+            query(c,"SELECT pg_advisory_xact_lock(hashtextextended(CAST(:u AS text), 419087))",u=owner)
+            query(c,"""WITH due AS (
+                    SELECT event_id FROM gb_private.notifications
+                    WHERE owner_id=:u AND severity='critical' AND read_at IS NULL
+                      AND acknowledged_at IS NULL AND escalated_at IS NULL
+                      AND event_id NOT LIKE 'delivery-reminder:%'
+                      AND recorded_at<=statement_timestamp()-interval '30 minutes'
+                    ORDER BY recorded_at,event_id LIMIT 20 FOR UPDATE SKIP LOCKED
+                  ), flagged AS (
+                    UPDATE gb_private.notifications n SET escalated_at=statement_timestamp() FROM due
+                    WHERE n.owner_id=:u AND n.event_id=due.event_id RETURNING n.event_id
+                  )
+                  INSERT INTO gb_private.notifications(owner_id,event_id,category,severity,execution_mode,message)
+                    SELECT :u,'delivery-reminder:'||encode(sha256(convert_to(event_id,'UTF8')),'hex'),
+                    'system','critical','informational','An earlier critical notice is still unacknowledged. Check your private inbox.'
+                    FROM flagged ON CONFLICT DO NOTHING""",u=owner)
+            rows=query(c,"""WITH recent AS (
+                    SELECT count(*) AS attempts FROM gb_private.notifications
+                    WHERE owner_id=:u AND severity<>'critical'
+                      AND (delivered_at>=statement_timestamp()-interval '10 minutes' OR
+                        (delivered_at IS NULL AND next_attempt_at-gb_private.notice_backoff(delivery_attempts)
+                           >=statement_timestamp()-interval '10 minutes'))
+                  ), ordinary AS (
+                    SELECT event_id FROM gb_private.notifications
+                    WHERE owner_id=:u AND severity<>'critical' AND read_at IS NULL
+                      AND delivered_at IS NULL AND delivery_attempts<8
+                      AND (next_attempt_at IS NULL OR next_attempt_at<=statement_timestamp())
+                      AND gb_private.notice_allowed(category,severity,statement_timestamp())
+                    ORDER BY recorded_at,event_id LIMIT (SELECT greatest(0,6-attempts) FROM recent)
+                  ), due AS (
+                    SELECT event_id FROM gb_private.notifications n
+                    WHERE owner_id=:u AND read_at IS NULL AND delivered_at IS NULL
+                      AND delivery_attempts<8 AND (next_attempt_at IS NULL OR next_attempt_at<=statement_timestamp())
+                      AND (severity='critical' OR event_id IN (SELECT event_id FROM ordinary))
+                    ORDER BY (severity='critical') DESC, recorded_at,event_id LIMIT 20 FOR UPDATE SKIP LOCKED
+                  )
+                  UPDATE gb_private.notifications n
+                  SET delivery_attempts=n.delivery_attempts+1,
+                      next_attempt_at=statement_timestamp()+gb_private.notice_backoff(n.delivery_attempts+1)
+                  FROM due WHERE n.owner_id=:u AND n.event_id=due.event_id
+                  RETURNING n.event_id,n.severity,n.delivery_attempts""",u=owner).mappings().all()
+        scope=hashlib.sha256(str(owner).encode("ascii")).hexdigest()
+        return dict(scope=scope,items=[dict(event_id=r["event_id"],severity=r["severity"],
+                    attempt=r["delivery_attempts"]) for r in rows])
+
+    def notification_delivery_receipt(self,token,body):
+        """Accept only the active claim generation, including idempotent repeats."""
+        items=body["items"]
+        if not isinstance(items,list) or not 1<=len(items)<=20:raise ValueError("invalid delivery receipt")
+        seen=set()
+        for row in items:
+            if not isinstance(row,dict) or set(row)!={"event_id","attempt"}:raise ValueError("invalid delivery receipt")
+            ident,attempt=row["event_id"],row["attempt"]
+            if (not isinstance(ident,str) or not 1<=len(ident)<=160 or "\x00" in ident or
+                ident in seen or type(attempt) is not int or not 1<=attempt<=8):
+                raise ValueError("invalid delivery receipt")
+            seen.add(ident)
+        accepted=[]
+        with self.workspace(token) as (c,owner):
+            for row in sorted(items,key=lambda item:item["event_id"]):
+                matched=query(c,"""UPDATE gb_private.notifications
+                    SET delivered_at=COALESCE(delivered_at,statement_timestamp()),next_attempt_at=NULL
+                    WHERE owner_id=:u AND event_id=:e AND delivery_attempts=:a
+                      AND (next_attempt_at IS NOT NULL OR delivered_at IS NOT NULL)
+                    RETURNING event_id""",u=owner,e=row["event_id"],a=row["attempt"]).scalar()
+                if matched is not None:accepted.append(matched)
+        return dict(accepted=accepted)
+
+    NOTICE_CATEGORIES=("strategy","order","system","market")
+
+    def notice_preferences(self,token):
+        """Owner-scoped. Critical notices ignore every preference; disclosed here."""
+        with self.workspace(token) as (c,owner):
+            prefs={r["category"]:r["enabled"] for r in query(c,"SELECT category,enabled FROM gb_private.notice_preferences WHERE owner_id=:u",u=owner).mappings()}
+            quiet=query(c,"SELECT start_minute,end_minute,tz FROM gb_private.notice_quiet_hours WHERE owner_id=:u",u=owner).mappings().first()
+        return dict(categories=[dict(category=k,enabled=prefs.get(k,True)) for k in self.NOTICE_CATEGORIES],
+                    quiet_hours=dict(quiet) if quiet else None,critical_always_delivered=True,
+                    channels=dict(in_app="available",android_background="requires_permission_and_signed_in_session",external="builder_profile_only"))
+
+    def save_notice_preference(self,token,body):
+        category,enabled=body["category"],body["enabled"]
+        if category not in self.NOTICE_CATEGORIES or type(enabled) is not bool:raise ValueError("invalid notice preference")
+        with self.workspace(token) as (c,owner):
+            query(c,"""INSERT INTO gb_private.notice_preferences(owner_id,category,enabled) VALUES(:u,:c,:e)
+                ON CONFLICT(owner_id,category) DO UPDATE SET enabled=excluded.enabled""",u=owner,c=category,e=enabled)
+        return dict(category=category,enabled=enabled)
+
+    def save_quiet_hours(self,token,body):
+        start,end=body["start_minute"],body["end_minute"]
+        if start is None and end is None:
+            with self.workspace(token) as (c,owner):
+                query(c,"DELETE FROM gb_private.notice_quiet_hours WHERE owner_id=:u",u=owner)
+            return dict(quiet_hours=None)
+        for v in (start,end):
+            if type(v) is not int or not 0<=v<=1439:raise ValueError("invalid quiet hours")
+        if start==end:raise ValueError("invalid quiet hours")
+        with self.workspace(token) as (c,owner):
+            query(c,"""INSERT INTO gb_private.notice_quiet_hours(owner_id,start_minute,end_minute) VALUES(:u,:s,:e)
+                ON CONFLICT(owner_id) DO UPDATE SET start_minute=excluded.start_minute,end_minute=excluded.end_minute""",u=owner,s=start,e=end)
+        return dict(quiet_hours=dict(start_minute=start,end_minute=end,tz="Asia/Kolkata"))
+
+    def announcements(self,token):
+        with self.identity.transaction() as c:
+            self.principal(c,token)
+            rows=query(c,"""SELECT announcement_id,message,severity,created_at,expires_at FROM gb_identity.announcements
+                WHERE withdrawn_at IS NULL AND (expires_at IS NULL OR expires_at>clock_timestamp())
+                ORDER BY created_at DESC LIMIT 20""").mappings().all()
+        return dict(items=[dict(id=str(r["announcement_id"]),message=r["message"],severity=r["severity"],
+                    created_at=r["created_at"].isoformat(),expires_at=r["expires_at"].isoformat() if r["expires_at"] else None) for r in rows])
+
+    def announcement_create(self,token,body):
+        message,severity,hours=body["message"],body["severity"],body["expires_hours"]
+        if not isinstance(message,str) or not 1<=len(message.strip())<=500 or severity not in ("info","warning"):
+            raise ValueError("invalid announcement")
+        if hours is not None and (type(hours) is not int or not 1<=hours<=720):raise ValueError("invalid announcement")
+        with self.mutate() as c:
+            actor=self.principal(c,token)
+            if actor["role"]!="owner":raise Denied("forbidden")
+            ident=uuid.uuid4()
+            query(c,"""INSERT INTO gb_identity.announcements(announcement_id,created_by,message,severity,expires_at)
+                VALUES(:i,:u,:m,:s,CASE WHEN CAST(:h AS integer) IS NULL THEN NULL ELSE clock_timestamp()+make_interval(hours=>CAST(:h AS integer)) END)""",
+                i=ident,u=uuid.UUID(actor["uid"]),m=message.strip(),s=severity,h=hours)
+        return dict(id=str(ident))
+
+    def announcement_withdraw(self,token,body):
+        if not isinstance(body["announcement_id"],str):raise ValueError("invalid announcement")
+        ident=uuid.UUID(body["announcement_id"])
+        with self.mutate() as c:
+            if self.principal(c,token)["role"]!="owner":raise Denied("forbidden")
+            done=query(c,"""UPDATE gb_identity.announcements SET withdrawn_at=clock_timestamp()
+                WHERE announcement_id=:i AND withdrawn_at IS NULL RETURNING 1""",i=ident).scalar()
+            if done is None:raise Denied("not_found")
+        return dict(id=str(ident),withdrawn=True)
 
     def me(self,token):
         with self.identity.transaction() as c:return public(self.principal(c,token))
@@ -413,7 +630,7 @@ class PgIdentity(WorkspaceMixin,MarketMixin,AttachmentMixin):
             uid=actor["uid"]
             with self.workspaces.workspace(uid) as w:
                 enabled=query(w,"SELECT enabled FROM gb_private.profile_share_settings WHERE owner_id=:u",u=uid).scalar_one_or_none() is True
-                rows=query(w,"""SELECT grant_id,recipient_id,category,created_at
+                rows=query(w,"""SELECT grant_id,recipient_id,category,created_at,data_consent_version
                     FROM gb_private.profile_share_grants
                     WHERE owner_id=:u AND revoked_at IS NULL
                     AND (CAST(:after AS uuid) IS NULL OR grant_id>CAST(:after AS uuid))
@@ -422,9 +639,10 @@ class PgIdentity(WorkspaceMixin,MarketMixin,AttachmentMixin):
             names={row["uid"]:row["username"] for row in query(c,
                 "SELECT uid,username FROM gb_identity.users WHERE uid=ANY(CAST(:ids AS uuid[]))",
                 ids=ids).mappings().all()} if ids else {}
-            return {"enabled":enabled,"reader_state":"unavailable","categories":list(self.PROFILE_SHARE_CATEGORIES),
+            return {"enabled":enabled,"reader_state":"ready","categories":list(self.PROFILE_SHARE_CATEGORIES),
                     "items":[{"grant_id":str(row["grant_id"]),"recipient_id":str(row["recipient_id"]),
                               "username":names.get(row["recipient_id"]),"category":row["category"],
+                              "data_published":row["data_consent_version"]==1,
                               "created_at":row["created_at"].isoformat()} for row in rows[:100]],
                     "next":str(rows[99]["grant_id"]) if len(rows)>100 else None}
 
@@ -433,7 +651,7 @@ class PgIdentity(WorkspaceMixin,MarketMixin,AttachmentMixin):
         if type(value) is not bool:raise Denied("invalid_request")
         with self.workspace(token) as (c,uid):
             enabled=query(c,"SELECT gb_private.profile_share_toggle(:value)",value=value).scalar_one()
-        return {"enabled":enabled,"reader_state":"unavailable"}
+        return {"enabled":enabled,"reader_state":"ready"}
 
     def profile_sharing_search(self,token,body):
         prefix=username(body["prefix"])
@@ -460,14 +678,41 @@ class PgIdentity(WorkspaceMixin,MarketMixin,AttachmentMixin):
             if getattr(exc.orig,"sqlstate",None)=="42501" or getattr(exc.orig,"pgcode",None)=="42501":
                 raise Denied("forbidden") from None
             raise
-        return {"grant_ids":grants,"reader_state":"unavailable"}
+        return {"grant_ids":grants,"reader_state":"ready"}
 
     def profile_sharing_revoke(self,token,body):
         grant=self._profile_share_uuid(body["grant_id"])
         with self.workspace(token) as (c,uid):
             if query(c,"SELECT gb_private.profile_share_revoke(:id)",id=grant).scalar_one() is not True:
                 raise Denied("not_found")
-        return {"revoked":True,"reader_state":"unavailable"}
+        return {"revoked":True,"reader_state":"ready"}
+
+    def profile_sharing_publish(self,token,body):
+        grant=self._profile_share_uuid(body["grant_id"])
+        version=body["consent_version"]
+        if type(version) is not int or version!=1:raise Denied("invalid_request")
+        with self.workspace(token) as (c,_):
+            if query(c,"SELECT gb_private.profile_share_publish(:id,:version)",id=grant,version=version).scalar_one() is not True:
+                raise Denied("not_found")
+        return {"published":True,"reader_state":"ready"}
+
+    def profile_sharing_incoming(self,token,body):
+        after=None if body["after"] is None else self._profile_share_uuid(body["after"])
+        with self.workspace(token) as (c,_):
+            rows=query(c,"SELECT grant_id,username,category FROM gb_private.profile_share_incoming(:after)",
+                       after=after).mappings().all()
+        return {"items":[{"grant_id":str(row["grant_id"]),"username":row["username"],"category":row["category"]}
+                         for row in rows[:100]],"next":str(rows[99]["grant_id"]) if len(rows)>100 else None}
+
+    def profile_sharing_read(self,token,body):
+        grant=self._profile_share_uuid(body["grant_id"])
+        offset=body["offset"]
+        if type(offset) is not int or not 0<=offset<=100000:raise Denied("invalid_request")
+        with self.workspace(token) as (c,_):
+            data=query(c,"SELECT gb_private.profile_share_read(:id,:offset)",id=grant,offset=offset).scalar_one()
+            if data is None:raise Denied("not_found")
+        rows=data["items"]
+        return {**data,"items":rows[:50],"next":offset+50 if len(rows)>50 and offset+50<=100000 else None}
 
     def notes(self,token):
         with self.workspace(token) as (c,uid):
