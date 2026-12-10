@@ -26,7 +26,7 @@ def capture_visual(page,profile,tab):
         const rect=root.getBoundingClientRect();
         const canvases=Array.from(root.querySelectorAll('canvas')).filter(c=>{
             const b=c.getBoundingClientRect();
-            return b.width>0 && b.height>0;
+            return b.width>0 && b.height>0 && getComputedStyle(c).visibility==='visible';
         });
         return {
             viewport_width: view.clientWidth,
@@ -41,8 +41,9 @@ def capture_visual(page,profile,tab):
     }""",tab)
     name=profile+'-'+tab
     page.screenshot(path=str(VISUAL_DIR/(name+'.png')),animations='disabled',timeout=10000)
-    (VISUAL_DIR/(name+'.json')).write_text(json.dumps(metrics,indent=2)+'\\n',encoding='utf-8')
+    (VISUAL_DIR/(name+'.json')).write_text(json.dumps(metrics,indent=2)+'\n',encoding='utf-8')
     assert metrics['pane_width']>0 and metrics['pane_height']>0,(name,metrics)
+    assert metrics['empty_canvas_buffers']==0,('empty visible canvas',name,metrics)
     print('VISUAL EVIDENCE:',name,metrics,flush=True)
 
 def additional_viewports(browser,url,pages):
@@ -365,8 +366,27 @@ def main():
                 page.on('pageerror',lambda e:errors.append(str(e)))
                 page.route('**/*',lambda route:route.continue_() if route.request.url.startswith('http://127.0.0.1:') else route.abort())
                 url='http://127.0.0.1:%d/'%actual.server_port
+                catalog_requests=[]
+                page.on('request',lambda req:catalog_requests.append(req.method)
+                        if urlparse(req.url).path=='/api/mkt/universe' else None)
                 page.goto(url,wait_until='domcontentloaded')
                 page.wait_for_function("META !== null && S !== null")
+                expect(page.locator('#splash')).to_be_hidden(timeout=10000)
+                page.wait_for_function("gbUniverseCache?.symbols?.includes('TEST0000')")
+                assert catalog_requests==['GET'],catalog_requests
+                chart_shortcut=page.locator('#gbQuickTabs [data-quick-tab=mchart]')
+                chart_shortcut.click()
+                expect(page.locator('#t-mchart select').first.locator('option[value=TEST0000]')).to_have_count(1)
+                assert catalog_requests==['GET'],catalog_requests
+                page.evaluate("""()=>{
+                    const scope=gbCatalogScope;
+                    gbUniverseCache.expires=Date.now()-1;
+                    gbSyncUniverseScope();
+                    if(gbUniverseCache||UNI_CACHE)throw Error('Expired catalog retained');
+                    if(gbCatalogScope!==scope)throw Error('Unexpected data scope change');
+                }""")
+                page.evaluate("showTab('home')")
+                print('CATALOG WARM NAV PASS: one bounded stored catalog GET, shared with actual shortcut and evicted at expiry',flush=True)
                 page.evaluate("navigator.serviceWorker.ready")
                 page.evaluate("openAppPanel()")
                 expect(page.locator('#app-panel')).to_contain_text('Real order execution: DISABLED',timeout=10000)
@@ -434,7 +454,8 @@ def main():
                         # Exercise the advisor inside the only GB AI page, not the removed legacy tab.
                         expect(pane.get_by_text('স্ট্র্যাটেজি অ্যাডভাইজার',exact=True)).to_be_visible()
                         pane.get_by_text('স্ট্র্যাটেজি অ্যাডভাইজার',exact=True).click()
-                        expect(pane.get_by_text('GB AI — আইডিয়া থেকে Case (LLM ঐচ্ছিক)',exact=True)).to_be_visible()
+                        assistant=pane.get_by_role('button',name='GB AI-কে জিজ্ঞাসা করুন',exact=True)
+                        expect(assistant).to_have_count(1)
                         expect(pane.get_by_text('Advisor v3',exact=False)).to_have_count(0)
                         expect(pane.get_by_text('অ্যাডভাইজারকে বলুন',exact=False)).to_have_count(0)
                         expect(pane.get_by_role('button',name='🧠 বিশ্লেষণ চালান',exact=True)).to_have_count(0)
@@ -442,19 +463,21 @@ def main():
                             S.cases[0].on=true; AIV4.res=null; renderScreenAI();
                         }""")
                         expect(pane.get_by_role('button',name='বিশ্লেষণ চালান',exact=True)).to_have_count(1)
-                        pane.get_by_role('button',name='ফলাফল ব্যাখ্যা',exact=False).click()
-                        expect(pane.get_by_text('আগে বিশ্লেষণ চালান।',exact=True)).to_be_visible()
+                        explain=pane.get_by_role('button',name='যাচাইয়ের ফল বুঝুন',exact=True)
+                        explain.click()
+                        expect(pane.get_by_text('আগে Strategy Research চালান।',exact=True)).to_be_visible()
                         page.evaluate("""() => {
-                            AIV4.res={engine:'GB-QAI v4',promotion_gate:{status:'SANDBOX'},quant:{dsr:{dsr:0.5}}};
+                            AIV4.res={engine:'GB-QAI v4',promotion_gate:{status:'SANDBOX',message:'V4 evidence fixture'},quant:{dsr:{dsr:0.5}}};
                         }""")
-                        with page.expect_request(lambda r:r.url.endswith('/api/copilot') and r.method=='POST') as request:
-                            page.route('**/api/copilot',lambda route:route.fulfill(json={'text':'V4 explanation fixture'}))
-                            pane.get_by_role('button',name='ফলাফল ব্যাখ্যা',exact=False).click()
-                        payload=request.value.post_data_json
-                        assert payload['mode']=='explain' and payload['payload']['engine']=='GB-QAI v4'
-                        assert payload['payload']['promotion_gate']['status']=='SANDBOX'
-                        expect(pane.get_by_text('V4 explanation fixture',exact=True)).to_be_visible()
+                        copilot_calls=[]
+                        page.route('**/api/copilot',lambda route:(copilot_calls.append(route.request.url),route.abort()))
+                        explain.click()
+                        expect(pane.get_by_text('V4 evidence fixture',exact=True)).to_be_visible()
+                        assert copilot_calls==[]
                         page.unroute('**/api/copilot')
+                        assistant.click()
+                        expect(page.locator('#omni')).to_be_visible()
+                        page.evaluate("closeOmniAI()")
                         page.evaluate("AIV4.res=null; GBAI.sub='chat'; renderScreenAI()")
                     if tab=='paper':
                         expect(pane.get_by_text('Quote unavailable:',exact=False)).to_be_visible(timeout=10000)

@@ -53,3 +53,61 @@ class EntryWindowTests(unittest.TestCase):
             cfg=gb.sell_norm(gb.unified_to_sell_cfg(st,st["cases"][0]))
             self.assertEqual(cfg["entry"]["end_time"],"09:25")
             self.assertEqual(cfg["exit"]["time"],"15:15")
+
+    def test_delayed_fill_cannot_open_at_squareoff_without_explicit_case_end(self):
+        self.G["sqoff"]="09:25"
+        self.cs.update(trigger="cond",entry_start="",entry_end="")
+        self.assertEqual(self.minutes(delay=2),[560,561,562])
+        self.B=SimpleNamespace(e=np.zeros(0,dtype=int),day=np.zeros(0,dtype=int),n=0)
+        self.ent=np.zeros(0,dtype=bool)
+        self.assertEqual(self.minutes(),[])
+
+    def test_premium_scope_does_not_reduce_basket_to_primary_leg(self):
+        expiry=gb.day_int("2026-12-10")
+        key=(expiry,"CE",100.)
+        data=SimpleNamespace(opt={key:object()})
+        v=SimpleNamespace(t=self.B.e,_cache={})
+        self.B.c=np.full(len(self.B.e),100.)
+        with patch.object(gb,"BASE_TF",1):
+            settings=gb.norm_settings(dict(general=dict(tf=1,chart="prem"),cases=[
+                dict(legs=[gb.default_leg("SELL","CE"),gb.default_leg("BUY","PE","hedge")]),
+                dict(action="BUY",opt="CE")]))
+        with patch.object(gb,"contract_view",return_value=v),              patch.object(gb,"compute_sources",return_value=({},self.B)),              patch.object(gb,"eval_cond",return_value=self.ent):
+            reports=gb.prem_signals(data,settings,{expiry})
+        self.assertEqual(set(reports[key]),{1})
+
+    def test_nested_entry_rules_combined_timed_stop_and_no_unfinished_paper_candle(self):
+        d=self.day//1440
+        t=np.arange(self.day+555,self.day+569,dtype="int64")
+        D=gb.Data()
+        D._bars,D._cache={},{}
+        D.t=t
+        D.o=np.full(len(t),100.)
+        D.c=np.array([99,99,101,103,104,104,103,102,103,103,103,103,103,103],dtype=float)
+        D.h=np.maximum(D.o,D.c)+1
+        D.l=np.minimum(D.o,D.c)-1
+        D.v=np.full(len(t),100.)
+        gb._spot_finish(D,lambda *_:None,view=True)
+        D.base=1
+        expiry=d+7
+        key=(expiry,"CE",100.)
+        prices=np.arange(40.,40.+len(t))
+        D.opt={key:(t,prices,prices+1,prices-1,prices)}
+        D.exp_range={expiry:(int(t[0]),int(t[-1]))};D.expiries=[expiry]
+        D.exp_lot={expiry:5};D.opt_contract_lot={key:5}
+        D.strikes={(expiry,"CE"):np.array([100.])}
+        raw={"general":{"tf":1,"fresh":False,"win_from":"09:15","win_to":"09:25","sqoff":"09:26",
+                        "slip":0,"brokerage":0,"charges_pct":0,"max_trades":1,"delay":1},
+             "cases":[{"trigger":"both","entry_time":"09:18","entry_end":"09:19","time_stop":1,
+                       "sl":{"mode":"none"},"tp":{"mode":"none"},"exit":[],
+                       "entry":[gb.slot("close","above","number",100),
+                                 dict(gb.slot("volume","above","number",1000,join="OR"),group_open=1),
+                                 dict(gb.slot("close","below","number",98),group_close=1)]}]}
+        with patch.object(gb,"BASE_TF",1):
+            model=gb.backtest(D,raw,light="trades")["trades"]
+            early=gb.paper_eval(D,raw,self.day+558)
+            complete=gb.paper_eval(D,raw,self.day+566)
+        self.assertEqual(early,[])
+        self.assertEqual([(r["in"],r["out"],r["qty"],r["gross"]) for r in model],
+                         [("09:19","09:20",5,5.)])
+        self.assertEqual(complete,model)

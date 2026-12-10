@@ -7,6 +7,7 @@ not certify how a broker entry was selected or authorize an exit.
 """
 from datetime import date,datetime
 from pathlib import Path
+from math import isfinite
 from uuid import UUID
 import sys
 from groww_paper_candles import IST
@@ -160,8 +161,37 @@ def completed_condition_minutes(engine,st,case,rows,day,first,cutoff):
             engine.BASE_TF=previous
 
 
+
+def confirmed_monitor(state,now):
+    """Non-executable, same-session broker receipt health for the run monitor."""
+    local=now.astimezone(IST)
+    events=state.get("markers")
+    if not isinstance(events,list) or len(events)>4096:
+        raise ValueError("broker fill timeline unavailable")
+    timestamps=[]
+    entries=exits=0
+    for m in events:
+        stamp=datetime.fromisoformat(m["timestamp"])
+        if stamp.utcoffset() is None or stamp>=local or stamp.astimezone(IST).date()!=local.date():
+            raise ValueError("broker fill timeline conflict")
+        if m["kind"]=="entry":
+            entries+=1
+        elif m["kind"]=="exit":
+            exits+=1
+        else:
+            raise ValueError("unknown broker marker")
+        timestamps.append(stamp)
+    return dict(open_legs=sum(leg["remaining_quantity"]>0 for leg in state["legs"]),
+                pending_bindings=len(state["pending_bindings"]),entry_fill_markers=entries,
+                exit_fill_markers=exits,broker_evidence_age_seconds=(
+                    int((local-max(timestamps)).total_seconds()) if timestamps else None),
+                stop_requested=state.get("stop_requested") is True,
+                execution_eligible=False)
+
 def project_confirmed_review(c,owner,run_id,state,samples,now,*,engine=None,spot_samples=None,_coordinate=None):
     """Owner-scoped, non-executable projection from the existing review gates."""
+    if not isinstance(now,datetime) or now.utcoffset() is None:
+        raise ValueError("aware review clock required")
     if state["run_id"]!=str(run_id):raise ValueError("run review identity mismatch")
     base=dict(source="confirmed_run_exit_review",run_id=str(run_id),
               account_id=state["account_id"],session_day=state["session_day"],
@@ -178,6 +208,10 @@ def project_confirmed_review(c,owner,run_id,state,samples,now,*,engine=None,spot
         WHERE r.owner_id=:u AND r.run_id=:r AND r.execution_mode='live'""",
         u=owner,r=run_id).scalar()
     if settings is None:return blocked("saved_revision_unavailable")
+    try:
+        base["monitor"]=confirmed_monitor(state,now)
+    except (TypeError,ValueError,KeyError,OverflowError):
+        return blocked("broker_fill_timeline_conflict")
     try:
         if engine is None:
             builder=str(Path(__file__).resolve().parents[3]/"builder")
@@ -249,7 +283,12 @@ def project_confirmed_review(c,owner,run_id,state,samples,now,*,engine=None,spot
                     raise ValueError("invalid review sample")
                 if first<=row[0]<cutoff:
                     if row[0] in selected:raise ValueError("duplicate review sample")
-                    selected[row[0]]=tuple(row[1:5])
+                    if any(type(val) not in (int,float) or not isfinite(val) or val<=0 for val in row[1:5]):
+                        raise ValueError("invalid review OHLC")
+                    o,h,l,c=row[1:5]
+                    if h<max(o,l,c) or l>min(o,h,c):
+                        raise ValueError("inconsistent review OHLC")
+                    selected[row[0]]=(o,h,l,c)
             return selected
         signal_minutes=None
         if conditional and len(ordered)==1:

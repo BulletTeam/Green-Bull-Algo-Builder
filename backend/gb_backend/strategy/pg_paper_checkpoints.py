@@ -138,6 +138,41 @@ def request_stop(c,owner,run_id):
             "worker_acknowledged":requested and row["stop_observed"] is True and row["status"] in ("stopped","interrupted"),
             "live_orders_enabled":False}
 
+def builder_signal_projection(receipt,row,run_id,bars):
+    """Project only scope-bound Builder observations, never Paper model fills."""
+    base=dict(state="unavailable",source="builder_closed_bar_review",events=[],execution_eligible=False)
+    snapshot=row["snapshot"]
+    obs=receipt if isinstance(receipt,dict) else {}
+    binding=snapshot.get("feed_binding")
+    chart=snapshot.get("chart_spot")
+    if (not isinstance(binding,dict) or binding.get("authority")!="postgresql"
+            or binding.get("provider")!="groww" or binding.get("route")!=row["route_binding"]
+            or binding.get("instrument")!=row["instrument"] or not isinstance(chart,dict)
+            or obs.get("run_id")!=str(run_id) or obs.get("strategy_revision")!=row.get("strategy_revision")
+            or obs.get("binding")!=binding or obs.get("chart_spot")!=chart
+            or obs.get("observed_minute")!=snapshot.get("now") or not bars):
+        return base
+    events=obs.get("events")
+    if not isinstance(events,list) or len(events)>128:return base
+    times={b["start_ms"] for b in bars}
+    found={}
+    for observation in events:
+        if (not isinstance(observation,list) or len(observation)!=4
+                or any(type(x) is not int for x in observation)):
+            return base
+        case,start,end,tf=observation
+        if (not 0<=case<32 or not 1<=tf<=375 or end-start!=tf or end>obs["observed_minute"]
+                or start//1440!=obs["observed_minute"]//1440 or not 555<=start%1440<930
+                or (start%1440-555)%tf or end%1440>930):
+            return base
+        t=start*60000-IST_SHIFT_MS
+        if not all(t+i*60000 in times for i in range(tf)):
+            continue
+        found[(t,case)]=dict(kind="entry_rule",case_index=case,time_ms=t,
+                             bar_close_ms=end*60000-IST_SHIFT_MS,interval_seconds=tf*60)
+    return dict(base,state="observed",events=[found[k] for k in sorted(found)])
+
+
 def checkpoint_chart(row,run_id):
     """Use only persisted sample and model trade evidence. Never query a broker."""
     s=row["snapshot"]
@@ -227,10 +262,11 @@ def checkpoint_chart(row,run_id):
         "version":row["version"],"observed_minute":now,"bars":bars,"markers":markers,
         "markers_truncated":truncated,"marker_source":marker_source,"source":"checkpoint_completed_spot",
         "execution_evidence":s.get("execution_evidence"),
+        "builder_signals":builder_signal_projection(s.get("_builder_entry_rules"),row,run_id,bars),
         "worker_liveness":"not_checked","live_orders_enabled":False}
 
 def read_chart(c,owner,run_id):
-    row=q(c,"""SELECT snapshot,execution_mode,instrument,route_binding,status,version
+    row=q(c,"""SELECT snapshot,execution_mode,instrument,route_binding,status,version,strategy_revision
                FROM gb_private.strategy_runs WHERE owner_id=:u AND run_id=:r""",
           u=owner,r=run_id).mappings().first()
     if row is None:raise Denied("not_found")
@@ -250,6 +286,7 @@ def read_chart(c,owner,run_id):
                     route_binding=row["route_binding"],checkpoint_status=row["status"],version=row["version"],
                     observed_minute=None,bars=[],markers=markers,markers_truncated=len(fills)>400,
                     chart_spot_available=spot is not None,chart_spot=spot,
+                    observation_only=row["snapshot"].get("chart_only") is True,
                     marker_source="groww_order_trade_observation",source="live_run_broker_evidence",
                     execution_evidence=evidence,worker_liveness="not_started",live_orders_enabled=False,
                     server_review=live_review_checkpoint_status(row["snapshot"],evidence))
@@ -304,6 +341,11 @@ class PgPaperCheckpoints:
             run_id=self._scope(sess)
             snapshot={k:v for k,v in sess.items() if not k.startswith("_")}
             if "_feed_cache" in sess:snapshot["_feed_cache"]=sess["_feed_cache"]
+            evidence=sess.get("_closed_builder_entry_rules")
+            if model_contracts is not None and not new and type(evidence) is list and len(evidence)<=128:
+                snapshot["_builder_entry_rules"]=dict(run_id=str(run_id),strategy_revision=sess["strategy_revision"],
+                    binding=sess["feed_binding"],chart_spot=sess.get("chart_spot"),observed_minute=sess.get("now"),
+                    events=evidence)
             # Reuse the Builder's clean conversion for numpy scalar values.
             def default(x):
                 if type(x).__module__.split(".")[0]=="numpy" and hasattr(x,"item"):

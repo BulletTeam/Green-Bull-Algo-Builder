@@ -65,4 +65,57 @@ class Tests(unittest.TestCase):
             m.audit_dhan(self.c,src,'2026-11-08','2026-11-09')
             self.assertEqual(self.c.execute('select missing,expected from gaps').fetchone(),(3,4))
 
+class ReferenceGapTests(unittest.TestCase):
+    def test_financial_gap_preview_retains_filing_and_does_not_fill_unknown_dates(self):
+        import io
+        import json
+        import tempfile
+        from contextlib import closing, redirect_stdout
+        from pathlib import Path
+        from unittest.mock import patch
+        import normalize_data as normalizer
+        import reference_ingest as cli
+
+        isin='INE000A01001'
+        with tempfile.TemporaryDirectory() as directory:
+            path=Path(directory)/'facts.db'
+            known=dict(index=['Total Assets'],columns=['2025-03-31'],data=[[100]],
+                       filings=[dict(period='2025-03-31',published_day='2025-05-02')])
+            unknown=dict(index=['Operating Cash Flow'],columns=['2025-03-31'],data=[[0]])
+            with closing(normalizer.connect(path)) as db:
+                for dataset,payload,version in (('balance_sheet',known,'a'*64),('cashflow',unknown,'b'*64)):
+                    rows=normalizer.financial_rows(isin,dataset,'2025-05-03T12:00:00+00:00',json.dumps(payload),version)
+                    self.assertTrue(normalizer.store(db,'yahoo',dataset,version,rows))
+            capture=io.StringIO()
+            with patch('pg_provision.credentials',side_effect=AssertionError('preview opened vault')),redirect_stdout(capture):
+                cli.main(['financial','--file',str(path),'--isin',isin,'--from','2025-03-31','--to','2025-03-31'])
+            result=json.loads(capture.getvalue())
+            self.assertEqual(result['state'],'planned')
+            coverage=result['statement_coverage'][isin]
+            self.assertEqual(coverage['balance_sheet'],dict(state='available',filing_day_known=1,filing_day_unknown=0))
+            self.assertEqual(coverage['cashflow'],dict(state='available',filing_day_known=0,filing_day_unknown=1))
+            self.assertEqual(coverage['income_stmt'],dict(state='missing',filing_day_known=0,filing_day_unknown=0))
+
+    def test_event_gap_preflight_rejects_unsupported_coverage_before_any_write(self):
+        from unittest.mock import Mock, patch
+        import reference_ingest as cli
+        from gb_backend.database.reference_event_plans import COVERAGE_KEYS
+
+        first,second='INE000A01001','INE000B01002'
+        def source(path,isin,*,now):
+            coverage=dict.fromkeys(COVERAGE_KEYS,'missing')
+            if isin==second:
+                coverage['announcements']='available'
+            return dict(version=1,isin=isin,captured_at=now.isoformat(),coverage=coverage,observations=[])
+        pool=Mock(service='ingest')
+        pool.transaction.side_effect=AssertionError('PostgreSQL opened before event preflight')
+        with patch('gb_backend.database.reference_event_plans.event_plan',side_effect=source) as read, \
+             patch('gb_backend.database.reference_event_store.apply_event_plan') as publish:
+            with self.assertRaisesRegex(ValueError,'unsupported coverage claim'):
+                cli.load_equity_events(pool,'fixture.db',[second,first])
+            self.assertEqual([call.args[1] for call in read.call_args_list],[first,second])
+            pool.transaction.assert_not_called()
+            publish.assert_not_called()
+
+
 if __name__=='__main__': unittest.main()

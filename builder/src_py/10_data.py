@@ -44,6 +44,15 @@ def _spot_finish(D, log, view=False):
     D.day = D.t // 1440
     D.mod = D.t % 1440
     global BASE_TF
+    if not len(D.t):
+        if not view:
+            raise ValueError("No spot candles inside the trading session")
+        D.base = BASE_TF
+        D.du = D.day
+        D.dO, D.dH, D.dL, D.dC = D.o, D.h, D.l, D.c
+        return
+    if np.any(np.diff(D.t) <= 0):
+        raise ValueError("Duplicate or unordered spot candle minute")
     if not view:
         dd = np.diff(D.t)[np.diff(D.day) == 0]
         BASE_TF = int(np.median(dd)) if len(dd) else 5
@@ -64,6 +73,29 @@ def _opt_finish(D, log):
     D.strikes = {k: np.array(sorted(v), dtype="float64") for k, v in D.strikes.items()}
     D.expiries = sorted(D.exp_range.keys())
     log("অপশন ডেটা: %d এক্সপায়ারি, %d কন্ট্র্যাক্ট" % (len(D.expiries), len(D.opt)))
+
+
+
+def _historical_input(D, source, requested_from, requested_to, options):
+    """Coverage of the reads, not a claim of complete historical listings."""
+    D.historical_input = dict(
+        source=source, requested_from=requested_from, requested_to=requested_to,
+        observed_from=day_str(D.du[0]), observed_to=day_str(D.du[-1]),
+        spot_days=int(len(D.du)), spot_bars=int(len(D.t)),
+        options=options, option_contracts=len(D.opt),
+        point_in_time_universe_verified=False,
+        limits=["observed_bars_not_exchange_coverage",
+                "listed_and_delisted_contract_history_not_certified",
+                "option_ohlc_not_executable_quotes"],
+    )
+
+
+def _read_archive(path):
+    from pathlib import Path
+    import sqlite3
+    conn = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True, timeout=30)
+    conn.execute("BEGIN")
+    return conn
 
 
 def option_liquidity(D, key, entry_minute, quantity, model_lot, slip):
@@ -180,6 +212,8 @@ def load_data(spot_csv, opt_dir, log=print):
             D.exp_range[ex] = (lo, hi)
         log("  লোড: %s (%d সারি)" % (os.path.basename(f), len(df)))
     _opt_finish(D, log)
+    _historical_input(D, "csv_archive", None, None,
+                      "observed" if D.opt else "no_option_rows")
     return D
 
 
@@ -197,7 +231,7 @@ def _load_db_raw(db_dir, inst, d0=None, d1=None, log=print, spot_only=False, opt
     D = Data()
     D._bars = {}
     D._cache = {}
-    con = sqlite3.connect(sp_path, timeout=30)
+    con = _read_archive(sp_path)
     try:
         first, last = con.execute("SELECT MIN(t), MAX(t) FROM bars WHERE instr=?", (inst,)).fetchone()
         if last is None:
@@ -236,7 +270,7 @@ def _load_db_raw(db_dir, inst, d0=None, d1=None, log=print, spot_only=False, opt
     D.exp_range = {}
     D.expiries = []
     if not spot_only and os.path.exists(op_path):
-        oc = sqlite3.connect(op_path, timeout=30)
+        oc = _read_archive(op_path)
         try:
             ks = oc.execute("SELECT cid, expiry, otype, strike, lot FROM contracts WHERE instr=? AND expiry>=? AND expiry<=?",
                             (inst, day_str(day0), day_str(day1 + 45))).fetchall()
@@ -260,6 +294,11 @@ def _load_db_raw(db_dir, inst, d0=None, d1=None, log=print, spot_only=False, opt
                 b = np.array([row[:5] for row in r], dtype="int64")
                 ex = day_int(ex_s)
                 key = (ex, str(typ), float(stk))
+                if key in D.opt:
+                    raise ValueError("Ambiguous historical option identity: %s %s %s" %
+                                     (ex_s, typ, stk))
+                if np.any(np.diff(b[:, 0]) <= 0):
+                    raise ValueError("Duplicate or unordered option candle minute")
                 D.opt[key] = (b[:, 0].copy(), b[:, 1] / 100.0, b[:, 2] / 100.0,
                               b[:, 3] / 100.0, b[:, 4] / 100.0)
                 D.opt_liq[key] = (np.array([row[5] for row in r],dtype="float64") if "v" in cols else None,
@@ -277,7 +316,28 @@ def _load_db_raw(db_dir, inst, d0=None, d1=None, log=print, spot_only=False, opt
         finally:
             oc.close()
     _opt_finish(D, log)
+    option_state = ("not_requested" if spot_only else "observed" if D.opt else
+                    "no_option_rows" if os.path.exists(op_path) else "archive_missing")
+    _historical_input(D, "sqlite_archive", d0, d1, option_state)
     return D
+
+
+def _archive_cache_signature(db_dir):
+    # WAL commits can be visible without touching the main DB file. Bypass the
+    # cache while a writer has a populated WAL, including on older installs.
+    sig = []
+    for fn in ("gb.db", "gb_opt.db"):
+        pth = os.path.join(db_dir, fn)
+        for suffix in ("", "-wal", "-journal"):
+            try:
+                stt = os.stat(pth + suffix)
+            except FileNotFoundError:
+                sig.append((fn, suffix, None))
+                continue
+            if suffix and stt.st_size:
+                return None
+            sig.append((fn, suffix, stt.st_ino, stt.st_size, stt.st_mtime_ns, stt.st_ctime_ns))
+    return tuple(sig)
 
 
 def load_db(db_dir, inst, d0=None, d1=None, log=print, spot_only=False, option_limit=None):
@@ -287,12 +347,10 @@ def load_db(db_dir, inst, d0=None, d1=None, log=print, spot_only=False, option_l
     import pickle, hashlib
     global BASE_TF
     try:
-        sig = []
-        for fn in ("gb.db", "gb_opt.db"):
-            pth = os.path.join(db_dir, fn)
-            stt = os.stat(pth) if os.path.exists(pth) else None
-            sig.append("%s:%s:%s" % (fn, stt.st_size if stt else 0, int(stt.st_mtime) if stt else 0))
-        key = hashlib.md5(("|".join(sig) + "|%s|%s|%s|v2-option-liquidity" % (inst, d0, d1)).encode()).hexdigest()[:12]
+        sig = _archive_cache_signature(db_dir)
+        if sig is None:
+            return _load_db_raw(db_dir, inst, d0, d1, log)
+        key = hashlib.sha256(repr((sig, inst, d0, d1, "v3-historical-input")).encode()).hexdigest()[:20]
         cdir = os.path.join(db_dir, "cache")
         cf = os.path.join(cdir, "D_%s_%s.pkl" % (inst, key))
     except Exception:
@@ -310,14 +368,21 @@ def load_db(db_dir, inst, d0=None, d1=None, log=print, spot_only=False, option_l
             log("ক্যাশ পড়া গেল না (%s), নতুন করে লোড হচ্ছে" % e)
     D = _load_db_raw(db_dir, inst, d0, d1, log)
     try:
+        if _archive_cache_signature(db_dir) != sig:
+            return D
+        import tempfile
         os.makedirs(cdir, exist_ok=True)
-        for old in glob.glob(os.path.join(cdir, "D_%s_*.pkl" % inst)):
-            os.remove(old)
         D._bars, D._cache = {}, {}
-        tmp = cf + ".tmp"
-        with open(tmp, "wb") as f:
-            pickle.dump(D, f, protocol=5)
-        os.replace(tmp, cf)
+        # Unique temp per load, and readers only ever see a complete pickle.
+        with tempfile.NamedTemporaryFile(dir=cdir, prefix="snapshot-", delete=False) as f:
+            tmp = f.name
+            try:
+                pickle.dump(D, f, protocol=5)
+                f.close()
+                os.replace(tmp, cf)
+            finally:
+                if os.path.exists(tmp):
+                    os.unlink(tmp)
         log("ক্যাশ সেভ হয়েছে — পরেরবার দ্রুত খুলবে (%.0f MB)" % (os.path.getsize(cf) / 1e6))
     except Exception as e:
         log("ক্যাশ সেভ হয়নি: %s" % e)

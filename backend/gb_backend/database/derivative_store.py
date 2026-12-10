@@ -1,8 +1,10 @@
 """Set-based immutable PostgreSQL import for bounded derivative archive plans."""
 from sqlalchemy import text
 
-from .derivative_plans import verify_plan,verify_future_contract_evidence
-from gb_backend.brokers.dhan.dhan_manifest import future_terms
+from .derivative_identity import dhan_identity
+from .derivative_plans import (verify_plan,verify_future_contract_evidence,
+                               verify_option_contract_evidence)
+from ..brokers.dhan.dhan_manifest import future_terms,option_terms
 from datetime import datetime,timezone
 from .reference_plans import canonical
 
@@ -103,6 +105,36 @@ def _verify_retained_future_contract(c,identity,entries):
             raise ValueError("future contract evidence history is not append-only")
 
 
+def _verify_retained_option_contract(c,identity,entries):
+    if not entries:return  # Older archives may have no provider-master evidence.
+    value=entries[0]["evidence"]
+    # Called under the same advisory lock as the receipt insert. Keep different
+    # timeframes on the same provider identity without merging their bar data.
+    rows=q(c,"""SELECT DISTINCT ON (s.series_id) s.series_id,s.source_key,s.metadata,
+            b.source_scope->'option_contract_evidence' AS evidence
+        FROM gb_market.derivative_series s JOIN gb_market.derivative_batches b USING(series_id)
+        WHERE s.archive='dhan' AND s.identity_kind='provider_security'
+          AND s.instrument_kind IN ('OPTIDX','OPTSTK') AND s.segment=:seg
+          AND ltrim(s.metadata->>'security_id','0')=:sid
+          AND b.source_scope ? 'option_contract_evidence'
+        ORDER BY s.series_id,jsonb_array_length(b.source_scope->'option_contract_evidence') DESC,
+                 b.imported_at DESC,b.digest DESC LIMIT 65""",
+        seg=value["exchange_segment"],sid=str(int(value["security_id"]))).mappings().all()
+    if len(rows)>64:raise ValueError("option contract series bound exceeded")
+    now=datetime.now(timezone.utc)
+    for row in rows:
+        old=row["evidence"]
+        metadata=row["metadata"]
+        prior=dhan_identity(row["source_key"],metadata["endpoint"],canonical(metadata["spec"]))
+        if prior["series_id"]!=row["series_id"] or prior["metadata"]!=metadata:
+            raise ValueError("retained option series identity mismatch")
+        verify_option_contract_evidence(prior,old,now)
+        if option_terms(old[0]["evidence"])!=option_terms(value):
+            raise ValueError("conflicting retained option contract identity")
+        if row["series_id"]==identity["series_id"] and entries[:len(old)]!=old:
+            raise ValueError("option contract evidence history is not append-only")
+
+
 def apply_plan(pool,plan,expected):
     info=verify_plan(plan)
     if pool.service!="ingest" or expected!=info["sha256"]:
@@ -113,6 +145,7 @@ def apply_plan(pool,plan,expected):
         if q(c,"SELECT 1 FROM gb_market.derivative_batches WHERE digest=:d",d=expected).scalar():
             return dict(info,state="already_imported")
         _verify_retained_future_contract(c,identity,plan["scope"].get("future_contract_evidence"))
+        _verify_retained_option_contract(c,identity,plan["scope"].get("option_contract_evidence"))
         payload=canonical([identity])
         q(c,SERIES_INSERT,rows=payload)
         if q(c,SERIES_VERIFY,rows=payload).scalar_one()!=1:

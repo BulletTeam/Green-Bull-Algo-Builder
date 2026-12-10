@@ -3,6 +3,12 @@ import argparse
 import secrets
 import sys
 from pathlib import Path
+from uuid import UUID
+
+PROVIDERS=frozenset(("upstox","dhan","angel","fyers","breeze","shoonya","kotak","zerodha","flattrade","groww"))
+
+def _valid_token(value):
+    return isinstance(value,str) and 1<=len(value)<=4096 and all(33<=ord(c)<=126 for c in value)
 from credential_vault import private_dir,read_private,create_private,seal,unseal
 
 def load_key(directory):
@@ -16,7 +22,10 @@ def init_key(directory):
     create_private(path,secrets.token_bytes(32))
 
 def scope(owner,account,provider):
-    return "broker-token:"+str(owner)+":"+str(account)+":"+provider
+    if provider not in PROVIDERS:raise ValueError("Invalid broker scope")
+    try:u,a=UUID(str(owner)),UUID(str(account))
+    except (ValueError,TypeError,AttributeError):raise ValueError("Invalid broker scope") from None
+    return "broker-token:"+str(u)+":"+str(a)+":"+provider
 
 def encrypt_token(key,owner,account,provider,token):
     if not isinstance(token,str) or not 1<=len(token)<=4096 or any(ord(c)<33 or ord(c)>126 for c in token):
@@ -25,7 +34,7 @@ def encrypt_token(key,owner,account,provider,token):
 
 def decrypt_profile(key,owner,account,provider,envelope):
     value=unseal(key,scope(owner,account,provider),bytes(envelope))
-    if not isinstance(value,dict) or not isinstance(value.get("access_token"),str):
+    if not isinstance(value,dict) or not _valid_token(value.get("access_token")):
         raise ValueError("Invalid broker profile")
     keys=set(value)
     if keys=={"access_token"}:return value
@@ -35,6 +44,12 @@ def decrypt_profile(key,owner,account,provider,envelope):
         raise ValueError("Invalid broker profile")
     if any(not isinstance(value[k],str) for k in keys-{"auto_connect"}):
         raise ValueError("Invalid broker profile")
+    from groww_auth import totp_code
+    from kotak_readonly import login_inputs,NeoError
+    try:
+        totp_code(value["totp_secret"],0)
+        if provider=="kotak":login_inputs(value["access_token"],value["mobile"],"TEST","000000",value["mpin"])
+    except NeoError:raise ValueError("Invalid broker profile") from None
     return value
 
 def decrypt_token(key,owner,account,provider,envelope):

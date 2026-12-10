@@ -24,6 +24,40 @@ class PaperOwnerTests(unittest.TestCase):
         self.assertEqual(state["sess"]["_uid"], "bob")
         self.assertEqual(scope["paper_control"]("reset")[1], 200)
 
+    def test_named_controls_select_exact_owner_and_session(self):
+        store = Mock()
+        store.get_session.return_value = None
+        owner = "bob"
+        scope = dict(PAPER={"sess": None, "thread": None, "stop": False}, STORE=store,
+                     threading=threading, PLOCK=threading.RLock(),
+                     get_current_user=lambda: owner, calc_stats=lambda *_: {})
+        exec((SRC / "98c_paper_run.py").read_text(), scope)
+
+        def slot(user, sid):
+            return {"thread": None, "stop": False,
+                    "sess": {"id": sid, "_uid": user, "_source_account": "private",
+                             "name": user, "mode": "replay", "closed": [], "today": []}}
+        alice, bob, other = slot("alice","same"), slot("bob","same"), slot("alice","only-alice")
+        slots = scope["REPLAY_SLOTS"]
+        slots.update({("alice","same"): alice, ("bob","same"): bob, ("alice","only-alice"): other})
+        res=scope["paper_status"]("same")
+        self.assertEqual(res["sess"]["name"],"bob")
+        self.assertNotIn("_source_account",res["sess"])
+        self.assertEqual([x["name"] for x in res["sessions"]],["bob"])
+        self.assertIsNone(scope["paper_status"]("only-alice")["sess"])
+        for action in ("stop","reset","load"):
+            self.assertEqual(scope["paper_control"](action,"only-alice")[1],404)
+        store.get_session.assert_called_once_with("bob","only-alice")
+        self.assertEqual(scope["paper_control"]("stop","same")[1],200)
+        self.assertTrue(bob["stop"])
+        self.assertFalse(alice["stop"])
+        self.assertFalse(other["stop"])
+        self.assertEqual(scope["paper_control"]("reset","same")[1],200)
+        self.assertEqual(set(slots),{("alice","same"),("alice","only-alice")})
+        owner = "alice"
+        self.assertEqual(scope["paper_control"]("stop")[1],400)
+        self.assertFalse(alice["stop"])
+
     def test_profile_feed_never_falls_back_to_shared_token(self):
         scope = dict(threading=threading, os=os)
         exec((SRC / "98b_live_feed.py").read_text(), scope)

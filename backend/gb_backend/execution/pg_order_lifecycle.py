@@ -242,15 +242,16 @@ def _require_pinned_case_scope(snapshot,owner,run_id,account,strategy_id,revisio
 
 
 def register_live_observation_run(c,owner,run_id,*,strategy_id,strategy_revision,
-                                  dataset_digest,instrument,name,route,session_day,active=False):
+                                  dataset_digest,instrument,name,route,session_day,active=False,chart_only=False):
     """Register an explicitly identified, stopped observation-only run.
 
     Trusted host only. No strategy start, dispatch permission or simulated fills.
     The host must have selected the real strategy revision and original route.
     """
     from datetime import date
-    if type(active) is not bool:raise ValueError("invalid live run mode")
-    from routing_preferences import parse
+    if type(active) is not bool or type(chart_only) is not bool or (active and chart_only):
+        raise ValueError("invalid live run mode")
+    from routing_preferences import parse,pin_run_route
     import re
     if (not all(isinstance(x,UUID) for x in (owner,run_id,strategy_id))
             or not isinstance(strategy_revision,str) or not re.fullmatch(r"[0-9a-f]{64}",strategy_revision)
@@ -274,8 +275,15 @@ def register_live_observation_run(c,owner,run_id,*,strategy_id,strategy_revision
                    u=owner,a=mid).scalar()
         if provider is None:raise Denied("not_found")
         providers[field]=provider
-    if providers!=route.get("providers") or providers["execution_account_id"]!="groww":
+    if providers!=route.get("providers") or (not chart_only and providers["execution_account_id"]!="groww"):
         raise ValueError("unsupported execution account")
+    if chart_only and providers.get("data_account_id" if route["source_role"]=="primary" else "backup_account_id")!="groww":
+        raise ValueError("unsupported observation data account")
+    route_fields={key:route[key] for key in ("data_mode","data_account_id","backup_account_id","execution_account_id","revision")}
+    override={key:route_fields[key] for key in ("data_account_id","backup_account_id","execution_account_id")} if route["scope"]=="temporary_override" else None
+    pin=pin_run_route(owner=owner,run=run_id,mode="live",strategy=strategy_id,
+        strategy_revision=strategy_revision,saved=route_fields,revision=selected["revision"],
+        role=route["source_role"],owned_accounts={selected[key]:p for key,p in providers.items()},override=override)
     _observed_scope(c,owner,run_id)
     if active:
         from .execution_safety import describe,policy_blockers
@@ -289,13 +297,18 @@ def register_live_observation_run(c,owner,run_id,*,strategy_id,strategy_revision
             raise Denied("live_account_already_running")
     status="running" if active else "interrupted"
     snapshot=dict(id=str(run_id),name=name,execution_mode="live",source="live_supervisor" if active else "live_observation_only",
-                  session_day=session_day,live_orders_enabled=False,execution_eligible=False)
+                  session_day=session_day,route_digest=pin.digest,live_orders_enabled=False,execution_eligible=False)
+    if chart_only:snapshot["chart_only"]=True
     prior=q(c,"""SELECT strategy_id,strategy_revision,dataset_digest,instrument,route_binding,
         snapshot,execution_mode,status,stop_requested FROM gb_private.strategy_runs
         WHERE owner_id=:u AND run_id=:r""",u=owner,r=run_id).mappings().first()
     if prior is not None:
         _require_pinned_case_scope(prior["snapshot"],owner,run_id,selected["execution_account_id"],
                                    strategy_id,strategy_revision)
+        # Existing observation runs predate this evidence digest. Retry still
+        # requires all the previous immutable keys and the exact route.
+        if "route_digest" not in prior["snapshot"]:
+            snapshot.pop("route_digest")
         if (prior["execution_mode"]!="live" or prior["status"]!=status or prior["stop_requested"]!=(not active)
                 or prior["strategy_id"]!=strategy_id or prior["strategy_revision"]!=strategy_revision
                 or prior["dataset_digest"]!=dataset_digest or prior["instrument"]!=instrument
@@ -303,6 +316,10 @@ def register_live_observation_run(c,owner,run_id,*,strategy_id,strategy_revision
                     if k not in ("_initial_basket_plan","_first_basket_roll","_basket_roll_history","_basket_abort","_basket_reentries","_live_review_checkpoint","_live_cancel_journal","_confirmed_case_binding")}!=snapshot):
             raise ValueError("run identity conflict")
         return snapshot
+    if chart_only and q(c,"""SELECT count(*) FROM gb_private.strategy_runs WHERE owner_id=:u
+        AND execution_mode='live' AND snapshot->>'chart_only'='true' AND snapshot->>'session_day'=:day""",
+        u=owner,day=session_day).scalar_one()>=8:
+        raise Denied("chart_observation_limit")
     q(c,"""INSERT INTO gb_private.strategy_runs(owner_id,run_id,strategy_id,strategy_revision,
          execution_mode,instrument,data_account_id,backup_account_id,execution_account_id,
          route_binding,dataset_digest,snapshot,status,stop_requested)
@@ -317,7 +334,7 @@ def register_live_observation_run(c,owner,run_id,*,strategy_id,strategy_revision
 def _live_run(c,owner,run_id):
     _observed_scope(c,owner,run_id)
     row=q(c,"""SELECT execution_account_id,instrument,execution_mode,status,stop_requested,snapshot,
-         strategy_id,strategy_revision FROM gb_private.strategy_runs WHERE owner_id=:u AND run_id=:r""",
+         route_binding,strategy_id,strategy_revision FROM gb_private.strategy_runs WHERE owner_id=:u AND run_id=:r""",
          u=owner,r=run_id).mappings().first()
     if row is None:raise Denied("not_found")
     source=row["snapshot"].get("source")
@@ -428,6 +445,7 @@ def stage_live_order_attempt(c,owner,run_id,attempt_id,leg_id,event_index,expect
                 or not 1<=target_quantity<=999999999 or event_index==0):
             raise ValueError("invalid exit target attribution")
     run=_live_run(c,owner,run_id);account=run["execution_account_id"]
+    if run["snapshot"].get("chart_only") is True:raise Denied("live_order_mutations_disabled_for_chart")
     if run["snapshot"].get("source")=="live_supervisor":require_active_live_run(c,owner,run_id,entry=event_index==0)
     terms=_original_terms(expected)
     if terms["session_day"]!=run["snapshot"]["session_day"]:
@@ -504,6 +522,11 @@ def read_live_run_state(c,owner,run_id):
     """All reserved attempts, including those with no broker response yet."""
     from .order_intents import project_observed_basket
     run=_live_run(c,owner,run_id);account=run["execution_account_id"]
+    route=run.get("route_binding")
+    providers=route.get("providers") if isinstance(route,dict) else None
+    provider=providers.get("execution_account_id") if isinstance(providers,dict) else None
+    if provider not in ("groww","kotak","dhan","upstox"):
+        raise ValueError("run execution provider unavailable")
     rows=q(c,"""SELECT a.attempt_id,a.leg_id,a.event_index,a.terms AS original,a.contract,a.target_tag,a.target_quantity,
         b.terms,b.account_id,b.provider,o.version,o.observation,
         d.claim_id AS dispatch_claim,do_.outcome AS dispatch_outcome
@@ -519,6 +542,8 @@ def read_live_run_state(c,owner,run_id):
     legs={};contracts={};targets={}
     scope=run["snapshot"].get("_confirmed_case_binding")
     for row in rows:
+        if row["provider"] is not None and row["provider"]!=provider:
+            raise ValueError("live run provider scope mismatch")
         if scope and row["event_index"]==0:
             pinned=scope["legs"].get(str(row["leg_id"]))
             if pinned and (row["original"]["side"]!=pinned["side"]
@@ -538,7 +563,7 @@ def read_live_run_state(c,owner,run_id):
         contracts[row["leg_id"]]=row["contract"]
         targets[str(row["attempt_id"])]=(row["target_tag"],row["target_quantity"])
         leg.append(dict(binding_id=row["attempt_id"],account_id=account,terms=terms,
-                        provider=row["provider"] or "groww",version=row["version"],observation=row["observation"]))
+                        provider=provider,version=row["version"],observation=row["observation"]))
     if legs:
         state=project_observed_basket(account,[dict(leg_id=lid,entry=items[0],exits=items[1:])
                                              for lid,items in legs.items()])
@@ -573,7 +598,8 @@ def read_live_run_state(c,owner,run_id):
             dict(leg_id=lid,model_index=(identity[7] if len(identity)==8 else None))
             for lid,pin in scope["legs"].items() for identity in [json.loads(pin["trade_key"])]])}
     return dict(state,**case_scope,**({"cancel_states":cancel_states} if cancel_states else {}),run_id=str(run_id),execution_mode="live",source="live_run_broker_evidence",
-                recorded_attempts=len(rows),worker_liveness="not_checked" if run["snapshot"].get("source")=="live_supervisor" else "not_started",
+                execution_provider=provider,stop_requested=run["stop_requested"] is True,
+                checkpoint_status=run["status"],recorded_attempts=len(rows),worker_liveness="not_checked" if run["snapshot"].get("source")=="live_supervisor" else "not_started",
                 first_roll_recorded=bool(run["snapshot"].get("_first_basket_roll")),
                 basket_abort_requested=bool(run["snapshot"].get("_basket_abort")),
                 basket_reentry_enabled=bool((run["snapshot"].get("_initial_basket_plan") or {}).get("reentry_candidates")),
@@ -589,6 +615,48 @@ def _review_evidence_digest(state):
     import json
     return sha256(json.dumps(state,sort_keys=True,separators=(",",":"),
         ensure_ascii=False,allow_nan=False).encode("utf-8")).hexdigest()
+
+
+def _live_builder_signal_evidence(run,evidence,stamp):
+    """Seal only rule-bar identities from the same routed supervisor sample."""
+    from datetime import date
+    from groww_paper_candles import IST
+    import re
+    if not isinstance(evidence,dict) or evidence.get("route")!=run["route_binding"]:return None
+    spot=evidence.get("spot")
+    scope={"N50":("NSE","NIFTY"),"BN":("NSE","BANKNIFTY"),"SEN":("BSE","SENSEX")}.get(run["instrument"])
+    if (not isinstance(spot,dict) or scope is None or (spot.get("exchange"),spot.get("trading_symbol"))!=scope
+            or spot.get("segment")!="CASH" or spot.get("groww_symbol")!="-".join(scope)
+            or not re.fullmatch(r"[0-9]{1,20}",str(spot.get("exchange_token","")))
+            or type(spot.get("exchange_token")) is not str
+            or not re.fullmatch(r"[a-f0-9]{64}",str(evidence.get("route_generation","")))):
+        return None
+    local=stamp.astimezone(IST)
+    day=(local.date()-date(1970,1,1)).days*1440
+    minute=day+local.hour*60+local.minute
+    opening=day+555
+    if (not opening<minute<day+930 or type(evidence.get("observed_minute")) is not int
+            or evidence["observed_minute"]!=minute
+            or evidence.get("completed_minutes")!=list(range(opening,minute))):
+        return None
+    observations=evidence.get("events")
+    if (not isinstance(observations,list) or len(observations)>128
+            or (not observations and run["snapshot"].get("chart_only") is not True)):
+        return None
+    events={}
+    for event in observations:
+        if (not isinstance(event,list) or len(event)!=4 or any(type(x) is not int for x in event)):
+            return None
+        case,start,end,tf=event
+        if not 0<=case<32 or not 1<=tf<=375 or not opening<=start<end<=minute or end-start!=tf or (start-opening)%tf:
+            return None
+        anchor=start*60000-19800000
+        events[(anchor,case)]=dict(kind="entry_rule",case_index=case,time_ms=anchor,
+                                   bar_close_ms=end*60000-19800000,interval_seconds=tf*60)
+    return dict(spot={k:spot[k] for k in ("exchange","segment","exchange_token","trading_symbol","groww_symbol")},
+                instrument=run["instrument"],strategy_revision=run["strategy_revision"],
+                route=run["route_binding"],route_generation=evidence["route_generation"],
+                events=[events[k] for k in sorted(events)])
 
 
 def record_live_review_checkpoint(c,owner,run_id,state,review):
@@ -616,6 +684,17 @@ def record_live_review_checkpoint(c,owner,run_id,state,review):
     if prior and stamp<datetime.fromisoformat(prior["reviewed_at"]):return False
     record=dict(reviewed_at=stamp.isoformat(),decision_state=review["state"],
         candidate_count=len(review["candidates"]),evidence_digest=_review_evidence_digest(actual))
+    builder=_live_builder_signal_evidence(run,review.get("_builder_signal_audit"),stamp)
+    last=prior.get("builder_signal_review") if isinstance(prior,dict) else None
+    if (isinstance(last,dict) and last.get("route")==run["route_binding"]
+            and last.get("strategy_revision")==run["strategy_revision"]):
+        if builder is None:
+            builder=last
+        elif all(last.get(k)==builder[k] for k in ("route_generation","spot","instrument")):
+            # Observed historical hits survive subsequent no-hit reviews.
+            hits={(e["time_ms"],e["case_index"]):e for e in last["events"]+builder["events"]}
+            builder["events"]=[hits[k] for k in sorted(hits)[-128:]]
+    if builder is not None:record["builder_signal_review"]=builder
     if prior==record:return True
     updated=q(c,"""UPDATE gb_private.strategy_runs
         SET snapshot=jsonb_set(snapshot,'{_live_review_checkpoint}',CAST(:p AS jsonb)),
@@ -626,6 +705,25 @@ def record_live_review_checkpoint(c,owner,run_id,state,review):
         RETURNING version""",u=owner,r=run_id,p=json.dumps(record,allow_nan=False),
         prior=json.dumps(prior,allow_nan=False)).scalar()
     return updated is not None
+
+
+def read_live_builder_signals(c,owner,run_id,route_generation,*,instrument=None):
+    """Return only chart presentation fields from the current authorized route."""
+    payload=dict(state="unavailable",source="builder_closed_bar_review",events=[],execution_eligible=False)
+    run=q(c,"""SELECT snapshot,route_binding,instrument,strategy_revision
+        FROM gb_private.strategy_runs WHERE owner_id=:u AND run_id=:r AND execution_mode='live'""",
+        u=owner,r=run_id).mappings().first()
+    if run is None:return None,payload
+    record=run["snapshot"].get("_live_review_checkpoint")
+    receipt=record.get("builder_signal_review") if isinstance(record,dict) else None
+    if (not isinstance(receipt,dict) or receipt.get("route_generation")!=route_generation
+            or receipt.get("route")!=run["route_binding"] or receipt.get("instrument")!=run["instrument"]
+            or receipt.get("strategy_revision")!=run["strategy_revision"]):
+        return None,payload
+    spot=receipt["spot"]
+    keys=("exchange","segment","exchange_token")
+    if instrument is not None and tuple(spot[k] for k in keys)!=tuple(instrument):return None,payload
+    return spot,dict(payload,state="observed",events=receipt["events"]) if receipt["events"] else payload
 
 
 def live_review_checkpoint_status(snapshot,state):

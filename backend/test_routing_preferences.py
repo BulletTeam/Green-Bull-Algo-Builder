@@ -74,4 +74,26 @@ class Tests(unittest.TestCase):
         self.assertFalse(result["central_feed_enabled"])
         self.assertFalse(result["live_orders_enabled"])
 
+    def test_explicit_account_route_never_substitutes_provider(self):
+        from uuid import UUID
+        from gb_backend.brokers.common.broker_router import resolve_account_route
+        owner=uuid4()
+        saved=parse(dict(self.body,revision=2))
+        rows=[dict(owner_id=owner,account_id=UUID(key),provider=provider)
+              for key,provider in ((self.a,"groww"),(self.b,"upstox"),(self.c,"kotak"))]
+        primary=resolve_account_route(owner,saved,2,rows)
+        backup=resolve_account_route(owner,saved,2,rows,source_role="backup")
+        self.assertEqual(primary["selected_data_account_id"],self.a)
+        self.assertEqual(backup["selected_data_account_id"],self.b)
+        self.assertEqual(backup["execution_account_id"],self.c)
+        self.assertEqual(backup["providers"]["execution_account_id"],"kotak")
+        self.assertFalse(backup["execution_eligible"])
+        self.assertFalse(backup["routing_active"])
+        for invalid in (rows[1:],rows+[rows[0]], [dict(rows[0],owner_id=uuid4()),*rows[1:]]):
+            with self.assertRaises(ValueError):resolve_account_route(owner,saved,2,invalid)
+        with self.assertRaises(ValueError):resolve_account_route(owner,saved,3,rows)
+        no_backup=resolve_probe_route(saved,2,dict(data_account_id=self.a,backup_account_id=None,execution_account_id=self.c))
+        with self.assertRaisesRegex(ValueError,"selected_source_unavailable"):
+            resolve_account_route(owner,no_backup,2,rows,source_role="backup")
+
 if __name__ == '__main__':unittest.main()

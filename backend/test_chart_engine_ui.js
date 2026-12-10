@@ -1,0 +1,35 @@
+'use strict';
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const code = fs.readFileSync(path.join(__dirname, '../builder/ui/js/33_chart_engine.js'), 'utf8');
+const chart = vm.runInNewContext(code + '\nGBChartEngine', {performance, setTimeout, clearTimeout});
+const bar = (time, close) => ({time, open:close, high:close, low:close, close});
+const bars = [bar(60,2),bar(120,4),bar(300,8)];
+const plain = x => JSON.parse(JSON.stringify(x));
+assert.deepEqual(plain(chart.sma(bars,2,60)), [{time:120,value:3}]);
+const view = {low:0,high:10,width:300,height:100,interval:60};
+assert.deepEqual(plain(chart.anchor(bars,{time:130,price:4},view)), {x:150,y:60});
+assert.equal(chart.anchor(bars,{time:180,price:4},view),null);
+assert.deepEqual(plain(chart.anchor(bars.slice(1),{time:130,price:4},{...view,width:200})),{x:50,y:60});
+const host={}, calls=[], pending=new Map();
+let clock=0, timer=0;
+const renderer={kind:'canvas',setData:v=>calls.push(['data',plain(v)]),update:v=>calls.push(['delta',plain(v)]),
+  updInd:(id,col,v)=>calls.push([id,plain(v)]),setInd(){},setMarkers(){},destroy:()=>calls.push(['disposed'])};
+const options={now:()=>clock,schedule:f=>{pending.set(++timer,f);return timer},cancel:id=>pending.delete(id)};
+const pane=chart.pane(host,()=>renderer,options);
+assert.equal(pane,chart.pane(host,()=>assert.fail('remounted')));
+pane.setData(bars);
+pane.update([bar(360,9)]);pane.update([bar(360,10),bar(420,11)]);
+pane.updInd('oi','green',[{time:420,value:0}]);
+assert.equal(pending.size,1);
+clock=100;
+for(const [key,fn] of pending){pending.delete(key);fn();}
+assert.deepEqual(calls[1],['delta',[bar(360,10),bar(420,11)]]);
+assert.deepEqual(calls[2],['oi',[{time:420,value:0}]]);
+assert.equal(pane.stats().paints,1);
+assert.equal(pane.stats().render_ms.p95,0);
+pane.update([bar(480,12)]);pane.destroy();
+assert.equal(pending.size,0);assert.equal(calls.at(-1)[0],'disposed');
+console.log('Shared chart layers, anchor remapping and paint coalescing passed');

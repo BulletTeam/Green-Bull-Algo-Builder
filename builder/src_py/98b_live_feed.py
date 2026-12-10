@@ -10,8 +10,9 @@ def ist_now():
 def _cmin(ts):
     """Upstox ক্যান্ডেলের সময় ('2026-11-27T09:15:00+05:30') → IST মিনিট (epoch থেকে)"""
     p = pd.Timestamp(str(ts))
-    if p.tzinfo is not None:
-        p = p.tz_localize(None)
+    if pd.isna(p) or p.tzinfo is None or p.second or p.microsecond or p.nanosecond:
+        raise ValueError("Candle timestamp requires an exact timezone-aware minute")
+    p = p.tz_convert("Asia/Kolkata").tz_localize(None)
     return int((p - EPOCH) // pd.Timedelta(minutes=1))
 
 
@@ -100,7 +101,14 @@ class UpstoxFeed:
         rows = []
         for r in cs:
             try:
-                rows.append((_cmin(r[0]), float(r[1]), float(r[2]), float(r[3]), float(r[4]), float(r[5] or 0)))
+                t=_cmin(r[0])
+                if any(isinstance(x,bool) for x in r[1:6]):continue
+                o,h,l,c=map(float,r[1:5])
+                if not all(math.isfinite(x) and x>0 for x in (o,h,l,c)) or h<max(o,l,c) or l>min(o,c):
+                    continue
+                v=float(r[5]) if r[5] is not None else None
+                if v is not None and (not math.isfinite(v) or v<0):v=None
+                rows.append((t,o,h,l,c,v))
             except Exception:
                 pass
         rows.sort()
@@ -240,7 +248,24 @@ def make_feed(name, uid=None):
 
 
 def paper_feed_rows(rows, minute):
-    return [row for row in rows if row[0] // 1440 == minute // 1440 and row[0] <= minute]
+    # Keep only exact observed session rows. Identical duplicates are harmless;
+    # conflicting duplicate prices must never become a synthetic revision.
+    by_time,conflicts={},set()
+    for row in rows:
+        if not isinstance(row,(list,tuple)) or len(row)<6:continue
+        t=row[0]
+        if (type(t) is not int or t//1440!=minute//1440 or t>minute
+                or not OPEN_MIN<=t%1440<OPEN_MIN+375 or t in conflicts):continue
+        o,h,l,c=row[1:5]
+        if (not all(type(x) in (int,float) and math.isfinite(x) and x>0 for x in (o,h,l,c))
+                or h<max(o,l,c) or l>min(o,c)):continue
+        v=row[5]
+        if v is not None and (type(v) not in (int,float) or not math.isfinite(v) or v<0):continue
+        value=tuple(row)
+        if t in by_time and tuple(by_time[t])!=value:
+            conflicts.add(t);del by_time[t]
+        elif t not in by_time:by_time[t]=row
+    return [by_time[t] for t in sorted(by_time)]
 
 
 class LiveState:
@@ -301,14 +326,29 @@ class LiveState:
 
     def select_contracts(self, cons, today):
         by = {}
+        identities={}
         for c in cons:
             try:
                 e = _exp_date(c.get("expiry"))
                 stk = float(c.get("strike_price"))
-            except Exception:
+                typ=c.get("instrument_type")
+                key=c.get("instrument_key")
+                raw_lot=c.get("lot_size")
+                if (typ not in ("CE","PE") or not isinstance(key,str) or not key or
+                        not math.isfinite(stk) or stk<=0 or isinstance(raw_lot,bool)):
+                    continue
+                lot=int(raw_lot or 0)
+                if lot<0 or (raw_lot is not None and float(raw_lot)!=lot):continue
+            except (TypeError,ValueError,OverflowError,AttributeError):
                 continue
-            if c.get("instrument_type") in ("CE", "PE") and c.get("instrument_key"):
-                by.setdefault(e, {})[(c["instrument_type"], stk)] = (c["instrument_key"], int(c.get("lot_size") or 0))
+            identity=(e,typ,stk)
+            candidate=(key,lot)
+            existing=by.setdefault(e,{}).get((typ,stk))
+            if (existing is not None and existing!=candidate) or (
+                    key in identities and identities[key]!=identity):
+                raise ValueError("Ambiguous option contract identity")
+            identities[key]=identity
+            by[e][(typ,stk)]=candidate
         tgt = dt.date.fromordinal(719163 + today) + dt.timedelta(days=self.min_dte)
         ex = [e for e in sorted(by) if e >= tgt]
         if not ex:
@@ -466,6 +506,13 @@ def live_selftest(inst, provider="upstox"):
     """সাবধানী কানেকশন টেস্ট: প্রতিটি ধাপের status ও কয়টা বার এল — সমস্যা হলে এই আউটপুট পাঠান।"""
     out = []
 
+    def status_code(value):
+        return str(value) if type(value) is int and 100<=value<=599 else "unavailable"
+
+    def summary():
+        return {"checks":out,"all_ok":bool(out) and all(c["ok"] for c in out),
+                "scope":"read_only_connectivity","execution_eligible":False,"live_orders_enabled":False}
+
     def ck(name, ok, detail):
         out.append({"name": name, "ok": bool(ok), "detail": detail})
     try:
@@ -473,7 +520,7 @@ def live_selftest(inst, provider="upstox"):
         has = feed.has_token()
         ck("ব্রোকার টোকেন", has, "প্রোফাইল/টোকেন-ফাইলে পাওয়া গেছে" if has else "নেই — নির্বাচিত ব্রোকারের প্রোফাইল যাচাই করুন")
         if not has:
-            return {"checks": out, "all_ok": False}
+            return summary()
         state = LiveState(feed, inst, 0, 0)
         if getattr(feed, "strict_complete", False) is True:
             minute = ist_now()[0]
@@ -482,12 +529,12 @@ def live_selftest(inst, provider="upstox"):
 
         st, rows = feed.spot_today(state.key)
         rows = paper_feed_rows(rows, ist_now()[0])
-        spot_ok = st == 200 and bool(rows)
+        spot_ok = type(st) is int and st == 200 and bool(rows)
         ck("স্পট আজকের ১-মিনিট ক্যান্ডেল", spot_ok,
-           "status %s, %d বার%s" % (st, len(rows), (", শেষ " + hm_str(rows[-1][0]) + " IST") if rows else ""))
+           "status %s, %d বার%s" % (status_code(st), len(rows), (", শেষ " + hm_str(rows[-1][0]) + " IST") if rows else ""))
         st, cons = feed.contracts(state.key)
-        ck("চলতি অপশন কন্ট্র্যাক্ট তালিকা", st == 200 and bool(cons), "status %s, %d কন্ট্র্যাক্ট" % (st, len(cons)))
-        if st == 200 and cons:
+        ck("চলতি অপশন কন্ট্র্যাক্ট তালিকা", type(st) is int and st == 200 and bool(cons), "status %s, %d কন্ট্র্যাক্ট" % (status_code(st), len(cons)))
+        if type(st) is int and st == 200 and cons:
             state.select_contracts(cons, ist_now()[0] // 1440)
             ck("এক্সপায়ারি", True, state.expiry.isoformat())
         calls = [k for k in state.contracts or {} if k[0] == "CE" and math.isfinite(k[1])]
@@ -496,12 +543,12 @@ def live_selftest(inst, provider="upstox"):
             strike = min(calls, key=lambda k: abs(k[1] - rows[-1][4]))
             st, bars = feed.option_today(state.contracts[strike][0])
             bars = paper_feed_rows(bars, ist_now()[0])
-            ck(name, st == 200 and bool(bars), "%s স্ট্রাইক %s: status %s, %d বার%s" %
-               (state.expiry, strike[1], st, len(bars), (", শেষ " + hm_str(bars[-1][0]) + " IST") if bars else ""))
+            ck(name, type(st) is int and st == 200 and bool(bars), "%s স্ট্রাইক %s: status %s, %d বার%s" %
+               (state.expiry, strike[1], status_code(st), len(bars), (", শেষ " + hm_str(bars[-1][0]) + " IST") if bars else ""))
         else:
             ck(name, False, "আজকের স্পট বা নির্বাচিত এক্সপায়ারির কল কন্ট্র্যাক্ট পাওয়া যায়নি")
-    except Exception as e:
-        ck("ত্রুটি", False, "%s: %s" % (type(e).__name__, e))
-    return {"checks": out, "all_ok": all(c["ok"] for c in out)}
+    except Exception:
+        ck("ত্রুটি", False, "নির্বাচিত ফিডের সংযোগ বা ডেটা যাচাই করা যায়নি")
+    return summary()
 
 

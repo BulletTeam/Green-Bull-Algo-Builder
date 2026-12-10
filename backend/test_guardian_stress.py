@@ -204,30 +204,53 @@ class StressAdditionalAlertTests(TestCase):
 class GuardianDeliveryContractTests(TestCase):
     def test_critical_notice_retry_uses_identical_scoped_event(self):
         from contextlib import nullcontext
+        from datetime import datetime,timezone
         from unittest.mock import Mock
         from uuid import uuid4
         from gb_backend.reliability.guardian import deliver_notices
         owner,incident=uuid4(),uuid4()
+        event_id="guardian:"+str(incident)+":critical"
         record=dict(incident_id=incident,check_id="market_db",severity="critical",
+                    last_seen=datetime(2026,12,10,tzinfo=timezone.utc),
                     resolved_at=None,opened_delivery=True,resolved_delivery=False,
                     critical_seen=True,critical_delivery=False)
         c=Mock();w=Mock()
-        c.execute.return_value.scalar_one_or_none.return_value=owner
-        c.execute.return_value.scalar.return_value=owner
-        c.execute.return_value.mappings.return_value.all.return_value=[record]
+        def identity_result(statement,bindings=None):
+            sql=str(statement)
+            result=Mock()
+            if "LIMIT 16" in sql:
+                self.assertIn("(critical_seen AND NOT critical_delivery) DESC",sql)
+                result.mappings.return_value.all.return_value=[record]
+            elif "FOR UPDATE" in sql:
+                self.assertEqual(bindings,{"i":incident})
+                result.mappings.return_value.first.return_value=record
+            elif "guardian_playbook_policy" in sql:
+                result.scalar.return_value=None
+            elif "SET critical_delivery=true" in sql:
+                self.assertEqual(bindings,{"i":incident,"v":record["last_seen"]})
+                result.scalar.return_value=incident
+            else:
+                result.scalar.return_value=owner
+                result.scalar_one_or_none.return_value=owner
+            return result
+        c.execute.side_effect=identity_result
         identity=Mock(transaction=lambda:nullcontext(c))
         workspace=Mock();workspace.workspace.return_value=nullcontext(w)
         w.execute.side_effect=RuntimeError("fixture delivery failure")
-        with self.assertRaises(RuntimeError):deliver_notices(identity,workspace)
+        with self.assertRaisesRegex(RuntimeError,"fixture delivery failure"):deliver_notices(identity,workspace)
         attempted=w.execute.call_args.args[1]
         self.assertFalse(any("SET critical_delivery=true" in str(x.args[0]) for x in c.execute.call_args_list))
+        w.execute.reset_mock()
         w.execute.side_effect=None
+        w.execute.return_value.scalar.return_value=event_id
         deliver_notices(identity,workspace)
-        self.assertEqual(w.execute.call_args.args[1],attempted)
+        inserted,verified=w.execute.call_args_list
+        self.assertEqual(inserted.args[1],attempted)
+        self.assertEqual(verified.args[1],attempted)
         self.assertEqual(attempted["u"],owner)
-        self.assertEqual(attempted["id"],"guardian:"+str(incident)+":critical")
+        self.assertEqual(attempted["id"],event_id)
         self.assertEqual(attempted["severity"],"critical")
-        self.assertIn("ON CONFLICT DO NOTHING",str(w.execute.call_args.args[0]))
+        self.assertIn("ON CONFLICT DO NOTHING",str(inserted.args[0]))
         self.assertTrue(any("SET critical_delivery=true" in str(x.args[0]) for x in c.execute.call_args_list))
         self.assertNotIn("fixture delivery failure",str(attempted))
 
@@ -252,3 +275,75 @@ class GuardianDeliveryContractTests(TestCase):
         c.reset_mock()
         with self.assertRaises(ValueError):record_cycle(identity,{})
         c.execute.assert_not_called()
+
+
+class GuardianRedactionTests(TestCase):
+    def test_invalid_late_probe_preflight_never_writes_any_evidence(self):
+        from unittest.mock import Mock
+        from gb_backend.reliability.guardian import CHECKS,record_cycle
+        identity=Mock()
+        for evidence in ({"token":"fixture-secret"},{"reason":"fixture-secret"},
+                         {"latency_ms":True},{"free_pct":101},{"load_1m":float("nan")},
+                         {"kind":{"nested":"fixture-secret"}}):
+            samples={name:dict(state="healthy",evidence={}) for name in CHECKS}
+            samples["load"]=dict(state="critical",evidence=evidence)
+            with self.assertRaisesRegex(ValueError,"invalid health evidence") as err:
+                record_cycle(identity,samples)
+            self.assertNotIn("fixture-secret",str(err.exception))
+            identity.transaction.assert_not_called()
+
+    def test_probe_snapshot_validation_copies_evidence(self):
+        from gb_backend.reliability.guardian import CHECKS,validate_cycle
+        samples={name:dict(state="healthy",evidence={"interval_seconds":30}) for name in CHECKS}
+        samples["market_db"]=dict(state="critical",evidence={"kind":"select_1","reason":"query_unavailable","interval_seconds":30})
+        clean=validate_cycle(samples)
+        samples["market_db"]["evidence"]["reason"]="changed"
+        self.assertEqual(clean["market_db"]["evidence"]["reason"],"query_unavailable")
+
+    def test_pending_critical_incidents_are_selected_before_noncritical_backlog(self):
+        from contextlib import nullcontext
+        from unittest.mock import Mock
+        from uuid import uuid4
+        from gb_backend.reliability.guardian import deliver_notices
+        c=Mock()
+        c.execute.return_value.scalar_one_or_none.return_value=uuid4()
+        c.execute.return_value.mappings.return_value.all.return_value=[]
+        identity=Mock(transaction=lambda:nullcontext(c))
+        deliver_notices(identity,Mock())
+        sql=str(c.execute.call_args_list[-1].args[0])
+        self.assertIn("ORDER BY (critical_seen AND NOT critical_delivery) DESC",sql)
+        self.assertIn("LIMIT 16",sql)
+
+
+class IdentityReadBoundariesTests(TestCase):
+    def test_guardian_invalid_interval_is_explicitly_stale(self):
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from gb_backend.database.pg_identity import PgIdentity
+        auth=object.__new__(PgIdentity)
+        auth.identity=SimpleNamespace(transaction=lambda:nullcontext(object()))
+        auth.principal=lambda c,t:{"role":"owner"}
+        def query(c,statement,**params):
+            r=Mock()
+            data=[dict(check_id="disk",state="healthy",evidence={"interval_seconds":None},
+                       age_seconds=1,sampled_at=datetime(2026,12,4))] if "FROM gb_identity.guardian_health" in statement else []
+            r.mappings.return_value.all.return_value=data
+            r.scalar_one.return_value=0
+            return r
+        with patch("gb_backend.database.pg_identity.query",side_effect=query):
+            status=auth.guardian_status("fixture")
+        self.assertEqual(status["supervisor_state"],"stale")
+        self.assertEqual(status["checks"][0]["evidence_state"],"invalid_interval")
+        self.assertFalse(status["recovery_authority"])
+
+    def test_notification_body_is_exact_without_owner_overrides(self):
+        from gb_backend.database.pg_identity import PgIdentity
+        auth=object.__new__(PgIdentity)
+        for body in (None,{},{"before":"bad\nmarker"},{"before":None,"owner_id":"synthetic"}):
+            with self.subTest(body=body),self.assertRaises(ValueError):
+                auth.notification_list("fixture",body)
+        for body in (None,{},{"event_id":"bad\nmarker","read":True},
+                     {"event_id":"ok","read":True,"owner_id":"synthetic"}):
+            with self.subTest(body=body),self.assertRaises(ValueError):
+                auth.notification_mark("fixture",body)
