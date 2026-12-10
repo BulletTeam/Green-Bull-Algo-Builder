@@ -122,3 +122,22 @@ class Tests(unittest.TestCase):
             normalize({"last_price":10},"NSE","NIFTY",NOW.replace(tzinfo=None))
         quote=normalize({"last_price":10,"last_trade_time":MS-60001},"NSE","NIFTY",NOW)
         self.assertEqual(quote["freshness"],"stale_at_fetch")
+
+
+    def test_quote_identity_mismatch_never_creates_holding_total(self):
+        from kotak_portfolio_report import portfolio_totals
+        with patch("groww_quotes.download",return_value=b"fixture"), \
+             patch("groww_quotes.parse",return_value=(self.quote_catalog(),0)), \
+             patch("groww_quotes.payload",return_value={"last_price":12,"last_trade_time":MS,
+                   "exchange":"BSE","trading_symbol":"TEST"}) as request:
+            report=self.holding_report()
+            report["provider"]="groww"
+            out=attach_holding_quotes(MagicMock(),"fixture-token",report,"NSE",
+                                      clock=lambda:NOW,pause=lambda _:None)
+            self.assertIsNone(out["holdings_valuation"]["market_value"])
+            self.assertFalse(out["holdings_valuation"]["execution_eligible"])
+            request.assert_called_once()
+            totals=portfolio_totals(out)
+            self.assertEqual(totals["holding_cost"]["value"],"20")
+            self.assertTrue(totals["account_identity_verified"])
+            self.assertIsNone(totals["account_total_pnl"])
