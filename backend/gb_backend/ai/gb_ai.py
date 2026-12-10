@@ -26,6 +26,8 @@ PROMPT_PATTERNS = {
     "en_strategy": r"^(?:check|review) (?:my |the |selected )?strategy[?!,]*$",
     "bn_tune": r"^(?:backtest|ব্যাকটেস্ট)\s+(?:রিপোর্ট|report)(?:টা|টি|\s+টা)?\s*(?:টা\s*)?(?:বিশ্লেষণ|anyalisis|analysis|analyze|দেখে)?\s*(?:করে\s*)?(?:স্ট্র্যাটেজি|স্ট্রাটেজি|strategy)(?:টা|টি|\s+টা)?\s+(?:টিউন|tune)\s*(?:করো?|করুন)?[?।!,]*$",
     "en_tune": r"^(?:analyze|analyse|review) (?:the |my )?backtest report and tune (?:the |my )?strategy[?!,]*$",
+    "swing_review": r"^(?:এখানে\s+)?(?:কি\s+|কী\s+)?(?:কোনো\s+)?(?:সুইং|swing)\s+(?:সেটআপ|setup|এন্ট্রি|entry|স্ট্র্যাটেজি|strategy)(?:\s*/\s*(?:সেটআপ|setup|এন্ট্রি|entry|স্ট্র্যাটেজি|strategy)){0,3}(?:\s+(?:নেওয়া|নেওয়া)\s+যেতে\s+পারে|\s+আছে|\s+দেখাও)?[?।!]*$",
+    "swing_en": r"^(?:is there (?:any |a )?|any |show (?:a |the )?)?swing (?:setup|entry|strategy)(?: here| on this chart)?[?!]*$",
     "ticker": r"^(?:(NSE|BSE):)?(" + SYMBOL + r")$",
 }
 HELP = ("help", "Hey GB help", "রিলায়েন্সের খবর কী?", "আমার স্ট্র্যাটেজি টা চেক করো",
@@ -47,7 +49,8 @@ def classify_prompt(command):
     command = _prompt_text(command)
     if not command:
         return "help", None
-    for pattern, state in (("bn_strategy", "strategy_review"), ("en_strategy", "strategy_review"),
+    for pattern, state in (("swing_review", "swing_review"), ("swing_en", "swing_review"),
+                           ("bn_strategy", "strategy_review"), ("en_strategy", "strategy_review"),
                            ("bn_tune", "backtest_tune"), ("en_tune", "backtest_tune")):
         if RE[pattern].fullmatch(command):
             return state, None
@@ -83,7 +86,7 @@ def parse_command(command, context):
     task, explicit = classify_prompt(command)
     if explicit is not None:
         return task, explicit
-    if task in ("unsupported", "help", "strategy_review", "backtest_tune"):
+    if task in ("unsupported", "help", "strategy_review", "backtest_tune", "swing_review"):
         return task, None
     if task == "news" and not RE["command"].fullmatch(_prompt_text(command)):
         return task, None  # Do not substitute the open symbol for an unrecognized name.
@@ -97,7 +100,7 @@ def reply(task, selection, research=None, *, news=None):
                   research_version='v5_foundation', rule_analysis=None, validation=None,
                   quant_features=None, walkforward=None, regime_analysis=None, structure_analysis=None,
                   levels_analysis=None, gap_analysis=None)
-    if task == 'unsupported' or task not in ('help', 'news', 'strategy_review', 'backtest_tune', *RESEARCH_TASKS):
+    if task == 'unsupported' or task not in ('help', 'news', 'strategy_review', 'backtest_tune', 'swing_review', *RESEARCH_TASKS):
         result['task']='unsupported'
         result['instrument']=None
         result['message'] = 'Unsupported command. No orders or settings changes.'
@@ -105,6 +108,8 @@ def reply(task, selection, research=None, *, news=None):
         result['message'] = 'Choose a read-only command below. Local model review is optional; voice is unavailable.'
     elif task == 'strategy_review':
         result['message'] = 'কোন স্ট্র্যাটেজি দেখব? Trading-এ সেভ করা স্ট্র্যাটেজিটা নির্বাচন করো।'
+    elif task == 'swing_review':
+        result['message'] = 'শেয়ারের Advanced Chart খুলে এই প্রশ্নটা করো। একই চার্টের যাচাই করা বন্ধ ক্যান্ডেল দরকার।'
     elif task == 'backtest_tune':
         result['message'] = 'কোন রিপোর্ট দেখব? সেভ করা স্ট্র্যাটেজির সম্পন্ন ব্যাকটেস্ট রিপোর্টটা খোলো।'
     elif task == 'news':

@@ -14,6 +14,7 @@ from desk_auth import Denied
 
 from gb_backend.ai.gb_ai import NEWS_ALIASES, PROMPT_PATTERNS, parse_command, reply
 from .desk.chart_divergence import JS as DIVERGENCE_JS
+from .desk.chart_swing_review import JS as SWING_REVIEW_JS
 from gb_backend.ai.research_evidence import canonical
 
 
@@ -377,7 +378,7 @@ function gbCommandScope({command,context}){
  if(/[\x00-\x1f\x7f]/.test(raw))return none('unsupported');
  const text=raw.replace(pattern('prefix'),'').trim().replace(/ +([?।!,])/g,'$1').replace(/ +/g,' ');
  if(!text)return none('help');
- for(const [key,task] of [['bn_strategy','strategy_review'],['en_strategy','strategy_review'],['bn_tune','backtest_tune'],['en_tune','backtest_tune']])
+ for(const [key,task] of [['swing_review','swing_review'],['swing_en','swing_review'],['bn_strategy','strategy_review'],['en_strategy','strategy_review'],['bn_tune','backtest_tune'],['en_tune','backtest_tune']])
   if(pattern(key).test(text))return none(task);
  const match=text.match(pattern('command'));
  if(match&&/^[\x20-\x7e]+$/.test(text)){
@@ -1232,7 +1233,7 @@ function gbPopupSetNotices(items,gen){
       details:[['Severity',i.severity],['Recorded',i.recorded_at]],recorded:i.recorded_at}));
  gbPopupRenderAlert();
 }
-""" + DIVERGENCE_JS + r"""
+""" + DIVERGENCE_JS + SWING_REVIEW_JS + r"""
 
 function gbPopupChartView(viewport){
  const previous=gbChartViewport;
@@ -1254,7 +1255,7 @@ function gbCurrentDivergence(member){
  let value=null;
  if(v){
   const bull=v.direction==='bullish',pivot=bull?'Price low':'Price high';
-  value={key:'rsi:'+v.instrumentId+':'+v.second.day+':'+v.direction,priority:1.5,member:selection,
+  value={key:'rsi:'+v.instrumentId+':'+v.second.day+':'+v.direction,priority:1.5,member:selection,report:researchData,
    title:'সম্ভাব্য '+(bull?'bullish':'bearish')+' RSI divergence · '+selection+' · 1D',
    note:bull?'দাম আগের চেয়ে নিচের low করেছে, কিন্তু একই দুই ক্যান্ডেলে RSI বেশি। এটি সম্ভাব্য reversal setup, নিশ্চিত reversal বা ট্রেড সিগন্যাল নয়।':
              'দাম আগের চেয়ে উপরের high করেছে, কিন্তু একই দুই ক্যান্ডেলে RSI কম। এটি সম্ভাব্য reversal setup, নিশ্চিত reversal বা ট্রেড সিগন্যাল নয়।',
@@ -1266,6 +1267,54 @@ function gbCurrentDivergence(member){
  }
  gbDivergenceCache={report:researchData,selection,startMs,endMs,day,value};
  return value;
+}
+
+function gbShowChartSwingReview(host){
+ const member=gbPopupContextMember();
+ const safe=member&&gbChartViewport&&!$('instrumentAdvanced').hidden&&!$('storedAdvancedPanel').hidden&&
+       !runChartSelection&&storedRenderer?.stored&&!storedRenderer.minuteMode;
+ if(!safe){
+  gbChatBubble('assistant','এই প্রশ্নটি শেয়ারের খোলা Advanced Chart-এ করো। অন্য চার্টের ডেটা ধরে উত্তর দেব না।');return;
+ }
+ const report=gbStoredSwingReview(researchData,member,gbChartViewport);
+ if(!report){
+  gbChatBubble('assistant','এই খোলা চার্টে যথেষ্ট সাম্প্রতিক, যাচাই করা 1D বন্ধ ক্যান্ডেল নেই। তাই setup বা entry যাচাই করা যাচ্ছে না।');return;
+ }
+ const up=report.state==='watch_up',down=report.state==='watch_down';
+ const level=v=>'₹'+v.toLocaleString('en-IN',{maximumFractionDigits:4});
+ const status=up?'সম্ভাব্য ঊর্ধ্বমুখী swing setup নজরে রাখার মতো।':
+              down?'সম্ভাব্য নিম্নমুখী swing setup নজরে রাখার মতো।':
+              'এই নিয়মে এখন স্পষ্ট swing setup মেলেনি।';
+ gbChatBubble('assistant',status);
+ const data=researchData;
+ const see=node('button','See analysis');see.type='button';
+ see.onclick=()=>gbOpenInstrumentEvidence(member,data,details=>{
+ const rows=[['স্ক্রিনের চার্ট',report.exchange+':'+report.symbol+' · '+report.timeframe],
+  ['শেষ বন্ধ ক্যান্ডেল',report.day+' · '+level(report.close)],
+  ['SMA 20 / SMA 50',level(report.sma20)+' / '+level(report.sma50)],
+  ['ATR 14',level(report.atr)]];
+ if(report.high)rows.push(['মেলা swing high · '+report.high.day,level(report.high.price)]);
+ if(report.low)rows.push(['মেলা swing low · '+report.low.day,level(report.low.price)]);
+ details.append(node('h4','Swing · '+report.exchange+':'+report.symbol),node('p',status));
+ labTable(details,['Evidence','Value'],rows);
+ if(up||down){
+  const boundary=up?report.high.price:report.low.price,invalid=up?report.low.price:report.high.price;
+  details.append(node('p','পরের 1D ক্যান্ডেল '+level(boundary)+(up?'–এর ওপরে':'–এর নিচে')+' বন্ধ হয় কি না, সেটা আগে দেখো।'),
+    node('p','বন্ধ দাম '+level(invalid)+(up?'–এর নিচে':'–এর ওপরে')+' গেলে এই setup আর মেলে না।'));
+ }
+ details.append(node('p','Confidence: এই নিয়মের জন্য calibrated নয়। Accuracy: আলাদা পরীক্ষার ফল পাওয়া যায়নি।'));
+ details.append(node('p','সেভ করা daily candles · লাইভ কোট নয়। এই ফল কোনো Buy/Sell নির্দেশ বা অর্ডার নয়।'));
+ });host.append(see);
+}
+function gbOpenInstrumentEvidence(member,source,render){
+ if($('workspace').hidden||!instrumentSelection||instrumentSelection.symbol!==member.symbol||
+    instrumentSelection.exchange!==member.exchange||researchData!==source)return;
+ closeGBChat();showInstrumentPage('instrumentHome');
+ const host=$('researchAIEvidence');
+ host.replaceChildren();
+ render(host);
+ const section=$('researchAI');section.tabIndex=-1;
+ section.scrollIntoView({block:'start'});section.focus({preventScroll:true});
 }
 function gbPopupRenderAlert(){
  const host=$('gbPopupAlert');if(!host?.addEventListener)return;
@@ -1319,7 +1368,18 @@ function gbWirePopupNotices(){
  $('gbAlertChat').onclick=()=>openGB();
  $('gbAlertSee').onclick=()=>{
   gbPopupRenderAlert();const item=gbShownAlert;if(!item)return;
-  gbPopupRememberIgnored(item.key);openGB();
+  gbPopupRememberIgnored(item.key);
+  if(item.report){
+   const member=gbPopupContextMember();
+   if(!member)return;
+   gbOpenInstrumentEvidence(member,item.report,out=>{
+    out.append(node('h4',item.title),node('p',item.note));
+    labTable(out,['Evidence','Value'],item.details);
+    out.append(node('p','Confidence: এই নিয়মের জন্য calibrated নয়। Accuracy: আলাদা পরীক্ষার ফল পাওয়া যায়নি।'));
+   });
+   return;
+  }
+  openGB();
   const out=$('gbResult');out.replaceChildren(node('h3',item.title),node('p',item.note));
   labTable(out,['Evidence','Value'],item.details);out.scrollIntoView({block:'nearest'});
  };
@@ -1413,6 +1473,7 @@ $('gbForm').onsubmit=async e=>{
   const remember=$('gbRemember').checked,explain=$('gbExplain').checked;
   $('gbRemember').checked=false;$('gbExplain').checked=false;
   const scope=gbCommandScope(query);
+  if(scope.task==='swing_review'){const host=$('gbResult');host.replaceChildren();gbShowChartSwingReview(host);return;}
   if(scope.task==='news')delete query.through_day;
   const route=remember||explain||['levels','gaps'].includes(scope.task)?'/api/workspace/gb-ai/query':'/api/workspace/gb-ai/command';
   const turn=remember?crypto.randomUUID():null;

@@ -619,12 +619,17 @@ $('labForm').onsubmit=async event=>{
   renderLab(r);
  }catch(error){if(request===labRequest&&gen===epoch){clearLab();$('labStatus').textContent=error.message;}}
 };
-$('researchLabOpen').onclick=()=>{
+function openCurrentInstrumentResearch(timeframe){
  if(!instrumentSelection||$('workspace').hidden)return;
  const {exchange,symbol}=instrumentSelection;backToWorkspace();
- $('labExchange').value=exchange;labSourceControls();$('labSymbol').value=symbol;$('labForm').requestSubmit();
+ $('labExchange').value=exchange;labSourceControls();$('labSymbol').value=symbol;
+ if(['daily','weekly'].includes(timeframe))$('labTimeframe').value=timeframe;
+ $('labForm').requestSubmit();
  $('deskResearch').scrollIntoView({block:'start'});$('labSymbol').focus({preventScroll:true});
-};
+}
+$('researchLabOpen').onclick=()=>openCurrentInstrumentResearch();
+$('researchAISwing').onclick=()=>openCurrentInstrumentResearch('daily');
+$('researchAILong').onclick=()=>openCurrentInstrumentResearch('weekly');
 """
 CSS += lab_dock.CSS
 JS += lab_dock.JS + setup_scan_view.JS

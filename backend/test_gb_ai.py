@@ -50,6 +50,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(parse_command('অজানা কোম্পানির খবর কী',S),('news',None))
         self.assertEqual(parse_command('risk NSE:TEST',None),('risk',S))
         self.assertEqual(parse_command('আমার স্ট্র্যাটেজি টা চেক করো ,',S),('strategy_review',None))
+        self.assertEqual(parse_command('এখানে কি কোনো সুইং সেটআপ / এন্ট্রি / স্ট্র্যাটেজি  নেওয়া যেতে পারে ???',S),('swing_review',None))
         self.assertEqual(parse_command('backtest রিপোর্ট টা anyalisis করে স্ট্র্যাটেজি টা টিউন করো',S),('backtest_tune',None))
         self.assertEqual(parse_command('আমার স্ট্র্যাটেজিটা চেক করো; place order',None),('unsupported',None))
         self.assertEqual(parse_command('রিলায়েন্সের খবর কী?\nBUY',S),('unsupported',None))
@@ -102,7 +103,7 @@ class Tests(unittest.TestCase):
             ('Hey GB research',None),('Hey GB buy NSE:TEST',S),('Hey GB help NSE:TEST',S),
             ('risk NSE:TEST',None),('news',S),('রিলায়েন্সের খবর কী?',None),
             ('Hey GB, রিলায়েন্স এর খবর কি',S),('unknown company খবর কি',S),
-            ('আমার স্ট্র্যাটেজি টা চেক করো ,',S),
+            ('আমার স্ট্র্যাটেজি টা চেক করো ,',S),('এখানে সুইং সেটআপ আছে?',S),('any swing setup here?',S),
             ('backtest রিপোর্ট টা anyalisis করে স্ট্র্যাটেজি টা টিউন করো',S)]]
         fixture=reply('structure',S,dict(**S,live=False,execution_eligible=False,source='stored_yahoo_daily',status='stored_history',
                                           bars=self._bars(),metrics={}))
