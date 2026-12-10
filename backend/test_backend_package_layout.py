@@ -224,3 +224,19 @@ class BackendPackageLayout(unittest.TestCase):
                 sql=query.call_args.args[1]
                 self.assertIn("a.provider='"+provider+"'",sql)
                 self.assertEqual(query.call_args.kwargs,{"u":owner,"i":account})
+
+
+    def test_native_snapshot_denies_missing_owner_account_before_transport(self):
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from uuid import uuid4
+        from gb_backend.workspace.accounts import AccountsMixin
+        from desk_auth import Denied
+        owner,account=uuid4(),uuid4()
+        host=SimpleNamespace(broker_key=b"x"*32,workspace=lambda token:nullcontext((object(),owner)))
+        with patch("gb_backend.workspace.accounts.q") as query,patch("requests.Session") as transport:
+            query.return_value.mappings.return_value.first.return_value=None
+            with self.assertRaises(Denied):AccountsMixin.native_account_snapshot(host,"fixture",{"id":str(account)})
+            self.assertEqual(query.call_args.kwargs,{"u":owner,"i":account})
+            transport.assert_not_called()
