@@ -39,7 +39,14 @@ def run(c, mode, limit, ticker_factory, delay=1, **runtime):
         try:
             ticker = ticker_factory(symbol+'.NS')
             if dataset == 'daily_bars':
-                n = eq.save_prices(c,isin,ticker,**runtime)
+                try:
+                    n = eq.save_prices(c,isin,ticker,**runtime)
+                except eq.InvalidCompletedPriceResponse as exc:
+                    if not exc.maximum_scope:raise
+                    # The maximum request keeps its failure receipt. A fresh
+                    # bounded request may recover current exact bars but
+                    # must not certify full history or filter a bad frame.
+                    n = eq.save_prices(c,isin,ticker,recent_only=True,**runtime)
                 eq.mark(c,isin,dataset,'ok',str(n))
             else:
                 ok = eq.save_snapshot(c,isin,ticker,dataset)

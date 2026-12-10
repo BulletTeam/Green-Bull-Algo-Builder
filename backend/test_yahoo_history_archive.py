@@ -1,12 +1,14 @@
 """Regression coverage for archived Yahoo responses spanning several import batches."""
-from datetime import date
+from datetime import date, datetime, timedelta
 import gzip
 import json
+from tempfile import TemporaryDirectory
 from pathlib import Path
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from gb_backend.database import pg_market as market
+import equity_ingest as equity
 
 
 def recording():
@@ -53,3 +55,29 @@ class YahooArchiveTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "duplicate"):
             self.publish([*rows, rows[-1]])
         self.assertFalse(any("yahoo_response" in page for page in self.plans))
+
+    def test_recent_scope_never_claims_maximum_history(self):
+        today=datetime.now(equity.IST).date()
+        day=today-timedelta(days=1)
+        index=datetime.combine(day,datetime.min.time(),equity.IST)
+        frame=Mock(empty=False)
+        frame.iterrows.return_value=[(index,{"Open":100,"High":104,"Low":98,"Close":102,"Volume":23})]
+        home=self.enterContext(TemporaryDirectory())
+        with patch.object(equity,"HOME",Path(home)):
+            con=equity.connect()
+        self.addCleanup(con.close)
+        con.execute("INSERT INTO universe VALUES (?,?,?,?,?,?,?,?)",
+                    (self.source["isin"],self.source["symbol"],None,"EQ",None,1,today.isoformat(),"{}"))
+        pool=Mock()
+        with patch.object(market,"yahoo_acquisition_state",return_value={"last":None,"full":False,"repair":None}), \
+                patch.object(equity,"retry_history",return_value=frame) as fetch, \
+                patch.object(market,"publish_yahoo_rows",return_value=[1]) as publish, \
+                patch.object(market,"record_yahoo_attempt") as receipt:
+            self.assertEqual(equity.save_prices(con,self.source["isin"],Mock(),recent_only=True,
+                                                pool=pool,can_continue=lambda:True),1)
+        request={"start":(today-timedelta(days=14)).isoformat(),"end":today.isoformat()}
+        self.assertEqual(fetch.call_args.args[1],request)
+        evidence=dict(request,interval="1d",auto_adjust=False)
+        self.assertEqual(json.loads(publish.call_args.args[4]),evidence)
+        self.assertEqual(receipt.call_args.args[3],evidence)
+        self.assertEqual(con.execute("SELECT day FROM daily_bars").fetchone()[0],day.isoformat())

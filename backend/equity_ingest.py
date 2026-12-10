@@ -170,8 +170,15 @@ class EmptyPriceResponse(ValueError):
     """Provider returned no usable completed observation; never zero-fill."""
 
 
-def save_prices(c, isin, ticker, full=False, *, repair_day=None, can_continue=None, sleep=time.sleep,
-                pool=None, reserve_bytes=1_000_000_000, volumes=()):
+class InvalidCompletedPriceResponse(ValueError):
+    """Distinguish a rejected maximum-history frame from a bounded rejection."""
+    def __init__(self, *, maximum_scope):
+        super().__init__("invalid completed provider candles")
+        self.maximum_scope=maximum_scope
+
+
+def save_prices(c, isin, ticker, full=False, *, repair_day=None, recent_only=False,
+                can_continue=None, sleep=time.sleep, pool=None, reserve_bytes=1_000_000_000, volumes=()):
     from gb_backend.reliability.guardian import ingestion_guard
     from gb_backend.market_data.chart_sessions import reviewed_calendar_day
     from gb_backend.market_data.observation_gaps import classify_reviewed_gap
@@ -197,6 +204,9 @@ def save_prices(c, isin, ticker, full=False, *, repair_day=None, can_continue=No
     opts = {"period":"max"} if full or not last else {
         "start":(dt.date.fromisoformat(last)-dt.timedelta(days=14)).isoformat()}
     if "start" in opts:opts["end"]=today.isoformat()
+    if recent_only:
+        if full or repair_day is not None:raise ValueError("recent scope cannot replace explicit history or exact repair")
+        opts={"start":(today-dt.timedelta(days=14)).isoformat(),"end":today.isoformat()}
     if repair_day is not None:
         day=dt.date.fromisoformat(repair_day)
         if full or day>=today or day.isoformat()!=repair_day:raise ValueError("invalid repair date")
@@ -227,7 +237,8 @@ def save_prices(c, isin, ticker, full=False, *, repair_day=None, can_continue=No
             if adjusted is not None and adjusted<=0:invalid+=1;continue
             if any(x is not None and x<0 for x in (dividends,splits)):invalid+=1;continue
             rows.append((isin,day,"yahoo",o,h,l,cl,v,adjusted,dividends,splits,stamp))
-        if invalid and pool is not None:raise ValueError("invalid completed provider candles")
+        if invalid and pool is not None:
+            raise InvalidCompletedPriceResponse(maximum_scope=opts.get("period")=="max")
         if not rows:
             raise ValueError("no valid completed candles")
         check()
@@ -254,7 +265,7 @@ def save_prices(c, isin, ticker, full=False, *, repair_day=None, can_continue=No
     receipt("imported")
     if central is not None:
         # Central-only exact-day repair; no SQLite candidate or watermark overrides it.
-        if repair_day is None and not full and central["repair"]:
+        if repair_day is None and not full and not recent_only and central["repair"]:
             day=central["repair"]
             # A normal fetch may already have repaired the candidate.
             current=pg_market.yahoo_acquisition_state(pool,isin,symbol,today)
