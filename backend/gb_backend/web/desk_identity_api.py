@@ -3,6 +3,8 @@ import asyncio
 import json
 from time import monotonic
 import os
+import re
+from uuid import UUID
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -30,6 +32,47 @@ def reject_json_constant(value):
     raise ValueError('Invalid JSON constant')
 
 
+# This is the Desk contract; the PostgreSQL grant store is delivered by core_068.
+# Until that store is present, do not reuse the note vault or object-share grants.
+PROFILE_PATH = '/api/workspace/profile/sharing'
+PROFILE_CATEGORIES = frozenset(('strategies', 'paper_runs', 'research', 'watchlist', 'portfolio'))
+PROFILE_COMMANDS = {
+    PROFILE_PATH + '/search': ('profile_sharing_search', {'prefix'}),
+    PROFILE_PATH + '/toggle': ('profile_sharing_toggle', {'enabled', 'revision'}),
+    PROFILE_PATH + '/grant': ('profile_sharing_grant', {'recipient', 'categories', 'revision'}),
+    PROFILE_PATH + '/revoke': ('profile_sharing_revoke', {'grant_id', 'revision'}),
+}
+NOTIFICATION_PATH = '/api/workspace/notifications/preferences'
+NOTICE_COMMANDS = {
+    NOTIFICATION_PATH + '/save': ('save_notice_preference', {'category', 'enabled'}),
+    '/api/workspace/notifications/quiet-hours/save': ('save_quiet_hours', {'start_minute', 'end_minute'}),
+    '/api/admin/announcements/create': ('announcement_create', {'message', 'severity', 'expires_hours'}),
+    '/api/admin/announcements/withdraw': ('announcement_withdraw', {'announcement_id'}),
+}
+
+
+def _sharing_body(method, body):
+    if 'revision' in body and (type(body['revision']) is not int or not 0 <= body['revision'] < 2**53-1):
+        raise ValueError("invalid sharing revision")
+    part = body.get('recipient', body.get('prefix'))
+    if method in ('profile_sharing_search', 'profile_sharing_grant'):
+        if type(part) is not str or not re.fullmatch(r'[a-zA-Z0-9_]{3,32}', part, re.ASCII):
+            raise ValueError("invalid recipient search")
+    if method == 'profile_sharing_toggle' and type(body['enabled']) is not bool:
+        raise ValueError("invalid sharing toggle")
+    if method == 'profile_sharing_grant':
+        cats = body['categories']
+        if (type(cats) is not list or not 1 <= len(cats) <= len(PROFILE_CATEGORIES)
+                or any(type(x) is not str or x not in PROFILE_CATEGORIES for x in cats)
+                or len(set(cats)) != len(cats)):
+            raise ValueError("invalid sharing categories")
+    if method == 'profile_sharing_revoke':
+        key = body['grant_id']
+        if type(key) is not str or len(key) != 36 or str(UUID(key)) != key:
+            raise ValueError("invalid sharing grant")
+    return {k: v.lower() if k in ('prefix', 'recipient') else v for k, v in body.items()}
+
+
 def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
     parsed = urlsplit(origin)
     if parsed.scheme != 'https' or not parsed.hostname or parsed.path or parsed.query or parsed.fragment or parsed.username or parsed.password:
@@ -39,6 +82,13 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
     admin_panel=private_workspace and all(hasattr(auth,k) for k in ('admin_users','reactivate','imports','import_snapshot'))
 
     operational=admin_panel and hasattr(auth,'holdings')
+    share_ready=operational and all(callable(getattr(auth, k, None))
+        for k in ('profile_sharing_state', *(method for method, _ in PROFILE_COMMANDS.values())))
+    notice_ready=operational and all(callable(getattr(auth, k, None))
+        for k in ('notice_preferences', 'announcements', *(method for method, _ in NOTICE_COMMANDS.values())))
+    # These routes don't register a legacy bypass when a plugin is absent.
+    # Capability discovery is authenticated and doesn't count device delivery.
+    feature_get=(PROFILE_PATH,NOTIFICATION_PATH,'/api/announcements','/api/admin/features')
     get_ops={'/api/workspace/holdings':'holdings','/api/workspace/watchlist':'watchlist','/api/workspace/brokers':'broker_accounts','/api/admin/data-center':'market_status'}
     post_ops={'/api/workspace/orders/preview':('preview_order',{'account_id','symbol','exchange','side','quantity','limit_price'}),
               '/api/workspace/holdings/save':('save_holding',{'symbol','exchange','quantity','average_price'}),
@@ -298,6 +348,22 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
         token = request.cookies.get(COOKIE, '')
         try:
             if request.method == 'GET':
+                if path in feature_get:
+                    me=await run_in_threadpool(auth.me,token)
+                    if path=='/api/admin/features':
+                        if me.get('role')!='owner':raise Denied('forbidden')
+                        return response({'community':bool(admin_panel),'data_center':bool(operational),
+                            'broker_admin':bool(operational and callable(getattr(auth,'assign_broker',None))),
+                            'blind_research': '/api/admin/gb-ai/blind-research' in desk_ai,
+                            'profile_sharing':'available' if share_ready else 'schema_unavailable',
+                            'notification_settings':'available' if notice_ready else 'schema_unavailable',
+                            'android_delivery':'unverified_device', 'execution_eligible':False})
+                    if path==PROFILE_PATH:
+                        if not share_ready:return response({'error':'profile_sharing_unavailable'},503)
+                        return response(await run_in_threadpool(auth.profile_sharing_state,token))
+                    if not notice_ready:return response({'error':'notification_settings_unavailable'},503)
+                    method=auth.notice_preferences if path==NOTIFICATION_PATH else auth.announcements
+                    return response(await run_in_threadpool(method,token))
                 if operational and path in get_ops:return response(await run_in_threadpool(getattr(auth,get_ops[path]),token))
                 if admin_panel:
                     if path=='/api/admin/users':
@@ -373,6 +439,17 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
                         finally:stream_slots.release()
                 return BoundedChartResponse(frames(),media_type='application/x-ndjson',
                     headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','X-Accel-Buffering':'no'})
+            if path in PROFILE_COMMANDS or path in NOTICE_COMMANDS:
+                me=await run_in_threadpool(auth.me,token)
+                if path.startswith('/api/admin/') and me.get('role')!='owner':
+                    raise Denied('forbidden')
+                sharing=path in PROFILE_COMMANDS
+                method,keys=(PROFILE_COMMANDS if sharing else NOTICE_COMMANDS)[path]
+                if set(body)!=keys:return response({'error':'invalid_request'},400)
+                if sharing:body=_sharing_body(method,body)
+                if sharing and not share_ready:return response({'error':'profile_sharing_unavailable'},503)
+                if not sharing and not notice_ready:return response({'error':'notification_settings_unavailable'},503)
+                return response(await run_in_threadpool(getattr(auth,method),token,body))
             if path in desk_ai:
                 return response(await run_in_threadpool(desk_ai_request,auth,token,desk_ai[path],body))
             if operational and path in post_ops:
@@ -408,6 +485,8 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
             return response({'error':'identity_service_unavailable'},503)
 
     routes = [Route('/api/auth/me',dispatch,methods=['GET'])]
+    routes += [Route(p,dispatch,methods=['GET']) for p in feature_get]
+    routes += [Route(p,dispatch,methods=['POST']) for p in (*PROFILE_COMMANDS,*NOTICE_COMMANDS)]
     routes += [Route(p,dispatch,methods=['POST']) for p in ('/api/auth/login','/api/auth/signup','/api/auth/logout','/api/auth/logout-all','/api/admin/invites')]
     if private_workspace:
         routes.extend([Route('/api/workspace/notes',dispatch,methods=['GET','POST']),Route('/api/workspace/notes/delete',dispatch,methods=['POST']),Route('/api/admin/deactivate',dispatch,methods=['POST'])])
