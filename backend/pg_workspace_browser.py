@@ -130,7 +130,8 @@ def _quant_scanner(browser, origin, alice, bob):
         label="Quant Lab native Editor"
         p.locator("#builderName").fill(label)
         p.locator("#builderInstrument").select_option("BN")
-        p.get_by_role("button",name="➕ লেগ যোগ করুন (মাল্টি-লেগ বানান)").click()
+        # The original shell renders the decorative plus as an aria-hidden SVG.
+        p.locator("#t-build").get_by_role("button",name="লেগ যোগ করুন (মাল্টি-লেগ বানান)",exact=True).click()
         expect(p.locator("#t-build")).to_contain_text("লেগ 2:")
         with p.expect_response(lambda r:r.url==origin+"/api/workspace/strategies/save") as save_strategy:
             p.get_by_role("button",name="Save to Secure Library",exact=True).click()
