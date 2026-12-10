@@ -13,7 +13,7 @@ from contextlib import closing
 from pathlib import Path
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
-from desk_auth import username
+from desk_auth import Denied, username
 
 LIMIT=1000
 MAX_BYTES=2*1024*1024
@@ -32,12 +32,39 @@ def strict_list(value):
     if not isinstance(items,list):raise ValueError("Expected stored JSON list")
     return items
 
+def _legacy_user(value):
+    if not isinstance(value,str) or not 1<=len(value)<=128 or "\x00" in value:
+        raise ValueError("Invalid legacy user")
+    return value
+
+
+def _validate_record(table,row,seen):
+    cols=COLUMNS[table]
+    if not isinstance(row,dict) or set(row)!=set(cols):
+        raise ValueError("Invalid legacy record fields")
+    ident=row[cols[0]]
+    if not isinstance(ident,str) or not ident or ident in seen:
+        raise ValueError("Missing or duplicate legacy ID")
+    if any((v is not None and type(v) not in (str,int,float))
+           or isinstance(v,str) and "\x00" in v
+           or type(v) is float and not math.isfinite(v) for v in row.values()):
+        raise ValueError("Invalid legacy record value")
+    if table=="portfolios":
+        for col in ("qty","avg_price","target","sl"):
+            if type(row[col]) not in (int,float):raise ValueError("Invalid holding number")
+        if not isinstance(row["symbol"],str) or not row["symbol"].strip():raise ValueError("Invalid symbol")
+        strict_list(row["tags_json"])
+    else:
+        strict_list(row["symbols_json"])
+        if not isinstance(row["name"],str) or not row["name"].strip():raise ValueError("Invalid watchlist name")
+    seen.add(ident)
+
+
 def read_snapshot(path,legacy_user,source_id,target):
     path=Path(path).expanduser()
     source_id=str(uuid.UUID(str(source_id)))
     target=username(target)
-    if not isinstance(legacy_user,str) or not 1<=len(legacy_user)<=128 or "\x00" in legacy_user:
-        raise ValueError("Invalid legacy user")
+    _legacy_user(legacy_user)
     if path.is_symlink() or not path.is_file():raise ValueError("Unsafe or missing source")
     result={"version":1,"source_id":source_id,"legacy_user":legacy_user,"target_username":target,"records":{}}
     size=0
@@ -53,18 +80,7 @@ def read_snapshot(path,legacy_user,source_id,target):
             for row in rows:
                 if len(out)>=LIMIT:raise ValueError("Snapshot record limit exceeded")
                 r=dict(row)
-                if not isinstance(r[cols[0]],str) or not r[cols[0]] or r[cols[0]] in seen:raise ValueError("Missing or duplicate legacy ID")
-                seen.add(r[cols[0]])
-                if table=="portfolios":
-                    for k in ("qty","avg_price","target","sl"):
-                        if type(r[k]) not in (int,float) or not math.isfinite(r[k]):raise ValueError("Invalid holding number")
-                    if not isinstance(r["symbol"],str) or not r["symbol"].strip():raise ValueError("Invalid symbol")
-                    strict_list(r["tags_json"])
-                else:
-                    strict_list(r["symbols_json"])
-                    if not isinstance(r["name"],str) or not r["name"].strip():raise ValueError("Invalid watchlist name")
-                for v in r.values():
-                    if isinstance(v,str) and "\x00" in v:raise ValueError("Invalid text")
+                _validate_record(table,r,seen)
                 size+=len(canonical(r))
                 if size>MAX_BYTES:raise ValueError("Snapshot byte limit exceeded")
                 out.append(r)
@@ -72,6 +88,25 @@ def read_snapshot(path,legacy_user,source_id,target):
     return result
 
 def plan(snapshot):
+    fields={"version","source_id","legacy_user","target_username","records"}
+    if (not isinstance(snapshot,dict) or set(snapshot)!=fields
+            or type(snapshot["version"]) is not int or snapshot["version"]!=1):
+        raise ValueError("Invalid legacy snapshot")
+    source,target=snapshot["source_id"],snapshot["target_username"]
+    if not isinstance(source,str) or str(uuid.UUID(source))!=source:
+        raise ValueError("Invalid legacy source identity")
+    if not isinstance(target,str):raise ValueError("Invalid import target")
+    try:normalized=username(target)
+    except Denied as exc:raise ValueError("Invalid import target") from exc
+    if normalized!=target:raise ValueError("Invalid import target")
+    _legacy_user(snapshot["legacy_user"])
+    records=snapshot["records"]
+    if not isinstance(records,dict) or set(records)!=set(COLUMNS):
+        raise ValueError("Invalid legacy record tables")
+    for table,rows in records.items():
+        if not isinstance(rows,list) or len(rows)>LIMIT:raise ValueError("Snapshot record limit exceeded")
+        seen=set()
+        for row in rows:_validate_record(table,row,seen)
     raw=canonical(snapshot)
     if len(raw)>MAX_BYTES:raise ValueError("Snapshot byte limit exceeded")
     return {"sha256":hashlib.sha256(raw).hexdigest(),"counts":{k:len(v) for k,v in snapshot["records"].items()},"target_username":snapshot["target_username"],"source_id":snapshot["source_id"]}
