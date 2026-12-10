@@ -74,4 +74,26 @@ class VaultTests(unittest.TestCase):
             self.assertTrue(link.is_symlink())
             self.assertFalse(target.exists())
 
+
+    def test_duplicate_envelope_field_and_control_scope_rejected(self):
+        key=os.urandom(32)
+        blob=seal(key,"scope",{"value":1})
+        duplicate=blob.replace(b'{"v":1,',b'{"v":1,"v":1,',1)
+        with self.assertRaises(ValueError):unseal(key,"scope",duplicate)
+        with self.assertRaises(ValueError):seal(key,"scope\nother",{})
+
+    def test_backup_verification_is_readonly_and_requires_original_key(self):
+        vault=LocalVault(self.dir,True);vault.save_new({"fixture":"private"})
+        backup=self.dir.parent/"backup";backup.mkdir(mode=0o700)
+        create_private(backup/"master.key",read_private(vault.key_path))
+        create_private(backup/"runtime.aes",read_private(vault.data_path))
+        before={p:p.read_bytes() for p in (vault.key_path,vault.data_path,backup/"master.key",backup/"runtime.aes")}
+        self.assertTrue(vault.verify_backup(backup))
+        self.assertEqual({p:p.read_bytes() for p in before},before)
+        (backup/"runtime.aes").write_bytes(seal(vault._key,"postgres-runtime",{"fixture":"different"}))
+        with self.assertRaisesRegex(ValueError,"Backup contents differ"):vault.verify_backup(backup)
+        (backup/"master.key").write_bytes(os.urandom(32))
+        with self.assertRaisesRegex(ValueError,"Backup key mismatch"):vault.verify_backup(backup)
+        self.assertEqual(vault.load(),{"fixture":"private"})
+
 if __name__=="__main__":unittest.main()
