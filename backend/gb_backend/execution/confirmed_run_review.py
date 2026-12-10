@@ -13,7 +13,7 @@ import sys
 from groww_paper_candles import IST
 from .pg_order_lifecycle import (
     q, _normalized_review_settings, review_confirmed_single_leg_exit,
-    review_confirmed_basket_exit,
+    review_confirmed_basket_exit,pinned_static_case_order,
 )
 
 
@@ -245,7 +245,14 @@ def project_confirmed_review(c,owner,run_id,state,samples,now,*,engine=None,spot
             # The ledger validates the immutable auto-hedge candidate plan,
             # including generated protective legs absent from saved specs.
             ordered=review_legs
-        for spec in ([] if auto_hedge else case["legs"]):
+        pinned=False
+        if state.get("confirmed_case_scope") is not None and not (plans or reentry or mixed or auto_hedge):
+            try:order=pinned_static_case_order(state,st)
+            except (ValueError,TypeError,KeyError,IndexError):return blocked("case_leg_mapping_unavailable")
+            actual={l["leg_id"]:l for l in review_legs}
+            ordered=[actual[lid] for lid in order]
+            pinned=True
+        for spec in ([] if auto_hedge or pinned else case["legs"]):
             matches=[l for l in review_legs if l["entry_side"]==spec["action"].lower()
                      and l["contract_identity"]["option_type"]==spec["opt"]]
             if len(matches)!=1 or matches[0] in ordered:

@@ -151,3 +151,37 @@ class ConfirmedRunReviewTests(unittest.TestCase):
         self.assertIsNone(monitor["emergency"]["worker_acknowledged"])
         self.assertFalse(monitor["execution_eligible"])
         self.assertFalse(result["live_orders_enabled"])
+
+    def test_pinned_model_order_distinguishes_same_side_and_option_legs(self):
+        from gb_backend.execution.pg_order_lifecycle import pinned_static_case_order
+        other,hedge=uuid4(),uuid4()
+        self.state["legs"][0]["entry_side"]="sell"
+        other_contract=dict(self.contract,groww_symbol="NSE-OTHER",trading_symbol="OTHER")
+        hedge_contract=dict(self.contract,groww_symbol="NSE-HEDGE",trading_symbol="HEDGE")
+        self.state["legs"]=[
+            dict(leg_id=str(other),entry_side="sell",remaining_quantity=2,contract_identity=other_contract),
+            dict(leg_id=str(hedge),entry_side="buy",remaining_quantity=2,contract_identity=hedge_contract),
+            self.state["legs"][0]]
+        # Saved order is SELL, BUY, SELL; model order is BUY, SELL, SELL.
+        case=dict(on=True,exit=[],basket={},legs=[dict(action="SELL",opt="CE"),
+                 dict(action="BUY",opt="CE"),dict(action="SELL",opt="CE")])
+        st={"cases":[{"on":False},case]}
+        self.state["confirmed_case_scope"]=dict(case_index=1,initial_legs=[
+            dict(leg_id=str(other),model_index=2),dict(leg_id=str(self.leg),model_index=1),
+            dict(leg_id=str(hedge),model_index=0)])
+        expected=[str(self.leg),str(hedge),str(other)]
+        self.assertEqual(pinned_static_case_order(self.state,st),expected)
+        for symbol in ("NSE-OTHER","NSE-HEDGE"):
+            self.samples["NSE",symbol]=list(self.samples["NSE","NSE-TEST"])
+        with patch.object(review,"q") as q,patch.object(review,"_normalized_review_settings",return_value=(st,[case])),patch.object(review,"review_confirmed_basket_exit",return_value={"state":"awaiting_basket_exit_signal","legs":[]}) as evaluator:
+            q.return_value.scalar.return_value=self.settings
+            result=review.project_confirmed_review(None,self.owner,self.run,self.state,self.samples,self.now,engine=SimpleNamespace())
+            self.assertEqual(result["state"],"awaiting_basket_exit_signal")
+            self.assertEqual([str(x) for x in evaluator.call_args.kwargs["leg_ids"]],expected)
+            self.assertFalse(result["execution_eligible"])
+            evaluator.reset_mock()
+            self.state["confirmed_case_scope"]["initial_legs"][0]["model_index"]=1
+            result=review.project_confirmed_review(None,self.owner,self.run,self.state,self.samples,self.now,engine=SimpleNamespace())
+            self.assertEqual(result["state"],"case_leg_mapping_unavailable")
+            evaluator.assert_not_called()
+            self.assertEqual(result["candidates"],[])
