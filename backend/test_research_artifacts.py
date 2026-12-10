@@ -52,3 +52,19 @@ class ResearchArtifactsTests(TestCase):
         self.assertEqual(self.members[0]['weight'],'1')
         for rows in ([row,row],[dict(row,shocks={'NSE:OTHER':1})],[dict(row,assumptions=dict(a,elapsed_days=True))]):
             with self.assertRaises(ValueError):board('portfolio',self.members,None,rows)
+
+    def test_scenario_hash_tracks_assumptions_even_when_basket_result_matches(self):
+        from copy import deepcopy
+
+        assumptions = dict(spot_shift_pct=0, iv_shift_pp=0, elapsed_days=0, rate_shift_pp=0, cost=0)
+        first = dict(name="Review", assumptions=assumptions, shocks={"NSE:ABC": -6, "NSE:XYZ": 2})
+        second = dict(first, shocks={"NSE:ABC": 6, "NSE:XYZ": -2})
+        saved = deepcopy(first)
+        left, right = [board("portfolio", self.members, None, [case])["branches"][0] for case in (first, second)]
+        self.assertEqual(left["result"]["after_return_pct"], right["result"]["after_return_pct"])
+        self.assertNotEqual(left["result"]["contributions"], right["result"]["contributions"])
+        self.assertNotEqual(left["evidence_sha256"], right["evidence_sha256"])
+        rekeyed = dict(first, shocks=dict(reversed(list(first["shocks"].items()))))
+        self.assertEqual(left["evidence_sha256"], board("portfolio", self.members, None, [rekeyed])["branches"][0]["evidence_sha256"])
+        self.assertFalse(left["live"] or right["execution_eligible"])
+        self.assertEqual(first, saved)
