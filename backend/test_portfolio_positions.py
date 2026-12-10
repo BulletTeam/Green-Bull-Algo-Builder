@@ -127,3 +127,34 @@ class PortfolioPositionAnalyticsTests(TestCase):
         self.assertEqual(r["performance"]["volatility_pct"],"0.0000")
         self.assertTrue(all(x["variance_contribution_pct"] is None for x in r["performance"]["risk_contributions"]))
         self.assertIsNone(r["performance"]["pairs"][0]["correlation"])
+
+    def test_wrong_price_identity_is_never_used_for_valuation(self):
+        for results in ([self.b,self.a],[dict(self.a,live=True),self.b],
+                        [dict(self.a,bars=self.a["bars"]+[self.a["bars"][-1]]),self.b]):
+            with self.subTest(results=results),self.assertRaises(ValueError):
+                analyze(self.members,results,self.book)
+        with self.assertRaises(ValueError):self.report(self.ref,self.a)
+        with self.assertRaises(ValueError):self.report(None,self.benchmark)
+        self.b["bars"]=[]
+        with self.assertRaises(ValueError):self.report(self.ref,self.a)
+
+    def test_missing_benchmark_does_not_invalidate_position_performance(self):
+        r=self.report(self.ref,None)
+        self.assertEqual(r["benchmark"]["state"],"unavailable")
+        self.assertIsNone(r["benchmark"]["benchmark_return_pct"])
+        self.assertEqual(r["performance"]["return_pct"],"16.0000")
+
+    def test_observation_interval_and_active_benchmark_evidence(self):
+        r=self.report(self.ref,self.benchmark)
+        for coverage in (r["performance"]["interval_coverage"],r["benchmark"]["interval_coverage"]):
+            self.assertEqual(coverage["observed_intervals"],2)
+            self.assertEqual(coverage["elapsed_calendar_days"],5)
+            self.assertEqual(coverage["shortest_calendar_days"],2)
+            self.assertEqual(coverage["longest_calendar_days"],3)
+            self.assertFalse(coverage["equal_duration"])
+        self.assertEqual(r["benchmark"]["benchmark_drawdown_pct"],"-4.5455")
+        self.assertEqual(r["benchmark"]["active_return_intervals"],dict(above=2,equal=0,below=0))
+        missing=self.report(self.ref,None)["benchmark"]
+        self.assertIsNone(missing["benchmark_drawdown_pct"])
+        self.assertIsNone(missing["active_return_intervals"])
+        self.assertIsNone(missing["interval_coverage"]["equal_duration"])
