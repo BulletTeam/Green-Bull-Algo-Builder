@@ -97,6 +97,47 @@ class CompletedConditionTests(unittest.TestCase):
         self.assertEqual(self.evaluate(),(None,{self.opening+3,self.opening+6,self.opening+7}))
 
 
+    def test_completed_signal_evidence_rejects_future_duplicate_and_bad_price(self):
+        original=list(self.rows)
+        expected=self.evaluate()
+        for rows in (
+            original+[(self.cutoff,999.,999.,999.,999.,None)],
+            original[:3]+[original[2]]+original[4:],
+            original[:3]+[(original[3][0],100.,99.,98.,100.,None)]+original[4:],
+        ):
+            with self.subTest(rows=rows):
+                self.rows=rows
+                self.assertEqual(self.evaluate(),("condition_history_incomplete",set()))
+        self.rows=original
+        self.assertEqual(self.evaluate(),expected)
+
+    def test_spot_and_premium_price_only_conditions_share_signal_minutes(self):
+        from unittest.mock import patch
+        for tf in (1,2,3):
+            self.raw["general"]["tf"]=tf
+            self.raw["general"]["chart"]="spot"
+            before=gb.BASE_TF
+            with patch.object(gb,"eval_cond",wraps=gb.eval_cond) as canonical:
+                spot=self.evaluate()
+                self.raw["general"]["chart"]="prem"
+                premium=self.evaluate()
+                self.assertEqual(spot,premium)
+                self.assertIsNone(spot[0])
+                self.assertEqual(canonical.call_count,2)
+            self.assertEqual(gb.BASE_TF,before)
+            self.assertTrue(all(self.opening<minute<self.cutoff for minute in spot[1]))
+
+    def test_engine_failure_restores_shared_timeframe(self):
+        from unittest.mock import patch
+        st,cases=_normalized_review_settings(gb,self.raw)
+        original=gb.BASE_TF
+        with patch.object(gb,"eval_cond",side_effect=RuntimeError("fixture evaluator failure")):
+            with self.assertRaisesRegex(RuntimeError,"fixture evaluator failure"):
+                completed_condition_minutes(gb,st,cases[0],self.rows,self.day,
+                                           self.opening+1,self.cutoff)
+        self.assertEqual(gb.BASE_TF,original)
+
+
 class ConditionGrammarTests(unittest.TestCase):
     def setUp(self):
         self.S={k:gb.np.array(v,dtype=float) for k,v in {
