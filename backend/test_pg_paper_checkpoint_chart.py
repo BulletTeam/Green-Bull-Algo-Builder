@@ -125,3 +125,40 @@ class Tests(unittest.TestCase):
         sql,params=connection.execute.call_args.args
         self.assertIn("version=:v",str(sql))
         self.assertEqual(params["v"],4)
+
+
+class RecoveryStopFence(unittest.TestCase):
+    def test_owner_stop_does_not_requalify_recovery_candidate(self):
+        from contextlib import nullcontext
+        from unittest.mock import Mock, patch
+        from uuid import uuid4
+        from desk_auth import Denied
+        from gb_backend.strategy import pg_paper_checkpoints as checkpoint
+        owner,run=uuid4(),uuid4()
+        row=dict(snapshot={},route_binding={},instrument="N50",strategy_id=uuid4(),strategy_revision="1"*64,
+                 dataset_digest="2"*64,execution_mode="paper",status="running",stop_requested=True,
+                 version=3,expired=True)
+        with patch.object(checkpoint,"q") as query:
+            query.return_value.mappings.return_value.first.return_value=row
+            with self.assertRaisesRegex(Denied,"recovery_not_available"):
+                checkpoint.recovery_candidate(None,owner,run,3)
+            self.assertEqual(checkpoint.recovery_candidate(None,owner,run,3,allow_owner_interrupt=True),row)
+
+    def test_shutdown_uses_total_deadline_and_does_not_claim_worker_exit(self):
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        import sys
+        from gb_backend.strategy import pg_paper_checkpoints as checkpoint
+        owner_service=object()
+        woke=Mock()
+        thread=Mock()
+        thread.is_alive.return_value=True
+        slot=dict(thread=thread,sess=dict(_checkpoint_store=SimpleNamespace(auth=owner_service),_wake=woke))
+        engine=SimpleNamespace(PAPER_CONTROL=nullcontext(),REPLAY_SLOTS={"fixture":slot})
+        with patch.dict(sys.modules,{"algo_builder":engine}):
+            state=checkpoint.shutdown_bound_paper_workers(owner_service,timeout=0)
+        self.assertEqual((state["state"],state["pending_workers"]),("shutdown_pending",1))
+        thread.join.assert_called_once_with(0)
+        woke.set.assert_called_once()
+        self.assertTrue(slot["stop"])

@@ -76,11 +76,15 @@ def next_expired_paper_run(c,owner,session_day,after=None):
     return None if row is None else dict(row)
 
 
-def shutdown_bound_paper_workers(auth):
-    """Drain only this service's existing Builder workers, preserving checkpoints."""
+def shutdown_bound_paper_workers(auth,*,timeout=5):
+    """Bound the drain without erasing another service's checkpoint or lease."""
     import sys
+    from time import monotonic
+    if type(timeout) not in (int,float) or not 0<=timeout<=60:
+        raise ValueError("invalid paper shutdown timeout")
     engine=sys.modules.get("algo_builder")
-    if engine is None:return
+    if engine is None:
+        return dict(state="not_running",pending_workers=0,live_orders_enabled=False)
     threads=[]
     with engine.PAPER_CONTROL:
         for slot in list(engine.REPLAY_SLOTS.values()):
@@ -91,13 +95,18 @@ def shutdown_bound_paper_workers(auth):
                 slot.update(shutdown=True,stop=True)
                 sess["_wake"].set()
                 threads.append(thread)
-    for thread in threads:thread.join()
+    limit=monotonic()+timeout
+    for thread in threads:
+        thread.join(max(0,limit-monotonic()))
+    remaining=sum(t.is_alive() for t in threads)
+    return dict(state="shutdown_pending" if remaining else "stopped",pending_workers=remaining,
+                live_orders_enabled=False)
 
 
-def recovery_candidate(c,owner,run_id,version):
+def recovery_candidate(c,owner,run_id,version,*,allow_owner_interrupt=False):
     """Read the private candidate; only a later versioned CAS can claim it."""
-    if type(version) is not int or not 1<=version<9223372036854775807:
-        raise ValueError("invalid checkpoint version")
+    if type(version) is not int or not 1<=version<9223372036854775807 or type(allow_owner_interrupt) is not bool:
+        raise ValueError("invalid checkpoint version or recovery scope")
     row=q(c,"""SELECT snapshot,route_binding,instrument,strategy_id,strategy_revision,dataset_digest,
                execution_mode,status,stop_requested,version,
                updated_at<=clock_timestamp()-make_interval(secs=>:ttl) AS expired
@@ -106,12 +115,13 @@ def recovery_candidate(c,owner,run_id,version):
     if row is None:raise Denied("not_found")
     if row["version"]!=version or row["status"]!="running" or not row["expired"]:
         raise Denied("recovery_not_available")
-    if row["execution_mode"]!="paper":raise Denied("recovery_not_available")
+    if row["execution_mode"]!="paper" or (row["stop_requested"] and not allow_owner_interrupt):
+        raise Denied("recovery_not_available")
     return dict(row)
 
 def interrupt_expired(c,owner,run_id,version):
     """Release an orphan only by explicit owner action; preserve all model evidence."""
-    row=recovery_candidate(c,owner,run_id,version)
+    row=recovery_candidate(c,owner,run_id,version,allow_owner_interrupt=True)
     s=copy.deepcopy(row["snapshot"])
     s.update(status="interrupted",msg="Expired worker checkpoint retained for review",
              recovery_disposition="owner_interrupted_expired")
