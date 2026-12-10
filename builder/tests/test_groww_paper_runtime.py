@@ -43,6 +43,30 @@ class GrowwBuilderTests(unittest.TestCase):
         self.assertEqual(len(restored.spot),3)
         self.assertTrue(all(len(rows)==3 for rows in restored.opt.values()))
 
+    def test_prefetched_future_does_not_change_completed_replay_or_saved_payload(self):
+        self.assertTrue(self.state.refresh(self.minute))
+        history=gb.Data()
+        history.t=gb.np.array([self.minute-1442,self.minute-1441],dtype="int64")
+        history.day=history.t//1440
+        history.o=history.h=history.l=history.c=gb.np.full(2,24000.)
+        history.v=gb.np.ones(2)
+        history.base=1
+        before=self.state.build(history,self.minute)
+        receipt=gb.replay_dataset_digest(before)
+        self.assertTrue(self.state.refresh(self.minute+1))
+        self.assertGreaterEqual(self.state.spot[-1][0],self.minute)
+        for key in self.state.opt:
+            stamp,*_=self.state.opt[key][-1]
+            # Deliberately extreme candles already in the prefetch window.
+            # The completed input passed to a replay must never see them.
+            self.state.opt[key][-1]=(stamp,90000,90001,89999,90000,10)
+        after=self.state.build(history,self.minute)
+        self.assertEqual(gb.replay_dataset_digest(after),receipt)
+        self.assertTrue(all(row[0]<self.minute for record in self.state.checkpoint(through=self.minute)["options"]
+                            for row in record[-1]))
+        self.assertTrue(all(gb.np.max(contract[0])<self.minute for contract in after.opt.values()))
+        self.assertTrue(after._strict_paper)
+
     def test_missing_option_does_not_publish_partial_update(self):
         self.assertTrue(self.state.refresh(self.minute))
         saved=dict(self.state.opt)

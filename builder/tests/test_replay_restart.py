@@ -214,6 +214,23 @@ class RestartTests(unittest.TestCase):
                 self.assertEqual(saved["closed"], [])
                 self.assertEqual([e["k"] for e in saved["events"]], ["ENTRY"])
 
+    def test_interrupted_feed_checkpoint_cannot_reopen_or_rebook_on_second_restart(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.run_phase(directory, "feed-crash", 42)
+            self.run_phase(directory, "feed-gap")
+            first = self.results(directory)
+            self.assertEqual(len(first), 1)
+            self.assertEqual(first[0][1], "interrupted")
+            self.assertEqual([event["k"] for event in json.loads(first[0][4])], ["ENTRY"])
+            for _ in range(2):
+                self.run_phase(directory, "feed-resume")
+                self.assertEqual(self.results(directory), first)
+                observed = json.loads(Path(directory, "observed.json").read_text())
+                self.assertEqual(observed["feed_recovery"]["result"], "time_gap")
+                self.assertTrue(observed["open"]["open"])
+                self.assertEqual(observed["closed"], [])
+                self.assertEqual([event["k"] for event in observed["events"]], ["ENTRY"])
+
     def test_changed_source_preserves_open_position(self):
         with tempfile.TemporaryDirectory() as directory:
             self.run_phase(directory, "feed-crash", 42)
