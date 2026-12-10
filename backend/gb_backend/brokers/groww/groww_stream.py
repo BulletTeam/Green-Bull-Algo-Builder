@@ -15,6 +15,7 @@ class GrowwLtpSnapshots:
         self.keys=set()
         self.max_age_ms=max_age_ms
         self.seen={}
+        self.last_receipt_ms=None
         for row in instruments:
             if not isinstance(row,dict) or set(row)!={'exchange','segment','exchange_token'}:
                 raise ValueError('invalid subscription')
@@ -31,6 +32,8 @@ class GrowwLtpSnapshots:
     def normalize(self,snapshot,now_ms):
         if type(now_ms) is not int or now_ms<946684800000:
             raise ValueError('invalid receipt time')
+        if self.last_receipt_ms is not None and now_ms<self.last_receipt_ms:
+            raise ValueError('receipt clock regressed')
         if not isinstance(snapshot,dict) or not isinstance(snapshot.get('ltp'),dict):
             raise ValueError('invalid snapshot')
         result=[]; next_seen=dict(self.seen)
@@ -60,6 +63,7 @@ class GrowwLtpSnapshots:
                                ltp=str(px),broker_time_ms=stamp,received_time_ms=now_ms,
                                freshness='recent_broker_snapshot',continuity_verified=False,execution_eligible=False))
         self.seen=next_seen
+        self.last_receipt_ms=now_ms
         return result
 
     def read(self,feed,now_ms):
@@ -90,7 +94,7 @@ def normalize_execution_depth(snapshot,contract,now_ms,*,max_age_ms=2000):
         if type(value) not in (str,int,float) or len(str(value))>40:raise ValueError("invalid depth price")
         try:v=Decimal(str(value))
         except InvalidOperation:raise ValueError("invalid depth price") from None
-        if not v.is_finite() or not 0<v<=Decimal("1000000000"):raise ValueError("invalid depth price")
+        if not v.is_finite() or not 0<v<=Decimal("1000000000") or v.as_tuple().exponent < -12:raise ValueError("invalid depth price")
         return v
     tick=px(contract["tick_size"])
     def levels(book,reverse):

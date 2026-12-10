@@ -39,8 +39,18 @@ def event_plan(path, isin, *, now=None):
         raise ValueError('timezone-aware clock required')
     now = now.astimezone(timezone.utc)
     source = read_equity_events(path, isin, now=now, stale_after=FRESHNESS)
+    coverage=dict(source['coverage'])
+    latest={}
+    for row in source['observations']:
+        stamp=_utc(row['observed_at'])
+        dataset=row['dataset']
+        if dataset not in latest or stamp>latest[dataset]:latest[dataset]=stamp
+    # A more recent successful but empty snapshot does not refresh the
+    # acquisition time of an older dated event. Keep the old evidence.
+    for dataset in DATASETS:
+        coverage[dataset]=coverage_at(coverage[dataset],latest.get(dataset),now,now=now)
     plan = dict(version=1, isin=isin, captured_at=now.isoformat(),
-                coverage=source['coverage'], observations=source['observations'])
+                coverage=coverage, observations=source['observations'])
     validate_event_plan(plan, now=now)
     return plan
 
@@ -66,6 +76,8 @@ def validate_event_plan(plan, *, now=None):
         raise ValueError('event plan observation limit')
     expected = {}
     seen = {}
+    snapshot_payloads = {}
+    latest = {}
     size = 0
     fields = {'isin', 'dataset', 'source', 'category', 'date_kind', 'event_day',
               'event_end_day', 'observed_at', 'raw_payload', 'evidence_digest'}
@@ -78,7 +90,11 @@ def validate_event_plan(plan, *, now=None):
         if size > MAX_EVIDENCE_BYTES:
             raise ValueError('event plan evidence limit')
         stamp = _utc(row['observed_at'])
-        key = (row['dataset'], row['source'], row['observed_at'], row['raw_payload'])
+        dataset=row['dataset']
+        if dataset not in latest or stamp>latest[dataset]:latest[dataset]=stamp
+        key=(dataset,row['source'],stamp)
+        if snapshot_payloads.setdefault(key,row['raw_payload'])!=row['raw_payload']:
+            raise ValueError('conflicting event snapshot payloads at one acquisition')
         if key not in expected:
             regenerated = parse_snapshot(isin, row['dataset'], stamp.astimezone(IST).date().isoformat(),
                                          row['source'], row['raw_payload'], row['observed_at'], now=captured)
@@ -91,8 +107,8 @@ def validate_event_plan(plan, *, now=None):
     if any(set(expected[key]) != seen[key] for key in expected):
         raise ValueError('incomplete snapshot evidence')
     for dataset in DATASETS:
-        stamps = [_utc(r['observed_at']) for r in rows if r['dataset'] == dataset]
-        if coverage[dataset] == 'available' and (not stamps or captured-max(stamps) >= FRESHNESS):
+        stamp=latest.get(dataset)
+        if coverage[dataset]=='available' and coverage_at('available',stamp,captured,now=captured)!='available':
             raise ValueError('available coverage without fresh evidence')
     return _digest(plan)
 
@@ -106,6 +122,9 @@ def coverage_at(coverage, latest_at, captured_at, *, now=None):
         return coverage
     if latest_at is None or captured_at is None:
         return 'missing'
+    if (any(not isinstance(t,datetime) or t.utcoffset() is None for t in (latest_at,captured_at,now))
+            or not latest_at<=captured_at<=now):
+        return 'failed'
     if now-latest_at >= FRESHNESS or now-captured_at >= FRESHNESS:
         return 'stale'
     return 'available'

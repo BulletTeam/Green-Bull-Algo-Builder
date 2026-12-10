@@ -102,6 +102,25 @@ class PreparedMathTests(TestCase):
         self.assertEqual(cache.stats()["inflight"],0)
         self.assertEqual(cache.stats()["bypassed"],3)
 
+    def test_lru_warm_switch_reuses_exact_version_and_evicts_least_recent(self):
+        cache=PreparedMath(max_bytes=1024,max_entries=2,max_inflight=1)
+        calls=[]
+        def request(symbol,when="2026-01-01"):
+            source=dict(symbol=symbol,observed_at=when,scope="public-history")
+            return cache.get("chart-v2",source,lambda:(calls.append((symbol,when)) or {"bars":[symbol]}))
+        request("FIRST");request("SECOND")
+        warmed=request("FIRST");warmed["bars"].clear()
+        request("THIRD")
+        self.assertEqual(request("FIRST")["bars"],["FIRST"])
+        self.assertEqual(calls,[("FIRST","2026-01-01"),("SECOND","2026-01-01"),("THIRD","2026-01-01")])
+        request("FIRST","2026-01-02")
+        self.assertEqual(calls[-1],("FIRST","2026-01-02"))
+        stats=cache.stats()
+        self.assertEqual(stats["entries"],2)
+        self.assertEqual(stats["evicted"],2)
+        self.assertLessEqual(stats["bytes"],1024)
+        self.assertEqual(stats["inflight"],0)
+
     def test_saturated_budget_never_executes_untracked_work(self):
         from gb_backend.ai.prepared_math import PreparedBusy, background_preparation
         cache=PreparedMath(max_bytes=64,max_inflight=1,max_pending=1,wait_seconds=.15)

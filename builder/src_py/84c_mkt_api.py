@@ -2,23 +2,39 @@
 # মার্কেট API: Intelligence / Fundamental / Portfolio Analytics / Screen AI + /api/mkt/* ডিসপ্যাচ
 # ============================================================
 def mkt_global():
-    out, demo = [], False
+    today = db_market_today()
+    epoch = dt.date(1970,1,1)
     def one(x):
+        sym, name = x
+        source = "db" if sym in _DB_INDEX else "web"
+        base = dict(sym=sym,name=name,ltp=None,pct=None,spark=[],demo=False,asof=None,source=None)
         try:
-            rr, dm, er = md_daily(x[0])
-            c = [r[4] for r in rr]
-            if dm or len(c)<2 or not all(math.isfinite(v) and v>0 for v in c[-30:]):
-                raise ValueError('No verified price')
-            date = (dt.datetime(1970,1,1)+dt.timedelta(seconds=int(rr[-1][0]))).date().isoformat()
-            source = 'db' if x[0] in ('^NSEI','^NSEBANK','^BSESN') else 'web'
-            return {"sym": x[0], "name": x[1], "ltp": c[-1], "pct": (c[-1] / c[-2] - 1) * 100, "spark": [round(v, 2) for v in c[-30:]], "demo": False, "asof":date, "source":source}
-        except Exception as e:
-            return {"sym": x[0], "name": x[1], "ltp": None, "pct": None, "spark": [], "demo": False, "error":"Price unavailable"}
+            rows, demo, error = md_daily(sym)
+            if demo:
+                return dict(base,state="demo_blocked",error="Demo data not displayed")
+            if error or len(rows)<2:
+                raise ValueError("missing daily observations")
+            days, closes = [], []
+            for row in rows[-30:]:
+                stamp, close = row[0], row[4]
+                if type(stamp) is not int or type(close) not in (int,float) or not 0<close<10**12:
+                    raise ValueError("invalid daily index observation")
+                day = epoch + dt.timedelta(days=stamp//86400)
+                if day>today or (days and day<=days[-1]):
+                    raise ValueError("unordered or future daily index observation")
+                days.append(day)
+                closes.append(close)
+            asof = days[-1].isoformat()
+            if (today-days[-1]).days>7:
+                return dict(base,state="stale",asof=asof,source=source,error="Stored date is stale")
+            return dict(base,state="observed",asof=asof,source=source,ltp=closes[-1],
+                        pct=(closes[-1]/closes[-2]-1)*100,spark=[round(v,2) for v in closes])
+        except (ValueError,TypeError,OverflowError,IndexError,KeyError,OSError):
+            return dict(base,state="unavailable",error="Price unavailable")
     with ThreadPoolExecutor(5) as ex:
         out = list(ex.map(one, GLOBAL_IDX))
-    demo = any(o["demo"] for o in out)
-    return {"items": out, "demo": demo}
-
+    # Price dates alone never verify an exchange is open or closed.
+    return {"items": out, "demo": False, "market_status": "unverified"}
 
 def mkt_news(q):
     v, demo, err = md_get("news", q or "Indian stock market", "news", q or "Indian stock market")

@@ -158,3 +158,29 @@ class PortfolioPositionAnalyticsTests(TestCase):
         self.assertIsNone(missing["benchmark_drawdown_pct"])
         self.assertIsNone(missing["active_return_intervals"])
         self.assertIsNone(missing["interval_coverage"]["equal_duration"])
+
+    def test_pinned_position_book_survives_working_scenario_and_attribution_edits(self):
+        from gb_backend.ai.research_evidence import canonical
+
+        self.book["scenarios"]=[dict(name="Test shock",shocks={"NSE:A":"-10"},cost="5")]
+        working=self.report(self.ref,self.benchmark)
+        pinned=seal_page(working)
+        working["book"]["scenarios"][0]["shocks"]["NSE:A"]="90"
+        working["performance"]["contributions"][0]["pnl"]="1234"
+        self.book["scenarios"][0]["shocks"]["NSE:A"]="20"
+        self.book["positions"][1]["entry_price"]=None
+        revised=self.report(self.ref,self.benchmark)
+        # Changing assumptions cannot silently replace historical prices or
+        # estimated basis in a previously pinned research-only receipt.
+        self.assertEqual(pinned["scenarios"]["custom"][0]["net_change"],"-23.0000")
+        self.assertEqual(revised["scenarios"]["custom"][0]["net_change"],"31.0000")
+        self.assertEqual(pinned["valuation"]["cost_basis"],"360.0000")
+        self.assertIsNone(revised["valuation"]["cost_basis"])
+        self.assertEqual(pinned["benchmark"],revised["benchmark"])
+        self.assertEqual(pinned["book"]["scenarios"][0]["shocks"]["NSE:A"],"-10")
+        self.assertEqual(pinned["performance"]["contributions"][0]["pnl"],"-20.0000")
+        self.assertNotEqual(pinned["input_sha256"],revised["input_sha256"])
+        self.assertEqual(pinned["evidence_sha256"],
+                         canonical({k:v for k,v in pinned.items() if k!="evidence_sha256"})[1])
+        self.assertFalse(pinned["live"])
+        self.assertFalse(pinned["execution_eligible"])

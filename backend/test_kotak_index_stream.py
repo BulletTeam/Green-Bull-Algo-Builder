@@ -115,3 +115,34 @@ class Tests(unittest.TestCase):
         ctx.publish.assert_called_once_with(7,[{"execution_eligible":False}],123)
         ctx.disconnected.assert_called_once_with(7)
         ws.close.assert_called_once_with(timeout=1)
+
+
+    def test_invalid_divider_and_zero_token(self):
+        for scale in (True,-1,100000001,"100"):
+            with self.assertRaises(NeoError):decode(packet(),{"nse_cm":scale},"now")
+        p=bytearray(packet());struct.pack_into("<I",p,9,0)
+        with self.assertRaisesRegex(NeoError,"invalid_index_token"):decode(bytes(p),{"nse_cm":100},"now")
+
+    def test_duplicate_auth_cannot_publish_after_generation_change(self):
+        ws=Mock()
+        auth=json.dumps({"message_code":1117,"format":"native_batch","exchanges":{"nse_cm":{"divider":100}}})
+        ws.recv.side_effect=[auth,auth]
+        emit=Mock()
+        with self.assertRaisesRegex(NeoError,"unexpected_feed_reauthentication"):
+            run_connection(ws,"TEST","fixture-sid",10,emit,lambda:0)
+        emit.assert_not_called()
+
+    def test_index_identity_and_scale_are_exact_within_batch(self):
+        def token(p,value):
+            b=bytearray(p)
+            struct.pack_into("<I",b,9,value)
+            return bytes(b)
+        scale={"nse_cm":100}
+        self.assertEqual(len(decode(packet()+packet(),scale,"now")),2)
+        for frame in (token(packet(),0),packet()+token(packet(),124),
+                      packet()+packet("Nifty Bank")):
+            with self.subTest(frame=frame),self.assertRaises(NeoError):
+                decode(frame,scale,"now")
+        for value in (True,0,-1,100.0,100000001):
+            with self.subTest(scale=value),self.assertRaisesRegex(NeoError,"missing_feed_divider"):
+                decode(packet(),{"nse_cm":value},"now")

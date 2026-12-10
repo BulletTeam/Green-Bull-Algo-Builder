@@ -163,3 +163,23 @@ class LabTests(TestCase):
             self.assertEqual(tool["max_panels_per_lab"],8)
             self.assertFalse(tool["execution_eligible"])
 
+    def test_stock_options_portfolio_restore_keep_master_and_panel_ids_separate(self):
+        from gb_backend.ai.lab_analytics import context_snapshot, accepts_context_result
+        from copy import deepcopy
+        owner=str(uuid4())
+        stock,options,weights=lab("stock"),lab("options"),lab("portfolio")
+        chart=dict(id=str(uuid4()),tool="chart",wide=False,note="")
+        opts=dict(id=str(uuid4()),tool="payoff",wide=False,note="")
+        allocation=dict(id=str(uuid4()),tool="allocation",wide=True,note="")
+        stock["panels"].append(chart);options["panels"].append(opts);weights["panels"].append(allocation)
+        raw=dict(active=stock["id"],labs=[stock,options,weights])
+        clean=validate(raw)
+        args=dict(owner_id=owner,revision=7,timeframe="1d")
+        snaps=[context_snapshot(clean,lab_id=l["id"],**args) for l in (stock,options,weights)]
+        self.assertEqual(snaps[1]["panels"][opts["id"]]["state"],"missing_contracts")
+        self.assertFalse(accepts_context_result(snaps[2],chart["id"],snaps[0]["panels"][chart["id"]]["ticket"]))
+        self.assertFalse(snaps[2]["execution_eligible"])
+        broken=deepcopy(raw);broken["labs"][1]["panels"].append(chart)
+        with self.assertRaises(ValueError):validate(broken)
+        broken=deepcopy(raw);broken["labs"][2]["panels"][-1]["context"]={"members":[],"strategy":None,"access_token":"not-a-setting"}
+        with self.assertRaises(ValueError):validate(broken)

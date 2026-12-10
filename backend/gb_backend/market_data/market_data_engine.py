@@ -128,14 +128,19 @@ class _History:
                 if closed is not None:
                     history.append(closed)
 
-    def snapshot(self, key):
-        with self.lock:
+    def snapshot(self, key, *, blocking=True):
+        # Chart readers must not queue behind a slow historical backfill.
+        if not self.lock.acquire(blocking=blocking):
+            return None
+        try:
             if self.generation is None or key not in self.bars:
                 return None
             acc, history = self.bars[key]
             return {'generation': self.generation, 'closed': [dict(x) for x in history],
                     'current': acc.snapshot(), 'last_observed_second':self.seconds[key].snapshot(),
                     'gaps': self.gaps[key].snapshot(), 'execution_eligible': False}
+        finally:
+            self.lock.release()
 
 
 class MarketDataEngine:
@@ -243,17 +248,38 @@ class MarketDataEngine:
     def latest(self,key,revision,segment,token,max_age_ms=500,*,index=None):
         return self.registry.latest(key,revision,segment,token,max_age_ms,index=index)
 
-    def candles(self,key,revision,segment,token,max_age_ms=2000):
+    def chart_snapshot(self,key,revision,segment,token,max_age_ms=2000):
+        """Read-only, scoped chart state. Never invent missing observations."""
+        def unavailable(state):
+            return {'state':state,'chart':None,'execution_eligible':False}
         with self.lock:
             entry=self.histories.get(key)
-            if entry is None:return None
+            if entry is None:return unavailable('inactive')
             if entry[0]!=revision:raise FeedError('credential_revision_changed')
-            # Do not expose disconnected or stale observations as active chart data.
+            history=entry[1]
+            if (segment,token) not in history.keys:return unavailable('missing')
+            status=self.registry.status(key,revision)
+            if status is None:return unavailable('inactive')
+            if status['state']!='receiving':return unavailable(status['state'])
             observation=self.registry.latest(key,revision,segment,token,max_age_ms)
-            if observation is None:return None
-            chart=entry[1].snapshot((segment,token))
-            if chart is None or chart['generation']!=observation.get('feed_generation'):return None
-            return chart
+            if observation is None:return unavailable('stale_or_missing')
+            chart=history.snapshot((segment,token),blocking=False)
+            if chart is None or chart['generation']!=observation.get('feed_generation'):
+                return unavailable('pending')
+            # Publishing precedes candle aggregation. A chart can be behind even
+            # within the same generation; never label it as a fresh snapshot.
+            current=chart['last_observed_second']
+            latest=self.registry.latest(key,revision,segment,token,max_age_ms)
+            if latest is None:return unavailable('stale_or_missing')
+            if (latest.get('feed_generation')!=chart['generation'] or
+                    current is None or current['start_ms']!=latest['broker_time_ms']//1000*1000 or
+                    current['close']!=latest['ltp']):
+                return unavailable('pending')
+            return {'state':'available','chart':chart,
+                    'source_time_ms':latest['broker_time_ms'],'execution_eligible':False}
+
+    def candles(self,key,revision,segment,token,max_age_ms=2000):
+        return self.chart_snapshot(key,revision,segment,token,max_age_ms)['chart']
 
     def status(self,key,revision):
         return self.registry.status(key,revision)

@@ -36,17 +36,40 @@ def locked(directory):
         yield
     finally:os.close(fd)
 
+def _valid_port(port):
+    return type(port) is int and 1<=port<=65535
+
 def credentials(vault,port):
+    if not _valid_port(port):raise ValueError("Invalid PostgreSQL port")
     data=vault.load()
-    if not isinstance(data,dict) or data.get("version")!=1 or data.get("port")!=port:
+    if (not isinstance(data,dict) or set(data)!={"version","port","passwords"}
+            or type(data["version"]) is not int or data["version"]!=1
+            or not _valid_port(data["port"]) or data["port"]!=port):
         raise ValueError("Vault target mismatch")
-    pw=data.get("passwords")
-    if not isinstance(pw,dict) or set(pw)!=set(SERVICES) or any(not isinstance(v,str) or len(v)<40 for v in pw.values()):
+    pw=data["passwords"]
+    if (not isinstance(pw,dict) or set(pw)!=set(SERVICES)
+            or any(not isinstance(v,str) or not 40<=len(v)<=512 or "\x00" in v for v in pw.values())):
         raise ValueError("Incomplete service credentials")
+    if len(set(pw.values()))!=len(SERVICES):
+        raise ValueError("Vault requires distinct service credentials")
     return pw
 
 def admin_args(password,port):
+    if not _valid_port(port) or not isinstance(password,str) or not password:
+        raise ValueError("Invalid PostgreSQL bootstrap configuration")
     return dict(host="127.0.0.1",port=port,user="gb_admin",password=password,connect_timeout=5)
+
+def _bootstrap_target(c,db,expected_cluster=None):
+    row=c.execute("""SELECT current_user,pg_catalog.current_database(),control.system_identifier,
+        pg_catalog.pg_is_in_recovery(),pg_catalog.current_setting('transaction_read_only')
+        FROM pg_catalog.pg_control_system() AS control""").fetchone()
+    if not row or tuple(row[:2])!=("gb_admin",db) or type(row[2]) is not int or not row[2]:
+        raise RuntimeError("Wrong bootstrap identity")
+    if row[3] is not False or row[4]!="off":
+        raise RuntimeError("Writable PostgreSQL primary required")
+    if expected_cluster is not None and row[2]!=expected_cluster:
+        raise RuntimeError("PostgreSQL cluster mismatch across provisioning connections")
+    return row[2]
 
 def verify(directory,port=5433):
     pw=credentials(LocalVault(directory),port)
@@ -79,19 +102,22 @@ def verify(directory,port=5433):
         finally:pool.dispose()
 
 def provision(directory,password,port=5433):
-    directory=private_dir(directory,True)
     args=admin_args(password,port)
+    directory=private_dir(directory,True)
     with locked(directory):
-        # Do not initialize credentials or roles against the wrong schema.
+        # Confirm all checked schemas belong to the writable cluster on which
+        # the roles will be created; a matching login and DB name is not enough.
+        cluster=None
         for db,revision in DATABASES.items():
             with psycopg.connect(dbname=db,**args) as c:
-                if c.execute("SELECT current_user,current_database()").fetchone()!=("gb_admin",db):
-                    raise RuntimeError("Wrong bootstrap identity")
+                cluster=_bootstrap_target(c,db,cluster)
                 if c.execute("SELECT version_num FROM public.alembic_version").fetchall()!=[(revision,)]:
                     raise RuntimeError("Unexpected schema revision")
         with psycopg.connect(dbname="postgres",**args) as c:
-            c.execute("SELECT pg_advisory_xact_lock(%s)",(LOCK_ID,))
             c.execute("SET LOCAL lock_timeout='5s'")
+            c.execute("SET LOCAL statement_timeout='20s'")
+            _bootstrap_target(c,"postgres",cluster)
+            c.execute("SELECT pg_advisory_xact_lock(%s)",(LOCK_ID,))
             c.execute("SET LOCAL password_encryption='scram-sha-256'")
             if not c.execute("SELECT rolsuper FROM pg_roles WHERE rolname=current_user").fetchone()[0]:
                 raise RuntimeError("Bootstrap administrator required")
@@ -101,14 +127,16 @@ def provision(directory,password,port=5433):
                 raise RuntimeError("Partial service role state; manual inspection required")
             if present and not (directory/"runtime.aes").is_file():
                 raise RuntimeError("Existing roles have no matching vault; no passwords changed")
+            for _,_,group in SERVICES.values():
+                row=c.execute("SELECT rolcanlogin,rolsuper,rolcreatedb,rolcreaterole,rolreplication,rolbypassrls FROM pg_roles WHERE rolname=%s",(group,)).fetchone()
+                if row!=(False,False,False,False,False,False):
+                    raise RuntimeError("Unexpected group role")
             vault=LocalVault(directory,create=not bool(present))
             if not vault.data_path.exists():
                 vault.save_new({"version":1,"port":port,"passwords":{s:secrets.token_urlsafe(48) for s in SERVICES}})
             pw=credentials(vault,port)
             if not present:
                 for service,(db,login,group) in SERVICES.items():
-                    row=c.execute("SELECT rolcanlogin,rolsuper,rolcreatedb,rolcreaterole,rolreplication,rolbypassrls FROM pg_roles WHERE rolname=%s",(group,)).fetchone()
-                    if row!=(False,False,False,False,False,False):raise RuntimeError("Unexpected group role")
                     c.execute(sql.SQL("CREATE ROLE {} LOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD {}").format(sql.Identifier(login),sql.Literal(pw[service])))
                     c.execute(sql.SQL("GRANT {} TO {}").format(sql.Identifier(group),sql.Identifier(login)))
                 for db in DATABASES:

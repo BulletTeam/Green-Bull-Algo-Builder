@@ -40,3 +40,31 @@ class ResearchProjectionTests(TestCase):
         old=deepcopy(self.report)
         old["trend_genesis"].pop("source_history")
         self.assertFalse(project(seal(old))["trend"]["genesis"]["source_history_in_canonical_report"])
+
+
+class DeskEngineEvidenceTests(TestCase):
+    def test_frontend_requires_same_context_and_marks_old_monitor_receipts(self):
+        import shutil,subprocess
+        from pathlib import Path
+        node=shutil.which("node")
+        if not node:self.skipTest("Node unavailable")
+        source=Path(__file__).parent/"gb_backend"/"web"/"desk"/"lab_engine_views.py"
+        script=r"""
+const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
+const raw=fs.readFileSync(process.argv[1],'utf8'),s=raw.indexOf('function monitorEvidenceState('),e=raw.indexOf('function renderResearchMonitor(',s);
+assert.ok(s>=0&&e>s,'scope and freshness validators are required');
+const c=vm.createContext({});vm.runInContext(raw.slice(s,e),c);
+const check=vm.runInContext('engineReceiptMatchesContext',c),state=vm.runInContext('monitorEvidenceState',c);
+const scope={timeframe:'daily',window:20},selected={kind:'stock',members:[{exchange:'NSE',symbol:'ABC'}],engine_scope:scope};
+const item={...scope,exchange:'NSE',symbol:'ABC',observations:1,as_of:'2025-01-01',live:false,execution_eligible:false,source_evidence_sha256:'a'.repeat(64)};
+const receipt={kind:'stock',scope,items:[item],live:false,execution_eligible:false};
+assert.equal(check(receipt,selected),true);
+assert.equal(check({...receipt,items:[{...item,symbol:'FOREIGN'}]},selected),false);
+assert.equal(check({...receipt,items:[item,item]},selected),false);
+assert.equal(check({...receipt,scope:{...scope,timeframe:'weekly'}},selected),false);
+assert.equal(check({...receipt,items:[{...item,as_of:null}]},selected),false);
+assert.equal(state({state:'running',current_day:'2025-01-02'},{checked_day:'2025-01-01',result:{}}),'stale');
+assert.equal(state({state:'stopped',current_day:'2025-01-02'},{checked_day:'2025-01-02',result:{}}),'historical_monitor_not_running');
+"""
+        result=subprocess.run([node,"-e",script,str(source)],capture_output=True,text=True,check=False)
+        self.assertEqual(result.returncode,0,result.stderr)

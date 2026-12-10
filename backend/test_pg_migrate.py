@@ -16,6 +16,23 @@ class Tests(unittest.TestCase):
         for name in ('core', 'market'):
             self.assertEqual(ScriptDirectory.from_config(config_for(name)).get_current_head(), HEADS[name])
 
+    def test_closure_head_preserves_both_existing_core_upgrade_paths(self):
+        revisions=ScriptDirectory.from_config(config_for('core'))
+        merged=revisions.get_revision('core_093')
+        self.assertEqual(set(merged.down_revision), {'core_091','core_092'})
+        self.assertEqual(revisions.get_revision('core_091').down_revision,'core_068')
+        self.assertEqual(revisions.get_revision('core_092').down_revision,'core_088')
+        self.assertEqual(set(revisions.get_revision('core_096').down_revision), {'core_093','core_095'})
+        self.assertEqual(set(revisions.get_revision('core_086').down_revision), {'core_096','core_077'})
+        self.assertEqual(revisions.get_revision('core_077').down_revision,'core_089')
+        self.assertEqual(revisions.get_revision('core_094').down_revision,'core_092')
+        self.assertEqual(set(revisions.get_revision('core_090').down_revision), {'core_086','core_094'})
+        self.assertEqual(revisions.get_revision('core_085').down_revision,'core_096')
+        self.assertEqual(set(revisions.get_revision('core_084').down_revision), {'core_085','core_090'})
+        self.assertEqual(revisions.get_revision('core_083').down_revision,'core_090')
+        self.assertEqual(set(revisions.get_revision('core_082').down_revision), {'core_083','core_084'})
+        self.assertEqual(len(revisions.get_heads()),1)
+
     def test_offline_sql(self):
         for name in ('core', 'market'):
             with self.subTest(name=name):
@@ -31,7 +48,7 @@ class Tests(unittest.TestCase):
                 self.assertIn("VALUES ('"+name+"_001')", sql)
 
     def test_runtime_schema_acl_migrations(self):
-        self.assertEqual(HEADS, {'core': 'core_089', 'market': 'market_011'})
+        self.assertEqual(HEADS, {'core': 'core_082', 'market': 'market_011'})
         roles = {'core': 'gb_identity_runtime,gb_core_runtime,gb_account_admin',
                  'market': 'gb_market_ingest,gb_market_reader'}
         for name in roles:
@@ -68,6 +85,11 @@ class Tests(unittest.TestCase):
                     self.assertIn('GRANT UPDATE(valid_to) ON gb_market.instrument_symbol_history TO gb_market_ingest', sql)
                     self.assertIn('GRANT UPDATE(absent_from,evidence_digest_to) ON gb_market.instrument_listing_intervals TO gb_market_ingest', sql)
                 else:
+                    self.assertIn('CREATE TABLE gb_private.broker_slots',sql)
+                    self.assertIn("CONSTRAINT broker_slots_known",sql)
+                    self.assertIn("(5,NULL,'Reserved 1',true),(6,NULL,'Reserved 2',true)",sql)
+                    self.assertIn("GRANT SELECT ON gb_private.broker_slots TO gb_core_runtime,gb_account_admin",sql)
+                    self.assertNotIn("GRANT INSERT ON gb_private.broker_slots",sql)
                     self.assertIn('CREATE TABLE gb_private.lab_attachments',sql)
                     self.assertIn("CHECK(category IN ('app_history','paper_history','app_auxiliary','paper_auxiliary','alerts_history'))",sql)
                     self.assertIn("DROP CONSTRAINT legacy_history_category_check",sql)
@@ -96,9 +118,47 @@ class Tests(unittest.TestCase):
                 call("SET LOCAL lock_timeout='5s'"), call('SET LOCAL search_path=public'),
                 call('SELECT pg_advisory_xact_lock(573418681)')])
             upgrade.assert_called_once()
+            self.assertEqual(upgrade.call_args.args[1], HEADS['core'])
             config.return_value.get_current_revision.return_value = 'core_035'
             with self.assertRaisesRegex(RuntimeError, 'Unexpected schema revision'):
                 migrate(conn, 'core')
+
+    def test_unregistered_disk_head_cannot_open_migration_transaction(self):
+        conn=Mock()
+        conn.exec_driver_sql.return_value.scalar_one.return_value='gb_core'
+        with patch('pg_migrate.ScriptDirectory.from_config',create=True) as scripts, \
+                patch('pg_migrate.command.upgrade') as upgrade:
+            scripts.return_value.get_heads.return_value=['unreviewed_fixture']
+            with self.assertRaisesRegex(RuntimeError,'Migration directory head differs'):
+                migrate(conn,'core')
+        conn.exec_driver_sql.assert_not_called()
+        upgrade.assert_not_called()
+
+    def test_migration_requires_caller_controlled_transaction(self):
+        conn=Mock()
+        conn.in_transaction.return_value=False
+        conn.exec_driver_sql.return_value.scalar_one.return_value='gb_core'
+        with patch('pg_migrate.command.upgrade') as upgrade:
+            with self.assertRaisesRegex(RuntimeError,'Migration requires an active transaction'):
+                migrate(conn,'core')
+        upgrade.assert_not_called()
+        conn.exec_driver_sql.assert_not_called()
+
+    def test_market_head_drift_blocks_both_database_connections(self):
+        from pg_migrate import run
+
+        for mode in ('check','apply'):
+            with self.subTest(mode=mode), \
+                 patch.object(ScriptDirectory,'from_config') as scripts, \
+                 patch('pg_migrate.getpass.getpass',side_effect=AssertionError('asked for credentials before validating both heads')) as password, \
+                 patch('sqlalchemy.create_engine') as engine:
+                scripts.side_effect=[Mock(get_heads=lambda:[HEADS['core']]),
+                                     Mock(get_heads=lambda:['unregistered_market_fixture'])]
+                with self.assertRaisesRegex(RuntimeError,'Migration directory head differs'):
+                    run(mode)
+                self.assertEqual(scripts.call_count,2)
+                password.assert_not_called()
+                engine.assert_not_called()
 
     def test_runtime_checkout_rejects_schema_and_scope_drift(self):
         # Capture the actual SQLAlchemy checkout listener; no substitute implementation.
@@ -117,17 +177,29 @@ class Tests(unittest.TestCase):
                 rev = HEADS['core' if db == 'gb_core' else 'market']
                 membership = [(group, False, False, False, False, False, False)]
                 identity = (db, login, login, None, True, True, False, False, False, False, False)
-                def connection(row=identity, roles=membership, revision=rev):
+                expected_grants=(True,True,False,False,False,False,False)
+                def connection(row=identity, roles=membership, revision=rev, grants=expected_grants):
                     from unittest.mock import MagicMock
                     conn = MagicMock()
                     cur = conn.cursor.return_value.__enter__.return_value
-                    cur.fetchone.return_value = row
+                    cur.fetchone.side_effect = [row, grants]
                     cur.fetchall.side_effect = [roles, [(revision,)]]
                     return conn, cur
                 conn, cur = connection()
                 checkout(conn, None, None)
                 conn.rollback.assert_called_once()
                 self.assertIn(call('SELECT version_num FROM public.alembic_version'), cur.execute.call_args_list)
+                (grant_call,)=[q for q in cur.execute.call_args_list if 'has_database_privilege' in q.args[0]]
+                self.assertEqual(grant_call.args[1],(group,'gb_market' if db=='gb_core' else 'gb_core'))
+                self.assertIn('has_table_privilege',grant_call.args[0])
+                for n,expected in enumerate(expected_grants):
+                    with self.subTest(privilege=n):
+                        grants=expected_grants[:n]+(not expected,)+expected_grants[n+1:]
+                        conn,_=connection(grants=grants)
+                        with self.assertRaisesRegex(DisconnectionError,"Unexpected runtime privilege"):
+                            checkout(conn,None,None)
+                        conn.rollback.assert_called_once()
+                        conn.commit.assert_not_called()
                 for kwargs in ({'revision': 'wrong'}, {'row': identity[:3] + ('leaked',) + identity[4:]}, {'roles': []}):
                     conn, _ = connection(**kwargs)
                     with self.assertRaises(DisconnectionError):
@@ -189,6 +261,43 @@ class Tests(unittest.TestCase):
         for name in ('core', 'market'):
             with self.assertRaisesRegex(RuntimeError, 'Destructive downgrade disabled'):
                 runpy.run_path(str(ROOT/name/'versions'/'001_initial.py'))['downgrade']()
+
+
+
+class LegacySnapshotValidationTests(unittest.TestCase):
+    def _snapshot(self):
+        return dict(version=1,source_id=str(uuid4()),legacy_user="old_fixture",target_username="alice",
+                    records=dict(portfolios=[],watchlists=[dict(list_id="w1",folder_id=None,
+                       name="Watch",symbols_json='[{"symbol":"TEST","exchange":"NSE"}]',
+                       updated_at="2026-01-02")]))
+
+    def test_legacy_archive_plan_checks_exact_supported_fields(self):
+        from copy import deepcopy
+        from legacy_import import plan
+        original=self._snapshot()
+        self.assertEqual(plan(original)["counts"],{"portfolios":0,"watchlists":1})
+        for mutate in (
+            lambda s:s.update(version=True),
+            lambda s:s.update(target_username=" Alice "),
+            lambda s:s.update(source_id="not-a-uuid"),
+            lambda s:s["records"].update(profiles=[]),
+            lambda s:s["records"].get("watchlists")[0].update(profile_fixture="exclude"),
+            lambda s:s["records"]["watchlists"].append(s["records"]["watchlists"][0]),
+            lambda s:s["records"]["watchlists"][0].update(symbols_json="{}"),
+        ):
+            sample=deepcopy(original);mutate(sample)
+            with self.subTest(mutation=mutate),self.assertRaises(ValueError):plan(sample)
+
+    def test_confirmation_hash_does_not_authorize_unreviewed_record_shape(self):
+        from hashlib import sha256
+        from legacy_import import canonical,write_snapshot
+        sample=self._snapshot()
+        sample["records"]["watchlists"][0]["unrecognized_data"]="fixture"
+        expected=sha256(canonical(sample)).hexdigest()
+        connection=Mock()
+        with self.assertRaisesRegex(ValueError,"Invalid legacy record fields"):
+            write_snapshot(connection,uuid4(),sample,expected)
+        connection.execute.assert_not_called()
 
 
 if __name__ == '__main__':

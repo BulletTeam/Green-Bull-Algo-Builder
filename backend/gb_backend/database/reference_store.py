@@ -3,7 +3,7 @@ from datetime import datetime,timezone
 import json
 import uuid
 from sqlalchemy import text
-from .reference_plans import (report,digest,canonical,hash_text,session_row,action_row,universe_row,
+from .reference_plans import (report,digest,canonical,hash_text,session_row,action_row,action_cursor,universe_row,
     universe_diff,observation_stamp,MAX_ROWS,IST,SEGMENTS)
 from .pg_market import instrument,iso_day
 
@@ -63,7 +63,7 @@ def _verify_plan(plan):
     info=report(plan)
     kind=plan["kind"]
     rows=plan["observations"]
-    if plan["version"]!=1 or not rows:
+    if type(plan["version"]) is not int or plan["version"]!=1 or not rows:
         raise ValueError("empty or unsupported reference import")
     if kind=="calendar":
         official=plan['source']=='official_exchange_circular'
@@ -76,22 +76,38 @@ def _verify_plan(plan):
             key=(row["segment"],row["trade_day"])
             if key in keys or not first<=key[1]<=last:raise ValueError("duplicate or outside calendar scope")
             keys.add(key)
+            if not isinstance(row["spans"],list) or any(
+                    not isinstance(span,list) or len(span)!=2 or any(type(v) is not int or not 0<=v<1440 for v in span)
+                    for span in row["spans"]):
+                raise ValueError("invalid calendar row spans")
             spans=[(f"{a//60:02d}:{a%60:02d}",f"{b//60:02d}:{b%60:02d}",row["source_url"]) for a,b in row["spans"]]
             base=session_row(*key,row['status'],row['source_url'],spans)
             if official:
                 from .reference_plans import calendar_source_review
                 base['source_review']=calendar_source_review(key[1],row.get('source_review'))
-            if base!=row:raise ValueError('invalid calendar row')
+            if canonical(base)!=canonical(row):raise ValueError('invalid calendar row')
     elif kind=="actions":
         if plan["source"]!="reviewed_sqlite_actions":raise ValueError("unexpected action source")
-        keys=set()
+        scope=plan["scope"]
+        if not isinstance(scope,dict) or set(scope)!={"after","limit"} or "next" not in plan:
+            raise ValueError("invalid action page scope")
+        limit=scope["limit"]
+        if type(limit) is not int or not isinstance(rows,list) or not 1<=len(rows)<=limit<=1000:
+            raise ValueError("invalid action page size")
+        previous=action_cursor(scope["after"])
+        reports={}
         for row in rows:
-            key=(row["report_digest"],row["event_digest"])
-            if key in keys:raise ValueError("duplicate action receipt")
-            keys.add(key)
+            key=(hash_text(row["report_digest"]),hash_text(row["event_digest"]))
+            if key<=previous:raise ValueError("action page order or cursor mismatch")
+            previous=key
             args=[row[x] for x in ("report_digest","event_digest","source_url","observed_at","symbol","series","ex_day","record_day","purpose")]
             if action_row(*args,json.dumps(row["categories"]),row["raw_payload"])!=row:
                 raise ValueError("invalid action row")
+            acquisition=(row["source_url"],row["observed_at"])
+            if reports.setdefault(key[0],acquisition)!=acquisition:
+                raise ValueError("conflicting action report acquisition")
+        if plan["next"] is not None and (len(rows)!=limit or action_cursor(plan["next"])!=previous):
+            raise ValueError("action cursor does not match last receipt")
     elif kind=="universe":
         snapshot=plan["source"]==SNAPSHOT_SOURCE
         if not snapshot and plan["source"]!="stored_sqlite_nse_catalog":raise ValueError("unexpected universe source")
@@ -320,6 +336,13 @@ def apply_reference(pool,plan,expected,*,check=lambda:None):
             check()
             rows=plan['observations'][offset:offset+250]
             payload=canonical(rows)
+            if kind=="actions" and q(c,"""SELECT EXISTS (
+                SELECT 1 FROM jsonb_to_recordset(CAST(:rows AS jsonb)) AS b(
+                    report_digest text,source_url text,observed_at timestamptz)
+                JOIN gb_market.action_report_observations o USING(report_digest)
+                WHERE (o.source_url,o.observed_at) IS DISTINCT FROM (b.source_url,b.observed_at)
+            )""",rows=payload).scalar_one():
+                raise ValueError("stored action report acquisition conflict; entire import rolled back")
             q(c,insert,rows=payload,digest=expected)
             matched=q(c,verify,rows=payload).scalar_one()
             if matched!=len(rows):raise ValueError("reference conflict; entire import rolled back")

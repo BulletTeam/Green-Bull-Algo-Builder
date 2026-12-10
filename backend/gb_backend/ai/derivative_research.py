@@ -6,10 +6,10 @@ contract-level observation, not the direction of either side of an open trade.
 from datetime import date,datetime,time,timedelta
 import math
 from statistics import median
-from decimal import Decimal as D,localcontext
+from decimal import Decimal as D,DecimalException,localcontext
 from pathlib import Path
 import sys
-from .market_workbench import decimal,fmt,seal,IST
+from .market_workbench import decimal,fmt,seal,IST,iso_day
 
 EPOCH=date(1970,1,1)
 
@@ -38,8 +38,12 @@ def historical_research(bundle,assumptions,engine=None):
         raise ValueError('explicit replay assumptions required')
     rate=decimal(assumptions['rate_pct'],-10,30)
     iv=decimal(assumptions['iv_pct'],'.01',500)
+    if not isinstance(bundle,dict) or not {'day','expiry','underlying','spot','items','source'}<=set(bundle):
+        raise ValueError('invalid historical evidence bundle')
+    day=date.fromisoformat(iso_day(bundle['day']));expiry=date.fromisoformat(iso_day(bundle['expiry']))
+    if not isinstance(bundle['items'],list) or not 1<=len(bundle['items'])<=4:
+        raise ValueError('historical contract bound')
     engine=engine or _engine()
-    day=date.fromisoformat(bundle['day']);expiry=date.fromisoformat(bundle['expiry'])
     if expiry<day:raise ValueError('historical expiry precedes session')
     base=(day-EPOCH).days*1440
     archived=bundle.get('archive_session') is True
@@ -50,28 +54,45 @@ def historical_research(bundle,assumptions,engine=None):
         return datetime.combine(day,time.min,tzinfo=IST)+timedelta(minutes=minute-base+1)
     def validate_rows(rows,option):
         lower,upper=(base,base+1439) if archived else (base+555,base+929)
-        if len(rows)>upper-lower+1:raise ValueError('historical minute bound')
+        if not isinstance(rows,(list,tuple)) or len(rows)>upper-lower+1:raise ValueError('historical minute bound')
         prev=None;out={}
         for r in rows:
-            if len(r)!=(7 if option else 6) or type(r[0]) is not int or not lower<=r[0]<=upper or prev is not None and r[0]<=prev:
+            if not isinstance(r,(list,tuple)) or len(r)!=(7 if option else 6) or type(r[0]) is not int or not lower<=r[0]<=upper or prev is not None and r[0]<=prev:
                 raise ValueError('invalid historical minute identity')
-            values=[D(str(v)) for v in r[1:5]]
-            if any(not x.is_finite() or x<0 or not option and x==0 for x in values) or not values[2]<=min(values[0],values[3])<=max(values[0],values[3])<=values[1]:
+            try:values=[D(str(v)) for v in r[1:5]]
+            except (DecimalException,ValueError,TypeError):raise ValueError('invalid historical OHLC') from None
+            if any(not x.is_finite() or x<0 or x>=D('1e12') or not option and x==0 for x in values) or not values[2]<=min(values[0],values[3])<=max(values[0],values[3])<=values[1]:
                 raise ValueError('invalid historical OHLC')
             if any(v is not None and (type(v) is not int or v<0) for v in r[5:]):
                 raise ValueError('invalid historical volume or OI')
             prev=r[0];out[r[0]]=r
         return out
-    spot=validate_rows(bundle['spot']['rows'],False)
-    if not 1<=len(bundle['items'])<=4:raise ValueError('historical contract bound')
+    def checked_sample(sample,option):
+        if not isinstance(sample,dict) or not {'rows','expected_minutes','missing_minutes'}<=set(sample):
+            raise ValueError('invalid historical sample')
+        observed=validate_rows(sample['rows'],option)
+        expected=sample['expected_minutes'];reported=sample['missing_minutes']
+        if expected is None:
+            if reported is not None:raise ValueError('missing count requires known coverage')
+            return observed,None,'unverified'
+        if type(expected) is not int or not len(observed)<=expected<=1440:
+            raise ValueError('invalid expected historical coverage')
+        if reported is not None and (type(reported) is not int or not 0<=reported<=expected):
+            raise ValueError('invalid reported missing coverage')
+        missing=expected-len(observed)
+        return observed,missing,'consistent' if reported==missing else 'reported_count_mismatch'
+
+    spot,spot_missing,spot_coverage=checked_sample(bundle['spot'],False)
     series=[];series_by_strike={};contracts=set()
     with localcontext() as ctx:
         ctx.prec=40
         for item in bundle['items']:
+            if not isinstance(item,dict) or not {'contract','sample'}<=set(item) or not isinstance(item['contract'],dict) or not {'symbol','expiry','option_type','strike'}<=set(item['contract']):
+                raise ValueError('invalid historical contract')
             contract=item['contract'];name=contract['symbol'];side=contract['option_type'];strike=decimal(contract['strike'],'.01',10000000)
-            if contract['expiry']!=bundle['expiry'] or side not in ('CE','PE') or name in contracts or (strike,side) in series_by_strike:
+            if not isinstance(name,str) or not name or len(name)>120 or contract['expiry']!=bundle['expiry'] or side not in ('CE','PE') or name in contracts or (strike,side) in series_by_strike:
                 raise ValueError('ambiguous historical contract scope')
-            contracts.add(name);rows=validate_rows(item['sample']['rows'],True)
+            contracts.add(name);rows,missing,coverage=checked_sample(item['sample'],True)
             previous=None;points=[];errors=[]
             iv_inputs=[]
             for minute,r in rows.items():
@@ -121,7 +142,7 @@ def historical_research(bundle,assumptions,engine=None):
                        rmse=fmt((sum(x*x for x in errors)/len(errors)).sqrt()) if errors else None)
             sample=item['sample']
             result=dict(contract=contract,points=points,observations=len(points),oi_observations=sum(p['oi'] is not None for p in points),
-                expected_minutes=sample['expected_minutes'],missing_minutes=sample['missing_minutes'],accuracy=stats,implied_volatility=iv_summary)
+                expected_minutes=sample['expected_minutes'],missing_minutes=missing,reported_missing_minutes=sample['missing_minutes'],coverage_state=coverage,accuracy=stats,implied_volatility=iv_summary)
             if archived:
                 result.update(calendar=sample['calendar'],
                               excluded_outside_reviewed_grid=sample['excluded_outside_reviewed_grid'])
@@ -207,7 +228,7 @@ def historical_research(bundle,assumptions,engine=None):
                 simultaneous_executable_quotes=False))
         result=dict(underlying=bundle['underlying'],day=bundle['day'],expiry=bundle['expiry'],source=bundle['source'],
             assumptions={'rate_pct':str(rate),'iv_pct':str(iv)},calendar_verified=False,observed_tick_ltp_available=False,
-            spot_observations=len(spot),series=series,straddles=straddles,levels=levels,reversals=reversals,
+            spot_observations=len(spot),spot_expected_minutes=bundle['spot']['expected_minutes'],spot_missing_minutes=spot_missing,spot_coverage_state=spot_coverage,series=series,straddles=straddles,levels=levels,reversals=reversals,
             oi_coverage=oi_coverage,outcome_summary=outcome_summary,parity_summary=parity_summary,
             volatility_evidence=dict(contracts=[dict(contract=s["contract"],**s["implied_volatility"]) for s in series],
                 method="Annualized model-implied IV from matched completed spot and option closes, explicit rate, zero-dividend European model and stated expiry cutoff. Repricing verified; unavailable outside model bounds, at expiry or without matched spot. Not provider IV, contemporaneous tick IV or a trading signal.",

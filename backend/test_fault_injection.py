@@ -47,6 +47,20 @@ class FaultInjection(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(sum(e["event"] == "guardian_restart" for e in events), 2)
 
+    def test_watchdog_rechecks_durable_policy_before_starting_replacement(self):
+        class MissingPolicy:
+            def transaction(self):
+                raise RuntimeError("database unavailable")
+        def blocked(begin):
+            return pb.with_durable_permission(MissingPolicy(),"restart_worker",begin)
+        out = io.StringIO()
+        with redirect_stdout(out), patch.object(watchdog.subprocess,"Popen",wraps=watchdog.subprocess.Popen) as start:
+            code = watchdog.supervise([sys.executable, "-c", "import sys; sys.exit(3)"],
+                                      restart_budget=3, wait_seconds=0, stop=Event(),restart=blocked)
+        self.assertEqual(code,1)
+        self.assertEqual(start.call_count,1)
+        self.assertIn("guardian_restart_blocked",out.getvalue())
+
     def test_clean_exit_is_not_restarted(self):
         out = io.StringIO()
         with redirect_stdout(out):
@@ -138,6 +152,24 @@ class FaultInjection(unittest.TestCase):
         self.assertEqual((last["playbook"], last["target"], last["outcome"]),
                          ("restart_worker", "w1", "escalated"))
 
+    def test_failed_recovery_becomes_critical_redacted_admin_notice(self):
+        r = runner()
+        def boom(t, c):
+            raise RuntimeError("token=abc123")
+        r.register(pb.Playbook("reconnect_feed", boom, health=lambda *a: True, retry_budget=0))
+        r.run("reconnect_feed", "feed-secret-target", ctx())
+        n = pb.to_admin_notice(r.audit[-1])
+        self.assertEqual((n["category"], n["severity"], n["execution_mode"]), ("system", "critical", "informational"))
+        self.assertNotIn("abc123", repr(n))
+        self.assertNotIn("secret", repr(n))
+        self.assertLessEqual(len(n["message"]), 256)
+        self.assertEqual(n, pb.to_admin_notice(r.audit[-1]))          # deterministic id: no duplicates
+
+    def test_busy_and_unapproved_entries(self):
+        self.assertIsNone(pb.to_admin_notice(dict(playbook="restart_worker", outcome="busy", at=1)))
+        with self.assertRaises(ValueError):
+            pb.to_admin_notice(dict(playbook="place_order", outcome="escalated", at=1))
+
     def test_admin_can_disable_playbook_and_change_is_audited(self):
         r = runner()
         calls = []
@@ -157,6 +189,126 @@ class FaultInjection(unittest.TestCase):
         self.assertEqual(r.run("recover_checkpoint", "run1", ctx())["outcome"], "recovered")
         self.assertEqual(inner["second"]["outcome"], "busy")
 
+
+
+def exercise_guardian_notice_recovery(pools,directory):
+    """Real migrated PostgreSQL and the actual observer delivery entry point."""
+    from uuid import uuid4
+    from sqlalchemy import text
+    from sqlalchemy.exc import DBAPIError
+    from starlette.testclient import TestClient
+    from broker_vault import load_key
+    from desk_identity_api import create_app
+    from pg_identity import PgIdentity
+
+    identity,workspace=pools["identity"],pools["workspace"]
+    auth=PgIdentity(identity,workspace,pools["account"],load_key(directory),pools["reader"])
+    origin="https://desk.example"
+    with TestClient(create_app(None,origin,auth=auth),base_url=origin,
+                    headers={"Origin":origin}) as browser:
+        login=browser.post("/api/auth/login",json={"username":"owner","password":"ci-fixture-password-123"})
+        assert login.status_code==200,login.text
+        from uuid import UUID
+        owner=UUID(login.json()["uid"])
+        def toggle(on):
+            r=browser.post("/api/admin/guardian/playbook-policy",
+                           json={"playbook":"retry_idempotent_job","enabled":on})
+            assert r.status_code==200,r.text
+        def seed():
+            incident=uuid4()
+            with identity.transaction() as c:
+                c.execute(text("""INSERT INTO gb_identity.guardian_health(check_id,state,evidence)
+                    VALUES('load','healthy','{}') ON CONFLICT DO NOTHING"""))
+                c.execute(text("""INSERT INTO gb_identity.guardian_incidents
+                    (incident_id,check_id,severity,evidence,resolved_at,resolved_delivery)
+                    VALUES(:i,'load','warning','{}',clock_timestamp(),true)"""),dict(i=incident))
+            return incident
+        def audit(incident):
+            with identity.transaction() as c:
+                if c.execute(text("SELECT to_regclass('gb_identity.guardian_notice_recovery')")).scalar() is None:
+                    return []
+                return c.execute(text("""SELECT a.phase,b.outcome FROM gb_identity.guardian_notice_recovery a
+                    LEFT JOIN gb_identity.guardian_notice_recovery_result b ON b.run_id=a.run_id
+                    WHERE a.incident_id=:i"""),dict(i=incident)).all()
+        def notice(incident):
+            with workspace.workspace(owner) as c:
+                return c.execute(text("""SELECT count(*) FROM gb_private.notifications
+                    WHERE event_id=:e"""),dict(e="guardian:"+str(incident)+":opened")).scalar_one()
+        def simulate(when):
+            from contextlib import contextmanager
+            seen=[]
+            # Only the isolated synthetic incident is pending at each check.
+            # Fail the real workspace boundary, not a private handler stub.
+            @contextmanager
+            def scoped_workspace(uid):
+                assert uid==owner
+                seen.append("opened")
+                if when=="always":raise RuntimeError("fixture transient sink unavailable")
+                with workspace.workspace(uid) as conn:yield conn
+                # Scope committed; the observer's identity receipt has not run.
+                if when=="after_once" and len(seen)==1:
+                    raise RuntimeError("fixture identity receipt interrupted")
+            return seen,SimpleNamespace(workspace=scoped_workspace)
+        guardian.deliver_notices(identity,workspace)
+
+        disabled=seed()
+        seen,faulty=simulate("always")
+        try:guardian.deliver_notices(identity,faulty)
+        except RuntimeError:pass
+        else:raise AssertionError("Disabled recovery swallowed the original failure")
+        assert seen==["opened"] and audit(disabled)==[] and notice(disabled)==0
+        guardian.deliver_notices(identity,workspace)
+
+        toggle(True)
+        enabled=seed()
+        seen,faulty=simulate("after_once")
+        guardian.deliver_notices(identity,faulty)
+        guardian.deliver_notices(identity,workspace)
+        assert seen==["opened","opened"] and audit(enabled)==[("opened","recovered")]
+        assert notice(enabled)==1
+        response=browser.get("/api/admin/guardian")
+        assert response.status_code==200,response.text
+        state=response.json()
+        assert next(row for row in state["playbooks"] if row["playbook"]=="retry_idempotent_job")[
+            "runtime"]=="guardian_notice_journal"
+        history=[r["action"] for r in state["action_history"] if r["incident_id"]==str(enabled)]
+        assert history==["notice_retry_recovered","notice_retry_started"],history
+
+        exhausted=seed()
+        seen,faulty=simulate("always")
+        for _ in range(2):
+            try:guardian.deliver_notices(identity,faulty)
+            except RuntimeError:pass
+            else:raise AssertionError("Failed retry claimed recovery")
+        assert seen==["opened","opened","opened"] and audit(exhausted)==[("opened","failed")]
+        assert notice(exhausted)==0
+        guardian.deliver_notices(identity,workspace)
+
+        superseded=seed()
+        with identity.transaction() as c:
+            version,resolved=c.execute(text("""SELECT last_seen,resolved_at
+                FROM gb_identity.guardian_incidents WHERE incident_id=:i"""),dict(i=superseded)).one()
+        from datetime import timedelta
+        assert not guardian._retry_incident_notice(identity,workspace,owner,superseded,"opened",
+                                                   version-timedelta(seconds=1),resolved)
+        assert audit(superseded)==[] and notice(superseded)==0
+        permission=guardian._recovery_permission
+        probes=[]
+        def changed(c):
+            value=permission(c)
+            probes.append(value)
+            return value if len(probes)==1 else value+timedelta(microseconds=1)
+        with patch.object(guardian,"_recovery_permission",side_effect=changed):
+            assert not guardian._retry_incident_notice(identity,workspace,owner,superseded,"opened",version,resolved)
+        assert audit(superseded)==[("opened","superseded")] and notice(superseded)==0
+        toggle(False)
+        guardian.deliver_notices(identity,workspace)
+        for table in ("guardian_notice_recovery","guardian_notice_recovery_result"):
+            try:
+                with identity.transaction() as c:c.execute(text("DELETE FROM gb_identity."+table))
+            except DBAPIError as exc:assert exc.orig.sqlstate=="42501"
+            else:raise AssertionError("Recovery audit was mutable")
+    print("GUARDIAN NOTICE RECOVERY PG PASS: durable opt-in, owner scope, before/after version, idempotence and one audited retry",flush=True)
 
 if __name__ == "__main__":
     unittest.main()

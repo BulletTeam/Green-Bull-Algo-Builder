@@ -677,4 +677,3 @@ def accepts_context_result(snapshot, panel_id, ticket):
     panel=snapshot["panels"].get(panel_id)
     return bool(panel and panel["state"]=="ready" and isinstance(ticket,str)
                 and ticket==panel["ticket"])
-

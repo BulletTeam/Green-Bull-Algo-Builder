@@ -2023,12 +2023,13 @@ def _merge_constraints(R, extra):
     for k in ("dd_cap_pct", "dd_cap_abs", "sl_max", "sl_min", "keep_trades"):
         try:
             v = extra.get(k)
-            if v is not None and float(v) > 0:
-                R[k] = float(v)
+            if v is not None and not isinstance(v,bool) and math.isfinite(float(v)) and float(v)>0:
+                R[k]=float(v)
         except (TypeError, ValueError):
             pass
     for k in ("freeze", "disable"):
-        for x in (extra.get(k) or []):
+        values=extra.get(k)
+        for x in values if isinstance(values,(list,tuple)) else ():
             if x in ("sl", "tp", "trail", "be", "strike", "ts", "ols", "msl", "mtp"):
                 R[k].add(x)
                 R["understood"].append("%s: %s" % ("স্থির" if k == "freeze" else "বন্ধ", x))
@@ -2155,37 +2156,60 @@ def block_mc_fan(trades, cap, n=1000, block_days=5, seed=7, *, observed_days=Non
 
 
 def promotion_gate(A):
-    """VERIFIED / SANDBOX / REJECTED। VERIFIED শর্ত: health≥70, DSR≥0.90, WFO-OOS নেট>0, ২×স্লিপেজ নেট>0, পারটারবেশন লাভজনক≥৭৫%, ট্রেড≥১০০ (সুইং ৫০)"""
-    final = A.get("final") or {}
-    n_tr = int((final.get("all") or {}).get("n", 0))
-    test = final.get("test") or {}
-    need_n = 50 if A.get("swing") else 100
-    q = A.get("quant", {})
-    dsr = (q.get("dsr") or {}).get("dsr")
-    checks = [
-        ("health", "হেলথ স্কোর ≥ 70", A["health"]["score"] >= 70, "%.0f" % A["health"]["score"]),
-        ("dsr", "Deflated Sharpe ≥ 0.90", dsr is not None and dsr >= 0.90, "—" if dsr is None else "%.2f" % dsr),
-        ("wfo", "Walk-Forward OOS নেট > 0", A["wfo"]["oos"]["net"] > 0, "₹%s" % "{:,.0f}".format(A["wfo"]["oos"]["net"])),
-        ("slip2x", "২× স্লিপেজে নেট > 0", A.get("slip2x_net", 0.0) > 0, "₹%s" % "{:,.0f}".format(A.get("slip2x_net", 0.0))),
-        ("perturb", "প্যারামিটার ±১০–১৫% এ লাভজনক ≥ ৭৫%", A["perturb"]["runs"] > 0 and A["perturb"]["profitable_pct"] >= 75, "%.0f%%" % A["perturb"]["profitable_pct"]),
-        ("trades", "সাজেশনের ট্রেড সংখ্যা ≥ %d" % need_n, n_tr >= need_n, str(n_tr)),
-        ("heldout", "Held-out TEST net > 0", test.get("n", 0) > 0 and test.get("net", 0) > 0,
-         "₹%s" % "{:,.0f}".format(test["net"]) if test.get("n", 0) > 0 else "Unavailable"),
-        ("perturb_complete", "Perturbation evidence complete", A["perturb"].get("state") == "observed",
-         A["perturb"].get("state", "Unavailable")),
+    """Historical research only; unavailable or nonfinite evidence cannot verify."""
+    def scope(d,k):
+        value=d.get(k) if isinstance(d,dict) else None
+        return value if isinstance(value,dict) else {}
+    def number(d,k,lo=None,hi=None):
+        value=_ai_num(d,k)
+        if value is None or (lo is not None and value<lo) or (hi is not None and value>hi):
+            return None
+        return value
+    def integer(d,k):
+        value=number(d,k,0)
+        return int(value) if value is not None and value.is_integer() else None
+    def render(value,pattern):
+        return pattern.format(value) if value is not None else "Unavailable"
+    A=A if isinstance(A,dict) else {}
+    final=scope(A,"final")
+    n_tr=integer(scope(final,"all"),"n")
+    held=scope(final,"test")
+    n_test=integer(held,"n")
+    held_net=number(held,"net") if n_test else None
+    need_n=50 if A.get("swing") is True else 100
+    health=number(scope(A,"health"),"score",0,100)
+    dsr=number(scope(scope(A,"quant"),"dsr"),"dsr",0,1)
+    wfo=number(scope(scope(A,"wfo"),"oos"),"net")
+    slip=number(A,"slip2x_net")
+    perturb=scope(A,"perturb")
+    runs=integer(perturb,"runs")
+    attempts=integer(perturb,"attempted") if "attempted" in perturb else runs
+    failed_runs=integer(perturb,"failed") if "failed" in perturb else 0
+    profitable=number(perturb,"profitable_pct",0,100) if runs else None
+    complete=perturb.get("state")=="observed" and bool(runs) and attempts==runs and failed_runs==0
+    checks=[
+        ("health","হেলথ স্কোর ≥ 70",health is not None and health>=70,render(health,"{:.0f}")),
+        ("dsr","Deflated Sharpe ≥ 0.90",dsr is not None and dsr>=0.90,render(dsr,"{:.2f}")),
+        ("wfo","Walk-Forward OOS নেট > 0",wfo is not None and wfo>0,render(wfo,"₹{:,.0f}")),
+        ("slip2x","২× স্লিপেজে নেট > 0",slip is not None and slip>0,render(slip,"₹{:,.0f}")),
+        ("perturb","প্যারামিটার ±১০–১৫% এ লাভজনক ≥ ৭৫%",profitable is not None and profitable>=75,render(profitable,"{:.0f}%")),
+        ("trades","সাজেশনের ট্রেড সংখ্যা ≥ %d"%need_n,n_tr is not None and n_tr>=need_n,render(n_tr,"{}")),
+        ("heldout","Held-out TEST net > 0",held_net is not None and held_net>0,render(held_net,"₹{:,.0f}")),
+        ("perturb_complete","Perturbation evidence complete",complete,
+         "observed" if complete else "incomplete" if perturb else "Unavailable"),
     ]
-    failed = [{"id": c[0], "rule": c[1], "value": c[3]} for c in checks if not c[2]]
-    hard = {"wfo", "slip2x", "dsr"}
+    failed=[{"id":c[0],"rule":c[1],"value":c[3]} for c in checks if not c[2]]
     if not failed:
-        status = "VERIFIED"
-    elif any(f["id"] in hard for f in failed) and (A["wfo"]["oos"]["net"] <= 0 or A.get("slip2x_net", 0.0) <= 0):
-        status = "REJECTED"
+        status="VERIFIED"
+    elif any(x is not None and x<=0 for x in (wfo,slip)):
+        status="REJECTED"
     else:
-        status = "SANDBOX"
-    msg = {"VERIFIED": "ঐতিহাসিক গেট পাস: শুধু পেপার যাচাইয়ের প্রার্থী। লাইভ অনুমোদন নয়।",
-           "SANDBOX": "কিছু গেট ব্যর্থ: শুধু পেপার-ট্রেডিংয়ে যাচাই করুন, আসল মূলধন নয়।",
-           "REJECTED": "মূল গেট (OOS বা খরচ-সহনশীলতা) ব্যর্থ: এই সেটিং ব্যবহারযোগ্য নয়।"}[status]
-    return {"status": status, "message": msg, "checks": [{"id": c[0], "rule": c[1], "ok": bool(c[2]), "value": c[3]} for c in checks], "failed": failed}
+        status="SANDBOX"
+    msg={"VERIFIED":"ঐতিহাসিক গেট পাস: শুধু পেপার যাচাইয়ের প্রার্থী। লাইভ অনুমোদন নয়।",
+         "SANDBOX":"কিছু প্রমাণ অনুপস্থিত বা গেট অপূর্ণ: শুধু পেপার যাচাই।",
+         "REJECTED":"অদেখা ফল বা অতিরিক্ত খরচের পরীক্ষায় ব্যর্থ: সেটিং ব্যবহারযোগ্য নয়।"}[status]
+    return {"status":status,"message":msg,"checks":[{"id":c[0],"rule":c[1],"ok":bool(c[2]),"value":c[3]} for c in checks],
+            "failed":failed,"execution_eligible":False}
 
 
 def recommended_plan(A, mc, cap):
@@ -2226,5 +2250,9 @@ def advise_v4(D, raw, opts, progress=None):
     A["block_mc"] = {"final": mc, "base": block_mc_fan(A["_base_tr"], cap, observed_days=A["_observed_days"])}
     A["promotion_gate"] = promotion_gate(A)
     A["recommended_plan"] = recommended_plan(A, mc, cap)
-    A["engine"] = "GB-QAI v4"
+    # Keep the legacy method label for existing clients; both route names use this same GB AI capability.
+    A["engine"]="GB-QAI v4"
+    A["assistant"]={"name":"GB AI","capability":"strategy_research","mode":"deterministic_history",
+                    "llm_used":False}
+    A["execution_eligible"]=False
     return {k: v for k, v in A.items() if not k.startswith("_")}

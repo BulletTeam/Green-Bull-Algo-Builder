@@ -44,6 +44,10 @@ class PrivateBuilderTests(unittest.TestCase):
             self.assertEqual(self.call(alice, "/api/app/status", cookie=cookie_b)[0], 401)
             self.assertIn(b'/_session', self.call(alice, "/", cookie=cookie_a)[2])
             self.assertIn(b'data-private-builder="true"', self.call(alice, "/", cookie=cookie_a)[2])
+            chart_route="/api/chart/stream?symbol=N50&feed=db&tf=1&days=1&signals=0"
+            for host,cookie,foreign in ((alice,cookie_a,cookie_b),(bob,cookie_b,cookie_a)):
+                self.assertEqual(self.call(host,chart_route)[0],401)
+                self.assertEqual(self.call(host,chart_route,cookie=foreign)[0],401)
             route = "/api/strategy/mapped-session"
             draft = json.dumps(dict(instrument="FUTSTK", segment="NSE_FNO", security_id="13",
                                     interval=1, day="2025-01-02", settings={"cases":[{}]})).encode()

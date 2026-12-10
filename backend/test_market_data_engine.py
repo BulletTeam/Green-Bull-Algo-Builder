@@ -224,3 +224,44 @@ class Tests(unittest.TestCase):
             self.start(Feed([(T,100)]),attempts=1,retry_ms=retry)
             self.assertTrue(until(self.chart))
             self.assertTrue(self.e.stop(self.key,REV))
+
+    def test_chart_snapshot_explicit_states_and_nonblocking_history(self):
+        def read(token='2885'):
+            return self.e.chart_snapshot(self.key,REV,'nse_cm',token,60000)
+        self.assertEqual(read()['state'],'inactive')
+        self.start(Feed([(T,100)]))
+        self.assertTrue(until(lambda:read()['state']=='available'))
+        self.assertEqual(read()['source_time_ms'],T)
+        self.assertFalse(read()['execution_eligible'])
+        self.assertEqual(read('not-subscribed')['state'],'missing')
+        history=self.e.histories[self.key][1]
+        with history.lock:
+            self.assertEqual(read()['state'],'pending')
+        self.assertTrue(until(lambda:read()['state']=='available'))
+        self.assertTrue(self.e.stop(self.key,REV))
+        self.assertEqual(read()['state'],'inactive')
+
+    def test_stale_callback_during_startup_never_reaches_chart_or_consumer(self):
+        clock=[T+1900]
+        seen=[]
+        closed=Event()
+        class SDK:
+            def get_ltp(self):
+                return {'ltp':{'NSE':{'CASH':{'2885':{'tsInMillis':T,'ltp':100}}}}}
+            def subscribe_ltp(self,instruments,on_data_received):
+                on_data_received(None)
+        def factory(inbox):
+            inbox.subscribe(SDK())
+            # The callback arrived within budget, but startup held it long
+            # enough to expire on the broker clock before publishing.
+            clock[0]=T+2001
+            return closed.set
+        self.assertTrue(self.e.start_groww(self.key,REV,INSTR,factory,callback_mode=True,
+                          wall_clock=lambda:clock[0],strategy_handlers={'fixture':seen.extend}))
+        def outcome():
+            return seen or (self.e.status(self.key,REV) or {}).get('state')=='failed'
+        self.assertTrue(until(outcome))
+        self.assertEqual(seen,[])
+        self.assertTrue(closed.wait(1))
+        self.assertIsNone(self.chart())
+        self.assertIsNone(self.e.latest(self.key,REV,'nse_cm','2885',60000))
