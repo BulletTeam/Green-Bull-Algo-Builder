@@ -131,6 +131,26 @@ class DeskWiring(unittest.TestCase):
         self.assertIn("1<=len(message.strip())<=500", self.IDENT)
         self.assertIn("1<=hours<=720", self.IDENT)
 
+    def test_owner_announcement_uses_native_principal_uuid(self):
+        from contextlib import nullcontext
+        from unittest.mock import patch
+        import uuid
+
+        from gb_backend.database import pg_identity
+        identity=object.__new__(pg_identity.PgIdentity)
+        uid=uuid.uuid4()
+        transaction=object()
+        identity.mutate=lambda: nullcontext(transaction)
+        identity.principal=lambda conn,token: {"uid":uid,"role":"owner"}
+        with patch.object(pg_identity,"query") as query:
+            result=identity.announcement_create("disposable-session",{
+                "message":"  Scheduled desk maintenance  ", "severity":"warning", "expires_hours":2})
+        conn,sql=query.call_args.args
+        self.assertIs(conn,transaction)
+        self.assertIn("INSERT INTO gb_identity.announcements",sql)
+        self.assertEqual(query.call_args.kwargs,dict(
+            i=uuid.UUID(result["id"]),u=uid,m="Scheduled desk maintenance",s="warning",h=2))
+
     def test_quiet_hours_validation_rejects_equal_or_out_of_range(self):
         self.assertIn("if start==end:raise ValueError", self.IDENT)
         self.assertIn("0<=v<=1439", self.IDENT)

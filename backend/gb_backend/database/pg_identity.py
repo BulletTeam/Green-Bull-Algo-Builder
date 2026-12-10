@@ -231,7 +231,7 @@ class PgIdentity(WorkspaceMixin,MarketMixin,AttachmentMixin):
             ident=uuid.uuid4()
             query(c,"""INSERT INTO gb_identity.announcements(announcement_id,created_by,message,severity,expires_at)
                 VALUES(:i,:u,:m,:s,CASE WHEN CAST(:h AS integer) IS NULL THEN NULL ELSE clock_timestamp()+make_interval(hours=>CAST(:h AS integer)) END)""",
-                i=ident,u=uuid.UUID(actor["uid"]),m=message.strip(),s=severity,h=hours)
+                i=ident,u=actor["uid"],m=message.strip(),s=severity,h=hours)
         return dict(id=str(ident))
 
     def announcement_withdraw(self,token,body):
