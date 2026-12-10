@@ -56,11 +56,18 @@ class StrategyDispatch:
                 self.generation=None
                 for lane in self.lanes.values():self._clear(lane)
 
+    def _receipt_clock(self):
+        try:
+            now=self.clock()
+        except Exception:
+            return None
+        return now if type(now) is int and now>=0 else None
+
     def submit(self,generation,rows,received_ns):
         if not isinstance(rows,list) or not 1<=len(rows)<=20000 or any(not isinstance(r,dict) or r.get('execution_eligible') is not False for r in rows):
             raise ValueError('invalid strategy batch')
-        now=self.clock()
-        if type(now) is not int or type(received_ns) is not int or not 0<=received_ns<=now:raise ValueError('invalid receipt clock')
+        now=self._receipt_clock()
+        if now is None or type(received_ns) is not int or not 0<=received_ns<=now:raise ValueError('invalid receipt clock')
         # Single snapshot; each worker copies it before invoking its evaluator.
         snapshot=deepcopy(rows) if len(rows)<=self.max_rows else None
         with self.cv:
@@ -87,10 +94,13 @@ class StrategyDispatch:
                 self.cv.wait_for(lambda:self.closed or lane['queue'])
                 if self.closed:return
                 gen,rows,received=lane['queue'].popleft()
-                now=self.clock()
-                age=now-received if type(now) is int else -1
+                now=self._receipt_clock()
+                age=now-received if now is not None else -1
                 if age<0 or age>self.max_age_ns:
-                    lane['error']='strategy_stale_receipt';lane['pending']-=len(rows);lane['discarded']+=len(rows);lane['stale']+=len(rows);self._clear(lane);continue
+                    lane['error']='strategy_clock_unavailable' if now is None else 'strategy_stale_receipt'
+                    lane['pending']-=len(rows);lane['discarded']+=len(rows);lane['stale']+=len(rows)
+                    self._clear(lane)
+                    continue
                 lane['inflight']=len(rows)
             error=None
             fatal=False
@@ -101,9 +111,9 @@ class StrategyDispatch:
             with self.cv:
                 lane['pending']-=len(rows)
                 lane['inflight']=0
-                now=self.clock()
-                if not error and (type(now) is not int or now<received or now-received>self.max_age_ns):
-                    error='strategy_stale_completion'
+                now=self._receipt_clock()
+                if not error and (now is None or now<received or now-received>self.max_age_ns):
+                    error='strategy_clock_unavailable' if now is None else 'strategy_stale_completion'
                     lane['stale']+=len(rows)
                 # Do not let an invalidated generation's callback failure clear
                 # a newer generation's queue. No old result is counted.
