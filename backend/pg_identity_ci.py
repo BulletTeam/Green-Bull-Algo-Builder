@@ -63,8 +63,16 @@ def exercise(pools):
         assert login(d,"bob").status_code==401
         assert a.post("/api/admin/deactivate",json={"username":"owner"}).status_code==403
         assert d.get("/api/admin/users").status_code==401
-        assert a.get("/").status_code==200
-        assert "Super Admin" in a.get("/").text and "frame-ancestors 'none'" in a.get("/").headers["content-security-policy"]
+        shell=a.get("/")
+        assert shell.status_code==200
+        assert "frame-ancestors 'none'" in shell.headers["content-security-policy"]
+        # The shared shell contains a closed Settings area and a hidden owner panel.
+        # Browser tests check authenticated visibility; server API denial is checked here.
+        settings=shell.text.index('<details id="deskSettings"')
+        workspace=shell.text.index('<div id="deskPanels">',settings)
+        settings_html=shell.text[settings:workspace]
+        assert '<section id="admin" hidden' in settings_html
+        assert 'id="deskAdminTitle">Admin Panel</h2>' in settings_html
         assert a.get("/desk.js").status_code==200
         users=a.get("/api/admin/users").json()["items"]
         assert any(u["username"]=="bob" and not u["active"] for u in users)
