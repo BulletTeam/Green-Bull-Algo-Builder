@@ -10,7 +10,8 @@ permissions:
   contents: read
 jobs:
   offline-tests:
-    runs-on: ubuntu-latest
+    # Pin the browser job to the package set used by the release checks.
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
       fail-fast: false
@@ -103,7 +104,27 @@ jobs:
         env:
           GB_PG_DISPOSABLE: 'yes'
           GB_PG_FIXTURE_PASSWORD: disposable-ci-fixture
-        run: python backend/pg_runtime_ci.py
+          GB_PG_CLIENT_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          # Use the client binaries from the exact PostgreSQL 18 service.
+          # Stream archive bytes through stdin/stdout; no host credentials
+          # in arguments and no backup artifact uploaded.
+          mkdir -p "$RUNNER_TEMP/gb-pg-client"
+          cat > "$RUNNER_TEMP/gb-pg-client/pg_dump" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          tool="${0##*/}"
+          args=()
+          for arg in "$@"; do
+            if [[ "$arg" == '--port=5433' ]]; then arg='--port=5432'; fi
+            args+=("$arg")
+          done
+          exec docker exec -i --env PGPASSWORD "$GB_PG_CLIENT_CONTAINER" "$tool" "${args[@]}"
+          SH
+          chmod 700 "$RUNNER_TEMP/gb-pg-client/pg_dump"
+          ln -s pg_dump "$RUNNER_TEMP/gb-pg-client/pg_restore"
+          export PATH="$RUNNER_TEMP/gb-pg-client:$PATH"
+          python backend/pg_runtime_ci.py
   mongo-paper-recovery:
     runs-on: ubuntu-latest
     timeout-minutes: 6

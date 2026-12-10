@@ -99,3 +99,251 @@ class HeartbeatWatchdogTests(TestCase):
             response.read.return_value=b'{"unrelated":true}'
             self.assertEqual(market_http_probe()["state"],"critical")
             conn.return_value.request.assert_called_with("GET","/health",headers={"Connection":"close"})
+
+
+class StressExtremaTests(TestCase):
+    def test_recovered_crash_and_spike(self):
+        for low,high,direction in [(97,100,"down"),(100,103,"up")]:
+            with self.subTest(direction=direction):
+                r=evaluate([{**bar(0),"high":str(high),"low":str(low)}])
+                self.assertEqual(r["state"],"critical")
+                self.assertEqual(r["direction"],direction)
+                self.assertEqual(r["close_return_pct"],"0.0000")
+                self.assertEqual(r["return_pct"],"-3.0000" if direction=="down" else "3.0000")
+                self.assertEqual(r["trigger_kind"],"observed_excursion")
+                self.assertFalse(r["execution_eligible"])
+
+    def test_both_directions_and_coverage(self):
+        r=evaluate([{**bar(0),"high":"104","low":"97"}])
+        self.assertEqual(r["windows"][0]["up_state"],"critical")
+        self.assertEqual(r["windows"][0]["down_state"],"critical")
+        self.assertFalse(r["coverage_verified"])
+
+    def test_gapped_window_not_inferred(self):
+        r=evaluate([{**bar(0),"low":"97"},bar(4)])
+        self.assertEqual(r["state"],"normal")
+        self.assertEqual(r["windows"][1]["state"],"unavailable")
+
+    def test_close_return_unchanged(self):
+        r=evaluate([bar(0,100,98)])
+        self.assertEqual(r["return_pct"],"-2.0000")
+        self.assertEqual(r["trigger_kind"],"close_return")
+
+
+class StressSnapshotScopeTests(TestCase):
+    def snapshot(self):
+        return dict(state="receiving",interval_seconds=60,instrument=["NSE","CASH","1"],
+                    chart=dict(current=bar(0,100,97),closed=[],generation=1,execution_eligible=False))
+
+    def test_matching_identity(self):
+        r=evaluate_snapshot(self.snapshot(),expected_instrument=("NSE","CASH","1"),now_ms=BASE+1000)
+        self.assertEqual(r["state"],"critical")
+        self.assertEqual(r["scope"],"instrument_observation")
+        self.assertFalse(r["execution_eligible"])
+
+    def test_mismatching_identity(self):
+        s=self.snapshot()
+        s["chart"]["current"]["token"]="2"
+        self.assertEqual(evaluate_snapshot(s,expected_instrument=("NSE","CASH","1"))["reason"],
+                         "observation_instrument_mismatch")
+
+    def test_stale_future(self):
+        for stamp in (BASE-3000,BASE+62000):
+            self.assertEqual(evaluate_snapshot(self.snapshot(),now_ms=stamp)["reason"],
+                             "stale_or_future_bucket")
+
+    def test_malformed_history(self):
+        s=self.snapshot()
+        s["chart"]["closed"]=[None]
+        self.assertEqual(evaluate_snapshot(s)["reason"],"invalid_observations")
+
+
+class StressObservedGapTests(TestCase):
+    def test_gap_up_down(self):
+        for price,direction,expected in [(97,"down","-3.0000"),(103,"up","3.0000")]:
+            r=evaluate([bar(0),bar(1,price,price)])
+            g=r["observed_gap"]
+            self.assertEqual((g["state"],g["direction"],g["return_pct"]),("critical",direction,expected))
+            self.assertFalse(g["execution_eligible"])
+            self.assertEqual(g["policy"],"diagnostic_only")
+            self.assertEqual(r["state"],"normal")
+
+    def test_missing_and_session_boundary(self):
+        for rows in ([bar(0)],[bar(0),bar(2,97,97)],[bar(-1),bar(0,97,97)]):
+            self.assertEqual(evaluate(rows)["observed_gap"]["state"],"unavailable")
+
+    def test_previous_close(self):
+        g=evaluate([bar(0,100,95),bar(1,95,95)])["observed_gap"]
+        self.assertEqual(g["return_pct"],"0.0000")
+        self.assertEqual(g["state"],"normal")
+
+
+class StressAdditionalAlertTests(TestCase):
+    def test_both_directions_preserved(self):
+        from gb_backend.reliability.stress import additional_alerts
+        evidence=evaluate([{**bar(0),"high":"104","low":"97"}])
+        alerts=additional_alerts(evidence)
+        self.assertEqual([(a["direction"],a["state"]) for a in alerts],[("down","critical")])
+        self.assertEqual(evidence["coverage"]["account_exposure"],"unavailable")
+        self.assertFalse(evidence["execution_eligible"])
+
+    def test_gap_replay_separate_from_primary(self):
+        result=replay([bar(0),bar(1,97,97)])
+        self.assertEqual(result["counts"]["normal"],2)
+        self.assertEqual(result["diagnostic_events"][0]["kind"],"observed_opening_gap")
+        self.assertFalse(result["execution_eligible"])
+
+    def test_invalid_collection_not_an_event(self):
+        from gb_backend.reliability.stress import additional_alerts
+        for rows in ({},None,42):
+            evidence=evaluate(rows)
+            self.assertEqual(evidence["reason"],"invalid_observations")
+            self.assertEqual(additional_alerts(evidence),[])
+
+
+class GuardianDeliveryContractTests(TestCase):
+    def test_critical_notice_retry_uses_identical_scoped_event(self):
+        from contextlib import nullcontext
+        from datetime import datetime,timezone
+        from unittest.mock import Mock
+        from uuid import uuid4
+        from gb_backend.reliability.guardian import deliver_notices
+        owner,incident=uuid4(),uuid4()
+        event_id="guardian:"+str(incident)+":critical"
+        record=dict(incident_id=incident,check_id="market_db",severity="critical",
+                    last_seen=datetime(2026,12,10,tzinfo=timezone.utc),
+                    resolved_at=None,opened_delivery=True,resolved_delivery=False,
+                    critical_seen=True,critical_delivery=False)
+        c=Mock();w=Mock()
+        def identity_result(statement,bindings=None):
+            sql=str(statement)
+            result=Mock()
+            if "LIMIT 16" in sql:
+                self.assertIn("(critical_seen AND NOT critical_delivery) DESC",sql)
+                result.mappings.return_value.all.return_value=[record]
+            elif "FOR UPDATE" in sql:
+                self.assertEqual(bindings,{"i":incident})
+                result.mappings.return_value.first.return_value=record
+            elif "guardian_playbook_policy" in sql:
+                result.scalar.return_value=None
+            elif "SET critical_delivery=true" in sql:
+                self.assertEqual(bindings,{"i":incident,"v":record["last_seen"]})
+                result.scalar.return_value=incident
+            else:
+                result.scalar.return_value=owner
+                result.scalar_one_or_none.return_value=owner
+            return result
+        c.execute.side_effect=identity_result
+        identity=Mock(transaction=lambda:nullcontext(c))
+        workspace=Mock();workspace.workspace.return_value=nullcontext(w)
+        w.execute.side_effect=RuntimeError("fixture delivery failure")
+        with self.assertRaisesRegex(RuntimeError,"fixture delivery failure"):deliver_notices(identity,workspace)
+        attempted=w.execute.call_args.args[1]
+        self.assertFalse(any("SET critical_delivery=true" in str(x.args[0]) for x in c.execute.call_args_list))
+        w.execute.reset_mock()
+        w.execute.side_effect=None
+        w.execute.return_value.scalar.return_value=event_id
+        deliver_notices(identity,workspace)
+        inserted,verified=w.execute.call_args_list
+        self.assertEqual(inserted.args[1],attempted)
+        self.assertEqual(verified.args[1],attempted)
+        self.assertEqual(attempted["u"],owner)
+        self.assertEqual(attempted["id"],event_id)
+        self.assertEqual(attempted["severity"],"critical")
+        self.assertIn("ON CONFLICT DO NOTHING",str(inserted.args[0]))
+        self.assertTrue(any("SET critical_delivery=true" in str(x.args[0]) for x in c.execute.call_args_list))
+        self.assertNotIn("fixture delivery failure",str(attempted))
+
+    def test_health_cycle_correlates_same_check_and_retains_critical(self):
+        from contextlib import nullcontext
+        from unittest.mock import Mock
+        from gb_backend.reliability.guardian import CHECKS,record_cycle
+        c=Mock();identity=Mock(transaction=lambda:nullcontext(c))
+        samples={k:dict(state="healthy",evidence={}) for k in CHECKS}
+        samples["market_db"]=dict(state="critical",evidence={"reason":"query_unavailable"})
+        record_cycle(identity,samples)
+        samples["market_db"]["state"]="warning"
+        record_cycle(identity,samples)
+        incidents=[x for x in c.execute.call_args_list if "INSERT INTO gb_identity.guardian_incidents" in str(x.args[0])]
+        self.assertEqual([x.args[1]["state"] for x in incidents],["critical","warning"])
+        for call in incidents:
+            sql=str(call.args[0])
+            self.assertIn("ON CONFLICT(check_id) WHERE resolved_at IS NULL",sql)
+            self.assertIn("critical_seen OR EXCLUDED.critical_seen",sql)
+            self.assertIn("occurrences+1",sql)
+        self.assertEqual([x.args[1]["check"] for x in incidents],["market_db","market_db"])
+        c.reset_mock()
+        with self.assertRaises(ValueError):record_cycle(identity,{})
+        c.execute.assert_not_called()
+
+
+class GuardianRedactionTests(TestCase):
+    def test_invalid_late_probe_preflight_never_writes_any_evidence(self):
+        from unittest.mock import Mock
+        from gb_backend.reliability.guardian import CHECKS,record_cycle
+        identity=Mock()
+        for evidence in ({"token":"fixture-secret"},{"reason":"fixture-secret"},
+                         {"latency_ms":True},{"free_pct":101},{"load_1m":float("nan")},
+                         {"kind":{"nested":"fixture-secret"}}):
+            samples={name:dict(state="healthy",evidence={}) for name in CHECKS}
+            samples["load"]=dict(state="critical",evidence=evidence)
+            with self.assertRaisesRegex(ValueError,"invalid health evidence") as err:
+                record_cycle(identity,samples)
+            self.assertNotIn("fixture-secret",str(err.exception))
+            identity.transaction.assert_not_called()
+
+    def test_probe_snapshot_validation_copies_evidence(self):
+        from gb_backend.reliability.guardian import CHECKS,validate_cycle
+        samples={name:dict(state="healthy",evidence={"interval_seconds":30}) for name in CHECKS}
+        samples["market_db"]=dict(state="critical",evidence={"kind":"select_1","reason":"query_unavailable","interval_seconds":30})
+        clean=validate_cycle(samples)
+        samples["market_db"]["evidence"]["reason"]="changed"
+        self.assertEqual(clean["market_db"]["evidence"]["reason"],"query_unavailable")
+
+    def test_pending_critical_incidents_are_selected_before_noncritical_backlog(self):
+        from contextlib import nullcontext
+        from unittest.mock import Mock
+        from uuid import uuid4
+        from gb_backend.reliability.guardian import deliver_notices
+        c=Mock()
+        c.execute.return_value.scalar_one_or_none.return_value=uuid4()
+        c.execute.return_value.mappings.return_value.all.return_value=[]
+        identity=Mock(transaction=lambda:nullcontext(c))
+        deliver_notices(identity,Mock())
+        sql=str(c.execute.call_args_list[-1].args[0])
+        self.assertIn("ORDER BY (critical_seen AND NOT critical_delivery) DESC",sql)
+        self.assertIn("LIMIT 16",sql)
+
+
+class IdentityReadBoundariesTests(TestCase):
+    def test_guardian_invalid_interval_is_explicitly_stale(self):
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from gb_backend.database.pg_identity import PgIdentity
+        auth=object.__new__(PgIdentity)
+        auth.identity=SimpleNamespace(transaction=lambda:nullcontext(object()))
+        auth.principal=lambda c,t:{"role":"owner"}
+        def query(c,statement,**params):
+            r=Mock()
+            data=[dict(check_id="disk",state="healthy",evidence={"interval_seconds":None},
+                       age_seconds=1,sampled_at=datetime(2026,12,4))] if "FROM gb_identity.guardian_health" in statement else []
+            r.mappings.return_value.all.return_value=data
+            r.scalar_one.return_value=0
+            return r
+        with patch("gb_backend.database.pg_identity.query",side_effect=query):
+            status=auth.guardian_status("fixture")
+        self.assertEqual(status["supervisor_state"],"stale")
+        self.assertEqual(status["checks"][0]["evidence_state"],"invalid_interval")
+        self.assertFalse(status["recovery_authority"])
+
+    def test_notification_body_is_exact_without_owner_overrides(self):
+        from gb_backend.database.pg_identity import PgIdentity
+        auth=object.__new__(PgIdentity)
+        for body in (None,{},{"before":"bad\nmarker"},{"before":None,"owner_id":"synthetic"}):
+            with self.subTest(body=body),self.assertRaises(ValueError):
+                auth.notification_list("fixture",body)
+        for body in (None,{},{"event_id":"bad\nmarker","read":True},
+                     {"event_id":"ok","read":True,"owner_id":"synthetic"}):
+            with self.subTest(body=body),self.assertRaises(ValueError):
+                auth.notification_mark("fixture",body)

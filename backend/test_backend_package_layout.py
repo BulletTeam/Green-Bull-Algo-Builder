@@ -92,10 +92,10 @@ class BackendPackageLayout(unittest.TestCase):
         self.assertIs(WorkspaceMixin,shared.WorkspaceMixin)
         methods=[name for cls in WorkspaceMixin.__bases__ for name,value in vars(cls).items()
                  if not name.startswith("__") and (callable(value) or isinstance(value,staticmethod))]
-        self.assertEqual(set(methods),set(["holdings","save_holding","remove_holding","watchlist","add_watch","remove_watch","assign_broker","broker_accounts","routing_preferences","save_routing_preferences","connect_saved_broker","save_broker_profile","set_broker_token","clear_broker_token","safety_policies","save_safety_policy","latch_emergency","preview_order","_preview_order","record_order_intent","order_intents","kotak_snapshot","kotak_session_start","kotak_session_refresh","kotak_session_stop","_kotak_snapshot","_paper_transport_guard","_paper_route_selection","_bound_paper_credentials","_bind_paper_worker","_make_bound_paper_feed","bind_paper_worker_feed","start_bound_paper_run","strategy_library","save_library_strategy","adopt_library_strategy","export_library_strategy","set_strategy_visibility","archive_library_strategy","import_strategy_code","paper_strategy_templates","start_paper_template","start_live_template","recover_bound_paper_run","recover_saved_paper_run","_resume_paper_candidate","interrupt_bound_paper_run","bound_paper_runs","stop_bound_paper_run","bound_paper_chart","bound_paper_run","paper_feed_probe","_chart_account","_run_observation_scope","start_run_observation","read_run_observation","read_live_run_history","_read_live_run_history","review_saved_live_run","stop_run_observation","start_groww_chart","start_groww_market_chart","_start_groww_chart","groww_chart_snapshot","groww_chart_stream_reader","stop_groww_chart","groww_snapshot","lab_option_depth","_lab_research_groww_binding","_lab_historical_read","lab_historical_expiries","lab_historical_contracts","lab_historical_options","lab_execution_quality","read_bound_groww_order_execution","read_saved_execution_preflight","certified_live_account_risk","bind_groww_order_observation","observe_groww_order","read_groww_leg_state","read_groww_basket_state","recover_groww_order_observation","recover_groww_run_attempt","reconcile_saved_live_attempt","reconcile_live_run_attempt","create_run_share","list_run_shares","import_run_share","revoke_run_share","read_shared_run"]))
+        self.assertEqual(set(methods),set(["broker_portfolio","native_account_snapshot","holdings","save_holding","remove_holding","watchlist","add_watch","remove_watch","assign_broker","broker_accounts","routing_preferences","save_routing_preferences","connect_saved_broker","save_broker_profile","set_broker_token","clear_broker_token","stress_policies","save_stress_policy","_stress_decision","safety_policies","save_safety_policy","latch_emergency","preview_order","_preview_order","record_order_intent","order_intents","kotak_snapshot","kotak_session_start","kotak_session_refresh","kotak_session_stop","_kotak_snapshot","_paper_transport_guard","_paper_route_selection","_bound_paper_credentials","_bind_paper_worker","_make_bound_paper_feed","bind_paper_worker_feed","start_bound_paper_run","strategy_library","save_library_strategy","adopt_library_strategy","export_library_strategy","set_strategy_visibility","archive_library_strategy","import_strategy_code","backtest_saved_strategy","paper_strategy_templates","start_paper_template","start_live_template","recover_bound_paper_run","recover_saved_paper_run","_resume_paper_candidate","interrupt_bound_paper_run","bound_paper_runs","stop_bound_paper_run","bound_paper_chart","bound_paper_run","paper_feed_probe","_chart_account","_run_observation_scope","create_strategy_chart_observation","start_run_observation","read_run_observation","read_live_run_history","_read_live_run_history","review_saved_live_run","stop_run_observation","start_groww_chart","start_groww_market_chart","_start_groww_chart","groww_chart_snapshot","groww_chart_stream_reader","stop_groww_chart","groww_snapshot","lab_option_depth","_lab_research_groww_binding","_lab_historical_read","_lab_archived_read","lab_historical_expiries","lab_historical_contracts","lab_historical_options","lab_execution_quality","read_bound_groww_order_execution","read_saved_execution_preflight","certified_live_account_risk","bind_groww_order_observation","observe_groww_order","read_groww_leg_state","read_groww_basket_state","recover_groww_order_observation","recover_groww_run_attempt","reconcile_saved_live_attempt","reconcile_live_run_attempt","create_run_share","list_run_shares","import_run_share","revoke_run_share","read_shared_run"]))
         self.assertEqual(len(methods),len(set(methods)))
         self.assertEqual(inspect.getmodule(WorkspaceMixin.lab_option_depth).__name__,"gb_backend.workspace.groww")
-        for name in ("_lab_research_groww_binding", "_lab_historical_read", "lab_historical_expiries", "lab_historical_contracts", "lab_historical_options"):
+        for name in ("_lab_research_groww_binding", "_lab_historical_read","_lab_archived_read", "lab_historical_expiries", "lab_historical_contracts", "lab_historical_options"):
             self.assertEqual(inspect.getmodule(getattr(WorkspaceMixin,name)).__name__,"gb_backend.workspace.groww")
         self.assertEqual(inspect.getmodule(WorkspaceMixin.lab_execution_quality).__name__,"gb_backend.workspace.trading")
         self.assertEqual(inspect.getmodule(WorkspaceMixin.holdings).__name__,"gb_backend.workspace.portfolio")
@@ -162,3 +162,81 @@ class BackendPackageLayout(unittest.TestCase):
         for locations in identical:
             print("IDENTICAL BODY:", " | ".join(locations))
         self.assertFalse(duplicates,"Repeated definitions shadow earlier code:\n"+"\n".join(duplicates))
+
+
+    def test_saved_paper_start_keeps_independent_route_and_revision(self):
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+        from unittest.mock import Mock,patch
+        from uuid import uuid4
+        from desk_auth import Denied
+        from gb_backend.strategy import pg_strategy_library as library
+        from gb_backend.workspace.trading import TradingMixin
+        owner,data,backup,execution,sid=(uuid4() for _ in range(5))
+        settings={"general":{"tf":1,"lots":2},"ind":{},"cases":[{"trigger":"time"}]}
+        _,_,digest=library._validate("Saved","N50",settings)
+        row=dict(strategy_id=str(sid),name="Saved",instrument="N50",settings=settings)
+        route=dict(data_account_id=str(data),backup_account_id=str(backup),
+                   execution_account_id=str(execution),source_role="primary",
+                   live_orders_enabled=False,revision=1,scope="temporary_override")
+        feed=object();dataset=object();connection=object()
+        host=SimpleNamespace(_bind_paper_worker=Mock(return_value=(owner,route,feed)),
+                             workspace=Mock(return_value=nullcontext((connection,owner))))
+        engine=Mock();engine.start_bound_paper_run.return_value="run-fixture"
+        with patch("gb_backend.strategy.pg_paper_start.own_selected",return_value=row) as selected:
+            result=TradingMixin.start_bound_paper_run(host,"fixture",{},engine=engine,
+                dataset=dataset,instrument="N50",strategy_id=str(sid),snapshot_hash=digest)
+            selected.assert_called_once_with(connection,owner,str(sid),str(sid),digest)
+            args=engine.start_bound_paper_run.call_args.args
+            self.assertEqual(args[:3],(str(owner),route,feed))
+            store=args[3]
+            self.assertEqual((store.owner,store.saved_revision),(owner,digest))
+            self.assertEqual((store.binding["data_account_id"],store.binding["backup_account_id"],
+                              store.binding["execution_account_id"]),(str(data),str(backup),str(execution)))
+            self.assertIs(args[4],dataset)
+            self.assertEqual((args[5],args[6]),("N50",str(sid)))
+            self.assertFalse(result["live_orders_enabled"])
+            route["execution_account_id"]=str(uuid4())
+            self.assertEqual(store.binding["execution_account_id"],str(execution))
+            selected.return_value=dict(row,strategy_id=str(uuid4()))
+            with self.assertRaises(Denied):
+                TradingMixin.start_bound_paper_run(host,"fixture",{},engine=engine,dataset=dataset,
+                    instrument="N50",strategy_id=str(sid),snapshot_hash=digest)
+            self.assertEqual(engine.start_bound_paper_run.call_count,1)
+
+    def test_broker_portfolio_queries_retain_owner_and_provider_scope(self):
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+        from unittest.mock import Mock,patch
+        from uuid import uuid4
+        from desk_auth import Denied
+        from gb_backend.workspace.groww import GrowwMixin
+        from gb_backend.workspace.kotak import KotakMixin
+        owner,account=uuid4(),uuid4()
+        host=SimpleNamespace(broker_key=object(),workspace=lambda token:nullcontext((object(),owner)))
+        for provider,mixin,method in (("groww",GrowwMixin,"groww_snapshot"),
+                                     ("kotak",KotakMixin,"_kotak_snapshot")):
+            with self.subTest(provider=provider),patch("gb_backend.workspace."+provider+".q") as query:
+                query.return_value.mappings.return_value.first.return_value=None
+                args=(host,"fixture",{"id":str(account)})
+                with self.assertRaises(Denied):
+                    getattr(mixin,method)(*args,*(["once"] if provider=="kotak" else []))
+                sql=query.call_args.args[1]
+                self.assertIn("a.provider='"+provider+"'",sql)
+                self.assertEqual(query.call_args.kwargs,{"u":owner,"i":account})
+
+
+    def test_native_snapshot_denies_missing_owner_account_before_transport(self):
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from uuid import uuid4
+        from gb_backend.workspace.accounts import AccountsMixin
+        from desk_auth import Denied
+        owner,account=uuid4(),uuid4()
+        host=SimpleNamespace(broker_key=b"x"*32,workspace=lambda token:nullcontext((object(),owner)))
+        with patch("gb_backend.workspace.accounts.q") as query,patch("requests.Session") as transport:
+            query.return_value.mappings.return_value.first.return_value=None
+            with self.assertRaises(Denied):AccountsMixin.native_account_snapshot(host,"fixture",{"id":str(account)})
+            self.assertEqual(query.call_args.kwargs,{"u":owner,"i":account})
+            transport.assert_not_called()

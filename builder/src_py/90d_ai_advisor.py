@@ -1175,6 +1175,15 @@ def _fmt_leg_val(v):
     return "%g" % v if isinstance(v, (int, float)) else str(v)
 
 
+def advisor_trial(settings, cache, seen, evaluate):
+    """Count distinct attempted settings independently of cache warmth."""
+    key = _ck(settings)
+    seen.add(key)
+    if key not in cache:
+        cache[key] = evaluate(settings)
+    return cache[key]
+
+
 def _advise_core(D, raw, opts, progress=None, v4=False):
     t0 = time.time()
     opts = opts or {}
@@ -1196,7 +1205,8 @@ def _advise_core(D, raw, opts, progress=None, v4=False):
     c0 = base["cases"][ci]
     multi = len(c0["legs"]) > 1
     sell_side = (c0["legs"][0]["action"] == "SELL") if not multi else any(l["action"] == "SELL" and l["role"] == "main" for l in c0["legs"])
-    runs = [0]
+    seen_trials = set()
+    computed_runs = [0]
     if ADV_CACHE.get("D") is not D:
         ADV_CACHE.clear()
         ADV_CACHE["D"] = D
@@ -1207,13 +1217,13 @@ def _advise_core(D, raw, opts, progress=None, v4=False):
     EST = 150 if lite else 300
 
     def run(s):
-        k = _ck(s)
-        if k not in cache:
-            cache[k] = backtest(D, s, light="trades")
-            runs[0] += 1
-            if progress:
-                progress(min(0.97, runs[0] / EST))
-        return cache[k]
+        def evaluate(settings):
+            computed_runs[0] += 1
+            return backtest(D, settings, light="trades")
+        result = advisor_trial(s, cache, seen_trials, evaluate)
+        if progress:
+            progress(min(0.97, len(seen_trials) / EST))
+        return result
 
     b = run(base)
     bt = b["trades"]
@@ -1252,12 +1262,20 @@ def _advise_core(D, raw, opts, progress=None, v4=False):
     cap_eff = _cap_eff(bt_tr, cap)
     base_dd_tr = abs(calc_stats(bt_tr, cap)["dd"])
 
+    score_cache = {}
+
     def tscore(trs):
-        """শুধু TRAIN-ভিত্তিক Q-স্কোর: Net ÷ (CVaR95·√Nd + 0.5|DD| + 0.02·Cap_eff) × (0.5+0.5·SegPos) × Φ_skew; লক্ষ্য/DD-সীমা অনুযায়ী ওজনযুক্ত"""
+        """Memoize each immutable backtest trade-list's TRAIN score for this analysis."""
+        key = id(trs)
+        if key in score_cache:
+            return score_cache[key][1]
         tr = TR(trs)
-        if len(tr) < max(10, int(0.55 * len(bt_tr))):
-            return None
-        return _qscore_train(tr, cap, cap_eff, train_days, seg_pos_tr(tr), REQ, base_dd_tr)
+        value = None
+        if len(tr) >= max(10, int(0.55 * len(bt_tr))):
+            value = _qscore_train(tr, cap, cap_eff, train_days, seg_pos_tr(tr), REQ, base_dd_tr)
+        # Keep the list alive to prevent id reuse. Scope is one advisor run.
+        score_cache[key] = (trs, value)
+        return value
 
     st_b = lambda trs: calc_stats(trs, cap)
     base_ts = tscore(bt)
@@ -1440,7 +1458,7 @@ def _advise_core(D, raw, opts, progress=None, v4=False):
                         ni = dict(ix)
                         ni[k] = j
                         ev(ni)
-        if runs[0] > (80 if lite else 190):
+        if len(seen_trials) > (80 if lite else 190):
             break
 
     # ============ ৩) এন্ট্রি + এক্সিট রুল অ্যাব্লেশন (সিদ্ধান্ত TRAIN-এ, TEST শুধু দেখানো) ============
@@ -1475,9 +1493,7 @@ def _advise_core(D, raw, opts, progress=None, v4=False):
     # ============ ৪) ফিল্টার মাইনিং (বৈচিত্র্য: ফিচার-প্রতি শীর্ষ ২; শুধু TRAIN) ============
     Sx = None
     try:
-        if SRC_CACHE.get("D") is not D:
-            backtest(D, base, light="trades")
-        Sx = SRC_CACHE["v"][0]
+        Sx, _ = compute_sources(D, G["tf"], base["ind"])
     except Exception:
         Sx = None
     filt = []
@@ -1870,6 +1886,8 @@ def _advise_core(D, raw, opts, progress=None, v4=False):
     if cf.get("time_stop"):
         num_paths.append(cp + "time_stop")
     pr_rows, rng2 = [], np.random.default_rng(23)
+    perturb_attempts = 0
+    perturb_failures = 0
     fin_net = float(sum(t["net"] for t in P_bal["_tr"]))
     if num_paths:
         for _ in range(((16 if lite else 30) if v4 else (8 if lite else 14))):
@@ -1886,18 +1904,26 @@ def _advise_core(D, raw, opts, progress=None, v4=False):
                 v1 = v0 * (1 + f)
                 v1 = int(max(1, round(v1))) if isinstance(v0, int) else round(v1, 2)
                 set_path(s, pth, v1)
+            perturb_attempts += 1
             try:
                 tr_ = run(s)["trades"]
+                value = float(sum(t["net"] for t in tr_))
+                if not math.isfinite(value):
+                    raise ValueError("Nonfinite perturbation P&L")
             except Exception:
+                perturb_failures += 1
                 continue
-            pr_rows.append(float(sum(t["net"] for t in tr_)))
+            pr_rows.append(value)
     if pr_rows:
-        prof = 100.0 * sum(1 for x in pr_rows if x > 0) / len(pr_rows)
-        keep50 = 100.0 * sum(1 for x in pr_rows if x >= 0.5 * fin_net > 0) / len(pr_rows)
+        prof = 100.0 * sum(1 for x in pr_rows if x > 0) / perturb_attempts
+        keep50 = 100.0 * sum(1 for x in pr_rows if x >= 0.5 * fin_net > 0) / perturb_attempts
         out["perturb"] = {"runs": len(pr_rows), "profitable_pct": prof, "keep50_pct": keep50, "median": float(np.median(pr_rows)), "worst": float(min(pr_rows)),
                           "verdict": "rock" if prof >= 85 and keep50 >= 60 else ("ok" if prof >= 65 else "fragile"), "params": len(num_paths)}
     else:
         out["perturb"] = {"runs": 0, "profitable_pct": 0.0, "keep50_pct": 0.0, "median": 0.0, "worst": 0.0, "verdict": "na", "params": 0}
+
+    out["perturb"].update(attempted=perturb_attempts, failed=perturb_failures,
+                          state="incomplete" if perturb_failures else "observed" if perturb_attempts else "not_applicable")
 
     # ============ ১০) হেলথ স্কোরকার্ড (০–১০০) ============
     fin = P_bal["pack"]
@@ -1923,17 +1949,16 @@ def _advise_core(D, raw, opts, progress=None, v4=False):
     c_out = cl(100.0 * float(nf[kf:].sum()) / fin_net) if fin_net > 0 else 0.0
     out["slip2x_net"] = n2f
     tail = tail_risk_stats(dpa, cap)
-    dsr_ = deflated_sharpe_ratio(dpa, max(1, runs[0]), capital=cap)
+    dsr_ = deflated_sharpe_ratio(dpa, max(1, len(seen_trials)), capital=cap)
     st_fin_all = calc_stats(P_bal["_tr"], cap)
-    out["quant"] = {"tail": tail, "dsr": dsr_, "n_trials": int(runs[0]), "skew": float(st_fin_all.get("skew", 0.0)), "cvar95_trade": float(st_fin_all.get("cvar95_trade", 0.0)),
+    out["quant"] = {"tail": tail, "dsr": dsr_, "n_trials": int(len(seen_trials)), "skew": float(st_fin_all.get("skew", 0.0)), "cvar95_trade": float(st_fin_all.get("cvar95_trade", 0.0)),
                     "kelly_q": float(st_fin_all.get("kelly_q", 0.0))}
     comps = [("নমুনার আকার", c_sample, 15), ("OOS / Walk-Forward টিকে থাকা", c_oos, 25), ("ঝুঁকি-সমন্বিত রিটার্ন (Sharpe)", c_risk, 20),
              ("প্যারামিটার স্থিতিশীলতা", c_pert, 20), ("খরচ-সহনশীলতা (২× স্লিপেজ)", c_cost, 10), ("আউটলায়ার-মুক্ততা", c_out, 10)]
     score = sum(v * w for _, v, w in comps) / 100.0
     dsr_warn = None
     if dsr_.get("dsr") is not None and dsr_["dsr"] < 0.90:
-        dsr_warn = "Deflated Sharpe %.2f < 0.90: %d বার সেটিং চেষ্টা ধরলে এই Sharpe ভাগ্যের ফলও হতে পারে; স্কোর সর্বোচ্চ ৬৫-তে সীমিত।" % (dsr_["dsr"], int(runs[0]))
-        score = min(score, 65.0)
+        dsr_warn = "Deflated Sharpe %.2f < 0.90: %d বার সেটিং চেষ্টা ধরলে এই Sharpe ভাগ্যের ফলও হতে পারে; DSR gate আলাদাভাবে ব্যর্থ।" % (dsr_["dsr"], int(len(seen_trials)))
     out["health"] = {"score": round(score, 1), "grade": "A" if score >= 75 else "B" if score >= 60 else "C" if score >= 45 else "D",
                      "parts": [{"k": k, "v": round(v, 0), "w": w} for k, v, w in comps], "dsr_warning": dsr_warn}
 
@@ -1968,7 +1993,14 @@ def _advise_core(D, raw, opts, progress=None, v4=False):
                           "disabled": sorted(REQ["disable"]), "notes": cnotes, "understood": REQ["understood"], "ignored": REQ["ignored"]}
     out["_bal_tr"], out["_base_tr"] = P_bal["_tr"], bt
     out["profiles"] = [{k: v for k, v in p.items() if not k.startswith("_")} for p in profiles]
-    out["runs"] = runs[0]
+    out["runs"] = len(seen_trials)
+    out["computed_runs"] = computed_runs[0]
+    out["unique_train_scores"] = len(score_cache)
+    out["analysis_scope"] = {"kind": "single_case", "case_index": ci,
+                             "active_case_count": len(on_cases),
+                             "observed_session_count": len(all_days),
+                             "exchange_calendar_certified": False}
+    out["_observed_days"] = all_days
     out["secs"] = time.time() - t0
     out["pool"] = len(pool)
     out["leakage_note"] = "সব বাছাই (সার্চ, ফিল্টার, থ্রেশহোল্ড, প্রোফাইল) কেবল TRAIN (%s-এর আগে) ডেটায়; TEST শুধু শেষে রিপোর্টে।" % split_date
@@ -1991,12 +2023,13 @@ def _merge_constraints(R, extra):
     for k in ("dd_cap_pct", "dd_cap_abs", "sl_max", "sl_min", "keep_trades"):
         try:
             v = extra.get(k)
-            if v is not None and float(v) > 0:
-                R[k] = float(v)
+            if v is not None and not isinstance(v,bool) and math.isfinite(float(v)) and float(v)>0:
+                R[k]=float(v)
         except (TypeError, ValueError):
             pass
     for k in ("freeze", "disable"):
-        for x in (extra.get(k) or []):
+        values=extra.get(k)
+        for x in values if isinstance(values,(list,tuple)) else ():
             if x in ("sl", "tp", "trail", "be", "strike", "ts", "ols", "msl", "mtp"):
                 R[k].add(x)
                 R["understood"].append("%s: %s" % ("স্থির" if k == "freeze" else "বন্ধ", x))
@@ -2074,16 +2107,26 @@ def _qscore_train(tr, cap, cap_eff, days, segpos, R, base_dd):
     return float(q)
 
 
-def block_mc_fan(trades, cap, n=1000, block_days=5, seed=7):
+def block_mc_fan(trades, cap, n=1000, block_days=5, seed=7, *, observed_days=None):
     """দিন-ব্লক বুটস্ট্র্যাপ MC: দৈনিক P&L-কে ৫-দিনের ব্লকে পুনর্নমুনা (ক্রমিক-সম্পর্ক বজায় থাকে)।
     ফেরত: P5/25/50/75/95 ইক্যুইটি-পথ, dd_p50, dd_p95, p_profit, p_ruin (মূলধনের ৫০% ক্ষয়), cap20"""
     dp = {}
     for t in trades:
         dp[t["date"]] = dp.get(t["date"], 0.0) + t["net"]
-    days = sorted(dp)
-    if len(days) < 2 * block_days + 2:
+    if observed_days is None:
+        days = sorted(dp)
+        basis = "trade_days_only"
+    else:
+        days = sorted(set(observed_days))
+        if not set(dp).issubset(days):
+            raise ValueError("Trade dates outside observed session ledger")
+        basis = "observed_dataset_days_including_no_trade"
+    if (not math.isfinite(float(cap)) or cap <= 0 or type(block_days) is not int
+            or block_days < 1 or len(days) < 2 * block_days + 2):
         return None
-    x = np.array([dp[d] for d in days], float)
+    x = np.array([dp.get(d, 0.0) for d in days], float)
+    if not np.all(np.isfinite(x)):
+        raise ValueError("Nonfinite bootstrap P&L")
     nd = len(x)
     nb = int(math.ceil(nd / float(block_days)))
     rng = np.random.default_rng(seed)
@@ -2100,7 +2143,10 @@ def block_mc_fan(trades, cap, n=1000, block_days=5, seed=7):
     sel = list(range(0, nd, step))
     if sel[-1] != nd - 1:
         sel.append(nd - 1)
-    return {"N": N, "block_days": block_days, "n_days": nd, "dates": [days[i] for i in sel],
+    return {"N": N, "block_days": block_days, "n_days": nd, "sample_basis": basis,
+            "no_trade_days": sum(d not in dp for d in days),
+            "probability_basis": "historical_bootstrap_frequency_not_forecast",
+            "capital_basis": "fixed_observed_pnl_drawdown_not_margin_requirement", "dates": [days[i] for i in sel],
             "paths": {"p5": [float(q[0][i]) for i in sel], "p25": [float(q[1][i]) for i in sel], "p50": [float(q[2][i]) for i in sel],
                       "p75": [float(q[3][i]) for i in sel], "p95": [float(q[4][i]) for i in sel]},
             "final": {"p5": float(q[0][-1]), "p50": float(q[2][-1]), "p95": float(q[4][-1])},
@@ -2110,31 +2156,60 @@ def block_mc_fan(trades, cap, n=1000, block_days=5, seed=7):
 
 
 def promotion_gate(A):
-    """VERIFIED / SANDBOX / REJECTED। VERIFIED শর্ত: health≥70, DSR≥0.90, WFO-OOS নেট>0, ২×স্লিপেজ নেট>0, পারটারবেশন লাভজনক≥৭৫%, ট্রেড≥১০০ (সুইং ৫০)"""
-    n_tr = int(A.get("n_base", 0))
-    need_n = 50 if A.get("swing") else 100
-    q = A.get("quant", {})
-    dsr = (q.get("dsr") or {}).get("dsr")
-    checks = [
-        ("health", "হেলথ স্কোর ≥ 70", A["health"]["score"] >= 70, "%.0f" % A["health"]["score"]),
-        ("dsr", "Deflated Sharpe ≥ 0.90", dsr is not None and dsr >= 0.90, "—" if dsr is None else "%.2f" % dsr),
-        ("wfo", "Walk-Forward OOS নেট > 0", A["wfo"]["oos"]["net"] > 0, "₹%s" % "{:,.0f}".format(A["wfo"]["oos"]["net"])),
-        ("slip2x", "২× স্লিপেজে নেট > 0", A.get("slip2x_net", 0.0) > 0, "₹%s" % "{:,.0f}".format(A.get("slip2x_net", 0.0))),
-        ("perturb", "প্যারামিটার ±১০–১৫% এ লাভজনক ≥ ৭৫%", A["perturb"]["runs"] > 0 and A["perturb"]["profitable_pct"] >= 75, "%.0f%%" % A["perturb"]["profitable_pct"]),
-        ("trades", "ট্রেড সংখ্যা ≥ %d" % need_n, n_tr >= need_n, str(n_tr)),
+    """Historical research only; unavailable or nonfinite evidence cannot verify."""
+    def scope(d,k):
+        value=d.get(k) if isinstance(d,dict) else None
+        return value if isinstance(value,dict) else {}
+    def number(d,k,lo=None,hi=None):
+        value=_ai_num(d,k)
+        if value is None or (lo is not None and value<lo) or (hi is not None and value>hi):
+            return None
+        return value
+    def integer(d,k):
+        value=number(d,k,0)
+        return int(value) if value is not None and value.is_integer() else None
+    def render(value,pattern):
+        return pattern.format(value) if value is not None else "Unavailable"
+    A=A if isinstance(A,dict) else {}
+    final=scope(A,"final")
+    n_tr=integer(scope(final,"all"),"n")
+    held=scope(final,"test")
+    n_test=integer(held,"n")
+    held_net=number(held,"net") if n_test else None
+    need_n=50 if A.get("swing") is True else 100
+    health=number(scope(A,"health"),"score",0,100)
+    dsr=number(scope(scope(A,"quant"),"dsr"),"dsr",0,1)
+    wfo=number(scope(scope(A,"wfo"),"oos"),"net")
+    slip=number(A,"slip2x_net")
+    perturb=scope(A,"perturb")
+    runs=integer(perturb,"runs")
+    attempts=integer(perturb,"attempted") if "attempted" in perturb else runs
+    failed_runs=integer(perturb,"failed") if "failed" in perturb else 0
+    profitable=number(perturb,"profitable_pct",0,100) if runs else None
+    complete=perturb.get("state")=="observed" and bool(runs) and attempts==runs and failed_runs==0
+    checks=[
+        ("health","হেলথ স্কোর ≥ 70",health is not None and health>=70,render(health,"{:.0f}")),
+        ("dsr","Deflated Sharpe ≥ 0.90",dsr is not None and dsr>=0.90,render(dsr,"{:.2f}")),
+        ("wfo","Walk-Forward OOS নেট > 0",wfo is not None and wfo>0,render(wfo,"₹{:,.0f}")),
+        ("slip2x","২× স্লিপেজে নেট > 0",slip is not None and slip>0,render(slip,"₹{:,.0f}")),
+        ("perturb","প্যারামিটার ±১০–১৫% এ লাভজনক ≥ ৭৫%",profitable is not None and profitable>=75,render(profitable,"{:.0f}%")),
+        ("trades","সাজেশনের ট্রেড সংখ্যা ≥ %d"%need_n,n_tr is not None and n_tr>=need_n,render(n_tr,"{}")),
+        ("heldout","Held-out TEST net > 0",held_net is not None and held_net>0,render(held_net,"₹{:,.0f}")),
+        ("perturb_complete","Perturbation evidence complete",complete,
+         "observed" if complete else "incomplete" if perturb else "Unavailable"),
     ]
-    failed = [{"id": c[0], "rule": c[1], "value": c[3]} for c in checks if not c[2]]
-    hard = {"wfo", "slip2x", "dsr"}
+    failed=[{"id":c[0],"rule":c[1],"value":c[3]} for c in checks if not c[2]]
     if not failed:
-        status = "VERIFIED"
-    elif any(f["id"] in hard for f in failed) and (A["wfo"]["oos"]["net"] <= 0 or A.get("slip2x_net", 0.0) <= 0):
-        status = "REJECTED"
+        status="VERIFIED"
+    elif any(x is not None and x<=0 for x in (wfo,slip)):
+        status="REJECTED"
     else:
-        status = "SANDBOX"
-    msg = {"VERIFIED": "সব গেট পাস: পেপার-ট্রেডিং ও সীমিত মূলধনে প্রয়োগযোগ্য।",
-           "SANDBOX": "কিছু গেট ব্যর্থ: শুধু পেপার-ট্রেডিংয়ে যাচাই করুন, আসল মূলধন নয়।",
-           "REJECTED": "মূল গেট (OOS বা খরচ-সহনশীলতা) ব্যর্থ: এই সেটিং ব্যবহারযোগ্য নয়।"}[status]
-    return {"status": status, "message": msg, "checks": [{"id": c[0], "rule": c[1], "ok": bool(c[2]), "value": c[3]} for c in checks], "failed": failed}
+        status="SANDBOX"
+    msg={"VERIFIED":"ঐতিহাসিক গেট পাস: শুধু পেপার যাচাইয়ের প্রার্থী। লাইভ অনুমোদন নয়।",
+         "SANDBOX":"কিছু প্রমাণ অনুপস্থিত বা গেট অপূর্ণ: শুধু পেপার যাচাই।",
+         "REJECTED":"অদেখা ফল বা অতিরিক্ত খরচের পরীক্ষায় ব্যর্থ: সেটিং ব্যবহারযোগ্য নয়।"}[status]
+    return {"status":status,"message":msg,"checks":[{"id":c[0],"rule":c[1],"ok":bool(c[2]),"value":c[3]} for c in checks],
+            "failed":failed,"execution_eligible":False}
 
 
 def recommended_plan(A, mc, cap):
@@ -2149,13 +2224,13 @@ def recommended_plan(A, mc, cap):
         plan["p_ruin_pct"] = _f(mc["p_ruin"], 2)
         plan["p_profit_pct"] = _f(mc["p_profit"], 1)
     if g == "VERIFIED":
-        plan["steps"] = ["Balanced প্রোফাইল প্রয়োগ করুন", "২–৪ সপ্তাহ পেপার-ট্রেডিংয়ে ফলাফল ব্যাকটেস্টের সাথে মিলিয়ে দেখুন", "আসল মূলধন ব্যবহারে ১ লট দিয়ে শুরু; Quarter-Kelly সীমার বেশি নয়"]
+        plan["steps"] = ["Balanced প্রোফাইল প্রয়োগ করুন", "২–৪ সপ্তাহ পেপার-ট্রেডিংয়ে ফলাফল ব্যাকটেস্টের সাথে মিলিয়ে দেখুন", "স্বাধীন execution, margin ও broker risk যাচাই ছাড়া লাইভ চালাবেন না"]
     elif g == "SANDBOX":
         plan["steps"] = ["ব্যর্থ গেটগুলো ঠিক করার চেষ্টা করুন (ডেটা-পরিসর বাড়ান বা শর্ত সরল করুন)", "শুধু পেপার-ট্রেডিংয়ে চালান", "পুনরায় যাচাই না করে আসল মূলধনে যাবেন না"]
     else:
         plan["steps"] = ["এই সেটিং ব্যবহার করবেন না", "বর্তমান স্ট্র্যাটেজির এন্ট্রি-এজ পুনর্বিবেচনা করুন (Quant Doctor দেখুন)", "ভিন্ন সময়-পরিসর বা ইন্ডিকেটরে নতুন করে যাচাই করুন"]
     if mc and cap and mc["cap20"] > cap:
-        plan["steps"].append("মূলধন ₹%s হলে P95 ড্রডাউন ২০%%-এর মধ্যে থাকবে; বর্তমান ₹%s-এ লট কমান" % ("{:,.0f}".format(mc["cap20"]), "{:,.0f}".format(cap)))
+        plan["steps"].append("স্থির ঐতিহাসিক P&L ধরে ২০%% drawdown-এর সমতুল্য মূলধন ₹%s; বর্তমান ₹%s। এটি margin বা live loss guarantee নয়" % ("{:,.0f}".format(mc["cap20"]), "{:,.0f}".format(cap)))
     return plan
 
 
@@ -2171,9 +2246,13 @@ def advise_v4(D, raw, opts, progress=None):
     o["acid_n"] = 30
     A = _advise_core(D, raw, o, progress, v4=True)
     cap = float(norm_settings(raw)["general"]["capital"])
-    mc = block_mc_fan(A["_bal_tr"], cap)
-    A["block_mc"] = {"final": mc, "base": block_mc_fan(A["_base_tr"], cap)}
+    mc = block_mc_fan(A["_bal_tr"], cap, observed_days=A["_observed_days"])
+    A["block_mc"] = {"final": mc, "base": block_mc_fan(A["_base_tr"], cap, observed_days=A["_observed_days"])}
     A["promotion_gate"] = promotion_gate(A)
     A["recommended_plan"] = recommended_plan(A, mc, cap)
-    A["engine"] = "GB-QAI v4"
+    # Keep the legacy method label for existing clients; both route names use this same GB AI capability.
+    A["engine"]="GB-QAI v4"
+    A["assistant"]={"name":"GB AI","capability":"strategy_research","mode":"deterministic_history",
+                    "llm_used":False}
+    A["execution_eligible"]=False
     return {k: v for k, v in A.items() if not k.startswith("_")}

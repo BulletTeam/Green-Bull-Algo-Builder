@@ -46,12 +46,35 @@ class GrowwMixin:
         except NeoError as exc:raise Denied("groww_"+str(exc)) from None
         finally:shared.GROWW_FETCH_LOCK.release()
 
+    def _lab_archived_read(self,token,read):
+        from gb_backend.ai.market_workbench import seal
+        from datetime import datetime,timezone
+        with self.workspace(token) as (c,owner):pass
+        if self.market_reader is None:raise Denied("market_service_unavailable")
+        result=read(self.market_reader)
+        with self.workspace(token) as (c,after):
+            if after!=owner:raise Denied("stale_or_missing")
+        return seal(dict(result,account_id=None,archive_source=True,acquired_at=None,
+                         central_read_at=datetime.now(timezone.utc).isoformat()))
+
     def lab_historical_expiries(self,token,body):
+        # Explicit null account means the selected shared central archive,
+        # never an automatic fallback after an authorized broker failure.
+        from gb_backend.ai.market_workbench import seal
+        scope=dict(year=body['year'],month=body['month'])
+        if body['account_id'] is None:
+            from gb_backend.database.derivative_reader import lab_expiries
+            return self._lab_archived_read(token,lambda p:dict(lab_expiries(p,body['underlying'],body['year'],body['month']),**scope))
         from gb_backend.brokers.groww.groww_historical_research import expiry_list,IST
-        return self._lab_historical_read(token,body['account_id'],lambda s,t,n:dict(underlying=body['underlying'],
-            expiries=expiry_list(s,t,body['underlying'],body['year'],body['month'],n.astimezone(IST).date()),source='groww_historical_expiries'))
+        return seal(self._lab_historical_read(token,body['account_id'],lambda s,t,n:dict(underlying=body['underlying'],
+            expiries=expiry_list(s,t,body['underlying'],body['year'],body['month'],n.astimezone(IST).date()),source='groww_historical_expiries',**scope)))
 
     def lab_historical_contracts(self,token,body):
+        from gb_backend.ai.market_workbench import seal
+        scope=dict(prefix=body['prefix'],after=body['after'])
+        if body['account_id'] is None:
+            from gb_backend.database.derivative_reader import lab_contracts
+            return self._lab_archived_read(token,lambda p:dict(lab_contracts(p,body['underlying'],body['expiry'],body['prefix'],body['after']),**scope))
         from gb_backend.brokers.groww.groww_historical_research import expiry_list,contract_list,IST
         from datetime import date
         from gb_backend.ai.market_workbench import iso_day
@@ -62,8 +85,8 @@ class GrowwMixin:
             if body['expiry'] not in expiry_list(s,t,body['underlying'],expiry.year,expiry.month,n.astimezone(IST).date()):raise ValueError('unlisted expiry')
             rows=[r for r in contract_list(s,t,body['underlying'],body['expiry']) if r['strike'].startswith(prefix)]
             return dict(underlying=body['underlying'],expiry=body['expiry'],contracts=rows[after:after+100],next=after+100 if len(rows)>after+100 else None,
-                        source='groww_historical_contracts',lot_tick_verified=False)
-        return self._lab_historical_read(token,body['account_id'],read)
+                        source='groww_historical_contracts',lot_tick_verified=False,**scope)
+        return seal(self._lab_historical_read(token,body['account_id'],read))
 
     def lab_historical_options(self,token,body):
         from gb_backend.brokers.groww.groww_historical_research import completed_session
@@ -72,6 +95,10 @@ class GrowwMixin:
         a=body['assumptions']
         if not isinstance(a,dict) or set(a)!={'iv_pct','rate_pct'}:raise ValueError('explicit model assumptions required')
         decimal(a['iv_pct'],'.01',500);decimal(a['rate_pct'],-10,30)
+        if body['account_id'] is None:
+            from gb_backend.database.derivative_reader import lab_session
+            return self._lab_archived_read(token,lambda p:dict(report=historical_research(
+                lab_session(p,body['underlying'],body['expiry'],body['contracts'],body['day']),a)))
         def read(s,t,n):
             result=completed_session(s,t,body['underlying'],body['expiry'],body['contracts'],body['day'],n)
             return dict(report=historical_research(result,a))

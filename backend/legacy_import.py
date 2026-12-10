@@ -13,7 +13,7 @@ from contextlib import closing
 from pathlib import Path
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
-from desk_auth import username
+from desk_auth import Denied, username
 
 LIMIT=1000
 MAX_BYTES=2*1024*1024
@@ -32,12 +32,39 @@ def strict_list(value):
     if not isinstance(items,list):raise ValueError("Expected stored JSON list")
     return items
 
+def _legacy_user(value):
+    if not isinstance(value,str) or not 1<=len(value)<=128 or "\x00" in value:
+        raise ValueError("Invalid legacy user")
+    return value
+
+
+def _validate_record(table,row,seen):
+    cols=COLUMNS[table]
+    if not isinstance(row,dict) or set(row)!=set(cols):
+        raise ValueError("Invalid legacy record fields")
+    ident=row[cols[0]]
+    if not isinstance(ident,str) or not ident or ident in seen:
+        raise ValueError("Missing or duplicate legacy ID")
+    if any((v is not None and type(v) not in (str,int,float))
+           or isinstance(v,str) and "\x00" in v
+           or type(v) is float and not math.isfinite(v) for v in row.values()):
+        raise ValueError("Invalid legacy record value")
+    if table=="portfolios":
+        for col in ("qty","avg_price","target","sl"):
+            if type(row[col]) not in (int,float):raise ValueError("Invalid holding number")
+        if not isinstance(row["symbol"],str) or not row["symbol"].strip():raise ValueError("Invalid symbol")
+        strict_list(row["tags_json"])
+    else:
+        strict_list(row["symbols_json"])
+        if not isinstance(row["name"],str) or not row["name"].strip():raise ValueError("Invalid watchlist name")
+    seen.add(ident)
+
+
 def read_snapshot(path,legacy_user,source_id,target):
     path=Path(path).expanduser()
     source_id=str(uuid.UUID(str(source_id)))
     target=username(target)
-    if not isinstance(legacy_user,str) or not 1<=len(legacy_user)<=128 or "\x00" in legacy_user:
-        raise ValueError("Invalid legacy user")
+    _legacy_user(legacy_user)
     if path.is_symlink() or not path.is_file():raise ValueError("Unsafe or missing source")
     result={"version":1,"source_id":source_id,"legacy_user":legacy_user,"target_username":target,"records":{}}
     size=0
@@ -53,18 +80,7 @@ def read_snapshot(path,legacy_user,source_id,target):
             for row in rows:
                 if len(out)>=LIMIT:raise ValueError("Snapshot record limit exceeded")
                 r=dict(row)
-                if not isinstance(r[cols[0]],str) or not r[cols[0]] or r[cols[0]] in seen:raise ValueError("Missing or duplicate legacy ID")
-                seen.add(r[cols[0]])
-                if table=="portfolios":
-                    for k in ("qty","avg_price","target","sl"):
-                        if type(r[k]) not in (int,float) or not math.isfinite(r[k]):raise ValueError("Invalid holding number")
-                    if not isinstance(r["symbol"],str) or not r["symbol"].strip():raise ValueError("Invalid symbol")
-                    strict_list(r["tags_json"])
-                else:
-                    strict_list(r["symbols_json"])
-                    if not isinstance(r["name"],str) or not r["name"].strip():raise ValueError("Invalid watchlist name")
-                for v in r.values():
-                    if isinstance(v,str) and "\x00" in v:raise ValueError("Invalid text")
+                _validate_record(table,r,seen)
                 size+=len(canonical(r))
                 if size>MAX_BYTES:raise ValueError("Snapshot byte limit exceeded")
                 out.append(r)
@@ -72,36 +88,64 @@ def read_snapshot(path,legacy_user,source_id,target):
     return result
 
 def plan(snapshot):
+    fields={"version","source_id","legacy_user","target_username","records"}
+    if (not isinstance(snapshot,dict) or set(snapshot)!=fields
+            or type(snapshot["version"]) is not int or snapshot["version"]!=1):
+        raise ValueError("Invalid legacy snapshot")
+    source,target=snapshot["source_id"],snapshot["target_username"]
+    if not isinstance(source,str) or str(uuid.UUID(source))!=source:
+        raise ValueError("Invalid legacy source identity")
+    if not isinstance(target,str):raise ValueError("Invalid import target")
+    try:normalized=username(target)
+    except Denied as exc:raise ValueError("Invalid import target") from exc
+    if normalized!=target:raise ValueError("Invalid import target")
+    _legacy_user(snapshot["legacy_user"])
+    records=snapshot["records"]
+    if not isinstance(records,dict) or set(records)!=set(COLUMNS):
+        raise ValueError("Invalid legacy record tables")
+    for table,rows in records.items():
+        if not isinstance(rows,list) or len(rows)>LIMIT:raise ValueError("Snapshot record limit exceeded")
+        seen=set()
+        for row in rows:_validate_record(table,row,seen)
     raw=canonical(snapshot)
     if len(raw)>MAX_BYTES:raise ValueError("Snapshot byte limit exceeded")
     return {"sha256":hashlib.sha256(raw).hexdigest(),"counts":{k:len(v) for k,v in snapshot["records"].items()},"target_username":snapshot["target_username"],"source_id":snapshot["source_id"]}
 
-def apply_snapshot(auth,snapshot,expected):
+def resolve_owner(connection,target):
+    uid=connection.execute(text("SELECT uid FROM gb_identity.users WHERE username=:n AND active FOR SHARE"),{"n":target}).scalar()
+    if uid is None:raise ValueError("Target account unavailable")
+    return uid
+
+
+def write_snapshot(c,uid,snapshot,expected):
+    """Write and reconcile in a caller-owned PostgreSQL transaction."""
     report=plan(snapshot)
-    if not isinstance(expected,str) or expected!=report["sha256"]:raise ValueError("Snapshot changed or confirmation mismatch")
+    if not isinstance(expected,str) or expected!=report["sha256"]:
+        raise ValueError("Snapshot changed or confirmation mismatch")
+    args={"s":uuid.UUID(snapshot["source_id"]),"l":snapshot["legacy_user"],"u":uid,"h":report["sha256"],"p":canonical(snapshot).decode()}
+    # INSERT conflict handling makes simultaneous exact retries idempotent.
+    inserted=c.execute(text("""INSERT INTO gb_private.legacy_imports(source_id,legacy_user,owner_id,snapshot_hash,payload)
+        VALUES(:s,:l,:u,:h,CAST(:p AS jsonb))
+        ON CONFLICT(source_id,legacy_user) DO NOTHING RETURNING source_id"""),args).scalar()
+    stored=c.execute(text("""SELECT snapshot_hash,payload FROM gb_private.legacy_imports
+        WHERE source_id=:s AND legacy_user=:l AND owner_id=:u"""),args).mappings().first()
+    if stored is None or stored["snapshot_hash"]!=report["sha256"] or canonical(stored["payload"])!=canonical(snapshot):
+        raise ValueError("Existing snapshot differs or mapping conflict; no overwrite")
+    return dict(report,state="imported" if inserted is not None else "already_imported")
+
+
+def apply_snapshot(auth,snapshot,expected):
+    if not isinstance(expected,str) or expected!=plan(snapshot)["sha256"]:
+        raise ValueError("Snapshot changed or confirmation mismatch")
     # Offline operator explicitly maps a legacy ID to an existing active user.
-    # No user-supplied UUID is accepted by any HTTP route.
     with auth.identity.transaction() as i:
-        uid=i.execute(text("SELECT uid FROM gb_identity.users WHERE username=:n AND active FOR SHARE"),{"n":snapshot["target_username"]}).scalar()
-        if uid is None:raise ValueError("Target account unavailable")
-        args={"s":uuid.UUID(snapshot["source_id"]),"l":snapshot["legacy_user"],"u":uid,"h":report["sha256"],"p":canonical(snapshot).decode()}
+        uid=resolve_owner(i,snapshot["target_username"])
         try:
             with auth.workspaces.workspace(uid) as c:
-                existing=c.execute(text("SELECT snapshot_hash,payload FROM gb_private.legacy_imports WHERE source_id=:s AND legacy_user=:l"),args).mappings().first()
-                if existing:
-                    if existing["snapshot_hash"]!=report["sha256"] or canonical(existing["payload"])!=canonical(snapshot):
-                        raise ValueError("Existing snapshot differs; no overwrite")
-                    report["state"]="already_imported"
-                else:
-                    c.execute(text("""INSERT INTO gb_private.legacy_imports(source_id,legacy_user,owner_id,snapshot_hash,payload)
-                        VALUES(:s,:l,:u,:h,CAST(:p AS jsonb))"""),args)
-                    stored=c.execute(text("SELECT snapshot_hash,payload FROM gb_private.legacy_imports WHERE source_id=:s AND legacy_user=:l"),args).mappings().one()
-                    if stored["snapshot_hash"]!=report["sha256"] or canonical(stored["payload"])!=canonical(snapshot):
-                        raise RuntimeError("Import reconciliation failed")
-                    report["state"]="imported"
+                return write_snapshot(c,uid,snapshot,expected)
         except IntegrityError:
             raise ValueError("Source mapping or snapshot conflict; no changes applied") from None
-    return report
+
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)

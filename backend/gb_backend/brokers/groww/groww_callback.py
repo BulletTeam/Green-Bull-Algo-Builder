@@ -70,9 +70,15 @@ class GrowwCallbackInbox:
                 raise RuntimeError(self.error)
             if self.closed or cancel.is_set():return None
             rows,received=self.pending.popleft()
-            if not 0<=self.clock()-received<=self.max_age_ns:
+            elapsed=self.clock()-received
+            now=self.wall_clock()
+            # Queue freshness alone is insufficient: a broker snapshot may
+            # already have consumed most of its freshness budget at receipt.
+            if (not 0<=elapsed<=self.max_age_ns
+                    or any(not 0<=now-row['broker_time_ms']<=self.adapter.max_age_ms for row in rows)):
                 self.error='callback_stale_batch'
                 self.pending.clear()
+                self.cv.notify_all()
                 raise RuntimeError(self.error)
             return rows,received
 

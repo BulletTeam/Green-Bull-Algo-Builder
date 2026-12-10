@@ -2,6 +2,7 @@
 import argparse
 import csv
 import datetime as dt
+from decimal import Decimal, InvalidOperation
 import hashlib
 import io
 import json
@@ -49,6 +50,63 @@ def lookup(rows,exchange,segment,symbol):
     matches=[r for r in rows.values() if (r["exchange"],r["segment"],r["trading_symbol"])==(exchange,segment,symbol)]
     if len(matches)!=1:raise NeoError("missing_or_ambiguous_symbol")
     return dict(matches[0])
+
+
+def contract_evidence(rows,*,exchange,exchange_token,groww_symbol,trading_symbol,underlying_symbol,
+                      underlying_token,expiry,strike,option_type,as_of):
+    """Exact option identity and contract metadata from a parsed public catalog.
+
+    This is catalog evidence only. No catalog date, account entitlement, market
+    depth or execution permission can be established from the CSV alone.
+    """
+    if (exchange not in ("NSE","BSE") or option_type not in ("CE","PE")
+            or type(as_of) is not dt.date or not isinstance(expiry,str)
+            or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}",expiry)
+            or any(not isinstance(x,str) or not re.fullmatch(r"[0-9]{1,20}",x)
+                   for x in (exchange_token,underlying_token))
+            or any(not isinstance(x,str) or not 1<=len(x)<=128
+                   for x in (groww_symbol,trading_symbol,underlying_symbol))):
+        raise NeoError("invalid_contract_identity")
+    try:expiration=dt.date.fromisoformat(expiry)
+    except ValueError:raise NeoError("invalid_contract_identity") from None
+    if expiration<as_of:raise NeoError("expired_contract")
+    def number(value):
+        if not isinstance(value,str) or not re.fullmatch(r"[0-9]{1,12}(?:\.[0-9]{1,6})?",value):
+            raise NeoError("contract_metadata_unavailable")
+        try:n=Decimal(value)
+        except InvalidOperation:raise NeoError("contract_metadata_unavailable") from None
+        if n<=0:raise NeoError("contract_metadata_unavailable")
+        return n
+    desired=number(strike)
+    if not isinstance(rows,dict):raise NeoError("catalog_unavailable")
+    row=rows.get(groww_symbol)
+    expected={"exchange":exchange,"segment":"FNO","exchange_token":exchange_token,
+              "groww_symbol":groww_symbol,"trading_symbol":trading_symbol,
+              "instrument_type":option_type,"underlying_symbol_raw":underlying_symbol,
+              "underlying_exchange_token_raw":underlying_token,"expiry_date_raw":expiry}
+    if not isinstance(row,dict) or any(row.get(k)!=v for k,v in expected.items()):
+        raise NeoError("contract_identity_mismatch")
+    if number(row.get("strike_price_raw"))!=desired:raise NeoError("contract_identity_mismatch")
+    spot=[r for r in rows.values() if isinstance(r,dict) and
+          (r.get("exchange"),r.get("segment"),r.get("exchange_token"))==(exchange,"CASH",underlying_token)]
+    if len(spot)!=1 or spot[0].get("trading_symbol")!=underlying_symbol:
+        raise NeoError("underlying_identity_unverified")
+    lot=number(row.get("lot_size_raw"));tick=number(row.get("tick_size_raw"))
+    freeze=number(row.get("freeze_quantity_raw"))
+    if lot!=lot.to_integral_value() or freeze!=freeze.to_integral_value() or freeze<lot or freeze>10**9:
+        raise NeoError("contract_metadata_unavailable")
+    def flag(key):
+        value=row.get(key+"_raw")
+        if isinstance(value,str) and value.lower() in ("true","false"):
+            return value.lower()=="true"
+        return None
+    return dict(source="groww_public_csv",exchange=exchange,segment="FNO",
+        exchange_token=exchange_token,groww_symbol=groww_symbol,trading_symbol=trading_symbol,
+        expiry=expiry,strike=format(desired,"f"),option_type=option_type,
+        lot_size=int(lot),tick_size=format(tick,"f"),freeze_quantity=int(freeze),
+        buy_allowed=flag("buy_allowed"),sell_allowed=flag("sell_allowed"),is_reserved=flag("is_reserved"),
+        master_date_verified=False,account_entitlement_verified=False,execution_eligible=False,
+        live_orders_enabled=False)
 
 def download(session):
     try:

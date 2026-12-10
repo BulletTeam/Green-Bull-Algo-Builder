@@ -1,5 +1,5 @@
 """Paired circular block resampling of completed walk-forward test periods."""
-from decimal import Decimal as D, localcontext
+from decimal import Context, Decimal as D, ROUND_HALF_EVEN, localcontext
 from random import Random
 
 MIN_PERIODS = 30
@@ -7,13 +7,18 @@ MAX_PERIODS = 190
 PATHS = 500
 BLOCK = 3
 SEED = 2026
+CALC_CONTEXT = Context(prec=50, rounding=ROUND_HALF_EVEN, Emin=-9999, Emax=9999)
 
 
 def simulate(pairs):
     """Pairs are exact net rule/benchmark growth factors, not rounded returns."""
-    n = len(pairs)
-    if n > MAX_PERIODS or any(not isinstance(v,D) or not v.is_finite() or v<=0 for p in pairs for v in p):
+    if not isinstance(pairs,(list,tuple)) or len(pairs)>MAX_PERIODS:
         raise ValueError('invalid bootstrap sample')
+    if any(not isinstance(p,(list,tuple)) or len(p)!=2 or
+           any(not isinstance(v,D) or not v.is_finite() or v<=0 for v in p) for p in pairs):
+        raise ValueError('invalid bootstrap factor pair')
+    pairs=tuple(tuple(p) for p in pairs)
+    n=len(pairs)
     result = dict(status='insufficient_sample', sample_periods=n, minimum_periods=MIN_PERIODS,
                   paths=PATHS, block_periods=BLOCK, seed=SEED, metrics=None,
                   limitations=['Paired circular block resampling of historical test factors only.',
@@ -22,11 +27,15 @@ def simulate(pairs):
                                'Endpoint drawdown only; short samples and fixed block length limit reliability.'])
     if n < MIN_PERIODS:
         return result
+    # Bound multiplication before Decimal traps or impractical exponents can
+    # escape the report. Input over this envelope is not a usable scenario.
+    if any(abs(v.adjusted())>40 or len(v.as_tuple().digits)>256 for pair in pairs for v in pair):
+        result['status']='magnitude_unavailable'
+        return result
     rng = Random(SEED)
     returns = []; excess = []; drawdowns = []
     losses = outperform = 0
-    with localcontext() as ctx:
-        ctx.prec = 50
+    with localcontext(CALC_CONTEXT):
         for _ in range(PATHS):
             rule = benchmark = peak = D(1)
             dd = D(0)

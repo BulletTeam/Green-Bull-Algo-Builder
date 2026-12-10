@@ -14,7 +14,7 @@ HTML = """
 </section>
 <form id="labForm"><label>Exchange<select id="labExchange"><option>NSE</option><option>BSE</option><option value="INDEX">Index-minute archive</option></select></label>
 <label>Catalog symbol<input id="labSymbol" required maxlength="40" autocapitalize="characters"></label>
-<label>Timeframe<select id="labTimeframe"><option value="daily">Daily</option><option value="weekly">Completed weeks</option></select></label>
+<label>Timeframe<select id="labTimeframe"><option value="daily">1D</option><option value="weekly">1W</option><option value="monthly">1M</option></select></label>
 <label>Observations<select id="labWindow"><option>20</option><option>60</option><option selected>120</option></select></label>
 <button>Run research</button></form><p id="labIndexHint" hidden>Index archive keys: N50, BN, FIN, SEN. The window covers calendar days ending at the last stored session.</p><p id="labStatus" role="status"></p>
 <div id="labChart"></div><output id="labCursor"></output><section id="labXray" aria-label="Market X-Ray" hidden></section><div id="labPanels"></div>
@@ -237,9 +237,9 @@ const scanIndicator=v=>({indicator:v,params:Object.fromEntries(Object.entries(SC
 const SCAN_MATH=[['add','+'],['subtract','−'],['multiply','×'],['divide','÷']];
 const SCAN_OPS=[['gt','>'],['gte','≥'],['lt','<'],['lte','≤'],['eq','='],['cross_above','Crosses above'],['cross_below','Crosses below']];
 let scanRevision=0,scanLibraryRev=0,scanPage=null,scanSaved=null,scanBusy=false;
-let scanHistory=null,scanHistoryRev=0,scanPageRequest=null,scanHistoryRequest=null;
+let scanHistory=null,scanHistoryRev=0,scanPageRequest=null,scanHistoryRequest=null,scanHistoryBusy=false;
 function clearScanHistory(){
- scanHistoryRev++;scanHistoryRequest=null;$('scanHistoryEvidence').disabled=true;
+ scanHistoryRev++;scanHistoryRequest=null;scanHistoryBusy=false;$('scanHistoryEvidence').disabled=true;$('scanRun').disabled=scanBusy;
  if(scanHistory?.days.includes(scanPage)){$('scanXLSX').disabled=true;$('scanEvidence').disabled=true;scanPage=null;$('scanResults').replaceChildren();$('scanStatus').textContent='';$('scanCSV').disabled=true;$('scanNext').disabled=true;}
  scanHistory=null;$('scanHistoryRun').disabled=false;$('scanHistoryNext').disabled=true;$('scanHistoryNextDates').disabled=true;$('scanHistoryDay').replaceChildren();$('scanHistorySummary').replaceChildren();$('scanHistoryStatus').textContent='';
 }
@@ -345,7 +345,7 @@ function renderScanResults(){
  const wrap=node('div','');wrap.className='scan-results-wrap';wrap.append(table);host.append(wrap);
 }
 async function runScan(after=null){
- if(scanBusy||$('workspace').hidden)return;
+ if(scanBusy||scanHistoryBusy||$('workspace').hidden)return;
  const request=after&&scanPageRequest?scanPageRequest:{criteria:scanSaved?null:scanCriteria(),scan_id:scanSaved};
  const previousHash=after?scanPage?.criteria_sha256:null;
  clearScanHistory();scanPageRequest=null;$('scanXLSX').disabled=true;$('scanEvidence').disabled=true;
@@ -376,12 +376,12 @@ function showScanHistoryDay(){
  $('scanStatus').textContent='Historical cutoff '+page.cutoff_day+' · '+page.counts.match+' matched · '+page.counts.unknown+' unknown · '+page.scanned+' scanned. Matched cutoff observations: '+c.matched_on_cutoff+'; older matches: '+c.matched_older+'; no observations: '+c.unavailable+'. Not trades or verified new signals.'+(page.missing_catalog_symbols.length?' Missing catalog: '+page.missing_catalog_symbols.join(', '):'');renderScanResults();
 }
 async function runScanHistory(after=null,windowStart=null){
- if($('workspace').hidden||scanBusy)return;
+ if($('workspace').hidden||scanBusy||scanHistoryBusy)return;
  const start=windowStart||$('scanHistoryStart').value,end=$('scanHistoryEnd').value;
- if(!start||!end){$('scanHistoryStatus').textContent='Select both historical cutoff dates.';return;}
+ if(!start||!end||start>end){$('scanHistoryStatus').textContent='Select an ordered historical date range.';return;}
  const continuing=!!(after||windowStart),request=continuing&&scanHistoryRequest?scanHistoryRequest:{criteria:scanSaved?null:scanCriteria(),scan_id:scanSaved};
  const previousHash=continuing?scanHistory?.criteria_sha256:null;
- const gen=epoch,rev=++scanHistoryRev;scanHistory=null;scanHistoryRequest=null;scanPage=null;scanPageRequest=null;$('scanXLSX').disabled=true;$('scanEvidence').disabled=true;$('scanHistoryEvidence').disabled=true;$('scanResults').replaceChildren();$('scanCSV').disabled=true;$('scanNext').disabled=true;
+ const gen=epoch,rev=++scanHistoryRev;scanHistoryBusy=true;$('scanRun').disabled=true;scanHistory=null;scanHistoryRequest=null;scanPage=null;scanPageRequest=null;$('scanXLSX').disabled=true;$('scanEvidence').disabled=true;$('scanHistoryEvidence').disabled=true;$('scanResults').replaceChildren();$('scanCSV').disabled=true;$('scanNext').disabled=true;
  $('scanHistoryRun').disabled=true;$('scanHistoryNext').disabled=true;$('scanHistoryNextDates').disabled=true;$('scanHistoryDay').replaceChildren();$('scanHistorySummary').replaceChildren();$('scanHistoryStatus').textContent='Evaluating historical cutoff snapshots…';
  try{
   const r=await api('/api/workspace/scans/history',{...request,after,start,end});
@@ -395,7 +395,7 @@ async function runScanHistory(after=null,windowStart=null){
   $('scanHistoryStatus').textContent='Window '+r.window_start+' to '+r.window_end+' · requested end '+r.range_end+'. '+r.method;
   $('scanHistoryNext').disabled=!r.next;$('scanHistoryNextDates').disabled=!r.next_start;showScanHistoryDay();
  }catch(e){if(gen===epoch&&rev===scanHistoryRev)$('scanHistoryStatus').textContent=e.message;}
- finally{if(gen===epoch&&rev===scanHistoryRev)$('scanHistoryRun').disabled=false;}
+ finally{if(gen===epoch&&rev===scanHistoryRev){scanHistoryBusy=false;$('scanRun').disabled=scanBusy;$('scanHistoryRun').disabled=false;}}
 }
 $('scanHistoryRun').onclick=()=>runScanHistory();$('scanHistoryNext').onclick=()=>{if(scanHistory?.next)runScanHistory(scanHistory.next,scanHistory.window_start);};$('scanHistoryNextDates').onclick=()=>{if(scanHistory?.next_start)runScanHistory(null,scanHistory.next_start);};$('scanHistoryDay').onchange=showScanHistoryDay;
 $('scanHistoryStart').onchange=$('scanHistoryEnd').onchange=clearScanHistory;
@@ -472,15 +472,22 @@ $('scanXLSX').onclick=()=>{
 $('scanEvidence').onclick=()=>{if(scanPage)scanDownloadBlob('greenbull-scan-evidence.json',new Blob([JSON.stringify(scanPage,null,2)],{type:'application/json'}));};
 $('scanHistoryEvidence').onclick=()=>{if(scanHistory)scanDownloadBlob('greenbull-scan-history.json',new Blob([JSON.stringify(scanHistory,null,2)],{type:'application/json'}));};
 renderScanFilters();renderScanColumns();
+function labWindowControls(){
+ const minute=$('labTimeframe').value==='intraday';
+ const choices=minute?[5,10,20]:[20,60,120];
+ $('labWindow').replaceChildren(...choices.map(n=>new Option(n,n)));
+ $('labWindow').value=minute?'5':'120';
+}
 function labSourceControls(){
  const index=$('labExchange').value==='INDEX';
  $('labIndexHint').hidden=!index;
- const options=(id,choices)=>$(id).replaceChildren(...choices.map(([label,value])=>new Option(label,value)));
- options('labTimeframe',index?[['1 minute','intraday']]:[['Daily','daily'],['Completed weeks','weekly']]);
- options('labWindow',index?[[5,5],[10,10],[20,20]]:[[20,20],[60,60],[120,120]]);
- $('labWindow').value=index?'5':'120';
+ const choices=DESK_CALENDAR_FRAMES.map(([value,label])=>new Option(label,value));
+ if(index)choices.unshift(new Option('1 minute','intraday'));
+ $('labTimeframe').replaceChildren(...choices);
+ labWindowControls();
 }
 $('labExchange').onchange=()=>{clearLab();labSourceControls();};
+$('labTimeframe').onchange=()=>{clearLab();labWindowControls();};
 function renderDistributionEvidence(host,d){
  labTable(host,['Lower (%)','Upper (%)','Count','Frequency (%)','Wilson low (%)','Wilson high (%)'],d.bins.map(x=>[x.lower??'−∞',x.upper??'+∞',x.count,x.frequency_pct,x.wilson_low_pct,x.wilson_high_pct]));
  if(!d.calibration){host.append(node('p','Calibration unavailable for this older saved snapshot.'));return;}
@@ -520,6 +527,17 @@ function renderLab(r){
   const time=labPanel('Time & Cycle','Observed one-minute open-to-close returns grouped into half-hour IST buckets. Each observed minute counts once. The candle chart uses up to 480 stored minutes, with local timeframe switching. Calendar completeness and original provider identity are unverified. Multiple comparisons and uneven samples limit inference.');
   time.open=true;
   labTable(time,['Bucket (IST)','Sample','Mean (%)','Minimum (%)','Maximum (%)'],r.buckets.map(b=>[b.start,b.count,b.mean_pct,b.min_pct,b.max_pct]));
+  const cycle=r.cycle_evidence;
+  if(cycle){
+   time.append(node('p',cycle.method));
+   labTable(time,['Calendar basis','Bucket IST','Sessions','Sample','Mean %','Median %','Std dev %','Known volume','Missing volume','Reported volume'],
+    cycle.buckets.map(x=>[x.calendar,x.start,x.sessions,x.count,x.mean_pct,x.median_pct,x.std_pct,x.known_volume,x.missing_volume,x.observed_volume]));
+   labTable(time,['Calendar basis','Contiguous minutes','Pairs','Mean %','Median %','Std dev %','Positive','Negative'],
+    cycle.horizons.map(x=>[x.calendar,x.lag_minutes,x.count,x.mean_pct,x.median_pct,x.std_pct,x.positive,x.negative]));
+   labTable(time,['Observed day','Calendar basis','Observed minutes','Reviewed expected','Missing'],
+    cycle.coverage.map(x=>[x.day,x.calendar,x.observations,x.expected_minutes,x.missing_minutes]));
+   time.append(node('p',cycle.excluded_minutes+' observations outside reviewed or nominal spans; not used in cycle calculations.'));
+  }
   const replay=r.stress_replay;
   if(replay){
    const stress=labPanel('Historical price stress replay','Archive only · observed 1/5 minute bucket returns, nominal session, warning 0.75%, critical 1.50%. Gaps are unavailable for the affected window; source coverage unverified. Not a live alert or protection action.');
@@ -528,12 +546,25 @@ function renderLab(r){
   }
   return;
  }
+ if(r.exchange==='INDEX'){
+  const host=$('labChart'),count=r.chart_periods?.length??0;host.replaceChildren();
+  $('labStatus').textContent=[r.symbol,r.source,r.timeframe,count+' verified stored periods','Not live'].join(' · ');
+  $('labCursor').textContent=count?'Completed regular reviewed archive only · no live instrument or contract mapping.':'No verified completed periods for this stored index.';
+  if(!count)return;
+  const plot=node('div','');host.append(plot);labStoredRenderer=new DeskCandleChart(plot);
+  labStoredRenderer.updateStored(r,r.timeframe);
+  const t=labPanel('Period-matched historical research','Uses the latest contiguous verified periods only. Incomplete periods, option contracts, and the current period are not used.');
+  t.open=true;
+  labTable(t,['Measure','Value'],Object.entries(r.technical??{}));
+  return;
+ }
  const quality=r.quality, id=r.instrument;
  $('labStatus').textContent=[r.exchange+' '+r.symbol,id?.isin??r.status.replaceAll('_',' '),
    r.source.replaceAll('_',' '),r.timeframe,quality.observations+' observations',
    quality.first_day&&quality.first_day+' to '+quality.last_day,
    quality.calendar_age_days!==null&&quality.calendar_age_days+' days since last observation'].filter(x=>x!==null&&x!==false).join(' · ');
  if(!id)return;
+ if(r.period_quality&&!r.bars.length)$('labCursor').textContent='No verified completed periods for this instrument.';
  renderChartXray(r);
  const t=r.technical;
  const trend=labPanel('Technical & Trend Genesis','Support and resistance use the previous 20 observed lows and highs. The closing price tests that range. SMA uses closing prices and Wilder RSI uses 14 changes. The 90-observation trend fits log closes by least squares.');
@@ -541,21 +572,24 @@ function renderLab(r){
   ['Prior support',t.prior20_low],['Prior resistance',t.prior20_high],['Closing breakout',t.breakout],
   ['5-observation momentum (%)',t.change_5_observations_pct],['SMA 20',t.sma20],['SMA 50',t.sma50],['RSI 14',t.rsi14],
   ['Log trend slope (% per observation)',t.trend90_log_slope_pct],['Log trend R²',t.trend90_r2]]);
+ renderTrendGenesis(trend,r.trend_genesis);
  const financial=labPanel('Fundamental & Financial','Latest stored value for each metric and reporting frequency. Period end, acquisition and publication can differ. Provider-native statement units are shown only when known.');
  if(!r.financial.length)financial.append(node('p','No stored financial or ownership facts for this instrument.'));
  labTable(financial,['Dataset','Metric','Value','Unit','Period','Published','Observed','Source','Revision'],r.financial.map(f=>[f.dataset,f.metric,f.value,f.unit,f.period,f.published_day,f.observed_at,f.source,f.version]));
+ renderFundamentalEvidence(financial,r.fundamental_evidence);
  const v=r.volume,liquidity=labPanel('Volume & Liquidity','Relative volume divides the latest 5-observation mean by the 50-observation mean. The profile assigns each bar’s reported volume to its closing-price bin. Trade-level volume at price, order flow and market depth are unavailable.');
  labTable(liquidity,['Measure','Value'],[['5/50 relative volume',v.volume_ratio5_50],['Mean close × volume (60)',v.mean_turnover_proxy60],
   ['Amihud proxy × 10⁹ (60)',v.amihud60_scaled],['Missing volume',v.missing],['Observed zero volume',v.zero]]);
  labTable(liquidity,['Lower price','Upper price','Known bars','Unknown bars','Observed volume'],v.profile.map(b=>[b.lower,b.upper,b.known,b.missing,b.volume]));
+ renderParticipationEvidence(liquidity,v);
  const time=labPanel('Time & Cycle','Buckets summarize observed open-to-close changes by weekday (daily) or month of the last observation (weekly). Return autocorrelation uses paired observation lags with at least 10 pairs. Gaps, short samples and multiple comparisons limit interpretation. For minute distributions, select the index-minute archive and its exact index key.');
- labTable(time,['Bucket','Sample','Mean change (%)'],r.time.seasonality.map(b=>[b.bucket,b.count,b.mean_pct]));
- labTable(time,['Lag','Pairs','Correlation'],r.time.periodicity.map(b=>[b.lag,b.pairs,b.correlation]));
+ renderCycleEvidence(time,r.time);
  const vol=r.volatility,dist=vol.distribution;
  const regime=labPanel('Volatility & Regime','Realized volatility uses the sample deviation of 20 observed returns. Expansion uses the mean true-range ratio over 10 and 50 observations. Regime and rolling log-volatility percentiles require 120 observations. Contract-matched implied volatility is unavailable.');
  labTable(regime,['Measure','Value'],[['Realized volatility per observation (%)',vol.realized20_pct],
   ['Range expansion / contraction (10/50)',vol.range_ratio10_50],['Regime',vol.regime],
   ['Rolling log-volatility median (%)',dist?.log_vol_median_pct],['Rolling log-volatility P70 (%)',dist?.log_vol_p70_pct]]);
+ renderRegimeEvidence(regime,vol);
  const fusion=labPanel('Master Research Fusion','Independent readings from the selected observations and the latest available financial facts. Sample windows and filing dates differ. Session coverage and corporate actions are unverified.');
  fusion.open=true;
  const e=r.fusion.evidence;
@@ -565,6 +599,7 @@ function renderLab(r){
  fusion.append(node('p',r.fusion.available+' of 5 readings available · '+r.fusion.seasonal_samples+' seasonality observations.'));
  if(r.fusion.regime)fusion.append(node('p','Historical regime: '+r.fusion.regime));
  if(r.fusion.financial_datasets.length)fusion.append(node('p','Financial coverage: '+r.fusion.financial_datasets.join(', ')));
+ renderFusionEvidence(fusion,r.fusion);
  renderEvidence(r);
 }
 $('labForm').oninput=()=>clearLab();

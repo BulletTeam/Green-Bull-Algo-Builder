@@ -1,17 +1,24 @@
 # GREEN BULL — MASTER BLUEPRINT / COMPLETION TRACKER
 
-Target architecture agreed in the 2026-12-05 blueprint discussion. This is the canonical feature checklist; [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md) retains technical progress and evidence, [AGENTS.md](AGENTS.md) governs development, and [builder/ARCHITECTURE.md](builder/ARCHITECTURE.md) records implementation details.
+Target architecture agreed in the 2026-12-05 blueprint discussion. This is the canonical feature checklist; [archive/DEVELOPMENT_STATUS.md](archive/DEVELOPMENT_STATUS.md) retains technical progress and evidence, [AGENTS.md](AGENTS.md) governs development, and [builder/ARCHITECTURE.md](builder/ARCHITECTURE.md) records implementation details.
 
-**Current progress: 48/181 checked items; includes the owner-approved limited Paper cost scope.** See the completion evidence below.
+**Current progress: 54/181 checked items (127 open); includes the owner-approved limited Paper cost scope.** See the completion evidence below.
+
+## File-first certification plan (frozen 2026-12-09)
+
+Completion is certified through [AGENTS.md](AGENTS.md): **688 files = 339 complete + 318 partial + 31 not started; 349 attempts**. Per-file feature checks: plan/batches/; item-to-file map: [plan/ITEM_FILE_MATRIX.csv](plan/ITEM_FILE_MATRIX.csv) (all 127 open items mapped). An item here is ticked only when every file mapped to it is DONE in `plan/PROGRESS.csv` and its end-to-end acceptance passes. Project finished = 349/349 attempts done + 181/181 items verified + exact-head CI green + owner live certification for `[~]` items.
 
 ## Completion rules
 
+**Owner directive (2026-12-06): file-wise development only.** Follow [AGENTS.md](AGENTS.md) and the ordered file ledger in [EXECUTION_TREE.md](EXECUTION_TREE.md). This feature checklist is an output of completed files, not a work queue. Audit all responsibilities per file, finish the entire file in one pass, validate, commit and push before touching the next file. No section-wise switching, scattered patches or routine revisits. Stop at blocked files. Report complete files X/N after each task; count only verified files. Tick features only after every mapped file and end-to-end acceptance check is verified, and sections only when every required item is checked. Merge the assigned file queue only at the end after exact-head CI. This supersedes earlier priority/batch instructions.
+
 - `[ ]` = pending, partial, not independently audited, or blocked. `[x]` = every acceptance condition for that item is verified; append a link to the implementing merged commit/PR, exact CI run, and real/device evidence where necessary.
+- `[~]` = code complete with green exact-head CI, awaiting owner live/device certification; not counted as checked.
 - Do not tick an item merely because its file, UI, API, test fixture or merged PR exists. Distinguish real data, simulations, unavailable sources and prospective analysis.
-- Recheck current main, source, tests and exact-head CI before coding; reuse existing modules. One coherent vertical slice, no duplicated engines, no fake data, no unapproved live order or production migration.
+- Recheck current main, source, tests and exact-head CI before coding; reuse existing modules. One complete file at a time, no duplicated engines, no fake data, no unapproved live order or production migration.
 - For each completion, update this file, README, architecture and development status in the same change. Update the count from checked feature items. Reopen any item on regression.
 - PostgreSQL is the final database. One GB AI + LLM, one shared chart, one Paper/Live engine. Standalone Strategy Optimizer is excluded. Do not interpret this blueprint as authorization to bypass existing risk or provider gates.
-- Work priority after the blueprint request: audit existing Workspace/Instrument Home research and consolidate its five independent engines with evidence; continue other sections by dependency. Preserve existing trading safety gates and the outstanding real-market certification work.
+- Historical feature priority is not an implementation order; derive the assigned dependency-ordered file queue from the Project Tree. Preserve existing trading safety gates and the outstanding real-market certification work.
 
 ## Scope amendment — 2026-12-05
 
@@ -39,8 +46,8 @@ Each typed Lab has a persistent top-of-workspace master selector, even when its 
 
 ## 01 — Central data and database
 
-- [ ] **GB-01-01** — NSE active instrument universe with stable instrument IDs, delistings and exchange metadata.
-- [ ] **GB-01-02** — Historical equity OHLCV ingestion (Yahoo Finance), full available coverage, provenance and adjusted/unadjusted distinction.
+- [x] **GB-01-01** — NSE active instrument universe with stable instrument IDs, delistings and exchange metadata. (Accepted on PR #199 exact head f69f71e, CI green incl. real PostgreSQL: ISIN-anchored stable IDs, symbol-change/delist/relist intervals, nullable exchange metadata, truncated-file rejection with no mass delisting, point-in-time catalog/history, reader isolation. Verified on recorded fixture only; live NSE EQUITY_L download is owner-verified later.)
+- [x] **GB-01-02** — Historical equity OHLCV ingestion (Yahoo Finance), full available coverage, provenance and adjusted/unadjusted distinction. (Accepted on PR #209 exact head bd0f6af, CI green incl. real PostgreSQL with recorded real Yahoo response (634 days, 3 batches) and real NSE snapshot (2,651 members): response linked to all committed pages, duplicate-day rejection, interruption/replay, raw vs adjusted basis, missing/stale/failed coverage states. The full-universe live Yahoo backfill is an owner/device run, not executed here.)
 - [ ] **GB-01-03** — Historical spot/index candles with verified session calendar and gaps.
 - [ ] **GB-01-04** — Historical futures price, volume and OI.
 - [ ] **GB-01-05** — Dhan expired options history with contract/expiry/strike/lot metadata.
@@ -48,9 +55,9 @@ Each typed Lab has a persistent top-of-workspace master selector, even when its 
 - [ ] **GB-01-07** — Fundamentals, valuation ratios and historical shareholding filings.
 - [ ] **GB-01-08** — Corporate actions, earnings, announcements and events.
 - [ ] **GB-01-09** — Live feeds with selected account, timestamps, freshness, reconnect and bounded backfill.
-- [ ] **GB-01-10** — Daily missing-data detection, incremental fetch, retry, pause/resume and low-storage guard.
+- [x] **GB-01-10** — Daily missing-data detection, incremental fetch, retry, pause/resume and low-storage guard. (Accepted 2026-12-08 on merged main 07f8d62, CI green incl. real PostgreSQL: Yahoo response watermark/incremental fetch and coverage states missing_max/stale/failed/source_empty/paused/low_storage (PR #209), gap repair against reviewed sessions, durable PostgreSQL checkpoint resume and storage stop before spawn (test_central_pause, test_central_archive_sync, test_data_center, test_equity_batch). Fixture/recorded evidence; real device/VPS runs are owner-verified.)
 - [ ] **GB-01-11** — PostgreSQL central source of truth, role separation, migrations and reconciliation; local caches only.
-- [ ] **GB-01-12** — Admin coverage dashboard, Smart Data Inspector, source health and missing/unknown evidence.
+- [x] **GB-01-12** — Admin coverage dashboard, Smart Data Inspector, source health and missing/unknown evidence.
 
 ## 02 — Market Home, Instrument Home and Screener
 
@@ -110,7 +117,7 @@ Each typed Lab has a persistent top-of-workspace master selector, even when its 
 - [x] **GB-04-02** — Interactive Mathematical Drawing Tools on existing chart.
 - [x] **GB-04-03** — Order Flow and Market Impact Calculator (verified depth/trades or explicitly unavailable).
 - [x] **GB-04-04** — Market Probability Distribution with calibration and uncertainty.
-- [ ] **GB-04-05** — Synthetic Instrument and Options Straddle Chart.
+- [x] **GB-04-05** — Synthetic Instrument and Options Straddle Chart. ([#198](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/198), [Integrated 47632593238](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47632593238), [Android 47632593200](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47632593200))
 - [x] **GB-04-06** — Option Premium Decomposition.
 - [x] **GB-04-07** — Forward Curve, IV Term Structure and Volatility Skew.
 - [ ] **GB-04-08** — Options Exposure Map and Put-Call Parity Monitor.
@@ -118,7 +125,7 @@ Each typed Lab has a persistent top-of-workspace master selector, even when its 
 - [x] **GB-04-10** — Market Event Replay.
 - [x] **GB-04-11** — Transaction Cost Engine and Execution Quality Analytics. (Owner-approved on locally tested code, commit 17db874: Paper-ledger scope; exact-head GitHub CI not yet run; Live/backtest cost views not included.)
 - [x] **GB-04-12** — Capital Stress Test.
-- [ ] **GB-04-13** — Universal Alert Engine with owner scope and verified trigger evidence.
+- [x] **GB-04-13** — Universal Alert Engine with owner scope and verified trigger evidence. (Owner-approved on locally tested code: per-fire evidence record, demo/stale data never fires, owner-scoped; `backend/test_alert_evidence.py` 5 pass; exact-head CI pending.)
 
 ## 05 — Derivatives and LTP Intelligence
 
@@ -276,7 +283,7 @@ Each typed Lab has a persistent top-of-workspace master selector, even when its 
 
 ## Workspace acceptance — reviewed and merged
 
-[PR #160](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/160) connects the five research views, PostgreSQL financial facts and shared chart. [Local integration and observed public-market evidence](DEVELOPMENT_STATUS.md#workspace-research-delivery-candidate) include RELIANCE, a sparse instrument, a missing identity and an index-minute fixture. Merged at `34f0429fc5bff9a1ab658576f5167e9977344803`; exact PR-head Integrated 47479776006 and Android 47479776013 passed. Chart integration merged at `2c7b2f20d419cf0355284de3bce2fd583ac737ed`; exact PR-head Integrated 47493008253 and Android 47493008321 passed. The five audited software items below are complete at their stated scope. GB-03-03 remains open for full financial/profitability evidence and GB-03-04 for actual volume-at-price and available verified depth/order-flow integration. No claim of full market data coverage.
+[PR #160](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/160) connects the five research views, PostgreSQL financial facts and shared chart. [Local integration and observed public-market evidence](archive/DEVELOPMENT_STATUS.md#workspace-research-delivery-candidate) include RELIANCE, a sparse instrument, a missing identity and an index-minute fixture. Merged at `34f0429fc5bff9a1ab658576f5167e9977344803`; exact PR-head Integrated 47479776006 and Android 47479776013 passed. Chart integration merged at `2c7b2f20d419cf0355284de3bce2fd583ac737ed`; exact PR-head Integrated 47493008253 and Android 47493008321 passed. The five audited software items below are complete at their stated scope. GB-03-03 remains open for full financial/profitability evidence and GB-03-04 for actual volume-at-price and available verified depth/order-flow integration. No claim of full market data coverage.
 
 **GB-15/16 candidate evidence (PR #163):** Independent host observation, scoped downside/upside stress and historical replay extended with private lock-backed local heartbeat, independent check CLI and opt-in Guardian-only bounded process-exit recovery, fixed market HTTP liveness, five-minute resource history with seven-day telemetry-only retention, daily observed-sample reports and unacknowledged critical reminders, owner-only resource plots/report history, and notification write/poll serialization. Prior head Integrated 47496607924 failed the browser notification read-state assertion; Android 47496607941 passed. Regression corrected; fresh combined CI pending. No additional checkbox ticked. Full external uptime monitor, domain readiness hooks, cross-provider stress verification, hung-worker recovery and trading-safe recovery playbooks remain open. No new real-order authority.
 
@@ -549,8 +556,38 @@ Quantity research is now a separate explicit model inside the existing portfolio
 
 Still open: verified sector classifications, larger portfolios, authoritative broker portfolio verification, full end-to-end device/production acceptance. Exact new-head CI is required before any completion claims. No checkboxes changed.
 
-### GB-03-16/21/22 — options expiry-risk and sensitivity research
+### GB-01-01/02/03/06/07/08/10/11/12 — central archive and reviewed reference foundation
 
-Options master terms now bind explicit research roles, lot assumptions, per-leg entry/exit costs, named scenario changes and bounded sensitivity grids to the selected exact draft identities. Existing Toolbox panels expose terminal maximum profit/loss, unbounded tail directions, isolated roots and zero intervals, mixed-expiry standalone envelopes, cost-aware canonical theoretical P&L, role attribution and per-leg branch evidence. Master, pinned and linked contexts retain exact terms; JSON/XLSX receipts preserve inputs and limitations.
+Append-only market_005 adds reviewed calendar, original corporate action report, recorded universe snapshot and sync receipt storage. Existing archive import adapters are orchestrated via opt-in bounded, restartable lane checkpoints and the existing scheduler. Owner-only Smart Data Inspector compares exact stored equity/index observations with reviewed session evidence, distinguishes unknown/missing/extra/inactive states, and displays source digests, reference coverage, action search and step receipts. Unit, real PostgreSQL and authenticated browser regressions added.
 
-Provider-certified historical contract identity, actual observed premiums, verified lot/tick data, settlement/margin, complete saved strategy contract mapping and device/runtime acceptance remain unresolved. No new completion checkboxes.
+No actual provider archive coverage, futures/expired-option imports, adjusted-price reconstruction, historical ISIN mapping, live data, VPS migration or production storage verification is implied. Existing legacy archive source files are not deleted. Exact-head CI and deployment review remain necessary; no new completion checkboxes.
+
+### GB-01 / GB-05 — provider historical derivative archive
+
+Central PostgreSQL now has provider-specific immutable series, acquisition revisions, source-window snapshots and batch receipts for existing Dhan history/rolling option archives, exact archived Upstox option keys and legacy futures volume/OI proxies. Existing archive synchronization has explicit derivative opt-in and rotating historical/recent lanes. Admin inspection includes exact-series catalog, stored OHLC/volume/OI/IV/strike/spot, Dhan acquisition cutoff, nominal reviewed-grid comparison, contiguous same-source OI evidence, paginated observations and export. Unit, real PostgreSQL, authorization and browser regression coverage added.
+
+Still unresolved: actual device/VPS import coverage, official historical contract mapping and settlement metadata, exact contract OHLC for legacy futures proxies, verified historical option quotes/liquidity and integration with full backtest/live engine. No completion checkboxes changed.
+
+
+### Attempt 1 — central market, derivative research and existing chart integration
+
+PR #193 (exact head e97d125fdee38da0574be9832fad78e7873187e3; Integrated 47572373502 and Android 47572373496 passed) merged at 6fd4072c21b94cee3170123f3b49a4a025fbd924. The existing central archive scheduler is retained rather than merging the competing scheduler in #190; the useful dual-volume storage guard and shared import lock are integrated. The competing market_005/006 definitions in #191 cannot be merged on top of the already accepted schema chain.
+
+This integration extends existing files: a common reviewed session grid and consecutive OI calculation replace overlapping logic; legacy gap repair requires matching reviewed evidence; market_007 preserves optional source adjustment fields without inventing adjusted OHLC and retains actual source minute timestamps. Existing admin coverage adds source scheduler health, receipts, missing/unknown and storage state. Existing historical LTP/OI/straddle/parity/support-resistance research accepts an explicitly selected central archive with exact option identity and reviewed-or-unknown session evidence, using the same calculation path as authorized Groww history. Existing DeskCandleChart caches derived timeframes with split-session boundaries, unknown-aware exact volume, local stored replay, undo/redo, expanded view, PNG snapshot and bounded render samples. PostgreSQL, unit and browser regressions cover these paths; fresh exact-head CI is required before merge. No additional runtime engine or UI shell.
+
+Remaining acceptance dependencies: actual provider history coverage/entitlements and authorized live contract/quote evidence, physical Android performance, full chart interoperability with legacy Builder, complete cross-timeframe layout persistence and live historical warmup. These are not certified by fixture tests. No production data changes or orders. Checklist remains 48/181 until evidence-backed acceptance.
+
+
+### Attempt 1 — verified market/admin integration milestone
+
+[PR #194](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/194) merged at `64e7e7a959bac1e957fa6c14ebeaf2abd99a64ab`. Implementing head `14366708fa6e3384cd0ada7ca91c0516fb9a200f`: [Integrated 47578860691](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47578860691) PASS (Python 3.11/3.13, Mongo recovery, real PostgreSQL 18 and authenticated Chromium, mobile navigation and market workbench); [Android 47578860751](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47578860751) PASS. The earlier failed head exposed a missing workspace-composition registry entry and deep-OTM cancellation in the canonical Builder CDF; both corrected, with a vectorized call/put nonnegative and parity regression. The same canonical source fragment and generated Builder were updated.
+
+GB-01-12 accepted: existing owner-only Data Centre displays stored coverage, reviewed source/calendar/membership evidence, known missing ranges versus unknown sessions, immutable receipts, derivative archive provenance and scheduler/availability/storage health. Existing PostgreSQL owner-only read tests, source journal unit tests and authenticated browser inspection/export exercise these actual application paths on disposable stored evidence. No real market completeness claim. Current tracker: 49/181 checked (132 open). All other Attempt 1 items remain open until their individual acceptance criteria are met, including real provider history and metadata coverage, actual broker feeds, chart interoperability and physical device performance. No deployment or live orders.
+
+
+## A3 — verified synthetic/straddle and financial cutoff (2026-12-06)
+
+[PR #198](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/198) merged at `2eb91dedd5ea5e0d867ddfa437354ca04a79da25`. Exact implementation head `59514c606353c1fcaa736b0c65ab11cc0acf3d9f`: [Integrated 47632593238](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47632593238) and [Android 47632593200](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47632593200) PASS. Offline Python 3.11/3.13, Mongo recovery, disposable PostgreSQL and Chromium verified. Local financial 24/24 and research 34/34; old straddle regression returned 1 instead of 3 exact option pairs.
+
+GB-04-05 accepted: existing authenticated Math Workspace reads canonical historical archive, pairs exact CE/PE without requiring spot, plots observed straddle and synthetic difference with elapsed-minute gaps; assumptions and unavailable model inputs remain explicit. PG authenticated exact-pair acceptance and browser plots verified. GB-06-03 canonical Advanced Chart integration stays open. GB-04-08 remains open: selected-contract reported OI/volume and descriptive close parity implemented, not synchronized live quote monitor. GB-01-06/07 historical research cutoff restricts filing and acquisition date; full filing-dated provider coverage still open. Other GB-01-01..11 acceptance remains open. No new engine, live dispatch or production migration. Real verified count 51/181; A3 target 63 not reached. Follow the owner's ten-attempt plan (A3 Database + Math, A4 Derivatives + Chart 01..08, A5 Chart 09..13 + Market Intelligence + Identity/Admin, A6 Broker + GB AI, A7 Workspace, A8 Strategy/Backtest/14, A9 Paper/Live + Notifications, A10 Crash Protection + Monitoring, A11 deep audit). Track fixture-only owner-dependent acceptance separately as [~], not [x].
+

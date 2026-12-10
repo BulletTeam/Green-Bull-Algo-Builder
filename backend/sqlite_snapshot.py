@@ -62,7 +62,7 @@ def check_database(path):
 
 
 def create(source, destination, timeout=300):
-    if not 1 <= timeout <= 3600:
+    if type(timeout) is not int or not 1 <= timeout <= 3600:
         raise ValueError("Invalid backup timeout")
     source = regular(Path(source).expanduser().absolute()).resolve()
     destination = Path(destination).expanduser().absolute()
@@ -101,19 +101,67 @@ def create(source, destination, timeout=300):
     return report
 
 
+def _manifest_object(pairs):
+    report = {}
+    for key, value in pairs:
+        if key in report:
+            raise ValueError("Duplicate backup manifest field")
+        report[key] = value
+    return report
+
+
+def _private_reader(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_mode & 0o077 or info.st_nlink != 1):
+            raise PermissionError("Unsafe snapshot descriptor")
+        return os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _identity(info):
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def _unchanged(path, descriptor, expected):
+    if (_identity(os.fstat(descriptor.fileno())) != expected
+            or _identity(path.lstat()) != expected):
+        raise ValueError("Snapshot evidence changed during verification")
+
+
 def verify(destination):
     destination = private_folder(destination)
     manifest = regular(destination / "manifest.json", private=True)
     target = regular(destination / "snapshot.db", private=True)
-    if manifest.stat().st_size > 4096:
-        raise ValueError("Invalid manifest size")
-    report = json.loads(manifest.read_text(encoding="utf-8"))
-    actual = {"version": 1, "bytes": target.stat().st_size, "sha256": digest(target)}
-    if report != actual:
-        raise ValueError("Backup manifest mismatch")
-    check_database(target)
+    with _private_reader(manifest) as metadata, _private_reader(target) as snapshot:
+        manifest_id = _identity(os.fstat(metadata.fileno()))
+        snapshot_id = _identity(os.fstat(snapshot.fileno()))
+        raw = metadata.read(4097)
+        if len(raw) > 4096:
+            raise ValueError("Invalid manifest size")
+        report = json.loads(raw.decode("utf-8"), object_pairs_hook=_manifest_object)
+        if (not isinstance(report, dict) or set(report) != {"version", "bytes", "sha256"}
+                or type(report["version"]) is not int or report["version"] != 1
+                or type(report["bytes"]) is not int or report["bytes"] <= 0
+                or not isinstance(report["sha256"], str) or len(report["sha256"]) != 64
+                or any(c not in "0123456789abcdef" for c in report["sha256"])):
+            raise ValueError("Invalid backup manifest")
+        h = hashlib.sha256()
+        for chunk in iter(lambda: snapshot.read(1024 * 1024), b""):
+            h.update(chunk)
+        actual = {"version": 1, "bytes": snapshot_id[2], "sha256": h.hexdigest()}
+        if report != actual:
+            raise ValueError("Backup manifest mismatch")
+        _unchanged(manifest, metadata, manifest_id)
+        _unchanged(target, snapshot, snapshot_id)
+        check_database(target)
+        _unchanged(target, snapshot, snapshot_id)
+        _unchanged(manifest, metadata, manifest_id)
     return actual
-
 
 def rehearse(destination, scratch_parent):
     """Restore a verified byte-for-byte copy into a fresh disposable directory."""

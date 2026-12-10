@@ -43,6 +43,23 @@ class PrivateBuilderTests(unittest.TestCase):
             self.assertEqual(self.call(bob, "/api/app/status", cookie=cookie_a)[0], 401)
             self.assertEqual(self.call(alice, "/api/app/status", cookie=cookie_b)[0], 401)
             self.assertIn(b'/_session', self.call(alice, "/", cookie=cookie_a)[2])
+            self.assertIn(b'data-private-builder="true"', self.call(alice, "/", cookie=cookie_a)[2])
+            chart_route="/api/chart/stream?symbol=N50&feed=db&tf=1&days=1&signals=0"
+            for host,cookie,foreign in ((alice,cookie_a,cookie_b),(bob,cookie_b,cookie_a)):
+                self.assertEqual(self.call(host,chart_route)[0],401)
+                self.assertEqual(self.call(host,chart_route,cookie=foreign)[0],401)
+            route = "/api/strategy/mapped-session"
+            draft = json.dumps(dict(instrument="FUTSTK", segment="NSE_FNO", security_id="13",
+                                    interval=1, day="2025-01-02", settings={"cases":[{}]})).encode()
+            self.assertEqual(self.call(alice, route, body=draft)[0], 401)
+            self.assertEqual(self.call(alice, route, body=draft, cookie=cookie_b)[0], 401)
+            with sqlite3.connect(self.root/"alice"/"market"/"gb_dhan.db") as db:
+                db.execute("CREATE TABLE series(id TEXT PRIMARY KEY, endpoint TEXT, spec TEXT)")
+            for host, cookie, state in ((alice,cookie_a,"unmapped"),(bob,cookie_b,"archive_unavailable")):
+                code, _, data = self.call(host, route, body=draft, cookie=cookie)
+                self.assertEqual(code, 200, data)
+                self.assertEqual(json.loads(data)["state"],state)
+
             for host, cookie in ((alice, cookie_a), (bob, cookie_b)):
                 code, _, data = self.call(host, "/api/app/status", cookie=cookie)
                 self.assertEqual(code, 200, data)
