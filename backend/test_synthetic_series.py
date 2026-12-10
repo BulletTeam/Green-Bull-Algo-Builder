@@ -61,3 +61,26 @@ class SyntheticSeriesTests(unittest.TestCase):
             ctx.rounding = ROUND_DOWN
             ctx.traps[Inexact] = True
             self.assertEqual(build_synthetic_series("ratio", legs), baseline)
+
+    def test_recorded_closes_keep_gaps_and_late_acquisition_after_replay(self):
+        import gzip
+        import json
+        from datetime import date, datetime
+        from pathlib import Path
+
+        with gzip.open(Path(__file__).parent / "fixtures/gb_01_02/AADHARHFC.NS.json.gz", "rt") as src:
+            rows = json.load(src)["rows"][:3]
+        def series(field, index):
+            points = [{
+                "ts": (date.fromisoformat(row[1]) - date(1970, 1, 1)).days * 86400,
+                "close": str(row[index]), "observed_at": int(datetime.fromisoformat(row[-1]).timestamp())
+            } for row in rows]
+            return dict(series_id="AADHARHFC.NS:" + field, source="yahoo", currency="INR",
+                        interval_seconds=86400, bars=points)
+        raw, adjusted = series("raw", 6), series("adjusted", 8)
+        removed = adjusted["bars"].pop(1)
+        result = build_synthetic_series("ratio", [raw, adjusted])
+        self.assertEqual([p["ts"] for p in result["points"]], [raw["bars"][i]["ts"] for i in (0, 2)])
+        self.assertEqual(result["gaps"], [{"ts":removed["ts"], "missing":[adjusted["series_id"]]}])
+        self.assertEqual(result["points"][0]["observed_at"], [raw["bars"][0]["observed_at"]]*2)
+        self.assertEqual(result["state"], "partial")
