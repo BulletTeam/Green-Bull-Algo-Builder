@@ -39,4 +39,43 @@ class StrategyLibraryIntegrityTests(unittest.TestCase):
             library.verify_saved_revision(bad)
 
 
+    def test_paper_selection_pins_owner_identity_and_revision(self):
+        from unittest.mock import patch
+        from gb_backend.strategy.pg_paper_start import selected_template
+        owner,sid=uuid4(),str(uuid4())
+        digest=self.row["revision_hash"]
+        selected={k:v for k,v in self.row.items() if k!="revision_hash"}
+        selected["strategy_id"]=sid
+        with patch("gb_backend.strategy.pg_paper_start.own_selected",return_value=selected) as read:
+            for args in ((str(owner),sid,sid,digest),(owner,str(uuid4()),sid,digest),
+                         (owner,sid,sid,"A"*64),(owner,"invalid","invalid",digest)):
+                with self.assertRaises(Denied):selected_template(object(),*args)
+            read.assert_not_called()
+            connection=object()
+            result=selected_template(connection,owner,sid,sid,digest)
+            read.assert_called_once_with(connection,owner,sid,sid,digest)
+            result["settings"]["general"]["lots"]=99
+            self.assertEqual(selected["settings"]["general"]["lots"],2)
+            read.return_value=dict(selected,strategy_id=str(uuid4()))
+            with self.assertRaises(Denied):selected_template(connection,owner,sid,sid,digest)
+            changed=deepcopy(selected);changed["settings"]["general"]["lots"]=3
+            read.return_value=changed
+            with self.assertRaises(Denied):selected_template(connection,owner,sid,sid,digest)
+
+    def test_owner_scan_selection_returns_an_independent_revision_snapshot(self):
+        from unittest.mock import patch
+
+        owner,sid=uuid4(),str(uuid4())
+        record=dict(self.row,strategy_id=sid)
+        original=deepcopy(record['settings'])
+        with patch.object(library,'_q') as query:
+            query.return_value.mappings.return_value.first.return_value=record
+            selected=library.own_selected(object(),owner,sid,sid,record['revision_hash'])
+            self.assertEqual(selected['settings'],original)
+            selected['settings']['general']['lots']=9
+            selected['settings']['cases'].append({'fixture':True})
+            self.assertEqual(record['settings'],original)
+            next_selected=library.own_selected(object(),owner,sid,sid,record['revision_hash'])
+            self.assertEqual(next_selected['settings'],original)
+
 if __name__=="__main__":unittest.main()

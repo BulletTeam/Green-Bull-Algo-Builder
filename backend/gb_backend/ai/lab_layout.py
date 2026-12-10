@@ -98,14 +98,35 @@ TOOL_METADATA={
     "event_replay":("Market Event Replay","Financial research"),
     "transaction_cost":("Transaction Cost & Execution Quality","Execution research"),
 }
+# Required inputs describe the existing adapter contract, not live availability.
+# A registered tool still requires authenticated source authorization and a
+# consumer that can supply the indicated evidence.
+def _requirements(tool):
+    if tool=="notes":return ["explicit_authorized_references"]
+    if tool=="sheet":return ["explicit_authorized_cells"]
+    if tool=="strategy":return ["authorized_strategy_revision"]
+    if tool in ("payoff","greeks","premium","vol_scenario","time_scenario","exposure","parity","surface","scenario"):
+        return ["compatible_selection","explicit_model_assumptions"]
+    if tool in ("strikes","depth","straddle_chart","historical_options","oi_timeflow","option_levels"):
+        return ["exact_contract_identity","authorized_derivative_evidence"]
+    if tool in ("timeline","replay","workbench","research_export"):
+        return ["selected_authorized_evidence"]
+    return ["compatible_selection","authorized_observations"]
+
+
 def tool_registry():
-    return {key:dict(title=TOOL_METADATA[key][0],category=TOOL_METADATA[key][1],
+    return {key:dict(required_inputs=_requirements(key),
+                    availability="conditional_on_authorized_inputs",
+                    context_binding="explicit_reference" if key in ("notes","sheet") else "lab_or_override",title=TOOL_METADATA[key][0],category=TOOL_METADATA[key][1],
                     kinds=list(kinds),permission="authenticated_owner",execution_eligible=False,
                     freshness="stored observations or explicit model assumptions",
-                    max_instances_per_lab=8) for key,kinds in TOOLS.items()}
+                    max_instances_per_lab=8, max_panels_per_lab=8) for key,kinds in TOOLS.items()}
 
 def ident(value):
-    if not isinstance(value,str) or str(uuid.UUID(value))!=value:raise ValueError("invalid layout id")
+    if not isinstance(value,str) or len(value)!=36:raise ValueError("invalid layout id")
+    try: normalized=str(uuid.UUID(value))
+    except ValueError:raise ValueError("invalid layout id") from None
+    if normalized!=value:raise ValueError("invalid layout id")
     return value
 
 def label(value,limit):
@@ -116,7 +137,9 @@ def member(row):
     if not isinstance(row,dict) or set(row)!={"exchange","symbol","weight"}:raise ValueError("invalid member")
     if row["exchange"] not in ("NSE","BSE") or not isinstance(row["symbol"],str) or not re.fullmatch(r"[A-Z0-9][A-Z0-9&._-]{0,39}",row["symbol"]):
         raise ValueError("invalid instrument")
-    try:w=Decimal(str(row["weight"]))
+    raw=row["weight"]
+    if type(raw) not in (str,int,float,Decimal) or len(str(raw))>32:raise ValueError("invalid weight")
+    try:w=Decimal(str(raw))
     except InvalidOperation:raise ValueError("invalid weight") from None
     if not w.is_finite() or not Decimal("0.01")<=w<=100 or w.as_tuple().exponent < -2:raise ValueError("invalid weight")
     return dict(exchange=row["exchange"],symbol=row["symbol"],weight=format(w,"f"))
@@ -133,7 +156,7 @@ def selection(kind,rows,strategy):
             ident(strategy["strategy_id"])
             if not isinstance(strategy["snapshot_hash"],str) or not re.fullmatch("[a-f0-9]{64}",strategy["snapshot_hash"]):raise ValueError("invalid revision")
     elif strategy is not None:raise ValueError("invalid strategy context")
-    return members,strategy
+    return members,dict(strategy) if strategy is not None else None
 
 def benchmark_selection(kind,value):
     if value is None:return None
@@ -172,7 +195,7 @@ def strategy_references(layout):
                 key=(strategy["strategy_id"],strategy["snapshot_hash"])
                 if key not in seen:
                     seen.add(key)
-                    yield strategy
+                    yield dict(strategy)
 
 def validate(layout):
     if not isinstance(layout,dict) or set(layout)!={"active","labs"} or not isinstance(layout["labs"],list) or not 1<=len(layout["labs"])<=4:raise ValueError("invalid layout")
@@ -197,12 +220,12 @@ def validate(layout):
         for p in lab["panels"]:
             if not isinstance(p,dict) or set(p)-{"cells","context","collapsed","notebook","sheet_pins","sheet_name","branches","group_id","height"}!={"id","tool","wide","note"}:raise ValueError("invalid tool")
             pid=ident(p["id"]);tool=p["tool"]
-            if pid in pids or tool not in TOOLS or lab["kind"] not in TOOLS[tool] or type(p["wide"]) is not bool or not isinstance(p["note"],str) or len(p["note"])>1000 or (tool!="notes" and p["note"]):raise ValueError("invalid panel state")
+            if pid in pids or not isinstance(tool,str) or tool not in TOOLS or lab["kind"] not in TOOLS[tool] or type(p["wide"]) is not bool or not isinstance(p["note"],str) or len(p["note"])>1000 or (tool!="notes" and p["note"]):raise ValueError("invalid panel state")
+            item=dict(p)
             if "cells" in p:
                 from .research_sheet import validate_cells
                 if tool!="sheet":raise ValueError("invalid sheet scope")
-                validate_cells(p["cells"])
-            item=dict(p)
+                item["cells"]=validate_cells(p["cells"])
             from .research_artifacts import notebook,report_ids,branches
             for field,allowed,validator in (("notebook","notes",notebook),("sheet_pins","sheet",report_ids),("sheet_name","sheet",lambda v:label(v,60)),("branches","scenario",branches)):
                 if field in p:
@@ -232,17 +255,32 @@ def validate(layout):
             from .lab_analytics import validate_draft
             item["draft"]=validate_draft(lab["draft"])
         result.append(item)
-    if layout["active"] not in seen:raise ValueError("invalid active lab")
+    if ident(layout["active"]) not in seen:raise ValueError("invalid active lab")
     return dict(active=layout["active"],labs=result)
+
+def _portfolio_histories(members,results):
+    """Exact selected histories; preserve the internal close-only adapter."""
+    from .portfolio_book import validated_close_history
+    if not isinstance(results,list) or len(members)!=len(results):
+        raise ValueError("portfolio evidence mismatch")
+    histories=[]
+    for member,result in zip(members,results):
+        if not isinstance(result,dict):raise ValueError("invalid portfolio evidence")
+        scoped=dict(exchange=member["exchange"],symbol=member["symbol"])
+        scoped.update(result)
+        histories.append(validated_close_history(scoped,member))
+    return histories
+
 
 def portfolio(members,results):
     """Fixed initial research weights, no rebalance; common exact observation dates only."""
+    members,_=selection("portfolio",members,None)
+    histories=_portfolio_histories(members,results)
     with localcontext() as ctx:
         ctx.prec=40
         total=sum(Decimal(m["weight"]) for m in members)
         if not total:return dict(allocation=[],series=[],return_pct=None,drawdown_pct=None,common_days=0)
         allocation=[dict(exchange=m["exchange"],symbol=m["symbol"],weight_pct=format(100*Decimal(m["weight"])/total,".4f")) for m in members]
-        histories=[{r["day"]:Decimal(r["close"]) for r in d["bars"]} for d in results]
         days=sorted(set.intersection(*(set(h) for h in histories))) if histories else []
         if len(days)<2:return dict(allocation=allocation,series=[],return_pct=None,drawdown_pct=None,common_days=len(days))
         first=days[0];peak=Decimal(100);drawdown=Decimal(0);series=[]

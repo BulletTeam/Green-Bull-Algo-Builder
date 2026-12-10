@@ -65,6 +65,26 @@ class MigrationPreflightTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             preflight(self.ab, self.ab, "old_a", self.sid, "alice")
 
+    def test_duplicate_verified_backup_bytes_are_refused_across_roles(self):
+        from shutil import copytree
+        clone=self.root/"same-content-different-folder"
+        copytree(self.ab,clone)
+        self.assertEqual(verify(clone),verify(self.ab))
+        with self.assertRaisesRegex(ValueError,"Separate source snapshots required"):
+            preflight(self.ab,clone,"old_a",self.sid,"alice")
+
+    def test_cli_checks_confirmed_digest_before_opening_runtime_vault(self):
+        import io
+        from contextlib import redirect_stderr
+        from unittest.mock import patch
+        from migration_preflight import main
+        argv=["--apply","--confirm-dev","--expected-sha256","0"*64,
+              "--app-backup",str(self.ab),"--paper-backup",str(self.pb),
+              "--legacy-user","old_a","--source-id",self.sid,"--target-username","alice"]
+        with patch("pg_identity.from_vault") as vault,redirect_stderr(io.StringIO()):
+            self.assertEqual(main(argv),1)
+        vault.assert_not_called()
+
     def test_reviewed_digest_binds_exact_owner_and_source(self):
         inputs=(self.ab,self.pb,"old_a",self.sid,"alice")
         report=self.run_plan()
@@ -132,3 +152,20 @@ class MigrationPreflightTests(unittest.TestCase):
             f.write(b"tampered")
         with self.assertRaises(ValueError):
             self.run_plan()
+
+    def test_apply_rechecks_reviewed_backup_before_opening_transaction(self):
+        from copy import deepcopy
+        from unittest.mock import Mock, patch
+
+        inputs=(self.ab,self.pb,"old_a",self.sid,"alice")
+        report=self.run_plan()
+        checked=report["snapshot_manifests"]
+        changed=deepcopy(checked)
+        changed["paper"]["sha256"]="f"*64
+        auth=Mock()
+        auth.identity.transaction.side_effect=AssertionError("opened a transaction against changed evidence")
+        with patch("migration_preflight.verify_sources",side_effect=[checked,checked,changed]) as verify_all:
+            with self.assertRaisesRegex(ValueError,"Snapshot changed before coordinated apply"):
+                apply(auth,*inputs,report["sha256"],confirm_dev=True)
+        self.assertEqual(verify_all.call_count,3)
+        auth.identity.transaction.assert_not_called()

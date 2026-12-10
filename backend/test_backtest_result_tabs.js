@@ -1,0 +1,11 @@
+'use strict';
+const fs=require('node:fs'),vm=require('node:vm'),path=require('node:path'),assert=require('node:assert/strict');
+const ctx=vm.createContext({});
+vm.runInContext(fs.readFileSync(path.join(__dirname,'../builder/ui/js/31_results_tabs.js'),'utf8'),ctx);
+const target=vm.runInContext('backtestResultPanel',ctx);
+assert.equal(target({dataset:{resultPanel:'ov'},tagName:'SECTION'},'tr'),'ov');
+assert.equal(target({dataset:{resultPanel:'evil'},tagName:'DIV'},'st'),'st');
+assert.equal(target({tagName:'H3',textContent:'Daily Trade Details · প্রতিদিনের ট্রেড'},'ov'),'tr');
+assert.equal(target({tagName:'H3',textContent:'MAE / MFE · Historical excursion evidence'},'ov'),'rk');
+assert.equal(target({tagName:'H3',textContent:'Historical report'},'ov'),'bk');
+console.log('Backtest result section routing PASS');

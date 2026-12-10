@@ -105,3 +105,41 @@ class ResearchEvidenceTests(TestCase):
         out=relationships(a,b)["relative_strength"][0]
         self.assertEqual(out["relative_pct"],"-100.0000")
         self.assertGreater(Decimal(out["reverse_relative_pct"]),0)
+
+    def test_xray_and_relationships_reject_ambiguous_observations(self):
+        from gb_backend.ai.research_evidence import chart_xray
+        sample=rows(20)
+        for invalid in (sample[::-1],sample+[sample[-1]],
+                        [dict(sample[0],day="20250101")],[dict(sample[0],close="0")],
+                        [dict(sample[0],close="NaN")],rows(121)):
+            with self.subTest(invalid=invalid[:1]),self.assertRaises(ValueError):
+                relationships(invalid,sample)
+            with self.assertRaises(ValueError):chart_xray(invalid)
+        with self.assertRaises(ValueError):chart_xray([dict(sample[0],volume="-1")])
+        with self.assertRaises(ValueError):evidence([dict(sample[0],low="200")],[])
+        close_only=[dict(day=r["day"],close=r["close"]) for r in sample]
+        self.assertEqual(relationships(close_only,sample)["correlation"],"1.0000")
+
+    def test_evidence_limitations_are_independent(self):
+        before=evidence(rows(2),[])
+        before["limitations"].append("tampered")
+        self.assertNotIn("tampered",evidence(rows(2),[])["limitations"])
+
+    def test_replay_never_counts_duplicate_or_backdated_returns_as_calibration(self):
+        from gb_backend.ai.research_evidence import distribution,dna_validation
+
+        source=rows(61)
+        prefix=source[:51]
+        first=dna_validation(prefix)
+        extended=dna_validation(source)
+        self.assertGreater(first["samples"],0)
+        self.assertEqual(extended["folds"][:first["samples"]],first["folds"])
+        self.assertEqual(distribution(prefix)["samples"],len(prefix)-1)
+        self.assertFalse(distribution(source)["calibrated"])
+        for label,malformed in (
+                ("repeated revision",prefix[:25]+[dict(prefix[24],close="999")]+prefix[25:]),
+                ("out of order",prefix[:25]+prefix[25:27][::-1]+prefix[27:]),
+                ("invalid day label",prefix[:-1]+[dict(prefix[-1],day="2025-02-30")])):
+            for method in (distribution,dna_validation):
+                with self.subTest(label=label,method=method.__name__),self.assertRaises(ValueError):
+                    method(malformed)

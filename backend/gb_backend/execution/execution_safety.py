@@ -1,5 +1,73 @@
 """Shared fail-closed configured order limits; no execution authority."""
-from decimal import Decimal
+from datetime import datetime
+from decimal import Decimal, InvalidOperation, localcontext
+
+
+def valid_contract_size(quantity, lot_size, *, freeze_quantity=None):
+    """Exact lot and independently observed provider freeze limit."""
+    return (type(quantity) is int and type(lot_size) is int
+            and 1 <= lot_size <= quantity <= 999999999 and quantity % lot_size == 0
+            and (freeze_quantity is None or type(freeze_quantity) is int
+                 and quantity <= freeze_quantity <= 999999999))
+
+
+def valid_contract_price(limit_price, tick_size):
+    """Reject off-grid prices instead of rounding them into an order."""
+    if (not isinstance(limit_price, Decimal) or not isinstance(tick_size, Decimal)
+            or not limit_price.is_finite() or not tick_size.is_finite()
+            or not 0 < limit_price <= Decimal("1e15") or not 0 < tick_size <= Decimal("1e15")):
+        return False
+    try:
+        with localcontext() as ctx:
+            ctx.prec=40
+            ctx.traps[InvalidOperation]=True
+            return limit_price % tick_size == 0
+    except InvalidOperation:
+        return False
+
+
+def stress_entry_boundary(policy, evidence, *, owner, account, instrument, sector, market, now, increasing):
+    """Provider-independent, never a mutation permit or a liquidation rule.
+
+    Caller supplies server-observed, owner-scoped evidence, never the browser
+    or an old alert. Missing feed evidence is separately labeled. Strict entry
+    protection only applies when an operator explicitly authorizes the policy.
+    """
+    if (not isinstance(now,datetime) or now.utcoffset() is None
+            or type(increasing) is not bool):
+        raise ValueError("invalid stress evaluation context")
+    p={} if policy is None else policy
+    if not isinstance(p,dict) or p.get("mode","alert_only") not in ("alert_only","block_new_orders"):
+        raise ValueError("invalid stress policy")
+    mode=p.get("mode","alert_only")
+    strict=mode=="block_new_orders" and p.get("authorized") is True and increasing
+    state="unavailable"
+    direction=None
+    age=None
+    if isinstance(evidence,dict) and evidence.get("verified") is True and evidence.get("owner")==owner and evidence.get("account")==account:
+        scopes={"market":market,"sector":sector,"instrument":instrument,"account":account}
+        expected=scopes.get(evidence.get("scope"))
+        if isinstance(expected,str) and expected and evidence.get("scope_key")==expected:
+            try:
+                stamp=datetime.fromisoformat(evidence["observed_at"])
+                freshness=(now-stamp).total_seconds() if stamp.utcoffset() is not None else -1
+                present=evidence.get("state")
+                move=evidence.get("direction")
+                if (0<=freshness<=300 and (present=="normal" and move is None
+                        or present in ("warning","critical") and move in ("up","down"))):
+                    state,direction,age=present,move,freshness
+            except (TypeError,ValueError,KeyError,OverflowError):
+                pass
+    blockers=[]
+    if strict:
+        if state=="critical":
+            blockers.append("stress_protection_block")
+        elif state=="unavailable":
+            blockers.append("stress_evidence_unavailable")
+    return dict(state=state,direction=direction,evidence_age_seconds=age,
+                action="block_new_orders" if blockers else "alert_only" if state in ("warning","critical") else "none",
+                blockers=blockers,execution_eligible=False,live_orders_enabled=False)
+
 
 def describe(row):
     return {"max_quantity":row["max_quantity"] if row else None,

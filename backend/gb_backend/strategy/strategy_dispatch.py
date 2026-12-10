@@ -27,6 +27,7 @@ class StrategyDispatch:
         if not callable(clock):raise ValueError('invalid dispatch clock')
         self.generation=None
         self.last_generation=0
+        self.last_received_ns=None
         self.closed=False
         self.lanes={k:dict(queue=deque(),pending=0,error=None,evaluated=0,discarded=0,
                           inflight=0,stale=0,thread=Thread(target=self._run,args=(k,v),daemon=True)) for k,v in handlers.items()}
@@ -47,6 +48,7 @@ class StrategyDispatch:
                 raise ValueError('invalid dispatch generation')
             self.generation=generation
             self.last_generation=generation
+            self.last_received_ns=None
 
     def invalidate(self,generation):
         with self.cv:
@@ -64,7 +66,13 @@ class StrategyDispatch:
         with self.cv:
             if self.closed or type(generation) is not int or generation!=self.generation:
                 raise ValueError('inactive dispatch generation')
+            regression=self.last_received_ns is not None and received_ns<self.last_received_ns
+            if not regression:self.last_received_ns=received_ns
             for lane in self.lanes.values():
+                if not lane['thread'].is_alive() and not lane['error']:
+                    lane['error']='strategy_worker_unavailable';self._clear(lane)
+                if regression and not lane['error']:
+                    lane['error']='strategy_receipt_regression';self._clear(lane)
                 if lane['error']:
                     lane['discarded']+=len(rows);continue
                 if snapshot is None or lane['pending']+len(rows)>self.max_rows or len(lane['queue'])>=self.max_batches:
@@ -85,8 +93,11 @@ class StrategyDispatch:
                     lane['error']='strategy_stale_receipt';lane['pending']-=len(rows);lane['discarded']+=len(rows);lane['stale']+=len(rows);self._clear(lane);continue
                 lane['inflight']=len(rows)
             error=None
+            fatal=False
             try:handler(deepcopy(rows))
-            except Exception:error='strategy_evaluation_failed'
+            except BaseException as exc:
+                fatal=not isinstance(exc,Exception)
+                error='strategy_worker_terminated' if fatal else 'strategy_evaluation_failed'
             with self.cv:
                 lane['pending']-=len(rows)
                 lane['inflight']=0
@@ -96,18 +107,20 @@ class StrategyDispatch:
                     lane['stale']+=len(rows)
                 # Do not let an invalidated generation's callback failure clear
                 # a newer generation's queue. No old result is counted.
-                if error and not self.closed and gen==self.generation:
+                if error and not self.closed and (gen==self.generation or fatal):
                     lane['error']=error;self._clear(lane)
                 if self.closed or gen!=self.generation or lane['error'] or error:
                     lane['discarded']+=len(rows)
                 else:lane['evaluated']+=len(rows)
+                if fatal:return
 
     def metrics(self):
         with self.cv:
             return {k:{'pending':v['pending'],'evaluated':v['evaluated'],'discarded':v['discarded'],
                        'error':v['error'],'worker_alive':v['thread'].is_alive(),'execution_eligible':False,
                        'inflight':v['inflight'],'queued_rows':v['pending']-v['inflight'],
-                       'stale':v['stale'],'generation':self.generation}
+                       'stale':v['stale'],'generation':self.generation,
+                       'last_received_ns':self.last_received_ns}
                     for k,v in self.lanes.items()}
 
     def close(self):

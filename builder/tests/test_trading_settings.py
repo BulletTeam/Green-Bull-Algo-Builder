@@ -30,6 +30,21 @@ class TradingSettingsTests(unittest.TestCase):
             with self.subTest(case=case),self.assertRaises(ValueError):
                 self.normalize(case)
 
+    def test_basket_leg_identity_and_risk_never_silently_default(self):
+        case=dict(legs=[gb.default_leg("SELL","CE"),gb.default_leg("BUY","PE","hedge")])
+        case["legs"][1]["exp"]="next"
+        normalized=self.normalize(case)["cases"][0]
+        self.assertEqual([x["exp"] for x in normalized["legs"]],["near","next"])
+        self.assertEqual([x["action"] for x in normalized["legs"]],["SELL","BUY"])
+        for diff in ({"opt":"bad"},{"lots":1.5},{"exp":"unknown"},{"action":"exit"},
+                     {"strike":{"mode":"delta","delta":2}},{"strike":{"mode":"offset","off":1.8}}):
+            with self.subTest(diff=diff),self.assertRaises(ValueError):
+                self.normalize(dict(legs=[case["legs"][0],dict(case["legs"][1],**diff)]))
+        for risk in ({"mtm_sl":float("nan")},{"reentry":2.5},{"adj_ratio":float("inf")}):
+            with self.subTest(risk=risk),self.assertRaises(ValueError):
+                self.normalize(dict(case,basket=risk))
+        with self.assertRaises(ValueError):self.normalize(case,capital=float("nan"))
+
     def test_group_roundtrip_and_existing_mapped_binding(self):
         rows=[dict(l='close',op='above',r='number',num=100,group_open=1),
               dict(l='close',op='below',r='number',num=120,join='OR',group_close=1)]

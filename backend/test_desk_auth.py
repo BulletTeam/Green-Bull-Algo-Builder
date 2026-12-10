@@ -133,6 +133,72 @@ class Tests(unittest.TestCase):
             self.assertEqual(c.get('/api/auth/me').status_code,403)
 
 
+    def test_optional_profile_and_notification_capabilities_fail_closed(self):
+        with self.client() as c:
+            p='/api/workspace/profile/sharing'
+            n='/api/workspace/notifications/preferences'
+            notice='/api/admin/announcements/create'
+            self.assertEqual(c.get(p).status_code,401)
+            self.assertEqual(c.get(n).status_code,401)
+            self.assertEqual(c.get('/api/admin/features').status_code,401)
+            self.assertEqual(c.post('/api/auth/login',json={'username':'owner','password':PW}).status_code,200)
+            self.assertEqual(c.get(p).json(),{'error':'profile_sharing_unavailable'})
+            self.assertEqual(c.get(n).json(),{'error':'notification_settings_unavailable'})
+            self.assertEqual(c.get(p).headers['cache-control'],'no-store')
+            caps=c.get('/api/admin/features').json()
+            self.assertEqual(caps['profile_sharing'],'schema_unavailable')
+            self.assertEqual(caps['android_delivery'],'unverified_device')
+            self.assertFalse(caps['execution_eligible'])
+            self.assertEqual(c.post(p+'/toggle',json={'enabled':True,'revision':0}).status_code,503)
+            self.assertEqual(c.post(p+'/toggle',json={'enabled':True,'revision':0},
+                                 headers={'Origin':'https://other.example'}).status_code,403)
+            for payload in [
+                {'recipient':'trader_a','categories':['private_chat'],'revision':0},
+                {'recipient':'trader_a','categories':['research','research'],'revision':0},
+                {'recipient':'trader_a','categories':['research'],'revision':True},
+                {'recipient':'trader_a','categories':['research'],'revision':0,'owner_id':self.owner['uid']},
+                {'recipient':'%_','categories':['research'],'revision':0},
+            ]:
+                self.assertEqual(c.post(p+'/grant',json=payload).status_code,400,payload)
+            self.assertEqual(c.post(notice,json={'message':'not delivered','severity':'info',
+                                             'expires_hours':None}).status_code,503)
+            trader=self.trader()
+            c.cookies.clear()
+            c.cookies.set(COOKIE,trader)
+            self.assertEqual(c.get('/api/admin/features').status_code,403)
+            self.assertEqual(c.post(notice,json={'message':'not delivered','severity':'info',
+                                             'expires_hours':None}).status_code,403)
+
+    def test_profile_route_uses_scoped_adapter_and_never_accepts_client_owner(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        core=self.auth
+        a=SimpleNamespace(me=core.me,login=core.login)
+        for name in ('notes','add_note','delete_note','deactivate','admin_users','reactivate',
+                     'imports','import_snapshot','holdings'):
+            setattr(a,name,Mock())
+        owner=self.owner['uid']
+        a.profile_sharing_state=Mock(side_effect=lambda token:{
+            'enabled':core.me(token)['uid']==owner,'revision':0,'grants':[]})
+        a.profile_sharing_search=Mock(return_value={'items':[]})
+        a.profile_sharing_toggle=Mock(return_value={'enabled':False,'revision':1})
+        a.profile_sharing_grant=Mock(return_value={'state':'granted','revision':1})
+        a.profile_sharing_revoke=Mock(return_value={'state':'revoked','revision':2})
+        c=TestClient(create_app(None,ORIGIN,auth=a),base_url=ORIGIN,headers={'Origin':ORIGIN})
+        p='/api/workspace/profile/sharing'
+        with c:
+            c.cookies.set(COOKIE,self.session)
+            self.assertIs(c.get(p).json()['enabled'],True)
+            self.assertEqual(c.post(p+'/search',json={'prefix':'TRADER'}).status_code,200)
+            a.profile_sharing_search.assert_called_once_with(self.session,{'prefix':'trader'})
+            grant={'recipient':'Trader_A','categories':['research'],'revision':0}
+            self.assertEqual(c.post(p+'/grant',json={**grant,'owner_id':owner}).status_code,400)
+            a.profile_sharing_grant.assert_not_called()
+            self.assertEqual(c.post(p+'/grant',json=grant).status_code,200)
+            a.profile_sharing_grant.assert_called_once_with(self.session,{**grant,'recipient':'trader_a'})
+            c.cookies.set(COOKIE,self.trader())
+            self.assertIs(c.get(p).json()['enabled'],False)
+
     def test_http_ambiguous_json_rejected(self):
         with self.client() as c:
             for payload in ('{"username":"owner","username":"other","password":"wrong"}',

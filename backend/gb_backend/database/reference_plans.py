@@ -151,16 +151,25 @@ def calendar_plan(path,first,last,*,today=None):
                 observations=observations)
 
 
+def _unique_action_fields(pairs):
+    obj={}
+    for key,value in pairs:
+        if key in obj:raise ValueError("duplicate action payload key")
+        obj[key]=value
+    return obj
+
+
 def action_row(report,event,url,observed,symbol,series,ex,record,purpose,tags,raw,*,now=None):
     hash_text(report);hash_text(event)
     url=checked_url(url,"NSE")
     observed=observation_stamp(observed,now)
-    if not SYMBOL.fullmatch(symbol or "") or not SERIES.fullmatch(series or ""):
+    if (not isinstance(symbol,str) or not SYMBOL.fullmatch(symbol)
+            or not isinstance(series,str) or not SERIES.fullmatch(series)):
         raise ValueError("invalid action identity")
     ex,record=checked_day(ex,True),checked_day(record,True)
-    strict_text(purpose,4096);strict_text(raw,16384)
+    strict_text(purpose,4096);strict_text(raw,16384);strict_text(tags,512)
     if sha256(raw.encode()).hexdigest()!=event:raise ValueError("action payload digest mismatch")
-    payload=json.loads(raw)
+    payload=json.loads(raw,object_pairs_hook=_unique_action_fields)
     if not isinstance(payload,dict) or not all(isinstance(v,str) for v in payload.values()):
         raise ValueError("invalid raw action payload")
     if (payload.get("SYMBOL"),payload.get("SERIES"),payload.get("PURPOSE"))!=(symbol,series,purpose):
@@ -191,6 +200,14 @@ def actions_plan(path,after=None,limit=500,*,now=None):
         if c.execute("""SELECT 1 FROM action_observations o LEFT JOIN action_reports r ON r.digest=o.report
             LEFT JOIN action_events e ON e.id=o.event WHERE r.digest IS NULL OR e.id IS NULL LIMIT 1""").fetchone():
             raise ValueError("orphan action observation")
+        # An inner join cannot distinguish a genuinely empty archive from a
+        # reviewed report whose links were lost. Check the declared count in
+        # the same read-only snapshot before publishing any remaining page.
+        if c.execute("""SELECT 1 FROM action_reports r WHERE r.digest>=?
+            AND (typeof(r.rows)<>'integer' OR r.rows<1 OR r.rows<>(
+                SELECT count(*) FROM action_observations o WHERE o.report=r.digest))
+            LIMIT 1""",(cursor[0],)).fetchone():
+            raise ValueError("action report row count mismatch")
         rows,next_page=rows[:limit],len(rows)>limit
         out=[action_row(*r,now=now) for r in rows]
     return dict(version=1,kind="actions",source="reviewed_sqlite_actions",scope=dict(after=after,limit=limit),
