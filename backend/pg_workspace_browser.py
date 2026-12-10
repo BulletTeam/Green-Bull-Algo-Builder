@@ -36,6 +36,66 @@ def _notification_preferences(page):
     return pane,prefs
 
 
+def _signed_in_strategy_builder(browser, origin):
+    """Drive the same origin and two genuine account sessions on real PG."""
+    with browser.new_context(ignore_https_errors=True,viewport={"width":390,"height":844},
+                             is_mobile=True,has_touch=True) as context, \
+         browser.new_context(ignore_https_errors=True) as other:
+        page=context.new_page()
+        errors=[]
+        page.on("pageerror",lambda exc:errors.append(str(exc)))
+        page.on("dialog",lambda dialog:dialog.accept())
+        page.goto(origin+"/strategy-builder")
+        expect(page.locator("#status")).to_contain_text("Workspace-এ ফিরে সাইন ইন করো।")
+        expect(page.locator("#builderEditor")).to_be_hidden()
+        for who, ctx in (("alice",context),("bob",other)):
+            login=ctx.request.post(origin+"/api/auth/login",headers={"Origin":origin},
+                                   data={"username":who,"password":"ci-fixture-password-123"})
+            assert login.ok,login.text()
+        page.goto(origin)
+        page.get_by_role("link",name="Strategy Builder",exact=True).click()
+        expect(page.locator("#builderPrincipal")).to_contain_text("alice")
+        page.locator("#builderName").fill("Browser test · two-leg")
+        page.locator("#builderInstrument").select_option("BN")
+        page.get_by_role("button",name="➕ লেগ যোগ করুন (মাল্টি-লেগ বানান)").click()
+        expect(page.locator("#t-build")).to_contain_text("লেগ 2:")
+        with page.expect_response(lambda r:r.url.endswith("/api/workspace/strategies/save")) as saved_request:
+            page.get_by_role("button",name="Save to Secure Library").click()
+        result=saved_request.value
+        assert result.ok,result.text()
+        saved=result.json()
+        assert saved["is_public"] is False and saved["instrument"]=="BN"
+        body={"strategy_id":saved["strategy_id"]}
+        other_library=other.request.get(origin+"/api/workspace/strategies").json()
+        assert all(row["strategy_id"]!=body["strategy_id"] for row in other_library["items"])
+        assert other.request.post(origin+"/api/workspace/strategies/export",headers={"Origin":origin},data=body).status==404
+        # A same-browser account switch may not save the previous account's draft.
+        foreign=other.request.post(origin+"/api/workspace/strategies/save",headers={"Origin":origin},
+                                   data=result.request.post_data_json)
+        assert foreign.status==401,foreign.text()
+        page.locator("#builderName").fill("Uncommitted edit")
+        page.locator("#builderLibrary").select_option(saved["strategy_id"])
+        page.get_by_role("button",name="Load into Builder").click()
+        expect(page.locator("#builderName")).to_have_value("Browser test · two-leg")
+        with page.expect_response(lambda r:r.url.endswith("/api/workspace/backtest/coverage")) as checked:
+            page.get_by_text("Backtest saved revision",exact=True).click()
+        assert checked.value.ok,checked.value.text()
+        assert checked.value.json()["snapshot_hash"]==saved["snapshot_hash"]
+        page.get_by_role("button",name="Payoff & Risk",exact=True).click()
+        date=page.get_by_label("Historical observation date")
+        date.fill("2002-01-02")
+        with page.expect_response(lambda r:r.url.endswith("/api/workspace/backtest/payoff")) as payoff:
+            page.get_by_role("button",name="Calculate from archive",exact=True).click()
+        assert payoff.value.ok,payoff.value.text()
+        report=payoff.value.json()
+        assert report["state"]=="unavailable" and report["preview"] is None
+        assert report["snapshot_hash"]==saved["snapshot_hash"] and not report["execution_eligible"]
+        assert page.evaluate("localStorage.getItem('ab_S2')===null")
+        assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+        assert not errors,errors
+    print("SIGNED-IN STRATEGY BUILDER PASS: same-origin editor, two legs, private save/reload, principal isolation",flush=True)
+
+
 def _workspace_chart_modes(browser,origin):
     from uuid import uuid4
 
@@ -659,9 +719,10 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#deskQuickContext")).to_have_text("Trading")
             assert len(observed_order_requests)==2 and all(r.endswith("/orders/preview") for r in observed_order_requests)
             page.remove_listener("request",watch_order_request)
-            expect(page.locator("#deskNavigation a")).to_have_count(11)
+            expect(page.locator('#deskNavigation a[href^="#"]')).to_have_count(11)
+            expect(page.locator('#deskNavigation a[href="/strategy-builder"]')).to_have_count(1)
             expect(page.locator("#deskPanels > .desk-panel")).to_have_count(11)
-            assert page.evaluate("Array.from(document.querySelectorAll('#deskNavigation a')).every(a=>document.querySelectorAll(a.getAttribute('href')).length===1)")
+            assert page.evaluate("Array.from(document.querySelectorAll('#deskNavigation a')).filter(a=>a.hash&&a.pathname===location.pathname).every(a=>document.querySelectorAll(a.getAttribute('href')).length===1)")
             assert page.evaluate("document.getElementById('brokerProfile').closest('.desk-panel').id")=="deskBrokers"
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             # The earlier real PostgreSQL workspace probe committed Alice's
@@ -1880,7 +1941,8 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#login button")).to_be_enabled(timeout=15000)
             expect(page.locator("#workspace h2").first).to_have_text("Trading workspace")
             expect(page.locator("#deskNavigation a").first).to_have_text("Trading")
-            expect(page.locator("#deskNavigation a")).to_have_count(11)
+            expect(page.locator('#deskNavigation a[href^="#"]')).to_have_count(11)
+            expect(page.locator('#deskNavigation a[href="/strategy-builder"]')).to_have_count(1)
             expect(page.locator("#deskNavigation #deskAdminOpen")).to_have_count(0)
             expect(page.locator("#admin")).to_be_hidden()
             expect(page.locator("#deskAdminOpen")).to_be_hidden()
@@ -2552,7 +2614,9 @@ def exercise_browser(pools,directory,root):
             assert "BROWSER" not in page.locator("#holdings").inner_text()
             assert not errors,errors
             logout()
-            ctx.close();browser.close()
+            ctx.close()
+            _signed_in_strategy_builder(browser,origin)
+            browser.close()
         print("PRIVATE DESK HTTPS BROWSER PASS: sign-in/out, manual holding create/edit, watchlist, write-only token, account isolation, admin panel",flush=True)
     finally:
         server.should_exit=True

@@ -353,6 +353,47 @@ def load_builder_dataset(pool,body,*,today=None,engine=None):
     return engine,builder_input(data,engine),receipt
 
 
+def preview_saved_payoff(pool,saved,day,expiry,case_index,*,today=None):
+    """One completed exchange session, using the same engine and retained prices."""
+    from desk_auth import Denied
+
+    today=today or datetime.now(IST).date()
+    scope=dict(instrument=saved['instrument'],first=day,last=day)
+    first,last=_saved_window(scope,today)
+    raw=saved['settings']
+    general=raw['general']
+    if ((general.get('from') and first<date.fromisoformat(general['from'])) or
+        (general.get('to') and last>date.fromisoformat(general['to']))):
+        raise ValueError('historical observation outside strategy bounds')
+    if type(case_index) is not int or not 0<=case_index<len(raw['cases']):
+        raise ValueError('invalid case index')
+    if expiry is not None and (not isinstance(expiry,str) or date.fromisoformat(expiry).isoformat()!=expiry):
+        raise ValueError('invalid expiry')
+    data,receipt=_automatic_history(pool,scope,first,last,today)
+    proof=dict(strategy_id=saved['strategy_id'],snapshot_hash=saved['snapshot_hash'],
+               instrument=saved['instrument'],dataset=receipt,execution_eligible=False,live_orders_enabled=False)
+    if data is None:
+        return dict(proof,state='unavailable',preview=None)
+    builder=str(Path(__file__).resolve().parents[3]/'builder')
+    if builder not in sys.path:sys.path.insert(0,builder)
+    import algo_builder as engine
+    if not engine.RUN_LOCK.acquire(blocking=False):
+        raise Denied('rate_limited')
+    previous=engine.BASE_TF
+    try:
+        engine.BASE_TF=1
+        st=engine.norm_settings(raw)
+        case=st['cases'][case_index]
+        if not case['on']:raise ValueError('case is disabled')
+        cfg=engine.unified_to_sell_cfg(st,case)
+        cfg['entry']['time']=case['entry_time'] if case['trigger']!='cond' else st['general']['win_from']
+        result=engine.sell_preview(builder_input(data,engine),cfg,day,expiry)
+        return dict(proof,state='observed',preview=result)
+    finally:
+        engine.BASE_TF=previous
+        engine.RUN_LOCK.release()
+
+
 def run_saved_backtest(pool, saved, scope, *, today=None):
     """Run the actual Builder engine against an exact, bounded central dataset.
 

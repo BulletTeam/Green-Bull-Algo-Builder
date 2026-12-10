@@ -35,6 +35,20 @@ CSS = """
 #labCursor{display:block;margin-bottom:10px}#labStatus{overflow-wrap:anywhere}#labEvidenceViews,#labCompareResults,#labLibrary{min-width:0;overflow-wrap:anywhere}#advancedScreener{min-width:0;margin:10px 0}.scan-controls,.scan-condition{display:flex;gap:6px;flex-wrap:wrap;align-items:end}.scan-controls label,.scan-condition label{flex:1 1 7rem;min-width:0}.scan-controls input,.scan-controls select,.scan-condition input,.scan-condition select{width:100%;box-sizing:border-box}#scanColumns{display:flex;flex-wrap:wrap;gap:8px;min-width:0}#scanColumns label{display:inline-flex;align-items:center;gap:4px}#scanColumns input[type=checkbox]{width:auto;min-width:16px;min-height:16px}.scan-condition>.scan-controls{min-width:0;max-width:100%;flex:1 1 12rem}.scan-group{border:1px solid currentColor;border-radius:6px;padding:6px;margin:5px 0;min-width:0}.scan-condition{border-bottom:1px solid #64748b;padding:5px 0}.scan-condition button,.scan-group button{margin:2px}.scan-results-wrap{overflow:auto;max-height:24rem}#scanLibrary article{overflow-wrap:anywhere}#labDetail pre{white-space:pre-wrap;overflow-wrap:anywhere}#labDetail{max-width:min(90vw,40rem);max-height:80vh;overflow:auto}#labCompareForm{display:flex;flex-wrap:wrap;gap:8px;align-items:end}#labCompareForm label{flex:1 1 7rem;min-width:0}#labCompareForm input,#labCompareForm select{width:100%;box-sizing:border-box}#labEvidenceViews .evidence-scroll,#labCompareResults .evidence-scroll{overflow:auto;max-height:18rem}
 """
 
+LAB_TABLE_JS = r"""
+function labTable(panel,headers,rows){
+ if(!rows.length)return;
+ const table=node('table',''),head=table.createTHead().insertRow();
+ for(const label of headers){const th=node('th',label);th.scope='col';head.append(th);}
+ const body=table.createTBody();
+ for(const values of rows){
+  const row=body.insertRow();
+  for(const value of values)row.insertCell().textContent=value??'Unavailable';
+ }
+ const scroll=node('div','');scroll.className='evidence-scroll';scroll.append(table);panel.append(scroll);
+}
+"""
+
 JS = """
 let labRequest=0,labStoredRenderer=null,labReport=null,labSaved=null,labComparison=0,labLibraryRevision=0,labShareRevision=0;
 function clearLab(reset=false){
@@ -50,17 +64,7 @@ function labPanel(title,note){
  const details=node('details','');details.className='research-card';
  details.append(node('summary',title),node('p',note));$('labPanels').append(details);return details;
 }
-function labTable(panel,headers,rows){
- if(!rows.length)return;
- const table=node('table',''),head=table.createTHead().insertRow();
- for(const label of headers){const th=node('th',label);th.scope='col';head.append(th);}
- const body=table.createTBody();
- for(const values of rows){
-  const row=body.insertRow();
-  for(const value of values)row.insertCell().textContent=value??'Unavailable';
- }
- const scroll=node('div','');scroll.className='evidence-scroll';scroll.append(table);panel.append(scroll);
-}
+""" + LAB_TABLE_JS + """
 function evidenceSection(host,title,note){
  const part=node('section','');part.append(node('h4',title),node('p',note));host.append(part);return part;
 }

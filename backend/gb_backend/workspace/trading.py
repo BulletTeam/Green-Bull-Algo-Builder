@@ -136,6 +136,8 @@ class TradingMixin:
     def save_library_strategy(self,token,b):
         from ..strategy.pg_strategy_library import save
         with self.workspace(token) as (c,owner):
+            if 'principal_uid' in b and b['principal_uid'] != str(owner):
+                raise Denied('authentication_required')
             return save(c,owner,b["name"],b["instrument"],b["settings"])
 
     def adopt_library_strategy(self,token,b):
@@ -194,6 +196,18 @@ class TradingMixin:
         with self.workspace(token) as (c,principal):
             if principal!=owner:raise Denied("not_found")
             owned_revision(c,owner,b["strategy_id"],b["snapshot_hash"])
+        return result
+
+    def preview_saved_strategy_payoff(self,token,b):
+        from ..strategy.revision_review import owned_revision
+        from ..database.builder_history import preview_saved_payoff
+        with self.workspace(token) as (c,owner):
+            saved=owned_revision(c,owner,b['strategy_id'],b['snapshot_hash'])
+        if self.market_reader is None:raise Denied('market_service_unavailable')
+        result=preview_saved_payoff(self.market_reader,saved,b['day'],b['expiry'],b['case'])
+        with self.workspace(token) as (c,principal):
+            if principal!=owner:raise Denied('not_found')
+            owned_revision(c,owner,b['strategy_id'],b['snapshot_hash'])
         return result
 
 
