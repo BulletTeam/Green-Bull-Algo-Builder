@@ -1158,9 +1158,13 @@ def exercise_browser(pools,directory,root):
             # Restore the earlier PG probe layout, if present; retain its revision.
             page.locator("#dockLoad").click()
             expect(page.locator("#dockLoad")).to_be_enabled()
-            if page.locator("#dockTabs button").count():
+            dock_tabs=page.locator("#dockTabs button")
+            # A restored probe may contain multiple labs. Close each locally,
+            # without saving over the existing database revision.
+            for remaining in range(dock_tabs.count(),0,-1):
                 page.once("dialog",lambda dialog:dialog.accept())
                 page.get_by_role("button",name="Close Lab",exact=True).click()
+                expect(dock_tabs).to_have_count(remaining-1)
             # Modular Workspace starts blank; each tab owns its own selection.
             page.locator("#dockKind").select_option("portfolio")
             page.locator("#dockNew").click()

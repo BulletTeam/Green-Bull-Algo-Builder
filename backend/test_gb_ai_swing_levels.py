@@ -31,6 +31,22 @@ class Swing(unittest.TestCase):
     def test_no_swings_state(self):
         self.assertEqual(levels([(100, 95, 98)] * 7)["state"], "no_swings")
 
+    def test_close_bounds_and_clustering_tolerance(self):
+        for bad in (None,{},[(100,90,101)],[(100,90,89)],[(1e100,90,95)],
+                    [(100,90,float("nan"))],[(100,90,95)]*10001):
+            with self.subTest(value=str(bad)[:100]),self.assertRaises(ValueError):
+                swings(bad)
+        for tol in (True,-1,float("nan"),float("inf"),101):
+            with self.assertRaises(ValueError):levels(BARS,tol_pct=tol)
+        with self.assertRaises(ValueError):swings(BARS,251)
+
+    def test_levels_have_explicit_confirmation_index(self):
+        for width in (1,2,3):
+            result=levels(BARS,width)
+            for level in result["levels"]:
+                self.assertEqual(level["confirmed_index"],level["last_index"]+width)
+                self.assertLess(level["confirmed_index"],len(BARS))
+
     def test_invalid_input_raises(self):
         for bad in ([(95, 100, 98)], [(0, 0, 0)], [(100, 95)], [(True, 95, 98)]):
             with self.assertRaises(ValueError):
