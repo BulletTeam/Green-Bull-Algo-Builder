@@ -8,6 +8,12 @@ const pane=h('pane',{}),calls=[];
 function find(n,fn){if(!n||typeof n!=='object')return null;if(fn(n))return n;for(const c of n.children||[]){const r=find(c,fn);if(r)return r;}return null;}
 const ctx={BROKERS:{upstox:['Upstox',[]],angel:['Angel',[]],kotak:['Kotak',[]],dhan:['Dhan',[]]},SET:{sec:'broker'},PROF:{},renderSettings:async()=>{pane.children=[];if(ctx.SET.sec==='broker')ctx.appendBrokerDataSettings(pane);},$:sel=>sel==='#t-settings .setpane'?pane:find(pane,n=>n.attrs?.id===sel.slice(1)),h,panel:(...a)=>h('panel',{},...a),saveProf:async()=>{calls.push('save');return true;},api:async(p,b)=>{calls.push([p,b.broker]);return {status:'saved_for_data_engine'};},confirm:()=>true};
 vm.createContext(ctx);
+const profileSource=fs.readFileSync(src('88_profile.js'),'utf8');
+assert.match(profileSource,/const visible = \['dhan','upstox','kotak','groww'\]/);
+assert.match(profileSource,/Slot 5 · Reserved/);
+assert.match(profileSource,/Slot 6 · Reserved/);
+assert.match(profileSource,/No recipient has been granted access here/);
+assert.ok(profileSource.includes("value: secret ?"));
 assert.match(fs.readFileSync(src('91_settings.js'),'utf8'),/if \(S_ === 'broker'\) appendBrokerDataSettings\(pane\);/);
 for(const name of ['88a_broker_fields.js','91a_broker_data_settings.js'])vm.runInContext(fs.readFileSync(src(name),'utf8'),ctx);
 (async()=>{
