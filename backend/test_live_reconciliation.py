@@ -365,3 +365,25 @@ class TestLiveReconciliation(unittest.TestCase):
             with self.assertRaises(ValueError):worker.active_cycle()
             drive.assert_not_called()
 
+
+class LiveRunChartScopeTests(unittest.TestCase):
+    def test_conflicting_broker_account_never_becomes_chart_evidence(self):
+        from contextlib import nullcontext
+        from gb_backend.workspace.trading import TradingMixin
+        owner,run,data,execution,other=[uuid4() for _ in range(5)]
+        host=SimpleNamespace(workspace=lambda token:nullcontext((None,owner)),
+                             reconcile_saved_live_attempt=Mock())
+        chart=dict(run_id=str(run),execution_mode='live',markers=[],
+                   route_binding=dict(source_role='primary',data_account_id=str(data),
+                                      backup_account_id=None,execution_account_id=str(execution)),
+                   execution_evidence=dict(account_id=str(other),pending_bindings=['unknown']))
+        with patch('pg_paper_checkpoints.read_chart',return_value=chart):
+            with self.assertRaises(Denied):
+                TradingMixin.bound_paper_chart(host,'token',{'run_id':str(run)})
+            chart['execution_evidence']['account_id']=str(execution)
+            result=TradingMixin.bound_paper_chart(host,'token',{'run_id':str(run)})
+        self.assertFalse(result['execution_eligible'])
+        self.assertFalse(result['live_orders_enabled'])
+        self.assertFalse(result['markers_simulated'])
+        self.assertEqual(result['execution_evidence']['pending_bindings'],['unknown'])
+        host.reconcile_saved_live_attempt.assert_not_called()
