@@ -224,6 +224,37 @@ os._exit(0)
             self.assertEqual(w.metrics()['pending'],0)
             w.close()
 
+    def test_restart_does_not_accept_fill_totals_without_evidence(self):
+        import hashlib
+        import json
+        with tempfile.TemporaryDirectory() as directory:
+            w=self.worker(journal_dir=directory)
+            i=self.intent()
+            w.submit(i);w.start();self.drain(w)
+            with w.journal.db as conn:
+                raw,=conn.execute("SELECT snapshot FROM orders").fetchone()
+                forged=dict(json.loads(raw),filled_quantity=1,filled_notional="100")
+                conn.execute("UPDATE orders SET snapshot=?",(json.dumps(forged),))
+            w.close()
+            db=Path(directory)/"simulation.db"
+            before=hashlib.sha256(db.read_bytes()).digest()
+            with self.assertRaisesRegex(ValueError,"journal fill evidence mismatch"):
+                self.worker(journal_dir=directory)
+            self.assertEqual(hashlib.sha256(db.read_bytes()).digest(),before)
+
+    def test_clock_loss_blocks_one_intent_without_worker_death(self):
+        ticks=iter([1000,None,2000,3000,4000])
+        def clock():
+            val=next(ticks)
+            if val is None:raise OSError("fixture clock missing")
+            return val
+        w=self.worker(clock=clock)
+        first,second=self.intent(),self.intent()
+        w.submit(first);w.start();self.drain(w)
+        self.assertEqual(w.status(first.request_id)["reason"],"simulation_clock_unavailable")
+        w.submit(second);self.drain(w)
+        self.assertEqual(w.status(second.request_id)["state"],"simulated_accepted")
+
     def test_journal_failure_blocks_new_changes(self):
         with tempfile.TemporaryDirectory() as directory:
             w=self.worker(journal_dir=directory)

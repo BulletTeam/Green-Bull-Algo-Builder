@@ -13,7 +13,7 @@ from uuid import UUID,uuid4
 from desk_auth import Denied
 from groww_paper_candles import IST
 from groww_readonly import execution_binding
-from .execution_safety import describe,policy_blockers
+from .execution_safety import describe,policy_blockers,stress_entry_boundary,valid_contract_size,valid_contract_price
 from .pg_order_lifecycle import q,read_live_attempt
 
 
@@ -96,7 +96,7 @@ def dispatch_state(c,owner,attempt_id):
                 execution_eligible=False,live_orders_enabled=False)
 
 
-def _dispatch_once(workspace,owner,attempt_id,submit,clock,*,authorize=None):
+def _dispatch_once(workspace,owner,attempt_id,submit,clock,*,authorize=None,pass_claim=False):
     """Trusted coordinator, caller must independently authorize any transport.
 
     The database transaction commits the claim before the single adapter call.
@@ -110,7 +110,8 @@ def _dispatch_once(workspace,owner,attempt_id,submit,clock,*,authorize=None):
         if authorize is not None:authorize(c,now)
         attempt=claim_dispatch(c,owner,attempt_id,claim_id,now)
     try:
-        ack=normalize_ack(attempt["terms"],submit(owner,attempt["account_id"],attempt["terms"]))
+        args=(owner,attempt["account_id"],attempt["terms"])
+        ack=normalize_ack(attempt["terms"],submit(*args,claim_id) if pass_claim else submit(*args))
     except Exception:
         ack=None
     with workspace(owner) as c:
@@ -168,6 +169,27 @@ def validate_certified_limit(report,account,candidate,now):
         **({"product":candidate["product"]} if "product" in candidate else {}))
 
 
+
+def _require_submit_claim(c,owner,attempt_id,claim_id):
+    if not isinstance(claim_id,UUID) or q(c,"""SELECT claim_id FROM gb_private.broker_dispatch_claims
+        WHERE owner_id=:u AND attempt_id=:a""",u=owner,a=attempt_id).scalar()!=claim_id:
+        raise Denied("dispatch_claim_mismatch")
+
+
+def _authorize_entry_stress(c,owner,attempt,report,now):
+    if attempt["event_index"]!=0:
+        return
+    row=q(c,"""SELECT mode,authorized FROM gb_private.stress_policy
+        WHERE owner_id=:u AND account_id=:a""",u=owner,a=attempt["account_id"]).mappings().first()
+    contract=attempt["contract"]
+    decision=stress_entry_boundary(dict(row) if row else None,report.get("stress_evidence"),
+        owner=str(owner),account=str(attempt["account_id"]),market=contract.get("exchange"),
+        instrument=contract.get("underlying_symbol"),sector=contract.get("sector"),
+        now=now,increasing=True)
+    if decision["blockers"]:
+        raise Denied(decision["blockers"][0])
+
+
 def _authorize_reserved_submission(c,owner,attempt_id,report,now):
     from .pg_order_lifecycle import require_active_live_run,read_live_run_state,live_account_risk_scope
     attempt=read_live_attempt(c,owner,attempt_id)
@@ -181,6 +203,16 @@ def _authorize_reserved_submission(c,owner,attempt_id,report,now):
         raise Denied("execution_depth_source_unverified")
     proof=validate_certified_limit(report,attempt["account_id"],candidate,now)
     if Decimal(proof["limit_price"])!=Decimal(terms["limit_price"]):raise Denied("execution_limit_changed")
+    contract=attempt["contract"]
+    if not valid_contract_size(terms["quantity"],contract.get("lot_size"),freeze_quantity=contract.get("freeze_quantity")):
+        raise Denied("execution_quantity_grid_mismatch")
+    try:
+        tick=Decimal(contract["tick_size"])
+    except (TypeError,KeyError,ArithmeticError,ValueError):
+        raise Denied("execution_price_grid_mismatch") from None
+    if not valid_contract_price(Decimal(terms["limit_price"]),tick):
+        raise Denied("execution_price_grid_mismatch")
+    _authorize_entry_stress(c,owner,attempt,report,now)
     if read_live_run_state(c,owner,attempt["run_id"])["pending_bindings"]!=[str(attempt_id)]:
         raise Denied("pending_reconciliation")
     risk=report.get("account_risk")
@@ -201,7 +233,7 @@ def _authorize_reserved_submission(c,owner,attempt_id,report,now):
     return attempt
 
 
-def _active_groww_transport(auth,owner,attempt_id,account,terms,action,report=None):
+def _active_groww_transport(auth,owner,attempt_id,account,terms,action,report=None,*,claim_id=None):
     """Resolve the saved execution account only after its durable claim.
     Never take broker credentials or order terms from the browser.
     """
@@ -218,10 +250,16 @@ def _active_groww_transport(auth,owner,attempt_id,account,terms,action,report=No
             if attempt["account_id"]!=account:raise Denied("execution_account_changed")
             require_active_live_run(c,owner,attempt["run_id"],entry=action=="submit" and attempt["event_index"]==0)
             if action=="submit":
+                _require_submit_claim(c,owner,attempt_id,claim_id)
                 _authorize_reserved_submission(c,owner,attempt_id,report,auth.groww_sessions.clock())
                 if attempt["terms"]!=terms or dispatch_state(c,owner,attempt_id)["state"]!="unknown":
                     raise Denied("dispatch_claim_mismatch")
             elif action=="cancel":
+                row=q(c,"""SELECT snapshot->'_live_cancel_journal'->:a->>'claim_id' FROM gb_private.strategy_runs
+                    WHERE owner_id=:u AND run_id=:r AND execution_mode='live'""",
+                    a=str(attempt_id),u=owner,r=attempt["run_id"]).scalar()
+                if not isinstance(claim_id,UUID) or row!=str(claim_id):
+                    raise Denied("cancel_claim_mismatch")
                 if read_observed_order(c,owner,attempt_id)["terms"]!=terms or read_cancel_state(c,owner,attempt_id)["state"]!="unknown":
                     raise Denied("cancel_claim_mismatch")
             else:raise ValueError("unsupported active mutation")
@@ -254,8 +292,9 @@ def submit_reserved_live_attempt(auth=None,owner=None,attempt_id=None,*unused,re
     if not live_runtime_available(auth):raise Denied("live_mutations_disabled")
     if unused or not isinstance(owner,UUID) or not isinstance(attempt_id,UUID):raise ValueError("trusted live attempt required")
     return _dispatch_once(auth.paper_worker_workspace,owner,attempt_id,
-        lambda u,a,t:_active_groww_transport(auth,u,attempt_id,a,t,"submit",report),
-        auth.groww_sessions.clock,authorize=lambda c,n:_authorize_reserved_submission(c,owner,attempt_id,report,n))
+        lambda u,a,t,claim:_active_groww_transport(auth,u,attempt_id,a,t,"submit",report,claim_id=claim),
+        auth.groww_sessions.clock,authorize=lambda c,n:_authorize_reserved_submission(c,owner,attempt_id,report,n),
+        pass_claim=True)
 
 
 def _write_cancel_journal(c,owner,run_id,prior,updated):
@@ -349,7 +388,7 @@ def read_cancel_state(c,owner,attempt_id):
     return cancel_projection(record,bound["version"],bound["observation"])
 
 
-def _cancel_once(workspace,owner,attempt_id,cancel,clock,*,purpose="cancel",authorize=None):
+def _cancel_once(workspace,owner,attempt_id,cancel,clock,*,purpose="cancel",authorize=None,pass_claim=False):
     """Commit the cancellation claim before one adapter call; never resend."""
     claim_id=uuid4()
     with workspace(owner) as c:
@@ -357,7 +396,8 @@ def _cancel_once(workspace,owner,attempt_id,cancel,clock,*,purpose="cancel",auth
         if authorize is not None:authorize(c,now)
         bound=claim_cancel(c,owner,attempt_id,claim_id,now,purpose=purpose)
     try:
-        ack=normalize_ack(bound["terms"],cancel(owner,bound["account_id"],bound["terms"]))
+        args=(owner,bound["account_id"],bound["terms"])
+        ack=normalize_ack(bound["terms"],cancel(*args,claim_id) if pass_claim else cancel(*args))
         if ack["order_id"]!=bound["terms"]["order_id"]:raise ValueError("wrong cancellation order")
     except Exception:
         ack=None
@@ -375,5 +415,5 @@ def cancel_reserved_live_attempt(auth=None,owner=None,attempt_id=None,*unused,pu
         attempt=read_live_attempt(c,owner,attempt_id)
         require_active_live_run(c,owner,attempt["run_id"])
     return _cancel_once(auth.paper_worker_workspace,owner,attempt_id,
-        lambda u,a,t:_active_groww_transport(auth,u,attempt_id,a,t,"cancel"),
-        auth.groww_sessions.clock,purpose=purpose,authorize=authorize)
+        lambda u,a,t,claim:_active_groww_transport(auth,u,attempt_id,a,t,"cancel",claim_id=claim),
+        auth.groww_sessions.clock,purpose=purpose,authorize=authorize,pass_claim=True)
