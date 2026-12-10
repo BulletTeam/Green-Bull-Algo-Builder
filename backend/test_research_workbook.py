@@ -36,3 +36,22 @@ class WorkbookTests(TestCase):
             "not base64",
         ):
             with self.subTest(bad=bad[:60]),self.assertRaises(ValueError):import_workbook(bad)
+
+    def test_export_preserves_missing_values_and_transitive_pinned_receipts(self):
+        from xml.etree import ElementTree as ET
+
+        cells = {"A1": "NSE:INFY", "A2": "2025-01-01", "B1": "=GB.CLOSEAT(A1,A2)",
+                 "C1": "=B1*2", "D1": "=GB.VOLUMEAT(A1,A2)"}
+        report = {"exchange": "NSE", "symbol": "INFY", "report_id": "snapshot-a", "evidence_sha256": "a" * 64,
+                  "bars": [{"day": cells["A2"], "fetched_at": "2025-01-02T10:00:00Z", "close": "12", "volume": None}]}
+        output = export_workbook(cells, evaluate_sheet(cells, [report]))
+        values = import_workbook(output)
+        self.assertEqual((values["C1"], values["D1"]), ("24", "#UNAVAILABLE"))
+        with zipfile.ZipFile(io.BytesIO(base64.b64decode(output))) as archive:
+            sheet = ET.fromstring(archive.read("xl/worksheets/sheet3.xml"))
+            rows = [[t.text for t in row.findall(".//{*}t")] for row in sheet.findall(".//{*}row")]
+        expected = ["NSE:INFY", "CLOSEAT", cells["A2"], report["bars"][0]["fetched_at"],
+                    report["report_id"], report["evidence_sha256"]]
+        self.assertIn(["C1", *expected], rows)
+        self.assertIn(["B1", *expected], rows)
+        self.assertFalse(any(row[0] == "D1" for row in rows))
