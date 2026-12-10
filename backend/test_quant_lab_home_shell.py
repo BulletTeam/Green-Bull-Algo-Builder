@@ -66,6 +66,15 @@ class QuantLabHomeShellTests(unittest.TestCase):
         self.assertIn("quantBuilder.bind(snapshot.uid)",doc)
         self.assertNotIn('<a href="/strategy-builder"',doc)
 
+    def test_same_shell_library_routes_exact_revision_without_a_separate_page(self):
+        from gb_backend.web.desk.markup import STRATEGY_LIBRARY_HTML
+        doc,_=quant_lab_preview_document()
+        self.assertIn(STRATEGY_LIBRARY_HTML,doc)
+        for key in ("t-pre","libraryItems","librarySave"):
+            self.assertEqual(doc.count(f'id="{key}"'),1,key)
+        self.assertIn("quantBuilder.openSavedInResults(row)",doc)
+        self.assertIn("quantBuilder.openSavedInBuilder(row)",doc)
+
     @unittest.skipUnless(shutil.which("node"),"Node required for Dashboard contract")
     def test_requires_current_session_and_real_archived_receipts(self):
         script=HOME_JS+r"""

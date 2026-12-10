@@ -459,7 +459,7 @@ async function readyEditor(){
  await bootTask;
  return Boolean(builderScope&&user?.uid===builderScope);
 }
-async function showResults(){
+async function showResults(pinned=null){
  if(!builderScope)return;
  const next=++resultRevision,gen=epoch,previous=resultRow;
  if(!await readyEditor()||next!==resultRevision)return;
@@ -470,15 +470,26 @@ async function showResults(){
   resultsChoice.replaceChildren(new Option('Choose a saved revision',''),...Array.from(items.values(),
     row=>new Option(row.name+' · '+names[row.instrument],row.strategy_id)));
   resultsChoice.disabled=!items.size;
-  const savedKey=previous||savedRevision;
+  const savedKey=pinned||previous||savedRevision;
   if(savedKey&&items.get(savedKey.strategy_id)?.snapshot_hash===savedKey.snapshot_hash){
    resultsChoice.value=savedKey.strategy_id;
-   if(!previous)quantBacktestChoice();
+   if(pinned||!previous)quantBacktestChoice();
    else resultsStatus.textContent=previous.name+' · '+previous.instrument+' · '+previous.snapshot_hash;
-  }else{resultsReport.replaceChildren();resultRow=null;resultsStatus.textContent='Choose a saved Strategy Library revision.';}
+  }else{resultsReport.replaceChildren();resultRow=null;resultsStatus.textContent=pinned?'Saved revision changed. Refresh Strategy Library.':'Choose a saved Strategy Library revision.';}
  }catch(e){if(next===resultRevision&&gen===epoch){resetQuantBacktest();resultsStatus.textContent=e.message;}}
 }
-document.getElementById('quantResultsRefresh').onclick=showResults;
+async function openSavedInBuilder(row){
+ if(!await readyEditor()||!builderScope)return;
+ try{
+  await refreshLibrary(epoch);
+  const saved=items.get(row.strategy_id);
+  if(!saved||saved.snapshot_hash!==row.snapshot_hash){toastMsg('Saved revision changed. Refresh Strategy Library.');return;}
+  library.value=saved.strategy_id;
+  await loadSavedRevision(saved);
+ }catch(e){toastMsg(e.message);}
+}
+const openSavedInResults=row=>showResults(row);
+document.getElementById('quantResultsRefresh').onclick=()=>showResults();
 return {
  bind(uid){
   if(uid===builderScope)return;
@@ -491,7 +502,8 @@ return {
  show(page){
   if(page==='quant-builder')readyEditor();
   else{gbCloseBuilderChat();if(page==='res')showResults();}
- }
+ },
+ openSavedInBuilder,openSavedInResults
 };
 """
 

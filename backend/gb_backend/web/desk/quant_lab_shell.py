@@ -11,6 +11,8 @@ import base64
 
 from ..desk_chart_view import CHART_CSS, CHART_JS, RESEARCH_CLOSE_CHART_JS
 from ..desk_gb_ai import AI_CSS
+from .client import STRATEGY_LIBRARY_JS
+from .markup import STRATEGY_LIBRARY_HTML
 from .routes import BUILDER_CONTENT, BUILDER_CSS, builder_javascript
 from .research import (
     ANALYSIS_JS, CSS as RESEARCH_CSS, DETAIL_HTML, INSTRUMENT_ANALYSIS_HTML,
@@ -109,7 +111,8 @@ const quantSession=(()=>{
   'research/chart/calendar-studies','labs/catalog','labs/data','labs/engines','labs/evidence',
   'labs/projects/read','labs/projects/save','labs/projects/history','labs/projects/revision',
   'labs/projects/chart-preferences','labs/save','labs/options/catalog','labs/options/model','labs/options/risk',
-  'labs/portfolio/import','labs/scenario','labs/scenario/board','labs/dataset','labs/financial-history',
+  'strategies/save','strategies/import','strategies/archive','strategies/visibility','strategies/export',
+  'strategies/review','labs/portfolio/import','labs/scenario','labs/scenario/board','labs/dataset','labs/financial-history',
   'labs/equation','labs/cost','labs/execution-quality','labs/sheet','labs/sheet/snapshot',
   'labs/sheet/import','labs/sheet/xlsx/import','labs/sheet/xlsx/export',
  ]);
@@ -158,11 +161,36 @@ const quantResearch=(()=>{
    $('labSymbol').value=symbol;$('labTimeframe').value=frame;labWindowControls();
    $('labForm').requestSubmit();
   },
-  refresh:refreshScanLibrary
+  resetSetupScan,refresh:refreshScanLibrary
  };
 })();
 const quantPageIds=Object.freeze({home:'Home',scan:'Scan',stock:'Instrument',mchart:'Chart',
- 'quant-labs':'Labs','quant-analysis':'Analysis','quant-builder':'Builder',res:'Results'});
+ 'quant-labs':'Labs','quant-analysis':'Analysis','quant-builder':'Builder',res:'Results',pre:'Library'});
+const quantLibrary=(()=>{
+ const $=id=>document.getElementById(id),node=(tag,t)=>h(tag,{},t),api=quantSession.request;
+ let epoch=0,owner=null;
+ const resetSetupScan=quantResearch.resetSetupScan;
+ const options={paper:false,openBuilder(row){showQuantPage('quant-builder');quantBuilder.openSavedInBuilder(row);},
+  openResults(row){showQuantPage('res',false,true);quantBuilder.openSavedInResults(row);}};
+ async function refreshTradingRuns(){
+  if(!owner)return;
+  const gen=epoch,seq=++libraryRevision;
+  $('libraryRefresh').disabled=true;
+  try{
+   const result=await api('/api/workspace/strategies');
+   if(gen!==epoch||seq!==libraryRevision)return;
+   if(!Array.isArray(result.items))throw Error('Strategy Library unavailable');
+   renderStrategyLibrary(result,[],options);
+  }catch(e){if(gen===epoch&&seq===libraryRevision)$('libraryStatus').textContent=e.message;}
+  finally{if(gen===epoch&&seq===libraryRevision)$('libraryRefresh').disabled=false;}
+ }
+""" + STRATEGY_LIBRARY_JS + r"""
+ return {
+  bind(uid){if(uid!==owner||!uid){owner=uid;epoch++;clearStrategyLibrary();}},
+  show(page){if(page==='pre')refreshTradingRuns();}
+ };
+})();
+
 let gbQuantPage='home',quantInstrumentReport=null,quantInstrumentChart=null,quantInstrumentRev=0;
 function clearQuantChart(){
  quantInstrumentChart?.dispose();quantInstrumentChart=null;$('#quantChartPlot').replaceChildren();
@@ -173,13 +201,13 @@ function clearQuantInstrument(clearSelection=true){
  $('#quantInstrumentStatus').textContent='';$('#quantChartStatus').textContent='';
  if(clearSelection){$('#quantSymbol').value='';$('#quantExchange').value='NSE';}
 }
-function showQuantPage(page,loadLibrary=false){
+function showQuantPage(page,loadLibrary=false,enteredWithRevision=false){
  if(!Object.hasOwn(quantPageIds,page))return;
  const changed=gbQuantPage!==page;
  if(gbQuantPage==='mchart'&&page!=='mchart')clearQuantChart();
  gbQuantPage=page;
  for(const id of Object.keys(quantPageIds))$('#t-'+id).hidden=page!==id;
- quantResearch.show(page);quantBuilder.show(page);
+ quantResearch.show(page);if(!enteredWithRevision)quantBuilder.show(page);quantLibrary.show(page);
  for(const [name,id] of Object.entries(quantPageIds))
   $('#quantNav'+id).setAttribute('aria-pressed',String(page===name));
  if(changed)window.scrollTo({top:0,behavior:'instant'});
@@ -254,6 +282,7 @@ $('#quantNavLabs').onclick=()=>showQuantPage('quant-labs');
 $('#quantNavAnalysis').onclick=()=>showQuantPage('quant-analysis');
 $('#quantNavBuilder').onclick=()=>showQuantPage('quant-builder');
 $('#quantNavResults').onclick=()=>showQuantPage('res');
+$('#quantNavLibrary').onclick=()=>showQuantPage('pre');
 $('#quantNavInstrument').onclick=()=>showQuantPage('stock');
 $('#quantNavChart').onclick=openQuantChart;
 function suspendQuantSession(){
@@ -263,7 +292,7 @@ function suspendQuantSession(){
  quantResearch.suspend();quantResearch.show(null);
 }
 function clearQuantSession(){
- gbHomeGeneration++;suspendQuantSession();quantSession.enable(null);quantResearch.enable(null);quantBuilder.bind(null);clearQuantInstrument();
+ gbHomeGeneration++;suspendQuantSession();quantSession.enable(null);quantResearch.enable(null);quantBuilder.bind(null);quantLibrary.bind(null);clearQuantInstrument();
  $('#t-home').replaceChildren(ptitle('সাইন ইন দরকার','আগের অ্যাকাউন্ট দিয়ে সাইন ইন করো।'));
  $('#dinfo').replaceChildren();
 }
@@ -272,9 +301,9 @@ async function bootQuantShell(){
  const generation=gbHomeGeneration+1;
  const snapshot=await bootQuantHome();
  if(generation!==gbHomeGeneration||document.hidden)return;
- if(!snapshot){quantSession.enable(null);quantResearch.enable(null);quantBuilder.bind(null);clearQuantInstrument();return;}
+ if(!snapshot){quantSession.enable(null);quantResearch.enable(null);quantBuilder.bind(null);quantLibrary.bind(null);clearQuantInstrument();return;}
  if(snapshot.uid!==quantSession.account()){clearQuantInstrument();gbQuantPage='home';}
- quantSession.enable(snapshot.uid);quantResearch.enable(snapshot.uid);quantBuilder.bind(snapshot.uid);
+ quantSession.enable(snapshot.uid);quantResearch.enable(snapshot.uid);quantBuilder.bind(snapshot.uid);quantLibrary.bind(snapshot.uid);
  $('#quantNav').hidden=false;
  if(gbQuantPage==='mchart')openQuantChart();else showQuantPage(gbQuantPage,gbQuantPage==='scan');
 }
@@ -311,7 +340,7 @@ def quant_lab_preview_document():
         raise RuntimeError("Unexpected script element terminator in native assets")
     css+="\n#gs,#menubtn,#bellbtn,#fsbtn,#avatar,#gbQuickBar,#side,#bnav,#drawer,.bar{display:none!important}"
     css+=RESEARCH_CSS+CHART_CSS+BUILDER_CSS+AI_CSS+"""
-#quantNav[hidden],#t-home[hidden],#t-scan[hidden],#t-stock[hidden],#t-mchart[hidden],#t-quant-labs[hidden],#t-quant-analysis[hidden],#t-quant-builder[hidden],#t-res[hidden],#t-scan #workspace[hidden]{display:none!important}
+#quantNav[hidden],#t-home[hidden],#t-scan[hidden],#t-stock[hidden],#t-mchart[hidden],#t-quant-labs[hidden],#t-quant-analysis[hidden],#t-quant-builder[hidden],#t-res[hidden],#t-pre[hidden],#t-scan #workspace[hidden]{display:none!important}
 #quantNav:not([hidden]){position:relative;inset:auto;display:flex;gap:.45rem;flex-flow:row wrap;justify-content:flex-start;width:100%;height:auto;box-sizing:border-box;margin:0 0 .65rem;z-index:1}
 #quantNav .btn{flex:0 1 auto;min-height:2.65rem}
 #quantNav button[aria-pressed=true]{border-color:#3fe49d}
@@ -325,6 +354,8 @@ def quant_lab_preview_document():
 #t-scan .evidence-scroll{overflow:auto;max-width:100%}
 #quantInstrumentForm{display:flex;flex-wrap:wrap;gap:.5rem;align-items:end}
 #t-stock,#t-mchart,#quantChartPlot{min-width:0;max-width:100%}
+#t-pre #deskLibrary{min-width:0;max-width:100%;overflow-wrap:anywhere}
+#t-pre #deskLibrary :is(button,select,input,textarea){font:inherit;max-width:100%;min-height:2.6rem;color:inherit;background:#0d2017;border:1px solid #42614d;border-radius:.33rem;padding:.36rem}
 #labDetail{background:#12241b;color:#e5f2e9;border:1px solid #42614d}
 :is(#t-quant-labs,#t-quant-analysis){min-width:0;max-width:100%;overflow-wrap:anywhere}
 :is(#t-quant-labs,#t-quant-analysis) :is(button,select,input,textarea){font:inherit;max-width:100%;min-height:2.6rem;color:inherit;background:#0d2017;border:1px solid #42614d;border-radius:.33rem;padding:.36rem}
@@ -344,7 +375,8 @@ def quant_lab_preview_document():
          '<button class="btn" id="quantNavLabs" type="button">Research Workspace</button>'
          '<button class="btn" id="quantNavAnalysis" type="button">Instrument AI Analysis</button>'
          '<button class="btn" id="quantNavBuilder" type="button">Strategy Builder</button>'
-         '<button class="btn" id="quantNavResults" type="button">Backtest Results</button></nav>')
+         '<button class="btn" id="quantNavResults" type="button">Backtest Results</button>'
+         '<button class="btn" id="quantNavLibrary" type="button">Strategy Library</button></nav>')
     template=template.replace(home,nav+home,1).replace(
         tag,'<section id="t-scan" aria-label="Scanner" hidden><div id="workspace" hidden>'+
         SCAN_HTML+'</div></section>',1)
@@ -374,6 +406,12 @@ def quant_lab_preview_document():
         '<h2>Instrument AI Analysis</h2><p>Stored research evidence, not live signals or forecast accuracy.</p>'+
         INSTRUMENT_ANALYSIS_HTML+'</section>'+DETAIL_HTML+marker,1)
     native_build='<section id="t-build" hidden></section>'
+    native_library='<section id="t-pre" hidden></section>'
+    if template.count(native_library)!=1:
+        raise RuntimeError("Original Library section marker changed")
+    template=template.replace(native_library,'<section id="t-pre" aria-label="Strategy Library" hidden>'+
+                              '<p>Paper / Live selection is not connected in this preview.</p>'+
+                              STRATEGY_LIBRARY_HTML+'</section>',1)
     native_results='<section id="t-res" hidden><div class="note">এখনও কোনো রান হয়নি। নিচে ▶ Run চাপুন।</div></section>'
     native_footer='<div class="bar"><button class="btn p" id="run">▶ Run</button><div id="status">প্রস্তুত</div></div>'
     if any(template.count(slot)!=1 for slot in (native_build,native_results,native_footer)):
