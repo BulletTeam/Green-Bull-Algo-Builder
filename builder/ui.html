@@ -2019,7 +2019,7 @@ if (typeof document!=='undefined') {
 const COLS = ['#f1c40f', '#c678dd', '#56b6c2', '#e5894f', '#98c379', '#e06c9f'];
 function hmOf(t) { const d = new Date(t * 1000); return String(d.getUTCHours()).padStart(2, '0') + ':' + String(d.getUTCMinutes()).padStart(2, '0'); }
 /* ---------- চার্ট (নতুন): পিঞ্চ-জুম, ক্রসহেয়ার, সিঙ্ক ---------- */
-let CH = {i: 0};
+let CH = {i: 0, revision: 0};
 const CHS = {view: 'both', hide: {}, vol: true, fvg: true, ctx: false, ruler: false};
 const CU = '#26c281', CD = '#ff5d5d';
 function fnum(x, rg) { if (x == null || !isFinite(x)) return '–'; return x.toFixed(rg > 80 ? 0 : rg > 6 ? 1 : 2); }
@@ -2124,6 +2124,12 @@ function drawPane(cv, o, R) {
   const mi = (o.marks || []).find(m => m.k === 'in'), mo = (o.marks || []).find(m => m.k === 'out');
   if (mi && mo) { g.strokeStyle = mo.win ? CU : CD; g.setLineDash([3, 3]); g.lineWidth = 1.4; g.beginPath(); g.moveTo(X(mi.t + o.step / 2), Y(mi.p)); g.lineTo(X(mo.t + o.step / 2), Y(mo.p)); g.stroke(); g.setLineDash([]); }
   (o.marks || []).forEach(m => {
+    if(m.k==='mark'){
+      const x=X(m.t+o.step/2),y=Y(m.p);
+      g.fillStyle='#c3b6ff';g.beginPath();g.arc(x,y,4,0,Math.PI*2);g.fill();
+      pill(g,'MTM '+fnum(m.p,100),Math.min(Math.max(x,42),W-padR-42),y-16,'#c3b6ff','#0b0f14','center');
+      return;
+    }
     if (m.k === 'part') { const px_ = X(m.t + o.step / 2), py_ = Y(m.p); g.fillStyle = '#f5c542'; g.beginPath(); g.moveTo(px_, py_ - 6); g.lineTo(px_ + 6, py_); g.lineTo(px_, py_ + 6); g.lineTo(px_ - 6, py_); g.closePath(); g.fill();
       pill(g, m.why + ' ×' + m.q + ' ' + fnum(m.p, 100), Math.min(Math.max(px_, 46), W - padR - 46), py_ - 20, '#f5c542', '#0b0f14', 'center'); return; }
     const x = X(m.t + o.step / 2), y = Y(m.p), inn = m.k === 'in', col = inn ? '#4f9cff' : (m.win ? CU : CD);
@@ -2188,20 +2194,51 @@ function recordedEntryPayoff(trade) {
   return {recordedEntry:true,date:trade.date,time:trade.in,spot:trade.spot,legs,expiry:first.ex,
     T_days:first.T_days,atm_iv:20,rf:0.07,margin:trade.margin??null};
 }
-async function openChart(i) {
-  if (!LAST || !LAST.trades.length) return;
-  i = Math.max(0, Math.min(LAST.trades.length - 1, i)); CH.i = i;
+// Builder timestamps use exchange-session day/minute coordinates (no browser timezone conversion).
+function tradeChartIdentity(t){
+  const ymd=x=>typeof x==='string' && /^\d{4}-\d{2}-\d{2}$/.test(x) && Number.isFinite(Date.parse(x+'T00:00:00Z')) &&
+    new Date(x+'T00:00:00Z').toISOString().slice(0,10)===x;
+  const clock=x=>typeof x==='string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(x);
+  return ymd(t.date)&&ymd(t.expiry)&&t.expiry>=t.date&&typeof t.side==='string'&&
+    /^(BUY|SELL) (CE|PE) \d+(\.\d+)?$/.test(t.side)&&clock(t.in)&&clock(t.out)&&
+    t.out>=t.in&&[t.entry,t.exit].every(x=>Number.isFinite(x)&&x>=0);
+}
+function tradeChartEvidence(d,t){
+  if(!d||d.error||!Number.isInteger(d.base)||!Number.isInteger(d.tf)||
+     d.base<1||d.tf<d.base||d.tf>375||d.tf%d.base!==0)return false;
+  const epoch=Date.parse(t.date+'T00:00:00Z')/1000;
+  if(!Number.isSafeInteger(d.open)||d.open<epoch||d.open>epoch+86400-375*60)return false;
+  const bars=(xs,step)=>Array.isArray(xs)&&xs.length<=375&&xs.every((b,i)=>
+    b&&Number.isSafeInteger(b.t)&&b.t>=d.open&&b.t<d.open+375*60&&(!i||b.t-xs[i-1].t>=step*60)&&
+    [b.o,b.h,b.l,b.c].every(x=>Number.isFinite(x)&&x>=0)&&b.h>=Math.max(b.o,b.c)&&b.l<=Math.min(b.o,b.c));
+  const markers=(xs)=>Array.isArray(xs)&&xs.length<=375&&xs.every(m=>m&&['in','out','part'].includes(m.k)&&
+    Number.isSafeInteger(m.t)&&m.t>=d.open&&m.t<d.open+375*60&&Number.isFinite(m.p)&&m.p>=0);
+  if(!bars(d.spot,d.tf)||!d.spot.length||!bars(d.prem,d.base)||!markers(d.marks?.prem)||!markers(d.marks?.spot))return false;
+  const ts=clock=>{const [h,m]=clock.split(':').map(Number);return epoch+(60*h+m)*60;};
+  return [['in',t.in,t.entry],['out',t.out,t.exit]].every(([kind,time,price])=>{
+    const matching=d.marks.prem.filter(m=>m.k===kind);
+    return matching.length===1&&matching[0].t===ts(time)&&matching[0].p===price;
+  });
+}
+async function openChart(i, legIndex=0, focusLeg=false) {
+  const result=LAST, runSettings=LASTRUN, marketContext=META?.info;
+  if(!Array.isArray(result?.trades)||!result.trades.length||!Number.isInteger(i))return;
+  i=Math.max(0,Math.min(result.trades.length-1,i)); CH.i=i;
+  const revision=++CH.revision;
   let ov = $('#chOv'); if (!ov) { ov = h('div', {id: 'chOv', style: 'position:fixed;inset:0;background:#0b0f14;z-index:30;overflow:auto;-webkit-overflow-scrolling:touch'}); document.body.append(ov); }
+  if(ov._rs){window.removeEventListener('resize',ov._rs);ov._rs=null;}
   ov.innerHTML = ''; ov.hidden = false;
-  const T = LAST.trades[i], N = LAST.trades.length, win = T.net > 0;
+  const T=result.trades[i], N=result.trades.length;
+  ov.setAttribute('role','region');
+  ov.setAttribute('aria-label','Backtest trade replay');
   const nav = h('div', {style: 'position:sticky;top:0;z-index:6;background:#0b0f14ee;border-bottom:1px solid #2a3445;padding:8px 10px;display:flex;gap:6px;align-items:center'},
-    h('button', {class: 'btn s', on: {click: () => openChart(i - 1)}}, '◀'),
+    h('button', {class:'btn s',disabled:i===0,'aria-label':'Previous trade',on:{click:()=>openChart(i-1)}},'◀'),
     h('div', {style: 'flex:1;text-align:center;line-height:1.2'}, h('b', {}, 'ট্রেড #' + (i + 1) + ' / ' + N), h('div', {style: 'font-size:11px;color:#8b96a8'}, T.date + ' (' + T.dow + ') · ' + T.case)),
-    h('button', {class: 'btn s', on: {click: () => openChart(i + 1)}}, '▶'),
-    h('button', {class: 'btn s', on: {click: () => { const e = ov; if (document.fullscreenElement) document.exitFullscreen(); else if (e.requestFullscreen) e.requestFullscreen().catch(() => {}); }}}, '⤢'),
-    h('button', {class: 'btn s d', on: {click: () => { if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); ov.hidden = true; window.removeEventListener('resize', ov._rs || (() => {})); }}}, '✕'));
+    h('button', {class:'btn s',disabled:i===N-1,'aria-label':'Next trade',on:{click:()=>openChart(i+1)}},'▶'),
+    h('button', {class: 'btn s', 'aria-label':'Toggle fullscreen', on: {click: () => { const e = ov; if (document.fullscreenElement) document.exitFullscreen(); else if (e.requestFullscreen) e.requestFullscreen().catch(() => {}); }}}, '⤢'),
+    h('button', {class: 'btn s d', 'aria-label':'Close trade chart',on: {click: () => { if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); CH.revision++; ov.hidden=true; if(ov._rs){window.removeEventListener('resize',ov._rs);ov._rs=null;} }}}, '✕'));
   ov.append(nav);
-  const pc = win ? '#26c281' : '#ff5d5d';
+  const pc = T.net>0 ? '#26c281' : '#ff5d5d';
   ov.append(h('div', {style: 'margin:8px 10px;padding:10px 12px;border:1px solid #2a3445;border-left:4px solid ' + pc + ';border-radius:10px;background:#131922'},
     h('div', {style: 'display:flex;justify-content:space-between;align-items:baseline;gap:8px'},
       h('span', {style: 'font-weight:600'}, T.side), h('b', {style: 'font-size:20px;color:' + pc}, inr(T.net))),
@@ -2224,21 +2261,63 @@ async function openChart(i) {
   } else {
     ov.append(h('div',{class:'note'},'Entry payoff unavailable for this saved result.'));
   }
+  let selected=T;
   if (T.basket) {
-    ov.append(h('div', {class: 'scroll', style: 'margin:8px 10px', html: '<table><tr><th>লেগ</th><th>স্ট্রাইক</th><th>Lots × size</th><th>Qty</th><th>Prev vol</th><th>OI</th><th>Liquidity</th><th>ইন</th><th>আউট</th><th>এন্ট্রি</th><th>এক্সিট</th><th>P&L</th><th>কারণ</th></tr>' +
-      T.legs.map(l => '<tr><td>' + l.act + ' ' + l.opt + (l.role === 'hedge' ? ' (হেজ)' : '') + '</td><td>' + l.strike + '</td><td>' + liqLots(l) + '</td><td>' + liqNum(l.qty) + '</td><td>' + liqVol(l.liquidity) + '</td><td>' + liqNum(l.liquidity?.oi) + '</td><td>' + liqText(l.liquidity) + '</td><td>' + l.in + '</td><td>' + l.out + '</td><td>' + l.entry + '</td><td>' + l.exit + '</td><td style="color:' + (l.pnl >= 0 ? '#26c281' : '#ff5d5d') + '">' + Math.round(l.pnl) + '</td><td>' + l.why + '</td></tr>').join('') + '</table>'}));
-    ov.append(h('div', {class: 'note', style: 'margin:6px 10px', html: 'মার্জিন ≈ ' + inr(T.margin) + ' · ROM ' + (T.rom == null ? '–' : T.rom + '%') + ' · MTM সর্বোচ্চ ' + inr(T.mtm_peak) + ' / সর্বনিম্ন ' + inr(T.mtm_low) + (T.events && T.events.length ? '<br>ঘটনা: ' + T.events.join(' · ') : '')}));
-    return;
+    const headers=['Leg','Strike','Expiry','Lots × size','Qty','Prev vol','OI','Liquidity','IN','OUT','Entry','Exit','P&L','Reason'];
+    const legs=Array.isArray(T.legs)?T.legs:[];
+    const table=h('table',{},h('thead',{},h('tr',{},headers.map(x=>h('th',{},x)))),
+      h('tbody',{},legs.map(l=>h('tr',{},[
+        l.act+' '+l.opt+(l.role==='hedge'?' (হেজ)':''),l.strike,l.expiry,liqLots(l),liqNum(l.qty),
+        liqVol(l.liquidity),liqNum(l.liquidity?.oi),liqText(l.liquidity),l.in,l.out,l.entry,l.exit,liqNum(l.pnl),l.why
+      ].map(x=>h('td',{},String(x??'–')))))));
+    ov.append(h('div',{class:'scroll',style:'margin:8px 10px'},table),
+      h('div',{class:'note'},'মার্জিন ≈ '+inr(T.margin)+' · ROM '+(T.rom==null?'–':T.rom+'%')+
+        ' · MTM '+inr(T.mtm_low)+' / '+inr(T.mtm_peak)));
+    if (Array.isArray(T.events)&&T.events.length)ov.append(h('div',{class:'note'},'ঘটনা: '+T.events.join(' · ')));
+    const pick=h('select',{'aria-label':'Backtest basket leg',on:{change:e=>openChart(i,Number(e.target.value),true)}},
+      legs.map((l,j)=>h('option',{value:j,selected:j===legIndex},(j+1)+'. '+l.act+' '+l.opt+' '+l.strike+' · '+l.expiry)));
+    ov.append(h('label',{style:'display:block;margin:8px 10px'},'Basket leg · ',pick));
+    if(focusLeg)pick.focus({preventScroll:true});
+    const l=legs[legIndex];
+    selected=l && {date:T.date,case:T.case,side:[l.act,l.opt,l.strike].join(' '),expiry:l.expiry,
+      in:l.in,out:l.out,entry:l.entry,exit:l.exit,qty:l.qty,slh:l.slh,sl0:l.sl0,exit_is_mark:l.exit_is_mark===true,
+      legs:Array.isArray(l.exit_details)?l.exit_details.filter(x=>x&&typeof x.time==='string'&&
+        Number.isFinite(x.price)&&Number.isSafeInteger(x.lots)&&x.lots>0)
+        .map(x=>({t:x.time,px:x.price,q:x.lots,why:x.why})):[]};
   }
-  const loading = h('div', {class: 'note', style: 'margin:10px'}, 'চার্ট লোড হচ্ছে...'); ov.append(loading);
+  const loading = h('div', {class: 'note', role:'status', style: 'margin:10px'}, 'চার্ট লোড হচ্ছে...'); ov.append(loading);
+  const fail=msg=>{ov.append(h('div',{class:'warn',role:'status',style:'margin:10px'},msg));};
+  if(!selected || typeof runSettings!=='string' || !tradeChartIdentity(selected)){
+    loading.remove(); fail('Recorded backtest settings or complete leg evidence unavailable.'); return;
+  }
   let d;
-  try { d = await api('/api/chart', {settings: JSON.parse(LASTRUN || JSON.stringify(S)), date: T.date, side: T.side, expiry: T.expiry, in: T.in, out: T.out, entry: T.entry, exit: T.exit, case: T.case, legs: T.legs, slh: T.slh, sl0: T.sl0}); } catch (e) { d = {error: String(e)}; }
+  try {
+    d=await api('/api/chart',{settings:JSON.parse(runSettings),date:selected.date,side:selected.side,
+      expiry:selected.expiry,in:selected.in,out:selected.out,entry:selected.entry,exit:selected.exit,
+      case:selected.case,legs:selected.legs,slh:selected.slh,sl0:selected.sl0});
+  } catch (_) {d=null;}
+  if(ov.hidden||CH.revision!==revision)return;
   loading.remove();
-  if (d.error) { ov.append(h('div', {class: 'warn', style: 'margin:10px'}, 'চার্ট আনা যায়নি: ' + d.error)); return; }
-  const t0 = d.spot[0].t, t1 = t0 + 375 * 60, full = t1 - t0, base = d.base * 60, tfs = d.tf * 60;
-  const mIn = d.marks.prem.find(m => m.k === 'in'), mOut = d.marks.prem.find(m => m.k === 'out');
+  if(LAST!==result||LASTRUN!==runSettings||META?.info!==marketContext){
+    fail('Backtest or dataset changed. Open a trade from the current result.'); return;
+  }
+  if(!tradeChartEvidence(d,selected)){
+    fail('Chart unavailable: historical candles or recorded markers could not be matched.'); return;
+  }
+  const t0=d.open, t1=t0+375*60, full=t1-t0, base=d.base*60, tfs=d.tf*60;
+  const win=(T.basket ? T.legs[legIndex].pnl : T.net)>0;
+  // Do not pin any marker to a substitute candle when that minute is missing.
+  const observed=(bars,step,m)=>bars.some(b=>m.t>=b.t&&m.t<b.t+step);
+  const validPrem=d.marks.prem.filter(m=>observed(d.prem,base,m)).map(m=>({...m}));
+  const validSpot=d.marks.spot.filter(m=>d.marks.prem.some(p=>p.k===m.k&&observed(d.spot,tfs,p)&&
+    d.spot.some(b=>b.t===m.t&&p.t>=b.t&&p.t<b.t+tfs))).map(m=>({...m}));
+  const withheld=d.marks.prem.length-validPrem.length;
+  const mIn=validPrem.find(m=>m.k==='in'),mOut=validPrem.find(m=>m.k==='out');
+  if(selected.exit_is_mark===true){for(const xs of [validPrem,validSpot])for(const m of xs)if(m.k==='out')m.k='mark';}
+  ov.append(h('div',{class:'note'},'Historical backtest · simulated trade marks, not broker fills'+
+    (withheld?' · '+withheld+' premium marker(s) unavailable at missing candle times':'')));
   const R = {a: t0, b: t1, cx: null, cy: null, cid: null};
-  const zone = mIn && mOut ? {a: mIn.t, b: mOut.t + base, color: win ? 'rgba(38,194,129,.07)' : 'rgba(255,93,93,.07)'} : null;
+  const zone = mIn && mOut && selected.exit_is_mark!==true ? {a: mIn.t, b: mOut.t + base, color: win ? 'rgba(38,194,129,.07)' : 'rgba(255,93,93,.07)'} : null;
   const lv = nm => (d.lines || []).find(l => l.name === nm);
   const bands = [];
   if (lv('এন্ট্রি') && lv('SL')) bands.push({v1: lv('এন্ট্রি').v, v2: lv('SL').v, color: 'rgba(255,93,93,.10)'});
@@ -2250,29 +2329,29 @@ async function openChart(i) {
   const info = h('div', {style: 'margin:0 10px 8px;min-height:88px;font-size:12px;line-height:1.5;background:#131922;border:1px solid #2a3445;border-radius:8px;padding:6px 9px;color:#c7d0de'}, 'চার্টে আঙুল রাখুন বা টানুন: ক্রসহেয়ার ও মান দেখাবে। দুই আঙুলে জুম/সরানো, ডবল-ট্যাপে পুরো দিন। ওপরের নামে ট্যাপ করলে ইন্ডিকেটর লুকাবে।');
   ov.append(info);
   const box = h('div', {style: 'position:relative;margin:0 0 6px;touch-action:pan-y;user-select:none;-webkit-user-select:none'}); ov.append(box);
-  let panes = [];
-  const mk = (id, h_, o) => { const cv = h('canvas', {style: 'display:block;border-bottom:1px solid #1c2431;touch-action:pan-y'}); cv._id = id; cv._H = h_; cv._o = o; return cv; };
+  let panes = []; const paneCanvases=new Map();
+  const mk = (id, h_, o) => { const cv = h('canvas', {'aria-label':id==='spot'?'Historical spot chart':id==='prem'?'Historical option premium chart':id,style: 'display:block;border-bottom:1px solid #1c2431;touch-action:pan-y'}); cv._id = id; cv._H = h_; cv._o = o; return cv; };
   const lines = (arr, tag) => (arr || []).map(x => ({name: x.name, data: x.data, hide: !!CHS.hide[tag + x.name], tag}));
   function build() {
-    box.innerHTML = ''; panes = [];
+    const children=[]; panes=[];
     const v = CHS.view, single = v !== 'both', Hm = single ? 330 : 250;
     const list = [];
     if (v !== 'prem') {
-      list.push(['spot', Hm, {title: 'স্পট ' + d.tf + 'm', bars: d.spot, step: tfs, lstep: tfs, lines: lines(d.overlays, 's:'), zone, boxes: CHS.fvg ? d.fvg : [], hlines: [d.pdh != null ? {v: d.pdh, name: 'PDH', color: '#8b96a8'} : null, d.pdl != null ? {v: d.pdl, name: 'PDL', color: '#8b96a8'} : null].filter(Boolean), marks: d.marks.spot.map(m => Object.assign({win}, m))}]);
+      list.push(['spot', Hm, {title: 'স্পট ' + d.tf + 'm', bars: d.spot, step: tfs, lstep: tfs, lines: lines(d.overlays, 's:'), zone, boxes: CHS.fvg ? d.fvg : [], hlines: [d.pdh != null ? {v: d.pdh, name: 'PDH', color: '#8b96a8'} : null, d.pdl != null ? {v: d.pdl, name: 'PDL', color: '#8b96a8'} : null].filter(Boolean), marks: validSpot.map(m => Object.assign({win}, m))}]);
       if (CHS.vol && d.vol && d.vol.length) list.push(['vol', 90, {title: 'ভলিউম (শেষ বারের RVOL: ' + rvolTxt(d) + ')', step: tfs, lstep: tfs, hist: d.vol, zone}]);
       (d.panes || []).forEach((p, k) => list.push(['sp' + k, 110, {title: p.name, step: tfs, lstep: tfs, lines: [{name: '', data: p.data, color: '#56b6c2'}], hl: p.hl, zone}]));
     }
     if (v !== 'spot' && d.prem.length) {
-      list.push(['prem', Hm, {title: 'প্রিমিয়াম ' + T.side.replace(/^BUY |^SELL /, '') + (d.pmode ? ' · ' + d.tf + 'm সিগন্যাল' : ''), bars: d.prem, step: base, lstep: tfs, lines: lines(d.pov, 'p:'), hlines: d.lines, steps: stepSL(d, mIn, mOut), zone, bands, marks: d.marks.prem.map(m => Object.assign({win}, m))}]);
+      list.push(['prem', Hm, {title: 'প্রিমিয়াম ' + selected.side.replace(/^BUY |^SELL /, '')+' · '+selected.expiry + (d.pmode ? ' · ' + d.tf + 'm সিগন্যাল' : ''), bars: d.prem, step: base, lstep: tfs, lines: lines(d.pov, 'p:'), hlines: d.lines, steps: stepSL(d, mIn, mOut), zone, bands, marks: validPrem.map(m => Object.assign({win}, m))}]);
       (d.ppan || []).forEach((p, k) => list.push(['pp' + k, 110, {title: p.name + ' (প্রিমিয়াম)', step: tfs, lstep: tfs, lines: [{name: '', data: p.data, color: '#56b6c2'}], hl: p.hl, zone}]));
     }
-    if (v !== 'spot' && !d.prem.length) box.append(h('div', {class: 'warn', style: 'margin:10px'}, 'এই কন্ট্র্যাক্টের প্রিমিয়াম ডেটা পাওয়া যায়নি।'));
-    list.forEach(([id, H_, o], k) => { o.id = id; o.last = k === list.length - 1; const cv = mk(id, H_, o); box.append(cv); panes.push(cv); });
-    resize();
+    if (v !== 'spot' && !d.prem.length) children.push(h('div', {class: 'warn', style: 'margin:10px'}, 'এই কন্ট্র্যাক্টের প্রিমিয়াম ডেটা পাওয়া যায়নি।'));
+    list.forEach(([id, H_, o], k) => { o.id = id; o.last = k === list.length - 1; const cv=paneCanvases.get(id)||mk(id,H_,o); cv._H=H_;cv._o=o;paneCanvases.set(id,cv);children.push(cv);panes.push(cv); });
+    box.replaceChildren(...children);resize();
   }
   function resize() { const W = Math.max(box.clientWidth, 200); panes.forEach(cv => setupCv(cv, W, cv._H)); redraw(); }
   let raf = 0;
-  function redraw() { if (raf) return; raf = requestAnimationFrame(() => { raf = 0; panes.forEach(cv => drawPane(cv, cv._o, R)); }); }
+  function redraw() { if (raf) return; raf = requestAnimationFrame(() => { raf=0;if(ov.hidden||revision!==CH.revision)return;panes.forEach(cv => drawPane(cv, cv._o, R)); }); }
   const plotW = () => (panes[0] ? panes[0]._w : 300) - 52 - 2;
   const tAt = x => R.a + (x - 2) / plotW() * (R.b - R.a);
   function setRange(a, b) {
@@ -2338,7 +2417,7 @@ async function openChart(i) {
   const up = e => {
     const had = P.delete(e.pointerId); if (P.size < 2) pinch = null;
     if (!had || P.size) return;
-    if (moved < 8) {
+    if (moved < 8 && panes.length) {
       const L = local(e), o = L.cv._o;
       if (L.y < 22 && o._leg) { const hit = o._leg.find(z => L.x >= z.a && L.x <= z.b); if (hit) { const key = (o.id.startsWith('p') && o.id !== 'prem' ? 'p:' : (o.id === 'prem' ? 'p:' : 's:')) + hit.n; CHS.hide[key] = !CHS.hide[key]; build(); return; } }
       if (CHS.ruler && L.cv._inv) {
@@ -2351,7 +2430,7 @@ async function openChart(i) {
   };
   box.addEventListener('pointerup', up); box.addEventListener('pointercancel', e => { P.delete(e.pointerId); pinch = null; });
   box.addEventListener('pointerleave', e => { if (e.pointerType === 'mouse') { R.cx = null; redraw(); } });
-  box.addEventListener('wheel', e => { e.preventDefault(); const L = local(e), t = tAt(L.x), k = e.deltaY > 0 ? 1.18 : 0.85, f = (L.x - 2) / plotW(); const span = (R.b - R.a) * k; setRange(t - f * span, t - f * span + span); }, {passive: false});
+  box.addEventListener('wheel', e => { e.preventDefault(); if(!panes.length)return; const L = local(e), t = tAt(L.x), k = e.deltaY > 0 ? 1.18 : 0.85, f = (L.x - 2) / plotW(); const span = (R.b - R.a) * k; setRange(t - f * span, t - f * span + span); }, {passive: false});
   ov._rs && window.removeEventListener('resize', ov._rs); ov._rs = () => resize(); window.addEventListener('resize', ov._rs);
   drawCtl(); build(); drawCtxBox();
   ov.append(h('div', {class: 'note', style: 'margin:0 10px 24px'}, 'IN = এন্ট্রি (নীল), OUT = এক্সিট (সবুজ/লাল)। প্রিমিয়ামে নীল রেখা = এন্ট্রি, লাল = প্রথম SL, সবুজ = টার্গেট; হালকা লাল/সবুজ জোন = ঝুঁকি/লাভের এলাকা। ইন্ডিকেটর শুধু এই Case-এর শর্তে ব্যবহার হওয়াগুলো দেখায়।'));
