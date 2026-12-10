@@ -18,6 +18,26 @@ class Tests(unittest.TestCase):
     def setUp(self):self.s=Mock()
     def auth(self):
         return k.authenticate(self.s,"consumer-fixture","+919000000000","TEST","123456","654321")
+    def test_account_proof_requires_exact_ucc_from_trade_response(self):
+        expected="AB1234"
+        base="https://cis.kotaksecurities.com"
+        for reported,matched in ((expected,True),("AB****",False),("XXX123",False),
+                                 ("XXXXX",False),(None,False),(1234,False)):
+            with self.subTest(reported=reported):
+                self.s.reset_mock()
+                self.s.request.side_effect=[login("View",ucc=expected),login("Trade",baseUrl=base,ucc=reported)]
+                actual,headers,verified=k.authenticate(self.s,"consumer-fixture","+919000000000",
+                    expected,"123456","654321",with_account_proof=True)
+                self.assertEqual((actual,verified),(base,matched))
+                self.assertEqual(headers["Auth"],"fixture-token")
+                self.assertNotIn(expected,str(headers))
+                self.assertEqual(self.s.request.call_count,2)
+    def test_explicit_wrong_broker_ucc_does_not_return_session(self):
+        self.s.request.side_effect=[login("View"),login("Trade",
+            baseUrl="https://cis.kotaksecurities.com",ucc="OTHER123")]
+        with self.assertRaisesRegex(k.NeoError,"^kotak_account_identity_mismatch$"):
+            self.auth()
+        self.assertEqual(self.s.request.call_count,2)
     def test_login_and_reports(self):
         self.s.request.side_effect=[login("View"),login("Trade",baseUrl="https://cis.kotaksecurities.com"),
           Response({"data":[{"symbol":"TEST","exchangeSegment":"nse_cm","quantity":2,"averagePrice":10,"mktValue":24}]}),
@@ -105,3 +125,44 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.s.request.call_count,2)
     def test_lowercase_success_status(self):
         self.assertEqual(k.normalize({"stat":"ok","stCode":200,"data":[]},"trades"),[])
+
+
+    def test_invalid_numeric_scope_and_order_overfill(self):
+        for value in ("0E-100000","1E-100000","0E+100000"):
+            with self.assertRaises(k.NeoError):k.number(value)
+        order={"nOrdNo":"one","trdSym":"TEST","qty":1,"fldQty":2,"ordSt":"open"}
+        with self.assertRaisesRegex(k.NeoError,"invalid_order_fill_quantity"):
+            k.normalize({"stat":"Ok","stCode":200,"data":[order]},"orders")
+        with self.assertRaises(k.NeoError):k.normalize(None,"positions")
+        pos={"trdSym":"TEST","exSeg":"nse_cm","prod":"CNC","qty":2}
+        with self.assertRaisesRegex(k.NeoError,"duplicate_report_scope"):
+            k.normalize({"stat":"Ok","stCode":200,"data":[pos,pos]},"positions")
+
+    def test_transport_failure_stops_remaining_books_and_exposes_coverage(self):
+        self.s.request.side_effect=[Response({"data":[]}),RuntimeError("private-fixture")]
+        report=k.fetch_reports(self.s,"https://cis.kotaksecurities.com",{})
+        self.assertEqual(self.s.request.call_count,2)
+        self.assertEqual(report["coverage"]["holdings"],"reported")
+        self.assertEqual(report["coverage"]["positions"],"unavailable")
+        self.assertEqual(report["coverage"]["orders"],"not_fetched")
+        self.assertFalse(report["execution_eligible"])
+        self.assertNotIn("private-fixture",str(report))
+
+
+    def test_normalized_books_preserve_scope_and_failure_not_empty(self):
+        from kotak_portfolio_report import portfolio_totals
+        holding={"symbol":"TEST","exchangeSegment":"nse_cm","quantity":2,"averagePrice":10,"mktValue":24}
+        self.s.request.side_effect=[Response({"data":[holding]}),
+            Response({"stat":"Ok","stCode":200,"data":[]}),Response({},401)]
+        report=k.fetch_reports(self.s,"https://cis.kotaksecurities.com",{})
+        self.assertEqual(self.s.request.call_count,3)
+        self.assertFalse(report["complete"])
+        self.assertEqual(report["coverage"]["positions"],"reported")
+        self.assertEqual(report["coverage"]["orders"],"unavailable")
+        self.assertEqual(report["coverage"]["trades"],"not_fetched")
+        self.assertFalse(report["execution_eligible"])
+        report["provider"]="kotak"
+        totals=portfolio_totals(report)
+        self.assertEqual(totals["holding_market_value"]["value"],"24")
+        self.assertFalse(totals["account_identity_verified"])
+        self.assertIsNone(totals["account_total_pnl"])

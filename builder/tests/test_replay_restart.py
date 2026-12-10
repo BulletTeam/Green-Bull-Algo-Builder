@@ -214,6 +214,23 @@ class RestartTests(unittest.TestCase):
                 self.assertEqual(saved["closed"], [])
                 self.assertEqual([e["k"] for e in saved["events"]], ["ENTRY"])
 
+    def test_interrupted_feed_checkpoint_cannot_reopen_or_rebook_on_second_restart(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.run_phase(directory, "feed-crash", 42)
+            self.run_phase(directory, "feed-gap")
+            first = self.results(directory)
+            self.assertEqual(len(first), 1)
+            self.assertEqual(first[0][1], "interrupted")
+            self.assertEqual([event["k"] for event in json.loads(first[0][4])], ["ENTRY"])
+            for _ in range(2):
+                self.run_phase(directory, "feed-resume")
+                self.assertEqual(self.results(directory), first)
+                observed = json.loads(Path(directory, "observed.json").read_text())
+                self.assertEqual(observed["feed_recovery"]["result"], "time_gap")
+                self.assertTrue(observed["open"]["open"])
+                self.assertEqual(observed["closed"], [])
+                self.assertEqual([event["k"] for event in observed["events"]], ["ENTRY"])
+
     def test_changed_source_preserves_open_position(self):
         with tempfile.TemporaryDirectory() as directory:
             self.run_phase(directory, "feed-crash", 42)
@@ -301,6 +318,63 @@ class RestartTests(unittest.TestCase):
                                  {"alice":"stopped","bob":"running"})
             finally:
                 store.close()
+
+
+    def test_missing_owner_preserves_checkpoint_and_never_launches(self):
+        from unittest.mock import Mock,patch
+        snapshot=dict(id="run",status="running",mode="replay",
+                      open={"open":True,"net":-10})
+        store=Mock()
+        store.pending.return_value=[("owner",snapshot)]
+        owner_store=Mock()
+        owner_store.get_user.return_value=None
+        with patch.object(gb,"REPLAY_STORE",None),patch.object(gb,"REPLAY_STOPPING",False), \
+             patch.object(gb,"PaperReplayStore",return_value=store), \
+             patch.object(gb,"DATA",{"D":object()}), \
+             patch.object(gb,"replay_dataset_digest",return_value="digest"), \
+             patch.object(gb,"STORE",owner_store),patch.object(gb,"launch_replay") as launch:
+            gb.start_replay_supervisor("fixture")
+            launch.assert_not_called()
+            store.archived.assert_not_called()
+            store.save.assert_called_once()
+            self.assertEqual(snapshot["status"],"interrupted")
+            self.assertEqual(snapshot["recovery_disposition"],"owner_unavailable")
+            self.assertTrue(snapshot["open"]["open"])
+            with self.assertRaisesRegex(RuntimeError,"already active"):
+                gb.start_replay_supervisor("fixture")
+
+    def test_start_preflight_closes_failed_store(self):
+        from unittest.mock import Mock,patch
+        store=Mock()
+        store.pending.side_effect=ValueError("invalid checkpoint")
+        with patch.object(gb,"REPLAY_STORE",None),patch.object(gb,"REPLAY_STOPPING",False), \
+             patch.object(gb,"PaperReplayStore",return_value=store):
+            with self.assertRaises(ValueError):gb.start_replay_supervisor("fixture")
+            store.close.assert_called_once()
+            self.assertIsNone(gb.REPLAY_STORE)
+
+    def test_duplicate_worker_and_start_failure_keep_durable_state(self):
+        from unittest.mock import Mock,patch
+        worker=Mock()
+        worker.is_alive.return_value=True
+        active={"thread":worker,"sess":{"id":"run"},"stop":False}
+        candidate={"_uid":"owner","id":"run","mode":"replay"}
+        store=Mock()
+        with patch.object(gb,"REPLAY_SLOTS",{("owner","run"):active}), \
+             patch.object(gb,"REPLAY_STORE",store),patch.object(gb,"REPLAY_STOPPING",False):
+            with self.assertRaisesRegex(RuntimeError,"already active"):
+                gb.launch_replay(candidate,object())
+            store.save.assert_not_called()
+            self.assertIs(gb.REPLAY_SLOTS[("owner","run")],active)
+        worker=Mock()
+        worker.start.side_effect=RuntimeError("fixture thread failure")
+        worker.is_alive.return_value=False
+        with patch.object(gb,"REPLAY_SLOTS",{}),patch.object(gb,"REPLAY_STORE",store), \
+             patch.object(gb,"REPLAY_STOPPING",False),patch.object(gb.threading,"Thread",return_value=worker):
+            with self.assertRaises(RuntimeError):gb.launch_replay(candidate,object())
+            store.save.assert_called_once_with(candidate,new=True)
+            store.archived.assert_not_called()
+            self.assertEqual(gb.REPLAY_SLOTS,{})
 
 
 if __name__ == "__main__":

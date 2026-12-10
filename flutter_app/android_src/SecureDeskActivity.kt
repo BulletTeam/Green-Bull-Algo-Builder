@@ -1,6 +1,7 @@
 package app.greenbull.green_bull
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -28,13 +29,20 @@ import java.io.ByteArrayInputStream
 class SecureDeskActivity : Activity() {
     private lateinit var web: WebView
     private lateinit var notice: TextView
-    private val home = "https://127.0.0.1:8443/"
-    companion object { const val DRAFT_EXTRA = "app.greenbull.strategy_draft" }
+    private val home by lazy { "${origin(this)}/" }
+    private val authority by lazy { requireNotNull(Uri.parse(home).encodedAuthority) }
+    companion object {
+        const val DRAFT_EXTRA = "app.greenbull.strategy_draft"
+        private const val LOCAL_ORIGIN = "https://127.0.0.1:8443"
+        // The signed build supplies this value. Intents, local preferences and
+        // navigation never get to choose a different server for sign-in.
+        fun origin(context: Context): String = context.getString(R.string.gb_private_desk_origin)
+        fun isVps(context: Context): Boolean = origin(context) != LOCAL_ORIGIN
+    }
     private var pendingDraft: String? = null
 
     private fun allowed(uri: Uri): Boolean =
-        uri.scheme == "https" && uri.host == "127.0.0.1" &&
-            uri.port == 8443 && uri.userInfo == null
+        uri.scheme == "https" && uri.encodedAuthority == authority && uri.userInfo == null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -54,6 +62,7 @@ class SecureDeskActivity : Activity() {
             text = "Retry secure connection"
             visibility = android.view.View.GONE
             setOnClickListener {
+                notice.text = ""
                 notice.visibility = android.view.View.GONE
                 visibility = android.view.View.GONE
                 web.loadUrl(home)
@@ -118,12 +127,16 @@ class SecureDeskActivity : Activity() {
             }
             override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
                 handler.cancel()
-                showNotice("TLS certificate যাচাই হয়নি। সঠিক certificate ও trusted CA দিয়ে HTTPS Desk চালু করুন।")
+                showNotice("ডেস্কের TLS সার্টিফিকেট যাচাই হয়নি। সংযোগ বাতিল হয়েছে।")
                 retry.visibility = android.view.View.VISIBLE
             }
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
-                if (request.isForMainFrame) {
-                    showNotice("HTTPS Desk (8443) unavailable. Termux service ও certificate পরীক্ষা করুন।")
+                if (request.isForMainFrame && notice.text.isEmpty()) {
+                    showNotice(if (isVps(this@SecureDeskActivity)) {
+                        "VPS ডেস্কে সংযোগ হয়নি। ইন্টারনেট দেখে আবার চেষ্টা করুন।"
+                    } else {
+                        "HTTPS Desk (8443) unavailable. Termux service ও certificate পরীক্ষা করুন।"
+                    })
                     retry.visibility = android.view.View.VISIBLE
                 }
             }

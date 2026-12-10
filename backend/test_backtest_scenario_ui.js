@@ -1,0 +1,11 @@
+'use strict';
+const fs=require('node:fs'),vm=require('node:vm'),path=require('node:path'),assert=require('node:assert/strict');
+const ctx=vm.createContext({});
+vm.runInContext(fs.readFileSync(path.join(__dirname,'../builder/ui/js/32_analytics.js'),'utf8'),ctx);
+const scenario=vm.runInContext('backtestScenarioInput',ctx);
+assert.equal(scenario('Twice',2,1.5,1,2,1).extra_delay_bars,2);
+assert.equal(scenario('Twice',2,1.5,1,2,1).slippage_multiplier,2);
+for(const bad of [NaN,Infinity,11,-1,'2']) assert.throws(()=>scenario('Twice',bad,1,1,0,0));
+assert.throws(()=>scenario('Twice',2,1,1,3,3));
+assert.throws(()=>scenario(' ',2,1,1,0,0));
+console.log('User-directed backtest scenario input PASS');
