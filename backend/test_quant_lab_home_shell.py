@@ -310,6 +310,16 @@ assert.throws(()=>planLibraryLegCopy(current,bad),/quantity/);
         self.assertNotIn("holdings/save",view)
         self.assertNotIn("brokers/",view)
 
+    def test_home_builds_chart_and_movers_from_auth_bound_archives(self):
+        doc,_=quant_lab_preview_document()
+        self.assertIn("quantSession.request('/api/workspace/quant-lab/market-intelligence',undefined,request.signal)",doc)
+        self.assertIn("if(page==='home')void loadQuantDashboard();",doc)
+        self.assertIn("resetQuantDashboard();quantNavigation.enable(false)",doc)
+        self.assertIn("Archive · not live",doc)
+        self.assertIn("document.createElementNS",HOME_JS)
+        self.assertNotIn("Math.random()",HOME_JS)
+        self.assertIn("openQuantAnalysis({exchange:'INDEX',symbol:selected.value},'daily');",HOME_JS)
+
     @unittest.skipUnless(shutil.which("node"),"Node required for Dashboard contract")
     def test_requires_current_session_and_real_archived_receipts(self):
         script=HOME_JS+r"""
@@ -321,6 +331,16 @@ const fixture={product:'Green Bull The Quant Analysis Lab',execution_eligible:fa
   coverage_verified:false,state:'stored',last_observation:{at:'2026-12-10T15:39:00+05:30',close:'26010.25'}}))};
 assert.equal(quantHomeSnapshot(fixture).watch.items[0].symbol,'RELIANCE');
 assert.equal(quantHomeSnapshot(fixture).rows.get('BN').close,'26010.25');
+const bars=[
+ {at:'2026-12-10T15:35:00+05:30',close:'26005.25'},
+ {at:'2026-12-10T15:38:00+05:30',close:'26009.25'},
+ {at:'2026-12-10T15:39:00+05:30',close:'26010.25'}];
+const chartReceipt=fixture.spot.map(p=>({...p,recent_observations:p.instrument==='N50'?bars:[p.last_observation]}));
+assert.deepEqual(quantDashboardTrace(chartReceipt).get('N50'),bars.slice(1));
+assert.equal(quantDashboardTrace(chartReceipt).get('BN').length,1);
+assert.throws(()=>quantDashboardTrace(chartReceipt.map(p=>({...p,live:true}))));
+assert.throws(()=>quantDashboardTrace(chartReceipt.map(p=>({...p,recent_observations:bars.slice(0,2)}))));
+
 for(const sample of [
  {...fixture,session:null},
  {...fixture,execution_eligible:true},
