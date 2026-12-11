@@ -139,6 +139,9 @@ class QuantLabHomeShellTests(unittest.TestCase):
         self.assertIn('<select id="ctTimeframe" aria-label="Chart timeframe" disabled>',doc)
         self.assertIn("chart.updateStored(data,next)",doc)
         self.assertIn("item?.instrument===instrument.symbol",doc)
+        self.assertIn("document.body.classList.toggle('quant-chart-focus',chartMode)",doc)
+        self.assertIn("gbQuantPage==='mchart'?selectQuantChartInstrument(item)",doc)
+        self.assertIn("window:bucket==='intraday'?5:120,view:'terminal'",doc)
         self.assertIn("research.append(chart.researchToggle,chart.layers)",doc)
 
     def test_native_gb_ai_reuses_only_one_floating_chat_and_authorized_context(self):
@@ -158,7 +161,8 @@ class QuantLabHomeShellTests(unittest.TestCase):
         self.assertNotIn('id="t-sai"',doc)
         self.assertNotIn("['sai','GB AI']",doc)
         self.assertIn("gbChatHints?.screen_context===true?quantCopilotContext():null",doc)
-        self.assertIn("['stock','mchart'].includes(gbQuantPage)",doc)
+        self.assertIn("if(gbQuantPage==='mchart')return quantChartTerminal.context();",doc)
+        self.assertIn("if(gbQuantPage!=='stock'||!quantInstrumentReport?.instrument?.id)return null;",doc)
         self.assertIn("scope.instrument===context?context:null",doc)
         self.assertIn("gbWireChatMovement()",doc)
 

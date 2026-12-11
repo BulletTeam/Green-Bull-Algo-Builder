@@ -317,3 +317,42 @@ STYLE += """
  #t-mchart .ct-companion-switch button,#t-mchart .ct-companion-actions button{min-height:40px}
 }
 """
+
+STYLE += """
+body.quant-signed-in.quant-chart-focus{background-image:none;background:#090b0d}
+body.quant-signed-in.quant-chart-focus main{
+ margin-inline:0;max-width:none;width:auto;padding:5px 8px max(20px,env(safe-area-inset-bottom));
+}
+body.quant-chart-focus #side,body.quant-chart-focus #bnav,
+body.quant-chart-focus header.top :is(.brand,.tagl,#dinfo,#tick),
+body.quant-chart-focus #quantCopilot #gbLauncher{display:none!important}
+body.quant-chart-focus header.top:has(#gbQuickBar:not([hidden])){
+ min-height:46px;padding:3px 8px;gap:4px;flex-wrap:nowrap;
+ background:#0b1115;border-bottom:1px solid #283339;
+}
+body.quant-chart-focus header.top #menubtn:not([hidden]){
+ display:inline-flex!important;order:1;flex:none;width:38px;min-width:38px;height:36px;min-height:36px;
+ align-items:center;justify-content:center;margin:0;
+}
+body.quant-chart-focus header.top #gbQuickBar:not([hidden]){
+ order:2;flex:1 1 28rem;width:auto;min-width:0;border:0;border-radius:0;background:none;margin:0;padding:0;
+}
+body.quant-chart-focus header.top #gbQuickTabs{min-width:0;scrollbar-width:none}
+body.quant-chart-focus header.top #gbQuickTabs button{
+ border-radius:4px;white-space:nowrap;min-height:34px;margin:0;box-shadow:none;
+}
+body.quant-chart-focus header.top .gsearch:not([hidden]){order:3;flex:0 1 14rem;min-width:92px}
+body.quant-chart-focus header.top .gsearch #gs{height:36px}
+body.quant-chart-focus header.top #quantSignOut{order:4;min-height:36px;flex:none;margin:0}
+body.quant-chart-focus #gbQuickContext{display:none}
+body.quant-chart-focus #quantCopilot #gbPanel{bottom:max(12px,env(safe-area-inset-bottom));max-height:85dvh}
+body.quant-chart-focus #t-mchart .ct-quote{min-height:43px;padding:4px 7px}
+body.quant-chart-focus #t-mchart .ct-quote h2{margin:0 0 2px}
+@media(max-width:730px){
+ body.quant-chart-focus header.top:has(#gbQuickBar:not([hidden])){flex-wrap:wrap;padding-inline:5px}
+ body.quant-chart-focus header.top #gbQuickBar:not([hidden]){flex:0 0 100%;order:5}
+ body.quant-chart-focus header.top .gsearch:not([hidden]){flex:1 1 120px}
+ body.quant-chart-focus #quantCopilot #gbPopupAlert{bottom:max(52px,env(safe-area-inset-bottom))}
+ body.quant-chart-focus #t-mchart .ct-quote{gap:4px}
+}
+"""

@@ -219,9 +219,9 @@ def main():
 if __name__=="__main__":raise SystemExit(main())
 
 
-def research_minutes(pool, instrument, days, today, *, study_warmup=False):
+def research_minutes(pool, instrument, days, today, *, study_warmup=False, source=SOURCE):
     """One exact index and window, with optional internal-only closed study history."""
-    if type(study_warmup) is not bool:raise ValueError("invalid study history request")
+    if type(study_warmup) is not bool or source not in SOURCES:raise ValueError("invalid study history request")
     from gb_backend.ai.workspace_research import intraday_cycles, intraday_cycle_evidence
     from gb_backend.reliability.stress import replay
     from gb_backend.database.market_inspector import calendar_rows,index_day,INDEX_SEGMENTS
@@ -236,7 +236,7 @@ def research_minutes(pool, instrument, days, today, *, study_warmup=False):
         c.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
         end = c.execute(text("""SELECT max(minute) FROM gb_market.index_minute_bars
             WHERE instrument=:i AND source=:s AND minute<:cutoff"""),
-            dict(i=instrument,s=SOURCE,cutoff=(today-EPOCH).days*1440)).scalar_one()
+            dict(i=instrument,s=source,cutoff=(today-EPOCH).days*1440)).scalar_one()
         last_day=(EPOCH+dt.timedelta(days=end//1440) if end is not None
                   else today-dt.timedelta(days=1))
         first_day=last_day-dt.timedelta(days=days-1)
@@ -244,7 +244,7 @@ def research_minutes(pool, instrument, days, today, *, study_warmup=False):
         if end is not None:
             rows=c.execute(text("""SELECT minute,open,high,low,close,volume FROM gb_market.index_minute_bars
                 WHERE instrument=:i AND source=:s AND minute BETWEEN :first AND :last
-                ORDER BY minute LIMIT :cap"""),dict(i=instrument,s=SOURCE,
+                ORDER BY minute LIMIT :cap"""),dict(i=instrument,s=source,
                 first=(first_day-EPOCH).days*1440,last=end,cap=days*1440)).mappings().all()
         calendar=calendar_rows(c,first_day.isoformat(),last_day.isoformat())
     # Give every selected calendar day a state, including holidays and days
@@ -275,7 +275,7 @@ def research_minutes(pool, instrument, days, today, *, study_warmup=False):
             session_start_ms=midnight+span[0]*60000 if span else None,
             session_end_ms=midnight+span[1]*60000 if span else None))
     chart_minutes=exact_minutes[-480:]
-    return dict(exchange='INDEX',symbol=instrument,source=SOURCE,timeframe='intraday',window=days,
+    return dict(exchange='INDEX',symbol=instrument,source=source,timeframe='intraday',window=days,
                 **({'study_minutes':exact_minutes} if study_warmup else {}),
                 status='stored_history' if rows else 'no_history',live=False,execution_eligible=False,
                 observations=len(rows),sessions=session_count,first=label(rows[0]['minute']) if rows else None,
@@ -285,7 +285,7 @@ def research_minutes(pool, instrument, days, today, *, study_warmup=False):
                     k:str(r[k]) if r[k] is not None else None for k in ('open','high','low','close','volume')})
                     for r in rows[-120:]])
 
-def research_calendar_periods(pool,instrument,timeframe,window,today):
+def research_calendar_periods(pool,instrument,timeframe,window,today,*,source=SOURCE):
     """Exact stored index reference only, never a Groww/live or option contract chart."""
     from .market_inspector import calendar_rows, INDEX_SEGMENTS
     from gb_backend.ai.workspace_research import selection, completed_periods, contiguous_period_suffix, time_cycles
@@ -294,7 +294,7 @@ def research_calendar_periods(pool,instrument,timeframe,window,today):
     from gb_backend.market_data.chart_sessions import reviewed_calendar_day
 
     selection(timeframe,window)
-    if instrument not in INSTRUMENTS or type(today) is not dt.date or today>dt.datetime.now(IST).date():
+    if source not in SOURCES or instrument not in INSTRUMENTS or type(today) is not dt.date or today>dt.datetime.now(IST).date():
         raise ValueError("invalid index calendar scope")
     if pool is None or pool.service!="reader":
         from desk_auth import Denied
@@ -317,7 +317,7 @@ def research_calendar_periods(pool,instrument,timeframe,window,today):
             FROM gb_market.index_minute_bars
             WHERE instrument=:i AND source=:s AND minute>=:lo AND minute<:hi
             GROUP BY minute/1440 ORDER BY minute/1440"""),
-            dict(i=instrument,s=SOURCE,lo=lo,hi=hi)).mappings().all()
+            dict(i=instrument,s=source,lo=lo,hi=hi)).mappings().all()
     calendar={day:reviewed_calendar_day(review,lane,day) for lane,day in review if lane==segment}
     daily, rejected = [], {}
     by_day={r["day_index"]:r for r in rows}
@@ -355,7 +355,7 @@ def research_calendar_periods(pool,instrument,timeframe,window,today):
     status.update(continuous_observations=len(contiguous),period_history_calendar_days=cap,
                   rejected_day_counts={reason:sum(v==reason for v in rejected.values()) for reason in sorted(set(rejected.values()))},
                   current_period_excluded=True)
-    result=dict(exchange="INDEX",symbol=instrument,instrument_key=instrument,source=SOURCE,timeframe=timeframe,window=window,
+    result=dict(exchange="INDEX",symbol=instrument,instrument_key=instrument,source=source,timeframe=timeframe,window=window,
                 chart_periods=complete[-window:],bars=research,period_quality=status,status="stored_history" if complete else "no_proven_period",
                 live=False,execution_eligible=False,as_of=research[-1]["day"] if research else None,
                 calendar_scope="regular_reviewed_sessions_only",provider_verified=False,acquired_at_available=False,

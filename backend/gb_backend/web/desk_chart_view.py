@@ -196,7 +196,7 @@ function deskReadIndicatorCatalogue(data){
  return {maxBars:Math.min(120,data.max_bars),maxSelections:data.max_selections,indicators};
 }
 function deskReadCalendarStudyReply(reply,request,selected,closed){
- if(!reply||!['symbol','exchange','timeframe','window','evidence_sha256','view'].every(key=>reply[key]===request[key])||
+ if(!reply||!['symbol','exchange','timeframe','window','evidence_sha256','view','archive_source'].every(key=>reply[key]===request[key])||
     reply.live!==false||reply.execution_eligible!==false||
     !['observed','stale','unavailable'].includes(reply.state))return null;
  if(reply.state!=='observed')return {timestamps:[],indicators:new Map(),calendarState:reply.state};
@@ -208,6 +208,7 @@ function deskReadStudyReply(reply,request,selected){
  const instrument=reply?.instrument,keys=Object.keys(request.instrument);
  if(reply?.source!==request.source||reply.generation!==request.generation||reply.anchor_ms!==request.anchor_ms||
     reply.window!==request.window||reply.timeframe_seconds!==request.timeframe_seconds||
+    (request.instrument?.archive_source!==undefined&&reply.source_detail!==request.instrument.archive_source)||
     reply.execution_eligible!==false||reply.live_orders_enabled!==false||
     !['observed','partial','unavailable'].includes(reply.state)||
     !instrument||typeof instrument!=='object'||Array.isArray(instrument)||
@@ -487,7 +488,7 @@ class DeskCandleChart {
   if(step!==60000||anchor===null)return;
   let source,instrument,generation;
   if(result.stored_history===true&&archive&&typeof archive.symbol==='string'&&Number.isSafeInteger(archive.days)){
-   source='index_archive';instrument={symbol:archive.symbol,days:archive.days};generation=null;
+   source='index_archive';instrument={symbol:archive.symbol,days:archive.days,...(archive.source==='upstox_spot'?{archive_source:archive.source}:{})};generation=null;
   }else if(result.state==='receiving'&&result.execution_eligible===false&&data.execution_eligible===false&&
    ['bounded_diagnostic','market_window_observation','strategy_run_observation'].includes(result.mode)&&
    Number.isSafeInteger(data.generation)&&data.generation>0&&Array.isArray(result.instrument)&&
@@ -813,7 +814,7 @@ class DeskCandleChart {
   const q=r.quality||{};
   const row=text=>{const p=document.createElement('p');p.textContent=text;return p;};
   const reason=value=>typeof value==='string'?value.slice(0,160).replaceAll('_',' '):'';
-  this.researchEvidence.replaceChildren(row((r.source==='index_archive'?'Stored index minutes':'Observed Groww minutes')+
+  this.researchEvidence.replaceChildren(row((r.source==='index_archive'?(r.source_detail==='upstox_spot'?'Stored Upstox index minutes':'Stored index minutes'):'Observed Groww minutes')+
    ' · Closed minute anchor '+this.timeFormat.format(r.anchor_ms)+' IST · '+(q.bars_used??'—')+'/'+(q.requested_bars??'—')+' exact candles'+
    (q.calendar_verified===true?' · reviewed calendar':' · calendar unverified')+
    (Number.isSafeInteger(q.missing_volume_bars)?' · '+q.missing_volume_bars+' missing volume bars':'')+
@@ -848,14 +849,14 @@ class DeskCandleChart {
  updateStored(result,timeframe='daily'){
   if(result?.live!==false||result?.execution_eligible!==false){this.clearData();return;}
   const index=result.exchange==='INDEX',equity=['NSE','BSE'].includes(result.exchange),calendar=index||timeframe!=='daily';
-  if((index&&(result.timeframe!==timeframe||result.instrument_key!==result.symbol||result.source!=='legacy_gb_spot'||
+  if((index&&(result.timeframe!==timeframe||result.instrument_key!==result.symbol||!['legacy_gb_spot','upstox_spot'].includes(result.source)||
       !['N50','BN','FIN','SEN'].includes(result.symbol)))||(!index&&(!equity||!result.instrument?.id))){this.clearData();return;}
   const bars=index?result.chart_periods:timeframe==='monthly'?result.chart_months:timeframe==='weekly'?result.chart_weeks:result.bars;
   if(!Array.isArray(bars)||!bars.length){this.clearData();return;}
   const evidence=index?result.evidence_sha256:result.chart_receipts?.[timeframe],window=index?result.window:120;
   const studyInput=DESK_CALENDAR_FRAMES.some(([f])=>f===timeframe)&&[20,60,120].includes(window)&&
      typeof evidence==='string'&&/^[0-9a-f]{64}$/.test(evidence)?
-   {symbol:result.symbol,exchange:result.exchange,timeframe,window,evidence_sha256:evidence,...(index?{}:{view:'lab'})}:null;
+   {symbol:result.symbol,exchange:result.exchange,timeframe,window,evidence_sha256:evidence,...(index?(result.source==='upstox_spot'?{archive_source:result.source}:{}):{view:'lab'})}:null;
   this.stored=true;this.minuteMode=false;this.linkedTime=null;
   this.sma=calendar?[]:(result.chart_sma||[]).map(b=>({t:deskIsoDay(b.day),sma20:b.sma20,sma50:b.sma50}));
   this.update({instrument:[result.exchange,result.symbol,...(index?[result.source]:[])],
@@ -866,10 +867,10 @@ class DeskCandleChart {
  }
  updateStoredMinutes(result){
   if(result?.exchange!=='INDEX'||result?.timeframe!=='intraday'||result?.live!==false||
-     result?.execution_eligible!==false||!Array.isArray(result.chart_minutes)){this.clearData();return;}
+     result?.execution_eligible!==false||!['legacy_gb_spot','upstox_spot'].includes(result.source)||!Array.isArray(result.chart_minutes)){this.clearData();return;}
   this.stored=true;this.enableMinuteTimeframes(this.displayInterval||60);this.sma=[];
   this.update({instrument:['INDEX',result.symbol,result.source],interval_seconds:60,stored_history:true,evidence_sha256:result.evidence_sha256,
-   chart_research_archive:{symbol:result.symbol,days:result.window},
+   chart_research_archive:{symbol:result.symbol,days:result.window,source:result.source},
    chart:{generation:result.symbol+':'+result.source,closed:result.chart_minutes,current:null}});
  }
  setDrawings(drawings,{record=false}={}){
