@@ -20,6 +20,7 @@ from .blueprint_capital_ui import STYLE as BLUEPRINT_CAPITAL_CSS, SCRIPT as BLUE
 from .blueprint_strategy_ui import STYLE as BLUEPRINT_STRATEGY_CSS, SCRIPT as BLUEPRINT_STRATEGY_JS, decorate_managed_builder
 from .client import NOTICE_LINE_JS, PORTFOLIO_JS, STRATEGY_LIBRARY_JS
 from .quant_broker_portfolio import HTML as BROKER_PORTFOLIO_HTML, SCRIPT as BROKER_PORTFOLIO_JS, STYLE as BROKER_PORTFOLIO_CSS
+from .quant_broker_analytics import SCRIPT as BROKER_ANALYTICS_JS, STYLE as BROKER_ANALYTICS_CSS
 from .markup import (
     DESK_AUTH_HTML, GB_POPUP_SETTINGS_FIELDS, PORTFOLIO_HEADER, PORTFOLIO_MANUAL, STRATEGY_LIBRARY_HTML,
 )
@@ -1625,7 +1626,7 @@ const quantLibrary=(()=>{
  };
 })();
 
-""" + BROKER_PORTFOLIO_JS + r"""
+""" + BROKER_ANALYTICS_JS + BROKER_PORTFOLIO_JS + r"""
 const quantPortfolio=(()=>{
  const $=id=>document.getElementById(id),node=(tag,t)=>h(tag,{},t),api=quantSession.request;
  let epoch=0,owner=null;
@@ -1637,13 +1638,13 @@ const quantPortfolio=(()=>{
  return {
   bind(uid){
    if(!uid||uid!==owner){
-    epoch++;portfolioGeneration++;portfolioMutation=null;owner=uid;quantBrokerPortfolio.bind(uid);
+    epoch++;portfolioGeneration++;portfolioMutation=null;owner=uid;quantBrokerAnalytics.bind(uid);quantBrokerPortfolio.bind(uid);
     resetPortfolioEdit();$('watch').reset();clearPortfolioValuation();
     for(const id of ['holdings','watchlist','portfolioStatus','quantPortfolioNotice'])$(id).replaceChildren();
     $('portfolioRefresh').disabled=false;
    }
   },
-  show(page){quantBrokerPortfolio.show(page);if(page==='pf')portfolioRefresh();}
+  show(page){quantBrokerAnalytics.show(page);quantBrokerPortfolio.show(page);if(page==='pf')portfolioRefresh();}
  };
 })();
 
@@ -1740,7 +1741,7 @@ const quantPortfolioAnalytics=(()=>{
    if(!active())return;
    if(!matchingBook(r,imported,benchmark))throw Error('Portfolio evidence did not match the selected holdings.');
    const result=node('div','');
-   result.append(node('p','Selected manual holdings only. No broker positions, cash balance or trades were used.'));
+   result.append(node('p','Hypothetical: constant manual quantities applied to stored daily closes. This is not actual account equity, P&L or trading history.'));
    quantResearch.portfolioAnalysis(result,r);
    output.replaceChildren(result);
    status.textContent=r.position_book.state==='available'?
@@ -3191,15 +3192,16 @@ body.quant-compact-nav #t-profile .qp-fields{grid-template-columns:minmax(0,1fr)
     if template.count(slot)!=1:
         raise RuntimeError("Original Portfolio slot changed")
     template=template.replace(slot,'<section id="t-pf" aria-label="Portfolio" hidden>'
-        '<h2>Portfolio</h2><p id="quantPortfolioNotice" role="status"></p>'+BROKER_PORTFOLIO_HTML+PORTFOLIO_HEADER+PORTFOLIO_MANUAL+'</section>',1)
+        '<h2>Portfolio</h2><p id="quantPortfolioNotice" role="status"></p>'+BROKER_PORTFOLIO_HTML+'<div id="quantManualPortfolio" hidden>'+PORTFOLIO_HEADER+PORTFOLIO_MANUAL+'</div></section>',1)
     analytics='<section id="t-pfa" hidden></section>'
     if template.count(analytics)!=1:
         raise RuntimeError("Original Portfolio Analytics slot changed")
     template=template.replace(analytics,'<section id="t-pfa" aria-label="Portfolio Analytics" hidden>'
-        '<h2>Portfolio Analytics</h2><p>Compare fixed quantities from your manual holdings with stored daily prices. Not live P&amp;L.</p>'
+        '<h2>Portfolio Analytics</h2><p>Compare current broker account allocations separately. Historical scenarios below use manual holdings only.</p>'
+        '<button class="btn" id="quantPfaBrokerRefresh" type="button">Refresh broker snapshots</button><p id="quantPfaBrokerStatus" role="status"></p>'
         '<button class="btn" id="quantPfaPortfolio" type="button">Open Portfolio</button> '
         '<button class="btn" id="quantPfaRefresh" type="button">Refresh holdings</button>'
-        '<form id="quantPfaForm"><fieldset><legend>Manual holdings (up to eight)</legend><div id="quantPfaHoldings"></div></fieldset>'
+        '<form id="quantPfaForm"><fieldset><legend>Hypothetical historical analysis · manual holdings (up to eight)</legend><div id="quantPfaHoldings"></div></fieldset>'
         '<label>Benchmark exchange <select id="quantPfaExchange"><option>NSE</option><option>BSE</option></select></label>'
         '<label>Exact benchmark symbol (optional) <input id="quantPfaBenchmark" maxlength="40" autocomplete="off"></label>'
         '<button class="btn" id="quantPfaRun" type="submit" disabled>Analyze selected holdings</button></form>'
@@ -3252,7 +3254,7 @@ body.quant-compact-nav #t-profile .qp-fields{grid-template-columns:minmax(0,1fr)
         '<p id="quantResultsStatus" role="status"></p><div id="quantResultsReport"></div></section>',1)
     template=template.replace("<title>Green Bull Algo Builder</title>",
                               "<title>Green Bull The Quant Analysis Lab</title>",1)
-    template=template.replace("@@CSS@@",css+BLUEPRINT_SHELL_CSS+BLUEPRINT_MARKET_CSS+BROKER_PORTFOLIO_CSS+
+    template=template.replace("@@CSS@@",css+BLUEPRINT_SHELL_CSS+BLUEPRINT_MARKET_CSS+BROKER_PORTFOLIO_CSS+BROKER_ANALYTICS_CSS+
         BLUEPRINT_RESEARCH_CSS+BLUEPRINT_CAPITAL_CSS+BLUEPRINT_STRATEGY_CSS,1).replace("@@JS@@",js,1)
     script_body=template.split("<script>",1)[1].split("</script>",1)[0]
     policy=("default-src 'none'; script-src "+_hash(script_body)+"; style-src 'unsafe-inline'; "

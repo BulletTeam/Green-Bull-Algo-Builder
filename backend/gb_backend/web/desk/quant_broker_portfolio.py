@@ -1,14 +1,24 @@
 """Read-only broker snapshot within Quant Lab Portfolio."""
-HTML = """<section id="quantBrokerPortfolio" class="qbp" aria-labelledby="qbpTitle">
+HTML = """<div id="qbpSourceSwitch" role="group" aria-label="Portfolio data source">
+<button id="qbpBrokerTab" class="btn" type="button" aria-controls="quantBrokerPortfolio" aria-pressed="true">Broker holdings</button>
+<button id="qbpManualTab" class="btn" type="button" aria-controls="quantManualPortfolio" aria-pressed="false">Manual &amp; Watchlist</button></div>
+<section id="quantBrokerPortfolio" class="qbp" aria-labelledby="qbpTitle">
 <div class="qbp-head"><div><span class="qbp-kicker">CAPITAL / BROKER SNAPSHOT</span>
-<h3 id="qbpTitle">Broker Portfolio</h3></div>
-<button id="qbpFetch" type="button" class="btn p" disabled>Fetch broker reports</button></div>
+<h3 id="qbpTitle">Broker Holdings</h3></div>
+<button id="qbpFetch" type="button" class="btn p" disabled>Refresh broker data</button></div>
 <label id="qbpChoice" hidden>Broker account <select id="qbpAccounts" aria-label="Broker account"></select></label>
-<p id="qbpStatus" role="status">Checking saved broker accounts…</p>
+<p id="qbpStatus" role="status">Checking saved broker accounts…</p><p class="qbp-mode">Account snapshots · read-only. No positions are copied into manual holdings.</p>
 <div id="qbpOutput"></div>
 </section>"""
 
 STYLE = """
+#qbpSourceSwitch{display:flex;gap:.45rem;flex-wrap:wrap;margin:.6rem 0 .3rem}
+#qbpSourceSwitch .btn{min-height:44px;margin:0;border-radius:7px;flex:0 1 auto}
+#qbpSourceSwitch .btn[aria-pressed=true]{background:#18382e;border-color:#3b9670;color:#bbf4d5}
+:is(#quantBrokerPortfolio,#quantManualPortfolio)[hidden]{display:none!important}
+#quantBrokerPortfolio .qbp-mode{font-size:.78rem;color:#aab9bf;margin:.35rem 0 .7rem}
+.qbp-account{border-top:1px solid #33464e;margin-block:.75rem 0;padding-top:.55rem}
+.qbp-account h4{margin:.15rem 0;font-size:1rem}
 #quantBrokerPortfolio{padding:1rem;margin:.65rem 0 1rem;border:1px solid #2a383d;border-radius:12px;background:#10171b;min-width:0;color:#edf3f6}
 #quantBrokerPortfolio [hidden]{display:none!important}
 #quantBrokerPortfolio .qbp-head{display:flex;align-items:center;justify-content:space-between;gap:.7rem;flex-wrap:wrap;margin-bottom:.65rem}
@@ -53,15 +63,29 @@ const quantBrokerPortfolio=(()=>{
   account_identity_unverified:'The provider did not verify this account. Data may be partial.',
   observation_time_unavailable:'No verified observation time is available.',adapter_unavailable:'No adapter for this provider.'};
  const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
- let owner=null,controller=null,accounts=new Map();
- const active=(principal,req)=>owner===principal&&controller===req&&!req.signal.aborted&&!document.hidden&&!$('t-pf').hidden;
+ let owner=null,controller=null,accounts=new Map(),view='broker',canRead=false,surface=null,retry=null;
+ let selected='',cached=null,lastAttempt=0;
+ const broker=$('quantBrokerPortfolio'),manual=$('quantManualPortfolio'),
+       brokerTab=$('qbpBrokerTab'),manualTab=$('qbpManualTab');
+ const freshness=75000,minGap=35000,analyticsStatus=$('quantPfaBrokerStatus');
+ function showStatus(value){status.textContent=value;if(surface==='pfa')analyticsStatus.textContent=value;}
+ function displayView(next){
+  view=next;broker.hidden=next!=='broker';manual.hidden=next!=='manual';
+  brokerTab.setAttribute('aria-pressed',String(next==='broker'));
+  manualTab.setAttribute('aria-pressed',String(next==='manual'));
+ }
+ const isVisible=()=>surface!==null&&!document.hidden&&!$('t-'+surface).hidden;
+ const canRender=()=>surface==='pfa'||view==='broker';
+ const active=(principal,req)=>owner===principal&&controller===req&&!req.signal.aborted&&isVisible();
  const display=v=>typeof v==='number'&&Number.isFinite(v)?String(v):
   typeof v==='string'&&v.length>0&&v.length<=96&&!/[\x00-\x1F\x7F]/.test(v)?v:null;
- function stop(){controller?.abort();controller=null;accounts.clear();select.replaceChildren();choice.hidden=true;fetchButton.disabled=true;out.replaceChildren();status.textContent='Checking saved broker accounts…';}
+ function stop(){controller?.abort();controller=null;clearTimeout(retry);retry=null;accounts.clear();canRead=false;select.replaceChildren();choice.hidden=true;fetchButton.disabled=true;out.replaceChildren();status.textContent='Checking saved broker accounts…';}
+ function targetIds(){return select.value&&surface!=='pfa'?[select.value]:[...accounts.keys()].slice(0,6);}
  function renderBook(name,title,book){
   const details=node('details','');const kind=Object.hasOwn(states,book?.state)?book.state:'unavailable';
   const count=Number.isSafeInteger(book?.count)&&book.count>=0&&(kind==='reported'||kind==='partial')?' · '+book.count+' observed':'';
   details.append(node('summary',title+' · '+states[kind]+count));
+  details.open=name==='holdings';
   if(kind==='unavailable'||kind==='not_applicable'){details.append(node('p',states[kind]+'.'));return details;}
   const fields=FIELDS[name==='margin'?'limits':name.split('_')[0]];
   const rows=Array.isArray(book.data)?book.data.slice(0,200):book.data&&typeof book.data==='object'?[book.data]:[];
@@ -81,8 +105,79 @@ const quantBrokerPortfolio=(()=>{
   table.append(head,body);wrap.className='qbp-table-wrap';wrap.append(table);details.append(wrap);
   return details;
  }
+ function renderReport(report,ids){
+  const entries=report?.accounts;
+  if(report?.source!=='selected_broker_observations'||report.atomic_snapshot!==false||
+   report.execution_eligible!==false||report.live_orders_enabled!==false||
+   !Array.isArray(entries)||entries.length!==ids.length||entries.some((x,i)=>
+    !x||x.account_id!==ids[i]||x.provider!==accounts.get(ids[i])?.provider||
+    x.execution_eligible!==false||x.live_orders_enabled!==false||!Object.hasOwn(states,x.state)))
+   throw Error('invalid_broker_report');
+  out.replaceChildren();
+  const renderable=entries.filter(x=>x.account_identity_verified===true&&x.state!=='unavailable');
+  status.textContent=report.complete===true&&renderable.length===entries.length?'Broker snapshot received.':
+   renderable.length?'Partial snapshot. Unavailable values are not counted as zero.':
+   'No verified broker holdings received. See account status below.';
+  if(surface==='pfa')analyticsStatus.textContent=renderable.length?renderable.length+' verified broker account snapshots.':'No verified broker holdings received.';
+  for(const entry of entries){
+   const account=accounts.get(entry.account_id),verified=entry.account_identity_verified===true;
+   const at=typeof entry.observed_at==='string'&&entry.observed_at.length<=40&&Number.isFinite(Date.parse(entry.observed_at))?entry.observed_at:null;
+   const body=node('article','');body.className='qbp-account';
+   body.append(node('h4',account.label),node('p',(verified?'Identity verified':'Identity unverified')+(at?' · '+at:'')));
+   if(verified&&entry.state!=='unavailable')quantBrokerAnalytics.observe(owner,account,entry);
+   else quantBrokerAnalytics.forget(owner,entry.account_id);
+   if(entry.state==='unavailable')body.append(node('p',Object.hasOwn(reasons,entry.reason)?reasons[entry.reason]:'This broker did not return a usable report.'));
+   else if(!verified)body.append(node('p','Broker values withheld until the account identity is verified.'));
+   else if(entry.reports&&typeof entry.reports==='object')for(const [name,title] of Object.entries(books)){
+    if(Object.hasOwn(entry.reports,name))body.append(renderBook(name,title,entry.reports[name]));
+   }
+   out.append(body);
+  }
+ }
+ function renderCache(){
+  const ids=targetIds();
+  if(!cached||Date.now()-cached.at>=freshness||!ids.length||ids.some(id=>!cached.ids.includes(id)))return false;
+  try{
+   const parts=ids.map(id=>cached.report.accounts.find(a=>a.account_id===id));
+   renderReport({...cached.report,accounts:parts,complete:parts.every(a=>a?.complete===true)},ids);
+   return true;
+  }catch(_){cached=null;return false;}
+ }
+ async function fetchReports(force=false,allowRetry=true){
+  const ids=targetIds();
+  if(!canRead||!owner||!ids.length||ids.some(id=>!accounts.has(id))||controller||!canRender()||!isVisible())return;
+  if(!force&&renderCache())return;
+  if(Date.now()-lastAttempt<minGap){
+   if(!renderCache()){
+    showStatus('A broker read was just requested. Waiting for the next allowed read…');
+    if(allowRetry&&retry===null)retry=setTimeout(()=>{retry=null;void fetchReports(false,false);},
+     Math.max(50,minGap-(Date.now()-lastAttempt)+50));
+   }
+   return;
+  }
+  const principal=owner,r=new AbortController();controller=r;lastAttempt=Date.now();
+  fetchButton.disabled=true;
+  showStatus('Reading holdings and other reports from your connected brokers…');
+  try{
+   const report=await quantSession.request('/api/workspace/brokers/portfolio',{account_ids:ids},r.signal);
+   if(!active(principal,r)||targetIds().join()!==ids.join()||!canRender())return;
+   renderReport(report,ids);
+   if(report.accounts.some(x=>x.account_identity_verified===true&&x.state!=='unavailable'))cached={at:Date.now(),ids,report};
+   else{
+    cached=null;
+    if(allowRetry&&report.accounts.every(x=>x.reason==='rate_limited')){
+     showStatus('Broker requested a short pause. Retrying once…');
+     retry=setTimeout(()=>{retry=null;void fetchReports(false,false);},minGap+50);
+    }
+   }
+  }catch(_){
+   if(active(principal,r)){out.replaceChildren();for(const id of ids)quantBrokerAnalytics.forget(owner,id);showStatus('Broker reports unavailable. No balances were inferred.');}
+  }finally{
+   if(controller===r){controller=null;fetchButton.disabled=!canRead||!targetIds().length;}
+  }
+ }
  async function inventory(){
-  stop();if(!owner||$('t-pf').hidden)return;
+  stop();if(!owner||!isVisible())return;
   const principal=owner,r=new AbortController();controller=r;
   try{
    const list=await quantSession.request('/api/workspace/brokers',undefined,r.signal);
@@ -95,45 +190,44 @@ const quantBrokerPortfolio=(()=>{
     accounts.set(a.id,{provider:a.provider,label});
     const opt=node('option',label);opt.value=a.id;select.append(opt);
    }
+   if(accounts.size>1&&accounts.size<=6){
+    const all=node('option','All connected brokers');all.value='';select.prepend(all);
+   }
+   if(accounts.has(selected)||accounts.size>1&&accounts.size<=6)select.value=selected;
+   else selected=select.value;
    choice.hidden=accounts.size===0;
-   fetchButton.disabled=!accounts.size||list.vault_available!==true;
+   canRead=accounts.size>0&&list.vault_available===true;
+   fetchButton.disabled=!canRead;
+   if(!accounts.size){
+    displayView('manual');cached=null;
+   }
    status.textContent=list.vault_available!==true?'Broker vault unavailable.':accounts.size?
-    'Select an account to fetch read-only holdings, positions, orders and funds.':'No broker account configured. Connect your account in Profile.';
-  }catch(_){if(active(principal,r))status.textContent='Saved broker accounts are unavailable.';}
+    'The latest account snapshot opens here automatically.':'No broker account configured. Connect your account in Profile.';
+   if(surface==='pfa')analyticsStatus.textContent=status.textContent;
+   for(const id of cached?.ids??[])if(!accounts.has(id))quantBrokerAnalytics.forget(owner,id);
+  }catch(_){if(active(principal,r))showStatus('Saved broker accounts are unavailable.');}
   finally{if(controller===r)controller=null;}
+  if(owner!==principal)return;
+  if(!r.signal.aborted&&canRender()&&canRead)void fetchReports();
  }
  select.onchange=()=>{
-  controller?.abort();controller=null;out.replaceChildren();
-  fetchButton.disabled=!accounts.has(select.value);status.textContent='Press Fetch broker reports to view this account.';
+  controller?.abort();controller=null;selected=select.value;out.replaceChildren();
+  fetchButton.disabled=!canRead||!targetIds().length;
+  if(!renderCache()){
+   status.textContent='Switching broker account…';
+   void fetchReports();
+  }
  };
- fetchButton.onclick=async()=>{
-  const id=select.value,account=accounts.get(id);
-  if(fetchButton.disabled||!owner||!account||controller)return;
-  const principal=owner,r=new AbortController();controller=r;
-  fetchButton.disabled=true;out.replaceChildren();status.textContent='Fetching read-only broker reports…';
-  try{
-   const report=await quantSession.request('/api/workspace/brokers/portfolio',{account_ids:[id]},r.signal);
-   if(!active(principal,r)||select.value!==id)return;
-   const entry=report?.accounts?.[0];
-   if(report?.source!=='selected_broker_observations'||report.atomic_snapshot!==false||
-    report.execution_eligible!==false||report.live_orders_enabled!==false||!Array.isArray(report.accounts)||report.accounts.length!==1||
-    entry?.account_id!==id||entry.provider!==account.provider||entry.execution_eligible!==false||entry.live_orders_enabled!==false||
-    !Object.hasOwn(states,entry.state))throw Error('invalid_broker_report');
-   const verified=entry.account_identity_verified===true;
-   const at=typeof entry.observed_at==='string'&&entry.observed_at.length<=40&&Number.isFinite(Date.parse(entry.observed_at))?entry.observed_at:null;
-   status.textContent=entry.state==='unavailable'?
-    (Object.hasOwn(reasons,entry.reason)?reasons[entry.reason]:'Broker reports unavailable. No balances were inferred.'):
-    (entry.state==='reported'&&report.complete===true&&verified?'Snapshot received.':'Partial snapshot. No balances were inferred.');
-   const who=node('p',account.label+' · '+(verified?'Identity verified':'Identity unverified')+(at?' · '+at:''));
-   out.append(who);
-   if(!verified&&entry.state!=='unavailable')out.append(node('p','Broker values withheld until the account identity is verified.'));
-   if(verified&&entry.reports&&typeof entry.reports==='object')for(const [name,title] of Object.entries(books)){
-    if(Object.hasOwn(entry.reports,name))out.append(renderBook(name,title,entry.reports[name]));
-   }
-  }catch(_){if(active(principal,r))status.textContent='Broker reports unavailable. No balances were inferred.';}
-  finally{if(controller===r){controller=null;if(owner===principal)fetchButton.disabled=!accounts.has(select.value);}}
- };
+ fetchButton.onclick=()=>void fetchReports(true);
+ $('quantPfaBrokerRefresh').onclick=()=>{if(!canRead&&!controller)void inventory();else void fetchReports(true);};
+ brokerTab.onclick=()=>{displayView('broker');if(!canRead){if(!controller)void inventory();}
+  else if(!renderCache())void fetchReports();};
+ manualTab.onclick=()=>{displayView('manual');controller?.abort();controller=null;
+  clearTimeout(retry);retry=null;out.replaceChildren();};
  document.addEventListener('visibilitychange',()=>{if(document.hidden)stop();});
- return {bind(uid){if(uid!==owner||!uid){stop();owner=uid;}},show(page){if(page==='pf')void inventory();else stop();}};
+ return {
+  bind(uid){if(uid!==owner||!uid){stop();owner=uid;selected='';cached=null;lastAttempt=0;displayView('broker');}},
+  show(page){surface=page==='pf'||page==='pfa'?page:null;if(surface)void inventory();else stop();}
+ };
 })();
 """

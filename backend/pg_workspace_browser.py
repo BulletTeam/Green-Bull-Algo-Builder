@@ -251,9 +251,9 @@ def _quant_scanner(browser, origin, alice, bob):
             assert route.request.header_value("x-gb-principal")==alice_uid
             route.fulfill(json=dict(source="selected_broker_observations",atomic_snapshot=False,complete=False,
                 execution_eligible=False,live_orders_enabled=False,accounts=[dict(account_id=account_id,provider="kotak",
-                state="partial",observed_at="2026-12-11T17:00:00+05:30",account_identity_verified=True,
+                state="partial",source="kotak_account_observation",observed_at="2026-12-11T17:00:00+05:30",account_identity_verified=True,
                 execution_eligible=False,live_orders_enabled=False,reports={
-                "holdings":dict(state="reported",count=1,data=[dict(symbol="FIXTUREBROKER",quantity=2,account_id="HIDE_ME")]),
+                "holdings":dict(state="reported",count=1,complete=True,data=[dict(symbol="FIXTUREBROKER",segment="NSE",quantity=2,market_value="1200.00",account_id="HIDE_ME")]),
                 "positions":dict(state="unavailable",count=None,data=None)})]))
         p.route(brokers_url,lambda route:route.fulfill(json=dict(vault_available=True,items=[
             dict(provider="kotak",id=account_id,account=masked_fixture,configured=True,live_orders_enabled=False)])))
@@ -262,14 +262,24 @@ def _quant_scanner(browser, origin, alice, bob):
         expect(p.locator("#portfolioStatus")).to_contain_text("manual holdings")
         expect(p.locator("#qbpAccounts")).to_contain_text("Kotak Neo")
         expect(p.locator("#qbpAccounts")).not_to_contain_text(masked_fixture)
-        assert not snapshot_requests
-        p.locator("#qbpFetch").click()
         expect(p.locator("#qbpStatus")).to_contain_text("Partial snapshot")
-        p.locator("#qbpOutput summary").filter(has_text="Holdings").click()
-        expect(p.locator("#qbpOutput")).to_contain_text("FIXTUREBROKER")
+        expect(p.locator("#qbpOutput").get_by_text("FIXTUREBROKER",exact=True)).to_be_visible()
+        expect(p.locator("#quantManualPortfolio")).to_be_hidden()
         expect(p.locator("#qbpOutput")).not_to_contain_text("HIDE_ME")
         expect(p.locator("#qbpOutput")).to_contain_text("Positions · Unavailable")
         assert snapshot_requests==[{"account_ids":[account_id]}]
+        p.locator("#qbpManualTab").click()
+        expect(p.locator("#quantManualPortfolio")).to_be_visible()
+        expect(p.locator("#quantBrokerPortfolio")).to_be_hidden()
+        expect(p.locator("#holdings")).not_to_contain_text("FIXTUREBROKER")
+        _open_quant_page(p,"PortfolioAnalytics")
+        expect(p.locator("#quantBrokerAnalytics")).to_contain_text("FIXTUREBROKER")
+        expect(p.locator("#quantBrokerAnalytics meter")).to_have_count(1)
+        expect(p.locator("#quantBrokerAnalytics")).to_contain_text("not live prices")
+        expect(p.locator("#quantPfaForm")).to_contain_text("Hypothetical historical analysis")
+        assert snapshot_requests==[{"account_ids":[account_id]}]  # short-lived account read reused
+        _open_quant_page(p,"Portfolio")
+        expect(p.locator("#quantManualPortfolio")).to_be_visible()
         p.unroute(snapshot_url,broker_snapshot_fixture)
         p.unroute(brokers_url)
         ticker="AAQPORTVIEW"

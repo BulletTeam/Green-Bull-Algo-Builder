@@ -311,10 +311,13 @@ assert.throws(()=>planLibraryLegCopy(current,bad),/quantity/);
         broker=doc.split("const quantBrokerPortfolio=(()=>{",1)[1].split("const quantPortfolio=(()=>{",1)[0]
         manual=doc.split("const quantPortfolio=(()=>{",1)[1].split("const quantPortfolioAnalytics",1)[0]
         self.assertIn('id="quantBrokerPortfolio"',doc)
-        self.assertIn("fetchButton.onclick=async()=>",broker)
-        self.assertIn("'/api/workspace/brokers/portfolio',{account_ids:[id]}",broker)
-        self.assertIn("entry?.account_id!==id",broker)
-        self.assertIn("if(verified&&entry.reports",broker)
+        self.assertIn("fetchButton.onclick=()=>void fetchReports(true)",broker)
+        self.assertIn("canRender()&&canRead)void fetchReports()",broker)
+        self.assertIn('id="quantManualPortfolio" hidden',doc)
+        self.assertIn("details.open=name==='holdings'",broker)
+        self.assertIn("'/api/workspace/brokers/portfolio',{account_ids:ids}",broker)
+        self.assertIn("x.account_id!==ids[i]",broker)
+        self.assertIn("quantBrokerAnalytics.observe(owner,account,entry)",broker)
         self.assertNotIn("/api/workspace/brokers/portfolio",manual)
 
     def test_market_intelligence_reads_the_server_on_navigation(self):
