@@ -539,33 +539,60 @@ const quantPaper=(()=>{
 
 
 PROFILE_HTML = """
-<section id="t-profile" aria-label="Profile" hidden>
-<h2>Profile</h2>
-<div class="card"><strong id="quantProfileName"></strong><p id="quantProfileRole"></p></div>
-<section class="card" aria-label="Private broker account status">
-<h3>My broker account status</h3><p>Only your own saved configurations. Verify a connection only when you choose.</p>
-<button class="btn" id="quantBrokerRefresh" type="button">Refresh account status</button>
-<p id="quantBrokerStatus" role="status"></p><div id="quantBrokerRows"></div>
-<details id="quantBrokerEnroll" hidden><summary>Add my broker account</summary>
-<p>Only add an account you own. Green Bull verifies the broker identity and seals your credentials. This does not enable trading.</p>
+<section id="t-profile" aria-labelledby="quantProfileHeading" hidden>
+<header class="qp-heading"><div><p class="qp-eyebrow">PERSONAL / PROFILE</p>
+<h2 id="quantProfileHeading">Broker Connections</h2></div>
+<div class="qp-identity"><strong id="quantProfileName"></strong><span id="quantProfileRole"></span></div></header>
+<section class="qp-panel" aria-label="Private broker account status">
+<div class="qp-panel-head"><div><h3>Your accounts</h3><p id="quantBrokerStatus" role="status"></p></div>
+<button class="btn qp-secondary" id="quantBrokerRefresh" type="button">Refresh status</button></div>
+<div id="quantBrokerRows"></div>
+<details id="quantBrokerEnroll" class="qp-connect" hidden>
+<summary><span class="qp-plus" aria-hidden="true">+</span><span><strong>Connect a broker</strong>
+<small>Verify an account you own. No orders are placed.</small></span><span class="qp-chevron" aria-hidden="true"></span></summary>
 <form id="quantBrokerEnrollForm" autocomplete="off"><fieldset disabled>
+<div id="quantEnrollBrokerStep" class="qp-setup">
+<p class="qp-eyebrow">01 / CHOOSE BROKER</p>
 <label>Broker <select name="provider"><option value="upstox">Upstox</option><option value="dhan">Dhan</option>
 <option value="groww">Groww</option><option value="kotak">Kotak Neo</option></select></label>
-<label>Broker client ID or UCC <input name="subject" maxlength="128" required autocomplete="off" autocapitalize="characters"></label>
+<button class="btn p" id="quantEnrollContinue" type="button">Continue</button></div>
+<div id="quantEnrollAuthStep" class="qp-setup" hidden>
+<div id="quantKotakAuthHeading" hidden><p class="qp-eyebrow">02 / REGISTER AUTHENTICATOR</p><h4 tabindex="-1">Kotak Authenticator</h4></div>
+<label id="quantEnrollTotp" hidden>Authenticator setup key<input type="password" name="totp_secret" maxlength="256" autocomplete="new-password" disabled aria-describedby="quantTotpHelp">
+<small id="quantTotpHelp">Use the setup key, not the 6-digit code.</small></label>
+<div id="quantKotakAuthenticator" class="qp-authenticator" hidden>
+<small>Generate the code here, then enter it in Kotak to finish registration.</small>
+<button id="quantTotpShow" class="btn qp-secondary" type="button" aria-expanded="false"
+ aria-controls="quantTotpResult">Show registration code</button>
+<div id="quantTotpResult" hidden><output id="quantTotpCode" aria-label="Registration code"></output>
+<span id="quantTotpCountdown"></span></div>
+<p id="quantTotpStatus" class="qp-status" role="status"></p></div>
+<div class="qp-actions" id="quantKotakAuthNav" hidden><button class="btn qp-secondary" id="quantTotpBack" type="button">Back</button>
+<button class="btn p" id="quantTotpContinue" type="button">Continue to connection</button></div></div>
+<fieldset id="quantEnrollDetailsStep" class="qp-setup" hidden disabled>
+<p id="quantEnrollDetailLabel" class="qp-eyebrow">02 / VERIFY IDENTITY</p><h4 id="quantEnrollBrokerName" tabindex="-1"></h4>
+<div class="qp-fields">
+<label>Client ID / UCC<input name="subject" maxlength="128" required autocomplete="off" autocapitalize="characters"></label>
+<label id="quantEnrollMobile" hidden>Registered mobile<input type="tel" name="mobile" maxlength="32" autocomplete="off" disabled></label>
 <label><span id="quantEnrollKeyLabel">Access token</span><input type="password" name="access_token" maxlength="4096" required autocomplete="new-password"></label>
-<label id="quantEnrollTotp" hidden>TOTP secret <input type="password" name="totp_secret" maxlength="256" autocomplete="new-password" disabled></label>
-<label id="quantEnrollMobile" hidden>Registered mobile <input type="tel" name="mobile" maxlength="32" autocomplete="off" disabled></label>
-<label id="quantEnrollPin" hidden>MPIN <input type="password" inputmode="numeric" name="mpin" maxlength="16" autocomplete="new-password" disabled></label>
-<button class="btn" type="submit">Verify and add to my profile</button></fieldset></form>
-<p id="quantBrokerEnrollStatus" role="status"></p></details>
-</section><section class="card" aria-label="Saved data route"><h3>My data and execution route</h3>
-<p>Saving a route does not activate trading. Paper uses a supported saved primary data account.</p>
-<form id="quantRouteForm"><fieldset disabled>
+<label id="quantEnrollPin" hidden>MPIN<input type="password" inputmode="numeric" name="mpin" maxlength="16" autocomplete="new-password" disabled></label>
+</div><div class="qp-actions"><button class="btn qp-secondary" id="quantEnrollBack" type="button">Back</button>
+<button class="btn p" type="submit">Verify &amp; connect</button></div>
+</fieldset></fieldset></form>
+<p id="quantBrokerEnrollStatus" class="qp-status" role="status"></p></details>
+</section>
+<details id="quantRoutePanel" class="qp-panel qp-routing" hidden>
+<summary>Data &amp; execution preferences</summary><p>Saving preferences does not start a feed or place orders.</p>
+<form id="quantRouteForm"><fieldset class="qp-setup" disabled><div class="qp-fields">
 <label>Primary data account<select name="data_account_id" required></select></label>
 <label>Backup data account<select name="backup_account_id"></select></label>
-<label>Execution account<select name="execution_account_id" required></select></label>
-<button class="btn" type="submit">Save my route</button></fieldset></form>
-<p id="quantRouteStatus" role="status"></p></section></section>
+<label>Execution account<select name="execution_account_id" required></select></label></div>
+<button class="btn p" type="submit">Save preferences</button></fieldset></form>
+<p id="quantRouteStatus" class="qp-status" role="status"></p></details></section>
+<div id="quantProfileResume" hidden role="status" aria-live="polite"><div>
+<strong>Broker Connections</strong><p id="quantProfileResumeStatus">Checking your session…</p>
+<button id="quantProfileResumeRetry" class="btn" type="button" hidden>Retry session check</button>
+</div></div>
 """
 
 SETTINGS_HTML = """
@@ -740,10 +767,110 @@ const quantAccount=(()=>{
  const routeFields=['data_account_id','backup_account_id','execution_account_id'];
  const supported=new Set(['groww','kotak','dhan','upstox']);
  const enroll=$('quantBrokerEnrollForm'),enrollHost=$('quantBrokerEnroll'),enrollStatus=$('quantBrokerEnrollStatus');
- const enrollFields=enroll.querySelector('fieldset');
- let enrollWait=null;
+ const enrollFields=enroll.querySelector('fieldset'),enrollDetails=$('quantEnrollDetailsStep');
+ const routePanel=$('quantRoutePanel');
+ const kotakAuth=$('quantKotakAuthenticator'),totpShow=$('quantTotpShow'),totpSeed=enroll.elements.totp_secret;
+ const totpResult=$('quantTotpResult'),totpCode=$('quantTotpCode'),totpCountdown=$('quantTotpCountdown'),totpStatus=$('quantTotpStatus');
+ let enrollWait=null,authenticatorTimer=null,authenticatorEpoch=0,enrollStage='choose';
+ function clearAuthenticator(){
+  ++authenticatorEpoch;clearTimeout(authenticatorTimer);authenticatorTimer=null;
+  totpResult.hidden=true;totpShow.setAttribute('aria-expanded','false');totpShow.textContent='Show registration code';
+  totpCode.textContent='';totpCountdown.textContent='';totpStatus.textContent='';
+ }
+ // Browser-local RFC 6238, same case, alphabet, canonical Base32 tail, clock and SHA-1
+ // policy as the existing server implementation. Nothing here calls the broker or app server.
+ function kotakBase32Secret(value){
+  const raw=value.trim().toUpperCase(),bare=raw.replace(/=+$/,'');
+  if(raw.length<16||raw.length>256||!/^[A-Z2-7]+={0,6}$/.test(raw)||
+      (raw!==bare && raw.length%8!==0)||![0,2,4,5,7].includes(bare.length%8))
+   throw Error('setup_key');
+  const bytes=new Uint8Array(Math.floor(bare.length*5/8));
+  let accumulator=0,bits=0,pos=0;
+  for(const ch of bare){
+   accumulator=(accumulator<<5)|'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(ch);bits+=5;
+   if(bits>=8){bits-=8;bytes[pos++]=(accumulator>>>bits)&255;accumulator&=(1<<bits)-1;}
+  }
+  if(accumulator!==0||bytes.length<10){bytes.fill(0);throw Error('setup_key');}
+  return bytes;
+ }
+ async function kotakRegistrationCode(key,step){
+  const counter=new DataView(new ArrayBuffer(8));
+  counter.setBigUint64(0,BigInt(step));
+  const digest=new DataView(await crypto.subtle.sign('HMAC',key,counter.buffer));
+  const n=(digest.getUint32(digest.getUint8(digest.byteLength-1)&15)&0x7fffffff)%1000000;
+  return String(n).padStart(6,'0');
+ }
+ totpSeed.addEventListener('input',clearAuthenticator);
+ totpShow.onclick=async()=>{
+  if(!profileActive()||enroll.elements.provider.value!=='kotak'||enrollStage!=='authenticator'||
+     enrollFields.disabled||!enrollHost.open||enrollWait)return;
+  if(totpShow.getAttribute('aria-expanded')==='true'){clearAuthenticator();return;}
+  clearAuthenticator();
+  const epoch=authenticatorEpoch,active=()=>epoch===authenticatorEpoch&&profileActive()&&enrollHost.open&&enrollStage==='authenticator';
+  let seed=null,previous=null;
+  totpShow.setAttribute('aria-expanded','true');totpShow.textContent='Hide registration code';
+  try{
+   seed=kotakBase32Secret(totpSeed.value);
+   if(!window.isSecureContext||!globalThis.crypto?.subtle)throw Error('secure_context');
+   const key=await crypto.subtle.importKey('raw',seed,{name:'HMAC',hash:'SHA-1'},false,['sign']);
+   seed.fill(0);
+   const render=async()=>{
+    if(!active())return;
+    const now=Math.floor(Date.now()/1000),step=Math.floor(now/30);
+    if(step!==previous){
+     totpResult.hidden=true;
+     try{
+      const code=await kotakRegistrationCode(key,step);
+      if(!active())return;
+      if(Math.floor(Date.now()/30000)!==step){authenticatorTimer=setTimeout(render,0);return;}
+      totpCode.textContent=code;previous=step;
+     }catch(_){if(active()){clearAuthenticator();totpStatus.textContent='Could not generate a code here.';}return;}
+    }
+    totpCountdown.textContent=(30-now%30)+' s left';
+    totpResult.hidden=false;
+    authenticatorTimer=setTimeout(render,1000-Date.now()%1000+15);
+   };
+   await render();
+  }catch(error){if(active()){
+   clearAuthenticator();
+   totpStatus.textContent=error.message==='setup_key'?'Enter the setup key from Kotak, not the 6-digit code.':
+    'Code generation needs a trusted HTTPS connection.';
+  }}finally{seed?.fill(0);}
+ };
+ function enrollStep(stage='choose',focus=false){
+  const provider=enroll.elements.provider.value,k=provider==='kotak',g=provider==='groww';
+  clearAuthenticator();enrollStage=stage;
+  $('quantEnrollBrokerStep').hidden=stage!=='choose';
+  $('quantEnrollAuthStep').hidden=!(stage==='authenticator'||g&&stage==='connection');
+  enrollDetails.hidden=stage!=='connection';enrollDetails.disabled=enrollDetails.hidden;
+  $('quantEnrollDetailLabel').textContent=k?'03 / VERIFY CONNECTION':'02 / VERIFY CONNECTION';
+  if(stage==='connection'){
+   $('quantEnrollBrokerName').textContent=enroll.elements.provider.selectedOptions[0]?.textContent??'';
+   if(focus)$('quantEnrollBrokerName').focus();
+  }else if(focus){
+   if(stage==='authenticator')$('quantKotakAuthHeading').querySelector('h4').focus();
+   else enroll.elements.provider.focus();
+  }
+ }
+ function changeBrokerStep(){if(!enrollWait){enroll.reset();enrollMode();enrollStep('choose',true);}}
+ $('quantEnrollContinue').onclick=()=>{
+  if(profileActive()&&!enrollFields.disabled)enrollStep(enroll.elements.provider.value==='kotak'?'authenticator':'connection',true);
+ };
+ $('quantTotpBack').onclick=changeBrokerStep;
+ $('quantTotpContinue').onclick=()=>{
+  if(enrollStage!=='authenticator'||enrollFields.disabled||!profileActive())return;
+  try{
+   const seed=kotakBase32Secret(totpSeed.value);seed.fill(0);
+   enrollStep('connection',true);
+  }catch(_){totpStatus.textContent='Enter the setup key from Kotak, not the 6-digit code.';totpSeed.focus();}
+ };
+ $('quantEnrollBack').onclick=()=>{if(enrollWait)return;
+  if(enroll.elements.provider.value==='kotak')enrollStep('authenticator',true);
+  else changeBrokerStep();
+ };
  function enrollMode(){
   const p=enroll.elements.provider.value,k=p==='kotak',g=p==='groww';
+  clearAuthenticator();kotakAuth.hidden=!k;$('quantKotakAuthHeading').hidden=!k;$('quantKotakAuthNav').hidden=!k;
   $('quantEnrollKeyLabel').textContent=k?'API consumer token':g?'Access token (API key if using TOTP)':'Access token';
   for(const [host,name,visible,needed] of [
    ['quantEnrollTotp','totp_secret',k||g,k],['quantEnrollMobile','mobile',k,k],['quantEnrollPin','mpin',k,k]]){
@@ -753,13 +880,13 @@ const quantAccount=(()=>{
   }
  }
  function clearEnrollment(){
-  enrollWait?.abort();enrollWait=null;enroll.reset();enrollMode();enrollFields.disabled=true;
+  enrollWait?.abort();enrollWait=null;enroll.reset();enrollMode();enrollStep();enrollFields.disabled=true;
   enrollHost.open=false;enrollHost.hidden=true;enrollStatus.textContent='';
  }
- enrollHost.addEventListener('toggle',()=>{if(!enrollHost.open&&!enrollWait){enroll.reset();enrollMode();}});
+ enrollHost.addEventListener('toggle',()=>{if(!enrollHost.open&&!enrollWait){enroll.reset();enrollMode();enrollStep();}});
  enroll.elements.provider.onchange=()=>{for(const name of ['access_token','totp_secret','mobile','mpin'])enroll.elements[name].value='';enrollMode();};
  enroll.onsubmit=async e=>{
-  e.preventDefault();if(!profileActive()||enrollHost.hidden||enrollFields.disabled||enrollWait)return;
+  e.preventDefault();if(!profileActive()||enrollHost.hidden||enrollFields.disabled||enrollDetails.disabled||enrollWait)return;
   const uid=session.uid,n=profileRev,f=enroll.elements;
   const data={provider:f.provider.value,subject:f.subject.value.trim().toUpperCase(),
    access_token:f.access_token.value.trim(),totp_secret:f.totp_secret.value.trim(),
@@ -768,6 +895,7 @@ const quantAccount=(()=>{
    enrollStatus.textContent='Enter your exact broker client ID.';return;
   }
   if(!confirm('Verify and save this account for your profile? No orders will be placed.'))return;
+   clearAuthenticator();
   for(const name of ['access_token','totp_secret','mobile','mpin'])f[name].value='';
   const controller=new AbortController();
   const active=()=>profileActive()&&session.uid===uid&&profileRev===n&&enrollWait===controller;
@@ -778,7 +906,7 @@ const quantAccount=(()=>{
    if(!accountId.test(r.id??'')||r.provider!==data.provider||r.account_verified!==true||
       r.configured!==true||r.execution_eligible!==false||r.live_orders_enabled!==false)
     throw Error('Invalid registration receipt');
-   enrollWait=null;enroll.reset();enrollMode();enrollStatus.textContent='Broker identity verified and saved for this profile.';
+   enrollWait=null;enroll.reset();enrollMode();enrollStep();enrollStatus.textContent='Broker identity verified and saved for this profile.';
    await brokers();
   }catch(error){if(active()){
     const reason=error.message;
@@ -791,7 +919,7 @@ const quantAccount=(()=>{
  const masked=x=>x.provider+(typeof x.account==='string'&&x.account.length>4?' · •••• '+x.account.slice(-4):'');
  function clearRoute(){
   routeWait?.abort();brokerWait?.abort();routeWait=brokerWait=null;
-  profileAccounts.clear();routeRevision=null;routing.reset();routingFields.disabled=true;
+  profileAccounts.clear();routeRevision=null;routing.reset();routingFields.disabled=true;routePanel.hidden=true;
   routeStatus.textContent='';for(const k of routeFields)routing.elements[k].replaceChildren(new Option('Choose account',''));
  }
  function applyRoute(r){
@@ -867,12 +995,11 @@ const quantAccount=(()=>{
     throw Error('Unexpected broker report scope');
    if(r.self_enrollment_available===true){enrollHost.hidden=false;enrollFields.disabled=false;enrollMode();}
    else clearEnrollment();
-   status.textContent=r.items.length+' saved account'+(r.items.length===1?'':'s')+' · Status only';
-   if(!r.items.length)out.append(node('p','No stored broker accounts for this profile.'));
+   status.textContent=r.items.length?r.items.length+' saved account'+(r.items.length===1?'':'s'):'No broker accounts connected';
    for(const x of r.items){
     profileAccounts.set(x.id,x);
     for(const k of routeFields)routing.elements[k].append(new Option(masked(x),x.id));
-    const row=node('article',''),line=node('p',x.configured?'Configuration saved · not verified here':'Not configured');
+    const row=node('article',''),line=node('p',x.configured?'Saved · Verify when needed':'Not configured');
     line.setAttribute('role','status');
     row.append(node('strong',masked(x)),line);
     if(x.configured&&supported.has(x.provider)){
@@ -881,6 +1008,7 @@ const quantAccount=(()=>{
     }
     out.append(row);
    }
+   if(profileAccounts.size)routePanel.hidden=false;else routePanel.open=false;
    await loadRoute(n);
   }catch(_){if(profileActive()&&n===profileRev)status.textContent='Stored broker status unavailable.';}
   finally{if(profileActive()&&n===profileRev)btn.disabled=false;}
@@ -1016,9 +1144,24 @@ const quantAccount=(()=>{
    if(!next||next.uid!==session?.uid||next.role!==session?.role)clear();
    session=next;
    if(!next)return;
-   $('quantProfileName').textContent=next.username;$('quantProfileRole').textContent='Role: '+next.role.replaceAll('_',' ');
+   $('quantProfileName').textContent=next.username;$('quantProfileRole').textContent=next.role.replaceAll('_',' ');
    $('quantAdmin').hidden=next.role!=='owner';
   },
+   pauseProfile(){
+    clearAuthenticator();
+    const writePending=!!enrollWait||!!brokerWait||!!routeWait;
+    const refreshing=writePending||$('quantBrokerRefresh').disabled;
+    if(refreshing){
+     ++profileRev;enrollWait?.abort();routeWait?.abort();brokerWait?.abort();
+     enrollWait=routeWait=brokerWait=null;
+     if(writePending)enrollStatus.textContent='An interrupted request was not confirmed. Check the saved status.';
+    }
+    return refreshing;
+   },
+   resumeProfile(refresh,expired){
+    if(expired){enroll.reset();enrollMode();enrollStep();enrollStatus.textContent='The setup was cleared after a longer pause.';}
+    if(refresh||expired)void brokers();
+   },
   show(page){if(page==='profile')brokers();else{profileRev++;clearRoute();clearEnrollment();}
    if(page==='settings')readPrefs();else{prefRev++;fields.disabled=true;clearAdmin();}}
  };
@@ -1069,7 +1212,7 @@ const quantSession=(()=>{
   if(!response.ok||result?.error)throw Error(result?.error||'Stored workspace request unavailable');
   return result;
  }
- return {request,account:()=>principal,enable(uid,nextRole=null){if(uid!==principal||nextRole!==role)epoch++;principal=uid;role=nextRole;ready=!!uid;},suspend(){ready=false;epoch++;}};
+ return {request,account:()=>principal,role:()=>role,enable(uid,nextRole=null){if(uid!==principal||nextRole!==role)epoch++;principal=uid;role=nextRole;ready=!!uid;},suspend(){ready=false;epoch++;}};
 })();
 const quantWarm=(()=>{
  const cached=new Map();
@@ -1290,7 +1433,7 @@ const quantNavigation=(()=>{
  };
  const nav=$('#quantNav'),side=$('#side'),bar=$('#gbQuickBar'),tabs=$('#gbQuickTabs'),
        drawer=$('#drawer'),menu=$('#menubtn'),bottom=$('#bnav'),closeButton=$('#quantMenuClose');
- const desktop=window.matchMedia('(min-width:900px)');
+ const desktop=window.matchMedia('(min-width:900px) and (hover:hover), (min-width:1101px)');
  let enabled=false,active=null,lastMenuButton=null,chartMode=false;
  const icon=name=>h('span',{html:ic(name),'aria-hidden':'true'});
  for(const [page,[id,,nameIcon]] of Object.entries(quantPages)){
@@ -1329,6 +1472,7 @@ const quantNavigation=(()=>{
  });
  function layout(){
   close(false);
+  document.body.classList.toggle('quant-compact-nav',!desktop.matches);
   (desktop.matches&&!chartMode?side:$('#quantDrawerScroll')).append(nav);
   side.hidden=!enabled||!desktop.matches||chartMode;
   bottom.hidden=!enabled||desktop.matches||chartMode;
@@ -2183,11 +2327,20 @@ function clearQuantInstrument(clearSelection=true){
  $('#quantInstrumentStatus').textContent='';$('#quantChartStatus').textContent='';
  if(clearSelection){quantSelectedInstrument=null;$('#quantInstrumentTitle').textContent='';}
 }
+function rememberQuantProfile(active){
+ // Same-tab chrome only. Do not persist any account identifier, inputs or credentials.
+ try{
+  const state=history.state&&typeof history.state==='object'?{...history.state}:{};
+  if(active){if(state.gbProfile===true)return;state.gbProfile=true;}
+  else{if(!Object.hasOwn(state,'gbProfile'))return;delete state.gbProfile;}
+  history.replaceState(state,'');
+ }catch(_){}
+}
 function showQuantPage(page,loadLibrary=false,enteredWithRevision=false){
  if(!Object.hasOwn(quantPages,page))return;
  const changed=gbQuantPage!==page;
  if(gbQuantPage==='mchart'&&page!=='mchart')clearQuantChart();
- gbQuantPage=page;
+ gbQuantPage=page;rememberQuantProfile(page==='profile');
  if(changed)quantSearch.dismiss();
  for(const id of Object.keys(quantPages))$('#t-'+id).hidden=page!==id;
  quantResearch.show(page);if(!enteredWithRevision||page!=='res')quantBuilder.show(page);
@@ -2440,7 +2593,7 @@ function suspendQuantSession(){
 }
 function clearStoredAccount(){
  quantFloatingAi.reset();quantPopup.stop(true);quantSession.enable(null);quantResearch.enable(null);quantBuilder.bind(null);quantLibrary.bind(null);quantPaper.bind(null);quantAccount.bind(null);quantPortfolio.bind(null);
- clearQuantInstrument();quantIndexSnapshot=null;gbQuantPage='home';$('#dinfo').replaceChildren();
+ clearQuantInstrument();quantIndexSnapshot=null;gbQuantPage='home';rememberQuantProfile(false);$('#dinfo').replaceChildren();
 }
 function clearQuantSession(notice=''){
  gbHomeGeneration++;mustSignIn=true;suspendQuantSession();clearStoredAccount();
@@ -2455,7 +2608,7 @@ async function bootQuantShell(expected=null){
  const snapshot=await bootQuantHome(expected);
  if(generation!==gbHomeGeneration||document.hidden)return;
  if(!snapshot){clearStoredAccount();return;}
- if(snapshot.uid!==quantSession.account()){clearQuantInstrument();gbQuantPage='home';}
+ if(snapshot.uid!==quantSession.account()){clearQuantInstrument();gbQuantPage=expected===null&&history.state?.gbProfile===true?'profile':'home';}
  quantIndexSnapshot=snapshot.rows;
  quantSession.enable(snapshot.uid,snapshot.role);quantResearch.enable(snapshot.uid);quantBuilder.bind(snapshot.uid);quantLibrary.bind(snapshot.uid);quantPaper.bind(snapshot.uid);quantAccount.bind(snapshot);quantPortfolio.bind(snapshot.uid);$('#quantCopilot').hidden=false;quantPopup.bind(snapshot.uid);
  quantNavigation.enable(true);$('#quantSignOut').hidden=false;
@@ -2504,14 +2657,78 @@ $('#quantSignOut').onclick=async()=>{
   $('#t-home').replaceChildren(ptitle('সাইন আউট নিশ্চিত হয়নি','নেটওয়ার্ক ফিরে এলে আবার সাইন আউট চাপো।'));
  }finally{if(attempt===authAttempt)setAuthBusy(false);}
 };
+// Keep the same Profile DOM through an app switch, but never reveal it until
+// the cookie still identifies the same principal and role. Secrets stay in
+// existing masked inputs only, never in history, storage, URLs or a retry.
+const profileCurtain=$('#quantProfileResume'),profileRetry=$('#quantProfileResumeRetry');
+document.body.append(profileCurtain);
+let profilePause=null;
+const inertBefore=new Map();
+function profileShield(on){
+ if(on){
+  for(const element of document.body.children){
+   if(element===profileCurtain||inertBefore.has(element))continue;
+   inertBefore.set(element,element.inert);element.inert=true;
+  }
+ }else{
+  for(const [element,inert] of inertBefore)element.inert=inert;
+  inertBefore.clear();
+ }
+ document.body.classList.toggle('qp-session-paused',on);profileCurtain.hidden=!on;
+}
+function pauseVisibleProfile(){
+ if(profilePause){
+  profilePause.check?.abort();profilePause.check=null;return true;
+ }
+ const uid=quantSession.account(),role=quantSession.role();
+ if(!uid||!role||gbQuantPage!=='profile'||$('#t-profile').hidden||authBusy||mustSignIn||logoutUnconfirmed)return false;
+ gbHomeGeneration++;quantSession.suspend();quantWarm.stop();
+ profilePause={uid,role,at:Date.now(),refresh:quantAccount.pauseProfile(),check:null};
+ profileShield(true);
+ return true;
+}
+async function resumeVisibleProfile(){
+ const saved=profilePause;
+ if(!saved||document.hidden||saved.check)return;
+ const check=new AbortController();saved.check=check;
+ const active=()=>saved===profilePause&&!document.hidden&&saved.check===check&&!check.signal.aborted;
+ $('#quantProfileResumeStatus').textContent='Checking your session…';profileRetry.hidden=true;
+ const deadline=setTimeout(()=>check.abort(),10000);
+ try{
+  const r=await fetch('/api/workspace/quant-lab/startup',
+   {method:'GET',credentials:'same-origin',mode:'same-origin',cache:'no-store',redirect:'error',signal:check.signal});
+  if(!active())return;
+  let snapshot=null;
+  if(r.ok)snapshot=quantHomeSnapshot(await r.json());
+  else if(r.status!==401)throw Error('Session check unavailable');
+  if(!active())return;
+  if(!snapshot||snapshot.uid!==saved.uid||snapshot.role!==saved.role){
+   profilePause=null;clearQuantSession('সেশন বদলেছে। আবার সাইন ইন করো।');profileShield(false);return;
+  }
+  quantSession.enable(saved.uid,saved.role);
+  profilePause=null;quantAccount.resumeProfile(saved.refresh,Date.now()-saved.at>180000);
+  profileShield(false);
+ }catch(_){if(saved===profilePause&&saved.check===check&&!document.hidden){
+  $('#quantProfileResumeStatus').textContent='Connection unavailable. Your broker page is locked until we can check the session.';
+  profileRetry.hidden=false;
+ }}finally{clearTimeout(deadline);if(saved.check===check)saved.check=null;}
+}
+profileRetry.onclick=()=>void resumeVisibleProfile();
+window.addEventListener('online',()=>{if(profilePause&&!document.hidden)void resumeVisibleProfile();});
 document.addEventListener('visibilitychange',()=>{
  if(document.hidden){
+  if(pauseVisibleProfile())return;
   gbHomeGeneration++;
   if(!logoutUnconfirmed){authAttempt++;setAuthBusy(false);$('#t-home').replaceChildren();}
   suspendQuantSession();showQuantAuth(false);$('#dinfo').replaceChildren();
- }else bootQuantShell();
+ }else if(profilePause)void resumeVisibleProfile();
+ else bootQuantShell();
 });
-window.addEventListener('pageshow',e=>{if(e.persisted)bootQuantShell();});
+window.addEventListener('pageshow',e=>{
+ if(!e.persisted)return;
+ if(pauseVisibleProfile())void resumeVisibleProfile();
+ else bootQuantShell();
+});
 bootQuantShell();
 """
 
@@ -2631,6 +2848,70 @@ html:has(#drawer[open]){overflow:hidden}
  body.quant-signed-in #side #quantNav .ni span{display:grid}
  body.quant-signed-in main{margin-left:252px}
  body:not(.quant-signed-in) main{max-width:760px;margin-inline:auto}
+}
+/* Account hub, deliberately neutral and compact. */
+#t-profile{--qp-panel:#10171b;--qp-edge:#2a383d;--qp-muted:#aab9bf;--qp-text:#edf3f6;min-width:0;width:min(100%,62rem);margin-inline:auto;color:var(--qp-text)}
+#t-profile [hidden],#quantProfileResume[hidden]{display:none!important}
+#t-profile .qp-heading{display:flex;justify-content:space-between;align-items:center;gap:.85rem;margin:.8rem 0 1.1rem;flex-wrap:wrap}
+#t-profile .qp-heading h2{margin:.18rem 0 0;font-size:clamp(1.4rem,3.2vw,1.95rem);letter-spacing:-.04em;line-height:1.13}
+#t-profile .qp-eyebrow{color:#8acdaf;font-size:.66rem;font-weight:760;letter-spacing:.13em;margin:0}
+#t-profile .qp-identity{display:flex;align-items:center;gap:.55rem;min-width:0;color:var(--qp-muted);font-size:.82rem}
+#t-profile .qp-identity strong{color:var(--qp-text);overflow-wrap:anywhere}
+#t-profile .qp-identity span{border:1px solid var(--qp-edge);border-radius:999px;padding:.2rem .55rem;text-transform:capitalize}
+#t-profile .qp-panel{background:var(--qp-panel);border:1px solid var(--qp-edge);border-radius:12px;padding:clamp(.75rem,2vw,1.2rem);margin:0 0 .85rem;min-width:0}
+#t-profile .qp-panel-head{display:flex;align-items:center;justify-content:space-between;gap:.65rem;flex-wrap:wrap}
+#t-profile :is(h3,h4){margin:0;font-size:1.04rem;letter-spacing:-.015em}
+#t-profile :is(.qp-panel-head p,.qp-routing>p){margin:.2rem 0;color:var(--qp-muted);font-size:.84rem;line-height:1.4}
+#t-profile :is(.qp-secondary,.qp-actions .btn,.qp-setup>.btn){min-height:44px;border-radius:8px;margin:0;padding:.45rem .85rem;font-size:.86rem}
+#t-profile .qp-secondary{background:#172229;border-color:#3b4b52}
+#quantBrokerRows:not(:empty){display:grid;gap:.5rem;margin-top:.8rem}
+#quantBrokerRows article{background:#0d1418;border:1px solid var(--qp-edge);border-radius:8px;padding:.7rem .8rem;min-width:0;overflow-wrap:anywhere}
+#quantBrokerRows article p{margin:.3rem 0 .5rem;color:var(--qp-muted);font-size:.84rem}
+#t-profile summary{list-style:none;cursor:pointer}
+#t-profile summary::-webkit-details-marker{display:none}
+#t-profile summary:focus-visible{outline:2px solid #00c8ff;outline-offset:3px}
+#t-profile .qp-connect{margin-top:.85rem;border:1px solid #315145;border-radius:10px;background:#0c1817}
+#t-profile .qp-connect summary{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:.7rem;padding:.7rem .8rem;min-height:56px}
+#t-profile .qp-connect summary strong{display:block;color:#a7f2c9;font-size:.98rem}
+#t-profile .qp-connect small,#t-profile label small{display:block;color:var(--qp-muted);font-size:.78rem;line-height:1.4;font-weight:400}
+#t-profile .qp-plus{display:grid;place-items:center;width:36px;height:36px;color:#91f2bf;background:#15382c;border-radius:8px;font-size:1.4rem}
+#t-profile .qp-chevron{width:.47rem;height:.47rem;border:solid #8acdaf;border-width:0 2px 2px 0;transform:rotate(45deg);margin:.2rem}
+#t-profile .qp-connect[open] .qp-chevron{transform:rotate(225deg)}
+#t-profile .qp-connect form{padding:.85rem;border-top:1px solid #253c36}
+#quantEnrollAuthStep:not([hidden])+#quantEnrollDetailsStep:not([hidden]){margin-top:.85rem}
+#t-profile fieldset{border:0;padding:0;margin:0;min-inline-size:0}
+#t-profile .qp-setup{display:grid;gap:.8rem;align-items:start}
+#t-profile .qp-setup>.btn{justify-self:start}
+#t-profile .qp-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.8rem 1rem;min-width:0}
+#t-profile label{display:grid;gap:.35rem;min-width:0;color:var(--qp-text);font-size:.86rem;font-weight:650;line-height:1.3}
+#t-profile label :is(input,select){width:100%;max-width:100%;min-width:0;min-height:46px;margin:0;padding:.5rem .6rem;box-sizing:border-box;border-radius:8px;font-size:1rem}
+#t-profile .qp-actions{display:flex;flex-wrap:wrap;gap:.55rem}
+#t-profile .qp-authenticator{display:grid;gap:.55rem;align-items:center;grid-template-columns:minmax(0,1fr) auto;border:1px solid #315145;background:#111f1e;padding:.68rem;border-radius:8px}
+#t-profile .qp-authenticator strong{font-size:.9rem}
+#quantTotpResult{grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;gap:.5rem;border-top:1px solid #315145;padding-top:.55rem}
+#quantTotpCode{color:#9af4c7;font:800 1.55rem ui-monospace,monospace;letter-spacing:.22em}
+#quantTotpCountdown{color:#b9c8ce;font-size:.82rem}
+#quantTotpStatus{grid-column:1/-1;margin:0}
+@media(max-width:520px){#t-profile .qp-authenticator{grid-template-columns:minmax(0,1fr)}#quantTotpShow{justify-self:start}}
+#t-profile .qp-status{font-size:.86rem;line-height:1.4;color:#a5dfc5}
+#t-profile .qp-status:empty{display:none}
+#quantBrokerEnrollStatus{margin:.2rem .85rem .85rem}
+#t-profile .qp-routing>summary{font-size:.96rem;font-weight:700}
+#t-profile .qp-routing form{margin-top:.75rem}
+#quantProfileResume:not([hidden]){display:grid;place-items:center;position:fixed;inset:0;z-index:2147483646;background:#090b0d;color:#edf3f6;padding:1rem;text-align:center}
+#quantProfileResume>div{width:min(100%,25rem);border:1px solid #33434b;background:#10171b;border-radius:12px;padding:1.25rem}
+body.qp-session-paused>:not(#quantProfileResume),body.qp-session-paused dialog,body.qp-session-paused dialog::backdrop{visibility:hidden!important}
+body.quant-compact-nav.quant-signed-in main{margin-inline:0;min-width:0}
+body.quant-compact-nav.quant-signed-in header.top{height:auto;min-height:52px;flex-wrap:wrap}
+body.quant-compact-nav.quant-signed-in header.top #tick{display:none!important}
+body.quant-compact-nav.quant-signed-in header.top #menubtn:not([hidden]){display:inline-flex;align-items:center;justify-content:center;min-width:44px;min-height:44px}
+body.quant-compact-nav.quant-signed-in header.top .brand{display:flex;flex:1 1 0;min-width:0}
+body.quant-compact-nav.quant-signed-in header.top .gsearch:not([hidden]){flex:0 0 100%}
+body.quant-compact-nav.quant-signed-in #bnav:not([hidden]){display:flex}
+body.quant-compact-nav #t-profile .qp-fields{grid-template-columns:minmax(0,1fr)}
+@media(max-width:520px){
+ #t-profile .qp-actions .btn.p{flex:1 1 auto}
+ #t-profile .qp-heading{margin-top:.55rem}
 }
 #auth{max-width:32rem;padding:1rem;font:inherit}
 #auth form{display:grid;gap:.75rem;margin:.65rem 0}

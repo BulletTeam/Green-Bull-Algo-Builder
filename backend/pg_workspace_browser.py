@@ -46,6 +46,63 @@ def _open_quant_page(page,nav_id):
     page.locator("#quantNav"+nav_id).click()
 
 
+def _quant_profile_return(browser, origin, cookies):
+    """Keep same-site draft in memory, not on disk or over the broker transport."""
+    with browser.new_context(ignore_https_errors=True,viewport={"width":390,"height":844},
+                             is_mobile=True,has_touch=True) as context:
+        context.add_cookies(cookies)
+        page=context.new_page()
+        writes=[]
+        page.on("request",lambda req:writes.append(req.url) if req.method=="POST" and "/brokers/" in req.url else None)
+        page.route(origin+"/api/workspace/brokers",lambda route:route.fulfill(json={
+            "self_enrollment_available":True,"items":[]}))
+        page.goto(origin+"/quant-lab")
+        _open_quant_page(page,"Profile")
+        setup=page.locator("#quantBrokerEnroll")
+        expect(setup).to_be_visible()
+        expect(page.locator("#quantRoutePanel")).to_be_hidden()
+        setup.locator("summary").click()
+        page.locator("select[name=provider]").select_option("kotak")
+        page.locator("#quantEnrollContinue").click()
+        expect(page.locator("#quantEnrollDetailsStep")).to_be_hidden()
+        seed=page.locator("input[name=totp_secret]")
+        seed.fill("123456");page.locator("#quantTotpShow").click()
+        expect(page.locator("#quantTotpStatus")).to_contain_text("not the 6-digit code")
+        synthetic="GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"  # RFC 6238 public SHA-1 test seed.
+        seed.fill(synthetic);page.locator("#quantTotpShow").click()
+        expect(page.locator("#quantTotpCode")).to_have_text(re.compile(r"^\d{6}$"))
+        assert not writes
+        assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+
+        def visibility(hidden):
+            page.evaluate("""hidden=>{
+             Object.defineProperty(document,'hidden',{configurable:true,value:hidden});
+             document.dispatchEvent(new Event('visibilitychange'));
+            }""",hidden)
+        visibility(True)
+        expect(page.locator("#quantProfileResume")).to_be_visible()
+        expect(setup).to_be_hidden()
+        expect(page.locator("#quantTotpCode")).to_be_empty()
+        assert page.evaluate("history.state")=={"gbProfile": True}
+        assert not page.evaluate("v=>JSON.stringify(sessionStorage).includes(v)||JSON.stringify(localStorage).includes(v)",synthetic)
+        with page.expect_response(lambda r:r.url==origin+"/api/workspace/quant-lab/startup") as rechecked:
+            visibility(False)
+        assert rechecked.value.ok
+        expect(page.locator("#quantProfileResume")).to_be_hidden()
+        expect(seed).to_have_value(synthetic)
+        page.locator("#quantTotpContinue").click()
+        expect(page.locator("#quantEnrollAuthStep")).to_be_hidden()
+        expect(page.locator("#quantEnrollDetailsStep")).to_be_visible()
+        for label in page.locator("#quantEnrollDetailsStep label:not([hidden])").all():
+            outer=label.bounding_box()
+            field=label.locator("input").bounding_box()
+            assert field["height"]>=44 and field["y"]>=outer["y"]+12
+        page.reload()
+        expect(page.locator("#t-profile")).to_be_visible()
+        expect(seed).to_be_empty()
+        assert not writes
+
+
 def _quant_scanner(browser, origin, alice, bob):
     # Exercise the actual opt-in HTTPS route and canonical PostgreSQL session.
     url=origin+"/quant-lab"
@@ -108,7 +165,8 @@ def _quant_scanner(browser, origin, alice, bob):
         assert route.value.json()["live_orders_enabled"] is False
         assert bob.request.get(origin+"/api/workspace/routing",headers={"X-GB-Principal":alice_uid}).status==409
         expect(p.locator("#quantProfileName")).to_have_text("alice")
-        expect(p.locator("#quantBrokerStatus")).to_contain_text("Status only")
+        expect(p.locator("#quantBrokerStatus")).to_have_text(re.compile(r"^(?:No broker accounts connected|\d+ saved accounts?)$"))
+        _quant_profile_return(browser,origin,cookies)
         with p.expect_response(lambda r:r.url==origin+"/api/workspace/gb-ai/popup-settings") as prefs:
             _open_quant_page(p,"Settings")
         assert prefs.value.ok and prefs.value.request.header_value("x-gb-principal")==alice_uid
