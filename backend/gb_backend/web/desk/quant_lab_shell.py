@@ -12,7 +12,7 @@ import base64
 from ..desk_chart_view import CHART_CSS, CHART_JS, RESEARCH_CLOSE_CHART_JS
 from ..desk_gb_ai import AI_CSS
 from .client import STRATEGY_LIBRARY_JS
-from .markup import DESK_AUTH_HTML, STRATEGY_LIBRARY_HTML
+from .markup import DESK_AUTH_HTML, GB_POPUP_SETTINGS_FIELDS, STRATEGY_LIBRARY_HTML
 from .routes import BUILDER_CONTENT, BUILDER_CSS, builder_javascript
 from .research import (
     ANALYSIS_JS, CSS as RESEARCH_CSS, DETAIL_HTML, INSTRUMENT_ANALYSIS_HTML,
@@ -237,9 +237,150 @@ const quantPaper=(()=>{
 """
 
 
+PROFILE_HTML = """
+<section id="t-profile" aria-label="Profile" hidden>
+<h2>Profile</h2>
+<div class="card"><strong id="quantProfileName"></strong><p id="quantProfileRole"></p></div>
+<section class="card" aria-label="Private broker account status">
+<h3>My broker account status</h3><p>Stored account configuration only. No broker verification or orders are triggered.</p>
+<button class="btn" id="quantBrokerRefresh" type="button">Refresh account status</button>
+<p id="quantBrokerStatus" role="status"></p><div id="quantBrokerRows"></div>
+</section></section>
+"""
+
+SETTINGS_HTML = """
+<section id="t-settings" aria-label="Settings" hidden>
+<h2>Settings</h2>
+<section class="card" aria-label="GB AI preferences"><h3>GB AI preferences</h3>
+""" + GB_POPUP_SETTINGS_FIELDS + """
+<p id="gbPopupSettingsStatus" role="status"></p></form></section>
+<details id="quantAdmin" class="card" hidden>
+<summary>Admin Panel</summary><h3>Recorded system health</h3>
+<p>Read-only owner view. These observations do not grant trade recovery or order authority.</p>
+<button class="btn" id="quantAdminRefresh" type="button">Refresh recorded health</button>
+<p id="quantAdminStatus" role="status"></p><div id="quantAdminChecks"></div><div id="quantAdminIncidents"></div>
+</details></section>
+"""
+
+ACCOUNT_JS = r"""
+const quantAccount=(()=>{
+ const $=id=>document.getElementById(id),node=(tag,t)=>h(tag,{},t),api=quantSession.request;
+ const prefs=$('gbPopupSettings'), fields=prefs.querySelector('fieldset');
+ const keys=['urgent','market','analysis','screen_context'];
+ let session=null,profileRev=0,prefRev=0,adminRev=0;
+ const profileActive=()=>session&&!$('t-profile').hidden&&!document.hidden;
+ const prefsActive=()=>session&&!$('t-settings').hidden&&!document.hidden;
+ const adminActive=()=>prefsActive()&&session.role==='owner'&&$('quantAdmin').open&&!$('quantAdmin').hidden;
+ async function brokers(){
+  if(!profileActive())return;
+  const n=++profileRev;const status=$('quantBrokerStatus'),out=$('quantBrokerRows'),btn=$('quantBrokerRefresh');
+  out.replaceChildren();status.textContent='Reading my stored account configuration…';btn.disabled=true;
+  try{
+   const r=await api('/api/workspace/brokers');
+   if(!profileActive()||n!==profileRev)return;
+   if(!Array.isArray(r.items)||r.items.length>100||
+      r.items.some(x=>x.live_orders_enabled!==false||typeof x.provider!=='string'||typeof x.configured!=='boolean'))
+    throw Error('Unexpected broker report scope');
+   status.textContent=r.items.length+' assigned account'+(r.items.length===1?'':'s')+' · Status only';
+   if(!r.items.length){out.append(node('p','No stored broker accounts for this profile.'));return;}
+   for(const x of r.items){
+    const label=typeof x.account==='string'&&x.account.length>4?' · •••• '+x.account.slice(-4):'';
+    const row=node('article','');
+    row.append(node('strong',x.provider+label),node('p',x.configured?'Configuration saved · not verified here':'Not configured'));
+    out.append(row);
+   }
+  }catch(_){if(profileActive()&&n===profileRev)status.textContent='Stored broker status unavailable.';}
+  finally{if(profileActive()&&n===profileRev)btn.disabled=false;}
+ }
+ function applyPrefs(r){
+  if(r?.execution_eligible!==false||r.critical_inbox_unchanged!==true||
+     !r.settings||!keys.every(k=>typeof r.settings[k]==='boolean'))throw Error('Unexpected preference receipt');
+  for(const key of keys)prefs.elements[key].checked=r.settings[key];
+ }
+ async function readPrefs(){
+  if(!prefsActive())return;
+  const n=++prefRev,out=$('gbPopupSettingsStatus');
+  fields.disabled=true;out.textContent='Reading saved preferences…';
+  try{
+   const r=await api('/api/workspace/gb-ai/popup-settings',{});
+   if(!prefsActive()||n!==prefRev)return;
+   applyPrefs(r);fields.disabled=false;out.textContent='Saved preferences for this account.';
+  }catch(_){if(prefsActive()&&n===prefRev)out.textContent='Saved preferences unavailable.';}
+ }
+ prefs.onsubmit=async e=>{
+  e.preventDefault();if(!prefsActive()||fields.disabled)return;
+  const n=++prefRev,out=$('gbPopupSettingsStatus');
+  const selected=Object.fromEntries(keys.map(k=>[k,prefs.elements[k].checked]));
+  fields.disabled=true;
+  try{
+   const result=await api('/api/workspace/gb-ai/popup-settings-save',selected);
+   if(!prefsActive()||n!==prefRev)return;
+   applyPrefs(result);fields.disabled=false;out.textContent='Preferences saved for this account.';
+  }catch(_){
+   if(!prefsActive()||n!==prefRev)return;
+   await readPrefs();
+   if(prefsActive()&&n+1===prefRev&&!fields.disabled)out.textContent='Save was not confirmed. Showing the current saved preferences.';
+  }
+ };
+ function clearAdmin(){
+  adminRev++;$('quantAdmin').open=false;
+  for(const id of ['quantAdminChecks','quantAdminIncidents','quantAdminStatus'])$(id).replaceChildren();
+  $('quantAdminRefresh').disabled=false;
+ }
+ async function health(){
+  if(!adminActive())return;
+  const n=++adminRev,out=$('quantAdminStatus'),checks=$('quantAdminChecks'),incidents=$('quantAdminIncidents'),button=$('quantAdminRefresh');
+  button.disabled=true;checks.replaceChildren();incidents.replaceChildren();out.textContent='Reading recorded health…';
+  try{
+   const r=await api('/api/admin/guardian');
+   if(!adminActive()||n!==adminRev)return;
+   if(typeof r.supervisor_state!=='string'||!Array.isArray(r.checks)||!Array.isArray(r.incidents)||
+      !Number.isSafeInteger(r.pending_delivery)||r.pending_delivery<0)throw Error('Unexpected guardian status');
+   out.textContent='Observer: '+r.supervisor_state.replaceAll('_',' ')+' · '+r.pending_delivery+' pending incident deliveries';
+   checks.append(node('h4','Observer checks'));
+   for(const x of r.checks.slice(0,50)){
+    if(typeof x.check_id!=='string'||typeof x.state!=='string')continue;
+    checks.append(node('p',x.check_id.replaceAll('_',' ')+' · '+x.state+' · '+(x.sampled_at??'No stored sample')));
+   }
+   if(checks.childElementCount===1)checks.append(node('p','No observer samples recorded.'));
+   incidents.append(node('h4','Recorded incidents'));
+   for(const x of r.incidents.slice(0,25)){
+    if(typeof x.check_id!=='string'||typeof x.severity!=='string')continue;
+    incidents.append(node('p',x.check_id.replaceAll('_',' ')+' · '+x.severity+' · '+(x.resolved_at?'Recovered':'Open')+' · '+(x.last_seen??'Unknown')));
+   }
+   if(incidents.childElementCount===1)incidents.append(node('p','No recorded incidents.'));
+  }catch(_){if(adminActive()&&n===adminRev)out.textContent='Recorded system health unavailable.';}
+  finally{if(adminActive()&&n===adminRev)button.disabled=false;}
+ }
+ $('quantBrokerRefresh').onclick=brokers;
+ $('quantAdminRefresh').onclick=health;
+ $('quantAdmin').addEventListener('toggle',()=>{
+  if(adminActive())health();
+  else{adminRev++;for(const id of ['quantAdminChecks','quantAdminIncidents','quantAdminStatus'])$(id).replaceChildren();}
+ });
+ function clear(){
+  profileRev++;prefRev++;clearAdmin();prefs.reset();fields.disabled=true;
+  $('quantAdmin').hidden=true;$('quantBrokerRefresh').disabled=false;
+  for(const id of ['quantProfileName','quantProfileRole','quantBrokerStatus','quantBrokerRows','gbPopupSettingsStatus'])$(id).replaceChildren();
+ }
+ return {
+  bind(next){
+   if(!next||next.uid!==session?.uid||next.role!==session?.role)clear();
+   session=next;
+   if(!next)return;
+   $('quantProfileName').textContent=next.username;$('quantProfileRole').textContent='Role: '+next.role.replaceAll('_',' ');
+   $('quantAdmin').hidden=next.role!=='owner';
+  },
+  show(page){if(page==='profile')brokers();else profileRev++;
+   if(page==='settings')readPrefs();else{prefRev++;fields.disabled=true;clearAdmin();}}
+ };
+})();
+"""
+
+
 SCAN_BRIDGE_JS = r"""
 const quantSession=(()=>{
- let epoch=0,principal=null,ready=false;
+ let epoch=0,principal=null,role=null,ready=false;
  const getOperations=new Set([
   'scans/library','strategies','holdings','brokers','trading/runs','trading/templates',
   'research/library','research/shares','research/chart/indicators','labs/layout','labs/projects',
@@ -252,14 +393,15 @@ const quantSession=(()=>{
   'labs/projects/read','labs/projects/save','labs/projects/history','labs/projects/revision',
   'labs/projects/chart-preferences','labs/save','labs/options/catalog','labs/options/model','labs/options/risk',
   'strategies/save','strategies/import','strategies/archive','strategies/visibility','strategies/export',
-  'strategies/review','trading/chart','labs/portfolio/import','labs/scenario','labs/scenario/board','labs/dataset','labs/financial-history',
+  'strategies/review','trading/chart','gb-ai/popup-settings','gb-ai/popup-settings-save','labs/portfolio/import','labs/scenario','labs/scenario/board','labs/dataset','labs/financial-history',
   'labs/equation','labs/cost','labs/execution-quality','labs/sheet','labs/sheet/snapshot',
   'labs/sheet/import','labs/sheet/xlsx/import','labs/sheet/xlsx/export',
  ]);
  const routeBase='/api/workspace/';
  async function request(path,body,signal){
   const method=body===undefined?'GET':'POST', operation=path.startsWith(routeBase)?path.slice(routeBase.length):null;
-  if(!principal||!ready||!(method==='GET'?getOperations:postOperations).has(operation))
+  const ownerRead=method==='GET'&&path==='/api/admin/guardian'&&role==='owner';
+  if(!principal||!ready||(!ownerRead&&!(method==='GET'?getOperations:postOperations).has(operation)))
     throw Error('This data connection is unavailable in the browser test.');
   const owner=principal,requestEpoch=epoch;
   const response=await fetch(path,{method,credentials:'same-origin',mode:'same-origin',cache:'no-store',
@@ -275,7 +417,7 @@ const quantSession=(()=>{
   if(!response.ok||result?.error)throw Error(result?.error||'Stored workspace request unavailable');
   return result;
  }
- return {request,account:()=>principal,enable(uid){if(uid!==principal)epoch++;principal=uid;ready=!!uid;},suspend(){ready=false;epoch++;}};
+ return {request,account:()=>principal,enable(uid,nextRole=null){if(uid!==principal||nextRole!==role)epoch++;principal=uid;role=nextRole;ready=!!uid;},suspend(){ready=false;epoch++;}};
 })();
 const quantResearch=(()=>{
  const $=id=>document.getElementById(id),node=(tag,t)=>h(tag,{},t);
@@ -305,7 +447,7 @@ const quantResearch=(()=>{
  };
 })();
 const quantPageIds=Object.freeze({home:'Home',scan:'Scan',stock:'Instrument',mchart:'Chart',
- 'quant-labs':'Labs','quant-analysis':'Analysis','quant-builder':'Builder',res:'Results',pre:'Library',paper:'Paper'});
+ 'quant-labs':'Labs','quant-analysis':'Analysis','quant-builder':'Builder',res:'Results',pre:'Library',paper:'Paper',profile:'Profile',settings:'Settings'});
 const quantLibrary=(()=>{
  const $=id=>document.getElementById(id),node=(tag,t)=>h(tag,{},t),api=quantSession.request;
  let epoch=0,owner=null;
@@ -332,7 +474,7 @@ const quantLibrary=(()=>{
  };
 })();
 
-""" + PAPER_REVIEW_JS + r"""
+""" + PAPER_REVIEW_JS + ACCOUNT_JS + r"""
 let gbQuantPage='home',quantInstrumentReport=null,quantInstrumentChart=null,quantInstrumentRev=0;
 function clearQuantChart(){
  quantInstrumentChart?.dispose();quantInstrumentChart=null;$('#quantChartPlot').replaceChildren();
@@ -350,7 +492,7 @@ function showQuantPage(page,loadLibrary=false,enteredWithRevision=false){
  gbQuantPage=page;
  for(const id of Object.keys(quantPageIds))$('#t-'+id).hidden=page!==id;
  quantResearch.show(page);if(!enteredWithRevision||page!=='res')quantBuilder.show(page);
- quantLibrary.show(page);if(!enteredWithRevision||page!=='paper')quantPaper.show(page);
+ quantLibrary.show(page);if(!enteredWithRevision||page!=='paper')quantPaper.show(page);quantAccount.show(page);
  for(const [name,id] of Object.entries(quantPageIds))
   $('#quantNav'+id).setAttribute('aria-pressed',String(page===name));
  if(changed)window.scrollTo({top:0,behavior:'instant'});
@@ -427,6 +569,8 @@ $('#quantNavBuilder').onclick=()=>showQuantPage('quant-builder');
 $('#quantNavResults').onclick=()=>showQuantPage('res');
 $('#quantNavLibrary').onclick=()=>showQuantPage('pre');
 $('#quantNavPaper').onclick=()=>showQuantPage('paper');
+$('#quantNavProfile').onclick=()=>showQuantPage('profile');
+$('#quantNavSettings').onclick=()=>showQuantPage('settings');
 $('#quantNavInstrument').onclick=()=>showQuantPage('stock');
 $('#quantNavChart').onclick=openQuantChart;
 let authAttempt=0,authBusy=false,mustSignIn=false,logoutUnconfirmed=false;
@@ -452,10 +596,10 @@ function suspendQuantSession(){
  $('#quantNav').hidden=true;$('#t-home').hidden=false;$('#quantSignOut').hidden=!logoutUnconfirmed;
  for(const tab of Object.keys(quantPageIds))if(tab!=='home')$('#t-'+tab).hidden=true;
  quantSession.suspend();quantBuilder.suspend();clearQuantChart();
- quantResearch.suspend();quantResearch.show(null);quantPaper.show(null);
+ quantResearch.suspend();quantResearch.show(null);quantPaper.show(null);quantAccount.show(null);
 }
 function clearStoredAccount(){
- quantSession.enable(null);quantResearch.enable(null);quantBuilder.bind(null);quantLibrary.bind(null);quantPaper.bind(null);
+ quantSession.enable(null);quantResearch.enable(null);quantBuilder.bind(null);quantLibrary.bind(null);quantPaper.bind(null);quantAccount.bind(null);
  clearQuantInstrument();gbQuantPage='home';$('#dinfo').replaceChildren();
 }
 function clearQuantSession(notice=''){
@@ -472,7 +616,7 @@ async function bootQuantShell(expected=null){
  if(generation!==gbHomeGeneration||document.hidden)return;
  if(!snapshot){clearStoredAccount();return;}
  if(snapshot.uid!==quantSession.account()){clearQuantInstrument();gbQuantPage='home';}
- quantSession.enable(snapshot.uid);quantResearch.enable(snapshot.uid);quantBuilder.bind(snapshot.uid);quantLibrary.bind(snapshot.uid);quantPaper.bind(snapshot.uid);
+ quantSession.enable(snapshot.uid,snapshot.role);quantResearch.enable(snapshot.uid);quantBuilder.bind(snapshot.uid);quantLibrary.bind(snapshot.uid);quantPaper.bind(snapshot.uid);quantAccount.bind(snapshot);
  $('#quantNav').hidden=false;$('#quantSignOut').hidden=false;
  if(gbQuantPage==='mchart')openQuantChart();else showQuantPage(gbQuantPage,gbQuantPage==='scan');
 }
@@ -553,7 +697,7 @@ def quant_lab_preview_document():
         raise RuntimeError("Unexpected script element terminator in native assets")
     css+="\n#gs,#menubtn,#bellbtn,#fsbtn,#avatar,#gbQuickBar,#side,#bnav,#drawer,.bar{display:none!important}"
     css+=RESEARCH_CSS+CHART_CSS+BUILDER_CSS+AI_CSS+"""
-#auth[hidden],#quantSignOut[hidden],#quantNav[hidden],#t-home[hidden],#t-scan[hidden],#t-stock[hidden],#t-mchart[hidden],#t-quant-labs[hidden],#t-quant-analysis[hidden],#t-quant-builder[hidden],#t-res[hidden],#t-pre[hidden],#t-paper[hidden],#quantRunEvidence[hidden],#t-scan #workspace[hidden]{display:none!important}
+#auth[hidden],#quantSignOut[hidden],#quantNav[hidden],#t-home[hidden],#t-scan[hidden],#t-stock[hidden],#t-mchart[hidden],#t-quant-labs[hidden],#t-quant-analysis[hidden],#t-quant-builder[hidden],#t-res[hidden],#t-pre[hidden],#t-paper[hidden],#t-profile[hidden],#t-settings[hidden],#quantAdmin[hidden],#quantRunEvidence[hidden],#t-scan #workspace[hidden]{display:none!important}
 #quantNav:not([hidden]){position:relative;inset:auto;display:flex;gap:.45rem;flex-flow:row wrap;justify-content:flex-start;width:100%;height:auto;box-sizing:border-box;margin:0 0 .65rem;z-index:1}
 #auth{max-width:32rem;padding:1rem;font:inherit}
 #auth form{display:grid;gap:.75rem;margin:.65rem 0}
@@ -597,7 +741,9 @@ def quant_lab_preview_document():
          '<button class="btn" id="quantNavBuilder" type="button">Strategy Builder</button>'
          '<button class="btn" id="quantNavResults" type="button">Backtest Results</button>'
          '<button class="btn" id="quantNavLibrary" type="button">Strategy Library</button>'
-         '<button class="btn" id="quantNavPaper" type="button">Paper / Live</button></nav>')
+         '<button class="btn" id="quantNavPaper" type="button">Paper / Live</button>'
+         '<button class="btn" id="quantNavProfile" type="button">Profile</button>'
+         '<button class="btn" id="quantNavSettings" type="button">Settings</button></nav>')
     auth=DESK_AUTH_HTML.replace('<section id="auth"', '<section id="auth" class="card" hidden', 1)
     auth=auth.replace('<h2 id="deskSignInTitle">Sign in</h2>',
         '<h2 id="deskSignInTitle">Sign in</h2><p id="quantAuthNotice" role="status"></p>',1)
@@ -640,6 +786,11 @@ def quant_lab_preview_document():
     if template.count(native_paper)!=1:
         raise RuntimeError("Original run review section marker changed")
     template=template.replace(native_paper,PAPER_REVIEW_HTML,1)
+    for key,section in (("profile",PROFILE_HTML),("settings",SETTINGS_HTML)):
+        slot=f'<section id="t-{key}" hidden></section>'
+        if template.count(slot)!=1:
+            raise RuntimeError("Original account section marker changed")
+        template=template.replace(slot,section,1)
     native_results='<section id="t-res" hidden><div class="note">এখনও কোনো রান হয়নি। নিচে ▶ Run চাপুন।</div></section>'
     native_footer='<div class="bar"><button class="btn p" id="run">▶ Run</button><div id="status">প্রস্তুত</div></div>'
     if any(template.count(slot)!=1 for slot in (native_build,native_results,native_footer)):

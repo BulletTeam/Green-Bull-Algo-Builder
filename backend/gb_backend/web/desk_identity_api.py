@@ -433,15 +433,16 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
             # the principal displayed in this browser, even if another tab signs in.
             expected=request.headers.get('x-gb-principal')
             bound_ops=get_ops if request.method=='GET' else post_ops if request.method=='POST' else {}
-            account_bound=path in bound_ops and (
+            account_bound=(path in bound_ops and (
                 path in {'/api/workspace/strategies','/api/workspace/holdings','/api/workspace/brokers',
                          '/api/workspace/trading/runs','/api/workspace/trading/templates','/api/workspace/trading/chart',
                          '/api/workspace/instrument/research','/api/workspace/research',
                          '/api/workspace/strategies/save','/api/workspace/strategies/export',
                          '/api/workspace/backtest/coverage','/api/workspace/backtest/saved','/api/workspace/backtest/payoff',
-                         '/api/workspace/gb-ai/command'}
+                         '/api/workspace/gb-ai/command','/api/admin/guardian'}
                 or path.startswith(('/api/workspace/scans/','/api/workspace/labs/','/api/workspace/research/',
-                                    '/api/workspace/strategies/')))
+                                    '/api/workspace/strategies/'))) or
+                request.method=='POST' and path in desk_ai and desk_ai[path] in {'popup-settings','popup-settings-save'})
             if operational and account_bound and expected is not None:
                 actual=await run_in_threadpool(auth.me,token)
                 if actual['uid']!=expected:

@@ -40,7 +40,7 @@ class QuantLabHomeShellTests(unittest.TestCase):
         self.assertIn("'X-GB-Principal':owner",doc)
         self.assertNotIn('/api/mkt/scan',doc)
         self.assertNotIn('/api/workspace/orders/',doc)
-        self.assertNotIn("/api/admin/",doc)
+        self.assertNotIn("/api/admin/",SCAN_JS)
         if shutil.which("node"):
             script=doc.split('<script>',1)[1].split('</script>',1)[0]
             checked=subprocess.run(["node","--check"],input=script,text=True,capture_output=True,timeout=15)
@@ -90,6 +90,16 @@ class QuantLabHomeShellTests(unittest.TestCase):
         self.assertIn("'strategies/review'",allowlist)
         for operation in ("trading/start","trading/live-start","trading/stop","trading/reconcile","trading/history"):
             self.assertNotIn(operation,allowlist)
+
+    def test_account_pages_use_saved_preferences_and_one_owner_admin_get(self):
+        from gb_backend.web.desk.markup import GB_POPUP_SETTINGS_FIELDS
+        doc,_=quant_lab_preview_document()
+        self.assertIn(GB_POPUP_SETTINGS_FIELDS,doc)
+        for key in ("t-profile","t-settings","quantAdmin","gbPopupSettings"):
+            self.assertEqual(doc.count(f'id="{key}"'),1,key)
+        self.assertIn("path==='/api/admin/guardian'&&role==='owner'",doc)
+        self.assertEqual(set(__import__("re").findall(r'/api/admin/[a-z-/]+',doc)),{"/api/admin/guardian"})
+        self.assertNotIn("/api/workspace/brokers/connect",doc)
 
     @unittest.skipUnless(shutil.which("node"),"Node required for Dashboard contract")
     def test_requires_current_session_and_real_archived_receipts(self):
