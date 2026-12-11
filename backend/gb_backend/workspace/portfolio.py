@@ -1,7 +1,8 @@
 """Owner-scoped portfolio workspace operations."""
 import json
+import math
 import re
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from . import shared
 from .shared import (
@@ -57,6 +58,76 @@ def _portfolio_book(provider,name,report):
     complete=(exact_count and report.get("truncated") is not True and
               (report.get("complete") is True or provider=="kotak" and "complete" not in report))
     return dict(state="reported" if complete else "partial",complete=complete,count=count,data=data)
+
+
+_DISPLAY_NAMES=("symbol","tradingsymbol","trading_symbol","segment","exchange")
+_DISPLAY_TEXT=_DISPLAY_NAMES+("product","status","side")
+_DISPLAY_NUMERIC=re.compile(r"[-+]?\d{1,16}(?:\.\d{1,8})?",re.ASCII)
+_DISPLAY_VALUE=re.compile(r"[A-Za-z0-9][A-Za-z0-9&._ /-]{0,79}",re.ASCII)
+_DISPLAY_COLUMNS={
+    "holdings":_DISPLAY_NAMES+("quantity","qty","available_quantity","market_value","average_price","avg_price","ltp","pnl"),
+    "positions":_DISPLAY_NAMES+("product","quantity","qty","net_quantity","average_price","avg_price","ltp","pnl",
+                               "realised_pnl","unrealised_pnl","day_buy_quantity","day_sell_quantity"),
+    "orders":_DISPLAY_NAMES+("side","quantity","qty","filled_quantity","price","status"),
+    "trades":_DISPLAY_NAMES+("side","quantity","qty","filled_quantity","price","filled_price"),
+    "limits":("available_margin","used_margin","available_cash","cash","margin","margin_used","total_margin",
+              "net","Net","MarginUsed","CollateralValue","payin_amount"),
+}
+
+
+def _preview_data_fields(raw, fields):
+    out={}
+    if not isinstance(raw,dict):return out
+    for k in fields:
+        v=raw.get(k)
+        if k in _DISPLAY_TEXT:
+            if isinstance(v,str) and _DISPLAY_VALUE.fullmatch(v):out[k]=v
+        elif (type(v) in (int,float) and abs(v)<=9007199254740991 and math.isfinite(v) or
+              isinstance(v,str) and _DISPLAY_NUMERIC.fullmatch(v) and abs(Decimal(v))<=9007199254740991):
+            out[k]=v
+    return out
+
+
+def _preview_reports(books):
+    """Retain display columns only. Unstored data stays unavailable, never zero."""
+    if not isinstance(books,dict):return None
+    result={}
+    usable=False
+    for k in ("holdings","positions","orders","trades","limits","margin",*_GROWW_SEGMENT_BOOKS):
+        book=books.get(k)
+        if not isinstance(book,dict):continue
+        state=book.get("state")
+        if state not in ("reported","partial","unavailable","not_applicable"):continue
+        clean={"state":state,"complete":False,"count":None,"data":None}
+        raw=book.get("data")
+        if state in ("reported","partial"):
+            fields=_DISPLAY_COLUMNS["limits" if k=="margin" else k.split("_",1)[0]]
+            if isinstance(raw,list) and k not in ("limits","margin") and len(raw)<=200:
+                data=[_preview_data_fields(row,fields) for row in raw]
+                data=[row for row in data if any(x in row for x in _DISPLAY_NAMES[:3])]
+                count=book.get("count")
+                complete=state=="reported" and book.get("complete") is True and type(count) is int and count==len(data)==len(raw)
+                clean=dict(state="reported" if complete else "partial",complete=complete,
+                           count=count if type(count) is int and count>=len(data) else None,data=data)
+            elif isinstance(raw,dict) and k in ("limits","margin"):
+                data=_preview_data_fields(raw,fields)
+                if data:clean=dict(state=state,complete=state=="reported" and book.get("complete") is True,count=None,data=data)
+                else:clean["state"]="unavailable"
+            else:clean["state"]="unavailable"
+        if len(json.dumps({**result,k:clean},ensure_ascii=True))>124000:
+            clean=dict(state="unavailable",complete=False,count=None,data=None)
+        if clean["state"] in ("reported","partial") and clean.get("data") is not None:usable=True
+        result[k]=clean
+    return result if usable else None
+
+
+def _saved_portfolio_entry(row):
+    books=row["reports"]
+    complete=bool(books) and all(b["complete"] or b["state"]=="not_applicable" for b in books.values())
+    return dict(account_id=str(row["account_id"]),provider=row["provider"],
+                source=row["provider"]+"_account_observation",state="reported" if complete else "partial",complete=complete,
+                observed_at=row["observed_at"].isoformat(),account_identity_verified=True,reports=books,
+                execution_eligible=False,live_orders_enabled=False)
 
 
 def insert_holding(c,owner,mid,symbol,exchange,quantity,price):
@@ -208,7 +279,23 @@ class PortfolioMixin:
         return {"ok":True}
 
 
-    def broker_portfolio(self,token,b):
+    def portfolio_preview(self,token):
+        """Read a bounded inventory and the last verified report without contacting a broker."""
+        with self.workspace(token) as (c,owner):
+            rows=q(c,"""SELECT a.account_id,a.provider,right(a.canonical_account_id,4) AS masked_tail,
+                     v.account_id IS NOT NULL AS configured,p.observed_at,p.reports
+                FROM gb_private.broker_accounts a
+                LEFT JOIN gb_private.broker_credentials v ON (v.owner_id,v.account_id)=(a.owner_id,a.account_id)
+                LEFT JOIN gb_private.portfolio_report_preview p
+                  ON (p.owner_id,p.account_id)=(v.owner_id,v.account_id)
+                 AND p.observed_at<=now()
+                WHERE a.owner_id=:u ORDER BY a.provider,a.account_id LIMIT 12""",u=owner).mappings().all()
+        return {"items":[dict(id=str(r["account_id"]),provider=r["provider"],account=r["masked_tail"],
+                              configured=r["configured"],live_orders_enabled=False) for r in rows],
+                "vault_available":self.broker_key is not None,
+                "saved_reports":[_saved_portfolio_entry(r) for r in rows if r["observed_at"] is not None]}
+
+    def broker_portfolio(self,token,b,*,retain_verified_report=False):
         """Explicit read-only account selection. Never net across separate accounts."""
         if not isinstance(b,dict) or set(b)!={"account_ids"} or not isinstance(b["account_ids"],list) or not 1<=len(b["account_ids"])<=6:
             raise ValueError("invalid portfolio account selection")
@@ -270,5 +357,21 @@ class PortfolioMixin:
             results.append(item)
         with self.workspace(token) as (c,principal):
             if principal!=owner or inventory(c,principal)!=selected:raise Denied("stale_or_missing")
+            if retain_verified_report:
+                now=datetime.now(timezone.utc)
+                for account,item in zip(ids,results):
+                    if item["account_identity_verified"] is not True or item["observed_at"] is None:continue
+                    at=datetime.fromisoformat(item["observed_at"])
+                    if not now-timedelta(days=7)<=at<=now:continue
+                    books=_preview_reports(item["reports"])
+                    envelope=selected[account][2]
+                    if books is None or envelope is None:continue
+                    q(c,"""INSERT INTO gb_private.portfolio_report_preview AS p
+                        (owner_id,account_id,observed_at,reports)
+                        VALUES(:u,:i,:t,CAST(:r AS jsonb))
+                        ON CONFLICT(owner_id,account_id) DO UPDATE SET
+                            observed_at=excluded.observed_at,reports=excluded.reports
+                        WHERE p.observed_at<excluded.observed_at""",
+                      u=owner,i=account,t=at,r=json.dumps(books))
         return dict(source="selected_broker_observations",accounts=results,complete=all(x["complete"] for x in results),
                     atomic_snapshot=False,account_total_pnl=None,execution_eligible=False,live_orders_enabled=False)

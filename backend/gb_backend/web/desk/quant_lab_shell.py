@@ -1279,7 +1279,7 @@ SCAN_BRIDGE_JS = r"""
 const quantSession=(()=>{
  let epoch=0,principal=null,role=null,ready=false;
  const getOperations=new Set([
-  'scans/library','strategies','holdings','watchlist','brokers','routing','trading/runs','trading/templates','quant-lab/startup','quant-lab/market-intelligence',
+  'scans/library','strategies','holdings','watchlist','brokers','routing','trading/runs','trading/templates','quant-lab/startup','quant-lab/market-intelligence','quant-lab/portfolio-preview',
   'research/library','research/shares','research/chart/indicators','labs/layout','labs/projects','gb-ai/scorecard',
  ]);
  const postOperations=new Set([
@@ -1328,7 +1328,7 @@ const quantSession=(()=>{
 const quantWarm=(()=>{
  const cached=new Map();
  let timer=null,owner=null,generation=0;
- const name=(surface,selection)=>surface+':'+(surface==='builder'?'saved':selection?.exchange+':'+selection?.symbol);
+ const name=(surface,selection)=>surface+':'+(['builder','portfolio'].includes(surface)?'saved':selection?.exchange+':'+selection?.symbol);
  const allowed=()=>!document.hidden&&gbQuantPage==='home'&&navigator.onLine!==false&&
       !navigator.connection?.saveData&&!['slow-2g','2g'].includes(navigator.connection?.effectiveType);
  const stop=()=>{
@@ -1348,6 +1348,7 @@ const quantWarm=(()=>{
    const r=await quantSession.request('/api/workspace/quant-lab/preload',{surface,selection},abort.signal);
    if(owner!==uid||generation!==seq||cached.get(key)!==slot||abort.signal.aborted||r.surface!==surface||
       r.outcome!=='ready'||!r.data)return;
+   if(surface==='portfolio'&&(!Array.isArray(r.data.items)||!Array.isArray(r.data.saved_reports)))return;
    if(surface==='builder'&&(!Array.isArray(r.data.items)||r.data.items.length>100))return;
    if(surface==='instrument'&&(r.data.exchange!==selection.exchange||r.data.symbol!==selection.symbol||
       r.data.live!==false||r.data.execution_eligible!==false||r.data.source!=='stored_yahoo_daily'||
@@ -1368,7 +1369,9 @@ const quantWarm=(()=>{
   // leaves Home before it starts, cancel rather than label that click a warm.
   timer=setTimeout(async()=>{
    timer=null;
-   if(allowed())void background(uid,seq,'chart',{exchange:'INDEX',symbol:'N50'});
+   if(allowed())await Promise.all([
+    background(uid,seq,'portfolio',null),background(uid,seq,'chart',{exchange:'INDEX',symbol:'N50'})]);
+
    if(first)await background(uid,seq,'instrument',first);
    if(allowed())await background(uid,seq,'builder',null);
   },1000);
@@ -1703,6 +1706,7 @@ const quantPortfolio=(()=>{
     on:{click:()=>{if(gen===epoch&&!$('t-pf').hidden)openQuantInstrument(item);}}},item.exchange+' · '+item.symbol);
 """ + PORTFOLIO_JS + r"""
  return {
+  loadManual:portfolioRefresh,
   bind(uid){
    if(!uid||uid!==owner){
     epoch++;portfolioGeneration++;portfolioMutation=null;owner=uid;quantBrokerAnalytics.bind(uid);quantBrokerPortfolio.bind(uid);
@@ -1711,7 +1715,7 @@ const quantPortfolio=(()=>{
     $('portfolioRefresh').disabled=false;
    }
   },
-  show(page){quantBrokerAnalytics.show(page);quantBrokerPortfolio.show(page);if(page==='pf')portfolioRefresh();}
+  show(page){quantBrokerAnalytics.show(page);quantBrokerPortfolio.show(page);if(page==='pf'&&quantBrokerPortfolio.manualOpen())portfolioRefresh();}
  };
 })();
 

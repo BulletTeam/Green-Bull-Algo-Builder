@@ -344,7 +344,10 @@ assert.throws(()=>planLibraryLegCopy(current,bad),/quantity/);
         manual=doc.split("const quantPortfolio=(()=>{",1)[1].split("const quantPortfolioAnalytics",1)[0]
         self.assertIn('id="quantBrokerPortfolio"',doc)
         self.assertIn("fetchButton.onclick=()=>void fetchReports(true)",broker)
-        self.assertIn("canRender()&&canRead)void fetchReports()",broker)
+        self.assertNotIn("void fetchReports()",broker)
+        self.assertIn("if(!force||!canRead",broker)
+        self.assertIn("quantWarm.take('portfolio')",broker)
+        self.assertIn("'/api/workspace/quant-lab/portfolio-preview'",broker)
         self.assertIn('id="quantManualPortfolio" hidden',doc)
         self.assertIn("bookView.get(entry.account_id)??'holdings'",broker)
         self.assertIn("quantBrokerAnalytics.project(account,entry)",broker)

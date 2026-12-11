@@ -11,7 +11,7 @@ from alembic.script import ScriptDirectory
 
 ROOT = Path(__file__).resolve().parent / 'pg_migrations'
 DATABASES = {'core': 'gb_core', 'market': 'gb_market'}
-HEADS = {'core': 'core_097', 'market': 'market_011'}
+HEADS = {'core': 'core_098', 'market': 'market_011'}
 
 
 def config_for(name, connection=None, output=None):

@@ -33,6 +33,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(set(revisions.get_revision('core_082').down_revision), {'core_083','core_084'})
         self.assertEqual(revisions.get_revision('core_069').down_revision, 'core_082')
         self.assertEqual(revisions.get_revision('core_097').down_revision,'core_069')
+        self.assertEqual(revisions.get_revision('core_098').down_revision,'core_097')
         self.assertEqual(len(revisions.get_heads()),1)
 
     def test_offline_sql(self):
@@ -50,7 +51,7 @@ class Tests(unittest.TestCase):
                 self.assertIn("VALUES ('"+name+"_001')", sql)
 
     def test_runtime_schema_acl_migrations(self):
-        self.assertEqual(HEADS, {'core': 'core_097', 'market': 'market_011'})
+        self.assertEqual(HEADS, {'core': 'core_098', 'market': 'market_011'})
         roles = {'core': 'gb_identity_runtime,gb_core_runtime,gb_account_admin',
                  'market': 'gb_market_ingest,gb_market_reader'}
         for name in roles:

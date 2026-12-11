@@ -101,6 +101,34 @@ def exercise_broker_self_enrollment(pools,key):
                           {"u":u,"i":account,"secret":secret})
                 raise AssertionError("Workspace must not get the account writer")
             except DBAPIError as denied:assert denied.orig.sqlstate=="42501"
+        from datetime import datetime, timezone
+        endpoint="/api/workspace/quant-lab/portfolio-preview"
+        refresh="/api/workspace/brokers/portfolio"
+        own_headers={"X-GB-Principal":alice}
+        assert a.get(endpoint,headers=own_headers).json()["saved_reports"]==[]
+        observed_at=datetime.now(timezone.utc).isoformat()
+        fixture=dict(provider="upstox",account_id=linked["id"],account_ucc_matched=True,
+            complete=False,live_orders_enabled=False,observed_at=observed_at,
+            reports={"holdings":{"ok":True,"complete":True,"data":[
+                {"symbol":"SAVEDPORTFOLIO","quantity":2,"segment":"NSE","credential":"NOT_FOR_STORAGE"}]}})
+        with patch.object(auth,"native_account_snapshot",return_value=fixture) as provider:
+            # Ordinary app opens never enter the adapter.
+            assert a.get(endpoint,headers=own_headers).json()["saved_reports"]==[]
+            provider.assert_not_called()
+            sent=a.post(refresh,json={"account_ids":[linked["id"]]},headers=own_headers)
+            assert sent.ok,sent.text
+            provider.assert_called_once()
+            for _ in range(2):
+                load=a.get(endpoint,headers=own_headers)
+                assert load.ok,load.text
+                entries=load.json()["saved_reports"]
+                assert len(entries)==1 and entries[0]["account_id"]==linked["id"]
+                assert entries[0]["reports"]["holdings"]["data"]==[dict(symbol="SAVEDPORTFOLIO",quantity=2,segment="NSE")]
+                assert "NOT_FOR_STORAGE" not in load.text
+            assert provider.call_count==1
+            assert b.get(endpoint,headers={"X-GB-Principal":bob}).json()["saved_reports"]==[]
+            assert b.get(endpoint,headers=own_headers).status_code==409
+            assert anon.get(endpoint,headers=own_headers).status_code==401
     print("BROKER SELF ENROLLMENT PASS: explicit provider proof, one atomic binding, encrypted credentials and cross-account denial",flush=True)
 
 

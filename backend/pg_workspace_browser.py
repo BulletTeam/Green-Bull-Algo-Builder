@@ -416,8 +416,15 @@ def _quant_scanner(browser, origin, alice, bob):
         p.route(brokers_url,lambda route:route.fulfill(json=dict(vault_available=True,items=[
             dict(provider="kotak",id=account_id,account=masked_fixture,configured=True,live_orders_enabled=False)])))
         p.route(snapshot_url,broker_snapshot_fixture)
+        preview_url=origin+"/api/workspace/quant-lab/portfolio-preview"
+        fake_inventory=dict(vault_available=True,saved_reports=[],items=[
+            dict(provider="kotak",id=account_id,account="9182",configured=True,live_orders_enabled=False)])
+        p.route(preview_url,lambda route:route.fulfill(json=fake_inventory))
+        p.evaluate("quantWarm.stop()")
         _open_quant_page(p,"Portfolio")
-        expect(p.locator("#portfolioStatus")).to_contain_text("manual holdings")
+        expect(p.locator("#qbpStatus")).to_contain_text("No verified report is saved")
+        assert snapshot_requests==[]
+        p.locator("#qbpFetch").click()
         expect(p.locator("#qbpAccounts")).to_contain_text("Kotak Neo")
         expect(p.locator("#qbpAccounts")).not_to_contain_text(masked_fixture)
         expect(p.locator("#qbpStatus")).to_contain_text("Partial snapshot")
@@ -457,7 +464,7 @@ def _quant_scanner(browser, origin, alice, bob):
             _open_quant_page(p,"Portfolio")
             expect(search).to_have_value("FIXTURE")
             assert p.evaluate("window.gbPortfolioLedgerBeforeReturn===document.querySelector('#qbpOutput .qbp-ledger')")
-            expect(p.locator("#qbpStatus")).to_contain_text("Last verified broker snapshot")
+            expect(p.locator("#qbpStatus")).to_contain_text("Last saved broker snapshot")
             assert bookmarks[:2]==tuple(requests.count(x) for x in (brokers_url,snapshot_url))
         finally:
             p.evaluate("Date.now=window.gbTimeBeforeReturn;delete window.gbTimeBeforeReturn")
@@ -473,8 +480,25 @@ def _quant_scanner(browser, origin, alice, bob):
         expect(p.locator("#qbpOutput").get_by_text("FIXTUREBROKER",exact=True)).to_be_visible()
         expect(p.locator("#t-pf meter")).to_have_count(0)
         assert snapshot_requests==[{"account_ids":[account_id]}]
+        saved_entry=dict(account_id=account_id,provider="kotak",state="partial",complete=False,
+            observed_at="2026-10-31T11:00:00+05:30",account_identity_verified=True,
+            execution_eligible=False,live_orders_enabled=False,reports={"holdings":
+                dict(state="reported",count=1,complete=True,data=[dict(symbol="REOPENBANK",segment="NSE",quantity=2)])})
+        with browser.new_context(ignore_https_errors=True,viewport={"width":390,"height":844},
+                                 is_mobile=True,has_touch=True) as repeat:
+            repeat.add_cookies(alice.cookies())
+            reopened=repeat.new_page()
+            reopened.route(preview_url,lambda route:route.fulfill(json=dict(fake_inventory,saved_reports=[saved_entry])))
+            reopened.route(snapshot_url,broker_snapshot_fixture)
+            reopened.goto(origin+"/quant-lab")
+            expect(reopened.locator("#quantSignOut")).to_be_visible()
+            _open_quant_page(reopened,"Portfolio")
+            expect(reopened.locator("#qbpOutput")).to_contain_text("REOPENBANK")
+            expect(reopened.locator("#qbpStatus")).to_contain_text("Last saved broker snapshot")
+            assert snapshot_requests==[{"account_ids":[account_id]}]
         p.locator("#qbpManualTab").click()
         expect(p.locator("#quantManualPortfolio")).to_be_visible()
+        expect(p.locator("#portfolioStatus")).to_contain_text("manual holdings")
         expect(p.locator("#quantBrokerPortfolio")).to_be_hidden()
         expect(p.locator("#holdings")).not_to_contain_text("FIXTUREBROKER")
         p.locator("#qbpAnalysisLink").click()
@@ -487,6 +511,7 @@ def _quant_scanner(browser, origin, alice, bob):
         _open_quant_page(p,"Portfolio")
         expect(p.locator("#quantManualPortfolio")).to_be_visible()
         p.unroute(snapshot_url,broker_snapshot_fixture)
+        p.unroute(preview_url)
         p.unroute(brokers_url)
         ticker="AAQPORTVIEW"
         watch=p.locator("#watch")

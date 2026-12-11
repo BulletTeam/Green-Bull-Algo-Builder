@@ -273,6 +273,13 @@ class PrivateDeskStartTests(unittest.TestCase):
             self.assertEqual(warmed.json()["outcome"],"ready")
             self.assertEqual(c.post(writer,json=chart,headers=headers).status_code,429)
             auth.workspace_research.assert_called_once_with("",dict(chart["selection"],timeframe="intraday",window=5,view="terminal"))
+            auth.portfolio_preview.return_value={"items":[],"saved_reports":[],"vault_available":True}
+            self.assertEqual(c.get("/api/workspace/quant-lab/portfolio-preview").status_code,409)
+            saved=c.get("/api/workspace/quant-lab/portfolio-preview",headers=headers)
+            warmed=c.post(writer,json={"surface":"portfolio","selection":None},headers=headers)
+            self.assertEqual(saved.status_code,200)
+            self.assertEqual(warmed.json()["data"],saved.json())
+            auth.broker_portfolio.assert_not_called()
             auth.me.return_value={"uid":uid,"role":"owner"}
             summary=c.get(report,headers=headers)
             self.assertEqual(summary.status_code,200,summary.text)
