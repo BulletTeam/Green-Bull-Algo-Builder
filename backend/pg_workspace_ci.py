@@ -116,11 +116,11 @@ def exercise_broker_self_enrollment(pools,key):
             assert a.get(endpoint,headers=own_headers).json()["saved_reports"]==[]
             provider.assert_not_called()
             sent=a.post(refresh,json={"account_ids":[linked["id"]]},headers=own_headers)
-            assert sent.ok,sent.text
+            assert sent.status_code==200,sent.text
             provider.assert_called_once()
             for _ in range(2):
                 load=a.get(endpoint,headers=own_headers)
-                assert load.ok,load.text
+                assert load.status_code==200,load.text
                 entries=load.json()["saved_reports"]
                 assert len(entries)==1 and entries[0]["account_id"]==linked["id"]
                 assert entries[0]["reports"]["holdings"]["data"]==[dict(symbol="SAVEDPORTFOLIO",quantity=2,segment="NSE")]
