@@ -1925,7 +1925,7 @@ const quantPopup=(()=>{
 
 const quantChartTerminal=(()=>{
  const $=id=>document.getElementById(id),api=quantSession.request;
- const plot=$('quantChartPlot'),frames=$('ctFrames'),state=$('quantChartStatus'),index=$('ctIndex');
+ const plot=$('quantChartPlot'),frames=$('ctFrames'),timeframe=$('ctTimeframe'),state=$('quantChartStatus'),index=$('ctIndex');
  const eq=[['daily','1D'],['weekly','1W'],['monthly','1M']];
  const intraday=DESK_CHART_TIMEFRAMES.map(t=>[t,t===3600?'1H':t/60+'m']);
  const defaultStudies=['volume','ema','rsi','macd','dmi','bb_width'];
@@ -1945,7 +1945,8 @@ const quantChartTerminal=(()=>{
  function reset(){
   ++revision;modeAbort?.abort();modeAbort=null;
   selection=null;frame=null;evidence=null;cache=new Map();lastChrome='';studyInstalled=false;state.textContent='';
-  frames.replaceChildren();$('ctExpand').replaceChildren();clearChrome();updateDraw();
+  $('ctFrameSlot').append(frames);timeframe.replaceChildren();timeframe.disabled=true;
+  $('ctExpand').replaceChildren();clearChrome();updateDraw();
  }
  function updateDraw(){
   const chart=quantInstrumentChart,active=chart?.drawMode??null;
@@ -2018,10 +2019,18 @@ const quantChartTerminal=(()=>{
   chart.count=Math.max(8,Math.min(plot.clientWidth<500?36:90,elapsed));
   chart.clamp();chart.requestViewRender();
  }
- function chartButtons(){
-  const choices=selection.exchange==='INDEX'?[...intraday,...eq]:eq;
-  frames.replaceChildren(...choices.map(([value,label])=>h('button',{type:'button','aria-pressed':String(frame===value),on:{click:()=>loadFrame(value)}},label)));
+ function mountTimeframes(){
+  const groups=selection.exchange==='INDEX'?[['Intraday',intraday],['Calendar',eq]]:[['Calendar',eq]];
+  timeframe.replaceChildren(...groups.map(([label,items])=>{
+   const group=document.createElement('optgroup');group.label=label;
+   group.append(...items.map(([value,name])=>new Option(name,String(value))));return group;
+  }));
+  timeframe.disabled=false;
  }
+ timeframe.onchange=()=>{
+  const item=[...intraday,...eq].find(([value])=>String(value)===timeframe.value);
+  if(item)void loadFrame(item[0]);
+ };
  function initStudies(chart){
   if(studyInstalled||!(chart.researchInput||chart.calendarStudyInput))return;
   studyInstalled=true;
@@ -2038,9 +2047,9 @@ const quantChartTerminal=(()=>{
   modeAbort?.abort();const signal=modeAbort=new AbortController();
   const still=()=>read===revision&&signal===modeAbort&&gbQuantPage==='mchart'&&chart===quantInstrumentChart;
   if(typeof next==='number'&&typeof frame==='number'&&chart.masterMinutes&&cache.has('intraday')){
-   frame=next;chartButtons();chart.setTimeframe(next);fitSession(chart);renderChrome(true);initStudies(chart);return;
+   frame=next;timeframe.value=String(next);chart.setTimeframe(next);fitSession(chart);renderChrome(true);initStudies(chart);return;
   }
-  frame=next;chartButtons();evidence=null;chart.clearData();renderChrome(true);
+  frame=next;timeframe.value=String(next);evidence=null;chart.clearData();renderChrome(true);
   state.textContent='Reading stored '+(bucket==='intraday'?'minute':bucket)+' archive…';
   try{
    let data=cache.get(bucket);
@@ -2083,7 +2092,7 @@ const quantChartTerminal=(()=>{
   const chart=quantInstrumentChart=new DeskCandleChart(plot,{terminal:true});
   chart.count=plot.clientWidth<500?34:62;
   const exit=h('button',{type:'button',class:'ct-exit','aria-label':'Close full-screen chart',on:{click:()=>chart.expand()}},'Close full screen');
-  chart.toolbar.prepend(exit);$('ctExpand').append(chart.expandButton);
+  mountTimeframes();chart.toolbar.prepend(exit,frames);$('ctExpand').append(chart.expandButton);
   chart.onStoredViewport=bits=>{
    const report=quantInstrumentReport;
    quantPopup.viewport(!chart.replaySource&&report?.exchange===selection?.exchange&&report?.symbol===selection?.symbol?bits:null);

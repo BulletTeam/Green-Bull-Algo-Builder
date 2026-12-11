@@ -171,7 +171,7 @@ CHART_TERMINAL_HTML = """
  </header>
  <div class="ct-grid">
   <div class="ct-core">
-   <div id="ctFrames" role="group" aria-label="Chart timeframes"></div>
+   <div id="ctFrameSlot"><label id="ctFrames"><span class="ct-frame-label">Timeframe</span><select id="ctTimeframe" aria-label="Chart timeframe" disabled></select></label></div>
    <div class="ct-chart-area">
     <div id="ctDraw" role="group" aria-label="Chart drawing tools">
      <button id="ctCrosshair" type="button" aria-label="Crosshair" title="Crosshair" aria-pressed="true">⌖</button>
@@ -214,9 +214,9 @@ STYLE += """
 #t-mchart .ct-switch{display:flex;align-items:center;gap:5px;font-size:.7rem}
 #t-mchart .ct-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(205px,24%);gap:1px;background:var(--ct-grid)}
 #t-mchart .ct-core,#t-mchart .ct-intel,#t-mchart .ct-evidence{background:var(--ct-panel)}
-#t-mchart #ctFrames,#t-mchart .ct-evidence .ct-view-tools{display:flex;gap:4px;align-items:center;overflow-x:auto;padding:4px;background:#11181c;border-bottom:1px solid var(--ct-grid);scrollbar-width:thin}
-#t-mchart #ctFrames button,#t-mchart .ct-evidence .ct-view-tools button{flex:0 0 auto;white-space:nowrap;min-height:28px}
-#t-mchart :is(#ctFrames,.ct-evidence,#ctDraw) button[aria-pressed=true]{
+#t-mchart .ct-evidence .ct-view-tools{display:flex;gap:4px;align-items:center;overflow-x:auto;padding:4px;background:#11181c;border-bottom:1px solid var(--ct-grid);scrollbar-width:thin}
+#t-mchart .ct-evidence .ct-view-tools button{flex:0 0 auto;white-space:nowrap;min-height:28px}
+#t-mchart #ctDraw button[aria-pressed=true]{
  background:#152b25;border-color:#007f61;color:#57efae}
 #t-mchart .ct-evidence .ct-view-tools button[aria-pressed=true]{background:#272219;border-color:#755316;color:var(--ct-title)}
 #t-mchart .ct-chart-area{display:grid;grid-template-columns:39px minmax(0,1fr);border-bottom:1px solid var(--ct-grid)}
@@ -229,6 +229,9 @@ STYLE += """
 #t-mchart .gb-chart-toolbar{flex-wrap:nowrap;overflow:auto;scrollbar-width:thin;padding:3px 4px}
 #t-mchart .gb-chart-toolbar :is(button,select,output){flex:0 0 auto;white-space:nowrap;min-height:28px;width:auto}
 #t-mchart .gb-chart-toolbar select{width:fit-content;max-width:10rem}
+#t-mchart #ctFrameSlot:empty{display:none}
+#t-mchart #ctFrames{display:flex;gap:4px;align-items:center;flex:0 0 auto;color:#a8b7c3;font-size:.7rem;white-space:nowrap}
+#t-mchart #ctTimeframe{min-width:4.15rem;background:#10231f;border-color:#2b6357;color:#64efb7;font-weight:700}
 #t-mchart .gb-chart-indicators>summary{font-size:.74rem;font-weight:650;min-height:26px;padding:2px 0}
 #t-mchart .gb-chart-indicators:not([open]){padding-block:3px}
 #t-mchart .gb-chart-indicators[open]{max-height:250px;overflow:auto}
@@ -260,7 +263,8 @@ STYLE += """
  #t-mchart .ct-chart-area{grid-template-columns:minmax(0,1fr)}
  #t-mchart #ctDraw{grid-row:2;flex-direction:row;padding:3px;border-inline-end:0;border-block-start:1px solid var(--ct-grid)}
  #t-mchart #ctDraw button{min-width:44px}
- #t-mchart #ctFrames button,#t-mchart .gb-chart-toolbar :is(button,select){min-height:40px}
+ #t-mchart .ct-frame-label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+ #t-mchart .gb-chart-toolbar :is(button,select){min-height:40px}
  #t-mchart .gb-chart-expanded{inset:0!important;padding:3px}
  #t-mchart .ct-intel{margin-top:2px}
  #t-mchart .ct-evidence .ct-facts{grid-template-columns:repeat(2,minmax(0,1fr))}
