@@ -122,6 +122,39 @@ class QuantLabHomeShellTests(unittest.TestCase):
         self.assertIn("scope.instrument===context?context:null",doc)
         self.assertIn("gbWireChatMovement()",doc)
 
+    @unittest.skipUnless(shutil.which("node"),"Node required for Builder copy contract")
+    def test_add_library_legs_keeps_independent_rules_and_draft_scope(self):
+        import json
+        from gb_backend.web.desk.routes import builder_rule_metadata,builder_javascript
+        original=builder_javascript(managed=True)
+        plan=original.split("function planLibraryLegCopy",1)[1].split("async function importLibraryLegs",1)[0]
+        script="const META="+json.dumps(builder_rule_metadata())+";\nfunction planLibraryLegCopy"+plan+r"""
+const assert=require('node:assert/strict');
+const conditionGroupSummary=()=>({error:null});
+const current=structuredClone(META.defaults), incoming=structuredClone(META.defaults);
+current.general.capital=75000; current.general.from='2026-01-02'; current.cases[0].opt='CE';
+incoming.general.capital=620000; incoming.general.from='2026-02-02';
+incoming.cases[0].opt='PE'; incoming.cases[0].action='SELL';
+incoming.cases[0].entry[0].op='below'; incoming.cases[0].tp.val=55;
+const before=JSON.stringify(current), src=JSON.stringify(incoming);
+const groups=planLibraryLegCopy(current,incoming);
+assert.equal(groups.length,1);
+assert.equal(groups[0].opt,'PE'); assert.equal(groups[0].action,'SELL');
+assert.equal(groups[0].entry[0].op,'below'); assert.equal(groups[0].tp.val,55);
+groups[0].entry[0].op='above';
+assert.equal(JSON.stringify(current),before); assert.equal(JSON.stringify(incoming),src);
+const bad=structuredClone(incoming); bad.ind.rsi.len=70;
+assert.throws(()=>planLibraryLegCopy(current,bad),/Indicator/);
+bad.ind=structuredClone(incoming.ind); bad.cases[0].basket.mtm_sl=3600;
+assert.throws(()=>planLibraryLegCopy(current,bad),/basket/);
+bad.cases[0].basket=structuredClone(META.case.basket); bad.general.lots=2;
+assert.throws(()=>planLibraryLegCopy(current,bad),/quantity/);
+"""
+        out=subprocess.run(["node"],input=script,text=True,capture_output=True,timeout=15)
+        self.assertEqual(out.returncode,0,out.stderr)
+        self.assertIn("cases:[...into.cases,...groups]",original)
+        self.assertIn("gbChatPage==='quant-builder'",original)
+
     def test_same_shell_library_routes_exact_revision_without_a_separate_page(self):
         from gb_backend.web.desk.markup import STRATEGY_LIBRARY_HTML
         doc,_=quant_lab_preview_document()
@@ -153,7 +186,7 @@ class QuantLabHomeShellTests(unittest.TestCase):
         self.assertIn("const ownerAdmin=role==='owner'",doc)
         self.assertEqual(set(__import__("re").findall(r'/api/admin/[a-z-/]+',doc)),{
             "/api/admin/guardian","/api/admin/users","/api/admin/invites","/api/admin/data-center",
-            "/api/admin/data-center/scheduler"})
+            "/api/admin/data-center/scheduler","/api/admin/quant-lab/preload"})
         for key in ("quantAdmin-health","quantAdmin-users","quantAdmin-data","quantInviteForm","quantSchedulerPause"):
             self.assertEqual(doc.count(f'id="{key}"'),1)
         self.assertNotIn("/api/admin/brokers",doc)

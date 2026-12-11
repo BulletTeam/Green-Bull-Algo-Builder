@@ -1,5 +1,6 @@
 """HTTPS-only identity API. Intentionally does not mount the legacy trading app."""
 import asyncio
+from collections import deque
 import json
 from time import monotonic
 import os
@@ -21,6 +22,8 @@ MAX_BODY = 8192
 STRATEGY_SAVE = '/api/workspace/strategies/save'
 QUANT_STARTUP = '/api/workspace/quant-lab/startup'
 QUANT_MARKET = '/api/workspace/quant-lab/market-intelligence'
+QUANT_WARM = '/api/workspace/quant-lab/preload'
+QUANT_WARM_HEALTH = '/api/admin/quant-lab/preload'
 
 
 def quant_lab_home_watchlist(auth, token):
@@ -108,6 +111,11 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
     if quant_test_build and (not operational or getattr(auth,"market_reader",None) is None or
                             getattr(auth,"live_execution_enabled",False) is not False):
         raise ValueError("Quant Lab browser test needs canonical PostgreSQL and disabled Live execution")
+    # A bounded, anonymous in-process aggregate. Persist neither user identity
+    # nor instrument in samples. The short-lived rate bucket is not reported.
+    warm_slots=asyncio.Semaphore(2)
+    warm_samples={"instrument":deque(maxlen=128),"builder":deque(maxlen=128)}
+    warm_budget={}
     share_ready=operational and all(callable(getattr(auth, k, None))
         for k in ('profile_sharing_state', *(method for method, _ in PROFILE_COMMANDS.values())))
     notice_ready=operational and all(callable(getattr(auth, k, None))
@@ -430,6 +438,59 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
     def response(body, status=200):
         return JSONResponse(body, status, headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'})
 
+    async def warm_inputs(body,token,expected):
+        surface=body.get("surface")
+        if surface not in ("instrument","builder") or set(body)!={"surface","selection"}:
+            return response({"error":"invalid_request"},400)
+        me=await run_in_threadpool(auth.me,token)
+        if not expected or expected!=me["uid"]:
+            return response({"error":"profile_session_changed"},409)
+        selection=body["selection"]
+        if surface=="builder":
+            if selection is not None:return response({"error":"invalid_request"},400)
+        elif (not isinstance(selection,dict) or set(selection)!={"exchange","symbol"} or
+              selection["exchange"] not in ("NSE","BSE") or not isinstance(selection["symbol"],str) or
+              not re.fullmatch(r"[A-Z0-9][A-Z0-9&._-]{0,39}",selection["symbol"])):
+            return response({"error":"invalid_request"},400)
+        now=monotonic()
+        if len(warm_budget)>=256:
+            for k,stamp in tuple(warm_budget.items()):
+                if now-stamp>=60:del warm_budget[k]
+        key=(me["uid"],surface)
+        if (key in warm_budget and now-warm_budget[key]<60 or
+                key not in warm_budget and len(warm_budget)>=256 or warm_slots.locked()):
+            return response({"error":"preload_busy"},429)
+        warm_budget[key]=now
+        async with warm_slots:
+            begun=monotonic()
+            outcome="failed"
+            try:
+                if surface=="instrument":
+                    watch=await run_in_threadpool(quant_lab_home_watchlist,auth,token)
+                    if selection not in watch["items"]:
+                        return response({"error":"not_found"},404)
+                    data=await run_in_threadpool(auth.instrument_research,token,selection)
+                    outcome="ready" if data.get("bars") and data.get("live") is False else "unavailable"
+                else:
+                    data=await run_in_threadpool(auth.strategy_library,token)
+                    outcome="ready" if isinstance(data.get("items"),list) else "unavailable"
+                return response({"surface":surface,"data":data,"outcome":outcome})
+            finally:
+                finished=monotonic()
+                duration=(finished-begun)*1000
+                warm_samples[surface].append((finished,outcome if duration<=30000 else "failed",duration))
+
+    def warm_health():
+        cutoff=monotonic()-3600
+        groups={}
+        for scope,samples in warm_samples.items():
+            visible=[(status,ms) for stamp,status,ms in samples if stamp>=cutoff]
+            ready=[ms for status,ms in visible if status=="ready"]
+            groups[scope]=dict(ready=len(ready),not_ready=len(visible)-len(ready),
+                average_ready_ms=round(sum(ready)/len(ready),2) if ready else None)
+        return {"scope":"this_process_last_hour","preload_inputs_only":True,
+                "groups":groups,"live_orders_enabled":False}
+
     async def dispatch(request):
         if request.url.scheme != 'https' or request.headers.get('host') != parsed.netloc:
             return response({'error':'https_origin_required'},403)
@@ -463,6 +524,12 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
                 if actual['uid']!=expected:
                     return response({'error':'profile_session_changed'},409)
             if request.method == 'GET':
+                if path==QUANT_WARM_HEALTH and quant_test_build:
+                    adm=await run_in_threadpool(auth.me,token)
+                    if adm["role"]!="owner":raise Denied("forbidden")
+                    if expected is not None and expected!=adm["uid"]:
+                        return response({"error":"profile_session_changed"},409)
+                    return response(warm_health())
                 if path == QUANT_MARKET:
                     await run_in_threadpool(auth.me,token)
                     reader=getattr(auth,'market_reader',None)
@@ -538,6 +605,8 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
             body = json.loads(raw, object_pairs_hook=unique_json_object, parse_constant=reject_json_constant)
             if not isinstance(body, dict):
                 raise ValueError('invalid body')
+            if path==QUANT_WARM and quant_test_build:
+                return await warm_inputs(body,token,expected)
             if path == '/api/auth/login' and set(body)=={'username','password'}:
                 raw_token = await run_in_threadpool(auth.login,body['username'],body['password'],request.client.host if request.client else 'unknown')
                 user = await run_in_threadpool(auth.me,raw_token)
@@ -657,7 +726,8 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
 
     routes = [Route('/api/auth/me',dispatch,methods=['GET'])]
     if quant_test_build:
-        routes.append(Route('/quant-lab',quant_browser_test,methods=['GET']))
+        routes.extend([Route('/quant-lab',quant_browser_test,methods=['GET']),
+                       Route(QUANT_WARM,dispatch,methods=['POST']),Route(QUANT_WARM_HEALTH,dispatch,methods=['GET'])])
     routes += [Route(p,dispatch,methods=['GET']) for p in feature_get]
     routes += [Route(p,dispatch,methods=['POST']) for p in (*PROFILE_COMMANDS,*NOTICE_COMMANDS)]
     routes += [Route(p,dispatch,methods=['POST']) for p in ('/api/auth/login','/api/auth/signup','/api/auth/logout','/api/auth/logout-all','/api/admin/invites')]

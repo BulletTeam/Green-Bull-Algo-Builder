@@ -45,7 +45,8 @@ BUILDER_CONTENT = """<p id="status" role="status" aria-live="polite">সেশ�
 <label>ইন্সট্রুমেন্ট<select id="builderInstrument"><option value="N50">Nifty 50</option><option value="BN">Bank Nifty</option>
 <option value="FIN">Fin Nifty</option><option value="SEN">Sensex</option></select></label>
 <label>Strategy Library<select id="builderLibrary"><option value="">কোনো স্ট্র্যাটেজি বাছা হয়নি</option></select></label>
-<button id="builderLoad" type="button">Load into Builder</button></div>
+<button id="builderLoad" type="button">Load into Builder</button>
+<button id="builderCopyLegs" type="button" disabled title="Add compatible Library legs as independent rule groups without replacing the draft">Add Library legs</button></div>
 <div id="builderSavedActions"></div><div id="t-build"></div><div id="builderPayoff"></div>
 """ + BUILDER_CHAT_HTML + """</section>"""
 
@@ -83,7 +84,9 @@ let builderScope=null,scopeRevision=0;
 const names={N50:'Nifty 50',BN:'Bank Nifty',FIN:'Fin Nifty',SEN:'Sensex'};
 const editor=document.getElementById('builderEditor'),status=document.getElementById('status');
 const label=document.getElementById('builderName'),instrument=document.getElementById('builderInstrument');
-const library=document.getElementById('builderLibrary'),load=document.getElementById('builderLoad');
+const library=document.getElementById('builderLibrary'),load=document.getElementById('builderLoad'),
+  copyLegs=document.getElementById('builderCopyLegs');
+library.onchange=()=>{copyLegs.disabled=!library.value||busy;};
 const toastMsg=t=>{status.textContent=t;};
 const actions=document.getElementById('builderSavedActions'),payoffBox=document.getElementById('builderPayoff');
 const node=(tag,t)=>h(tag,{},t);
@@ -92,7 +95,7 @@ const INAME=()=>names[instrument.value];
 const discard=()=>!dirty||confirm('বর্তমান অসম্পূর্ণ ড্রাফট বদলাতে চাও?');
 const clear=()=>{
   epoch++;user=null;S=null;dirty=false;items.clear();editor.hidden=true;gbCloseBuilderChat();gbChatSession();
-  label.value='';instrument.value='N50';library.replaceChildren(new Option('কোনো স্ট্র্যাটেজি বাছা হয়নি',''));
+  label.value='';instrument.value='N50';library.replaceChildren(new Option('কোনো স্ট্র্যাটেজি বাছা হয়নি',''));copyLegs.disabled=true;
   document.getElementById('builderPrincipal').textContent='';
   document.getElementById('t-build').replaceChildren();clearSavedActions();
 };
@@ -125,7 +128,7 @@ function instrumentState(){
   META.info={inst:instrument.value,name:INAME()};
 }
 async function refreshLibrary(gen){
-  const reply=await api('/api/workspace/strategies');
+  const reply=(managedBuilder?quantWarm.take('builder'):null)??await api('/api/workspace/strategies');
   if(gen!==epoch)return;
   if(!Array.isArray(reply.items))throw Error('Strategy Library পড়া যায়নি।');
   items=new Map(reply.items.filter(x=>Object.hasOwn(names,x.instrument)).map(x=>[x.strategy_id,x]));
@@ -133,7 +136,7 @@ async function refreshLibrary(gen){
   library.replaceChildren(new Option('কোনো স্ট্র্যাটেজি বাছা হয়নি',''),...Array.from(items.values(),
       row=>new Option(row.name+' · '+names[row.instrument],row.strategy_id)));
   if(items.has(previous))library.value=previous;
-  load.disabled=!items.size;
+  load.disabled=!items.size;copyLegs.disabled=!library.value||busy;
 }
 async function check(){
   const me=await identity();
@@ -163,7 +166,7 @@ async function sendToSecureLibrary(){
       dirty=false;showSavedActions(r);
     }
     toastMsg('সেভ হয়েছে · '+r.name+'. Library থেকে এই revision-এ Backtest বা Trading খোলো।');
-    try{await refreshLibrary(gen);library.value=r.strategy_id;}catch(_){/* Save already confirmed. */}
+    try{await refreshLibrary(gen);library.value=r.strategy_id;copyLegs.disabled=false;}catch(_){/* Save already confirmed. */}
   }catch(e){toastMsg(e.message);}
   finally{busy=false;}
 }
@@ -184,6 +187,70 @@ async function loadSavedRevision(row){
   }catch(e){toastMsg(e.message);}
   finally{busy=false;}
 }
+// Each original case owns its rule clock and leg set. Never append a source
+// leg to an existing case: that would replace its entry/exit semantics.
+function planLibraryLegCopy(current,source){
+ const stable=v=>Array.isArray(v)?v.map(stable):v&&typeof v==='object'?
+  Object.fromEntries(Object.keys(v).sort().map(k=>[k,stable(v[k])])):v;
+ const same=(a,b)=>JSON.stringify(stable(a))===JSON.stringify(stable(b));
+ if(!current||!source||!Array.isArray(current.cases)||!Array.isArray(source.cases)||!source.cases.length||
+    current.cases.length+source.cases.length>32)
+  throw Error('এই কপি যোগ করলে Builder-এর ৩২টি rule group সীমা পেরোবে।');
+ if(!same(current.ind,source.ind))
+  throw Error('Indicator সেটআপ মেলেনি। বর্তমান মডেলে এক Builder-এ আলাদা indicator সেট রাখা যায় না।');
+ // These global fields change the meaning or effective size of a leg; in
+ // this path we cannot vary them independently or overwrite the draft.
+ for(const key of ['tf','chart','fresh','lots','size_mode','sl_first','delay']){
+  if(current.general?.[key]!==source.general?.[key])
+   throw Error('দুই স্ট্র্যাটেজির signal বা quantity সেটআপ মেলেনি; তোমার বর্তমান সেটিং বদলানো হয়নি।');
+ }
+ if(current.general.mapped_series||source.general.mapped_series||current.general.size_mode!=='fixed')
+  throw Error('এই কপি একই ইন্সট্রুমেন্টের fixed-quantity ড্রাফটের জন্য।');
+ const fields=['on','action','opt','strike','entry','exit','sl','tp','trail','be','time_stop','trigger',
+  'entry_time','entry_start','entry_end','legs','tg'];
+ const groups=source.cases.map((c,i)=>{
+  if(!c||!same(c.basket,META.case.basket))
+   throw Error('Library-র এই rule group-এ আলাদা basket risk আছে; শুধু লেগ কপি করলে সেটি বদলে যাবে।');
+  if(!Array.isArray(c.entry)||!Array.isArray(c.exit)||conditionGroupSummary(c.entry).error||conditionGroupSummary(c.exit).error)
+   throw Error('Library-র entry বা exit শর্ত যাচাই করা যায়নি।');
+  const g=structuredClone(META.case);
+  for(const key of fields)g[key]=structuredClone(c[key]);
+  // Continue using the existing editor/engine representation, including
+  // legacy single legs (null) and original ratios/risk on explicit legs.
+  g.name=('Library · '+(c.name||'Rule group '+(i+1))).slice(0,72);
+  return g;
+ });
+ return groups;
+}
+async function importLibraryLegs(){
+ const selected=items.get(library.value);
+ if(!selected||!user||!S||busy||editor.hidden)return;
+ if(selected.instrument!==instrument.value){
+  toastMsg('শুধু একই ইন্সট্রুমেন্টের Library লেগ যোগ করা যায়।');return;
+ }
+ const gen=epoch,owner=user.uid,scope=scopeRevision,into=S,inst=instrument.value,
+   before=JSON.stringify(S),choice=library.value;
+ busy=true;copyLegs.disabled=true;
+ const current=()=>gen===epoch&&owner===user?.uid&&scope===scopeRevision&&
+   !editor.hidden&&(!managedBuilder||gbChatPage==='quant-builder')&&
+   S===into&&inst===instrument.value&&choice===library.value&&JSON.stringify(S)===before;
+ try{
+  await check();if(!current())return;
+  const r=await api('/api/workspace/strategies/export',{strategy_id:selected.strategy_id});
+  await check();if(!current())return;
+  if(r.snapshot_hash!==selected.snapshot_hash||r.strategy_id!==selected.strategy_id||r.instrument!==inst||!r.settings)
+   throw Error('Library revision বদলেছে। আবার বেছে নাও।');
+  const groups=planLibraryLegCopy(into,fixSettings(r.settings));
+  const next={...into,cases:[...into.cases,...groups]};
+  if(new TextEncoder().encode(JSON.stringify(next)).length>131072)throw Error('কপি করলে Builder-এর আকার 128 KiB-এর বেশি হবে।');
+  if(!current())return;
+  S=next;markDraftChanged();renderBuild();
+  toastMsg(groups.length+'টি পৃথক rule group যোগ হয়েছে। আগের লেগ, ড্রাফটের সাধারণ সেটিং ও Library revision বদলায়নি।');
+ }catch(e){if(current())toastMsg(e.message);}
+ finally{busy=false;copyLegs.disabled=!items.size||!library.value||editor.hidden;}
+}
+copyLegs.onclick=importLibraryLegs;
+
 load.onclick=()=>loadSavedRevision(items.get(library.value));
 instrument.onchange=()=>{if(S&&user){instrumentState();markDraftChanged();renderBuild();}};
 label.oninput=()=>markDraftChanged();
@@ -526,7 +593,7 @@ async function openSavedInBuilder(row){
   await refreshLibrary(epoch);
   const saved=items.get(row.strategy_id);
   if(!saved||saved.snapshot_hash!==row.snapshot_hash){toastMsg('Saved revision changed. Refresh Strategy Library.');return;}
-  library.value=saved.strategy_id;
+  library.value=saved.strategy_id;copyLegs.disabled=false;
   await loadSavedRevision(saved);
  }catch(e){toastMsg(e.message);}
 }

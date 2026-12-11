@@ -694,7 +694,20 @@ const quantAccount=(()=>{
    for(const day of (Array.isArray(r.daily_reports)?r.daily_reports.slice(0,7):[]))
     if(/^\d{4}-\d{2}-\d{2}$/.test(day.report_day??''))reports.append(node('p',day.report_day+' · '+(day.delivered===true?'Delivered':'Recorded')));
    if(reports.childElementCount===1)reports.append(node('p','No recorded daily reports.'));
-   reports.append(node('p','Chart, Instrument Home and Builder background preload timings and AI accuracy are not measured here.'));
+   reports.append(node('p','Full chart and page rendering time, and AI accuracy, are not measured here.'));
+   const input=await api('/api/admin/quant-lab/preload',undefined,q.signal).catch(()=>null);
+   if(q.active()&&input?.scope==='this_process_last_hour'&&input.preload_inputs_only===true&&input.live_orders_enabled===false){
+    const prep=node('section','');prep.append(node('h4','Background input preparation'));
+    for(const [key,title] of [['instrument','Instrument Home and chart inputs'],['builder','Builder Library inputs']]){
+     const group=input.groups?.[key];
+     if(!group||![group.ready,group.not_ready].every(n=>Number.isInteger(n)&&n>=0&&n<=128))continue;
+     if(group.ready&&Number.isFinite(group.average_ready_ms)&&group.average_ready_ms>=0)
+      prep.append(node('p',title+' · '+group.average_ready_ms+' ms average across '+group.ready+' ready; '+group.not_ready+' not ready'));
+     else prep.append(node('p',title+' · No ready samples; '+group.not_ready+' not ready'));
+    }
+    prep.append(node('p','Anonymous server preparation times for the last hour in this process. Not click or rendering timings. Resets on restart.'));
+    reports.append(prep);
+   }
   }catch(_){if(q.active())out.textContent='Recorded system health unavailable.';}
   finally{if(q.active())button.disabled=false;}
  }
@@ -733,7 +746,7 @@ const quantSession=(()=>{
  ]);
  const postOperations=new Set([
   'scans/run','scans/history','scans/save','scans/archive','scans/strategy-setup',
-  'notifications/list','notifications/mark',
+  'notifications/list','notifications/mark','quant-lab/preload',
   'instrument/research','research','research/read','research/save','research/compare','backtest/coverage',
   'research/shares/create','research/shares/read','research/shares/revoke',
   'research/chart/calendar-studies','labs/catalog','labs/data','labs/engines','labs/evidence',
@@ -749,7 +762,7 @@ const quantSession=(()=>{
   const method=body===undefined?'GET':'POST', operation=path.startsWith(routeBase)?path.slice(routeBase.length):null;
   const target=path.split('?',1)[0];
   const ownerAdmin=role==='owner'&&(method==='GET'
-    ? ['/api/admin/guardian','/api/admin/users','/api/admin/data-center','/api/admin/data-center/scheduler'].includes(target)
+    ? ['/api/admin/guardian','/api/admin/users','/api/admin/data-center','/api/admin/data-center/scheduler','/api/admin/quant-lab/preload'].includes(target)
     : ['/api/admin/invites','/api/admin/data-center/scheduler'].includes(path));
   if(!principal||!ready||(!ownerAdmin&&!(method==='GET'?getOperations:postOperations).has(operation)))
     throw Error('This data connection is unavailable in the browser test.');
@@ -769,6 +782,59 @@ const quantSession=(()=>{
  }
  return {request,account:()=>principal,enable(uid,nextRole=null){if(uid!==principal||nextRole!==role)epoch++;principal=uid;role=nextRole;ready=!!uid;},suspend(){ready=false;epoch++;}};
 })();
+const quantWarm=(()=>{
+ const cached=new Map();
+ let timer=null,owner=null,generation=0;
+ const name=(surface,selection)=>surface==='builder'?'builder':selection?.exchange+':'+selection?.symbol;
+ const allowed=()=>!document.hidden&&gbQuantPage==='home'&&navigator.onLine!==false&&
+      !navigator.connection?.saveData&&!['slow-2g','2g'].includes(navigator.connection?.effectiveType);
+ const stop=()=>{
+  generation++;owner=null;clearTimeout(timer);timer=null;
+  for(const item of cached.values())item.abort.abort();
+  cached.clear();
+ };
+ async function background(uid,seq,surface,selection){
+  if(!allowed()||owner!==uid||generation!==seq||quantSession.account()!==uid)return;
+  const key=name(surface,selection),abort=new AbortController(),slot={abort,value:null,expires:0};
+  if(cached.has(key))return;
+  cached.set(key,slot);
+  const timeout=setTimeout(()=>abort.abort(),2800);
+  try{
+   const r=await quantSession.request('/api/workspace/quant-lab/preload',{surface,selection},abort.signal);
+   if(owner!==uid||generation!==seq||cached.get(key)!==slot||abort.signal.aborted||r.surface!==surface||
+      r.outcome!=='ready'||!r.data)return;
+   if(surface==='builder'&&(!Array.isArray(r.data.items)||r.data.items.length>100))return;
+   if(surface==='instrument'&&(r.data.exchange!==selection.exchange||r.data.symbol!==selection.symbol||
+      r.data.live!==false||r.data.execution_eligible!==false||r.data.source!=='stored_yahoo_daily'||
+      !Array.isArray(r.data.bars)||!r.data.bars.length||!r.data.instrument?.id))return;
+   slot.value=r.data;slot.expires=performance.now()+45000;
+  }catch(_){/* Foreground reads still use the existing API. */}
+  finally{clearTimeout(timeout);if(!slot.value&&cached.get(key)===slot)cached.delete(key);}
+ }
+ function start(snapshot){
+  stop();owner=snapshot.uid;
+  if(!allowed())return;
+  const uid=owner,seq=generation;
+  const first=snapshot.watch.state==='available'?snapshot.watch.items[0]:null;
+  // A background job is independent of a navigation click. If the user
+  // leaves Home before it starts, cancel rather than label that click a warm.
+  timer=setTimeout(async()=>{
+   timer=null;
+   if(first)await background(uid,seq,'instrument',first);
+   if(allowed())await background(uid,seq,'builder',null);
+  },1000);
+ }
+ function take(surface,selection=null){
+  if(!owner||quantSession.account()!==owner||document.hidden)return null;
+  const key=name(surface,selection),item=cached.get(key);
+  if(!item)return null;
+  cached.delete(key);
+  if(!item.value||performance.now()>item.expires){item.abort.abort();return null;}
+  return item.value;
+ }
+ return {start,stop,take};
+})();
+
 const quantResearch=(()=>{
  const $=id=>document.getElementById(id),node=(tag,t)=>h(tag,{},t);
  let epoch=0,principal=null;
@@ -1477,7 +1543,7 @@ async function loadQuantInstrument(selection){
  const rev=quantInstrumentRev,status=$('#quantInstrumentStatus');
  status.textContent='Reading the stored instrument…';
  try{
-  const data=await quantSession.request('/api/workspace/instrument/research',selection);
+  const data=quantWarm.take('instrument',selection)??await quantSession.request('/api/workspace/instrument/research',selection);
   if(rev!==quantInstrumentRev)return;
   if(data.symbol!==selection.symbol||data.exchange!==selection.exchange||
      data.source!=='stored_yahoo_daily'||data.live!==false||data.execution_eligible!==false||
@@ -1577,7 +1643,7 @@ async function canonicalAuth(action,body){
 function suspendQuantSession(){
  $('#quantNav').hidden=true;$('#quantCopilot').hidden=true;$('#t-home').hidden=false;$('#quantSignOut').hidden=!logoutUnconfirmed;
  for(const tab of Object.keys(quantPageIds))if(tab!=='home')$('#t-'+tab).hidden=true;
- quantSession.suspend();quantBuilder.suspend();clearQuantChart();
+ quantWarm.stop();quantSession.suspend();quantBuilder.suspend();clearQuantChart();
  quantResearch.suspend();quantResearch.show(null);quantPaper.show(null);quantAccount.show(null);quantPortfolioAnalytics.show(null);quantMarket.show(null);quantData.show(null);quantAlerts.show(null);quantPopup.stop();
  $('#quantPopupEvidence').replaceChildren();$('#quantPopupEvidence').hidden=true;
 }
@@ -1602,6 +1668,7 @@ async function bootQuantShell(expected=null){
  quantSession.enable(snapshot.uid,snapshot.role);quantResearch.enable(snapshot.uid);quantBuilder.bind(snapshot.uid);quantLibrary.bind(snapshot.uid);quantPaper.bind(snapshot.uid);quantAccount.bind(snapshot);quantPortfolio.bind(snapshot.uid);$('#quantCopilot').hidden=false;quantPopup.bind(snapshot.uid);
  $('#quantNav').hidden=false;$('#quantSignOut').hidden=false;
  if(gbQuantPage==='mchart')openQuantChart();else showQuantPage(gbQuantPage,gbQuantPage==='scan');
+ quantWarm.start(snapshot);
 }
 for(const id of ['login','signup'])$('#'+id).onsubmit=async event=>{
  event.preventDefault();
