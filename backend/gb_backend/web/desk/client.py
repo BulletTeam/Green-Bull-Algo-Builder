@@ -217,6 +217,81 @@ $('libraryDiscard').onclick=()=>{if(libraryBusy)return;$('librarySave').reset();
 $('libraryRefresh').onclick=refreshTradingRuns;
 """
 
+PORTFOLIO_JS=r"""
+let portfolioGeneration=0,portfolioMutation=null;
+function clearPortfolioValuation(){
+ $('portfolioValuation').replaceChildren();$('portfolioValuationNote').textContent='Stored close illustration only · not broker verified or live P&L';
+}
+function renderPortfolioValuation(v){
+ clearPortfolioValuation();
+ if(!v)return new Map();
+ const box=$('portfolioValuation'),money=x=>x==null?'Unavailable':'₹'+x;
+ for(const [label,value] of [['Manual cost',v.invested_cost],['Stored-close value',v.market_value],['Illustrative unrealized difference',v.unrealized_difference]]){
+  const card=node('div','');card.className='research-metric';card.append(node('span',label),node('strong',money(value)));box.append(card);
+ }
+ $('portfolioValuationNote').textContent=v.covered+' / '+v.total+' priced · '+(v.as_of?'Stored close '+v.as_of:'No same-day complete valuation')+' · Not broker verified or live P&L; corporate actions and costs unverified';
+ return new Map((v.items||[]).map(x=>[x.id,x]));
+}
+function resetPortfolioEdit(){
+ const f=$('holding');f.reset();f.elements.id.value='';f.elements.revision.value='';$('holdingSave').textContent='Save holding';$('holdingCancel').hidden=true;
+}
+$('holdingCancel').onclick=()=>{if(!portfolioMutation)resetPortfolioEdit();};
+async function portfolioRefresh(){
+ const gen=epoch,rev=++portfolioGeneration,btn=$('portfolioRefresh');
+ btn.disabled=true;$('portfolioStatus').textContent='Checking manual records…';clearPortfolioValuation();
+ // Keep existing rows visible while the network is pending, but never let a
+ // click hit a handler bound to a superseded snapshot.
+ for(const id of ['holdings','watchlist']){
+  const panel=$(id);panel.setAttribute('aria-busy','true');
+  for(const control of panel.querySelectorAll('button'))control.disabled=true;
+ }
+ try{
+  const [h,w]=await Promise.all([api('/api/workspace/holdings'),api('/api/workspace/watchlist')]);
+  if(gen!==epoch||rev!==portfolioGeneration)return;
+  // Portfolio is independently refreshed; do not reset chart, broker or routing UI.
+  onPortfolioContext?.(h.items);
+  for(const id of ['holdings','watchlist'])$(id).replaceChildren();
+  function remove(row,path,body){
+   const btn=node('button','Remove');
+   btn.onclick=async()=>{if(gen!==epoch||rev!==portfolioGeneration||portfolioMutation||!confirm('Remove?'))return;
+    await portfolioWrite(path,body,btn,body.id===$('holding').elements.id.value?resetPortfolioEdit:()=>{},'Record removed');};
+   row.append(btn);
+  }
+  const values=renderPortfolioValuation(h.valuation);
+  for(const i of h.items){
+   const row=node('article','');row.append(instrumentLink(i,gen),document.createTextNode(' · '+i.quantity+' @ ₹'+i.average_price));
+   const v=values.get(i.id);
+   if(v){const detail=node('p',v.state==='stored_close'?'Stored close '+v.day+' · ₹'+v.close+' · Value ₹'+v.market_value+' · Illustrative difference ₹'+v.unrealized_difference:'Stored close unavailable · '+v.state.replaceAll('_',' '));detail.className='holding-value';row.append(detail);}
+   const edit=node('button','Edit');edit.onclick=()=>{if(gen!==epoch||rev!==portfolioGeneration||portfolioMutation)return;
+    for(const k of ['id','revision','symbol','exchange','quantity','average_price'])$('holding').elements[k].value=i[k];
+    $('holdingSave').textContent='Update holding';$('holdingCancel').hidden=false;$('holding').elements.quantity.focus();};
+   row.append(edit);remove(row,'/api/workspace/holdings/delete',{id:i.id,revision:i.revision});$('holdings').append(row);
+  }
+  for(const i of w.items){const row=node('article','');row.append(instrumentLink(i,gen));remove(row,'/api/workspace/watchlist/delete',{id:i.id});$('watchlist').append(row);}
+  if(!h.items.length)$('holdings').textContent='No manual holdings recorded';
+  if(!w.items.length)$('watchlist').textContent='Watchlist is empty';
+  $('portfolioStatus').textContent=h.items.length+' manual holdings · '+w.items.length+' watchlist symbols'+(h.truncated?' · Showing first 100':'')+' · Not broker verified';
+ }catch(e){if(gen===epoch&&rev===portfolioGeneration){
+   for(const id of ['holdings','watchlist'])$(id).replaceChildren();
+   onPortfolioContext?.([]);
+   clearPortfolioValuation();resetPortfolioEdit();
+   $('portfolioStatus').textContent='Portfolio unavailable: '+e.message+' · Retry refresh';
+ }}finally{if(gen===epoch&&rev===portfolioGeneration){
+   btn.disabled=false;for(const id of ['holdings','watchlist'])$(id).removeAttribute('aria-busy');
+ }}
+}
+async function portfolioWrite(path,body,btn,done,message){
+ if(portfolioMutation)return;
+ const gen=epoch,mutation={};portfolioMutation=mutation;btn.disabled=true;
+ try{await api(path,body);if(gen!==epoch)return;done();afterPortfolioChange?.();await portfolioRefresh();if(gen===epoch)msg(message);}
+ catch(e){if(gen===epoch){$('portfolioStatus').textContent='Save/remove failed: '+e.message+' · Refresh before retrying';msg(e.message);}}
+ finally{if(gen===epoch&&portfolioMutation===mutation){portfolioMutation=null;btn.disabled=false;}}
+}
+$('portfolioRefresh').onclick=portfolioRefresh;
+$('holding').onsubmit=async e=>{e.preventDefault();const b=Object.fromEntries(new FormData($('holding')));if(b.id)b.revision=Number(b.revision);else{delete b.id;delete b.revision;}b.symbol=b.symbol.trim().toUpperCase();await portfolioWrite('/api/workspace/holdings/save',b,$('holdingSave'),resetPortfolioEdit,'Manual holding saved');};
+$('watch').onsubmit=async e=>{e.preventDefault();const b=Object.fromEntries(new FormData($('watch')));b.symbol=b.symbol.trim().toUpperCase();await portfolioWrite('/api/workspace/watchlist/add',b,$('watch').querySelector('button'),()=>$('watch').reset(),'Watchlist saved');};
+"""
+
 JS="""'use strict';
 const $=id=>document.getElementById(id);
 let cursor=null, epoch=0, kotakId=null, kotakTimer=null, kotakBusy=false;
@@ -831,71 +906,9 @@ async function users(after=''){
  for(const u of r.items){const row=node('article',u.username+' · '+u.role+' · '+(u.active?'Active':'Inactive'));if(u.role!=='owner'){const btn=node('button',u.active?'Deactivate':'Reactivate');btn.onclick=async()=>{if(gen!==epoch||!confirm(btn.textContent+' '+u.username+'?'))return;btn.disabled=true;try{await api('/api/admin/'+(u.active?'deactivate':'reactivate'),{username:u.username});if(gen===epoch)await users(after);}catch(e){msg(e.message);}finally{btn.disabled=false;}};row.append(btn);}$('users').append(row);}
  cursor=r.next;$('next').hidden=!cursor;
 }
-let portfolioGeneration=0,portfolioMutation=null;
-function clearPortfolioValuation(){
- $('portfolioValuation').replaceChildren();$('portfolioValuationNote').textContent='Stored close illustration only · not broker verified or live P&L';
-}
-function renderPortfolioValuation(v){
- clearPortfolioValuation();
- if(!v)return new Map();
- const box=$('portfolioValuation'),money=x=>x==null?'Unavailable':'₹'+x;
- for(const [label,value] of [['Manual cost',v.invested_cost],['Stored-close value',v.market_value],['Illustrative unrealized difference',v.unrealized_difference]]){
-  const card=node('div','');card.className='research-metric';card.append(node('span',label),node('strong',money(value)));box.append(card);
- }
- $('portfolioValuationNote').textContent=v.covered+' / '+v.total+' priced · '+(v.as_of?'Stored close '+v.as_of:'No same-day complete valuation')+' · Not broker verified or live P&L; corporate actions and costs unverified';
- return new Map((v.items||[]).map(x=>[x.id,x]));
-}
-function resetPortfolioEdit(){
- const f=$('holding');f.reset();f.elements.id.value='';f.elements.revision.value='';$('holdingSave').textContent='Save holding';$('holdingCancel').hidden=true;
-}
-$('holdingCancel').onclick=()=>{if(!portfolioMutation)resetPortfolioEdit();};
-async function portfolioRefresh(){
- const gen=epoch,rev=++portfolioGeneration,btn=$('portfolioRefresh');
- btn.disabled=true;$('portfolioStatus').textContent='Checking manual records…';clearPortfolioValuation();
- for(const id of ['holdings','watchlist'])$(id).setAttribute('aria-busy','true');
- try{
-  const [h,w]=await Promise.all([api('/api/workspace/holdings'),api('/api/workspace/watchlist')]);
-  if(gen!==epoch||rev!==portfolioGeneration)return;
-  // Portfolio is independently refreshed; do not reset chart, broker or routing UI.
-  updateInstrumentContext(h.items,instrumentAccounts,instrumentRouting);
-  for(const id of ['holdings','watchlist'])$(id).replaceChildren();
-  function remove(row,path,body){
-   const btn=node('button','Remove');
-   btn.onclick=async()=>{if(gen!==epoch||rev!==portfolioGeneration||portfolioMutation||!confirm('Remove?'))return;
-    await portfolioWrite(path,body,btn,body.id===$('holding').elements.id.value?resetPortfolioEdit:()=>{},'Record removed');};
-   row.append(btn);
-  }
-  const values=renderPortfolioValuation(h.valuation);
-  for(const i of h.items){
-   const row=node('article','');row.append(instrumentLink(i,gen),document.createTextNode(' · '+i.quantity+' @ ₹'+i.average_price));
-   const v=values.get(i.id);
-   if(v){const detail=node('p',v.state==='stored_close'?'Stored close '+v.day+' · ₹'+v.close+' · Value ₹'+v.market_value+' · Illustrative difference ₹'+v.unrealized_difference:'Stored close unavailable · '+v.state.replaceAll('_',' '));detail.className='holding-value';row.append(detail);}
-   const edit=node('button','Edit');edit.onclick=()=>{if(gen!==epoch||rev!==portfolioGeneration||portfolioMutation)return;
-    for(const k of ['id','revision','symbol','exchange','quantity','average_price'])$('holding').elements[k].value=i[k];
-    $('holdingSave').textContent='Update holding';$('holdingCancel').hidden=false;$('holding').elements.quantity.focus();};
-   row.append(edit);remove(row,'/api/workspace/holdings/delete',{id:i.id,revision:i.revision});$('holdings').append(row);
-  }
-  for(const i of w.items){const row=node('article','');row.append(instrumentLink(i,gen));remove(row,'/api/workspace/watchlist/delete',{id:i.id});$('watchlist').append(row);}
-  if(!h.items.length)$('holdings').textContent='No manual holdings recorded';
-  if(!w.items.length)$('watchlist').textContent='Watchlist is empty';
-  $('portfolioStatus').textContent=h.items.length+' manual holdings · '+w.items.length+' watchlist symbols'+(h.truncated?' · Showing first 100':'')+' · Not broker verified';
- }catch(e){if(gen===epoch&&rev===portfolioGeneration){
-   for(const id of ['holdings','watchlist'])$(id).replaceChildren();
-   updateInstrumentContext([],instrumentAccounts,instrumentRouting);
-   clearPortfolioValuation();resetPortfolioEdit();
-   $('portfolioStatus').textContent='Portfolio unavailable: '+e.message+' · Retry refresh';
- }}finally{if(gen===epoch&&rev===portfolioGeneration){
-   btn.disabled=false;for(const id of ['holdings','watchlist'])$(id).removeAttribute('aria-busy');
- }}
-}
-async function portfolioWrite(path,body,btn,done,message){
- if(portfolioMutation)return;
- const gen=epoch,mutation={};portfolioMutation=mutation;btn.disabled=true;
- try{await api(path,body);if(gen!==epoch)return;done();await portfolioRefresh();if(gen===epoch)msg(message);}
- catch(e){if(gen===epoch){$('portfolioStatus').textContent='Save/remove failed: '+e.message+' · Refresh before retrying';msg(e.message);}}
- finally{if(gen===epoch&&portfolioMutation===mutation){portfolioMutation=null;btn.disabled=false;}}
-}
-$('portfolioRefresh').onclick=portfolioRefresh;
+const onPortfolioContext=holdings=>updateInstrumentContext(holdings,instrumentAccounts,instrumentRouting);
+const afterPortfolioChange=null;
+""" + PORTFOLIO_JS + """
 let brokerReportRequest=null;
 const brokerReportKinds={holdings:'Holdings',positions:'Positions',orders:'Orders',trades:'Trades',limits:'Margins and limits',margin:'Margin',
  positions_cash:'Cash positions',positions_fno:'F&O positions',orders_cash:'Cash orders',orders_fno:'F&O orders',trades_cash:'Cash trades',trades_fno:'F&O trades'};
@@ -1305,8 +1318,6 @@ function form(id,path,done){$(id).onsubmit=async e=>{e.preventDefault();const bt
 form('login','/api/auth/login',async()=>{msg('Signed in');await refresh();});
 form('signup','/api/auth/signup',async()=>msg('Registered. Sign in with your password.'));
 form('invite','/api/admin/invites',async r=>{$('inviteResult').textContent=r.invite;msg('Invitation generated. Share privately with intended trader.');});
-$('holding').onsubmit=async e=>{e.preventDefault();const b=Object.fromEntries(new FormData($('holding')));if(b.id)b.revision=Number(b.revision);else{delete b.id;delete b.revision;}b.symbol=b.symbol.trim().toUpperCase();await portfolioWrite('/api/workspace/holdings/save',b,$('holdingSave'),resetPortfolioEdit,'Manual holding saved');};
-$('watch').onsubmit=async e=>{e.preventDefault();const b=Object.fromEntries(new FormData($('watch')));b.symbol=b.symbol.trim().toUpperCase();await portfolioWrite('/api/workspace/watchlist/add',b,$('watch').querySelector('button'),()=>$('watch').reset(),'Watchlist saved');};
 $('brokerToken').onsubmit=async e=>{e.preventDefault();invalidateConnections();clearGroww();const gen=epoch;const b=Object.fromEntries(new FormData($('brokerToken')));$('brokerToken').elements.access_token.value='';const btn=$('brokerToken').querySelector('button');btn.disabled=true;try{await api('/api/workspace/brokers/token',b);if(gen!==epoch)return;await operational();msg('Token encrypted; connection not verified');}catch(e){msg(e.message);}finally{b.access_token='';btn.disabled=false;}};
 $('brokerProfile').onsubmit=async e=>{
  e.preventDefault();invalidateConnections();clearGroww();stopKotakUI();

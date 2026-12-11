@@ -112,6 +112,30 @@ def _quant_scanner(browser, origin, alice, bob):
                 op.locator("#quantAdmin > summary").click()
             assert health.value.ok and health.value.request.header_value("x-gb-principal")==login.json()["uid"]
             expect(op.locator("#quantAdminStatus")).to_contain_text("Observer:")
+        p.locator("#quantNavPortfolio").click()
+        expect(p.locator("#portfolioStatus")).to_contain_text("manual holdings")
+        ticker="AAQPORTVIEW"
+        watch=p.locator("#watch")
+        watch.get_by_label("Symbol").fill(ticker)
+        with p.expect_response(lambda r:r.url==origin+"/api/workspace/watchlist/add") as added:
+            watch.get_by_role("button",name="Add symbol",exact=True).click()
+        assert added.value.ok and added.value.request.header_value("x-gb-principal")==alice_uid
+        wid=added.value.json()["id"]
+        expect(p.locator("#watchlist")).to_contain_text(ticker)
+        assert all(v["id"]!=wid for v in bob.request.get(origin+"/api/workspace/watchlist").json()["items"])
+        with p.expect_response(lambda r:r.url==origin+"/api/workspace/quant-lab/startup") as renewed:
+            p.locator("#quantNavHome").click()
+        assert renewed.value.ok and any(x["symbol"]==ticker for x in renewed.value.json()["home"]["watchlist"]["items"])
+        expect(p.locator("#t-home")).to_contain_text(ticker)
+        with p.expect_response(lambda r:r.url==origin+"/api/workspace/watchlist") as revisited:
+            p.locator("#quantNavPortfolio").click()
+        assert revisited.value.ok,revisited.value.text()
+        expect(p.locator("#watchlist")).not_to_have_attribute("aria-busy","true")
+        row=p.locator("#watchlist article").filter(has_text=ticker)
+        with p.expect_response(lambda r:r.url==origin+"/api/workspace/watchlist/delete") as removed_watch:
+            row.get_by_role("button",name="Remove",exact=True).click()
+        assert removed_watch.value.ok,removed_watch.value.text()
+        expect(p.locator("#watchlist")).not_to_contain_text(ticker)
         p.locator("#quantNavScan").click()
         expect(p.locator("#t-scan")).to_be_visible()
         expect(p.locator("#t-home")).to_be_hidden()
