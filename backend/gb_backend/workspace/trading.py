@@ -261,18 +261,17 @@ class TradingMixin:
             raise Denied("paper_run_limit_reached") from None
 
 
-    def start_live_template(self,token,b):
-        """Explicit authenticated start; never convert a Paper run to Live."""
-        from uuid import uuid4
-        from gb_backend.execution.live_dispatch import live_runtime_available
-        from gb_backend.execution.live_reconciliation import register_saved_live_supervisor
-        if b.get("confirm_live") is not True:raise Denied("explicit_live_confirmation_required")
-        if not live_runtime_available(self):raise Denied("live_mutations_disabled")
+    def _live_start_context(self,token,b):
+        """Resolve the exact authorized route and immutable revision without order I/O."""
         if b["source_id"]!=b["strategy_id"]:raise Denied("not_found")
         owner,route,_=self._bind_paper_worker(token,b["route"])
+        if route.get("providers",{}).get("execution_account_id")!="groww":
+            raise Denied("live_execution_provider_unsupported")
         from gb_backend.execution.execution_safety import LIVE_RISK_FIELDS
         with self.workspace(token) as (c,principal):
             if principal!=owner:raise Denied("not_found")
+            from gb_backend.strategy.pg_paper_start import selected_template
+            selected_template(c,owner,b["source_id"],b["strategy_id"],b["snapshot_hash"])
             mid=uid(route["execution_account_id"])
             policy=q(c,"""SELECT max_quantity,max_gross,emergency_latched,max_account_gross,
                 max_daily_loss,daily_cost_reserve,max_spread_bps FROM gb_private.execution_safety
@@ -284,6 +283,39 @@ class TradingMixin:
             if row is None or row["groww_session"] is None or self.groww_sessions.read(
                 owner,mid,bytes(row["envelope"]),row["groww_session"]) is None:
                 raise Denied("connect_saved_execution_account_first")
+        return owner,route
+
+
+    def live_start_readiness(self,token,b):
+        """Read-only readiness for the selected strategy, never an order permit."""
+        from gb_backend.execution.live_dispatch import live_runtime_available
+        blockers=[]
+        if not live_runtime_available(self):blockers.append("live_mutations_disabled")
+        try:
+            self._live_start_context(token,b)
+        except Denied as exc:
+            reason=str(exc)
+            allowed={"not_found","stale_or_missing","select_own_data_account_first",
+                     "paper_feed_probe_unsupported","connect_saved_broker_first",
+                     "invalid_route_override","live_execution_provider_unsupported",
+                     "account_risk_limits_unconfigured","emergency_latched",
+                     "connect_saved_execution_account_first"}
+            blockers.append(reason if reason in allowed else "strategy_or_route_unavailable")
+        except (ValueError,TypeError,KeyError):
+            blockers.append("invalid_strategy_or_route")
+        return dict(state="blocked" if blockers else "configuration_ready",blockers=blockers,
+                    strategy_id=b["strategy_id"],snapshot_hash=b["snapshot_hash"],
+                    live_orders_enabled=False,execution_eligible=False,broker_sampled=False)
+
+
+    def start_live_template(self,token,b):
+        """Explicit authenticated start; never convert a Paper run to Live."""
+        from uuid import uuid4
+        from gb_backend.execution.live_dispatch import live_runtime_available
+        from gb_backend.execution.live_reconciliation import register_saved_live_supervisor
+        if b.get("confirm_live") is not True:raise Denied("explicit_live_confirmation_required")
+        if not live_runtime_available(self):raise Denied("live_mutations_disabled")
+        owner,route=self._live_start_context(token,b)
         rid=uuid4()
         try:
             register_saved_live_supervisor(self,owner,rid,strategy_id=uid(b["strategy_id"]),
