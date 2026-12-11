@@ -71,6 +71,17 @@ class QuantLabHomeShellTests(unittest.TestCase):
         self.assertIn("No stored financial or shareholding facts for this instrument and date.",doc)
         self.assertNotIn("/api/mkt/financial",doc)
 
+    def test_data_manager_checks_canonical_archive_without_download_actions(self):
+        doc,_=quant_lab_preview_document()
+        for key in ("t-data","quantNavData","quantDataOverview","quantArchiveRevision","quantArchiveForm"):
+            self.assertEqual(doc.count(f'id="{key}"'),1,key)
+        view=doc.split("const quantData=(()=>{",1)[1].split("const quantPaper=",1)[0]
+        self.assertIn("api('/api/workspace/backtest/coverage'",view)
+        self.assertIn("api('/api/workspace/quant-lab/startup'",view)
+        self.assertNotIn("/api/workspace/backtest/saved",view)
+        self.assertNotIn("/api/admin/",view)
+        self.assertIn("quantData.show(null)",doc)
+
     def test_embeds_existing_native_editor_and_exact_results_ui(self):
         from gb_backend.web.desk.routes import BUILDER_CONTENT
         doc,_=quant_lab_preview_document()

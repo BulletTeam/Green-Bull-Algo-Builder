@@ -269,6 +269,20 @@ def _quant_scanner(browser, origin, alice, bob):
             p.locator("#quantRunMode").select_option("live")
         assert rec.value.ok and rec.value.json()["live_orders_enabled"] is False
         expect(p.locator("#quantRunStatus")).to_contain_text("saved live checkpoints")
+        with p.expect_response(lambda r:r.url==origin+"/api/workspace/quant-lab/startup") as archive:
+            p.locator("#quantNavData").click()
+        assert archive.value.ok and archive.value.json()["manual_download_required"] is False
+        expect(p.locator("#quantDataOverview")).to_contain_text("NIFTY 50")
+        archived_choice=p.locator("#quantArchiveRevision").locator("option").filter(has_text=saved_strategy["snapshot_hash"][:8])
+        expect(archived_choice).to_have_count(1)
+        p.locator("#quantArchiveRevision").select_option(archived_choice.get_attribute("value"))
+        with p.expect_response(lambda r:r.url==origin+"/api/workspace/backtest/coverage") as verified:
+            p.locator("#quantArchiveForm").get_by_role("button",name="Check data availability",exact=True).click()
+        assert verified.value.ok,verified.value.text()
+        assert verified.value.request.header_value("x-gb-principal")==alice_uid
+        assert verified.value.json()["snapshot_hash"]==saved_strategy["snapshot_hash"]
+        expect(p.locator("#quantArchiveResult")).to_contain_text("Coverage only")
+        assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
         assert not [r for r in requests if r.endswith(("/trading/live-start","/trading/start","/trading/reconcile"))]
         p.locator("#quantNavBuilder").click()
         p.locator("#builderName").fill("Local draft edit")
