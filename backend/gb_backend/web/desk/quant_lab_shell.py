@@ -10,7 +10,8 @@ from pathlib import Path
 import base64
 
 from ..desk_chart_view import CHART_CSS, CHART_JS, RESEARCH_CLOSE_CHART_JS
-from ..desk_gb_ai import AI_CSS
+from ..desk_gb_ai import AI_CSS, GB_POPUP_PREVIEW_HTML
+from .chart_divergence import JS as DIVERGENCE_JS
 from .client import NOTICE_LINE_JS, PORTFOLIO_JS, STRATEGY_LIBRARY_JS
 from .markup import (
     DESK_AUTH_HTML, GB_POPUP_SETTINGS_FIELDS, PORTFOLIO_HEADER, PORTFOLIO_MANUAL, STRATEGY_LIBRARY_HTML,
@@ -300,6 +301,7 @@ const quantAccount=(()=>{
  function applyPrefs(r){
   if(r?.execution_eligible!==false||r.critical_inbox_unchanged!==true||
      !r.settings||!keys.every(k=>typeof r.settings[k]==='boolean'))throw Error('Unexpected preference receipt');
+  quantPopup.update(r);
   for(const key of keys)prefs.elements[key].checked=r.settings[key];
  }
  async function readPrefs(){
@@ -858,7 +860,7 @@ const quantAlerts=(()=>{
       !Number.isSafeInteger(result.unread)||result.unread<0||
       (result.next!==null&&(!id.test(result.next)||result.next!==result.items.at(-1)?.event_id||result.next===before)))
     throw Error('Invalid alert history');
-   if(!more){host.replaceChildren();seen.clear();}
+   if(!more){host.replaceChildren();seen.clear();quantPopup.takeNotices(result.items);}
    for(const item of result.items)if(!seen.has(item.event_id)){seen.add(item.event_id);host.append(row(item,n));}
    cursor=result.next;older.hidden=!cursor;
    status.textContent=seen.size?result.unread+' unread · '+seen.size+' shown':'No recorded notifications';
@@ -876,8 +878,142 @@ function quantCopilotContext(){
  return {exchange,symbol};
 }
 
+""" + DIVERGENCE_JS + r"""
+const quantPopup=(()=>{
+ const $=id=>document.getElementById(id),node=(tag,t)=>h(tag,{},t),api=quantSession.request;
+ const host=$('gbPopupAlert'),preview=$('gbAlertPreview'),actions=$('gbAlertActions'),text=$('gbAlertText');
+ const panel=$('gbPanel'),fields=['urgent','market','analysis','screen_context'];
+ const minutes=60000;
+ const ignored=new Set();
+ let owner=null,lastOwner=null,prefs=null,quiet=null,view=null,viewReport=null,cached=null;
+ let selected=null,notices=[],timer=null,query=null,preferencesRev=0;
+ function clearPreview(){
+  selected=null;host.hidden=actions.hidden=true;
+  if(text.textContent)text.textContent='';
+  preview.setAttribute('aria-expanded','false');
+ }
+ function stop(forget=false){
+  owner=null;prefs=null;quiet=null;view=null;viewReport=null;cached=null;notices=[];preferencesRev++;
+  query?.abort();query=null;clearTimeout(timer);timer=null;clearPreview();
+  if(forget){ignored.clear();lastOwner=null;}
+ }
+ function update(r){
+  if(!owner||r?.execution_eligible!==false||r.critical_inbox_unchanged!==true||
+    !r.settings||!fields.every(k=>typeof r.settings[k]==='boolean'))throw Error('Unexpected GB AI preview preferences');
+  const q=r.quiet_hours;
+  if(q!=null&&(![q.start_minute,q.end_minute].every(x=>Number.isInteger(x)&&x>=0&&x<1440)||q.start_minute===q.end_minute))
+   throw Error('Unexpected quiet hours');
+  preferencesRev++;prefs=r.settings;quiet=q??null;
+  if(!prefs.analysis||!prefs.screen_context)cached=null;
+  render();
+ }
+ function isQuiet(now){
+  if(!quiet)return false;
+  const t=Math.floor((now+19800000)/minutes)%1440,{start_minute:s,end_minute:e}=quiet;
+  return s<e?s<=t&&t<e:t>=s||t<e;
+ }
+ function viewport(bits){
+  const report=bits?quantInstrumentReport:null;
+  if(view?.startMs===bits?.startMs&&view?.endMs===bits?.endMs&&viewReport===report)return;
+  view=bits;viewReport=report;cached=null;render();
+ }
+ function chart(now){
+  const report=quantInstrumentReport,context=quantCopilotContext();
+  if(gbQuantPage!=='mchart'||!view||!report||viewReport!==report||!context)return null;
+  const istDay=Math.floor((now+19800000)/86400000);
+  if(cached?.report===report&&cached?.istDay===istDay)return cached.value;
+  const v=gbStoredChartRsiDivergence(report,context,view,now);
+  const value=v?{key:'rsi:'+v.instrumentId+':'+v.second.day+':'+v.direction,priority:1,report,scope:v,
+    title:'সম্ভাব্য '+v.direction+' RSI divergence · '+v.exchange+':'+v.symbol+' · 1D'}:null;
+  cached={report,istDay,value};return value;
+ }
+ function render(){
+  if(!owner||document.hidden||!prefs||!panel.hidden){clearPreview();return;}
+  const now=Date.now(),hush=isQuiet(now);
+  const visible=notices.filter(n=>!ignored.has(n.key)&&now-n.stamp<=30*minutes&&
+   (n.priority===3?prefs.urgent:prefs.market&&!hush));
+  if(!hush&&prefs.screen_context&&prefs.analysis){
+   const item=chart(now);if(item&&!ignored.has(item.key))visible.push(item);
+  }
+  const next=visible.sort((a,b)=>b.priority-a.priority||(b.stamp??0)-(a.stamp??0))[0]??null;
+  if(!next){clearPreview();return;}
+  if(next.key!==selected?.key){actions.hidden=true;preview.setAttribute('aria-expanded','false');}
+  selected=next;host.hidden=false;host.dataset.urgent=String(next.priority===3);
+  const title=(next.priority===3?'Urgent · ':'')+next.title;
+  if(text.textContent!==title)text.textContent=title;
+ }
+ function takeNotices(items){
+  if(!owner||!Array.isArray(items)||items.length>50)return;
+  const now=Date.now();
+  notices=items.flatMap(n=>{
+   const stamp=Date.parse(n?.recorded_at);
+   return n?.read_at===null&&typeof n.event_id==='string'&&/^\S{1,160}$/u.test(n.event_id)&&
+    typeof n.message==='string'&&['strategy','order','system','market'].includes(n.category)&&
+    Number.isFinite(stamp)&&stamp<=now+minutes&&now-stamp<=30*minutes&&(n.category==='market'||n.severity==='critical')
+      ? [{key:'notice:'+n.event_id,priority:n.severity==='critical'?3:2,title:n.message.slice(0,230),
+          stamp,recorded:n.recorded_at,category:n.category,severity:n.severity}] : [];
+  });
+  render();
+ }
+ async function check(){
+  if(!owner||document.hidden||query)return;
+  const uid=owner,current=new AbortController(),prefsVersion=preferencesRev;
+  query=current;
+  const active=()=>uid===owner&&query===current;
+  try{
+   const [pref,r]=await Promise.allSettled([
+    api('/api/workspace/gb-ai/popup-settings',{},current.signal),
+    api('/api/workspace/notifications/list',{before:null},current.signal)
+   ]);
+   if(!active())return;
+   if(prefsVersion===preferencesRev){
+    try{if(pref.status!=='fulfilled')throw Error();update(pref.value);}
+    catch(_){prefs=null;clearPreview();}
+   }
+   if(r.status==='fulfilled')takeNotices(r.value.items);
+   else{notices=[];render();}
+  }finally{if(active()){query=null;timer=setTimeout(check,minutes);}}
+ }
+ function bind(uid){
+  if(owner===uid)return;
+  stop();
+  if(lastOwner!==uid){ignored.clear();lastOwner=uid;}
+  owner=uid;if(uid)void check();
+ }
+ function ignore(){
+  if(!selected)return;
+  if(ignored.size>=80)ignored.delete(ignored.values().next().value);
+  ignored.add(selected.key);render();
+ }
+ preview.onclick=()=>{if(!selected)return;actions.hidden=!actions.hidden;preview.setAttribute('aria-expanded',String(!actions.hidden));};
+ $('gbAlertIgnore').onclick=ignore;
+ $('gbAlertChat').onclick=()=>$('gbLauncher').click();
+ $('gbAlertSee').onclick=()=>{
+  render();const item=selected;if(!item)return;
+  ignore();
+  if(item.report){
+   const v=item.scope;if(item.report!==quantInstrumentReport||gbQuantPage!=='mchart')return;
+   showQuantPage('quant-analysis');
+   const block=$('quantPopupEvidence');
+   block.replaceChildren(node('h3',item.title),
+    node('p',v.direction==='bullish'?'দামের দ্বিতীয় low নিচে, কিন্তু RSI ওপরে।':'দামের দ্বিতীয় high ওপরে, কিন্তু RSI নিচে।'),
+    node('p','প্রথম pivot '+v.first.day+' · ₹'+v.first.price+' · RSI '+v.first.rsi),
+    node('p','দ্বিতীয় pivot '+v.second.day+' · ₹'+v.second.price+' · RSI '+v.second.rsi),
+    node('p','Confirmed '+v.confirmedDay+' · Last closed observation '+v.asOfDay+' · '+v.indicator),
+    node('p','Stored Yahoo daily candles. Not a live signal; confidence and accuracy are not calibrated.'));
+   block.hidden=false;block.focus({preventScroll:true});return;
+  }
+  $('gbLauncher').click();
+  if(!panel.hidden)$('gbResult').replaceChildren(node('h3',item.title),
+    node('p','Saved '+item.category+' notification · '+item.severity+' · '+item.recorded),
+    node('p','No orders were sent by this preview.'));
+ };
+ new MutationObserver(render).observe(panel,{attributes:true,attributeFilter:['hidden']});
+ return {update,bind,stop,render,viewport,takeNotices};
+})();
+
 function clearQuantChart(){
- quantInstrumentChart?.dispose();quantInstrumentChart=null;$('#quantChartPlot').replaceChildren();
+ quantPopup.viewport(null);quantInstrumentChart?.dispose();quantInstrumentChart=null;$('#quantChartPlot').replaceChildren();
 }
 function clearQuantInstrument(clearSelection=true){
  ++quantInstrumentRev;quantInstrumentReport=null;clearQuantChart();
@@ -892,7 +1028,8 @@ function showQuantPage(page,loadLibrary=false,enteredWithRevision=false){
  gbQuantPage=page;
  for(const id of Object.keys(quantPageIds))$('#t-'+id).hidden=page!==id;
  quantResearch.show(page);if(!enteredWithRevision||page!=='res')quantBuilder.show(page);
- quantLibrary.show(page);if(!enteredWithRevision||page!=='paper')quantPaper.show(page);quantAccount.show(page);quantPortfolio.show(page);quantPortfolioAnalytics.show(page);quantData.show(page);quantAlerts.show(page);
+ quantLibrary.show(page);if(!enteredWithRevision||page!=='paper')quantPaper.show(page);quantAccount.show(page);quantPortfolio.show(page);quantPortfolioAnalytics.show(page);quantData.show(page);quantAlerts.show(page);quantPopup.render();
+ const preview=$('#quantPopupEvidence');preview.replaceChildren();preview.hidden=true;
  for(const [name,id] of Object.entries(quantPageIds))
   $('#quantNav'+id).setAttribute('aria-pressed',String(page===name));
  if(changed)window.scrollTo({top:0,behavior:'instant'});
@@ -941,6 +1078,7 @@ function openQuantChart(){
  status.textContent='Select an instrument with stored history first.';
  if(!data)return;
  quantInstrumentChart=new DeskCandleChart(host);
+ quantInstrumentChart.onStoredViewport=bits=>quantPopup.viewport(quantInstrumentChart?.replaySource?null:bits);
  quantInstrumentChart.updateStored(data);
  if(!quantInstrumentChart.bars.length){
   status.textContent='The chart could not verify these stored observations.';return;
@@ -1009,10 +1147,11 @@ function suspendQuantSession(){
  $('#quantNav').hidden=true;$('#quantCopilot').hidden=true;$('#t-home').hidden=false;$('#quantSignOut').hidden=!logoutUnconfirmed;
  for(const tab of Object.keys(quantPageIds))if(tab!=='home')$('#t-'+tab).hidden=true;
  quantSession.suspend();quantBuilder.suspend();clearQuantChart();
- quantResearch.suspend();quantResearch.show(null);quantPaper.show(null);quantAccount.show(null);quantPortfolioAnalytics.show(null);quantData.show(null);quantAlerts.show(null);
+ quantResearch.suspend();quantResearch.show(null);quantPaper.show(null);quantAccount.show(null);quantPortfolioAnalytics.show(null);quantData.show(null);quantAlerts.show(null);quantPopup.stop();
+ $('#quantPopupEvidence').replaceChildren();$('#quantPopupEvidence').hidden=true;
 }
 function clearStoredAccount(){
- quantSession.enable(null);quantResearch.enable(null);quantBuilder.bind(null);quantLibrary.bind(null);quantPaper.bind(null);quantAccount.bind(null);quantPortfolio.bind(null);
+ quantPopup.stop(true);quantSession.enable(null);quantResearch.enable(null);quantBuilder.bind(null);quantLibrary.bind(null);quantPaper.bind(null);quantAccount.bind(null);quantPortfolio.bind(null);
  clearQuantInstrument();gbQuantPage='home';$('#dinfo').replaceChildren();
 }
 function clearQuantSession(notice=''){
@@ -1029,7 +1168,7 @@ async function bootQuantShell(expected=null){
  if(generation!==gbHomeGeneration||document.hidden)return;
  if(!snapshot){clearStoredAccount();return;}
  if(snapshot.uid!==quantSession.account()){clearQuantInstrument();gbQuantPage='home';}
- quantSession.enable(snapshot.uid,snapshot.role);quantResearch.enable(snapshot.uid);quantBuilder.bind(snapshot.uid);quantLibrary.bind(snapshot.uid);quantPaper.bind(snapshot.uid);quantAccount.bind(snapshot);quantPortfolio.bind(snapshot.uid);$('#quantCopilot').hidden=false;
+ quantSession.enable(snapshot.uid,snapshot.role);quantResearch.enable(snapshot.uid);quantBuilder.bind(snapshot.uid);quantLibrary.bind(snapshot.uid);quantPaper.bind(snapshot.uid);quantAccount.bind(snapshot);quantPortfolio.bind(snapshot.uid);$('#quantCopilot').hidden=false;quantPopup.bind(snapshot.uid);
  $('#quantNav').hidden=false;$('#quantSignOut').hidden=false;
  if(gbQuantPage==='mchart')openQuantChart();else showQuantPage(gbQuantPage,gbQuantPage==='scan');
 }
@@ -1205,6 +1344,7 @@ def quant_lab_preview_document():
         WORKSPACE_HTML+'</section>'
         '<section id="t-quant-analysis" aria-label="Instrument AI Analysis" hidden>'
         '<h2>Instrument AI Analysis</h2><p>Stored research evidence, not live signals or forecast accuracy.</p>'+
+        '<article id="quantPopupEvidence" class="card" tabindex="-1" hidden></article>'+
         INSTRUMENT_ANALYSIS_HTML+'</section>'+DETAIL_HTML+marker,1)
     native_build='<section id="t-build" hidden></section>'
     native_library='<section id="t-pre" hidden></section>'
@@ -1245,7 +1385,7 @@ def quant_lab_preview_document():
         '<p>Ask about a stored instrument, company news or the draft in Strategy Builder. No wake phrase required.</p>'
         '<button class="btn" id="quantCopilotOpen" type="button">Open GB AI chat</button> '
         '<button class="btn" id="quantCopilotPrefs" type="button">GB AI settings</button></section>'
-        '<div id="quantCopilot" hidden>'+BUILDER_CHAT_HTML+'</div>',1)
+        '<div id="quantCopilot" hidden>'+GB_POPUP_PREVIEW_HTML+BUILDER_CHAT_HTML+'</div>',1)
     alerts='<section id="t-alerts" hidden></section>'
     if template.count(alerts)!=1:
         raise RuntimeError("Original Alerts slot changed")

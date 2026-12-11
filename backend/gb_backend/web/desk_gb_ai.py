@@ -317,11 +317,13 @@ CHAT_HEADER_HTML = """<div class="gb-ai-header" id="gbChatHeader"><h2 id="gbChat
 <p id="gbContext"></p>
 <ol id="gbChatThread" role="log" aria-label="GB AI conversation" aria-live="polite" aria-relevant="additions text"></ol>
 """
-AI_HTML = """
+GB_POPUP_PREVIEW_HTML = """
 <aside id="gbPopupAlert" role="region" aria-label="GB AI message preview" hidden>
 <button id="gbAlertPreview" type="button" aria-controls="gbAlertActions" aria-expanded="false"><strong>GB AI</strong> <span id="gbAlertText" role="status"></span></button>
 <div id="gbAlertActions" hidden><button id="gbAlertSee" type="button">See analysis</button><button id="gbAlertIgnore" type="button">Ignore</button><button id="gbAlertChat" type="button">Open chat</button></div>
 </aside>
+"""
+AI_HTML = GB_POPUP_PREVIEW_HTML + """
 <section id="gbPanel" role="dialog" aria-labelledby="gbChatTitle" hidden>
 """ + CHAT_HEADER_HTML + """
 <p>Read-only instrument and journal research. No broker actions or external uploads.</p>
