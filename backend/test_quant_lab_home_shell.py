@@ -150,9 +150,16 @@ class QuantLabHomeShellTests(unittest.TestCase):
         self.assertIn(GB_POPUP_SETTINGS_FIELDS,doc)
         for key in ("t-profile","t-settings","quantAdmin","gbPopupSettings"):
             self.assertEqual(doc.count(f'id="{key}"'),1,key)
-        self.assertIn("path==='/api/admin/guardian'&&role==='owner'",doc)
-        self.assertEqual(set(__import__("re").findall(r'/api/admin/[a-z-/]+',doc)),{"/api/admin/guardian"})
-        self.assertNotIn("/api/workspace/brokers/connect",doc)
+        self.assertIn("const ownerAdmin=role==='owner'",doc)
+        self.assertEqual(set(__import__("re").findall(r'/api/admin/[a-z-/]+',doc)),{
+            "/api/admin/guardian","/api/admin/users","/api/admin/invites","/api/admin/data-center",
+            "/api/admin/data-center/scheduler"})
+        for key in ("quantAdmin-health","quantAdmin-users","quantAdmin-data","quantInviteForm","quantSchedulerPause"):
+            self.assertEqual(doc.count(f'id="{key}"'),1)
+        self.assertNotIn("/api/admin/brokers",doc)
+        self.assertIn("api('/api/workspace/brokers/connect',{id:account.id}",doc)
+        self.assertIn("api('/api/workspace/routing',{...body,data_mode:'own',revision:rev}",doc)
+        self.assertNotIn("/api/workspace/brokers/profile",doc)
 
     def test_portfolio_uses_existing_manual_records_and_watchlist(self):
         from gb_backend.web.desk.markup import PORTFOLIO_HEADER, PORTFOLIO_MANUAL

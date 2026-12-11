@@ -8,6 +8,11 @@ from pg_provision import DEFAULT_DIR
 
 def app_factory():
     origin=os.environ["GB_AUTH_ORIGIN"]
+    quant_mode=os.environ.get("GB_QUANT_LAB_MODE","off")
+    if quant_mode not in ("off","browser_test"):
+        raise ValueError("Invalid Quant Lab mode")
+    if quant_mode=="browser_test" and os.environ.get("GB_LIVE_EXECUTION")=="authorized":
+        raise ValueError("The browser test cannot run with Live execution enabled")
     auth=from_vault(Path(os.environ.get("GB_RUNTIME_DIR",DEFAULT_DIR)),int(os.environ.get("GB_PG_PORT","5433")))
     auth.guardian_runtime_dir=Path(os.environ.get("GB_RUNTIME_DIR",DEFAULT_DIR))
     # Operator assertion only after independent provider/exchange entitlement verification.
@@ -83,4 +88,5 @@ def app_factory():
                 from pg_paper_checkpoints import shutdown_bound_paper_workers
                 try:await asyncio.to_thread(shutdown_bound_paper_workers,auth)
                 finally:auth.dispose()
-    return create_app(None,origin,auth=auth,lifespan=lifespan)
+    return create_app(None,origin,auth=auth,lifespan=lifespan,
+                      quant_test_build=quant_mode=="browser_test")

@@ -37,16 +37,18 @@ def _notification_preferences(page):
 
 
 def _quant_scanner(browser, origin, alice, bob):
-    # The private route in this test mounts the real shell against canonical PG,
-    # not the original Termux HTTP backend or a mocked Scanner transport.
-    url=origin+"/quant-lab-fixture"
+    # Exercise the actual opt-in HTTPS route and canonical PostgreSQL session.
+    url=origin+"/quant-lab"
     alice_uid=alice.request.get(origin+"/api/auth/me").json()["uid"]
     bob_uid=bob.request.get(origin+"/api/auth/me").json()["uid"]
     cookies=alice.cookies()
     path="/api/workspace/scans"
     with browser.new_context(ignore_https_errors=True) as anonymous:
         p=anonymous.new_page()
-        p.goto(url)
+        response=p.goto(url)
+        assert response.ok and response.header_value("x-robots-tag")=="noindex, nofollow"
+        assert response.header_value("x-frame-options")=="DENY"
+        expect(p.locator("#quantBuildMark")).to_contain_text("BROWSER TEST BUILD")
         expect(p.locator("#t-home")).to_contain_text("সাইন ইন দরকার")
         expect(p.locator("#quantNav")).to_be_hidden()
         assert anonymous.request.get(origin+path+"/library").status==401
@@ -88,7 +90,11 @@ def _quant_scanner(browser, origin, alice, bob):
         p.goto(url)
         expect(p.locator("#t-home")).to_contain_text("ওয়াচলিস্ট")
         expect(p.locator("#t-scan")).to_be_hidden()
-        p.locator("#quantNavProfile").click()
+        with p.expect_response(lambda r:r.url==origin+"/api/workspace/routing") as route:
+            p.locator("#quantNavProfile").click()
+        assert route.value.ok and route.value.request.header_value("x-gb-principal")==alice_uid
+        assert route.value.json()["live_orders_enabled"] is False
+        assert bob.request.get(origin+"/api/workspace/routing",headers={"X-GB-Principal":alice_uid}).status==409
         expect(p.locator("#quantProfileName")).to_have_text("alice")
         expect(p.locator("#quantBrokerStatus")).to_contain_text("Status only")
         with p.expect_response(lambda r:r.url==origin+"/api/workspace/gb-ai/popup-settings") as prefs:
@@ -112,6 +118,21 @@ def _quant_scanner(browser, origin, alice, bob):
                 op.locator("#quantAdmin > summary").click()
             assert health.value.ok and health.value.request.header_value("x-gb-principal")==login.json()["uid"]
             expect(op.locator("#quantAdminStatus")).to_contain_text("Observer:")
+            with op.expect_response(lambda r:r.url==origin+"/api/admin/users") as members:
+                op.locator("#quantTab-users").click()
+            assert members.value.ok and members.value.request.header_value("x-gb-principal")==login.json()["uid"]
+            expect(op.locator("#quantAdminUsers")).to_contain_text("alice")
+            expect(op.locator("#quantInviteForm")).to_be_visible()
+            with op.expect_response(lambda r:r.url==origin+"/api/admin/data-center") as archive:
+                op.locator("#quantTab-data").click()
+            assert archive.value.ok and archive.value.request.header_value("x-gb-principal")==login.json()["uid"]
+            expect(op.locator("#quantAdminDataStatus")).to_contain_text("registered instruments")
+            expect(op.locator("#quantAdminUsers")).to_be_empty()
+            assert alice.request.get(origin+"/api/admin/users",headers={"X-GB-Principal":alice_uid}).status==403
+            assert alice.request.get(origin+"/api/admin/data-center",headers={"X-GB-Principal":alice_uid}).status==403
+            assert alice.request.post(origin+"/api/admin/data-center/scheduler",headers={"Origin":origin,"X-GB-Principal":alice_uid},
+                data={"action":"pause"}).status==403
+            assert ops.request.get(origin+"/api/admin/data-center",headers={"X-GB-Principal":alice_uid}).status==409
         p.locator("#quantNavPortfolio").click()
         expect(p.locator("#portfolioStatus")).to_contain_text("manual holdings")
         ticker="AAQPORTVIEW"
@@ -1075,16 +1096,8 @@ def exercise_browser(pools,directory,root):
     port=sock.getsockname()[1]
     origin="https://127.0.0.1:"+str(port)
     auth=PgIdentity(pools["identity"],pools["workspace"],pools["account"],load_key(directory),pools["reader"])
-    app=create_app(None,origin,auth=auth)
-    from starlette.responses import HTMLResponse
-    from starlette.routing import Route
-    from gb_backend.web.desk.quant_lab_shell import quant_lab_preview_document
-
-    async def quant_lab_fixture(_):
-        doc,policy=quant_lab_preview_document()
-        return HTMLResponse(doc,headers={"Content-Security-Policy":policy,"Cache-Control":"no-store"})
-
-    app.routes.append(Route("/quant-lab-fixture",quant_lab_fixture,methods=["GET"]))
+    assert "/quant-lab" not in {route.path for route in create_app(None,origin,auth=auth).routes}
+    app=create_app(None,origin,auth=auth,quant_test_build=True)
     server=uvicorn.Server(uvicorn.Config(app,host="127.0.0.1",port=port,ssl_certfile=str(cert),ssl_keyfile=str(key),log_level="error",access_log=False))
     thread=threading.Thread(target=lambda:server.run(sockets=[sock]),daemon=True)
     thread.start()

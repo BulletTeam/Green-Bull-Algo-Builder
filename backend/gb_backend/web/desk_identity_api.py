@@ -11,7 +11,7 @@ from uuid import UUID
 
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
-from starlette.responses import JSONResponse, StreamingResponse
+from starlette.responses import HTMLResponse, JSONResponse, StreamingResponse
 from starlette.routing import Route
 
 from desk_auth import DEFAULT_DB, DeskAuth, Denied, SESSION_TTL
@@ -95,7 +95,7 @@ def _sharing_body(method, body):
     return {k: v.lower() if k in ('prefix', 'recipient') else v for k, v in body.items()}
 
 
-def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
+def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_build=False):
     parsed = urlsplit(origin)
     if parsed.scheme != 'https' or not parsed.hostname or parsed.path or parsed.query or parsed.fragment or parsed.username or parsed.password:
         raise ValueError('Set an exact HTTPS origin, with no trailing slash')
@@ -104,6 +104,10 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
     admin_panel=private_workspace and all(hasattr(auth,k) for k in ('admin_users','reactivate','imports','import_snapshot'))
 
     operational=admin_panel and hasattr(auth,'holdings')
+    if type(quant_test_build) is not bool:raise ValueError("Invalid Quant Lab test flag")
+    if quant_test_build and (not operational or getattr(auth,"market_reader",None) is None or
+                            getattr(auth,"live_execution_enabled",False) is not False):
+        raise ValueError("Quant Lab browser test needs canonical PostgreSQL and disabled Live execution")
     share_ready=operational and all(callable(getattr(auth, k, None))
         for k in ('profile_sharing_state', *(method for method, _ in PROFILE_COMMANDS.values())))
     notice_ready=operational and all(callable(getattr(auth, k, None))
@@ -440,6 +444,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
             bound_ops=get_ops if request.method=='GET' else post_ops if request.method=='POST' else {}
             account_bound=(path in bound_ops and (
                 path in {'/api/workspace/strategies','/api/workspace/holdings','/api/workspace/watchlist','/api/workspace/brokers',
+                         '/api/workspace/routing','/api/workspace/brokers/connect',
                          '/api/workspace/trading/runs','/api/workspace/trading/templates','/api/workspace/trading/chart',
                          '/api/workspace/trading/start','/api/workspace/trading/paper/preflight',
                          '/api/workspace/trading/paper/stop',
@@ -451,7 +456,9 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
                                     '/api/workspace/strategies/','/api/workspace/holdings/','/api/workspace/watchlist/',
                                     '/api/workspace/notifications/'))) or
                 request.method=='POST' and path in desk_ai and desk_ai[path] in {'popup-settings','popup-settings-save'})
-            if operational and (account_bound or path==QUANT_MARKET) and expected is not None:
+            admin_bound=path in {'/api/admin/users','/api/admin/invites','/api/admin/data-center',
+                                 '/api/admin/data-center/scheduler'}
+            if operational and (account_bound or admin_bound or path==QUANT_MARKET) and expected is not None:
                 actual=await run_in_threadpool(auth.me,token)
                 if actual['uid']!=expected:
                     return response({'error':'profile_session_changed'},409)
@@ -639,7 +646,18 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
         except Exception:
             return response({'error':'identity_service_unavailable'},503)
 
+    async def quant_browser_test(request):
+        if request.url.scheme!="https" or request.headers.get("host")!=parsed.netloc:
+            return response({'error':'https_required'},403)
+        from .desk.quant_lab_shell import quant_lab_preview_document
+        from .desk.routes import SECURITY_HEADERS
+        doc,policy=await run_in_threadpool(quant_lab_preview_document)
+        return HTMLResponse(doc,headers={**SECURITY_HEADERS,"Content-Security-Policy":policy,
+                                         "X-Robots-Tag":"noindex, nofollow"})
+
     routes = [Route('/api/auth/me',dispatch,methods=['GET'])]
+    if quant_test_build:
+        routes.append(Route('/quant-lab',quant_browser_test,methods=['GET']))
     routes += [Route(p,dispatch,methods=['GET']) for p in feature_get]
     routes += [Route(p,dispatch,methods=['POST']) for p in (*PROFILE_COMMANDS,*NOTICE_COMMANDS)]
     routes += [Route(p,dispatch,methods=['POST']) for p in ('/api/auth/login','/api/auth/signup','/api/auth/logout','/api/auth/logout-all','/api/admin/invites')]
