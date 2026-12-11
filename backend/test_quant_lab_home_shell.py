@@ -42,11 +42,21 @@ class QuantLabHomeShellTests(unittest.TestCase):
         self.assertIn("res:['quant-builder','pre','mchart','paper','data']",doc)
         self.assertIn('quantNavigation.enable(false)',doc)
 
+    def test_stock_universe_search_and_context_page_use_existing_scoped_routes(self):
+        doc,_=quant_lab_preview_document()
+        self.assertIn('aria-label="Search Stock Universe"',doc)
+        self.assertIn("quantSession.request('/api/workspace/labs/catalog'",doc)
+        self.assertIn('id="quantInstrumentTitle"',doc)
+        self.assertNotIn('id="quantNavInstrument"',doc)
+        self.assertNotIn('id="quantInstrumentForm"',doc)
+        self.assertIn("matches.values()",doc)
+
     def test_scanner_reuses_canonical_component_without_legacy_api(self):
         doc,csp=quant_lab_preview_document()
         self.assertEqual(doc.count('id="advancedScreener"'),1)
         self.assertIn(SCAN_HTML,doc)
-        self.assertIn(SCAN_JS,doc)
+        self.assertIn("function renderScanResults()",doc)
+        self.assertIn("if(k==='symbol')td.append(quantInstrumentLink(r))",doc)
         self.assertIn('id="quantNav" aria-label="Quant Lab pages" hidden',doc)
         self.assertIn("'X-GB-Principal':owner",doc)
         self.assertNotIn('/api/mkt/scan',doc)
@@ -64,8 +74,8 @@ class QuantLabHomeShellTests(unittest.TestCase):
         for key in ("t-quant-labs","t-quant-analysis","labDetail","labForm","dockCanvas"):
             self.assertEqual(doc.count(f'id="{key}"'),1,key)
         self.assertIn("researchChart=renderResearchCloseChart",doc)
-        self.assertIn("quantInstrumentReport,'daily'",doc)
-        self.assertIn("quantInstrumentReport,'weekly'",doc)
+        self.assertIn("quantSelectedInstrument,'daily'",doc)
+        self.assertIn("quantSelectedInstrument,'weekly'",doc)
         allowlist=doc.split("const postOperations=new Set([",1)[1].split("]);",1)[0]
         self.assertIn("'labs/engines'",allowlist)
         self.assertNotIn("options/depth",allowlist)

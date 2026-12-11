@@ -132,7 +132,8 @@ def _quant_scanner(browser, origin, alice, bob):
             menu.click()
             expect(menu).to_have_attribute("aria-expanded","true")
             expect(op.locator("#drawer #quantMenuClose")).to_be_focused()
-            expect(op.locator("#drawer #quantNav button")).to_have_count(19)
+            expect(op.locator("#drawer #quantNav button")).to_have_count(18)
+            expect(op.locator("#quantNavInstrument")).to_have_count(0)
             expect(op.locator("#quantNavHome")).to_have_attribute("aria-current","page")
             assert op.locator("#quantNav").get_by_text("Admin",exact=True).count()==0
             op.keyboard.press("Escape")
@@ -191,7 +192,7 @@ def _quant_scanner(browser, origin, alice, bob):
         original_viewport=p.viewport_size
         p.set_viewport_size({"width":1280,"height":844})
         expect(p.locator("#side #quantNav")).to_be_visible()
-        expect(p.locator("#side #quantNav button")).to_have_count(19)
+        expect(p.locator("#side #quantNav button")).to_have_count(18)
         expect(p.locator("#bnav")).to_be_hidden()
         assert p.locator("#side").bounding_box()["x"] < p.locator("main").bounding_box()["x"]
         expect(p.locator("#side")).to_have_css("top",str(p.locator("header.top").evaluate(
@@ -277,7 +278,7 @@ def _quant_scanner(browser, origin, alice, bob):
         expect(p.locator("#labDetail")).to_contain_text("FIXTUREB")
         p.locator("#labDetailClose").click()
         with p.expect_response(lambda r:r.url==origin+"/api/workspace/instrument/research") as instrument:
-            p.locator("#scanResults").get_by_role("button",name="Instrument",exact=True).click()
+            p.locator("#scanResults").get_by_role("button",name="FIXTUREB",exact=True).click()
         receipt=instrument.value
         assert receipt.ok,receipt.text()
         body=receipt.json()
@@ -289,8 +290,8 @@ def _quant_scanner(browser, origin, alice, bob):
         expect(p.locator("#quantChartPlot svg")).to_be_visible()
         expect(p.locator("#quantChartStatus")).to_contain_text("NSE · FIXTUREB")
         assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
-        _open_quant_page(p,"Instrument")
-        expect(p.locator("#quantSymbol")).to_have_value("FIXTUREB")
+        p.locator("#gbQuickTabs").get_by_role("button",name="FIXTUREB",exact=True).click()
+        expect(p.locator("#quantInstrumentTitle")).to_have_text("FIXTUREB")
         finance_path=origin+"/api/workspace/labs/financial-history"
         with p.expect_response(lambda r:r.url==finance_path) as finance:
             p.locator("#quantFundOpen").click()
@@ -305,7 +306,13 @@ def _quant_scanner(browser, origin, alice, bob):
         if not evidence["report"]["events"]:
             expect(p.locator("#quantFundEvidence")).to_contain_text("No stored financial or shareholding facts")
         assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
-        _open_quant_page(p,"Instrument")
+        with p.expect_response(lambda r:r.url.endswith("/api/workspace/labs/catalog") and
+                               r.request.post_data_json=={"prefix":"FIXT","exchange":"NSE"}) as suggestions:
+            p.locator("#quantFundSymbol").fill("fixt")
+        assert suggestions.value.ok and suggestions.value.request.header_value("x-gb-principal")==alice_uid
+        p.get_by_role("option",name=re.compile(r"FIXTUREB")).click()
+        expect(p.locator("#quantFundSymbol")).to_have_value("FIXTUREB")
+        p.locator("#gbQuickTabs").get_by_role("button",name="FIXTUREB",exact=True).click()
         expect(p.locator("#t-fund")).to_be_hidden()
         _open_quant_page(p,"AI")
         expect(p.locator("#t-sai")).to_be_visible()
@@ -324,7 +331,10 @@ def _quant_scanner(browser, origin, alice, bob):
         assert p.locator("#gbPanel").evaluate("(d)=>d.style.left.endsWith('px')")
         p.locator("#gbClose").click()
         expect(p.locator("#gbPanel")).to_be_hidden()
-        _open_quant_page(p,"Instrument")
+        # Global Stock Universe is present while viewing any app surface.
+        p.get_by_role("combobox",name="Search Stock Universe").fill("FIXT")
+        p.get_by_role("option",name=re.compile(r"FIXTUREB")).click()
+        expect(p.locator("#quantInstrumentTitle")).to_have_text("FIXTUREB")
         research_path=origin+"/api/workspace/research"
         for control,frame in (("#quantSwingOpen","daily"),("#quantLongOpen","weekly")):
             with p.expect_response(lambda r:r.url==research_path) as report:
@@ -340,7 +350,7 @@ def _quant_scanner(browser, origin, alice, bob):
             expect(p.locator("#labPanels")).to_contain_text("Master Research Fusion")
             expect(p.locator("#labTimeframe")).to_have_value(frame)
             assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
-            _open_quant_page(p,"Instrument")
+            p.locator("#gbQuickTabs").get_by_role("button",name="FIXTUREB",exact=True).click()
         _open_quant_page(p,"Labs")
         expect(p.locator("#t-quant-labs")).to_be_visible()
         expect(p.locator("#t-quant-analysis")).to_be_hidden()
