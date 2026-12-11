@@ -94,15 +94,26 @@ class QuantLabHomeShellTests(unittest.TestCase):
         self.assertNotIn("delivery/claim",view)
 
     def test_embeds_existing_native_editor_and_exact_results_ui(self):
-        from gb_backend.web.desk.routes import BUILDER_CONTENT
+        from gb_backend.web.desk.routes import BUILDER_CHAT_HTML, BUILDER_CONTENT
         doc,_=quant_lab_preview_document()
-        self.assertIn(BUILDER_CONTENT,doc)
+        self.assertIn(BUILDER_CONTENT.replace(BUILDER_CHAT_HTML,'',1),doc)
         for key in ("status","t-build","t-quant-builder","t-res","quantResultsChoice"):
             self.assertEqual(doc.count(f'id="{key}"'),1,key)
         self.assertIn("const managedBuilder=true",doc)
         self.assertIn("function savedBacktestPanel",doc)
         self.assertIn("quantBuilder.bind(snapshot.uid)",doc)
         self.assertNotIn('<a href="/strategy-builder"',doc)
+
+    def test_native_gb_ai_reuses_only_one_floating_chat_and_authorized_context(self):
+        from gb_backend.web.desk.routes import BUILDER_CHAT_HTML
+        doc,_=quant_lab_preview_document()
+        self.assertIn('<div id="quantCopilot" hidden>'+BUILDER_CHAT_HTML,doc)
+        for key in ("t-sai","quantNavAI","gbPanel","gbLauncher","gbForm"):
+            self.assertEqual(doc.count(f'id="{key}"'),1,key)
+        self.assertIn("gbChatHints?.screen_context===true?quantCopilotContext():null",doc)
+        self.assertIn("['stock','mchart'].includes(gbQuantPage)",doc)
+        self.assertIn("scope.instrument===context?context:null",doc)
+        self.assertIn("gbWireChatMovement()",doc)
 
     def test_same_shell_library_routes_exact_revision_without_a_separate_page(self):
         from gb_backend.web.desk.markup import STRATEGY_LIBRARY_HTML

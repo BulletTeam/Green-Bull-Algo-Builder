@@ -184,6 +184,24 @@ def _quant_scanner(browser, origin, alice, bob):
         assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
         p.locator("#quantNavInstrument").click()
         expect(p.locator("#t-fund")).to_be_hidden()
+        p.locator("#quantNavAI").click()
+        expect(p.locator("#t-sai")).to_be_visible()
+        p.get_by_role("button",name="Open GB AI chat",exact=True).click()
+        expect(p.locator("#gbPanel")).to_be_visible()
+        assert p.locator("#gbPanel").evaluate("(d)=>d.closest('#t-quant-builder')===null")
+        p.locator("#gbCommand").fill("research NSE:FIXTUREB")
+        with p.expect_response(lambda r:r.url==origin+"/api/workspace/gb-ai/command") as native_chat:
+            p.locator("#gbSubmit").click()
+        assert native_chat.value.ok and native_chat.value.request.header_value("x-gb-principal")==alice_uid
+        assert native_chat.value.request.post_data_json=={"command":"research NSE:FIXTUREB","context":None}
+        assert native_chat.value.json()["execution_eligible"] is False
+        expect(p.locator("#gbResult")).to_contain_text("NSE:FIXTUREB")
+        expect(p.locator("#gbResult")).to_contain_text("stored_yahoo_daily")
+        p.locator("#gbChatMove").press("ArrowLeft")
+        assert p.locator("#gbPanel").evaluate("(d)=>d.style.left.endsWith('px')")
+        p.locator("#gbClose").click()
+        expect(p.locator("#gbPanel")).to_be_hidden()
+        p.locator("#quantNavInstrument").click()
         research_path=origin+"/api/workspace/research"
         for control,frame in (("#quantSwingOpen","daily"),("#quantLongOpen","weekly")):
             with p.expect_response(lambda r:r.url==research_path) as report:
