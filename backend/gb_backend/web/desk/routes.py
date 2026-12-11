@@ -629,7 +629,6 @@ const followPage=page=>{
 };
 const openSavedInResults=row=>{followPage('res');return showResults(row);};
 document.getElementById('quantResultsRefresh').onclick=()=>showResults();
-document.getElementById('quantCopilotOpen').onclick=gbOpenBuilderChat;
 return {
  bind(uid){
   if(uid===builderScope)return;

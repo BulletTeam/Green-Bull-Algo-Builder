@@ -50,6 +50,33 @@ class BuilderHistoryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             h.quant_lab_spot_inventory(SimpleNamespace(service="writer"),now=clock)
 
+    def test_market_chart_observations_keep_source_ohlc_and_known_volume(self):
+        from contextlib import nullcontext
+        from datetime import datetime, timezone
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        c=Mock()
+        pool=SimpleNamespace(service="reader",transaction=lambda:nullcontext(c))
+        clock=datetime(2026,12,10,4,0,30,tzinfo=timezone.utc)
+        at=(date(2026,12,10)-EPOCH).days*1440+569
+        c.execute.return_value.mappings.return_value.all.return_value=[
+            dict(instrument="N50",first_minute=at-1,samples=[
+                dict(minute=at-1,open="26000",high="26018",low="25990",close="26012",volume=None),
+                dict(minute=at,open="26012",high="26019",low="26004",close="26005",volume="32")])]
+        chosen=h.quant_lab_spot_inventory(pool,now=clock,include_ohlc=True)[0]
+        query,params=c.execute.call_args.args
+        self.assertIs(params["include_ohlc"],True)
+        self.assertIn("minute<:before",str(query))
+        self.assertIn("LIMIT 24",str(query))
+        self.assertFalse(chosen["live"])
+        self.assertEqual(chosen["last_observation"],{"at":"2026-12-10T09:29:00+05:30","close":"26005"})
+        self.assertEqual(chosen["recent_observations"][0],{"at":"2026-12-10T09:28:00+05:30",
+            "open":"26000","high":"26018","low":"25990","close":"26012","volume":None})
+        self.assertEqual(chosen["recent_observations"][1]["volume"],"32")
+        startup=h.quant_lab_spot_inventory(pool,now=clock)[0]
+        self.assertEqual(set(startup["recent_observations"][0]),{"at","close"})
+        self.assertIs(c.execute.call_args.args[1]["include_ohlc"],False)
+
     def test_market_breadth_uses_exact_source_dates_and_does_not_count_missing_as_flat(self):
         from contextlib import nullcontext
         from datetime import datetime, timezone

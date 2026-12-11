@@ -132,7 +132,7 @@ def _quant_scanner(browser, origin, alice, bob):
             menu.click()
             expect(menu).to_have_attribute("aria-expanded","true")
             expect(op.locator("#drawer #quantMenuClose")).to_be_focused()
-            expect(op.locator("#drawer #quantNav button")).to_have_count(18)
+            expect(op.locator("#drawer #quantNav button")).to_have_count(16)
             expect(op.locator("#quantNavInstrument")).to_have_count(0)
             expect(op.locator("#quantNavHome")).to_have_attribute("aria-current","page")
             assert op.locator("#quantNav").get_by_text("Admin",exact=True).count()==0
@@ -143,10 +143,10 @@ def _quant_scanner(browser, origin, alice, bob):
             op.locator("#drawer #quantNavResults").click()
             expect(op.locator("#drawer")).to_be_hidden()
             expect(op.locator("#t-res")).to_be_visible()
-            expect(op.locator("#gbQuickContext")).to_have_text("Backtest Results")
-            op.locator("#gbQuickTabs").get_by_role("button",name="Strategy Builder",exact=True).click()
+            expect(op.locator("#gbQuickContext")).to_have_text("Backtest Analytics")
+            op.locator("#gbQuickTabs").get_by_role("button",name="Strategy Studio",exact=True).click()
             expect(op.locator("#t-quant-builder")).to_be_visible()
-            expect(op.locator("#gbQuickContext")).to_have_text("Strategy Builder")
+            expect(op.locator("#gbQuickContext")).to_have_text("Strategy Studio")
             assert op.evaluate("document.documentElement.scrollWidth <= innerWidth")
             menu.click()
             op.locator("#drawer #quantNavSettings").click()
@@ -192,7 +192,7 @@ def _quant_scanner(browser, origin, alice, bob):
         original_viewport=p.viewport_size
         p.set_viewport_size({"width":1280,"height":844})
         expect(p.locator("#side #quantNav")).to_be_visible()
-        expect(p.locator("#side #quantNav button")).to_have_count(18)
+        expect(p.locator("#side #quantNav button")).to_have_count(16)
         expect(p.locator("#bnav")).to_be_hidden()
         assert p.locator("#side").bounding_box()["x"] < p.locator("main").bounding_box()["x"]
         expect(p.locator("#side")).to_have_css("top",str(p.locator("header.top").evaluate(
@@ -316,9 +316,10 @@ def _quant_scanner(browser, origin, alice, bob):
         expect(p.locator("#quantFundSymbol")).to_have_value("FIXTUREB")
         p.locator("#gbQuickTabs").get_by_role("button",name="FIXTUREB",exact=True).click()
         expect(p.locator("#t-fund")).to_be_hidden()
-        _open_quant_page(p,"AI")
-        expect(p.locator("#t-sai")).to_be_visible()
-        p.get_by_role("button",name="Open GB AI chat",exact=True).click()
+        expect(p.locator("#quantNavAI")).to_have_count(0)
+        expect(p.locator("#bnav [data-quant-bottom='sai']")).to_have_count(0)
+        expect(p.locator("#gbLauncher")).to_have_count(1)
+        p.locator("#gbLauncher").click()
         expect(p.locator("#gbPanel")).to_be_visible()
         assert p.locator("#gbPanel").evaluate("(d)=>d.closest('#t-quant-builder')===null")
         p.locator("#gbCommand").fill("research NSE:FIXTUREB")
@@ -422,8 +423,10 @@ def _quant_scanner(browser, origin, alice, bob):
             p.locator("#quantRunMode").select_option("live")
         assert rec.value.ok and rec.value.json()["live_orders_enabled"] is False
         expect(p.locator("#quantRunStatus")).to_contain_text("saved live checkpoints")
+        _open_quant_page(p,"Results")
+        expect(p.locator("#quantNavData")).to_have_count(0)
         with p.expect_response(lambda r:r.url==origin+"/api/workspace/quant-lab/startup") as archive:
-            _open_quant_page(p,"Data")
+            p.locator("#gbQuickTabs").get_by_role("button",name="Archive coverage",exact=True).click()
         assert archive.value.ok and archive.value.json()["manual_download_required"] is False
         expect(p.locator("#quantDataOverview")).to_contain_text("NIFTY 50")
         archived_choice=p.locator("#quantArchiveRevision").locator("option").filter(has_text=saved_strategy["snapshot_hash"][:8])

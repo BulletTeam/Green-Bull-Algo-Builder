@@ -92,10 +92,13 @@ class QuantLabHomeShellTests(unittest.TestCase):
         self.assertIn("No stored financial or shareholding facts for this instrument and date.",doc)
         self.assertNotIn("/api/mkt/financial",doc)
 
-    def test_data_manager_checks_canonical_archive_without_download_actions(self):
+    def test_archive_coverage_is_a_backtest_tool_not_a_primary_admin_menu(self):
         doc,_=quant_lab_preview_document()
-        for key in ("t-data","quantNavData","quantDataOverview","quantArchiveRevision","quantArchiveForm"):
+        for key in ("t-data","quantDataOverview","quantArchiveRevision","quantArchiveForm"):
             self.assertEqual(doc.count(f'id="{key}"'),1,key)
+        self.assertNotIn('id="quantNavData"',doc)
+        self.assertIn('["Data", "Archive coverage", "data"]',doc)
+        self.assertIn("res:['quant-builder','pre','mchart','paper','data']",doc)
         view=doc.split("const quantData=(()=>{",1)[1].split("function notificationSummary(",1)[0]
         self.assertIn("api('/api/workspace/backtest/coverage'",view)
         self.assertIn("api('/api/workspace/quant-lab/startup'",view)
@@ -136,8 +139,11 @@ class QuantLabHomeShellTests(unittest.TestCase):
         self.assertIn("gbStoredChartRsiDivergence(report,context,view,now)",doc)
         self.assertIn("!hush&&prefs.screen_context&&prefs.analysis",doc)
         self.assertIn("quantPopup.stop(true)",doc)
-        for key in ("t-sai","quantNavAI","gbPanel","gbLauncher","gbForm"):
+        for key in ("gbPanel","gbLauncher","gbForm"):
             self.assertEqual(doc.count(f'id="{key}"'),1,key)
+        self.assertNotIn('id="quantNavAI"',doc)
+        self.assertNotIn('id="t-sai"',doc)
+        self.assertNotIn("['sai','GB AI']",doc)
         self.assertIn("gbChatHints?.screen_context===true?quantCopilotContext():null",doc)
         self.assertIn("['stock','mchart'].includes(gbQuantPage)",doc)
         self.assertIn("scope.instrument===context?context:null",doc)
