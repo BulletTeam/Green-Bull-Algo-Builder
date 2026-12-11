@@ -101,6 +101,16 @@ class QuantLabHomeShellTests(unittest.TestCase):
         self.assertEqual(set(__import__("re").findall(r'/api/admin/[a-z-/]+',doc)),{"/api/admin/guardian"})
         self.assertNotIn("/api/workspace/brokers/connect",doc)
 
+    def test_portfolio_uses_existing_manual_records_and_watchlist(self):
+        from gb_backend.web.desk.markup import PORTFOLIO_HEADER, PORTFOLIO_MANUAL
+        doc,_=quant_lab_preview_document()
+        self.assertIn(PORTFOLIO_HEADER,doc)
+        self.assertIn(PORTFOLIO_MANUAL,doc)
+        for key in ("t-pf","holding","watch","watchlist","portfolioValuation"):
+            self.assertEqual(doc.count(f'id="{key}"'),1,key)
+        self.assertIn("afterPortfolioChange=()=>{quantHomeDirty=true;}",doc)
+        self.assertNotIn("/api/workspace/brokers/portfolio",doc)
+
     @unittest.skipUnless(shutil.which("node"),"Node required for Dashboard contract")
     def test_requires_current_session_and_real_archived_receipts(self):
         script=HOME_JS+r"""
