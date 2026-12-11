@@ -168,6 +168,22 @@ def _quant_scanner(browser, origin, alice, bob):
         assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
         p.locator("#quantNavInstrument").click()
         expect(p.locator("#quantSymbol")).to_have_value("FIXTUREB")
+        finance_path=origin+"/api/workspace/labs/financial-history"
+        with p.expect_response(lambda r:r.url==finance_path) as finance:
+            p.locator("#quantFundOpen").click()
+        assert finance.value.ok,finance.value.text()
+        evidence=finance.value.json()
+        assert finance.value.request.header_value("x-gb-principal")==alice_uid
+        assert finance.value.request.post_data_json=={"member":{"exchange":"NSE","symbol":"FIXTUREB","weight":"1"}}
+        assert evidence["snapshot_atomic"] is True and evidence["live"] is False and evidence["execution_eligible"] is False
+        expect(p.locator("#t-fund")).to_be_visible()
+        expect(p.locator("#quantFundStatus")).to_contain_text("NSE FIXTUREB")
+        expect(p.locator("#quantFundEvidence")).to_contain_text(evidence["evidence_sha256"])
+        if not evidence["report"]["events"]:
+            expect(p.locator("#quantFundEvidence")).to_contain_text("No stored financial or shareholding facts")
+        assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        p.locator("#quantNavInstrument").click()
+        expect(p.locator("#t-fund")).to_be_hidden()
         research_path=origin+"/api/workspace/research"
         for control,frame in (("#quantSwingOpen","daily"),("#quantLongOpen","weekly")):
             with p.expect_response(lambda r:r.url==research_path) as report:

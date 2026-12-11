@@ -430,14 +430,108 @@ const quantResearch=(()=>{
  const deskQuickGo=id=>{if(id==='advancedScreener')showQuantPage('scan',true);};
 """ + ANALYSIS_JS + SCAN_JS + r"""
 
+ let fundRevision=0,fundAbort=null;
+ const fundForm=$('quantFundForm'), fundStatus=$('quantFundStatus'), fundEvidence=$('quantFundEvidence');
+ function resetFund(clearSelection=false){
+  fundRevision++;fundAbort?.abort();fundAbort=null;fundStatus.textContent='';fundEvidence.replaceChildren();
+  if(clearSelection)fundForm.reset();
+ }
+ const financialGroups=[
+  ['Valuation',['info']],['Income statement',['income_stmt','quarterly_income_stmt']],
+  ['Balance sheet',['balance_sheet','quarterly_balance_sheet']],['Cash flow',['cashflow','quarterly_cashflow']],
+  ['Shareholding',['ownership']]
+ ];
+ function renderFinancialHistory(receipt){
+  const report=receipt.report, latest=new Map(), sequence=[];
+  for(const event of report.events){
+   if(event.kind!=='acquisition')continue;
+   if(!Array.isArray(event.references))throw Error('Invalid stored fact list');
+   for(const f of event.references){
+    if(!f||typeof f.metric!=='string'||typeof f.dataset!=='string'||typeof f.source!=='string'||
+       typeof f.period!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(f.period)||
+       !Number.isFinite(Date.parse(f.observed_at))||typeof f.value!=='string'||
+       typeof f.version!=='string'||!/^[a-f0-9]{64}$/.test(f.version))throw Error('Invalid stored fact');
+    const key=[f.dataset,f.metric,f.source,f.unit].join('\u0000'), prev=latest.get(key);
+    if(!prev||f.period>prev.period||(f.period===prev.period&&Date.parse(f.observed_at)>Date.parse(prev.observed_at)))latest.set(key,f);
+    sequence.push(f);
+   }
+  }
+  const info=node('div','');info.className='card';
+  info.append(node('h3',receipt.exchange+':'+receipt.symbol),node('p','ISIN: '+(receipt.instrument.isin??'Unavailable')),
+   node('p','Evidence cutoff: '+(receipt.through_day??'Latest stored')+' · snapshot '+receipt.evidence_sha256));
+  fundEvidence.append(info);
+  if(!sequence.length){fundEvidence.append(node('p','No stored financial or shareholding facts for this instrument and date.'));return;}
+  for(const [title,datasets] of financialGroups){
+   const panel=node('section','');panel.className='card';panel.append(node('h3',title));
+   const latestRows=[...latest.values()].filter(f=>datasets.includes(f.dataset))
+    .sort((a,b)=>a.dataset.localeCompare(b.dataset)||a.metric.localeCompare(b.metric));
+   if(!latestRows.length)panel.append(node('p','No stored facts for this section.'));
+   const headers=['Dataset','Metric','Value','Unit','Period end','Published date','Acquired at','Source'];
+   const row=f=>[f.dataset,f.metric,f.value,f.unit,f.period,f.published_day,f.observed_at,f.source];
+   labTable(panel,headers,latestRows.map(row));
+   const history=sequence.filter(f=>datasets.includes(f.dataset))
+    .sort((a,b)=>b.period.localeCompare(a.period)||Date.parse(b.observed_at)-Date.parse(a.observed_at));
+   if(history.length){
+    const extra=node('details','');extra.append(node('summary','Stored history · '+history.length+' observations'));
+    extra.addEventListener('toggle',()=>{
+     if(!extra.open||extra.childElementCount!==1)return;
+     // Bound DOM size while retaining every returned observation via pages.
+     const pageSize=32,list=node('div',''),nav=node('div',''),label=node('span','');
+     const prev=node('button','Previous'),next=node('button','Next'); prev.type=next.type='button';
+     let index=0;const draw=()=>{
+      const start=index*pageSize;list.replaceChildren();
+      labTable(list,headers,history.slice(start,start+pageSize).map(row));
+      label.textContent=' '+(start+1)+'–'+Math.min(start+pageSize,history.length)+' of '+history.length+' ';
+      prev.disabled=index===0;next.disabled=start+pageSize>=history.length;
+     };
+     prev.onclick=()=>{if(index){index--;draw();}};
+     next.onclick=()=>{if((index+1)*pageSize<history.length){index++;draw();}};
+     nav.append(prev,label,next);extra.append(nav,list);draw();
+    });
+    panel.append(extra);
+   }
+   fundEvidence.append(panel);
+  }
+  const evidence=node('details','');evidence.className='card';
+  evidence.append(node('summary','Valuation bands and evidence limits'),node('p',report.method),
+   node('p',receipt.truncated.length?receipt.truncated.length+' metrics have more stored revisions than this report includes.':'No returned metric exceeded the per-metric history limit.'));
+  labTable(evidence,['Ratio','Positive sample','Lower quartile','Median','Upper quartile','Evidence limit'],
+   report.bands.map(b=>[b.metric,b.positive_observations,b.low,b.median,b.high,b.reason??'Comparable sample']));
+  fundEvidence.append(evidence);
+ }
+ fundForm.oninput=()=>resetFund();
+ fundForm.onsubmit=async event=>{
+  event.preventDefault();resetFund();
+  const symbol=$('quantFundSymbol').value.trim().toUpperCase(), exchange=$('quantFundExchange').value,
+        day=$('quantFundDay').value||null;
+  if(!/^[A-Z0-9][A-Z0-9&._-]{0,39}$/.test(symbol)||!['NSE','BSE'].includes(exchange)){
+   fundStatus.textContent='Enter the exact catalog symbol.';return;
+  }
+  const rev=fundRevision,abort=new AbortController();fundAbort=abort;
+  fundStatus.textContent='Reading stored financial evidence…';
+  try{
+   const data=await api('/api/workspace/labs/financial-history',
+    {member:{exchange,symbol,weight:'1'},...(day?{through_day:day}:{})},abort.signal);
+   if(rev!==fundRevision)return;
+   if(data.symbol!==symbol||data.exchange!==exchange||data.through_day!==day||data.snapshot_atomic!==true||data.live!==false||data.execution_eligible!==false||
+      !data.instrument?.id||!/^[a-f0-9]{64}$/.test(data.evidence_sha256??'')||
+      !Array.isArray(data.truncated)||!Array.isArray(data.report?.events)||!Array.isArray(data.report?.bands))
+    throw Error('Invalid saved instrument evidence');
+   renderFinancialHistory(data);fundStatus.textContent='Stored financial evidence · '+exchange+' '+symbol;
+  }catch(error){
+   if(rev===fundRevision){fundEvidence.replaceChildren();fundStatus.textContent=error.message==='not_found'
+    ?'Instrument not found in this exchange catalog.':'Stored financial evidence unavailable: '+error.message;}
+  }finally{if(rev===fundRevision)fundAbort=null;}
+ };
  return {
-  enable(uid){if(!uid||uid!==principal){epoch++;clearLab(true);
+  enable(uid){if(!uid||uid!==principal){epoch++;clearLab(true);resetFund(true);
     $('labDetailTitle').textContent='';$('labDetailBody').replaceChildren();
    }
    principal=uid;},
-  suspend(){if($('labDetail').open)$('labDetail').close();},
+  suspend(){resetFund(true);if($('labDetail').open)$('labDetail').close();},
   show(page){
    $('workspace').hidden=page!=='scan';
+   if(page!=='fund'&&fundAbort)resetFund();
    if($('labDetail').open)$('labDetail').close();
   },
   analyze({symbol,exchange},frame){
@@ -445,11 +539,14 @@ const quantResearch=(()=>{
    $('labSymbol').value=symbol;$('labTimeframe').value=frame;labWindowControls();
    $('labForm').requestSubmit();
   },
+  fundamentals(item){
+   if(item){resetFund(true);$('quantFundSymbol').value=item.symbol;$('quantFundExchange').value=item.exchange;fundForm.requestSubmit();}
+  },
   resetSetupScan,refresh:refreshScanLibrary
  };
 })();
 const quantPageIds=Object.freeze({home:'Home',scan:'Scan',stock:'Instrument',mchart:'Chart',
- 'quant-labs':'Labs','quant-analysis':'Analysis','quant-builder':'Builder',res:'Results',pre:'Library',paper:'Paper',profile:'Profile',settings:'Settings',pf:'Portfolio'});
+ 'quant-labs':'Labs','quant-analysis':'Analysis','quant-builder':'Builder',res:'Results',pre:'Library',paper:'Paper',profile:'Profile',settings:'Settings',pf:'Portfolio',fund:'Fundamentals'});
 const quantLibrary=(()=>{
  const $=id=>document.getElementById(id),node=(tag,t)=>h(tag,{},t),api=quantSession.request;
  let epoch=0,owner=null;
@@ -504,7 +601,7 @@ function clearQuantChart(){
 }
 function clearQuantInstrument(clearSelection=true){
  ++quantInstrumentRev;quantInstrumentReport=null;clearQuantChart();
- for(const id of ['quantChartOpen','quantSwingOpen','quantLongOpen'])$('#'+id).disabled=true;$('#quantInstrumentData').replaceChildren();
+ for(const id of ['quantChartOpen','quantSwingOpen','quantLongOpen','quantFundOpen'])$('#'+id).disabled=true;$('#quantInstrumentData').replaceChildren();
  $('#quantInstrumentStatus').textContent='';$('#quantChartStatus').textContent='';
  if(clearSelection){$('#quantSymbol').value='';$('#quantExchange').value='NSE';}
 }
@@ -540,6 +637,7 @@ async function loadQuantInstrument(selection){
      !Array.isArray(data.bars)||typeof data.status!=='string')throw Error('Invalid stored instrument evidence');
   const last=data.bars.at(-1),host=$('#quantInstrumentData');
   status.textContent=selection.exchange+' · '+selection.symbol+' · '+data.bars.length+' stored daily observations';
+  if(data.instrument?.id)$('#quantFundOpen').disabled=false;
   if(!last||!data.instrument?.id){
    host.replaceChildren(gbUIState('unavailable','No exact catalog identity or daily observations were found.'));
    return;
@@ -595,6 +693,11 @@ $('#quantNavPaper').onclick=()=>showQuantPage('paper');
 $('#quantNavProfile').onclick=()=>showQuantPage('profile');
 $('#quantNavSettings').onclick=()=>showQuantPage('settings');
 $('#quantNavPortfolio').onclick=()=>showQuantPage('pf');
+$('#quantNavFundamentals').onclick=()=>showQuantPage('fund');
+$('#quantFundOpen').onclick=()=>{
+ const symbol=$('#quantSymbol').value.toUpperCase().trim(),exchange=$('#quantExchange').value;
+ showQuantPage('fund');quantResearch.fundamentals({symbol,exchange});
+};
 $('#quantNavInstrument').onclick=()=>showQuantPage('stock');
 $('#quantNavChart').onclick=openQuantChart;
 let authAttempt=0,authBusy=false,mustSignIn=false,logoutUnconfirmed=false;
@@ -739,7 +842,11 @@ def quant_lab_preview_document():
 #t-scan table{border-collapse:collapse}#t-scan :is(td,th){border-bottom:1px solid #375544;padding:.35rem;text-align:left}
 #t-scan .evidence-scroll{overflow:auto;max-width:100%}
 #quantInstrumentForm{display:flex;flex-wrap:wrap;gap:.5rem;align-items:end}
-#t-stock,#t-mchart,#quantChartPlot{min-width:0;max-width:100%}
+#t-stock,#t-mchart,#quantChartPlot,#t-fund{min-width:0;max-width:100%}
+#quantFundForm{display:flex;flex-wrap:wrap;gap:.55rem;align-items:end}
+#t-fund .evidence-scroll{overflow:auto;max-height:22rem}
+#t-fund :is(td,th){padding:.32rem;text-align:left;border-bottom:1px solid #375544}
+#quantFundEvidence{overflow-wrap:anywhere}
 #t-paper #quantRunMarks{max-width:100%;overflow:auto}
 #t-paper #quantRunMarks :is(td,th){padding:.36rem;border-bottom:1px solid #375544;text-align:left}
 #t-pre #deskLibrary{min-width:0;max-width:100%;overflow-wrap:anywhere}
@@ -768,7 +875,8 @@ def quant_lab_preview_document():
          '<button class="btn" id="quantNavPaper" type="button">Paper / Live</button>'
          '<button class="btn" id="quantNavProfile" type="button">Profile</button>'
          '<button class="btn" id="quantNavSettings" type="button">Settings</button>'
-         '<button class="btn" id="quantNavPortfolio" type="button">Portfolio</button></nav>')
+         '<button class="btn" id="quantNavPortfolio" type="button">Portfolio</button>'
+         '<button class="btn" id="quantNavFundamentals" type="button">Fundamentals</button></nav>')
     auth=DESK_AUTH_HTML.replace('<section id="auth"', '<section id="auth" class="card" hidden', 1)
     auth=auth.replace('<h2 id="deskSignInTitle">Sign in</h2>',
         '<h2 id="deskSignInTitle">Sign in</h2><p id="quantAuthNotice" role="status"></p>',1)
@@ -787,6 +895,7 @@ def quant_lab_preview_document():
         '<button class="btn" type="submit">Open instrument</button></form>'
         '<p id="quantInstrumentStatus" role="status"></p><div id="quantInstrumentData"></div>'
          '<button class="btn" id="quantChartOpen" type="button" disabled>Open stored Advanced Chart</button>'
+        '<button class="btn" id="quantFundOpen" type="button" disabled>Open Fundamentals</button>'
         '<section class="card" aria-label="Instrument AI analysis"><h3>Instrument AI Analysis</h3>'
         '<p>Inspect stored engine evidence; no live signal or trade recommendation.</p>'
         '<button class="btn" id="quantSwingOpen" type="button" disabled>Swing evidence</button>'
@@ -821,6 +930,17 @@ def quant_lab_preview_document():
         raise RuntimeError("Original Portfolio slot changed")
     template=template.replace(slot,'<section id="t-pf" aria-label="Portfolio" hidden>'
         '<h2>Portfolio</h2><p id="quantPortfolioNotice" role="status"></p>'+PORTFOLIO_HEADER+PORTFOLIO_MANUAL+'</section>',1)
+    fund='<section id="t-fund" hidden></section>'
+    if template.count(fund)!=1:
+        raise RuntimeError("Original Fundamentals slot changed")
+    template=template.replace(fund,'<section id="t-fund" aria-label="Fundamentals" hidden>'
+        '<h2>Fundamentals</h2><p>Stored financial statements, valuation observations and shareholding filings.</p>'
+        '<form id="quantFundForm" class="card">'
+        '<label>Exchange <select id="quantFundExchange"><option>NSE</option><option>BSE</option></select></label>'
+        '<label>Catalog symbol <input id="quantFundSymbol" maxlength="40" required></label>'
+        '<label>Evidence cutoff (optional IST date) <input id="quantFundDay" type="date"></label>'
+        '<button class="btn" type="submit">Read financial evidence</button></form>'
+        '<p id="quantFundStatus" role="status"></p><div id="quantFundEvidence"></div></section>',1)
     native_results='<section id="t-res" hidden><div class="note">এখনও কোনো রান হয়নি। নিচে ▶ Run চাপুন।</div></section>'
     native_footer='<div class="bar"><button class="btn p" id="run">▶ Run</button><div id="status">প্রস্তুত</div></div>'
     if any(template.count(slot)!=1 for slot in (native_build,native_results,native_footer)):

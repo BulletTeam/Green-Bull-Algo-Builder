@@ -61,6 +61,16 @@ class QuantLabHomeShellTests(unittest.TestCase):
         self.assertNotIn("options/history",allowlist)
         self.assertNotIn("orders",allowlist)
 
+    def test_fundamentals_uses_existing_native_view_and_atomic_archive(self):
+        doc,_=quant_lab_preview_document()
+        for key in ("t-fund","quantFundForm","quantFundEvidence","quantNavFundamentals","quantFundOpen"):
+            self.assertEqual(doc.count(f'id="{key}"'),1,key)
+        self.assertIn("api('/api/workspace/labs/financial-history'",doc)
+        self.assertIn("data.snapshot_atomic!==true||data.live!==false||data.execution_eligible!==false",doc)
+        self.assertIn("resetFund(true);if($('labDetail').open)",doc)
+        self.assertIn("No stored financial or shareholding facts for this instrument and date.",doc)
+        self.assertNotIn("/api/mkt/financial",doc)
+
     def test_embeds_existing_native_editor_and_exact_results_ui(self):
         from gb_backend.web.desk.routes import BUILDER_CONTENT
         doc,_=quant_lab_preview_document()
