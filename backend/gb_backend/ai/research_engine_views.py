@@ -63,6 +63,7 @@ def project(report):
                     ratios=report["advanced_evidence"]["financial_ratios"],
                     coverage={k:len(v) for k,v in financial_groups.items()},
                     method="Reported facts retain independent period, unit, acquisition and publication. Missing filing dates and units are not inferred."),
-                volume=volume,cycle=report["time"],regime=dict(report["volatility"], return_distribution=report["advanced_evidence"]["distribution"]),fusion=report["fusion"],
+                volume=volume,cycle=report["time"],regime=report["volatility"],fusion=report["fusion"],
+                return_distribution=report["advanced_evidence"]["distribution"],
                 live=False,execution_eligible=False)
     return dict(result,evidence_sha256=canonical(result)[1])

@@ -115,9 +115,9 @@ function renderCycleEvidence(host,c){
   labTable(host,['Calendar days','Observed intervals'],c.interval_durations.map(x=>[x.calendar_days,x.count]));
  }
 }
-function renderRegimeEvidence(host,r){
+function renderRegimeEvidence(host,r,returnDistribution){
  if(r.method)host.append(node('p',r.method));
- dockReturnFrequency(host,r.return_distribution);
+ dockReturnFrequency(host,returnDistribution);
  engineScalars(host,r);if(r.risk)engineDetails(host,'Observed range, bands and drawdown',part=>{
   const risk=r.risk;
   const extended=['current_drawdown_pct','current_underwater_observations','longest_underwater_observations',
@@ -228,7 +228,7 @@ function dockEngineView(host,tool,receipt){
  }
  if(tool==='participation_engine'){engineScalars(out,r.volume);labTable(out,['Close-price bin lower','Upper','Observed volume','Known','Missing'],r.volume.profile.map(b=>[b.lower,b.upper,b.volume,b.known,b.missing]));renderParticipationEvidence(out,r.volume);}
  if(tool==='cycle_engine')renderCycleEvidence(out,r.cycle);
- if(tool==='regime_engine')renderRegimeEvidence(out,r.regime);
+ if(tool==='regime_engine')renderRegimeEvidence(out,r.regime,r.return_distribution);
  if(tool==='research_fusion'){engineScalars(out,r.fusion.evidence);engineScalars(out,r.fusion);renderFusionEvidence(out,r.fusion);out.append(node('p','Descriptive research only; missing evidence is not a neutral score.'));}
  out.append(dockButton('Export engine evidence',()=>dockDownload('greenbull-engine-evidence.json',JSON.stringify(r,null,2))));
  };pick.onchange=render;render();

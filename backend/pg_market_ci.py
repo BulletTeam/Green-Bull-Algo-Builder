@@ -301,6 +301,7 @@ def exercise_market(pools,root):
         assert projected["financial"]["analysis"]==lab_data["fundamental_evidence"]
         assert projected["cycle"]==lab_data["time"] and projected["regime"]==lab_data["volatility"]
         assert projected["fusion"]==lab_data["fusion"]
+        assert projected["return_distribution"]==lab_data["advanced_evidence"]["distribution"]
         print("DEEP RESEARCH ENGINES PASS: extended canonical history, thirty channels, financial periods, participation, cycle, regime, fusion and evidence digest",flush=True)
         # Same canonical reader, no login/token or user-private records needed
         # for the server's public stored-market sweep.
