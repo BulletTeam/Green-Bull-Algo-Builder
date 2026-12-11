@@ -142,6 +142,14 @@ def update_spot(code,since=None):
         return ("PostgreSQL %s: %d observed bars in %d attempted windows; next: %s; coverage not certified" %
                 (r['source'],r['observations'],r['windows'],r['next_day'] or 'incremental/repair'))
 
+
+def recover_current_minutes(pool, *, guard=lambda:None, clock=lambda:dt.datetime.now(dt.timezone.utc)):
+    """Use the canonical repair queue and current-day provider endpoint."""
+    from gap_recovery import recover_live_once
+    from options import fetch_current_option_minutes
+    return recover_live_once(pool,'upstox',upstox.fetch_intraday_1m,option_fetch=fetch_current_option_minutes,guard=guard,clock=clock)
+
+
 def main():
     args = sys.argv[1:]
     since = None
