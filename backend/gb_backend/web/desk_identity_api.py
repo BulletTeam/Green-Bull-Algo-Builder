@@ -24,6 +24,7 @@ COOKIE = '__Host-gb_session'
 MAX_BODY = 8192
 STRATEGY_SAVE = '/api/workspace/strategies/save'
 QUANT_STARTUP = '/api/workspace/quant-lab/startup'
+QUANT_PORTFOLIO_PREVIEW = '/api/workspace/quant-lab/portfolio-preview'
 QUANT_VIEW_STATE = '/api/workspace/quant-lab/view-state'
 QUANT_MARKET = '/api/workspace/quant-lab/market-intelligence'
 QUANT_WARM = '/api/workspace/quant-lab/preload'
@@ -149,7 +150,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
     # A bounded, anonymous in-process aggregate. Persist neither user identity
     # nor instrument in samples. The short-lived rate bucket is not reported.
     warm_slots=asyncio.Semaphore(2)
-    warm_samples={k:deque(maxlen=128) for k in ("instrument","chart","builder")}
+    warm_samples={k:deque(maxlen=128) for k in ("instrument","chart","builder","portfolio")}
     warm_budget={}
     enroll_slots=asyncio.Semaphore(2)
     enroll_budget={}
@@ -482,13 +483,13 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
 
     async def warm_inputs(body,token,expected):
         surface=body.get("surface")
-        if surface not in ("instrument","chart","builder") or set(body)!={"surface","selection"}:
+        if surface not in ("instrument","chart","builder","portfolio") or set(body)!={"surface","selection"}:
             return response({"error":"invalid_request"},400)
         me=await run_in_threadpool(auth.me,token)
         if not expected or expected!=me["uid"]:
             return response({"error":"profile_session_changed"},409)
         selection=body["selection"]
-        if surface=="builder":
+        if surface in ("builder","portfolio"):
             if selection is not None:return response({"error":"invalid_request"},400)
         elif surface=="chart":
             if selection!={"exchange":"INDEX","symbol":"N50"}:
@@ -520,6 +521,11 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
                     data=await run_in_threadpool(auth.workspace_research,token,
                         dict(selection,timeframe="intraday",window=5,view="terminal"))
                     outcome="ready" if data.get("chart_minutes") and data.get("live") is False else "unavailable"
+                elif surface=="portfolio":
+                    method=getattr(auth,"portfolio_preview",None)
+                    if not callable(method):return response({"error":"portfolio_preview_unavailable"},503)
+                    data=await run_in_threadpool(method,token)
+                    outcome="ready" if isinstance(data.get("items"),list) else "unavailable"
                 else:
                     data=await run_in_threadpool(auth.strategy_library,token)
                     outcome="ready" if isinstance(data.get("items"),list) else "unavailable"
@@ -583,6 +589,11 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
                     if expected is not None and expected!=adm["uid"]:
                         return response({"error":"profile_session_changed"},409)
                     return response(warm_health())
+                if path==QUANT_PORTFOLIO_PREVIEW and quant_test_build:
+                    me=await run_in_threadpool(auth.me,token)
+                    if not expected or expected!=me["uid"]:
+                        return response({"error":"profile_session_changed"},409)
+                    return response(await run_in_threadpool(auth.portfolio_preview,token))
                 if path == QUANT_MARKET:
                     await run_in_threadpool(auth.me,token)
                     reader=getattr(auth,'market_reader',None)
@@ -700,7 +711,8 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
                 # before entering their owner-scoped DB check and bounded I/O.
                 if broker_portfolio_slots.locked():return response({'error':'rate_limited'},429)
                 async with broker_portfolio_slots:
-                    report=await run_in_threadpool(auth.broker_portfolio,token,{'account_ids':canonical})
+                    args={"retain_verified_report":True} if quant_test_build and callable(getattr(auth,"portfolio_preview",None)) else {}
+                    report=await run_in_threadpool(auth.broker_portfolio,token,{'account_ids':canonical},**args)
                 return response(report)
             if chart_stream_enabled and path==chart_stream_path:
                 if set(body)!={'id'}:return response({'error':'invalid_request'},400)
@@ -816,6 +828,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
     if quant_test_build:
         routes.extend([Route('/quant-lab',quant_browser_test,methods=['GET']),
                        Route(QUANT_VIEW_STATE,dispatch,methods=['POST']),
+                       Route(QUANT_PORTFOLIO_PREVIEW,dispatch,methods=['GET']),
                        Route(QUANT_WARM,dispatch,methods=['POST']),Route(QUANT_WARM_HEALTH,dispatch,methods=['GET']),
                        Route(OWNER_ACCESS,dispatch,methods=['GET','POST'])])
     routes += [Route(p,dispatch,methods=['GET']) for p in feature_get]
