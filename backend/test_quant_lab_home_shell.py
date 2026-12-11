@@ -81,6 +81,16 @@ class QuantLabHomeShellTests(unittest.TestCase):
         self.assertIn("quantBuilder.openSavedInResults(row)",doc)
         self.assertIn("quantBuilder.openSavedInBuilder(row)",doc)
 
+    def test_paper_live_share_one_protected_review_page_without_order_routes(self):
+        doc,_=quant_lab_preview_document()
+        self.assertEqual(doc.count('id="t-paper"'),1)
+        self.assertIn("quantPaper.fromLibrary(row)",doc)
+        allowlist=doc.split("const postOperations=new Set([",1)[1].split("]);",1)[0]
+        self.assertIn("'trading/chart'",allowlist)
+        self.assertIn("'strategies/review'",allowlist)
+        for operation in ("trading/start","trading/live-start","trading/stop","trading/reconcile","trading/history"):
+            self.assertNotIn(operation,allowlist)
+
     @unittest.skipUnless(shutil.which("node"),"Node required for Dashboard contract")
     def test_requires_current_session_and_real_archived_receipts(self):
         script=HOME_JS+r"""
