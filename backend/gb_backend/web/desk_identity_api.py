@@ -441,7 +441,8 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
                          '/api/workspace/backtest/coverage','/api/workspace/backtest/saved','/api/workspace/backtest/payoff',
                          '/api/workspace/gb-ai/command','/api/admin/guardian'}
                 or path.startswith(('/api/workspace/scans/','/api/workspace/labs/','/api/workspace/research/',
-                                    '/api/workspace/strategies/','/api/workspace/holdings/','/api/workspace/watchlist/'))) or
+                                    '/api/workspace/strategies/','/api/workspace/holdings/','/api/workspace/watchlist/',
+                                    '/api/workspace/notifications/'))) or
                 request.method=='POST' and path in desk_ai and desk_ai[path] in {'popup-settings','popup-settings-save'})
             if operational and account_bound and expected is not None:
                 actual=await run_in_threadpool(auth.me,token)

@@ -283,6 +283,26 @@ def _quant_scanner(browser, origin, alice, bob):
         assert verified.value.json()["snapshot_hash"]==saved_strategy["snapshot_hash"]
         expect(p.locator("#quantArchiveResult")).to_contain_text("Coverage only")
         assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        inbox_path=origin+"/api/workspace/notifications/"
+        with p.expect_response(lambda r:r.url==inbox_path+"list") as inbox:
+            p.locator("#quantNavAlerts").click()
+        assert inbox.value.ok and inbox.value.request.header_value("x-gb-principal")==alice_uid
+        expect(p.locator("#t-alerts")).to_be_visible()
+        notice=inbox.value.json()
+        if notice["items"]:
+            item=notice["items"][0]
+            saved_notice=p.locator("#quantNoticeRows article").first
+            expect(saved_notice).to_contain_text(item["message"])
+            should_read=item["read_at"] is None
+            with p.expect_response(lambda r:r.url==inbox_path+"mark") as mark_notice:
+                saved_notice.get_by_role("button",name="Mark read" if should_read else "Mark unread",exact=True).click()
+            assert mark_notice.value.ok,mark_notice.value.text()
+            assert mark_notice.value.json()["event_id"]==item["event_id"]
+            assert bool(mark_notice.value.json()["read_at"]) is should_read
+            assert bob.request.post(inbox_path+"mark",headers={"Origin":origin,"X-GB-Principal":alice_uid},
+                data={"event_id":item["event_id"],"read":True}).status==409
+        else:
+            expect(p.locator("#quantNoticeStatus")).to_have_text("No recorded notifications")
         assert not [r for r in requests if r.endswith(("/trading/live-start","/trading/start","/trading/reconcile"))]
         p.locator("#quantNavBuilder").click()
         p.locator("#builderName").fill("Local draft edit")
