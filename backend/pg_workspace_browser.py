@@ -960,7 +960,7 @@ def exercise_candle_geometry(browser):
           chart.update(fixture(121,{token:'fixture-b'}));chart.update(fixture(124,{token:'fixture-b'}));ck(chart.liveMotion,'dispose setup');
           await wait(2);chart.dispose();ck(!chart.liveMotion&&!chart.liveMotionFrame&&!host.children.length,'disposal leaked motion/DOM');
           const stored=new DeskCandleChart(host);
-          stored.updateStoredMinutes({exchange:'INDEX',timeframe:'intraday',symbol:'fixture',source:'local_fixture',
+          stored.updateStoredMinutes({exchange:'INDEX',timeframe:'intraday',symbol:'N50',source:'legacy_gb_spot',
              live:false,execution_eligible:false,chart_minutes:closed});
           stored.startReplay();stored.moveReplay(2);
           ck(stored.replayAt===2&&!stored.liveMotion&&!stored.liveGeometry,'stored replay animated a candle');
@@ -3063,7 +3063,7 @@ def exercise_browser(pools,directory,root):
             page.locator("#chartFixture").get_by_role("button",name="←",exact=True).click()
             expect(page.locator("#chartFixture [data-candle]")).to_have_count(46)
             page.evaluate("""()=>{const c=$('chartFixture').fixtureChart,t=Date.UTC(2026,11,4,3,45);
-              c.updateStoredMinutes({exchange:'INDEX',symbol:'N50',source:'fixture',timeframe:'intraday',live:false,execution_eligible:false,chart_minutes:[
+              c.updateStoredMinutes({exchange:'INDEX',symbol:'N50',source:'upstox_spot',timeframe:'intraday',live:false,execution_eligible:false,chart_minutes:[
                 {start_ms:t,open:'100',high:'102',low:'99',close:'101',volume:'9007199254740993',session_start_ms:t,session_end_ms:t+120000,calendar_known:true},
                 {start_ms:t+60000,open:'101',high:'105',low:'100',close:'104',volume:'2',session_start_ms:t,session_end_ms:t+120000,calendar_known:true},
                 {start_ms:t+600000,open:'110',high:'112',low:'109',close:'111',volume:null,session_start_ms:t+600000,session_end_ms:t+720000,calendar_known:true}]});
