@@ -3192,7 +3192,7 @@ body.quant-compact-nav #t-profile .qp-fields{grid-template-columns:minmax(0,1fr)
     if template.count(slot)!=1:
         raise RuntimeError("Original Portfolio slot changed")
     template=template.replace(slot,'<section id="t-pf" aria-label="Portfolio" hidden>'
-        '<h2>Portfolio</h2><p id="quantPortfolioNotice" role="status"></p>'+BROKER_PORTFOLIO_HTML+'<div id="quantManualPortfolio" hidden>'+PORTFOLIO_HEADER+PORTFOLIO_MANUAL+'</div></section>',1)
+        '<p id="quantPortfolioNotice" role="status"></p>'+BROKER_PORTFOLIO_HTML+'<div id="quantManualPortfolio" hidden>'+PORTFOLIO_HEADER+PORTFOLIO_MANUAL+'</div></section>',1)
     analytics='<section id="t-pfa" hidden></section>'
     if template.count(analytics)!=1:
         raise RuntimeError("Original Portfolio Analytics slot changed")

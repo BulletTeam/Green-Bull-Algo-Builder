@@ -89,6 +89,7 @@ const quantBrokerAnalytics=(()=>{
  function clear(){current.clear();host?.replaceChildren();}
  document.addEventListener('visibilitychange',()=>{if(document.hidden){clear();paint();}});
  return {
+  project,
   bind(owner){if(!owner||principal!==owner){principal=owner;clear();paint();}},
   show(value){page=value;if(page!=='pfa'){host?.remove();host=null;}else paint();},
   forget(owner,id){if(owner===principal&&current.delete(id))paint();},
