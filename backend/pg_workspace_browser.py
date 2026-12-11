@@ -118,10 +118,16 @@ def _quant_scanner(browser, origin, alice, bob):
                 op.locator("#quantAdmin > summary").click()
             assert health.value.ok and health.value.request.header_value("x-gb-principal")==login.json()["uid"]
             expect(op.locator("#quantAdminStatus")).to_contain_text("Observer:")
+            expect(op.locator("#quantAdminScore")).to_contain_text("This signed-in account only.")
+            expect(op.locator("#quantAdminScore")).to_contain_text("not AI prediction accuracy")
+            owner_score=ops.request.get(origin+"/api/workspace/gb-ai/scorecard",headers={"X-GB-Principal":login.json()["uid"]})
+            assert owner_score.ok and owner_score.json()["scope"]=="latest_100_saved"
+            assert ops.request.get(origin+"/api/workspace/gb-ai/scorecard",headers={"X-GB-Principal":alice_uid}).status==409
             with op.expect_response(lambda r:r.url==origin+"/api/admin/users") as members:
                 op.locator("#quantTab-users").click()
             assert members.value.ok and members.value.request.header_value("x-gb-principal")==login.json()["uid"]
             expect(op.locator("#quantAdminUsers")).to_contain_text("alice")
+            expect(op.locator("#quantAdminScore")).to_be_empty()
             expect(op.locator("#quantInviteForm")).to_be_visible()
             with op.expect_response(lambda r:r.url==origin+"/api/admin/data-center") as archive:
                 op.locator("#quantTab-data").click()

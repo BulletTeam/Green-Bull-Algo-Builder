@@ -194,6 +194,16 @@ assert.throws(()=>planLibraryLegCopy(current,bad),/quantity/);
         self.assertIn("api('/api/workspace/routing',{...body,data_mode:'own',revision:rev}",doc)
         self.assertNotIn("/api/workspace/brokers/profile",doc)
 
+    def test_health_uses_own_saved_outcomes_without_claiming_prediction_accuracy(self):
+        doc,_=quant_lab_preview_document()
+        self.assertEqual(doc.count('id="quantAdminScore"'),1)
+        self.assertIn("api('/api/workspace/gb-ai/scorecard',undefined,q.signal)",doc)
+        self.assertIn("c.pending+c.completed!==c.saved",doc)
+        self.assertIn("data.point_in_time_verified!==false",doc)
+        self.assertIn("These outcomes are not AI prediction accuracy.",doc)
+        self.assertIn("This account’s saved outcome summary is unavailable.",doc)
+        self.assertIn("'quantAdminReports','quantAdminScore','quantAdminUsers'",doc)
+
     def test_portfolio_uses_existing_manual_records_and_watchlist(self):
         from gb_backend.web.desk.markup import PORTFOLIO_HEADER, PORTFOLIO_MANUAL
         doc,_=quant_lab_preview_document()

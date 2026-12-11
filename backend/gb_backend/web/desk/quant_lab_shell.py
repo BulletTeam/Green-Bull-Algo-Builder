@@ -383,7 +383,8 @@ SETTINGS_HTML = """
 <p>Observer results, not a trading or recovery control.</p>
 <button class="btn" id="quantAdminRefresh" type="button">Refresh recorded health</button>
 <p id="quantAdminStatus" role="status"></p><div id="quantAdminChecks"></div><div id="quantAdminIncidents"></div>
-<div id="quantAdminReports"></div></section>
+<div id="quantAdminReports"></div>
+<section id="quantAdminScore" aria-label="Saved GB AI outcomes"></section></section>
 <section id="quantAdmin-users" aria-label="Users" hidden><h3>Community Users</h3>
 <p id="quantUserStatus" role="status"></p><div id="quantAdminUsers"></div>
 <button class="btn" id="quantUserMore" type="button" hidden>More members</button>
@@ -421,7 +422,7 @@ const quantAccount=(()=>{
  let adminTab='health',adminReq=null,adminWriting=false,listedAfter=null,schedulerState=null;
  function adminReset(){
   adminReq?.abort();adminReq=null;adminWriting=false;adminRev++;listedAfter=null;schedulerState=null;
-  for(const id of ['quantAdminChecks','quantAdminIncidents','quantAdminStatus','quantAdminReports','quantAdminUsers',
+  for(const id of ['quantAdminChecks','quantAdminIncidents','quantAdminStatus','quantAdminReports','quantAdminScore','quantAdminUsers',
                    'quantUserStatus','quantInviteStatus','quantInviteCode','quantAdminDataStatus','quantSchedulerStatus'])
    $(id).replaceChildren();
   invite.reset();inviteButton.disabled=false;older.hidden=true;older.disabled=false;dataNew.disabled=false;
@@ -667,10 +668,46 @@ const quantAccount=(()=>{
   adminReset();$('quantAdmin').open=false;
   $('quantAdminRefresh').disabled=false;
  }
+ async function savedOutcomes(q){
+  const host=$('quantAdminScore');
+  host.replaceChildren(node('h4','Saved GB AI outcomes'),node('p','Reading this account’s scorecard…'));
+  try{
+   const data=await api('/api/workspace/gb-ai/scorecard',undefined,q.signal);
+   if(!q.active())return;
+   const c=data?.counts,limits=data?.limitations,decimal=v=>typeof v==='string'&&/^-?\d{1,12}\.\d{4}$/.test(v);
+   const names=['saved','pending','completed','active','cash','profitable_active','nonprofitable_active'];
+   if(data?.scope!=='latest_100_saved'||data.execution_eligible!==false||data.point_in_time_verified!==false||
+      typeof data.truncated!=='boolean'||typeof data.evaluated_at!=='string'||!Number.isFinite(Date.parse(data.evaluated_at))||
+      !c||!names.every(k=>Number.isInteger(c[k])&&c[k]>=0&&c[k]<=100)||
+      c.pending+c.completed!==c.saved||c.active+c.cash!==c.completed||
+      c.profitable_active+c.nonprofitable_active!==c.active||
+      (c.active?(!decimal(data.active_profit_rate_pct)||Number(data.active_profit_rate_pct)<0||
+        Number(data.active_profit_rate_pct)>100||Math.abs(Number(data.active_profit_rate_pct)-100*c.profitable_active/c.active)>0.000051)
+        :data.active_profit_rate_pct!==null)||
+      (c.completed?(!decimal(data.mean_rule_return_pct)||!decimal(data.mean_excess_return_pp))
+        :data.mean_rule_return_pct!==null||data.mean_excess_return_pp!==null)||
+      !Array.isArray(limits)||limits.length>8||!limits.every(v=>typeof v==='string'&&v.length<=250))
+    throw Error('Unexpected scorecard');
+   host.replaceChildren(node('h4','Saved GB AI outcomes'),
+    node('p','This signed-in account only. These outcomes are not AI prediction accuracy.'),
+    node('p',c.saved+' saved · '+c.completed+' evaluated · '+c.pending+' awaiting later observations'+
+     (data.truncated?' · limited to the latest 100':'')));
+   if(c.completed)host.append(node('p',c.active+' active periods · '+c.cash+' cash periods · '+data.mean_rule_return_pct+
+     '% mean rule return · '+data.mean_excess_return_pp+' percentage points vs benchmark'));
+   if(c.active)host.append(node('p',c.profitable_active+' of '+c.active+' active periods profitable ('+data.active_profit_rate_pct+'%).'));
+   if(!c.saved)host.append(node('p','No evaluated evidence yet: this account has not saved any GB AI outcomes.'));
+   else if(!c.completed)host.append(node('p','No result yet: waiting for the required completed candles.'));
+   const info=node('details','');
+   info.append(node('summary','Evidence limits'),node('p','Evaluated at '+data.evaluated_at+'.'));
+   for(const limit of limits)info.append(node('p',limit));
+   host.append(info);
+  }catch(_){if(q.active())host.replaceChildren(node('h4','Saved GB AI outcomes'),node('p','This account’s saved outcome summary is unavailable.'));}
+ }
  async function health(){
   const q=ticket('health');if(!q)return;
   const out=$('quantAdminStatus'),checks=$('quantAdminChecks'),incidents=$('quantAdminIncidents'),reports=$('quantAdminReports'),button=$('quantAdminRefresh');
   button.disabled=true;checks.replaceChildren();incidents.replaceChildren();reports.replaceChildren();out.textContent='Reading recorded health…';
+  const outcomes=savedOutcomes(q);
   try{
    const r=await api('/api/admin/guardian',undefined,q.signal);
    if(!q.active())return;
@@ -694,7 +731,7 @@ const quantAccount=(()=>{
    for(const day of (Array.isArray(r.daily_reports)?r.daily_reports.slice(0,7):[]))
     if(/^\d{4}-\d{2}-\d{2}$/.test(day.report_day??''))reports.append(node('p',day.report_day+' · '+(day.delivered===true?'Delivered':'Recorded')));
    if(reports.childElementCount===1)reports.append(node('p','No recorded daily reports.'));
-   reports.append(node('p','Full chart and page rendering time, and AI accuracy, are not measured here.'));
+   reports.append(node('p','Full chart and page rendering time is not measured here.'));
    const input=await api('/api/admin/quant-lab/preload',undefined,q.signal).catch(()=>null);
    if(q.active()&&input?.scope==='this_process_last_hour'&&input.preload_inputs_only===true&&input.live_orders_enabled===false){
     const prep=node('section','');prep.append(node('h4','Background input preparation'));
@@ -709,7 +746,7 @@ const quantAccount=(()=>{
     reports.append(prep);
    }
   }catch(_){if(q.active())out.textContent='Recorded system health unavailable.';}
-  finally{if(q.active())button.disabled=false;}
+  finally{await outcomes;if(q.active())button.disabled=false;}
  }
  $('quantBrokerRefresh').onclick=brokers;
  $('quantAdminRefresh').onclick=health;
@@ -742,7 +779,7 @@ const quantSession=(()=>{
  let epoch=0,principal=null,role=null,ready=false;
  const getOperations=new Set([
   'scans/library','strategies','holdings','watchlist','brokers','routing','trading/runs','trading/templates','quant-lab/startup','quant-lab/market-intelligence',
-  'research/library','research/shares','research/chart/indicators','labs/layout','labs/projects',
+  'research/library','research/shares','research/chart/indicators','labs/layout','labs/projects','gb-ai/scorecard',
  ]);
  const postOperations=new Set([
   'scans/run','scans/history','scans/save','scans/archive','scans/strategy-setup',

@@ -512,7 +512,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
                          '/api/workspace/instrument/research','/api/workspace/research',
                          '/api/workspace/strategies/save','/api/workspace/strategies/export',
                          '/api/workspace/backtest/coverage','/api/workspace/backtest/saved','/api/workspace/backtest/payoff',
-                         '/api/workspace/gb-ai/command','/api/admin/guardian'}
+                         '/api/workspace/gb-ai/command','/api/workspace/gb-ai/scorecard','/api/admin/guardian'}
                 or path.startswith(('/api/workspace/scans/','/api/workspace/labs/','/api/workspace/research/',
                                     '/api/workspace/strategies/','/api/workspace/holdings/','/api/workspace/watchlist/',
                                     '/api/workspace/notifications/'))) or
