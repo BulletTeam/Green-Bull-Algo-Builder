@@ -1051,13 +1051,13 @@ class MarketMixin:
                 ORDER BY o.observed_day DESC LIMIT 1
               ) u ON true WHERE i.exchange=:e
             ), matches AS (
-              SELECT symbol,min(isin) AS isin,min(name) AS name
+              SELECT symbol,min(isin) AS isin,min(name) AS name,bool_and(active) AS active
               FROM catalog GROUP BY symbol HAVING count(*)=1 AND min(isin) IS NOT NULL
-                AND bool_and(coalesce(active,true))
             )
-            SELECT symbol,isin,name FROM matches
+            SELECT symbol,isin,name,active FROM matches
             WHERE starts_with(symbol,:prefix) OR starts_with(upper(coalesce(name,'')),:prefix)
-            ORDER BY (symbol=:prefix) DESC,starts_with(symbol,:prefix) DESC,symbol LIMIT 30""",
+            ORDER BY (symbol=:prefix) DESC,starts_with(symbol,:prefix) DESC,
+                     active DESC NULLS LAST,symbol LIMIT 30""",
             e=exchange,prefix=prefix,day=dt.datetime.now(IST).date()).mappings().all()
         with self.identity.transaction() as c:self.principal(c,token)
         return dict(items=[dict(r,exchange=exchange) for r in rows])

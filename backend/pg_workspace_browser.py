@@ -310,7 +310,9 @@ def _quant_scanner(browser, origin, alice, bob):
                                r.request.post_data_json=={"prefix":"FIXT","exchange":"NSE"}) as suggestions:
             p.locator("#quantFundSymbol").fill("fixt")
         assert suggestions.value.ok and suggestions.value.request.header_value("x-gb-principal")==alice_uid
-        p.get_by_role("option",name=re.compile(r"FIXTUREB")).click()
+        archived_match=next(item for item in suggestions.value.json()["items"] if item["symbol"]=="FIXTUREB")
+        assert archived_match["active"] is False
+        p.get_by_role("option",name=re.compile(r"FIXTUREB.*Archive")).click()
         expect(p.locator("#quantFundSymbol")).to_have_value("FIXTUREB")
         p.locator("#gbQuickTabs").get_by_role("button",name="FIXTUREB",exact=True).click()
         expect(p.locator("#t-fund")).to_be_hidden()

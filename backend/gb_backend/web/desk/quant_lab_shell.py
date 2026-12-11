@@ -1878,7 +1878,7 @@ const quantSearch=(()=>{
       for(const item of r.value.items)if(quantValidInstrument(item)&&item.exchange===market){
        const name=typeof item.name==='string'&&item.name.length<=160?item.name:'';
        if(item.symbol.startsWith(prefix)||name.toUpperCase().startsWith(prefix))
-        matches.set(market+':'+item.symbol,{symbol:item.symbol,exchange:market,name});
+        matches.set(market+':'+item.symbol,{symbol:item.symbol,exchange:market,name,archived:item.active===false});
       }
      }
      rows=[...matches.values()].sort((a,b)=>
@@ -1887,7 +1887,7 @@ const quantSearch=(()=>{
      for(const [index,row] of rows.entries()){
       const name=row.name&&row.name!==row.symbol?h('small',{},row.name):null;
       const option=h('div',{id:list.id+'-'+index,role:'option','aria-selected':'false'},
-       h('span',{},h('b',{},row.symbol),name),h('span',{class:'quant-exchange'},row.exchange));
+       h('span',{},h('b',{},row.symbol),name),h('span',{class:'quant-exchange'},row.exchange+(row.archived?' · Archive':'')));
       option.addEventListener('pointerdown',e=>e.preventDefault());
       option.onclick=()=>pick(index);list.append(option);
      }
