@@ -65,6 +65,164 @@ class Tests(unittest.TestCase):
             m.audit_dhan(self.c,src,'2026-11-08','2026-11-09')
             self.assertEqual(self.c.execute('select missing,expected from gaps').fetchone(),(3,4))
 
+    def test_gap_record_requires_exact_counts(self):
+        for missing,total in ((True,4),(5,4),(-1,4),(0,0),(1,1441),(1,4.0)):
+            with self.subTest(missing=missing,total=total),self.assertRaises(ValueError):
+                m.record(self.c,'dhan','fixture',self.row['day'],missing,total)
+        self.assertEqual(self.c.execute('select count(*) from gaps').fetchone()[0],0)
+
+    def test_missing_membership_invalidates_obsolete_gap_candidates(self):
+        self.reviewed()
+        m.record(self.c,'yahoo','A',self.row['day'],1,1)
+        # A reviewed factory supplies an isolated database without universe history.
+        src=m.connect(':memory:')
+        try:
+            m.audit_equity(self.c,src,'2026-11-01','2026-11-10')
+            self.assertEqual(self.c.execute('select count(*) from gaps').fetchone()[0],0)
+        finally:src.close()
+
+    def test_reviewed_scope_and_fractional_session_boundary(self):
+        for row in (dict(self.row,start='18:00:00.1'),dict(self.row,day='20261108')):
+            with self.assertRaises(ValueError):m.import_calendar(self.c,[row])
+        for segment,lo,hi in (('UNKNOWN','2026-11-01','2026-11-10'),
+                              ('NSE_EQ','2026-11-10','2026-11-01'),
+                              ('NSE_EQ','2024-01-01','2026-11-10')):
+            with self.assertRaisesRegex(ValueError,'calendar scope'):
+                m.reviewed_spans(self.c,segment,lo,hi)
+
+
+class LiveRepairTests(unittest.TestCase):
+    def setUp(self):
+        import datetime as dt
+        self.dt=dt
+        self.day=dt.date(2026,12,9)
+        self.one=dt.datetime(2026,12,9,4,0,tzinfo=dt.timezone.utc)
+        self.two=self.one+dt.timedelta(minutes=1)
+        self.now=self.one+dt.timedelta(minutes=3)
+        self.claim=dict(instrument_id='77ec65f4-0fd2-4d6c-bf8a-8dad56fe12e0',provider='upstox',
+                        source_key='NSE_FO|12345',kind='option',trade_day=self.day,segment='NSE_FNO',
+                        lease_token='ef6c309f-7564-4702-9285-8f82d81e2e42',slots={self.one:1,self.two:2})
+
+    def bar(self,stamp):
+        return [stamp.isoformat(),'10','12','9','11',100,500]
+
+    def test_exact_requested_minutes_and_open_bar_ignored(self):
+        rows=[self.bar(self.now),self.bar(self.one)]
+        repaired=m.validate_live_repair(self.claim,rows,self.now)
+        self.assertEqual(set(repaired),{self.one})
+        self.assertEqual(repaired[self.one]['oi'],500)
+        self.assertEqual(repaired[self.one]['volume'],100)
+        self.assertEqual(len(repaired[self.one]['source_digest']),64)
+        self.assertEqual(repaired,m.validate_live_repair(self.claim,rows,self.now))
+        self.assertEqual(m.validate_live_repair(self.claim,[],self.now),{})
+
+    def test_wrong_scope_and_invalid_prices_counts(self):
+        for rows in ([self.bar(self.one),self.bar(self.one)],
+                     [self.bar(self.one-self.dt.timedelta(days=1))],
+                     [[self.one.isoformat(),10,8,9,11,100,500]],
+                     [[self.one.isoformat(),10,12,9,11,1.5,500]],
+                     [[self.one.isoformat(),10,12,9,11,100,-1]],
+                     [[self.one.isoformat(),10,12,9,'NaN',100,500]]):
+            with self.subTest(rows=rows),self.assertRaises(ValueError):
+                m.validate_live_repair(self.claim,rows,self.now)
+        with self.assertRaises(ValueError):
+            m.validate_live_repair(self.claim,[self.bar(self.two)],self.two)
+
+    def test_non_derivative_oi_not_invented(self):
+        index=dict(self.claim,kind='index')
+        item=m.validate_live_repair(index,[self.bar(self.one)],self.now)[self.one]
+        self.assertIsNone(item['oi']);self.assertIsNone(item['volume'])
+        equity=dict(index,kind='equity')
+        item=m.validate_live_repair(equity,[self.bar(self.one)],self.now)[self.one]
+        self.assertIsNone(item['oi']);self.assertEqual(item['volume'],100)
+
+    def test_recovery_immediate_and_partial(self):
+        from unittest.mock import patch,Mock
+        fetch=Mock(return_value=[self.bar(self.one)])
+        with patch.object(m,'claim_live_gaps',return_value=self.claim) as claim, patch.object(m,'settle_live_repair',return_value=dict(requested=2,recovered=1,pending=1)) as settle:
+            result=m.recover_live_once(object(),'upstox',fetch,clock=lambda:self.now)
+            self.assertEqual(result,dict(state='partial',requested=2,recovered=1,pending=1))
+            fetch.assert_called_once_with(self.claim['source_key'],self.day)
+            self.assertEqual(claim.call_args.args[2],self.day)
+            self.assertEqual(settle.call_args.kwargs['outcome'],'empty')
+
+    def test_rate_limited_does_not_claim_success(self):
+        from unittest.mock import patch,Mock
+        class Limited(Exception):rate_limited=True
+        fetch=Mock(side_effect=Limited())
+        with patch.object(m,'claim_live_gaps',return_value=self.claim), patch.object(m,'settle_live_repair',return_value=dict(requested=2,recovered=0,pending=2)) as settle:
+            result=m.recover_live_once(object(),'upstox',fetch,clock=lambda:self.now)
+            self.assertEqual(result['state'],'rate_limited')
+            self.assertEqual(settle.call_args.args[2],[])
+            self.assertEqual(settle.call_args.kwargs['outcome'],'rate_limited')
+
+    def test_pause_prevents_provider_access(self):
+        from unittest.mock import patch,Mock
+        fetch=Mock()
+        with patch.object(m,'claim_live_gaps') as claim:
+            result=m.recover_live_once(object(),'upstox',fetch,guard=lambda:'paused')
+            self.assertEqual(result['state'],'paused')
+            claim.assert_not_called();fetch.assert_not_called()
+
+    def test_stale_lease_rejected_before_mutations(self):
+        from unittest.mock import MagicMock
+        pool=MagicMock(); c=pool.transaction.return_value.__enter__.return_value
+        c.execute.return_value.mappings.return_value.all.return_value=[]
+        with self.assertRaisesRegex(ValueError,'stale or incomplete'):
+            m.settle_live_repair(pool,self.claim,[self.bar(self.one)],self.now)
+        self.assertEqual(c.execute.call_count,1)
+
+    def test_normal_capture_stores_only_closed_reviewed_rows(self):
+        from unittest.mock import MagicMock,patch
+        pool=MagicMock(); c=pool.transaction.return_value.__enter__.return_value
+        mapping=dict(instrument_id=self.claim['instrument_id'],segment='NSE_FNO',
+                     source_key=self.claim['source_key'],kind='option',spans=[[555,930]])
+        c.execute.return_value.mappings.return_value.first.return_value=mapping
+        c.execute.return_value.rowcount=1
+        fetch=MagicMock(return_value=[self.bar(self.one),self.bar(self.now)])
+        cursor,result=m.capture_current_once(pool,'upstox',fetch,clock=lambda:self.now)
+        self.assertEqual(cursor,self.claim['instrument_id'])
+        self.assertEqual(result,dict(state='captured',observed=1,stored=1))
+        fetch.assert_called_once_with(self.claim['source_key'],self.day)
+        self.assertEqual(c.execute.call_count,2)
+        self.assertEqual(c.execute.call_args.args[1]['slot'],self.one)
+        self.assertEqual(c.execute.call_args.args[1]['oi'],500)
+        c.execute.return_value.rowcount=0
+        _,again=m.capture_current_once(pool,'upstox',fetch,cursor=cursor,clock=lambda:self.now)
+        self.assertEqual(again,dict(state='captured',observed=1,stored=0))
+
+    def test_normal_capture_requires_mapping_and_honors_pause(self):
+        from unittest.mock import MagicMock
+        pool=MagicMock(); c=pool.transaction.return_value.__enter__.return_value
+        c.execute.return_value.mappings.return_value.first.return_value=None
+        fetch=MagicMock()
+        _,result=m.capture_current_once(pool,'upstox',fetch,clock=lambda:self.now)
+        self.assertEqual(result['state'],'unmapped')
+        fetch.assert_not_called()
+        _,result=m.capture_current_once(pool,'upstox',fetch,guard=lambda:'paused',clock=lambda:self.now)
+        self.assertEqual(result['state'],'paused')
+        fetch.assert_not_called()
+
+    def test_normal_capture_pause_after_fetch_prevents_insert(self):
+        from unittest.mock import MagicMock
+        pool=MagicMock(); c=pool.transaction.return_value.__enter__.return_value
+        c.execute.return_value.mappings.return_value.first.return_value=dict(
+            instrument_id=self.claim['instrument_id'],segment='NSE_FNO',
+            source_key=self.claim['source_key'],kind='option',spans=[[555,930]])
+        guard=MagicMock(side_effect=[None,None,'paused'])
+        _,result=m.capture_current_once(pool,'upstox',lambda *a:[self.bar(self.one)],
+                                        guard=guard,clock=lambda:self.now)
+        self.assertEqual(result['state'],'paused')
+        self.assertEqual(c.execute.call_count,1)
+
+    def test_enqueue_refuses_unclosed_or_duplicate_minutes(self):
+        from unittest.mock import Mock
+        pool=Mock()
+        for slots in ([self.now],[self.one,self.one],[self.one-self.dt.timedelta(days=1)]):
+            with self.assertRaises(ValueError):
+                m.enqueue_live_gaps(pool,self.claim['instrument_id'],'NSE_FNO',self.day,slots,'a'*64,now=self.now)
+        pool.transaction.assert_not_called()
+
 class ReferenceGapTests(unittest.TestCase):
     def test_financial_gap_preview_retains_filing_and_does_not_fill_unknown_dates(self):
         import io
