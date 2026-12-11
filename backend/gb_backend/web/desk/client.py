@@ -317,7 +317,7 @@ function clearPaperFeed(){
  $('paperFeedSource').textContent='Select and save your own primary data account first.';
 }
 function selectPaperRoute(){
- invalidatePaperFeed();paperFeedSelection=null;$('paperFeedForm').hidden=true;updateTradingStart();
+ liveReadinessText.textContent='';invalidatePaperFeed();paperFeedSelection=null;$('paperFeedForm').hidden=true;updateTradingStart();
  const r=paperRouteDefault;if(!r||!r.revision)return;
  const override=$('paperRouteMode').value==='override',role=$('paperRouteRole').value;
  $('paperRouteOverride').hidden=!override;
@@ -667,28 +667,87 @@ window.addEventListener('message',e=>{
  e.source.postMessage({type:'gb-library-draft-result',nonce:e.data.nonce,status},e.origin);
 });
 let tradingLiveAvailable=false,tradingObserving=false;
+const liveReadinessButton=node('button','Check Live readiness');
+liveReadinessButton.type='button';liveReadinessButton.id='tradingLiveReadiness';liveReadinessButton.hidden=true;
+$('tradingStartStatus').after(liveReadinessButton);
+const liveReadinessText=node('p','');liveReadinessText.id='tradingLiveReadinessStatus';
+liveReadinessText.setAttribute('aria-live','polite');liveReadinessText.hidden=true;liveReadinessButton.after(liveReadinessText);
+let liveReadinessBusy=false;
+const liveBlockerLabels={
+ live_mutations_disabled:'Host live certification / activation is not available.',
+ not_found:'Saved strategy or account is unavailable.',
+ stale_or_missing:'Routing preferences changed; refresh the selected route.',
+ select_own_data_account_first:'Select your own data account.',
+ paper_feed_probe_unsupported:'Selected data provider has no active supported feed adapter.',
+ connect_saved_broker_first:'Connect the selected data broker in Profile.',
+ invalid_route_override:'Select a valid data and execution route.',
+ live_execution_provider_unsupported:'Selected execution broker has no active certified dispatch adapter.',
+ account_risk_limits_unconfigured:'Configure all account risk limits in Safety.',
+ emergency_latched:'Account emergency stop is latched.',
+ connect_saved_execution_account_first:'Connect the selected execution account in Profile.',
+ strategy_or_route_unavailable:'Saved strategy or route could not be verified.',
+ invalid_strategy_or_route:'Invalid strategy or route.'
+};
+async function checkLiveReadiness(template,route){
+ const r=await api('/api/workspace/trading/live-preflight',{source_id:template.source_id,strategy_id:template.strategy_id,snapshot_hash:template.snapshot_hash,route});
+ if(r.strategy_id!==template.strategy_id||r.snapshot_hash!==template.snapshot_hash||
+    r.live_orders_enabled!==false||r.execution_eligible!==false||r.broker_sampled!==false||
+    !Array.isArray(r.blockers)||!r.blockers.every(x=>typeof x==='string')||
+    !['blocked','configuration_ready'].includes(r.state)||(r.state==='configuration_ready')!==(!r.blockers.length))
+  throw Error('Invalid Live readiness receipt');
+ return r;
+}
+function showLiveReadiness(r){
+ liveReadinessText.textContent=r.blockers.length?r.blockers.map(x=>liveBlockerLabels[x]||'Readiness check unavailable').join(' '):
+  'Configuration checks passed. Broker market/risk evidence is checked again at execution; no order was sent.';
+}
+liveReadinessButton.onclick=async()=>{
+ const template=tradingTemplates[Number($('tradingTemplate').value)-1],route=paperFeedSelection;
+ if(liveReadinessButton.disabled||!template||!route)return;
+ const gen=epoch,rev=tradingRevision,routeRev=paperFeedGeneration;
+ const current=()=>gen===epoch&&rev===tradingRevision&&routeRev===paperFeedGeneration&&route===paperFeedSelection&&
+  $('tradingMode').value==='live'&&tradingTemplates[Number($('tradingTemplate').value)-1]===template;
+ liveReadinessBusy=true;updateTradingStart();liveReadinessText.textContent='Checking selected strategy and route…';
+ try{const r=await checkLiveReadiness(template,route);if(current())showLiveReadiness(r);}
+ catch(e){if(current())liveReadinessText.textContent='Live readiness unavailable: '+e.message;}
+ finally{liveReadinessBusy=false;updateTradingStart();}
+};
+
 function updateTradingStart(){
  const live=$('tradingMode').value==='live',refreshing=$('tradingRefresh').disabled;
  $('tradingStart').textContent=live?(tradingLiveAvailable?'Start Live strategy':'Start Live strategy (disabled)'):'Start Paper strategy';
- $('tradingStart').disabled=refreshing||(live&&!tradingLiveAvailable)||tradingStarting||tradingObserving||!tradingWarmup||!paperFeedSelection||!$('tradingTemplate').value||(!live&&tradingCapacity?.available===0);
+ $('tradingStart').disabled=liveReadinessBusy||refreshing||(live&&!tradingLiveAvailable)||tradingStarting||tradingObserving||!tradingWarmup||!paperFeedSelection||!$('tradingTemplate').value||(!live&&tradingCapacity?.available===0);
+ liveReadinessButton.hidden=!live;liveReadinessText.hidden=!live;
+ liveReadinessButton.disabled=!live||refreshing||liveReadinessBusy||tradingStarting||tradingObserving||!paperFeedSelection||!$('tradingTemplate').value;
+ if(!live||!paperFeedSelection||!$('tradingTemplate').value)liveReadinessText.textContent='';
  $('tradingObservePanel').hidden=!live;
  $('tradingObserve').disabled=refreshing||!live||tradingStarting||tradingObserving||!paperFeedSelection||!$('tradingTemplate').value;
 }
 function clearTradingTemplates(){
+ liveReadinessText.textContent='';
  tradingTemplates=[];tradingWarmup=false;tradingStarting=false;tradingCapacity=null;tradingLiveAvailable=false;tradingObserving=false;
  $('tradingObservePanel').hidden=true;$('tradingObserve').disabled=true;$('tradingObserveStatus').textContent='';
  $('tradingTemplate').replaceChildren(new Option('Select strategy',''));
  $('tradingStartStatus').textContent='Select your saved strategy and data route below.';
  $('tradingStart').disabled=true;
 }
-$('tradingTemplate').onchange=updateTradingStart;
+$('tradingTemplate').onchange=()=>{liveReadinessText.textContent='';updateTradingStart();};
 $('tradingStart').onclick=async()=>{
  const template=tradingTemplates[Number($('tradingTemplate').value)-1],route=paperFeedSelection;
  const live=$('tradingMode').value==='live';
  if(!template||!route||$('tradingStart').disabled)return;
- if(!confirm(live?'Start REAL orders for '+template.name+' on the selected execution account?':'Start a new simulated Paper run for '+template.name+'?'))return;
- const gen=epoch;tradingStarting=true;updateTradingStart();
+ const gen=epoch,rev=tradingRevision,routeRev=paperFeedGeneration;
+ const current=()=>gen===epoch&&rev===tradingRevision&&routeRev===paperFeedGeneration&&route===paperFeedSelection&&
+   $('tradingMode').value===(live?'live':'paper')&&tradingTemplates[Number($('tradingTemplate').value)-1]===template;
+ tradingStarting=true;updateTradingStart();
  try{
+  if(live){
+   const readiness=await checkLiveReadiness(template,route);
+   if(!current())return;
+   showLiveReadiness(readiness);
+   if(readiness.state!=='configuration_ready')return;
+  }
+  if(!confirm(live?'Start REAL orders for '+template.name+' on the selected execution account?':'Start a new simulated Paper run for '+template.name+'?')||!current())return;
   const r=await api(live?'/api/workspace/trading/live-start':'/api/workspace/trading/start',{source_id:template.source_id,strategy_id:template.strategy_id,
     snapshot_hash:template.snapshot_hash,route,...(live?{confirm_live:true}:{})});
   if(gen!==epoch)return;
