@@ -384,12 +384,12 @@ SCAN_BRIDGE_JS = r"""
 const quantSession=(()=>{
  let epoch=0,principal=null,role=null,ready=false;
  const getOperations=new Set([
-  'scans/library','strategies','holdings','watchlist','brokers','trading/runs','trading/templates',
+  'scans/library','strategies','holdings','watchlist','brokers','trading/runs','trading/templates','quant-lab/startup',
   'research/library','research/shares','research/chart/indicators','labs/layout','labs/projects',
  ]);
  const postOperations=new Set([
   'scans/run','scans/history','scans/save','scans/archive','scans/strategy-setup',
-  'instrument/research','research','research/read','research/save','research/compare',
+  'instrument/research','research','research/read','research/save','research/compare','backtest/coverage',
   'research/shares/create','research/shares/read','research/shares/revoke',
   'research/chart/calendar-studies','labs/catalog','labs/data','labs/engines','labs/evidence',
   'labs/projects/read','labs/projects/save','labs/projects/history','labs/projects/revision',
@@ -546,7 +546,7 @@ const quantResearch=(()=>{
  };
 })();
 const quantPageIds=Object.freeze({home:'Home',scan:'Scan',stock:'Instrument',mchart:'Chart',
- 'quant-labs':'Labs','quant-analysis':'Analysis','quant-builder':'Builder',res:'Results',pre:'Library',paper:'Paper',profile:'Profile',settings:'Settings',pf:'Portfolio',fund:'Fundamentals'});
+ 'quant-labs':'Labs','quant-analysis':'Analysis','quant-builder':'Builder',res:'Results',pre:'Library',paper:'Paper',profile:'Profile',settings:'Settings',pf:'Portfolio',fund:'Fundamentals',data:'Data'});
 const quantLibrary=(()=>{
  const $=id=>document.getElementById(id),node=(tag,t)=>h(tag,{},t),api=quantSession.request;
  let epoch=0,owner=null;
@@ -594,6 +594,92 @@ const quantPortfolio=(()=>{
  };
 })();
 
+const quantData=(()=>{
+ const $=id=>document.getElementById(id),node=(tag,t)=>h(tag,{},t),api=quantSession.request;
+ const choose=$('quantArchiveRevision'), status=$('quantArchiveStatus'), output=$('quantArchiveResult');
+ const overview=$('quantDataOverview'), reload=$('quantDataRefresh'), form=$('quantArchiveForm');
+ const inspect=form.querySelector('button'), uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/,
+   hash=/^[a-f0-9]{64}$/, iso=/^\d{4}-\d{2}-\d{2}$/;
+ let current=null,revisions=[],version=0,query=null;
+ function forget(){
+  ++version;current?.abort();query?.abort();current=query=null;revisions=[];
+  choose.replaceChildren(new Option('Select a saved revision',''));choose.disabled=true;
+  inspect.disabled=true;status.textContent='';output.replaceChildren();overview.replaceChildren();
+ }
+ function base(stock){
+  const list=node('dl','');
+  for(const [id,label] of Object.entries(GB_HOME_INDEX_NAMES)){
+   const s=stock.spot.find(x=>x.instrument===id);
+   const valid=s.state==='stored'&&iso.test(s.first??'')&&s.last===s.last_observation.at.slice(0,10)&&s.first<=s.last;
+   list.append(node('dt',label),node('dd',valid?s.first+' to '+s.last+' IST · stored Upstox one-minute observations':'Stored date range unavailable'));
+  }
+  overview.replaceChildren(node('p','Date ranges show the first and last observed dates, not gap-free coverage or a live feed.'),list);
+ }
+ async function refresh(){
+  forget();const v=version,abort=new AbortController();current=abort;
+  reload.disabled=true;overview.textContent='Reading the server archive…';status.textContent='Reading saved strategy revisions…';
+  const active=()=>v===version&&current===abort;
+  await Promise.allSettled([
+   api('/api/workspace/quant-lab/startup',undefined,abort.signal).then(data=>{
+    if(!active())return;
+    const identity=quantHomeSnapshot(data);
+    if(identity.uid!==quantSession.account()||data.manual_download_required!==false)throw Error('Invalid server source');
+    base(data);
+   }).catch(()=>{if(active())overview.textContent='Stored index date ranges unavailable.';}),
+   api('/api/workspace/strategies',undefined,abort.signal).then(data=>{
+    if(!active())return;
+    if(!Array.isArray(data.items)||data.items.length>100)throw Error('Invalid saved revisions');
+    revisions=data.items.filter(x=>uuid.test(x.strategy_id??'')&&hash.test(x.snapshot_hash??'')
+      &&typeof x.name==='string'&&Object.hasOwn(GB_HOME_INDEX_NAMES,x.instrument));
+    choose.replaceChildren(new Option('Select a saved revision',''),...revisions.map((x,i)=>
+      new Option(x.name+' · '+x.instrument+' · '+x.snapshot_hash.slice(0,8),String(i+1))));
+    choose.disabled=!revisions.length;
+    status.textContent=revisions.length?(data.truncated?'Choose from the 100 most recent saved revisions.':'Choose a saved revision.'):'No saved index strategy revisions for this account.';
+   }).catch(()=>{if(active())status.textContent='Saved strategy revisions unavailable.';})
+  ]);
+  if(active()){current=null;reload.disabled=false;}
+ }
+ choose.onchange=()=>{query?.abort();query=null;inspect.disabled=!choose.value;output.replaceChildren();};
+ form.onsubmit=async event=>{
+  event.preventDefault();
+  const activeRevision=revisions[Number(choose.value)-1];if(!activeRevision)return;
+  query?.abort();const abort=new AbortController();query=abort;inspect.disabled=true;
+  output.textContent='Checking the exact saved strategy against the server archive…';
+  try{
+   const {strategy_id,snapshot_hash,instrument}=activeRevision;
+   const r=await api('/api/workspace/backtest/coverage',{strategy_id,snapshot_hash},abort.signal);
+   if(query!==abort)return;
+   if(r.strategy_id!==strategy_id||r.snapshot_hash!==snapshot_hash||r.instrument!==instrument||
+      r.execution_eligible!==false||r.live_orders_enabled!==false||!iso.test(r.checked_first??'')||!iso.test(r.checked_last??''))
+    throw Error('Archive receipt did not match the saved revision.');
+   const headings=[node('h4',activeRevision.name+' · '+instrument),
+    node('p','Checked: '+r.checked_first+' to '+r.checked_last+' IST')];
+   if(r.state==='unavailable'){
+    const reasons={saved_revision_outside_completed_archive_window:'The saved date window ends outside completed archived sessions.',
+      exact_option_archive_proof_unavailable:'Exact option archive evidence is incomplete.',
+      no_complete_exact_option_archive_in_checked_window:'No complete set of the required option sides was found.',
+      saved_strategy_option_scope_unverified:'The saved option leg scope could not be verified.',
+      no_reviewed_fully_covered_session:'No reviewed session has complete stored spot and option evidence.',
+      saved_strategy_archive_fit_unverified:'The server could not verify that this strategy fits the available archive.'};
+    headings.push(node('p','Verified trading days unavailable. '+(reasons[r.reason]??'Stored spot, option or calendar evidence is incomplete.')));
+   }else{
+    const names={upstox_spot:'Upstox index archive',legacy_gb_spot:'Legacy index archive'};
+    if(r.state!=='verified'||!Number.isInteger(r.max_days)||r.max_days<1||r.max_days>31||
+       !hash.test(r.coverage_token??'')||!iso.test(r.through_date??'')||!Object.hasOwn(names,r.spot_source)||
+       !Array.isArray(r.covered_dates)||r.covered_dates.length!==r.max_days||r.covered_dates.some(d=>!iso.test(d)))
+      throw Error('Archive coverage cannot be verified.');
+    headings.push(node('p',r.max_days+' verified trading days through '+r.through_date+' IST · '+names[r.spot_source]),
+      node('p',r.covered_dates.join(' · ')));
+   }
+   headings.push(node('p','Coverage only. No file download, broker request, saved backtest report or order.'));
+   output.replaceChildren(...headings);
+  }catch(e){if(query===abort)output.textContent=e.message;}
+  finally{if(query===abort){query=null;inspect.disabled=!choose.value;}}
+ };
+ reload.onclick=refresh;
+ return {show(page){if(page==='data')refresh();else forget();}};
+})();
+
 """ + PAPER_REVIEW_JS + ACCOUNT_JS + r"""
 let gbQuantPage='home',quantInstrumentReport=null,quantInstrumentChart=null,quantInstrumentRev=0;
 function clearQuantChart(){
@@ -612,7 +698,7 @@ function showQuantPage(page,loadLibrary=false,enteredWithRevision=false){
  gbQuantPage=page;
  for(const id of Object.keys(quantPageIds))$('#t-'+id).hidden=page!==id;
  quantResearch.show(page);if(!enteredWithRevision||page!=='res')quantBuilder.show(page);
- quantLibrary.show(page);if(!enteredWithRevision||page!=='paper')quantPaper.show(page);quantAccount.show(page);quantPortfolio.show(page);
+ quantLibrary.show(page);if(!enteredWithRevision||page!=='paper')quantPaper.show(page);quantAccount.show(page);quantPortfolio.show(page);quantData.show(page);
  for(const [name,id] of Object.entries(quantPageIds))
   $('#quantNav'+id).setAttribute('aria-pressed',String(page===name));
  if(changed)window.scrollTo({top:0,behavior:'instant'});
@@ -694,6 +780,7 @@ $('#quantNavProfile').onclick=()=>showQuantPage('profile');
 $('#quantNavSettings').onclick=()=>showQuantPage('settings');
 $('#quantNavPortfolio').onclick=()=>showQuantPage('pf');
 $('#quantNavFundamentals').onclick=()=>showQuantPage('fund');
+$('#quantNavData').onclick=()=>showQuantPage('data');
 $('#quantFundOpen').onclick=()=>{
  const symbol=$('#quantSymbol').value.toUpperCase().trim(),exchange=$('#quantExchange').value;
  showQuantPage('fund');quantResearch.fundamentals({symbol,exchange});
@@ -723,7 +810,7 @@ function suspendQuantSession(){
  $('#quantNav').hidden=true;$('#t-home').hidden=false;$('#quantSignOut').hidden=!logoutUnconfirmed;
  for(const tab of Object.keys(quantPageIds))if(tab!=='home')$('#t-'+tab).hidden=true;
  quantSession.suspend();quantBuilder.suspend();clearQuantChart();
- quantResearch.suspend();quantResearch.show(null);quantPaper.show(null);quantAccount.show(null);
+ quantResearch.suspend();quantResearch.show(null);quantPaper.show(null);quantAccount.show(null);quantData.show(null);
 }
 function clearStoredAccount(){
  quantSession.enable(null);quantResearch.enable(null);quantBuilder.bind(null);quantLibrary.bind(null);quantPaper.bind(null);quantAccount.bind(null);quantPortfolio.bind(null);
@@ -876,7 +963,8 @@ def quant_lab_preview_document():
          '<button class="btn" id="quantNavProfile" type="button">Profile</button>'
          '<button class="btn" id="quantNavSettings" type="button">Settings</button>'
          '<button class="btn" id="quantNavPortfolio" type="button">Portfolio</button>'
-         '<button class="btn" id="quantNavFundamentals" type="button">Fundamentals</button></nav>')
+         '<button class="btn" id="quantNavFundamentals" type="button">Fundamentals</button>'
+         '<button class="btn" id="quantNavData" type="button">Data Manager</button></nav>')
     auth=DESK_AUTH_HTML.replace('<section id="auth"', '<section id="auth" class="card" hidden', 1)
     auth=auth.replace('<h2 id="deskSignInTitle">Sign in</h2>',
         '<h2 id="deskSignInTitle">Sign in</h2><p id="quantAuthNotice" role="status"></p>',1)
@@ -930,6 +1018,17 @@ def quant_lab_preview_document():
         raise RuntimeError("Original Portfolio slot changed")
     template=template.replace(slot,'<section id="t-pf" aria-label="Portfolio" hidden>'
         '<h2>Portfolio</h2><p id="quantPortfolioNotice" role="status"></p>'+PORTFOLIO_HEADER+PORTFOLIO_MANUAL+'</section>',1)
+    data='<section id="t-data" hidden></section>'
+    if template.count(data)!=1:
+        raise RuntimeError("Original Data Manager slot changed")
+    template=template.replace(data,'<section id="t-data" aria-label="Data Manager" hidden>'
+        '<h2>Data Manager</h2><p>The browser reads the data already stored on the server. No download is needed.</p>'
+        '<section class="card"><h3>Index spot archive</h3><div id="quantDataOverview" role="status"></div>'
+        '<button class="btn" id="quantDataRefresh" type="button">Refresh archive status</button></section>'
+        '<section class="card"><h3>Backtest data availability</h3><form id="quantArchiveForm">'
+        '<label>Saved revision <select id="quantArchiveRevision" disabled></select></label>'
+        '<button class="btn" type="submit" disabled>Check data availability</button></form>'
+        '<p id="quantArchiveStatus" role="status"></p><div id="quantArchiveResult" role="status"></div></section></section>',1)
     fund='<section id="t-fund" hidden></section>'
     if template.count(fund)!=1:
         raise RuntimeError("Original Fundamentals slot changed")
