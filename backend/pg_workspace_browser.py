@@ -2788,6 +2788,23 @@ def exercise_browser(pools,directory,root):
             expect(observe).to_be_enabled()
             expect(page.locator("#tradingStart")).to_be_disabled()
             assert not observe_calls and not trading_requests
+            readiness=page.get_by_role("button",name="Check Live readiness",exact=True)
+            expect(readiness).to_be_enabled()
+            readiness_calls=[]
+            def readiness_fixture(route):
+                request=route.request.post_data_json
+                readiness_calls.append(request)
+                route.fulfill(json=dict(strategy_id=request["strategy_id"],snapshot_hash=request["snapshot_hash"],
+                    state="blocked",blockers=["live_mutations_disabled","live_execution_provider_unsupported"],
+                    broker_sampled=False,live_orders_enabled=False,execution_eligible=False))
+            page.route("**/api/workspace/trading/live-preflight",readiness_fixture)
+            readiness.click()
+            expect(page.locator("#tradingLiveReadinessStatus")).to_contain_text("no active certified dispatch adapter")
+            expect(page.locator("#tradingStart")).to_be_disabled()
+            assert readiness_calls==[{k:v for k,v in scoped.items() if k!="confirm_observation"}]
+            assert trading_requests==["live-preflight"],trading_requests
+            trading_requests.clear()
+            page.unroute("**/api/workspace/trading/live-preflight",readiness_fixture)
             chart_observe_phase[0]=True
             observe.click()
             expect(page.locator("#advancedRunStatus")).to_contain_text("Observe only")
