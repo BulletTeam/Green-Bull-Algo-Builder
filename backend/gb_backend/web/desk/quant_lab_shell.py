@@ -1,8 +1,8 @@
-"""Original Termux shell assembly for the integrated app, not a public route.
+"""Original Termux shell for the explicitly gated HTTPS browser test.
 
 Keep the existing brand and styles, and substitute a same-origin boot script.
-The release router must not select this template until all requested views are
-wired. This assembly does not serve the legacy Termux HTTP backend.
+The test entry point never mounts the legacy Termux HTTP backend or weakens
+canonical signed-in workspace authorization.
 """
 from functools import lru_cache
 from hashlib import sha256
@@ -354,10 +354,17 @@ PROFILE_HTML = """
 <h2>Profile</h2>
 <div class="card"><strong id="quantProfileName"></strong><p id="quantProfileRole"></p></div>
 <section class="card" aria-label="Private broker account status">
-<h3>My broker account status</h3><p>Stored account configuration only. No broker verification or orders are triggered.</p>
+<h3>My broker account status</h3><p>Only your own saved configurations. Verify a connection only when you choose.</p>
 <button class="btn" id="quantBrokerRefresh" type="button">Refresh account status</button>
 <p id="quantBrokerStatus" role="status"></p><div id="quantBrokerRows"></div>
-</section></section>
+</section><section class="card" aria-label="Saved data route"><h3>My data and execution route</h3>
+<p>Saving a route does not activate trading. Paper uses a supported saved primary data account.</p>
+<form id="quantRouteForm"><fieldset disabled>
+<label>Primary data account<select name="data_account_id" required></select></label>
+<label>Backup data account<select name="backup_account_id"></select></label>
+<label>Execution account<select name="execution_account_id" required></select></label>
+<button class="btn" type="submit">Save my route</button></fieldset></form>
+<p id="quantRouteStatus" role="status"></p></section></section>
 """
 
 SETTINGS_HTML = """
@@ -367,10 +374,33 @@ SETTINGS_HTML = """
 """ + GB_POPUP_SETTINGS_FIELDS + """
 <p id="gbPopupSettingsStatus" role="status"></p></form></section>
 <details id="quantAdmin" class="card" hidden>
-<summary>Admin Panel</summary><h3>Recorded system health</h3>
-<p>Read-only owner view. These observations do not grant trade recovery or order authority.</p>
+<summary>Admin Panel</summary>
+<div class="seg" aria-label="Admin sections">
+<button class="btn" id="quantTab-users" type="button" aria-pressed="false">Users</button>
+<button class="btn" id="quantTab-data" type="button" aria-pressed="false">Data Centre</button>
+<button class="btn" id="quantTab-health" type="button" aria-pressed="true">System Health</button></div>
+<section id="quantAdmin-health" aria-label="System Health"><h3>Recorded system health</h3>
+<p>Observer results, not a trading or recovery control.</p>
 <button class="btn" id="quantAdminRefresh" type="button">Refresh recorded health</button>
 <p id="quantAdminStatus" role="status"></p><div id="quantAdminChecks"></div><div id="quantAdminIncidents"></div>
+<div id="quantAdminReports"></div></section>
+<section id="quantAdmin-users" aria-label="Users" hidden><h3>Community Users</h3>
+<p id="quantUserStatus" role="status"></p><div id="quantAdminUsers"></div>
+<button class="btn" id="quantUserMore" type="button" hidden>More members</button>
+<form id="quantInviteForm"><label>New member username<input name="username" maxlength="32" required autocomplete="off"></label>
+<label>Role <select name="role"><option value="trader">Trader</option><option value="researcher">Researcher</option>
+<option value="team_lead">Team lead</option></select></label>
+<button class="btn" type="submit">Create private invitation</button></form>
+<p id="quantInviteStatus" role="status"></p><output id="quantInviteCode"></output></section>
+<section id="quantAdmin-data" aria-label="Data Centre" hidden><h3>Central Data Centre</h3>
+<button class="btn" id="quantAdminDataRefresh" type="button">Refresh coverage and state</button>
+<div id="quantAdminDataStatus" role="status"></div>
+<h4>Server-side data scheduler</h4>
+<p>Requests control the existing scheduler, not trading. A status is not proof of provider coverage.</p>
+<p id="quantSchedulerStatus" role="status"></p>
+<button class="btn" id="quantSchedulerStart" type="button" disabled>Start</button>
+<button class="btn" id="quantSchedulerPause" type="button" disabled>Pause</button>
+<button class="btn" id="quantSchedulerResume" type="button" disabled>Resume</button></section>
 </details></section>
 """
 
@@ -380,27 +410,225 @@ const quantAccount=(()=>{
  const prefs=$('gbPopupSettings'), fields=prefs.querySelector('fieldset');
  const keys=['urgent','market','analysis','screen_context'];
  let session=null,profileRev=0,prefRev=0,adminRev=0;
+ const roles=['owner','trader','researcher','team_lead'],tabs=['health','users','data'];
+ const username=/^[a-z0-9_]{3,32}$/;
+ const adminUsers=$('quantAdminUsers'),invite=$('quantInviteForm');
+ const dataStatus=$('quantAdminDataStatus'),scheduler=$('quantSchedulerStatus');
+ const dataNew=$('quantAdminDataRefresh'),older=$('quantUserMore'),inviteButton=invite.querySelector('button[type=submit]');
+ const schedulerPath='/api/admin/data-center/scheduler', dataPath='/api/admin/data-center', usersPath='/api/admin/users';
+ const controls={start:$('quantSchedulerStart'),pause:$('quantSchedulerPause'),resume:$('quantSchedulerResume')};
+ const stateNames={idle:'Idle',starting:'Start requested',active:'Running',paused:'Paused',unavailable:'Unavailable'};
+ let adminTab='health',adminReq=null,adminWriting=false,listedAfter=null,schedulerState=null;
+ function adminReset(){
+  adminReq?.abort();adminReq=null;adminWriting=false;adminRev++;listedAfter=null;schedulerState=null;
+  for(const id of ['quantAdminChecks','quantAdminIncidents','quantAdminStatus','quantAdminReports','quantAdminUsers',
+                   'quantUserStatus','quantInviteStatus','quantInviteCode','quantAdminDataStatus','quantSchedulerStatus'])
+   $(id).replaceChildren();
+  invite.reset();inviteButton.disabled=false;older.hidden=true;older.disabled=false;dataNew.disabled=false;
+  for(const b of Object.values(controls))b.disabled=true;
+ }
+ function showAdmin(key){
+  if(!adminActive()||!tabs.includes(key))return;
+  adminReset();adminTab=key;
+  for(const name of tabs){
+   $('quantAdmin-'+name).hidden=name!==key;
+   $('quantTab-'+name).setAttribute('aria-pressed',String(name===key));
+  }
+  if(key==='health')health();
+  else if(key==='users')users();
+  else dataCenter();
+ }
+ function ticket(key){
+  if(!adminActive()||adminTab!==key)return null;
+  adminReq?.abort();const controller=new AbortController(),rev=++adminRev;
+  const active=()=>adminActive()&&adminTab===key&&rev===adminRev&&adminReq===controller;
+  adminReq=controller;
+  return {active,signal:controller.signal};
+ }
+ async function users(more=false){
+  if(adminWriting||more&&!listedAfter)return;
+  const q=ticket('users');if(!q)return;
+  const cursor=more?listedAfter:null,out=$('quantUserStatus');
+  older.disabled=true;out.textContent='Reading community members…';
+  if(!more){listedAfter=null;adminUsers.replaceChildren();older.hidden=true;}
+  try{
+   const r=await api(usersPath+(cursor?'?after='+encodeURIComponent(cursor):''),undefined,q.signal);
+   if(!q.active())return;
+   if(!Array.isArray(r.items)||r.items.length>100||
+      !r.items.every((x,i)=>x&&username.test(x.username??'')&&roles.includes(x.role)&&typeof x.active==='boolean'&&
+       (!cursor||x.username>cursor)&&(!i||x.username>r.items[i-1].username))||
+      (r.next!==null&&(!username.test(r.next??'')||r.next!==r.items.at(-1)?.username)))throw Error('Unexpected user list.');
+   for(const x of r.items)adminUsers.append(h('article',{class:'rowl'},node('b',x.username),
+    node('span',x.role.replaceAll('_',' ')+' · '+(x.active?'Active':'Inactive'))));
+   listedAfter=r.next;older.hidden=!listedAfter;out.textContent=r.items.length?'Community members':'No matching members.';
+  }catch(_){if(q.active())out.textContent='Community members unavailable.';}
+  finally{if(q.active())older.disabled=false;}
+ }
+ older.onclick=()=>users(true);
+ invite.onsubmit=async e=>{
+  e.preventDefault();const name=invite.elements.username.value.trim().toLowerCase(),role=invite.elements.role.value;
+  if(adminWriting||!username.test(name)||role==='owner'||!roles.includes(role)||!adminActive()||adminTab!=='users')return;
+  if(!confirm('Create a private '+role.replaceAll('_',' ')+' invitation for '+name+'? Nothing will be sent automatically.'))return;
+  const q=ticket('users');if(!q)return;
+  const msg=$('quantInviteStatus'),code=$('quantInviteCode');
+  adminWriting=true;inviteButton.disabled=older.disabled=true;msg.textContent='Creating invitation…';code.replaceChildren();
+  try{
+   const r=await api('/api/admin/invites',{username:name,role},q.signal);
+   if(!q.active())return;
+   if(typeof r.invite!=='string'||r.invite.length<16||r.invite.length>128||!/^[A-Za-z0-9_-]+$/.test(r.invite))
+    throw Error('Unexpected invitation receipt.');
+   code.textContent=r.invite;
+   msg.textContent='Invitation created. Share the code privately with '+name+'.';
+   invite.reset();
+  }catch(_){if(q.active())msg.textContent='Invitation not confirmed. Check before creating another.';}
+  finally{if(q.active()){adminWriting=false;inviteButton.disabled=older.disabled=false;}}
+ };
+ function schedulerView(result,message=''){
+  if(!result||!Object.hasOwn(stateNames,result.state)||result.live!==false||result.provider_verified!==false)
+   throw Error('Unexpected scheduler receipt.');
+  schedulerState=result;
+  scheduler.textContent=(message?message+' · ':'')+stateNames[result.state];
+  const blocked=result.legacy_running===true||result.archive_enabled===true&&result.archive_paused===true;
+  controls.start.disabled=adminWriting||blocked||result.state!=='idle';
+  controls.resume.disabled=adminWriting||blocked||result.state!=='paused';
+  controls.pause.disabled=adminWriting||!['active','starting'].includes(result.state);
+  if(result.archive_paused===true)scheduler.append(node('p','The archive scheduler is separately paused.'));
+ }
+ async function dataCenter(){
+  if(adminWriting)return;
+  const q=ticket('data');if(!q)return;
+  const uint=x=>Number.isSafeInteger(x)&&x>=0;
+  dataNew.disabled=true;dataStatus.textContent='Reading archived coverage…';scheduler.textContent='Checking scheduler…';
+  schedulerState=null;for(const b of Object.values(controls))b.disabled=true;
+  await Promise.allSettled([
+   api(dataPath,undefined,q.signal).then(r=>{
+    if(!q.active())return;
+    if(r.live!==false||![r.registered_instruments,r.history_instruments,r.observations,r.instruments_on_last_day].every(uint))
+     throw Error('Unexpected archive evidence.');
+    dataStatus.replaceChildren(node('p',r.history_instruments+' with daily history of '+r.registered_instruments+' registered instruments'),
+     node('p',r.observations+' stored daily observations · '+(r.first_day??'Unavailable')+' to '+(r.last_day??'Unavailable')),
+     node('p',r.instruments_on_last_day+' on last recorded day. Rates and complete coverage are not inferred.'));
+   }).catch(()=>{if(q.active())dataStatus.textContent='Stored archive coverage unavailable.';}),
+   api(schedulerPath,undefined,q.signal).then(r=>{if(q.active())schedulerView(r);}).catch(()=>{if(q.active())scheduler.textContent='Scheduler status unavailable.';})
+  ]);
+  if(q.active())dataNew.disabled=false;
+ }
+ dataNew.onclick=dataCenter;
+ for(const [action,button] of Object.entries(controls))button.onclick=async()=>{
+  if(adminWriting||!schedulerState||button.disabled||!adminActive()||adminTab!=='data')return;
+  if(!confirm('Request '+action+' for server-side market data synchronization? This does not place orders.'))return;
+  const q=ticket('data');if(!q)return;
+  adminWriting=true;dataNew.disabled=true;schedulerView(schedulerState,'Requesting '+action);
+  try{
+   const r=await api(schedulerPath,{action},q.signal);
+   if(!q.active())return;
+   if(!['start_requested','already_requested','resume_requested','pause_requested'].includes(r.result)||
+      !['recorded','request_recorded_outcome_unavailable'].includes(r.audit_state))throw Error('Unexpected scheduler outcome.');
+   adminWriting=false;schedulerView(r.status,r.audit_state==='recorded'?r.result.replaceAll('_',' '):
+    'Request accepted; audit result unavailable. Refresh before retrying.');
+  }catch(_){if(q.active()){
+   schedulerState=null;scheduler.textContent='Request not confirmed. Refresh scheduler state before retrying.';
+  }}finally{if(q.active()){adminWriting=false;dataNew.disabled=false;}}
+ };
+ for(const name of tabs)$('quantTab-'+name).onclick=()=>showAdmin(name);
+
  const profileActive=()=>session&&!$('t-profile').hidden&&!document.hidden;
+ const routing=$('quantRouteForm'), routeStatus=$('quantRouteStatus'), routingFields=routing.querySelector('fieldset');
+ const accountId=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+ const routeFields=['data_account_id','backup_account_id','execution_account_id'];
+ const supported=new Set(['groww','kotak','dhan','upstox']);
+ let profileAccounts=new Map(),routeRevision=null,routeWait=null,brokerWait=null;
+ const masked=x=>x.provider+(typeof x.account==='string'&&x.account.length>4?' · •••• '+x.account.slice(-4):'');
+ function clearRoute(){
+  routeWait?.abort();brokerWait?.abort();routeWait=brokerWait=null;
+  profileAccounts.clear();routeRevision=null;routing.reset();routingFields.disabled=true;
+  routeStatus.textContent='';for(const k of routeFields)routing.elements[k].replaceChildren(new Option('Choose account',''));
+ }
+ function applyRoute(r){
+  if(!r||r.routing_active!==false||r.central_feed_enabled!==false||r.live_orders_enabled!==false||
+     !['own','central_groww'].includes(r.data_mode)||!Number.isInteger(r.revision)||r.revision<0||
+     routeFields.some(k=>r[k]!==null&&!profileAccounts.has(r[k])))
+   throw Error('Unexpected routing receipt.');
+  routeRevision=r.revision;
+  for(const k of routeFields)routing.elements[k].value=r[k]??'';
+  routingFields.disabled=!profileAccounts.size;
+  routeStatus.textContent=!profileAccounts.size?'No saved broker accounts are available for routing.':
+   r.data_mode==='central_groww'?'The central feed preference is inactive. Saving here explicitly selects your own data route.':
+   r.revision===0?'Select your own primary data and execution accounts.':'Saved route · not active for orders.';
+ }
+ async function loadRoute(n){
+  const req=new AbortController();routeWait=req;
+  const active=()=>profileActive()&&n===profileRev&&routeWait===req;
+  routeStatus.textContent='Reading saved data route…';
+  try{
+   const r=await api('/api/workspace/routing',undefined,req.signal);
+   if(active())applyRoute(r);
+  }catch(_){if(active())routeStatus.textContent='Saved routing not confirmed. Refresh your broker accounts.';}
+  finally{if(active())routeWait=null;}
+ }
+ routing.onsubmit=async e=>{
+  e.preventDefault();
+  if(!profileActive()||routingFields.disabled||routeWait||routeRevision===null)return;
+  const n=profileRev,rev=routeRevision,body=Object.fromEntries(routeFields.map(k=>[k,routing.elements[k].value||null]));
+  if(!profileAccounts.has(body.data_account_id)||!profileAccounts.has(body.execution_account_id)||
+     (body.backup_account_id!==null&&!profileAccounts.has(body.backup_account_id))||body.data_account_id===body.backup_account_id){
+   routeStatus.textContent='Select your own primary and execution accounts. Backup must be different from primary.';return;
+  }
+  if(!confirm('Save these routing preferences? This does not start a feed or send orders.'))return;
+  const req=new AbortController();routeWait=req;routingFields.disabled=true;routeStatus.textContent='Saving routing preferences…';
+  const active=()=>profileActive()&&n===profileRev&&routeWait===req;
+  try{
+   const r=await api('/api/workspace/routing',{...body,data_mode:'own',revision:rev},req.signal);
+   if(!active())return;
+   if(r.revision!==rev+1||r.data_mode!=='own'||routeFields.some(k=>r[k]!==body[k]))throw Error('Route not confirmed.');
+   applyRoute(r);
+  }catch(_){if(active()){routeRevision=null;routeStatus.textContent='Save not confirmed. Refresh to see the current route.';}}
+  finally{if(active())routeWait=null;}
+ };
+ function verification(account,line,button,n){
+  if(!profileActive()||n!==profileRev||brokerWait||!profileAccounts.has(account.id)||!account.configured||!supported.has(account.provider))return;
+  if(!confirm('Verify '+masked(account)+' using its saved read-only connection? No orders will be placed.'))return;
+  const req=new AbortController();brokerWait=req;button.disabled=true;line.textContent='Checking saved connection…';
+  const active=()=>profileActive()&&n===profileRev&&brokerWait===req&&line.isConnected;
+  void api('/api/workspace/brokers/connect',{id:account.id},req.signal).then(r=>{
+   if(!active())return;
+   if(r.id!==account.id||r.provider!==account.provider||r.execution_eligible!==false||r.live_orders_enabled!==false||
+      !['session_retained','connected_read_only','partial_or_unavailable'].includes(r.status)||typeof r.account_verified!=='boolean')
+    throw Error('Unexpected verification receipt.');
+   line.textContent=r.account_verified&&(r.status==='session_retained'||r.status==='connected_read_only')
+    ?'Broker identity verified for read-only use.':'Broker identity or session not fully verified.';
+  }).catch(()=>{if(active())line.textContent='Broker connection could not be verified.';})
+   .finally(()=>{if(active()){brokerWait=null;button.disabled=false;}});
+ }
+
  const prefsActive=()=>session&&!$('t-settings').hidden&&!document.hidden;
  const adminActive=()=>prefsActive()&&session.role==='owner'&&$('quantAdmin').open&&!$('quantAdmin').hidden;
  async function brokers(){
   if(!profileActive())return;
-  const n=++profileRev;const status=$('quantBrokerStatus'),out=$('quantBrokerRows'),btn=$('quantBrokerRefresh');
+  clearRoute();const n=++profileRev;const status=$('quantBrokerStatus'),out=$('quantBrokerRows'),btn=$('quantBrokerRefresh');
   out.replaceChildren();status.textContent='Reading my stored account configuration…';btn.disabled=true;
   try{
    const r=await api('/api/workspace/brokers');
    if(!profileActive()||n!==profileRev)return;
    if(!Array.isArray(r.items)||r.items.length>100||
-      r.items.some(x=>x.live_orders_enabled!==false||typeof x.provider!=='string'||typeof x.configured!=='boolean'))
+      r.items.some(x=>!accountId.test(x?.id??'')||x.live_orders_enabled!==false||typeof x.provider!=='string'||typeof x.configured!=='boolean')||
+      new Set(r.items.map(x=>x.id)).size!==r.items.length)
     throw Error('Unexpected broker report scope');
    status.textContent=r.items.length+' assigned account'+(r.items.length===1?'':'s')+' · Status only';
-   if(!r.items.length){out.append(node('p','No stored broker accounts for this profile.'));return;}
+   if(!r.items.length)out.append(node('p','No stored broker accounts for this profile.'));
    for(const x of r.items){
-    const label=typeof x.account==='string'&&x.account.length>4?' · •••• '+x.account.slice(-4):'';
-    const row=node('article','');
-    row.append(node('strong',x.provider+label),node('p',x.configured?'Configuration saved · not verified here':'Not configured'));
+    profileAccounts.set(x.id,x);
+    for(const k of routeFields)routing.elements[k].append(new Option(masked(x),x.id));
+    const row=node('article',''),line=node('p',x.configured?'Configuration saved · not verified here':'Not configured');
+    line.setAttribute('role','status');
+    row.append(node('strong',masked(x)),line);
+    if(x.configured&&supported.has(x.provider)){
+     const button=node('button','Verify read-only connection');button.type='button';button.className='btn';
+     button.onclick=()=>verification(x,line,button,n);row.append(button);
+    }
     out.append(row);
    }
+   await loadRoute(n);
   }catch(_){if(profileActive()&&n===profileRev)status.textContent='Stored broker status unavailable.';}
   finally{if(profileActive()&&n===profileRev)btn.disabled=false;}
  }
@@ -436,24 +664,24 @@ const quantAccount=(()=>{
   }
  };
  function clearAdmin(){
-  adminRev++;$('quantAdmin').open=false;
-  for(const id of ['quantAdminChecks','quantAdminIncidents','quantAdminStatus'])$(id).replaceChildren();
+  adminReset();$('quantAdmin').open=false;
   $('quantAdminRefresh').disabled=false;
  }
  async function health(){
-  if(!adminActive())return;
-  const n=++adminRev,out=$('quantAdminStatus'),checks=$('quantAdminChecks'),incidents=$('quantAdminIncidents'),button=$('quantAdminRefresh');
-  button.disabled=true;checks.replaceChildren();incidents.replaceChildren();out.textContent='Reading recorded health…';
+  const q=ticket('health');if(!q)return;
+  const out=$('quantAdminStatus'),checks=$('quantAdminChecks'),incidents=$('quantAdminIncidents'),reports=$('quantAdminReports'),button=$('quantAdminRefresh');
+  button.disabled=true;checks.replaceChildren();incidents.replaceChildren();reports.replaceChildren();out.textContent='Reading recorded health…';
   try{
-   const r=await api('/api/admin/guardian');
-   if(!adminActive()||n!==adminRev)return;
+   const r=await api('/api/admin/guardian',undefined,q.signal);
+   if(!q.active())return;
    if(typeof r.supervisor_state!=='string'||!Array.isArray(r.checks)||!Array.isArray(r.incidents)||
       !Number.isSafeInteger(r.pending_delivery)||r.pending_delivery<0)throw Error('Unexpected guardian status');
    out.textContent='Observer: '+r.supervisor_state.replaceAll('_',' ')+' · '+r.pending_delivery+' pending incident deliveries';
    checks.append(node('h4','Observer checks'));
    for(const x of r.checks.slice(0,50)){
     if(typeof x.check_id!=='string'||typeof x.state!=='string')continue;
-    checks.append(node('p',x.check_id.replaceAll('_',' ')+' · '+x.state+' · '+(x.sampled_at??'No stored sample')));
+    const ms=Number.isFinite(x.evidence?.latency_ms)&&x.evidence.latency_ms>=0?' · '+x.evidence.latency_ms+' ms check latency':'';
+    checks.append(node('p',x.check_id.replaceAll('_',' ')+' · '+x.state+' · '+(x.sampled_at??'No stored sample')+ms));
    }
    if(checks.childElementCount===1)checks.append(node('p','No observer samples recorded.'));
    incidents.append(node('h4','Recorded incidents'));
@@ -462,17 +690,22 @@ const quantAccount=(()=>{
     incidents.append(node('p',x.check_id.replaceAll('_',' ')+' · '+x.severity+' · '+(x.resolved_at?'Recovered':'Open')+' · '+(x.last_seen??'Unknown')));
    }
    if(incidents.childElementCount===1)incidents.append(node('p','No recorded incidents.'));
-  }catch(_){if(adminActive()&&n===adminRev)out.textContent='Recorded system health unavailable.';}
-  finally{if(adminActive()&&n===adminRev)button.disabled=false;}
+   reports.append(node('h4','Recorded observer reports'));
+   for(const day of (Array.isArray(r.daily_reports)?r.daily_reports.slice(0,7):[]))
+    if(/^\d{4}-\d{2}-\d{2}$/.test(day.report_day??''))reports.append(node('p',day.report_day+' · '+(day.delivered===true?'Delivered':'Recorded')));
+   if(reports.childElementCount===1)reports.append(node('p','No recorded daily reports.'));
+   reports.append(node('p','Chart, Instrument Home and Builder background preload timings and AI accuracy are not measured here.'));
+  }catch(_){if(q.active())out.textContent='Recorded system health unavailable.';}
+  finally{if(q.active())button.disabled=false;}
  }
  $('quantBrokerRefresh').onclick=brokers;
  $('quantAdminRefresh').onclick=health;
  $('quantAdmin').addEventListener('toggle',()=>{
-  if(adminActive())health();
-  else{adminRev++;for(const id of ['quantAdminChecks','quantAdminIncidents','quantAdminStatus'])$(id).replaceChildren();}
+  if(adminActive())showAdmin('health');
+  else adminReset();
  });
  function clear(){
-  profileRev++;prefRev++;clearAdmin();prefs.reset();fields.disabled=true;
+  profileRev++;prefRev++;clearRoute();clearAdmin();prefs.reset();fields.disabled=true;
   $('quantAdmin').hidden=true;$('quantBrokerRefresh').disabled=false;
   for(const id of ['quantProfileName','quantProfileRole','quantBrokerStatus','quantBrokerRows','gbPopupSettingsStatus'])$(id).replaceChildren();
  }
@@ -484,7 +717,7 @@ const quantAccount=(()=>{
    $('quantProfileName').textContent=next.username;$('quantProfileRole').textContent='Role: '+next.role.replaceAll('_',' ');
    $('quantAdmin').hidden=next.role!=='owner';
   },
-  show(page){if(page==='profile')brokers();else profileRev++;
+  show(page){if(page==='profile')brokers();else{profileRev++;clearRoute();}
    if(page==='settings')readPrefs();else{prefRev++;fields.disabled=true;clearAdmin();}}
  };
 })();
@@ -495,7 +728,7 @@ SCAN_BRIDGE_JS = r"""
 const quantSession=(()=>{
  let epoch=0,principal=null,role=null,ready=false;
  const getOperations=new Set([
-  'scans/library','strategies','holdings','watchlist','brokers','trading/runs','trading/templates','quant-lab/startup','quant-lab/market-intelligence',
+  'scans/library','strategies','holdings','watchlist','brokers','routing','trading/runs','trading/templates','quant-lab/startup','quant-lab/market-intelligence',
   'research/library','research/shares','research/chart/indicators','labs/layout','labs/projects',
  ]);
  const postOperations=new Set([
@@ -507,15 +740,18 @@ const quantSession=(()=>{
   'labs/projects/read','labs/projects/save','labs/projects/history','labs/projects/revision',
   'labs/projects/chart-preferences','labs/save','labs/options/catalog','labs/options/model','labs/options/risk',
   'strategies/save','strategies/import','strategies/archive','strategies/visibility','strategies/export',
-  'strategies/review','holdings/save','holdings/delete','watchlist/add','watchlist/delete','trading/chart','trading/paper/preflight','trading/start','trading/paper/stop','gb-ai/popup-settings','gb-ai/popup-settings-save','labs/portfolio/import','labs/scenario','labs/scenario/board','labs/dataset','labs/financial-history',
+  'strategies/review','routing','brokers/connect','holdings/save','holdings/delete','watchlist/add','watchlist/delete','trading/chart','trading/paper/preflight','trading/start','trading/paper/stop','gb-ai/popup-settings','gb-ai/popup-settings-save','labs/portfolio/import','labs/scenario','labs/scenario/board','labs/dataset','labs/financial-history',
   'labs/equation','labs/cost','labs/execution-quality','labs/sheet','labs/sheet/snapshot',
   'labs/sheet/import','labs/sheet/xlsx/import','labs/sheet/xlsx/export',
  ]);
  const routeBase='/api/workspace/';
  async function request(path,body,signal){
   const method=body===undefined?'GET':'POST', operation=path.startsWith(routeBase)?path.slice(routeBase.length):null;
-  const ownerRead=method==='GET'&&path==='/api/admin/guardian'&&role==='owner';
-  if(!principal||!ready||(!ownerRead&&!(method==='GET'?getOperations:postOperations).has(operation)))
+  const target=path.split('?',1)[0];
+  const ownerAdmin=role==='owner'&&(method==='GET'
+    ? ['/api/admin/guardian','/api/admin/users','/api/admin/data-center','/api/admin/data-center/scheduler'].includes(target)
+    : ['/api/admin/invites','/api/admin/data-center/scheduler'].includes(path));
+  if(!principal||!ready||(!ownerAdmin&&!(method==='GET'?getOperations:postOperations).has(operation)))
     throw Error('This data connection is unavailable in the browser test.');
   const owner=principal,requestEpoch=epoch;
   const response=await fetch(path,{method,credentials:'same-origin',mode:'same-origin',cache:'no-store',
@@ -1444,7 +1680,7 @@ def quant_lab_preview_document():
         raise RuntimeError("Unexpected script element terminator in native assets")
     css+="\n#gs,#menubtn,#bellbtn,#fsbtn,#avatar,#gbQuickBar,#side,#bnav,#drawer,.bar{display:none!important}"
     css+=RESEARCH_CSS+CHART_CSS+BUILDER_CSS+AI_CSS+"""
-#auth[hidden],#quantSignOut[hidden],#quantNav[hidden],#t-home[hidden],#t-scan[hidden],#t-stock[hidden],#t-mchart[hidden],#t-quant-labs[hidden],#t-quant-analysis[hidden],#t-quant-builder[hidden],#t-res[hidden],#t-pre[hidden],#t-paper[hidden],#t-profile[hidden],#t-settings[hidden],#t-pf[hidden],#t-pfa[hidden],#t-intel[hidden],#quantAdmin[hidden],#quantRunEvidence[hidden],#t-scan #workspace[hidden]{display:none!important}
+#auth[hidden],#quantSignOut[hidden],#quantNav[hidden],#t-home[hidden],#t-scan[hidden],#t-stock[hidden],#t-mchart[hidden],#t-quant-labs[hidden],#t-quant-analysis[hidden],#t-quant-builder[hidden],#t-res[hidden],#t-pre[hidden],#t-paper[hidden],#t-profile[hidden],#t-settings[hidden],#t-pf[hidden],#t-pfa[hidden],#t-intel[hidden],#quantAdmin[hidden],#quantAdmin [hidden],#quantRunEvidence[hidden],#t-scan #workspace[hidden]{display:none!important}
 #quantNav:not([hidden]){position:relative;inset:auto;display:flex;gap:.45rem;flex-flow:row wrap;justify-content:flex-start;width:100%;height:auto;box-sizing:border-box;margin:0 0 .65rem;z-index:1}
 #auth{max-width:32rem;padding:1rem;font:inherit}
 #auth form{display:grid;gap:.75rem;margin:.65rem 0}
@@ -1512,7 +1748,8 @@ def quant_lab_preview_document():
     auth=auth.replace('<h2 id="deskSignInTitle">Sign in</h2>',
         '<h2 id="deskSignInTitle">Sign in</h2><p id="quantAuthNotice" role="status"></p>',1)
     session_control='<button class="btn" id="quantSignOut" type="button" hidden>Sign out</button>'
-    template=template.replace(home,session_control+nav+home+auth,1).replace(
+    test_badge='<p id="quantBuildMark" class="note">BROWSER TEST BUILD · Live order placement is disabled.</p>'
+    template=template.replace(home,test_badge+session_control+nav+home+auth,1).replace(
         tag,'<section id="t-scan" aria-label="Scanner" hidden><div id="workspace" hidden>'+
         SCAN_HTML+'</div></section>',1)
     instrument='<section id="t-stock" aria-label="Instrument Home" hidden></section>'

@@ -88,6 +88,9 @@ class PrivateDeskStartTests(unittest.TestCase):
         app = create_app(db, env["GB_AUTH_ORIGIN"])
         with TestClient(app, base_url=origin) as client:
             self.assertEqual(client.get("/api/auth/me").status_code, 401)
+            self.assertEqual(client.get("/quant-lab").status_code,404)
+            with self.assertRaises(ValueError):
+                create_app(db,origin,quant_test_build=True)
             self.assertEqual(client.post("/api/auth/login", json=credentials,
                                         headers={"Origin": "https://127.0.0.1:8443"}).status_code, 403)
             self.assertEqual(client.get("/api/auth/me", headers={"Host": "wrong.example.test",
@@ -98,6 +101,42 @@ class PrivateDeskStartTests(unittest.TestCase):
             self.assertEqual(client.get("/api/auth/me").json()["username"], "owner")
         with TestClient(app, base_url="http://desk.example.test") as client:
             self.assertEqual(client.get("/api/auth/me").status_code, 403)
+
+    def test_browser_test_route_requires_opt_in_and_exact_https_origin(self):
+        from unittest.mock import Mock
+        from starlette.testclient import TestClient
+        from desk_identity_api import create_app
+        from pg_identity import PgIdentity
+
+        origin="https://desk.example.test"
+        auth=Mock(spec=PgIdentity)
+        auth.market_reader=object()
+        auth.live_execution_enabled=False
+        with TestClient(create_app(None,origin,auth=auth),base_url=origin) as c:
+            self.assertEqual(c.get("/quant-lab").status_code,404)
+        app=create_app(None,origin,auth=auth,quant_test_build=True)
+        with TestClient(app,base_url=origin) as c:
+            result=c.get("/quant-lab")
+            self.assertEqual(result.status_code,200)
+            self.assertEqual(result.headers["x-robots-tag"],"noindex, nofollow")
+            self.assertIn("frame-ancestors 'none'",result.headers["content-security-policy"])
+            self.assertIn("BROWSER TEST BUILD",result.text)
+            self.assertNotIn("Set-Cookie",result.headers)
+            self.assertEqual(c.get("/quant-lab",headers={"Host":"wrong.example.test"}).status_code,403)
+        with TestClient(app,base_url="http://desk.example.test") as c:
+            self.assertEqual(c.get("/quant-lab").status_code,403)
+        auth.live_execution_enabled=True
+        with self.assertRaises(ValueError):
+            create_app(None,origin,auth=auth,quant_test_build=True)
+
+    def test_browser_test_runtime_refuses_live_before_vault_access(self):
+        from gb_backend.web import pg_identity_api
+        with patch.dict(os.environ, {"GB_AUTH_ORIGIN":"https://desk.example.test",
+                                     "GB_QUANT_LAB_MODE":"browser_test",
+                                     "GB_LIVE_EXECUTION":"authorized"}):
+            with patch.object(pg_identity_api,"from_vault") as vault:
+                with self.assertRaises(ValueError):pg_identity_api.app_factory()
+                vault.assert_not_called()
 
     @patch("private_desk_start.subprocess.call")
     def test_reject_public_key_permissions_and_symlink(self, call):
