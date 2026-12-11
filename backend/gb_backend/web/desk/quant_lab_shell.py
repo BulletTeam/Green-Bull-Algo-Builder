@@ -3015,7 +3015,9 @@ body.quant-compact-nav.quant-signed-in #bnav>button{
  white-space:nowrap;touch-action:manipulation
 }
 body.quant-compact-nav.quant-signed-in #bnav>button svg{width:21px;height:21px}
-body.quant-compact-nav.quant-signed-in:not(.quant-chart-focus) main{padding-bottom:calc(108px + env(safe-area-inset-bottom))}
+/* Keep the last page action scrollable above both the pinned bar and the
+   existing GB AI alert; the narrower legacy layout reserved 200px. */
+body.quant-compact-nav.quant-signed-in:not(.quant-chart-focus) main{padding-bottom:calc(216px + env(safe-area-inset-bottom))}
 body.quant-compact-nav.quant-signed-in:not(.quant-chart-focus) #quantCopilot #gbLauncher{bottom:calc(76px + env(safe-area-inset-bottom))}
 body.quant-compact-nav #t-profile .qp-fields{grid-template-columns:minmax(0,1fr)}
 @media(max-width:520px){
