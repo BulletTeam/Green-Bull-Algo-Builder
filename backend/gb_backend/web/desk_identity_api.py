@@ -20,6 +20,7 @@ COOKIE = '__Host-gb_session'
 MAX_BODY = 8192
 STRATEGY_SAVE = '/api/workspace/strategies/save'
 QUANT_STARTUP = '/api/workspace/quant-lab/startup'
+QUANT_MARKET = '/api/workspace/quant-lab/market-intelligence'
 
 
 def quant_lab_home_watchlist(auth, token):
@@ -444,11 +445,18 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
                                     '/api/workspace/strategies/','/api/workspace/holdings/','/api/workspace/watchlist/',
                                     '/api/workspace/notifications/'))) or
                 request.method=='POST' and path in desk_ai and desk_ai[path] in {'popup-settings','popup-settings-save'})
-            if operational and account_bound and expected is not None:
+            if operational and (account_bound or path==QUANT_MARKET) and expected is not None:
                 actual=await run_in_threadpool(auth.me,token)
                 if actual['uid']!=expected:
                     return response({'error':'profile_session_changed'},409)
             if request.method == 'GET':
+                if path == QUANT_MARKET:
+                    await run_in_threadpool(auth.me,token)
+                    reader=getattr(auth,'market_reader',None)
+                    if reader is None:
+                        return response({'error':'canonical_market_reader_unavailable'},503)
+                    from gb_backend.database.builder_history import quant_market_intelligence
+                    return response(await run_in_threadpool(quant_market_intelligence,reader))
                 if path == QUANT_STARTUP:
                     user=await run_in_threadpool(auth.me,token)
                     reader=getattr(auth,'market_reader',None)
@@ -637,7 +645,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
                        Route('/api/workspace/imports',dispatch,methods=['GET']),Route('/api/workspace/imports/snapshot',dispatch,methods=['GET'])])
         routes.extend([Route('/api/workspace/history',dispatch,methods=['GET']),Route('/api/workspace/history/snapshot',dispatch,methods=['GET'])])
         if operational:
-            routes.append(Route(QUANT_STARTUP,dispatch,methods=['GET']))
+            routes.extend(Route(p,dispatch,methods=['GET']) for p in (QUANT_STARTUP,QUANT_MARKET))
             routes.extend(Route(p,dispatch,methods=['GET']) for p in get_ops)
             routes.extend(Route(p,dispatch,methods=['POST']) for p in (*post_ops,*desk_ai))
             if chart_stream_enabled:routes.append(Route(chart_stream_path,dispatch,methods=['POST']))

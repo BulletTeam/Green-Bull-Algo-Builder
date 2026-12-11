@@ -46,6 +46,10 @@ def exercise_reference(pools,root):
     assert store.apply_reference(ingest,calendar,receipt["sha256"])["state"]=="imported"
     assert store.apply_reference(ingest,calendar,receipt["sha256"])["state"]=="already_imported"
     eqcal=plans.calendar_plan(p,"2026-01-05","2026-01-06")
+    eqcal["source"]="official_exchange_circular"
+    for row in eqcal["observations"]:
+        row["source_review"]=dict(fetched_at="2026-01-03T01:00:00+00:00",
+                                  valid_from="2026-01-05",valid_through="2026-01-06")
     store.apply_reference(ingest,eqcal,plans.report(eqcal)["sha256"])
     # Explicit conflicting reviewed source causes transaction rollback,
     # including a new otherwise valid row in the same plan.
@@ -76,6 +80,12 @@ def exercise_reference(pools,root):
     up=plans.universe_plan(u)
     assert len(up["observations"])==4
     store.apply_reference(ingest,up,plans.report(up)["sha256"])
+    from gb_backend.database.builder_history import quant_market_intelligence
+    intel=quant_market_intelligence(reader,now=dt.datetime(2026,1,7,5,tzinfo=dt.timezone.utc))
+    assert not intel["live"] and not intel["execution_eligible"] and len(intel["spot"])==4
+    assert intel["breadth"]==dict(state="observed_sample",prior="2026-01-05",day="2026-01-06",
+        cohort_day="2026-01-06",catalog_count=1,matched=1,advancing=0,declining=0,unchanged=1,
+        missing=0,leaders=[],laggards=[]),intel["breadth"]
     stamp=dt.datetime.now(dt.timezone.utc).isoformat()
     run=dict(run_id=str(uuid.uuid4()),sequence=0,dataset="calendar",
              scope=dict(first=DAY,last=NEXT),state="imported",observations=2,

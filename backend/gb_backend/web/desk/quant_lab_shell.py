@@ -28,26 +28,33 @@ _ROOT = Path(__file__).resolve().parents[4] / "builder" / "ui"
 _HOME_LIBRARIES = ("00_core.js", "01_icons.js", "52_mkt_common.js")
 HOME_JS = r"""
 const GB_HOME_INDEX_NAMES=Object.freeze({N50:'NIFTY 50',BN:'BANK NIFTY',SEN:'SENSEX',FIN:'FIN NIFTY'});
-function quantHomeSnapshot(result){
- const user=result?.session, watch=result?.home?.watchlist;
- if(result?.product!=='Green Bull The Quant Analysis Lab'||result.execution_eligible!==false||
-    !user||typeof user.uid!=='string'||!user.uid||typeof user.username!=='string'||
-    !['owner','trader','researcher','team_lead'].includes(user.role)||result.home?.market_session!=='unverified'||
-    !Array.isArray(result.spot)||result.spot.length!==4)throw new Error('Invalid Quant Lab startup evidence');
+function validQuantObservation(last){
+ return last&&typeof last.close==='string'&&/^\d{1,12}(?:\.\d{1,12})?$/.test(last.close)&&
+  Number.isFinite(Number(last.close))&&Number(last.close)>0&&typeof last.at==='string'&&
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:00\+05:30$/.test(last.at)&&Number.isFinite(Date.parse(last.at));
+}
+function quantSpotRows(spot){
+ if(!Array.isArray(spot)||spot.length!==4)throw new Error('Invalid index receipt count.');
  const rows=new Map();
- for(const x of result.spot){
+ for(const x of spot){
   if(!x||!Object.hasOwn(GB_HOME_INDEX_NAMES,x.instrument)||rows.has(x.instrument)||
      x.source!=='upstox_spot'||x.live!==false||x.coverage_verified!==false||
      !['stored','unavailable'].includes(x.state))throw new Error('Invalid Quant Lab observation source');
   const last=x.last_observation;
   if(x.state==='stored'){
-   if(!last||typeof last.close!=='string'||!/^\d{1,12}(?:\.\d{1,12})?$/.test(last.close)||
-      !Number.isFinite(Number(last.close))||Number(last.close)<=0||typeof last.at!=='string'||
-      !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:00\+05:30$/.test(last.at)||!Number.isFinite(Date.parse(last.at)))
-    throw new Error('Invalid Quant Lab observation');
+   if(!validQuantObservation(last))throw new Error('Invalid Quant Lab observation');
   }else if(last!==null)throw new Error('Unavailable market input cannot carry a price');
   rows.set(x.instrument,last);
  }
+ return rows;
+}
+function quantHomeSnapshot(result){
+ const user=result?.session, watch=result?.home?.watchlist;
+ if(result?.product!=='Green Bull The Quant Analysis Lab'||result.execution_eligible!==false||
+    !user||typeof user.uid!=='string'||!user.uid||typeof user.username!=='string'||
+    !['owner','trader','researcher','team_lead'].includes(user.role)||result.home?.market_session!=='unverified')
+   throw new Error('Invalid Quant Lab startup evidence');
+ const rows=quantSpotRows(result.spot);
  if(!watch||!['available','unavailable'].includes(watch.state)||!Array.isArray(watch.items)||
     watch.items.length>8||(watch.state==='unavailable'&&watch.items.length))throw new Error('Invalid watchlist snapshot');
  for(const i of watch.items){
@@ -389,7 +396,7 @@ SCAN_BRIDGE_JS = r"""
 const quantSession=(()=>{
  let epoch=0,principal=null,role=null,ready=false;
  const getOperations=new Set([
-  'scans/library','strategies','holdings','watchlist','brokers','trading/runs','trading/templates','quant-lab/startup',
+  'scans/library','strategies','holdings','watchlist','brokers','trading/runs','trading/templates','quant-lab/startup','quant-lab/market-intelligence',
   'research/library','research/shares','research/chart/indicators','labs/layout','labs/projects',
  ]);
  const postOperations=new Set([
@@ -560,7 +567,7 @@ const quantResearch=(()=>{
   resetSetupScan,refresh:refreshScanLibrary
  };
 })();
-const quantPageIds=Object.freeze({home:'Home',scan:'Scan',stock:'Instrument',mchart:'Chart',
+const quantPageIds=Object.freeze({home:'Home',scan:'Scan',stock:'Instrument',mchart:'Chart',intel:'Market',
  'quant-labs':'Labs','quant-analysis':'Analysis','quant-builder':'Builder',res:'Results',pre:'Library',paper:'Paper',profile:'Profile',settings:'Settings',pf:'Portfolio',pfa:'PortfolioAnalytics',fund:'Fundamentals',data:'Data',alerts:'Alerts',sai:'AI'});
 const quantLibrary=(()=>{
  const $=id=>document.getElementById(id),node=(tag,t)=>h(tag,{},t),api=quantSession.request;
@@ -716,6 +723,94 @@ const quantPortfolioAnalytics=(()=>{
  return {show(page){if(page==='pfa'){
   if(session!==quantSession.account()){reset();session=quantSession.account();refresh();}
  }else reset();}};
+})();
+
+const quantMarket=(()=>{
+ const $=id=>document.getElementById(id),node=(tag,t)=>h(tag,{},t),api=quantSession.request;
+ const root=$('quantMarketOutput'),status=$('quantMarketStatus'),reload=$('quantMarketRefresh');
+ const iso=/^\d{4}-\d{2}-\d{2}$/;
+ const symbol=/^[A-Z0-9][A-Z0-9&._-]{0,39}$/;
+ let scope=null,request=null;
+ function clear(){request?.abort();request=null;scope=null;root.replaceChildren();status.textContent='';reload.disabled=false;}
+ function marketIndexes(spot){
+  const snapshots=quantSpotRows(spot),grid=h('div',{class:'idx'});
+  for(const row of spot){
+   const key=row.instrument,last=snapshots.get(key), trace=row.recent_observations;
+   if(!Array.isArray(trace)||trace.length>24||(last===null&&trace.length!==0)||
+      (last!==null&&(trace.at(-1)?.at!==last.at||trace.at(-1)?.close!==last.close))||
+      trace.some((x,i)=>!validQuantObservation(x)||(i>0&&trace[i-1].at>=x.at)))
+    throw Error('Stored index observation sequence did not match.');
+   const within=[];
+   if(last){
+    let next=Date.parse(last.at)+60000;
+    for(const x of [...trace].reverse()){
+     const at=Date.parse(x.at);
+     if(x.at.slice(0,10)!==last.at.slice(0,10)||next-at!==60000)break;
+     within.unshift(x);next=at;
+    }
+   }
+   grid.append(h('article',{class:'card icard'},node('small',GB_HOME_INDEX_NAMES[key]),
+    node('b',last?Number(last.close).toLocaleString('en-IN',{maximumFractionDigits:4}):'—'),
+    node('small',last?'Upstox archive · '+last.at.slice(0,16).replace('T',' ')+' IST':'No stored observations'),
+    ...(within.length>1?[miniSpark(within.map(x=>Number(x.close))),node('small','Last '+within.length+' contiguous observed minutes')]:[])));
+  }
+  return grid;
+ }
+ function marketBreadth(b){
+  const out=h('section',{class:'card'},node('h3','NSE equity breadth · archived closes'));
+  if(!b||!['calendar_unavailable','catalog_unavailable','scope_exceeds_limit','no_matching_closes','observed_sample'].includes(b.state))
+   throw Error('Unexpected breadth receipt.');
+  if(b.state==='calendar_unavailable'){
+   out.append(node('p','Two reviewed open-session dates are not available in the recent central calendar.'));return out;
+  }
+  if(!iso.test(b.prior??'')||!iso.test(b.day??'')||b.prior>=b.day)throw Error('Unexpected breadth date range.');
+  out.append(node('p','Reviewed dates: '+b.prior+' → '+b.day+' IST'));
+  if(b.state==='catalog_unavailable'||b.state==='scope_exceeds_limit'){
+   out.append(node('p',b.state==='scope_exceeds_limit'?'The cohort exceeds the verified query limit.':'No suitable dated NSE EQ catalog snapshot is available.'));
+   return out;
+  }
+  const {catalog_count:total,matched,missing,advancing,declining,unchanged}=b;
+  if(!iso.test(b.cohort_day??'')||![total,matched,missing,advancing,declining,unchanged].every(x=>Number.isInteger(x)&&x>=0&&x<=5000)||
+     total<1||matched+missing!==total||advancing+declining+unchanged!==matched||
+     (b.state==='observed_sample')!==(matched>0))throw Error('The breadth counts did not reconcile.');
+  out.append(node('p','NSE EQ catalog '+b.cohort_day+' · '+matched+' of '+total+' symbols matched both dates · '+missing+' missing a close.'));
+  if(!matched){out.append(node('p','No symbols had a matching Yahoo close on both exact dates.'));return out;}
+  out.append(node('p',advancing+' advancing · '+declining+' declining · '+unchanged+' unchanged among matched symbols.'));
+  const render=(title,values,max)=>{
+   if(!Array.isArray(values)||values.length>Math.min(8,max)||
+      values.some(x=>!symbol.test(x?.symbol??'')||!/^[-]?\d+(?:\.\d{4})$/.test(x.change_pct??'')))
+    throw Error('Unexpected mover evidence.');
+   if(!values.length)return;
+   const card=h('section',{class:'card'},node('h4',title));
+   for(const x of values){
+    const button=node('button',x.symbol);button.type='button';button.className='btn';
+    button.onclick=()=>{if(scope&&out.isConnected&&gbQuantPage==='intel')openQuantInstrument({exchange:'NSE',symbol:x.symbol});};
+    card.append(h('div',{class:'rowl'},button,node('b',x.change_pct+'%')));
+   }
+   out.append(card);
+  };
+  render('Advancers',b.leaders,advancing);render('Decliners',b.laggards,declining);
+  out.append(node('p','Stored Yahoo close changes for this matched sample only. No price-basis normalization, historical membership, or total returns.'));
+  return out;
+ }
+ async function load(){
+  if(!scope)return;
+  request?.abort();const token=new AbortController();request=token;
+  reload.disabled=true;status.textContent='Reading central archive…';root.replaceChildren();
+  try{
+   const r=await api('/api/workspace/quant-lab/market-intelligence',undefined,token.signal);
+   if(token!==request)return;
+   if(r.live!==false||r.execution_eligible!==false||r.snapshot_atomic!==false)throw Error('Unexpected market evidence scope.');
+   root.replaceChildren(node('h3','Indian indices · stored observations'),marketIndexes(r.spot),marketBreadth(r.breadth));
+   status.textContent='Central archive · not live quotes.';
+  }catch(_){if(token===request)status.textContent='Market archive unavailable. Try refreshing.';}
+  finally{if(token===request){request=null;reload.disabled=false;}}
+ }
+ reload.onclick=load;
+ return {show(page){
+  if(page!=='intel')clear();
+  else if(!scope){scope=quantSession.account();if(scope)load();}
+ }};
 })();
 
 const quantData=(()=>{
@@ -1028,7 +1123,7 @@ function showQuantPage(page,loadLibrary=false,enteredWithRevision=false){
  gbQuantPage=page;
  for(const id of Object.keys(quantPageIds))$('#t-'+id).hidden=page!==id;
  quantResearch.show(page);if(!enteredWithRevision||page!=='res')quantBuilder.show(page);
- quantLibrary.show(page);if(!enteredWithRevision||page!=='paper')quantPaper.show(page);quantAccount.show(page);quantPortfolio.show(page);quantPortfolioAnalytics.show(page);quantData.show(page);quantAlerts.show(page);quantPopup.render();
+ quantLibrary.show(page);if(!enteredWithRevision||page!=='paper')quantPaper.show(page);quantAccount.show(page);quantPortfolio.show(page);quantPortfolioAnalytics.show(page);quantMarket.show(page);quantData.show(page);quantAlerts.show(page);quantPopup.render();
  const preview=$('#quantPopupEvidence');preview.replaceChildren();preview.hidden=true;
  for(const [name,id] of Object.entries(quantPageIds))
   $('#quantNav'+id).setAttribute('aria-pressed',String(page===name));
@@ -1114,6 +1209,7 @@ $('#quantNavPortfolio').onclick=()=>showQuantPage('pf');
 $('#quantNavPortfolioAnalytics').onclick=()=>showQuantPage('pfa');
 $('#quantPfaPortfolio').onclick=()=>showQuantPage('pf');
 $('#quantNavFundamentals').onclick=()=>showQuantPage('fund');
+$('#quantNavMarket').onclick=()=>showQuantPage('intel');
 $('#quantNavData').onclick=()=>showQuantPage('data');
 $('#quantNavAlerts').onclick=()=>showQuantPage('alerts');
 $('#quantNavAI').onclick=()=>showQuantPage('sai');
@@ -1147,7 +1243,7 @@ function suspendQuantSession(){
  $('#quantNav').hidden=true;$('#quantCopilot').hidden=true;$('#t-home').hidden=false;$('#quantSignOut').hidden=!logoutUnconfirmed;
  for(const tab of Object.keys(quantPageIds))if(tab!=='home')$('#t-'+tab).hidden=true;
  quantSession.suspend();quantBuilder.suspend();clearQuantChart();
- quantResearch.suspend();quantResearch.show(null);quantPaper.show(null);quantAccount.show(null);quantPortfolioAnalytics.show(null);quantData.show(null);quantAlerts.show(null);quantPopup.stop();
+ quantResearch.suspend();quantResearch.show(null);quantPaper.show(null);quantAccount.show(null);quantPortfolioAnalytics.show(null);quantMarket.show(null);quantData.show(null);quantAlerts.show(null);quantPopup.stop();
  $('#quantPopupEvidence').replaceChildren();$('#quantPopupEvidence').hidden=true;
 }
 function clearStoredAccount(){
@@ -1249,7 +1345,7 @@ def quant_lab_preview_document():
         raise RuntimeError("Unexpected script element terminator in native assets")
     css+="\n#gs,#menubtn,#bellbtn,#fsbtn,#avatar,#gbQuickBar,#side,#bnav,#drawer,.bar{display:none!important}"
     css+=RESEARCH_CSS+CHART_CSS+BUILDER_CSS+AI_CSS+"""
-#auth[hidden],#quantSignOut[hidden],#quantNav[hidden],#t-home[hidden],#t-scan[hidden],#t-stock[hidden],#t-mchart[hidden],#t-quant-labs[hidden],#t-quant-analysis[hidden],#t-quant-builder[hidden],#t-res[hidden],#t-pre[hidden],#t-paper[hidden],#t-profile[hidden],#t-settings[hidden],#t-pf[hidden],#t-pfa[hidden],#quantAdmin[hidden],#quantRunEvidence[hidden],#t-scan #workspace[hidden]{display:none!important}
+#auth[hidden],#quantSignOut[hidden],#quantNav[hidden],#t-home[hidden],#t-scan[hidden],#t-stock[hidden],#t-mchart[hidden],#t-quant-labs[hidden],#t-quant-analysis[hidden],#t-quant-builder[hidden],#t-res[hidden],#t-pre[hidden],#t-paper[hidden],#t-profile[hidden],#t-settings[hidden],#t-pf[hidden],#t-pfa[hidden],#t-intel[hidden],#quantAdmin[hidden],#quantRunEvidence[hidden],#t-scan #workspace[hidden]{display:none!important}
 #quantNav:not([hidden]){position:relative;inset:auto;display:flex;gap:.45rem;flex-flow:row wrap;justify-content:flex-start;width:100%;height:auto;box-sizing:border-box;margin:0 0 .65rem;z-index:1}
 #auth{max-width:32rem;padding:1rem;font:inherit}
 #auth form{display:grid;gap:.75rem;margin:.65rem 0}
@@ -1274,7 +1370,7 @@ def quant_lab_preview_document():
 #t-fund .evidence-scroll{overflow:auto;max-height:22rem}
 #t-fund :is(td,th){padding:.32rem;text-align:left;border-bottom:1px solid #375544}
 #quantFundEvidence{overflow-wrap:anywhere}
-#t-pfa{min-width:0;max-width:100%;overflow-wrap:anywhere}
+#t-intel,#t-pfa{min-width:0;max-width:100%;overflow-wrap:anywhere}
 #t-pfa table{border-collapse:collapse}#t-pfa :is(td,th){padding:.32rem;text-align:left;border-bottom:1px solid #375544}
 #t-pfa .evidence-scroll{overflow:auto;max-height:18rem}#t-pfa label{display:block;padding:.2rem}#quantPfaHoldings{max-height:16rem;overflow:auto}
 #t-pfa :is(button,select,input:not([type=checkbox])){font:inherit;min-height:2.6rem;max-width:100%}
@@ -1298,6 +1394,7 @@ def quant_lab_preview_document():
          '<button class="btn" id="quantNavScan" type="button">Scanner</button>'
          '<button class="btn" id="quantNavInstrument" type="button">Instrument Home</button>'
           '<button class="btn" id="quantNavChart" type="button">Advanced Charts</button>'
+         '<button class="btn" id="quantNavMarket" type="button">Market Intelligence</button>'
          '<button class="btn" id="quantNavLabs" type="button">Research Workspace</button>'
          '<button class="btn" id="quantNavAnalysis" type="button">Instrument AI Analysis</button>'
          '<button class="btn" id="quantNavBuilder" type="button">Strategy Builder</button>'
@@ -1361,6 +1458,16 @@ def quant_lab_preview_document():
         if template.count(slot)!=1:
             raise RuntimeError("Original account section marker changed")
         template=template.replace(slot,section,1)
+    market='<section id="t-intel" hidden></section>'
+    if template.count(market)!=1:
+        raise RuntimeError("Original Market Intelligence slot changed")
+    template=template.replace(market,'<section id="t-intel" aria-label="Market Intelligence" hidden>'
+        '<h2>Market Intelligence</h2><p>Stored market observations open automatically. Refresh only rereads the server.</p>'
+        '<button class="btn" id="quantMarketRefresh" type="button">Refresh market view</button>'
+        '<p id="quantMarketStatus" role="status"></p><div id="quantMarketOutput"></div>'
+        '<section class="card"><h3>Other source coverage</h3>'
+        '<p>Foreign indices, commodities, sector classifications, institutional flows and economic events are not wired to this verified view.</p>'
+        '<p>Use GB AI for an explicit company-headline lookup. It is not a preloaded news archive.</p></section></section>',1)
     slot='<section id="t-pf" hidden></section>'
     if template.count(slot)!=1:
         raise RuntimeError("Original Portfolio slot changed")

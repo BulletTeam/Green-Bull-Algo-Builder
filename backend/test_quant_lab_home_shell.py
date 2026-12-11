@@ -161,6 +161,17 @@ class QuantLabHomeShellTests(unittest.TestCase):
         self.assertIn("afterPortfolioChange=()=>{quantHomeDirty=true;}",doc)
         self.assertNotIn("/api/workspace/brokers/portfolio",doc)
 
+    def test_market_intelligence_reads_the_server_on_navigation(self):
+        doc,_=quant_lab_preview_document()
+        for key in ("t-intel","quantNavMarket","quantMarketOutput","quantMarketRefresh"):
+            self.assertEqual(doc.count(f'id="{key}"'),1,key)
+        view=doc.split("const quantMarket=(()=>{",1)[1].split("const quantData=",1)[0]
+        self.assertIn("api('/api/workspace/quant-lab/market-intelligence',undefined",view)
+        self.assertIn("advancing+declining+unchanged!==matched",view)
+        self.assertIn("No symbols had a matching Yahoo close on both exact dates.",view)
+        self.assertNotIn("api('/api/mkt",view)
+        self.assertIn("quantMarket.show(null)",doc)
+
     def test_portfolio_analytics_reuses_private_holding_book_and_stored_prices(self):
         doc,_=quant_lab_preview_document()
         for key in ("t-pfa","quantNavPortfolioAnalytics","quantPfaHoldings","quantPfaRun","quantPfaResult"):

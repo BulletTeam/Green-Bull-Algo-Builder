@@ -123,6 +123,17 @@ def _quant_scanner(browser, origin, alice, bob):
         wid=added.value.json()["id"]
         expect(p.locator("#watchlist")).to_contain_text(ticker)
         assert all(v["id"]!=wid for v in bob.request.get(origin+"/api/workspace/watchlist").json()["items"])
+        expect(p.locator("#quantNav button")).to_have_count(19)
+        market_path=origin+"/api/workspace/quant-lab/market-intelligence"
+        with p.expect_response(lambda r:r.url==market_path) as viewed_market:
+            p.locator("#quantNavMarket").click()
+        assert viewed_market.value.ok and viewed_market.value.request.header_value("x-gb-principal")==alice_uid
+        assert viewed_market.value.json()["execution_eligible"] is False
+        expect(p.locator("#t-intel")).to_be_visible()
+        expect(p.locator("#quantMarketOutput")).to_contain_text("NIFTY 50")
+        expect(p.locator("#quantMarketOutput")).to_contain_text("NSE equity breadth")
+        assert bob.request.get(market_path,headers={"X-GB-Principal":alice_uid}).status==409
+        assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
         with p.expect_response(lambda r:r.url==origin+"/api/workspace/quant-lab/startup") as renewed:
             p.locator("#quantNavHome").click()
         assert renewed.value.ok and any(x["symbol"]==ticker for x in renewed.value.json()["home"]["watchlist"]["items"])
