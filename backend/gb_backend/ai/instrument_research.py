@@ -1,6 +1,7 @@
 """Descriptive daily research, never live prices, AI output or trading signals."""
 from decimal import Decimal, InvalidOperation, localcontext
 from datetime import date
+from .observed_speed import measure
 
 MAX_BARS = 120
 
@@ -73,4 +74,6 @@ def summarize(rows,*,intraday=False):
                     last_observation_change_pct=change(1),change_5_observations_pct=change(5),
                     change_20_observations_pct=change(20),sma20=sma(20),sma50=sma(50),rsi14=rsi,
                     range20_high=fmt(max(highs[-20:])) if n>=20 else None,
-                    range20_low=fmt(min(lows[-20:])) if n>=20 else None)
+                    range20_low=fmt(min(lows[-20:])) if n>=20 else None,
+                    observed_speed=measure([(r['start_ms' if intraday else 'day'],c)
+                                           for r,c in zip(rows,closes)],resolution='minute' if intraday else 'day'))
