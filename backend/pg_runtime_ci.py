@@ -1910,6 +1910,8 @@ def main():
         exercise_calendar_browser(pools,directory,Path(tmp.name))
         from test_owner_access import exercise_postgres_owner_access
         exercise_postgres_owner_access(pools)
+        from pg_derivative_ci import exercise_option_spot_precedence
+        exercise_option_spot_precedence(pools)
         # All suites above have stopped writing. Use the same backup CLI code
         # and PostgreSQL major-version clients on the disposable cluster.
         from gb_backend.database import pg_backup

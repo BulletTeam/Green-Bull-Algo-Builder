@@ -129,6 +129,36 @@ class PrivateDeskStartTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             create_app(None,origin,auth=auth,quant_test_build=True)
 
+    def test_quant_option_history_calls_only_owner_archive_with_current_principal(self):
+        from unittest.mock import Mock
+        from starlette.testclient import TestClient
+        from desk_identity_api import create_app
+        from pg_identity import PgIdentity
+
+        origin="https://desk.example.test"
+        route="/api/workspace/labs/options/history/expiries"
+        uid="c99cb52f-d655-4dbf-b0a6-965b6019d1a6"
+        auth=Mock(spec=PgIdentity)
+        auth.market_reader=object()
+        auth.live_execution_enabled=False
+        auth.me.return_value={"uid":uid,"role":"owner"}
+        auth.lab_historical_expiries.return_value={"expiries":["2026-12-08"],"archive_source":True}
+        body={"account_id":None,"underlying":"NIFTY","year":2026,"month":12}
+        headers={"Origin":origin,"X-GB-Principal":uid}
+        app=create_app(None,origin,auth=auth,quant_test_build=True)
+        with TestClient(app,base_url=origin) as c:
+            self.assertEqual(c.post(route,json=body,headers={"Origin":origin}).status_code,409)
+            self.assertEqual(c.post(route,json=body,headers={**headers,"X-GB-Principal":"different"}).status_code,409)
+            self.assertEqual(c.post(route,json={**body,"account_id":uid},headers=headers).status_code,403)
+            auth.me.return_value={"uid":uid,"role":"trader"}
+            self.assertEqual(c.post(route,json=body,headers=headers).status_code,403)
+            auth.lab_historical_expiries.assert_not_called()
+            auth.me.return_value={"uid":uid,"role":"owner"}
+            response=c.post(route,json=body,headers=headers)
+            self.assertEqual(response.status_code,200,response.text)
+            self.assertEqual(response.json()["expiries"],["2026-12-08"])
+            auth.lab_historical_expiries.assert_called_once_with("",body)
+
     def test_quant_preload_is_owned_bounded_and_reports_only_aggregates(self):
         from unittest.mock import Mock
         from starlette.testclient import TestClient

@@ -160,7 +160,7 @@ def exercise_derivatives(pools,root):
     assert [x["symbol"] for x in contracts["contracts"]]==[oc]
     bundle=reader.lab_session(read,"NIFTY",LAST,[oc],FIRST)
     report=historical_research(bundle,dict(iv_pct="20",rate_pct="5"))
-    assert report["archive_session"] and report["spot_observations"]==375
+    assert report["archive_session"] and report["spot_observations"]==375 and report["spot_source"]==SOURCE
     sample=report["series"][0]
     assert sample["observations"]==4 and sample["expected_minutes"]==5 and sample["missing_minutes"]==1
     assert sample["points"][0]["oi"] is None and sample["points"][1]["volume"]=="9007199254740993"
@@ -367,3 +367,24 @@ def exercise_dhan_option_receipts(pools):
         print("DHAN EXACT OPTION RECEIPTS PASS: rejected replacement, idempotence and as-of lot evidence",flush=True)
     finally:
         fixture.doCleanups()
+
+def exercise_option_spot_precedence(pools):
+    """Actual PostgreSQL: source-specific spot choice without filling gaps."""
+    from gb_backend.ai.derivative_research import historical_research
+    from gb_backend.database.pg_index_minutes import UPSTOX_SOURCE,SOURCE,provider_plan,apply_plan,report as spot_report
+
+    read,ingest=pools["reader"],pools["ingest"]
+    contracts=reader.lab_contracts(read,"NIFTY",LAST,"26000",0)["contracts"]
+    oc=next(x["symbol"] for x in contracts if x["provider_key"]=="NSE_FO|101|27-11-2026")
+    legacy=reader.lab_session(read,"NIFTY",LAST,[oc],FIRST)
+    assert legacy["spot_source"]==SOURCE and len(legacy["spot"]["rows"])==375
+
+    # Run after the other suites, which count existing upstox_spot rows.
+    plan=provider_plan("N50",FIRST,FIRST,[[FIRST+"T09:15:00+05:30",26001,26002,26000,26001,100]])
+    apply_plan(ingest,plan,spot_report(plan)["sha256"])
+    preferred=reader.lab_session(read,"NIFTY",LAST,[oc],FIRST)
+    assert preferred["spot_source"]==UPSTOX_SOURCE
+    assert len(preferred["spot"]["rows"])==1 and preferred["spot"]["rows"][0][4]=="26001.00000000"
+    observed=historical_research(preferred,dict(iv_pct="20",rate_pct="5"))
+    assert observed["spot_observations"]==1 and observed["series"][0]["accuracy"]["paired"]==1
+    print("OPTION ARCHIVE SPOT PASS: Upstox chosen explicitly; no join with 375 legacy candles",flush=True)

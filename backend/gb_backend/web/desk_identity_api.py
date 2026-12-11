@@ -528,6 +528,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
                 request.method=='POST' and path in desk_ai and desk_ai[path] in {'popup-settings','popup-settings-save'})
             admin_bound=path in {'/api/admin/users','/api/admin/invites','/api/admin/data-center',
                                  '/api/admin/data-center/scheduler'}
+            actual=None
             if operational and (account_bound or admin_bound or path==QUANT_MARKET) and expected is not None:
                 actual=await run_in_threadpool(auth.me,token)
                 if actual['uid']!=expected:
@@ -711,6 +712,13 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
                          or (method=='save_safety_policy' and set(body)==keys|{'max_account_gross','max_daily_loss','daily_cost_reserve','max_spread_bps'})
                          or (method=='paper_feed_probe' and keys<=set(body)<=keys|{'source_role','route_override'}))
                 if not allowed:return response({'error':'invalid_request'},400)
+                if quant_test_build and path.startswith('/api/workspace/labs/options/history/'):
+                    # This test enables only the owner's stored archive, not a
+                    # provider fetch or a market-data sharing entitlement.
+                    if not expected or actual is None or expected!=actual['uid']:
+                        return response({'error':'profile_session_changed'},409)
+                    if actual['role']!='owner' or body['account_id'] is not None:
+                        return response({'error':'forbidden'},403)
                 if path==QUANT_BROKER_ENROLL:
                     if not expected:return response({'error':'profile_session_changed'},409)
                     now=monotonic()

@@ -79,7 +79,7 @@ class QuantLabHomeShellTests(unittest.TestCase):
         allowlist=doc.split("const postOperations=new Set([",1)[1].split("]);",1)[0]
         self.assertIn("'labs/engines'",allowlist)
         self.assertNotIn("options/depth",allowlist)
-        self.assertNotIn("options/history",allowlist)
+        self.assertIn("options/history/read",allowlist)
         self.assertNotIn("orders",allowlist)
 
     def test_fundamentals_uses_existing_native_view_and_atomic_archive(self):
@@ -321,6 +321,48 @@ assert.throws(()=>planLibraryLegCopy(current,bad),/quantity/);
         self.assertIn("x.account_id!==ids[i]",broker)
         self.assertIn("quantBrokerAnalytics.observe(owner,account,entry)",broker)
         self.assertNotIn("/api/workspace/brokers/portfolio",manual)
+
+    @unittest.skipUnless(shutil.which("node"),"Node required for the Workspace connection contract")
+    def test_workspace_option_reads_cross_canonical_shell_with_principal(self):
+        doc,_=quant_lab_preview_document()
+        session=doc.split("const quantSession=",1)[1].split("const quantWarm=",1)[0]
+        script="const quantSession="+session+r"""
+const assert=require('node:assert/strict');
+const prefix='/api/workspace/',calls=[];
+const uid='bf1d00f2-1b1b-4b0c-b5e9-9dd73c487fa9';
+const ops=[
+ ['labs/options/history/expiries',{account_id:null,underlying:'NIFTY',year:2026,month:12}],
+ ['labs/options/history/contracts',{account_id:null,underlying:'NIFTY',expiry:'2026-12-08',prefix:'24000',after:0}],
+ ['labs/options/history/read',{account_id:null,underlying:'NIFTY',expiry:'2026-12-08',contracts:['fixture-option'],
+   day:'2026-12-07',assumptions:{iv_pct:'18',rate_pct:'6'}}],
+];
+globalThis.fetch=async(path,init)=>{
+ calls.push({path,init});const [op,body]=ops[calls.length-1];
+ assert.equal(path,prefix+op);
+ assert.equal(init.method,'POST');assert.equal(init.credentials,'same-origin');
+ assert.equal(init.mode,'same-origin');assert.equal(init.cache,'no-store');
+ assert.equal(init.headers['X-GB-Principal'],uid);
+ assert.deepEqual(JSON.parse(init.body),body);
+ return {ok:true,json:async()=>({fixture:true,execution_eligible:false})};
+};
+(async()=>{
+ await assert.rejects(quantSession.request(prefix+ops[0][0],ops[0][1]),/unavailable/);
+ quantSession.enable(uid,'trader');
+ await assert.rejects(quantSession.request(prefix+ops[0][0],ops[0][1]),/central option archive/);
+ quantSession.enable(uid,'owner');
+ for(const [op,body] of ops)await assert.rejects(quantSession.request(prefix+op,{...body,account_id:uid}),/central option archive/);
+ await assert.rejects(quantSession.request(prefix+'labs/options/depth',{account_id:uid}),/unavailable/);
+ for(const [op,body] of ops)assert.equal((await quantSession.request(prefix+op,body)).fixture,true);
+ await assert.rejects(quantSession.request(prefix+ops[0][0]),/unavailable/);
+ await assert.rejects(quantSession.request(prefix+'trading/live-start',{}),/unavailable/);
+ await assert.rejects(quantSession.request(prefix+'labs/options/history/invalid',{}),/unavailable/);
+ quantSession.suspend();
+ await assert.rejects(quantSession.request(prefix+ops[0][0],ops[0][1]),/unavailable/);
+ assert.equal(calls.length,3);
+})().catch(e=>{console.error(e);process.exitCode=1;});
+"""
+        run=subprocess.run(["node"],input=script,text=True,capture_output=True,timeout=15)
+        self.assertEqual(run.returncode,0,run.stderr)
 
     def test_market_intelligence_reads_the_server_on_navigation(self):
         doc,_=quant_lab_preview_document()

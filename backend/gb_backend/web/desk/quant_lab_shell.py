@@ -1246,6 +1246,7 @@ const quantSession=(()=>{
   'research/chart/calendar-studies','labs/catalog','labs/data','labs/engines','labs/evidence',
   'labs/projects/read','labs/projects/save','labs/projects/history','labs/projects/revision',
   'labs/projects/chart-preferences','labs/save','labs/options/catalog','labs/options/model','labs/options/risk',
+  'labs/options/history/expiries','labs/options/history/contracts','labs/options/history/read',
   'strategies/save','strategies/import','strategies/archive','strategies/visibility','strategies/export',
   'strategies/review','routing','brokers/connect','brokers/enroll','brokers/portfolio','holdings/save','holdings/delete','watchlist/add','watchlist/delete','trading/chart','trading/paper/preflight','trading/start','trading/paper/stop','gb-ai/popup-settings','gb-ai/popup-settings-save','labs/portfolio/import','labs/scenario','labs/scenario/board','labs/dataset','labs/financial-history',
   'labs/equation','labs/cost','labs/execution-quality','labs/sheet','labs/sheet/snapshot',
@@ -1260,6 +1261,9 @@ const quantSession=(()=>{
     : ['/api/admin/invites','/api/admin/data-center/scheduler','/api/auth/owner-access'].includes(path));
   if(!principal||!ready||(!ownerAdmin&&!(method==='GET'?getOperations:postOperations).has(operation)))
     throw Error('This data connection is unavailable in the browser test.');
+  // This browser build reads the existing central archive, not a broker.
+  if(operation?.startsWith('labs/options/history/')&&(role!=='owner'||body?.account_id!==null))
+   throw Error('The central option archive is owner-only in this test build.');
   const owner=principal,requestEpoch=epoch;
   const response=await fetch(path,{method,credentials:'same-origin',mode:'same-origin',cache:'no-store',
    redirect:'error',signal,headers:{'X-GB-Principal':owner,...(method==='POST'?{'Content-Type':'application/json'}:{})},
@@ -1335,6 +1339,7 @@ const quantResearch=(()=>{
  const scanRowActions=[['Research',r=>openQuantAnalysis(r,'daily')]];
  const api=quantSession.request,researchChart=renderResearchCloseChart;
  const researchViewActive=()=>!$('t-quant-analysis').hidden;
+ const dockOptionArchiveOnly=true,dockOptionArchiveAllowed=()=>quantSession.role()==='owner';
  const deskQuickGo=id=>{if(id==='advancedScreener')showQuantPage('scan',true);};
 """ + ANALYSIS_JS.replace(
     "member.append(node('strong',m.exchange+' '+m.symbol))",
