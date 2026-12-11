@@ -85,7 +85,7 @@ def _quant_profile_return(browser, origin, cookies):
         expect(page.locator("#quantTotpCode")).to_be_empty()
         assert page.evaluate("history.state")=={"gbProfile": True}
         assert not page.evaluate("v=>JSON.stringify(sessionStorage).includes(v)||JSON.stringify(localStorage).includes(v)",synthetic)
-        with page.expect_response(lambda r:r.url==origin+"/api/workspace/quant-lab/startup") as rechecked:
+        with page.expect_response(lambda r:r.url==origin+"/api/auth/me") as rechecked:
             visibility(False)
         assert rechecked.value.ok
         expect(page.locator("#quantProfileResume")).to_be_hidden()
@@ -101,6 +101,102 @@ def _quant_profile_return(browser, origin, cookies):
         expect(page.locator("#t-profile")).to_be_visible()
         expect(seed).to_be_empty()
         assert not writes
+
+
+def _quant_resume_surfaces(browser, origin, cookies, other_cookies):
+    """Simulated Android foreground/BFCache; real browser DOM and canonical auth."""
+    with browser.new_context(ignore_https_errors=True,viewport={"width":390,"height":844},
+                             is_mobile=True,has_touch=True) as context:
+        context.add_cookies(cookies)
+        page=context.new_page()
+        auth_url=origin+"/api/auth/me"
+        startup_url=origin+"/api/workspace/quant-lab/startup"
+        calls=[]
+        page.on("request",lambda request:calls.append(request.url))
+        page.goto(origin+"/quant-lab")
+        expect(page.locator("#quantSignOut")).to_be_visible()
+        curtain=page.locator("#quantProfileResume")
+        def visibility(hidden):
+            page.evaluate("""hidden=>{
+              Object.defineProperty(document,'hidden',{configurable:true,value:hidden});
+              document.dispatchEvent(new Event('visibilitychange'));
+            }""",hidden)
+        def activate():
+            with page.expect_response(lambda r:r.url==auth_url) as check:
+                visibility(False)
+            assert check.value.ok
+            expect(curtain).to_be_hidden()
+        # Each screen retains its actual node, not a reconstructed look-alike.
+        for nav,page_id,marker in [("Home","home","#t-home .qd-terminal"),
+                                    ("Chart","mchart","#ctTimeframe"),
+                                    ("Labs","quant-labs","#dockSelection"),
+                                    ("Builder","quant-builder","#builderName"),
+                                    ("Results","res","#quantResultsReport")]:
+            _open_quant_page(page,nav)
+            screen=page.locator("#t-"+page_id)
+            expect(screen).to_be_visible()
+            token=page.locator(marker).first
+            token.wait_for(state="attached",timeout=8000)
+            if page_id=="quant-builder":
+                expect(token).to_be_editable()
+                token.fill("private working draft")
+            if page_id=="mchart":
+                frame=page.locator("#ctTimeframe")
+                if frame.count():
+                    expect(frame).to_be_enabled()
+                    frame.select_option("300")
+                page.evaluate("window.gbResumeChart=quantInstrumentChart")
+            page.evaluate("selector=>window.gbResumeNode=document.querySelector(selector)",marker)
+            count=calls.count(startup_url)
+            visibility(True)
+            expect(curtain).to_be_visible()
+            expect(screen).to_be_hidden()
+            assert screen.evaluate("element=>element.closest('main').inert")
+            # Elapsed wall time alone must not discard an ordinary view.
+            page.evaluate("quantPause.at-=3600*1000")
+            activate()
+            expect(screen).to_be_visible()
+            assert page.evaluate("selector=>window.gbResumeNode===document.querySelector(selector)",marker),page_id
+            assert calls.count(startup_url)==count
+            if page_id=="mchart":
+                assert page.evaluate("window.gbResumeChart===quantInstrumentChart")
+                if frame.count():
+                    expect(frame).to_have_value("300")
+            if page_id=="quant-builder":
+                expect(token).to_have_value("private working draft")
+                assert not page.evaluate("JSON.stringify(localStorage).includes('private working draft') || JSON.stringify(sessionStorage).includes('private working draft')")
+        # BFCache restoration can deliver pageshow without a visibility pair.
+        page.evaluate("window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true}))")
+        expect(curtain).to_be_visible()
+        with page.expect_response(lambda r:r.url==auth_url) as restored:
+            page.evaluate("window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}))")
+        assert restored.value.ok
+        expect(curtain).to_be_hidden()
+        assert calls.count(startup_url)==count
+        page.evaluate("delete document.hidden")
+        page.once("dialog",lambda dialog:dialog.accept())
+        page.reload()
+        expect(page.locator("#t-res")).to_be_visible()
+        assert page.evaluate("history.state.gbPage")== "res"
+        # A network failure stays locked. A retry with another account erases the view.
+        _open_quant_page(page,"Builder")
+        draft=page.locator("#builderName")
+        expect(draft).to_be_editable()
+        draft.fill("never show to a different account")
+        page.route(auth_url,lambda route:route.abort())
+        visibility(True);visibility(False)
+        expect(page.locator("#quantProfileResumeRetry")).to_be_visible()
+        expect(draft).to_be_hidden()
+        page.unroute(auth_url)
+        context.add_cookies(other_cookies)
+        with page.expect_response(lambda r:r.url==auth_url) as rejected:
+            page.locator("#quantProfileResumeRetry").click()
+        assert rejected.value.ok
+        expect(page.locator("#quantProfileResume")).to_be_hidden()
+        expect(page.locator("#auth")).to_be_visible()
+        expect(draft).to_have_value("")
+        assert calls.count(startup_url)==count+1
+    print("QUANT LAB FOREGROUND BROWSER PASS: same chart and draft after background; offline and changed account locked",flush=True)
 
 
 def _quant_scanner(browser, origin, alice, bob):
@@ -167,6 +263,7 @@ def _quant_scanner(browser, origin, alice, bob):
         expect(p.locator("#quantProfileName")).to_have_text("alice")
         expect(p.locator("#quantBrokerStatus")).to_have_text(re.compile(r"^(?:No broker accounts connected|\d+ saved accounts?)$"))
         _quant_profile_return(browser,origin,cookies)
+        _quant_resume_surfaces(browser,origin,cookies,bob.cookies())
         with p.expect_response(lambda r:r.url==origin+"/api/workspace/gb-ai/popup-settings") as prefs:
             _open_quant_page(p,"Settings")
         assert prefs.value.ok and prefs.value.request.header_value("x-gb-principal")==alice_uid

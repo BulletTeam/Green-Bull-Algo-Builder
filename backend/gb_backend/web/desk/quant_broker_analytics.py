@@ -87,7 +87,8 @@ const quantBrokerAnalytics=(()=>{
   }
  }
  function clear(){current.clear();host?.replaceChildren();}
- document.addEventListener('visibilitychange',()=>{if(document.hidden){clear();paint();}});
+ // Quant Lab keeps this projection behind its session curtain on pause.
+ // bind(null) clears it if the session cannot be matched.
  return {
   project,
   bind(owner){if(!owner||principal!==owner){principal=owner;clear();paint();}},

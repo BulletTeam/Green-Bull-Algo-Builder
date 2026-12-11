@@ -2418,20 +2418,29 @@ function clearQuantInstrument(clearSelection=true){
  $('#quantInstrumentStatus').textContent='';$('#quantChartStatus').textContent='';
  if(clearSelection){quantSelectedInstrument=null;$('#quantInstrumentTitle').textContent='';}
 }
-function rememberQuantProfile(active){
- // Same-tab chrome only. Do not persist any account identifier, inputs or credentials.
+// A renderer eviction can restore only navigation chrome, not a private view.
+const quantRestorablePages=new Set(['scan','mchart','intel','fund','quant-labs','quant-analysis',
+ 'quant-builder','res','pre','paper','pf','pfa','alerts','settings']);
+function rememberQuantPage(page){
  try{
   const state=history.state&&typeof history.state==='object'?{...history.state}:{};
-  if(active){if(state.gbProfile===true)return;state.gbProfile=true;}
-  else{if(!Object.hasOwn(state,'gbProfile'))return;delete state.gbProfile;}
+  const next=page==='profile'?'profile':quantRestorablePages.has(page)?page:null;
+  if((state.gbProfile===true?'profile':state.gbPage??null)===next)return;
+  delete state.gbProfile;delete state.gbPage;
+  if(next==='profile')state.gbProfile=true;
+  else if(next)state.gbPage=next;
   history.replaceState(state,'');
  }catch(_){}
+}
+function rememberedQuantPage(){
+ const page=history.state?.gbPage;
+ return history.state?.gbProfile===true?'profile':quantRestorablePages.has(page)?page:'home';
 }
 function showQuantPage(page,loadLibrary=false,enteredWithRevision=false){
  if(!Object.hasOwn(quantPages,page))return;
  const changed=gbQuantPage!==page;
  if(gbQuantPage==='mchart'&&page!=='mchart')clearQuantChart();
- gbQuantPage=page;rememberQuantProfile(page==='profile');
+ gbQuantPage=page;rememberQuantPage(page);
  if(changed)quantSearch.dismiss();
  for(const id of Object.keys(quantPages))$('#t-'+id).hidden=page!==id;
  quantResearch.show(page);if(!enteredWithRevision||page!=='res')quantBuilder.show(page);
@@ -2684,7 +2693,7 @@ function suspendQuantSession(){
 }
 function clearStoredAccount(){
  quantFloatingAi.reset();quantPopup.stop(true);quantSession.enable(null);quantResearch.enable(null);quantBuilder.bind(null);quantLibrary.bind(null);quantPaper.bind(null);quantAccount.bind(null);quantPortfolio.bind(null);
- clearQuantInstrument();quantIndexSnapshot=null;gbQuantPage='home';rememberQuantProfile(false);$('#dinfo').replaceChildren();
+ clearQuantInstrument();quantIndexSnapshot=null;gbQuantPage='home';rememberQuantPage('home');$('#dinfo').replaceChildren();
 }
 function clearQuantSession(notice=''){
  gbHomeGeneration++;mustSignIn=true;suspendQuantSession();clearStoredAccount();
@@ -2699,7 +2708,7 @@ async function bootQuantShell(expected=null){
  const snapshot=await bootQuantHome(expected);
  if(generation!==gbHomeGeneration||document.hidden)return;
  if(!snapshot){clearStoredAccount();return;}
- if(snapshot.uid!==quantSession.account()){clearQuantInstrument();gbQuantPage=expected===null&&history.state?.gbProfile===true?'profile':'home';}
+ if(snapshot.uid!==quantSession.account()){clearQuantInstrument();gbQuantPage=expected===null?rememberedQuantPage():'home';}
  quantIndexSnapshot=snapshot.rows;
  quantSession.enable(snapshot.uid,snapshot.role);quantResearch.enable(snapshot.uid);quantBuilder.bind(snapshot.uid);quantLibrary.bind(snapshot.uid);quantPaper.bind(snapshot.uid);quantAccount.bind(snapshot);quantPortfolio.bind(snapshot.uid);$('#quantCopilot').hidden=false;quantPopup.bind(snapshot.uid);
  quantNavigation.enable(true);$('#quantSignOut').hidden=false;
@@ -2748,14 +2757,14 @@ $('#quantSignOut').onclick=async()=>{
   $('#t-home').replaceChildren(ptitle('সাইন আউট নিশ্চিত হয়নি','নেটওয়ার্ক ফিরে এলে আবার সাইন আউট চাপো।'));
  }finally{if(attempt===authAttempt)setAuthBusy(false);}
 };
-// Keep Profile and the read-only capital pages through an app switch. Never
-// reveal existing private DOM until the cookie still identifies the same
-// principal and role. No broker data or setup secrets go into browser storage.
+// Keep the signed-in surface and its existing scroll, chart and draft in place.
+// The privacy curtain must stay up until the same principal and role are proven.
+// It applies to foreground resume and back/forward cache restoration alike.
 const profileCurtain=$('#quantProfileResume'),profileRetry=$('#quantProfileResumeRetry');
 document.body.append(profileCurtain);
-let profilePause=null;
+let quantPause=null;
 const inertBefore=new Map();
-function profileShield(on){
+function quantSessionShield(on){
  if(on){
   for(const element of document.body.children){
    if(element===profileCurtain||inertBefore.has(element))continue;
@@ -2767,61 +2776,67 @@ function profileShield(on){
  }
  document.body.classList.toggle('qp-session-paused',on);profileCurtain.hidden=!on;
 }
-function pauseVisibleProfile(){
- if(profilePause){
-  profilePause.check?.abort();profilePause.check=null;return true;
+function pauseQuantView(){
+ if(quantPause){
+  if(document.hidden){quantPause.check?.abort();quantPause.check=null;}
+  return true;
  }
  const uid=quantSession.account(),role=quantSession.role(),page=gbQuantPage;
- if(!uid||!role||!['profile','pf','pfa'].includes(page)||$('#t-'+page).hidden||authBusy||mustSignIn||logoutUnconfirmed)return false;
+ if(!uid||!role||!Object.hasOwn(quantPages,page)||$('#t-'+page).hidden||authBusy||mustSignIn||logoutUnconfirmed)return false;
  gbHomeGeneration++;quantSession.suspend();quantWarm.stop();
- const refresh=page==='profile'?quantAccount.pauseProfile():quantBrokerPortfolio.pause();
- $('#quantResumeSurface').textContent=page==='profile'?'Broker Connections':page==='pf'?'Portfolio':'Portfolio Analytics';
- profilePause={uid,role,page,at:Date.now(),refresh,check:null};
- profileShield(true);
+ if(page==='home'&&gbDashboard?.request){gbDashboard.request.abort();gbDashboard.request=null;}
+ const refresh=page==='profile'?quantAccount.pauseProfile():
+  page==='pf'||page==='pfa'?quantBrokerPortfolio.pause():null;
+ $('#quantResumeSurface').textContent=page==='profile'?'Broker Connections':quantPages[page][1];
+ $('#quantProfileResumeStatus').textContent='Checking your session…';profileRetry.hidden=true;
+ quantPause={uid,role,page,at:Date.now(),refresh,check:null};
+ quantSessionShield(true);
  return true;
 }
-async function resumeVisibleProfile(){
- const saved=profilePause;
+async function resumeQuantView(){
+ const saved=quantPause;
  if(!saved||document.hidden||saved.check)return;
  const check=new AbortController();saved.check=check;
- const active=()=>saved===profilePause&&!document.hidden&&saved.check===check&&!check.signal.aborted;
+ const active=()=>saved===quantPause&&!document.hidden&&saved.check===check&&!check.signal.aborted;
  $('#quantProfileResumeStatus').textContent='Checking your session…';profileRetry.hidden=true;
  const deadline=setTimeout(()=>check.abort(),10000);
  try{
-  const r=await fetch(saved.page==='profile'?'/api/workspace/quant-lab/startup':'/api/auth/me',
+  const r=await fetch('/api/auth/me',
    {method:'GET',credentials:'same-origin',mode:'same-origin',cache:'no-store',redirect:'error',signal:check.signal});
   if(!active())return;
   let snapshot=null;
-  if(r.ok){const reply=await r.json();snapshot=saved.page==='profile'?quantHomeSnapshot(reply):reply;}
+  if(r.ok)snapshot=await r.json();
   else if(r.status!==401)throw Error('Session check unavailable');
   if(!active())return;
   if(!snapshot||snapshot.uid!==saved.uid||snapshot.role!==saved.role){
-   profilePause=null;clearQuantSession('সেশন বদলেছে। আবার সাইন ইন করো।');profileShield(false);return;
+   quantPause=null;clearQuantSession('সেশন বদলেছে। আবার সাইন ইন করো।');quantSessionShield(false);return;
   }
   quantSession.enable(saved.uid,saved.role);
-  profilePause=null;
+  quantPause=null;
   if(saved.page==='profile')quantAccount.resumeProfile(saved.refresh,Date.now()-saved.at>180000);
-  else quantBrokerPortfolio.resume(saved.refresh);
-  profileShield(false);
- }catch(_){if(saved===profilePause&&saved.check===check&&!document.hidden){
+  else if(saved.page==='pf'||saved.page==='pfa')quantBrokerPortfolio.resume(saved.refresh);
+  quantSessionShield(false);
+  if(saved.page==='home'&&!gbDashboard?.loaded)void loadQuantDashboard();
+ }catch(_){if(saved===quantPause&&saved.check===check&&!document.hidden){
   $('#quantProfileResumeStatus').textContent='Connection unavailable. This account view stays locked until the session can be checked.';
   profileRetry.hidden=false;
  }}finally{clearTimeout(deadline);if(saved.check===check)saved.check=null;}
 }
-profileRetry.onclick=()=>void resumeVisibleProfile();
-window.addEventListener('online',()=>{if(profilePause&&!document.hidden)void resumeVisibleProfile();});
+profileRetry.onclick=()=>void resumeQuantView();
+window.addEventListener('online',()=>{if(quantPause&&!document.hidden)void resumeQuantView();});
 document.addEventListener('visibilitychange',()=>{
  if(document.hidden){
-  if(pauseVisibleProfile())return;
+  if(pauseQuantView())return;
   gbHomeGeneration++;
   if(!logoutUnconfirmed){authAttempt++;setAuthBusy(false);$('#t-home').replaceChildren();}
   suspendQuantSession();showQuantAuth(false);$('#dinfo').replaceChildren();
- }else if(profilePause)void resumeVisibleProfile();
+ }else if(quantPause)void resumeQuantView();
  else bootQuantShell();
 });
+window.addEventListener('pagehide',e=>{if(e.persisted)pauseQuantView();});
 window.addEventListener('pageshow',e=>{
  if(!e.persisted)return;
- if(pauseVisibleProfile())void resumeVisibleProfile();
+ if(pauseQuantView())void resumeQuantView();
  else bootQuantShell();
 });
 bootQuantShell();
