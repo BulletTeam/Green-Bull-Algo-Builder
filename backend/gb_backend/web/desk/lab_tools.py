@@ -183,6 +183,9 @@ function dockModelFill(host,tool,m){
  }
 }
 function dockDepth(host,l){
+ if(typeof dockOptionArchiveOnly!=='undefined'&&dockOptionArchiveOnly){
+  host.textContent='Observed broker depth is not connected in this test build. Stored option candles remain available in the archive tools.';return;
+ }
  const legs=l.draft?.legs||[];
  if(!legs.length){host.textContent='Select listed option contracts first. No verified order flow or market depth available.';return;}
  const status=node('p','No verified depth read. Select an authorized Groww account explicitly; no account fallback, no trading.'),result=node('div','');let revision=0;

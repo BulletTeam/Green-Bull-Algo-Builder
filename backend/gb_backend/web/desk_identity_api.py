@@ -1,6 +1,9 @@
 """HTTPS-only identity API. Intentionally does not mount the legacy trading app."""
 import asyncio
 from collections import deque
+from functools import lru_cache
+import gzip
+from hashlib import sha256
 import json
 from time import monotonic
 import os
@@ -12,7 +15,7 @@ from uuid import UUID
 
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
-from starlette.responses import HTMLResponse, JSONResponse, StreamingResponse
+from starlette.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
 from desk_auth import DEFAULT_DB, DeskAuth, Denied, SESSION_TTL
@@ -25,6 +28,36 @@ QUANT_MARKET = '/api/workspace/quant-lab/market-intelligence'
 QUANT_WARM = '/api/workspace/quant-lab/preload'
 QUANT_WARM_HEALTH = '/api/admin/quant-lab/preload'
 QUANT_BROKER_ENROLL = '/api/workspace/brokers/enroll'
+OWNER_ACCESS = '/api/auth/owner-access'
+
+
+@lru_cache(maxsize=1)
+def quant_static_representations():
+    """Deterministic, anonymous shell bytes; no login or market data is embedded."""
+    from .desk.quant_lab_shell import quant_lab_preview_document
+    doc,policy=quant_lab_preview_document()
+    plain=doc.encode("utf-8")
+    encoded=gzip.compress(plain,compresslevel=6,mtime=0)
+    return ((plain,'"'+sha256(plain).hexdigest()+'"'),
+            (encoded,'"'+sha256(encoded).hexdigest()+'"'),policy)
+
+
+def accepts_quant_gzip(header):
+    qualities={}
+    for item in header.lower().split(","):
+        coding,*parameters=map(str.strip,item.split(";"))
+        if coding not in ("gzip","*"):
+            continue
+        quality=1.0
+        for entry in parameters:
+            key,_,value=entry.partition("=")
+            if key.strip()=="q":
+                try:
+                    quality=float(value)
+                except ValueError:
+                    quality=0.0
+        qualities[coding]=quality if 0.0<=quality<=1.0 else 0.0
+    return qualities.get("gzip",qualities.get("*",0.0))>0.0
 
 
 def quant_lab_home_watchlist(auth, token):
@@ -115,7 +148,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
     # A bounded, anonymous in-process aggregate. Persist neither user identity
     # nor instrument in samples. The short-lived rate bucket is not reported.
     warm_slots=asyncio.Semaphore(2)
-    warm_samples={"instrument":deque(maxlen=128),"builder":deque(maxlen=128)}
+    warm_samples={k:deque(maxlen=128) for k in ("instrument","chart","builder")}
     warm_budget={}
     enroll_slots=asyncio.Semaphore(2)
     enroll_budget={}
@@ -448,7 +481,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
 
     async def warm_inputs(body,token,expected):
         surface=body.get("surface")
-        if surface not in ("instrument","builder") or set(body)!={"surface","selection"}:
+        if surface not in ("instrument","chart","builder") or set(body)!={"surface","selection"}:
             return response({"error":"invalid_request"},400)
         me=await run_in_threadpool(auth.me,token)
         if not expected or expected!=me["uid"]:
@@ -456,6 +489,9 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
         selection=body["selection"]
         if surface=="builder":
             if selection is not None:return response({"error":"invalid_request"},400)
+        elif surface=="chart":
+            if selection!={"exchange":"INDEX","symbol":"N50"}:
+                return response({"error":"invalid_request"},400)
         elif (not isinstance(selection,dict) or set(selection)!={"exchange","symbol"} or
               selection["exchange"] not in ("NSE","BSE") or not isinstance(selection["symbol"],str) or
               not re.fullmatch(r"[A-Z0-9][A-Z0-9&._-]{0,39}",selection["symbol"])):
@@ -479,6 +515,10 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
                         return response({"error":"not_found"},404)
                     data=await run_in_threadpool(auth.instrument_research,token,selection)
                     outcome="ready" if data.get("bars") and data.get("live") is False else "unavailable"
+                elif surface=="chart":
+                    data=await run_in_threadpool(auth.workspace_research,token,
+                        dict(selection,timeframe="intraday",window=5,view="terminal"))
+                    outcome="ready" if data.get("chart_minutes") and data.get("live") is False else "unavailable"
                 else:
                     data=await run_in_threadpool(auth.strategy_library,token)
                     outcome="ready" if isinstance(data.get("items"),list) else "unavailable"
@@ -527,11 +567,15 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
                 request.method=='POST' and path in desk_ai and desk_ai[path] in {'popup-settings','popup-settings-save'})
             admin_bound=path in {'/api/admin/users','/api/admin/invites','/api/admin/data-center',
                                  '/api/admin/data-center/scheduler'}
+            actual=None
             if operational and (account_bound or admin_bound or path==QUANT_MARKET) and expected is not None:
                 actual=await run_in_threadpool(auth.me,token)
                 if actual['uid']!=expected:
                     return response({'error':'profile_session_changed'},409)
             if request.method == 'GET':
+                if path==OWNER_ACCESS and quant_test_build:
+                    from gb_backend.security import owner_access
+                    return response(await run_in_threadpool(owner_access.status,auth,token,expected))
                 if path==QUANT_WARM_HEALTH and quant_test_build:
                     adm=await run_in_threadpool(auth.me,token)
                     if adm["role"]!="owner":raise Denied("forbidden")
@@ -615,6 +659,12 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
                 raise ValueError('invalid body')
             if path==QUANT_WARM and quant_test_build:
                 return await warm_inputs(body,token,expected)
+            if path == OWNER_ACCESS and quant_test_build and set(body)=={'password'}:
+                from gb_backend.security import owner_access
+                raw_token, identity = await run_in_threadpool(owner_access.replace_login,auth,token,expected,body['password'])
+                out=response(identity)
+                out.set_cookie(COOKIE,raw_token,max_age=SESSION_TTL,path='/',secure=True,httponly=True,samesite='strict')
+                return out
             if path == '/api/auth/login' and set(body)=={'username','password'}:
                 raw_token = await run_in_threadpool(auth.login,body['username'],body['password'],request.client.host if request.client else 'unknown')
                 user = await run_in_threadpool(auth.me,raw_token)
@@ -693,13 +743,21 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
                          or (method=='lab_financial_history' and set(body)==keys|{'through_day'})
                          or (method=='market_inspection' and set(body)==keys|{'index_source'})
                          or (method=='workspace_chart_research' and set(body)==keys|{'studies'})
-                         or (method=='workspace_calendar_chart_studies' and set(body)==keys|{'view'})
+                         or (method=='workspace_research' and set(body)==keys|{'view'})
+                         or (method=='workspace_calendar_chart_studies' and set(body) in (keys|{'view'},keys|{'archive_source'}))
                          or (method=='lab_data' and keys<=set(body)<=keys|{'benchmark','book'} and body.get('kind')=='portfolio')
                          or (method=='groww_snapshot' and set(body)==keys|{'valuation_exchange'})
                          or (method=='preview_order' and keys<=set(body)<=keys|{'protection','asset_kind'})
                          or (method=='save_safety_policy' and set(body)==keys|{'max_account_gross','max_daily_loss','daily_cost_reserve','max_spread_bps'})
                          or (method=='paper_feed_probe' and keys<=set(body)<=keys|{'source_role','route_override'}))
                 if not allowed:return response({'error':'invalid_request'},400)
+                if quant_test_build and path.startswith('/api/workspace/labs/options/history/'):
+                    # This test enables only the owner's stored archive, not a
+                    # provider fetch or a market-data sharing entitlement.
+                    if not expected or actual is None or expected!=actual['uid']:
+                        return response({'error':'profile_session_changed'},409)
+                    if actual['role']!='owner' or body['account_id'] is not None:
+                        return response({'error':'forbidden'},403)
                 if path==QUANT_BROKER_ENROLL:
                     if not expected:return response({'error':'profile_session_changed'},409)
                     now=monotonic()
@@ -736,16 +794,23 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
     async def quant_browser_test(request):
         if request.url.scheme!="https" or request.headers.get("host")!=parsed.netloc:
             return response({'error':'https_required'},403)
-        from .desk.quant_lab_shell import quant_lab_preview_document
         from .desk.routes import SECURITY_HEADERS
-        doc,policy=await run_in_threadpool(quant_lab_preview_document)
-        return HTMLResponse(doc,headers={**SECURITY_HEADERS,"Content-Security-Policy":policy,
-                                         "X-Robots-Tag":"noindex, nofollow"})
+        identity,zipped,policy=await run_in_threadpool(quant_static_representations)
+        compressed=accepts_quant_gzip(request.headers.get("accept-encoding",""))
+        payload,etag=zipped if compressed else identity
+        headers={**SECURITY_HEADERS,"Content-Security-Policy":policy,"X-Robots-Tag":"noindex, nofollow",
+                 "Cache-Control":"private, no-cache","ETag":etag,"Vary":"Accept-Encoding"}
+        candidates=[x.strip().removeprefix("W/") for x in request.headers.get("if-none-match","").split(",")]
+        if etag in candidates or "*" in candidates:
+            return Response(status_code=304,headers=headers)
+        if compressed:headers["Content-Encoding"]="gzip"
+        return Response(payload,media_type="text/html",headers=headers)
 
     routes = [Route('/api/auth/me',dispatch,methods=['GET'])]
     if quant_test_build:
         routes.extend([Route('/quant-lab',quant_browser_test,methods=['GET']),
-                       Route(QUANT_WARM,dispatch,methods=['POST']),Route(QUANT_WARM_HEALTH,dispatch,methods=['GET'])])
+                       Route(QUANT_WARM,dispatch,methods=['POST']),Route(QUANT_WARM_HEALTH,dispatch,methods=['GET']),
+                       Route(OWNER_ACCESS,dispatch,methods=['GET','POST'])])
     routes += [Route(p,dispatch,methods=['GET']) for p in feature_get]
     routes += [Route(p,dispatch,methods=['POST']) for p in (*PROFILE_COMMANDS,*NOTICE_COMMANDS)]
     routes += [Route(p,dispatch,methods=['POST']) for p in ('/api/auth/login','/api/auth/signup','/api/auth/logout','/api/auth/logout-all','/api/admin/invites')]

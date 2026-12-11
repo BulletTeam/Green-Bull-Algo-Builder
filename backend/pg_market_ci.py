@@ -301,6 +301,7 @@ def exercise_market(pools,root):
         assert projected["financial"]["analysis"]==lab_data["fundamental_evidence"]
         assert projected["cycle"]==lab_data["time"] and projected["regime"]==lab_data["volatility"]
         assert projected["fusion"]==lab_data["fusion"]
+        assert projected["return_distribution"]==lab_data["advanced_evidence"]["distribution"]
         print("DEEP RESEARCH ENGINES PASS: extended canonical history, thirty channels, financial periods, participation, cycle, regime, fusion and evidence digest",flush=True)
         # Same canonical reader, no login/token or user-private records needed
         # for the server's public stored-market sweep.
@@ -1035,3 +1036,26 @@ def _exercise_calendar_chart(pools,client):
     assert result.status_code==200 and not result.json()["live"] and not result.json()["execution_eligible"],result.text
     assert client.post(route,json=dict(symbol="OPT:123",exchange="INDEX",timeframe="monthly",window=20)).status_code==400
     print("INDEX CALENDAR CHART PASS: 375 exact legacy source minutes, no alternate fill, read-only and honest acquisition clock",flush=True)
+    terminal=dict(symbol="SEN",exchange="INDEX",timeframe="intraday",window=5,view="terminal")
+    trader_chart=client.post(route,json=terminal)
+    assert trader_chart.status_code==200 and trader_chart.json()["source"]=="legacy_gb_spot",trader_chart.text
+    study="/api/workspace/research/chart"
+    private_request=dict(source="index_archive",instrument=dict(symbol="SEN",days=5,archive_source="upstox_spot"),
+        timeframe_seconds=900,window=20,anchor_ms=1710750600000,generation=None,studies=[dict(id="volume")])
+    assert client.post(study,json=private_request).status_code==403
+    assert client.post("/api/workspace/research/chart/calendar-studies",json=dict(symbol="SEN",exchange="INDEX",
+        timeframe="daily",window=20,evidence_sha256="a"*64,studies=[dict(id="volume")],
+        archive_source="upstox_spot")).status_code==403
+    assert client.post("/api/auth/login",json=dict(username="owner",password="ci-fixture-password-123")).status_code==200
+    owner_chart=client.post(route,json=terminal)
+    assert owner_chart.status_code==200,owner_chart.text
+    receipt=owner_chart.json()
+    assert receipt["source"]=="upstox_spot" and not receipt["live"] and not receipt["execution_eligible"]
+    assert receipt["chart_minutes"]
+    private_request["anchor_ms"]=receipt["chart_minutes"][-1]["start_ms"]
+    owner_study=client.post(study,json=private_request)
+    assert owner_study.status_code==200,owner_study.text
+    assert owner_study.json()["source_detail"]=="upstox_spot" and owner_study.json()["execution_eligible"] is False
+    unsupported=dict(terminal,view="explicitly_wrong")
+    assert client.post(route,json=unsupported).status_code==400
+    print("OWNER CHART ARCHIVE PASS: provider source retained, studies re-read it, trader cannot access it",flush=True)

@@ -517,6 +517,7 @@ function labSourceControls(){
 $('labExchange').onchange=()=>{clearLab();labSourceControls();};
 $('labTimeframe').onchange=()=>{clearLab();labWindowControls();};
 function renderDistributionEvidence(host,d){
+ dockReturnFrequency(host,d);
  labTable(host,['Lower (%)','Upper (%)','Count','Frequency (%)','Wilson low (%)','Wilson high (%)'],d.bins.map(x=>[x.lower??'−∞',x.upper??'+∞',x.count,x.frequency_pct,x.wilson_low_pct,x.wilson_high_pct]));
  if(!d.calibration){host.append(node('p','Calibration unavailable for this older saved snapshot.'));return;}
  const c=d.calibration;host.append(node('p',d.uncertainty),node('h4','Chronological probability reliability'),node('p',c.method),node('p','Holdouts '+c.samples+' · Brier '+(c.brier??'Unavailable')+' · uniform baseline '+(c.uniform_brier??'Unavailable')+' · not a calibrated forecast.'));
@@ -630,14 +631,15 @@ function renderLab(r){
  renderFusionEvidence(fusion,r.fusion);
  renderEvidence(r);
 }
-$('labForm').oninput=()=>clearLab();
+$('labForm').oninput=()=>{delete $('labForm').dataset.terminalArchive;clearLab();};
 $('labForm').onsubmit=async event=>{
  event.preventDefault();if(!researchViewActive())return;
  clearLab();const request=labRequest,gen=epoch;
  const selection={symbol:$('labSymbol').value.trim().toUpperCase(),exchange:$('labExchange').value,timeframe:$('labTimeframe').value,window:Number($('labWindow').value)};
+ const archiveView=$('labForm').dataset.terminalArchive==='1'&&selection.exchange==='INDEX';
  $('labStatus').textContent='Loading stored research…';
  try{
-  const r=await api('/api/workspace/research',selection);
+  const r=await api('/api/workspace/research',archiveView?{...selection,view:'terminal'}:selection);
   if(request!==labRequest||gen!==epoch)return;
   if(r.symbol!==selection.symbol||r.exchange!==selection.exchange||r.timeframe!==selection.timeframe||r.window!==selection.window||r.live!==false||r.execution_eligible!==false)throw Error('Invalid research context');
   renderLab(r);

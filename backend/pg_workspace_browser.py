@@ -46,6 +46,159 @@ def _open_quant_page(page,nav_id):
     page.locator("#quantNav"+nav_id).click()
 
 
+def _quant_profile_return(browser, origin, cookies):
+    """Keep same-site draft in memory, not on disk or over the broker transport."""
+    with browser.new_context(ignore_https_errors=True,viewport={"width":390,"height":844},
+                             is_mobile=True,has_touch=True) as context:
+        context.add_cookies(cookies)
+        page=context.new_page()
+        writes=[]
+        page.on("request",lambda req:writes.append(req.url) if req.method=="POST" and "/brokers/" in req.url else None)
+        page.route(origin+"/api/workspace/brokers",lambda route:route.fulfill(json={
+            "self_enrollment_available":True,"items":[]}))
+        page.goto(origin+"/quant-lab")
+        _open_quant_page(page,"Profile")
+        setup=page.locator("#quantBrokerEnroll")
+        expect(setup).to_be_visible()
+        expect(page.locator("#quantRoutePanel")).to_be_hidden()
+        setup.locator("summary").click()
+        page.locator("select[name=provider]").select_option("kotak")
+        page.locator("#quantEnrollContinue").click()
+        expect(page.locator("#quantEnrollDetailsStep")).to_be_hidden()
+        seed=page.locator("input[name=totp_secret]")
+        seed.fill("123456");page.locator("#quantTotpShow").click()
+        expect(page.locator("#quantTotpStatus")).to_contain_text("not the 6-digit code")
+        synthetic="GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"  # RFC 6238 public SHA-1 test seed.
+        seed.fill(synthetic);page.locator("#quantTotpShow").click()
+        expect(page.locator("#quantTotpCode")).to_have_text(re.compile(r"^\d{6}$"))
+        assert not writes
+        assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+
+        def visibility(hidden):
+            page.evaluate("""hidden=>{
+             Object.defineProperty(document,'hidden',{configurable:true,value:hidden});
+             document.dispatchEvent(new Event('visibilitychange'));
+            }""",hidden)
+        visibility(True)
+        expect(page.locator("#quantProfileResume")).to_be_visible()
+        expect(setup).to_be_hidden()
+        expect(page.locator("#quantTotpCode")).to_be_empty()
+        assert page.evaluate("history.state")=={"gbProfile": True}
+        assert not page.evaluate("v=>JSON.stringify(sessionStorage).includes(v)||JSON.stringify(localStorage).includes(v)",synthetic)
+        with page.expect_response(lambda r:r.url==origin+"/api/auth/me") as rechecked:
+            visibility(False)
+        assert rechecked.value.ok
+        expect(page.locator("#quantProfileResume")).to_be_hidden()
+        expect(seed).to_have_value(synthetic)
+        page.locator("#quantTotpContinue").click()
+        expect(page.locator("#quantEnrollAuthStep")).to_be_hidden()
+        expect(page.locator("#quantEnrollDetailsStep")).to_be_visible()
+        for label in page.locator("#quantEnrollDetailsStep label:not([hidden])").all():
+            outer=label.bounding_box()
+            field=label.locator("input").bounding_box()
+            assert field["height"]>=44 and field["y"]>=outer["y"]+12
+        page.reload()
+        expect(page.locator("#t-profile")).to_be_visible()
+        expect(seed).to_be_empty()
+        assert not writes
+
+
+def _quant_resume_surfaces(browser, origin, cookies, other_cookies):
+    """Simulated Android foreground/BFCache; real browser DOM and canonical auth."""
+    with browser.new_context(ignore_https_errors=True,viewport={"width":390,"height":844},
+                             is_mobile=True,has_touch=True) as context:
+        context.add_cookies(cookies)
+        page=context.new_page()
+        auth_url=origin+"/api/auth/me"
+        startup_url=origin+"/api/workspace/quant-lab/startup"
+        calls=[]
+        page.on("request",lambda request:calls.append(request.url))
+        page.goto(origin+"/quant-lab")
+        expect(page.locator("#quantSignOut")).to_be_visible()
+        curtain=page.locator("#quantProfileResume")
+        def visibility(hidden):
+            page.evaluate("""hidden=>{
+              Object.defineProperty(document,'hidden',{configurable:true,value:hidden});
+              document.dispatchEvent(new Event('visibilitychange'));
+            }""",hidden)
+        def activate():
+            with page.expect_response(lambda r:r.url==auth_url) as check:
+                visibility(False)
+            assert check.value.ok
+            expect(curtain).to_be_hidden()
+        # Each screen retains its actual node, not a reconstructed look-alike.
+        for nav,page_id,marker in [("Home","home","#t-home .qd-terminal"),
+                                    ("Chart","mchart","#ctTimeframe"),
+                                    ("Labs","quant-labs","#dockSelection"),
+                                    ("Builder","quant-builder","#builderName"),
+                                    ("Results","res","#quantResultsReport")]:
+            _open_quant_page(page,nav)
+            screen=page.locator("#t-"+page_id)
+            expect(screen).to_be_visible()
+            token=page.locator(marker).first
+            token.wait_for(state="attached",timeout=8000)
+            if page_id=="quant-builder":
+                expect(token).to_be_editable()
+                token.fill("private working draft")
+            if page_id=="mchart":
+                frame=page.locator("#ctTimeframe")
+                if frame.count():
+                    expect(frame).to_be_enabled()
+                    frame.select_option("300")
+                page.evaluate("window.gbResumeChart=quantInstrumentChart")
+            page.evaluate("selector=>window.gbResumeNode=document.querySelector(selector)",marker)
+            count=calls.count(startup_url)
+            visibility(True)
+            expect(curtain).to_be_visible()
+            expect(screen).to_be_hidden()
+            assert screen.evaluate("element=>element.closest('main').inert")
+            # Elapsed wall time alone must not discard an ordinary view.
+            page.evaluate("quantPause.at-=3600*1000")
+            activate()
+            expect(screen).to_be_visible()
+            assert page.evaluate("selector=>window.gbResumeNode===document.querySelector(selector)",marker),page_id
+            assert calls.count(startup_url)==count
+            if page_id=="mchart":
+                assert page.evaluate("window.gbResumeChart===quantInstrumentChart")
+                if frame.count():
+                    expect(frame).to_have_value("300")
+            if page_id=="quant-builder":
+                expect(token).to_have_value("private working draft")
+                assert not page.evaluate("JSON.stringify(localStorage).includes('private working draft') || JSON.stringify(sessionStorage).includes('private working draft')")
+        # BFCache restoration can deliver pageshow without a visibility pair.
+        page.evaluate("window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true}))")
+        expect(curtain).to_be_visible()
+        with page.expect_response(lambda r:r.url==auth_url) as restored:
+            page.evaluate("window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}))")
+        assert restored.value.ok
+        expect(curtain).to_be_hidden()
+        assert calls.count(startup_url)==count
+        page.evaluate("delete document.hidden")
+        page.once("dialog",lambda dialog:dialog.accept())
+        page.reload()
+        expect(page.locator("#t-res")).to_be_visible()
+        assert page.evaluate("history.state.gbPage")== "res"
+        # A network failure stays locked. A retry with another account erases the view.
+        _open_quant_page(page,"Builder")
+        draft=page.locator("#builderName")
+        expect(draft).to_be_editable()
+        draft.fill("never show to a different account")
+        page.route(auth_url,lambda route:route.abort())
+        visibility(True);visibility(False)
+        expect(page.locator("#quantProfileResumeRetry")).to_be_visible()
+        expect(draft).to_be_hidden()
+        page.unroute(auth_url)
+        context.add_cookies(other_cookies)
+        with page.expect_response(lambda r:r.url==auth_url) as rejected:
+            page.locator("#quantProfileResumeRetry").click()
+        assert rejected.value.ok
+        expect(page.locator("#quantProfileResume")).to_be_hidden()
+        expect(page.locator("#auth")).to_be_visible()
+        expect(draft).to_have_value("")
+        assert calls.count(startup_url)==count+1
+    print("QUANT LAB FOREGROUND BROWSER PASS: same chart and draft after background; offline and changed account locked",flush=True)
+
+
 def _quant_scanner(browser, origin, alice, bob):
     # Exercise the actual opt-in HTTPS route and canonical PostgreSQL session.
     url=origin+"/quant-lab"
@@ -108,11 +261,15 @@ def _quant_scanner(browser, origin, alice, bob):
         assert route.value.json()["live_orders_enabled"] is False
         assert bob.request.get(origin+"/api/workspace/routing",headers={"X-GB-Principal":alice_uid}).status==409
         expect(p.locator("#quantProfileName")).to_have_text("alice")
-        expect(p.locator("#quantBrokerStatus")).to_contain_text("Status only")
+        expect(p.locator("#quantBrokerStatus")).to_have_text(re.compile(r"^(?:No broker accounts connected|\d+ saved accounts?)$"))
+        _quant_profile_return(browser,origin,cookies)
+        _quant_resume_surfaces(browser,origin,cookies,bob.cookies())
         with p.expect_response(lambda r:r.url==origin+"/api/workspace/gb-ai/popup-settings") as prefs:
             _open_quant_page(p,"Settings")
         assert prefs.value.ok and prefs.value.request.header_value("x-gb-principal")==alice_uid
         expect(p.locator("#gbPopupSettingsStatus")).to_contain_text("Saved preferences")
+        expect(p.locator("#quantSettingsProfile")).to_be_visible()
+        expect(p.locator("#quantSettingsRole")).to_have_text("trader")
         # Alice is a trader in this shared test database, never the owner.
         expect(p.locator("#quantAdmin")).to_be_hidden()
         assert alice.request.get(origin+"/api/admin/guardian",headers={"X-GB-Principal":alice_uid}).status==403
@@ -127,12 +284,23 @@ def _quant_scanner(browser, origin, alice, bob):
             expect(op.locator("#menubtn")).to_be_visible()
             expect(op.locator("#quantNav")).to_be_hidden()
             expect(op.locator("#bnav")).to_be_visible()
+            for width in (900,980,1100):
+                # Desktop-width viewport on a touch browser keeps compact navigation.
+                op.set_viewport_size({"width":width,"height":844})
+                nav=op.locator("#bnav")
+                expect(nav).to_be_visible()
+                assert nav.bounding_box()["y"]>750
+                assert nav.bounding_box()["width"]>=width-24
+                boxes=[button.bounding_box() for button in nav.locator("button").all()]
+                assert len(boxes)==5 and all(b["height"]>=44 and abs(b["y"]-boxes[0]["y"])<=1 for b in boxes)
+                assert all(a["x"]+a["width"]<=b["x"]+1 for a,b in zip(boxes,boxes[1:]))
+            op.set_viewport_size({"width":390,"height":844})
             expect(op.locator("#gbQuickTabs > button")).to_have_count(5)
             menu=op.locator("#menubtn")
             menu.click()
             expect(menu).to_have_attribute("aria-expanded","true")
             expect(op.locator("#drawer #quantMenuClose")).to_be_focused()
-            expect(op.locator("#drawer #quantNav button")).to_have_count(18)
+            expect(op.locator("#drawer #quantNav button")).to_have_count(16)
             expect(op.locator("#quantNavInstrument")).to_have_count(0)
             expect(op.locator("#quantNavHome")).to_have_attribute("aria-current","page")
             assert op.locator("#quantNav").get_by_text("Admin",exact=True).count()==0
@@ -143,15 +311,18 @@ def _quant_scanner(browser, origin, alice, bob):
             op.locator("#drawer #quantNavResults").click()
             expect(op.locator("#drawer")).to_be_hidden()
             expect(op.locator("#t-res")).to_be_visible()
-            expect(op.locator("#gbQuickContext")).to_have_text("Backtest Results")
-            op.locator("#gbQuickTabs").get_by_role("button",name="Strategy Builder",exact=True).click()
+            expect(op.locator("#gbQuickContext")).to_have_text("Backtest Analytics")
+            op.locator("#gbQuickTabs").get_by_role("button",name="Strategy Studio",exact=True).click()
             expect(op.locator("#t-quant-builder")).to_be_visible()
-            expect(op.locator("#gbQuickContext")).to_have_text("Strategy Builder")
+            expect(op.locator("#gbQuickContext")).to_have_text("Strategy Studio")
             assert op.evaluate("document.documentElement.scrollWidth <= innerWidth")
             menu.click()
             op.locator("#drawer #quantNavSettings").click()
             expect(op.locator("#drawer")).to_be_hidden()
             expect(op.locator("#quantAdmin")).to_be_visible()
+            expect(op.locator("#quantSettingsRole")).to_have_text("owner")
+            expect(op.locator("#quantSettingsProfile")).to_be_visible()
+            assert op.evaluate("document.documentElement.scrollWidth<=innerWidth")
             assert op.locator("#quantAdmin").evaluate("(d)=>d.closest('#t-settings')!==null")
             with op.expect_response(lambda r:r.url==origin+"/api/admin/guardian") as health:
                 op.locator("#quantAdmin > summary").click()
@@ -168,18 +339,124 @@ def _quant_scanner(browser, origin, alice, bob):
             expect(op.locator("#quantAdminUsers")).to_contain_text("alice")
             expect(op.locator("#quantAdminScore")).to_be_empty()
             expect(op.locator("#quantInviteForm")).to_be_visible()
+            scheduler_route=origin+"/api/admin/data-center/scheduler"
+            simulated_writes=[]
+            def scheduler_fixture(route):
+                idle=dict(state="idle",live=False,provider_verified=False)
+                if route.request.method=="POST":
+                    simulated_writes.append(route.request.post_data_json)
+                    return route.fulfill(json=dict(result="start_requested",
+                        audit_state="request_recorded_outcome_unavailable",status=idle))
+                return route.fulfill(json=idle)
+            op.route(scheduler_route,scheduler_fixture)
             with op.expect_response(lambda r:r.url==origin+"/api/admin/data-center") as archive:
                 op.locator("#quantTab-data").click()
             assert archive.value.ok and archive.value.request.header_value("x-gb-principal")==login.json()["uid"]
             expect(op.locator("#quantAdminDataStatus")).to_contain_text("registered instruments")
             expect(op.locator("#quantAdminUsers")).to_be_empty()
+            op.once("dialog",lambda dialog:dialog.accept())
+            op.locator("#quantSchedulerStart").click()
+            expect(op.locator("#quantSchedulerStatus")).to_contain_text("Refresh before retrying")
+            for action in ("Start","Pause","Resume"):
+                expect(op.locator("#quantScheduler"+action)).to_be_disabled()
+            assert simulated_writes==[{"action":"start"}]
+            op.locator("#quantAdminDataRefresh").click()
+            expect(op.locator("#quantSchedulerStart")).to_be_enabled()
+            op.unroute(scheduler_route,scheduler_fixture)
             assert alice.request.get(origin+"/api/admin/users",headers={"X-GB-Principal":alice_uid}).status==403
             assert alice.request.get(origin+"/api/admin/data-center",headers={"X-GB-Principal":alice_uid}).status==403
             assert alice.request.post(origin+"/api/admin/data-center/scheduler",headers={"Origin":origin,"X-GB-Principal":alice_uid},
                 data={"action":"pause"}).status==403
             assert ops.request.get(origin+"/api/admin/data-center",headers={"X-GB-Principal":alice_uid}).status==409
+        account_id="1b125c9d-0c23-4c1c-bc60-e440f4579095"
+        brokers_url=origin+"/api/workspace/brokers"
+        snapshot_url=brokers_url+"/portfolio"
+        masked_fixture="FIXTUREUCC9182"
+        snapshot_requests=[]
+        def broker_snapshot_fixture(route):
+            snapshot_requests.append(route.request.post_data_json)
+            assert route.request.header_value("x-gb-principal")==alice_uid
+            route.fulfill(json=dict(source="selected_broker_observations",atomic_snapshot=False,complete=False,
+                execution_eligible=False,live_orders_enabled=False,accounts=[dict(account_id=account_id,provider="kotak",
+                state="partial",source="kotak_account_observation",observed_at="2026-12-11T17:00:00+05:30",account_identity_verified=True,
+                execution_eligible=False,live_orders_enabled=False,reports={
+                "holdings":dict(state="reported",count=1,complete=True,data=[dict(symbol="FIXTUREBROKER",segment="NSE",quantity=2,market_value="1200.00",account_id="HIDE_ME")]),
+                "positions":dict(state="unavailable",count=None,data=None)})]))
+        p.route(brokers_url,lambda route:route.fulfill(json=dict(vault_available=True,items=[
+            dict(provider="kotak",id=account_id,account=masked_fixture,configured=True,live_orders_enabled=False)])))
+        p.route(snapshot_url,broker_snapshot_fixture)
         _open_quant_page(p,"Portfolio")
         expect(p.locator("#portfolioStatus")).to_contain_text("manual holdings")
+        expect(p.locator("#qbpAccounts")).to_contain_text("Kotak Neo")
+        expect(p.locator("#qbpAccounts")).not_to_contain_text(masked_fixture)
+        expect(p.locator("#qbpStatus")).to_contain_text("Partial snapshot")
+        expect(p.locator("#qbpOutput").get_by_text("FIXTUREBROKER",exact=True)).to_be_visible()
+        expect(p.locator("#quantManualPortfolio")).to_be_hidden()
+        expect(p.locator("#qbpOutput")).not_to_contain_text("HIDE_ME")
+        expect(p.locator("#qbpOutput")).to_contain_text("₹1,200.00")
+        expect(p.locator("#qbpOutput").get_by_role("button",name="FIXTUREBROKER",exact=True)).to_be_visible()
+        ledger=p.locator("#qbpOutput .qbp-ledger")
+        expect(p.locator("#qbpOutput .qbp-sidebar")).to_contain_text("Snapshot coverage")
+        bookmarks=tuple(requests.count(x) for x in (brokers_url,snapshot_url,origin+"/api/workspace/quant-lab/startup"))
+        search=ledger.get_by_role("searchbox",name="Find holdings")
+        search.fill("FIXTURE")
+        mobile_portfolio=p.locator("#bnav [data-quant-bottom='pf']")
+        if mobile_portfolio.is_visible():
+            mobile_portfolio.click()
+            mobile_portfolio.click()
+        expect(search).to_have_value("FIXTURE")
+        def capital_visibility(hidden):
+            p.evaluate("""hidden=>{Object.defineProperty(document,'hidden',{configurable:true,get:()=>hidden});document.dispatchEvent(new Event('visibilitychange'));}""",hidden)
+        capital_visibility(True)
+        expect(p.locator("#quantProfileResume")).to_be_visible()
+        expect(ledger).to_be_hidden()
+        with p.expect_response(lambda r:r.url==origin+"/api/auth/me") as session_check:
+            capital_visibility(False)
+        assert session_check.value.ok and session_check.value.json()["uid"]==alice_uid
+        expect(p.locator("#quantProfileResume")).to_be_hidden()
+        expect(search).to_have_value("FIXTURE")
+        assert bookmarks==tuple(requests.count(x) for x in (brokers_url,snapshot_url,origin+"/api/workspace/quant-lab/startup"))
+        p.evaluate("delete document.hidden")
+        # The reported phone path is navigation, not document visibility.
+        # The same ledger/filter is shown immediately, even after fresh TTL.
+        p.evaluate("""window.gbTimeBeforeReturn=Date.now; Date.now=()=>window.gbTimeBeforeReturn()+76000;""")
+        try:
+            p.evaluate("window.gbPortfolioLedgerBeforeReturn=document.querySelector('#qbpOutput .qbp-ledger')")
+            _open_quant_page(p,"Home")
+            _open_quant_page(p,"Portfolio")
+            expect(search).to_have_value("FIXTURE")
+            assert p.evaluate("window.gbPortfolioLedgerBeforeReturn===document.querySelector('#qbpOutput .qbp-ledger')")
+            expect(p.locator("#qbpStatus")).to_contain_text("Last verified broker snapshot")
+            assert bookmarks[:2]==tuple(requests.count(x) for x in (brokers_url,snapshot_url))
+        finally:
+            p.evaluate("Date.now=window.gbTimeBeforeReturn;delete window.gbTimeBeforeReturn")
+        ledger.get_by_role("searchbox",name="Find holdings").fill("does-not-match")
+        expect(ledger).to_contain_text("No holdings match the filter.")
+        ledger.get_by_role("searchbox",name="Find holdings").clear()
+        ledger.get_by_role("button",name="Sort by Market value").click()
+        expect(ledger.locator('th[aria-sort="descending"]')).to_contain_text("Market value")
+        p.locator("#qbpOutput").get_by_role("button",name="Positions",exact=True).click()
+        expect(p.locator("#qbpOutput")).to_contain_text("Positions · Unavailable")
+        expect(p.locator("#qbpOutput").get_by_text("FIXTUREBROKER",exact=True)).to_have_count(0)
+        p.locator("#qbpOutput").get_by_role("button",name="Holdings",exact=True).click()
+        expect(p.locator("#qbpOutput").get_by_text("FIXTUREBROKER",exact=True)).to_be_visible()
+        expect(p.locator("#t-pf meter")).to_have_count(0)
+        assert snapshot_requests==[{"account_ids":[account_id]}]
+        p.locator("#qbpManualTab").click()
+        expect(p.locator("#quantManualPortfolio")).to_be_visible()
+        expect(p.locator("#quantBrokerPortfolio")).to_be_hidden()
+        expect(p.locator("#holdings")).not_to_contain_text("FIXTUREBROKER")
+        p.locator("#qbpAnalysisLink").click()
+        expect(p.locator("#t-pfa")).to_be_visible()
+        expect(p.locator("#quantBrokerAnalytics")).to_contain_text("FIXTUREBROKER")
+        expect(p.locator("#quantBrokerAnalytics meter")).to_have_count(1)
+        expect(p.locator("#quantBrokerAnalytics")).to_contain_text("not live prices")
+        expect(p.locator("#quantPfaForm")).to_contain_text("Hypothetical historical analysis")
+        assert snapshot_requests==[{"account_ids":[account_id]}]  # short-lived account read reused
+        _open_quant_page(p,"Portfolio")
+        expect(p.locator("#quantManualPortfolio")).to_be_visible()
+        p.unroute(snapshot_url,broker_snapshot_fixture)
+        p.unroute(brokers_url)
         ticker="AAQPORTVIEW"
         watch=p.locator("#watch")
         watch.get_by_label("Symbol").fill(ticker)
@@ -192,7 +469,7 @@ def _quant_scanner(browser, origin, alice, bob):
         original_viewport=p.viewport_size
         p.set_viewport_size({"width":1280,"height":844})
         expect(p.locator("#side #quantNav")).to_be_visible()
-        expect(p.locator("#side #quantNav button")).to_have_count(18)
+        expect(p.locator("#side #quantNav button")).to_have_count(16)
         expect(p.locator("#bnav")).to_be_hidden()
         assert p.locator("#side").bounding_box()["x"] < p.locator("main").bounding_box()["x"]
         expect(p.locator("#side")).to_have_css("top",str(p.locator("header.top").evaluate(
@@ -210,9 +487,9 @@ def _quant_scanner(browser, origin, alice, bob):
         expect(p.locator("#quantMarketOutput")).to_contain_text("NSE equity breadth")
         assert bob.request.get(market_path,headers={"X-GB-Principal":alice_uid}).status==409
         assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
-        with p.expect_response(lambda r:r.url==origin+"/api/workspace/quant-lab/startup") as renewed:
+        with p.expect_response(lambda r:r.url==origin+"/api/workspace/watchlist") as renewed:
             _open_quant_page(p,"Home")
-        assert renewed.value.ok and any(x["symbol"]==ticker for x in renewed.value.json()["home"]["watchlist"]["items"])
+        assert renewed.value.ok and any(x["symbol"]==ticker for x in renewed.value.json()["items"])
         expect(p.locator("#t-home")).to_contain_text(ticker)
         with p.expect_response(lambda r:r.url==origin+"/api/workspace/watchlist") as revisited:
             _open_quant_page(p,"Portfolio")
@@ -316,9 +593,10 @@ def _quant_scanner(browser, origin, alice, bob):
         expect(p.locator("#quantFundSymbol")).to_have_value("FIXTUREB")
         p.locator("#gbQuickTabs").get_by_role("button",name="FIXTUREB",exact=True).click()
         expect(p.locator("#t-fund")).to_be_hidden()
-        _open_quant_page(p,"AI")
-        expect(p.locator("#t-sai")).to_be_visible()
-        p.get_by_role("button",name="Open GB AI chat",exact=True).click()
+        expect(p.locator("#quantNavAI")).to_have_count(0)
+        expect(p.locator("#bnav [data-quant-bottom='sai']")).to_have_count(0)
+        expect(p.locator("#gbLauncher")).to_have_count(1)
+        p.locator("#gbLauncher").click()
         expect(p.locator("#gbPanel")).to_be_visible()
         assert p.locator("#gbPanel").evaluate("(d)=>d.closest('#t-quant-builder')===null")
         p.locator("#gbCommand").fill("research NSE:FIXTUREB")
@@ -338,6 +616,17 @@ def _quant_scanner(browser, origin, alice, bob):
         p.get_by_role("option",name=re.compile(r"FIXTUREB")).click()
         expect(p.locator("#quantInstrumentTitle")).to_have_text("FIXTUREB")
         research_path=origin+"/api/workspace/research"
+        _open_quant_page(p,"Chart")
+        expect(p.locator("#quantChartStatus")).to_contain_text("loaded observations")
+        terminal_data=origin+"/api/workspace/labs/data"
+        before_chart_reads=requests.count(terminal_data)
+        p.evaluate("window.gbChartBeforeReturn=quantInstrumentChart")
+        _open_quant_page(p,"Home")
+        _open_quant_page(p,"Chart")
+        expect(p.locator("#quantChartStatus")).to_contain_text("loaded observations")
+        assert p.evaluate("window.gbChartBeforeReturn===quantInstrumentChart")
+        assert requests.count(terminal_data)==before_chart_reads
+        p.locator("#gbQuickTabs").get_by_role("button",name="FIXTUREB",exact=True).click()
         for control,frame in (("#quantSwingOpen","daily"),("#quantLongOpen","weekly")):
             with p.expect_response(lambda r:r.url==research_path) as report:
                 p.locator(control).click()
@@ -422,8 +711,10 @@ def _quant_scanner(browser, origin, alice, bob):
             p.locator("#quantRunMode").select_option("live")
         assert rec.value.ok and rec.value.json()["live_orders_enabled"] is False
         expect(p.locator("#quantRunStatus")).to_contain_text("saved live checkpoints")
+        _open_quant_page(p,"Results")
+        expect(p.locator("#quantNavData")).to_have_count(0)
         with p.expect_response(lambda r:r.url==origin+"/api/workspace/quant-lab/startup") as archive:
-            _open_quant_page(p,"Data")
+            p.locator("#gbQuickTabs").get_by_role("button",name="Archive coverage",exact=True).click()
         assert archive.value.ok and archive.value.json()["manual_download_required"] is False
         expect(p.locator("#quantDataOverview")).to_contain_text("NIFTY 50")
         archived_choice=p.locator("#quantArchiveRevision").locator("option").filter(has_text=saved_strategy["snapshot_hash"][:8])
@@ -957,7 +1248,7 @@ def exercise_candle_geometry(browser):
           chart.update(fixture(121,{token:'fixture-b'}));chart.update(fixture(124,{token:'fixture-b'}));ck(chart.liveMotion,'dispose setup');
           await wait(2);chart.dispose();ck(!chart.liveMotion&&!chart.liveMotionFrame&&!host.children.length,'disposal leaked motion/DOM');
           const stored=new DeskCandleChart(host);
-          stored.updateStoredMinutes({exchange:'INDEX',timeframe:'intraday',symbol:'fixture',source:'local_fixture',
+          stored.updateStoredMinutes({exchange:'INDEX',timeframe:'intraday',symbol:'N50',source:'legacy_gb_spot',
              live:false,execution_eligible:false,chart_minutes:closed});
           stored.startReplay();stored.moveReplay(2);
           ck(stored.replayAt===2&&!stored.liveMotion&&!stored.liveGeometry,'stored replay animated a candle');
@@ -3060,7 +3351,7 @@ def exercise_browser(pools,directory,root):
             page.locator("#chartFixture").get_by_role("button",name="←",exact=True).click()
             expect(page.locator("#chartFixture [data-candle]")).to_have_count(46)
             page.evaluate("""()=>{const c=$('chartFixture').fixtureChart,t=Date.UTC(2026,11,4,3,45);
-              c.updateStoredMinutes({exchange:'INDEX',symbol:'N50',source:'fixture',timeframe:'intraday',live:false,execution_eligible:false,chart_minutes:[
+              c.updateStoredMinutes({exchange:'INDEX',symbol:'N50',source:'upstox_spot',timeframe:'intraday',live:false,execution_eligible:false,chart_minutes:[
                 {start_ms:t,open:'100',high:'102',low:'99',close:'101',volume:'9007199254740993',session_start_ms:t,session_end_ms:t+120000,calendar_known:true},
                 {start_ms:t+60000,open:'101',high:'105',low:'100',close:'104',volume:'2',session_start_ms:t,session_end_ms:t+120000,calendar_known:true},
                 {start_ms:t+600000,open:'110',high:'112',low:'109',close:'111',volume:null,session_start_ms:t+600000,session_end_ms:t+720000,calendar_known:true}]});

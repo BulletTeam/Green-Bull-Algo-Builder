@@ -822,14 +822,29 @@ class MarketMixin:
     def workspace_research(self,token,body):
         from gb_backend.ai.workspace_research import selection
         timeframe, window = body["timeframe"], body["window"]
+        terminal="view" in body
+        if terminal and (body["view"]!="terminal" or body["exchange"]!="INDEX"):
+            raise ValueError("invalid terminal archive scope")
         if body["exchange"]=="INDEX":
-            from .pg_index_minutes import research_minutes,research_calendar_periods
+            from .pg_index_minutes import UPSTOX_SOURCE,research_minutes,research_calendar_periods
             with self.identity.transaction() as c:
-                self.principal(c,token)
+                principal=self.principal(c,token)
             now=dt.datetime.now(IST).date()
-            if timeframe=="intraday":
-                return research_minutes(self.market_reader,body["symbol"],window,now)
-            return research_calendar_periods(self.market_reader,body["symbol"],timeframe,window,now)
+            # The owner's provider archive is private. Other accounts keep
+            # the existing independently provisioned archive; don't combine sources.
+            def load(**kw):
+                if timeframe=="intraday":
+                    return research_minutes(self.market_reader,body["symbol"],window,now,**kw)
+                return research_calendar_periods(self.market_reader,body["symbol"],timeframe,window,now,**kw)
+            if terminal and principal["role"]=="owner":
+                current=load(source=UPSTOX_SOURCE)
+                with self.identity.transaction() as c:
+                    verified=self.principal(c,token)
+                    if verified["uid"]!=principal["uid"] or verified["role"]!="owner":
+                        raise Denied("forbidden")
+                if current.get("chart_minutes") or current.get("chart_periods"):
+                    return current
+            return load()
         selection(timeframe, window)
         # Genesis uses the same bounded raw history, while other engines keep
         # the user's selected observation window. Financial evidence is read
@@ -845,6 +860,10 @@ class MarketMixin:
         from gb_backend.ai.workspace_research import calendar_chart_studies,lab_calendar_chart,selection
         symbol,exchange,frame,window=(body[k] for k in ("symbol","exchange","timeframe","window"))
         expected=body["evidence_sha256"]
+        from .pg_index_minutes import UPSTOX_SOURCE
+        owner_archive="archive_source" in body
+        if owner_archive and (exchange!="INDEX" or body["archive_source"]!=UPSTOX_SOURCE or "view" in body):
+            raise ValueError("invalid owner archive scope")
         selection(frame,window)
         if (type(expected) is not str or not re.fullmatch(r"[a-f0-9]{64}",expected)
                 or type(symbol) is not str or not 1<=len(symbol)<=40
@@ -856,10 +875,13 @@ class MarketMixin:
         today=dt.datetime.now(IST).date()
         calendar=None
         with self.identity.transaction() as c:
-            owner=self.principal(c,token)["uid"]
+            principal=self.principal(c,token)
+            owner=principal["uid"]
+            if owner_archive and principal["role"]!="owner":raise Denied("forbidden")
         if exchange=="INDEX":
             from .pg_index_minutes import research_calendar_periods
-            receipt=research_calendar_periods(self.market_reader,symbol,frame,window,today)
+            receipt=research_calendar_periods(self.market_reader,symbol,frame,window,today,
+                        **({"source":UPSTOX_SOURCE} if owner_archive else {}))
             actual=receipt["evidence_sha256"]
             # Compute only on the loader's newest contiguous valid period series.
             bars=receipt["bars"]
@@ -877,7 +899,9 @@ class MarketMixin:
             bars=receipt["bars"]
             calendar=data.get("reviewed_calendar",{})
         with self.identity.transaction() as c:
-            if self.principal(c,token)["uid"]!=owner:raise Denied("stale_or_missing")
+            verified=self.principal(c,token)
+            if verified["uid"]!=owner:raise Denied("stale_or_missing")
+            if owner_archive and verified["role"]!="owner":raise Denied("forbidden")
         reason=None if actual==expected else "chart_receipt_changed"
         state="stale" if reason else "observed" if bars else "unavailable"
         if not reason and not bars:reason="no_verified_closed_period"
@@ -898,7 +922,7 @@ class MarketMixin:
         from gb_backend.ai.workspace_research import chart_research,chart_research_selection
         from gb_backend.market_data.dedicated_feed_worker import FeedKey
         from gb_backend.brokers.groww.groww_stream import GrowwLtpSnapshots
-        from .pg_index_minutes import INSTRUMENTS,SOURCE,research_minutes
+        from .pg_index_minutes import INSTRUMENTS,SOURCE,UPSTOX_SOURCE,research_minutes
         kind,instrument=body["source"],body["instrument"]
         seconds,window,anchor,generation=(body[k] for k in ("timeframe_seconds","window","anchor_ms","generation"))
         chart_research_selection(seconds,window,anchor)
@@ -965,19 +989,28 @@ class MarketMixin:
                 return analyze(reason="unverified_chart_observation")
             return analyze(rows,source_time_ms=second.get("last_observed_ms"))
         if kind=="index_archive":
-            if (set(instrument)!={"symbol","days"} or generation is not None or
+            owner_archive="archive_source" in instrument
+            expected_fields={"symbol","days"}|({"archive_source"} if owner_archive else set())
+            if (set(instrument)!=expected_fields or generation is not None or
+                    (owner_archive and instrument["archive_source"]!=UPSTOX_SOURCE) or
                     instrument["symbol"] not in INSTRUMENTS or type(instrument["days"]) is not int or
                     instrument["days"] not in (5,10,20)):
                 raise ValueError("invalid archive chart identity")
             with self.identity.transaction() as c:
-                initial=self.principal(c,token)["uid"]
+                p=self.principal(c,token)
+                initial=p["uid"]
+                if owner_archive and p["role"]!="owner":raise Denied("forbidden")
+            source=UPSTOX_SOURCE if owner_archive else SOURCE
+            extra={"study_warmup":True} if selections else {}
+            if owner_archive:extra["source"]=source
             archive=research_minutes(self.market_reader,instrument["symbol"],instrument["days"],
-                                     self.groww_sessions.clock().astimezone(IST).date(),
-                                     **({"study_warmup":True} if selections else {}))
+                                     self.groww_sessions.clock().astimezone(IST).date(),**extra)
             with self.identity.transaction() as c:
-                if self.principal(c,token)["uid"]!=initial:raise Denied("stale_or_missing")
-            scope["source_detail"]=SOURCE
-            if (archive.get("source")!=SOURCE or archive.get("symbol")!=instrument["symbol"] or
+                p=self.principal(c,token)
+                if p["uid"]!=initial:raise Denied("stale_or_missing")
+                if owner_archive and p["role"]!="owner":raise Denied("forbidden")
+            scope["source_detail"]=source
+            if (archive.get("source")!=source or archive.get("symbol")!=instrument["symbol"] or
                     archive.get("window")!=instrument["days"] or archive.get("timeframe")!="intraday" or
                     archive.get("live") is not False or archive.get("execution_eligible") is not False):
                 return analyze(reason="different_chart_scope")

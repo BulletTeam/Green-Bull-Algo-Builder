@@ -129,6 +129,71 @@ class PrivateDeskStartTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             create_app(None,origin,auth=auth,quant_test_build=True)
 
+    def test_quant_shell_compresses_and_revalidates_only_static_bytes(self):
+        from unittest.mock import Mock
+        from starlette.testclient import TestClient
+        from desk_identity_api import create_app,accepts_quant_gzip
+        from pg_identity import PgIdentity
+
+        assert accepts_quant_gzip("br, gzip;q=0.75")
+        assert accepts_quant_gzip("*;q=0.5")
+        assert not accepts_quant_gzip("*;q=1,gzip;q=0")
+        assert not accepts_quant_gzip("gzip;q=broken")
+        auth=Mock(spec=PgIdentity);auth.market_reader=object();auth.live_execution_enabled=False
+        auth.me.return_value={"uid":"fixture","username":"sample","role":"trader"}
+        origin="https://desk.example.test"
+        app=create_app(None,origin,auth=auth,quant_test_build=True)
+        with TestClient(app,base_url=origin) as c:
+            plain=c.get("/quant-lab",headers={"Accept-Encoding":"identity"})
+            packed=c.get("/quant-lab",headers={"Accept-Encoding":"gzip"})
+            self.assertEqual(plain.status_code,200)
+            self.assertEqual(packed.status_code,200)
+            self.assertEqual(packed.headers["content-encoding"],"gzip")
+            self.assertEqual(plain.content,packed.content)
+            self.assertLess(int(packed.headers["content-length"]),int(plain.headers["content-length"]))
+            self.assertEqual(packed.headers["vary"],"Accept-Encoding")
+            self.assertEqual(packed.headers["cache-control"],"private, no-cache")
+            self.assertEqual(packed.headers["content-security-policy"],plain.headers["content-security-policy"])
+            self.assertNotEqual(packed.headers["etag"],plain.headers["etag"])
+            stale=c.get("/quant-lab",headers={"Accept-Encoding":"gzip","If-None-Match":plain.headers["etag"]})
+            self.assertEqual(stale.status_code,200)
+            unchanged=c.get("/quant-lab",headers={"Accept-Encoding":"gzip","If-None-Match":"W/"+packed.headers["etag"]})
+            self.assertEqual(unchanged.status_code,304)
+            self.assertEqual(unchanged.content,b"")
+            self.assertEqual(unchanged.headers["content-security-policy"],packed.headers["content-security-policy"])
+            self.assertEqual(c.get("/api/auth/me").headers["cache-control"],"no-store")
+        self.assertEqual(auth.me.call_count,1)
+
+    def test_quant_option_history_calls_only_owner_archive_with_current_principal(self):
+        from unittest.mock import Mock
+        from starlette.testclient import TestClient
+        from desk_identity_api import create_app
+        from pg_identity import PgIdentity
+
+        origin="https://desk.example.test"
+        route="/api/workspace/labs/options/history/expiries"
+        uid="c99cb52f-d655-4dbf-b0a6-965b6019d1a6"
+        auth=Mock(spec=PgIdentity)
+        auth.market_reader=object()
+        auth.live_execution_enabled=False
+        auth.me.return_value={"uid":uid,"role":"owner"}
+        auth.lab_historical_expiries.return_value={"expiries":["2026-12-08"],"archive_source":True}
+        body={"account_id":None,"underlying":"NIFTY","year":2026,"month":12}
+        headers={"Origin":origin,"X-GB-Principal":uid}
+        app=create_app(None,origin,auth=auth,quant_test_build=True)
+        with TestClient(app,base_url=origin) as c:
+            self.assertEqual(c.post(route,json=body,headers={"Origin":origin}).status_code,409)
+            self.assertEqual(c.post(route,json=body,headers={**headers,"X-GB-Principal":"different"}).status_code,409)
+            self.assertEqual(c.post(route,json={**body,"account_id":uid},headers=headers).status_code,403)
+            auth.me.return_value={"uid":uid,"role":"trader"}
+            self.assertEqual(c.post(route,json=body,headers=headers).status_code,403)
+            auth.lab_historical_expiries.assert_not_called()
+            auth.me.return_value={"uid":uid,"role":"owner"}
+            response=c.post(route,json=body,headers=headers)
+            self.assertEqual(response.status_code,200,response.text)
+            self.assertEqual(response.json()["expiries"],["2026-12-08"])
+            auth.lab_historical_expiries.assert_called_once_with("",body)
+
     def test_quant_preload_is_owned_bounded_and_reports_only_aggregates(self):
         from unittest.mock import Mock
         from starlette.testclient import TestClient
@@ -144,6 +209,8 @@ class PrivateDeskStartTests(unittest.TestCase):
         instrument={"exchange":"NSE","symbol":"OWN"}
         auth.watchlist.return_value={"items":[instrument]}
         auth.strategy_library.return_value={"items":[]}
+        auth.workspace_research.return_value={"chart_minutes":[[1,101,104,100,103,80]],
+            "timeframe":"intraday","symbol":"N50","exchange":"INDEX","live":False,"execution_eligible":False}
         auth.instrument_research.return_value={**instrument,"source":"stored_yahoo_daily",
             "instrument":{"id":"fixture"},"bars":[{"day":"2026-12-10"}],"live":False,"execution_eligible":False}
         app=create_app(None,origin,auth=auth,quant_test_build=True)
@@ -160,14 +227,21 @@ class PrivateDeskStartTests(unittest.TestCase):
             self.assertEqual(c.post(writer,json={"surface":"instrument","selection":instrument},headers=headers).status_code,429)
             self.assertEqual(c.post(writer,json={"surface":"builder","selection":None},headers=headers).status_code,200)
             self.assertEqual(auth.instrument_research.call_count,1)
+            self.assertEqual(c.post(writer,json={"surface":"chart","selection":{"exchange":"INDEX","symbol":"BN"}},headers=headers).status_code,400)
+            chart={"surface":"chart","selection":{"exchange":"INDEX","symbol":"N50"}}
+            warmed=c.post(writer,json=chart,headers=headers)
+            self.assertEqual(warmed.status_code,200,warmed.text)
+            self.assertEqual(warmed.json()["outcome"],"ready")
+            self.assertEqual(c.post(writer,json=chart,headers=headers).status_code,429)
+            auth.workspace_research.assert_called_once_with("",dict(chart["selection"],timeframe="intraday",window=5,view="terminal"))
             auth.me.return_value={"uid":uid,"role":"owner"}
             summary=c.get(report,headers=headers)
             self.assertEqual(summary.status_code,200,summary.text)
             out=summary.json()
             self.assertEqual(out["scope"],"this_process_last_hour")
             self.assertTrue(out["preload_inputs_only"])
-            self.assertEqual([out["groups"][s]["ready"] for s in ("instrument","builder")],[1,1])
-            self.assertEqual([out["groups"][s]["not_ready"] for s in ("instrument","builder")],[0,0])
+            self.assertEqual([out["groups"][s]["ready"] for s in ("instrument","chart","builder")],[1,1,1])
+            self.assertEqual([out["groups"][s]["not_ready"] for s in ("instrument","chart","builder")],[0,0,0])
             self.assertNotIn(uid,summary.text)
             self.assertNotIn("OWN",summary.text)
             self.assertEqual(c.get(report,headers={**headers,"X-GB-Principal":"another"}).status_code,409)

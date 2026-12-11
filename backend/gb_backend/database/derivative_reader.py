@@ -390,7 +390,7 @@ def lab_session(pool,underlying,expiry,selected,session_day):
         raise ValueError("select one to four archived contract IDs")
     selected=[hash_text(x) for x in selected]
     if len(set(selected))!=len(selected):raise ValueError("duplicate archived contract")
-    from .pg_index_minutes import EPOCH,SOURCE
+    from .pg_index_minutes import EPOCH,SOURCE,UPSTOX_SOURCE
     from .market_inspector import INDEX_SEGMENTS
     from .derivative_quality import actual_count
     from .derivative_identity import INDICES
@@ -402,12 +402,21 @@ def lab_session(pool,underlying,expiry,selected,session_day):
         if expiry_cal and expiry_cal["status"]=="closed":
             raise ValueError("archived expiry conflicts with reviewed closed session")
         expiry_end=expiry_cal["spans"][-1][1] if expiry_cal and expiry_cal["status"]=="open" else 930
-        raw_spot=q(c,"""SELECT minute,open,high,low,close,volume FROM gb_market.index_minute_bars
-            WHERE instrument=:u AND source=:source AND minute>=:lo AND minute<:hi ORDER BY minute LIMIT 1441""",
-            u=code,source=SOURCE,lo=base,hi=base+1440).mappings().all()
-        if len(raw_spot)>1440:raise ValueError("archive spot session exceeds minute bound")
-        spot_rows=[(r["minute"],*(str(r[k]) for k in ("open","high","low","close")),r["volume"]) for r in raw_spot]
-        spot=_lab_sample(spot_rows,calendar,INDEX_SEGMENTS[code],session_day)
+        spot_source=None
+        spot=_lab_sample([],calendar,INDEX_SEGMENTS[code],session_day)
+        # The option archive is from Upstox. Prefer its stored spot series,
+        # with legacy as an explicitly reported alternate for old sessions.
+        # Never fill gaps in one source with the other.
+        for candidate in (UPSTOX_SOURCE,SOURCE):
+            raw_spot=q(c,"""SELECT minute,open,high,low,close,volume FROM gb_market.index_minute_bars
+                WHERE instrument=:u AND source=:source AND minute>=:lo AND minute<:hi ORDER BY minute LIMIT 1441""",
+                u=code,source=candidate,lo=base,hi=base+1440).mappings().all()
+            if len(raw_spot)>1440:raise ValueError("archive spot session exceeds minute bound")
+            if not raw_spot:continue
+            spot_rows=[(r["minute"],*(str(r[k]) for k in ("open","high","low","close")),r["volume"]) for r in raw_spot]
+            shot=_lab_sample(spot_rows,calendar,INDEX_SEGMENTS[code],session_day)
+            if shot["rows"]:
+                spot_source=candidate;spot=shot;break
         items=[];receipts=set()
         for sid in selected:
             i=_load_series(c,sid)
@@ -433,6 +442,9 @@ def lab_session(pool,underlying,expiry,selected,session_day):
     return dict(underlying=underlying,day=session_day,expiry=expiry,spot=spot,items=items,
                 source="central_upstox_option_archive",calendar_verified=False,
                 archive_session=True,expiry_end_minute=expiry_end,expiry_calendar=expiry_cal,
-                spot_source=SOURCE,contract_source="upstox_option",
+                spot_source=spot_source,contract_source="upstox_option",
                 source_acquisition_available=False,read_at=acquired,batch_digests=sorted(receipts),
-                source_note="Stored legacy spot and exact archived option identities; independent spot provider certification unavailable. Unknown acquisition times and legacy substituted zero counts remain unavailable.")
+                source_note="Option prices are exact archived Upstox contract identities. "+
+                {UPSTOX_SOURCE:"Spot is the stored Upstox session.",SOURCE:"Spot is the stored legacy session.",
+                 None:"No stored spot session was found."}[spot_source]+
+                " Spot sources are not combined. Unknown acquisition times and substituted zero counts remain unavailable.")

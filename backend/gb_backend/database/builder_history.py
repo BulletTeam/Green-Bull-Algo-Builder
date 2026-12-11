@@ -26,8 +26,8 @@ def q(c,statement,**params):
     return c.execute(text(statement),params)
 
 
-def quant_lab_spot_inventory(pool, *, now=None):
-    """Read exact, closed stored index observations for the original home cards."""
+def quant_lab_spot_inventory(pool, *, now=None, include_ohlc=False):
+    """Read bounded closed index observations; enrich the Market view only."""
     if pool.service != "reader":
         raise ValueError("market reader required")
     from .market_inspector import INDEX_SEGMENTS
@@ -49,19 +49,26 @@ def quant_lab_spot_inventory(pool, *, now=None):
           FROM unnest(CAST(:instruments AS text[])) AS u(instrument)
           LEFT JOIN LATERAL (
             SELECT jsonb_agg(jsonb_build_object('minute',b.minute,'close',cast(b.close AS text))
-                             ORDER BY b.minute) AS samples
-              FROM (SELECT minute,close FROM gb_market.index_minute_bars
+                             || CASE WHEN :include_ohlc THEN jsonb_build_object(
+                                 'open',cast(b.open AS text),'high',cast(b.high AS text),
+                                 'low',cast(b.low AS text),'volume',cast(b.volume AS text))
+                               ELSE '{}'::jsonb END ORDER BY b.minute) AS samples
+              FROM (SELECT minute,open,high,low,close,volume FROM gb_market.index_minute_bars
                 WHERE instrument=u.instrument AND source=:provider AND minute<:before
                 ORDER BY minute DESC LIMIT 24) b
           ) observed ON true
-          ORDER BY u.instrument""",instruments=sorted(INSTRUMENTS),provider=UPSTOX_SOURCE,before=before).mappings().all()
+          ORDER BY u.instrument""",instruments=sorted(INSTRUMENTS),provider=UPSTOX_SOURCE,before=before,
+              include_ohlc=include_ohlc).mappings().all()
     def iso(minute):
         return (EPOCH+timedelta(days=minute//1440)).isoformat() if minute is not None else None
-    def observation(row):
+    def observation(row, *, candle=False):
         minute=row["minute"]
         day=iso(minute)
         clock=f"{minute%1440//60:02d}:{minute%60:02d}"
-        return dict(at=day+"T"+clock+":00+05:30",close=row["close"])
+        result=dict(at=day+"T"+clock+":00+05:30",close=row["close"])
+        if candle:
+            result.update((field,row[field]) for field in ("open","high","low","volume"))
+        return result
     out=[]
     for row in rows:
         samples=row["samples"]
@@ -71,7 +78,7 @@ def quant_lab_spot_inventory(pool, *, now=None):
             source=UPSTOX_SOURCE,state="stored" if latest else "unavailable",
             interval_minutes=1,coverage_verified=False,live=False,
             last_observation=observation(latest) if latest else None,
-            recent_observations=[observation(x) for x in samples]))
+            recent_observations=[observation(x,candle=include_ohlc) for x in samples]))
     return out
 
 
@@ -92,7 +99,7 @@ def quant_market_intelligence(pool, *, now=None):
     from .market_inspector import calendar_rows
     # Existing indexed spot helper closes incomplete minutes without loading
     # the entire archive. The equity cohort below has a separate snapshot.
-    result=dict(spot=quant_lab_spot_inventory(pool,now=stamp),
+    result=dict(spot=quant_lab_spot_inventory(pool,now=stamp,include_ohlc=True),
                 live=False,execution_eligible=False,snapshot_atomic=False,
                 breadth=dict(state="calendar_unavailable",prior=None,day=None,cohort_day=None,
                     catalog_count=None,matched=None,advancing=None,declining=None,unchanged=None,
