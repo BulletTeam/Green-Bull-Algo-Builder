@@ -1034,13 +1034,32 @@ class MarketMixin:
             interval=interval,batch=batch)
 
     def lab_catalog(self,token,body):
-        symbol,exchange=body["prefix"],body["exchange"]
-        if not isinstance(symbol,str) or not re.fullmatch(r"[A-Z0-9&.-]{1,40}",symbol) or exchange not in ("NSE","BSE"):raise ValueError("invalid catalog search")
+        prefix,exchange=body["prefix"],body["exchange"]
+        if not isinstance(prefix,str) or not re.fullmatch(r"[A-Z0-9][A-Z0-9&._ -]{0,39}",prefix) or exchange not in ("NSE","BSE"):
+            raise ValueError("invalid catalog search")
         with self.identity.transaction() as c:self.principal(c,token)
         if self.market_reader is None:raise Denied("market_service_unavailable")
+        # The suggestion and the actual Instrument Home use the same current
+        # observed label. Do not return ambiguous symbols or guessed company names.
         with self.market_reader.transaction() as c:
-            rows=q(c,"""SELECT symbol,isin FROM gb_market.instruments WHERE exchange=:e AND symbol LIKE :p
-                AND isin IS NOT NULL ORDER BY symbol LIMIT 30""",e=exchange,p=symbol+"%").mappings().all()
+            rows=q(c,"""WITH catalog AS (
+              SELECT coalesce(u.symbol,i.symbol) AS symbol,i.isin,u.name,u.active
+              FROM gb_market.instruments i
+              LEFT JOIN LATERAL (
+                SELECT symbol,name,active FROM gb_market.universe_observations o
+                WHERE o.instrument_id=i.instrument_id AND o.observed_day<=:day
+                ORDER BY o.observed_day DESC LIMIT 1
+              ) u ON true WHERE i.exchange=:e
+            ), matches AS (
+              SELECT symbol,min(isin) AS isin,min(name) AS name,bool_and(active) AS active
+              FROM catalog GROUP BY symbol HAVING count(*)=1 AND min(isin) IS NOT NULL
+            )
+            SELECT symbol,isin,name,active FROM matches
+            WHERE starts_with(symbol,:prefix) OR starts_with(upper(coalesce(name,'')),:prefix)
+            ORDER BY (symbol=:prefix) DESC,starts_with(symbol,:prefix) DESC,
+                     active DESC NULLS LAST,symbol LIMIT 30""",
+            e=exchange,prefix=prefix,day=dt.datetime.now(IST).date()).mappings().all()
+        with self.identity.transaction() as c:self.principal(c,token)
         return dict(items=[dict(r,exchange=exchange) for r in rows])
 
     def lab_data(self,token,body):
