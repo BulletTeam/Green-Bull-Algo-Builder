@@ -5,6 +5,8 @@ import argparse
 import getpass
 import hashlib
 import hmac
+import json
+import re
 import secrets
 import sys
 import uuid
@@ -29,6 +31,40 @@ AUTH_LOCK=573418683
 
 def query(connection,statement,/,**params):return connection.execute(text(statement),params)
 def token_digest(token):return bytes.fromhex(digest(token))
+
+_QUANT_VIEW_PAGES=frozenset(("home","scan","mchart","intel","fund","quant-labs","quant-analysis",
+                            "quant-builder","res","pre","paper","pf","pfa","alerts","profile","settings"))
+_QUANT_CHART_FRAMES=frozenset(("daily","weekly","monthly","60","180","300","600","900","1800","3600"))
+
+
+def quant_view_key(value):
+    if not isinstance(value,str):raise ValueError("Invalid view key")
+    key=uuid.UUID(value)
+    if key.version!=4 or str(key)!=value:raise ValueError("Invalid view key")
+    return key
+
+
+def quant_view_value(body):
+    if not isinstance(body,dict) or set(body)!={"revision","page","chart"}:
+        raise ValueError("Invalid view checkpoint")
+    revision,page,chart=body["revision"],body["page"],body["chart"]
+    if type(revision) is not int or not 0<=revision<9007199254740991:
+        raise ValueError("Invalid view revision")
+    if not isinstance(page,str) or page not in _QUANT_VIEW_PAGES:
+        raise ValueError("Invalid view")
+    if chart is not None:
+        if not isinstance(chart,dict) or set(chart)!={"exchange","symbol","frame"}:
+            raise ValueError("Invalid chart checkpoint")
+        exchange,symbol,frame=chart["exchange"],chart["symbol"],chart["frame"]
+        if not all(isinstance(v,str) for v in (exchange,symbol,frame)) or frame not in _QUANT_CHART_FRAMES:
+            raise ValueError("Invalid chart selection")
+        if exchange=="INDEX":
+            if symbol not in ("N50","BN","SEN","FIN"):raise ValueError("Invalid index selection")
+        elif (exchange not in ("NSE","BSE") or not re.fullmatch(r"[A-Z0-9][A-Z0-9&._-]{0,39}",symbol)
+              or frame not in ("daily","weekly","monthly")):
+            raise ValueError("Invalid equity selection")
+    return revision,dict(page=page,chart=chart)
+
 
 
 def _notification_key(value):
@@ -361,6 +397,34 @@ class PgIdentity(WorkspaceMixin,MarketMixin,AttachmentMixin):
         return dict(accepted=accepted)
 
     NOTICE_CATEGORIES=("strategy","order","system","market")
+
+    def quant_view_state(self,token,expected,view_key):
+        """Return only this account and device's latest navigation checkpoint."""
+        key=quant_view_key(view_key)
+        with self.workspace(token) as (c,owner):
+            if str(owner)!=expected:raise Denied("stale_or_missing")
+            row=query(c,"SELECT revision,state FROM gb_private.quant_view_state WHERE owner_id=:u AND view_key=:k",u=owner,k=key).mappings().first()
+            return dict(revision=row["revision"],**row["state"]) if row else dict(revision=0,page="home",chart=None)
+
+    def save_quant_view_state(self,token,expected,view_key,body):
+        key=quant_view_key(view_key)
+        revision,state=quant_view_value(body)
+        with self.workspace(token) as (c,owner):
+            if str(owner)!=expected:raise Denied("stale_or_missing")
+            query(c,"SELECT pg_advisory_xact_lock(hashtextextended(:key,0))",key="quant-view:"+expected)
+            prior=query(c,"SELECT revision,state FROM gb_private.quant_view_state WHERE owner_id=:u AND view_key=:k",u=owner,k=key).mappings().first()
+            if (prior["revision"] if prior else 0)!=revision:
+                raise Denied("stale_or_missing")
+            if prior and prior["state"]==state:
+                return dict(revision=revision,**state)
+            if not prior and query(c,"SELECT count(*) FROM gb_private.quant_view_state WHERE owner_id=:u",u=owner).scalar_one()>=12:
+                raise Denied("workspace_limit")
+            new=query(c,"""INSERT INTO gb_private.quant_view_state(owner_id,view_key,revision,state)
+                VALUES(:u,:k,:r,CAST(:state AS jsonb))
+                ON CONFLICT(owner_id,view_key) DO UPDATE SET
+                revision=EXCLUDED.revision,state=EXCLUDED.state,updated_at=clock_timestamp()
+                RETURNING revision""",u=owner,k=key,r=revision+1,state=json.dumps(state,separators=(",",":"))).scalar_one()
+            return dict(revision=new,**state)
 
     def notice_preferences(self,token):
         """Owner-scoped. Critical notices ignore every preference; disclosed here."""
