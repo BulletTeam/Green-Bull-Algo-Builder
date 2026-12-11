@@ -299,7 +299,63 @@ def time_cycles(rows, timeframe):
                 method="Open-to-close returns bucketed by weekday for daily, closing month for weekly, or calendar month for monthly. Close-to-close autocorrelation uses observation lags; daily session coverage is not verified. Small samples, dependence, missing sessions and multiple comparisons limit interpretation. No periodic forecast.")
 
 
-def fuse(trend, facts, volume, cycle, volatility, *, genesis=None, financial=None):
+def joint_observation_evidence(bars, timeframe):
+    """Matched-bar descriptive relationships; never a prediction or order signal.
+
+    Use only the selected window. No imputation, no forward observations and
+    no claim that observation lag is an exchange-session lag.
+    """
+    samples=[]
+    history=[]
+    for row in bars:
+        op,hi,lo,close=(D(row[k]) for k in ('open','high','low','close'))
+        current=D(row['volume']) if row.get('volume') is not None else None
+        prior=history[-20:]
+        relative=None
+        if current is not None and len(prior)==20 and all(v is not None for v in prior):
+            baseline=sum(prior)/20
+            if baseline>0:relative=current/baseline
+        history.append(current)
+        if op<=0:continue
+        day=date.fromisoformat(row['period_start'] if timeframe=='monthly' else row['day'])
+        samples.append(dict(day=row['day'],bucket=day.strftime('%a' if timeframe=='daily' else '%b'),
+                            return_pct=100*(close/op-1),range_pct=100*(hi-lo)/op,
+                            relative_volume=relative))
+    relationships=[]
+    for left,right in (('return_pct','relative_volume'),('range_pct','relative_volume'),
+                       ('return_pct','range_pct')):
+        pairs=[(r[left],r[right]) for r in samples if r[left] is not None and r[right] is not None]
+        corr=None
+        if len(pairs)>=10:
+            xs,ys=zip(*pairs)
+            mx,my=mean(xs),mean(ys)
+            xx=sum((x-mx)**2 for x in xs); yy=sum((y-my)**2 for y in ys)
+            if xx and yy:corr=sum((x-mx)*(y-my) for x,y in pairs)/(xx*yy).sqrt()
+        relationships.append(dict(left=left,right=right,pairs=len(pairs),correlation=fmt(corr),
+                                  state='descriptive' if corr is not None else 'insufficient_or_constant'))
+    groups=defaultdict(list)
+    for r in samples:
+        if r['relative_volume'] is not None:
+            groups[(r['bucket'],'above' if r['relative_volume']>1 else 'at_or_below')].append(r)
+    conditions=[]
+    for (bucket,state),rows in sorted(groups.items()):
+        n=len(rows)
+        returns=[r['return_pct'] for r in rows]
+        conditions.append(dict(bucket=bucket,relative_volume_state=state,count=n,
+                               positive=sum(v>0 for v in returns),negative=sum(v<0 for v in returns),
+                               zero=sum(v==0 for v in returns),mean_return_pct=fmt(mean(returns)),
+                               mean_range_pct=fmt(mean([r['range_pct'] for r in rows])),
+                               state='descriptive' if n>=10 else 'small_sample'))
+    return dict(version='joint_observations_v1',timeframe=timeframe,
+                first_day=samples[0]['day'] if samples else None,
+                last_day=samples[-1]['day'] if samples else None,
+                observations=len(samples),relative_volume_observations=sum(r['relative_volume'] is not None for r in samples),
+                relationships=relationships,conditions=conditions,
+                financial_relationship_state='not_aligned_to_bar_level_publication_evidence',
+                method='Matched observed bars: open-to-close return, high-low range divided by open, and current volume divided by the prior 20 known observations. Same-bar Pearson associations and calendar/volume conditional summaries are descriptive; overlapping price features, dependence, gaps and multiple comparisons limit inference. No causal or predictive claim.')
+
+
+def fuse(trend, facts, volume, cycle, volatility, *, genesis=None, financial=None, bars=(), timeframe='daily'):
     readings = dict(technical=trend['breakout'], financial=len(facts) or None,
                     volume=volume['volume_ratio5_50'], time=len(cycle['seasonality']) or None,
                     volatility=volatility['realized20_pct'])
@@ -319,6 +375,7 @@ def fuse(trend, facts, volume, cycle, volatility, *, genesis=None, financial=Non
                                    cycle="descriptive" if cycle["seasonality"] else "unavailable",
                                    volatility=volatility.get("regime_status","unavailable")),
                 historical_outcomes=(genesis or {}).get("event_counts"),
+                joint_observations=joint_observation_evidence(bars,timeframe),
                 method="Independent evidence inventory, not a composite score or probability. Different windows, sources and reporting dates are retained. No strategy, entry/exit recommendation or order authorization.")
 
 
@@ -369,7 +426,7 @@ def analyze(data, timeframe, window, *, today=None, history_capped=False):
                 bars=bars, as_of=bars[-1]['day'] if bars else None, live=False, execution_eligible=False,
                 quality=regime['quality'], technical=trend,trend_genesis=genesis,financial=facts,
                 fundamental_evidence=financial,volume=volume,time=cycle,volatility=volatility,
-                fusion=fuse(trend,facts,volume,cycle,volatility,genesis=genesis,financial=financial),
+                fusion=fuse(trend,facts,volume,cycle,volatility,genesis=genesis,financial=financial,bars=bars,timeframe=timeframe),
                 advanced_evidence=advanced)
     if period_quality is not None:result['period_quality']=period_quality
     return result
