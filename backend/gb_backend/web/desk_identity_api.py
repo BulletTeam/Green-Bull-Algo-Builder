@@ -346,11 +346,15 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
             post_ops['/api/workspace/trading/stream/read']=('read_run_observation',{'run_id'})
             post_ops['/api/workspace/trading/stream/stop']=('stop_run_observation',{'run_id'})
         post_ops['/api/workspace/trading/stop']=('stop_bound_paper_run',{'run_id'})
+        if hasattr(auth,'stop_only_paper_checkpoint'):
+            post_ops['/api/workspace/trading/paper/stop']=('stop_only_paper_checkpoint',{'run_id'})
         post_ops['/api/workspace/trading/recover']=('recover_bound_paper_run',{'run_id','version'})
         post_ops['/api/workspace/trading/interrupt']=('interrupt_bound_paper_run',{'run_id','version'})
         if hasattr(auth,'start_paper_template'):
             get_ops['/api/workspace/trading/templates']='paper_strategy_templates'
             post_ops['/api/workspace/trading/start']=('start_paper_template',{'source_id','strategy_id','snapshot_hash','route'})
+            if hasattr(auth,'paper_primary_readiness'):
+                post_ops['/api/workspace/trading/paper/preflight']=('paper_primary_readiness',{'source_id','strategy_id','snapshot_hash'})
             if hasattr(auth,'start_live_template'):
                 post_ops['/api/workspace/trading/live-start']=('start_live_template',{'source_id','strategy_id','snapshot_hash','route','confirm_live'})
     if operational and hasattr(auth,'paper_feed_probe'):
@@ -437,6 +441,8 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
             account_bound=(path in bound_ops and (
                 path in {'/api/workspace/strategies','/api/workspace/holdings','/api/workspace/watchlist','/api/workspace/brokers',
                          '/api/workspace/trading/runs','/api/workspace/trading/templates','/api/workspace/trading/chart',
+                         '/api/workspace/trading/start','/api/workspace/trading/paper/preflight',
+                         '/api/workspace/trading/paper/stop',
                          '/api/workspace/instrument/research','/api/workspace/research',
                          '/api/workspace/strategies/save','/api/workspace/strategies/export',
                          '/api/workspace/backtest/coverage','/api/workspace/backtest/saved','/api/workspace/backtest/payoff',

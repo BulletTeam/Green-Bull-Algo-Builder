@@ -826,6 +826,19 @@ def exercise_workspace(pools,directory):
         post(b,shares+"/revoke",ref,404)
         post(b,"/api/workspace/trading/chart",{"run_id":str(diag_run)},404)
         post(b,"/api/workspace/trading/stop",{"run_id":str(diag_run)},404)
+        paper_stop="/api/workspace/trading/paper/stop"
+        def observation_checkpoint():
+            with auth.workspace(a.cookies["__Host-gb_session"]) as (c,owner):
+                return tuple(c.execute(text("""SELECT execution_mode,status,version,stop_requested
+                    FROM gb_private.strategy_runs WHERE owner_id=:u AND run_id=:r"""),
+                    {"u":owner,"r":diag_run}).one())
+        before=observation_checkpoint()
+        assert before[0]=="live"
+        # This observation-only fixture already has stop_requested=true.
+        # The Paper-only endpoint must leave every checkpoint field intact.
+        post(a,paper_stop,{"run_id":str(diag_run)},404)
+        post(b,paper_stop,{"run_id":str(diag_run)},404)
+        assert observation_checkpoint()==before
         post(a,library+"/visibility",{**change,"visibility_revision":3})
         assert post(b,shares+"/read",ref)["strategy"]["settings"]==settings
         post(a,library+"/visibility",{**change,"visibility_revision":4,"is_public":False})
@@ -1335,6 +1348,15 @@ def exercise_workspace(pools,directory):
                     post(new,start_path,raced_body,404)
                 assert new.get("/api/workspace/trading/runs").json()["items"]==before_runs
                 fresh.paper_warmup=lambda inst:(gb,D)
+                preflight="/api/workspace/trading/paper/preflight"
+                template={k:start_body[k] for k in ("source_id","strategy_id","snapshot_hash")}
+                post(a,preflight,template,404)
+                preview=post(new,preflight,template)
+                assert preview["route"]==worker_body
+                assert preview["strategy_id"]==template["strategy_id"] and preview["snapshot_hash"]==template["snapshot_hash"]
+                assert preview["execution_mode"]=="paper" and preview["feed_sampled"] is False
+                assert preview["execution_eligible"] is False and preview["live_orders_enabled"] is False
+                assert new.get("/api/workspace/trading/runs").json()["items"]==before_runs
                 def timed_start(*args,**kwargs):
                     return actual_start(*args,**kwargs,band=0,clock=lambda:(minute,59),sleeper=lambda _:None)
                 with patch.object(fresh,"_bind_paper_worker",side_effect=fixture_bind), \
@@ -1460,7 +1482,11 @@ def exercise_workspace(pools,directory):
                         except ValueError:pass
                         else:raise AssertionError("fifth Paper worker accepted")
                     ident,finish,lane=concurrent[0]
-                    post(new,"/api/workspace/trading/stop",{"run_id":ident})
+                    path="/api/workspace/trading/paper/stop"
+                    post(a,path,{"run_id":ident},404)
+                    stop_receipt=post(new,path,{"run_id":ident})
+                    assert stop_receipt["execution_mode"]=="paper" and stop_receipt["live_orders_enabled"] is False
+                    assert stop_receipt["stop_requested"] is True and stop_receipt["worker_acknowledged"] is False
                     finish.set();lane["thread"].join(10)
                     assert fresh.bound_paper_run(new.cookies[COOKIE],ident)["checkpoint_status"]=="stopped"
                     assert all(x[2]["thread"].is_alive() for x in concurrent[1:])

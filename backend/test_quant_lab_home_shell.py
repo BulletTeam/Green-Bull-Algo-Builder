@@ -138,8 +138,11 @@ class QuantLabHomeShellTests(unittest.TestCase):
         allowlist=doc.split("const postOperations=new Set([",1)[1].split("]);",1)[0]
         self.assertIn("'trading/chart'",allowlist)
         self.assertIn("'strategies/review'",allowlist)
-        for operation in ("trading/start","trading/live-start","trading/stop","trading/reconcile","trading/history"):
-            self.assertNotIn(operation,allowlist)
+        for operation in ("trading/paper/preflight","trading/start","trading/paper/stop"):
+            self.assertIn("'"+operation+"'",allowlist)
+        for operation in ("trading/live-start","trading/stop","trading/reconcile","trading/history"):
+            self.assertNotIn("'"+operation+"'",allowlist)
+        self.assertIn("item.execution_mode!=='paper'",doc)
 
     def test_account_pages_use_saved_preferences_and_one_owner_admin_get(self):
         from gb_backend.web.desk.markup import GB_POPUP_SETTINGS_FIELDS

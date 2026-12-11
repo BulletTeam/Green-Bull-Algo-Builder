@@ -111,14 +111,18 @@ async function bootQuantHome(expected=null){
 PAPER_REVIEW_HTML = """
 <section id="t-paper" aria-label="Paper and Live" hidden>
 <h2>Paper / Live</h2>
-<p>Review exact saved strategies and committed run records. This view does not start, stop or reconcile orders.</p>
+<p>Start or stop only simulations in Paper. Live shows stored broker evidence without order controls.</p>
 <div class="card"><label>View <select id="quantRunMode"><option value="paper">Paper · simulated</option>
 <option value="live">Live · recorded broker evidence</option></select></label>
 <button class="btn" id="quantRunRefresh" type="button">Refresh stored runs</button>
 <p id="quantRunStatus" role="status"></p><div id="quantRunList"></div></div>
 <div class="card"><label>Saved strategy <select id="quantRunTemplate"></select></label>
 <button class="btn" id="quantRunReview" type="button" disabled>Review exact revision</button>
-<div id="quantRunReviewDetail" role="status"></div></div>
+<div id="quantRunReviewDetail" role="status"></div>
+<section id="quantPaperControls" hidden><p>Only your saved primary data route is used. The execution account is not contacted for orders.</p>
+<button class="btn" id="quantPaperPrepare" type="button" disabled>Check Paper readiness</button>
+<button class="btn" id="quantPaperStart" type="button" disabled>Start simulation</button>
+<p role="status" id="quantPaperStatus"></p></section></div>
 <section class="card" id="quantRunEvidence" aria-label="Stored checkpoint evidence" hidden>
 <p id="quantRunEvidenceStatus" role="status"></p><div id="quantRunChart"></div><div id="quantRunMarks"></div>
 </section></section>
@@ -130,15 +134,28 @@ const quantPaper=(()=>{
  const mode=$('quantRunMode'),list=$('quantRunList'),pick=$('quantRunTemplate'),review=$('quantRunReview'),
        status=$('quantRunStatus'),detail=$('quantRunReviewDetail');
  const request=quantSession.request;
+ const controls=$('quantPaperControls'),prepare=$('quantPaperPrepare'),start=$('quantPaperStart'),paperStatus=$('quantPaperStatus');
  let account=null,generation=0,selection=0,reviewRevision=0,templates=[],chart=null;
+ let prepared=null,warmup=false,capacity=null,reviewed=null,preparing=null,mutation=null,paperMessage=null;
  const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
  const hash=/^[a-f0-9]{64}$/;
  function clearEvidence(){
   selection++;chart?.dispose();chart=null;$('quantRunEvidence').hidden=true;
   for(const key of ['quantRunEvidenceStatus','quantRunChart','quantRunMarks'])$(key).replaceChildren();
  }
+ function ui(){
+  const paper=mode.value==='paper'&&!$('t-paper').hidden;
+  controls.hidden=!paper;
+  prepare.disabled=!paper||!reviewed||!warmup||capacity?.available<1||!capacity||!!preparing||!!mutation;
+  start.disabled=prepare.disabled||prepared?.item!==reviewed||!prepared;
+  if(paper&&!warmup&&!paperStatus.textContent)paperStatus.textContent='The server has not confirmed Paper startup is available.';
+ }
+ function discardPreparation(){
+  preparing?.abort();preparing=null;prepared=null;reviewed=null;paperStatus.textContent='';ui();
+ }
  function clear(){
-  generation++;reviewRevision++;clearEvidence();templates=[];list.replaceChildren();detail.replaceChildren();
+  generation++;reviewRevision++;clearEvidence();templates=[];warmup=false;capacity=null;discardPreparation();
+  list.replaceChildren();detail.replaceChildren();
   pick.replaceChildren(new Option('Select a saved strategy',''));review.disabled=true;status.replaceChildren();
   $('quantRunRefresh').disabled=false;
  }
@@ -200,6 +217,17 @@ const quantPaper=(()=>{
        !Array.isArray(runs.items)||runs.items.length>100||!Array.isArray(saved.items))
     throw Error('Unexpected run list evidence');
    templates=saved.items.filter(t=>uuid.test(t.strategy_id??'')&&hash.test(t.snapshot_hash??'')&&typeof t.name==='string');
+   warmup=saved.warmup_configured===true;
+   const c=runs.paper_capacity;
+   if(c&&[c.available,c.active,c.limit].every(x=>Number.isInteger(x)&&x>=0)&&c.limit>=1&&c.available===Math.max(0,c.limit-c.active))
+    capacity=c;
+   if(kind==='paper'){
+    paperStatus.textContent=paperMessage??(warmup&&!capacity?'Paper capacity could not be verified.':
+     warmup&&capacity?.available===0?'Paper simulation capacity is full.':'');
+    if(warmup&&capacity&&capacity.available>0&&!paperStatus.textContent)
+     paperStatus.textContent='Review the exact saved strategy, then check its saved data route.';
+   }
+   ui();
    pick.replaceChildren(new Option('Select a saved strategy',''),...templates.map((x,i)=>new Option(x.name+' · '+x.instrument,String(i+1))));
    if(preselected){
     const i=templates.findIndex(x=>x.strategy_id===preselected.strategy_id&&x.snapshot_hash===preselected.snapshot_hash);
@@ -216,22 +244,31 @@ const quantPaper=(()=>{
     if(item.recovery_candidate===true)block.append(node('p','Worker heartbeat expired. The saved checkpoint is retained.'));
     const open=node('button','View stored checkpoint');open.type='button';open.className='btn';
     open.onclick=()=>{if(gen===generation)checkpoint(item);};
-    block.append(open);list.append(block);
+    block.append(open);
+    if(kind==='paper'&&item.status==='running'){
+     const stop=node('button',item.stop_requested?'Stop requested':'Stop simulation');
+     stop.type='button';stop.className='btn';stop.disabled=item.stop_requested===true||!!mutation;
+     stop.onclick=()=>{if(gen===generation)stopSimulation(item,stop);};
+     block.append(stop);
+    }
+    list.append(block);
    }
    if(noticeRun){const selected=rows.find(item=>item.run_id===noticeRun);
     if(selected)checkpoint(selected);else status.textContent='This saved run is not available in your current account and report.';}
   }catch(e){if(gen===generation)status.textContent='Stored runs unavailable: '+e.message;}
   finally{if(gen===generation)$('quantRunRefresh').disabled=false;}
  }
- pick.onchange=()=>{reviewRevision++;detail.replaceChildren();review.disabled=!pick.value;};
+ pick.onchange=()=>{reviewRevision++;paperMessage=null;discardPreparation();detail.replaceChildren();review.disabled=!pick.value;};
  review.onclick=async()=>{
   const item=templates[Number(pick.value)-1];if(!item)return;
+  discardPreparation();
   const rev=++reviewRevision,gen=generation;review.disabled=true;detail.textContent='Reading exact revision…';
   try{
    const r=await request('/api/workspace/strategies/review',{strategy_id:item.strategy_id,snapshot_hash:item.snapshot_hash});
    if(rev!==reviewRevision||gen!==generation)return;
    if(r.strategy_id!==item.strategy_id||r.snapshot_hash!==item.snapshot_hash||r.execution_eligible!==false||r.backtest_performed!==false||!Array.isArray(r.cases))
     throw Error('Unexpected saved revision receipt');
+   if(item.source_id===item.strategy_id){reviewed=item;ui();}
    detail.replaceChildren(node('h3',item.name),node('p',r.timeframe+'m · '+r.signal_chart+' · Not a backtest or order'));
    for(const c of r.cases){
     if(!Array.isArray(c.legs))continue;
@@ -241,9 +278,71 @@ const quantPaper=(()=>{
   }catch(e){if(rev===reviewRevision&&gen===generation)detail.textContent=e.message;}
   finally{if(rev===reviewRevision&&gen===generation)review.disabled=false;}
  };
- mode.onchange=()=>refresh();$('quantRunRefresh').onclick=()=>refresh();
- return {bind(uid){if(uid!==account||!uid){account=uid;mode.value='paper';clear();}},
-  show(page){if(page==='paper')refresh();else clearEvidence();},
+ function scope(item){return {source_id:item.source_id,strategy_id:item.strategy_id,snapshot_hash:item.snapshot_hash};}
+ const current=()=>account&&!$('t-paper').hidden&&mode.value==='paper';
+ const reasons={warmup_unavailable:'The server has not enabled Paper warmup.',
+  select_own_data_account_first:'Save your own primary data route first.',
+  connect_saved_broker_first:'Connect the broker for the saved primary data route.',
+  paper_feed_probe_unsupported:'The saved primary does not support this Paper feed.',
+  paper_run_limit_reached:'Paper capacity is full. Refresh the saved runs.',
+  stale_or_missing:'The saved account or route changed. Review the strategy again.',
+  not_found:'The reviewed strategy or run is no longer available.'};
+ prepare.onclick=async()=>{
+  const item=reviewed;if(!item||prepare.disabled||!current())return;
+  const gen=generation,choice=reviewRevision,check=new AbortController();
+  prepared=null;preparing=check;ui();paperStatus.textContent='Checking the saved data route…';
+  const active=()=>current()&&generation===gen&&reviewRevision===choice&&reviewed===item&&preparing===check;
+  try{
+   const r=await request('/api/workspace/trading/paper/preflight',scope(item),check.signal);
+   if(!active())return;
+   if(r.strategy_id!==item.strategy_id||r.snapshot_hash!==item.snapshot_hash||r.instrument!==item.instrument||
+      r.state!=='prepared'||r.execution_mode!=='paper'||r.execution_eligible!==false||r.live_orders_enabled!==false||
+      r.feed_sampled!==false||r.data_provider!=='groww'||!uuid.test(r.route?.id??'')||
+      !Number.isSafeInteger(r.route?.routing_revision)||r.route.routing_revision<1)
+    throw Error('Unexpected Paper readiness receipt.');
+   prepared={item,route:{id:r.route.id,routing_revision:r.route.routing_revision}};
+   paperStatus.textContent='Saved Groww data route checked. The feed is not sampled until simulation startup.';
+  }catch(e){if(active())paperStatus.textContent=reasons[e.message]??'Paper readiness could not be confirmed.';}
+  finally{if(active()){preparing=null;ui();}}
+ };
+ start.onclick=async()=>{
+  const staged=prepared;
+  if(!current()||start.disabled||!staged||staged.item!==reviewed||!confirm('Start a simulated run for '+staged.item.name+'? No real orders.'))return;
+  const uid=account,token={};mutation=token;prepared=null;ui();
+  const active=()=>account===uid&&mutation===token;
+  paperMessage=null;
+  paperStatus.textContent='Requesting Paper start…';
+  try{
+   const r=await request('/api/workspace/trading/start',{...scope(staged.item),route:staged.route});
+   if(!active())return;
+   if(r.live_orders_enabled!==false||r.execution_mode!=='paper'||!uuid.test(r.run_id??'')||
+      r.route_binding?.data_account_id!==staged.route.id||r.route_binding?.revision!==staged.route.routing_revision)
+    throw Error('Unexpected Paper startup receipt.');
+   paperMessage='Saved Paper run created. Its checkpoint reports the worker state.';
+   if(current()){mutation=null;await refresh(null,r.run_id);}
+  }catch(e){if(active())paperMessage=reasons[e.message]??'Start was not confirmed. Refresh saved runs before trying again.';}
+  finally{if(active()){mutation=null;if(current()){paperStatus.textContent=paperMessage??'';ui();}}}
+ };
+ async function stopSimulation(item,button){
+  if(!current()||mutation||item.execution_mode!=='paper'||!confirm('Request a stop for this simulation? Its saved records are kept.'))return;
+  const uid=account,token={};mutation=token;button.disabled=true;ui();
+  const active=()=>account===uid&&mutation===token;
+  paperMessage=null;
+  try{
+   const r=await request('/api/workspace/trading/paper/stop',{run_id:item.run_id});
+   if(!active())return;
+   if(r.run_id!==item.run_id||r.execution_mode!=='paper'||r.live_orders_enabled!==false||typeof r.stop_requested!=='boolean'||
+      typeof r.worker_acknowledged!=='boolean')throw Error('Unexpected Paper stop receipt.');
+   paperMessage=r.worker_acknowledged?'Paper worker confirmed stopped.':r.stop_requested
+    ?'Paper stop requested. The saved checkpoint will show when the worker acknowledges.':'The run is no longer active.';
+   mutation=null;if(current())await refresh();
+  }catch(e){if(active()){mutation=null;if(current()&&button.isConnected)button.disabled=false;
+    paperMessage=reasons[e.message]??'Stop was not confirmed. Check the stored run.';
+    if(current()){paperStatus.textContent=paperMessage;ui();}}}
+ }
+ mode.onchange=()=>{paperMessage=null;refresh();};$('quantRunRefresh').onclick=()=>refresh();
+ return {bind(uid){if(uid!==account||!uid){account=uid;mode.value='paper';mutation=null;paperMessage=null;clear();}},
+  show(page){if(page==='paper')refresh();else clear();},
   fromLibrary(row){mode.value='paper';refresh(row);},
   fromAlert(row){mode.value=row.execution_mode;refresh(null,row.run_id);}};
 })();
@@ -408,7 +507,7 @@ const quantSession=(()=>{
   'labs/projects/read','labs/projects/save','labs/projects/history','labs/projects/revision',
   'labs/projects/chart-preferences','labs/save','labs/options/catalog','labs/options/model','labs/options/risk',
   'strategies/save','strategies/import','strategies/archive','strategies/visibility','strategies/export',
-  'strategies/review','holdings/save','holdings/delete','watchlist/add','watchlist/delete','trading/chart','gb-ai/popup-settings','gb-ai/popup-settings-save','labs/portfolio/import','labs/scenario','labs/scenario/board','labs/dataset','labs/financial-history',
+  'strategies/review','holdings/save','holdings/delete','watchlist/add','watchlist/delete','trading/chart','trading/paper/preflight','trading/start','trading/paper/stop','gb-ai/popup-settings','gb-ai/popup-settings-save','labs/portfolio/import','labs/scenario','labs/scenario/board','labs/dataset','labs/financial-history',
   'labs/equation','labs/cost','labs/execution-quality','labs/sheet','labs/sheet/snapshot',
   'labs/sheet/import','labs/sheet/xlsx/import','labs/sheet/xlsx/export',
  ]);

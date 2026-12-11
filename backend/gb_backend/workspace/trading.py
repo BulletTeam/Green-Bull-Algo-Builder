@@ -220,6 +220,25 @@ class TradingMixin:
                     "live_orders_enabled":False}
 
 
+    def paper_primary_readiness(self,token,b):
+        """Preflight one immutable strategy and the current saved primary, no feed request."""
+        from pg_paper_start import selected_template
+        from pg_paper_checkpoints import paper_run_capacity
+        with self.workspace(token) as (c,owner):
+            item=selected_template(c,owner,b["source_id"],b["strategy_id"],b["snapshot_hash"])
+            if not callable(getattr(self,"paper_warmup",None)):raise Denied("warmup_unavailable")
+            if paper_run_capacity(c,owner)["available"]==0:raise Denied("paper_run_limit_reached")
+            route=q(c,"""SELECT data_account_id,revision FROM gb_private.routing_preferences
+                WHERE owner_id=:u AND data_mode='own'""",u=owner).mappings().first()
+            if not route or not route["data_account_id"]:raise Denied("select_own_data_account_first")
+            mid,rev=route["data_account_id"],route["revision"]
+            self._paper_route_selection(c,owner,mid,rev,"primary",None)
+            return dict(strategy_id=item["strategy_id"],snapshot_hash=b["snapshot_hash"],
+                instrument=item["instrument"],route={"id":str(mid),"routing_revision":rev},
+                data_provider="groww",state="prepared",feed_sampled=False,execution_mode="paper",
+                live_orders_enabled=False,execution_eligible=False)
+
+
     def start_paper_template(self,token,b):
         from pg_paper_start import selected_template
         # Resolve the explicitly selected immutable strategy under owner RLS.
@@ -324,6 +343,14 @@ class TradingMixin:
         from pg_paper_checkpoints import list_runs
         with self.workspace(token) as (c,owner):
             return list_runs(c,owner)
+
+
+    def stop_only_paper_checkpoint(self,token,b):
+        """The native simulation control cannot reach the Live Supervisor."""
+        from pg_paper_checkpoints import request_stop
+        with self.workspace(token) as (c,owner):
+            r=request_stop(c,owner,uid(b["run_id"]),paper_only=True)
+        return {**r,"execution_mode":"paper"}
 
 
     def stop_bound_paper_run(self,token,b):
