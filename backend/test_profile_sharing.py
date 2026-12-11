@@ -11,7 +11,9 @@ class ProfileSharingTests(unittest.TestCase):
         out=io.StringIO()
         command.upgrade(config_for("core",output=out),"head",sql=True)
         cls.sql=out.getvalue()
-        cls.sharing=cls.sql[cls.sql.index("CREATE TABLE gb_private.profile_share_settings"):]
+        # Include every migration that changes sharing, not unrelated later vault DDL.
+        cls.sharing="\n".join(block for block in cls.sql.split("-- Running upgrade ")
+                              if "gb_private.profile_share_" in block)
 
     def test_scope_and_default_deny(self):
         from alembic.script import ScriptDirectory

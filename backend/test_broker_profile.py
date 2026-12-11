@@ -156,3 +156,53 @@ class ChartProfileIsolationTests(unittest.TestCase):
         self.assertEqual(engine.chart_snapshot(a,rev_a,'nse_cm','2885')['state'],'failed')
 
 if __name__=='__main__': unittest.main()
+
+
+class BrokerSelfEnrollmentTests(unittest.TestCase):
+    def test_each_provider_only_supplies_canonical_identity_proof(self):
+        from gb_backend.workspace import accounts
+        base={"access_token":"fixture-token","totp_secret":"","mobile":"","mpin":""}
+        with patch("requests.Session") as session_factory, patch(
+                "gb_backend.brokers.common.native_execution.NativeExecution") as adapter, patch(
+                "gb_backend.brokers.groww.groww_readonly._matched_profile") as groww, patch.object(
+                accounts.shared,"groww_exchange",return_value="exchanged-fixture-token") as exchange, patch.object(
+                accounts.shared,"authenticate",return_value=("https://unused.example",{},False)) as kotak, patch.object(
+                accounts.shared,"totp_code",return_value="111111"):
+            session=session_factory.return_value.__enter__.return_value
+            adapter.return_value.verify.return_value=True
+            for p in ("upstox","dhan"):
+                self.assertTrue(accounts._prove_broker_owner(p,"MATCH01",base))
+                adapter.assert_called_with(p,session,"MATCH01",token=base["access_token"])
+            self.assertIs(session.trust_env,False)
+            adapter.return_value.submit.assert_not_called()
+            self.assertTrue(accounts._prove_broker_owner("groww","MATCH01",base))
+            self.assertIn("Bearer fixture-token",groww.call_args.args[1].values())
+            self.assertTrue(accounts._prove_broker_owner("groww","MATCH01",{**base,"totp_secret":"fixture-seed"}))
+            self.assertIn("Bearer exchanged-fixture-token",groww.call_args.args[1].values())
+            exchange.assert_called_once()
+            profile={**base,"totp_secret":"fixture-seed","mobile":"9999999999","mpin":"1234"}
+            self.assertFalse(accounts._prove_broker_owner("kotak","MATCH01",profile))
+            kotak.assert_called_with(session,"fixture-token","9999999999","MATCH01","111111","1234",with_account_proof=True)
+            kotak.return_value=("https://unused.example",{},True)
+            self.assertTrue(accounts._prove_broker_owner("kotak","MATCH01",profile))
+            self.assertFalse(accounts._prove_broker_owner("unavailable","MATCH01",base))
+
+    def test_no_provider_proof_no_enrollment(self):
+        from contextlib import nullcontext
+        from uuid import uuid4
+        from gb_backend.workspace import accounts
+        workspace=accounts.AccountsMixin()
+        workspace.accounts=Mock()
+        workspace.identity=Mock(transaction=lambda:nullcontext(object()))
+        workspace.broker_key=b"x"*32
+        workspace.principal=Mock(return_value={"uid":uuid4()})
+        payload={"provider":"upstox","subject":"OWNER01","access_token":"fixture-token",
+                 "totp_secret":"","mobile":"","mpin":""}
+        with patch.object(accounts,"_prove_broker_owner",return_value=False) as proof:
+            with self.assertRaises(accounts.Denied):workspace.enroll_my_broker("local",payload)
+            proof.assert_called_once()
+        workspace.accounts.transaction.assert_not_called()
+        workspace.principal.side_effect=[{"uid":uuid4()},{"uid":uuid4()}]
+        with patch.object(accounts,"_prove_broker_owner",return_value=True):
+            with self.assertRaises(accounts.Denied):workspace.enroll_my_broker("local",payload)
+        workspace.accounts.transaction.assert_not_called()

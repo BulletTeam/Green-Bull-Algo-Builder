@@ -46,6 +46,64 @@ def exercise_setup_receipt(auth,reader,post,alice,bob,client):
         minutes.assert_called_once()
     print("PRIVATE SETUP RECEIPT PASS: exact revision and input digest, owner scope, unknown volume, no execution",flush=True)
 
+def exercise_broker_self_enrollment(pools,key):
+    """Workspace's real DB roles and broker proof adapter stub only."""
+    from uuid import UUID
+    from unittest.mock import patch
+    auth=PgIdentity(pools["identity"],pools["workspace"],pools["account"],key,market_reader=pools["reader"])
+    origin="https://desk.example"
+    route="/api/workspace/brokers/enroll"
+    brokers="/api/workspace/brokers"
+    test_app=create_app(None,origin,auth=auth,quant_test_build=True)
+    plain_app=create_app(None,origin,auth=auth)
+    body={"provider":"upstox","subject":"SELFPROOFFIXTURE","access_token":"test-fixture-not-real",
+          "totp_secret":"","mobile":"","mpin":""}
+    def client(app=test_app):
+        return TestClient(app,base_url=origin,headers={"Origin":origin})
+    def login(c,name):
+        r=c.post("/api/auth/login",json={"username":name,"password":"ci-fixture-password-123"})
+        assert r.status_code==200,r.status_code
+        return r.json()["uid"]
+    proof_path="gb_backend.workspace.accounts._prove_broker_owner"
+    with client() as a,client() as b,client() as anon,client(plain_app) as off:
+        alice,bob=login(a,"alice"),login(b,"bob")
+        assert anon.post(route,json=body,headers={"X-GB-Principal":alice}).status_code==401
+        off_uid=login(off,"alice")
+        assert off.post(route,json=body,headers={"X-GB-Principal":off_uid}).status_code==404
+        before=b.get(brokers).json()["items"]
+        assert a.post(route,json=body).status_code==409
+        assert a.post(route,json={**body,"owner_id":bob},headers={"X-GB-Principal":alice}).status_code==400
+        assert a.post(route,json=body,headers={"X-GB-Principal":bob}).status_code==409
+        with patch(proof_path,return_value=True) as proof:
+            r=a.post(route,json=body,headers={"X-GB-Principal":alice})
+            assert r.status_code==201,r.status_code
+            proof.assert_called_once_with("upstox","SELFPROOFFIXTURE",body)
+            linked=r.json()
+            assert linked["account_verified"] and linked["configured"]
+            assert not linked["live_orders_enabled"] and not linked["execution_eligible"]
+            assert body["access_token"] not in r.text
+            duplicate=b.post(route,json=body,headers={"X-GB-Principal":bob})
+            assert duplicate.status_code==400 and duplicate.json()=={"error":"broker_enrollment_unavailable"}
+            repeat=a.post(route,json=body,headers={"X-GB-Principal":alice})
+            assert repeat.status_code==429
+        own=a.get(brokers).json()
+        assert own["self_enrollment_available"] is True
+        assert sum(x["id"]==linked["id"] and x["configured"] for x in own["items"])==1
+        assert b.get(brokers).json()["items"]==before
+        with auth.workspace(a.cookies["__Host-gb_session"]) as (c,u):
+            account=UUID(linked["id"])
+            secret=c.execute(text("SELECT envelope FROM gb_private.broker_credentials WHERE account_id=:i"),{"i":account}).scalar_one()
+            assert body["access_token"].encode() not in secret
+            assert decrypt_token(key,u,account,"upstox",secret)==body["access_token"]
+            try:
+                with c.begin_nested():
+                    c.execute(text("SELECT gb_private.register_verified_broker(:u,:i,'upstox','FORBIDDEN',:secret)"),
+                          {"u":u,"i":account,"secret":secret})
+                raise AssertionError("Workspace must not get the account writer")
+            except DBAPIError as denied:assert denied.orig.sqlstate=="42501"
+    print("BROKER SELF ENROLLMENT PASS: explicit provider proof, one atomic binding, encrypted credentials and cross-account denial",flush=True)
+
+
 def exercise_workspace(pools,directory):
     init_key(directory)
     key=load_key(directory)
@@ -1725,4 +1783,5 @@ def exercise_workspace(pools,directory):
                 assert ("central_scheduler_request",result["request_id"]+":"+action) in entries
                 assert ("central_scheduler_result",result["request_id"]+":"+outcome) in entries
             assert any(act=="central_scheduler_result" and value.endswith(":resume_required") for act,value in entries)
+    exercise_broker_self_enrollment(pools,key)
     print("WORKSPACE VAULT PASS: manual holdings CRUD, optimistic revision, watchlist, owner assignment, duplicate denial, encrypted scoped token, no live routes",flush=True)

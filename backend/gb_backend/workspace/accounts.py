@@ -19,7 +19,75 @@ from .shared import (
 )
 
 
+ENROLL_PROVIDERS = frozenset(("groww", "kotak", "dhan", "upstox"))
+
+
+def _prove_broker_owner(provider, subject, credential):
+    """Obtain only provider-issued identity evidence on allowlisted adapters."""
+    import requests
+    from gb_backend.brokers.common.native_execution import NativeExecution
+    from gb_backend.brokers.groww.groww_readonly import _matched_profile
+    with requests.Session() as session:
+        session.trust_env=False
+        access=credential["access_token"]
+        if provider in ("dhan", "upstox"):
+            return NativeExecution(provider,session,subject,token=access).verify() is True
+        if provider=="groww":
+            if credential["totp_secret"]:
+                access=shared.groww_exchange(session,access,"totp-secret",credential["totp_secret"])
+            _matched_profile(session,{"Authorization":"Bearer "+access,"Accept":"application/json",
+                                      "X-API-VERSION":"1.0"},subject)
+            return True
+        if provider=="kotak":
+            _,_,proof=shared.authenticate(session,access,credential["mobile"],subject,
+                    shared.totp_code(credential["totp_secret"],shared.time.time()),credential["mpin"],
+                    with_account_proof=True)
+            return proof is True
+        return False
+
+
 class AccountsMixin:
+    def enroll_my_broker(self,token,body):
+        if not self.accounts or self.broker_key is None:
+            raise Denied("broker_enrollment_unavailable")
+        keys={"provider","subject","access_token","totp_secret","mobile","mpin"}
+        if not isinstance(body,dict) or set(body)!=keys or any(not isinstance(v,str) for v in body.values()):
+            raise ValueError("invalid registration")
+        provider=body["provider"];subject=body["subject"]
+        if (provider not in ENROLL_PROVIDERS or
+            not re.fullmatch(r"[A-Z0-9][A-Z0-9_.-]{0,127}",subject) or
+            len(body["totp_secret"])>256 or len(body["mobile"])>32 or len(body["mpin"])>16):
+            raise ValueError("invalid registration")
+        extra=(body["totp_secret"],body["mobile"],body["mpin"])
+        if (provider=="kotak" and not all(extra) or provider=="groww" and any(extra[1:]) or
+            provider in ("dhan","upstox") and any(extra)):
+            raise ValueError("invalid registration")
+        # Never accept a browser-selected owner or forward an existing binding.
+        with self.identity.transaction() as i:
+            owner=self.principal(i,token)["uid"]
+        new=uuid.uuid4()
+        try:
+            if provider=="groww":client_code(subject)
+            if provider=="kotak":shared.login_inputs(body["access_token"],body["mobile"],subject,"000000",body["mpin"])
+            encrypted=(encrypt_profile(self.broker_key,owner,new,provider,body["access_token"],*extra)
+                       if extra[0] else encrypt_token(self.broker_key,owner,new,provider,body["access_token"]))
+            if _prove_broker_owner(provider,subject,body) is not True:
+                raise Denied("broker_account_verification_failed")
+        except (NeoError,ValueError):
+            raise Denied("broker_account_verification_failed") from None
+        # Revalidate the exact unrevoked actor before one atomic insert. Do not
+        # allow claiming, replacing or learning who owns an existing binding.
+        with self.identity.transaction() as i:
+            if self.principal(i,token)["uid"]!=owner:raise Denied("authentication_required")
+            try:
+                with self.accounts.transaction() as c:
+                    q(c,"SELECT gb_private.register_verified_broker(:u,:id,:p,:a,:v)",
+                      u=owner,id=new,p=provider,a=subject,v=encrypted)
+            except IntegrityError:
+                raise Denied("broker_enrollment_unavailable") from None
+        return {"id":str(new),"provider":provider,"account_verified":True,"configured":True,
+                "execution_eligible":False,"live_orders_enabled":False}
+
     def assign_broker(self,token,b):
         if self.accounts is None:raise Denied("account_service_unavailable")
         name=username(b["username"]);provider=b["provider"];account=b["account"]
@@ -49,7 +117,8 @@ class AccountsMixin:
             slots=q(c,"SELECT slot,provider,display_name,reserved FROM gb_private.broker_slots ORDER BY slot").mappings().all()
             if len(slots)!=6 or [r["slot"] for r in slots]!=list(range(1,7)):raise Denied("broker_slots_unavailable")
             return {"items":[{"id":str(r["account_id"]),"provider":r["provider"],"account":r["canonical_account_id"],"configured":r["configured"],"verified":False,"live_orders_enabled":False} for r in rows],
-                    "slots":[dict(r) for r in slots],"vault_available":self.broker_key is not None}
+                    "slots":[dict(r) for r in slots],"vault_available":self.broker_key is not None,
+                    "self_enrollment_available":self.accounts is not None and self.broker_key is not None}
 
     def routing_preferences(self,token):
         with self.workspace(token) as (c,u):
