@@ -31,6 +31,17 @@ class QuantLabHomeShellTests(unittest.TestCase):
         self.assertIn("form-action 'none'",csp)
         self.assertIn("frame-ancestors 'none'",csp)
 
+    def test_sidebar_reuses_termux_chrome_not_a_grid_inside_main(self):
+        doc,_=quant_lab_preview_document()
+        self.assertIn('<aside id="side" hidden><nav id="quantNav"',doc)
+        self.assertIn('<dialog id="drawer" aria-labelledby="quantDrawerTitle">',doc)
+        self.assertIn('<nav id="bnav" aria-label="Main shortcuts" hidden>',doc)
+        self.assertIn('aria-controls="drawer" aria-expanded="false" hidden',doc)
+        self.assertIn('id="gbQuickBar" class="gb-quick-bar" hidden',doc)
+        self.assertNotIn('id="quantNav"',doc.split('<main>',1)[1].split('</main>',1)[0])
+        self.assertIn("res:['quant-builder','pre','mchart','paper','data']",doc)
+        self.assertIn('quantNavigation.enable(false)',doc)
+
     def test_scanner_reuses_canonical_component_without_legacy_api(self):
         doc,csp=quant_lab_preview_document()
         self.assertEqual(doc.count('id="advancedScreener"'),1)

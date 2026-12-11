@@ -51,6 +51,7 @@ def _quant_scanner(browser, origin, alice, bob):
         expect(p.locator("#quantBuildMark")).to_contain_text("BROWSER TEST BUILD")
         expect(p.locator("#t-home")).to_contain_text("সাইন ইন দরকার")
         expect(p.locator("#quantNav")).to_be_hidden()
+        expect(p.locator("#gbQuickBar")).to_be_hidden()
         assert anonymous.request.get(origin+path+"/library").status==401
         expect(p.locator("#t-quant-labs")).to_be_hidden()
         expect(p.locator("#t-quant-analysis")).to_be_hidden()
@@ -78,6 +79,7 @@ def _quant_scanner(browser, origin, alice, bob):
         assert anonymous.request.get(origin+path+"/library").status==401
         expect(p.locator("#auth")).to_be_visible()
         expect(p.locator("#quantNav")).to_be_hidden()
+        expect(p.locator("#gbQuickBar")).to_be_hidden()
         expect(p.locator("#t-scan")).to_be_hidden()
         assert p.url==url
 
@@ -111,7 +113,33 @@ def _quant_scanner(browser, origin, alice, bob):
             assert login.ok and login.json()["role"]=="owner",login.status
             op=ops.new_page()
             op.goto(url)
+            expect(op.locator("#t-home")).to_contain_text("ওয়াচলিস্ট")
+            expect(op.locator("#menubtn")).to_be_visible()
+            expect(op.locator("#quantNav")).to_be_hidden()
+            expect(op.locator("#bnav")).to_be_visible()
+            expect(op.locator("#gbQuickTabs > button")).to_have_count(5)
+            menu=op.locator("#menubtn")
+            menu.click()
+            expect(menu).to_have_attribute("aria-expanded","true")
+            expect(op.locator("#drawer #quantMenuClose")).to_be_focused()
+            expect(op.locator("#drawer #quantNav button")).to_have_count(19)
+            expect(op.locator("#quantNavHome")).to_have_attribute("aria-current","page")
+            assert op.locator("#quantNav").get_by_text("Admin",exact=True).count()==0
+            op.keyboard.press("Escape")
+            expect(op.locator("#drawer")).to_be_hidden()
+            expect(menu).to_be_focused()
+            op.locator("#bnav .menu").click()
+            op.locator("#quantNavResults").click()
+            expect(op.locator("#drawer")).to_be_hidden()
+            expect(op.locator("#t-res")).to_be_visible()
+            expect(op.locator("#gbQuickContext")).to_have_text("Backtest Results")
+            op.locator("#gbQuickTabs").get_by_role("button",name="Strategy Builder",exact=True).click()
+            expect(op.locator("#t-quant-builder")).to_be_visible()
+            expect(op.locator("#gbQuickContext")).to_have_text("Strategy Builder")
+            assert op.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            menu.click()
             op.locator("#quantNavSettings").click()
+            expect(op.locator("#drawer")).to_be_hidden()
             expect(op.locator("#quantAdmin")).to_be_visible()
             assert op.locator("#quantAdmin").evaluate("(d)=>d.closest('#t-settings')!==null")
             with op.expect_response(lambda r:r.url==origin+"/api/admin/guardian") as health:
@@ -150,7 +178,11 @@ def _quant_scanner(browser, origin, alice, bob):
         wid=added.value.json()["id"]
         expect(p.locator("#watchlist")).to_contain_text(ticker)
         assert all(v["id"]!=wid for v in bob.request.get(origin+"/api/workspace/watchlist").json()["items"])
-        expect(p.locator("#quantNav button")).to_have_count(19)
+        expect(p.locator("#side #quantNav")).to_be_visible()
+        expect(p.locator("#side #quantNav button")).to_have_count(19)
+        expect(p.locator("#bnav")).to_be_hidden()
+        assert p.locator("#side").bounding_box()["x"] < p.locator("main").bounding_box()["x"]
+        assert p.locator("#side").bounding_box()["y"] >= p.locator("header.top").bounding_box()["height"]
         market_path=origin+"/api/workspace/quant-lab/market-intelligence"
         with p.expect_response(lambda r:r.url==market_path) as viewed_market:
             p.locator("#quantNavMarket").click()
