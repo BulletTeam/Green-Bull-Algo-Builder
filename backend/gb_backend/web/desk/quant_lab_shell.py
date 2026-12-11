@@ -36,6 +36,16 @@ _ROOT = Path(__file__).resolve().parents[4] / "builder" / "ui"
 _HOME_LIBRARIES = ("00_core.js", "01_icons.js", "52_mkt_common.js")
 HOME_JS = r"""
 const GB_HOME_INDEX_NAMES=Object.freeze({N50:'NIFTY 50',BN:'BANK NIFTY',SEN:'SENSEX',FIN:'FIN NIFTY'});
+const GB_VIEW_DEVICE_KEY=(()=>{
+ const storageKey='gb-quant-device-view-key';
+ try{
+  const old=localStorage.getItem(storageKey);
+  if(old&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(old))return old;
+  const key=crypto.randomUUID();
+  localStorage.setItem(storageKey,key);
+  return key;
+ }catch(_){return null;}
+})();
 function validQuantObservation(last){
  return last&&typeof last.close==='string'&&/^\d{1,12}(?:\.\d{1,12})?$/.test(last.close)&&
   Number.isFinite(Number(last.close))&&Number(last.close)>0&&typeof last.at==='string'&&
@@ -69,7 +79,7 @@ function quantHomeSnapshot(result){
   if(!i||!['NSE','BSE'].includes(i.exchange)||typeof i.symbol!=='string'||!/^[A-Z0-9][A-Z0-9&._-]{0,39}$/.test(i.symbol))
    throw new Error('Invalid watchlist instrument');
  }
- return {uid:user.uid,username:user.username,role:user.role,rows,watch};
+ return {uid:user.uid,username:user.username,role:user.role,rows,watch,viewState:result.view_state??null};
 }
 function quantDashboardTrace(spot){
  const prices=quantSpotRows(spot), traces=new Map();
@@ -254,7 +264,8 @@ async function bootQuantHome(expected=null){
  if(status)status.textContent='Checking session…';
  try{
   const response=await fetch('/api/workspace/quant-lab/startup',
-   {method:'GET',credentials:'same-origin',mode:'same-origin',cache:'no-store',redirect:'error'});
+   {method:'GET',credentials:'same-origin',mode:'same-origin',cache:'no-store',redirect:'error',
+    headers:GB_VIEW_DEVICE_KEY?{'X-GB-View-Key':GB_VIEW_DEVICE_KEY}:{}});
   if(generation!==gbHomeGeneration)return;
   if(response.status===401){clearQuantSession();return;}
   if(!response.ok)throw new Error('Stored dashboard unavailable');
@@ -1269,7 +1280,7 @@ const quantSession=(()=>{
  ]);
  const postOperations=new Set([
   'scans/run','scans/history','scans/save','scans/archive','scans/strategy-setup',
-  'notifications/list','notifications/mark','quant-lab/preload',
+  'notifications/list','notifications/mark','quant-lab/preload','quant-lab/view-state',
   'instrument/research','research','research/read','research/save','research/compare','backtest/coverage',
   'research/shares/create','research/shares/read','research/shares/revoke',
   'research/chart/calendar-studies','labs/catalog','labs/data','labs/engines','labs/evidence',
@@ -1295,7 +1306,8 @@ const quantSession=(()=>{
    throw Error('The central option archive is owner-only in this test build.');
   const owner=principal,requestEpoch=epoch;
   const response=await fetch(path,{method,credentials:'same-origin',mode:'same-origin',cache:'no-store',
-   redirect:'error',signal,headers:{'X-GB-Principal':owner,...(method==='POST'?{'Content-Type':'application/json'}:{})},
+   redirect:'error',signal,headers:{'X-GB-Principal':owner,...(method==='POST'?{'Content-Type':'application/json'}:{}),
+    ...(operation==='quant-lab/view-state'&&GB_VIEW_DEVICE_KEY?{'X-GB-View-Key':GB_VIEW_DEVICE_KEY}:{})},
    ...(method==='POST'?{body:JSON.stringify(body)}:{})});
   if(requestEpoch!==epoch||owner!==principal||!ready)throw Error('Session changed');
   if(response.status===401){clearQuantSession();throw Error('Session changed');}
@@ -2392,6 +2404,7 @@ const quantChartTerminal=(()=>{
   const bucket=typeof next==='number'?'intraday':next;
   modeAbort?.abort();const signal=modeAbort=new AbortController();
   const still=()=>read===revision&&signal===modeAbort&&chart===quantInstrumentChart;
+  quantViewState.note();
   if(typeof next==='number'&&typeof frame==='number'&&chart.masterMinutes&&cache.has('intraday')){
    frame=next;timeframe.value=String(next);chart.clearInspection();chart.setTimeframe(next);fitSession(chart);renderChrome(true);initStudies(chart);modeAbort=null;return;
   }
@@ -2431,7 +2444,7 @@ const quantChartTerminal=(()=>{
    renderChrome(true);
   }finally{if(still())modeAbort=null;}
  }
- function open(item){
+ function open(item,initial=null){
   if(!quantSession.account()||!quantValidInstrument(item))return;
   selection={exchange:item.exchange,symbol:item.symbol};
   index.value=selection.exchange==='INDEX'?selection.symbol:'';
@@ -2462,7 +2475,8 @@ const quantChartTerminal=(()=>{
   $('ctInspectClear').onclick=()=>{if(chart!==quantInstrumentChart)return;chart.clearInspection();chart.render();chart.plot.focus();};
   chart.plot.addEventListener('pointerdown',updateDraw);
   selectView('snapshot');
-  void loadFrame(selection.exchange==='INDEX'?900:'daily');
+  const preferred=(selection.exchange==='INDEX'?[...intraday,...eq]:eq).find(([v])=>String(v)===initial)?.[0];
+  void loadFrame(preferred??(selection.exchange==='INDEX'?900:'daily'));
  }
  function context(){
   if(!selection||!evidence?.instrument?.id||selection.exchange==='INDEX'||
@@ -2478,7 +2492,7 @@ const quantChartTerminal=(()=>{
   else if(frame!==null&&!modeAbort)void loadFrame(frame);
   return true;
  }
- return {reset,open,context,restore,matches};
+ return {reset,open,context,restore,matches,checkpoint:()=>selection&&frame!==null?{...selection,frame:String(frame)}:null};
 })();
 
 function clearQuantChart(){
@@ -2509,6 +2523,48 @@ function rememberedQuantPage(){
  const page=history.state?.gbPage;
  return history.state?.gbProfile===true?'profile':quantRestorablePages.has(page)?page:'home';
 }
+function quantValidViewCheckpoint(s){
+ if(!s||!Number.isSafeInteger(s.revision)||s.revision<0||!(s.page==='home'||s.page==='profile'||quantRestorablePages.has(s.page)))return false;
+ if(s.chart===null)return true;
+ return quantValidInstrument(s.chart)&&typeof s.chart.frame==='string'&&
+  (['daily','weekly','monthly'].includes(s.chart.frame)||
+   s.chart.exchange==='INDEX'&&[60,180,300,600,900,1800,3600].some(t=>String(t)===s.chart.frame));
+}
+let quantChartRestoreHint=null;
+const checkpointChart=c=>c?{exchange:c.exchange,symbol:c.symbol,frame:c.frame}:null;
+const quantViewState=(()=>{
+ let principal=null,revision=null,signature='',generation=0,timer=null,writing=false,queued=false;
+ const state=()=>({
+  page:gbQuantPage==='home'||gbQuantPage==='profile'||quantRestorablePages.has(gbQuantPage)?gbQuantPage:'home',
+  chart:checkpointChart(quantChartTerminal.checkpoint()??quantChartRestoreHint)
+ });
+ function bind(owner,saved){
+  if(principal!==owner||!owner){generation++;clearTimeout(timer);timer=null;writing=queued=false;}
+  principal=owner;
+  revision=owner&&quantValidViewCheckpoint(saved)?saved.revision:null;
+  signature=revision===null?'':JSON.stringify({page:saved.page,chart:checkpointChart(saved.chart)});
+  return revision===null?null:saved;
+ }
+ async function save(){
+  if(!GB_VIEW_DEVICE_KEY||!principal||revision===null||document.hidden||quantSession.account()!==principal)return;
+  if(writing){queued=true;return;}
+  const value=state(),key=JSON.stringify(value);
+  if(key===signature)return;
+  const gen=generation,rev=revision;
+  writing=true;
+  try{
+   const reply=await quantSession.request('/api/workspace/quant-lab/view-state',{revision:rev,...value});
+   if(gen!==generation||!quantValidViewCheckpoint(reply)||![rev,rev+1].includes(reply.revision)||
+      JSON.stringify({page:reply.page,chart:checkpointChart(reply.chart)})!==key)return;
+   revision=reply.revision;signature=key;
+  }catch(e){
+   // A simultaneous update in another tab must not be overwritten.
+   if(gen===generation&&e.message==='stale_or_missing')revision=null;
+  }finally{if(gen===generation){writing=false;if(queued){queued=false;note();}}}
+ }
+ function note(){clearTimeout(timer);timer=setTimeout(()=>{void save();},650);}
+ return {bind,note};
+})();
 function showQuantPage(page,loadLibrary=false,enteredWithRevision=false){
  if(!Object.hasOwn(quantPages,page))return;
  const changed=gbQuantPage!==page;
@@ -2526,6 +2582,7 @@ function showQuantPage(page,loadLibrary=false,enteredWithRevision=false){
  if(page==='home')void loadQuantDashboard();
  if(changed)window.scrollTo({top:0,behavior:'instant'});
  if(page==='scan'&&loadLibrary)quantResearch.refresh();
+ quantViewState.note();
 }
 const quantSymbolPattern=/^[A-Z0-9][A-Z0-9&._-]{0,39}$/;
 function quantValidInstrument(item){
@@ -2727,7 +2784,11 @@ function openQuantChart(){
  const selection=quantSelectedInstrument||{exchange:'INDEX',symbol:'N50'};
  showQuantPage('mchart');
  if(quantChartTerminal.restore(selection))return;
- clearQuantChart();quantChartTerminal.open(selection);
+ clearQuantChart();
+ const hint=quantChartRestoreHint;
+ const frame=hint?.exchange===selection.exchange&&hint.symbol===selection.symbol?hint.frame:null;
+ quantChartRestoreHint=null;
+ quantChartTerminal.open(selection,frame);
 }
 function openQuantAnalysis(item,frame,fromTerminal=false){
  if(!quantValidInstrument(item)||!(['daily','weekly','monthly'].includes(frame)||frame==='intraday'&&item.exchange==='INDEX'))return;
@@ -2770,7 +2831,7 @@ function suspendQuantSession(){
 }
 function clearStoredAccount(){
  quantFloatingAi.reset();quantPopup.stop(true);quantSession.enable(null);quantResearch.enable(null);quantBuilder.bind(null);quantLibrary.bind(null);quantPaper.bind(null);quantAccount.bind(null);quantPortfolio.bind(null);
- clearQuantInstrument();quantIndexSnapshot=null;gbQuantPage='home';rememberQuantPage('home');$('#dinfo').replaceChildren();
+ clearQuantInstrument();quantViewState.bind(null,null);quantChartRestoreHint=null;quantIndexSnapshot=null;gbQuantPage='home';rememberQuantPage('home');$('#dinfo').replaceChildren();
 }
 function clearQuantSession(notice=''){
  gbHomeGeneration++;mustSignIn=true;suspendQuantSession();clearStoredAccount();
@@ -2785,7 +2846,15 @@ async function bootQuantShell(expected=null){
  const snapshot=await bootQuantHome(expected);
  if(generation!==gbHomeGeneration||document.hidden)return;
  if(!snapshot){clearStoredAccount();return;}
- if(snapshot.uid!==quantSession.account()){clearQuantInstrument();gbQuantPage=expected===null?rememberedQuantPage():'home';}
+ const changedAccount=snapshot.uid!==quantSession.account();
+ const checkpoint=quantViewState.bind(snapshot.uid,snapshot.viewState);
+ if(changedAccount){
+  clearQuantInstrument();
+  const local=expected===null?rememberedQuantPage():'home';
+  gbQuantPage=local==='home'?(checkpoint?.page??'home'):local;
+  quantChartRestoreHint=checkpoint?.chart??null;
+  if(quantChartRestoreHint)quantSelectedInstrument={exchange:quantChartRestoreHint.exchange,symbol:quantChartRestoreHint.symbol};
+ }
  quantIndexSnapshot=snapshot.rows;
  quantSession.enable(snapshot.uid,snapshot.role);quantResearch.enable(snapshot.uid);quantBuilder.bind(snapshot.uid);quantLibrary.bind(snapshot.uid);quantPaper.bind(snapshot.uid);quantAccount.bind(snapshot);quantPortfolio.bind(snapshot.uid);$('#quantCopilot').hidden=false;quantPopup.bind(snapshot.uid);
  quantNavigation.enable(true);$('#quantSignOut').hidden=false;
@@ -2894,6 +2963,7 @@ async function resumeQuantView(){
   else if(saved.page==='pf'||saved.page==='pfa')quantBrokerPortfolio.resume(saved.refresh);
   quantSessionShield(false);
   if(saved.page==='home'&&!gbDashboard?.loaded)void loadQuantDashboard();
+  quantViewState.note();
  }catch(_){if(saved===quantPause&&saved.check===check&&!document.hidden){
   $('#quantProfileResumeStatus').textContent='Connection unavailable. This account view stays locked until the session can be checked.';
   profileRetry.hidden=false;

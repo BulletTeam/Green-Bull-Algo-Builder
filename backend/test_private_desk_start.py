@@ -159,6 +159,45 @@ class PrivateDeskStartTests(unittest.TestCase):
             self.assertEqual(response.json()["expiries"],["2026-12-08"])
             auth.lab_historical_expiries.assert_called_once_with("",body)
 
+    def test_quant_navigation_checkpoint_requires_principal_and_stores_only_view(self):
+        from unittest.mock import Mock
+        from starlette.testclient import TestClient
+        from desk_identity_api import create_app
+        from pg_identity import PgIdentity,quant_view_key,quant_view_value
+        from desk_auth import Denied
+
+        origin="https://desk.example.test"
+        uid="c99cb52f-d655-4dbf-b0a6-965b6019d1a6"
+        device="1678fe09-c695-45cc-bcce-5b25f9e1ab43"
+        route="/api/workspace/quant-lab/view-state"
+        auth=Mock(spec=PgIdentity)
+        auth.market_reader=object()
+        auth.live_execution_enabled=False
+        view={"revision":0,"page":"mchart","chart":{"exchange":"INDEX","symbol":"N50","frame":"300"}}
+        self.assertEqual(str(quant_view_key(device)),device)
+        def save(token,expected,key,body):
+            if not token:raise Denied("invalid_token")
+            if expected!=uid:raise Denied("stale_or_missing")
+            quant_view_key(key)
+            revision,state=quant_view_value(body)
+            return {"revision":revision+1,**state}
+        auth.save_quant_view_state.side_effect=save
+        h={"Origin":origin,"X-GB-Principal":uid,"X-GB-View-Key":device}
+        app=create_app(None,origin,auth=auth,quant_test_build=True)
+        with TestClient(app,base_url=origin) as c:
+            self.assertEqual(c.post(route,headers=h,json=view).status_code,401)
+            c.cookies.set("__Host-gb_session","fixture-only")
+            self.assertEqual(c.post(route,headers={"Origin":origin},json=view).status_code,409)
+            self.assertEqual(c.post(route,headers={**h,"X-GB-View-Key":"other"},json=view).status_code,400)
+            for forbidden in ({**view,"password":"ignored"}, {**view,"chart":{**view["chart"],"draft":"ignored"}},
+                              {**view,"revision":True},{**view,"page":"other-app"}):
+                self.assertEqual(c.post(route,headers=h,json=forbidden).status_code,400)
+            ok=c.post(route,headers=h,json=view)
+            self.assertEqual(ok.status_code,200,ok.text)
+            self.assertEqual(ok.json(),{**view,"revision":1})
+        with TestClient(create_app(None,origin,auth=auth),base_url=origin) as c:
+            self.assertEqual(c.post(route,headers=h,json=view).status_code,404)
+
     def test_quant_preload_is_owned_bounded_and_reports_only_aggregates(self):
         from unittest.mock import Mock
         from starlette.testclient import TestClient
