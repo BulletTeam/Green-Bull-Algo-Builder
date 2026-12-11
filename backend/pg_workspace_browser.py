@@ -88,6 +88,30 @@ def _quant_scanner(browser, origin, alice, bob):
         p.goto(url)
         expect(p.locator("#t-home")).to_contain_text("ওয়াচলিস্ট")
         expect(p.locator("#t-scan")).to_be_hidden()
+        p.locator("#quantNavProfile").click()
+        expect(p.locator("#quantProfileName")).to_have_text("alice")
+        expect(p.locator("#quantBrokerStatus")).to_contain_text("Status only")
+        with p.expect_response(lambda r:r.url==origin+"/api/workspace/gb-ai/popup-settings") as prefs:
+            p.locator("#quantNavSettings").click()
+        assert prefs.value.ok and prefs.value.request.header_value("x-gb-principal")==alice_uid
+        expect(p.locator("#gbPopupSettingsStatus")).to_contain_text("Saved preferences")
+        # Alice is a trader in this shared test database, never the owner.
+        expect(p.locator("#quantAdmin")).to_be_hidden()
+        assert alice.request.get(origin+"/api/admin/guardian",headers={"X-GB-Principal":alice_uid}).status==403
+        with browser.new_context(ignore_https_errors=True,viewport={"width":390,"height":844},
+                                 is_mobile=True,has_touch=True) as ops:
+            login=ops.request.post(origin+"/api/auth/login",headers={"Origin":origin},
+                                   data={"username":"owner","password":"ci-fixture-password-123"})
+            assert login.ok and login.json()["role"]=="owner",login.status
+            op=ops.new_page()
+            op.goto(url)
+            op.locator("#quantNavSettings").click()
+            expect(op.locator("#quantAdmin")).to_be_visible()
+            assert op.locator("#quantAdmin").evaluate("(d)=>d.closest('#t-settings')!==null")
+            with op.expect_response(lambda r:r.url==origin+"/api/admin/guardian") as health:
+                op.locator("#quantAdmin > summary").click()
+            assert health.value.ok and health.value.request.header_value("x-gb-principal")==login.json()["uid"]
+            expect(op.locator("#quantAdminStatus")).to_contain_text("Observer:")
         p.locator("#quantNavScan").click()
         expect(p.locator("#t-scan")).to_be_visible()
         expect(p.locator("#t-home")).to_be_hidden()
