@@ -170,7 +170,7 @@ function deskReadIndicatorCatalogue(data){
  const indicators=new Map();
  for(const row of data.indicators){
   if(!deskStudyId(row?.id)||indicators.has(row.id)||!deskStudyText(row.label)||!deskStudyText(row.group)||
-     !['price','rsi','macd','atr','dmi','volume','rvol'].includes(row.pane)||
+     !['price','rsi','macd','atr','dmi','volume','rvol','bb_width'].includes(row.pane)||
      !row.params||Array.isArray(row.params)||typeof row.params!=='object'||Object.keys(row.params).length>8||
      !Array.isArray(row.series)||!row.series.length||row.series.length>12||
      new Set(row.series).size!==row.series.length||!row.series.every(deskStudyId)||
@@ -256,8 +256,9 @@ function drawDeskStudyLine(add,item,line,x,y,step,{eventY,baseline=0,slot=5}={})
  if(kind==='histogram'){
   for(const point of line.points){
    const yy=y(point.v),zero=y(baseline),ww=Math.max(1,Math.min(width*2,slot*.75));
+   const fill=item.terminal?(item.spec.id==='volume'?(point.bar.c>=point.bar.o?'#00d084':'#ff4057'):(point.v>=0?'#00d084':'#ff4057')):color;
    add('rect',{...attrs,x:x(point.t)-ww/2,y:Math.min(yy,zero),width:ww,
-    height:Math.max(1,Math.abs(zero-yy)),fill:color,'stroke-width':0},undefined,key+'-'+point.t);
+    height:Math.max(1,Math.abs(zero-yy)),fill,'stroke-width':0},undefined,key+'-'+point.t);
   }
   return;
  }
@@ -273,8 +274,8 @@ function drawDeskStudyLine(add,item,line,x,y,step,{eventY,baseline=0,slot=5}={})
  finish();
 }
 class DeskCandleChart {
- constructor(host,{onCursor,liveRunTimeframes=false}={}){
-  this.host=host;this.onCursor=onCursor;this.linkedTime=null;this.bars=[];this.count=60;this.offset=0;this.hover=null;this.drag=null;this.identity='';this.totalSlots=0;this.slot=1;this.markers=[];
+ constructor(host,{onCursor,liveRunTimeframes=false,terminal=false}={}){
+  this.host=host;this.terminal=terminal;this.onCursor=onCursor;this.linkedTime=null;this.bars=[];this.count=60;this.offset=0;this.hover=null;this.drag=null;this.identity='';this.totalSlots=0;this.slot=1;this.markers=[];
   this.toolbar=document.createElement('div');this.toolbar.className='gb-chart-toolbar';
   this.info=document.createElement('div');this.info.className='gb-chart-info';
   this.plot=document.createElement('div');this.plot.className='gb-chart-plot';this.plot.tabIndex=0;this.plot.setAttribute('aria-label','Candlestick chart. Drag to pan or use zoom buttons.');
@@ -304,7 +305,7 @@ class DeskCandleChart {
    this.runFrame.onchange=()=>this.setTimeframe(Number(this.runFrame.value));this.toolbar.append(this.runFrame);
   }
   this.displayStyle='candlestick';this.displayCache=null;
-  if(liveRunTimeframes){
+  if(liveRunTimeframes||terminal){
    this.styleSelect=document.createElement('select');
    this.styleSelect.setAttribute('aria-label','Chart style');
    for(const [name,label] of Object.entries(DESK_DRAW_STYLES))this.styleSelect.append(new Option(label,name));
@@ -603,8 +604,9 @@ class DeskCandleChart {
   const spec=this.indicatorCatalogue?.indicators.get(id);if(!spec||this.indicatorSettings.has(id)||
     this.indicatorSettings.size>=this.indicatorCatalogue.maxSelections)return false;
   const params=Object.fromEntries(Object.entries(spec.params).map(([id,p])=>[id,p.default]));
-  const traces=new Map(spec.series.map((s,i)=>[s.id,{color:DESK_INDICATOR_COLORS[i%DESK_INDICATOR_COLORS.length],width:2}]));
-  const item={spec,params,traces,enabled:true,status:null};
+  const palette=this.terminal?({ema:['#00c8ff'],rsi:['#c58dff'],macd:['#00c8ff','#ffb000','#00d084'],dmi:['#ffb000','#00d084','#ff4057'],bb_width:['#c58dff'],volume:['#00d084']}[id]||DESK_INDICATOR_COLORS):DESK_INDICATOR_COLORS;
+  const traces=new Map(spec.series.map((s,i)=>[s.id,{color:palette[i%palette.length],width:this.terminal?1.4:2}]));
+  const item={spec,params,traces,enabled:true,status:null,terminal:this.terminal};
   this.indicatorSettings.set(id,item);
   this.mountIndicatorSettings(item);this.listIndicatorChoices();this.refreshIndicators();return true;
  }
@@ -770,7 +772,20 @@ class DeskCandleChart {
    const low=bottom-pad,high=top+pad,y=n=>7+(high-n)/(high-low)*91;
    for(const v of new Set([top,bottom]))add('text',{x:right+4,y:y(v)+3,fill:'#a0a9bd','font-size':9},deskChartPrice(v));
    for(const line of lines)drawDeskStudyLine(add,item,line,x,y,this.step,{slot});
+   if(this.terminal){
+    svg.setAttribute('height',String(this.paneHeight()));svg.setAttribute('preserveAspectRatio','none');
+    const cursor=add('line',{x1:left,x2:left,y1:5,y2:101,stroke:'#a0a9bd','stroke-dasharray':'4 4','data-study-cursor':'','visibility':'hidden'});
+    pane.dataset.pane=item.spec.pane;cursor.setAttribute('pointer-events','none');
+   }
    pane.append(svg);this.indicatorPanes.append(pane);
+  }
+ }
+ paneHeight(){return this.plot.clientWidth<500?49:61;}
+ syncIndicatorCursor(x){
+  if(!this.terminal)return;
+  for(const line of this.indicatorPanes.querySelectorAll('[data-study-cursor]')){
+   deskSetAttr(line,'visibility',x===null?'hidden':'visible');
+   if(x!==null){deskSetAttr(line,'x1',x);deskSetAttr(line,'x2',x);}
   }
  }
  updateLayerLegend(){
@@ -1270,16 +1285,18 @@ class DeskCandleChart {
   else this.stopLiveMotion();
   if(this.hover&&this.hover.x>=left&&this.hover.x<right&&this.hover.y>=top&&this.hover.y<=bottom){
    const {x:xx,y:yy}=this.hover;const t=tAt(Math.floor((xx-left)/slot)),b=bars.find(v=>v.t===t);
-   this.onCursor?.(b?t:null);line(xx,top,xx,bottom,'#8992a5','4 4');line(left,yy,right,yy,'#8992a5','4 4');
+   this.onCursor?.(b?t:null);this.syncIndicatorCursor(xx);line(xx,top,xx,bottom,'#8992a5','4 4');line(left,yy,right,yy,'#8992a5','4 4');
    add('rect',{x:right,y:yy-9,width:w-right,height:18,fill:'#394052'});label(right+4,yy+3,price(hi-(yy-top)/(bottom-top)*(hi-lo)),'#fff');
    label(Math.min(Math.max(left,xx-38),right-78),bottom+25,time(t),'#fff');if(b)info(b);else{this.infoAuthority=null;this.info.textContent='No observation · '+time(t);}
   }else{
+   this.syncIndicatorCursor(null);
    if(this.hover)this.onCursor?.(null);
    const t=this.linkedTime===null?null:month?deskMonthTime(deskMonthOrdinal(this.linkedTime)):this.step===DESK_WEEK_MS?deskWeekStart(this.linkedTime):this.linkedTime;
    const b=bars.find(v=>v.t===t);
    if(b&&this.onCursor){const xx=x(b.t);add('line',{x1:xx,x2:xx,y1:top,y2:bottom,stroke:'#73b6ff','stroke-dasharray':'4 4','data-linked-cursor':b.t},undefined,'linked-cursor');info(b);}
   }
   finish();
+  this.onTerminalEvidence?.();
   this.renderSamples.push(performance.now()-renderStart);if(this.renderSamples.length>256)this.renderSamples.shift();
  }
 }

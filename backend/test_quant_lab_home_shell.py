@@ -128,6 +128,15 @@ class QuantLabHomeShellTests(unittest.TestCase):
         self.assertIn("quantBuilder.bind(snapshot.uid)",doc)
         self.assertNotIn('<a href="/strategy-builder"',doc)
 
+    def test_chart_terminal_mounts_one_chart_with_archive_bound_controls(self):
+        doc,_=quant_lab_preview_document()
+        for key in ("ctFrames","ctDraw","ctIntel","ctEvidence","quantChartPlot"):
+            self.assertEqual(doc.count(f'id="{key}"'),1,key)
+        self.assertIn("new DeskCandleChart(plot,{terminal:true})",doc)
+        self.assertIn("'volume','ema','rsi','macd','dmi','bb_width'",doc)
+        self.assertIn("chart.updateStoredMinutes(data)",doc)
+        self.assertIn("chart.updateStored(data,next)",doc)
+
     def test_native_gb_ai_reuses_only_one_floating_chat_and_authorized_context(self):
         from gb_backend.web.desk.routes import BUILDER_CHAT_HTML
         doc,_=quant_lab_preview_document()
@@ -135,7 +144,7 @@ class QuantLabHomeShellTests(unittest.TestCase):
         self.assertIn('<div id="quantCopilot" hidden>'+GB_POPUP_PREVIEW_HTML+BUILDER_CHAT_HTML,doc)
         for key in ("gbPopupAlert","gbAlertSee","gbAlertChat","gbAlertIgnore","quantPopupEvidence"):
             self.assertEqual(doc.count(f'id="{key}"'),1,key)
-        self.assertIn("quantPopup.viewport(quantInstrumentChart?.replaySource?null:bits)",doc)
+        self.assertIn("quantPopup.viewport(!chart.replaySource&&report?.exchange===selection?.exchange&&report?.symbol===selection?.symbol?bits:null)",doc)
         self.assertIn("gbStoredChartRsiDivergence(report,context,view,now)",doc)
         self.assertIn("!hush&&prefs.screen_context&&prefs.analysis",doc)
         self.assertIn("quantPopup.stop(true)",doc)

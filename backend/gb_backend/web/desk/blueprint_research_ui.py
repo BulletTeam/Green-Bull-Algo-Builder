@@ -160,3 +160,109 @@ STYLE = """
  #labDock .dock-controls label{flex-basis:6.3rem}
 }
 """
+
+CHART_TERMINAL_HTML = """
+<section id="t-mchart" aria-label="Chart Terminal" hidden>
+ <header class="ct-quote">
+  <div><h2>Chart Terminal</h2><strong id="ctSymbol"></strong><span id="ctExchange"></span></div>
+  <div><strong id="ctPrice">—</strong><span id="ctChange"></span></div>
+  <div id="ctRange"></div>
+  <div class="ct-actions"><label class="ct-switch">Index <select id="ctIndex" aria-label="Chart index"></select></label><span id="ctExpand"></span></div>
+ </header>
+ <div class="ct-grid">
+  <div class="ct-core">
+   <div id="ctFrames" role="group" aria-label="Chart timeframes"></div>
+   <div class="ct-chart-area">
+    <div id="ctDraw" role="group" aria-label="Chart drawing tools">
+     <button id="ctCrosshair" type="button" aria-label="Crosshair" title="Crosshair" aria-pressed="true">⌖</button>
+     <button id="ctTrendline" type="button" aria-label="Trendline" title="Trendline" aria-pressed="false">╱</button>
+     <button id="ctHorizontal" type="button" aria-label="Horizontal level" title="Horizontal level" aria-pressed="false">⊣</button>
+    </div>
+    <div id="quantChartPlot"></div>
+   </div>
+   <p id="quantChartStatus" role="status"></p>
+  </div>
+  <details class="ct-intel" id="ctIntel">
+   <summary>Instrument Intelligence</summary>
+   <div id="ctIntelligence"></div>
+   <button id="ctResearchLink" type="button">Open instrument analysis</button>
+  </details>
+ </div>
+ <section class="ct-evidence" aria-label="Chart evidence">
+  <div class="ct-view-tools" role="group" aria-label="Chart evidence views">
+   <button type="button" data-ct-view="snapshot" aria-pressed="true">Market Snapshot</button>
+   <button type="button" data-ct-view="studies" aria-pressed="false">Indicator Matrix</button>
+   <button type="button" data-ct-view="source" aria-pressed="false">Source &amp; Coverage</button>
+  </div>
+  <div id="ctEvidence"></div>
+ </section>
+</section>
+"""
+
+STYLE += """
+#t-mchart{--ct-grid:#293238;--ct-panel:#0d1215;--ct-title:#ffb000}
+#t-mchart :is(.ct-quote,.ct-grid,.ct-core,.ct-evidence,.ct-intel){min-width:0}
+#t-mchart .ct-quote{display:flex;min-height:58px;gap:10px 17px;align-items:center;flex-wrap:wrap;
+ padding:7px 10px;background:#101619;border:1px solid var(--ct-grid)}
+#t-mchart .ct-quote h2{margin:0 0 3px;color:var(--ct-title);font-size:.7rem;font-weight:650;letter-spacing:.075em;text-transform:uppercase}
+#t-mchart .ct-quote strong{font:700 1.13rem/1.1 system-ui,sans-serif;color:#f2f5f6}
+#t-mchart #ctPrice{color:#00d084;margin-inline-end:7px}
+#t-mchart #ctExchange{margin-inline-start:6px;font-size:.66rem;color:#b9c6ce}
+#t-mchart #ctRange,#t-mchart #ctChange{font: .71rem/1.5 ui-monospace,monospace;color:#b9c6ce}
+#t-mchart #ctChange[data-direction=up]{color:#00d084}#t-mchart #ctChange[data-direction=down]{color:#ff4057}
+#t-mchart .ct-actions{margin-inline-start:auto;display:flex;align-items:center;gap:5px}
+#t-mchart .ct-switch{display:flex;align-items:center;gap:5px;font-size:.7rem}
+#t-mchart .ct-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(205px,24%);gap:1px;background:var(--ct-grid)}
+#t-mchart .ct-core,#t-mchart .ct-intel,#t-mchart .ct-evidence{background:var(--ct-panel)}
+#t-mchart #ctFrames,#t-mchart .ct-evidence .ct-view-tools{display:flex;gap:4px;align-items:center;overflow-x:auto;padding:4px;background:#11181c;border-bottom:1px solid var(--ct-grid);scrollbar-width:thin}
+#t-mchart #ctFrames button,#t-mchart .ct-evidence .ct-view-tools button{flex:0 0 auto;white-space:nowrap;min-height:28px}
+#t-mchart :is(#ctFrames,.ct-evidence,#ctDraw) button[aria-pressed=true]{
+ background:#152b25;border-color:#007f61;color:#57efae}
+#t-mchart .ct-evidence .ct-view-tools button[aria-pressed=true]{background:#272219;border-color:#755316;color:var(--ct-title)}
+#t-mchart .ct-chart-area{display:grid;grid-template-columns:39px minmax(0,1fr);border-bottom:1px solid var(--ct-grid)}
+#t-mchart #ctDraw{display:flex;flex-direction:column;align-items:stretch;gap:3px;padding:4px 3px;border-inline-end:1px solid var(--ct-grid)}
+#t-mchart #ctDraw button{font-size:1rem;padding:2px;min-height:30px}
+#t-mchart #quantChartPlot{border:0;min-width:0;margin:0}
+#t-mchart #quantChartPlot:empty{min-height:230px}
+#t-mchart .ct-exit{display:none}
+#t-mchart .gb-chart-expanded .ct-exit{display:inline-block}
+#t-mchart .gb-chart-toolbar{flex-wrap:nowrap;overflow:auto;scrollbar-width:thin;padding:3px 4px}
+#t-mchart .gb-chart-toolbar :is(button,select,output){flex:0 0 auto;white-space:nowrap;min-height:28px;width:auto}
+#t-mchart .gb-chart-toolbar select{width:fit-content;max-width:10rem}
+#t-mchart .gb-chart-indicators>summary{font-size:.74rem;font-weight:650;min-height:26px;padding:2px 0}
+#t-mchart .gb-chart-indicators:not([open]){padding-block:3px}
+#t-mchart .gb-chart-indicators[open]{max-height:250px;overflow:auto}
+#t-mchart .gb-indicator-panes section{position:relative;margin:0;background:#090b0d}
+#t-mchart .gb-indicator-panes section svg{width:100%}
+#t-mchart .gb-indicator-panes svg text{font-size:12px}
+#t-mchart .gb-indicator-panes section h4{margin:0;padding:1px 8px;color:#d3dce5;font: .66rem/1.35 ui-monospace,monospace}
+#t-mchart .gb-indicator-panes rect[fill="#131722"]{fill:#090b0d}
+#t-mchart #quantChartStatus{font-size:.72rem;color:#b9c6ce;margin:0;padding:6px 9px}
+#t-mchart .ct-intel{align-self:stretch;border:0;margin:0;padding:0 8px 8px}
+#t-mchart .ct-intel>summary{cursor:pointer;color:var(--ct-title);font-size:.8rem;font-weight:700;padding:9px 0;border-bottom:1px solid var(--ct-grid)}
+#t-mchart .ct-intel h3{margin:10px 0 3px;font-size:.74rem;color:var(--ct-title)}
+#t-mchart .ct-facts{margin:0;font-size:.74rem}
+#t-mchart .ct-facts>div{display:flex;justify-content:space-between;gap:8px;padding:4px 0;border-bottom:1px solid var(--ct-grid)}
+#t-mchart .ct-facts :is(dt,dd){margin:0;min-width:0;overflow-wrap:anywhere}
+#t-mchart .ct-facts dd{text-align:right;color:#eef4f8}
+#t-mchart .ct-intel button{margin-top:9px}
+#t-mchart .ct-evidence{border:1px solid var(--ct-grid);margin-top:4px}
+#t-mchart #ctEvidence{padding:5px 10px;font-size:.72rem;color:#c2d0d7}
+#t-mchart .ct-evidence .ct-facts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0 12px}
+@media(max-width:1050px){#t-mchart .ct-grid{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:700px){
+ #t-mchart .ct-quote{padding:5px 7px;gap:5px 8px}
+ #t-mchart .ct-quote strong{font-size:.95rem}
+ #t-mchart .ct-switch{font-size:0}
+ #t-mchart .ct-switch select{max-width:6.1rem}
+ #t-mchart #ctRange{display:none}
+ #t-mchart .ct-grid{display:block}
+ #t-mchart .ct-chart-area{grid-template-columns:minmax(0,1fr)}
+ #t-mchart #ctDraw{grid-row:2;flex-direction:row;padding:3px;border-inline-end:0;border-block-start:1px solid var(--ct-grid)}
+ #t-mchart #ctDraw button{min-width:44px}
+ #t-mchart #ctFrames button,#t-mchart .gb-chart-toolbar :is(button,select){min-height:40px}
+ #t-mchart .gb-chart-expanded{inset:0!important;padding:3px}
+ #t-mchart .ct-intel{margin-top:2px}
+ #t-mchart .ct-evidence .ct-facts{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+"""

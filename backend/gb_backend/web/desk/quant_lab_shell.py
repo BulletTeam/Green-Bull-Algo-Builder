@@ -15,7 +15,7 @@ from ..desk_gb_ai import AI_CSS, GB_POPUP_PREVIEW_HTML
 from .chart_divergence import JS as DIVERGENCE_JS
 from .blueprint_shell_ui import STYLE as BLUEPRINT_SHELL_CSS, SCRIPT as BLUEPRINT_SHELL_JS
 from .blueprint_market_ui import STYLE as BLUEPRINT_MARKET_CSS, SCRIPT as BLUEPRINT_MARKET_JS
-from .blueprint_research_ui import STYLE as BLUEPRINT_RESEARCH_CSS
+from .blueprint_research_ui import CHART_TERMINAL_HTML, STYLE as BLUEPRINT_RESEARCH_CSS
 from .blueprint_capital_ui import STYLE as BLUEPRINT_CAPITAL_CSS, SCRIPT as BLUEPRINT_CAPITAL_JS
 from .blueprint_strategy_ui import STYLE as BLUEPRINT_STRATEGY_CSS, SCRIPT as BLUEPRINT_STRATEGY_JS, decorate_managed_builder
 from .client import NOTICE_LINE_JS, PORTFOLIO_JS, STRATEGY_LIBRARY_JS
@@ -1923,8 +1923,181 @@ const quantPopup=(()=>{
  return {update,bind,stop,render,viewport,takeNotices};
 })();
 
+const quantChartTerminal=(()=>{
+ const $=id=>document.getElementById(id),api=quantSession.request;
+ const plot=$('quantChartPlot'),frames=$('ctFrames'),state=$('quantChartStatus'),index=$('ctIndex');
+ const eq=[['daily','1D'],['weekly','1W'],['monthly','1M']];
+ const intraday=DESK_CHART_TIMEFRAMES.map(t=>[t,t===3600?'1H':t/60+'m']);
+ const defaultStudies=['volume','ema','rsi','macd','dmi','bb_width'];
+ const readViews=[...document.querySelectorAll('#t-mchart [data-ct-view]')];
+ const intel=$('ctIntel'),device=matchMedia('(min-width: 1051px)');
+ const draw=[['ctCrosshair',null],['ctTrendline','trendline'],['ctHorizontal','horizontal']];
+ let selection=null,frame=null,evidence=null,view='snapshot',modeAbort=null,revision=0,
+     cache=new Map(),lastChrome='',studyInstalled=false;
+ function facts(rows){
+  return h('dl',{class:'ct-facts'},rows.map(([name,val])=>h('div',{},h('dt',{},name),h('dd',{},val??'Unavailable'))));
+ }
+ function clearChrome(){
+  for(const id of ['ctSymbol','ctExchange','ctChange','ctRange'])$(id).textContent='';
+  delete $('ctChange').dataset.direction;$('ctPrice').textContent='—';
+  $('ctIntelligence').replaceChildren();$('ctEvidence').replaceChildren();
+ }
+ function reset(){
+  ++revision;modeAbort?.abort();modeAbort=null;
+  selection=null;frame=null;evidence=null;cache=new Map();lastChrome='';studyInstalled=false;state.textContent='';
+  frames.replaceChildren();$('ctExpand').replaceChildren();clearChrome();updateDraw();
+ }
+ function updateDraw(){
+  const chart=quantInstrumentChart,active=chart?.drawMode??null;
+  for(const [id,mode] of draw){const b=$(id);b.disabled=!chart?.bars.length;b.setAttribute('aria-pressed',String(mode===active));}
+ }
+ for(const [id,mode] of draw)$(id).onclick=()=>{
+  const chart=quantInstrumentChart;if(!chart?.bars.length)return;
+  if(!mode||chart.drawMode===mode){chart.drawMode=null;chart.anchor=null;}else chart.beginDrawing(mode);
+  updateDraw();chart.plot.focus();
+ };
+ intel.open=device.matches;
+ device.addEventListener('change',e=>{intel.open=e.matches;});
+ index.replaceChildren(new Option('Switch index',''),...Object.entries(GB_HOME_INDEX_NAMES).map(([key,name])=>new Option(name,key)));
+ index.onchange=()=>{
+  if(!Object.hasOwn(GB_HOME_INDEX_NAMES,index.value))return;
+  const item={exchange:'INDEX',symbol:index.value};
+  quantSelectedInstrument=item;quantInstrumentReport=null;
+  openQuantChart();
+ };
+ $('ctResearchLink').onclick=()=>{if(selection)openQuantAnalysis(selection,'daily');};
+ function selectView(next){
+  view=next;for(const b of readViews)b.setAttribute('aria-pressed',String(b.dataset.ctView===view));renderChrome(true);
+ }
+ for(const b of readViews)b.onclick=()=>selectView(b.dataset.ctView);
+ function renderChrome(force=false){
+  const chart=quantInstrumentChart;if(!selection||!chart)return;
+  const b=chart.bars.at(-1),previous=chart.bars.at(-2),reply=chart.indicatorResponse;
+  // Use one exact timestamp across the quote and the indicator matrix.
+  const studyIndex=reply&&b?reply.timestamps.indexOf(b.t):-1,rows=[];
+  for(const [id,item] of chart.indicatorSettings){
+   if(!item.enabled)continue;
+   const series=reply?.indicators.get(id)?.series;
+   for(const meta of item.spec.series){
+    const value=studyIndex>=0?series?.[meta.id]?.[studyIndex]:null;
+    rows.push([item.spec.label+(item.spec.series.length>1?' · '+meta.label:''),Number.isFinite(value)?deskChartPrice(value):null]);
+   }
+  }
+  const principal=selection.exchange==='INDEX'?GB_HOME_INDEX_NAMES[selection.symbol]:selection.symbol;
+  const stateKey=JSON.stringify([principal,selection.exchange,frame,evidence?.source,b,previous?.c,rows,view,!!chart.replaySource,chart.bars.length]);
+  if(lastChrome===stateKey&&!force)return;
+  lastChrome=stateKey;
+  $('ctSymbol').textContent=principal;$('ctExchange').textContent=selection.exchange;
+  $('ctPrice').textContent=b?deskChartPrice(b.c):'—';
+  const change=$('ctChange'),delta=b&&previous?b.c-previous.c:null;
+  change.textContent=delta!==null?(delta>=0?'+':'')+deskChartPrice(delta)+' ('+(delta>=0?'+':'')+(100*delta/previous.c).toFixed(2)+'%)':'';
+  change.dataset.direction=delta===null?'':delta<0?'down':'up';
+  $('ctRange').textContent=b?'O '+deskChartPrice(b.o)+' · H '+deskChartPrice(b.h)+' · L '+deskChartPrice(b.l)+' · C '+deskChartPrice(b.c):'';
+  const exact=[['Open',b?deskChartPrice(b.o):null],['High',b?deskChartPrice(b.h):null],['Low',b?deskChartPrice(b.l):null],
+   ['Close',b?deskChartPrice(b.c):null],['Volume',b?.v??null],['Previous observed close',previous?deskChartPrice(previous.c):null]];
+  const stamp=b?(typeof frame==='number'?chart.timeFormat.format(new Date(b.t))+' IST':new Date(b.t).toISOString().slice(0,10)):null;
+  const name=typeof frame==='number'?intraday.find(([t])=>t===frame)?.[1]:eq.find(([t])=>t===frame)?.[1];
+  const core=$('ctIntelligence');
+  core.replaceChildren(h('h3',{},'Latest displayed bar'),facts([['Instrument',principal],['Timeframe',name??null],['Bar',stamp],
+    ['Mode',chart.replaySource?'Historical replay':'Stored observations'],...exact]),
+    h('h3',{},'Selected studies'),facts(rows.length?rows:[['Values','Waiting for matched observations']]));
+  const details=$('ctEvidence');
+  if(view==='snapshot')details.replaceChildren(facts(exact));
+  if(view==='studies')details.replaceChildren(facts(rows.length?rows:[['Indicator values','Unavailable for the current observation']]));
+  if(view==='source')details.replaceChildren(facts([['Source',evidence?.source??null],['Display observations',chart.bars.length],
+   ['Latest displayed bar',stamp],['Data status','Archived · not live'],['Session coverage',evidence?.chart_period_quality?.[frame]?.latest_elapsed_period_available===true?'Recent completed period verified':'Not certified here']]));
+  updateDraw();
+ }
+ function fitSession(chart){
+  if(!chart.masterMinutes||!chart.bars.length)return;
+  const session=chart.bars.at(-1).sessionKey,lastSession=chart.bars.filter(b=>b.sessionKey===session);
+  if(!lastSession.length)return;
+  const elapsed=Math.floor((lastSession.at(-1).t-lastSession[0].t)/chart.step)+1;
+  // Start on the latest observed trading session, not a wide section of the
+  // overnight timeline. Panning and zooming retain actual timestamps/gaps.
+  chart.count=Math.max(8,Math.min(plot.clientWidth<500?36:90,elapsed));
+  chart.clamp();chart.requestViewRender();
+ }
+ function chartButtons(){
+  const choices=selection.exchange==='INDEX'?[...intraday,...eq]:eq;
+  frames.replaceChildren(...choices.map(([value,label])=>h('button',{type:'button','aria-pressed':String(frame===value),on:{click:()=>loadFrame(value)}},label)));
+ }
+ function initStudies(chart){
+  if(studyInstalled||!(chart.researchInput||chart.calendarStudyInput))return;
+  studyInstalled=true;
+  void chart.fetchIndicatorCatalogue().then(()=>{
+   if(chart!==quantInstrumentChart)return;
+   if(!chart.indicatorCatalogue){studyInstalled=false;return;}
+   for(const id of defaultStudies)chart.addIndicator(id);
+  });
+ }
+ async function loadFrame(next){
+  if(!selection||!(typeof next==='number'?intraday:eq).some(([v])=>v===next))return;
+  const selected=selection,chart=quantInstrumentChart,read=++revision;
+  const bucket=typeof next==='number'?'intraday':next;
+  modeAbort?.abort();const signal=modeAbort=new AbortController();
+  const still=()=>read===revision&&signal===modeAbort&&gbQuantPage==='mchart'&&chart===quantInstrumentChart;
+  if(typeof next==='number'&&typeof frame==='number'&&chart.masterMinutes&&cache.has('intraday')){
+   frame=next;chartButtons();chart.setTimeframe(next);fitSession(chart);renderChrome(true);initStudies(chart);return;
+  }
+  frame=next;chartButtons();evidence=null;chart.clearData();renderChrome(true);
+  state.textContent='Reading stored '+(bucket==='intraday'?'minute':bucket)+' archive…';
+  try{
+   let data=cache.get(bucket);
+   if(!data){
+    if(selected.exchange==='INDEX'){
+     data=await api('/api/workspace/research',{...selected,timeframe:bucket,window:bucket==='intraday'?5:120},signal.signal);
+    }else{
+     let result;
+     try{result=await api('/api/workspace/labs/data',{kind:'stock',members:[{...selected,weight:'1'}],strategy:null},signal.signal);}
+     catch(e){if(bucket!=='daily')throw e;}
+     if(!still())return;
+     data=result?.kind==='stock'&&result.live===false&&result.execution_eligible===false&&result.results?.length===1?result.results[0]:null;
+     if(!data&&bucket==='daily'&&quantInstrumentReport?.exchange===selected.exchange&&quantInstrumentReport?.symbol===selected.symbol)
+      data=quantInstrumentReport;
+    }
+    if(!still())return;
+    if(!data||data.symbol!==selected.symbol||data.exchange!==selected.exchange||data.live!==false||data.execution_eligible!==false||
+      (selected.exchange==='INDEX'?(data.timeframe!==bucket||data.source!=='legacy_gb_spot'):data.source!=='stored_yahoo_daily'))
+      throw Error('No matching archive receipt for this selection.');
+    if(selected.exchange==='INDEX')cache.set(bucket,data);
+    else for(const [f] of eq)if(f==='daily'||data.chart_receipts?.[f])cache.set(f,data);
+   }
+   evidence=data;
+   if(typeof next==='number'){chart.enableMinuteTimeframes(next);chart.updateStoredMinutes(data);fitSession(chart);}
+   else chart.updateStored(data,next);
+   if(!chart.bars.length)throw Error('No verified candles for this timeframe.');
+   state.textContent=selected.exchange+' · '+selected.symbol+' · '+chart.bars.length+
+      ' displayed observations · '+data.source.replaceAll('_',' ')+' · Not live';
+   initStudies(chart);renderChrome(true);
+  }catch(e){
+   if(!still())return;
+   state.textContent=e.message||'The archive is unavailable.';
+   renderChrome(true);
+  }
+ }
+ function open(item){
+  if(!quantSession.account()||!quantValidInstrument(item))return;
+  selection={exchange:item.exchange,symbol:item.symbol};
+  index.value=selection.exchange==='INDEX'?selection.symbol:'';
+  const chart=quantInstrumentChart=new DeskCandleChart(plot,{terminal:true});
+  chart.count=plot.clientWidth<500?34:62;
+  const exit=h('button',{type:'button',class:'ct-exit','aria-label':'Close full-screen chart',on:{click:()=>chart.expand()}},'Close full screen');
+  chart.toolbar.prepend(exit);$('ctExpand').append(chart.expandButton);
+  chart.onStoredViewport=bits=>{
+   const report=quantInstrumentReport;
+   quantPopup.viewport(!chart.replaySource&&report?.exchange===selection?.exchange&&report?.symbol===selection?.symbol?bits:null);
+  };
+  chart.onTerminalEvidence=()=>renderChrome();
+  chart.plot.addEventListener('pointerdown',updateDraw);
+  selectView('snapshot');
+  void loadFrame(selection.exchange==='INDEX'?900:'daily');
+ }
+ return {reset,open};
+})();
+
 function clearQuantChart(){
- quantPopup.viewport(null);quantInstrumentChart?.dispose();quantInstrumentChart=null;$('#quantChartPlot').replaceChildren();
+ quantPopup.viewport(null);quantChartTerminal.reset();quantInstrumentChart?.dispose();quantInstrumentChart=null;$('#quantChartPlot').replaceChildren();
 }
 function clearQuantInstrument(clearSelection=true){
  ++quantInstrumentRev;quantInstrumentReport=null;clearQuantChart();
@@ -2136,18 +2309,9 @@ async function loadQuantInstrument(selection){
  }catch(e){if(rev===quantInstrumentRev)status.textContent=e.message;}
 }
 function openQuantChart(){
- const data=quantInstrumentReport,host=$('#quantChartPlot'),status=$('#quantChartStatus');
- if(quantSelectedInstrument?.exchange==='INDEX'){openQuantAnalysis(quantSelectedInstrument,'daily');return;}
+ const selection=quantSelectedInstrument||{exchange:'INDEX',symbol:'N50'};
  showQuantPage('mchart');clearQuantChart();
- status.textContent='Select an instrument with stored history first.';
- if(!data)return;
- quantInstrumentChart=new DeskCandleChart(host);
- quantInstrumentChart.onStoredViewport=bits=>quantPopup.viewport(quantInstrumentChart?.replaySource?null:bits);
- quantInstrumentChart.updateStored(data);
- if(!quantInstrumentChart.bars.length){
-  status.textContent='The chart could not verify these stored observations.';return;
- }
- status.textContent=data.exchange+' · '+data.symbol+' · '+data.bars.length+' stored daily observations · Not live';
+ quantChartTerminal.open(selection);
 }
 function openQuantAnalysis(item,frame){
  if(!quantValidInstrument(item)||!['daily','weekly'].includes(frame))return;
@@ -2465,7 +2629,6 @@ html:has(#drawer[open]){overflow:hidden}
         tag,'<section id="t-scan" aria-label="Scanner" hidden><div id="workspace" hidden>'+
         SCAN_HTML+'</div></section>',1)
     instrument='<section id="t-stock" aria-label="Instrument Home" hidden></section>'
-    chart='<section id="t-mchart" aria-label="Advanced Charts" hidden></section>'
     if template.count('<section id="t-stock" hidden></section>')!=1 or template.count('<section id="t-mchart" hidden></section>')!=1:
         raise RuntimeError("Original instrument and chart section markers changed")
     template=template.replace('<section id="t-stock" hidden></section>',instrument.replace(
@@ -2477,8 +2640,7 @@ html:has(#drawer[open]){overflow:hidden}
         '<section class="card quant-instrument-research" aria-label="Instrument AI analysis"><h3>Instrument AI Analysis</h3>'
         '<button class="btn" id="quantSwingOpen" type="button" disabled>Swing evidence</button>'
         '<button class="btn" id="quantLongOpen" type="button" disabled>Long-term evidence</button></section></section>'),1)
-    template=template.replace('<section id="t-mchart" hidden></section>',chart.replace(
-        '</section>','<h2>Chart Terminal</h2><p id="quantChartStatus" role="status"></p><div id="quantChartPlot"></div></section>'),1)
+    template=template.replace('<section id="t-mchart" hidden></section>',CHART_TERMINAL_HTML,1)
     marker='<section id="t-stock" aria-label="Instrument Home" hidden>'
     template=template.replace(marker,
         '<section id="t-quant-labs" aria-label="Research Workspace" hidden><h2>Research Workspace</h2>'

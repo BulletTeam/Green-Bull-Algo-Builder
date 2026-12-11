@@ -283,6 +283,8 @@ _CHART_CATALOG = {
              ("line", "signal", "histogram"), ()),
     "bollinger": ("Bollinger Bands", "Volatility", "price",
                   {**_CHART_MA, "width": (2.0, .1, 8.0)}, ("upper", "middle", "lower"), ()),
+    "bb_width": ("Bollinger Band Width", "Volatility", "bb_width",
+                 {**_CHART_MA, "width": (2.0, .1, 8.0)}, ("value",), ()),
     "atr": ("Average true range", "Volatility", "atr",
             {"period": (14, 2, 250)}, ("value",), ()),
     "dmi": ("ADX and directional movement", "Trend", "dmi",
@@ -533,6 +535,12 @@ def _chart_standard_values(key, p, arrays):
         return engine.macd_calc(price, p["fast"], p["slow"], p["signal"])
     if key == "bollinger":
         return engine.bb_calc(price, period, p["width"])
+    if key == "bb_width":
+        upper, middle, lower = engine.bb_calc(price, period, p["width"])
+        # Store the dimensionless bandwidth. Never replace a missing or zero
+        # basis with a zero-width volatility observation.
+        return (np.divide(upper-lower, np.abs(middle), out=np.full_like(middle, np.nan),
+                          where=np.isfinite(middle) & (middle != 0)),)
     if key == "atr":
         return (engine.rma_arr(engine.tr_calc(h, l, c), period),)
     if key == "dmi":

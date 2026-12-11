@@ -223,6 +223,9 @@ class ChartIndicatorTests(TestCase):
         self.assertAlmostEqual(macd["line"][-1] - macd["signal"][-1], macd["histogram"][-1])
         bb = result["bollinger"]["series"]
         self.assertAlmostEqual(bb["upper"][-1] + bb["lower"][-1], 2*bb["middle"][-1])
+        width = result["bb_width"]["series"]["value"]
+        self.assertIsNone(width[18])
+        self.assertAlmostEqual(width[-1], (bb["upper"][-1] - bb["lower"][-1])/bb["middle"][-1])
 
     def test_closed_series_and_config_validation(self):
         candles = self.candles(3)
