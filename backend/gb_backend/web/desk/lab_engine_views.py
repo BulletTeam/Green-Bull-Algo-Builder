@@ -11,6 +11,9 @@ function engineScalars(host,record){
 }
 function genesisTrajectory(host,genesis,rows){
  if(!rows?.length){host.append(node('p','No observed trajectory in this phase.'));return;}
+ const [label,pick]=dockChoice('Indicator chart',genesis.channels.map((c,i)=>[String(i),c.name+' · '+c.unit]),'0'),chart=node('div','');
+ const draw=()=>{chart.replaceChildren();const c=genesis.channels[Number(pick.value)];if(c)dockNumericChart(chart,rows,[[c.name,x=>x.values[c.name]]],c.name+' · '+c.unit+' · observed sessions');};
+ pick.onchange=draw;host.append(label,chart);draw();
  labTable(host,['Channel','Unit',...rows.map(x=>x.day)],genesis.channels.map(c=>[c.name,c.unit,...rows.map(x=>x.values[c.name])]));
  labTable(host,['Observation','Source acquired'],rows.map(x=>[x.day,x.fetched_at]));
 }
@@ -57,13 +60,33 @@ function renderFundamentalEvidence(host,a){
   a.period_changes.map(x=>{const ambiguous=x.reason==='ambiguous_period_revision_or_source';return [x.dataset,x.metric,x.current.period,x.prior.period,ambiguous?null:x.current.value,ambiguous?null:x.prior.value,ambiguous?null:x.current.unit,x.absolute_change,x.change_pct,ambiguous?'Ambiguous revisions / sources ('+x.current_candidates+' / '+x.prior_candidates+')':x.reason??'Compatible reported facts'];}));
  labTable(host,['Valuation metric','Observations','Positive observations','Lower quartile','Median','Upper quartile','Status'],
   a.valuation_bands.map(x=>[x.metric,x.observations,x.positive_observations,x.low,x.median,x.high,x.reason??'Descriptive positive sample']));
- if(a.valuations.length)engineDetails(host,'Reported valuation history',part=>labTable(part,['Metric','Acquired day','Reported value','Unit','Source','Revision'],
-  a.valuations.map(x=>[x.metric,x.day,x.value,x.unit,x.source,x.version])));
+ if(a.valuations.length)engineDetails(host,'Reported valuation history',part=>{
+  const groups=new Map();
+  for(const r of a.valuations){
+   const key=JSON.stringify([r.metric,r.source,r.unit]);
+   if(!groups.has(key))groups.set(key,[]);
+   groups.get(key).push(r);
+  }
+  const grouped=[...groups.values()],chart=node('div',''),[label,pick]=dockChoice('Valuation series by source and unit',
+   grouped.map(([r],i)=>[String(i),[r.metric,r.source,r.unit??'Unspecified unit'].join(' · ')]),'0');
+  const draw=()=>{
+   chart.replaceChildren();const group=grouped[Number(pick.value)];if(!group)return;
+   const ordered=[...group].sort((a,b)=>a.day.localeCompare(b.day));
+   if(!group[0].unit||ordered.some((r,i)=>i&&r.day===ordered[i-1].day)){
+    chart.append(node('p','Chart unavailable: unspecified units or conflicting same-day observations. See the evidence table.'));return;
+   }
+   const r=group[0];dockNumericChart(chart,ordered,[[r.metric,x=>x.value]],[r.metric,r.unit,r.source,'acquisition order'].join(' · '));
+  };
+  pick.onchange=draw;part.append(label,chart);draw();
+  labTable(part,['Metric','Acquired day','Reported value','Unit','Source','Revision'],
+   a.valuations.map(x=>[x.metric,x.day,x.value,x.unit,x.source,x.version]));
+ });
  if(a.recent_events.length)engineDetails(host,'Recent filing and acquisition event paths',part=>{
   part.append(node('p',a.recent_events.length+' of '+a.event_count+' retained retrospective event paths. Acquisition is not necessarily release.'));
   for(const event of a.recent_events){
    const p=engineDetails(part,event.event_day+' · '+event.kind+' · '+event.dataset,body=>{
     labTable(body,['Metric','Value','Unit','Period','Published','Acquired'],event.references.map(f=>[f.metric,f.value,f.unit,f.period,f.published_day,f.observed_at]));
+    if(event.pre_event&&event.after.length)dockNumericChart(body,[event.pre_event,...event.after],[['Observed close',x=>x.close]],'Observed close before and after event · not a causal attribution');
     if(event.pre_event)labTable(body,['Prior observation','Close','Acquired'],[[event.pre_event.day,event.pre_event.close,event.pre_event.fetched_at]]);
     labTable(body,['Strictly later observation','Close','Change from prior (%)','Acquired'],event.after.map(x=>[x.day,x.close,x.relative_pct,x.fetched_at]));
     body.append(node('p',event.status));
@@ -75,21 +98,26 @@ function renderFundamentalEvidence(host,a){
 function renderParticipationEvidence(host,v){
  if(!v.direction_groups)return;
  host.append(node('h4','Participation by observed close direction'),node('p',v.direction_method));
+ dockEvidenceBars(host,v.direction_groups.map(x=>[x.direction.replace('_',' '),x.volume]),'Reported volume by close direction','reported volume');
  labTable(host,['Close direction','Observations','Known volume','Unknown volume','Reported volume'],v.direction_groups.map(x=>[x.direction,x.observations,x.known,x.missing,x.volume]));
 }
 function renderCycleEvidence(host,c){
  if(c.method)host.append(node('p',c.method));
+ dockEvidenceBars(host,c.seasonality.map(x=>[x.bucket,x.mean_pct]),'Mean open-to-close return by calendar bucket','%');
+ dockEvidenceBars(host,c.periodicity.map(x=>[String(x.lag),x.correlation]),'Return correlation by observation lag','Pearson r');
  labTable(host,['Bucket','Samples','Mean (%)','Median (%)','Minimum (%)','Maximum (%)','Std dev (%)','Positive','Zero','Negative','Sample state'],
   c.seasonality.map(x=>[x.bucket,x.count,x.mean_pct,x.median_pct,x.minimum_pct,x.maximum_pct,x.std_pct,x.positive,x.zero,x.negative,x.sample_state]));
  labTable(host,['Observation lag','Pairs','Correlation','State'],c.periodicity.map(x=>[x.lag,x.pairs,x.correlation,x.state]));
  if(Array.isArray(c.interval_durations)){
   host.append(node('h4','Calendar duration of observed return intervals'),
    node('p','Counts describe actual date gaps, not verified missing exchange sessions.'));
+  dockEvidenceBars(host,c.interval_durations.map(x=>[String(x.calendar_days),x.count]),'Observed intervals by calendar duration','intervals');
   labTable(host,['Calendar days','Observed intervals'],c.interval_durations.map(x=>[x.calendar_days,x.count]));
  }
 }
 function renderRegimeEvidence(host,r){
  if(r.method)host.append(node('p',r.method));
+ dockReturnFrequency(host,r.return_distribution);
  engineScalars(host,r);if(r.risk)engineDetails(host,'Observed range, bands and drawdown',part=>{
   const risk=r.risk;
   const extended=['current_drawdown_pct','current_underwater_observations','longest_underwater_observations',
@@ -111,13 +139,17 @@ function renderRegimeEvidence(host,r){
 function renderFusionEvidence(host,f){
  if(f.method)host.append(node('p',f.method));
  labTable(host,['Independent engine','Evidence state'],Object.entries(f.engine_states||{}));
- if(f.historical_outcomes)labTable(host,['Observed Genesis outcome','Count'],Object.entries(f.historical_outcomes));
+ if(f.historical_outcomes){
+  dockEvidenceBars(host,Object.entries(f.historical_outcomes),'Observed Trend Genesis outcomes','events');
+  labTable(host,['Observed Genesis outcome','Count'],Object.entries(f.historical_outcomes));
+ }
  const joint=f.joint_observations;
  if(joint)engineDetails(host,'Matched-bar relationships',part=>{
   if(joint.method)part.append(node('p',joint.method));
   engineScalars(part,{version:joint.version,timeframe:joint.timeframe,first_day:joint.first_day,last_day:joint.last_day,
    observations:joint.observations,relative_volume_observations:joint.relative_volume_observations,
    financial_relationship_state:joint.financial_relationship_state});
+  dockEvidenceBars(part,joint.relationships.map(r=>[r.left+' / '+r.right,r.correlation]),'Matched-bar correlation by measure pair','Pearson r');
   labTable(part,['Measure A','Measure B','Matched pairs','Pearson r','State'],joint.relationships.map(r=>[r.left,r.right,r.pairs,r.correlation??'Unavailable',r.state]));
   labTable(part,['Calendar bucket','Relative volume','Count','Up','Down','Flat','Mean return %','Mean range %','State'],
    joint.conditions.map(r=>[r.bucket,r.relative_volume_state,r.count,r.positive,r.negative,r.zero,r.mean_return_pct,r.mean_range_pct,r.state]));

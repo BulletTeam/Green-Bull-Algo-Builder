@@ -45,6 +45,50 @@ function dockNumericChart(host,rows,series,label){
  const legend=node('div','');series.forEach(([name,get],j)=>{const color=colors[j%colors.length];let group=[];const flush=()=>{if(group.length>1)elem('polyline',{points:group.join(' '),fill:'none',stroke:color,'stroke-width':1.6});else if(group.length){const [cx,cy]=group[0].split(',');elem('circle',{cx,cy,r:2,fill:color});}group=[];};rows.forEach((r,i)=>{const v=get(r);if(!valid(v)||i&&timed&&rows[i-1].minute+1!==r.minute)flush();if(valid(v))group.push(x(i)+','+y(dockChartNumeric(v)));});flush();const tag=node('span',name+' · ');tag.style.color=color;legend.append(tag);});
  const selected=node('p',''),[pickLabel,pick]=dockChoice('Inspect observation',rows.map((r,i)=>[String(i),r.close_time||r.day||String(r.spot??i)]),String(rows.length-1));const detail=()=>{const r=rows[Number(pick.value)];selected.textContent=series.map(([k,get])=>k+': '+(get(r)??'Unavailable')).join(' · ');};pick.onchange=detail;detail();host.append(node('p',label),svg,legend,pickLabel,selected);
 }
+// One signed, zero-based scale per measure. Missing evidence is never zero.
+function dockEvidenceBars(host,rows,title,unit){
+ if(!Array.isArray(rows)||!rows.length||rows.length>120){host.append(node('p','No chartable evidence.'));return;}
+ const values=rows.map(([label,value])=>[label,dockChartNumeric(value),value]);
+ const valid=values.filter(([,v])=>v!==null);
+ if(!valid.length){host.append(node('p','No chartable evidence.'));return;}
+ const lo=Math.min(0,...valid.map(([,v])=>v)),hi=Math.max(0,...valid.map(([,v])=>v));
+ const magnitude=Math.max(Math.abs(lo),Math.abs(hi),1e-100);
+ const span=hi/magnitude-lo/magnitude||1, W=480,H=170,L=48,R=465,T=10,B=140;
+ const step=(R-L)/values.length,y=v=>B-(B-T)*(v/magnitude-lo/magnitude)/span,base=y(0);
+ const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg'),bars=[];
+ svg.setAttribute('viewBox',`0 0 ${W} ${H}`);svg.setAttribute('role','img');
+ svg.setAttribute('aria-label',title+' · '+unit);svg.classList.add('dock-curve');
+ const draw=(tag,attrs,label)=>{const el=document.createElementNS(ns,tag);for(const [key,value] of Object.entries(attrs))el.setAttribute(key,value);if(label!==undefined)el.textContent=label;svg.append(el);return el;};
+ for(const value of [...new Set([lo,0,hi])]){
+  const py=y(value);
+  draw('line',{x1:L,x2:R,y1:py,y2:py,stroke:'#64748b','stroke-opacity':'.5'});
+  draw('text',{x:1,y:py+4,fill:'currentColor','font-size':11},Number(value.toPrecision(4)).toString());
+ }
+ const [pickLabel,pick]=dockChoice('Inspect chart evidence',values.map(([label],i)=>[String(i),label]),String(values.findIndex(([,v])=>v!==null)));
+ const detail=node('p','');
+ detail.setAttribute('role','status');
+ function inspect(){
+  const i=Number(pick.value),row=values[i];if(!row)return;
+  bars.forEach((bar,j)=>bar.setAttribute('opacity',j===i?'1':'.65'));
+  detail.textContent=row[0]+': '+(row[1]===null?'Unavailable':row[2]+' '+unit);
+ }
+ values.forEach(([label,v,exact],i)=>{
+  const x=L+i*step+step/2;
+  const bar=v===null?draw('text',{x,y:B+10,'text-anchor':'middle',fill:'#94a3b8','font-size':10},'×'):
+   draw('rect',{x:x-step*.35,y:v===0?base-1:Math.min(base,y(v)),width:step*.7,height:Math.max(1,Math.abs(base-y(v))),fill:v<0?'#FF4057':'#00C8FF'});
+  const hint=document.createElementNS(ns,'title');hint.textContent=label+': '+(v===null?'Unavailable':exact+' '+unit);bar.append(hint);
+  if(values.length<=8)draw('text',{x,y:H-4,'text-anchor':'middle',fill:'currentColor','font-size':9},label);
+  bar.onclick=()=>{pick.value=String(i);inspect();};bars.push(bar);
+ });
+ pick.onchange=inspect;inspect();host.append(node('h4',title),svg,pickLabel,detail);
+}
+function dockReturnFrequency(host,d){
+ if(!d||!Array.isArray(d.bins)||!Number.isSafeInteger(d.samples)||d.samples<=0){
+  host.append(node('p','Return distribution chart unavailable: no observed returns.'));return;
+ }
+ const labels=d.bins.map(x=>x.lower===null?'< '+x.upper:x.upper===null?'≥ '+x.lower:x.lower+' to '+x.upper);
+ dockEvidenceBars(host,d.bins.map((x,i)=>[labels[i],x.frequency_pct]),'Historical return frequency · '+d.samples+' observations','%');
+}
 function dockEquation(host,l,tool){
  const members=l.members||[],keys=members.map(m=>m.exchange+':'+m.symbol);if(!keys.length){host.textContent='Select one or more authorized instruments.';return;}
  const f=dockResearchForm(host),mode=f.choice('Expression',[['linear','Signed price equation'],['ratio','Two-price ratio'],['rebased','Compare returns (base 100)']],tool==='comparative'?'rebased':'linear');

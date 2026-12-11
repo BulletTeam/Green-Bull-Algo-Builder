@@ -517,6 +517,7 @@ function labSourceControls(){
 $('labExchange').onchange=()=>{clearLab();labSourceControls();};
 $('labTimeframe').onchange=()=>{clearLab();labWindowControls();};
 function renderDistributionEvidence(host,d){
+ dockReturnFrequency(host,d);
  labTable(host,['Lower (%)','Upper (%)','Count','Frequency (%)','Wilson low (%)','Wilson high (%)'],d.bins.map(x=>[x.lower??'−∞',x.upper??'+∞',x.count,x.frequency_pct,x.wilson_low_pct,x.wilson_high_pct]));
  if(!d.calibration){host.append(node('p','Calibration unavailable for this older saved snapshot.'));return;}
  const c=d.calibration;host.append(node('p',d.uncertainty),node('h4','Chronological probability reliability'),node('p',c.method),node('p','Holdouts '+c.samples+' · Brier '+(c.brier??'Unavailable')+' · uniform baseline '+(c.uniform_brier??'Unavailable')+' · not a calibrated forecast.'));
