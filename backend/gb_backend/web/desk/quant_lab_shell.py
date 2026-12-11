@@ -357,6 +357,18 @@ PROFILE_HTML = """
 <h3>My broker account status</h3><p>Only your own saved configurations. Verify a connection only when you choose.</p>
 <button class="btn" id="quantBrokerRefresh" type="button">Refresh account status</button>
 <p id="quantBrokerStatus" role="status"></p><div id="quantBrokerRows"></div>
+<details id="quantBrokerEnroll" hidden><summary>Add my broker account</summary>
+<p>Only add an account you own. Green Bull verifies the broker identity and seals your credentials. This does not enable trading.</p>
+<form id="quantBrokerEnrollForm" autocomplete="off"><fieldset disabled>
+<label>Broker <select name="provider"><option value="upstox">Upstox</option><option value="dhan">Dhan</option>
+<option value="groww">Groww</option><option value="kotak">Kotak Neo</option></select></label>
+<label>Broker client ID or UCC <input name="subject" maxlength="128" required autocomplete="off" autocapitalize="characters"></label>
+<label><span id="quantEnrollKeyLabel">Access token</span><input type="password" name="access_token" maxlength="4096" required autocomplete="new-password"></label>
+<label id="quantEnrollTotp" hidden>TOTP secret <input type="password" name="totp_secret" maxlength="256" autocomplete="new-password" disabled></label>
+<label id="quantEnrollMobile" hidden>Registered mobile <input type="tel" name="mobile" maxlength="32" autocomplete="off" disabled></label>
+<label id="quantEnrollPin" hidden>MPIN <input type="password" inputmode="numeric" name="mpin" maxlength="16" autocomplete="new-password" disabled></label>
+<button class="btn" type="submit">Verify and add to my profile</button></fieldset></form>
+<p id="quantBrokerEnrollStatus" role="status"></p></details>
 </section><section class="card" aria-label="Saved data route"><h3>My data and execution route</h3>
 <p>Saving a route does not activate trading. Paper uses a supported saved primary data account.</p>
 <form id="quantRouteForm"><fieldset disabled>
@@ -538,6 +550,54 @@ const quantAccount=(()=>{
  const accountId=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
  const routeFields=['data_account_id','backup_account_id','execution_account_id'];
  const supported=new Set(['groww','kotak','dhan','upstox']);
+ const enroll=$('quantBrokerEnrollForm'),enrollHost=$('quantBrokerEnroll'),enrollStatus=$('quantBrokerEnrollStatus');
+ const enrollFields=enroll.querySelector('fieldset');
+ let enrollWait=null;
+ function enrollMode(){
+  const p=enroll.elements.provider.value,k=p==='kotak',g=p==='groww';
+  $('quantEnrollKeyLabel').textContent=k?'API consumer token':g?'Access token (API key if using TOTP)':'Access token';
+  for(const [host,name,visible,needed] of [
+   ['quantEnrollTotp','totp_secret',k||g,k],['quantEnrollMobile','mobile',k,k],['quantEnrollPin','mpin',k,k]]){
+   $(host).hidden=!visible;
+   const input=enroll.elements[name];input.disabled=!visible;input.required=needed;
+   if(!visible)input.value='';
+  }
+ }
+ function clearEnrollment(){
+  enrollWait?.abort();enrollWait=null;enroll.reset();enrollMode();enrollFields.disabled=true;
+  enrollHost.open=false;enrollHost.hidden=true;enrollStatus.textContent='';
+ }
+ enrollHost.addEventListener('toggle',()=>{if(!enrollHost.open&&!enrollWait){enroll.reset();enrollMode();}});
+ enroll.elements.provider.onchange=()=>{for(const name of ['access_token','totp_secret','mobile','mpin'])enroll.elements[name].value='';enrollMode();};
+ enroll.onsubmit=async e=>{
+  e.preventDefault();if(!profileActive()||enrollHost.hidden||enrollFields.disabled||enrollWait)return;
+  const uid=session.uid,n=profileRev,f=enroll.elements;
+  const data={provider:f.provider.value,subject:f.subject.value.trim().toUpperCase(),
+   access_token:f.access_token.value.trim(),totp_secret:f.totp_secret.value.trim(),
+   mobile:f.mobile.value.trim(),mpin:f.mpin.value};
+  if(!supported.has(data.provider)||!/^[A-Z0-9][A-Z0-9_.-]{0,127}$/.test(data.subject)){
+   enrollStatus.textContent='Enter your exact broker client ID.';return;
+  }
+  if(!confirm('Verify and save this account for your profile? No orders will be placed.'))return;
+  for(const name of ['access_token','totp_secret','mobile','mpin'])f[name].value='';
+  const controller=new AbortController();
+  const active=()=>profileActive()&&session.uid===uid&&profileRev===n&&enrollWait===controller;
+  enrollWait=controller;enrollFields.disabled=true;enrollStatus.textContent='Verifying broker identity…';
+  try{
+   const r=await api('/api/workspace/brokers/enroll',data,controller.signal);
+   if(!active())return;
+   if(!accountId.test(r.id??'')||r.provider!==data.provider||r.account_verified!==true||
+      r.configured!==true||r.execution_eligible!==false||r.live_orders_enabled!==false)
+    throw Error('Invalid registration receipt');
+   enrollWait=null;enroll.reset();enrollMode();enrollStatus.textContent='Broker identity verified and saved for this profile.';
+   await brokers();
+  }catch(error){if(active()){
+    const reason=error.message;
+    enrollStatus.textContent=reason==='rate_limited'?'Wait before trying again.':
+     reason==='broker_account_verification_failed'?'Broker did not verify that identity. Check your credentials.':
+     'Not confirmed. Refresh account status before retrying.';
+  }}finally{if(active()){enrollWait=null;enrollFields.disabled=false;}}
+ };
  let profileAccounts=new Map(),routeRevision=null,routeWait=null,brokerWait=null;
  const masked=x=>x.provider+(typeof x.account==='string'&&x.account.length>4?' · •••• '+x.account.slice(-4):'');
  function clearRoute(){
@@ -605,7 +665,8 @@ const quantAccount=(()=>{
  const prefsActive=()=>session&&!$('t-settings').hidden&&!document.hidden;
  const adminActive=()=>prefsActive()&&session.role==='owner'&&$('quantAdmin').open&&!$('quantAdmin').hidden;
  async function brokers(){
-  if(!profileActive())return;
+  if(!profileActive()||enrollWait)return;
+  enrollFields.disabled=true;
   clearRoute();const n=++profileRev;const status=$('quantBrokerStatus'),out=$('quantBrokerRows'),btn=$('quantBrokerRefresh');
   out.replaceChildren();status.textContent='Reading my stored account configuration…';btn.disabled=true;
   try{
@@ -615,7 +676,9 @@ const quantAccount=(()=>{
       r.items.some(x=>!accountId.test(x?.id??'')||x.live_orders_enabled!==false||typeof x.provider!=='string'||typeof x.configured!=='boolean')||
       new Set(r.items.map(x=>x.id)).size!==r.items.length)
     throw Error('Unexpected broker report scope');
-   status.textContent=r.items.length+' assigned account'+(r.items.length===1?'':'s')+' · Status only';
+   if(r.self_enrollment_available===true){enrollHost.hidden=false;enrollFields.disabled=false;enrollMode();}
+   else clearEnrollment();
+   status.textContent=r.items.length+' saved account'+(r.items.length===1?'':'s')+' · Status only';
    if(!r.items.length)out.append(node('p','No stored broker accounts for this profile.'));
    for(const x of r.items){
     profileAccounts.set(x.id,x);
@@ -755,7 +818,7 @@ const quantAccount=(()=>{
   else adminReset();
  });
  function clear(){
-  profileRev++;prefRev++;clearRoute();clearAdmin();prefs.reset();fields.disabled=true;
+  profileRev++;prefRev++;clearRoute();clearEnrollment();clearAdmin();prefs.reset();fields.disabled=true;
   $('quantAdmin').hidden=true;$('quantBrokerRefresh').disabled=false;
   for(const id of ['quantProfileName','quantProfileRole','quantBrokerStatus','quantBrokerRows','gbPopupSettingsStatus'])$(id).replaceChildren();
  }
@@ -767,7 +830,7 @@ const quantAccount=(()=>{
    $('quantProfileName').textContent=next.username;$('quantProfileRole').textContent='Role: '+next.role.replaceAll('_',' ');
    $('quantAdmin').hidden=next.role!=='owner';
   },
-  show(page){if(page==='profile')brokers();else{profileRev++;clearRoute();}
+  show(page){if(page==='profile')brokers();else{profileRev++;clearRoute();clearEnrollment();}
    if(page==='settings')readPrefs();else{prefRev++;fields.disabled=true;clearAdmin();}}
  };
 })();
@@ -790,7 +853,7 @@ const quantSession=(()=>{
   'labs/projects/read','labs/projects/save','labs/projects/history','labs/projects/revision',
   'labs/projects/chart-preferences','labs/save','labs/options/catalog','labs/options/model','labs/options/risk',
   'strategies/save','strategies/import','strategies/archive','strategies/visibility','strategies/export',
-  'strategies/review','routing','brokers/connect','holdings/save','holdings/delete','watchlist/add','watchlist/delete','trading/chart','trading/paper/preflight','trading/start','trading/paper/stop','gb-ai/popup-settings','gb-ai/popup-settings-save','labs/portfolio/import','labs/scenario','labs/scenario/board','labs/dataset','labs/financial-history',
+  'strategies/review','routing','brokers/connect','brokers/enroll','holdings/save','holdings/delete','watchlist/add','watchlist/delete','trading/chart','trading/paper/preflight','trading/start','trading/paper/stop','gb-ai/popup-settings','gb-ai/popup-settings-save','labs/portfolio/import','labs/scenario','labs/scenario/board','labs/dataset','labs/financial-history',
   'labs/equation','labs/cost','labs/execution-quality','labs/sheet','labs/sheet/snapshot',
   'labs/sheet/import','labs/sheet/xlsx/import','labs/sheet/xlsx/export',
  ]);

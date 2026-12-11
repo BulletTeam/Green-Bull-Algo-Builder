@@ -24,6 +24,7 @@ QUANT_STARTUP = '/api/workspace/quant-lab/startup'
 QUANT_MARKET = '/api/workspace/quant-lab/market-intelligence'
 QUANT_WARM = '/api/workspace/quant-lab/preload'
 QUANT_WARM_HEALTH = '/api/admin/quant-lab/preload'
+QUANT_BROKER_ENROLL = '/api/workspace/brokers/enroll'
 
 
 def quant_lab_home_watchlist(auth, token):
@@ -116,6 +117,8 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
     warm_slots=asyncio.Semaphore(2)
     warm_samples={"instrument":deque(maxlen=128),"builder":deque(maxlen=128)}
     warm_budget={}
+    enroll_slots=asyncio.Semaphore(2)
+    enroll_budget={}
     share_ready=operational and all(callable(getattr(auth, k, None))
         for k in ('profile_sharing_state', *(method for method, _ in PROFILE_COMMANDS.values())))
     notice_ready=operational and all(callable(getattr(auth, k, None))
@@ -132,6 +135,9 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
               '/api/admin/brokers/assign':('assign_broker',{'username','provider','account'}),
               '/api/workspace/brokers/token':('set_broker_token',{'id','access_token'}),
               '/api/workspace/brokers/clear':('clear_broker_token',{'id'})}
+
+    if quant_test_build and callable(getattr(auth,"enroll_my_broker",None)):
+        post_ops[QUANT_BROKER_ENROLL]=('enroll_my_broker',{'provider','subject','access_token','totp_secret','mobile','mpin'})
 
     if operational and all(hasattr(auth,method) for method in (
             'profile_sharing_status','profile_sharing_toggle','profile_sharing_search','profile_sharing_grant','profile_sharing_revoke')):
@@ -505,7 +511,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
             bound_ops=get_ops if request.method=='GET' else post_ops if request.method=='POST' else {}
             account_bound=(path in bound_ops and (
                 path in {'/api/workspace/strategies','/api/workspace/holdings','/api/workspace/watchlist','/api/workspace/brokers',
-                         '/api/workspace/routing','/api/workspace/brokers/connect',
+                         '/api/workspace/routing','/api/workspace/brokers/connect',QUANT_BROKER_ENROLL,
                          '/api/workspace/trading/runs','/api/workspace/trading/templates','/api/workspace/trading/chart',
                          '/api/workspace/trading/start','/api/workspace/trading/paper/preflight',
                          '/api/workspace/trading/paper/stop',
@@ -692,6 +698,16 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
                          or (method=='save_safety_policy' and set(body)==keys|{'max_account_gross','max_daily_loss','daily_cost_reserve','max_spread_bps'})
                          or (method=='paper_feed_probe' and keys<=set(body)<=keys|{'source_role','route_override'}))
                 if not allowed:return response({'error':'invalid_request'},400)
+                if path==QUANT_BROKER_ENROLL:
+                    if not expected:return response({'error':'profile_session_changed'},409)
+                    now=monotonic()
+                    for nid,stamp in tuple(enroll_budget.items()):
+                        if now-stamp>=45:del enroll_budget[nid]
+                    if expected in enroll_budget or len(enroll_budget)>=256 or enroll_slots.locked():
+                        return response({'error':'rate_limited'},429)
+                    enroll_budget[expected]=now
+                    async with enroll_slots:
+                        return response(await run_in_threadpool(auth.enroll_my_broker,token,body),201)
                 if path=='/api/workspace/backtest/coverage':
                     return response(await run_in_threadpool(auth.backtest_saved_strategy,token,body,coverage_only=True))
                 return response(await run_in_threadpool(getattr(auth,method),token,body))
