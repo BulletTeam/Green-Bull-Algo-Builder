@@ -373,6 +373,8 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
             post_ops['/api/workspace/trading/start']=('start_paper_template',{'source_id','strategy_id','snapshot_hash','route'})
             if hasattr(auth,'paper_primary_readiness'):
                 post_ops['/api/workspace/trading/paper/preflight']=('paper_primary_readiness',{'source_id','strategy_id','snapshot_hash'})
+            if hasattr(auth,'live_start_readiness'):
+                post_ops['/api/workspace/trading/live-preflight']=('live_start_readiness',{'source_id','strategy_id','snapshot_hash','route'})
             if hasattr(auth,'start_live_template'):
                 post_ops['/api/workspace/trading/live-start']=('start_live_template',{'source_id','strategy_id','snapshot_hash','route','confirm_live'})
     if operational and hasattr(auth,'paper_feed_probe'):
