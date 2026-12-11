@@ -26,6 +26,18 @@ import upstox
 EPOCH = dt.date(1970, 1, 1)
 
 
+
+def fetch_current_option_minutes(key, day, *, fetch=None):
+    """Exact current contract; never use an expired-contract/nearby-strike proxy."""
+    import re
+    from zoneinfo import ZoneInfo
+    if not isinstance(key,str) or not re.fullmatch(r'(?:NSE|BSE)_FO\|[^|\r\n]{1,128}',key):
+        raise ValueError("invalid current option contract key")
+    if type(day) is not dt.date or day!=dt.datetime.now(ZoneInfo("Asia/Kolkata")).date():
+        raise ValueError("current option repair day mismatch")
+    return (fetch or upstox.fetch_intraday_1m)(key,day)
+
+
 def day_index(d):
     return (d - EPOCH).days
 
@@ -126,7 +138,10 @@ def run(code, f_from=None, f_to=None):
         print("[%s] এক্সপায়ারি তালিকা আনা যায়নি" % code)
         return
     start = dt.date.fromisoformat(OPT_START)
-    xs = [x for x in xs if x >= start and (f_from is None or x >= f_from) and (f_to is None or x <= f_to)]
+    # Current-day contracts belong to the canonical intraday repair lane.
+    from zoneinfo import ZoneInfo
+    today=dt.datetime.now(ZoneInfo('Asia/Kolkata')).date()
+    xs = [x for x in xs if start <= x < today and (f_from is None or x >= f_from) and (f_to is None or x <= f_to)]
     spot = spot_days(code)
     if not spot:
         print("[%s] স্পট ডেটা নেই। আগে python downloader.py চালান।" % code)
