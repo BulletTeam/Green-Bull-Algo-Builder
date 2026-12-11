@@ -1930,23 +1930,23 @@ const quantChartTerminal=(()=>{
  const intraday=DESK_CHART_TIMEFRAMES.map(t=>[t,t===3600?'1H':t/60+'m']);
  const defaultStudies=['volume','ema','rsi','macd','dmi','bb_width'];
  const readViews=[...document.querySelectorAll('#t-mchart [data-ct-view]')];
- const intel=$('ctIntel'),device=matchMedia('(min-width: 1051px)');
+ const intel=$('ctIntel');
  const draw=[['ctCrosshair',null],['ctTrendline','trendline'],['ctHorizontal','horizontal']];
  let selection=null,frame=null,evidence=null,view='snapshot',modeAbort=null,revision=0,
-     cache=new Map(),lastChrome='',studyInstalled=false;
+     cache=new Map(),lastChrome='',studyInstalled=false,companionView='ai',vaultAbort=null,vaultChoice=null,vaultOpen=false;
  function facts(rows){
   return h('dl',{class:'ct-facts'},rows.map(([name,val])=>h('div',{},h('dt',{},name),h('dd',{},val??'Unavailable'))));
  }
  function clearChrome(){
   for(const id of ['ctSymbol','ctExchange','ctChange','ctRange'])$(id).textContent='';
   delete $('ctChange').dataset.direction;$('ctPrice').textContent='—';
-  $('ctIntelligence').replaceChildren();$('ctEvidence').replaceChildren();
+  for(const id of ['ctEvidence','ctAiContext','ctStrategyContext','ctStrategyRows','ctMinuteResearch'])$(id).replaceChildren();
  }
  function reset(){
-  ++revision;modeAbort?.abort();modeAbort=null;
+  ++revision;modeAbort?.abort();modeAbort=null;vaultAbort?.abort();vaultAbort=null;vaultChoice=null;vaultOpen=false;
   selection=null;frame=null;evidence=null;cache=new Map();lastChrome='';studyInstalled=false;state.textContent='';
   $('ctFrameSlot').append(frames);timeframe.replaceChildren();timeframe.disabled=true;
-  $('ctExpand').replaceChildren();clearChrome();updateDraw();
+  $('ctExpand').replaceChildren();intel.open=false;clearChrome();updateDraw();
  }
  function updateDraw(){
   const chart=quantInstrumentChart,active=chart?.drawMode??null;
@@ -1957,8 +1957,6 @@ const quantChartTerminal=(()=>{
   if(!mode||chart.drawMode===mode){chart.drawMode=null;chart.anchor=null;}else chart.beginDrawing(mode);
   updateDraw();chart.plot.focus();
  };
- intel.open=device.matches;
- device.addEventListener('change',e=>{intel.open=e.matches;});
  index.replaceChildren(new Option('Switch index',''),...Object.entries(GB_HOME_INDEX_NAMES).map(([key,name])=>new Option(name,key)));
  index.onchange=()=>{
   if(!Object.hasOwn(GB_HOME_INDEX_NAMES,index.value))return;
@@ -1967,10 +1965,57 @@ const quantChartTerminal=(()=>{
   openQuantChart();
  };
  $('ctResearchLink').onclick=()=>{if(selection)openQuantAnalysis(selection,'daily');};
+ $('ctAskAi').onclick=()=>{
+  if(!selection)return;
+  // The one established private copilot opens on explicit click. Never
+  // submit a prompt automatically or override screen-context preferences.
+  $('gbLauncher').click();
+ };
+ $('ctOpenStudio').onclick=()=>showQuantPage('quant-builder');
+ $('ctOpenVault').onclick=()=>showQuantPage('pre');
+ function chartCompanion(next){
+  companionView=next;
+  for(const [key,tab,panel] of [['ai','ctAiTab','ctAiPanel'],['strategy','ctStrategyTab','ctStrategyPanel']]){
+   $(tab).setAttribute('aria-pressed',String(next===key));$(panel).hidden=next!==key;
+  }
+  if(next==='strategy'&&!vaultOpen&&selection)void readChartStrategies(selection);
+ }
+ $('ctAiTab').onclick=()=>chartCompanion('ai');
+ $('ctStrategyTab').onclick=()=>chartCompanion('strategy');
+ async function readChartStrategies(instrument){
+  const ctrl=new AbortController();vaultAbort?.abort();vaultAbort=ctrl;vaultOpen=true;
+  const still=()=>vaultAbort===ctrl&&!ctrl.signal.aborted&&selection===instrument&&gbQuantPage==='mchart';
+  const host=$('ctStrategyRows');
+  host.textContent='Reading saved revisions for this chart…';
+  try{
+   const data=await api('/api/workspace/strategies',undefined,ctrl.signal);
+   if(!still())return;
+   if(!Array.isArray(data?.items))throw Error('Invalid Strategy Vault data');
+   const rows=data.items.filter(item=>item?.instrument===instrument.symbol&&typeof item.name==='string'&&
+     /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(item.strategy_id)&&
+     /^[a-f0-9]{64}$/.test(item.snapshot_hash));
+   vaultChoice=rows;
+   host.replaceChildren();
+   if(!rows.length){host.textContent='No saved revision for this instrument.';return;}
+   for(const row of rows.slice(0,6)){
+    const card=h('article',{class:'ct-strategy-row'},h('strong',{},row.name));
+    if(instrument.exchange==='INDEX'){
+     card.append(h('button',{type:'button',on:{click:()=>{
+      if(!still()||!vaultChoice?.includes(row))return;
+      showQuantPage('quant-builder');void quantBuilder.openSavedInBuilder(row);
+     }}},'Review in Studio'));
+    }
+    host.append(card);
+   }
+   if(rows.length>6||data.truncated===true)host.append(h('p',{},'Open Strategy Vault for more revisions.'));
+  }catch(_){if(still()){host.textContent='Saved revisions unavailable.';vaultOpen=false;}}
+ }
+
  function selectView(next){
   view=next;for(const b of readViews)b.setAttribute('aria-pressed',String(b.dataset.ctView===view));renderChrome(true);
  }
  for(const b of readViews)b.onclick=()=>selectView(b.dataset.ctView);
+ intel.addEventListener('toggle',()=>{if(intel.open)renderChrome(true);});
  function renderChrome(force=false){
   const chart=quantInstrumentChart;if(!selection||!chart)return;
   const b=chart.bars.at(-1),previous=chart.bars.at(-2),reply=chart.indicatorResponse;
@@ -1994,19 +2039,21 @@ const quantChartTerminal=(()=>{
   change.textContent=delta!==null?(delta>=0?'+':'')+deskChartPrice(delta)+' ('+(delta>=0?'+':'')+(100*delta/previous.c).toFixed(2)+'%)':'';
   change.dataset.direction=delta===null?'':delta<0?'down':'up';
   $('ctRange').textContent=b?'O '+deskChartPrice(b.o)+' · H '+deskChartPrice(b.h)+' · L '+deskChartPrice(b.l)+' · C '+deskChartPrice(b.c):'';
-  const exact=[['Open',b?deskChartPrice(b.o):null],['High',b?deskChartPrice(b.h):null],['Low',b?deskChartPrice(b.l):null],
-   ['Close',b?deskChartPrice(b.c):null],['Volume',b?.v??null],['Previous observed close',previous?deskChartPrice(previous.c):null]];
   const stamp=b?(typeof frame==='number'?chart.timeFormat.format(new Date(b.t))+' IST':new Date(b.t).toISOString().slice(0,10)):null;
   const name=typeof frame==='number'?intraday.find(([t])=>t===frame)?.[1]:eq.find(([t])=>t===frame)?.[1];
-  const core=$('ctIntelligence');
-  core.replaceChildren(h('h3',{},'Latest displayed bar'),facts([['Instrument',principal],['Timeframe',name??null],['Bar',stamp],
-    ['Mode',chart.replaySource?'Historical replay':'Stored observations'],...exact]),
-    h('h3',{},'Selected studies'),facts(rows.length?rows:[['Values','Waiting for matched observations']]));
-  const details=$('ctEvidence');
-  if(view==='snapshot')details.replaceChildren(facts(exact));
-  if(view==='studies')details.replaceChildren(facts(rows.length?rows:[['Indicator values','Unavailable for the current observation']]));
-  if(view==='source')details.replaceChildren(facts([['Source',evidence?.source??null],['Display observations',chart.bars.length],
-   ['Latest displayed bar',stamp],['Data status','Archived · not live'],['Session coverage',evidence?.chart_period_quality?.[frame]?.latest_elapsed_period_available===true?'Recent completed period verified':'Not certified here']]));
+  const context=principal+' · '+(name??'No timeframe')+(stamp?' · '+stamp:'')+
+     (chart.replaySource?' · Replay':' · Stored data');
+  $('ctAiContext').textContent=context;
+  $('ctStrategyContext').textContent=principal+' · Saved revisions only';
+  const exact=[['Open',b?deskChartPrice(b.o):null],['High',b?deskChartPrice(b.h):null],['Low',b?deskChartPrice(b.l):null],
+   ['Close',b?deskChartPrice(b.c):null],['Volume',b?.v??null],['Previous observed close',previous?deskChartPrice(previous.c):null]];
+  if(intel.open){
+   const details=$('ctEvidence');
+   if(view==='snapshot')details.replaceChildren(facts(exact));
+   if(view==='studies')details.replaceChildren(facts(rows.length?rows:[['Indicator values','Unavailable for the current observation']]));
+   if(view==='source')details.replaceChildren(facts([['Source',evidence?.source??null],['Display observations',chart.bars.length],
+    ['Latest displayed bar',stamp],['Data status','Archived · not live'],['Session coverage',evidence?.chart_period_quality?.[frame]?.latest_elapsed_period_available===true?'Recent completed period verified':'Not certified here']]));
+  }
   updateDraw();
  }
  function fitSession(chart){
@@ -2093,6 +2140,10 @@ const quantChartTerminal=(()=>{
   chart.count=plot.clientWidth<500?34:62;
   const exit=h('button',{type:'button',class:'ct-exit','aria-label':'Close full-screen chart',on:{click:()=>chart.expand()}},'Close full screen');
   mountTimeframes();chart.toolbar.prepend(exit,frames);$('ctExpand').append(chart.expandButton);
+  // Move the canonical chart research control and evidence, not a copy.
+  const research=$('ctMinuteResearch');research.append(chart.researchToggle,chart.layers);
+  chartCompanion(companionView);
+
   chart.onStoredViewport=bits=>{
    const report=quantInstrumentReport;
    quantPopup.viewport(!chart.replaySource&&report?.exchange===selection?.exchange&&report?.symbol===selection?.symbol?bits:null);

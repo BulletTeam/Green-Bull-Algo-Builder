@@ -130,13 +130,16 @@ class QuantLabHomeShellTests(unittest.TestCase):
 
     def test_chart_terminal_mounts_one_chart_with_archive_bound_controls(self):
         doc,_=quant_lab_preview_document()
-        for key in ("ctFrames","ctTimeframe","ctDraw","ctIntel","ctEvidence","quantChartPlot"):
+        for key in ("ctFrames","ctTimeframe","ctDraw","ctIntel","ctEvidence","quantChartPlot",
+                    "ctCompanion","ctAiTab","ctAiPanel","ctStrategyTab","ctStrategyPanel"):
             self.assertEqual(doc.count(f'id="{key}"'),1,key)
         self.assertIn("new DeskCandleChart(plot,{terminal:true})",doc)
         self.assertIn("'volume','ema','rsi','macd','dmi','bb_width'",doc)
         self.assertIn("chart.updateStoredMinutes(data)",doc)
         self.assertIn('<select id="ctTimeframe" aria-label="Chart timeframe" disabled>',doc)
         self.assertIn("chart.updateStored(data,next)",doc)
+        self.assertIn("item?.instrument===instrument.symbol",doc)
+        self.assertIn("research.append(chart.researchToggle,chart.layers)",doc)
 
     def test_native_gb_ai_reuses_only_one_floating_chat_and_authorized_context(self):
         from gb_backend.web.desk.routes import BUILDER_CHAT_HTML

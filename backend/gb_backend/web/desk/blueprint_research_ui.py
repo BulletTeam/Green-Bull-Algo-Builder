@@ -182,20 +182,38 @@ CHART_TERMINAL_HTML = """
    </div>
    <p id="quantChartStatus" role="status"></p>
   </div>
-  <details class="ct-intel" id="ctIntel">
-   <summary>Instrument Intelligence</summary>
-   <div id="ctIntelligence"></div>
-   <button id="ctResearchLink" type="button">Open instrument analysis</button>
-  </details>
+  <aside class="ct-companion" id="ctCompanion" aria-label="Chart AI and Strategy">
+   <div class="ct-companion-switch" role="group" aria-label="Chart companion views">
+    <button type="button" id="ctAiTab" aria-controls="ctAiPanel" aria-pressed="true">GB AI</button>
+    <button type="button" id="ctStrategyTab" aria-controls="ctStrategyPanel" aria-pressed="false">Strategy</button>
+   </div>
+   <div id="ctAiPanel" class="ct-companion-body">
+    <p id="ctAiContext"></p>
+    <div class="ct-companion-actions">
+     <button id="ctAskAi" type="button">Open GB AI chat</button>
+     <button id="ctResearchLink" type="button">Open instrument analysis</button>
+    </div>
+    <div id="ctMinuteResearch"></div>
+    <details class="ct-intel" id="ctIntel">
+     <summary>Chart data and indicators</summary>
+     <div class="ct-view-tools" role="group" aria-label="Chart evidence views">
+      <button type="button" data-ct-view="snapshot" aria-pressed="true">Market snapshot</button>
+      <button type="button" data-ct-view="studies" aria-pressed="false">Indicators</button>
+      <button type="button" data-ct-view="source" aria-pressed="false">Source</button>
+     </div>
+     <div id="ctEvidence"></div>
+    </details>
+   </div>
+   <div id="ctStrategyPanel" class="ct-companion-body" hidden>
+    <p id="ctStrategyContext"></p>
+    <div id="ctStrategyRows" aria-live="polite"></div>
+    <div class="ct-companion-actions">
+     <button type="button" id="ctOpenStudio">Open Strategy Studio</button>
+     <button type="button" id="ctOpenVault">Open Strategy Vault</button>
+    </div>
+   </div>
+  </aside>
  </div>
- <section class="ct-evidence" aria-label="Chart evidence">
-  <div class="ct-view-tools" role="group" aria-label="Chart evidence views">
-   <button type="button" data-ct-view="snapshot" aria-pressed="true">Market Snapshot</button>
-   <button type="button" data-ct-view="studies" aria-pressed="false">Indicator Matrix</button>
-   <button type="button" data-ct-view="source" aria-pressed="false">Source &amp; Coverage</button>
-  </div>
-  <div id="ctEvidence"></div>
- </section>
 </section>
 """
 
@@ -268,5 +286,34 @@ STYLE += """
  #t-mchart .gb-chart-expanded{inset:0!important;padding:3px}
  #t-mchart .ct-intel{margin-top:2px}
  #t-mchart .ct-evidence .ct-facts{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+"""
+
+STYLE += """
+#t-mchart .ct-grid{grid-template-columns:minmax(0,1fr) minmax(220px,23%)}
+#t-mchart .ct-companion{min-width:0;background:#0c1114;align-self:start}
+#t-mchart .ct-companion [hidden]{display:none!important}
+#t-mchart .ct-companion-switch{display:flex;gap:2px;padding:3px;border-bottom:1px solid var(--ct-grid)}
+#t-mchart .ct-companion-switch button{flex:1 1 0;background:#10171b}
+#t-mchart .ct-companion-switch button[aria-pressed=true]{background:#122b24;color:#5df2b1;border-color:#28624e}
+#t-mchart .ct-companion-body{padding:7px 8px;font-size:.75rem;color:#c4cdd4;overflow-wrap:anywhere}
+#t-mchart :is(#ctAiContext,#ctStrategyContext){margin:0 0 5px;color:#f0f5f7;font-size:.75rem}
+#t-mchart .ct-companion-actions,#t-mchart .ct-view-tools{display:flex;flex-wrap:wrap;gap:4px;margin-block:6px}
+#t-mchart .ct-companion-actions button,#t-mchart .ct-view-tools button{min-height:31px}
+#t-mchart .ct-view-tools button[aria-pressed=true]{color:#ffd482;border-color:#9e6e26;background:#322617}
+#t-mchart .ct-strategy-row{padding:6px 0;border-top:1px solid var(--ct-grid)}
+#t-mchart .ct-strategy-row strong{display:block;margin-bottom:4px}
+#t-mchart #ctMinuteResearch .gb-chart-layers{margin-block:4px;padding:5px 0;background:transparent;border:0;font-size:.72rem}
+#t-mchart #ctMinuteResearch>.gb-chart-layers[hidden]{display:none!important}
+#t-mchart .ct-intel{padding:0;border-top:1px solid var(--ct-grid);font-size:.71rem}
+#t-mchart .ct-intel>summary{padding:6px 0;font-size:.72rem}
+#t-mchart .ct-intel button{margin-top:0}
+#t-mchart .ct-intel .ct-facts dt{max-width:62%}
+@media(max-width:1050px){
+ #t-mchart .ct-grid{grid-template-columns:minmax(0,1fr)}
+ #t-mchart .ct-companion{margin-top:2px}
+}
+@media(max-width:700px){
+ #t-mchart .ct-companion-switch button,#t-mchart .ct-companion-actions button{min-height:40px}
 }
 """
