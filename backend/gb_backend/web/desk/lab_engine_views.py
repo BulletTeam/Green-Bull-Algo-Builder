@@ -112,6 +112,17 @@ function renderFusionEvidence(host,f){
  if(f.method)host.append(node('p',f.method));
  labTable(host,['Independent engine','Evidence state'],Object.entries(f.engine_states||{}));
  if(f.historical_outcomes)labTable(host,['Observed Genesis outcome','Count'],Object.entries(f.historical_outcomes));
+ const joint=f.joint_observations;
+ if(joint)engineDetails(host,'Matched-bar relationships',part=>{
+  if(joint.method)part.append(node('p',joint.method));
+  engineScalars(part,{version:joint.version,timeframe:joint.timeframe,first_day:joint.first_day,last_day:joint.last_day,
+   observations:joint.observations,relative_volume_observations:joint.relative_volume_observations,
+   financial_relationship_state:joint.financial_relationship_state});
+  labTable(part,['Measure A','Measure B','Matched pairs','Pearson r','State'],joint.relationships.map(r=>[r.left,r.right,r.pairs,r.correlation??'Unavailable',r.state]));
+  labTable(part,['Calendar bucket','Relative volume','Count','Up','Down','Flat','Mean return %','Mean range %','State'],
+   joint.conditions.map(r=>[r.bucket,r.relative_volume_state,r.count,r.positive,r.negative,r.zero,r.mean_return_pct,r.mean_range_pct,r.state]));
+ });
+
 }
 function monitorEvidenceState(monitor,item){
  if(!monitor||!item)return 'not_checked';

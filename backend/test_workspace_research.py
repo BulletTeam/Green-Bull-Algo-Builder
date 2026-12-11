@@ -17,6 +17,30 @@ def history(count):
 
 
 class WorkspaceResearchTests(unittest.TestCase):
+    def test_joint_observation_fusion_matches_and_excludes_missing_volume(self):
+        source=history(60)
+        for i,row in enumerate(source['bars']):
+            up=i%2==0
+            row.update(open='100',close='102' if up else '99',
+                       high='104' if up else '101',low='98',
+                       volume='30' if up else '10')
+        source['bars'][25]['volume']=None
+        result=analyze(source,'daily',60,today=TODAY)['fusion']['joint_observations']
+        self.assertEqual(result['version'],'joint_observations_v1')
+        self.assertEqual(result['observations'],60)
+        self.assertEqual(result['relative_volume_observations'],19)
+        pairs={(r['left'],r['right']):r for r in result['relationships']}
+        self.assertEqual(pairs['return_pct','relative_volume']['pairs'],19)
+        self.assertEqual(pairs['return_pct','relative_volume']['correlation'],'1.0000')
+        self.assertEqual(pairs['return_pct','range_pct']['pairs'],60)
+        self.assertEqual(sum(r['count'] for r in result['conditions']),19)
+        self.assertEqual(result['financial_relationship_state'],
+                         'not_aligned_to_bar_level_publication_evidence')
+        short=analyze(source,'daily',20,today=TODAY)['fusion']['joint_observations']
+        self.assertEqual(short['relative_volume_observations'],0)
+        self.assertEqual(short['conditions'],[])
+        self.assertIsNone(short['relationships'][0]['correlation'])
+
     def test_prior_range_and_independent_inputs(self):
         source=history(120)
         source['bars'][-1].update(high='500',close='400')
