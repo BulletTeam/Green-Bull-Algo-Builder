@@ -468,9 +468,9 @@ def _quant_scanner(browser, origin, alice, bob):
         expect(p.locator("#quantMarketOutput")).to_contain_text("NSE equity breadth")
         assert bob.request.get(market_path,headers={"X-GB-Principal":alice_uid}).status==409
         assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
-        with p.expect_response(lambda r:r.url==origin+"/api/workspace/quant-lab/startup") as renewed:
+        with p.expect_response(lambda r:r.url==origin+"/api/workspace/watchlist") as renewed:
             _open_quant_page(p,"Home")
-        assert renewed.value.ok and any(x["symbol"]==ticker for x in renewed.value.json()["home"]["watchlist"]["items"])
+        assert renewed.value.ok and any(x["symbol"]==ticker for x in renewed.value.json()["items"])
         expect(p.locator("#t-home")).to_contain_text(ticker)
         with p.expect_response(lambda r:r.url==origin+"/api/workspace/watchlist") as revisited:
             _open_quant_page(p,"Portfolio")
@@ -598,13 +598,13 @@ def _quant_scanner(browser, origin, alice, bob):
         expect(p.locator("#quantInstrumentTitle")).to_have_text("FIXTUREB")
         research_path=origin+"/api/workspace/research"
         _open_quant_page(p,"Chart")
-        expect(p.locator("#quantChartStatus")).to_contain_text("displayed observations")
+        expect(p.locator("#quantChartStatus")).to_contain_text("loaded observations")
         terminal_data=origin+"/api/workspace/labs/data"
         before_chart_reads=requests.count(terminal_data)
         p.evaluate("window.gbChartBeforeReturn=quantInstrumentChart")
         _open_quant_page(p,"Home")
         _open_quant_page(p,"Chart")
-        expect(p.locator("#quantChartStatus")).to_contain_text("displayed observations")
+        expect(p.locator("#quantChartStatus")).to_contain_text("loaded observations")
         assert p.evaluate("window.gbChartBeforeReturn===quantInstrumentChart")
         assert requests.count(terminal_data)==before_chart_reads
         p.locator("#gbQuickTabs").get_by_role("button",name="FIXTUREB",exact=True).click()

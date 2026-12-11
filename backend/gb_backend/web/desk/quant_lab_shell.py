@@ -148,7 +148,33 @@ function quantDashboardBreadth(b){
 }
 let gbDashboard=null;
 function resetQuantDashboard(){
- gbDashboard?.request?.abort();gbDashboard=null;
+ gbDashboard?.request?.abort();gbDashboard?.watchRequest?.abort();gbDashboard=null;
+}
+function quantHomeWatch(watch){
+ return h('section',{class:'qd-panel qd-watch'},
+  h('div',{class:'qd-panel-head'},h('h3',{},'ওয়াচলিস্ট'),h('small',{},'PERSONAL')),
+  ...(watch.state==='unavailable'?[h('p',{class:'qd-muted'},'ওয়াচলিস্ট পড়া যায়নি')]:
+   watch.items.length?watch.items.map(i=>h('div',{class:'qd-row'},quantInstrumentLink(i),h('small',{},i.exchange))):
+   [h('p',{class:'qd-muted'},'ওয়াচলিস্ট খালি')]));
+}
+async function refreshQuantHomeWatch(){
+ const view=gbDashboard;
+ if(!view||!quantHomeDirty||view.watchRequest||quantSession.account()!==view.snapshot.uid)return;
+ const controller=new AbortController();view.watchRequest=controller;quantHomeDirty=false;
+ const active=()=>view===gbDashboard&&view.watchRequest===controller&&quantSession.account()===view.snapshot.uid;
+ try{
+  const res=await quantSession.request('/api/workspace/watchlist',undefined,controller.signal);
+  if(!active())return;
+  if(!Array.isArray(res?.items)||res.items.length>100)throw Error('Unexpected watchlist');
+  const items=res.items.slice(0,8);
+  if(!items.every(item=>quantValidInstrument(item)&&item.exchange!=='INDEX'))throw Error('Invalid watchlist item');
+  const watch={state:'available',items};
+  view.snapshot.watch=watch;
+  const node=quantHomeWatch(watch);
+  view.watch.replaceWith(node);view.watch=node;
+ }catch(_){
+  if(active())quantHomeDirty=true;
+ }finally{if(active())view.watchRequest=null;}
 }
 function renderQuantHome(root,snapshot){
  resetQuantDashboard();
@@ -168,11 +194,7 @@ function renderQuantHome(root,snapshot){
   if(quantSession.account()!==snapshot.uid)return;
   openQuantAnalysis({exchange:'INDEX',symbol:selected.value},'daily');
  }}},'Index analysis');
- const watch=h('section',{class:'qd-panel qd-watch'},
-  h('div',{class:'qd-panel-head'},h('h3',{},'ওয়াচলিস্ট'),h('small',{},'PERSONAL')),
-  ...(snapshot.watch.state==='unavailable'?[h('p',{class:'qd-muted'},'ওয়াচলিস্ট পড়া যায়নি')]:
-   snapshot.watch.items.length?snapshot.watch.items.map(i=>h('div',{class:'qd-row'},quantInstrumentLink(i),h('small',{},i.exchange))):
-   [h('p',{class:'qd-muted'},'ওয়াচলিস্ট খালি')]));
+ const watch=quantHomeWatch(snapshot.watch);
  const chart=h('section',{class:'qd-panel qd-main'},h('div',{class:'qd-panel-head'},
    h('div',{},h('small',{class:'qd-kicker'},'MARKET CHART'),h('h3',{},'Index movement')),
    h('div',{class:'qd-chart-tools'},selected,open)),body,coverage);
@@ -183,7 +205,7 @@ function renderQuantHome(root,snapshot){
    h('span',{class:'qd-source'},'Archive · not live')),
    quotes,h('div',{class:'qd-layout'},chart,h('aside',{class:'qd-rail'},watch,market)));
  root.replaceChildren(dash);
- const view={snapshot,coverage,selected,body,breadth,traces:null,request:null,loaded:false,selectedByUser:false};
+ const view={snapshot,coverage,selected,body,breadth,watch,traces:null,request:null,watchRequest:null,loaded:false,selectedByUser:false};
  gbDashboard=view;
  selected.onchange=()=>{view.selectedByUser=true;updateQuantDashboardPlot(view);};
 }
@@ -327,11 +349,13 @@ const quantPaper=(()=>{
  const request=quantSession.request;
  const controls=$('quantPaperControls'),prepare=$('quantPaperPrepare'),start=$('quantPaperStart'),paperStatus=$('quantPaperStatus');
  let account=null,generation=0,selection=0,reviewRevision=0,templates=[],chart=null;
+ let listRead=null,checkpointRead=null;
  let prepared=null,warmup=false,capacity=null,reviewed=null,preparing=null,mutation=null,paperMessage=null;
  const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
  const hash=/^[a-f0-9]{64}$/;
  function clearEvidence(){
-  selection++;chart?.dispose();chart=null;$('quantRunEvidence').hidden=true;
+  selection++;checkpointRead?.controller.abort();checkpointRead=null;
+  chart?.dispose();chart=null;$('quantRunEvidence').hidden=true;
   for(const key of ['quantRunEvidenceStatus','quantRunChart','quantRunMarks'])$(key).replaceChildren();
  }
  function ui(){
@@ -345,7 +369,8 @@ const quantPaper=(()=>{
   preparing?.abort();preparing=null;prepared=null;reviewed=null;paperStatus.textContent='';ui();
  }
  function clear(){
-  generation++;reviewRevision++;clearEvidence();templates=[];warmup=false;capacity=null;discardPreparation();
+  generation++;reviewRevision++;listRead?.abort();listRead=null;
+  clearEvidence();templates=[];warmup=false;capacity=null;discardPreparation();
   list.replaceChildren();detail.replaceChildren();
   pick.replaceChildren(new Option('Select a saved strategy',''));review.disabled=true;status.replaceChildren();
   $('quantRunRefresh').disabled=false;
@@ -370,10 +395,12 @@ const quantPaper=(()=>{
   if(r.markers_truncated===true)host.append(node('p','Display limited to a bounded number of markers.'));
  }
  async function checkpoint(item){
+  if(checkpointRead?.runId===item.run_id)return;
   clearEvidence();const rev=selection, gen=generation,out=$('quantRunEvidenceStatus');
+  const controller=new AbortController();checkpointRead={controller,runId:item.run_id};
   $('quantRunEvidence').hidden=false;out.textContent='Reading the stored run checkpoint…';
   try{
-   const r=await request('/api/workspace/trading/chart',{run_id:item.run_id});
+   const r=await request('/api/workspace/trading/chart',{run_id:item.run_id},controller.signal);
    if(rev!==selection||gen!==generation)return;
    if(r.run_id!==item.run_id||r.instrument!==item.instrument||r.execution_mode!==item.execution_mode||
       r.live_orders_enabled!==false||r.execution_eligible!==false||!Array.isArray(r.markers)||r.markers.length>400)
@@ -395,14 +422,15 @@ const quantPaper=(()=>{
     out.textContent='Live checkpoint '+r.version+' · '+e.state+' · Existing evidence only; no broker was contacted';
    }
    presentMarks(r);
-  }catch(e){if(rev===selection&&gen===generation)out.textContent='Stored run unavailable: '+e.message;}
+  }catch(e){if(rev===selection&&gen===generation&&!controller.signal.aborted)out.textContent='Stored run unavailable: '+e.message;}
+  finally{if(checkpointRead?.controller===controller)checkpointRead=null;}
  }
  async function refresh(preselected=null,noticeRun=null){
   if(!account)return;
-  clear();const gen=generation,kind=mode.value;
+  clear();const gen=generation,kind=mode.value,controller=new AbortController();listRead=controller;
   $('quantRunRefresh').disabled=true;status.textContent='Reading saved records…';
   try{
-   const [runs,saved]=await Promise.all([request('/api/workspace/trading/runs'),request('/api/workspace/trading/templates')]);
+   const [runs,saved]=await Promise.all([request('/api/workspace/trading/runs',undefined,controller.signal),request('/api/workspace/trading/templates',undefined,controller.signal)]);
    if(gen!==generation)return;
    if(runs.live_orders_enabled!==false||saved.live_orders_enabled!==false||
        !Array.isArray(runs.items)||runs.items.length>100||!Array.isArray(saved.items))
@@ -446,8 +474,8 @@ const quantPaper=(()=>{
    }
    if(noticeRun){const selected=rows.find(item=>item.run_id===noticeRun);
     if(selected)checkpoint(selected);else status.textContent='This saved run is not available in your current account and report.';}
-  }catch(e){if(gen===generation)status.textContent='Stored runs unavailable: '+e.message;}
-  finally{if(gen===generation)$('quantRunRefresh').disabled=false;}
+  }catch(e){if(gen===generation&&!controller.signal.aborted){controller.abort();status.textContent='Stored runs unavailable: '+e.message;}}
+  finally{if(listRead===controller){listRead=null;$('quantRunRefresh').disabled=false;}}
  }
  pick.onchange=()=>{reviewRevision++;paperMessage=null;discardPreparation();detail.replaceChildren();review.disabled=!pick.value;};
  review.onclick=async()=>{
@@ -1350,7 +1378,7 @@ const quantWarm=(()=>{
 const quantResearch=(()=>{
  const $=id=>document.getElementById(id),node=(tag,t)=>h(tag,{},t);
  let epoch=0,principal=null;
- const scanRowActions=[['Research',r=>openQuantAnalysis(r,'daily')]];
+ const scanRowActions=[['Research',r=>openQuantAnalysis(r,scanPage?.timeframe==='weekly'?'weekly':'daily')]];
  const api=quantSession.request,researchChart=renderResearchCloseChart;
  const researchViewActive=()=>!$('t-quant-analysis').hidden;
  const dockOptionArchiveOnly=true,dockOptionArchiveAllowed=()=>quantSession.role()==='owner';
@@ -1362,6 +1390,9 @@ const quantResearch=(()=>{
     "for(const v of scanColumns.map(k=>r[k]))tr.insertCell().textContent=v??'Unavailable';",
     "for(const k of scanColumns){const td=tr.insertCell();"
     "if(k==='symbol')td.append(quantInstrumentLink(r));else td.textContent=r[k]??'Unavailable';}",
+).replace(
+    "cell.append(scanButton(label,()=>action(r)));",
+    "cell.append(scanButton((scanPage.cutoff_day||scanPage.criteria?.as_of)?'Latest Research':label,()=>action(r)));",
 ) + r"""
 
  let fundRevision=0,fundAbort=null;
@@ -1572,7 +1603,7 @@ const quantNavigation=(()=>{
   else if(page==='scan')showQuantPage(page,gbQuantPage!=='scan');
   else if(page==='stock')openQuantInstrument(quantSelectedInstrument);
   else if(page==='home'){
-   showQuantPage(page);if(quantHomeDirty)bootQuantShell();
+   showQuantPage(page);if(quantHomeDirty)void refreshQuantHomeWatch();
   }else showQuantPage(page);
   if(fromDrawer&&enabled)menu.focus({preventScroll:true});
  }
@@ -1805,6 +1836,11 @@ const quantMarket=(()=>{
     node('b',last?Number(last.close).toLocaleString('en-IN',{maximumFractionDigits:4}):'—'),
     node('small',last?'Upstox archive · '+last.at.slice(0,16).replace('T',' ')+' IST':'No stored observations'),
     ...(within.length>1?[miniSpark(within.map(x=>Number(x.close))),node('small','Last '+within.length+' contiguous observed minutes')]:[])));
+  }
+  // Instrument Home should open the latest already verified archive quote.
+  if(quantIndexSnapshot)for(const [key,last] of snapshots){
+   const known=quantIndexSnapshot.get(key);
+   if(last&&(!known||last.at>=known.at))quantIndexSnapshot.set(key,last);
   }
   return grid;
  }
@@ -2260,6 +2296,15 @@ const quantChartTerminal=(()=>{
  intel.addEventListener('toggle',()=>{if(intel.open)renderChrome(true);});
  function renderChrome(force=false){
   const chart=quantInstrumentChart;if(!selection||!chart)return;
+  // The retained chart can reproject a timeframe synchronously without
+  // another archive request. Derive its count from the active projection
+  // here, not from the initially fetched timeframe or the viewport width.
+  if(evidence?.source&&chart.bars.length){
+   const status=selection.exchange+' · '+selection.symbol+' · '+chart.bars.length+
+     (chart.replaySource?' replay observations':' loaded observations')+
+     ' · '+evidence.source.replaceAll('_',' ')+' · Not live';
+   if(state.textContent!==status)state.textContent=status;
+  }
   const observed=chart.inspectionTime??chart.inspectionHover;
   const selectedIndex=observed===null?-1:chart.bars.findIndex(b=>b.t===observed);
   const position=selectedIndex<0?chart.bars.length-1:selectedIndex;
@@ -2379,8 +2424,6 @@ const quantChartTerminal=(()=>{
    if(typeof next==='number'){chart.enableMinuteTimeframes(next);chart.updateStoredMinutes(data);fitSession(chart);}
    else chart.updateStored(data,next);
    if(!chart.bars.length)throw Error('No verified candles for this timeframe.');
-   state.textContent=selected.exchange+' · '+selected.symbol+' · '+chart.bars.length+
-      ' displayed observations · '+data.source.replaceAll('_',' ')+' · Not live';
    initStudies(chart);renderChrome(true);
   }catch(e){
    if(!still())return;

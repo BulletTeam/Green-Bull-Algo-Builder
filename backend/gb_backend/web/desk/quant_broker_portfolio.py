@@ -353,7 +353,7 @@ const quantBrokerPortfolio=(()=>{
   ledger.append(nav,results);work.append(ledger,evidenceRail(reports,entry));body.append(work);
   update(selectedBook);return body;
  }
- function renderReport(report,ids){
+ function validateReport(report,ids){
   const entries=report?.accounts;
   if(report?.source!=='selected_broker_observations'||report.atomic_snapshot!==false||
    report.execution_eligible!==false||report.live_orders_enabled!==false||
@@ -361,6 +361,10 @@ const quantBrokerPortfolio=(()=>{
     !x||x.account_id!==ids[i]||x.provider!==accounts.get(ids[i])?.provider||
     x.execution_eligible!==false||x.live_orders_enabled!==false||!Object.hasOwn(states,x.state)))
    throw Error('invalid_broker_report');
+  return entries;
+ }
+ function renderReport(report,ids){
+  const entries=validateReport(report,ids);
   const renderable=entries.filter(x=>x.account_identity_verified===true&&x.state!=='unavailable');
   status.textContent=report.complete===true&&renderable.length===entries.length?'Broker snapshot received.':
    renderable.length?'Partial snapshot. Unavailable values are not counted as zero.':
@@ -403,13 +407,23 @@ const quantBrokerPortfolio=(()=>{
   showStatus('Reading holdings and other reports from your connected brokers…');
   try{
    const report=await quantSession.request('/api/workspace/brokers/portfolio',{account_ids:ids},r.signal);
-   if(!active(principal,r)||targetIds().join()!==ids.join()||!canRender())return;
+   if(!active(principal,r)||!canRender())return;
+   const sameSelection=targetIds().join()===ids.join();
    const limited=report?.source==='selected_broker_observations'&&report.execution_eligible===false&&report.live_orders_enabled===false&&
     report.atomic_snapshot===false&&Array.isArray(report.accounts)&&report.accounts.length===ids.length&&
     report.accounts.every((x,i)=>x?.account_id===ids[i]&&x.provider===accounts.get(ids[i])?.provider&&
      x.execution_eligible===false&&x.live_orders_enabled===false&&x.state==='unavailable'&&x.reason==='rate_limited');
    if(limited&&renderCache(true)){
     showStatus('Broker is limiting reads. Showing the last verified snapshot.');return;
+   }
+   validateReport(report,ids);
+   if(!sameSelection){
+    // A selection made during a read never sees rows for another account.
+    // Reuse the completed scope only when it covers the new selection.
+    if(report.accounts.some(x=>x.account_identity_verified===true&&x.state!=='unavailable'))
+     cached={at:Date.now(),ids,report};
+    if(!renderCache(true))showStatus('No snapshot for this selection yet. Refresh after the broker read cooldown.');
+    return;
    }
    renderReport(report,ids);
    if(report.accounts.some(x=>x.account_identity_verified===true&&x.state!=='unavailable')){
@@ -461,11 +475,11 @@ const quantBrokerPortfolio=(()=>{
   if(!r.signal.aborted&&canRender()&&canRead)void fetchReports();
  }
  select.onchange=()=>{
-  controller?.abort();controller=null;selected=select.value;out.replaceChildren();
-  fetchButton.disabled=!canRead||!targetIds().length;
+  selected=select.value;out.replaceChildren();
+  fetchButton.disabled=!!controller||!canRead||!targetIds().length;
   if(!renderCache(true)){
-   status.textContent='Switching broker account…';
-   void fetchReports();
+   status.textContent=controller?'Waiting for the current broker read…':'Switching broker account…';
+   if(!controller)void fetchReports();
   }
  };
  connect.onclick=()=>showQuantPage('profile');

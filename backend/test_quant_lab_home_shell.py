@@ -67,6 +67,26 @@ class QuantLabHomeShellTests(unittest.TestCase):
             checked=subprocess.run(["node","--check"],input=script,text=True,capture_output=True,timeout=15)
             self.assertEqual(checked.returncode,0,checked.stderr)
 
+    @unittest.skipUnless(shutil.which("node"),"Node required for Screener bridge")
+    def test_scan_research_preserves_timeframe_and_labels_latest_research(self):
+        doc,_=quant_lab_preview_document()
+        actions="const scanRowActions="+doc.split("const scanRowActions=",1)[1].split(";",1)[0]+";"
+        script=actions+r"""
+const assert=require('node:assert/strict');
+let scanPage;
+let args;
+const openQuantAnalysis=(...value)=>{args=value;};
+const instrument={exchange:'NSE',symbol:'FIXTURE'};
+for(const timeframe of ['daily','weekly']){
+ scanPage={timeframe};
+ scanRowActions[0][1](instrument);
+ assert.deepEqual(args,[instrument,timeframe]);
+}
+"""
+        run=subprocess.run(["node"],input=script,text=True,capture_output=True,timeout=15)
+        self.assertEqual(run.returncode,0,run.stderr)
+        self.assertIn("(scanPage.cutoff_day||scanPage.criteria?.as_of)?'Latest Research':label",doc)
+
     def test_reuses_distinct_existing_research_views_without_provider_fetch(self):
         doc,_=quant_lab_preview_document()
         self.assertIn(INSTRUMENT_ANALYSIS_HTML,doc)
@@ -299,6 +319,18 @@ assert.throws(()=>planLibraryLegCopy(current,bad),/quantity/);
         self.assertIn("These outcomes are not AI prediction accuracy.",doc)
         self.assertIn("This account’s saved outcome summary is unavailable.",doc)
         self.assertIn("'quantAdminReports','quantAdminScore','quantAdminUsers'",doc)
+
+    def test_execution_read_lifecycle_is_abortable_without_aborting_mutations(self):
+        doc,_=quant_lab_preview_document()
+        paper=doc.split("const quantPaper=(()=>{",1)[1].split("const quantAccount",1)[0]
+        for read in ("listRead?.abort()", "checkpointRead?.controller.abort()",
+                     "checkpointRead?.runId===item.run_id",
+                     "trading/runs',undefined,controller.signal",
+                     "trading/templates',undefined,controller.signal",
+                     "trading/chart',{run_id:item.run_id},controller.signal"):
+            self.assertIn(read,paper)
+        self.assertIn("request('/api/workspace/trading/start',{...scope(staged.item),route:staged.route})",paper)
+        self.assertIn("request('/api/workspace/trading/paper/stop',{run_id:item.run_id})",paper)
 
     def test_portfolio_uses_existing_manual_records_and_watchlist(self):
         from gb_backend.web.desk.markup import PORTFOLIO_HEADER, PORTFOLIO_MANUAL
