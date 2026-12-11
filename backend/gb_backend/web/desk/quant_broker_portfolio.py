@@ -1,7 +1,7 @@
 """Read-only broker snapshot within Quant Lab Portfolio."""
 HTML = """<header class="qbp-hero">
 <div class="qbp-brand"><span class="qbp-kicker">GREEN BULL &nbsp;/&nbsp; CAPITAL</span>
-<h2>Portfolio</h2><p>Connected accounts · Holdings, orders and funds</p></div>
+<h2>Portfolio</h2><p>Custody, positions and broker balances</p></div>
 <button id="qbpAnalysisLink" class="btn qbp-analysis" type="button">Portfolio Analytics <span aria-hidden="true">↗︎</span></button>
 </header>
 <div id="qbpSourceSwitch" role="group" aria-label="Portfolio data source">
@@ -18,33 +18,33 @@ HTML = """<header class="qbp-hero">
 
 STYLE = """
 #t-pf{--cap-bg:#0c1218;--cap-deep:#090f15;--cap-panel:#111a23;--cap-border:#263642;--cap-muted:#a4b5c4;--cap-ink:#edf4fa;--cap-green:#5de8b2;min-width:0;color:var(--cap-ink)}
-#t-pf .qbp-hero{position:relative;isolation:isolate;display:flex;justify-content:space-between;align-items:center;gap:1rem;padding:1.3rem 1.5rem;margin:.1rem 0 .6rem;background:linear-gradient(112deg,#12222a,#0d1c24 59%,#10302d);border:1px solid #2e494d;border-radius:13px;overflow:hidden}
-#t-pf .qbp-hero::after{position:absolute;z-index:-1;inset:0 0 0 42%;content:"";opacity:.38;background:repeating-linear-gradient(0deg,transparent 0 23px,#3a7066 24px,transparent 25px),repeating-linear-gradient(90deg,transparent 0 23px,#3a7066 24px,transparent 25px);mask-image:linear-gradient(90deg,transparent 10%,#000)}
-#t-pf .qbp-hero h2{font-size:clamp(1.72rem,3.3vw,2.55rem);line-height:1.12;letter-spacing:-.035em;margin:.24rem 0}
+#t-pf .qbp-hero{position:relative;isolation:isolate;display:flex;justify-content:space-between;align-items:center;gap:1rem;padding:.7rem 1rem;margin:.1rem 0 .46rem;background:linear-gradient(100deg,#121c24 10%,#0f2023);border:1px solid #30424a;border-radius:13px;overflow:hidden}
+#t-pf .qbp-hero::after{position:absolute;z-index:-1;inset:auto 0 0 0;height:2px;content:"";background:linear-gradient(90deg,#54cf9f,#29474d 67%,transparent)}
+#t-pf .qbp-hero h2{font-size:clamp(1.43rem,2.4vw,2rem);line-height:1.12;letter-spacing:-.035em;margin:.24rem 0}
 #t-pf .qbp-hero p{color:#b9cbd6;margin:.4rem 0 0;font-size:.89rem}
 #t-pf .qbp-kicker{color:#8ed7c3;font:650 .69rem/1.2 system-ui,sans-serif;letter-spacing:.14em}
 #t-pf .qbp-analysis{background:#102324;border-color:#3f6760;color:#cbf2e5;min-height:44px;white-space:nowrap;margin:0}
 #t-pf .qbp-analysis span{margin-left:.25rem;color:var(--cap-green)}
 #t-pf #quantPortfolioNotice:empty{display:none}
-#qbpSourceSwitch{display:flex;gap:.35rem;flex-wrap:wrap;margin:.6rem 0 1rem}
+#qbpSourceSwitch{display:flex;gap:.35rem;flex-wrap:wrap;margin:.35rem 0 .48rem}
 #t-pf #qbpSourceSwitch .btn{min-height:44px;margin:0;border-radius:7px;background:#101a21;border-color:var(--cap-border);color:var(--cap-muted)}
 #t-pf #qbpSourceSwitch .btn[aria-pressed=true]{background:#14362e;border-color:#399374;color:#c8f8e6}
 :is(#quantBrokerPortfolio,#quantManualPortfolio)[hidden],#quantBrokerPortfolio [hidden]{display:none!important}
 #quantBrokerPortfolio{min-width:0;color:var(--cap-ink)}
 #quantBrokerPortfolio :is(button,select){min-height:44px}
-#quantBrokerPortfolio .qbp-head{display:flex;align-items:end;justify-content:space-between;gap:.8rem;flex-wrap:wrap;margin:0 0 .65rem}
+#quantBrokerPortfolio .qbp-head{display:flex;align-items:center;justify-content:space-between;gap:.8rem;flex-wrap:wrap;margin:0 0 .4rem}
 #quantBrokerPortfolio .qbp-head h3{margin:0;font-size:1.25rem;line-height:1.15}
 #quantBrokerPortfolio .qbp-actions{display:flex;gap:.5rem;align-items:center;flex-wrap:wrap}
 #quantBrokerPortfolio .qbp-actions :is(select,.btn){margin:0;background:#142029;border:1px solid #364957;color:#e0edf4;max-width:100%;border-radius:8px}
 #quantBrokerPortfolio .qbp-actions .btn span{color:var(--cap-green)}
-#quantBrokerPortfolio .qbp-statusline{display:flex;align-items:center;gap:.55rem;margin:0 0 .8rem;padding:.47rem .75rem;border:1px solid var(--cap-border);border-radius:8px;background:var(--cap-deep);min-height:2.55rem}
+#quantBrokerPortfolio .qbp-statusline{display:flex;align-items:center;gap:.55rem;margin:0 0 .5rem;padding:.32rem .62rem;border:1px solid var(--cap-border);border-radius:8px;background:var(--cap-deep);min-height:2.55rem}
 #qbpStatus{color:#b3c4cf;font-size:.79rem;line-height:1.35;margin:0;flex:1}
 #quantBrokerPortfolio .qbp-dot{width:6px;height:6px;border-radius:50%;background:#66ccb2;flex:none}
 #quantBrokerPortfolio .qbp-safe{color:#9ab6c6;font:650 .62rem/1.3 system-ui;letter-spacing:.09em;white-space:nowrap}
 #quantBrokerPortfolio .qbp-visually-hidden{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 #qbpOutput{display:grid;gap:.85rem;min-width:0}
 #qbpOutput .qbp-account{min-width:0;background:var(--cap-bg);border:1px solid var(--cap-border);border-radius:11px;overflow:hidden}
-#qbpOutput .qbp-account-head{display:flex;align-items:center;gap:.65rem;padding:.85rem 1rem;border-bottom:1px solid var(--cap-border);background:#14202a}
+#qbpOutput .qbp-account-head{display:flex;align-items:center;gap:.55rem;padding:.53rem .75rem;border-bottom:1px solid var(--cap-border);background:#14202a}
 #qbpOutput .qbp-id-icon{display:grid;place-items:center;width:2.2rem;height:2.2rem;flex:none;border-radius:7px;border:1px solid #345260;background:#203640;color:#abdbc8;font:720 .8rem system-ui}
 #qbpOutput .qbp-account-id{flex:1;min-width:0}
 #qbpOutput h4{font-size:.99rem;line-height:1.22;margin:0;color:var(--cap-ink);overflow-wrap:anywhere}
@@ -52,7 +52,7 @@ STYLE = """
 #qbpOutput .qbp-badge{flex:none;padding:.22rem .43rem;border-radius:5px;border:1px solid #5b492f;background:#2a2119;color:#ffce85;white-space:nowrap;font-size:.69rem}
 #qbpOutput .qbp-badge.good{border-color:#315a4d;background:#15312a;color:#98e5c5}
 #qbpOutput .qbp-metrics{display:grid;grid-template-columns:1.35fr 1fr 1fr 1fr;background:var(--cap-border);gap:1px;border-bottom:1px solid var(--cap-border)}
-#qbpOutput .qbp-metric{background:#111a23;padding:.95rem 1rem;min-width:0}
+#qbpOutput .qbp-metric{background:#111a23;padding:.64rem .75rem;min-width:0}
 #qbpOutput .qbp-metric:first-child{background:linear-gradient(115deg,#142a2e,#14202a)}
 #qbpOutput .qbp-metric span{display:block;color:#b0c1ce;font-size:.75rem}
 #qbpOutput .qbp-metric strong{display:block;color:#f4f8fa;font-size:clamp(1.02rem,1.9vw,1.5rem);font-variant-numeric:tabular-nums;line-height:1.17;margin:.35rem 0 .27rem;overflow-wrap:anywhere}
@@ -62,36 +62,70 @@ STYLE = """
 #qbpOutput .qbp-books button{flex:none;background:transparent;border:1px solid transparent;border-radius:6px;color:#b7c7d3;padding:.34rem .66rem;font:600 .8rem system-ui;cursor:pointer}
 #qbpOutput .qbp-books button[aria-pressed=true]{color:#c0f6de;border-color:#38594e;background:#1a322d}
 #qbpOutput .qbp-report{min-width:0}
-#qbpOutput .qbp-report-title{display:flex;justify-content:space-between;align-items:center;gap:.55rem;padding:.74rem 1rem;font-size:.83rem;color:#d6e8f3;background:#101922;font-weight:650}
-#qbpOutput .qbp-report-title span:last-child{color:var(--cap-muted);font-size:.72rem;font-weight:500;text-align:right}
+#qbpOutput .qbp-report-title{display:flex;justify-content:space-between;align-items:center;gap:.55rem;padding:.35rem .66rem;font-size:.83rem;color:#d6e8f3;background:#101922;font-weight:650}
+#qbpOutput .qbp-report-title > span:nth-child(2){color:var(--cap-muted);font-size:.72rem;font-weight:500;text-align:right}
 #qbpOutput .qbp-table-wrap{overflow:auto;max-width:100%}
 #qbpOutput table{border-collapse:collapse;width:100%;font-size:.82rem;text-align:left;font-variant-numeric:tabular-nums}
-#qbpOutput :is(td,th){padding:.66rem 1rem;border-bottom:1px solid #233240;white-space:nowrap;line-height:1.28}
+#qbpOutput :is(td,th){padding:.32rem .62rem;border-bottom:1px solid #233240;white-space:nowrap;line-height:1.28}
 #qbpOutput th{background:#0e171f;color:#a8bfce;font-size:.72rem;font-weight:650}
 #qbpOutput :is(th,td).qbp-num{text-align:right}
 #qbpOutput tbody tr:nth-child(even){background:#101a22}
 #qbpOutput tbody tr:hover{background:#182b34}
 #qbpOutput tbody tr:last-child td{border-bottom:0}
-#qbpOutput .qbp-instrument{background:none;border:0;padding:0;color:#aee8db;text-align:left;font:inherit;cursor:pointer;text-decoration:underline;text-underline-offset:.19em}
+#qbpOutput .qbp-instrument{min-height:32px;background:none;border:0;padding:0;color:#aee8db;text-align:left;font:inherit;cursor:pointer;text-decoration:underline;text-underline-offset:.19em}
 #qbpOutput td:first-child{color:#ebf8ff;font-weight:650}
 #qbpOutput :is(.qbp-positive,.qbp-negative){font-weight:650}
 #qbpOutput .qbp-positive{color:#6fe8ba}#qbpOutput .qbp-negative{color:#ff9099}
 #qbpOutput .qbp-empty{margin:0;padding:.8rem 1rem;color:#aabac6;font-size:.82rem;line-height:1.45}
+#qbpOutput .qbp-workgrid{display:grid;grid-template-columns:minmax(0,1fr) minmax(15rem,26%);min-width:0}
+#qbpOutput .qbp-ledger,#qbpOutput .qbp-sidebar{min-width:0}
+#qbpOutput .qbp-sidebar{border-left:1px solid var(--cap-border);background:#101a23}
+#qbpOutput .qbp-side-box{border-bottom:1px solid var(--cap-border);padding:.64rem .74rem}
+#qbpOutput .qbp-side-title{display:block;margin:0 0 .49rem;font-size:.76rem;color:#d2e7ee;font-weight:700}
+#qbpOutput .qbp-side-rows{margin:0}
+#qbpOutput .qbp-side-row{display:flex;justify-content:space-between;align-items:baseline;gap:.55rem;padding:.32rem 0;border-top:1px solid #283b48;color:#a6bac9;font-size:.73rem}
+#qbpOutput .qbp-side-row dd{margin:0;flex:none;max-width:60%;color:#dfeef4;font-variant-numeric:tabular-nums;text-align:right}
+#qbpOutput .qbp-side-row .good{color:#8adbbd}#qbpOutput .qbp-side-row .partial{color:#f1c27d}
+#qbpOutput .qbp-side-note{display:block;color:#9eb2c0;font-size:.68rem;line-height:1.35}
+#qbpOutput .qbp-searchline{display:flex;align-items:center;justify-content:space-between;gap:.6rem;justify-self:end;padding:0;min-width:0}
+#qbpOutput .qbp-report-title:has(.qbp-searchline){display:grid;grid-template-columns:auto minmax(0,1fr) auto}
+#qbpOutput .qbp-report-title:has(.qbp-searchline) > span:nth-child(2){text-align:left}
+#qbpOutput .qbp-searchline input{min-width:0;width:12rem;max-width:100%;min-height:35px;font:inherit;font-size:.77rem;padding:.32rem .5rem;color:var(--cap-ink);background:#0b141b;border:1px solid #3a515e;border-radius:6px}
+#qbpOutput .qbp-searchline output{font-size:.72rem;color:#a7b9c6;text-align:right;font-variant-numeric:tabular-nums}
+#qbpOutput th button{border:0;background:none;color:inherit;padding:0;font:inherit;min-height:30px;cursor:pointer}
+#qbpOutput th button:hover{color:#b5f2db}#qbpOutput th[aria-sort] button{color:#9de9ca}
+#qbpOutput .qbp-table-wrap{max-height:28rem}
+#qbpOutput th{position:sticky;top:0;z-index:1}
+@media(max-width:1000px){#qbpOutput .qbp-workgrid{grid-template-columns:minmax(0,1fr) minmax(12rem,27%)}}
 @media(max-width:680px){
+ #qbpOutput .qbp-workgrid{display:block}
+ #qbpOutput .qbp-sidebar{border-left:0;border-top:1px solid var(--cap-border);display:grid;grid-template-columns:1fr 1fr}
+ #qbpOutput .qbp-side-box:last-child{border-left:1px solid var(--cap-border)}
+ #qbpOutput .qbp-side-box{padding:.58rem .6rem}
+ #qbpOutput .qbp-side-row{font-size:.68rem}
+ #qbpOutput .qbp-searchline input{min-height:44px;width:100%}
+ #qbpOutput .qbp-report-title:has(.qbp-searchline){grid-template-columns:auto minmax(0,1fr);gap:.35rem}
+ #qbpOutput .qbp-report-title:has(.qbp-searchline) > span:nth-child(2),#qbpOutput .qbp-searchline output{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+ #qbpOutput .qbp-searchline{width:100%}
+ #qbpOutput .qbp-instrument{min-height:44px}
+ #qbpOutput thead th:first-child{z-index:2}
+
  #t-pf .qbp-hero{padding:.72rem .68rem;gap:.4rem;align-items:center}
  #t-pf .qbp-hero h2{margin:.14rem 0}
  #t-pf #qbpSourceSwitch{margin:.45rem 0 .55rem}
  #quantBrokerPortfolio .qbp-head h3{font-size:.95rem}
  #quantBrokerPortfolio .qbp-statusline{margin-bottom:.5rem}
- #t-pf .qbp-hero p{font-size:.74rem;line-height:1.28}
+ #t-pf .qbp-hero p{display:none}
  #t-pf .qbp-analysis{font-size:.72rem;padding-inline:.4rem;white-space:nowrap;font-size:.67rem}
- #quantBrokerPortfolio .qbp-head{display:grid;align-items:start}
+ #quantBrokerPortfolio .qbp-head{display:block}
+ #quantBrokerPortfolio .qbp-head h3{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
  #quantBrokerPortfolio .qbp-actions{display:grid;grid-template-columns:minmax(0,1fr) auto}
  #quantBrokerPortfolio .qbp-actions label select{width:100%}
  #quantBrokerPortfolio .qbp-actions .btn{padding-inline:.45rem;font-size:.75rem}
  #qbpOutput .qbp-account-head{padding:.63rem .65rem}
  #qbpOutput .qbp-metrics{grid-template-columns:1fr 1fr}
- #qbpOutput .qbp-metric{padding:.69rem .65rem}
+ #qbpOutput .qbp-metric{padding:.42rem .59rem}
+ #qbpOutput .qbp-metric small{line-height:1.22}
  #qbpOutput .qbp-books{padding:.3rem .36rem}
  #qbpOutput .qbp-report-title{padding:.63rem .65rem}
  #qbpOutput :is(td,th){padding:.58rem .6rem}
@@ -175,27 +209,89 @@ const quantBrokerPortfolio=(()=>{
   button.onclick=()=>{if(owner&&surface==='pf'&&view==='broker'&&isVisible())void openQuantInstrument(item);};
   return button;
  }
- function brokerTable(rows,columns,title,holdings=false){
+ function brokerTable(rows,columns,title,holdings=false,controls=null){
   const table=node('table',''),head=node('thead',''),hr=node('tr',''),body=node('tbody',''),wrap=element('div','','qbp-table-wrap');
+  const panel=element('div'),filter=element('input'),label=element('output'),tools=element('div','','qbp-searchline'),headers=new Map();
+  const identifiers=['symbol','tradingsymbol','trading_symbol','exchange','segment'];
+  const searchable=holdings&&columns.some(key=>identifiers.includes(key));
+  let orderKey=null,orderDir=1;
   table.setAttribute('aria-label',title);wrap.tabIndex=0;wrap.setAttribute('role','region');wrap.setAttribute('aria-label',title+' table');
   for(const k of columns){
-   const th=element('th',prices[k],textFields.has(k)?'':'qbp-num');th.scope='col';hr.append(th);
+   const th=element('th','',textFields.has(k)?'':'qbp-num');th.scope='col';headers.set(k,th);
+   if(holdings){
+    const sort=node('button',prices[k]);sort.type='button';sort.setAttribute('aria-label','Sort by '+prices[k]);
+    sort.onclick=()=>{orderDir=orderKey===k?-orderDir:(textFields.has(k)?1:-1);orderKey=k;paint();};
+    th.append(sort);
+   }else th.textContent=prices[k];
+   hr.append(th);
   }
-  head.append(hr);
-  for(const row of rows){
-   const tr=node('tr','');
-   for(const k of columns){
-    const value=row&&Object.hasOwn(row,k)?row[k]:null,n=amount(value), signed=['pnl','realised_pnl','unrealised_pnl'].includes(k);
-    const text=textFields.has(k)?display(value):
-     n===null?null:cashFields.has(k)?(signed&&n>0?'+':'')+currency.format(n):quantityFields.has(k)?quantity.format(n):null;
-    const td=element('td',text??'—',textFields.has(k)?'':'qbp-num');
-    const instrument=holdings?holdingsInstrument(row,k,text):null;
-    if(instrument)td.replaceChildren(instrument);
-    if(signed&&n)td.classList.add(n>0?'qbp-positive':'qbp-negative');tr.append(td);
+  head.append(hr);table.append(head,body);wrap.append(table);
+  if(searchable){
+   filter.type='search';filter.placeholder='Find symbol or market';filter.maxLength=64;
+   filter.setAttribute('aria-label','Find holdings');filter.oninput=()=>paint();tools.append(filter,label);(controls??panel).append(tools);
+  }
+  panel.append(wrap);
+  function paint(){
+   const needle=filter.value.trim().toUpperCase();
+   const filtered=needle?rows.filter(r=>r&&identifiers.some(key=>(display(r[key])??'').toUpperCase().includes(needle))):rows;
+   const normalized=(r,k)=>textFields.has(k)?display(r?.[k]):amount(r?.[k]);
+   const view=orderKey?[...filtered].sort((a,b)=>{
+    const x=normalized(a,orderKey),y=normalized(b,orderKey);
+    if(x===null||y===null)return x===null?(y===null?0:1):-1;
+    return orderDir*(typeof x==='string'?x.localeCompare(y,'en-IN'):x-y);
+   }):filtered;
+   for(const [key,th] of headers){
+    if(key===orderKey)th.setAttribute('aria-sort',orderDir===1?'ascending':'descending');else th.removeAttribute('aria-sort');
+    if(holdings)th.firstElementChild.textContent=prices[key]+(key===orderKey?(orderDir===1?' ↑':' ↓'):'');
    }
-   body.append(tr);
+   label.textContent=filtered.length+' of '+rows.length+' rows';
+   body.replaceChildren();
+   if(!view.length){const tr=node('tr',''),none=node('td','No holdings match the filter.');none.colSpan=columns.length;tr.append(none);body.append(tr);}
+   for(const row of view){
+    const tr=node('tr','');
+    for(const k of columns){
+     const value=row&&Object.hasOwn(row,k)?row[k]:null,n=amount(value),signed=['pnl','realised_pnl','unrealised_pnl'].includes(k);
+     const text=textFields.has(k)?display(value):
+      n===null?null:cashFields.has(k)?(signed&&n>0?'+':'')+currency.format(n):quantityFields.has(k)?quantity.format(n):null;
+     const td=element('td',text??'—',textFields.has(k)?'':'qbp-num');
+     const instrument=holdings?holdingsInstrument(row,k,text):null;
+     if(instrument)td.replaceChildren(instrument);
+     if(signed&&n)td.classList.add(n>0?'qbp-positive':'qbp-negative');tr.append(td);
+    }
+    body.append(tr);
+   }
   }
-  table.append(head,body);wrap.append(table);return wrap;
+  paint();return panel;
+ }
+ function panelNames(name){
+  return Object.keys(books).filter(k=>name==='funds'?k==='limits'||k==='margin':k===name||k.startsWith(name+'_'));
+ }
+ function sideSection(title){
+  const section=element('section','','qbp-side-box'),rows=element('dl','','qbp-side-rows');
+  section.append(element('h5',title,'qbp-side-title'),rows);return {section,rows};
+ }
+ function sideRow(rows,name,value,tone=''){
+  const row=element('div','','qbp-side-row');row.append(node('dt',name),element('dd',value,tone));rows.append(row);
+ }
+ function evidenceRail(reports,entry){
+  const rail=element('aside','','qbp-sidebar');rail.setAttribute('aria-label','Account report coverage and balances');
+  const coverage=sideSection('Snapshot coverage'),balances=sideSection('Reported balances');
+  for(const [name,title] of Object.entries(panels)){
+   const parts=panelNames(name).filter(k=>Object.hasOwn(reports,k)).map(k=>reports[k]);
+   const relevant=parts.filter(b=>b?.state!=='not_applicable');
+   const good=relevant.length>0&&relevant.every(b=>b?.state==='reported'&&b.complete===true);
+   const partial=relevant.some(b=>b?.state==='reported'||b?.state==='partial')&&!good;
+   const counts=relevant.map(bookCount);
+   const count=good&&counts.every(n=>n!==null)?counts.reduce((x,y)=>x+y,0):null;
+   sideRow(coverage.rows,title,good?(count===null?'Reported':quantity.format(count)+' reported'):
+    partial?'Partial':parts.length&&!relevant.length?'N/A':'Unavailable',good?'good':partial?'partial':'');
+  }
+  const limits=reports.limits?.state==='reported'&&reports.limits.complete===true?reports.limits.data:null;
+  const funding=entry.provider==='kotak'&&limits?[['MarginUsed','Margin used'],['CollateralValue','Collateral']].filter(([key])=>amount(limits[key])!==null):[];
+  for(const [key,title] of funding)sideRow(balances.rows,title,currency.format(amount(limits[key])));
+  balances.section.append(element('p',funding.length?'Broker balances from this snapshot. Not added to holdings.':
+   'No comparable balances reported. See Funds for source-specific fields.','qbp-side-note'));
+  rail.append(coverage.section,balances.section);return rail;
  }
  function renderBook(name,title,book){
   const box=element('section','','qbp-report'),kind=Object.hasOwn(states,book?.state)?book.state:'unavailable';
@@ -208,7 +304,7 @@ const quantBrokerPortfolio=(()=>{
   const fields=FIELDS[name==='margin'?'limits':name.split('_')[0]];
   const rows=Array.isArray(book.data)?book.data.slice(0,200):book.data&&typeof book.data==='object'?[book.data]:[];
   const columns=computeColumns(fields,rows);
-  if(columns.length)box.append(brokerTable(rows,columns,title,name==='holdings'));
+  if(columns.length)box.append(brokerTable(rows,columns,title,name==='holdings',head));
   else box.append(element('p',kind==='reported'&&Array.isArray(book.data)&&book.data.length===0?'No rows reported.':'No usable fields in this report.','qbp-empty'));
   return box;
  }
@@ -246,14 +342,16 @@ const quantBrokerPortfolio=(()=>{
    bookView.set(entry.account_id,name);
    for(const btn of nav.children)btn.setAttribute('aria-pressed',String(btn.dataset.book===name));
    results.replaceChildren();
-   const keys=Object.keys(books).filter(k=>name==='funds'?k==='limits'||k==='margin':k===name||k.startsWith(name+'_'));
+   const keys=panelNames(name);
    for(const key of keys)if(Object.hasOwn(reports,key))results.append(renderBook(key,books[key],reports[key]));
    if(!results.hasChildNodes())results.append(renderBook(name,panels[name],null));
   }
   for(const [key,label] of Object.entries(panels)){
    const button=node('button',label);button.type='button';button.dataset.book=key;button.onclick=()=>update(key);nav.append(button);
   }
-  body.append(nav,results);update(selectedBook);return body;
+  const work=element('div','','qbp-workgrid'),ledger=element('div','','qbp-ledger');
+  ledger.append(nav,results);work.append(ledger,evidenceRail(reports,entry));body.append(work);
+  update(selectedBook);return body;
  }
  function renderReport(report,ids){
   const entries=report?.accounts;
