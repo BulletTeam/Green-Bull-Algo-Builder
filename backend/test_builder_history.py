@@ -50,6 +50,48 @@ class BuilderHistoryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             h.quant_lab_spot_inventory(SimpleNamespace(service="writer"),now=clock)
 
+    def test_market_breadth_uses_exact_source_dates_and_does_not_count_missing_as_flat(self):
+        from contextlib import nullcontext
+        from datetime import datetime, timezone
+        from decimal import Decimal
+        from types import SimpleNamespace
+        from unittest.mock import Mock,patch
+        from gb_backend.database.reference_plans import session_row
+        url="https://www.nseindia.com/market-data/holiday-calendar"
+        dates=("2026-01-05","2026-01-06")
+        clock=datetime(2026,1,7,5,tzinfo=timezone.utc)
+        calendar={("NSE_EQ",d):dict(session_row("NSE_EQ",d,"open",url,[("09:15","15:30",url)]),
+            source_review=dict(fetched_at="2026-01-03T01:00:00+00:00",valid_from=dates[0],valid_through=dates[1]))
+            for d in dates}
+        c=Mock()
+        p=SimpleNamespace(service="reader",transaction=lambda:nullcontext(c))
+        cohort=Mock();cohort.scalar_one.return_value=date(2026,1,6)
+        values=Mock();values.mappings.return_value.all.return_value=[
+            dict(symbol="UP",previous=Decimal("10"),latest=Decimal("12")),
+            dict(symbol="DOWN",previous=Decimal("10"),latest=Decimal("8")),
+            dict(symbol="FLAT",previous=Decimal("10"),latest=Decimal("10")),
+            dict(symbol="MISSING",previous=None,latest=Decimal("10"))]
+        with patch.object(h,"quant_lab_spot_inventory",return_value=[]), \
+                patch("gb_backend.database.market_inspector.calendar_rows",return_value=calendar) as dates_read, \
+                patch.object(h,"q",side_effect=[cohort,values]) as reads:
+            out=h.quant_market_intelligence(p,now=clock)
+        b=out["breadth"]
+        self.assertEqual(b["state"],"observed_sample")
+        self.assertEqual([b[k] for k in ("catalog_count","matched","advancing","declining","unchanged","missing")],[4,3,1,1,1,1])
+        self.assertEqual(b["leaders"],[dict(symbol="UP",change_pct="20.0000")])
+        self.assertEqual(b["laggards"],[dict(symbol="DOWN",change_pct="-20.0000")])
+        self.assertFalse(out["live"])
+        query=reads.call_args.args[1]
+        self.assertIn("provider='yahoo'",query)
+        self.assertIn("o.observed_at<=:stamp",query)
+        self.assertEqual(reads.call_args.kwargs["prior"],date(2026,1,5))
+        self.assertEqual(dates_read.call_args.args[2],"2026-01-06")
+        with patch.object(h,"quant_lab_spot_inventory",return_value=[]), \
+                patch("gb_backend.database.market_inspector.calendar_rows",return_value={}), \
+                patch.object(h,"q") as reads:
+            self.assertEqual(h.quant_market_intelligence(p,now=clock)["breadth"]["state"],"calendar_unavailable")
+            reads.assert_not_called()
+
     def test_scope_requires_exact_sources_and_completed_bounded_window(self):
         self.assertEqual(h.request_scope(BASE,today=TODAY)[0],BASE)
         for changes in (dict(instrument="FAKE"),dict(option_archive="dhan"),

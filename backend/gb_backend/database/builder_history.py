@@ -75,6 +75,91 @@ def quant_lab_spot_inventory(pool, *, now=None):
     return out
 
 
+def quant_market_intelligence(pool, *, now=None):
+    """Read dated Upstox index prices and exact-date NSE archive breadth.
+
+    This is not a full exchange census, a total return series, or a real-time
+    feed. The catalog describes the comparison cohort, not historical index
+    membership. No provider, user download, writes, or order routes.
+    """
+    if pool.service != "reader":
+        raise ValueError("market reader required")
+    stamp=now or datetime.now(IST)
+    if stamp.tzinfo is None or stamp.utcoffset() is None:
+        raise ValueError("an aware clock is required")
+    today=stamp.astimezone(IST).date()
+    from gb_backend.market_data.chart_sessions import reviewed_calendar_day
+    from .market_inspector import calendar_rows
+    # Existing indexed spot helper closes incomplete minutes without loading
+    # the entire archive. The equity cohort below has a separate snapshot.
+    result=dict(spot=quant_lab_spot_inventory(pool,now=stamp),
+                live=False,execution_eligible=False,snapshot_atomic=False,
+                breadth=dict(state="calendar_unavailable",prior=None,day=None,cohort_day=None,
+                    catalog_count=None,matched=None,advancing=None,declining=None,unchanged=None,
+                    missing=None,leaders=[],laggards=[]))
+    b=result["breadth"]
+    with pool.transaction() as c:
+        c.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        c.exec_driver_sql("SET LOCAL statement_timeout='4500ms'")
+        calendar=calendar_rows(c,(today-timedelta(days=21)).isoformat(),(today-timedelta(days=1)).isoformat())
+        sessions=[]
+        for segment,day in sorted(calendar,reverse=True):
+            if segment!="NSE_EQ" or not today-timedelta(days=21)<=date.fromisoformat(day)<today:
+                continue
+            row=reviewed_calendar_day(calendar,segment,day)
+            if row["status"]=="open" and row["source_review"] is not None:
+                sessions.append(row["trade_day"])
+                if len(sessions)==2:break
+        if len(sessions)!=2:return result
+        day,prior=sessions
+        b.update(day=day,prior=prior,state="catalog_unavailable")
+        # Require one dated NSE catalog snapshot with explicit common-share
+        # series, never fill cohort members from a different snapshot day.
+        cohort=q(c,"""SELECT max(u.observed_day) FROM gb_market.universe_observations u
+          JOIN gb_market.instruments i USING(instrument_id)
+          WHERE i.exchange='NSE' AND u.series='EQ' AND u.observed_day BETWEEN :oldest AND :today
+          """,oldest=today-timedelta(days=45),today=today).scalar_one()
+        if cohort is None:return result
+        b["cohort_day"]=cohort.isoformat()
+        rows=q(c,"""WITH cohort AS (
+            SELECT u.instrument_id,u.symbol FROM gb_market.universe_observations u
+            JOIN gb_market.instruments i USING(instrument_id)
+            WHERE u.observed_day=:cohort AND i.exchange='NSE' AND i.isin IS NOT NULL
+             AND u.active AND u.series='EQ' ORDER BY u.instrument_id LIMIT 5001
+          ) SELECT u.symbol,latest_row.close AS latest,prior_row.close AS previous
+          FROM cohort u LEFT JOIN LATERAL (
+            SELECT close FROM gb_market.daily_observations o
+            WHERE o.instrument_id=u.instrument_id AND o.provider='yahoo' AND o.trade_day=:day
+              AND o.observed_at<=:stamp ORDER BY o.observed_at DESC LIMIT 1
+          ) latest_row ON true LEFT JOIN LATERAL (
+            SELECT close FROM gb_market.daily_observations o
+            WHERE o.instrument_id=u.instrument_id AND o.provider='yahoo' AND o.trade_day=:prior
+              AND o.observed_at<=:stamp ORDER BY o.observed_at DESC LIMIT 1
+          ) prior_row ON true""",cohort=cohort,day=date.fromisoformat(day),prior=date.fromisoformat(prior),
+          stamp=stamp).mappings().all()
+    if len(rows)>5000:
+        b["state"]="scope_exceeds_limit"
+        return result
+    if not rows:return result
+    matches=[]
+    for row in rows:
+        start,end=row["previous"],row["latest"]
+        if not isinstance(start,Decimal) or not isinstance(end,Decimal) or not all(x.is_finite() and x>0 for x in (start,end)):
+            continue
+        # Classify the sign before display rounding; a tiny advance is not
+        # an unchanged instrument. Use the stored close; no return-basis normalization.
+        matches.append(((end-start)/start*100,row["symbol"]))
+    positive=sorted((x for x in matches if x[0]>0),key=lambda x:(-x[0],x[1]))
+    negative=sorted((x for x in matches if x[0]<0),key=lambda x:(x[0],x[1]))
+    def display(items):
+        return [dict(symbol=symbol,change_pct=format(value,".4f")) for value,symbol in items[:8]]
+    b.update(state="observed_sample" if matches else "no_matching_closes",
+        catalog_count=len(rows),matched=len(matches),advancing=len(positive),declining=len(negative),
+        unchanged=len(matches)-len(positive)-len(negative),missing=len(rows)-len(matches),
+        leaders=display(positive),laggards=display(negative))
+    return result
+
+
 def request_scope(body,*,today=None):
     if not isinstance(body,dict) or set(body)!={"instrument","first","last","spot_source","option_archive"}:
         raise ValueError("invalid historical dataset scope")
