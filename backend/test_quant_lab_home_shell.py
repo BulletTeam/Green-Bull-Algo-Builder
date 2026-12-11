@@ -107,7 +107,14 @@ class QuantLabHomeShellTests(unittest.TestCase):
     def test_native_gb_ai_reuses_only_one_floating_chat_and_authorized_context(self):
         from gb_backend.web.desk.routes import BUILDER_CHAT_HTML
         doc,_=quant_lab_preview_document()
-        self.assertIn('<div id="quantCopilot" hidden>'+BUILDER_CHAT_HTML,doc)
+        from gb_backend.web.desk_gb_ai import GB_POPUP_PREVIEW_HTML
+        self.assertIn('<div id="quantCopilot" hidden>'+GB_POPUP_PREVIEW_HTML+BUILDER_CHAT_HTML,doc)
+        for key in ("gbPopupAlert","gbAlertSee","gbAlertChat","gbAlertIgnore","quantPopupEvidence"):
+            self.assertEqual(doc.count(f'id="{key}"'),1,key)
+        self.assertIn("quantPopup.viewport(quantInstrumentChart?.replaySource?null:bits)",doc)
+        self.assertIn("gbStoredChartRsiDivergence(report,context,view,now)",doc)
+        self.assertIn("!hush&&prefs.screen_context&&prefs.analysis",doc)
+        self.assertIn("quantPopup.stop(true)",doc)
         for key in ("t-sai","quantNavAI","gbPanel","gbLauncher","gbForm"):
             self.assertEqual(doc.count(f'id="{key}"'),1,key)
         self.assertIn("gbChatHints?.screen_context===true?quantCopilotContext():null",doc)
