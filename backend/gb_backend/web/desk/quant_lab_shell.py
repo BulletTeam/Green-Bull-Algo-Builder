@@ -928,6 +928,7 @@ const quantAccount=(()=>{
    if(!accountId.test(r.id??'')||r.provider!==data.provider||r.account_verified!==true||
       r.configured!==true||r.execution_eligible!==false||r.live_orders_enabled!==false)
     throw Error('Invalid registration receipt');
+   quantBrokerPortfolio.invalidate();
    enrollWait=null;enroll.reset();enrollMode();enrollStep();enrollStatus.textContent='Broker identity verified and saved for this profile.';
    await brokers();
   }catch(error){if(active()){
@@ -1176,7 +1177,7 @@ const quantAccount=(()=>{
    const input=await api('/api/admin/quant-lab/preload',undefined,q.signal).catch(()=>null);
    if(q.active()&&input?.scope==='this_process_last_hour'&&input.preload_inputs_only===true&&input.live_orders_enabled===false){
     const prep=node('section','');prep.append(node('h4','Background input preparation'));
-    for(const [key,title] of [['instrument','Instrument Home and chart inputs'],['builder','Builder Library inputs']]){
+    for(const [key,title] of [['instrument','Instrument Home inputs'],['chart','Chart Terminal archive inputs'],['builder','Builder Library inputs']]){
      const group=input.groups?.[key];
      if(!group||![group.ready,group.not_ready].every(n=>Number.isInteger(n)&&n>=0&&n<=128))continue;
      if(group.ready&&Number.isFinite(group.average_ready_ms)&&group.average_ready_ms>=0)
@@ -1283,7 +1284,7 @@ const quantSession=(()=>{
 const quantWarm=(()=>{
  const cached=new Map();
  let timer=null,owner=null,generation=0;
- const name=(surface,selection)=>surface==='builder'?'builder':selection?.exchange+':'+selection?.symbol;
+ const name=(surface,selection)=>surface+':'+(surface==='builder'?'saved':selection?.exchange+':'+selection?.symbol);
  const allowed=()=>!document.hidden&&gbQuantPage==='home'&&navigator.onLine!==false&&
       !navigator.connection?.saveData&&!['slow-2g','2g'].includes(navigator.connection?.effectiveType);
  const stop=()=>{
@@ -1293,8 +1294,10 @@ const quantWarm=(()=>{
  };
  async function background(uid,seq,surface,selection){
   if(!allowed()||owner!==uid||generation!==seq||quantSession.account()!==uid)return;
-  const key=name(surface,selection),abort=new AbortController(),slot={abort,value:null,expires:0};
+  const key=name(surface,selection),abort=new AbortController();
   if(cached.has(key))return;
+  let settle;
+  const slot={abort,value:null,expires:0,pending:new Promise(resolve=>{settle=resolve;})};
   cached.set(key,slot);
   const timeout=setTimeout(()=>abort.abort(),2800);
   try{
@@ -1305,9 +1308,12 @@ const quantWarm=(()=>{
    if(surface==='instrument'&&(r.data.exchange!==selection.exchange||r.data.symbol!==selection.symbol||
       r.data.live!==false||r.data.execution_eligible!==false||r.data.source!=='stored_yahoo_daily'||
       !Array.isArray(r.data.bars)||!r.data.bars.length||!r.data.instrument?.id))return;
+   if(surface==='chart'&&(r.data.exchange!==selection.exchange||r.data.symbol!==selection.symbol||
+      r.data.live!==false||r.data.execution_eligible!==false||r.data.timeframe!=='intraday'||
+      !['upstox_spot','legacy_gb_spot'].includes(r.data.source)))return;
    slot.value=r.data;slot.expires=performance.now()+45000;
   }catch(_){/* Foreground reads still use the existing API. */}
-  finally{clearTimeout(timeout);if(!slot.value&&cached.get(key)===slot)cached.delete(key);}
+  finally{clearTimeout(timeout);settle();if(!slot.value&&cached.get(key)===slot)cached.delete(key);}
  }
  function start(snapshot){
   stop();owner=snapshot.uid;
@@ -1318,6 +1324,7 @@ const quantWarm=(()=>{
   // leaves Home before it starts, cancel rather than label that click a warm.
   timer=setTimeout(async()=>{
    timer=null;
+   if(allowed())void background(uid,seq,'chart',{exchange:'INDEX',symbol:'N50'});
    if(first)await background(uid,seq,'instrument',first);
    if(allowed())await background(uid,seq,'builder',null);
   },1000);
@@ -1330,7 +1337,14 @@ const quantWarm=(()=>{
   if(!item.value||performance.now()>item.expires){item.abort.abort();return null;}
   return item.value;
  }
- return {start,stop,take};
+ async function takeChart(selection){
+  if(!owner||quantSession.account()!==owner||document.hidden)return null;
+  const uid=owner,seq=generation,item=cached.get(name('chart',selection));
+  if(!item)return null;
+  await item.pending;
+  return owner===uid&&generation===seq?take('chart',selection):null;
+ }
+ return {start,stop,take,takeChart};
 })();
 
 const quantResearch=(()=>{
@@ -2212,7 +2226,7 @@ const quantChartTerminal=(()=>{
  $('ctStrategyTab').onclick=()=>chartCompanion('strategy');
  async function readChartStrategies(instrument){
   const ctrl=new AbortController();vaultAbort?.abort();vaultAbort=ctrl;vaultOpen=true;
-  const still=()=>vaultAbort===ctrl&&!ctrl.signal.aborted&&selection===instrument&&gbQuantPage==='mchart';
+  const still=()=>vaultAbort===ctrl&&!ctrl.signal.aborted&&selection===instrument;
   const host=$('ctStrategyRows');
   host.textContent='Reading saved revisions for this chart…';
   try{
@@ -2229,7 +2243,7 @@ const quantChartTerminal=(()=>{
     const card=h('article',{class:'ct-strategy-row'},h('strong',{},row.name));
     if(instrument.exchange==='INDEX'){
      card.append(h('button',{type:'button',on:{click:()=>{
-      if(!still()||!vaultChoice?.includes(row))return;
+      if(!still()||gbQuantPage!=='mchart'||!vaultChoice?.includes(row))return;
       showQuantPage('quant-builder');void quantBuilder.openSavedInBuilder(row);
      }}},'Review in Studio'));
     }
@@ -2332,9 +2346,9 @@ const quantChartTerminal=(()=>{
   const selected=selection,chart=quantInstrumentChart,read=++revision;
   const bucket=typeof next==='number'?'intraday':next;
   modeAbort?.abort();const signal=modeAbort=new AbortController();
-  const still=()=>read===revision&&signal===modeAbort&&gbQuantPage==='mchart'&&chart===quantInstrumentChart;
+  const still=()=>read===revision&&signal===modeAbort&&chart===quantInstrumentChart;
   if(typeof next==='number'&&typeof frame==='number'&&chart.masterMinutes&&cache.has('intraday')){
-   frame=next;timeframe.value=String(next);chart.clearInspection();chart.setTimeframe(next);fitSession(chart);renderChrome(true);initStudies(chart);return;
+   frame=next;timeframe.value=String(next);chart.clearInspection();chart.setTimeframe(next);fitSession(chart);renderChrome(true);initStudies(chart);modeAbort=null;return;
   }
   frame=next;timeframe.value=String(next);evidence=null;chart.clearData();renderChrome(true);
   state.textContent='Reading stored '+(bucket==='intraday'?'minute':bucket)+' archive…';
@@ -2342,7 +2356,9 @@ const quantChartTerminal=(()=>{
    let data=cache.get(bucket);
    if(!data){
     if(selected.exchange==='INDEX'){
-     data=await api('/api/workspace/research',{...selected,timeframe:bucket,window:bucket==='intraday'?5:120,view:'terminal'},signal.signal);
+     const warm=bucket==='intraday'?await quantWarm.takeChart(selected):null;
+     if(!still()||signal.signal.aborted)return;
+     data=warm??await api('/api/workspace/research',{...selected,timeframe:bucket,window:bucket==='intraday'?5:120,view:'terminal'},signal.signal);
     }else{
      let result;
      try{result=await api('/api/workspace/labs/data',{kind:'stock',members:[{...selected,weight:'1'}],strategy:null},signal.signal);}
@@ -2370,7 +2386,7 @@ const quantChartTerminal=(()=>{
    if(!still())return;
    state.textContent=e.message||'The archive is unavailable.';
    renderChrome(true);
-  }
+  }finally{if(still())modeAbort=null;}
  }
  function open(item){
   if(!quantSession.account()||!quantValidInstrument(item))return;
@@ -2411,16 +2427,25 @@ const quantChartTerminal=(()=>{
     quantInstrumentChart?.replaySource||!quantInstrumentChart?.bars.length)return null;
   return {exchange:selection.exchange,symbol:selection.symbol};
  }
- return {reset,open,context};
+ const matches=item=>!!(quantInstrumentChart&&selection&&item&&selection.exchange===item.exchange&&selection.symbol===item.symbol);
+ function restore(item){
+  const chart=quantInstrumentChart;
+  if(!matches(item))return false;
+  if(chart.bars.length){chart.requestViewRender();renderChrome();}
+  else if(frame!==null&&!modeAbort)void loadFrame(frame);
+  return true;
+ }
+ return {reset,open,context,restore,matches};
 })();
 
 function clearQuantChart(){
  quantPopup.viewport(null);quantChartTerminal.reset();quantInstrumentChart?.dispose();quantInstrumentChart=null;$('#quantChartPlot').replaceChildren();
 }
 function clearQuantInstrument(clearSelection=true){
- ++quantInstrumentRev;quantInstrumentReport=null;clearQuantChart();
+ ++quantInstrumentRev;quantInstrumentReport=null;
+ if(clearSelection||!quantChartTerminal.matches(quantSelectedInstrument))clearQuantChart();
  for(const id of ['quantChartOpen','quantSwingOpen','quantLongOpen','quantFundOpen'])$('#'+id).disabled=true;$('#quantInstrumentData').replaceChildren();
- $('#quantInstrumentStatus').textContent='';$('#quantChartStatus').textContent='';
+ $('#quantInstrumentStatus').textContent='';
  if(clearSelection){quantSelectedInstrument=null;$('#quantInstrumentTitle').textContent='';}
 }
 // A renderer eviction can restore only navigation chrome, not a private view.
@@ -2444,7 +2469,10 @@ function rememberedQuantPage(){
 function showQuantPage(page,loadLibrary=false,enteredWithRevision=false){
  if(!Object.hasOwn(quantPages,page))return;
  const changed=gbQuantPage!==page;
- if(gbQuantPage==='mchart'&&page!=='mchart')clearQuantChart();
+ if(gbQuantPage==='mchart'&&page!=='mchart'){
+  quantInstrumentChart?.stopLiveMotion();
+  if(quantInstrumentChart?.replayTimer!=null)quantInstrumentChart.toggleReplay();
+ }
  gbQuantPage=page;rememberQuantPage(page);
  if(changed)quantSearch.dismiss();
  for(const id of Object.keys(quantPages))$('#t-'+id).hidden=page!==id;
@@ -2654,8 +2682,9 @@ function selectQuantChartInstrument(item){
 }
 function openQuantChart(){
  const selection=quantSelectedInstrument||{exchange:'INDEX',symbol:'N50'};
- showQuantPage('mchart');clearQuantChart();
- quantChartTerminal.open(selection);
+ showQuantPage('mchart');
+ if(quantChartTerminal.restore(selection))return;
+ clearQuantChart();quantChartTerminal.open(selection);
 }
 function openQuantAnalysis(item,frame,fromTerminal=false){
  if(!quantValidInstrument(item)||!(['daily','weekly','monthly'].includes(frame)||frame==='intraday'&&item.exchange==='INDEX'))return;

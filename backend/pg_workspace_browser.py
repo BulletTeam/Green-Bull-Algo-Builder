@@ -398,6 +398,19 @@ def _quant_scanner(browser, origin, alice, bob):
         expect(search).to_have_value("FIXTURE")
         assert bookmarks==tuple(requests.count(x) for x in (brokers_url,snapshot_url,origin+"/api/workspace/quant-lab/startup"))
         p.evaluate("delete document.hidden")
+        # The reported phone path is navigation, not document visibility.
+        # The same ledger/filter is shown immediately, even after fresh TTL.
+        p.evaluate("""window.gbTimeBeforeReturn=Date.now; Date.now=()=>window.gbTimeBeforeReturn()+76000;""")
+        try:
+            p.evaluate("window.gbPortfolioLedgerBeforeReturn=document.querySelector('#qbpOutput .qbp-ledger')")
+            _open_quant_page(p,"Home")
+            _open_quant_page(p,"Portfolio")
+            expect(search).to_have_value("FIXTURE")
+            assert p.evaluate("window.gbPortfolioLedgerBeforeReturn===document.querySelector('#qbpOutput .qbp-ledger')")
+            expect(p.locator("#qbpStatus")).to_contain_text("Last verified broker snapshot")
+            assert bookmarks[:2]==tuple(requests.count(x) for x in (brokers_url,snapshot_url))
+        finally:
+            p.evaluate("Date.now=window.gbTimeBeforeReturn;delete window.gbTimeBeforeReturn")
         ledger.get_by_role("searchbox",name="Find holdings").fill("does-not-match")
         expect(ledger).to_contain_text("No holdings match the filter.")
         ledger.get_by_role("searchbox",name="Find holdings").clear()
@@ -584,6 +597,17 @@ def _quant_scanner(browser, origin, alice, bob):
         p.get_by_role("option",name=re.compile(r"FIXTUREB")).click()
         expect(p.locator("#quantInstrumentTitle")).to_have_text("FIXTUREB")
         research_path=origin+"/api/workspace/research"
+        _open_quant_page(p,"Chart")
+        expect(p.locator("#quantChartStatus")).to_contain_text("displayed observations")
+        terminal_data=origin+"/api/workspace/labs/data"
+        before_chart_reads=requests.count(terminal_data)
+        p.evaluate("window.gbChartBeforeReturn=quantInstrumentChart")
+        _open_quant_page(p,"Home")
+        _open_quant_page(p,"Chart")
+        expect(p.locator("#quantChartStatus")).to_contain_text("displayed observations")
+        assert p.evaluate("window.gbChartBeforeReturn===quantInstrumentChart")
+        assert requests.count(terminal_data)==before_chart_reads
+        p.locator("#gbQuickTabs").get_by_role("button",name="FIXTUREB",exact=True).click()
         for control,frame in (("#quantSwingOpen","daily"),("#quantLongOpen","weekly")):
             with p.expect_response(lambda r:r.url==research_path) as report:
                 p.locator(control).click()

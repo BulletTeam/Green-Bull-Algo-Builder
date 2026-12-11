@@ -174,6 +174,8 @@ class PrivateDeskStartTests(unittest.TestCase):
         instrument={"exchange":"NSE","symbol":"OWN"}
         auth.watchlist.return_value={"items":[instrument]}
         auth.strategy_library.return_value={"items":[]}
+        auth.workspace_research.return_value={"chart_minutes":[[1,101,104,100,103,80]],
+            "timeframe":"intraday","symbol":"N50","exchange":"INDEX","live":False,"execution_eligible":False}
         auth.instrument_research.return_value={**instrument,"source":"stored_yahoo_daily",
             "instrument":{"id":"fixture"},"bars":[{"day":"2026-12-10"}],"live":False,"execution_eligible":False}
         app=create_app(None,origin,auth=auth,quant_test_build=True)
@@ -190,14 +192,21 @@ class PrivateDeskStartTests(unittest.TestCase):
             self.assertEqual(c.post(writer,json={"surface":"instrument","selection":instrument},headers=headers).status_code,429)
             self.assertEqual(c.post(writer,json={"surface":"builder","selection":None},headers=headers).status_code,200)
             self.assertEqual(auth.instrument_research.call_count,1)
+            self.assertEqual(c.post(writer,json={"surface":"chart","selection":{"exchange":"INDEX","symbol":"BN"}},headers=headers).status_code,400)
+            chart={"surface":"chart","selection":{"exchange":"INDEX","symbol":"N50"}}
+            warmed=c.post(writer,json=chart,headers=headers)
+            self.assertEqual(warmed.status_code,200,warmed.text)
+            self.assertEqual(warmed.json()["outcome"],"ready")
+            self.assertEqual(c.post(writer,json=chart,headers=headers).status_code,429)
+            auth.workspace_research.assert_called_once_with("",dict(chart["selection"],timeframe="intraday",window=5,view="terminal"))
             auth.me.return_value={"uid":uid,"role":"owner"}
             summary=c.get(report,headers=headers)
             self.assertEqual(summary.status_code,200,summary.text)
             out=summary.json()
             self.assertEqual(out["scope"],"this_process_last_hour")
             self.assertTrue(out["preload_inputs_only"])
-            self.assertEqual([out["groups"][s]["ready"] for s in ("instrument","builder")],[1,1])
-            self.assertEqual([out["groups"][s]["not_ready"] for s in ("instrument","builder")],[0,0])
+            self.assertEqual([out["groups"][s]["ready"] for s in ("instrument","chart","builder")],[1,1,1])
+            self.assertEqual([out["groups"][s]["not_ready"] for s in ("instrument","chart","builder")],[0,0,0])
             self.assertNotIn(uid,summary.text)
             self.assertNotIn("OWN",summary.text)
             self.assertEqual(c.get(report,headers={**headers,"X-GB-Principal":"another"}).status_code,409)

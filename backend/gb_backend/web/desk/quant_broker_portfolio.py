@@ -177,11 +177,11 @@ const quantBrokerPortfolio=(()=>{
   book.count===book.data.length&&book.data.length<=200?book.count:null;
  function element(tag,label='',className=''){const n=node(tag,label);if(className)n.className=className;return n;}
  const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
- let owner=null,controller=null,accounts=new Map(),view='broker',canRead=false,surface=null;
+ let owner=null,controller=null,accounts=new Map(),view='broker',canRead=false,surface=null,inventoryLoaded=false,rendered=null;
  let selected='',cached=null,lastAttempt=0;const bookView=new Map();
  const broker=$('quantBrokerPortfolio'),manual=$('quantManualPortfolio'),
        brokerTab=$('qbpBrokerTab'),manualTab=$('qbpManualTab');
- const freshness=75000,minGap=35000,analyticsStatus=$('quantPfaBrokerStatus');
+ const freshness=75000,retention=60*60*1000,minGap=35000,analyticsStatus=$('quantPfaBrokerStatus');
  function showStatus(value){status.textContent=value;if(surface==='pfa')analyticsStatus.textContent=value;}
  function displayView(next){
   view=next;broker.hidden=next!=='broker';manual.hidden=next!=='manual';
@@ -193,7 +193,7 @@ const quantBrokerPortfolio=(()=>{
  const active=(principal,req)=>owner===principal&&controller===req&&!req.signal.aborted&&isVisible();
  const display=v=>typeof v==='number'&&Number.isFinite(v)?String(v):
   typeof v==='string'&&v.length>0&&v.length<=96&&!/[\x00-\x1F\x7F]/.test(v)?v:null;
- function stop(){controller?.abort();controller=null;accounts.clear();canRead=false;connect.hidden=true;select.replaceChildren();choice.hidden=true;fetchButton.disabled=true;out.replaceChildren();status.textContent='Checking saved broker accounts…';}
+ function stop(){controller?.abort();controller=null;inventoryLoaded=false;rendered=null;accounts.clear();canRead=false;connect.hidden=true;select.replaceChildren();choice.hidden=true;fetchButton.disabled=true;out.replaceChildren();status.textContent='Checking saved broker accounts…';}
  function targetIds(){return select.value&&surface!=='pfa'?[select.value]:[...accounts.keys()].slice(0,6);}
  function computeColumns(fields,rows){
   return fields.filter(k=>rows.some(r=>r&&typeof r==='object'&&Object.hasOwn(r,k)&&
@@ -374,16 +374,20 @@ const quantBrokerPortfolio=(()=>{
    else quantBrokerAnalytics.forget(owner,entry.account_id);
    if(surface==='pf')cards.push(accountView(account,entry));
   }
-  out.replaceChildren(...cards);
+  if(surface==='pf')out.replaceChildren(...cards);
  }
- function renderCache(){
-  const ids=targetIds();
-  if(!cached||Date.now()-cached.at>=freshness||!ids.length||ids.some(id=>!cached.ids.includes(id)))return false;
+ function renderCache(allowOld=false){
+  const ids=targetIds(),age=Date.now()-(cached?.at??0),key=ids.join();
+  if(!cached||age>=(allowOld?retention:freshness)||!ids.length||ids.some(id=>!cached.ids.includes(id)))return false;
   try{
-   const parts=ids.map(id=>cached.report.accounts.find(a=>a.account_id===id));
-   renderReport({...cached.report,accounts:parts,complete:parts.every(a=>a?.complete===true)},ids);
+   if(surface!=='pf'||rendered?.receipt!==cached||rendered.key!==key||!out.hasChildNodes()){
+    const parts=ids.map(id=>cached.report.accounts.find(a=>a.account_id===id));
+    renderReport({...cached.report,accounts:parts,complete:parts.every(a=>a?.complete===true)},ids);
+    if(surface==='pf')rendered={receipt:cached,key};
+   }
+   if(age>=freshness)showStatus('Last verified broker snapshot · not live. Refresh to check for changes.');
    return true;
-  }catch(_){cached=null;return false;}
+  }catch(_){cached=null;rendered=null;return false;}
  }
  async function fetchReports(force=false){
   const ids=targetIds();
@@ -404,15 +408,20 @@ const quantBrokerPortfolio=(()=>{
     report.atomic_snapshot===false&&Array.isArray(report.accounts)&&report.accounts.length===ids.length&&
     report.accounts.every((x,i)=>x?.account_id===ids[i]&&x.provider===accounts.get(ids[i])?.provider&&
      x.execution_eligible===false&&x.live_orders_enabled===false&&x.state==='unavailable'&&x.reason==='rate_limited');
-   if(limited&&renderCache()){
+   if(limited&&renderCache(true)){
     showStatus('Broker is limiting reads. Showing the last verified snapshot.');return;
    }
    renderReport(report,ids);
-   if(report.accounts.some(x=>x.account_identity_verified===true&&x.state!=='unavailable'))cached={at:Date.now(),ids,report};
-   else cached=null;
+   if(report.accounts.some(x=>x.account_identity_verified===true&&x.state!=='unavailable')){
+    cached={at:Date.now(),ids,report};
+    if(surface==='pf')rendered={receipt:cached,key:ids.join()};
+   }else{cached=null;rendered=null;}
    if(limited){connect.hidden=true;showStatus('Broker is limiting reads. Refresh manually after a short wait.');}
   }catch(_){
-   if(active(principal,r)){out.replaceChildren();for(const id of ids)quantBrokerAnalytics.forget(owner,id);showStatus('Broker reports unavailable. No balances were inferred.');}
+   if(active(principal,r)){
+    if(renderCache(true))showStatus('Broker read unavailable. Showing the last verified snapshot, not live balances.');
+    else{out.replaceChildren();rendered=null;for(const id of ids)quantBrokerAnalytics.forget(owner,id);showStatus('Broker reports unavailable. No balances were inferred.');}
+   }
   }finally{
    if(controller===r){controller=null;fetchButton.disabled=!canRead||!targetIds().length;}
   }
@@ -424,6 +433,7 @@ const quantBrokerPortfolio=(()=>{
    const list=await quantSession.request('/api/workspace/brokers',undefined,r.signal);
    if(!active(principal,r))return;
    if(!Array.isArray(list?.items)||list.items.length>100)throw Error('broker_inventory');
+   inventoryLoaded=true;
    for(const a of list.items){
     if(!a||!uuid.test(a.id??'')||!Object.hasOwn(providers,a.provider)||a.configured!==true||a.live_orders_enabled!==false||accounts.has(a.id))continue;
     const last=typeof a.account==='string'?a.account.slice(-4):'';
@@ -453,7 +463,7 @@ const quantBrokerPortfolio=(()=>{
  select.onchange=()=>{
   controller?.abort();controller=null;selected=select.value;out.replaceChildren();
   fetchButton.disabled=!canRead||!targetIds().length;
-  if(!renderCache()){
+  if(!renderCache(true)){
    status.textContent='Switching broker account…';
    void fetchReports();
   }
@@ -463,13 +473,19 @@ const quantBrokerPortfolio=(()=>{
  fetchButton.onclick=()=>void fetchReports(true);
  $('quantPfaBrokerRefresh').onclick=()=>{if(!canRead&&!controller)void inventory();else void fetchReports(true);};
  brokerTab.onclick=()=>{if(view==='broker')return;displayView('broker');if(!canRead){if(!controller)void inventory();}
-  else if(!renderCache())void fetchReports();};
- manualTab.onclick=()=>{if(view==='manual')return;displayView('manual');controller?.abort();controller=null;out.replaceChildren();};
+  else if(!renderCache(true))void fetchReports();};
+ manualTab.onclick=()=>{if(view==='manual')return;displayView('manual');controller?.abort();controller=null;};
  return {
   bind(uid){if(uid!==owner||!uid){stop();owner=uid;selected='';cached=null;lastAttempt=0;bookView.clear();displayView('broker');}},
+  invalidate(){const prior=cached;stop();cached=null;for(const id of prior?.ids??[])quantBrokerAnalytics.forget(owner,id);},
   show(page){
    const next=page==='pf'||page==='pfa'?page:null;if(next===surface)return;
-   surface=next;if(surface)void inventory();else stop();
+   controller?.abort();controller=null;
+   surface=next;
+   if(!surface||!canRender())return;
+   fetchButton.disabled=!canRead||!targetIds().length;
+   if(!inventoryLoaded)void inventory();
+   else if(!renderCache(true)&&canRead)void fetchReports();
   },
   pause(){
    const unfinished=!!controller;controller?.abort();controller=null;
@@ -477,7 +493,12 @@ const quantBrokerPortfolio=(()=>{
   },
   resume(unfinished){
    if(!owner||!isVisible()||!canRender())return;
-   if(surface==='pfa')renderCache(); // analytics hides its values when backgrounded
+   if(cached&&Date.now()-cached.at>=retention){
+    for(const id of cached.ids)quantBrokerAnalytics.forget(owner,id);
+    cached=null;rendered=null;out.replaceChildren();
+    showStatus('Previous broker snapshot expired. Use Refresh to get a new verified read.');return;
+   }
+   if(surface==='pfa'||cached&&Date.now()-cached.at>=freshness)renderCache(true);
    if(!unfinished)return; // a screenshot is not a refresh request
    if(cached&&surface==='pf'&&out.hasChildNodes()){
     showStatus('Showing the last verified snapshot. Refresh to check for changes.');return;

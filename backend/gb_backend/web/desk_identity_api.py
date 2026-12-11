@@ -116,7 +116,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
     # A bounded, anonymous in-process aggregate. Persist neither user identity
     # nor instrument in samples. The short-lived rate bucket is not reported.
     warm_slots=asyncio.Semaphore(2)
-    warm_samples={"instrument":deque(maxlen=128),"builder":deque(maxlen=128)}
+    warm_samples={k:deque(maxlen=128) for k in ("instrument","chart","builder")}
     warm_budget={}
     enroll_slots=asyncio.Semaphore(2)
     enroll_budget={}
@@ -449,7 +449,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
 
     async def warm_inputs(body,token,expected):
         surface=body.get("surface")
-        if surface not in ("instrument","builder") or set(body)!={"surface","selection"}:
+        if surface not in ("instrument","chart","builder") or set(body)!={"surface","selection"}:
             return response({"error":"invalid_request"},400)
         me=await run_in_threadpool(auth.me,token)
         if not expected or expected!=me["uid"]:
@@ -457,6 +457,9 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
         selection=body["selection"]
         if surface=="builder":
             if selection is not None:return response({"error":"invalid_request"},400)
+        elif surface=="chart":
+            if selection!={"exchange":"INDEX","symbol":"N50"}:
+                return response({"error":"invalid_request"},400)
         elif (not isinstance(selection,dict) or set(selection)!={"exchange","symbol"} or
               selection["exchange"] not in ("NSE","BSE") or not isinstance(selection["symbol"],str) or
               not re.fullmatch(r"[A-Z0-9][A-Z0-9&._-]{0,39}",selection["symbol"])):
@@ -480,6 +483,10 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
                         return response({"error":"not_found"},404)
                     data=await run_in_threadpool(auth.instrument_research,token,selection)
                     outcome="ready" if data.get("bars") and data.get("live") is False else "unavailable"
+                elif surface=="chart":
+                    data=await run_in_threadpool(auth.workspace_research,token,
+                        dict(selection,timeframe="intraday",window=5,view="terminal"))
+                    outcome="ready" if data.get("chart_minutes") and data.get("live") is False else "unavailable"
                 else:
                     data=await run_in_threadpool(auth.strategy_library,token)
                     outcome="ready" if isinstance(data.get("items"),list) else "unavailable"
