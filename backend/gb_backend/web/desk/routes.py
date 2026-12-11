@@ -255,7 +255,7 @@ load.onclick=()=>loadSavedRevision(items.get(library.value));
 instrument.onchange=()=>{if(S&&user){instrumentState();markDraftChanged();renderBuild();}};
 label.oninput=()=>markDraftChanged();
 function clearSavedActions(){
-  savedRevision=null;gbBacktestEvidence=null;actions.replaceChildren();payoffBox.replaceChildren();
+  savedRevision=null;actions.replaceChildren();payoffBox.replaceChildren();
 }
 function markDraftChanged(){
   if(S){dirty=true;clearSavedActions();}
@@ -392,13 +392,22 @@ _BUILDER_GB_AI_JS = r"""
 let gbBacktestEvidence=null,gbBuilderAsk=0,gbChatPage=null,gbChatHints=null;
 const gbDraftVisible=()=>Boolean(user&&S&&!editor.hidden&&(!managedBuilder||gbChatPage==='quant-builder'));
 const gbChatOwner=()=>managedBuilder?builderScope:user?.uid;
-const gbReportVisible=()=>Boolean(managedBuilder&&gbChatPage==='res'&&user&&S&&gbBacktestEvidence?.panel?.open);
+const gbReportVisible=()=>{
+ const r=gbBacktestEvidence;
+ return Boolean(managedBuilder&&gbChatPage==='res'&&user&&r?.gen===epoch&&r.uid===user.uid&&
+   r.panel.isConnected&&r.panel.open&&resultRow?.strategy_id===r.identity.strategy_id&&
+   resultRow.snapshot_hash===r.identity.snapshot_hash&&resultsReport.contains(r.panel));
+};
+const gbReportDraftMatches=r=>Boolean(r.draftAtReceipt!==null&&S&&savedRevision&&!dirty&&
+ savedRevision.strategy_id===r.identity.strategy_id&&savedRevision.snapshot_hash===r.identity.snapshot_hash&&
+ JSON.stringify(S)===r.draftAtReceipt);
 const gbChartContext=()=>managedBuilder&&gbChatHints?.screen_context===true?quantCopilotContext():null;
 function gbChatContextLabel(){
- const context=gbChartContext(),draft=gbDraftVisible(),text=gbChatEl('gbContext');
+ const context=gbChartContext(),draft=gbDraftVisible(),report=gbReportVisible(),text=gbChatEl('gbContext');
  text.textContent=draft?'এই Builder-এর বর্তমান ড্রাফট · '+(label.value.trim()||'নাম দেওয়া হয়নি')+' · '+INAME()
+  :report?'খোলা Backtest Results · '+resultRow.name+' · '+resultRow.snapshot_hash.slice(0,12)
   :context?'খোলা ইন্সট্রুমেন্ট · '+context.exchange+':'+context.symbol:'Selected chart context is not in use. You can type an instrument explicitly.';
- gbChatEl('gbReviewDraft').hidden=!draft;gbChatEl('gbTuneDraft').hidden=!(draft||gbReportVisible());
+ gbChatEl('gbReviewDraft').hidden=!draft;gbChatEl('gbTuneDraft').hidden=!(draft||report);
  gbChatEl('gbReadChart').hidden=!context;
 }
 
@@ -456,25 +465,34 @@ function gbReviewCurrentDraft(draft){
          issues:issues.slice(0,8),notes:notes.slice(0,6)};
 }
 function gbAcceptVisibleBacktest(identity,r,panel){
- // The report is kept in this tab only, and must match the exactly visible, unchanged revision.
- if(!user||!S||!savedRevision||dirty||!r||r.backtest_performed!==true||r.execution_eligible!==false||r.live_orders_enabled!==false||
-    savedRevision.strategy_id!==identity.strategy_id||savedRevision.snapshot_hash!==identity.snapshot_hash||
+ // Use only the report currently on the same authenticated Results screen.
+ // Reading it must not require loading or replacing the Builder draft.
+ if(!managedBuilder||gbChatPage!=='res'||!user||!panel.isConnected||!panel.open||!resultsReport.contains(panel)||
+    resultRow?.strategy_id!==identity.strategy_id||resultRow.snapshot_hash!==identity.snapshot_hash||
+    !r||r.backtest_performed!==true||r.execution_eligible!==false||r.live_orders_enabled!==false||
     r.strategy_id!==identity.strategy_id||r.snapshot_hash!==identity.snapshot_hash)return;
  const a=r.result?.stats?.all,m=r.result?.meta,d=r.dataset;
  if(!a||!m||!d||!Array.isArray(r.result.trades)||!Number.isInteger(a.n)||a.n<0||
     a.n!==r.result.trades.length||!Number.isInteger(m.days)||m.days<1||
     ![a.net,a.dd,a.win].every(Number.isFinite))return;
  const tradedDays=new Set(r.result.trades.map(t=>t.date).filter(x=>typeof x==='string')).size;
- gbBacktestEvidence={gen:epoch,uid:user.uid,panel,identity,draft:JSON.stringify(S),
+ gbChatSession();
+ const draftAtReceipt=S&&!dirty&&savedRevision?.strategy_id===identity.strategy_id&&
+    savedRevision.snapshot_hash===identity.snapshot_hash?JSON.stringify(S):null;
+ gbBacktestEvidence={gen:epoch,uid:user.uid,panel,identity,draftAtReceipt,
     n:a.n,net:a.net,dd:Math.abs(a.dd),win:a.win,days:m.days,tradedDays,
     skipped:m.skipped&&typeof m.skipped==='object'?Object.values(m.skipped).reduce((total,v)=>total+(Number.isInteger(v)&&v>0?v:0),0):0};
+ if(!gbChatPanel.hidden)gbChatContextLabel();
 }
-function gbForgetVisibleBacktest(panel){if(gbBacktestEvidence?.panel===panel)gbBacktestEvidence=null;}
+function gbForgetVisibleBacktest(panel){
+ if(gbBacktestEvidence?.panel!==panel)return;
+ gbBacktestEvidence=null;gbChatEl('gbResult').replaceChildren();
+ if(!gbChatPanel.hidden)gbChatContextLabel();
+}
 function gbTuneVisibleBacktest(){
  const r=gbBacktestEvidence;
- if(!r||r.gen!==epoch||r.uid!==user.uid||!r.panel.isConnected||!r.panel.open||
-    r.draft!==JSON.stringify(S)||dirty||savedRevision?.snapshot_hash!==r.identity.snapshot_hash)
-  return {summary:'এই ড্রাফটের মেলানো ব্যাকটেস্ট রিপোর্ট সামনে নেই। একই সেভ করা রিভিশনের ব্যাকটেস্ট চালিয়ে রিপোর্টটা খোলা রাখো।',notes:[]};
+ if(!gbReportVisible())
+  return {summary:'এই স্ক্রিনে মেলানো ব্যাকটেস্ট রিপোর্ট সামনে নেই। সেভ করা রিভিশনের Backtest Results চালিয়ে রিপোর্টটা খোলা রাখো।',notes:[]};
  const summary=r.days+' সেশনে '+r.n+'টি ট্রেড · নেট ₹'+r.net+' · ড্রডাউন ₹'+r.dd+' · জয় '+r.win+'%।';
  let note;
  if(r.skipped)note=r.skipped+'টি skip আছে। আগে কেন সেশন বাদ পড়েছে দেখো; এই রিপোর্ট থেকে সেটিং বদলানোর প্রস্তাব দিচ্ছি না।';
@@ -482,7 +500,9 @@ function gbTuneVisibleBacktest(){
  else if(r.net<=0)note='এই রিপোর্টে নেট ফল ধনাত্মক নয়। আগে বর্তমান সেটআপ রেখে এন্ট্রি উইন্ডোর একটি বিকল্প তুলনা করো; একই খরচ ধরো এবং আলাদা দিনেও পরীক্ষা করো।';
  else if(r.dd>=r.net)note='ড্রডাউন নেট ফলের সমান বা বেশি। একই নিয়ম রেখে আলাদা কপিতে একবারে শুধু lot size কমানোর প্রভাব তুলনা করো; ফিল ও খরচ অপরিবর্তিত রাখো।';
  else note='নেট ফল ধনাত্মক হলেও এই রিপোর্ট একা টিউনিং প্রমাণ করে না। একটি করে পরিবর্তন নিয়ে একই খরচে এবং আলাদা দিনের রিপোর্টে তুলনা করো।';
- return {summary,notes:[note,'কোনো সেটিং, সেভ করা স্ট্র্যাটেজি বা অর্ডার বদলানো হয়নি।']};
+ const notes=[note,'কোনো সেটিং, সেভ করা স্ট্র্যাটেজি বা অর্ডার বদলানো হয়নি।'];
+ if(!gbReportDraftMatches(r))notes.unshift('বিশ্লেষণটা খোলা সেভ করা রিভিশনের রিপোর্টের। বর্তমান Builder ড্রাফটের নয়।');
+ return {summary,notes};
 }
 gbWireChatMovement();
 gbChatEl('gbLauncher').onclick=gbOpenBuilderChat;
@@ -548,10 +568,12 @@ const resultsChoice=document.getElementById('quantResultsChoice'),resultsReport=
 const resultsStatus=document.getElementById('quantResultsStatus');
 let resultRevision=0,bootTask=null,resultRow=null;
 function resetQuantBacktest(){
+ if(gbBacktestEvidence)gbForgetVisibleBacktest(gbBacktestEvidence.panel);
  ++resultRevision;resultsChoice.replaceChildren(new Option('Choose a saved revision',''));
  resultsChoice.disabled=true;resultsReport.replaceChildren();resultsStatus.textContent='';resultRow=null;
 }
 function quantBacktestChoice(){
+ if(gbBacktestEvidence)gbForgetVisibleBacktest(gbBacktestEvidence.panel);
  const row=items.get(resultsChoice.value);resultsReport.replaceChildren();resultRow=row||null;
  if(!row||!builderScope){resultsStatus.textContent='Choose a saved Strategy Library revision.';return;}
  resultsStatus.textContent=row.name+' · '+row.instrument+' · '+row.snapshot_hash;
@@ -584,7 +606,11 @@ async function showResults(pinned=null){
    resultsChoice.value=savedKey.strategy_id;
    if(pinned||!previous)quantBacktestChoice();
    else resultsStatus.textContent=previous.name+' · '+previous.instrument+' · '+previous.snapshot_hash;
-  }else{resultsReport.replaceChildren();resultRow=null;resultsStatus.textContent=pinned?'Saved revision changed. Refresh Strategy Library.':'Choose a saved Strategy Library revision.';}
+  }else{
+   if(gbBacktestEvidence)gbForgetVisibleBacktest(gbBacktestEvidence.panel);
+   resultsReport.replaceChildren();resultRow=null;
+   resultsStatus.textContent=pinned?'Saved revision changed. Refresh Strategy Library.':'Choose a saved Strategy Library revision.';
+  }
  }catch(e){if(next===resultRevision&&gen===epoch){resetQuantBacktest();resultsStatus.textContent=e.message;}}
 }
 async function openSavedInBuilder(row){
@@ -597,7 +623,11 @@ async function openSavedInBuilder(row){
   await loadSavedRevision(saved);
  }catch(e){toastMsg(e.message);}
 }
-const openSavedInResults=row=>showResults(row);
+const followPage=page=>{
+ if(gbChatPage!==page)gbCloseBuilderChat();
+ gbChatPage=page;
+};
+const openSavedInResults=row=>{followPage('res');return showResults(row);};
 document.getElementById('quantResultsRefresh').onclick=()=>showResults();
 document.getElementById('quantCopilotOpen').onclick=gbOpenBuilderChat;
 return {
@@ -610,8 +640,7 @@ return {
   ++scopeRevision;++resultRevision;bootTask=null;editor.hidden=true;gbCloseBuilderChat();
  },
  show(page){
-  if(gbChatPage!==page)gbCloseBuilderChat();
-  gbChatPage=page;
+  followPage(page);
   if(page==='quant-builder')readyEditor();
   else if(page==='res')showResults();
  },

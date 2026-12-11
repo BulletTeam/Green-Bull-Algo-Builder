@@ -122,6 +122,57 @@ class QuantLabHomeShellTests(unittest.TestCase):
         self.assertIn("scope.instrument===context?context:null",doc)
         self.assertIn("gbWireChatMovement()",doc)
 
+    @unittest.skipUnless(shutil.which("node"),"Node required for visible report context contract")
+    def test_copilot_reads_the_current_result_without_requiring_the_same_draft(self):
+        doc,_=quant_lab_preview_document()
+        self.assertIn("resultsReport.contains(r.panel)",doc)
+        self.assertIn("resultRow.snapshot_hash===r.identity.snapshot_hash",doc)
+        self.assertIn("const attached=()=>row.isConnected&&panel.isConnected&&row.contains(panel);",doc)
+        accept=doc.split("function gbAcceptVisibleBacktest(identity,r,panel){",1)[1].split("function gbForgetVisibleBacktest",1)[0]
+        prior=accept.split("const draftAtReceipt",1)[0]
+        self.assertNotIn("savedRevision",prior)
+        self.assertIn("draftAtReceipt",accept)
+        self.assertIn("!panel.isConnected",accept)
+        self.assertIn("followPage('res');return showResults(row)",doc)
+        self.assertIn("বর্তমান Builder ড্রাফটের নয়।",doc)
+        self.assertIn("কোনো সেটিং, সেভ করা স্ট্র্যাটেজি বা অর্ডার বদলানো হয়নি।",doc)
+        visible="const gbReportVisible="+doc.split("const gbReportVisible=",1)[1].split("const gbChartContext",1)[0]
+        actions="function gbAcceptVisibleBacktest"+doc.split("function gbAcceptVisibleBacktest",1)[1].split("gbWireChatMovement();",1)[0]
+        test=r"""
+const assert=require('node:assert/strict');
+let managedBuilder=true,gbChatPage='res',user={uid:'owner-A'},epoch=1,S=null,savedRevision=null,dirty=false;
+let gbBacktestEvidence=null;
+const gbChatPanel={hidden:true};
+const gbChatEl=()=>({replaceChildren(){}});
+const gbChatSession=()=>{};
+const result={strategy_id:'a',snapshot_hash:'1',backtest_performed:true,execution_eligible:false,live_orders_enabled:false,
+ dataset:{},result:{stats:{all:{n:1,net:40,dd:5,win:100}},meta:{days:1},trades:[{date:'2026-11-26'}]}};
+const identity={strategy_id:'a',snapshot_hash:'1'};
+let resultRow=identity;
+const panel={isConnected:true,open:true};
+const resultsReport={contains:p=>p===panel};
+gbAcceptVisibleBacktest(identity,result,panel);
+assert.ok(gbReportVisible(), 'real receipt is readable without a draft');
+assert.match(gbTuneVisibleBacktest().summary,/₹40/);
+assert.match(gbTuneVisibleBacktest().notes[0],/বর্তমান Builder ড্রাফটের নয়/);
+assert.equal(S,null);
+const last=gbBacktestEvidence;
+resultRow={strategy_id:'b',snapshot_hash:'2'};
+gbAcceptVisibleBacktest(identity,result,panel);
+assert.equal(gbBacktestEvidence,last,'late response not allowed to replace scope');
+assert.equal(gbReportVisible(),false,'new selection must not reuse prior report');
+resultRow=identity;
+panel.isConnected=false;
+assert.equal(gbReportVisible(),false);
+panel.isConnected=true;
+user={uid:'owner-B'};epoch++;
+assert.equal(gbReportVisible(),false);
+gbForgetVisibleBacktest(panel);
+assert.equal(gbBacktestEvidence,null);
+"""
+        out=subprocess.run(["node"],input=visible+actions+test,text=True,capture_output=True,timeout=15)
+        self.assertEqual(out.returncode,0,out.stderr)
+
     @unittest.skipUnless(shutil.which("node"),"Node required for Builder copy contract")
     def test_add_library_legs_keeps_independent_rules_and_draft_scope(self):
         import json

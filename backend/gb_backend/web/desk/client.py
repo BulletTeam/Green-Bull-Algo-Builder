@@ -12,6 +12,7 @@ function savedBacktestPanel(s,row){
  const run=node('button','Run historical backtest');run.type='submit';run.disabled=true;
  const identity={strategy_id:s.strategy_id,snapshot_hash:s.snapshot_hash};
  let availability=null,busy=false,token=0;
+ const attached=()=>row.isConnected&&panel.isConnected&&row.contains(panel);
  const usable=()=>availability?.state==='verified'&&days.validity.valid&&Number.isInteger(Number(days.value))
     &&Number(days.value)>=1&&Number(days.value)<=availability.max_days;
  days.oninput=()=>{run.disabled=busy||!usable();};
@@ -20,7 +21,7 @@ function savedBacktestPanel(s,row){
   coverageLine.textContent='Checking stored trading sessions…';
   try{
    const r=await api('/api/workspace/backtest/coverage',identity);
-   if(gen!==epoch||req!==token||!row.isConnected)return;
+   if(gen!==epoch||req!==token||!attached())return;
    if(r.strategy_id!==s.strategy_id||r.snapshot_hash!==s.snapshot_hash||r.instrument!==s.instrument||
       r.execution_eligible!==false||r.live_orders_enabled!==false)throw Error('Invalid archive coverage response');
    if(r.state!=='verified'||!Number.isInteger(r.max_days)||r.max_days<1||r.max_days>31||
@@ -32,12 +33,12 @@ function savedBacktestPanel(s,row){
    coverageLine.textContent='Available: '+r.max_days+' trading day'+(r.max_days===1?'':'s')+
      ' through '+r.through_date+' (IST) · '+source+' · exact archived options. Today is excluded unless archive publication is verified.';
    run.disabled=busy||!usable();
-  }catch(e){if(gen===epoch&&req===token&&row.isConnected)coverageLine.textContent='Available trading days: unavailable. '+e.message;}
+  }catch(e){if(gen===epoch&&req===token&&attached())coverageLine.textContent='Available trading days: unavailable. '+e.message;}
  }
  panel.ontoggle=()=>{if(panel.open)check();else if(typeof gbForgetVisibleBacktest==='function')gbForgetVisibleBacktest(panel);};
  form.append(coverageLine,label,run);panel.append(form,output);
  form.onsubmit=async e=>{
-  e.preventDefault();if(busy||!row.isConnected)return;
+  e.preventDefault();if(busy||!attached())return;
   if(!usable()){
    output.textContent=availability?'Choose between 1 and '+availability.max_days+' verified trading days.':'Archive coverage is unavailable.';
    run.disabled=true;return;
@@ -46,7 +47,7 @@ function savedBacktestPanel(s,row){
   const gen=epoch;busy=true;run.disabled=true;output.textContent='Rechecking archive coverage and running the saved revision…';
   try{
    const r=await api('/api/workspace/backtest/saved',{...identity,days:Number(days.value),coverage_token:availability.coverage_token});
-   if(gen!==epoch||!row.isConnected)return;
+   if(gen!==epoch||!attached())return;
    if(r.strategy_id!==s.strategy_id||r.snapshot_hash!==s.snapshot_hash||r.instrument!==s.instrument||
       r.execution_eligible!==false||r.live_orders_enabled!==false||!r.dataset)throw Error('Invalid historical result scope');
    const d=r.dataset,spot=d.scope?.spot_source,options=d.scope?.option_archive;
@@ -92,11 +93,11 @@ function savedBacktestPanel(s,row){
    };
    paint();output.append(tradeHost,pager);
    for(const note of r.limitations||[])output.append(node('p',String(note)));
-  }catch(error){if(gen===epoch&&row.isConnected){
+  }catch(error){if(gen===epoch&&attached()){
    output.textContent='Backtest unavailable: '+error.message;
    if(['archive_coverage_changed','backtest_duration_exceeds_archive','archive_coverage_unavailable'].includes(error.message))await check();
   }}
-  finally{if(gen===epoch&&row.isConnected){busy=false;run.disabled=!usable();}}
+  finally{if(gen===epoch&&attached()){busy=false;run.disabled=!usable();}}
  };
  return panel;
 }
