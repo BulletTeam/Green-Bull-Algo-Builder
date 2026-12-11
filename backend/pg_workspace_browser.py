@@ -369,7 +369,8 @@ def _quant_scanner(browser, origin, alice, bob):
                 data={"event_id":item["event_id"],"read":True}).status==409
         else:
             expect(p.locator("#quantNoticeStatus")).to_have_text("No recorded notifications")
-        assert not [r for r in requests if r.endswith(("/trading/live-start","/trading/start","/trading/reconcile"))]
+        expect(p.locator("#quantPaperControls")).to_be_hidden()
+        assert not [r for r in requests if r.endswith(("/trading/live-start","/trading/start","/trading/reconcile","/trading/paper/stop"))]
         p.locator("#quantNavBuilder").click()
         p.locator("#builderName").fill("Local draft edit")
         p.locator("#builderLibrary").select_option(saved_strategy["strategy_id"])

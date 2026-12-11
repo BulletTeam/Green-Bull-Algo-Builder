@@ -134,10 +134,13 @@ def interrupt_expired(c,owner,run_id,version):
     return {"run_id":str(run_id),"checkpoint_status":"interrupted","version":v,
             "live_orders_enabled":False}
 
-def request_stop(c,owner,run_id):
-    """Persist an idempotent, owner-scoped request, not an execution acknowledgement."""
+def request_stop(c,owner,run_id,*,paper_only=False):
+    """Persist an owner-scoped request, optionally refusing every non-Paper run."""
+    if type(paper_only) is not bool:
+        raise ValueError("invalid checkpoint scope")
     row=q(c,"""SELECT status,stop_requested,snapshot->'stop_observed' AS stop_observed FROM gb_private.strategy_runs
-               WHERE owner_id=:u AND run_id=:r FOR UPDATE""",u=owner,r=run_id).mappings().first()
+               WHERE owner_id=:u AND run_id=:r AND (NOT :paper_only OR execution_mode='paper')
+               FOR UPDATE""",u=owner,r=run_id,paper_only=paper_only).mappings().first()
     if row is None:raise Denied("not_found")
     requested=row["stop_requested"]
     if row["status"]=="running" and not requested:
