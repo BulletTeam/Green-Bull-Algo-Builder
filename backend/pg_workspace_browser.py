@@ -397,6 +397,15 @@ def _quant_scanner(browser, origin, alice, bob):
         p.locator("#builderLibrary").select_option(saved_strategy["strategy_id"])
         p.get_by_role("button",name="Load into Builder",exact=True).click()
         expect(p.locator("#builderName")).to_have_value(label)
+        p.locator("#builderName").fill("Keep my current Builder draft")
+        with p.expect_response(lambda r:r.url==origin+"/api/workspace/strategies/export") as copied:
+            p.locator("#builderCopyLegs").click()
+        assert copied.value.ok and copied.value.request.header_value("x-gb-principal")==alice_uid
+        assert copied.value.json()["snapshot_hash"]==saved_strategy["snapshot_hash"]
+        expect(p.locator("#status")).to_contain_text("পৃথক rule group যোগ হয়েছে")
+        expect(p.locator("#builderName")).to_have_value("Keep my current Builder draft")
+        expect(p.locator("#builderInstrument")).to_have_value("BN")
+        expect(p.locator("#t-build summary").filter(has_text="Library · Case")).to_have_count(1)
         assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
         assert all(row["strategy_id"]!=saved_strategy["strategy_id"] for row in
                    bob.request.get(origin+"/api/workspace/strategies").json()["items"])

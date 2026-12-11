@@ -129,6 +129,49 @@ class PrivateDeskStartTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             create_app(None,origin,auth=auth,quant_test_build=True)
 
+    def test_quant_preload_is_owned_bounded_and_reports_only_aggregates(self):
+        from unittest.mock import Mock
+        from starlette.testclient import TestClient
+        from desk_identity_api import create_app
+        from pg_identity import PgIdentity
+
+        origin="https://desk.example.test"
+        uid="c99cb52f-d655-4dbf-b0a6-965b6019d1a6"
+        auth=Mock(spec=PgIdentity)
+        auth.market_reader=object()
+        auth.live_execution_enabled=False
+        auth.me.return_value={"uid":uid,"role":"trader"}
+        instrument={"exchange":"NSE","symbol":"OWN"}
+        auth.watchlist.return_value={"items":[instrument]}
+        auth.strategy_library.return_value={"items":[]}
+        auth.instrument_research.return_value={**instrument,"source":"stored_yahoo_daily",
+            "instrument":{"id":"fixture"},"bars":[{"day":"2026-12-10"}],"live":False,"execution_eligible":False}
+        app=create_app(None,origin,auth=auth,quant_test_build=True)
+        writer="/api/workspace/quant-lab/preload"
+        report="/api/admin/quant-lab/preload"
+        headers={"X-GB-Principal":uid,"Origin":origin}
+        with TestClient(app,base_url=origin) as c:
+            self.assertEqual(c.get(report,headers=headers).status_code,403)
+            self.assertEqual(c.post(writer,json={"surface":"builder","selection":None},
+                                    headers={"Origin":origin}).status_code,409)
+            data=c.post(writer,json={"surface":"instrument","selection":instrument},headers=headers)
+            self.assertEqual(data.status_code,200,data.text)
+            self.assertEqual(data.json()["outcome"],"ready")
+            self.assertEqual(c.post(writer,json={"surface":"instrument","selection":instrument},headers=headers).status_code,429)
+            self.assertEqual(c.post(writer,json={"surface":"builder","selection":None},headers=headers).status_code,200)
+            self.assertEqual(auth.instrument_research.call_count,1)
+            auth.me.return_value={"uid":uid,"role":"owner"}
+            summary=c.get(report,headers=headers)
+            self.assertEqual(summary.status_code,200,summary.text)
+            out=summary.json()
+            self.assertEqual(out["scope"],"this_process_last_hour")
+            self.assertTrue(out["preload_inputs_only"])
+            self.assertEqual([out["groups"][s]["ready"] for s in ("instrument","builder")],[1,1])
+            self.assertEqual([out["groups"][s]["not_ready"] for s in ("instrument","builder")],[0,0])
+            self.assertNotIn(uid,summary.text)
+            self.assertNotIn("OWN",summary.text)
+            self.assertEqual(c.get(report,headers={**headers,"X-GB-Principal":"another"}).status_code,409)
+
     def test_browser_test_runtime_refuses_live_before_vault_access(self):
         from gb_backend.web import pg_identity_api
         with patch.dict(os.environ, {"GB_AUTH_ORIGIN":"https://desk.example.test",
