@@ -110,6 +110,7 @@ def source_health(home=None,*,now=None,env=None):
                 archive_paused=(home/'.pg_archive_sync.pause').exists(),
                 source_free_bytes=space(home),postgres_free_bytes=space(pg),
                 live_recovery=live_recovery_status(home,stamp),
+                live_capture=live_capture_status(home,stamp),
                 coverage_verified=False,live=False,
                 note='Latest local scheduler attempts only. Successful process exit is not provider coverage or live health certification.')
 
@@ -253,7 +254,27 @@ def live_recovery_status(home, stamp):
     except (OSError,ValueError,TypeError):return empty
 
 
-def live_recovery_worker(home,reserve,stop,*,pool_factory=_live_pool,repair=None,wait=None,clock=time.time):
+def live_capture_status(home,stamp):
+    from gb_backend.security.credential_vault import read_private
+    enabled=live_recovery_enabled(home)
+    empty=dict(configured=enabled,state='not_run' if enabled else 'not_configured',
+               at=None,observed=None,stored=None)
+    if not enabled:return empty
+    try:
+        raw=read_private(Path(home)/'live_capture_state.json')
+        if len(raw)>4096:raise ValueError('oversized capture state')
+        old=json.loads(raw)
+        if set(old)!={'at','state','observed','stored'}:raise ValueError('invalid capture state')
+        if type(old['at']) is not int or not 0<=old['at']<=stamp:raise ValueError('invalid capture time')
+        if old['state'] not in ('idle','unmapped','captured','empty','failed','unavailable','rate_limited','paused','low_storage'):
+            raise ValueError('invalid capture outcome')
+        if not all(type(old[k]) is int for k in ('observed','stored')) or not 0<=old['stored']<=old['observed']<=1440:
+            raise ValueError('invalid capture counts')
+        return dict(configured=True,**{**old,'state':'stale' if stamp-old['at']>120 else old['state']})
+    except (OSError,ValueError,TypeError):return empty
+
+
+def live_recovery_worker(home,reserve,stop,*,pool_factory=_live_pool,repair=None,capture=None,wait=None,clock=time.time):
     """A bounded priority lane owned by central_sync, independent of bulk jobs.
 
     Re-read the private opt-in and storage guard before each request. No real
@@ -263,8 +284,13 @@ def live_recovery_worker(home,reserve,stop,*,pool_factory=_live_pool,repair=None
     if repair is None:
         from downloader import recover_current_minutes
         repair=recover_current_minutes
+        if capture is None:
+            from gap_recovery import capture_current_once
+            from upstox import fetch_intraday_1m
+            def capture(pool,*,cursor,guard):
+                return capture_current_once(pool,'upstox',fetch_intraday_1m,cursor=cursor,guard=guard)
     wait=wait or stop.wait
-    pool=None
+    pool=None;cursor=None;capture_turn=True
     def guard():
         if (stop.is_set() or (home/'.central_sync.pause').exists()
                 or not live_recovery_enabled(home)):return 'paused'
@@ -274,6 +300,20 @@ def live_recovery_worker(home,reserve,stop,*,pool_factory=_live_pool,repair=None
         while not stop.is_set():
             if not live_recovery_enabled(home):break
             blocked=guard()
+            if capture is not None and capture_turn:
+                capture_turn=False
+                result=dict(state=blocked or 'failed',observed=0,stored=0)
+                if not blocked:
+                    try:
+                        if pool is None:pool=pool_factory()
+                        cursor,result=capture(pool,cursor=cursor,guard=guard)
+                    except Exception:
+                        if pool is not None:pool.dispose();pool=None
+                save(home/'live_capture_state.json',dict(at=int(clock()),**result))
+                delay=60 if result['state'] in ('rate_limited','unavailable','low_storage') else 15 if result['state']=='failed' else 3
+                if wait(delay):break
+                continue
+            capture_turn=True
             result=dict(state=blocked or 'failed',requested=0,recovered=0,pending=0)
             if not blocked:
                 try:

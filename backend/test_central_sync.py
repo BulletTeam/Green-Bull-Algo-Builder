@@ -196,6 +196,23 @@ class LiveRecoveryWorkerTests(unittest.TestCase):
             m.supervise_live_recovery(self.home,5_000_000_000,stop)
         run.assert_called_once_with(self.home,5_000_000_000,stop)
 
+    def test_normal_capture_and_recovery_alternate_with_separate_receipts(self):
+        from threading import Event
+        from unittest.mock import Mock
+        self.enable()
+        pool=Mock()
+        capture=Mock(return_value=('cursor',dict(state='captured',observed=3,stored=2)))
+        repair=Mock(return_value=dict(state='idle',requested=0,recovered=0,pending=0))
+        wait=Mock(side_effect=[False,True])
+        with patch.object(m,'ingestion_guard',return_value=None):
+            m.live_recovery_worker(self.home,5_000_000_000,Event(),pool_factory=lambda:pool,
+                                   repair=repair,capture=capture,wait=wait,clock=lambda:100)
+        capture.assert_called_once()
+        repair.assert_called_once()
+        self.assertEqual(m.live_capture_status(self.home,100)['stored'],2)
+        self.assertEqual(m.live_recovery_status(self.home,100)['state'],'idle')
+        self.assertEqual(m.live_capture_status(self.home,300)['state'],'stale')
+
     def test_no_marker_no_provider(self):
         from threading import Event
         from unittest.mock import Mock

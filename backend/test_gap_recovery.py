@@ -172,6 +172,49 @@ class LiveRepairTests(unittest.TestCase):
             m.settle_live_repair(pool,self.claim,[self.bar(self.one)],self.now)
         self.assertEqual(c.execute.call_count,1)
 
+    def test_normal_capture_stores_only_closed_reviewed_rows(self):
+        from unittest.mock import MagicMock,patch
+        pool=MagicMock(); c=pool.transaction.return_value.__enter__.return_value
+        mapping=dict(instrument_id=self.claim['instrument_id'],segment='NSE_FNO',
+                     source_key=self.claim['source_key'],kind='option',spans=[[555,930]])
+        c.execute.return_value.mappings.return_value.first.return_value=mapping
+        c.execute.return_value.rowcount=1
+        fetch=MagicMock(return_value=[self.bar(self.one),self.bar(self.now)])
+        cursor,result=m.capture_current_once(pool,'upstox',fetch,clock=lambda:self.now)
+        self.assertEqual(cursor,self.claim['instrument_id'])
+        self.assertEqual(result,dict(state='captured',observed=1,stored=1))
+        fetch.assert_called_once_with(self.claim['source_key'],self.day)
+        self.assertEqual(c.execute.call_count,2)
+        self.assertEqual(c.execute.call_args.args[1]['slot'],self.one)
+        self.assertEqual(c.execute.call_args.args[1]['oi'],500)
+        c.execute.return_value.rowcount=0
+        _,again=m.capture_current_once(pool,'upstox',fetch,cursor=cursor,clock=lambda:self.now)
+        self.assertEqual(again,dict(state='captured',observed=1,stored=0))
+
+    def test_normal_capture_requires_mapping_and_honors_pause(self):
+        from unittest.mock import MagicMock
+        pool=MagicMock(); c=pool.transaction.return_value.__enter__.return_value
+        c.execute.return_value.mappings.return_value.first.return_value=None
+        fetch=MagicMock()
+        _,result=m.capture_current_once(pool,'upstox',fetch,clock=lambda:self.now)
+        self.assertEqual(result['state'],'unmapped')
+        fetch.assert_not_called()
+        _,result=m.capture_current_once(pool,'upstox',fetch,guard=lambda:'paused',clock=lambda:self.now)
+        self.assertEqual(result['state'],'paused')
+        fetch.assert_not_called()
+
+    def test_normal_capture_pause_after_fetch_prevents_insert(self):
+        from unittest.mock import MagicMock
+        pool=MagicMock(); c=pool.transaction.return_value.__enter__.return_value
+        c.execute.return_value.mappings.return_value.first.return_value=dict(
+            instrument_id=self.claim['instrument_id'],segment='NSE_FNO',
+            source_key=self.claim['source_key'],kind='option',spans=[[555,930]])
+        guard=MagicMock(side_effect=[None,None,'paused'])
+        _,result=m.capture_current_once(pool,'upstox',lambda *a:[self.bar(self.one)],
+                                        guard=guard,clock=lambda:self.now)
+        self.assertEqual(result['state'],'paused')
+        self.assertEqual(c.execute.call_count,1)
+
     def test_enqueue_refuses_unclosed_or_duplicate_minutes(self):
         from unittest.mock import Mock
         pool=Mock()

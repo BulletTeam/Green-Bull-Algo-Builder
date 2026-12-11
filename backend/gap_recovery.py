@@ -396,6 +396,79 @@ def settle_live_repair(pool, claim, rows, requested_at, *, outcome='empty'):
     return dict(requested=len(claim['slots']),recovered=recovered,pending=len(claim['slots'])-recovered)
 
 
+def capture_current_once(pool, provider, fetch, *, cursor=None, guard=lambda:None,
+                         clock=lambda:dt.datetime.now(dt.timezone.utc)):
+    """Capture provider-confirmed closed minutes for one reviewed mapped instrument.
+
+    Round-robin cursor is only a scheduling hint. Repeated requests are safe:
+    the same immutable observation digest is reused by the repair path.
+    Empty responses never imply no-trade or complete coverage.
+    """
+    if provider not in ('upstox','dhan','groww','kotak'):
+        raise ValueError('invalid capture provider')
+    if cursor is not None:
+        cursor=str(UUID(str(cursor)))
+    def receipt(state,observed=0,stored=0):
+        return dict(state=state,observed=observed,stored=stored)
+    blocked=guard()
+    if blocked:return cursor,receipt(blocked)
+    now=clock()
+    if not isinstance(now,dt.datetime) or now.utcoffset() is None:
+        raise ValueError('invalid capture clock')
+    day=now.astimezone(IST).date()
+    with pool.transaction() as c:
+        row=_db(c,"""SELECT m.instrument_id,m.segment,m.source_key,t.kind,s.spans
+            FROM gb_market.minute_source_mapping m
+            JOIN gb_market.minute_instrument_terms t USING(instrument_id,segment)
+            JOIN gb_market.reviewed_session_days s USING(segment,trade_day)
+            WHERE m.provider=:provider AND m.trade_day=:day AND s.status='open'
+              AND (t.expiry IS NULL OR t.expiry>=:day)
+            ORDER BY CASE WHEN m.instrument_id>CAST(:cursor AS uuid) THEN 0 ELSE 1 END,
+                     m.instrument_id LIMIT 1""",
+            provider=provider,day=day,cursor=cursor or '00000000-0000-0000-0000-000000000000').mappings().first()
+    if row is None:return None,receipt('unmapped')
+    iid=str(row['instrument_id'])
+    base=dt.datetime.combine(day,dt.time.min,IST)
+    slots={ (base+dt.timedelta(minutes=m)).astimezone(dt.timezone.utc):1
+            for m in minute_grid(row['spans'])
+            if base+dt.timedelta(minutes=m+1,seconds=5)<=now }
+    if not slots:return iid,receipt('idle')
+    claim=dict(instrument_id=iid,segment=row['segment'],trade_day=day,provider=provider,
+               source_key=row['source_key'],kind=row['kind'],slots=slots)
+    blocked=guard()
+    if blocked:return cursor,receipt(blocked)
+    try:
+        rows=fetch(claim['source_key'],day)
+        normalized=validate_live_repair(claim,rows,now)
+    except Exception as exc:
+        state=('rate_limited' if getattr(exc,'rate_limited',False) else
+               'unavailable' if getattr(exc,'source_unavailable',False) else 'failed')
+        return (cursor if state in ('rate_limited','unavailable') else iid),receipt(state)
+    blocked=guard()
+    if blocked:return cursor,receipt(blocked)
+    if not normalized:return iid,receipt('empty')
+    stored=0
+    try:
+        with pool.transaction() as c:
+            for slot,item in sorted(normalized.items()):
+                blocked=guard()
+                if blocked:raise InterruptedError(blocked)
+                stored+=_db(c,"""INSERT INTO gb_market.minute_observations
+                    (instrument_id,segment,trade_day,minute_start,provider,source_key,
+                     observed_at,source_digest,finality,open,high,low,close,volume,oi)
+                    VALUES(CAST(:iid AS uuid),:segment,:day,:slot,:provider,:source_key,
+                           now(),:source_digest,'provider_final',:open,:high,:low,:close,:volume,:oi)
+                    ON CONFLICT(instrument_id,minute_start,provider,source_digest) DO NOTHING""",
+                    iid=iid,segment=claim['segment'],day=day,slot=slot,provider=provider,
+                    source_key=claim['source_key'],**item).rowcount
+            blocked=guard()
+            if blocked:raise InterruptedError(blocked)
+    except InterruptedError:
+        if blocked:return cursor,receipt(blocked)
+        raise
+    return iid,receipt('captured',len(normalized),stored)
+
+
 def recover_live_once(pool, provider, fetch, *, option_fetch=None, guard=lambda:None, clock=lambda:dt.datetime.now(dt.timezone.utc)):
     """Single bounded recovery operation, reusable by the central supervisor."""
     reason=guard()
