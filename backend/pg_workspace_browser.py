@@ -187,6 +187,17 @@ def _quant_scanner(browser, origin, alice, bob):
             expect(op.locator("#menubtn")).to_be_visible()
             expect(op.locator("#quantNav")).to_be_hidden()
             expect(op.locator("#bnav")).to_be_visible()
+            for width in (900,980,1100):
+                # Desktop-width viewport on a touch browser keeps compact navigation.
+                op.set_viewport_size({"width":width,"height":844})
+                nav=op.locator("#bnav")
+                expect(nav).to_be_visible()
+                assert nav.bounding_box()["y"]>750
+                assert nav.bounding_box()["width"]>=width-24
+                boxes=[button.bounding_box() for button in nav.locator("button").all()]
+                assert len(boxes)==5 and all(b["height"]>=44 and abs(b["y"]-boxes[0]["y"])<=1 for b in boxes)
+                assert all(a["x"]+a["width"]<=b["x"]+1 for a,b in zip(boxes,boxes[1:]))
+            op.set_viewport_size({"width":390,"height":844})
             expect(op.locator("#gbQuickTabs > button")).to_have_count(5)
             menu=op.locator("#menubtn")
             menu.click()
@@ -270,6 +281,26 @@ def _quant_scanner(browser, origin, alice, bob):
         expect(p.locator("#qbpOutput").get_by_role("button",name="FIXTUREBROKER",exact=True)).to_be_visible()
         ledger=p.locator("#qbpOutput .qbp-ledger")
         expect(p.locator("#qbpOutput .qbp-sidebar")).to_contain_text("Snapshot coverage")
+        bookmarks=tuple(requests.count(x) for x in (brokers_url,snapshot_url,origin+"/api/workspace/quant-lab/startup"))
+        search=ledger.get_by_role("searchbox",name="Find holdings")
+        search.fill("FIXTURE")
+        mobile_portfolio=p.locator("#bnav [data-quant-bottom='pf']")
+        if mobile_portfolio.is_visible():
+            mobile_portfolio.click()
+            mobile_portfolio.click()
+        expect(search).to_have_value("FIXTURE")
+        def capital_visibility(hidden):
+            p.evaluate("""hidden=>{Object.defineProperty(document,'hidden',{configurable:true,get:()=>hidden});document.dispatchEvent(new Event('visibilitychange'));}""",hidden)
+        capital_visibility(True)
+        expect(p.locator("#quantProfileResume")).to_be_visible()
+        expect(ledger).to_be_hidden()
+        with p.expect_response(lambda r:r.url==origin+"/api/auth/me") as session_check:
+            capital_visibility(False)
+        assert session_check.value.ok and session_check.value.json()["uid"]==alice_uid
+        expect(p.locator("#quantProfileResume")).to_be_hidden()
+        expect(search).to_have_value("FIXTURE")
+        assert bookmarks==tuple(requests.count(x) for x in (brokers_url,snapshot_url,origin+"/api/workspace/quant-lab/startup"))
+        p.evaluate("delete document.hidden")
         ledger.get_by_role("searchbox",name="Find holdings").fill("does-not-match")
         expect(ledger).to_contain_text("No holdings match the filter.")
         ledger.get_by_role("searchbox",name="Find holdings").clear()

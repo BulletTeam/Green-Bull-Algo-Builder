@@ -97,7 +97,7 @@ STYLE = """
 #qbpOutput .qbp-table-wrap{max-height:28rem}
 #qbpOutput th{position:sticky;top:0;z-index:1}
 @media(max-width:1000px){#qbpOutput .qbp-workgrid{grid-template-columns:minmax(0,1fr) minmax(12rem,27%)}}
-@media(max-width:680px){
+@media(max-width:680px), (max-width:1100px) and (hover:none){
  #qbpOutput .qbp-workgrid{display:block}
  #qbpOutput .qbp-sidebar{border-left:0;border-top:1px solid var(--cap-border);display:grid;grid-template-columns:1fr 1fr}
  #qbpOutput .qbp-side-box:last-child{border-left:1px solid var(--cap-border)}
@@ -177,7 +177,7 @@ const quantBrokerPortfolio=(()=>{
   book.count===book.data.length&&book.data.length<=200?book.count:null;
  function element(tag,label='',className=''){const n=node(tag,label);if(className)n.className=className;return n;}
  const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
- let owner=null,controller=null,accounts=new Map(),view='broker',canRead=false,surface=null,retry=null;
+ let owner=null,controller=null,accounts=new Map(),view='broker',canRead=false,surface=null;
  let selected='',cached=null,lastAttempt=0;const bookView=new Map();
  const broker=$('quantBrokerPortfolio'),manual=$('quantManualPortfolio'),
        brokerTab=$('qbpBrokerTab'),manualTab=$('qbpManualTab');
@@ -193,7 +193,7 @@ const quantBrokerPortfolio=(()=>{
  const active=(principal,req)=>owner===principal&&controller===req&&!req.signal.aborted&&isVisible();
  const display=v=>typeof v==='number'&&Number.isFinite(v)?String(v):
   typeof v==='string'&&v.length>0&&v.length<=96&&!/[\x00-\x1F\x7F]/.test(v)?v:null;
- function stop(){controller?.abort();controller=null;clearTimeout(retry);retry=null;accounts.clear();canRead=false;connect.hidden=true;select.replaceChildren();choice.hidden=true;fetchButton.disabled=true;out.replaceChildren();status.textContent='Checking saved broker accounts…';}
+ function stop(){controller?.abort();controller=null;accounts.clear();canRead=false;connect.hidden=true;select.replaceChildren();choice.hidden=true;fetchButton.disabled=true;out.replaceChildren();status.textContent='Checking saved broker accounts…';}
  function targetIds(){return select.value&&surface!=='pfa'?[select.value]:[...accounts.keys()].slice(0,6);}
  function computeColumns(fields,rows){
   return fields.filter(k=>rows.some(r=>r&&typeof r==='object'&&Object.hasOwn(r,k)&&
@@ -385,16 +385,13 @@ const quantBrokerPortfolio=(()=>{
    return true;
   }catch(_){cached=null;return false;}
  }
- async function fetchReports(force=false,allowRetry=true){
+ async function fetchReports(force=false){
   const ids=targetIds();
   if(!canRead||!owner||!ids.length||ids.some(id=>!accounts.has(id))||controller||!canRender()||!isVisible())return;
   if(!force&&renderCache())return;
   if(Date.now()-lastAttempt<minGap){
-   if(!renderCache()){
-    showStatus('A broker read was just requested. Waiting for the next allowed read…');
-    if(allowRetry&&retry===null)retry=setTimeout(()=>{retry=null;void fetchReports(false,false);},
-     Math.max(50,minGap-(Date.now()-lastAttempt)+50));
-   }
+   if(!out.hasChildNodes()||surface==='pfa')renderCache();
+   showStatus('Broker read cooldown. Refresh manually after a short wait.');
    return;
   }
   const principal=owner,r=new AbortController();controller=r;lastAttempt=Date.now();
@@ -403,15 +400,17 @@ const quantBrokerPortfolio=(()=>{
   try{
    const report=await quantSession.request('/api/workspace/brokers/portfolio',{account_ids:ids},r.signal);
    if(!active(principal,r)||targetIds().join()!==ids.join()||!canRender())return;
+   const limited=report?.source==='selected_broker_observations'&&report.execution_eligible===false&&report.live_orders_enabled===false&&
+    report.atomic_snapshot===false&&Array.isArray(report.accounts)&&report.accounts.length===ids.length&&
+    report.accounts.every((x,i)=>x?.account_id===ids[i]&&x.provider===accounts.get(ids[i])?.provider&&
+     x.execution_eligible===false&&x.live_orders_enabled===false&&x.state==='unavailable'&&x.reason==='rate_limited');
+   if(limited&&renderCache()){
+    showStatus('Broker is limiting reads. Showing the last verified snapshot.');return;
+   }
    renderReport(report,ids);
    if(report.accounts.some(x=>x.account_identity_verified===true&&x.state!=='unavailable'))cached={at:Date.now(),ids,report};
-   else{
-    cached=null;
-    if(allowRetry&&report.accounts.every(x=>x.reason==='rate_limited')){
-     showStatus('Broker requested a short pause. Retrying once…');
-     retry=setTimeout(()=>{retry=null;void fetchReports(false,false);},minGap+50);
-    }
-   }
+   else cached=null;
+   if(limited){connect.hidden=true;showStatus('Broker is limiting reads. Refresh manually after a short wait.');}
   }catch(_){
    if(active(principal,r)){out.replaceChildren();for(const id of ids)quantBrokerAnalytics.forget(owner,id);showStatus('Broker reports unavailable. No balances were inferred.');}
   }finally{
@@ -463,14 +462,30 @@ const quantBrokerPortfolio=(()=>{
  $('qbpAnalysisLink').onclick=()=>showQuantPage('pfa');
  fetchButton.onclick=()=>void fetchReports(true);
  $('quantPfaBrokerRefresh').onclick=()=>{if(!canRead&&!controller)void inventory();else void fetchReports(true);};
- brokerTab.onclick=()=>{displayView('broker');if(!canRead){if(!controller)void inventory();}
+ brokerTab.onclick=()=>{if(view==='broker')return;displayView('broker');if(!canRead){if(!controller)void inventory();}
   else if(!renderCache())void fetchReports();};
- manualTab.onclick=()=>{displayView('manual');controller?.abort();controller=null;
-  clearTimeout(retry);retry=null;out.replaceChildren();};
- document.addEventListener('visibilitychange',()=>{if(document.hidden){stop();cached=null;bookView.clear();}else if(surface&&owner)void inventory();});
+ manualTab.onclick=()=>{if(view==='manual')return;displayView('manual');controller?.abort();controller=null;out.replaceChildren();};
  return {
   bind(uid){if(uid!==owner||!uid){stop();owner=uid;selected='';cached=null;lastAttempt=0;bookView.clear();displayView('broker');}},
-  show(page){surface=page==='pf'||page==='pfa'?page:null;if(surface)void inventory();else stop();}
+  show(page){
+   const next=page==='pf'||page==='pfa'?page:null;if(next===surface)return;
+   surface=next;if(surface)void inventory();else stop();
+  },
+  pause(){
+   const unfinished=!!controller;controller?.abort();controller=null;
+   fetchButton.disabled=!canRead||!targetIds().length;return unfinished;
+  },
+  resume(unfinished){
+   if(!owner||!isVisible()||!canRender())return;
+   if(surface==='pfa')renderCache(); // analytics hides its values when backgrounded
+   if(!unfinished)return; // a screenshot is not a refresh request
+   if(cached&&surface==='pf'&&out.hasChildNodes()){
+    showStatus('Showing the last verified snapshot. Refresh to check for changes.');return;
+   }
+   if(!canRead)void inventory();
+   else fetchButton.disabled=!targetIds().length;
+   if(canRead)showStatus('Broker read interrupted. Refresh when ready.');
+  }
  };
 })();
 """

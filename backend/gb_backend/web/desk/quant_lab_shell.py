@@ -592,7 +592,7 @@ PROFILE_HTML = """
 <button class="btn p" type="submit">Save preferences</button></fieldset></form>
 <p id="quantRouteStatus" class="qp-status" role="status"></p></details></section>
 <div id="quantProfileResume" hidden role="status" aria-live="polite"><div>
-<strong>Broker Connections</strong><p id="quantProfileResumeStatus">Checking your session…</p>
+<strong id="quantResumeSurface">Broker Connections</strong><p id="quantProfileResumeStatus">Checking your session…</p>
 <button id="quantProfileResumeRetry" class="btn" type="button" hidden>Retry session check</button>
 </div></div>
 """
@@ -1548,6 +1548,7 @@ const quantNavigation=(()=>{
   if(!enabled||!Object.hasOwn(quantPages,page)||(page==='stock'&&!quantSelectedInstrument))return;
   const fromDrawer=drawer.open;
   close();
+  if(page===gbQuantPage&&page==='pf'){if(fromDrawer)menu.focus({preventScroll:true});return;}
   if(page==='mchart')openQuantChart();
   else if(page==='scan')showQuantPage(page,gbQuantPage!=='scan');
   else if(page==='stock')openQuantInstrument(quantSelectedInstrument);
@@ -2678,7 +2679,7 @@ function suspendQuantSession(){
  resetQuantDashboard();quantNavigation.enable(false);$('#quantCopilot').hidden=true;$('#t-home').hidden=false;$('#quantSignOut').hidden=!logoutUnconfirmed;
  for(const tab of Object.keys(quantPages))if(tab!=='home')$('#t-'+tab).hidden=true;
  quantWarm.stop();quantSession.suspend();quantBuilder.suspend();clearQuantChart();
- quantResearch.suspend();quantResearch.show(null);quantPaper.show(null);quantAccount.show(null);quantPortfolioAnalytics.show(null);quantMarket.show(null);quantData.show(null);quantAlerts.show(null);quantPopup.stop();
+ quantResearch.suspend();quantResearch.show(null);quantPaper.show(null);quantAccount.show(null);quantPortfolio.show(null);quantPortfolioAnalytics.show(null);quantMarket.show(null);quantData.show(null);quantAlerts.show(null);quantPopup.stop();
  $('#quantPopupEvidence').replaceChildren();$('#quantPopupEvidence').hidden=true;
 }
 function clearStoredAccount(){
@@ -2747,9 +2748,9 @@ $('#quantSignOut').onclick=async()=>{
   $('#t-home').replaceChildren(ptitle('সাইন আউট নিশ্চিত হয়নি','নেটওয়ার্ক ফিরে এলে আবার সাইন আউট চাপো।'));
  }finally{if(attempt===authAttempt)setAuthBusy(false);}
 };
-// Keep the same Profile DOM through an app switch, but never reveal it until
-// the cookie still identifies the same principal and role. Secrets stay in
-// existing masked inputs only, never in history, storage, URLs or a retry.
+// Keep Profile and the read-only capital pages through an app switch. Never
+// reveal existing private DOM until the cookie still identifies the same
+// principal and role. No broker data or setup secrets go into browser storage.
 const profileCurtain=$('#quantProfileResume'),profileRetry=$('#quantProfileResumeRetry');
 document.body.append(profileCurtain);
 let profilePause=null;
@@ -2770,10 +2771,12 @@ function pauseVisibleProfile(){
  if(profilePause){
   profilePause.check?.abort();profilePause.check=null;return true;
  }
- const uid=quantSession.account(),role=quantSession.role();
- if(!uid||!role||gbQuantPage!=='profile'||$('#t-profile').hidden||authBusy||mustSignIn||logoutUnconfirmed)return false;
+ const uid=quantSession.account(),role=quantSession.role(),page=gbQuantPage;
+ if(!uid||!role||!['profile','pf','pfa'].includes(page)||$('#t-'+page).hidden||authBusy||mustSignIn||logoutUnconfirmed)return false;
  gbHomeGeneration++;quantSession.suspend();quantWarm.stop();
- profilePause={uid,role,at:Date.now(),refresh:quantAccount.pauseProfile(),check:null};
+ const refresh=page==='profile'?quantAccount.pauseProfile():quantBrokerPortfolio.pause();
+ $('#quantResumeSurface').textContent=page==='profile'?'Broker Connections':page==='pf'?'Portfolio':'Portfolio Analytics';
+ profilePause={uid,role,page,at:Date.now(),refresh,check:null};
  profileShield(true);
  return true;
 }
@@ -2785,21 +2788,23 @@ async function resumeVisibleProfile(){
  $('#quantProfileResumeStatus').textContent='Checking your session…';profileRetry.hidden=true;
  const deadline=setTimeout(()=>check.abort(),10000);
  try{
-  const r=await fetch('/api/workspace/quant-lab/startup',
+  const r=await fetch(saved.page==='profile'?'/api/workspace/quant-lab/startup':'/api/auth/me',
    {method:'GET',credentials:'same-origin',mode:'same-origin',cache:'no-store',redirect:'error',signal:check.signal});
   if(!active())return;
   let snapshot=null;
-  if(r.ok)snapshot=quantHomeSnapshot(await r.json());
+  if(r.ok){const reply=await r.json();snapshot=saved.page==='profile'?quantHomeSnapshot(reply):reply;}
   else if(r.status!==401)throw Error('Session check unavailable');
   if(!active())return;
   if(!snapshot||snapshot.uid!==saved.uid||snapshot.role!==saved.role){
    profilePause=null;clearQuantSession('সেশন বদলেছে। আবার সাইন ইন করো।');profileShield(false);return;
   }
   quantSession.enable(saved.uid,saved.role);
-  profilePause=null;quantAccount.resumeProfile(saved.refresh,Date.now()-saved.at>180000);
+  profilePause=null;
+  if(saved.page==='profile')quantAccount.resumeProfile(saved.refresh,Date.now()-saved.at>180000);
+  else quantBrokerPortfolio.resume(saved.refresh);
   profileShield(false);
  }catch(_){if(saved===profilePause&&saved.check===check&&!document.hidden){
-  $('#quantProfileResumeStatus').textContent='Connection unavailable. Your broker page is locked until we can check the session.';
+  $('#quantProfileResumeStatus').textContent='Connection unavailable. This account view stays locked until the session can be checked.';
   profileRetry.hidden=false;
  }}finally{clearTimeout(deadline);if(saved.check===check)saved.check=null;}
 }
@@ -2997,7 +3002,21 @@ body.quant-compact-nav.quant-signed-in header.top #tick{display:none!important}
 body.quant-compact-nav.quant-signed-in header.top #menubtn:not([hidden]){display:inline-flex;align-items:center;justify-content:center;min-width:44px;min-height:44px}
 body.quant-compact-nav.quant-signed-in header.top .brand{display:flex;flex:1 1 0;min-width:0}
 body.quant-compact-nav.quant-signed-in header.top .gsearch:not([hidden]){flex:0 0 100%}
-body.quant-compact-nav.quant-signed-in #bnav:not([hidden]){display:flex}
+/* The legacy desktop nav selector also matches this nav at 900–1100px.
+   Compact mode owns the complete bottom-bar geometry, not just display. */
+body.quant-compact-nav.quant-signed-in:not(.quant-chart-focus) #bnav:not([hidden]){
+ position:fixed;inset:auto 8px calc(8px + env(safe-area-inset-bottom)) 8px;width:auto;height:58px;
+ display:grid;grid-template-columns:repeat(5,minmax(0,1fr));grid-auto-flow:column;align-items:stretch;
+ padding:0 3px;gap:0;border-radius:18px;overflow:hidden;z-index:40;box-sizing:border-box;backdrop-filter:none
+}
+body.quant-compact-nav.quant-signed-in #bnav>button{
+ display:flex;flex-direction:column;justify-content:center;align-items:center;gap:2px;position:relative;
+ width:auto;min-width:0;min-height:44px;margin:0;padding:0 2px;line-height:1.1;font-size:clamp(9px,2.5vw,12px);
+ white-space:nowrap;touch-action:manipulation
+}
+body.quant-compact-nav.quant-signed-in #bnav>button svg{width:21px;height:21px}
+body.quant-compact-nav.quant-signed-in:not(.quant-chart-focus) main{padding-bottom:calc(108px + env(safe-area-inset-bottom))}
+body.quant-compact-nav.quant-signed-in:not(.quant-chart-focus) #quantCopilot #gbLauncher{bottom:calc(76px + env(safe-area-inset-bottom))}
 body.quant-compact-nav #t-profile .qp-fields{grid-template-columns:minmax(0,1fr)}
 @media(max-width:520px){
  #t-profile .qp-actions .btn.p{flex:1 1 auto}
