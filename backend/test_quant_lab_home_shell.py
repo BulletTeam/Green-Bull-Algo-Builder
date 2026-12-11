@@ -75,12 +75,23 @@ class QuantLabHomeShellTests(unittest.TestCase):
         doc,_=quant_lab_preview_document()
         for key in ("t-data","quantNavData","quantDataOverview","quantArchiveRevision","quantArchiveForm"):
             self.assertEqual(doc.count(f'id="{key}"'),1,key)
-        view=doc.split("const quantData=(()=>{",1)[1].split("const quantPaper=",1)[0]
+        view=doc.split("const quantData=(()=>{",1)[1].split("function notificationSummary(",1)[0]
         self.assertIn("api('/api/workspace/backtest/coverage'",view)
         self.assertIn("api('/api/workspace/quant-lab/startup'",view)
         self.assertNotIn("/api/workspace/backtest/saved",view)
         self.assertNotIn("/api/admin/",view)
         self.assertIn("quantData.show(null)",doc)
+
+    def test_native_alerts_reuses_inbox_and_links_read_only_run(self):
+        doc,_=quant_lab_preview_document()
+        for key in ("t-alerts","quantNavAlerts","quantNoticeRows","quantNoticeRefresh","quantNoticeOlder"):
+            self.assertEqual(doc.count(f'id="{key}"'),1,key)
+        view=doc.split("const quantAlerts=(()=>{",1)[1].split("const quantPaper=",1)[0]
+        self.assertIn("api('/api/workspace/notifications/list'",view)
+        self.assertIn("api('/api/workspace/notifications/mark'",view)
+        self.assertIn("quantPaper.fromAlert(item)",view)
+        self.assertNotIn("/api/admin/",view)
+        self.assertNotIn("delivery/claim",view)
 
     def test_embeds_existing_native_editor_and_exact_results_ui(self):
         from gb_backend.web.desk.routes import BUILDER_CONTENT

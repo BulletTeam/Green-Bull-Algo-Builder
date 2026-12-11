@@ -292,6 +292,13 @@ $('holding').onsubmit=async e=>{e.preventDefault();const b=Object.fromEntries(ne
 $('watch').onsubmit=async e=>{e.preventDefault();const b=Object.fromEntries(new FormData($('watch')));b.symbol=b.symbol.trim().toUpperCase();await portfolioWrite('/api/workspace/watchlist/add',b,$('watch').querySelector('button'),()=>$('watch').reset(),'Watchlist saved');};
 """
 
+NOTICE_LINE_JS=r"""
+function notificationSummary(item,dateText){
+ const mode=item.execution_mode==='paper'?'Paper · simulated':item.execution_mode==='live'?'Live · actual evidence / saved run':'Informational · no order action';
+ return mode+' · '+item.category+' · '+item.severity+' · '+(item.read_at?'Read':'Unread')+' · '+dateText;
+}
+"""
+
 JS="""'use strict';
 const $=id=>document.getElementById(id);
 let cursor=null, epoch=0, kotakId=null, kotakTimer=null, kotakBusy=false;
@@ -1172,6 +1179,7 @@ async function marketReferenceStatus(){
  }catch(e){if(gen===epoch&&rev===marketReferenceRev&&!$('admin').hidden)host.textContent='Reference coverage unavailable: '+e.message;}
 }
 $('marketRefresh').onclick=()=>{marketStatus();marketReferenceStatus();};
+""" + NOTICE_LINE_JS + r"""
 let notificationRevision=0,notificationTimer=null,notificationCursor=null,notificationBusy=false,notificationHistory=false,notificationWriting=false;
 function clearNotifications(){
  notificationRevision++;clearTimeout(notificationTimer);notificationTimer=null;notificationCursor=null;notificationBusy=false;notificationHistory=false;notificationWriting=false;
@@ -1191,8 +1199,7 @@ async function openNotificationRun(item,gen){
 }
 function renderNotification(item,gen){
  const row=node('article','');row.dataset.notificationId=item.event_id;
- const mode=item.execution_mode==='paper'?'Paper · simulated':item.execution_mode==='live'?'Live · actual evidence / saved run':'Informational · no order action';
- row.append(node('strong',item.message),node('p',mode+' · '+item.category+' · '+item.severity+' · '+(item.read_at?'Read':'Unread')+' · '+new Date(item.recorded_at).toLocaleString()));
+ row.append(node('strong',item.message),node('p',notificationSummary(item,new Date(item.recorded_at).toLocaleString())));
  const mark=node('button',item.read_at?'Mark unread':'Mark read');mark.type='button';
  mark.onclick=async()=>{if(gen!==epoch||notificationWriting)return;
   // Invalidate any list response already in flight before committing a change.
