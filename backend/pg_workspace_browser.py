@@ -36,6 +36,16 @@ def _notification_preferences(page):
     return pane,prefs
 
 
+def _open_quant_page(page,nav_id):
+    """Navigate through the actual responsive drawer or fixed sidebar."""
+    if page.evaluate("matchMedia('(max-width:899px)').matches"):
+        menu=page.locator("#menubtn")
+        expect(menu).to_be_visible()
+        if not page.locator("#drawer").is_visible():
+            menu.click()
+    page.locator("#quantNav"+nav_id).click()
+
+
 def _quant_scanner(browser, origin, alice, bob):
     # Exercise the actual opt-in HTTPS route and canonical PostgreSQL session.
     url=origin+"/quant-lab"
@@ -71,7 +81,7 @@ def _quant_scanner(browser, origin, alice, bob):
         expect(fresh.get_by_label("Password")).to_have_value("")
         expect(p.locator("#t-home")).to_contain_text("ওয়াচলিস্ট")
         expect(p.locator("#dinfo")).to_contain_text("alice")
-        p.locator("#quantNavScan").click()
+        _open_quant_page(p,"Scan")
         expect(p.locator("#t-scan")).to_be_visible()
         with p.expect_response(lambda r:r.url==origin+"/api/auth/logout") as signed_out:
             p.locator("#quantSignOut").click()
@@ -93,14 +103,14 @@ def _quant_scanner(browser, origin, alice, bob):
         expect(p.locator("#t-home")).to_contain_text("ওয়াচলিস্ট")
         expect(p.locator("#t-scan")).to_be_hidden()
         with p.expect_response(lambda r:r.url==origin+"/api/workspace/routing") as route:
-            p.locator("#quantNavProfile").click()
+            _open_quant_page(p,"Profile")
         assert route.value.ok and route.value.request.header_value("x-gb-principal")==alice_uid
         assert route.value.json()["live_orders_enabled"] is False
         assert bob.request.get(origin+"/api/workspace/routing",headers={"X-GB-Principal":alice_uid}).status==409
         expect(p.locator("#quantProfileName")).to_have_text("alice")
         expect(p.locator("#quantBrokerStatus")).to_contain_text("Status only")
         with p.expect_response(lambda r:r.url==origin+"/api/workspace/gb-ai/popup-settings") as prefs:
-            p.locator("#quantNavSettings").click()
+            _open_quant_page(p,"Settings")
         assert prefs.value.ok and prefs.value.request.header_value("x-gb-principal")==alice_uid
         expect(p.locator("#gbPopupSettingsStatus")).to_contain_text("Saved preferences")
         # Alice is a trader in this shared test database, never the owner.
@@ -129,7 +139,7 @@ def _quant_scanner(browser, origin, alice, bob):
             expect(op.locator("#drawer")).to_be_hidden()
             expect(menu).to_be_focused()
             op.locator("#bnav .menu").click()
-            op.locator("#quantNavResults").click()
+            o_open_quant_page(p,"Results")
             expect(op.locator("#drawer")).to_be_hidden()
             expect(op.locator("#t-res")).to_be_visible()
             expect(op.locator("#gbQuickContext")).to_have_text("Backtest Results")
@@ -138,7 +148,7 @@ def _quant_scanner(browser, origin, alice, bob):
             expect(op.locator("#gbQuickContext")).to_have_text("Strategy Builder")
             assert op.evaluate("document.documentElement.scrollWidth <= innerWidth")
             menu.click()
-            op.locator("#quantNavSettings").click()
+            o_open_quant_page(p,"Settings")
             expect(op.locator("#drawer")).to_be_hidden()
             expect(op.locator("#quantAdmin")).to_be_visible()
             assert op.locator("#quantAdmin").evaluate("(d)=>d.closest('#t-settings')!==null")
@@ -167,7 +177,7 @@ def _quant_scanner(browser, origin, alice, bob):
             assert alice.request.post(origin+"/api/admin/data-center/scheduler",headers={"Origin":origin,"X-GB-Principal":alice_uid},
                 data={"action":"pause"}).status==403
             assert ops.request.get(origin+"/api/admin/data-center",headers={"X-GB-Principal":alice_uid}).status==409
-        p.locator("#quantNavPortfolio").click()
+        _open_quant_page(p,"Portfolio")
         expect(p.locator("#portfolioStatus")).to_contain_text("manual holdings")
         ticker="AAQPORTVIEW"
         watch=p.locator("#watch")
@@ -178,14 +188,20 @@ def _quant_scanner(browser, origin, alice, bob):
         wid=added.value.json()["id"]
         expect(p.locator("#watchlist")).to_contain_text(ticker)
         assert all(v["id"]!=wid for v in bob.request.get(origin+"/api/workspace/watchlist").json()["items"])
+        original_viewport=p.viewport_size
+        p.set_viewport_size({"width":1280,"height":844})
         expect(p.locator("#side #quantNav")).to_be_visible()
         expect(p.locator("#side #quantNav button")).to_have_count(19)
         expect(p.locator("#bnav")).to_be_hidden()
         assert p.locator("#side").bounding_box()["x"] < p.locator("main").bounding_box()["x"]
-        assert p.locator("#side").bounding_box()["y"] >= p.locator("header.top").bounding_box()["height"]
+        expect(p.locator("#side")).to_have_css("top",str(p.locator("header.top").evaluate(
+            "(node) => node.offsetHeight+12"))+"px")
+        p.set_viewport_size(original_viewport)
+        expect(p.locator("#menubtn")).to_be_visible()
+        expect(p.locator("#quantNav")).to_be_hidden()
         market_path=origin+"/api/workspace/quant-lab/market-intelligence"
         with p.expect_response(lambda r:r.url==market_path) as viewed_market:
-            p.locator("#quantNavMarket").click()
+            _open_quant_page(p,"Market")
         assert viewed_market.value.ok and viewed_market.value.request.header_value("x-gb-principal")==alice_uid
         assert viewed_market.value.json()["execution_eligible"] is False
         expect(p.locator("#t-intel")).to_be_visible()
@@ -194,11 +210,11 @@ def _quant_scanner(browser, origin, alice, bob):
         assert bob.request.get(market_path,headers={"X-GB-Principal":alice_uid}).status==409
         assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
         with p.expect_response(lambda r:r.url==origin+"/api/workspace/quant-lab/startup") as renewed:
-            p.locator("#quantNavHome").click()
+            _open_quant_page(p,"Home")
         assert renewed.value.ok and any(x["symbol"]==ticker for x in renewed.value.json()["home"]["watchlist"]["items"])
         expect(p.locator("#t-home")).to_contain_text(ticker)
         with p.expect_response(lambda r:r.url==origin+"/api/workspace/watchlist") as revisited:
-            p.locator("#quantNavPortfolio").click()
+            _open_quant_page(p,"Portfolio")
         assert revisited.value.ok,revisited.value.text()
         expect(p.locator("#watchlist")).not_to_have_attribute("aria-busy","true")
         row=p.locator("#watchlist article").filter(has_text=ticker)
@@ -212,7 +228,7 @@ def _quant_scanner(browser, origin, alice, bob):
         assert save.ok,save.text()
         holding=save.json()
         try:
-            p.locator("#quantNavPortfolioAnalytics").click()
+            _open_quant_page(p,"PortfolioAnalytics")
             expect(p.locator("#t-pfa")).to_be_visible()
             option=p.locator("#quantPfaHoldings").get_by_label("NSE:FIXTUREB",exact=True)
             expect(option).to_be_visible()
@@ -241,7 +257,7 @@ def _quant_scanner(browser, origin, alice, bob):
         finally:
             remove=alice.request.post(origin+"/api/workspace/holdings/delete",headers=ph,data=holding)
             assert remove.ok,remove.text()
-        p.locator("#quantNavScan").click()
+        _open_quant_page(p,"Scan")
         expect(p.locator("#t-pfa")).to_be_hidden()
         expect(p.locator("#quantPfaResult")).to_be_empty()
         expect(p.locator("#t-scan")).to_be_visible()
@@ -273,7 +289,7 @@ def _quant_scanner(browser, origin, alice, bob):
         expect(p.locator("#quantChartPlot svg")).to_be_visible()
         expect(p.locator("#quantChartStatus")).to_contain_text("NSE · FIXTUREB")
         assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
-        p.locator("#quantNavInstrument").click()
+        _open_quant_page(p,"Instrument")
         expect(p.locator("#quantSymbol")).to_have_value("FIXTUREB")
         finance_path=origin+"/api/workspace/labs/financial-history"
         with p.expect_response(lambda r:r.url==finance_path) as finance:
@@ -289,9 +305,9 @@ def _quant_scanner(browser, origin, alice, bob):
         if not evidence["report"]["events"]:
             expect(p.locator("#quantFundEvidence")).to_contain_text("No stored financial or shareholding facts")
         assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
-        p.locator("#quantNavInstrument").click()
+        _open_quant_page(p,"Instrument")
         expect(p.locator("#t-fund")).to_be_hidden()
-        p.locator("#quantNavAI").click()
+        _open_quant_page(p,"AI")
         expect(p.locator("#t-sai")).to_be_visible()
         p.get_by_role("button",name="Open GB AI chat",exact=True).click()
         expect(p.locator("#gbPanel")).to_be_visible()
@@ -308,7 +324,7 @@ def _quant_scanner(browser, origin, alice, bob):
         assert p.locator("#gbPanel").evaluate("(d)=>d.style.left.endsWith('px')")
         p.locator("#gbClose").click()
         expect(p.locator("#gbPanel")).to_be_hidden()
-        p.locator("#quantNavInstrument").click()
+        _open_quant_page(p,"Instrument")
         research_path=origin+"/api/workspace/research"
         for control,frame in (("#quantSwingOpen","daily"),("#quantLongOpen","weekly")):
             with p.expect_response(lambda r:r.url==research_path) as report:
@@ -324,8 +340,8 @@ def _quant_scanner(browser, origin, alice, bob):
             expect(p.locator("#labPanels")).to_contain_text("Master Research Fusion")
             expect(p.locator("#labTimeframe")).to_have_value(frame)
             assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
-            p.locator("#quantNavInstrument").click()
-        p.locator("#quantNavLabs").click()
+            _open_quant_page(p,"Instrument")
+        _open_quant_page(p,"Labs")
         expect(p.locator("#t-quant-labs")).to_be_visible()
         expect(p.locator("#t-quant-analysis")).to_be_hidden()
         p.locator("#dockKind").select_option("portfolio")
@@ -340,7 +356,7 @@ def _quant_scanner(browser, origin, alice, bob):
         p.locator("#dockTools").get_by_role("button",name="Portfolio Allocation",exact=True).click()
         expect(p.locator("#dockCanvas")).to_contain_text("100.0000")
         assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
-        p.locator("#quantNavBuilder").click()
+        _open_quant_page(p,"Builder")
         expect(p.locator("#builderPrincipal")).to_contain_text("alice")
         label="Quant Lab native Editor"
         p.locator("#builderName").fill(label)
@@ -355,14 +371,14 @@ def _quant_scanner(browser, origin, alice, bob):
         assert save_strategy.value.request.header_value("x-gb-principal")==alice_uid
         assert not saved_strategy["is_public"] and saved_strategy["instrument"]=="BN"
         expect(p.locator("#status")).to_contain_text("সেভ হয়েছে")
-        p.locator("#quantNavLibrary").click()
+        _open_quant_page(p,"Library")
         entry=p.locator("#libraryItems article").filter(has_text=label)
         expect(entry).to_contain_text("Private")
         entry.get_by_role("link",name="Open in Strategy Builder",exact=True).click()
         expect(p.locator("#t-quant-builder")).to_be_visible()
         expect(p.locator("#builderName")).to_have_value(label)
         assert p.url==url
-        p.locator("#quantNavLibrary").click()
+        _open_quant_page(p,"Library")
 
         with p.expect_response(lambda r:r.url.endswith("/api/workspace/backtest/coverage")) as coverage:
             entry.get_by_role("button",name="Open in Backtest Results",exact=True).click()
@@ -377,7 +393,7 @@ def _quant_scanner(browser, origin, alice, bob):
         if bound["state"]!="verified":
             expect(p.locator("#quantResultsReport")).to_contain_text("Available trading days: unavailable")
             expect(p.locator("#quantResultsReport").get_by_role("button",name="Run historical backtest")).to_be_disabled()
-        p.locator("#quantNavLibrary").click()
+        _open_quant_page(p,"Library")
         with p.expect_response(lambda r:r.url==origin+"/api/workspace/trading/templates") as templates:
             entry.get_by_role("button",name="Select for Paper / Live",exact=True).click()
         assert templates.value.ok and templates.value.request.header_value("x-gb-principal")==alice_uid
@@ -395,7 +411,7 @@ def _quant_scanner(browser, origin, alice, bob):
         assert rec.value.ok and rec.value.json()["live_orders_enabled"] is False
         expect(p.locator("#quantRunStatus")).to_contain_text("saved live checkpoints")
         with p.expect_response(lambda r:r.url==origin+"/api/workspace/quant-lab/startup") as archive:
-            p.locator("#quantNavData").click()
+            _open_quant_page(p,"Data")
         assert archive.value.ok and archive.value.json()["manual_download_required"] is False
         expect(p.locator("#quantDataOverview")).to_contain_text("NIFTY 50")
         archived_choice=p.locator("#quantArchiveRevision").locator("option").filter(has_text=saved_strategy["snapshot_hash"][:8])
@@ -410,7 +426,7 @@ def _quant_scanner(browser, origin, alice, bob):
         assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
         inbox_path=origin+"/api/workspace/notifications/"
         with p.expect_response(lambda r:r.url==inbox_path+"list") as inbox:
-            p.locator("#quantNavAlerts").click()
+            _open_quant_page(p,"Alerts")
         assert inbox.value.ok and inbox.value.request.header_value("x-gb-principal")==alice_uid
         expect(p.locator("#t-alerts")).to_be_visible()
         notice=inbox.value.json()
@@ -430,7 +446,7 @@ def _quant_scanner(browser, origin, alice, bob):
             expect(p.locator("#quantNoticeStatus")).to_have_text("No recorded notifications")
         expect(p.locator("#quantPaperControls")).to_be_hidden()
         assert not [r for r in requests if r.endswith(("/trading/live-start","/trading/start","/trading/reconcile","/trading/paper/stop"))]
-        p.locator("#quantNavBuilder").click()
+        _open_quant_page(p,"Builder")
         p.locator("#builderName").fill("Local draft edit")
         p.locator("#builderLibrary").select_option(saved_strategy["strategy_id"])
         p.get_by_role("button",name="Load into Builder",exact=True).click()
@@ -450,8 +466,8 @@ def _quant_scanner(browser, origin, alice, bob):
         archived_strategy=alice.request.post(origin+"/api/workspace/strategies/archive",headers={"Origin":origin},
             data={"strategy_id":saved_strategy["strategy_id"],"visibility_revision":saved_strategy["visibility_revision"]})
         assert archived_strategy.ok,archived_strategy.text()
-        p.locator("#quantNavHome").click()
-        p.locator("#quantNavScan").click()
+        _open_quant_page(p,"Home")
+        _open_quant_page(p,"Scan")
         expect(p.locator("#scanSymbols")).to_have_value("FIXTUREB")
         assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
         name="Quant Lab private scan"
