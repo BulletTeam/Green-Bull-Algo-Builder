@@ -827,12 +827,18 @@ def exercise_workspace(pools,directory):
         post(b,"/api/workspace/trading/chart",{"run_id":str(diag_run)},404)
         post(b,"/api/workspace/trading/stop",{"run_id":str(diag_run)},404)
         paper_stop="/api/workspace/trading/paper/stop"
+        def observation_checkpoint():
+            with auth.workspace(a.cookies["__Host-gb_session"]) as (c,owner):
+                return tuple(c.execute(text("""SELECT execution_mode,status,version,stop_requested
+                    FROM gb_private.strategy_runs WHERE owner_id=:u AND run_id=:r"""),
+                    {"u":owner,"r":diag_run}).one())
+        before=observation_checkpoint()
+        assert before[0]=="live"
+        # This observation-only fixture already has stop_requested=true.
+        # The Paper-only endpoint must leave every checkpoint field intact.
         post(a,paper_stop,{"run_id":str(diag_run)},404)
         post(b,paper_stop,{"run_id":str(diag_run)},404)
-        with auth.workspace(a.cookies["__Host-gb_session"]) as (c,owner):
-            stopped=c.execute(text("""SELECT stop_requested FROM gb_private.strategy_runs
-                WHERE owner_id=:u AND run_id=:r"""),{"u":owner,"r":diag_run}).scalar_one()
-            assert stopped is False
+        assert observation_checkpoint()==before
         post(a,library+"/visibility",{**change,"visibility_revision":3})
         assert post(b,shares+"/read",ref)["strategy"]["settings"]==settings
         post(a,library+"/visibility",{**change,"visibility_revision":4,"is_public":False})
