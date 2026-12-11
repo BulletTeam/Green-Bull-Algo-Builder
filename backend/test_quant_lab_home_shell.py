@@ -131,7 +131,8 @@ class QuantLabHomeShellTests(unittest.TestCase):
     def test_chart_terminal_mounts_one_chart_with_archive_bound_controls(self):
         doc,_=quant_lab_preview_document()
         for key in ("ctFrames","ctTimeframe","ctDraw","ctIntel","ctEvidence","quantChartPlot",
-                    "ctCompanion","ctAiTab","ctAiPanel","ctStrategyTab","ctStrategyPanel"):
+                    "ctCompanion","ctAiTab","ctAiPanel","ctStrategyTab","ctStrategyPanel",
+                    "ctInspection","ctInspectStamp","ctInspectFacts","ctInspectStudies","ctInspectClear"):
             self.assertEqual(doc.count(f'id="{key}"'),1,key)
         self.assertIn("new DeskCandleChart(plot,{terminal:true})",doc)
         self.assertIn("'volume','ema','rsi','macd','dmi','bb_width'",doc)
@@ -307,7 +308,14 @@ assert.throws(()=>planLibraryLegCopy(current,bad),/quantity/);
         for key in ("t-pf","holding","watch","watchlist","portfolioValuation"):
             self.assertEqual(doc.count(f'id="{key}"'),1,key)
         self.assertIn("afterPortfolioChange=()=>{quantHomeDirty=true;}",doc)
-        self.assertNotIn("/api/workspace/brokers/portfolio",doc)
+        broker=doc.split("const quantBrokerPortfolio=(()=>{",1)[1].split("const quantPortfolio=(()=>{",1)[0]
+        manual=doc.split("const quantPortfolio=(()=>{",1)[1].split("const quantPortfolioAnalytics",1)[0]
+        self.assertIn('id="quantBrokerPortfolio"',doc)
+        self.assertIn("fetchButton.onclick=async()=>",broker)
+        self.assertIn("'/api/workspace/brokers/portfolio',{account_ids:[id]}",broker)
+        self.assertIn("entry?.account_id!==id",broker)
+        self.assertIn("if(verified&&entry.reports",broker)
+        self.assertNotIn("/api/workspace/brokers/portfolio",manual)
 
     def test_market_intelligence_reads_the_server_on_navigation(self):
         doc,_=quant_lab_preview_document()

@@ -179,6 +179,11 @@ CHART_TERMINAL_HTML = """
      <button id="ctHorizontal" type="button" aria-label="Horizontal level" title="Horizontal level" aria-pressed="false">⊣</button>
     </div>
     <div id="quantChartPlot"></div>
+    <div id="ctInspection">
+     <div class="ct-inspect-head"><strong id="ctInspectStamp">Market Snapshot</strong><button id="ctInspectClear" type="button" hidden>Clear pin</button></div>
+     <div id="ctInspectFacts" class="ct-inspect-facts"></div>
+     <details id="ctInspectStudies"><summary>Indicators at this candle</summary><div id="ctInspectStudyFacts" class="ct-inspect-facts"></div></details>
+    </div>
    </div>
    <p id="quantChartStatus" role="status"></p>
   </div>
@@ -354,5 +359,56 @@ body.quant-chart-focus #t-mchart .ct-quote h2{margin:0 0 2px}
  body.quant-chart-focus header.top .gsearch:not([hidden]){flex:1 1 120px}
  body.quant-chart-focus #quantCopilot #gbPopupAlert{bottom:max(52px,env(safe-area-inset-bottom))}
  body.quant-chart-focus #t-mchart .ct-quote{gap:4px}
+}
+"""
+
+
+# Chart-specific reading surface. This final style must also win against the
+# generic small-screen navigation, which intentionally uses three rows elsewhere.
+STYLE += """
+body.quant-chart-focus #t-mchart .ct-grid{background:#10161a;gap:0}
+body.quant-chart-focus #t-mchart .ct-companion{align-self:stretch;border-inline-start:1px solid #293238}
+#t-mchart #ctInspection{min-width:0;padding:3px 8px;background:#11181c;border-block:1px solid #293238;font-size:.75rem;color:#c3cfd5}
+#t-mchart #ctMoreTools{display:none}
+#t-mchart #ctExtraTools{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
+#t-mchart .ct-inspect-head{display:flex;align-items:center;gap:6px;justify-content:space-between;min-height:24px}
+#t-mchart #ctInspectStamp{min-width:0;overflow-wrap:anywhere;color:#e6edf0}
+#t-mchart #ctInspectClear{padding:3px 5px;margin:0;white-space:nowrap}
+#t-mchart #ctInspectClear[hidden]{display:none!important}
+#t-mchart #ctInspectStudies>summary{cursor:pointer;width:fit-content;padding:3px 0;color:#a6ccd5;min-height:29px}
+#t-mchart .ct-inspect-facts{margin:0}
+#t-mchart .ct-inspect-facts .ct-facts{display:flex;flex-wrap:wrap;gap:0 12px}
+#t-mchart .ct-inspect-facts .ct-facts>div{border:0;padding:2px 0;gap:4px}
+#t-mchart .ct-inspect-facts .ct-facts dd{font-variant-numeric:tabular-nums}
+body.quant-signed-in.quant-chart-focus:has(#quantChartPlot.gb-chart-expanded) header.top{display:none!important}
+@media(max-width:730px){
+ body.quant-signed-in.quant-chart-focus header.top:has(#gbQuickBar:not([hidden])){
+  display:grid!important;grid-template-columns:44px minmax(0,1fr) auto;gap:2px 4px;align-items:center;
+  padding:3px 5px;min-height:0;
+ }
+ body.quant-signed-in.quant-chart-focus header.top #menubtn:not([hidden]){
+  grid-column:1;grid-row:1;width:44px;min-width:44px;min-height:44px;
+ }
+ body.quant-signed-in.quant-chart-focus header.top .gsearch:not([hidden]){
+  grid-column:2;grid-row:1;width:auto;min-width:0;margin:0;
+ }
+ body.quant-signed-in.quant-chart-focus header.top .gsearch #gs{height:44px}
+ body.quant-signed-in.quant-chart-focus header.top #quantSignOut:not([hidden]){
+  grid-column:3;grid-row:1;margin:0;min-height:44px;padding-inline:6px;
+ }
+ body.quant-signed-in.quant-chart-focus header.top #gbQuickBar:not([hidden]){
+  grid-column:1/-1;grid-row:2;min-width:0;width:auto;
+ }
+ body.quant-signed-in.quant-chart-focus:has(#quantChartPlot.gb-chart-expanded) header.top:has(#gbQuickBar:not([hidden])){display:none!important}
+ body.quant-chart-focus #t-mchart .gb-chart-toolbar{flex-wrap:wrap;overflow:visible;gap:2px;padding:2px}
+ body.quant-chart-focus #t-mchart .gb-chart-toolbar :is(button,select){min-height:40px}
+ #t-mchart #ctMoreTools{display:inline-block}
+ #t-mchart #ctExtraTools{display:none;flex-basis:100%}
+ #t-mchart #ctExtraTools[data-open=true]{display:flex;border-top:1px solid #293238;padding-block-start:3px}
+ #t-mchart .gb-chart-info{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);padding:0;min-height:0}
+ #t-mchart #ctInspectStudyFacts{max-block-size:5rem;overflow:auto;overscroll-behavior:contain}
+ body.quant-chart-focus #t-mchart .ct-companion{border:0}
+ #t-mchart #ctInspection{padding-inline:5px}
+ #t-mchart #ctInspectClear,#t-mchart #ctInspectStudies>summary{min-height:36px}
 }
 """

@@ -238,7 +238,17 @@ class PortfolioMixin:
                 try:
                     if provider in ("dhan","upstox"):r=self.native_account_snapshot(token,{"id":str(account)})
                     elif provider=="groww":r=self.groww_snapshot(token,{"id":str(account)})
-                    else:r=self.kotak_session_refresh(token,{"id":str(account)})
+                    else:
+                        request={"id":str(account)}
+                        try:
+                            r=self.kotak_session_refresh(token,request)
+                        except Denied as exc:
+                            if exc.code!="kotak_session_required":raise
+                            # One explicit portfolio fetch may open the already opted-in
+                            # encrypted read-only session. Do not bypass the read limit.
+                            r=self._kotak_snapshot(token,request,"auto")
+                            if isinstance(r,dict) and r.get("session_retained") is True:
+                                raise Denied("rate_limited")
                     if not isinstance(r,dict):raise Denied("invalid_report")
                     if r.get("account_id")!=str(account) or r.get("provider")!=provider:
                         raise Denied("stale_or_missing")

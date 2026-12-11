@@ -117,6 +117,40 @@ class PositionBookValidationTests(TestCase):
         self.assertFalse(out["execution_eligible"])
 
 
+    def test_kotak_portfolio_opens_a_missing_read_only_session_once(self):
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+        from unittest.mock import Mock,patch
+        from gb_backend.workspace.portfolio import PortfolioMixin
+        from desk_auth import Denied
+        owner,account=uuid4(),uuid4()
+        request={"account_ids":[str(account)]}
+        book=dict(ok=True,complete=True,data=[])
+        report=dict(provider="kotak",account_id=str(account),complete=True,account_independently_verified=True,
+            live_orders_enabled=False,observed_at="2026-12-10T09:00:00+05:30",
+            reports={**{kind:book for kind in ("holdings","positions","orders","trades")},
+                     "limits":dict(ok=True,complete=True,data={"available_margin":"50000"})})
+        def query(c,sql,**values):
+            self.assertEqual(values,dict(u=owner,i=account))
+            out=Mock()
+            out.mappings.return_value.first.return_value=dict(provider="kotak",canonical_account_id="FIXTURE",envelope=b"fixture")
+            return out
+        host=SimpleNamespace(workspace=lambda _:nullcontext((object(),owner)),
+            kotak_session_refresh=Mock(side_effect=Denied("kotak_session_required")),
+            _kotak_snapshot=Mock(return_value=report))
+        with patch("gb_backend.workspace.portfolio.q",side_effect=query):
+            result=PortfolioMixin.broker_portfolio(host,"fixture",request)
+            host.kotak_session_refresh.assert_called_once_with("fixture",{"id":str(account)})
+            host._kotak_snapshot.assert_called_once_with("fixture",{"id":str(account)},"auto")
+            self.assertTrue(result["complete"])
+            self.assertEqual(result["accounts"][0]["reports"]["limits"]["data"]["available_margin"],"50000")
+            host._kotak_snapshot.reset_mock()
+            host.kotak_session_refresh.side_effect=Denied("rate_limited")
+            result=PortfolioMixin.broker_portfolio(host,"fixture",request)
+            self.assertEqual(result["accounts"][0]["reason"],"rate_limited")
+            host._kotak_snapshot.assert_not_called()
+            self.assertFalse(result["live_orders_enabled"])
+
     def test_unified_broker_portfolio_never_certifies_truncated_or_untimed_data(self):
         from contextlib import nullcontext
         from types import SimpleNamespace

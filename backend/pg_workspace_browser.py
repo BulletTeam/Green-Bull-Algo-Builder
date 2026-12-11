@@ -171,6 +171,8 @@ def _quant_scanner(browser, origin, alice, bob):
             _open_quant_page(p,"Settings")
         assert prefs.value.ok and prefs.value.request.header_value("x-gb-principal")==alice_uid
         expect(p.locator("#gbPopupSettingsStatus")).to_contain_text("Saved preferences")
+        expect(p.locator("#quantSettingsProfile")).to_be_visible()
+        expect(p.locator("#quantSettingsRole")).to_have_text("trader")
         # Alice is a trader in this shared test database, never the owner.
         expect(p.locator("#quantAdmin")).to_be_hidden()
         assert alice.request.get(origin+"/api/admin/guardian",headers={"X-GB-Principal":alice_uid}).status==403
@@ -210,6 +212,9 @@ def _quant_scanner(browser, origin, alice, bob):
             op.locator("#drawer #quantNavSettings").click()
             expect(op.locator("#drawer")).to_be_hidden()
             expect(op.locator("#quantAdmin")).to_be_visible()
+            expect(op.locator("#quantSettingsRole")).to_have_text("owner")
+            expect(op.locator("#quantSettingsProfile")).to_be_visible()
+            assert op.evaluate("document.documentElement.scrollWidth<=innerWidth")
             assert op.locator("#quantAdmin").evaluate("(d)=>d.closest('#t-settings')!==null")
             with op.expect_response(lambda r:r.url==origin+"/api/admin/guardian") as health:
                 op.locator("#quantAdmin > summary").click()
@@ -236,8 +241,37 @@ def _quant_scanner(browser, origin, alice, bob):
             assert alice.request.post(origin+"/api/admin/data-center/scheduler",headers={"Origin":origin,"X-GB-Principal":alice_uid},
                 data={"action":"pause"}).status==403
             assert ops.request.get(origin+"/api/admin/data-center",headers={"X-GB-Principal":alice_uid}).status==409
+        account_id="1b125c9d-0c23-4c1c-bc60-e440f4579095"
+        brokers_url=origin+"/api/workspace/brokers"
+        snapshot_url=brokers_url+"/portfolio"
+        masked_fixture="FIXTUREUCC9182"
+        snapshot_requests=[]
+        def broker_snapshot_fixture(route):
+            snapshot_requests.append(route.request.post_data_json)
+            assert route.request.header_value("x-gb-principal")==alice_uid
+            route.fulfill(json=dict(source="selected_broker_observations",atomic_snapshot=False,complete=False,
+                execution_eligible=False,live_orders_enabled=False,accounts=[dict(account_id=account_id,provider="kotak",
+                state="partial",observed_at="2026-12-11T17:00:00+05:30",account_identity_verified=True,
+                execution_eligible=False,live_orders_enabled=False,reports={
+                "holdings":dict(state="reported",count=1,data=[dict(symbol="FIXTUREBROKER",quantity=2,account_id="HIDE_ME")]),
+                "positions":dict(state="unavailable",count=None,data=None)})]))
+        p.route(brokers_url,lambda route:route.fulfill(json=dict(vault_available=True,items=[
+            dict(provider="kotak",id=account_id,account=masked_fixture,configured=True,live_orders_enabled=False)])))
+        p.route(snapshot_url,broker_snapshot_fixture)
         _open_quant_page(p,"Portfolio")
         expect(p.locator("#portfolioStatus")).to_contain_text("manual holdings")
+        expect(p.locator("#qbpAccounts")).to_contain_text("Kotak Neo")
+        expect(p.locator("#qbpAccounts")).not_to_contain_text(masked_fixture)
+        assert not snapshot_requests
+        p.locator("#qbpFetch").click()
+        expect(p.locator("#qbpStatus")).to_contain_text("Partial snapshot")
+        p.locator("#qbpOutput summary").filter(has_text="Holdings").click()
+        expect(p.locator("#qbpOutput")).to_contain_text("FIXTUREBROKER")
+        expect(p.locator("#qbpOutput")).not_to_contain_text("HIDE_ME")
+        expect(p.locator("#qbpOutput")).to_contain_text("Positions · Unavailable")
+        assert snapshot_requests==[{"account_ids":[account_id]}]
+        p.unroute(snapshot_url,broker_snapshot_fixture)
+        p.unroute(brokers_url)
         ticker="AAQPORTVIEW"
         watch=p.locator("#watch")
         watch.get_by_label("Symbol").fill(ticker)

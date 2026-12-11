@@ -19,6 +19,7 @@ from .blueprint_research_ui import CHART_TERMINAL_HTML, STYLE as BLUEPRINT_RESEA
 from .blueprint_capital_ui import STYLE as BLUEPRINT_CAPITAL_CSS, SCRIPT as BLUEPRINT_CAPITAL_JS
 from .blueprint_strategy_ui import STYLE as BLUEPRINT_STRATEGY_CSS, SCRIPT as BLUEPRINT_STRATEGY_JS, decorate_managed_builder
 from .client import NOTICE_LINE_JS, PORTFOLIO_JS, STRATEGY_LIBRARY_JS
+from .quant_broker_portfolio import HTML as BROKER_PORTFOLIO_HTML, SCRIPT as BROKER_PORTFOLIO_JS, STYLE as BROKER_PORTFOLIO_CSS
 from .markup import (
     DESK_AUTH_HTML, GB_POPUP_SETTINGS_FIELDS, PORTFOLIO_HEADER, PORTFOLIO_MANUAL, STRATEGY_LIBRARY_HTML,
 )
@@ -597,7 +598,11 @@ PROFILE_HTML = """
 
 SETTINGS_HTML = """
 <section id="t-settings" aria-label="Settings" hidden>
-<h2>Settings</h2>
+<header class="qs-heading"><div><p class="qs-kicker">PERSONAL / CONTROL CENTRE</p><h2>Settings</h2></div>
+<span id="quantSettingsRole" class="qs-chip"></span></header>
+<div class="qs-row"><div>
+<h3>Broker Connections</h3><p>Manage your saved accounts and routing in Profile.</p></div>
+<button id="quantSettingsProfile" class="btn qs-secondary" type="button">Open Profile <span aria-hidden="true">›</span></button></div>
 <section class="card" id="quantOwnerAccess" aria-labelledby="quantOwnerAccessTitle" hidden>
 <h3 id="quantOwnerAccessTitle">Owner access setup</h3>
 <p id="quantOwnerAccessState" role="status"></p>
@@ -609,39 +614,44 @@ SETTINGS_HTML = """
 <label>Confirm new password <input name="confirmation" required type="password" minlength="12" maxlength="256" autocomplete="new-password"></label>
 </div><p>This keeps your data and signs out other browser sessions.</p>
 <button class="btn p" type="submit">Set my owner login</button></form></section>
-<section class="card" aria-label="GB AI preferences"><h3>GB AI preferences</h3>
-""" + GB_POPUP_SETTINGS_FIELDS + """
-<p id="gbPopupSettingsStatus" role="status"></p></form></section>
-<details id="quantAdmin" class="card" hidden>
-<summary>Admin Panel</summary>
-<div class="seg" aria-label="Admin sections">
-<button class="btn" id="quantTab-users" type="button" aria-pressed="false">Users</button>
-<button class="btn" id="quantTab-data" type="button" aria-pressed="false">Data Centre</button>
-<button class="btn" id="quantTab-health" type="button" aria-pressed="true">System Health</button></div>
-<section id="quantAdmin-health" aria-label="System Health"><h3>Recorded system health</h3>
-<p>Observer results, not a trading or recovery control.</p>
-<button class="btn" id="quantAdminRefresh" type="button">Refresh recorded health</button>
-<p id="quantAdminStatus" role="status"></p><div id="quantAdminChecks"></div><div id="quantAdminIncidents"></div>
-<div id="quantAdminReports"></div>
-<section id="quantAdminScore" aria-label="Saved GB AI outcomes"></section></section>
+<details id="quantAdmin" class="qs-panel qs-admin" hidden>
+<summary><span><strong>Admin Panel</strong><small>Users · Data Centre · System Health</small></span>
+<span class="qs-chip">Owner only</span></summary>
+<div class="qs-admin-inner">
+<div class="qs-admin-nav" role="group" aria-label="Admin sections">
+<button class="btn" id="quantTab-health" type="button" aria-controls="quantAdmin-health" aria-pressed="true">System Health</button>
+<button class="btn" id="quantTab-data" type="button" aria-controls="quantAdmin-data" aria-pressed="false">Data Centre</button>
+<button class="btn" id="quantTab-users" type="button" aria-controls="quantAdmin-users" aria-pressed="false">Users</button></div>
+<section id="quantAdmin-health" aria-label="System Health">
+<div class="qs-headline"><div><h3>Recorded system health</h3><p>Last recorded observer checks and incidents.</p></div>
+<button class="btn qs-secondary" id="quantAdminRefresh" type="button">Refresh recorded health</button></div>
+<p id="quantAdminStatus" class="qs-evidence" role="status"></p>
+<div class="qs-health-grid"><div id="quantAdminChecks"></div><div id="quantAdminIncidents"></div>
+<div id="quantAdminReports"></div><section id="quantAdminScore" aria-label="Saved GB AI outcomes"></section></div></section>
 <section id="quantAdmin-users" aria-label="Users" hidden><h3>Community Users</h3>
 <p id="quantUserStatus" role="status"></p><div id="quantAdminUsers"></div>
-<button class="btn" id="quantUserMore" type="button" hidden>More members</button>
+<button class="btn qs-secondary" id="quantUserMore" type="button" hidden>More members</button>
+<details class="qs-sub-panel" open><summary>Invite a member</summary>
 <form id="quantInviteForm"><label>New member username<input name="username" maxlength="32" required autocomplete="off"></label>
 <label>Role <select name="role"><option value="trader">Trader</option><option value="researcher">Researcher</option>
 <option value="team_lead">Team lead</option></select></label>
-<button class="btn" type="submit">Create private invitation</button></form>
-<p id="quantInviteStatus" role="status"></p><output id="quantInviteCode"></output></section>
-<section id="quantAdmin-data" aria-label="Data Centre" hidden><h3>Central Data Centre</h3>
-<button class="btn" id="quantAdminDataRefresh" type="button">Refresh coverage and state</button>
-<div id="quantAdminDataStatus" role="status"></div>
-<h4>Server-side data scheduler</h4>
-<p>Requests control the existing scheduler, not trading. A status is not proof of provider coverage.</p>
-<p id="quantSchedulerStatus" role="status"></p>
-<button class="btn" id="quantSchedulerStart" type="button" disabled>Start</button>
-<button class="btn" id="quantSchedulerPause" type="button" disabled>Pause</button>
-<button class="btn" id="quantSchedulerResume" type="button" disabled>Resume</button></section>
-</details></section>
+<button class="btn p" type="submit">Create private invitation</button></form>
+<p id="quantInviteStatus" role="status"></p><output id="quantInviteCode"></output></details></section>
+<section id="quantAdmin-data" aria-label="Data Centre" hidden>
+<div class="qs-headline"><h3>Central Data Centre</h3>
+<button class="btn qs-secondary" id="quantAdminDataRefresh" type="button">Refresh coverage and state</button></div>
+<div id="quantAdminDataStatus" class="qs-evidence" role="status"></div>
+<section class="qs-sub-panel"><h4>Server-side data scheduler</h4>
+<p>Controls data collection only. Status is not proof of fresh provider data.</p>
+<p id="quantSchedulerStatus" role="status"></p><div class="qs-actions">
+<button class="btn qs-secondary" id="quantSchedulerStart" type="button" disabled>Start</button>
+<button class="btn qs-secondary" id="quantSchedulerPause" type="button" disabled>Pause</button>
+<button class="btn qs-secondary" id="quantSchedulerResume" type="button" disabled>Resume</button>
+</div></section></section></div></details>
+<section class="qs-panel qs-preferences" aria-label="GB AI preferences">
+<div class="qs-headline"><div><h3>GB AI preferences</h3><p>Choose when GB AI can show previews or use chart context.</p></div></div>
+""" + GB_POPUP_SETTINGS_FIELDS + """
+<p id="gbPopupSettingsStatus" role="status"></p></form></section></section>
 """
 
 ACCOUNT_JS = r"""
@@ -991,6 +1001,7 @@ const quantAccount=(()=>{
  }
 
  const prefsActive=()=>session&&!$('t-settings').hidden&&!document.hidden;
+ $('quantSettingsProfile').onclick=()=>{if(prefsActive())showQuantPage('profile');};
  const ownerAccess=$('quantOwnerAccess'),ownerForm=$('quantOwnerAccessForm'),
   ownerState=$('quantOwnerAccessState'),ownerPair=$('quantOwnerAccessPair');
  let ownerRead=0,ownerBusy=false;
@@ -1186,7 +1197,7 @@ const quantAccount=(()=>{
  function clear(){
   profileRev++;prefRev++;clearRoute();clearEnrollment();clearAdmin();clearOwnerAccess();prefs.reset();fields.disabled=true;
   $('quantAdmin').hidden=true;$('quantBrokerRefresh').disabled=false;
-  for(const id of ['quantProfileName','quantProfileRole','quantBrokerStatus','quantBrokerRows','gbPopupSettingsStatus'])$(id).replaceChildren();
+  for(const id of ['quantProfileName','quantProfileRole','quantSettingsRole','quantBrokerStatus','quantBrokerRows','gbPopupSettingsStatus'])$(id).replaceChildren();
  }
  return {
   bind(next){
@@ -1194,6 +1205,7 @@ const quantAccount=(()=>{
    session=next;
    if(!next)return;
    $('quantProfileName').textContent=next.username;$('quantProfileRole').textContent=next.role.replaceAll('_',' ');
+   $('quantSettingsRole').textContent=next.role.replaceAll('_',' ');
    $('quantAdmin').hidden=next.role!=='owner';
   },
    pauseProfile(){
@@ -1234,7 +1246,7 @@ const quantSession=(()=>{
   'labs/projects/read','labs/projects/save','labs/projects/history','labs/projects/revision',
   'labs/projects/chart-preferences','labs/save','labs/options/catalog','labs/options/model','labs/options/risk',
   'strategies/save','strategies/import','strategies/archive','strategies/visibility','strategies/export',
-  'strategies/review','routing','brokers/connect','brokers/enroll','holdings/save','holdings/delete','watchlist/add','watchlist/delete','trading/chart','trading/paper/preflight','trading/start','trading/paper/stop','gb-ai/popup-settings','gb-ai/popup-settings-save','labs/portfolio/import','labs/scenario','labs/scenario/board','labs/dataset','labs/financial-history',
+  'strategies/review','routing','brokers/connect','brokers/enroll','brokers/portfolio','holdings/save','holdings/delete','watchlist/add','watchlist/delete','trading/chart','trading/paper/preflight','trading/start','trading/paper/stop','gb-ai/popup-settings','gb-ai/popup-settings-save','labs/portfolio/import','labs/scenario','labs/scenario/board','labs/dataset','labs/financial-history',
   'labs/equation','labs/cost','labs/execution-quality','labs/sheet','labs/sheet/snapshot',
   'labs/sheet/import','labs/sheet/xlsx/import','labs/sheet/xlsx/export',
  ]);
@@ -1613,6 +1625,7 @@ const quantLibrary=(()=>{
  };
 })();
 
+""" + BROKER_PORTFOLIO_JS + r"""
 const quantPortfolio=(()=>{
  const $=id=>document.getElementById(id),node=(tag,t)=>h(tag,{},t),api=quantSession.request;
  let epoch=0,owner=null;
@@ -1624,13 +1637,13 @@ const quantPortfolio=(()=>{
  return {
   bind(uid){
    if(!uid||uid!==owner){
-    epoch++;portfolioGeneration++;portfolioMutation=null;owner=uid;
+    epoch++;portfolioGeneration++;portfolioMutation=null;owner=uid;quantBrokerPortfolio.bind(uid);
     resetPortfolioEdit();$('watch').reset();clearPortfolioValuation();
     for(const id of ['holdings','watchlist','portfolioStatus','quantPortfolioNotice'])$(id).replaceChildren();
     $('portfolioRefresh').disabled=false;
    }
   },
-  show(page){if(page==='pf')portfolioRefresh();}
+  show(page){quantBrokerPortfolio.show(page);if(page==='pf')portfolioRefresh();}
  };
 })();
 
@@ -2134,6 +2147,7 @@ const quantChartTerminal=(()=>{
  const defaultStudies=['volume','ema','rsi','macd','dmi','bb_width'];
  const readViews=[...document.querySelectorAll('#t-mchart [data-ct-view]')];
  const intel=$('ctIntel');
+ const inspectTime=new Intl.DateTimeFormat('en-GB',{year:'numeric',month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23',timeZone:'Asia/Kolkata'});
  const draw=[['ctCrosshair',null],['ctTrendline','trendline'],['ctHorizontal','horizontal']];
  let selection=null,frame=null,evidence=null,view='snapshot',modeAbort=null,revision=0,
      cache=new Map(),lastChrome='',studyInstalled=false,companionView='ai',vaultAbort=null,vaultChoice=null,vaultOpen=false;
@@ -2143,12 +2157,14 @@ const quantChartTerminal=(()=>{
  function clearChrome(){
   for(const id of ['ctSymbol','ctExchange','ctChange','ctRange'])$(id).textContent='';
   delete $('ctChange').dataset.direction;$('ctPrice').textContent='—';
-  for(const id of ['ctEvidence','ctAiContext','ctStrategyContext','ctStrategyRows','ctMinuteResearch'])$(id).replaceChildren();
+  for(const id of ['ctEvidence','ctAiContext','ctStrategyContext','ctStrategyRows','ctMinuteResearch','ctInspectFacts','ctInspectStudyFacts'])$(id).replaceChildren();
+  $('ctInspectStamp').textContent='Market Snapshot';$('ctInspectClear').hidden=true;
  }
  function reset(){
   ++revision;modeAbort?.abort();modeAbort=null;vaultAbort?.abort();vaultAbort=null;vaultChoice=null;vaultOpen=false;
   selection=null;frame=null;evidence=null;cache=new Map();lastChrome='';studyInstalled=false;state.textContent='';
-  $('ctFrameSlot').append(frames);timeframe.replaceChildren();timeframe.disabled=true;
+  $('ctFrameSlot').append(frames);plot.after($('ctInspection'));$('ctInspectStudies').open=false;
+  timeframe.replaceChildren();timeframe.disabled=true;
   $('ctExpand').replaceChildren();intel.open=false;clearChrome();updateDraw();
  }
  function updateDraw(){
@@ -2223,8 +2239,12 @@ const quantChartTerminal=(()=>{
  intel.addEventListener('toggle',()=>{if(intel.open)renderChrome(true);});
  function renderChrome(force=false){
   const chart=quantInstrumentChart;if(!selection||!chart)return;
-  const b=chart.bars.at(-1),previous=chart.bars.at(-2),reply=chart.indicatorResponse;
-  // Use one exact timestamp across the quote and the indicator matrix.
+  const observed=chart.inspectionTime??chart.inspectionHover;
+  const selectedIndex=observed===null?-1:chart.bars.findIndex(b=>b.t===observed);
+  const position=selectedIndex<0?chart.bars.length-1:selectedIndex;
+  const b=chart.bars[position],previous=chart.bars[position-1],reply=chart.indicatorResponse;
+  // One exact displayed candle for quote, source and synchronized studies.
+  // No fallback to a later timestamp or to fabricated zeroes.
   const studyIndex=reply&&b?reply.timestamps.indexOf(b.t):-1,rows=[];
   for(const [id,item] of chart.indicatorSettings){
    if(!item.enabled)continue;
@@ -2235,7 +2255,8 @@ const quantChartTerminal=(()=>{
    }
   }
   const principal=selection.exchange==='INDEX'?GB_HOME_INDEX_NAMES[selection.symbol]:selection.symbol;
-  const stateKey=JSON.stringify([principal,selection.exchange,frame,evidence?.source,b,previous?.c,rows,view,!!chart.replaySource,chart.bars.length]);
+  const pinned=selectedIndex>=0&&chart.inspectionTime===b.t;
+  const stateKey=JSON.stringify([principal,selection.exchange,frame,evidence?.source,b,previous?.c,rows,view,pinned,selectedIndex>=0,!!chart.replaySource,chart.bars.length]);
   if(lastChrome===stateKey&&!force)return;
   lastChrome=stateKey;
   $('ctSymbol').textContent=principal;$('ctExchange').textContent=selection.exchange;
@@ -2244,20 +2265,27 @@ const quantChartTerminal=(()=>{
   change.textContent=delta!==null?(delta>=0?'+':'')+deskChartPrice(delta)+' ('+(delta>=0?'+':'')+(100*delta/previous.c).toFixed(2)+'%)':'';
   change.dataset.direction=delta===null?'':delta<0?'down':'up';
   $('ctRange').textContent=b?'O '+deskChartPrice(b.o)+' · H '+deskChartPrice(b.h)+' · L '+deskChartPrice(b.l)+' · C '+deskChartPrice(b.c):'';
-  const stamp=b?(typeof frame==='number'?chart.timeFormat.format(new Date(b.t))+' IST':new Date(b.t).toISOString().slice(0,10)):null;
+  const stamp=b?(typeof frame==='number'?
+    inspectTime.format(new Date(b.t))+' IST':
+    new Date(b.t).toISOString().slice(0,10)+' IST'):null;
   const name=typeof frame==='number'?intraday.find(([t])=>t===frame)?.[1]:eq.find(([t])=>t===frame)?.[1];
   const context=principal+' · '+(name??'No timeframe')+(stamp?' · '+stamp:'')+
      (chart.replaySource?' · Replay':' · Stored data');
   $('ctAiContext').textContent=context;
   $('ctStrategyContext').textContent=principal+' · Saved revisions only';
   const exact=[['Open',b?deskChartPrice(b.o):null],['High',b?deskChartPrice(b.h):null],['Low',b?deskChartPrice(b.l):null],
-   ['Close',b?deskChartPrice(b.c):null],['Volume',b?.v??null],['Previous observed close',previous?deskChartPrice(previous.c):null]];
+   ['Close',b?deskChartPrice(b.c):null],['Volume',b?.v===0?'0 reported by source':b?.v??null],['Previous observed close',previous?deskChartPrice(previous.c):null]];
+  const inspectionMode=pinned?'Selected candle':selectedIndex>=0?'Cursor candle':chart.replaySource?'Replay snapshot':'Market Snapshot';
+  $('ctInspectStamp').textContent=inspectionMode+(stamp?' · '+stamp:'')+(evidence?.source?' · '+evidence.source.replaceAll('_',' '):'');
+  $('ctInspectClear').hidden=!pinned;
+  $('ctInspectFacts').replaceChildren(facts(exact.slice(0,5)));
+  $('ctInspectStudyFacts').replaceChildren(facts(rows.length?rows:[['Indicators',chart.replaySource?'Unavailable in replay':'No exact evidence for this candle']]));
   if(intel.open){
    const details=$('ctEvidence');
    if(view==='snapshot')details.replaceChildren(facts(exact));
    if(view==='studies')details.replaceChildren(facts(rows.length?rows:[['Indicator values','Unavailable for the current observation']]));
    if(view==='source')details.replaceChildren(facts([['Source',evidence?.source??null],['Display observations',chart.bars.length],
-    ['Latest displayed bar',stamp],['Data status','Archived · not live'],['Session coverage',evidence?.chart_period_quality?.[frame]?.latest_elapsed_period_available===true?'Recent completed period verified':'Not certified here']]));
+    ['Inspected observation',stamp],['Data status','Archived · not live'],['Session coverage',evidence?.chart_period_quality?.[frame]?.latest_elapsed_period_available===true?'Recent completed period verified':'Not certified here']]));
   }
   updateDraw();
  }
@@ -2299,7 +2327,7 @@ const quantChartTerminal=(()=>{
   modeAbort?.abort();const signal=modeAbort=new AbortController();
   const still=()=>read===revision&&signal===modeAbort&&gbQuantPage==='mchart'&&chart===quantInstrumentChart;
   if(typeof next==='number'&&typeof frame==='number'&&chart.masterMinutes&&cache.has('intraday')){
-   frame=next;timeframe.value=String(next);chart.setTimeframe(next);fitSession(chart);renderChrome(true);initStudies(chart);return;
+   frame=next;timeframe.value=String(next);chart.clearInspection();chart.setTimeframe(next);fitSession(chart);renderChrome(true);initStudies(chart);return;
   }
   frame=next;timeframe.value=String(next);evidence=null;chart.clearData();renderChrome(true);
   state.textContent='Reading stored '+(bucket==='intraday'?'minute':bucket)+' archive…';
@@ -2344,7 +2372,18 @@ const quantChartTerminal=(()=>{
   const chart=quantInstrumentChart=new DeskCandleChart(plot,{terminal:true});
   chart.count=plot.clientWidth<500?34:62;
   const exit=h('button',{type:'button',class:'ct-exit','aria-label':'Close full-screen chart',on:{click:()=>chart.expand()}},'Close full screen');
-  mountTimeframes();chart.toolbar.prepend(exit,frames);$('ctExpand').append(chart.expandButton);
+  mountTimeframes();chart.toolbar.prepend(exit,frames);chart.info.after($('ctInspection'));$('ctExpand').append(chart.expandButton);
+  // Keep the mobile toolbar one row without losing or cloning chart actions.
+  const tools=h('div',{id:'ctExtraTools','data-open':'false'});
+  for(const b of [...chart.toolbar.children]){
+   if(b!==exit&&b!==frames&&b!==chart.styleSelect&&!['−','+'].includes(b.textContent))tools.append(b);
+  }
+  chart.toolbar.append(tools);
+  const more=h('button',{type:'button',id:'ctMoreTools','aria-controls':tools.id,'aria-expanded':'false'},'Tools');
+  chart.toolbar.insertBefore(more,tools);
+  more.onclick=()=>{
+   const open=tools.dataset.open!=='true';tools.dataset.open=String(open);more.setAttribute('aria-expanded',String(open));
+  };
   // Move the canonical chart research control and evidence, not a copy.
   const research=$('ctMinuteResearch');research.append(chart.researchToggle,chart.layers);
   chartCompanion(companionView);
@@ -2354,6 +2393,7 @@ const quantChartTerminal=(()=>{
    quantPopup.viewport(!chart.replaySource&&report?.exchange===selection?.exchange&&report?.symbol===selection?.symbol?bits:null);
   };
   chart.onTerminalEvidence=()=>renderChrome();
+  $('ctInspectClear').onclick=()=>{if(chart!==quantInstrumentChart)return;chart.clearInspection();chart.render();chart.plot.focus();};
   chart.plot.addEventListener('pointerdown',updateDraw);
   selectView('snapshot');
   void loadFrame(selection.exchange==='INDEX'?900:'daily');
@@ -2962,6 +3002,56 @@ body.quant-compact-nav #t-profile .qp-fields{grid-template-columns:minmax(0,1fr)
  #t-profile .qp-actions .btn.p{flex:1 1 auto}
  #t-profile .qp-heading{margin-top:.55rem}
 }
+/* Settings: a short, responsive control centre. Keep existing actions and role fences. */
+#t-settings{--qs-bg:#10171b;--qs-border:#2a393f;--qs-muted:#aab9bf;color:#edf3f6;width:min(100%,66rem);min-width:0;margin-inline:auto}
+#t-settings [hidden]{display:none!important}
+#t-settings .qs-heading{display:flex;align-items:center;justify-content:space-between;gap:.65rem;margin:.85rem 0 1rem}
+#t-settings .qs-heading h2{margin:.13rem 0 0;color:#edf3f6;font-size:clamp(1.45rem,3vw,2.15rem);letter-spacing:-.045em;line-height:1.1}
+#t-settings .qs-kicker{margin:0;color:#83c9a8;font-size:.66rem;letter-spacing:.15em;font-weight:780}
+#t-settings .qs-chip{display:inline-block;flex:none;margin:0;padding:.25rem .58rem;border-radius:999px;border:1px solid #3a4b50;color:#bdcbd0;font-size:.73rem;text-transform:capitalize}
+#t-settings .qs-chip:empty{display:none}
+#t-settings .qs-row,#t-settings .qs-panel{min-width:0;border:1px solid var(--qs-border);border-radius:12px;background:var(--qs-bg);margin:0 0 .78rem;padding:clamp(.75rem,1.6vw,1.05rem)}
+#t-settings .qs-row,#t-settings .qs-headline{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.55rem .8rem}
+#t-settings :is(.qs-row p,.qs-headline p,.qs-sub-panel p){margin:.27rem 0;color:var(--qs-muted);font-size:.85rem;line-height:1.4}
+#t-settings :is(h3,h4){margin:0;font-size:1.02rem}
+#t-settings .qs-secondary,#t-settings .qs-actions .btn,#t-settings form button{margin:0;min-height:44px;border-radius:8px;padding:.38rem .72rem;font-size:.83rem}
+#t-settings .qs-secondary{background:#162228;border-color:#3b4c54}
+#t-settings .qs-secondary span{margin-inline-start:.22rem;font-size:1rem}
+#t-settings .qs-panel.qs-admin{padding:0}
+#t-settings summary{cursor:pointer}
+#t-settings .qs-admin>summary{list-style:none;display:flex;align-items:center;justify-content:space-between;gap:.6rem;padding:.85rem 1rem;min-height:57px}
+#t-settings .qs-admin>summary::-webkit-details-marker{display:none}
+#t-settings .qs-admin>summary strong{display:block;color:#f0c37c;font-size:1.02rem}
+#t-settings .qs-admin>summary small{display:block;margin-top:.23rem;color:var(--qs-muted);font-size:.78rem}
+#t-settings .qs-admin>summary .qs-chip{color:#edc17e;border-color:#584b34}
+#t-settings .qs-admin-inner{padding:.75rem min(2vw,1rem) 1rem;border-top:1px solid var(--qs-border)}
+#t-settings .qs-admin-nav{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.35rem;margin:0 0 .85rem}
+#t-settings .qs-admin-nav button{min-height:44px;border:1px solid #33454c;padding:.3rem .24rem;margin:0;border-radius:7px;background:#121d23;color:#cedde3;line-height:1.2;white-space:normal}
+#t-settings .qs-admin-nav button[aria-pressed=true]{border-color:#3d9b71;background:#17392d;color:#aaf4ce}
+#t-settings .qs-evidence,#t-settings .qs-health-grid>*{border:1px solid var(--qs-border);border-radius:8px;background:#0d1419;padding:.61rem .7rem;color:#cedde3;font-size:.82rem;line-height:1.4;min-width:0;overflow-wrap:anywhere}
+#t-settings .qs-evidence:empty,#t-settings .qs-health-grid>*:empty{display:none}
+#t-settings .qs-evidence p,#t-settings .qs-health-grid p{margin:.35rem 0}
+#t-settings .qs-health-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.55rem}
+#t-settings .qs-sub-panel{margin:.64rem 0 0;padding:.62rem .7rem;border:1px solid var(--qs-border);border-radius:8px;min-width:0}
+#t-settings .qs-sub-panel>summary{font-weight:680}
+#t-settings .qs-actions{display:flex;flex-wrap:wrap;gap:.45rem}
+#t-settings #quantInviteForm{margin:.65rem 0;display:grid;gap:.64rem;grid-template-columns:repeat(2,minmax(0,1fr))}
+#t-settings #quantInviteForm label{display:grid;min-width:0;gap:.35rem}
+#t-settings #quantInviteForm :is(input,select){width:100%;min-width:0;min-height:44px;font-size:1rem}
+#t-settings #quantInviteForm button{grid-column:1/-1;justify-self:start}
+#t-settings #quantInviteCode{overflow-wrap:anywhere}
+#t-settings #gbPopupSettings fieldset{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.45rem;border:0;min-inline-size:0;margin:.7rem 0 .3rem;padding:0}
+#t-settings #gbPopupSettings legend{padding:0;margin:0 0 .35rem;color:#93aaa9;font-size:.76rem}
+#t-settings #gbPopupSettings label{display:flex;gap:.58rem;align-items:center;border:1px solid var(--qs-border);border-radius:8px;padding:.45rem .6rem;min-height:44px;min-width:0;font-size:.86rem;line-height:1.35}
+#t-settings #gbPopupSettings input[type=checkbox]{flex:none;width:1.14rem;height:1.14rem;accent-color:#35dc94}
+#t-settings #gbPopupSettings button{grid-column:1/-1;justify-self:start;background:#12633f;border:1px solid #329e6c;color:white}
+#t-settings #gbPopupSettings>p{color:var(--qs-muted);font-size:.8rem;line-height:1.45;margin:.46rem 0 0}
+#t-settings #gbPopupSettingsStatus:empty{display:none}
+#t-settings :is(button,summary):focus-visible{outline:2px solid #00c8ff;outline-offset:2px}
+@media(max-width:580px){
+ #t-settings :is(.qs-health-grid,#quantInviteForm,#gbPopupSettings fieldset){grid-template-columns:minmax(0,1fr)}
+ #t-settings .qs-admin-inner{padding-inline:.6rem}
+}
 #quantOwnerAccess{padding:1rem;background:#111b1f}
 #quantOwnerAccess[hidden],#quantOwnerAccess [hidden]{display:none!important}
 #quantOwnerAccessForm>div{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:.8rem;margin:.6rem 0}
@@ -3101,7 +3191,7 @@ body.quant-compact-nav #t-profile .qp-fields{grid-template-columns:minmax(0,1fr)
     if template.count(slot)!=1:
         raise RuntimeError("Original Portfolio slot changed")
     template=template.replace(slot,'<section id="t-pf" aria-label="Portfolio" hidden>'
-        '<h2>Portfolio</h2><p id="quantPortfolioNotice" role="status"></p>'+PORTFOLIO_HEADER+PORTFOLIO_MANUAL+'</section>',1)
+        '<h2>Portfolio</h2><p id="quantPortfolioNotice" role="status"></p>'+BROKER_PORTFOLIO_HTML+PORTFOLIO_HEADER+PORTFOLIO_MANUAL+'</section>',1)
     analytics='<section id="t-pfa" hidden></section>'
     if template.count(analytics)!=1:
         raise RuntimeError("Original Portfolio Analytics slot changed")
@@ -3162,7 +3252,7 @@ body.quant-compact-nav #t-profile .qp-fields{grid-template-columns:minmax(0,1fr)
         '<p id="quantResultsStatus" role="status"></p><div id="quantResultsReport"></div></section>',1)
     template=template.replace("<title>Green Bull Algo Builder</title>",
                               "<title>Green Bull The Quant Analysis Lab</title>",1)
-    template=template.replace("@@CSS@@",css+BLUEPRINT_SHELL_CSS+BLUEPRINT_MARKET_CSS+
+    template=template.replace("@@CSS@@",css+BLUEPRINT_SHELL_CSS+BLUEPRINT_MARKET_CSS+BROKER_PORTFOLIO_CSS+
         BLUEPRINT_RESEARCH_CSS+BLUEPRINT_CAPITAL_CSS+BLUEPRINT_STRATEGY_CSS,1).replace("@@JS@@",js,1)
     script_body=template.split("<script>",1)[1].split("</script>",1)[0]
     policy=("default-src 'none'; script-src "+_hash(script_body)+"; style-src 'unsafe-inline'; "
