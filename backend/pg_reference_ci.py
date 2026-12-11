@@ -469,13 +469,17 @@ def exercise_a03_calendar(pools,root):
     from gb_backend.market_data.chart_sessions import reviewed_calendar_day
     ingest,reader=pools['ingest'],pools['reader']
     raw=(Path(__file__).parent/'reference_data/nse_reviewed_sessions.csv').read_bytes()
+    # This integration suite shares the disposable cluster with the
+    # two-date Market Intelligence fixture. Count only this import's delta.
+    with reader.transaction() as c:
+        before=c.execute(text('SELECT count(*) FROM gb_market.reviewed_session_sources')).scalar_one()
     first=load_official_calendar(ingest,raw)
     second=load_official_calendar(ingest,raw)
     assert len(first)==6 and all(x['state']=='imported' for x in first)
     assert all(x['state']=='already_imported' for x in second)
     with reader.transaction() as c:
         count=c.execute(text('SELECT count(*) FROM gb_market.reviewed_session_sources')).scalar_one()
-        assert count==sum(x['observations'] for x in first)
+        assert count-before==sum(x['observations'] for x in first)
         rows=inspector.calendar_rows(c,'2024-03-01','2024-03-03')
         split=reviewed_calendar_day(rows,'NSE_EQ','2024-03-02')
         assert split['spans']==[[555,600],[690,750]] and split['source_url'].endswith('MSD60677.pdf')
