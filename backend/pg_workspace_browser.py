@@ -199,6 +199,36 @@ def _quant_resume_surfaces(browser, origin, cookies, other_cookies):
     print("QUANT LAB FOREGROUND BROWSER PASS: same chart and draft after background; offline and changed account locked",flush=True)
 
 
+def _quant_durable_view(browser, origin, owner_cookies, other, owner_id, other_id):
+    """PostgreSQL checkpoint survives a new page; another account cannot read it."""
+    with browser.new_context(ignore_https_errors=True,viewport={"width":390,"height":844},
+                             is_mobile=True,has_touch=True) as ctx:
+        ctx.add_cookies(owner_cookies)
+        page=ctx.new_page();page.goto(origin+"/quant-lab")
+        expect(page.locator("#quantSignOut")).to_be_visible()
+        key=page.evaluate("localStorage.getItem('gb-quant-device-view-key')")
+        assert key
+        path=origin+"/api/workspace/quant-lab/view-state"
+        startup=origin+"/api/workspace/quant-lab/startup"
+        headers={"Origin":origin,"X-GB-Principal":owner_id,"X-GB-View-Key":key}
+        checkpoint={"revision":0,"page":"mchart","chart":{"exchange":"INDEX","symbol":"N50","frame":"300"}}
+        assert ctx.request.get(startup,headers=headers).json()["view_state"]["revision"]==0
+        saved=ctx.request.post(path,headers=headers,data=checkpoint)
+        assert saved.ok,saved.text()
+        assert saved.json()=={**checkpoint,"revision":1}
+        assert not ctx.request.post(path,headers=headers,data=checkpoint).ok
+        assert not other.request.post(path,headers=headers,data=checkpoint).ok
+        assert other.request.get(startup,headers={**headers,"X-GB-Principal":other_id}).json()["view_state"]=={
+            "revision":0,"page":"home","chart":None}
+        # Discard the old JS runtime, not just the visible page.
+        page.close(); new=ctx.new_page();new.goto(origin+"/quant-lab")
+        expect(new.locator("#t-mchart")).to_be_visible()
+        expect(new.locator("#ctTimeframe")).to_have_value("300")
+        assert not new.evaluate("JSON.stringify(localStorage).includes('mchart')")
+        assert ctx.request.get(startup,headers=headers).json()["view_state"]=={**checkpoint,"revision":1}
+    print("QUANT PRIVATE VIEW BROWSER PASS: PostgreSQL cold-load restore, optimistic revision and account isolation",flush=True)
+
+
 def _quant_scanner(browser, origin, alice, bob):
     # Exercise the actual opt-in HTTPS route and canonical PostgreSQL session.
     url=origin+"/quant-lab"
@@ -264,6 +294,7 @@ def _quant_scanner(browser, origin, alice, bob):
         expect(p.locator("#quantBrokerStatus")).to_have_text(re.compile(r"^(?:No broker accounts connected|\d+ saved accounts?)$"))
         _quant_profile_return(browser,origin,cookies)
         _quant_resume_surfaces(browser,origin,cookies,bob.cookies())
+        _quant_durable_view(browser,origin,cookies,bob,alice_uid,bob_uid)
         with p.expect_response(lambda r:r.url==origin+"/api/workspace/gb-ai/popup-settings") as prefs:
             _open_quant_page(p,"Settings")
         assert prefs.value.ok and prefs.value.request.header_value("x-gb-principal")==alice_uid

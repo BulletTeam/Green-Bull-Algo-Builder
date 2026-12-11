@@ -24,6 +24,7 @@ COOKIE = '__Host-gb_session'
 MAX_BODY = 8192
 STRATEGY_SAVE = '/api/workspace/strategies/save'
 QUANT_STARTUP = '/api/workspace/quant-lab/startup'
+QUANT_VIEW_STATE = '/api/workspace/quant-lab/view-state'
 QUANT_MARKET = '/api/workspace/quant-lab/market-intelligence'
 QUANT_WARM = '/api/workspace/quant-lab/preload'
 QUANT_WARM_HEALTH = '/api/admin/quant-lab/preload'
@@ -599,9 +600,11 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
                     rules=await run_in_threadpool(builder_rule_metadata)
                     spot=await run_in_threadpool(quant_lab_spot_inventory,reader)
                     watchlist=await run_in_threadpool(quant_lab_home_watchlist,auth,token)
+                    view_key=request.headers.get('x-gb-view-key')
+                    view_state=await run_in_threadpool(auth.quant_view_state,token,user['uid'],view_key) if quant_test_build and view_key else None
                     return response({'product':'Green Bull The Quant Analysis Lab','session':{
                         'uid':user['uid'],'username':user['username'],'role':user['role']},
-                        'metadata':rules,'spot':spot,'home':{'watchlist':watchlist,'market_session':'unverified'},
+                        'metadata':rules,'spot':spot,'home':{'watchlist':watchlist,'market_session':'unverified'},'view_state':view_state,
                         'manual_download_required':False,
                         'execution_eligible':False})
                 if path in feature_get:
@@ -659,6 +662,9 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
                 raise ValueError('invalid body')
             if path==QUANT_WARM and quant_test_build:
                 return await warm_inputs(body,token,expected)
+            if path==QUANT_VIEW_STATE and quant_test_build:
+                if not expected:return response({'error':'profile_session_changed'},409)
+                return response(await run_in_threadpool(auth.save_quant_view_state,token,expected,request.headers.get('x-gb-view-key'),body))
             if path == OWNER_ACCESS and quant_test_build and set(body)=={'password'}:
                 from gb_backend.security import owner_access
                 raw_token, identity = await run_in_threadpool(owner_access.replace_login,auth,token,expected,body['password'])
@@ -809,6 +815,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
     routes = [Route('/api/auth/me',dispatch,methods=['GET'])]
     if quant_test_build:
         routes.extend([Route('/quant-lab',quant_browser_test,methods=['GET']),
+                       Route(QUANT_VIEW_STATE,dispatch,methods=['POST']),
                        Route(QUANT_WARM,dispatch,methods=['POST']),Route(QUANT_WARM_HEALTH,dispatch,methods=['GET']),
                        Route(OWNER_ACCESS,dispatch,methods=['GET','POST'])])
     routes += [Route(p,dispatch,methods=['GET']) for p in feature_get]
