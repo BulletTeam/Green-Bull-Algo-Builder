@@ -266,7 +266,8 @@ def live_recovery_worker(home,reserve,stop,*,pool_factory=_live_pool,repair=None
     wait=wait or stop.wait
     pool=None
     def guard():
-        if stop.is_set() or not live_recovery_enabled(home):return 'paused'
+        if (stop.is_set() or (home/'.central_sync.pause').exists()
+                or not live_recovery_enabled(home)):return 'paused'
         pg=Path(os.environ.get('GB_PG_DATA',str(Path.home()/'greenbull-pg/data')))
         return ingestion_guard(home,reserve,volumes=(pg,))
     try:
@@ -291,6 +292,20 @@ def live_recovery_worker(home,reserve,stop,*,pool_factory=_live_pool,repair=None
         if pool is not None:pool.dispose()
 
 
+def supervise_live_recovery(home,reserve,stop):
+    """Observe owner opt-in changes independently of slow historical jobs."""
+    while not stop.is_set():
+        if live_recovery_enabled(home):
+            try:
+                live_recovery_worker(home,reserve,stop)
+            except Exception:
+                # No credentials or provider responses in supervisor logs.
+                print('live recovery worker failed; retrying',file=sys.stderr,flush=True)
+                if stop.wait(15):break
+                continue
+        if stop.wait(3):break
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('command', choices=['sync', 'status', 'loop'])
@@ -311,8 +326,8 @@ def main():
         from threading import Event,Thread
         stop=Event();worker=None
         try:
-            if a.command=='loop' and live_recovery_enabled(HOME):
-                worker=Thread(target=live_recovery_worker,args=(HOME,int(a.min_free_gb*1e9),stop),
+            if a.command=='loop':
+                worker=Thread(target=supervise_live_recovery,args=(HOME,int(a.min_free_gb*1e9),stop),
                               name='gb-live-repair',daemon=True)
                 worker.start()
             while True:
@@ -322,13 +337,6 @@ def main():
                       lambda args, timeout: guarded(args, HOME, env, int(a.min_free_gb*1e9), timeout),
                       paused=lambda: (HOME / '.central_sync.pause').exists())
                 if a.command == 'sync': break
-                if worker is not None and not worker.is_alive():
-                    # A stopped or revoked lane cannot advertise live health.
-                    if live_recovery_enabled(HOME):
-                        worker=Thread(target=live_recovery_worker,args=(HOME,int(a.min_free_gb*1e9),stop),
-                                      name='gb-live-repair',daemon=True)
-                        worker.start()
-                    else:worker=None
                 time.sleep(900)
         finally:
             stop.set()

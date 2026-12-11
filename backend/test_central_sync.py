@@ -155,6 +155,47 @@ class LiveRecoveryWorkerTests(unittest.TestCase):
         factory.assert_not_called();repair.assert_not_called()
         self.assertEqual(m.live_recovery_status(self.home,100)['state'],'low_storage')
 
+    def test_owner_pause_blocks_live_repair_before_pool(self):
+        from threading import Event
+        from unittest.mock import Mock
+        self.enable()
+        (self.home/'.central_sync.pause').touch()
+        factory=Mock();repair=Mock()
+        with patch.object(m,'ingestion_guard',return_value=None):
+            m.live_recovery_worker(self.home,5_000_000_000,Event(),pool_factory=factory,
+                                   repair=repair,wait=lambda _:True,clock=lambda:100)
+        factory.assert_not_called();repair.assert_not_called()
+        self.assertEqual(m.live_recovery_status(self.home,100)['state'],'paused')
+
+    def test_pause_during_live_repair_reaches_guard(self):
+        from threading import Event
+        from unittest.mock import Mock
+        self.enable()
+        pool=Mock()
+        def repair(pool,*,guard):
+            (self.home/'.central_sync.pause').touch()
+            return dict(state=guard(),requested=1,recovered=0,pending=1)
+        with patch.object(m,'ingestion_guard',return_value=None):
+            m.live_recovery_worker(self.home,5_000_000_000,Event(),pool_factory=lambda:pool,
+                                   repair=repair,wait=lambda _:True,clock=lambda:100)
+        self.assertEqual(m.live_recovery_status(self.home,100)['state'],'paused')
+        pool.dispose.assert_called_once()
+
+    def test_supervisor_observes_opt_in_without_bulk_cycle(self):
+        from threading import Event
+        stop=Event()
+        def wait(seconds):
+            self.assertEqual(seconds,3)
+            self.enable()
+            return False
+        def worker(home,reserve,event):
+            self.assertEqual(home,self.home)
+            self.assertIs(event,stop)
+            stop.set()
+        with patch.object(stop,'wait',side_effect=wait),patch.object(m,'live_recovery_worker',side_effect=worker) as run:
+            m.supervise_live_recovery(self.home,5_000_000_000,stop)
+        run.assert_called_once_with(self.home,5_000_000_000,stop)
+
     def test_no_marker_no_provider(self):
         from threading import Event
         from unittest.mock import Mock
