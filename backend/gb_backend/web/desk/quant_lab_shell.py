@@ -546,11 +546,20 @@ const quantResearch=(()=>{
   fundamentals(item){
    if(item){resetFund(true);$('quantFundSymbol').value=item.symbol;$('quantFundExchange').value=item.exchange;fundForm.requestSubmit();}
   },
+  portfolioAnalysis(host,receipt){
+   const sections=[['Performance','performance',true],['Allocation','allocation',false],
+    ['Concentration','concentration',false],['Interval risk','correlation',false],['Stress scenarios','stress',false]];
+   for(const [title,key,open] of sections){
+    if(receipt.position_book.state!=='available'&&key!=='performance')break;
+    const d=node('details','');d.className='card';d.open=open;d.append(node('summary',title));
+    dockBookFill(d,key,receipt);host.append(d);
+   }
+  },
   resetSetupScan,refresh:refreshScanLibrary
  };
 })();
 const quantPageIds=Object.freeze({home:'Home',scan:'Scan',stock:'Instrument',mchart:'Chart',
- 'quant-labs':'Labs','quant-analysis':'Analysis','quant-builder':'Builder',res:'Results',pre:'Library',paper:'Paper',profile:'Profile',settings:'Settings',pf:'Portfolio',fund:'Fundamentals',data:'Data',alerts:'Alerts',sai:'AI'});
+ 'quant-labs':'Labs','quant-analysis':'Analysis','quant-builder':'Builder',res:'Results',pre:'Library',paper:'Paper',profile:'Profile',settings:'Settings',pf:'Portfolio',pfa:'PortfolioAnalytics',fund:'Fundamentals',data:'Data',alerts:'Alerts',sai:'AI'});
 const quantLibrary=(()=>{
  const $=id=>document.getElementById(id),node=(tag,t)=>h(tag,{},t),api=quantSession.request;
  let epoch=0,owner=null;
@@ -596,6 +605,115 @@ const quantPortfolio=(()=>{
   },
   show(page){if(page==='pf')portfolioRefresh();}
  };
+})();
+
+const quantPortfolioAnalytics=(()=>{
+ const $=id=>document.getElementById(id),node=(tag,t)=>h(tag,{},t),api=quantSession.request;
+ const status=$('quantPfaStatus'),output=$('quantPfaResult'),form=$('quantPfaForm'),
+  list=$('quantPfaHoldings'),reload=$('quantPfaRefresh'),submit=$('quantPfaRun'),
+  benchmarkSymbol=$('quantPfaBenchmark'),benchmarkExchange=$('quantPfaExchange');
+ const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+ const symbol=/^[A-Z0-9][A-Z0-9&._-]{0,39}$/, digest=/^[a-f0-9]{64}$/;
+ const key=r=>r.exchange+':'+r.symbol, allowed=r=>r&&['NSE','BSE'].includes(r.exchange)&&symbol.test(r.symbol??'');
+ let session=null, current=null, receiptRequest=null, rows=[], checks=[];
+ const selected=()=>checks.filter(c=>c.input.checked).map(c=>c.item);
+ function changed(note=''){
+  receiptRequest?.abort();receiptRequest=null;output.replaceChildren();
+  const length=selected().length;
+  status.textContent=note||(length?length+' holdings selected.':'Select up to eight holdings.');
+  submit.disabled=!session||current!==null||length<1||length>8;
+ }
+ function reset(){
+  session=null;current?.abort();current=null;rows=[];checks=[];
+  form.reset();list.replaceChildren();changed('');status.textContent='';reload.disabled=false;
+ }
+ async function refresh(){
+  current?.abort();current=null;rows=[];checks=[];list.replaceChildren();changed('Reading your manual holdings…');
+  const uid=quantSession.account(),request=new AbortController();if(!uid||session!==uid)return;
+  current=request;reload.disabled=submit.disabled=true;
+  const active=()=>current===request&&uid===session;
+  try{
+   const r=await api('/api/workspace/holdings',undefined,request.signal);
+   if(!active())return;
+   if(r.source!=='manual_unverified'||!Array.isArray(r.items)||r.items.length>100||
+      !r.items.every(x=>allowed(x)&&uuid.test(x.id??'')&&Number.isSafeInteger(x.revision)&&x.revision>0)||
+      new Set(r.items.map(key)).size!==r.items.length||new Set(r.items.map(x=>x.id)).size!==r.items.length)
+    throw Error('Invalid manual holdings response');
+   rows=r.items;
+   checks=rows.map(item=>{
+    const input=node('input','');input.type='checkbox';
+    input.checked=rows.length<=8;input.onchange=()=>changed();
+    const label=h('label',{},input,' '+key(item));list.append(label);
+    return {input,item};
+   });
+   current=null;
+   changed(!rows.length?'No manual holdings. Add one in Portfolio first.':
+    r.truncated?'Only the first 100 holdings are shown. Select up to eight.':'');
+  }catch(_){if(active()){current=null;changed('Could not read your manual holdings.');}}
+  finally{if(session===uid&&current===null)reload.disabled=false;}
+ }
+ function matchingImport(r,picked){
+  const ids=new Map(picked.map(x=>[x.id,x]));
+  if(r?.source!=='manual_unverified'||r.live!==false||r.execution_eligible!==false||
+     !digest.test(r.evidence_sha256??'')||!Array.isArray(r.holdings)||r.holdings.length!==ids.size||
+     !Array.isArray(r.members)||r.members.length!==ids.size||!Array.isArray(r.book?.positions)||
+     r.book.positions.length!==ids.size||r.book.cash!=='0'||r.book.scenarios?.length!==0)return false;
+  const seen=new Set(),keys=new Set();
+  for(const entry of r.holdings){
+   if(!entry)return false;
+   const row=ids.get(entry.holding_id);
+   if(!row||key(row)!==key(entry)||row.revision!==entry.revision||seen.has(entry.holding_id))return false;
+   seen.add(entry.holding_id);keys.add(key(entry));
+  }
+  return new Set(r.members.map(key)).size===keys.size&&r.members.every(m=>allowed(m)&&keys.has(key(m)))&&
+   new Set(r.book.positions.map(x=>x.instrument)).size===keys.size&&r.book.positions.every(x=>keys.has(x.instrument));
+ }
+ function matchingBook(r,imported,benchmark){
+  const expected=imported.book.positions,b=r?.position_book;
+  if(!r||r.kind!=='portfolio'||r.live!==false||r.execution_eligible!==false||
+     b?.live!==false||b.execution_eligible!==false||!digest.test(b.evidence_sha256??'')||
+     !digest.test(b.input_sha256??'')||!Array.isArray(b.coverage)||b.coverage.length!==expected.length||
+     b.book?.cash!=='0'||b.book.scenarios?.length!==0||b.book.positions?.length!==expected.length||
+     !['available','missing_common_prices'].includes(b.state)||
+     !b.coverage.every((c,i)=>c.instrument===expected[i].instrument&&c.position_defined===true)||
+     !b.book.positions.every((p,i)=>p.instrument===expected[i].instrument&&p.quantity===expected[i].quantity&&
+       p.entry_price===expected[i].entry_price&&p.sector===expected[i].sector))return false;
+  const reference=b.benchmark?.reference;
+  if(b.state!=='available')return reference==null&&b.valuation===null&&b.performance===null;
+  return !!b.valuation&&!!b.performance&&(benchmark?
+   allowed(reference)&&key(benchmark)===key(reference):reference==null);
+ }
+ form.onsubmit=async event=>{
+  event.preventDefault();
+  const picked=selected(),uid=session;if(!uid||current||receiptRequest||picked.length<1||picked.length>8)return;
+  const s=benchmarkSymbol.value.toUpperCase().trim(), benchmark=s?{exchange:benchmarkExchange.value,symbol:s}:null;
+  if(benchmark&&!allowed(benchmark)){changed('Enter the exact stored benchmark symbol.');return;}
+  const request=new AbortController();receiptRequest=request;submit.disabled=true;output.replaceChildren();
+  const active=()=>session===uid&&receiptRequest===request;
+  status.textContent='Checking selected holdings and stored daily prices…';
+  try{
+   const imported=await api('/api/workspace/labs/portfolio/import',{holding_ids:picked.map(x=>x.id)},request.signal);
+   if(!active())return;
+   if(!matchingImport(imported,picked))throw Error('The selected holdings changed. Refresh and select again.');
+   const r=await api('/api/workspace/labs/data',{kind:'portfolio',members:imported.members,strategy:null,book:imported.book,
+    ...(benchmark?{benchmark}:{})},request.signal);
+   if(!active())return;
+   if(!matchingBook(r,imported,benchmark))throw Error('Portfolio evidence did not match the selected holdings.');
+   const result=node('div','');
+   result.append(node('p','Selected manual holdings only. No broker positions, cash balance or trades were used.'));
+   quantResearch.portfolioAnalysis(result,r);
+   output.replaceChildren(result);
+   status.textContent=r.position_book.state==='available'?
+    'Stored analysis · '+r.position_book.common_days+' matching daily observations.':
+    'No common stored price dates were available for these holdings.';
+  }catch(e){if(active())status.textContent=e.message||'Portfolio evidence unavailable.';}
+  finally{if(active()){receiptRequest=null;submit.disabled=false;}}
+ };
+ benchmarkSymbol.oninput=benchmarkExchange.onchange=()=>changed();
+ reload.onclick=refresh;
+ return {show(page){if(page==='pfa'){
+  if(session!==quantSession.account()){reset();session=quantSession.account();refresh();}
+ }else reset();}};
 })();
 
 const quantData=(()=>{
@@ -774,7 +892,7 @@ function showQuantPage(page,loadLibrary=false,enteredWithRevision=false){
  gbQuantPage=page;
  for(const id of Object.keys(quantPageIds))$('#t-'+id).hidden=page!==id;
  quantResearch.show(page);if(!enteredWithRevision||page!=='res')quantBuilder.show(page);
- quantLibrary.show(page);if(!enteredWithRevision||page!=='paper')quantPaper.show(page);quantAccount.show(page);quantPortfolio.show(page);quantData.show(page);quantAlerts.show(page);
+ quantLibrary.show(page);if(!enteredWithRevision||page!=='paper')quantPaper.show(page);quantAccount.show(page);quantPortfolio.show(page);quantPortfolioAnalytics.show(page);quantData.show(page);quantAlerts.show(page);
  for(const [name,id] of Object.entries(quantPageIds))
   $('#quantNav'+id).setAttribute('aria-pressed',String(page===name));
  if(changed)window.scrollTo({top:0,behavior:'instant'});
@@ -855,6 +973,8 @@ $('#quantNavPaper').onclick=()=>showQuantPage('paper');
 $('#quantNavProfile').onclick=()=>showQuantPage('profile');
 $('#quantNavSettings').onclick=()=>showQuantPage('settings');
 $('#quantNavPortfolio').onclick=()=>showQuantPage('pf');
+$('#quantNavPortfolioAnalytics').onclick=()=>showQuantPage('pfa');
+$('#quantPfaPortfolio').onclick=()=>showQuantPage('pf');
 $('#quantNavFundamentals').onclick=()=>showQuantPage('fund');
 $('#quantNavData').onclick=()=>showQuantPage('data');
 $('#quantNavAlerts').onclick=()=>showQuantPage('alerts');
@@ -889,7 +1009,7 @@ function suspendQuantSession(){
  $('#quantNav').hidden=true;$('#quantCopilot').hidden=true;$('#t-home').hidden=false;$('#quantSignOut').hidden=!logoutUnconfirmed;
  for(const tab of Object.keys(quantPageIds))if(tab!=='home')$('#t-'+tab).hidden=true;
  quantSession.suspend();quantBuilder.suspend();clearQuantChart();
- quantResearch.suspend();quantResearch.show(null);quantPaper.show(null);quantAccount.show(null);quantData.show(null);quantAlerts.show(null);
+ quantResearch.suspend();quantResearch.show(null);quantPaper.show(null);quantAccount.show(null);quantPortfolioAnalytics.show(null);quantData.show(null);quantAlerts.show(null);
 }
 function clearStoredAccount(){
  quantSession.enable(null);quantResearch.enable(null);quantBuilder.bind(null);quantLibrary.bind(null);quantPaper.bind(null);quantAccount.bind(null);quantPortfolio.bind(null);
@@ -990,7 +1110,7 @@ def quant_lab_preview_document():
         raise RuntimeError("Unexpected script element terminator in native assets")
     css+="\n#gs,#menubtn,#bellbtn,#fsbtn,#avatar,#gbQuickBar,#side,#bnav,#drawer,.bar{display:none!important}"
     css+=RESEARCH_CSS+CHART_CSS+BUILDER_CSS+AI_CSS+"""
-#auth[hidden],#quantSignOut[hidden],#quantNav[hidden],#t-home[hidden],#t-scan[hidden],#t-stock[hidden],#t-mchart[hidden],#t-quant-labs[hidden],#t-quant-analysis[hidden],#t-quant-builder[hidden],#t-res[hidden],#t-pre[hidden],#t-paper[hidden],#t-profile[hidden],#t-settings[hidden],#t-pf[hidden],#quantAdmin[hidden],#quantRunEvidence[hidden],#t-scan #workspace[hidden]{display:none!important}
+#auth[hidden],#quantSignOut[hidden],#quantNav[hidden],#t-home[hidden],#t-scan[hidden],#t-stock[hidden],#t-mchart[hidden],#t-quant-labs[hidden],#t-quant-analysis[hidden],#t-quant-builder[hidden],#t-res[hidden],#t-pre[hidden],#t-paper[hidden],#t-profile[hidden],#t-settings[hidden],#t-pf[hidden],#t-pfa[hidden],#quantAdmin[hidden],#quantRunEvidence[hidden],#t-scan #workspace[hidden]{display:none!important}
 #quantNav:not([hidden]){position:relative;inset:auto;display:flex;gap:.45rem;flex-flow:row wrap;justify-content:flex-start;width:100%;height:auto;box-sizing:border-box;margin:0 0 .65rem;z-index:1}
 #auth{max-width:32rem;padding:1rem;font:inherit}
 #auth form{display:grid;gap:.75rem;margin:.65rem 0}
@@ -1015,6 +1135,10 @@ def quant_lab_preview_document():
 #t-fund .evidence-scroll{overflow:auto;max-height:22rem}
 #t-fund :is(td,th){padding:.32rem;text-align:left;border-bottom:1px solid #375544}
 #quantFundEvidence{overflow-wrap:anywhere}
+#t-pfa{min-width:0;max-width:100%;overflow-wrap:anywhere}
+#t-pfa table{border-collapse:collapse}#t-pfa :is(td,th){padding:.32rem;text-align:left;border-bottom:1px solid #375544}
+#t-pfa .evidence-scroll{overflow:auto;max-height:18rem}#t-pfa label{display:block;padding:.2rem}#quantPfaHoldings{max-height:16rem;overflow:auto}
+#t-pfa :is(button,select,input:not([type=checkbox])){font:inherit;min-height:2.6rem;max-width:100%}
 #t-paper #quantRunMarks{max-width:100%;overflow:auto}
 #t-paper #quantRunMarks :is(td,th){padding:.36rem;border-bottom:1px solid #375544;text-align:left}
 #t-pre #deskLibrary{min-width:0;max-width:100%;overflow-wrap:anywhere}
@@ -1044,6 +1168,7 @@ def quant_lab_preview_document():
          '<button class="btn" id="quantNavProfile" type="button">Profile</button>'
          '<button class="btn" id="quantNavSettings" type="button">Settings</button>'
          '<button class="btn" id="quantNavPortfolio" type="button">Portfolio</button>'
+         '<button class="btn" id="quantNavPortfolioAnalytics" type="button">Portfolio Analytics</button>'
          '<button class="btn" id="quantNavFundamentals" type="button">Fundamentals</button>'
          '<button class="btn" id="quantNavData" type="button">Data Manager</button>'
          '<button class="btn" id="quantNavAlerts" type="button">Alerts</button>'
@@ -1101,6 +1226,18 @@ def quant_lab_preview_document():
         raise RuntimeError("Original Portfolio slot changed")
     template=template.replace(slot,'<section id="t-pf" aria-label="Portfolio" hidden>'
         '<h2>Portfolio</h2><p id="quantPortfolioNotice" role="status"></p>'+PORTFOLIO_HEADER+PORTFOLIO_MANUAL+'</section>',1)
+    analytics='<section id="t-pfa" hidden></section>'
+    if template.count(analytics)!=1:
+        raise RuntimeError("Original Portfolio Analytics slot changed")
+    template=template.replace(analytics,'<section id="t-pfa" aria-label="Portfolio Analytics" hidden>'
+        '<h2>Portfolio Analytics</h2><p>Compare fixed quantities from your manual holdings with stored daily prices. Not live P&amp;L.</p>'
+        '<button class="btn" id="quantPfaPortfolio" type="button">Open Portfolio</button> '
+        '<button class="btn" id="quantPfaRefresh" type="button">Refresh holdings</button>'
+        '<form id="quantPfaForm"><fieldset><legend>Manual holdings (up to eight)</legend><div id="quantPfaHoldings"></div></fieldset>'
+        '<label>Benchmark exchange <select id="quantPfaExchange"><option>NSE</option><option>BSE</option></select></label>'
+        '<label>Exact benchmark symbol (optional) <input id="quantPfaBenchmark" maxlength="40" autocomplete="off"></label>'
+        '<button class="btn" id="quantPfaRun" type="submit" disabled>Analyze selected holdings</button></form>'
+        '<p id="quantPfaStatus" role="status"></p><div id="quantPfaResult"></div></section>',1)
     slot='<section id="t-sai" hidden></section>'
     if template.count(slot)!=1 or BUILDER_CONTENT.count(BUILDER_CHAT_HTML)!=1:
         raise RuntimeError("Original GB AI slot or shared chat marker changed")

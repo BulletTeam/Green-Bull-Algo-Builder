@@ -136,7 +136,44 @@ def _quant_scanner(browser, origin, alice, bob):
             row.get_by_role("button",name="Remove",exact=True).click()
         assert removed_watch.value.ok,removed_watch.value.text()
         expect(p.locator("#watchlist")).not_to_contain_text(ticker)
+        ph={"Origin":origin,"X-GB-Principal":alice_uid}
+        save=alice.request.post(origin+"/api/workspace/holdings/save",headers=ph,
+                                data={"exchange":"NSE","symbol":"FIXTUREB","quantity":"2","average_price":"101"})
+        assert save.ok,save.text()
+        holding=save.json()
+        try:
+            p.locator("#quantNavPortfolioAnalytics").click()
+            expect(p.locator("#t-pfa")).to_be_visible()
+            option=p.locator("#quantPfaHoldings").get_by_label("NSE:FIXTUREB",exact=True)
+            expect(option).to_be_visible()
+            for cb in p.locator("#quantPfaHoldings").get_by_role("checkbox").all():
+                cb.uncheck()
+            option.check()
+            p.locator("#quantPfaBenchmark").fill("fixtureb")
+            import_path=origin+"/api/workspace/labs/portfolio/import"
+            analysis_path=origin+"/api/workspace/labs/data"
+            with p.expect_response(lambda r:r.url==import_path) as imported, p.expect_response(lambda r:r.url==analysis_path) as lab:
+                p.locator("#quantPfaRun").click()
+            assert imported.value.ok and lab.value.ok,(imported.value.text(),lab.value.status)
+            assert imported.value.request.post_data_json=={"holding_ids":[holding["id"]]}
+            assert all(r.request.header_value("x-gb-principal")==alice_uid for r in (imported.value,lab.value))
+            assert lab.value.request.post_data_json["benchmark"]=={"exchange":"NSE","symbol":"FIXTUREB"}
+            book=lab.value.json()["position_book"]
+            assert book["state"]=="available" and book["common_days"]>10 and book["live"] is False
+            assert book["valuation"]["rows"][0]["quantity"]=="2"
+            assert book["benchmark"]["excess_return_pp"]=="0.0000"
+            expect(p.locator("#quantPfaResult")).to_contain_text("Fixed-quantity historical performance")
+            expect(p.locator("#quantPfaResult")).to_contain_text("Quantity basket vs benchmark NSE:FIXTUREB")
+            assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            denied=bob.request.post(import_path,headers={"Origin":origin,"X-GB-Principal":bob_uid},
+                                    data={"holding_ids":[holding["id"]]})
+            assert denied.status==404,denied.text()
+        finally:
+            remove=alice.request.post(origin+"/api/workspace/holdings/delete",headers=ph,data=holding)
+            assert remove.ok,remove.text()
         p.locator("#quantNavScan").click()
+        expect(p.locator("#t-pfa")).to_be_hidden()
+        expect(p.locator("#quantPfaResult")).to_be_empty()
         expect(p.locator("#t-scan")).to_be_visible()
         expect(p.locator("#t-home")).to_be_hidden()
         p.locator("#scanSymbols").fill("FIXTUREB")
