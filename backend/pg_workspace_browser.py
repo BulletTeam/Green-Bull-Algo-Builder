@@ -339,11 +339,30 @@ def _quant_scanner(browser, origin, alice, bob):
             expect(op.locator("#quantAdminUsers")).to_contain_text("alice")
             expect(op.locator("#quantAdminScore")).to_be_empty()
             expect(op.locator("#quantInviteForm")).to_be_visible()
+            scheduler_route=origin+"/api/admin/data-center/scheduler"
+            simulated_writes=[]
+            def scheduler_fixture(route):
+                idle=dict(state="idle",live=False,provider_verified=False)
+                if route.request.method=="POST":
+                    simulated_writes.append(route.request.post_data_json)
+                    return route.fulfill(json=dict(result="start_requested",
+                        audit_state="request_recorded_outcome_unavailable",status=idle))
+                return route.fulfill(json=idle)
+            op.route(scheduler_route,scheduler_fixture)
             with op.expect_response(lambda r:r.url==origin+"/api/admin/data-center") as archive:
                 op.locator("#quantTab-data").click()
             assert archive.value.ok and archive.value.request.header_value("x-gb-principal")==login.json()["uid"]
             expect(op.locator("#quantAdminDataStatus")).to_contain_text("registered instruments")
             expect(op.locator("#quantAdminUsers")).to_be_empty()
+            op.once("dialog",lambda dialog:dialog.accept())
+            op.locator("#quantSchedulerStart").click()
+            expect(op.locator("#quantSchedulerStatus")).to_contain_text("Refresh before retrying")
+            for action in ("Start","Pause","Resume"):
+                expect(op.locator("#quantScheduler"+action)).to_be_disabled()
+            assert simulated_writes==[{"action":"start"}]
+            op.locator("#quantAdminDataRefresh").click()
+            expect(op.locator("#quantSchedulerStart")).to_be_enabled()
+            op.unroute(scheduler_route,scheduler_fixture)
             assert alice.request.get(origin+"/api/admin/users",headers={"X-GB-Principal":alice_uid}).status==403
             assert alice.request.get(origin+"/api/admin/data-center",headers={"X-GB-Principal":alice_uid}).status==403
             assert alice.request.post(origin+"/api/admin/data-center/scheduler",headers={"Origin":origin,"X-GB-Principal":alice_uid},

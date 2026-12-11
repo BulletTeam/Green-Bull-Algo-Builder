@@ -803,8 +803,12 @@ const quantAccount=(()=>{
    if(!q.active())return;
    if(!['start_requested','already_requested','resume_requested','pause_requested'].includes(r.result)||
       !['recorded','request_recorded_outcome_unavailable'].includes(r.audit_state))throw Error('Unexpected scheduler outcome.');
-   adminWriting=false;schedulerView(r.status,r.audit_state==='recorded'?r.result.replaceAll('_',' '):
-    'Request accepted; audit result unavailable. Refresh before retrying.');
+   if(r.audit_state!=='recorded'){
+    schedulerState=null;
+    scheduler.textContent='Request accepted; audit result unavailable. Refresh before retrying.';
+    return;
+   }
+   adminWriting=false;schedulerView(r.status,r.result.replaceAll('_',' '));
   }catch(_){if(q.active()){
    schedulerState=null;scheduler.textContent='Request not confirmed. Refresh scheduler state before retrying.';
   }}finally{if(q.active()){adminWriting=false;dataNew.disabled=false;}}
