@@ -25,6 +25,7 @@ QUANT_MARKET = '/api/workspace/quant-lab/market-intelligence'
 QUANT_WARM = '/api/workspace/quant-lab/preload'
 QUANT_WARM_HEALTH = '/api/admin/quant-lab/preload'
 QUANT_BROKER_ENROLL = '/api/workspace/brokers/enroll'
+OWNER_ACCESS = '/api/auth/owner-access'
 
 
 def quant_lab_home_watchlist(auth, token):
@@ -532,6 +533,9 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
                 if actual['uid']!=expected:
                     return response({'error':'profile_session_changed'},409)
             if request.method == 'GET':
+                if path==OWNER_ACCESS and quant_test_build:
+                    from gb_backend.security import owner_access
+                    return response(await run_in_threadpool(owner_access.status,auth,token,expected))
                 if path==QUANT_WARM_HEALTH and quant_test_build:
                     adm=await run_in_threadpool(auth.me,token)
                     if adm["role"]!="owner":raise Denied("forbidden")
@@ -615,6 +619,12 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
                 raise ValueError('invalid body')
             if path==QUANT_WARM and quant_test_build:
                 return await warm_inputs(body,token,expected)
+            if path == OWNER_ACCESS and quant_test_build and set(body)=={'password'}:
+                from gb_backend.security import owner_access
+                raw_token, identity = await run_in_threadpool(owner_access.replace_login,auth,token,expected,body['password'])
+                out=response(identity)
+                out.set_cookie(COOKIE,raw_token,max_age=SESSION_TTL,path='/',secure=True,httponly=True,samesite='strict')
+                return out
             if path == '/api/auth/login' and set(body)=={'username','password'}:
                 raw_token = await run_in_threadpool(auth.login,body['username'],body['password'],request.client.host if request.client else 'unknown')
                 user = await run_in_threadpool(auth.me,raw_token)
@@ -746,7 +756,8 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
     routes = [Route('/api/auth/me',dispatch,methods=['GET'])]
     if quant_test_build:
         routes.extend([Route('/quant-lab',quant_browser_test,methods=['GET']),
-                       Route(QUANT_WARM,dispatch,methods=['POST']),Route(QUANT_WARM_HEALTH,dispatch,methods=['GET'])])
+                       Route(QUANT_WARM,dispatch,methods=['POST']),Route(QUANT_WARM_HEALTH,dispatch,methods=['GET']),
+                       Route(OWNER_ACCESS,dispatch,methods=['GET','POST'])])
     routes += [Route(p,dispatch,methods=['GET']) for p in feature_get]
     routes += [Route(p,dispatch,methods=['POST']) for p in (*PROFILE_COMMANDS,*NOTICE_COMMANDS)]
     routes += [Route(p,dispatch,methods=['POST']) for p in ('/api/auth/login','/api/auth/signup','/api/auth/logout','/api/auth/logout-all','/api/admin/invites')]

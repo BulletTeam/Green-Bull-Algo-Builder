@@ -598,6 +598,17 @@ PROFILE_HTML = """
 SETTINGS_HTML = """
 <section id="t-settings" aria-label="Settings" hidden>
 <h2>Settings</h2>
+<section class="card" id="quantOwnerAccess" aria-labelledby="quantOwnerAccessTitle" hidden>
+<h3 id="quantOwnerAccessTitle">Owner access setup</h3>
+<p id="quantOwnerAccessState" role="status"></p>
+<div id="quantOwnerAccessPair" hidden><label>Session reference <output id="quantOwnerAccessRef"></output></label>
+<p>Share only this reference with the person setting up access, never a password. Keep this browser signed in.</p>
+<button class="btn" id="quantOwnerAccessRefresh" type="button">Check approval</button></div>
+<form id="quantOwnerAccessForm" autocomplete="off" hidden><div>
+<label>New password <input name="password" required type="password" minlength="12" maxlength="256" autocomplete="new-password"></label>
+<label>Confirm new password <input name="confirmation" required type="password" minlength="12" maxlength="256" autocomplete="new-password"></label>
+</div><p>This keeps your data and signs out other browser sessions.</p>
+<button class="btn p" type="submit">Set my owner login</button></form></section>
 <section class="card" aria-label="GB AI preferences"><h3>GB AI preferences</h3>
 """ + GB_POPUP_SETTINGS_FIELDS + """
 <p id="gbPopupSettingsStatus" role="status"></p></form></section>
@@ -980,6 +991,44 @@ const quantAccount=(()=>{
  }
 
  const prefsActive=()=>session&&!$('t-settings').hidden&&!document.hidden;
+ const ownerAccess=$('quantOwnerAccess'),ownerForm=$('quantOwnerAccessForm'),
+  ownerState=$('quantOwnerAccessState'),ownerPair=$('quantOwnerAccessPair');
+ let ownerRead=0,ownerBusy=false;
+ function clearOwnerAccess(){
+  ownerRead++;ownerBusy=false;ownerAccess.hidden=true;ownerForm.hidden=true;ownerPair.hidden=true;
+  ownerForm.reset();ownerForm.querySelector('button').disabled=false;ownerState.textContent='';$('quantOwnerAccessRef').textContent='';
+ }
+ async function ownerAccessRead(){
+  if(!prefsActive()||session.role!=='owner'||ownerBusy)return;
+  const n=++ownerRead,uid=session.uid;
+  try{
+   const r=await api('/api/auth/owner-access');
+   if(n!==ownerRead||!prefsActive()||session.uid!==uid)return;
+   if(!/^[a-z0-9_]{3,32}$/.test(r.username??'')||!/^[a-f0-9]{16}$/.test(r.reference??'')||typeof r.ready!=='boolean')
+    throw Error('Unexpected owner access receipt');
+   ownerAccess.hidden=false;ownerPair.hidden=r.ready;ownerForm.hidden=!r.ready;
+   $('quantOwnerAccessRef').textContent=r.ready?'':r.reference;
+   ownerState.textContent=r.ready?'Set your password for '+r.username+'.':'Waiting to match this signed-in browser.';
+  }catch(_){if(n===ownerRead&&prefsActive()&&session.uid===uid)clearOwnerAccess();}
+ }
+ $('quantOwnerAccessRefresh').onclick=ownerAccessRead;
+ ownerForm.onsubmit=async e=>{
+  e.preventDefault();
+  if(ownerBusy||ownerForm.hidden||!prefsActive()||session.role!=='owner')return;
+  const {password,confirmation}=ownerForm.elements;
+  if(password.value!==confirmation.value){ownerState.textContent='The passwords do not match.';return;}
+  const n=++ownerRead,uid=session.uid,chosen=password.value;
+  ownerForm.reset();ownerBusy=true;ownerForm.querySelector('button').disabled=true;
+  ownerState.textContent='Updating your owner login…';
+  try{
+   const r=await api('/api/auth/owner-access',{password:chosen});
+   if(n!==ownerRead||!prefsActive()||session.uid!==uid)return;
+   if(r.uid!==uid||r.role!=='owner'||!r.username)throw Error('Unexpected owner login receipt');
+   ownerBusy=false;await bootQuantShell(r.uid);
+  }catch(_){if(n===ownerRead&&prefsActive()&&session.uid===uid)
+   ownerState.textContent='Not confirmed. Check the new sign-in before trying again.';}
+  finally{if(n===ownerRead){ownerBusy=false;ownerForm.querySelector('button').disabled=false;}}
+ };
  const adminActive=()=>prefsActive()&&session.role==='owner'&&$('quantAdmin').open&&!$('quantAdmin').hidden;
  async function brokers(){
   if(!profileActive()||enrollWait)return;
@@ -1135,7 +1184,7 @@ const quantAccount=(()=>{
   else adminReset();
  });
  function clear(){
-  profileRev++;prefRev++;clearRoute();clearEnrollment();clearAdmin();prefs.reset();fields.disabled=true;
+  profileRev++;prefRev++;clearRoute();clearEnrollment();clearAdmin();clearOwnerAccess();prefs.reset();fields.disabled=true;
   $('quantAdmin').hidden=true;$('quantBrokerRefresh').disabled=false;
   for(const id of ['quantProfileName','quantProfileRole','quantBrokerStatus','quantBrokerRows','gbPopupSettingsStatus'])$(id).replaceChildren();
  }
@@ -1163,7 +1212,7 @@ const quantAccount=(()=>{
     if(refresh||expired)void brokers();
    },
   show(page){if(page==='profile')brokers();else{profileRev++;clearRoute();clearEnrollment();}
-   if(page==='settings')readPrefs();else{prefRev++;fields.disabled=true;clearAdmin();}}
+   if(page==='settings'){readPrefs();ownerAccessRead();}else{prefRev++;fields.disabled=true;clearAdmin();clearOwnerAccess();}}
  };
 })();
 """
@@ -1194,8 +1243,8 @@ const quantSession=(()=>{
   const method=body===undefined?'GET':'POST', operation=path.startsWith(routeBase)?path.slice(routeBase.length):null;
   const target=path.split('?',1)[0];
   const ownerAdmin=role==='owner'&&(method==='GET'
-    ? ['/api/admin/guardian','/api/admin/users','/api/admin/data-center','/api/admin/data-center/scheduler','/api/admin/quant-lab/preload'].includes(target)
-    : ['/api/admin/invites','/api/admin/data-center/scheduler'].includes(path));
+    ? ['/api/admin/guardian','/api/admin/users','/api/admin/data-center','/api/admin/data-center/scheduler','/api/admin/quant-lab/preload','/api/auth/owner-access'].includes(target)
+    : ['/api/admin/invites','/api/admin/data-center/scheduler','/api/auth/owner-access'].includes(path));
   if(!principal||!ready||(!ownerAdmin&&!(method==='GET'?getOperations:postOperations).has(operation)))
     throw Error('This data connection is unavailable in the browser test.');
   const owner=principal,requestEpoch=epoch;
@@ -2913,6 +2962,12 @@ body.quant-compact-nav #t-profile .qp-fields{grid-template-columns:minmax(0,1fr)
  #t-profile .qp-actions .btn.p{flex:1 1 auto}
  #t-profile .qp-heading{margin-top:.55rem}
 }
+#quantOwnerAccess{padding:1rem;background:#111b1f}
+#quantOwnerAccess[hidden],#quantOwnerAccess [hidden]{display:none!important}
+#quantOwnerAccessForm>div{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:.8rem;margin:.6rem 0}
+#quantOwnerAccessForm label{display:grid;min-width:0;gap:.32rem}
+#quantOwnerAccessForm input{box-sizing:border-box;width:100%;min-height:44px;font-size:1rem}
+#quantOwnerAccessRef{font:700 1rem ui-monospace,monospace;color:#93e9b8;user-select:all}
 #auth{max-width:32rem;padding:1rem;font:inherit}
 #auth form{display:grid;gap:.75rem;margin:.65rem 0}
 #auth label{display:grid;gap:.3rem;min-width:0}

@@ -1908,6 +1908,8 @@ def main():
         exercise_calendar_chart(pools)
         from pg_workspace_browser import exercise_calendar_browser
         exercise_calendar_browser(pools,directory,Path(tmp.name))
+        from test_owner_access import exercise_postgres_owner_access
+        exercise_postgres_owner_access(pools)
         # All suites above have stopped writing. Use the same backup CLI code
         # and PostgreSQL major-version clients on the disposable cluster.
         from gb_backend.database import pg_backup
