@@ -32,6 +32,13 @@ SECURITY_HEADERS={
 }
 
 _BUILDER_ROOT = Path(__file__).resolve().parents[4] / "builder"
+BUILDER_CHAT_HTML="""<button type="button" id="gbLauncher" aria-controls="gbPanel" aria-expanded="false">GB AI · Chat</button>
+<section id="gbPanel" role="dialog" aria-labelledby="gbChatTitle" hidden>
+""" + CHAT_HEADER_HTML + """
+<form id="gbForm"><label>GB AI-কে জিজ্ঞেস করো<input id="gbCommand" maxlength="160" autocomplete="off" required placeholder="আমার স্ট্র্যাটেজিটা চেক করো"></label><button type="submit" id="gbSubmit">Send</button></form>
+<div class="gb-ai-quick"><button type="button" id="gbReviewDraft">বর্তমান স্ট্র্যাটেজি দেখো</button><button type="button" id="gbTuneDraft">রিপোর্ট দেখে টিউনিং প্রস্তাব</button><button type="button" id="gbReadChart" hidden>Research this instrument</button></div>
+<div id="gbResult" role="status" aria-live="polite"></div></section>"""
+
 BUILDER_CONTENT = """<p id="status" role="status" aria-live="polite">সেশন যাচাই চলছে…</p>
 <section id="builderEditor" hidden><p id="builderPrincipal"></p>
 <div class="builder-toolbar"><label>স্ট্র্যাটেজির নাম<input id="builderName" maxlength="100" autocomplete="off" required></label>
@@ -40,12 +47,7 @@ BUILDER_CONTENT = """<p id="status" role="status" aria-live="polite">সেশ�
 <label>Strategy Library<select id="builderLibrary"><option value="">কোনো স্ট্র্যাটেজি বাছা হয়নি</option></select></label>
 <button id="builderLoad" type="button">Load into Builder</button></div>
 <div id="builderSavedActions"></div><div id="t-build"></div><div id="builderPayoff"></div>
-<button type="button" id="gbLauncher" aria-controls="gbPanel" aria-expanded="false">GB AI · Chat</button>
-<section id="gbPanel" role="dialog" aria-labelledby="gbChatTitle" hidden>
-""" + CHAT_HEADER_HTML + """
-<form id="gbForm"><label>GB AI-কে জিজ্ঞেস করো<input id="gbCommand" maxlength="160" autocomplete="off" required placeholder="আমার স্ট্র্যাটেজিটা চেক করো"></label><button type="submit" id="gbSubmit">Send</button></form>
-<div class="gb-ai-quick"><button type="button" id="gbReviewDraft">বর্তমান স্ট্র্যাটেজি দেখো</button><button type="button" id="gbTuneDraft">রিপোর্ট দেখে টিউনিং প্রস্তাব</button></div>
-<div id="gbResult" role="status" aria-live="polite"></div></section></section>"""
+""" + BUILDER_CHAT_HTML + """</section>"""
 
 _BUILDER_PAGE = """<!doctype html><html lang="bn"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -320,24 +322,43 @@ window.addEventListener('pageshow',async e=>{
 """
 
 _BUILDER_GB_AI_JS = r"""
-let gbBacktestEvidence=null,gbBuilderAsk=0;
+let gbBacktestEvidence=null,gbBuilderAsk=0,gbChatPage=null,gbChatHints=null;
+const gbDraftVisible=()=>Boolean(user&&S&&!editor.hidden&&(!managedBuilder||gbChatPage==='quant-builder'));
+const gbChatOwner=()=>managedBuilder?builderScope:user?.uid;
+const gbReportVisible=()=>Boolean(managedBuilder&&gbChatPage==='res'&&user&&S&&gbBacktestEvidence?.panel?.open);
+const gbChartContext=()=>managedBuilder&&gbChatHints?.screen_context===true?quantCopilotContext():null;
+function gbChatContextLabel(){
+ const context=gbChartContext(),draft=gbDraftVisible(),text=gbChatEl('gbContext');
+ text.textContent=draft?'এই Builder-এর বর্তমান ড্রাফট · '+(label.value.trim()||'নাম দেওয়া হয়নি')+' · '+INAME()
+  :context?'খোলা ইন্সট্রুমেন্ট · '+context.exchange+':'+context.symbol:'Selected chart context is not in use. You can type an instrument explicitly.';
+ gbChatEl('gbReviewDraft').hidden=!draft;gbChatEl('gbTuneDraft').hidden=!(draft||gbReportVisible());
+ gbChatEl('gbReadChart').hidden=!context;
+}
+
 function gbPopupReset(){
  gbBacktestEvidence=null;
  gbChatEl('gbResult').replaceChildren();
 }
 function gbCloseBuilderChat(){
  const target=gbChatReturnFocus;
- gbBuilderAsk++;gbChatPanel.hidden=true;gbChatPointer=null;
+ gbBuilderAsk++;gbChatHints=null;gbChatPanel.hidden=true;gbChatPointer=null;
  gbChatEl('gbLauncher').setAttribute('aria-expanded','false');
  gbChatEl('gbSubmit').disabled=false;
- if(user&&target?.isConnected&&target.getClientRects().length)target.focus({preventScroll:true});
+ if(gbChatOwner()&&target?.isConnected&&target.getClientRects().length)target.focus({preventScroll:true});
 }
 function gbOpenBuilderChat(){
- if(!user||!S||editor.hidden)return;
+ const owner=gbChatOwner();
+ if(!owner||(!managedBuilder&&!gbDraftVisible()))return;
+ const req=++gbBuilderAsk;gbChatHints=null;
  gbChatSession();gbChatReturnFocus=document.activeElement;gbChatPanel.hidden=false;
  gbChatEl('gbLauncher').setAttribute('aria-expanded','true');
- gbChatEl('gbContext').textContent='এই Builder-এর বর্তমান ড্রাফট · '+(label.value.trim()||'নাম দেওয়া হয়নি')+' · '+INAME();
- gbChatFit();gbChatEl('gbCommand').focus({preventScroll:true});
+ gbChatContextLabel();gbChatFit();gbChatEl('gbCommand').focus({preventScroll:true});
+ if(managedBuilder)api('/api/workspace/gb-ai/popup-settings',{}).then(r=>{
+  if(req!==gbBuilderAsk||gbChatOwner()!==owner||gbChatPanel.hidden)return;
+  if(r?.execution_eligible===false&&r.critical_inbox_unchanged===true&&typeof r.settings?.screen_context==='boolean'){
+   gbChatHints={screen_context:r.settings.screen_context};gbChatContextLabel();
+  }
+ }).catch(()=>{});
 }
 function gbReviewCurrentDraft(draft){
  const issues=[],notes=[];
@@ -400,37 +421,58 @@ gbWireChatMovement();
 gbChatEl('gbLauncher').onclick=gbOpenBuilderChat;
 gbChatEl('gbClose').onclick=gbCloseBuilderChat;
 gbChatPanel.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();e.stopPropagation();gbCloseBuilderChat();}});
-for(const [id,command] of [['gbReviewDraft','আমার স্ট্র্যাটেজিটা চেক করো'],['gbTuneDraft','ব্যাকটেস্ট রিপোর্টটা দেখে স্ট্র্যাটেজি টিউন করো']])
+for(const [id,command] of [['gbReviewDraft','আমার স্ট্র্যাটেজিটা চেক করো'],['gbTuneDraft','ব্যাকটেস্ট রিপোর্টটা দেখে স্ট্র্যাটেজি টিউন করো'],['gbReadChart','research']])
  gbChatEl(id).onclick=()=>{gbChatEl('gbCommand').value=command;gbChatEl('gbForm').requestSubmit();};
 gbChatEl('gbForm').onsubmit=async event=>{
  event.preventDefault();
- if(!user||!S||editor.hidden||gbChatPanel.hidden)return;
+ const owner=gbChatOwner();
+ if(!owner||gbChatPanel.hidden||(!managedBuilder&&!gbDraftVisible()))return;
  const command=gbChatEl('gbCommand').value.trim(),view=gbChatEl('gbResult');
  if(!command)return;
- const generation=epoch,ask=++gbBuilderAsk,owner=user.uid;
- const active=()=>generation===epoch&&ask===gbBuilderAsk&&owner===user?.uid&&!gbChatPanel.hidden&&!editor.hidden;
- const scope=gbCommandScope({command,context:null});
+ const ask=++gbBuilderAsk,generation=epoch,accountRevision=scopeRevision,context=gbChartContext();
+ const active=()=>generation===epoch&&ask===gbBuilderAsk&&owner===gbChatOwner()&&accountRevision===scopeRevision&&
+   !gbChatPanel.hidden&&JSON.stringify(context)===JSON.stringify(gbChartContext());
+ const scope=gbCommandScope({command,context});
  gbChatBubble('user',command);gbChatEl('gbCommand').value='';
  view.replaceChildren();gbChatEl('gbSubmit').disabled=true;
  try{
   if(scope.task==='strategy_review'||scope.task==='backtest_tune'){
-   gbChatEl('gbContext').textContent='এই Builder-এর বর্তমান ড্রাফট · '+(label.value.trim()||'নাম দেওয়া হয়নি')+' · '+INAME();
+   if(!gbDraftVisible()&&!(scope.task==='backtest_tune'&&gbReportVisible())){
+    gbChatBubble('assistant',scope.task==='strategy_review'?'এই কাজটা করতে Strategy Builder-এ বর্তমান ড্রাফটটা খোলো।':'একই সেভ করা স্ট্র্যাটেজির মেলানো Backtest Results খোলা রাখো।');return;
+   }
+   gbChatContextLabel();
    const result=scope.task==='strategy_review'?gbReviewCurrentDraft(S):gbTuneVisibleBacktest();
    gbChatBubble('assistant',result.summary);
    for(const text of [...(result.issues||[]),...result.notes])view.append(node('p',text));
    if(scope.task==='strategy_review')view.append(node('p','শুধু বর্তমান সেটিংস চেক করা হয়েছে। ব্যাকটেস্ট, সেভ বা অর্ডার নয়।'));
    return;
   }
-  if(scope.task==='news'){
-   const result=await api('/api/workspace/gb-ai/command',{command,context:null});
+  if(scope.task==='news'||(managedBuilder&&['research','risk','regime','structure'].includes(scope.task))){
+   const result=await api('/api/workspace/gb-ai/command',{command,context:scope.instrument===context?context:null});
    if(!active())return;
-   if(result.task!=='news'||result.execution_eligible!==false||result.live!==false||
-      JSON.stringify(result.instrument)!==JSON.stringify(scope.instrument))throw Error('খবরের শেয়ার মেলেনি।');
-   gbAppendNews(view,result);gbChatBubble('assistant',result.message);return;
+   const same=(a,b)=>a&&b?a.exchange===b.exchange&&a.symbol===b.symbol:!a&&!b;
+   if(result.task!==scope.task||result.execution_eligible!==false||result.live!==false||
+      !same(result.instrument,scope.instrument)||!Array.isArray(result.evidence)||result.evidence.length>50)
+     throw Error('ইন্সট্রুমেন্ট বা ডেটার রসিদ মেলেনি।');
+   if(scope.task==='news')gbAppendNews(view,result);
+   else{
+    if(result.instrument)view.append(node('p',result.instrument.exchange+':'+result.instrument.symbol));
+    if(result.source)view.append(node('p','Stored evidence · '+result.source+' · '+(result.as_of??'Date unavailable')));
+    for(const item of result.evidence){
+     if(typeof item?.label!=='string'||!['string','number','boolean'].includes(typeof item.value)&&item.value!=null)
+      throw Error('ডেটার রসিদ পড়া যায়নি।');
+     view.append(node('p',item.label+': '+(item.value??'Unavailable')));
+    }
+   }
+   gbChatBubble('assistant',result.message);return;
   }
-  gbChatBubble('assistant','বর্তমান ড্রাফট চেক, খোলা ব্যাকটেস্ট রিপোর্ট বা কোনো শেয়ারের খবর নিয়ে জিজ্ঞেস করো।');
+  if(scope.task==='swing_review'&&managedBuilder){
+   gbChatBubble('assistant','নির্দিষ্ট চার্টের Swing evidence দেখতে Instrument Home-এর Swing evidence খোলো। এই চ্যাট লাইভ এন্ট্রি নিশ্চিত করে না।');return;
+  }
+  gbChatBubble('assistant',managedBuilder?'শেয়ারের খবর, research NSE:RELIANCE, বা Builder-এ বর্তমান ড্রাফট চেক করতে বলো।'
+   :'বর্তমান ড্রাফট চেক, খোলা ব্যাকটেস্ট রিপোর্ট বা কোনো শেয়ারের খবর নিয়ে জিজ্ঞেস করো।');
  }catch(e){if(active())gbChatBubble('assistant',e.message);}
- finally{if(active())gbChatEl('gbSubmit').disabled=false;}
+ finally{if(ask===gbBuilderAsk&&owner===gbChatOwner()&&!gbChatPanel.hidden)gbChatEl('gbSubmit').disabled=false;}
 };
 """
 
@@ -490,18 +532,21 @@ async function openSavedInBuilder(row){
 }
 const openSavedInResults=row=>showResults(row);
 document.getElementById('quantResultsRefresh').onclick=()=>showResults();
+document.getElementById('quantCopilotOpen').onclick=gbOpenBuilderChat;
 return {
  bind(uid){
   if(uid===builderScope)return;
-  if(!uid||user&&user.uid!==uid){clear();resetQuantBacktest();}
+  if(!uid||builderScope&&builderScope!==uid||user&&user.uid!==uid){clear();resetQuantBacktest();}
   builderScope=uid;++scopeRevision;bootTask=null;
  },
  suspend(){
   ++scopeRevision;++resultRevision;bootTask=null;editor.hidden=true;gbCloseBuilderChat();
  },
  show(page){
+  if(gbChatPage!==page)gbCloseBuilderChat();
+  gbChatPage=page;
   if(page==='quant-builder')readyEditor();
-  else{gbCloseBuilderChat();if(page==='res')showResults();}
+  else if(page==='res')showResults();
  },
  openSavedInBuilder,openSavedInResults
 };

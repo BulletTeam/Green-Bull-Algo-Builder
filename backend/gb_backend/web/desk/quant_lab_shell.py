@@ -15,7 +15,7 @@ from .client import NOTICE_LINE_JS, PORTFOLIO_JS, STRATEGY_LIBRARY_JS
 from .markup import (
     DESK_AUTH_HTML, GB_POPUP_SETTINGS_FIELDS, PORTFOLIO_HEADER, PORTFOLIO_MANUAL, STRATEGY_LIBRARY_HTML,
 )
-from .routes import BUILDER_CONTENT, BUILDER_CSS, builder_javascript
+from .routes import BUILDER_CHAT_HTML, BUILDER_CONTENT, BUILDER_CSS, builder_javascript
 from .research import (
     ANALYSIS_JS, CSS as RESEARCH_CSS, DETAIL_HTML, INSTRUMENT_ANALYSIS_HTML,
     SCAN_HTML, SCAN_JS, WORKSPACE_HTML,
@@ -550,7 +550,7 @@ const quantResearch=(()=>{
  };
 })();
 const quantPageIds=Object.freeze({home:'Home',scan:'Scan',stock:'Instrument',mchart:'Chart',
- 'quant-labs':'Labs','quant-analysis':'Analysis','quant-builder':'Builder',res:'Results',pre:'Library',paper:'Paper',profile:'Profile',settings:'Settings',pf:'Portfolio',fund:'Fundamentals',data:'Data',alerts:'Alerts'});
+ 'quant-labs':'Labs','quant-analysis':'Analysis','quant-builder':'Builder',res:'Results',pre:'Library',paper:'Paper',profile:'Profile',settings:'Settings',pf:'Portfolio',fund:'Fundamentals',data:'Data',alerts:'Alerts',sai:'AI'});
 const quantLibrary=(()=>{
  const $=id=>document.getElementById(id),node=(tag,t)=>h(tag,{},t),api=quantSession.request;
  let epoch=0,owner=null;
@@ -752,6 +752,12 @@ const quantAlerts=(()=>{
 })();
 """ + PAPER_REVIEW_JS + ACCOUNT_JS + r"""
 let gbQuantPage='home',quantInstrumentReport=null,quantInstrumentChart=null,quantInstrumentRev=0;
+function quantCopilotContext(){
+ if(!['stock','mchart'].includes(gbQuantPage)||!quantInstrumentReport?.instrument?.id)return null;
+ const {exchange,symbol}=quantInstrumentReport;
+ return {exchange,symbol};
+}
+
 function clearQuantChart(){
  quantInstrumentChart?.dispose();quantInstrumentChart=null;$('#quantChartPlot').replaceChildren();
 }
@@ -852,6 +858,8 @@ $('#quantNavPortfolio').onclick=()=>showQuantPage('pf');
 $('#quantNavFundamentals').onclick=()=>showQuantPage('fund');
 $('#quantNavData').onclick=()=>showQuantPage('data');
 $('#quantNavAlerts').onclick=()=>showQuantPage('alerts');
+$('#quantNavAI').onclick=()=>showQuantPage('sai');
+$('#quantCopilotPrefs').onclick=()=>showQuantPage('settings');
 $('#quantFundOpen').onclick=()=>{
  const symbol=$('#quantSymbol').value.toUpperCase().trim(),exchange=$('#quantExchange').value;
  showQuantPage('fund');quantResearch.fundamentals({symbol,exchange});
@@ -878,7 +886,7 @@ async function canonicalAuth(action,body){
  return data;
 }
 function suspendQuantSession(){
- $('#quantNav').hidden=true;$('#t-home').hidden=false;$('#quantSignOut').hidden=!logoutUnconfirmed;
+ $('#quantNav').hidden=true;$('#quantCopilot').hidden=true;$('#t-home').hidden=false;$('#quantSignOut').hidden=!logoutUnconfirmed;
  for(const tab of Object.keys(quantPageIds))if(tab!=='home')$('#t-'+tab).hidden=true;
  quantSession.suspend();quantBuilder.suspend();clearQuantChart();
  quantResearch.suspend();quantResearch.show(null);quantPaper.show(null);quantAccount.show(null);quantData.show(null);quantAlerts.show(null);
@@ -901,7 +909,7 @@ async function bootQuantShell(expected=null){
  if(generation!==gbHomeGeneration||document.hidden)return;
  if(!snapshot){clearStoredAccount();return;}
  if(snapshot.uid!==quantSession.account()){clearQuantInstrument();gbQuantPage='home';}
- quantSession.enable(snapshot.uid,snapshot.role);quantResearch.enable(snapshot.uid);quantBuilder.bind(snapshot.uid);quantLibrary.bind(snapshot.uid);quantPaper.bind(snapshot.uid);quantAccount.bind(snapshot);quantPortfolio.bind(snapshot.uid);
+ quantSession.enable(snapshot.uid,snapshot.role);quantResearch.enable(snapshot.uid);quantBuilder.bind(snapshot.uid);quantLibrary.bind(snapshot.uid);quantPaper.bind(snapshot.uid);quantAccount.bind(snapshot);quantPortfolio.bind(snapshot.uid);$('#quantCopilot').hidden=false;
  $('#quantNav').hidden=false;$('#quantSignOut').hidden=false;
  if(gbQuantPage==='mchart')openQuantChart();else showQuantPage(gbQuantPage,gbQuantPage==='scan');
 }
@@ -1001,6 +1009,8 @@ def quant_lab_preview_document():
 #t-scan .evidence-scroll{overflow:auto;max-width:100%}
 #quantInstrumentForm{display:flex;flex-wrap:wrap;gap:.5rem;align-items:end}
 #t-stock,#t-mchart,#quantChartPlot,#t-fund{min-width:0;max-width:100%}
+#quantCopilot{display:contents;position:static;z-index:auto}
+#quantCopilot[hidden]{display:none!important}
 #quantFundForm{display:flex;flex-wrap:wrap;gap:.55rem;align-items:end}
 #t-fund .evidence-scroll{overflow:auto;max-height:22rem}
 #t-fund :is(td,th){padding:.32rem;text-align:left;border-bottom:1px solid #375544}
@@ -1036,7 +1046,8 @@ def quant_lab_preview_document():
          '<button class="btn" id="quantNavPortfolio" type="button">Portfolio</button>'
          '<button class="btn" id="quantNavFundamentals" type="button">Fundamentals</button>'
          '<button class="btn" id="quantNavData" type="button">Data Manager</button>'
-         '<button class="btn" id="quantNavAlerts" type="button">Alerts</button></nav>')
+         '<button class="btn" id="quantNavAlerts" type="button">Alerts</button>'
+         '<button class="btn" id="quantNavAI" type="button">GB AI</button></nav>')
     auth=DESK_AUTH_HTML.replace('<section id="auth"', '<section id="auth" class="card" hidden', 1)
     auth=auth.replace('<h2 id="deskSignInTitle">Sign in</h2>',
         '<h2 id="deskSignInTitle">Sign in</h2><p id="quantAuthNotice" role="status"></p>',1)
@@ -1090,6 +1101,14 @@ def quant_lab_preview_document():
         raise RuntimeError("Original Portfolio slot changed")
     template=template.replace(slot,'<section id="t-pf" aria-label="Portfolio" hidden>'
         '<h2>Portfolio</h2><p id="quantPortfolioNotice" role="status"></p>'+PORTFOLIO_HEADER+PORTFOLIO_MANUAL+'</section>',1)
+    slot='<section id="t-sai" hidden></section>'
+    if template.count(slot)!=1 or BUILDER_CONTENT.count(BUILDER_CHAT_HTML)!=1:
+        raise RuntimeError("Original GB AI slot or shared chat marker changed")
+    template=template.replace(slot,'<section id="t-sai" aria-label="GB AI" hidden><h2>GB AI</h2>'
+        '<p>Ask about a stored instrument, company news or the draft in Strategy Builder. No wake phrase required.</p>'
+        '<button class="btn" id="quantCopilotOpen" type="button">Open GB AI chat</button> '
+        '<button class="btn" id="quantCopilotPrefs" type="button">GB AI settings</button></section>'
+        '<div id="quantCopilot" hidden>'+BUILDER_CHAT_HTML+'</div>',1)
     alerts='<section id="t-alerts" hidden></section>'
     if template.count(alerts)!=1:
         raise RuntimeError("Original Alerts slot changed")
@@ -1126,7 +1145,7 @@ def quant_lab_preview_document():
         raise RuntimeError("Original Builder section markers changed")
     template=template.replace(native_footer,"",1).replace(native_build,
         '<section id="t-quant-builder" class="gb-builder" aria-label="Strategy Builder" hidden>'
-        '<h2>Strategy Builder</h2>'+BUILDER_CONTENT+'</section>',1).replace(native_results,
+        '<h2>Strategy Builder</h2>'+BUILDER_CONTENT.replace(BUILDER_CHAT_HTML,'',1)+'</section>',1).replace(native_results,
         '<section id="t-res" class="gb-builder" aria-label="Backtest Results" hidden><h2>Backtest Results</h2>'
         '<p>Uses the archive already on the server. Only an exact saved strategy revision can be tested.</p>'
         '<label>Saved strategy <select id="quantResultsChoice" disabled><option>Choose a saved revision</option></select></label>'
