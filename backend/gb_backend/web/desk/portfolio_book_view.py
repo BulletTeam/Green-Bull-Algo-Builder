@@ -140,11 +140,11 @@ function bookPlotNumber(value){
  if(typeof value!=='number'&&(typeof value!=='string'||!/^[-+]?[0-9]+(?:\.[0-9]+)?$/.test(value)))return null;
  const number=Number(value);return Number.isFinite(number)?number:null;
 }
-function bookChart(host,rows,primary,secondary=null){
+function bookChart(host,rows,primary,secondary=null,caption=null){
  if(!Array.isArray(rows)||rows.length<2||rows.length>512)return;
  const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg');
  svg.setAttribute('viewBox','0 0 640 250');svg.setAttribute('role','img');
- svg.setAttribute('aria-label',secondary?'Aligned basket and benchmark price return indices':'Fixed-quantity portfolio price index');
+ svg.setAttribute('aria-label',caption??(secondary?'Aligned basket and benchmark price return indices':'Fixed-quantity portfolio price index'));
  svg.classList.add('dock-book-chart');
  const series=rows.flatMap(r=>[bookPlotNumber(r[primary]),...(secondary?[bookPlotNumber(r[secondary])]:[])]).filter(v=>v!==null);
  if(!series.length){host.append(node('p','No observed portfolio index values.'));return;}
@@ -162,7 +162,22 @@ function bookChart(host,rows,primary,secondary=null){
  };
  draw(primary,'basket');if(secondary)draw(secondary,'reference');
  svg.append(make('text',{x:65,y:230},rows[0].day),make('text',{x:615,y:230,'text-anchor':'end'},rows.at(-1).day));
- host.append(svg,node('p',secondary?'Green: quantity basket · Blue: benchmark · base 100; unavailable values leave gaps':'Green: fixed-quantity price index · base 100; unavailable values leave gaps'));
+ host.append(svg,node('p',caption??(secondary?'Green: quantity basket · Blue: benchmark · base 100; unavailable values leave gaps':'Green: fixed-quantity price index · base 100; unavailable values leave gaps')));
+}
+function bookSpeed(host,result,title){
+ if(result?.state!=='observed'||!['calendar_day','elapsed_minute'].includes(result.basis))return;
+ const unit=result.basis==='calendar_day'?'calendar day':'elapsed minute';
+ const section=node('section','');section.className='dock-book';
+ section.append(node('h4',title),node('p','Basis points per '+unit+' · observed moves only, not a forecast.'));
+ const rows=[1,5,20].map(n=>[n,result.windows?.[n]?.return_bps,result.windows?.[n]?.bps_per_unit,
+  result.windows?.[n]?.pace_change]);
+ labTable(section,['Observed intervals','Move (bps)','Pace per '+unit,'Pace change'],rows);
+ const recent=result.recent_intervals??[];
+ if(Array.isArray(recent)&&recent.length<=20){
+  const points=recent.map(x=>({day:typeof x.end==='number'?new Date(x.end).toISOString().slice(11,16)+' UTC':x.end,pace:x.bps_per_unit}));
+  bookChart(section,points,'pace',null,'Observed pace · basis points per '+unit);
+ }
+ host.append(section);
 }
 function bookWorkbook(r){
  const summary=[['Field','Value'],['State',r.state],['Common dates',r.common_days],
@@ -252,6 +267,7 @@ function bookPerformance(host,r){
   node('p','Same hypothetical quantities and cash across every observed date.'));
  labTable(host,['Measure','Value'],[['State',p.state],['Common observations',r.common_days],['Return (%)',p.return_pct],['Maximum drawdown (%)',p.drawdown_pct],['Observed interval volatility (%)',p.volatility_pct],['Intervals',p.intervals]]);
  bookChart(host,p.series,'index');
+ bookSpeed(host,p.observed_speed,'Portfolio speed · unchanged quantities');
  labTable(host,['Day','Value INR','Base 100','Drawdown (%)'],p.series.map(x=>[x.day,x.value,x.index,x.drawdown_pct]));
  labTable(host,['Instrument','Historical P&L INR','Contribution (pp)'],p.contributions.map(x=>[x.instrument,x.pnl,x.return_contribution_pp]));
  if(r.benchmark){

@@ -221,5 +221,5 @@ PUBLIC_MATH = PreparedMath()
 def prepared_daily_metrics(bars):
     from .instrument_research import summarize
     from .research_risk import risk_metrics
-    return PUBLIC_MATH.get("daily-metrics-v1", bars,
+    return PUBLIC_MATH.get("daily-metrics-v2", bars,
                            lambda: {**summarize(bars), **risk_metrics(bars)})

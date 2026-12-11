@@ -1538,7 +1538,7 @@ const quantResearch=(()=>{
     dockBookFill(d,key,receipt);host.append(d);
    }
   },
-  resetSetupScan,refresh:refreshScanLibrary
+  speed:bookSpeed,resetSetupScan,refresh:refreshScanLibrary
  };
 })();
 const quantNavigation=(()=>{
@@ -2777,6 +2777,7 @@ async function loadQuantInstrument(selection){
    ['range20_low','Prior 20-observation low'],['range20_high','Prior 20-observation high'],['atr14','ATR 14']];
   host.append(panel('Technical research',h('div',{class:'list2'},fields.map(([key,label])=>
     h('div',{class:'rowl'},h('span',{},label),h('b',{},data.metrics?.[key]??'Unavailable'))))));
+  quantResearch.speed(host,data.metrics?.observed_speed,'Instrument speed · stored closes');
   for(const id of ['quantChartOpen','quantSwingOpen','quantLongOpen'])$('#'+id).disabled=false;
  }catch(e){if(rev===quantInstrumentRev)status.textContent=e.message;}
 }

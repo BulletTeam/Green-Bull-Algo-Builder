@@ -8,6 +8,7 @@ from decimal import Decimal, localcontext
 from .portfolio_book import key,validate_book,validated_close_history,interval_coverage
 from .lab_layout import selection,benchmark_selection
 from .research_evidence import canonical
+from .observed_speed import measure
 
 ZERO=Decimal(0)
 HUNDRED=Decimal(100)
@@ -112,7 +113,7 @@ def _performance(positions,histories,days,cash):
     if len(days)<2:return dict(state="insufficient_common_observations",series=[],intervals=0,
                                interval_coverage=interval_coverage(days),
                                return_pct=None,drawdown_pct=None,volatility_pct=None,
-                               contributions=[],risk_contributions=[],pairs=[])
+                               contributions=[],risk_contributions=[],pairs=[],observed_speed=measure([]))
     totals=[]
     quantity={p["instrument"]:Decimal(p["quantity"]) for p in positions}
     for d in days:
@@ -159,7 +160,8 @@ def _performance(positions,histories,days,cash):
                 interval_coverage=interval_coverage(days),
                 return_pct=money(percentage(totals[-1]-first,first)),drawdown_pct=money(drawdown),
                 volatility_pct=money(volatility*HUNDRED) if volatility is not None else None,
-                contributions=contributions,risk_contributions=risk,pairs=pairs)
+                contributions=contributions,risk_contributions=risk,pairs=pairs,
+                observed_speed=measure(list(zip(days,totals))))
 
 
 def _benchmark(positions,histories,days,cash,reference,result):
