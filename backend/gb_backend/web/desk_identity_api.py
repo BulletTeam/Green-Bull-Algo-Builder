@@ -1,6 +1,9 @@
 """HTTPS-only identity API. Intentionally does not mount the legacy trading app."""
 import asyncio
 from collections import deque
+from functools import lru_cache
+import gzip
+from hashlib import sha256
 import json
 from time import monotonic
 import os
@@ -12,7 +15,7 @@ from uuid import UUID
 
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
-from starlette.responses import HTMLResponse, JSONResponse, StreamingResponse
+from starlette.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
 from desk_auth import DEFAULT_DB, DeskAuth, Denied, SESSION_TTL
@@ -26,6 +29,35 @@ QUANT_WARM = '/api/workspace/quant-lab/preload'
 QUANT_WARM_HEALTH = '/api/admin/quant-lab/preload'
 QUANT_BROKER_ENROLL = '/api/workspace/brokers/enroll'
 OWNER_ACCESS = '/api/auth/owner-access'
+
+
+@lru_cache(maxsize=1)
+def quant_static_representations():
+    """Deterministic, anonymous shell bytes; no login or market data is embedded."""
+    from .desk.quant_lab_shell import quant_lab_preview_document
+    doc,policy=quant_lab_preview_document()
+    plain=doc.encode("utf-8")
+    encoded=gzip.compress(plain,compresslevel=6,mtime=0)
+    return ((plain,'"'+sha256(plain).hexdigest()+'"'),
+            (encoded,'"'+sha256(encoded).hexdigest()+'"'),policy)
+
+
+def accepts_quant_gzip(header):
+    qualities={}
+    for item in header.lower().split(","):
+        coding,*parameters=map(str.strip,item.split(";"))
+        if coding not in ("gzip","*"):
+            continue
+        quality=1.0
+        for entry in parameters:
+            key,_,value=entry.partition("=")
+            if key.strip()=="q":
+                try:
+                    quality=float(value)
+                except ValueError:
+                    quality=0.0
+        qualities[coding]=quality if 0.0<=quality<=1.0 else 0.0
+    return qualities.get("gzip",qualities.get("*",0.0))>0.0
 
 
 def quant_lab_home_watchlist(auth, token):
@@ -762,11 +794,17 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
     async def quant_browser_test(request):
         if request.url.scheme!="https" or request.headers.get("host")!=parsed.netloc:
             return response({'error':'https_required'},403)
-        from .desk.quant_lab_shell import quant_lab_preview_document
         from .desk.routes import SECURITY_HEADERS
-        doc,policy=await run_in_threadpool(quant_lab_preview_document)
-        return HTMLResponse(doc,headers={**SECURITY_HEADERS,"Content-Security-Policy":policy,
-                                         "X-Robots-Tag":"noindex, nofollow"})
+        identity,zipped,policy=await run_in_threadpool(quant_static_representations)
+        compressed=accepts_quant_gzip(request.headers.get("accept-encoding",""))
+        payload,etag=zipped if compressed else identity
+        headers={**SECURITY_HEADERS,"Content-Security-Policy":policy,"X-Robots-Tag":"noindex, nofollow",
+                 "Cache-Control":"private, no-cache","ETag":etag,"Vary":"Accept-Encoding"}
+        candidates=[x.strip().removeprefix("W/") for x in request.headers.get("if-none-match","").split(",")]
+        if etag in candidates or "*" in candidates:
+            return Response(status_code=304,headers=headers)
+        if compressed:headers["Content-Encoding"]="gzip"
+        return Response(payload,media_type="text/html",headers=headers)
 
     routes = [Route('/api/auth/me',dispatch,methods=['GET'])]
     if quant_test_build:

@@ -129,6 +129,41 @@ class PrivateDeskStartTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             create_app(None,origin,auth=auth,quant_test_build=True)
 
+    def test_quant_shell_compresses_and_revalidates_only_static_bytes(self):
+        from unittest.mock import Mock
+        from starlette.testclient import TestClient
+        from desk_identity_api import create_app,accepts_quant_gzip
+        from pg_identity import PgIdentity
+
+        assert accepts_quant_gzip("br, gzip;q=0.75")
+        assert accepts_quant_gzip("*;q=0.5")
+        assert not accepts_quant_gzip("*;q=1,gzip;q=0")
+        assert not accepts_quant_gzip("gzip;q=broken")
+        auth=Mock(spec=PgIdentity);auth.market_reader=object();auth.live_execution_enabled=False
+        auth.me.return_value={"uid":"fixture","username":"sample","role":"trader"}
+        origin="https://desk.example.test"
+        app=create_app(None,origin,auth=auth,quant_test_build=True)
+        with TestClient(app,base_url=origin) as c:
+            plain=c.get("/quant-lab",headers={"Accept-Encoding":"identity"})
+            packed=c.get("/quant-lab",headers={"Accept-Encoding":"gzip"})
+            self.assertEqual(plain.status_code,200)
+            self.assertEqual(packed.status_code,200)
+            self.assertEqual(packed.headers["content-encoding"],"gzip")
+            self.assertEqual(plain.content,packed.content)
+            self.assertLess(int(packed.headers["content-length"]),int(plain.headers["content-length"]))
+            self.assertEqual(packed.headers["vary"],"Accept-Encoding")
+            self.assertEqual(packed.headers["cache-control"],"private, no-cache")
+            self.assertEqual(packed.headers["content-security-policy"],plain.headers["content-security-policy"])
+            self.assertNotEqual(packed.headers["etag"],plain.headers["etag"])
+            stale=c.get("/quant-lab",headers={"Accept-Encoding":"gzip","If-None-Match":plain.headers["etag"]})
+            self.assertEqual(stale.status_code,200)
+            unchanged=c.get("/quant-lab",headers={"Accept-Encoding":"gzip","If-None-Match":"W/"+packed.headers["etag"]})
+            self.assertEqual(unchanged.status_code,304)
+            self.assertEqual(unchanged.content,b"")
+            self.assertEqual(unchanged.headers["content-security-policy"],packed.headers["content-security-policy"])
+            self.assertEqual(c.get("/api/auth/me").headers["cache-control"],"no-store")
+        self.assertEqual(auth.me.call_count,1)
+
     def test_quant_option_history_calls_only_owner_archive_with_current_principal(self):
         from unittest.mock import Mock
         from starlette.testclient import TestClient
