@@ -154,6 +154,19 @@ class QuantLabHomeShellTests(unittest.TestCase):
         self.assertIn("afterPortfolioChange=()=>{quantHomeDirty=true;}",doc)
         self.assertNotIn("/api/workspace/brokers/portfolio",doc)
 
+    def test_portfolio_analytics_reuses_private_holding_book_and_stored_prices(self):
+        doc,_=quant_lab_preview_document()
+        for key in ("t-pfa","quantNavPortfolioAnalytics","quantPfaHoldings","quantPfaRun","quantPfaResult"):
+            self.assertEqual(doc.count(f'id="{key}"'),1,key)
+        view=doc.split("const quantPortfolioAnalytics=(()=>{",1)[1].split("const quantData=",1)[0]
+        self.assertIn("api('/api/workspace/labs/portfolio/import'",view)
+        self.assertIn("api('/api/workspace/labs/data'",view)
+        self.assertIn("row.revision!==entry.revision",view)
+        self.assertIn("quantResearch.portfolioAnalysis(result,r)",view)
+        self.assertIn("quantPortfolioAnalytics.show(null)",doc)
+        self.assertNotIn("holdings/save",view)
+        self.assertNotIn("brokers/",view)
+
     @unittest.skipUnless(shutil.which("node"),"Node required for Dashboard contract")
     def test_requires_current_session_and_real_archived_receipts(self):
         script=HOME_JS+r"""
