@@ -398,8 +398,9 @@ const gbReportVisible=()=>{
    r.panel.isConnected&&r.panel.open&&resultRow?.strategy_id===r.identity.strategy_id&&
    resultRow.snapshot_hash===r.identity.snapshot_hash&&resultsReport.contains(r.panel));
 };
-const gbReportDraftMatches=r=>Boolean(S&&savedRevision&&!dirty&&
- savedRevision.strategy_id===r.identity.strategy_id&&savedRevision.snapshot_hash===r.identity.snapshot_hash);
+const gbReportDraftMatches=r=>Boolean(r.draftAtReceipt!==null&&S&&savedRevision&&!dirty&&
+ savedRevision.strategy_id===r.identity.strategy_id&&savedRevision.snapshot_hash===r.identity.snapshot_hash&&
+ JSON.stringify(S)===r.draftAtReceipt);
 const gbChartContext=()=>managedBuilder&&gbChatHints?.screen_context===true?quantCopilotContext():null;
 function gbChatContextLabel(){
  const context=gbChartContext(),draft=gbDraftVisible(),report=gbReportVisible(),text=gbChatEl('gbContext');
@@ -476,7 +477,9 @@ function gbAcceptVisibleBacktest(identity,r,panel){
     ![a.net,a.dd,a.win].every(Number.isFinite))return;
  const tradedDays=new Set(r.result.trades.map(t=>t.date).filter(x=>typeof x==='string')).size;
  gbChatSession();
- gbBacktestEvidence={gen:epoch,uid:user.uid,panel,identity,
+ const draftAtReceipt=S&&!dirty&&savedRevision?.strategy_id===identity.strategy_id&&
+    savedRevision.snapshot_hash===identity.snapshot_hash?JSON.stringify(S):null;
+ gbBacktestEvidence={gen:epoch,uid:user.uid,panel,identity,draftAtReceipt,
     n:a.n,net:a.net,dd:Math.abs(a.dd),win:a.win,days:m.days,tradedDays,
     skipped:m.skipped&&typeof m.skipped==='object'?Object.values(m.skipped).reduce((total,v)=>total+(Number.isInteger(v)&&v>0?v:0),0):0};
  if(!gbChatPanel.hidden)gbChatContextLabel();
@@ -489,7 +492,7 @@ function gbForgetVisibleBacktest(panel){
 function gbTuneVisibleBacktest(){
  const r=gbBacktestEvidence;
  if(!gbReportVisible())
-  return {summary:'যাচাই করা ব্যাকটেস্ট রিপোর্ট সামনে নেই। সেভ করা রিভিশনের Backtest Results চালিয়ে রিপোর্টটা খোলা রাখো।',notes:[]};
+  return {summary:'এই স্ক্রিনে মেলানো ব্যাকটেস্ট রিপোর্ট সামনে নেই। সেভ করা রিভিশনের Backtest Results চালিয়ে রিপোর্টটা খোলা রাখো।',notes:[]};
  const summary=r.days+' সেশনে '+r.n+'টি ট্রেড · নেট ₹'+r.net+' · ড্রডাউন ₹'+r.dd+' · জয় '+r.win+'%।';
  let note;
  if(r.skipped)note=r.skipped+'টি skip আছে। আগে কেন সেশন বাদ পড়েছে দেখো; এই রিপোর্ট থেকে সেটিং বদলানোর প্রস্তাব দিচ্ছি না।';

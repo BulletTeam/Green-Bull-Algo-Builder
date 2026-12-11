@@ -1,4 +1,4 @@
-"""Builder chat consumes only the active editor and its matching visible report."""
+"""Builder chat keeps current-draft advice distinct from visible saved-report evidence."""
 from pathlib import Path
 import ast
 import shutil
@@ -17,9 +17,14 @@ class BuilderChatTests(unittest.TestCase):
         test=r"""
 const assert=require('node:assert/strict');
 let user={uid:'one'},epoch=1,dirty=false,S={general:{lots:1},cases:[]};
+const managedBuilder=true,gbChatPanel={hidden:true},gbChatEl=()=>({replaceChildren(){}});
+const gbChatSession=()=>{};
+gbChatPage='res';
 const identity={strategy_id:'saved',snapshot_hash:'exact'};
 let savedRevision={...identity};
 const panel={open:true,isConnected:true};
+let resultRow={...identity};
+const resultsReport={contains:p=>p===panel};
 const report={...identity,dataset:{},backtest_performed:true,execution_eligible:false,live_orders_enabled:false,
  result:{stats:{all:{n:20,net:100,dd:-240,win:45}},meta:{days:5},
  trades:Array.from({length:20},(_,i)=>({date:'2026-12-0'+(1+i%5)}))}};
@@ -35,7 +40,12 @@ gbAcceptVisibleBacktest(identity,{...report,execution_eligible:true},panel);
 assert.match(gbTuneVisibleBacktest().summary,/রিপোর্ট সামনে নেই/);
 gbAcceptVisibleBacktest(identity,report,panel);
 S.general.lots=2;
+assert.match(gbTuneVisibleBacktest().summary,/ড্রডাউন ₹240/);
+assert.match(gbTuneVisibleBacktest().notes[0],/বর্তমান Builder ড্রাফটের নয়/);
+assert.equal(S.general.lots,2);
+resultRow={strategy_id:'other',snapshot_hash:'new'};
 assert.match(gbTuneVisibleBacktest().summary,/রিপোর্ট সামনে নেই/);
+resultRow={...identity};
 S.general.lots=1;epoch++;
 assert.match(gbTuneVisibleBacktest().summary,/রিপোর্ট সামনে নেই/);
 assert.deepEqual(gbReviewCurrentDraft(S).issues,['কোনো Case চালু নেই।']);

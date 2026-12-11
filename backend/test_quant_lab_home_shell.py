@@ -129,7 +129,9 @@ class QuantLabHomeShellTests(unittest.TestCase):
         self.assertIn("resultRow.snapshot_hash===r.identity.snapshot_hash",doc)
         self.assertIn("const attached=()=>row.isConnected&&panel.isConnected&&row.contains(panel);",doc)
         accept=doc.split("function gbAcceptVisibleBacktest(identity,r,panel){",1)[1].split("function gbForgetVisibleBacktest",1)[0]
-        self.assertNotIn("savedRevision",accept)
+        prior=accept.split("const draftAtReceipt",1)[0]
+        self.assertNotIn("savedRevision",prior)
+        self.assertIn("draftAtReceipt",accept)
         self.assertIn("!panel.isConnected",accept)
         self.assertIn("followPage('res');return showResults(row)",doc)
         self.assertIn("বর্তমান Builder ড্রাফটের নয়।",doc)
