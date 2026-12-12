@@ -164,19 +164,21 @@ function bookChart(host,rows,primary,secondary=null,caption=null){
  svg.append(make('text',{x:65,y:230},rows[0].day),make('text',{x:615,y:230,'text-anchor':'end'},rows.at(-1).day));
  host.append(svg,node('p',caption??(secondary?'Green: quantity basket · Blue: benchmark · base 100; unavailable values leave gaps':'Green: fixed-quantity price index · base 100; unavailable values leave gaps')));
 }
-function bookSpeed(host,result,title){
+function bookSpeed(host,result,title,chartFirst=false){
  if(result?.state!=='observed'||!['calendar_day','elapsed_minute'].includes(result.basis))return;
  const unit=result.basis==='calendar_day'?'calendar day':'elapsed minute';
  const section=node('section','');section.className='dock-book';
  section.append(node('h4',title),node('p','Basis points per '+unit+' · observed moves only, not a forecast.'));
  const rows=[1,5,20].map(n=>[n,result.windows?.[n]?.return_bps,result.windows?.[n]?.bps_per_unit,
   result.windows?.[n]?.pace_change]);
- labTable(section,['Observed intervals','Move (bps)','Pace per '+unit,'Pace change'],rows);
+ const table=()=>labTable(section,['Observed intervals','Move (bps)','Pace per '+unit,'Pace change'],rows);
+ if(!chartFirst)table();
  const recent=result.recent_intervals??[];
  if(Array.isArray(recent)&&recent.length<=20){
   const points=recent.map(x=>({day:typeof x.end==='number'?new Date(x.end).toISOString().slice(11,16)+' UTC':x.end,pace:x.bps_per_unit}));
   bookChart(section,points,'pace',null,'Observed pace · basis points per '+unit);
  }
+ if(chartFirst)table();
  host.append(section);
 }
 function bookWorkbook(r){
