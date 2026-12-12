@@ -24,6 +24,7 @@ COOKIE = '__Host-gb_session'
 MAX_BODY = 8192
 STRATEGY_SAVE = '/api/workspace/strategies/save'
 QUANT_STARTUP = '/api/workspace/quant-lab/startup'
+QUANT_PORTFOLIO_SPEED = '/api/workspace/quant-lab/portfolio-speed'
 QUANT_PORTFOLIO_PREVIEW = '/api/workspace/quant-lab/portfolio-preview'
 QUANT_VIEW_STATE = '/api/workspace/quant-lab/view-state'
 QUANT_MARKET = '/api/workspace/quant-lab/market-intelligence'
@@ -589,6 +590,17 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
                     if expected is not None and expected!=adm["uid"]:
                         return response({"error":"profile_session_changed"},409)
                     return response(warm_health())
+                if path==QUANT_PORTFOLIO_SPEED and quant_test_build:
+                    me=await run_in_threadpool(auth.me,token)
+                    if not expected or expected!=me["uid"]:
+                        return response({"error":"profile_session_changed"},409)
+                    from gb_backend.database.portfolio_speed_preview import preview_speed
+                    saved=await run_in_threadpool(auth.portfolio_preview,token)
+                    speed=await run_in_threadpool(preview_speed,auth.market_reader,saved["saved_reports"])
+                    user=await run_in_threadpool(auth.me,token)
+                    if user["uid"]!=expected:
+                        return response({"error":"profile_session_changed"},409)
+                    return response(speed)
                 if path==QUANT_PORTFOLIO_PREVIEW and quant_test_build:
                     me=await run_in_threadpool(auth.me,token)
                     if not expected or expected!=me["uid"]:
@@ -829,6 +841,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
         routes.extend([Route('/quant-lab',quant_browser_test,methods=['GET']),
                        Route(QUANT_VIEW_STATE,dispatch,methods=['POST']),
                        Route(QUANT_PORTFOLIO_PREVIEW,dispatch,methods=['GET']),
+                       Route(QUANT_PORTFOLIO_SPEED,dispatch,methods=['GET']),
                        Route(QUANT_WARM,dispatch,methods=['POST']),Route(QUANT_WARM_HEALTH,dispatch,methods=['GET']),
                        Route(OWNER_ACCESS,dispatch,methods=['GET','POST'])])
     routes += [Route(p,dispatch,methods=['GET']) for p in feature_get]

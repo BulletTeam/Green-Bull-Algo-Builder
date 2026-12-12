@@ -1279,7 +1279,7 @@ SCAN_BRIDGE_JS = r"""
 const quantSession=(()=>{
  let epoch=0,principal=null,role=null,ready=false;
  const getOperations=new Set([
-  'scans/library','strategies','holdings','watchlist','brokers','routing','trading/runs','trading/templates','quant-lab/startup','quant-lab/market-intelligence','quant-lab/portfolio-preview',
+  'scans/library','strategies','holdings','watchlist','brokers','routing','trading/runs','trading/templates','quant-lab/startup','quant-lab/market-intelligence','quant-lab/portfolio-preview','quant-lab/portfolio-speed',
   'research/library','research/shares','research/chart/indicators','labs/layout','labs/projects','gb-ai/scorecard',
  ]);
  const postOperations=new Set([
@@ -1728,6 +1728,49 @@ const quantPortfolioAnalytics=(()=>{
  const symbol=/^[A-Z0-9][A-Z0-9&._-]{0,39}$/, digest=/^[a-f0-9]{64}$/;
  const key=r=>r.exchange+':'+r.symbol, allowed=r=>r&&['NSE','BSE'].includes(r.exchange)&&symbol.test(r.symbol??'');
  let session=null, current=null, receiptRequest=null, rows=[], checks=[];
+ let speedRequest=null;
+ const speedHost=$('quantPfaObservedSpeed'),speedStatus=$('quantPfaObservedStatus'),speedOutput=$('quantPfaObservedOutput');
+ const brokerLabels={kotak:'Kotak Neo',upstox:'Upstox',dhan:'Dhan',groww:'Groww'};
+ const unavailable={
+   no_holdings:'The saved report contains no holdings.',
+   incomplete_holdings:'The saved holdings report is incomplete.',
+   unmapped_holdings:'A holding could not be matched to a unique cash-equity position.',
+   position_limit:'This view supports up to 24 holdings per account.',
+   missing_snapshot_time:'The saved report has no valid observation time.',
+   market_unavailable:'The stored daily-price archive is unavailable.',
+   no_history:'No holding has at least two stored close prices as of the snapshot.',
+   no_common_dates:'There are fewer than two common stored close dates.'};
+ async function refreshBrokerSpeed(){
+  const uid=session;
+  if(!uid||uid!==quantSession.account()||$('t-pfa').hidden||!speedHost)return;
+  speedRequest?.abort();const request=new AbortController();speedRequest=request;
+  speedStatus.textContent='Calculating from saved holdings and stored prices…';
+  const active=()=>session===uid&&request===speedRequest&&!request.signal.aborted&&!$('t-pfa').hidden;
+  try{
+   const report=await api('/api/workspace/quant-lab/portfolio-speed',undefined,request.signal);
+   if(!active())return;
+   if(report?.source!=='stored_yahoo_daily_fixed_broker_holdings'||report.live!==false||
+      report.execution_eligible!==false||report.broker_refreshed!==false||!Array.isArray(report.accounts)||report.accounts.length>6)
+    throw Error('Invalid saved holdings speed evidence');
+   speedOutput.replaceChildren();
+   speedStatus.textContent=report.accounts.length?'':'No saved broker holdings report yet.';
+   for(const account of report.accounts){
+    if(!uuid.test(account?.account_id??'')||!Object.hasOwn(brokerLabels,account.provider))continue;
+    const card=h('article',{class:'card'},h('h4',{},brokerLabels[account.provider]));
+    if(account.snapshot_at&&Number.isFinite(Date.parse(account.snapshot_at)))card.append(h('p',{},
+      'Saved holdings as of '+new Date(account.snapshot_at).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'})+' IST'));
+    if(['complete','covered_subset'].includes(account.state)&&account.speed?.state==='observed'){
+     card.append(h('p',{},account.covered+' of '+account.held+' holdings · '+
+       (account.state==='covered_subset'?'covered holdings only; not the full portfolio.':'all saved holdings included.')));
+     quantResearch.speed(card,account.speed,'Observed portfolio movement',true);
+     if(account.speed.recent_intervals?.length===1)
+      card.append(h('p',{},'Only one interval is available; see the measured pace above.'));
+    }else card.append(h('p',{},unavailable[account.state]??'Speed is unavailable for this report.'));
+    speedOutput.append(card);
+   }
+  }catch(_){if(active())speedStatus.textContent='Could not read Portfolio Speed from the saved report.';}
+  finally{if(speedRequest===request)speedRequest=null;}
+ }
  const selected=()=>checks.filter(c=>c.input.checked).map(c=>c.item);
  function changed(note=''){
   receiptRequest?.abort();receiptRequest=null;output.replaceChildren();
@@ -1737,6 +1780,7 @@ const quantPortfolioAnalytics=(()=>{
  }
  function reset(){
   session=null;current?.abort();current=null;rows=[];checks=[];
+  speedRequest?.abort();speedRequest=null;speedStatus.textContent='';speedOutput.replaceChildren();
   form.reset();list.replaceChildren();changed('');status.textContent='';reload.disabled=false;
  }
  async function refresh(){
@@ -1823,8 +1867,8 @@ const quantPortfolioAnalytics=(()=>{
  };
  benchmarkSymbol.oninput=benchmarkExchange.onchange=()=>changed();
  reload.onclick=refresh;
- return {show(page){if(page==='pfa'){
-  if(session!==quantSession.account()){reset();session=quantSession.account();refresh();}
+ return {refreshBrokerSpeed,show(page){if(page==='pfa'){
+  if(session!==quantSession.account()){reset();session=quantSession.account();void refreshBrokerSpeed();refresh();}
  }else reset();}};
 })();
 
@@ -3390,6 +3434,10 @@ body.quant-compact-nav #t-profile .qp-fields{grid-template-columns:minmax(0,1fr)
         raise RuntimeError("Original Portfolio Analytics slot changed")
     template=template.replace(analytics,'<section id="t-pfa" aria-label="Portfolio Analytics" hidden>'
         '<h2>Portfolio Analytics</h2><p>Compare current broker account allocations separately. Historical scenarios below use manual holdings only.</p>'
+                '<section class="card" id="quantPfaObservedSpeed" aria-labelledby="quantPfaObservedTitle">'
+        '<h3 id="quantPfaObservedTitle">Portfolio Speed · saved broker holdings</h3>'
+        '<p>Reprices saved quantities at matching daily closes. Excludes cash, fills, positions and live account P&amp;L.</p>'
+        '<p id="quantPfaObservedStatus" role="status"></p><div id="quantPfaObservedOutput"></div></section>'
         '<button class="btn" id="quantPfaBrokerRefresh" type="button">Refresh broker snapshots</button><p id="quantPfaBrokerStatus" role="status"></p>'
         '<button class="btn" id="quantPfaPortfolio" type="button">Open Portfolio</button> '
         '<button class="btn" id="quantPfaRefresh" type="button">Refresh holdings</button>'

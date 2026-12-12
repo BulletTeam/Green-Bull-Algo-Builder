@@ -432,6 +432,8 @@ const quantBrokerPortfolio=(()=>{
    }
    validateReport(report,ids);
    const accepted=rememberSuccess(report,ids);
+   if(surface==='pfa'&&report.accounts.some(x=>x.account_identity_verified===true&&x.state!=='unavailable'))
+    void quantPortfolioAnalytics.refreshBrokerSpeed();
    if(!sameSelection){
     if(!accepted||!renderCache(true))showStatus('No verified report is saved for this selection.');
     return;
