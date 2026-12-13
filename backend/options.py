@@ -17,7 +17,7 @@ import os
 import sys
 import time
 
-from config import (INSTR, OPT_BAND, OPT_DB_FILE, OPT_SESSION_END, OPT_START, SESSION_START,
+from config import (HOME, INSTR, OPT_BAND, OPT_DB_FILE, OPT_SESSION_END, OPT_START, SESSION_START,
                     MONTHLY_WINDOW, WEEKLY_WINDOW)
 from downloader import last_complete_day, minute_of
 import store
@@ -43,7 +43,22 @@ def day_index(d):
 
 
 def spot_days(instr):
-    """{দিন-সংখ্যা: (low, high)} — স্পট ডেটা gb.db থেকে।"""
+    """Prefer the canonical Upstox spot archive when central sync is enabled.
+
+    A missing central day stays missing; do not silently use an unrelated cache.
+    """
+    from equity_ingest import configured_price_runtime
+    from gb_backend.database.pg_index_minutes import UPSTOX_SOURCE
+    from sqlalchemy import text
+    with configured_price_runtime(HOME,lanes=("index_minute",)) as runtime:
+        if runtime:
+            cutoff=day_index(dt.datetime.now(dt.timezone(dt.timedelta(hours=5,minutes=30))).date())
+            with runtime["pool"].transaction() as c:
+                rows=c.execute(text("""SELECT minute/1440 AS day, min(low), max(high)
+                    FROM gb_market.index_minute_bars
+                    WHERE instrument=:i AND source=:s AND minute<:cutoff
+                    GROUP BY minute/1440"""),dict(i=instr,s=UPSTOX_SOURCE,cutoff=cutoff*1440)).all()
+            return {int(day):(float(lo),float(hi)) for day,lo,hi in rows}
     c = store.conn()
     try:
         rows = c.execute("SELECT t/1440, MIN(l), MAX(h) FROM bars WHERE instr=? GROUP BY t/1440", (instr,)).fetchall()
@@ -106,7 +121,7 @@ def do_expiry(code, ex, spot, oc, last_day):
             bands[di] = band_for(strikes, spot[di][0], spot[di][1])
         d += dt.timedelta(days=1)
     if not bands:
-        return "এই সময়ের স্পট ডেটা নেই", 0, 0
+        return "এই সময়ের স্পট ডেটা নেই", 0, 1
     lo = min(b[0] for b in bands.values())
     hi = max(b[1] for b in bands.values())
     sel = sorted((c for c in cons if lo <= float(c["strike_price"]) <= hi),
@@ -136,20 +151,25 @@ def run(code, f_from=None, f_to=None):
     xs = upstox.get_expiries(INSTR[code]["key"])
     if xs is None:
         print("[%s] এক্সপায়ারি তালিকা আনা যায়নি" % code)
-        return
+        return False
     start = dt.date.fromisoformat(OPT_START)
     # Current-day contracts belong to the canonical intraday repair lane.
     from zoneinfo import ZoneInfo
     today=dt.datetime.now(ZoneInfo('Asia/Kolkata')).date()
     xs = [x for x in xs if start <= x < today and (f_from is None or x >= f_from) and (f_to is None or x <= f_to)]
+    if not xs:
+        print("[%s] source_empty: no eligible expired contracts" % code)
+        return False
+    xs.sort(reverse=True)
     spot = spot_days(code)
     if not spot:
         print("[%s] স্পট ডেটা নেই। আগে python downloader.py চালান।" % code)
-        return
+        return False
     last_day = last_complete_day()
     oc = store.opt_conn()
     t0 = time.time()
     total = 0
+    failed = False
     try:
         print("[%s] %d টি এক্সপায়ারি" % (code, len(xs)))
         skipped = 0
@@ -157,12 +177,14 @@ def run(code, f_from=None, f_to=None):
             if store.opt_expiry_complete(oc, code, ex):
                 skipped += 1
                 continue
-            msg, rows, _ = do_expiry(code, ex, spot, oc, last_day)
+            msg, rows, incomplete = do_expiry(code, ex, spot, oc, last_day)
+            failed = failed or bool(incomplete)
             total += rows
             print("[%s] %d/%d %s: %s | %.0f মিনিট" % (code, n, len(xs), ex, msg, (time.time() - t0) / 60))
     finally:
         oc.close()
     print("[%s] শেষ: নতুন %d বার, আগেই সম্পূর্ণ ছিল %d এক্সপায়ারি, %.1f মিনিট" % (code, total, skipped, (time.time() - t0) / 60))
+    return not failed
 
 
 def status():
@@ -194,7 +216,7 @@ def compact():
 
 def main():
     try:
-        _main()
+        return _main()
     except RuntimeError as e:
         sys.exit(str(e))
 
@@ -224,13 +246,14 @@ def _main():
         if code not in INSTR:
             sys.exit("অজানা ইনডেক্স: %s (বেছে নিন: %s)" % (code, ", ".join(INSTR)))
     try:
-        for code in codes:
-            run(code, f_from, f_to)
+        results=[run(code, f_from, f_to) for code in codes]
+        return 0 if all(results) else 1
     except upstox.TokenError as e:
         sys.exit(str(e))
     except KeyboardInterrupt:
         print("\nবন্ধ করা হলো। আবার চালালে যেখান থেকে থেমেছিল সেখান থেকে চলবে।")
+        return 130
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
