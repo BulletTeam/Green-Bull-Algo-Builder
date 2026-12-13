@@ -157,6 +157,24 @@ class Tests(unittest.TestCase):
         self.assertFalse(seen['fresh']['execution_eligible'])
         self.assertEqual([seen['cache'][f'receive_to_cache_p{p}_ms'] for p in (50,95,99)],[2,5,5])
 
+    def test_upstox_scope_and_large_explicit_cache(self):
+        registry=DedicatedFeedRegistry(cache_capacity=3000)
+        self.addCleanup(registry.close)
+        key=FeedKey(self.a.owner,uuid4(),'upstox')
+        ready=Event()
+        def runner(ctx):
+            g=ctx.connected()
+            ctx.publish(g,[dict(segment='nse_cm',token='NSE_EQ|'+str(i),ltp='100',execution_eligible=False)
+                           for i in range(2648)],monotonic_ns())
+            ready.set()
+            ctx.cancel.wait(5)
+        self.assertTrue(registry.start(key,REV,runner))
+        self.assertTrue(ready.wait(3))
+        self.assertEqual(registry.status(key,REV)['cache']['cached_instruments'],2648)
+        self.assertIsNotNone(registry.latest(key,REV,'nse_cm','NSE_EQ|2647',60000))
+        self.assertIsNone(registry.latest(FeedKey(uuid4(),key.account,'upstox'),REV,'nse_cm','NSE_EQ|2647',60000))
+        with self.assertRaises(ValueError):DedicatedFeedRegistry(cache_capacity=10001)
+
     def test_shutdown_and_validation(self):
         self.launch(self.a);self.launch(self.b)
         self.assertTrue(self.r.close());self.assertIsNone(self.latest(self.a))

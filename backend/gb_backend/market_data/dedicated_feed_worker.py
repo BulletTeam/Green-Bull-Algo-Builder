@@ -21,7 +21,7 @@ class FeedKey:
     def __post_init__(self):
         if not isinstance(self.owner, UUID) or not isinstance(self.account, UUID):
             raise ValueError('UUID scope required')
-        if self.provider not in ('kotak', 'groww'):
+        if self.provider not in ('kotak', 'groww', 'upstox'):
             raise ValueError('unsupported provider')
 
 
@@ -141,7 +141,7 @@ class DedicatedFeedRegistry:
     def __init__(self, max_workers=16, per_owner=4, cache_capacity=256):
         if (type(max_workers) is not int or not 1 <= max_workers <= 64 or
                 type(per_owner) is not int or not 1 <= per_owner <= max_workers or
-                type(cache_capacity) is not int or not 1 <= cache_capacity <= 1000):
+                type(cache_capacity) is not int or not 1 <= cache_capacity <= 10000):
             raise ValueError('invalid worker limits')
         self.max_workers = max_workers
         self.per_owner = per_owner
