@@ -348,7 +348,8 @@ PAPER_REVIEW_HTML = """
 <button class="btn" id="quantPaperStart" type="button" disabled>Start simulation</button>
 <p role="status" id="quantPaperStatus"></p></section></div>
 <section class="card" id="quantRunEvidence" aria-label="Stored checkpoint evidence" hidden>
-<p id="quantRunEvidenceStatus" role="status"></p><div id="quantRunChart"></div><div id="quantRunMarks"></div>
+<h3 id="quantRunEvidenceTitle" hidden></h3>
+<p id="quantRunEvidenceStatus" role="status"></p><div id="quantRunChart"></div><div id="quantRunSignals"></div><div id="quantRunMarks"></div>
 </section></section>
 """
 
@@ -360,14 +361,15 @@ const quantPaper=(()=>{
  const request=quantSession.request;
  const controls=$('quantPaperControls'),prepare=$('quantPaperPrepare'),start=$('quantPaperStart'),paperStatus=$('quantPaperStatus');
  let account=null,generation=0,selection=0,reviewRevision=0,templates=[],chart=null;
- let listRead=null,checkpointRead=null;
+ let listRead=null,checkpointRead=null,selectedLiveRun=null;
  let prepared=null,warmup=false,capacity=null,reviewed=null,preparing=null,mutation=null,paperMessage=null;
  const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
  const hash=/^[a-f0-9]{64}$/;
  function clearEvidence(){
   selection++;checkpointRead?.controller.abort();checkpointRead=null;
   chart?.dispose();chart=null;$('quantRunEvidence').hidden=true;
-  for(const key of ['quantRunEvidenceStatus','quantRunChart','quantRunMarks'])$(key).replaceChildren();
+  $('quantRunEvidenceTitle').hidden=true;
+  for(const key of ['quantRunEvidenceTitle','quantRunEvidenceStatus','quantRunChart','quantRunSignals','quantRunMarks'])$(key).replaceChildren();
  }
  function ui(){
   const paper=mode.value==='paper'&&!$('t-paper').hidden;
@@ -385,6 +387,51 @@ const quantPaper=(()=>{
   list.replaceChildren();detail.replaceChildren();
   pick.replaceChildren(new Option('Select a saved strategy',''));review.disabled=true;status.replaceChildren();
   $('quantRunRefresh').disabled=false;
+ }
+ const ist=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Kolkata',day:'2-digit',month:'short',
+        hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
+ const stamp=t=>Number.isSafeInteger(t)&&Number.isFinite(new Date(t).valueOf())?ist.format(t)+' IST':null;
+ function validSignals(s){
+  return s?.state==='observed'&&s.source==='builder_closed_bar_review'&&s.execution_eligible===false&&
+   Array.isArray(s.events)&&s.events.length<=128&&s.events.every(e=>e?.kind==='entry_rule'&&
+    Number.isInteger(e.case_index)&&e.case_index>=0&&e.case_index<32&&Number.isInteger(e.interval_seconds)&&
+    e.interval_seconds>=60&&e.interval_seconds<=22500&&e.interval_seconds%60===0&&
+    stamp(e.time_ms)&&stamp(e.bar_close_ms)&&e.bar_close_ms-e.time_ms===e.interval_seconds*1000);
+ }
+ function presentSignals(receipt,review){
+  const host=$('quantRunSignals');host.replaceChildren(node('h3','Recorded Builder signals'));
+  const events=validSignals(receipt)?receipt.events:null;
+  if(events?.length){
+   const rows=node('ul','');for(const e of events)rows.append(node('li',
+    'Case '+(e.case_index+1)+' · Entry rule · '+e.interval_seconds/60+'m bar closed '+stamp(e.bar_close_ms)));
+   host.append(rows,node('p','Closed-bar rule observations, not broker fills.'));
+  }else host.append(node('p',events?'No recorded rule hits in this checkpoint.':'No verified Builder signal records for this run.'));
+  if(review?.source==='server_readonly_review'&&review.execution_eligible===false&&review.live_orders_enabled===false){
+   const when=stamp(Date.parse(review.reviewed_at));
+   if(review.state==='last_review_recorded'&&when&&/^[a-z_]{1,100}$/.test(review.decision_state??''))
+    host.append(node('p','Last server review: '+review.decision_state.replaceAll('_',' ')+' · '+when));
+   else if(review.state==='evidence_changed')
+    host.append(node('p','Broker evidence changed since the last server review.'));
+  }
+ }
+ function showLiveChart(snapshot,r){
+  const id=snapshot.instrument,spot=r.chart_spot;
+  if(snapshot.run_id!==r.run_id||snapshot.execution_mode!=='live'||snapshot.run_checkpoint!==true||
+     snapshot.execution_eligible!==false||snapshot.live_orders_enabled!==false||snapshot.data_account_id!==r.data_account_id||
+     snapshot.execution_account_id!==r.execution_account_id||snapshot.mode!=='strategy_run_observation'||
+     snapshot.state!=='receiving'||snapshot.interval_seconds!==60||!Array.isArray(id)||id.length!==3||
+     id.some(x=>typeof x!=='string'||!x)||spot&&[spot.exchange,spot.segment,spot.exchange_token].some((v,i)=>v!==id[i])||
+     !Array.isArray(snapshot.chart?.closed)||!snapshot.chart.closed.length||snapshot.chart.closed.length>2000)return false;
+  const bars=snapshot.chart.closed;
+  if(!deskDecodeBars(bars,60000)?.length)return false;
+  const host=$('quantRunChart');host.replaceChildren(node('p','Observed 1m candle snapshot · last closed bar ended '+
+   (stamp(bars.at(-1).start_ms+60000)??'at an unavailable time')+' · not a continuous live quote'));
+  const mount=node('div','');host.append(mount);chart=new DeskCandleChart(mount,{liveRunTimeframes:true});
+  chart.update({instrument:[r.instrument,'Observed snapshot'],interval_seconds:60,run_checkpoint:true,run_id:r.run_id,
+   execution_mode:'live',data_account_id:r.data_account_id,execution_account_id:r.execution_account_id,
+   marker_source:r.marker_source,markers:r.markers,builder_signals:snapshot.builder_signals,
+   chart:{closed:bars,current:null,generation:snapshot.chart.generation}});
+  return true;
  }
  function presentMarks(r){
   const heading=r.execution_mode==='paper'?'Paper model trade evidence':'Recorded actual broker fills';
@@ -408,6 +455,11 @@ const quantPaper=(()=>{
  async function checkpoint(item){
   if(checkpointRead?.runId===item.run_id)return;
   clearEvidence();const rev=selection, gen=generation,out=$('quantRunEvidenceStatus');
+  if(item.execution_mode==='live'){
+   selectedLiveRun=item.run_id;
+   const title=$('quantRunEvidenceTitle');title.hidden=false;
+   title.textContent=(item.name||item.instrument)+' · '+item.instrument;
+  }
   const controller=new AbortController();checkpointRead={controller,runId:item.run_id};
   $('quantRunEvidence').hidden=false;out.textContent='Reading the stored run checkpoint…';
   try{
@@ -430,7 +482,22 @@ const quantPaper=(()=>{
     if(r.markers_simulated!==false||!e||e.source!=='live_run_broker_evidence'||e.run_id!==r.run_id||
        e.account_id!==r.execution_account_id||e.execution_mode!=='live'||e.live_orders_enabled!==false||
        r.markers.some(m=>m.source!=='groww_order_trade_observation'))throw Error('Unexpected actual-fill evidence');
-    out.textContent='Live checkpoint '+r.version+' · '+e.state+' · Existing evidence only; no broker was contacted';
+    out.textContent='Recorded Live checkpoint '+r.version+' · '+r.checkpoint_status+
+     ' · Broker evidence: '+e.state+' · not current process health';
+    $('quantRunChart').textContent='No observed candle snapshot is available for this run.';
+    presentSignals(r.builder_signals,r.server_review);
+    presentMarks(r);
+    if(r.checkpoint_status==='running'&&item.status==='running'){
+     try{
+      const snapshot=await request('/api/workspace/trading/stream/read',{run_id:r.run_id},controller.signal);
+      if(rev!==selection||gen!==generation||controller.signal.aborted)return;
+      const shown=showLiveChart(snapshot,r);
+      if(shown&&validSignals(snapshot.builder_signals))presentSignals(snapshot.builder_signals,r.server_review);
+     }catch{
+      // Do not erase stored run evidence when its existing chart cache cannot be read.
+     }
+    }
+    return;
    }
    presentMarks(r);
   }catch(e){if(rev===selection&&gen===generation&&!controller.signal.aborted)out.textContent='Stored run unavailable: '+e.message;}
@@ -465,14 +532,16 @@ const quantPaper=(()=>{
     else detail.textContent='That exact saved revision is not a run review template.';
    }
    const rows=runs.items.filter(i=>i.execution_mode===kind&&uuid.test(i.run_id??''));
-   status.textContent=(rows.length?rows.length+' saved '+kind+' checkpoints':'No saved '+kind+' checkpoints')+
+   status.textContent=(rows.length?rows.length+' saved '+kind+' checkpoints':
+    kind==='live'?'No saved Live runs with chart or signal evidence':'No saved '+kind+' checkpoints')+
     (runs.truncated?' · List limited':'')+' · Checkpoint state, not live quotes or process health';
    for(const item of rows){
     const block=node('article','');block.className='card';
     block.append(node('h3',item.name||item.instrument),node('p',item.instrument+' · '+item.status+
      ' · Checkpoint '+item.version+' · '+item.updated_at));
     if(item.recovery_candidate===true)block.append(node('p','Worker heartbeat expired. The saved checkpoint is retained.'));
-    const open=node('button','View stored checkpoint');open.type='button';open.className='btn';
+    const open=node('button',kind==='live'?'View run chart and signals':'View stored checkpoint');
+    open.type='button';open.className='btn';
     open.onclick=()=>{if(gen===generation)checkpoint(item);};
     block.append(open);
     if(kind==='paper'&&item.status==='running'){
@@ -485,6 +554,11 @@ const quantPaper=(()=>{
    }
    if(noticeRun){const selected=rows.find(item=>item.run_id===noticeRun);
     if(selected)checkpoint(selected);else status.textContent='This saved run is not available in your current account and report.';}
+   else if(kind==='live'){
+    const running=rows.filter(item=>item.status==='running');
+    const selected=rows.find(item=>item.run_id===selectedLiveRun)??(running.length===1?running[0]:null);
+    if(selected)checkpoint(selected);
+   }
   }catch(e){if(gen===generation&&!controller.signal.aborted){controller.abort();status.textContent='Stored runs unavailable: '+e.message;}}
   finally{if(listRead===controller){listRead=null;$('quantRunRefresh').disabled=false;}}
  }
@@ -571,7 +645,7 @@ const quantPaper=(()=>{
     if(current()){paperStatus.textContent=paperMessage;ui();}}}
  }
  mode.onchange=()=>{paperMessage=null;refresh();};$('quantRunRefresh').onclick=()=>refresh();
- return {bind(uid){if(uid!==account||!uid){account=uid;mode.value='paper';mutation=null;paperMessage=null;clear();}},
+ return {bind(uid){if(uid!==account||!uid){account=uid;selectedLiveRun=null;mode.value='paper';mutation=null;paperMessage=null;clear();}},
   show(page){if(page==='paper')refresh();else clear();},
   fromLibrary(row){mode.value='paper';refresh(row);},
   fromAlert(row){mode.value=row.execution_mode;refresh(null,row.run_id);}};
@@ -1292,7 +1366,7 @@ const quantSession=(()=>{
   'labs/projects/chart-preferences','labs/save','labs/options/catalog','labs/options/model','labs/options/risk',
   'labs/options/history/expiries','labs/options/history/contracts','labs/options/history/read',
   'strategies/save','strategies/import','strategies/archive','strategies/visibility','strategies/export',
-  'strategies/review','routing','brokers/connect','brokers/enroll','brokers/portfolio','holdings/save','holdings/delete','watchlist/add','watchlist/delete','trading/chart','trading/paper/preflight','trading/start','trading/paper/stop','gb-ai/popup-settings','gb-ai/popup-settings-save','labs/portfolio/import','labs/scenario','labs/scenario/board','labs/dataset','labs/financial-history',
+  'strategies/review','routing','brokers/connect','brokers/enroll','brokers/portfolio','holdings/save','holdings/delete','watchlist/add','watchlist/delete','trading/chart','trading/stream/read','trading/paper/preflight','trading/start','trading/paper/stop','gb-ai/popup-settings','gb-ai/popup-settings-save','labs/portfolio/import','labs/scenario','labs/scenario/board','labs/dataset','labs/financial-history',
   'labs/equation','labs/cost','labs/execution-quality','labs/sheet','labs/sheet/snapshot',
   'labs/sheet/import','labs/sheet/xlsx/import','labs/sheet/xlsx/export',
  ]);

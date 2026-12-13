@@ -278,6 +278,41 @@ def checkpoint_chart(row,run_id):
         "builder_signals":builder_signal_projection(s.get("_builder_entry_rules"),row,run_id,bars),
         "worker_liveness":"not_checked","live_orders_enabled":False}
 
+def stored_live_builder_signals(row):
+    """Return sealed closed-bar events for this exact, stored run scope only.
+
+    This is historical decision evidence, never a current feed, worker status,
+    risk approval, or permission to trade.
+    """
+    base=dict(state="unavailable",source="builder_closed_bar_review",events=[],execution_eligible=False)
+    record=row["snapshot"].get("_live_review_checkpoint")
+    receipt=record.get("builder_signal_review") if isinstance(record,dict) else None
+    if (not isinstance(receipt,dict) or not row.get("strategy_revision") or not row.get("route_binding")
+            or receipt.get("strategy_revision")!=row["strategy_revision"]
+            or receipt.get("route")!=row["route_binding"] or receipt.get("instrument")!=row["instrument"]):
+        return base
+    try:
+        day=(date.fromisoformat(row["snapshot"]["session_day"])-date(1970,1,1)).days
+    except (KeyError,ValueError,TypeError):
+        return base
+    events=receipt.get("events")
+    if not isinstance(events,list) or len(events)>128:return base
+    result=[]
+    for event in events:
+        if not isinstance(event,dict) or event.get("kind")!="entry_rule":return base
+        case,start,end,seconds=(event.get(k) for k in ("case_index","time_ms","bar_close_ms","interval_seconds"))
+        if (any(type(x) is not int for x in (case,start,end,seconds))
+                or not 0<=case<32 or not 60<=seconds<=22500 or seconds%60
+                or end-start!=seconds*1000 or (start+IST_SHIFT_MS)%60000):
+            return base
+        minute=(start+IST_SHIFT_MS)//60000
+        if (minute//1440!=day or not 555<=minute%1440<930 or minute%1440+seconds//60>930
+                or (minute%1440-555)%(seconds//60)):
+            return base
+        result.append(dict(kind="entry_rule",case_index=case,time_ms=start,bar_close_ms=end,interval_seconds=seconds))
+    return dict(base,state="observed",events=result)
+
+
 def read_chart(c,owner,run_id):
     row=q(c,"""SELECT snapshot,execution_mode,instrument,route_binding,status,version,strategy_revision
                FROM gb_private.strategy_runs WHERE owner_id=:u AND run_id=:r""",
@@ -302,7 +337,8 @@ def read_chart(c,owner,run_id):
                     observation_only=row["snapshot"].get("chart_only") is True,
                     marker_source="groww_order_trade_observation",source="live_run_broker_evidence",
                     execution_evidence=evidence,worker_liveness="not_started",live_orders_enabled=False,
-                    server_review=live_review_checkpoint_status(row["snapshot"],evidence))
+                    server_review=live_review_checkpoint_status(row["snapshot"],evidence),
+                    builder_signals=stored_live_builder_signals(row))
     return checkpoint_chart(row,run_id)
 
 def validate_recovery_binding(row,sess,owner,run_id,binding):
