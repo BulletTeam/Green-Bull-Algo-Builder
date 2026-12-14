@@ -612,6 +612,17 @@ const quantAccount=(()=>{
  }
  enrollHost.addEventListener('toggle',()=>{if(!enrollHost.open&&!enrollWait){enroll.reset();enrollMode();}});
  enroll.elements.provider.onchange=()=>{for(const name of ['access_token','totp_secret','mobile','mpin'])enroll.elements[name].value='';enrollMode();};
+ function brokerEnrollmentFailure(reason){
+  switch(reason){
+   case 'rate_limited': return 'Wait before trying again.';
+   case 'broker_account_verification_failed': return 'Broker did not verify that identity. Check your credentials.';
+   case 'upstox_verification_authorization_rejected': return 'Upstox rejected the profile request. Check that the My Apps access token is unexpired and authorized.';
+   case 'upstox_verification_identity_unmatched': return 'Upstox did not return a matching active Client ID / UCC. Check the account in Upstox.';
+   case 'upstox_verification_token_format_invalid': return 'Paste only the access token, without the Bearer prefix, an API key or secret.';
+   case 'upstox_verification_provider_unavailable': return 'Upstox profile verification is unavailable. No account was saved.';
+   default: return 'Not confirmed. Refresh account status before retrying.';
+  }
+ }
  enroll.onsubmit=async e=>{
   e.preventDefault();if(!profileActive()||enrollHost.hidden||enrollFields.disabled||enrollWait)return;
   const uid=session.uid,n=profileRev,f=enroll.elements;
@@ -635,10 +646,7 @@ const quantAccount=(()=>{
    enrollWait=null;enroll.reset();enrollMode();enrollStatus.textContent='Broker identity verified and saved for this profile.';
    await brokers();
   }catch(error){if(active()){
-    const reason=error.message;
-    enrollStatus.textContent=reason==='rate_limited'?'Wait before trying again.':
-     reason==='broker_account_verification_failed'?'Broker did not verify that identity. Check your credentials.':
-     'Not confirmed. Refresh account status before retrying.';
+    enrollStatus.textContent=brokerEnrollmentFailure(error.message);
   }}finally{if(active()){enrollWait=null;enrollFields.disabled=false;}}
  };
  let profileAccounts=new Map(),routeRevision=null,routeWait=null,brokerWait=null;
