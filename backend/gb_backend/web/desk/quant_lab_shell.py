@@ -620,6 +620,10 @@ const quantAccount=(()=>{
    case 'upstox_verification_identity_unmatched': return 'Upstox did not return a matching active Client ID / UCC. Check the account in Upstox.';
    case 'upstox_verification_token_format_invalid': return 'Paste only the access token, without the Bearer prefix, an API key or secret.';
    case 'upstox_verification_provider_unavailable': return 'Upstox profile verification is unavailable. No account was saved.';
+   case 'upstox_profile_and_expiry_access_rejected': return 'Upstox rejected both profile verification and expired-option data access. No account was saved.';
+   case 'upstox_profile_rejected_expiry_check_rate_limited': return 'Upstox rejected profile verification and rate-limited the expired-option access check. No account was saved.';
+   case 'upstox_profile_rejected_expiry_access_unverified': return 'Upstox rejected profile verification. Expired-option data access could not be verified. No account was saved.';
+   case 'upstox_profile_rejected_expiry_list_available': return 'Upstox rejected profile verification but allowed the Bank Nifty expiry list. No account was saved and no candles were downloaded.';
    default: return 'Not confirmed. Refresh account status before retrying.';
   }
  }
@@ -632,7 +636,10 @@ const quantAccount=(()=>{
   if(!supported.has(data.provider)||!/^[A-Z0-9][A-Z0-9_.-]{0,127}$/.test(data.subject)){
    enrollStatus.textContent='Enter your exact broker client ID.';return;
   }
-  if(!confirm('Verify and save this account for your profile? No orders will be placed.'))return;
+  const permission=data.provider==='upstox'
+   ?'Verify and save this account for your profile? If Upstox denies profile access, Green Bull will also check expired-option data access. No orders will be placed.'
+   :'Verify and save this account for your profile? No orders will be placed.';
+  if(!confirm(permission))return;
   for(const name of ['access_token','totp_secret','mobile','mpin'])f[name].value='';
   const controller=new AbortController();
   const active=()=>profileActive()&&session.uid===uid&&profileRev===n&&enrollWait===controller;
