@@ -381,24 +381,40 @@ def _automatic_history(pool,body,first,last,today):
         excluded_outside_reviewed_session=excluded,gaps=[])
 
 
-def saved_backtest_availability(pool,saved,*,today=None):
-    """A bounded, conservative proof of selectable completed trading days."""
+def saved_backtest_availability(pool,saved,*,today=None,archive_end=None):
+    """Prove selectable trading days within a requested completed archive cutoff."""
     from .market_inspector import calendar_rows,INDEX_SEGMENTS
     from ..market_data.chart_sessions import reviewed_calendar_day
     today=today or datetime.now(IST).date()
-    end=today-timedelta(days=1)
+    latest=today-timedelta(days=1)
     general=saved["settings"]["general"]
-    if general.get("to"):end=min(end,date.fromisoformat(general["to"]))
+    lower=date.fromisoformat(general["from"]) if general.get("from") else None
+    upper=date.fromisoformat(general["to"]) if general.get("to") else None
+    end=min(latest,upper) if upper is not None else latest
+    reason=None
+    if archive_end is not None:
+        if type(archive_end) is not str or len(archive_end)!=10:
+            raise ValueError("invalid historical archive cutoff")
+        requested=date.fromisoformat(archive_end)
+        if archive_end!=requested.isoformat() or requested<date(2000,1,1):
+            raise ValueError("invalid historical archive cutoff")
+        if requested>latest:
+            reason="archive_cutoff_not_completed"
+        elif (upper is not None and requested>upper) or (lower is not None and requested<lower):
+            reason="archive_cutoff_outside_saved_revision"
+        end=requested
     begin=end-timedelta(days=MAX_DAYS-1)
-    if general.get("from"):begin=max(begin,date.fromisoformat(general["from"]))
+    if lower is not None:begin=max(begin,lower)
     identity=dict(strategy_id=saved["strategy_id"],snapshot_hash=saved["snapshot_hash"],
                   instrument=saved["instrument"],engine_calendar_cap=MAX_DAYS,
                   checked_first=begin.isoformat(),checked_last=end.isoformat(),
                   same_day_archive="publication_unverified",execution_eligible=False,live_orders_enabled=False)
+    if archive_end is not None:identity["archive_end"]=archive_end
     def unavailable(reason):
         return dict(identity,state="unavailable",reason=reason,through_date=None,max_days=None,
                     covered_dates=[],coverage_token=None,spot_source=None)
     if pool.service!="reader":raise ValueError("market reader required")
+    if reason:return unavailable(reason)
     if begin>end:return unavailable("saved_revision_outside_completed_archive_window")
     window=dict(instrument=saved["instrument"],first=begin.isoformat(),last=end.isoformat(),option_archive="upstox_option")
     segment=INDEX_SEGMENTS[saved["instrument"]]

@@ -175,7 +175,8 @@ class TradingMixin:
         from ..database.builder_history import run_saved_backtest,saved_backtest_availability
         keys={"strategy_id","snapshot_hash"}
         required=keys if coverage_only else keys|{"days","coverage_token"}
-        if not isinstance(b,dict) or set(b)!=required:
+        if (not isinstance(b,dict) or not required<=set(b)<=required|{"archive_end"} or
+                "archive_end" in b and type(b["archive_end"]) is not str):
             raise ValueError("invalid saved backtest scope")
         if not coverage_only and (type(b["days"]) is not int or not 1<=b["days"]<=31
                 or not isinstance(b["coverage_token"],str) or len(b["coverage_token"])!=64):
@@ -183,7 +184,8 @@ class TradingMixin:
         with self.workspace(token) as (c,owner):
             saved=owned_revision(c,owner,b["strategy_id"],b["snapshot_hash"])
         if self.market_reader is None:raise Denied("market_service_unavailable")
-        coverage=saved_backtest_availability(self.market_reader,saved)
+        archive_scope={"archive_end":b["archive_end"]} if "archive_end" in b else {}
+        coverage=saved_backtest_availability(self.market_reader,saved,**archive_scope)
         if coverage_only:
             result=coverage
         else:

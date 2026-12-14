@@ -102,6 +102,38 @@ class BuilderHistoryTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     h.request_scope(dict(BASE,**changes),today=TODAY)
 
+    def test_explicit_cutoff_uses_its_own_completed_archive_window(self):
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+        from unittest.mock import Mock,patch
+        pool=SimpleNamespace(service="reader",transaction=lambda:nullcontext(Mock()))
+        saved=dict(strategy_id="id",snapshot_hash="x",instrument="BN",settings=dict(general={},cases=[]))
+        with patch("gb_backend.database.market_inspector.calendar_rows",return_value={}) as read:
+            out=h.saved_backtest_availability(pool,saved,today=date(2026,12,14),archive_end="2022-03-04")
+        self.assertEqual(out["archive_end"],"2022-03-04")
+        self.assertEqual(out["checked_first"],"2022-02-02")
+        self.assertEqual(out["checked_last"],"2022-03-04")
+        self.assertEqual(out["state"],"unavailable")
+        self.assertIsNone(out["coverage_token"])
+        self.assertEqual(read.call_args.args[1:],("2022-02-02","2022-03-04"))
+
+    def test_uncompleted_or_outside_saved_cutoffs_cannot_query_market(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        pool=SimpleNamespace(service="reader",transaction=Mock())
+        saved=dict(strategy_id="id",snapshot_hash="x",instrument="BN",
+                   settings=dict(general=dict({"from":"2022-01-03","to":"2022-12-30"}),cases=[]))
+        for requested,reason in (("2026-12-14","archive_cutoff_not_completed"),
+                                 ("2021-12-31","archive_cutoff_outside_saved_revision"),
+                                 ("2023-01-02","archive_cutoff_outside_saved_revision")):
+            with self.subTest(requested=requested):
+                out=h.saved_backtest_availability(pool,saved,today=date(2026,12,14),archive_end=requested)
+                self.assertEqual(out["reason"],reason)
+        for bad in ("20221201","2022-W02-1","2000-13-01",20220101):
+            with self.subTest(bad=bad),self.assertRaises(ValueError):
+                h.saved_backtest_availability(pool,saved,today=date(2026,12,14),archive_end=bad)
+        pool.transaction.assert_not_called()
+
     def test_automatic_reader_never_stitches_two_partial_spot_sources(self):
         from contextlib import nullcontext
         from types import SimpleNamespace
