@@ -36,6 +36,33 @@ _UPSTOX_ENROLL_FAILURES = {
 }
 
 
+def _upstox_expiry_access_after_profile_denial(session, headers):
+    """One metadata-only GET. It cannot substitute for broker identity proof."""
+    from datetime import date
+    from gb_backend.brokers.common.native_execution import UPSTOX, request
+
+    try:
+        receipt=request(session,"GET",UPSTOX+"/v2/expired-instruments/expiries",headers,
+                        params={"instrument_key":"NSE_INDEX|Nifty Bank"})
+    except NeoError as exc:
+        if str(exc)=="authentication_denied":
+            return "upstox_profile_and_expiry_access_rejected"
+        if str(exc)=="rate_limited":
+            return "upstox_profile_rejected_expiry_check_rate_limited"
+        return "upstox_profile_rejected_expiry_access_unverified"
+    expiries=receipt.get("data")
+    if receipt.get("status")!="success" or not isinstance(expiries,list) or not 1<=len(expiries)<=256:
+        return "upstox_profile_rejected_expiry_access_unverified"
+    try:
+        for value in expiries:
+            if not isinstance(value,str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}",value):
+                raise ValueError("invalid expiry")
+            date.fromisoformat(value)
+    except ValueError:
+        return "upstox_profile_rejected_expiry_access_unverified"
+    return "upstox_profile_rejected_expiry_list_available"
+
+
 def _prove_broker_owner(provider, subject, credential):
     """Obtain only provider-issued identity evidence on allowlisted adapters."""
     import requests
@@ -45,7 +72,13 @@ def _prove_broker_owner(provider, subject, credential):
         session.trust_env=False
         access=credential["access_token"]
         if provider in ("dhan", "upstox"):
-            return NativeExecution(provider,session,subject,token=access).verify() is True
+            adapter=NativeExecution(provider,session,subject,token=access)
+            try:
+                return adapter.verify() is True
+            except NeoError as exc:
+                if provider=="upstox" and str(exc)=="authentication_denied":
+                    raise Denied(_upstox_expiry_access_after_profile_denial(session,adapter.headers)) from None
+                raise
         if provider=="groww":
             if credential["totp_secret"]:
                 access=shared.groww_exchange(session,access,"totp-secret",credential["totp_secret"])
