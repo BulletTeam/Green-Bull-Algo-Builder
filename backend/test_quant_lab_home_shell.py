@@ -10,6 +10,33 @@ from gb_backend.web.desk.research import INSTRUMENT_ANALYSIS_HTML, SCAN_HTML, SC
 
 
 class QuantLabHomeShellTests(unittest.TestCase):
+    def test_upstox_enrollment_reports_only_bounded_verification_reasons(self):
+        doc,_=quant_lab_preview_document()
+        start=doc.index(" function brokerEnrollmentFailure(")
+        end=doc.index(" enroll.onsubmit",start)
+        helper=doc[start:end]
+        self.assertIn("brokerEnrollmentFailure(error.message)",doc)
+        if shutil.which("node"):
+            script=helper+"""
+const assert=require('node:assert/strict');
+const known=[
+  'upstox_verification_authorization_rejected',
+  'upstox_verification_identity_unmatched',
+  'upstox_verification_token_format_invalid',
+  'upstox_verification_provider_unavailable'
+].map(brokerEnrollmentFailure);
+assert.equal(new Set(known).size,4);
+assert.match(known[0], /Upstox rejected/);
+assert.match(known[1], /Client ID/);
+assert.match(known[2], /without the Bearer prefix/);
+assert.match(known[3], /unavailable/);
+for (const value of ['fixture-secret','__proto__','constructor']) {
+  assert.equal(brokerEnrollmentFailure(value), 'Not confirmed. Refresh account status before retrying.');
+}
+"""
+            checked=subprocess.run(["node"],input=script,text=True,capture_output=True,timeout=15)
+            self.assertEqual(checked.returncode,0,checked.stderr)
+
     def test_uses_original_product_template_and_one_authenticated_data_path(self):
         doc,csp=quant_lab_preview_document()
         self.assertIn("The Quant Analysis Lab",doc)
