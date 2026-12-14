@@ -14,8 +14,21 @@ from decimal import Decimal, localcontext
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 from kotak_readonly import NeoError, request, secret, base_url, documented_empty
-from groww_readonly import execution_binding, _order_id, _exact_qty, _exact_price
+from gb_backend.execution import order_intents as _terms
 from gb_backend.execution.order_intents import reduce_execution_transition
+
+
+def _api_term(parser):
+    def parse(value,**options):
+        try:return parser(value,**options)
+        except _terms.ExecutionTermsError as exc:raise NeoError(str(exc)) from None
+    return parse
+
+
+execution_binding=_api_term(_terms.execution_binding)
+_order_id=_api_term(_terms.execution_order_id)
+_exact_qty=_api_term(_terms.execution_quantity)
+_exact_price=_api_term(_terms.execution_price)
 
 IST=ZoneInfo("Asia/Kolkata")
 DHAN="https://api.dhan.co/v2"
@@ -96,7 +109,8 @@ def native_contract(provider,canonical,mapping):
     elif not re.fullmatch(r"[0-9]{1,20}",key):raise NeoError("invalid_native_instrument")
     # Distinct broker trading symbols are allowed only when the independently
     # resolved canonical order symbol is present in the trusted catalog row.
-    order_symbol=canonical.get("order_symbol",symbol)
+    order_symbol=canonical.get("order_symbol",
+        canonical.get("trading_symbol",symbol) if provider=="kotak" else symbol)
     if not isinstance(order_symbol,str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9&._ -]{0,127}",order_symbol):
         raise NeoError("invalid_native_order_symbol")
     freeze=mapping.get("freeze_quantity")

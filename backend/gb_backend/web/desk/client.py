@@ -675,6 +675,10 @@ liveReadinessText.setAttribute('aria-live','polite');liveReadinessText.hidden=tr
 let liveReadinessBusy=false;
 const liveBlockerLabels={
  live_mutations_disabled:'Host live certification / activation is not available.',
+ kotak_operator_strategy_not_approved:'This exact saved strategy revision is not approved for the selected Kotak account.',
+ kotak_executor_approval_changed:'The saved Kotak executor approval or connection changed.',
+ kotak_operator_approval_invalid:'The Kotak executor approval is invalid or expired.',
+ kotak_operator_approval_unavailable:'No verified Kotak executor approval is available.',
  not_found:'Saved strategy or account is unavailable.',
  stale_or_missing:'Routing preferences changed; refresh the selected route.',
  select_own_data_account_first:'Select your own data account.',

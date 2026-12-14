@@ -265,8 +265,13 @@ class TradingMixin:
         """Resolve the exact authorized route and immutable revision without order I/O."""
         if b["source_id"]!=b["strategy_id"]:raise Denied("not_found")
         owner,route,_=self._bind_paper_worker(token,b["route"])
-        if route.get("providers",{}).get("execution_account_id")!="groww":
+        provider=route.get("providers",{}).get("execution_account_id")
+        if provider not in ("groww","kotak"):
             raise Denied("live_execution_provider_unsupported")
+        if provider=="kotak":
+            from ..execution.live_dispatch import live_runtime_available
+            if not live_runtime_available(self,provider="kotak"):
+                raise Denied("live_execution_provider_unsupported")
         from gb_backend.execution.execution_safety import LIVE_RISK_FIELDS
         with self.workspace(token) as (c,principal):
             if principal!=owner:raise Denied("not_found")
@@ -279,10 +284,22 @@ class TradingMixin:
             if policy is None or any(policy[k] is None for k in ("max_quantity","max_gross",*LIVE_RISK_FIELDS)):
                 raise Denied("account_risk_limits_unconfigured")
             if policy["emergency_latched"]:raise Denied("emergency_latched")
-            row=self._chart_account(c,owner,mid)
-            if row is None or row["groww_session"] is None or self.groww_sessions.read(
-                owner,mid,bytes(row["envelope"]),row["groww_session"]) is None:
-                raise Denied("connect_saved_execution_account_first")
+            if provider=="kotak":
+                # The public readiness endpoint must not contact a provider or
+                # obtain executor credentials. The read here only checks host
+                # capability; registration separately verifies the saved account.
+                from ..execution.live_reconciliation import _active_execution_provider
+                if _active_execution_provider(c,owner,{"execution_account_id":mid,"route_binding":route})!="kotak":
+                    raise Denied("live_execution_provider_unsupported")
+                require_approval=getattr(self,"require_approved_kotak_strategy",None)
+                if not callable(require_approval) or require_approval(
+                        owner,mid,uid(b["strategy_id"]),b["snapshot_hash"]) is not True:
+                    raise Denied("kotak_operator_strategy_not_approved")
+            else:
+                row=self._chart_account(c,owner,mid)
+                if row is None or row["groww_session"] is None or self.groww_sessions.read(
+                    owner,mid,bytes(row["envelope"]),row["groww_session"]) is None:
+                    raise Denied("connect_saved_execution_account_first")
         return owner,route
 
 
@@ -299,7 +316,9 @@ class TradingMixin:
                      "paper_feed_probe_unsupported","connect_saved_broker_first",
                      "invalid_route_override","live_execution_provider_unsupported",
                      "account_risk_limits_unconfigured","emergency_latched",
-                     "connect_saved_execution_account_first"}
+                     "connect_saved_execution_account_first","kotak_operator_strategy_not_approved",
+                     "kotak_executor_approval_changed","kotak_operator_approval_invalid",
+                     "kotak_operator_approval_unavailable"}
             blockers.append(reason if reason in allowed else "strategy_or_route_unavailable")
         except (ValueError,TypeError,KeyError):
             blockers.append("invalid_strategy_or_route")
@@ -316,6 +335,8 @@ class TradingMixin:
         if b.get("confirm_live") is not True:raise Denied("explicit_live_confirmation_required")
         if not live_runtime_available(self):raise Denied("live_mutations_disabled")
         owner,route=self._live_start_context(token,b)
+        # Account/session proof is revalidated by the registration transaction;
+        # the same route selected for readiness cannot fall back to Groww.
         rid=uuid4()
         try:
             register_saved_live_supervisor(self,owner,rid,strategy_id=uid(b["strategy_id"]),
