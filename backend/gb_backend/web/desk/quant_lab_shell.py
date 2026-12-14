@@ -1637,7 +1637,7 @@ const quantAlerts=(()=>{
  return {show(page){if(page==='alerts'){if(!active){active=true;load(false);}}else reset();}};
 })();
 """ + PAPER_REVIEW_JS + ACCOUNT_JS + r"""
-let gbQuantPage='home',quantSelectedInstrument=null,quantIndexSnapshot=null,quantInstrumentReport=null,quantInstrumentChart=null,quantInstrumentRev=0;
+let gbQuantPage='home',quantSelectedInstrument=null,quantIndexSnapshot=null,quantInstrumentReport=null,quantInstrumentChart=null,quantInstrumentRev=0,quantChartRequest=0;
 function quantCopilotContext(){
  if(!['stock','mchart'].includes(gbQuantPage)||!quantInstrumentReport?.instrument?.id)return null;
  const {exchange,symbol}=quantInstrumentReport;
@@ -1779,7 +1779,7 @@ const quantPopup=(()=>{
 })();
 
 function clearQuantChart(){
- quantPopup.viewport(null);quantInstrumentChart?.dispose();quantInstrumentChart=null;$('#quantChartPlot').replaceChildren();
+ ++quantChartRequest;quantPopup.viewport(null);quantInstrumentChart?.dispose();quantInstrumentChart=null;$('#quantChartPlot').replaceChildren();
 }
 function clearQuantInstrument(clearSelection=true){
  ++quantInstrumentRev;quantInstrumentReport=null;clearQuantChart();
@@ -1989,9 +1989,47 @@ async function loadQuantInstrument(selection){
   for(const id of ['quantChartOpen','quantSwingOpen','quantLongOpen'])$('#'+id).disabled=false;
  }catch(e){if(rev===quantInstrumentRev)status.textContent=e.message;}
 }
+async function openQuantProviderIndexChart(symbol){
+ showQuantPage('mchart');clearQuantChart();
+ const request=quantChartRequest,host=$('#quantChartPlot'),status=$('#quantChartStatus');
+ const current=()=>request===quantChartRequest&&gbQuantPage==='mchart'&&
+  quantSelectedInstrument?.exchange==='INDEX'&&quantSelectedInstrument.symbol===symbol;
+ const archive=h('button',{class:'btn',type:'button',on:{click:()=>{
+  if(current())openQuantAnalysis({exchange:'INDEX',symbol},'daily');
+ }}},'Open stored daily archive');
+ const plot=h('div',{});host.append(archive,plot);
+ status.textContent='Reading stored Upstox one-minute candles…';
+ try{
+  const r=await quantSession.request('/api/workspace/charts/index-provider-minutes',{symbol});
+  if(!current())return;
+  if(r.symbol!==symbol||r.exchange!=='INDEX'||r.source!=='stored_upstox_provider_final'||
+     r.live!==false||r.execution_eligible!==false||!Array.isArray(r.chart_minutes)||r.chart_minutes.length>1440)
+   throw Error('Invalid stored provider minutes');
+  const messages={storage_unavailable:'Provider-minute storage is unavailable.',
+   calendar_unreviewed:'No reviewed NSE session for today.',calendar_stale:'The NSE session evidence could not be verified.',
+   session_closed:'NSE has a reviewed closure for today.',waiting_for_first_close:'No reviewed minute has closed yet.',
+   provider_minutes_unavailable:'No verified Upstox minutes have been stored for today.',
+   invalid_provider_evidence:'Stored Upstox minutes failed verification.'};
+  if(!r.chart_minutes.length){status.textContent=messages[r.state]||'Stored minute chart unavailable.';return;}
+  const coverage={stored_behind_expected:'Behind the latest closed minute',stored_with_gaps:'Minute gaps remain',
+   stored_closed_minutes:'All reviewed closed minutes present at this check'};
+  if(!Object.hasOwn(coverage,r.state)||!Number.isSafeInteger(r.closed_minutes_expected)||
+     r.closed_minutes_expected<r.chart_minutes.length||typeof r.latest_ist!=='string')throw Error('Invalid stored coverage');
+  quantInstrumentChart=new DeskCandleChart(plot);
+  quantInstrumentChart.update({instrument:['INDEX',symbol,r.source],interval_seconds:60,stored_history:true,
+   chart:{generation:r.trade_day,closed:r.chart_minutes,current:null}});
+  if(!quantInstrumentChart.bars.length){status.textContent='The chart could not verify the stored minutes.';return;}
+  status.textContent=symbol+' · '+r.chart_minutes.length+'/'+r.closed_minutes_expected+
+   ' closed Upstox minutes · Last '+r.latest_ist.slice(0,16).replace('T',' ')+' IST · '+coverage[r.state]+' · Not live';
+ }catch(error){if(current())status.textContent='Stored minute chart unavailable.';}
+}
 function openQuantChart(){
  const data=quantInstrumentReport,host=$('#quantChartPlot'),status=$('#quantChartStatus');
- if(quantSelectedInstrument?.exchange==='INDEX'){openQuantAnalysis(quantSelectedInstrument,'daily');return;}
+ if(quantSelectedInstrument?.exchange==='INDEX'){
+  const symbol=quantSelectedInstrument.symbol;
+  if(symbol==='BN'||symbol==='N50')return openQuantProviderIndexChart(symbol);
+  openQuantAnalysis(quantSelectedInstrument,'daily');return;
+ }
  showQuantPage('mchart');clearQuantChart();
  status.textContent='Select an instrument with stored history first.';
  if(!data)return;
