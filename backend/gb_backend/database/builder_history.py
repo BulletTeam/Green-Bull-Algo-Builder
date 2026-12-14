@@ -173,14 +173,25 @@ def request_scope(body,*,today=None):
     return dict(body),first,last
 
 
-def _spot_rows(c,scope,first,last):
+def _spot_rows(c,scope,first,last,*,reviewed_days=None):
     lo,hi=wall_bounds(first,last)
-    cap=((last-first).days+1)*375
-    rows=q(c,"""SELECT minute,open,high,low,close,volume
+    days=None
+    day_clause=""
+    day_params={}
+    if reviewed_days is not None:
+        if any(type(d) is not date or not first<=d<=last for d in reviewed_days):
+            raise ValueError("invalid reviewed spot days")
+        days={(d-EPOCH).days for d in reviewed_days}
+        if not days:return []
+        day_clause=" AND minute / 1440=ANY(CAST(:reviewed_day_numbers AS integer[]))"
+        day_params["reviewed_day_numbers"]=sorted(days)
+    cap=((last-first).days+1 if days is None else len(days))*375
+    rows=q(c,f"""SELECT minute,open,high,low,close,volume
         FROM gb_market.index_minute_bars WHERE instrument=:instrument AND source=:source
-        AND minute>=:lo AND minute<:hi ORDER BY minute LIMIT :cap""",
-        instrument=scope["instrument"],source=scope["spot_source"],lo=lo,hi=hi,cap=cap+1).mappings().all()
-    if len(rows)>cap or any(not 555<=r["minute"]%1440<930 for r in rows):
+        AND minute>=:lo AND minute<:hi{day_clause} ORDER BY minute LIMIT :cap""",
+        instrument=scope["instrument"],source=scope["spot_source"],lo=lo,hi=hi,**day_params,cap=cap+1).mappings().all()
+    if len(rows)>cap or any(not 555<=r["minute"]%1440<930
+                           or days is not None and r["minute"]//1440 not in days for r in rows):
         raise ValueError("historical window includes unsupported non-nominal session minutes")
     return [dict(r) for r in rows]
 
@@ -335,7 +346,7 @@ def _automatic_history(pool,body,first,last,today):
         # Stable tie break prefers the canonical Upstox acquisition evidence.
         # A partial provider never fills holes in another provider's history.
         for source in (UPSTOX_SOURCE,SOURCE):
-            try:rows=_spot_rows(c,dict(scope,spot_source=source),first,last)
+            try:rows=_spot_rows(c,dict(scope,spot_source=source),first,last,reviewed_days=expected_days)
             except ValueError:
                 candidates[source]=dict(rows=[],seen=set(),invalid=True)
                 continue
@@ -426,7 +437,8 @@ def saved_backtest_availability(pool,saved,*,today=None):
         if not option_dates:return unavailable("no_complete_exact_option_archive_in_checked_window")
         spot={}
         for source in (UPSTOX_SOURCE,SOURCE):
-            try:spot[source]={r["minute"] for r in _spot_rows(c,dict(window,spot_source=source),begin,end)}
+            try:spot[source]={r["minute"] for r in _spot_rows(
+                c,dict(window,spot_source=source),begin,end,reviewed_days=reviewed_days)}
             except ValueError:spot[source]=set()
         eligible=[];start=end;possible=set(spot)
         while start>=begin:

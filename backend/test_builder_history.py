@@ -115,7 +115,7 @@ class BuilderHistoryTests(unittest.TestCase):
         pool=SimpleNamespace(service="reader",transaction=lambda:nullcontext(Mock()))
         spot=[dict(minute=opening+i) for i in range(375)]
         body=dict(instrument="N50",first=FIRST,last=FIRST)
-        def partial(c,scope,*args):
+        def partial(c,scope,*args,**kwargs):
             return spot[:-1] if scope["spot_source"]==h.UPSTOX_SOURCE else spot[1:]
         with patch("gb_backend.database.market_inspector.calendar_rows",return_value=calendar), \
                 patch.object(h,"_spot_rows",side_effect=partial),patch.object(h,"_option_rows") as options:
@@ -278,6 +278,27 @@ class ReviewedOptionSessionTests(unittest.TestCase):
         self.assertEqual(excluded,{"2026-11-20":15})
         self.assertTrue(all(params["reviewed_days"]==[self.day] for _,params in self.results))
         self.assertTrue(all("b.trade_day=ANY" in sql for sql,_ in self.results))
+
+    def test_backtest_spot_query_uses_the_same_exact_reviewed_days(self):
+        from datetime import timedelta
+        from unittest.mock import Mock,patch
+        scope=dict(self.scope,spot_source=h.UPSTOX_SOURCE)
+        day_number=(self.day-EPOCH).days
+        good={"minute":day_number*1440+555}
+        result=Mock()
+        result.mappings.return_value.all.return_value=[good]
+        with patch.object(h,"q",return_value=result) as query:
+            actual=h._spot_rows(self.c,scope,self.day-timedelta(days=1),self.day,
+                                reviewed_days={self.day})
+        self.assertEqual(actual,[good])
+        self.assertEqual(query.call_args.kwargs["reviewed_day_numbers"],[day_number])
+        self.assertEqual(query.call_args.kwargs["cap"],376)
+        self.assertIn("minute / 1440=ANY",query.call_args.args[1])
+        # Even a wrong database response from the scoped query fails closed.
+        result.mappings.return_value.all.return_value=[dict(good,minute=good["minute"]-1440)]
+        with patch.object(h,"q",return_value=result):
+            with self.assertRaisesRegex(ValueError,"unsupported non-nominal session"):
+                h._spot_rows(self.c,scope,self.day-timedelta(days=1),self.day,reviewed_days={self.day})
 
     def test_explicit_raw_archive_read_remains_strict(self):
         from unittest.mock import patch
