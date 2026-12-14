@@ -839,6 +839,17 @@ class MarketMixin:
                                         include_financial_history=True,include_calendar=timeframe in ("weekly","monthly"))
         return self._prepare_workspace_report(data,timeframe,window,dt.datetime.now(IST).date())
 
+    def workspace_index_provider_minutes(self,token,body):
+        """Signed-in Chart Terminal, separate from strategy and archive reads."""
+        from .pg_index_minutes import provider_final_index_minutes
+        with self.identity.transaction() as c:
+            owner=self.principal(c,token)["uid"]
+        result=provider_final_index_minutes(self.market_reader,body["symbol"])
+        with self.identity.transaction() as c:
+            if self.principal(c,token)["uid"]!=owner:
+                raise Denied("stale_or_missing")
+        return result
+
     def workspace_calendar_chart_studies(self,token,body):
         """Reopen precisely the authorized stored chart receipt; never consume caller prices."""
         from gb_backend.ai.advanced_scan import validate_chart_indicator_selections
