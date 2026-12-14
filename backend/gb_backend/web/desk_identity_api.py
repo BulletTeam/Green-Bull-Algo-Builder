@@ -25,6 +25,7 @@ QUANT_MARKET = '/api/workspace/quant-lab/market-intelligence'
 QUANT_WARM = '/api/workspace/quant-lab/preload'
 QUANT_WARM_HEALTH = '/api/admin/quant-lab/preload'
 QUANT_BROKER_ENROLL = '/api/workspace/brokers/enroll'
+QUANT_UPSTOX_SAMPLE = '/api/workspace/brokers/upstox-history-sample'
 
 
 def quant_lab_home_watchlist(auth, token):
@@ -119,6 +120,8 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
     warm_budget={}
     enroll_slots=asyncio.Semaphore(2)
     enroll_budget={}
+    upstox_sample_slots=asyncio.Semaphore(1)
+    upstox_sample_last=None
     share_ready=operational and all(callable(getattr(auth, k, None))
         for k in ('profile_sharing_state', *(method for method, _ in PROFILE_COMMANDS.values())))
     notice_ready=operational and all(callable(getattr(auth, k, None))
@@ -503,6 +506,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
                 "groups":groups,"live_orders_enabled":False}
 
     async def dispatch(request):
+        nonlocal upstox_sample_last
         if request.url.scheme != 'https' or request.headers.get('host') != parsed.netloc:
             return response({'error':'https_origin_required'},403)
         if request.headers.get('sec-fetch-site')=='cross-site' or request.headers.get('origin') not in (None,origin):
@@ -616,6 +620,28 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
             body = json.loads(raw, object_pairs_hook=unique_json_object, parse_constant=reject_json_constant)
             if not isinstance(body, dict):
                 raise ValueError('invalid body')
+            if path==QUANT_UPSTOX_SAMPLE and quant_test_build:
+                owner=await run_in_threadpool(auth.me,token)
+                if owner.get("role")!="owner":
+                    raise Denied("forbidden")
+                if expected!=owner["uid"]:
+                    return response({"error":"profile_session_changed"},409)
+                if set(body)!={'access_token'} or not isinstance(body['access_token'],str):
+                    return response({"error":"invalid_request"},400)
+                access=body['access_token']
+                if not re.fullmatch(r'[!-~]{1,4096}',access):
+                    return response({"error":"upstox_verification_token_format_invalid"},400)
+                now=monotonic()
+                if upstox_sample_slots.locked() or (upstox_sample_last is not None and now-upstox_sample_last<45):
+                    return response({"error":"rate_limited"},429)
+                upstox_sample_last=now
+                from gb_backend.workspace.upstox_history_probe import upstox_expired_samples
+                async with upstox_sample_slots:
+                    result=await run_in_threadpool(upstox_expired_samples,access)
+                current=await run_in_threadpool(auth.me,token)
+                if current.get("role")!="owner" or current["uid"]!=expected:
+                    return response({"error":"profile_session_changed"},409)
+                return response({"samples":result,"saved":False})
             if path==QUANT_WARM and quant_test_build:
                 return await warm_inputs(body,token,expected)
             if path == '/api/auth/login' and set(body)=={'username','password'}:
@@ -749,7 +775,8 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
     routes = [Route('/api/auth/me',dispatch,methods=['GET'])]
     if quant_test_build:
         routes.extend([Route('/quant-lab',quant_browser_test,methods=['GET']),
-                       Route(QUANT_WARM,dispatch,methods=['POST']),Route(QUANT_WARM_HEALTH,dispatch,methods=['GET'])])
+                       Route(QUANT_WARM,dispatch,methods=['POST']),Route(QUANT_WARM_HEALTH,dispatch,methods=['GET']),
+                       Route(QUANT_UPSTOX_SAMPLE,dispatch,methods=['POST'])])
     routes += [Route(p,dispatch,methods=['GET']) for p in feature_get]
     routes += [Route(p,dispatch,methods=['POST']) for p in (*PROFILE_COMMANDS,*NOTICE_COMMANDS)]
     routes += [Route(p,dispatch,methods=['POST']) for p in ('/api/auth/login','/api/auth/signup','/api/auth/logout','/api/auth/logout-all','/api/admin/invites')]
