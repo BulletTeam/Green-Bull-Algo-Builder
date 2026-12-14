@@ -135,6 +135,25 @@ def official_calendar_plans(raw,*,today=None):
                    scope=dict(first=first,last=last),observations=rows)
 
 
+def current_nse_index_session_plan(raw, *, today=None):
+    """An explicit, reviewed NSE cash session, never a calendar inference."""
+    from reference_ingest import parse_sessions
+    today=today or datetime.now(IST).date()
+    if type(today) is not date:
+        raise ValueError('invalid calendar day')
+    day=today.isoformat()
+    groups,reviews=parse_sessions(raw)
+    key=('NSE_EQ',day)
+    if set(groups)!={key}:
+        raise ValueError('a single exact current NSE_EQ session is required')
+    review=calendar_source_review(day,reviews[key])
+    status,url,spans=groups[key]
+    row=session_row(*key,status,url,spans)
+    return dict(version=1,kind='calendar',source='official_exchange_circular',
+                scope=dict(first=day,last=day,current_session=True),
+                observations=[dict(row,source_review=review)])
+
+
 def calendar_plan(path,first,last,*,today=None):
     scope_days(first,last,today)
     with source(path) as c:
