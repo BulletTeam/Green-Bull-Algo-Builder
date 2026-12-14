@@ -248,6 +248,44 @@ class LiveRecoveryWorkerTests(unittest.TestCase):
         self.assertEqual(m.live_recovery_status(self.home,100)['state'],'idle')
         self.assertEqual(m.live_capture_status(self.home,300)['state'],'stale')
 
+    def test_default_capture_prepares_only_current_reviewed_day_before_request(self):
+        from threading import Event
+        from unittest.mock import Mock
+        self.enable()
+        pool=Mock()
+        first=dt.datetime(2026,12,15,4,tzinfo=dt.timezone.utc).timestamp()
+        stamp=first
+        steps=0
+        prepares=[]
+        captures=[]
+        def prepare(chosen,now,*,guard):
+            self.assertIs(chosen,pool)
+            self.assertIsNone(guard())
+            prepares.append(now.astimezone(m.IST).date())
+            return len(prepares)>1  # Missing calendar remains retryable.
+        def capture(chosen,provider,fetch,*,cursor,guard,clock):
+            self.assertIs(chosen,pool)
+            self.assertEqual(provider,'upstox')
+            self.assertIsNone(guard())
+            captures.append((clock().astimezone(m.IST).date(),len(prepares)))
+            return None,dict(state='unmapped',observed=0,stored=0)
+        def wait(_):
+            nonlocal steps,stamp
+            steps+=1
+            if steps==6:
+                stamp+=86400
+            return steps==7
+        repair=Mock(return_value=dict(state='idle',requested=0,recovered=0,pending=0))
+        with patch.object(m,'ingestion_guard',return_value=None), \
+                patch('downloader.recover_current_minutes',repair), \
+                patch('gap_recovery.capture_current_once',side_effect=capture), \
+                patch('gb_backend.database.pg_index_minutes.prepare_provider_index_day',side_effect=prepare,create=True):
+            m.live_recovery_worker(self.home,5_000_000_000,Event(),pool_factory=lambda:pool,
+                                   wait=wait,clock=lambda:stamp)
+        day=dt.date(2026,12,15)
+        self.assertEqual(prepares,[day,day,day+dt.timedelta(days=1)])
+        self.assertEqual(captures,[(day,1),(day,2),(day,2),(day+dt.timedelta(days=1),3)])
+
     def test_no_marker_no_provider(self):
         from threading import Event
         from unittest.mock import Mock
