@@ -20,6 +20,20 @@ from .shared import (
 
 
 ENROLL_PROVIDERS = frozenset(("groww", "kotak", "dhan", "upstox"))
+# Only fixed, adapter-owned reasons cross the signed-in enrollment boundary.
+_UPSTOX_ENROLL_FAILURES = {
+    "authentication_denied": "upstox_verification_authorization_rejected",
+    "native_order_identity_mismatch": "upstox_verification_identity_unmatched",
+    "invalid_credential": "upstox_verification_token_format_invalid",
+    "rate_limited": "rate_limited",
+    "broker_http_failure": "upstox_verification_provider_unavailable",
+    "broker_response_unavailable": "upstox_verification_provider_unavailable",
+    "invalid_broker_response": "upstox_verification_provider_unavailable",
+    "transport_or_response_failure": "upstox_verification_provider_unavailable",
+    "response_timeout": "upstox_verification_provider_unavailable",
+    "response_too_large": "upstox_verification_provider_unavailable",
+    "invalid_response": "upstox_verification_provider_unavailable",
+}
 
 
 def _prove_broker_owner(provider, subject, credential):
@@ -73,8 +87,14 @@ class AccountsMixin:
                        if extra[0] else encrypt_token(self.broker_key,owner,new,provider,body["access_token"]))
             if _prove_broker_owner(provider,subject,body) is not True:
                 raise Denied("broker_account_verification_failed")
-        except (NeoError,ValueError):
-            raise Denied("broker_account_verification_failed") from None
+        except NeoError as exc:
+            reason=(_UPSTOX_ENROLL_FAILURES.get(str(exc)) if provider=="upstox" else None)
+            raise Denied(reason or "broker_account_verification_failed") from None
+        except ValueError as exc:
+            reason=("upstox_verification_token_format_invalid"
+                    if provider=="upstox" and str(exc)=="Invalid access token"
+                    else "broker_account_verification_failed")
+            raise Denied(reason) from None
         # Revalidate the exact unrevoked actor before one atomic insert. Do not
         # allow claiming, replacing or learning who owns an existing binding.
         with self.identity.transaction() as i:
