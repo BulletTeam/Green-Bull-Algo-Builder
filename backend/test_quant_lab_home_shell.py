@@ -18,14 +18,18 @@ class QuantLabHomeShellTests(unittest.TestCase):
         start=doc.index("quickBacktest.onclick=()=>{")
         end=doc.index("let resultRevision",start)
         handler=doc[start:end]
+        busy_start=doc.index("function setBuilderBusy(next){")
+        busy_end=doc.index("const INAME=",busy_start)
+        busy_state=doc[busy_start:busy_end]
         self.assertNotIn("api(",handler)
         if shutil.which("node"):
             fixture="""
 const assert=require('node:assert/strict');
-const quickBacktest={}, editor={hidden:false}, label={focus(){focused++}}, actions={querySelector:()=>panel};
+const managedBuilder=true, quickBacktest={disabled:false}, editor={hidden:false};
+const label={focus(){focused++}}, actions={querySelector:()=>panel};
 const user={uid:'owner-a'}, builderScope='owner-a';
 let focused=0, scrolled=0, busy=false, dirty=true, savedRevision=null, gbChatPage='quant-builder', notice='';
-const document={querySelectorAll:()=>[]};
+const document={querySelectorAll:()=>[],getElementById:id=>id==='quantBuilderBacktest'?quickBacktest:null};
 const toastMsg=x=>notice=x;
 const panel={open:false,querySelector:()=>label,scrollIntoView:()=>scrolled++};
 """
@@ -33,11 +37,16 @@ const panel={open:false,querySelector:()=>label,scrollIntoView:()=>scrolled++};
 quickBacktest.onclick();
 assert.equal(panel.open,false);assert.equal(focused,1);assert.match(notice,/সেভ/);
 dirty=false;savedRevision={strategy_id:'saved-id'};
+setBuilderBusy(true);
+assert.equal(quickBacktest.disabled,true);
+quickBacktest.onclick();assert.equal(panel.open,false);
+setBuilderBusy(false);
+assert.equal(quickBacktest.disabled,false);
 quickBacktest.onclick();
 assert.equal(panel.open,true);assert.equal(scrolled,1);
 gbChatPage='res';quickBacktest.onclick();assert.equal(scrolled,1);
 """
-            checked=subprocess.run(["node"],input=fixture+handler+checks,text=True,capture_output=True,timeout=15)
+            checked=subprocess.run(["node"],input=fixture+busy_state+handler+checks,text=True,capture_output=True,timeout=15)
             self.assertEqual(checked.returncode,0,checked.stderr)
 
     def test_uses_original_product_template_and_one_authenticated_data_path(self):
