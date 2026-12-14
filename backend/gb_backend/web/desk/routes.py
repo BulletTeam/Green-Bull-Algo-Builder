@@ -80,7 +80,7 @@ BUILDER_CSS = """
 # data or job mutations are mapped from the desktop Builder onto public HTTPS.
 _BUILDER_APP = r"""
 const localStorage=null,sessionStorage=null;
-let builderScope=null,scopeRevision=0;
+let builderScope=null,scopeRevision=0,managedViewer=null;
 const names={N50:'Nifty 50',BN:'Bank Nifty',FIN:'Fin Nifty',SEN:'Sensex'};
 const editor=document.getElementById('builderEditor'),status=document.getElementById('status');
 const label=document.getElementById('builderName'),instrument=document.getElementById('builderInstrument');
@@ -358,8 +358,10 @@ window.addEventListener('beforeunload',event=>{
 });
 async function boot(){
   try{
-    const me=await identity();
-    if(managedBuilder&&me.uid!==builderScope){clearQuantSession();return;}
+    // The managed shell already authenticated this exact principal in startup.
+    // Standalone entry and every protected save/load keep their own checks.
+    const me=managedBuilder?managedViewer:await identity();
+    if(!me||managedBuilder&&me.uid!==builderScope)return;
     user=me;
     const gen=epoch;setBase(1);instrumentState();S=fixSettings(null);renderBuild();
     document.getElementById('builderPrincipal').textContent=me.username+' · '+me.role;
@@ -566,6 +568,22 @@ gbChatEl('gbForm').onsubmit=async event=>{
 _QUANT_BUILDER_HOST = r"""
 const resultsChoice=document.getElementById('quantResultsChoice'),resultsReport=document.getElementById('quantResultsReport');
 const resultsStatus=document.getElementById('quantResultsStatus');
+const quickBacktest=document.getElementById('quantBuilderBacktest');
+quickBacktest.onclick=()=>{
+ if(!builderScope||user?.uid!==builderScope||gbChatPage!=='quant-builder'||editor.hidden||busy)return;
+ const panel=actions.querySelector('details');
+ if(!savedRevision||dirty||!panel){
+  toastMsg('Backtest করতে আগে Strategy Library-তে ড্রাফটটা সেভ করো।');
+  const save=Array.from(document.querySelectorAll('#t-build button')).find(b=>b.textContent==='Save to Secure Library');
+  (save||label).focus();
+  return;
+ }
+ // Reopen the existing saved revision form. It checks coverage, but does
+ // not submit a Backtest, place an order or make any settings change.
+ panel.open=true;
+ panel.querySelector('summary')?.focus({preventScroll:true});
+ panel.scrollIntoView({block:'start',behavior:'instant'});
+};
 let resultRevision=0,bootTask=null,resultRow=null;
 function resetQuantBacktest(){
  if(gbBacktestEvidence)gbForgetVisibleBacktest(gbBacktestEvidence.panel);
@@ -581,7 +599,7 @@ function quantBacktestChoice(){
 }
 resultsChoice.onchange=quantBacktestChoice;
 async function readyEditor(){
- if(!builderScope)return false;
+ if(!builderScope||!managedViewer)return false;
  if(user?.uid===builderScope){editor.hidden=false;return true;}
  if(!bootTask){
   const task=boot();bootTask=task;
@@ -631,13 +649,17 @@ const openSavedInResults=row=>{followPage('res');return showResults(row);};
 document.getElementById('quantResultsRefresh').onclick=()=>showResults();
 document.getElementById('quantCopilotOpen').onclick=gbOpenBuilderChat;
 return {
- bind(uid){
+ bind(snapshot){
+  const valid=typeof snapshot?.uid==='string'&&snapshot.uid&&typeof snapshot.username==='string'&&
+   ['owner','trader','researcher','team_lead'].includes(snapshot.role);
+  const uid=valid?snapshot.uid:null;
+  managedViewer=valid?{uid,username:snapshot.username,role:snapshot.role}:null;
   if(uid===builderScope)return;
   if(!uid||builderScope&&builderScope!==uid||user&&user.uid!==uid){clear();resetQuantBacktest();}
   builderScope=uid;++scopeRevision;bootTask=null;
  },
  suspend(){
-  ++scopeRevision;++resultRevision;bootTask=null;editor.hidden=true;gbCloseBuilderChat();
+  managedViewer=null;++scopeRevision;++resultRevision;bootTask=null;editor.hidden=true;gbCloseBuilderChat();
  },
  show(page){
   followPage(page);
