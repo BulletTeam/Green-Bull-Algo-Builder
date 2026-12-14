@@ -17,6 +17,8 @@ from gb_backend.reliability.guardian import ingestion_guard
 IST = dt.timezone(dt.timedelta(hours=5, minutes=30))
 ROOT = Path(__file__).resolve().parent
 HOME = Path(os.environ.get('GB_HOME', str(Path.home() / 'greenbull-data')))
+# Allow worker SIGINT/SIGKILL cleanup and the atomic state write.
+CYCLE_CLEANUP_SECONDS = 15
 
 
 def plan(home, env, day):
@@ -181,8 +183,9 @@ def guarded(args, home, env, reserve, timeout, poll=2):
             if reason:return reason
             rc = p.poll()
             if rc is not None:return 'exited_zero' if rc == 0 else 'failed'
-            if time.monotonic() >= deadline:return 'timeout'
-            time.sleep(poll)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:return 'timeout'
+            time.sleep(min(poll, remaining))
     finally:
         if p.poll() is None:
             try: os.killpg(p.pid, signal.SIGINT)
@@ -194,11 +197,18 @@ def guarded(args, home, env, reserve, timeout, poll=2):
                 p.wait()
 
 
-def cycle(jobs, state, path, runner, clock=time.time, paused=lambda: False):
+def cycle(jobs, state, path, runner, clock=time.time, paused=lambda: False, *,
+          deadline=None, monotonic=time.monotonic):
     for job in jobs:
         if paused(): break
         name, args, _, timeout, dependency = job
         if not eligible(job, state, clock()): continue
+        if deadline is not None:
+            remaining = deadline - monotonic() - CYCLE_CLEANUP_SECONDS
+            if remaining <= 0:
+                print('cycle_budget_exhausted; remaining jobs left due', flush=True)
+                break
+            timeout = min(timeout, remaining)
         try: result = runner(args, timeout)
         except OSError: result = 'failed'
         if result not in ('exited_zero','failed','low_storage','timeout','paused'):result='failed'
@@ -350,8 +360,17 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument('command', choices=['sync', 'status', 'loop'])
     p.add_argument('--min-free-gb', type=float, default=5)
+    p.add_argument('--max-runtime-seconds', type=int,
+                   help='Bound a single sync pass, including child cleanup (sync only)')
     a = p.parse_args()
     if not 1 <= a.min_free_gb <= 100: p.error('invalid reserve')
+    if a.max_runtime_seconds is not None:
+        if a.command != 'sync': p.error('--max-runtime-seconds requires sync')
+        if not CYCLE_CLEANUP_SECONDS + 1 <= a.max_runtime_seconds <= 86400:
+            p.error('invalid sync runtime budget')
+        deadline = time.monotonic() + a.max_runtime_seconds
+    else:
+        deadline = None
     HOME.mkdir(parents=True, exist_ok=True)
     path = HOME / 'central_sync_state.json'
     if a.command == 'status':
@@ -375,7 +394,7 @@ def main():
                 day = dt.datetime.now(IST).date()
                 cycle(plan(HOME, env, day), state, path,
                       lambda args, timeout: guarded(args, HOME, env, int(a.min_free_gb*1e9), timeout),
-                      paused=lambda: (HOME / '.central_sync.pause').exists())
+                      paused=lambda: (HOME / '.central_sync.pause').exists(), deadline=deadline)
                 if a.command == 'sync': break
                 time.sleep(900)
         finally:
