@@ -9,6 +9,7 @@ import signal
 import subprocess
 import stat
 import sys
+import tempfile
 import time
 from pathlib import Path
 from gb_backend.reliability.guardian import ingestion_guard
@@ -108,6 +109,8 @@ def source_health(home=None,*,now=None,env=None):
     return dict(journal_state=journal_state,jobs=rows,paused=(home/'.central_sync.pause').exists(),
                 archive_paused=(home/'.pg_archive_sync.pause').exists(),
                 source_free_bytes=space(home),postgres_free_bytes=space(pg),
+                live_recovery=live_recovery_status(home,stamp),
+                live_capture=live_capture_status(home,stamp),
                 coverage_verified=False,live=False,
                 note='Latest local scheduler attempts only. Successful process exit is not provider coverage or live health certification.')
 
@@ -122,16 +125,41 @@ def eligible(job, state, stamp):
 
 
 def save(path, state):
-    tmp = path.with_suffix('.tmp')
-    tmp.write_text(json.dumps(state, indent=2))
-    os.replace(tmp, path)
+    path=Path(path)
+    data=json.dumps(state,indent=2,allow_nan=False).encode()
+    if len(data)>65536:raise ValueError("oversized scheduler state")
+    try:
+        old=path.lstat()
+    except FileNotFoundError:pass
+    else:
+        if not stat.S_ISREG(old.st_mode) or old.st_uid!=os.getuid() or old.st_mode&0o022 or old.st_nlink!=1:
+            raise PermissionError("unsafe scheduler state")
+    fd,tmp=tempfile.mkstemp(prefix=".central-sync-",dir=path.parent)
+    try:
+        with os.fdopen(fd,"wb") as stream:
+            stream.write(data);stream.flush();os.fsync(stream.fileno())
+        os.replace(tmp,path)
+        dfd=os.open(path.parent,os.O_RDONLY|os.O_DIRECTORY)
+        try:os.fsync(dfd)
+        finally:os.close(dfd)
+    finally:
+        if os.path.exists(tmp):os.unlink(tmp)
 
 
 def environment(home, environ):
     env = dict(environ, GB_HOME=str(home))
     token = home / 'dhan_access_token.txt'
-    if not env.get('DHAN_ACCESS_TOKEN') and token.is_file() and not token.stat().st_mode & 0o077:
-        env['DHAN_ACCESS_TOKEN'] = token.read_text().strip()
+    if not env.get('DHAN_ACCESS_TOKEN'):
+        try:
+            fd=os.open(token,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+            with os.fdopen(fd,'rb') as stream:
+                info=os.fstat(stream.fileno())
+                if stat.S_ISREG(info.st_mode) and info.st_uid==os.getuid() and not info.st_mode&0o077 and info.st_nlink==1 and 0<info.st_size<=8192:
+                    value=stream.read(8193)
+                    if len(value)<=8192:
+                        access=value.decode('utf-8').strip()
+                        if access and not any(ch.isspace() for ch in access):env['DHAN_ACCESS_TOKEN']=access
+        except (OSError,UnicodeError):pass
     return env
 
 
@@ -173,10 +201,149 @@ def cycle(jobs, state, path, runner, clock=time.time, paused=lambda: False):
         if not eligible(job, state, clock()): continue
         try: result = runner(args, timeout)
         except OSError: result = 'failed'
-        state[name] = {'at': int(clock()), 'status': result}
-        save(path, state)
+        if result not in ('exited_zero','failed','low_storage','timeout','paused'):result='failed'
+        candidate={**state,name:{'at':int(clock()),'status':result}}
+        save(path,candidate)
+        state.update(candidate)
         print(name, result, flush=True)
         if result in ('low_storage','paused'): break
+
+
+
+def live_recovery_enabled(home):
+    """Owner opt-in to store licensed shared market data; never enables orders."""
+    from gb_backend.security.credential_vault import read_private
+    try:
+        raw=read_private(Path(home)/'.live_market_capture.enabled')
+        if len(raw)>1024:return False
+        cfg=json.loads(raw)
+        if cfg!={'version':1,'provider':'upstox','shared_market_data_authorized':True}:
+            return False
+        st=(Path(home)/'upstox_token.txt').lstat()
+        return stat.S_ISREG(st.st_mode) and st.st_uid==os.getuid() and not st.st_mode&0o077 and st.st_nlink==1 and 0<st.st_size<=8192
+    except (OSError,ValueError,TypeError):return False
+
+
+def _live_pool():
+    from pg_provision import DEFAULT_DIR,credentials
+    from credential_vault import LocalVault
+    from pg_runtime import RuntimePool
+    port=int(os.environ.get('GB_PG_PORT','5433'))
+    directory=Path(os.environ.get('GB_RUNTIME_DIR',str(DEFAULT_DIR)))
+    return RuntimePool('ingest',credentials(LocalVault(directory),port)['ingest'],port=port,pool_size=1)
+
+
+def live_recovery_status(home, stamp):
+    from gb_backend.security.credential_vault import read_private
+    enabled=live_recovery_enabled(home)
+    empty=dict(configured=enabled,state='not_configured' if not enabled else 'not_run',at=None,
+               requested=None,recovered=None,pending=None)
+    if not enabled:return empty
+    try:
+        raw=read_private(Path(home)/'live_recovery_state.json')
+        if len(raw)>4096:raise ValueError('oversized live recovery state')
+        old=json.loads(raw)
+        if set(old)!={'at','state','requested','recovered','pending'}:raise ValueError('invalid recovery state')
+        if type(old['at']) is not int or not 0<=old['at']<=stamp:raise ValueError('invalid recovery stamp')
+        if old['state'] not in ('idle','recovered','partial','failed','unavailable','rate_limited','paused','low_storage'):
+            raise ValueError('invalid recovery state')
+        counts=[old[k] for k in ('requested','recovered','pending')]
+        if any(type(v) is not int or not 0<=v<=1440 for v in counts) or counts[0]!=counts[1]+counts[2]:
+            raise ValueError('invalid recovery counts')
+        return dict(configured=True,**{**old,'state':'stale' if stamp-old['at']>120 else old['state']})
+    except (OSError,ValueError,TypeError):return empty
+
+
+def live_capture_status(home,stamp):
+    from gb_backend.security.credential_vault import read_private
+    enabled=live_recovery_enabled(home)
+    empty=dict(configured=enabled,state='not_run' if enabled else 'not_configured',
+               at=None,observed=None,stored=None)
+    if not enabled:return empty
+    try:
+        raw=read_private(Path(home)/'live_capture_state.json')
+        if len(raw)>4096:raise ValueError('oversized capture state')
+        old=json.loads(raw)
+        if set(old)!={'at','state','observed','stored'}:raise ValueError('invalid capture state')
+        if type(old['at']) is not int or not 0<=old['at']<=stamp:raise ValueError('invalid capture time')
+        if old['state'] not in ('idle','unmapped','captured','empty','failed','unavailable','rate_limited','paused','low_storage'):
+            raise ValueError('invalid capture outcome')
+        if not all(type(old[k]) is int for k in ('observed','stored')) or not 0<=old['stored']<=old['observed']<=1440:
+            raise ValueError('invalid capture counts')
+        return dict(configured=True,**{**old,'state':'stale' if stamp-old['at']>120 else old['state']})
+    except (OSError,ValueError,TypeError):return empty
+
+
+def live_recovery_worker(home,reserve,stop,*,pool_factory=_live_pool,repair=None,capture=None,wait=None,clock=time.time):
+    """A bounded priority lane owned by central_sync, independent of bulk jobs.
+
+    Re-read the private opt-in and storage guard before each request. No real
+    broker calls are made in fixture tests; lease expiry handles process loss.
+    """
+    home=Path(home)
+    if repair is None:
+        from downloader import recover_current_minutes
+        repair=recover_current_minutes
+        if capture is None:
+            from gap_recovery import capture_current_once
+            from upstox import fetch_intraday_1m
+            def capture(pool,*,cursor,guard):
+                return capture_current_once(pool,'upstox',fetch_intraday_1m,cursor=cursor,guard=guard)
+    wait=wait or stop.wait
+    pool=None;cursor=None;capture_turn=True
+    def guard():
+        if (stop.is_set() or (home/'.central_sync.pause').exists()
+                or not live_recovery_enabled(home)):return 'paused'
+        pg=Path(os.environ.get('GB_PG_DATA',str(Path.home()/'greenbull-pg/data')))
+        return ingestion_guard(home,reserve,volumes=(pg,))
+    try:
+        while not stop.is_set():
+            if not live_recovery_enabled(home):break
+            blocked=guard()
+            if capture is not None and capture_turn:
+                capture_turn=False
+                result=dict(state=blocked or 'failed',observed=0,stored=0)
+                if not blocked:
+                    try:
+                        if pool is None:pool=pool_factory()
+                        cursor,result=capture(pool,cursor=cursor,guard=guard)
+                    except Exception:
+                        if pool is not None:pool.dispose();pool=None
+                save(home/'live_capture_state.json',dict(at=int(clock()),**result))
+                delay=60 if result['state'] in ('rate_limited','unavailable','low_storage') else 15 if result['state']=='failed' else 3
+                if wait(delay):break
+                continue
+            capture_turn=True
+            result=dict(state=blocked or 'failed',requested=0,recovered=0,pending=0)
+            if not blocked:
+                try:
+                    if pool is None:pool=pool_factory()
+                    result=repair(pool,guard=guard)
+                except Exception:
+                    if pool is not None:pool.dispose();pool=None
+                    # Leased rows are left for expiry; no false recovered receipt.
+                    result=dict(state='failed',requested=0,recovered=0,pending=0)
+            save(home/'live_recovery_state.json',dict(at=int(clock()),**result))
+            state=result['state']
+            # Global provider cooldown on rate limit, not just one gap.
+            delay=60 if state in ('rate_limited','low_storage') else 15 if state=='failed' else 3
+            if wait(delay):break
+    finally:
+        if pool is not None:pool.dispose()
+
+
+def supervise_live_recovery(home,reserve,stop):
+    """Observe owner opt-in changes independently of slow historical jobs."""
+    while not stop.is_set():
+        if live_recovery_enabled(home):
+            try:
+                live_recovery_worker(home,reserve,stop)
+            except Exception:
+                # No credentials or provider responses in supervisor logs.
+                print('live recovery worker failed; retrying',file=sys.stderr,flush=True)
+                if stop.wait(15):break
+                continue
+        if stop.wait(3):break
 
 
 def main():
@@ -196,13 +363,23 @@ def main():
             print('Central sync already running')
             return
         state = json.loads(path.read_text()) if path.exists() else {}
-        while True:
-            env = environment(HOME, os.environ)
-            day = dt.datetime.now(IST).date()
-            cycle(plan(HOME, env, day), state, path,
-                  lambda args, timeout: guarded(args, HOME, env, int(a.min_free_gb*1e9), timeout),
-                  paused=lambda: (HOME / '.central_sync.pause').exists())
-            if a.command == 'sync': break
-            time.sleep(900)
+        from threading import Event,Thread
+        stop=Event();worker=None
+        try:
+            if a.command=='loop':
+                worker=Thread(target=supervise_live_recovery,args=(HOME,int(a.min_free_gb*1e9),stop),
+                              name='gb-live-repair',daemon=True)
+                worker.start()
+            while True:
+                env = environment(HOME, os.environ)
+                day = dt.datetime.now(IST).date()
+                cycle(plan(HOME, env, day), state, path,
+                      lambda args, timeout: guarded(args, HOME, env, int(a.min_free_gb*1e9), timeout),
+                      paused=lambda: (HOME / '.central_sync.pause').exists())
+                if a.command == 'sync': break
+                time.sleep(900)
+        finally:
+            stop.set()
+            if worker is not None:worker.join(timeout=30)
 
 if __name__ == '__main__': main()

@@ -44,6 +44,7 @@ class HeartbeatEvidenceTests(TestCase):
             self.assertEqual(inspect_heartbeat(directory, require_lock=True)["state"], "unavailable")
             lock.rmdir()
             lock.touch(mode=0o644)
+            lock.chmod(0o644)
             self.assertEqual(inspect_heartbeat(directory, require_lock=True)["state"], "unavailable")
             lock.chmod(0o600)
             self.assertEqual(inspect_heartbeat(directory, require_lock=True)["state"], "stopped")

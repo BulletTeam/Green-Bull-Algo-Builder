@@ -49,7 +49,7 @@ class Tests(unittest.TestCase):
                 self.assertIn("VALUES ('"+name+"_001')", sql)
 
     def test_runtime_schema_acl_migrations(self):
-        self.assertEqual(HEADS, {'core': 'core_069', 'market': 'market_011'})
+        self.assertEqual(HEADS, {'core': 'core_069', 'market': 'market_013'})
         roles = {'core': 'gb_identity_runtime,gb_core_runtime,gb_account_admin',
                  'market': 'gb_market_ingest,gb_market_reader'}
         for name in roles:
@@ -110,6 +110,26 @@ class Tests(unittest.TestCase):
                 latest = next((ROOT / name / 'versions').glob(HEADS[name].split('_')[1] + '_*.py'))
                 with self.assertRaisesRegex(RuntimeError, 'Destructive downgrade disabled'):
                     runpy.run_path(str(latest))['downgrade']()
+
+    def test_live_minute_schema_and_recovery_evidence(self):
+        output = io.StringIO()
+        command.upgrade(config_for('market', output=output), 'head', sql=True)
+        sql = output.getvalue()
+        for table in ('minute_instrument_terms','minute_source_mapping','minute_observations',
+                      'minute_gap_queue','minute_gap_attempts'):
+            self.assertIn('CREATE TABLE gb_market.'+table, sql)
+            self.assertIn('REVOKE ALL ON gb_market.'+table+' FROM PUBLIC', sql)
+            self.assertIn('GRANT SELECT,INSERT ON gb_market.'+table+' TO gb_market_ingest', sql)
+            self.assertIn('GRANT SELECT ON gb_market.'+table+' TO gb_market_reader', sql)
+            self.assertNotIn('GRANT DELETE ON gb_market.'+table, sql)
+        self.assertIn('REFERENCES gb_market.minute_observations(instrument_id,minute_start,provider,source_digest,finality)', sql)
+        self.assertIn("CHECK(resolved_finality='provider_final')", sql)
+        self.assertIn('CHECK(observed_at>=minute_start+interval', sql)
+        self.assertIn('Minute outside reviewed open session', sql)
+        self.assertIn('Minute after contract expiry', sql)
+        self.assertIn('CREATE INDEX minute_gap_expired_lease', sql)
+        self.assertNotIn('GRANT UPDATE ON gb_market.minute_observations', sql)
+        self.assertIn('NULLS NOT DISTINCT WHERE', sql)
 
     def test_migration_serializes_and_checks_revision(self):
         conn = Mock()

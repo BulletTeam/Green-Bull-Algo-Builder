@@ -154,6 +154,45 @@ class FuturesProxyTests(unittest.TestCase):
         saved.assert_not_called()
 
 
+class OptionAcquisitionWiringTests(unittest.TestCase):
+    def test_central_spot_does_not_open_empty_local_cache(self):
+        from contextlib import nullcontext
+        from unittest.mock import Mock, patch
+        import options
+        pool=Mock()
+        c=Mock()
+        pool.transaction.return_value=nullcontext(c)
+        c.execute.return_value.all.return_value=[(20000,100,120)]
+        with patch('equity_ingest.configured_price_runtime',return_value=nullcontext({'pool':pool})), patch.object(options.store,'conn',side_effect=AssertionError('legacy cache opened')):
+            self.assertEqual(options.spot_days('N50'),{20000:(100.0,120.0)})
+            self.assertEqual(c.execute.call_args.args[1]['s'],'upstox_spot')
+            c.execute.return_value.all.return_value=[]
+            self.assertEqual(options.spot_days('N50'),{})
+
+    def test_recent_expiries_first_and_partial_is_failure(self):
+        import datetime as dt
+        from unittest.mock import Mock,patch
+        import options
+        first=dt.date(2025,10,1)
+        second=dt.date(2025,10,8)
+        oc=Mock()
+        with patch.object(options.upstox,'get_expiries',return_value=[first,second]), patch.object(options,'spot_days',return_value={1:(100,120)}), patch.object(options.store,'opt_conn',return_value=oc), patch.object(options.store,'opt_expiry_complete',return_value=False), patch.object(options,'do_expiry',side_effect=[('partial',2,1),('ok',3,0)]) as work:
+            self.assertFalse(options.run('N50'))
+            self.assertEqual([c.args[1] for c in work.call_args_list],[second,first])
+            oc.close.assert_called_once()
+
+    def test_missing_spot_or_expiry_cannot_exit_success(self):
+        import datetime as dt
+        from unittest.mock import patch
+        import options
+        with patch.object(options.upstox,'get_expiries',return_value=[]):
+            self.assertFalse(options.run('N50'))
+        with patch.object(options.upstox,'get_expiries',return_value=[dt.date(2025,10,1)]), patch.object(options,'spot_days',return_value={}):
+            self.assertFalse(options.run('N50'))
+        with patch.object(options,'run',return_value=False),patch.object(options.sys,'argv',['options.py','N50']):
+            self.assertEqual(options.main(),1)
+
+
 class IdentityTests(unittest.TestCase):
     def test_dhan_option_master_identity_is_exact_metadata_not_candle_certification(self):
         spec=dict(securityId="70",exchangeSegment="NSE_FNO",instrument="OPTIDX",interval="1")

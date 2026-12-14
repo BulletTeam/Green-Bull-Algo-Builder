@@ -77,8 +77,19 @@ class LiveReadinessTests(TestCase):
                 self.host.start_live_template('token',self.body)
             launch.assert_not_called()
 
-    def test_non_groww_execution_route_fails_before_broker_io(self):
+    def test_unsupported_execution_route_fails_before_broker_io(self):
         with patch.object(self.host,'_bind_paper_worker',create=True,
-                          return_value=(uuid4(),{'providers':{'execution_account_id':'kotak'}},None)):
+                          return_value=(uuid4(),{'providers':{'execution_account_id':'upstox'}},None)):
             with self.assertRaisesRegex(Denied,'live_execution_provider_unsupported'):
                 self.host._live_start_context('token',self.body)
+
+    def test_kotak_requires_its_own_runtime_certification(self):
+        owner=uuid4()
+        route={'providers':{'execution_account_id':'kotak'}}
+        with patch.object(self.host,'_bind_paper_worker',return_value=(owner,route,None)), \
+             patch('gb_backend.execution.live_dispatch.live_runtime_available',
+                   side_effect=lambda auth,provider=None: provider=='groww'), \
+             patch.object(self.host,'workspace',create=True) as workspace:
+            with self.assertRaisesRegex(Denied,'live_provider_not_certified'):
+                self.host._live_start_context('token',self.body)
+            workspace.assert_not_called()

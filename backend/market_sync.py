@@ -51,7 +51,15 @@ def free_enough(home, minimum=MIN_FREE):
     return shutil.disk_usage(home).free >= minimum
 
 
+def paused(home):
+    return ((home / '.central_sync.pause').exists() or
+            ((home / '.pg_archive_sync.enabled').exists() and
+             (home / '.pg_archive_sync.pause').exists()))
+
+
 def run_guarded(args, home, env, minimum=MIN_FREE, poll=2):
+    if paused(home):
+        return 'paused'
     if not free_enough(home, minimum):
         return 'paused_low_storage'
     p = subprocess.Popen([sys.executable, *args], cwd=ROOT, env=env,
@@ -59,6 +67,8 @@ def run_guarded(args, home, env, minimum=MIN_FREE, poll=2):
     try:
         while True:
             rc = p.poll()
+            if paused(home):
+                return 'paused'
             if rc is not None:
                 return 'command_exited_zero' if rc == 0 else 'command_failed'
             if not free_enough(home, minimum):
@@ -96,11 +106,17 @@ def main():
         today = (clock.date() - dt.timedelta(days=1)).isoformat()
     else:
         today = clock.date().isoformat()
-    with open(HOME / '.market_sync.lock', 'a') as lock:
+    # The central supervisor holds this lock for its entire lifetime.
+    # Retain the legacy lock as well for compatibility with older manual runs.
+    with open(HOME / '.central_sync.lock', 'a') as central_lock, open(HOME / '.market_sync.lock', 'a') as lock:
         try:
+            fcntl.flock(central_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             print('Sync already running')
+            return
+        if paused(HOME):
+            print('Sync paused')
             return
         path = HOME / 'market_sync_state.json'
         state = load_state(path)
@@ -117,7 +133,7 @@ def main():
                            'at': dt.datetime.now(IST).isoformat()}
             save_state(path, state)
             print(name, result, flush=True)
-            if result == 'paused_low_storage':
+            if result in ('paused_low_storage', 'paused'):
                 break
 
 

@@ -90,9 +90,67 @@ def fetch_spot_1m(key, d0, d1, *, check=lambda:None):
     return rows
 
 
+
+class IntradayRateLimit(SpotFetchError):
+    rate_limited = True
+
+
+class IntradayUnavailable(SpotFetchError):
+    source_unavailable = True
+
+
+def fetch_intraday_1m(key, day, *, request=None, now=None):
+    """Current IST session only; the caller validates closed requested minutes.
+
+    One bounded HTTP attempt; retry/backoff is owned by the durable repair queue.
+    Do not silently convert transport/auth failures into empty candles.
+    """
+    import re
+    from decimal import Decimal
+    from zoneinfo import ZoneInfo
+    ist = ZoneInfo('Asia/Kolkata')
+    now = now or dt.datetime.now(ist)
+    if not isinstance(now,dt.datetime) or now.utcoffset() is None or type(day) is not dt.date or day != now.astimezone(ist).date():
+        raise ValueError('intraday request must target the current IST day')
+    if not isinstance(key,str) or not re.fullmatch(r'(?:NSE|BSE)_(?:EQ|FO|INDEX)\|[^|\r\n]{1,128}',key):
+        raise ValueError('invalid instrument key')
+    url = 'https://api.upstox.com/v3/historical-candle/intraday/'+quote(key,safe='')+'/minutes/1'
+    request = request or _session_obj().get
+    try:
+        response = request(url,timeout=(3,8),allow_redirects=False)
+    except requests.RequestException:
+        raise SpotFetchError('intraday transport failed') from None
+    if response.status_code == 429:
+        raise IntradayRateLimit('intraday rate limited')
+    if response.status_code in (401,403):
+        global _session,_session_revision
+        if _session is not None:_session.close()
+        _session = None;_session_revision=None
+        raise IntradayUnavailable('intraday authorization unavailable')
+    if response.status_code != 200:
+        raise SpotFetchError('intraday request failed')
+    try:
+        body = response.json(parse_float=Decimal)
+    except ValueError:
+        raise SpotFetchError('invalid intraday JSON') from None
+    data = body.get('data') if isinstance(body,dict) and body.get('status')=='success' else None
+    rows = data.get('candles') if isinstance(data,dict) else None
+    if not isinstance(rows,list) or len(rows)>1440 or any(not isinstance(row,list) or len(row) not in (6,7) for row in rows):
+        raise SpotFetchError('invalid intraday candles')
+    return rows
+
+
 def _list(body):
-    d = body.get("data") if isinstance(body, dict) else None
-    return d if isinstance(d, list) else []
+    if not isinstance(body,dict) or body.get('status')!='success':return None
+    data=body.get('data')
+    return data if isinstance(data,list) else None
+
+
+def _contract_result(status,body):
+    if status!=200:return status,[]
+    rows=_list(body)
+    if rows is None or any(not isinstance(r,dict) for r in rows):return 0,[]
+    return status,rows
 
 
 def get_expiries(key):
@@ -102,12 +160,16 @@ def get_expiries(key):
         raise TokenError("401: টোকেন কাজ করছে না বা মেয়াদ শেষ")
     if st != 200:
         return None
-    out = set()
-    for x in _list(body):
+    rows=_list(body)
+    if rows is None:return None
+    out=set()
+    for x in rows:
+        if not isinstance(x,str):return None
         try:
-            out.add(dt.date.fromisoformat(str(x)[:10]))
-        except ValueError:
-            pass
+            day=dt.date.fromisoformat(x)
+        except ValueError:return None
+        if day.isoformat()!=x:return None
+        out.add(day)
     return sorted(out)
 
 
@@ -117,7 +179,7 @@ def get_contracts(key, expiry):
     st, body = get(url)
     if st == 401:
         raise TokenError("401: টোকেন কাজ করছে না বা মেয়াদ শেষ")
-    return st, _list(body)
+    return _contract_result(st,body)
 
 
 def fetch_option_1m(ikey, d0, d1):
@@ -132,10 +194,15 @@ def fetch_option_1m(ikey, d0, d1):
         st, body = get(url)
         if st == 401:
             raise TokenError("401: টোকেন কাজ করছে না বা মেয়াদ শেষ")
-        data = body.get("data") if isinstance(body, dict) else None
-        if st!=200 or not isinstance(data,dict) or body.get("status")!="success" or not isinstance(data.get("candles"),list):
+        data=body.get('data') if isinstance(body,dict) else None
+        candles=data.get('candles') if isinstance(data,dict) else None
+        if (st!=200 or not isinstance(body,dict) or body.get('status')!='success'
+                or not isinstance(candles,list) or any(not isinstance(row,list) or len(row)<6 for row in candles)):
             ok=False
-        else:rows += data["candles"]
+        else:
+            # Retain only successful windows. Failed or malformed responses
+            # must not certify an empty archive or contaminate partial data.
+            rows.extend(candles)
         cur = nxt + dt.timedelta(days=1)
     return ok, rows
 
@@ -146,7 +213,7 @@ def get_futures(key, expiry):
     st, body = get(url)
     if st == 401:
         raise TokenError("401: টোকেন কাজ করছে না বা মেয়াদ শেষ")
-    return st, _list(body)
+    return _contract_result(st,body)
 
 
 def account_snapshot(session,owner,account_id,canonical,token,*,clock=None):

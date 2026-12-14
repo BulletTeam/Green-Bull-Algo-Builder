@@ -115,8 +115,8 @@ class SchedulerControlTests(unittest.TestCase):
             home=Path(tmp)
             flag=home/".central_sync.pause"
             scheduler_control(home,"pause")
-            (home/".pg_archive_sync.enabled").touch()
-            (home/".pg_archive_sync.pause").touch()
+            (home/".pg_archive_sync.enabled").touch(mode=0o600)
+            (home/".pg_archive_sync.pause").touch(mode=0o600)
             with patch("gb_backend.database.market_inspector.subprocess.Popen") as start:
                 with self.assertRaisesRegex(ValueError,"archive_paused"):
                     scheduler_control(home,"resume")

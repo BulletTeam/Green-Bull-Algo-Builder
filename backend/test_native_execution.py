@@ -70,6 +70,20 @@ class NativeExecutionTests(unittest.TestCase):
                 expiry="2026-12-09",instrument_key="NSE_FO|321",trading_symbol="X",freeze_quantity=1000))
         with patch(MOD,side_effect=AssertionError("unexpected network")):
             with self.assertRaises(NeoError):self.adapter("dhan").submit(dict(self.original,quantity=51),self.contract("dhan"))
+    def test_distinct_canonical_and_native_symbols_are_checked(self):
+        canonical=dict(self.canonical,trading_symbol=self.original["symbol"])
+        mapping=dict(canonical,provider="kotak",instrument_key="321",
+                     trading_symbol="NEO-OPTION",freeze_quantity=1000)
+        c=native_contract("kotak",canonical,mapping)
+        self.assertEqual(c["order_symbol"],self.original["symbol"])
+        self.assertEqual(c["trading_symbol"],"NEO-OPTION")
+        with patch(MOD) as req:
+            with self.assertRaisesRegex(NeoError,"native_order_symbol_mismatch"):
+                self.adapter("kotak").submit(dict(self.original,symbol="OTHER"),c)
+            req.assert_not_called()
+        with self.assertRaisesRegex(NeoError,"native_order_symbol_mismatch"):
+            native_contract("kotak",dict(canonical,order_symbol="OTHER"),mapping)
+
     def test_dhan_recovery_and_same_ledger_projection(self):
         c=self.contract("dhan");ref=self.original["reference"]
         order=dict(dhanClientId="TEST",correlationId=ref,exchangeSegment="NSE_FNO",productType="INTRADAY",

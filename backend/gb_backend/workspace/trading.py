@@ -265,8 +265,12 @@ class TradingMixin:
         """Resolve the exact authorized route and immutable revision without order I/O."""
         if b["source_id"]!=b["strategy_id"]:raise Denied("not_found")
         owner,route,_=self._bind_paper_worker(token,b["route"])
-        if route.get("providers",{}).get("execution_account_id")!="groww":
+        provider=route.get("providers",{}).get("execution_account_id")
+        if provider not in ("groww","kotak"):
             raise Denied("live_execution_provider_unsupported")
+        from gb_backend.execution.live_dispatch import live_runtime_available
+        if not live_runtime_available(self,provider=provider):
+            raise Denied("live_provider_not_certified")
         from gb_backend.execution.execution_safety import LIVE_RISK_FIELDS
         with self.workspace(token) as (c,principal):
             if principal!=owner:raise Denied("not_found")
@@ -279,10 +283,20 @@ class TradingMixin:
             if policy is None or any(policy[k] is None for k in ("max_quantity","max_gross",*LIVE_RISK_FIELDS)):
                 raise Denied("account_risk_limits_unconfigured")
             if policy["emergency_latched"]:raise Denied("emergency_latched")
-            row=self._chart_account(c,owner,mid)
-            if row is None or row["groww_session"] is None or self.groww_sessions.read(
-                owner,mid,bytes(row["envelope"]),row["groww_session"]) is None:
-                raise Denied("connect_saved_execution_account_first")
+            if provider=="kotak":
+                from gb_backend.execution.live_dispatch import active_execution_adapter
+                from gb_backend.execution.live_reconciliation import _active_execution_provider
+                selected=_active_execution_provider(c,owner,{"execution_account_id":mid,"route_binding":route})
+                if selected!="kotak":raise Denied("live_execution_provider_unsupported")
+                adapter=active_execution_adapter(self,owner,selected)
+                session_check=getattr(adapter,"require_saved_session",None)
+                if not callable(session_check):raise Denied("live_provider_not_certified")
+                session_check(c,mid)
+            else:
+                row=self._chart_account(c,owner,mid)
+                if row is None or row["groww_session"] is None or self.groww_sessions.read(
+                    owner,mid,bytes(row["envelope"]),row["groww_session"]) is None:
+                    raise Denied("connect_saved_execution_account_first")
         return owner,route
 
 
@@ -299,7 +313,7 @@ class TradingMixin:
                      "paper_feed_probe_unsupported","connect_saved_broker_first",
                      "invalid_route_override","live_execution_provider_unsupported",
                      "account_risk_limits_unconfigured","emergency_latched",
-                     "connect_saved_execution_account_first"}
+                     "connect_saved_execution_account_first","live_provider_not_certified","kotak_executor_not_certified"}
             blockers.append(reason if reason in allowed else "strategy_or_route_unavailable")
         except (ValueError,TypeError,KeyError):
             blockers.append("invalid_strategy_or_route")

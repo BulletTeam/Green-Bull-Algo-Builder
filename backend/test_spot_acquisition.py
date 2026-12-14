@@ -60,6 +60,31 @@ class SpotAcquisitionTests(unittest.TestCase):
             self.assertEqual([x.args[6] for x in record.call_args_list],['source_empty','source_empty'])
             publish.assert_not_called()
 
+    def test_current_day_intraday_endpoint_and_failure_states(self):
+        day=dt.date(2026,12,9)
+        now=dt.datetime(2026,12,9,6,0,tzinfo=dt.timezone.utc)
+        response=Mock(status_code=200)
+        response.json.return_value=dict(status='success',data=dict(candles=[]))
+        request=Mock(return_value=response)
+        self.assertEqual(upstox.fetch_intraday_1m('NSE_INDEX|Nifty 50',day,request=request,now=now),[])
+        request.assert_called_once_with('https://api.upstox.com/v3/historical-candle/intraday/NSE_INDEX%7CNifty%2050/minutes/1',timeout=(3,8),allow_redirects=False)
+        for status,err in ((429,upstox.IntradayRateLimit),(401,upstox.IntradayUnavailable),(500,upstox.SpotFetchError)):
+            response.status_code=status
+            with self.assertRaises(err):
+                upstox.fetch_intraday_1m('NSE_INDEX|Nifty 50',day,request=request,now=now)
+        request.reset_mock()
+        with self.assertRaises(ValueError):
+            upstox.fetch_intraday_1m('NSE_INDEX|Nifty 50',day-dt.timedelta(days=1),request=request,now=now)
+        request.assert_not_called()
+
+    def test_repair_uses_canonical_queue(self):
+        pool=Mock()
+        guard=Mock(return_value=None)
+        with patch('gap_recovery.recover_live_once',return_value={'state':'idle'}) as repair:
+            self.assertEqual(downloader.recover_current_minutes(pool,guard=guard),{'state':'idle'})
+            self.assertEqual(repair.call_args.args,(pool,'upstox',upstox.fetch_intraday_1m))
+            self.assertIs(repair.call_args.kwargs['guard'],guard)
+
 
     def test_scoped_upstox_portfolio_rechecks_profile(self):
         from uuid import uuid4

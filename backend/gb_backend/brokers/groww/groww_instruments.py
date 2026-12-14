@@ -108,6 +108,26 @@ def contract_evidence(rows,*,exchange,exchange_token,groww_symbol,trading_symbol
         master_date_verified=False,account_entitlement_verified=False,execution_eligible=False,
         live_orders_enabled=False)
 
+def resolve_live_option_identity(catalog,exchange,underlying,trading_symbol):
+    """Translate a parsed Groww contract into identity and raw GB terms.
+
+    This adapter validates the broker's catalog linkage only. The common
+    engine still owns session, expiry, lot and price-grid policy.
+    """
+    spot=lookup(catalog,exchange,"CASH",underlying)
+    row=lookup(catalog,exchange,"FNO",trading_symbol)
+    if (spot["instrument_type"]!="INDEX" or row["instrument_type"] not in ("CE","PE")
+            or row.get("underlying_symbol_raw")!=underlying
+            or row.get("underlying_exchange_token_raw")!=spot["exchange_token"]
+            or not re.fullmatch(r"[0-9]{1,20}",row["exchange_token"])):
+        raise ValueError("run contract underlying mismatch")
+    return dict(trading_symbol=row["trading_symbol"],groww_symbol=row["groww_symbol"],
+                exchange_token=row["exchange_token"],underlying_token=spot["exchange_token"],
+                option_type=row["instrument_type"],
+                expiry_raw=row["expiry_date_raw"],lot_size_raw=row["lot_size_raw"],
+                tick_size_raw=row["tick_size_raw"],strike_price_raw=row["strike_price_raw"])
+
+
 def download(session):
     try:
         with session.request("GET",URL,headers={"Accept":"text/csv"},timeout=(5,20),

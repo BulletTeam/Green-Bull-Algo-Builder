@@ -4,7 +4,7 @@ from threading import Event
 from time import monotonic_ns
 from uuid import uuid4
 from dedicated_feed_worker import DedicatedFeedRegistry, FeedKey, FeedError
-from feed_failover import Source, select_observation
+from feed_failover import Source, select_observation, select_sources, allocate_subscriptions
 
 
 class Tests(unittest.TestCase):
@@ -93,3 +93,65 @@ class Tests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,'observation provenance'):
                     select_observation(registry,self.a,self.b,500)
                 self.assertEqual(registry.latest.call_args_list,[primary_call,backup_call])
+
+
+class AllocationTests(unittest.TestCase):
+    def setUp(self):
+        self.owner=uuid4()
+        self.keys=[FeedKey(self.owner,uuid4(),p) for p in ('kotak','upstox','groww')]
+        self.ids=[uuid4() for _ in range(4)]
+    def source(self,n,i,segment='nse_cm'):
+        k=self.keys[n]
+        token=('NSE_EQ|'+str(i) if k.provider=='upstox' else str(i))
+        return Source(k.owner,k.account,k.provider,str(n+1)*64,segment,token)
+
+    def test_three_broker_capacity_and_priority_with_reallocation(self):
+        a,b,c,d=self.ids
+        mappings={a:(self.source(0,1),self.source(1,1)),
+                  b:(self.source(0,2),),
+                  c:(self.source(1,3),self.source(2,3)),
+                  d:(self.source(0,4),)}
+        caps=dict.fromkeys(self.keys,1)
+        p=allocate_subscriptions(self.owner,mappings,caps,priority=[a,b])
+        self.assertEqual(set(p['assignments']),{a,b,c})
+        self.assertEqual(p['unassigned'],(d,))
+        self.assertEqual(p['usage'],caps)
+        self.assertEqual(p['assignments'][a].provider,'upstox')
+        self.assertFalse(p['coverage_verified'])
+        self.assertFalse(p['execution_eligible'])
+        caps[self.keys[0]]=0
+        p=allocate_subscriptions(self.owner,mappings,caps,priority=[a,b])
+        self.assertEqual(set(p['assignments']),{a,c})
+        self.assertEqual(set(p['unassigned']),{b,d})
+
+    def test_large_universe_never_exceeds_capacity_or_duplicates(self):
+        ids=[uuid4() for _ in range(2648)]
+        mappings={i:tuple(self.source(n,j) for n in range(3)) for j,i in enumerate(ids)}
+        caps=dict(zip(self.keys,(1200,1000,448)))
+        p=allocate_subscriptions(self.owner,mappings,caps)
+        self.assertEqual(len(p['assignments']),2648)
+        self.assertEqual(p['usage'],caps)
+        self.assertEqual(p['unassigned'],())
+
+    def test_unmapped_and_ambiguous_or_cross_owner_fail_closed(self):
+        a,b,*_=self.ids
+        caps=dict.fromkeys(self.keys,1)
+        src=self.source(0,1)
+        p=allocate_subscriptions(self.owner,{a:()},caps)
+        self.assertEqual(p['unassigned'],(a,))
+        for m in ({a:(src,),b:(src,)},{a:(replace(src,owner=uuid4()),)},
+                  {a:(src,),b:(replace(src,revision='f'*64,token='3'),)}):
+            with self.assertRaises(ValueError):allocate_subscriptions(self.owner,m,caps)
+        with self.assertRaises(ValueError):allocate_subscriptions(self.owner,{a:(src,)},{self.keys[0]:True})
+        with self.assertRaises(ValueError):replace(self.source(1,1),token='BSE_EQ|1')
+
+    def test_third_provider_selected_only_after_both_unavailable(self):
+        from unittest.mock import Mock
+        sources=tuple(self.source(n,1) for n in range(3))
+        r=Mock()
+        r.latest.side_effect=[None,None,dict(segment='nse_cm',token='1',ltp='100',execution_eligible=False,
+                                             local_receipt_age_ms=1,feed_generation=1)]
+        result=select_sources(r,sources)
+        self.assertEqual(result['provider'],'groww')
+        self.assertFalse(result['execution_eligible'])
+        self.assertEqual(r.latest.call_count,3)

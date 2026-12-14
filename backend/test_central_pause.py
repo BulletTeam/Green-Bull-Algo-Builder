@@ -35,3 +35,50 @@ class PauseTests(unittest.TestCase):
             with patch.object(m.subprocess,'Popen') as popen:
                 self.assertEqual(m.guarded(['a'],home,{'GB_PG_DATA':str(home/'unavailable')},10**9,5),'low_storage')
                 popen.assert_not_called()
+
+    def test_live_pause_after_fetch_discards_response_before_publication(self):
+        import datetime as dt
+        import gap_recovery as recovery
+        now=dt.datetime(2026,12,9,6,0,tzinfo=dt.timezone.utc)
+        claim=dict(source_key='NSE_FO|12345',trade_day=now.astimezone(m.IST).date(),kind='option',
+                   slots={now-dt.timedelta(minutes=2):1})
+        fetch=Mock(return_value=[['fixture']])
+        option_fetch=Mock(return_value=[['option fixture']])
+        guard=Mock(side_effect=[None,None,'paused'])
+        with patch.object(recovery,'claim_live_gaps',return_value=claim),patch.object(recovery,'validate_live_repair'),patch.object(
+                recovery,'settle_live_repair',return_value=dict(requested=1,recovered=0,pending=1)) as settle:
+            result=recovery.recover_live_once(object(),'upstox',fetch,option_fetch=option_fetch,guard=guard,clock=lambda:now)
+            self.assertEqual(result,dict(state='paused',requested=1,recovered=0,pending=1))
+            fetch.assert_not_called()
+            option_fetch.assert_called_once_with(claim['source_key'],claim['trade_day'])
+            self.assertEqual(settle.call_args.args[2],[])
+            self.assertEqual(settle.call_args.kwargs['outcome'],'paused')
+
+    def test_live_storage_stop_after_claim_skips_provider(self):
+        import datetime as dt
+        import gap_recovery as recovery
+        now=dt.datetime(2026,12,9,6,0,tzinfo=dt.timezone.utc)
+        claim=dict(source_key='NSE_EQ|INE000A01001',trade_day=now.astimezone(m.IST).date(),kind='equity',
+                   slots={now-dt.timedelta(minutes=2):1})
+        fetch=Mock()
+        with patch.object(recovery,'claim_live_gaps',return_value=claim),patch.object(
+                recovery,'settle_live_repair',return_value=dict(requested=1,recovered=0,pending=1)) as settle:
+            result=recovery.recover_live_once(object(),'upstox',fetch,guard=Mock(side_effect=[None,'low_storage']),clock=lambda:now)
+            self.assertEqual(result['state'],'low_storage')
+            fetch.assert_not_called()
+            self.assertEqual(settle.call_args.args[2],[])
+            self.assertEqual(settle.call_args.kwargs['outcome'],'low_storage')
+
+    def test_exact_option_adapter_never_uses_archive_or_nearby_contract(self):
+        import datetime as dt
+        from zoneinfo import ZoneInfo
+        import options
+        today=dt.datetime.now(ZoneInfo('Asia/Kolkata')).date()
+        fetch=Mock(return_value=[])
+        self.assertEqual(options.fetch_current_option_minutes('NSE_FO|12345',today,fetch=fetch),[])
+        fetch.assert_called_once_with('NSE_FO|12345',today)
+        fetch.reset_mock()
+        for key,day in (('NSE_INDEX|Nifty 50',today),('NSE_FO|12345',today-dt.timedelta(days=1)),('NSE_FO|12345|CE',today)):
+            with self.assertRaises(ValueError):options.fetch_current_option_minutes(key,day,fetch=fetch)
+        fetch.assert_not_called()
+

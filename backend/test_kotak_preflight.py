@@ -87,3 +87,46 @@ class KotakPreflightTests(unittest.TestCase):
         with patch(REQUEST,side_effect=[self.margin,[self.market]]):
             with self.assertRaisesRegex(NeoError,"kotak_preflight_stale"):
                 self.check(clock=Mock(side_effect=[self.now,self.now+dt.timedelta(seconds=6)]))
+
+
+class BoundedKotakQuoteTests(unittest.TestCase):
+    def setUp(self):
+        self.now=dt.datetime(2026,12,9,5,tzinfo=dt.timezone.utc)
+        self.contract=dict(provider="kotak",exchange="NSE",segment="FNO",master_day="2026-12-09",
+            expiry="2026-12-10",instrument_key="321",trading_symbol="KOTAK-OPTION",
+            lot_size=25,freeze_quantity=200,tick_size="0.05",tick_size_verified=True)
+        self.terms=dict(exchange="NSE",segment="FNO",session_day="2026-12-09",product="MIS",
+            side="buy",quantity=50,reference="GB0123456789ABCDEF12",limit_price="100.20")
+        self.quote=dict(exchange="nse_fo",exchange_token="321",display_symbol="KOTAK-OPTION",
+            lstup_time=str(int(self.now.timestamp())),depth={
+                "buy":[dict(price="100.00",quantity="25"),dict(price="99.95",quantity="25")],
+                "sell":[dict(price="100.05",quantity="25"),dict(price="100.10",quantity="25")]})
+
+    def review(self,**changes):
+        from gb_backend.brokers.kotak.kotak_preflight import read_bounded_limit_candidate
+        return read_bounded_limit_candidate(Mock(),"https://cis.kotaksecurities.com","fixture-consumer",
+            contract=self.contract,terms=dict(self.terms,**changes),maximum_spread_bps="30",clock=lambda:self.now)
+
+    def test_reads_only_and_selects_the_first_level_covering_size_in_either_direction(self):
+        with patch(REQUEST,return_value=[self.quote]) as wire:
+            buy=self.review()
+            sell=self.review(side="sell",limit_price="99.90")
+        self.assertEqual((buy["limit_price"],sell["limit_price"]),("100.10","99.95"))
+        self.assertEqual(buy["visible_at_limit"],50)
+        self.assertFalse(buy["live_orders_enabled"])
+        self.assertEqual([x.args[1] for x in wire.call_args_list],["GET","GET"])
+        self.assertTrue(all("check-margin" not in x.args[2] for x in wire.call_args_list))
+
+    def test_empty_depth_outside_bound_off_grid_or_stale_never_becomes_a_candidate(self):
+        with patch(REQUEST,return_value=[self.quote]) as wire:
+            with self.assertRaisesRegex(NeoError,"kotak_depth_insufficient_at_limit"):
+                self.review(limit_price="100.05")
+            with self.assertRaisesRegex(NeoError,"kotak_limit_off_tick"):
+                self.review(limit_price="100.12")
+            wire.assert_called_once()
+            self.quote["depth"]["sell"][1]["price"]="100.11"
+            with self.assertRaisesRegex(NeoError,"kotak_quote_off_tick"):
+                self.review()
+            self.quote["lstup_time"]=str(int(self.now.timestamp())-3)
+            with self.assertRaisesRegex(NeoError,"kotak_quote_stale"):
+                self.review()
