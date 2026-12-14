@@ -115,7 +115,7 @@ class BuilderHistoryTests(unittest.TestCase):
         pool=SimpleNamespace(service="reader",transaction=lambda:nullcontext(Mock()))
         spot=[dict(minute=opening+i) for i in range(375)]
         body=dict(instrument="N50",first=FIRST,last=FIRST)
-        def partial(c,scope,*args):
+        def partial(c,scope,*args,**kwargs):
             return spot[:-1] if scope["spot_source"]==h.UPSTOX_SOURCE else spot[1:]
         with patch("gb_backend.database.market_inspector.calendar_rows",return_value=calendar), \
                 patch.object(h,"_spot_rows",side_effect=partial),patch.object(h,"_option_rows") as options:
@@ -241,6 +241,97 @@ class SavedBacktestTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"exact archived"):
             h.run_saved_backtest(self.pool,self.saved,dict(BASE,option_archive=None),today=TODAY)
 
+
+
+class ReviewedOptionSessionTests(unittest.TestCase):
+    def setUp(self):
+        from datetime import datetime
+        from decimal import Decimal
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        self.day=date(2026,11,20)
+        self.open=int(datetime(2026,11,20,9,15,tzinfo=h.IST).timestamp())
+        self.contract={"series_id":"fixture-series","expiry":"2026-11-23",
+                       "option_type":"CE","strike":"53000"}
+        self.rows=[dict(series_id=self.contract["series_id"],ts=self.open+60*i,trade_day=self.day,
+                        revision_epoch=0,open=Decimal("32.5")) for i in range(390)]
+        self.scope={"instrument":"BN","option_archive":"upstox_option"}
+        self.c=Mock()
+        self.results=[]
+        # A real SQL query objects' only needed method; transport is mocked.
+        def response(c,sql,**params):
+            self.results.append((sql,params))
+            rows=[self.contract] if len(self.results)==1 else self.rows
+            return SimpleNamespace(mappings=lambda:SimpleNamespace(all=lambda:rows))
+        self.response=response
+
+    def test_reviewed_regular_window_uses_375_and_records_15_excluded_minutes(self):
+        from unittest.mock import patch
+        excluded={}
+        with patch.object(h,"q",side_effect=self.response),patch.object(h,"series_row",lambda x:x), \
+                patch.object(h,"verify_identity",lambda x:x):
+            contracts,rows=h._option_rows(self.c,self.scope,self.day,self.day,
+                reviewed_days={self.day},excluded=excluded)
+        self.assertEqual(contracts,[self.contract])
+        self.assertEqual(rows,self.rows[:375])
+        self.assertEqual(len(self.rows),390)
+        self.assertEqual(excluded,{"2026-11-20":15})
+        self.assertTrue(all(params["reviewed_days"]==[self.day] for _,params in self.results))
+        self.assertTrue(all("b.trade_day=ANY" in sql for sql,_ in self.results))
+
+    def test_backtest_spot_query_uses_the_same_exact_reviewed_days(self):
+        from datetime import timedelta
+        from unittest.mock import Mock,patch
+        scope=dict(self.scope,spot_source=h.UPSTOX_SOURCE)
+        day_number=(self.day-EPOCH).days
+        good={"minute":day_number*1440+555}
+        result=Mock()
+        result.mappings.return_value.all.return_value=[good]
+        with patch.object(h,"q",return_value=result) as query:
+            actual=h._spot_rows(self.c,scope,self.day-timedelta(days=1),self.day,
+                                reviewed_days={self.day})
+        self.assertEqual(actual,[good])
+        self.assertEqual(query.call_args.kwargs["reviewed_day_numbers"],[day_number])
+        self.assertEqual(query.call_args.kwargs["cap"],376)
+        self.assertIn("minute / 1440=ANY",query.call_args.args[1])
+        # Even a wrong database response from the scoped query fails closed.
+        result.mappings.return_value.all.return_value=[dict(good,minute=good["minute"]-1440)]
+        with patch.object(h,"q",return_value=result):
+            with self.assertRaisesRegex(ValueError,"unsupported non-nominal session"):
+                h._spot_rows(self.c,scope,self.day-timedelta(days=1),self.day,reviewed_days={self.day})
+
+    def test_explicit_raw_archive_read_remains_strict(self):
+        from unittest.mock import patch
+        with patch.object(h,"q",side_effect=self.response),patch.object(h,"series_row",lambda x:x), \
+                patch.object(h,"verify_identity",lambda x:x):
+            with self.assertRaisesRegex(ValueError,"unsupported exact archived option observation"):
+                h._option_rows(self.c,self.scope,self.day,self.day)
+
+    def test_revision_and_duplicate_are_still_rejected_with_reviewed_days(self):
+        from unittest.mock import patch
+        cases=([dict(self.rows[0],revision_epoch=1)], [self.rows[0],self.rows[0]])
+        for bad in cases:
+            with self.subTest(rows=bad):
+                self.rows=bad
+                self.results.clear()
+                with patch.object(h,"q",side_effect=self.response),patch.object(h,"series_row",lambda x:x), \
+                        patch.object(h,"verify_identity",lambda x:x):
+                    with self.assertRaisesRegex(ValueError,"unsupported exact archived option observation"):
+                        h._option_rows(self.c,self.scope,self.day,self.day,reviewed_days={self.day})
+
+    def test_backtest_availability_cannot_turn_unknown_session_into_verified_day(self):
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        pool=SimpleNamespace(service="reader",transaction=lambda:nullcontext(self.c))
+        saved={"strategy_id":"fixture","snapshot_hash":"a"*64,"instrument":"BN",
+               "settings":{"general":{"from":"2026-11-20","to":"2026-11-20"},"cases":[{"opt":"CE"}]}}
+        with patch("gb_backend.database.market_inspector.calendar_rows",return_value={}), \
+                patch.object(h,"_option_rows") as observations:
+            out=h.saved_backtest_availability(pool,saved,today=date(2026,11,21))
+        observations.assert_not_called()
+        self.assertEqual(out["state"],"unavailable")
+        self.assertEqual(out["reason"],"no_reviewed_fully_covered_session")
 
 if __name__=="__main__":
     unittest.main()
