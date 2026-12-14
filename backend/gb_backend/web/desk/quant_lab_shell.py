@@ -410,7 +410,8 @@ PROFILE_HTML = """
 <label id="quantEnrollTotp" hidden>TOTP secret <input type="password" name="totp_secret" maxlength="256" autocomplete="new-password" disabled></label>
 <label id="quantEnrollMobile" hidden>Registered mobile <input type="tel" name="mobile" maxlength="32" autocomplete="off" disabled></label>
 <label id="quantEnrollPin" hidden>MPIN <input type="password" inputmode="numeric" name="mpin" maxlength="16" autocomplete="new-password" disabled></label>
-<button class="btn" type="submit">Verify and add to my profile</button></fieldset></form>
+<button class="btn" type="submit">Verify and add to my profile</button>
+<button class="btn" id="quantUpstoxHistorySample" type="button" hidden>Test Bank Nifty option candles only</button></fieldset></form>
 <p id="quantBrokerEnrollStatus" role="status"></p></details>
 </section><section class="card" aria-label="Saved data route"><h3>My data and execution route</h3>
 <p>Saving a route does not activate trading. Paper uses a supported saved primary data account.</p>
@@ -598,6 +599,7 @@ const quantAccount=(()=>{
  let enrollWait=null;
  function enrollMode(){
   const p=enroll.elements.provider.value,k=p==='kotak',g=p==='groww';
+  $('quantUpstoxHistorySample').hidden=p!=='upstox'||session?.role!=='owner';
   $('quantEnrollKeyLabel').textContent=k?'API consumer token':g?'Access token (API key if using TOTP)':'Access token';
   for(const [host,name,visible,needed] of [
    ['quantEnrollTotp','totp_secret',k||g,k],['quantEnrollMobile','mobile',k,k],['quantEnrollPin','mpin',k,k]]){
@@ -656,7 +658,41 @@ const quantAccount=(()=>{
     enrollStatus.textContent=brokerEnrollmentFailure(error.message);
   }}finally{if(active()){enrollWait=null;enrollFields.disabled=false;}}
  };
- let profileAccounts=new Map(),routeRevision=null,routeWait=null,brokerWait=null;
+ function upstoxSampleLine(item){
+   const suffix=/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(item?.date??'')?' · '+item.date:'';
+   const contract=Number.isSafeInteger(item?.strike)&&item.strike>0?' · '+item.strike+' CE':'';
+   switch(item?.state){
+    case 'verified': if(Number.isSafeInteger(item.count)&&item.count>=1&&item.count<=375&&suffix&&contract)
+     return item.count+' verified one-minute candles'+suffix+contract;
+     break;
+    case 'no_candles': return 'No candles returned'+suffix+contract;
+    case 'access_rejected': return 'Upstox denied access'+suffix;
+    case 'rate_limited': return 'Upstox rate-limited this request'+suffix;
+    case 'contract_not_returned': return 'No matching contract returned'+suffix;
+    case 'no_recent_expiry': return 'No recent expiry returned';
+    case 'not_checked': return 'Not checked';
+    default: break;
+   }
+   return 'Not verified'+suffix+contract;
+  }
+  $('quantUpstoxHistorySample').onclick=async()=>{
+   if(!profileActive()||session.role!=='owner'||enrollHost.hidden||enrollFields.disabled||enrollWait||enroll.elements.provider.value!=='upstox')return;
+   const f=enroll.elements,access=f.access_token.value.trim();
+   if(!/^[!-~]{1,4096}$/.test(access)){enrollStatus.textContent='Enter only the Upstox access token.';return;}
+   if(!confirm('Use this token once to check Bank Nifty expired option candles for one recent session and one sample from 2022? Nothing will be saved and no orders will be placed.'))return;
+   for(const name of ['access_token','totp_secret','mobile','mpin'])f[name].value='';
+   const uid=session.uid,n=profileRev,controller=new AbortController();
+   const active=()=>profileActive()&&session.uid===uid&&profileRev===n&&enrollWait===controller;
+   enrollWait=controller;enrollFields.disabled=true;enrollStatus.textContent='Checking Bank Nifty one-minute candles…';
+   try{
+    const r=await api('/api/workspace/brokers/upstox-history-sample',{access_token:access},controller.signal);
+    if(!active())return;
+    if(r.saved!==false||!r.samples)throw Error('Invalid market data receipt');
+    enrollStatus.textContent='Recent: '+upstoxSampleLine(r.samples.recent)+'. 2022: '+upstoxSampleLine(r.samples.archive)+'. No account or candles saved.';
+   }catch(error){if(active())enrollStatus.textContent=error.message==='rate_limited'?'Wait before trying again.':'Candle access was not verified. No account or candles saved.';}
+   finally{if(active()){enrollWait=null;enrollFields.disabled=false;}}
+  };
+  let profileAccounts=new Map(),routeRevision=null,routeWait=null,brokerWait=null;
  const masked=x=>x.provider+(typeof x.account==='string'&&x.account.length>4?' · •••• '+x.account.slice(-4):'');
  function clearRoute(){
   routeWait?.abort();brokerWait?.abort();routeWait=brokerWait=null;
@@ -911,7 +947,7 @@ const quantSession=(()=>{
   'labs/projects/read','labs/projects/save','labs/projects/history','labs/projects/revision',
   'labs/projects/chart-preferences','labs/save','labs/options/catalog','labs/options/model','labs/options/risk',
   'strategies/save','strategies/import','strategies/archive','strategies/visibility','strategies/export',
-  'strategies/review','routing','brokers/connect','brokers/enroll','holdings/save','holdings/delete','watchlist/add','watchlist/delete','trading/chart','trading/paper/preflight','trading/start','trading/paper/stop','gb-ai/popup-settings','gb-ai/popup-settings-save','labs/portfolio/import','labs/scenario','labs/scenario/board','labs/dataset','labs/financial-history',
+  'strategies/review','routing','brokers/connect','brokers/enroll','brokers/upstox-history-sample','holdings/save','holdings/delete','watchlist/add','watchlist/delete','trading/chart','trading/paper/preflight','trading/start','trading/paper/stop','gb-ai/popup-settings','gb-ai/popup-settings-save','labs/portfolio/import','labs/scenario','labs/scenario/board','labs/dataset','labs/financial-history',
   'labs/equation','labs/cost','labs/execution-quality','labs/sheet','labs/sheet/snapshot',
   'labs/sheet/import','labs/sheet/xlsx/import','labs/sheet/xlsx/export',
  ]);
