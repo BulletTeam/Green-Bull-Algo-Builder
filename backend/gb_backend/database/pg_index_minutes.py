@@ -224,6 +224,76 @@ if __name__=="__main__":raise SystemExit(main())
 # arbitrary provider instrument, a derivative, a rolling key, or a live quote.
 PROVIDER_INDEX_KEYS = {"BN": "NSE_INDEX|Nifty Bank", "N50": "NSE_INDEX|Nifty 50"}
 PROVIDER_FINAL_INDEX_SOURCE = "stored_upstox_provider_final"
+PROVIDER_INDEX_REFERENCE = "https://upstox.com/developer/api-documentation/get-market-data-feed/"
+
+
+def prepare_provider_index_day(pool, now, *, guard):
+    """Install the two documented, exact source identities for one reviewed day.
+
+    The licensed worker owns authorization; this never fetches prices, adds
+    vendor credentials, or changes existing instrument or mapping identities.
+    """
+    from .market_inspector import calendar_rows
+    from .pg_market import NAMESPACE
+    from ..market_data.chart_sessions import reviewed_calendar_day
+
+    if pool.service != "ingest" or not isinstance(now, dt.datetime) or now.utcoffset() is None:
+        raise ValueError("invalid index capture context")
+    day = now.astimezone(IST).date().isoformat()
+
+    def check_guard():
+        blocked = guard()
+        if blocked:
+            raise InterruptedError(blocked)
+
+    def digest(value):
+        return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+    check_guard()
+    with pool.transaction() as c:
+        calendar = reviewed_calendar_day(calendar_rows(c, day, day), "NSE_EQ", day)
+        review = calendar["source_review"]
+        if (calendar["status"] != "open" or review is None
+                or dt.datetime.fromisoformat(review["fetched_at"]) > now):
+            return False
+        for code, source_key in PROVIDER_INDEX_KEYS.items():
+            check_guard()
+            symbol = source_key.split("|", 1)[1]
+            canonical_key = "INDEX:" + code
+            iid = uuid.uuid5(NAMESPACE, "NSE:" + canonical_key)
+            terms = digest(dict(exchange="NSE", segment="NSE_EQ", kind="index", canonical_key=canonical_key))
+            mapping = digest(dict(terms=terms, day=day, provider="upstox", key=source_key,
+                                  reference=PROVIDER_INDEX_REFERENCE, calendar=calendar["evidence_digest"]))
+            params = dict(iid=iid, canonical_key=canonical_key, symbol=symbol, terms=terms,
+                          day=dt.date.fromisoformat(day), key=source_key, mapping=mapping)
+            c.execute(text("""INSERT INTO gb_market.instruments
+                (instrument_id,exchange,canonical_key,symbol,isin)
+                VALUES(:iid,'NSE',:canonical_key,:symbol,NULL) ON CONFLICT DO NOTHING"""), params)
+            valid = c.execute(text("""SELECT EXISTS(SELECT 1 FROM gb_market.instruments
+                WHERE instrument_id=:iid AND exchange='NSE' AND canonical_key=:canonical_key
+                  AND symbol=:symbol AND isin IS NULL)"""), params).scalar_one()
+            if not valid:
+                raise ValueError("index instrument identity conflict")
+            c.execute(text("""INSERT INTO gb_market.minute_instrument_terms
+                (instrument_id,segment,kind,identity_digest)
+                VALUES(:iid,'NSE_EQ','index',:terms) ON CONFLICT DO NOTHING"""), params)
+            valid = c.execute(text("""SELECT EXISTS(SELECT 1 FROM gb_market.minute_instrument_terms
+                WHERE instrument_id=:iid AND segment='NSE_EQ' AND kind='index' AND identity_digest=:terms)"""),
+                params).scalar_one()
+            if not valid:
+                raise ValueError("index terms identity conflict")
+            c.execute(text("""INSERT INTO gb_market.minute_source_mapping
+                (instrument_id,segment,trade_day,provider,source_key,mapping_digest)
+                VALUES(:iid,'NSE_EQ',:day,'upstox',:key,:mapping) ON CONFLICT DO NOTHING"""), params)
+            valid = c.execute(text("""SELECT EXISTS(SELECT 1 FROM gb_market.minute_source_mapping
+                WHERE instrument_id=:iid AND segment='NSE_EQ' AND trade_day=:day AND provider='upstox'
+                  AND source_key=:key AND mapping_digest=:mapping)"""), params).scalar_one()
+            if not valid:
+                raise ValueError("index source identity conflict")
+        check_guard()
+    return True
+
+
 PROVIDER_INDEX_SQL = """
     SELECT DISTINCT ON (o.minute_start)
            o.minute_start,o.open,o.high,o.low,o.close,o.volume,
