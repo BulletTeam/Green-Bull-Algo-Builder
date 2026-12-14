@@ -2,6 +2,7 @@
 Only server-trusted authenticated UUIDs may be passed to workspace(). Never expose
 these connections or SQL execution directly to a client.
 """
+import re
 from contextlib import contextmanager
 from uuid import UUID
 
@@ -16,6 +17,21 @@ SERVICES={
     "ingest":("gb_market","gb_ingest_login","gb_market_ingest"),
     "reader":("gb_market","gb_reader_login","gb_market_reader"),
 }
+
+class RuntimeSchemaRevisionError(RuntimeError):
+    """The connected database was not migrated to this runtime's exact head."""
+
+
+def _revision_label(rows):
+    if not rows:
+        return "<missing>"
+    if len(rows) != 1:
+        return "<multiple>"
+    revision = rows[0][0]
+    if not isinstance(revision, str) or not re.fullmatch(r"(?:core|market)_[0-9]{3}", revision):
+        return "<invalid>"
+    return revision
+
 
 class RuntimePool:
     def __init__(self,service,password,*,port=5433,pool_size=2):
@@ -64,8 +80,14 @@ class RuntimePool:
                     # Refuse a partially upgraded or mismatched database.
                     cur.execute("SELECT version_num FROM public.alembic_version")
                     expected = HEADS["core" if db == "gb_core" else "market"]
-                    if cur.fetchall() != [(expected,)]:
-                        raise DisconnectionError("Unexpected runtime schema revision")
+                    revisions = cur.fetchall()
+                    if revisions != [(expected,)]:
+                        # DisconnectionError makes SQLAlchemy retry and replace the
+                        # deterministic mismatch with "This connection is closed".
+                        # A normal exception rejects and invalidates this checkout.
+                        raise RuntimeSchemaRevisionError(
+                            f"Unexpected runtime schema revision: db={_revision_label(revisions)} expected={expected}"
+                        )
                 conn.rollback()
             except Exception:
                 conn.rollback()
