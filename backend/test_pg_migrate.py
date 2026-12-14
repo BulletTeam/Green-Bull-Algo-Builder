@@ -32,6 +32,8 @@ class Tests(unittest.TestCase):
         self.assertEqual(revisions.get_revision('core_083').down_revision,'core_090')
         self.assertEqual(set(revisions.get_revision('core_082').down_revision), {'core_083','core_084'})
         self.assertEqual(revisions.get_revision('core_069').down_revision, 'core_082')
+        self.assertEqual(revisions.get_revision('core_097').down_revision, 'core_069')
+        self.assertEqual(revisions.get_revision('core_098').down_revision, 'core_097')
         self.assertEqual(len(revisions.get_heads()),1)
 
     def test_offline_sql(self):
@@ -49,7 +51,7 @@ class Tests(unittest.TestCase):
                 self.assertIn("VALUES ('"+name+"_001')", sql)
 
     def test_runtime_schema_acl_migrations(self):
-        self.assertEqual(HEADS, {'core': 'core_069', 'market': 'market_013'})
+        self.assertEqual(HEADS, {'core': 'core_098', 'market': 'market_013'})
         roles = {'core': 'gb_identity_runtime,gb_core_runtime,gb_account_admin',
                  'market': 'gb_market_ingest,gb_market_reader'}
         for name in roles:
@@ -110,6 +112,25 @@ class Tests(unittest.TestCase):
                 latest = next((ROOT / name / 'versions').glob(HEADS[name].split('_')[1] + '_*.py'))
                 with self.assertRaisesRegex(RuntimeError, 'Destructive downgrade disabled'):
                     runpy.run_path(str(latest))['downgrade']()
+
+    def test_vps_core_revisions_preserve_named_checks_and_user_isolation(self):
+        output = io.StringIO()
+        command.upgrade(config_for('core', output=output), 'core_069:core_098', sql=True)
+        sql = output.getvalue()
+        expected = {
+            'quant_view_state': ('quant_view_state_revision_check', 'quant_view_state_state_check'),
+            'portfolio_report_preview': ('portfolio_report_preview_reports_check',),
+        }
+        for table, constraints in expected.items():
+            with self.subTest(table=table):
+                self.assertIn('CREATE TABLE gb_private.' + table, sql)
+                self.assertIn('ALTER TABLE gb_private.' + table + ' FORCE ROW LEVEL SECURITY', sql)
+                self.assertIn('REVOKE ALL ON gb_private.' + table + ' FROM PUBLIC', sql)
+                self.assertIn('CREATE POLICY scoped_owner ON gb_private.' + table + ' TO gb_core_runtime', sql)
+                for name in constraints:
+                    self.assertIn('CONSTRAINT ' + name + ' CHECK(', sql)
+        self.assertNotIn('DROP TABLE', sql)
+        self.assertIn("SET version_num='core_098'", sql)
 
     def test_live_minute_schema_and_recovery_evidence(self):
         output = io.StringIO()
