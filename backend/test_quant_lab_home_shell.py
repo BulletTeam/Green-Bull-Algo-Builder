@@ -10,6 +10,36 @@ from gb_backend.web.desk.research import INSTRUMENT_ANALYSIS_HTML, SCAN_HTML, SC
 
 
 class QuantLabHomeShellTests(unittest.TestCase):
+    def test_classic_builder_backtest_opens_saved_form_without_running_or_reauthenticating(self):
+        doc,_=quant_lab_preview_document()
+        self.assertIn('id="quantBuilderBacktest">▶ Backtest',doc)
+        self.assertIn('const me=managedBuilder?managedViewer:await identity()',doc)
+        self.assertIn('managedViewer=null;++scopeRevision',doc)
+        start=doc.index("quickBacktest.onclick=()=>{")
+        end=doc.index("let resultRevision",start)
+        handler=doc[start:end]
+        self.assertNotIn("api(",handler)
+        if shutil.which("node"):
+            fixture="""
+const assert=require('node:assert/strict');
+const quickBacktest={}, editor={hidden:false}, label={focus(){focused++}}, actions={querySelector:()=>panel};
+const user={uid:'owner-a'}, builderScope='owner-a';
+let focused=0, scrolled=0, busy=false, dirty=true, savedRevision=null, gbChatPage='quant-builder', notice='';
+const document={querySelectorAll:()=>[]};
+const toastMsg=x=>notice=x;
+const panel={open:false,querySelector:()=>label,scrollIntoView:()=>scrolled++};
+"""
+            checks="""
+quickBacktest.onclick();
+assert.equal(panel.open,false);assert.equal(focused,1);assert.match(notice,/সেভ/);
+dirty=false;savedRevision={strategy_id:'saved-id'};
+quickBacktest.onclick();
+assert.equal(panel.open,true);assert.equal(scrolled,1);
+gbChatPage='res';quickBacktest.onclick();assert.equal(scrolled,1);
+"""
+            checked=subprocess.run(["node"],input=fixture+handler+checks,text=True,capture_output=True,timeout=15)
+            self.assertEqual(checked.returncode,0,checked.stderr)
+
     def test_uses_original_product_template_and_one_authenticated_data_path(self):
         doc,csp=quant_lab_preview_document()
         self.assertIn("The Quant Analysis Lab",doc)
@@ -122,7 +152,7 @@ class QuantLabHomeShellTests(unittest.TestCase):
             self.assertEqual(doc.count(f'id="{key}"'),1,key)
         self.assertIn("const managedBuilder=true",doc)
         self.assertIn("function savedBacktestPanel",doc)
-        self.assertIn("quantBuilder.bind(snapshot.uid)",doc)
+        self.assertIn("quantBuilder.bind(snapshot)",doc)
         self.assertNotIn('<a href="/strategy-builder"',doc)
 
     def test_native_gb_ai_reuses_only_one_floating_chat_and_authorized_context(self):
