@@ -224,6 +224,70 @@ class SavedBacktestTests(unittest.TestCase):
         with self.patch.object(h,"read_dataset",return_value=(self.raw,self.receipt)):
             return h.run_saved_backtest(self.pool,self.saved,BASE,today=TODAY)
 
+    def test_explicit_multi_month_archive_runs_once_without_shortening_or_stitching(self):
+        from contextlib import nullcontext
+        from datetime import timedelta
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from gb_backend.database.reference_plans import session_row
+        start,end=date(2026,10,1),date(2026,11,27)
+        dates=[start+timedelta(days=i) for i in range((end-start).days+1)]
+        opened=[day for day in dates if day.weekday()<5]
+        url="https://www.nseindia.com/market-data/holiday-calendar"
+        cal={(segment,day.isoformat()):session_row(segment,day.isoformat(),
+                 "open" if day in opened else "closed",url,
+                 [("09:15","15:30",url)] if day in opened else [])
+             for segment in ("NSE_EQ","NSE_FNO") for day in dates}
+        pool=SimpleNamespace(service="reader",transaction=lambda:nullcontext(Mock()))
+        scope=dict(instrument="N50",first=start.isoformat(),last=end.isoformat())
+        spot=[];options=[]
+        for day in opened:
+            minute=(day-EPOCH).days*1440+555
+            ts,_=wall_timestamp(minute)
+            spot.extend(dict(r,minute=minute+i) for i,r in enumerate(self.raw["spot"]))
+            options.extend(dict(r,ts=ts+i*60,trade_day=day) for i,r in enumerate(self.raw["options"]))
+        with self.patch("gb_backend.database.market_inspector.calendar_rows",return_value=cal), \
+                self.patch.object(h,"_spot_rows",return_value=spot), \
+                self.patch.object(h,"_option_rows",return_value=([self.contract],options)), \
+                self.patch.object(gb,"backtest",wraps=gb.backtest) as engine:
+            with self.assertRaises(ValueError):
+                h.run_saved_backtest(pool,self.saved,scope,today=TODAY)
+            proof,result=h.exact_saved_backtest(pool,self.saved,start.isoformat(),end.isoformat(),today=TODAY)
+            self.assertEqual(engine.call_count,1)
+            self.assertEqual(proof["state"],"verified")
+            self.assertEqual(proof["max_days"],len(opened))
+            self.assertGreater(proof["max_days"],31)
+            self.assertEqual(proof["covered_dates"],[d.isoformat() for d in reversed(opened)])
+            self.assertTrue(result["backtest_performed"])
+            self.assertFalse(result["live_orders_enabled"])
+            self.assertEqual(result["dataset"]["spot_rows"],375*len(opened))
+            self.assertEqual(result["dataset"]["scope"]["first"],start.isoformat())
+            self.assertEqual(result["dataset"]["scope"]["last"],end.isoformat())
+            self.assertEqual({t["date"] for t in result["result"]["trades"]},set(proof["covered_dates"]))
+            # Missing one minute on an earlier open day cannot yield
+            # a shorter successful range, even though all later dates work.
+            options.pop(4)
+            refused,unused=h.exact_saved_backtest(pool,self.saved,start.isoformat(),end.isoformat(),today=TODAY)
+            self.assertEqual(refused["state"],"unavailable")
+            self.assertEqual(refused["reason"],"exact_range_incomplete")
+            self.assertEqual(refused["gaps"][0]["date"],start.isoformat())
+            self.assertIsNone(refused["coverage_token"])
+            self.assertIsNone(unused)
+            self.assertEqual(engine.call_count,1)
+
+    def test_explicit_range_budget_and_saved_bounds_fail_before_data_access(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        pool=SimpleNamespace(service="reader",transaction=Mock())
+        for invalid in (("2025-01-01","2026-01-02"),("2026-12-06","2026-12-06"),
+                        ("20261126","2026-11-27"),("2026-11-28","2026-11-27")):
+            with self.subTest(invalid=invalid),self.assertRaises(ValueError):
+                h.exact_saved_backtest(pool,self.saved,*invalid,today=TODAY)
+        self.saved["settings"]["general"]["from"]="2026-11-26"
+        with self.assertRaisesRegex(ValueError,"outside saved strategy"):
+            h.exact_saved_backtest(pool,self.saved,"2026-11-25","2026-11-27",today=TODAY)
+        pool.transaction.assert_not_called()
+
     def test_actual_builder_backtest_and_restored_engine_state(self):
         previous=gb.BASE_TF
         old_src=dict(gb.SRC_CACHE)

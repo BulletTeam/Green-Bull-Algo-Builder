@@ -1486,6 +1486,22 @@ def exercise_browser(pools,directory,root):
             expect(strategy).to_contain_text("Upstox exact archived options")
             page.unroute("**/api/workspace/backtest/saved")
             page.unroute("**/api/workspace/backtest/coverage")
+            exact=dict(strategy_id=saved["strategy_id"],snapshot_hash=saved["snapshot_hash"],
+                       archive_start="2022-01-03",archive_end="2022-03-04")
+            # Now hit the real signed-in history API/PostgreSQL. The fixture
+            # database deliberately has no exact option archive for 2022.
+            with page.expect_response(lambda r:r.url.endswith("/api/workspace/backtest/coverage")
+                    and r.request.post_data_json==exact) as exact_check:
+                strategy.locator('input[name="archive_start"]').fill(exact["archive_start"])
+                strategy.locator('input[name="archive_end"]').fill(exact["archive_end"])
+            assert exact_check.value.ok,exact_check.value.text()
+            missing=exact_check.value.json()
+            assert missing["state"]=="unavailable" and missing["reason"]=="exact_range_incomplete",missing
+            assert missing["coverage_token"] is None and missing["execution_eligible"] is False
+            assert (missing["checked_first"],missing["checked_last"])==(exact["archive_start"],exact["archive_end"])
+            expect(strategy).to_contain_text("No shorter range was substituted.")
+            expect(submit).to_be_disabled()
+            assert len(requests_backtest)==1
             strategy.get_by_role("button",name="Select for Paper / Live").click()
             assert page.evaluate("location.hash")=="#deskPaper"
             expect(page.locator("#tradingTemplate option:checked")).to_contain_text("BROWSER STRATEGY")
