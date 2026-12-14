@@ -30,6 +30,11 @@ assert.match(known[0], /Upstox rejected/);
 assert.match(known[1], /Client ID/);
 assert.match(known[2], /without the Bearer prefix/);
 assert.match(known[3], /unavailable/);
+assert.match(brokerEnrollmentFailure('upstox_profile_and_expiry_access_rejected'), /rejected both/);
+assert.match(brokerEnrollmentFailure('upstox_profile_rejected_expiry_check_rate_limited'), /rate-limited/);
+assert.match(brokerEnrollmentFailure('upstox_profile_rejected_expiry_access_unverified'), /could not be verified/);
+assert.match(brokerEnrollmentFailure('upstox_profile_rejected_expiry_list_available'), /No account was saved and no candles were downloaded/);
+
 for (const value of ['fixture-secret','__proto__','constructor']) {
   assert.equal(brokerEnrollmentFailure(value), 'Not confirmed. Refresh account status before retrying.');
 }
