@@ -696,6 +696,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
                          or (method=='lab_financial_history' and set(body)==keys|{'through_day'})
                          or (method=='market_inspection' and set(body)==keys|{'index_source'})
                          or (method=='workspace_chart_research' and set(body)==keys|{'studies'})
+                         or (method=='backtest_saved_strategy' and set(body)==keys|{'archive_end'} and isinstance(body['archive_end'],str))
                          or (method=='workspace_calendar_chart_studies' and set(body)==keys|{'view'})
                          or (method=='lab_data' and keys<=set(body)<=keys|{'benchmark','book'} and body.get('kind')=='portfolio')
                          or (method=='groww_snapshot' and set(body)==keys|{'valuation_exchange'})
