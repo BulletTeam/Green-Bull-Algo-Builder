@@ -268,6 +268,9 @@ class TradingMixin:
         provider=route.get("providers",{}).get("execution_account_id")
         if provider not in ("groww","kotak"):
             raise Denied("live_execution_provider_unsupported")
+        from gb_backend.execution.live_dispatch import live_runtime_available
+        if not live_runtime_available(self,provider=provider):
+            raise Denied("live_provider_not_certified")
         from gb_backend.execution.execution_safety import LIVE_RISK_FIELDS
         with self.workspace(token) as (c,principal):
             if principal!=owner:raise Denied("not_found")

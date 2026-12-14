@@ -248,6 +248,7 @@ class ManifestTests(unittest.TestCase):
             home=Path(directory)
             path=home/'dhan_manifest.json'
             path.write_text(json.dumps(old))
+            path.chmod(0o600)
             (home/'gb_equity.db').touch()
             csv=home/'snapshot.csv'
             csv.write_text("test fixture")
@@ -300,11 +301,13 @@ class ManifestTests(unittest.TestCase):
             manifest=home/'dhan_manifest.json'
             original=json.dumps(old)
             manifest.write_text(original)
+            manifest.chmod(0o600)
             csv=home/'snapshot.csv'
             csv.write_text('master fixture')
             (home/'gb_equity.db').touch()
             legacy=MagicMock()
             legacy.__enter__.return_value.execute.return_value=[]
+            (home/'.dhan_sync.lock').touch(mode=0o600)
             with (home/'.dhan_sync.lock').open('a') as lock:
                 fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
                 with patch.object(dhan_manifest,'HOME',home), \
