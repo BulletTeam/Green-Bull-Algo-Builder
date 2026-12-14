@@ -219,6 +219,95 @@ def main():
 if __name__=="__main__":raise SystemExit(main())
 
 
+
+# Exact keys from the index acquisition catalog. This is deliberately not an
+# arbitrary provider instrument, a derivative, a rolling key, or a live quote.
+PROVIDER_INDEX_KEYS = {"BN": "NSE_INDEX|Nifty Bank", "N50": "NSE_INDEX|Nifty 50"}
+PROVIDER_FINAL_INDEX_SOURCE = "stored_upstox_provider_final"
+PROVIDER_INDEX_SQL = """
+    SELECT DISTINCT ON (o.minute_start)
+           o.minute_start,o.open,o.high,o.low,o.close,o.volume,
+           count(*) OVER (PARTITION BY o.minute_start,o.observed_at) AS revision_ties
+      FROM gb_market.minute_source_mapping m
+      JOIN gb_market.minute_instrument_terms t USING (instrument_id,segment)
+      JOIN gb_market.minute_observations o
+        USING (instrument_id,segment,trade_day,provider,source_key)
+     WHERE m.segment='NSE_EQ' AND t.kind='index'
+       AND m.trade_day=:day AND m.provider='upstox' AND m.source_key=:key
+       AND o.finality='provider_final'
+       AND o.minute_start+interval '65 seconds'<=:asof AND o.observed_at<=:asof
+     ORDER BY o.minute_start,o.observed_at DESC,o.source_digest DESC
+     LIMIT 1441
+"""
+
+
+def provider_final_index_minutes(pool, instrument, *, now=None):
+    """One exact, reviewed IST session. No provider request or historical merge."""
+    from .market_inspector import calendar_rows
+    from ..market_data.chart_sessions import reviewed_calendar_day
+    if type(instrument) is not str or instrument not in PROVIDER_INDEX_KEYS:
+        raise ValueError("unsupported provider-final index chart")
+    if pool is None or pool.service != "reader":
+        from desk_auth import Denied
+        raise Denied("market_service_unavailable")
+    now = dt.datetime.now(dt.timezone.utc) if now is None else now
+    if not isinstance(now, dt.datetime) or now.utcoffset() is None:
+        raise ValueError("invalid index chart clock")
+    day = now.astimezone(IST).date()
+    label = day.isoformat()
+    result = dict(symbol=instrument, exchange="INDEX", trade_day=label,
+                  source=PROVIDER_FINAL_INDEX_SOURCE, live=False, execution_eligible=False,
+                  state="storage_unavailable", closed_minutes_expected=None, latest_ist=None, chart_minutes=[])
+    with pool.transaction() as c:
+        c.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        c.exec_driver_sql("SET LOCAL statement_timeout='3s'")
+        relations = c.execute(text("""SELECT
+            to_regclass('gb_market.minute_source_mapping') IS NOT NULL,
+            to_regclass('gb_market.minute_instrument_terms') IS NOT NULL,
+            to_regclass('gb_market.minute_observations') IS NOT NULL""")).one()
+        if not all(relations):
+            return result
+        try:
+            row = reviewed_calendar_day(calendar_rows(c,label,label),"NSE_EQ",label)
+        except (ValueError, TypeError, KeyError):
+            return dict(result,state="calendar_stale")
+        if row["status"] == "unknown":
+            return dict(result,state="calendar_unreviewed")
+        if row["source_review"] is None:
+            return dict(result,state="calendar_stale")
+        if row["status"] == "closed":
+            return dict(result,state="session_closed",closed_minutes_expected=0)
+        base = dt.datetime.combine(day, dt.time.min, IST)
+        spans = {}
+        for start,end in row["spans"]:
+            start_dt,end_dt = (base+dt.timedelta(minutes=x) for x in (start,end))
+            for mark in range(start,end):
+                slot = base+dt.timedelta(minutes=mark)
+                if slot+dt.timedelta(seconds=65)<=now:
+                    spans[slot]=(start_dt,end_dt)
+        result["closed_minutes_expected"]=len(spans)
+        if not spans:
+            return dict(result,state="waiting_for_first_close")
+        rows = c.execute(text(PROVIDER_INDEX_SQL),dict(day=day,key=PROVIDER_INDEX_KEYS[instrument],asof=now)).mappings().all()
+    if not rows:
+        return dict(result,state="provider_minutes_unavailable")
+    chart=[]
+    last=None
+    for item in rows:
+        slot=item["minute_start"]
+        if item["revision_ties"]!=1 or slot not in spans or (last is not None and slot<=last):
+            return dict(result,state="invalid_provider_evidence")
+        last=slot
+        start,end=spans[slot]
+        chart.append(dict(start_ms=int(slot.timestamp()*1000),calendar_known=True,
+                          calendar_digest=row["evidence_digest"],session_start_ms=int(start.timestamp()*1000),
+                          session_end_ms=int(end.timestamp()*1000),
+                          **{k:str(item[k]) if item[k] is not None else None
+                             for k in ("open","high","low","close","volume")}))
+    state=("stored_behind_expected" if last<max(spans) else "stored_with_gaps" if
+           len(chart)<len(spans) else "stored_closed_minutes")
+    return dict(result,state=state,latest_ist=last.astimezone(IST).isoformat(),chart_minutes=chart)
+
 def research_minutes(pool, instrument, days, today, *, study_warmup=False):
     """One exact index and window, with optional internal-only closed study history."""
     if type(study_warmup) is not bool:raise ValueError("invalid study history request")
