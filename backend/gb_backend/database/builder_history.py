@@ -185,20 +185,33 @@ def _spot_rows(c,scope,first,last):
     return [dict(r) for r in rows]
 
 
-def _option_rows(c,scope,first,last):
+def _option_rows(c,scope,first,last,*,reviewed_days=None,excluded=None):
+    """Select archive inputs without modifying their original records.
+
+    Only an automatic backtest with exact, paired session evidence can
+    project a regular-session slice. All manual/raw archive reads stay strict.
+    """
     if scope["option_archive"] is None:return [],[]
     lo,hi=epoch_bounds(first,last)
+    day_clause=""
+    day_params={}
+    if reviewed_days is not None:
+        if any(type(d) is not date or not first<=d<=last for d in reviewed_days):
+            raise ValueError("invalid reviewed option days")
+        if not reviewed_days:return [],[]
+        day_clause=" AND b.trade_day=ANY(CAST(:reviewed_days AS date[]))"
+        day_params["reviewed_days"]=sorted(reviewed_days)
     # Selection mirrors the existing Builder expiry horizon, but reads only
     # exact retained source keys, never Dhan rolling or nearest-future proxies.
     params=dict(instrument=scope["instrument"],first=first,expiry_limit=last+timedelta(days=45),lo=lo,hi=hi)
-    raw=q(c,"""SELECT s.* FROM gb_market.derivative_series s
+    raw=q(c,f"""SELECT s.* FROM gb_market.derivative_series s
         WHERE s.archive='upstox_option' AND s.identity_kind='expired_option'
           AND s.underlying=:instrument AND s.interval_minutes=1
           AND s.expiry BETWEEN :first AND :expiry_limit
           AND EXISTS(SELECT 1 FROM gb_market.derivative_observations b
-            WHERE b.series_id=s.series_id AND b.ts>=:lo AND b.ts<:hi)
+            WHERE b.series_id=s.series_id AND b.ts>=:lo AND b.ts<:hi{day_clause})
         ORDER BY s.expiry,s.option_type,s.strike,s.series_id LIMIT :cap""",
-        **params,cap=MAX_CONTRACTS+1).mappings().all()
+        **params,**day_params,cap=MAX_CONTRACTS+1).mappings().all()
     if len(raw)>MAX_CONTRACTS:raise ValueError("historical contract budget exceeded")
     contracts=[verify_identity(series_row(r)) for r in raw]
     keys=set()
@@ -207,22 +220,32 @@ def _option_rows(c,scope,first,last):
         if key in keys:raise ValueError("ambiguous retained option identity for Builder strike key")
         keys.add(key)
     if not contracts:return [],[]
-    rows=q(c,"""SELECT b.series_id,b.ts,b.trade_day,b.open,b.high,b.low,b.close,b.volume,b.oi,
+    rows=q(c,f"""SELECT b.series_id,b.ts,b.trade_day,b.open,b.high,b.low,b.close,b.volume,b.oi,
             b.volume_zero_ambiguous,b.oi_zero_ambiguous,b.revision_epoch,b.batch_digest
         FROM gb_market.derivative_observations b
-        WHERE b.series_id=ANY(:ids) AND b.ts>=:lo AND b.ts<:hi
+        WHERE b.series_id=ANY(:ids) AND b.ts>=:lo AND b.ts<:hi{day_clause}
         ORDER BY b.series_id,b.ts,b.revision_epoch LIMIT :cap""",
-        ids=[r["series_id"] for r in contracts],lo=lo,hi=hi,cap=MAX_OPTION_ROWS+1).mappings().all()
+        ids=[r["series_id"] for r in contracts],lo=lo,hi=hi,**day_params,cap=MAX_OPTION_ROWS+1).mappings().all()
     if len(rows)>MAX_OPTION_ROWS:raise ValueError("historical option candle budget exceeded")
     previous=None
+    kept=[]
     for r in rows:
         local=datetime.fromtimestamp(r["ts"],IST)
         identity=(r["series_id"],r["ts"])
+        day=r["trade_day"]
         if (r["revision_epoch"]!=0 or identity==previous or local.second or local.microsecond
-                or local.date()!=r["trade_day"] or not 555<=local.hour*60+local.minute<930):
+                or local.date()!=day or (reviewed_days is not None and day not in reviewed_days)):
             raise ValueError("unsupported exact archived option observation")
         previous=identity
-    return contracts,[dict(r) for r in rows]
+        if not 555<=local.hour*60+local.minute<930:
+            if reviewed_days is None:
+                raise ValueError("unsupported exact archived option observation")
+            if excluded is not None:
+                key=day.isoformat()
+                excluded[key]=excluded.get(key,0)+1
+            continue
+        kept.append(dict(r))
+    return contracts,kept
 
 
 def _canonical_row(row):
@@ -328,7 +351,8 @@ def _automatic_history(pool,body,first,last,today):
                 n=sum(m//1440==(day-EPOCH).days for m in missing)
                 if n:gaps.append(dict(date=day.isoformat(),reason="missing_archived_spot_minutes",missing_minutes=n))
             return unavailable("history_unavailable")
-        try:contracts,options=_option_rows(c,scope,first,last)
+        excluded={}
+        try:contracts,options=_option_rows(c,scope,first,last,reviewed_days=expected_days,excluded=excluded)
         except ValueError:
             gaps.extend(dict(date=day.isoformat(),reason="unsupported_archived_option_evidence")
                         for day in sorted(expected_days))
@@ -342,7 +366,8 @@ def _automatic_history(pool,body,first,last,today):
         contracts=[r for r in contracts if r["series_id"] in retained]
     return _dataset_receipt(scope,spot,contracts,options,calendar_verified=True,
         source_policy="one_complete_spot_archive",reviewed_open_dates=sorted(day.isoformat() for day in expected_days),
-        calendar_evidence=witness,reviewed_spot_minutes=len(expected),gaps=[])
+        calendar_evidence=witness,reviewed_spot_minutes=len(expected),
+        excluded_outside_reviewed_session=excluded,gaps=[])
 
 
 def saved_backtest_availability(pool,saved,*,today=None):
@@ -369,7 +394,18 @@ def saved_backtest_availability(pool,saved,*,today=None):
     with pool.transaction() as c:
         c.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
         calendar=calendar_rows(c,window["first"],window["last"])
-        try:contracts,options=_option_rows(c,window,begin,end)
+        session_states={}
+        reviewed_days=set()
+        for i in range((end-begin).days+1):
+            day=begin+timedelta(days=i)
+            stamp=day.isoformat()
+            eq=reviewed_calendar_day(calendar,segment,stamp)
+            fno=reviewed_calendar_day(calendar,segment.replace("_EQ","_FNO"),stamp)
+            session_states[day]=(eq["status"],fno["status"])
+            if session_states[day]==("open","open") and eq["spans"]==fno["spans"]==[[555,930]]:
+                reviewed_days.add(day)
+        if not reviewed_days:return unavailable("no_reviewed_fully_covered_session")
+        try:contracts,options=_option_rows(c,window,begin,end,reviewed_days=reviewed_days)
         except ValueError:return unavailable("exact_option_archive_proof_unavailable")
         # Require complete option-minute evidence for each right used by the
         # revision, not merely a row count or a different option side.
@@ -394,12 +430,9 @@ def saved_backtest_availability(pool,saved,*,today=None):
             except ValueError:spot[source]=set()
         eligible=[];start=end;possible=set(spot)
         while start>=begin:
-            eq=reviewed_calendar_day(calendar,segment,start.isoformat())
-            fno=reviewed_calendar_day(calendar,segment.replace("_EQ","_FNO"),start.isoformat())
-            if eq["status"]==fno["status"]=="closed":start-=timedelta(days=1);continue
+            if session_states[start]==("closed","closed"):start-=timedelta(days=1);continue
             opening=(start-EPOCH).days*1440+555
-            exact_regular=(eq["status"]==fno["status"]=="open" and
-                           eq["spans"]==fno["spans"]==[[555,930]])
+            exact_regular=start in reviewed_days
             suitable={source for source in possible
                       if all(m in spot[source] for m in range(opening,opening+375))}
             if exact_regular and suitable and start in option_dates:
