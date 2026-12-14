@@ -216,8 +216,6 @@ class BrokerSelfEnrollmentTests(unittest.TestCase):
         payload={"provider":"upstox","subject":"OWNER01","access_token":"fixture-secret",
                  "totp_secret":"","mobile":"","mpin":""}
         fixtures=(
-            (401,{}, "upstox_verification_authorization_rejected"),
-            (403,{}, "upstox_verification_authorization_rejected"),
             (429,{}, "rate_limited"),
             (502,{}, "upstox_verification_provider_unavailable"),
             (200,{"status":"failure","message":"never echo fixture-secret"}, "upstox_verification_provider_unavailable"),
@@ -265,3 +263,51 @@ class BrokerSelfEnrollmentTests(unittest.TestCase):
         self.assertEqual(ex.exception.code,"upstox_verification_token_format_invalid")
         session_factory.assert_not_called()
         workspace.accounts.transaction.assert_not_called()
+
+
+    def test_upstox_profile_denial_tests_separate_expiry_access_without_enrollment(self):
+        from contextlib import nullcontext
+        from uuid import uuid4
+        from gb_backend.workspace import accounts
+
+        payload={"provider":"upstox","subject":"OWNER01","access_token":"fixture-secret",
+                 "totp_secret":"","mobile":"","mpin":""}
+        cases=(
+            (401,403,{}, "upstox_profile_and_expiry_access_rejected"),
+            (403,401,{}, "upstox_profile_and_expiry_access_rejected"),
+            (403,429,{}, "upstox_profile_rejected_expiry_check_rate_limited"),
+            (401,503,{}, "upstox_profile_rejected_expiry_access_unverified"),
+            (403,200,{"status":"success","data":[]}, "upstox_profile_rejected_expiry_access_unverified"),
+            (403,200,{"status":"success","data":["2026-02-30"]}, "upstox_profile_rejected_expiry_access_unverified"),
+            (403,200,{"status":"success","data":["2026-11-24"]}, "upstox_profile_rejected_expiry_list_available"),
+        )
+
+        def reply(status,data):
+            obj=Mock(status_code=status)
+            obj.iter_content.return_value=[json.dumps(data).encode()]
+            return nullcontext(obj)
+
+        for profile_status,expiry_status,data,expected in cases:
+            with self.subTest(expected=expected,expiry_status=expiry_status,data=data):
+                workspace=accounts.AccountsMixin()
+                workspace.accounts=Mock()
+                workspace.identity=Mock(transaction=lambda:nullcontext(object()))
+                workspace.broker_key=b"x"*32
+                workspace.principal=Mock(return_value={"uid":uuid4()})
+                with patch("requests.Session") as sf:
+                    session=sf.return_value.__enter__.return_value
+                    session.request.side_effect=[reply(profile_status,{}),reply(expiry_status,data)]
+                    with self.assertRaises(accounts.Denied) as ex:
+                        workspace.enroll_my_broker("local",payload)
+                    self.assertEqual(ex.exception.code,expected)
+                    self.assertNotIn("fixture-secret",str(ex.exception))
+                    self.assertEqual(len(session.request.call_args_list),2)
+                    self.assertEqual(session.request.call_args_list[0].args[:2],
+                                     ("GET","https://api.upstox.com/v2/user/profile"))
+                    expiry_call=session.request.call_args_list[1]
+                    self.assertEqual(expiry_call.args[:2],
+                                     ("GET","https://api.upstox.com/v2/expired-instruments/expiries"))
+                    self.assertEqual(expiry_call.kwargs["params"],{"instrument_key":"NSE_INDEX|Nifty Bank"})
+                    self.assertFalse(expiry_call.kwargs["allow_redirects"])
+                    self.assertFalse(session.trust_env)
+                workspace.accounts.transaction.assert_not_called()
