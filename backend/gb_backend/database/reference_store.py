@@ -70,9 +70,17 @@ def _verify_plan(plan):
         archived=plan['source']==NSE_ARCHIVE_SOURCE
         official=archived or plan['source']=='official_exchange_circular'
         if not official and plan['source']!='reviewed_sqlite_sessions':raise ValueError('unexpected calendar source')
-        first,last=plan["scope"]["first"],plan["scope"]["last"]
+        scope=plan['scope']
+        first,last=scope['first'],scope['last']
         from .reference_plans import scope_days
-        scope_days(first,last)
+        if 'current_session' in scope:
+            if (set(scope)!={'first','last','current_session'} or scope['current_session'] is not True
+                    or plan['source']!='official_exchange_circular' or first!=last
+                    or first!=datetime.now(IST).date().isoformat() or len(rows)!=1
+                    or rows[0].get('segment')!='NSE_EQ'):
+                raise ValueError('invalid current NSE_EQ session scope')
+        else:
+            scope_days(first,last)
         keys=set()
         for row in rows:
             key=(row["segment"],row["trade_day"])
