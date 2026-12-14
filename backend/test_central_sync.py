@@ -1,5 +1,8 @@
 import datetime as dt
 import json
+import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -67,6 +70,37 @@ class Tests(unittest.TestCase):
     def test_storage_stop(self):
         state={}; m.cycle(self.plan(),state,self.path,lambda *a:'low_storage',lambda:100000)
         self.assertEqual(list(state),['universe'])
+    def test_bounded_cycle_caps_child_and_preserves_pending_jobs(self):
+        tick = [100.0]
+        state = {}
+        calls = []
+        def run(args, timeout):
+            calls.append((args[0], timeout))
+            tick[0] += 20 if len(calls) == 1 else timeout
+            return "exited_zero" if len(calls) == 1 else "timeout"
+        jobs = [(name, [name], 3600, limit, None)
+                for name, limit in (("first", 45), ("slow", 1800), ("pending", 10))]
+        m.cycle(jobs, state, self.path, run, clock=lambda: 100_000,
+                deadline=180.0, monotonic=lambda: tick[0])
+        self.assertEqual(calls, [("first", 45), ("slow", 45.0)])
+        self.assertEqual({name: row["status"] for name, row in state.items()},
+                         {"first": "exited_zero", "slow": "timeout"})
+        self.assertEqual(json.loads(self.path.read_text()), state)
+        self.assertFalse(m.source_health(self.home, env={})["coverage_verified"])
+
+    def test_bounded_one_shot_cli_exits_zero_without_entering_loop(self):
+        (self.home / ".central_sync.pause").touch()
+        cmd = [sys.executable, m.__file__]
+        env = {**os.environ, "GB_HOME": str(self.home)}
+        result = subprocess.run(cmd + ["sync", "--max-runtime-seconds", "60"],
+                                env=env, capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.home / "central_sync_state.json").exists())
+        invalid = subprocess.run(cmd + ["loop", "--max-runtime-seconds", "60"],
+                                 env=env, capture_output=True, text=True, timeout=5)
+        self.assertEqual(invalid.returncode, 2, invalid.stderr)
+        self.assertIn("requires sync", invalid.stderr)
+
     def test_real_subprocess(self):
         self.assertEqual(m.guarded(['-c','pass'],self.home,{},0,5,.01),'exited_zero')
         self.assertEqual(m.guarded(['-c','raise SystemExit(2)'],self.home,{},0,5,.01),'failed')

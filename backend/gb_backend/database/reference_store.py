@@ -6,6 +6,7 @@ from sqlalchemy import text
 from .reference_plans import (report,digest,canonical,hash_text,session_row,action_row,action_cursor,universe_row,
     universe_diff,observation_stamp,MAX_ROWS,IST,SEGMENTS)
 from .pg_market import instrument,iso_day
+from .nse_archive_calendar import SOURCE as NSE_ARCHIVE_SOURCE, verify_archive_review
 
 
 def q(c,sql,**params):
@@ -66,7 +67,8 @@ def _verify_plan(plan):
     if type(plan["version"]) is not int or plan["version"]!=1 or not rows:
         raise ValueError("empty or unsupported reference import")
     if kind=="calendar":
-        official=plan['source']=='official_exchange_circular'
+        archived=plan['source']==NSE_ARCHIVE_SOURCE
+        official=archived or plan['source']=='official_exchange_circular'
         if not official and plan['source']!='reviewed_sqlite_sessions':raise ValueError('unexpected calendar source')
         first,last=plan["scope"]["first"],plan["scope"]["last"]
         from .reference_plans import scope_days
@@ -85,6 +87,8 @@ def _verify_plan(plan):
             if official:
                 from .reference_plans import calendar_source_review
                 base['source_review']=calendar_source_review(key[1],row.get('source_review'))
+            if archived:
+                base['archive_review']=verify_archive_review(row)
             if canonical(base)!=canonical(row):raise ValueError('invalid calendar row')
     elif kind=="actions":
         if plan["source"]!="reviewed_sqlite_actions":raise ValueError("unexpected action source")
@@ -346,7 +350,7 @@ def apply_reference(pool,plan,expected,*,check=lambda:None):
             q(c,insert,rows=payload,digest=expected)
             matched=q(c,verify,rows=payload).scalar_one()
             if matched!=len(rows):raise ValueError("reference conflict; entire import rolled back")
-            if kind=='calendar' and plan['source']=='official_exchange_circular':
+            if kind=='calendar' and plan['source'] in ('official_exchange_circular', NSE_ARCHIVE_SOURCE):
                 _write_calendar_sources(c,rows,expected)
     return dict(info,state="imported")
 

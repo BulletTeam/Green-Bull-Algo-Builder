@@ -243,6 +243,8 @@ def main(argv=None):
     p.add_argument('command',choices=['actions','calendar','events','financial'])
     p.add_argument('--file',type=Path); p.add_argument('--source')
     p.add_argument('--bundled-calendar',action='store_true',help='import exact published NSE dates; unlisted dates remain unknown')
+    p.add_argument('--nse-bhavcopy', action='store_true',
+        help='derive exact days from official NSE daily reports and reviewed segment timings')
     p.add_argument('--central',action='store_true',help='publish official source evidence directly to PostgreSQL')
     p.add_argument('--directory',type=Path);p.add_argument('--port',type=int,default=int(os.environ.get('GB_PG_PORT','5433')))
     p.add_argument('--isin',action='append',help='events: exact equity ISIN, repeat up to 25 times')
@@ -250,8 +252,23 @@ def main(argv=None):
     p.add_argument('--to',dest='last',help='financial: last reporting period day')
     p.add_argument('--expected-sha256',help='financial --central: the digest from a read-only preview')
     a=p.parse_args(argv)
-    if a.command!='financial' and any(x is not None for x in (a.first,a.last,a.expected_sha256)):
-        p.error('period and SHA-256 arguments are financial-only')
+    if a.nse_bhavcopy:
+        if (a.command != 'calendar' or not a.file or not a.first or not a.last or
+                a.source or a.bundled_calendar or a.expected_sha256 or a.isin):
+            p.error('calendar --nse-bhavcopy requires a reviewed timing --file and --from/--to')
+        from gb_backend.database.nse_archive_calendar import archive_calendar_plan
+        from gb_backend.database.reference_plans import report
+        plan, outcomes = archive_calendar_plan(read_file(a.file), a.first, a.last)
+        evidence = [dict(segment=row['segment'], trade_day=row['trade_day'],
+                         source_url=row['source_url'], source_review=row['source_review'],
+                         **row['archive_review']) for row in plan['observations']]
+        preview = dict(report(plan), days=outcomes, evidence=evidence,
+                       state='planned' if evidence else 'unavailable')
+        if not a.central or not evidence:
+            print(json.dumps(preview, sort_keys=True))
+            return int(not evidence)
+    elif a.command!='financial' and any(x is not None for x in (a.first,a.last,a.expected_sha256)):
+        p.error('period and SHA-256 arguments require financial or NSE Bhavcopy calendar mode')
     if a.command=='financial':
         if not a.file or not a.isin or not a.first or not a.last or a.source or a.bundled_calendar:
             p.error('financial requires --file, --isin, --from and --to')
@@ -285,7 +302,7 @@ def main(argv=None):
     if a.file is None:p.error('--file or --bundled-calendar required')
     HOME.mkdir(parents=True,exist_ok=True)
     if shutil.disk_usage(HOME).free<5_000_000_000: p.error('storage reserve reached')
-    raw=read_file(a.file) if a.command in ('actions','calendar') else None
+    raw=read_file(a.file) if a.command in ('actions','calendar') and not a.nse_bhavcopy else None
     if a.central:
         from gb_backend.reliability.guardian import ingestion_guard
         from pg_provision import DEFAULT_DIR,credentials
@@ -305,6 +322,9 @@ def main(argv=None):
                 from gb_backend.database.pg_market import apply_plan
                 check()
                 result=dict(apply_plan(pool,plan,a.expected_sha256),statement_coverage=preview['statement_coverage'])
+            elif a.nse_bhavcopy:
+                from gb_backend.database.reference_store import apply_reference
+                result = dict(preview, **apply_reference(pool, plan, preview['sha256'], check=check))
             else:
                 result=load_official_calendar(pool,raw,check=check)
             print(json.dumps(result,sort_keys=True))
@@ -317,4 +337,4 @@ def main(argv=None):
         from gap_recovery import connect
         with closing(connect(HOME/'gb_gaps.db')) as c: print('Reviewed calendar days:',import_sessions(c,raw))
 
-if __name__=='__main__': main()
+if __name__=='__main__': raise SystemExit(main())
