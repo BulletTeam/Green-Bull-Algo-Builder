@@ -206,3 +206,62 @@ class BrokerSelfEnrollmentTests(unittest.TestCase):
         with patch.object(accounts,"_prove_broker_owner",return_value=True):
             with self.assertRaises(accounts.Denied):workspace.enroll_my_broker("local",payload)
         workspace.accounts.transaction.assert_not_called()
+
+
+    def test_upstox_enrollment_classifies_profile_failure_without_saving(self):
+        from contextlib import nullcontext
+        from uuid import uuid4
+        from gb_backend.workspace import accounts
+
+        payload={"provider":"upstox","subject":"OWNER01","access_token":"fixture-secret",
+                 "totp_secret":"","mobile":"","mpin":""}
+        fixtures=(
+            (401,{}, "upstox_verification_authorization_rejected"),
+            (403,{}, "upstox_verification_authorization_rejected"),
+            (429,{}, "rate_limited"),
+            (502,{}, "upstox_verification_provider_unavailable"),
+            (200,{"status":"failure","message":"never echo fixture-secret"}, "upstox_verification_provider_unavailable"),
+            (200,{"status":"success","data":{"user_id":"OTHER01","is_active":True,
+                                           "broker":"UPSTOX"}}, "upstox_verification_identity_unmatched"),
+            (200,{"status":"success","data":{"user_id":"OWNER01","is_active":False,
+                                           "broker":"UPSTOX"}}, "upstox_verification_identity_unmatched"),
+        )
+        for status,data,expected in fixtures:
+            with self.subTest(status=status,expected=expected):
+                workspace=accounts.AccountsMixin()
+                workspace.accounts=Mock()
+                workspace.identity=Mock(transaction=lambda:nullcontext(object()))
+                workspace.broker_key=b"x"*32
+                workspace.principal=Mock(return_value={"uid":uuid4()})
+                with patch("requests.Session") as session_factory:
+                    session=session_factory.return_value.__enter__.return_value
+                    response=session.request.return_value.__enter__.return_value
+                    response.status_code=status
+                    response.iter_content.return_value=[json.dumps(data).encode()]
+                    with self.assertRaises(accounts.Denied) as ex:
+                        workspace.enroll_my_broker("local",payload)
+                    self.assertEqual(ex.exception.code,expected)
+                    self.assertNotIn("fixture-secret",str(ex.exception))
+                    session.request.assert_called_once()
+                    self.assertEqual(session.request.call_args.args[:2],
+                                     ("GET","https://api.upstox.com/v2/user/profile"))
+                    self.assertFalse(session.request.call_args.kwargs["allow_redirects"])
+                workspace.accounts.transaction.assert_not_called()
+
+    def test_upstox_enrollment_rejects_bad_token_locally_without_saving(self):
+        from contextlib import nullcontext
+        from uuid import uuid4
+        from gb_backend.workspace import accounts
+
+        workspace=accounts.AccountsMixin()
+        workspace.accounts=Mock()
+        workspace.identity=Mock(transaction=lambda:nullcontext(object()))
+        workspace.broker_key=b"x"*32
+        workspace.principal=Mock(return_value={"uid":uuid4()})
+        payload={"provider":"upstox","subject":"OWNER01","access_token":"Bearer fixture-secret",
+                 "totp_secret":"","mobile":"","mpin":""}
+        with patch("requests.Session") as session_factory, self.assertRaises(accounts.Denied) as ex:
+            workspace.enroll_my_broker("local",payload)
+        self.assertEqual(ex.exception.code,"upstox_verification_token_format_invalid")
+        session_factory.assert_not_called()
+        workspace.accounts.transaction.assert_not_called()
