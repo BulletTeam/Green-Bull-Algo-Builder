@@ -224,11 +224,65 @@ class Tests(unittest.TestCase):
                             checkout(conn,None,None)
                         conn.rollback.assert_called_once()
                         conn.commit.assert_not_called()
-                for kwargs in ({'revision': 'wrong'}, {'row': identity[:3] + ('leaked',) + identity[4:]}, {'roles': []}):
+                for kwargs in ({'row': identity[:3] + ('leaked',) + identity[4:]}, {'roles': []}):
                     conn, _ = connection(**kwargs)
                     with self.assertRaises(DisconnectionError):
                         checkout(conn, None, None)
                     conn.rollback.assert_called_once()
+
+    def test_runtime_revision_error_survives_pool_checkout_and_startup(self):
+        from sqlalchemy.event import listens_for
+        from sqlalchemy.pool import QueuePool
+        from unittest.mock import MagicMock
+        from gb_backend.database.pg_identity import PgIdentity
+
+        expected = HEADS["market"]
+        wrong = "market_001"
+        for revisions, observed in (
+            ([(wrong,)], wrong), ([], "<missing>"),
+            ([(wrong,), (expected,)], "<multiple>"),
+            ([("bad\nlog entry",)], "<invalid>"),
+        ):
+            with self.subTest(revisions=revisions):
+                conn = MagicMock()
+                cur = conn.cursor.return_value.__enter__.return_value
+                def query(sql, *args):
+                    if sql.startswith("SELECT current_database(),"):
+                        cur.fetchone.return_value = (
+                            "gb_market", "gb_reader_login", "gb_reader_login", None,
+                            True, True, False, False, False, False, False)
+                    elif "rolname<>current_user" in sql:
+                        cur.fetchall.return_value = [
+                            ("gb_market_reader", False, False, False, False, False, False)]
+                    elif "has_database_privilege" in sql:
+                        cur.fetchone.return_value = (True, True, False, False, False, False, False)
+                    elif "public.alembic_version" in sql:
+                        cur.fetchall.return_value = revisions
+                    else:
+                        self.fail(f"Unexpected fixture query: {sql}")
+                cur.execute.side_effect = query
+                connector = Mock(return_value=conn)
+                pool = QueuePool(connector)
+                # The real pool dispatcher must not retry or mask this error.
+                engine = Mock()
+                engine.connect = pool.connect
+                state = MagicMock()
+                state.identity.service = "identity"
+                state.workspaces.service = "workspace"
+                state.accounts.service = "account"
+                with patch("gb_backend.database.pg_runtime.create_engine", return_value=engine), \
+                     patch("gb_backend.database.pg_runtime.event.listens_for",
+                           side_effect=lambda _engine, name: listens_for(pool, name)):
+                    state.market_reader = RuntimePool("reader", "fixture")
+                    with self.assertRaisesRegex(RuntimeError, "Unexpected runtime schema revision") as caught:
+                        PgIdentity.check_database_ready(state)
+                self.assertEqual(type(caught.exception).__name__, "RuntimeSchemaRevisionError")
+                self.assertEqual(str(caught.exception),
+                    f"Unexpected runtime schema revision: db={observed} expected={expected}")
+                connector.assert_called_once()
+                conn.rollback.assert_called_once()
+                conn.close.assert_called_once()
+                pool.dispose()
 
     def test_runtime_pool_bounds_and_scope(self):
         with patch('gb_backend.database.pg_runtime.create_engine') as engine, patch('gb_backend.database.pg_runtime.event.listens_for'):
