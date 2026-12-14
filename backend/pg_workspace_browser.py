@@ -373,6 +373,11 @@ def _quant_scanner(browser, origin, alice, bob):
         label="Quant Lab native Editor"
         p.locator("#builderName").fill(label)
         p.locator("#builderInstrument").select_option("BN")
+        quick_backtest=p.locator("#quantBuilderBacktest")
+        expect(quick_backtest).to_be_visible()
+        quick_backtest.click()
+        expect(p.locator("#status")).to_contain_text("ড্রাফটটা সেভ করো")
+        expect(p.locator("#builderSavedActions details")).to_have_count(0)
         # The original shell renders the decorative plus as an aria-hidden SVG.
         p.locator("#t-build").get_by_role("button",name="লেগ যোগ করুন (মাল্টি-লেগ বানান)",exact=True).click()
         expect(p.locator("#t-build")).to_contain_text("লেগ 2:")
@@ -383,7 +388,15 @@ def _quant_scanner(browser, origin, alice, bob):
         assert save_strategy.value.request.header_value("x-gb-principal")==alice_uid
         assert not saved_strategy["is_public"] and saved_strategy["instrument"]=="BN"
         expect(p.locator("#status")).to_contain_text("সেভ হয়েছে")
+        with p.expect_response(lambda r:r.url.endswith("/api/workspace/backtest/coverage")) as quick_coverage:
+            quick_backtest.click()
+        assert quick_coverage.value.ok,quick_coverage.value.text()
+        assert quick_coverage.value.request.header_value("x-gb-principal")==alice_uid
+        assert quick_coverage.value.request.post_data_json=={
+            "strategy_id":saved_strategy["strategy_id"],"snapshot_hash":saved_strategy["snapshot_hash"]}
+        expect(p.locator("#builderSavedActions details[open]")).to_be_visible()
         _open_quant_page(p,"Library")
+        expect(quick_backtest).to_be_hidden()
         entry=p.locator("#libraryItems article").filter(has_text=label)
         expect(entry).to_contain_text("Private")
         entry.get_by_role("link",name="Open in Strategy Builder",exact=True).click()
