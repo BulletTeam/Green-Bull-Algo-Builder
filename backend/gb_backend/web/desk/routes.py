@@ -91,6 +91,11 @@ const toastMsg=t=>{status.textContent=t;};
 const actions=document.getElementById('builderSavedActions'),payoffBox=document.getElementById('builderPayoff');
 const node=(tag,t)=>h(tag,{},t);
 let user=null,items=new Map(),busy=false,dirty=false,epoch=0,savedRevision=null;
+function setBuilderBusy(next){
+  busy=next;
+  const backtest=managedBuilder&&document.getElementById('quantBuilderBacktest');
+  if(backtest)backtest.disabled=next;
+}
 const INAME=()=>names[instrument.value];
 const discard=()=>!dirty||confirm('বর্তমান অসম্পূর্ণ ড্রাফট বদলাতে চাও?');
 const clear=()=>{
@@ -153,7 +158,7 @@ async function sendToSecureLibrary(){
   }
   const gen=epoch,owner=user.uid,inst=instrument.value,settings=JSON.parse(JSON.stringify(S));
   if(!confirm('এই ড্রাফটটি '+user.username+'-এর Strategy Library-তে নতুন private revision হিসেবে সেভ হবে।'))return;
-  busy=true;toastMsg('সেভ হচ্ছে…');
+  setBuilderBusy(true);toastMsg('সেভ হচ্ছে…');
   try{
     await check();
     if(gen!==epoch)return;
@@ -168,11 +173,11 @@ async function sendToSecureLibrary(){
     toastMsg('সেভ হয়েছে · '+r.name+'. Library থেকে এই revision-এ Backtest বা Trading খোলো।');
     try{await refreshLibrary(gen);library.value=r.strategy_id;copyLegs.disabled=false;}catch(_){/* Save already confirmed. */}
   }catch(e){toastMsg(e.message);}
-  finally{busy=false;}
+  finally{setBuilderBusy(false);}
 }
 async function loadSavedRevision(row){
   if(!row||!user||busy||!discard())return;
-  const gen=epoch;busy=true;
+  const gen=epoch;setBuilderBusy(true);
   try{
     await check();
     const r=await api('/api/workspace/strategies/export',{strategy_id:row.strategy_id});
@@ -185,7 +190,7 @@ async function loadSavedRevision(row){
     S=draft;dirty=false;renderBuild();showSavedActions(r);
     toastMsg('Library revision লোড হয়েছে। এডিট করলে আসলটা বদলাবে না।');
   }catch(e){toastMsg(e.message);}
-  finally{busy=false;}
+  finally{setBuilderBusy(false);}
 }
 // Each original case owns its rule clock and leg set. Never append a source
 // leg to an existing case: that would replace its entry/exit semantics.
@@ -230,7 +235,7 @@ async function importLibraryLegs(){
  }
  const gen=epoch,owner=user.uid,scope=scopeRevision,into=S,inst=instrument.value,
    before=JSON.stringify(S),choice=library.value;
- busy=true;copyLegs.disabled=true;
+ setBuilderBusy(true);copyLegs.disabled=true;
  const current=()=>gen===epoch&&owner===user?.uid&&scope===scopeRevision&&
    !editor.hidden&&(!managedBuilder||gbChatPage==='quant-builder')&&
    S===into&&inst===instrument.value&&choice===library.value&&JSON.stringify(S)===before;
@@ -247,7 +252,7 @@ async function importLibraryLegs(){
   S=next;markDraftChanged();renderBuild();
   toastMsg(groups.length+'টি পৃথক rule group যোগ হয়েছে। আগের লেগ, ড্রাফটের সাধারণ সেটিং ও Library revision বদলায়নি।');
  }catch(e){if(current())toastMsg(e.message);}
- finally{busy=false;copyLegs.disabled=!items.size||!library.value||editor.hidden;}
+ finally{setBuilderBusy(false);copyLegs.disabled=!items.size||!library.value||editor.hidden;}
 }
 copyLegs.onclick=importLibraryLegs;
 
