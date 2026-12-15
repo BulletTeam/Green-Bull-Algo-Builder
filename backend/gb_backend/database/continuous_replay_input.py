@@ -37,6 +37,7 @@ class Session:
     day: date
     spot_spans: tuple
     option_spans: tuple  # (series_id, exact contract-session spans)
+    reviewed_spot_only: bool = False  # caller has independently checked strategy/IV eligibility
 
 
 @dataclass(frozen=True)
@@ -69,7 +70,7 @@ def _plan(engine, first, last, sessions, contracts):
     _anniversary_day = 28 if first.month == 2 and first.day == 29 else first.day
     if first.year > 9994 or last >= first.replace(year=first.year+5,day=_anniversary_day):
         raise ReplayInputError("replay window exceeds five calendar years")
-    if type(contracts) is not tuple or not 1 <= len(contracts) <= MAX_CONTRACTS:
+    if type(contracts) is not tuple or len(contracts) > MAX_CONTRACTS:
         raise ReplayInputError("invalid contract inventory or budget")
     info, lots, keys = {}, {}, set()
     for c in contracts:
@@ -93,15 +94,18 @@ def _plan(engine, first, last, sessions, contracts):
         raise ReplayInputError("reviewed calendar must cover the whole replay window")
     for i, s in enumerate(sessions):
         day = first+timedelta(days=i)
-        if type(s) is not Session or s.day != day or type(s.option_spans) is not tuple:
+        if (type(s) is not Session or s.day != day or type(s.option_spans) is not tuple
+                or type(s.reviewed_spot_only) is not bool):
             raise ReplayInputError(f"{day}: missing reviewed session")
         n = _count(day,s.spot_spans)
         if not n:
-            if s.option_spans:
+            if s.option_spans or s.reviewed_spot_only:
                 raise ReplayInputError(f"{day}: closed session has options")
             continue
-        if not s.option_spans:
+        if not s.option_spans and not s.reviewed_spot_only:
             raise ReplayInputError(f"{day}: no exact strategy contracts")
+        if s.option_spans and s.reviewed_spot_only:
+            raise ReplayInputError(f"{day}: conflicting spot-only session attestation")
         spot_count += n
         open_days += 1
         seen = set()
