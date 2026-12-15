@@ -9,7 +9,7 @@ from uuid import uuid4
 import os
 
 from auto_private_upstox_equity import choose_day, decision, protected, read_cursor, read_progress, store_cursor
-from private_upstox_equity import acquire
+from private_upstox_equity import acquire, planned_missing
 
 
 class AutomaticDailyFixtures(TestCase):
@@ -19,7 +19,7 @@ class AutomaticDailyFixtures(TestCase):
         identity=Mock()
         principal,workspace=Mock(),Mock()
         principal.execute.return_value.scalar_one_or_none.return_value="owner"
-        workspace.execute.return_value.scalar_one.return_value=True
+        workspace.execute.return_value.scalars.return_value=["INE848E01016"]
         identity.identity.transaction.return_value=nullcontext(principal)
         identity.workspaces.workspace.return_value=nullcontext(workspace)
         transport,session=Mock(),Mock()
@@ -29,14 +29,14 @@ class AutomaticDailyFixtures(TestCase):
              patch("private_upstox_equity.reviewed_equities",return_value=[card]):
             report=acquire(identity,owner,day,day,day,Mock(),today=today,missing_only=True,
                            pinned_account=account,transport=transport,session_factory=session)
-        self.assertEqual(report["state"],"batch_finished")
+        self.assertEqual(report["state"],"sweep_finished")
         self.assertEqual(report["stored_rows"],0)
         self.assertFalse(report["coverage_verified"])
         transport.assert_not_called()
         session.assert_not_called()
         query,bind=workspace.execute.call_args.args
         self.assertIn("gb_private.upstox_equity_daily",str(query))
-        self.assertEqual(bind,dict(u=owner,a=account,i=card.isin,d=day))
+        self.assertEqual(bind,dict(u=owner,a=account,keys=[card.isin],d=day))
 
     def test_exact_single_day_acquisition_and_no_false_coverage(self):
         today,day=date(2026,12,16),date(2026,12,15)
@@ -45,6 +45,7 @@ class AutomaticDailyFixtures(TestCase):
         principal,workspace=Mock(),Mock()
         principal.execute.return_value.scalar_one_or_none.return_value="owner"
         workspace.execute.return_value.scalar_one.return_value=False
+        workspace.execute.return_value.scalars.return_value=[]
         identity.identity.transaction.return_value=nullcontext(principal)
         identity.workspaces.workspace.return_value=nullcontext(workspace)
         transport=Mock(side_effect=[(200,{"data":{"user_id":"subject","is_active":True}}),
@@ -74,7 +75,9 @@ class AutomaticDailyFixtures(TestCase):
                 self.assertEqual(read_cursor(fd,owner,uuid4(),day,day),"")
             finally:os.close(fd)
         self.assertEqual(decision(marker,{"state":"upstox_token_rejected"}),(marker,"upstox_token_rejected"))
-        self.assertEqual(decision(marker,{"state":"universe_unavailable"}),("","sweep_finished"))
+        self.assertEqual(decision(marker,{"state":"universe_unavailable"}),(marker,"universe_unavailable"))
+        self.assertEqual(decision(marker,{"state":"deferred_retry"}),("","deferred_retry"))
+        self.assertEqual(decision(marker,{"state":"deferred_retry"},retried=True),("","sweep_finished_deferred"))
 
     def test_day_boundary_does_not_drop_unfinished_prior_day(self):
         today=date(2026,12,17)
@@ -94,3 +97,16 @@ class AutomaticDailyFixtures(TestCase):
         self.assertEqual(choose_day(today,None,progress,lambda d:"open" if d in (middle,new) else "closed"),(middle,"selected"))
         self.assertEqual(choose_day(today,None,progress,lambda d:"open" if d==new else "unknown"),
                          (None,"reviewed_scope_unavailable"))
+
+    def test_2631_present_never_consume_48_slots_before_missing_tail(self):
+        owner,account=uuid4(),uuid4()
+        day=date(2026,12,15)
+        pool,conn=Mock(),Mock()
+        pool.workspace.return_value=nullcontext(conn)
+        cards=[SimpleNamespace(isin=f"IN{i:09d}0",listed_on=None) for i in range(2648)]
+        conn.execute.return_value.scalars.return_value=[c.isin for c in cards[:2631]]
+        with patch("private_upstox_equity.selected_account",return_value="pin"):
+            due,missing,skipped=planned_missing(pool,owner,account,"pin",cards,day,"",48)
+        self.assertEqual((due,missing,skipped),(cards[2631:],17,2631))
+        conn.execute.assert_called_once()
+        self.assertIn("gb_private.upstox_equity_daily",str(conn.execute.call_args.args[0]))
