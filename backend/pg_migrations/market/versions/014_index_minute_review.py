@@ -44,7 +44,18 @@ def upgrade():
         FROM gb_market.index_minute_bars b
         WHERE NOT EXISTS (SELECT 1 FROM gb_market.index_minute_review_exclusions x
             WHERE (x.instrument,x.source,x.minute)=(b.instrument,b.source,b.minute))""")
-    op.execute("REVOKE ALL ON gb_market.index_minute_review_batches,gb_market.index_minute_review_exclusions,gb_market.index_minute_canonical FROM PUBLIC")
+    # Keep native owner-only defaults; a redundant revoke on the private
+    # tables creates a non-NULL ACL which pg_dump normalizes on restore.
+    op.execute("""DO $$
+        BEGIN
+            IF EXISTS (SELECT 1 FROM pg_class WHERE oid IN (
+                'gb_market.index_minute_review_batches'::regclass,
+                'gb_market.index_minute_review_exclusions'::regclass)
+                AND relacl IS NOT NULL) THEN
+                RAISE EXCEPTION 'Archive review tables require owner-only default privileges';
+            END IF;
+        END $$""")
+    op.execute("REVOKE ALL ON gb_market.index_minute_canonical FROM PUBLIC")
     op.execute("GRANT SELECT ON gb_market.index_minute_canonical TO gb_market_reader,gb_market_ingest")
 
 
