@@ -173,6 +173,7 @@ class TradingMixin:
         """Only days within the exact saved revision's verified archive window."""
         from ..strategy.revision_review import owned_revision
         from ..database.builder_history import run_saved_backtest,saved_backtest_availability
+        from ..database.private_upstox_backtest import route,load_batches
         keys={"strategy_id","snapshot_hash"}
         required=keys if coverage_only else keys|{"days","coverage_token"}
         if (not isinstance(b,dict) or not required<=set(b)<=required|{"archive_end"} or
@@ -183,9 +184,13 @@ class TradingMixin:
             raise ValueError("invalid saved backtest duration")
         with self.workspace(token) as (c,owner):
             saved=owned_revision(c,owner,b["strategy_id"],b["snapshot_hash"])
+            binding=route(c,owner)
         if self.market_reader is None:raise Denied("market_service_unavailable")
         archive_scope={"archive_end":b["archive_end"]} if "archive_end" in b else {}
-        coverage=saved_backtest_availability(self.market_reader,saved,**archive_scope)
+        private={}
+        if binding is not None:
+            private["private_archive"]=lambda *args:load_batches(lambda:self.workspace(token),owner,binding,*args)
+        coverage=saved_backtest_availability(self.market_reader,saved,**archive_scope,**private)
         if coverage_only:
             result=coverage
         else:
@@ -194,10 +199,11 @@ class TradingMixin:
             if b["coverage_token"]!=coverage["coverage_token"]:raise Denied("archive_coverage_changed")
             scope=dict(instrument=saved["instrument"],first=coverage["covered_dates"][b["days"]-1],
                        last=coverage["through_date"])
-            result=run_saved_backtest(self.market_reader,saved,scope)
+            result=run_saved_backtest(self.market_reader,saved,scope,**private)
         with self.workspace(token) as (c,principal):
             if principal!=owner:raise Denied("not_found")
             owned_revision(c,owner,b["strategy_id"],b["snapshot_hash"])
+            if route(c,owner)!=binding:raise Denied("archive_coverage_changed")
         return result
 
     def preview_saved_strategy_payoff(self,token,b):
