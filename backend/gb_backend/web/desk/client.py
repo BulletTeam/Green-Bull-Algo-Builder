@@ -3,6 +3,58 @@ from desk_instrument_view import INSTRUMENT_JS
 from desk_gb_ai import AI_JS
 from . import research, quick_nav, market_inspector_view, derivative_archive_view
 BACKTEST_JS=r"""
+function paintSavedBacktest(r,s,output,identity,panel){
+   const d=r.dataset,spot=d.scope?.spot_source,options=d.scope?.option_archive;
+   const labels={upstox_spot:'Upstox stored index',legacy_gb_spot:'Legacy GB stored index',upstox_option:'Upstox exact archived options'};
+   if(r.backtest_performed===false&&r.result===null){
+    const reasons={reviewed_calendar_unavailable:'Reviewed exchange calendar unavailable',unsupported_or_conflicting_session:'Session is unsupported or calendars conflict',
+     missing_archived_spot_minutes:'Archived index minutes missing',missing_exact_archived_options:'Exact archived options missing',
+     same_day_archive_publication_unverified:'Today’s completed archive publication is not verified',
+     missing_strategy_expiry_archive:'No verified archived options for this strategy’s expiry on this date'};
+    output.replaceChildren(node('h4','Backtest চালানো যায়নি'));
+    const blocked={completed_dates_required:'শুধু শেষ হওয়া দিনের ডেটায় Backtest চলে।',
+     backtest_dates_reversed:'শুরুর তারিখ শেষের তারিখের পরে হতে পারে না।',
+     no_stored_backtest_range:'এই তারিখ বা স্ট্র্যাটেজির জন্য আর্কাইভে ডেটা পাওয়া যায়নি।',
+     whole_backtest_range_exceeds_engine_limit:'পুরো তারিখসীমা বর্তমান Backtest ইঞ্জিনের সীমার বাইরে। কোনো ছোট অংশ চালিয়ে পূর্ণ ফল দেখানো হয়নি।'};
+    if(r.normal_dates&&d.scope?.first&&d.scope?.last)output.append(node('p',d.scope.first+' → '+d.scope.last));
+    if(blocked[d.state]){output.append(node('p',blocked[d.state]));return;}
+    if(spot)output.append(node('p','Stored spot checked: '+(labels[spot]||spot)));
+    for(const gap of d.gaps||[])output.append(node('p',gap.date+' · '+(reasons[gap.reason]||'Required historical evidence unavailable')+
+     (gap.missing_minutes?(' · '+gap.missing_minutes+' minutes') : '')));
+    if(d.state==='no_reviewed_open_sessions')output.append(node('p','No reviewed open sessions in these dates.'));
+    if(d.engine_skips)output.append(node('p','The selected strategy required unavailable archive inputs: '+JSON.stringify(d.engine_skips)));
+    if(!d.gaps?.length&&!d.engine_skips&&d.state!=='no_reviewed_open_sessions')output.append(node('p','No verified historical data could be selected for this window.'));
+    return;
+   }
+   if(r.backtest_performed!==true||!r.result||!Array.isArray(r.result.trades))throw Error('Invalid historical result scope');
+   if(panel?.open&&typeof gbAcceptVisibleBacktest==='function')gbAcceptVisibleBacktest(identity,r,panel);
+   const a=r.result.stats?.all||{},meta=r.result.meta||{};
+   const shown=v=>v==null?'Unavailable':String(v);
+   output.replaceChildren(node('h4','Historical simulation · not a live certification'),
+    node('p','Stored sources: '+(labels[spot]||'Unavailable')+' · '+(labels[options]||'Unavailable')),
+    node('p','Revision '+s.snapshot_hash.slice(0,12)+' · Spot rows '+shown(d.spot_rows)+' · Option rows '+shown(d.option_rows)),
+    node('p','Trades '+shown(a.n)+' · Net ₹'+shown(a.net)+' · Win % '+shown(a.win)+' · Drawdown ₹'+shown(a.dd)),
+    node('p','Observed sessions '+shown(meta.days)+' · Coverage not certified · No real orders authorized.'));
+   if(r.normal_dates)output.append(node('p',d.scope.first+' → '+d.scope.last));
+   if(meta.skipped&&Object.keys(meta.skipped).length)output.append(node('p','Skipped observations: '+JSON.stringify(meta.skipped)));
+   const tradeHost=node('div',''),pager=node('div','');let offset=0;
+   const paint=()=>{
+    tradeHost.replaceChildren();pager.replaceChildren();
+    const rows=r.result.trades.slice(offset,offset+25);
+    if(!rows.length){tradeHost.append(node('p','No simulated trades in this window.'));return;}
+    labTable(tradeHost,['Date','Entry','Exit','Contract','Qty','Net ₹','Liquidity'],rows.map(t=>[
+      shown(t.date),shown(t.in),shown(t.out),shown(t.side),shown(t.qty),shown(t.net),
+      t.basket?'Per-leg evidence':shown(t.liquidity?.state)]));
+    for(const t of rows){if(!t.basket||!Array.isArray(t.legs))continue;
+     const legs=node('details','');legs.append(node('summary','Basket '+shown(t.date)+' '+shown(t.in)));
+     labTable(legs,['Leg','Strike','Expiry','Entry','Exit','Qty','Liquidity'],t.legs.map(k=>[
+       [k.act,k.opt].join(' '),shown(k.strike),shown(k.expiry),shown(k.entry),shown(k.exit),shown(k.qty),shown(k.liquidity?.state)]));tradeHost.append(legs);}
+    pager.append(node('span',(offset+1)+'–'+(offset+rows.length)+' / '+r.result.trades.length));
+    for(const [label,delta] of [['Previous trades',-25],['Next trades',25]]){const btn=node('button',label);btn.type='button';btn.disabled=offset+delta<0||offset+delta>=r.result.trades.length;btn.onclick=()=>{offset+=delta;paint();};pager.append(btn);}
+   };
+   paint();output.append(tradeHost,pager);
+   for(const note of r.limitations||[])output.append(node('p',String(note)));
+}
 function savedBacktestPanel(s,row){
  const panel=node('details','');panel.append(node('summary','Backtest saved revision'));
  const form=node('form',''),output=node('div','');output.setAttribute('role','status');
@@ -70,49 +122,7 @@ function savedBacktestPanel(s,row){
    if(gen!==epoch||!attached())return;
    if(r.strategy_id!==s.strategy_id||r.snapshot_hash!==s.snapshot_hash||r.instrument!==s.instrument||
       r.archive_source!==planned.archive_source||r.execution_eligible!==false||r.live_orders_enabled!==false||!r.dataset)throw Error('Invalid historical result scope');
-   const d=r.dataset,spot=d.scope?.spot_source,options=d.scope?.option_archive;
-   const labels={upstox_spot:'Upstox stored index',legacy_gb_spot:'Legacy GB stored index',upstox_option:'Upstox exact archived options'};
-   if(r.backtest_performed===false&&r.result===null){
-    const reasons={reviewed_calendar_unavailable:'Reviewed exchange calendar unavailable',unsupported_or_conflicting_session:'Session is unsupported or calendars conflict',
-     missing_archived_spot_minutes:'Archived index minutes missing',missing_exact_archived_options:'Exact archived options missing',
-     same_day_archive_publication_unverified:'Today’s completed archive publication is not verified',
-     missing_strategy_expiry_archive:'No verified archived options for this strategy’s expiry on this date'};
-    output.replaceChildren(node('h4','Backtest not run: archived inputs unavailable'));
-    if(spot)output.append(node('p','Stored spot checked: '+(labels[spot]||spot)));
-    for(const gap of d.gaps||[])output.append(node('p',gap.date+' · '+(reasons[gap.reason]||'Required historical evidence unavailable')+
-     (gap.missing_minutes?(' · '+gap.missing_minutes+' minutes') : '')));
-    if(d.state==='no_reviewed_open_sessions')output.append(node('p','No reviewed open sessions in these dates.'));
-    if(d.engine_skips)output.append(node('p','The selected strategy required unavailable archive inputs: '+JSON.stringify(d.engine_skips)));
-    if(!d.gaps?.length&&!d.engine_skips&&d.state!=='no_reviewed_open_sessions')output.append(node('p','No verified historical data could be selected for this window.'));
-    return;
-   }
-   if(r.backtest_performed!==true||!r.result||!Array.isArray(r.result.trades))throw Error('Invalid historical result scope');
-   if(panel.open&&typeof gbAcceptVisibleBacktest==='function')gbAcceptVisibleBacktest(identity,r,panel);
-   const a=r.result.stats?.all||{},meta=r.result.meta||{};
-   const shown=v=>v==null?'Unavailable':String(v);
-   output.replaceChildren(node('h4','Historical simulation · not a live certification'),
-    node('p','Stored sources: '+(labels[spot]||'Unavailable')+' · '+(labels[options]||'Unavailable')),
-    node('p','Revision '+s.snapshot_hash.slice(0,12)+' · Spot rows '+shown(d.spot_rows)+' · Option rows '+shown(d.option_rows)),
-    node('p','Trades '+shown(a.n)+' · Net ₹'+shown(a.net)+' · Win % '+shown(a.win)+' · Drawdown ₹'+shown(a.dd)),
-    node('p','Observed sessions '+shown(meta.days)+' · Coverage not certified · No real orders authorized.'));
-   if(meta.skipped&&Object.keys(meta.skipped).length)output.append(node('p','Skipped observations: '+JSON.stringify(meta.skipped)));
-   const tradeHost=node('div',''),pager=node('div','');let offset=0;
-   const paint=()=>{
-    tradeHost.replaceChildren();pager.replaceChildren();
-    const rows=r.result.trades.slice(offset,offset+25);
-    if(!rows.length){tradeHost.append(node('p','No simulated trades in this window.'));return;}
-    labTable(tradeHost,['Date','Entry','Exit','Contract','Qty','Net ₹','Liquidity'],rows.map(t=>[
-      shown(t.date),shown(t.in),shown(t.out),shown(t.side),shown(t.qty),shown(t.net),
-      t.basket?'Per-leg evidence':shown(t.liquidity?.state)]));
-    for(const t of rows){if(!t.basket||!Array.isArray(t.legs))continue;
-     const legs=node('details','');legs.append(node('summary','Basket '+shown(t.date)+' '+shown(t.in)));
-     labTable(legs,['Leg','Strike','Expiry','Entry','Exit','Qty','Liquidity'],t.legs.map(k=>[
-       [k.act,k.opt].join(' '),shown(k.strike),shown(k.expiry),shown(k.entry),shown(k.exit),shown(k.qty),shown(k.liquidity?.state)]));tradeHost.append(legs);}
-    pager.append(node('span',(offset+1)+'–'+(offset+rows.length)+' / '+r.result.trades.length));
-    for(const [label,delta] of [['Previous trades',-25],['Next trades',25]]){const btn=node('button',label);btn.type='button';btn.disabled=offset+delta<0||offset+delta>=r.result.trades.length;btn.onclick=()=>{offset+=delta;paint();};pager.append(btn);}
-   };
-   paint();output.append(tradeHost,pager);
-   for(const note of r.limitations||[])output.append(node('p',String(note)));
+   paintSavedBacktest(r,s,output,identity,panel);
   }catch(error){if(gen===epoch&&attached()){
    output.textContent='Backtest unavailable: '+error.message;
    if(['archive_coverage_changed','backtest_duration_exceeds_archive','archive_coverage_unavailable'].includes(error.message))await check();

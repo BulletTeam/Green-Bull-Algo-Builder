@@ -613,6 +613,72 @@ def preview_saved_payoff(pool,saved,day,expiry,case_index,*,today=None):
         engine.RUN_LOCK.release()
 
 
+def run_builder_normal_backtest(pool, saved, start, end, *, today=None):
+    """Run explicit dates or the whole stored interval, never a trailing slice."""
+    from copy import deepcopy
+    today=today or datetime.now(IST).date()
+    def parse(value):
+        if type(value) is not str:
+            raise ValueError("invalid backtest date")
+        if not value:
+            return None
+        day=date.fromisoformat(value)
+        if day.isoformat()!=value or day<date(2000,1,1):
+            raise ValueError("invalid backtest date")
+        return day
+    first,last=parse(start),parse(end)
+    selection=dict(first=start,last=end)
+    scope=dict(instrument=saved["instrument"],first=start or None,last=end or None)
+    def unavailable(state):
+        return dict(_saved_result(saved,dict(scope=scope,state=state,gaps=[],
+                    spot_rows=0,option_rows=0)),normal_dates=selection)
+    if (first is not None and first>=today) or (last is not None and last>=today):
+        return unavailable("completed_dates_required")
+    if first is not None and last is not None and first>last:
+        return unavailable("backtest_dates_reversed")
+    if pool.service!="reader":raise ValueError("market reader required")
+    if first is None or last is None:
+        rights={leg.get("opt",case.get("opt","CE"))
+                for case in saved["settings"]["cases"] if case.get("on",True)
+                for leg in case.get("legs") or (case,)}
+        if not rights or not rights.issubset({"CE","PE"}):
+            return unavailable("no_stored_backtest_range")
+        with pool.transaction() as c:
+            c.exec_driver_sql("SET LOCAL statement_timeout = '2500ms'")
+            rows=q(c,"""SELECT s.option_type, min(lo.trade_day) AS first,
+                              max(hi.trade_day) AS last
+                FROM gb_market.derivative_series s
+                CROSS JOIN LATERAL (
+                    SELECT b.trade_day FROM gb_market.derivative_observations b
+                    WHERE b.series_id=s.series_id AND b.trade_day>=:low AND b.trade_day<=:high
+                    ORDER BY b.trade_day ASC LIMIT 1
+                ) lo
+                CROSS JOIN LATERAL (
+                    SELECT b.trade_day FROM gb_market.derivative_observations b
+                    WHERE b.series_id=s.series_id AND b.trade_day>=:low AND b.trade_day<=:high
+                    ORDER BY b.trade_day DESC LIMIT 1
+                ) hi
+                WHERE s.archive='upstox_option' AND s.identity_kind='expired_option'
+                  AND s.underlying=:instrument AND s.interval_minutes=1
+                  AND s.option_type=ANY(CAST(:rights AS text[]))
+                GROUP BY s.option_type""",low=first or date(2000,1,1),
+                high=last or today-timedelta(days=1),instrument=saved["instrument"],
+                rights=sorted(rights)).mappings().all()
+        if {row["option_type"] for row in rows}!=rights:
+            return unavailable("no_stored_backtest_range")
+        first=first or max(row["first"] for row in rows)
+        last=last or min(row["last"] for row in rows)
+        if first>last:return unavailable("no_stored_backtest_range")
+    scope.update(first=first.isoformat(),last=last.isoformat())
+    if (last-first).days>=MAX_DAYS:
+        return unavailable("whole_backtest_range_exceeds_engine_limit")
+    # Only the run period may be overridden; the strategy and owner revision
+    # are pinned by the caller, and nothing is written back to the Library.
+    replay=deepcopy(saved)
+    replay["settings"]["general"].update({"from":scope["first"],"to":scope["last"]})
+    return dict(run_saved_backtest(pool,replay,scope,today=today),normal_dates=selection)
+
+
 def run_saved_backtest(pool, saved, scope, *, today=None, private_archive=None):
     """Run the actual Builder engine against an exact, bounded central dataset.
 
@@ -679,7 +745,7 @@ def run_saved_backtest(pool, saved, scope, *, today=None, private_archive=None):
                 k=bisect_left(expiries,d+settings["min_dte"])
                 if k<len(expiries) and expiries[k]==d and settings["skip_expiry_day"]:continue
                 if (k>=len(expiries) or expiries[k]-d>settings["max_dte"]
-                        or (expiries[k],day) not in expiry_dates):
+                        or (expiries[k],date.fromisoformat(day)) not in expiry_dates):
                     expiry_gaps.append(dict(date=day,reason="missing_strategy_expiry_archive"))
             if expiry_gaps:
                 return _saved_result(saved,dict(receipt,state="history_unavailable",gaps=expiry_gaps))

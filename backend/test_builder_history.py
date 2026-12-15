@@ -263,6 +263,23 @@ class SavedBacktestTests(unittest.TestCase):
         self.assertEqual(gb.SRC_CACHE.keys(),old_src.keys())
         self.assertEqual(gb.ADV_CACHE.keys(),old_adv.keys())
 
+    def test_normal_settings_exact_date_runs_real_engine_without_changing_revision(self):
+        from types import SimpleNamespace
+        self.saved["settings"]["general"]["from"]="2026-11-27"
+        for row in self.raw["options"]:
+            row["trade_day"]=date.fromisoformat(FIRST)
+        self.receipt["reviewed_open_dates"]=[FIRST]
+        with self.patch.object(h,"_automatic_history",return_value=(self.raw,self.receipt)) as archive:
+            result=h.run_builder_normal_backtest(SimpleNamespace(service="reader"),
+                self.saved,FIRST,FIRST,today=TODAY)
+        self.assertTrue(result["backtest_performed"])
+        self.assertEqual(result["normal_dates"],{"first":FIRST,"last":FIRST})
+        self.assertTrue(result["result"]["trades"])
+        self.assertEqual({trade["date"] for trade in result["result"]["trades"]},{FIRST})
+        self.assertFalse(result["live_orders_enabled"])
+        self.assertEqual(archive.call_args.args[1],dict(instrument="N50",first=FIRST,last=FIRST))
+        self.assertEqual(self.saved["settings"]["general"]["from"],"2026-11-27")
+
     def test_saved_payoff_uses_exact_historical_bar_and_no_execution(self):
         before=gb.BASE_TF
         with self.patch.object(h,"_automatic_history",return_value=(self.raw,self.receipt)):

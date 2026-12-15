@@ -10,49 +10,57 @@ from gb_backend.web.desk.research import INSTRUMENT_ANALYSIS_HTML, SCAN_HTML, SC
 
 
 class QuantLabHomeShellTests(unittest.TestCase):
-    def test_classic_builder_backtest_opens_saved_form_without_running_or_reauthenticating(self):
+    def test_builder_backtest_reads_normal_dates_and_does_not_open_a_form(self):
         doc,_=quant_lab_preview_document()
-        self.assertIn('id="quantBuilderBacktest" aria-controls="builderSavedActions" aria-expanded="false">▶ Backtest',doc)
-        self.assertIn('<div id="t-build"></div><div id="builderPayoff"></div><div id="builderSavedActions" hidden>',doc)
+        self.assertIn('id="quantBuilderBacktest" aria-controls="builderSavedActions">▶ Backtest',doc)
+        self.assertIn('if(!managedBuilder){actions.append(savedBacktestPanel(r,actions));actions.hidden=false;}',doc)
         self.assertIn('const me=managedBuilder?managedViewer:await identity()',doc)
-        self.assertIn('managedViewer=null;++scopeRevision',doc)
-        start=doc.index("quickBacktest.onclick=()=>{")
-        end=doc.index("let resultRevision",start)
-        handler=doc[start:end]
-        busy_start=doc.index("function setBuilderBusy(next){")
-        busy_end=doc.index("const INAME=",busy_start)
-        busy_state=doc[busy_start:busy_end]
-        self.assertNotIn("api(",handler)
-        if shutil.which("node"):
-            fixture="""
+        if not shutil.which("node"):
+            return
+        handler=doc.split("const quickBacktest=",1)[1].split("let resultRevision",1)[0]
+        draft_key=doc[doc.index('function backtestDraftKey(){'):doc.index('function clearBuilderBacktestOutput(){')]
+        fixture=r'''
 const assert=require('node:assert/strict');
-const managedBuilder=true, quickBacktest={disabled:false,setAttribute(k,v){this[k]=v}}, editor={hidden:false};
-const label={focus(){focused++}}, actions={hidden:true,querySelector:()=>panel};
-const user={uid:'owner-a'}, builderScope='owner-a';
-let focused=0, scrolled=0, busy=false, dirty=true, savedRevision=null, gbChatPage='quant-builder', notice='';
-const document={querySelectorAll:()=>[],getElementById:id=>id==='quantBuilderBacktest'?quickBacktest:null};
-const toastMsg=x=>notice=x;
-const syncLegCopy=()=>{};
-const panel={open:false,querySelector:()=>label,scrollIntoView:()=>scrolled++};
-"""
-            checks="""
-quickBacktest.onclick();
-assert.equal(panel.open,false);assert.equal(focused,1);assert.match(notice,/সেভ/);
-dirty=false;savedRevision={strategy_id:'saved-id'};
-setBuilderBusy(true);
-assert.equal(quickBacktest.disabled,true);
-quickBacktest.onclick();assert.equal(panel.open,false);
-setBuilderBusy(false);
-assert.equal(quickBacktest.disabled,false);
-quickBacktest.onclick();
-assert.equal(panel.open,true);assert.equal(scrolled,1);assert.equal(actions.hidden,false);
-assert.equal(quickBacktest['aria-expanded'],'true');
-quickBacktest.onclick();assert.equal(panel.open,false);assert.equal(actions.hidden,true);
-assert.equal(quickBacktest['aria-expanded'],'false');
-gbChatPage='res';quickBacktest.onclick();assert.equal(scrolled,1);
-"""
-            checked=subprocess.run(["node"],input=fixture+busy_state+handler+checks,text=True,capture_output=True,timeout=15)
-            self.assertEqual(checked.returncode,0,checked.stderr)
+const button={},editor={hidden:false},label={value:'Saved',focus(){}},instrument={value:'BN'};
+let user={uid:'owner'},builderScope='owner',gbChatPage='quant-builder',busy=false,epoch=1,scopeRevision=0;
+let S={general:{from:'',to:'',lots:1},cases:[{}]},savedRevision=null,savedBacktestDraft=null,notice='',builderBacktestPending=null;
+const document={getElementById:()=>button,querySelectorAll:()=>[]};
+const toastMsg=x=>notice=x,payoffDay=x=>/^\d{4}-\d{2}-\d{2}$/.test(x);
+const actions={children:[],replaceChildren(...rows){this.children=rows},contains(x){return this.children.includes(x)}};
+const node=(tag,text)=>({tag,textContent:text,setAttribute(){},focus(){},scrollIntoView(){}});
+const requests=[],pending=[],painted=[];
+const setBuilderBusy=value=>busy=value;
+const resetBuilderBacktestPending=()=>{builderBacktestPending=null;setBuilderBusy(false);};
+const api=(path,body)=>{requests.push({path,body});return new Promise(resolve=>pending.push(resolve));};
+const paintSavedBacktest=(r,s,o,i,p)=>painted.push([r,s,o,i,p]);
+function receipt(i){
+ const b=requests[i].body;
+ return {...savedRevision,archive_source:'existing_archive',dataset:{},
+  normal_dates:{first:b.normal_from,last:b.normal_to},execution_eligible:false,live_orders_enabled:false};
+}
+'''
+        checks=r'''
+(async()=>{
+ await quickBacktest.onclick();assert.match(notice,/সেভ/);assert.equal(requests.length,0);
+ savedRevision={strategy_id:'x',snapshot_hash:'hash',instrument:'BN'};
+ savedBacktestDraft=backtestDraftKey();
+ const all=quickBacktest.onclick();
+ assert.deepEqual(requests[0],{path:'/api/workspace/backtest/saved',body:{
+  strategy_id:'x',snapshot_hash:'hash',normal_from:'',normal_to:''}});
+ assert.equal(actions.children[0].tag,'div');
+ await quickBacktest.onclick();assert.equal(requests.length,1);
+ pending[0](receipt(0));await all;assert.equal(painted.length,1);
+ S.general.from='2026-11-23';S.general.to='2026-11-23';
+ const dates=quickBacktest.onclick();assert.equal(requests[1].body.normal_from,'2026-11-23');
+ assert.equal(requests[1].body.normal_to,'2026-11-23');
+ S.general.to='2026-11-24';pending[1](receipt(1));await dates;
+ assert.equal(painted.length,1);
+ S.general.lots=2;await quickBacktest.onclick();assert.equal(requests.length,2);
+})().catch(e=>{console.error(e);process.exitCode=1;})
+'''
+        script=fixture+draft_key+'const quickBacktest='+handler+checks
+        checked=subprocess.run(["node"],input=script,text=True,capture_output=True,timeout=15)
+        self.assertEqual(checked.returncode,0,checked.stderr)
 
     def test_uses_original_product_template_and_one_authenticated_data_path(self):
         doc,csp=quant_lab_preview_document()

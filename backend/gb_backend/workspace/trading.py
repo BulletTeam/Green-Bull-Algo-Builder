@@ -172,23 +172,33 @@ class TradingMixin:
     def backtest_saved_strategy(self,token,b,*,coverage_only=False):
         """Only days within the exact saved revision's verified archive window."""
         from ..strategy.revision_review import owned_revision
-        from ..database.builder_history import run_saved_backtest,saved_backtest_availability
+        from ..database.builder_history import run_saved_backtest,saved_backtest_availability,run_builder_normal_backtest
         from ..database.private_upstox_backtest import route,load_batches
         keys={"strategy_id","snapshot_hash"}
         required=keys if coverage_only else keys|{"days","coverage_token"}
-        if (not isinstance(b,dict) or not required<=set(b)<=required|{"archive_end","archive_source"} or
+        direct=(not coverage_only and isinstance(b,dict) and set(b)==keys|{"normal_from","normal_to"})
+        if direct and any(type(b[k]) is not str or len(b[k]) not in (0,10)
+                          for k in ("normal_from","normal_to")):
+            raise ValueError("invalid backtest dates")
+        if not direct and (not isinstance(b,dict) or not required<=set(b)<=required|{"archive_end","archive_source"} or
                 "archive_end" in b and type(b["archive_end"]) is not str):
             raise ValueError("invalid saved backtest scope")
         source=b.get("archive_source")
         if source not in (None,"existing_archive","private_upstox","private_legacy") or "archive_source" in b and source is None:
             raise ValueError("invalid saved backtest source")
-        if not coverage_only and (type(b["days"]) is not int or not 1<=b["days"]<=31
+        if not coverage_only and not direct and (type(b["days"]) is not int or not 1<=b["days"]<=31
                 or not isinstance(b["coverage_token"],str) or len(b["coverage_token"])!=64):
             raise ValueError("invalid saved backtest duration")
         with self.workspace(token) as (c,owner):
             saved=owned_revision(c,owner,b["strategy_id"],b["snapshot_hash"])
-            binding=route(c,owner)
+            binding=None if direct else route(c,owner)
         if self.market_reader is None:raise Denied("market_service_unavailable")
+        if direct:
+            result=run_builder_normal_backtest(self.market_reader,saved,b["normal_from"],b["normal_to"])
+            with self.workspace(token) as (c,principal):
+                if principal!=owner:raise Denied("not_found")
+                owned_revision(c,owner,b["strategy_id"],b["snapshot_hash"])
+            return dict(result,archive_source="existing_archive")
         archive_scope={"archive_end":b["archive_end"]} if "archive_end" in b else {}
         private={}
         if source in ("private_upstox","private_legacy") and binding is None:

@@ -415,15 +415,25 @@ def _quant_scanner(browser, origin, alice, bob):
         assert not saved_strategy["is_public"] and saved_strategy["instrument"]=="BN"
         expect(p.locator("#status")).to_contain_text("সেভ হয়েছে")
         expect(p.locator("#builderSavedActions")).to_be_hidden()
-        with p.expect_response(lambda r:r.url.endswith("/api/workspace/backtest/coverage")) as quick_coverage:
+        with p.expect_response(lambda r:r.url.endswith("/api/workspace/backtest/saved")) as quick_replay:
             quick_backtest.click()
-        assert quick_coverage.value.ok,quick_coverage.value.text()
-        assert quick_coverage.value.request.header_value("x-gb-principal")==alice_uid
-        assert quick_coverage.value.request.post_data_json=={
-            "strategy_id":saved_strategy["strategy_id"],"snapshot_hash":saved_strategy["snapshot_hash"],
-            "archive_source":"existing_archive"}
-        assert quick_coverage.value.json()["archive_source"]=="existing_archive"
-        expect(p.locator("#builderSavedActions details[open]")).to_be_visible()
+        assert quick_replay.value.ok,quick_replay.value.text()
+        assert quick_replay.value.request.header_value("x-gb-principal")==alice_uid
+        direct={"strategy_id":saved_strategy["strategy_id"],"snapshot_hash":saved_strategy["snapshot_hash"]}
+        assert quick_replay.value.request.post_data_json=={**direct,"normal_from":"","normal_to":""}
+        assert quick_replay.value.json()["normal_dates"]=={"first":"","last":""}
+        expect(p.locator("#builderSavedActions form")).to_have_count(0)
+        start=p.get_by_label("ডেটা শুরু (YYYY-MM-DD)",exact=True)
+        finish=p.get_by_label("ডেটা শেষ",exact=True)
+        start.fill("2001-01-02");finish.fill("2001-01-02");finish.press("Tab")
+        with p.expect_response(lambda r:r.url.endswith("/api/workspace/backtest/saved")) as dated:
+            quick_backtest.click()
+        assert dated.value.ok,dated.value.text()
+        assert dated.value.request.post_data_json=={**direct,"normal_from":"2001-01-02","normal_to":"2001-01-02"}
+        assert dated.value.json()["normal_dates"]=={"first":"2001-01-02","last":"2001-01-02"}
+        assert dated.value.json()["dataset"]["scope"]["first"]=="2001-01-02"
+        assert dated.value.json()["live_orders_enabled"] is False
+        expect(p.locator("#builderSavedActions form")).to_have_count(0)
         _open_quant_page(p,"Library")
         expect(quick_backtest).to_be_hidden()
         entry=p.locator("#libraryItems article").filter(has_text=label)

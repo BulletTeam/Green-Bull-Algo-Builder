@@ -102,7 +102,7 @@ target.onchange=()=>{copyTarget=target.value===''?null:S.cases[Number(target.val
 const toastMsg=t=>{status.textContent=t;};
 const actions=document.getElementById('builderSavedActions'),payoffBox=document.getElementById('builderPayoff');
 const node=(tag,t)=>h(tag,{},t);
-let user=null,items=new Map(),busy=false,dirty=false,epoch=0,savedRevision=null;
+let user=null,items=new Map(),busy=false,dirty=false,epoch=0,savedRevision=null,savedBacktestDraft=null,builderBacktestPending=null;
 function setBuilderBusy(next){
   busy=next;
   const backtest=managedBuilder&&document.getElementById('quantBuilderBacktest');
@@ -112,7 +112,7 @@ function setBuilderBusy(next){
 const INAME=()=>names[instrument.value];
 const discard=()=>!dirty||confirm('বর্তমান অসম্পূর্ণ ড্রাফট বদলাতে চাও?');
 const clear=()=>{
-  epoch++;user=null;S=null;dirty=false;items.clear();editor.hidden=true;gbCloseBuilderChat();gbChatSession();
+  epoch++;user=null;S=null;dirty=false;resetBuilderBacktestPending();items.clear();editor.hidden=true;gbCloseBuilderChat();gbChatSession();
   label.value='';instrument.value='N50';library.replaceChildren(new Option('কোনো স্ট্র্যাটেজি বাছা হয়নি',''));syncLegCopy();
   document.getElementById('builderPrincipal').textContent='';
   document.getElementById('t-build').replaceChildren();clearSavedActions();
@@ -183,7 +183,7 @@ async function sendToSecureLibrary(){
     if(label.value.trim()===name&&instrument.value===inst&&JSON.stringify(S)===draft){
       dirty=false;showSavedActions(r);
     }
-    toastMsg('সেভ হয়েছে · '+r.name+'. Library থেকে এই revision-এ Backtest বা Trading খোলো।');
+    toastMsg('সেভ হয়েছে · '+r.name+(managedBuilder?'. নিচের Backtest বোতাম থেকে চালাও।':'. Library থেকে এই revision-এ Backtest বা Trading খোলো।'));
     try{await refreshLibrary(gen);library.value=r.strategy_id;syncLegCopy();}catch(_){/* Save already confirmed. */}
   }catch(e){toastMsg(e.message);}
   finally{setBuilderBusy(false);}
@@ -253,20 +253,30 @@ copyLegs.onclick=importLibraryLegs;
 load.onclick=()=>loadSavedRevision(items.get(library.value));
 instrument.onchange=()=>{if(S&&user){instrumentState();markDraftChanged();renderBuild();}};
 label.oninput=()=>markDraftChanged();
+function backtestDraftKey(){
+  if(!S)return null;
+  const {from,to,...general}=S.general;
+  return JSON.stringify([label.value.trim(),instrument.value,{...S,general}]);
+}
+function clearBuilderBacktestOutput(){
+  actions.hidden=true;actions.replaceChildren();
+}
+function resetBuilderBacktestPending(){
+  if(builderBacktestPending){builderBacktestPending=null;setBuilderBusy(false);}
+}
 function clearSavedActions(){
-  savedRevision=null;actions.hidden=true;actions.replaceChildren();payoffBox.replaceChildren();
-  if(managedBuilder)document.getElementById('quantBuilderBacktest').setAttribute('aria-expanded','false');
+  savedRevision=null;savedBacktestDraft=null;clearBuilderBacktestOutput();payoffBox.replaceChildren();
 }
 function markDraftChanged(){
-  if(S){dirty=true;clearSavedActions();}
+  if(!S)return;
+  dirty=true;
+  if(managedBuilder&&savedRevision&&savedBacktestDraft===backtestDraftKey()){
+    clearBuilderBacktestOutput();payoffBox.replaceChildren();
+  }else clearSavedActions();
 }
 function showSavedActions(r){
-  clearSavedActions();savedRevision=r;
-  const panel=savedBacktestPanel(r,actions);
-  if(managedBuilder)panel.addEventListener('toggle',()=>{
-    if(!panel.open&&panel.isConnected){actions.hidden=true;document.getElementById('quantBuilderBacktest').setAttribute('aria-expanded','false');}
-  });
-  actions.append(panel);actions.hidden=managedBuilder;
+  clearSavedActions();savedRevision=r;savedBacktestDraft=backtestDraftKey();
+  if(!managedBuilder){actions.append(savedBacktestPanel(r,actions));actions.hidden=false;}
 }
 function evidencePayoffChart(host, preview, scenario){
   const C=payoffCalc(preview,scenario);
@@ -573,21 +583,38 @@ _QUANT_BUILDER_HOST = r"""
 const resultsChoice=document.getElementById('quantResultsChoice'),resultsReport=document.getElementById('quantResultsReport');
 const resultsStatus=document.getElementById('quantResultsStatus');
 const quickBacktest=document.getElementById('quantBuilderBacktest');
-quickBacktest.onclick=()=>{
+quickBacktest.onclick=async()=>{
  if(!builderScope||user?.uid!==builderScope||gbChatPage!=='quant-builder'||editor.hidden||busy)return;
- const panel=actions.querySelector('details');
- if(!savedRevision||dirty||!panel){
+ const saved=savedRevision,fingerprint=backtestDraftKey();
+ if(!saved||!fingerprint||fingerprint!==savedBacktestDraft){
   toastMsg('Backtest করতে আগে Strategy Library-তে ড্রাফটটা সেভ করো।');
   const save=Array.from(document.querySelectorAll('#t-build button')).find(b=>b.textContent==='Save to Secure Library');
   (save||label).focus();
   return;
  }
- // Reopen the existing saved revision form. It checks coverage, but does
- // not submit a Backtest, place an order or make any settings change.
- if(!actions.hidden&&panel.open){panel.open=false;actions.hidden=true;quickBacktest.setAttribute('aria-expanded','false');return;}
- actions.hidden=false;panel.open=true;quickBacktest.setAttribute('aria-expanded','true');
- panel.querySelector('summary')?.focus({preventScroll:true});
- panel.scrollIntoView({block:'start',behavior:'instant'});
+ const from=S.general.from??'',to=S.general.to??'';
+ if((from&&!payoffDay(from))||(to&&!payoffDay(to))||(from&&to&&from>to)){
+  toastMsg('সাধারণ সেটিংসে শুরুর ও শেষের তারিখ ঠিক করো।');return;
+ }
+ const gen=epoch,scope=scopeRevision,identity={strategy_id:saved.strategy_id,snapshot_hash:saved.snapshot_hash};
+ const output=node('div','Backtest চলছে…');
+ output.setAttribute('role','status');output.setAttribute('tabindex','-1');
+ actions.replaceChildren(output);actions.hidden=false;builderBacktestPending=output;setBuilderBusy(true);
+ const current=()=>gen===epoch&&scope===scopeRevision&&savedRevision===saved&&
+   gbChatPage==='quant-builder'&&!editor.hidden&&actions.contains(output)&&
+   backtestDraftKey()===fingerprint&&(S.general.from??'')===from&&(S.general.to??'')===to;
+ output.focus({preventScroll:true});output.scrollIntoView({block:'start',behavior:'instant'});
+ try{
+  const r=await api('/api/workspace/backtest/saved',{...identity,normal_from:from,normal_to:to});
+  if(!current())return;
+  if(r.strategy_id!==saved.strategy_id||r.snapshot_hash!==saved.snapshot_hash||
+     r.instrument!==saved.instrument||r.archive_source!=='existing_archive'||
+     r.normal_dates?.first!==from||r.normal_dates?.last!==to||
+     r.execution_eligible!==false||r.live_orders_enabled!==false||!r.dataset)
+   throw Error('Invalid historical result scope');
+  paintSavedBacktest(r,saved,output,identity,null);
+ }catch(e){if(current())output.textContent='Backtest চালানো যায়নি: '+e.message;}
+ finally{if(builderBacktestPending===output)resetBuilderBacktestPending();}
 };
 let resultRevision=0,bootTask=null,resultRow=null;
 function resetQuantBacktest(){
@@ -647,7 +674,7 @@ async function openSavedInBuilder(row){
  }catch(e){toastMsg(e.message);}
 }
 const followPage=page=>{
- if(gbChatPage!==page)gbCloseBuilderChat();
+ if(gbChatPage!==page){if(gbChatPage==='quant-builder')clearBuilderBacktestOutput();gbCloseBuilderChat();}
  gbChatPage=page;
 };
 const openSavedInResults=row=>{followPage('res');return showResults(row);};
@@ -664,7 +691,7 @@ return {
   builderScope=uid;++scopeRevision;bootTask=null;
  },
  suspend(){
-  managedViewer=null;++scopeRevision;++resultRevision;bootTask=null;editor.hidden=true;gbCloseBuilderChat();
+  managedViewer=null;++scopeRevision;++resultRevision;bootTask=null;editor.hidden=true;resetBuilderBacktestPending();clearBuilderBacktestOutput();gbCloseBuilderChat();
  },
  show(page){
   followPage(page);
