@@ -183,11 +183,15 @@ def rehearsal(identity, rows, owner, account, scratch_port):
                 if c.exec_driver_sql("SELECT current_setting('port')::int").scalar_one()!=scratch_port:
                     raise ValueError("scratch port mismatch")
                 c.execute(text("SELECT set_config('gb.user_id',:u,true)"),{"u":str(owner)})
+                now=c.exec_driver_sql("SELECT clock_timestamp()").scalar_one()
                 if archive.selected_account(c,owner,account) is None:
                     raise ValueError("pinned Upstox account unavailable")
                 with identity.market_reader.transaction() as market:
                     for table,row in rows:
                         rules.enforce_scope(row,owner,account)
+                        if any(row[k] is not None and row[k]>now
+                               for k in ("stored_at","attempted_at","last_success_at") if k in row):
+                            raise ValueError("future archive receipt")
                         if table=="upstox_minute_batches":
                             day=row["trade_day"].isoformat()
                             idx=row["instrument"]
@@ -257,7 +261,10 @@ def main(argv=None):
         report=dict(state="rehearsal_failed",coverage_verified=False)
     finally:
         if identity is not None:
-            identity.dispose()
+            try:
+                identity.dispose()
+            except Exception:
+                report=dict(state="rehearsal_failed",coverage_verified=False)
     print(json.dumps(report,sort_keys=True))
     return 0 if report["state"]=="rehearsed_rollback" else 1
 
