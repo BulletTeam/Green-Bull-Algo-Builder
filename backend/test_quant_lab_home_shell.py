@@ -12,7 +12,8 @@ from gb_backend.web.desk.research import INSTRUMENT_ANALYSIS_HTML, SCAN_HTML, SC
 class QuantLabHomeShellTests(unittest.TestCase):
     def test_classic_builder_backtest_opens_saved_form_without_running_or_reauthenticating(self):
         doc,_=quant_lab_preview_document()
-        self.assertIn('id="quantBuilderBacktest">▶ Backtest',doc)
+        self.assertIn('id="quantBuilderBacktest" aria-controls="builderSavedActions" aria-expanded="false">▶ Backtest',doc)
+        self.assertIn('<div id="t-build"></div><div id="builderPayoff"></div><div id="builderSavedActions" hidden>',doc)
         self.assertIn('const me=managedBuilder?managedViewer:await identity()',doc)
         self.assertIn('managedViewer=null;++scopeRevision',doc)
         start=doc.index("quickBacktest.onclick=()=>{")
@@ -25,12 +26,13 @@ class QuantLabHomeShellTests(unittest.TestCase):
         if shutil.which("node"):
             fixture="""
 const assert=require('node:assert/strict');
-const managedBuilder=true, quickBacktest={disabled:false}, editor={hidden:false};
-const label={focus(){focused++}}, actions={querySelector:()=>panel};
+const managedBuilder=true, quickBacktest={disabled:false,setAttribute(k,v){this[k]=v}}, editor={hidden:false};
+const label={focus(){focused++}}, actions={hidden:true,querySelector:()=>panel};
 const user={uid:'owner-a'}, builderScope='owner-a';
 let focused=0, scrolled=0, busy=false, dirty=true, savedRevision=null, gbChatPage='quant-builder', notice='';
 const document={querySelectorAll:()=>[],getElementById:id=>id==='quantBuilderBacktest'?quickBacktest:null};
 const toastMsg=x=>notice=x;
+const syncLegCopy=()=>{};
 const panel={open:false,querySelector:()=>label,scrollIntoView:()=>scrolled++};
 """
             checks="""
@@ -43,7 +45,10 @@ quickBacktest.onclick();assert.equal(panel.open,false);
 setBuilderBusy(false);
 assert.equal(quickBacktest.disabled,false);
 quickBacktest.onclick();
-assert.equal(panel.open,true);assert.equal(scrolled,1);
+assert.equal(panel.open,true);assert.equal(scrolled,1);assert.equal(actions.hidden,false);
+assert.equal(quickBacktest['aria-expanded'],'true');
+quickBacktest.onclick();assert.equal(panel.open,false);assert.equal(actions.hidden,true);
+assert.equal(quickBacktest['aria-expanded'],'false');
 gbChatPage='res';quickBacktest.onclick();assert.equal(scrolled,1);
 """
             checked=subprocess.run(["node"],input=fixture+busy_state+handler+checks,text=True,capture_output=True,timeout=15)
@@ -243,36 +248,48 @@ assert.equal(gbBacktestEvidence,null);
         self.assertEqual(out.returncode,0,out.stderr)
 
     @unittest.skipUnless(shutil.which("node"),"Node required for Builder copy contract")
-    def test_add_library_legs_keeps_independent_rules_and_draft_scope(self):
+    def test_add_library_legs_only_to_selected_case(self):
         import json
         from gb_backend.web.desk.routes import builder_rule_metadata,builder_javascript
         original=builder_javascript(managed=True)
         plan=original.split("function planLibraryLegCopy",1)[1].split("async function importLibraryLegs",1)[0]
-        script="const META="+json.dumps(builder_rule_metadata())+";\nfunction planLibraryLegCopy"+plan+r"""
+        adapter=original.split("const JJ =",1)[1].split("function applyTemplate",1)[0]
+        script="const META="+json.dumps(builder_rule_metadata())+";\nconst JJ ="+adapter+"\nfunction planLibraryLegCopy"+plan+r"""
 const assert=require('node:assert/strict');
-const conditionGroupSummary=()=>({error:null});
 const current=structuredClone(META.defaults), incoming=structuredClone(META.defaults);
-current.general.capital=75000; current.general.from='2026-01-02'; current.cases[0].opt='CE';
-incoming.general.capital=620000; incoming.general.from='2026-02-02';
-incoming.cases[0].opt='PE'; incoming.cases[0].action='SELL';
-incoming.cases[0].entry[0].op='below'; incoming.cases[0].tp.val=55;
-const before=JSON.stringify(current), src=JSON.stringify(incoming);
-const groups=planLibraryLegCopy(current,incoming);
-assert.equal(groups.length,1);
-assert.equal(groups[0].opt,'PE'); assert.equal(groups[0].action,'SELL');
-assert.equal(groups[0].entry[0].op,'below'); assert.equal(groups[0].tp.val,55);
-groups[0].entry[0].op='above';
-assert.equal(JSON.stringify(current),before); assert.equal(JSON.stringify(incoming),src);
-const bad=structuredClone(incoming); bad.ind.rsi.len=70;
-assert.throws(()=>planLibraryLegCopy(current,bad),/Indicator/);
-bad.ind=structuredClone(incoming.ind); bad.cases[0].basket.mtm_sl=3600;
-assert.throws(()=>planLibraryLegCopy(current,bad),/basket/);
-bad.cases[0].basket=structuredClone(META.case.basket); bad.general.lots=2;
-assert.throws(()=>planLibraryLegCopy(current,bad),/quantity/);
+current.cases.push(structuredClone(META.case));
+current.cases[1].name='Selected';
+current.cases[1].trigger='time';current.cases[1].basket.mtm_sl=900;
+current.cases[1].opt='CE';current.general.capital=75000;
+incoming.general.capital=620000;incoming.general.lots=3;incoming.ind.rsi.len=70;
+incoming.cases[0].entry[0].op='below';incoming.cases[0].basket.mtm_sl=3600;
+incoming.cases[0].opt='PE';incoming.cases[0].action='SELL';incoming.cases[0].tp.val=55;
+const extra=structuredClone(META.case);
+extra.legs=[legFromCaseJS(extra), {...legFromCaseJS(extra),role:'hedge',lots:2,exp:'next'}];
+incoming.cases.push(extra);
+const before=JSON.stringify(current),src=JSON.stringify(incoming);
+const result=planLibraryLegCopy(current,incoming,1), merged=result.next;
+assert.equal(result.count,3);assert.equal(merged.cases.length,2);
+assert.deepEqual(merged.general,current.general);assert.deepEqual(merged.ind,current.ind);
+assert.deepEqual(merged.cases[0],current.cases[0]);
+assert.deepEqual({...merged.cases[1],legs:null},current.cases[1]);
+assert.deepEqual(merged.cases[1].legs[0],legFromCaseJS(current.cases[1]));
+assert.equal(merged.cases[1].legs[1].opt,'PE');
+assert.equal(merged.cases[1].legs[1].tp.val,55);
+assert.equal(merged.cases[1].legs[3].lots,2);
+assert.equal(merged.cases[1].legs[3].exp,'next');
+merged.cases[1].legs[3].strike.off=7;
+assert.equal(JSON.stringify(current),before);assert.equal(JSON.stringify(incoming),src);
+assert.throws(()=>planLibraryLegCopy(current,incoming,5),/Case/);
+const large=structuredClone(incoming);large.cases[0].legs=Array(128).fill(legFromCaseJS(META.case));
+assert.throws(()=>planLibraryLegCopy(current,large,1),/১২৮/);
+incoming.general.mapped_series={};
+assert.throws(()=>planLibraryLegCopy(current,incoming,1),/Mapped/);
 """
         out=subprocess.run(["node"],input=script,text=True,capture_output=True,timeout=15)
         self.assertEqual(out.returncode,0,out.stderr)
-        self.assertIn("cases:[...into.cases,...groups]",original)
+        self.assertIn("copyTarget===into.cases[destination]",original)
+        self.assertIn("r.instrument!==selected.instrument",original)
         self.assertIn("gbChatPage==='quant-builder'",original)
 
     def test_same_shell_library_routes_exact_revision_without_a_separate_page(self):

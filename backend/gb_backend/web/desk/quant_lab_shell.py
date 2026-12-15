@@ -2754,7 +2754,7 @@ html:has(#drawer[open]){overflow:hidden}
     template=template.replace(native_footer,"",1).replace(native_build,
         '<section id="t-quant-builder" class="gb-builder" aria-label="Strategy Builder" hidden>'
         '<h2>Strategy Builder</h2>'+BUILDER_CONTENT.replace(BUILDER_CHAT_HTML,'',1)
-        + '<div class="quant-builder-runbar"><button type="button" class="btn p" id="quantBuilderBacktest">▶ Backtest</button>'
+        + '<div class="quant-builder-runbar"><button type="button" class="btn p" id="quantBuilderBacktest" aria-controls="builderSavedActions" aria-expanded="false">▶ Backtest</button>'
         '<span>Saved revision only</span></div></section>',1).replace(native_results,
         '<section id="t-res" class="gb-builder" aria-label="Backtest Results" hidden><h2>Backtest Results</h2>'
         '<p>Uses the archive already on the server. Only an exact saved strategy revision can be tested.</p>'

@@ -414,6 +414,7 @@ def _quant_scanner(browser, origin, alice, bob):
         assert save_strategy.value.request.header_value("x-gb-principal")==alice_uid
         assert not saved_strategy["is_public"] and saved_strategy["instrument"]=="BN"
         expect(p.locator("#status")).to_contain_text("সেভ হয়েছে")
+        expect(p.locator("#builderSavedActions")).to_be_hidden()
         with p.expect_response(lambda r:r.url.endswith("/api/workspace/backtest/coverage")) as quick_coverage:
             quick_backtest.click()
         assert quick_coverage.value.ok,quick_coverage.value.text()
@@ -772,6 +773,19 @@ def _signed_in_strategy_builder(browser, origin):
         report=payoff.value.json()
         assert report["state"]=="unavailable" and report["preview"] is None
         assert report["snapshot_hash"]==saved["snapshot_hash"] and not report["execution_eligible"]
+        page.locator("#builderName").fill("Library legs stay in this draft")
+        page.locator("#builderLibrary").select_option(saved["strategy_id"])
+        expect(page.locator("#builderCopyTarget")).to_have_value("0")
+        requests=[]
+        page.on("request",lambda req:requests.append(req.url))
+        with page.expect_response(lambda r:r.url.endswith("/api/workspace/strategies/export")) as copy:
+            page.get_by_role("button",name="Add Library legs",exact=True).click()
+        assert copy.value.ok,copy.value.text()
+        expect(page.locator("#t-build")).to_contain_text("লেগ 4:")
+        expect(page.locator("#builderName")).to_have_value("Library legs stay in this draft")
+        expect(page.locator("#builderInstrument")).to_have_value("BN")
+        expect(page.locator("#builderSavedActions")).to_be_hidden()
+        assert not any(url.endswith(("/strategies/save","/backtest/saved")) for url in requests)
         assert page.evaluate("localStorage.getItem('ab_S2')===null")
         assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
         assert not errors,errors
