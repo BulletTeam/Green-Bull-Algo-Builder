@@ -302,7 +302,7 @@ def _saved_window(body,today):
     return first,last
 
 
-def _automatic_history(pool,body,first,last,today):
+def _automatic_history(pool,body,first,last,today,*,private_archive=None):
     """Resolve a single complete spot stream and exact archived option bars.
 
     Calendar and both archives are read from one repeatable snapshot. Never
@@ -343,6 +343,24 @@ def _automatic_history(pool,body,first,last,today):
             expected.update(range(day_num*1440+555,day_num*1440+930))
         if gaps:return unavailable("history_unavailable")
         if not expected:return unavailable("no_reviewed_open_sessions")
+        if private_archive is not None:
+            try:spot,contracts,options=private_archive(scope["instrument"],expected_days,calendar,segment,today)
+            except ValueError:
+                gaps.append(dict(date=last.isoformat(),reason="private_archive_evidence_unavailable"))
+                return unavailable("history_unavailable")
+            present={r["trade_day"] for r in options}
+            seen={r["minute"] for r in spot}
+            for day in sorted(expected_days):
+                opening=(day-EPOCH).days*1440+555
+                if not all(m in seen for m in range(opening,opening+375)):
+                    gaps.append(dict(date=day.isoformat(),reason="missing_private_spot_archive"))
+                if day not in present:
+                    gaps.append(dict(date=day.isoformat(),reason="missing_private_option_archive"))
+            if gaps or len(spot)!=len(expected) or seen!=expected:return unavailable("history_unavailable")
+            scope["spot_source"]="owner_private_upstox"
+            return _dataset_receipt(scope,spot,contracts,options,calendar_verified=True,
+                source_policy="owner_private_upstox",reviewed_open_dates=sorted(d.isoformat() for d in expected_days),
+                calendar_evidence=witness,reviewed_spot_minutes=len(expected),gaps=[])
         # Stable tie break prefers the canonical Upstox acquisition evidence.
         # A partial provider never fills holes in another provider's history.
         for source in (UPSTOX_SOURCE,SOURCE):
@@ -381,7 +399,7 @@ def _automatic_history(pool,body,first,last,today):
         excluded_outside_reviewed_session=excluded,gaps=[])
 
 
-def saved_backtest_availability(pool,saved,*,today=None,archive_end=None):
+def saved_backtest_availability(pool,saved,*,today=None,archive_end=None,private_archive=None):
     """Prove selectable trading days within a requested completed archive cutoff."""
     from .market_inspector import calendar_rows,INDEX_SEGMENTS
     from ..market_data.chart_sessions import reviewed_calendar_day
@@ -432,7 +450,10 @@ def saved_backtest_availability(pool,saved,*,today=None,archive_end=None):
             if session_states[day]==("open","open") and eq["spans"]==fno["spans"]==[[555,930]]:
                 reviewed_days.add(day)
         if not reviewed_days:return unavailable("no_reviewed_fully_covered_session")
-        try:contracts,options=_option_rows(c,window,begin,end,reviewed_days=reviewed_days)
+        try:
+            if private_archive is not None:
+                private_spot,contracts,options=private_archive(window["instrument"],reviewed_days,calendar,segment,today)
+            else:contracts,options=_option_rows(c,window,begin,end,reviewed_days=reviewed_days)
         except ValueError:return unavailable("exact_option_archive_proof_unavailable")
         # Require complete option-minute evidence for each right used by the
         # revision, not merely a row count or a different option side.
@@ -452,10 +473,13 @@ def saved_backtest_availability(pool,saved,*,today=None,archive_end=None):
         option_dates={day for day,known in rights.items() if required.issubset(known)}
         if not option_dates:return unavailable("no_complete_exact_option_archive_in_checked_window")
         spot={}
-        for source in (UPSTOX_SOURCE,SOURCE):
-            try:spot[source]={r["minute"] for r in _spot_rows(
-                c,dict(window,spot_source=source),begin,end,reviewed_days=reviewed_days)}
-            except ValueError:spot[source]=set()
+        if private_archive is not None:
+            spot["owner_private_upstox"]={r["minute"] for r in private_spot}
+        else:
+            for source in (UPSTOX_SOURCE,SOURCE):
+                try:spot[source]={r["minute"] for r in _spot_rows(
+                    c,dict(window,spot_source=source),begin,end,reviewed_days=reviewed_days)}
+                except ValueError:spot[source]=set()
         eligible=[];start=end;possible=set(spot)
         while start>=begin:
             if session_states[start]==("closed","closed"):start-=timedelta(days=1);continue
@@ -471,7 +495,7 @@ def saved_backtest_availability(pool,saved,*,today=None,archive_end=None):
     # Prove the engine can evaluate the exact saved strategy over this whole
     # trailing window, rather than treating any archived option as a match.
     candidate=dict(instrument=window["instrument"],first=eligible[-1],last=eligible[0])
-    try:proof=run_saved_backtest(pool,saved,candidate,today=today)
+    try:proof=run_saved_backtest(pool,saved,candidate,today=today,**({"private_archive":private_archive} if private_archive else {}))
     except ValueError:return unavailable("saved_strategy_archive_fit_unverified")
     if not proof["backtest_performed"]:return unavailable("saved_strategy_archive_fit_unverified")
     result=dict(identity,state="verified",reason=None,through_date=eligible[0],max_days=len(eligible),
@@ -589,7 +613,7 @@ def preview_saved_payoff(pool,saved,day,expiry,case_index,*,today=None):
         engine.RUN_LOCK.release()
 
 
-def run_saved_backtest(pool, saved, scope, *, today=None):
+def run_saved_backtest(pool, saved, scope, *, today=None, private_archive=None):
     """Run the actual Builder engine against an exact, bounded central dataset.
 
     The caller resolves the active owner-owned revision. This function never
@@ -621,7 +645,7 @@ def run_saved_backtest(pool, saved, scope, *, today=None):
                 raise ValueError("requested history outside saved strategy date bounds")
 
     if auto:
-        data,receipt=_automatic_history(pool,validated,first,last,today)
+        data,receipt=_automatic_history(pool,validated,first,last,today,**({"private_archive":private_archive} if private_archive else {}))
         if data is None:return _saved_result(saved,receipt)
     builder=str(Path(__file__).resolve().parents[3]/"builder")
     if builder not in sys.path:sys.path.insert(0,builder)
