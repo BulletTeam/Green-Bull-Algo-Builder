@@ -197,6 +197,9 @@ review("backend/test_central_archive_sync.py", AUDIT, "Temporary archive history
        ("SyncTests.test_universe_archive_replays_refresh_rename_and_absence", "sqlite3.connect(path)"))
 review("backend/test_kotak_index_stream.py", AUDIT, "Temporary async journal probe fixture",
        ("Tests.test_async_journal_probe_order", "sqlite3.connect(path)"))
+review("backend/test_private_upstox_legacy_import.py", AUDIT, "Temporary synthetic legacy premium fixture only",
+       ("PrivateLegacyTests.setUp", "sqlite3.connect(self.path)"),
+       ("PrivateLegacyTests.test_source_digest_changes_with_archived_values", "sqlite3.connect(self.path)"))
 review("backend/test_derivative_archive.py", AUDIT, "Temporary options/futures and invalid derivative fixtures",
        ("fixture_options", "sqlite3.connect(path)"),
        ("fixture_futures", "sqlite3.connect(path)"),

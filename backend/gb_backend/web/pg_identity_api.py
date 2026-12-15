@@ -54,6 +54,13 @@ def app_factory():
         raise ValueError("The browser test cannot run with Live execution enabled")
     auth=from_vault(Path(os.environ.get("GB_RUNTIME_DIR",DEFAULT_DIR)),int(os.environ.get("GB_PG_PORT","5433")))
     auth.guardian_runtime_dir=Path(os.environ.get("GB_RUNTIME_DIR",DEFAULT_DIR))
+    if quant_mode=="browser_test" and os.environ.get("GB_UPSTOX_CALLBACK_QUERY_LOGGING")=="disabled_verified":
+        from gb_backend.brokers.upstox.hosted_oauth import HostedOAuth, OAuthDenied, load_config
+        from credential_vault import LocalVault
+        try:
+            auth.upstox_hosted_oauth=HostedOAuth(load_config(LocalVault(auth.guardian_runtime_dir)),origin)
+        except (OAuthDenied, ValueError, OSError):
+            auth.upstox_hosted_oauth=None
     # Operator assertion only after independent provider/exchange entitlement verification.
     auth.diagnostic_feed_sharing_authorized=os.environ.get("GB_RUN_DIAGNOSTIC_FEED_SHARE")=="authorized"
     auth.live_execution_preflight=os.environ.get("GB_LIVE_EXECUTION_PREFLIGHT")=="readonly"

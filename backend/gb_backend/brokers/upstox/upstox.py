@@ -41,13 +41,13 @@ def _session_obj():
     return _session
 
 
-def get(url):
+def get(url, *, session=None):
     """(status, json). 429 বা সার্ভার এরর হলে কয়েকবার আবার চেষ্টা করে।"""
     try:target=urlsplit(url)
     except (TypeError,ValueError):raise SpotFetchError("invalid provider URL") from None
     if target.scheme!="https" or target.netloc!="api.upstox.com" or target.fragment:
         raise SpotFetchError("invalid provider URL")
-    s = _session_obj()
+    s = _session_obj() if session is None else session
     for attempt in range(5):
         try:
             r = s.get(url, timeout=40, allow_redirects=False)
@@ -66,8 +66,9 @@ def get(url):
     return 0, {}
 
 
-def fetch_spot_1m(key, d0, d1, *, check=lambda:None):
+def fetch_spot_1m(key, d0, d1, *, check=lambda:None, request=None):
     """d0..d1 (date) এর ১-মিনিট ক্যান্ডেল, Upstox-এর কাঁচা সারি। 401 হলে TokenError।"""
+    request = request or get
     q = quote(key, safe="")
     rows = []
     cur = d0
@@ -75,7 +76,7 @@ def fetch_spot_1m(key, d0, d1, *, check=lambda:None):
         check()
         nxt = min(cur + dt.timedelta(days=28 - 1), d1)
         url = "%s/%s/minutes/1/%s/%s" % (V3, q, nxt.isoformat(), cur.isoformat())
-        status, body = get(url)
+        status, body = request(url)
         if status == 401:
             raise TokenError("401: টোকেন কাজ করছে না বা মেয়াদ শেষ")
         if status != 200:
@@ -173,16 +174,16 @@ def get_expiries(key):
     return sorted(out)
 
 
-def get_contracts(key, expiry):
+def get_contracts(key, expiry, *, request=None):
     """(status, কন্ট্র্যাক্টের তালিকা) — একটি এক্সপায়ারির সব CE/PE।"""
     url = "%s/option/contract?instrument_key=%s&expiry_date=%s" % (V2, quote(key, safe=""), expiry.isoformat())
-    st, body = get(url)
+    st, body = (request or get)(url)
     if st == 401:
         raise TokenError("401: টোকেন কাজ করছে না বা মেয়াদ শেষ")
     return _contract_result(st,body)
 
 
-def fetch_option_1m(ikey, d0, d1):
+def fetch_option_1m(ikey, d0, d1, *, request=None):
     """একটি অপশন কন্ট্র্যাক্টের ১-মিনিট ক্যান্ডেল d0..d1। (সব ঠিক কি না, কাঁচা সারি)।"""
     q = quote(ikey, safe="")
     rows = []
@@ -191,7 +192,7 @@ def fetch_option_1m(ikey, d0, d1):
     while cur <= d1:
         nxt = min(cur + dt.timedelta(days=27), d1)     # একবারে সর্বোচ্চ ~১ মাস
         url = "%s/historical-candle/%s/1minute/%s/%s" % (V2, q, nxt.isoformat(), cur.isoformat())
-        st, body = get(url)
+        st, body = (request or get)(url)
         if st == 401:
             raise TokenError("401: টোকেন কাজ করছে না বা মেয়াদ শেষ")
         data=body.get('data') if isinstance(body,dict) else None

@@ -75,10 +75,27 @@ class AccountsMixin:
                 raise Denied("broker_account_verification_failed")
         except (NeoError,ValueError):
             raise Denied("broker_account_verification_failed") from None
-        # Revalidate the exact unrevoked actor before one atomic insert. Do not
-        # allow claiming, replacing or learning who owns an existing binding.
+        return self._register_proven_broker(token,owner,new,provider,subject,encrypted)
+
+    def _enroll_hosted_upstox(self,token,expected_owner,subject,access):
+        # Internal only: identity is returned by the provider exchange.
+        if self.accounts is None or self.broker_key is None:
+            raise Denied("upstox_oauth_not_configured")
         with self.identity.transaction() as i:
-            if self.principal(i,token)["uid"]!=owner:raise Denied("authentication_required")
+            actor=self.principal(i,token)
+            if actor["role"]!="owner" or str(actor["uid"])!=expected_owner:
+                raise Denied("authentication_required")
+            owner=actor["uid"]
+        new=uuid.uuid4()
+        encrypted=encrypt_token(self.broker_key,owner,new,"upstox",access)
+        return self._register_proven_broker(token,owner,new,"upstox",subject,encrypted,owner_only=True)
+
+    def _register_proven_broker(self,token,owner,new,provider,subject,encrypted,*,owner_only=False):
+        # Revalidate the exact unrevoked actor before one atomic insert.
+        with self.identity.transaction() as i:
+            actor=self.principal(i,token)
+            if actor["uid"]!=owner or (owner_only and actor["role"]!="owner"):
+                raise Denied("authentication_required")
             try:
                 with self.accounts.transaction() as c:
                     q(c,"SELECT gb_private.register_verified_broker(:u,:id,:p,:a,:v)",

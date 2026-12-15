@@ -173,19 +173,33 @@ class TradingMixin:
         """Only days within the exact saved revision's verified archive window."""
         from ..strategy.revision_review import owned_revision
         from ..database.builder_history import run_saved_backtest,saved_backtest_availability
+        from ..database.private_upstox_backtest import route,load_batches
         keys={"strategy_id","snapshot_hash"}
         required=keys if coverage_only else keys|{"days","coverage_token"}
-        if (not isinstance(b,dict) or not required<=set(b)<=required|{"archive_end"} or
+        if (not isinstance(b,dict) or not required<=set(b)<=required|{"archive_end","archive_source"} or
                 "archive_end" in b and type(b["archive_end"]) is not str):
             raise ValueError("invalid saved backtest scope")
+        source=b.get("archive_source")
+        if source not in (None,"existing_archive","private_upstox","private_legacy") or "archive_source" in b and source is None:
+            raise ValueError("invalid saved backtest source")
         if not coverage_only and (type(b["days"]) is not int or not 1<=b["days"]<=31
                 or not isinstance(b["coverage_token"],str) or len(b["coverage_token"])!=64):
             raise ValueError("invalid saved backtest duration")
         with self.workspace(token) as (c,owner):
             saved=owned_revision(c,owner,b["strategy_id"],b["snapshot_hash"])
+            binding=route(c,owner)
         if self.market_reader is None:raise Denied("market_service_unavailable")
         archive_scope={"archive_end":b["archive_end"]} if "archive_end" in b else {}
-        coverage=saved_backtest_availability(self.market_reader,saved,**archive_scope)
+        private={}
+        if source in ("private_upstox","private_legacy") and binding is None:
+            raise Denied("private_upstox_account_unavailable")
+        if binding is not None and source!="existing_archive":
+            family="private_legacy_sqlite_paise" if source=="private_legacy" else "private_provider_exact"
+            if source is None:
+                private["private_archive"]=lambda *args:load_batches(lambda:self.workspace(token),owner,binding,*args)
+            else:
+                private["private_archive"]=lambda *args:load_batches(lambda:self.workspace(token),owner,binding,*args,option_family=family)
+        coverage=saved_backtest_availability(self.market_reader,saved,**archive_scope,**private)
         if coverage_only:
             result=coverage
         else:
@@ -194,11 +208,12 @@ class TradingMixin:
             if b["coverage_token"]!=coverage["coverage_token"]:raise Denied("archive_coverage_changed")
             scope=dict(instrument=saved["instrument"],first=coverage["covered_dates"][b["days"]-1],
                        last=coverage["through_date"])
-            result=run_saved_backtest(self.market_reader,saved,scope)
+            result=run_saved_backtest(self.market_reader,saved,scope,**private)
         with self.workspace(token) as (c,principal):
             if principal!=owner:raise Denied("not_found")
             owned_revision(c,owner,b["strategy_id"],b["snapshot_hash"])
-        return result
+            if route(c,owner)!=binding:raise Denied("archive_coverage_changed")
+        return dict(result,archive_source=source) if source is not None else result
 
     def preview_saved_strategy_payoff(self,token,b):
         from ..strategy.revision_review import owned_revision

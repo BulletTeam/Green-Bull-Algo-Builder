@@ -393,7 +393,9 @@ def _quant_scanner(browser, origin, alice, bob):
         assert quick_coverage.value.ok,quick_coverage.value.text()
         assert quick_coverage.value.request.header_value("x-gb-principal")==alice_uid
         assert quick_coverage.value.request.post_data_json=={
-            "strategy_id":saved_strategy["strategy_id"],"snapshot_hash":saved_strategy["snapshot_hash"]}
+            "strategy_id":saved_strategy["strategy_id"],"snapshot_hash":saved_strategy["snapshot_hash"],
+            "archive_source":"existing_archive"}
+        assert quick_coverage.value.json()["archive_source"]=="existing_archive"
         expect(p.locator("#builderSavedActions details[open]")).to_be_visible()
         _open_quant_page(p,"Library")
         expect(quick_backtest).to_be_hidden()
@@ -411,6 +413,7 @@ def _quant_scanner(browser, origin, alice, bob):
         bound=coverage.value.json()
         assert coverage.value.request.header_value("x-gb-principal")==alice_uid
         assert (bound["strategy_id"],bound["snapshot_hash"])==(saved_strategy["strategy_id"],saved_strategy["snapshot_hash"])
+        assert bound["archive_source"]=="existing_archive"
         assert bound["execution_eligible"] is False and bound["live_orders_enabled"] is False
         expect(p.locator("#t-res")).to_be_visible()
         expect(p.locator("#quantResultsStatus")).to_contain_text(saved_strategy["snapshot_hash"])
@@ -1463,18 +1466,25 @@ def exercise_browser(pools,directory,root):
                 body=route.request.post_data_json
                 requests_backtest.append(body)
                 route.fulfill(json=dict(strategy_id=saved["strategy_id"],snapshot_hash=saved["snapshot_hash"],
-                    instrument="N50",backtest_performed=True,execution_eligible=False,live_orders_enabled=False,
-                    dataset=dict(spot_rows=375,option_rows=750,
+                    instrument="N50",archive_source="existing_archive",backtest_performed=True,
+                    execution_eligible=False,live_orders_enabled=False,dataset=dict(spot_rows=375,option_rows=750,
                                  scope=dict(spot_source="legacy_gb_spot",option_archive="upstox_option")),
                     result=dict(stats=dict(all=dict(n=1,net=40,win=100,dd=0)),meta=dict(days=1,skipped={}),
                         trades=[dict(date="2026-11-26",**{"in":"09:30","out":"10:00"},side="BUY CE",qty=65,net=40,
                                      liquidity=dict(state="unknown"))]),limitations=["Historical only"]))
             def covered_fixture(route):
-                assert route.request.post_data_json==dict(strategy_id=saved["strategy_id"],snapshot_hash=saved["snapshot_hash"])
-                route.fulfill(json=dict(strategy_id=saved["strategy_id"],snapshot_hash=saved["snapshot_hash"],
-                    instrument="N50",state="verified",through_date="2026-11-27",max_days=2,
-                    spot_source="legacy_gb_spot",coverage_token="b"*64,
-                    execution_eligible=False,live_orders_enabled=False))
+                body=route.request.post_data_json
+                archive=body["archive_source"]
+                assert body==dict(strategy_id=saved["strategy_id"],snapshot_hash=saved["snapshot_hash"],
+                                 archive_source=archive)
+                assert archive in {"existing_archive","private_upstox"}
+                identity=dict(strategy_id=saved["strategy_id"],snapshot_hash=saved["snapshot_hash"],
+                              instrument="N50",archive_source=archive,execution_eligible=False,live_orders_enabled=False)
+                if archive=="private_upstox":
+                    route.fulfill(json=dict(**identity,state="unavailable",reason="history_unavailable"))
+                else:
+                    route.fulfill(json=dict(**identity,state="verified",through_date="2026-11-27",max_days=2,
+                                            spot_source="legacy_gb_spot",coverage_token="b"*64))
             page.route("**/api/workspace/backtest/saved",historical_fixture)
             page.route("**/api/workspace/backtest/coverage",covered_fixture)
             strategy.get_by_text("Backtest saved revision",exact=True).click()
@@ -1484,6 +1494,14 @@ def exercise_browser(pools,directory,root):
             expect(strategy).to_contain_text("Available: 2 trading days through 2026-11-27")
             expect(strategy.get_by_label("Stored spot source")).to_have_count(0)
             expect(strategy.get_by_label("First historical date")).to_have_count(0)
+            archive_source=strategy.get_by_label("Backtest data source",exact=True)
+            expect(archive_source).to_have_value("existing_archive")
+            archive_source.select_option("private_upstox")
+            expect(strategy).to_contain_text("Available trading days: unavailable")
+            expect(submit).to_be_disabled()
+            assert not requests_backtest
+            archive_source.select_option("existing_archive")
+            expect(duration).to_have_attribute("max","2")
             duration.fill("3")
             expect(submit).to_be_disabled()
             assert not requests_backtest
@@ -1494,7 +1512,7 @@ def exercise_browser(pools,directory,root):
             expect(strategy).to_contain_text("Trades 1 · Net ₹40")
             expect(strategy).to_contain_text("unknown")
             assert requests_backtest==[dict(strategy_id=saved["strategy_id"],snapshot_hash=saved["snapshot_hash"],
-                days=2,coverage_token="b"*64)]
+                archive_source="existing_archive",days=2,coverage_token="b"*64)]
             expect(strategy).to_contain_text("Legacy GB stored index")
             expect(strategy).to_contain_text("Upstox exact archived options")
             page.unroute("**/api/workspace/backtest/saved")
