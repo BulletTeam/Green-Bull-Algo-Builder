@@ -116,7 +116,7 @@ def validate_scope(owner, code, day, *, option=None, today=None):
     return target
 
 
-def ingest(identity, owner, code, day, *, option=None, fetch=_fetch, today=None, pin=None, resume=False):
+def ingest(identity, owner, code, day, *, option=None, fetch=_fetch, today=None, pin=None, resume=False, expected_review=None):
     target = validate_scope(owner, code, day, option=option, today=today)
     with identity.identity.transaction() as c:
         actor = c.execute(text("SELECT role FROM gb_identity.users WHERE uid=:u AND active"),
@@ -141,6 +141,8 @@ def ingest(identity, owner, code, day, *, option=None, fetch=_fetch, today=None,
     reviewed = _review(identity.market_reader, code, day, option)
     if reviewed is None:
         return result("calendar_unavailable")
+    if expected_review is not None and reviewed != expected_review:
+        return result("calendar_changed")
     if resume:
         with pool.workspace(owner) as c:
             unchanged = archive.selected_account(c, owner, account) == binding

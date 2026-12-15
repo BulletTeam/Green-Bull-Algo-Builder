@@ -1,0 +1,12 @@
+[Unit]
+Description=Run Green Bull private Upstox gap checks automatically
+
+[Timer]
+OnBootSec=2min
+OnCalendar=*-*-* *:00/15:00
+Persistent=true
+AccuracySec=15s
+Unit=gb-private-upstox-auto.service
+
+[Install]
+WantedBy=timers.target
