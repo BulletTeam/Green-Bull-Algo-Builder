@@ -89,6 +89,8 @@ def exercise_private_upstox_archive(pools, owner, stranger):
         pass
     else:
         raise AssertionError("private candle update accepted")
+    from test_private_history_evidence import exercise_private_history_evidence_postgres
+    exercise_private_history_evidence_postgres(pools,owner,account,stranger,binding)
     # Drop the route for the later fixture phases; account and immutable candles remain.
     with w.workspace(owner) as c:
         c.execute(text("""UPDATE gb_private.routing_preferences SET data_mode='central_groww',data_account_id=NULL,
