@@ -33,8 +33,12 @@ class AdminArchiveDatesTests(TestCase):
                 raise DBAPIError(sql, {}, err)
             return result
 
-        with patch.object(pg_market,"q",side_effect=query):
+        with patch.object(pg_market,"q",side_effect=query), patch("time.monotonic",return_value=0):
             result = pg_market.archive_dates(pool,today=date(2026, 12, 15))
+        timeouts = [int(call.args[0].rsplit(" ",1)[1])
+                    for call in conn.exec_driver_sql.call_args_list
+                    if call.args[0].startswith("SET LOCAL statement_timeout")]
+        self.assertEqual(timeouts,[400,400,400,400,1050,400,1050,400,400])
         by_key = {r["key"]:r for r in result["items"]}
         self.assertEqual(len(by_key),9)
         self.assertEqual(by_key["options"]["last_day"],"2026-12-14")
