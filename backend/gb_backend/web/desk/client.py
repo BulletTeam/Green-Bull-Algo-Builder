@@ -9,16 +9,25 @@ function paintSavedBacktest(r,s,output,identity,panel){
    if(r.backtest_performed===false&&r.result===null){
     const reasons={reviewed_calendar_unavailable:'Reviewed exchange calendar unavailable',unsupported_or_conflicting_session:'Session is unsupported or calendars conflict',
      missing_archived_spot_minutes:'Archived index minutes missing',missing_exact_archived_options:'Exact archived options missing',
+     missing_complete_archived_option_side:'স্ট্র্যাটেজির CE/PE-এর পূর্ণ মিনিট ডেটা নেই',
+     incomplete_exact_option_minutes:'কন্ট্র্যাক্টের মিনিট ডেটায় ফাঁক আছে',
+     unsupported_spot_session_minutes:'সেশনের বাইরের spot মিনিট আছে',
      same_day_archive_publication_unverified:'Today’s completed archive publication is not verified',
      missing_strategy_expiry_archive:'No verified archived options for this strategy’s expiry on this date'};
     output.replaceChildren(node('h4','Backtest চালানো যায়নি'));
     const blocked={completed_dates_required:'শুধু শেষ হওয়া দিনের ডেটায় Backtest চলে।',
      backtest_dates_reversed:'শুরুর তারিখ শেষের তারিখের পরে হতে পারে না।',
      no_stored_backtest_range:'এই তারিখ বা স্ট্র্যাটেজির জন্য আর্কাইভে ডেটা পাওয়া যায়নি।',
-     whole_backtest_range_exceeds_engine_limit:'পুরো তারিখসীমা বর্তমান Backtest ইঞ্জিনের সীমার বাইরে। কোনো ছোট অংশ চালিয়ে পূর্ণ ফল দেখানো হয়নি।'};
+     whole_backtest_range_exceeds_engine_limit:'এক রানে সর্বোচ্চ ১,৮২৭ ক্যালেন্ডার দিনের পরিসর নেওয়া যায়।',
+     whole_backtest_resource_limit:'পুরো পরিসরের ডেটা এই সার্ভারের এক রানের সীমা ছাড়িয়েছে। ছোট করে ফল দেখানো হয়নি।',
+     archive_continuity_unavailable:'এই পরিসরে একই আর্কাইভ ও কন্ট্র্যাক্টের প্রমাণ মেলেনি।'};
     if(r.normal_dates&&d.scope?.first&&d.scope?.last)output.append(node('p',d.scope.first+' → '+d.scope.last));
     if(blocked[d.state]){output.append(node('p',blocked[d.state]));return;}
     if(spot)output.append(node('p','Stored spot checked: '+(labels[spot]||spot)));
+    if(r.normal_dates&&d.gap_total){
+     output.append(node('p',d.gap_total+' তারিখে যাচাই করা ডেটা বা সেশন নেই।'+
+      (d.gap_total>(d.gaps?.length||0)?' নিচে প্রথম '+d.gaps.length+'টি দেখানো হয়েছে।':'')));
+    }
     for(const gap of d.gaps||[])output.append(node('p',gap.date+' · '+(reasons[gap.reason]||'Required historical evidence unavailable')+
      (gap.missing_minutes?(' · '+gap.missing_minutes+' minutes') : '')));
     if(d.state==='no_reviewed_open_sessions')output.append(node('p','No reviewed open sessions in these dates.'));

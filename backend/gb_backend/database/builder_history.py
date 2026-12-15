@@ -290,24 +290,25 @@ def _dataset_receipt(scope,spot,contracts,options,**coverage):
     return data,{**receipt,**coverage}
 
 
-def _saved_window(body,today):
+def _saved_window(body,today,*,max_days=MAX_DAYS):
     if not isinstance(body,dict) or set(body)!={"instrument","first","last"} or body["instrument"] not in INSTRUMENTS:
         raise ValueError("invalid historical dataset scope")
     if not all(isinstance(body[k],str) for k in ("first","last")):
         raise ValueError("invalid archive date scope")
     first,last=(date.fromisoformat(body[k]) for k in ("first","last"))
     if ((first.isoformat(),last.isoformat())!=(body["first"],body["last"])
-            or not date(1990,1,1)<=first<=last<=today or (last-first).days>=MAX_DAYS):
-        raise ValueError("choose a historical window of 1 to 31 calendar days")
+            or not date(1990,1,1)<=first<=last<=today or (last-first).days>=max_days):
+        raise ValueError(f"choose a historical window of 1 to {max_days} calendar days")
     return first,last
 
 
-def _automatic_history(pool,body,first,last,today,*,private_archive=None):
+def _automatic_history(pool,body,first,last,today,*,private_archive=None,snapshot_conn=None,pinned_spot_source=None):
     """Resolve a single complete spot stream and exact archived option bars.
 
     Calendar and both archives are read from one repeatable snapshot. Never
     return a result for a silently truncated/synthetic set of sessions.
     """
+    from contextlib import nullcontext
     from .market_inspector import calendar_rows,INDEX_SEGMENTS
     from ..market_data.chart_sessions import reviewed_calendar_day
 
@@ -323,8 +324,8 @@ def _automatic_history(pool,body,first,last,today,*,private_archive=None):
         gaps.append(dict(date=last.isoformat(),reason="same_day_archive_publication_unverified"))
         return unavailable("history_unavailable")
 
-    with pool.transaction() as c:
-        c.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+    with (nullcontext(snapshot_conn) if snapshot_conn is not None else pool.transaction()) as c:
+        if snapshot_conn is None:c.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
         calendar=calendar_rows(c,body["first"],body["last"])
         segment=INDEX_SEGMENTS[scope["instrument"]]
         for day in days:
@@ -363,7 +364,7 @@ def _automatic_history(pool,body,first,last,today,*,private_archive=None):
                 calendar_evidence=witness,reviewed_spot_minutes=len(expected),gaps=[])
         # Stable tie break prefers the canonical Upstox acquisition evidence.
         # A partial provider never fills holes in another provider's history.
-        for source in (UPSTOX_SOURCE,SOURCE):
+        for source in ((pinned_spot_source,) if pinned_spot_source else (UPSTOX_SOURCE,SOURCE)):
             try:rows=_spot_rows(c,dict(scope,spot_source=source),first,last,reviewed_days=expected_days)
             except ValueError:
                 candidates[source]=dict(rows=[],seen=set(),invalid=True)
@@ -670,16 +671,26 @@ def run_builder_normal_backtest(pool, saved, start, end, *, today=None):
         last=last or min(row["last"] for row in rows)
         if first>last:return unavailable("no_stored_backtest_range")
     scope.update(first=first.isoformat(),last=last.isoformat())
-    if (last-first).days>=MAX_DAYS:
+    from .direct_long_replay import MAX_CALENDAR_DAYS
+    duration=(last-first).days+1
+    if duration>MAX_CALENDAR_DAYS:
         return unavailable("whole_backtest_range_exceeds_engine_limit")
     # Only the run period may be overridden; the strategy and owner revision
     # are pinned by the caller, and nothing is written back to the Library.
     replay=deepcopy(saved)
     replay["settings"]["general"].update({"from":scope["first"],"to":scope["last"]})
-    return dict(run_saved_backtest(pool,replay,scope,today=today),normal_dates=selection)
+    if duration<=MAX_DAYS:
+        return dict(run_saved_backtest(pool,replay,scope,today=today),normal_dates=selection)
+    from sqlalchemy.exc import OperationalError
+    try:
+        result=run_saved_backtest(pool,replay,scope,today=today,continuous=True)
+    except OperationalError as exc:
+        if getattr(exc.orig,"sqlstate",None)!="57014":raise
+        return unavailable("whole_backtest_resource_limit")
+    return dict(result,normal_dates=selection)
 
 
-def run_saved_backtest(pool, saved, scope, *, today=None, private_archive=None):
+def run_saved_backtest(pool, saved, scope, *, today=None, private_archive=None, continuous=False):
     """Run the actual Builder engine against an exact, bounded central dataset.
 
     The caller resolves the active owner-owned revision. This function never
@@ -691,8 +702,15 @@ def run_saved_backtest(pool, saved, scope, *, today=None, private_archive=None):
 
     today=today or datetime.now(IST).date()
     auto=isinstance(scope,dict) and set(scope)=={"instrument","first","last"}
+    if continuous and (not auto or private_archive is not None):
+        raise ValueError("continuous history needs an exact shared archive scope")
     if auto:
-        first,last=_saved_window(scope,today)
+        if continuous:
+            from .direct_long_replay import MAX_CALENDAR_DAYS,assemble
+            first,last=_saved_window(scope,today,max_days=MAX_CALENDAR_DAYS)
+            if last>=today:raise ValueError("choose completed historical dates")
+        else:
+            first,last=_saved_window(scope,today)
         validated=scope
     else:
         validated,first,last=request_scope(scope,today=today)
@@ -710,7 +728,7 @@ def run_saved_backtest(pool, saved, scope, *, today=None, private_archive=None):
             if (field=="from" and chosen<bound) or (field=="to" and chosen>bound):
                 raise ValueError("requested history outside saved strategy date bounds")
 
-    if auto:
+    if auto and not continuous:
         data,receipt=_automatic_history(pool,validated,first,last,today,**({"private_archive":private_archive} if private_archive else {}))
         if data is None:return _saved_result(saved,receipt)
     builder=str(Path(__file__).resolve().parents[3]/"builder")
@@ -733,11 +751,15 @@ def run_saved_backtest(pool, saved, scope, *, today=None, private_archive=None):
             if case["trigger"]!="time" and not any(s["on"] for s in case["entry"]):
                 raise ValueError("enabled conditional case has no entry conditions")
         if auto:
-            D=builder_input(data,engine)
+            if continuous:
+                D,expiry_dates,receipt=assemble(pool,validated,first,last,today,normalized,engine)
+                if D is None:return _saved_result(saved,receipt)
+            else:
+                D=builder_input(data,engine)
+                by_id={r["series_id"]:engine.day_int(r["expiry"]) for r in data["contracts"]}
+                expiry_dates={(by_id[r["series_id"]],r["trade_day"]) for r in data["options"]}
             from bisect import bisect_left
             expiries=D.expiries
-            by_id={r["series_id"]:engine.day_int(r["expiry"]) for r in data["contracts"]}
-            expiry_dates={(by_id[r["series_id"]],r["trade_day"]) for r in data["options"]}
             settings=normalized["general"];expiry_gaps=[]
             for day in receipt["reviewed_open_dates"]:
                 d=engine.day_int(day)
@@ -763,6 +785,7 @@ def run_saved_backtest(pool, saved, scope, *, today=None, private_archive=None):
             raise ValueError("exact consistent archived contract lots required")
         result=engine.clean(engine.backtest(D,raw))
         if len(json.dumps(result,ensure_ascii=False,allow_nan=False).encode("utf-8"))>4_000_000:
+            if continuous:return _saved_result(saved,dict(receipt,state="whole_backtest_resource_limit"))
             raise ValueError("backtest result exceeds response budget; narrow the date range")
         if auto:
             skipped=result.get("meta",{}).get("skipped",{})

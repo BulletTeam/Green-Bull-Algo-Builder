@@ -338,8 +338,52 @@ def exercise_automatic_saved_backtest(pools,root,archive):
         whole=blank.json()
         assert whole["dataset"]["scope"]["first"]==first,whole
         assert whole["normal_dates"]=={"first":"","last":""}
-        assert whole["dataset"]["state"]=="whole_backtest_range_exceeds_engine_limit",whole
+        assert whole["dataset"]["state"]=="history_unavailable",whole
+        assert whole["dataset"]["gap_counts"]["reviewed_calendar_unavailable"]>0,whole
         assert whole["backtest_performed"] is False and whole["result"] is None,whole
+        # Second complete fixture session, more than 31 days away. The
+        # intervening closures are explicitly reviewed in this disposable DB.
+        from store import OPT_SCHEMA
+        last="2026-11-16"
+        after=dt.date.fromisoformat(first)+dt.timedelta(days=1)
+        end=dt.date.fromisoformat(last)
+        sessions=[]
+        for i in range((end-after).days+1):
+            label=(after+dt.timedelta(days=i)).isoformat()
+            for segment in ("NSE_EQ","NSE_FNO"):
+                spans=[("09:15","15:30",URL)] if label==last else []
+                sessions.append(session_row(segment,label,"open" if spans else "closed",URL,spans))
+        extension=dict(version=1,kind="calendar",source="reviewed_sqlite_sessions",
+                       scope=dict(first=after.isoformat(),last=last),observations=sessions)
+        apply_reference(ingest,extension,reference_report(extension)["sha256"])
+        minute=(end-plans.EPOCH).days*1440
+        last_spot=dict(spot,first=last,last=last,rows=[dict(r,minute=minute+i)
+                      for i,r in zip(range(555,930),spot["rows"])])
+        assert apply_plan(ingest,last_spot,spot_report(last_spot)["sha256"])["state"]=="imported"
+        exact_file=root/"continuous-second-session.db"
+        with sqlite3.connect(exact_file) as db:
+            for ddl in OPT_SCHEMA:db.execute(ddl)
+            db.execute("INSERT INTO contracts VALUES(?,?,?,?,?,?,?,?,?)",
+                (1,"NSE_FO|91302|19-11-2026","N50","2026-11-19",26000,"CE",1,65,"FIXTURE NIFTY 26000 CE"))
+            db.executemany("INSERT INTO obars VALUES(?,?,?,?,?,?,?,?)",
+                [(1,minute+m,10000,10100,9900,10000,500,1500) for m in range(555,930)])
+            db.execute("INSERT INTO ostate VALUES(1,1,375,?)",("2026-11-20T10:00:00",))
+        cursor=None
+        while True:
+            page,cursor=plans.read_page(exact_file,"upstox_option",last,last,cursor,200,
+                today=dt.date(2026,12,6),now=dt.datetime(2026,12,6,12,tzinfo=dt.timezone.utc))
+            if not page:break
+            assert store.apply_plan(ingest,page,plans.report(page)["sha256"])["state"]=="imported"
+            if cursor is None:break
+        long=alice.post("/api/workspace/backtest/saved",json=dict(identity,normal_from=first,normal_to=last),
+                        headers=header)
+        assert long.status_code==200,long.text
+        completed=long.json()
+        assert completed["backtest_performed"] and completed["dataset"]["replay_mode"]=="one_continuous_run",completed
+        assert completed["dataset"]["archive_pages"]==2,completed
+        assert completed["dataset"]["reviewed_open_dates"]==[first,last],completed
+        assert {t["date"] for t in completed["result"]["trades"]}=={first,last},completed
+        assert completed["live_orders_enabled"] is False
         archived=alice.post("/api/workspace/strategies/archive",json={
             "strategy_id":item["strategy_id"],"visibility_revision":item["visibility_revision"]})
         assert archived.is_success,archived.text

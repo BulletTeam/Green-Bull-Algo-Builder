@@ -92,6 +92,12 @@ class SavedBacktestAuthorizationTests(unittest.TestCase):
             run.reset_mock()
             rows.all.return_value=[{"option_type":"CE","first":date(2025,11,2),"last":date(2026,11,23)}]
             result=builder_history.run_builder_normal_backtest(reader,self.saved,"","",today=today)
+            self.assertTrue(result["backtest_performed"])
+            self.assertTrue(run.call_args.kwargs["continuous"])
+            self.assertEqual(run.call_args.args[2]["first"],"2025-11-02")
+            run.reset_mock()
+            rows.all.return_value=[{"option_type":"CE","first":date(2019,11,2),"last":date(2026,11,23)}]
+            result=builder_history.run_builder_normal_backtest(reader,self.saved,"","",today=today)
             self.assertFalse(result["backtest_performed"])
             self.assertEqual(result["dataset"]["state"],"whole_backtest_range_exceeds_engine_limit")
             run.assert_not_called()
