@@ -23,9 +23,27 @@ class AutoScheduleTests(unittest.TestCase):
             self.assertTrue(all(0<timeout<=150 for _,timeout in calls))
             self.assertTrue(calls[0][0][1].endswith("private_upstox_auto_spot.py"))
             self.assertTrue(calls[1][0][1].endswith("auto_private_upstox_equity.py"))
+            stock=Path(calls[1][0][calls[1][0].index("--state-directory")+1])
+            self.assertEqual(stock,root/"state"/"stock-daily")
+            self.assertTrue(stock.is_dir())
+            self.assertEqual(stock.stat().st_mode&0o777,0o700)
             p=root/"state"/"last-cycle.json"
             self.assertEqual(p.stat().st_mode & 0o777,0o600)
             self.assertNotIn("forbidden",p.read_text())
+
+    def test_unsafe_stock_state_does_not_launch_stock_phase_or_follow_symlink(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root=Path(raw)
+            state=auto.secure_directory(root/"state")
+            target=auto.secure_directory(root/"elsewhere")
+            (state/"stock-daily").symlink_to(target,target_is_directory=True)
+            calls=[]
+            r=auto.cycle(UUID(int=1),root,root,state,root,
+                         runner=lambda argv,_timeout:calls.append(argv) or dict(state="no_eligible_gap"))
+            self.assertEqual(r["phases"]["stock_daily"]["state"],"phase_state_directory_unavailable")
+            self.assertEqual(len(calls),1)
+            self.assertTrue(calls[0][1].endswith("private_upstox_auto_spot.py"))
+            self.assertEqual(list(target.iterdir()),[])
 
     def test_admin_pause_prevents_any_child_work(self):
         with tempfile.TemporaryDirectory() as raw:
