@@ -18,7 +18,9 @@ from gb_backend.database.derivative_plans import IST
 from gb_backend.database.market_inspector import calendar_rows
 from gb_backend.market_data.chart_sessions import reviewed_calendar_day
 
-LIMIT=24
+MIN_LIMIT=1
+DEFAULT_LIMIT=48
+MAX_LIMIT=80
 LOCK="upstox-nse-daily.lock"
 CURSOR="upstox-nse-daily.json"
 
@@ -33,32 +35,43 @@ def protected(path):
     return fd
 
 
-def read_cursor(fd, owner, account, day, universe_day):
+def read_progress(fd, owner, account):
     try:
         handle=os.open(CURSOR,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=fd)
     except FileNotFoundError:
-        return ""
+        return None
     with os.fdopen(handle,"rb") as f:
         meta=os.fstat(f.fileno())
         if (not stat.S_ISREG(meta.st_mode) or meta.st_uid!=os.getuid() or meta.st_mode&0o077
                 or meta.st_nlink!=1 or meta.st_size>1024):
             raise ValueError("unsafe intake receipt")
         value=json.loads(f.read(1025))
-    if not isinstance(value,dict) or set(value)!={"owner","account","day","universe_day","after"}:
+    fields={"owner","account","day","universe_day","after"}
+    if not isinstance(value,dict) or set(value) not in (fields,fields|{"finished"}):
         raise ValueError("malformed intake receipt")
     after=value["after"]
     if not isinstance(after,str) or not re.fullmatch(r"(?:|IN[A-Z0-9]{9}[0-9])",after):
         raise ValueError("malformed intake cursor")
-    return after if (value["owner"],value["account"],value["day"],value["universe_day"])==(
-        str(owner),str(account),day.isoformat(),universe_day.isoformat()) else ""
+    if (value["owner"],value["account"])!=(str(owner),str(account)):
+        return None
+    finished=value.get("finished",False)
+    if type(finished) is not bool:
+        raise ValueError("malformed completion marker")
+    return dict(day=date.fromisoformat(value["day"]),universe_day=date.fromisoformat(value["universe_day"]),
+                after=after,finished=finished)
 
 
-def store_cursor(fd, owner, account, day, universe_day, after):
+def read_cursor(fd, owner, account, day, universe_day):
+    value=read_progress(fd,owner,account)
+    return value["after"] if value and (value["day"],value["universe_day"])==(day,universe_day) else ""
+
+
+def store_cursor(fd, owner, account, day, universe_day, after, *, finished=False):
     local=f"/proc/self/fd/{fd}"
     out,name=tempfile.mkstemp(prefix=".upx-cursor-",dir=local)
     try:
         with os.fdopen(out,"w") as f:
-            json.dump(dict(owner=str(owner),account=str(account),day=day.isoformat(),universe_day=universe_day.isoformat(),after=after),f)
+            json.dump(dict(owner=str(owner),account=str(account),day=day.isoformat(),universe_day=universe_day.isoformat(),after=after,finished=finished),f)
             f.flush();os.fsync(f.fileno())
         os.replace(os.path.basename(name),CURSOR,src_dir_fd=fd,dst_dir_fd=fd)
         os.fsync(fd)
@@ -67,10 +80,17 @@ def store_cursor(fd, owner, account, day, universe_day, after):
         except FileNotFoundError:pass
 
 
-def witness(reader,day):
+def calendar_state(reader,day):
     with reader.transaction() as conn:
         row=reviewed_calendar_day(calendar_rows(conn,day.isoformat(),day.isoformat()),"NSE_EQ",day.isoformat())
-    return row["evidence_digest"] if row["status"]=="open" and row["source_review"] else None
+    if row["source_review"] and row["status"] in ("open","closed"):
+        return row["status"],row["evidence_digest"]
+    return "unknown",None
+
+
+def witness(reader,day):
+    state,digest=calendar_state(reader,day)
+    return digest if state=="open" else None
 
 
 def scope(reader,today,explicit):
@@ -92,6 +112,38 @@ def scope(reader,today,explicit):
               AND b.kind='universe' AND b.source='nse_equity_snapshot' AND i.exchange='NSE'
         """),dict(first=today-timedelta(days=7),last=today)).scalar_one()
     return (day,catalog,digest) if catalog else None
+
+
+def choose_day(today, explicit, progress, reviewed):
+    """Finish the active day before walking newer reviewed days oldest first."""
+    floor=today-timedelta(days=7)
+    if progress and not progress["finished"]:
+        day=progress["day"]
+        if not floor<=day<today or progress["universe_day"]<floor:
+            return None,"backlog_stale"
+        if explicit is not None and explicit!=day:
+            return None,"unfinished_prior_day"
+        return (day,"selected") if reviewed(day)=="open" else (None,"reviewed_scope_unavailable")
+    if explicit is not None:
+        if not floor<=explicit<today:
+            raise ValueError("day is outside current completed window")
+        if progress and explicit<=progress["day"]:
+            return None,"reviewed_queue_idle"
+        return (explicit,"selected") if reviewed(explicit)=="open" else (None,"reviewed_scope_unavailable")
+    if progress:
+        offset=(today-progress["day"]).days
+        if offset>8 or offset<1:
+            return None,"backlog_stale"
+        days=(progress["day"]+timedelta(days=i) for i in range(1,offset))
+    else:
+        days=(today-timedelta(days=i) for i in range(1,8))
+    for day in days:
+        state=reviewed(day)
+        if state=="open":
+            return day,"selected"
+        if progress and state!="closed":
+            return None,"reviewed_scope_unavailable"
+    return None,"reviewed_queue_idle" if progress else "reviewed_scope_unavailable"
 
 
 def selected_id(identity,owner):
@@ -130,6 +182,7 @@ def main(argv=None):
     p.add_argument("--pg-data-directory",type=Path,required=True)
     p.add_argument("--directory",type=Path,default=DEFAULT_DIR)
     p.add_argument("--day",type=date.fromisoformat)
+    p.add_argument("--limit",type=int,default=DEFAULT_LIMIT)
     p.add_argument("--max-runtime-seconds",type=int,default=120)
     args=p.parse_args(argv)
     fd=lock=None;identity=None
@@ -145,18 +198,34 @@ def main(argv=None):
         except BlockingIOError:
             print(json.dumps(dict(state="cycle_already_running",coverage_verified=False)))
             return 0
+        if not MIN_LIMIT<=args.limit<=MAX_LIMIT:
+            raise ValueError("invalid one-shot symbol limit")
         if not 30<=args.max_runtime_seconds<=600:
             raise ValueError("invalid one-shot budget")
         deadline=time.monotonic()+args.max_runtime_seconds
         identity=from_vault(args.directory,5433)
         today=datetime.now(IST).date()
         account=selected_id(identity,args.owner)
-        selected=scope(identity.market_reader,today,args.day) if account is not None else None
-        if selected is None:
-            report["state"]="reviewed_scope_unavailable" if account is not None else "account_unavailable"
+        progress=read_progress(fd,args.owner,account) if account is not None else None
+        day,state=choose_day(today,args.day,progress,lambda d:calendar_state(identity.market_reader,d)[0]) if account else (
+            None,"account_unavailable")
+        if day is None:
+            report["state"]=state
+        elif progress and not progress["finished"]:
+            catalog,after=progress["universe_day"],progress["after"]
+            digest=witness(identity.market_reader,day)
+            if not digest:
+                raise ValueError("review changed")
         else:
-            day,catalog,digest=selected
-            after=read_cursor(fd,args.owner,account,day,catalog)
+            selected=scope(identity.market_reader,today,day)
+            if selected is None:
+                report["state"]="reviewed_scope_unavailable"
+                day=None
+            else:
+                day,catalog,digest=selected
+                after=""
+                store_cursor(fd,args.owner,account,day,catalog,after)
+        if day is not None:
             def guard():
                 if time.monotonic()>=deadline:
                     return "cycle_budget_exhausted"
@@ -168,10 +237,10 @@ def main(argv=None):
                     return "calendar_changed"
                 return partial(publish,guard=guard)(*values)
             result=acquire(identity,args.owner,day,day,catalog,validated_publish,after=after,
-                           limit=LIMIT,today=today,missing_only=True,storage_guard=guard,pinned_account=account)
+                           limit=args.limit,today=today,missing_only=True,storage_guard=guard,pinned_account=account)
             next_,state=decision(after,result)
-            if next_!=after:
-                store_cursor(fd,args.owner,account,day,catalog,next_)
+            if next_!=after or state=="sweep_finished":
+                store_cursor(fd,args.owner,account,day,catalog,next_,finished=state=="sweep_finished")
             report=dict(state=state,trade_day=day.isoformat(),universe_day=catalog.isoformat(),
                         processed_symbols=result.get("processed_symbols",0),empty_symbols=result.get("empty_symbols",0),
                         stored_rows=result.get("stored_rows",0),coverage_verified=False)
@@ -184,7 +253,7 @@ def main(argv=None):
         if lock is not None:os.close(lock)
         if fd is not None:os.close(fd)
     print(json.dumps(report,sort_keys=True))
-    return 0 if report["state"] in ("batch_finished","sweep_finished") else 1
+    return 0 if report["state"] in ("batch_finished","sweep_finished","reviewed_queue_idle") else 1
 
 
 if __name__=="__main__":
