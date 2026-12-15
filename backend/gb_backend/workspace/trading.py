@@ -172,29 +172,44 @@ class TradingMixin:
     def backtest_saved_strategy(self,token,b,*,coverage_only=False):
         """Only days within the exact saved revision's verified archive window."""
         from ..strategy.revision_review import owned_revision
-        from ..database.builder_history import run_saved_backtest,saved_backtest_availability
+        from ..database.builder_history import (
+            MAX_DAYS,MAX_EXACT_BACKTEST_DAYS,exact_saved_backtest,
+            run_saved_backtest,saved_backtest_availability,
+        )
         keys={"strategy_id","snapshot_hash"}
         required=keys if coverage_only else keys|{"days","coverage_token"}
-        if (not isinstance(b,dict) or not required<=set(b)<=required|{"archive_end"} or
-                "archive_end" in b and type(b["archive_end"]) is not str):
+        dates={"archive_start","archive_end"}
+        if (not isinstance(b,dict) or not required<=set(b)<=required|dates
+                or any(type(b[k]) is not str for k in dates.intersection(b))
+                or ("archive_start" in b and "archive_end" not in b)):
             raise ValueError("invalid saved backtest scope")
-        if not coverage_only and (type(b["days"]) is not int or not 1<=b["days"]<=31
+        exact="archive_start" in b
+        cap=MAX_EXACT_BACKTEST_DAYS if exact else MAX_DAYS
+        if not coverage_only and (type(b["days"]) is not int or not 1<=b["days"]<=cap
                 or not isinstance(b["coverage_token"],str) or len(b["coverage_token"])!=64):
             raise ValueError("invalid saved backtest duration")
         with self.workspace(token) as (c,owner):
             saved=owned_revision(c,owner,b["strategy_id"],b["snapshot_hash"])
         if self.market_reader is None:raise Denied("market_service_unavailable")
-        archive_scope={"archive_end":b["archive_end"]} if "archive_end" in b else {}
-        coverage=saved_backtest_availability(self.market_reader,saved,**archive_scope)
+        if exact:
+            coverage,replay=exact_saved_backtest(self.market_reader,saved,b["archive_start"],b["archive_end"])
+        else:
+            archive_scope={"archive_end":b["archive_end"]} if "archive_end" in b else {}
+            coverage=saved_backtest_availability(self.market_reader,saved,**archive_scope)
         if coverage_only:
             result=coverage
         else:
             if coverage["state"]!="verified":raise Denied("archive_coverage_unavailable")
-            if b["days"]>coverage["max_days"]:raise Denied("backtest_duration_exceeds_archive")
+            limit=coverage["max_days"]
+            if b["days"]>limit or (exact and b["days"]!=limit):
+                raise Denied("backtest_duration_exceeds_archive")
             if b["coverage_token"]!=coverage["coverage_token"]:raise Denied("archive_coverage_changed")
-            scope=dict(instrument=saved["instrument"],first=coverage["covered_dates"][b["days"]-1],
-                       last=coverage["through_date"])
-            result=run_saved_backtest(self.market_reader,saved,scope)
+            if exact:
+                result=replay
+            else:
+                scope=dict(instrument=saved["instrument"],first=coverage["covered_dates"][b["days"]-1],
+                           last=coverage["through_date"])
+                result=run_saved_backtest(self.market_reader,saved,scope)
         with self.workspace(token) as (c,principal):
             if principal!=owner:raise Denied("not_found")
             owned_revision(c,owner,b["strategy_id"],b["snapshot_hash"])

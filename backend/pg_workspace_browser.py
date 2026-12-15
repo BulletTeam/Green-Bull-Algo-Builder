@@ -405,6 +405,22 @@ def _quant_scanner(browser, origin, alice, bob):
         if bound["state"]!="verified":
             expect(p.locator("#quantResultsReport")).to_contain_text("Available trading days: unavailable")
             expect(p.locator("#quantResultsReport").get_by_role("button",name="Run historical backtest")).to_be_disabled()
+        # Check the actual authenticated PostgreSQL API with the just-saved
+        # two-leg strategy. The fixture archive has no reviewed 2022 range.
+        exact=dict(strategy_id=saved_strategy["strategy_id"],snapshot_hash=saved_strategy["snapshot_hash"],
+                   archive_start="2022-01-03",archive_end="2022-03-04")
+        report=p.locator("#quantResultsReport")
+        with p.expect_response(lambda r:r.url.endswith("/api/workspace/backtest/coverage")
+                and r.request.post_data_json==exact) as exact_check:
+            report.locator('input[name="archive_start"]').fill(exact["archive_start"])
+            report.locator('input[name="archive_end"]').fill(exact["archive_end"])
+        assert exact_check.value.ok,exact_check.value.text()
+        missing=exact_check.value.json()
+        assert missing["state"]=="unavailable" and missing["reason"]=="exact_range_incomplete",missing
+        assert missing["coverage_token"] is None and missing["execution_eligible"] is False
+        assert (missing["checked_first"],missing["checked_last"])==(exact["archive_start"],exact["archive_end"])
+        expect(report).to_contain_text("No shorter range was substituted.")
+        expect(report.get_by_role("button",name="Run historical backtest")).to_be_disabled()
         _open_quant_page(p,"Library")
         with p.expect_response(lambda r:r.url==origin+"/api/workspace/trading/templates") as templates:
             entry.get_by_role("button",name="Select for Paper / Live",exact=True).click()

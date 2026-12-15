@@ -65,6 +65,30 @@ class SavedBacktestAuthorizationTests(unittest.TestCase):
             self.assertEqual(proof.kwargs,{"archive_end":cutoff})
         run.assert_called_once_with(self.reader,self.saved,expected)
 
+    def test_explicit_range_requires_every_day_and_uses_same_proven_run(self):
+        window={"archive_start":"2026-10-01","archive_end":"2026-11-27"}
+        result=dict(backtest_performed=True,execution_eligible=False,live_orders_enabled=False)
+        proof=dict(state="verified",coverage_token="c"*64,max_days=42)
+        with patch.object(revision_review,"owned_revision",return_value=self.saved) as select, \
+             patch.object(builder_history,"exact_saved_backtest",return_value=(proof,result)) as compute, \
+             patch.object(builder_history,"run_saved_backtest") as trailing:
+            scope=dict(self.identity,**window)
+            self.assertIs(self.host.backtest_saved_strategy("owner-token",scope,coverage_only=True),proof)
+            with self.assertRaisesRegex(Denied,"backtest_duration_exceeds_archive"):
+                self.host.backtest_saved_strategy("owner-token",dict(scope,days=41,coverage_token="c"*64))
+            with self.assertRaisesRegex(Denied,"archive_coverage_changed"):
+                self.host.backtest_saved_strategy("owner-token",dict(scope,days=42,coverage_token="b"*64))
+            self.assertIs(self.host.backtest_saved_strategy("owner-token",
+                dict(scope,days=42,coverage_token="c"*64)),result)
+            for c in compute.call_args_list:
+                self.assertEqual(c.args,(self.reader,self.saved,window["archive_start"],window["archive_end"]))
+            trailing.assert_not_called()
+            self.prove.assert_not_called()
+            self.assertEqual(select.call_count,6)
+        with self.assertRaises(ValueError):
+            self.host.backtest_saved_strategy("owner-token",
+                dict(self.identity,archive_start=window["archive_start"]),coverage_only=True)
+
     def test_tampering_with_the_requested_date_does_not_reuse_prior_proof(self):
         def proof(*_,archive_end=None):
             return dict(self.coverage,coverage_token=("c" if archive_end=="2022-01-05" else "b")*64)
@@ -119,19 +143,21 @@ function api(path,scope){
  requests.push({path,scope});
  if(path.endsWith('/saved')){
   return Promise.resolve({...id,execution_eligible:false,live_orders_enabled:false,
-    backtest_performed:false,result:null,dataset:{scope:{},gaps:[]}});
+    backtest_performed:false,result:null,dataset:{scope:scope.archive_start?
+      {first:scope.archive_start,last:scope.archive_end}:{},dataset_sha256:'d'.repeat(64),gaps:[]}});
  }
  return new Promise(resolve=>waiting.push([resolve,scope]));
 }
 function proof(which,max){
  const [resolve,scope]=waiting[which];
- resolve({...id,archive_end:scope.archive_end,execution_eligible:false,live_orders_enabled:false,
-  state:'verified',max_days:max,coverage_token:String(max).repeat(64),through_date:scope.archive_end??'2026-11-23'});
+ resolve({...id,archive_start:scope.archive_start,archive_end:scope.archive_end,execution_eligible:false,live_orders_enabled:false,
+  state:'verified',max_days:max,dataset_sha256:'d'.repeat(64),coverage_token:(max===42?'a':String(max)).repeat(64),through_date:scope.archive_end??'2026-11-23'});
 }
 (async()=>{
  const row=node('div',''),panel=savedBacktestPanel(id,row);
  row.append(panel);panel.open=true;const form=panel.children[1];
- const cutoff=form.children[0].children[0], days=form.children[3].children[0], run=form.children[4];
+ const [cutoff,start,days]=form.children.filter(x=>x.tag==='label').map(x=>x.children[0]);
+ const run=form.children.find(x=>x.tag==='button');
  panel.ontoggle();
  cutoff.value='2022-01-10';cutoff.onchange();
  cutoff.value='2022-03-04';cutoff.onchange();
@@ -146,6 +172,16 @@ function proof(which,max){
  assert.equal(req.scope.archive_end,'2022-03-04');
  assert.equal(req.scope.coverage_token,'5'.repeat(64));
  assert.equal(cutoff.disabled,false);
+ start.value='2022-01-03';start.onchange();
+ proof(3,42);await new Promise(setImmediate);
+ assert.equal(days.value,'42');
+ assert.equal(days.disabled,true);
+ assert.equal(run.disabled,false);
+ await form.onsubmit({preventDefault(){}});
+ const range=requests.at(-1);
+ assert.equal(range.scope.archive_start,'2022-01-03');
+ assert.equal(range.scope.archive_end,'2022-03-04');
+ assert.equal(range.scope.days,42);
 })().catch(error=>{console.error(error);process.exitCode=1;});
 """
         result=subprocess.run(["node","-"],input=BACKTEST_JS+scenario,text=True,capture_output=True,timeout=15)

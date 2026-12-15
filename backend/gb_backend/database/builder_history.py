@@ -7,6 +7,7 @@ The result is research/backtest input only, never a live quote or order binding.
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from threading import BoundedSemaphore
 import sys
 
 from sqlalchemy import text
@@ -17,6 +18,10 @@ from .derivative_reader import series_row
 from .reference_plans import digest
 
 MAX_DAYS = 31
+MAX_EXACT_BACKTEST_DAYS = 366
+# Exact-range reads and the simulation share one local budget. The existing
+# engine lock, row limits and result size limit still apply independently.
+EXACT_BACKTEST_SLOT = BoundedSemaphore(1)
 MAX_OPTION_ROWS = 250000
 MAX_CONTRACTS = 1000
 MAX_EXACT_FLOAT_INT = 2**53
@@ -290,19 +295,22 @@ def _dataset_receipt(scope,spot,contracts,options,**coverage):
     return data,{**receipt,**coverage}
 
 
-def _saved_window(body,today):
+def _saved_window(body,today,*,exact_range=False):
     if not isinstance(body,dict) or set(body)!={"instrument","first","last"} or body["instrument"] not in INSTRUMENTS:
         raise ValueError("invalid historical dataset scope")
     if not all(isinstance(body[k],str) for k in ("first","last")):
         raise ValueError("invalid archive date scope")
     first,last=(date.fromisoformat(body[k]) for k in ("first","last"))
+    limit=MAX_EXACT_BACKTEST_DAYS if exact_range else MAX_DAYS
+    earliest=date(2000 if exact_range else 1990,1,1)
+    last_allowed=today-timedelta(days=1) if exact_range else today
     if ((first.isoformat(),last.isoformat())!=(body["first"],body["last"])
-            or not date(1990,1,1)<=first<=last<=today or (last-first).days>=MAX_DAYS):
-        raise ValueError("choose a historical window of 1 to 31 calendar days")
+            or not earliest<=first<=last<=last_allowed or (last-first).days>=limit):
+        raise ValueError(f"choose a historical window of 1 to {limit} calendar days")
     return first,last
 
 
-def _automatic_history(pool,body,first,last,today):
+def _automatic_history(pool,body,first,last,today,*,required_rights=None):
     """Resolve a single complete spot stream and exact archived option bars.
 
     Calendar and both archives are read from one repeatable snapshot. Never
@@ -325,6 +333,8 @@ def _automatic_history(pool,body,first,last,today):
 
     with pool.transaction() as c:
         c.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        if required_rights is not None:
+            c.exec_driver_sql("SET LOCAL statement_timeout='9000ms'")
         calendar=calendar_rows(c,body["first"],body["last"])
         segment=INDEX_SEGMENTS[scope["instrument"]]
         for day in days:
@@ -372,13 +382,73 @@ def _automatic_history(pool,body,first,last,today):
         present={r["trade_day"] for r in options}
         for day in sorted(expected_days-present):
             gaps.append(dict(date=day.isoformat(),reason="missing_exact_archived_options"))
-        if gaps:return unavailable("history_unavailable")
+        if required_rights is not None:
+            known=_option_days_with_rights(contracts,options,required_rights)
+            for day in sorted(present-known):
+                gaps.append(dict(date=day.isoformat(),reason="missing_complete_archived_option_rights"))
+        if gaps:
+            gaps.sort(key=lambda item:item["date"])
+            return unavailable("history_unavailable")
         retained={r["series_id"] for r in options}
         contracts=[r for r in contracts if r["series_id"] in retained]
     return _dataset_receipt(scope,spot,contracts,options,calendar_verified=True,
         source_policy="one_complete_spot_archive",reviewed_open_dates=sorted(day.isoformat() for day in expected_days),
         calendar_evidence=witness,reviewed_spot_minutes=len(expected),
         excluded_outside_reviewed_session=excluded,gaps=[])
+
+
+def _revision_option_rights(saved):
+    return {leg.get("opt",case.get("opt","CE"))
+            for case in saved["settings"]["cases"] if case.get("on",True)
+            for leg in case.get("legs") or (case,)}
+
+
+def _option_days_with_rights(contracts,options,required):
+    # The archive reader already enforces unique regular-session minutes
+    # and exact series identity; 375 rows then prove one complete series.
+    by_id={r["series_id"]:r["option_type"] for r in contracts}
+    counts={}
+    for bar in options:
+        key=(bar["trade_day"],bar["series_id"])
+        counts[key]=counts.get(key,0)+1
+    rights={}
+    for (day,series),n in counts.items():
+        if n==375:rights.setdefault(day,set()).add(by_id[series])
+    return {day for day,known in rights.items() if required.issubset(known)}
+
+
+def exact_saved_backtest(pool,saved,archive_start,archive_end,*,today=None):
+    """Return a proof and its exact replay, without trimming missing dates.
+
+    The server uses the same single-run pair for submitting the requested
+    period and validating the proof; the client receives only the proof on
+    a coverage request. No intermediate result or partial range is applied.
+    """
+    from desk_auth import Denied
+    today=today or datetime.now(IST).date()
+    scope=dict(instrument=saved["instrument"],first=archive_start,last=archive_end)
+    _saved_window(scope,today,exact_range=True)
+    if not EXACT_BACKTEST_SLOT.acquire(blocking=False):
+        raise Denied("rate_limited")
+    try:
+        result=run_saved_backtest(pool,saved,scope,today=today,exact_range=True)
+        receipt=result["dataset"]
+        identity=dict(strategy_id=saved["strategy_id"],snapshot_hash=saved["snapshot_hash"],
+                      instrument=saved["instrument"],archive_start=archive_start,archive_end=archive_end,
+                      checked_first=archive_start,checked_last=archive_end,
+                      engine_calendar_cap=MAX_EXACT_BACKTEST_DAYS,same_day_archive="publication_unverified",
+                      execution_eligible=False,live_orders_enabled=False)
+        if not result["backtest_performed"]:
+            return dict(identity,state="unavailable",reason="exact_range_incomplete",
+                        gaps=receipt.get("gaps",[]),through_date=None,max_days=None,covered_dates=[],
+                        coverage_token=None,spot_source=None),None
+        days=list(reversed(receipt["reviewed_open_dates"]))
+        proof=dict(identity,state="verified",reason=None,through_date=days[0],max_days=len(days),
+                   covered_dates=days,spot_source=receipt["scope"]["spot_source"],
+                   dataset_sha256=receipt["dataset_sha256"])
+        return dict(proof,coverage_token=digest(proof)),result
+    finally:
+        EXACT_BACKTEST_SLOT.release()
 
 
 def saved_backtest_availability(pool,saved,*,today=None,archive_end=None):
@@ -436,20 +506,10 @@ def saved_backtest_availability(pool,saved,*,today=None,archive_end=None):
         except ValueError:return unavailable("exact_option_archive_proof_unavailable")
         # Require complete option-minute evidence for each right used by the
         # revision, not merely a row count or a different option side.
-        required={leg.get("opt",case.get("opt","CE"))
-                  for case in saved["settings"]["cases"] if case.get("on",True)
-                  for leg in case.get("legs") or (case,)}
+        required=_revision_option_rights(saved)
         if not required or not required.issubset({"CE","PE"}):
             return unavailable("saved_strategy_option_scope_unverified")
-        by_id={r["series_id"]:r["option_type"] for r in contracts}
-        counts={}
-        for bar in options:
-            key=(bar["trade_day"],bar["series_id"])
-            counts[key]=counts.get(key,0)+1
-        rights={}
-        for (day,series),n in counts.items():
-            if n==375:rights.setdefault(day,set()).add(by_id[series])
-        option_dates={day for day,known in rights.items() if required.issubset(known)}
+        option_dates=_option_days_with_rights(contracts,options,required)
         if not option_dates:return unavailable("no_complete_exact_option_archive_in_checked_window")
         spot={}
         for source in (UPSTOX_SOURCE,SOURCE):
@@ -589,7 +649,7 @@ def preview_saved_payoff(pool,saved,day,expiry,case_index,*,today=None):
         engine.RUN_LOCK.release()
 
 
-def run_saved_backtest(pool, saved, scope, *, today=None):
+def run_saved_backtest(pool, saved, scope, *, today=None, exact_range=False):
     """Run the actual Builder engine against an exact, bounded central dataset.
 
     The caller resolves the active owner-owned revision. This function never
@@ -601,8 +661,10 @@ def run_saved_backtest(pool, saved, scope, *, today=None):
 
     today=today or datetime.now(IST).date()
     auto=isinstance(scope,dict) and set(scope)=={"instrument","first","last"}
+    if exact_range and not auto:
+        raise ValueError("exact range requires the automatic archive reader")
     if auto:
-        first,last=_saved_window(scope,today)
+        first,last=_saved_window(scope,today,exact_range=exact_range)
         validated=scope
     else:
         validated,first,last=request_scope(scope,today=today)
@@ -621,7 +683,13 @@ def run_saved_backtest(pool, saved, scope, *, today=None):
                 raise ValueError("requested history outside saved strategy date bounds")
 
     if auto:
-        data,receipt=_automatic_history(pool,validated,first,last,today)
+        archive_args={}
+        if exact_range:
+            rights=_revision_option_rights(saved)
+            if not rights or not rights.issubset({"CE","PE"}):
+                raise ValueError("saved strategy option scope is not supported")
+            archive_args["required_rights"]=rights
+        data,receipt=_automatic_history(pool,validated,first,last,today,**archive_args)
         if data is None:return _saved_result(saved,receipt)
     builder=str(Path(__file__).resolve().parents[3]/"builder")
     if builder not in sys.path:sys.path.insert(0,builder)
