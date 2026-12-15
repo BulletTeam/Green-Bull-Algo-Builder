@@ -371,3 +371,23 @@ for(const sample of [
 """
         run=subprocess.run(["node"],input=script,text=True,capture_output=True,timeout=15)
         self.assertEqual(run.returncode,0,run.stderr)
+
+    @unittest.skipUnless(shutil.which("node"),"Node required for Market Overview contract")
+    def test_market_overview_draws_only_contiguous_archived_closes_and_real_breadth(self):
+        script=HOME_JS+r"""
+const assert=require('node:assert/strict');
+const at=(m,close='120')=>({at:'2026-12-14T09:'+m+':00+05:30',close});
+const spot=Object.keys(GB_HOME_INDEX_NAMES).map(instrument=>({instrument,source:'upstox_spot',
+ live:false,coverage_verified:false,state:'stored',last_observation:at('19'),
+ recent_observations:[at('15'),at('18'),at('19','120')]}));
+const breadth={state:'observed_sample',day:'2026-12-14',prior:'2026-12-11',
+ catalog_count:4,matched:3,missing:1,advancing:2,declining:1,unchanged:0};
+const r={live:false,execution_eligible:false,snapshot_atomic:false,spot,breadth};
+assert.deepEqual(quantHomeMarketReceipt(r,'N50').trace,[at('18'),at('19')]);
+assert.equal(quantHomeMarketReceipt(r,'BN').breadth.missing,1);
+for(const bad of [{...r,live:true},{...r,breadth:{...breadth,unchanged:2}},
+ {...r,spot:spot.map(x=>({...x,last_observation:at('20')}))}])
+ assert.throws(()=>quantHomeMarketReceipt(bad,'N50'));
+"""
+        run=subprocess.run(["node"],input=script,text=True,capture_output=True,timeout=15)
+        self.assertEqual(run.returncode,0,run.stderr)
