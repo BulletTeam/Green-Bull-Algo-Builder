@@ -140,3 +140,25 @@ class KotakIndexOptionTests(unittest.TestCase):
         future=reviewed+dt.timedelta(days=4)
         with self.assertRaisesRegex(NeoError,"nse_option_tick_review_stale"):
             kotak.verify_nse_index_option_tick(dict(identity,master_day=future.isoformat()),future)
+
+    def test_review_refresh_preserves_unreviewed_gap_and_future_expiry(self):
+        from unittest.mock import patch
+        for underlying in ("NIFTY","BANKNIFTY"):
+            for day in (14,15,17):
+                today=dt.date(2026,12,day)
+                identity=dict(provider="kotak",exchange="NSE",segment="FNO",
+                    underlying_symbol=underlying,option_type="CE",expiry="2026-12-29",
+                    broker_price_precision=2,broker_tick_raw="5",
+                    master_day=today.isoformat(),execution_eligible=False)
+                checked=kotak.verify_nse_index_option_tick(identity,today,limit_price="100.05")
+                self.assertEqual(checked["tick_reviewed"],"2026-12-14")
+                self.assertFalse(checked["execution_eligible"])
+                self.assertFalse(checked["live_orders_enabled"])
+        for day in (12,13,18):
+            today=dt.date(2026,12,day)
+            with self.assertRaisesRegex(NeoError,"nse_option_tick_review_stale"):
+                kotak.verify_nse_index_option_tick({},today)
+            with patch.object(kotak,"fetch") as fetch:
+                with self.assertRaisesRegex(NeoError,"nse_option_tick_review_stale"):
+                    kotak.read_strategy_contract_mappings(None,None,None,[{}],today=today)
+                fetch.assert_not_called()
