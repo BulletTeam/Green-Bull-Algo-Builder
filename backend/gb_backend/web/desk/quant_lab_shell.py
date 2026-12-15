@@ -473,7 +473,7 @@ const quantAccount=(()=>{
  const adminUsers=$('quantAdminUsers'),invite=$('quantInviteForm');
  const dataStatus=$('quantAdminDataStatus'),scheduler=$('quantSchedulerStatus');
  const dataNew=$('quantAdminDataRefresh'),older=$('quantUserMore'),inviteButton=invite.querySelector('button[type=submit]');
- const schedulerPath='/api/admin/data-center/scheduler', dataPath='/api/admin/data-center', usersPath='/api/admin/users';
+ const schedulerPath='/api/admin/data-center/scheduler', dataPath='/api/admin/data-center/archive-dates', usersPath='/api/admin/users';
  const controls={start:$('quantSchedulerStart'),pause:$('quantSchedulerPause'),resume:$('quantSchedulerResume')};
  const stateNames={idle:'Idle',starting:'Start requested',active:'Running',paused:'Paused',unavailable:'Unavailable'};
  let adminTab='health',adminReq=null,adminWriting=false,listedAfter=null,schedulerState=null;
@@ -552,25 +552,43 @@ const quantAccount=(()=>{
   controls.pause.disabled=adminWriting||!['active','starting'].includes(result.state);
   if(result.archive_paused===true)scheduler.append(node('p','The archive scheduler is separately paused.'));
  }
- async function dataCenter(){
-  if(adminWriting)return;
-  const q=ticket('data');if(!q)return;
-  const uint=x=>Number.isSafeInteger(x)&&x>=0;
-  dataNew.disabled=true;dataStatus.textContent='Reading archived coverage…';scheduler.textContent='Checking scheduler…';
-  schedulerState=null;for(const b of Object.values(controls))b.disabled=true;
-  await Promise.allSettled([
-   api(dataPath,undefined,q.signal).then(r=>{
-    if(!q.active())return;
-    if(r.live!==false||![r.registered_instruments,r.history_instruments,r.observations,r.instruments_on_last_day].every(uint))
-     throw Error('Unexpected archive evidence.');
-    dataStatus.replaceChildren(node('p',r.history_instruments+' with daily history of '+r.registered_instruments+' registered instruments'),
-     node('p',r.observations+' stored daily observations · '+(r.first_day??'Unavailable')+' to '+(r.last_day??'Unavailable')),
-     node('p',r.instruments_on_last_day+' on last recorded day. Rates and complete coverage are not inferred.'));
-   }).catch(()=>{if(q.active())dataStatus.textContent='Stored archive coverage unavailable.';}),
-   api(schedulerPath,undefined,q.signal).then(r=>{if(q.active())schedulerView(r);}).catch(()=>{if(q.active())scheduler.textContent='Scheduler status unavailable.';})
-  ]);
-  if(q.active())dataNew.disabled=false;
- }
+
+function bounded(request,ms){
+  let timer;
+  return Promise.race([request,new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('deadline')),ms);})])
+   .finally(()=>clearTimeout(timer));
+}
+async function dataCenter(){
+ if(adminWriting)return;
+ const q=ticket('data');if(!q)return;
+ const labels={spot_bn:'Bank Nifty spot',spot_n50:'Nifty 50 spot',spot_fin:'Fin Nifty spot',spot_sen:'SENSEX spot',
+  options:'Option premium',futures_exact:'Exact futures',futures_proxy:'Futures volume proxy',
+  stock_daily:'Stocks daily',stock_minute:'Stocks minute'};
+ const reasons={not_observed_in_window:'No stored date in checked window',unavailable:'Unverified',timeout:'Read timed out'};
+ dataNew.disabled=true;dataStatus.textContent='Reading archived coverage…';scheduler.textContent='Checking scheduler…';
+ schedulerState=null;for(const b of Object.values(controls))b.disabled=true;
+ await Promise.allSettled([
+  bounded(api(dataPath,undefined,q.signal),4500).then(r=>{
+   if(!q.active())return;
+   if(r.live!==false||r.coverage_verified!==false||!Array.isArray(r.items)||
+     r.items.length!==Object.keys(labels).length||new Set(r.items.map(x=>x.key)).size!==r.items.length)
+    throw Error('Unexpected archive evidence.');
+   const rows=r.items.map(x=>{
+    if(!Object.hasOwn(labels,x.key))throw Error('Unexpected dataset.');
+    if(x.state==='observed'){
+     if(typeof x.last_day!=='string'||!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(x.last_day))throw Error('Invalid date.');
+     return node('p',labels[x.key]+' · '+x.last_day);
+    }
+    if(!Object.hasOwn(reasons,x.state)||x.last_day!==null)throw Error('Invalid state.');
+    return node('p',labels[x.key]+' · '+reasons[x.state]);
+   });
+   dataStatus.replaceChildren(node('p','Latest stored dates in the checked window. Completeness and live feed are not verified.'),...rows);
+  }).catch(e=>{if(q.active())dataStatus.textContent=e.message==='deadline'?'Archive date check timed out. Refresh to retry.':'Stored archive dates unavailable.';}),
+  bounded(api(schedulerPath,undefined,q.signal),4500).then(r=>{if(q.active())schedulerView(r);})
+   .catch(()=>{if(q.active())scheduler.textContent='Scheduler status unavailable.';})
+ ]);
+ if(q.active())dataNew.disabled=false;
+}
  dataNew.onclick=dataCenter;
  for(const [action,button] of Object.entries(controls))button.onclick=async()=>{
   if(adminWriting||!schedulerState||button.disabled||!adminActive()||adminTab!=='data')return;
@@ -937,7 +955,7 @@ const quantSession=(()=>{
   const method=body===undefined?'GET':'POST', operation=path.startsWith(routeBase)?path.slice(routeBase.length):null;
   const target=path.split('?',1)[0];
   const ownerAdmin=role==='owner'&&(method==='GET'
-    ? ['/api/admin/guardian','/api/admin/users','/api/admin/data-center','/api/admin/data-center/scheduler','/api/admin/quant-lab/preload','/api/workspace/brokers/upstox-intake-status'].includes(target)
+    ? ['/api/admin/guardian','/api/admin/users','/api/admin/data-center','/api/admin/data-center/archive-dates','/api/admin/data-center/scheduler','/api/admin/quant-lab/preload','/api/workspace/brokers/upstox-intake-status'].includes(target)
     : ['/api/admin/invites','/api/admin/data-center/scheduler'].includes(path));
   if(!principal||!ready||(!ownerAdmin&&!(method==='GET'?getOperations:postOperations).has(operation)))
     throw Error('This data connection is unavailable in the browser test.');
