@@ -42,8 +42,8 @@ class AutoSpotTests(TestCase):
         with (patch.object(auto,"_role",return_value="owner"),
               patch.object(auto,"_binding",return_value=(ACCOUNT,"UCC",PIN[1],"fixture")),
               patch.object(auto,"assess",side_effect=[
-                   ("shared_complete",GRID),("private_complete",GRID),("partial",GRID),
-                   ("partial",("3"*64,GRID[1]))])):
+                   ("shared_complete",GRID),("private_complete",GRID),("missing",GRID),
+                   ("missing",("3"*64,GRID[1]))])):
             r=auto.run(Mock(),OWNER,now=NOW,lookback=3,limit=1,instruments=["BN"],fetch_one=fake)
         fake.assert_not_called()
         self.assertEqual((r["eligible"],r["attempted"]),(1,0))
@@ -88,3 +88,20 @@ class AutoSpotTests(TestCase):
         with patch.object(auto.archive,"selected_account",return_value=(2,NOW)):
             self.assertEqual(auto._read_private(p,OWNER,*PIN,"BN",DAY,GRID,NOW.date()),"account_unavailable")
         c.execute.assert_not_called()
+
+    def test_shared_anomaly_partial_and_race_do_not_refetch(self):
+        fetch=Mock()
+        with (patch.object(auto,"_role",return_value="owner"),
+              patch.object(auto,"_binding",return_value=(ACCOUNT,"UCC",PIN[1],"fixture")),
+              patch.object(auto,"_read_market",side_effect=[
+                   ("shared_out_of_session",GRID),("partial",GRID),("shared_complete",GRID),
+                   ("missing",GRID),("partial",GRID)]),
+              patch.object(auto,"_read_private",return_value="absent")):
+            report=auto.run(Mock(),OWNER,now=NOW,lookback=4,instruments=["BN"],fetch_one=fetch)
+        fetch.assert_not_called()
+        self.assertEqual((report["state"],report["eligible"],report["attempted"]),
+                         ("spot_gap_repair_required",1,0))
+        self.assertEqual(report["repair_blockers"],[
+            dict(instrument="BN",day="2026-12-14",state="shared_out_of_session"),
+            dict(instrument="BN",day="2026-12-13",state="partial"),
+            dict(instrument="BN",day="2026-12-11",state="partial")])
