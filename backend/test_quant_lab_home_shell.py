@@ -297,7 +297,8 @@ assert.throws(()=>planLibraryLegCopy(current,bad),/quantity/);
         self.assertIn("const ownerAdmin=role==='owner'",doc)
         self.assertEqual(set(__import__("re").findall(r'/api/admin/[a-z-/]+',doc)),{
             "/api/admin/guardian","/api/admin/users","/api/admin/invites","/api/admin/data-center",
-            "/api/admin/data-center/archive-dates","/api/admin/data-center/scheduler","/api/admin/quant-lab/preload"})
+            "/api/admin/data-center/archive-dates","/api/admin/data-center/private-upstox-dates",
+            "/api/admin/data-center/scheduler","/api/admin/quant-lab/preload"})
         for key in ("quantAdmin-health","quantAdmin-users","quantAdmin-data","quantInviteForm","quantSchedulerPause"):
             self.assertEqual(doc.count(f'id="{key}"'),1)
         self.assertNotIn("/api/admin/brokers",doc)
