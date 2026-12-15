@@ -37,7 +37,7 @@ COUNTS = {
     "stored", "stored_rows", "skipped", "skipped_rows", "checked", "planned",
     "attempted", "missing", "processed_symbols", "empty_symbols", "fetched",
     "eligible", "stale", "unknown", "candidate_days", "minutes_stored",
-    "already_stored", "full_days", "reviewed_days",
+    "already_stored", "full_days", "reviewed_days", "repair_blockers",
 }
 
 
