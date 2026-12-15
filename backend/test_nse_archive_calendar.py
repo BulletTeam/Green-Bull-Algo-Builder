@@ -2,7 +2,7 @@ import io
 import json
 import zipfile
 from contextlib import nullcontext, redirect_stdout
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -11,7 +11,8 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 
 from gb_backend.database import builder_history, reference_store
-from gb_backend.database.nse_archive_calendar import archive_calendar_plan, archive_location
+from gb_backend.database.nse_archive_calendar import archive_calendar_plan, archive_location, calendar_apply_digest
+from gb_backend.database.reference_plans import session_row
 from reference_ingest import main
 
 DAY = "2026-11-19"
@@ -102,3 +103,80 @@ class NseArchiveCalendarTests(TestCase):
         assert preview["state"] == "planned" and preview["observations"] == 2
         assert preview["evidence"][0]["notice_url"] == NOTICE
         assert preview["live"] is False
+
+    def test_exact_bundled_muhurat_hours_override_ordinary_schedule(self):
+        special = "2026-11-08"
+        local = Path(__file__).resolve().parent / "reference_data/nse_reviewed_sessions.csv"
+        archives = dict(report(segment, special) for segment in ("NSE_EQ", "NSE_FNO"))
+        plan, outcomes = archive_calendar_plan(schedule("2026-11-01", SATURDAY),
+            special, special, now=NOW, fetch=archives.get, exact_raw=local.read_bytes())
+        self.assertEqual({r["segment"]: r["spans"] for r in plan["observations"]},
+                         {"NSE_FNO": [[860, 940]]})
+        self.assertEqual([r["state"] for r in outcomes], ["unknown", "open"])
+        self.assertEqual(reference_store._verify_plan(plan)["observations"], 1)
+        self.assertEqual({r["archive_review"]["notice_url"].split("/")[-1]
+                          for r in plan["observations"]}, {"FAOP76940.pdf"})
+
+    def test_exact_timing_file_override_can_supersede_regular_range(self):
+        raw = schedule() + f"\nNSE_FNO,open,{DAY},{DAY},10:00,12:00,{NOTICE},2026-11-18T12:00:00+00:00".encode()
+        archives = dict(report(segment, DAY) for segment in ("NSE_EQ", "NSE_FNO"))
+        plan, _ = archive_calendar_plan(raw, DAY, DAY, now=NOW, fetch=archives.get)
+        self.assertEqual({r["segment"]: r["spans"] for r in plan["observations"]},
+                         {"NSE_EQ": [[555, 930]], "NSE_FNO": [[600, 720]]})
+        with self.assertRaisesRegex(ValueError, "overlapping"):
+            archive_calendar_plan(raw + raw[raw.rfind(b"\n"):], DAY, DAY, now=NOW, fetch=archives.get)
+
+    def test_only_one_verified_segment_never_runs_backtest(self):
+        docs = dict([report("NSE_EQ", DAY)])
+        plan, outcomes = archive_calendar_plan(schedule(), DAY, DAY, now=NOW, fetch=docs.get)
+        self.assertEqual([r["state"] for r in outcomes], ["open", "unknown"])
+        calendar = {(r["segment"], r["trade_day"]): r for r in plan["observations"]}
+        pool = SimpleNamespace(service="reader", transaction=lambda: nullcontext(Mock()))
+        body = dict(instrument="BN", first=DAY, last=DAY)
+        with patch("gb_backend.database.market_inspector.calendar_rows", return_value=calendar), \
+                patch.object(builder_history, "_spot_rows") as spot, patch.object(builder_history, "_option_rows") as options:
+            dataset, receipt = builder_history._automatic_history(pool, body, date.fromisoformat(DAY),
+                date.fromisoformat(DAY), NOW.date())
+        self.assertIsNone(dataset)
+        self.assertEqual(receipt["state"], "history_unavailable")
+        self.assertEqual(receipt["gaps"], [{"date": DAY, "reason": "reviewed_calendar_unavailable"}])
+        spot.assert_not_called()
+        options.assert_not_called()
+
+    def test_apply_digest_detects_report_changes_not_repeat_acquisition_clock(self):
+        docs = dict(report(segment, DAY) for segment in ("NSE_EQ", "NSE_FNO"))
+        first, _ = archive_calendar_plan(schedule(), DAY, DAY, now=NOW, fetch=docs.get)
+        second, _ = archive_calendar_plan(schedule(), DAY, DAY, now=NOW+timedelta(hours=1), fetch=docs.get)
+        self.assertEqual(calendar_apply_digest(first), calendar_apply_digest(second))
+        docs.update([report("NSE_EQ", DAY, qty="100")])
+        modified, _ = archive_calendar_plan(schedule(), DAY, DAY, now=NOW, fetch=docs.get)
+        self.assertNotEqual(calendar_apply_digest(first), calendar_apply_digest(modified))
+
+    def test_cli_central_requires_pin_before_network_or_database(self):
+        with TemporaryDirectory() as folder, patch(
+                "gb_backend.database.nse_archive_calendar.fetch_archive") as fetch:
+            hours = Path(folder) / "reviewed.csv"
+            hours.write_bytes(schedule())
+            args = ["calendar", "--nse-bhavcopy", "--file", str(hours),
+                    "--from", DAY, "--to", DAY, "--central"]
+            with self.assertRaises(SystemExit) as failure:
+                main(args)
+            self.assertEqual(failure.exception.code, 2)
+            fetch.assert_not_called()
+
+    def test_archive_write_only_preserves_matching_independently_reviewed_hours(self):
+        docs = dict(report(segment, DAY) for segment in ("NSE_EQ", "NSE_FNO"))
+        incoming, _ = archive_calendar_plan(schedule(), DAY, DAY, now=NOW, fetch=docs.get)
+        old = session_row("NSE_EQ", DAY, "open", NOTICE, [("09:15", "15:30", NOTICE)])
+        review = dict(fetched_at=NOW.isoformat(), valid_from=DAY, valid_through=DAY)
+        with patch("gb_backend.database.market_inspector.calendar_rows",
+                   return_value={("NSE_EQ", DAY): dict(old, source_review=review)}):
+            self.assertEqual(reference_store._preserve_reviewed_hours(Mock(), incoming),
+                             [incoming["observations"][1]])
+        for changed in (dict(old, source_review=None), dict(session_row(
+                "NSE_EQ", DAY, "open", NOTICE, [("09:15", "12:00", NOTICE)]), source_review=review),
+                dict(session_row("NSE_EQ", DAY, "closed", NOTICE, []), source_review=review)):
+            with patch("gb_backend.database.market_inspector.calendar_rows",
+                       return_value={("NSE_EQ", DAY): changed}):
+                with self.assertRaisesRegex(ValueError, "reference conflict"):
+                    reference_store._preserve_reviewed_hours(Mock(), incoming)
