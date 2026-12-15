@@ -108,7 +108,16 @@ gbChatPage='res';quickBacktest.onclick();assert.equal(scrolled,1);
 
     def test_reuses_distinct_existing_research_views_without_provider_fetch(self):
         doc,_=quant_lab_preview_document()
-        self.assertIn(INSTRUMENT_ANALYSIS_HTML,doc)
+        slot="<!-- Quant Lab AI evidence slot -->"
+        self.assertEqual(INSTRUMENT_ANALYSIS_HTML.count(slot),1)
+        before,after=INSTRUMENT_ANALYSIS_HTML.split(slot)
+        self.assertNotIn(slot,doc)
+        self.assertIn(before,doc)
+        self.assertIn(after,doc)
+        bridge=doc.split(before,1)[1].split(after,1)[0]
+        for key in ("quantResearchAskAi","quantPopupEvidence"):
+            self.assertEqual(bridge.count(f'id="{key}"'),1,key)
+            self.assertEqual(doc.count(f'id="{key}"'),1,key)
         self.assertIn(WORKSPACE_HTML,doc)
         for key in ("t-quant-labs","t-quant-analysis","labDetail","labForm","dockCanvas"):
             self.assertEqual(doc.count(f'id="{key}"'),1,key)
