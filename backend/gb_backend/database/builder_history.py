@@ -745,7 +745,7 @@ def run_saved_backtest(pool, saved, scope, *, today=None, private_archive=None):
                 k=bisect_left(expiries,d+settings["min_dte"])
                 if k<len(expiries) and expiries[k]==d and settings["skip_expiry_day"]:continue
                 if (k>=len(expiries) or expiries[k]-d>settings["max_dte"]
-                        or (expiries[k],date.fromisoformat(day)) not in expiry_dates):
+                        or (expiries[k],day) not in expiry_dates):
                     expiry_gaps.append(dict(date=day,reason="missing_strategy_expiry_archive"))
             if expiry_gaps:
                 return _saved_result(saved,dict(receipt,state="history_unavailable",gaps=expiry_gaps))

@@ -322,6 +322,24 @@ def exercise_automatic_saved_backtest(pools,root,archive):
         assert result["dataset"]["reviewed_open_dates"]==[first]
         assert result["execution_eligible"] is False and result["live_orders_enabled"] is False
         assert not alice.post("/api/workspace/backtest/saved",json={**params,"spot_source":SOURCE}).is_success
+        owner_id=alice.get("/api/auth/me").json()["uid"]
+        header={"X-GB-Principal":owner_id}
+        direct=dict(identity,normal_from=first,normal_to=first)
+        actual=alice.post("/api/workspace/backtest/saved",json=direct,headers=header)
+        assert actual.status_code==200,actual.text
+        exact=actual.json()
+        assert exact["backtest_performed"] and exact["normal_dates"]=={"first":first,"last":first},exact
+        assert exact["result"]["trades"]==result["result"]["trades"],exact
+        assert exact["archive_source"]=="existing_archive" and exact["live_orders_enabled"] is False
+        assert alice.post("/api/workspace/backtest/saved",json=direct).status_code==400
+        blank=alice.post("/api/workspace/backtest/saved",json=dict(identity,normal_from="",normal_to=""),
+                         headers=header)
+        assert blank.status_code==200,blank.text
+        whole=blank.json()
+        assert whole["dataset"]["scope"]["first"]==first,whole
+        assert whole["normal_dates"]=={"first":"","last":""}
+        assert whole["dataset"]["state"]=="whole_backtest_range_exceeds_engine_limit",whole
+        assert whole["backtest_performed"] is False and whole["result"] is None,whole
         archived=alice.post("/api/workspace/strategies/archive",json={
             "strategy_id":item["strategy_id"],"visibility_revision":item["visibility_revision"]})
         assert archived.is_success,archived.text

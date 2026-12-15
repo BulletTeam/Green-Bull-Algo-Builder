@@ -267,7 +267,7 @@ class SavedBacktestTests(unittest.TestCase):
         from types import SimpleNamespace
         self.saved["settings"]["general"]["from"]="2026-11-27"
         for row in self.raw["options"]:
-            row["trade_day"]=date.fromisoformat(FIRST)
+            row["trade_day"]=FIRST
         self.receipt["reviewed_open_dates"]=[FIRST]
         with self.patch.object(h,"_automatic_history",return_value=(self.raw,self.receipt)) as archive:
             result=h.run_builder_normal_backtest(SimpleNamespace(service="reader"),
