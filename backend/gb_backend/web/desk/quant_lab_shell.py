@@ -2100,7 +2100,7 @@ async function bootQuantShell(expected=null){
  if(!snapshot){clearStoredAccount();return;}
  if(snapshot.uid!==quantSession.account()){clearQuantInstrument();gbQuantPage='home';}
  quantIndexSnapshot=snapshot.rows;
- quantSession.enable(snapshot.uid,snapshot.role);quantResearch.enable(snapshot.uid);quantBuilder.bind(snapshot.uid);quantLibrary.bind(snapshot.uid);quantPaper.bind(snapshot.uid);quantAccount.bind(snapshot);quantPortfolio.bind(snapshot.uid);$('#quantCopilot').hidden=false;quantPopup.bind(snapshot.uid);
+ quantSession.enable(snapshot.uid,snapshot.role);quantResearch.enable(snapshot.uid);quantBuilder.bind(snapshot);quantLibrary.bind(snapshot.uid);quantPaper.bind(snapshot.uid);quantAccount.bind(snapshot);quantPortfolio.bind(snapshot.uid);$('#quantCopilot').hidden=false;quantPopup.bind(snapshot.uid);
  quantNavigation.enable(true);$('#quantSignOut').hidden=false;
  if(gbQuantPage==='mchart')openQuantChart();else showQuantPage(gbQuantPage,gbQuantPage==='scan');
  quantWarm.start(snapshot);
@@ -2185,6 +2185,14 @@ def quant_lab_preview_document():
         raise RuntimeError("Unexpected script element terminator in native assets")
     css+="\n#bellbtn,#fsbtn,#avatar,.bar{display:none!important}"
     css+=RESEARCH_CSS+CHART_CSS+BUILDER_CSS+AI_CSS+"""
+#t-quant-builder{padding-bottom:64px}
+#t-quant-builder:has(#builderEditor[hidden]) .quant-builder-runbar{display:none}
+.quant-builder-runbar{position:fixed;inset-inline:8px;bottom:calc(74px + env(safe-area-inset-bottom));z-index:33;
+ display:flex;align-items:center;gap:12px;padding:7px 11px;background:#05110bf4;border:1px solid var(--ln2);border-radius:16px}
+.quant-builder-runbar button{flex:none}
+.quant-builder-runbar span{min-width:0;color:var(--mut);font-size:.78rem}
+#builderSavedActions details{scroll-margin-top:calc(var(--gb-header-height,150px) + 8px)}
+@media(min-width:900px){.quant-builder-runbar{left:252px;right:22px;bottom:14px}}
 #auth[hidden],#quantSignOut[hidden],#quantNav[hidden],#t-home[hidden],#t-scan[hidden],#t-stock[hidden],#t-mchart[hidden],#t-quant-labs[hidden],#t-quant-analysis[hidden],#t-quant-builder[hidden],#t-res[hidden],#t-pre[hidden],#t-paper[hidden],#t-profile[hidden],#t-settings[hidden],#t-pf[hidden],#t-pfa[hidden],#t-intel[hidden],#quantAdmin[hidden],#quantAdmin [hidden],#quantRunEvidence[hidden],#t-scan #workspace[hidden]{display:none!important}
 #side[hidden],#bnav[hidden],#menubtn[hidden],#gbQuickBar[hidden],#drawer:not([open]){display:none!important}
 #quantNav{position:static;display:block;height:auto;width:auto;margin:0;padding:0;overflow:visible;background:transparent;border:0;border-radius:0;box-shadow:none;backdrop-filter:none;-webkit-backdrop-filter:none}
@@ -2438,7 +2446,9 @@ html:has(#drawer[open]){overflow:hidden}
         raise RuntimeError("Original Builder section markers changed")
     template=template.replace(native_footer,"",1).replace(native_build,
         '<section id="t-quant-builder" class="gb-builder" aria-label="Strategy Builder" hidden>'
-        '<h2>Strategy Builder</h2>'+BUILDER_CONTENT.replace(BUILDER_CHAT_HTML,'',1)+'</section>',1).replace(native_results,
+        '<h2>Strategy Builder</h2>'+BUILDER_CONTENT.replace(BUILDER_CHAT_HTML,'',1)
+        + '<div class="quant-builder-runbar"><button type="button" class="btn p" id="quantBuilderBacktest">▶ Backtest</button>'
+        '<span>Saved revision only</span></div></section>',1).replace(native_results,
         '<section id="t-res" class="gb-builder" aria-label="Backtest Results" hidden><h2>Backtest Results</h2>'
         '<p>Uses the archive already on the server. Only an exact saved strategy revision can be tested.</p>'
         '<label>Saved strategy <select id="quantResultsChoice" disabled><option>Choose a saved revision</option></select></label>'

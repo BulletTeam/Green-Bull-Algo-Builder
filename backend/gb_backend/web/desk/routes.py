@@ -80,7 +80,7 @@ BUILDER_CSS = """
 # data or job mutations are mapped from the desktop Builder onto public HTTPS.
 _BUILDER_APP = r"""
 const localStorage=null,sessionStorage=null;
-let builderScope=null,scopeRevision=0;
+let builderScope=null,scopeRevision=0,managedViewer=null;
 const names={N50:'Nifty 50',BN:'Bank Nifty',FIN:'Fin Nifty',SEN:'Sensex'};
 const editor=document.getElementById('builderEditor'),status=document.getElementById('status');
 const label=document.getElementById('builderName'),instrument=document.getElementById('builderInstrument');
@@ -91,6 +91,11 @@ const toastMsg=t=>{status.textContent=t;};
 const actions=document.getElementById('builderSavedActions'),payoffBox=document.getElementById('builderPayoff');
 const node=(tag,t)=>h(tag,{},t);
 let user=null,items=new Map(),busy=false,dirty=false,epoch=0,savedRevision=null;
+function setBuilderBusy(next){
+  busy=next;
+  const backtest=managedBuilder&&document.getElementById('quantBuilderBacktest');
+  if(backtest)backtest.disabled=next;
+}
 const INAME=()=>names[instrument.value];
 const discard=()=>!dirty||confirm('বর্তমান অসম্পূর্ণ ড্রাফট বদলাতে চাও?');
 const clear=()=>{
@@ -153,7 +158,7 @@ async function sendToSecureLibrary(){
   }
   const gen=epoch,owner=user.uid,inst=instrument.value,settings=JSON.parse(JSON.stringify(S));
   if(!confirm('এই ড্রাফটটি '+user.username+'-এর Strategy Library-তে নতুন private revision হিসেবে সেভ হবে।'))return;
-  busy=true;toastMsg('সেভ হচ্ছে…');
+  setBuilderBusy(true);toastMsg('সেভ হচ্ছে…');
   try{
     await check();
     if(gen!==epoch)return;
@@ -168,11 +173,11 @@ async function sendToSecureLibrary(){
     toastMsg('সেভ হয়েছে · '+r.name+'. Library থেকে এই revision-এ Backtest বা Trading খোলো।');
     try{await refreshLibrary(gen);library.value=r.strategy_id;copyLegs.disabled=false;}catch(_){/* Save already confirmed. */}
   }catch(e){toastMsg(e.message);}
-  finally{busy=false;}
+  finally{setBuilderBusy(false);}
 }
 async function loadSavedRevision(row){
   if(!row||!user||busy||!discard())return;
-  const gen=epoch;busy=true;
+  const gen=epoch;setBuilderBusy(true);
   try{
     await check();
     const r=await api('/api/workspace/strategies/export',{strategy_id:row.strategy_id});
@@ -185,7 +190,7 @@ async function loadSavedRevision(row){
     S=draft;dirty=false;renderBuild();showSavedActions(r);
     toastMsg('Library revision লোড হয়েছে। এডিট করলে আসলটা বদলাবে না।');
   }catch(e){toastMsg(e.message);}
-  finally{busy=false;}
+  finally{setBuilderBusy(false);}
 }
 // Each original case owns its rule clock and leg set. Never append a source
 // leg to an existing case: that would replace its entry/exit semantics.
@@ -230,7 +235,7 @@ async function importLibraryLegs(){
  }
  const gen=epoch,owner=user.uid,scope=scopeRevision,into=S,inst=instrument.value,
    before=JSON.stringify(S),choice=library.value;
- busy=true;copyLegs.disabled=true;
+ setBuilderBusy(true);copyLegs.disabled=true;
  const current=()=>gen===epoch&&owner===user?.uid&&scope===scopeRevision&&
    !editor.hidden&&(!managedBuilder||gbChatPage==='quant-builder')&&
    S===into&&inst===instrument.value&&choice===library.value&&JSON.stringify(S)===before;
@@ -247,7 +252,7 @@ async function importLibraryLegs(){
   S=next;markDraftChanged();renderBuild();
   toastMsg(groups.length+'টি পৃথক rule group যোগ হয়েছে। আগের লেগ, ড্রাফটের সাধারণ সেটিং ও Library revision বদলায়নি।');
  }catch(e){if(current())toastMsg(e.message);}
- finally{busy=false;copyLegs.disabled=!items.size||!library.value||editor.hidden;}
+ finally{setBuilderBusy(false);copyLegs.disabled=!items.size||!library.value||editor.hidden;}
 }
 copyLegs.onclick=importLibraryLegs;
 
@@ -358,8 +363,10 @@ window.addEventListener('beforeunload',event=>{
 });
 async function boot(){
   try{
-    const me=await identity();
-    if(managedBuilder&&me.uid!==builderScope){clearQuantSession();return;}
+    // The managed shell already authenticated this exact principal in startup.
+    // Standalone entry and every protected save/load keep their own checks.
+    const me=managedBuilder?managedViewer:await identity();
+    if(!me||managedBuilder&&me.uid!==builderScope)return;
     user=me;
     const gen=epoch;setBase(1);instrumentState();S=fixSettings(null);renderBuild();
     document.getElementById('builderPrincipal').textContent=me.username+' · '+me.role;
@@ -566,6 +573,22 @@ gbChatEl('gbForm').onsubmit=async event=>{
 _QUANT_BUILDER_HOST = r"""
 const resultsChoice=document.getElementById('quantResultsChoice'),resultsReport=document.getElementById('quantResultsReport');
 const resultsStatus=document.getElementById('quantResultsStatus');
+const quickBacktest=document.getElementById('quantBuilderBacktest');
+quickBacktest.onclick=()=>{
+ if(!builderScope||user?.uid!==builderScope||gbChatPage!=='quant-builder'||editor.hidden||busy)return;
+ const panel=actions.querySelector('details');
+ if(!savedRevision||dirty||!panel){
+  toastMsg('Backtest করতে আগে Strategy Library-তে ড্রাফটটা সেভ করো।');
+  const save=Array.from(document.querySelectorAll('#t-build button')).find(b=>b.textContent==='Save to Secure Library');
+  (save||label).focus();
+  return;
+ }
+ // Reopen the existing saved revision form. It checks coverage, but does
+ // not submit a Backtest, place an order or make any settings change.
+ panel.open=true;
+ panel.querySelector('summary')?.focus({preventScroll:true});
+ panel.scrollIntoView({block:'start',behavior:'instant'});
+};
 let resultRevision=0,bootTask=null,resultRow=null;
 function resetQuantBacktest(){
  if(gbBacktestEvidence)gbForgetVisibleBacktest(gbBacktestEvidence.panel);
@@ -581,7 +604,7 @@ function quantBacktestChoice(){
 }
 resultsChoice.onchange=quantBacktestChoice;
 async function readyEditor(){
- if(!builderScope)return false;
+ if(!builderScope||!managedViewer)return false;
  if(user?.uid===builderScope){editor.hidden=false;return true;}
  if(!bootTask){
   const task=boot();bootTask=task;
@@ -631,13 +654,17 @@ const openSavedInResults=row=>{followPage('res');return showResults(row);};
 document.getElementById('quantResultsRefresh').onclick=()=>showResults();
 document.getElementById('quantCopilotOpen').onclick=gbOpenBuilderChat;
 return {
- bind(uid){
+ bind(snapshot){
+  const valid=typeof snapshot?.uid==='string'&&snapshot.uid&&typeof snapshot.username==='string'&&
+   ['owner','trader','researcher','team_lead'].includes(snapshot.role);
+  const uid=valid?snapshot.uid:null;
+  managedViewer=valid?{uid,username:snapshot.username,role:snapshot.role}:null;
   if(uid===builderScope)return;
   if(!uid||builderScope&&builderScope!==uid||user&&user.uid!==uid){clear();resetQuantBacktest();}
   builderScope=uid;++scopeRevision;bootTask=null;
  },
  suspend(){
-  ++scopeRevision;++resultRevision;bootTask=null;editor.hidden=true;gbCloseBuilderChat();
+  managedViewer=null;++scopeRevision;++resultRevision;bootTask=null;editor.hidden=true;gbCloseBuilderChat();
  },
  show(page){
   followPage(page);
