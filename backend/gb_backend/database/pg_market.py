@@ -585,7 +585,7 @@ def archive_dates(pool, *, today=None):
     bounds = dict(first=first, today=today, lo=(first-epoch).days*1440,
                   hi=((today-epoch).days+1)*1440)
     spot = """SELECT DATE '1970-01-01' + CAST(minute/1440 AS integer)
-              FROM gb_market.index_minute_bars
+              FROM gb_market.index_minute_canonical
               WHERE instrument=:instrument AND source IN ('upstox_spot','legacy_gb_spot')
               AND minute>=:lo AND minute<:hi ORDER BY minute DESC LIMIT 1"""
     derivative = """WITH candidates AS MATERIALIZED (

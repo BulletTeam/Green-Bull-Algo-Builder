@@ -50,7 +50,7 @@ class Snapshot:
     def execute(self, statement, params):
         sql = str(statement)
         self.params.append(params)
-        if "gb_market.index_minute_bars" in sql:
+        if "gb_market.index_minute_canonical" in sql:
             return Result(self.spots)
         if "gb_market.derivative_observations" in sql:
             return Result(self.options)

@@ -402,7 +402,7 @@ def lab_session(pool,underlying,expiry,selected,session_day):
         if expiry_cal and expiry_cal["status"]=="closed":
             raise ValueError("archived expiry conflicts with reviewed closed session")
         expiry_end=expiry_cal["spans"][-1][1] if expiry_cal and expiry_cal["status"]=="open" else 930
-        raw_spot=q(c,"""SELECT minute,open,high,low,close,volume FROM gb_market.index_minute_bars
+        raw_spot=q(c,"""SELECT minute,open,high,low,close,volume FROM gb_market.index_minute_canonical
             WHERE instrument=:u AND source=:source AND minute>=:lo AND minute<:hi ORDER BY minute LIMIT 1441""",
             u=code,source=SOURCE,lo=base,hi=base+1440).mappings().all()
         if len(raw_spot)>1440:raise ValueError("archive spot session exceeds minute bound")

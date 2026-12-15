@@ -20,7 +20,7 @@ SPOT_SQL = """
            count(DISTINCT minute) FILTER (WHERE minute % 1440 >= 555 AND minute % 1440 < 930)
                AS minutes,
            count(*) FILTER (WHERE minute % 1440 < 555 OR minute % 1440 >= 930) AS outside
-      FROM gb_market.index_minute_bars
+      FROM gb_market.index_minute_canonical
      WHERE instrument = ANY(:instruments) AND source = ANY(:sources)
        AND minute >= :lo AND minute < :hi
      GROUP BY instrument, source, day

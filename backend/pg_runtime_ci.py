@@ -1902,6 +1902,8 @@ def main():
         from pg_reference_ci import exercise_a02_acquisition,exercise_a03_calendar
         exercise_a02_acquisition(pools,Path(tmp.name))
         exercise_a03_calendar(pools,Path(tmp.name))
+        from pg_reference_ci import exercise_index_minute_review
+        exercise_index_minute_review(pools,args)
         # Commits a real complete-universe snapshot (delists unrelated fixtures): must run after browser/other tests.
         from pg_reference_ci import exercise_universe_snapshot
         exercise_universe_snapshot(pools,Path(tmp.name))

@@ -55,7 +55,7 @@ def spot_days(instr):
             cutoff=day_index(dt.datetime.now(dt.timezone(dt.timedelta(hours=5,minutes=30))).date())
             with runtime["pool"].transaction() as c:
                 rows=c.execute(text("""SELECT minute/1440 AS day, min(low), max(high)
-                    FROM gb_market.index_minute_bars
+                    FROM gb_market.index_minute_canonical
                     WHERE instrument=:i AND source=:s AND minute<:cutoff
                     GROUP BY minute/1440"""),dict(i=instr,s=UPSTOX_SOURCE,cutoff=cutoff*1440)).all()
             return {int(day):(float(lo),float(hi)) for day,lo,hi in rows}
