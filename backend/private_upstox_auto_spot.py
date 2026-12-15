@@ -18,7 +18,9 @@ from private_upstox_intake import DEFAULT_DIR, _binding, from_vault, ingest
 MAX_DAYS = 31
 MAX_RUNS = 8
 STOP = frozenset(("account_unavailable","upstox_token_rejected","upstox_token_expired"))
-ELIGIBLE = frozenset(("missing","partial","shared_out_of_session"))
+# Whole-day intake would duplicate known shared minutes on a partial day.
+ELIGIBLE = frozenset(("missing",))
+REPAIR = frozenset(("partial","shared_out_of_session","shared_ambiguous","private_conflict"))
 
 
 def _role(identity,owner):
@@ -89,7 +91,7 @@ def _read_private(pool,owner,account,binding,code,day,evidence,today):
 
 def assess(identity,owner,pin,code,day,reviewed_at):
     stage,review=_read_market(identity.market_reader,code,day,reviewed_at)
-    if stage not in ELIGIBLE:
+    if stage not in ("missing","partial"):
         return stage,review
     private=_read_private(identity.workspaces,owner,*pin,code,day,review,reviewed_at.astimezone(IST).date())
     return (stage if private=="absent" else private),review
@@ -116,6 +118,7 @@ def run(identity,owner,*,now=None,lookback=14,limit=4,instruments=None,preview=F
     del selected
     candidates=[]
     states={}
+    repairs=[]
     total=0
     for delta in range(1,lookback+1):
         day=today-timedelta(days=delta)
@@ -126,16 +129,19 @@ def run(identity,owner,*,now=None,lookback=14,limit=4,instruments=None,preview=F
             states[state]=states.get(state,0)+1
             if state=="account_unavailable":
                 return dict(state=state,coverage_verified=False,attempted=0,counts=states)
+            if state in REPAIR:
+                repairs.append(dict(instrument=code,day=day.isoformat(),state=state))
             if state in ELIGIBLE:
                 total+=1
                 if len(candidates)<limit:
                     candidates.append((code,day,witness))
     report=dict(state="preview" if preview else "completed_bounded_cycle",coverage_verified=False,
-                counts=states,eligible=total,selected=len(candidates),attempted=0,receipts=[])
+                counts=states,eligible=total,selected=len(candidates),attempted=0,receipts=[],repair_blockers=repairs)
     if preview:
         return report
     if not candidates:
-        report["state"]=("no_eligible_gap" if states.get("shared_complete") or states.get("private_complete")
+        report["state"]=("spot_gap_repair_required" if repairs else
+                          "no_eligible_gap" if states.get("shared_complete") or states.get("private_complete")
                           else "reviewed_sessions_unavailable")
         return report
     failed=False
@@ -144,6 +150,8 @@ def run(identity,owner,*,now=None,lookback=14,limit=4,instruments=None,preview=F
         if state not in ELIGIBLE or fresh!=witness:
             report["receipts"].append(dict(instrument=code,day=day.isoformat(),
                 state=state if state not in ELIGIBLE else "calendar_changed"))
+            if state in REPAIR:
+                repairs.append(dict(instrument=code,day=day.isoformat(),state=state))
             if state in STOP:
                 report["state"]=state
                 break
@@ -160,6 +168,8 @@ def run(identity,owner,*,now=None,lookback=14,limit=4,instruments=None,preview=F
             break
     if failed and report["state"]=="completed_bounded_cycle":
         report["state"]="spot_gap_fetch_incomplete"
+    elif repairs and report["state"]=="completed_bounded_cycle":
+        report["state"]="spot_gap_repair_required"
     return report
 
 
