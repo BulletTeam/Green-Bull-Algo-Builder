@@ -36,6 +36,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(revisions.get_revision('core_098').down_revision, 'core_097')
         self.assertEqual(revisions.get_revision('core_099').down_revision, 'core_098')
         self.assertEqual(revisions.get_revision('core_100').down_revision, 'core_099')
+        self.assertEqual(revisions.get_revision('core_101').down_revision, 'core_100')
         self.assertEqual(len(revisions.get_heads()),1)
 
     def test_offline_sql(self):
@@ -53,7 +54,7 @@ class Tests(unittest.TestCase):
                 self.assertIn("VALUES ('"+name+"_001')", sql)
 
     def test_runtime_schema_acl_migrations(self):
-        self.assertEqual(HEADS, {'core': 'core_100', 'market': 'market_013'})
+        self.assertEqual(HEADS, {'core': 'core_101', 'market': 'market_013'})
         roles = {'core': 'gb_identity_runtime,gb_core_runtime,gb_account_admin',
                  'market': 'gb_market_ingest,gb_market_reader'}
         for name in roles:
@@ -133,6 +134,18 @@ class Tests(unittest.TestCase):
                     self.assertIn('CONSTRAINT ' + name + ' CHECK(', sql)
         self.assertNotIn('DROP TABLE', sql)
         self.assertIn("SET version_num='core_100'", sql)
+
+    def test_active_archive_upgrade_only_widens_named_kind_constraint(self):
+        output = io.StringIO()
+        command.upgrade(config_for('core', output=output), 'core_100:core_101', sql=True)
+        sql = output.getvalue()
+        self.assertIn('ALTER TABLE gb_private.upstox_minute_batches', sql)
+        self.assertIn('DROP CONSTRAINT upx_batch_kind', sql)
+        self.assertIn('ADD CONSTRAINT upx_batch_kind CHECK(kind IN', sql)
+        self.assertIn("('spot','expired_option','expired_future','active_option','active_future')", sql)
+        self.assertIn("SET version_num='core_101'", sql)
+        for forbidden in ('DROP TABLE', 'GRANT ', 'DROP POLICY', 'DISABLE ROW LEVEL SECURITY'):
+            self.assertNotIn(forbidden, sql)
 
     def test_live_minute_schema_and_recovery_evidence(self):
         output = io.StringIO()
