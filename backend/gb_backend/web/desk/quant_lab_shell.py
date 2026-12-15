@@ -1585,7 +1585,7 @@ const quantData=(()=>{
       saved_strategy_archive_fit_unverified:'The server could not verify that this strategy fits the available archive.'};
     headings.push(node('p','Verified trading days unavailable. '+(reasons[r.reason]??'Stored spot, option or calendar evidence is incomplete.')));
    }else{
-    const names={upstox_spot:'Upstox index archive',legacy_gb_spot:'Legacy index archive'};
+    const names={upstox_spot:'Upstox index archive',legacy_gb_spot:'Legacy index archive',owner_private_upstox:'Personal Upstox index archive'};
     if(r.state!=='verified'||!Number.isInteger(r.max_days)||r.max_days<1||r.max_days>31||
        !hash.test(r.coverage_token??'')||!iso.test(r.through_date??'')||!Object.hasOwn(names,r.spot_source)||
        !Array.isArray(r.covered_dates)||r.covered_dates.length!==r.max_days||r.covered_dates.some(d=>!iso.test(d)))
