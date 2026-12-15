@@ -1,6 +1,8 @@
-# Green Bull Algo Builder — development instructions
+# Green Bull Algo Builder: archived agent instructions
 
-## CONTROLLING FILE PLAN (owner, 2026-12-09) — beats every section below, including lane mode
+> **Superseded archive.** Use [the current AGENTS.md](../AGENTS.md) for every batch. No rule or override below is active.
+
+## Historical rules (for reference only)
 
 The work queue is [plan/FILE_PLAN.md](plan/FILE_PLAN.md): **688 files = 339 complete + 318 partial + 31 not started; 349 attempts**, frozen at main `0b339c7`. Work is by file, never by feature.
 0. **Do NOT read plans, ledgers or any .md. Your whole job is code.** You are given one batch file `plan/batches/Bnn.md`: 10 files with their checks inline. Open the repo, read that batch file only, then code.

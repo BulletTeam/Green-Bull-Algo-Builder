@@ -6,7 +6,7 @@ Target architecture agreed in the 2026-12-05 blueprint discussion. This is the c
 
 ## File-first certification plan (frozen 2026-12-09)
 
-Completion is certified through [AGENTS.md](AGENTS.md): **688 files = 339 complete + 318 partial + 31 not started; 349 attempts**. Per-file feature checks: plan/batches/; item-to-file map: [plan/ITEM_FILE_MATRIX.csv](plan/ITEM_FILE_MATRIX.csv) (all 127 open items mapped). An item here is ticked only when every file mapped to it is DONE in `plan/PROGRESS.csv` and its end-to-end acceptance passes. Project finished = 349/349 attempts done + 181/181 items verified + exact-head CI green + owner live certification for `[~]` items.
+Use [AGENTS.md](AGENTS.md) for the agent workflow and batch closeout: **688 files = 339 complete + 318 partial + 31 new; 349 remaining file tasks across 35 batches**. Per-file checks are in `plan/batches/`; [plan/ITEM_FILE_MATRIX.csv](plan/ITEM_FILE_MATRIX.csv) maps features to files. Verify each feature end to end and record the evidence in `plan/PROGRESS.csv` before marking it complete here. Project completion still requires all 349 remaining file tasks, all 181 feature checks, exact-head CI, and owner live certification for `[~]` items.
 
 ## Completion rules
 
