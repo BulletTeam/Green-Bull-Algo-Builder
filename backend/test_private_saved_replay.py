@@ -82,6 +82,8 @@ class Fixture:
         self.force_page_rows=None
         self.principal_override=None
         self.strategy_visible=True
+        self.settings=SETTINGS
+        self.revision=REVISION
         identity=exact_option_identity("NSE_FO|99990|06-10-2026","N50",LAST.isoformat(),
                                        24000,"CE",False,65,"FIXTURE")
         sid=identity["series_id"]
@@ -101,7 +103,8 @@ class Fixture:
                 trade_day=day,kind=b["kind"],series_key=b["series_key"],digest=digest(b),payload=b)
                 for b in (s,o))
             pinned.append(p.AttestedDay(day,eq["evidence_digest"],fo["evidence_digest"],spot,digest(s),
-                (p.ContractWindow(sid,op,digest(["official-exact-fixture",day.isoformat(),sid,op]),digest(o)),)))
+                (p.ContractWindow(sid,op,digest(["official-exact-fixture",day.isoformat(),sid,op]),digest(o)),),
+                (LAST,),digest(["reviewed-listing-fixture",day.isoformat(),LAST.isoformat()])))
         self.attestation=p.Attestation(OWNER,ACCOUNT,1,str(STRATEGY),REVISION,"N50",FIRST,LAST,
                      "a"*64,(cr.Contract(sid,LAST,"CE",Decimal("24000"),65),),tuple(pinned))
 
@@ -121,7 +124,7 @@ class Fixture:
             if params["u"]!=OWNER or params["sid"]!=STRATEGY or not self.strategy_visible:
                 return Result([])
             return Result([dict(strategy_id=STRATEGY,code="fixture",name="fixture",instrument="N50",
-                revision_hash=REVISION,is_public=False,visibility_revision=1,settings=SETTINGS)])
+                revision_hash=self.revision,is_public=False,visibility_revision=1,settings=self.settings)])
         if "broker_credentials" in sql:
             return Result([(1,self.credential_at)] if params==dict(owner=OWNER,account=self.account) else [])
         if "routing_preferences" in sql:
@@ -136,9 +139,14 @@ class Fixture:
                 (r["owner_id"],r["account_id"],r["instrument"])==(params["owner"],params["account"],params["instrument"])])
         raise AssertionError(sql)
 
-    def run(self,token="owner-fixture",resolver=None,revision=REVISION):
+    def use_general(self, **overrides):
+        self.settings={**SETTINGS,"general":{**SETTINGS["general"],**overrides}}
+        _,_,self.revision=_validate("fixture","N50",self.settings)
+        self.attestation=replace(self.attestation,revision_hash=self.revision)
+
+    def run(self,token="owner-fixture",resolver=None,revision=None):
         with patch.object(p,"calendar_rows",return_value=self.sessions):
-            return p.run_private_saved_replay(self,token,str(STRATEGY),revision,FIRST,LAST,
+            return p.run_private_saved_replay(self,token,str(STRATEGY),revision or self.revision,FIRST,LAST,
                         resolve_attestation=resolver or (lambda *_:self.attestation),engine=gb,today=TODAY)
 
     def raw(self):
@@ -178,6 +186,52 @@ class PrivateSavedReplayTests(unittest.TestCase):
         self.assertEqual(actual["result"],expected["result"])
         self.assertEqual(len(actual["result"]["trades"]),2)
         self.assertEqual(len(f.data[-1]["payload"]["rows"]),375)
+
+    def test_reviewed_uneligible_session_keeps_spot_without_option_bars(self):
+        f=Fixture()
+        f.use_general(min_dte=0,max_dte=0)
+        first,last=f.attestation.days
+        f.attestation=replace(f.attestation,days=(replace(first,options=()),last))
+        f.data=[r for r in f.data if not (r["trade_day"]==FIRST and r["kind"]=="expired_option")]
+        with patch.object(gb,"backtest",wraps=gb.backtest) as engine:
+            actual=f.run()
+        self.assertEqual(engine.call_count,1)
+        self.assertEqual(engine.call_args.args[0].du.tolist(),[gb.day_int(d.isoformat()) for d in (FIRST,LAST)])
+        self.assertEqual([t["date"] for t in actual["result"]["trades"]],[LAST.isoformat()])
+
+    def test_missing_listed_eligible_expiry_cannot_substitute_another_contract(self):
+        f=Fixture()
+        first,last=f.attestation.days
+        f.attestation=replace(f.attestation,days=(replace(first,listed_expiries=(FIRST,LAST)),last))
+        with patch.object(gb,"backtest") as engine:
+            with self.assertRaisesRegex(cr.ReplayInputError,"missing exact strategy expiry archive"):
+                f.run()
+        self.assertEqual(f.reads,[])
+        engine.assert_not_called()
+
+    def test_skip_expiry_day_cannot_switch_to_later_resident_contract(self):
+        f=Fixture()
+        f.use_general(skip_expiry_day=True)
+        first,last=f.attestation.days
+        f.attestation=replace(f.attestation,days=(replace(first,listed_expiries=(FIRST,LAST)),last))
+        with self.assertRaisesRegex(cr.ReplayInputError,"selection differs from reviewed listing"):
+            f.run()
+        self.assertEqual(f.reads,[])
+
+    def test_unreviewed_listing_and_iv_missing_warmup_do_not_yield_results(self):
+        for invalid in ("no listing evidence","missing IV warmup"):
+            with self.subTest(invalid=invalid):
+                f=Fixture()
+                first,last=f.attestation.days
+                if invalid=="no listing evidence":
+                    first=replace(first,listing_sha256=None)
+                else:
+                    f.use_general(max_dte=0,ivp_min=5)
+                    first=replace(first,options=())
+                f.attestation=replace(f.attestation,days=(first,last))
+                with self.assertRaises((Denied,cr.ReplayInputError,ValueError)):
+                    f.run()
+                self.assertEqual(f.reads,[])
 
     def test_resolver_cannot_change_saved_strategy_settings(self):
         f=Fixture()

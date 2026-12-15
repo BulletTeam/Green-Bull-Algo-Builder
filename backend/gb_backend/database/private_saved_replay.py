@@ -37,6 +37,7 @@ _PAGE = text("""SELECT b.owner_id,b.account_id,b.instrument,b.kind,b.series_key,
     ORDER BY b.trade_day,b.kind,b.series_key LIMIT :cap""")
 _MAX_SECONDS = 900
 _MAX_CONTRACTS_PER_DAY = 32
+_MAX_LISTED_EXPIRIES_PER_DAY = 128
 
 
 @dataclass(frozen=True)
@@ -55,6 +56,8 @@ class AttestedDay:
     spot_spans: tuple
     spot_batch_sha256: str | None
     options: tuple[ContractWindow, ...]
+    listed_expiries: tuple[date, ...]  # complete point-in-time listing, independent of candles
+    listing_sha256: str | None  # day-specific listing evidence, including a reviewed empty list
 
 
 @dataclass(frozen=True)
@@ -105,27 +108,32 @@ def _manifest(attest, owner, saved, first, last, binding, today):
         raise Denied("exact_backtest_attestation_unavailable")
     all_days={}
     calendar_inputs=[]
-    claim=digest(dict(version=1,owner=str(owner),account=str(a.account),route=a.route_revision,
+    claim=digest(dict(version=2,owner=str(owner),account=str(a.account),route=a.route_revision,
         credential_updated=binding[2].isoformat(),revision=a.revision_hash,strategy=a.strategy_id,
         instrument=a.instrument,first=first.isoformat(),last=last.isoformat(),catalog=a.catalog_sha256,
         contracts=[(c.series_id,c.expiry.isoformat(),c.right,str(c.strike),c.lot) for c in a.contracts]))
     for i,d in enumerate(a.days):
         day=first+timedelta(days=i)
         if (type(d) is not AttestedDay or d.day!=day or type(d.options) is not tuple
-                or len(d.options)>_MAX_CONTRACTS_PER_DAY):
+                or len(d.options)>_MAX_CONTRACTS_PER_DAY or type(d.listed_expiries) is not tuple
+                or len(d.listed_expiries)>_MAX_LISTED_EXPIRIES_PER_DAY
+                or not all(type(exp) is date and day<=exp for exp in d.listed_expiries)
+                or d.listed_expiries!=tuple(sorted(set(d.listed_expiries)))):
             raise Denied("exact_backtest_attestation_unavailable")
         hash_text(d.spot_calendar_sha256)
         hash_text(d.option_segment_sha256)
         replay._count(day,d.spot_spans)
         if d.spot_spans:
             hash_text(d.spot_batch_sha256)
-            if not d.options:
+            hash_text(d.listing_sha256)
+            if d.listing_sha256 in (d.spot_calendar_sha256,d.option_segment_sha256):
                 raise Denied("exact_backtest_attestation_unavailable")
-        elif d.options or d.spot_batch_sha256 is not None:
+        elif d.options or d.spot_batch_sha256 is not None or d.listed_expiries or d.listing_sha256 is not None:
             raise Denied("exact_backtest_attestation_unavailable")
         options={}
         for o in d.options:
             if (type(o) is not ContractWindow or o.series_id in options or o.series_id not in contracts
+                    or contracts[o.series_id].expiry not in d.listed_expiries
                     or o.exact_clock_sha256==d.option_segment_sha256):
                 raise Denied("exact_contract_session_unavailable")
             hash_text(o.exact_clock_sha256)
@@ -134,9 +142,11 @@ def _manifest(attest, owner, saved, first, last, binding, today):
                 raise Denied("exact_contract_session_unavailable")
             options[o.series_id]=o
         all_days[day]=(d,options)
-        calendar_inputs.append(replay.Session(day,d.spot_spans,tuple((sid,p.spans) for sid,p in options.items())))
+        calendar_inputs.append(replay.Session(day,d.spot_spans,tuple((sid,p.spans) for sid,p in options.items()),
+                                              reviewed_spot_only=bool(d.spot_spans and not options)))
         claim=digest(dict(previous=claim,day=day.isoformat(),s_calendar=d.spot_calendar_sha256,
             d_calendar=d.option_segment_sha256,spot=d.spot_batch_sha256,spot_spans=d.spot_spans,
+            listing=d.listing_sha256,listed_expiries=[exp.isoformat() for exp in d.listed_expiries],
             options=[(sid,p.spans,p.exact_clock_sha256,p.batch_sha256) for sid,p in sorted(options.items())]))
     return contracts,all_days,tuple(calendar_inputs),claim
 
@@ -169,17 +179,41 @@ def _strategy_coverage(engine,saved,days,contracts):
     if (not enabled or not 1<=g["max_trades"]<=100 or
             any(c["trigger"]!="time" and not any(rule["on"] for rule in c["entry"]) for c in enabled)):
         raise Denied("invalid_strategy")
-    expiries=sorted({c.expiry for c in contracts.values()})
-    for day,(item,options) in days.items():
-        if not item.spot_spans or day.weekday() not in g["dows"]:
-            continue
+    # The canonical Builder still selects from the resident candle dataset.
+    # Disallow any run where that selection differs from the reviewed listing.
+    # In particular, absent bars do not turn the following expiry into "near".
+    resident=sorted({c.expiry for c in contracts.values()})
+    legs={(leg["exp"] if len(case["legs"])>1 else "near",leg["opt"])
+          for case in enabled for leg in case["legs"]}
+    need_iv=g["ivp_min"]>0 or g["ivp_max"]<100
+
+    def candidate(expiries,day):
         i=bisect_left(expiries,day+timedelta(days=g["min_dte"]))
-        chosen=expiries[i] if i<len(expiries) else None
-        if chosen==day and g["skip_expiry_day"]:
+        near=expiries[i] if i<len(expiries) else None
+        nxt=expiries[i+1] if i+1<len(expiries) else None
+        return near,nxt
+
+    def trades(near,day):
+        return (day.weekday() in g["dows"] and near is not None
+                and (near-day).days<=g["max_dte"]
+                and not (near==day and g["skip_expiry_day"]))
+
+    for day,(item,options) in days.items():
+        if not item.spot_spans:
             continue
-        if (chosen is None or (chosen-day).days>g["max_dte"]
-                or not any(contracts[sid].expiry==chosen for sid in options)):
-            raise replay.ReplayInputError(f"{day}: missing exact strategy expiry archive")
+        near,nxt=candidate(item.listed_expiries,day)
+        engine_near,engine_next=candidate(resident,day)
+        have={(contracts[sid].expiry,contracts[sid].right) for sid in options}
+        if trades(near,day):
+            if any(((nxt if role=="next" else near),right) not in have for role,right in legs):
+                raise replay.ReplayInputError(f"{day}: missing exact strategy expiry archive")
+            if (near!=engine_near or (any(role=="next" for role,_ in legs) and nxt!=engine_next)):
+                raise replay.ReplayInputError(f"{day}: Builder expiry selection differs from reviewed listing")
+        elif trades(engine_near,day):
+            raise replay.ReplayInputError(f"{day}: Builder expiry selection differs from reviewed listing")
+        if need_iv and (near!=engine_near or (near is not None and
+                          any((near,right) not in have for right in ("CE","PE")))):
+            raise replay.ReplayInputError(f"{day}: missing exact IV lookback archive")
 
 
 def _to_columns(engine, day, values, is_option):
