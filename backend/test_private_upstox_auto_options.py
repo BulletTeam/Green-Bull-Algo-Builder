@@ -105,3 +105,30 @@ class OptionAutoTests(TestCase):
             fetch.assert_not_called()
             self.assertEqual((r["missing"],r["attempted"]),(1,0))
             self.assertFalse(r["coverage_verified"])
+
+    def test_personal_legacy_series_same_contract_is_not_downloaded_again(self):
+        from gb_backend.database.derivative_plans import epoch_bounds
+        from gb_backend.database.reference_plans import digest
+        item = auto.option_identity("N50", EXPIRY, KEYS[0], contract(0,10000))
+        old = auto.archive.legacy_option_identity(KEYS[0],"N50",EXPIRY.isoformat(),
+            10000,"CE",1,65,"NIFTY 10000 CE","b"*64)
+        lo,_=epoch_bounds(date.fromisoformat(DAY),date.fromisoformat(DAY))
+        fo=dict(REVIEW,spans=[[555,557]])
+        batch=auto.archive.minute_batch("N50",DAY,fo["evidence_digest"],fo["spans"],
+            [[lo+555*60,10,11,9,10,0,None],[lo+556*60,10,11,9,10,1,None]],
+            identity=old,today=TODAY)
+        identity=MagicMock()
+        c=identity.workspaces.workspace.return_value.__enter__.return_value
+        rows=c.execute.return_value.mappings.return_value
+        row=dict(digest=digest(batch),payload=batch)
+        with patch.object(auto.archive,"selected_account",return_value=PIN):
+            rows.all.return_value=[row]
+            self.assertEqual(auto.retained_status(identity,OWNER,ACCOUNT,PIN,"N50",DAY,item,fo,TODAY),
+                             "already_stored")
+            self.assertEqual(c.execute.call_args.args[1]["native"],KEYS[0])
+            rows.all.return_value=[row,row]
+            self.assertEqual(auto.retained_status(identity,OWNER,ACCOUNT,PIN,"N50",DAY,item,fo,TODAY),
+                             "archive_conflict")
+            rows.all.return_value=[dict(row,digest="c"*64)]
+            self.assertEqual(auto.retained_status(identity,OWNER,ACCOUNT,PIN,"N50",DAY,item,fo,TODAY),
+                             "archive_conflict")
