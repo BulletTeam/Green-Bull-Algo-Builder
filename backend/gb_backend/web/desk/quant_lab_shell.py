@@ -64,26 +64,117 @@ function quantHomeSnapshot(result){
  }
  return {uid:user.uid,username:user.username,role:user.role,rows,watch};
 }
-function renderQuantHome(root,snapshot){
- const cards=h('div',{class:'idx'});
+function quantHomeMarketReceipt(r,id){
+ if(!r||r.live!==false||r.execution_eligible!==false||r.snapshot_atomic!==false)throw Error('Unexpected market evidence scope');
+ const snapshots=quantSpotRows(r.spot), last=snapshots.get(id);
+ const trace=r.spot.find(x=>x.instrument===id)?.recent_observations;
+ if(!Array.isArray(trace)||trace.length>24||(!last&&trace.length)||
+    (last&&(trace.at(-1)?.at!==last.at||trace.at(-1)?.close!==last.close))||
+    trace.some((x,i)=>!validQuantObservation(x)||(i&&trace[i-1].at>=x.at)))throw Error('Invalid stored observation sequence');
+ const kept=[];
+ if(last){
+  let next=Date.parse(last.at)+60000;
+  for(const x of [...trace].reverse()){
+   const at=Date.parse(x.at);
+   if(x.at.slice(0,10)!==last.at.slice(0,10)||next-at!==60000)break;
+   next=at;kept.unshift(x);
+  }
+ }
+ const b=r.breadth, iso=/^\d{4}-\d{2}-\d{2}$/;
+ if(!b||!['calendar_unavailable','catalog_unavailable','scope_exceeds_limit','no_matching_closes','observed_sample'].includes(b.state))
+  throw Error('Unexpected breadth receipt');
+ if(['no_matching_closes','observed_sample'].includes(b.state)){
+  const count=[b.catalog_count,b.matched,b.missing,b.advancing,b.declining,b.unchanged];
+  if(!iso.test(b.prior??'')||!iso.test(b.day??'')||b.prior>=b.day||
+     !count.every(x=>Number.isInteger(x)&&x>=0&&x<=5000)||!b.catalog_count||
+     b.matched+b.missing!==b.catalog_count||b.advancing+b.declining+b.unchanged!==b.matched||
+     (b.state==='observed_sample')!==(b.matched>0))throw Error('Invalid breadth arithmetic');
+ }
+ return {trace:kept,breadth:b};
+}
+function quantHomeClosePlot(trace){
+ const values=trace.map(x=>Number(x.close)), lo=Math.min(...values), hi=Math.max(...values);
+ const ns='http://www.w3.org/2000/svg', svg=document.createElementNS(ns,'svg');
+ const make=(tag,props)=>{const el=document.createElementNS(ns,tag);
+  for(const [key,value] of Object.entries(props))el.setAttribute(key,String(value));
+  svg.append(el);return el;};
+ svg.setAttribute('viewBox','0 0 720 260');svg.setAttribute('role','img');
+ svg.setAttribute('aria-label','Contiguous observed index closing prices');
+ for(const y of [18,78,138,198,242])make('line',{x1:8,x2:712,y1:y,y2:y,class:'quant-home-gridline'});
+ const points=values.map((v,i)=>[8+i*704/(values.length-1),hi===lo?130:242-(v-lo)*224/(hi-lo)].join(','));
+ make('polyline',{points:points.join(' '),fill:'none',class:'quant-home-trace'});
+ return h('div',{class:'quant-home-chart-wrap'},svg,
+  h('small',{},'Observed low '+lo.toLocaleString('en-IN')+' · high '+hi.toLocaleString('en-IN')));
+}
+function renderQuantHome(root,snapshot,generation){
+ const strip=h('div',{class:'quant-home-strip'}), picks=new Map();
+ const chartStatus=h('p',{class:'muted',role:'status'},'Reading stored index observations…');
+ const plot=h('div',{class:'quant-home-plot'});
+ const breadth=h('div',{class:'list2'},h('p',{class:'muted'},'Reading reviewed closes…'));
+ let selected='N50', receipt=null;
+ function draw(){
+  for(const [id,button] of picks)button.setAttribute('aria-pressed',String(id===selected));
+  if(!receipt)return;
+  const {trace,breadth:b}=quantHomeMarketReceipt(receipt,selected);
+  plot.replaceChildren();
+  if(trace.length>1){
+   plot.append(quantHomeClosePlot(trace));
+   chartStatus.textContent=GB_HOME_INDEX_NAMES[selected]+' · '+trace.length+
+    ' contiguous stored one-minute closes · '+trace[0].at.slice(0,16).replace('T',' ')+' → '+
+    trace.at(-1).at.slice(11,16)+' IST · Not live';
+  }else chartStatus.textContent=GB_HOME_INDEX_NAMES[selected]+' · No chartable contiguous stored closes.';
+  if(b.state==='observed_sample'){
+   breadth.replaceChildren(h('p',{class:'muted'},b.prior+' → '+b.day+' IST · '+b.matched+' of '+b.catalog_count+
+    ' matched NSE symbols; '+b.missing+' missing a close.'),
+    ...[['Advancing',b.advancing],['Declining',b.declining],['Unchanged',b.unchanged]].map(([label,n])=>
+      h('div',{class:'rowl'},h('span',{},label),h('b',{},String(n)))));
+  }else breadth.replaceChildren(h('p',{class:'muted'},'No comparable reviewed equity-close sample is available.'));
+ }
  for(const [id,name] of Object.entries(GB_HOME_INDEX_NAMES)){
-  const item=snapshot.rows.get(id);
-  cards.append(h('article',{class:'card icard','data-instrument':id},quantInstrumentLink({exchange:'INDEX',symbol:id},name),
-    h('b',{},item?'₹'+Number(item.close).toLocaleString('en-IN',{maximumFractionDigits:4}):'—'),
-    h('small',{},item?'Upstox archive · '+item.at.slice(0,16).replace('T',' ')+' IST':'Stored price unavailable')));
+  const x=snapshot.rows.get(id);
+  const pick=h('button',{class:'quant-home-index',type:'button','aria-pressed':String(id===selected),
+     on:{click:()=>{if(generation===gbHomeGeneration){selected=id;draw();}}}},
+    h('small',{},name),h('b',{},x?Number(x.close).toLocaleString('en-IN',{maximumFractionDigits:4}):'—'),
+    h('small',{},x?x.at.slice(0,16).replace('T',' ')+' IST':'Archive unavailable'));
+  picks.set(id,pick);strip.append(pick);
  }
  const mine=panel('ওয়াচলিস্ট',
    snapshot.watch.state==='unavailable'?emptyBox('warn','ওয়াচলিস্ট পড়া যায়নি'):
    snapshot.watch.items.length?h('div',{class:'list2'},snapshot.watch.items.map(i=>h('div',{class:'rowl'},
-       h('button',{class:'btn s',type:'button',on:{click:()=>openQuantInstrument(i)}},i.symbol),h('small',{},i.exchange)))):emptyBox('star','ওয়াচলিস্ট খালি'));
- root.replaceChildren(ptitle('Dashboard','বাজার ও নিজের ওয়াচলিস্ট'),cards,
-   h('div',{class:'note'},'সেভ করা দাম · লাইভ কোট নয় · বাজার খোলা কি না যাচাই করা হয়নি।'),mine);
+       h('button',{class:'btn s',type:'button',on:{click:()=>{
+        if(generation===gbHomeGeneration&&root.contains(plot))openQuantInstrument(i);
+       }}},i.symbol),h('small',{},i.exchange)))):emptyBox('star','ওয়াচলিস্ট খালি'));
+ const chart=h('section',{class:'card'},h('h3',{},'Stored index chart'),chartStatus,plot,h('button',{type:'button',class:'btn',
+   on:{click:()=>{if(generation===gbHomeGeneration&&root.contains(plot))openQuantInstrument({exchange:'INDEX',symbol:selected});}}
+   },'Open instrument'));
+ root.replaceChildren(ptitle('Market Overview','সেভ করা বাজারের ডেটা · লাইভ কোট নয়'),strip,
+  h('div',{class:'quant-home-grid'},chart,
+   h('div',{class:'quant-home-side'},panel('NSE breadth · archived closes',breadth),mine)));
+ gbHomeMarketRequest?.abort();
+ const token=new AbortController();
+ gbHomeMarketRequest=token;
+ const active=()=>generation===gbHomeGeneration&&token===gbHomeMarketRequest&&root.contains(plot);
+ fetch('/api/workspace/quant-lab/market-intelligence',
+  {method:'GET',credentials:'same-origin',mode:'same-origin',cache:'no-store',redirect:'error',signal:token.signal})
+ .then(async response=>{
+  if(!active())return;
+  if(response.status===401){clearQuantSession();return;}
+  if(!response.ok)throw Error('Market archive unavailable');
+  const result=await response.json();
+  if(!active())return;
+  for(const id of Object.keys(GB_HOME_INDEX_NAMES))quantHomeMarketReceipt(result,id);
+  receipt=result;draw();
+ }).catch(()=>{if(active()){
+  chartStatus.textContent='Stored index chart unavailable.';
+  breadth.replaceChildren(h('p',{class:'muted'},'Reviewed breadth unavailable.'));
+ }});
 }
-let gbHomeGeneration=0,quantHomeDirty=false;
+let gbHomeGeneration=0,quantHomeDirty=false,gbHomeMarketRequest=null;
 async function bootQuantHome(expected=null){
  const root=$('#t-home'), price=$('#tick'), status=$('#dinfo');
  if(!root)return;
  const generation=++gbHomeGeneration;
+ gbHomeMarketRequest?.abort();gbHomeMarketRequest=null;
  // Never render the previous account's page while a session is being checked.
  root.replaceChildren(ptitle('Dashboard','VPS-এর ডেটা যাচাই চলছে…'));
  if(price)price.replaceChildren();
@@ -97,7 +188,7 @@ async function bootQuantHome(expected=null){
   const snapshot=quantHomeSnapshot(await response.json());
   if(generation!==gbHomeGeneration)return;
   if(expected!==null&&snapshot.uid!==expected){clearQuantSession('অ্যাকাউন্ট বদলেছে। আবার সাইন ইন করো।');return;}
-  quantIndexSnapshot=snapshot.rows;renderQuantHome(root,snapshot);quantHomeDirty=false;
+  quantIndexSnapshot=snapshot.rows;renderQuantHome(root,snapshot,generation);quantHomeDirty=false;
   if(status)status.textContent=snapshot.username+' · VPS archive';
   return snapshot;
  }catch(_){
@@ -2259,6 +2350,22 @@ def quant_lab_preview_document():
         raise RuntimeError("Unexpected script element terminator in native assets")
     css+="\n#bellbtn,#fsbtn,#avatar,.bar{display:none!important}"
     css+=RESEARCH_CSS+CHART_CSS+BUILDER_CSS+AI_CSS+"""
+#t-home .quant-home-strip{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:0 0 12px}
+#t-home .quant-home-index{display:grid;gap:4px;text-align:left;min-width:0;padding:9px 12px;border:1px solid #25352c;border-radius:6px;background:#131b16;color:#e6f1e9;font:inherit;cursor:pointer}
+#t-home .quant-home-index[aria-pressed=true]{border-color:#42cb7a}
+#t-home .quant-home-index small{font-size:.72rem;overflow-wrap:anywhere;color:#a7b9ae}
+#t-home .quant-home-index b{font-variant-numeric:tabular-nums}
+#t-home .quant-home-grid{display:grid;grid-template-columns:minmax(0,2fr) minmax(16rem,1fr);gap:12px;align-items:start}
+#t-home .quant-home-side{display:grid;gap:10px;min-width:0}
+#t-home .quant-home-grid>*{min-width:0}
+#t-home .quant-home-plot{min-height:12rem;background:#101613;border:1px solid #25352c;border-radius:6px;margin:8px 0;padding:7px}
+#t-home .quant-home-chart-wrap svg{display:block;width:100%;height:auto}
+#t-home .quant-home-gridline{stroke:#263830;stroke-width:1}
+#t-home .quant-home-trace{stroke:#42cb7a;stroke-width:2;vector-effect:non-scaling-stroke}
+@media(max-width:740px){#t-home .quant-home-strip{grid-template-columns:repeat(2,minmax(0,1fr))}
+ #t-home .quant-home-grid{grid-template-columns:minmax(0,1fr)}
+ #t-home .quant-home-plot{min-height:8rem}}
+
 #t-quant-builder{padding-bottom:64px}
 #t-quant-builder:has(#builderEditor[hidden]) .quant-builder-runbar{display:none}
 .quant-builder-runbar{position:fixed;inset-inline:8px;bottom:calc(74px + env(safe-area-inset-bottom));z-index:33;
