@@ -452,7 +452,8 @@ SETTINGS_HTML = """
 <p id="quantInviteStatus" role="status"></p><output id="quantInviteCode"></output></section>
 <section id="quantAdmin-data" aria-label="Data Centre" hidden><h3>Central Data Centre</h3>
 <button class="btn" id="quantAdminDataRefresh" type="button">Refresh coverage and state</button>
-<div id="quantAdminDataStatus" role="status"></div>
+<h4>Canonical shared archive</h4><div id="quantAdminDataStatus" role="status"></div>
+<h4>Owner-private Upstox archive</h4><div id="quantAdminPrivateDates" role="status"></div>
 <h4>Server-side data scheduler</h4>
 <p>Requests control the existing scheduler, not trading. A status is not proof of provider coverage.</p>
 <p id="quantSchedulerStatus" role="status"></p>
@@ -472,6 +473,7 @@ const quantAccount=(()=>{
  const username=/^[a-z0-9_]{3,32}$/;
  const adminUsers=$('quantAdminUsers'),invite=$('quantInviteForm');
  const dataStatus=$('quantAdminDataStatus'),scheduler=$('quantSchedulerStatus');
+ const privateDates=$('quantAdminPrivateDates'),privateDatesPath='/api/admin/data-center/private-upstox-dates';
  const dataNew=$('quantAdminDataRefresh'),older=$('quantUserMore'),inviteButton=invite.querySelector('button[type=submit]');
  const schedulerPath='/api/admin/data-center/scheduler', dataPath='/api/admin/data-center/archive-dates', usersPath='/api/admin/users';
  const controls={start:$('quantSchedulerStart'),pause:$('quantSchedulerPause'),resume:$('quantSchedulerResume')};
@@ -565,7 +567,7 @@ async function dataCenter(){
   options:'Option premium',futures_exact:'Exact futures',futures_proxy:'Futures volume proxy',
   stock_daily:'Stocks daily',stock_minute:'Stocks minute'};
  const reasons={not_observed_in_window:'No stored date in checked window',unavailable:'Unverified',timeout:'Read timed out'};
- dataNew.disabled=true;dataStatus.textContent='Reading archived coverage…';scheduler.textContent='Checking scheduler…';
+ dataNew.disabled=true;dataStatus.textContent='Reading archived coverage…';privateDates.textContent='Reading private archive dates…';scheduler.textContent='Checking scheduler…';
  schedulerState=null;for(const b of Object.values(controls))b.disabled=true;
  await Promise.allSettled([
   bounded(api(dataPath,undefined,q.signal),4500).then(r=>{
@@ -584,6 +586,28 @@ async function dataCenter(){
    });
    dataStatus.replaceChildren(node('p','Latest stored dates in the checked window. Completeness and live feed are not verified.'),...rows);
   }).catch(e=>{if(q.active())dataStatus.textContent=e.message==='deadline'?'Archive date check timed out. Refresh to retry.':'Stored archive dates unavailable.';}),
+  bounded(api(privateDatesPath,undefined,q.signal),4500).then(r=>{
+   if(!q.active())return;
+   if(r.source!=='owner_private_upstox'||r.live!==false||r.coverage_verified!==false||!Array.isArray(r.items))
+    throw Error('Unexpected private archive evidence.');
+   const names={BN:'Bank Nifty',N50:'Nifty 50',FIN:'Fin Nifty',SEN:'SENSEX'};
+   const kinds={spot:'spot',expired_option:'expired options',expired_future:'exact expired futures',equity_daily:'stock daily'};
+   const states={account_unselected:'Select your own Upstox data account to see archived dates.',
+    timeout:'Private archive check timed out. Refresh to retry.',unavailable:'Private archive dates unavailable.'};
+   if(Object.hasOwn(states,r.state)){privateDates.textContent=states[r.state];return;}
+   if(r.state!=='observations'||r.items.length!==13)throw Error('Unexpected private archive rows.');
+   const seen=new Set(),rows=r.items.map(x=>{
+    const key=x.instrument+':'+x.kind;
+    if(seen.has(key)||!Object.hasOwn(kinds,x.kind)||
+      (x.kind==='equity_daily'?x.instrument!==null:!Object.hasOwn(names,x.instrument)))throw Error('Invalid private identity.');
+    seen.add(key);
+    let status='No stored date in checked window';
+    if(x.state==='observed'&&typeof x.last_day==='string'&&/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(x.last_day))status=x.last_day;
+    else if(x.state!=='not_observed_in_window'||x.last_day!==null)throw Error('Invalid private archive date.');
+    return node('p',((names[x.instrument]||'Upstox')+' '+kinds[x.kind])+' · '+status);
+   });
+   privateDates.replaceChildren(node('p','Current selected account only; last stored dates are not coverage or live-feed proof.'),...rows);
+  }).catch(e=>{if(q.active())privateDates.textContent=e.message==='deadline'?'Private archive check timed out. Refresh to retry.':'Private archive dates unavailable.';}),
   bounded(api(schedulerPath,undefined,q.signal),4500).then(r=>{if(q.active())schedulerView(r);})
    .catch(()=>{if(q.active())scheduler.textContent='Scheduler status unavailable.';})
  ]);
@@ -955,7 +979,7 @@ const quantSession=(()=>{
   const method=body===undefined?'GET':'POST', operation=path.startsWith(routeBase)?path.slice(routeBase.length):null;
   const target=path.split('?',1)[0];
   const ownerAdmin=role==='owner'&&(method==='GET'
-    ? ['/api/admin/guardian','/api/admin/users','/api/admin/data-center','/api/admin/data-center/archive-dates','/api/admin/data-center/scheduler','/api/admin/quant-lab/preload','/api/workspace/brokers/upstox-intake-status'].includes(target)
+    ? ['/api/admin/guardian','/api/admin/users','/api/admin/data-center','/api/admin/data-center/archive-dates','/api/admin/data-center/private-upstox-dates','/api/admin/data-center/scheduler','/api/admin/quant-lab/preload','/api/workspace/brokers/upstox-intake-status'].includes(target)
     : ['/api/admin/invites','/api/admin/data-center/scheduler'].includes(path));
   if(!principal||!ready||(!ownerAdmin&&!(method==='GET'?getOperations:postOperations).has(operation)))
     throw Error('This data connection is unavailable in the browser test.');

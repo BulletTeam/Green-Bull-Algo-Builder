@@ -39,3 +39,42 @@ class PrivateUpstoxStatusTests(unittest.TestCase):
             self.assertEqual(owner_status(self.auth, "fixture", read=self.read),
                              {"state": state, "last_success_at": "2026-12-15T12:00:00+00:00"})
         self.read.assert_called_with(self.auth.workspaces, self.owner, self.account)
+
+
+class OwnerPrivateArchiveDateTests(unittest.TestCase):
+    def test_only_selected_owner_aggregate_and_separate_missing_lanes(self):
+        from contextlib import nullcontext
+        from datetime import date
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from uuid import UUID
+        from gb_backend.web.private_upstox_status import owner_archive_dates
+
+        owner="14783af6-e8e8-4e12-82cd-d5c55a9faabc"
+        auth=Mock()
+        auth.me.return_value={"role":"owner","uid":owner}
+        conn=Mock()
+        auth.workspaces.workspace.return_value=nullcontext(conn)
+        conn.execute.return_value.all.return_value=[
+            SimpleNamespace(instrument="BN",kind="spot",day=date(2026,12,14)),
+            SimpleNamespace(instrument="FIN",kind="expired_option",day=date(2026,12,8)),
+            SimpleNamespace(instrument=None,kind="equity_daily",day=None),
+        ]
+        report=owner_archive_dates(auth,"fixture",owner,today=date(2026,12,15))
+        auth.workspaces.workspace.assert_called_once_with(UUID(owner))
+        sql,params=conn.execute.call_args.args
+        self.assertEqual(params["owner"],UUID(owner))
+        self.assertIn("r.data_mode='own'",str(sql))
+        self.assertIn("a.account_id)=(r.owner_id,r.data_account_id)",str(sql))
+        self.assertNotIn("payload",str(sql))
+        conn.exec_driver_sql.assert_called_once_with("SET LOCAL statement_timeout = 850")
+        lanes={(x["instrument"],x["kind"]):x for x in report["items"]}
+        self.assertEqual(lanes["BN","spot"]["last_day"],"2026-12-14")
+        self.assertEqual(lanes["FIN","expired_option"]["last_day"],"2026-12-08")
+        self.assertEqual(lanes["FIN","expired_future"]["state"],"not_observed_in_window")
+        self.assertFalse(report["coverage_verified"])
+        self.assertNotIn("account_id",str(report))
+        auth.me.return_value={"role":"trader","uid":owner}
+        with self.assertRaisesRegex(Denied,"forbidden"):
+            owner_archive_dates(auth,"fixture",owner,today=date(2026,12,15))
+        auth.workspaces.workspace.assert_called_once()
