@@ -143,6 +143,7 @@ def exercise_reference(pools,root):
     print("MARKET REFERENCE PASS: immutable calendar/actions/membership, actual gap classification, receipts and owner-only reads",flush=True)
     exercise_universe_identity(pools)
     exercise_live_minute_recovery(pools)
+    exercise_prepared_index_capture(pools)
     exercise_action_report_pages(pools,root)
 
 
@@ -216,6 +217,78 @@ def exercise_live_minute_recovery(pools):
             outer.rollback()
     print('LIVE MINUTE RECOVERY PASS: real PG queue, exact source, leases, partial and rate-limited evidence',flush=True)
 
+
+
+def exercise_prepared_index_capture(pools):
+    """Licensed worker setup and capture with actual tables and offline transport."""
+    from contextlib import contextmanager
+    from unittest.mock import Mock
+    from gb_backend.database.pg_index_minutes import (
+        IST, PROVIDER_INDEX_KEYS, PROVIDER_INDEX_SQL, prepare_provider_index_day,
+    )
+    from gap_recovery import capture_current_once
+
+    day=dt.date(2026,1,5)  # Exact calendar with source review installed above.
+    first=dt.datetime.combine(day,dt.time(9,15),IST)
+    when=first+dt.timedelta(seconds=65)
+    fetch=Mock(return_value=[[first.isoformat(),100,102,99,101,10,0],
+                             [(first+dt.timedelta(minutes=1)).isoformat(),101,103,100,102,12,0]])
+    with pools['ingest'].transaction() as c:
+        outer=c.begin_nested()
+        class FixturePool:
+            service='ingest'
+
+            @contextmanager
+            def transaction(self):
+                with c.begin_nested():
+                    yield c
+        pool=FixturePool()
+        ready=lambda:None
+        try:
+            assert capture_current_once(pool,'upstox',fetch,clock=lambda:when)[1]['state']=='unmapped'
+            fetch.assert_not_called()
+            for date in (DAY,NEXT,'2026-01-07'):
+                timestamp=dt.datetime.combine(dt.date.fromisoformat(date),dt.time(9,17),IST)
+                assert not prepare_provider_index_day(pool,timestamp,guard=ready)
+            guard=iter([None,None,'paused'])
+            try:
+                prepare_provider_index_day(pool,when,guard=lambda:next(guard))
+            except InterruptedError as exc:
+                assert str(exc)=='paused'
+            else:
+                raise AssertionError('Capture setup did not stop after guard changed')
+            assert c.execute(text('SELECT count(*) FROM gb_market.minute_source_mapping')).scalar_one()==0
+            assert prepare_provider_index_day(pool,when,guard=ready)
+            assert prepare_provider_index_day(pool,when,guard=ready)
+            expected=set(PROVIDER_INDEX_KEYS.values())
+            assert set(c.execute(text('SELECT source_key FROM gb_market.minute_source_mapping')).scalars())==expected
+            cursor=None
+            for _ in range(2):
+                cursor,result=capture_current_once(pool,'upstox',fetch,cursor=cursor,clock=lambda:when)
+                assert result==dict(state='captured',observed=1,stored=1),result
+            assert {call.args[0] for call in fetch.call_args_list}==expected
+            assert all(call.args[1]==day for call in fetch.call_args_list)
+            _,result=capture_current_once(pool,'upstox',fetch,cursor=cursor,clock=lambda:when)
+            assert result==dict(state='captured',observed=1,stored=0),result
+            asof=c.execute(text('SELECT now()')).scalar_one()
+            for key in expected:
+                selected=c.execute(text(PROVIDER_INDEX_SQL),dict(day=day,key=key,asof=asof)).one()
+                assert selected.minute_start==first and selected.close==101 and selected.volume is None
+
+            # An incompatible prior manual mapping is not silently replaced.
+            day2=when+dt.timedelta(days=1)
+            row=c.execute(text('''SELECT instrument_id,source_key FROM gb_market.minute_source_mapping
+                WHERE source_key=:key'''),dict(key=PROVIDER_INDEX_KEYS['N50'])).one()
+            c.execute(text('''INSERT INTO gb_market.minute_source_mapping
+                (instrument_id,segment,trade_day,provider,source_key,mapping_digest)
+                VALUES(:iid,'NSE_EQ',:day,'upstox',:key,:digest)'''),
+                dict(iid=row.instrument_id,day=day2.date(),key=row.source_key,digest='e'*64))
+            check_failure(lambda:prepare_provider_index_day(pool,day2,guard=ready))
+            assert c.execute(text('''SELECT count(*) FROM gb_market.minute_source_mapping
+                WHERE trade_day=:day'''),dict(day=day2.date())).scalar_one()==1
+        finally:
+            outer.rollback()
+    print('INDEX CAPTURE PASS: reviewed mappings, bounded capture, closed bars and immutable replay',flush=True)
 
 
 def exercise_universe_snapshot(pools,root):

@@ -165,6 +165,44 @@ class ReferencePlanTests(unittest.TestCase):
             with self.assertRaises(ValueError):store._verify_plan(dict(p,observations=[invalid,*p['observations'][1:]]))
         with self.assertRaises(ValueError):list(plans.official_calendar_plans(calendar_csv([('NSE_EQ',DAY,'closed','','',URL)]),today=TODAY))
 
+    def test_current_index_session_is_explicit_and_does_not_widen_archive_import(self):
+        now=dt.datetime.now(plans.IST)
+        day=now.date().isoformat()
+        fetch=(now-dt.timedelta(days=1)).isoformat()
+        header='SEGMENT,DAY,STATUS,START,END,SOURCE,FETCHED_AT,VALID_FROM,VALID_THROUGH\n'
+        def row(segment='NSE_EQ',date=day,start='09:15',end='15:30',fetched=fetch):
+            return f'{segment},{date},open,{start},{end},{URL},{fetched},{date},{date}\n'
+        raw=(header+row()).encode()
+        plan=plans.current_nse_index_session_plan(raw,today=now.date())
+        preview=store._verify_plan(plan)
+        self.assertEqual(preview['observations'],1)
+        self.assertEqual(plan['scope'],dict(first=day,last=day,current_session=True))
+        self.assertEqual(list(plans.official_calendar_plans(raw,today=now.date())),[])
+        for bad in (header+row('NSE_FNO'), header+row(date=(now.date()+dt.timedelta(days=1)).isoformat()),
+                    header+row(fetched=(now+dt.timedelta(days=1)).isoformat()),
+                    header+row()+row('BSE_EQ'), calendar_csv([('NSE_EQ',day,'open','09:15','15:30',URL)]).decode()):
+            with self.subTest(bad=bad),self.assertRaises(ValueError):
+                plans.current_nse_index_session_plan(bad.encode(),today=now.date())
+        for scope in (dict(first=day,last=day),dict(plan['scope'],current_session=1),
+                      dict(plan['scope'],last=(now.date()+dt.timedelta(days=1)).isoformat())):
+            with self.assertRaises(ValueError):
+                store._verify_plan(dict(plan,scope=scope))
+
+        from contextlib import redirect_stdout,redirect_stderr
+        from io import StringIO
+        from reference_ingest import main
+        source=self.root/'reviewed-session.csv'
+        source.write_bytes(raw)
+        command=['calendar','--file',str(source),'--current-nse-session']
+        output=StringIO()
+        with redirect_stdout(output), patch('pg_provision.credentials') as credentials:
+            self.assertEqual(main(command),0)
+            credentials.assert_not_called()
+        self.assertEqual(json.loads(output.getvalue())['sha256'],preview['sha256'])
+        with redirect_stderr(StringIO()), patch('pg_provision.credentials') as credentials:
+            with self.assertRaises(SystemExit):main(command+['--central','--expected-sha256','a'*64])
+            credentials.assert_not_called()
+
     def test_calendar_loader_guard(self):
         from reference_ingest import load_official_calendar
         raw=(Path(__file__).parent/'reference_data/nse_reviewed_sessions.csv').read_bytes()

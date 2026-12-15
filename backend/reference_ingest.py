@@ -245,6 +245,8 @@ def main(argv=None):
     p.add_argument('--bundled-calendar',action='store_true',help='import exact published NSE dates; unlisted dates remain unknown')
     p.add_argument('--nse-bhavcopy', action='store_true',
         help='derive exact days from official NSE daily reports and reviewed segment timings')
+    p.add_argument('--current-nse-session',action='store_true',
+        help='preview one exact reviewed current NSE cash session; --central requires the preview digest')
     p.add_argument('--central',action='store_true',help='publish official source evidence directly to PostgreSQL')
     p.add_argument('--directory',type=Path);p.add_argument('--port',type=int,default=int(os.environ.get('GB_PG_PORT','5433')))
     p.add_argument('--isin',action='append',help='events: exact equity ISIN, repeat up to 25 times')
@@ -252,7 +254,22 @@ def main(argv=None):
     p.add_argument('--to',dest='last',help='financial: last reporting period day')
     p.add_argument('--expected-sha256',help='financial or NSE Bhavcopy --central: digest from preview')
     a=p.parse_args(argv)
-    if a.nse_bhavcopy:
+    if a.current_nse_session:
+        if (a.command!='calendar' or not a.file or a.source or a.bundled_calendar or
+                a.nse_bhavcopy or a.isin or a.first or a.last or a.central!=bool(a.expected_sha256)):
+            p.error('current session requires a reviewed --file; --central requires --expected-sha256')
+        from gb_backend.database.reference_plans import current_nse_index_session_plan,report
+        try:
+            plan=current_nse_index_session_plan(read_file(a.file))
+        except (OSError,ValueError) as exc:
+            p.error(str(exc) if isinstance(exc,ValueError) else 'reviewed file unavailable')
+        preview=report(plan)
+        if not a.central:
+            print(json.dumps(dict(preview,state='planned'),sort_keys=True))
+            return 0
+        if a.expected_sha256!=preview['sha256']:
+            p.error('calendar plan changed or confirmation mismatch')
+    elif a.nse_bhavcopy:
         if (a.command != 'calendar' or not a.file or not a.first or not a.last or
                 a.source or a.isin):
             p.error('calendar --nse-bhavcopy requires a reviewed timing --file and --from/--to')
@@ -311,7 +328,7 @@ def main(argv=None):
     if a.file is None:p.error('--file or --bundled-calendar required')
     HOME.mkdir(parents=True,exist_ok=True)
     if shutil.disk_usage(HOME).free<5_000_000_000: p.error('storage reserve reached')
-    raw=read_file(a.file) if a.command in ('actions','calendar') and not a.nse_bhavcopy else None
+    raw=read_file(a.file) if a.command in ('actions','calendar') and not (a.nse_bhavcopy or a.current_nse_session) else None
     if a.central:
         from gb_backend.reliability.guardian import ingestion_guard
         from pg_provision import DEFAULT_DIR,credentials
@@ -331,7 +348,7 @@ def main(argv=None):
                 from gb_backend.database.pg_market import apply_plan
                 check()
                 result=dict(apply_plan(pool,plan,a.expected_sha256),statement_coverage=preview['statement_coverage'])
-            elif a.nse_bhavcopy:
+            elif a.nse_bhavcopy or a.current_nse_session:
                 from gb_backend.database.reference_store import apply_reference
                 result = dict(preview, **apply_reference(pool, plan, preview['sha256'], check=check))
             else:

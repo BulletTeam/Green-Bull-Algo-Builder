@@ -297,8 +297,21 @@ def live_recovery_worker(home,reserve,stop,*,pool_factory=_live_pool,repair=None
         if capture is None:
             from gap_recovery import capture_current_once
             from upstox import fetch_intraday_1m
+            from gb_backend.database.pg_index_minutes import prepare_provider_index_day
+            prepared_day = None
             def capture(pool,*,cursor,guard):
-                return capture_current_once(pool,'upstox',fetch_intraday_1m,cursor=cursor,guard=guard)
+                nonlocal prepared_day
+                now = dt.datetime.fromtimestamp(clock(), dt.timezone.utc)
+                day = now.astimezone(IST).date()
+                try:
+                    if day != prepared_day and prepare_provider_index_day(pool, now, guard=guard):
+                        prepared_day = day
+                except InterruptedError:
+                    blocked = guard()
+                    if blocked:
+                        return cursor,dict(state=blocked,observed=0,stored=0)
+                    raise
+                return capture_current_once(pool,'upstox',fetch_intraday_1m,cursor=cursor,guard=guard,clock=lambda:now)
     wait=wait or stop.wait
     pool=None;cursor=None;capture_turn=True
     def guard():
