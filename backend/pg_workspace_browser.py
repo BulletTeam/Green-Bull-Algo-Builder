@@ -416,23 +416,27 @@ def _quant_scanner(browser, origin, alice, bob):
         expect(lhs.locator('option[value="close"]')).to_have_count(1)
         expect(rhs.locator('option[value="number"]')).to_have_count(1)
         search=p.get_by_role("searchbox",name="Search indicators")
-        search.fill("ST2DIR")
-        expect(p.get_by_label("Choose indicator",exact=True)).to_have_value("st2")
-        p.get_by_role("button",name="＋ Add Indicator",exact=True).click()
-        expect(cards.locator('[data-indicator="st2"]')).to_be_visible()
-        expect(rhs.locator('option[value="st2dir"]')).to_have_count(1)
-        cards.get_by_role("button",name="Remove Supertrend 2").click()
-        expect(cards.locator('[data-indicator="st2"]')).to_have_count(0)
-        expect(rhs.locator('option[value="st2dir"]')).to_have_count(0)
+        expect(search).to_have_count(1)
+        expect(p.get_by_label("Choose indicator",exact=True)).to_have_count(0)
         search.fill("MACD")
-        p.get_by_role("button",name="＋ Add Indicator",exact=True).click()
-        expect(cards.locator('[data-indicator="macd"]')).to_be_visible()
-        expect(lhs.locator('option[value="macd_l"]')).to_have_count(1)
-        expect(rhs.locator('option[value="macd_s"]')).to_have_count(1)
-        lhs.select_option("macd_l")
-        expect(cards.get_by_role("button",name="Remove MACD")).to_have_count(0)
+        add=p.get_by_role("button",name="Add MACD",exact=True)
+        add.click()
+        add.click()
+        copies=cards.locator('[data-indicator="macd"][data-indicator-instance]')
+        expect(copies).to_have_count(2)
+        fast_one=copies.nth(0).get_by_label("Fast",exact=True)
+        fast_two=copies.nth(1).get_by_label("Fast",exact=True)
+        fast_two.fill("7");fast_two.press("Tab")
+        expect(fast_one).to_have_value("12")
+        expect(fast_two).to_have_value("7")
+        first_id,second_id=[copies.nth(i).get_attribute("data-indicator-instance") for i in range(2)]
+        assert first_id!=second_id
+        expect(lhs.locator(f'option[value="{first_id}:macd_l"]')).to_have_count(1)
+        expect(rhs.locator(f'option[value="{second_id}:macd_s"]')).to_have_count(1)
+        lhs.select_option(first_id+":macd_l")
+        expect(cards.get_by_role("button",name="Remove MACD #1")).to_have_count(0)
         lhs.select_option("close")
-        expect(cards.get_by_role("button",name="Remove MACD")).to_be_visible()
+        expect(cards.get_by_role("button",name="Remove MACD #1")).to_be_visible()
         # The original shell renders the decorative plus as an aria-hidden SVG.
         p.locator("#t-build").get_by_role("button",name="লেগ যোগ করুন (মাল্টি-লেগ বানান)",exact=True).click()
         expect(p.locator("#t-build")).to_contain_text("লেগ 2:")
@@ -441,7 +445,8 @@ def _quant_scanner(browser, origin, alice, bob):
         assert save_strategy.value.ok,save_strategy.value.text()
         saved_strategy=save_strategy.value.json()
         assert save_strategy.value.request.header_value("x-gb-principal")==alice_uid
-        assert save_strategy.value.request.post_data_json["settings"]["general"]["indicator_selection"]==["macd"]
+        instances=save_strategy.value.request.post_data_json["settings"]["ind"]["instances"]
+        assert [(x["id"],x["params"]["fast"]) for x in instances]==[(first_id,12),(second_id,7)]
         assert not saved_strategy["is_public"] and saved_strategy["instrument"]=="BN"
         expect(p.locator("#status")).to_contain_text("সেভ হয়েছে")
         expect(p.locator("#builderSavedActions")).to_be_hidden()
@@ -471,7 +476,7 @@ def _quant_scanner(browser, origin, alice, bob):
         entry.get_by_role("link",name="Open in Strategy Builder",exact=True).click()
         expect(p.locator("#t-quant-builder")).to_be_visible()
         expect(p.locator("#builderName")).to_have_value(label)
-        expect(p.locator('#t-build [data-indicator="macd"]')).to_have_count(1)
+        expect(p.locator('#t-build [data-indicator="macd"][data-indicator-instance]')).to_have_count(2)
         expect(p.locator('#t-build [data-indicator="st2"]')).to_have_count(0)
         assert p.url==url
         _open_quant_page(p,"Library")

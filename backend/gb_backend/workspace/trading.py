@@ -302,7 +302,9 @@ class TradingMixin:
         with self.workspace(token) as (c,principal):
             if principal!=owner:raise Denied("not_found")
             from gb_backend.strategy.pg_paper_start import selected_template
-            selected_template(c,owner,b["source_id"],b["strategy_id"],b["snapshot_hash"])
+            template=selected_template(c,owner,b["source_id"],b["strategy_id"],b["snapshot_hash"])
+            if template["settings"].get("ind",{}).get("instances"):
+                raise Denied("indicator_instances_live_review_unavailable")
             mid=uid(route["execution_account_id"])
             policy=q(c,"""SELECT max_quantity,max_gross,emergency_latched,max_account_gross,
                 max_daily_loss,daily_cost_reserve,max_spread_bps FROM gb_private.execution_safety
@@ -340,7 +342,7 @@ class TradingMixin:
                      "paper_feed_probe_unsupported","connect_saved_broker_first",
                      "invalid_route_override","live_execution_provider_unsupported",
                      "account_risk_limits_unconfigured","emergency_latched",
-                     "connect_saved_execution_account_first","live_provider_not_certified","kotak_executor_not_certified"}
+                     "connect_saved_execution_account_first","live_provider_not_certified","kotak_executor_not_certified","indicator_instances_live_review_unavailable"}
             blockers.append(reason if reason in allowed else "strategy_or_route_unavailable")
         except (ValueError,TypeError,KeyError):
             blockers.append("invalid_strategy_or_route")

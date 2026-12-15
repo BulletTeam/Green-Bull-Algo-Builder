@@ -1135,90 +1135,157 @@ let gbVisibleRuleSources=new Set();
 function gbFillRuleSources(select,path,noNumber){
   const value=getp(path);
   const groups=new Map();
-  for(const [id,label,group] of META.sources){
-    if((noNumber&&id==='number')||(id!==value&&!gbVisibleRuleSources.has(id)))continue;
+  for(const [id,label,group] of [...META.sources,...gbInstanceRuleOptions(S)]){
+    if((noNumber&&id==='number')||(id!==value&&!gbVisibleRuleSources.has(id)&&group!=='বাছা ইন্ডিকেটর'))continue;
     if(!groups.has(group))groups.set(group,h('optgroup',{label:group}));
     groups.get(group).append(h('option',{value:id},label));
   }
   select.replaceChildren(...groups.values());
   select.value=value;
 }
-function gbRefreshRuleSources(changed){
+function gbRefreshRuleSources(changed,force=false){
   const next=gbAllowedRuleSources(S,null,false);
   const different=next.size!==gbVisibleRuleSources.size||[...next].some(id=>!gbVisibleRuleSources.has(id));
   gbVisibleRuleSources=next;
-  const controls=different?document.querySelectorAll('#t-build select[data-builder-rule]'):changed?[changed]:[];
+  const controls=different||force?document.querySelectorAll('#t-build select[data-builder-rule]'):changed?[changed]:[];
   for(const control of controls){
     gbFillRuleSources(control,control.dataset.builderRule,control.dataset.noNumber==='true');
   }
 }
 let gbRefreshIndicatorSettings=()=>{};
+const GB_INSTANCE_CAP=128;
+const GB_INSTANCE_MENU=GB_INDICATOR_SETTINGS.filter(([id])=>!['ma1','ma2','ma3','st2'].includes(id))
+  .map(([family,title])=>({family,title}));
+for(const [type] of MATYPES)GB_INSTANCE_MENU.push({family:'ma1',type,title:type.toUpperCase()});
+function gbInstanceRows(draft){
+  return Array.isArray(draft.ind?.instances)?draft.ind.instances:[];
+}
+function gbInstanceTitle(item,spec){
+  const name=item.family==='ma1'?String(item.params.type).toUpperCase():
+    item.family==='st1'?'Supertrend':spec[1];
+  return name+' #'+item.ordinal;
+}
+function gbInstanceRuleOptions(draft){
+  const aliases=[];
+  const labels=new Map(META.sources.map(([id,label])=>[id,label]));
+  for(const item of gbInstanceRows(draft)){
+    const spec=GB_INDICATOR_SETTINGS.find(([id])=>id===item.family);
+    if(!spec)continue;
+    const title=gbInstanceTitle(item,spec);
+    for(const output of spec[2]){
+      const label=spec[2].length===1?title:title+' · '+(labels.get(output)||output);
+      aliases.push([item.id+':'+output,label,'বাছা ইন্ডিকেটর']);
+    }
+  }
+  return aliases;
+}
 function gbStrategyIndicatorPanel(){
   const draft=S;
-  const search=h('input',{type:'search',placeholder:'যেমন RSI, MACD, Supertrend','aria-label':'Search indicators'});
-  const pick=h('select',{'aria-label':'Choose indicator'});
-  const add=h('button',{type:'button',class:'btn p'},'＋ Add Indicator');
+  const search=h('input',{type:'search',placeholder:'RSI, EMA, MACD…','aria-label':'Search indicators',
+    'aria-controls':'gbIndicatorSearchResults'});
+  const results=h('div',{id:'gbIndicatorSearchResults',hidden:true},h('div',{class:'body'}));
+  const resultList=results.firstElementChild;
   const cards=h('div',{class:'body','data-indicator-cards':''});
   const notice=h('p',{role:'status',class:'note'});
-  const sourceLabels=new Map(META.sources.map(([id,name])=>[id,name]));
-  const catalog=GB_INDICATOR_SETTINGS.filter(([, ,sources])=>sources.some(id=>sourceLabels.has(id)));
-  for(const [id,,,fields] of catalog) for(const [key,label,kind] of fields)
+  const labels=new Map(META.sources.map(([id,label])=>[id,label]));
+  const catalog=GB_INDICATOR_SETTINGS.filter(([, ,sources])=>sources.some(id=>labels.has(id)));
+  const specs=new Map(catalog.map(spec=>[spec[0],spec]));
+  const menu=GB_INSTANCE_MENU.filter(({family})=>specs.has(family)&&
+    (!catalog.find(([id])=>id===family)[3].length||Object.hasOwn(draft.ind,family)))
+    .map(x=>x.family==='st1'?{...x,title:'Supertrend'}:x);
+  for(const [id,,,fields] of catalog)for(const [key,label,kind] of fields)
     if(typeof kind==='number')SW.push({path:'ind.'+id+'.'+key,label:label+' ['+id.toUpperCase()+']'});
-  function updatePicker(){
-    const prev=pick.value, needle=search.value.trim().toLowerCase();
-    const {selected}=gbStrategyIndicatorSelection(draft,catalog);
-    const matches=catalog.filter(([id,title,sources])=>!selected.has(id)&&
-      [id,title,...sources,...sources.map(key=>sourceLabels.get(key)||'')].some(v=>v.toLowerCase().includes(needle)));
-    pick.replaceChildren(...matches.map(([id,title])=>h('option',{value:id},title)));
-    if(matches.some(([id])=>id===prev))pick.value=prev;
-    add.disabled=!matches.length;
-    pick.disabled=!matches.length;
-    notice.textContent=matches.length?selected.size+'টি ইন্ডিকেটর বাছা আছে।':'যোগ করার মতো ইন্ডিকেটর মেলেনি।';
+  function fieldsOn(card,id,fields,prefix,isInstance){
+    for(const [key,label,kind] of fields){
+      const path=prefix+'.'+key;
+      const ctrl=typeof kind==='number'?numCtl(path,label,kind,true):
+        selCtl(path,{ma:MATYPES,tf:TFS,price:PSRC}[kind],isInstance&&kind==='ma'?()=>{
+          paint();gbRefreshRuleSources(null,true);
+        }:null,kind==='tf');
+      card.append(F(label,ctrl));
+    }
+    if(!fields.length)card.append(h('div',{class:'note'},'এই ইন্ডিকেটরের আলাদা প্যারামিটার নেই।'));
+  }
+  function usedInstance(id){
+    return draft.cases.some(c=>[c.entry,c.exit].some(rows=>(rows||[]).some(r=>
+      [r.l,r.r].some(key=>typeof key==='string'&&key.startsWith(id+':')))));
   }
   function paint(){
     if(draft!==S)return;
     const {manual,used,selected}=gbStrategyIndicatorSelection(draft,catalog);
     cards.replaceChildren();
-    for(const [id,title,sources,fields] of catalog){
+    gbInstanceRows(draft).forEach((item,index)=>{
+      const spec=specs.get(item.family);
+      if(!spec)return;
+      const [id,, ,fields]=spec,title=gbInstanceTitle(item,spec);
+      const inRule=usedInstance(item.id);
+      const card=h('section',{class:'ind','data-indicator':id,'data-indicator-instance':item.id},
+        h('b',{},title),h('div',{class:'note'},inRule?'শর্তে ব্যবহৃত':'শর্তে যোগ করার জন্য বাছা'));
+      fieldsOn(card,id,fields,'ind.instances.'+index+'.params',true);
+      if(!inRule)card.append(h('button',{type:'button',class:'btn s','aria-label':'Remove '+title,on:{click:()=>{
+        if(draft!==S||usedInstance(item.id))return;
+        draft.ind.instances=gbInstanceRows(draft).filter(row=>row.id!==item.id);
+        if(!draft.ind.instances.length)delete draft.ind.instances;
+        persist();paint();gbRefreshRuleSources(null,true);search.focus();
+      }}},'সরান'));
+      cards.append(card);
+    });
+    // Legacy strategies retain their original source IDs and parameter slots.
+    for(const [id,title,,fields] of catalog){
       if(!selected.has(id))continue;
-      const card=h('section',{class:'ind','data-indicator':id},
-        h('b',{},title),h('div',{class:'note'},used.has(id)?'শর্তে ব্যবহৃত':'শর্তে যোগ করার জন্য বাছা'));
-      for(const [key,label,kind] of fields){
-        const path='ind.'+id+'.'+key;
-        const ctrl=typeof kind==='number'?numCtl(path,label,kind,true):
-          selCtl(path,{ma:MATYPES,tf:TFS,price:PSRC}[kind],null,kind==='tf');
-        card.append(F(label,ctrl));
-      }
-      if(!fields.length)card.append(h('div',{class:'note'},'এই ইন্ডিকেটরের আলাদা প্যারামিটার নেই।'));
-      if(manual.has(id)&&!used.has(id)) card.append(h('button',{type:'button',class:'btn s',
+      const card=h('section',{class:'ind','data-indicator':id},h('b',{},title),
+        h('div',{class:'note'},used.has(id)?'পুরোনো শর্তে ব্যবহৃত':'আগে বাছা'));
+      fieldsOn(card,id,fields,'ind.'+id,false);
+      if(manual.has(id)&&!used.has(id))card.append(h('button',{type:'button',class:'btn s',
         'aria-label':'Remove '+title,on:{click:()=>{
           if(draft!==S||gbStrategyIndicatorSelection(draft,catalog).used.has(id))return;
           const chosen=gbStrategyIndicatorSelection(draft,catalog).manual;
-          chosen.delete(id);
-          if(chosen.size)draft.general.indicator_selection=[...chosen];
+          chosen.delete(id);if(chosen.size)draft.general.indicator_selection=[...chosen];
           else delete draft.general.indicator_selection;
           persist();paint();gbRefreshRuleSources();search.focus();
         }}},'সরান'));
       cards.append(card);
     }
-    if(!selected.size)cards.append(h('p',{class:'note'},'ইন্ডিকেটর যোগ করো, অথবা Entry/Exit শর্তে বেছে নাও।'));
-    updatePicker();
+    if(!cards.childElementCount)cards.append(h('p',{class:'note'},'সার্চ থেকে ইন্ডিকেটর যোগ করো।'));
+    notice.textContent=(gbInstanceRows(draft).length+selected.size)+'টি ইন্ডিকেটর বাছা আছে।';
   }
-  add.onclick=()=>{
-    if(draft!==S)return;
-    const id=pick.value;
-    if(!catalog.some(([key])=>key===id))return;
-    const {manual,selected}=gbStrategyIndicatorSelection(draft,catalog);
-    if(selected.has(id))return;
-    manual.add(id);
-    draft.general.indicator_selection=[...manual];
-    persist();search.value='';paint();gbRefreshRuleSources();search.focus();
-  };
-  search.addEventListener('input',updatePicker);
+  function add(choice){
+    if(draft!==S||!choice)return;
+    const rows=gbInstanceRows(draft);
+    if(rows.length>=GB_INSTANCE_CAP){notice.textContent='এই স্ট্র্যাটেজিতে সর্বোচ্চ '+GB_INSTANCE_CAP+'টি ইন্ডিকেটর কপি।';return;}
+    const ordinal=Math.max(0,...rows.map(row=>row.ordinal))+1;
+    if(ordinal>100000){notice.textContent='আর ইন্ডিকেটর নম্বর খালি নেই।';return;}
+    const params=structuredClone((META.defaults?.ind||{})[choice.family]||{});
+    if(choice.type)params.type=choice.type;
+    const id='i'+crypto.randomUUID().replaceAll('-','');
+    if(rows.some(row=>row.id===id))return;
+    draft.ind.instances=[...rows,{id,family:choice.family,ordinal,params}];
+    persist();paint();gbRefreshRuleSources(null,true);
+  }
+  function matches(){
+    const term=search.value.trim().toLowerCase();
+    if(!term)return [];
+    return menu.filter(({family,title,type})=>[title,family,type||'',...specs.get(family)[2].map(k=>labels.get(k)||k)]
+      .some(x=>x.toLowerCase().includes(term))).slice(0,12);
+  }
+  function showMatches(){
+    const term=search.value.trim();
+    const choices=matches();
+    results.hidden=!term;
+    resultList.replaceChildren();
+    for(const choice of choices)resultList.append(h('button',{type:'button',class:'btn s',
+      'aria-label':'Add '+choice.title,on:{click:()=>{add(choice);search.focus();}}},'＋ '+choice.title));
+    if(term&&!choices.length)resultList.append(h('div',{class:'note'},'কোনো ইন্ডিকেটর মেলেনি।'));
+  }
+  search.addEventListener('input',showMatches);
+  search.addEventListener('keydown',event=>{
+    if(event.key==='Enter'){event.preventDefault();add(matches()[0]);}
+    if(event.key==='Escape'){event.preventDefault();search.value='';showMatches();}
+  });
   gbRefreshIndicatorSettings=paint;
   paint();
   return dtl('ind',false,h('summary',{},'③ ইন্ডিকেটর সেটিংস'),
-    h('div',{class:'body'},F('ইন্ডিকেটর খুঁজুন',search),F('ইন্ডিকেটর বাছুন',pick),add,notice),cards);
+    h('div',{class:'body'},F('ইন্ডিকেটর খুঁজে যোগ করো',search),notice),results,cards);
 }
 
 function renderBuild() {

@@ -285,6 +285,9 @@ def norm_settings(inp, *, mapped_binding=None, source_interval=None):
     if G.get("size_mode") not in ("fixed", "compound", "risk"):
         G["size_mode"] = "fixed"
     if type(base_tf) is not int or base_tf<1:raise ValueError("Invalid source candle interval")
+    if "instances" in st["ind"]:
+        st["ind"]["instances"]=normalize_indicator_instances(st["ind"]["instances"],d["ind"],base_tf)
+    dynamic=instance_indicator_outputs(st["ind"].get("instances",()))
     if G["chart"] not in ("spot","prem"):raise ValueError("Invalid strategy chart basis")
     if G["tf"] % base_tf != 0 or G["tf"] < base_tf:
         raise ValueError("চার্ট TF %d মিনিটের গুণিতক হতে হবে (ডেটার ক্যান্ডেল %d মিনিট)" % (base_tf, base_tf))
@@ -320,9 +323,9 @@ def norm_settings(inp, *, mapped_binding=None, source_interval=None):
             c["legs"]=[leg_from_case(c)]
         for part in ("entry", "exit"):
             for s in c[part]:
-                if s["l"] not in SRC_IDS or s["l"] == "number":
+                if not isinstance(s["l"],str) or (s["l"] not in SRC_IDS and s["l"] not in dynamic) or s["l"] == "number":
                     raise ValueError("%s: বাম সোর্স ঠিক নেই (%s)" % (c["name"], s["l"]))
-                if s["r"] not in SRC_IDS:
+                if not isinstance(s["r"],str) or (s["r"] not in SRC_IDS and s["r"] not in dynamic):
                     raise ValueError("%s: ডান সোর্স ঠিক নেই (%s)" % (c["name"], s["r"]))
                 if s["op"] not in ("above","below","rising","falling","cross_above","cross_below"):
                     raise ValueError("Invalid condition operator")
@@ -335,6 +338,12 @@ def norm_settings(inp, *, mapped_binding=None, source_interval=None):
                 s["num"]=float(s["num"])
                 if not all(math.isfinite(s[k]) for k in ("mul","num")):
                     raise ValueError("Condition values must be finite")
+    if G["chart"]=="prem" and any(
+        name in {"volsma","rvol","vwap","vrpz"}
+        for row in strategy_source_indicators(st).get("instances",())
+        for name in INDICATOR_INSTANCE_OUTPUTS[row["family"]]
+    ):
+        raise ValueError("Selected indicator requires volume or volatility evidence unavailable on the premium signal chart")
     return st
 
 
