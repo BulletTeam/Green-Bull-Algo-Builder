@@ -1,0 +1,385 @@
+"""Bounded expired-option gap acquisition using the existing private intake.
+
+The legacy ATM band is reused, but neither the legacy SQLite store nor a shared
+provider credential is opened. Retained shared evidence is not downloaded into
+the personal archive. Partial/conflicting shared data is a repair blocker, not
+a license to mix sources. Cursor receipts are hints, never coverage proof.
+"""
+import argparse
+from datetime import date, datetime, timedelta
+from decimal import Decimal
+import json
+from pathlib import Path
+import shutil
+import time
+from uuid import UUID
+
+import requests
+from sqlalchemy import text
+
+from config import INSTR, OPT_START, MONTHLY_WINDOW, WEEKLY_WINDOW
+from gb_backend.brokers.upstox import upstox
+from gb_backend.database import private_upstox_archive as archive
+from gb_backend.database.derivative_identity import INDICES
+from gb_backend.database.derivative_plans import IST, epoch_bounds, wall_bounds
+from gb_backend.database.market_inspector import INDEX_SEGMENTS, calendar_rows
+from gb_backend.database.pg_index_minutes import UPSTOX_SOURCE, SOURCE
+from gb_backend.market_data.chart_sessions import reviewed_calendar_day
+from gb_backend.security.credential_vault import read_private
+from options import band_for
+from private_upstox_auto import secure_directory, save
+from private_upstox_auto_spot import _role
+from private_upstox_intake import (
+    DEFAULT_DIR, RejectedToken, _binding, _review, from_vault, ingest,
+    option_identity, validate_scope,
+)
+
+MAX_LOOKBACK = 370
+MAX_ATTEMPTS = 8
+MAX_GROUPS = 12
+MAX_CHECKS = 160
+COMPLETE = "9999-12-31"
+
+
+def stamp_order(day, code):
+    return -date.fromisoformat(day).toordinal(), code
+
+
+def read_cursor(state, owner, account):
+    try:
+        value = json.loads(read_private(state / "last-cycle.json"))
+    except FileNotFoundError:
+        return None
+    if not isinstance(value, dict) or set(value) != {"owner", "account", "cursor"}:
+        raise ValueError("invalid option progress")
+    if (value["owner"], value["account"]) != (str(owner), str(account)):
+        return None
+    cursor = value["cursor"]
+    if cursor is None:
+        return None
+    if not isinstance(cursor, list) or len(cursor) != 4:
+        raise ValueError("invalid option cursor")
+    day, code, expiry, key = cursor
+    if (date.fromisoformat(day).isoformat() != day or code not in INSTR
+            or date.fromisoformat(expiry).isoformat() != expiry
+            or not isinstance(key, str) or len(key) > 128):
+        raise ValueError("invalid option cursor scope")
+    return tuple(cursor)
+
+
+def write_cursor(state, owner, account, cursor):
+    save(state, dict(owner=str(owner), account=str(account), cursor=cursor))
+
+
+def reviewed_groups(reader, today, lookback):
+    first = max(date.fromisoformat(OPT_START), today - timedelta(days=lookback))
+    last = today - timedelta(days=1)
+    if first > last:
+        return []
+    with reader.transaction() as c:
+        calendar = calendar_rows(c, first.isoformat(), last.isoformat())
+    groups = []
+    for offset in range((last - first).days + 1):
+        day = (last - timedelta(days=offset)).isoformat()
+        for code in sorted(INSTR):
+            eq = reviewed_calendar_day(calendar, INDEX_SEGMENTS[code], day)
+            fo = reviewed_calendar_day(calendar, INDICES[code], day)
+            if (eq["status"] == fo["status"] == "open"
+                    and eq["source_review"] and fo["source_review"]
+                    and eq["spans"] and fo["spans"]):
+                groups.append((day, code, eq, fo))
+    return groups
+
+
+def spot_range(identity, owner, account, code, day, eq, today):
+    target = date.fromisoformat(day)
+    lo, hi = wall_bounds(target, target)
+    expected = {lo + m for a, b in eq["spans"] for m in range(a, b)}
+    # Never compute a strike band from a partial day or a union of sources.
+    with identity.market_reader.transaction() as c:
+        for source in (UPSTOX_SOURCE, SOURCE):
+            rows = c.execute(text("""SELECT minute, low, high
+                FROM gb_market.index_minute_bars
+                WHERE instrument=:code AND source=:source AND minute>=:lo AND minute<:hi
+                ORDER BY minute LIMIT 1441"""),
+                dict(code=code, source=source, lo=lo, hi=hi)).all()
+            if len(rows) == len(expected) and {r[0] for r in rows} == expected:
+                low, high = min(r[1] for r in rows), max(r[2] for r in rows)
+                if 0 < low <= high:
+                    return Decimal(str(low)), Decimal(str(high))
+    blob = archive.read_batch(identity.workspaces, owner, account, code, day,
+                              "spot", code, eq["evidence_digest"], today=today)
+    if blob is None:
+        return None
+    valid = archive.minute_batch(code, day, eq["evidence_digest"], eq["spans"],
+                                 blob["rows"], today=today)
+    if valid != blob:
+        raise ValueError("private spot evidence changed")
+    low = min(Decimal(r[3]) for r in valid["rows"])
+    high = max(Decimal(r[2]) for r in valid["rows"])
+    return (low, high) if 0 < low <= high else None
+
+
+def contract_plan(owner, code, day, expiry, records, spot, today):
+    """Same daily ATM strike band as the legacy downloader; exact identities only."""
+    if not isinstance(records, list) or len(records) > 5000:
+        raise ValueError("invalid contract catalog")
+    target = date.fromisoformat(day)
+    by_key = {}
+    for row in records:
+        if not isinstance(row, dict):
+            raise ValueError("invalid contract catalog row")
+        key = row.get("instrument_key")
+        validate_scope(owner, code, day, option=(expiry, key), today=today)
+        item = option_identity(code, expiry, key, row)
+        if key in by_key:
+            raise ValueError("duplicate provider contract identity")
+        by_key[key] = item
+    if not by_key:
+        return []
+    strikes = sorted({Decimal(i["strike"]) for i in by_key.values()})
+    low, high = band_for(strikes, *spot)
+    return [(expiry, k, i) for k, i in sorted(by_key.items())
+            if low <= Decimal(i["strike"]) <= high
+            and (expiry - target).days <=
+                (WEEKLY_WINDOW if i["metadata"]["weekly"] is True else MONTHLY_WINDOW)]
+
+
+def shared_status(reader, code, day, fo):
+    target = date.fromisoformat(day)
+    lo, hi = epoch_bounds(target, target)
+    expected = [lo + m * 60 for a, b in fo["spans"] for m in range(a, b)]
+    with reader.transaction() as c:
+        rows = c.execute(text("""SELECT s.source_key, count(*) AS n,
+            count(DISTINCT o.ts) FILTER (WHERE o.revision_epoch=0
+                AND o.ts=ANY(:expected) AND o.close IS NOT NULL) AS valid
+            FROM gb_market.derivative_series s
+            JOIN gb_market.derivative_observations o USING(series_id)
+            WHERE s.archive='upstox_option' AND s.identity_kind='expired_option'
+                AND s.underlying=:code AND s.interval_minutes=1
+                AND o.trade_day=CAST(:day AS date)
+            GROUP BY s.source_key"""),
+            dict(code=code, day=day, expected=expected)).all()
+    return {k: "shared_complete" if n == valid == len(expected)
+            else "shared_partial" for k, n, valid in rows}
+
+
+def retained_status(identity, owner, account, pin, code, day, item, fo, today):
+    with identity.workspaces.workspace(owner) as c:
+        if archive.selected_account(c, owner, account) != pin:
+            return "account_unavailable"
+        row = c.execute(text("""SELECT digest,payload FROM gb_private.upstox_minute_batches
+            WHERE owner_id=:u AND account_id=:a AND instrument=:code
+              AND trade_day=CAST(:day AS date) AND kind='expired_option'
+              AND series_key=:key"""), dict(u=owner,a=account,code=code,day=day,
+                                           key=item["series_id"])).mappings().first()
+    if row is None:
+        return "missing"
+    try:
+        b = row["payload"]
+        valid = archive.minute_batch(code, day, fo["evidence_digest"], fo["spans"],
+                                     b["rows"], identity=b["identity"], today=today)
+        from gb_backend.database.reference_plans import digest
+        if (b == valid and digest(b) == row["digest"] and b["identity"] == item):
+            return "already_stored"
+    except (KeyError, TypeError, ValueError):
+        pass
+    return "archive_conflict"
+
+
+class Discovery:
+    """Reuse the Upstox client with the selected owner's session, never a token file."""
+    def __init__(self, session, subject):
+        self.session, self.subject = session, subject
+        self.expiries, self.contracts = {}, {}
+        self.verified = False
+
+    def query(self, url):
+        status, body = upstox.get(url, session=self.session)
+        if status == 401:
+            raise RejectedToken()
+        return status, body
+
+    def plans(self, owner, code, day, spot, today):
+        if not self.verified:
+            status, body = self.query("https://api.upstox.com/v2/user/profile")
+            p = body.get("data") if isinstance(body, dict) else None
+            if (status != 200 or not isinstance(p, dict)
+                    or p.get("user_id") != self.subject or p.get("is_active") is not True):
+                raise ValueError("provider identity unavailable")
+            self.verified = True
+        key = INSTR[code]["key"]
+        if code not in self.expiries:
+            xs = upstox.get_expiries(key, request=self.query)
+            if xs is None or len(xs) > 500:
+                raise ValueError("expiry discovery unavailable")
+            self.expiries[code] = xs
+        target = date.fromisoformat(day)
+        for expiry in self.expiries[code]:
+            if not target <= expiry < today or (expiry-target).days > MONTHLY_WINDOW:
+                continue
+            # Use the intake's existing reviewed expiry-session rules.
+            if target == expiry and day >= "2026-12-07":
+                continue
+            scope = (code, expiry)
+            if scope not in self.contracts:
+                status, rows = upstox.get_contracts(key, expiry, request=self.query)
+                if status != 200 or not rows:
+                    raise ValueError("expired contracts unavailable")
+                self.contracts[scope] = rows
+            yield from contract_plan(owner, code, day, expiry,
+                                     self.contracts[scope], spot, today)
+
+
+def run(identity, owner, state, *, guard, today=None, lookback=220, limit=4,
+        budget=85, clock=time.monotonic, session_factory=requests.Session,
+        discovery=Discovery, fetch_one=ingest):
+    if not 1 <= lookback <= MAX_LOOKBACK or not 1 <= limit <= MAX_ATTEMPTS:
+        raise ValueError("invalid option acquisition bounds")
+    today = today or datetime.now(IST).date()
+    deadline = clock() + budget
+    result = dict(state="completed_bounded_cycle", attempted=0, stored=0,
+                  already_stored=0, skipped=0, missing=0, checked=0,
+                  coverage_verified=False)
+    selected = _binding(identity, owner) if _role(identity, owner) == "owner" else None
+    if selected is None:
+        return dict(result, state="account_unavailable")
+    account, subject, pin, token = selected
+    del selected
+    cursor = read_cursor(state, owner, account)
+    groups = reviewed_groups(identity.market_reader, today, lookback)
+    if not groups:
+        return dict(result, state="no_reviewed_days")
+    group_count = 0
+
+    def stop():
+        return guard() or ("deadline_reached" if clock() >= deadline else None)
+
+    def advance(day, code, expiry, key):
+        write_cursor(state, owner, account, (day, code, expiry, key))
+
+    try:
+        with session_factory() as session:
+            session.trust_env = False
+            session.headers.update({"Authorization": "Bearer " + token, "Accept":"application/json"})
+            del token
+            discover = discovery(session, subject)
+            for day, code, eq, fo in groups:
+                if cursor and stamp_order(day, code) < stamp_order(*cursor[:2]):
+                    continue
+                if cursor and (day, code) == cursor[:2] and cursor[2] == COMPLETE:
+                    continue
+                blocked = stop()
+                if blocked or group_count >= MAX_GROUPS:
+                    return dict(result, state=blocked or "cycle_bounded")
+                group_count += 1
+                with identity.workspaces.workspace(owner) as c:
+                    if archive.selected_account(c, owner, account) != pin:
+                        return dict(result, state="account_unavailable")
+                spot = spot_range(identity, owner, account, code, day, eq, today)
+                if spot is None:
+                    result["missing"] += 1
+                    advance(day, code, COMPLETE, "")
+                    continue
+                shared = shared_status(identity.market_reader, code, day, fo)
+                for expiry, key, item in discover.plans(owner, code, day, spot, today):
+                    if (cursor and (day, code) == cursor[:2]
+                            and (expiry.isoformat(), key) <= cursor[2:]):
+                        continue
+                    blocked = stop()
+                    if (blocked or result["attempted"] >= limit
+                            or result["checked"] >= MAX_CHECKS):
+                        return dict(result, state=blocked or "cycle_bounded")
+                    result["checked"] += 1
+                    old = shared.get(key) or retained_status(
+                        identity, owner, account, pin, code, day, item, fo, today)
+                    if old == "account_unavailable":
+                        return dict(result, state=old)
+                    if old != "missing":
+                        result["already_stored" if old in ("shared_complete","already_stored")
+                               else "skipped"] += 1
+                        advance(day, code, expiry.isoformat(), key)
+                        continue
+                    reviewed = _review(identity.market_reader, code, day, (expiry, key))
+                    if reviewed != (fo["evidence_digest"], fo["spans"]):
+                        return dict(result, state="calendar_changed")
+                    receipt = fetch_one(identity, owner, code, day, option=(expiry,key),
+                                        pin=(account,pin), resume=True, today=today,
+                                        expected_review=reviewed)
+                    result["attempted"] += 1
+                    status = receipt["state"]
+                    if status in ("stored","already_stored"):
+                        result[status] += 1
+                    elif status in ("account_unavailable","upstox_token_rejected",
+                                    "upstox_token_expired","calendar_changed"):
+                        return dict(result, state=status)
+                    else:
+                        result["missing"] += 1
+                    # Failed/empty/sparse results are revisited on the next sweep;
+                    # this cursor is not a completion marker or a source receipt.
+                    advance(day, code, expiry.isoformat(), key)
+                advance(day, code, COMPLETE, "")
+        write_cursor(state, owner, account, None)
+        return dict(result, state="sweep_finished")
+    except (RejectedToken, upstox.TokenError):
+        return dict(result, state="upstox_token_rejected")
+    except (OSError, ValueError, requests.RequestException):
+        return dict(result, state="provider_unavailable")
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--owner", type=UUID, required=True)
+    p.add_argument("--directory", type=Path, default=DEFAULT_DIR)
+    p.add_argument("--pg-data-directory", type=Path, required=True)
+    p.add_argument("--state-directory", type=Path, required=True)
+    p.add_argument("--scheduler-home", type=Path, required=True)
+    p.add_argument("--port", type=int, default=5433)
+    p.add_argument("--lookback", type=int, default=220)
+    p.add_argument("--limit", type=int, default=4)
+    args = p.parse_args(argv)
+    identity = None
+    try:
+        from private_upstox_auto import secure_directory
+        state = secure_directory(args.state_directory)
+        def guard():
+            if (args.scheduler_home / ".central_sync.pause").exists():
+                return "paused"
+            if not (args.pg_data_directory / "PG_VERSION").is_file():
+                return "runtime_configuration_unavailable"
+            return ("low_storage" if min(shutil.disk_usage(args.pg_data_directory).free,
+                    shutil.disk_usage(state).free) < 5_000_000_000 else None)
+        blocked = guard()
+        if blocked:
+            report = dict(state=blocked, coverage_verified=False)
+        else:
+            # The parent scheduler owns its cycle lock. Also fence independently
+            # launched option-only runs against one another.
+            import fcntl, os, stat
+            fd = os.open(state/"options.lock", os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW|os.O_NONBLOCK, 0o600)
+            try:
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077 or info.st_nlink != 1:
+                    raise ValueError("unsafe option lock")
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX|fcntl.LOCK_NB)
+                except BlockingIOError:
+                    report = dict(state="already_running", coverage_verified=False)
+                else:
+                    identity = from_vault(args.directory, args.port)
+                    report = run(identity, args.owner, state, guard=guard,
+                                 lookback=args.lookback, limit=args.limit)
+            finally:
+                os.close(fd)
+    except Exception:
+        report = dict(state="private_archive_unavailable", coverage_verified=False)
+    finally:
+        if identity is not None:
+            identity.dispose()
+    print(json.dumps(report, sort_keys=True))
+    return 0 if report["state"] in ("completed_bounded_cycle","cycle_bounded","sweep_finished",
+                                     "deadline_reached","no_reviewed_days","already_running") else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
