@@ -31,6 +31,7 @@ PHASE_STATES = {
     "failed", "deadline_reached", "candidate_days_unavailable",
     "target_complete", "reconciliation_unavailable", "private_archive_unavailable",
     "already_running", "state_unavailable", "calendar_stale", "scheduler_unavailable",
+    "runtime_configuration_unavailable",
 }
 COUNTS = {
     "stored", "stored_rows", "skipped", "skipped_rows", "checked", "planned",
@@ -48,14 +49,18 @@ def secure_directory(path):
     return path
 
 
-def commands(owner, vault, data, state):
+def commands(owner, vault, data, state, scheduler_home):
     common = ["--owner", str(owner), "--directory", str(vault)]
     return (
         ("spot", [sys.executable, str(BASE/"private_upstox_auto_spot.py"), *common,
-                  "--port", "5433", "--lookback", "14", "--limit", "4"], 150),
+                  "--port", "5433", "--lookback", "14", "--limit", "4"], 95),
+        ("options", [sys.executable, str(BASE/"private_upstox_auto_options.py"), *common,
+                     "--port", "5433", "--pg-data-directory", str(data),
+                     "--state-directory", str(state/"options"), "--scheduler-home", str(scheduler_home),
+                     "--lookback", "220", "--limit", "4"], 110),
         ("stock_daily", [sys.executable, str(BASE/"auto_private_upstox_equity.py"), *common,
                          "--pg-data-directory", str(data), "--state-directory", str(state/"stock-daily"),
-                         "--max-runtime-seconds", "120","--limit","48"], 150),
+                         "--max-runtime-seconds", "105","--limit","48"], 125),
     )
 
 
@@ -136,7 +141,7 @@ def cycle(owner, vault, data, state, scheduler_home, *, runner=run_one, clock=ti
         else:
             phases={}
             until=clock()+330
-            for label,argv,cap in commands(owner,vault,data,state):
+            for label,argv,cap in commands(owner,vault,data,state,scheduler_home):
                 if os.path.lexists(scheduler_home/".central_sync.pause"):
                     phases[label]=dict(state="paused")
                     continue
