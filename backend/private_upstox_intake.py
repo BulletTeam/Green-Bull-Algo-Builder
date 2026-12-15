@@ -102,7 +102,7 @@ def _fetch(token, subject, code, day, *, option=None, session_factory=requests.S
         return rows, identity
 
 
-def ingest(identity, owner, code, day, *, option=None, fetch=_fetch, today=None):
+def validate_scope(owner, code, day, *, option=None, today=None):
     if not isinstance(owner, UUID) or code not in INDEX_SEGMENTS:
         raise ValueError("invalid private archive request")
     target, _ = completed_range(day, day, today)
@@ -113,6 +113,11 @@ def ingest(identity, owner, code, day, *, option=None, fetch=_fetch, today=None)
                 or (expiry-target).days > 45 or not isinstance(key, str)
                 or not re.fullmatch(segment + r"\|[0-9]{1,20}\|" + expiry.strftime("%d-%m-%Y"), key)):
             raise ValueError("invalid expired option scope")
+    return target
+
+
+def ingest(identity, owner, code, day, *, option=None, fetch=_fetch, today=None, pin=None, resume=False):
+    target = validate_scope(owner, code, day, option=option, today=today)
     with identity.identity.transaction() as c:
         actor = c.execute(text("SELECT role FROM gb_identity.users WHERE uid=:u AND active"),
                           dict(u=owner)).scalar_one_or_none()
@@ -125,6 +130,8 @@ def ingest(identity, owner, code, day, *, option=None, fetch=_fetch, today=None)
     if selected is None:
         return {"state": "account_unavailable", "coverage_verified": False}
     account, subject, binding, token = selected
+    if pin is not None and pin != (account, binding):
+        return {"state": "account_unavailable", "coverage_verified": False}
     pool = identity.workspaces
 
     def result(state):
@@ -134,6 +141,22 @@ def ingest(identity, owner, code, day, *, option=None, fetch=_fetch, today=None)
     reviewed = _review(identity.market_reader, code, day, option)
     if reviewed is None:
         return result("calendar_unavailable")
+    if resume:
+        with pool.workspace(owner) as c:
+            unchanged = archive.selected_account(c, owner, account) == binding
+            retained = unchanged and c.execute(text("""SELECT EXISTS (
+                SELECT 1 FROM gb_private.upstox_minute_batches
+                WHERE owner_id=:u AND account_id=:a AND instrument=:code
+                  AND trade_day=CAST(:day AS date) AND kind=:kind
+                  AND payload->>'calendar_digest'=:witness
+                  AND (kind='spot' OR payload->'identity'->>'source_key'=:key))
+            """), dict(u=owner,a=account,code=code,day=day,witness=reviewed[0],
+                       kind="expired_option" if option else "spot",
+                       key=option[1] if option else None)).scalar_one()
+        if not unchanged:
+            return result("account_unavailable")
+        if retained:
+            return result("already_stored")
     try:
         if option is None:
             raw, series = fetch(token, subject, code, target), None
