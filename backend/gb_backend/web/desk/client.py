@@ -10,7 +10,7 @@ function savedBacktestPanel(s,row){
  cutoff.type='date';cutoff.name='archive_end';cutoff.min='2000-01-01';cutoffLabel.append(cutoff);
  const cutoffHint=node('p','Leave blank for the latest verified archive. This does not change the saved strategy.');
  const archiveLabel=node('label','Backtest data source'),archive=node('select','');
- archive.name='archive_source';
+ archive.name='archive_source';archive.setAttribute('aria-label','Backtest data source');
  for(const [value,title] of [['existing_archive','Existing VPS archive'],['private_upstox','Personal Upstox archive'],['private_legacy','Personal legacy option archive']]){
   const o=node('option',title);o.value=value;archive.append(o);
  }
