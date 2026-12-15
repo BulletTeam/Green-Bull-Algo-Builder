@@ -23,6 +23,8 @@ PHASE_STATES = {
     "reviewed_scope_unavailable", "backlog_stale", "sweep_waiting_for_review",
     "upstox_token_expired", "upstox_token_rejected", "provider_rejected", "provider_empty",
     "provider_unavailable", "provider_identity_unavailable", "rate_limited",
+    "catalog_over_cap", "deferred_retry", "sweep_finished_deferred", "reviewed_queue_idle",
+    "unfinished_prior_day", "cycle_budget_exhausted", "storage_unavailable",
     "coverage_unavailable", "calendar_unavailable", "calendar_changed", "archive_conflict",
     "low_storage", "deadline", "paused", "busy", "finished", "ingested",
     "equity_auto_unavailable", "auto_equity_unavailable", "preview",
@@ -34,7 +36,7 @@ PHASE_STATES = {
 }
 COUNTS = {
     "stored", "stored_rows", "skipped", "skipped_rows", "checked", "planned",
-    "attempted", "missing", "processed_symbols", "empty_symbols", "fetched",
+    "attempted", "missing", "deferred", "processed_symbols", "empty_symbols", "fetched",
     "eligible", "stale", "unknown", "candidate_days", "minutes_stored",
     "already_stored", "full_days", "reviewed_days",
 }
