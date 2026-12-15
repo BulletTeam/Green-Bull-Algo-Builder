@@ -20,6 +20,47 @@ from .shared import (
 
 
 ENROLL_PROVIDERS = frozenset(("groww", "kotak", "dhan", "upstox"))
+# Only fixed, adapter-owned reasons cross the signed-in enrollment boundary.
+_UPSTOX_ENROLL_FAILURES = {
+    "authentication_denied": "upstox_verification_authorization_rejected",
+    "native_order_identity_mismatch": "upstox_verification_identity_unmatched",
+    "invalid_credential": "upstox_verification_token_format_invalid",
+    "rate_limited": "rate_limited",
+    "broker_http_failure": "upstox_verification_provider_unavailable",
+    "broker_response_unavailable": "upstox_verification_provider_unavailable",
+    "invalid_broker_response": "upstox_verification_provider_unavailable",
+    "transport_or_response_failure": "upstox_verification_provider_unavailable",
+    "response_timeout": "upstox_verification_provider_unavailable",
+    "response_too_large": "upstox_verification_provider_unavailable",
+    "invalid_response": "upstox_verification_provider_unavailable",
+}
+
+
+def _upstox_expiry_access_after_profile_denial(session, headers):
+    """One metadata-only GET. It cannot substitute for broker identity proof."""
+    from datetime import date
+    from gb_backend.brokers.common.native_execution import UPSTOX, request
+
+    try:
+        receipt=request(session,"GET",UPSTOX+"/v2/expired-instruments/expiries",headers,
+                        params={"instrument_key":"NSE_INDEX|Nifty Bank"})
+    except NeoError as exc:
+        if str(exc)=="authentication_denied":
+            return "upstox_profile_and_expiry_access_rejected"
+        if str(exc)=="rate_limited":
+            return "upstox_profile_rejected_expiry_check_rate_limited"
+        return "upstox_profile_rejected_expiry_access_unverified"
+    expiries=receipt.get("data")
+    if receipt.get("status")!="success" or not isinstance(expiries,list) or not 1<=len(expiries)<=256:
+        return "upstox_profile_rejected_expiry_access_unverified"
+    try:
+        for value in expiries:
+            if not isinstance(value,str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}",value):
+                raise ValueError("invalid expiry")
+            date.fromisoformat(value)
+    except ValueError:
+        return "upstox_profile_rejected_expiry_access_unverified"
+    return "upstox_profile_rejected_expiry_list_available"
 
 
 def _prove_broker_owner(provider, subject, credential):
@@ -31,7 +72,13 @@ def _prove_broker_owner(provider, subject, credential):
         session.trust_env=False
         access=credential["access_token"]
         if provider in ("dhan", "upstox"):
-            return NativeExecution(provider,session,subject,token=access).verify() is True
+            adapter=NativeExecution(provider,session,subject,token=access)
+            try:
+                return adapter.verify() is True
+            except NeoError as exc:
+                if provider=="upstox" and str(exc)=="authentication_denied":
+                    raise Denied(_upstox_expiry_access_after_profile_denial(session,adapter.headers)) from None
+                raise
         if provider=="groww":
             if credential["totp_secret"]:
                 access=shared.groww_exchange(session,access,"totp-secret",credential["totp_secret"])
@@ -73,8 +120,14 @@ class AccountsMixin:
                        if extra[0] else encrypt_token(self.broker_key,owner,new,provider,body["access_token"]))
             if _prove_broker_owner(provider,subject,body) is not True:
                 raise Denied("broker_account_verification_failed")
-        except (NeoError,ValueError):
-            raise Denied("broker_account_verification_failed") from None
+        except NeoError as exc:
+            reason=(_UPSTOX_ENROLL_FAILURES.get(str(exc)) if provider=="upstox" else None)
+            raise Denied(reason or "broker_account_verification_failed") from None
+        except ValueError as exc:
+            reason=("upstox_verification_token_format_invalid"
+                    if provider=="upstox" and str(exc)=="Invalid access token"
+                    else "broker_account_verification_failed")
+            raise Denied(reason) from None
         # Revalidate the exact unrevoked actor before one atomic insert. Do not
         # allow claiming, replacing or learning who owns an existing binding.
         with self.identity.transaction() as i:

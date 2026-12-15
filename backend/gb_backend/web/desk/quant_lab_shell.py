@@ -612,6 +612,21 @@ const quantAccount=(()=>{
  }
  enrollHost.addEventListener('toggle',()=>{if(!enrollHost.open&&!enrollWait){enroll.reset();enrollMode();}});
  enroll.elements.provider.onchange=()=>{for(const name of ['access_token','totp_secret','mobile','mpin'])enroll.elements[name].value='';enrollMode();};
+ function brokerEnrollmentFailure(reason){
+  switch(reason){
+   case 'rate_limited': return 'Wait before trying again.';
+   case 'broker_account_verification_failed': return 'Broker did not verify that identity. Check your credentials.';
+   case 'upstox_verification_authorization_rejected': return 'Upstox rejected the profile request. Check that the My Apps access token is unexpired and authorized.';
+   case 'upstox_verification_identity_unmatched': return 'Upstox did not return a matching active Client ID / UCC. Check the account in Upstox.';
+   case 'upstox_verification_token_format_invalid': return 'Paste only the access token, without the Bearer prefix, an API key or secret.';
+   case 'upstox_verification_provider_unavailable': return 'Upstox profile verification is unavailable. No account was saved.';
+   case 'upstox_profile_and_expiry_access_rejected': return 'Upstox rejected both profile verification and expired-option data access. No account was saved.';
+   case 'upstox_profile_rejected_expiry_check_rate_limited': return 'Upstox rejected profile verification and rate-limited the expired-option access check. No account was saved.';
+   case 'upstox_profile_rejected_expiry_access_unverified': return 'Upstox rejected profile verification. Expired-option data access could not be verified. No account was saved.';
+   case 'upstox_profile_rejected_expiry_list_available': return 'Upstox rejected profile verification but allowed the Bank Nifty expiry list. No account was saved and no candles were downloaded.';
+   default: return 'Not confirmed. Refresh account status before retrying.';
+  }
+ }
  enroll.onsubmit=async e=>{
   e.preventDefault();if(!profileActive()||enrollHost.hidden||enrollFields.disabled||enrollWait)return;
   const uid=session.uid,n=profileRev,f=enroll.elements;
@@ -621,7 +636,10 @@ const quantAccount=(()=>{
   if(!supported.has(data.provider)||!/^[A-Z0-9][A-Z0-9_.-]{0,127}$/.test(data.subject)){
    enrollStatus.textContent='Enter your exact broker client ID.';return;
   }
-  if(!confirm('Verify and save this account for your profile? No orders will be placed.'))return;
+  const permission=data.provider==='upstox'
+   ?'Verify and save this account for your profile? If Upstox denies profile access, Green Bull will also check expired-option data access. No orders will be placed.'
+   :'Verify and save this account for your profile? No orders will be placed.';
+  if(!confirm(permission))return;
   for(const name of ['access_token','totp_secret','mobile','mpin'])f[name].value='';
   const controller=new AbortController();
   const active=()=>profileActive()&&session.uid===uid&&profileRev===n&&enrollWait===controller;
@@ -635,10 +653,7 @@ const quantAccount=(()=>{
    enrollWait=null;enroll.reset();enrollMode();enrollStatus.textContent='Broker identity verified and saved for this profile.';
    await brokers();
   }catch(error){if(active()){
-    const reason=error.message;
-    enrollStatus.textContent=reason==='rate_limited'?'Wait before trying again.':
-     reason==='broker_account_verification_failed'?'Broker did not verify that identity. Check your credentials.':
-     'Not confirmed. Refresh account status before retrying.';
+    enrollStatus.textContent=brokerEnrollmentFailure(error.message);
   }}finally{if(active()){enrollWait=null;enrollFields.disabled=false;}}
  };
  let profileAccounts=new Map(),routeRevision=null,routeWait=null,brokerWait=null;
