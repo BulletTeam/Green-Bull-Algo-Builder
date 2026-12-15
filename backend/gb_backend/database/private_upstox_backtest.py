@@ -48,7 +48,7 @@ def load_batches(workspace, owner, binding, instrument, days, calendar, segment,
           FROM gb_private.upstox_minute_batches
           WHERE owner_id=:owner AND account_id=:account AND instrument=:instrument
             AND trade_day=ANY(CAST(:days AS date[]))
-            AND (kind='spot' OR payload->'identity'->'metadata'->>'selection'=:family)
+            AND (kind='spot' OR (kind='expired_option' AND payload->'identity'->'metadata'->>'selection'=:family))
           ORDER BY trade_day,kind,series_key LIMIT :cap""")
         cap = len(days) + MAX_OPTION_ROWS // 375
         rows = c.execute(sql, dict(owner=owner, account=account, instrument=instrument, days=sorted(days),
