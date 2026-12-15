@@ -64,7 +64,8 @@ def query(session,url):
 
 
 def acquire(identity, owner, first, last, universe_day, publish, *, after="", limit=80,
-            today=None, transport=query, wait=time.sleep, session_factory=requests.Session):
+            today=None, transport=query, wait=time.sleep, session_factory=requests.Session,
+            missing_only=False, storage_guard=None, pinned_account=None):
     """Bounded acquisition for an explicit, separately installed RLS-only publisher."""
     from private_upstox_intake import _binding
     today=today or datetime.now(IST).date()
@@ -86,6 +87,33 @@ def acquire(identity, owner, first, last, universe_day, publish, *, after="", li
         return {"state":"account_unavailable","stored_rows":0}
     account,subject,pin,token=binding
     del binding
+    if pinned_account is not None and account!=pinned_account:
+        return dict(state="account_unavailable",stored_rows=0,coverage_verified=False)
+    if missing_only and first!=last:
+        raise ValueError("automatic intake requires one exact reviewed day")
+
+    def missing(card):
+        with identity.workspaces.workspace(owner) as conn:
+            if selected_account(conn,owner,account)!=pin:
+                return None
+            stored_day = conn.execute(text("""SELECT EXISTS (
+                SELECT 1 FROM gb_private.upstox_equity_daily
+                WHERE owner_id=:u AND account_id=:a AND isin=:i AND trade_day=:d
+            )"""), dict(u=owner,a=account,i=card.isin,d=first)).scalar_one()
+            return not stored_day and (card.listed_on is None or card.listed_on<=first)
+
+    if missing_only:
+        screened=[(card,missing(card)) for card in cards]
+        if any(state is None for _,state in screened):
+            return dict(state="account_unavailable",stored_rows=0,coverage_verified=False)
+        due={card.isin for card,state in screened if state}
+        if not due:
+            del token
+            return dict(state="batch_finished",processed_symbols=len(cards),empty_symbols=0,
+                        stored_rows=0,resume_after=cards[-1].isin,coverage_verified=False)
+    blocked=storage_guard() if storage_guard is not None else None
+    if blocked:
+        return dict(state=blocked,stored_rows=0,coverage_verified=False)
     stored=processed=empty=0
     cursor=after
     state="batch_finished"
@@ -101,6 +129,17 @@ def acquire(identity, owner, first, last, universe_day, publish, *, after="", li
             if status!=200 or not isinstance(profile,dict) or profile.get("user_id")!=subject or profile.get("is_active") is not True:
                 return {"state":"provider_identity_unavailable","stored_rows":0}
             for card in cards:
+                if missing_only:
+                    needed=missing(card) if card.isin in due else False
+                    if needed is None:
+                        state="account_unavailable"; break
+                    if not needed:
+                        processed+=1
+                        cursor=card.isin
+                        continue
+                blocked=storage_guard() if storage_guard is not None else None
+                if blocked:
+                    state=blocked; break
                 wait(1)
                 with identity.workspaces.workspace(owner) as conn:
                     if selected_account(conn,owner,account)!=pin:
@@ -122,7 +161,7 @@ def acquire(identity, owner, first, last, universe_day, publish, *, after="", li
                         result=publish(identity.workspaces,owner,account,pin,card.isin,
                                        universe_day,card.evidence_digest,rows)
                     if result not in ("stored","already_stored"):
-                        state=result if result in ("account_unavailable","archive_conflict","low_storage") else "failed"
+                        state=result if result in ("account_unavailable","archive_conflict","low_storage","calendar_changed") else "failed"
                         break
                     if result=="stored":
                         stored+=len(rows)
