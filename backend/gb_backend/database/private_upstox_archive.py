@@ -7,6 +7,7 @@ from sqlalchemy import text
 from .derivative_identity import INDICES, count, upstox_option_identity
 from .derivative_plans import IST, completed_range, epoch_bounds, ohlc
 from .reference_plans import canonical, digest, hash_text
+from .private_upstox_futures import verify_future, volume_receipt
 
 FAILURES = frozenset(("upstox_token_expired", "upstox_token_rejected", "provider_empty",
                       "provider_unavailable", "archive_conflict"))
@@ -95,12 +96,16 @@ def minute_batch(instrument, day, calendar_digest, spans, rows, *, identity=None
     if identity is None:
         kind, key = "spot", instrument
     else:
-        identity = _verified_option(identity)
-        if (identity["archive"] != "upstox_option" or identity["underlying"] != instrument or
-                identity["identity_kind"] != "expired_option" or
+        if isinstance(identity, dict) and identity.get("identity_kind") == "expired_future":
+            identity = verify_future(identity)
+            kind = "expired_future"
+        else:
+            identity = _verified_option(identity)
+            kind = "expired_option"
+        if (identity["underlying"] != instrument or
                 not day_ <= date.fromisoformat(identity["expiry"]) < (today or datetime.now(IST).date())):
-            raise ValueError("invalid private option identity")
-        kind, key = "expired_option", identity["series_id"]
+            raise ValueError("invalid private derivative identity")
+        key = identity["series_id"]
     lo, hi = epoch_bounds(day_, day_)
     if not isinstance(rows, (list, tuple)) or len(rows) != len(expected):
         raise ValueError("invalid private archive row count")
@@ -114,6 +119,8 @@ def minute_batch(instrument, day, calendar_digest, spans, rows, *, identity=None
             raise ValueError("invalid private archive candle time")
         values.append([ts, *ohlc((o, h, low, close)), count(volume), count(oi)])
         previous = ts
+    if kind == "expired_future":
+        volume_receipt(values)
     return dict(instrument=instrument, trade_day=day, kind=kind, series_key=key, identity=identity,
                 calendar_digest=calendar_digest, spans=[list(s) for s in spans], rows=values)
 
@@ -211,7 +218,7 @@ def read_batch(pool, owner, account, instrument, day, kind, series_key, calendar
     scope = _scope(pool, owner, account)
     completed_range(day, day, today)
     hash_text(calendar_digest)
-    if instrument not in INDICES or kind not in ("spot", "expired_option"):
+    if instrument not in INDICES or kind not in ("spot", "expired_option", "expired_future"):
         raise ValueError("invalid private archive read")
     if kind == "spot":
         if series_key != instrument:
