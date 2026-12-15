@@ -20,6 +20,7 @@ PHASE_STATES = {
     "cycle_complete", "completed", "partial", "no_eligible_gap", "no_reviewed_days",
     "no_reviewed_session", "reviewed_sessions_unavailable", "universe_unavailable",
     "account_unavailable", "account_changed", "account_missing", "account_unselected",
+    "reviewed_scope_unavailable", "backlog_stale", "sweep_waiting_for_review",
     "upstox_token_expired", "upstox_token_rejected", "provider_rejected", "provider_empty",
     "provider_unavailable", "provider_identity_unavailable", "rate_limited",
     "coverage_unavailable", "calendar_unavailable", "calendar_changed", "archive_conflict",
@@ -54,7 +55,7 @@ def commands(owner, vault, data, state):
                   "--port", "5433", "--lookback", "14", "--limit", "4"], 150),
         ("stock_daily", [sys.executable, str(BASE/"auto_private_upstox_equity.py"), *common,
                          "--pg-data-directory", str(data), "--state-directory", str(state/"stock-daily"),
-                         "--max-runtime-seconds", "120"], 150),
+                         "--max-runtime-seconds", "120","--limit","48"], 150),
     )
 
 
