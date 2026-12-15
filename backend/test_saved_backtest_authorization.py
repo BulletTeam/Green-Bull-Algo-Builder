@@ -8,7 +8,7 @@ import unittest
 from desk_auth import Denied
 from gb_backend.workspace.trading import TradingMixin
 from gb_backend.strategy import revision_review
-from gb_backend.database import builder_history
+from gb_backend.database import builder_history, private_upstox_backtest
 
 
 class SavedBacktestAuthorizationTests(unittest.TestCase):
@@ -37,6 +37,9 @@ class SavedBacktestAuthorizationTests(unittest.TestCase):
                 outer.events.append("scope")
                 yield outer.conn,outer.owner
         self.host=Host()
+        route=patch.object(private_upstox_backtest,"route",return_value=None)
+        self.route=route.start()
+        self.addCleanup(route.stop)
 
     def test_exact_revision_is_rechecked_before_release(self):
         result=dict(backtest_performed=True,execution_eligible=False,live_orders_enabled=False)
@@ -49,6 +52,26 @@ class SavedBacktestAuthorizationTests(unittest.TestCase):
         run.assert_called_once_with(self.reader,self.saved,dict(
             first="2026-11-26",last="2026-11-27",instrument="N50"))
         self.prove.assert_called_once_with(self.reader,self.saved)
+
+    def test_private_selected_account_binds_proof_and_replay(self):
+        account=uuid4()
+        self.route.return_value=(account,7)
+        result={"backtest_performed":True}
+        with patch.object(revision_review,"owned_revision",return_value=self.saved), \
+             patch.object(builder_history,"run_saved_backtest",return_value=result) as run, \
+             patch.object(private_upstox_backtest,"load_batches",return_value=([],[],[])) as load:
+            self.assertIs(self.host.backtest_saved_strategy("owner-token",self.body),result)
+            private=run.call_args.kwargs["private_archive"]
+            self.assertIs(self.prove.call_args.kwargs["private_archive"],private)
+            private("N50",set(),{},"NSE_EQ",None)
+            self.assertEqual(load.call_args.args[1:3],(self.owner,(account,7)))
+
+    def test_private_route_change_blocks_release(self):
+        self.route.side_effect=[(uuid4(),7),None]
+        with patch.object(revision_review,"owned_revision",return_value=self.saved), \
+             patch.object(builder_history,"run_saved_backtest",return_value={"backtest_performed":True}):
+            with self.assertRaises(Denied):
+                self.host.backtest_saved_strategy("owner-token",self.body)
 
     def test_selected_archive_cutoff_is_passed_to_both_verification_and_replay(self):
         cutoff="2022-01-07"
