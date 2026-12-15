@@ -6,6 +6,7 @@ import shutil
 import sqlite3
 import tempfile
 from datetime import date, datetime
+from itertools import islice
 from functools import lru_cache
 from decimal import Decimal
 import json
@@ -36,6 +37,9 @@ MAX_ROWS = 100_000
 HARD_ROWS = 2_000_000
 HARD_SQL_MIB = 2_048
 HARD_DUP_BYTES = 512 * 1024**2
+DEFAULT_CHUNK_ROWS = 24
+MAX_CHUNK_ROWS = 32
+CHUNK_SECONDS = 8
 ESCAPES = {"b":"\b","f":"\f","n":"\n","r":"\r","t":"\t","v":"\v","\\":"\\"}
 
 
@@ -213,7 +217,21 @@ def staged(path, *, max_rows=MAX_ROWS, max_bytes=MAX_SQL, timeout=120):
         os.close(directory)
 
 
-def rehearsal(identity, rows, owner, account, scratch_port):
+class ChunkBudgetExceeded(ValueError):
+    pass
+
+
+@contextmanager
+def rollback_only(connection):
+    tx=connection.begin()
+    try:
+        yield
+    finally:
+        tx.rollback()
+
+
+def rehearse_chunk(identity, rows, owner, account, scratch_port, expected_pin):
+    deadline=monotonic()+CHUNK_SECONDS
     from sqlalchemy import text
     from gb_backend.database import private_upstox_archive as archive
     from gb_backend.database import private_upstox_replay as rules
@@ -228,17 +246,18 @@ def rehearsal(identity, rows, owner, account, scratch_port):
         if role!="owner":
             raise ValueError("active owner required")
         with identity.workspaces._engine.connect().execution_options(isolation_level="SERIALIZABLE") as c:
-            tx=c.begin()
-            try:
+            with rollback_only(c):
                 c.exec_driver_sql("SET LOCAL statement_timeout='15s'")
                 c.exec_driver_sql("SET LOCAL lock_timeout='3s'")
+                c.exec_driver_sql("SET LOCAL idle_in_transaction_session_timeout='15s'")
                 c.exec_driver_sql("SET LOCAL search_path=pg_catalog")
                 if c.exec_driver_sql("SELECT current_setting('port')::int").scalar_one()!=scratch_port:
                     raise ValueError("scratch port mismatch")
                 c.execute(text("SELECT set_config('gb.user_id',:u,true)"),{"u":str(owner)})
                 now=c.exec_driver_sql("SELECT clock_timestamp()").scalar_one()
-                if archive.selected_account(c,owner,account) is None:
-                    raise ValueError("pinned Upstox account unavailable")
+                pin=archive.selected_account(c,owner,account)
+                if pin is None or expected_pin is not None and pin!=expected_pin:
+                    raise ValueError("pinned Upstox account changed or unavailable")
                 with identity.market_reader.transaction() as market:
                     market.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
                     @lru_cache(maxsize=2048)
@@ -256,6 +275,8 @@ def rehearsal(identity, rows, owner, account, scratch_port):
                               AND u.series IN ('EQ','BE','BZ')"""),
                             dict(isin=isin,universe_day=day)).scalar_one_or_none()
                     for table,row in rows:
+                        if monotonic()>=deadline:
+                            raise ChunkBudgetExceeded("scratch chunk budget exhausted")
                         counts["rows_checked"]+=1
                         rules.enforce_scope(row,owner,account)
                         if any(row[k] is not None and row[k]>now
@@ -297,11 +318,32 @@ def rehearsal(identity, rows, owner, account, scratch_port):
                         c.execute(text("INSERT INTO gb_private."+table+" ("+",".join(names)+") VALUES ("+
                                        ",".join(values)+")"),params)
                         counts["would_insert"]+=1
-                if not counts["rows_checked"]:
-                    raise ValueError("no archive rows")
-            finally:
-                tx.rollback()
-    return dict(state="rehearsed_rollback",counts=dict(counts),coverage_verified=False)
+                if not counts["rows_checked"] or monotonic()>=deadline:
+                    raise ChunkBudgetExceeded("scratch chunk empty or budget exhausted")
+    return counts,pin
+
+
+def rehearsal(identity, rows, owner, account, scratch_port, *, chunk_rows=DEFAULT_CHUNK_ROWS,
+              batch=rehearse_chunk):
+    """Materialize one small typed chunk before taking locks; prove each rollback separately."""
+    if not 1<=chunk_rows<=MAX_CHUNK_ROWS:
+        raise ValueError("invalid replay chunk size")
+    source=iter(rows)
+    counts=Counter()
+    pin=None
+    chunks=0
+    while chunk:=tuple(islice(source,chunk_rows)):
+        part,observed=batch(identity,chunk,owner,account,scratch_port,pin)
+        if observed is None or pin is not None and observed!=pin or part.get("rows_checked")!=len(chunk):
+            raise ValueError("invalid scoped rollback receipt")
+        pin=observed
+        counts.update(part)
+        chunks+=1
+    if not chunks:
+        raise ValueError("no archive rows")
+    return dict(state="rehearsed_rollback",counts=dict(counts),rolled_back_chunks=chunks,
+                archive_parse_complete=True,database_scope="per_chunk_serializable",
+                single_database_snapshot=False,coverage_verified=False)
 
 
 def main(argv=None):
@@ -313,6 +355,7 @@ def main(argv=None):
     parser.add_argument("--max-rows",type=int,default=MAX_ROWS)
     parser.add_argument("--max-sql-mib",type=int,default=MAX_SQL//1024**2)
     parser.add_argument("--decoder-seconds",type=int,default=120)
+    parser.add_argument("--chunk-rows",type=int,default=DEFAULT_CHUNK_ROWS)
     parser.add_argument("--owner",type=UUID,required=True)
     parser.add_argument("--account",type=UUID,required=True)
     args=parser.parse_args(argv)
@@ -340,9 +383,12 @@ def main(argv=None):
                     raise ValueError("isolated scratch port required")
                 from gb_backend.database.pg_identity import from_vault
                 identity=from_vault(args.scratch_directory,args.scratch_port)
-                report=rehearsal(identity,rows,args.owner,args.account,args.scratch_port)
-    except Exception:
-        report=dict(state="rehearsal_failed",coverage_verified=False)
+                report=rehearsal(identity,rows,args.owner,args.account,args.scratch_port,chunk_rows=args.chunk_rows)
+    except Exception as exc:
+        sqlstate=getattr(getattr(exc,"orig",None),"sqlstate",None)
+        reason=("chunk_budget_exhausted" if isinstance(exc,ChunkBudgetExceeded) else
+                "idle_transaction_guard" if sqlstate=="25P03" else "rehearsal_unavailable")
+        report=dict(state="rehearsal_failed",reason=reason,coverage_verified=False)
     finally:
         if identity is not None:
             try:
