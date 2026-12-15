@@ -36,13 +36,34 @@ def exact_option_identity(key, instrument, expiry, strike, side, weekly, lot, sy
     return dict(checked, metadata_digest=digest(checked))
 
 
+def legacy_option_identity(key, instrument, expiry, strike, side, weekly, lot, symbol, slice_digest):
+    """Legacy file evidence is separate from live provider archive identity."""
+    hash_text(slice_digest)
+    checked = upstox_option_identity(key, instrument, expiry, strike, side, weekly, lot, symbol)
+    checked.pop("metadata_digest")
+    # A different series namespace makes source mixing impossible, even when the
+    # two independent evidence paths contain the same provider contract key.
+    checked["series_id"] = digest(["private_legacy_sqlite_paise", key])
+    checked["metadata"].update(selection="private_legacy_sqlite_paise",
+        source_slice_sha256=slice_digest, zero_volume_and_oi_ambiguous=True)
+    return dict(checked, metadata_digest=digest(checked))
+
+
 def _verified_option(identity):
     if not isinstance(identity, dict) or not isinstance(identity.get("metadata"), dict):
         raise ValueError("invalid private option identity")
     meta = identity["metadata"]
     try:
-        expected = exact_option_identity(identity["source_key"], identity["underlying"], identity["expiry"],
-            identity["strike"], identity["option_type"], meta["weekly"], identity["lot_size"], meta["trading_symbol"])
+        params = (identity["source_key"], identity["underlying"], identity["expiry"],
+                  identity["strike"], identity["option_type"])
+        if meta.get("selection") == "private_legacy_sqlite_paise":
+            weekly = meta["weekly"]
+            if weekly is not None and type(weekly) is not bool:
+                raise ValueError("invalid legacy frequency")
+            expected = legacy_option_identity(*params, int(weekly) if weekly is not None else None,
+                identity["lot_size"], meta["trading_symbol"], meta["source_slice_sha256"])
+        else:
+            expected = exact_option_identity(*params, meta["weekly"], identity["lot_size"], meta["trading_symbol"])
     except KeyError:
         raise ValueError("invalid private option identity") from None
     if canonical(expected) != canonical(identity):
@@ -132,6 +153,8 @@ def publish(pool, owner, account, binding, batch, *, today=None):
         raise ValueError("invalid private archive batch")
     fields = {key: batch[key] for key in ("instrument", "trade_day", "kind", "series_key")}
     checksum = digest(batch)
+    legacy_batch = (validated["identity"] is not None and
+                    validated["identity"]["metadata"]["selection"] == "private_legacy_sqlite_paise")
     with pool.workspace(owner) as c:
         if selected_account(c, owner, account) != binding:
             return "account_unavailable"
@@ -147,10 +170,12 @@ def publish(pool, owner, account, binding, batch, *, today=None):
                   AND trade_day=CAST(:trade_day AS date) AND kind=:kind AND series_key=:series_key"""),
                 keys).scalar_one()
             if retained != checksum:
-                _status(c, scope, "archive_conflict")
+                if not legacy_batch:
+                    _status(c, scope, "archive_conflict")
                 return "archive_conflict"
             return "already_stored"
-        _status(c, scope, "stored")
+        if not legacy_batch:
+            _status(c, scope, "stored")
         return "stored"
 
 
