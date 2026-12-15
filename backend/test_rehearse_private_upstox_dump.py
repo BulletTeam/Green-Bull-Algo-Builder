@@ -1,14 +1,14 @@
 from datetime import date
 from decimal import Decimal
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import subprocess
 import sys
 from uuid import UUID
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from rehearse_private_upstox_dump import LAYOUT, parse, disk_keys, staged
+from rehearse_private_upstox_dump import LAYOUT, parse, disk_keys, staged, rehearsal, rollback_only
 
 M="upstox_equity_daily"
 KEY="00000000-0000-0000-0000-000000000001"
@@ -85,3 +85,52 @@ class ReplayParserTest(TestCase):
         self.assertEqual(calls[0][:-1],["pg_restore","--list"])
         self.assertEqual(calls[1][:-1],
                          ["pg_restore","--data-only","--no-owner","--no-privileges","--file=-"])
+
+    def test_chunk_is_materialized_before_scope_and_does_not_overclaim_snapshot(self):
+        locked=False
+        calls=[]
+        def rows():
+            for i in range(5):
+                self.assertFalse(locked, "archive pipe was read under an open transaction")
+                yield ("fixture",i)
+        def batch(identity,chunk,owner,account,port,pin):
+            nonlocal locked
+            locked=True
+            try:
+                calls.append((list(chunk),pin))
+                return {"rows_checked":len(chunk),"identical":len(chunk)},"same-pin"
+            finally:
+                locked=False
+        report=rehearsal(None,rows(),None,None,55443,chunk_rows=2,batch=batch)
+        self.assertEqual([len(row[0]) for row in calls],[2,2,1])
+        self.assertEqual([row[1] for row in calls],[None,"same-pin","same-pin"])
+        self.assertEqual(report["rolled_back_chunks"],3)
+        self.assertEqual(report["counts"]["rows_checked"],5)
+        self.assertTrue(report["archive_parse_complete"])
+        self.assertFalse(report["single_database_snapshot"])
+        self.assertFalse(report["coverage_verified"])
+
+    def test_pin_change_and_decoder_failure_do_not_return_success(self):
+        chunks=iter(("first-pin","changed-pin"))
+        def changed(_identity,items,_owner,_account,_port,_pin):
+            return {"rows_checked":len(items)},next(chunks)
+        with self.assertRaisesRegex(ValueError,"receipt"):
+            rehearsal(None,[("fixture",1),("fixture",2)],None,None,55443,chunk_rows=1,batch=changed)
+        def rows():
+            yield ("fixture",1)
+            raise ValueError("decoder failed")
+        with self.assertRaisesRegex(ValueError,"decoder failed"):
+            rehearsal(None,rows(),None,None,55443,chunk_rows=1,
+                      batch=lambda *args:({"rows_checked":1},"first-pin"))
+
+    def test_transaction_cleanup_rolls_back_success_and_failure(self):
+        for fail in (False,True):
+            conn=Mock()
+            if fail:
+                with self.assertRaises(ValueError), rollback_only(conn):
+                    raise ValueError("fixture write failure")
+            else:
+                with rollback_only(conn):
+                    pass
+            conn.begin.return_value.rollback.assert_called_once_with()
+            conn.begin.return_value.commit.assert_not_called()
