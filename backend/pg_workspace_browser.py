@@ -168,10 +168,16 @@ def _quant_scanner(browser, origin, alice, bob):
             expect(op.locator("#quantAdminUsers")).to_contain_text("alice")
             expect(op.locator("#quantAdminScore")).to_be_empty()
             expect(op.locator("#quantInviteForm")).to_be_visible()
-            with op.expect_response(lambda r:r.url==origin+"/api/admin/data-center") as archive:
+            archive_path=origin+"/api/admin/data-center/archive-dates"
+            with op.expect_response(lambda r:r.url==archive_path) as archive:
                 op.locator("#quantTab-data").click()
             assert archive.value.ok and archive.value.request.header_value("x-gb-principal")==login.json()["uid"]
-            expect(op.locator("#quantAdminDataStatus")).to_contain_text("registered instruments")
+            receipt=archive.value.json()
+            assert receipt["live"] is False and receipt["coverage_verified"] is False
+            assert {row["key"] for row in receipt["items"]} >= {"stock_daily","stock_minute","futures_exact","futures_proxy"}
+            expect(op.locator("#quantAdminDataStatus")).to_contain_text("Futures volume proxy")
+            assert alice.request.get(archive_path,headers={"X-GB-Principal":alice_uid}).status==403
+            assert ops.request.get(archive_path,headers={"X-GB-Principal":alice_uid}).status==409
             expect(op.locator("#quantAdminUsers")).to_be_empty()
             assert alice.request.get(origin+"/api/admin/users",headers={"X-GB-Principal":alice_uid}).status==403
             assert alice.request.get(origin+"/api/admin/data-center",headers={"X-GB-Principal":alice_uid}).status==403
