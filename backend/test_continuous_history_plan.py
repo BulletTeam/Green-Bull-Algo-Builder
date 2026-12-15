@@ -18,7 +18,8 @@ def calendar():
         day=FIRST+timedelta(days=i)
         opened=day.weekday()<5
         series=(p.ExactSeries(CONTRACT,day+timedelta(days=5),"CE"),) if opened else ()
-        yield p.Session(day,SESSION_PROOF,SESSION_PROOF,opened,series)
+        spans=((555,930),) if opened else ()
+        yield p.Session(day,SESSION_PROOF,SESSION_PROOF,opened,series,spans,spans)
 
 
 def page(snapshot,requested):
@@ -65,6 +66,14 @@ class FiveYearEvidence(TestCase):
                 p.seal_continuous_history(FIRST,LAST,TODAY,SNAP,calendar(),lambda *args:f(page(*args)))
         with self.assertRaises(p.HistoryGap):
             p.seal_continuous_history(FIRST,LAST,TODAY,SNAP,iter(list(calendar())[1:]),page)
+
+    def test_non_nominal_session_and_unexpired_contract_fail_before_read(self):
+        first=next(calendar())
+        cases=(replace(first,derivative_spans=((555,940),)),
+               replace(first,required_series=(replace(first.required_series[0],expiry=FIRST+timedelta(days=7)),)))
+        for row in cases:
+            with self.assertRaises(p.HistoryGap):
+                p.seal_continuous_history(FIRST,FIRST,FIRST+timedelta(days=7),SNAP,(row,),self.fail)
 
     def test_reject_same_day_and_extended_ranges_before_read(self):
         for end in (TODAY,LAST+timedelta(days=1)):
