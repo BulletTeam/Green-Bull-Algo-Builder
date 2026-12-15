@@ -306,6 +306,17 @@ assert.throws(()=>planLibraryLegCopy(current,bad),/quantity/);
         self.assertIn("api('/api/workspace/routing',{...body,data_mode:'own',revision:rev}",doc)
         self.assertNotIn("/api/workspace/brokers/profile",doc)
 
+    def test_instrument_research_terminal_preserves_chart_first_and_single_gb_ai(self):
+        doc,_=quant_lab_preview_document()
+        section=doc.split('id="t-quant-analysis"',1)[1].split('id="labCompareForm"',1)[0]
+        for part in ("labChart","quantResearchAskAi","quantPopupEvidence","labPanels"):
+            self.assertEqual(section.count('id="'+part+'"'),1)
+        self.assertLess(section.index('id="labChart"'),section.index('id="quantResearchAskAi"'))
+        self.assertLess(section.index('id="quantResearchAskAi"'),section.index('id="labPanels"'))
+        self.assertIn("minmax(0, 2.35fr) minmax(18rem, 1fr)",doc)
+        self.assertIn("labStoredRenderer.updateStored(r,r.timeframe)",doc)
+        self.assertIn("$('quantResearchAskAi').onclick=()=>$('gbLauncher').click()",doc)
+
     def test_health_uses_own_saved_outcomes_without_claiming_prediction_accuracy(self):
         doc,_=quant_lab_preview_document()
         self.assertEqual(doc.count('id="quantAdminScore"'),1)
