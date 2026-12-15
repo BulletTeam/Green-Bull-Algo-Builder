@@ -100,6 +100,7 @@ def _sharing_body(method, body):
 
 
 def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_build=False):
+    from .private_upstox_status import PATH as intake_status_path, owner_status
     parsed = urlsplit(origin)
     if parsed.scheme != 'https' or not parsed.hostname or parsed.path or parsed.query or parsed.fragment or parsed.username or parsed.password:
         raise ValueError('Set an exact HTTPS origin, with no trailing slash')
@@ -541,6 +542,11 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
                     if expected is not None and expected!=adm["uid"]:
                         return response({"error":"profile_session_changed"},409)
                     return response(warm_health())
+                if operational and path == intake_status_path:
+                    result = await run_in_threadpool(owner_status, auth, token, expected)
+                    if result is None:
+                        return response({'error':'profile_session_changed'},409)
+                    return response(result)
                 if path == QUANT_MARKET:
                     await run_in_threadpool(auth.me,token)
                     reader=getattr(auth,'market_reader',None)
@@ -761,12 +767,16 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
                        Route('/api/workspace/imports',dispatch,methods=['GET']),Route('/api/workspace/imports/snapshot',dispatch,methods=['GET'])])
         routes.extend([Route('/api/workspace/history',dispatch,methods=['GET']),Route('/api/workspace/history/snapshot',dispatch,methods=['GET'])])
         if operational:
-            routes.extend(Route(p,dispatch,methods=['GET']) for p in (QUANT_STARTUP,QUANT_MARKET))
+            routes.extend(Route(p,dispatch,methods=['GET']) for p in (QUANT_STARTUP,QUANT_MARKET,intake_status_path))
             routes.extend(Route(p,dispatch,methods=['GET']) for p in get_ops)
             routes.extend(Route(p,dispatch,methods=['POST']) for p in (*post_ops,*desk_ai))
             if chart_stream_enabled:routes.append(Route(chart_stream_path,dispatch,methods=['POST']))
             if broker_portfolio_enabled:routes.append(Route(broker_portfolio_path,dispatch,methods=['POST']))
         routes.extend(panel_routes(origin))
+    if quant_test_build and callable(getattr(auth,"_enroll_hosted_upstox",None)):
+        import requests
+        from .upstox_oauth_routes import routes as hosted_routes
+        routes.extend(hosted_routes(auth,origin,getattr(auth,"upstox_hosted_oauth",None),requests.Session))
     return Starlette(routes=routes,debug=False,lifespan=lifespan)
 
 
