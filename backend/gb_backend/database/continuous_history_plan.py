@@ -43,6 +43,8 @@ class Session:
     derivative_digest: str
     is_open: bool
     required_series: tuple[ExactSeries, ...]
+    equity_spans: tuple[tuple[int, int], ...]
+    derivative_spans: tuple[tuple[int, int], ...]
 
 
 @dataclass(frozen=True)
@@ -147,11 +149,17 @@ def seal_continuous_history(
                 not _is_hash(row.equity_digest) or not _is_hash(row.derivative_digest) or
                 type(row.required_series) is not tuple):
             raise HistoryGap(day,"missing or invalid reviewed calendar session")
+        spans=((555,930),) if row.is_open else ()
+        if any(type(v) is not tuple or v!=spans or any(type(w) is not tuple or
+                    any(type(n) is not int for n in w) for w in v)
+               for v in (row.equity_spans,row.derivative_spans)):
+            raise HistoryGap(day,"unsupported or conflicting reviewed session")
         if row.is_open:
             series=row.required_series
             if (not 1<=len(series)<=MAX_REQUIRED_SERIES or any(
                     type(k) is not ExactSeries or not _is_hash(k.identity) or
-                    type(k.expiry) is not date or not day<=k.expiry<=day+timedelta(days=45) or
+                    type(k.expiry) is not date or not day<=k.expiry<today or
+                    k.expiry>day+timedelta(days=45) or
                     k.right not in ("CE","PE") for k in series) or
                     len({k.identity for k in series})!=len(series) or
                     tuple(sorted(series,key=lambda k:k.identity))!=series):
