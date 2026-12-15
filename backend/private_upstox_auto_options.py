@@ -165,22 +165,37 @@ def shared_status(reader, code, day, fo):
 
 
 def retained_status(identity, owner, account, pin, code, day, item, fo, today):
+    from gb_backend.database.reference_plans import canonical, digest
     with identity.workspaces.workspace(owner) as c:
         if archive.selected_account(c, owner, account) != pin:
             return "account_unavailable"
-        row = c.execute(text("""SELECT digest,payload FROM gb_private.upstox_minute_batches
+        rows = c.execute(text("""SELECT digest,payload FROM gb_private.upstox_minute_batches
             WHERE owner_id=:u AND account_id=:a AND instrument=:code
               AND trade_day=CAST(:day AS date) AND kind='expired_option'
-              AND series_key=:key"""), dict(u=owner,a=account,code=code,day=day,
-                                           key=item["series_id"])).mappings().first()
-    if row is None:
+              AND (series_key=:key OR payload->'identity'->>'source_key'=:native)
+            LIMIT 3"""), dict(u=owner,a=account,code=code,day=day,
+                               key=item["series_id"],native=item["source_key"])).mappings().all()
+    if not rows:
         return "missing"
+    if len(rows) != 1:
+        return "archive_conflict"
     try:
+        row = rows[0]
         b = row["payload"]
         valid = archive.minute_batch(code, day, fo["evidence_digest"], fo["spans"],
                                      b["rows"], identity=b["identity"], today=today)
-        from gb_backend.database.reference_plans import digest
-        if (b == valid and digest(b) == row["digest"] and b["identity"] == item):
+        if canonical(b) != canonical(valid) or digest(b) != row["digest"]:
+            return "archive_conflict"
+        previous = valid["identity"]
+        if canonical(previous) == canonical(item):
+            return "already_stored"
+        # Legacy personal batches have a different series namespace. Still
+        # skip the same economic contract/day rather than creating a second
+        # retained copy. Never silently relabel the legacy evidence as native.
+        fields = ("source_key", "underlying", "expiry", "strike", "option_type",
+                  "lot_size", "interval_minutes", "segment", "instrument_kind")
+        if (previous["metadata"]["selection"] == "private_legacy_sqlite_paise"
+                and all(previous[k] == item[k] for k in fields)):
             return "already_stored"
     except (KeyError, TypeError, ValueError):
         pass
@@ -240,6 +255,7 @@ def run(identity, owner, state, *, guard, today=None, lookback=220, limit=4,
     deadline = clock() + budget
     result = dict(state="completed_bounded_cycle", attempted=0, stored=0,
                   already_stored=0, skipped=0, missing=0, checked=0,
+                  repair_blockers=0,
                   coverage_verified=False)
     selected = _binding(identity, owner) if _role(identity, owner) == "owner" else None
     if selected is None:
@@ -298,6 +314,8 @@ def run(identity, owner, state, *, guard, today=None, lookback=220, limit=4,
                     if old != "missing":
                         result["already_stored" if old in ("shared_complete","already_stored")
                                else "skipped"] += 1
+                        if old not in ("shared_complete", "already_stored"):
+                            result["repair_blockers"] += 1
                         advance(day, code, expiry.isoformat(), key)
                         continue
                     reviewed = _review(identity.market_reader, code, day, (expiry, key))
