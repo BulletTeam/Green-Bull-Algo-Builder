@@ -623,7 +623,7 @@ def archive_dates(pool, *, today=None):
     items = []
     with pool.transaction() as c:
         c.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        for key, sql, params, capped in tasks:
+        for offset, (key, sql, params, capped) in enumerate(tasks):
             left = int((deadline-monotonic())*1000)
             if left <= 0:
                 items.append(dict(key=key,state="timeout",last_day=None))
@@ -633,7 +633,13 @@ def archive_dates(pool, *, today=None):
                 with c.begin_nested():
                     # A cancelled lookup rolls back its savepoint so later
                     # datasets can still return evidence within the budget.
-                    c.exec_driver_sql(f"SET LOCAL statement_timeout = {min(left, 400)}")
+                    timeout = min(left, 400)
+                    if capped:
+                        # Indexed per-series probes need a little cold-read room.
+                        # Reserve time for subsequent lanes before raising the cap.
+                        reserve = 125*(len(tasks)-offset-1)
+                        timeout = min(left, 1050, max(timeout, left-reserve))
+                    c.exec_driver_sql(f"SET LOCAL statement_timeout = {timeout}")
                     result = q(c,sql,**bounds,**params)
                     day, exceeded = result.one() if capped else (result.scalar_one_or_none(),False)
                     if exceeded:
