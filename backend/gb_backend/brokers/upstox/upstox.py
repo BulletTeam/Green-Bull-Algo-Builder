@@ -154,9 +154,9 @@ def _contract_result(status,body):
     return status,rows
 
 
-def get_expiries(key):
+def get_expiries(key, *, request=None):
     """এক্সপায়ারি তালিকা (date-এর sorted তালিকা)। ব্যর্থ হলে None।"""
-    st, body = get("%s/expiries?instrument_key=%s" % (V2, quote(key, safe="")))
+    st, body = (request or get)("%s/expiries?instrument_key=%s" % (V2, quote(key, safe="")))
     if st == 401:
         raise TokenError("401: টোকেন কাজ করছে না বা মেয়াদ শেষ")
     if st != 200:
