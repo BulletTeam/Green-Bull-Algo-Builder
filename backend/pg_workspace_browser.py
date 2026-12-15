@@ -175,7 +175,27 @@ def _quant_scanner(browser, origin, alice, bob):
             receipt=archive.value.json()
             assert receipt["live"] is False and receipt["coverage_verified"] is False
             assert {row["key"] for row in receipt["items"]} >= {"stock_daily","stock_minute","futures_exact","futures_proxy"}
-            expect(op.locator("#quantAdminDataStatus")).to_contain_text("Futures volume proxy")
+            panel=op.locator("#quantAdmin-data")
+            grid=panel.get_by_role("table",name="Index spot")
+            expect(grid.get_by_role("columnheader",name="My Upstox")).to_be_visible()
+            expect(grid.get_by_role("row",name="Bank Nifty",exact=False)).to_be_visible()
+            expect(grid.get_by_text("Not linked",exact=True)).to_have_count(4)
+            expect(panel.locator("#quantAdminIntake")).to_have_text("Not linked")
+            expect(panel.get_by_role("button",name="Refresh archive dates and scheduler")).to_be_enabled()
+            panel.get_by_role("button",name="Options",exact=True).click()
+            expect(panel.get_by_role("table",name="Expired option premium").get_by_role(
+                "row",name="All indices",exact=False)).to_be_visible()
+            panel.get_by_role("button",name="Futures",exact=True).click()
+            expect(panel.get_by_role("table",name="Futures archive").get_by_role(
+                "row",name="Volume proxy",exact=False)).to_be_visible()
+            old_viewport=op.viewport_size
+            op.set_viewport_size({"width":320,"height":740})
+            panel.get_by_role("button",name="Stocks",exact=True).click()
+            expect(panel.get_by_role("table",name="Stock archive").get_by_role(
+                "row",name="1-minute",exact=False)).to_be_visible()
+            assert panel.evaluate("(el)=>el.scrollWidth<=el.clientWidth")
+            assert op.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            op.set_viewport_size(old_viewport)
             assert alice.request.get(archive_path,headers={"X-GB-Principal":alice_uid}).status==403
             assert ops.request.get(archive_path,headers={"X-GB-Principal":alice_uid}).status==409
             expect(op.locator("#quantAdminUsers")).to_be_empty()
