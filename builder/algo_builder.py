@@ -18464,6 +18464,146 @@ function mappedSessionPanel() {
     'Historical instrument rule review';
   return dtl('mapped-session', !!binding, h('summary',{},title), body);
 }
+// One settings card per indicator family, even when several outputs are used.
+const GB_INDICATOR_SETTINGS = [
+  ...['ma1','ma2','ma3'].map((key,i)=>[key,'Moving Average '+(i+1),[key],
+    [['type','টাইপ','ma'],['len','Length',1],['tf','Timeframe','tf'],['src','Source','price']]]),
+  ['rsi','RSI',['rsi'],[['len','Length',1],['tf','Timeframe','tf'],['src','Source','price']]],
+  ['adx','ADX / DI',['adx','dip','dim'],[['len','DI Length',1],['smooth','Smoothing',1],['tf','Timeframe','tf']]],
+  ['atr','ATR',['atr','bodyatr'],[['len','Length',1],['tf','Timeframe','tf']]],
+  ...['st1','st2'].map((key,i)=>[key,'Supertrend '+(i+1),[key,key+'dir'],
+    [['len','Length',1],['mult','Multiplier',0.5],['tf','Timeframe','tf']]]),
+  ['macd','MACD',['macd_l','macd_s','macd_h'],[['fast','Fast',1],['slow','Slow',1],['sig','Signal',1],['tf','Timeframe','tf']]],
+  ['bb','Bollinger Bands',['bbup','bbmid','bblow','bbw'],
+    [['len','Length',1],['mult','Multiplier',0.1],['tf','Timeframe','tf'],['src','Source','price']]],
+  ['orb','Opening Range Breakout (ORB)',['orbh','orbl','orbm','orbr'],[['mins','ORB সময় (মিনিট)',5]]],
+  ['vol','Volume SMA / Relative Volume',['volsma','rvol'],[['len','Volume SMA Length',1]]],
+  ['don','Donchian Range',['donhi','donlo'],[['n','Highest/Lowest N',1]]],
+  ['vwap','VWAP',['vwap'],[]],
+  ['pivot','Pivot Points',['pivp','r1','r2','r3','s1','s2','s3'],[]],
+  ['cpr','CPR',['cprt','cprb','cprw'],[]],
+  ['swing','Swing High / Low',['swh','swl'],[]],
+  ['structure','BOS / CHoCH',['bos','choch'],[]],
+  ['fvg','Fair Value Gap (FVG)',['fvgb','fvgs'],[]],
+  ['insb','Inside Bar',['insb'],[]], ['nr7','NR7',['nr7'],[]], ['vrpz','VRP Z-score',['vrpz'],[]],
+];
+function gbStrategyIndicatorSelection(draft,catalog=GB_INDICATOR_SETTINGS){
+  const bySource = new Map(catalog.flatMap(([id,,sources])=>sources.map(source=>[source,id])));
+  const valid = new Set(catalog.map(([id])=>id));
+  const manual = new Set((Array.isArray(draft.general?.indicator_selection)?
+    draft.general.indicator_selection:[]).filter(id=>valid.has(id)));
+  const used = new Set();
+  for(const c of draft.cases||[]) for(const rules of [c.entry,c.exit]){
+    for(const rule of rules||[]){
+      if(!rule.on)continue;
+      const operands=rule.op==='rising'||rule.op==='falling'?[rule.l]:[rule.l,rule.r];
+      for(const operand of operands){
+        const id=bySource.get(operand); if(id)used.add(id);
+      }
+    }
+  }
+  return {manual,used,selected:new Set([...manual,...used])};
+}
+// Price, clock and candle fields are signals, not entries in the indicator catalogue.
+const GB_BASE_RULE_SOURCES = [
+  'open','high','low','close','hl2','hlc3','ohlc4','body','bodyp','rng',
+  'uw','lw','uwp','lwp','cdir','volume','minsopen','dayo','dayh','dayl','pdh','pdl','pdc','gap',
+];
+function gbAllowedRuleSources(draft,current,noNumber,catalog=GB_INDICATOR_SETTINGS){
+  const {selected}=gbStrategyIndicatorSelection(draft,catalog);
+  const allowed=new Set(GB_BASE_RULE_SOURCES);
+  if(!noNumber)allowed.add('number');
+  for(const [id,,sources] of catalog)if(selected.has(id))for(const source of sources)allowed.add(source);
+  // Never erase an operand in a retained revision, even in a disabled rule.
+  if(current&&!(noNumber&&current==='number'))allowed.add(current);
+  return allowed;
+}
+function gbFillRuleSources(select,path,noNumber){
+  const value=getp(path);
+  const allowed=gbAllowedRuleSources(S,value,noNumber);
+  const groups=new Map();
+  for(const [id,label,group] of META.sources){
+    if(!allowed.has(id))continue;
+    if(!groups.has(group))groups.set(group,h('optgroup',{label:group}));
+    groups.get(group).append(h('option',{value:id},label));
+  }
+  select.replaceChildren(...groups.values());
+  select.value=value;
+}
+function gbRefreshRuleSources(){
+  for(const control of document.querySelectorAll('#t-build select[data-builder-rule]')){
+    gbFillRuleSources(control,control.dataset.builderRule,control.dataset.noNumber==='true');
+  }
+}
+let gbRefreshIndicatorSettings=()=>{};
+function gbStrategyIndicatorPanel(){
+  const draft=S;
+  const search=h('input',{type:'search',placeholder:'যেমন RSI, MACD, Supertrend','aria-label':'Search indicators'});
+  const pick=h('select',{'aria-label':'Choose indicator'});
+  const add=h('button',{type:'button',class:'btn p'},'＋ Add Indicator');
+  const cards=h('div',{class:'body','data-indicator-cards':''});
+  const notice=h('p',{role:'status',class:'note'});
+  const sourceLabels=new Map(META.sources.map(([id,name])=>[id,name]));
+  const catalog=GB_INDICATOR_SETTINGS.filter(([, ,sources])=>sources.some(id=>sourceLabels.has(id)));
+  for(const [id,,,fields] of catalog) for(const [key,label,kind] of fields)
+    if(typeof kind==='number')SW.push({path:'ind.'+id+'.'+key,label:label+' ['+id.toUpperCase()+']'});
+  function updatePicker(){
+    const prev=pick.value, needle=search.value.trim().toLowerCase();
+    const {selected}=gbStrategyIndicatorSelection(draft,catalog);
+    const matches=catalog.filter(([id,title,sources])=>!selected.has(id)&&
+      [id,title,...sources,...sources.map(key=>sourceLabels.get(key)||'')].some(v=>v.toLowerCase().includes(needle)));
+    pick.replaceChildren(...matches.map(([id,title])=>h('option',{value:id},title)));
+    if(matches.some(([id])=>id===prev))pick.value=prev;
+    add.disabled=!matches.length;
+    pick.disabled=!matches.length;
+    notice.textContent=matches.length?selected.size+'টি ইন্ডিকেটর বাছা আছে।':'যোগ করার মতো ইন্ডিকেটর মেলেনি।';
+  }
+  function paint(){
+    if(draft!==S)return;
+    const {manual,used,selected}=gbStrategyIndicatorSelection(draft,catalog);
+    cards.replaceChildren();
+    for(const [id,title,sources,fields] of catalog){
+      if(!selected.has(id))continue;
+      const card=h('section',{class:'ind','data-indicator':id},
+        h('b',{},title),h('div',{class:'note'},used.has(id)?'শর্তে ব্যবহৃত':'শর্তে যোগ করার জন্য বাছা'));
+      for(const [key,label,kind] of fields){
+        const path='ind.'+id+'.'+key;
+        const ctrl=typeof kind==='number'?numCtl(path,label,kind,true):
+          selCtl(path,{ma:MATYPES,tf:TFS,price:PSRC}[kind],null,kind==='tf');
+        card.append(F(label,ctrl));
+      }
+      if(!fields.length)card.append(h('div',{class:'note'},'এই ইন্ডিকেটরের আলাদা প্যারামিটার নেই।'));
+      if(manual.has(id)&&!used.has(id)) card.append(h('button',{type:'button',class:'btn s',
+        'aria-label':'Remove '+title,on:{click:()=>{
+          if(draft!==S||gbStrategyIndicatorSelection(draft,catalog).used.has(id))return;
+          const chosen=gbStrategyIndicatorSelection(draft,catalog).manual;
+          chosen.delete(id);
+          if(chosen.size)draft.general.indicator_selection=[...chosen];
+          else delete draft.general.indicator_selection;
+          persist();paint();gbRefreshRuleSources();search.focus();
+        }}},'সরান'));
+      cards.append(card);
+    }
+    if(!selected.size)cards.append(h('p',{class:'note'},'ইন্ডিকেটর যোগ করো, অথবা Entry/Exit শর্তে বেছে নাও।'));
+    updatePicker();
+  }
+  add.onclick=()=>{
+    if(draft!==S)return;
+    const id=pick.value;
+    if(!catalog.some(([key])=>key===id))return;
+    const {manual,selected}=gbStrategyIndicatorSelection(draft,catalog);
+    if(selected.has(id))return;
+    manual.add(id);
+    draft.general.indicator_selection=[...manual];
+    persist();search.value='';paint();gbRefreshRuleSources();search.focus();
+  };
+  search.addEventListener('input',updatePicker);
+  gbRefreshIndicatorSettings=paint;
+  paint();
+  return dtl('ind',false,h('summary',{},'③ ইন্ডিকেটর সেটিংস'),
+    h('div',{class:'body'},F('ইন্ডিকেটর খুঁজুন',search),F('ইন্ডিকেটর বাছুন',pick),add,notice),cards);
+}
+
 function renderBuild() {
   SW = [];
   const root = $('#t-build');
@@ -18515,22 +18655,7 @@ function renderBuild() {
       G('charges_pct', 'চার্জ % (বিক্রয় টার্নওভারে, আনুমানিক)', 0.01),
       h('div', {class: 'note', style: 'flex:1 1 100%'}, 'চার্জ % = STT + এক্সচেঞ্জ + GST ইত্যাদির আনুমানিক যোগফল। নিজের ব্রোকারের চার্জ দেখে ঠিক করুন।'))));
 
-  const I = (k, l, parts) => h('div', {class: 'ind'}, h('b', {}, l), ...parts);
-  const ip = (k, f, l, st) => F(l, numCtl('ind.' + k + '.' + f, l + ' [' + k.toUpperCase() + ']', st));
-  const itf = k => F('TF', selCtl('ind.' + k + '.tf', TFS, null, true));
-  const ind = h('div', {class: 'body'});
-  for (const k of ['ma1', 'ma2', 'ma3'])
-    ind.append(I(k, 'Moving Average ' + k.slice(2), [F('টাইপ', selCtl('ind.' + k + '.type', MATYPES)), ip(k, 'len', 'Length', 1), itf(k), F('Source', selCtl('ind.' + k + '.src', PSRC))]));
-  ind.append(I('rsi', 'RSI', [ip('rsi', 'len', 'Length', 1), itf('rsi'), F('Source', selCtl('ind.rsi.src', PSRC))]));
-  ind.append(I('adx', 'ADX / DI', [ip('adx', 'len', 'DI Length', 1), ip('adx', 'smooth', 'Smoothing', 1), itf('adx')]));
-  ind.append(I('atr', 'ATR', [ip('atr', 'len', 'Length', 1), itf('atr')]));
-  for (const k of ['st1', 'st2'])
-    ind.append(I(k, 'Supertrend ' + k.slice(2), [ip(k, 'len', 'Length', 1), ip(k, 'mult', 'Multiplier', 0.5), itf(k)]));
-  ind.append(I('macd', 'MACD', [ip('macd', 'fast', 'Fast', 1), ip('macd', 'slow', 'Slow', 1), ip('macd', 'sig', 'Signal', 1), itf('macd')]));
-  ind.append(I('bb', 'Bollinger Band', [ip('bb', 'len', 'Length', 1), ip('bb', 'mult', 'Multiplier', 0.1), itf('bb'), F('Source', selCtl('ind.bb.src', PSRC))]));
-  ind.append(I('misc', 'অন্যান্য', [ip('orb', 'mins', 'ORB সময় (মিনিট)', 5), ip('vol', 'len', 'Volume SMA Length', 1), ip('don', 'n', 'Highest/Lowest N', 1)]));
-  ind.append(h('div', {class: 'note', style: 'flex:1 1 100%'}, 'উচ্চ TF (যেমন 60m EMA) শুধু সম্পূর্ণ হওয়া বার ধরে, তাই লাইভের চেয়ে একটু পিছিয়ে থাকে (রিপেইন্ট নেই)। ইনডেক্সে ভলিউম না থাকলে VWAP = টাইপিক্যাল প্রাইসের গড়।'));
-  root.append(dtl('ind', false, h('summary', {}, '③ ইন্ডিকেটর প্যারামিটার'), ind));
+  root.append(gbStrategyIndicatorPanel());
 
   S.cases.forEach((c, ci) => root.append(caseCard(ci)));
   root.append(h('button', {class: 'btn', style: 'width:100%', on: {click: () => {
@@ -18539,15 +18664,9 @@ function renderBuild() {
 }
 
 function srcSel(path, noNumber) {
-  const s = h('select');
-  let grp = null, gname = '';
-  for (const [id, lb, g] of META.sources) {
-    if (noNumber && id === 'number') continue;
-    if (g !== gname) { grp = h('optgroup', {label: g}); s.append(grp); gname = g; }
-    grp.append(h('option', {value: id}, lb));
-  }
-  s.value = getp(path);
-  return s;
+  const select=h('select',{'data-builder-rule':path,'data-no-number':String(noNumber)});
+  gbFillRuleSources(select,path,noNumber);
+  return select;
 }
 
 function conditionGroupSummary(list) {
@@ -18574,7 +18693,7 @@ function condRow(cpath, list, i, cname, part) {
   const on = chkCtl(p + '.on', () => renderBuild());
   const join = selCtl(p + '.join', [['AND', 'AND'], ['OR', 'OR']], () => renderBuild()); join.className = 'jn';
   if (!list.slice(0,i).some(r=>r.on)) join.style.visibility='hidden';
-  const L = srcSel(p + '.l', true); L.addEventListener('change', () => setp(p + '.l', L.value));
+  const L = srcSel(p + '.l', true); L.addEventListener('change', () => { setp(p + '.l', L.value); gbRefreshIndicatorSettings(); gbRefreshRuleSources(); });
   const op = selCtl(p + '.op', META.ops, () => renderBuild());
   const noR = (sl.op === 'rising' || sl.op === 'falling');
   const isNum = sl.r === 'number';
