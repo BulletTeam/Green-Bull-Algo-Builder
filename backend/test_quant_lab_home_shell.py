@@ -306,6 +306,49 @@ assert.throws(()=>planLibraryLegCopy(current,bad),/quantity/);
         self.assertIn("api('/api/workspace/routing',{...body,data_mode:'own',revision:rev}",doc)
         self.assertNotIn("/api/workspace/brokers/profile",doc)
 
+    @unittest.skipUnless(shutil.which("node"), "Node required for archive console receipts")
+    def test_archive_console_keeps_sources_and_missing_states_separate(self):
+        from gb_backend.web.desk.quant_lab_shell import ACCOUNT_JS
+        fragment=ACCOUNT_JS.split(" const indexNames=",1)[1].split(" for(const key of Object.keys(archiveGroups))$('quantData-'+key).onclick",1)[0]
+        script=r"""
+const assert=require('node:assert/strict');
+const h=(tag,attrs,...children)=>({tag,attrs,children});
+const grid={replaceChildren(value){this.table=value;}}, dateNote={};
+const intakeStatus={append(child){this.last=child;}};
+"""+"const indexNames="+fragment+r"""
+const base={first_day:'2026-11-15',last_checked_day:'2026-12-15',live:false,coverage_verified:false};
+const absent={last_day:null,state:'not_observed_in_window'};
+const stored=last_day=>({last_day,state:'observed'});
+const shared={...base,execution_eligible:false,items:[...archiveKeys[0]].map(key=>({key,
+ ...(key==='spot_bn'?stored('2026-12-10'):key==='options'?stored('2026-12-08'):
+    key==='stock_minute'?{last_day:null,state:'timeout'}:absent)}))};
+const own={...base,source:'owner_private_upstox',state:'observations',items:[...archiveKeys[1]].map(k=>{
+ const [instrument,kind]=k.split(':');
+ return {instrument:instrument==='null'?null:instrument,kind,
+  ...(k==='BN:spot'?stored('2026-12-14'):absent)};
+})};
+archiveSources=[readArchiveDates(shared,false),readArchiveDates(own,true)];
+assert.equal(archiveCell(0,'spot_bn').children[0].attrs.datetime,'2026-12-10');
+assert.equal(archiveCell(1,'BN:spot').children[0].attrs.datetime,'2026-12-14');
+assert.equal(archiveCell(0,'stock_minute').attrs['data-date-state'],'timeout');
+assert.equal(archiveCell(1,'BN:expired_option').attrs['data-date-state'],'not_observed_in_window');
+assert.equal(archiveCell(0,null).attrs['data-date-state'],'not_reported');
+archiveGroup='options';drawArchiveConsole();
+assert.equal(grid.table.attrs['aria-label'],'Expired option premium');
+assert.match(dateNote.textContent,/2026-11-15 to 2026-12-15/);
+assert.equal(readArchiveDates({...own,state:'account_unselected',items:[]},true).state,'account_unselected');
+assert.throws(()=>readArchiveDates({...own,coverage_verified:true},true));
+assert.throws(()=>readArchiveDates({...own,items:[own.items[0],...own.items.slice(0,-1)]},true));
+assert.throws(()=>readArchiveDates({...own,items:own.items.map((x,i)=>i===0?{...x,...stored('2026-11-14')}:x)},true));
+assert.throws(()=>readArchiveDates({...own,items:own.items.map((x,i)=>i===0?{...x,...stored('2026-11-31')}:x)},true));
+showIntake({state:'upstox_token_expired',last_success_at:'2026-12-15T09:00:00+00:00'});
+assert.equal(intakeStatus.textContent,'Token expired');
+assert.equal(intakeStatus.last.children[1].children[0].includes('14:30 IST'),true);
+assert.throws(()=>showIntake({state:'stored',last_success_at:'2026-12-15T09:00:00'}));
+"""
+        out=subprocess.run(["node"],input=script,text=True,capture_output=True,timeout=15)
+        self.assertEqual(out.returncode,0,out.stderr)
+
     def test_health_uses_own_saved_outcomes_without_claiming_prediction_accuracy(self):
         doc,_=quant_lab_preview_document()
         self.assertEqual(doc.count('id="quantAdminScore"'),1)
