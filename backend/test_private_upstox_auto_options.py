@@ -1,0 +1,107 @@
+"""Fixtures for the expired-option acquisition lane; no broker network or database writes."""
+from contextlib import ExitStack
+from datetime import date, datetime, timezone
+from decimal import Decimal
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import MagicMock, Mock, patch
+from uuid import uuid4
+
+import private_upstox_auto_options as auto
+from gb_backend.brokers.upstox import upstox
+
+OWNER, ACCOUNT = uuid4(), uuid4()
+TODAY = date(2026, 12, 16)
+DAY = "2026-12-10"
+EXPIRY = date(2026, 12, 15)
+PIN = (1, datetime(2026, 12, 10, tzinfo=timezone.utc))
+KEYS = [f"NSE_FO|{n}|15-12-2026" for n in range(100, 125)]
+REVIEW = {"evidence_digest":"a"*64,"spans":[[555,930]],"status":"open","source_review":True}
+
+
+def contract(n, strike, side="CE"):
+    return dict(instrument_key=KEYS[n], expiry=EXPIRY.isoformat(), segment="NSE_FO",
+                underlying_key="NSE_INDEX|Nifty 50", instrument_type=side,
+                strike_price=strike, lot_size=65, weekly=True,
+                trading_symbol="NIFTY "+str(strike)+" "+side)
+
+
+class OptionAutoTests(TestCase):
+    def test_existing_client_accepts_exact_scoped_expiry_transport(self):
+        request = Mock(return_value=(200,{"status":"success","data":[EXPIRY.isoformat()]}))
+        with patch.object(upstox,"get",side_effect=AssertionError("global client used")):
+            self.assertEqual(upstox.get_expiries("NSE_INDEX|Nifty 50",request=request),[EXPIRY])
+        request.assert_called_once()
+        self.assertIn("NSE_INDEX%7CNifty%2050",request.call_args.args[0])
+
+    def test_legacy_atm_band_and_exact_keys_are_reused(self):
+        rows = [contract(i,10000+50*i) for i in range(25)]
+        plan = auto.contract_plan(OWNER,"N50",DAY,EXPIRY,rows,
+                                  (Decimal(10500),Decimal(10500)),TODAY)
+        self.assertEqual({Decimal(i["strike"]) for _,_,i in plan},
+                         {Decimal(10000+50*i) for i in range(5,16)})
+        self.assertEqual(len(plan),11)
+        with self.assertRaises(ValueError):
+            auto.contract_plan(OWNER,"N50",DAY,EXPIRY,[rows[0],rows[0]],
+                               (Decimal(10500),Decimal(10500)),TODAY)
+        with self.assertRaises(ValueError):
+            auto.contract_plan(OWNER,"N50",DAY,EXPIRY,
+                               [dict(rows[0],underlying_key="NSE_INDEX|Nifty Bank")],
+                               (Decimal(10500),Decimal(10500)),TODAY)
+
+    def test_discovery_checks_owner_profile_before_contract_requests(self):
+        session = MagicMock()
+        discover = auto.Discovery(session,"OWNER")
+        discover.query = Mock(return_value=(200,dict(data=dict(user_id="WRONG",is_active=True))))
+        with patch.object(upstox,"get_expiries") as expiries:
+            with self.assertRaises(ValueError):
+                list(discover.plans(OWNER,"N50",DAY,(Decimal(100),Decimal(100)),TODAY))
+            expiries.assert_not_called()
+
+    def test_existing_and_partial_archive_skip_candle_fetch_and_resume(self):
+        identity = MagicMock()
+        plan = [(EXPIRY,k,dict(series_id="series"+str(i))) for i,k in enumerate(KEYS[:4])]
+        discovery = Mock()
+        discovery.return_value.plans.side_effect=lambda *a: iter(plan)
+        fetch = Mock(return_value={"state":"stored"})
+        with TemporaryDirectory() as folder, ExitStack() as st:
+            state = Path(folder)
+            for name,value in (
+                ("_role","owner"),("_binding",(ACCOUNT,"OWNER",PIN,"fixture")),
+                ("reviewed_groups",[(DAY,"N50",REVIEW,REVIEW)]),
+                ("spot_range",(Decimal(10500),Decimal(10500))),
+                ("shared_status",{KEYS[0]:"shared_complete",KEYS[1]:"shared_partial"}),
+                ("retained_status","missing"),("_review",(REVIEW["evidence_digest"],REVIEW["spans"]))):
+                st.enter_context(patch.object(auto,name,return_value=value))
+            st.enter_context(patch.object(auto.archive,"selected_account",return_value=PIN))
+            kwargs=dict(guard=lambda:None,today=TODAY,limit=1,
+                        session_factory=MagicMock(),discovery=discovery,fetch_one=fetch)
+            report=auto.run(identity,OWNER,state,**kwargs)
+            self.assertEqual((report["attempted"],report["stored"],report["already_stored"],report["skipped"]),(1,1,1,1))
+            self.assertEqual(fetch.call_args.kwargs["option"],(EXPIRY,KEYS[2]))
+            self.assertTrue(fetch.call_args.kwargs["resume"])
+            self.assertFalse(report["coverage_verified"])
+            self.assertEqual(auto.read_cursor(state,OWNER,ACCOUNT),(DAY,"N50",EXPIRY.isoformat(),KEYS[2]))
+            fetch.reset_mock()
+            report=auto.run(identity,OWNER,state,**kwargs)
+            fetch.assert_called_once()
+            self.assertEqual(fetch.call_args.kwargs["option"],(EXPIRY,KEYS[3]))
+            self.assertEqual(report["state"],"sweep_finished")
+            self.assertIsNone(auto.read_cursor(state,OWNER,ACCOUNT))
+
+    def test_missing_spot_does_not_call_provider(self):
+        identity=MagicMock()
+        discovery=Mock()
+        fetch=Mock()
+        with TemporaryDirectory() as folder, ExitStack() as st:
+            for name,value in (("_role","owner"),("_binding",(ACCOUNT,"OWNER",PIN,"fixture")),
+                ("reviewed_groups",[(DAY,"N50",REVIEW,REVIEW)]),("spot_range",None)):
+                st.enter_context(patch.object(auto,name,return_value=value))
+            st.enter_context(patch.object(auto.archive,"selected_account",return_value=PIN))
+            r=auto.run(identity,OWNER,Path(folder),guard=lambda:None,today=TODAY,
+                session_factory=MagicMock(),discovery=discovery,fetch_one=fetch)
+            discovery.return_value.plans.assert_not_called()
+            fetch.assert_not_called()
+            self.assertEqual((r["missing"],r["attempted"]),(1,0))
+            self.assertFalse(r["coverage_verified"])
