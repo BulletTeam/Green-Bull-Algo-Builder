@@ -13,6 +13,7 @@ from gb_backend.database.private_upstox_archive import selected_account
 
 ISIN = re.compile(r"IN[A-Z0-9]{9}[0-9]")
 ORIGIN = "https://api.upstox.com"
+CATALOG_SCAN_LIMIT = 3200
 
 
 def reviewed_equities(reader, day, after, limit):
@@ -63,6 +64,19 @@ def query(session,url):
         return 200,json.loads(raw)
 
 
+def planned_missing(pool, owner, account, pin, cards, day, after, limit):
+    """One bounded scoped DB query before any Upstox HTTP."""
+    eligible=[card for card in cards if card.listed_on is None or card.listed_on<=day]
+    with pool.workspace(owner) as conn:
+        if selected_account(conn,owner,account)!=pin:
+            return None
+        present=set(conn.execute(text("""SELECT isin FROM gb_private.upstox_equity_daily
+            WHERE owner_id=:u AND account_id=:a AND trade_day=:d AND isin=ANY(CAST(:keys AS text[]))
+        """),dict(u=owner,a=account,d=day,keys=[card.isin for card in eligible])).scalars())
+    due=[card for card in eligible if card.isin not in present]
+    return [card for card in due if card.isin>after][:limit],len(due),len(present)
+
+
 def acquire(identity, owner, first, last, universe_day, publish, *, after="", limit=80,
             today=None, transport=query, wait=time.sleep, session_factory=requests.Session,
             missing_only=False, storage_guard=None, pinned_account=None):
@@ -79,7 +93,12 @@ def acquire(identity, owner, first, last, universe_day, publish, *, after="", li
     with identity.identity.transaction() as conn:
         if role(conn)!="owner":
             return {"state":"account_unavailable","stored_rows":0}
-    cards=reviewed_equities(identity.market_reader,universe_day,after,limit)
+    if missing_only and first!=last:
+        raise ValueError("automatic intake requires one exact reviewed day")
+    cards=reviewed_equities(identity.market_reader,universe_day,"" if missing_only else after,
+                           CATALOG_SCAN_LIMIT+1 if missing_only else limit)
+    if missing_only and len(cards)>CATALOG_SCAN_LIMIT:
+        return dict(state="catalog_over_cap",coverage_verified=False)
     if not cards:
         return {"state":"universe_unavailable","stored_rows":0}
     binding=_binding(identity,owner)
@@ -89,9 +108,6 @@ def acquire(identity, owner, first, last, universe_day, publish, *, after="", li
     del binding
     if pinned_account is not None and account!=pinned_account:
         return dict(state="account_unavailable",stored_rows=0,coverage_verified=False)
-    if missing_only and first!=last:
-        raise ValueError("automatic intake requires one exact reviewed day")
-
     def missing(card):
         with identity.workspaces.workspace(owner) as conn:
             if selected_account(conn,owner,account)!=pin:
@@ -102,15 +118,19 @@ def acquire(identity, owner, first, last, universe_day, publish, *, after="", li
             )"""), dict(u=owner,a=account,i=card.isin,d=first)).scalar_one()
             return not stored_day and (card.listed_on is None or card.listed_on<=first)
 
+    summary={}
     if missing_only:
-        screened=[(card,missing(card)) for card in cards]
-        if any(state is None for _,state in screened):
+        checked=len(cards)
+        plan=planned_missing(identity.workspaces,owner,account,pin,cards,first,after,limit)
+        if plan is None:
             return dict(state="account_unavailable",stored_rows=0,coverage_verified=False)
-        due={card.isin for card,state in screened if state}
-        if not due:
+        cards,num_missing,skipped=plan
+        summary=dict(checked=checked,missing=num_missing,skipped=skipped,planned=len(cards))
+        if not cards:
             del token
-            return dict(state="batch_finished",processed_symbols=len(cards),empty_symbols=0,
-                        stored_rows=0,resume_after=cards[-1].isin,coverage_verified=False)
+            return dict(state="deferred_retry" if num_missing else "sweep_finished",
+                        stored_rows=0,processed_symbols=0,empty_symbols=0,
+                        coverage_verified=False,**summary)
     blocked=storage_guard() if storage_guard is not None else None
     if blocked:
         return dict(state=blocked,stored_rows=0,coverage_verified=False)
@@ -130,7 +150,7 @@ def acquire(identity, owner, first, last, universe_day, publish, *, after="", li
                 return {"state":"provider_identity_unavailable","stored_rows":0}
             for card in cards:
                 if missing_only:
-                    needed=missing(card) if card.isin in due else False
+                    needed=missing(card)
                     if needed is None:
                         state="account_unavailable"; break
                     if not needed:
@@ -172,7 +192,7 @@ def acquire(identity, owner, first, last, universe_day, publish, *, after="", li
     except (ValueError,TypeError,OSError,requests.RequestException):
         state="provider_unavailable"
     return dict(state=state,processed_symbols=processed,empty_symbols=empty,stored_rows=stored,
-                resume_after=cursor or None,coverage_verified=False)
+                resume_after=cursor or None,coverage_verified=False,**summary)
 
 
 def main(argv=None):
