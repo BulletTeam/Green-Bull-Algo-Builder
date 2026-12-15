@@ -1131,20 +1131,24 @@ function gbAllowedRuleSources(draft,current,noNumber,catalog=GB_INDICATOR_SETTIN
   if(current&&!(noNumber&&current==='number'))allowed.add(current);
   return allowed;
 }
+let gbVisibleRuleSources=new Set();
 function gbFillRuleSources(select,path,noNumber){
   const value=getp(path);
-  const allowed=gbAllowedRuleSources(S,value,noNumber);
   const groups=new Map();
   for(const [id,label,group] of META.sources){
-    if(!allowed.has(id))continue;
+    if((noNumber&&id==='number')||(id!==value&&!gbVisibleRuleSources.has(id)))continue;
     if(!groups.has(group))groups.set(group,h('optgroup',{label:group}));
     groups.get(group).append(h('option',{value:id},label));
   }
   select.replaceChildren(...groups.values());
   select.value=value;
 }
-function gbRefreshRuleSources(){
-  for(const control of document.querySelectorAll('#t-build select[data-builder-rule]')){
+function gbRefreshRuleSources(changed){
+  const next=gbAllowedRuleSources(S,null,false);
+  const different=next.size!==gbVisibleRuleSources.size||[...next].some(id=>!gbVisibleRuleSources.has(id));
+  gbVisibleRuleSources=next;
+  const controls=different?document.querySelectorAll('#t-build select[data-builder-rule]'):changed?[changed]:[];
+  for(const control of controls){
     gbFillRuleSources(control,control.dataset.builderRule,control.dataset.noNumber==='true');
   }
 }
@@ -1219,6 +1223,7 @@ function gbStrategyIndicatorPanel(){
 
 function renderBuild() {
   SW = [];
+  gbVisibleRuleSources=gbAllowedRuleSources(S,null,false);
   const root = $('#t-build');
   root.innerHTML = '';
   const G = (k, l, st) => F(l, numCtl('general.' + k, l, st));
@@ -1306,7 +1311,7 @@ function condRow(cpath, list, i, cname, part) {
   const on = chkCtl(p + '.on', () => renderBuild());
   const join = selCtl(p + '.join', [['AND', 'AND'], ['OR', 'OR']], () => renderBuild()); join.className = 'jn';
   if (!list.slice(0,i).some(r=>r.on)) join.style.visibility='hidden';
-  const L = srcSel(p + '.l', true); L.addEventListener('change', () => { setp(p + '.l', L.value); gbRefreshIndicatorSettings(); gbRefreshRuleSources(); });
+  const L = srcSel(p + '.l', true); L.addEventListener('change', () => { setp(p + '.l', L.value); gbRefreshIndicatorSettings(); gbRefreshRuleSources(L); });
   const op = selCtl(p + '.op', META.ops, () => renderBuild());
   const noR = (sl.op === 'rising' || sl.op === 'falling');
   const isNum = sl.r === 'number';
