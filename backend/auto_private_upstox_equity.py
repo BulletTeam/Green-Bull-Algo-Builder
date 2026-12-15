@@ -1,0 +1,191 @@
+"""One-shot owner-private NSE daily gap acquisition for a VPS timer."""
+import argparse
+from datetime import date, datetime, timedelta
+from functools import partial
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import tempfile
+import time
+from uuid import UUID
+
+from sqlalchemy import text
+from gb_backend.database.derivative_plans import IST
+from gb_backend.database.market_inspector import calendar_rows
+from gb_backend.market_data.chart_sessions import reviewed_calendar_day
+
+LIMIT=24
+LOCK="upstox-nse-daily.lock"
+CURSOR="upstox-nse-daily.json"
+
+
+def protected(path):
+    flags=os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW
+    fd=os.open(path,flags)
+    meta=os.fstat(fd)
+    if meta.st_uid!=os.getuid() or meta.st_mode&0o077:
+        os.close(fd)
+        raise ValueError("private state directory required")
+    return fd
+
+
+def read_cursor(fd, owner, account, day, universe_day):
+    try:
+        handle=os.open(CURSOR,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=fd)
+    except FileNotFoundError:
+        return ""
+    with os.fdopen(handle,"rb") as f:
+        meta=os.fstat(f.fileno())
+        if (not stat.S_ISREG(meta.st_mode) or meta.st_uid!=os.getuid() or meta.st_mode&0o077
+                or meta.st_nlink!=1 or meta.st_size>1024):
+            raise ValueError("unsafe intake receipt")
+        value=json.loads(f.read(1025))
+    if not isinstance(value,dict) or set(value)!={"owner","account","day","universe_day","after"}:
+        raise ValueError("malformed intake receipt")
+    after=value["after"]
+    if not isinstance(after,str) or not re.fullmatch(r"(?:|IN[A-Z0-9]{9}[0-9])",after):
+        raise ValueError("malformed intake cursor")
+    return after if (value["owner"],value["account"],value["day"],value["universe_day"])==(
+        str(owner),str(account),day.isoformat(),universe_day.isoformat()) else ""
+
+
+def store_cursor(fd, owner, account, day, universe_day, after):
+    local=f"/proc/self/fd/{fd}"
+    out,name=tempfile.mkstemp(prefix=".upx-cursor-",dir=local)
+    try:
+        with os.fdopen(out,"w") as f:
+            json.dump(dict(owner=str(owner),account=str(account),day=day.isoformat(),universe_day=universe_day.isoformat(),after=after),f)
+            f.flush();os.fsync(f.fileno())
+        os.replace(os.path.basename(name),CURSOR,src_dir_fd=fd,dst_dir_fd=fd)
+        os.fsync(fd)
+    finally:
+        try:os.unlink(os.path.basename(name),dir_fd=fd)
+        except FileNotFoundError:pass
+
+
+def witness(reader,day):
+    with reader.transaction() as conn:
+        row=reviewed_calendar_day(calendar_rows(conn,day.isoformat(),day.isoformat()),"NSE_EQ",day.isoformat())
+    return row["evidence_digest"] if row["status"]=="open" and row["source_review"] else None
+
+
+def scope(reader,today,explicit):
+    if explicit is not None and not today-timedelta(days=7)<=explicit<today:
+        raise ValueError("day is outside current completed window")
+    days=[explicit] if explicit is not None else [today-timedelta(days=i) for i in range(1,8)]
+    for day in days:
+        digest=witness(reader,day)
+        if digest:
+            break
+    else:
+        return None
+    with reader.transaction() as conn:
+        catalog=conn.execute(text("""SELECT MAX(u.observed_day)
+            FROM gb_market.universe_observations u
+            JOIN gb_market.reference_batches b ON b.digest=u.batch_digest
+            JOIN gb_market.instruments i USING(instrument_id)
+            WHERE u.observed_day BETWEEN :first AND :last AND u.active AND u.series IN ('EQ','BE','BZ')
+              AND b.kind='universe' AND b.source='nse_equity_snapshot' AND i.exchange='NSE'
+        """),dict(first=today-timedelta(days=7),last=today)).scalar_one()
+    return (day,catalog,digest) if catalog else None
+
+
+def selected_id(identity,owner):
+    with identity.identity.transaction() as conn:
+        if conn.execute(text("SELECT role FROM gb_identity.users WHERE uid=:u AND active"),
+                        {"u":owner}).scalar_one_or_none()!="owner":
+            return None
+    with identity.workspaces.workspace(owner) as conn:
+        return conn.execute(text("""SELECT a.account_id
+            FROM gb_private.routing_preferences r JOIN gb_private.broker_accounts a
+              ON (a.owner_id,a.account_id)=(r.owner_id,r.data_account_id)
+            JOIN gb_private.broker_credentials v ON (v.owner_id,v.account_id)=(a.owner_id,a.account_id)
+            WHERE r.owner_id=:u AND r.data_mode='own' AND a.provider='upstox'"""),{"u":owner}).scalar_one_or_none()
+
+
+def decision(after, receipt):
+    """Persist an acknowledged cursor only; an outage must not skip failed work."""
+    if receipt["state"]=="universe_unavailable" and after:
+        return "", "sweep_finished"
+    current=receipt.get("resume_after")
+    if (isinstance(current,str) and re.fullmatch(r"IN[A-Z0-9]{9}[0-9]",current)
+            and current>after):
+        return current, receipt["state"]
+    return after, receipt["state"]
+
+
+def main(argv=None):
+    from gb_backend.database.pg_identity import from_vault
+    from gb_backend.database.pg_provision import DEFAULT_DIR
+    from private_upstox_equity import acquire
+    from private_upstox_equity_store import publish
+
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--owner",type=UUID,required=True)
+    p.add_argument("--state-directory",type=Path,required=True)
+    p.add_argument("--pg-data-directory",type=Path,required=True)
+    p.add_argument("--directory",type=Path,default=DEFAULT_DIR)
+    p.add_argument("--day",type=date.fromisoformat)
+    p.add_argument("--max-runtime-seconds",type=int,default=120)
+    args=p.parse_args(argv)
+    fd=lock=None;identity=None
+    report=dict(state="private_archive_unavailable",coverage_verified=False)
+    try:
+        fd=protected(args.state_directory)
+        lock=os.open(LOCK,os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW|os.O_NONBLOCK,0o600,dir_fd=fd)
+        meta=os.fstat(lock)
+        if not stat.S_ISREG(meta.st_mode) or meta.st_uid!=os.getuid() or meta.st_mode&0o077 or meta.st_nlink!=1:
+            raise ValueError("unsafe intake lock")
+        try:
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:
+            print(json.dumps(dict(state="cycle_already_running",coverage_verified=False)))
+            return 0
+        if not 30<=args.max_runtime_seconds<=600:
+            raise ValueError("invalid one-shot budget")
+        deadline=time.monotonic()+args.max_runtime_seconds
+        identity=from_vault(args.directory,5433)
+        today=datetime.now(IST).date()
+        account=selected_id(identity,args.owner)
+        selected=scope(identity.market_reader,today,args.day) if account is not None else None
+        if selected is None:
+            report["state"]="reviewed_scope_unavailable" if account is not None else "account_unavailable"
+        else:
+            day,catalog,digest=selected
+            after=read_cursor(fd,args.owner,account,day,catalog)
+            def guard():
+                if time.monotonic()>=deadline:
+                    return "cycle_budget_exhausted"
+                if not (args.pg_data_directory/"PG_VERSION").is_file():
+                    return "storage_unavailable"
+                return None if shutil.disk_usage(args.pg_data_directory).free>=5_000_000_000 else "low_storage"
+            def validated_publish(*values):
+                if witness(identity.market_reader,day)!=digest:
+                    return "calendar_changed"
+                return partial(publish,guard=guard)(*values)
+            result=acquire(identity,args.owner,day,day,catalog,validated_publish,after=after,
+                           limit=LIMIT,today=today,missing_only=True,storage_guard=guard,pinned_account=account)
+            next_,state=decision(after,result)
+            if next_!=after:
+                store_cursor(fd,args.owner,account,day,catalog,next_)
+            report=dict(state=state,trade_day=day.isoformat(),universe_day=catalog.isoformat(),
+                        processed_symbols=result.get("processed_symbols",0),empty_symbols=result.get("empty_symbols",0),
+                        stored_rows=result.get("stored_rows",0),coverage_verified=False)
+    except Exception:
+        report=dict(state="private_archive_unavailable",coverage_verified=False)
+    finally:
+        if identity is not None:
+            try:identity.dispose()
+            except Exception:report=dict(state="private_archive_unavailable",coverage_verified=False)
+        if lock is not None:os.close(lock)
+        if fd is not None:os.close(fd)
+    print(json.dumps(report,sort_keys=True))
+    return 0 if report["state"] in ("batch_finished","sweep_finished") else 1
+
+
+if __name__=="__main__":
+    raise SystemExit(main())
