@@ -1950,6 +1950,16 @@ def main():
                 import hashlib
                 raw=b"fixture research evidence"
                 assert rows==[(raw,len(raw),hashlib.sha256(raw).hexdigest())],rows
+            if target=="market" and database.startswith("gb_rehearsal_"):
+                rows=conn.execute("""SELECT b.raw_digest,b.canonical_digest,b.excluded_count,
+                    r.open,r.volume,c.minute
+                    FROM gb_market.index_minute_review_batches b
+                    JOIN gb_market.index_minute_review_exclusions x ON x.review_digest=b.digest
+                    JOIN gb_market.index_minute_bars r ON (r.instrument,r.source,r.minute)=(x.instrument,x.source,x.minute)
+                    LEFT JOIN gb_market.index_minute_canonical c ON (c.instrument,c.source,c.minute)=(r.instrument,r.source,r.minute)
+                    WHERE b.instrument='BN' AND b.trade_day=DATE '2025-10-21'""").fetchall()
+                assert len(rows)==1 and rows[0][0]!=rows[0][1] and rows[0][2:]==(1,100,None,None),rows
+                print("INDEX MINUTE REVIEW RESTORE PASS: exact receipt, raw evidence and canonical classification",flush=True)
             return result
         with patch.object(pg_backup,"inspect_schema",side_effect=inspect_restore):
             restored=pg_backup.rehearse(backup,password,port=port,timeout=90,confirm_scratch=True)
