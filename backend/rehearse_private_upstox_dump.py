@@ -193,7 +193,7 @@ def staged(path, *, max_rows=MAX_ROWS, max_bytes=MAX_SQL, timeout=120):
                 raise ValueError("private custom archive required")
             tables=toc_tables(b"".join(output(fd,["--list"],timeout=15,limit=MAX_TOC)))
             def source(remember):
-                decoder=output(fd,["--data-only","--no-owner","--no-privileges"],timeout=timeout,limit=max_bytes)
+                decoder=output(fd,["--data-only","--no-owner","--no-privileges","--file=-"],timeout=timeout,limit=max_bytes)
                 try:
                     yield from parse(decoder,tables,remember=remember,max_rows=max_rows,max_bytes=max_bytes)
                 finally:
