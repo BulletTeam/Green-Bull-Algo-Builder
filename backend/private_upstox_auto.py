@@ -140,6 +140,12 @@ def cycle(owner, vault, data, state, scheduler_home, *, runner=run_one, clock=ti
                 if os.path.lexists(scheduler_home/".central_sync.pause"):
                     phases[label]=dict(state="paused")
                     continue
+                if label=="stock_daily":
+                    try:
+                        secure_directory(state/"stock-daily")
+                    except (OSError,ValueError):
+                        phases[label]=dict(state="phase_state_directory_unavailable")
+                        continue
                 budget=min(cap,until-clock())
                 phases[label]=runner(argv,budget) if budget>0 else dict(state="cycle_deadline")
             result=receipt("cycle_checked",phases)
@@ -167,7 +173,8 @@ def main(argv=None):
     print(json.dumps(result,sort_keys=True))
     if result["state"]=="runtime_configuration_unavailable":
         return 1
-    if any(x["state"] in ("phase_could_not_start","phase_receipt_invalid","phase_receipt_unrecognized","phase_timeout")
+    if any(x["state"] in ("phase_could_not_start","phase_receipt_invalid","phase_receipt_unrecognized","phase_timeout",
+                          "phase_state_directory_unavailable")
            for x in result["phases"].values()):
         return 1
     return 0
