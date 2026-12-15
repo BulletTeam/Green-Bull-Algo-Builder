@@ -393,7 +393,9 @@ def _quant_scanner(browser, origin, alice, bob):
         assert quick_coverage.value.ok,quick_coverage.value.text()
         assert quick_coverage.value.request.header_value("x-gb-principal")==alice_uid
         assert quick_coverage.value.request.post_data_json=={
-            "strategy_id":saved_strategy["strategy_id"],"snapshot_hash":saved_strategy["snapshot_hash"]}
+            "strategy_id":saved_strategy["strategy_id"],"snapshot_hash":saved_strategy["snapshot_hash"],
+            "archive_source":"existing_archive"}
+        assert quick_coverage.value.json()["archive_source"]=="existing_archive"
         expect(p.locator("#builderSavedActions details[open]")).to_be_visible()
         _open_quant_page(p,"Library")
         expect(quick_backtest).to_be_hidden()
@@ -411,6 +413,7 @@ def _quant_scanner(browser, origin, alice, bob):
         bound=coverage.value.json()
         assert coverage.value.request.header_value("x-gb-principal")==alice_uid
         assert (bound["strategy_id"],bound["snapshot_hash"])==(saved_strategy["strategy_id"],saved_strategy["snapshot_hash"])
+        assert bound["archive_source"]=="existing_archive"
         assert bound["execution_eligible"] is False and bound["live_orders_enabled"] is False
         expect(p.locator("#t-res")).to_be_visible()
         expect(p.locator("#quantResultsStatus")).to_contain_text(saved_strategy["snapshot_hash"])
