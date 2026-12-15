@@ -1,7 +1,12 @@
 """Rehearse owner-private Upstox data on explicit scratch PostgreSQL. Always rolls back."""
 import argparse
 from collections import Counter
+from contextlib import contextmanager
+import shutil
+import sqlite3
+import tempfile
 from datetime import date, datetime
+from functools import lru_cache
 from decimal import Decimal
 import json
 import re
@@ -28,6 +33,9 @@ KEYS = {
 }
 MAX_SQL = 256*1024**2
 MAX_ROWS = 100_000
+HARD_ROWS = 2_000_000
+HARD_SQL_MIB = 2_048
+HARD_DUP_BYTES = 512 * 1024**2
 ESCAPES = {"b":"\b","f":"\f","n":"\n","r":"\r","t":"\t","v":"\v","\\":"\\"}
 
 
@@ -72,12 +80,19 @@ def typed(column, value):
     return value
 
 
-def parse(lines, tables):
+def parse(lines, tables, *, remember=None, max_rows=MAX_ROWS, max_bytes=MAX_SQL):
     headers={f"COPY gb_private.{table} ({', '.join(LAYOUT[table])}) FROM stdin;":table for table in tables}
-    seen=set(); keys=set(); active=None; size=0; count=0
+    if remember is None:
+        keys=set()
+        def remember(key):
+            if key in keys:
+                return False
+            keys.add(key)
+            return True
+    seen=set(); active=None; size=0; count=0
     for raw in lines:
         size+=len(raw)
-        if size>MAX_SQL or len(raw)>512*1024 or not raw.endswith(b"\n"):
+        if size>max_bytes or len(raw)>512*1024 or not raw.endswith(b"\n"):
             raise ValueError("archive size limit")
         line=raw[:-1].decode("utf-8")
         if active is None:
@@ -91,13 +106,13 @@ def parse(lines, tables):
             active=None
             continue
         columns=LAYOUT[active]; fields=line.split("\t")
-        if len(columns)!=len(fields) or count>=MAX_ROWS:
+        if len(columns)!=len(fields) or count>=max_rows:
             raise ValueError("invalid archive row count or width")
         row={c:typed(c,copy_text(f)) for c,f in zip(columns,fields)}
         pk=(active,*(row[k] for k in KEYS[active]))
-        if pk in keys:
+        if not remember(pk):
             raise ValueError("duplicate archive primary key")
-        keys.add(pk); count+=1
+        count+=1
         yield active,row
     if active is not None or seen!=tables:
         raise ValueError("incomplete archive")
@@ -134,7 +149,35 @@ def output(fd, flags, *, timeout, limit):
                 proc.kill()
 
 
-def staged(path):
+@contextmanager
+def disk_keys(path):
+    """Disk-backed exact keys; keep PostgreSQL row payloads out of the index."""
+    with tempfile.TemporaryDirectory(prefix=".upx-replay-",dir=path) as d:
+        index=Path(d)/"keys.sqlite3"
+        db=sqlite3.connect(index)
+        try:
+            db.execute("PRAGMA cache_size=-2048")
+            db.execute("PRAGMA journal_mode=OFF")
+            db.execute("PRAGMA synchronous=OFF")
+            db.execute("CREATE TABLE keys(k TEXT PRIMARY KEY) WITHOUT ROWID")
+            count=0
+            def remember(key):
+                nonlocal count
+                count+=1
+                if count % 4096 == 1 and (index.stat().st_size>HARD_DUP_BYTES or
+                                         shutil.disk_usage(path).free<256*1024**2):
+                    raise ValueError("duplicate index storage budget")
+                encoded=json.dumps(key,default=str,separators=(",",":"))
+                if len(encoded)>1024:
+                    raise ValueError("archive key length limit")
+                return db.execute("INSERT OR IGNORE INTO keys(k) VALUES(?)",(encoded,)).rowcount==1
+            yield remember
+        finally:
+            db.close()
+
+
+@contextmanager
+def staged(path, *, max_rows=MAX_ROWS, max_bytes=MAX_SQL, timeout=120):
     if not path.is_absolute():
         raise ValueError("absolute archive path required")
     directory=os.open(path.parent,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
@@ -149,11 +192,21 @@ def staged(path):
                     or before.st_mode&0o077 or not 5<=before.st_size<=MAX_BYTES or os.read(fd,5)!=b"PGDMP"):
                 raise ValueError("private custom archive required")
             tables=toc_tables(b"".join(output(fd,["--list"],timeout=15,limit=MAX_TOC)))
-            with_rows=list(parse(output(fd,["--data-only","--no-owner","--no-privileges"],timeout=120,limit=MAX_SQL),tables))
-            after=os.fstat(fd)
-            if (before.st_size,before.st_mtime_ns,before.st_ctime_ns)!=(after.st_size,after.st_mtime_ns,after.st_ctime_ns):
-                raise ValueError("archive changed")
-            return with_rows
+            def source(remember):
+                decoder=output(fd,["--data-only","--no-owner","--no-privileges"],timeout=timeout,limit=max_bytes)
+                try:
+                    yield from parse(decoder,tables,remember=remember,max_rows=max_rows,max_bytes=max_bytes)
+                finally:
+                    decoder.close()
+                after=os.fstat(fd)
+                if (before.st_size,before.st_mtime_ns,before.st_ctime_ns)!=(after.st_size,after.st_mtime_ns,after.st_ctime_ns):
+                    raise ValueError("archive changed")
+            with disk_keys(path.parent) as remember:
+                stream=source(remember)
+                try:
+                    yield stream
+                finally:
+                    stream.close()
         finally:
             os.close(fd)
     finally:
@@ -187,7 +240,23 @@ def rehearsal(identity, rows, owner, account, scratch_port):
                 if archive.selected_account(c,owner,account) is None:
                     raise ValueError("pinned Upstox account unavailable")
                 with identity.market_reader.transaction() as market:
+                    market.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+                    @lru_cache(maxsize=2048)
+                    def calendar(segment,day):
+                        return reviewed_calendar_day(calendar_rows(market,day,day),segment,day)
+
+                    @lru_cache(maxsize=2048)
+                    def universe(isin,day):
+                        return market.execute(text("""SELECT u.evidence_digest
+                            FROM gb_market.universe_observations u
+                            JOIN gb_market.instruments i USING(instrument_id)
+                            JOIN gb_market.reference_batches b ON b.digest=u.batch_digest
+                            WHERE i.exchange='NSE' AND i.isin=:isin AND u.observed_day=:universe_day
+                              AND u.active AND b.kind='universe' AND b.source='nse_equity_snapshot'
+                              AND u.series IN ('EQ','BE','BZ')"""),
+                            dict(isin=isin,universe_day=day)).scalar_one_or_none()
                     for table,row in rows:
+                        counts["rows_checked"]+=1
                         rules.enforce_scope(row,owner,account)
                         if any(row[k] is not None and row[k]>now
                                for k in ("stored_at","attempted_at","last_success_at") if k in row):
@@ -196,7 +265,7 @@ def rehearsal(identity, rows, owner, account, scratch_port):
                             day=row["trade_day"].isoformat()
                             idx=row["instrument"]
                             seg=INDEX_SEGMENTS[idx] if row["kind"]=="spot" else INDICES[idx]
-                            reviewed=reviewed_calendar_day(calendar_rows(market,day,day),seg,day)
+                            reviewed=calendar(seg,day)
                             if reviewed["status"]!="open" or not reviewed["source_review"]:
                                 raise ValueError("reviewed session unavailable")
                             if (row["kind"]!="spot" and day>="2026-12-07"
@@ -204,13 +273,7 @@ def rehearsal(identity, rows, owner, account, scratch_port):
                                 raise ValueError("contract timing must be reviewed separately")
                             rules.minute(row,owner,account,archive,reviewed["evidence_digest"],reviewed["spans"])
                         elif table=="upstox_equity_daily":
-                            evidence=market.execute(text("""SELECT u.evidence_digest
-                                FROM gb_market.universe_observations u
-                                JOIN gb_market.instruments i USING(instrument_id)
-                                JOIN gb_market.reference_batches b ON b.digest=u.batch_digest
-                                WHERE i.exchange='NSE' AND i.isin=:isin AND u.observed_day=:universe_day
-                                  AND u.active AND b.kind='universe' AND b.source='nse_equity_snapshot'
-                                  AND u.series IN ('EQ','BE','BZ')"""),row).scalar_one_or_none()
+                            evidence=universe(row["isin"],row["universe_day"])
                             rules.equity(row,owner,account,evidence)
                         names=LAYOUT[table]
                         where=" AND ".join(col+"=:"+col for col in KEYS[table])
@@ -234,6 +297,8 @@ def rehearsal(identity, rows, owner, account, scratch_port):
                         c.execute(text("INSERT INTO gb_private."+table+" ("+",".join(names)+") VALUES ("+
                                        ",".join(values)+")"),params)
                         counts["would_insert"]+=1
+                if not counts["rows_checked"]:
+                    raise ValueError("no archive rows")
             finally:
                 tx.rollback()
     return dict(state="rehearsed_rollback",counts=dict(counts),coverage_verified=False)
@@ -242,21 +307,40 @@ def rehearsal(identity, rows, owner, account, scratch_port):
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--archive",type=Path,required=True)
-    parser.add_argument("--scratch-directory",type=Path,required=True)
-    parser.add_argument("--scratch-port",type=int,required=True)
+    parser.add_argument("--inspect-only",action="store_true",help="Stream typed COPY rows without connecting to a database")
+    parser.add_argument("--scratch-directory",type=Path)
+    parser.add_argument("--scratch-port",type=int)
+    parser.add_argument("--max-rows",type=int,default=MAX_ROWS)
+    parser.add_argument("--max-sql-mib",type=int,default=MAX_SQL//1024**2)
+    parser.add_argument("--decoder-seconds",type=int,default=120)
     parser.add_argument("--owner",type=UUID,required=True)
     parser.add_argument("--account",type=UUID,required=True)
     args=parser.parse_args(argv)
     identity=None
     try:
-        if not 1024<=args.scratch_port<=65535 or args.scratch_port in (5432,5433):
-            raise ValueError("isolated scratch port required")
-        from gb_backend.database.pg_identity import from_vault
-        rows=staged(args.archive)
-        if not rows:
-            raise ValueError("no archive rows")
-        identity=from_vault(args.scratch_directory,args.scratch_port)
-        report=rehearsal(identity,rows,args.owner,args.account,args.scratch_port)
+        if not (1<=args.max_rows<=HARD_ROWS and 1<=args.max_sql_mib<=HARD_SQL_MIB
+                and 1<=args.decoder_seconds<=1800):
+            raise ValueError("inspection bounds exceeded")
+        with staged(args.archive,max_rows=args.max_rows,max_bytes=args.max_sql_mib*1024**2,
+                    timeout=args.decoder_seconds) as rows:
+            if args.inspect_only:
+                if args.scratch_directory is not None or args.scratch_port is not None:
+                    raise ValueError("inspection does not connect")
+                counts=Counter()
+                for table,row in rows:
+                    if row["owner_id"]!=args.owner or row["account_id"]!=args.account:
+                        raise ValueError("archive scope mismatch")
+                    counts[table]+=1
+                if not counts:
+                    raise ValueError("no archive rows")
+                report=dict(state="archive_rows_inspected",counts=dict(counts),coverage_verified=False)
+            else:
+                if (args.scratch_directory is None or args.scratch_port is None or
+                        not 1024<=args.scratch_port<=65535 or args.scratch_port in (5432,5433)):
+                    raise ValueError("isolated scratch port required")
+                from gb_backend.database.pg_identity import from_vault
+                identity=from_vault(args.scratch_directory,args.scratch_port)
+                report=rehearsal(identity,rows,args.owner,args.account,args.scratch_port)
     except Exception:
         report=dict(state="rehearsal_failed",coverage_verified=False)
     finally:
@@ -266,7 +350,7 @@ def main(argv=None):
             except Exception:
                 report=dict(state="rehearsal_failed",coverage_verified=False)
     print(json.dumps(report,sort_keys=True))
-    return 0 if report["state"]=="rehearsed_rollback" else 1
+    return 0 if report["state"] in ("rehearsed_rollback","archive_rows_inspected") else 1
 
 
 if __name__=="__main__":
