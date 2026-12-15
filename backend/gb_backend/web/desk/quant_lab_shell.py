@@ -450,16 +450,27 @@ SETTINGS_HTML = """
 <option value="team_lead">Team lead</option></select></label>
 <button class="btn" type="submit">Create private invitation</button></form>
 <p id="quantInviteStatus" role="status"></p><output id="quantInviteCode"></output></section>
-<section id="quantAdmin-data" aria-label="Data Centre" hidden><h3>Central Data Centre</h3>
-<button class="btn" id="quantAdminDataRefresh" type="button">Refresh coverage and state</button>
-<h4>Canonical shared archive</h4><div id="quantAdminDataStatus" role="status"></div>
-<h4>Owner-private Upstox archive</h4><div id="quantAdminPrivateDates" role="status"></div>
-<h4>Server-side data scheduler</h4>
-<p>Requests control the existing scheduler, not trading. A status is not proof of provider coverage.</p>
-<p id="quantSchedulerStatus" role="status"></p>
-<button class="btn" id="quantSchedulerStart" type="button" disabled>Start</button>
-<button class="btn" id="quantSchedulerPause" type="button" disabled>Pause</button>
-<button class="btn" id="quantSchedulerResume" type="button" disabled>Resume</button></section>
+<section id="quantAdmin-data" aria-label="Data Centre" hidden>
+ <div class="dc-header"><div><h3>Data Centre</h3><p>Last stored date · 31-day window</p></div>
+ <button class="btn" id="quantAdminDataRefresh" type="button" aria-label="Refresh archive dates and scheduler">Refresh</button></div>
+ <div class="dc-sync"><div class="dc-sync-line"><b>Central scheduler</b><span id="quantSchedulerStatus" role="status"></span></div>
+ <div class="dc-actions">
+ <button class="btn" id="quantSchedulerStart" type="button" disabled>Start</button>
+ <button class="btn" id="quantSchedulerPause" type="button" disabled>Pause</button>
+ <button class="btn" id="quantSchedulerResume" type="button" disabled>Resume</button></div></div>
+ <div class="dc-intake"><b>My Upstox intake</b><span id="quantAdminIntake" role="status"></span></div>
+ <div class="dc-filters" role="group" aria-label="Dataset">
+ <button type="button" aria-pressed="true" id="quantData-spot">Spot</button>
+ <button type="button" aria-pressed="false" id="quantData-options">Options</button>
+ <button type="button" aria-pressed="false" id="quantData-futures">Futures</button>
+ <button type="button" aria-pressed="false" id="quantData-stocks">Stocks</button>
+ </div>
+ <div id="quantAdminDateGrid"></div>
+ <p class="dc-note" id="quantAdminDateNote" role="status"></p>
+ <details class="dc-explain"><summary>What do these dates mean?</summary>
+ <p>Shared dates come from the central archive. Private dates come only from your selected Upstox data account. “No date” means none in the last 31 days, not no history. Dates do not verify session coverage or a live feed.</p>
+ <p>The controls above apply to the central market scheduler, not trading or the separate private Upstox timer.</p></details>
+ </section>
 </details></section>
 """
 
@@ -472,8 +483,8 @@ const quantAccount=(()=>{
  const roles=['owner','trader','researcher','team_lead'],tabs=['health','users','data'];
  const username=/^[a-z0-9_]{3,32}$/;
  const adminUsers=$('quantAdminUsers'),invite=$('quantInviteForm');
- const dataStatus=$('quantAdminDataStatus'),scheduler=$('quantSchedulerStatus');
- const privateDates=$('quantAdminPrivateDates'),privateDatesPath='/api/admin/data-center/private-upstox-dates';
+ const intakeStatus=$('quantAdminIntake'),scheduler=$('quantSchedulerStatus'),grid=$('quantAdminDateGrid'),dateNote=$('quantAdminDateNote');
+ const privateDatesPath='/api/admin/data-center/private-upstox-dates';
  const dataNew=$('quantAdminDataRefresh'),older=$('quantUserMore'),inviteButton=invite.querySelector('button[type=submit]');
  const schedulerPath='/api/admin/data-center/scheduler', dataPath='/api/admin/data-center/archive-dates', usersPath='/api/admin/users';
  const controls={start:$('quantSchedulerStart'),pause:$('quantSchedulerPause'),resume:$('quantSchedulerResume')};
@@ -482,7 +493,7 @@ const quantAccount=(()=>{
  function adminReset(){
   adminReq?.abort();adminReq=null;adminWriting=false;adminRev++;listedAfter=null;schedulerState=null;
   for(const id of ['quantAdminChecks','quantAdminIncidents','quantAdminStatus','quantAdminReports','quantAdminScore','quantAdminUsers',
-                   'quantUserStatus','quantInviteStatus','quantInviteCode','quantAdminDataStatus','quantSchedulerStatus'])
+                   'quantUserStatus','quantInviteStatus','quantInviteCode','quantAdminDateGrid','quantAdminDateNote','quantAdminIntake','quantSchedulerStatus'])
    $(id).replaceChildren();
   invite.reset();inviteButton.disabled=false;older.hidden=true;older.disabled=false;dataNew.disabled=false;
   for(const b of Object.values(controls))b.disabled=true;
@@ -552,7 +563,7 @@ const quantAccount=(()=>{
   controls.start.disabled=adminWriting||blocked||result.state!=='idle';
   controls.resume.disabled=adminWriting||blocked||result.state!=='paused';
   controls.pause.disabled=adminWriting||!['active','starting'].includes(result.state);
-  if(result.archive_paused===true)scheduler.append(node('p','The archive scheduler is separately paused.'));
+  if(result.archive_paused===true)scheduler.append(node('small','Central archive paused'));
  }
 
 function bounded(request,ms){
@@ -560,59 +571,129 @@ function bounded(request,ms){
   return Promise.race([request,new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('deadline')),ms);})])
    .finally(()=>clearTimeout(timer));
 }
-async function dataCenter(){
- if(adminWriting)return;
- const q=ticket('data');if(!q)return;
- const labels={spot_bn:'Bank Nifty spot',spot_n50:'Nifty 50 spot',spot_fin:'Fin Nifty spot',spot_sen:'SENSEX spot',
-  options:'Option premium',futures_exact:'Exact futures',futures_proxy:'Futures volume proxy',
-  stock_daily:'Stocks daily',stock_minute:'Stocks minute'};
- const reasons={not_observed_in_window:'No stored date in checked window',unavailable:'Unverified',timeout:'Read timed out'};
- dataNew.disabled=true;dataStatus.textContent='Reading archived coverage…';privateDates.textContent='Reading private archive dates…';scheduler.textContent='Checking scheduler…';
- schedulerState=null;for(const b of Object.values(controls))b.disabled=true;
- await Promise.allSettled([
-  bounded(api(dataPath,undefined,q.signal),4500).then(r=>{
-   if(!q.active())return;
-   if(r.live!==false||r.coverage_verified!==false||!Array.isArray(r.items)||
-     r.items.length!==Object.keys(labels).length||new Set(r.items.map(x=>x.key)).size!==r.items.length)
-    throw Error('Unexpected archive evidence.');
-   const rows=r.items.map(x=>{
-    if(!Object.hasOwn(labels,x.key))throw Error('Unexpected dataset.');
-    if(x.state==='observed'){
-     if(typeof x.last_day!=='string'||!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(x.last_day))throw Error('Invalid date.');
-     return node('p',labels[x.key]+' · '+x.last_day);
-    }
-    if(!Object.hasOwn(reasons,x.state)||x.last_day!==null)throw Error('Invalid state.');
-    return node('p',labels[x.key]+' · '+reasons[x.state]);
-   });
-   dataStatus.replaceChildren(node('p','Latest stored dates in the checked window. Completeness and live feed are not verified.'),...rows);
-  }).catch(e=>{if(q.active())dataStatus.textContent=e.message==='deadline'?'Archive date check timed out. Refresh to retry.':'Stored archive dates unavailable.';}),
-  bounded(api(privateDatesPath,undefined,q.signal),4500).then(r=>{
-   if(!q.active())return;
-   if(r.source!=='owner_private_upstox'||r.live!==false||r.coverage_verified!==false||!Array.isArray(r.items))
-    throw Error('Unexpected private archive evidence.');
-   const names={BN:'Bank Nifty',N50:'Nifty 50',FIN:'Fin Nifty',SEN:'SENSEX'};
-   const kinds={spot:'spot',expired_option:'expired options',expired_future:'exact expired futures',equity_daily:'stock daily'};
-   const states={account_unselected:'Select your own Upstox data account to see archived dates.',
-    timeout:'Private archive check timed out. Refresh to retry.',unavailable:'Private archive dates unavailable.'};
-   if(Object.hasOwn(states,r.state)){privateDates.textContent=states[r.state];return;}
-   if(r.state!=='observations'||r.items.length!==13)throw Error('Unexpected private archive rows.');
-   const seen=new Set(),rows=r.items.map(x=>{
-    const key=x.instrument+':'+x.kind;
-    if(seen.has(key)||!Object.hasOwn(kinds,x.kind)||
-      (x.kind==='equity_daily'?x.instrument!==null:!Object.hasOwn(names,x.instrument)))throw Error('Invalid private identity.');
-    seen.add(key);
-    let status='No stored date in checked window';
-    if(x.state==='observed'&&typeof x.last_day==='string'&&/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(x.last_day))status=x.last_day;
-    else if(x.state!=='not_observed_in_window'||x.last_day!==null)throw Error('Invalid private archive date.');
-    return node('p',((names[x.instrument]||'Upstox')+' '+kinds[x.kind])+' · '+status);
-   });
-   privateDates.replaceChildren(node('p','Current selected account only; last stored dates are not coverage or live-feed proof.'),...rows);
-  }).catch(e=>{if(q.active())privateDates.textContent=e.message==='deadline'?'Private archive check timed out. Refresh to retry.':'Private archive dates unavailable.';}),
-  bounded(api(schedulerPath,undefined,q.signal),4500).then(r=>{if(q.active())schedulerView(r);})
-   .catch(()=>{if(q.active())scheduler.textContent='Scheduler status unavailable.';})
- ]);
- if(q.active())dataNew.disabled=false;
-}
+ // Each row pairs equivalent lanes only; the aggregate shared option lane
+ // never masquerades as a per-index date, and a proxy is not an exact future.
+ const indexNames={BN:'Bank Nifty',N50:'Nifty 50',FIN:'Fin Nifty',SEN:'Sensex'};
+ const indexRows=(kind,shared)=>Object.entries(indexNames).map(([key,label])=>
+  [label,shared?'spot_'+key.toLowerCase():null,key+':'+kind]);
+ const archiveGroups={
+  spot:indexRows('spot',true),
+  options:[['All indices','options',null],...indexRows('expired_option',false)],
+  futures:[['Exact · all venues','futures_exact',null],['Volume proxy','futures_proxy',null],
+           ...indexRows('expired_future',false)],
+  stocks:[['Daily','stock_daily','null:equity_daily'],['1-minute','stock_minute',null]]
+ };
+ const archiveKeys=[0,1].map(i=>new Set(Object.values(archiveGroups).flat().map(x=>x[i+1]).filter(Boolean)));
+ const intakeLabels={stored:'Stored',not_run:'Not run',account_unavailable:'Account unavailable',
+  account_unselected:'No account selected',account_missing:'Not linked',upstox_token_expired:'Token expired',
+  upstox_token_rejected:'Token rejected',provider_empty:'No data returned',provider_unavailable:'Provider unavailable',
+  archive_conflict:'Archive conflict',unavailable:'Unavailable'};
+ function showIntake(r){
+  if(!r||!Object.hasOwn(intakeLabels,r.state))throw Error('Unexpected intake status.');
+  const last=r.last_success_at;
+  if(last!==null&&(typeof last!=='string'||!/(?:Z|[+-]\d\d:\d\d)$/.test(last)||!Number.isFinite(Date.parse(last))))
+   throw Error('Unexpected intake time.');
+  intakeStatus.textContent=intakeLabels[r.state];
+  if(last){
+   const value=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Kolkata',day:'numeric',month:'short',
+    year:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(last));
+   intakeStatus.append(h('small',{},'Last stored: ',h('time',{datetime:last},value+' IST')));
+  }
+ }
+ const archiveStateLabels={loading:'Checking…',not_observed_in_window:'No date',timeout:'Timed out',
+  unavailable:'Unavailable',account_unselected:'Not linked',not_reported:'—'};
+ let archiveGroup='spot',archiveSources=[];
+ function resetArchiveConsole(){
+  archiveGroup='spot';archiveSources=[];
+  for(const key of Object.keys(archiveGroups))$('quantData-'+key).setAttribute('aria-pressed',String(key==='spot'));
+ }
+ function checkedDay(value){
+  if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(value))return false;
+  const stamp=Date.parse(value);
+  return Number.isFinite(stamp)&&new Date(stamp).toISOString().slice(0,10)===value;
+ }
+ function readArchiveDates(r,privateSource){
+  if(!r||r.live!==false||r.coverage_verified!==false||!Array.isArray(r.items)||
+    (privateSource?r.source!=='owner_private_upstox':r.execution_eligible!==false)||
+    !checkedDay(r.first_day)||!checkedDay(r.last_checked_day)||
+    Date.parse(r.last_checked_day)-Date.parse(r.first_day)!==30*86400000)
+   throw Error('Unexpected archive receipt.');
+  if(privateSource&&['account_unselected','timeout','unavailable'].includes(r.state)&&!r.items.length)
+   return {state:r.state};
+  if(privateSource&&r.state!=='observations')throw Error('Unexpected private archive state.');
+  const keys=archiveKeys[Number(privateSource)],rows=new Map();
+  if(r.items.length!==keys.size)throw Error('Unexpected archive lanes.');
+  for(const x of r.items){
+   const key=privateSource?x.instrument+':'+x.kind:x.key;
+   if(!keys.has(key)||rows.has(key)||privateSource&&key==='null:equity_daily'&&x.instrument!==null)
+    throw Error('Unexpected archive identity.');
+   if(x.state==='observed'){
+    if(!checkedDay(x.last_day)||x.last_day<r.first_day||x.last_day>r.last_checked_day)
+     throw Error('Invalid observation date.');
+   }else if(x.last_day!==null||!(privateSource?['not_observed_in_window']:
+    ['not_observed_in_window','timeout','unavailable']).includes(x.state)){
+    throw Error('Invalid archive status.');
+   }
+   rows.set(key,x);
+  }
+  return {state:'observations',rows,first:r.first_day,last:r.last_checked_day};
+ }
+ function archiveCell(i,key){
+  const source=archiveSources[i],entry=source?.rows?.get(key);
+  const state=key?(entry?.state??source?.state??'loading'):'not_reported';
+  const value=state==='observed'?h('time',{datetime:entry.last_day},entry.last_day):
+   h('span',state==='not_reported'?{'aria-label':'Not reported for this source'}:{},archiveStateLabels[state]);
+  return h('td',{'data-date-state':state},value);
+ }
+ function drawArchiveConsole(){
+  const fields=archiveGroups[archiveGroup],caption={
+   spot:'Index spot',options:'Expired option premium',futures:'Futures archive',stocks:'Stock archive'
+  }[archiveGroup];
+  grid.replaceChildren(h('table',{class:'dc-table','aria-label':caption},
+   h('thead',{},h('tr',{},['Dataset','Shared','My Upstox'].map(label=>h('th',{scope:'col'},label)))),
+   h('tbody',{},fields.map(([label,shared,own])=>h('tr',{},h('th',{scope:'row'},label),
+    archiveCell(0,shared),archiveCell(1,own))))));
+  const [shared,own]=archiveSources, notes=[];
+  if(shared?.first&&own?.first&&shared.first===own.first&&shared.last===own.last){
+   notes.push(shared.first+' to '+shared.last+' · IST');
+  }else{
+   if(shared?.first)notes.push('Shared: '+shared.first+' to '+shared.last+' IST');
+   if(own?.first)notes.push('Upstox: '+own.first+' to '+own.last+' IST');
+  }
+  if(own?.state==='account_unselected')notes.push('Select your Upstox data account in Profile.');
+  if(archiveGroup==='futures')notes.push('Private futures here are exact expired contracts.');
+  dateNote.textContent=notes.join(' · ');
+ }
+ for(const key of Object.keys(archiveGroups))$('quantData-'+key).onclick=()=>{
+  if(!adminActive()||adminTab!=='data')return;
+  archiveGroup=key;
+  for(const tab of Object.keys(archiveGroups))$('quantData-'+tab).setAttribute('aria-pressed',String(tab===key));
+  drawArchiveConsole();
+ };
+ async function dataCenter(){
+  if(adminWriting)return;
+  const q=ticket('data');if(!q)return;
+  archiveSources=[];drawArchiveConsole();dataNew.disabled=true;
+  intakeStatus.textContent='Checking…';scheduler.textContent='Checking…';scheduler.removeAttribute('data-state');
+  schedulerState=null;for(const b of Object.values(controls))b.disabled=true;
+  const reads=[dataPath,privateDatesPath].map((path,i)=>
+   bounded(api(path,undefined,q.signal),4500).then(r=>{
+    if(!q.active())return;
+    archiveSources[i]=readArchiveDates(r,i===1);drawArchiveConsole();
+   }).catch(e=>{
+    if(!q.active())return;
+    archiveSources[i]={state:e.message==='deadline'?'timeout':'unavailable'};drawArchiveConsole();
+   }));
+  await Promise.allSettled([...reads,
+   bounded(api('/api/workspace/brokers/upstox-intake-status',undefined,q.signal),4500)
+    .then(r=>{if(q.active())showIntake(r);}).catch(e=>{
+     if(q.active())intakeStatus.textContent=e.message==='deadline'?'Timed out':'Unavailable';
+    }),
+   bounded(api(schedulerPath,undefined,q.signal),4500).then(r=>{if(q.active())schedulerView(r);})
+    .catch(()=>{if(q.active())scheduler.textContent='Unavailable';})
+  ]);
+  if(q.active())dataNew.disabled=false;
+ }
  dataNew.onclick=dataCenter;
  for(const [action,button] of Object.entries(controls))button.onclick=async()=>{
   if(adminWriting||!schedulerState||button.disabled||!adminActive()||adminTab!=='data')return;
@@ -627,7 +708,7 @@ async function dataCenter(){
    adminWriting=false;schedulerView(r.status,r.audit_state==='recorded'?r.result.replaceAll('_',' '):
     'Request accepted; audit result unavailable. Refresh before retrying.');
   }catch(_){if(q.active()){
-   schedulerState=null;scheduler.textContent='Request not confirmed. Refresh scheduler state before retrying.';
+   schedulerState=null;scheduler.removeAttribute('data-state');scheduler.textContent='Request not confirmed. Refresh scheduler state before retrying.';
   }}finally{if(q.active()){adminWriting=false;dataNew.disabled=false;}}
  };
  for(const name of tabs)$('quantTab-'+name).onclick=()=>showAdmin(name);
@@ -2268,6 +2349,38 @@ def quant_lab_preview_document():
 #builderSavedActions details{scroll-margin-top:calc(var(--gb-header-height,150px) + 8px)}
 @media(min-width:900px){.quant-builder-runbar{left:252px;right:22px;bottom:14px}}
 #auth[hidden],#quantSignOut[hidden],#quantNav[hidden],#t-home[hidden],#t-scan[hidden],#t-stock[hidden],#t-mchart[hidden],#t-quant-labs[hidden],#t-quant-analysis[hidden],#t-quant-builder[hidden],#t-res[hidden],#t-pre[hidden],#t-paper[hidden],#t-profile[hidden],#t-settings[hidden],#t-pf[hidden],#t-pfa[hidden],#t-intel[hidden],#quantAdmin[hidden],#quantAdmin [hidden],#quantRunEvidence[hidden],#t-scan #workspace[hidden]{display:none!important}
+#quantAdmin-data{padding:12px;min-width:0;color:#e4f2eb}
+#quantAdmin-data :is(h3,p){margin:0}
+.dc-header,.dc-sync-line,.dc-actions,.dc-intake{display:flex;align-items:center;gap:8px}
+.dc-header,.dc-sync-line,.dc-intake{justify-content:space-between}
+.dc-header h3{font-size:1.18rem;line-height:1.25}
+.dc-header p,.dc-note,.dc-explain{color:#9db8aa;font-size:.75rem;line-height:1.4}
+.dc-header .btn,.dc-actions .btn{min-height:42px;margin:0;padding:0 10px;font-size:.76rem}
+.dc-sync{margin-block:11px;padding:8px 10px;border:1px solid #274737;border-radius:10px;font-size:.77rem}
+.dc-intake{padding:0 3px 8px;font-size:.76rem;align-items:baseline}
+#quantAdminIntake{text-align:right;color:#c0d8cc}#quantAdminIntake small{display:block;color:#9db8aa}
+.dc-actions{margin-top:5px;gap:5px;flex-wrap:wrap}
+#quantSchedulerStatus{min-width:0;text-align:right;color:#f0d391;overflow-wrap:anywhere}
+#quantSchedulerStatus[data-state=active]{color:#8be8bb}
+#quantSchedulerStatus[data-state=idle]{color:#b2c8be}
+#quantSchedulerStatus small{display:block;color:#f0d391}
+.dc-filters{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:2px;
+ padding:3px;background:#06130d;border:1px solid #274737;border-radius:9px;margin-bottom:7px}
+.dc-filters button{min-width:0;min-height:42px;border:0;background:none;color:#aec5b9;
+ font:inherit;font-size:.76rem;font-weight:700;border-radius:6px;padding:0 2px;cursor:pointer}
+.dc-filters button[aria-pressed=true]{background:#1b4332;color:#c5fbe0}
+#quantAdmin-data :is(button,summary):focus-visible{outline:2px solid #80edb4;outline-offset:-2px}
+.dc-table{width:100%;table-layout:fixed;border-collapse:collapse;font-size:.78rem;margin:0}
+.dc-table :is(th,td){text-align:left;padding:8px 4px;border-bottom:1px solid #254336;line-height:1.25}
+.dc-table thead th{color:#9db8aa;font-size:.71rem}
+.dc-table th:first-child{width:37%;overflow-wrap:anywhere}
+.dc-table td{font-variant-numeric:tabular-nums;color:#a5bcb0;overflow-wrap:anywhere}
+.dc-table td[data-date-state=observed]{color:#d2f7e3;font-weight:650;white-space:nowrap}
+.dc-table td:is([data-date-state=timeout],[data-date-state=unavailable],[data-date-state=account_unselected]){color:#f0d391}
+#quantAdmin-data .dc-note{margin-top:7px;min-height:1em}
+.dc-explain{margin-top:8px}.dc-explain summary{cursor:pointer;padding:5px 0;min-height:32px}
+#quantAdmin-data .dc-explain p{margin-bottom:7px}
+@media(max-width:360px){#quantAdmin-data{padding:8px}.dc-table{font-size:.72rem}}
 #side[hidden],#bnav[hidden],#menubtn[hidden],#gbQuickBar[hidden],#drawer:not([open]){display:none!important}
 #quantNav{position:static;display:block;height:auto;width:auto;margin:0;padding:0;overflow:visible;background:transparent;border:0;border-radius:0;box-shadow:none;backdrop-filter:none;-webkit-backdrop-filter:none}
 #quantNav .ni{min-height:42px;margin:1px 0;flex-direction:row;justify-content:flex-start;gap:11px;font-size:13px;letter-spacing:0;padding:8px 12px;border-radius:8px}
