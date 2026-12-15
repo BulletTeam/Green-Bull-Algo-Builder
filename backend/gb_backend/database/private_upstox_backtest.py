@@ -17,7 +17,23 @@ def route(c, owner):
     return tuple(row) if row is not None else None
 
 
-def load_batches(workspace, owner, binding, instrument, days, calendar, segment, today):
+def stable_contract(identity, family):
+    if identity["metadata"]["selection"] != family:
+        raise ValueError("private option family mismatch")
+    if family == "private_provider_exact":
+        return identity
+    # Daily source evidence is bound to the observation, not to the
+    # immutable economic contract across dates.
+    out={k:v for k,v in identity.items() if k!="metadata_digest"}
+    out["metadata"]={k:v for k,v in identity["metadata"].items()
+                     if k!="source_slice_sha256"}
+    return dict(out,metadata_digest=digest(out))
+
+
+def load_batches(workspace, owner, binding, instrument, days, calendar, segment, today, *,
+                 option_family="private_provider_exact"):
+    if option_family not in ("private_provider_exact", "private_legacy_sqlite_paise"):
+        raise ValueError("invalid private archive family")
     from ..market_data.chart_sessions import reviewed_calendar_day
     from .builder_history import EPOCH, IST, MAX_CONTRACTS, MAX_OPTION_ROWS
     account, revision = binding
@@ -32,10 +48,11 @@ def load_batches(workspace, owner, binding, instrument, days, calendar, segment,
           FROM gb_private.upstox_minute_batches
           WHERE owner_id=:owner AND account_id=:account AND instrument=:instrument
             AND trade_day=ANY(CAST(:days AS date[]))
+            AND (kind='spot' OR payload->'identity'->'metadata'->>'selection'=:family)
           ORDER BY trade_day,kind,series_key LIMIT :cap""")
         cap = len(days) + MAX_OPTION_ROWS // 375
         rows = c.execute(sql, dict(owner=owner, account=account, instrument=instrument, days=sorted(days),
-                                   cap=cap+1)).mappings().all()
+                                   cap=cap+1, family=option_family)).mappings().all()
         if len(rows)>cap:raise ValueError("private option candle budget exceeded")
         for row in rows:
             b=row["payload"]
@@ -51,7 +68,7 @@ def load_batches(workspace, owner, binding, instrument, days, calendar, segment,
                 raise ValueError("private archive evidence mismatch")
             sid=row["series_key"]
             if kind=="expired_option":
-                identity=valid["identity"]
+                identity=stable_contract(valid["identity"],option_family)
                 if not min(days).isoformat()<=identity["expiry"]<=(max(days)+timedelta(days=45)).isoformat():
                     continue
                 k=(identity["expiry"],identity["option_type"],Decimal(identity["strike"]))
@@ -67,5 +84,6 @@ def load_batches(workspace, owner, binding, instrument, days, calendar, segment,
                     spot.append(dict(data,minute=(day-EPOCH).days*1440+t.hour*60+t.minute))
                 else:
                     options.append(dict(data,series_id=sid,ts=ts,trade_day=day,oi=oi,
-                        volume_zero_ambiguous=False,oi_zero_ambiguous=False))
+                        volume_zero_ambiguous=False,oi_zero_ambiguous=False,
+                        source_batch_sha256=row["digest"]))
     return spot,list(contracts.values()),sorted(options,key=lambda r:(r["series_id"],r["ts"]))
