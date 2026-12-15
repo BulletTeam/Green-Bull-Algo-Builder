@@ -234,6 +234,63 @@ OPS = [("cross_above", "Crosses Above"), ("cross_below", "Crosses Below"), ("abo
        ("below", "Is Below"), ("rising", "Is Rising"), ("falling", "Is Falling")]
 
 
+def indicator_family_arrays(D,B,group,p):
+    """The shared formulas for both legacy slots and configured instances."""
+    if group in ("ma1","ma2","ma3"):
+        return tf_apply(D,B,p["tf"],lambda X:{group:ma_calc(price_src(X,p["src"]),p["type"],p["len"])})
+    if group=="rsi":
+        return tf_apply(D,B,p["tf"],lambda X:{"rsi":rsi_calc(price_src(X,p["src"]),int(p["len"]))})
+    if group=="adx":
+        return tf_apply(D,B,p["tf"],lambda X:dict(zip(("adx","dip","dim"),
+            dmi_calc(X.h,X.l,X.c,int(p["len"]),int(p["smooth"])))))
+    if group=="atr":
+        r=tf_apply(D,B,p["tf"],lambda X:{"atr":rma_arr(tr_calc(X.h,X.l,X.c),int(p["len"]))})
+        with np.errstate(all="ignore"):
+            r["bodyatr"]=np.abs(B.c-B.o)/r["atr"]
+        return r
+    if group in ("st1","st2"):
+        return tf_apply(D,B,p["tf"],lambda X:dict(zip((group,group+"dir"),
+            supertrend_calc(X.h,X.l,X.c,int(p["len"]),float(p["mult"])))))
+    if group=="macd":
+        def calc(X):
+            c=pd.Series(X.c)
+            m=c.ewm(span=int(p["fast"]),adjust=False).mean()-c.ewm(span=int(p["slow"]),adjust=False).mean()
+            signal=m.ewm(span=int(p["sig"]),adjust=False).mean()
+            return {"macd_l":m.to_numpy(),"macd_s":signal.to_numpy(),"macd_h":(m-signal).to_numpy()}
+        return tf_apply(D,B,p["tf"],calc)
+    if group=="bb":
+        def calc(X):
+            s=pd.Series(price_src(X,p["src"]))
+            mid=s.rolling(int(p["len"])).mean()
+            sd=s.rolling(int(p["len"])).std(ddof=0)
+            up,lo=mid+float(p["mult"])*sd,mid-float(p["mult"])*sd
+            with np.errstate(divide="ignore",invalid="ignore"):
+                w=(up-lo)/mid*100
+            return {"bbup":up.to_numpy(),"bbmid":mid.to_numpy(),"bblow":lo.to_numpy(),"bbw":w.to_numpy()}
+        return tf_apply(D,B,p["tf"],calc)
+    if group=="don":
+        n=max(int(p["n"]),1)
+        return {"donhi":pd.Series(B.h).rolling(n).max().shift(1).to_numpy(),
+                "donlo":pd.Series(B.l).rolling(n).min().shift(1).to_numpy()}
+    if group=="vol":
+        avg=pd.Series(B.v).rolling(max(int(p["len"]),1)).mean().to_numpy()
+        with np.errstate(all="ignore"):
+            return {"volsma":avg,"rvol":B.v/avg}
+    if group=="orb":
+        mins=int(p["mins"])
+        m=D.mod<OPEN_MIN+mins
+        if m.any():
+            odf=pd.DataFrame({"d":D.day[m],"h":D.h[m],"l":D.l[m]}).groupby("d").agg(h=("h","max"),l=("l","min"))
+            hi=pd.Series(B.day).map(odf["h"]).to_numpy(float)
+            lo=pd.Series(B.day).map(odf["l"]).to_numpy(float)
+        else:
+            hi=lo=np.full(B.n,np.nan)
+        valid=B.mod>=OPEN_MIN+mins
+        hi,lo=np.where(valid,hi,np.nan),np.where(valid,lo,np.nan)
+        return {"orbh":hi,"orbl":lo,"orbm":(hi+lo)/2,"orbr":hi-lo}
+    raise ValueError("Unknown indicator family")
+
+
 def compute_sources(D, tf, ind):
     key = json.dumps([tf, ind], sort_keys=True)
     if key in D._cache:
@@ -251,48 +308,8 @@ def compute_sources(D, tf, ind):
     S["uwp"] = np.nan_to_num(S["uw"] / safe_ * 100)
     S["lwp"] = np.nan_to_num(S["lw"] / safe_ * 100)
     S["cdir"] = np.sign(B.c - B.o)
-    S["volsma"] = pd.Series(B.v).rolling(max(int(ind["vol"]["len"]), 1)).mean().to_numpy()
-
-    for k in ("ma1", "ma2", "ma3"):
-        p = ind[k]
-        S[k] = tf_apply(D, B, p["tf"], lambda X, p=p: {"v": ma_calc(price_src(X, p["src"]), p["type"], p["len"])})["v"]
-    p = ind["rsi"]
-    S["rsi"] = tf_apply(D, B, p["tf"], lambda X: {"v": rsi_calc(price_src(X, p["src"]), int(p["len"]))})["v"]
-    p = ind["adx"]
-    r = tf_apply(D, B, p["tf"], lambda X: dict(zip(("adx", "dip", "dim"), dmi_calc(X.h, X.l, X.c, int(p["len"]), int(p["smooth"])))))
-    S["adx"], S["dip"], S["dim"] = r["adx"], r["dip"], r["dim"]
-    p = ind["atr"]
-    S["atr"] = tf_apply(D, B, p["tf"], lambda X: {"v": rma_arr(tr_calc(X.h, X.l, X.c), int(p["len"]))})["v"]
-    with np.errstate(all="ignore"):
-        S["bodyatr"] = S["body"] / S["atr"]
-    for k in ("st1", "st2"):
-        p = ind[k]
-        r = tf_apply(D, B, p["tf"], lambda X, p=p: dict(zip(("st", "dir"), supertrend_calc(X.h, X.l, X.c, int(p["len"]), float(p["mult"])))))
-        S[k], S[k + "dir"] = r["st"], r["dir"]
-    p = ind["macd"]
-
-    def _macd(X):
-        c = pd.Series(X.c)
-        m = c.ewm(span=int(p["fast"]), adjust=False).mean() - c.ewm(span=int(p["slow"]), adjust=False).mean()
-        s = m.ewm(span=int(p["sig"]), adjust=False).mean()
-        return {"l": m.to_numpy(), "s": s.to_numpy(), "h": (m - s).to_numpy()}
-    r = tf_apply(D, B, p["tf"], _macd)
-    S["macd_l"], S["macd_s"], S["macd_h"] = r["l"], r["s"], r["h"]
-    p = ind["bb"]
-
-    def _bb(X):
-        s = pd.Series(price_src(X, p["src"]))
-        mid = s.rolling(int(p["len"])).mean()
-        sd = s.rolling(int(p["len"])).std(ddof=0)
-        up, lo = mid + float(p["mult"]) * sd, mid - float(p["mult"]) * sd
-        with np.errstate(divide="ignore", invalid="ignore"):
-            w = ((up - lo) / mid * 100)
-        return {"up": up.to_numpy(), "mid": mid.to_numpy(), "low": lo.to_numpy(), "w": w.to_numpy()}
-    r = tf_apply(D, B, p["tf"], _bb)
-    S["bbup"], S["bbmid"], S["bblow"], S["bbw"] = r["up"], r["mid"], r["low"], r["w"]
-    nn = max(int(ind["don"]["n"]), 1)
-    S["donhi"] = pd.Series(B.h).rolling(nn).max().shift(1).to_numpy()
-    S["donlo"] = pd.Series(B.l).rolling(nn).min().shift(1).to_numpy()
+    for group in ("vol","ma1","ma2","ma3","rsi","adx","atr","st1","st2","macd","bb","don","orb"):
+        S.update(indicator_family_arrays(D,B,group,ind[group]))
 
     # VWAP (ইনডেক্সে ভলিউম না থাকলে টাইপিক্যাল প্রাইসের গড়)
     tp = (B.h + B.l + B.c) / 3
@@ -323,21 +340,6 @@ def compute_sources(D, tf, ind):
         tc = 2 * P - bc
         S["cprt"], S["cprb"] = np.maximum(tc, bc), np.minimum(tc, bc)
         S["cprw"] = (S["cprt"] - S["cprb"]) / P * 100
-
-    # ORB
-    mins = int(ind["orb"]["mins"])
-    m = D.mod < OPEN_MIN + mins
-    if m.any():
-        odf = pd.DataFrame({"d": D.day[m], "h": D.h[m], "l": D.l[m]}).groupby("d").agg(h=("h", "max"), l=("l", "min"))
-        orh = pd.Series(B.day).map(odf["h"]).to_numpy(float)
-        orl = pd.Series(B.day).map(odf["l"]).to_numpy(float)
-    else:
-        orh = np.full(n, np.nan)
-        orl = np.full(n, np.nan)
-    valid = B.mod >= OPEN_MIN + mins
-    orh = np.where(valid, orh, np.nan)
-    orl = np.where(valid, orl, np.nan)
-    S["orbh"], S["orbl"], S["orbm"], S["orbr"] = orh, orl, (orh + orl) / 2, orh - orl
 
     # ---- প্রাইস অ্যাকশন / SMC (কোনো রিপেইন্ট নেই: সুইং ৩ বার পরে নিশ্চিত হয়, দিন-ভিত্তিক রিসেট) ----
     NSW = 3
@@ -389,14 +391,14 @@ def compute_sources(D, tf, ind):
         if i >= d0 + 6 and (hi_[i] - lo_[i]) <= np.min(hi_[i - 6:i + 1] - lo_[i - 6:i + 1]) + 1e-12:
             nr7[i] = 1
     S["swh"], S["swl"], S["bos"], S["choch"], S["fvgb"], S["fvgs"], S["insb"], S["nr7"] = swh, swl, bos, choch, fvgb, fvgs, insb, nr7
-    with np.errstate(all="ignore"):
-        S["rvol"] = B.v / S["volsma"]
     try:                                   # আগের ট্রেডিং-দিনের VRP z (শুধু অতীত — লিকেজ নেই); অপশন ডেটা না থাকলে nan
         vz = vrp_series_all(D)
         arr = np.array([vz.get(int(D.du[i - 1]), np.nan) if i > 0 else np.nan for i in range(len(D.du))], float)
         S["vrpz"] = arr[dpos]
     except Exception:
         S["vrpz"] = np.full(n, np.nan)
+
+    add_indicator_instance_sources(D,B,S,ind.get("instances",()))
 
     if len(D._cache) >= 6:
         D._cache.pop(next(iter(D._cache)))

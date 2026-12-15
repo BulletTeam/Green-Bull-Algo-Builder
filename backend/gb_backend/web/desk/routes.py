@@ -45,9 +45,10 @@ BUILDER_CONTENT = """<p id="status" role="status" aria-live="polite">সেশ�
 <label>ইন্সট্রুমেন্ট<select id="builderInstrument"><option value="N50">Nifty 50</option><option value="BN">Bank Nifty</option>
 <option value="FIN">Fin Nifty</option><option value="SEN">Sensex</option></select></label>
 <label>Strategy Library<select id="builderLibrary"><option value="">কোনো স্ট্র্যাটেজি বাছা হয়নি</option></select></label>
-<button id="builderLoad" type="button">Load into Builder</button>
-<button id="builderCopyLegs" type="button" disabled title="Add compatible Library legs as independent rule groups without replacing the draft">Add Library legs</button></div>
-<div id="builderSavedActions"></div><div id="t-build"></div><div id="builderPayoff"></div>
+<button id="builderLoad" class="btn s" type="button">Load into Builder</button>
+<label>লেগ যোগ করার Case<select id="builderCopyTarget" disabled></select></label>
+<button id="builderCopyLegs" class="btn s" type="button" disabled>Add Library legs</button></div>
+<div id="t-build"></div><div id="builderPayoff"></div><div id="builderSavedActions" hidden></div>
 """ + BUILDER_CHAT_HTML + """</section>"""
 
 _BUILDER_PAGE = """<!doctype html><html lang="bn"><meta charset="utf-8">
@@ -72,7 +73,8 @@ BUILDER_CSS = """
 .gb-builder .btn.p{background:#37d6a0;color:#092018}
 .gb-builder .evidence-scroll{overflow-x:auto;position:relative}
 .gb-builder .payoff-chart{width:100%;height:auto;background:#0d1c16;border-radius:.5rem}
-.gb-builder #builderPayoff{scroll-margin-block:1rem}
+.gb-builder #builderPayoff,.gb-builder #builderSavedActions{scroll-margin-block:1rem}
+.gb-builder #builderSavedActions[hidden]{display:none!important}
 @media(max-width:440px){.gb-builder .body{gap:.4rem}.gb-builder .f{flex-basis:100%}.gb-builder .r1 .mini{flex-basis:7rem}}
 """
 
@@ -85,22 +87,33 @@ const names={N50:'Nifty 50',BN:'Bank Nifty',FIN:'Fin Nifty',SEN:'Sensex'};
 const editor=document.getElementById('builderEditor'),status=document.getElementById('status');
 const label=document.getElementById('builderName'),instrument=document.getElementById('builderInstrument');
 const library=document.getElementById('builderLibrary'),load=document.getElementById('builderLoad'),
-  copyLegs=document.getElementById('builderCopyLegs');
-library.onchange=()=>{copyLegs.disabled=!library.value||busy;};
+  copyLegs=document.getElementById('builderCopyLegs'),target=document.getElementById('builderCopyTarget');
+let copyTarget=null;
+function syncLegCopy(){
+  const cases=S?.cases??[],n=cases.indexOf(copyTarget);
+  if(n<0)copyTarget=cases.length===1?cases[0]:null;
+  target.replaceChildren(new Option('Case বাছুন',''),...cases.map((c,i)=>new Option((i+1)+'. '+c.name,i)));
+  target.value=copyTarget?String(cases.indexOf(copyTarget)):'';
+  target.disabled=busy||!cases.length;
+  copyLegs.disabled=busy||!items.has(library.value)||!copyTarget;
+}
+library.onchange=syncLegCopy;
+target.onchange=()=>{copyTarget=target.value===''?null:S.cases[Number(target.value)]??null;syncLegCopy();};
 const toastMsg=t=>{status.textContent=t;};
 const actions=document.getElementById('builderSavedActions'),payoffBox=document.getElementById('builderPayoff');
 const node=(tag,t)=>h(tag,{},t);
-let user=null,items=new Map(),busy=false,dirty=false,epoch=0,savedRevision=null;
+let user=null,items=new Map(),busy=false,dirty=false,epoch=0,savedRevision=null,savedBacktestDraft=null,builderBacktestPending=null;
 function setBuilderBusy(next){
   busy=next;
   const backtest=managedBuilder&&document.getElementById('quantBuilderBacktest');
   if(backtest)backtest.disabled=next;
+  syncLegCopy();
 }
 const INAME=()=>names[instrument.value];
 const discard=()=>!dirty||confirm('বর্তমান অসম্পূর্ণ ড্রাফট বদলাতে চাও?');
 const clear=()=>{
-  epoch++;user=null;S=null;dirty=false;items.clear();editor.hidden=true;gbCloseBuilderChat();gbChatSession();
-  label.value='';instrument.value='N50';library.replaceChildren(new Option('কোনো স্ট্র্যাটেজি বাছা হয়নি',''));copyLegs.disabled=true;
+  epoch++;user=null;S=null;dirty=false;resetBuilderBacktestPending();items.clear();editor.hidden=true;gbCloseBuilderChat();gbChatSession();
+  label.value='';instrument.value='N50';library.replaceChildren(new Option('কোনো স্ট্র্যাটেজি বাছা হয়নি',''));syncLegCopy();
   document.getElementById('builderPrincipal').textContent='';
   document.getElementById('t-build').replaceChildren();clearSavedActions();
 };
@@ -141,7 +154,7 @@ async function refreshLibrary(gen){
   library.replaceChildren(new Option('কোনো স্ট্র্যাটেজি বাছা হয়নি',''),...Array.from(items.values(),
       row=>new Option(row.name+' · '+names[row.instrument],row.strategy_id)));
   if(items.has(previous))library.value=previous;
-  load.disabled=!items.size;copyLegs.disabled=!library.value||busy;
+  load.disabled=!items.size;syncLegCopy();
 }
 async function check(){
   const me=await identity();
@@ -170,8 +183,8 @@ async function sendToSecureLibrary(){
     if(label.value.trim()===name&&instrument.value===inst&&JSON.stringify(S)===draft){
       dirty=false;showSavedActions(r);
     }
-    toastMsg('সেভ হয়েছে · '+r.name+'. Library থেকে এই revision-এ Backtest বা Trading খোলো।');
-    try{await refreshLibrary(gen);library.value=r.strategy_id;copyLegs.disabled=false;}catch(_){/* Save already confirmed. */}
+    toastMsg('সেভ হয়েছে · '+r.name+(managedBuilder?'. নিচের Backtest বোতাম থেকে চালাও।':'. Library থেকে এই revision-এ Backtest বা Trading খোলো।'));
+    try{await refreshLibrary(gen);library.value=r.strategy_id;syncLegCopy();}catch(_){/* Save already confirmed. */}
   }catch(e){toastMsg(e.message);}
   finally{setBuilderBusy(false);}
 }
@@ -192,82 +205,78 @@ async function loadSavedRevision(row){
   }catch(e){toastMsg(e.message);}
   finally{setBuilderBusy(false);}
 }
-// Each original case owns its rule clock and leg set. Never append a source
-// leg to an existing case: that would replace its entry/exit semantics.
-function planLibraryLegCopy(current,source){
- const stable=v=>Array.isArray(v)?v.map(stable):v&&typeof v==='object'?
-  Object.fromEntries(Object.keys(v).sort().map(k=>[k,stable(v[k])])):v;
- const same=(a,b)=>JSON.stringify(stable(a))===JSON.stringify(stable(b));
- if(!current||!source||!Array.isArray(current.cases)||!Array.isArray(source.cases)||!source.cases.length||
-    current.cases.length+source.cases.length>32)
-  throw Error('এই কপি যোগ করলে Builder-এর ৩২টি rule group সীমা পেরোবে।');
- if(!same(current.ind,source.ind))
-  throw Error('Indicator সেটআপ মেলেনি। বর্তমান মডেলে এক Builder-এ আলাদা indicator সেট রাখা যায় না।');
- // These global fields change the meaning or effective size of a leg; in
- // this path we cannot vary them independently or overwrite the draft.
- for(const key of ['tf','chart','fresh','lots','size_mode','sl_first','delay']){
-  if(current.general?.[key]!==source.general?.[key])
-   throw Error('দুই স্ট্র্যাটেজির signal বা quantity সেটআপ মেলেনি; তোমার বর্তমান সেটিং বদলানো হয়নি।');
- }
- if(current.general.mapped_series||source.general.mapped_series||current.general.size_mode!=='fixed')
-  throw Error('এই কপি একই ইন্সট্রুমেন্টের fixed-quantity ড্রাফটের জন্য।');
- const fields=['on','action','opt','strike','entry','exit','sl','tp','trail','be','time_stop','trigger',
-  'entry_time','entry_start','entry_end','legs','tg'];
- const groups=source.cases.map((c,i)=>{
-  if(!c||!same(c.basket,META.case.basket))
-   throw Error('Library-র এই rule group-এ আলাদা basket risk আছে; শুধু লেগ কপি করলে সেটি বদলে যাবে।');
-  if(!Array.isArray(c.entry)||!Array.isArray(c.exit)||conditionGroupSummary(c.entry).error||conditionGroupSummary(c.exit).error)
-   throw Error('Library-র entry বা exit শর্ত যাচাই করা যায়নি।');
-  const g=structuredClone(META.case);
-  for(const key of fields)g[key]=structuredClone(c[key]);
-  // Continue using the existing editor/engine representation, including
-  // legacy single legs (null) and original ratios/risk on explicit legs.
-  g.name=('Library · '+(c.name||'Rule group '+(i+1))).slice(0,72);
-  return g;
- });
- return groups;
+// Copy only effective legs. The target Case retains its own conditions,
+// schedule and basket policy, even when a single leg becomes a basket.
+function planLibraryLegCopy(current,source,destination){
+ const original=current?.cases?.[destination];
+ if(!original||!Array.isArray(source?.cases)||!source.cases.length)
+  throw Error('Library স্ট্র্যাটেজি এবং লেগ যোগ করার Case বাছুন।');
+ if(current.general?.mapped_series||source.general?.mapped_series)
+  throw Error('Mapped series-এর লেগ এই index option Builder-এ যোগ করা যায় না।');
+ const effective=c=>Array.isArray(c.legs)&&c.legs.length>1?structuredClone(c.legs):[legFromCaseJS(c)];
+ const incoming=source.cases.flatMap(effective);
+ const legs=[...effective(original),...incoming];
+ if(legs.length>128)throw Error('একটি Case-এ সর্বোচ্চ ১২৮টি লেগ রাখা যায়।');
+ const cases=[...current.cases];
+ cases[destination]={...original,legs};
+ return {next:{...current,cases},count:incoming.length};
 }
 async function importLibraryLegs(){
  const selected=items.get(library.value);
- if(!selected||!user||!S||busy||editor.hidden)return;
- if(selected.instrument!==instrument.value){
-  toastMsg('শুধু একই ইন্সট্রুমেন্টের Library লেগ যোগ করা যায়।');return;
- }
- const gen=epoch,owner=user.uid,scope=scopeRevision,into=S,inst=instrument.value,
+ if(!selected||!user||!S||!copyTarget||busy||editor.hidden)return;
+ const into=S,destination=into.cases.indexOf(copyTarget);
+ if(destination<0)return;
+ const gen=epoch,owner=user.uid,scope=scopeRevision,inst=instrument.value,
    before=JSON.stringify(S),choice=library.value;
- setBuilderBusy(true);copyLegs.disabled=true;
+ if(selected.instrument!==inst&&!confirm(names[selected.instrument]+'-এর লেগ '+names[inst]+
+   '-এর বর্তমান Case-এ যোগ হবে। লেগগুলো '+names[inst]+'-এ চলবে। যোগ করবেন?'))return;
+ setBuilderBusy(true);
  const current=()=>gen===epoch&&owner===user?.uid&&scope===scopeRevision&&
    !editor.hidden&&(!managedBuilder||gbChatPage==='quant-builder')&&
-   S===into&&inst===instrument.value&&choice===library.value&&JSON.stringify(S)===before;
+   S===into&&copyTarget===into.cases[destination]&&inst===instrument.value&&choice===library.value&&JSON.stringify(S)===before;
  try{
   await check();if(!current())return;
   const r=await api('/api/workspace/strategies/export',{strategy_id:selected.strategy_id});
   await check();if(!current())return;
-  if(r.snapshot_hash!==selected.snapshot_hash||r.strategy_id!==selected.strategy_id||r.instrument!==inst||!r.settings)
+  if(r.snapshot_hash!==selected.snapshot_hash||r.strategy_id!==selected.strategy_id||r.instrument!==selected.instrument||!Array.isArray(r.settings?.cases)||!r.settings.cases.length)
    throw Error('Library revision বদলেছে। আবার বেছে নাও।');
-  const groups=planLibraryLegCopy(into,fixSettings(r.settings));
-  const next={...into,cases:[...into.cases,...groups]};
+  const {next,count}=planLibraryLegCopy(into,fixSettings(r.settings),destination);
   if(new TextEncoder().encode(JSON.stringify(next)).length>131072)throw Error('কপি করলে Builder-এর আকার 128 KiB-এর বেশি হবে।');
   if(!current())return;
-  S=next;markDraftChanged();renderBuild();
-  toastMsg(groups.length+'টি পৃথক rule group যোগ হয়েছে। আগের লেগ, ড্রাফটের সাধারণ সেটিং ও Library revision বদলায়নি।');
+  S=next;copyTarget=next.cases[destination];markDraftChanged();renderBuild();
+  toastMsg(count+'টি লেগ যোগ হয়েছে · '+copyTarget.name+'। আগের লেগ ও সেটিংস বদলায়নি।');
  }catch(e){if(current())toastMsg(e.message);}
- finally{setBuilderBusy(false);copyLegs.disabled=!items.size||!library.value||editor.hidden;}
+ finally{setBuilderBusy(false);}
 }
 copyLegs.onclick=importLibraryLegs;
 
 load.onclick=()=>loadSavedRevision(items.get(library.value));
 instrument.onchange=()=>{if(S&&user){instrumentState();markDraftChanged();renderBuild();}};
 label.oninput=()=>markDraftChanged();
+function backtestDraftKey(){
+  if(!S)return null;
+  const {from,to,...general}=S.general;
+  return JSON.stringify([label.value.trim(),instrument.value,{...S,general}]);
+}
+function clearBuilderBacktestOutput(){
+  actions.hidden=true;actions.replaceChildren();
+}
+function resetBuilderBacktestPending(){
+  if(builderBacktestPending){builderBacktestPending=null;setBuilderBusy(false);}
+}
 function clearSavedActions(){
-  savedRevision=null;actions.replaceChildren();payoffBox.replaceChildren();
+  savedRevision=null;savedBacktestDraft=null;clearBuilderBacktestOutput();payoffBox.replaceChildren();
 }
 function markDraftChanged(){
-  if(S){dirty=true;clearSavedActions();}
+  if(!S)return;
+  dirty=true;
+  if(managedBuilder&&savedRevision&&savedBacktestDraft===backtestDraftKey()){
+    clearBuilderBacktestOutput();payoffBox.replaceChildren();
+  }else clearSavedActions();
 }
 function showSavedActions(r){
-  clearSavedActions();savedRevision=r;
-  actions.append(node('p','Saved revision · '+r.name),savedBacktestPanel(r,actions));
+  clearSavedActions();savedRevision=r;savedBacktestDraft=backtestDraftKey();
+  if(!managedBuilder){actions.append(savedBacktestPanel(r,actions));actions.hidden=false;}
 }
 function evidencePayoffChart(host, preview, scenario){
   const C=payoffCalc(preview,scenario);
@@ -574,20 +583,38 @@ _QUANT_BUILDER_HOST = r"""
 const resultsChoice=document.getElementById('quantResultsChoice'),resultsReport=document.getElementById('quantResultsReport');
 const resultsStatus=document.getElementById('quantResultsStatus');
 const quickBacktest=document.getElementById('quantBuilderBacktest');
-quickBacktest.onclick=()=>{
+quickBacktest.onclick=async()=>{
  if(!builderScope||user?.uid!==builderScope||gbChatPage!=='quant-builder'||editor.hidden||busy)return;
- const panel=actions.querySelector('details');
- if(!savedRevision||dirty||!panel){
+ const saved=savedRevision,fingerprint=backtestDraftKey();
+ if(!saved||!fingerprint||fingerprint!==savedBacktestDraft){
   toastMsg('Backtest করতে আগে Strategy Library-তে ড্রাফটটা সেভ করো।');
   const save=Array.from(document.querySelectorAll('#t-build button')).find(b=>b.textContent==='Save to Secure Library');
   (save||label).focus();
   return;
  }
- // Reopen the existing saved revision form. It checks coverage, but does
- // not submit a Backtest, place an order or make any settings change.
- panel.open=true;
- panel.querySelector('summary')?.focus({preventScroll:true});
- panel.scrollIntoView({block:'start',behavior:'instant'});
+ const from=S.general.from??'',to=S.general.to??'';
+ if((from&&!payoffDay(from))||(to&&!payoffDay(to))||(from&&to&&from>to)){
+  toastMsg('সাধারণ সেটিংসে শুরুর ও শেষের তারিখ ঠিক করো।');return;
+ }
+ const gen=epoch,scope=scopeRevision,identity={strategy_id:saved.strategy_id,snapshot_hash:saved.snapshot_hash};
+ const output=node('div','Backtest চলছে…');
+ output.setAttribute('role','status');output.setAttribute('tabindex','-1');
+ actions.replaceChildren(output);actions.hidden=false;builderBacktestPending=output;setBuilderBusy(true);
+ const current=()=>gen===epoch&&scope===scopeRevision&&savedRevision===saved&&
+   gbChatPage==='quant-builder'&&!editor.hidden&&actions.contains(output)&&
+   backtestDraftKey()===fingerprint&&(S.general.from??'')===from&&(S.general.to??'')===to;
+ output.focus({preventScroll:true});output.scrollIntoView({block:'start',behavior:'instant'});
+ try{
+  const r=await api('/api/workspace/backtest/saved',{...identity,normal_from:from,normal_to:to});
+  if(!current())return;
+  if(r.strategy_id!==saved.strategy_id||r.snapshot_hash!==saved.snapshot_hash||
+     r.instrument!==saved.instrument||r.archive_source!=='existing_archive'||
+     r.normal_dates?.first!==from||r.normal_dates?.last!==to||
+     r.execution_eligible!==false||r.live_orders_enabled!==false||!r.dataset)
+   throw Error('Invalid historical result scope');
+  paintSavedBacktest(r,saved,output,identity,null);
+ }catch(e){if(current())output.textContent='Backtest চালানো যায়নি: '+e.message;}
+ finally{if(builderBacktestPending===output)resetBuilderBacktestPending();}
 };
 let resultRevision=0,bootTask=null,resultRow=null;
 function resetQuantBacktest(){
@@ -642,12 +669,12 @@ async function openSavedInBuilder(row){
   await refreshLibrary(epoch);
   const saved=items.get(row.strategy_id);
   if(!saved||saved.snapshot_hash!==row.snapshot_hash){toastMsg('Saved revision changed. Refresh Strategy Library.');return;}
-  library.value=saved.strategy_id;copyLegs.disabled=false;
+  library.value=saved.strategy_id;syncLegCopy();
   await loadSavedRevision(saved);
  }catch(e){toastMsg(e.message);}
 }
 const followPage=page=>{
- if(gbChatPage!==page)gbCloseBuilderChat();
+ if(gbChatPage!==page){if(gbChatPage==='quant-builder')clearBuilderBacktestOutput();gbCloseBuilderChat();}
  gbChatPage=page;
 };
 const openSavedInResults=row=>{followPage('res');return showResults(row);};
@@ -664,7 +691,7 @@ return {
   builderScope=uid;++scopeRevision;bootTask=null;
  },
  suspend(){
-  managedViewer=null;++scopeRevision;++resultRevision;bootTask=null;editor.hidden=true;gbCloseBuilderChat();
+  managedViewer=null;++scopeRevision;++resultRevision;bootTask=null;editor.hidden=true;resetBuilderBacktestPending();clearBuilderBacktestOutput();gbCloseBuilderChat();
  },
  show(page){
   followPage(page);
@@ -700,6 +727,7 @@ def builder_javascript(managed=False):
     metadata = builder_rule_metadata()
     core = (_BUILDER_ROOT / "ui/js/00_core.js").read_text(encoding="utf-8")
     controls = (_BUILDER_ROOT / "ui/js/10_build.js").read_text(encoding="utf-8")
+    controls += "\nconst renderOriginalBuild=renderBuild;\nrenderBuild=()=>{renderOriginalBuild();syncLegCopy();};\n"
     # Document-local draft tracking; platform mutation remains owner-scoped.
     core += "\npersist = markDraftChanged;\n"
     payoff = (_BUILDER_ROOT / "ui/js/50_sell_lab.js").read_text(encoding="utf-8")

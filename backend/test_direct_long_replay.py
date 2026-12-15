@@ -1,0 +1,102 @@
+"""Long direct Backtests use one engine pass and fail closed on missed pages."""
+from contextlib import contextmanager
+from datetime import date, timedelta
+from pathlib import Path
+import sys
+from unittest.mock import MagicMock, patch
+import unittest
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"builder"))
+import algo_builder as engine
+from gb_backend.database import builder_history as h, direct_long_replay as long
+from gb_backend.database.derivative_plans import wall_timestamp
+from gb_backend.database.pg_index_minutes import EPOCH, UPSTOX_SOURCE
+
+
+class LongDirectReplayTests(unittest.TestCase):
+    def setUp(self):
+        self.first=date(2026,8,3); self.last=date(2026,9,25)
+        self.days={self.first+timedelta(days=i) for i in range((self.last-self.first).days+1)
+                   if (self.first+timedelta(days=i)).weekday()<5}
+        self.today=date(2026,12,6)
+        self.expiry=date(2026,10,1).isoformat()
+        self.scope=dict(instrument="BN",first=self.first.isoformat(),last=self.last.isoformat())
+        self.saved=dict(strategy_id="s",snapshot_hash="a"*64,instrument="BN",settings={
+            "general":{"tf":1,"win_from":"09:15","win_to":"09:20","sqoff":"09:25","max_trades":1,
+                       "capital":10_000,"size_mode":"compound","brokerage":0,"slip":0,"charges_pct":0},
+            "ind":{},"cases":[dict(trigger="time",entry_time="09:16",entry=[],exit=[])]})
+        self.conn=MagicMock()
+        self.pool=MagicMock(service="reader")
+        @contextmanager
+        def transaction():
+            yield self.conn
+        self.pool.transaction.side_effect=transaction
+
+    def page(self,pool,scope,first,last,today,*,snapshot_conn,pinned_spot_source):
+        self.assertIs(snapshot_conn,self.conn)
+        self.assertEqual(pinned_spot_source,UPSTOX_SOURCE)
+        self.assertLessEqual((last-first).days+1,long.PAGE_DAYS)
+        days=sorted(d for d in self.days if first<=d<=last)
+        sid="b"*64
+        contract=dict(series_id=sid,expiry=self.expiry,option_type="CE",strike="24000",lot_size=65)
+        spot=[];options=[]
+        for d in days:
+            opening=(d-EPOCH).days*1440+555
+            ts,_=wall_timestamp(opening)
+            for i in range(375):
+                spot.append(dict(minute=opening+i,open="24000",high="24001",low="23999",close="24000",volume=100))
+                price="100" if i<5 else "120"
+                options.append(dict(series_id=sid,trade_day=d.isoformat(),ts=ts+i*60,open=price,high=price,
+                    low=price,close=price,volume=1000,oi=1000,volume_zero_ambiguous=False,oi_zero_ambiguous=False))
+        data=dict(scope=scope,spot=spot,contracts=[contract],options=options)
+        receipt=dict(scope={**scope,"spot_source":UPSTOX_SOURCE},calendar_verified=True,dataset_sha256="c"*64)
+        return data,receipt
+
+    def run_window(self, pages):
+        with patch.object(long,"_calendar",return_value=(self.days,{},[])), \
+             patch.object(long,"_one_complete_spot_source",return_value=(UPSTOX_SOURCE,[])), \
+             patch.object(h,"_automatic_history",side_effect=pages) as reader, \
+             patch.object(engine,"backtest",wraps=engine.backtest) as replay:
+            result=h.run_builder_normal_backtest(self.pool,self.saved,self.scope["first"],self.scope["last"],today=self.today)
+        return result,reader,replay
+
+    def test_54_calendar_days_share_one_prediction_and_compounding_state(self):
+        result,reader,replay=self.run_window(self.page)
+        self.assertTrue(result["backtest_performed"],result["dataset"])
+        self.assertEqual(result["dataset"]["replay_mode"],"one_continuous_run")
+        self.assertEqual(result["dataset"]["reviewed_open_dates"],sorted(d.isoformat() for d in self.days))
+        self.assertGreater(reader.call_count,1)
+        self.assertEqual(result["dataset"]["archive_pages"],reader.call_count)
+        self.assertEqual(self.pool.transaction.call_count,1)
+        replay.assert_called_once()
+        trades=result["result"]["trades"]
+        self.assertEqual(len(trades),len(self.days))
+        self.assertEqual(trades[0]["date"],self.first.isoformat())
+        self.assertEqual(trades[-1]["date"],self.last.isoformat())
+        self.assertGreater(trades[-1]["lots"],trades[0]["lots"])
+        self.assertFalse(result["live_orders_enabled"])
+
+    def test_missing_middle_option_page_never_runs_a_prefix(self):
+        def pages(*args,**kwargs):
+            if args[2]>=self.first+timedelta(days=24):
+                return None,dict(state="history_unavailable",
+                                 gaps=[dict(date=args[2].isoformat(),reason="missing_exact_archived_options")])
+            return self.page(*args,**kwargs)
+        result,reader,replay=self.run_window(pages)
+        self.assertGreater(reader.call_count,1)
+        replay.assert_not_called()
+        self.assertFalse(result["backtest_performed"])
+        self.assertIsNone(result["result"])
+        self.assertEqual(result["dataset"]["gap_counts"],{"missing_exact_archived_options":1})
+        self.assertEqual(result["dataset"]["scope"]["first"],self.first.isoformat())
+
+    def test_missing_calendar_dates_are_reported_before_reading_candles(self):
+        gaps=[dict(date=(self.first+timedelta(days=i)).isoformat(),reason="reviewed_calendar_unavailable") for i in range(15)]
+        with patch.object(long,"_calendar",return_value=(set(),{},gaps)), \
+             patch.object(long,"_one_complete_spot_source") as source, \
+             patch.object(h,"_automatic_history") as page:
+            result=h.run_builder_normal_backtest(self.pool,self.saved,self.scope["first"],self.scope["last"],today=self.today)
+        source.assert_not_called();page.assert_not_called()
+        self.assertFalse(result["backtest_performed"])
+        self.assertEqual(result["dataset"]["gap_counts"],{"reviewed_calendar_unavailable":15})
+        self.assertEqual(len(result["dataset"]["gaps"]),12)

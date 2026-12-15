@@ -708,6 +708,10 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
                          or (method=='lab_financial_history' and set(body)==keys|{'through_day'})
                          or (method=='market_inspection' and set(body)==keys|{'index_source'})
                          or (method=='workspace_chart_research' and set(body)==keys|{'studies'})
+                         or (path=='/api/workspace/backtest/saved' and set(body)==
+                             {'strategy_id','snapshot_hash','normal_from','normal_to'} and expected
+                             and all(type(body[k]) is str and len(body[k]) in (0,10)
+                                     for k in ('normal_from','normal_to')))
                          or (method=='backtest_saved_strategy' and keys<=set(body)<=keys|{'archive_end','archive_source'}
                              and ('archive_end' not in body or isinstance(body['archive_end'],str))
                              and ('archive_source' not in body or body['archive_source'] in

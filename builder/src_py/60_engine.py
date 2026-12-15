@@ -75,7 +75,7 @@ def prem_signals(D, st, exset):
         res = {}
         V = contract_view(D, ct)
         if len(V.t) > 5:
-            S, B = compute_sources(V, G["tf"], st["ind"])
+            S, B = compute_sources(V, G["tf"], strategy_source_indicators(st))
             for ci, cs in cases:
                 if cs["opt"] != typ:
                     continue
@@ -466,11 +466,12 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
     st = norm_settings(raw)
     G = st["general"]
     PM = G.get("chart") == "prem"
-    ck = (G["tf"], json.dumps(st["ind"], sort_keys=True))
+    source_ind=strategy_source_indicators(st)
+    ck = (G["tf"], json.dumps(source_ind, sort_keys=True))
     if SRC_CACHE.get("D") is D and SRC_CACHE.get("k") == ck:
         S, B = SRC_CACHE["v"]
     else:
-        S, B = compute_sources(D, G["tf"], st["ind"])
+        S, B = compute_sources(D, G["tf"], source_ind)
         SRC_CACHE.update(D=D, k=ck, v=(S, B), cond={})
     n = B.n
     w0, w1, sq = hm(G["win_from"]), hm(G["win_to"]), hm(G["sqoff"])

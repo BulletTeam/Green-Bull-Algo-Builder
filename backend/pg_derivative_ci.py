@@ -202,6 +202,14 @@ def exercise_derivatives(pools,root):
         c.executemany("INSERT INTO obars VALUES(?,?,?,?,?,?,?,?)",[
             (3,automatic_day+m,10000,10100,9900,10000,500,1500) for m in range(555,930)])
         c.execute("INSERT INTO ostate VALUES(3,1,375,?)",("2026-10-16T10:00:00",))
+        for cid,label,expiry,date_key in ((4,"2026-07-01","2026-07-02","02-07-2026"),
+                                          (5,"2026-08-03","2026-08-06","06-08-2026")):
+            later=(dt.date.fromisoformat(label)-plans.EPOCH).days*1440
+            c.execute("INSERT INTO contracts VALUES(?,?,?,?,?,?,?,?,?)",
+                      (cid,f"NSE_FO|{91300+cid}|{date_key}","N50",expiry,26000,"CE",1,65,"FIXTURE NIFTY 26000 CE"))
+            c.executemany("INSERT INTO obars VALUES(?,?,?,?,?,?,?,?)",
+                [(cid,later+m,10000,10100,9900,10000,500,1500) for m in range(555,930)])
+            c.execute("INSERT INTO ostate VALUES(?,1,375,?)",(cid,"2026-11-20T10:00:00"))
     paired_ids=[]
     for plan in pages(paired,"upstox_option"):
         assert store.apply_plan(ingest,plan,plans.report(plan)["sha256"])["state"]=="imported"
@@ -322,6 +330,59 @@ def exercise_automatic_saved_backtest(pools,root,archive):
         assert result["dataset"]["reviewed_open_dates"]==[first]
         assert result["execution_eligible"] is False and result["live_orders_enabled"] is False
         assert not alice.post("/api/workspace/backtest/saved",json={**params,"spot_source":SOURCE}).is_success
+        owner_id=alice.get("/api/auth/me").json()["uid"]
+        header={"X-GB-Principal":owner_id}
+        direct=dict(identity,normal_from=first,normal_to=first)
+        actual=alice.post("/api/workspace/backtest/saved",json=direct,headers=header)
+        assert actual.status_code==200,actual.text
+        exact=actual.json()
+        assert exact["backtest_performed"] and exact["normal_dates"]=={"first":first,"last":first},exact
+        assert exact["result"]["trades"]==result["result"]["trades"],exact
+        assert exact["archive_source"]=="existing_archive" and exact["live_orders_enabled"] is False
+        assert alice.post("/api/workspace/backtest/saved",json=direct).status_code==400
+        blank=alice.post("/api/workspace/backtest/saved",json=dict(identity,normal_from="",normal_to=""),
+                         headers=header)
+        assert blank.status_code==200,blank.text
+        whole=blank.json()
+        assert whole["dataset"]["scope"]["first"]==first,whole
+        assert whole["normal_dates"]=={"first":"","last":""}
+        assert whole["dataset"]["state"]=="history_unavailable",whole
+        assert whole["dataset"]["gap_counts"]["reviewed_calendar_unavailable"]>0,whole
+        assert whole["backtest_performed"] is False and whole["result"] is None,whole
+        # Independent range in the disposable cluster: two exact fixture
+        # sessions more than 31 days apart, with explicit fixture closures.
+        wide_first,last="2026-07-01","2026-08-03"
+        begin,end=dt.date.fromisoformat(wide_first),dt.date.fromisoformat(last)
+        sessions=[]
+        for i in range((end-begin).days+1):
+            label=(begin+dt.timedelta(days=i)).isoformat()
+            for segment in ("NSE_EQ","NSE_FNO"):
+                spans=[("09:15","15:30",URL)] if label in (wide_first,last) else []
+                sessions.append(session_row(segment,label,"open" if spans else "closed",URL,spans))
+        extension=dict(version=1,kind="calendar",source="reviewed_sqlite_sessions",
+                       scope=dict(first=wide_first,last=last),observations=sessions)
+        apply_reference(ingest,extension,reference_report(extension)["sha256"])
+        for label in (wide_first,last):
+            minute=(dt.date.fromisoformat(label)-plans.EPOCH).days*1440
+            fresh_spot=dict(spot,first=label,last=label,rows=[dict(r,minute=minute+i)
+                          for i,r in zip(range(555,930),spot["rows"])])
+            assert apply_plan(ingest,fresh_spot,spot_report(fresh_spot)["sha256"])["state"]=="imported"
+            cursor=None
+            while True:
+                page,cursor=plans.read_page(archive,"upstox_option",label,label,cursor,200,
+                    today=dt.date(2026,12,6),now=dt.datetime(2026,12,6,12,tzinfo=dt.timezone.utc))
+                if not page:break
+                assert store.apply_plan(ingest,page,plans.report(page)["sha256"])["state"]=="imported"
+                if cursor is None:break
+        long=alice.post("/api/workspace/backtest/saved",json=dict(identity,normal_from=wide_first,normal_to=last),
+                        headers=header)
+        assert long.status_code==200,long.text
+        completed=long.json()
+        assert completed["backtest_performed"] and completed["dataset"]["replay_mode"]=="one_continuous_run",completed
+        assert completed["dataset"]["archive_pages"]==2,completed
+        assert completed["dataset"]["reviewed_open_dates"]==[wide_first,last],completed
+        assert {t["date"] for t in completed["result"]["trades"]}=={wide_first,last},completed
+        assert completed["live_orders_enabled"] is False
         archived=alice.post("/api/workspace/strategies/archive",json={
             "strategy_id":item["strategy_id"],"visibility_revision":item["visibility_revision"]})
         assert archived.is_success,archived.text

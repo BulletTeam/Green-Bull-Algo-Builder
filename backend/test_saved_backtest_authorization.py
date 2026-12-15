@@ -1,6 +1,7 @@
 """Server-side saved backtest authorization and post-compute revision recheck."""
 from contextlib import contextmanager
-from unittest.mock import patch
+from datetime import date
+from unittest.mock import MagicMock,patch
 from uuid import uuid4
 import shutil
 import subprocess
@@ -52,6 +53,54 @@ class SavedBacktestAuthorizationTests(unittest.TestCase):
         run.assert_called_once_with(self.reader,self.saved,dict(
             first="2026-11-26",last="2026-11-27",instrument="N50"))
         self.prove.assert_called_once_with(self.reader,self.saved)
+
+    def test_normal_dates_recheck_revision_without_legacy_coverage_or_route(self):
+        body=dict(self.identity,normal_from="2026-11-20",normal_to="2026-11-23")
+        with patch.object(revision_review,"owned_revision",return_value=self.saved) as select, \
+             patch.object(builder_history,"run_builder_normal_backtest",return_value={"backtest_performed":True}) as run:
+            self.assertTrue(self.host.backtest_saved_strategy("owner-token",body)["backtest_performed"])
+            self.assertEqual(select.call_count,2)
+            run.assert_called_once_with(self.reader,self.saved,"2026-11-20","2026-11-23")
+            with self.assertRaises(Denied):
+                self.host.backtest_saved_strategy("other-token",body)
+            with self.assertRaises(ValueError):
+                self.host.backtest_saved_strategy("owner-token",dict(body,settings={}))
+        self.prove.assert_not_called();self.route.assert_not_called()
+
+    def test_normal_window_uses_exact_bounds_and_never_mutates_saved_settings(self):
+        self.saved["settings"]["general"]["to"]="2026-11-03"
+        reader=MagicMock(service="reader")
+        with patch.object(builder_history,"run_saved_backtest",return_value={"backtest_performed":True}) as run:
+            result=builder_history.run_builder_normal_backtest(reader,self.saved,"2026-11-20","2026-11-20",
+                today=date(2026,11,23))
+        self.assertEqual(result["normal_dates"],{"first":"2026-11-20","last":"2026-11-20"})
+        self.assertEqual(run.call_args.args[2],{"instrument":"N50","first":"2026-11-20","last":"2026-11-20"})
+        self.assertEqual(run.call_args.args[1]["settings"]["general"]["to"],"2026-11-20")
+        self.assertEqual(self.saved["settings"]["general"]["to"],"2026-11-03")
+        reader.transaction.assert_not_called()
+
+    def test_blank_dates_cover_whole_observed_range_or_report_budget_limit(self):
+        reader=MagicMock(service="reader")
+        today=date(2026,11,26)
+        with patch.object(builder_history,"q") as query, \
+             patch.object(builder_history,"run_saved_backtest",return_value={"backtest_performed":True}) as run:
+            rows=query.return_value.mappings.return_value
+            rows.all.return_value=[{"option_type":"CE","first":date(2026,11,2),"last":date(2026,11,23)}]
+            result=builder_history.run_builder_normal_backtest(reader,self.saved,"","",today=today)
+            self.assertTrue(result["backtest_performed"])
+            self.assertEqual(run.call_args.args[2],{"instrument":"N50","first":"2026-11-02","last":"2026-11-23"})
+            run.reset_mock()
+            rows.all.return_value=[{"option_type":"CE","first":date(2025,11,2),"last":date(2026,11,23)}]
+            result=builder_history.run_builder_normal_backtest(reader,self.saved,"","",today=today)
+            self.assertTrue(result["backtest_performed"])
+            self.assertTrue(run.call_args.kwargs["continuous"])
+            self.assertEqual(run.call_args.args[2]["first"],"2025-11-02")
+            run.reset_mock()
+            rows.all.return_value=[{"option_type":"CE","first":date(2019,11,2),"last":date(2026,11,23)}]
+            result=builder_history.run_builder_normal_backtest(reader,self.saved,"","",today=today)
+            self.assertFalse(result["backtest_performed"])
+            self.assertEqual(result["dataset"]["state"],"whole_backtest_range_exceeds_engine_limit")
+            run.assert_not_called()
 
     def test_existing_archive_remains_an_explicit_separate_choice(self):
         self.route.return_value=(uuid4(),7)
