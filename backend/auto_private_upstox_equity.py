@@ -47,7 +47,8 @@ def read_progress(fd, owner, account):
             raise ValueError("unsafe intake receipt")
         value=json.loads(f.read(1025))
     fields={"owner","account","day","universe_day","after"}
-    if not isinstance(value,dict) or set(value) not in (fields,fields|{"finished"}):
+    if (not isinstance(value,dict) or not fields <= set(value)
+            or set(value)-fields-{"finished","retried"}):
         raise ValueError("malformed intake receipt")
     after=value["after"]
     if not isinstance(after,str) or not re.fullmatch(r"(?:|IN[A-Z0-9]{9}[0-9])",after):
@@ -55,10 +56,11 @@ def read_progress(fd, owner, account):
     if (value["owner"],value["account"])!=(str(owner),str(account)):
         return None
     finished=value.get("finished",False)
-    if type(finished) is not bool:
+    retried=value.get("retried",False)
+    if type(finished) is not bool or type(retried) is not bool:
         raise ValueError("malformed completion marker")
     return dict(day=date.fromisoformat(value["day"]),universe_day=date.fromisoformat(value["universe_day"]),
-                after=after,finished=finished)
+                after=after,finished=finished,retried=retried)
 
 
 def read_cursor(fd, owner, account, day, universe_day):
@@ -66,7 +68,7 @@ def read_cursor(fd, owner, account, day, universe_day):
     return value["after"] if value and (value["day"],value["universe_day"])==(day,universe_day) else ""
 
 
-def store_cursor(fd, owner, account, day, universe_day, after, *, finished=False):
+def store_cursor(fd, owner, account, day, universe_day, after, *, finished=False,retried=False):
     local=f"/proc/self/fd/{fd}"
     out,name=tempfile.mkstemp(prefix=".upx-cursor-",dir=local)
     try:
@@ -159,9 +161,11 @@ def selected_id(identity,owner):
             WHERE r.owner_id=:u AND r.data_mode='own' AND a.provider='upstox'"""),{"u":owner}).scalar_one_or_none()
 
 
-def decision(after, receipt):
+def decision(after, receipt, *, retried=False):
     """Persist an acknowledged cursor only; an outage must not skip failed work."""
-    if receipt["state"]=="universe_unavailable" and after:
+    if receipt["state"]=="deferred_retry":
+        return "", "sweep_finished_deferred" if retried else "deferred_retry"
+    if receipt["state"]=="sweep_finished":
         return "", "sweep_finished"
     current=receipt.get("resume_after")
     if (isinstance(current,str) and re.fullmatch(r"IN[A-Z0-9]{9}[0-9]",current)
@@ -238,12 +242,19 @@ def main(argv=None):
                 return partial(publish,guard=guard)(*values)
             result=acquire(identity,args.owner,day,day,catalog,validated_publish,after=after,
                            limit=args.limit,today=today,missing_only=True,storage_guard=guard,pinned_account=account)
-            next_,state=decision(after,result)
-            if next_!=after or state=="sweep_finished":
-                store_cursor(fd,args.owner,account,day,catalog,next_,finished=state=="sweep_finished")
+            retried=bool(progress and not progress["finished"] and progress.get("retried"))
+            next_,state=decision(after,result,retried=retried)
+            finished=state in ("sweep_finished","sweep_finished_deferred")
+            if next_!=after or finished or state=="deferred_retry":
+                store_cursor(fd,args.owner,account,day,catalog,next_,finished=finished,
+                             retried=retried or state=="deferred_retry")
             report=dict(state=state,trade_day=day.isoformat(),universe_day=catalog.isoformat(),
                         processed_symbols=result.get("processed_symbols",0),empty_symbols=result.get("empty_symbols",0),
-                        stored_rows=result.get("stored_rows",0),coverage_verified=False)
+                        stored_rows=result.get("stored_rows",0),checked=result.get("checked",0),
+                        missing=result.get("missing",0),skipped=result.get("skipped",0),
+                        planned=result.get("planned",0),
+                        deferred=result.get("missing",0) if state in ("deferred_retry","sweep_finished_deferred") else 0,
+                        coverage_verified=False)
     except Exception:
         report=dict(state="private_archive_unavailable",coverage_verified=False)
     finally:
@@ -253,7 +264,7 @@ def main(argv=None):
         if lock is not None:os.close(lock)
         if fd is not None:os.close(fd)
     print(json.dumps(report,sort_keys=True))
-    return 0 if report["state"] in ("batch_finished","sweep_finished","reviewed_queue_idle") else 1
+    return 0 if report["state"] in ("batch_finished","sweep_finished","reviewed_queue_idle","deferred_retry","sweep_finished_deferred") else 1
 
 
 if __name__=="__main__":
