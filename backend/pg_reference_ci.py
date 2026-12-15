@@ -494,7 +494,9 @@ def exercise_spot_acquisition(pools,root):
     assert empty.call_args_list[1].args[1:]==(first,first)
     # BN: preserve all source bars in the verified special session, fill one real missing minute.
     rows=[[f'{special}T{m//60:02d}:{m%60:02d}:00+05:30',100,101,99,100,0,0] for m in range(825,885)]
-    fetch=Mock(side_effect=[rows[:-1],rows])
+    stray=[[f'{special}T13:44:00+05:30',100,101,99,100,0,0],
+           [f'{special}T14:45:00+05:30',100,101,99,100,0,0]]
+    fetch=Mock(side_effect=[stray+rows[:-1],stray+rows])
     result=acquire_spot('BN',pool=ingest,first=special,max_windows=1,fetch=fetch,guard=lambda:None)
     assert result['windows']==2 and result['observations']==119
     assert pg.spot_acquisition_state(ingest,'BN',first,dt.date.today())['repair'] is None
