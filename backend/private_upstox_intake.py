@@ -58,6 +58,25 @@ class RejectedToken(Exception):
     pass
 
 
+def option_identity(code, expiry, key, row):
+    """One exact provider contract validation for discovery and intake."""
+    if not isinstance(row, dict) or row.get("instrument_key") != key:
+        raise ValueError("expired option key mismatch")
+    segment = "BSE_FO" if INDICES[code] == "BSE_FNO" else "NSE_FO"
+    if (row.get("segment") != segment or row.get("expiry") != expiry.isoformat()
+            or row.get("underlying_key", INSTR[code]["key"]) != INSTR[code]["key"]
+            or row.get("instrument_type") not in ("CE", "PE")
+            or row.get("strike_price") is None or type(row.get("lot_size")) is not int):
+        raise ValueError("expired option identity mismatch")
+    weekly = row.get("weekly")
+    if weekly is not None and type(weekly) is not bool:
+        raise ValueError("invalid expired option frequency")
+    identity = archive.exact_option_identity(key, code, expiry.isoformat(), row["strike_price"],
+                row["instrument_type"], weekly,
+                row["lot_size"], row.get("trading_symbol"))
+    return identity
+
+
 def _fetch(token, subject, code, day, *, option=None, session_factory=requests.Session):
     """Pin ownership before calling history. No failed Profile shortcut."""
     with session_factory() as s:
@@ -83,19 +102,7 @@ def _fetch(token, subject, code, day, *, option=None, session_factory=requests.S
         matches = [x for x in contracts if x.get("instrument_key") == key]
         if len(matches) != 1:
             raise ValueError("exact expired option identity not found")
-        row = matches[0]
-        segment = "BSE_FO" if INDICES[code] == "BSE_FNO" else "NSE_FO"
-        if (row.get("segment") != segment or row.get("expiry") != expiry.isoformat()
-                or row.get("underlying_key", INSTR[code]["key"]) != INSTR[code]["key"]
-                or row.get("instrument_type") not in ("CE", "PE")
-                or row.get("strike_price") is None or type(row.get("lot_size")) is not int):
-            raise ValueError("expired option identity mismatch")
-        weekly = row.get("weekly")
-        if weekly is not None and type(weekly) is not bool:
-            raise ValueError("invalid expired option frequency")
-        identity = archive.exact_option_identity(key, code, expiry.isoformat(), row["strike_price"],
-                    row["instrument_type"], weekly,
-                    row["lot_size"], row.get("trading_symbol"))
+        identity = option_identity(code, expiry, key, matches[0])
         ok, rows = upstox.fetch_option_1m(key, day, day, request=query)
         if not ok:
             raise ValueError("exact expired option candles unavailable")
