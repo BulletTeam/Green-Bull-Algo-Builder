@@ -1,11 +1,14 @@
 from datetime import date
 from decimal import Decimal
 from unittest import TestCase
+from unittest.mock import patch
+import subprocess
+import sys
 from uuid import UUID
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from rehearse_private_upstox_dump import LAYOUT, parse, disk_keys
+from rehearse_private_upstox_dump import LAYOUT, parse, disk_keys, staged
 
 M="upstox_equity_daily"
 KEY="00000000-0000-0000-0000-000000000001"
@@ -60,3 +63,25 @@ class ReplayParserTest(TestCase):
         with TemporaryDirectory() as path:
             with disk_keys(Path(path)) as remember:
                 self.assertEqual(sum(1 for _ in parse(lines(),{M},remember=remember,max_rows=count)),count)
+
+    def test_pg_restore_data_pass_explicit_stdout_and_pg18_guards(self):
+        real_popen=subprocess.Popen
+        calls=[]
+        def launch(argv, **options):
+            calls.append(argv[:])
+            if "--list" in argv:
+                payload=b"7000; 0 1000 TABLE DATA gb_private upstox_equity_daily owner\n"
+            else:
+                payload=(b"\\restrict randomGuard123\n"+b"".join(fixture())
+                         +b"\\unrestrict randomGuard123\n")
+            return real_popen([sys.executable,"-c","import sys; sys.stdout.buffer.write("+repr(payload)+")"],**options)
+        with TemporaryDirectory() as path:
+            dump=Path(path)/"fixture.dump"
+            dump.touch(mode=0o600)
+            dump.write_bytes(b"PGDMP")
+            with patch("rehearse_private_upstox_dump.subprocess.Popen",side_effect=launch):
+                with staged(dump) as rows:
+                    self.assertEqual([t for t,_ in rows],[M])
+        self.assertEqual(calls[0][:-1],["pg_restore","--list"])
+        self.assertEqual(calls[1][:-1],
+                         ["pg_restore","--data-only","--no-owner","--no-privileges","--file=-"])
