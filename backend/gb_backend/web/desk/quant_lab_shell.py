@@ -13,6 +13,7 @@ import json
 from ..desk_chart_view import CHART_CSS, CHART_JS, RESEARCH_CLOSE_CHART_JS
 from ..desk_gb_ai import AI_CSS, GB_POPUP_PREVIEW_HTML
 from .chart_divergence import JS as DIVERGENCE_JS
+from .quant_terminal_theme import CSS as QUANT_TERMINAL_CSS
 from .client import NOTICE_LINE_JS, PORTFOLIO_JS, STRATEGY_LIBRARY_JS
 from .markup import (
     DESK_AUTH_HTML, GB_POPUP_SETTINGS_FIELDS, PORTFOLIO_HEADER, PORTFOLIO_MANUAL, STRATEGY_LIBRARY_HTML,
@@ -2530,7 +2531,7 @@ html:has(#drawer[open]){overflow:hidden}
         '<p id="quantResultsStatus" role="status"></p><div id="quantResultsReport"></div></section>',1)
     template=template.replace("<title>Green Bull Algo Builder</title>",
                               "<title>Green Bull The Quant Analysis Lab</title>",1)
-    template=template.replace("@@CSS@@",css,1).replace("@@JS@@",js,1)
+    template=template.replace("@@CSS@@",css+QUANT_TERMINAL_CSS,1).replace("@@JS@@",js,1)
     script_body=template.split("<script>",1)[1].split("</script>",1)[0]
     policy=("default-src 'none'; script-src "+_hash(script_body)+"; style-src 'unsafe-inline'; "
             "img-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
