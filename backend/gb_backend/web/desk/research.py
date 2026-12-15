@@ -12,12 +12,24 @@ SCAN_HTML = """
 DETAIL_HTML = """<dialog id="labDetail"><h3 id="labDetailTitle">Movement calculation</h3><div id="labDetailBody"></div><button id="labDetailClose" type="button">Close calculation</button></dialog>"""
 
 INSTRUMENT_ANALYSIS_HTML = """
-<form id="labForm"><label>Exchange<select id="labExchange"><option>NSE</option><option>BSE</option><option value="INDEX">Index-minute archive</option></select></label>
+<form id="labForm" class="instrument-research-controls"><label>Exchange<select id="labExchange"><option>NSE</option><option>BSE</option><option value="INDEX">Index-minute archive</option></select></label>
 <label>Catalog symbol<input id="labSymbol" required maxlength="40" autocapitalize="characters"></label>
 <label>Timeframe<select id="labTimeframe"><option value="daily">1D</option><option value="weekly">1W</option><option value="monthly">1M</option></select></label>
 <label>Observations<select id="labWindow"><option>20</option><option>60</option><option selected>120</option></select></label>
 <button>Run research</button></form><p id="labIndexHint" hidden>Index archive keys: N50, BN, FIN, SEN. The window covers calendar days ending at the last stored session.</p><p id="labStatus" role="status"></p>
-<div id="labChart"></div><output id="labCursor"></output><section id="labXray" aria-label="Market X-Ray" hidden></section><div id="labPanels"></div>
+
+<div class="instrument-research-terminal">
+ <section class="instrument-research-price" aria-label="Stored price chart">
+  <div id="labChart"></div><output id="labCursor"></output>
+  <section id="labXray" aria-label="Market X-Ray" hidden></section>
+ </section>
+ <aside class="instrument-research-aside" aria-label="Research evidence">
+  <!-- Quant Lab AI evidence slot -->
+  <section class="instrument-research-tech" aria-label="Technical and research metrics">
+   <h3>Technical &amp; research metrics</h3><div id="labPanels"></div>
+  </section>
+ </aside>
+</div>
 <section id="labEvidence" hidden class="research-card"><h3>Market Evidence Workbench</h3><p id="labEvidenceStatus" role="status"></p><div id="labEvidenceViews"></div><button id="labSave" type="button" disabled>Save exact research snapshot</button><button id="labExport" type="button" disabled>Export saved report (JSON)</button></section>
 <section class="research-card"><h3>Instrument relationships</h3><p>Exact matched daily return intervals; no filled gaps, no causal inference.</p><form id="labCompareForm"><label>Left exchange<select id="labLeftExchange"><option>NSE</option><option>BSE</option></select></label><label>Left symbol<input id="labLeft" required maxlength="40"></label><label>Right exchange<select id="labRightExchange"><option>NSE</option><option>BSE</option></select></label><label>Right symbol<input id="labRight" required maxlength="40"></label><button>Compare observed returns</button></form><p id="labCompareStatus" role="status"></p><div id="labCompareResults"></div></section>
 <section class="research-card"><h3>Private Research Library</h3><p>Immutable server-computed snapshots · private to your account · up to 100 reports.</p><button id="labLibraryRefresh" type="button">Refresh research library</button><p id="labLibraryStatus" role="status"></p><div id="labLibrary"></div><h4>Explicit research sharing</h4><p>Recipient-bound read-only snapshots expire within 24 hours. Share only data you are permitted to redistribute; revocation prevents future access, not copies already viewed.</p><button id="labSharesRefresh" type="button">Refresh research shares</button><p id="labSharesStatus" role="status"></p><div id="labShares"></div></section>
@@ -42,6 +54,25 @@ CSS = SCAN_CSS + """
 #labPanels details{padding:10px;margin:0;min-width:0;overflow-wrap:anywhere}#labPanels summary{cursor:pointer;font-weight:600}
 #labPanels .evidence-scroll{overflow:auto;max-height:22rem}#labPanels table{font-variant-numeric:tabular-nums}
 #labPanels th,#labPanels td{padding:5px;text-align:left}#labChart svg{display:block;width:100%;max-height:16rem}#labChart .gb-chart-plot svg{max-height:none}
+
+#t-quant-analysis .instrument-research-terminal{display:grid;min-width:0;grid-template-columns:minmax(0,1fr);gap:12px;align-items:start}
+#t-quant-analysis .instrument-research-aside{min-width:0;display:grid;gap:10px}
+#t-quant-analysis :is(.instrument-research-price,.instrument-research-ai,.instrument-research-tech){min-width:0;padding:8px;border:1px solid #294235;border-radius:6px;background:#0b1612}
+#t-quant-analysis :is(.instrument-research-ai,.instrument-research-tech)>h3{margin:.2rem 0 .5rem}
+#t-quant-analysis .instrument-research-controls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin-bottom:8px}
+#t-quant-analysis .instrument-research-controls>button{grid-column:1/-1}
+#t-quant-analysis #labPanels{display:grid;grid-template-columns:minmax(0,1fr);gap:6px}
+#t-quant-analysis #quantPopupEvidence{margin:.35rem 0;padding:.45rem}
+#t-quant-analysis #quantPopupEvidence[hidden]{display:none}
+#t-quant-analysis #labChart .gb-chart-plot{min-height:250px;min-width:0}
+#t-quant-analysis #labCursor{overflow-wrap:anywhere;margin:.4rem 0 0}
+#t-quant-analysis #labXray:not([hidden]){margin-top:.65rem}
+@media (min-width:1000px){
+ #t-quant-analysis .instrument-research-terminal{grid-template-columns:minmax(0, 2.35fr) minmax(18rem, 1fr)}
+ #t-quant-analysis .instrument-research-controls{grid-template-columns:minmax(7rem,1fr) minmax(11rem,1.7fr) minmax(5rem,.65fr) minmax(6rem,.8fr) auto}
+ #t-quant-analysis .instrument-research-controls>button{grid-column:auto}
+ #t-quant-analysis #labChart .gb-chart-plot{min-height:360px}
+}
 #labCursor{display:block;margin-bottom:10px}#labStatus{overflow-wrap:anywhere}#labEvidenceViews,#labCompareResults,#labLibrary{min-width:0;overflow-wrap:anywhere}#labCompareForm{display:flex;flex-wrap:wrap;gap:8px;align-items:end}#labCompareForm label{flex:1 1 7rem;min-width:0}#labCompareForm input,#labCompareForm select{width:100%;box-sizing:border-box}#labEvidenceViews .evidence-scroll,#labCompareResults .evidence-scroll{overflow:auto;max-height:18rem}
 """
 
@@ -524,8 +555,33 @@ function renderDistributionEvidence(host,d){
 }
 function renderChartXray(r){
  const host=$('labXray'),rows=r.advanced_evidence?.xray||[];
+ const useCandles=$('labChart').closest('#t-quant-analysis')&&Array.isArray(r.bars)&&r.bars.length>0;
+ const chart=(inspect)=>{
+  if(!useCandles)return researchChart(r.bars,$('labChart'),$('labCursor'),r.timeframe,inspect);
+  const root=$('labChart'),plot=node('div',''),byTime=new Map();
+  root.replaceChildren(plot);
+  for(const [i,b] of r.bars.entries()){
+   const t=deskIsoDay(r.timeframe==='daily'?b.day:b.period_start);
+   if(t!==null)byTime.set(t,[b,i]);
+  }
+  const select=(b,i)=>{
+   $('labCursor').textContent=(b.day??b.period_start)+' · O '+b.open+' H '+b.high+' L '+b.low+' C '+b.close+
+      ' · Volume '+(b.volume??'Unavailable');
+   inspect?.(b,i);
+  };
+  labStoredRenderer=new DeskCandleChart(plot,{onCursor:t=>{const row=byTime.get(t);if(row)select(...row);}});
+  labStoredRenderer.updateStored(r,r.timeframe);
+  if(!labStoredRenderer.bars.length){
+   labStoredRenderer.dispose();labStoredRenderer=null;
+   return researchChart(r.bars,root,$('labCursor'),r.timeframe,inspect);
+  }
+  return i=>{const b=r.bars[i];if(!b)return;select(b,i);
+   const t=deskIsoDay(r.timeframe==='daily'?b.day:b.period_start);
+   if(t!==null)labStoredRenderer?.setLinkedCursor(t);
+  };
+ };
  host.replaceChildren();host.hidden=!rows.length;
- if(!rows.length){researchChart(r.bars,$('labChart'),$('labCursor'),r.timeframe);return;}
+ if(!rows.length){chart(null);return;}
  const pick=node('select',''),label=node('label','Inspect observation');pick.setAttribute('aria-label','X-Ray observation');
  for(const [i,row] of rows.entries())pick.append(new Option(row.day,String(i)));
  label.append(pick);const detail=node('div','');detail.setAttribute('aria-live','polite');
@@ -539,7 +595,7 @@ function renderChartXray(r){
   if(x.movement)for(const component of x.movement.components)detail.append(scanButton(component.name+': '+component.contribution_pp+' pp',()=>movementDetail(x.movement,component)));
   else detail.append(node('p','No prior observation available for movement decomposition.'));
  };
- const select=researchChart(r.bars,$('labChart'),$('labCursor'),r.timeframe,inspect);pick.onchange=()=>select?.(Number(pick.value));
+ const select=chart(inspect);pick.onchange=()=>select?.(Number(pick.value));
 }
 function renderLab(r){
  if(r.timeframe==='intraday'){
@@ -600,6 +656,7 @@ function renderLab(r){
   ['Prior support',t.prior20_low],['Prior resistance',t.prior20_high],['Closing breakout',t.breakout],
   ['5-observation momentum (%)',t.change_5_observations_pct],['SMA 20',t.sma20],['SMA 50',t.sma50],['RSI 14',t.rsi14],
   ['Log trend slope (% per observation)',t.trend90_log_slope_pct],['Log trend R²',t.trend90_r2]]);
+ if($('labChart').closest('#t-quant-analysis'))trend.open=true;
  renderTrendGenesis(trend,r.trend_genesis);
  const financial=labPanel('Fundamental & Financial','Latest stored value for each metric and reporting frequency. Period end, acquisition and publication can differ. Provider-native statement units are shown only when known.');
  if(!r.financial.length)financial.append(node('p','No stored financial or ownership facts for this instrument.'));

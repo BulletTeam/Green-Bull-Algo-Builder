@@ -108,7 +108,16 @@ gbChatPage='res';quickBacktest.onclick();assert.equal(scrolled,1);
 
     def test_reuses_distinct_existing_research_views_without_provider_fetch(self):
         doc,_=quant_lab_preview_document()
-        self.assertIn(INSTRUMENT_ANALYSIS_HTML,doc)
+        slot="<!-- Quant Lab AI evidence slot -->"
+        self.assertEqual(INSTRUMENT_ANALYSIS_HTML.count(slot),1)
+        before,after=INSTRUMENT_ANALYSIS_HTML.split(slot)
+        self.assertNotIn(slot,doc)
+        self.assertIn(before,doc)
+        self.assertIn(after,doc)
+        bridge=doc.split(before,1)[1].split(after,1)[0]
+        for key in ("quantResearchAskAi","quantPopupEvidence"):
+            self.assertEqual(bridge.count(f'id="{key}"'),1,key)
+            self.assertEqual(doc.count(f'id="{key}"'),1,key)
         self.assertIn(WORKSPACE_HTML,doc)
         for key in ("t-quant-labs","t-quant-analysis","labDetail","labForm","dockCanvas"):
             self.assertEqual(doc.count(f'id="{key}"'),1,key)
@@ -306,6 +315,60 @@ assert.throws(()=>planLibraryLegCopy(current,bad),/quantity/);
         self.assertIn("api('/api/workspace/routing',{...body,data_mode:'own',revision:rev}",doc)
         self.assertNotIn("/api/workspace/brokers/profile",doc)
 
+    @unittest.skipUnless(shutil.which("node"), "Node required for archive console receipts")
+    def test_archive_console_keeps_sources_and_missing_states_separate(self):
+        from gb_backend.web.desk.quant_lab_shell import ACCOUNT_JS
+        fragment=ACCOUNT_JS.split(" const indexNames=",1)[1].split(" for(const key of Object.keys(archiveGroups))$('quantData-'+key).onclick",1)[0]
+        script=r"""
+const assert=require('node:assert/strict');
+const h=(tag,attrs,...children)=>({tag,attrs,children});
+const grid={replaceChildren(value){this.table=value;}}, dateNote={};
+const intakeStatus={append(child){this.last=child;}};
+"""+"const indexNames="+fragment+r"""
+const base={first_day:'2026-11-15',last_checked_day:'2026-12-15',live:false,coverage_verified:false};
+const absent={last_day:null,state:'not_observed_in_window'};
+const stored=last_day=>({last_day,state:'observed'});
+const shared={...base,execution_eligible:false,items:[...archiveKeys[0]].map(key=>({key,
+ ...(key==='spot_bn'?stored('2026-12-10'):key==='options'?stored('2026-12-08'):
+    key==='stock_minute'?{last_day:null,state:'timeout'}:absent)}))};
+const own={...base,source:'owner_private_upstox',state:'observations',items:[...archiveKeys[1]].map(k=>{
+ const [instrument,kind]=k.split(':');
+ return {instrument:instrument==='null'?null:instrument,kind,
+  ...(k==='BN:spot'?stored('2026-12-14'):absent)};
+})};
+archiveSources=[readArchiveDates(shared,false),readArchiveDates(own,true)];
+assert.equal(archiveCell(0,'spot_bn').children[0].attrs.datetime,'2026-12-10');
+assert.equal(archiveCell(1,'BN:spot').children[0].attrs.datetime,'2026-12-14');
+assert.equal(archiveCell(0,'stock_minute').attrs['data-date-state'],'timeout');
+assert.equal(archiveCell(1,'BN:expired_option').attrs['data-date-state'],'not_observed_in_window');
+assert.equal(archiveCell(0,null).attrs['data-date-state'],'not_reported');
+archiveGroup='options';drawArchiveConsole();
+assert.equal(grid.table.attrs['aria-label'],'Expired option premium');
+assert.match(dateNote.textContent,/2026-11-15 to 2026-12-15/);
+assert.equal(readArchiveDates({...own,state:'account_unselected',items:[]},true).state,'account_unselected');
+assert.throws(()=>readArchiveDates({...own,coverage_verified:true},true));
+assert.throws(()=>readArchiveDates({...own,items:[own.items[0],...own.items.slice(0,-1)]},true));
+assert.throws(()=>readArchiveDates({...own,items:own.items.map((x,i)=>i===0?{...x,...stored('2026-11-14')}:x)},true));
+assert.throws(()=>readArchiveDates({...own,items:own.items.map((x,i)=>i===0?{...x,...stored('2026-11-31')}:x)},true));
+showIntake({state:'upstox_token_expired',last_success_at:'2026-12-15T09:00:00+00:00'});
+assert.equal(intakeStatus.textContent,'Token expired');
+assert.equal(intakeStatus.last.children[1].children[0].includes('14:30 IST'),true);
+assert.throws(()=>showIntake({state:'stored',last_success_at:'2026-12-15T09:00:00'}));
+"""
+        out=subprocess.run(["node"],input=script,text=True,capture_output=True,timeout=15)
+        self.assertEqual(out.returncode,0,out.stderr)
+
+    def test_instrument_research_terminal_preserves_chart_first_and_single_gb_ai(self):
+        doc,_=quant_lab_preview_document()
+        section=doc.split('id="t-quant-analysis"',1)[1].split('id="labCompareForm"',1)[0]
+        for part in ("labChart","quantResearchAskAi","quantPopupEvidence","labPanels"):
+            self.assertEqual(section.count('id="'+part+'"'),1)
+        self.assertLess(section.index('id="labChart"'),section.index('id="quantResearchAskAi"'))
+        self.assertLess(section.index('id="quantResearchAskAi"'),section.index('id="labPanels"'))
+        self.assertIn("minmax(0, 2.35fr) minmax(18rem, 1fr)",doc)
+        self.assertIn("labStoredRenderer.updateStored(r,r.timeframe)",doc)
+        self.assertIn("$('quantResearchAskAi').onclick=()=>$('gbLauncher').click()",doc)
+
     def test_health_uses_own_saved_outcomes_without_claiming_prediction_accuracy(self):
         doc,_=quant_lab_preview_document()
         self.assertEqual(doc.count('id="quantAdminScore"'),1)
@@ -368,6 +431,26 @@ for(const sample of [
  {...fixture,spot:fixture.spot.map(b=>({...b,live:true}))},
  {...fixture,spot:fixture.spot.map(b=>({...b,state:'unavailable'}))}
 ])assert.throws(()=>quantHomeSnapshot(sample));
+"""
+        run=subprocess.run(["node"],input=script,text=True,capture_output=True,timeout=15)
+        self.assertEqual(run.returncode,0,run.stderr)
+
+    @unittest.skipUnless(shutil.which("node"),"Node required for Market Overview contract")
+    def test_market_overview_draws_only_contiguous_archived_closes_and_real_breadth(self):
+        script=HOME_JS+r"""
+const assert=require('node:assert/strict');
+const at=(m,close='120')=>({at:'2026-12-14T09:'+m+':00+05:30',close});
+const spot=Object.keys(GB_HOME_INDEX_NAMES).map(instrument=>({instrument,source:'upstox_spot',
+ live:false,coverage_verified:false,state:'stored',last_observation:at('19'),
+ recent_observations:[at('15'),at('18'),at('19','120')]}));
+const breadth={state:'observed_sample',day:'2026-12-14',prior:'2026-12-11',
+ catalog_count:4,matched:3,missing:1,advancing:2,declining:1,unchanged:0};
+const r={live:false,execution_eligible:false,snapshot_atomic:false,spot,breadth};
+assert.deepEqual(quantHomeMarketReceipt(r,'N50').trace,[at('18'),at('19')]);
+assert.equal(quantHomeMarketReceipt(r,'BN').breadth.missing,1);
+for(const bad of [{...r,live:true},{...r,breadth:{...breadth,unchanged:2}},
+ {...r,spot:spot.map(x=>({...x,last_observation:at('20')}))}])
+ assert.throws(()=>quantHomeMarketReceipt(bad,'N50'));
 """
         run=subprocess.run(["node"],input=script,text=True,capture_output=True,timeout=15)
         self.assertEqual(run.returncode,0,run.stderr)
