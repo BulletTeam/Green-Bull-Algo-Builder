@@ -1828,6 +1828,7 @@ const quantPopup=(()=>{
  preview.onclick=()=>{if(!selected)return;actions.hidden=!actions.hidden;preview.setAttribute('aria-expanded',String(!actions.hidden));};
  $('gbAlertIgnore').onclick=ignore;
  $('gbAlertChat').onclick=()=>$('gbLauncher').click();
+ $('quantResearchAskAi').onclick=()=>$('gbLauncher').click();
  $('gbAlertSee').onclick=()=>{
   render();const item=selected;if(!item)return;
   ignore();
@@ -2432,8 +2433,12 @@ html:has(#drawer[open]){overflow:hidden}
         WORKSPACE_HTML+'</section>'
         '<section id="t-quant-analysis" aria-label="Instrument AI Analysis" hidden>'
         '<h2>Instrument AI Analysis</h2><p>Stored research evidence, not live signals or forecast accuracy.</p>'+
-        '<article id="quantPopupEvidence" class="card" tabindex="-1" hidden></article>'+
-        INSTRUMENT_ANALYSIS_HTML+'</section>'+DETAIL_HTML+marker,1)
+        INSTRUMENT_ANALYSIS_HTML.replace('<!-- Quant Lab AI evidence slot -->',
+            '<section class="instrument-research-ai" aria-label="GB AI evidence">'
+            '<h3>GB AI</h3><p>Ask about this instrument. Saved chart alerts appear here when opened.</p>'
+            '<button class="btn" id="quantResearchAskAi" type="button">Open GB AI chat</button>'
+            '<article id="quantPopupEvidence" tabindex="-1" hidden></article></section>',1)+
+        '</section>'+DETAIL_HTML+marker,1)
     native_build='<section id="t-build" hidden></section>'
     native_library='<section id="t-pre" hidden></section>'
     if template.count(native_library)!=1:
