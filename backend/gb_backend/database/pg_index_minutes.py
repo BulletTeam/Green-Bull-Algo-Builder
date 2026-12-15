@@ -60,6 +60,30 @@ def report(plan):
     return {"sha256":digest,"source":plan["source"],"instrument":plan["instrument"],"first":plan["first"],"last":plan["last"],
             "observations":len(plan["rows"]),"live":False,"provider_verified":False,"calendar_verified":False}
 
+def _reviewed_provider_rows(c,plan):
+    """Select only genuine provider bars inside an exact reviewed cash session."""
+    from .market_inspector import INDEX_SEGMENTS,calendar_rows
+    from ..market_data.chart_sessions import reviewed_calendar_day
+
+    segment=INDEX_SEGMENTS[plan["instrument"]]
+    calendar=calendar_rows(c,plan["first"],plan["last"])
+    accepted=[];sessions={};unknown=outside=0
+    for row in plan["rows"]:
+        day_number,minute=divmod(row["minute"],1440)
+        day=(EPOCH+dt.timedelta(days=day_number)).isoformat()
+        if day not in sessions:
+            sessions[day]=reviewed_calendar_day(calendar,segment,day)
+        reviewed=sessions[day]
+        if reviewed["status"]=="unknown":
+            unknown+=1
+        elif reviewed["status"]=="open" and any(a<=minute<b for a,b in reviewed["spans"]):
+            accepted.append(row)
+        else:
+            outside+=1
+    evidence={day:sessions[day]["evidence_digest"] for day in sorted(sessions)}
+    return accepted,evidence,unknown,outside
+
+
 def apply_plan(pool,plan,expected,*,check=lambda:None):
     info=report(plan)
     if pool.service!="ingest" or info["sha256"]!=expected:raise ValueError("Invalid ingest scope or confirmation")
@@ -81,12 +105,24 @@ def apply_plan(pool,plan,expected,*,check=lambda:None):
     check()
     with pool.transaction() as c:
         c.execute(text("SELECT pg_advisory_xact_lock(573418684)"))
-        if c.execute(text("SELECT 1 FROM gb_market.import_batches WHERE digest=:d"),{"d":expected}).scalar():
+        rows=plan["rows"];publish_digest=expected
+        if plan["source"]==UPSTOX_SOURCE:
+            rows,evidence,unknown,outside=_reviewed_provider_rows(c,plan)
+            # Do not mistake an old unfiltered import receipt for this exact
+            # accepted subset. Bind the receipt to raw evidence AND the calendar.
+            publish_digest=report(dict(plan,rows=rows,raw_digest=expected,reviewed_sessions=evidence))["sha256"]
+            info=dict(info,observations=len(rows),source_observations=len(plan["rows"]),
+                      outside_reviewed_session=outside,calendar_unknown=unknown,
+                      publish_sha256=publish_digest)
+            if not rows:
+                return dict(info,state="source_unavailable",
+                            error_code="calendar_unavailable" if unknown else "outside_reviewed_session")
+        if c.execute(text("SELECT 1 FROM gb_market.import_batches WHERE digest=:d"),{"d":publish_digest}).scalar():
             return dict(info,state="already_imported")
         # Insert and verify typed evidence in bounded sets. Conflicts never overwrite.
-        for i in range(0,len(plan["rows"]),500):
+        for i in range(0,len(rows),500):
             check()
-            batch=plan["rows"][i:i+500]
+            batch=rows[i:i+500]
             params={"p":json.dumps(batch),"inst":plan["instrument"],"source":plan["source"]}
             c.execute(text("""INSERT INTO gb_market.index_minute_bars(instrument,source,minute,open,high,low,close,volume)
               SELECT :inst,:source,b.minute,b.open,b.high,b.low,b.close,b.volume
@@ -100,7 +136,7 @@ def apply_plan(pool,plan,expected,*,check=lambda:None):
               AND d.volume IS NOT DISTINCT FROM b.volume"""),params).scalar_one()
             if count!=len(batch):raise ValueError("Conflicting minute evidence; import rolled back")
         c.execute(text("""INSERT INTO gb_market.import_batches(digest,kind,instrument_count,observation_count)
-                   VALUES(:d,'index_minute',1,:n)"""),{"d":expected,"n":len(plan["rows"])})
+                   VALUES(:d,'index_minute',1,:n)"""),{"d":publish_digest,"n":len(rows)})
     return dict(info,state="imported")
 
 
@@ -143,7 +179,9 @@ def spot_acquisition_state(pool,instrument,first,today):
     with pool.transaction() as c:
         ranges=c.execute(text("""SELECT DISTINCT scope->'request'->>'first' AS first,scope->'request'->>'last' AS last
             FROM gb_market.sync_run_receipts WHERE dataset='index_minute' AND scope->>'kind'='upstox_acquisition'
-            AND scope->>'instrument'=:i AND scope->>'repair'='false' AND state IN ('imported','already_imported','source_empty')
+            AND scope->>'instrument'=:i AND scope->>'repair'='false'
+            AND (state IN ('imported','already_imported','source_empty') OR
+                 (state='source_unavailable' AND error_code IN ('calendar_unavailable','outside_reviewed_session')))
             AND scope->'request'->>'last'>=:first AND scope->'request'->>'first'<:today ORDER BY first,last"""),
             dict(i=instrument,first=first.isoformat(),today=today.isoformat())).all()
         cursor=first

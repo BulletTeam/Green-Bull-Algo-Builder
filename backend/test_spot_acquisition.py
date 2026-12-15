@@ -1,5 +1,7 @@
 """Provider request semantics and central acquisition behavior, no network or broker orders."""
 import datetime as dt
+import json
+from contextlib import nullcontext
 import unittest
 from unittest.mock import Mock,patch
 import downloader
@@ -36,6 +38,82 @@ class SpotAcquisitionTests(unittest.TestCase):
                     [['2025-10-22T13:45:00+05:30',100,101,99,100,0]]):
             with self.assertRaises(ValueError):pg.provider_plan('N50',DAY,DAY,bad)
         self.assertEqual(inspector.validate_scope(dict(first=DAY,last=DAY,isins=[],indices=['N50'],index_source='upstox_spot'))['index_source'],'upstox_spot')
+
+    def test_writer_keeps_reviewed_grid_and_drops_cas_closed_and_unknown_bars(self):
+        from gb_backend.database.reference_plans import session_row
+
+        regular,unknown,closed,special=('2026-12-07','2026-12-08','2026-12-09','2026-12-10')
+        url="https://www.nseindia.com/market-data/holiday-calendar"
+        calendar={("NSE_EQ",day):session_row("NSE_EQ",day,state,url,[(*span,url) for span in spans])
+                  for day,state,spans in ((regular,"open",[("09:15","15:30")]),
+                                          (closed,"closed",[]),
+                                          (special,"open",[("18:15","18:17"),("18:25","18:27")]))}
+
+        def candle(day,minute):
+            return [f'{day}T{minute//60:02d}:{minute%60:02d}:00+05:30',100,101,99,100,0]
+
+        raw=[candle(regular,m) for m in range(555,940)]
+        raw.extend(candle(day,m) for day,m in ((unknown,555),(closed,555),(special,1094),
+                   (special,1095),(special,1096),(special,1097),(special,1105),(special,1106),(special,1107)))
+        plan=pg.provider_plan('BN',regular,special,raw)
+        conn=Mock()
+        inserted=[]
+        receipt={}
+        def execute(stmt,params=None):
+            sql=str(stmt)
+            result=Mock()
+            if 'INSERT INTO gb_market.index_minute_bars' in sql:inserted.extend(json.loads(params['p']))
+            elif 'SELECT count(*)' in sql:result.scalar_one.return_value=len(json.loads(params['p']))
+            elif 'SELECT 1 FROM gb_market.import_batches' in sql:result.scalar.return_value=None
+            elif 'INSERT INTO gb_market.import_batches' in sql:receipt.update(params)
+            return result
+        conn.execute.side_effect=execute
+        pool=Mock(service='ingest')
+        pool.transaction.return_value=nullcontext(conn)
+        digest=pg.report(plan)['sha256']
+        with patch.object(inspector,'calendar_rows',return_value=calendar) as reviewed:
+            out=pg.apply_plan(pool,plan,digest)
+        reviewed.assert_called_once_with(conn,regular,special)
+        self.assertEqual((out['state'],out['observations'],out['calendar_unknown'],out['outside_reviewed_session']),
+                         ('imported',379,1,14))
+        self.assertEqual([x['minute']%1440 for x in inserted],list(range(555,930))+[1095,1096,1105,1106])
+        self.assertEqual(receipt,{'d':out['publish_sha256'],'n':379})
+        self.assertNotEqual(receipt['d'],digest)
+        self.assertEqual(len(plan["rows"]),394)
+        self.assertFalse(out['calendar_verified'])
+
+    def test_writer_unknown_and_corrupt_evidence_never_insert(self):
+        from gb_backend.database.reference_plans import session_row
+        conn=Mock()
+        pool=Mock(service='ingest')
+        pool.transaction.return_value=nullcontext(conn)
+        plan=pg.provider_plan('BN',DAY,DAY,[[DAY+'T13:45:00+05:30',100,101,99,100,0]])
+        digest=pg.report(plan)['sha256']
+        with patch.object(inspector,'calendar_rows',return_value={}):
+            out=pg.apply_plan(pool,plan,digest)
+        self.assertEqual((out['state'],out['error_code'],out['observations']),
+                         ('source_unavailable','calendar_unavailable',0))
+        self.assertEqual(conn.execute.call_count,1)  # transaction lock, not a write
+        conn.reset_mock()
+        url='https://www.nseindia.com/market-data/holiday-calendar'
+        row=session_row('NSE_EQ',DAY,'open',url,[('13:45','14:45',url)])
+        row['evidence_digest']='broken'
+        with patch.object(inspector,'calendar_rows',return_value={('NSE_EQ',DAY):row}):
+            with self.assertRaisesRegex(ValueError,'calendar evidence mismatch'):
+                pg.apply_plan(pool,plan,digest)
+        self.assertEqual(conn.execute.call_count,1)
+
+    def test_downloader_receipt_counts_only_persisted_bars_and_preserves_rejection(self):
+        pool=Mock();fetch=Mock(return_value=[[DAY+'T13:45:00+05:30',100,101,99,100,0]])
+        with (patch.object(pg,'spot_acquisition_state',return_value=dict(last=None,repair=None)),
+              patch.object(pg,'record_spot_attempt') as record,
+              patch.object(pg,'apply_plan',return_value=dict(state='source_unavailable',observations=0,
+                  error_code='calendar_unavailable'))):
+            out=downloader.acquire_spot('BN',pool=pool,first=DAY,max_windows=1,fetch=fetch,guard=lambda:None)
+        self.assertEqual(out['observations'],0)
+        self.assertEqual(record.call_args.args[6:8],('source_unavailable',0))
+        self.assertEqual(len(record.call_args.args[8]),64)
+        self.assertEqual(record.call_args.args[9],'calendar_unavailable')
 
     def test_failed_window_does_not_advance_and_pause_records_stop(self):
         pool=Mock();fetch=Mock(side_effect=upstox.SpotFetchError('provider failure'))
