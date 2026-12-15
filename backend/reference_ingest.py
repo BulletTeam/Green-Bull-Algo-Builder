@@ -250,19 +250,28 @@ def main(argv=None):
     p.add_argument('--isin',action='append',help='events: exact equity ISIN, repeat up to 25 times')
     p.add_argument('--from',dest='first',help='financial: first reporting period day')
     p.add_argument('--to',dest='last',help='financial: last reporting period day')
-    p.add_argument('--expected-sha256',help='financial --central: the digest from a read-only preview')
+    p.add_argument('--expected-sha256',help='financial or NSE Bhavcopy --central: digest from preview')
     a=p.parse_args(argv)
     if a.nse_bhavcopy:
         if (a.command != 'calendar' or not a.file or not a.first or not a.last or
-                a.source or a.bundled_calendar or a.expected_sha256 or a.isin):
+                a.source or a.isin):
             p.error('calendar --nse-bhavcopy requires a reviewed timing --file and --from/--to')
-        from gb_backend.database.nse_archive_calendar import archive_calendar_plan
+        if a.central != bool(a.expected_sha256) or (
+                a.expected_sha256 and not re.fullmatch(r'[0-9a-f]{64}', a.expected_sha256)):
+            p.error('calendar --nse-bhavcopy --central requires the preview --expected-sha256')
+        from gb_backend.database.nse_archive_calendar import archive_calendar_plan, calendar_apply_digest
         from gb_backend.database.reference_plans import report
-        plan, outcomes = archive_calendar_plan(read_file(a.file), a.first, a.last)
+        bundled = Path(__file__).resolve().parent/'reference_data/nse_reviewed_sessions.csv'
+        plan, outcomes = archive_calendar_plan(
+            read_file(a.file), a.first, a.last,
+            **({'exact_raw': read_file(bundled)} if a.bundled_calendar else {}))
+        apply_digest = calendar_apply_digest(plan)
+        if a.central and a.expected_sha256 != apply_digest:
+            p.error('NSE calendar evidence changed or confirmation mismatch')
         evidence = [dict(segment=row['segment'], trade_day=row['trade_day'],
                          source_url=row['source_url'], source_review=row['source_review'],
                          **row['archive_review']) for row in plan['observations']]
-        preview = dict(report(plan), days=outcomes, evidence=evidence,
+        preview = dict(report(plan), apply_sha256=apply_digest, days=outcomes, evidence=evidence,
                        state='planned' if evidence else 'unavailable')
         if not a.central or not evidence:
             print(json.dumps(preview, sort_keys=True))
@@ -296,7 +305,7 @@ def main(argv=None):
         p.error('--isin requires events or financial')
     if a.central and a.command not in ('calendar','events','financial'):
         p.error('central source loader requires calendar, events or financial')
-    if a.bundled_calendar:
+    if a.bundled_calendar and not a.nse_bhavcopy:
         if a.command!='calendar' or a.file or a.source:p.error('bundled calendar is an explicit calendar-only import')
         a.file=Path(__file__).resolve().parent/'reference_data/nse_reviewed_sessions.csv'
     if a.file is None:p.error('--file or --bundled-calendar required')
