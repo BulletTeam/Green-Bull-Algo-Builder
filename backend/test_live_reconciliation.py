@@ -699,9 +699,17 @@ class SavedLiveLaunchTests(unittest.TestCase):
             selected=stack.enter_context(patch.object(live_dispatch,"active_execution_adapter",
                 side_effect=Denied("live_provider_not_certified")))
             register=stack.enter_context(patch.object(live_reconciliation,"register_saved_live_supervisor"))
-            stack.enter_context(patch("gb_backend.strategy.pg_paper_start.selected_template",return_value={"strategy_id":strategy}))
-            stack.enter_context(patch.object(trading,"q",return_value=SimpleNamespace(
+            template=stack.enter_context(patch("gb_backend.strategy.pg_paper_start.selected_template",
+                return_value={"strategy_id":strategy,"settings":{"ind":{}}}))
+            policy_read=stack.enter_context(patch.object(trading,"q",return_value=SimpleNamespace(
                 mappings=lambda:SimpleNamespace(first=lambda:policy))))
+            template.return_value["settings"]["ind"]["instances"]=[{"id":"fixture"}]
+            with self.assertRaisesRegex(Denied,"indicator_instances_live_review_unavailable"):
+                auth.start_live_template("fixture",request)
+            policy_read.assert_not_called()
+            selected.assert_not_called()
+            register.assert_not_called()
+            template.return_value["settings"]["ind"].clear()
             with self.assertRaisesRegex(Denied,"live_provider_not_certified"):
                 auth.start_live_template("fixture",request)
             selected.assert_called_once_with(auth,owner,"kotak")
