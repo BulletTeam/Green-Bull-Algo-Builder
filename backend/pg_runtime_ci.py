@@ -1846,6 +1846,13 @@ def main():
             with pools["reader"].transaction() as c:c.execute(text("DELETE FROM gb_market.instruments"))
             raise AssertionError("Reader write accepted")
         except DBAPIError:pass
+        from test_private_upstox_archive import exercise_private_upstox_archive
+        archive_owner,archive_stranger=uuid.uuid4(),uuid.uuid4()
+        with pools["identity"].transaction() as c:
+            for uid,name in ((archive_owner,"upx_archive_owner"),(archive_stranger,"upx_archive_stranger")):
+                c.execute(text("INSERT INTO gb_identity.users(uid,username,password_hash,password_salt,password_iterations,role) VALUES(:u,:n,:h,:s,600000,'trader')"),
+                          dict(u=uid,n=name,h=bytes(32),s=bytes(32)))
+        exercise_private_upstox_archive(pools,archive_owner,archive_stranger)
         exercise_observed_orders(pools,u,v)
         from pg_workspace_ci import exercise_workspace
         exercise_workspace(pools,directory)
