@@ -27,7 +27,7 @@ PHASE_STATES = {
     "low_storage", "deadline", "paused", "busy", "finished", "ingested",
     "equity_auto_unavailable", "auto_equity_unavailable", "preview",
     "cycle_bounded", "completed_bounded_cycle", "spot_gap_loader_unavailable",
-    "spot_gap_fetch_incomplete", "cycle_already_running", "sweep_finished",
+    "spot_gap_fetch_incomplete", "spot_gap_repair_required", "cycle_already_running", "sweep_finished",
     "failed", "deadline_reached", "candidate_days_unavailable",
     "target_complete", "reconciliation_unavailable", "private_archive_unavailable",
     "already_running", "state_unavailable", "calendar_stale", "scheduler_unavailable",
@@ -71,6 +71,9 @@ def safe_receipt(raw, returncode):
             state = "phase_receipt_unrecognized"
         counts = {k:v for k,v in obj.items()
                   if k in COUNTS and type(v) is int and 0 <= v <= 1_000_000}
+        blockers=obj.get("repair_blockers")
+        if isinstance(blockers,list) and len(blockers)<=500 and all(isinstance(x,dict) for x in blockers):
+            counts["repair_blockers"]=len(blockers)
         return dict(state=state,exit_code=returncode,counts=counts)
     except (ValueError, RecursionError, UnicodeError):
         return {"state":"phase_receipt_invalid", "exit_code":returncode}
