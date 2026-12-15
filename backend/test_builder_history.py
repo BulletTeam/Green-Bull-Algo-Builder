@@ -157,6 +157,29 @@ class BuilderHistoryTests(unittest.TestCase):
         self.assertIsNone(receipt["scope"]["spot_source"])
         options.assert_not_called()
 
+    def test_missing_private_archive_never_touches_shared_candles(self):
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+        from unittest.mock import Mock,patch
+        from gb_backend.database.reference_plans import session_row
+        first=date.fromisoformat(FIRST)
+        url="https://www.nseindia.com/market-data/holiday-calendar"
+        calendar={(segment,FIRST):session_row(segment,FIRST,"open",url,[("09:15","15:30",url)])
+                  for segment in ("NSE_EQ","NSE_FNO")}
+        pool=SimpleNamespace(service="reader",transaction=lambda:nullcontext(Mock()))
+        body=dict(instrument="N50",first=FIRST,last=FIRST)
+        private=Mock(return_value=([],[],[]))
+        with patch("gb_backend.database.market_inspector.calendar_rows",return_value=calendar), \
+                patch.object(h,"_spot_rows") as spot,patch.object(h,"_option_rows") as options:
+            data,receipt=h._automatic_history(pool,body,first,first,TODAY,private_archive=private)
+        self.assertIsNone(data)
+        self.assertEqual(receipt["state"],"history_unavailable")
+        self.assertEqual({g["reason"] for g in receipt["gaps"]},
+                         {"missing_private_spot_archive","missing_private_option_archive"})
+        private.assert_called_once()
+        spot.assert_not_called()
+        options.assert_not_called()
+
     def test_today_requires_distinct_archive_publication_evidence(self):
         from types import SimpleNamespace
         from unittest.mock import Mock
