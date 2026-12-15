@@ -53,6 +53,20 @@ class SavedBacktestAuthorizationTests(unittest.TestCase):
             first="2026-11-26",last="2026-11-27",instrument="N50"))
         self.prove.assert_called_once_with(self.reader,self.saved)
 
+    def test_existing_archive_remains_an_explicit_separate_choice(self):
+        self.route.return_value=(uuid4(),7)
+        with patch.object(revision_review,"owned_revision",return_value=self.saved):
+            r=self.host.backtest_saved_strategy("owner-token",dict(self.identity,archive_source="existing_archive"),coverage_only=True)
+        self.assertEqual(r["archive_source"],"existing_archive")
+        self.prove.assert_called_once_with(self.reader,self.saved)
+
+    def test_legacy_daily_proof_does_not_mutate_contract_identity(self):
+        family="private_legacy_sqlite_paise"
+        a={"series_id":"one","metadata":{"selection":family,"source_slice_sha256":"0"*64},"metadata_digest":"a"}
+        b={"series_id":"one","metadata":{"selection":family,"source_slice_sha256":"1"*64},"metadata_digest":"b"}
+        self.assertEqual(private_upstox_backtest.stable_contract(a,family),private_upstox_backtest.stable_contract(b,family))
+        self.assertNotEqual(a["metadata"],b["metadata"])
+
     def test_private_selected_account_binds_proof_and_replay(self):
         account=uuid4()
         self.route.return_value=(account,7)
@@ -141,20 +155,20 @@ const id={strategy_id:'known',snapshot_hash:'f'.repeat(64),instrument:'BN'};
 function api(path,scope){
  requests.push({path,scope});
  if(path.endsWith('/saved')){
-  return Promise.resolve({...id,execution_eligible:false,live_orders_enabled:false,
+  return Promise.resolve({...id,archive_source:scope.archive_source,execution_eligible:false,live_orders_enabled:false,
     backtest_performed:false,result:null,dataset:{scope:{},gaps:[]}});
  }
  return new Promise(resolve=>waiting.push([resolve,scope]));
 }
 function proof(which,max){
  const [resolve,scope]=waiting[which];
- resolve({...id,archive_end:scope.archive_end,execution_eligible:false,live_orders_enabled:false,
+ resolve({...id,archive_end:scope.archive_end,archive_source:scope.archive_source,execution_eligible:false,live_orders_enabled:false,
   state:'verified',max_days:max,coverage_token:String(max).repeat(64),through_date:scope.archive_end??'2026-11-23'});
 }
 (async()=>{
  const row=node('div',''),panel=savedBacktestPanel(id,row);
  row.append(panel);panel.open=true;const form=panel.children[1];
- const cutoff=form.children[0].children[0], days=form.children[3].children[0], run=form.children[4];
+ const cutoff=form.children[1].children[0], archive=form.children[0].children[0], days=form.children[4].children[0], run=form.children[5];
  panel.ontoggle();
  cutoff.value='2022-01-10';cutoff.onchange();
  cutoff.value='2022-03-04';cutoff.onchange();
@@ -168,6 +182,10 @@ function proof(which,max){
  assert.equal(req.path,'/api/workspace/backtest/saved');
  assert.equal(req.scope.archive_end,'2022-03-04');
  assert.equal(req.scope.coverage_token,'5'.repeat(64));
+ assert.equal(req.scope.archive_source,'existing_archive');
+ archive.value='private_legacy';archive.onchange();
+ assert.equal(run.disabled,true);
+ assert.equal(requests.at(-1).scope.archive_source,'private_legacy');
  assert.equal(cutoff.disabled,false);
 })().catch(error=>{console.error(error);process.exitCode=1;});
 """
