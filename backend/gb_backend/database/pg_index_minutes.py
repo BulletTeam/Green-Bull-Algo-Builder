@@ -199,7 +199,7 @@ def spot_acquisition_state(pool,instrument,first,today):
                 AND r.finished_at>now()-interval '1 hour')
             AND EXISTS(SELECT 1 FROM jsonb_array_elements(s.spans) span
                 CROSS JOIN LATERAL generate_series((span->>0)::int,(span->>1)::int-1) m(minute)
-                WHERE NOT EXISTS(SELECT 1 FROM gb_market.index_minute_bars b WHERE b.instrument=:i
+                WHERE NOT EXISTS(SELECT 1 FROM gb_market.index_minute_canonical b WHERE b.instrument=:i
                     AND b.source=:source AND b.minute=(s.trade_day-DATE '1970-01-01')::bigint*1440+m.minute))
             ORDER BY s.trade_day LIMIT 1"""),dict(segment=INDEX_SEGMENTS[instrument],i=instrument,source=UPSTOX_SOURCE,
                 first=first,today=today,last=last)).scalar_one_or_none()
@@ -361,7 +361,7 @@ def research_minutes(pool, instrument, days, today, *, study_warmup=False):
         raise Denied('market_service_unavailable')
     with pool.transaction() as c:
         c.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-        end = c.execute(text("""SELECT max(minute) FROM gb_market.index_minute_bars
+        end = c.execute(text("""SELECT max(minute) FROM gb_market.index_minute_canonical
             WHERE instrument=:i AND source=:s AND minute<:cutoff"""),
             dict(i=instrument,s=SOURCE,cutoff=(today-EPOCH).days*1440)).scalar_one()
         last_day=(EPOCH+dt.timedelta(days=end//1440) if end is not None
@@ -369,7 +369,7 @@ def research_minutes(pool, instrument, days, today, *, study_warmup=False):
         first_day=last_day-dt.timedelta(days=days-1)
         rows=[]
         if end is not None:
-            rows=c.execute(text("""SELECT minute,open,high,low,close,volume FROM gb_market.index_minute_bars
+            rows=c.execute(text("""SELECT minute,open,high,low,close,volume FROM gb_market.index_minute_canonical
                 WHERE instrument=:i AND source=:s AND minute BETWEEN :first AND :last
                 ORDER BY minute LIMIT :cap"""),dict(i=instrument,s=SOURCE,
                 first=(first_day-EPOCH).days*1440,last=end,cap=days*1440)).mappings().all()
@@ -441,7 +441,7 @@ def research_calendar_periods(pool,instrument,timeframe,window,today):
                (array_agg(open ORDER BY minute))[1] AS open,max(high) AS high,min(low) AS low,
                (array_agg(close ORDER BY minute DESC))[1] AS close,
                CASE WHEN count(volume)=count(*) THEN sum(volume) END AS volume
-            FROM gb_market.index_minute_bars
+            FROM gb_market.index_minute_canonical
             WHERE instrument=:i AND source=:s AND minute>=:lo AND minute<:hi
             GROUP BY minute/1440 ORDER BY minute/1440"""),
             dict(i=instrument,s=SOURCE,lo=lo,hi=hi)).mappings().all()
@@ -503,7 +503,7 @@ def setup_scan_minutes(pool,instrument,start,end):
     cap=((end-start).days+1)*375
     with pool.transaction() as c:
         c.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-        rows=c.execute(text("""SELECT minute,open,high,low,close,volume FROM gb_market.index_minute_bars
+        rows=c.execute(text("""SELECT minute,open,high,low,close,volume FROM gb_market.index_minute_canonical
             WHERE instrument=:i AND source=:s AND minute>=:lo AND minute<:hi
             ORDER BY minute LIMIT :cap"""),dict(i=instrument,s=SOURCE,lo=lo,hi=hi,cap=cap+1)).mappings().all()
     if len(rows)>cap:raise ValueError("archive exceeds nominal minute bounds")

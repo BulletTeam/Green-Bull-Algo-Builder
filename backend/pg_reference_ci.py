@@ -813,3 +813,43 @@ def exercise_action_report_pages(pools,root):
     collected=first["observations"]+last["observations"]
     assert [tuple(r) for r in rows]==[(r["event_digest"],ACTIONS,r["raw_payload"]) for r in collected]
     print("REVIEWED ACTION PAGES PASS: provenance conflict rollback, exact keyset and immutable receipts",flush=True)
+
+
+def exercise_index_minute_review(pools, admin_args):
+    """Disposable PG: exact edition, evidence retention, transactional rejection."""
+    from sqlalchemy import URL, create_engine
+    from gb_backend.database.index_minute_review import apply, preview
+    from gb_backend.database.pg_index_minutes import EPOCH
+
+    day=dt.date(2025,10,21)
+    lo=(day-EPOCH).days*1440
+    count="""SELECT count(*) FROM gb_market.{} WHERE instrument='BN'
+        AND source='upstox_spot' AND minute>=:lo AND minute<:hi"""
+    bounds=dict(lo=lo,hi=lo+1440)
+    with pools["ingest"].transaction() as c:
+        # Simulate an old unfiltered writer; no provider or real account.
+        c.execute(text("""INSERT INTO gb_market.index_minute_bars
+            (instrument,source,minute,open,high,low,close,volume)
+            VALUES ('BN','upstox_spot',:m,100,101,99,100,NULL)"""),dict(m=lo+884+1))
+        assert c.execute(text(count.format("index_minute_canonical")),bounds).scalar_one()==61
+        assert c.execute(text("""SELECT has_table_privilege(current_user,
+            'gb_market.index_minute_review_exclusions','INSERT')""")).scalar_one() is False
+    engine=create_engine(URL.create("postgresql+psycopg",database="gb_market",
+        username=admin_args["user"],**{k:v for k,v in admin_args.items() if k!="user"}),hide_parameters=True)
+    try:
+        with engine.begin() as c:
+            plan=preview(c,"BN",day)
+            assert (plan["raw_count"],plan["canonical_count"],plan["excluded_count"])==(61,60,1)
+            try:apply(c,"BN",day,"0"*64)
+            except ValueError as exc:assert "approval mismatch" in str(exc)
+            else:raise AssertionError("bad approval accepted")
+            assert c.execute(text(count.format("index_minute_canonical")),bounds).scalar_one()==61
+            assert apply(c,"BN",day,plan["digest"])["state"]=="reviewed"
+            assert apply(c,"BN",day,plan["digest"])["state"]=="already_reviewed"
+            assert preview(c,"BN",day)==plan
+    finally:
+        engine.dispose()
+    with pools["reader"].transaction() as c:
+        assert c.execute(text(count.format("index_minute_bars")),bounds).scalar_one()==61
+        assert c.execute(text(count.format("index_minute_canonical")),bounds).scalar_one()==60
+    print("INDEX MINUTE REVIEW PASS: append-only receipt, exact idempotent projection and immutable raw archive",flush=True)

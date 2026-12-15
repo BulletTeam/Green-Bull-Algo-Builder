@@ -268,7 +268,7 @@ def _read_indices(c,scope,calendar):
     source=scope.get("index_source",SOURCE)
     lo=(iso_day(scope["first"])-EPOCH).days*1440
     hi=((iso_day(scope["last"])-EPOCH).days+1)*1440
-    rows=q(c,"""SELECT instrument,minute,volume FROM gb_market.index_minute_bars
+    rows=q(c,"""SELECT instrument,minute,volume FROM gb_market.index_minute_canonical
         WHERE instrument=ANY(:ids) AND source=:source AND minute>=:lo AND minute<:hi
         ORDER BY instrument,minute""",ids=indices,source=source,lo=lo,hi=hi).mappings().all()
     grouped={}

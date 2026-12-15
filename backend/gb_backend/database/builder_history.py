@@ -42,7 +42,7 @@ def quant_lab_spot_inventory(pool, *, now=None):
         # The primary key starts with instrument and source. Both scans are
         # bounded; no full-table aggregation or provider calls on sign-in.
         rows=q(c,"""SELECT u.instrument,
-           (SELECT minute FROM gb_market.index_minute_bars
+           (SELECT minute FROM gb_market.index_minute_canonical
             WHERE instrument=u.instrument AND source=:provider AND minute<:before
             ORDER BY minute LIMIT 1) AS first_minute,
            COALESCE(observed.samples,'[]'::jsonb) AS samples
@@ -50,7 +50,7 @@ def quant_lab_spot_inventory(pool, *, now=None):
           LEFT JOIN LATERAL (
             SELECT jsonb_agg(jsonb_build_object('minute',b.minute,'close',cast(b.close AS text))
                              ORDER BY b.minute) AS samples
-              FROM (SELECT minute,close FROM gb_market.index_minute_bars
+              FROM (SELECT minute,close FROM gb_market.index_minute_canonical
                 WHERE instrument=u.instrument AND source=:provider AND minute<:before
                 ORDER BY minute DESC LIMIT 24) b
           ) observed ON true
@@ -187,7 +187,7 @@ def _spot_rows(c,scope,first,last,*,reviewed_days=None):
         day_params["reviewed_day_numbers"]=sorted(days)
     cap=((last-first).days+1 if days is None else len(days))*375
     rows=q(c,f"""SELECT minute,open,high,low,close,volume
-        FROM gb_market.index_minute_bars WHERE instrument=:instrument AND source=:source
+        FROM gb_market.index_minute_canonical WHERE instrument=:instrument AND source=:source
         AND minute>=:lo AND minute<:hi{day_clause} ORDER BY minute LIMIT :cap""",
         instrument=scope["instrument"],source=scope["spot_source"],lo=lo,hi=hi,**day_params,cap=cap+1).mappings().all()
     if len(rows)>cap or any(not 555<=r["minute"]%1440<930
