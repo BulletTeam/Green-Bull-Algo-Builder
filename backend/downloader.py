@@ -114,7 +114,12 @@ def acquire_spot(code,*,pool,first,reserve_bytes=1_000_000_000,volumes=(),since=
                 receipt('source_empty');return 0
             digest=pg.report(plan)['sha256']
             result=pg.apply_plan(pool,plan,digest,check=check)
-            count=len(plan['rows']);receipt(result['state']);return count
+            count=result['observations']
+            error=result.get('error_code')
+            if error is None:
+                if result['calendar_unknown']:error='calendar_unavailable'
+                elif result['outside_reviewed_session']:error='outside_reviewed_session'
+            receipt(result['state'],error);return count
         except InterruptedError as exc:
             receipt('low_storage' if str(exc)=='low_storage' else 'paused');raise
         except Exception as exc:

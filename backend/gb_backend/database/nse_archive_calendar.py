@@ -11,7 +11,7 @@ from datetime import date, datetime, timedelta
 from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from .reference_plans import IST, calendar_source_review, checked_day, session_row
+from .reference_plans import IST, calendar_source_review, checked_day, digest, session_row
 
 SOURCE = "official_exchange_bhavcopy"
 SEGMENTS = {"NSE_EQ": "CM", "NSE_FNO": "FO"}
@@ -92,10 +92,12 @@ def _schedule(raw):
     if not any(result.values()):
         raise ValueError("no reviewed NSE timing evidence")
     for entries in result.values():
-        for status in ("open", "closed"):
-            same = sorted((e for e in entries if e[2] == status), key=lambda e: e[:2])
-            if any(a[1] >= b[0] for a, b in zip(same, same[1:])):
-                raise ValueError("overlapping NSE timing evidence")
+        # An exact-date circular can override ordinary hours. Two exact
+        # rulings or two overlapping ordinary timetables are ambiguous.
+        exact = [e[0] for e in entries if e[0] == e[1]]
+        ordinary = sorted(e for e in entries if e[0] != e[1])
+        if len(exact) != len(set(exact)) or any(a[1] >= b[0] for a, b in zip(ordinary, ordinary[1:])):
+            raise ValueError("overlapping NSE timing evidence")
     return result
 
 
@@ -114,7 +116,22 @@ def _archive_row(segment, day, hours, archive_sha, fetched_at):
         archive_review=dict(notice_url=notice, report_sha256=archive_sha))
 
 
-def archive_calendar_plan(raw, first, last, *, now=None, fetch=None):
+def calendar_apply_digest(plan):
+    """Pin exact report bytes, dates and hours across preview and apply.
+
+    Open-report retrieval timestamps are generated anew on each invocation;
+    the database receipt still binds the actual retrieval timestamp.
+    """
+    rows = []
+    for row in plan["observations"]:
+        if row["status"] == "open":
+            review = {k: v for k, v in row["source_review"].items() if k != "fetched_at"}
+            row = dict(row, source_review=review)
+        rows.append(row)
+    return digest(dict(plan, observations=rows))
+
+
+def archive_calendar_plan(raw, first, last, *, now=None, fetch=None, exact_raw=None):
     first, last = date.fromisoformat(checked_day(first)), date.fromisoformat(checked_day(last))
     now = now or datetime.now(IST)
     fetch = fetch or fetch_archive
@@ -122,17 +139,32 @@ def archive_calendar_plan(raw, first, last, *, now=None, fetch=None):
         raise ValueError("select 1 to 31 completed calendar days")
     rows, outcomes = [], []
     schedule = _schedule(raw)
+    exact_rows = {}
+    if exact_raw is not None:
+        from reference_ingest import parse_sessions
+        groups, reviews = parse_sessions(exact_raw)
+        for (segment, day), (status, notice, spans) in groups.items():
+            if segment in SEGMENTS and first.isoformat() <= day <= last.isoformat():
+                key = (segment, day)
+                review = calendar_source_review(day, reviews[key])
+                exact_rows[key] = (day, day, status, notice, spans, review)
     for offset in range((last - first).days + 1):
         day = first + timedelta(days=offset)
         label = day.isoformat()
         for segment in sorted(SEGMENTS):
             entries = schedule[segment]
             matches = [e for e in entries if e[0] <= label <= e[1]]
-            closed = next((e for e in matches if e[2] == "closed"), None)
-            hours = next((e for e in matches if e[2] == "open"), None)
+            bundled = exact_rows.get((segment, label))
+            named = next((e for e in matches if e[0] == e[1]), None)
+            if bundled and named and (
+                    session_row(segment, label, *bundled[2:5]) !=
+                    session_row(segment, label, *named[2:5])):
+                raise ValueError("conflicting exact NSE session evidence")
+            exact = bundled or named
+            hours = exact or next((e for e in matches if e[2] == "open"), None)
             entry = dict(segment=segment, day=label)
-            if closed is not None:
-                rows.append(_archive_row(segment, label, closed, None, None))
+            if hours is not None and hours[2] == "closed":
+                rows.append(_archive_row(segment, label, hours, None, None))
                 outcomes.append(dict(entry, state="closed", reason=None))
                 continue
             if hours is None or (day.weekday() >= 5 and hours[0] != hours[1]):

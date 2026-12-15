@@ -159,17 +159,26 @@ def resolve_index_option(rows,source,canonical,today):
 
 # Reviewed against the exchange's index-option Price Steps sections. The
 # local review window is not an NSE effective-date or expiry assertion.
-_NSE_TICK_REVIEW=dt.date(2026,12,8)
+_NSE_TICK_REVIEWS=(dt.date(2026,12,8),dt.date(2026,12,14))
 _NSE_INDEX_OPTION_TICK_SOURCES={
     "NIFTY":"https://betanseapi.nseindia.com/static/products-services/equity-derivatives-nifty50",
     "BANKNIFTY":"https://betanseapi.nseindia.com/static/products-services/equity-derivatives-banknifty",
 }
 
 
+def _nse_tick_review_on(today):
+    """Use only an already reviewed exchange specification within its original window."""
+    if type(today) is not dt.date:
+        raise NeoError("nse_option_tick_review_stale")
+    for reviewed in reversed(_NSE_TICK_REVIEWS):
+        if 0<=(today-reviewed).days<=3:
+            return reviewed
+    raise NeoError("nse_option_tick_review_stale")
+
+
 def verify_nse_index_option_tick(mapping,today,*,limit_price=None):
     """Verify an exact same-day NSE NIFTY/BANKNIFTY option grid, never round a price."""
-    if type(today) is not dt.date or not 0<=(today-_NSE_TICK_REVIEW).days<=3:
-        raise NeoError("nse_option_tick_review_stale")
+    reviewed=_nse_tick_review_on(today)
     if (not isinstance(mapping,dict) or mapping.get("provider")!="kotak"
             or mapping.get("exchange")!="NSE" or mapping.get("segment")!="FNO"
             or mapping.get("option_type") not in ("CE","PE")
@@ -192,7 +201,7 @@ def verify_nse_index_option_tick(mapping,today,*,limit_price=None):
         raise NeoError("kotak_limit_off_tick")
     return dict(mapping,tick_size="0.05",tick_size_verified=True,
                 tick_source=_NSE_INDEX_OPTION_TICK_SOURCES[mapping["underlying_symbol"]],
-                tick_reviewed=_NSE_TICK_REVIEW.isoformat(),
+                tick_reviewed=reviewed.isoformat(),
                 execution_eligible=False,live_orders_enabled=False)
 
 def download(session,url):
@@ -238,6 +247,7 @@ def read_strategy_contract_mappings(session,base,consumer,canonicals,*,today):
     """Verify every requested same-day canonical identity from one broker master."""
     if type(today) is not dt.date or not isinstance(canonicals,(tuple,list)) or not 1<=len(canonicals)<=8:
         raise NeoError("invalid_kotak_option_scope")
+    _nse_tick_review_on(today)
     keys=[]
     for item in canonicals:
         if not isinstance(item,dict):raise NeoError("invalid_kotak_option_scope")
@@ -247,7 +257,7 @@ def read_strategy_contract_mappings(session,base,consumer,canonicals,*,today):
                 or item.get("underlying_symbol") not in _NSE_INDEX_OPTION_TICK_SOURCES
                 or item.get("option_type") not in ("CE","PE")
                 or not isinstance(symbol,str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9&._-]{0,127}",symbol)
-                or not 0<=(today-_NSE_TICK_REVIEW).days<=3):
+                ):
             raise NeoError("kotak_strategy_contract_unverified")
         keys.append(("NSE",symbol))
     if len(set(keys))!=len(keys):raise NeoError("kotak_strategy_contract_ambiguous")

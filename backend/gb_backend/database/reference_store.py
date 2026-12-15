@@ -305,6 +305,31 @@ def _persist_universe_snapshot(c,plan,batch_digest,previous,check):
     return events,receipt["events"]
 
 
+def _preserve_reviewed_hours(c, plan):
+    """Do not overwrite a matching, independently reviewed session.
+
+    A daily report can corroborate an existing circular without taking over
+    its immutable provenance. A conflicting status or window is still fatal.
+    """
+    from .market_inspector import calendar_rows
+    from ..market_data.chart_sessions import reviewed_calendar_day
+
+    scope = plan["scope"]
+    current = calendar_rows(c, scope["first"], scope["last"])
+    pending = []
+    for row in plan["observations"]:
+        seg, day = row["segment"], row["trade_day"]
+        old = current.get((seg, day))
+        if old is None or old["evidence_digest"] == row["evidence_digest"]:
+            pending.append(row)
+            continue
+        reviewed = reviewed_calendar_day(current, seg, day)
+        if (reviewed["source_review"] is None or reviewed["status"] != row["status"]
+                or reviewed["spans"] != row["spans"]):
+            raise ValueError("reference conflict; entire import rolled back")
+    return pending
+
+
 def apply_reference(pool,plan,expected,*,check=lambda:None):
     info=_verify_plan(plan)
     if pool.service!="ingest" or expected!=info["sha256"]:
@@ -336,9 +361,13 @@ def apply_reference(pool,plan,expected,*,check=lambda:None):
                 return dict(info,state="imported",events=events,event_counts=counts)
             _write_universe_rows(c,plan["observations"],expected,snapshot=False,check=check)
             return dict(info,state="imported")
-        for offset in range(0,len(plan['observations']),250):
+        observations = plan["observations"]
+        archive_calendar = kind == "calendar" and plan["source"] == NSE_ARCHIVE_SOURCE
+        if archive_calendar:
+            observations = _preserve_reviewed_hours(c, plan)
+        for offset in range(0,len(observations),250):
             check()
-            rows=plan['observations'][offset:offset+250]
+            rows=observations[offset:offset+250]
             payload=canonical(rows)
             if kind=="actions" and q(c,"""SELECT EXISTS (
                 SELECT 1 FROM jsonb_to_recordset(CAST(:rows AS jsonb)) AS b(
@@ -352,7 +381,8 @@ def apply_reference(pool,plan,expected,*,check=lambda:None):
             if matched!=len(rows):raise ValueError("reference conflict; entire import rolled back")
             if kind=='calendar' and plan['source'] in ('official_exchange_circular', NSE_ARCHIVE_SOURCE):
                 _write_calendar_sources(c,rows,expected)
-    return dict(info,state="imported")
+    return dict(info,state="imported",**(
+        {"preserved_reviewed": len(plan["observations"]) - len(observations)} if archive_calendar else {}))
 
 
 def publish_universe_snapshot(pool,rows,observed_at,source_digest):

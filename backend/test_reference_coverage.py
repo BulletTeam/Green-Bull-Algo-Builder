@@ -72,7 +72,7 @@ class ReferencePlanTests(unittest.TestCase):
         path=self.root/"official.db"
         raw=(Path(__file__).parent/"reference_data/nse_reviewed_sessions.csv").read_bytes()
         with connect(path) as c:
-            self.assertEqual(import_sessions(c,raw),152)
+            self.assertEqual(import_sessions(c,raw),153)
         rows=plans.calendar_plan(path,"2025-10-21","2026-01-26",today=TODAY)["observations"]
         by={x["trade_day"]:x for x in rows if x["segment"]=="NSE_EQ"}
         self.assertEqual(by["2025-10-21"]["spans"],[[825,885]])
@@ -87,7 +87,7 @@ class ReferencePlanTests(unittest.TestCase):
         batches=list(plans.official_calendar_plans(raw,today=TODAY))
         self.assertEqual(len(batches),6)
         rows={(r['segment'],r['trade_day']):r for p in batches for r in p['observations']}
-        self.assertEqual(len(rows),150)  # two declared future Christmas rows excluded
+        self.assertEqual(len(rows),151)  # two declared future Christmas rows excluded
         for p in batches:self.assertEqual(store._verify_plan(p),plans.report(p))
         eq=rows['NSE_EQ','2026-01-15'];self.assertEqual(eq['status'],'closed')
         self.assertTrue(eq['source_url'].endswith('CMTR72260.pdf'))
@@ -99,6 +99,8 @@ class ReferencePlanTests(unittest.TestCase):
         self.assertIsNotNone(dt.datetime.fromisoformat(split['source_review']['fetched_at']).utcoffset())
         self.assertEqual(rows['NSE_EQ','2026-02-01']['spans'],[[555,930]])
         self.assertNotIn(('NSE_EQ','2026-11-08'),rows)  # mixed CAS schedule not flattened
+        self.assertEqual(rows['NSE_FNO','2026-11-08']['spans'],[[860,940]])
+        self.assertTrue(rows['NSE_FNO','2026-11-08']['source_url'].endswith('FAOP76940.pdf'))
         from gb_backend.market_data.chart_sessions import reviewed_calendar_day
         self.assertEqual(reviewed_calendar_day(rows,'NSE_EQ','2030-01-01')['status'],'unknown')
         self.assertEqual(reviewed_calendar_day(rows,'NSE_EQ','2024-03-02')['source_review'],split['source_review'])
