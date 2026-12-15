@@ -12,7 +12,7 @@ def upgrade():
       owner_id uuid NOT NULL,
       account_id uuid NOT NULL,
       instrument text NOT NULL CONSTRAINT upx_batch_instrument CHECK(instrument IN ('BN','N50','FIN','SEN')),
-      kind text NOT NULL CONSTRAINT upx_batch_kind CHECK(kind IN ('spot','expired_option')),
+      kind text NOT NULL CONSTRAINT upx_batch_kind CHECK(kind IN ('spot','expired_option','expired_future')),
       series_key text NOT NULL CONSTRAINT upx_batch_series CHECK(length(series_key) BETWEEN 1 AND 128),
       trade_day date NOT NULL,
       digest text NOT NULL CONSTRAINT upx_batch_digest CHECK(digest ~ '^[0-9a-f]{64}$'),
