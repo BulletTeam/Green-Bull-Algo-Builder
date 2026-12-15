@@ -155,6 +155,9 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
             post_ops[sharing+'/incoming']=('profile_sharing_incoming',{'after'})
             post_ops[sharing+'/read']=('profile_sharing_read',{'grant_id','offset'})
 
+    if operational and hasattr(auth,'market_archive_dates'):
+        get_ops['/api/admin/data-center/archive-dates']='market_archive_dates'
+
     if operational and hasattr(auth,'market_reference_status'):
         get_ops['/api/admin/data-center/reference']='market_reference_status'
         post_ops['/api/admin/data-center/inspect']=('market_inspection',{'first','last','isins','indices'})
@@ -530,7 +533,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
                                     '/api/workspace/notifications/'))) or
                 request.method=='POST' and path in desk_ai and desk_ai[path] in {'popup-settings','popup-settings-save'})
             admin_bound=path in {'/api/admin/users','/api/admin/invites','/api/admin/data-center',
-                                 '/api/admin/data-center/scheduler'}
+                                 '/api/admin/data-center/scheduler','/api/admin/data-center/archive-dates'}
             if operational and (account_bound or admin_bound or path==QUANT_MARKET) and expected is not None:
                 actual=await run_in_threadpool(auth.me,token)
                 if actual['uid']!=expected:
