@@ -8,7 +8,7 @@ from unittest.mock import MagicMock, Mock, patch
 from uuid import uuid4
 import os
 
-from auto_private_upstox_equity import decision, protected, read_cursor, store_cursor
+from auto_private_upstox_equity import choose_day, decision, protected, read_cursor, read_progress, store_cursor
 from private_upstox_equity import acquire
 
 
@@ -75,3 +75,22 @@ class AutomaticDailyFixtures(TestCase):
             finally:os.close(fd)
         self.assertEqual(decision(marker,{"state":"upstox_token_rejected"}),(marker,"upstox_token_rejected"))
         self.assertEqual(decision(marker,{"state":"universe_unavailable"}),("","sweep_finished"))
+
+    def test_day_boundary_does_not_drop_unfinished_prior_day(self):
+        today=date(2026,12,17)
+        old,new=date(2026,12,15),date(2026,12,16)
+        progress=dict(day=old,universe_day=old,after="INE848E01016",finished=False)
+        reviewed=lambda day: "open" if day in (old,new) else "unknown"
+        self.assertEqual(choose_day(today,None,progress,reviewed),(old,"selected"))
+        self.assertEqual(choose_day(today,new,progress,reviewed),(None,"unfinished_prior_day"))
+        progress["finished"]=True
+        self.assertEqual(choose_day(today,None,progress,reviewed),(new,"selected"))
+        self.assertEqual(choose_day(date(2027,1,1),None,progress,reviewed),(None,"backlog_stale"))
+
+    def test_completed_queue_picks_earliest_reviewed_successor(self):
+        today=date(2026,12,18)
+        old,middle,new=date(2026,12,15),date(2026,12,16),date(2026,12,17)
+        progress=dict(day=old,universe_day=old,after="",finished=True)
+        self.assertEqual(choose_day(today,None,progress,lambda d:"open" if d in (middle,new) else "closed"),(middle,"selected"))
+        self.assertEqual(choose_day(today,None,progress,lambda d:"open" if d==new else "unknown"),
+                         (None,"reviewed_scope_unavailable"))
