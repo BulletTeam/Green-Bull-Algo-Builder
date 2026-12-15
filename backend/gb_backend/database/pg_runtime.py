@@ -94,8 +94,10 @@ class RuntimePool:
                 raise
 
     @contextmanager
-    def _transaction(self,uid=None):
+    def _transaction(self,uid=None,*,read_snapshot=False):
         with self._engine.begin() as conn:
+            if read_snapshot:
+                conn.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             conn.exec_driver_sql("SET LOCAL statement_timeout='15s'")
             conn.exec_driver_sql("SET LOCAL lock_timeout='3s'")
             conn.exec_driver_sql("SET LOCAL idle_in_transaction_session_timeout='15s'")
@@ -115,6 +117,14 @@ class RuntimePool:
         if self.service!="workspace" or not isinstance(trusted_uid,UUID):
             raise ValueError("Workspace requires a server-authenticated UUID")
         return self._transaction(trusted_uid)
+
+    def archive_read_snapshot(self,trusted_uid=None):
+        """Pin one read-only archive snapshot; owner scope is server-trusted."""
+        if self.service=="reader" and trusted_uid is None:
+            return self._transaction(read_snapshot=True)
+        if self.service=="workspace" and isinstance(trusted_uid,UUID):
+            return self._transaction(trusted_uid,read_snapshot=True)
+        raise ValueError("Read snapshot requires market reader or trusted workspace owner")
 
     def check_ready(self):
         """Force the real checkout identity/schema guard without user data or writes."""
