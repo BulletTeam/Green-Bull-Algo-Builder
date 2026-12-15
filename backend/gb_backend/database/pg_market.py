@@ -571,6 +571,82 @@ def coverage(pool):
             "batches":[{**dict(b),"created_at":b["created_at"].isoformat()} for b in batches],"live":False,
             "note":"Stored Yahoo observations; registered catalog is not a current exchange universe. Multiple revisions count separately; not session completeness."}
 
+
+def archive_dates(pool, *, today=None):
+    """Owner-facing dates from committed observations, not visits or receipts."""
+    from sqlalchemy.exc import DBAPIError
+    from time import monotonic
+
+    if pool.service != "reader":
+        raise ValueError("reader service required")
+    today = today or dt.datetime.now(IST).date()
+    first = today - dt.timedelta(days=30)
+    epoch = dt.date(1970, 1, 1)
+    bounds = dict(first=first, today=today, lo=(first-epoch).days*1440,
+                  hi=((today-epoch).days+1)*1440)
+    spot = """SELECT DATE '1970-01-01' + CAST(minute/1440 AS integer)
+              FROM gb_market.index_minute_bars
+              WHERE instrument=:instrument AND source IN ('upstox_spot','legacy_gb_spot')
+              AND minute>=:lo AND minute<:hi ORDER BY minute DESC LIMIT 1"""
+    derivative = """WITH candidates AS MATERIALIZED (
+        SELECT series_id FROM gb_market.derivative_series WHERE archive=:archive
+        AND identity_kind=:identity ORDER BY series_id LIMIT 2049
+      ), latest AS (
+        SELECT recent.trade_day FROM candidates s
+        CROSS JOIN LATERAL (
+          SELECT d.trade_day FROM gb_market.derivative_observations d
+          WHERE d.series_id=s.series_id AND d.trade_day BETWEEN :first AND :today
+          ORDER BY d.trade_day DESC LIMIT 1
+        ) recent
+      ) SELECT CASE WHEN (SELECT count(*) FROM candidates)>2048 THEN NULL ELSE
+        (SELECT max(trade_day) FROM latest) END,
+        (SELECT count(*) FROM candidates)>2048"""
+    minute = """SELECT o.trade_day FROM gb_market.minute_observations o
+        JOIN gb_market.minute_instrument_terms t USING(instrument_id)
+        WHERE o.trade_day BETWEEN :first AND :today
+          AND o.finality='provider_final' AND t.kind=:kind
+        ORDER BY o.trade_day DESC LIMIT 1"""
+    daily = """SELECT d.trade_day FROM gb_market.daily_observations d
+        JOIN gb_market.instruments i USING(instrument_id)
+        WHERE d.trade_day BETWEEN :first AND :today AND i.isin IS NOT NULL
+          AND i.exchange IN ('NSE','BSE') ORDER BY d.trade_day DESC LIMIT 1"""
+    tasks = [(f"spot_{i.lower()}", spot, {"instrument":i}, False)
+             for i in ("BN","N50","FIN","SEN")]
+    tasks.extend([
+        ("options", derivative, dict(archive="upstox_option",identity="expired_option"), True),
+        ("futures_exact", minute, {"kind":"future"}, False),
+        ("futures_proxy", derivative, dict(archive="upstox_future_proxy",identity="continuous_future_proxy"), True),
+        ("stock_daily", daily, {}, False),
+        ("stock_minute", minute, {"kind":"equity"}, False),
+    ])
+    deadline = monotonic()+2.7
+    items = []
+    with pool.transaction() as c:
+        c.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        for key, sql, params, capped in tasks:
+            left = int((deadline-monotonic())*1000)
+            if left <= 0:
+                items.append(dict(key=key,state="timeout",last_day=None))
+                continue
+            state, day = "not_observed_in_window", None
+            try:
+                with c.begin_nested():
+                    # A cancelled lookup rolls back its savepoint so later
+                    # datasets can still return evidence within the budget.
+                    c.exec_driver_sql(f"SET LOCAL statement_timeout = {min(left, 400)}")
+                    result = q(c,sql,**bounds,**params)
+                    day, exceeded = result.one() if capped else (result.scalar_one_or_none(),False)
+                    if exceeded:
+                        state = "unavailable"
+                    elif day is not None:
+                        state = "observed"
+            except DBAPIError as err:
+                state = "timeout" if getattr(err.orig,"sqlstate",None)=="57014" else "unavailable"
+            items.append(dict(key=key,state=state,last_day=day.isoformat() if day else None))
+    return dict(items=items,first_day=first.isoformat(),last_checked_day=today.isoformat(),
+                coverage_verified=False,live=False,execution_eligible=False)
+
+
 def public_journal(row):
     p=row["payload"]
     return dict(entry_id=str(row["entry_id"]),symbol=row["symbol"],exchange=row["exchange"],
@@ -1843,6 +1919,12 @@ class MarketMixin:
     def market_status(self,token):
         reader=self._admin_market_reader(token)
         result=coverage(reader)
+        self._admin_market_reader(token)
+        return result
+
+    def market_archive_dates(self,token):
+        reader=self._admin_market_reader(token)
+        result=archive_dates(reader)
         self._admin_market_reader(token)
         return result
 
