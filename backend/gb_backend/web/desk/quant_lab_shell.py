@@ -398,6 +398,7 @@ PROFILE_HTML = """
 <div class="card"><strong id="quantProfileName"></strong><p id="quantProfileRole"></p></div>
 <section class="card" aria-label="Private broker account status">
 <h3>My broker account status</h3><p>Only your own saved configurations. Verify a connection only when you choose.</p>
+<p id="quantPrivateUpstoxStatus" role="status" hidden></p>
 <button class="btn" id="quantBrokerRefresh" type="button">Refresh account status</button>
 <p id="quantBrokerStatus" role="status"></p><div id="quantBrokerRows"></div>
 <details id="quantBrokerEnroll" hidden><summary>Add my broker account</summary>
@@ -411,6 +412,7 @@ PROFILE_HTML = """
 <label id="quantEnrollMobile" hidden>Registered mobile <input type="tel" name="mobile" maxlength="32" autocomplete="off" disabled></label>
 <label id="quantEnrollPin" hidden>MPIN <input type="password" inputmode="numeric" name="mpin" maxlength="16" autocomplete="new-password" disabled></label>
 <button class="btn" type="submit">Verify and add to my profile</button></fieldset></form>
+<button class="btn" id="quantUpstoxOAuth" type="button">Connect through Upstox</button>
 <p id="quantBrokerEnrollStatus" role="status"></p></details>
 </section><section class="card" aria-label="Saved data route"><h3>My data and execution route</h3>
 <p>Saving a route does not activate trading. Paper uses a supported saved primary data account.</p>
@@ -595,6 +597,20 @@ const quantAccount=(()=>{
  const supported=new Set(['groww','kotak','dhan','upstox']);
  const enroll=$('quantBrokerEnrollForm'),enrollHost=$('quantBrokerEnroll'),enrollStatus=$('quantBrokerEnrollStatus');
  const enrollFields=enroll.querySelector('fieldset');
+ $('quantUpstoxOAuth').onclick=async()=>{
+  if(!profileActive()||session.role!=='owner'||enrollHost.hidden)return;
+  const uid=session.uid;
+  try{
+   const r=await api('/api/workspace/brokers/upstox/begin',{});
+   const url=new URL(r.authorize_url);
+   if(!profileActive()||session.uid!==uid||url.origin!=='https://api.upstox.com'||
+      url.pathname!=='/v2/login/authorization/dialog'||url.username||url.password||url.hash)
+     throw Error('Invalid authorization URL');
+   location.assign(url.href);
+  }catch(e){if(profileActive()&&session.uid===uid)
+   enrollStatus.textContent='Hosted Upstox connection is unavailable. No account was changed.';}
+ };
+
  let enrollWait=null;
  function enrollMode(){
   const p=enroll.elements.provider.value,k=p==='kotak',g=p==='groww';
@@ -712,6 +728,22 @@ const quantAccount=(()=>{
   enrollFields.disabled=true;
   clearRoute();const n=++profileRev;const status=$('quantBrokerStatus'),out=$('quantBrokerRows'),btn=$('quantBrokerRefresh');
   out.replaceChildren();status.textContent='Reading my stored account configuration…';btn.disabled=true;
+  const intake=$('quantPrivateUpstoxStatus');intake.hidden=true;intake.textContent='';
+  if(session.role==='owner'){
+   intake.hidden=false;intake.textContent='Reading private Upstox intake status…';
+   const activeIntake=()=>profileActive()&&n===profileRev;
+   void api('/api/workspace/brokers/upstox-intake-status').then(r=>{
+    if(!activeIntake())return;
+    const labels={account_missing:'No Upstox account saved.',account_unselected:'Upstox is not selected as your data account.',
+     account_unavailable:'Selected Upstox account or credential unavailable.',not_run:'Intake has not run.',
+     stored:'A private intake batch was stored; full coverage is not verified.',
+     upstox_token_expired:'Upstox credential expired.',upstox_token_rejected:'Upstox rejected the credential (401); expiry not proven.',
+     provider_empty:'Upstox returned no bars.',provider_unavailable:'Upstox data unavailable.',archive_conflict:'Archive conflict; existing data preserved.'};
+    const stamp=typeof r.last_success_at==='string'?new Date(r.last_success_at):null;
+    intake.textContent='Private Upstox intake: '+(Object.hasOwn(labels,r.state)?labels[r.state]:'Status unavailable.')+
+     (stamp&&Number.isFinite(stamp.valueOf())?' Last successful intake: '+stamp.toLocaleString()+'.':'');
+   }).catch(()=>{if(activeIntake())intake.textContent='Private Upstox intake status unavailable.';});
+  }
   try{
    const r=await api('/api/workspace/brokers');
    if(!profileActive()||n!==profileRev)return;
@@ -905,7 +937,7 @@ const quantSession=(()=>{
   const method=body===undefined?'GET':'POST', operation=path.startsWith(routeBase)?path.slice(routeBase.length):null;
   const target=path.split('?',1)[0];
   const ownerAdmin=role==='owner'&&(method==='GET'
-    ? ['/api/admin/guardian','/api/admin/users','/api/admin/data-center','/api/admin/data-center/scheduler','/api/admin/quant-lab/preload'].includes(target)
+    ? ['/api/admin/guardian','/api/admin/users','/api/admin/data-center','/api/admin/data-center/scheduler','/api/admin/quant-lab/preload','/api/workspace/brokers/upstox-intake-status'].includes(target)
     : ['/api/admin/invites','/api/admin/data-center/scheduler'].includes(path));
   if(!principal||!ready||(!ownerAdmin&&!(method==='GET'?getOperations:postOperations).has(operation)))
     throw Error('This data connection is unavailable in the browser test.');
