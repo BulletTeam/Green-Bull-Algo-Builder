@@ -320,7 +320,8 @@ with sync_playwright() as pw:
  p.get_by_role('button',name='Add BB Breakout + RSI · N50 · …000002',exact=True).click()
  expect(p.locator('#compareChoices .compare-pick')).to_have_count(2)
  expect(p.locator('#compareMatches')).to_be_hidden()
- assert not p.locator('#compareGoLibrary').evaluate('(el)=>getComputedStyle(document.body).backgroundImage').endswith(brand_backdrop)
+ assert p.evaluate('getComputedStyle(document.body).backgroundImage')!=brand_backdrop
+ assert all(v.strip()=='no-repeat' for v in p.evaluate('getComputedStyle(document.body).backgroundRepeat').split(','))
  p.get_by_role('spinbutton',name='Weight for BB CE 500').fill('2')
  p.locator('#compareFrom').fill('2026-01-19');p.locator('#compareTo').fill('2026-01-20')
  n=len(seen);p.locator('#compareRun').click()
@@ -343,6 +344,7 @@ with sync_playwright() as pw:
  expect(p.locator('#compareChartDialog')).to_be_hidden()
  with p.expect_download() as dl:
   p.get_by_role('button',name='Download 4K PNG').click()
+ dl.value.save_as(output/'strategy-compare-4k-sample.png')
  file=dl.value.path()
  with file.open('rb') as f: header=f.read(24)
  assert header[:8]==b'\x89PNG\r\n\x1a\n' and struct.unpack('>II',header[16:24])==(3840,2160)

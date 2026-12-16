@@ -370,7 +370,7 @@ CSS += r"""
  background-image:radial-gradient(ellipse at 12% 17%,#153559a3,transparent 64%),
                   radial-gradient(ellipse at 88% 60%,#27204791,transparent 65%),
                   repeating-linear-gradient(133deg,transparent 0 67px,#2b48744d 68px 69px,transparent 70px 104px);
- background-size:100% 55rem,100% 100%,100% 100%
+ background-size:100% max(55rem,100%),100% 100%,100% 100%;background-repeat:no-repeat
 }
 :root[data-quant-page=quant-compare] body.quant-signed-in main::before{
  opacity:calc(var(--qt-pattern-opacity) + 6%);background-size:850px 558px;background-position:right top
