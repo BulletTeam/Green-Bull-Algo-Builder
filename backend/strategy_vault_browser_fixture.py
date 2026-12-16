@@ -13,7 +13,9 @@ def mk(n,name,instrument,public):
  return dict(strategy_id=str(uuid.UUID(int=n)),snapshot_hash=hex(n)[2:]*64,code=str(100000000000000000000000+n),name=name,instrument=instrument,is_public=public,visibility_revision=1,source_id=str(uuid.UUID(int=n)))
 rows=[mk(1,'BB CE 500','BN',False),mk(2,'BB Breakout + RSI','N50',True),mk(3,'Opening Range','FIN',False)]
 folderset=['Bank Nifty setup','Index research'];trash=[]
-rows[0].update(folder='Bank Nifty setup',pinned=True,note='Opening range · 5-minute signals')
+rows[0].update(folder='Bank Nifty setup',pinned=True,note='Opening range · 5-minute signals',
+ last_backtest=dict(first='2026-01-05',last='2026-02-06',trades=25,net_pnl='3090',
+                    max_drawdown='260',win_rate='64',recorded_at='2026-02-07T09:00:00+00:00'))
 rows[1].update(folder='Index research')
 seen=[];errors=[]
 settings=dict(general=dict(tf=5,fresh=False,win_from='09:20',win_to='09:30'),ind={},cases=[dict(name='Fixture case',entry=[dict(l='volume',op='above',r='number',num=1)])])
@@ -123,6 +125,12 @@ with sync_playwright() as pw:
  p.locator('#libraryFolderStrip').get_by_role('button',name=re.compile('Bank Nifty setup')).click()
  expect(p.locator('#libraryCount')).to_have_text('1 of 3')
  expect(p.locator('#libraryFolder')).to_have_value('Bank Nifty setup')
+ metrics=p.locator('#libraryItems .vault-strategy:visible .vault-backtest-stats')
+ expect(metrics).to_contain_text('₹3,090')
+ expect(metrics).to_contain_text('₹260')
+ expect(metrics).to_contain_text('64%')
+ expect(p.locator('#libraryItems .vault-strategy:visible .vault-backtest-window')).to_contain_text(
+  '2026-01-05 to 2026-02-06 · 25 trades')
  p.evaluate('document.fonts.ready')
  p.locator('#t-pre').screenshot(path=str(output/'strategy-library-folders.png'),animations='disabled',
   style='header.top,#gbQuickBar,#bnav,#quantCopilot{visibility:hidden!important}')
@@ -131,6 +139,7 @@ with sync_playwright() as pw:
  p.locator('#librarySearch').fill('nifty 50')
  expect(p.locator('#libraryCount')).to_have_text('1 of 3')
  expect(p.locator('#libraryItems .vault-strategy:visible')).to_contain_text('BB Breakout + RSI')
+ expect(p.locator('#libraryItems .vault-strategy:visible')).to_contain_text('No completed Backtest saved yet.')
  p.locator('#libraryVisibility').select_option('private')
  expect(p.locator('#libraryNoMatch')).to_be_visible()
  p.locator('#librarySearch').fill('');expect(p.locator('#libraryCount')).to_have_text('2 of 3')

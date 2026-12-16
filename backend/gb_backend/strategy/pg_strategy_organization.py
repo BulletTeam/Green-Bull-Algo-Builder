@@ -1,6 +1,9 @@
 
 """Owner-private mutable organization for immutable saved strategy revisions."""
+from datetime import date
+from decimal import Decimal, InvalidOperation
 from unicodedata import category, normalize
+import re
 from uuid import UUID, uuid4
 
 from desk_auth import Denied
@@ -9,6 +12,7 @@ from .pg_strategy_library import FIELDS, _public, _q, export_owned, save
 FOLDERS = "gb_private.strategy_library_folders"
 ORGANIZATION = "gb_private.strategy_library_organization"
 LIBRARY = "gb_private.strategy_library"
+BACKTEST_SUMMARY = "gb_private.strategy_library_backtest_summary"
 PREFIXED_FIELDS = ",".join("s."+f for f in FIELDS.split(","))
 COPY_SUFFIX = " (copy)"
 MAX_FOLDERS = 100
@@ -110,17 +114,25 @@ def _active(c, owner, sid):
 
 
 def _presentation(row):
+    summary = None
+    if row["recorded_at"] is not None:
+        summary = {"first":row["first_day"].isoformat(),"last":row["last_day"].isoformat(),
+                   "recorded_at":row["recorded_at"].isoformat(),"trades":row["trades"],
+                   "net_pnl":str(row["net_pnl"]),"max_drawdown":str(row["max_drawdown"]),
+                   "win_rate":None if row["win_rate"] is None else str(row["win_rate"])}
     return {**_public(row),"folder":row["folder"],"pinned":row["pinned"],"note":row["note"],
-            "archived":row["archived_at"] is not None}
+            "archived":row["archived_at"] is not None,"last_backtest":summary}
 
 
 def _list(c, owner, archived):
     condition = "IS NOT NULL" if archived else "IS NULL"
     rows = _q(c,f"""SELECT {PREFIXED_FIELDS},s.archived_at,f.name AS folder,
-                        coalesce(o.pinned,false) AS pinned,coalesce(o.note,'') AS note
+                        coalesce(o.pinned,false) AS pinned,coalesce(o.note,'') AS note,b.first_day,b.last_day,b.recorded_at,b.trades,b.net_pnl,b.max_drawdown,b.win_rate
         FROM {LIBRARY} s
         LEFT JOIN {ORGANIZATION} o ON (o.owner_id,o.strategy_id)=(s.owner_id,s.strategy_id)
         LEFT JOIN {FOLDERS} f ON (f.owner_id,f.folder_id)=(o.owner_id,o.folder_id)
+        LEFT JOIN {BACKTEST_SUMMARY} b ON
+            (b.owner_id,b.strategy_id,b.revision_hash)=(s.owner_id,s.strategy_id,s.revision_hash)
         WHERE s.owner_id=:u AND s.archived_at {condition}
         ORDER BY coalesce(o.pinned,false) DESC,s.created_at DESC,s.strategy_id
         LIMIT :lim""",u=owner,lim=MAX_ITEMS+1).mappings().all()
@@ -208,3 +220,59 @@ def restore(c,owner,strategy_id,revision):
     if row is None:
         raise Denied("not_found")
     return _attach_meta(_public(row),_metadata(c,owner,sid))
+
+def _metric(value):
+    if isinstance(value,bool) or not isinstance(value,(int,float,Decimal,str)):
+        raise ValueError("invalid backtest metric")
+    result=Decimal(str(value))
+    if not result.is_finite() or abs(result)>=Decimal("1e19"):
+        raise ValueError("invalid backtest metric")
+    return result.quantize(Decimal(".0001"))
+
+
+def record_backtest_summary(c,owner,result):
+    """Keep metrics only from a successful exact historical replay, never a preflight."""
+    if (not isinstance(result,dict) or result.get("backtest_performed") is not True
+            or result.get("execution_eligible") is not False or result.get("live_orders_enabled") is not False):
+        return False
+    try:
+        dataset=result["dataset"]
+        if dataset["state"]!="stored_history":
+            return False
+        dataset_hash=dataset["dataset_sha256"]
+        revision=result["snapshot_hash"]
+        if not all(isinstance(x,str) and re.fullmatch(r"[0-9a-f]{64}",x)
+                   for x in (dataset_hash,revision)):
+            return False
+        scope=dataset["scope"]
+        first,last=(date.fromisoformat(scope[k]) for k in ("first","last"))
+        if first>last or first.isoformat()!=scope["first"] or last.isoformat()!=scope["last"]:
+            return False
+        stats=result["result"]["stats"]["all"]
+        trades=stats["n"]
+        if type(trades) is not int or not 0<=trades<=10_000_000 or len(result["result"]["trades"])!=trades:
+            return False
+        net=_metric(stats["net"])
+        drawdown=abs(_metric(stats["dd"]))
+        win=_metric(stats["win"]) if trades else None
+        if win is not None and not 0<=win<=100:
+            return False
+        sid=_id(result["strategy_id"])
+    except (ValueError,TypeError,KeyError,InvalidOperation,Denied):
+        return False
+    # The caller already revalidated the owner and immutable revision. Repeat
+    # the active check under a row lock so archive/restore cannot race a receipt.
+    active=_q(c,f"""SELECT 1 FROM {LIBRARY} WHERE owner_id=:u AND strategy_id=:sid
+            AND revision_hash=:revision AND archived_at IS NULL FOR SHARE""",
+              u=owner,sid=sid,revision=revision).scalar_one_or_none()
+    if active is None:
+        return False
+    _q(c,f"""INSERT INTO {BACKTEST_SUMMARY}
+               (owner_id,strategy_id,revision_hash,dataset_hash,first_day,last_day,net_pnl,max_drawdown,win_rate,trades)
+            VALUES(:u,:sid,:revision,:dataset_hash,:first,:last,:net,:drawdown,:win,:trades)
+            ON CONFLICT(owner_id,strategy_id) DO UPDATE SET dataset_hash=excluded.dataset_hash,
+               first_day=excluded.first_day,last_day=excluded.last_day,net_pnl=excluded.net_pnl,
+               max_drawdown=excluded.max_drawdown,win_rate=excluded.win_rate,trades=excluded.trades,
+               recorded_at=clock_timestamp()""",u=owner,sid=sid,revision=revision,dataset_hash=dataset_hash,
+               first=first,last=last,net=net,drawdown=drawdown,win=win,trades=trades)
+    return True

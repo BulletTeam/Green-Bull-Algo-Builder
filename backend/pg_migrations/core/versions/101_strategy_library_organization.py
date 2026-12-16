@@ -34,7 +34,26 @@ def upgrade():
     )""")
     op.execute("""CREATE INDEX strategy_library_organization_folder
         ON gb_private.strategy_library_organization(owner_id,folder_id) WHERE folder_id IS NOT NULL""")
-    for short in ("strategy_library_folders","strategy_library_organization"):
+    op.execute("""ALTER TABLE gb_private.strategy_library
+        ADD CONSTRAINT strategy_library_owner_revision UNIQUE(owner_id,strategy_id,revision_hash)""")
+    op.execute("""CREATE TABLE gb_private.strategy_library_backtest_summary (
+        owner_id uuid NOT NULL,
+        strategy_id uuid NOT NULL,
+        revision_hash text NOT NULL,
+        dataset_hash text NOT NULL CHECK (dataset_hash ~ '^[0-9a-f]{64}$'),
+        first_day date NOT NULL,
+        last_day date NOT NULL CHECK (last_day>=first_day),
+        net_pnl numeric(24,4) NOT NULL,
+        max_drawdown numeric(24,4) NOT NULL CHECK (max_drawdown>=0),
+        win_rate numeric(8,4) CHECK (win_rate BETWEEN 0 AND 100),
+        trades integer NOT NULL CHECK (trades BETWEEN 0 AND 10000000),
+        recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+        PRIMARY KEY(owner_id,strategy_id),
+        FOREIGN KEY(owner_id,strategy_id,revision_hash)
+            REFERENCES gb_private.strategy_library(owner_id,strategy_id,revision_hash),
+        CHECK ((trades=0)=(win_rate IS NULL))
+    )""")
+    for short in ("strategy_library_folders","strategy_library_organization","strategy_library_backtest_summary"):
         table = "gb_private."+short
         op.execute(f"REVOKE ALL ON {table} FROM PUBLIC")
         op.execute(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY")
@@ -46,6 +65,8 @@ def upgrade():
         ON gb_private.strategy_library_folders TO gb_core_runtime""")
     op.execute("""GRANT UPDATE(folder_id,pinned,note,updated_at)
         ON gb_private.strategy_library_organization TO gb_core_runtime""")
+    op.execute("""GRANT UPDATE(dataset_hash,first_day,last_day,net_pnl,max_drawdown,win_rate,trades,recorded_at)
+        ON gb_private.strategy_library_backtest_summary TO gb_core_runtime""")
     op.execute("""CREATE OR REPLACE FUNCTION gb_private.guard_archived_strategy() RETURNS trigger
         LANGUAGE plpgsql SET search_path=pg_catalog AS $$
         BEGIN

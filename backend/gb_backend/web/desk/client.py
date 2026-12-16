@@ -248,6 +248,23 @@ function renderStrategyLibrary(result,templates,options={}){
   head.append(title,badge);
   const meta=node('p',instrument+' · Saved ID …'+code.slice(-6)+(row.dataset.folder?' · '+row.dataset.folder:''));meta.className='vault-meta';
   row.append(head,meta);
+  if(vaultOrgEnabled){
+   const history=s.last_backtest;
+   if(history&&typeof history.first==='string'&&typeof history.last==='string'&&
+      Number.isInteger(history.trades)&&history.trades>=0&&Number.isFinite(Number(history.net_pnl))&&
+      Number.isFinite(Number(history.max_drawdown))){
+    const fmt=new Intl.NumberFormat('en-IN',{maximumFractionDigits:2});
+    const win=history.win_rate!=null&&Number.isFinite(Number(history.win_rate))?fmt.format(Number(history.win_rate))+'%':'—';
+    const stats=node('dl','');stats.className='vault-backtest-stats';
+    stats.setAttribute('aria-label','Last Backtest metrics for '+s.name);
+    for(const [label,value] of [['Net P&L','₹'+fmt.format(Number(history.net_pnl))],
+      ['Max drawdown','₹'+fmt.format(Number(history.max_drawdown))],['Win rate',win]]){
+     const item=node('div','');item.append(node('dt',label),node('dd',value));stats.append(item);
+    }
+    const sample=node('p','Last Backtest · '+history.first+' to '+history.last+' · '+fmt.format(history.trades)+' trades');
+    sample.className='vault-backtest-window';row.append(stats,sample);
+   }else{const pending=node('p','No completed Backtest saved yet.');pending.className='vault-backtest-window';row.append(pending);}
+  }
   const actions=node('div','');actions.className='vault-card-actions';row.append(actions);
   if(vaultTrashMode){
    const restore=node('button','Restore to Library');restore.type='button';

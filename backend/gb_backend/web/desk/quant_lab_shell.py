@@ -2893,6 +2893,11 @@ html:has(#drawer[open]){overflow:hidden}
 #t-pre .vault-privacy{white-space:nowrap;border:1px solid #406053;background:#1a3128;color:#c3ddcf;padding:.18rem .55rem;border-radius:999px;font-size:.74rem}
 #t-pre [data-visibility=public] .vault-privacy{color:#8df4c6;border-color:#4da980}
 #t-pre .vault-meta{font-size:.78rem}
+#t-pre .vault-backtest-stats{margin:.62rem 0 .28rem;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.34rem}
+#t-pre .vault-backtest-stats>div{min-width:0;padding:.36rem .43rem;border:1px solid #304e42;border-radius:.5rem;background:#172b23}
+#t-pre .vault-backtest-stats dt{font-size:.68rem;color:#bbd5c7}
+#t-pre .vault-backtest-stats dd{font-size:.88rem;font-weight:750;margin:.16rem 0 0;font-variant-numeric:tabular-nums}
+#t-pre .vault-backtest-window{font-size:.72rem;color:#c4d3cb;margin:.3rem 0 .4rem}
 #t-pre .vault-card-actions{display:flex;flex-wrap:wrap;gap:.5rem;margin:.7rem 0 .37rem}
 #t-pre .vault-card-actions :is(a,button),#t-pre .vault-secondary-actions button{min-height:44px;box-sizing:border-box;padding:.48rem .62rem;display:inline-flex;align-items:center;text-align:left;border-radius:.53rem}
 #t-pre .vault-card-actions .vault-primary{border:1px solid #63e2ae;background:#64e5ae;color:#09241b;text-decoration:none;font-weight:750}

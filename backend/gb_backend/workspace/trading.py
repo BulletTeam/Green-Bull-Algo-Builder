@@ -209,6 +209,7 @@ class TradingMixin:
         from ..strategy.revision_review import owned_revision
         from ..database.builder_history import run_saved_backtest,saved_backtest_availability,run_builder_normal_backtest
         from ..database.private_upstox_backtest import route,load_batches
+        from ..strategy.pg_strategy_organization import record_backtest_summary
         keys={"strategy_id","snapshot_hash"}
         required=keys if coverage_only else keys|{"days","coverage_token"}
         direct=(not coverage_only and isinstance(b,dict) and set(b)==keys|{"normal_from","normal_to"})
@@ -233,6 +234,7 @@ class TradingMixin:
             with self.workspace(token) as (c,principal):
                 if principal!=owner:raise Denied("not_found")
                 owned_revision(c,owner,b["strategy_id"],b["snapshot_hash"])
+                record_backtest_summary(c,owner,result)
             return dict(result,archive_source="existing_archive")
         archive_scope={"archive_end":b["archive_end"]} if "archive_end" in b else {}
         private={}
@@ -258,6 +260,7 @@ class TradingMixin:
             if principal!=owner:raise Denied("not_found")
             owned_revision(c,owner,b["strategy_id"],b["snapshot_hash"])
             if route(c,owner)!=binding:raise Denied("archive_coverage_changed")
+            if not coverage_only:record_backtest_summary(c,owner,result)
         return dict(result,archive_source=source) if source is not None else result
 
     def preview_saved_strategy_payoff(self,token,b):

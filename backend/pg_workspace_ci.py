@@ -428,10 +428,30 @@ def exercise_workspace(pools,directory):
         shared_file=post(a,library+"/visibility",{"strategy_id":file["strategy_id"],"visibility_revision":1,"is_public":True})
         org_url=library+"/organization"
         assert {f["name"] for f in a.get(org_url).json()["folders"]}=={"Renamed private"}
+        from gb_backend.strategy.pg_strategy_organization import record_backtest_summary
+        receipt=dict(strategy_id=file["strategy_id"],snapshot_hash=file["snapshot_hash"],
+                     dataset=dict(state="stored_history",dataset_sha256="2"*64,
+                                  scope={"first":"2025-10-01","last":"2025-10-03"}),
+                     backtest_performed=True,execution_eligible=False,live_orders_enabled=False,
+                     result={"stats":{"all":dict(n=1,net=18,dd=-9,win=100)},"trades":[{"net":18}]})
+        with auth.workspace(a.cookies["__Host-gb_session"]) as (c,owner):
+            assert not record_backtest_summary(c,owner,{**receipt,"backtest_performed":False})
+            assert not record_backtest_summary(c,owner,{**receipt,"live_orders_enabled":True})
+            assert record_backtest_summary(c,owner,receipt)
+            assert not record_backtest_summary(c,owner,{**receipt,"snapshot_hash":"0"*64})
+        with auth.workspace(b.cookies["__Host-gb_session"]) as (c,owner):
+            assert not record_backtest_summary(c,owner,receipt)
+        owner_items={r["strategy_id"]:r for r in a.get(org_url).json()["items"]}
+        measured=owner_items[file["strategy_id"]]["last_backtest"]
+        assert measured["first"]=="2025-10-01" and measured["last"]=="2025-10-03"
+        assert measured["trades"]==1 and float(measured["net_pnl"])==18
+        assert float(measured["max_drawdown"])==9 and float(measured["win_rate"])==100
+        assert owner_items[clone["strategy_id"]]["last_backtest"] is None
         others=b.get(org_url).json()
         assert others["folders"]==[] and all(x["note"]!="Owner-only notes" for x in others["items"])
         imported_org=post(b,library+"/import",{"code":shared_file["code"]})
         copied_org=next(i for i in b.get(org_url).json()["items"] if i["strategy_id"]==imported_org["strategy_id"])
+        assert copied_org["last_backtest"] is None
         assert copied_org["folder"] is None and not copied_org["pinned"] and copied_org["note"]==""
         moved=post(a,library+"/archive",{"strategy_id":file["strategy_id"],"visibility_revision":2})
         assert file["strategy_id"] in {x["strategy_id"] for x in a.get(org_url).json()["archived"]}
@@ -442,6 +462,7 @@ def exercise_workspace(pools,directory):
         restored=vault_write(a,owner_principal,"restore",restore)
         assert restored["code"]==file["code"] and restored["snapshot_hash"]==file["snapshot_hash"]
         assert not restored["is_public"] and restored["folder"] is None and restored["note"]=="Owner-only notes"
+        assert next(r for r in a.get(org_url).json()["items"] if r["strategy_id"]==file["strategy_id"])["last_backtest"]==measured
         assert post(a,library+"/export",{"strategy_id":file["strategy_id"]})["settings"]==settings
         post(b,library+"/import",{"code":file["code"]},404)
         # Hide the extra fixtures from later sections that check membership.
