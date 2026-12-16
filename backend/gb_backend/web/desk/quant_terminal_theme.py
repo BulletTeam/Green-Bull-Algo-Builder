@@ -445,3 +445,25 @@ CSS += r"""
                   repeating-linear-gradient(133deg,transparent 0 67px,var(--qt-grid) 68px 69px,transparent 70px 104px)
 }
 """
+
+CSS += r"""
+/* Translucent surface only: never dim text or add a full-page blur pass. */
+:root{
+ --qt-card-glass:color-mix(in srgb,var(--qt-surface) 91%,transparent);
+ --qt-metric-glass:color-mix(in srgb,var(--qt-surface) 97%,transparent)
+}
+main :is(section.card,article.card,details.card,div.card),
+#t-pre .vault-strategy,
+#t-quant-compare .compare-breakdown,#quantAppearance{
+ background:var(--qt-card-glass)
+}
+#t-pre .vault-backtest-stats>div,#t-quant-compare .compare-metrics>div{
+ background:var(--qt-metric-glass)
+}
+#t-pre .vault-strategy[data-bulk-selected=true]{
+ background:color-mix(in srgb,var(--qt-active) 95%,transparent)
+}
+@media(forced-colors:active),print{
+ :root{--qt-card-glass:Canvas;--qt-metric-glass:Canvas}
+}
+"""

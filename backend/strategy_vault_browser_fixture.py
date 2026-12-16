@@ -174,6 +174,16 @@ with sync_playwright() as pw:
  art=terminal();assert 'svg' in art['Art'] and '32dba0' in art['Art'] and 'ff596e' in art['Art'] and art['Height']==art['Main']
  edge=lambda: p.locator('#libraryItems .vault-strategy').first.evaluate('(el)=>getComputedStyle(el).borderTopColor')
  default_edge=edge()
+ glass=p.evaluate("""()=>{
+  const c=document.createElement('canvas');c.width=c.height=1;const ctx=c.getContext('2d');
+  const alpha=s=>{ctx.clearRect(0,0,1,1);ctx.fillStyle=getComputedStyle(document.querySelector(s)).backgroundColor;
+   ctx.fillRect(0,0,1,1);return ctx.getImageData(0,0,1,1).data[3];};
+  return {grid:getComputedStyle(document.documentElement).getPropertyValue('--qt-grid').trim(),
+   card:alpha('.vault-strategy'),metric:alpha('.vault-backtest-stats>div'),
+   textOpacity:getComputedStyle(document.querySelector('.vault-backtest-stats dd')).opacity};
+ }""")
+ assert glass['grid']=='#8ce2b523' and 227<=glass['card']<=238 and glass['metric']>=244 and glass['textOpacity']=='1',glass
+
  assert default_edge.startswith('color(srgb') or default_edge.startswith('rgb(')
  brand=lambda: p.evaluate('getComputedStyle(document.body).backgroundImage')
  brand_backdrop=brand()
