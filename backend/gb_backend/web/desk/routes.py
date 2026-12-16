@@ -501,6 +501,7 @@ function gbAcceptVisibleBacktest(identity,r,panel){
  const sampleStats=x=>x&&Number.isInteger(x.n)&&x.n>=0&&Number.isFinite(x.net)?{n:x.n,net:x.net}:null;
  gbBacktestEvidence={gen:epoch,uid:user.uid,panel,identity,draftAtReceipt,
     n:a.n,net:a.net,dd:Math.abs(a.dd),win:a.win,days:m.days,tradedDays,
+    datasetSha:typeof d.dataset_sha256==='string'&&/^[0-9a-f]{64}$/.test(d.dataset_sha256)?d.dataset_sha256:null,
     first:day(m.from),last:day(m.to),split:day(m.split_date),
     train:sampleStats(r.result.stats?.train),test:sampleStats(r.result.stats?.test),
     equity:snapshot(equity),tradeNet:snapshot(tradeNet),
@@ -653,6 +654,76 @@ advisorOpen.onclick=()=>{
   gbAdvisorPlot('Simulated net P&L per trade',r.tradeNet),tested,modes);
  resultsMain.hidden=true;advisorDetail.hidden=false;advisor('DetailTitle').focus({preventScroll:true});
 };
+// Private handoff for a future authenticated Advisor response. Deliberately not
+// reachable from a DOM event, chat text, a global object or an unverified profile.
+const gbAdvisorDigest=value=>typeof value==='string'&&/^[0-9a-f]{64}$/.test(value);
+function gbAdvisorProfileMatches(receipt,evidence,row,profile){
+ const draft=receipt?.builder_draft;
+ return Boolean(evidence&&row&&gbAdvisorDigest(evidence.datasetSha)&&gbAdvisorDigest(row.snapshot_hash)&&
+  ['safe','bal','agg'].includes(profile)&&
+  receipt?.owner_id===evidence.uid&&receipt.strategy_id===evidence.identity.strategy_id&&
+  receipt.snapshot_hash===evidence.identity.snapshot_hash&&row.strategy_id===receipt.strategy_id&&
+  row.snapshot_hash===receipt.snapshot_hash&&row.instrument===receipt.instrument&&
+  receipt.dataset_sha256===evidence.datasetSha&&receipt.candidate_validated===true&&
+  receipt.historical_only===true&&receipt.execution_eligible===false&&receipt.live_orders_enabled===false&&
+  draft?.profile===profile&&draft.scope==='selected_case_only'&&draft.historical_only===true&&
+  draft.execution_eligible===false&&gbAdvisorDigest(draft.settings_sha256)&&
+  Number.isInteger(draft.case_index)&&draft.case_index>=0&&
+  typeof draft.settings_json==='string'&&draft.settings_json.length>0&&draft.settings_json.length<=131072);
+}
+const gbAdvisorSettingsKey=value=>JSON.stringify(value,(_key,item)=>
+ item&&typeof item==='object'&&!Array.isArray(item)?Object.fromEntries(Object.keys(item).sort().map(k=>[k,item[k]])):item);
+async function gbAdvisorHandoffSettings(receipt,source){
+ const raw=receipt.builder_draft;
+ try{
+  const bytes=new TextEncoder().encode(raw.settings_json);
+  if(bytes.byteLength>131072)return null;
+  const sha=[...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(x=>x.toString(16).padStart(2,'0')).join('');
+  if(sha!==raw.settings_sha256)return null;
+  const decoded=JSON.parse(raw.settings_json,(key,value)=>{
+   if(['__proto__','constructor','prototype'].includes(key))throw Error('Unsupported strategy field');
+   return value;
+  });
+  const ix=raw.case_index;
+  if(!decoded||Array.isArray(decoded)||Object.keys(decoded).sort().join(',')!=='cases,general,ind'||
+     !decoded.general||Array.isArray(decoded.general)||typeof decoded.general!=='object'||
+     !decoded.ind||Array.isArray(decoded.ind)||typeof decoded.ind!=='object'||
+     !Array.isArray(decoded.cases)||!Array.isArray(source?.cases)||decoded.cases.length!==source.cases.length||
+     decoded.cases.length>32||!source.cases[ix]?.on||!decoded.cases[ix]?.on||
+     decoded.general.mapped_series||source.general?.mapped_series)return null;
+  const previous=fixSettings(source),next=fixSettings(decoded);
+  const key=gbAdvisorSettingsKey;
+  if(key(previous.general)!==key(next.general)||next.cases.some((c,i)=>i!==ix&&key(c)!==key(previous.cases[i]))||
+     key(next)===key(previous)||next.cases.some(c=>conditionGroupSummary(c.entry).error||conditionGroupSummary(c.exit).error))
+    return null;
+  return next;
+ }catch(_){return null;}
+}
+async function gbStageAdvisorDraft(evidence,receipt,profile){
+ const row=resultRow;
+ if(!managedBuilder||busy||!gbReportVisible()||gbBacktestEvidence!==evidence||
+    !gbAdvisorProfileMatches(receipt,evidence,row,profile))return false;
+ const owner=user.uid,rev=scopeRevision,gen=epoch,original=S,before=gbAdvisorSettingsKey(S),
+   oldName=label.value,oldInstrument=instrument.value,wasDirty=dirty,oldSaved=savedRevision;
+ const current=()=>gbReportVisible()&&gbBacktestEvidence===evidence&&resultRow===row&&owner===user?.uid&&
+  rev===scopeRevision&&gen===epoch&&original===S&&before===gbAdvisorSettingsKey(S)&&
+  oldName===label.value&&oldInstrument===instrument.value&&wasDirty===dirty&&oldSaved===savedRevision&&
+  gbAdvisorProfileMatches(receipt,evidence,row,profile);
+ setBuilderBusy(true);
+ try{
+  // This route is an owner-checked immutable read, not a strategy mutation.
+  const exported=await api('/api/workspace/strategies/export',{strategy_id:row.strategy_id});
+  if(!current()||exported.strategy_id!==row.strategy_id||exported.snapshot_hash!==row.snapshot_hash||
+     exported.instrument!==row.instrument||!exported.settings)return false;
+  const next=await gbAdvisorHandoffSettings(receipt,exported.settings);
+  if(!next||!current()||!discard()||!current())return false;
+  label.value=row.name;instrument.value=row.instrument;instrumentState();
+  S=next;dirty=true;clearSavedActions();renderBuild();gbForgetVisibleBacktest(evidence.panel);
+  showQuantPage('quant-builder');toastMsg('Advisor settings are in the unsaved Builder draft. The Library revision and orders are unchanged.');
+  return true;
+ }catch(_){return false;}
+ finally{if(gen===epoch&&rev===scopeRevision)setBuilderBusy(false);}
+}
 const quickBacktest=document.getElementById('quantBuilderBacktest');
 quickBacktest.onclick=async()=>{
  if(!builderScope||user?.uid!==builderScope||gbChatPage!=='quant-builder'||editor.hidden||busy)return;
