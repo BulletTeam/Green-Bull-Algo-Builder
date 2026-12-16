@@ -453,6 +453,17 @@ def exercise_workspace(pools,directory):
         assert not result["more"] and all("settings" not in row for row in result["items"])
         assert not vault_write(b,other_principal,"compare-search",query)["items"]
         vault_write(a,owner_principal,"compare-search",{"query":"F"},400)
+        visible_id=next(f["folder_id"] for f in a.get(org_url).json()["folders"] if f["name"]=="Renamed private")
+        browse={"folder":visible_id,"offset":0}
+        assert {r["strategy_id"] for r in vault_write(a,owner_principal,"compare-folders",browse)["items"]}=={file["strategy_id"],clone["strategy_id"]}
+        vault_write(b,other_principal,"compare-folders",browse,404)
+        resolve={"strategy_ids":[file["strategy_id"]],"folder_ids":[visible_id]}
+        assert len(vault_write(a,owner_principal,"resolve-selection",resolve)["items"])==2
+        vault_write(b,other_principal,"resolve-selection",resolve,404)
+        bad_folder="00000000-0000-4000-8000-000000000001"
+        bulk={"strategies":[{"strategy_id":file["strategy_id"],"visibility_revision":2}],"folder_ids":[bad_folder]}
+        vault_write(a,owner_principal,"bulk-trash",bulk,404)
+        assert file["strategy_id"] in {row["strategy_id"] for row in a.get(org_url).json()["items"]}
         others=b.get(org_url).json()
         assert others["folders"]==[] and all(x["note"]!="Owner-only notes" for x in others["items"])
         imported_org=post(b,library+"/import",{"code":shared_file["code"]})
@@ -465,7 +476,9 @@ def exercise_workspace(pools,directory):
         restore={"strategy_id":file["strategy_id"],"visibility_revision":moved["visibility_revision"]}
         vault_write(b,other_principal,"restore",restore,404)
         vault_write(a,owner_principal,"restore",{**restore,"visibility_revision":1},404)
-        assert vault_write(a,owner_principal,"folders/remove",{"name":"Renamed private"})["unfiled"]==2
+        trashed=vault_write(a,owner_principal,"bulk-trash",{"strategies":[],"folder_ids":[visible_id]})
+        assert trashed=={"archived":0,"folders_removed":1,"unfiled":2}
+        assert clone["strategy_id"] in {row["strategy_id"] for row in a.get(org_url).json()["items"]}
         restored=vault_write(a,owner_principal,"restore",restore)
         assert restored["code"]==file["code"] and restored["snapshot_hash"]==file["snapshot_hash"]
         assert not restored["is_public"] and restored["folder"] is None and restored["note"]=="Owner-only notes"

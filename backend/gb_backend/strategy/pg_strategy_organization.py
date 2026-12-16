@@ -142,10 +142,10 @@ def _list(c, owner, archived):
 def list_vault(c, owner):
     active,truncated = _list(c,owner,False)
     archived,archived_truncated = _list(c,owner,True)
-    folders = _q(c,f"""SELECT name FROM {FOLDERS} WHERE owner_id=:u
+    folders = _q(c,f"""SELECT name,folder_id FROM {FOLDERS} WHERE owner_id=:u
                         ORDER BY lower(name),folder_id LIMIT :lim""",
                  u=owner,lim=MAX_FOLDERS).mappings().all()
-    return {"items":active,"folders":[{"name":x["name"]} for x in folders],
+    return {"items":active,"folders":[{"name":x["name"],"folder_id":str(x["folder_id"])} for x in folders],
             "archived":archived,"truncated":truncated,"archived_truncated":archived_truncated}
 
 
@@ -276,3 +276,91 @@ def record_backtest_summary(c,owner,result):
                recorded_at=clock_timestamp()""",u=owner,sid=sid,revision=revision,dataset_hash=dataset_hash,
                first=first,last=last,net=net,drawdown=drawdown,win=win,trades=trades)
     return True
+
+
+def _bulk_ids(value):
+    if not isinstance(value,list) or len(value)>100:
+        raise Denied("invalid_organization_scope")
+    result=[_id(x) for x in value]
+    if len(result)!=len(set(result)):
+        raise Denied("invalid_organization_scope")
+    return result
+
+
+def _folder_ids(c,owner,ids,*,lock=""):
+    if not ids:
+        return []
+    rows=_q(c,f"""SELECT folder_id,name FROM {FOLDERS} WHERE owner_id=:u
+                  AND folder_id=ANY(CAST(:ids AS uuid[])) ORDER BY folder_id {lock}""",
+            u=owner,ids=ids).mappings().all()
+    if len(rows)!=len(ids):
+        raise Denied("not_found")
+    return rows
+
+
+def browse_comparison_folders(c,owner,body):
+    folder,offset=body["folder"],body["offset"]
+    if type(offset) is not int or not 0<=offset<=10000 or offset%20:
+        raise Denied("invalid_organization_scope")
+    if folder is None:
+        folders=_q(c,f"""SELECT folder_id,name FROM {FOLDERS} WHERE owner_id=:u
+                            ORDER BY lower(name),folder_id LIMIT :limit""",
+                   u=owner,limit=MAX_FOLDERS).mappings().all()
+        return {"folders":[{"folder_id":str(f["folder_id"]),"name":f["name"]} for f in folders]}
+    fid=None if folder=="unfiled" else _id(folder)
+    if fid is not None:
+        _folder_ids(c,owner,[fid])
+    rows=_q(c,f"""SELECT {PREFIXED_FIELDS} FROM {LIBRARY} s
+                  LEFT JOIN {ORGANIZATION} o ON (o.owner_id,o.strategy_id)=(s.owner_id,s.strategy_id)
+                  WHERE s.owner_id=:u AND s.archived_at IS NULL
+                    AND o.folder_id IS NOT DISTINCT FROM CAST(:fid AS uuid)
+                    AND s.instrument IN ('BN','N50','FIN','SEN')
+                  ORDER BY s.created_at DESC,s.strategy_id LIMIT 21 OFFSET :off""",
+            u=owner,fid=fid,off=offset).mappings().all()
+    return {"items":[_public(r) for r in rows[:20]],"next_offset":offset+20 if len(rows)>20 and offset<10000 else None}
+
+
+def resolve_comparison_selection(c,owner,body):
+    strategies,folders=(_bulk_ids(body[k]) for k in ("strategy_ids","folder_ids"))
+    _folder_ids(c,owner,folders)
+    if not strategies and not folders:
+        raise Denied("invalid_organization_scope")
+    rows=_q(c,f"""SELECT {PREFIXED_FIELDS} FROM {LIBRARY} s
+                  LEFT JOIN {ORGANIZATION} o ON (o.owner_id,o.strategy_id)=(s.owner_id,s.strategy_id)
+                  WHERE s.owner_id=:u AND s.archived_at IS NULL AND
+                   (s.strategy_id=ANY(CAST(:ids AS uuid[])) OR o.folder_id=ANY(CAST(:folders AS uuid[])))
+                  ORDER BY s.created_at DESC,s.strategy_id LIMIT 5""",
+            u=owner,ids=strategies,folders=folders).mappings().all()
+    if len(rows)>4:
+        return {"items":[],"too_many":True,"unsupported":False}
+    if not set(strategies)<={r["strategy_id"] for r in rows}:
+        raise Denied("not_found")
+    if any(r["instrument"] not in ("BN","N50","FIN","SEN") for r in rows):
+        return {"items":[],"too_many":False,"unsupported":True}
+    return {"items":[_public(r) for r in rows],"too_many":False,"unsupported":False}
+
+
+def bulk_trash_library(c,owner,body):
+    """One owner transaction: archive explicit strategies; unfile folder members."""
+    from .pg_strategy_library import archive
+
+    refs,folders=body["strategies"],_bulk_ids(body["folder_ids"])
+    if not isinstance(refs,list) or len(refs)>100 or (not refs and not folders):
+        raise Denied("invalid_organization_scope")
+    revisions={}
+    for ref in refs:
+        if (not isinstance(ref,dict) or set(ref)!={"strategy_id","visibility_revision"}
+                or type(ref["visibility_revision"]) is not int or ref["visibility_revision"]<1):
+            raise Denied("invalid_organization_scope")
+        sid=_id(ref["strategy_id"])
+        if sid in revisions:
+            raise Denied("invalid_organization_scope")
+        revisions[sid]=ref["visibility_revision"]
+    for sid,revision in sorted(revisions.items()):
+        archive(c,owner,str(sid),revision)
+    count=0
+    if folders:
+        _serialize_folders(c,owner)
+        for row in _folder_ids(c,owner,folders,lock="FOR UPDATE"):
+            count+=folder_remove(c,owner,row["name"])["unfiled"]
+    return {"archived":len(revisions),"folders_removed":len(folders),"unfiled":count}

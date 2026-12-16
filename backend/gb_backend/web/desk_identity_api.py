@@ -353,6 +353,9 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
     strategy_organization_paths=set()
     for operation,method,fields in (
         ('compare-search','search_comparison_revisions',{'query'}),
+        ('compare-folders','browse_comparison_folders',{'folder','offset'}),
+        ('resolve-selection','resolve_comparison_selection',{'strategy_ids','folder_ids'}),
+        ('bulk-trash','bulk_trash_library',{'strategies','folder_ids'}),
         ('folders/create','create_library_folder',{'name'}),
         ('folders/rename','rename_library_folder',{'name','new_name'}),
         ('folders/remove','remove_library_folder',{'name'}),

@@ -81,11 +81,11 @@ def search_comparison_revisions(c,owner,query):
     needle=query.strip().lower()
     rows=_q(c,f"""SELECT {FIELDS} FROM gb_private.strategy_library
         WHERE owner_id=:u AND archived_at IS NULL AND instrument IN ('BN','N50','FIN','SEN')
-        AND (strpos(lower(name),:q)>0 OR strpos(code,:q)>0 OR
+        AND (strpos(lower(name),:q)>0 OR strpos(code,:q)>0 OR strpos(CAST(strategy_id AS text),:q)>0 OR
             strpos(lower(CASE instrument WHEN 'BN' THEN 'BN Bank Nifty'
               WHEN 'N50' THEN 'N50 Nifty 50' WHEN 'FIN' THEN 'FIN Fin Nifty'
               WHEN 'SEN' THEN 'SEN Sensex' ELSE instrument END),:q)>0)
-        ORDER BY CASE WHEN code=:q THEN 0 WHEN strpos(lower(name),:q)=1 THEN 1 ELSE 2 END,
+        ORDER BY CASE WHEN code=:q OR CAST(strategy_id AS text)=:q THEN 0 WHEN strpos(lower(name),:q)=1 THEN 1 ELSE 2 END,
                  created_at DESC,strategy_id LIMIT 9""",u=owner,q=needle).mappings().all()
     return {"items":[_public(x) for x in rows[:8]],"more":len(rows)>8}
 

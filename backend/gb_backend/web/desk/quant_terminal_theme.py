@@ -414,3 +414,34 @@ CSS += r"""
 @media(max-width:390px){#t-quant-compare .compare-pick{grid-template-columns:minmax(0,1fr) auto}
  #t-quant-compare .compare-pick>div{grid-column:1/-1}}
 """
+
+CSS += r"""
+#t-pre #librarySelect{min-height:44px}
+#t-pre #librarySelect[aria-pressed=true],#t-pre .vault-strategy[data-bulk-selected=true]{border-color:var(--qt-active-border);background:var(--qt-active)}
+#t-pre .vault-bulk{padding:.7rem;margin:.4rem 0 .75rem;background:var(--qt-surface);border:1px solid var(--qt-green-edge);border-radius:.55rem}
+#t-pre .vault-bulk p{margin:.18rem 0 .35rem;color:var(--qt-dim);font-size:.8rem}
+#t-pre .vault-bulk button{margin:.18rem;min-height:44px}
+#t-pre #libraryBulkTrash{color:var(--qt-down);border-color:var(--qt-down)}
+#t-pre .vault-bulk-check{width:1.25rem;height:1.25rem;min-height:0!important;flex:0 0 auto;accent-color:var(--qt-amber)}
+#t-pre .vault-strategy[data-bulk-selected] .vault-card-head h5{margin-right:auto}
+#t-quant-compare .compare-search-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:stretch;gap:.38rem}
+#t-quant-compare #compareBrowse{min-height:44px;color:var(--qt-focus);padding:.35rem .48rem}
+#t-quant-compare .compare-mode{margin:.75rem 0;display:flex;gap:.4rem;flex-wrap:wrap}
+#t-quant-compare .compare-mode label{min-height:42px;display:inline-flex;align-items:center;gap:.3rem;padding:.15rem .43rem;border:1px solid var(--qt-green-edge);border-radius:.45rem}
+#t-quant-compare .compare-mode label:has(:checked){border-color:var(--qt-active-border);background:var(--qt-active)}
+#t-quant-compare .compare-mode input,#compareFolderEntries input{accent-color:var(--qt-amber)}
+#t-quant-compare .compare-pick.compare-unweighted{grid-template-columns:minmax(0,1fr) auto}
+#t-quant-compare #compareBrowseDialog{width:min(94vw,540px);max-height:87dvh;overflow:auto;padding:.8rem;border:1px solid var(--qt-green-edge);border-radius:.8rem;color:var(--qt-text);background:var(--qt-bg)}
+#compareBrowseDialog::backdrop{background:#02040ad9}
+#compareBrowseDialog :is(header,footer,.compare-folder-path){display:flex;align-items:center;justify-content:space-between;gap:.45rem;margin:.2rem 0}
+#compareBrowseDialog p{color:var(--qt-dim);font-size:.8rem}
+#compareFolderEntries{display:grid;gap:.3rem;margin:.5rem 0}
+#compareFolderEntries :is(button,label){min-height:44px;text-align:start;border:1px solid var(--qt-green-edge);border-radius:.48rem;padding:.38rem .55rem;display:flex;gap:.7rem;align-items:center}
+#compareFolderEntries button{background:var(--qt-raised)}
+#compareBrowseApply:not(:disabled){background:var(--qt-fill);color:var(--qt-ink);box-shadow:none}
+:root[data-quant-page=quant-compare] body.quant-signed-in{
+ background-image:radial-gradient(ellipse at 12% 17%,#10243e90,transparent 64%),
+                  radial-gradient(ellipse at 88% 60%,#1b163060,transparent 65%),
+                  repeating-linear-gradient(133deg,transparent 0 67px,#2b487437 68px 69px,transparent 70px 104px)
+}
+"""

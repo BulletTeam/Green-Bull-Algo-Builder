@@ -13,6 +13,7 @@ def mk(n,name,instrument,public):
  return dict(strategy_id=str(uuid.UUID(int=n)),snapshot_hash=hex(n)[2:]*64,code=str(100000000000000000000000+n),name=name,instrument=instrument,is_public=public,visibility_revision=1,source_id=str(uuid.UUID(int=n)))
 rows=[mk(1,'BB CE 500','BN',False),mk(2,'BB Breakout + RSI','N50',True),mk(3,'Opening Range','FIN',False)]
 folderset=['Bank Nifty setup','Index research'];trash=[]
+def folder_id(name):return str(uuid.uuid5(uuid.NAMESPACE_URL,'fixture-folder:'+name))
 rows[0].update(folder='Bank Nifty setup',pinned=True,note='Opening range · 5-minute signals',
  last_backtest=dict(first='2026-01-05',last='2026-02-06',trades=25,net_pnl='3090',
                     max_drawdown='260',win_rate='64',recorded_at='2026-02-07T09:00:00+00:00'))
@@ -34,11 +35,33 @@ def receive(route):
  if k=='/api/auth/logout':
   return route.fulfill(json={'ok':True})
  if k in ('/api/workspace/strategies','/api/workspace/strategies/organization'):
-  return route.fulfill(json={'items':rows[:],'truncated':False,'folders':[{'name':x} for x in folderset],'archived':trash[:]})
+  return route.fulfill(json={'items':rows[:],'truncated':False,'folders':[{'name':x,'folder_id':folder_id(x)} for x in folderset],'archived':trash[:]})
+ if k=='/api/workspace/strategies/compare-folders':
+  folder=data['folder']
+  if folder is None:return route.fulfill(json={'folders':[{'name':x,'folder_id':folder_id(x)} for x in folderset]})
+  found=[x for x in rows if (not x.get('folder') if folder=='unfiled' else folder_id(x.get('folder') or '')==folder)]
+  start=data['offset']
+  return route.fulfill(json={'items':found[start:start+20],'next_offset':start+20 if len(found)>start+20 else None})
+ if k=='/api/workspace/strategies/resolve-selection':
+  found=[x for x in rows if x['strategy_id'] in data['strategy_ids'] or folder_id(x.get('folder') or '') in data['folder_ids']]
+  return route.fulfill(json={'items':found if len(found)<=4 else [],'too_many':len(found)>4,'unsupported':False})
+ if k=='/api/workspace/strategies/bulk-trash':
+  archived=0;unfiled=0;removed=0
+  for ref in data['strategies']:
+   item=next(x for x in rows if x['strategy_id']==ref['strategy_id'])
+   assert item['visibility_revision']==ref['visibility_revision']
+   item.update(visibility_revision=ref['visibility_revision']+1,is_public=False)
+   rows.remove(item);trash.append(item);archived+=1
+  for name in folderset[:]:
+   if folder_id(name) not in data['folder_ids']:continue
+   for item in rows+trash:
+    if item.get('folder')==name:item['folder']=None;unfiled+=1
+   folderset.remove(name);removed+=1
+  return route.fulfill(json=dict(archived=archived,folders_removed=removed,unfiled=unfiled))
  if k=='/api/workspace/strategies/compare-search':
   catalog=rows+[{**mk(200+i,'Review universe '+str(i),'N50',False),'snapshot_hash':f'{200+i:064x}'} for i in range(120)]
   q=data['query'].lower()
-  found=[x for x in catalog if any(q in str(x[field]).lower() for field in ('name','instrument','code'))]
+  found=[x for x in catalog if any(q in str(x[field]).lower() for field in ('name','instrument','code','strategy_id'))]
   return route.fulfill(json={'items':found[:8],'more':len(found)>8})
  if k=='/api/workspace/trading/templates':
   return route.fulfill(json=dict(items=rows[:],warmup_configured=False,live_orders_enabled=False))
@@ -304,6 +327,21 @@ with sync_playwright() as pw:
  expect(p.locator('#compareRun')).to_be_disabled()
  expect(p.locator('#compareChoices .compare-pick')).to_have_count(0)
  expect(p.locator('#compareForm input[type=checkbox]')).to_have_count(0)
+ p.get_by_role('button',name='+ Add Strategies',exact=True).click()
+ picker=p.locator('#compareBrowseDialog')
+ picker.get_by_role('button',name='Bank Nifty setup →').click()
+ picker.get_by_role('checkbox',name='BB CE 500 · BN · …000001').check()
+ picker.get_by_role('button',name='← All folders').click()
+ picker.get_by_role('button',name='Index research →').click()
+ picker.get_by_role('checkbox',name='BB Breakout + RSI · N50 · …000002').check()
+ expect(p.locator('#compareBrowseCount')).to_contain_text('2 to add')
+ picker.screenshot(path=str(output/'strategy-folder-picker.png'),animations='disabled')
+ p.get_by_role('button',name='Add selected',exact=True).click()
+ expect(picker).to_be_hidden()
+ expect(p.locator('#compareChoices .compare-pick')).to_have_count(2)
+ p.get_by_role('button',name='Remove BB CE 500',exact=True).click()
+ p.get_by_role('button',name='Remove BB Breakout + RSI',exact=True).click()
+ expect(p.locator('#compareChoices .compare-pick')).to_have_count(0)
  search=p.get_by_role('searchbox',name='Add saved strategies')
  search.fill('Review universe')
  expect(p.locator('#compareMatches button')).to_have_count(8)
@@ -313,7 +351,7 @@ with sync_playwright() as pw:
  expect(p.locator('#compareChoices .compare-pick')).to_have_count(1)
  p.get_by_role('button',name='Remove Review universe 119').click()
  expect(p.locator('#compareChoices .compare-pick')).to_have_count(0)
- search.fill('BB CE 500')
+ search.fill(rows[0]['strategy_id'])
  p.get_by_role('button',name='Add BB CE 500 · BN · …000001',exact=True).click()
  expect(p.locator('#compareRun')).to_be_disabled()
  search.fill('BB Breakout')
@@ -361,6 +399,33 @@ with sync_playwright() as pw:
   style='header.top,#gbQuickBar,#bnav,#quantCopilot{visibility:hidden!important}')
  p.locator('#compareGoLibrary').click();expect(p.locator('#t-pre')).to_be_visible()
  assert terminal()['Art']==art['Art'] and edge()==default_edge
+ p.locator('#librarySelect').click()
+ p.get_by_role('button',name='Select folder Bank Nifty setup').click()
+ p.get_by_role('checkbox',name='Select strategy BB Breakout + RSI · …000002').check()
+ expect(p.locator('#libraryBulkCount')).to_contain_text('1 strategies · 1 folders')
+ p.locator('#t-pre').screenshot(path=str(output/'strategy-library-select.png'),animations='disabled',
+  style='header.top,#gbQuickBar,#bnav,#quantCopilot{visibility:hidden!important}')
+ p.get_by_role('button',name='Compare Backtests',exact=True).click()
+ expect(p.get_by_role('radio',name='Compare Backtests')).to_be_checked()
+ expect(p.locator('#compareChoices .compare-pick')).to_have_count(2)
+ expect(p.locator('#compareChoices input[type=number]')).to_have_count(0)
+ p.get_by_role('button',name='Run compare backtests').click()
+ expect(p.get_by_role('table',name='Individual strategy results')).to_be_visible()
+ expect(p.get_by_role('img',name='Equity by session, per strategy')).to_be_visible()
+ expect(p.get_by_role('heading',name='Portfolio analysis')).to_have_count(0)
+ p.locator('#compareGoLibrary').click();expect(p.locator('#t-pre')).to_be_visible()
+ p.get_by_role('button',name='Done',exact=True).click()
+ p.locator('#librarySelect').click()
+ p.get_by_role('button',name='Select folder Index research').click()
+ p.get_by_role('checkbox',name='Select strategy Imported strategy · …000004').check()
+ p.once('dialog',lambda dialog:dialog.accept())
+ p.get_by_role('button',name='Delete selected').click()
+ expect(p.locator('#libraryStatus')).to_contain_text('1 moved to Trash · 1 folders removed')
+ p.locator('#libraryFolder').select_option('#unfiled')
+ expect(p.locator('.vault-strategy:visible').filter(has_text='BB Breakout + RSI')).to_be_visible()
+ p.locator('#libraryTrash').click()
+ expect(p.locator('.vault-strategy:visible').filter(has_text='Imported strategy')).to_be_visible()
+
  p.locator('#librarySearch').fill('secret search');p.locator('#quantSignOut').click()
  expect(p.locator('#libraryItems')).to_be_empty();expect(p.locator('#librarySearch')).to_have_value('')
  assert errors==[],errors

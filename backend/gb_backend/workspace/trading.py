@@ -143,6 +143,21 @@ class TradingMixin:
         with self.workspace(token) as (c,owner):
             return list_vault(c,owner)
 
+    def browse_comparison_folders(self,token,b):
+        from ..strategy.pg_strategy_organization import browse_comparison_folders
+        with self.workspace(token) as (c,owner):
+            return browse_comparison_folders(c,owner,b)
+
+    def resolve_comparison_selection(self,token,b):
+        from ..strategy.pg_strategy_organization import resolve_comparison_selection
+        with self.workspace(token) as (c,owner):
+            return resolve_comparison_selection(c,owner,b)
+
+    def bulk_trash_library(self,token,b):
+        from ..strategy.pg_strategy_organization import bulk_trash_library
+        with self.workspace(token) as (c,owner):
+            return bulk_trash_library(c,owner,b)
+
     def create_library_folder(self,token,b):
         from ..strategy.pg_strategy_organization import folder_create
         with self.workspace(token) as (c,owner):

@@ -145,12 +145,62 @@ function savedBacktestPanel(s,row){
 STRATEGY_LIBRARY_JS = r"""
 let libraryRevision=0,libraryBusy=false;
 let builderDraftStaged=false, vaultTrashMode=false, vaultOrgEnabled=false, vaultFolders=[];
+let vaultBulk=false,vaultLast=null,vaultFolderIds=new Map();
+const vaultSelectedRows=new Map(),vaultSelectedFolders=new Set();
+function resetVaultBulk(){
+ vaultBulk=false;vaultSelectedRows.clear();vaultSelectedFolders.clear();
+ $('librarySelect').setAttribute('aria-pressed','false');$('librarySelect').textContent='Select';$('libraryBulk').hidden=true;
+}
+function updateVaultBulk(){
+ const enabled=!!vaultLast?.options.selection&&vaultOrgEnabled&&!vaultTrashMode;
+ $('librarySelect').hidden=!enabled;
+ $('librarySelect').setAttribute('aria-pressed',String(vaultBulk&&enabled));
+ $('librarySelect').textContent=vaultBulk&&enabled?'Done':'Select';
+ $('libraryBulk').hidden=!vaultBulk||!enabled;
+ $('libraryBulkCount').textContent=vaultSelectedRows.size+' strategies · '+vaultSelectedFolders.size+' folders selected';
+ for(const id of ['libraryBulkPortfolio','libraryBulkCompare','libraryBulkTrash'])
+  $(id).disabled=libraryBusy||!(vaultSelectedRows.size||vaultSelectedFolders.size);
+}
+function runVaultBulk(target){
+ if(!vaultBulk||!vaultOrgEnabled||vaultTrashMode||libraryBusy||!vaultLast?.options.selection)return;
+ if(!vaultSelectedRows.size&&!vaultSelectedFolders.size)return;
+ const gen=epoch;const revision=libraryRevision;
+ if(target==='trash'&&!confirm('Move '+vaultSelectedRows.size+' selected strategies to Trash and remove '+vaultSelectedFolders.size+
+   ' folders? Strategies not individually selected stay in Unfiled. Existing history is kept.'))return;
+ libraryBusy=true;updateVaultBulk();
+ void (async()=>{
+  try{
+   const folder_ids=[...vaultSelectedFolders];
+   if(target==='trash'){
+    const result=await api('/api/workspace/strategies/bulk-trash',{folder_ids,strategies:[...vaultSelectedRows.values()].map(r=>({
+     strategy_id:r.strategy_id,visibility_revision:r.visibility_revision
+    }))});
+    if(gen!==epoch)return;
+    resetVaultBulk();resetSetupScan();
+    $('libraryStatus').textContent=result.archived+' moved to Trash · '+result.folders_removed+' folders removed · '+result.unfiled+' strategies unfiled.';
+    await refreshTradingRuns();
+   }else{
+    const result=await api('/api/workspace/strategies/resolve-selection',{folder_ids,strategy_ids:[...vaultSelectedRows.keys()]});
+    if(gen!==epoch||revision!==libraryRevision||!vaultBulk)return;
+    if(result.too_many||result.unsupported||!Array.isArray(result.items)||result.items.length<2||result.items.length>4){
+     $('libraryStatus').textContent=result.unsupported?'One or more selected revisions cannot run this index backtest.':
+      'Choose between two and four strategies. Folder members count towards the same limit.';
+     return;
+    }
+    vaultLast.options.selection(result.items,target);
+   }
+  }catch(e){if(gen===epoch)$('libraryStatus').textContent='Selection not applied: '+e.message;}
+  finally{if(gen===epoch){libraryBusy=false;updateVaultBulk();}}
+ })();
+}
 function renderVaultFolders(result,organization){
  vaultOrgEnabled=organization&&Array.isArray(result.folders)&&Array.isArray(result.archived);
  $('libraryFolderbar').hidden=!vaultOrgEnabled;
  if(!vaultOrgEnabled){vaultTrashMode=false;$('libraryFolderManage').hidden=true;$('libraryFolderStrip').hidden=true;return;}
  const picker=$('libraryFolder'), previous=picker.value;
- vaultFolders=result.folders.filter(x=>typeof x?.name==='string'&&x.name&&!x.name.startsWith('#')).map(x=>x.name);
+ const named=result.folders.filter(x=>typeof x?.name==='string'&&x.name&&!x.name.startsWith('#'));
+ vaultFolders=named.map(x=>x.name);
+ vaultFolderIds=new Map(named.filter(x=>typeof x.folder_id==='string').map(x=>[x.name,x.folder_id]));
  picker.replaceChildren(new Option('All folders','#all'),new Option('Unfiled','#unfiled'),
                           ...vaultFolders.map(x=>new Option(x,x)));
  picker.value=previous==='#unfiled'||vaultFolders.includes(previous)?previous:'#all';
@@ -166,8 +216,14 @@ function renderVaultFolders(result,organization){
    ...vaultFolders.map(name=>[name,name,counts.get(name)||0]),['#unfiled','Unfiled',counts.get('#unfiled')||0]]){
   const b=node('button','');b.type='button';b.dataset.folderValue=value;
   const label=node('span',title),badge=node('small',String(n));b.append(label,badge);
-  b.setAttribute('aria-label',title+' · '+n+' saved');
-  b.onclick=()=>{picker.value=value;updateVaultFilters();};
+  const selectable=vaultBulk&&vaultFolderIds.has(value),fid=vaultFolderIds.get(value);
+  b.setAttribute('aria-label',selectable?'Select folder '+title:title+' · '+n+' saved');
+  b.onclick=()=>{
+   if(libraryBusy)return;
+   if(selectable){if(vaultSelectedFolders.has(fid))vaultSelectedFolders.delete(fid);else vaultSelectedFolders.add(fid);updateVaultBulk();}
+   else picker.value=value;
+   updateVaultFilters();
+  };
   strip.append(b);
  }
 }
@@ -182,7 +238,7 @@ function vaultFolderPrompt(current){
  return name;
 }
 function clearStrategyLibrary(){
- libraryRevision++;libraryBusy=false;builderDraftStaged=false;
+ libraryRevision++;libraryBusy=false;builderDraftStaged=false;vaultLast=null;resetVaultBulk();$('librarySelect').hidden=true;
  $('libraryImport').reset();$('librarySave').reset();
  $('libraryItems').replaceChildren();$('libraryArchived').replaceChildren();$('libraryStatus').textContent='';
  $('librarySearch').value='';$('libraryVisibility').value='all';$('libraryCount').textContent='';
@@ -228,12 +284,22 @@ function updateVaultFilters(){
  $('libraryCount').textContent=visible+(visible===cards.length?'':' of '+cards.length);
  $('libraryNoMatch').hidden=!cards.length||visible>0;
  $('libraryFolderManage').hidden=!vaultOrgEnabled||vaultTrashMode||!vaultFolders.includes(folder);
- for(const btn of $('libraryFolderStrip').children)btn.setAttribute('aria-pressed',String(btn.dataset.folderValue===folder));
+ for(const btn of $('libraryFolderStrip').children){
+  const fid=vaultFolderIds.get(btn.dataset.folderValue);
+  btn.setAttribute('aria-pressed',String(vaultBulk&&fid?vaultSelectedFolders.has(fid):btn.dataset.folderValue===folder));
+ }
 }
 function renderStrategyLibrary(result,templates,options={}){
  const items=$('libraryItems'),archive=$('libraryArchived');items.replaceChildren();archive.replaceChildren();
+ vaultLast={result,templates,options};
  renderVaultFolders(result,options.organization===true);
  const records=vaultTrashMode?result.archived:result.items;
+ if(vaultBulk){
+  const rowIds=new Set(result.items.map(r=>r.strategy_id)),folderIds=new Set(vaultFolderIds.values());
+  for(const id of vaultSelectedRows.keys())if(!rowIds.has(id))vaultSelectedRows.delete(id);
+  for(const id of vaultSelectedFolders)if(!folderIds.has(id))vaultSelectedFolders.delete(id);
+ }
+ updateVaultBulk();
  $('libraryVisibility').disabled=vaultTrashMode;
  if(!records.length){const empty=node('p',vaultTrashMode?'Trash is empty.':'No saved strategies yet. Save from Builder or import a public code.');empty.className='vault-empty';items.append(empty);}
  const ordered=records.slice().sort((a,b)=>Number(b.pinned===true)-Number(a.pinned===true));
@@ -245,6 +311,15 @@ function renderStrategyLibrary(result,templates,options={}){
   row.dataset.search=[s.name,s.instrument,instrument,visibility,code,s.note,s.folder].join(' ').toLowerCase();
   const head=node('header','');head.className='vault-card-head';
   const title=node('h5',(s.pinned===true?'★ ':'')+s.name);const badge=node('span',vaultTrashMode?'In Trash':visibility);badge.className='vault-privacy';
+  if(vaultBulk&&vaultOrgEnabled&&!vaultTrashMode){
+   const check=node('input','');check.type='checkbox';check.className='vault-bulk-check';check.checked=vaultSelectedRows.has(s.strategy_id);
+   check.setAttribute('aria-label','Select strategy '+s.name+' · …'+code.slice(-6));
+   check.onchange=()=>{if(libraryBusy){check.checked=vaultSelectedRows.has(s.strategy_id);return;}
+    if(check.checked)vaultSelectedRows.set(s.strategy_id,s);else vaultSelectedRows.delete(s.strategy_id);
+    row.dataset.bulkSelected=String(check.checked);updateVaultBulk();};
+   head.append(check);
+   row.dataset.bulkSelected=String(check.checked);
+  }
   head.append(title,badge);
   const meta=node('p',''),instrumentName=node('span',instrument);
   meta.className='vault-meta';instrumentName.className='vault-instrument';
@@ -389,10 +464,18 @@ $('librarySave').onsubmit=e=>{
 };
 $('libraryDiscard').onclick=()=>{if(libraryBusy)return;$('librarySave').reset();builderDraftStaged=false;$('libraryStatus').textContent='Draft discarded.';};
 $('libraryRefresh').onclick=refreshTradingRuns;
+$('librarySelect').onclick=()=>{
+ if(!vaultLast?.options.selection||!vaultOrgEnabled||vaultTrashMode||libraryBusy)return;
+ if(vaultBulk)resetVaultBulk();else vaultBulk=true;
+ const {result,templates,options}=vaultLast;renderStrategyLibrary(result,templates,options);
+};
+$('libraryBulkPortfolio').onclick=()=>runVaultBulk('portfolio');
+$('libraryBulkCompare').onclick=()=>runVaultBulk('individual');
+$('libraryBulkTrash').onclick=()=>runVaultBulk('trash');
 $('librarySearch').oninput=updateVaultFilters;
 $('libraryVisibility').onchange=updateVaultFilters;
 $('libraryFolder').onchange=updateVaultFilters;
-$('libraryTrash').onclick=()=>{if(vaultOrgEnabled&&!libraryBusy){vaultTrashMode=!vaultTrashMode;$('librarySearch').value='';refreshTradingRuns();}};
+$('libraryTrash').onclick=()=>{if(vaultOrgEnabled&&!libraryBusy){vaultTrashMode=!vaultTrashMode;resetVaultBulk();$('librarySearch').value='';refreshTradingRuns();}};
 $('libraryNewFolder').onclick=()=>{const name=vaultFolderPrompt();if(name)libraryMutation('folders/create',{name},$('libraryNewFolder'));};
 $('libraryRenameFolder').onclick=()=>{const name=$('libraryFolder').value;if(!vaultFolders.includes(name))return;
  const new_name=vaultFolderPrompt(name);if(new_name&&new_name!==name)libraryMutation('folders/rename',{name,new_name},$('libraryRenameFolder'));};
