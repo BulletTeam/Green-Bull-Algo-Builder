@@ -133,7 +133,7 @@ with sync_playwright() as pw:
  assert values.locator('dt').first.evaluate('(el)=>getComputedStyle(el).fontFamily')!=values.locator('dd').first.evaluate('(el)=>getComputedStyle(el).fontFamily')
  expect(p.locator('.vault-gain').first).to_contain_text('+₹3,090')
  expect(p.locator('.vault-loss').first).to_contain_text('−₹2,090')
- expect(p.locator('#libraryItems .vault-strategy').filter(has_text='Opening Range')).to_contain_text('No completed Backtest saved yet.')
+ expect(p.locator('#libraryItems .vault-strategy').filter(has=p.get_by_role('heading',name='Opening Range',exact=True))).to_contain_text('No completed Backtest saved yet.')
  assert values.locator('.vault-risk').evaluate('(el)=>getComputedStyle(el).color')=='rgb(255, 207, 101)'
  assert values.locator('dd').nth(2).evaluate('(el)=>getComputedStyle(el).color')=='rgb(240, 244, 251)'
  art=terminal();assert 'svg' in art['Art'] and '32dba0' in art['Art'] and 'ff596e' in art['Art'] and art['Height']==art['Main']
@@ -177,6 +177,8 @@ with sync_playwright() as pw:
  assert accent()==amber
  expect(p.locator('#libraryItems .vault-strategy')).to_have_count(3)
  expect(p.locator('#libraryCount')).to_have_text('3')
+ p.locator('#t-pre').screenshot(path=str(output/'strategy-terminal-colours.png'),animations='disabled',
+  style='header.top,#gbQuickBar,#bnav,#quantCopilot{visibility:hidden!important}')
  assert p.locator('#t-pre #deskPaper').count()==0
  assert p.evaluate('document.documentElement.scrollWidth <= innerWidth')
  p.locator('#libraryFolderStrip').get_by_role('button',name=re.compile('Bank Nifty setup')).click()
