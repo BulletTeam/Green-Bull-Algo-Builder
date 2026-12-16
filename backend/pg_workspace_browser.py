@@ -496,7 +496,7 @@ def _quant_scanner(browser, origin, alice, bob):
             expect(p.locator("#quantResultsReport")).to_contain_text("Available trading days: unavailable")
             expect(p.locator("#quantResultsReport").get_by_role("button",name="Run historical backtest")).to_be_disabled()
         _open_quant_page(p,"Library")
-        entry.locator(".vault-card-more summary").click()
+        entry.locator(".vault-card-more > summary").click()
         with p.expect_response(lambda r:r.url==origin+"/api/workspace/trading/templates") as templates:
             entry.get_by_role("button",name="Select for Paper / Live",exact=True).click()
         assert templates.value.ok and templates.value.request.header_value("x-gb-principal")==alice_uid
@@ -1541,9 +1541,9 @@ def exercise_browser(pools,directory,root):
             expect(review.locator("#libraryItems")).to_contain_text("BROWSER STRATEGY")
             review.close();sender.close()
             page.locator("#libraryRefresh").click()
-            strategy=page.locator("#libraryItems article").filter(has_text="BROWSER STRATEGY")
+            strategy=page.locator("#libraryItems article").filter(has=page.get_by_role("heading",name="BROWSER STRATEGY",exact=True))
             expect(strategy).to_contain_text("Private")
-            strategy.locator(".vault-card-more summary").click()
+            strategy.locator(".vault-card-more > summary").click()
             code=strategy.locator(".vault-code").inner_text().split(": ")[1]
             assert len(code)==24 and code.isdigit()
             page.once("dialog",lambda d:d.accept())
@@ -1579,7 +1579,7 @@ def exercise_browser(pools,directory,root):
                                             spot_source="legacy_gb_spot",coverage_token="b"*64))
             page.route("**/api/workspace/backtest/saved",historical_fixture)
             page.route("**/api/workspace/backtest/coverage",covered_fixture)
-            strategy.locator(".vault-card-more summary").click()
+            strategy.locator(".vault-card-more > summary").click()
             strategy.get_by_text("Backtest saved revision",exact=True).click()
             duration=strategy.get_by_label("Trading days",exact=True)
             submit=strategy.get_by_role("button",name="Run historical backtest")
@@ -2683,10 +2683,10 @@ def exercise_browser(pools,directory,root):
             page.locator(".vault-import summary").click()
             page.locator("#libraryCode").fill(code)
             page.locator("#libraryImport button").click()
-            imported=page.locator("#libraryItems article").filter(has_text="BROWSER STRATEGY")
+            imported=page.locator("#libraryItems article").filter(has=page.get_by_role("heading",name="BROWSER STRATEGY",exact=True))
             expect(imported).to_contain_text("Private")
             assert code not in imported.inner_text()
-            imported.locator(".vault-card-more summary").click()
+            imported.locator(".vault-card-more > summary").click()
             imported.get_by_role("button",name="Load settings").click()
             expect(page.locator("#libraryName")).to_have_value("BROWSER STRATEGY")
             assert json.loads(page.locator("#librarySettings").input_value())==configuration

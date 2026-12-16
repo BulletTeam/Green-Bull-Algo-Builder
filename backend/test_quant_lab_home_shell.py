@@ -303,7 +303,10 @@ assert.throws(()=>planLibraryLegCopy(current,incoming,1),/Mapped/);
     def test_same_shell_library_routes_exact_revision_without_a_separate_page(self):
         from gb_backend.web.desk.markup import STRATEGY_LIBRARY_HTML
         doc,_=quant_lab_preview_document()
-        self.assertIn(STRATEGY_LIBRARY_HTML,doc)
+        library_html, divider, paper = STRATEGY_LIBRARY_HTML.partition('<div class="desk-panel" id="deskPaper"')
+        self.assertTrue(divider and paper)
+        self.assertIn(library_html,doc)
+        self.assertNotIn(divider,doc)
         for key in ("t-pre","libraryItems","librarySave"):
             self.assertEqual(doc.count(f'id="{key}"'),1,key)
         self.assertIn("quantBuilder.openSavedInResults(row)",doc)

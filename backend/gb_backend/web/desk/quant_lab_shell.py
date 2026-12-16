@@ -534,7 +534,24 @@ PROFILE_HTML = """
 
 SETTINGS_HTML = """
 <section id="t-settings" aria-label="Settings" hidden>
-<h2>Settings</h2>
+<h2 id="quantSettingsHeading">Settings</h2>
+<section class="card" id="quantAppearance" aria-labelledby="quantAppearanceTitle">
+ <h3 id="quantAppearanceTitle">Theme &amp; Language</h3>
+ <div class="quant-appearance-fields">
+  <label><span id="quantThemeLabel">Accent</span><select id="quantTheme">
+   <option value="amber">Amber (Yellow)</option><option value="emerald">Emerald</option><option value="cyan">Cyan</option>
+  </select></label>
+  <label><span id="quantLanguageLabel">Menu language</span><select id="quantLanguage">
+   <option value="en" lang="en">English</option><option value="bn" lang="bn">বাংলা</option><option value="hi" lang="hi">हिन्दी</option>
+  </select></label>
+  <label><span id="quantDensityLabel">Layout density</span><select id="quantDensity">
+   <option value="cozy">Comfortable</option><option value="compact">Compact</option>
+  </select></label>
+ </div>
+ <p id="quantAppearanceHint">Saved in this browser. Some app pages are not fully translated.</p>
+ <button class="btn" id="quantAppearanceReset" type="button">Reset appearance</button>
+ <p id="quantAppearanceStatus" role="status"></p>
+</section>
 <section class="card" aria-label="GB AI preferences"><h3>GB AI preferences</h3>
 """ + GB_POPUP_SETTINGS_FIELDS + """
 <p id="gbPopupSettingsStatus" role="status"></p></form></section>
@@ -1382,6 +1399,42 @@ const quantResearch=(()=>{
   resetSetupScan,refresh:refreshScanLibrary
  };
 })();
+const quantAppearance=(()=>{
+ const key='gb_ui_prefs', defaults={theme:'amber',lang:'en',density:'cozy'};
+ const choices={theme:['amber','emerald','cyan'],lang:['en','bn','hi'],density:['cozy','compact']};
+ const root=document.documentElement;
+ const fields={theme:$('#quantTheme'),lang:$('#quantLanguage'),density:$('#quantDensity')};
+ const labels={
+  en:['Settings','Theme & Language','Accent','Menu language','Layout density','Comfortable','Compact','Saved in this browser. Some app pages are not fully translated.','Reset appearance','Saved in this browser.','Applied for this session only.'],
+  bn:['সেটিংস','থিম ও ভাষা','অ্যাকসেন্ট','মেনুর ভাষা','লেআউটের ঘনত্ব','আরামদায়ক','কমপ্যাক্ট','এই ব্রাউজারে সেভ হয়। সব পেজের অনুবাদ এখনও সম্পূর্ণ নয়।','আগের সেটিংস ফেরান','এই ব্রাউজারে সেভ হয়েছে।','শুধু এই সেশনে প্রয়োগ হয়েছে।'],
+  hi:['सेटिंग्स','थीम और भाषा','एक्सेंट','मेनू की भाषा','लेआउट घनत्व','आरामदायक','कॉम्पैक्ट','इस ब्राउज़र में सहेजा जाता है। कुछ पेज पूरी तरह अनुवादित नहीं हैं।','दिखावट रीसेट करें','इस ब्राउज़र में सहेजा गया।','केवल इस सत्र में लागू हुआ।']
+ };
+ const pages={
+  bn:{home:'ড্যাশবোর্ড',scan:'স্ক্যানার',mchart:'অ্যাডভান্সড চার্ট',intel:'বাজার বিশ্লেষণ',fund:'ফান্ডামেন্টালস','quant-labs':'রিসার্চ ওয়ার্কস্পেস','quant-analysis':'ইনস্ট্রুমেন্ট AI বিশ্লেষণ','quant-builder':'স্ট্র্যাটেজি বিল্ডার',res:'ব্যাকটেস্ট ফলাফল',pre:'স্ট্র্যাটেজি লাইব্রেরি','quant-compare':'পোর্টফোলিও তুলনা',paper:'পেপার / লাইভ',pf:'পোর্টফোলিও',pfa:'পোর্টফোলিও বিশ্লেষণ',alerts:'অ্যালার্ট',data:'ডেটা ম্যানেজার',profile:'প্রোফাইল',settings:'সেটিংস',menu:'মেনু'},
+  hi:{home:'डैशबोर्ड',scan:'स्कैनर',mchart:'एडवांस्ड चार्ट',intel:'बाज़ार विश्लेषण',fund:'फ़ंडामेंटल','quant-labs':'रिसर्च वर्कस्पेस','quant-analysis':'इंस्ट्रूमेंट AI विश्लेषण','quant-builder':'स्ट्रैटेजी बिल्डर',res:'बैकटेस्ट नतीजे',pre:'स्ट्रैटेजी लाइब्रेरी','quant-compare':'पोर्टफ़ोलियो तुलना',paper:'पेपर / लाइव',pf:'पोर्टफ़ोलियो',pfa:'पोर्टफ़ोलियो विश्लेषण',alerts:'अलर्ट',data:'डेटा मैनेजर',profile:'प्रोफ़ाइल',settings:'सेटिंग्स',menu:'मेनू'}
+ };
+ function stored(){try{const x=JSON.parse(localStorage.getItem(key));return x&&typeof x==='object'&&!Array.isArray(x)?x:{}}catch(_){return {}}}
+ const clean=raw=>Object.fromEntries(Object.keys(defaults).map(k=>[k,choices[k].includes(raw[k])?raw[k]:defaults[k]]));
+ let value=clean(stored());
+ function apply(){
+  root.dataset.theme=value.theme;root.dataset.density=value.density;root.lang=value.lang;
+  for(const k of Object.keys(fields))fields[k].value=value[k];
+  const t=labels[value.lang];
+  ['quantSettingsHeading','quantAppearanceTitle','quantThemeLabel','quantLanguageLabel','quantDensityLabel'].forEach((id,i)=>$('#'+id).textContent=t[i]);
+  fields.density.options[0].textContent=t[5];fields.density.options[1].textContent=t[6];
+  $('#quantAppearanceHint').textContent=t[7];$('#quantAppearanceReset').textContent=t[8];
+ }
+ function save(next){
+  value=clean(next);apply();let index=9;
+  try{localStorage.setItem(key,JSON.stringify({...stored(),...value}));}catch(_){index=10;}
+  $('#quantAppearanceStatus').textContent=labels[value.lang][index];
+  document.dispatchEvent(new Event('gb-appearance-changed'));
+ }
+ for(const [k,field] of Object.entries(fields))field.onchange=()=>save({...value,[k]:field.value});
+ $('#quantAppearanceReset').onclick=()=>save(defaults);
+ apply();
+ return {label:(page,fallback)=>pages[value.lang]?.[page]??fallback,lang:()=>value.lang};
+})();
 const quantNavigation=(()=>{
  const quick={
   home:['scan','mchart','stock','quant-labs','sai'],
@@ -1471,24 +1524,29 @@ const quantNavigation=(()=>{
   if(!enabled||!Object.hasOwn(quantPages,page))return;
   for(const [name,[id]] of Object.entries(quantPages)){
    const button=$('#quantNav'+id),selected=name===page;if(!button)continue;
+   button.lastElementChild.textContent=quantAppearance.label(name,quantPages[name][1]);
    button.classList.toggle('on',selected);
    button.setAttribute('aria-pressed',String(selected));
    if(selected)button.setAttribute('aria-current','page');else button.removeAttribute('aria-current');
   }
   for(const b of bottom.querySelectorAll('[data-quant-bottom]')){
    const selected=b.dataset.quantBottom===page;
+   const names={home:'Home',scan:'Scanner',sai:'GB AI',pf:'Portfolio'};
+   b.lastElementChild.textContent=quantAppearance.label(b.dataset.quantBottom,names[b.dataset.quantBottom]);
    b.classList.toggle('on',selected);
    if(selected)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');
   }
   const selected=quantSelectedInstrument;
-  const signature=page+':'+(selected?selected.exchange+':'+selected.symbol:'');
+  const menuLabel=quantAppearance.label('menu','Menu');
+  mobileMenu.lastElementChild.textContent=menuLabel;mobileMenu.setAttribute('aria-label',menuLabel);menu.setAttribute('aria-label',menuLabel);
+  const signature=page+':'+quantAppearance.lang()+':'+(selected?selected.exchange+':'+selected.symbol:'');
   if(active===signature)return;
-  active=signature;$('#gbQuickContext').textContent=page==='stock'&&selected?selected.symbol:quantPages[page][1];
+  active=signature;$('#gbQuickContext').textContent=page==='stock'&&selected?selected.symbol:quantAppearance.label(page,quantPages[page][1]);
   const destinations=new Set(quick[page].filter(target=>target!=='stock'||selected));
   for(const target of ['scan','quant-labs','sai','home','data'])
    if(destinations.size<quick[page].length&&target!==page)destinations.add(target);
   tabs.replaceChildren(...[...destinations].map(target=>{
-   const name=target==='stock'?selected.symbol:quantPages[target][1];
+   const name=target==='stock'?selected.symbol:quantAppearance.label(target,quantPages[target][1]);
    const button=h('button',{type:'button','data-quick-page':target},name);
    button.onclick=()=>{if(button.isConnected&&active===signature){go(target);if(enabled)tabs.querySelector('button')?.focus({preventScroll:true});}};
    return button;
@@ -1503,6 +1561,7 @@ const quantNavigation=(()=>{
   quantSearch.enable(value);
   layout();
  }
+ document.addEventListener('gb-appearance-changed',()=>show(gbQuantPage));
  return {enable,show};
 })();
 const quantLibrary=(()=>{

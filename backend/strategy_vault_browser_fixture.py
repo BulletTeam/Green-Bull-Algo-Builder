@@ -118,6 +118,32 @@ with sync_playwright() as pw:
  ctx.route('**/*',receive)
  p=ctx.new_page();p.on('pageerror',lambda e: errors.append(getattr(e,'stack',None) or str(e)))
  p.goto(origin+'/quant-lab');open_vault(p)
+ accent=lambda: p.locator('.vault-primary').first.evaluate('(el)=>getComputedStyle(el).backgroundColor')
+ assert accent()=='rgb(255, 176, 0)'
+ p.locator('#menubtn').click();p.locator('#quantNavSettings').click()
+ expect(p.get_by_role('heading',name='Theme & Language')).to_be_visible()
+ p.locator('#quantTheme').select_option('cyan')
+ p.locator('#quantLanguage').select_option('bn')
+ p.locator('#quantDensity').select_option('compact')
+ expect(p.locator('#quantSettingsHeading')).to_have_text('সেটিংস')
+ expect(p.locator('#quantAppearanceStatus')).to_have_text('এই ব্রাউজারে সেভ হয়েছে।')
+ expect(p.locator('html')).to_have_attribute('lang','bn')
+ expect(p.locator('html')).to_have_attribute('data-density','compact')
+ p.reload();open_vault(p)
+ expect(p.locator('#quantNavLibrary')).to_have_text('স্ট্র্যাটেজি লাইব্রেরি')
+ assert accent()=='rgb(80, 217, 238)'
+ p.locator('#menubtn').click();p.locator('#quantNavSettings').click()
+ expect(p.locator('#quantTheme')).to_have_value('cyan')
+ expect(p.locator('#quantDensity')).to_have_value('compact')
+ p.locator('#quantLanguage').select_option('hi')
+ expect(p.locator('#quantSettingsHeading')).to_have_text('सेटिंग्स')
+ p.locator('#quantAppearanceReset').click()
+ expect(p.locator('#quantDensity')).to_have_value('cozy')
+ expect(p.locator('#quantTheme')).to_have_value('amber')
+ p.locator('#quantAppearance').screenshot(path=str(output/'strategy-appearance-settings.png'),animations='disabled',
+  style='header.top,#gbQuickBar,#bnav,#quantCopilot{visibility:hidden!important}')
+ open_vault(p)
+ assert accent()=='rgb(255, 176, 0)'
  expect(p.locator('#libraryItems .vault-strategy')).to_have_count(3)
  expect(p.locator('#libraryCount')).to_have_text('3')
  assert p.locator('#t-pre #deskPaper').count()==0
