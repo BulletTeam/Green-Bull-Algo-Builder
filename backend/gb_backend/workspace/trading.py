@@ -133,6 +133,11 @@ class TradingMixin:
         with self.workspace(token) as (c,owner):
             return own_items(c,owner)
 
+    def search_comparison_revisions(self,token,b):
+        from ..strategy.pg_strategy_library import search_comparison_revisions
+        with self.workspace(token) as (c,owner):
+            return search_comparison_revisions(c,owner,b["query"])
+
     def organized_strategy_library(self,token):
         from ..strategy.pg_strategy_organization import list_vault
         with self.workspace(token) as (c,owner):

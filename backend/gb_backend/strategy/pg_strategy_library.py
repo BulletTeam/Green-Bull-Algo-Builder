@@ -74,6 +74,21 @@ def own_items(c,owner):
         ORDER BY created_at DESC,strategy_id LIMIT 101""",u=owner).mappings().all()
     return {"items":[_public(x) for x in rows[:100]],"truncated":len(rows)>100}
 
+def search_comparison_revisions(c,owner,query):
+    """Search all active owner index revisions without exposing settings."""
+    if not isinstance(query,str) or not 2<=len(query.strip())<=100 or any(ord(k)<32 for k in query):
+        raise Denied("invalid_strategy")
+    needle=query.strip().lower()
+    rows=_q(c,f"""SELECT {FIELDS} FROM gb_private.strategy_library
+        WHERE owner_id=:u AND archived_at IS NULL AND instrument IN ('BN','N50','FIN','SEN')
+        AND (strpos(lower(name),:q)>0 OR strpos(code,:q)>0 OR
+            strpos(lower(CASE instrument WHEN 'BN' THEN 'BN Bank Nifty'
+              WHEN 'N50' THEN 'N50 Nifty 50' WHEN 'FIN' THEN 'FIN Fin Nifty'
+              WHEN 'SEN' THEN 'SEN Sensex' ELSE instrument END),:q)>0)
+        ORDER BY CASE WHEN code=:q THEN 0 WHEN strpos(lower(name),:q)=1 THEN 1 ELSE 2 END,
+                 created_at DESC,strategy_id LIMIT 9""",u=owner,q=needle).mappings().all()
+    return {"items":[_public(x) for x in rows[:8]],"more":len(rows)>8}
+
 def save(c,owner,name,instrument,settings,*,strategy_id=None):
     name,raw,digest=_validate(name,instrument,settings)
     sid=strategy_id or uuid4()

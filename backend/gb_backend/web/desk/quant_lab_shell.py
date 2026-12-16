@@ -253,11 +253,22 @@ def _quant_menu_html():
 PORTFOLIO_COMPARE_HTML = """<section id="t-quant-compare" class="vault-portfolio" aria-label="Portfolio Compare" hidden>
 <header class="vault-compare-head"><span>STRATEGY WORKSPACE</span><h2>Portfolio Compare</h2><p>Backtest saved revisions together and compare their results over the same trading sessions.</p></header>
 <button class="btn" type="button" id="compareGoLibrary">← Strategy Library</button>
-<form id="compareForm" class="card"><fieldset><legend>Choose 2–4 saved revisions</legend><div id="compareChoices"></div></fieldset>
+<form id="compareForm" class="card">
+<div class="compare-picker">
+<label for="compareSearch">Add saved strategies</label>
+<input id="compareSearch" type="search" maxlength="100" placeholder="Search by strategy, instrument or code" autocomplete="off" aria-describedby="compareSearchStatus" aria-controls="compareMatches">
+<p id="compareSearchStatus" role="status"></p>
+<div id="compareMatches" role="group" aria-label="Matching strategies" hidden></div>
+</div>
+<fieldset><legend>Selected revisions <span id="compareSelectionCount"></span></legend><div id="compareChoices"></div></fieldset>
 <div class="compare-dates"><label>From date <input id="compareFrom" type="date"></label><label>Through date <input id="compareTo" type="date"></label></div>
 <p class="note">Optional dates use each revision’s archive. A combined result requires identical sessions and no missing strategy results. Weights scale simulated P&amp;L only.</p>
 <button class="btn p" id="compareRun" type="submit" disabled>Run portfolio backtest</button>
-</form><p id="compareStatus" role="status"></p><section id="compareResult" aria-label="Portfolio analysis" hidden></section></section>"""
+</form><p id="compareStatus" role="status"></p><section id="compareResult" aria-label="Portfolio analysis" hidden></section>
+<dialog id="compareChartDialog" aria-labelledby="compareChartTitle">
+ <header><h3 id="compareChartTitle">Portfolio chart</h3><button type="button" id="compareChartClose" class="btn" autofocus>Close</button></header>
+ <div id="compareChartStage"></div><p id="compareChartCaption"></p>
+</dialog></section>"""
 
 PAPER_REVIEW_HTML = """
 <section id="t-paper" aria-label="Paper and Live" hidden>
@@ -1185,7 +1196,7 @@ const quantSession=(()=>{
   'labs/projects/read','labs/projects/save','labs/projects/history','labs/projects/revision',
   'labs/projects/chart-preferences','labs/save','labs/options/catalog','labs/options/model','labs/options/risk',
   'strategies/save','strategies/import','strategies/archive','strategies/visibility','strategies/export',
-  'strategies/folders/create','strategies/folders/rename','strategies/folders/remove','strategies/organize','strategies/duplicate','strategies/restore',
+  'strategies/compare-search','strategies/folders/create','strategies/folders/rename','strategies/folders/remove','strategies/organize','strategies/duplicate','strategies/restore',
   'strategies/review','routing','brokers/connect','brokers/enroll','holdings/save','holdings/delete','watchlist/add','watchlist/delete','trading/chart','trading/paper/preflight','trading/start','trading/paper/stop','gb-ai/popup-settings','gb-ai/popup-settings-save','labs/portfolio/import','labs/scenario','labs/scenario/board','labs/dataset','labs/financial-history',
   'labs/equation','labs/cost','labs/execution-quality','labs/sheet','labs/sheet/snapshot',
   'labs/sheet/import','labs/sheet/xlsx/import','labs/sheet/xlsx/export',
@@ -1705,33 +1716,92 @@ function compareSavedRevisions(picks, replies, from, to){
 const quantCompare=(()=>{
  const $=id=>document.getElementById(id), node=(tag,t)=>h(tag,{},t);
  const form=$('compareForm'),choices=$('compareChoices'),run=$('compareRun'),status=$('compareStatus'),result=$('compareResult');
- const allowed=new Set(['BN','N50','FIN','SEN']);
- let owner=null,active=false,generation=0,abort=null,busy=false,rows=[],selected=new Map();
+ const search=$('compareSearch'),matches=$('compareMatches'),searchStatus=$('compareSearchStatus');
+ const chartDialog=$('compareChartDialog'),chartStage=$('compareChartStage');
+ $('compareChartClose').onclick=()=>chartDialog.close();
+ chartDialog.addEventListener('close',()=>chartStage.replaceChildren());
+ const allowed=new Set(['BN','N50','FIN','SEN']),maxSelection=4;
+ let owner=null,active=false,generation=0,abort=null,busy=false,selected=new Map();
+ let searchGeneration=0,searchAbort=null,searchTimer=null;
  function invalidate(){generation++;abort?.abort();abort=null;busy=false;}
- function count(){return [...selected.values()].filter(x=>x.on).length;}
- function controls(){run.disabled=busy||count()<2||count()>4;}
- function showChoices(){
+ function count(){return selected.size;}
+ function controls(){
+  run.disabled=!active||busy||count()<2||count()>maxSelection;
+  search.disabled=!active||busy||count()===maxSelection;
+  for(const el of choices.querySelectorAll('input,button'))el.disabled=busy;
+  for(const id of ['compareFrom','compareTo'])$(id).disabled=busy;
+  $('compareSelectionCount').textContent=count()+' / '+maxSelection;
+ }
+ function cancelSearch(){
+  searchGeneration++;clearTimeout(searchTimer);searchAbort?.abort();searchAbort=null;
+  matches.replaceChildren();matches.hidden=true;
+ }
+ function clearResults(){
+  if(chartDialog.open)chartDialog.close();
+  result.replaceChildren();result.hidden=true;status.textContent='';
+ }
+ const reference=r=>r.name+' · '+r.instrument+' · …'+String(r.code).slice(-6);
+ function renderSelected(){
   const nodes=[];
-  for(const r of rows){
-   const previous=selected.get(r.strategy_id)||{on:false,weight:1,hash:r.snapshot_hash};
-   const entry=previous.hash===r.snapshot_hash?previous:{on:false,weight:1,hash:r.snapshot_hash};
-   selected.set(r.strategy_id,entry);
+  for(const [id,r] of selected){
    const inner=node('div','');inner.className='compare-pick';
-   const label=node('label',''), check=node('input','');check.type='checkbox';check.checked=entry.on;
-   const title=node('span',r.name+' · '+r.instrument+' · …'+String(r.code).slice(-6));
-   check.onchange=()=>{
-    if(check.checked&&count()>=4){check.checked=false;status.textContent='Choose up to four strategies per comparison.';return;}
-    entry.on=check.checked;controls();
-   };
-   label.append(check,title);
-   const wl=node('label','Weight × '),weight=node('input','');weight.type='number';weight.min='.1';weight.max='20';weight.step='.1';weight.value=entry.weight;
-   weight.setAttribute('aria-label','Weight for '+r.name);weight.oninput=()=>{entry.weight=weight.valueAsNumber;};
-   wl.append(weight);inner.append(label,wl);nodes.push(inner);
+   const title=node('strong',r.name);title.className='compare-identity';
+   const identity=node('div','');identity.append(title,node('small',r.instrument+' · …'+r.code.slice(-6)));
+   const wl=node('label','Weight × '),weight=node('input','');weight.type='number';weight.min='.1';weight.max='20';weight.step='.1';weight.value=r.weight;
+   weight.setAttribute('aria-label','Weight for '+r.name);weight.oninput=()=>{r.weight=weight.valueAsNumber;clearResults();};
+   const remove=node('button','Remove');remove.className='btn compare-remove';remove.type='button';remove.setAttribute('aria-label','Remove '+r.name);
+   remove.onclick=()=>{if(!active||busy)return;selected.delete(id);clearResults();renderSelected();search.focus();};
+   wl.append(weight);inner.append(identity,wl,remove);nodes.push(inner);
   }
   choices.replaceChildren(...nodes);
-  if(!rows.length)choices.append(node('p','No supported saved index strategies.'));
+  if(!nodes.length)choices.append(node('p','Add 2–4 saved index strategies to compare.'));
+  if(count()===maxSelection)searchStatus.textContent='Four strategies selected. Remove one to add another.';
+  else if(!search.value)searchStatus.textContent='Search your saved index strategies, including older revisions.';
   controls();
  }
+ function queueSearch(){
+  cancelSearch();
+  const query=search.value.trim(),seq=searchGeneration;
+  if(!active||busy||count()>=maxSelection)return;
+  if(query.length<2){
+   searchStatus.textContent=query?'Type at least two characters.':'Search your saved index strategies, including older revisions.';
+   return;
+  }
+  searchStatus.textContent='Searching saved strategies…';
+  searchTimer=setTimeout(async()=>{
+   if(seq!==searchGeneration||!active)return;
+   const request=new AbortController();searchAbort=request;
+   try{
+    const data=await quantSession.request('/api/workspace/strategies/compare-search',{query},request.signal);
+    if(seq!==searchGeneration||!active||request.signal.aborted)return;
+    if(!Array.isArray(data.items)||data.items.length>8||typeof data.more!=='boolean')throw Error('invalid_search_receipt');
+    const results=data.items.filter(r=>r&&typeof r.strategy_id==='string'&&typeof r.name==='string'&&
+      /^[a-f0-9]{64}$/.test(r.snapshot_hash)&&/^\d{24}$/.test(r.code)&&allowed.has(r.instrument)&&!selected.has(r.strategy_id));
+    searchStatus.textContent=results.length
+     ? (data.more?'Showing up to eight matches. Refine your search for more.':results.length+' matching revisions.')
+     : (data.more?'Try a more specific name or code.':'No additional matching revisions.');
+    matches.replaceChildren(...results.map(r=>{
+     const button=node('button','');button.type='button';button.className='compare-match';
+     button.setAttribute('aria-label','Add '+reference(r));
+     button.append(node('strong',r.name),node('span',r.instrument+' · …'+r.code.slice(-6)));
+     button.onclick=()=>{
+      if(!active||busy||seq!==searchGeneration||selected.has(r.strategy_id)||count()>=maxSelection)return;
+      selected.set(r.strategy_id,{...r,weight:1});search.value='';cancelSearch();clearResults();renderSelected();
+      if(search.disabled)choices.querySelector('button')?.focus();else search.focus();
+     };
+     return button;
+    }));
+    matches.hidden=!results.length;
+   }catch(_){if(active&&seq===searchGeneration&&!request.signal.aborted)searchStatus.textContent='Saved strategy search is unavailable. Edit or retry your query.';}
+   finally{if(searchAbort===request)searchAbort=null;}
+  },180);
+ }
+ search.oninput=queueSearch;
+ search.onkeydown=e=>{
+  if(e.key==='Enter'){e.preventDefault();if(!matches.hidden&&matches.children.length===1)matches.firstElementChild.click();else matches.firstElementChild?.focus();}
+  if(e.key==='Escape'){search.value='';queueSearch();}
+ };
+ for(const id of ['compareFrom','compareTo'])$(id).onchange=clearResults;
  const number=(x,digits=2)=>x===null||!Number.isFinite(x)?'—':new Intl.NumberFormat('en-IN',{maximumFractionDigits:digits}).format(x);
  const money=x=>'₹'+number(x);
  const pct=x=>x===null?'—':number(100*x)+'%';
@@ -1752,8 +1822,9 @@ const quantCompare=(()=>{
   const modes=node('div','');modes.className='compare-modes';modes.setAttribute('aria-label','Chart view');
   const pane=node('div','');pane.className='compare-chart';
   const series=[a.combined,...a.rows], colors=['#68ebad','#e1aa70','#70c6e8','#df90e3','#e7d265'];
+  const seriesNames=['Combined',...a.rows.map(r=>r.name)];
   const legend=node('p','');legend.className='compare-legend';
-  for(const [i,m] of ['Combined',...a.rows.map(r=>r.name)].entries()){
+  for(const [i,m] of seriesNames.entries()){
    const item=node('span','■ '+m);item.style.color=colors[i];legend.append(item);
   }
   const modeList=[['equity','Equity'],['underwater','Drawdown'],['daily','Daily P&L']];
@@ -1761,7 +1832,8 @@ const quantCompare=(()=>{
    for(const b of modes.children)b.setAttribute('aria-pressed',String(b.dataset.mode===mode));
    const svgNS='http://www.w3.org/2000/svg';
    const el=(tag,props={})=>{const x=document.createElementNS(svgNS,tag);for(const [k,v] of Object.entries(props))x.setAttribute(k,String(v));return x;};
-   const svg=el('svg',{viewBox:'0 0 660 250',role:'img','aria-label':label+' by session, combined and per strategy'});
+   const svg=el('svg',{viewBox:'0 0 660 250',role:'img','font-family':'system-ui, sans-serif',
+    'aria-label':label+' by session, combined and per strategy'});
    const points=series.map(row=>mode==='equity'?[0,...row[mode]]:row[mode]);
    const vals=points.flat(),ceil=Math.max(0,...vals),floor=Math.min(0,...vals);
    const spread=Math.max(ceil-floor,1), y=v=>210-(v-floor)*165/spread;
@@ -1784,7 +1856,54 @@ const quantCompare=(()=>{
   for(const [mode,label] of modeList){
    const b=node('button',label);b.type='button';b.className='btn';b.dataset.mode=mode;b.onclick=()=>chart(mode,label);modes.append(b);
   }
-  chart('equity','Equity');return [modes,pane,legend];
+  const tools=node('div','');tools.className='compare-chart-tools';
+  const expand=node('button','Expand chart'),save=node('button','Download 4K PNG'),feedback=node('small','');
+  expand.type=save.type='button';expand.className=save.className='btn';
+  feedback.setAttribute('role','status');
+  expand.onclick=()=>{
+   const svg=pane.firstElementChild;if(!svg||!expand.isConnected||!active||chartDialog.open)return;
+   $('compareChartTitle').textContent=svg.getAttribute('aria-label');
+   $('compareChartCaption').textContent=a.dates[0]+' to '+a.dates.at(-1)+' · Historical simulation';
+   chartStage.replaceChildren(svg.cloneNode(true),legend.cloneNode(true));chartDialog.showModal();
+  };
+  save.onclick=async()=>{
+   const version=generation,svg=pane.firstElementChild;if(!svg||!save.isConnected||!active)return;
+   const valid=()=>version===generation&&active&&save.isConnected;
+   save.disabled=true;feedback.textContent='Preparing 3840 × 2160 image…';
+   let source=null,destination=null;
+   try{
+    const name=modes.querySelector('[aria-pressed=true]')?.textContent||'Equity';
+    const ns='http://www.w3.org/2000/svg';
+    const tag=(k,attrs={},label)=>{const n=document.createElementNS(ns,k);
+     for(const [a,v] of Object.entries(attrs))n.setAttribute(a,String(v));if(label!==undefined)n.textContent=label;return n;};
+    const doc=tag('svg',{viewBox:'0 0 720 405',width:3840,height:2160,'font-family':'system-ui, sans-serif'});
+    doc.append(tag('rect',{width:720,height:405,fill:'#080d15'}),
+     tag('text',{x:32,y:34,fill:'#f0f4fb','font-size':22,'font-weight':700},'Green Bull · '+name),
+     tag('text',{x:32,y:57,fill:'#aebed1','font-size':13},a.dates[0]+' to '+a.dates.at(-1)+' · Portfolio backtest · Historical simulation'));
+    const plot=svg.cloneNode(true);
+    for(const [k,v] of Object.entries({x:30,y:65,width:660,height:250}))plot.setAttribute(k,v);
+    doc.append(plot);
+    for(const [i,label] of seriesNames.entries()){
+     const x=32+(i%2)*350,y=333+Math.floor(i/2)*19;
+     const shortened=Array.from(label).slice(0,36).join('')+(Array.from(label).length>36?'…':'');
+     doc.append(tag('rect',{x,y:y-8,width:8,height:8,fill:colors[i]}),tag('text',{x:x+14,y,fill:'#d8e1eb','font-size':12},shortened));
+    }
+    const image=new Image();
+    source=URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(doc)],{type:'image/svg+xml;charset=utf-8'}));
+    image.src=source;await image.decode();if(!valid())return;
+    const canvas=document.createElement('canvas');canvas.width=3840;canvas.height=2160;
+    const ctx=canvas.getContext('2d');if(!ctx)throw Error('no canvas');
+    ctx.drawImage(image,0,0);
+    const png=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
+    if(!png)throw Error('export unavailable');if(!valid())return;
+    destination=URL.createObjectURL(png);
+    const link=document.createElement('a');link.href=destination;link.download='green-bull-portfolio-'+name.toLowerCase().replace(/[^a-z]+/g,'-')+'-4k.png';
+    document.body.append(link);link.click();link.remove();feedback.textContent='4K PNG prepared.';
+   }catch(_){if(valid())feedback.textContent='4K export could not finish. Try again.';}
+   finally{if(source)URL.revokeObjectURL(source);if(destination)setTimeout(()=>URL.revokeObjectURL(destination),30000);if(valid())save.disabled=false;}
+  };
+  tools.append(expand,save,feedback);
+  chart('equity','Equity');return [modes,tools,pane,legend];
  }
  function metricGrid(pairs){
   const host=node('dl','');host.className='compare-metrics';
@@ -1820,25 +1939,15 @@ const quantCompare=(()=>{
  }
  $('compareGoLibrary').onclick=()=>showQuantPage('pre');
  $('libraryOpenCompare').onclick=()=>showQuantPage('quant-compare');
- async function load(){
-  const gen=generation;abort=new AbortController();status.textContent='Loading saved revisions…';
-  try{
-   const data=await quantSession.request('/api/workspace/strategies',undefined,abort.signal);
-   if(!active||gen!==generation)return;
-   if(!Array.isArray(data.items))throw Error('Saved strategy list unavailable');
-   rows=data.items.filter(v=>allowed.has(v.instrument));
-   for(const id of selected.keys())if(!rows.some(row=>row.strategy_id===id))selected.delete(id);
-   showChoices();status.textContent=data.truncated?'Showing the latest saved revisions.':'';
-  }catch(e){if(active&&gen===generation)status.textContent=e.message;}
- }
  form.onsubmit=async e=>{
   e.preventDefault();
   if(!active||busy||count()<2||count()>4)return;
-  const picks=rows.filter(row=>selected.get(row.strategy_id)?.on).map(r=>({...r,weight:selected.get(r.strategy_id).weight}));
+  const picks=[...selected.values()].map(r=>({...r}));
   const from=$('compareFrom').value,to=$('compareTo').value;
   if(from&&to&&from>to){status.textContent='Start date must be before or equal to end date.';return;}
   if(picks.some(p=>!Number.isFinite(p.weight)||p.weight<.1||p.weight>20)){status.textContent='Each weight must be between 0.1 and 20.';return;}
-  invalidate(); const gen=generation;abort=new AbortController();busy=true;controls();result.hidden=true;result.replaceChildren();
+  invalidate();cancelSearch();search.value='';searchStatus.textContent='';
+  const gen=generation;abort=new AbortController();busy=true;controls();result.hidden=true;result.replaceChildren();
   const replies=[];
   try{
    for(let j=0;j<picks.length;j++){
@@ -1874,8 +1983,8 @@ const quantCompare=(()=>{
   }catch(e){if(active&&gen===generation)status.textContent=e.message;}
   finally{if(active&&gen===generation){busy=false;controls();}}
  };
- return {bind(uid){if(!uid||uid!==owner){invalidate();owner=uid;active=false;rows=[];selected.clear();choices.replaceChildren();result.replaceChildren();result.hidden=true;form.reset();status.textContent='';controls();}},
-  show(page){const next=page==='quant-compare'&&!!owner;if(next===active)return;invalidate();active=next;if(next)load();}};
+ return {bind(uid){if(!uid||uid!==owner){invalidate();cancelSearch();owner=uid;active=false;selected.clear();choices.replaceChildren();clearResults();form.reset();searchStatus.textContent='';controls();}},
+  show(page){const next=page==='quant-compare'&&!!owner;if(next===active)return;invalidate();cancelSearch();active=next;search.value='';if(next)renderSelected();else{clearResults();controls();}}};
 })();
 
 

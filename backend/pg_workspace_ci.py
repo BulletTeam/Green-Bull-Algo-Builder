@@ -447,6 +447,12 @@ def exercise_workspace(pools,directory):
         assert measured["trades"]==1 and float(measured["net_pnl"])==18
         assert float(measured["max_drawdown"])==9 and float(measured["win_rate"])==100
         assert owner_items[clone["strategy_id"]]["last_backtest"] is None
+        query={"query":"FOLDER-FIXTURE"}
+        result=vault_write(a,owner_principal,"compare-search",query)
+        assert {row["strategy_id"] for row in result["items"]}=={file["strategy_id"],clone["strategy_id"]}
+        assert not result["more"] and all("settings" not in row for row in result["items"])
+        assert not vault_write(b,other_principal,"compare-search",query)["items"]
+        vault_write(a,owner_principal,"compare-search",{"query":"F"},400)
         others=b.get(org_url).json()
         assert others["folders"]==[] and all(x["note"]!="Owner-only notes" for x in others["items"])
         imported_org=post(b,library+"/import",{"code":shared_file["code"]})
@@ -454,6 +460,7 @@ def exercise_workspace(pools,directory):
         assert copied_org["last_backtest"] is None
         assert copied_org["folder"] is None and not copied_org["pinned"] and copied_org["note"]==""
         moved=post(a,library+"/archive",{"strategy_id":file["strategy_id"],"visibility_revision":2})
+        assert file["strategy_id"] not in {r["strategy_id"] for r in vault_write(a,owner_principal,"compare-search",query)["items"]}
         assert file["strategy_id"] in {x["strategy_id"] for x in a.get(org_url).json()["archived"]}
         restore={"strategy_id":file["strategy_id"],"visibility_revision":moved["visibility_revision"]}
         vault_write(b,other_principal,"restore",restore,404)

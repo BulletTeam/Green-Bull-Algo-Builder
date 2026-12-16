@@ -362,3 +362,55 @@ main :is(legend,dt,th),#t-pre :is(.vault-filters label,.vault-backtest-stats dt,
 }
 #t-quant-compare .compare-metrics dd{color:var(--qt-number)}
 """
+
+CSS += r"""
+/* The Compare desk uses an analytics surface, not the Library wallpaper. */
+:root[data-quant-page=quant-compare] body.quant-signed-in{
+ background-color:#060912;
+ background-image:radial-gradient(ellipse at 12% 17%,#153559a3,transparent 64%),
+                  radial-gradient(ellipse at 88% 60%,#27204791,transparent 65%),
+                  repeating-linear-gradient(133deg,transparent 0 67px,#2b48744d 68px 69px,transparent 70px 104px);
+ background-size:100% 55rem,100% 100%,100% 100%
+}
+:root[data-quant-page=quant-compare] body.quant-signed-in main::before{
+ opacity:calc(var(--qt-pattern-opacity) + 6%);background-size:850px 558px;background-position:right top
+}
+@media(max-width:600px){
+ :root[data-quant-page=quant-compare] body.quant-signed-in main::before{background-size:550px 361px;background-position:center top}
+}
+#t-quant-compare #compareForm{padding:.75rem}
+#t-quant-compare .compare-picker{margin-bottom:.9rem;display:grid;gap:.3rem}
+#compareSearch{
+ box-sizing:border-box;width:100%;min-height:44px;font-size:16px;
+ color:var(--qt-text);background:var(--qt-canvas);border:1px solid var(--qt-green-edge);border-radius:.5rem;padding:.45rem .6rem
+}
+#compareSearchStatus{color:var(--qt-dim);font-size:.76rem;margin:.15rem 0 .1rem}
+#compareMatches{display:grid;gap:.28rem}
+#compareMatches[hidden]{display:none}
+#compareMatches .compare-match{
+ min-height:44px;border:1px solid var(--qt-green-edge);border-radius:.48rem;
+ background:var(--qt-raised);color:var(--qt-text);text-align:start;
+ display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:.2rem .7rem;padding:.35rem .55rem
+}
+#compareMatches .compare-match:hover{background:var(--qt-active);border-color:var(--qt-active-border)}
+#compareMatches .compare-match span{font-size:.72rem;color:var(--qt-dim)}
+#compareSelectionCount{font:650 .8rem var(--qt-font-numeric);color:var(--qt-focus);margin-left:.4rem}
+#t-quant-compare .compare-pick{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center}
+#t-quant-compare .compare-pick small{display:block;font-size:.72rem;color:var(--qt-dim)}
+#t-quant-compare .compare-pick label{display:flex;flex-wrap:wrap;gap:.2rem;align-items:center}
+#t-quant-compare .compare-identity{color:var(--qt-focus);overflow-wrap:anywhere;font-family:var(--qt-font-identity)}
+#t-quant-compare .compare-remove{min-height:44px;font-size:.74rem}
+#t-quant-compare .compare-chart-tools{display:flex;flex-wrap:wrap;align-items:center;gap:.4rem;margin:.15rem 0 .5rem}
+#t-quant-compare .compare-chart svg{width:100%;max-height:none;height:auto}
+#t-quant-compare #compareChartDialog{
+ width:min(96vw,1500px);max-width:none;max-height:94dvh;overflow:auto;box-sizing:border-box;
+ padding:clamp(.65rem,2vw,1.4rem);border:1px solid var(--qt-green-edge);border-radius:.8rem;
+ color:var(--qt-text);background:var(--qt-bg)
+}
+#t-quant-compare #compareChartDialog::backdrop{background:#02040ad9}
+#compareChartDialog header{display:flex;justify-content:space-between;gap:.5rem;align-items:center}
+#compareChartDialog h3{margin:.35rem 0;max-width:85%}
+#t-quant-compare #compareChartStage svg{width:100%;height:auto;max-height:70dvh}
+@media(max-width:390px){#t-quant-compare .compare-pick{grid-template-columns:minmax(0,1fr) auto}
+ #t-quant-compare .compare-pick>div{grid-column:1/-1}}
+"""

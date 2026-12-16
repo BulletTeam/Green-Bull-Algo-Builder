@@ -1,5 +1,5 @@
 """Run the real browser shell with synthetic owner-scoped HTTP receipts; no broker calls."""
-import json,uuid,re,datetime as dt,os,tempfile
+import json,uuid,re,datetime as dt,os,tempfile,struct
 from gb_backend.web.desk.quant_lab_shell import quant_lab_preview_document
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -35,6 +35,11 @@ def receive(route):
   return route.fulfill(json={'ok':True})
  if k in ('/api/workspace/strategies','/api/workspace/strategies/organization'):
   return route.fulfill(json={'items':rows[:],'truncated':False,'folders':[{'name':x} for x in folderset],'archived':trash[:]})
+ if k=='/api/workspace/strategies/compare-search':
+  catalog=rows+[{**mk(200+i,'Review universe '+str(i),'N50',False),'snapshot_hash':f'{200+i:064x}'} for i in range(120)]
+  q=data['query'].lower()
+  found=[x for x in catalog if any(q in str(x[field]).lower() for field in ('name','instrument','code'))]
+  return route.fulfill(json={'items':found[:8],'more':len(found)>8})
  if k=='/api/workspace/trading/templates':
   return route.fulfill(json=dict(items=rows[:],warmup_configured=False,live_orders_enabled=False))
  if k=='/api/workspace/trading/runs':
@@ -297,9 +302,25 @@ with sync_playwright() as pw:
  assert '6aceff' in compare_art and len({compare_art,backtest_art,art['Art']})==3
  expect(p.locator('#t-pre')).to_be_hidden()
  expect(p.locator('#compareRun')).to_be_disabled()
- p.get_by_role('checkbox',name='BB CE 500 · BN · …000001').check()
+ expect(p.locator('#compareChoices .compare-pick')).to_have_count(0)
+ expect(p.locator('#compareForm input[type=checkbox]')).to_have_count(0)
+ search=p.get_by_role('searchbox',name='Add saved strategies')
+ search.fill('Review universe')
+ expect(p.locator('#compareMatches button')).to_have_count(8)
+ expect(p.locator('#compareSearchStatus')).to_contain_text('Refine your search')
+ search.fill('Review universe 119')
+ p.get_by_role('button',name=re.compile('^Add Review universe 119')).click()
+ expect(p.locator('#compareChoices .compare-pick')).to_have_count(1)
+ p.get_by_role('button',name='Remove Review universe 119').click()
+ expect(p.locator('#compareChoices .compare-pick')).to_have_count(0)
+ search.fill('BB CE 500')
+ p.get_by_role('button',name='Add BB CE 500 · BN · …000001',exact=True).click()
  expect(p.locator('#compareRun')).to_be_disabled()
- p.get_by_role('checkbox',name='BB Breakout + RSI · N50 · …000002').check()
+ search.fill('BB Breakout')
+ p.get_by_role('button',name='Add BB Breakout + RSI · N50 · …000002',exact=True).click()
+ expect(p.locator('#compareChoices .compare-pick')).to_have_count(2)
+ expect(p.locator('#compareMatches')).to_be_hidden()
+ assert not p.locator('#compareGoLibrary').evaluate('(el)=>getComputedStyle(document.body).backgroundImage').endswith(brand_backdrop)
  p.get_by_role('spinbutton',name='Weight for BB CE 500').fill('2')
  p.locator('#compareFrom').fill('2026-01-19');p.locator('#compareTo').fill('2026-01-20')
  n=len(seen);p.locator('#compareRun').click()
@@ -315,6 +336,17 @@ with sync_playwright() as pw:
  expect(p.get_by_role('img',name='Drawdown by session, combined and per strategy')).to_be_visible()
  p.get_by_role('button',name='Daily P&L',exact=True).click()
  expect(p.get_by_role('img',name='Daily P&L by session, combined and per strategy')).to_be_visible()
+ p.get_by_role('button',name='Expand chart').click()
+ expect(p.locator('#compareChartDialog')).to_be_visible()
+ expect(p.locator('#compareChartStage svg')).to_be_visible()
+ p.get_by_role('button',name='Close',exact=True).click()
+ expect(p.locator('#compareChartDialog')).to_be_hidden()
+ with p.expect_download() as dl:
+  p.get_by_role('button',name='Download 4K PNG').click()
+ file=dl.value.path()
+ with file.open('rb') as f: header=f.read(24)
+ assert header[:8]==b'\x89PNG\r\n\x1a\n' and struct.unpack('>II',header[16:24])==(3840,2160)
+
  p.locator('#compareFrom').fill('2026-01-05');p.locator('#compareTo').fill('2026-02-06')
  p.locator('#compareRun').click()
  expect(p.locator('#compareResult')).to_contain_text('25 common verified sessions')
