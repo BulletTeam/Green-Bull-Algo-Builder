@@ -194,6 +194,11 @@ class TradingMixin:
             binding=None if direct else route(c,owner)
         if self.market_reader is None:raise Denied("market_service_unavailable")
         if direct:
+            private_replay=getattr(self,"registered_private_backtest",None)
+            if private_replay is not None:
+                observed=private_replay.run(self,token,owner,saved,b["normal_from"],b["normal_to"])
+                if observed is not None:
+                    return observed
             result=run_builder_normal_backtest(self.market_reader,saved,b["normal_from"],b["normal_to"])
             with self.workspace(token) as (c,principal):
                 if principal!=owner:raise Denied("not_found")

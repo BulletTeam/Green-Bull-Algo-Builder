@@ -6,7 +6,7 @@ from .backtest_details import BACKTEST_DETAIL_JS
 BACKTEST_JS=BACKTEST_DETAIL_JS+r"""
 function paintSavedBacktest(r,s,output,identity,panel){
    const d=r.dataset,spot=d.scope?.spot_source,options=d.scope?.option_archive;
-   const labels={upstox_spot:'Upstox stored index',legacy_gb_spot:'Legacy GB stored index',upstox_option:'Upstox exact archived options'};
+   const labels={upstox_spot:'Upstox stored index',legacy_gb_spot:'Legacy GB stored index',owner_private_upstox:'তোমার Upstox আর্কাইভ',upstox_option:'Upstox exact archived options'};
    if(r.backtest_performed===false&&r.result===null){
     const reasons={reviewed_calendar_unavailable:'Reviewed exchange calendar unavailable',unsupported_or_conflicting_session:'Session is unsupported or calendars conflict',
      missing_archived_spot_minutes:'Archived index minutes missing',missing_exact_archived_options:'Exact archived options missing',

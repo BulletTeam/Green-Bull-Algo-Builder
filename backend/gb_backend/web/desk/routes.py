@@ -751,7 +751,11 @@ quickBacktest.onclick=async()=>{
   const r=await api('/api/workspace/backtest/saved',{...identity,normal_from:from,normal_to:to});
   if(!current())return;
   if(r.strategy_id!==saved.strategy_id||r.snapshot_hash!==saved.snapshot_hash||
-     r.instrument!==saved.instrument||r.archive_source!=='existing_archive'||
+     r.instrument!==saved.instrument||!['existing_archive','private_upstox'].includes(r.archive_source)||
+     (r.archive_source==='private_upstox'&&(r.dataset?.source_policy!=='owner_private_upstox'||
+       r.dataset?.dataset_hash_kind!=='owner_private_attested_input_v2'||r.dataset?.calendar_verified!==true||
+       r.dataset?.scope?.instrument!==saved.instrument||r.dataset?.scope?.spot_source!=='owner_private_upstox'||
+       (from&&r.dataset?.scope?.first!==from)||(to&&r.dataset?.scope?.last!==to)))||
      r.normal_dates?.first!==from||r.normal_dates?.last!==to||
      r.execution_eligible!==false||r.live_orders_enabled!==false||!r.dataset)
    throw Error('Invalid historical result scope');
