@@ -132,3 +132,24 @@ class OptionAutoTests(TestCase):
             rows.all.return_value=[dict(row,digest="c"*64)]
             self.assertEqual(auto.retained_status(identity,OWNER,ACCOUNT,PIN,"N50",DAY,item,fo,TODAY),
                              "archive_conflict")
+
+
+class BackfillBoundsTests(TestCase):
+    def call(self, **kw):
+        identity = MagicMock()
+        with patch.object(auto, "_role", return_value="none"):
+            return auto.run(identity, OWNER, Path("."), guard=lambda: None, today=TODAY, **kw)
+
+    def test_timer_bounds_stay_strict(self):
+        for kw in (dict(lookback=371), dict(limit=9), dict(lookback=800, backfill=False)):
+            with self.assertRaises(ValueError):
+                self.call(**kw)
+
+    def test_backfill_raises_bounds_but_still_capped(self):
+        self.assertEqual(self.call(lookback=800, limit=4000, budget=6900, backfill=True)["state"],
+                         "account_unavailable")
+        for kw in (dict(lookback=801), dict(limit=4001), dict(budget=7000), dict(budget=0)):
+            args = dict(lookback=800, limit=4000, budget=6900, backfill=True)
+            args.update(kw)
+            with self.assertRaises(ValueError):
+                self.call(**args)
