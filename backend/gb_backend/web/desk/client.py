@@ -259,7 +259,9 @@ function renderStrategyLibrary(result,templates,options={}){
     stats.setAttribute('aria-label','Last Backtest metrics for '+s.name);
     for(const [label,value] of [['Net P&L','₹'+fmt.format(Number(history.net_pnl))],
       ['Max drawdown','₹'+fmt.format(Number(history.max_drawdown))],['Win rate',win]]){
-     const item=node('div','');item.append(node('dt',label),node('dd',value));stats.append(item);
+     const item=node('div',''),reading=node('dd',value);
+     if(label==='Net P&L'&&Number(history.net_pnl)!==0)reading.className=Number(history.net_pnl)>0?'vault-gain':'vault-loss';
+     item.append(node('dt',label),reading);stats.append(item);
     }
     const sample=node('p','Last Backtest · '+history.first+' to '+history.last+' · '+fmt.format(history.trades)+' trades');
     sample.className='vault-backtest-window';row.append(stats,sample);

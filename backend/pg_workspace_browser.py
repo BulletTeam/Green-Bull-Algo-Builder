@@ -132,7 +132,8 @@ def _quant_scanner(browser, origin, alice, bob):
             menu.click()
             expect(menu).to_have_attribute("aria-expanded","true")
             expect(op.locator("#drawer #quantMenuClose")).to_be_focused()
-            expect(op.locator("#drawer #quantNav button")).to_have_count(18)
+            expect(op.locator("#drawer #quantNav button")).to_have_count(19)
+            expect(op.locator("#drawer #quantNavCompare")).to_have_count(1)
             expect(op.locator("#quantNavInstrument")).to_have_count(0)
             expect(op.locator("#quantNavHome")).to_have_attribute("aria-current","page")
             assert op.locator("#quantNav").get_by_text("Admin",exact=True).count()==0
@@ -218,7 +219,8 @@ def _quant_scanner(browser, origin, alice, bob):
         original_viewport=p.viewport_size
         p.set_viewport_size({"width":1280,"height":844})
         expect(p.locator("#side #quantNav")).to_be_visible()
-        expect(p.locator("#side #quantNav button")).to_have_count(18)
+        expect(p.locator("#side #quantNav button")).to_have_count(19)
+        expect(p.locator("#side #quantNavCompare")).to_have_count(1)
         expect(p.locator("#bnav")).to_be_hidden()
         assert p.locator("#side").bounding_box()["x"] < p.locator("main").bounding_box()["x"]
         expect(p.locator("#side")).to_have_css("top",str(p.locator("header.top").evaluate(
