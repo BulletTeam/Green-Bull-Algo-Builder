@@ -182,7 +182,7 @@ with sync_playwright() as pw:
    card:alpha('.vault-strategy'),metric:alpha('.vault-backtest-stats>div'),
    textOpacity:getComputedStyle(document.querySelector('.vault-backtest-stats dd')).opacity};
  }""")
- assert 227<=glass['card']<=238 and glass['metric']>=244 and glass['textOpacity']=='1',glass
+ assert 211<=glass['card']<=218 and glass['metric']>=244 and glass['textOpacity']=='1',glass
 
  assert default_edge.startswith('color(srgb') or default_edge.startswith('rgb(')
  brand=lambda: p.evaluate('getComputedStyle(document.body).backgroundImage')

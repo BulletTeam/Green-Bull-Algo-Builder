@@ -445,7 +445,7 @@ CSS += r"""
 CSS += r"""
 /* Translucent surface only: never dim text or add a full-page blur pass. */
 :root{
- --qt-card-glass:color-mix(in srgb,var(--qt-surface) 91%,transparent);
+ --qt-card-glass:color-mix(in srgb,var(--qt-surface) 84%,transparent);
  --qt-metric-glass:color-mix(in srgb,var(--qt-surface) 97%,transparent)
 }
 main :is(section.card,article.card,details.card,div.card),
@@ -457,7 +457,7 @@ main :is(section.card,article.card,details.card,div.card),
  background:var(--qt-metric-glass)
 }
 #t-pre .vault-strategy[data-bulk-selected=true]{
- background:color-mix(in srgb,var(--qt-active) 95%,transparent)
+ background:color-mix(in srgb,var(--qt-active) 90%,transparent)
 }
 @media(forced-colors:active),print{
  :root{--qt-card-glass:Canvas;--qt-metric-glass:Canvas}
