@@ -3806,7 +3806,13 @@ function drawAI2(root, A) {
     A.profiles.forEach(p => { root.append(h('div', {class: 'card'}, h('div', {class: 'body'},
       h('div', {style: 'flex:1 1 100%', html: '<b>' + p.label + '</b><br><span class="note">TRAIN ' + pc(p.pack.train.net) + ' · TEST ' + pc(p.pack.test.net) + ' · PF ' + p.pack.all.pf.toFixed(2) + ' · Max DD ₹' + Math.abs(Math.round(p.pack.all.dd)).toLocaleString('en-IN') + '</span>' +
         (p.changes.length ? '<table style="margin-top:6px"><tr><th>প্যারামিটার</th><th>এখন</th><th>সাজেশন</th></tr>' + p.changes.map(c => '<tr><td>' + c.label + '</td><td>' + fmtV(c.from) + '</td><td><b>' + fmtV(c.to) + '</b></td></tr>').join('') + '</table>' : '<div class="note">কোনো পরিবর্তন নেই</div>')}),
-      p.changes.length ? h('button', {class: 'btn ' + (p.key === 'bal' ? 'p' : 's'), on: {click: () => { if (!confirm(p.label + ' Strategy ট্যাবে বসানো হবে। এগিয়ে যাবেন?')) return; p.apply.forEach(x => setp(x.path, x.value)); renderBuild(); showTab('build'); $('#status').textContent = '✓ ' + p.label + ' প্রয়োগ হয়েছে — Run দিয়ে দেখুন'; }}}, '✔ এটা প্রয়োগ করুন') : h('span'))));
+      p.apply_comparison?.eligible === true && p.builder_draft?.settings && p.apply?.length && advisorCurrent() && AIV4.res === A
+        ? h('button', {class: 'btn ' + (p.key === 'bal' ? 'p' : 's'), on: {click: () => {
+          if (!advisorCurrent() || AIV4.res !== A || !confirm(p.label + ' সম্পাদনাযোগ্য Builder ড্রাফটে বসবে। এগোবেন?')) return;
+          S=fixSettings(p.builder_draft.settings);persist();renderBuild();showTab('build');
+          $('#status').textContent='✓ Builder ড্রাফট বদলেছে; Library বা অর্ডার বদলায়নি।';
+        }}}, '✔ ড্রাফটে প্রয়োগ করুন')
+        : h('span',{class:'note'},p.apply_comparison?.eligible===true?'বর্তমান ড্রাফটের সাথে মেলেনি।':'বর্তমান সেটিং রাখুন।'))));
     }); }
   if (A.perturb && A.perturb.runs) { const P = A.perturb, vd = {rock: '🪨 Rock-Solid', ok: '🟡 মোটামুটি স্থিতিশীল', fragile: '⚠️ ভঙ্গুর / ওভারফিট সন্দেহ'}[P.verdict];
     root.append(h('h3', {}, '🧪 Parameter Perturbation Acid Test (Balanced)'));

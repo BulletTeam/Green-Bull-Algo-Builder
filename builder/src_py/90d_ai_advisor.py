@@ -1184,6 +1184,91 @@ def advisor_trial(settings, cache, seen, evaluate):
     return cache[key]
 
 
+ADVISOR_TEST_MIN_TRADES = 20
+ADVISOR_TEST_MIN_TRADE_DAYS = 10
+
+
+def advisor_test_decision(original, baseline, base_result, candidate, candidate_result, case_index):
+    """Compare frozen TRAIN picks against the actual baseline on one common TEST."""
+    def closed_test(result, first, split, last):
+        rows = result.get("trades")
+        if not isinstance(rows, list):
+            return None
+        held = []
+        for row in rows:
+            if not isinstance(row, dict) or not isinstance(row.get("date"), str):
+                return None
+            text = row["date"]
+            if dt.date.fromisoformat(text).isoformat() != text or not first <= text <= last:
+                return None
+            if text >= split:
+                v = row.get("net")
+                if row.get("open") or type(v) not in (int, float) or not math.isfinite(v):
+                    return None
+                held.append((text, v))
+        # The engine sorts multi-case receipts before computing its trade-list drawdown.
+        if any(a[0] > b[0] for a, b in zip(held, held[1:])):
+            return None
+        return held
+
+    decision = dict(eligible=False, action="keep_baseline", reason="comparison_unavailable",
+                    basis="same_untouched_test_after_modeled_costs",
+                    min_trades=ADVISOR_TEST_MIN_TRADES, min_trade_days=ADVISOR_TEST_MIN_TRADE_DAYS)
+    try:
+        active = lambda settings: [i for i, c in enumerate(settings["cases"]) if c["on"] is True]
+        if active(original) != [case_index]:
+            return dict(decision, reason="full_strategy_replay_required")
+        # The research-only split can be defaulted to 70; all other baseline,
+        # cost, capital, execution, date, and position-size settings must match.
+        compare_general = {k: v for k, v in baseline["general"].items() if k != "split"}
+        if (active(baseline) != [case_index] or active(candidate) != [case_index]
+                or _ck(compare_general) != _ck({k: v for k, v in original["general"].items() if k != "split"})
+                or _ck(baseline["general"]) != _ck(candidate["general"])
+                or _ck(baseline["cases"]) != _ck(original["cases"])
+                or _ck(baseline["ind"]) != _ck(original["ind"])):
+            return dict(decision, reason="settings_not_comparable")
+        if not math.isfinite(float(compare_general["capital"])) or float(compare_general["capital"]) <= 0:
+            return decision
+        a, b = base_result["meta"], candidate_result["meta"]
+        keys = ("from", "to", "split_date", "days", "cases_active")
+        if a.get("cases_active") != 1 or any(a.get(k) != b.get(k) for k in keys):
+            return dict(decision, reason="test_window_not_comparable")
+        first, split, last = (a.get(k) for k in ("from", "split_date", "to"))
+        if (not all(isinstance(d, str) and dt.date.fromisoformat(d).isoformat() == d
+                    for d in (first, split, last)) or not first < split <= last or
+                type(a.get("days")) is not int or a["days"] <= 0):
+            return dict(decision, reason="test_window_not_comparable")
+        for report in (a, b):
+            skipped = report.get("skipped")
+            if not isinstance(skipped, dict) or any(type(n) is not int or n != 0 for n in skipped.values()):
+                return dict(decision, reason="skipped_evidence_not_comparable")
+        old_test = closed_test(base_result, first, split, last)
+        new_test = closed_test(candidate_result, first, split, last)
+        if old_test is None or new_test is None:
+            return decision
+        def metrics(held):
+            trade_days = len({d for d, _ in held})
+            if len(held) < ADVISOR_TEST_MIN_TRADES or trade_days < ADVISOR_TEST_MIN_TRADE_DAYS:
+                return None
+            values = [v for _, v in held]
+            dd, _, _, _ = _trade_drawdown(values)
+            net, drawdown = math.fsum(values), float(-min(dd))
+            if not math.isfinite(net) or not math.isfinite(drawdown):
+                return None
+            return dict(trades=len(held), trade_days=trade_days, net=round(net, 2), drawdown=round(drawdown, 2))
+        x, y = metrics(old_test), metrics(new_test)
+        if x is None or y is None:
+            return dict(decision, reason="insufficient_test_sample")
+        decision.update(test_from=split, test_to=last, baseline=x, candidate=y)
+        if y["net"] < x["net"] or y["drawdown"] > x["drawdown"]:
+            return dict(decision, reason="worse_on_test")
+        if y["net"] == x["net"] and y["drawdown"] == x["drawdown"]:
+            return dict(decision, reason="no_strict_improvement")
+        return dict(decision, eligible=True, action="candidate_for_draft", reason="strict_pareto_on_test")
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError, OverflowError):
+        return decision
+
+
 def _advise_core(D, raw, opts, progress=None, v4=False):
     t0 = time.time()
     opts = opts or {}
@@ -1786,10 +1871,12 @@ def _advise_core(D, raw, opts, progress=None, v4=False):
     profiles = []
     for key, label, e in (("safe", "🛡️ Safe (কম DD)", safe), ("bal", "⚖️ Balanced (এক্সপার্ট পিক)", bal), ("agg", "🚀 Aggressive (সর্বোচ্চ রিটার্ন)", agg)):
         s_ = apply_entry_to(e["ix"])
-        tr_ = run(s_)["trades"]
+        tested_profile = run(s_)
+        tr_ = tested_profile["trades"]
         ch = diff_vs_base(s_)
         profiles.append({"key": key, "label": label, "pack": pack(tr_), "changes": ch,
-                         "apply": [{"path": p, "value": v} for c in ch for p, v in c["muts"]], "_s": s_, "_tr": tr_})
+                         "apply": [{"path": p, "value": v} for c in ch for p, v in c["muts"]],
+                         "_s": s_, "_tr": tr_, "_result": tested_profile})
     out["base"] = pack(bt)
     P_bal = profiles[1]
     out["final"] = P_bal["pack"]
@@ -1993,12 +2080,29 @@ def _advise_core(D, raw, opts, progress=None, v4=False):
                           "disabled": sorted(REQ["disable"]), "notes": cnotes, "understood": REQ["understood"], "ignored": REQ["ignored"]}
     out["_bal_tr"], out["_base_tr"] = P_bal["_tr"], bt
     out["profiles"] = [{k: v for k, v in p.items() if not k.startswith("_")} for p in profiles]
-    if v4:
-        original = norm_settings(raw)  # Preserve the untouched cases and original date/risk settings.
-        for visible, candidate in zip(out["profiles"], profiles):
-            draft = advisor_builder_draft(original, candidate["_s"], candidate, ci)
-            if draft is not None:
+    # Candidates were already chosen on TRAIN. TEST is a veto only; it does
+    # not choose a winner, rerank profiles, or feed any additional trial.
+    original = norm_settings(raw)
+    for visible, candidate in zip(out["profiles"], profiles):
+        comparison = advisor_test_decision(original, base, b, candidate["_s"], candidate["_result"], ci)
+        draft = advisor_builder_draft(original, candidate["_s"], candidate, ci) if comparison["eligible"] else None
+        if comparison["eligible"] and draft is None:
+            comparison.update(eligible=False, action="keep_baseline", reason="tested_draft_not_reproducible")
+        visible["apply_comparison"] = comparison
+        if draft is not None:
+            if v4:
                 visible["builder_draft"] = draft
+        else:
+            visible["apply"] = []
+            # The explanatory research rows never carry executable settings patches.
+            visible["changes"] = [{k: v for k, v in row.items() if k != "muts"} for row in visible["changes"]]
+    balanced = out["profiles"][1]
+    out["apply_comparison"] = balanced["apply_comparison"]
+    out["apply"] = balanced["apply"]
+    out["changes"] = balanced["changes"]
+    if not any(p["apply_comparison"]["eligible"] for p in out["profiles"]):
+        out["validation"]["level"] = "keep"
+        out["validation"]["msgs"].append("সমান TEST-এ যাচাইকৃত উন্নতি মেলেনি; বর্তমান সেটিং রাখুন।")
     out["runs"] = len(seen_trials)
     out["computed_runs"] = computed_runs[0]
     out["unique_train_scores"] = len(score_cache)
@@ -2204,6 +2308,10 @@ def promotion_gate(A):
         ("perturb_complete","Perturbation evidence complete",complete,
          "observed" if complete else "incomplete" if perturb else "Unavailable"),
     ]
+    if "apply_comparison" in A:
+        comparison=scope(A,"apply_comparison")
+        checks.append(("baseline_non_regression","একই TEST-এ বর্তমানের চেয়ে নেট কম নয়, ড্রডাউন বেশি নয়",
+                       comparison.get("eligible") is True,comparison.get("reason","Unavailable")))
     failed=[{"id":c[0],"rule":c[1],"value":c[3]} for c in checks if not c[2]]
     if not failed:
         status="VERIFIED"
@@ -2229,8 +2337,10 @@ def recommended_plan(A, mc, cap):
         plan["p95_drawdown"] = _f(mc["dd_p95"], 0)
         plan["p_ruin_pct"] = _f(mc["p_ruin"], 2)
         plan["p_profit_pct"] = _f(mc["p_profit"], 1)
-    if g == "VERIFIED":
-        plan["steps"] = ["Balanced প্রোফাইল প্রয়োগ করুন", "২–৪ সপ্তাহ পেপার-ট্রেডিংয়ে ফলাফল ব্যাকটেস্টের সাথে মিলিয়ে দেখুন", "স্বাধীন execution, margin ও broker risk যাচাই ছাড়া লাইভ চালাবেন না"]
+    if "apply_comparison" in A and not A["apply_comparison"].get("eligible"):
+        plan["steps"] = ["বর্তমান সেটিং রাখুন। একই TEST-এ যাচাইকৃত উন্নতি না পেলে Advisor সেটিং প্রয়োগ করবেন না।"]
+    elif g == "VERIFIED":
+        plan["steps"] = ["Balanced প্রোফাইল পেপার যাচাইয়ের জন্য আলাদা ড্রাফটে পরীক্ষা করুন", "২–৪ সপ্তাহ পেপার-ট্রেডিংয়ে ফলাফল ব্যাকটেস্টের সাথে মিলিয়ে দেখুন", "স্বাধীন execution, margin ও broker risk যাচাই ছাড়া লাইভ চালাবেন না"]
     elif g == "SANDBOX":
         plan["steps"] = ["ব্যর্থ গেটগুলো ঠিক করার চেষ্টা করুন (ডেটা-পরিসর বাড়ান বা শর্ত সরল করুন)", "শুধু পেপার-ট্রেডিংয়ে চালান", "পুনরায় যাচাই না করে আসল মূলধনে যাবেন না"]
     else:
