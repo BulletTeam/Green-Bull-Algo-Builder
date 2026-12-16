@@ -111,6 +111,45 @@ class LongDirectReplayTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "unsupported non-nominal session"):
                 h._spot_rows(self.conn, scope, day, day)
 
+    def test_sparse_unused_strike_does_not_block_one_continuous_run(self):
+        def thin(*args,**kwargs):
+            data, receipt = self.page(*args,**kwargs)
+            full = data["contracts"][0]
+            sid = "e"*64
+            data["contracts"].append(dict(full, series_id=sid, strike="24100"))
+            data["options"].extend(dict(row, series_id=sid) for row in data["options"][::375])
+            return data, receipt
+
+        baseline,_,_=self.run_window(self.page)
+        result,_,engine_call=self.run_window(thin)
+        self.assertTrue(result["backtest_performed"],result["dataset"])
+        self.assertEqual(result["result"]["trades"],baseline["result"]["trades"])
+        self.assertGreater(result["dataset"]["sparse_option_contract_days"],0)
+        self.assertFalse(result["coverage_verified"])
+        engine_call.assert_called_once()
+
+    def test_a_missing_minute_in_selected_trade_path_never_becomes_a_result(self):
+        def no_price(*args,**kwargs):
+            data,receipt=self.page(*args,**kwargs)
+            if args[2]==self.first:
+                # First day, after entry and before its real square-off.
+                data["options"].pop(4)
+            return data,receipt
+        result,_,engine_call=self.run_window(no_price)
+        engine_call.assert_called_once()
+        self.assertFalse(result["backtest_performed"])
+        self.assertIsNone(result["result"])
+        self.assertEqual(result["dataset"]["gaps"],
+                         [dict(date=self.first.isoformat(),reason="missing_selected_trade_price_path")])
+
+    def test_presence_does_not_ignore_a_required_missing_side(self):
+        data,_=self.page(self.pool,self.scope,self.first,self.first,self.today,
+            snapshot_conn=self.conn,pinned_spot_source=UPSTOX_SOURCE)
+        data["options"]=data["options"][:45]
+        gaps,sparse=long._option_presence(data,{"CE","PE"})
+        self.assertEqual(sparse,1)
+        self.assertEqual(gaps,[dict(date=self.first.isoformat(),reason="missing_complete_archived_option_side")])
+
     def test_missing_middle_option_page_never_runs_a_prefix(self):
         def pages(*args,**kwargs):
             if args[2]>=self.first+timedelta(days=24):

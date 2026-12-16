@@ -10,8 +10,9 @@ function paintSavedBacktest(r,s,output,identity,panel){
    if(r.backtest_performed===false&&r.result===null){
     const reasons={reviewed_calendar_unavailable:'Reviewed exchange calendar unavailable',unsupported_or_conflicting_session:'Session is unsupported or calendars conflict',
      missing_archived_spot_minutes:'Archived index minutes missing',missing_exact_archived_options:'Exact archived options missing',
-     missing_complete_archived_option_side:'স্ট্র্যাটেজির CE/PE-এর পূর্ণ মিনিট ডেটা নেই',
+     missing_complete_archived_option_side:'স্ট্র্যাটেজির দরকারি CE/PE ডেটা নেই',
      incomplete_exact_option_minutes:'কন্ট্র্যাক্টের মিনিট ডেটায় ফাঁক আছে',
+     missing_selected_trade_price_path:'স্ট্র্যাটেজির বাছা ট্রেড চলার সময় আসল অপশন দামে ফাঁক আছে',
      unsupported_spot_session_minutes:'সেশনের বাইরের spot মিনিট আছে',
      same_day_archive_publication_unverified:'Today’s completed archive publication is not verified',
      missing_strategy_expiry_archive:'No verified archived options for this strategy’s expiry on this date'};

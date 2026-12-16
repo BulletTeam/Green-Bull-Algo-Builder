@@ -789,6 +789,13 @@ def run_saved_backtest(pool, saved, scope, *, today=None, private_archive=None, 
                 for key in D.opt):
             raise ValueError("exact consistent archived contract lots required")
         result=engine.clean(engine.backtest(D,raw))
+        if continuous and receipt.get("sparse_option_contract_days",0):
+            from .direct_long_replay import replay_price_gaps
+            gaps=replay_price_gaps(D,result,normalized,engine)
+            if gaps:
+                return _saved_result(saved,dict(receipt,state="strategy_inputs_incomplete",
+                    gaps=gaps[:12],gap_total=len(gaps),
+                    gap_counts={"missing_selected_trade_price_path":len(gaps)}))
         if len(json.dumps(result,ensure_ascii=False,allow_nan=False).encode("utf-8"))>4_000_000:
             if continuous:return _saved_result(saved,dict(receipt,state="whole_backtest_resource_limit"))
             raise ValueError("backtest result exceeds response budget; narrow the date range")

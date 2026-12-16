@@ -66,20 +66,65 @@ def _one_complete_spot_source(conn, instrument, first, last, days):
     return best,gaps[best]
 
 
-def _required_option_gaps(data, rights):
+def _option_presence(data, rights):
+    """Require observed option sides, not a fabricated dense clock for every strike."""
     by={r["series_id"]:r["option_type"] for r in data["contracts"]}
     counts=Counter((r["trade_day"],r["series_id"]) for r in data["options"])
     sides=defaultdict(set)
-    for (day,sid),count in counts.items():
-        if count==375:sides[day].add(by[sid])
-    partial={day for (day,_),count in counts.items() if count!=375}
-    gaps=[]
-    for day in sorted({d for d,_ in counts}):
-        if not rights.issubset(sides[day]):
-            gaps.append(dict(date=day,reason="missing_complete_archived_option_side"))
-        elif day in partial:
-            gaps.append(dict(date=day,reason="incomplete_exact_option_minutes"))
-    return gaps
+    for day,sid in counts:
+        sides[day].add(by[sid])
+    gaps=[dict(date=day,reason="missing_complete_archived_option_side")
+          for day in sorted(sides) if not rights.issubset(sides[day])]
+    return gaps,sum(count!=375 for count in counts.values())
+
+
+def replay_price_gaps(D, result, normalized, engine):
+    """Prove the exact observed option path for trades in an otherwise sparse archive.
+
+    A thin *unused* strike cannot invalidate a whole date. Conversely, missing
+    minutes while a simulated trade is open could hide a stop or target.
+    Do not accept an early last-close as a scheduled square-off.
+    """
+    gaps=set()
+    sq=engine.hm(normalized["general"]["sqoff"])
+    def leg(stamp,key,entry,exit,events,reason,marked=False):
+        try:
+            day=engine.day_int(stamp)
+            start,end=day*1440+555,day*1440+929
+            if (marked or type(entry) is not int or type(exit) is not int
+                    or not start<=entry<=exit<=end):
+                raise ValueError
+            if reason in ("Day End","Square-off") and exit<min(day*1440+sq,end):
+                raise ValueError
+            clocks=D.opt[key][0]
+            j=int(engine.np.searchsorted(clocks,entry,"left"))
+            k=int(engine.np.searchsorted(clocks,exit,"right"))
+            if k-j!=exit-entry+1 or int(clocks[j])!=entry or int(clocks[k-1])!=exit:
+                raise ValueError
+            if any(x.get("kind")!="exit" or type(x.get("minute")) is not int
+                   or not entry<=x["minute"]<=exit for x in events):
+                raise ValueError
+        except (KeyError, TypeError, ValueError, IndexError, OverflowError):
+            gaps.add(stamp)
+
+    for t in result["trades"]:
+        stamp=t["date"]
+        try:
+            if t.get("basket"):
+                if not t["legs"]:
+                    raise ValueError
+                for row in t["legs"]:
+                    key=(engine.day_int(row["expiry"]),row["opt"],float(row["strike"]))
+                    leg(stamp,key,row["entry_minute"],row["exit_minute"],row.get("exit_details",[]),
+                        row["why"],row.get("exit_is_mark") or t.get("open"))
+            else:
+                key=(engine.day_int(t["expiry"]),t["option_type"],float(t["option_strike"]))
+                events=t["exit_details"]
+                leg(stamp,key,t["entry_minute"],max(x["minute"] for x in events),events,
+                    t["reason"],t.get("open"))
+        except (KeyError, TypeError, ValueError, IndexError, OverflowError):
+            gaps.add(stamp)
+    return [dict(date=stamp,reason="missing_selected_trade_price_path") for stamp in sorted(gaps)]
 
 
 def assemble(pool,scope,first,last,today,normalized,engine):
@@ -96,7 +141,7 @@ def assemble(pool,scope,first,last,today,normalized,engine):
         return fail("history_unavailable")
     deadline=monotonic()+READ_SECONDS
     np=engine.np
-    total_spot=total_opt=0
+    total_spot=total_opt=sparse_option_contract_days=0
     spot_chunks=[];options=defaultdict(list);liquidity=defaultdict(list)
     lots={};key_lots={};expiry_dates=set();seen_keys={};pages=[]
     with pool.transaction() as conn:
@@ -119,7 +164,8 @@ def assemble(pool,scope,first,last,today,normalized,engine):
             if data is None:return fail(page["state"],page.get("gaps",[]))
             if page["scope"]["spot_source"]!=source or not page["calendar_verified"]:
                 return fail("archive_continuity_unavailable")
-            gaps=_required_option_gaps(data,rights)
+            gaps,sparse_on_page=_option_presence(data,rights)
+            sparse_option_contract_days+=sparse_on_page
             if gaps:return fail("history_unavailable",gaps)
             total_spot+=len(data["spot"]);total_opt+=len(data["options"])
             if total_spot>MAX_SPOT_ROWS or total_opt>MAX_OPTION_ROWS:
@@ -167,8 +213,10 @@ def assemble(pool,scope,first,last,today,normalized,engine):
     D.base=1
     engine._opt_finish(D,lambda *_:None)
     spot_policy="independently_reviewed_regular_session_only"
+    policy="observed_options_audit_selected_trade_prices"
     receipt=dict(scope=scope,state="stored_history",gaps=[],gap_total=0,spot_session_policy=spot_policy,
-                 dataset_sha256=digest(dict(scope=scope,calendar=witness,pages=pages,spot_session_policy=spot_policy)),
+                 option_session_policy=policy,sparse_option_contract_days=sparse_option_contract_days,
+                 dataset_sha256=digest(dict(scope=scope,calendar=witness,pages=pages,spot_session_policy=spot_policy,option_session_policy=policy)),
                  spot_rows=total_spot,option_rows=total_opt,option_contracts=len(options),
                  reviewed_open_dates=sorted(d.isoformat() for d in days),reviewed_spot_minutes=total_spot,
                  calendar_verified=True,coverage_verified=False,live=False,execution_eligible=False,
