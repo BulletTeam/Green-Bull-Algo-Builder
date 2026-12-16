@@ -29,9 +29,14 @@ def plan(home, env, day):
         jobs += [('manifest', ['dhan_manifest.py', '--start', start.isoformat()], 86400, 300, 'universe'),
                  ('dhan', ['dhan_ingest.py', 'sync', '--limit', '20'], 3600, 1800, 'manifest')]
     if (home / 'upstox_token.txt').is_file():
-        jobs += [('upstox_spot', ['downloader.py'], 900 if (home/'.pg_archive_sync.enabled').is_file() else 86400, 1800, None),
-                 ('upstox_futures', ['futures.py'], 86400, 1800, None),
-                 ('upstox_options', ['options.py'], 86400, 1800, 'upstox_spot')]
+        # downloader.py, futures.py and options.py resume from their per-contract
+        # completion marks, so with the PostgreSQL archive enabled they re-run every
+        # 15 minutes: a multi-year backfill finishes in hours instead of one
+        # 30-minute slice per day. Finished work is skipped and costs no requests.
+        fast = 900 if (home/'.pg_archive_sync.enabled').is_file() else 86400
+        jobs += [('upstox_spot', ['downloader.py'], fast, 1800, None),
+                 ('upstox_futures', ['futures.py'], fast, 1800, None),
+                 ('upstox_options', ['options.py'], fast, 1800, 'upstox_spot')]
     jobs += [('equity_prices', ['equity_batch.py', 'prices', '--limit', '100'], 900, 1800, 'universe'),
              ('equity_fundamentals', ['equity_batch.py', 'fundamentals', '--limit', '100'], 900, 1800, 'universe'),
              ('shareholding', ['shareholding_ingest.py', 'sync', '--limit', '30'], 3600, 1800, 'universe'),
