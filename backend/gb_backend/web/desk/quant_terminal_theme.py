@@ -453,7 +453,7 @@ CSS += r"""
  --qt-metric-glass:color-mix(in srgb,var(--qt-surface) 97%,transparent)
 }
 main :is(section.card,article.card,details.card,div.card),
-#t-pre .vault-strategy,
+#t-pre article.vault-strategy,
 #t-quant-compare .compare-breakdown,#quantAppearance{
  background:var(--qt-card-glass)
 }
