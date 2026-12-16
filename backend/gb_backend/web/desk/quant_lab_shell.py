@@ -10,6 +10,7 @@ from pathlib import Path
 import base64
 import json
 
+from .backtest_details import BACKTEST_DETAIL_CSS
 from ..desk_chart_view import CHART_CSS, CHART_JS, RESEARCH_CLOSE_CHART_JS
 from ..desk_gb_ai import AI_CSS, GB_POPUP_PREVIEW_HTML
 from .chart_divergence import JS as DIVERGENCE_JS
@@ -2770,7 +2771,7 @@ html:has(#drawer[open]){overflow:hidden}
         '<div id="quantAdvisorEvidence"></div></section></section>',1)
     template=template.replace("<title>Green Bull Algo Builder</title>",
                               "<title>Green Bull The Quant Analysis Lab</title>",1)
-    template=template.replace("@@CSS@@",css+QUANT_TERMINAL_CSS,1).replace("@@JS@@",js,1)
+    template=template.replace("@@CSS@@",css+QUANT_TERMINAL_CSS+BACKTEST_DETAIL_CSS,1).replace("@@JS@@",js,1)
     script_body=template.split("<script>",1)[1].split("</script>",1)[0]
     policy=("default-src 'none'; script-src "+_hash(script_body)+"; style-src 'unsafe-inline'; "
             "img-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
