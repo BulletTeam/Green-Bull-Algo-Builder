@@ -4,7 +4,7 @@ CSS = r"""
 :root{
  --qt-bg:#090b0d;--qt-surface:#111418;--qt-raised:#191d22;--qt-border:#30363d;
  --qt-text:#e8ebee;--qt-dim:#a6afb9;--qt-amber:#ffb000;--qt-focus:#ffc454;
- --qt-up:#31ca8b;--qt-down:#ff7986;--qt-risk:#ffcf65;--qt-number:#f0f4fb;--qt-brand:#43d591;--qt-canvas:#04070b;--qt-grid:#3890ff2d;
+ --qt-up:#31ca8b;--qt-down:#ff7986;--qt-risk:#ffcf65;--qt-number:#f0f4fb;--qt-brand:#43d591;--qt-canvas:#030506;--qt-grid:#8ce2b523;
 }
 body{
  color:var(--qt-text);background-color:var(--qt-canvas);
@@ -366,10 +366,10 @@ main :is(legend,dt,th),#t-pre :is(.vault-filters label,.vault-backtest-stats dt,
 CSS += r"""
 /* The Compare desk uses an analytics surface, not the Library wallpaper. */
 :root[data-quant-page=quant-compare] body.quant-signed-in{
- background-color:#060912;
+ background-color:#040609;
  background-image:radial-gradient(ellipse at 12% 17%,#153559a3,transparent 64%),
                   radial-gradient(ellipse at 88% 60%,#27204791,transparent 65%),
-                  repeating-linear-gradient(133deg,transparent 0 67px,#2b48744d 68px 69px,transparent 70px 104px);
+                  repeating-linear-gradient(133deg,transparent 0 67px,var(--qt-grid) 68px 69px,transparent 70px 104px);
  background-size:100% max(55rem,100%),100% 100%,100% 100%;background-repeat:no-repeat
 }
 :root[data-quant-page=quant-compare] body.quant-signed-in main::before{
@@ -442,6 +442,6 @@ CSS += r"""
 :root[data-quant-page=quant-compare] body.quant-signed-in{
  background-image:radial-gradient(ellipse at 12% 17%,#10243e90,transparent 64%),
                   radial-gradient(ellipse at 88% 60%,#1b163060,transparent 65%),
-                  repeating-linear-gradient(133deg,transparent 0 67px,#2b487437 68px 69px,transparent 70px 104px)
+                  repeating-linear-gradient(133deg,transparent 0 67px,var(--qt-grid) 68px 69px,transparent 70px 104px)
 }
 """
