@@ -2405,7 +2405,7 @@ function showQuantPage(page,loadLibrary=false,enteredWithRevision=false){
  if(!Object.hasOwn(quantPages,page))return;
  const changed=gbQuantPage!==page;
  if(gbQuantPage==='mchart'&&page!=='mchart')clearQuantChart();
- gbQuantPage=page;
+ gbQuantPage=page;document.documentElement.dataset.quantPage=page;
  if(changed)quantSearch.dismiss();
  for(const id of Object.keys(quantPages))$('#t-'+id).hidden=page!==id;
  quantResearch.show(page);if(!enteredWithRevision||page!=='res')quantBuilder.show(page);
@@ -3215,6 +3215,6 @@ html:has(#drawer[open]){overflow:hidden}
                               "<title>Green Bull The Quant Analysis Lab</title>",1)
     template=template.replace("@@CSS@@",css+QUANT_TERMINAL_CSS,1).replace("@@JS@@",js,1)
     script_body=template.split("<script>",1)[1].split("</script>",1)[0]
-    policy=("default-src 'none'; script-src "+_hash(script_body)+"; style-src 'unsafe-inline'; "
+    policy=("default-src 'none'; script-src "+_hash(script_body)+"; style-src 'unsafe-inline'; font-src data:; "
             "img-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
     return template,policy

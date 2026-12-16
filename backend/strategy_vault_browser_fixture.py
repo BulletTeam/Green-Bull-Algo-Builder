@@ -126,6 +126,13 @@ with sync_playwright() as pw:
  appearance=lambda: (p.locator('#menubtn').click(),p.locator('#quantNavSettings').click())
  palette=lambda name: p.locator('#quantTheme label[data-palette='+name+']').click()
  expect(p.locator('html')).to_have_attribute('data-theme','amber')
+ fonts=p.evaluate("""async()=>{
+  const el=['#deskLibrary h3','.vault-card-head h5','.vault-primary','.vault-backtest-stats dt','.vault-backtest-stats dd'];
+  const names=el.map(s=>getComputedStyle(document.querySelector(s)).fontFamily.split(',')[0].replaceAll('"',''));
+  await Promise.all(names.map(name=>document.fonts.load('600 16px "'+name+'"','Bank Nifty 500')));
+  return {names,ready:names.every(name=>document.fonts.check('600 16px "'+name+'"','Bank Nifty 500'))};
+ }""")
+ assert fonts=={'names':['GB Display','GB Identity','GB Body','GB Label','GB Numeric'],'ready':True},fonts
  amber, gain = accent(),semantic()
  nameColour=lambda: p.locator('.vault-card-head h5').first.evaluate('(el)=>getComputedStyle(el).color')
  nameAmber=nameColour()
@@ -137,6 +144,9 @@ with sync_playwright() as pw:
  assert values.locator('.vault-risk').evaluate('(el)=>getComputedStyle(el).color')=='rgb(255, 207, 101)'
  assert values.locator('dd').nth(2).evaluate('(el)=>getComputedStyle(el).color')=='rgb(240, 244, 251)'
  art=terminal();assert 'svg' in art['Art'] and '32dba0' in art['Art'] and 'ff596e' in art['Art'] and art['Height']==art['Main']
+ edge=lambda: p.locator('#libraryItems .vault-strategy').first.evaluate('(el)=>getComputedStyle(el).borderTopColor')
+ default_edge=edge()
+ assert default_edge.startswith('color(srgb') or default_edge.startswith('rgb(')
  brand=lambda: p.evaluate('getComputedStyle(document.body).backgroundImage')
  brand_backdrop=brand()
  assert 'radial-gradient' in brand_backdrop and 'linear-gradient' in brand_backdrop
@@ -145,7 +155,7 @@ with sync_playwright() as pw:
  expect(p.get_by_role('heading',name='Theme & Language')).to_be_visible()
  palette('emerald')
  expect(p.locator('html')).to_have_attribute('data-theme','emerald')
- open_vault(p);assert accent()!=amber and nameColour()!=nameAmber and semantic()==gain and terminal()['Art']==art['Art'] and brand()==brand_backdrop
+ open_vault(p);assert accent()!=amber and nameColour()!=nameAmber and semantic()==gain and terminal()['Art']==art['Art'] and brand()==brand_backdrop and edge()!=accent()
  appearance();palette('cyan')
  p.locator('#quantLanguage').select_option('bn')
  p.locator('#quantDensity').select_option('compact')
@@ -265,6 +275,10 @@ with sync_playwright() as pw:
  open_vault(p)
  n=len(seen);row('BB CE 500').get_by_role('button',name='Open in Backtest Results').click()
  expect(p.locator('#t-res')).to_be_visible();expect(p.locator('#quantResultsStatus')).to_contain_text(rows[0]['snapshot_hash'])
+ backtest_art=terminal()['Art']
+ assert '38df9d' in backtest_art and backtest_art!=art['Art']
+ p.locator('#t-res').screenshot(path=str(output/'strategy-results-backdrop.png'),animations='disabled',
+  style='header.top,#gbQuickBar,#bnav,#quantCopilot{visibility:hidden!important}')
  expect(p.locator('#quantResultsReport')).to_contain_text('Available trading days: unavailable')
  assert match('/backtest/coverage',n)[-1][2]==dict(strategy_id=rows[0]['strategy_id'],snapshot_hash=rows[0]['snapshot_hash'],archive_source='existing_archive')
  open_vault(p)
@@ -279,6 +293,8 @@ with sync_playwright() as pw:
  p.screenshot(path=str(output/'strategy-vault-desktop-preview.png'),animations='disabled')
  p.locator('#libraryOpenCompare').click()
  expect(p.locator('#t-quant-compare')).to_be_visible()
+ compare_art=terminal()['Art']
+ assert '6aceff' in compare_art and len({compare_art,backtest_art,art['Art']})==3
  expect(p.locator('#t-pre')).to_be_hidden()
  expect(p.locator('#compareRun')).to_be_disabled()
  p.get_by_role('checkbox',name='BB CE 500 · BN · …000001').check()
@@ -304,7 +320,10 @@ with sync_playwright() as pw:
  p.set_viewport_size(dict(width=430,height=1100))
  p.locator('#compareResult').screenshot(path=str(output/'strategy-portfolio-analysis.png'),animations='disabled',
   style='header.top,#gbQuickBar,#bnav,#quantCopilot{visibility:hidden!important}')
+ p.locator('#t-quant-compare').screenshot(path=str(output/'strategy-compare-backdrop.png'),animations='disabled',
+  style='header.top,#gbQuickBar,#bnav,#quantCopilot{visibility:hidden!important}')
  p.locator('#compareGoLibrary').click();expect(p.locator('#t-pre')).to_be_visible()
+ assert terminal()['Art']==art['Art'] and edge()==default_edge
  p.locator('#librarySearch').fill('secret search');p.locator('#quantSignOut').click()
  expect(p.locator('#libraryItems')).to_be_empty();expect(p.locator('#librarySearch')).to_have_value('')
  assert errors==[],errors

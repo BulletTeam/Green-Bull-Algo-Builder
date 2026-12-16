@@ -10,6 +10,26 @@ from gb_backend.web.desk.research import INSTRUMENT_ANALYSIS_HTML, SCAN_HTML, SC
 
 
 class QuantLabHomeShellTests(unittest.TestCase):
+    def test_every_native_destination_has_its_own_decorative_backdrop(self):
+        from gb_backend.web.desk.quant_lab_shell import _QUANT_NAV_GROUPS
+        from gb_backend.web.desk.quant_terminal_theme import QUANT_BACKDROP_PAGES, _page_backdrop_rules
+        expected={page for _,group in _QUANT_NAV_GROUPS for page,*_ in group}|{"stock"}
+        self.assertEqual(QUANT_BACKDROP_PAGES,expected)
+        rules=list(_page_backdrop_rules())
+        self.assertEqual(len(rules),len(expected)-1)  # Library retains its candle artwork.
+        self.assertEqual(len({rule.split("data:image/svg+xml,",1)[1] for rule in rules}),len(rules))
+        doc,_=quant_lab_preview_document()
+        self.assertIn("document.documentElement.dataset.quantPage=page",doc)
+        self.assertIn("--qt-green-edge",doc)
+    def test_terminal_faces_are_local_and_policy_allows_only_embedded_fonts(self):
+        from gb_backend.web.desk.quant_terminal_theme import _FONT_ROLES
+        self.assertEqual(set(_FONT_ROLES),{"display","identity","body","label","numeric"})
+        doc,policy=quant_lab_preview_document()
+        self.assertEqual(doc.count("data:font/woff2;base64,"),5)
+        self.assertIn("font-src data:;",policy)
+        for family,_,_ in _FONT_ROLES.values():
+            self.assertIn(f'@font-face{{font-family:"{family}"',doc)
+
     def test_builder_backtest_reads_normal_dates_and_does_not_open_a_form(self):
         doc,_=quant_lab_preview_document()
         self.assertIn('id="quantBuilderBacktest" aria-controls="builderSavedActions">▶ Backtest',doc)
