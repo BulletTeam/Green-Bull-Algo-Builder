@@ -495,21 +495,31 @@ function gbAcceptVisibleBacktest(identity,r,panel){
  gbChatSession();
  const draftAtReceipt=S&&!dirty&&savedRevision?.strategy_id===identity.strategy_id&&
     savedRevision.snapshot_hash===identity.snapshot_hash?JSON.stringify(S):null;
+ const day=x=>typeof x==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(x)?x:null;
+ const equity=r.result.equity, tradeNet=r.result.trades.map(t=>t.net);
+ const snapshot=values=>Array.isArray(values)&&values.length===a.n&&values.length>0&&values.every(Number.isFinite)?values.slice():null;
+ const sampleStats=x=>x&&Number.isInteger(x.n)&&x.n>=0&&Number.isFinite(x.net)?{n:x.n,net:x.net}:null;
  gbBacktestEvidence={gen:epoch,uid:user.uid,panel,identity,draftAtReceipt,
     n:a.n,net:a.net,dd:Math.abs(a.dd),win:a.win,days:m.days,tradedDays,
+    first:day(m.from),last:day(m.to),split:day(m.split_date),
+    train:sampleStats(r.result.stats?.train),test:sampleStats(r.result.stats?.test),
+    equity:snapshot(equity),tradeNet:snapshot(tradeNet),
     skipped:m.skipped&&typeof m.skipped==='object'?Object.values(m.skipped).reduce((total,v)=>total+(Number.isInteger(v)&&v>0?v:0),0):0};
+ gbAdvisorRefresh();
  if(!gbChatPanel.hidden)gbChatContextLabel();
+ return gbBacktestEvidence;
 }
 function gbForgetVisibleBacktest(panel){
  if(gbBacktestEvidence?.panel!==panel)return;
  gbBacktestEvidence=null;gbChatEl('gbResult').replaceChildren();
+ if(managedBuilder)gbAdvisorRefresh();
  if(!gbChatPanel.hidden)gbChatContextLabel();
 }
 function gbTuneVisibleBacktest(){
  const r=gbBacktestEvidence;
  if(!gbReportVisible())
   return {summary:'এই স্ক্রিনে মেলানো ব্যাকটেস্ট রিপোর্ট সামনে নেই। সেভ করা রিভিশনের Backtest Results চালিয়ে রিপোর্টটা খোলা রাখো।',notes:[]};
- const summary=r.days+' সেশনে '+r.n+'টি ট্রেড · নেট ₹'+r.net+' · ড্রডাউন ₹'+r.dd+' · জয় '+r.win+'%।';
+ const summary=(resultRow.name||'Saved revision')+' · '+r.identity.snapshot_hash.slice(0,12)+': '+r.days+' সেশনে '+r.n+'টি ট্রেড · নেট ₹'+r.net+' · ড্রডাউন ₹'+r.dd+' · জয় '+r.win+'%।';
  let note;
  if(r.skipped)note=r.skipped+'টি skip আছে। আগে কেন সেশন বাদ পড়েছে দেখো; এই রিপোর্ট থেকে সেটিং বদলানোর প্রস্তাব দিচ্ছি না।';
  else if(r.n<20||r.tradedDays<5)note='নমুনা ছোট ('+r.tradedDays+' দিনে ট্রেড)। অন্য যাচাই করা দিন যোগ করে আবার চালাও; এখন সংখ্যার ভিত্তিতে সেটিং বদলানো ঠিক হবে না।';
@@ -582,6 +592,67 @@ gbChatEl('gbForm').onsubmit=async event=>{
 _QUANT_BUILDER_HOST = r"""
 const resultsChoice=document.getElementById('quantResultsChoice'),resultsReport=document.getElementById('quantResultsReport');
 const resultsStatus=document.getElementById('quantResultsStatus');
+const advisor=id=>document.getElementById('quantAdvisor'+id);
+const advisorOpen=advisor('Open'),advisorBack=advisor('Back'),advisorDetail=advisor('Detail'),advisorEvidence=advisor('Evidence');
+const resultsMain=document.getElementById('quantResultsMain');
+function gbAdvisorClose(focus=false){
+ advisorDetail.hidden=true;resultsMain.hidden=false;advisorEvidence.replaceChildren();
+ if(focus&&!advisorOpen.disabled)advisorOpen.focus({preventScroll:true});
+}
+function gbAdvisorRefresh(){
+ const r=gbReportVisible()?gbBacktestEvidence:null;
+ advisorOpen.disabled=!r;
+ advisor('Summary').textContent=r?resultRow.name+' · '+r.days+' sessions · '+r.n+' trades · Net ₹'+r.net+' · Drawdown ₹'+r.dd+' · Win '+r.win+'%':
+  'Run a saved revision to see Advisor evidence.';
+ if(!advisorDetail.hidden)gbAdvisorClose();
+}
+function gbAdvisorPlot(title,values){
+ const section=node('section','');section.append(node('h4',title));
+ if(!values){section.append(node('p','This series is unavailable in the selected result.'));return section;}
+ let low=0,high=0;
+ for(const v of values){low=Math.min(low,v);high=Math.max(high,v);}
+ const y=v=>118-106*(v-low)/(high-low||1),x=i=>8+504*i/Math.max(1,values.length-1);
+ const svgEl=(tag,attrs)=>{const e=document.createElementNS('http://www.w3.org/2000/svg',tag);
+  for(const [k,v] of Object.entries(attrs))e.setAttribute(k,String(v));return e;};
+ const svg=svgEl('svg',{viewBox:'0 0 520 128',width:'100%',role:'img','aria-label':title+' from the selected historical simulation'});
+ const step=Math.max(1,Math.ceil(values.length/600)),points=[];
+ for(let i=0;i<values.length;i+=step){
+  let lo=i,hi=i;
+  for(let j=i+1;j<Math.min(i+step,values.length);j++){if(values[j]<values[lo])lo=j;if(values[j]>values[hi])hi=j;}
+  for(const j of [...new Set([i,lo,hi,Math.min(i+step,values.length)-1])].sort((a,b)=>a-b))
+   points.push(x(j)+','+y(values[j]));
+ }
+ svg.append(svgEl('line',{x1:8,x2:512,y1:y(0),y2:y(0),stroke:'currentColor','stroke-dasharray':'3 4',opacity:.35}),
+  svgEl('polyline',{points:points.join(' '),fill:'none',stroke:'#39dc8c','stroke-width':2}));
+ if(values.length===1)svg.append(svgEl('circle',{cx:x(0),cy:y(values[0]),r:3,fill:'#39dc8c'}));
+ section.append(svg,node('p','₹'+low+' to ₹'+high+' · '+values.length+' trades in source order'+
+  (step>1?' · plot preserves each segment’s high and low.':'.')));
+ return section;
+}
+advisorBack.onclick=()=>gbAdvisorClose(true);
+advisorOpen.onclick=()=>{
+ if(!gbReportVisible())return;
+ const r=gbBacktestEvidence, a=node('section','');
+ a.append(node('h4','Selected historical result'),
+  node('p',resultRow.name+' · '+resultRow.instrument+' · revision '+r.identity.snapshot_hash.slice(0,12)),
+  node('p',(r.first&&r.last?r.first+' → '+r.last+' · ':'')+r.days+' sessions · '+r.n+' trades across '+r.tradedDays+' trade days.'),
+  node('p',gbTuneVisibleBacktest().summary));
+ for(const text of gbTuneVisibleBacktest().notes)a.append(node('p',text));
+ const tested=node('section','');
+ tested.append(node('h4','Train/test evidence in this result'));
+ if(r.split&&r.train&&r.test)tested.append(node('p','Split '+r.split+' · TRAIN: '+r.train.n+' trades, net ₹'+r.train.net+
+  ' · TEST: '+r.test.n+' trades, net ₹'+r.test.net+'. This is the baseline split, not candidate validation.'));
+ else tested.append(node('p','A train/test split is not available for this result.'));
+ const modes=node('section','');modes.append(node('h4','Advice profiles'),
+  node('p','This result contains baseline evidence only. Candidate settings and Apply to Builder are unavailable until a separate profile has verified research.'));
+ for(const [name,meaning] of [['Safe','Lower drawdown target'],['Balanced','Balance of return and drawdown'],
+  ['Aggressive','Higher return target']]){
+  const line=node('article','');line.append(node('h5',name),node('p',meaning+' · No validated profile for this result.'));modes.append(line);
+ }
+ advisorEvidence.replaceChildren(a,gbAdvisorPlot('Cumulative simulated net P&L',r.equity),
+  gbAdvisorPlot('Simulated net P&L per trade',r.tradeNet),tested,modes);
+ resultsMain.hidden=true;advisorDetail.hidden=false;advisor('DetailTitle').focus({preventScroll:true});
+};
 const quickBacktest=document.getElementById('quantBuilderBacktest');
 quickBacktest.onclick=async()=>{
  if(!builderScope||user?.uid!==builderScope||gbChatPage!=='quant-builder'||editor.hidden||busy)return;
@@ -674,8 +745,10 @@ async function openSavedInBuilder(row){
  }catch(e){toastMsg(e.message);}
 }
 const followPage=page=>{
- if(gbChatPage!==page){if(gbChatPage==='quant-builder')clearBuilderBacktestOutput();gbCloseBuilderChat();}
+ if(gbChatPage!==page){if(gbChatPage==='quant-builder')clearBuilderBacktestOutput();
+  if(gbChatPage==='res')gbAdvisorClose();gbCloseBuilderChat();}
  gbChatPage=page;
+ if(page==='res')gbAdvisorRefresh();
 };
 const openSavedInResults=row=>{followPage('res');return showResults(row);};
 document.getElementById('quantResultsRefresh').onclick=()=>showResults();
@@ -691,7 +764,8 @@ return {
   builderScope=uid;++scopeRevision;bootTask=null;
  },
  suspend(){
-  managedViewer=null;++scopeRevision;++resultRevision;bootTask=null;editor.hidden=true;resetBuilderBacktestPending();clearBuilderBacktestOutput();gbCloseBuilderChat();
+  managedViewer=null;++scopeRevision;++resultRevision;bootTask=null;editor.hidden=true;resetBuilderBacktestPending();clearBuilderBacktestOutput();
+  if(gbBacktestEvidence)gbForgetVisibleBacktest(gbBacktestEvidence.panel);gbAdvisorClose();gbCloseBuilderChat();
  },
  show(page){
   followPage(page);

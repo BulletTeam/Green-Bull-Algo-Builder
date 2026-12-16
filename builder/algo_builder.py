@@ -9786,6 +9786,12 @@ def _advise_core(D, raw, opts, progress=None, v4=False):
                           "disabled": sorted(REQ["disable"]), "notes": cnotes, "understood": REQ["understood"], "ignored": REQ["ignored"]}
     out["_bal_tr"], out["_base_tr"] = P_bal["_tr"], bt
     out["profiles"] = [{k: v for k, v in p.items() if not k.startswith("_")} for p in profiles]
+    if v4:
+        original = norm_settings(raw)  # Preserve the untouched cases and original date/risk settings.
+        for visible, candidate in zip(out["profiles"], profiles):
+            draft = advisor_builder_draft(original, candidate["_s"], candidate, ci)
+            if draft is not None:
+                visible["builder_draft"] = draft
     out["runs"] = len(seen_trials)
     out["computed_runs"] = computed_runs[0]
     out["unique_train_scores"] = len(score_cache)
@@ -10030,6 +10036,65 @@ def recommended_plan(A, mc, cap):
 def advise3(D, raw, opts, progress=None):
     """সামঞ্জস্য-মোড়ক: 60_ai.js-এর প্রত্যাশিত সব কী আগের মতোই; সাথে v4-র অতিরিক্ত কী (promotion_gate, block_mc, quant …)"""
     return advise_v4(D, raw, opts, progress)
+
+
+def advisor_builder_draft(base, tested, profile, case_index):
+    """Return an applied draft only when the legacy changes match a tested candidate.
+
+    Uses engine-generated settings only. Never applies client/model-supplied paths
+    to a live, saved, or execution configuration. The caller must bind the
+    source revision and dataset and revalidate on handoff to Builder.
+    """
+    from copy import deepcopy
+    import hashlib
+    import re
+
+    if (profile.get("key") not in ("safe", "bal", "agg")
+            or type(case_index) is not int or not 0 <= case_index < len(base["cases"])
+            or not base["cases"][case_index]["on"]):
+        return None
+    changes = profile.get("apply")
+    if not isinstance(changes, list) or not 1 <= len(changes) <= 256:
+        return None
+    draft = deepcopy(base)
+    scope = "cases.%d." % case_index
+    case_keys = re.compile(
+        r"(?:(?:strike\.(?:off|prem)|sl\.(?:mode|val)|tp\.(?:mode|val)|"
+        r"trail\.(?:mode|val|act|unit|trig|move)|be\.(?:on|val)|"
+        r"time_stop|basket|legs\.[0-9]{1,3}|entry|(?:entry|exit)\.[0-9]{1,3}\.(?:on|num)))"
+    )
+    indicators = re.compile(r"ind\.(?:ma[123]|rsi|adx|atr|st[12]|bb|don|orb)\.(?:len|mult|n|mins)")
+    try:
+        for change in changes:
+            if type(change) is not dict or set(change) != {"path", "value"}:
+                return None
+            path = change["path"]
+            if type(path) is not str or len(path) > 80 or not (
+                    path.startswith(scope) and case_keys.fullmatch(path[len(scope):])
+                    or indicators.fullmatch(path)):
+                return None
+            parts = path.split(".")
+            obj = draft
+            for key in parts[:-1]:
+                obj = obj[int(key)] if isinstance(obj, list) else obj[key]
+            leaf = int(parts[-1]) if isinstance(obj, list) else parts[-1]
+            obj[leaf]  # Never add a new branch or array entry.
+            obj[leaf] = deepcopy(change["value"])
+        draft = norm_settings(draft)
+        exact = norm_settings(tested)
+        if (_ck(draft["cases"][case_index]) != _ck(exact["cases"][case_index])
+                or _ck(draft["ind"]) != _ck(exact["ind"])
+                or _ck(draft["general"]) != _ck(base["general"])
+                or any(_ck(c) != _ck(base["cases"][i]) for i, c in enumerate(draft["cases"]) if i != case_index)):
+            return None
+        payload = json.dumps(draft, sort_keys=True, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        if len(payload.encode("utf-8")) > 131072 or _ck(draft) == _ck(base):
+            return None
+    except (KeyError, IndexError, ValueError, TypeError, OverflowError):
+        return None
+    return dict(profile=profile["key"],case_index=case_index,settings=draft,
+                settings_sha256=hashlib.sha256(payload.encode("utf-8")).hexdigest(),
+                scope="selected_case_only",historical_only=True,execution_eligible=False)
 
 
 def advise_v4(D, raw, opts, progress=None):

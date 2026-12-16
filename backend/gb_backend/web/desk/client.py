@@ -36,7 +36,6 @@ function paintSavedBacktest(r,s,output,identity,panel){
     return;
    }
    if(r.backtest_performed!==true||!r.result||!Array.isArray(r.result.trades))throw Error('Invalid historical result scope');
-   if(panel?.open&&typeof gbAcceptVisibleBacktest==='function')gbAcceptVisibleBacktest(identity,r,panel);
    const a=r.result.stats?.all||{},meta=r.result.meta||{};
    const shown=v=>v==null?'Unavailable':String(v);
    output.replaceChildren(node('h4','Historical simulation · not a live certification'),
@@ -46,6 +45,7 @@ function paintSavedBacktest(r,s,output,identity,panel){
     node('p','Observed sessions '+shown(meta.days)+' · Coverage not certified · No real orders authorized.'));
    if(r.normal_dates)output.append(node('p',d.scope.first+' → '+d.scope.last));
    if(meta.skipped&&Object.keys(meta.skipped).length)output.append(node('p','Skipped observations: '+JSON.stringify(meta.skipped)));
+   if(panel?.open&&typeof gbAcceptVisibleBacktest==='function')gbAcceptVisibleBacktest(identity,r,panel);
    const tradeHost=node('div',''),pager=node('div','');let offset=0;
    const paint=()=>{
     tradeHost.replaceChildren();pager.replaceChildren();
@@ -120,11 +120,11 @@ function savedBacktestPanel(s,row){
  form.append(archiveLabel,cutoffLabel,cutoffHint,coverageLine,label,run);panel.append(form,output);
  form.onsubmit=async e=>{
   e.preventDefault();if(busy||!attached())return;
+  if(typeof gbForgetVisibleBacktest==='function')gbForgetVisibleBacktest(panel);
   if(!usable()){
    output.textContent=availability?'Choose between 1 and '+availability.max_days+' verified trading days.':'Archive coverage is unavailable.';
    run.disabled=true;return;
   }
-  if(typeof gbForgetVisibleBacktest==='function')gbForgetVisibleBacktest(panel);
   const gen=epoch,planned=selected();busy=true;cutoff.disabled=true;archive.disabled=true;run.disabled=true;output.textContent='Rechecking archive coverage and running the saved revision…';
   try{
    const r=await api('/api/workspace/backtest/saved',{...planned,days:Number(days.value),coverage_token:availability.coverage_token});
