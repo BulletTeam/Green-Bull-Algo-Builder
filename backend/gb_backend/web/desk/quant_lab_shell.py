@@ -10,6 +10,7 @@ from pathlib import Path
 import base64
 import json
 
+from .backtest_details import BACKTEST_DETAIL_CSS
 from ..desk_chart_view import CHART_CSS, CHART_JS, RESEARCH_CLOSE_CHART_JS
 from ..desk_gb_ai import AI_CSS, GB_POPUP_PREVIEW_HTML
 from .chart_divergence import JS as DIVERGENCE_JS
@@ -2757,13 +2758,20 @@ html:has(#drawer[open]){overflow:hidden}
         + '<div class="quant-builder-runbar"><button type="button" class="btn p" id="quantBuilderBacktest" aria-controls="builderSavedActions">▶ Backtest</button>'
         '<span>Saved revision only</span></div></section>',1).replace(native_results,
         '<section id="t-res" class="gb-builder" aria-label="Backtest Results" hidden><h2>Backtest Results</h2>'
-        '<p>Uses the archive already on the server. Only an exact saved strategy revision can be tested.</p>'
+        '<div id="quantResultsMain"><section class="card" aria-labelledby="quantAdvisorTitle">'
+        '<h3 id="quantAdvisorTitle">GB Advisor V5</h3><p id="quantAdvisorSummary" role="status">Run a saved revision to see Advisor evidence.</p>'
+        '<button class="btn p" type="button" id="quantAdvisorOpen" aria-controls="quantAdvisorDetail" disabled>Open Advisor research</button>'
+        '</section><p>Uses the archive already on the server. Only an exact saved strategy revision can be tested.</p>'
         '<label>Saved strategy <select id="quantResultsChoice" disabled><option>Choose a saved revision</option></select></label>'
         '<button class="btn" type="button" id="quantResultsRefresh">Refresh saved revisions</button>'
-        '<p id="quantResultsStatus" role="status"></p><div id="quantResultsReport"></div></section>',1)
+        '<p id="quantResultsStatus" role="status"></p><div id="quantResultsReport"></div></div>'
+        '<section id="quantAdvisorDetail" aria-labelledby="quantAdvisorDetailTitle" hidden>'
+        '<button class="btn" id="quantAdvisorBack" type="button">Back to Results</button>'
+        '<h3 id="quantAdvisorDetailTitle" tabindex="-1">GB Advisor V5 · Strategy research</h3>'
+        '<div id="quantAdvisorEvidence"></div></section></section>',1)
     template=template.replace("<title>Green Bull Algo Builder</title>",
                               "<title>Green Bull The Quant Analysis Lab</title>",1)
-    template=template.replace("@@CSS@@",css+QUANT_TERMINAL_CSS,1).replace("@@JS@@",js,1)
+    template=template.replace("@@CSS@@",css+QUANT_TERMINAL_CSS+BACKTEST_DETAIL_CSS,1).replace("@@JS@@",js,1)
     script_body=template.split("<script>",1)[1].split("</script>",1)[0]
     policy=("default-src 'none'; script-src "+_hash(script_body)+"; style-src 'unsafe-inline'; "
             "img-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")

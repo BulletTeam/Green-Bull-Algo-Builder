@@ -64,6 +64,7 @@ class LongDirectReplayTests(unittest.TestCase):
         result,reader,replay=self.run_window(self.page)
         self.assertTrue(result["backtest_performed"],result["dataset"])
         self.assertEqual(result["dataset"]["replay_mode"],"one_continuous_run")
+        self.assertEqual(result["dataset"]["spot_session_policy"],"independently_reviewed_regular_session_only")
         self.assertEqual(result["dataset"]["reviewed_open_dates"],sorted(d.isoformat() for d in self.days))
         self.assertGreater(reader.call_count,1)
         self.assertEqual(result["dataset"]["archive_pages"],reader.call_count)
@@ -75,6 +76,40 @@ class LongDirectReplayTests(unittest.TestCase):
         self.assertEqual(trades[-1]["date"],self.last.isoformat())
         self.assertGreater(trades[-1]["lots"],trades[0]["lots"])
         self.assertFalse(result["live_orders_enabled"])
+
+    def test_source_selection_counts_only_reviewed_session_minutes(self):
+        day = self.first
+        num = (day - EPOCH).days
+        q = MagicMock()
+        rows = q.return_value.mappings.return_value
+        rows.all.return_value = [dict(source=UPSTOX_SOURCE, day=num, n=375)]
+        with patch.object(h, "q", q):
+            self.assertEqual(long._one_complete_spot_source(self.conn, "BN", day, day, {day}),
+                             (UPSTOX_SOURCE, []))
+            self.assertIn("AND minute % 1440 BETWEEN 555 AND 929", q.call_args.args[1])
+            self.assertEqual(q.call_args.kwargs["days"], [num])
+            rows.all.return_value = [dict(source=UPSTOX_SOURCE, day=num, n=374)]
+            source, gaps = long._one_complete_spot_source(self.conn, "BN", day, day, {day})
+        self.assertEqual(source, UPSTOX_SOURCE)
+        self.assertEqual(gaps, [dict(date=day.isoformat(), reason="missing_archived_spot_minutes",
+                                     missing_minutes=1)])
+
+    def test_reviewed_spot_projection_is_explicit_and_never_for_raw_reads(self):
+        day = self.first
+        opening = (day - EPOCH).days * 1440 + 555
+        scope = dict(self.scope, spot_source=UPSTOX_SOURCE)
+        q = MagicMock()
+        rows = q.return_value.mappings.return_value
+        rows.all.return_value = [dict(minute=opening + i) for i in range(375)]
+        with patch.object(h, "q", q):
+            with self.assertRaisesRegex(ValueError, "reviewed dates required"):
+                h._spot_rows(self.conn, scope, day, day, regular_session_only=True)
+            self.assertEqual(len(h._spot_rows(self.conn, scope, day, day, reviewed_days={day},
+                                              regular_session_only=True)), 375)
+            self.assertIn("AND minute % 1440 BETWEEN 555 AND 929", q.call_args.args[1])
+            rows.all.return_value.append(dict(minute=opening + 375))
+            with self.assertRaisesRegex(ValueError, "unsupported non-nominal session"):
+                h._spot_rows(self.conn, scope, day, day)
 
     def test_missing_middle_option_page_never_runs_a_prefix(self):
         def pages(*args,**kwargs):

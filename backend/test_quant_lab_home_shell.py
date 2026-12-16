@@ -204,10 +204,88 @@ function receipt(i){
         self.assertIn("scope.instrument===context?context:null",doc)
         self.assertIn("gbWireChatMovement()",doc)
 
+    @unittest.skipUnless(shutil.which("node"),"Node required for Advisor draft handoff")
+    def test_advisor_draft_handoff_is_exact_private_and_opt_in(self):
+        doc,_=quant_lab_preview_document()
+        helper="// Private handoff"+doc.split("// Private handoff",1)[1].split("const quickBacktest",1)[0]
+        self.assertEqual(doc.count("gbStageAdvisorDraft("),1,"server adapter is not wired yet")
+        test=r"""
+const assert=require('node:assert/strict');
+const {webcrypto,createHash}=require('node:crypto');
+globalThis.crypto=webcrypto;
+let managedBuilder=true,busy=false,dirty=true,epoch=2,scopeRevision=4,user={uid:'owner-a'};
+let label={value:'Dirty draft'},instrument={value:'N50'};
+let picks=0,clears=0,renders=0,forgets=0,nav=[],notices=[],ask=false,apiCalls=[];
+let savedRevision={strategy_id:'prior'},gbBacktestEvidence;
+const source={general:{from:'2024-10-01',to:'2026-11-23',capital:90000},ind:{rsi:{len:14}},
+ cases:[{on:true,entry:[{num:2}],exit:[]},{on:true,entry:[{num:6}],exit:[]}]};
+const initial={general:{capital:1234}};
+let S=structuredClone(initial);
+const row={strategy_id:'first',snapshot_hash:'e'.repeat(64),instrument:'BN',name:'Original immutable name'};
+let resultRow=row;
+const evidence={uid:'owner-a',identity:{strategy_id:row.strategy_id,snapshot_hash:row.snapshot_hash},datasetSha:'a'.repeat(64),panel:{}};
+gbBacktestEvidence=evidence;
+const gbReportVisible=()=>Boolean(gbBacktestEvidence&&resultRow===row);
+const instrumentState=()=>{};
+const clearSavedActions=()=>{clears++;savedRevision=null;};
+const renderBuild=()=>{renders++;};
+const gbForgetVisibleBacktest=()=>{forgets++;gbBacktestEvidence=null;};
+const showQuantPage=page=>{nav.push(page);};
+const toastMsg=msg=>{notices.push(msg);};
+const setBuilderBusy=flag=>{busy=flag;};
+const discard=()=>{picks++;return !dirty||ask;};
+const fixSettings=settings=>structuredClone(settings);
+const conditionGroupSummary=()=>({error:false});
+const exported={...row,settings:source};
+let exportResponse=()=>exported;
+const api=async(path,data)=>{apiCalls.push([path,data]);return exportResponse();};
+const changed=structuredClone(source);changed.cases[0].entry[0].num=3;changed.ind.rsi.len=18;
+const seal=settings=>{const settings_json=JSON.stringify(settings);return {settings_json,settings_sha256:createHash('sha256').update(settings_json).digest('hex')};};
+const receipt={owner_id:'owner-a',strategy_id:row.strategy_id,snapshot_hash:row.snapshot_hash,instrument:'BN',
+ dataset_sha256:evidence.datasetSha,candidate_validated:true,historical_only:true,execution_eligible:false,live_orders_enabled:false,
+ builder_draft:{profile:'bal',case_index:0,scope:'selected_case_only',historical_only:true,execution_eligible:false,...seal(changed)}};
+(async()=>{
+ for(const bad of [{...receipt,dataset_sha256:'b'.repeat(64)},{...receipt,owner_id:'owner-b'},
+   {...receipt,snapshot_hash:'1'.repeat(64)},{...receipt,candidate_validated:false},{...receipt,live_orders_enabled:true},
+   {...receipt,builder_draft:{...receipt.builder_draft,profile:'agg'}}])
+  assert.equal(await gbStageAdvisorDraft(evidence,bad,'bal'),false);
+ assert.deepEqual(apiCalls,[]);
+ assert.equal(await gbStageAdvisorDraft({...evidence},receipt,'bal'),false,'a new result instance cannot reuse an old response');
+ assert.equal(apiCalls.length,0);
+ const rawTampered={...receipt,builder_draft:{...receipt.builder_draft,settings_json:receipt.builder_draft.settings_json+' '}};
+ assert.equal(await gbStageAdvisorDraft(evidence,rawTampered,'bal'),false);
+ assert.equal(picks,0);
+ for(const change of [d=>d.general.capital=123,d=>d.cases[1].entry[0].num=55]){
+  const bad=structuredClone(changed);change(bad);
+  assert.equal(await gbStageAdvisorDraft(evidence,{...receipt,builder_draft:{...receipt.builder_draft,...seal(bad)}},'bal'),false);
+ }
+ assert.equal(picks,0,'server digest alone does not permit rewriting another case or capital');
+ exportResponse=()=>{gbBacktestEvidence={...evidence};return exported;};
+ assert.equal(await gbStageAdvisorDraft(evidence,receipt,'bal'),false,'changing results during export invalidates response');
+ exportResponse=()=>exported;gbBacktestEvidence=evidence;
+ assert.equal(await gbStageAdvisorDraft(evidence,receipt,'bal'),false,'dirty draft declined');
+ assert.equal(picks,1);assert.deepEqual(S,initial);assert.equal(renders,0);
+ ask=true;
+ assert.equal(await gbStageAdvisorDraft(evidence,receipt,'bal'),true);
+ assert.equal(picks,2);assert.deepEqual(S,changed);assert.equal(dirty,true);
+ assert.equal(clears,1);assert.equal(renders,1);assert.equal(forgets,1);
+ assert.equal(savedRevision,null);assert.deepEqual(nav,['quant-builder']);
+ assert.deepEqual(source.cases[0].entry,[{num:2}]);assert.equal(source.ind.rsi.len,14);
+ assert.ok(apiCalls.every(([p,d])=>p==='/api/workspace/strategies/export'&&d.strategy_id==='first'));
+ assert.match(notices[0],/unsaved Builder draft/);
+})().catch(e=>{console.error(e);process.exitCode=1;});
+"""
+        out=subprocess.run(["node"],input=helper+test,text=True,capture_output=True,timeout=15)
+        self.assertEqual(out.returncode,0,out.stderr)
+
     @unittest.skipUnless(shutil.which("node"),"Node required for visible report context contract")
     def test_copilot_reads_the_current_result_without_requiring_the_same_draft(self):
         doc,_=quant_lab_preview_document()
         self.assertIn("resultsReport.contains(r.panel)",doc)
+        self.assertIn('id="quantAdvisorOpen" aria-controls="quantAdvisorDetail" disabled',doc)
+        self.assertIn('id="quantAdvisorDetail" aria-labelledby="quantAdvisorDetailTitle" hidden',doc)
+        self.assertLess(doc.index('id="quantAdvisorTitle"'),doc.index('id="quantResultsChoice"'))
+        self.assertEqual(doc.count('id="gbLauncher"'),1)
         self.assertIn("resultRow.snapshot_hash===r.identity.snapshot_hash",doc)
         self.assertIn("const attached=()=>row.isConnected&&panel.isConnected&&row.contains(panel);",doc)
         accept=doc.split("function gbAcceptVisibleBacktest(identity,r,panel){",1)[1].split("function gbForgetVisibleBacktest",1)[0]
@@ -225,15 +303,24 @@ const assert=require('node:assert/strict');
 let managedBuilder=true,gbChatPage='res',user={uid:'owner-A'},epoch=1,S=null,savedRevision=null,dirty=false;
 let gbBacktestEvidence=null;
 const gbChatPanel={hidden:true};
+let refreshes=0;
+const gbAdvisorRefresh=()=>{refreshes++;};
 const gbChatEl=()=>({replaceChildren(){}});
 const gbChatSession=()=>{};
+const gbChatContextLabel=()=>{};
 const result={strategy_id:'a',snapshot_hash:'1',backtest_performed:true,execution_eligible:false,live_orders_enabled:false,
- dataset:{},result:{stats:{all:{n:1,net:40,dd:5,win:100}},meta:{days:1},trades:[{date:'2026-11-26'}]}};
+ dataset:{},result:{stats:{all:{n:1,net:40,dd:5,win:100}},meta:{days:1},
+ equity:[40],trades:[{date:'2026-11-26',net:40}]}};
 const identity={strategy_id:'a',snapshot_hash:'1'};
 let resultRow=identity;
 const panel={isConnected:true,open:true};
 const resultsReport={contains:p=>p===panel};
+assert.equal(gbAcceptVisibleBacktest(identity,{...result,backtest_performed:false},panel),undefined);
+assert.equal(gbAcceptVisibleBacktest(identity,{...result,snapshot_hash:'stale'},panel),undefined);
+assert.equal(refreshes,0);
 gbAcceptVisibleBacktest(identity,result,panel);
+assert.deepEqual(gbBacktestEvidence.equity,[40]);
+assert.deepEqual(gbBacktestEvidence.tradeNet,[40]);
 assert.ok(gbReportVisible(), 'real receipt is readable without a draft');
 assert.match(gbTuneVisibleBacktest().summary,/₹40/);
 assert.match(gbTuneVisibleBacktest().notes[0],/বর্তমান Builder ড্রাফটের নয়/);
@@ -244,6 +331,13 @@ gbAcceptVisibleBacktest(identity,result,panel);
 assert.equal(gbBacktestEvidence,last,'late response not allowed to replace scope');
 assert.equal(gbReportVisible(),false,'new selection must not reuse prior report');
 resultRow=identity;
+gbForgetVisibleBacktest(panel);
+gbAcceptVisibleBacktest(identity,{...result,result:{stats:{all:{n:1,net:-91,dd:91,win:0}},
+ meta:{days:1},equity:[-91],trades:[{date:'2026-11-26',net:-91}]}},panel);
+assert.notEqual(gbBacktestEvidence,last,'later result of same saved revision owns its own series');
+assert.deepEqual(gbBacktestEvidence.equity,[-91]);
+assert.match(gbTuneVisibleBacktest().summary,/₹-91/);
+assert.doesNotMatch(gbTuneVisibleBacktest().summary,/₹40/);
 panel.isConnected=false;
 assert.equal(gbReportVisible(),false);
 panel.isConnected=true;
