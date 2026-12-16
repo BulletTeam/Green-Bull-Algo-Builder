@@ -15,7 +15,7 @@ def upgrade():
     op.execute("""CREATE TABLE gb_private.strategy_library_folders (
         owner_id uuid NOT NULL REFERENCES gb_identity.users(uid),
         folder_id uuid NOT NULL,
-        name text NOT NULL CHECK (length(name) BETWEEN 1 AND 80 AND name=btrim(name)),
+        name text NOT NULL CHECK (length(name) >= 1 AND length(name) <= 80 AND name=btrim(name)),
         updated_at timestamptz NOT NULL DEFAULT now(),
         PRIMARY KEY(owner_id,folder_id)
     )""")
