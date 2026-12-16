@@ -22,6 +22,7 @@ from .derivative_plans import IST, epoch_bounds
 from .market_inspector import INDEX_SEGMENTS, calendar_rows
 from .private_upstox_archive import minute_batch, selected_account
 from .private_upstox_backtest import route
+from .private_replay_result import seal_private_result
 from .reference_plans import digest, hash_text
 from ..market_data.chart_sessions import reviewed_calendar_day
 from ..strategy.revision_review import owned_revision
@@ -317,5 +318,4 @@ def run_private_saved_replay(service,token,strategy_id,revision,first,last,*,res
     if any(count and reason.split("] ")[-1] not in ("IV ফিল্টার","গ্যাপ ফিল্টার")
            for reason,count in result["meta"]["skipped"].items()):
         raise Denied("strategy_inputs_incomplete")
-    return dict(strategy_id=saved["strategy_id"],snapshot_hash=saved["snapshot_hash"],input_sha256=claim,
-                result=result,execution_eligible=False,live_orders_enabled=False)
+    return seal_private_result(saved,first,last,sessions,len(attestation.contracts),claim,result)
