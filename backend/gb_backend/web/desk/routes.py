@@ -506,14 +506,15 @@ function gbAcceptVisibleBacktest(identity,r,panel){
     train:sampleStats(r.result.stats?.train),test:sampleStats(r.result.stats?.test),
     equity:snapshot(equity),tradeNet:snapshot(tradeNet),
     skipped:m.skipped&&typeof m.skipped==='object'?Object.values(m.skipped).reduce((total,v)=>total+(Number.isInteger(v)&&v>0?v:0),0):0};
- gbAdvisorRefresh();
+ // The standalone Builder chat bridge also uses the evidence below.
+ if(typeof gbAdvisorRefresh==='function')gbAdvisorRefresh();
  if(!gbChatPanel.hidden)gbChatContextLabel();
  return gbBacktestEvidence;
 }
 function gbForgetVisibleBacktest(panel){
  if(gbBacktestEvidence?.panel!==panel)return;
  gbBacktestEvidence=null;gbChatEl('gbResult').replaceChildren();
- if(managedBuilder)gbAdvisorRefresh();
+ if(managedBuilder&&typeof gbAdvisorRefresh==='function')gbAdvisorRefresh();
  if(!gbChatPanel.hidden)gbChatContextLabel();
 }
 function gbTuneVisibleBacktest(){
