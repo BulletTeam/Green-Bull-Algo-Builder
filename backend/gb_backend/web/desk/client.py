@@ -144,11 +144,53 @@ function savedBacktestPanel(s,row){
 
 STRATEGY_LIBRARY_JS = r"""
 let libraryRevision=0,libraryBusy=false;
-let builderDraftStaged=false;
+let builderDraftStaged=false, vaultTrashMode=false, vaultOrgEnabled=false, vaultFolders=[];
+function renderVaultFolders(result,organization){
+ vaultOrgEnabled=organization&&Array.isArray(result.folders)&&Array.isArray(result.archived);
+ $('libraryFolderbar').hidden=!vaultOrgEnabled;
+ if(!vaultOrgEnabled){vaultTrashMode=false;$('libraryFolderManage').hidden=true;$('libraryFolderStrip').hidden=true;return;}
+ const picker=$('libraryFolder'), previous=picker.value;
+ vaultFolders=result.folders.filter(x=>typeof x?.name==='string'&&x.name&&!x.name.startsWith('#')).map(x=>x.name);
+ picker.replaceChildren(new Option('All folders','#all'),new Option('Unfiled','#unfiled'),
+                          ...vaultFolders.map(x=>new Option(x,x)));
+ picker.value=previous==='#unfiled'||vaultFolders.includes(previous)?previous:'#all';
+ $('libraryFolderManage').hidden=vaultTrashMode||!vaultFolders.includes(picker.value);
+ $('libraryTrash').textContent=vaultTrashMode?'Back to Library':('Trash'+(result.archived.length?' · '+result.archived.length:''));
+ $('libraryTrash').setAttribute('aria-pressed',String(vaultTrashMode));
+ $('libraryListTitle').textContent=vaultTrashMode?'Trash':'Saved revisions';
+ picker.disabled=vaultTrashMode;
+ const strip=$('libraryFolderStrip');strip.hidden=vaultTrashMode;
+ const counts=result.items.reduce((m,r)=>{const k=r.folder||'#unfiled';m.set(k,(m.get(k)||0)+1);return m;},new Map());
+ strip.replaceChildren();
+ for(const [value,title,n] of [['#all','All strategies',result.items.length],
+   ...vaultFolders.map(name=>[name,name,counts.get(name)||0]),['#unfiled','Unfiled',counts.get('#unfiled')||0]]){
+  const b=node('button','');b.type='button';b.dataset.folderValue=value;
+  const label=node('span',title),badge=node('small',String(n));b.append(label,badge);
+  b.setAttribute('aria-label',title+' · '+n+' saved');
+  b.onclick=()=>{picker.value=value;updateVaultFilters();};
+  strip.append(b);
+ }
+}
+function vaultFolderName(value){
+ const name=value?.trim();return name&&name.length<=60&&!name.startsWith('#')?name:null;
+}
+function vaultFolderPrompt(current){
+ const value=prompt(current?'New folder name':'Folder name',current||'');
+ if(value===null)return null;
+ const name=vaultFolderName(value);
+ if(!name)$('libraryStatus').textContent='Use a folder name from 1 to 60 characters.';
+ return name;
+}
 function clearStrategyLibrary(){
  libraryRevision++;libraryBusy=false;builderDraftStaged=false;
  $('libraryImport').reset();$('librarySave').reset();
  $('libraryItems').replaceChildren();$('libraryArchived').replaceChildren();$('libraryStatus').textContent='';
+ $('librarySearch').value='';$('libraryVisibility').value='all';$('libraryCount').textContent='';
+ $('libraryNoMatch').hidden=true;vaultTrashMode=false;vaultOrgEnabled=false;vaultFolders=[];
+ $('libraryFolder').value='#all';$('libraryFolderbar').hidden=$('libraryFolderManage').hidden=true;
+ $('libraryTrash').setAttribute('aria-pressed','false');$('libraryListTitle').textContent='Saved revisions';
+ $('libraryFolderStrip').replaceChildren();$('libraryFolderStrip').hidden=true;
+ for(const panel of $('deskLibrary').querySelectorAll('.vault-tools details,.vault-draft'))panel.open=false;
  $('libraryRefresh').disabled=false;
 }
 async function libraryMutation(path,payload,button){
@@ -157,20 +199,67 @@ async function libraryMutation(path,payload,button){
  try{
   const result=await api('/api/workspace/strategies/'+path,payload);
   if(gen!==epoch)return;
-  $('libraryStatus').textContent=path==='archive'?'Strategy archived. Existing runs and history retained.':(path==='visibility'?'Visibility saved':'Saved private strategy')+' · Code '+result.code;
-  if(path==='archive'||path==='save'||path==='import')resetSetupScan();
+  const message={
+   archive:'Strategy archived. Existing runs and history retained.', visibility:'Visibility saved.',
+   save:'Private strategy saved.', import:'Imported a private copy.', adopt:'Saved to Library.',
+   'folders/create':'Folder created.', 'folders/rename':'Folder renamed.',
+   'folders/remove':'Folder removed. Strategies moved to Unfiled.',
+   organize:'Strategy details saved.', duplicate:'Private copy created.', restore:'Restored to Library.'
+  };
+  $('libraryStatus').textContent=message[path]||'Saved.';
+  if(['archive','save','import','restore','duplicate'].includes(path))resetSetupScan();
   if(path==='import')$('libraryImport').reset();
   if(path==='save'){$('librarySave').reset();builderDraftStaged=false;}
   await refreshTradingRuns();
  }catch(e){if(gen===epoch)$('libraryStatus').textContent=e.message;}
  finally{if(gen===epoch){libraryBusy=false;if(button&&button.isConnected)button.disabled=false;}}
 }
+const vaultInstrumentNames=Object.freeze({N50:'Nifty 50',BN:'Bank Nifty',SEN:'Sensex',FIN:'Fin Nifty'});
+function updateVaultFilters(){
+ const query=$('librarySearch').value.trim().toLowerCase();
+ const scope=$('libraryVisibility').value, folder=$('libraryFolder').value;
+ const cards=$('libraryItems').querySelectorAll('.vault-strategy');
+ let visible=0;
+ for(const card of cards){
+  const location=!vaultOrgEnabled||vaultTrashMode||folder==='#all'||(folder==='#unfiled'?!card.dataset.folder:card.dataset.folder===folder);
+  const yes=location&&(vaultTrashMode||scope==='all'||scope===card.dataset.visibility)&&card.dataset.search.includes(query);
+  card.hidden=!yes;if(yes)visible++;
+ }
+ $('libraryCount').textContent=visible+(visible===cards.length?'':' of '+cards.length);
+ $('libraryNoMatch').hidden=!cards.length||visible>0;
+ $('libraryFolderManage').hidden=!vaultOrgEnabled||vaultTrashMode||!vaultFolders.includes(folder);
+ for(const btn of $('libraryFolderStrip').children)btn.setAttribute('aria-pressed',String(btn.dataset.folderValue===folder));
+}
 function renderStrategyLibrary(result,templates,options={}){
  const items=$('libraryItems'),archive=$('libraryArchived');items.replaceChildren();archive.replaceChildren();
- if(!result.items.length)items.append(node('p','No saved strategies. Save exported settings or import a public code.'));
- for(const s of result.items){
-  const row=node('article',s.name+' · '+s.instrument+' · '+(s.is_public?'Public':'Private'));
-  row.append(node('p','Strategy code: '+s.code));
+ renderVaultFolders(result,options.organization===true);
+ const records=vaultTrashMode?result.archived:result.items;
+ $('libraryVisibility').disabled=vaultTrashMode;
+ if(!records.length){const empty=node('p',vaultTrashMode?'Trash is empty.':'No saved strategies yet. Save from Builder or import a public code.');empty.className='vault-empty';items.append(empty);}
+ const ordered=records.slice().sort((a,b)=>Number(b.pinned===true)-Number(a.pinned===true));
+ for(const s of ordered){
+  const row=node('article','');row.className='vault-strategy';
+  const code=String(s.code||''),instrument=vaultInstrumentNames[s.instrument]||s.instrument;
+  const visibility=s.is_public?'Public':'Private';
+  row.dataset.visibility=visibility.toLowerCase();row.dataset.folder=typeof s.folder==='string'?s.folder:'';
+  row.dataset.search=[s.name,s.instrument,instrument,visibility,code,s.note,s.folder].join(' ').toLowerCase();
+  const head=node('header','');head.className='vault-card-head';
+  const title=node('h5',(s.pinned===true?'★ ':'')+s.name);const badge=node('span',vaultTrashMode?'In Trash':visibility);badge.className='vault-privacy';
+  head.append(title,badge);
+  const meta=node('p',instrument+' · Saved ID …'+code.slice(-6)+(row.dataset.folder?' · '+row.dataset.folder:''));meta.className='vault-meta';
+  row.append(head,meta);
+  const actions=node('div','');actions.className='vault-card-actions';row.append(actions);
+  if(vaultTrashMode){
+   const restore=node('button','Restore to Library');restore.type='button';
+   restore.onclick=()=>libraryMutation('restore',{strategy_id:s.strategy_id,visibility_revision:s.visibility_revision},restore);
+   actions.append(restore);items.append(row);continue;
+  }
+  if(typeof s.note==='string'&&s.note){const note=node('p',s.note);note.className='vault-note';row.insertBefore(note,actions);}
+  const more=node('details','');more.className='vault-card-more';
+  const summary=node('summary','Manage & share');summary.setAttribute('aria-label','Manage and share '+s.name+' · '+code.slice(-6));
+  more.append(summary);
+  const codeLine=node('p','Strategy code: '+code);codeLine.className='vault-code';more.append(codeLine);
+  const secondary=node('div','');secondary.className='vault-secondary-actions';more.append(secondary);
   const copy=node('button','Copy code');copy.type='button';
   copy.onclick=async()=>{try{await navigator.clipboard.writeText(s.code);$('libraryStatus').textContent='Code copied';}catch(e){$('libraryStatus').textContent='Select and copy: '+s.code;}};
   const toggle=node('button',s.is_public?'Make private':'Make public');toggle.type='button';
@@ -190,7 +279,7 @@ function renderStrategyLibrary(result,templates,options={}){
    }catch(e){if(gen===epoch)$('libraryStatus').textContent=e.message;}
    finally{if(gen===epoch&&load.isConnected)load.disabled=false;}
   };
-  const remove=node('button','Archive strategy');remove.type='button';
+  const remove=node('button',vaultOrgEnabled?'Move to Trash':'Archive strategy');remove.type='button';
   remove.onclick=()=>{if(!confirm('Archive this saved revision? New runs and imports will be blocked. Existing runs and trade history will remain.'))return;
    libraryMutation('archive',{strategy_id:s.strategy_id,visibility_revision:s.visibility_revision},remove);};
   const review=node('button','Review normalized strategy');review.type='button';const detail=node('div','');
@@ -212,9 +301,27 @@ function renderStrategyLibrary(result,templates,options={}){
   };
   const choose=node('button','Select for Paper / Live');choose.type='button';
   choose.onclick=()=>{if(row.isConnected)selectSavedTradingRevision(s);};
-  row.append(copy,toggle,load,review,remove);
-  if(options.paper!==false)row.append(choose);
-  row.append(detail);
+  secondary.append(copy,toggle,review,load);
+  if(vaultOrgEnabled){
+   const duplicate=node('button','Duplicate strategy');duplicate.type='button';
+   duplicate.onclick=()=>libraryMutation('duplicate',{strategy_id:s.strategy_id},duplicate);
+   const pin=node('button',s.pinned===true?'Unpin':'Pin strategy');pin.type='button';
+   pin.onclick=()=>libraryMutation('organize',{strategy_id:s.strategy_id,pinned:s.pinned!==true},pin);
+   secondary.append(duplicate,pin);
+   const fields=node('div','');fields.className='vault-organization';
+   const folderLabel=node('label','Move to folder '),picker=node('select','');
+   picker.replaceChildren(new Option('Unfiled',''),...vaultFolders.map(x=>new Option(x,x)));
+   picker.value=row.dataset.folder;folderLabel.append(picker);
+   const move=node('button','Move');move.type='button';
+   move.onclick=()=>libraryMutation('organize',{strategy_id:s.strategy_id,folder:picker.value||null},move);
+   const noteLabel=node('label','Private note '),note=node('input','');note.maxLength=500;note.value=s.note||'';noteLabel.append(note);
+   const saveNote=node('button','Save note');saveNote.type='button';
+   saveNote.onclick=()=>libraryMutation('organize',{strategy_id:s.strategy_id,note:note.value.trim()},saveNote);
+   fields.append(folderLabel,move,noteLabel,saveNote);more.append(fields);
+  }
+  secondary.append(remove);
+  if(options.paper!==false)secondary.append(choose);
+  detail.className='vault-review';more.append(detail);
   if(['N50','BN','SEN','FIN'].includes(s.instrument)){
    if(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(s.strategy_id) &&
       /^[a-f0-9]{64}$/.test(s.snapshot_hash)){
@@ -223,17 +330,19 @@ function renderStrategyLibrary(result,templates,options={}){
       edit.href='#quantNavBuilder';
       edit.onclick=event=>{event.preventDefault();options.openBuilder(s);};
     }else edit.href='/strategy-builder#'+new URLSearchParams({revision:s.strategy_id,snapshot:s.snapshot_hash});
-    row.append(edit);
+    edit.className='vault-primary';actions.append(edit);
    }
    if(options.openResults){
     const result=node('button','Open in Backtest Results');result.type='button';
-    result.onclick=()=>options.openResults(s);row.append(result);
-   }else row.append(savedBacktestPanel(s,row));
+    result.onclick=()=>options.openResults(s);actions.append(result);
+   }else more.append(savedBacktestPanel(s,row));
   }
   else row.append(node('p','Central index-option backtest unavailable for this instrument.'));
-  items.append(row);
+  row.append(more);items.append(row);
  }
- if(result.truncated)items.append(node('p','Showing the latest 100 saved strategies.'));
+ updateVaultFilters();
+ if(result.truncated&&!vaultTrashMode)items.append(node('p','Showing up to 100 saved strategies. Older revisions are retained.'));
+ if(result.archived_truncated&&vaultTrashMode)items.append(node('p','Showing up to 100 archived strategies. Older revisions are retained.'));
  const legacy=templates;
  if(legacy.length)archive.append(node('h4','Previously saved archive strategies'));
  for(const s of legacy){
@@ -255,6 +364,16 @@ $('librarySave').onsubmit=e=>{
 };
 $('libraryDiscard').onclick=()=>{if(libraryBusy)return;$('librarySave').reset();builderDraftStaged=false;$('libraryStatus').textContent='Draft discarded.';};
 $('libraryRefresh').onclick=refreshTradingRuns;
+$('librarySearch').oninput=updateVaultFilters;
+$('libraryVisibility').onchange=updateVaultFilters;
+$('libraryFolder').onchange=updateVaultFilters;
+$('libraryTrash').onclick=()=>{if(vaultOrgEnabled&&!libraryBusy){vaultTrashMode=!vaultTrashMode;$('librarySearch').value='';refreshTradingRuns();}};
+$('libraryNewFolder').onclick=()=>{const name=vaultFolderPrompt();if(name)libraryMutation('folders/create',{name},$('libraryNewFolder'));};
+$('libraryRenameFolder').onclick=()=>{const name=$('libraryFolder').value;if(!vaultFolders.includes(name))return;
+ const new_name=vaultFolderPrompt(name);if(new_name&&new_name!==name)libraryMutation('folders/rename',{name,new_name},$('libraryRenameFolder'));};
+$('libraryRemoveFolder').onclick=()=>{const name=$('libraryFolder').value;if(!vaultFolders.includes(name)||
+ !confirm('Remove this folder? Its strategies will be moved to Unfiled.'))return;libraryMutation('folders/remove',{name},$('libraryRemoveFolder'));};
+
 """
 
 PORTFOLIO_JS=r"""

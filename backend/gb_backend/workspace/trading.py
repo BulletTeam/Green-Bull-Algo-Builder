@@ -133,6 +133,41 @@ class TradingMixin:
         with self.workspace(token) as (c,owner):
             return own_items(c,owner)
 
+    def organized_strategy_library(self,token):
+        from ..strategy.pg_strategy_organization import list_vault
+        with self.workspace(token) as (c,owner):
+            return list_vault(c,owner)
+
+    def create_library_folder(self,token,b):
+        from ..strategy.pg_strategy_organization import folder_create
+        with self.workspace(token) as (c,owner):
+            return folder_create(c,owner,b["name"])
+
+    def rename_library_folder(self,token,b):
+        from ..strategy.pg_strategy_organization import folder_rename
+        with self.workspace(token) as (c,owner):
+            return folder_rename(c,owner,b["name"],b["new_name"])
+
+    def remove_library_folder(self,token,b):
+        from ..strategy.pg_strategy_organization import folder_remove
+        with self.workspace(token) as (c,owner):
+            return folder_remove(c,owner,b["name"])
+
+    def organize_library_strategy(self,token,b):
+        from ..strategy.pg_strategy_organization import organize
+        with self.workspace(token) as (c,owner):
+            return organize(c,owner,b)
+
+    def duplicate_library_strategy(self,token,b):
+        from ..strategy.pg_strategy_organization import duplicate
+        with self.workspace(token) as (c,owner):
+            return duplicate(c,owner,b["strategy_id"])
+
+    def restore_library_strategy(self,token,b):
+        from ..strategy.pg_strategy_organization import restore
+        with self.workspace(token) as (c,owner):
+            return restore(c,owner,b["strategy_id"],b["visibility_revision"])
+
     def save_library_strategy(self,token,b):
         from ..strategy.pg_strategy_library import save
         with self.workspace(token) as (c,owner):

@@ -403,6 +403,51 @@ def exercise_workspace(pools,directory):
                 raise AssertionError("Archived revision could be reactivated")
             except DBAPIError:pass
         assert b.get(library).json()["items"]==[copied]
+        # Files-and-folders organization stays private even when code sharing is enabled.
+        owner_principal=a.get("/api/auth/me").json()["uid"]
+        other_principal=b.get("/api/auth/me").json()["uid"]
+        def vault_write(client,principal,suffix,body,status=200):
+            response=client.post(library+"/"+suffix,json=body,headers={"X-GB-Principal":principal})
+            assert response.status_code==status,response.text
+            return response.json()
+        name="ব্যক্তিগত ফোল্ডার"
+        assert a.post(library+"/folders/create",json={"name":name}).status_code==409
+        vault_write(a,other_principal,"folders/create",{"name":name},409)
+        vault_write(a,owner_principal,"folders/create",{"name":name})
+        vault_write(a,owner_principal,"folders/create",{"name":name},400)
+        file=post(a,library+"/save",{**body,"name":"FOLDER-FIXTURE"})
+        organization={"strategy_id":file["strategy_id"],"folder":name,"note":"Owner-only notes","pinned":True}
+        vault_write(b,other_principal,"organize",organization,404)
+        located=vault_write(a,owner_principal,"organize",organization)
+        assert located["folder"]==name and located["note"]=="Owner-only notes" and located["pinned"]
+        clone=vault_write(a,owner_principal,"duplicate",{"strategy_id":file["strategy_id"]})
+        assert clone["snapshot_hash"]==file["snapshot_hash"] and clone["code"]!=file["code"] and not clone["is_public"]
+        assert clone["folder"]==name and not clone["pinned"]
+        relative=vault_write(a,owner_principal,"folders/rename",{"name":name,"new_name":"Renamed private"})
+        assert relative=={"name":"Renamed private"}
+        shared_file=post(a,library+"/visibility",{"strategy_id":file["strategy_id"],"visibility_revision":1,"is_public":True})
+        org_url=library+"/organization"
+        assert {f["name"] for f in a.get(org_url).json()["folders"]}=={"Renamed private"}
+        others=b.get(org_url).json()
+        assert others["folders"]==[] and all(x["note"]!="Owner-only notes" for x in others["items"])
+        imported_org=post(b,library+"/import",{"code":shared_file["code"]})
+        copied_org=next(i for i in b.get(org_url).json()["items"] if i["strategy_id"]==imported_org["strategy_id"])
+        assert copied_org["folder"] is None and not copied_org["pinned"] and copied_org["note"]==""
+        moved=post(a,library+"/archive",{"strategy_id":file["strategy_id"],"visibility_revision":2})
+        assert file["strategy_id"] in {x["strategy_id"] for x in a.get(org_url).json()["archived"]}
+        restore={"strategy_id":file["strategy_id"],"visibility_revision":moved["visibility_revision"]}
+        vault_write(b,other_principal,"restore",restore,404)
+        vault_write(a,owner_principal,"restore",{**restore,"visibility_revision":1},404)
+        assert vault_write(a,owner_principal,"folders/remove",{"name":"Renamed private"})["unfiled"]==2
+        restored=vault_write(a,owner_principal,"restore",restore)
+        assert restored["code"]==file["code"] and restored["snapshot_hash"]==file["snapshot_hash"]
+        assert not restored["is_public"] and restored["folder"] is None and restored["note"]=="Owner-only notes"
+        assert post(a,library+"/export",{"strategy_id":file["strategy_id"]})["settings"]==settings
+        post(b,library+"/import",{"code":file["code"]},404)
+        # Hide the extra fixtures from later sections that check membership.
+        post(a,library+"/archive",{"strategy_id":file["strategy_id"],"visibility_revision":restored["visibility_revision"]})
+        post(a,library+"/archive",{"strategy_id":clone["strategy_id"],"visibility_revision":clone["visibility_revision"]})
+        post(b,library+"/archive",{"strategy_id":imported_org["strategy_id"],"visibility_revision":imported_org["visibility_revision"]})
         h={"symbol":"TEST","exchange":"NSE","quantity":"2.5","average_price":"100.125"}
         path="/api/workspace/holdings/save"
         saved=post(a,path,h)

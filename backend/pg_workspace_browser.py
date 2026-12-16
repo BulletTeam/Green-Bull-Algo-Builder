@@ -496,6 +496,7 @@ def _quant_scanner(browser, origin, alice, bob):
             expect(p.locator("#quantResultsReport")).to_contain_text("Available trading days: unavailable")
             expect(p.locator("#quantResultsReport").get_by_role("button",name="Run historical backtest")).to_be_disabled()
         _open_quant_page(p,"Library")
+        entry.locator(".vault-card-more summary").click()
         with p.expect_response(lambda r:r.url==origin+"/api/workspace/trading/templates") as templates:
             entry.get_by_role("button",name="Select for Paper / Live",exact=True).click()
         assert templates.value.ok and templates.value.request.header_value("x-gb-principal")==alice_uid
@@ -1542,7 +1543,8 @@ def exercise_browser(pools,directory,root):
             page.locator("#libraryRefresh").click()
             strategy=page.locator("#libraryItems article").filter(has_text="BROWSER STRATEGY")
             expect(strategy).to_contain_text("Private")
-            code=strategy.locator("p").first.inner_text().split(": ")[1]
+            strategy.locator(".vault-card-more summary").click()
+            code=strategy.locator(".vault-code").inner_text().split(": ")[1]
             assert len(code)==24 and code.isdigit()
             page.once("dialog",lambda d:d.accept())
             strategy.get_by_role("button",name="Make public").click()
@@ -1577,6 +1579,7 @@ def exercise_browser(pools,directory,root):
                                             spot_source="legacy_gb_spot",coverage_token="b"*64))
             page.route("**/api/workspace/backtest/saved",historical_fixture)
             page.route("**/api/workspace/backtest/coverage",covered_fixture)
+            strategy.locator(".vault-card-more summary").click()
             strategy.get_by_text("Backtest saved revision",exact=True).click()
             duration=strategy.get_by_label("Trading days",exact=True)
             submit=strategy.get_by_role("button",name="Run historical backtest")
@@ -2677,11 +2680,13 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#runShareDetail button")).to_have_count(1)
             assert "PRIVATE DIAGNOSTIC NAME" not in page.locator("#runShareDetail").inner_text()
             expect(page.locator("#libraryItems")).not_to_contain_text("BROWSER STRATEGY")
+            page.locator(".vault-import summary").click()
             page.locator("#libraryCode").fill(code)
             page.locator("#libraryImport button").click()
             imported=page.locator("#libraryItems article").filter(has_text="BROWSER STRATEGY")
             expect(imported).to_contain_text("Private")
             assert code not in imported.inner_text()
+            imported.locator(".vault-card-more summary").click()
             imported.get_by_role("button",name="Load settings").click()
             expect(page.locator("#libraryName")).to_have_value("BROWSER STRATEGY")
             assert json.loads(page.locator("#librarySettings").input_value())==configuration

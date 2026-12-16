@@ -348,6 +348,22 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
             post_ops['/api/workspace/strategies/archive']=('archive_library_strategy',{'strategy_id','visibility_revision'})
         post_ops['/api/workspace/strategies/import']=('import_strategy_code',{'code'})
         post_ops['/api/workspace/strategies/export']=('export_library_strategy',{'strategy_id'})
+    if operational and hasattr(auth,'organized_strategy_library'):
+        get_ops['/api/workspace/strategies/organization']='organized_strategy_library'
+    strategy_organization_paths=set()
+    for operation,method,fields in (
+        ('folders/create','create_library_folder',{'name'}),
+        ('folders/rename','rename_library_folder',{'name','new_name'}),
+        ('folders/remove','remove_library_folder',{'name'}),
+        ('organize','organize_library_strategy',{'strategy_id','folder','pinned','note'}),
+        ('duplicate','duplicate_library_strategy',{'strategy_id'}),
+        ('restore','restore_library_strategy',{'strategy_id','visibility_revision'}),
+    ):
+        if operational and hasattr(auth,method):
+            path='/api/workspace/strategies/'+operation
+            post_ops[path]=(method,fields)
+            strategy_organization_paths.add(path)
+
 
     if operational and hasattr(auth,'create_run_share'):
         get_ops['/api/workspace/run-shares']='list_run_shares'
@@ -702,7 +718,10 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
                 return response(await run_in_threadpool(desk_ai_request,auth,token,desk_ai[path],body))
             if operational and path in post_ops:
                 method,keys=post_ops[path]
-                allowed=(set(body)==keys or (method=='save_holding' and set(body)==keys|{'id','revision'})
+                if path in strategy_organization_paths and not expected:
+                    return response({'error':'profile_session_changed'},409)
+                allowed=(set(body)==keys
+                         or (method=='organize_library_strategy' and {'strategy_id'}<set(body)<=keys) or (method=='save_holding' and set(body)==keys|{'id','revision'})
                          or (path==STRATEGY_SAVE and set(body)==keys|{'principal_uid'} and isinstance(body['principal_uid'],str) and len(body['principal_uid'])==36)
                          or (method=='gb_ai_command' and set(body)==keys|{'through_day'})
                          or (method=='lab_financial_history' and set(body)==keys|{'through_day'})

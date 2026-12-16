@@ -225,6 +225,7 @@ _QUANT_NAV_GROUPS = (
         ("quant-builder", "Builder", "Strategy Builder", "build"),
         ("res", "Results", "Backtest Results", "flask"),
         ("pre", "Library", "Strategy Library", "library"),
+        ("quant-compare", "Compare", "Portfolio Compare", "analytics"),
     )),
     ("Execution", (("paper", "Paper", "Paper / Live", "paper"),)),
     ("Portfolio", (
@@ -248,6 +249,15 @@ def _quant_menu_html():
         for group, pages in _QUANT_NAV_GROUPS
     ) + "</nav>"
 
+
+PORTFOLIO_COMPARE_HTML = """<section id="t-quant-compare" class="vault-portfolio" aria-label="Portfolio Compare" hidden>
+<header class="vault-compare-head"><span>STRATEGY WORKSPACE</span><h2>Portfolio Compare</h2><p>Backtest saved revisions together and compare their results over the same trading sessions.</p></header>
+<button class="btn" type="button" id="compareGoLibrary">← Strategy Library</button>
+<form id="compareForm" class="card"><fieldset><legend>Choose 2–4 saved revisions</legend><div id="compareChoices"></div></fieldset>
+<div class="compare-dates"><label>From date <input id="compareFrom" type="date"></label><label>Through date <input id="compareTo" type="date"></label></div>
+<p class="note">Optional dates use each revision’s archive. A combined result requires identical sessions and no missing strategy results. Weights scale simulated P&amp;L only.</p>
+<button class="btn p" id="compareRun" type="submit" disabled>Run portfolio backtest</button>
+</form><p id="compareStatus" role="status"></p><section id="compareResult" aria-label="Portfolio analysis" hidden></section></section>"""
 
 PAPER_REVIEW_HTML = """
 <section id="t-paper" aria-label="Paper and Live" hidden>
@@ -1137,18 +1147,19 @@ SCAN_BRIDGE_JS = r"""
 const quantSession=(()=>{
  let epoch=0,principal=null,role=null,ready=false;
  const getOperations=new Set([
-  'scans/library','strategies','holdings','watchlist','brokers','routing','trading/runs','trading/templates','quant-lab/startup','quant-lab/market-intelligence',
+  'scans/library','strategies','strategies/organization','holdings','watchlist','brokers','routing','trading/runs','trading/templates','quant-lab/startup','quant-lab/market-intelligence',
   'research/library','research/shares','research/chart/indicators','labs/layout','labs/projects','gb-ai/scorecard',
  ]);
  const postOperations=new Set([
   'scans/run','scans/history','scans/save','scans/archive','scans/strategy-setup',
   'notifications/list','notifications/mark','quant-lab/preload',
-  'instrument/research','research','research/read','research/save','research/compare','backtest/coverage',
+  'instrument/research','research','research/read','research/save','research/compare','backtest/coverage','backtest/saved',
   'research/shares/create','research/shares/read','research/shares/revoke',
   'research/chart/calendar-studies','labs/catalog','labs/data','labs/engines','labs/evidence',
   'labs/projects/read','labs/projects/save','labs/projects/history','labs/projects/revision',
   'labs/projects/chart-preferences','labs/save','labs/options/catalog','labs/options/model','labs/options/risk',
   'strategies/save','strategies/import','strategies/archive','strategies/visibility','strategies/export',
+  'strategies/folders/create','strategies/folders/rename','strategies/folders/remove','strategies/organize','strategies/duplicate','strategies/restore',
   'strategies/review','routing','brokers/connect','brokers/enroll','holdings/save','holdings/delete','watchlist/add','watchlist/delete','trading/chart','trading/paper/preflight','trading/start','trading/paper/stop','gb-ai/popup-settings','gb-ai/popup-settings-save','labs/portfolio/import','labs/scenario','labs/scenario/board','labs/dataset','labs/financial-history',
   'labs/equation','labs/cost','labs/execution-quality','labs/sheet','labs/sheet/snapshot',
   'labs/sheet/import','labs/sheet/xlsx/import','labs/sheet/xlsx/export',
@@ -1384,7 +1395,8 @@ const quantNavigation=(()=>{
   sai:['stock','mchart','quant-labs','quant-builder','res'],
   'quant-builder':['res','pre','mchart','paper','scan'],
   res:['quant-builder','pre','mchart','paper','data'],
-  pre:['quant-builder','res','paper','mchart','scan'],
+  pre:['quant-builder','res','quant-compare','paper','mchart'],
+  'quant-compare':['pre','res','quant-builder','paper','mchart'],
   paper:['pre','res','mchart','alerts','pf'],
   pf:['pfa','quant-labs','mchart','sai','profile'],
   pfa:['pf','stock','fund','mchart','quant-labs'],
@@ -1498,14 +1510,14 @@ const quantLibrary=(()=>{
  let epoch=0,owner=null;
  const resetSetupScan=quantResearch.resetSetupScan;
  const selectSavedTradingRevision=row=>{showQuantPage('paper',false,true);quantPaper.fromLibrary(row);};
- const options={paper:true,openBuilder(row){showQuantPage('quant-builder');quantBuilder.openSavedInBuilder(row);},
+ const options={paper:true,organization:true,openBuilder(row){showQuantPage('quant-builder');quantBuilder.openSavedInBuilder(row);},
   openResults(row){showQuantPage('res',false,true);quantBuilder.openSavedInResults(row);}};
  async function refreshTradingRuns(){
   if(!owner)return;
   const gen=epoch,seq=++libraryRevision;
   $('libraryRefresh').disabled=true;
   try{
-   const result=await api('/api/workspace/strategies');
+   const result=await api('/api/workspace/strategies/organization');
    if(gen!==epoch||seq!==libraryRevision)return;
    if(!Array.isArray(result.items))throw Error('Strategy Library unavailable');
    renderStrategyLibrary(result,[],options);
@@ -1518,6 +1530,266 @@ const quantLibrary=(()=>{
   show(page){if(page==='pre')refreshTradingRuns();}
  };
 })();
+
+
+// Scoped comparator for /api/workspace/backtest/saved direct replies.
+// A gap or mixed review basis produces blockers, never a synthetic composite.
+function compareSavedRevisions(picks, replies, from, to){
+ const day=/^\d{4}-\d{2}-\d{2}$/;
+ const id=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+ const sha=/^[a-f0-9]{64}$/;
+ if(!Array.isArray(picks)||!Array.isArray(replies)||picks.length<2||picks.length>4||
+    replies.length!==picks.length||!day.test(from)||!day.test(to)||from>to||
+    new Set(picks.map(s=>s.strategy_id)).size!==picks.length)throw Error('Invalid comparison scope');
+ const blocks=[], series=[], spotByInstrument=new Map();
+ let basis=null;
+ for(let n=0;n<picks.length;n++){
+  const p=picks[n],r=replies[n],d=r?.dataset,report=r?.result;
+  const eligible=id.test(p.strategy_id)&&sha.test(p.snapshot_hash)&&
+    ['BN','N50','FIN','SEN'].includes(p.instrument)&&Number.isFinite(p.weight)&&p.weight>=.1&&p.weight<=20;
+  if(!eligible)throw Error('Invalid saved comparison selection');
+  if(!r||r.strategy_id!==p.strategy_id||r.snapshot_hash!==p.snapshot_hash||
+     r.instrument!==p.instrument||r.archive_source!=='existing_archive'||
+     r.normal_dates?.first!==from||r.normal_dates?.last!==to||
+     r.execution_eligible!==false||r.live_orders_enabled!==false){
+   blocks.push({strategy_id:p.strategy_id,reason:'unverified_scope'});continue;
+  }
+  if(r.backtest_performed!==true||d?.state!=='stored_history'||!report){
+   blocks.push({strategy_id:p.strategy_id,reason:d?.state||'history_unavailable',gaps:Array.isArray(d?.gaps)?d.gaps.slice(0,10):[]});
+   continue;
+  }
+  const dates=d.reviewed_open_dates;
+  if(!Array.isArray(dates)||!dates.length||dates.length>2_000||
+     dates.some((x,i)=>typeof x!=='string'||!day.test(x)||x<from||x>to||(i>0&&x<=dates[i-1]))||
+     d.scope?.first!==from||d.scope?.last!==to||typeof d.scope?.spot_source!=='string'){
+    blocks.push({strategy_id:p.strategy_id,reason:'invalid_session_receipt'});continue;
+  }
+  if((basis&&(dates.length!==basis.length||dates.some((x,i)=>basis[i]!==x)))||
+     (spotByInstrument.has(p.instrument)&&spotByInstrument.get(p.instrument)!==d.scope.spot_source)){
+   blocks.push({strategy_id:p.strategy_id,reason:'incompatible_session_or_spot_basis'});continue;
+  }
+  if(!Array.isArray(report.trades)||report.trades.length>20_000||
+     report.stats?.all?.n!==report.trades.length){
+   blocks.push({strategy_id:p.strategy_id,reason:'incomplete_trade_result'});continue;
+  }
+  basis=dates;
+  spotByInstrument.set(p.instrument,d.scope.spot_source);
+  const pos=new Map(dates.map((x,i)=>[x,i])), daily=dates.map(()=>0);
+  let wins=0,positive=0,negative=0;
+  for(const t of report.trades){
+   if(!pos.has(t?.date)||!Number.isFinite(t?.net)||Math.abs(t.net)>1e10)throw Error('Invalid comparison trade');
+   const weighted=t.net*p.weight;
+   daily[pos.get(t.date)]+=weighted;
+   if(weighted>0){wins++;positive+=weighted;}else negative-=weighted;
+  }
+  series.push({strategy_id:p.strategy_id,name:p.name,instrument:p.instrument,weight:p.weight,
+               source:d.scope.spot_source,dataset_sha256:d.dataset_sha256??null,trades:report.trades.length,
+               wins,positive,negative,daily});
+ }
+ if(blocks.length)return {state:'unavailable',blocks};
+ const summarize=(daily,positive,negative,trades,wins)=>{
+  let net=0,peak=0,drawdown=0;
+  const equity=daily.map(n=>{net+=n;peak=Math.max(peak,net);drawdown=Math.min(drawdown,net-peak);return net;});
+  const mean=net/daily.length,sd=daily.length>1?
+    Math.sqrt(daily.reduce((a,n)=>a+(n-mean)**2,0)/(daily.length-1)):0;
+  let high=0;
+  const underwater=equity.map(value=>{high=Math.max(high,value);return value-high;});
+  return {net,drawdown,equity,underwater,daily:[...daily],positive,negative,trades,
+    avg_trade:trades?net/trades:null,win_rate:trades?wins/trades:null,
+    pf:negative?positive/negative:null,sharpe:sd?mean/sd*Math.sqrt(252):null,
+    calmar:drawdown&&daily.length>1?net/(daily.length/252)/Math.abs(drawdown):null};
+ };
+ const pearson=(x,y)=>{
+  const ax=x.reduce((n,v)=>n+v,0)/x.length,ay=y.reduce((n,v)=>n+v,0)/y.length;
+  let xy=0,xx=0,yy=0;
+  for(let i=0;i<x.length;i++){const a=x[i]-ax,b=y[i]-ay;xy+=a*b;xx+=a*a;yy+=b*b;}
+  return xx&&yy?Math.max(-1,Math.min(1,xy/Math.sqrt(xx*yy))):null;
+ };
+ const daily=basis.map((_,i)=>series.reduce((a,s)=>a+s.daily[i],0));
+ const sum=(field)=>series.reduce((n,s)=>n+s[field],0);
+ const rows=series.map(s=>({strategy_id:s.strategy_id,name:s.name,instrument:s.instrument,
+   weight:s.weight,source:s.source,dataset_sha256:s.dataset_sha256,
+   ...summarize(s.daily,s.positive,s.negative,s.trades,s.wins)}));
+ return {state:'compared',dates:basis,rows,combined:summarize(daily,sum('positive'),sum('negative'),sum('trades'),sum('wins')),
+   correlation:series.map(x=>series.map(y=>pearson(x.daily,y.daily)))};
+}
+
+const quantCompare=(()=>{
+ const $=id=>document.getElementById(id), node=(tag,t)=>h(tag,{},t);
+ const form=$('compareForm'),choices=$('compareChoices'),run=$('compareRun'),status=$('compareStatus'),result=$('compareResult');
+ const allowed=new Set(['BN','N50','FIN','SEN']);
+ let owner=null,active=false,generation=0,abort=null,busy=false,rows=[],selected=new Map();
+ function invalidate(){generation++;abort?.abort();abort=null;busy=false;}
+ function count(){return [...selected.values()].filter(x=>x.on).length;}
+ function controls(){run.disabled=busy||count()<2||count()>4;}
+ function showChoices(){
+  const nodes=[];
+  for(const r of rows){
+   const previous=selected.get(r.strategy_id)||{on:false,weight:1,hash:r.snapshot_hash};
+   const entry=previous.hash===r.snapshot_hash?previous:{on:false,weight:1,hash:r.snapshot_hash};
+   selected.set(r.strategy_id,entry);
+   const inner=node('div','');inner.className='compare-pick';
+   const label=node('label',''), check=node('input','');check.type='checkbox';check.checked=entry.on;
+   const title=node('span',r.name+' · '+r.instrument+' · …'+String(r.code).slice(-6));
+   check.onchange=()=>{
+    if(check.checked&&count()>=4){check.checked=false;status.textContent='Choose up to four strategies per comparison.';return;}
+    entry.on=check.checked;controls();
+   };
+   label.append(check,title);
+   const wl=node('label','Weight × '),weight=node('input','');weight.type='number';weight.min='.1';weight.max='20';weight.step='.1';weight.value=entry.weight;
+   weight.setAttribute('aria-label','Weight for '+r.name);weight.oninput=()=>{entry.weight=weight.valueAsNumber;};
+   wl.append(weight);inner.append(label,wl);nodes.push(inner);
+  }
+  choices.replaceChildren(...nodes);
+  if(!rows.length)choices.append(node('p','No supported saved index strategies.'));
+  controls();
+ }
+ const number=(x,digits=2)=>x===null||!Number.isFinite(x)?'—':new Intl.NumberFormat('en-IN',{maximumFractionDigits:digits}).format(x);
+ const money=x=>'₹'+number(x);
+ const pct=x=>x===null?'—':number(100*x)+'%';
+ const fmtStatus=why=>({history_unavailable:'Historical data has gaps.',no_stored_backtest_range:'No verified stored range.',
+  incompatible_session_or_spot_basis:'Trading sessions or data sources differ.',
+  invalid_session_receipt:'The session receipt does not match.',
+  missing_common_window:'Choose the same date range for all strategies.',
+  incomplete_trade_result:'Trade results were incomplete.',
+  unverified_scope:'The result was not bound to this saved revision.'}[why]||String(why).replaceAll('_',' '));
+ function table(caption,cols,records){
+  const box=node('div','');box.className='compare-table';
+  const t=node('table','');t.setAttribute('aria-label',caption);
+  const head=t.createTHead().insertRow();for(const col of cols){const th=node('th',col);th.scope='col';head.append(th);}
+  for(const cells of records){const tr=t.createTBody().insertRow();for(const x of cells)tr.insertCell().textContent=String(x);}
+  box.append(t);return box;
+ }
+ function chartPanel(a){
+  const modes=node('div','');modes.className='compare-modes';modes.setAttribute('aria-label','Chart view');
+  const pane=node('div','');pane.className='compare-chart';
+  const series=[a.combined,...a.rows], colors=['#68ebad','#e1aa70','#70c6e8','#df90e3','#e7d265'];
+  const legend=node('p','');legend.className='compare-legend';
+  for(const [i,m] of ['Combined',...a.rows.map(r=>r.name)].entries()){
+   const item=node('span','■ '+m);item.style.color=colors[i];legend.append(item);
+  }
+  const modeList=[['equity','Equity'],['underwater','Drawdown'],['daily','Daily P&L']];
+  function chart(mode,label){
+   for(const b of modes.children)b.setAttribute('aria-pressed',String(b.dataset.mode===mode));
+   const svgNS='http://www.w3.org/2000/svg';
+   const el=(tag,props={})=>{const x=document.createElementNS(svgNS,tag);for(const [k,v] of Object.entries(props))x.setAttribute(k,String(v));return x;};
+   const svg=el('svg',{viewBox:'0 0 660 250',role:'img','aria-label':label+' by session, combined and per strategy'});
+   const points=series.map(row=>mode==='equity'?[0,...row[mode]]:row[mode]);
+   const vals=points.flat(),ceil=Math.max(0,...vals),floor=Math.min(0,...vals);
+   const spread=Math.max(ceil-floor,1), y=v=>210-(v-floor)*165/spread;
+   const X=(i,len)=>94+i*540/Math.max(len-1,1);
+   const ticks=[0];for(const val of [floor,ceil])if(ticks.every(other=>Math.abs(y(other)-y(val))>=17))ticks.push(val);
+   for(const val of ticks){
+    const level=y(val);svg.append(el('line',{x1:92,y1:level,x2:636,y2:level,stroke:val===0?'#8aa79b':'#334c42','stroke-dasharray':val===0?'5 4':'0'}));
+    const text=el('text',{x:88,y:level+4,fill:'#b9cbc4','text-anchor':'end','font-size':'12'});text.textContent=money(val);svg.append(text);
+   }
+   for(const [i,data] of points.entries()){
+    const d=data.map((v,j)=>X(j,data.length).toFixed(2)+','+y(v).toFixed(2)).join(' ');
+    svg.append(el('polyline',{points:d,fill:'none',stroke:colors[i],'stroke-width':i===0?4:2,'stroke-linejoin':'round','stroke-linecap':'round'}));
+   }
+   for(const [j,d] of [[0,a.dates[0]],[1,a.dates.at(-1)]]){
+    if(j===1&&a.dates.length===1)break;
+    const text=el('text',{x:j?637:94,y:232,fill:'#b9cbc4','text-anchor':j?'end':'start','font-size':'12'});text.textContent=d;svg.append(text);
+   }
+   pane.replaceChildren(svg);
+  }
+  for(const [mode,label] of modeList){
+   const b=node('button',label);b.type='button';b.className='btn';b.dataset.mode=mode;b.onclick=()=>chart(mode,label);modes.append(b);
+  }
+  chart('equity','Equity');return [modes,pane,legend];
+ }
+ function metricGrid(pairs){
+  const host=node('dl','');host.className='compare-metrics';
+  for(const [label,value] of pairs){const cell=node('div','');cell.append(node('dt',label),node('dd',value));host.append(cell);}
+  return host;
+ }
+ function render(a,picks){
+  result.replaceChildren();result.hidden=false;
+  if(a.state!=='compared'){
+   result.append(node('h3','Combined result unavailable'));
+   for(const item of a.blocks){const name=picks.find(x=>x.strategy_id===item.strategy_id)?.name||'Saved strategy';
+    const gap=item.gaps?.[0];result.append(node('p',name+' · '+fmtStatus(item.reason)+(gap?.date?' · '+gap.date:'')));}
+   return;
+  }
+  const c=a.combined, ratio=(r,k)=>a.dates.length>=20?number(r[k]):'—';
+  result.append(node('h3','Portfolio analysis'),node('p',a.dates[0]+' to '+a.dates.at(-1)+' · '+a.dates.length+' common verified sessions'),
+   metricGrid([['Portfolio net',money(c.net)],['Max drawdown',money(c.drawdown)],['Trades',number(c.trades,0)],['Win rate',pct(c.win_rate)],['Profit factor',number(c.pf)],['Avg. P&L per trade',c.avg_trade===null?'—':money(c.avg_trade)]]),
+   node('h4','Performance by trading session'),...chartPanel(a));
+  for(const r of a.rows){
+   const item=node('details','');item.className='compare-breakdown';
+   const heading=node('summary','');heading.append(node('strong',r.name),node('span',money(r.net)));
+   item.append(heading,node('p',r.instrument+' · Weight ×'+number(r.weight)+' · '+r.source.replaceAll('_',' ')),
+    metricGrid([['Weighted net',money(r.net)],['Max drawdown',money(r.drawdown)],['Trades',number(r.trades,0)],['Win rate',pct(r.win_rate)],['Gross wins',money(r.positive)],['Gross losses',money(r.negative)],['Profit factor',number(r.pf)],['Annualized Sharpe',ratio(r,'sharpe')],['Calmar',ratio(r,'calmar')]]));
+   result.append(item);
+  }
+  const corr=node('details','');corr.className='compare-breakdown';corr.append(node('summary','Daily P&L correlation'),
+   table('Correlation matrix',['Strategy',...a.rows.map(r=>r.name)],
+    a.correlation.map((vals,i)=>[a.rows[i].name,...vals.map(x=>number(x))])),
+   node('p','1 = move together; −1 = move opposite. A dash means correlation cannot be calculated.'));
+  result.append(corr);
+  if(a.dates.length<20)result.append(node('p','Short sample: Sharpe and Calmar are withheld. Do not infer repeatable performance from this range.'));
+  result.append(node('p','Historical simulations run separately. Weights scale P&L only; no shared portfolio margin or live orders.'));
+ }
+ $('compareGoLibrary').onclick=()=>showQuantPage('pre');
+ $('libraryOpenCompare').onclick=()=>showQuantPage('quant-compare');
+ async function load(){
+  const gen=generation;abort=new AbortController();status.textContent='Loading saved revisions…';
+  try{
+   const data=await quantSession.request('/api/workspace/strategies',undefined,abort.signal);
+   if(!active||gen!==generation)return;
+   if(!Array.isArray(data.items))throw Error('Saved strategy list unavailable');
+   rows=data.items.filter(v=>allowed.has(v.instrument));
+   for(const id of selected.keys())if(!rows.some(row=>row.strategy_id===id))selected.delete(id);
+   showChoices();status.textContent=data.truncated?'Showing the latest saved revisions.':'';
+  }catch(e){if(active&&gen===generation)status.textContent=e.message;}
+ }
+ form.onsubmit=async e=>{
+  e.preventDefault();
+  if(!active||busy||count()<2||count()>4)return;
+  const picks=rows.filter(row=>selected.get(row.strategy_id)?.on).map(r=>({...r,weight:selected.get(r.strategy_id).weight}));
+  const from=$('compareFrom').value,to=$('compareTo').value;
+  if(from&&to&&from>to){status.textContent='Start date must be before or equal to end date.';return;}
+  if(picks.some(p=>!Number.isFinite(p.weight)||p.weight<.1||p.weight>20)){status.textContent='Each weight must be between 0.1 and 20.';return;}
+  invalidate(); const gen=generation;abort=new AbortController();busy=true;controls();result.hidden=true;result.replaceChildren();
+  const replies=[];
+  try{
+   for(let j=0;j<picks.length;j++){
+    const p=picks[j];if(!active||gen!==generation)return;
+    status.textContent='Running '+(j+1)+' of '+picks.length+' · '+p.name+'…';
+    let r;
+    try{
+     r=await quantSession.request('/api/workspace/backtest/saved',
+      {strategy_id:p.strategy_id,snapshot_hash:p.snapshot_hash,normal_from:from,normal_to:to},abort.signal);
+    }catch(e){
+     if(!active||gen!==generation)return;
+     render({state:'unavailable',blocks:[{strategy_id:p.strategy_id,reason:e.message}]},picks);
+     status.textContent='Comparison stopped. No combined result.';
+     return;
+    }
+    if(!active||gen!==generation)return;
+    if(r.normal_dates?.first!==from||r.normal_dates?.last!==to||r.strategy_id!==p.strategy_id||
+       r.snapshot_hash!==p.snapshot_hash||r.instrument!==p.instrument||r.archive_source!=='existing_archive'||
+       r.execution_eligible!==false||r.live_orders_enabled!==false||r.backtest_performed!==true){
+      const matched=r.normal_dates?.first===from&&r.normal_dates?.last===to&&r.strategy_id===p.strategy_id&&r.snapshot_hash===p.snapshot_hash&&r.instrument===p.instrument&&r.archive_source==='existing_archive'&&r.execution_eligible===false&&r.live_orders_enabled===false;
+      render({state:'unavailable',blocks:[{strategy_id:p.strategy_id,reason:matched?r.dataset?.state||'history_unavailable':'unverified_scope',gaps:matched&&Array.isArray(r.dataset?.gaps)?r.dataset.gaps:[]}]},picks);
+      status.textContent='Comparison stopped. No combined result.';
+      return;
+    }
+    replies.push(r);
+   }
+   const actualFrom=from||replies[0]?.dataset?.scope?.first, actualTo=to||replies[0]?.dataset?.scope?.last;
+   if(!actualFrom||!actualTo||replies.some(r=>r.dataset?.scope?.first!==actualFrom||r.dataset?.scope?.last!==actualTo)){
+    status.textContent='Archives resolved to different ranges. Choose a common From and Through date.';return;
+   }
+   const summary=compareSavedRevisions(picks,replies.map(r=>({...r,normal_dates:{first:actualFrom,last:actualTo}})),actualFrom,actualTo);
+   render(summary,picks);status.textContent=summary.state==='compared'?'Comparison complete.':'Comparison unavailable for the selected dates.';
+  }catch(e){if(active&&gen===generation)status.textContent=e.message;}
+  finally{if(active&&gen===generation){busy=false;controls();}}
+ };
+ return {bind(uid){if(!uid||uid!==owner){invalidate();owner=uid;active=false;rows=[];selected.clear();choices.replaceChildren();result.replaceChildren();result.hidden=true;form.reset();status.textContent='';controls();}},
+  show(page){const next=page==='quant-compare'&&!!owner;if(next===active)return;invalidate();active=next;if(next)load();}};
+})();
+
 
 const quantPortfolio=(()=>{
  const $=id=>document.getElementById(id),node=(tag,t)=>h(tag,{},t),api=quantSession.request;
@@ -2049,7 +2321,7 @@ function showQuantPage(page,loadLibrary=false,enteredWithRevision=false){
  if(changed)quantSearch.dismiss();
  for(const id of Object.keys(quantPages))$('#t-'+id).hidden=page!==id;
  quantResearch.show(page);if(!enteredWithRevision||page!=='res')quantBuilder.show(page);
- quantLibrary.show(page);if(!enteredWithRevision||page!=='paper')quantPaper.show(page);quantAccount.show(page);quantPortfolio.show(page);quantPortfolioAnalytics.show(page);quantMarket.show(page);quantData.show(page);quantAlerts.show(page);quantPopup.render();
+ quantLibrary.show(page);quantCompare.show(page);if(!enteredWithRevision||page!=='paper')quantPaper.show(page);quantAccount.show(page);quantPortfolio.show(page);quantPortfolioAnalytics.show(page);quantMarket.show(page);quantData.show(page);quantAlerts.show(page);quantPopup.render();
  const preview=$('#quantPopupEvidence');preview.replaceChildren();preview.hidden=true;
  quantNavigation.show(page);
  if(changed)window.scrollTo({top:0,behavior:'instant'});
@@ -2332,11 +2604,11 @@ function suspendQuantSession(){
  quantNavigation.enable(false);$('#quantCopilot').hidden=true;$('#t-home').hidden=false;$('#quantSignOut').hidden=!logoutUnconfirmed;
  for(const tab of Object.keys(quantPages))if(tab!=='home')$('#t-'+tab).hidden=true;
  quantWarm.stop();quantSession.suspend();quantBuilder.suspend();clearQuantChart();
- quantResearch.suspend();quantResearch.show(null);quantPaper.show(null);quantAccount.show(null);quantPortfolioAnalytics.show(null);quantMarket.show(null);quantData.show(null);quantAlerts.show(null);quantPopup.stop();
+ quantResearch.suspend();quantResearch.show(null);quantPaper.show(null);quantCompare.show(null);quantAccount.show(null);quantPortfolioAnalytics.show(null);quantMarket.show(null);quantData.show(null);quantAlerts.show(null);quantPopup.stop();
  $('#quantPopupEvidence').replaceChildren();$('#quantPopupEvidence').hidden=true;
 }
 function clearStoredAccount(){
- quantPopup.stop(true);quantSession.enable(null);quantResearch.enable(null);quantBuilder.bind(null);quantLibrary.bind(null);quantPaper.bind(null);quantAccount.bind(null);quantPortfolio.bind(null);
+ quantPopup.stop(true);quantSession.enable(null);quantResearch.enable(null);quantBuilder.bind(null);quantLibrary.bind(null);quantCompare.bind(null);quantPaper.bind(null);quantAccount.bind(null);quantPortfolio.bind(null);
  clearQuantInstrument();quantIndexSnapshot=null;gbQuantPage='home';$('#dinfo').replaceChildren();
 }
 function clearQuantSession(notice=''){
@@ -2354,7 +2626,7 @@ async function bootQuantShell(expected=null){
  if(!snapshot){clearStoredAccount();return;}
  if(snapshot.uid!==quantSession.account()){clearQuantInstrument();gbQuantPage='home';}
  quantIndexSnapshot=snapshot.rows;
- quantSession.enable(snapshot.uid,snapshot.role);quantResearch.enable(snapshot.uid);quantBuilder.bind(snapshot);quantLibrary.bind(snapshot.uid);quantPaper.bind(snapshot.uid);quantAccount.bind(snapshot);quantPortfolio.bind(snapshot.uid);$('#quantCopilot').hidden=false;quantPopup.bind(snapshot.uid);
+ quantSession.enable(snapshot.uid,snapshot.role);quantResearch.enable(snapshot.uid);quantBuilder.bind(snapshot);quantLibrary.bind(snapshot.uid);quantCompare.bind(snapshot.uid);quantPaper.bind(snapshot.uid);quantAccount.bind(snapshot);quantPortfolio.bind(snapshot.uid);$('#quantCopilot').hidden=false;quantPopup.bind(snapshot.uid);
  quantNavigation.enable(true);$('#quantSignOut').hidden=false;
  if(gbQuantPage==='mchart')openQuantChart();else showQuantPage(gbQuantPage,gbQuantPage==='scan');
  quantWarm.start(snapshot);
@@ -2596,6 +2868,87 @@ html:has(#drawer[open]){overflow:hidden}
 #t-paper #quantRunMarks :is(td,th){padding:.36rem;border-bottom:1px solid #375544;text-align:left}
 #t-pre #deskLibrary{min-width:0;max-width:100%;overflow-wrap:anywhere}
 #t-pre #deskLibrary :is(button,select,input,textarea){font:inherit;max-width:100%;min-height:2.6rem;color:inherit;background:#0d2017;border:1px solid #42614d;border-radius:.33rem;padding:.36rem}
+#t-pre #deskLibrary{max-width:70rem;margin-inline:auto;padding:clamp(.85rem,3vw,1.65rem);box-sizing:border-box}
+#t-pre .vault-head{border:1px solid #2c5d4b;border-radius:1.1rem;padding:1.05rem 1.15rem;background:linear-gradient(120deg,#173a2e,#10221c 72%);margin-bottom:.95rem}
+#t-pre .vault-head h3{font-size:clamp(1.55rem,4vw,2.25rem);line-height:1.1;margin:.35rem 0 .45rem;letter-spacing:-.025em}
+#t-pre .vault-head p,#t-pre .vault-meta{margin:0;color:#bdcfc5}
+#t-pre .vault-kicker{font-size:.7rem;letter-spacing:.12em;font-weight:750;color:#81eabb}
+#t-pre .vault-tools{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.55rem;align-items:start}
+#t-pre :is(.vault-import,.vault-draft,.vault-card-more)>summary{cursor:pointer;padding:.55rem 0;color:#cfe3d9;min-height:1.5rem}
+#t-pre .vault-tools .vault-import{min-width:0}
+#t-pre .vault-draft{font-size:.85rem;margin:.25rem 0 .5rem}
+#t-pre .vault-import-row{display:flex;gap:.5rem;flex-wrap:wrap}
+#t-pre .vault-import-row input{width:min(100%,17rem)}
+#t-pre .vault-filters{display:grid;grid-template-columns:minmax(0,1fr) minmax(7.4rem,10rem);gap:.55rem;margin:.6rem 0 .85rem}
+#t-pre .vault-filters label{display:grid;gap:.32rem;min-width:0;font-size:.77rem;font-weight:650;color:#bad0c6}
+#t-pre .vault-filters :is(input,select){width:100%;box-sizing:border-box}
+#t-pre .vault-list-head{display:flex;justify-content:space-between;align-items:center;color:#b9cec3;margin:.35rem 0 .6rem}
+#t-pre .vault-list-head h4{font-size:1rem;margin:0;color:#eef8f2}
+#t-pre #libraryStatus:empty{display:none}
+#t-pre .vault-list{display:grid;gap:.7rem}
+#t-pre .vault-strategy{min-width:0;border:1px solid #335448;background:#0f201b;border-radius:.9rem;padding:.85rem .9rem}
+#t-pre .vault-strategy[hidden],#t-pre #libraryNoMatch[hidden]{display:none!important}
+#t-pre .vault-card-head{display:flex;align-items:baseline;justify-content:space-between;gap:.66rem;margin-bottom:.22rem}
+#t-pre .vault-card-head h5{min-width:0;font-size:1.05rem;line-height:1.25;margin:0;color:#f1fbf6}
+#t-pre .vault-privacy{white-space:nowrap;border:1px solid #406053;background:#1a3128;color:#c3ddcf;padding:.18rem .55rem;border-radius:999px;font-size:.74rem}
+#t-pre [data-visibility=public] .vault-privacy{color:#8df4c6;border-color:#4da980}
+#t-pre .vault-meta{font-size:.78rem}
+#t-pre .vault-card-actions{display:flex;flex-wrap:wrap;gap:.5rem;margin:.7rem 0 .37rem}
+#t-pre .vault-card-actions :is(a,button),#t-pre .vault-secondary-actions button{min-height:44px;box-sizing:border-box;padding:.48rem .62rem;display:inline-flex;align-items:center;text-align:left;border-radius:.53rem}
+#t-pre .vault-card-actions .vault-primary{border:1px solid #63e2ae;background:#64e5ae;color:#09241b;text-decoration:none;font-weight:750}
+#t-pre .vault-card-more{border-top:1px solid #27443a;font-size:.83rem}
+#t-pre .vault-card-more>summary{font-weight:650}
+#t-pre .vault-code{overflow-wrap:anywhere;color:#c7d7ce;user-select:text}
+#t-pre .vault-secondary-actions{display:flex;gap:.45rem;flex-wrap:wrap}
+#t-pre .vault-review{overflow:auto}
+#t-pre .vault-empty{padding:.65rem .2rem;color:#ceddd4}
+#t-pre .vault-list-actions{display:flex;align-items:center;gap:.65rem}
+#t-pre #deskLibrary #libraryRefresh{font-size:.78rem;min-height:2.25rem;padding:.25rem .55rem}
+#t-pre .vault-tools{margin-top:.7rem;grid-template-columns:1fr;border-top:1px solid #345246}
+#t-pre .vault-head{display:flex;justify-content:space-between;align-items:center;gap:.6rem;padding:.85rem .9rem;margin-bottom:.72rem}
+#t-pre .vault-head h3{font-size:clamp(1.25rem,4vw,2rem);margin:.22rem 0 0}
+#t-pre .vault-head>div{min-width:0;overflow-wrap:normal;word-break:normal}#t-pre .vault-head .vault-kicker{display:block;line-height:1.2}
+#t-pre .vault-kicker{font-size:.62rem}
+#t-pre #deskLibrary #libraryOpenCompare{width:auto;min-width:0;flex:0 0 auto;margin:0;padding:.35rem .55rem;font-size:.8rem;align-items:center;min-height:2.25rem;gap:.28rem}
+@media(max-width:375px){#t-pre .vault-filters{grid-template-columns:1fr}#t-pre .vault-card-actions :is(a,button){flex-grow:1}}
+#t-pre .vault-folderbar{display:flex;align-items:flex-end;gap:.4rem;flex-wrap:wrap;margin:.75rem 0}
+#t-pre .vault-folderbar[hidden],#t-pre .vault-foldermanage[hidden]{display:none!important}
+#t-pre .vault-folderbar label{display:grid;gap:.2rem;flex:1 1 8.5rem;font-size:.77rem;color:#b9d2c6}
+#t-pre .vault-folderbar button[aria-pressed=true]{color:#aff3d5;border-color:#74bc9d}
+#t-pre .vault-foldermanage summary{padding:.4rem 0;font-size:.84rem;cursor:pointer}
+#t-pre .vault-foldermanage p,#t-pre .vault-note{font-size:.8rem;color:#bcd1c6;margin:.35rem 0}
+#t-pre .vault-organization{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.45rem;align-items:end;margin:.6rem 0}
+#t-pre .vault-organization label{display:grid;gap:.25rem;min-width:0}
+#t-pre .vault-organization input,#t-pre .vault-organization select{width:100%;box-sizing:border-box}
+#t-pre #deskLibrary #libraryOpenCompare{display:inline-flex;justify-content:space-between;white-space:nowrap;text-align:left;border-color:#467c66;background:#142b22;color:#a8f4ce;font-weight:700;border-radius:.6rem;min-width:max-content;min-height:44px}
+#t-quant-compare{box-sizing:border-box;max-width:70rem;margin-inline:auto;padding:clamp(.85rem,3vw,1.65rem)}
+#t-quant-compare .vault-compare-head{margin-bottom:.75rem;border:1px solid #2c5d4b;padding:1rem;border-radius:1rem;background:#16392d}
+#t-quant-compare .vault-compare-head span{font-size:.72rem;letter-spacing:.11em;font-weight:750;color:#81eabb}
+#t-quant-compare .vault-compare-head h2{margin:.4rem 0}#t-quant-compare .vault-compare-head p{margin:0;color:#c2d5cc}
+#t-quant-compare fieldset{border:0;margin:0;padding:0;min-width:0}#t-quant-compare legend{font-size:1rem;font-weight:750;margin-bottom:.45rem}
+#t-quant-compare .compare-pick{display:flex;align-items:center;justify-content:space-between;gap:.5rem;padding:.52rem 0;border-bottom:1px solid #345047}
+#t-quant-compare .compare-pick label:first-child{display:flex;align-items:center;gap:.6rem;min-width:0;overflow-wrap:anywhere}
+#t-quant-compare .compare-pick input[type=number]{width:4.3rem;margin-left:.35rem}
+#t-quant-compare .compare-dates{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.55rem;margin-top:.8rem}
+#t-quant-compare .compare-dates label{display:grid;gap:.35rem;min-width:0}
+#t-quant-compare :is(input[type=date],input[type=number]){min-height:2.75rem;box-sizing:border-box;max-width:100%;background:#101f18;color:#edf7f0;border:1px solid #446657;border-radius:.45rem;padding:.4rem}
+#t-quant-compare .compare-table{overflow-x:auto;max-width:100%;margin:.75rem 0}
+#t-quant-compare table{border-collapse:collapse;width:100%;font-size:.88rem}#t-quant-compare :is(td,th){padding:.45rem;text-align:left;border-bottom:1px solid #3a574a;white-space:nowrap}
+#t-quant-compare svg{display:block;width:100%;height:auto;max-height:16rem;background:#101c18;border-radius:.6rem}#t-quant-compare .compare-legend{display:flex;flex-wrap:wrap;gap:.5rem .9rem}
+#t-pre .vault-folderstrip{display:grid;grid-template-columns:repeat(auto-fit,minmax(8rem,1fr));gap:.36rem;margin:.35rem 0 .8rem}
+#t-pre .vault-folderstrip[hidden]{display:none!important}
+#t-pre #deskLibrary .vault-folderstrip button{display:flex;align-items:center;justify-content:space-between;gap:.42rem;text-align:left;font-size:.8rem;border-radius:.58rem;min-height:2.55rem;padding:.4rem .55rem}
+#t-pre #deskLibrary .vault-folderstrip button[aria-pressed=true]{border-color:#79dfae;background:#1a402f;color:#c1f7dd}
+#t-pre .vault-folderstrip small{background:#294438;border-radius:999px;padding:.08rem .35rem;color:#c3ded0;font-variant-numeric:tabular-nums}
+#t-quant-compare .compare-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(8rem,1fr));gap:.5rem;margin:.75rem 0}
+#t-quant-compare .compare-metrics>div{border:1px solid #345448;border-radius:.65rem;background:#13251f;padding:.55rem .65rem;min-width:0}
+#t-quant-compare .compare-metrics dt{color:#bbd5c8;font-size:.77rem}
+#t-quant-compare .compare-metrics dd{margin:.32rem 0 0;font-weight:750;font-variant-numeric:tabular-nums}
+#t-quant-compare .compare-modes{display:flex;flex-wrap:wrap;gap:.35rem;margin:.3rem 0 .55rem}
+#t-quant-compare .compare-modes button[aria-pressed=true]{background:#60dba5;color:#10281e}
+#t-quant-compare .compare-breakdown{border:1px solid #335448;border-radius:.7rem;background:#11221b;margin:.55rem 0;padding:.55rem .72rem}
+#t-quant-compare .compare-breakdown summary{cursor:pointer;padding:.35rem 0;min-height:1.9rem;color:#e6f6ee}
+#t-quant-compare .compare-breakdown summary span{margin-left:.6rem;color:#9ae7b9}
 #labDetail{background:#12241b;color:#e5f2e9;border:1px solid #42614d}
 :is(#t-quant-labs,#t-quant-analysis){min-width:0;max-width:100%;overflow-wrap:anywhere}
 :is(#t-quant-labs,#t-quant-analysis) :is(button,select,input,textarea){font:inherit;max-width:100%;min-height:2.6rem;color:inherit;background:#0d2017;border:1px solid #42614d;border-radius:.33rem;padding:.36rem}
@@ -2671,12 +3024,16 @@ html:has(#drawer[open]){overflow:hidden}
     native_library='<section id="t-pre" hidden></section>'
     if template.count(native_library)!=1:
         raise RuntimeError("Original Library section marker changed")
+    library_only, divider, _legacy_trading = STRATEGY_LIBRARY_HTML.partition(
+        '<div class="desk-panel" id="deskPaper"')
+    if not divider:
+        raise RuntimeError("Shared Library and legacy trading boundary changed")
     template=template.replace(native_library,'<section id="t-pre" aria-label="Strategy Library" hidden>'+
-                              STRATEGY_LIBRARY_HTML+'</section>',1)
+                              library_only+'</section>',1)
     native_paper='<section id="t-paper" hidden></section>'
     if template.count(native_paper)!=1:
         raise RuntimeError("Original run review section marker changed")
-    template=template.replace(native_paper,PAPER_REVIEW_HTML,1)
+    template=template.replace(native_paper,PORTFOLIO_COMPARE_HTML+PAPER_REVIEW_HTML,1)
     for key,section in (("profile",PROFILE_HTML),("settings",SETTINGS_HTML)):
         slot=f'<section id="t-{key}" hidden></section>'
         if template.count(slot)!=1:

@@ -1,0 +1,243 @@
+"""Run the real browser shell with synthetic owner-scoped HTTP receipts; no broker calls."""
+import json,uuid,re,datetime as dt,os,tempfile
+from gb_backend.web.desk.quant_lab_shell import quant_lab_preview_document
+from pathlib import Path
+from urllib.parse import urlsplit
+from playwright.sync_api import sync_playwright,expect
+html,policy=quant_lab_preview_document()
+output=Path(os.environ.get('GB_VAULT_PREVIEW_DIR') or tempfile.mkdtemp(prefix='gb-vault-fixture-')).resolve()
+output.mkdir(parents=True, exist_ok=True)
+origin='http://localhost:9027'
+uid='2b7c5304-4fb0-41c8-9eb1-ba204a07a102'
+def mk(n,name,instrument,public):
+ return dict(strategy_id=str(uuid.UUID(int=n)),snapshot_hash=hex(n)[2:]*64,code=str(100000000000000000000000+n),name=name,instrument=instrument,is_public=public,visibility_revision=1,source_id=str(uuid.UUID(int=n)))
+rows=[mk(1,'BB CE 500','BN',False),mk(2,'BB Breakout + RSI','N50',True),mk(3,'Opening Range','FIN',False)]
+folderset=['Bank Nifty setup','Index research'];trash=[]
+rows[0].update(folder='Bank Nifty setup',pinned=True,note='Opening range · 5-minute signals')
+rows[1].update(folder='Index research')
+seen=[];errors=[]
+settings=dict(general=dict(tf=5,fresh=False,win_from='09:20',win_to='09:30'),ind={},cases=[dict(name='Fixture case',entry=[dict(l='volume',op='above',r='number',num=1)])])
+def receive(route):
+ k=urlsplit(route.request.url).path;m=route.request.method
+ if k=='/quant-lab':
+  return route.fulfill(status=200,content_type='text/html',headers={'content-security-policy':policy},body=html)
+ data=route.request.post_data_json if m=='POST' else None
+ seen.append((k,m,data,route.request.header_value('x-gb-principal')))
+ if k=='/api/workspace/quant-lab/startup':
+  return route.fulfill(json=dict(product='Green Bull The Quant Analysis Lab',execution_eligible=False,session=dict(uid=uid,username='preview',role='trader'),home=dict(watchlist=dict(state='available',items=[]),market_session='unverified'),spot=[dict(instrument=i,source='upstox_spot',live=False,coverage_verified=False,state='unavailable',last_observation=None) for i in ['N50','BN','SEN','FIN']]))
+ if k=='/api/auth/me':
+  return route.fulfill(json=dict(uid=uid,username='preview',role='trader'))
+ if k=='/api/auth/logout':
+  return route.fulfill(json={'ok':True})
+ if k in ('/api/workspace/strategies','/api/workspace/strategies/organization'):
+  return route.fulfill(json={'items':rows[:],'truncated':False,'folders':[{'name':x} for x in folderset],'archived':trash[:]})
+ if k=='/api/workspace/trading/templates':
+  return route.fulfill(json=dict(items=rows[:],warmup_configured=False,live_orders_enabled=False))
+ if k=='/api/workspace/trading/runs':
+  return route.fulfill(json=dict(items=[],paper_capacity=dict(available=0,active=1,limit=1),live_orders_enabled=False))
+ if k=='/api/workspace/backtest/saved':
+  item=next(x for x in rows if x['strategy_id']==data['strategy_id'])
+  assert sorted(data)==['normal_from','normal_to','snapshot_hash','strategy_id']
+  from_day,to_day=data['normal_from'],data['normal_to']
+  days=[from_day,to_day]
+  pnl=[50,-10] if item['name']=='BB CE 500' else [-20,10]
+  if from_day=='2026-01-05':
+   first,last=dt.date.fromisoformat(from_day),dt.date.fromisoformat(to_day)
+   days=[(first+dt.timedelta(days=n)).isoformat() for n in range((last-first).days+1)
+         if (first+dt.timedelta(days=n)).weekday()<5]
+   basis=([140,-65,210,90,-130,260,-80,105,140,-100,60] if item['name']=='BB CE 500'
+          else [-45,110,60,-40,115,75,-30,90,-95,135,30])
+   pnl=[basis[i%len(basis)] for i in range(len(days))]
+
+  return route.fulfill(json=dict(strategy_id=item['strategy_id'],snapshot_hash=item['snapshot_hash'],instrument=item['instrument'],
+   normal_dates=dict(first=from_day,last=to_day),archive_source='existing_archive',execution_eligible=False,live_orders_enabled=False,
+   backtest_performed=True,dataset=dict(state='stored_history',reviewed_open_dates=days,scope=dict(first=from_day,last=to_day,spot_source='fixture_archive')),
+   result=dict(stats={'all':{'n':len(pnl)}},trades=[dict(date=day,net=net) for day,net in zip(days,pnl)])))
+ if k=='/api/workspace/backtest/coverage':
+  item=next(x for x in rows if x['strategy_id']==data['strategy_id'])
+  return route.fulfill(json=dict(strategy_id=item['strategy_id'],snapshot_hash=item['snapshot_hash'],instrument=item['instrument'],archive_source=data['archive_source'],execution_eligible=False,live_orders_enabled=False,state='unavailable',reason='history_unavailable'))
+ if k=='/api/workspace/strategies/import':
+  assert data['code']==rows[1]['code']
+  rows.append(mk(4,'Imported strategy','N50',False));return route.fulfill(status=201,json=rows[-1])
+ if k=='/api/workspace/strategies/save':
+  rows.append(mk(5,data['name'],data['instrument'],False));return route.fulfill(status=201,json=rows[-1])
+ if k.startswith('/api/workspace/strategies/folders/') and m=='POST':
+  name=data['name']
+  if k.endswith('/create'):
+   folderset.append(name)
+  elif k.endswith('/rename'):
+   folderset[folderset.index(name)]=data['new_name']
+   for row in rows+trash:
+    if row.get('folder')==name:row['folder']=data['new_name']
+  elif k.endswith('/remove'):
+   folderset.remove(name)
+   for row in rows+trash:
+    if row.get('folder')==name:row['folder']=None
+  return route.fulfill(json={'ok':True})
+ if k.endswith('/strategies/restore') and m=='POST':
+  item=next(x for x in trash if x['strategy_id']==data['strategy_id'])
+  assert item['visibility_revision']==data['visibility_revision']
+  trash.remove(item);item['visibility_revision']+=1;rows.append(item)
+  return route.fulfill(json=item)
+ if k.startswith('/api/workspace/strategies/') and m=='POST':
+  item=next(x for x in rows if x['strategy_id']==data['strategy_id'])
+  if k.endswith('/export'):
+   return route.fulfill(json={**item,'settings':settings})
+  if k.endswith('/review'):
+   return route.fulfill(json={**item,'execution_eligible':False,'backtest_performed':False,'timeframe':5,'signal_chart':'Spot','cases':[],'limitations':[]})
+  if k.endswith('/visibility'):
+   assert data['visibility_revision']==item['visibility_revision']
+   item['is_public']=data['is_public'];item['visibility_revision']+=1
+   return route.fulfill(json=item)
+  if k.endswith('/organize'):
+   item.update({k:v for k,v in data.items() if k in {'folder','note','pinned'}})
+   return route.fulfill(json=item)
+  if k.endswith('/duplicate'):
+   copy=mk(6,item['name']+' copy',item['instrument'],False);rows.append(copy)
+   return route.fulfill(json=copy)
+  if k.endswith('/archive'):
+   assert data['visibility_revision']==item['visibility_revision']
+   rows.remove(item);item['visibility_revision']+=1;item['is_public']=False;trash.append(item)
+   return route.fulfill(json={**item,'archived':True})
+ if k=='/api/workspace/trading/start':
+  errors.append('No order/simulation submit is permitted in this test')
+ return route.fulfill(status=404,json={'error':'Fixture endpoint unavailable'})
+def open_vault(p):
+ if p.evaluate("matchMedia('(max-width:899px)').matches"):
+  if not p.locator('#drawer').is_visible():p.locator('#menubtn').click()
+ p.locator('#quantNavLibrary').click()
+ expect(p.locator('#t-pre')).to_be_visible()
+ expect(p.get_by_role('heading',name='Strategy Library')).to_be_visible()
+def match(s,n=0):
+ return [x for x in seen[n:] if x[0].endswith(s)]
+with sync_playwright() as pw:
+ browser=pw.chromium.launch(executable_path=os.environ.get('GB_BROWSER_EXECUTABLE'),args=['--no-sandbox','--disable-dev-shm-usage'])
+ ctx=browser.new_context(viewport=dict(width=430,height=950),device_scale_factor=2,is_mobile=True,has_touch=True,permissions=['clipboard-read','clipboard-write'])
+ ctx.route('**/*',receive)
+ p=ctx.new_page();p.on('pageerror',lambda e: errors.append(getattr(e,'stack',None) or str(e)))
+ p.goto(origin+'/quant-lab');open_vault(p)
+ expect(p.locator('#libraryItems .vault-strategy')).to_have_count(3)
+ expect(p.locator('#libraryCount')).to_have_text('3')
+ assert p.locator('#t-pre #deskPaper').count()==0
+ assert p.evaluate('document.documentElement.scrollWidth <= innerWidth')
+ p.locator('#libraryFolderStrip').get_by_role('button',name=re.compile('Bank Nifty setup')).click()
+ expect(p.locator('#libraryCount')).to_have_text('1 of 3')
+ expect(p.locator('#libraryFolder')).to_have_value('Bank Nifty setup')
+ p.evaluate('document.fonts.ready')
+ p.locator('#t-pre').screenshot(path=str(output/'strategy-library-folders.png'),animations='disabled',
+  style='header.top,#gbQuickBar,#bnav,#quantCopilot{visibility:hidden!important}')
+ p.locator('#libraryFolderStrip').get_by_role('button',name=re.compile('All strategies')).click()
+
+ p.locator('#librarySearch').fill('nifty 50')
+ expect(p.locator('#libraryCount')).to_have_text('1 of 3')
+ expect(p.locator('#libraryItems .vault-strategy:visible')).to_contain_text('BB Breakout + RSI')
+ p.locator('#libraryVisibility').select_option('private')
+ expect(p.locator('#libraryNoMatch')).to_be_visible()
+ p.locator('#librarySearch').fill('');expect(p.locator('#libraryCount')).to_have_text('2 of 3')
+ p.locator('#libraryVisibility').select_option('all');p.locator('#librarySearch').fill(rows[0]['code'])
+ expect(p.locator('#libraryItems .vault-strategy:visible')).to_contain_text('BB CE 500')
+ p.locator('#librarySearch').fill('')
+ def row(name):return p.locator('#libraryItems .vault-strategy').filter(has=p.get_by_role("heading",level=5,name=re.compile(r"^(?:★ )?"+re.escape(name)+r"$")))
+ def reveal(name):
+  r=row(name)
+  if not r.locator('.vault-card-more').evaluate('(d)=>d.open'):r.locator('summary').click()
+  return r
+ r=reveal('BB CE 500')
+ r.get_by_role('button',name='Copy code').click();expect(p.locator('#libraryStatus')).to_have_text('Code copied')
+ assert p.evaluate('navigator.clipboard.readText()')==rows[0]['code']
+ n=len(seen);p.once('dialog',lambda d:d.dismiss());r.get_by_role('button',name='Make public').click()
+ assert not match('/strategies/visibility',n)
+ p.once('dialog',lambda d:d.accept());r.get_by_role('button',name='Make public').click()
+ expect(row('BB CE 500').locator('.vault-privacy')).to_have_text('Public')
+ assert match('/strategies/visibility',n)[-1][2]==dict(strategy_id=rows[0]['strategy_id'],is_public=True,visibility_revision=1)
+ n=len(seen);r=reveal('BB CE 500');r.get_by_role('button',name='Review normalized strategy').click()
+ expect(r.locator('.vault-review')).to_contain_text('Not a backtest')
+ assert match('/strategies/review',n)[-1][2]==dict(strategy_id=rows[0]['strategy_id'],snapshot_hash=rows[0]['snapshot_hash'])
+ r.get_by_role('button',name='Load settings').click();expect(p.locator('#libraryName')).to_have_value('BB CE 500')
+ assert json.loads(p.locator('#librarySettings').input_value())==settings
+ p.locator('#libraryDiscard').click();expect(p.locator('#libraryName')).to_have_value('')
+ n=len(seen);p.locator('.vault-import summary').click();p.locator('#libraryCode').fill('123')
+ p.locator('#libraryImport button').click();assert not match('/strategies/import',n)
+ p.locator('#libraryCode').fill(rows[1]['code']);p.locator('#libraryImport button').click()
+ expect(row('Imported strategy')).to_contain_text('Private')
+ assert match('/strategies/import',n)[-1][2]=={'code':rows[1]['code']}
+ n=len(seen);p.locator('#libraryName').fill('Review draft test');p.locator('#libraryInstrument').select_option('N50');p.locator('#librarySettings').fill(json.dumps(settings));p.locator('#librarySave button').first.click()
+ expect(row('Review draft test')).to_contain_text('Private')
+ assert match('/strategies/save',n)[-1][2]['settings']==settings
+ n=len(seen);p.locator('#libraryRefresh').click();expect(p.locator('#libraryRefresh')).to_be_enabled()
+ assert any(k=='/api/workspace/strategies/organization' and m=='GET' for k,m,*_ in seen[n:])
+ n=len(seen);r=reveal('Imported strategy');p.once('dialog',lambda d:d.dismiss());r.get_by_role('button',name='Move to Trash').click();assert not match('/strategies/archive',n)
+ p.once('dialog',lambda d:d.accept());r.get_by_role('button',name='Move to Trash').click();expect(r).to_have_count(0)
+ assert match('/strategies/archive',n)[-1][2]['strategy_id']==str(uuid.UUID(int=4))
+ n=len(seen);p.once('dialog',lambda d:d.accept('Mobile setups'));p.locator('#libraryNewFolder').click()
+ expect(p.locator('#libraryFolder option').filter(has_text='Mobile setups')).to_have_count(1)
+ assert match('/folders/create',n)[-1][2]=={'name':'Mobile setups'}
+ r=reveal('Opening Range');r.get_by_label('Move to folder').select_option('Mobile setups')
+ r.get_by_role('button',name='Move',exact=True).click();expect(row('Opening Range')).to_contain_text('Mobile setups')
+ assert match('/strategies/organize',n)[-1][2]['folder']=='Mobile setups'
+ p.locator('#libraryFolder').select_option('Mobile setups');expect(p.locator('#libraryCount')).to_have_text('1 of 4')
+ p.locator('#libraryFolderManage summary').click()
+ p.once('dialog',lambda d:d.accept('Opening tests'));p.locator('#libraryRenameFolder').click()
+ expect(row('Opening Range')).to_contain_text('Opening tests')
+ p.locator('#libraryFolder').select_option('Opening tests')
+ p.once('dialog',lambda d:d.accept());p.locator('#libraryRemoveFolder').click()
+ expect(p.locator('#libraryFolder option').filter(has_text='Opening tests')).to_have_count(0)
+ expect(row('Opening Range')).not_to_contain_text('Opening tests')
+ r=reveal('Opening Range');r.get_by_label('Private note').fill('Requires range confirmation')
+ r.get_by_role('button',name='Save note').click();expect(row('Opening Range')).to_contain_text('Requires range confirmation')
+ r=reveal('Opening Range');r.get_by_role('button',name='Pin strategy').click();expect(row('Opening Range')).to_contain_text('★')
+ r=reveal('Opening Range');r.get_by_role('button',name='Duplicate strategy').click();expect(p.locator('#libraryItems h5',has_text='Opening Range copy')).to_have_count(1)
+ p.locator('#libraryTrash').click();expect(p.locator('#libraryListTitle')).to_have_text('Trash')
+ expect(row('Imported strategy')).to_contain_text('In Trash')
+ row('Imported strategy').get_by_role('button',name='Restore to Library').click();expect(row('Imported strategy')).to_have_count(0)
+ p.locator('#libraryTrash').click();expect(row('Imported strategy')).to_contain_text('Private')
+ n=len(seen);row('BB CE 500').get_by_role('link',name='Open in Strategy Builder').click()
+ expect(p.locator('#t-quant-builder')).to_be_visible();expect(p.locator('#builderName')).to_have_value('BB CE 500')
+ assert match('/strategies/export',n)[-1][2]=={'strategy_id':rows[0]['strategy_id']}
+ open_vault(p)
+ n=len(seen);row('BB CE 500').get_by_role('button',name='Open in Backtest Results').click()
+ expect(p.locator('#t-res')).to_be_visible();expect(p.locator('#quantResultsStatus')).to_contain_text(rows[0]['snapshot_hash'])
+ expect(p.locator('#quantResultsReport')).to_contain_text('Available trading days: unavailable')
+ assert match('/backtest/coverage',n)[-1][2]==dict(strategy_id=rows[0]['strategy_id'],snapshot_hash=rows[0]['snapshot_hash'],archive_source='existing_archive')
+ open_vault(p)
+ n=len(seen);reveal('BB CE 500').get_by_role('button',name='Select for Paper / Live').click()
+ expect(p.locator('#t-paper')).to_be_visible()
+ expect(p.locator('#quantRunMode')).to_have_value('paper')
+ expect(p.locator('#quantRunTemplate')).to_have_value('1')
+ expect(p.locator('#quantRunTemplate option:checked')).to_contain_text(rows[0]['name'])
+ assert match('/trading/templates',n) and not match('/trading/start',n)
+ open_vault(p)
+ p.set_viewport_size(dict(width=1440,height=950));assert p.evaluate('document.documentElement.scrollWidth <= innerWidth')
+ p.screenshot(path=str(output/'strategy-vault-desktop-preview.png'),animations='disabled')
+ p.locator('#libraryOpenCompare').click()
+ expect(p.locator('#t-quant-compare')).to_be_visible()
+ expect(p.locator('#t-pre')).to_be_hidden()
+ expect(p.locator('#compareRun')).to_be_disabled()
+ p.get_by_role('checkbox',name='BB CE 500 · BN · …000001').check()
+ expect(p.locator('#compareRun')).to_be_disabled()
+ p.get_by_role('checkbox',name='BB Breakout + RSI · N50 · …000002').check()
+ p.get_by_role('spinbutton',name='Weight for BB CE 500').fill('2')
+ p.locator('#compareFrom').fill('2026-01-19');p.locator('#compareTo').fill('2026-01-20')
+ n=len(seen);p.locator('#compareRun').click()
+ expect(p.get_by_role('heading',name='Portfolio analysis')).to_be_visible()
+ expect(p.locator('#compareResult .compare-metrics').first).to_contain_text('₹70')
+ assert len(match('/backtest/saved',n))==2 and not match('/trading/start',n)
+ assert all(x[2]['normal_from']=='2026-01-19' and x[2]['normal_to']=='2026-01-20' and x[3]==uid for x in match('/backtest/saved',n))
+ assert p.evaluate('document.documentElement.scrollWidth <= innerWidth')
+ p.get_by_role('button',name='Drawdown',exact=True).click()
+ expect(p.get_by_role('img',name='Drawdown by session, combined and per strategy')).to_be_visible()
+ p.get_by_role('button',name='Daily P&L',exact=True).click()
+ expect(p.get_by_role('img',name='Daily P&L by session, combined and per strategy')).to_be_visible()
+ p.locator('#compareFrom').fill('2026-01-05');p.locator('#compareTo').fill('2026-02-06')
+ p.locator('#compareRun').click()
+ expect(p.locator('#compareResult')).to_contain_text('25 common verified sessions')
+ p.locator('#compareResult summary').filter(has_text='BB CE 500').click()
+ p.locator('#compareResult').get_by_text('Daily P&L correlation',exact=True).click()
+ p.set_viewport_size(dict(width=430,height=1100))
+ p.locator('#compareResult').screenshot(path=str(output/'strategy-portfolio-analysis.png'),animations='disabled',
+  style='header.top,#gbQuickBar,#bnav,#quantCopilot{visibility:hidden!important}')
+ p.locator('#compareGoLibrary').click();expect(p.locator('#t-pre')).to_be_visible()
+ p.locator('#librarySearch').fill('secret search');p.locator('#quantSignOut').click()
+ expect(p.locator('#libraryItems')).to_be_empty();expect(p.locator('#librarySearch')).to_have_value('')
+ assert errors==[],errors
+ print('PASS: actual Quant Lab shell with mocked API: mobile and desktop; search, visibility filter, clipboard, make public cancel/confirm, review, load/discard, import validation, save, refresh, archive cancel/confirm, exact Builder/Results/Paper navigation, sign-out state reset, folders, portfolio charts and no order request')
