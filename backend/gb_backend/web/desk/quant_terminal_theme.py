@@ -352,5 +352,13 @@ main :is(h1,h2,h3,h4),#auth #deskSignInTitle{font-family:var(--qt-font-display)}
 main :is(legend,dt,th),#t-pre :is(.vault-filters label,.vault-backtest-stats dt,.vault-kicker),
 :is(#quantNav,#drawer) .ngrp,#t-quant-compare .vault-compare-head span{font-family:var(--qt-font-label)}
 #t-pre :is(.vault-backtest-stats dd,.vault-folderstrip small),
-#t-quant-compare :is(.compare-metrics b,.compare-table td),main .qt-number{font-family:var(--qt-font-numeric);font-variant-numeric:tabular-nums}
+#t-quant-compare :is(.compare-metrics dd,.compare-table td),main .qt-number{font-family:var(--qt-font-numeric);font-variant-numeric:tabular-nums}
+
+#t-quant-compare :is(#compareRun:not(:disabled),.compare-modes button[aria-pressed=true]){
+ background:var(--qt-fill);color:var(--qt-ink);border-color:var(--qt-active-border);box-shadow:none
+}
+#t-quant-compare .compare-metrics>div,#t-quant-compare .compare-breakdown{
+ border-color:var(--qt-green-edge);background:var(--qt-surface)
+}
+#t-quant-compare .compare-metrics dd{color:var(--qt-number)}
 """

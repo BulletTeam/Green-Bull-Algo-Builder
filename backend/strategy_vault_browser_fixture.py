@@ -304,6 +304,9 @@ with sync_playwright() as pw:
  p.locator('#compareFrom').fill('2026-01-19');p.locator('#compareTo').fill('2026-01-20')
  n=len(seen);p.locator('#compareRun').click()
  expect(p.get_by_role('heading',name='Portfolio analysis')).to_be_visible()
+ assert p.locator('#compareRun').evaluate('(el)=>getComputedStyle(el).backgroundColor')==amber
+ assert p.locator('#compareResult .compare-metrics dd').first.evaluate('(el)=>getComputedStyle(el).fontFamily').split(',')[0].strip('"')=='GB Numeric'
+
  expect(p.locator('#compareResult .compare-metrics').first).to_contain_text('₹70')
  assert len(match('/backtest/saved',n))==2 and not match('/trading/start',n)
  assert all(x[2]['normal_from']=='2026-01-19' and x[2]['normal_to']=='2026-01-20' and x[3]==uid for x in match('/backtest/saved',n))
