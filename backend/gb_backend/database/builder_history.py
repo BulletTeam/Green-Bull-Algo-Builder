@@ -173,7 +173,9 @@ def request_scope(body,*,today=None):
     return dict(body),first,last
 
 
-def _spot_rows(c,scope,first,last,*,reviewed_days=None):
+def _spot_rows(c,scope,first,last,*,reviewed_days=None,regular_session_only=False):
+    if regular_session_only and reviewed_days is None:
+        raise ValueError("reviewed dates required to project spot sessions")
     lo,hi=wall_bounds(first,last)
     days=None
     day_clause=""
@@ -185,6 +187,8 @@ def _spot_rows(c,scope,first,last,*,reviewed_days=None):
         if not days:return []
         day_clause=" AND minute / 1440=ANY(CAST(:reviewed_day_numbers AS integer[]))"
         day_params["reviewed_day_numbers"]=sorted(days)
+        if regular_session_only:
+            day_clause+=" AND minute % 1440 BETWEEN 555 AND 929"
     cap=((last-first).days+1 if days is None else len(days))*375
     rows=q(c,f"""SELECT minute,open,high,low,close,volume
         FROM gb_market.index_minute_bars WHERE instrument=:instrument AND source=:source
@@ -365,14 +369,15 @@ def _automatic_history(pool,body,first,last,today,*,private_archive=None,snapsho
         # Stable tie break prefers the canonical Upstox acquisition evidence.
         # A partial provider never fills holes in another provider's history.
         for source in ((pinned_spot_source,) if pinned_spot_source else (UPSTOX_SOURCE,SOURCE)):
-            try:rows=_spot_rows(c,dict(scope,spot_source=source),first,last,reviewed_days=expected_days)
+            try:rows=_spot_rows(c,dict(scope,spot_source=source),first,last,reviewed_days=expected_days,
+                                **({"regular_session_only":True} if pinned_spot_source and snapshot_conn is not None else {}))
             except ValueError:
                 candidates[source]=dict(rows=[],seen=set(),invalid=True)
                 continue
             selected=[r for r in rows if r["minute"] in expected]
             seen={r["minute"] for r in selected}
             candidates[source]=dict(rows=selected,seen=seen,invalid=False)
-            if expected==seen:
+            if expected==seen and len(rows)==len(expected):
                 scope["spot_source"]=source;spot=selected;break
         else:
             best=max(candidates,key=lambda key:len(candidates[key]["seen"]))

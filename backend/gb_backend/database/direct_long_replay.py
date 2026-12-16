@@ -40,24 +40,25 @@ def _calendar(conn, instrument, first, last):
 
 def _one_complete_spot_source(conn, instrument, first, last, days):
     lo,hi=h.wall_bounds(first,last)
-    observed=h.q(conn,"""SELECT source,minute / 1440 AS day,
-          count(*) FILTER(WHERE minute % 1440 BETWEEN 555 AND 929) AS n,
-          count(*) FILTER(WHERE minute % 1440 NOT BETWEEN 555 AND 929) AS extras
+    # Count only minutes inside the already reviewed regular session. The
+    # archive may also hold valid pre-/post-session bars, which are not input
+    # to this replay. The storage PK guarantees one bar per source/minute.
+    observed=h.q(conn,"""SELECT source,minute / 1440 AS day,count(*) AS n
         FROM gb_market.index_minute_bars
         WHERE instrument=:instrument AND source IN (:canonical,:legacy)
           AND minute>=:lo AND minute<:hi
           AND minute / 1440=ANY(CAST(:days AS integer[]))
+          AND minute % 1440 BETWEEN 555 AND 929
         GROUP BY source,minute / 1440""",instrument=instrument,canonical=h.UPSTOX_SOURCE,
         legacy=h.SOURCE,lo=lo,hi=hi,days=sorted((d-h.EPOCH).days for d in days)).mappings().all()
-    by={(x["source"],x["day"]):(x["n"],x["extras"]) for x in observed}
+    by={(x["source"],x["day"]):x["n"] for x in observed}
     gaps={}
     for source in (h.UPSTOX_SOURCE,h.SOURCE):
         bad=[]
         for day in sorted(days):
-            n,extras=by.get((source,(day-h.EPOCH).days),(0,0))
-            if n!=375 or extras:
-                bad.append(dict(date=day.isoformat(),
-                    reason="unsupported_spot_session_minutes" if extras else "missing_archived_spot_minutes",
+            n=by.get((source,(day-h.EPOCH).days),0)
+            if n!=375:
+                bad.append(dict(date=day.isoformat(),reason="missing_archived_spot_minutes",
                     missing_minutes=max(0,375-n)))
         if not bad:return source,[]
         gaps[source]=bad
@@ -165,8 +166,9 @@ def assemble(pool,scope,first,last,today,normalized,engine):
     engine._spot_finish(D,lambda *_:None,view=True)
     D.base=1
     engine._opt_finish(D,lambda *_:None)
-    receipt=dict(scope=scope,state="stored_history",gaps=[],gap_total=0,
-                 dataset_sha256=digest(dict(scope=scope,calendar=witness,pages=pages)),
+    spot_policy="independently_reviewed_regular_session_only"
+    receipt=dict(scope=scope,state="stored_history",gaps=[],gap_total=0,spot_session_policy=spot_policy,
+                 dataset_sha256=digest(dict(scope=scope,calendar=witness,pages=pages,spot_session_policy=spot_policy)),
                  spot_rows=total_spot,option_rows=total_opt,option_contracts=len(options),
                  reviewed_open_dates=sorted(d.isoformat() for d in days),reviewed_spot_minutes=total_spot,
                  calendar_verified=True,coverage_verified=False,live=False,execution_eligible=False,
