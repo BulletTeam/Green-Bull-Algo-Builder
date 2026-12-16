@@ -126,11 +126,15 @@ with sync_playwright() as pw:
  expect(p.locator('html')).to_have_attribute('data-theme','amber')
  amber, gain = accent(),semantic()
  art=terminal();assert 'svg' in art['Art'] and art['Height']==art['Main']
+ brand=lambda: p.evaluate('getComputedStyle(document.body).backgroundImage')
+ brand_backdrop=brand()
+ assert 'radial-gradient' in brand_backdrop and 'linear-gradient' in brand_backdrop
+ assert p.locator('html').evaluate("(el)=>getComputedStyle(el).getPropertyValue('--qt-brand').trim()")=='#43d591'
  appearance()
  expect(p.get_by_role('heading',name='Theme & Language')).to_be_visible()
  palette('emerald')
  expect(p.locator('html')).to_have_attribute('data-theme','emerald')
- open_vault(p);assert accent()!=amber and semantic()==gain and terminal()['Fill']!=art['Fill']
+ open_vault(p);assert accent()!=amber and semantic()==gain and terminal()['Fill']!=art['Fill'] and brand()==brand_backdrop
  appearance();palette('cyan')
  p.locator('#quantLanguage').select_option('bn')
  p.locator('#quantDensity').select_option('compact')
@@ -139,7 +143,7 @@ with sync_playwright() as pw:
  expect(p.locator('#quantColourValue')).to_have_text('0%')
  p.reload();open_vault(p)
  expect(p.locator('#quantNavLibrary')).to_have_text('স্ট্র্যাটেজি লাইব্রেরি')
- low=accent();assert low!=amber and semantic()==gain
+ low=accent();assert low!=amber and semantic()==gain and brand()==brand_backdrop
  appearance()
  expect(p.locator('#quantTheme input[value=cyan]')).to_be_checked()
  expect(p.locator('#quantDensity')).to_have_value('compact')

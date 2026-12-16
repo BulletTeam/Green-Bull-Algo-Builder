@@ -4,13 +4,15 @@ CSS = r"""
 :root{
  --qt-bg:#090b0d;--qt-surface:#111418;--qt-raised:#191d22;--qt-border:#30363d;
  --qt-text:#e8ebee;--qt-dim:#a6afb9;--qt-amber:#ffb000;--qt-focus:#ffc454;
- --qt-up:#31ca8b;--qt-down:#ff6875
+ --qt-up:#31ca8b;--qt-down:#ff6875;--qt-brand:#43d591
 }
 body{
  color:var(--qt-text);background-color:var(--qt-bg);
- background-image:linear-gradient(#8e9aa309 1px,transparent 1px),
-                  linear-gradient(90deg,#8e9aa309 1px,transparent 1px);
- background-size:32px 32px;
+ background-image:linear-gradient(#8e9aa310 1px,transparent 1px),
+                  linear-gradient(90deg,#8e9aa310 1px,transparent 1px),
+                  radial-gradient(ellipse at 9% 10%,color-mix(in srgb,var(--qt-brand) 11%,transparent),transparent 72%);
+ background-size:32px 32px,32px 32px,100% clamp(38rem,110vh,70rem);
+ background-repeat:repeat,repeat,no-repeat;
 }
 header.top,#bnav,#drawer,#side,#gbQuickBar{
  color:var(--qt-text);background:var(--qt-surface);border-color:var(--qt-border);
@@ -123,12 +125,12 @@ header.top .gsearch input::placeholder,#auth input::placeholder{color:var(--qt-d
  --qt-active:color-mix(in srgb,var(--qt-amber) var(--qt-wash-mix),var(--qt-surface));
  --qt-active-border:color-mix(in srgb,var(--qt-amber) var(--qt-edge-mix),var(--qt-border));
  --qt-fill:color-mix(in srgb,var(--qt-amber) var(--qt-fill-mix),#e8edf2);
- --qt-pattern:color-mix(in srgb,var(--qt-amber) var(--qt-pattern-mix),transparent);
+ --qt-pattern:color-mix(in srgb,var(--qt-amber) calc(var(--qt-pattern-mix) + 5%),transparent);
 }
 :root[data-theme=emerald]{--qt-amber:#4bd6a8;--qt-focus:#a1f4d6;--qt-bg:#090d0d;--qt-surface:#101816;--qt-raised:#182321;--qt-border:#2a3c37;--qt-active:color-mix(in srgb,var(--qt-amber) var(--qt-wash-mix),var(--qt-surface));--qt-active-border:color-mix(in srgb,var(--qt-amber) var(--qt-edge-mix),var(--qt-border))}
 :root[data-theme=cyan]{--qt-amber:#53d4ee;--qt-focus:#9ee9fb;--qt-bg:#090d12;--qt-surface:#101820;--qt-raised:#18242e;--qt-border:#2c3b49;--qt-active:color-mix(in srgb,var(--qt-amber) var(--qt-wash-mix),var(--qt-surface));--qt-active-border:color-mix(in srgb,var(--qt-amber) var(--qt-edge-mix),var(--qt-border))}
 #auth button,#t-pre .vault-card-actions .vault-primary{background:var(--qt-fill);border-color:var(--qt-fill);color:var(--qt-ink)}
-header.top .logo{box-shadow:0 0 0 1px var(--qt-border)}
+header.top .logo{box-shadow:0 0 0 1px color-mix(in srgb,var(--qt-brand) 30%,var(--qt-border))}
 #bnav button.bull{color:var(--qt-amber);background:var(--qt-active);box-shadow:none}
 main::before{
  inset:0;width:auto;height:auto;opacity:1;border-radius:0;
