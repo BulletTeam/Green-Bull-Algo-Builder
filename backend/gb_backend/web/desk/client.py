@@ -246,7 +246,9 @@ function renderStrategyLibrary(result,templates,options={}){
   const head=node('header','');head.className='vault-card-head';
   const title=node('h5',(s.pinned===true?'★ ':'')+s.name);const badge=node('span',vaultTrashMode?'In Trash':visibility);badge.className='vault-privacy';
   head.append(title,badge);
-  const meta=node('p',instrument+' · Saved ID …'+code.slice(-6)+(row.dataset.folder?' · '+row.dataset.folder:''));meta.className='vault-meta';
+  const meta=node('p',''),instrumentName=node('span',instrument);
+  meta.className='vault-meta';instrumentName.className='vault-instrument';
+  meta.append(instrumentName,' · Saved ID …'+code.slice(-6)+(row.dataset.folder?' · '+row.dataset.folder:''));
   row.append(head,meta);
   if(vaultOrgEnabled){
    const history=s.last_backtest;
@@ -257,10 +259,14 @@ function renderStrategyLibrary(result,templates,options={}){
     const win=history.win_rate!=null&&Number.isFinite(Number(history.win_rate))?fmt.format(Number(history.win_rate))+'%':'—';
     const stats=node('dl','');stats.className='vault-backtest-stats';
     stats.setAttribute('aria-label','Last Backtest metrics for '+s.name);
-    for(const [label,value] of [['Net P&L','₹'+fmt.format(Number(history.net_pnl))],
-      ['Max drawdown','₹'+fmt.format(Number(history.max_drawdown))],['Win rate',win]]){
+    const net=Number(history.net_pnl),drawdown=Number(history.max_drawdown);
+    const netText=(net>0?'+':net<0?'−':'')+'₹'+fmt.format(Math.abs(net));
+    for(const [label,value,meaning] of [
+      ['Net P&L',netText,net>0?'vault-gain':net<0?'vault-loss':''],
+      ['Max drawdown','₹'+fmt.format(drawdown),drawdown>0?'vault-risk':''],['Win rate',win,'']
+    ]){
      const item=node('div',''),reading=node('dd',value);
-     if(label==='Net P&L'&&Number(history.net_pnl)!==0)reading.className=Number(history.net_pnl)>0?'vault-gain':'vault-loss';
+     if(meaning)reading.className=meaning;
      item.append(node('dt',label),reading);stats.append(item);
     }
     const sample=node('p','Last Backtest · '+history.first+' to '+history.last+' · '+fmt.format(history.trades)+' trades');

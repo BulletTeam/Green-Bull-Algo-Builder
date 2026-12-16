@@ -16,7 +16,9 @@ folderset=['Bank Nifty setup','Index research'];trash=[]
 rows[0].update(folder='Bank Nifty setup',pinned=True,note='Opening range · 5-minute signals',
  last_backtest=dict(first='2026-01-05',last='2026-02-06',trades=25,net_pnl='3090',
                     max_drawdown='260',win_rate='64',recorded_at='2026-02-07T09:00:00+00:00'))
-rows[1].update(folder='Index research')
+rows[1].update(folder='Index research',
+ last_backtest=dict(first='2026-01-05',last='2026-02-06',trades=25,net_pnl='-2090',
+                    max_drawdown='720',win_rate='48',recorded_at='2026-02-07T09:00:00+00:00'))
 seen=[];errors=[]
 settings=dict(general=dict(tf=5,fresh=False,win_from='09:20',win_to='09:30'),ind={},cases=[dict(name='Fixture case',entry=[dict(l='volume',op='above',r='number',num=1)])])
 def receive(route):
@@ -120,12 +122,21 @@ with sync_playwright() as pw:
  p.goto(origin+'/quant-lab');open_vault(p)
  accent=lambda: p.locator('.vault-primary').first.evaluate('(el)=>getComputedStyle(el).backgroundColor')
  semantic=lambda: p.locator('.vault-gain').first.evaluate('(el)=>getComputedStyle(el).color')
- terminal=lambda: p.locator('main').evaluate("(el)=>({Art:getComputedStyle(el,'::before').maskImage,Fill:getComputedStyle(el,'::before').backgroundColor,Height:getComputedStyle(el,'::before').height,Main:getComputedStyle(el).height})")
+ terminal=lambda: p.locator('main').evaluate("(el)=>({Art:getComputedStyle(el,'::before').backgroundImage,Intensity:getComputedStyle(el,'::before').opacity,Height:getComputedStyle(el,'::before').height,Main:getComputedStyle(el).height})")
  appearance=lambda: (p.locator('#menubtn').click(),p.locator('#quantNavSettings').click())
  palette=lambda name: p.locator('#quantTheme label[data-palette='+name+']').click()
  expect(p.locator('html')).to_have_attribute('data-theme','amber')
  amber, gain = accent(),semantic()
- art=terminal();assert 'svg' in art['Art'] and art['Height']==art['Main']
+ nameColour=lambda: p.locator('.vault-card-head h5').first.evaluate('(el)=>getComputedStyle(el).color')
+ nameAmber=nameColour()
+ values=p.locator('.vault-backtest-stats').first
+ assert values.locator('dt').first.evaluate('(el)=>getComputedStyle(el).fontFamily')!=values.locator('dd').first.evaluate('(el)=>getComputedStyle(el).fontFamily')
+ expect(p.locator('.vault-gain').first).to_contain_text('+₹3,090')
+ expect(p.locator('.vault-loss').first).to_contain_text('−₹2,090')
+ expect(p.locator('#libraryItems .vault-strategy').filter(has_text='Opening Range')).to_contain_text('No completed Backtest saved yet.')
+ assert values.locator('.vault-risk').evaluate('(el)=>getComputedStyle(el).color')=='rgb(255, 207, 101)'
+ assert values.locator('dd').nth(2).evaluate('(el)=>getComputedStyle(el).color')=='rgb(240, 244, 251)'
+ art=terminal();assert 'svg' in art['Art'] and '32dba0' in art['Art'] and 'ff596e' in art['Art'] and art['Height']==art['Main']
  brand=lambda: p.evaluate('getComputedStyle(document.body).backgroundImage')
  brand_backdrop=brand()
  assert 'radial-gradient' in brand_backdrop and 'linear-gradient' in brand_backdrop
@@ -134,7 +145,7 @@ with sync_playwright() as pw:
  expect(p.get_by_role('heading',name='Theme & Language')).to_be_visible()
  palette('emerald')
  expect(p.locator('html')).to_have_attribute('data-theme','emerald')
- open_vault(p);assert accent()!=amber and semantic()==gain and terminal()['Fill']!=art['Fill'] and brand()==brand_backdrop
+ open_vault(p);assert accent()!=amber and nameColour()!=nameAmber and semantic()==gain and terminal()['Art']==art['Art'] and brand()==brand_backdrop
  appearance();palette('cyan')
  p.locator('#quantLanguage').select_option('bn')
  p.locator('#quantDensity').select_option('compact')
@@ -143,7 +154,7 @@ with sync_playwright() as pw:
  expect(p.locator('#quantColourValue')).to_have_text('0%')
  p.reload();open_vault(p)
  expect(p.locator('#quantNavLibrary')).to_have_text('স্ট্র্যাটেজি লাইব্রেরি')
- low=accent();assert low!=amber and semantic()==gain and brand()==brand_backdrop
+ low=accent();darkness=float(terminal()['Intensity']);assert low!=amber and semantic()==gain and brand()==brand_backdrop
  appearance()
  expect(p.locator('#quantTheme input[value=cyan]')).to_be_checked()
  expect(p.locator('#quantDensity')).to_have_value('compact')
@@ -151,7 +162,7 @@ with sync_playwright() as pw:
  intensity.press('End')
  expect(p.locator('#quantColourValue')).to_have_text('100%')
  open_vault(p)
- assert accent()!=low and semantic()==gain
+ assert accent()!=low and semantic()==gain and float(terminal()['Intensity'])>darkness
  expect(p.locator('html')).to_have_attribute('data-density','compact')
  appearance()
  p.locator('#quantLanguage').select_option('hi')
@@ -185,7 +196,7 @@ with sync_playwright() as pw:
  p.locator('#librarySearch').fill('nifty 50')
  expect(p.locator('#libraryCount')).to_have_text('1 of 3')
  expect(p.locator('#libraryItems .vault-strategy:visible')).to_contain_text('BB Breakout + RSI')
- expect(p.locator('#libraryItems .vault-strategy:visible')).to_contain_text('No completed Backtest saved yet.')
+ expect(p.locator('#libraryItems .vault-strategy:visible')).to_contain_text('−₹2,090')
  p.locator('#libraryVisibility').select_option('private')
  expect(p.locator('#libraryNoMatch')).to_be_visible()
  p.locator('#librarySearch').fill('');expect(p.locator('#libraryCount')).to_have_text('2 of 3')
