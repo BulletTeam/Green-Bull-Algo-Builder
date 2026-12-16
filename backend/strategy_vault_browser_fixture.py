@@ -178,16 +178,16 @@ with sync_playwright() as pw:
   const c=document.createElement('canvas');c.width=c.height=1;const ctx=c.getContext('2d');
   const alpha=s=>{ctx.clearRect(0,0,1,1);ctx.fillStyle=getComputedStyle(document.querySelector(s)).backgroundColor;
    ctx.fillRect(0,0,1,1);return ctx.getImageData(0,0,1,1).data[3];};
-  return {grid:getComputedStyle(document.documentElement).getPropertyValue('--qt-grid').trim(),
+  return {
    card:alpha('.vault-strategy'),metric:alpha('.vault-backtest-stats>div'),
    textOpacity:getComputedStyle(document.querySelector('.vault-backtest-stats dd')).opacity};
  }""")
- assert glass['grid']=='#8ce2b523' and 227<=glass['card']<=238 and glass['metric']>=244 and glass['textOpacity']=='1',glass
+ assert 227<=glass['card']<=238 and glass['metric']>=244 and glass['textOpacity']=='1',glass
 
  assert default_edge.startswith('color(srgb') or default_edge.startswith('rgb(')
  brand=lambda: p.evaluate('getComputedStyle(document.body).backgroundImage')
  brand_backdrop=brand()
- assert 'radial-gradient' in brand_backdrop and 'linear-gradient' in brand_backdrop
+ assert 'radial-gradient' in brand_backdrop and 'linear-gradient' not in brand_backdrop
  assert p.locator('html').evaluate("(el)=>getComputedStyle(el).getPropertyValue('--qt-brand').trim()")=='#43d591'
  appearance()
  expect(p.get_by_role('heading',name='Theme & Language')).to_be_visible()
@@ -368,7 +368,8 @@ with sync_playwright() as pw:
  p.get_by_role('button',name='Add BB Breakout + RSI · N50 · …000002',exact=True).click()
  expect(p.locator('#compareChoices .compare-pick')).to_have_count(2)
  expect(p.locator('#compareMatches')).to_be_hidden()
- assert p.evaluate('getComputedStyle(document.body).backgroundImage')!=brand_backdrop
+ compare_background=p.evaluate('getComputedStyle(document.body).backgroundImage')
+ assert compare_background!=brand_backdrop and 'linear-gradient' not in compare_background
  assert all(v.strip()=='no-repeat' for v in p.evaluate('getComputedStyle(document.body).backgroundRepeat').split(','))
  p.get_by_role('spinbutton',name='Weight for BB CE 500').fill('2')
  p.locator('#compareFrom').fill('2026-01-19');p.locator('#compareTo').fill('2026-01-20')

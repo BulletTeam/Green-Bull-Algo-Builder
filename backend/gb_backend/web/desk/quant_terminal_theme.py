@@ -4,15 +4,13 @@ CSS = r"""
 :root{
  --qt-bg:#090b0d;--qt-surface:#111418;--qt-raised:#191d22;--qt-border:#30363d;
  --qt-text:#e8ebee;--qt-dim:#a6afb9;--qt-amber:#ffb000;--qt-focus:#ffc454;
- --qt-up:#31ca8b;--qt-down:#ff7986;--qt-risk:#ffcf65;--qt-number:#f0f4fb;--qt-brand:#43d591;--qt-canvas:#030506;--qt-grid:#8ce2b523;
+ --qt-up:#31ca8b;--qt-down:#ff7986;--qt-risk:#ffcf65;--qt-number:#f0f4fb;--qt-brand:#43d591;--qt-canvas:#030506;
 }
 body{
  color:var(--qt-text);background-color:var(--qt-canvas);
- background-image:linear-gradient(var(--qt-grid) 1px,transparent 1px),
-                  linear-gradient(90deg,var(--qt-grid) 1px,transparent 1px),
-                  radial-gradient(ellipse at 9% 10%,color-mix(in srgb,var(--qt-brand) 7%,transparent),transparent 72%);
- background-size:32px 32px,32px 32px,100% clamp(38rem,110vh,70rem);
- background-repeat:repeat,repeat,no-repeat;
+ background-image:radial-gradient(ellipse at 9% 10%,color-mix(in srgb,var(--qt-brand) 7%,transparent),transparent 72%);
+ background-size:100% clamp(38rem,110vh,70rem);
+ background-repeat:no-repeat;
 }
 header.top,#bnav,#drawer,#side,#gbQuickBar{
  color:var(--qt-text);background:var(--qt-surface);border-color:var(--qt-border);
@@ -368,9 +366,8 @@ CSS += r"""
 :root[data-quant-page=quant-compare] body.quant-signed-in{
  background-color:#040609;
  background-image:radial-gradient(ellipse at 12% 17%,#153559a3,transparent 64%),
-                  radial-gradient(ellipse at 88% 60%,#27204791,transparent 65%),
-                  repeating-linear-gradient(133deg,transparent 0 67px,var(--qt-grid) 68px 69px,transparent 70px 104px);
- background-size:100% max(55rem,100%),100% 100%,100% 100%;background-repeat:no-repeat
+                  radial-gradient(ellipse at 88% 60%,#27204791,transparent 65%);
+ background-size:100% max(55rem,100%),100% 100%;background-repeat:no-repeat
 }
 :root[data-quant-page=quant-compare] body.quant-signed-in main::before{
  opacity:calc(var(--qt-pattern-opacity) + 6%);background-size:850px 558px;background-position:right top
@@ -441,8 +438,7 @@ CSS += r"""
 #compareBrowseApply:not(:disabled){background:var(--qt-fill);color:var(--qt-ink);box-shadow:none}
 :root[data-quant-page=quant-compare] body.quant-signed-in{
  background-image:radial-gradient(ellipse at 12% 17%,#10243e90,transparent 64%),
-                  radial-gradient(ellipse at 88% 60%,#1b163060,transparent 65%),
-                  repeating-linear-gradient(133deg,transparent 0 67px,var(--qt-grid) 68px 69px,transparent 70px 104px)
+                  radial-gradient(ellipse at 88% 60%,#1b163060,transparent 65%)
 }
 """
 
