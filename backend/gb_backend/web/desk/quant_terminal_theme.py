@@ -480,3 +480,42 @@ CSS += r"""
  background:var(--qt-fill);color:var(--qt-ink);border-color:var(--qt-active-border)
 }
 """
+
+CSS += r"""
+/* The legacy shell adds quick-bar colours after the inserted stylesheet at the same specificity. */
+header.top #gbQuickContext {color:var(--qt-focus)}
+header.top #gbQuickTabs button {
+ background:var(--qt-raised);color:var(--qt-text);border-color:var(--qt-border)
+}
+header.top #gbQuickTabs button:is(:hover,:focus-visible,[aria-current=page]) {
+ background:var(--qt-active);color:var(--qt-focus);border-color:var(--qt-active-border)
+}
+header.top #gbQuickTabs button:hover:not(:focus-visible) {outline:none}
+header.top #gbQuickTabs button:focus-visible {outline:2px solid var(--qt-focus);outline-offset:-2px}
+
+/* The floating copilot stays themed outside the main content and on non-Builder pages. */
+#quantCopilot #gbLauncher,#quantCopilot #gbPopupAlert {
+ background:var(--qt-active);color:var(--qt-focus);border-color:var(--qt-active-border)
+}
+#quantCopilot #gbLauncher:hover {background:var(--qt-raised);border-color:var(--qt-focus)}
+#quantCopilot #gbPopupAlert[data-urgent=true] {border-color:var(--qt-risk)}
+#quantCopilot #gbPanel {
+ background:var(--qt-surface);color:var(--qt-text);border-color:var(--qt-active-border)
+}
+#gbPanel .gb-ai-header {
+ background:var(--qt-active);border-color:var(--qt-active-border)
+}
+#gbPanel .gb-ai-header h2 {color:var(--qt-focus)}
+#gbPanel :is(button,input:not([type=checkbox])) {
+ background:var(--qt-raised);color:var(--qt-text);border-color:var(--qt-border)
+}
+#gbPanel #gbSubmit:not(:disabled) {
+ background:var(--qt-fill);color:var(--qt-ink);border-color:var(--qt-active-border)
+}
+#gbPanel #gbChatThread {background:var(--qt-bg)}
+#gbPanel #gbChatThread .gb-chat-user {background:var(--qt-active);color:var(--qt-focus)}
+#gbPanel #gbChatThread .gb-chat-assistant {background:var(--qt-raised);color:var(--qt-text)}
+#quantCopilot :is(#gbLauncher,#gbPanel :is(button,input)):focus-visible {
+ outline:2px solid var(--qt-focus);outline-offset:2px
+}
+"""

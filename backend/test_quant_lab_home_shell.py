@@ -10,6 +10,15 @@ from gb_backend.web.desk.research import INSTRUMENT_ANALYSIS_HTML, SCAN_HTML, SC
 
 
 class QuantLabHomeShellTests(unittest.TestCase):
+    def test_related_shortcuts_and_global_ai_follow_theme_tokens(self):
+        doc, _ = quant_lab_preview_document()
+        self.assertIn("header.top #gbQuickContext {color:var(--qt-focus)}", doc)
+        self.assertIn("header.top #gbQuickTabs button:is(:hover,:focus-visible,[aria-current=page])", doc)
+        self.assertRegex(doc, r"#quantCopilot #gbLauncher,#quantCopilot #gbPopupAlert \{\s*background:var\(--qt-active\);color:var\(--qt-focus\)")
+        self.assertRegex(doc, r"#quantCopilot #gbPanel \{\s*background:var\(--qt-surface\);color:var\(--qt-text\)")
+        self.assertIn("#quantCopilot #gbPopupAlert[data-urgent=true] {border-color:var(--qt-risk)}", doc)
+        self.assertEqual(doc.count('id="gbLauncher"'), 1)
+
     def test_builder_appearance_retains_existing_workspace(self):
         doc, policy = quant_lab_preview_document()
         self.assertIn("font-src data:", policy)
