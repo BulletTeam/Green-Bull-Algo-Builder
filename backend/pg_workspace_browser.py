@@ -37,12 +37,7 @@ def _notification_preferences(page):
 
 
 def _open_quant_page(page,nav_id):
-    """Navigate through the actual responsive drawer or fixed sidebar."""
-    if page.evaluate("matchMedia('(max-width:899px)').matches"):
-        menu=page.locator("#menubtn")
-        expect(menu).to_be_visible()
-        if not page.locator("#drawer").is_visible():
-            menu.click()
+    """Navigate through the keyboard-accessible icon rail at any width."""
     page.locator("#quantNav"+nav_id).click()
 
 
@@ -125,23 +120,27 @@ def _quant_scanner(browser, origin, alice, bob):
             op.goto(url)
             expect(op.locator("#t-home")).to_contain_text("ওয়াচলিস্ট")
             expect(op.locator("#menubtn")).to_be_visible()
-            expect(op.locator("#quantNav")).to_be_hidden()
-            expect(op.locator("#bnav")).to_be_visible()
+            expect(op.locator("#quantNav")).to_be_visible()
+            expect(op.locator("#bnav")).to_have_count(0)
             expect(op.locator("#gbQuickTabs > button")).to_have_count(5)
             menu=op.locator("#menubtn")
+            home=op.locator("#quantNavHome")
+            expect(home).to_have_attribute("aria-label","Dashboard")
+            expect(home.locator("span").last).to_be_hidden()
+            expect(menu).to_have_attribute("aria-expanded","false")
             menu.click()
             expect(menu).to_have_attribute("aria-expanded","true")
-            expect(op.locator("#drawer #quantMenuClose")).to_be_focused()
-            expect(op.locator("#drawer #quantNav button")).to_have_count(18)
+            expect(home.locator("span").last).to_be_visible()
+            expect(op.locator("#side #quantNav button")).to_have_count(18)
             expect(op.locator("#quantNavInstrument")).to_have_count(0)
-            expect(op.locator("#quantNavHome")).to_have_attribute("aria-current","page")
+            expect(home).to_have_attribute("aria-current","page")
             assert op.locator("#quantNav").get_by_text("Admin",exact=True).count()==0
+            home.focus()
             op.keyboard.press("Escape")
-            expect(op.locator("#drawer")).to_be_hidden()
+            expect(menu).to_have_attribute("aria-expanded","false")
             expect(menu).to_be_focused()
-            op.locator("#bnav .menu").click()
-            op.locator("#drawer #quantNavResults").click()
-            expect(op.locator("#drawer")).to_be_hidden()
+            _open_quant_page(op,"Results")
+            expect(menu).to_have_attribute("aria-expanded","false")
             expect(op.locator("#t-res")).to_be_visible()
             expect(op.locator("#gbQuickContext")).to_have_text("Backtest Results")
             op.locator("#gbQuickTabs").get_by_role("button",name="Strategy Builder",exact=True).click()
@@ -149,8 +148,8 @@ def _quant_scanner(browser, origin, alice, bob):
             expect(op.locator("#gbQuickContext")).to_have_text("Strategy Builder")
             assert op.evaluate("document.documentElement.scrollWidth <= innerWidth")
             menu.click()
-            op.locator("#drawer #quantNavSettings").click()
-            expect(op.locator("#drawer")).to_be_hidden()
+            _open_quant_page(op,"Settings")
+            expect(menu).to_have_attribute("aria-expanded","false")
             expect(op.locator("#quantAdmin")).to_be_visible()
             assert op.locator("#quantAdmin").evaluate("(d)=>d.closest('#t-settings')!==null")
             with op.expect_response(lambda r:r.url==origin+"/api/admin/guardian") as health:
@@ -219,13 +218,17 @@ def _quant_scanner(browser, origin, alice, bob):
         p.set_viewport_size({"width":1280,"height":844})
         expect(p.locator("#side #quantNav")).to_be_visible()
         expect(p.locator("#side #quantNav button")).to_have_count(18)
-        expect(p.locator("#bnav")).to_be_hidden()
+        expect(p.locator("#bnav")).to_have_count(0)
         assert p.locator("#side").bounding_box()["x"] < p.locator("main").bounding_box()["x"]
         expect(p.locator("#side")).to_have_css("top",str(p.locator("header.top").evaluate(
-            "(node) => node.offsetHeight+12"))+"px")
+            "(node) => node.offsetHeight+8"))+"px")
+        p.locator("#menubtn").click()
+        expect(p.locator("#quantNavHome span").last).to_be_visible()
+        p.locator("#menubtn").click()
+        expect(p.locator("#quantNavHome span").last).to_be_hidden()
         p.set_viewport_size(original_viewport)
         expect(p.locator("#menubtn")).to_be_visible()
-        expect(p.locator("#quantNav")).to_be_hidden()
+        expect(p.locator("#quantNav")).to_be_visible()
         market_path=origin+"/api/workspace/quant-lab/market-intelligence"
         with p.expect_response(lambda r:r.url==market_path) as viewed_market:
             _open_quant_page(p,"Market")

@@ -1476,87 +1476,66 @@ const quantNavigation=(()=>{
   profile:['settings','pf','alerts','home'],
   settings:['profile','data','alerts','home']
  };
- const nav=$('#quantNav'),side=$('#side'),bar=$('#gbQuickBar'),tabs=$('#gbQuickTabs'),
-       drawer=$('#drawer'),menu=$('#menubtn'),bottom=$('#bnav'),closeButton=$('#quantMenuClose');
+ const nav=$('#quantNav'),side=$('#side'),bar=$('#gbQuickBar'),tabs=$('#gbQuickTabs'),menu=$('#menubtn');
  const desktop=window.matchMedia('(min-width:900px)');
- let enabled=false,active=null,lastMenuButton=null;
- const icon=name=>h('span',{html:ic(name),'aria-hidden':'true'});
- for(const [page,[id,,nameIcon]] of Object.entries(quantPages)){
-  const button=$('#quantNav'+id);if(button){button.prepend(icon(nameIcon));button.onclick=()=>go(page);}
+ let enabled=false,active=null;
+ const icon=name=>h('span',{class:'quant-nav-icon',html:ic(name),'aria-hidden':'true'});
+ for(const [page,[id,label,nameIcon]] of Object.entries(quantPages)){
+  const button=$('#quantNav'+id);if(button){
+   button.prepend(icon(nameIcon));button.setAttribute('aria-label',label);button.title=label;button.onclick=()=>go(page);
+  }
  }
- function close(restore=true){
-  if(drawer.open)drawer.close();
-  for(const button of [menu,mobileMenu])button.setAttribute('aria-expanded','false');
-  const trigger=lastMenuButton;lastMenuButton=null;
-  if(restore&&enabled&&!desktop.matches)trigger?.focus({preventScroll:true});
+ const expanded=()=>side.hasAttribute('data-expanded');
+ const toggleNames={
+  en:['Show menu names','Hide menu names'],
+  bn:['মেনুর নাম দেখাও','মেনুর নাম লুকাও'],
+  hi:['मेनू के नाम दिखाएँ','मेनू के नाम छिपाएँ']
+ };
+ function nameToggle(){
+  const message=(toggleNames[quantAppearance.lang()]||toggleNames.en)[Number(expanded())];
+  menu.title=message;menu.setAttribute('aria-label',message);
  }
- function open(trigger){
-  if(!enabled||desktop.matches||drawer.open)return;
-  lastMenuButton=trigger;
-  for(const button of [menu,mobileMenu])button.setAttribute('aria-expanded','true');
-  drawer.showModal();
-  closeButton.focus({preventScroll:true});
-  nav.querySelector('[aria-current="page"]')?.scrollIntoView({block:'nearest'});
+ function showNames(value){
+  const on=enabled&&value;
+  side.toggleAttribute('data-expanded',on);
+  menu.setAttribute('aria-expanded',String(on));
+  nameToggle();
  }
- const mobileMenu=h('button',{type:'button',class:'menu','aria-label':'Menu','aria-haspopup':'dialog',
-  'aria-controls':'drawer','aria-expanded':'false'},icon('menu'),h('span',{},'Menu'));
- for(const [page,label] of [['home','Home'],['scan','Scanner'],['sai','GB AI'],['pf','Portfolio']]){
-  const b=h('button',{type:'button',class:page==='sai'?'bull':'','data-quant-bottom':page},
-   icon(quantPages[page][2]),h('span',{},label));
-  b.onclick=()=>enabled&&(page==='sai'?$('#gbLauncher').click():go(page));
-  bottom.append(b);
- }
- bottom.append(mobileMenu);
- menu.replaceChildren(icon('menu'));closeButton.replaceChildren(icon('close'));
- menu.onclick=()=>open(menu);mobileMenu.onclick=()=>open(mobileMenu);closeButton.onclick=()=>close();
- drawer.addEventListener('cancel',event=>{event.preventDefault();close();});
- drawer.addEventListener('click',event=>{
-  if(event.target!==drawer)return;
-  const box=drawer.getBoundingClientRect();
-  if(event.clientX<box.left||event.clientX>=box.right||event.clientY<box.top||event.clientY>=box.bottom)close();
+ menu.replaceChildren(icon('menu'));
+ menu.onclick=()=>showNames(!expanded());
+ document.addEventListener('keydown',event=>{
+  if(event.key!=='Escape'||!expanded())return;
+  if(side.contains(document.activeElement))menu.focus({preventScroll:true});
+  showNames(false);
  });
- function layout(){
-  close(false);
-  (desktop.matches?side:$('#quantDrawerScroll')).append(nav);
-  side.hidden=!enabled||!desktop.matches;
-  bottom.hidden=!enabled||desktop.matches;
-  menu.hidden=!enabled||desktop.matches;
- }
- desktop.addEventListener('change',layout);
+ document.addEventListener('pointerdown',event=>{
+  if(expanded()&&!desktop.matches&&!side.contains(event.target)&&!menu.contains(event.target))showNames(false);
+ });
  if(typeof ResizeObserver==='function')new ResizeObserver(([entry])=>
   document.documentElement.style.setProperty('--gb-header-height',entry.target.offsetHeight+'px')
  ).observe($('header.top'));
  function go(page){
   if(!enabled||!Object.hasOwn(quantPages,page)||(page==='stock'&&!quantSelectedInstrument))return;
-  const fromDrawer=drawer.open;
-  close();
+  if(!desktop.matches)showNames(false);
   if(page==='mchart')openQuantChart();
   else if(page==='scan')showQuantPage(page,gbQuantPage!=='scan');
   else if(page==='stock')openQuantInstrument(quantSelectedInstrument);
   else if(page==='home'){
    showQuantPage(page);if(quantHomeDirty)bootQuantShell();
   }else showQuantPage(page);
-  if(fromDrawer&&enabled)menu.focus({preventScroll:true});
  }
  function show(page){
   if(!enabled||!Object.hasOwn(quantPages,page))return;
   for(const [name,[id]] of Object.entries(quantPages)){
    const button=$('#quantNav'+id),selected=name===page;if(!button)continue;
-   button.lastElementChild.textContent=quantAppearance.label(name,quantPages[name][1]);
+   const label=quantAppearance.label(name,quantPages[name][1]);
+   button.lastElementChild.textContent=label;button.title=label;button.setAttribute('aria-label',label);
    button.classList.toggle('on',selected);
    button.setAttribute('aria-pressed',String(selected));
    if(selected)button.setAttribute('aria-current','page');else button.removeAttribute('aria-current');
   }
-  for(const b of bottom.querySelectorAll('[data-quant-bottom]')){
-   const selected=b.dataset.quantBottom===page;
-   const names={home:'Home',scan:'Scanner',sai:'GB AI',pf:'Portfolio'};
-   b.lastElementChild.textContent=quantAppearance.label(b.dataset.quantBottom,names[b.dataset.quantBottom]);
-   b.classList.toggle('on',selected);
-   if(selected)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');
-  }
+  nameToggle();
   const selected=quantSelectedInstrument;
-  const menuLabel=quantAppearance.label('menu','Menu');
-  mobileMenu.lastElementChild.textContent=menuLabel;mobileMenu.setAttribute('aria-label',menuLabel);menu.setAttribute('aria-label',menuLabel);
   const signature=page+':'+quantAppearance.lang()+':'+(selected?selected.exchange+':'+selected.symbol:'');
   if(active===signature)return;
   active=signature;$('#gbQuickContext').textContent=page==='stock'&&selected?selected.symbol:quantAppearance.label(page,quantPages[page][1]);
@@ -1574,10 +1553,9 @@ const quantNavigation=(()=>{
  function enable(value){
   enabled=value;
   document.body.classList.toggle('quant-signed-in',value);
-  nav.hidden=bar.hidden=!value;
-  if(!value){active=null;tabs.replaceChildren();$('#gbQuickContext').textContent='';}
+  side.hidden=nav.hidden=bar.hidden=menu.hidden=!value;
+  if(!value){active=null;showNames(false);tabs.replaceChildren();$('#gbQuickContext').textContent='';}
   quantSearch.enable(value);
-  layout();
  }
  document.addEventListener('gb-appearance-changed',()=>show(gbQuantPage));
  return {enable,show};
@@ -2501,6 +2479,60 @@ window.addEventListener('pageshow',e=>{if(e.persisted)bootQuantShell();});
 bootQuantShell();
 """
 
+RAIL_CSS = r"""
+:root {--gb-rail-width:54px}
+@media(min-width:900px){:root {--gb-rail-width:60px}}
+body.quant-signed-in main {
+ margin-inline-start:calc(var(--gb-rail-width) + 10px);width:auto;min-width:0;
+ padding-bottom:calc(24px + env(safe-area-inset-bottom))
+}
+@media(min-width:900px) {
+ body.quant-signed-in:has(#side[data-expanded]) main {margin-inline-start:240px}
+ body.quant-signed-in:has(#side[data-expanded]) #t-quant-builder .quant-builder-runbar {inset-inline-start:244px}
+}
+body.quant-signed-in #side {
+ display:block;position:fixed;z-index:42;inset:auto;
+ top:calc(var(--gb-header-height,108px) + 8px);inset-inline-start:4px;
+ bottom:max(8px,env(safe-area-inset-bottom));width:var(--gb-rail-width);
+ box-sizing:border-box;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;
+ scrollbar-width:none;border:1px solid var(--qt-border);border-radius:11px;
+ background:var(--qt-surface);padding:4px;margin:0
+}
+body.quant-signed-in #side[data-expanded] {
+ width:min(228px,80vw);box-shadow:10px 12px 28px #0007
+}
+body.quant-signed-in #side #quantNav {display:block;margin:0;padding:0}
+#side #quantNav [role=group]+[role=group] {
+ border-top:1px solid var(--qt-border);margin-top:4px;padding-top:4px
+}
+#side #quantNav .ni {
+ position:relative;display:flex;align-items:center;justify-content:center;
+ min-width:44px;width:100%;min-height:44px;padding:4px;margin:0;gap:0
+}
+#side #quantNav .ni .quant-nav-icon {display:grid;place-items:center;flex:0 0 24px}
+#side #quantNav .ni .quant-nav-icon svg {width:20px;height:20px}
+#side:not([data-expanded]) #quantNav :is(.ngrp,.ni>span:last-child) {display:none}
+#side[data-expanded] #quantNav .ngrp {display:block;padding:6px 8px}
+#side[data-expanded] #quantNav .ni {justify-content:flex-start;gap:8px;text-align:start;padding-inline:8px}
+#side[data-expanded] #quantNav .ni>span:last-child {display:block;white-space:normal;overflow-wrap:anywhere}
+#side #quantNav .ni[aria-current=page] {background:var(--qt-active);color:var(--qt-focus)}
+header.top #menubtn:not([hidden]) {
+ display:inline-flex;align-items:center;justify-content:center;min-width:44px;min-height:44px
+}
+header.top #menubtn[aria-expanded=true] {background:var(--qt-active);border-color:var(--qt-active-border)}
+#t-quant-builder .quant-builder-runbar {inset-inline-start:calc(var(--gb-rail-width) + 14px)}
+#quantCopilot #gbLauncher {bottom:max(10px,env(safe-area-inset-bottom))}
+#quantCopilot #gbPopupAlert {bottom:calc(max(10px,env(safe-area-inset-bottom)) + 52px)}
+#quantCopilot #gbPanel {bottom:max(10px,env(safe-area-inset-bottom));max-height:calc(100dvh - 24px)}
+:root[data-quant-page=quant-builder] #quantCopilot #gbLauncher {
+ bottom:calc(max(10px,env(safe-area-inset-bottom)) + 61px)
+}
+:root[data-quant-page=quant-builder] #quantCopilot #gbPopupAlert {
+ bottom:calc(max(10px,env(safe-area-inset-bottom)) + 111px)
+}
+"""
+
+
 def _hash(value):
     return "'sha256-"+base64.b64encode(sha256(value.encode("utf-8")).digest()).decode()+"'"
 
@@ -2546,12 +2578,11 @@ def quant_lab_preview_document():
 
 #t-quant-builder{padding-bottom:64px}
 #t-quant-builder:has(#builderEditor[hidden]) .quant-builder-runbar{display:none}
-.quant-builder-runbar{position:fixed;inset-inline:8px;bottom:calc(74px + env(safe-area-inset-bottom));z-index:33;
+.quant-builder-runbar{position:fixed;inset-inline:calc(var(--gb-rail-width) + 14px) 8px;bottom:max(8px,env(safe-area-inset-bottom));z-index:33;
  display:flex;align-items:center;gap:12px;padding:7px 11px;background:#05110bf4;border:1px solid var(--ln2);border-radius:16px}
 .quant-builder-runbar button{flex:none}
 .quant-builder-runbar span{min-width:0;color:var(--mut);font-size:.78rem}
 #builderSavedActions details{scroll-margin-top:calc(var(--gb-header-height,150px) + 8px)}
-@media(min-width:900px){.quant-builder-runbar{left:252px;right:22px;bottom:14px}}
 #auth[hidden],#quantSignOut[hidden],#quantNav[hidden],#t-home[hidden],#t-scan[hidden],#t-stock[hidden],#t-mchart[hidden],#t-quant-labs[hidden],#t-quant-analysis[hidden],#t-quant-builder[hidden],#t-res[hidden],#t-pre[hidden],#t-paper[hidden],#t-profile[hidden],#t-settings[hidden],#t-pf[hidden],#t-pfa[hidden],#t-intel[hidden],#quantAdmin[hidden],#quantAdmin [hidden],#quantRunEvidence[hidden],#t-scan #workspace[hidden]{display:none!important}
 #quantAdmin-data{padding:12px;min-width:0;color:var(--qt-text,#e4f2eb)}
 #quantAdmin-data :is(h3,p){margin:0}
@@ -2586,13 +2617,13 @@ def quant_lab_preview_document():
 #quantAdmin-data .dc-explain p{margin-bottom:7px}
 @media(max-width:899px){#t-settings:has(#quantAdmin[open] #quantAdmin-data:not([hidden])){padding-bottom:105px}}
 @media(max-width:360px){#quantAdmin-data{padding:8px}.dc-table{font-size:.72rem}}
-#side[hidden],#bnav[hidden],#menubtn[hidden],#gbQuickBar[hidden],#drawer:not([open]){display:none!important}
+#side[hidden],#menubtn[hidden],#gbQuickBar[hidden]{display:none!important}
 #quantNav{position:static;display:block;height:auto;width:auto;margin:0;padding:0;overflow:visible;background:transparent;border:0;border-radius:0;box-shadow:none;backdrop-filter:none;-webkit-backdrop-filter:none}
 #quantNav .ni{min-height:42px;margin:1px 0;flex-direction:row;justify-content:flex-start;gap:11px;font-size:13px;letter-spacing:0;padding:8px 12px;border-radius:8px}
 #quantNav .ni>span:first-child{flex:none;display:grid;place-items:center}
 #quantNav .ni svg{display:block;width:18px;height:18px}
 #quantNav .ngrp{margin-top:16px}
-#quantNav button:focus-visible,#menubtn:focus-visible,#bnav button:focus-visible,#quantMenuClose:focus-visible{outline:2px solid #3fe49d;outline-offset:-2px}
+#quantNav button:focus-visible,#menubtn:focus-visible{outline:2px solid var(--qt-focus);outline-offset:-2px}
 header.top #gbQuickBar{margin:0;flex:0 0 100%;order:9}
 header.top .hact,header.top #tick:empty,header.top .gsearch[hidden],.quant-suggest[hidden]{display:none!important}
 header.top .gsearch:not([hidden]){display:block;z-index:2;order:7;min-width:0}
@@ -2617,15 +2648,6 @@ header.top .sub1{display:block;font-size:10px;letter-spacing:0}
 #gbQuickContext{overflow:hidden;text-overflow:ellipsis;max-width:28%}
 #gbQuickTabs{scroll-padding-inline:4px}
 #quantSignOut{margin-inline-start:auto;font-size:12px;padding-inline:8px}
-#drawer{box-sizing:border-box;inset:0 auto 0 0;margin:0;width:min(310px,86vw);height:100%;height:100dvh;max-height:none;max-width:none;border:0;border-right:1px solid var(--ln2);padding:0;background:#04100a;color:inherit;overflow:hidden}
-#drawer[open]{display:flex;flex-direction:column}
-#drawer::backdrop{background:#000b}
-#drawer .dhead{padding:10px 12px;border-bottom:1px solid var(--ln2)}
-#quantMenuClose{min-width:44px;min-height:44px}
-#quantDrawerScroll{min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:0 8px calc(14px + env(safe-area-inset-bottom))}
-html:has(#drawer[open]){overflow:hidden}
-#bnav .bull{margin:0;height:44px;flex:1 0 44px;align-self:center;border:0;box-shadow:none;border-radius:12px;background:transparent}
-#bnav .bull svg{width:26px;height:26px}
 @media(max-width:899px){
  header.top #menubtn{display:inline-flex;align-items:center;justify-content:center;min-width:44px;min-height:44px;flex:none}
  header.top .brand{flex:1 1 0;min-width:0}
@@ -2633,17 +2655,9 @@ html:has(#drawer[open]){overflow:hidden}
  header.top #dinfo{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
  #gbQuickBar:not([hidden]){display:flex;padding:4px 6px;border-radius:7px;gap:6px;min-height:0}
  #gbQuickTabs button{min-height:38px}
- #quantCopilot #gbLauncher{bottom:calc(76px + env(safe-area-inset-bottom))}
- #quantCopilot #gbPopupAlert{bottom:calc(126px + env(safe-area-inset-bottom))}
- #quantCopilot #gbPanel{bottom:calc(72px + env(safe-area-inset-bottom));max-height:calc(100dvh - 86px - env(safe-area-inset-bottom))}
 }
 @media(min-width:900px){
  header.top:has(#gbQuickBar:not([hidden])){height:auto;min-height:62px;flex-wrap:wrap}
- body.quant-signed-in #side{display:block;top:calc(var(--gb-header-height,108px) + 12px);width:224px}
- body.quant-signed-in #side #quantNav .ngrp{display:block}
- body.quant-signed-in #side #quantNav .ni{justify-content:flex-start;padding:8px 12px}
- body.quant-signed-in #side #quantNav .ni span{display:grid}
- body.quant-signed-in main{margin-left:252px}
  body:not(.quant-signed-in) main{max-width:760px;margin-inline:auto}
 }
 #auth{max-width:32rem;padding:1rem;font:inherit}
@@ -2705,15 +2719,10 @@ html:has(#drawer[open]){overflow:hidden}
         if template.count(marker)!=1:
             raise RuntimeError("Original Quant Lab navigation markers changed")
     template=template.replace(side,'<aside id="side" hidden>'+nav+'</aside>',1)
-    template=template.replace(mobile,'<nav id="bnav" aria-label="Main shortcuts" hidden></nav>',1)
-    template=template.replace(drawer,
-        '<dialog id="drawer" aria-labelledby="quantDrawerTitle">'
-        '<div class="dhead"><b id="quantDrawerTitle">Green Bull</b>'
-        '<button type="button" class="ibtn" id="quantMenuClose" aria-label="Close menu" autofocus></button>'
-        '</div><div id="quantDrawerScroll"></div></dialog>',1)
+    template=template.replace(mobile,"",1).replace(drawer,"",1)
     template=template.replace(menu,
-        '<button type="button" class="ibtn mob" id="menubtn" aria-label="Menu" aria-haspopup="dialog" '
-        'aria-controls="drawer" aria-expanded="false" hidden></button>',1)
+        '<button type="button" class="ibtn mob" id="menubtn" aria-label="Show menu names" '
+        'aria-controls="side" aria-expanded="false" hidden></button>',1)
     template=template.replace('id="gbQuickBar" class="gb-quick-bar"','id="gbQuickBar" class="gb-quick-bar" hidden',1)
     template=template.replace('<div class="gsearch">','<div class="gsearch" hidden>',1)
     template=template.replace('placeholder="স্টক বা পেজ খুঁজুন  ( / )"',
@@ -2859,7 +2868,7 @@ html:has(#drawer[open]){overflow:hidden}
         '<div id="quantAdvisorEvidence"></div></section></section>',1)
     template=template.replace("<title>Green Bull Algo Builder</title>",
                               "<title>Green Bull The Quant Analysis Lab</title>",1)
-    template=template.replace("@@CSS@@",css+QUANT_TERMINAL_CSS+BACKTEST_DETAIL_CSS,1).replace("@@JS@@",js,1)
+    template=template.replace("@@CSS@@",css+QUANT_TERMINAL_CSS+BACKTEST_DETAIL_CSS+RAIL_CSS,1).replace("@@JS@@",js,1)
     script_body=template.split("<script>",1)[1].split("</script>",1)[0]
     policy=("default-src 'none'; script-src "+_hash(script_body)+"; style-src 'unsafe-inline'; font-src data:; "
             "img-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
