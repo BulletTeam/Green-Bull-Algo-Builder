@@ -170,20 +170,30 @@ class BatchFetchTests(TestCase):
         batch, _ = self.make()
         rows = self.candles("2026-12-09", "2026-12-10", "2026-12-10")
         with patch.object(upstox, "fetch_option_1m", return_value=(True, rows)) as fetch, \
-                patch.object(auto, "option_identity", return_value={"source_key": self.KEY}):
+                patch.object(auto, "option_identity", return_value={"source_key": self.KEY, "metadata": {"weekly": True}}):
             a = batch("t", "OWNER", "N50", date(2026, 12, 9), option=(EXPIRY, self.KEY))
             b = batch("t", "OWNER", "N50", date(2026, 12, 10), option=(EXPIRY, self.KEY))
             c = batch("t", "OWNER", "N50", date(2026, 12, 8), option=(EXPIRY, self.KEY))
         self.assertEqual((len(a[0]), len(b[0]), c[0]), (1, 2, []))
         self.assertEqual(fetch.call_count, 1)
         d0, d1 = fetch.call_args.args[1:3]
-        self.assertEqual((EXPIRY - d0).days, 35)
+        self.assertEqual((EXPIRY - d0).days, auto.WEEKLY_WINDOW)
         self.assertEqual(d1, EXPIRY)
+        with patch.object(auto, "option_identity", return_value={"source_key": self.KEY, "metadata": {"weekly": False}}), \
+                patch.object(upstox, "fetch_option_1m", return_value=(True, rows)) as monthly:
+            other, _ = self.make()
+            other("t", "OWNER", "N50", date(2026, 12, 9), option=(EXPIRY, self.KEY))
+        self.assertEqual((EXPIRY - monthly.call_args.args[1]).days, auto.MONTHLY_WINDOW)
+        with patch.object(auto, "option_identity", return_value={"source_key": self.KEY, "metadata": {"weekly": True}}), \
+                patch.object(upstox, "fetch_option_1m") as never:
+            with self.assertRaises(ValueError):
+                self.make()[0]("t", "OWNER", "N50", date(2026, 11, 1), option=(EXPIRY, self.KEY))
+            never.assert_not_called()
 
     def test_failed_window_is_not_cached_and_other_accounts_or_unverified_are_refused(self):
         batch, _ = self.make()
         with patch.object(upstox, "fetch_option_1m", side_effect=[(False, []), (True, self.candles("2026-12-10"))]) as fetch, \
-                patch.object(auto, "option_identity", return_value={"source_key": self.KEY}):
+                patch.object(auto, "option_identity", return_value={"source_key": self.KEY, "metadata": {"weekly": True}}):
             with self.assertRaises(ValueError):
                 batch("t", "OWNER", "N50", date(2026, 12, 10), option=(EXPIRY, self.KEY))
             rows, _ = batch("t", "OWNER", "N50", date(2026, 12, 10), option=(EXPIRY, self.KEY))

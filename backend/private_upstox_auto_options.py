@@ -261,7 +261,6 @@ class BatchFetch:
     one-day validation, reviewed spans) but fetches each contract's window once
     and serves it day by day. Failed or malformed windows are never cached.
     """
-    WINDOW = 35
     KEEP = 300
 
     def __init__(self, session, subject, discovery, *, origin=OPT_START):
@@ -270,11 +269,13 @@ class BatchFetch:
         self.windows = OrderedDict()
         self.calls = 0
 
-    def _window(self, key, expiry):
+    def _window(self, key, expiry, span):
         if key in self.windows:
             self.windows.move_to_end(key)
             return self.windows[key]
-        first = max(self.origin, expiry - timedelta(days=self.WINDOW))
+        # A contract is only ever selected inside its weekly/monthly horizon
+        # (contract_plan), so a weekly contract needs one provider call.
+        first = max(self.origin, expiry - timedelta(days=span))
         ok, rows = upstox.fetch_option_1m(key, first, expiry, request=self.discovery.query)
         self.calls += 1
         if not ok:
@@ -300,7 +301,10 @@ class BatchFetch:
         if len(matches) != 1:
             raise ValueError("exact expired option identity not found")
         identity = option_identity(code, expiry, key, matches[0])
-        return list(self._window(key, expiry).get(day, [])), identity
+        span = WEEKLY_WINDOW if identity["metadata"]["weekly"] is True else MONTHLY_WINDOW
+        if not 0 <= (expiry - day).days <= span:
+            raise ValueError("option day outside the contract horizon")
+        return list(self._window(key, expiry, span).get(day, [])), identity
 
 
 def run(identity, owner, state, *, guard, today=None, lookback=220, limit=4,
