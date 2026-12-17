@@ -10,6 +10,51 @@ from gb_backend.web.desk.research import INSTRUMENT_ANALYSIS_HTML, SCAN_HTML, SC
 
 
 class QuantLabHomeShellTests(unittest.TestCase):
+    def test_builder_appearance_retains_existing_workspace(self):
+        doc, policy = quant_lab_preview_document()
+        self.assertIn("font-src data:", policy)
+        self.assertIn("background:var(--qt-card-glass);border-color:var(--qt-green-edge)", doc)
+        self.assertIn(':root[data-quant-page="quant-builder"] body.quant-signed-in main::before', doc)
+        self.assertIn("document.documentElement.dataset.quantPage=page", doc)
+        self.assertIn('id="quantTheme"', doc)
+        self.assertEqual(doc.count('id="quantBuilderBacktest"'), 1)
+        self.assertEqual(len(set(x for x in ('GB Display', 'GB Identity', 'GB Body', 'GB Label', 'GB Numeric')
+                                 if f'@font-face{{font-family:"{x}"' in doc)), 5)
+        if not shutil.which("node"):
+            return
+        appearance = doc.split("const quantAppearance=", 1)[1].split("const quantNavigation=", 1)[0]
+        fixture = r"""
+const assert = require('node:assert/strict');
+const values = {theme:'cyan',lang:'bn',density:'compact',colourIntensity:75,existing:'keep'};
+const nodes = new Map(), radios = ['amber','emerald','cyan'].map(value=>({value}));
+const vars = new Map(), events = [];
+const document = {
+ documentElement:{dataset:{},style:{setProperty:(k,v)=>vars.set(k,v)}},
+ dispatchEvent:e=>events.push(e.type)
+};
+const localStorage={getItem:()=>JSON.stringify(values),setItem:(_,v)=>Object.assign(values,JSON.parse(v))};
+const $=id=>{if(!nodes.has(id))nodes.set(id,{options:[{},{}],querySelectorAll:()=>radios});return nodes.get(id);};
+"""
+        check = r"""
+assert.equal(document.documentElement.dataset.theme,'cyan');
+assert.equal(document.documentElement.dataset.density,'compact');
+assert.equal(quantAppearance.lang(),'bn');
+assert.equal($('#quantColourValue').value,'75%');
+$('#quantTheme').onchange({target:{checked:true,value:'emerald'}});
+assert.equal(values.theme,'emerald');
+assert.equal(values.existing,'keep');
+$('#quantColourDensity').value='20';
+$('#quantColourDensity').onchange();
+assert.equal(values.colourIntensity,20);
+assert.equal(vars.get('--qt-fill-mix'),'45.6%');
+assert.deepEqual(events,['gb-appearance-changed','gb-appearance-changed']);
+$('#quantAppearanceReset').onclick();
+assert.equal(values.theme,'amber');
+assert.equal(quantAppearance.lang(),'en');
+"""
+        subprocess.run(["node", "-"], input=fixture+"\nconst quantAppearance="+appearance+check,
+                       text=True, check=True, capture_output=True)
+
     def test_builder_backtest_reads_normal_dates_and_does_not_open_a_form(self):
         doc,_=quant_lab_preview_document()
         self.assertIn('id="quantBuilderBacktest" aria-controls="builderSavedActions">▶ Backtest',doc)
