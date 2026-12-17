@@ -20,28 +20,39 @@ class QuantLabHomeShellTests(unittest.TestCase):
         self.assertTrue('#splash.quant-intro{display:none;animation:none}' in doc)
         self.assertNotIn("finally{$('#splash')?.remove();}",HOME_JS)
 
+    def test_signin_footer_and_explicit_remember_consent(self):
+        doc, _ = quant_lab_preview_document()
+        self.assertTrue('type="checkbox" name="remember_me" value="yes"' in doc)
+        self.assertTrue("body.remember_me=fields.has('remember_me')" in doc)
+        for kind in ("recovery", "about", "privacy", "terms"):
+            self.assertTrue(f'data-quant-auth-info="{kind}" aria-haspopup="dialog"' in doc)
+        self.assertTrue('id="quantAuthInfo" aria-labelledby="quantAuthInfoTitle"' in doc)
+        self.assertTrue('This invite-only browser test does not send password-reset emails.' in doc)
+        self.assertNotIn('/api/auth/reset',doc)
+
     def test_signed_out_header_and_login_have_separate_roles(self):
         doc, _ = quant_lab_preview_document()
         form=doc.split('<section id="auth"',1)[1].split("</section>",1)[0]
-        self.assertTrue('class="quant-auth-art" aria-hidden="true"' in form)
+        self.assertTrue('class="quant-auth-scene" aria-hidden="true"' in form)
         self.assertTrue('class="quant-auth-body"' in form)
         self.assertTrue('id="login"' in form and 'id="deskRegistration"' in form and 'id="signup"' in form)
         self.assertTrue('id="quantAuthNotice" role="status"' in form)
         self.assertTrue('Live order placement is disabled' in form)
         self.assertTrue('main:has(> #auth:not([hidden])) > :is(#t-home,#quantBuildMark)' in doc)
 
-    def test_desktop_auth_splits_editorial_from_sign_in(self):
+    def test_auth_graphic_is_noninteractive_and_responsive(self):
         doc, _ = quant_lab_preview_document()
-        self.assertTrue('#auth .quant-auth-intro {display:none}' in doc)
-        self.assertTrue('grid-template-columns:minmax(0,1.28fr) minmax(320px,420px)' in doc)
-        self.assertTrue('id="quantAuthIntroTitle">Research. Build. Validate.' in doc)
-        self.assertTrue('#auth .quant-auth-art {display:none}' in doc)
+        self.assertTrue('class="quant-auth-spectrum"' in doc)
+        self.assertTrue('position:fixed;inset:0;overflow:hidden;z-index:-1;pointer-events:none' in doc)
+        self.assertTrue('display:grid;place-items:center' in doc)
+        self.assertTrue('padding:clamp(92px,24svh,218px) 0 8px' in doc)
+        self.assertTrue('@media(prefers-reduced-motion:reduce){.quant-auth-scan{animation:none;display:none}}' in doc)
         self.assertEqual(doc.count('id="login"'),1)
 
     def test_approved_brand_assets_are_bound_to_their_own_surfaces(self):
         doc, policy = quant_lab_preview_document()
         for scope,role in (('class="brand quant-wordmark"','bull'),
-                           ('id="auth"','welcome'),('id="t-sai"','robot'),
+                           ('id="t-sai"','robot'),
                            ('id="gbChatHeader"','robot'),('id="quantAboutBrand"','about')):
             fragment=doc.split(scope,1)[1].split("</form>" if role=="welcome" else "</div>" if role in ("bull","robot") else "</details>",1)[0]
             asset=re.search(fr'<img class="quant-brand-{role}"[^>]+src="data:image/webp;base64,([^"]+)"',fragment)
@@ -49,7 +60,6 @@ class QuantLabHomeShellTests(unittest.TestCase):
             data=base64.b64decode(asset.group(1),validate=True)
             self.assertEqual(data[:4],b"RIFF")
             self.assertEqual(data[8:12],b"WEBP")
-        self.assertEqual(doc.count('class="quant-brand-welcome"'),1)
         self.assertEqual(doc.count('class="quant-brand-about"'),1)
         self.assertIn("img-src 'self' data: blob:",policy)
         self.assertIn('id="quantCommandToggle"',doc)
