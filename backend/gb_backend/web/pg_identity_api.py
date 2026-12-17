@@ -54,6 +54,13 @@ def app_factory():
         raise ValueError("The browser test cannot run with Live execution enabled")
     auth=from_vault(Path(os.environ.get("GB_RUNTIME_DIR",DEFAULT_DIR)),int(os.environ.get("GB_PG_PORT","5433")))
     auth.guardian_runtime_dir=Path(os.environ.get("GB_RUNTIME_DIR",DEFAULT_DIR))
+    reviewed_archive=os.environ.get("GB_REVIEWED_BACKTEST_ARTIFACT")
+    reviewed_digest=os.environ.get("GB_REVIEWED_BACKTEST_SHA256")
+    if reviewed_archive or reviewed_digest:
+        if not reviewed_archive or not reviewed_digest:
+            raise ValueError("reviewed Backtest artifact and fingerprint are both required")
+        from gb_backend.database.private_replay_registration import from_pinned_artifact
+        auth.registered_private_backtest=from_pinned_artifact(reviewed_archive,reviewed_digest)
     if quant_mode=="browser_test" and os.environ.get("GB_UPSTOX_CALLBACK_QUERY_LOGGING")=="disabled_verified":
         from gb_backend.brokers.upstox.hosted_oauth import HostedOAuth, OAuthDenied, load_config
         from credential_vault import LocalVault
