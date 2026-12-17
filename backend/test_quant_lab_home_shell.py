@@ -11,6 +11,15 @@ from gb_backend.web.desk.research import INSTRUMENT_ANALYSIS_HTML, SCAN_HTML, SC
 
 
 class QuantLabHomeShellTests(unittest.TestCase):
+    def test_intro_writes_advice_without_blocking_startup(self):
+        doc, _ = quant_lab_preview_document()
+        self.assertTrue('<div id="splash" class="quant-intro"><i aria-hidden="true"></i>' in doc)
+        self.assertTrue('<p class="quant-intro-advice" lang="bn">আগে যাচাই, তারপর ট্রেড।</p>' in doc)
+        self.assertTrue('from{clip-path:inset(0 100% 0 0)}to{clip-path:inset(0 0 0 0)}' in doc)
+        self.assertTrue('pointer-events:none;animation:quant-intro-exit' in doc)
+        self.assertTrue('quant-intro-hide .6s step-end' in doc)
+        self.assertNotIn("finally{$('#splash')?.remove();}",HOME_JS)
+
     def test_approved_brand_assets_are_bound_to_their_own_surfaces(self):
         doc, policy = quant_lab_preview_document()
         for scope,role in (('class="brand quant-wordmark"','bull'),

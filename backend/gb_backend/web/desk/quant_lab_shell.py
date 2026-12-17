@@ -203,7 +203,7 @@ async function bootQuantHome(expected=null){
   if(generation!==gbHomeGeneration)return;
   root.replaceChildren(ptitle('Dashboard','VPS-এর সেভ করা ডেটা পাওয়া যায়নি।'));
   if(status)status.textContent='Stored inputs unavailable';
- }finally{$('#splash')?.remove();}
+ }
 }
 """
 
@@ -2871,6 +2871,21 @@ header.top.quant-command-header #quantGlobalSearch[data-command-open] #gs {
 
 
 BRAND_CSS = """
+/* Paint-only introduction; the normal startup request proceeds in parallel. */
+#splash.quant-intro{flex-direction:column;gap:12px;padding:20px;box-sizing:border-box;
+ pointer-events:none;animation:quant-intro-exit 1.3s linear both;transition:none}
+#splash.quant-intro i{width:min(54vw,232px);flex:none;animation:none;
+ filter:drop-shadow(0 0 14px #24df6148)}
+#splash .quant-intro-advice{margin:0;color:#ebfff2;font:700 clamp(1rem,4.8vw,1.35rem)/1.6 var(--qt-font-body,system-ui);
+ text-align:center;animation:quant-intro-write .62s .12s ease-out both}
+@keyframes quant-intro-write {from{clip-path:inset(0 100% 0 0)}to{clip-path:inset(0 0 0 0)}}
+@keyframes quant-intro-exit {0%,82%{opacity:1;visibility:visible}100%{opacity:0;visibility:hidden}}
+@keyframes quant-intro-hide {to{visibility:hidden}}
+@media(prefers-reduced-motion:reduce){
+ #splash.quant-intro{animation:quant-intro-hide .6s step-end both}
+ #splash .quant-intro-advice{animation:none}
+}
+
 header.top .quant-wordmark .logo{overflow:hidden}
 .quant-brand-bull{display:block;width:100%;height:100%;object-fit:cover}
 #auth .quant-brand-welcome{display:block;width:100%;height:auto;max-width:520px;
@@ -2904,6 +2919,12 @@ def quant_lab_preview_document():
     template=(_ROOT/"index.html").read_text(encoding="utf-8")
     if template.count("@@CSS@@")!=1 or template.count("@@JS@@")!=1:
         raise RuntimeError("Original Quant Lab shell markers changed")
+    splash='<div id="splash"><i></i></div>'
+    if template.count(splash)!=1:
+        raise RuntimeError("Original Quant Lab splash marker changed")
+    template=template.replace(splash,
+        '<div id="splash" class="quant-intro"><i aria-hidden="true"></i>'
+        '<p class="quant-intro-advice" lang="bn">আগে যাচাই, তারপর ট্রেড।</p></div>',1)
     assets="".join(
         f":root{{--img-{p.stem}:url(data:image/webp;base64,{base64.b64encode(p.read_bytes()).decode()})}}\n"
         for p in sorted((_ROOT/"assets").glob("*.webp"))
