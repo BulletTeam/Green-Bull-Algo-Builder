@@ -2180,7 +2180,10 @@ function showQuantPage(page,loadLibrary=false,enteredWithRevision=false){
  quantLibrary.show(page);if(!enteredWithRevision||page!=='paper')quantPaper.show(page);quantAccount.show(page);quantPortfolio.show(page);quantPortfolioAnalytics.show(page);quantMarket.show(page);quantData.show(page);quantAlerts.show(page);quantPopup.render();
  const preview=$('#quantPopupEvidence');preview.replaceChildren();preview.hidden=true;
  quantNavigation.show(page);
- if(changed)window.scrollTo({top:0,behavior:'instant'});
+ if(changed){
+  $('main').scrollTo({top:0,behavior:'instant'});
+  window.scrollTo({top:0,behavior:'instant'});
+ }
  if(page==='scan'&&loadLibrary)quantResearch.refresh();
 }
 const quantSymbolPattern=/^[A-Z0-9][A-Z0-9&._-]{0,39}$/;
@@ -2684,7 +2687,18 @@ body.quant-signed-in main>section[id^="t-"]:not([hidden]) {animation:none;transf
 body.quant-signed-in header.top {
  backdrop-filter:none;-webkit-backdrop-filter:none;background:var(--qt-surface)
 }
+/* A touch swipe must scroll the workspace, not the browser document.
+   Keep the header, rail and bottom actions outside that scrolling layer. */
 @media (pointer:coarse) {
+ html:has(body.quant-signed-in) {overflow:hidden}
+ body.quant-signed-in {
+  position:fixed;inset:0;display:grid;grid-template-rows:auto minmax(0,1fr);overflow:hidden
+ }
+ body.quant-signed-in > header.top {grid-row:1;min-width:0}
+ body.quant-signed-in > main {
+  grid-row:2;min-height:0;max-width:none;overflow:auto;overscroll-behavior-y:contain;
+  scroll-padding-bottom:calc(72px + env(safe-area-inset-bottom))
+ }
  body.quant-signed-in :is(main,header.top,#side) .btn:active {transform:none}
  body.quant-signed-in main :is(.card,.st,.kpi,.icard) {transition:none}
 }

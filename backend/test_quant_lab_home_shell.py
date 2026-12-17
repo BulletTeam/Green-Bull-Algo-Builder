@@ -27,6 +27,13 @@ class QuantLabHomeShellTests(unittest.TestCase):
         self.assertIn("img-src 'self' data: blob:",policy)
         self.assertIn('id="quantCommandToggle"',doc)
 
+    def test_touch_scroll_is_owned_by_the_workspace_not_the_document(self):
+        doc, _ = quant_lab_preview_document()
+        self.assertTrue("@media (pointer:coarse) {\n html:has(body.quant-signed-in) {overflow:hidden}" in doc)
+        self.assertTrue("grid-row:2;min-height:0;max-width:none;overflow:auto;overscroll-behavior-y:contain" in doc)
+        self.assertTrue("$('main').scrollTo({top:0,behavior:'instant'})" in doc)
+        self.assertTrue("window.scrollTo({top:0,behavior:'instant'})" in doc)
+
     def test_work_modes_keep_search_and_navigation_available(self):
         doc, _ = quant_lab_preview_document()
         self.assertIn('<select id="quantWorkMode" aria-describedby="quantWorkModeHint">',doc)
