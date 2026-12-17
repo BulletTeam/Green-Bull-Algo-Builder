@@ -1491,7 +1491,7 @@ const quantNavigation=(()=>{
  };
  const nav=$('#quantNav'),side=$('#side'),bar=$('#gbQuickBar'),tabs=$('#gbQuickTabs'),menu=$('#menubtn'),profile=$('#quantHeaderProfile');
  const desktop=window.matchMedia('(min-width:900px)');
- let enabled=false,active=null;
+ let enabled=false,active=null,desktopNames=false,mobileMenu=false;
  const icon=name=>h('span',{class:'quant-nav-icon',html:ic(name),'aria-hidden':'true'});
  for(const [page,[id,label,nameIcon]] of Object.entries(quantPages)){
   const button=$('#quantNav'+id);if(button){
@@ -1500,20 +1500,31 @@ const quantNavigation=(()=>{
  }
  const expanded=()=>side.hasAttribute('data-expanded');
  const toggleNames={
-  en:['Show menu names','Hide menu names'],
-  bn:['মেনুর নাম দেখাও','মেনুর নাম লুকাও'],
-  hi:['मेनू के नाम दिखाएँ','मेनू के नाम छिपाएँ']
+  en:['Show menu names','Hide menu names','Open menu','Close menu'],
+  bn:['মেনুর নাম দেখাও','মেনুর নাম লুকাও','মেনু খোলো','মেনু বন্ধ করো'],
+  hi:['मेनू के नाम दिखाएँ','मेनू के नाम छिपाएँ','मेनू खोलें','मेनू बंद करें']
  };
  function nameToggle(){
-  const message=(toggleNames[quantAppearance.lang()]||toggleNames.en)[Number(expanded())];
+  const index=(desktop.matches?0:2)+Number(expanded());
+  const message=(toggleNames[quantAppearance.lang()]||toggleNames.en)[index];
   menu.title=message;menu.setAttribute('aria-label',message);
  }
- function showNames(value){
-  const on=enabled&&value;
+ function syncExpanded(){
+  const on=enabled&&(desktop.matches?desktopNames:mobileMenu);
   side.toggleAttribute('data-expanded',on);
   menu.setAttribute('aria-expanded',String(on));
   nameToggle();
  }
+ function showNames(value){
+  if(desktop.matches)desktopNames=enabled&&value;
+  else mobileMenu=enabled&&value;
+  syncExpanded();
+ }
+ desktop.addEventListener('change',()=>{
+  mobileMenu=false;
+  if(!desktop.matches&&side.contains(document.activeElement))menu.focus({preventScroll:true});
+  syncExpanded();
+ });
  menu.replaceChildren(icon('menu'));
  profile.replaceChildren(icon('user'),h('span',{},'Profile'));
  profile.onclick=()=>go('profile');
@@ -1540,7 +1551,10 @@ const quantNavigation=(()=>{
  }).observe(topHeader);
  function go(page){
   if(!enabled||!Object.hasOwn(quantPages,page)||(page==='stock'&&!quantSelectedInstrument))return;
-  if(!desktop.matches)showNames(false);
+  if(!desktop.matches){
+   if(side.contains(document.activeElement))menu.focus({preventScroll:true});
+   showNames(false);
+  }
   if(page==='mchart')openQuantChart();
   else if(page==='scan')showQuantPage(page,gbQuantPage!=='scan');
   else if(page==='stock')openQuantInstrument(quantSelectedInstrument);
@@ -1581,7 +1595,8 @@ const quantNavigation=(()=>{
   enabled=value;
   document.body.classList.toggle('quant-signed-in',value);
   side.hidden=nav.hidden=bar.hidden=menu.hidden=profile.hidden=!value;
-  if(!value){active=null;showNames(false);tabs.replaceChildren();$('#gbQuickContext').textContent='';}
+  if(!value){active=null;desktopNames=mobileMenu=false;tabs.replaceChildren();$('#gbQuickContext').textContent='';}
+  syncExpanded();
   quantSearch.enable(value);
  }
  document.addEventListener('gb-appearance-changed',()=>show(gbQuantPage));
@@ -2598,6 +2613,9 @@ header.top .quant-wordmark h1 span {color:var(--qt-focus)}
 header.top .quant-wordmark .sub1 {font-size:9px;line-height:1.2;margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 @media(max-width:899px){
  header.top #quantHeaderProfile:not([hidden]) {order:0;margin-inline-start:auto}
+ body.quant-signed-in #side:not([data-expanded]) {display:none}
+ body.quant-signed-in main {margin-inline-start:0}
+ body.quant-signed-in #t-quant-builder .quant-builder-runbar {inset-inline-start:8px}
 }
 @media(max-width:390px){
  header.top #quantHeaderProfile:not([hidden]) {padding-inline:.45rem}

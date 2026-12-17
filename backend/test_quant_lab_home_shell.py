@@ -10,6 +10,15 @@ from gb_backend.web.desk.research import INSTRUMENT_ANALYSIS_HTML, SCAN_HTML, SC
 
 
 class QuantLabHomeShellTests(unittest.TestCase):
+    def test_mobile_drawer_does_not_reserve_sidebar_width(self):
+        doc, _ = quant_lab_preview_document()
+        self.assertIn("body.quant-signed-in #side:not([data-expanded]) {display:none}", doc)
+        self.assertIn("body.quant-signed-in main {margin-inline-start:0}", doc)
+        self.assertIn("#t-quant-builder .quant-builder-runbar {inset-inline-start:8px}", doc)
+        self.assertIn("const on=enabled&&(desktop.matches?desktopNames:mobileMenu)", doc)
+        self.assertIn("aria-controls=\"side\" aria-expanded=\"false\"", doc)
+        self.assertIn("aria-label=\"Profile\" aria-controls=\"t-profile\"", doc)
+
     def test_header_profile_and_account_rail_footer(self):
         doc, _ = quant_lab_preview_document()
         header = doc.split('<header class="top">',1)[1].split('</header>',1)[0]

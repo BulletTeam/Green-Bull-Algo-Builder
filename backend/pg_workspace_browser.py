@@ -37,7 +37,9 @@ def _notification_preferences(page):
 
 
 def _open_quant_page(page,nav_id):
-    """Navigate through the keyboard-accessible icon rail at any width."""
+    """Use the desktop rail, or reveal the on-demand navigation on mobile."""
+    if not page.locator("#side").is_visible():
+        page.locator("#menubtn").click()
     page.locator("#quantNav"+nav_id).click()
 
 
@@ -125,8 +127,9 @@ def _quant_scanner(browser, origin, alice, bob):
             op.goto(url)
             expect(op.locator("#t-home")).to_contain_text("ওয়াচলিস্ট")
             expect(op.locator("#menubtn")).to_be_visible()
-            expect(op.locator("#quantNav")).to_be_visible()
+            expect(op.locator("#side")).to_be_hidden()
             expect(op.locator("#bnav")).to_have_count(0)
+            expect(op.locator("main")).to_have_css("margin-inline-start","0px")
             expect(op.locator("#gbQuickTabs > button")).to_have_count(5)
             menu=op.locator("#menubtn")
             home=op.locator("#quantNavHome")
@@ -145,6 +148,7 @@ def _quant_scanner(browser, origin, alice, bob):
             expect(menu).to_have_attribute("aria-expanded","false")
             expect(menu).to_be_focused()
             _open_quant_page(op,"Results")
+            expect(op.locator("#side")).to_be_hidden()
             expect(menu).to_have_attribute("aria-expanded","false")
             expect(op.locator("#t-res")).to_be_visible()
             expect(op.locator("#gbQuickContext")).to_have_text("Backtest Results")
@@ -233,7 +237,7 @@ def _quant_scanner(browser, origin, alice, bob):
         expect(p.locator("#quantNavHome span").last).to_be_hidden()
         p.set_viewport_size(original_viewport)
         expect(p.locator("#menubtn")).to_be_visible()
-        expect(p.locator("#quantNav")).to_be_visible()
+        expect(p.locator("#side")).to_be_hidden()
         market_path=origin+"/api/workspace/quant-lab/market-intelligence"
         with p.expect_response(lambda r:r.url==market_path) as viewed_market:
             _open_quant_page(p,"Market")
