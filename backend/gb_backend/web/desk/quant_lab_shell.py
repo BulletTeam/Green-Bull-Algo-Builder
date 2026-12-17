@@ -2478,6 +2478,30 @@ $('#quantFundOpen').onclick=()=>{
  if(!quantValidInstrument(item)||item.exchange==='INDEX')return;
  showQuantPage('fund');quantResearch.fundamentals(item);
 };
+// Keep expensive ambient paint out of the scroll/viewport resize interval.
+(function bindQuantBackdropMotion(){
+ const stage=$('#quantLabBackdrop');
+ let idle=0,inTransition=false;
+ function resume(){
+  idle=0;inTransition=false;
+  if(!document.hidden)delete stage.dataset.motionPaused;
+ }
+ function quiet(){
+  if(!inTransition){stage.dataset.motionPaused='true';inTransition=true;}
+  clearTimeout(idle);idle=setTimeout(resume,260);
+ }
+ const passive={passive:true};
+ $('main').addEventListener('scroll',quiet,passive);
+ $('main').addEventListener('touchmove',quiet,passive);
+ window.addEventListener('scroll',quiet,passive);
+ window.addEventListener('resize',quiet,passive);
+ window.visualViewport?.addEventListener('resize',quiet,passive);
+ document.addEventListener('visibilitychange',()=>{
+  if(document.hidden){
+   clearTimeout(idle);stage.dataset.motionPaused='true';inTransition=true;
+  }else quiet();
+ });
+})();
 let authAttempt=0,authBusy=false,mustSignIn=false,logoutUnconfirmed=false;
 function quantAuthView(){
  return new URLSearchParams(location.search).get('access')==='signup'?'signup':'login';
@@ -2968,7 +2992,7 @@ main:has(> #auth:not([hidden])) > :is(#t-home,#quantBuildMark) {display:none}
 body.quant-auth-visible {isolation:isolate;background:#050a10}
 body:not(.quant-signed-in) main:has(> #auth:not([hidden])) {
  position:relative;isolation:isolate;box-sizing:border-box;max-width:none;
- padding:0 clamp(16px,4vw,68px) calc(18px + env(safe-area-inset-bottom))
+ padding:0 clamp(18px,5vw,76px) calc(14px + env(safe-area-inset-bottom))
 }
 body:not(.quant-signed-in) main:has(> #auth:not([hidden]))::before {display:none}
 #auth:not([hidden]) {
@@ -2978,11 +3002,24 @@ body:not(.quant-signed-in) main:has(> #auth:not([hidden]))::before {display:none
 }
 #auth:not([hidden])::before,#auth:not([hidden])::after {display:none}
 .quant-auth-layout {flex:1;display:grid;justify-items:center;align-content:start;
- box-sizing:border-box;padding:clamp(38px,9svh,88px) 0 36px}
-#auth .quant-auth-body {position:relative;box-sizing:border-box;width:min(100%,460px);min-width:0;
- padding:clamp(20px,3vw,34px);border:1px solid #8fd2b68c;border-radius:20px;
- background:color-mix(in srgb,#101821 88%,transparent);
- box-shadow:0 24px 72px #000b,inset 0 1px 0 #d3f8f414}
+ box-sizing:border-box;padding:clamp(38px,9svh,85px) 0 32px}
+#auth .quant-auth-body {position:relative;box-sizing:border-box;width:min(100%,440px);min-width:0;
+ padding:clamp(21px,3vw,36px);border:1px solid #78a99270;border-radius:18px;
+ background:color-mix(in srgb,#0b151b 92%,transparent);
+ box-shadow:0 20px 64px #000a,inset 0 1px 0 #e4fff812}
+#auth .quant-auth-lock {
+ display:inline-grid;place-items:center;width:30px;height:30px;margin-inline-end:8px;
+ background:#173029;border:1px solid #7cdcab36;border-radius:8px;color:#8ae2b3
+}
+#auth .quant-auth-lock svg {width:15px;height:15px}
+#auth .quant-auth-kicker {display:flex;align-items:center}
+#auth form > button[type=submit] {font-size:.97rem;min-height:47px;font-weight:760;box-shadow:none}
+#auth form > button[type=submit]:hover {filter:brightness(1.08)}
+#auth .quant-auth-alternate a {text-decoration:none}
+#auth .quant-auth-alternate a:hover {text-decoration:underline}
+@media(min-width:1050px) and (pointer:fine) and (orientation:landscape){
+ .quant-auth-layout {justify-items:start;padding-inline-start:clamp(36px,9vw,150px)}
+}
 #auth .quant-auth-body [hidden]{display:none!important}
 #auth .quant-auth-kicker {margin:0 0 7px;color:var(--qt-brand);font-size:.69rem;font-weight:750;letter-spacing:.13em;text-transform:uppercase}
 #auth .quant-auth-caption {margin:6px 0 18px;color:var(--qt-dim);font-size:.87rem;line-height:1.45}
@@ -3019,14 +3056,14 @@ body:not(.quant-signed-in) main:has(> #auth:not([hidden]))::before {display:none
 #quantAuthInfo [hidden] {display:none}
 
 @media(max-width:799px) {
- .quant-auth-layout {padding:27px 0 24px}
+ .quant-auth-layout {padding:24px 0 22px}
  #auth .quant-auth-body {padding:21px}
  #auth .quant-auth-footer {grid-template-columns:minmax(0,1fr)}
  #auth .quant-auth-disclosure {grid-row:2;padding-bottom:10px}
 }
 @media(pointer:coarse) and (orientation:portrait) and (min-width:800px) {
  .quant-auth-layout {padding-top:clamp(40px,6svh,68px)}
- #auth .quant-auth-body {width:min(100%,560px);padding:36px}
+ #auth .quant-auth-body {width:min(100%,510px);padding:32px}
  #auth :is(.quant-auth-options,.quant-auth-footer) button:not(.quant-auth-close),
  #auth .quant-auth-alternate,#auth .quant-auth-caption {font-size:.94rem}
 }
@@ -3259,17 +3296,23 @@ header.top .sub1{display:block;font-size:10px;letter-spacing:0}
     template=template.replace('id="gsr" hidden','id="gsr" class="quant-suggest" hidden',1)
     login_form=DESK_AUTH_HTML.split('<form id="login">',1)[1].split('</form>',1)[0]
     signup_form=DESK_AUTH_HTML.split('<form id="signup">',1)[1].split('</form>',1)[0]
+    access_mark=(
+        '<span class="quant-auth-lock" aria-hidden="true"><svg viewBox="0 0 24 24" '
+        'fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">'
+        '<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/>'
+        '</svg></span>'
+    )
     auth=(
         '<section id="auth" class="card" hidden aria-labelledby="deskSignInTitle">'
         '<div class="quant-auth-layout">'
         '<div class="quant-auth-body">'
-        '<div id="quantLoginScreen"><p class="quant-auth-kicker">Private workspace</p>'
+        '<div id="quantLoginScreen"><p class="quant-auth-kicker">'+access_mark+'Private workspace</p>'
         '<h2 id="deskSignInTitle" tabindex="-1">Sign in</h2>'
-        '<p class="quant-auth-caption">Continue to your research workspace.</p>'
+        '<p class="quant-auth-caption">Market research, strategy building and backtesting.</p>'
         '<form id="login">'+login_form+'</form>'
         '<div class="quant-auth-alternate"><span>Have an invitation?</span>'
         '<a href="/quant-lab?access=signup" data-auth-view="signup">Create an account <span aria-hidden="true"> →</span></a></div></div>'
-        '<div id="quantSignupScreen" hidden><p class="quant-auth-kicker">Invitation access</p>'
+        '<div id="quantSignupScreen" hidden><p class="quant-auth-kicker">'+access_mark+'Invitation access</p>'
         '<h2 id="deskSignUpTitle" tabindex="-1">Create your account</h2>'
         '<p class="quant-auth-caption">Use the invitation code provided by your Green Bull administrator.</p>'
         '<form id="signup">'+signup_form+'</form>'

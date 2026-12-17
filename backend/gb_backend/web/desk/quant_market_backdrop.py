@@ -12,13 +12,21 @@ body.quant-auth-visible > #quantLabBackdrop {
  transform:translateZ(0);background:#060d17 var(--qt-studio-photo) center / cover no-repeat;
  --gb-wall-crop:54%;--gb-wall-mobile:53%;--gb-wall-phase:-2.2s
 }
-body.quant-auth-visible > #quantLabBackdrop .gb-market-wall {opacity:.88}
+body.quant-auth-visible > #quantLabBackdrop .gb-market-wall {opacity:.78}
+body.quant-auth-visible > #quantLabBackdrop :is(.wall-panel-1,.wall-panel-2,.wall-panel-3){opacity:.24}
+body.quant-auth-visible > #quantLabBackdrop .wall-panel-4{transform:translate(514px,210px) rotate(-4deg) scale(1.10)}
+body.quant-auth-visible > #quantLabBackdrop .wall-panel-2{transform:translate(-136px,130px) rotate(-7deg) scale(.73)}
+
 body.quant-auth-visible > #quantLabBackdrop::after {
- background:radial-gradient(ellipse at 50% 36%,#04091030 0%,#04090f18 52%,#03070ccd 100%),
-            linear-gradient(0deg,#03070de0,transparent 37%,#04090f44)
+ background:linear-gradient(90deg,#04090fc2,#050d1550 40%,#04090f00 72%,#04090f60),
+            linear-gradient(0deg,#03070de0,transparent 34%,#04090f33)
 }
 @media(max-width:700px) {
- body.quant-auth-visible > #quantLabBackdrop .gb-market-wall {opacity:.75;width:940px;left:53%}
+ body.quant-auth-visible > #quantLabBackdrop .gb-market-wall {opacity:.64;width:940px;left:62%}
+ body.quant-auth-visible > #quantLabBackdrop .wall-panel-4{transform:translate(312px,204px) rotate(-3deg) scale(1.10)}
+ body.quant-auth-visible > #quantLabBackdrop::after{
+  background:linear-gradient(0deg,#03070dd4,transparent 48%,#04090f24)
+ }
 }
 #quantLabBackdrop .gb-market-wall {
  position:absolute;top:0;left:var(--gb-wall-crop,50%);width:max(125%,1080px);height:100%;
@@ -44,6 +52,11 @@ body.quant-auth-visible > #quantLabBackdrop::after {
  #quantLabBackdrop .gb-market-wall {width:940px;opacity:.49;left:var(--gb-wall-mobile,51%)}
  #quantLabBackdrop::after {background:linear-gradient(90deg,#04090d77,#050c1233,#050a1059),
                                       linear-gradient(0deg,#03070986,transparent 40%)}
+}
+/* Pause ambient movement during a drag/fling/toolbar resize. No geometry changes. */
+#quantLabBackdrop[data-motion-paused] :is(.wall-belt,.wall-pulse){animation-play-state:paused}
+@media(max-width:700px){
+ #quantLabBackdrop :is(.wall-panel-1,.wall-panel-2) :is(.wall-belt,.wall-pulse){animation:none}
 }
 @media(prefers-reduced-motion:reduce) {
  .gb-market-wall :is(.wall-belt,.wall-pulse) {animation:none}

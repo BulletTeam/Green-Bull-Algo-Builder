@@ -71,6 +71,15 @@ class QuantLabHomeShellTests(unittest.TestCase):
         self.assertTrue('Live order placement disabled' in form)
         self.assertTrue('main:has(> #auth:not([hidden])) > :is(#t-home,#quantBuildMark)' in doc)
 
+    def test_scroll_pauses_the_backdrop_without_moving_the_stage(self):
+        doc, _ = quant_lab_preview_document()
+        self.assertIn("addEventListener('touchmove',quiet,passive)",doc)
+        self.assertIn("window.visualViewport?.addEventListener('resize',quiet,passive)",doc)
+        self.assertIn("idle=setTimeout(resume,260)",doc)
+        self.assertIn("delete stage.dataset.motionPaused",doc)
+        self.assertIn("#quantLabBackdrop[data-motion-paused] :is(.wall-belt,.wall-pulse){animation-play-state:paused}",doc)
+        self.assertIn('class="quant-auth-lock" aria-hidden="true"',doc)
+
     def test_auth_uses_only_fixed_art_behind_a_floating_card(self):
         doc, _ = quant_lab_preview_document()
         self.assertNotIn('class="quant-auth-plot"', doc)
@@ -78,7 +87,7 @@ class QuantLabHomeShellTests(unittest.TestCase):
         self.assertIn('position:fixed;inset:0 0 auto;width:auto;height:100vh;height:100lvh;', doc)
         self.assertIn('z-index:-1;pointer-events:none;overflow:hidden;contain:strict', doc)
         self.assertIn('justify-items:center;align-content:start', doc)
-        self.assertIn('color-mix(in srgb,#101821 88%,transparent)', doc)
+        self.assertIn('color-mix(in srgb,#0b151b 92%,transparent)', doc)
         self.assertIn('@media(pointer:coarse) and (orientation:portrait) and (min-width:800px)', doc)
         self.assertIn('class="quant-auth-footer"',doc)
         self.assertEqual(doc.count('id="login"'),1)
