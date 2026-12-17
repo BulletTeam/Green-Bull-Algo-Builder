@@ -10,6 +10,23 @@ from gb_backend.web.desk.research import INSTRUMENT_ANALYSIS_HTML, SCAN_HTML, SC
 
 
 class QuantLabHomeShellTests(unittest.TestCase):
+    def test_header_profile_and_account_rail_footer(self):
+        doc, _ = quant_lab_preview_document()
+        header = doc.split('<header class="top">',1)[1].split('</header>',1)[0]
+        self.assertIn('id="quantHeaderProfile"',header)
+        self.assertIn('aria-controls="t-profile"',header)
+        self.assertIn('class="brand quant-wordmark"',header)
+        self.assertNotIn('id="quantSignOut"',header)
+        profile = doc.split('<section id="t-profile"',1)[1].split('<section id="t-settings"',1)[0]
+        self.assertEqual(profile.count('id="quantSignOut"'),1)
+        nav = doc.split('<nav id="quantNav"',1)[1].split('</nav>',1)[0]
+        primary, personal = nav.split('class="quant-nav-personal"',1)
+        self.assertNotIn('id="quantNavSettings"',primary)
+        for key in ('Alerts','Data','Profile','Settings'):
+            self.assertIn(f'id="quantNav{key}"',personal)
+        self.assertIn("id:'quantRetrySignOut'",doc)
+        self.assertIn("profile.onclick=()=>go('profile')",doc)
+
     def test_studio_wallpaper_stays_fixed_and_page_does_not_animate_controls(self):
         from gb_backend.web.desk.quant_terminal_theme import _studio_photo
         doc, _ = quant_lab_preview_document()
@@ -171,7 +188,7 @@ function receipt(i){
         self.assertNotIn('id="drawer"',doc)
         self.assertNotIn('id="bnav"',doc)
         self.assertIn('aria-controls="side" aria-expanded="false" hidden',doc)
-        self.assertIn("side.hidden=nav.hidden=bar.hidden=menu.hidden=!value",doc)
+        self.assertIn("side.hidden=nav.hidden=bar.hidden=menu.hidden=profile.hidden=!value",doc)
         self.assertIn("#side:not([data-expanded]) #quantNav :is(.ngrp,.ni>span:last-child) {display:none}",doc)
         self.assertIn("menu.onclick=()=>showNames(!expanded())",doc)
         self.assertIn("button.setAttribute('aria-label',label)",doc)

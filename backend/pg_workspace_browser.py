@@ -78,8 +78,13 @@ def _quant_scanner(browser, origin, alice, bob):
         expect(p.locator("#dinfo")).to_contain_text("alice")
         _open_quant_page(p,"Scan")
         expect(p.locator("#t-scan")).to_be_visible()
+        expect(p.locator("header.top #quantSignOut")).to_have_count(0)
+        expect(p.locator("#quantSignOut")).to_be_hidden()
+        p.locator("#quantHeaderProfile").click()
+        expect(p.locator("#t-profile")).to_be_visible()
+        expect(p.locator("#quantHeaderProfile")).to_have_attribute("aria-current","page")
         with p.expect_response(lambda r:r.url==origin+"/api/auth/logout") as signed_out:
-            p.locator("#quantSignOut").click()
+            p.locator("#t-profile #quantSignOut").click()
         assert signed_out.value.ok,signed_out.value.status
         assert anonymous.request.get(origin+path+"/library").status==401
         expect(p.locator("#auth")).to_be_visible()
