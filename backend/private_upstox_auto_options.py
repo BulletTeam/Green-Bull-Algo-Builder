@@ -105,6 +105,9 @@ def spot_range(identity, owner, account, code, day, eq, today):
                 WHERE instrument=:code AND source=:source AND minute>=:lo AND minute<:hi
                 ORDER BY minute LIMIT 1441"""),
                 dict(code=code, source=source, lo=lo, hi=hi)).all()
+            # Closing-auction prints outside the reviewed spans stay stored but
+            # never shape the strike band.
+            rows = [r for r in rows if r[0] in expected]
             if len(rows) == len(expected) and {r[0] for r in rows} == expected:
                 low, high = min(r[1] for r in rows), max(r[2] for r in rows)
                 if 0 < low <= high:
