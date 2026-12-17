@@ -173,7 +173,7 @@ def request_scope(body,*,today=None):
     return dict(body),first,last
 
 
-def _spot_rows(c,scope,first,last,*,reviewed_days=None):
+def _spot_rows(c,scope,first,last,*,reviewed_days=None,excluded=None):
     lo,hi=wall_bounds(first,last)
     days=None
     day_clause=""
@@ -185,11 +185,21 @@ def _spot_rows(c,scope,first,last,*,reviewed_days=None):
         if not days:return []
         day_clause=" AND minute / 1440=ANY(CAST(:reviewed_day_numbers AS integer[]))"
         day_params["reviewed_day_numbers"]=sorted(days)
+    # Only an automatic backtest with exact reviewed days projects the continuous
+    # session (as the option reader does). Closing-auction prints stay stored,
+    # are never used and are counted. Raw/manual reads below remain strict.
+    window_clause=" AND minute%1440>=555 AND minute%1440<930" if days is not None else ""
     cap=((last-first).days+1 if days is None else len(days))*375
     rows=q(c,f"""SELECT minute,open,high,low,close,volume
         FROM gb_market.index_minute_bars WHERE instrument=:instrument AND source=:source
-        AND minute>=:lo AND minute<:hi{day_clause} ORDER BY minute LIMIT :cap""",
+        AND minute>=:lo AND minute<:hi{day_clause}{window_clause} ORDER BY minute LIMIT :cap""",
         instrument=scope["instrument"],source=scope["spot_source"],lo=lo,hi=hi,**day_params,cap=cap+1).mappings().all()
+    if days is not None and excluded is not None:
+        for r in q(c,f"""SELECT minute/1440 AS day_number,count(*) AS n FROM gb_market.index_minute_bars
+            WHERE instrument=:instrument AND source=:source AND minute>=:lo AND minute<:hi{day_clause}
+            AND NOT (minute%1440>=555 AND minute%1440<930) GROUP BY 1 ORDER BY 1""",
+            instrument=scope["instrument"],source=scope["spot_source"],lo=lo,hi=hi,**day_params).mappings().all():
+            excluded[(EPOCH+timedelta(days=r["day_number"])).isoformat()]=r["n"]
     if len(rows)>cap or any(not 555<=r["minute"]%1440<930
                            or days is not None and r["minute"]//1440 not in days for r in rows):
         raise ValueError("historical window includes unsupported non-nominal session minutes")
@@ -364,8 +374,11 @@ def _automatic_history(pool,body,first,last,today,*,private_archive=None,snapsho
                 calendar_evidence=witness,reviewed_spot_minutes=len(expected),gaps=[])
         # Stable tie break prefers the canonical Upstox acquisition evidence.
         # A partial provider never fills holes in another provider's history.
+        spot_excluded={}
         for source in ((pinned_spot_source,) if pinned_spot_source else (UPSTOX_SOURCE,SOURCE)):
-            try:rows=_spot_rows(c,dict(scope,spot_source=source),first,last,reviewed_days=expected_days)
+            source_excluded={}
+            try:rows=_spot_rows(c,dict(scope,spot_source=source),first,last,reviewed_days=expected_days,
+                                excluded=source_excluded)
             except ValueError:
                 candidates[source]=dict(rows=[],seen=set(),invalid=True)
                 continue
@@ -373,7 +386,7 @@ def _automatic_history(pool,body,first,last,today,*,private_archive=None,snapsho
             seen={r["minute"] for r in selected}
             candidates[source]=dict(rows=selected,seen=seen,invalid=False)
             if expected==seen:
-                scope["spot_source"]=source;spot=selected;break
+                scope["spot_source"]=source;spot=selected;spot_excluded=source_excluded;break
         else:
             best=max(candidates,key=lambda key:len(candidates[key]["seen"]))
             missing=expected-candidates[best]["seen"]
@@ -397,7 +410,8 @@ def _automatic_history(pool,body,first,last,today,*,private_archive=None,snapsho
     return _dataset_receipt(scope,spot,contracts,options,calendar_verified=True,
         source_policy="one_complete_spot_archive",reviewed_open_dates=sorted(day.isoformat() for day in expected_days),
         calendar_evidence=witness,reviewed_spot_minutes=len(expected),
-        excluded_outside_reviewed_session=excluded,gaps=[])
+        excluded_outside_reviewed_session=excluded,
+        **({"excluded_spot_outside_reviewed_session":spot_excluded} if spot_excluded else {}),gaps=[])
 
 
 def saved_backtest_availability(pool,saved,*,today=None,archive_end=None,private_archive=None):

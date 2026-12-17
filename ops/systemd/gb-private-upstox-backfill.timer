@@ -1,0 +1,12 @@
+[Unit]
+Description=Run the Green Bull private Upstox expired-option catch-up automatically
+
+[Timer]
+OnBootSec=5min
+OnCalendar=*-*-* *:15,45:00
+Persistent=true
+AccuracySec=30s
+Unit=gb-private-upstox-backfill.service
+
+[Install]
+WantedBy=timers.target

@@ -28,8 +28,15 @@ class AutoSpotTests(TestCase):
             c.execute.return_value.scalars.return_value.all.return_value=[lo+555,lo+556]
             self.assertEqual(auto._read_market(reader,"BN",DAY,NOW),("shared_complete",GRID))
             self.assertEqual(c.execute.call_args.args[1]["source"],"upstox_spot")
+            # A missing reviewed minute is still a gap even when another minute exists outside the span.
             c.execute.return_value.scalars.return_value.all.return_value=[lo+555,lo+557]
-            self.assertEqual(auto._read_market(reader,"BN",DAY,NOW),("shared_out_of_session",GRID))
+            self.assertEqual(auto._read_market(reader,"BN",DAY,NOW),("partial",GRID))
+            # Complete continuous session plus stored closing-auction minutes is complete;
+            # the extra minutes are never rewritten or deleted.
+            c.execute.return_value.scalars.return_value.all.return_value=[lo+555,lo+556,lo+930,lo+931]
+            self.assertEqual(auto._read_market(reader,"BN",DAY,NOW),("shared_complete",GRID))
+            c.execute.return_value.scalars.return_value.all.return_value=[lo+930]
+            self.assertEqual(auto._read_market(reader,"BN",DAY,NOW),("partial",GRID))
             proof["source_review"]=None
             c.reset_mock()
             self.assertEqual(auto._read_market(reader,"BN",DAY,NOW),("calendar_stale",None))

@@ -6,8 +6,10 @@ the personal archive. Partial/conflicting shared data is a repair blocker, not
 a license to mix sources. Cursor receipts are hints, never coverage proof.
 """
 import argparse
+from collections import OrderedDict
 from datetime import date, datetime, timedelta
 from decimal import Decimal
+import functools
 import json
 from pathlib import Path
 import shutil
@@ -38,6 +40,8 @@ MAX_LOOKBACK = 370
 MAX_ATTEMPTS = 8
 MAX_GROUPS = 12
 MAX_CHECKS = 160
+# Operator-started catch-up (never the 15-minute timer): same guards, larger bounds.
+BACKFILL = dict(lookback=800, attempts=4000, groups=1000, checks=40000, budget=6900)
 COMPLETE = "9999-12-31"
 
 
@@ -103,6 +107,9 @@ def spot_range(identity, owner, account, code, day, eq, today):
                 WHERE instrument=:code AND source=:source AND minute>=:lo AND minute<:hi
                 ORDER BY minute LIMIT 1441"""),
                 dict(code=code, source=source, lo=lo, hi=hi)).all()
+            # Closing-auction prints outside the reviewed spans stay stored but
+            # never shape the strike band.
+            rows = [r for r in rows if r[0] in expected]
             if len(rows) == len(expected) and {r[0] for r in rows} == expected:
                 low, high = min(r[1] for r in rows), max(r[2] for r in rows)
                 if 0 < low <= high:
@@ -246,10 +253,69 @@ class Discovery:
                                      self.contracts[scope], spot, today)
 
 
+class BatchFetch:
+    """Backfill-only candle source for the intake's ``fetch`` hook.
+
+    The legacy loader read an expired contract's whole life in one or two
+    ranged calls. This keeps every intake guard (exact identity, owner proof,
+    one-day validation, reviewed spans) but fetches each contract's window once
+    and serves it day by day. Failed or malformed windows are never cached.
+    """
+    KEEP = 300
+
+    def __init__(self, session, subject, discovery, *, origin=OPT_START):
+        self.session, self.subject, self.discovery = session, subject, discovery
+        self.origin = date.fromisoformat(origin)
+        self.windows = OrderedDict()
+        self.calls = 0
+
+    def _window(self, key, expiry, span):
+        if key in self.windows:
+            self.windows.move_to_end(key)
+            return self.windows[key]
+        # A contract is only ever selected inside its weekly/monthly horizon
+        # (contract_plan), so a weekly contract needs one provider call.
+        first = max(self.origin, expiry - timedelta(days=span))
+        ok, rows = upstox.fetch_option_1m(key, first, expiry, request=self.discovery.query)
+        self.calls += 1
+        if not ok:
+            raise ValueError("exact expired option candles unavailable")
+        by_day = {}
+        for row in rows:
+            if not isinstance(row, list) or not row or not isinstance(row[0], str):
+                raise ValueError("invalid candle shape")
+            by_day.setdefault(datetime.fromisoformat(row[0]).date(), []).append(row)
+        self.windows[key] = by_day
+        while len(self.windows) > self.KEEP:
+            self.windows.popitem(last=False)
+        return by_day
+
+    def __call__(self, token, subject, code, day, *, option=None):
+        if option is None or subject != self.subject:
+            raise ValueError("backfill fetch serves expired options for the pinned account")
+        if not self.discovery.verified:
+            raise ValueError("provider identity unavailable")
+        expiry, key = option
+        catalog = self.discovery.contracts.get((code, expiry))
+        matches = [x for x in (catalog or []) if x.get("instrument_key") == key]
+        if len(matches) != 1:
+            raise ValueError("exact expired option identity not found")
+        identity = option_identity(code, expiry, key, matches[0])
+        span = WEEKLY_WINDOW if identity["metadata"]["weekly"] is True else MONTHLY_WINDOW
+        if not 0 <= (expiry - day).days <= span:
+            raise ValueError("option day outside the contract horizon")
+        return list(self._window(key, expiry, span).get(day, [])), identity
+
+
 def run(identity, owner, state, *, guard, today=None, lookback=220, limit=4,
         budget=85, clock=time.monotonic, session_factory=requests.Session,
-        discovery=Discovery, fetch_one=ingest):
-    if not 1 <= lookback <= MAX_LOOKBACK or not 1 <= limit <= MAX_ATTEMPTS:
+        discovery=Discovery, fetch_one=ingest, backfill=False):
+    max_lookback, max_attempts, max_groups, max_checks = (
+        (BACKFILL["lookback"], BACKFILL["attempts"], BACKFILL["groups"], BACKFILL["checks"])
+        if backfill else (MAX_LOOKBACK, MAX_ATTEMPTS, MAX_GROUPS, MAX_CHECKS))
+    if backfill and not 1 <= budget <= BACKFILL["budget"]:
+        raise ValueError("invalid option acquisition bounds")
+    if not 1 <= lookback <= max_lookback or not 1 <= limit <= max_attempts:
         raise ValueError("invalid option acquisition bounds")
     today = today or datetime.now(IST).date()
     deadline = clock() + budget
@@ -280,13 +346,16 @@ def run(identity, owner, state, *, guard, today=None, lookback=220, limit=4,
             session.headers.update({"Authorization": "Bearer " + token, "Accept":"application/json"})
             del token
             discover = discovery(session, subject)
+            if backfill:
+                fetch_one = functools.partial(
+                    fetch_one, fetch=BatchFetch(session, subject, discover))
             for day, code, eq, fo in groups:
                 if cursor and stamp_order(day, code) < stamp_order(*cursor[:2]):
                     continue
                 if cursor and (day, code) == cursor[:2] and cursor[2] == COMPLETE:
                     continue
                 blocked = stop()
-                if blocked or group_count >= MAX_GROUPS:
+                if blocked or group_count >= max_groups:
                     return dict(result, state=blocked or "cycle_bounded")
                 group_count += 1
                 with identity.workspaces.workspace(owner) as c:
@@ -304,7 +373,7 @@ def run(identity, owner, state, *, guard, today=None, lookback=220, limit=4,
                         continue
                     blocked = stop()
                     if (blocked or result["attempted"] >= limit
-                            or result["checked"] >= MAX_CHECKS):
+                            or result["checked"] >= max_checks):
                         return dict(result, state=blocked or "cycle_bounded")
                     result["checked"] += 1
                     old = shared.get(key) or retained_status(
@@ -355,6 +424,9 @@ def main(argv=None):
     p.add_argument("--port", type=int, default=5433)
     p.add_argument("--lookback", type=int, default=220)
     p.add_argument("--limit", type=int, default=4)
+    p.add_argument("--backfill", action="store_true",
+                   help="operator catch-up: larger bounds, same guards")
+    p.add_argument("--budget", type=int, default=85)
     args = p.parse_args(argv)
     identity = None
     try:
@@ -386,7 +458,8 @@ def main(argv=None):
                 else:
                     identity = from_vault(args.directory, args.port)
                     report = run(identity, args.owner, state, guard=guard,
-                                 lookback=args.lookback, limit=args.limit)
+                                 lookback=args.lookback, limit=args.limit,
+                                 budget=args.budget, backfill=args.backfill)
             finally:
                 os.close(fd)
     except Exception:
