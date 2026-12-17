@@ -242,12 +242,21 @@ _QUANT_NAV_GROUPS = (
 
 
 def _quant_menu_html():
-    return '<nav id="quantNav" aria-label="Quant Lab pages" hidden>' + "".join(
-        f'<div role="group" aria-label="{group}"><div class="ngrp" aria-hidden="true">{group}</div>' +
-        "".join(f'<button id="quantNav{key}" type="button" class="ni"><span>{label}</span></button>'
-                for _, key, label, _ in pages) + "</div>"
-        for group, pages in _QUANT_NAV_GROUPS
-    ) + "</nav>"
+    def group_html(group, pages, *, footer=False):
+        style = ' class="quant-nav-personal"' if footer else ''
+        return (
+            f'<div{style} role="group" aria-label="{group}"><div class="ngrp" aria-hidden="true">{group}</div>'
+            + "".join(f'<button id="quantNav{key}" type="button" class="ni"><span>{label}</span></button>'
+                      for _, key, label, _ in pages)
+            + "</div>"
+        )
+
+    return ('<nav id="quantNav" aria-label="Quant Lab pages" hidden>'
+            '<div class="quant-nav-primary">'
+            + "".join(group_html(group, pages) for group, pages in _QUANT_NAV_GROUPS[:-1])
+            + "</div>"
+            + group_html(*_QUANT_NAV_GROUPS[-1], footer=True)
+            + "</nav>")
 
 
 PAPER_REVIEW_HTML = """
@@ -520,7 +529,11 @@ PROFILE_HTML = """
 <label>Backup data account<select name="backup_account_id"></select></label>
 <label>Execution account<select name="execution_account_id" required></select></label>
 <button class="btn" type="submit">Save my route</button></fieldset></form>
-<p id="quantRouteStatus" role="status"></p></section></section>
+<p id="quantRouteStatus" role="status"></p></section>
+<section class="card quant-profile-session" aria-labelledby="quantProfileSessionTitle">
+<h3 id="quantProfileSessionTitle">Session</h3>
+<button class="btn danger" id="quantSignOut" type="button">Sign out</button>
+</section></section>
 """
 
 SETTINGS_HTML = """
@@ -1476,7 +1489,7 @@ const quantNavigation=(()=>{
   profile:['settings','pf','alerts','home'],
   settings:['profile','data','alerts','home']
  };
- const nav=$('#quantNav'),side=$('#side'),bar=$('#gbQuickBar'),tabs=$('#gbQuickTabs'),menu=$('#menubtn');
+ const nav=$('#quantNav'),side=$('#side'),bar=$('#gbQuickBar'),tabs=$('#gbQuickTabs'),menu=$('#menubtn'),profile=$('#quantHeaderProfile');
  const desktop=window.matchMedia('(min-width:900px)');
  let enabled=false,active=null;
  const icon=name=>h('span',{class:'quant-nav-icon',html:ic(name),'aria-hidden':'true'});
@@ -1502,6 +1515,8 @@ const quantNavigation=(()=>{
   nameToggle();
  }
  menu.replaceChildren(icon('menu'));
+ profile.replaceChildren(icon('user'),h('span',{},'Profile'));
+ profile.onclick=()=>go('profile');
  menu.onclick=()=>showNames(!expanded());
  document.addEventListener('keydown',event=>{
   if(event.key!=='Escape'||!expanded())return;
@@ -1544,6 +1559,9 @@ const quantNavigation=(()=>{
    if(selected)button.setAttribute('aria-current','page');else button.removeAttribute('aria-current');
   }
   nameToggle();
+  const profileLabel=quantAppearance.label('profile','Profile');
+  profile.lastElementChild.textContent=profileLabel;profile.setAttribute('aria-label',profileLabel);
+  if(page==='profile')profile.setAttribute('aria-current','page');else profile.removeAttribute('aria-current');
   const selected=quantSelectedInstrument;
   const signature=page+':'+quantAppearance.lang()+':'+(selected?selected.exchange+':'+selected.symbol:'');
   if(active===signature)return;
@@ -1562,7 +1580,7 @@ const quantNavigation=(()=>{
  function enable(value){
   enabled=value;
   document.body.classList.toggle('quant-signed-in',value);
-  side.hidden=nav.hidden=bar.hidden=menu.hidden=!value;
+  side.hidden=nav.hidden=bar.hidden=menu.hidden=profile.hidden=!value;
   if(!value){active=null;showNames(false);tabs.replaceChildren();$('#gbQuickContext').textContent='';}
   quantSearch.enable(value);
  }
@@ -2394,6 +2412,7 @@ function setAuthBusy(busy){
  authBusy=busy;
  for(const id of ['login','signup'])$('#'+id).querySelector('button').disabled=busy;
  $('#quantSignOut').disabled=busy;
+ const retry=$('#quantRetrySignOut');if(retry)retry.disabled=busy;
 }
 async function canonicalAuth(action,body){
  if(!['login','signup','logout'].includes(action))throw Error('Invalid account action');
@@ -2405,7 +2424,7 @@ async function canonicalAuth(action,body){
  return data;
 }
 function suspendQuantSession(){
- quantNavigation.enable(false);$('#quantCopilot').hidden=true;$('#t-home').hidden=false;$('#quantSignOut').hidden=!logoutUnconfirmed;
+ quantNavigation.enable(false);$('#quantCopilot').hidden=true;$('#t-home').hidden=false;
  for(const tab of Object.keys(quantPages))if(tab!=='home')$('#t-'+tab).hidden=true;
  quantWarm.stop();quantSession.suspend();quantBuilder.suspend();clearQuantChart();
  quantResearch.suspend();quantResearch.show(null);quantPaper.show(null);quantAccount.show(null);quantPortfolioAnalytics.show(null);quantMarket.show(null);quantData.show(null);quantAlerts.show(null);quantPopup.stop();
@@ -2421,7 +2440,7 @@ function clearQuantSession(notice=''){
  showQuantAuth(!document.hidden,notice);
 }
 async function bootQuantShell(expected=null){
- if(logoutUnconfirmed)return;
+ if(logoutUnconfirmed){if(!authBusy&&!document.hidden)showLogoutRetry();return;}
  if(mustSignIn&&expected===null){clearQuantSession($('#quantAuthNotice').textContent);return;}
  suspendQuantSession();showQuantAuth(false);
  const generation=gbHomeGeneration+1;
@@ -2431,7 +2450,7 @@ async function bootQuantShell(expected=null){
  if(snapshot.uid!==quantSession.account()){clearQuantInstrument();gbQuantPage='home';}
  quantIndexSnapshot=snapshot.rows;
  quantSession.enable(snapshot.uid,snapshot.role);quantResearch.enable(snapshot.uid);quantBuilder.bind(snapshot);quantLibrary.bind(snapshot.uid);quantPaper.bind(snapshot.uid);quantAccount.bind(snapshot);quantPortfolio.bind(snapshot.uid);$('#quantCopilot').hidden=false;quantPopup.bind(snapshot.uid);
- quantNavigation.enable(true);$('#quantSignOut').hidden=false;
+ quantNavigation.enable(true);
  if(gbQuantPage==='mchart')openQuantChart();else showQuantPage(gbQuantPage,gbQuantPage==='scan');
  quantWarm.start(snapshot);
 }
@@ -2463,8 +2482,13 @@ for(const id of ['login','signup'])$('#'+id).onsubmit=async event=>{
   }
  }finally{if(attempt===authAttempt)setAuthBusy(false);}
 };
-$('#quantSignOut').onclick=async()=>{
- if(authBusy||$('#quantSignOut').hidden||document.hidden)return;
+function showLogoutRetry(){
+ const retry=h('button',{id:'quantRetrySignOut',type:'button',class:'btn'},'Retry sign out');
+ retry.onclick=()=>signOut(true);
+ $('#t-home').replaceChildren(ptitle('সাইন আউট নিশ্চিত হয়নি','নেটওয়ার্ক ফিরে এলে আবার চেষ্টা করো।'),retry);
+}
+async function signOut(retry=false){
+ if(authBusy||document.hidden||(retry?!logoutUnconfirmed:logoutUnconfirmed||$('#t-profile').hidden))return;
  const attempt=++authAttempt;
  logoutUnconfirmed=true;mustSignIn=true;gbHomeGeneration++;
  suspendQuantSession();clearStoredAccount();showQuantAuth(false);setAuthBusy(true);
@@ -2474,9 +2498,10 @@ $('#quantSignOut').onclick=async()=>{
   if(result.ok!==true)throw Error('Sign-out not confirmed');
   logoutUnconfirmed=false;clearQuantSession();
  }catch(_){
-  $('#t-home').replaceChildren(ptitle('সাইন আউট নিশ্চিত হয়নি','নেটওয়ার্ক ফিরে এলে আবার সাইন আউট চাপো।'));
+  if(!document.hidden)showLogoutRetry();
  }finally{if(attempt===authAttempt)setAuthBusy(false);}
-};
+}
+$('#quantSignOut').onclick=()=>signOut();
 document.addEventListener('visibilitychange',()=>{
  if(document.hidden){
   gbHomeGeneration++;
@@ -2529,6 +2554,55 @@ header.top #menubtn:not([hidden]) {
  display:inline-flex;align-items:center;justify-content:center;min-width:44px;min-height:44px
 }
 header.top #menubtn[aria-expanded=true] {background:var(--qt-active);border-color:var(--qt-active-border)}
+/* Primary pages scroll independently. The last group anchors to the rail bottom. */
+body.quant-signed-in #side {overflow:hidden}
+body.quant-signed-in #side #quantNav {display:flex;flex-direction:column;height:100%;min-height:0}
+#side .quant-nav-primary {min-height:0;flex:1 1 auto;overflow:auto;overflow-x:hidden;scrollbar-width:none}
+#side #quantNav .quant-nav-personal {
+ flex:0 0 auto;max-height:58%;overflow:auto;overflow-x:hidden;scrollbar-width:none;
+ border-top:1px solid var(--qt-border);padding-top:4px;margin-top:4px
+}
+header.top #quantHeaderProfile:not([hidden]) {
+ display:inline-flex;align-items:center;justify-content:center;gap:.38rem;order:8;
+ min-height:44px;min-width:44px;margin:0;padding:.35rem .65rem;
+ font-size:12px;color:var(--qt-text);background:var(--qt-raised);border-color:var(--qt-border);box-shadow:none
+}
+header.top #quantHeaderProfile[aria-current=page] {
+ background:var(--qt-active);color:var(--qt-focus);border-color:var(--qt-active-border)
+}
+#quantHeaderProfile .quant-nav-icon {display:grid;place-items:center}
+#quantHeaderProfile svg {width:17px;height:17px}
+#t-profile .quant-profile-session {border-color:var(--qt-workbench-edge)}
+#t-profile .quant-profile-session .btn.danger {min-height:44px;color:var(--qt-down)}
+header.top .tagl {display:none}
+header.top .quant-wordmark {
+ position:relative;box-sizing:border-box;isolation:isolate;min-width:0;max-width:25rem;
+ min-height:50px;display:flex;align-items:center;gap:9px;padding:4px 14px 4px 5px;
+ border:1px solid var(--qt-border);border-radius:11px;
+ background-image:linear-gradient(100deg,#0c1419fd 0%,#0c1419ed 60%,#0a1a24b8 100%),var(--qt-studio-photo);
+ background-position:center,right 23% center;background-size:cover,cover
+}
+header.top .quant-wordmark::after {
+ content:"";position:absolute;inset:auto 9px 0;height:1px;pointer-events:none;
+ background:linear-gradient(90deg,var(--qt-brand),#5fb9ff64 38%,transparent 84%);opacity:.66
+}
+header.top .quant-wordmark .logo {
+ flex:0 0 38px;width:38px;height:38px;border-radius:8px;
+ border:1px solid var(--qt-green-edge);box-shadow:none
+}
+header.top .quant-wordmark h1 {
+ margin:0;font:800 clamp(.8rem,2.5vw,1.11rem)/1.07 var(--qt-font-display);letter-spacing:.095em;
+ color:var(--qt-text);white-space:nowrap
+}
+header.top .quant-wordmark h1 span {color:var(--qt-focus)}
+header.top .quant-wordmark .sub1 {font-size:9px;line-height:1.2;margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+@media(max-width:899px){
+ header.top #quantHeaderProfile:not([hidden]) {order:0;margin-inline-start:auto}
+}
+@media(max-width:390px){
+ header.top #quantHeaderProfile:not([hidden]) {padding-inline:.45rem}
+ header.top .quant-wordmark {gap:6px;padding-inline-end:6px}
+}
 #t-quant-builder .quant-builder-runbar {inset-inline-start:calc(var(--gb-rail-width) + 14px)}
 /* Never transform an ancestor of fixed controls during page entry. */
 html:has(body.quant-signed-in) {scroll-behavior:auto;overscroll-behavior:none;overflow-x:clip}
@@ -2667,7 +2741,7 @@ header.top .gsearch #gsr{top:calc(100% + 4px);right:auto;width:100%}
 header.top .sub1{display:block;font-size:10px;letter-spacing:0}
 #gbQuickContext{overflow:hidden;text-overflow:ellipsis;max-width:28%}
 #gbQuickTabs{scroll-padding-inline:4px}
-#quantSignOut{margin-inline-start:auto;font-size:12px;padding-inline:8px}
+
 @media(max-width:899px){
  header.top #menubtn{display:inline-flex;align-items:center;justify-content:center;min-width:44px;min-height:44px;flex:none}
  header.top .brand{flex:1 1 0;min-width:0}
@@ -2751,8 +2825,9 @@ header.top .sub1{display:block;font-size:10px;letter-spacing:0}
     auth=DESK_AUTH_HTML.replace('<section id="auth"', '<section id="auth" class="card" hidden', 1)
     auth=auth.replace('<h2 id="deskSignInTitle">Sign in</h2>',
         '<h2 id="deskSignInTitle">Sign in</h2><p id="quantAuthNotice" role="status"></p>',1)
-    session_control='<button class="btn" id="quantSignOut" type="button" hidden>Sign out</button>'
+    session_control='<button class="btn" id="quantHeaderProfile" type="button" aria-label="Profile" aria-controls="t-profile" hidden>Profile</button>'
     test_badge='<p id="quantBuildMark" class="note">BROWSER TEST BUILD · Live order placement is disabled.</p>'
+    template=template.replace('<div class="brand"><div class="logo">','<div class="brand quant-wordmark"><div class="logo" aria-hidden="true">',1)
     template=template.replace('</header>',session_control+'</header>',1)
     template=template.replace(home,test_badge+home+auth,1).replace(
         tag,'<section id="t-scan" aria-label="Scanner" hidden><div id="workspace" hidden>'+
