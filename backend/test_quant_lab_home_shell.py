@@ -10,6 +10,16 @@ from gb_backend.web.desk.research import INSTRUMENT_ANALYSIS_HTML, SCAN_HTML, SC
 
 
 class QuantLabHomeShellTests(unittest.TestCase):
+    def test_command_header_keeps_profile_at_edge_and_search_keyboard_accessible(self):
+        doc, _ = quant_lab_preview_document()
+        self.assertIn('grid-template-areas:"menu brand search profile" "shortcuts shortcuts shortcuts shortcuts"',doc)
+        self.assertIn('grid-template-areas:"menu brand profile" "search search search" "shortcuts shortcuts shortcuts"',doc)
+        self.assertIn('grid-area:profile;justify-self:end',doc)
+        self.assertIn("global.setAttribute('aria-keyshortcuts','/')",doc)
+        self.assertIn("event.preventDefault();global.focus({preventScroll:true})",doc)
+        self.assertIn("icon(quantPages[target][2]),h('span',{class:'quant-quick-label'},name)",doc)
+        self.assertEqual(doc.count('id="quantHeaderProfile"'),1)
+
     def test_mobile_drawer_does_not_reserve_sidebar_width(self):
         doc, _ = quant_lab_preview_document()
         self.assertIn("body.quant-signed-in #side:not([data-expanded]) {display:none}", doc)
@@ -21,7 +31,7 @@ class QuantLabHomeShellTests(unittest.TestCase):
 
     def test_header_profile_and_account_rail_footer(self):
         doc, _ = quant_lab_preview_document()
-        header = doc.split('<header class="top">',1)[1].split('</header>',1)[0]
+        header = doc.split('<header class="top quant-command-header">',1)[1].split('</header>',1)[0]
         self.assertIn('id="quantHeaderProfile"',header)
         self.assertIn('aria-controls="t-profile"',header)
         self.assertIn('class="brand quant-wordmark"',header)

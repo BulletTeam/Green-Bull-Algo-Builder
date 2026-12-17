@@ -1585,7 +1585,7 @@ const quantNavigation=(()=>{
    if(destinations.size<quick[page].length&&target!==page)destinations.add(target);
   tabs.replaceChildren(...[...destinations].map(target=>{
    const name=target==='stock'?selected.symbol:quantAppearance.label(target,quantPages[target][1]);
-   const button=h('button',{type:'button','data-quick-page':target},name);
+   const button=h('button',{type:'button','data-quick-page':target},icon(quantPages[target][2]),h('span',{class:'quant-quick-label'},name));
    button.onclick=()=>{if(button.isConnected&&active===signature){go(target);if(enabled)tabs.querySelector('button')?.focus({preventScroll:true});}};
    return button;
   }));
@@ -2290,6 +2290,14 @@ const quantSearch=(()=>{
   market?.addEventListener('change',()=>refresh?.());
  }
  slot.querySelector('.gsi').innerHTML=ic('search');
+ global.setAttribute('aria-keyshortcuts','/');
+ slot.append(h('kbd',{class:'quant-search-key','aria-hidden':'true'},'/'));
+ document.addEventListener('keydown',event=>{
+  if(event.key!=='/'||event.defaultPrevented||event.isComposing||event.altKey||event.ctrlKey||event.metaKey||event.shiftKey||
+     !enabled||!quantSession.account()||document.hidden||
+     event.target?.closest?.('input,textarea,select,[contenteditable]:not([contenteditable=false]),[role=dialog]'))return;
+  event.preventDefault();global.focus({preventScroll:true});
+ });
  return {
   dismiss(){for(const b of bindings)b.dismiss();},
   enable(value){enabled=value;slot.hidden=!value;if(!value)for(const b of bindings)b.reset();}
@@ -2645,6 +2653,91 @@ body.quant-signed-in header.top {
 """
 
 
+COMMAND_HEADER_CSS = r"""
+/* Independently align branding, the search well, and the rightmost account action. */
+header.top.quant-command-header {
+ display:grid;align-items:center;box-sizing:border-box;width:100%;
+ grid-template-columns:44px minmax(0,clamp(176px,21vw,280px)) minmax(0,1fr) auto;
+ grid-template-areas:"menu brand search profile" "shortcuts shortcuts shortcuts shortcuts";
+ gap:8px 12px;padding:9px clamp(10px,1.55vw,22px) 6px;
+ background:var(--qt-surface);box-shadow:none;overflow:visible
+}
+header.top.quant-command-header #menubtn {grid-area:menu;justify-self:start}
+header.top.quant-command-header .quant-wordmark {
+ grid-area:brand;width:100%;min-height:44px;padding-block:3px
+}
+header.top.quant-command-header .quant-wordmark .logo {width:34px;height:34px;flex-basis:34px}
+header.top.quant-command-header #quantHeaderProfile:not([hidden]) {
+ grid-area:profile;justify-self:end;margin:0;min-height:44px
+}
+header.top.quant-command-header #dinfo {
+ position:absolute;width:1px;height:1px;margin:0;padding:0;overflow:hidden;clip-path:inset(50%)
+}
+header.top.quant-command-header .gsearch:not([hidden]) {
+ grid-area:search;justify-self:center;position:relative;min-width:0;width:min(100%,500px);margin:0
+}
+header.top.quant-command-header #gs {
+ box-sizing:border-box;width:100%;min-height:44px;height:44px;padding:0 43px 0 39px;
+ background:var(--qt-bg);color:var(--qt-text);font-size:14px;font-family:var(--qt-font-body);
+ border:1px solid var(--qt-border);border-radius:10px;box-shadow:inset 0 1px 2px #0003
+}
+header.top.quant-command-header #gs:focus-visible {
+ outline:2px solid var(--qt-focus);outline-offset:1px;border-color:var(--qt-active-border)
+}
+header.top.quant-command-header .gsi {
+ position:absolute;top:50%;left:12px;transform:translateY(-50%);z-index:1;
+ display:grid;place-items:center;color:var(--qt-dim)
+}
+header.top.quant-command-header .gsi svg {width:17px;height:17px}
+header.top.quant-command-header .quant-search-key {
+ position:absolute;right:10px;top:50%;transform:translateY(-50%);display:grid;place-items:center;
+ width:21px;height:21px;border:1px solid var(--qt-border);border-radius:5px;
+ background:var(--qt-raised);color:var(--qt-dim);font:600 12px var(--qt-font-numeric);pointer-events:none
+}
+/* A place marker and flat links, rather than one outlined rectangle per link. */
+header.top.quant-command-header #gbQuickBar:not([hidden]) {
+ grid-area:shortcuts;display:flex;align-items:center;min-width:0;width:100%;
+ gap:8px;margin:0;padding:1px 0 0;border:0;border-top:1px solid var(--qt-border);
+ border-radius:0;background:transparent;box-shadow:none
+}
+header.top.quant-command-header #gbQuickContext {
+ display:flex;gap:6px;align-items:center;min-height:42px;min-width:0;max-width:29%;
+ margin:0;padding:0 8px 0 0;overflow:hidden;text-overflow:ellipsis;
+ color:var(--qt-focus);font:700 .77rem var(--qt-font-body);white-space:nowrap
+}
+header.top.quant-command-header #gbQuickContext::before {
+ content:"";width:5px;height:5px;flex:0 0 5px;border-radius:50%;background:var(--qt-fill)
+}
+header.top.quant-command-header #gbQuickTabs {
+ min-width:0;display:flex;align-items:center;gap:2px;border-inline-start:1px solid var(--qt-border);
+ padding-inline-start:5px;overscroll-behavior-inline:contain;scrollbar-width:none
+}
+header.top.quant-command-header #gbQuickTabs::-webkit-scrollbar {display:none}
+header.top.quant-command-header #gbQuickTabs>button {
+ display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:44px;padding:0 10px;
+ color:var(--qt-text);background:none;border:1px solid transparent;border-radius:7px;
+ box-shadow:none;font:600 .77rem var(--qt-font-body);white-space:nowrap
+}
+header.top.quant-command-header #gbQuickTabs>button:is(:hover,:focus-visible) {
+ color:var(--qt-focus);background:var(--qt-active);border-color:var(--qt-active-border)
+}
+header.top.quant-command-header #gbQuickTabs .quant-nav-icon {display:grid;place-items:center;color:var(--qt-dim)}
+header.top.quant-command-header #gbQuickTabs .quant-nav-icon svg {width:15px;height:15px}
+@media(max-width:899px) {
+ header.top.quant-command-header {
+  grid-template-columns:44px minmax(0,1fr) auto;
+  grid-template-areas:"menu brand profile" "search search search" "shortcuts shortcuts shortcuts";
+  gap:7px 8px;padding:8px 10px 4px
+ }
+ header.top.quant-command-header .gsearch:not([hidden]) {width:100%}
+ header.top.quant-command-header .quant-search-key {display:none}
+ header.top.quant-command-header #gs {padding-right:12px;font-size:16px}
+ header.top.quant-command-header #gbQuickContext {max-width:36%;padding-inline-end:2px;font-size:.74rem}
+ header.top.quant-command-header #gbQuickTabs>button {padding-inline:8px}
+}
+"""
+
+
 def _hash(value):
     return "'sha256-"+base64.b64encode(sha256(value.encode("utf-8")).digest()).decode()+"'"
 
@@ -2836,7 +2929,8 @@ header.top .sub1{display:block;font-size:10px;letter-spacing:0}
         '<button type="button" class="ibtn mob" id="menubtn" aria-label="Show menu names" '
         'aria-controls="side" aria-expanded="false" hidden></button>',1)
     template=template.replace('id="gbQuickBar" class="gb-quick-bar"','id="gbQuickBar" class="gb-quick-bar" hidden',1)
-    template=template.replace('<div class="gsearch">','<div class="gsearch" hidden>',1)
+    template=template.replace('<header class="top">','<header class="top quant-command-header">',1)
+    template=template.replace('<div class="gsearch">','<div class="gsearch" role="search" aria-label="Stock universe search" hidden>',1)
     template=template.replace('placeholder="স্টক বা পেজ খুঁজুন  ( / )"',
         'aria-label="Search Stock Universe" placeholder="Search symbol or company"',1)
     template=template.replace('id="gsr" hidden','id="gsr" class="quant-suggest" hidden',1)
@@ -2981,7 +3075,7 @@ header.top .sub1{display:block;font-size:10px;letter-spacing:0}
         '<div id="quantAdvisorEvidence"></div></section></section>',1)
     template=template.replace("<title>Green Bull Algo Builder</title>",
                               "<title>Green Bull The Quant Analysis Lab</title>",1)
-    template=template.replace("@@CSS@@",css+QUANT_TERMINAL_CSS+BACKTEST_DETAIL_CSS+RAIL_CSS,1).replace("@@JS@@",js,1)
+    template=template.replace("@@CSS@@",css+QUANT_TERMINAL_CSS+BACKTEST_DETAIL_CSS+RAIL_CSS+COMMAND_HEADER_CSS,1).replace("@@JS@@",js,1)
     script_body=template.split("<script>",1)[1].split("</script>",1)[0]
     policy=("default-src 'none'; script-src "+_hash(script_body)+"; style-src 'unsafe-inline'; font-src data:; "
             "img-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
