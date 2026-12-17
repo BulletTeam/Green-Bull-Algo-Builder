@@ -157,6 +157,32 @@ class BuilderHistoryTests(unittest.TestCase):
         self.assertIsNone(receipt["scope"]["spot_source"])
         options.assert_not_called()
 
+    def test_pinned_backtest_keeps_auction_exclusions_without_provider_fallback(self):
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+        from unittest.mock import Mock,patch
+        from gb_backend.database.reference_plans import session_row
+        day=date.fromisoformat(FIRST)
+        url="https://www.nseindia.com/market-data/holiday-calendar"
+        calendar={(seg,FIRST):session_row(seg,FIRST,"open",url,[("09:15","15:30",url)])
+                  for seg in ("NSE_EQ","NSE_FNO")}
+        opening=(day-EPOCH).days*1440+555
+        pool=SimpleNamespace(service="reader",transaction=lambda:nullcontext(Mock()))
+        body=dict(instrument="N50",first=FIRST,last=FIRST)
+        def spot(c,scope,*args,reviewed_days,excluded):
+            self.assertEqual(scope["spot_source"],h.SOURCE)
+            self.assertEqual(reviewed_days,{day})
+            excluded[FIRST]=10
+            return [dict(minute=opening+i) for i in range(375)]
+        with patch("gb_backend.database.market_inspector.calendar_rows",return_value=calendar), \
+                patch.object(h,"_spot_rows",side_effect=spot) as reader, \
+                patch.object(h,"_option_rows",return_value=([{"series_id":"s"}],[{"series_id":"s","trade_day":day}])), \
+                patch.object(h,"_dataset_receipt",return_value=(object(),{})) as seal:
+            h._automatic_history(pool,body,day,day,TODAY,pinned_spot_source=h.SOURCE)
+        reader.assert_called_once()
+        self.assertEqual(seal.call_args.args[0]["spot_source"],h.SOURCE)
+        self.assertEqual(seal.call_args.kwargs["excluded_spot_outside_reviewed_session"],{FIRST:10})
+
     def test_missing_private_archive_never_touches_shared_candles(self):
         from contextlib import nullcontext
         from types import SimpleNamespace
@@ -262,6 +288,61 @@ class SavedBacktestTests(unittest.TestCase):
         self.assertEqual(gb.BASE_TF,previous)
         self.assertEqual(gb.SRC_CACHE.keys(),old_src.keys())
         self.assertEqual(gb.ADV_CACHE.keys(),old_adv.keys())
+
+    def test_normal_settings_exact_date_runs_real_engine_without_changing_revision(self):
+        from types import SimpleNamespace
+        self.saved["settings"]["general"]["from"]="2026-11-27"
+        for row in self.raw["options"]:
+            row["trade_day"]=FIRST
+        self.receipt["reviewed_open_dates"]=[FIRST]
+        with self.patch.object(h,"_automatic_history",return_value=(self.raw,self.receipt)) as archive:
+            result=h.run_builder_normal_backtest(SimpleNamespace(service="reader"),
+                self.saved,FIRST,FIRST,today=TODAY)
+        self.assertTrue(result["backtest_performed"])
+        self.assertEqual(result["normal_dates"],{"first":FIRST,"last":FIRST})
+        self.assertTrue(result["result"]["trades"])
+        self.assertEqual({trade["date"] for trade in result["result"]["trades"]},{FIRST})
+        self.assertFalse(result["live_orders_enabled"])
+        self.assertEqual(archive.call_args.args[1],dict(instrument="N50",first=FIRST,last=FIRST))
+        self.assertEqual(self.saved["settings"]["general"]["from"],"2026-11-27")
+
+    def test_independent_instances_control_real_entry_and_exit(self):
+        from copy import deepcopy
+        from types import SimpleNamespace
+        for i,row in enumerate(self.raw["spot"]):
+            price=24000+(i%42)
+            row.update(open=str(price),high=str(price+1),low=str(price-1),close=str(price))
+        for row in self.raw["options"]:
+            row["trade_day"]=FIRST
+        self.receipt["reviewed_open_dates"]=[FIRST]
+        self.saved["settings"]["general"].update(win_from="09:15",win_to="11:45",sqoff="12:00")
+        a,b=("i"+"a"*32,"i"+"b"*32)
+        p=lambda n:dict(type="sma",len=n,tf=0,src="close")
+        st=self.saved["settings"]
+        st["ind"]["instances"]=[dict(id=a,family="ma1",ordinal=1,params=p(3)),
+                               dict(id=b,family="ma1",ordinal=2,params=p(12))]
+        st["cases"]=[dict(trigger="cond",entry=[gb.slot(a+":ma1","above",b+":ma1")],
+                          exit=[gb.slot(a+":ma1","below",b+":ma1")])]
+        def run(saved):
+            with self.patch.object(h,"_automatic_history",return_value=(self.raw,self.receipt)):
+                return h.run_builder_normal_backtest(SimpleNamespace(service="reader"),saved,FIRST,FIRST,today=TODAY)
+        dynamic=run(self.saved)
+        self.assertTrue(dynamic["backtest_performed"],dynamic["dataset"])
+        trades=dynamic["result"]["trades"]
+        self.assertGreater(len(trades),1)
+        legacy=deepcopy(self.saved)
+        config=legacy["settings"]
+        config["ind"]={"ma1":p(3),"ma2":p(12)}
+        config["cases"][0].update(entry=[gb.slot("ma1","above","ma2")],
+                                  exit=[gb.slot("ma1","below","ma2")])
+        self.assertEqual(run(legacy)["result"]["trades"],trades)
+        changed=deepcopy(self.saved)
+        changed["settings"]["ind"]["instances"][1]["params"]["len"]=19
+        self.assertNotEqual(run(changed)["result"]["trades"],trades)
+        invalid=deepcopy(self.saved)
+        invalid["settings"]["cases"][0]["exit"][0]["l"]=b+":rsi"
+        with self.assertRaisesRegex(ValueError,"বাম সোর্স"):
+            run(invalid)
 
     def test_saved_payoff_uses_exact_historical_bar_and_no_execution(self):
         before=gb.BASE_TF

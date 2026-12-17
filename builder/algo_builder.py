@@ -693,6 +693,63 @@ OPS = [("cross_above", "Crosses Above"), ("cross_below", "Crosses Below"), ("abo
        ("below", "Is Below"), ("rising", "Is Rising"), ("falling", "Is Falling")]
 
 
+def indicator_family_arrays(D,B,group,p):
+    """The shared formulas for both legacy slots and configured instances."""
+    if group in ("ma1","ma2","ma3"):
+        return tf_apply(D,B,p["tf"],lambda X:{group:ma_calc(price_src(X,p["src"]),p["type"],p["len"])})
+    if group=="rsi":
+        return tf_apply(D,B,p["tf"],lambda X:{"rsi":rsi_calc(price_src(X,p["src"]),int(p["len"]))})
+    if group=="adx":
+        return tf_apply(D,B,p["tf"],lambda X:dict(zip(("adx","dip","dim"),
+            dmi_calc(X.h,X.l,X.c,int(p["len"]),int(p["smooth"])))))
+    if group=="atr":
+        r=tf_apply(D,B,p["tf"],lambda X:{"atr":rma_arr(tr_calc(X.h,X.l,X.c),int(p["len"]))})
+        with np.errstate(all="ignore"):
+            r["bodyatr"]=np.abs(B.c-B.o)/r["atr"]
+        return r
+    if group in ("st1","st2"):
+        return tf_apply(D,B,p["tf"],lambda X:dict(zip((group,group+"dir"),
+            supertrend_calc(X.h,X.l,X.c,int(p["len"]),float(p["mult"])))))
+    if group=="macd":
+        def calc(X):
+            c=pd.Series(X.c)
+            m=c.ewm(span=int(p["fast"]),adjust=False).mean()-c.ewm(span=int(p["slow"]),adjust=False).mean()
+            signal=m.ewm(span=int(p["sig"]),adjust=False).mean()
+            return {"macd_l":m.to_numpy(),"macd_s":signal.to_numpy(),"macd_h":(m-signal).to_numpy()}
+        return tf_apply(D,B,p["tf"],calc)
+    if group=="bb":
+        def calc(X):
+            s=pd.Series(price_src(X,p["src"]))
+            mid=s.rolling(int(p["len"])).mean()
+            sd=s.rolling(int(p["len"])).std(ddof=0)
+            up,lo=mid+float(p["mult"])*sd,mid-float(p["mult"])*sd
+            with np.errstate(divide="ignore",invalid="ignore"):
+                w=(up-lo)/mid*100
+            return {"bbup":up.to_numpy(),"bbmid":mid.to_numpy(),"bblow":lo.to_numpy(),"bbw":w.to_numpy()}
+        return tf_apply(D,B,p["tf"],calc)
+    if group=="don":
+        n=max(int(p["n"]),1)
+        return {"donhi":pd.Series(B.h).rolling(n).max().shift(1).to_numpy(),
+                "donlo":pd.Series(B.l).rolling(n).min().shift(1).to_numpy()}
+    if group=="vol":
+        avg=pd.Series(B.v).rolling(max(int(p["len"]),1)).mean().to_numpy()
+        with np.errstate(all="ignore"):
+            return {"volsma":avg,"rvol":B.v/avg}
+    if group=="orb":
+        mins=int(p["mins"])
+        m=D.mod<OPEN_MIN+mins
+        if m.any():
+            odf=pd.DataFrame({"d":D.day[m],"h":D.h[m],"l":D.l[m]}).groupby("d").agg(h=("h","max"),l=("l","min"))
+            hi=pd.Series(B.day).map(odf["h"]).to_numpy(float)
+            lo=pd.Series(B.day).map(odf["l"]).to_numpy(float)
+        else:
+            hi=lo=np.full(B.n,np.nan)
+        valid=B.mod>=OPEN_MIN+mins
+        hi,lo=np.where(valid,hi,np.nan),np.where(valid,lo,np.nan)
+        return {"orbh":hi,"orbl":lo,"orbm":(hi+lo)/2,"orbr":hi-lo}
+    raise ValueError("Unknown indicator family")
+
+
 def compute_sources(D, tf, ind):
     key = json.dumps([tf, ind], sort_keys=True)
     if key in D._cache:
@@ -710,48 +767,8 @@ def compute_sources(D, tf, ind):
     S["uwp"] = np.nan_to_num(S["uw"] / safe_ * 100)
     S["lwp"] = np.nan_to_num(S["lw"] / safe_ * 100)
     S["cdir"] = np.sign(B.c - B.o)
-    S["volsma"] = pd.Series(B.v).rolling(max(int(ind["vol"]["len"]), 1)).mean().to_numpy()
-
-    for k in ("ma1", "ma2", "ma3"):
-        p = ind[k]
-        S[k] = tf_apply(D, B, p["tf"], lambda X, p=p: {"v": ma_calc(price_src(X, p["src"]), p["type"], p["len"])})["v"]
-    p = ind["rsi"]
-    S["rsi"] = tf_apply(D, B, p["tf"], lambda X: {"v": rsi_calc(price_src(X, p["src"]), int(p["len"]))})["v"]
-    p = ind["adx"]
-    r = tf_apply(D, B, p["tf"], lambda X: dict(zip(("adx", "dip", "dim"), dmi_calc(X.h, X.l, X.c, int(p["len"]), int(p["smooth"])))))
-    S["adx"], S["dip"], S["dim"] = r["adx"], r["dip"], r["dim"]
-    p = ind["atr"]
-    S["atr"] = tf_apply(D, B, p["tf"], lambda X: {"v": rma_arr(tr_calc(X.h, X.l, X.c), int(p["len"]))})["v"]
-    with np.errstate(all="ignore"):
-        S["bodyatr"] = S["body"] / S["atr"]
-    for k in ("st1", "st2"):
-        p = ind[k]
-        r = tf_apply(D, B, p["tf"], lambda X, p=p: dict(zip(("st", "dir"), supertrend_calc(X.h, X.l, X.c, int(p["len"]), float(p["mult"])))))
-        S[k], S[k + "dir"] = r["st"], r["dir"]
-    p = ind["macd"]
-
-    def _macd(X):
-        c = pd.Series(X.c)
-        m = c.ewm(span=int(p["fast"]), adjust=False).mean() - c.ewm(span=int(p["slow"]), adjust=False).mean()
-        s = m.ewm(span=int(p["sig"]), adjust=False).mean()
-        return {"l": m.to_numpy(), "s": s.to_numpy(), "h": (m - s).to_numpy()}
-    r = tf_apply(D, B, p["tf"], _macd)
-    S["macd_l"], S["macd_s"], S["macd_h"] = r["l"], r["s"], r["h"]
-    p = ind["bb"]
-
-    def _bb(X):
-        s = pd.Series(price_src(X, p["src"]))
-        mid = s.rolling(int(p["len"])).mean()
-        sd = s.rolling(int(p["len"])).std(ddof=0)
-        up, lo = mid + float(p["mult"]) * sd, mid - float(p["mult"]) * sd
-        with np.errstate(divide="ignore", invalid="ignore"):
-            w = ((up - lo) / mid * 100)
-        return {"up": up.to_numpy(), "mid": mid.to_numpy(), "low": lo.to_numpy(), "w": w.to_numpy()}
-    r = tf_apply(D, B, p["tf"], _bb)
-    S["bbup"], S["bbmid"], S["bblow"], S["bbw"] = r["up"], r["mid"], r["low"], r["w"]
-    nn = max(int(ind["don"]["n"]), 1)
-    S["donhi"] = pd.Series(B.h).rolling(nn).max().shift(1).to_numpy()
-    S["donlo"] = pd.Series(B.l).rolling(nn).min().shift(1).to_numpy()
+    for group in ("vol","ma1","ma2","ma3","rsi","adx","atr","st1","st2","macd","bb","don","orb"):
+        S.update(indicator_family_arrays(D,B,group,ind[group]))
 
     # VWAP (ইনডেক্সে ভলিউম না থাকলে টাইপিক্যাল প্রাইসের গড়)
     tp = (B.h + B.l + B.c) / 3
@@ -782,21 +799,6 @@ def compute_sources(D, tf, ind):
         tc = 2 * P - bc
         S["cprt"], S["cprb"] = np.maximum(tc, bc), np.minimum(tc, bc)
         S["cprw"] = (S["cprt"] - S["cprb"]) / P * 100
-
-    # ORB
-    mins = int(ind["orb"]["mins"])
-    m = D.mod < OPEN_MIN + mins
-    if m.any():
-        odf = pd.DataFrame({"d": D.day[m], "h": D.h[m], "l": D.l[m]}).groupby("d").agg(h=("h", "max"), l=("l", "min"))
-        orh = pd.Series(B.day).map(odf["h"]).to_numpy(float)
-        orl = pd.Series(B.day).map(odf["l"]).to_numpy(float)
-    else:
-        orh = np.full(n, np.nan)
-        orl = np.full(n, np.nan)
-    valid = B.mod >= OPEN_MIN + mins
-    orh = np.where(valid, orh, np.nan)
-    orl = np.where(valid, orl, np.nan)
-    S["orbh"], S["orbl"], S["orbm"], S["orbr"] = orh, orl, (orh + orl) / 2, orh - orl
 
     # ---- প্রাইস অ্যাকশন / SMC (কোনো রিপেইন্ট নেই: সুইং ৩ বার পরে নিশ্চিত হয়, দিন-ভিত্তিক রিসেট) ----
     NSW = 3
@@ -848,8 +850,6 @@ def compute_sources(D, tf, ind):
         if i >= d0 + 6 and (hi_[i] - lo_[i]) <= np.min(hi_[i - 6:i + 1] - lo_[i - 6:i + 1]) + 1e-12:
             nr7[i] = 1
     S["swh"], S["swl"], S["bos"], S["choch"], S["fvgb"], S["fvgs"], S["insb"], S["nr7"] = swh, swl, bos, choch, fvgb, fvgs, insb, nr7
-    with np.errstate(all="ignore"):
-        S["rvol"] = B.v / S["volsma"]
     try:                                   # আগের ট্রেডিং-দিনের VRP z (শুধু অতীত — লিকেজ নেই); অপশন ডেটা না থাকলে nan
         vz = vrp_series_all(D)
         arr = np.array([vz.get(int(D.du[i - 1]), np.nan) if i > 0 else np.nan for i in range(len(D.du))], float)
@@ -857,12 +857,100 @@ def compute_sources(D, tf, ind):
     except Exception:
         S["vrpz"] = np.full(n, np.nan)
 
+    add_indicator_instance_sources(D,B,S,ind.get("instances",()))
+
     if len(D._cache) >= 6:
         D._cache.pop(next(iter(D._cache)))
     D._cache[key] = (S, B)
     return S, B
 
 
+
+# Immutable per-revision indicator instances. Output aliases are scoped to a
+# single strategy, not global signal IDs or another calculation engine.
+INDICATOR_INSTANCE_OUTPUTS = {
+    "ma1": ("ma1",), "rsi": ("rsi",), "adx": ("adx","dip","dim"),
+    "atr": ("atr","bodyatr"), "st1": ("st1","st1dir"),
+    "macd": ("macd_l","macd_s","macd_h"), "bb": ("bbup","bbmid","bblow","bbw"),
+    "orb": ("orbh","orbl","orbm","orbr"), "vol": ("volsma","rvol"),
+    "don": ("donhi","donlo"), "vwap": ("vwap",),
+    "pivot": ("pivp","r1","r2","r3","s1","s2","s3"),
+    "cpr": ("cprt","cprb","cprw"), "swing": ("swh","swl"),
+    "structure": ("bos","choch"), "fvg": ("fvgb","fvgs"),
+    "insb": ("insb",), "nr7": ("nr7",), "vrpz": ("vrpz",),
+}
+MAX_INDICATOR_INSTANCES = 128
+
+
+def normalize_indicator_instances(raw, defaults, base_tf):
+    if not isinstance(raw,list) or len(raw)>MAX_INDICATOR_INSTANCES:
+        raise ValueError("Invalid indicator instance list")
+    seen=set(); positions=set(); out=[]
+    for item in raw:
+        if not isinstance(item,dict) or set(item)!={"id","family","ordinal","params"}:
+            raise ValueError("Invalid indicator instance")
+        iid,group,ordinal,params=(item[k] for k in ("id","family","ordinal","params"))
+        if not isinstance(iid,str) or len(iid)!=33 or iid[0]!="i" or any(c not in "0123456789abcdef" for c in iid[1:]) or iid in seen:
+            raise ValueError("Invalid or duplicate indicator instance ID")
+        if type(ordinal) is not int or not 1<=ordinal<=100000 or ordinal in positions:
+            raise ValueError("Invalid indicator instance number")
+        if not isinstance(group,str) or group not in INDICATOR_INSTANCE_OUTPUTS:
+            raise ValueError("Unknown indicator instance family")
+        expected=defaults.get(group,{})
+        if not isinstance(params,dict) or set(params)!=set(expected):
+            raise ValueError("Invalid indicator instance parameters")
+        clean={}
+        for k,value in params.items():
+            if k=="type":
+                if value not in ("ema","sma","wma","rma","hma"):raise ValueError("Invalid average type")
+            elif k=="src":
+                if value not in ("close","open","high","low","hl2","hlc3","ohlc4"):raise ValueError("Invalid price source")
+            elif k=="tf":
+                if type(value) is not int or not 0<=value<=375 or (value and value%base_tf):
+                    raise ValueError("Invalid indicator timeframe")
+            elif k=="mult":
+                if type(value) not in (int,float) or not math.isfinite(value) or not 0.01<=value<=20:
+                    raise ValueError("Invalid indicator multiplier")
+            elif type(value) is not int or not 1<=value<=(375 if k=="mins" else 1000):
+                raise ValueError("Invalid indicator period")
+            clean[k]=value
+        if group=="macd" and clean["fast"]>=clean["slow"]:
+            raise ValueError("MACD fast period must be shorter than slow period")
+        seen.add(iid);positions.add(ordinal)
+        out.append(dict(id=iid,family=group,ordinal=ordinal,params=clean))
+    return out
+
+
+def instance_indicator_outputs(instances):
+    return {f'{i["id"]}:{key}':key for i in instances
+            for key in INDICATOR_INSTANCE_OUTPUTS[i["family"]]}
+
+
+def strategy_source_indicators(settings):
+    """Compute only the new instances actually referenced by enabled rules."""
+    ind=settings["ind"]
+    if not ind.get("instances"):return ind
+    refs={slot[field].partition(":")[0]
+          for case in settings["cases"] if case["on"]
+          for part in ("entry","exit") for slot in case[part] if slot["on"]
+          for field in (("l",) if slot["op"] in ("rising","falling") else ("l","r"))}
+    return {**ind,"instances":[row for row in ind["instances"] if row["id"] in refs]}
+
+
+def add_indicator_instance_sources(D,B,S,instances):
+    """Alias exact shared series; repeated identical configurations share arrays."""
+    calculated={}
+    for item in instances:
+        group=item["family"];params=item["params"]
+        if params:
+            key=(group,tuple(sorted(params.items())))
+            if key not in calculated:
+                calculated[key]=indicator_family_arrays(D,B,group,params)
+            arrays=calculated[key]
+        else:
+            arrays=S
+        for name in INDICATOR_INSTANCE_OUTPUTS[group]:
+            S[f'{item["id"]}:{name}']=arrays[name]
 # =====================================================================
 #  কন্ডিশন
 # =====================================================================
@@ -1234,6 +1322,9 @@ def norm_settings(inp, *, mapped_binding=None, source_interval=None):
     if G.get("size_mode") not in ("fixed", "compound", "risk"):
         G["size_mode"] = "fixed"
     if type(base_tf) is not int or base_tf<1:raise ValueError("Invalid source candle interval")
+    if "instances" in st["ind"]:
+        st["ind"]["instances"]=normalize_indicator_instances(st["ind"]["instances"],d["ind"],base_tf)
+    dynamic=instance_indicator_outputs(st["ind"].get("instances",()))
     if G["chart"] not in ("spot","prem"):raise ValueError("Invalid strategy chart basis")
     if G["tf"] % base_tf != 0 or G["tf"] < base_tf:
         raise ValueError("চার্ট TF %d মিনিটের গুণিতক হতে হবে (ডেটার ক্যান্ডেল %d মিনিট)" % (base_tf, base_tf))
@@ -1269,9 +1360,9 @@ def norm_settings(inp, *, mapped_binding=None, source_interval=None):
             c["legs"]=[leg_from_case(c)]
         for part in ("entry", "exit"):
             for s in c[part]:
-                if s["l"] not in SRC_IDS or s["l"] == "number":
+                if not isinstance(s["l"],str) or (s["l"] not in SRC_IDS and s["l"] not in dynamic) or s["l"] == "number":
                     raise ValueError("%s: বাম সোর্স ঠিক নেই (%s)" % (c["name"], s["l"]))
-                if s["r"] not in SRC_IDS:
+                if not isinstance(s["r"],str) or (s["r"] not in SRC_IDS and s["r"] not in dynamic):
                     raise ValueError("%s: ডান সোর্স ঠিক নেই (%s)" % (c["name"], s["r"]))
                 if s["op"] not in ("above","below","rising","falling","cross_above","cross_below"):
                     raise ValueError("Invalid condition operator")
@@ -1284,6 +1375,12 @@ def norm_settings(inp, *, mapped_binding=None, source_interval=None):
                 s["num"]=float(s["num"])
                 if not all(math.isfinite(s[k]) for k in ("mul","num")):
                     raise ValueError("Condition values must be finite")
+    if G["chart"]=="prem" and any(
+        name in {"volsma","rvol","vwap","vrpz"}
+        for row in strategy_source_indicators(st).get("instances",())
+        for name in INDICATOR_INSTANCE_OUTPUTS[row["family"]]
+    ):
+        raise ValueError("Selected indicator requires volume or volatility evidence unavailable on the premium signal chart")
     return st
 
 
@@ -1708,7 +1805,7 @@ def prem_signals(D, st, exset):
         res = {}
         V = contract_view(D, ct)
         if len(V.t) > 5:
-            S, B = compute_sources(V, G["tf"], st["ind"])
+            S, B = compute_sources(V, G["tf"], strategy_source_indicators(st))
             for ci, cs in cases:
                 if cs["opt"] != typ:
                     continue
@@ -2099,11 +2196,12 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
     st = norm_settings(raw)
     G = st["general"]
     PM = G.get("chart") == "prem"
-    ck = (G["tf"], json.dumps(st["ind"], sort_keys=True))
+    source_ind=strategy_source_indicators(st)
+    ck = (G["tf"], json.dumps(source_ind, sort_keys=True))
     if SRC_CACHE.get("D") is D and SRC_CACHE.get("k") == ck:
         S, B = SRC_CACHE["v"]
     else:
-        S, B = compute_sources(D, G["tf"], st["ind"])
+        S, B = compute_sources(D, G["tf"], source_ind)
         SRC_CACHE.update(D=D, k=ck, v=(S, B), cond={})
     n = B.n
     w0, w1, sq = hm(G["win_from"]), hm(G["win_to"]), hm(G["sqoff"])
@@ -16127,6 +16225,7 @@ def paper_recovery_minutes(last,now,*,bound,restoring):
 
 def paper_needs_spot_volume(settings):
     volume_sources = {"volume", "volsma", "vwap", "rvol"}
+    aliases=instance_indicator_outputs(settings.get("ind",{}).get("instances",()))
     for case in settings["cases"]:
         if not case["on"]:
             continue
@@ -16134,8 +16233,8 @@ def paper_needs_spot_volume(settings):
         if case["trigger"] != "time":
             conditions = conditions + case["entry"]
         for slot in conditions:
-            if slot["on"] and (slot["l"] in volume_sources or
-                    (slot["op"] not in ("rising", "falling") and slot["r"] in volume_sources)):
+            if slot["on"] and (aliases.get(slot["l"],slot["l"]) in volume_sources or
+                    (slot["op"] not in ("rising", "falling") and aliases.get(slot["r"],slot["r"]) in volume_sources)):
                 return True
     return False
 
@@ -18464,8 +18563,220 @@ function mappedSessionPanel() {
     'Historical instrument rule review';
   return dtl('mapped-session', !!binding, h('summary',{},title), body);
 }
+// One settings card per indicator family, even when several outputs are used.
+const GB_INDICATOR_SETTINGS = [
+  ...['ma1','ma2','ma3'].map((key,i)=>[key,'Moving Average '+(i+1),[key],
+    [['type','টাইপ','ma'],['len','Length',1],['tf','Timeframe','tf'],['src','Source','price']]]),
+  ['rsi','RSI',['rsi'],[['len','Length',1],['tf','Timeframe','tf'],['src','Source','price']]],
+  ['adx','ADX / DI',['adx','dip','dim'],[['len','DI Length',1],['smooth','Smoothing',1],['tf','Timeframe','tf']]],
+  ['atr','ATR',['atr','bodyatr'],[['len','Length',1],['tf','Timeframe','tf']]],
+  ...['st1','st2'].map((key,i)=>[key,'Supertrend '+(i+1),[key,key+'dir'],
+    [['len','Length',1],['mult','Multiplier',0.5],['tf','Timeframe','tf']]]),
+  ['macd','MACD',['macd_l','macd_s','macd_h'],[['fast','Fast',1],['slow','Slow',1],['sig','Signal',1],['tf','Timeframe','tf']]],
+  ['bb','Bollinger Bands',['bbup','bbmid','bblow','bbw'],
+    [['len','Length',1],['mult','Multiplier',0.1],['tf','Timeframe','tf'],['src','Source','price']]],
+  ['orb','Opening Range Breakout (ORB)',['orbh','orbl','orbm','orbr'],[['mins','ORB সময় (মিনিট)',5]]],
+  ['vol','Volume SMA / Relative Volume',['volsma','rvol'],[['len','Volume SMA Length',1]]],
+  ['don','Donchian Range',['donhi','donlo'],[['n','Highest/Lowest N',1]]],
+  ['vwap','VWAP',['vwap'],[]],
+  ['pivot','Pivot Points',['pivp','r1','r2','r3','s1','s2','s3'],[]],
+  ['cpr','CPR',['cprt','cprb','cprw'],[]],
+  ['swing','Swing High / Low',['swh','swl'],[]],
+  ['structure','BOS / CHoCH',['bos','choch'],[]],
+  ['fvg','Fair Value Gap (FVG)',['fvgb','fvgs'],[]],
+  ['insb','Inside Bar',['insb'],[]], ['nr7','NR7',['nr7'],[]], ['vrpz','VRP Z-score',['vrpz'],[]],
+];
+function gbStrategyIndicatorSelection(draft,catalog=GB_INDICATOR_SETTINGS){
+  const bySource = new Map(catalog.flatMap(([id,,sources])=>sources.map(source=>[source,id])));
+  const valid = new Set(catalog.map(([id])=>id));
+  const manual = new Set((Array.isArray(draft.general?.indicator_selection)?
+    draft.general.indicator_selection:[]).filter(id=>valid.has(id)));
+  const used = new Set();
+  for(const c of draft.cases||[]) for(const rules of [c.entry,c.exit]){
+    for(const rule of rules||[]){
+      if(!rule.on)continue;
+      const operands=rule.op==='rising'||rule.op==='falling'?[rule.l]:[rule.l,rule.r];
+      for(const operand of operands){
+        const id=bySource.get(operand); if(id)used.add(id);
+      }
+    }
+  }
+  return {manual,used,selected:new Set([...manual,...used])};
+}
+// Price, clock and candle fields are signals, not entries in the indicator catalogue.
+const GB_BASE_RULE_SOURCES = [
+  'open','high','low','close','hl2','hlc3','ohlc4','body','bodyp','rng',
+  'uw','lw','uwp','lwp','cdir','volume','minsopen','dayo','dayh','dayl','pdh','pdl','pdc','gap',
+];
+function gbAllowedRuleSources(draft,current,noNumber,catalog=GB_INDICATOR_SETTINGS){
+  const {selected}=gbStrategyIndicatorSelection(draft,catalog);
+  const allowed=new Set(GB_BASE_RULE_SOURCES);
+  if(!noNumber)allowed.add('number');
+  for(const [id,,sources] of catalog)if(selected.has(id))for(const source of sources)allowed.add(source);
+  // Never erase an operand in a retained revision, even in a disabled rule.
+  if(current&&!(noNumber&&current==='number'))allowed.add(current);
+  return allowed;
+}
+let gbVisibleRuleSources=new Set();
+function gbFillRuleSources(select,path,noNumber){
+  const value=getp(path);
+  const groups=new Map();
+  for(const [id,label,group] of [...META.sources,...gbInstanceRuleOptions(S)]){
+    if((noNumber&&id==='number')||(id!==value&&!gbVisibleRuleSources.has(id)&&group!=='বাছা ইন্ডিকেটর'))continue;
+    if(!groups.has(group))groups.set(group,h('optgroup',{label:group}));
+    groups.get(group).append(h('option',{value:id},label));
+  }
+  select.replaceChildren(...groups.values());
+  select.value=value;
+}
+function gbRefreshRuleSources(changed,force=false){
+  const next=gbAllowedRuleSources(S,null,false);
+  const different=next.size!==gbVisibleRuleSources.size||[...next].some(id=>!gbVisibleRuleSources.has(id));
+  gbVisibleRuleSources=next;
+  const controls=different||force?document.querySelectorAll('#t-build select[data-builder-rule]'):changed?[changed]:[];
+  for(const control of controls){
+    gbFillRuleSources(control,control.dataset.builderRule,control.dataset.noNumber==='true');
+  }
+}
+let gbRefreshIndicatorSettings=()=>{};
+const GB_INSTANCE_CAP=128;
+const GB_INSTANCE_MENU=GB_INDICATOR_SETTINGS.filter(([id])=>!['ma1','ma2','ma3','st2'].includes(id))
+  .map(([family,title])=>({family,title}));
+for(const [type] of MATYPES)GB_INSTANCE_MENU.push({family:'ma1',type,title:type.toUpperCase()});
+function gbInstanceRows(draft){
+  return Array.isArray(draft.ind?.instances)?draft.ind.instances:[];
+}
+function gbInstanceTitle(item,spec){
+  const name=item.family==='ma1'?String(item.params.type).toUpperCase():
+    item.family==='st1'?'Supertrend':spec[1];
+  return name+' #'+item.ordinal;
+}
+function gbInstanceRuleOptions(draft){
+  const aliases=[];
+  const labels=new Map(META.sources.map(([id,label])=>[id,label]));
+  for(const item of gbInstanceRows(draft)){
+    const spec=GB_INDICATOR_SETTINGS.find(([id])=>id===item.family);
+    if(!spec)continue;
+    const title=gbInstanceTitle(item,spec);
+    for(const output of spec[2]){
+      const label=spec[2].length===1?title:title+' · '+(labels.get(output)||output);
+      aliases.push([item.id+':'+output,label,'বাছা ইন্ডিকেটর']);
+    }
+  }
+  return aliases;
+}
+function gbStrategyIndicatorPanel(){
+  const draft=S;
+  const search=h('input',{type:'search',placeholder:'RSI, EMA, MACD…','aria-label':'Search indicators',
+    'aria-controls':'gbIndicatorSearchResults'});
+  const results=h('div',{id:'gbIndicatorSearchResults',hidden:true},h('div',{class:'body'}));
+  const resultList=results.firstElementChild;
+  const cards=h('div',{class:'body','data-indicator-cards':''});
+  const notice=h('p',{role:'status',class:'note'});
+  const labels=new Map(META.sources.map(([id,label])=>[id,label]));
+  const catalog=GB_INDICATOR_SETTINGS.filter(([, ,sources])=>sources.some(id=>labels.has(id)));
+  const specs=new Map(catalog.map(spec=>[spec[0],spec]));
+  const menu=GB_INSTANCE_MENU.filter(({family})=>specs.has(family)&&
+    (!catalog.find(([id])=>id===family)[3].length||Object.hasOwn(draft.ind,family)))
+    .map(x=>x.family==='st1'?{...x,title:'Supertrend'}:x);
+  for(const [id,,,fields] of catalog)for(const [key,label,kind] of fields)
+    if(typeof kind==='number')SW.push({path:'ind.'+id+'.'+key,label:label+' ['+id.toUpperCase()+']'});
+  function fieldsOn(card,id,fields,prefix,isInstance){
+    for(const [key,label,kind] of fields){
+      const path=prefix+'.'+key;
+      const ctrl=typeof kind==='number'?numCtl(path,label,kind,true):
+        selCtl(path,{ma:MATYPES,tf:TFS,price:PSRC}[kind],isInstance&&kind==='ma'?()=>{
+          paint();gbRefreshRuleSources(null,true);
+        }:null,kind==='tf');
+      card.append(F(label,ctrl));
+    }
+    if(!fields.length)card.append(h('div',{class:'note'},'এই ইন্ডিকেটরের আলাদা প্যারামিটার নেই।'));
+  }
+  function usedInstance(id){
+    return draft.cases.some(c=>[c.entry,c.exit].some(rows=>(rows||[]).some(r=>
+      [r.l,r.r].some(key=>typeof key==='string'&&key.startsWith(id+':')))));
+  }
+  function paint(){
+    if(draft!==S)return;
+    const {manual,used,selected}=gbStrategyIndicatorSelection(draft,catalog);
+    cards.replaceChildren();
+    gbInstanceRows(draft).forEach((item,index)=>{
+      const spec=specs.get(item.family);
+      if(!spec)return;
+      const [id,, ,fields]=spec,title=gbInstanceTitle(item,spec);
+      const inRule=usedInstance(item.id);
+      const card=h('section',{class:'ind','data-indicator':id,'data-indicator-instance':item.id},
+        h('b',{},title),h('div',{class:'note'},inRule?'শর্তে ব্যবহৃত':'শর্তে যোগ করার জন্য বাছা'));
+      fieldsOn(card,id,fields,'ind.instances.'+index+'.params',true);
+      if(!inRule)card.append(h('button',{type:'button',class:'btn s','aria-label':'Remove '+title,on:{click:()=>{
+        if(draft!==S||usedInstance(item.id))return;
+        draft.ind.instances=gbInstanceRows(draft).filter(row=>row.id!==item.id);
+        if(!draft.ind.instances.length)delete draft.ind.instances;
+        persist();paint();gbRefreshRuleSources(null,true);search.focus();
+      }}},'সরান'));
+      cards.append(card);
+    });
+    // Legacy strategies retain their original source IDs and parameter slots.
+    for(const [id,title,,fields] of catalog){
+      if(!selected.has(id))continue;
+      const card=h('section',{class:'ind','data-indicator':id},h('b',{},title),
+        h('div',{class:'note'},used.has(id)?'পুরোনো শর্তে ব্যবহৃত':'আগে বাছা'));
+      fieldsOn(card,id,fields,'ind.'+id,false);
+      if(manual.has(id)&&!used.has(id))card.append(h('button',{type:'button',class:'btn s',
+        'aria-label':'Remove '+title,on:{click:()=>{
+          if(draft!==S||gbStrategyIndicatorSelection(draft,catalog).used.has(id))return;
+          const chosen=gbStrategyIndicatorSelection(draft,catalog).manual;
+          chosen.delete(id);if(chosen.size)draft.general.indicator_selection=[...chosen];
+          else delete draft.general.indicator_selection;
+          persist();paint();gbRefreshRuleSources();search.focus();
+        }}},'সরান'));
+      cards.append(card);
+    }
+    if(!cards.childElementCount)cards.append(h('p',{class:'note'},'সার্চ থেকে ইন্ডিকেটর যোগ করো।'));
+    notice.textContent=(gbInstanceRows(draft).length+selected.size)+'টি ইন্ডিকেটর বাছা আছে।';
+  }
+  function add(choice){
+    if(draft!==S||!choice)return;
+    const rows=gbInstanceRows(draft);
+    if(rows.length>=GB_INSTANCE_CAP){notice.textContent='এই স্ট্র্যাটেজিতে সর্বোচ্চ '+GB_INSTANCE_CAP+'টি ইন্ডিকেটর কপি।';return;}
+    const ordinal=Math.max(0,...rows.map(row=>row.ordinal))+1;
+    if(ordinal>100000){notice.textContent='আর ইন্ডিকেটর নম্বর খালি নেই।';return;}
+    const params=structuredClone((META.defaults?.ind||{})[choice.family]||{});
+    if(choice.type)params.type=choice.type;
+    const id='i'+crypto.randomUUID().replaceAll('-','');
+    if(rows.some(row=>row.id===id))return;
+    draft.ind.instances=[...rows,{id,family:choice.family,ordinal,params}];
+    persist();paint();gbRefreshRuleSources(null,true);
+  }
+  function matches(){
+    const term=search.value.trim().toLowerCase();
+    if(!term)return [];
+    return menu.filter(({family,title,type})=>[title,family,type||'',...specs.get(family)[2].map(k=>labels.get(k)||k)]
+      .some(x=>x.toLowerCase().includes(term))).slice(0,12);
+  }
+  function showMatches(){
+    const term=search.value.trim();
+    const choices=matches();
+    results.hidden=!term;
+    resultList.replaceChildren();
+    for(const choice of choices)resultList.append(h('button',{type:'button',class:'btn s',
+      'aria-label':'Add '+choice.title,on:{click:()=>{add(choice);search.focus();}}},'＋ '+choice.title));
+    if(term&&!choices.length)resultList.append(h('div',{class:'note'},'কোনো ইন্ডিকেটর মেলেনি।'));
+  }
+  search.addEventListener('input',showMatches);
+  search.addEventListener('keydown',event=>{
+    if(event.key==='Enter'){event.preventDefault();add(matches()[0]);}
+    if(event.key==='Escape'){event.preventDefault();search.value='';showMatches();}
+  });
+  gbRefreshIndicatorSettings=paint;
+  paint();
+  return dtl('ind',false,h('summary',{},'③ ইন্ডিকেটর সেটিংস'),
+    h('div',{class:'body'},F('ইন্ডিকেটর খুঁজে যোগ করো',search),notice),results,cards);
+}
+
 function renderBuild() {
   SW = [];
+  gbVisibleRuleSources=gbAllowedRuleSources(S,null,false);
   const root = $('#t-build');
   root.innerHTML = '';
   const G = (k, l, st) => F(l, numCtl('general.' + k, l, st));
@@ -18515,22 +18826,7 @@ function renderBuild() {
       G('charges_pct', 'চার্জ % (বিক্রয় টার্নওভারে, আনুমানিক)', 0.01),
       h('div', {class: 'note', style: 'flex:1 1 100%'}, 'চার্জ % = STT + এক্সচেঞ্জ + GST ইত্যাদির আনুমানিক যোগফল। নিজের ব্রোকারের চার্জ দেখে ঠিক করুন।'))));
 
-  const I = (k, l, parts) => h('div', {class: 'ind'}, h('b', {}, l), ...parts);
-  const ip = (k, f, l, st) => F(l, numCtl('ind.' + k + '.' + f, l + ' [' + k.toUpperCase() + ']', st));
-  const itf = k => F('TF', selCtl('ind.' + k + '.tf', TFS, null, true));
-  const ind = h('div', {class: 'body'});
-  for (const k of ['ma1', 'ma2', 'ma3'])
-    ind.append(I(k, 'Moving Average ' + k.slice(2), [F('টাইপ', selCtl('ind.' + k + '.type', MATYPES)), ip(k, 'len', 'Length', 1), itf(k), F('Source', selCtl('ind.' + k + '.src', PSRC))]));
-  ind.append(I('rsi', 'RSI', [ip('rsi', 'len', 'Length', 1), itf('rsi'), F('Source', selCtl('ind.rsi.src', PSRC))]));
-  ind.append(I('adx', 'ADX / DI', [ip('adx', 'len', 'DI Length', 1), ip('adx', 'smooth', 'Smoothing', 1), itf('adx')]));
-  ind.append(I('atr', 'ATR', [ip('atr', 'len', 'Length', 1), itf('atr')]));
-  for (const k of ['st1', 'st2'])
-    ind.append(I(k, 'Supertrend ' + k.slice(2), [ip(k, 'len', 'Length', 1), ip(k, 'mult', 'Multiplier', 0.5), itf(k)]));
-  ind.append(I('macd', 'MACD', [ip('macd', 'fast', 'Fast', 1), ip('macd', 'slow', 'Slow', 1), ip('macd', 'sig', 'Signal', 1), itf('macd')]));
-  ind.append(I('bb', 'Bollinger Band', [ip('bb', 'len', 'Length', 1), ip('bb', 'mult', 'Multiplier', 0.1), itf('bb'), F('Source', selCtl('ind.bb.src', PSRC))]));
-  ind.append(I('misc', 'অন্যান্য', [ip('orb', 'mins', 'ORB সময় (মিনিট)', 5), ip('vol', 'len', 'Volume SMA Length', 1), ip('don', 'n', 'Highest/Lowest N', 1)]));
-  ind.append(h('div', {class: 'note', style: 'flex:1 1 100%'}, 'উচ্চ TF (যেমন 60m EMA) শুধু সম্পূর্ণ হওয়া বার ধরে, তাই লাইভের চেয়ে একটু পিছিয়ে থাকে (রিপেইন্ট নেই)। ইনডেক্সে ভলিউম না থাকলে VWAP = টাইপিক্যাল প্রাইসের গড়।'));
-  root.append(dtl('ind', false, h('summary', {}, '③ ইন্ডিকেটর প্যারামিটার'), ind));
+  root.append(gbStrategyIndicatorPanel());
 
   S.cases.forEach((c, ci) => root.append(caseCard(ci)));
   root.append(h('button', {class: 'btn', style: 'width:100%', on: {click: () => {
@@ -18539,15 +18835,9 @@ function renderBuild() {
 }
 
 function srcSel(path, noNumber) {
-  const s = h('select');
-  let grp = null, gname = '';
-  for (const [id, lb, g] of META.sources) {
-    if (noNumber && id === 'number') continue;
-    if (g !== gname) { grp = h('optgroup', {label: g}); s.append(grp); gname = g; }
-    grp.append(h('option', {value: id}, lb));
-  }
-  s.value = getp(path);
-  return s;
+  const select=h('select',{'data-builder-rule':path,'data-no-number':String(noNumber)});
+  gbFillRuleSources(select,path,noNumber);
+  return select;
 }
 
 function conditionGroupSummary(list) {
@@ -18574,7 +18864,7 @@ function condRow(cpath, list, i, cname, part) {
   const on = chkCtl(p + '.on', () => renderBuild());
   const join = selCtl(p + '.join', [['AND', 'AND'], ['OR', 'OR']], () => renderBuild()); join.className = 'jn';
   if (!list.slice(0,i).some(r=>r.on)) join.style.visibility='hidden';
-  const L = srcSel(p + '.l', true); L.addEventListener('change', () => setp(p + '.l', L.value));
+  const L = srcSel(p + '.l', true); L.addEventListener('change', () => { setp(p + '.l', L.value); gbRefreshIndicatorSettings(); gbRefreshRuleSources(L); });
   const op = selCtl(p + '.op', META.ops, () => renderBuild());
   const noR = (sl.op === 'rising' || sl.op === 'falling');
   const isNum = sl.r === 'number';

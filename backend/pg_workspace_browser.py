@@ -132,7 +132,8 @@ def _quant_scanner(browser, origin, alice, bob):
             menu.click()
             expect(menu).to_have_attribute("aria-expanded","true")
             expect(op.locator("#drawer #quantMenuClose")).to_be_focused()
-            expect(op.locator("#drawer #quantNav button")).to_have_count(18)
+            expect(op.locator("#drawer #quantNav button")).to_have_count(19)
+            expect(op.locator("#drawer #quantNavCompare")).to_have_count(1)
             expect(op.locator("#quantNavInstrument")).to_have_count(0)
             expect(op.locator("#quantNavHome")).to_have_attribute("aria-current","page")
             assert op.locator("#quantNav").get_by_text("Admin",exact=True).count()==0
@@ -218,7 +219,8 @@ def _quant_scanner(browser, origin, alice, bob):
         original_viewport=p.viewport_size
         p.set_viewport_size({"width":1280,"height":844})
         expect(p.locator("#side #quantNav")).to_be_visible()
-        expect(p.locator("#side #quantNav button")).to_have_count(18)
+        expect(p.locator("#side #quantNav button")).to_have_count(19)
+        expect(p.locator("#side #quantNavCompare")).to_have_count(1)
         expect(p.locator("#bnav")).to_be_hidden()
         assert p.locator("#side").bounding_box()["x"] < p.locator("main").bounding_box()["x"]
         expect(p.locator("#side")).to_have_css("top",str(p.locator("header.top").evaluate(
@@ -404,6 +406,39 @@ def _quant_scanner(browser, origin, alice, bob):
         quick_backtest.click()
         expect(p.locator("#status")).to_contain_text("ড্রাফটটা সেভ করো")
         expect(p.locator("#builderSavedActions details")).to_have_count(0)
+        p.locator("#t-build").get_by_text("③ ইন্ডিকেটর সেটিংস",exact=True).click()
+        cards=p.locator("#t-build [data-indicator-cards]")
+        expect(cards.locator('[data-indicator="rsi"]')).to_be_visible()
+        expect(cards.locator('[data-indicator="orb"]')).to_have_count(1)
+        expect(cards.locator('[data-indicator="macd"]')).to_have_count(0)
+        lhs=p.locator('#t-build select[data-builder-rule="cases.0.entry.0.l"]')
+        rhs=p.locator('#t-build select[data-builder-rule="cases.0.entry.0.r"]')
+        expect(lhs.locator('option[value="macd_l"]')).to_have_count(0)
+        expect(rhs.locator('option[value="st2dir"]')).to_have_count(0)
+        expect(lhs.locator('option[value="close"]')).to_have_count(1)
+        expect(rhs.locator('option[value="number"]')).to_have_count(1)
+        search=p.get_by_role("searchbox",name="Search indicators")
+        expect(search).to_have_count(1)
+        expect(p.get_by_label("Choose indicator",exact=True)).to_have_count(0)
+        search.fill("MACD")
+        add=p.get_by_role("button",name="Add MACD",exact=True)
+        add.click()
+        add.click()
+        copies=cards.locator('[data-indicator="macd"][data-indicator-instance]')
+        expect(copies).to_have_count(2)
+        fast_one=copies.nth(0).get_by_label("Fast",exact=True)
+        fast_two=copies.nth(1).get_by_label("Fast",exact=True)
+        fast_two.fill("7");fast_two.press("Tab")
+        expect(fast_one).to_have_value("12")
+        expect(fast_two).to_have_value("7")
+        first_id,second_id=[copies.nth(i).get_attribute("data-indicator-instance") for i in range(2)]
+        assert first_id!=second_id
+        expect(lhs.locator(f'option[value="{first_id}:macd_l"]')).to_have_count(1)
+        expect(rhs.locator(f'option[value="{second_id}:macd_s"]')).to_have_count(1)
+        lhs.select_option(first_id+":macd_l")
+        expect(cards.get_by_role("button",name="Remove MACD #1")).to_have_count(0)
+        lhs.select_option("close")
+        expect(cards.get_by_role("button",name="Remove MACD #1")).to_be_visible()
         # The original shell renders the decorative plus as an aria-hidden SVG.
         p.locator("#t-build").get_by_role("button",name="লেগ যোগ করুন (মাল্টি-লেগ বানান)",exact=True).click()
         expect(p.locator("#t-build")).to_contain_text("লেগ 2:")
@@ -412,17 +447,30 @@ def _quant_scanner(browser, origin, alice, bob):
         assert save_strategy.value.ok,save_strategy.value.text()
         saved_strategy=save_strategy.value.json()
         assert save_strategy.value.request.header_value("x-gb-principal")==alice_uid
+        instances=save_strategy.value.request.post_data_json["settings"]["ind"]["instances"]
+        assert [(x["id"],x["params"]["fast"]) for x in instances]==[(first_id,12),(second_id,7)]
         assert not saved_strategy["is_public"] and saved_strategy["instrument"]=="BN"
         expect(p.locator("#status")).to_contain_text("সেভ হয়েছে")
-        with p.expect_response(lambda r:r.url.endswith("/api/workspace/backtest/coverage")) as quick_coverage:
+        expect(p.locator("#builderSavedActions")).to_be_hidden()
+        with p.expect_response(lambda r:r.url.endswith("/api/workspace/backtest/saved")) as quick_replay:
             quick_backtest.click()
-        assert quick_coverage.value.ok,quick_coverage.value.text()
-        assert quick_coverage.value.request.header_value("x-gb-principal")==alice_uid
-        assert quick_coverage.value.request.post_data_json=={
-            "strategy_id":saved_strategy["strategy_id"],"snapshot_hash":saved_strategy["snapshot_hash"],
-            "archive_source":"existing_archive"}
-        assert quick_coverage.value.json()["archive_source"]=="existing_archive"
-        expect(p.locator("#builderSavedActions details[open]")).to_be_visible()
+        assert quick_replay.value.ok,quick_replay.value.text()
+        assert quick_replay.value.request.header_value("x-gb-principal")==alice_uid
+        direct={"strategy_id":saved_strategy["strategy_id"],"snapshot_hash":saved_strategy["snapshot_hash"]}
+        assert quick_replay.value.request.post_data_json=={**direct,"normal_from":"","normal_to":""}
+        assert quick_replay.value.json()["normal_dates"]=={"first":"","last":""}
+        expect(p.locator("#builderSavedActions form")).to_have_count(0)
+        start=p.get_by_label("ডেটা শুরু (YYYY-MM-DD)",exact=True)
+        finish=p.get_by_label("ডেটা শেষ",exact=True)
+        start.fill("2001-01-02");finish.fill("2001-01-02");finish.press("Tab")
+        with p.expect_response(lambda r:r.url.endswith("/api/workspace/backtest/saved")) as dated:
+            quick_backtest.click()
+        assert dated.value.ok,dated.value.text()
+        assert dated.value.request.post_data_json=={**direct,"normal_from":"2001-01-02","normal_to":"2001-01-02"}
+        assert dated.value.json()["normal_dates"]=={"first":"2001-01-02","last":"2001-01-02"}
+        assert dated.value.json()["dataset"]["scope"]["first"]=="2001-01-02"
+        assert dated.value.json()["live_orders_enabled"] is False
+        expect(p.locator("#builderSavedActions form")).to_have_count(0)
         _open_quant_page(p,"Library")
         expect(quick_backtest).to_be_hidden()
         entry=p.locator("#libraryItems article").filter(has_text=label)
@@ -430,6 +478,8 @@ def _quant_scanner(browser, origin, alice, bob):
         entry.get_by_role("link",name="Open in Strategy Builder",exact=True).click()
         expect(p.locator("#t-quant-builder")).to_be_visible()
         expect(p.locator("#builderName")).to_have_value(label)
+        expect(p.locator('#t-build [data-indicator="macd"][data-indicator-instance]')).to_have_count(2)
+        expect(p.locator('#t-build [data-indicator="st2"]')).to_have_count(0)
         assert p.url==url
         _open_quant_page(p,"Library")
 
@@ -448,6 +498,7 @@ def _quant_scanner(browser, origin, alice, bob):
             expect(p.locator("#quantResultsReport")).to_contain_text("Available trading days: unavailable")
             expect(p.locator("#quantResultsReport").get_by_role("button",name="Run historical backtest")).to_be_disabled()
         _open_quant_page(p,"Library")
+        entry.locator(".vault-card-more > summary").click()
         with p.expect_response(lambda r:r.url==origin+"/api/workspace/trading/templates") as templates:
             entry.get_by_role("button",name="Select for Paper / Live",exact=True).click()
         assert templates.value.ok and templates.value.request.header_value("x-gb-principal")==alice_uid
@@ -510,10 +561,13 @@ def _quant_scanner(browser, origin, alice, bob):
             p.locator("#builderCopyLegs").click()
         assert copied.value.ok and copied.value.request.header_value("x-gb-principal")==alice_uid
         assert copied.value.json()["snapshot_hash"]==saved_strategy["snapshot_hash"]
-        expect(p.locator("#status")).to_contain_text("পৃথক rule group যোগ হয়েছে")
+        expect(p.locator("#status")).to_contain_text("2টি লেগ যোগ হয়েছে")
         expect(p.locator("#builderName")).to_have_value("Keep my current Builder draft")
         expect(p.locator("#builderInstrument")).to_have_value("BN")
-        expect(p.locator("#t-build summary").filter(has_text="Library · Case")).to_have_count(1)
+        expect(p.locator("#t-build")).to_contain_text("লেগ (4টি)")
+        expect(p.locator("#t-build")).to_contain_text("লেগ 4:")
+        expect(p.locator("#t-build summary").filter(has_text="Library · Case")).to_have_count(0)
+        expect(p.locator("#builderSavedActions")).to_be_hidden()
         assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
         assert all(row["strategy_id"]!=saved_strategy["strategy_id"] for row in
                    bob.request.get(origin+"/api/workspace/strategies").json()["items"])
@@ -772,6 +826,19 @@ def _signed_in_strategy_builder(browser, origin):
         report=payoff.value.json()
         assert report["state"]=="unavailable" and report["preview"] is None
         assert report["snapshot_hash"]==saved["snapshot_hash"] and not report["execution_eligible"]
+        page.locator("#builderName").fill("Library legs stay in this draft")
+        page.locator("#builderLibrary").select_option(saved["strategy_id"])
+        expect(page.locator("#builderCopyTarget")).to_have_value("0")
+        requests=[]
+        page.on("request",lambda req:requests.append(req.url))
+        with page.expect_response(lambda r:r.url.endswith("/api/workspace/strategies/export")) as copy:
+            page.get_by_role("button",name="Add Library legs",exact=True).click()
+        assert copy.value.ok,copy.value.text()
+        expect(page.locator("#t-build")).to_contain_text("লেগ 4:")
+        expect(page.locator("#builderName")).to_have_value("Library legs stay in this draft")
+        expect(page.locator("#builderInstrument")).to_have_value("BN")
+        expect(page.locator("#builderSavedActions")).to_be_hidden()
+        assert not any(url.endswith(("/strategies/save","/backtest/saved")) for url in requests)
         assert page.evaluate("localStorage.getItem('ab_S2')===null")
         assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
         assert not errors,errors
@@ -1476,9 +1543,10 @@ def exercise_browser(pools,directory,root):
             expect(review.locator("#libraryItems")).to_contain_text("BROWSER STRATEGY")
             review.close();sender.close()
             page.locator("#libraryRefresh").click()
-            strategy=page.locator("#libraryItems article").filter(has_text="BROWSER STRATEGY")
+            strategy=page.locator("#libraryItems article").filter(has=page.get_by_role("heading",name="BROWSER STRATEGY",exact=True))
             expect(strategy).to_contain_text("Private")
-            code=strategy.locator("p").first.inner_text().split(": ")[1]
+            strategy.locator(".vault-card-more > summary").click()
+            code=strategy.locator(".vault-code").inner_text().split(": ")[1]
             assert len(code)==24 and code.isdigit()
             page.once("dialog",lambda d:d.accept())
             strategy.get_by_role("button",name="Make public").click()
@@ -1513,6 +1581,7 @@ def exercise_browser(pools,directory,root):
                                             spot_source="legacy_gb_spot",coverage_token="b"*64))
             page.route("**/api/workspace/backtest/saved",historical_fixture)
             page.route("**/api/workspace/backtest/coverage",covered_fixture)
+            strategy.locator(".vault-card-more > summary").click()
             strategy.get_by_text("Backtest saved revision",exact=True).click()
             duration=strategy.get_by_label("Trading days",exact=True)
             submit=strategy.get_by_role("button",name="Run historical backtest")
@@ -2613,11 +2682,13 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#runShareDetail button")).to_have_count(1)
             assert "PRIVATE DIAGNOSTIC NAME" not in page.locator("#runShareDetail").inner_text()
             expect(page.locator("#libraryItems")).not_to_contain_text("BROWSER STRATEGY")
+            page.locator(".vault-import summary").click()
             page.locator("#libraryCode").fill(code)
             page.locator("#libraryImport button").click()
-            imported=page.locator("#libraryItems article").filter(has_text="BROWSER STRATEGY")
+            imported=page.locator("#libraryItems article").filter(has=page.get_by_role("heading",name="BROWSER STRATEGY",exact=True))
             expect(imported).to_contain_text("Private")
             assert code not in imported.inner_text()
+            imported.locator(".vault-card-more > summary").click()
             imported.get_by_role("button",name="Load settings").click()
             expect(page.locator("#libraryName")).to_have_value("BROWSER STRATEGY")
             assert json.loads(page.locator("#librarySettings").input_value())==configuration

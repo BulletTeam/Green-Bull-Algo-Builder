@@ -16,6 +16,7 @@ def paper_recovery_minutes(last,now,*,bound,restoring):
 
 def paper_needs_spot_volume(settings):
     volume_sources = {"volume", "volsma", "vwap", "rvol"}
+    aliases=instance_indicator_outputs(settings.get("ind",{}).get("instances",()))
     for case in settings["cases"]:
         if not case["on"]:
             continue
@@ -23,8 +24,8 @@ def paper_needs_spot_volume(settings):
         if case["trigger"] != "time":
             conditions = conditions + case["entry"]
         for slot in conditions:
-            if slot["on"] and (slot["l"] in volume_sources or
-                    (slot["op"] not in ("rising", "falling") and slot["r"] in volume_sources)):
+            if slot["on"] and (aliases.get(slot["l"],slot["l"]) in volume_sources or
+                    (slot["op"] not in ("rising", "falling") and aliases.get(slot["r"],slot["r"]) in volume_sources)):
                 return True
     return False
 

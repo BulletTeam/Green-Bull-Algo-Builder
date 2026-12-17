@@ -3,6 +3,67 @@ from desk_instrument_view import INSTRUMENT_JS
 from desk_gb_ai import AI_JS
 from . import research, quick_nav, market_inspector_view, derivative_archive_view
 BACKTEST_JS=r"""
+function paintSavedBacktest(r,s,output,identity,panel){
+   const d=r.dataset,spot=d.scope?.spot_source,options=d.scope?.option_archive;
+   const labels={upstox_spot:'Upstox stored index',legacy_gb_spot:'Legacy GB stored index',upstox_option:'Upstox exact archived options'};
+   if(r.backtest_performed===false&&r.result===null){
+    const reasons={reviewed_calendar_unavailable:'Reviewed exchange calendar unavailable',unsupported_or_conflicting_session:'Session is unsupported or calendars conflict',
+     missing_archived_spot_minutes:'Archived index minutes missing',missing_exact_archived_options:'Exact archived options missing',
+     missing_complete_archived_option_side:'স্ট্র্যাটেজির CE/PE-এর পূর্ণ মিনিট ডেটা নেই',
+     incomplete_exact_option_minutes:'কন্ট্র্যাক্টের মিনিট ডেটায় ফাঁক আছে',
+     unsupported_spot_session_minutes:'সেশনের বাইরের spot মিনিট আছে',
+     same_day_archive_publication_unverified:'Today’s completed archive publication is not verified',
+     missing_strategy_expiry_archive:'No verified archived options for this strategy’s expiry on this date'};
+    output.replaceChildren(node('h4','Backtest চালানো যায়নি'));
+    const blocked={completed_dates_required:'শুধু শেষ হওয়া দিনের ডেটায় Backtest চলে।',
+     backtest_dates_reversed:'শুরুর তারিখ শেষের তারিখের পরে হতে পারে না।',
+     no_stored_backtest_range:'এই তারিখ বা স্ট্র্যাটেজির জন্য আর্কাইভে ডেটা পাওয়া যায়নি।',
+     whole_backtest_range_exceeds_engine_limit:'এক রানে সর্বোচ্চ ১,৮২৭ ক্যালেন্ডার দিনের পরিসর নেওয়া যায়।',
+     whole_backtest_resource_limit:'পুরো পরিসরের ডেটা এই সার্ভারের এক রানের সীমা ছাড়িয়েছে। ছোট করে ফল দেখানো হয়নি।',
+     archive_continuity_unavailable:'এই পরিসরে একই আর্কাইভ ও কন্ট্র্যাক্টের প্রমাণ মেলেনি।'};
+    if(r.normal_dates&&d.scope?.first&&d.scope?.last)output.append(node('p',d.scope.first+' → '+d.scope.last));
+    if(blocked[d.state]){output.append(node('p',blocked[d.state]));return;}
+    if(spot)output.append(node('p','Stored spot checked: '+(labels[spot]||spot)));
+    if(r.normal_dates&&d.gap_total){
+     output.append(node('p',d.gap_total+' তারিখে যাচাই করা ডেটা বা সেশন নেই।'+
+      (d.gap_total>(d.gaps?.length||0)?' নিচে প্রথম '+d.gaps.length+'টি দেখানো হয়েছে।':'')));
+    }
+    for(const gap of d.gaps||[])output.append(node('p',gap.date+' · '+(reasons[gap.reason]||'Required historical evidence unavailable')+
+     (gap.missing_minutes?(' · '+gap.missing_minutes+' minutes') : '')));
+    if(d.state==='no_reviewed_open_sessions')output.append(node('p','No reviewed open sessions in these dates.'));
+    if(d.engine_skips)output.append(node('p','The selected strategy required unavailable archive inputs: '+JSON.stringify(d.engine_skips)));
+    if(!d.gaps?.length&&!d.engine_skips&&d.state!=='no_reviewed_open_sessions')output.append(node('p','No verified historical data could be selected for this window.'));
+    return;
+   }
+   if(r.backtest_performed!==true||!r.result||!Array.isArray(r.result.trades))throw Error('Invalid historical result scope');
+   if(panel?.open&&typeof gbAcceptVisibleBacktest==='function')gbAcceptVisibleBacktest(identity,r,panel);
+   const a=r.result.stats?.all||{},meta=r.result.meta||{};
+   const shown=v=>v==null?'Unavailable':String(v);
+   output.replaceChildren(node('h4','Historical simulation · not a live certification'),
+    node('p','Stored sources: '+(labels[spot]||'Unavailable')+' · '+(labels[options]||'Unavailable')),
+    node('p','Revision '+s.snapshot_hash.slice(0,12)+' · Spot rows '+shown(d.spot_rows)+' · Option rows '+shown(d.option_rows)),
+    node('p','Trades '+shown(a.n)+' · Net ₹'+shown(a.net)+' · Win % '+shown(a.win)+' · Drawdown ₹'+shown(a.dd)),
+    node('p','Observed sessions '+shown(meta.days)+' · Coverage not certified · No real orders authorized.'));
+   if(r.normal_dates)output.append(node('p',d.scope.first+' → '+d.scope.last));
+   if(meta.skipped&&Object.keys(meta.skipped).length)output.append(node('p','Skipped observations: '+JSON.stringify(meta.skipped)));
+   const tradeHost=node('div',''),pager=node('div','');let offset=0;
+   const paint=()=>{
+    tradeHost.replaceChildren();pager.replaceChildren();
+    const rows=r.result.trades.slice(offset,offset+25);
+    if(!rows.length){tradeHost.append(node('p','No simulated trades in this window.'));return;}
+    labTable(tradeHost,['Date','Entry','Exit','Contract','Qty','Net ₹','Liquidity'],rows.map(t=>[
+      shown(t.date),shown(t.in),shown(t.out),shown(t.side),shown(t.qty),shown(t.net),
+      t.basket?'Per-leg evidence':shown(t.liquidity?.state)]));
+    for(const t of rows){if(!t.basket||!Array.isArray(t.legs))continue;
+     const legs=node('details','');legs.append(node('summary','Basket '+shown(t.date)+' '+shown(t.in)));
+     labTable(legs,['Leg','Strike','Expiry','Entry','Exit','Qty','Liquidity'],t.legs.map(k=>[
+       [k.act,k.opt].join(' '),shown(k.strike),shown(k.expiry),shown(k.entry),shown(k.exit),shown(k.qty),shown(k.liquidity?.state)]));tradeHost.append(legs);}
+    pager.append(node('span',(offset+1)+'–'+(offset+rows.length)+' / '+r.result.trades.length));
+    for(const [label,delta] of [['Previous trades',-25],['Next trades',25]]){const btn=node('button',label);btn.type='button';btn.disabled=offset+delta<0||offset+delta>=r.result.trades.length;btn.onclick=()=>{offset+=delta;paint();};pager.append(btn);}
+   };
+   paint();output.append(tradeHost,pager);
+   for(const note of r.limitations||[])output.append(node('p',String(note)));
+}
 function savedBacktestPanel(s,row){
  const panel=node('details','');panel.append(node('summary','Backtest saved revision'));
  const form=node('form',''),output=node('div','');output.setAttribute('role','status');
@@ -70,49 +131,7 @@ function savedBacktestPanel(s,row){
    if(gen!==epoch||!attached())return;
    if(r.strategy_id!==s.strategy_id||r.snapshot_hash!==s.snapshot_hash||r.instrument!==s.instrument||
       r.archive_source!==planned.archive_source||r.execution_eligible!==false||r.live_orders_enabled!==false||!r.dataset)throw Error('Invalid historical result scope');
-   const d=r.dataset,spot=d.scope?.spot_source,options=d.scope?.option_archive;
-   const labels={upstox_spot:'Upstox stored index',legacy_gb_spot:'Legacy GB stored index',upstox_option:'Upstox exact archived options'};
-   if(r.backtest_performed===false&&r.result===null){
-    const reasons={reviewed_calendar_unavailable:'Reviewed exchange calendar unavailable',unsupported_or_conflicting_session:'Session is unsupported or calendars conflict',
-     missing_archived_spot_minutes:'Archived index minutes missing',missing_exact_archived_options:'Exact archived options missing',
-     same_day_archive_publication_unverified:'Today’s completed archive publication is not verified',
-     missing_strategy_expiry_archive:'No verified archived options for this strategy’s expiry on this date'};
-    output.replaceChildren(node('h4','Backtest not run: archived inputs unavailable'));
-    if(spot)output.append(node('p','Stored spot checked: '+(labels[spot]||spot)));
-    for(const gap of d.gaps||[])output.append(node('p',gap.date+' · '+(reasons[gap.reason]||'Required historical evidence unavailable')+
-     (gap.missing_minutes?(' · '+gap.missing_minutes+' minutes') : '')));
-    if(d.state==='no_reviewed_open_sessions')output.append(node('p','No reviewed open sessions in these dates.'));
-    if(d.engine_skips)output.append(node('p','The selected strategy required unavailable archive inputs: '+JSON.stringify(d.engine_skips)));
-    if(!d.gaps?.length&&!d.engine_skips&&d.state!=='no_reviewed_open_sessions')output.append(node('p','No verified historical data could be selected for this window.'));
-    return;
-   }
-   if(r.backtest_performed!==true||!r.result||!Array.isArray(r.result.trades))throw Error('Invalid historical result scope');
-   if(panel.open&&typeof gbAcceptVisibleBacktest==='function')gbAcceptVisibleBacktest(identity,r,panel);
-   const a=r.result.stats?.all||{},meta=r.result.meta||{};
-   const shown=v=>v==null?'Unavailable':String(v);
-   output.replaceChildren(node('h4','Historical simulation · not a live certification'),
-    node('p','Stored sources: '+(labels[spot]||'Unavailable')+' · '+(labels[options]||'Unavailable')),
-    node('p','Revision '+s.snapshot_hash.slice(0,12)+' · Spot rows '+shown(d.spot_rows)+' · Option rows '+shown(d.option_rows)),
-    node('p','Trades '+shown(a.n)+' · Net ₹'+shown(a.net)+' · Win % '+shown(a.win)+' · Drawdown ₹'+shown(a.dd)),
-    node('p','Observed sessions '+shown(meta.days)+' · Coverage not certified · No real orders authorized.'));
-   if(meta.skipped&&Object.keys(meta.skipped).length)output.append(node('p','Skipped observations: '+JSON.stringify(meta.skipped)));
-   const tradeHost=node('div',''),pager=node('div','');let offset=0;
-   const paint=()=>{
-    tradeHost.replaceChildren();pager.replaceChildren();
-    const rows=r.result.trades.slice(offset,offset+25);
-    if(!rows.length){tradeHost.append(node('p','No simulated trades in this window.'));return;}
-    labTable(tradeHost,['Date','Entry','Exit','Contract','Qty','Net ₹','Liquidity'],rows.map(t=>[
-      shown(t.date),shown(t.in),shown(t.out),shown(t.side),shown(t.qty),shown(t.net),
-      t.basket?'Per-leg evidence':shown(t.liquidity?.state)]));
-    for(const t of rows){if(!t.basket||!Array.isArray(t.legs))continue;
-     const legs=node('details','');legs.append(node('summary','Basket '+shown(t.date)+' '+shown(t.in)));
-     labTable(legs,['Leg','Strike','Expiry','Entry','Exit','Qty','Liquidity'],t.legs.map(k=>[
-       [k.act,k.opt].join(' '),shown(k.strike),shown(k.expiry),shown(k.entry),shown(k.exit),shown(k.qty),shown(k.liquidity?.state)]));tradeHost.append(legs);}
-    pager.append(node('span',(offset+1)+'–'+(offset+rows.length)+' / '+r.result.trades.length));
-    for(const [label,delta] of [['Previous trades',-25],['Next trades',25]]){const btn=node('button',label);btn.type='button';btn.disabled=offset+delta<0||offset+delta>=r.result.trades.length;btn.onclick=()=>{offset+=delta;paint();};pager.append(btn);}
-   };
-   paint();output.append(tradeHost,pager);
-   for(const note of r.limitations||[])output.append(node('p',String(note)));
+   paintSavedBacktest(r,s,output,identity,panel);
   }catch(error){if(gen===epoch&&attached()){
    output.textContent='Backtest unavailable: '+error.message;
    if(['archive_coverage_changed','backtest_duration_exceeds_archive','archive_coverage_unavailable'].includes(error.message))await check();
@@ -125,11 +144,109 @@ function savedBacktestPanel(s,row){
 
 STRATEGY_LIBRARY_JS = r"""
 let libraryRevision=0,libraryBusy=false;
-let builderDraftStaged=false;
+let builderDraftStaged=false, vaultTrashMode=false, vaultOrgEnabled=false, vaultFolders=[];
+let vaultBulk=false,vaultLast=null,vaultFolderIds=new Map();
+const vaultSelectedRows=new Map(),vaultSelectedFolders=new Set();
+function resetVaultBulk(){
+ vaultBulk=false;vaultSelectedRows.clear();vaultSelectedFolders.clear();
+ $('librarySelect').setAttribute('aria-pressed','false');$('librarySelect').textContent='Select';$('libraryBulk').hidden=true;
+}
+function updateVaultBulk(){
+ const enabled=!!vaultLast?.options.selection&&vaultOrgEnabled&&!vaultTrashMode;
+ $('librarySelect').hidden=!enabled;
+ $('librarySelect').setAttribute('aria-pressed',String(vaultBulk&&enabled));
+ $('librarySelect').textContent=vaultBulk&&enabled?'Done':'Select';
+ $('libraryBulk').hidden=!vaultBulk||!enabled;
+ $('libraryBulkCount').textContent=vaultSelectedRows.size+' strategies · '+vaultSelectedFolders.size+' folders selected';
+ for(const id of ['libraryBulkPortfolio','libraryBulkCompare','libraryBulkTrash'])
+  $(id).disabled=libraryBusy||!(vaultSelectedRows.size||vaultSelectedFolders.size);
+}
+function runVaultBulk(target){
+ if(!vaultBulk||!vaultOrgEnabled||vaultTrashMode||libraryBusy||!vaultLast?.options.selection)return;
+ if(!vaultSelectedRows.size&&!vaultSelectedFolders.size)return;
+ const gen=epoch;const revision=libraryRevision;
+ if(target==='trash'&&!confirm('Move '+vaultSelectedRows.size+' selected strategies to Trash and remove '+vaultSelectedFolders.size+
+   ' folders? Strategies not individually selected stay in Unfiled. Existing history is kept.'))return;
+ libraryBusy=true;updateVaultBulk();
+ void (async()=>{
+  try{
+   const folder_ids=[...vaultSelectedFolders];
+   if(target==='trash'){
+    const result=await api('/api/workspace/strategies/bulk-trash',{folder_ids,strategies:[...vaultSelectedRows.values()].map(r=>({
+     strategy_id:r.strategy_id,visibility_revision:r.visibility_revision
+    }))});
+    if(gen!==epoch)return;
+    resetVaultBulk();resetSetupScan();
+    $('libraryStatus').textContent=result.archived+' moved to Trash · '+result.folders_removed+' folders removed · '+result.unfiled+' strategies unfiled.';
+    await refreshTradingRuns();
+   }else{
+    const result=await api('/api/workspace/strategies/resolve-selection',{folder_ids,strategy_ids:[...vaultSelectedRows.keys()]});
+    if(gen!==epoch||revision!==libraryRevision||!vaultBulk)return;
+    if(result.too_many||result.unsupported||!Array.isArray(result.items)||result.items.length<2||result.items.length>4){
+     $('libraryStatus').textContent=result.unsupported?'One or more selected revisions cannot run this index backtest.':
+      'Choose between two and four strategies. Folder members count towards the same limit.';
+     return;
+    }
+    vaultLast.options.selection(result.items,target);
+   }
+  }catch(e){if(gen===epoch)$('libraryStatus').textContent='Selection not applied: '+e.message;}
+  finally{if(gen===epoch){libraryBusy=false;updateVaultBulk();}}
+ })();
+}
+function renderVaultFolders(result,organization){
+ vaultOrgEnabled=organization&&Array.isArray(result.folders)&&Array.isArray(result.archived);
+ $('libraryFolderbar').hidden=!vaultOrgEnabled;
+ if(!vaultOrgEnabled){vaultTrashMode=false;$('libraryFolderManage').hidden=true;$('libraryFolderStrip').hidden=true;return;}
+ const picker=$('libraryFolder'), previous=picker.value;
+ const named=result.folders.filter(x=>typeof x?.name==='string'&&x.name&&!x.name.startsWith('#'));
+ vaultFolders=named.map(x=>x.name);
+ vaultFolderIds=new Map(named.filter(x=>typeof x.folder_id==='string').map(x=>[x.name,x.folder_id]));
+ picker.replaceChildren(new Option('All folders','#all'),new Option('Unfiled','#unfiled'),
+                          ...vaultFolders.map(x=>new Option(x,x)));
+ picker.value=previous==='#unfiled'||vaultFolders.includes(previous)?previous:'#all';
+ $('libraryFolderManage').hidden=vaultTrashMode||!vaultFolders.includes(picker.value);
+ $('libraryTrash').textContent=vaultTrashMode?'Back to Library':('Trash'+(result.archived.length?' · '+result.archived.length:''));
+ $('libraryTrash').setAttribute('aria-pressed',String(vaultTrashMode));
+ $('libraryListTitle').textContent=vaultTrashMode?'Trash':'Saved revisions';
+ picker.disabled=vaultTrashMode;
+ const strip=$('libraryFolderStrip');strip.hidden=vaultTrashMode;
+ const counts=result.items.reduce((m,r)=>{const k=r.folder||'#unfiled';m.set(k,(m.get(k)||0)+1);return m;},new Map());
+ strip.replaceChildren();
+ for(const [value,title,n] of [['#all','All strategies',result.items.length],
+   ...vaultFolders.map(name=>[name,name,counts.get(name)||0]),['#unfiled','Unfiled',counts.get('#unfiled')||0]]){
+  const b=node('button','');b.type='button';b.dataset.folderValue=value;
+  const label=node('span',title),badge=node('small',String(n));b.append(label,badge);
+  const selectable=vaultBulk&&vaultFolderIds.has(value),fid=vaultFolderIds.get(value);
+  b.setAttribute('aria-label',selectable?'Select folder '+title:title+' · '+n+' saved');
+  b.onclick=()=>{
+   if(libraryBusy)return;
+   if(selectable){if(vaultSelectedFolders.has(fid))vaultSelectedFolders.delete(fid);else vaultSelectedFolders.add(fid);updateVaultBulk();}
+   else picker.value=value;
+   updateVaultFilters();
+  };
+  strip.append(b);
+ }
+}
+function vaultFolderName(value){
+ const name=value?.trim();return name&&name.length<=60&&!name.startsWith('#')?name:null;
+}
+function vaultFolderPrompt(current){
+ const value=prompt(current?'New folder name':'Folder name',current||'');
+ if(value===null)return null;
+ const name=vaultFolderName(value);
+ if(!name)$('libraryStatus').textContent='Use a folder name from 1 to 60 characters.';
+ return name;
+}
 function clearStrategyLibrary(){
- libraryRevision++;libraryBusy=false;builderDraftStaged=false;
+ libraryRevision++;libraryBusy=false;builderDraftStaged=false;vaultLast=null;resetVaultBulk();$('librarySelect').hidden=true;
  $('libraryImport').reset();$('librarySave').reset();
  $('libraryItems').replaceChildren();$('libraryArchived').replaceChildren();$('libraryStatus').textContent='';
+ $('librarySearch').value='';$('libraryVisibility').value='all';$('libraryCount').textContent='';
+ $('libraryNoMatch').hidden=true;vaultTrashMode=false;vaultOrgEnabled=false;vaultFolders=[];
+ $('libraryFolder').value='#all';$('libraryFolderbar').hidden=$('libraryFolderManage').hidden=true;
+ $('libraryTrash').setAttribute('aria-pressed','false');$('libraryListTitle').textContent='Saved revisions';
+ $('libraryFolderStrip').replaceChildren();$('libraryFolderStrip').hidden=true;
+ for(const panel of $('deskLibrary').querySelectorAll('.vault-tools details,.vault-draft'))panel.open=false;
  $('libraryRefresh').disabled=false;
 }
 async function libraryMutation(path,payload,button){
@@ -138,20 +255,111 @@ async function libraryMutation(path,payload,button){
  try{
   const result=await api('/api/workspace/strategies/'+path,payload);
   if(gen!==epoch)return;
-  $('libraryStatus').textContent=path==='archive'?'Strategy archived. Existing runs and history retained.':(path==='visibility'?'Visibility saved':'Saved private strategy')+' · Code '+result.code;
-  if(path==='archive'||path==='save'||path==='import')resetSetupScan();
+  const message={
+   archive:'Strategy archived. Existing runs and history retained.', visibility:'Visibility saved.',
+   save:'Private strategy saved.', import:'Imported a private copy.', adopt:'Saved to Library.',
+   'folders/create':'Folder created.', 'folders/rename':'Folder renamed.',
+   'folders/remove':'Folder removed. Strategies moved to Unfiled.',
+   organize:'Strategy details saved.', duplicate:'Private copy created.', restore:'Restored to Library.'
+  };
+  $('libraryStatus').textContent=message[path]||'Saved.';
+  if(['archive','save','import','restore','duplicate'].includes(path))resetSetupScan();
   if(path==='import')$('libraryImport').reset();
   if(path==='save'){$('librarySave').reset();builderDraftStaged=false;}
   await refreshTradingRuns();
  }catch(e){if(gen===epoch)$('libraryStatus').textContent=e.message;}
  finally{if(gen===epoch){libraryBusy=false;if(button&&button.isConnected)button.disabled=false;}}
 }
+const vaultInstrumentNames=Object.freeze({N50:'Nifty 50',BN:'Bank Nifty',SEN:'Sensex',FIN:'Fin Nifty'});
+function updateVaultFilters(){
+ const query=$('librarySearch').value.trim().toLowerCase();
+ const scope=$('libraryVisibility').value, folder=$('libraryFolder').value;
+ const cards=$('libraryItems').querySelectorAll('.vault-strategy');
+ let visible=0;
+ for(const card of cards){
+  const location=!vaultOrgEnabled||vaultTrashMode||folder==='#all'||(folder==='#unfiled'?!card.dataset.folder:card.dataset.folder===folder);
+  const yes=location&&(vaultTrashMode||scope==='all'||scope===card.dataset.visibility)&&card.dataset.search.includes(query);
+  card.hidden=!yes;if(yes)visible++;
+ }
+ $('libraryCount').textContent=visible+(visible===cards.length?'':' of '+cards.length);
+ $('libraryNoMatch').hidden=!cards.length||visible>0;
+ $('libraryFolderManage').hidden=!vaultOrgEnabled||vaultTrashMode||!vaultFolders.includes(folder);
+ for(const btn of $('libraryFolderStrip').children){
+  const fid=vaultFolderIds.get(btn.dataset.folderValue);
+  btn.setAttribute('aria-pressed',String(vaultBulk&&fid?vaultSelectedFolders.has(fid):btn.dataset.folderValue===folder));
+ }
+}
 function renderStrategyLibrary(result,templates,options={}){
  const items=$('libraryItems'),archive=$('libraryArchived');items.replaceChildren();archive.replaceChildren();
- if(!result.items.length)items.append(node('p','No saved strategies. Save exported settings or import a public code.'));
- for(const s of result.items){
-  const row=node('article',s.name+' · '+s.instrument+' · '+(s.is_public?'Public':'Private'));
-  row.append(node('p','Strategy code: '+s.code));
+ vaultLast={result,templates,options};
+ renderVaultFolders(result,options.organization===true);
+ const records=vaultTrashMode?result.archived:result.items;
+ if(vaultBulk){
+  const rowIds=new Set(result.items.map(r=>r.strategy_id)),folderIds=new Set(vaultFolderIds.values());
+  for(const id of vaultSelectedRows.keys())if(!rowIds.has(id))vaultSelectedRows.delete(id);
+  for(const id of vaultSelectedFolders)if(!folderIds.has(id))vaultSelectedFolders.delete(id);
+ }
+ updateVaultBulk();
+ $('libraryVisibility').disabled=vaultTrashMode;
+ if(!records.length){const empty=node('p',vaultTrashMode?'Trash is empty.':'No saved strategies yet. Save from Builder or import a public code.');empty.className='vault-empty';items.append(empty);}
+ const ordered=records.slice().sort((a,b)=>Number(b.pinned===true)-Number(a.pinned===true));
+ for(const s of ordered){
+  const row=node('article','');row.className='vault-strategy';
+  const code=String(s.code||''),instrument=vaultInstrumentNames[s.instrument]||s.instrument;
+  const visibility=s.is_public?'Public':'Private';
+  row.dataset.visibility=visibility.toLowerCase();row.dataset.folder=typeof s.folder==='string'?s.folder:'';
+  row.dataset.search=[s.name,s.instrument,instrument,visibility,code,s.note,s.folder].join(' ').toLowerCase();
+  const head=node('header','');head.className='vault-card-head';
+  const title=node('h5',(s.pinned===true?'★ ':'')+s.name);const badge=node('span',vaultTrashMode?'In Trash':visibility);badge.className='vault-privacy';
+  if(vaultBulk&&vaultOrgEnabled&&!vaultTrashMode){
+   const check=node('input','');check.type='checkbox';check.className='vault-bulk-check';check.checked=vaultSelectedRows.has(s.strategy_id);
+   check.setAttribute('aria-label','Select strategy '+s.name+' · …'+code.slice(-6));
+   check.onchange=()=>{if(libraryBusy){check.checked=vaultSelectedRows.has(s.strategy_id);return;}
+    if(check.checked)vaultSelectedRows.set(s.strategy_id,s);else vaultSelectedRows.delete(s.strategy_id);
+    row.dataset.bulkSelected=String(check.checked);updateVaultBulk();};
+   head.append(check);
+   row.dataset.bulkSelected=String(check.checked);
+  }
+  head.append(title,badge);
+  const meta=node('p',''),instrumentName=node('span',instrument);
+  meta.className='vault-meta';instrumentName.className='vault-instrument';
+  meta.append(instrumentName,' · Saved ID …'+code.slice(-6)+(row.dataset.folder?' · '+row.dataset.folder:''));
+  row.append(head,meta);
+  if(vaultOrgEnabled){
+   const history=s.last_backtest;
+   if(history&&typeof history.first==='string'&&typeof history.last==='string'&&
+      Number.isInteger(history.trades)&&history.trades>=0&&Number.isFinite(Number(history.net_pnl))&&
+      Number.isFinite(Number(history.max_drawdown))){
+    const fmt=new Intl.NumberFormat('en-IN',{maximumFractionDigits:2});
+    const win=history.win_rate!=null&&Number.isFinite(Number(history.win_rate))?fmt.format(Number(history.win_rate))+'%':'—';
+    const stats=node('dl','');stats.className='vault-backtest-stats';
+    stats.setAttribute('aria-label','Last Backtest metrics for '+s.name);
+    const net=Number(history.net_pnl),drawdown=Number(history.max_drawdown);
+    const netText=(net>0?'+':net<0?'−':'')+'₹'+fmt.format(Math.abs(net));
+    for(const [label,value,meaning] of [
+      ['Net P&L',netText,net>0?'vault-gain':net<0?'vault-loss':''],
+      ['Max drawdown','₹'+fmt.format(drawdown),drawdown>0?'vault-risk':''],['Win rate',win,'']
+    ]){
+     const item=node('div',''),reading=node('dd',value);
+     if(meaning)reading.className=meaning;
+     item.append(node('dt',label),reading);stats.append(item);
+    }
+    const sample=node('p','Last Backtest · '+history.first+' to '+history.last+' · '+fmt.format(history.trades)+' trades');
+    sample.className='vault-backtest-window';row.append(stats,sample);
+   }else{const pending=node('p','No completed Backtest saved yet.');pending.className='vault-backtest-window';row.append(pending);}
+  }
+  const actions=node('div','');actions.className='vault-card-actions';row.append(actions);
+  if(vaultTrashMode){
+   const restore=node('button','Restore to Library');restore.type='button';
+   restore.onclick=()=>libraryMutation('restore',{strategy_id:s.strategy_id,visibility_revision:s.visibility_revision},restore);
+   actions.append(restore);items.append(row);continue;
+  }
+  if(typeof s.note==='string'&&s.note){const note=node('p',s.note);note.className='vault-note';row.insertBefore(note,actions);}
+  const more=node('details','');more.className='vault-card-more';
+  const summary=node('summary','Manage & share');summary.setAttribute('aria-label','Manage and share '+s.name+' · '+code.slice(-6));
+  more.append(summary);
+  const codeLine=node('p','Strategy code: '+code);codeLine.className='vault-code';more.append(codeLine);
+  const secondary=node('div','');secondary.className='vault-secondary-actions';more.append(secondary);
   const copy=node('button','Copy code');copy.type='button';
   copy.onclick=async()=>{try{await navigator.clipboard.writeText(s.code);$('libraryStatus').textContent='Code copied';}catch(e){$('libraryStatus').textContent='Select and copy: '+s.code;}};
   const toggle=node('button',s.is_public?'Make private':'Make public');toggle.type='button';
@@ -171,7 +379,7 @@ function renderStrategyLibrary(result,templates,options={}){
    }catch(e){if(gen===epoch)$('libraryStatus').textContent=e.message;}
    finally{if(gen===epoch&&load.isConnected)load.disabled=false;}
   };
-  const remove=node('button','Archive strategy');remove.type='button';
+  const remove=node('button',vaultOrgEnabled?'Move to Trash':'Archive strategy');remove.type='button';
   remove.onclick=()=>{if(!confirm('Archive this saved revision? New runs and imports will be blocked. Existing runs and trade history will remain.'))return;
    libraryMutation('archive',{strategy_id:s.strategy_id,visibility_revision:s.visibility_revision},remove);};
   const review=node('button','Review normalized strategy');review.type='button';const detail=node('div','');
@@ -193,9 +401,27 @@ function renderStrategyLibrary(result,templates,options={}){
   };
   const choose=node('button','Select for Paper / Live');choose.type='button';
   choose.onclick=()=>{if(row.isConnected)selectSavedTradingRevision(s);};
-  row.append(copy,toggle,load,review,remove);
-  if(options.paper!==false)row.append(choose);
-  row.append(detail);
+  secondary.append(copy,toggle,review,load);
+  if(vaultOrgEnabled){
+   const duplicate=node('button','Duplicate strategy');duplicate.type='button';
+   duplicate.onclick=()=>libraryMutation('duplicate',{strategy_id:s.strategy_id},duplicate);
+   const pin=node('button',s.pinned===true?'Unpin':'Pin strategy');pin.type='button';
+   pin.onclick=()=>libraryMutation('organize',{strategy_id:s.strategy_id,pinned:s.pinned!==true},pin);
+   secondary.append(duplicate,pin);
+   const fields=node('div','');fields.className='vault-organization';
+   const folderLabel=node('label','Move to folder '),picker=node('select','');
+   picker.replaceChildren(new Option('Unfiled',''),...vaultFolders.map(x=>new Option(x,x)));
+   picker.value=row.dataset.folder;folderLabel.append(picker);
+   const move=node('button','Move');move.type='button';
+   move.onclick=()=>libraryMutation('organize',{strategy_id:s.strategy_id,folder:picker.value||null},move);
+   const noteLabel=node('label','Private note '),note=node('input','');note.maxLength=500;note.value=s.note||'';noteLabel.append(note);
+   const saveNote=node('button','Save note');saveNote.type='button';
+   saveNote.onclick=()=>libraryMutation('organize',{strategy_id:s.strategy_id,note:note.value.trim()},saveNote);
+   fields.append(folderLabel,move,noteLabel,saveNote);more.append(fields);
+  }
+  secondary.append(remove);
+  if(options.paper!==false)secondary.append(choose);
+  detail.className='vault-review';more.append(detail);
   if(['N50','BN','SEN','FIN'].includes(s.instrument)){
    if(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(s.strategy_id) &&
       /^[a-f0-9]{64}$/.test(s.snapshot_hash)){
@@ -204,17 +430,19 @@ function renderStrategyLibrary(result,templates,options={}){
       edit.href='#quantNavBuilder';
       edit.onclick=event=>{event.preventDefault();options.openBuilder(s);};
     }else edit.href='/strategy-builder#'+new URLSearchParams({revision:s.strategy_id,snapshot:s.snapshot_hash});
-    row.append(edit);
+    edit.className='vault-primary';actions.append(edit);
    }
    if(options.openResults){
     const result=node('button','Open in Backtest Results');result.type='button';
-    result.onclick=()=>options.openResults(s);row.append(result);
-   }else row.append(savedBacktestPanel(s,row));
+    result.onclick=()=>options.openResults(s);actions.append(result);
+   }else more.append(savedBacktestPanel(s,row));
   }
   else row.append(node('p','Central index-option backtest unavailable for this instrument.'));
-  items.append(row);
+  row.append(more);items.append(row);
  }
- if(result.truncated)items.append(node('p','Showing the latest 100 saved strategies.'));
+ updateVaultFilters();
+ if(result.truncated&&!vaultTrashMode)items.append(node('p','Showing up to 100 saved strategies. Older revisions are retained.'));
+ if(result.archived_truncated&&vaultTrashMode)items.append(node('p','Showing up to 100 archived strategies. Older revisions are retained.'));
  const legacy=templates;
  if(legacy.length)archive.append(node('h4','Previously saved archive strategies'));
  for(const s of legacy){
@@ -236,6 +464,24 @@ $('librarySave').onsubmit=e=>{
 };
 $('libraryDiscard').onclick=()=>{if(libraryBusy)return;$('librarySave').reset();builderDraftStaged=false;$('libraryStatus').textContent='Draft discarded.';};
 $('libraryRefresh').onclick=refreshTradingRuns;
+$('librarySelect').onclick=()=>{
+ if(!vaultLast?.options.selection||!vaultOrgEnabled||vaultTrashMode||libraryBusy)return;
+ if(vaultBulk)resetVaultBulk();else vaultBulk=true;
+ const {result,templates,options}=vaultLast;renderStrategyLibrary(result,templates,options);
+};
+$('libraryBulkPortfolio').onclick=()=>runVaultBulk('portfolio');
+$('libraryBulkCompare').onclick=()=>runVaultBulk('individual');
+$('libraryBulkTrash').onclick=()=>runVaultBulk('trash');
+$('librarySearch').oninput=updateVaultFilters;
+$('libraryVisibility').onchange=updateVaultFilters;
+$('libraryFolder').onchange=updateVaultFilters;
+$('libraryTrash').onclick=()=>{if(vaultOrgEnabled&&!libraryBusy){vaultTrashMode=!vaultTrashMode;resetVaultBulk();$('librarySearch').value='';refreshTradingRuns();}};
+$('libraryNewFolder').onclick=()=>{const name=vaultFolderPrompt();if(name)libraryMutation('folders/create',{name},$('libraryNewFolder'));};
+$('libraryRenameFolder').onclick=()=>{const name=$('libraryFolder').value;if(!vaultFolders.includes(name))return;
+ const new_name=vaultFolderPrompt(name);if(new_name&&new_name!==name)libraryMutation('folders/rename',{name,new_name},$('libraryRenameFolder'));};
+$('libraryRemoveFolder').onclick=()=>{const name=$('libraryFolder').value;if(!vaultFolders.includes(name)||
+ !confirm('Remove this folder? Its strategies will be moved to Unfiled.'))return;libraryMutation('folders/remove',{name},$('libraryRemoveFolder'));};
+
 """
 
 PORTFOLIO_JS=r"""

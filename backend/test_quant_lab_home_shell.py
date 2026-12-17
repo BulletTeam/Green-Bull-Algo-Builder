@@ -10,44 +10,77 @@ from gb_backend.web.desk.research import INSTRUMENT_ANALYSIS_HTML, SCAN_HTML, SC
 
 
 class QuantLabHomeShellTests(unittest.TestCase):
-    def test_classic_builder_backtest_opens_saved_form_without_running_or_reauthenticating(self):
+    def test_every_native_destination_has_its_own_decorative_backdrop(self):
+        from gb_backend.web.desk.quant_lab_shell import _QUANT_NAV_GROUPS
+        from gb_backend.web.desk.quant_terminal_theme import QUANT_BACKDROP_PAGES, _page_backdrop_rules
+        expected={page for _,group in _QUANT_NAV_GROUPS for page,*_ in group}|{"stock"}
+        self.assertEqual(QUANT_BACKDROP_PAGES,expected)
+        rules=list(_page_backdrop_rules())
+        self.assertEqual(len(rules),len(expected)-1)  # Library retains its candle artwork.
+        self.assertEqual(len({rule.split("data:image/svg+xml,",1)[1] for rule in rules}),len(rules))
         doc,_=quant_lab_preview_document()
-        self.assertIn('id="quantBuilderBacktest">▶ Backtest',doc)
+        self.assertIn("document.documentElement.dataset.quantPage=page",doc)
+        self.assertIn("--qt-green-edge",doc)
+    def test_terminal_faces_are_local_and_policy_allows_only_embedded_fonts(self):
+        from gb_backend.web.desk.quant_terminal_theme import _FONT_ROLES
+        self.assertEqual(set(_FONT_ROLES),{"display","identity","body","label","numeric"})
+        doc,policy=quant_lab_preview_document()
+        self.assertEqual(doc.count("data:font/woff2;base64,"),5)
+        self.assertIn("font-src data:;",policy)
+        for family,_,_ in _FONT_ROLES.values():
+            self.assertIn(f'@font-face{{font-family:"{family}"',doc)
+
+    def test_builder_backtest_reads_normal_dates_and_does_not_open_a_form(self):
+        doc,_=quant_lab_preview_document()
+        self.assertIn('id="quantBuilderBacktest" aria-controls="builderSavedActions">▶ Backtest',doc)
+        self.assertIn('if(!managedBuilder){actions.append(savedBacktestPanel(r,actions));actions.hidden=false;}',doc)
         self.assertIn('const me=managedBuilder?managedViewer:await identity()',doc)
-        self.assertIn('managedViewer=null;++scopeRevision',doc)
-        start=doc.index("quickBacktest.onclick=()=>{")
-        end=doc.index("let resultRevision",start)
-        handler=doc[start:end]
-        busy_start=doc.index("function setBuilderBusy(next){")
-        busy_end=doc.index("const INAME=",busy_start)
-        busy_state=doc[busy_start:busy_end]
-        self.assertNotIn("api(",handler)
-        if shutil.which("node"):
-            fixture="""
+        if not shutil.which("node"):
+            return
+        handler=doc.split("const quickBacktest=",1)[1].split("let resultRevision",1)[0]
+        draft_key=doc[doc.index('function backtestDraftKey(){'):doc.index('function clearBuilderBacktestOutput(){')]
+        fixture=r'''
 const assert=require('node:assert/strict');
-const managedBuilder=true, quickBacktest={disabled:false}, editor={hidden:false};
-const label={focus(){focused++}}, actions={querySelector:()=>panel};
-const user={uid:'owner-a'}, builderScope='owner-a';
-let focused=0, scrolled=0, busy=false, dirty=true, savedRevision=null, gbChatPage='quant-builder', notice='';
-const document={querySelectorAll:()=>[],getElementById:id=>id==='quantBuilderBacktest'?quickBacktest:null};
-const toastMsg=x=>notice=x;
-const panel={open:false,querySelector:()=>label,scrollIntoView:()=>scrolled++};
-"""
-            checks="""
-quickBacktest.onclick();
-assert.equal(panel.open,false);assert.equal(focused,1);assert.match(notice,/সেভ/);
-dirty=false;savedRevision={strategy_id:'saved-id'};
-setBuilderBusy(true);
-assert.equal(quickBacktest.disabled,true);
-quickBacktest.onclick();assert.equal(panel.open,false);
-setBuilderBusy(false);
-assert.equal(quickBacktest.disabled,false);
-quickBacktest.onclick();
-assert.equal(panel.open,true);assert.equal(scrolled,1);
-gbChatPage='res';quickBacktest.onclick();assert.equal(scrolled,1);
-"""
-            checked=subprocess.run(["node"],input=fixture+busy_state+handler+checks,text=True,capture_output=True,timeout=15)
-            self.assertEqual(checked.returncode,0,checked.stderr)
+const button={},editor={hidden:false},label={value:'Saved',focus(){}},instrument={value:'BN'};
+let user={uid:'owner'},builderScope='owner',gbChatPage='quant-builder',busy=false,epoch=1,scopeRevision=0;
+let S={general:{from:'',to:'',lots:1},cases:[{}]},savedRevision=null,savedBacktestDraft=null,notice='',builderBacktestPending=null;
+const document={getElementById:()=>button,querySelectorAll:()=>[]};
+const toastMsg=x=>notice=x,payoffDay=x=>/^\d{4}-\d{2}-\d{2}$/.test(x);
+const actions={children:[],replaceChildren(...rows){this.children=rows},contains(x){return this.children.includes(x)}};
+const node=(tag,text)=>({tag,textContent:text,setAttribute(){},focus(){},scrollIntoView(){}});
+const requests=[],pending=[],painted=[];
+const setBuilderBusy=value=>busy=value;
+const resetBuilderBacktestPending=()=>{builderBacktestPending=null;setBuilderBusy(false);};
+const api=(path,body)=>{requests.push({path,body});return new Promise(resolve=>pending.push(resolve));};
+const paintSavedBacktest=(r,s,o,i,p)=>painted.push([r,s,o,i,p]);
+function receipt(i){
+ const b=requests[i].body;
+ return {...savedRevision,archive_source:'existing_archive',dataset:{},
+  normal_dates:{first:b.normal_from,last:b.normal_to},execution_eligible:false,live_orders_enabled:false};
+}
+'''
+        checks=r'''
+(async()=>{
+ await quickBacktest.onclick();assert.match(notice,/সেভ/);assert.equal(requests.length,0);
+ savedRevision={strategy_id:'x',snapshot_hash:'hash',instrument:'BN'};
+ savedBacktestDraft=backtestDraftKey();
+ const all=quickBacktest.onclick();
+ assert.deepEqual(requests[0],{path:'/api/workspace/backtest/saved',body:{
+  strategy_id:'x',snapshot_hash:'hash',normal_from:'',normal_to:''}});
+ assert.equal(actions.children[0].tag,'div');
+ await quickBacktest.onclick();assert.equal(requests.length,1);
+ pending[0](receipt(0));await all;assert.equal(painted.length,1);
+ S.general.from='2026-11-23';S.general.to='2026-11-23';
+ const dates=quickBacktest.onclick();assert.equal(requests[1].body.normal_from,'2026-11-23');
+ assert.equal(requests[1].body.normal_to,'2026-11-23');
+ S.general.to='2026-11-24';pending[1](receipt(1));await dates;
+ assert.equal(painted.length,1);
+ S.general.lots=2;await quickBacktest.onclick();assert.equal(requests.length,2);
+})().catch(e=>{console.error(e);process.exitCode=1;})
+'''
+        script=fixture+draft_key+'const quickBacktest='+handler+checks
+        checked=subprocess.run(["node"],input=script,text=True,capture_output=True,timeout=15)
+        self.assertEqual(checked.returncode,0,checked.stderr)
 
     def test_uses_original_product_template_and_one_authenticated_data_path(self):
         doc,csp=quant_lab_preview_document()
@@ -243,42 +276,57 @@ assert.equal(gbBacktestEvidence,null);
         self.assertEqual(out.returncode,0,out.stderr)
 
     @unittest.skipUnless(shutil.which("node"),"Node required for Builder copy contract")
-    def test_add_library_legs_keeps_independent_rules_and_draft_scope(self):
+    def test_add_library_legs_only_to_selected_case(self):
         import json
         from gb_backend.web.desk.routes import builder_rule_metadata,builder_javascript
         original=builder_javascript(managed=True)
         plan=original.split("function planLibraryLegCopy",1)[1].split("async function importLibraryLegs",1)[0]
-        script="const META="+json.dumps(builder_rule_metadata())+";\nfunction planLibraryLegCopy"+plan+r"""
+        adapter=original.split("const JJ =",1)[1].split("function applyTemplate",1)[0]
+        script="const META="+json.dumps(builder_rule_metadata())+";\nconst JJ ="+adapter+"\nfunction planLibraryLegCopy"+plan+r"""
 const assert=require('node:assert/strict');
-const conditionGroupSummary=()=>({error:null});
 const current=structuredClone(META.defaults), incoming=structuredClone(META.defaults);
-current.general.capital=75000; current.general.from='2026-01-02'; current.cases[0].opt='CE';
-incoming.general.capital=620000; incoming.general.from='2026-02-02';
-incoming.cases[0].opt='PE'; incoming.cases[0].action='SELL';
-incoming.cases[0].entry[0].op='below'; incoming.cases[0].tp.val=55;
-const before=JSON.stringify(current), src=JSON.stringify(incoming);
-const groups=planLibraryLegCopy(current,incoming);
-assert.equal(groups.length,1);
-assert.equal(groups[0].opt,'PE'); assert.equal(groups[0].action,'SELL');
-assert.equal(groups[0].entry[0].op,'below'); assert.equal(groups[0].tp.val,55);
-groups[0].entry[0].op='above';
-assert.equal(JSON.stringify(current),before); assert.equal(JSON.stringify(incoming),src);
-const bad=structuredClone(incoming); bad.ind.rsi.len=70;
-assert.throws(()=>planLibraryLegCopy(current,bad),/Indicator/);
-bad.ind=structuredClone(incoming.ind); bad.cases[0].basket.mtm_sl=3600;
-assert.throws(()=>planLibraryLegCopy(current,bad),/basket/);
-bad.cases[0].basket=structuredClone(META.case.basket); bad.general.lots=2;
-assert.throws(()=>planLibraryLegCopy(current,bad),/quantity/);
+current.cases.push(structuredClone(META.case));
+current.cases[1].name='Selected';
+current.cases[1].trigger='time';current.cases[1].basket.mtm_sl=900;
+current.cases[1].opt='CE';current.general.capital=75000;
+incoming.general.capital=620000;incoming.general.lots=3;incoming.ind.rsi.len=70;
+incoming.cases[0].entry[0].op='below';incoming.cases[0].basket.mtm_sl=3600;
+incoming.cases[0].opt='PE';incoming.cases[0].action='SELL';incoming.cases[0].tp.val=55;
+const extra=structuredClone(META.case);
+extra.legs=[legFromCaseJS(extra), {...legFromCaseJS(extra),role:'hedge',lots:2,exp:'next'}];
+incoming.cases.push(extra);
+const before=JSON.stringify(current),src=JSON.stringify(incoming);
+const result=planLibraryLegCopy(current,incoming,1), merged=result.next;
+assert.equal(result.count,3);assert.equal(merged.cases.length,2);
+assert.deepEqual(merged.general,current.general);assert.deepEqual(merged.ind,current.ind);
+assert.deepEqual(merged.cases[0],current.cases[0]);
+assert.deepEqual({...merged.cases[1],legs:null},current.cases[1]);
+assert.deepEqual(merged.cases[1].legs[0],legFromCaseJS(current.cases[1]));
+assert.equal(merged.cases[1].legs[1].opt,'PE');
+assert.equal(merged.cases[1].legs[1].tp.val,55);
+assert.equal(merged.cases[1].legs[3].lots,2);
+assert.equal(merged.cases[1].legs[3].exp,'next');
+merged.cases[1].legs[3].strike.off=7;
+assert.equal(JSON.stringify(current),before);assert.equal(JSON.stringify(incoming),src);
+assert.throws(()=>planLibraryLegCopy(current,incoming,5),/Case/);
+const large=structuredClone(incoming);large.cases[0].legs=Array(128).fill(legFromCaseJS(META.case));
+assert.throws(()=>planLibraryLegCopy(current,large,1),/১২৮/);
+incoming.general.mapped_series={};
+assert.throws(()=>planLibraryLegCopy(current,incoming,1),/Mapped/);
 """
         out=subprocess.run(["node"],input=script,text=True,capture_output=True,timeout=15)
         self.assertEqual(out.returncode,0,out.stderr)
-        self.assertIn("cases:[...into.cases,...groups]",original)
+        self.assertIn("copyTarget===into.cases[destination]",original)
+        self.assertIn("r.instrument!==selected.instrument",original)
         self.assertIn("gbChatPage==='quant-builder'",original)
 
     def test_same_shell_library_routes_exact_revision_without_a_separate_page(self):
         from gb_backend.web.desk.markup import STRATEGY_LIBRARY_HTML
         doc,_=quant_lab_preview_document()
-        self.assertIn(STRATEGY_LIBRARY_HTML,doc)
+        library_html, divider, paper = STRATEGY_LIBRARY_HTML.partition('<div class="desk-panel" id="deskPaper"')
+        self.assertTrue(divider and paper)
+        self.assertIn(library_html,doc)
+        self.assertNotIn(divider,doc)
         for key in ("t-pre","libraryItems","librarySave"):
             self.assertEqual(doc.count(f'id="{key}"'),1,key)
         self.assertIn("quantBuilder.openSavedInResults(row)",doc)

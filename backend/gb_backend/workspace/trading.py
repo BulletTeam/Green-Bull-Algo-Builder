@@ -133,6 +133,61 @@ class TradingMixin:
         with self.workspace(token) as (c,owner):
             return own_items(c,owner)
 
+    def search_comparison_revisions(self,token,b):
+        from ..strategy.pg_strategy_library import search_comparison_revisions
+        with self.workspace(token) as (c,owner):
+            return search_comparison_revisions(c,owner,b["query"])
+
+    def organized_strategy_library(self,token):
+        from ..strategy.pg_strategy_organization import list_vault
+        with self.workspace(token) as (c,owner):
+            return list_vault(c,owner)
+
+    def browse_comparison_folders(self,token,b):
+        from ..strategy.pg_strategy_organization import browse_comparison_folders
+        with self.workspace(token) as (c,owner):
+            return browse_comparison_folders(c,owner,b)
+
+    def resolve_comparison_selection(self,token,b):
+        from ..strategy.pg_strategy_organization import resolve_comparison_selection
+        with self.workspace(token) as (c,owner):
+            return resolve_comparison_selection(c,owner,b)
+
+    def bulk_trash_library(self,token,b):
+        from ..strategy.pg_strategy_organization import bulk_trash_library
+        with self.workspace(token) as (c,owner):
+            return bulk_trash_library(c,owner,b)
+
+    def create_library_folder(self,token,b):
+        from ..strategy.pg_strategy_organization import folder_create
+        with self.workspace(token) as (c,owner):
+            return folder_create(c,owner,b["name"])
+
+    def rename_library_folder(self,token,b):
+        from ..strategy.pg_strategy_organization import folder_rename
+        with self.workspace(token) as (c,owner):
+            return folder_rename(c,owner,b["name"],b["new_name"])
+
+    def remove_library_folder(self,token,b):
+        from ..strategy.pg_strategy_organization import folder_remove
+        with self.workspace(token) as (c,owner):
+            return folder_remove(c,owner,b["name"])
+
+    def organize_library_strategy(self,token,b):
+        from ..strategy.pg_strategy_organization import organize
+        with self.workspace(token) as (c,owner):
+            return organize(c,owner,b)
+
+    def duplicate_library_strategy(self,token,b):
+        from ..strategy.pg_strategy_organization import duplicate
+        with self.workspace(token) as (c,owner):
+            return duplicate(c,owner,b["strategy_id"])
+
+    def restore_library_strategy(self,token,b):
+        from ..strategy.pg_strategy_organization import restore
+        with self.workspace(token) as (c,owner):
+            return restore(c,owner,b["strategy_id"],b["visibility_revision"])
+
     def save_library_strategy(self,token,b):
         from ..strategy.pg_strategy_library import save
         with self.workspace(token) as (c,owner):
@@ -172,23 +227,35 @@ class TradingMixin:
     def backtest_saved_strategy(self,token,b,*,coverage_only=False):
         """Only days within the exact saved revision's verified archive window."""
         from ..strategy.revision_review import owned_revision
-        from ..database.builder_history import run_saved_backtest,saved_backtest_availability
+        from ..database.builder_history import run_saved_backtest,saved_backtest_availability,run_builder_normal_backtest
         from ..database.private_upstox_backtest import route,load_batches
+        from ..strategy.pg_strategy_organization import record_backtest_summary
         keys={"strategy_id","snapshot_hash"}
         required=keys if coverage_only else keys|{"days","coverage_token"}
-        if (not isinstance(b,dict) or not required<=set(b)<=required|{"archive_end","archive_source"} or
+        direct=(not coverage_only and isinstance(b,dict) and set(b)==keys|{"normal_from","normal_to"})
+        if direct and any(type(b[k]) is not str or len(b[k]) not in (0,10)
+                          for k in ("normal_from","normal_to")):
+            raise ValueError("invalid backtest dates")
+        if not direct and (not isinstance(b,dict) or not required<=set(b)<=required|{"archive_end","archive_source"} or
                 "archive_end" in b and type(b["archive_end"]) is not str):
             raise ValueError("invalid saved backtest scope")
         source=b.get("archive_source")
         if source not in (None,"existing_archive","private_upstox","private_legacy") or "archive_source" in b and source is None:
             raise ValueError("invalid saved backtest source")
-        if not coverage_only and (type(b["days"]) is not int or not 1<=b["days"]<=31
+        if not coverage_only and not direct and (type(b["days"]) is not int or not 1<=b["days"]<=31
                 or not isinstance(b["coverage_token"],str) or len(b["coverage_token"])!=64):
             raise ValueError("invalid saved backtest duration")
         with self.workspace(token) as (c,owner):
             saved=owned_revision(c,owner,b["strategy_id"],b["snapshot_hash"])
-            binding=route(c,owner)
+            binding=None if direct else route(c,owner)
         if self.market_reader is None:raise Denied("market_service_unavailable")
+        if direct:
+            result=run_builder_normal_backtest(self.market_reader,saved,b["normal_from"],b["normal_to"])
+            with self.workspace(token) as (c,principal):
+                if principal!=owner:raise Denied("not_found")
+                owned_revision(c,owner,b["strategy_id"],b["snapshot_hash"])
+                record_backtest_summary(c,owner,result)
+            return dict(result,archive_source="existing_archive")
         archive_scope={"archive_end":b["archive_end"]} if "archive_end" in b else {}
         private={}
         if source in ("private_upstox","private_legacy") and binding is None:
@@ -213,6 +280,7 @@ class TradingMixin:
             if principal!=owner:raise Denied("not_found")
             owned_revision(c,owner,b["strategy_id"],b["snapshot_hash"])
             if route(c,owner)!=binding:raise Denied("archive_coverage_changed")
+            if not coverage_only:record_backtest_summary(c,owner,result)
         return dict(result,archive_source=source) if source is not None else result
 
     def preview_saved_strategy_payoff(self,token,b):
@@ -292,7 +360,9 @@ class TradingMixin:
         with self.workspace(token) as (c,principal):
             if principal!=owner:raise Denied("not_found")
             from gb_backend.strategy.pg_paper_start import selected_template
-            selected_template(c,owner,b["source_id"],b["strategy_id"],b["snapshot_hash"])
+            template=selected_template(c,owner,b["source_id"],b["strategy_id"],b["snapshot_hash"])
+            if template["settings"].get("ind",{}).get("instances"):
+                raise Denied("indicator_instances_live_review_unavailable")
             mid=uid(route["execution_account_id"])
             policy=q(c,"""SELECT max_quantity,max_gross,emergency_latched,max_account_gross,
                 max_daily_loss,daily_cost_reserve,max_spread_bps FROM gb_private.execution_safety
@@ -330,7 +400,7 @@ class TradingMixin:
                      "paper_feed_probe_unsupported","connect_saved_broker_first",
                      "invalid_route_override","live_execution_provider_unsupported",
                      "account_risk_limits_unconfigured","emergency_latched",
-                     "connect_saved_execution_account_first","live_provider_not_certified","kotak_executor_not_certified"}
+                     "connect_saved_execution_account_first","live_provider_not_certified","kotak_executor_not_certified","indicator_instances_live_review_unavailable"}
             blockers.append(reason if reason in allowed else "strategy_or_route_unavailable")
         except (ValueError,TypeError,KeyError):
             blockers.append("invalid_strategy_or_route")

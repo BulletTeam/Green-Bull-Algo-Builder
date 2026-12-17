@@ -403,6 +403,92 @@ def exercise_workspace(pools,directory):
                 raise AssertionError("Archived revision could be reactivated")
             except DBAPIError:pass
         assert b.get(library).json()["items"]==[copied]
+        # Files-and-folders organization stays private even when code sharing is enabled.
+        owner_principal=a.get("/api/auth/me").json()["uid"]
+        other_principal=b.get("/api/auth/me").json()["uid"]
+        def vault_write(client,principal,suffix,body,status=200):
+            response=client.post(library+"/"+suffix,json=body,headers={"X-GB-Principal":principal})
+            assert response.status_code==status,response.text
+            return response.json()
+        name="ব্যক্তিগত ফোল্ডার"
+        assert a.post(library+"/folders/create",json={"name":name}).status_code==409
+        vault_write(a,other_principal,"folders/create",{"name":name},409)
+        vault_write(a,owner_principal,"folders/create",{"name":name})
+        vault_write(a,owner_principal,"folders/create",{"name":name},400)
+        file=post(a,library+"/save",{**body,"name":"FOLDER-FIXTURE"})
+        organization={"strategy_id":file["strategy_id"],"folder":name,"note":"Owner-only notes","pinned":True}
+        vault_write(b,other_principal,"organize",organization,404)
+        located=vault_write(a,owner_principal,"organize",organization)
+        assert located["folder"]==name and located["note"]=="Owner-only notes" and located["pinned"]
+        clone=vault_write(a,owner_principal,"duplicate",{"strategy_id":file["strategy_id"]})
+        assert clone["snapshot_hash"]==file["snapshot_hash"] and clone["code"]!=file["code"] and not clone["is_public"]
+        assert clone["folder"]==name and not clone["pinned"]
+        relative=vault_write(a,owner_principal,"folders/rename",{"name":name,"new_name":"Renamed private"})
+        assert relative=={"name":"Renamed private"}
+        shared_file=post(a,library+"/visibility",{"strategy_id":file["strategy_id"],"visibility_revision":1,"is_public":True})
+        org_url=library+"/organization"
+        assert {f["name"] for f in a.get(org_url).json()["folders"]}=={"Renamed private"}
+        from gb_backend.strategy.pg_strategy_organization import record_backtest_summary
+        receipt=dict(strategy_id=file["strategy_id"],snapshot_hash=file["snapshot_hash"],
+                     dataset=dict(state="stored_history",dataset_sha256="2"*64,
+                                  scope={"first":"2025-10-01","last":"2025-10-03"}),
+                     backtest_performed=True,execution_eligible=False,live_orders_enabled=False,
+                     result={"stats":{"all":dict(n=1,net=18,dd=-9,win=100)},"trades":[{"net":18}]})
+        with auth.workspace(a.cookies["__Host-gb_session"]) as (c,owner):
+            assert not record_backtest_summary(c,owner,{**receipt,"backtest_performed":False})
+            assert not record_backtest_summary(c,owner,{**receipt,"live_orders_enabled":True})
+            assert record_backtest_summary(c,owner,receipt)
+            assert not record_backtest_summary(c,owner,{**receipt,"snapshot_hash":"0"*64})
+        with auth.workspace(b.cookies["__Host-gb_session"]) as (c,owner):
+            assert not record_backtest_summary(c,owner,receipt)
+        owner_items={r["strategy_id"]:r for r in a.get(org_url).json()["items"]}
+        measured=owner_items[file["strategy_id"]]["last_backtest"]
+        assert measured["first"]=="2025-10-01" and measured["last"]=="2025-10-03"
+        assert measured["trades"]==1 and float(measured["net_pnl"])==18
+        assert float(measured["max_drawdown"])==9 and float(measured["win_rate"])==100
+        assert owner_items[clone["strategy_id"]]["last_backtest"] is None
+        query={"query":"FOLDER-FIXTURE"}
+        result=vault_write(a,owner_principal,"compare-search",query)
+        assert {row["strategy_id"] for row in result["items"]}=={file["strategy_id"],clone["strategy_id"]}
+        assert not result["more"] and all("settings" not in row for row in result["items"])
+        assert not vault_write(b,other_principal,"compare-search",query)["items"]
+        vault_write(a,owner_principal,"compare-search",{"query":"F"},400)
+        visible_id=next(f["folder_id"] for f in a.get(org_url).json()["folders"] if f["name"]=="Renamed private")
+        browse={"folder":visible_id,"offset":0}
+        assert {r["strategy_id"] for r in vault_write(a,owner_principal,"compare-folders",browse)["items"]}=={file["strategy_id"],clone["strategy_id"]}
+        vault_write(b,other_principal,"compare-folders",browse,404)
+        resolve={"strategy_ids":[file["strategy_id"]],"folder_ids":[visible_id]}
+        assert len(vault_write(a,owner_principal,"resolve-selection",resolve)["items"])==2
+        vault_write(b,other_principal,"resolve-selection",resolve,404)
+        bad_folder="00000000-0000-4000-8000-000000000001"
+        bulk={"strategies":[{"strategy_id":file["strategy_id"],"visibility_revision":2}],"folder_ids":[bad_folder]}
+        vault_write(a,owner_principal,"bulk-trash",bulk,404)
+        assert file["strategy_id"] in {row["strategy_id"] for row in a.get(org_url).json()["items"]}
+        others=b.get(org_url).json()
+        assert others["folders"]==[] and all(x["note"]!="Owner-only notes" for x in others["items"])
+        imported_org=post(b,library+"/import",{"code":shared_file["code"]})
+        copied_org=next(i for i in b.get(org_url).json()["items"] if i["strategy_id"]==imported_org["strategy_id"])
+        assert copied_org["last_backtest"] is None
+        assert copied_org["folder"] is None and not copied_org["pinned"] and copied_org["note"]==""
+        moved=post(a,library+"/archive",{"strategy_id":file["strategy_id"],"visibility_revision":2})
+        assert file["strategy_id"] not in {r["strategy_id"] for r in vault_write(a,owner_principal,"compare-search",query)["items"]}
+        assert file["strategy_id"] in {x["strategy_id"] for x in a.get(org_url).json()["archived"]}
+        restore={"strategy_id":file["strategy_id"],"visibility_revision":moved["visibility_revision"]}
+        vault_write(b,other_principal,"restore",restore,404)
+        vault_write(a,owner_principal,"restore",{**restore,"visibility_revision":1},404)
+        trashed=vault_write(a,owner_principal,"bulk-trash",{"strategies":[],"folder_ids":[visible_id]})
+        assert trashed=={"archived":0,"folders_removed":1,"unfiled":2}
+        assert clone["strategy_id"] in {row["strategy_id"] for row in a.get(org_url).json()["items"]}
+        restored=vault_write(a,owner_principal,"restore",restore)
+        assert restored["code"]==file["code"] and restored["snapshot_hash"]==file["snapshot_hash"]
+        assert not restored["is_public"] and restored["folder"] is None and restored["note"]=="Owner-only notes"
+        assert next(r for r in a.get(org_url).json()["items"] if r["strategy_id"]==file["strategy_id"])["last_backtest"]==measured
+        assert post(a,library+"/export",{"strategy_id":file["strategy_id"]})["settings"]==settings
+        post(b,library+"/import",{"code":file["code"]},404)
+        # Hide the extra fixtures from later sections that check membership.
+        post(a,library+"/archive",{"strategy_id":file["strategy_id"],"visibility_revision":restored["visibility_revision"]})
+        post(a,library+"/archive",{"strategy_id":clone["strategy_id"],"visibility_revision":clone["visibility_revision"]})
+        post(b,library+"/archive",{"strategy_id":imported_org["strategy_id"],"visibility_revision":imported_org["visibility_revision"]})
         h={"symbol":"TEST","exchange":"NSE","quantity":"2.5","average_price":"100.125"}
         path="/api/workspace/holdings/save"
         saved=post(a,path,h)
