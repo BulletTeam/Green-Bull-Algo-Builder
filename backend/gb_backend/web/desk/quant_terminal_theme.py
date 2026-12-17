@@ -671,7 +671,10 @@ body.quant-signed-in main .btn:is(.p,.g):not(.danger,.buy,.sell):not(:disabled) 
 body.quant-signed-in #t-quant-builder .btn.g:not(.p):not(:disabled) {
  color:var(--qt-text);background:var(--qt-raised);border-color:var(--qt-border)
 }
-body.quant-signed-in #quantBuilderBacktest {font-variant-emoji:text}
+body.quant-signed-in #quantBuilderBacktest {display:inline-flex;gap:.32rem;align-items:center;justify-content:center}
+#quantBuilderBacktest .quant-run-icon {width:13px;height:13px;flex:none}
+#t-quant-builder :is(.note:not(.warn,.danger),.sub,#status),
+#t-res :is(.note:not(.warn,.danger),.gb-backtest-card>p) {color:var(--qt-dim)}
 @media(forced-colors:active),print {
  :root {--qt-card-glass:Canvas;--qt-clay:Canvas}
 }

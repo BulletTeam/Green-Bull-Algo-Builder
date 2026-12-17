@@ -80,7 +80,7 @@ assert.equal(quantAppearance.lang(),'en');
 
     def test_builder_backtest_reads_normal_dates_and_does_not_open_a_form(self):
         doc,_=quant_lab_preview_document()
-        self.assertIn('id="quantBuilderBacktest" aria-controls="builderSavedActions">▶︎ Backtest',doc)
+        self.assertIn('id="quantBuilderBacktest" aria-controls="builderSavedActions"><svg aria-hidden="true"',doc)
         self.assertIn('if(!managedBuilder){actions.append(savedBacktestPanel(r,actions));actions.hidden=false;}',doc)
         self.assertIn('const me=managedBuilder?managedViewer:await identity()',doc)
         if not shutil.which("node"):
