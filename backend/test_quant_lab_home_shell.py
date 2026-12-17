@@ -11,6 +11,25 @@ from gb_backend.web.desk.research import INSTRUMENT_ANALYSIS_HTML, SCAN_HTML, SC
 
 
 class QuantLabHomeShellTests(unittest.TestCase):
+    def test_intro_writes_advice_without_blocking_startup(self):
+        doc, _ = quant_lab_preview_document()
+        self.assertTrue('<div id="splash" class="quant-intro"><i aria-hidden="true"></i>' in doc)
+        self.assertTrue('<p class="quant-intro-advice" lang="bn">আগে যাচাই, তারপর ট্রেড।</p>' in doc)
+        self.assertTrue('from{clip-path:inset(0 100% 0 0)}to{clip-path:inset(0 0 0 0)}' in doc)
+        self.assertTrue('pointer-events:none;animation:quant-intro-exit' in doc)
+        self.assertTrue('#splash.quant-intro{display:none;animation:none}' in doc)
+        self.assertNotIn("finally{$('#splash')?.remove();}",HOME_JS)
+
+    def test_signed_out_header_and_login_have_separate_roles(self):
+        doc, _ = quant_lab_preview_document()
+        form=doc.split('<section id="auth"',1)[1].split("</section>",1)[0]
+        self.assertTrue('class="quant-auth-art" aria-hidden="true"' in form)
+        self.assertTrue('class="quant-auth-body"' in form)
+        self.assertTrue('id="login"' in form and 'id="deskRegistration"' in form and 'id="signup"' in form)
+        self.assertTrue('id="quantAuthNotice" role="status"' in form)
+        self.assertTrue('Live order placement is disabled' in form)
+        self.assertTrue('main:has(> #auth:not([hidden])) > :is(#t-home,#quantBuildMark)' in doc)
+
     def test_approved_brand_assets_are_bound_to_their_own_surfaces(self):
         doc, policy = quant_lab_preview_document()
         for scope,role in (('class="brand quant-wordmark"','bull'),

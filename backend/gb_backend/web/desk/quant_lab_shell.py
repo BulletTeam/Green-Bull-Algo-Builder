@@ -203,7 +203,7 @@ async function bootQuantHome(expected=null){
   if(generation!==gbHomeGeneration)return;
   root.replaceChildren(ptitle('Dashboard','VPS-এর সেভ করা ডেটা পাওয়া যায়নি।'));
   if(status)status.textContent='Stored inputs unavailable';
- }finally{$('#splash')?.remove();}
+ }
 }
 """
 
@@ -2871,10 +2871,58 @@ header.top.quant-command-header #quantGlobalSearch[data-command-open] #gs {
 
 
 BRAND_CSS = """
+/* Paint-only introduction; the normal startup request proceeds in parallel. */
+#splash.quant-intro{flex-direction:column;gap:12px;padding:20px;box-sizing:border-box;
+ pointer-events:none;animation:quant-intro-exit 1.3s linear both;transition:none}
+#splash.quant-intro i{width:min(54vw,232px);flex:none;animation:none;
+ filter:drop-shadow(0 0 14px #24df6148)}
+#splash .quant-intro-advice{margin:0;color:#ebfff2;font:700 clamp(1rem,4.8vw,1.35rem)/1.6 var(--qt-font-body,system-ui);
+ text-align:center;animation:quant-intro-write .62s .12s ease-out both}
+@keyframes quant-intro-write {from{clip-path:inset(0 100% 0 0)}to{clip-path:inset(0 0 0 0)}}
+@keyframes quant-intro-exit {0%,82%{opacity:1;visibility:visible}100%{opacity:0;visibility:hidden}}
+@media(prefers-reduced-motion:reduce){
+ #splash.quant-intro{display:none;animation:none}
+ #splash .quant-intro-advice{animation:none}
+}
+
 header.top .quant-wordmark .logo{overflow:hidden}
 .quant-brand-bull{display:block;width:100%;height:100%;object-fit:cover}
-#auth .quant-brand-welcome{display:block;width:100%;height:auto;max-width:520px;
- margin:0 auto 14px;border-radius:10px;border:1px solid var(--qt-green-edge)}
+/* Keep branding secondary to the form on the signed-out screen. */
+body:not(.quant-signed-in) header.top.quant-command-header {
+ display:flex;justify-content:space-between;align-items:center;gap:12px;
+ padding:9px clamp(12px,4vw,32px);min-height:58px;
+ background:var(--qt-surface);border-bottom:1px solid var(--qt-border);box-shadow:none
+}
+body:not(.quant-signed-in) header.top.quant-command-header .quant-wordmark {
+ width:auto;min-height:0;padding:0;max-width:none;border:0;border-radius:0;
+ background:none;box-shadow:none
+}
+body:not(.quant-signed-in) header.top .quant-wordmark::after {display:none}
+body:not(.quant-signed-in) header.top .quant-wordmark .logo {border-color:var(--qt-border)}
+body:not(.quant-signed-in) header.top .quant-wordmark h1 span {color:var(--qt-brand)}
+.quant-auth-mode {display:none}
+body:not(.quant-signed-in) .quant-auth-mode {display:block;flex:none;color:var(--qt-dim);
+ font-size:.62rem;font-weight:700;letter-spacing:.09em;border:1px solid var(--qt-border);
+ padding:5px 8px;border-radius:99px;text-transform:uppercase}
+main:has(> #auth:not([hidden])) > :is(#t-home,#quantBuildMark) {display:none}
+#auth:not([hidden]) {box-sizing:border-box;width:min(100%,440px);
+ margin:clamp(14px,6vh,68px) auto 20px;padding:0;overflow:hidden;
+ border:1px solid var(--qt-border);border-radius:16px;
+ background:var(--qt-surface);box-shadow:0 22px 72px #0004}
+#auth .quant-auth-art {position:relative;height:clamp(76px,21vw,108px);overflow:hidden;
+ background:#071013;border-bottom:1px solid var(--qt-border)}
+#auth .quant-brand-welcome {display:block;width:100%;height:auto;margin:0;opacity:.66}
+#auth .quant-auth-art::after {content:"";position:absolute;inset:0;pointer-events:none;
+ background:linear-gradient(180deg,#080e1933,transparent 50%,#080e19c4)}
+#auth .quant-auth-body {padding:clamp(16px,5vw,26px)}
+#auth .quant-auth-kicker {margin:0 0 4px;color:var(--qt-brand);font-size:.68rem;font-weight:750;letter-spacing:.12em;text-transform:uppercase}
+#auth .quant-auth-caption {margin:0 0 16px;color:var(--qt-dim);font-size:.85rem}
+#auth #deskSignInTitle {margin:0 0 4px}
+#auth #quantAuthNotice:empty {display:none}
+#auth #deskRegistration > summary {font-size:.83rem;color:var(--qt-dim)}
+#auth .quant-auth-disclosure {margin:16px 0 0;color:var(--qt-dim);font-size:.7rem}
+@media(max-width:340px){body:not(.quant-signed-in) .quant-auth-mode {display:none}}
+
 .quant-brand-ai-title{display:flex;align-items:center;gap:10px}
 .quant-brand-ai-title h2{margin-block:0}
 .quant-brand-robot{display:block;width:42px;height:42px;object-fit:cover;
@@ -2904,6 +2952,12 @@ def quant_lab_preview_document():
     template=(_ROOT/"index.html").read_text(encoding="utf-8")
     if template.count("@@CSS@@")!=1 or template.count("@@JS@@")!=1:
         raise RuntimeError("Original Quant Lab shell markers changed")
+    splash='<div id="splash"><i></i></div>'
+    if template.count(splash)!=1:
+        raise RuntimeError("Original Quant Lab splash marker changed")
+    template=template.replace(splash,
+        '<div id="splash" class="quant-intro"><i aria-hidden="true"></i>'
+        '<p class="quant-intro-advice" lang="bn">আগে যাচাই, তারপর ট্রেড।</p></div>',1)
     assets="".join(
         f":root{{--img-{p.stem}:url(data:image/webp;base64,{base64.b64encode(p.read_bytes()).decode()})}}\n"
         for p in sorted((_ROOT/"assets").glob("*.webp"))
@@ -3098,7 +3152,12 @@ header.top .sub1{display:block;font-size:10px;letter-spacing:0}
     auth=auth.replace('<h2 id="deskSignInTitle">Sign in</h2>',
         '<h2 id="deskSignInTitle">Sign in</h2><p id="quantAuthNotice" role="status"></p>',1)
     auth=auth.replace('<h2 id="deskSignInTitle">',
-        _brand_image("welcome",(900,503))+'<h2 id="deskSignInTitle">',1)
+        '<div class="quant-auth-art" aria-hidden="true">'+_brand_image("welcome",(900,503))+
+        '</div><div class="quant-auth-body"><p class="quant-auth-kicker">Private workspace</p><h2 id="deskSignInTitle">',1)
+    auth=auth.replace('</h2><p id="quantAuthNotice"',
+        '</h2><p class="quant-auth-caption">Continue to your Green Bull workspace.</p><p id="quantAuthNotice"',1)
+    auth=auth.replace('</details></section>',
+        '</details><p class="quant-auth-disclosure">Live order placement is disabled in this browser test build.</p></div></section>',1)
     session_control='<button class="btn" id="quantHeaderProfile" type="button" aria-label="Profile" aria-controls="t-profile" hidden>Profile</button>'
     test_badge='<p id="quantBuildMark" class="note">BROWSER TEST BUILD · Live order placement is disabled.</p>'
     old_mark='<div class="brand"><div class="logo"><svg viewBox="0 0 64 64"><use href="#bull"/></svg></div>'
@@ -3113,7 +3172,8 @@ header.top .sub1{display:block;font-size:10px;letter-spacing:0}
         '<button class="btn" id="quantCommandToggle" type="button" aria-label="Search and jump to page" '
         'aria-controls="quantGlobalSearch" aria-expanded="false" hidden><span class="quant-command-icon" aria-hidden="true"></span>'
         '<span class="quant-command-label">Find a symbol or page</span><kbd aria-hidden="true">/</kbd></button>')
-    template=template.replace('</header>',command_control+session_control+'</header>',1)
+    template=template.replace('</header>',command_control+session_control+
+        '<span class="quant-auth-mode">Browser test</span></header>',1)
     template=template.replace(home,test_badge+home+auth,1).replace(
         tag,'<section id="t-scan" aria-label="Scanner" hidden><div id="workspace" hidden>'+
         SCAN_HTML+'</div></section>',1)
