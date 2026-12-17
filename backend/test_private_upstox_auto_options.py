@@ -153,3 +153,47 @@ class BackfillBoundsTests(TestCase):
             args.update(kw)
             with self.assertRaises(ValueError):
                 self.call(**args)
+
+
+class BatchFetchTests(TestCase):
+    KEY = KEYS[0]
+
+    def candles(self, *days):
+        return [[f"{d}T09:15:00+05:30", 1, 2, 0.5, 1, 10] for d in days]
+
+    def make(self, verified=True):
+        discovery = Mock(verified=verified, contracts={("N50", EXPIRY): [contract(0, 10000)]},
+                         query=Mock())
+        return auto.BatchFetch(Mock(), "OWNER", discovery), discovery
+
+    def test_one_provider_window_serves_many_days_and_identity_is_exact(self):
+        batch, _ = self.make()
+        rows = self.candles("2026-12-09", "2026-12-10", "2026-12-10")
+        with patch.object(upstox, "fetch_option_1m", return_value=(True, rows)) as fetch, \
+                patch.object(auto, "option_identity", return_value={"source_key": self.KEY}):
+            a = batch("t", "OWNER", "N50", date(2026, 12, 9), option=(EXPIRY, self.KEY))
+            b = batch("t", "OWNER", "N50", date(2026, 12, 10), option=(EXPIRY, self.KEY))
+            c = batch("t", "OWNER", "N50", date(2026, 12, 8), option=(EXPIRY, self.KEY))
+        self.assertEqual((len(a[0]), len(b[0]), c[0]), (1, 2, []))
+        self.assertEqual(fetch.call_count, 1)
+        d0, d1 = fetch.call_args.args[1:3]
+        self.assertEqual((EXPIRY - d0).days, 35)
+        self.assertEqual(d1, EXPIRY)
+
+    def test_failed_window_is_not_cached_and_other_accounts_or_unverified_are_refused(self):
+        batch, _ = self.make()
+        with patch.object(upstox, "fetch_option_1m", side_effect=[(False, []), (True, self.candles("2026-12-10"))]) as fetch, \
+                patch.object(auto, "option_identity", return_value={"source_key": self.KEY}):
+            with self.assertRaises(ValueError):
+                batch("t", "OWNER", "N50", date(2026, 12, 10), option=(EXPIRY, self.KEY))
+            rows, _ = batch("t", "OWNER", "N50", date(2026, 12, 10), option=(EXPIRY, self.KEY))
+        self.assertEqual((len(rows), fetch.call_count), (1, 2))
+        with self.assertRaises(ValueError):
+            batch("t", "OTHER", "N50", date(2026, 12, 10), option=(EXPIRY, self.KEY))
+        with self.assertRaises(ValueError):
+            batch("t", "OWNER", "N50", date(2026, 12, 10), option=None)
+        unverified, _ = self.make(verified=False)
+        with self.assertRaises(ValueError):
+            unverified("t", "OWNER", "N50", date(2026, 12, 10), option=(EXPIRY, self.KEY))
+        with self.assertRaises(ValueError):
+            batch("t", "OWNER", "N50", date(2026, 12, 10), option=(EXPIRY, KEYS[1]))

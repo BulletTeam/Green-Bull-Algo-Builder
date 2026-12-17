@@ -6,8 +6,10 @@ the personal archive. Partial/conflicting shared data is a repair blocker, not
 a license to mix sources. Cursor receipts are hints, never coverage proof.
 """
 import argparse
+from collections import OrderedDict
 from datetime import date, datetime, timedelta
 from decimal import Decimal
+import functools
 import json
 from pathlib import Path
 import shutil
@@ -251,6 +253,56 @@ class Discovery:
                                      self.contracts[scope], spot, today)
 
 
+class BatchFetch:
+    """Backfill-only candle source for the intake's ``fetch`` hook.
+
+    The legacy loader read an expired contract's whole life in one or two
+    ranged calls. This keeps every intake guard (exact identity, owner proof,
+    one-day validation, reviewed spans) but fetches each contract's window once
+    and serves it day by day. Failed or malformed windows are never cached.
+    """
+    WINDOW = 35
+    KEEP = 300
+
+    def __init__(self, session, subject, discovery, *, origin=OPT_START):
+        self.session, self.subject, self.discovery = session, subject, discovery
+        self.origin = date.fromisoformat(origin)
+        self.windows = OrderedDict()
+        self.calls = 0
+
+    def _window(self, key, expiry):
+        if key in self.windows:
+            self.windows.move_to_end(key)
+            return self.windows[key]
+        first = max(self.origin, expiry - timedelta(days=self.WINDOW))
+        ok, rows = upstox.fetch_option_1m(key, first, expiry, request=self.discovery.query)
+        self.calls += 1
+        if not ok:
+            raise ValueError("exact expired option candles unavailable")
+        by_day = {}
+        for row in rows:
+            if not isinstance(row, list) or not row or not isinstance(row[0], str):
+                raise ValueError("invalid candle shape")
+            by_day.setdefault(datetime.fromisoformat(row[0]).date(), []).append(row)
+        self.windows[key] = by_day
+        while len(self.windows) > self.KEEP:
+            self.windows.popitem(last=False)
+        return by_day
+
+    def __call__(self, token, subject, code, day, *, option=None):
+        if option is None or subject != self.subject:
+            raise ValueError("backfill fetch serves expired options for the pinned account")
+        if not self.discovery.verified:
+            raise ValueError("provider identity unavailable")
+        expiry, key = option
+        catalog = self.discovery.contracts.get((code, expiry))
+        matches = [x for x in (catalog or []) if x.get("instrument_key") == key]
+        if len(matches) != 1:
+            raise ValueError("exact expired option identity not found")
+        identity = option_identity(code, expiry, key, matches[0])
+        return list(self._window(key, expiry).get(day, [])), identity
+
+
 def run(identity, owner, state, *, guard, today=None, lookback=220, limit=4,
         budget=85, clock=time.monotonic, session_factory=requests.Session,
         discovery=Discovery, fetch_one=ingest, backfill=False):
@@ -290,6 +342,9 @@ def run(identity, owner, state, *, guard, today=None, lookback=220, limit=4,
             session.headers.update({"Authorization": "Bearer " + token, "Accept":"application/json"})
             del token
             discover = discovery(session, subject)
+            if backfill:
+                fetch_one = functools.partial(
+                    fetch_one, fetch=BatchFetch(session, subject, discover))
             for day, code, eq, fo in groups:
                 if cursor and stamp_order(day, code) < stamp_order(*cursor[:2]):
                     continue
