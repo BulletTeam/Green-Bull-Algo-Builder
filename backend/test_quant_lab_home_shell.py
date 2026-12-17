@@ -11,6 +11,22 @@ from gb_backend.web.desk.research import INSTRUMENT_ANALYSIS_HTML, SCAN_HTML, SC
 
 
 class QuantLabHomeShellTests(unittest.TestCase):
+    def test_market_wall_is_fixed_decorative_and_covers_every_page(self):
+        from gb_backend.web.desk.quant_market_backdrop import _PAGE_SCENES, backdrop_html
+        from gb_backend.web.desk.quant_lab_shell import _QUANT_NAV_GROUPS
+        d, _ = quant_lab_preview_document()
+        ids = {row[0] for _, rows in _QUANT_NAV_GROUPS for row in rows}
+        self.assertEqual(set(_PAGE_SCENES), ids | {"stock"})
+        wall = backdrop_html()
+        self.assertIn(wall + "<main>", d)
+        self.assertIn('aria-hidden="true"',wall)
+        self.assertNotIn('<video',wall)
+        self.assertNotIn('href=',wall)
+        self.assertLess(len(wall),70_000)
+        self.assertIn('animation:gb-wall-print 12s linear infinite',d)
+        self.assertIn('.gb-market-wall :is(.wall-incoming,.wall-pulse) {animation:none}',d)
+        self.assertIn('position:fixed;inset:0 0 auto;width:auto;height:100vh;height:100lvh;z-index:-1;pointer-events:none',d)
+
     def test_intro_writes_advice_without_blocking_startup(self):
         doc, _ = quant_lab_preview_document()
         self.assertTrue('<div id="splash" class="quant-intro"><i aria-hidden="true"></i>' in doc)

@@ -15,6 +15,7 @@ from ..desk_chart_view import CHART_CSS, CHART_JS, RESEARCH_CLOSE_CHART_JS
 from ..desk_gb_ai import AI_CSS, GB_POPUP_PREVIEW_HTML
 from .chart_divergence import JS as DIVERGENCE_JS
 from .quant_terminal_theme import CSS as QUANT_TERMINAL_CSS
+from .quant_market_backdrop import CSS as QUANT_WALL_CSS, backdrop_html
 from .client import NOTICE_LINE_JS, PORTFOLIO_JS, STRATEGY_LIBRARY_JS
 from .markup import (
     DESK_AUTH_HTML, GB_POPUP_SETTINGS_FIELDS, PORTFOLIO_HEADER, PORTFOLIO_MANUAL, STRATEGY_LIBRARY_HTML,
@@ -3388,7 +3389,7 @@ header.top .sub1{display:block;font-size:10px;letter-spacing:0}
         'Access is by invitation. Historical tests are simulations; this browser test does not place live orders.</p></div>'
         '<button type="button" id="quantAuthInfoClose" class="btn quant-auth-close" autofocus>Close</button></dialog>')
     auth=auth.removesuffix('</section>')+footer+'</section>'
-    template=template.replace('<main>','<div id="quantLabBackdrop" aria-hidden="true"></div><main>',1)
+    template=template.replace('<main>',backdrop_html()+'<main>',1)
     session_control='<button class="btn" id="quantHeaderProfile" type="button" aria-label="Profile" aria-controls="t-profile" hidden>Profile</button>'
     test_badge='<p id="quantBuildMark" class="note">BROWSER TEST BUILD · Live order placement is disabled.</p>'
     old_mark='<div class="brand"><div class="logo"><svg viewBox="0 0 64 64"><use href="#bull"/></svg></div>'
@@ -3546,7 +3547,7 @@ header.top .sub1{display:block;font-size:10px;letter-spacing:0}
         '<div id="quantAdvisorEvidence"></div></section></section>',1)
     template=template.replace("<title>Green Bull Algo Builder</title>",
                               "<title>Green Bull The Quant Analysis Lab</title>",1)
-    template=template.replace("@@CSS@@",css+QUANT_TERMINAL_CSS+BACKTEST_DETAIL_CSS+RAIL_CSS+COMMAND_HEADER_CSS+WORK_MODE_CSS+BRAND_CSS,1).replace("@@JS@@",js,1)
+    template=template.replace("@@CSS@@",css+QUANT_TERMINAL_CSS+BACKTEST_DETAIL_CSS+RAIL_CSS+COMMAND_HEADER_CSS+WORK_MODE_CSS+BRAND_CSS+QUANT_WALL_CSS,1).replace("@@JS@@",js,1)
     script_body=template.split("<script>",1)[1].split("</script>",1)[0]
     policy=("default-src 'none'; script-src "+_hash(script_body)+"; style-src 'unsafe-inline'; font-src data:; "
             "img-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
