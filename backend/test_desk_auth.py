@@ -110,6 +110,25 @@ class Tests(unittest.TestCase):
             self.assertEqual(c.post('/api/auth/logout',json={}).status_code,200)
             self.assertEqual(c.get('/api/auth/me').status_code,401)
 
+    def test_http_remember_me_controls_cookie_without_extending_server_session(self):
+        with self.client() as c:
+            for remember in (False, True):
+                r=c.post('/api/auth/login',json={'username':'owner','password':PW,'remember_me':remember})
+                self.assertEqual(r.status_code,200)
+                cookie=r.headers['set-cookie'].lower()
+                self.assertEqual(f'max-age={SESSION_TTL}' in cookie,remember)
+                for flag in ('httponly','secure','samesite=strict'):
+                    self.assertIn(flag,cookie)
+                self.assertEqual(c.get('/api/auth/me').status_code,200)
+                self.assertEqual(c.post('/api/auth/logout',json={}).status_code,200)
+            r=c.post('/api/auth/login',json={'username':'owner','password':PW,'remember_me':'true'})
+            self.assertEqual(r.status_code,400)
+            self.assertNotIn('set-cookie',r.headers)
+            r=c.post('/api/auth/login',json={'username':'owner','password':PW})
+            self.assertIn(f'max-age={SESSION_TTL}',r.headers['set-cookie'].lower())
+            self.now+=SESSION_TTL
+            self.assertEqual(c.get('/api/auth/me').status_code,401)
+
     def test_http_roles_csrf_and_legacy_closed(self):
         with self.client() as a, self.client() as b:
             a.post('/api/auth/login',json={'username':'owner','password':PW})
