@@ -2478,6 +2478,45 @@ $('#quantFundOpen').onclick=()=>{
  if(!quantValidInstrument(item)||item.exchange==='INDEX')return;
  showQuantPage('fund');quantResearch.fundamentals(item);
 };
+// Keep expensive ambient paint out of the scroll/viewport resize interval.
+(function bindQuantBackdropMotion(){
+ const stage=$('#quantLabBackdrop');
+ let idle=0,inTransition=false;
+ function resume(){
+  idle=0;inTransition=false;
+  if(!document.hidden)delete stage.dataset.motionPaused;
+ }
+ function quiet(){
+  if(!inTransition){stage.dataset.motionPaused='true';inTransition=true;}
+  clearTimeout(idle);idle=setTimeout(resume,260);
+ }
+ const passive={passive:true};
+ $('main').addEventListener('scroll',quiet,passive);
+ $('main').addEventListener('touchmove',quiet,passive);
+ window.addEventListener('scroll',quiet,passive);
+ window.addEventListener('resize',quiet,passive);
+ const viewport=window.visualViewport;
+ function authKeyboardSpace(){
+  const v=viewport,field=document.activeElement;
+  const inset=v&&field instanceof HTMLInputElement&&field.closest('#auth')&&
+   ['text','password'].includes(field.type)&&document.body.classList.contains('quant-auth-visible')?
+   Math.max(0,window.innerHeight-v.height):0;
+  if(inset>=72&&inset<window.innerHeight*.70){
+   document.body.style.setProperty('--gb-auth-keyboard-inset',Math.round(inset)+'px');
+   requestAnimationFrame(()=>{
+    if(field===document.activeElement&&field.getBoundingClientRect().bottom>v.height-16)
+     field.scrollIntoView({block:'nearest',behavior:'instant'});
+   });
+  }else document.body.style.removeProperty('--gb-auth-keyboard-inset');
+ }
+ viewport?.addEventListener('resize',()=>{quiet();authKeyboardSpace();},passive);
+ $('#auth').addEventListener('focusout',()=>requestAnimationFrame(authKeyboardSpace));
+ document.addEventListener('visibilitychange',()=>{
+  if(document.hidden){
+   clearTimeout(idle);stage.dataset.motionPaused='true';inTransition=true;
+  }else quiet();
+ });
+})();
 let authAttempt=0,authBusy=false,mustSignIn=false,logoutUnconfirmed=false;
 function quantAuthView(){
  return new URLSearchParams(location.search).get('access')==='signup'?'signup':'login';
@@ -2488,6 +2527,7 @@ function syncQuantAuthView(focus=false){
  const title=signup?'deskSignUpTitle':'deskSignInTitle';
  $('#auth').setAttribute('aria-labelledby',title);
  if(focus&&!$('#auth').hidden){
+  $('main').scrollTo({top:0,behavior:'instant'});
   window.scrollTo({top:0,behavior:'instant'});
   document.getElementById(title).focus({preventScroll:true});
  }
@@ -2516,6 +2556,7 @@ window.addEventListener('popstate',()=>{
 });
 function showQuantAuth(visible,notice=''){
  document.body.classList.toggle('quant-auth-visible',visible);
+ if(!visible)document.body.style.removeProperty('--gb-auth-keyboard-inset');
  $('#auth').hidden=!visible;$('#quantAuthNotice').textContent=notice;
  if(visible)syncQuantAuthView();
  else{$('#login').reset();$('#signup').reset();}
@@ -3029,6 +3070,23 @@ body:not(.quant-signed-in) main:has(> #auth:not([hidden]))::before {display:none
  #auth .quant-auth-body {width:min(100%,560px);padding:36px}
  #auth :is(.quant-auth-options,.quant-auth-footer) button:not(.quant-auth-close),
  #auth .quant-auth-alternate,#auth .quant-auth-caption {font-size:.94rem}
+}
+/* The signed-out page must not scroll Chrome's document on touch devices either. */
+@media(pointer:coarse), (max-width:799px) {
+ html:has(body.quant-auth-visible) {overflow:hidden;overscroll-behavior:none}
+ body.quant-auth-visible {
+  position:fixed;inset:0 0 auto;height:100vh;height:100svh;overflow:hidden;
+  display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);
+  box-sizing:border-box;padding-block-end:var(--gb-auth-keyboard-inset,0px)
+ }
+ body.quant-auth-visible > header.top {grid-row:1;min-width:0;position:relative;top:auto}
+ body.quant-auth-visible > main:has(> #auth:not([hidden])) {
+  grid-row:2;min-width:0;min-height:0;overflow:auto;overflow-x:hidden;
+  overflow-anchor:none;overscroll-behavior:contain;scroll-padding-block:12px;
+  width:100%;padding-bottom:0;margin:0
+ }
+ body.quant-auth-visible #auth:not([hidden]) {min-height:100%;padding-bottom:calc(14px + env(safe-area-inset-bottom))}
+ #auth form input:not([type=checkbox]) {font-size:max(1rem,16px)}
 }
 @media(max-width:340px){body:not(.quant-signed-in) .quant-auth-mode {display:none}}
 

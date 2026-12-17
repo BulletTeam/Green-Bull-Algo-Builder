@@ -71,6 +71,18 @@ class QuantLabHomeShellTests(unittest.TestCase):
         self.assertTrue('Live order placement disabled' in form)
         self.assertTrue('main:has(> #auth:not([hidden])) > :is(#t-home,#quantBuildMark)' in doc)
 
+    def test_scroll_pauses_the_backdrop_without_moving_the_stage(self):
+        doc, _ = quant_lab_preview_document()
+        self.assertIn("addEventListener('touchmove',quiet,passive)",doc)
+        self.assertIn("viewport?.addEventListener('resize',()=>{quiet();authKeyboardSpace();},passive)",doc)
+        self.assertIn("idle=setTimeout(resume,260)",doc)
+        self.assertIn('html:has(body.quant-auth-visible) {overflow:hidden;overscroll-behavior:none}',doc)
+        self.assertIn('body.quant-auth-visible > main:has(> #auth:not([hidden]))',doc)
+        self.assertIn('padding-block-end:var(--gb-auth-keyboard-inset,0px)',doc)
+        self.assertIn("field.scrollIntoView({block:'nearest',behavior:'instant'})",doc)
+        self.assertIn("delete stage.dataset.motionPaused",doc)
+        self.assertIn("#quantLabBackdrop[data-motion-paused] :is(.wall-belt,.wall-pulse){animation-play-state:paused}",doc)
+
     def test_auth_uses_only_fixed_art_behind_a_floating_card(self):
         doc, _ = quant_lab_preview_document()
         self.assertNotIn('class="quant-auth-plot"', doc)

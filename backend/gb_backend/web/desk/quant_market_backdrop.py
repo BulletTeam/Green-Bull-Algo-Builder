@@ -45,6 +45,11 @@ body.quant-auth-visible > #quantLabBackdrop::after {
  #quantLabBackdrop::after {background:linear-gradient(90deg,#04090d77,#050c1233,#050a1059),
                                       linear-gradient(0deg,#03070986,transparent 40%)}
 }
+/* Pause ambient movement during a drag/fling/toolbar resize. No geometry changes. */
+#quantLabBackdrop[data-motion-paused] :is(.wall-belt,.wall-pulse){animation-play-state:paused}
+@media(max-width:700px){
+ #quantLabBackdrop :is(.wall-panel-1,.wall-panel-2) :is(.wall-belt,.wall-pulse){animation:none}
+}
 @media(prefers-reduced-motion:reduce) {
  .gb-market-wall :is(.wall-belt,.wall-pulse) {animation:none}
 }
