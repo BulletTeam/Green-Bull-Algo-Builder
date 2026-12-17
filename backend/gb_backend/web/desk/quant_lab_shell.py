@@ -2856,6 +2856,30 @@ header.top.quant-command-header #quantGlobalSearch[data-command-open] #gs {
 """
 
 
+BRAND_CSS = """
+header.top .quant-wordmark .logo{overflow:hidden}
+.quant-brand-bull{display:block;width:100%;height:100%;object-fit:cover}
+#auth .quant-brand-welcome{display:block;width:100%;height:auto;max-width:520px;
+ margin:0 auto 14px;border-radius:10px;border:1px solid var(--qt-green-edge)}
+.quant-brand-ai-title{display:flex;align-items:center;gap:10px}
+.quant-brand-ai-title h2{margin-block:0}
+.quant-brand-robot{display:block;width:42px;height:42px;object-fit:cover;
+ border-radius:9px;border:1px solid var(--qt-green-edge);flex:none}
+#gbChatHeader .quant-brand-robot{width:28px;height:28px;border-radius:6px}
+#quantAboutBrand summary{cursor:pointer;font-weight:700}
+.quant-brand-about{display:block;width:min(100%,280px);height:auto;margin:12px auto 0;border-radius:12px}
+"""
+
+
+def _brand_image(role, dimensions, alt="", *, lazy=False):
+    data=Path(__file__).with_name(f"brand_{role}.webp").read_bytes()
+    encoded=base64.b64encode(data).decode("ascii")
+    width,height=dimensions
+    loading=' loading="lazy"' if lazy else ''
+    return (f'<img class="quant-brand-{role}" alt="{alt}" width="{width}" height="{height}"'
+            f'{loading} decoding="async" src="data:image/webp;base64,{encoded}">')
+
+
 def _hash(value):
     return "'sha256-"+base64.b64encode(sha256(value.encode("utf-8")).digest()).decode()+"'"
 
@@ -3059,9 +3083,16 @@ header.top .sub1{display:block;font-size:10px;letter-spacing:0}
     auth=DESK_AUTH_HTML.replace('<section id="auth"', '<section id="auth" class="card" hidden', 1)
     auth=auth.replace('<h2 id="deskSignInTitle">Sign in</h2>',
         '<h2 id="deskSignInTitle">Sign in</h2><p id="quantAuthNotice" role="status"></p>',1)
+    auth=auth.replace('<h2 id="deskSignInTitle">',
+        _brand_image("welcome",(900,503))+'<h2 id="deskSignInTitle">',1)
     session_control='<button class="btn" id="quantHeaderProfile" type="button" aria-label="Profile" aria-controls="t-profile" hidden>Profile</button>'
     test_badge='<p id="quantBuildMark" class="note">BROWSER TEST BUILD · Live order placement is disabled.</p>'
-    template=template.replace('<div class="brand"><div class="logo">','<div class="brand quant-wordmark"><div class="logo" aria-hidden="true">',1)
+    old_mark='<div class="brand"><div class="logo"><svg viewBox="0 0 64 64"><use href="#bull"/></svg></div>'
+    if template.count(old_mark)!=1:
+        raise RuntimeError("Original Quant Lab brand marker changed")
+    template=template.replace(old_mark,
+        '<div class="brand quant-wordmark"><div class="logo" aria-hidden="true">'+
+        _brand_image("bull",(120,108))+'</div>',1)
     template=template.replace('<div class="sub1">The Quant Analysis Lab</div>',
         '<div class="sub1">The Quant Analysis Lab</div><div id="quantFocusMobileContext"></div>',1)
     command_control=('<div id="quantFocusContext"></div>'
@@ -3110,7 +3141,11 @@ header.top .sub1{display:block;font-size:10px;letter-spacing:0}
     if template.count(native_paper)!=1:
         raise RuntimeError("Original run review section marker changed")
     template=template.replace(native_paper,PAPER_REVIEW_HTML,1)
-    for key,section in (("profile",PROFILE_HTML),("settings",SETTINGS_HTML)):
+    about=('<details class="card" id="quantAboutBrand"><summary>About Green Bull</summary>'
+        '<p>Green Bull Algo Builder · The Quant Analysis Lab</p>'+
+        _brand_image("about",(480,480),lazy=True)+'</details>')
+    settings=SETTINGS_HTML.replace('<details id="quantAdmin"',about+'<details id="quantAdmin"',1)
+    for key,section in (("profile",PROFILE_HTML),("settings",settings)):
         slot=f'<section id="t-{key}" hidden></section>'
         if template.count(slot)!=1:
             raise RuntimeError("Original account section marker changed")
@@ -3145,11 +3180,14 @@ header.top .sub1{display:block;font-size:10px;letter-spacing:0}
     slot='<section id="t-sai" hidden></section>'
     if template.count(slot)!=1 or BUILDER_CONTENT.count(BUILDER_CHAT_HTML)!=1:
         raise RuntimeError("Original GB AI slot or shared chat marker changed")
-    template=template.replace(slot,'<section id="t-sai" aria-label="GB AI" hidden><h2>GB AI</h2>'
+    ai_avatar=_brand_image("robot",(144,136),lazy=True)
+    chat=BUILDER_CHAT_HTML.replace('<h2 id="gbChatTitle">',ai_avatar+'<h2 id="gbChatTitle">',1)
+    template=template.replace(slot,'<section id="t-sai" aria-label="GB AI" hidden>'
+        '<div class="quant-brand-ai-title">'+ai_avatar+'<h2>GB AI</h2></div>'
         '<p>Ask about a stored instrument, company news or the draft in Strategy Builder. No wake phrase required.</p>'
         '<button class="btn" id="quantCopilotOpen" type="button">Open GB AI chat</button> '
         '<button class="btn" id="quantCopilotPrefs" type="button">GB AI settings</button></section>'
-        '<div id="quantCopilot" hidden>'+GB_POPUP_PREVIEW_HTML+BUILDER_CHAT_HTML+'</div>',1)
+        '<div id="quantCopilot" hidden>'+GB_POPUP_PREVIEW_HTML+chat+'</div>',1)
     alerts='<section id="t-alerts" hidden></section>'
     if template.count(alerts)!=1:
         raise RuntimeError("Original Alerts slot changed")
@@ -3203,7 +3241,7 @@ header.top .sub1{display:block;font-size:10px;letter-spacing:0}
         '<div id="quantAdvisorEvidence"></div></section></section>',1)
     template=template.replace("<title>Green Bull Algo Builder</title>",
                               "<title>Green Bull The Quant Analysis Lab</title>",1)
-    template=template.replace("@@CSS@@",css+QUANT_TERMINAL_CSS+BACKTEST_DETAIL_CSS+RAIL_CSS+COMMAND_HEADER_CSS+WORK_MODE_CSS,1).replace("@@JS@@",js,1)
+    template=template.replace("@@CSS@@",css+QUANT_TERMINAL_CSS+BACKTEST_DETAIL_CSS+RAIL_CSS+COMMAND_HEADER_CSS+WORK_MODE_CSS+BRAND_CSS,1).replace("@@JS@@",js,1)
     script_body=template.split("<script>",1)[1].split("</script>",1)[0]
     policy=("default-src 'none'; script-src "+_hash(script_body)+"; style-src 'unsafe-inline'; font-src data:; "
             "img-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")

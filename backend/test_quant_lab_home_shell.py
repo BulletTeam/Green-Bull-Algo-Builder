@@ -1,6 +1,7 @@
 """Private fixture checks for the authentic shell's canonical Home composition."""
 from hashlib import sha256
 import base64
+import re
 import shutil
 import subprocess
 import unittest
@@ -10,6 +11,22 @@ from gb_backend.web.desk.research import INSTRUMENT_ANALYSIS_HTML, SCAN_HTML, SC
 
 
 class QuantLabHomeShellTests(unittest.TestCase):
+    def test_approved_brand_assets_are_bound_to_their_own_surfaces(self):
+        doc, policy = quant_lab_preview_document()
+        for scope,role in (('class="brand quant-wordmark"','bull'),
+                           ('id="auth"','welcome'),('id="t-sai"','robot'),
+                           ('id="gbChatHeader"','robot'),('id="quantAboutBrand"','about')):
+            fragment=doc.split(scope,1)[1].split("</form>" if role=="welcome" else "</div>" if role in ("bull","robot") else "</details>",1)[0]
+            asset=re.search(fr'<img class="quant-brand-{role}"[^>]+src="data:image/webp;base64,([^"]+)"',fragment)
+            self.assertIsNotNone(asset, role)
+            data=base64.b64decode(asset.group(1),validate=True)
+            self.assertEqual(data[:4],b"RIFF")
+            self.assertEqual(data[8:12],b"WEBP")
+        self.assertEqual(doc.count('class="quant-brand-welcome"'),1)
+        self.assertEqual(doc.count('class="quant-brand-about"'),1)
+        self.assertIn("img-src 'self' data: blob:",policy)
+        self.assertIn('id="quantCommandToggle"',doc)
+
     def test_work_modes_keep_search_and_navigation_available(self):
         doc, _ = quant_lab_preview_document()
         self.assertIn('<select id="quantWorkMode" aria-describedby="quantWorkModeHint">',doc)
@@ -329,7 +346,8 @@ function receipt(i){
         from gb_backend.web.desk.routes import BUILDER_CHAT_HTML
         doc,_=quant_lab_preview_document()
         from gb_backend.web.desk_gb_ai import GB_POPUP_PREVIEW_HTML
-        self.assertIn('<div id="quantCopilot" hidden>'+GB_POPUP_PREVIEW_HTML+BUILDER_CHAT_HTML,doc)
+        chat_without_brand = re.sub(r'<img class="quant-brand-robot"[^>]*>', "", doc)
+        self.assertIn('<div id="quantCopilot" hidden>'+GB_POPUP_PREVIEW_HTML+BUILDER_CHAT_HTML,chat_without_brand)
         for key in ("gbPopupAlert","gbAlertSee","gbAlertChat","gbAlertIgnore","quantPopupEvidence"):
             self.assertEqual(doc.count(f'id="{key}"'),1,key)
         self.assertIn("quantPopup.viewport(quantInstrumentChart?.replaySource?null:bits)",doc)
