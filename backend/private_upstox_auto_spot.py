@@ -59,10 +59,10 @@ def _read_market(reader,code,day,reviewed_at):
     if any(type(x) is not int for x in rows) or len(rows)!=len(set(rows)):
         return "shared_ambiguous",None
     actual=set(rows)
-    if actual==expected:
+    if actual==expected or (expected<=actual):
+        # Extra closing-auction minutes remain stored; the reviewed continuous
+        # session is complete and automatic reads project only that session.
         return "shared_complete",evidence
-    if actual-expected:
-        return "shared_out_of_session",evidence
     return ("partial" if actual else "missing"),evidence
 
 

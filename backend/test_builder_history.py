@@ -410,6 +410,28 @@ class ReviewedOptionSessionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"unsupported non-nominal session"):
                 h._spot_rows(self.c,scope,self.day-timedelta(days=1),self.day,reviewed_days={self.day})
 
+    def test_automatic_spot_projects_regular_session_and_counts_closing_auction_minutes(self):
+        from datetime import timedelta
+        from unittest.mock import Mock,patch
+        scope=dict(self.scope,spot_source=h.UPSTOX_SOURCE)
+        day_number=(self.day-EPOCH).days
+        good={"minute":day_number*1440+555}
+        main=Mock();main.mappings.return_value.all.return_value=[good]
+        extra=Mock();extra.mappings.return_value.all.return_value=[dict(day_number=day_number,n=10)]
+        excluded={}
+        with patch.object(h,"q",side_effect=[main,extra]) as query:
+            actual=h._spot_rows(self.c,scope,self.day-timedelta(days=1),self.day,
+                                reviewed_days={self.day},excluded=excluded)
+        self.assertEqual(actual,[good])
+        self.assertEqual(excluded,{self.day.isoformat():10})
+        self.assertIn("minute%1440>=555 AND minute%1440<930",query.call_args_list[0].args[1])
+        self.assertIn("NOT (minute%1440>=555",query.call_args_list[1].args[1])
+        # The raw/manual read has no reviewed days and still refuses non-nominal minutes.
+        bad=Mock();bad.mappings.return_value.all.return_value=[dict(good,minute=day_number*1440+940)]
+        with patch.object(h,"q",return_value=bad):
+            with self.assertRaisesRegex(ValueError,"unsupported non-nominal session"):
+                h._spot_rows(self.c,scope,self.day-timedelta(days=1),self.day)
+
     def test_explicit_raw_archive_read_remains_strict(self):
         from unittest.mock import patch
         with patch.object(h,"q",side_effect=self.response),patch.object(h,"series_row",lambda x:x), \

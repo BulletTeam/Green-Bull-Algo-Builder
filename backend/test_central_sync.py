@@ -24,6 +24,13 @@ class Tests(unittest.TestCase):
         self.assertLess(names.index('manifest'), names.index('dhan'))
         self.assertLess(names.index('upstox_spot'), names.index('upstox_options'))
         self.assertLess(names.index('audit'), names.index('queue'))
+    def test_upstox_backfill_reruns_every_fifteen_minutes_only_with_archive(self):
+        (self.home/'upstox_token.txt').touch()
+        slow={j[0]:j[2] for j in self.plan()}
+        self.assertEqual([slow[k] for k in ('upstox_spot','upstox_futures','upstox_options')],[86400]*3)
+        (self.home/'.pg_archive_sync.enabled').touch()
+        fast={j[0]:j[2] for j in self.plan()}
+        self.assertEqual([fast[k] for k in ('upstox_spot','upstox_futures','upstox_options')],[900]*3)
     def test_private_token(self):
         p=self.home/'dhan_access_token.txt'; p.write_text('fake'); p.chmod(0o644)
         self.assertNotIn('DHAN_ACCESS_TOKEN',m.environment(self.home,{}))

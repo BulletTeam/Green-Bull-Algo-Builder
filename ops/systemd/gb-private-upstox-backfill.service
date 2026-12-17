@@ -1,0 +1,25 @@
+[Unit]
+Description=Green Bull owner-private Upstox expired-option catch-up (resumable, bounded)
+Wants=network-online.target
+After=network-online.target gb-vps-stage-pg.service
+
+[Service]
+# Same owner-private account, vault, guards and lock as the 15-minute gap check;
+# only the per-run bounds differ. The cursor in the state directory resumes
+# each run; the options.lock fences it against the gap-check timer.
+Type=oneshot
+User=ubuntu
+Group=ubuntu
+EnvironmentFile=/etc/green-bull/private-upstox-auto.conf
+Environment=PYTHONDONTWRITEBYTECODE=1
+StateDirectory=gb-upstox-auto
+StateDirectoryMode=0700
+WorkingDirectory=/srv/green-bull/current/backend
+ExecStart=/srv/green-bull/current/venv/bin/python /srv/green-bull/current/backend/private_upstox_auto_options.py --owner ${GB_UPSTOX_OWNER} --directory ${GB_RUNTIME_VAULT} --pg-data-directory ${GB_POSTGRES_DIRECTORY} --state-directory /var/lib/gb-upstox-auto/options --scheduler-home ${GB_MARKET_SCHEDULER_HOME} --lookback 800 --limit 4000 --budget 1500 --backfill
+TimeoutStartSec=1700s
+KillMode=control-group
+Restart=no
+Nice=10
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
