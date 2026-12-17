@@ -197,125 +197,6 @@ main :is(section.card,article.card,details.card,div.card),
 
 """
 
-# Original decorative geometry only: no prices, account fields, or provider art.
-_PAGE_SCENES = {
-    "home": """
-        <path d="M300 246l49-40 35 20 63-62 38 13 68-64" stroke="#3ad39c"/>
-        <path d="M290 315V285h30v30m28 0v-49h30v49m28 0v-33h30v33m28 0v-76h30v76m28 0v-93h30v93" fill="#2b72b5" fill-opacity=".3"/>
-        <path d="M80 100h56m-56 20h105m-105 20h75" stroke="#53b1ef"/>
-    """,
-    "scan": """
-        <circle cx="475" cy="219" r="112"/><circle cx="475" cy="219" r="82"/><circle cx="475" cy="219" r="49"/>
-        <path d="M350 219h250M475 94v250M475 219l92-62" stroke-dasharray="4 9"/>
-        <path d="M475 219l98-55-22 104Z" fill="#31bca6" fill-opacity=".26"/>
-        <circle cx="543" cy="174" r="5" fill="#42d7a1"/><circle cx="418" cy="262" r="5" fill="#efcb70"/>
-    """,
-    "mchart": """
-        <path d="M174 272h430M188 150v185M319 150v185M456 150v185M592 150v185" stroke-dasharray="6 8"/>
-        <path d="M181 274l69-7 57-49 60 34 61-74 52 7 50-52 69 23" stroke="#45d7a0"/>
-        <path d="M182 305l69-12 57-21 61 1 62-28 49-15 51-26 69-13" stroke="#edc46a"/>
-        <path d="M462 124v215m-12-109h24" stroke="#a1d9fd"/>
-    """,
-    "intel": """
-        <path d="M272 157c30-54 72-73 124-64 60-34 127-19 166 18 62 12 94 62 88 125-32 22-89 32-122 58-54 36-106 12-146-16-60 15-113-37-110-121Z" stroke-dasharray="2 6"/>
-        <path d="M307 223Q428 88 601 226M340 255Q469 139 554 262M375 133Q487 228 621 171" stroke="#4bb3f0"/>
-        <circle cx="307" cy="223" r="5" fill="#38dd9f"/><circle cx="554" cy="262" r="5" fill="#38dd9f"/><circle cx="621" cy="171" r="5" fill="#38dd9f"/>
-    """,
-    "fund": """
-        <path d="M315 320V210h48v110h-48Zm62 0V168h48v152h-48Zm62 0V189h48v131h-48Zm62 0V136h48v184h-48Z" fill="#2a84be" fill-opacity=".25"/>
-        <path d="M290 320h285m-276-44h268m-268-44h268m-268-44h268" stroke-dasharray="4 8"/>
-        <path d="M336 199l65-53 65 31 64-70" stroke="#36d099"/>
-    """,
-    "quant-labs": """
-        <path d="M289 249l69-82 90 62 84-91m-174 29 90 62 65 81m-224-61 224 61 79-83m-60-89 60 89" stroke="#5697da"/>
-        <circle cx="289" cy="249" r="12"/><circle cx="358" cy="167" r="19" fill="#358dec" fill-opacity=".32"/>
-        <circle cx="448" cy="229" r="24"/><circle cx="532" cy="138" r="14"/><circle cx="513" cy="310" r="12"/><circle cx="592" cy="227" r="16" fill="#36cba5" fill-opacity=".34"/>
-    """,
-    "quant-analysis": """
-        <path d="M305 292l99-153 143 54 52 117-191 36Z" stroke="#3bd39b"/>
-        <path d="M340 281l72-110 103 43 38 85-141 23Z"/><path d="M376 276l47-71 66 25 25 59-90 14Z"/>
-        <path d="M435 257 404 139m31 118 112-64m-112 64 164 53m-164-53-27 89m27-89-130 35" stroke-dasharray="3 7"/>
-    """,
-    "sai": """
-        <path d="M421 206h70v70h-70Zm-14-14h98v98h-98Z"/>
-        <path d="M437 192v-44h-56l-43-40m137 84v-63h62l32-36m-64 126h56l55 34m-211-27h-64l-46 33m142 31v67h-71m109-67v51h69l32 30" stroke="#39cfa1"/>
-        <circle cx="456" cy="241" r="18" fill="#4089c5" fill-opacity=".35"/>
-    """,
-    "quant-builder": """
-        <rect x="287" y="142" width="102" height="48" rx="7"/><rect x="443" y="223" width="102" height="48" rx="7"/>
-        <rect x="287" y="302" width="102" height="48" rx="7"/><rect x="568" y="142" width="75" height="48" rx="7"/>
-        <path d="M389 167h44l27 56m85 24h60v-57m-162 57h-83l-22 55m51 25h102l40-56" stroke="#3bcda2"/>
-        <circle cx="433" cy="167" r="6" fill="#e5bd5c"/><circle cx="605" cy="247" r="6" fill="#e5bd5c"/>
-    """,
-    "res": """
-        <path d="M259 300h365M270 155v181m-11-92h365m-365-52h365" stroke-dasharray="4 9"/>
-        <path d="M270 271l42-14 42 8 41-60 44-18 38 19 44-53 42 16 56-60" stroke="#38df9d" stroke-width="2.5"/>
-        <path d="M270 301h42l42 30 41-30h44l38 25 44-25 42 19 56-19" stroke="#f67e8e"/>
-    """,
-    "quant-compare": """
-        <path d="M254 315h377M274 133v210m-20-108h377" stroke-dasharray="4 9"/>
-        <path d="M266 308l46-22 45 10 48-51 42-16 47-40 43 10 41-42 47-42" stroke="#3bd999" stroke-width="2.5"/>
-        <path d="M266 313l46-30 45 26 48-12 42-74 47 12 43-41 41 13 47-15" stroke="#6aceff" stroke-width="2.5"/>
-        <path d="M266 319l46-38 45 16 48-22 42 9 47-17 43 3 41-24 47 12" stroke="#ecc462"/>
-    """,
-    "paper": """
-        <path d="M262 245h349" stroke-dasharray="6 9"/>
-        <circle cx="321" cy="245" r="18" fill="#35ca9c" fill-opacity=".28"/><circle cx="439" cy="245" r="22"/>
-        <circle cx="557" cy="245" r="18" fill="#ff7481" fill-opacity=".25"/>
-        <path d="M321 227v-54h107m129 90v58h-96m-38-148 10 0-7-8m42 154-12 2 7 7" stroke="#63bae6"/>
-    """,
-    "pf": """
-        <circle cx="458" cy="221" r="103" stroke="#2466ac" stroke-width="21"/>
-        <path d="M458 118a103 103 0 0 1 95 143" stroke="#40d79e" stroke-width="21"/>
-        <path d="M528 296a103 103 0 0 1-142-3" stroke="#edc86e" stroke-width="21"/>
-        <path d="M458 144v-47h78m21 164h82m-253 33h-83" stroke-dasharray="4 6"/>
-    """,
-    "pfa": """
-        <path d="M264 277C341 309 351 195 423 215S522 182 623 143L623 316C517 285 478 289 423 267S334 342 264 311Z" fill="#438de5" fill-opacity=".23"/>
-        <path d="M264 295C341 328 351 214 423 241S526 232 623 225" stroke="#40d3a0"/>
-        <path d="M264 301C341 337 351 245 423 259S528 275 623 281" stroke="#ecc469" stroke-dasharray="6 7"/>
-    """,
-    "alerts": """
-        <path d="M250 268h73l32-39 23 67 31-129 36 130 24-45 30 16h120" stroke="#53c6f4" stroke-width="2.5"/>
-        <path d="M272 313h330m-218-156v163" stroke-dasharray="5 7"/>
-        <circle cx="409" cy="167" r="21" stroke="#f7cc61"/><circle cx="409" cy="167" r="5" fill="#f7cc61"/>
-    """,
-    "data": """
-        <ellipse cx="342" cy="178" rx="66" ry="24"/><path d="M276 178v108c0 34 132 34 132 0V178m-132 39c0 34 132 34 132 0m-132 38c0 34 132 34 132 0"/>
-        <path d="M410 233h65v-55h93m-92 56v62h92" stroke="#43d09c" stroke-dasharray="4 7"/>
-        <rect x="567" y="152" width="42" height="51" rx="6"/><rect x="567" y="274" width="42" height="44" rx="6"/>
-    """,
-    "profile": """
-        <rect x="320" y="139" width="248" height="156" rx="11"/>
-        <circle cx="389" cy="192" r="21"/><path d="M351 258c0-45 76-45 76 0m34-72h65m-65 25h80m-80 25h57" stroke="#45cda2"/>
-        <path d="M327 310h242m-206 13h173" stroke-dasharray="4 7"/>
-    """,
-    "settings": """
-        <path d="M286 170h309m-309 64h309m-309 67h309" stroke="#559ce2"/>
-        <circle cx="353" cy="170" r="12" fill="#469fd5"/><circle cx="515" cy="234" r="12" fill="#44ca9f"/><circle cx="416" cy="301" r="12" fill="#eac66b"/>
-        <path d="M353 147v-28h-45m207 139v24h54m-153 42v23h-76" stroke-dasharray="4 7"/>
-    """,
-    "stock": """
-        <path d="M273 218l72 10 63-51 55 33 45-70 106 36" stroke="#3fd29b" stroke-width="2.3"/>
-        <circle cx="507" cy="140" r="29"/><path d="M529 162l39 40M508 110v-31m0 99v31m-30-69h-30m90 0h29" stroke-dasharray="3 6"/>
-        <path d="M276 318h37l26-29h53l31-42h41" stroke="#5ab5ef"/>
-    """,
-}
-
-
-def _page_backdrop_rules():
-    from urllib.parse import quote
-
-    for page, shapes in _PAGE_SCENES.items():
-        drawing = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 700 460"><g fill="none" stroke="#5297d1" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.6">'+shapes+'</g></svg>'
-        image = f'url("data:image/svg+xml,{quote(drawing)}")'
-        yield f':root[data-quant-page="{page}"]{{--qt-page-decoration:{image}}}'
-        yield f':root[data-quant-page="{page}"] body.quant-signed-in main::before{{background-image:{image}}}'
-
-
-QUANT_BACKDROP_PAGES = frozenset(_PAGE_SCENES) | {"pre"}
-CSS += "\n" + "\n".join(_page_backdrop_rules())
-
 _FONT_ROLES = {
     "display": ("GB Display", "space-grotesk", "300 700"),
     "identity": ("GB Identity", "manrope", "200 800"),
@@ -683,75 +564,35 @@ body.quant-signed-in #quantBuilderBacktest {display:inline-flex;gap:.32rem;align
 """
 
 
-def _full_hd_art():
-    """Decorative vector illustration, not a market chart or live data."""
-    from urllib.parse import quote
+def _studio_photo():
+    """Load the single compressed decorative background; no provider, chart or live data."""
+    from base64 import b64encode
+    from pathlib import Path
 
-    sky = """
-<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">
-  <defs>
-    <linearGradient id="base" x2=".84" y2="1">
-      <stop stop-color="#0a1c31"/><stop offset=".57" stop-color="#030709"/><stop offset="1" stop-color="#071810"/>
-    </linearGradient>
-    <radialGradient id="blue">
-      <stop stop-color="#1d67af" stop-opacity=".67"/><stop offset="1" stop-color="#0b2f54" stop-opacity="0"/>
-    </radialGradient>
-    <radialGradient id="green">
-      <stop stop-color="#1d7358" stop-opacity=".4"/><stop offset="1" stop-color="#073526" stop-opacity="0"/>
-    </radialGradient>
-    <linearGradient id="route">
-      <stop stop-color="#4089ff" stop-opacity=".09"/><stop offset=".59" stop-color="#67befd" stop-opacity=".54"/>
-      <stop offset="1" stop-color="#4ee3c5" stop-opacity=".34"/>
-    </linearGradient>
-  </defs>
-  <path d="M0 0h1920v1080H0z" fill="url(#base)"/>
-  <ellipse cx="1530" cy="225" rx="932" ry="498" fill="url(#blue)"/>
-  <ellipse cx="350" cy="942" rx="687" ry="381" fill="url(#green)"/>
-  <g fill="none" stroke="url(#route)" stroke-linecap="round">
-    <path d="M0 840c155-34 235-146 399-139s255 108 425 67 225-210 414-231 287 32 444-58 173-118 238-137" stroke-width="2"/>
-    <path d="M0 937c141-42 252-106 417-103s235 49 392 22 285-172 446-180 230 46 372-19 188-136 293-145" stroke-width="1.3"/>
-    <path d="M65 935h136l126-122h156m850-322h144l83-87h146l111-99h103" stroke-width="1.5" stroke-dasharray="5 8"/>
-  </g>
-  <g fill="none" stroke="#87bdff" opacity=".35">
-    <circle cx="1242" cy="284" r="70"/><circle cx="1242" cy="284" r="110" stroke-dasharray="2 9"/>
-    <path d="M1242 152v24m0 216v24m-132-132h25m215 0h24"/>
-  </g>
-  <g fill="#7ebdff" opacity=".62"><circle cx="327" cy="813" r="3"/><circle cx="1560" cy="404" r="4"/><circle cx="1817" cy="305" r="3"/></g>
-  <g fill="#ffc371" opacity=".65"><circle cx="399" cy="701" r="3.5"/><circle cx="1242" cy="284" r="3.5"/></g>
-"""
-    # A sparse ascending candlestick motif at the edge, deliberately unlabelled.
-    bars = (
-        (1040, 832, 32, True), (1097, 805, 46, True), (1154, 829, 40, False),
-        (1211, 779, 50, True), (1268, 734, 40, True), (1325, 749, 36, False),
-        (1382, 694, 53, True), (1439, 661, 48, True), (1496, 688, 37, False),
-        (1553, 633, 47, True), (1610, 610, 35, True), (1667, 627, 33, False),
-        (1724, 564, 49, True), (1781, 520, 38, True), (1838, 485, 49, True),
-    )
-    candles = ''.join(
-        f'<g fill="{swatch}" stroke="{swatch}"><path d="M{x} {y-15}v{h+29}" stroke-width="2"/>'
-        f'<rect x="{x-8}" y="{y}" width="16" height="{h}" rx="2"/></g>'
-        for x, y, h, up in bars for swatch in ("#25896f" if up else "#b25562",)
-    )
-    return 'url("data:image/svg+xml,' + quote(sky + '<g opacity=".51">' + candles + '</g></svg>') + '")'
+    photo = Path(__file__).with_name("terminal_studio.webp").read_bytes()
+    return 'url("data:image/webp;base64,' + b64encode(photo).decode("ascii") + '")'
 
 
-CSS += ':root{--qt-full-hd-art:' + _full_hd_art() + '}' + r"""
-/* Fixed viewport plane: scrolling does not change these image coordinates. */
-:root[data-quant-page] body.quant-signed-in {
- background-color:var(--qt-clay);background-image:none
-}
+CSS += ':root{--qt-studio-photo:' + _studio_photo() + '}' + r"""
+/* The art is a stable, noninteractive viewport layer, not part of the scroll tree. */
+:root[data-quant-page] body.quant-signed-in {background-color:var(--qt-clay);background-image:none}
 :root[data-quant-page] body.quant-signed-in main::before {
- position:fixed;inset:0;width:auto;height:auto;z-index:0;pointer-events:none;
- background-image:var(--qt-page-decoration,none),var(--qt-full-hd-art);
- background-repeat:no-repeat,no-repeat;
- background-position:right max(2rem,9vw) top max(8rem,24vh),center center;
- background-size:min(62vw,1080px) auto,cover;
- opacity:calc(48% + var(--qt-pattern-mix));
+ position:fixed;inset:0 0 auto;width:auto;height:100vh;height:100lvh;z-index:0;pointer-events:none;
+ transform:translateZ(0);
+ background-image:linear-gradient(105deg,#030609e6 0%,#030609ab 50%,#0306094d 100%),var(--qt-studio-photo);
+ background-repeat:no-repeat,no-repeat;background-position:center,center;
+ background-size:cover,cover;opacity:1;
+}
+:root:is([data-quant-page=quant-builder],[data-quant-page=pre]) body.quant-signed-in main::before {
+ background-position:center,right 32% center
+}
+:root:is([data-quant-page=res],[data-quant-page=quant-analysis]) body.quant-signed-in main::before {
+ background-position:center,right 12% center
 }
 @media(max-width:700px) {
  :root[data-quant-page] body.quant-signed-in main::before {
-  background-position:left 44% top 26vh,right 28% center;
-  background-size:134vw auto,cover
+  background-image:linear-gradient(90deg,#030609e6,#03060972),var(--qt-studio-photo);
+  background-position:center,72% center
  }
 }
 @media(forced-colors:active),print {

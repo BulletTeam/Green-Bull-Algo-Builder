@@ -10,15 +10,18 @@ from gb_backend.web.desk.research import INSTRUMENT_ANALYSIS_HTML, SCAN_HTML, SC
 
 
 class QuantLabHomeShellTests(unittest.TestCase):
-    def test_signed_in_wallpaper_is_fixed_and_cannot_capture_controls(self):
-        from gb_backend.web.desk.quant_terminal_theme import _full_hd_art
-        from urllib.parse import unquote
+    def test_studio_wallpaper_stays_fixed_and_page_does_not_animate_controls(self):
+        from gb_backend.web.desk.quant_terminal_theme import _studio_photo
         doc, _ = quant_lab_preview_document()
-        self.assertIn('viewBox="0 0 1920 1080"', unquote(_full_hd_art()))
-        self.assertIn("position:fixed;inset:0;width:auto;height:auto;z-index:0;pointer-events:none", doc)
-        self.assertIn("background-image:var(--qt-page-decoration,none),var(--qt-full-hd-art)", doc)
-        for page in ("quant-builder", "res", "scan", "pf"):
-            self.assertIn(f':root[data-quant-page="{page}"]{{--qt-page-decoration:url(', doc)
+        uri = _studio_photo()
+        payload = base64.b64decode(uri.removeprefix('url("data:image/webp;base64,').removesuffix('")'))
+        self.assertEqual(payload[:4], b"RIFF")
+        self.assertEqual(payload[8:12], b"WEBP")
+        self.assertLess(len(payload), 240_000)
+        self.assertIn("position:fixed;inset:0 0 auto;width:auto;height:100vh;height:100lvh;z-index:0;pointer-events:none", doc)
+        self.assertIn("body.quant-signed-in main>section[id^=\"t-\"]:not([hidden]) {animation:none;transform:none}", doc)
+        self.assertIn("backdrop-filter:none;-webkit-backdrop-filter:none;background:var(--qt-surface)", doc)
+        self.assertIn("if(px===headerPx)return", doc)
         self.assertEqual(doc.count('id="quantBuilderBacktest"'), 1)
 
     def test_quant_workbench_uses_layered_surfaces_and_separate_action_colours(self):
@@ -48,7 +51,7 @@ class QuantLabHomeShellTests(unittest.TestCase):
         doc, policy = quant_lab_preview_document()
         self.assertIn("font-src data:", policy)
         self.assertIn("background:var(--qt-card-glass);border-color:var(--qt-green-edge)", doc)
-        self.assertIn(':root[data-quant-page="quant-builder"] body.quant-signed-in main::before', doc)
+        self.assertIn(':root:is([data-quant-page=quant-builder],[data-quant-page=pre]) body.quant-signed-in main::before', doc)
         self.assertIn("document.documentElement.dataset.quantPage=page", doc)
         self.assertIn('id="quantTheme"', doc)
         self.assertEqual(doc.count('id="quantBuilderBacktest"'), 1)

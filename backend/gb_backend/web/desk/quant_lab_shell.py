@@ -1511,9 +1511,18 @@ const quantNavigation=(()=>{
  document.addEventListener('pointerdown',event=>{
   if(expanded()&&!desktop.matches&&!side.contains(event.target)&&!menu.contains(event.target))showNames(false);
  });
- if(typeof ResizeObserver==='function')new ResizeObserver(([entry])=>
-  document.documentElement.style.setProperty('--gb-header-height',entry.target.offsetHeight+'px')
- ).observe($('header.top'));
+ const topHeader=$('header.top');
+ let headerPx=-1,headerFrame=0;
+ function syncHeader(){
+  headerFrame=0;
+  const px=topHeader.offsetHeight;
+  if(px===headerPx)return;
+  headerPx=px;document.documentElement.style.setProperty('--gb-header-height',px+'px');
+ }
+ syncHeader();
+ if(typeof ResizeObserver==='function')new ResizeObserver(()=>{
+  if(!headerFrame)headerFrame=requestAnimationFrame(syncHeader);
+ }).observe(topHeader);
  function go(page){
   if(!enabled||!Object.hasOwn(quantPages,page)||(page==='stock'&&!quantSelectedInstrument))return;
   if(!desktop.matches)showNames(false);
@@ -2521,6 +2530,17 @@ header.top #menubtn:not([hidden]) {
 }
 header.top #menubtn[aria-expanded=true] {background:var(--qt-active);border-color:var(--qt-active-border)}
 #t-quant-builder .quant-builder-runbar {inset-inline-start:calc(var(--gb-rail-width) + 14px)}
+/* Never transform an ancestor of fixed controls during page entry. */
+html:has(body.quant-signed-in) {scroll-behavior:auto;overscroll-behavior:none;overflow-x:clip}
+body.quant-signed-in main>section[id^="t-"]:not([hidden]) {animation:none;transform:none}
+body.quant-signed-in header.top {
+ backdrop-filter:none;-webkit-backdrop-filter:none;background:var(--qt-surface)
+}
+@media (pointer:coarse) {
+ body.quant-signed-in :is(main,header.top,#side) .btn:active {transform:none}
+ body.quant-signed-in main :is(.card,.st,.kpi,.icard) {transition:none}
+}
+
 #quantCopilot #gbLauncher {bottom:max(10px,env(safe-area-inset-bottom))}
 #quantCopilot #gbPopupAlert {bottom:calc(max(10px,env(safe-area-inset-bottom)) + 52px)}
 #quantCopilot #gbPanel {bottom:max(10px,env(safe-area-inset-bottom));max-height:calc(100dvh - 24px)}
