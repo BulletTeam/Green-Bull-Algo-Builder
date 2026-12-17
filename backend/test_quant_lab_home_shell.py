@@ -10,13 +10,26 @@ from gb_backend.web.desk.research import INSTRUMENT_ANALYSIS_HTML, SCAN_HTML, SC
 
 
 class QuantLabHomeShellTests(unittest.TestCase):
+    def test_work_modes_keep_search_and_navigation_available(self):
+        doc, _ = quant_lab_preview_document()
+        self.assertIn('<select id="quantWorkMode" aria-describedby="quantWorkModeHint">',doc)
+        self.assertIn('<option value="space">More Space</option><option value="quick">Quick Work</option>',doc)
+        self.assertIn('root.dataset.workMode=value.workMode',doc)
+        self.assertIn(':root[data-work-mode=space] header.top.quant-command-header #gbQuickBar {display:none!important}',doc)
+        self.assertIn('id="quantCommandToggle"',doc)
+        self.assertIn('id="quantCommandJumpList"',doc)
+        self.assertIn('slot.hidden=!enabled||(inSpace()&&!commandOpen())',doc)
+        self.assertIn('quantSearch.closeCommand(true);go(target)',doc)
+        self.assertEqual(doc.count('id="gs"'),1)
+        self.assertEqual(doc.count('id="quantBuilderBacktest"'),1)
+
     def test_command_header_keeps_profile_at_edge_and_search_keyboard_accessible(self):
         doc, _ = quant_lab_preview_document()
         self.assertIn('grid-template-areas:"menu brand search profile" "shortcuts shortcuts shortcuts shortcuts"',doc)
         self.assertIn('grid-template-areas:"menu brand profile" "search search search" "shortcuts shortcuts shortcuts"',doc)
         self.assertIn('grid-area:profile;justify-self:end',doc)
         self.assertIn("global.setAttribute('aria-keyshortcuts','/')",doc)
-        self.assertIn("event.preventDefault();global.focus({preventScroll:true})",doc)
+        self.assertIn("event.preventDefault();openSearch()",doc)
         self.assertIn("icon(quantPages[target][2]),h('span',{class:'quant-quick-label'},name)",doc)
         self.assertEqual(doc.count('id="quantHeaderProfile"'),1)
 
@@ -98,7 +111,7 @@ class QuantLabHomeShellTests(unittest.TestCase):
         appearance = doc.split("const quantAppearance=", 1)[1].split("const quantNavigation=", 1)[0]
         fixture = r"""
 const assert = require('node:assert/strict');
-const values = {theme:'cyan',lang:'bn',density:'compact',colourIntensity:75,existing:'keep'};
+const values = {theme:'cyan',lang:'bn',density:'compact',colourIntensity:75,existing:'keep',workMode:'space'};
 const nodes = new Map(), radios = ['amber','emerald','cyan'].map(value=>({value}));
 const vars = new Map(), events = [];
 const document = {
@@ -111,11 +124,13 @@ const $=id=>{if(!nodes.has(id))nodes.set(id,{options:[{},{}],querySelectorAll:()
         check = r"""
 assert.equal(document.documentElement.dataset.theme,'cyan');
 assert.equal(document.documentElement.dataset.density,'compact');
+assert.equal(document.documentElement.dataset.workMode,'space');
 assert.equal(quantAppearance.lang(),'bn');
 assert.equal($('#quantColourValue').value,'75%');
 $('#quantTheme').onchange({target:{checked:true,value:'emerald'}});
 assert.equal(values.theme,'emerald');
 assert.equal(values.existing,'keep');
+assert.equal(values.workMode,'space');
 $('#quantColourDensity').value='20';
 $('#quantColourDensity').onchange();
 assert.equal(values.colourIntensity,20);
@@ -124,6 +139,7 @@ assert.deepEqual(events,['gb-appearance-changed','gb-appearance-changed']);
 $('#quantAppearanceReset').onclick();
 assert.equal(values.theme,'amber');
 assert.equal(quantAppearance.lang(),'en');
+assert.equal(document.documentElement.dataset.workMode,'quick');
 """
         subprocess.run(["node", "-"], input=fixture+"\nconst quantAppearance="+appearance+check,
                        text=True, check=True, capture_output=True)

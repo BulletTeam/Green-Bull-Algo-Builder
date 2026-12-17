@@ -561,6 +561,13 @@ SETTINGS_HTML = """
    <option value="cozy">Comfortable</option><option value="compact">Compact</option>
   </select></label>
  </div>
+ <div class="quant-work-mode-settings">
+  <label for="quantWorkMode" id="quantWorkModeLabel">Work mode</label>
+  <select id="quantWorkMode" aria-describedby="quantWorkModeHint">
+   <option value="space">More Space</option><option value="quick">Quick Work</option>
+  </select>
+  <p id="quantWorkModeHint">Choose a one-line header or keep search and shortcuts visible across the app.</p>
+ </div>
  <p id="quantAppearanceHint">Saved in this browser. Some app pages are not fully translated.</p>
  <button class="btn" id="quantAppearanceReset" type="button">Reset appearance</button>
  <p id="quantAppearanceStatus" role="status"></p>
@@ -1412,10 +1419,11 @@ const quantResearch=(()=>{
  };
 })();
 const quantAppearance=(()=>{
- const key='gb_ui_prefs', defaults={theme:'amber',lang:'en',density:'cozy',colourIntensity:50};
- const choices={theme:['amber','emerald','cyan'],lang:['en','bn','hi'],density:['cozy','compact']};
+ const key='gb_ui_prefs', defaults={theme:'amber',lang:'en',density:'cozy',workMode:'quick',colourIntensity:50};
+ const choices={theme:['amber','emerald','cyan'],lang:['en','bn','hi'],density:['cozy','compact'],workMode:['space','quick']};
  const root=document.documentElement;
- const fields={lang:$('#quantLanguage'),density:$('#quantDensity')};
+ const fields={lang:$('#quantLanguage'),density:$('#quantDensity'),workMode:$('#quantWorkMode')};
+ const workLabels={en:['Work mode','Choose a one-line header or keep search and shortcuts visible across the app.'],bn:['কাজের মোড','এক লাইনের হেডার রাখো, অথবা সব পেজে সার্চ ও শর্টকাট সামনে রাখো।'],hi:['कार्य मोड','एक पंक्ति का हेडर चुनें या पूरे ऐप में खोज और शॉर्टकट खुले रखें।']};
  const theme=$('#quantTheme'),amount=$('#quantColourDensity'),amountOutput=$('#quantColourValue');
  const pastelLabels={
   en:['One palette at a time','Warm graphite','Forest graphite','Cool graphite','Colour intensity','Changes highlight, selected surfaces and background only. Profit and loss colours stay the same.'],
@@ -1442,7 +1450,7 @@ const quantAppearance=(()=>{
  }
  let value=clean(stored());
  function apply(){
-  root.dataset.theme=value.theme;root.dataset.density=value.density;root.lang=value.lang;
+  root.dataset.theme=value.theme;root.dataset.density=value.density;root.dataset.workMode=value.workMode;root.lang=value.lang;
   for(const k of Object.keys(fields))fields[k].value=value[k];
   for(const radio of theme.querySelectorAll('input'))radio.checked=radio.value===value.theme;
   amount.value=String(value.colourIntensity);paint(value.colourIntensity);
@@ -1452,6 +1460,7 @@ const quantAppearance=(()=>{
   ['quantSettingsHeading','quantAppearanceTitle','quantLanguageLabel','quantDensityLabel'].forEach((id,i)=>$('#'+id).textContent=t[[0,1,3,4][i]]);
   fields.density.options[0].textContent=t[5];fields.density.options[1].textContent=t[6];
   $('#quantAppearanceHint').textContent=t[7];$('#quantAppearanceReset').textContent=t[8];
+  const work=workLabels[value.lang];$('#quantWorkModeLabel').textContent=work[0];$('#quantWorkModeHint').textContent=work[1];
  }
  function save(next){
   value=clean(next);apply();let index=9;
@@ -1465,7 +1474,7 @@ const quantAppearance=(()=>{
  amount.onchange=()=>save({...value,colourIntensity:Number(amount.value)});
  $('#quantAppearanceReset').onclick=()=>save(defaults);
  apply();
- return {label:(page,fallback)=>pages[value.lang]?.[page]??fallback,lang:()=>value.lang};
+ return {label:(page,fallback)=>pages[value.lang]?.[page]??fallback,lang:()=>value.lang,workMode:()=>value.workMode};
 })();
 const quantNavigation=(()=>{
  const quick={
@@ -1579,7 +1588,9 @@ const quantNavigation=(()=>{
   const selected=quantSelectedInstrument;
   const signature=page+':'+quantAppearance.lang()+':'+(selected?selected.exchange+':'+selected.symbol:'');
   if(active===signature)return;
-  active=signature;$('#gbQuickContext').textContent=page==='stock'&&selected?selected.symbol:quantAppearance.label(page,quantPages[page][1]);
+  active=signature;
+  const context=page==='stock'&&selected?selected.symbol:quantAppearance.label(page,quantPages[page][1]);
+  for(const id of ['gbQuickContext','quantFocusContext','quantFocusMobileContext'])$('#'+id).textContent=context;
   const destinations=new Set(quick[page].filter(target=>target!=='stock'||selected));
   for(const target of ['scan','quant-labs','sai','home','data'])
    if(destinations.size<quick[page].length&&target!==page)destinations.add(target);
@@ -1590,6 +1601,14 @@ const quantNavigation=(()=>{
    return button;
   }));
   tabs.scrollLeft=0;
+  const jump=$('#quantCommandJumpList');
+  $('#quantCommandJumpLabel').textContent=({en:'Jump to',bn:'পেজে যাও',hi:'पृष्ठ पर जाएँ'})[quantAppearance.lang()];
+  jump.replaceChildren(...[...destinations].map(target=>{
+   const name=target==='stock'?selected.symbol:quantAppearance.label(target,quantPages[target][1]);
+   const button=h('button',{type:'button','data-command-page':target},icon(quantPages[target][2]),h('span',{},name));
+   button.onclick=()=>{if(button.isConnected&&active===signature){quantSearch.closeCommand(true);go(target);}};
+   return button;
+  }));
  }
  function enable(value){
   enabled=value;
@@ -2171,7 +2190,7 @@ function quantValidInstrument(item){
    ['NSE','BSE'].includes(item.exchange)&&quantSymbolPattern.test(item.symbol));
 }
 const quantSearch=(()=>{
- const bindings=[],global=$('#gs'),slot=$('.gsearch');
+ const bindings=[],global=$('#gs'),slot=$('.gsearch'),command=$('#quantCommandToggle'),close=$('#quantCommandClose');
  const prefixes=/^[A-Z0-9][A-Z0-9&._ -]{1,39}$/;
  let enabled=false;
  function wire(input,exchanges,choose,{multi=false,global=false}={}){
@@ -2290,17 +2309,46 @@ const quantSearch=(()=>{
   market?.addEventListener('change',()=>refresh?.());
  }
  slot.querySelector('.gsi').innerHTML=ic('search');
+ command.querySelector('.quant-command-icon').innerHTML=ic('search');
+ close.innerHTML=ic('close');
+ const inSpace=()=>quantAppearance.workMode()==='space';
+ const commandOpen=()=>slot.hasAttribute('data-command-open');
+ function syncCommand(){
+  command.hidden=!enabled||!inSpace();
+  slot.hidden=!enabled||(inSpace()&&!commandOpen());
+  command.setAttribute('aria-expanded',String(enabled&&inSpace()&&commandOpen()));
+ }
+ function closeCommand(restore=false){
+  if(!commandOpen())return;
+  slot.removeAttribute('data-command-open');
+  bindings[0]?.reset();
+  syncCommand();
+  if(restore&&!command.hidden)command.focus({preventScroll:true});
+ }
+ function openSearch(){
+  if(!enabled||!quantSession.account()||document.hidden)return;
+  if(inSpace()){slot.setAttribute('data-command-open','');syncCommand();}
+  global.focus({preventScroll:true});
+ }
+ command.onclick=()=>commandOpen()?closeCommand(true):openSearch();
+ close.onclick=()=>closeCommand(true);
+ document.addEventListener('gb-appearance-changed',()=>{closeCommand();syncCommand();});
+ document.addEventListener('pointerdown',event=>{
+  if(commandOpen()&&!slot.contains(event.target)&&!command.contains(event.target))closeCommand();
+ });
  global.setAttribute('aria-keyshortcuts','/');
  slot.append(h('kbd',{class:'quant-search-key','aria-hidden':'true'},'/'));
  document.addEventListener('keydown',event=>{
+  if(event.key==='Escape'&&commandOpen()){event.preventDefault();closeCommand(true);return;}
   if(event.key!=='/'||event.defaultPrevented||event.isComposing||event.altKey||event.ctrlKey||event.metaKey||event.shiftKey||
      !enabled||!quantSession.account()||document.hidden||
      event.target?.closest?.('input,textarea,select,[contenteditable]:not([contenteditable=false]),[role=dialog]'))return;
-  event.preventDefault();global.focus({preventScroll:true});
+  event.preventDefault();openSearch();
  });
  return {
-  dismiss(){for(const b of bindings)b.dismiss();},
-  enable(value){enabled=value;slot.hidden=!value;if(!value)for(const b of bindings)b.reset();}
+  closeCommand,
+  dismiss(){closeCommand();for(const b of bindings)b.dismiss();},
+  enable(value){enabled=value;if(!value){closeCommand();for(const b of bindings)b.reset();}syncCommand();}
  };
 })();
 function quantInstrumentLink(item,label=item.symbol){
@@ -2738,6 +2786,76 @@ header.top.quant-command-header #gbQuickTabs .quant-nav-icon svg {width:15px;hei
 """
 
 
+WORK_MODE_CSS = r"""
+.quant-work-mode-settings {
+ display:grid;gap:.32rem;max-width:31rem;padding:.8rem 0 0;border-top:1px solid var(--qt-border);margin-top:.8rem
+}
+.quant-work-mode-settings select {min-height:44px;font-size:16px}
+#quantWorkModeHint {color:var(--qt-dim);font-size:.8rem;margin:.12rem 0}
+#quantCommandToggle[hidden],#quantFocusContext,#quantFocusMobileContext,#quantCommandClose,#quantCommandJump {display:none}
+:root[data-work-mode=space] body.quant-signed-in header.top.quant-command-header {
+ grid-template-columns:44px minmax(140px,230px) minmax(0,1fr) auto auto;
+ grid-template-areas:"menu brand context command profile";padding-block:7px;gap:8px 12px
+}
+:root[data-work-mode=space] header.top.quant-command-header #gbQuickBar {display:none!important}
+:root[data-work-mode=space] body.quant-signed-in #quantFocusContext {
+ display:block;grid-area:context;padding:0 0 0 12px;border-inline-start:1px solid var(--qt-border);
+ white-space:nowrap;min-width:0;overflow:hidden;text-overflow:ellipsis;
+ color:var(--qt-focus);font:700 .85rem var(--qt-font-display)
+}
+#quantCommandToggle:not([hidden]) {
+ grid-area:command;display:inline-flex;align-items:center;justify-content:center;gap:8px;
+ min-height:44px;min-width:44px;margin:0;border-radius:9px;padding:0 .6rem;
+ color:var(--qt-text);background:var(--qt-bg);border-color:var(--qt-border);box-shadow:none
+}
+#quantCommandToggle .quant-command-icon {display:grid;place-items:center;color:var(--qt-focus)}
+#quantCommandToggle svg,#quantCommandClose svg {width:18px;height:18px}
+#quantCommandToggle kbd {font:600 .7rem var(--qt-font-numeric);color:var(--qt-dim)}
+#quantCommandToggle[aria-expanded=true] {background:var(--qt-active);border-color:var(--qt-active-border)}
+:root[data-work-mode=space] header.top.quant-command-header #quantGlobalSearch[data-command-open]:not([hidden]) {
+ position:fixed;inset:auto;top:calc(var(--gb-header-height,58px) + 8px);inset-inline-end:10px;
+ grid-area:auto;z-index:70;width:min(480px,calc(100vw - 20px));box-sizing:border-box;padding:10px;
+ border:1px solid var(--qt-active-border);border-radius:14px;background:var(--qt-surface);box-shadow:0 12px 30px #000a;
+ max-height:calc(100dvh - var(--gb-header-height,58px) - 28px);overflow:auto;overscroll-behavior:contain
+}
+#quantGlobalSearch[data-command-open] .gsi {top:32px;left:23px}
+header.top.quant-command-header #quantGlobalSearch[data-command-open] #gs {
+ padding-inline-end:48px
+}
+#quantGlobalSearch[data-command-open] .quant-search-key {display:none}
+#quantGlobalSearch[data-command-open] #quantCommandClose {
+ display:grid;place-items:center;position:absolute;right:11px;top:11px;min-width:42px;min-height:42px;
+ background:transparent;color:var(--qt-text);border:0;border-radius:8px
+}
+#quantGlobalSearch[data-command-open] #gsr:not([hidden]) {position:static;width:100%;margin-top:5px;max-height:13rem;box-shadow:none}
+#quantGlobalSearch[data-command-open] #quantCommandJump {display:block;padding:.65rem .15rem .12rem}
+#quantCommandJumpLabel {font:700 .69rem var(--qt-font-label);letter-spacing:.1em;text-transform:uppercase;color:var(--qt-dim);padding:0 .35rem .2rem}
+#quantCommandJumpList button {
+ display:flex;align-items:center;gap:.55rem;width:100%;min-height:44px;padding:.25rem .42rem;
+ color:var(--qt-text);background:none;border:1px solid transparent;border-radius:7px;
+ text-align:start;font:600 .83rem var(--qt-font-body);overflow-wrap:anywhere
+}
+#quantCommandJumpList button .quant-nav-icon {flex:none;display:grid;place-items:center}
+#quantCommandJumpList button svg {width:17px;height:17px;color:var(--qt-focus)}
+#quantCommandJumpList button:is(:hover,:focus-visible) {background:var(--qt-active);border-color:var(--qt-active-border)}
+@media(max-width:899px) {
+ :root[data-work-mode=space] body.quant-signed-in header.top.quant-command-header {
+  grid-template-columns:44px minmax(0,1fr) 44px 44px;
+  grid-template-areas:"menu brand command profile";gap:6px;padding-inline:8px
+ }
+ :root[data-work-mode=space] header.top.quant-command-header #quantHeaderProfile:not([hidden]) {padding:0}
+ :root[data-work-mode=space] #quantHeaderProfile>span:last-child,
+ :root[data-work-mode=space] #quantCommandToggle :is(.quant-command-label,kbd),
+ :root[data-work-mode=space] body.quant-signed-in #quantFocusContext,
+ :root[data-work-mode=space] body.quant-signed-in header.top .quant-wordmark .sub1 {display:none}
+ :root[data-work-mode=space] body.quant-signed-in #quantFocusMobileContext {
+  display:block;color:var(--qt-focus);font:650 .76rem var(--qt-font-display);margin-top:2px;
+  max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis
+ }
+}
+"""
+
+
 def _hash(value):
     return "'sha256-"+base64.b64encode(sha256(value.encode("utf-8")).digest()).decode()+"'"
 
@@ -2930,7 +3048,11 @@ header.top .sub1{display:block;font-size:10px;letter-spacing:0}
         'aria-controls="side" aria-expanded="false" hidden></button>',1)
     template=template.replace('id="gbQuickBar" class="gb-quick-bar"','id="gbQuickBar" class="gb-quick-bar" hidden',1)
     template=template.replace('<header class="top">','<header class="top quant-command-header">',1)
-    template=template.replace('<div class="gsearch">','<div class="gsearch" role="search" aria-label="Stock universe search" hidden>',1)
+    template=template.replace('<div class="gsearch">','<div class="gsearch" id="quantGlobalSearch" role="search" aria-label="Stock universe search" hidden>',1)
+    template=template.replace('<div id="gsr" hidden></div></div>',
+        '<button id="quantCommandClose" type="button" aria-label="Close search"></button><div id="gsr" hidden></div>'
+        '<div id="quantCommandJump" role="navigation" aria-labelledby="quantCommandJumpLabel">'
+        '<div id="quantCommandJumpLabel">Jump to</div><div id="quantCommandJumpList"></div></div></div>',1)
     template=template.replace('placeholder="স্টক বা পেজ খুঁজুন  ( / )"',
         'aria-label="Search Stock Universe" placeholder="Search symbol or company"',1)
     template=template.replace('id="gsr" hidden','id="gsr" class="quant-suggest" hidden',1)
@@ -2940,7 +3062,13 @@ header.top .sub1{display:block;font-size:10px;letter-spacing:0}
     session_control='<button class="btn" id="quantHeaderProfile" type="button" aria-label="Profile" aria-controls="t-profile" hidden>Profile</button>'
     test_badge='<p id="quantBuildMark" class="note">BROWSER TEST BUILD · Live order placement is disabled.</p>'
     template=template.replace('<div class="brand"><div class="logo">','<div class="brand quant-wordmark"><div class="logo" aria-hidden="true">',1)
-    template=template.replace('</header>',session_control+'</header>',1)
+    template=template.replace('<div class="sub1">The Quant Analysis Lab</div>',
+        '<div class="sub1">The Quant Analysis Lab</div><div id="quantFocusMobileContext"></div>',1)
+    command_control=('<div id="quantFocusContext"></div>'
+        '<button class="btn" id="quantCommandToggle" type="button" aria-label="Search and jump to page" '
+        'aria-controls="quantGlobalSearch" aria-expanded="false" hidden><span class="quant-command-icon" aria-hidden="true"></span>'
+        '<span class="quant-command-label">Find a symbol or page</span><kbd aria-hidden="true">/</kbd></button>')
+    template=template.replace('</header>',command_control+session_control+'</header>',1)
     template=template.replace(home,test_badge+home+auth,1).replace(
         tag,'<section id="t-scan" aria-label="Scanner" hidden><div id="workspace" hidden>'+
         SCAN_HTML+'</div></section>',1)
@@ -3075,7 +3203,7 @@ header.top .sub1{display:block;font-size:10px;letter-spacing:0}
         '<div id="quantAdvisorEvidence"></div></section></section>',1)
     template=template.replace("<title>Green Bull Algo Builder</title>",
                               "<title>Green Bull The Quant Analysis Lab</title>",1)
-    template=template.replace("@@CSS@@",css+QUANT_TERMINAL_CSS+BACKTEST_DETAIL_CSS+RAIL_CSS+COMMAND_HEADER_CSS,1).replace("@@JS@@",js,1)
+    template=template.replace("@@CSS@@",css+QUANT_TERMINAL_CSS+BACKTEST_DETAIL_CSS+RAIL_CSS+COMMAND_HEADER_CSS+WORK_MODE_CSS,1).replace("@@JS@@",js,1)
     script_body=template.split("<script>",1)[1].split("</script>",1)[0]
     policy=("default-src 'none'; script-src "+_hash(script_body)+"; style-src 'unsafe-inline'; font-src data:; "
             "img-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
