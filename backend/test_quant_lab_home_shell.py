@@ -21,11 +21,15 @@ class QuantLabHomeShellTests(unittest.TestCase):
         self.assertIn(wall + "<main>", d)
         self.assertIn('aria-hidden="true"',wall)
         self.assertNotIn('<video',wall)
-        self.assertNotIn('href=',wall)
+        self.assertNotIn('href="http',wall)
+        self.assertEqual(wall.count('class="wall-belt"'),4)
+        self.assertEqual(wall.count('<use href="#gb-wall-tile-'),12)
+        self.assertEqual(wall.count('clip-path="url(#gb-wall-clip)"'),4)
         self.assertLess(len(wall),70_000)
-        self.assertIn('animation:gb-wall-print 12s linear infinite',d)
-        self.assertIn('.gb-market-wall :is(.wall-incoming,.wall-pulse) {animation:none}',d)
+        self.assertIn('animation:gb-wall-flow var(--gb-wall-speed,34s) linear infinite',d)
+        self.assertIn('.gb-market-wall :is(.wall-belt,.wall-pulse) {animation:none}',d)
         self.assertIn('position:fixed;inset:0 0 auto;width:auto;height:100vh;height:100lvh;z-index:-1;pointer-events:none',d)
+        self.assertIn('to{transform:translateX(-720px)}',d)
 
     def test_intro_writes_advice_without_blocking_startup(self):
         doc, _ = quant_lab_preview_document()
