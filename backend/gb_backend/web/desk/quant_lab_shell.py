@@ -2478,9 +2478,45 @@ $('#quantFundOpen').onclick=()=>{
  showQuantPage('fund');quantResearch.fundamentals(item);
 };
 let authAttempt=0,authBusy=false,mustSignIn=false,logoutUnconfirmed=false;
+function quantAuthView(){
+ return new URLSearchParams(location.search).get('access')==='signup'?'signup':'login';
+}
+function syncQuantAuthView(focus=false){
+ const signup=quantAuthView()==='signup';
+ $('#quantLoginScreen').hidden=signup;$('#quantSignupScreen').hidden=!signup;
+ const title=signup?'deskSignUpTitle':'deskSignInTitle';
+ $('#auth').setAttribute('aria-labelledby',title);
+ if(focus&&!$('#auth').hidden){
+  window.scrollTo({top:0,behavior:'instant'});
+  document.getElementById(title).focus({preventScroll:true});
+ }
+}
+function navigateQuantAuth(view,replace=false){
+ const url=new URL(location.href);
+ if(view==='signup')url.searchParams.set('access','signup');else url.searchParams.delete('access');
+ history[replace?'replaceState':'pushState'](null,'',url);
+ syncQuantAuthView(true);
+}
+for(const link of document.querySelectorAll('[data-auth-view]'))link.addEventListener('click',event=>{
+ if(event.button!==0||event.altKey||event.ctrlKey||event.metaKey||event.shiftKey)return;
+ event.preventDefault();
+ if(authBusy)return;
+ $('#'+quantAuthView()).elements.password.value='';
+ if(quantAuthView()==='signup')$('#signup').elements.invite.value='';
+ $('#quantAuthNotice').textContent='';
+ navigateQuantAuth(link.dataset.authView);
+});
+window.addEventListener('popstate',()=>{
+ if($('#auth').hidden)return;
+ ++authAttempt;setAuthBusy(false);
+ for(const id of ['login','signup'])$('#'+id).elements.password.value='';
+ $('#signup').elements.invite.value='';$('#quantAuthNotice').textContent='';
+ syncQuantAuthView(true);
+});
 function showQuantAuth(visible,notice=''){
  $('#auth').hidden=!visible;$('#quantAuthNotice').textContent=notice;
- if(!visible){$('#login').reset();$('#signup').reset();$('#deskRegistration').open=false;}
+ if(visible)syncQuantAuthView();
+ else{$('#login').reset();$('#signup').reset();}
 }
 function setAuthBusy(busy){
  authBusy=busy;
@@ -2531,7 +2567,7 @@ async function bootQuantShell(expected=null){
 for(const id of ['login','signup'])$('#'+id).onsubmit=async event=>{
  event.preventDefault();
  const form=event.currentTarget;
- if(authBusy||form.closest('#auth').hidden||document.hidden)return;
+ if(authBusy||id!==quantAuthView()||form.closest('#auth').hidden||document.hidden)return;
  const attempt=++authAttempt,fields=new FormData(form);
  form.elements.password.value='';
  if(id==='signup')form.elements.invite.value='';
@@ -2543,7 +2579,7 @@ for(const id of ['login','signup'])$('#'+id).onsubmit=async event=>{
   if(attempt!==authAttempt||document.hidden)return;
   form.reset();
   if(id==='signup'){
-   $('#deskRegistration').open=false;
+   navigateQuantAuth('login',true);
    $('#login').elements.username.value=fields.get('username');
    $('#quantAuthNotice').textContent='অ্যাকাউন্ট তৈরি হয়েছে। এখন সাইন ইন করো।';
   }else{
@@ -2696,23 +2732,30 @@ header.top .quant-wordmark .sub1 {font-size:9px;line-height:1.2;margin-top:3px;w
 }
 #t-quant-builder .quant-builder-runbar {inset-inline-start:calc(var(--gb-rail-width) + 14px)}
 /* Never transform an ancestor of fixed controls during page entry. */
-html:has(body.quant-signed-in) {scroll-behavior:auto;overscroll-behavior:none;overflow-x:clip}
+html:has(body.quant-signed-in) {scroll-behavior:auto;overscroll-behavior:none;overflow-x:clip;scrollbar-gutter:stable}
+body.quant-signed-in {isolation:isolate}
+body.quant-signed-in > main::before {display:none}
+
 body.quant-signed-in main>section[id^="t-"]:not([hidden]) {animation:none;transform:none}
 body.quant-signed-in header.top {
  backdrop-filter:none;-webkit-backdrop-filter:none;background:var(--qt-surface)
 }
 /* A touch swipe must scroll the workspace, not the browser document.
    Keep the header, rail and bottom actions outside that scrolling layer. */
-@media (pointer:coarse) {
- html:has(body.quant-signed-in) {overflow:hidden}
+@media (pointer:coarse), (max-width:799px) {
+ html:has(body.quant-signed-in) {overflow:hidden;scrollbar-gutter:auto}
+ :root[data-quant-page] body.quant-signed-in > #quantLabBackdrop {height:100svh}
  body.quant-signed-in {
-  position:fixed;inset:0;display:grid;grid-template-rows:auto minmax(0,1fr);overflow:hidden
+  position:fixed;inset:0 0 auto;height:100vh;height:100svh;display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);overflow:hidden
  }
- body.quant-signed-in > header.top {grid-row:1;min-width:0}
+ body.quant-signed-in > header.top {grid-row:1;min-width:0;position:relative;top:auto}
  body.quant-signed-in > main {
   grid-row:2;min-height:0;max-width:none;overflow:auto;overscroll-behavior-y:contain;
-  scroll-padding-bottom:calc(72px + env(safe-area-inset-bottom))
+  box-sizing:border-box;width:calc(100% - var(--gb-touch-rail,0px));margin-inline-start:var(--gb-touch-rail,0px);
+  overflow-x:hidden;overflow-anchor:none;scroll-padding-bottom:calc(72px + env(safe-area-inset-bottom))
  }
+ @media(min-width:900px){body.quant-signed-in {--gb-touch-rail:calc(var(--gb-rail-width) + 10px)}}
+ @media(min-width:900px){body.quant-signed-in:has(#side[data-expanded]){--gb-touch-rail:240px}}
  body.quant-signed-in :is(main,header.top,#side) .btn:active {transform:none}
  body.quant-signed-in main :is(.card,.st,.kpi,.icard) {transition:none}
 }
@@ -2919,67 +2962,62 @@ body:not(.quant-signed-in) .quant-auth-mode {display:block;flex:none;color:var(-
  font-size:.62rem;font-weight:700;letter-spacing:.09em;border:1px solid var(--qt-border);
  padding:5px 8px;border-radius:99px;text-transform:uppercase}
 main:has(> #auth:not([hidden])) > :is(#t-home,#quantBuildMark) {display:none}
-/* Signed-out art is independent of the form and of the signed-in terminal. */
+/* Auth-only surfaces: the backdrop never participates in document flow. */
 body:not(.quant-signed-in) main:has(> #auth:not([hidden])) {
  position:relative;isolation:isolate;box-sizing:border-box;max-width:none;
- padding:0 12px max(12px,env(safe-area-inset-bottom))
+ padding:0 clamp(16px,4vw,70px) max(14px,env(safe-area-inset-bottom))
 }
+body:not(.quant-signed-in) main:has(> #auth:not([hidden]))::before {display:none}
 #auth:not([hidden]) {
- position:static;display:grid;place-items:center;box-sizing:border-box;
- animation:none;transform:none;grid-template-rows:minmax(min-content,1fr) auto;
- width:100%;max-width:none;min-height:calc(100svh - 76px);
- margin:0;padding:20px 0;overflow:visible;
- border:0;border-radius:0;background:none;box-shadow:none
+ position:static;display:flex;flex-direction:column;box-sizing:border-box;
+ animation:none;transform:none;width:100%;max-width:1180px;min-height:calc(100svh - 68px);
+ margin:0 auto;padding:0;overflow:visible;border:0;border-radius:0;background:none;box-shadow:none
 }
 #auth:not([hidden])::before,#auth:not([hidden])::after {display:none}
 .quant-auth-scene {
  position:fixed;inset:0;overflow:hidden;z-index:-1;pointer-events:none;
- background:#060f16;
- background-image:linear-gradient(90deg,#03080bd4,#04101b45 30%,#040a15aa 50%,#04101b30 77%,#03080bd4),
-                  linear-gradient(0deg,#02080de8,transparent 60%),var(--qt-studio-photo);
+ background:#060d15;
+ background-image:linear-gradient(90deg,#03090edb,#05111bc9 56%,#050a10ef),var(--qt-studio-photo);
  background-size:cover;background-position:center
 }
-.quant-auth-scene::before {
- content:"";position:absolute;inset:0;background:
-  linear-gradient(#63baff20 1px,transparent 1px),
-  linear-gradient(90deg,#63baff20 1px,transparent 1px);
- background-size:64px 64px;
- mask-image:radial-gradient(ellipse at center,#000 20%,transparent 84%)
-}
-.quant-auth-spectrum {
- position:absolute;inset:0;width:100%;height:100%;color:#56c0fb;
- filter:drop-shadow(0 0 7px #2a9dff62);opacity:.74
-}
-.quant-auth-spectrum .q-trace {fill:none;stroke:currentColor;stroke-width:1.6;opacity:.52}
-.quant-auth-spectrum .q-up {color:#59e1a7}
-.quant-auth-spectrum .q-down {color:#ef6e81}
+.quant-auth-layout {flex:1;display:grid;grid-template-columns:minmax(0,1.3fr) minmax(300px,.84fr);
+ align-items:center;gap:clamp(20px,5vw,78px);padding:clamp(20px,6svh,64px) 0}
+.quant-auth-story {min-width:0;max-width:660px;position:relative}
+.quant-auth-story h2 {max-width:13ch;font-size:clamp(1.9rem,4.4vw,3.9rem);line-height:1.05;
+ margin:0;color:#edf5fa;letter-spacing:-.049em}
+.quant-auth-story p:not(.quant-auth-kicker) {color:#adc0ce;margin:12px 0 22px;font-size:.92rem;line-height:1.5}
+.quant-auth-plot {position:relative;isolation:isolate;overflow:hidden;
+ background:#091522d1;border:1px solid #41556573;border-radius:16px}
+.quant-auth-spectrum {display:block;width:100%;height:auto;aspect-ratio:720 / 270}
+.quant-auth-spectrum .q-grid {fill:none;stroke:#9cc5e31a;stroke-width:1}
+.quant-auth-spectrum .q-up {color:#58d9a3}
+.quant-auth-spectrum .q-down {color:#f1798f}
 .quant-auth-spectrum .q-candle path {stroke:currentColor;stroke-width:1.5}
-.quant-auth-spectrum .q-candle rect {fill:currentColor;opacity:.59}
-.quant-auth-scan {
- position:absolute;inset:0 auto 0 0;width:24%;opacity:0;
- background:linear-gradient(90deg,transparent,#5ebaff30 90%,#6cffbb64 99%,transparent);
- transform:translateX(-108%);animation:quant-auth-scan 3.4s .33s ease-in-out both
-}
-@keyframes quant-auth-scan {
- 0% {opacity:0;transform:translateX(-108%)}
- 21%,73% {opacity:.74}
- 100% {opacity:0;transform:translateX(423%)}
-}
-#auth .quant-auth-body {
- grid-area:1 / 1;position:relative;box-sizing:border-box;width:min(100%,416px);min-width:0;
- padding:clamp(18px,3vw,30px);border:1px solid #9ad6f04d;border-radius:19px;
- background:color-mix(in srgb,var(--qt-surface) 90%,transparent);
- box-shadow:0 24px 82px #0009
-}
-#auth .quant-auth-kicker {margin:0 0 6px;color:var(--qt-brand);font-size:.68rem;font-weight:750;letter-spacing:.13em;text-transform:uppercase}
-#auth .quant-auth-caption {margin:0 0 16px;color:var(--qt-dim);font-size:.85rem}
-#auth #deskSignInTitle {margin:0 0 4px}
+.quant-auth-spectrum .q-candle rect {fill:currentColor}
+.quant-auth-spectrum .q-volume {fill:currentColor;opacity:.22}
+.quant-auth-spectrum .q-candle {animation:quant-auth-candle 180ms ease-out both;animation-delay:var(--q-delay,0ms)}
+.quant-auth-spectrum .q-average {fill:none;stroke:#69c9ff;stroke-width:2;stroke-linecap:round;
+ stroke-dasharray:1;stroke-dashoffset:0;animation:quant-auth-average 180ms linear both;animation-delay:var(--q-delay,0ms)}
+.quant-auth-spectrum .q-slow {stroke:#dcb4ff;opacity:.7;stroke-width:1.4}
+@keyframes quant-auth-candle {from{opacity:0}to{opacity:1}}
+@keyframes quant-auth-average {from{stroke-dashoffset:1}to{stroke-dashoffset:0}}
+.quant-auth-legend {display:flex;flex-wrap:wrap;align-items:center;gap:7px 16px;padding:9px 12px;border-top:1px solid #94bed123;
+ color:#b6c9d6;font:600 .67rem var(--qt-font-body,system-ui)}
+.quant-auth-legend .q-key {color:#8cd8ff}
+.quant-auth-legend .q-key-slow {color:#e2c3ff}
+#auth .quant-auth-body {position:relative;justify-self:end;box-sizing:border-box;width:min(100%,420px);min-width:0;
+ padding:clamp(20px,3vw,34px);border:1px solid #5a887580;border-radius:20px;
+ background:color-mix(in srgb,var(--qt-surface) 96%,transparent);box-shadow:0 20px 60px #0006}
+#auth .quant-auth-body [hidden]{display:none!important}
+#auth .quant-auth-kicker {margin:0 0 7px;color:var(--qt-brand);font-size:.69rem;font-weight:750;letter-spacing:.13em;text-transform:uppercase}
+#auth .quant-auth-caption {margin:6px 0 18px;color:var(--qt-dim);font-size:.87rem;line-height:1.45}
+#auth :is(#deskSignInTitle,#deskSignUpTitle) {margin:0;color:var(--qt-text);font-size:clamp(1.55rem,4vw,1.95rem);outline:none}
+#auth #quantAuthNotice {margin:.7rem 0;font-size:.84rem}
 #auth #quantAuthNotice:empty {display:none}
-#auth #deskRegistration > summary {font-size:.83rem;color:var(--qt-dim);min-height:42px;align-content:center}
-#auth .quant-auth-disclosure {margin:8px 0 0;color:var(--qt-dim);font-size:.7rem}
+#auth .quant-auth-disclosure {margin:0;color:var(--qt-dim);font-size:.7rem;text-align:center}
 #auth :is(button,input) {min-height:46px;border-radius:10px}
 #auth input {background:#080f17de}
-#auth .quant-auth-options {display:flex;align-items:center;justify-content:space-between;gap:5px 10px;flex-wrap:wrap}
+#auth .quant-auth-options {display:flex;align-items:center;justify-content:space-between;gap:5px 12px;flex-wrap:wrap}
 #auth .quant-auth-options label {display:flex;align-items:center;gap:8px;min-height:44px}
 #auth .quant-auth-options input {width:17px;height:17px;min-height:0;margin:0;accent-color:var(--qt-focus)}
 #auth :is(.quant-auth-options,.quant-auth-footer) button:not(.quant-auth-close) {
@@ -2989,9 +3027,15 @@ body:not(.quant-signed-in) main:has(> #auth:not([hidden])) {
 #auth :is(.quant-auth-options,.quant-auth-footer) button:hover:not(.quant-auth-close) {
  background:transparent;color:var(--qt-focus);text-decoration:underline
 }
+#auth .quant-auth-alternate {display:flex;align-items:center;justify-content:space-between;gap:2px 12px;flex-wrap:wrap;
+ padding-top:8px;margin-top:13px;border-top:1px solid var(--qt-border);color:var(--qt-dim);font-size:.8rem}
+#auth .quant-auth-alternate a {display:inline-flex;align-items:center;min-height:44px;color:var(--qt-focus);font-weight:700;text-underline-offset:3px}
+#auth :is(a,button,input):focus-visible {outline:2px solid var(--qt-focus);outline-offset:3px}
 .quant-auth-sr {position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-#auth .quant-auth-footer {grid-area:2 / 1;position:relative;display:flex;justify-content:center;gap:4px 14px;
- flex-wrap:wrap;width:100%;align-self:end;padding-top:9px}
+#auth .quant-auth-footer {position:static;box-sizing:border-box;display:grid;grid-template-columns:minmax(0,1fr) auto;
+ align-items:center;gap:2px 16px;width:100%;margin:0;padding:9px 0 0;
+ border:0;border-top:1px solid var(--qt-border);border-radius:0;background:none;box-shadow:none}
+#auth .quant-auth-footer-links {display:flex;justify-content:center;column-gap:clamp(2px,2vw,16px);flex-wrap:wrap}
 #quantAuthInfo {width:min(90vw,440px);max-height:80svh;box-sizing:border-box;padding:22px;
  color:var(--qt-text);background:var(--qt-surface);border:1px solid var(--qt-border);border-radius:16px}
 #quantAuthInfo::backdrop {background:#000a}
@@ -3000,22 +3044,22 @@ body:not(.quant-signed-in) main:has(> #auth:not([hidden])) {
 #quantAuthInfo [hidden] {display:none}
 
 @media(max-width:799px) {
- #auth:not([hidden]) {
-  place-items:start center;padding:clamp(92px,24svh,218px) 0 8px
- }
- #auth .quant-auth-body {
-  margin:0 auto;background:color-mix(in srgb,var(--qt-surface) 98%,transparent);
-  border-radius:19px;padding:19px 18px
- }
- .quant-auth-scene {
-  background-image:linear-gradient(0deg,#050d13 24%,#06132145 69%,#03080bd0),var(--qt-studio-photo);
-  background-position:center,48% center
- }
- .quant-auth-spectrum {top:55px;height:clamp(175px,40svh,330px);opacity:.88}
- .quant-auth-scene::before {background-size:36px 36px}
+ .quant-auth-layout {display:flex;flex-direction:column;justify-content:flex-start;align-items:stretch;
+  gap:18px;padding:21px 0 23px}
+ .quant-auth-story,#auth .quant-auth-body {width:min(100%,440px);margin-inline:auto}
+ .quant-auth-story h2 {max-width:none;font-size:clamp(1.34rem,5vw,2.05rem);letter-spacing:-.035em}
+ .quant-auth-story p:not(.quant-auth-kicker) {display:none}
+ .quant-auth-plot {margin-top:10px;border-radius:12px}
+ .quant-auth-spectrum {aspect-ratio:720 / 225}
+ .quant-auth-legend {padding:6px 8px;column-gap:12px}
+ #auth .quant-auth-body {padding:20px}
+ #auth .quant-auth-footer {grid-template-columns:minmax(0,1fr)}
+ #auth .quant-auth-disclosure {grid-row:2;padding-bottom:4px}
 }
 @media(max-width:340px){body:not(.quant-signed-in) .quant-auth-mode {display:none}}
-@media(prefers-reduced-motion:reduce){.quant-auth-scan{animation:none;display:none}}
+@media(prefers-reduced-motion:reduce) {
+ .quant-auth-spectrum :is(.q-candle,.q-average) {animation:none}
+}
 
 .quant-brand-ai-title{display:flex;align-items:center;gap:10px}
 .quant-brand-ai-title h2{margin-block:0}
@@ -3037,30 +3081,56 @@ def _brand_image(role, dimensions, alt="", *, lazy=False):
 
 
 def _quant_auth_scene():
-    # Decorative geometry only; no quotes, real prices or market data calls.
-    marks = (
-        (55,315,291),(91,287,302),(127,299,268),(163,264,246),(199,246,259),
-        (235,256,215),(271,214,225),(307,228,197),(343,195,181),(379,187,209),
-        (415,200,168),(451,166,178),(487,176,143),(523,146,155),
-        (916,263,243),(952,241,250),(988,251,226),(1024,221,187),
-        (1060,192,205),(1096,204,164),(1132,165,187),(1168,188,148),
-        (1204,144,128),(1240,132,142),(1276,144,107),(1312,103,122),(1348,126,82),(1384,85,69),
-    )
-    shapes = []
-    for x, opening, closing in marks:
-        top, bottom = sorted((opening, closing))
-        style = "q-up" if closing < opening else "q-down"
-        shapes.append(
-            f'<g class="q-candle {style}"><path d="M{x} {top-9}V{bottom+11}"/>'
-            f'<rect x="{x-5}" y="{top}" width="10" height="{bottom-top}" rx="1"/></g>'
+    # Decorative fixture, never a market feed. Segments are paired with the bar
+    # that completes each rolling average; no JavaScript or timer loop is needed.
+    closes = (159,148,155,131,117,134,126,159,166,147,124,135,107,92,
+              109,99,118,143,133,105,84,96,111,82,60,76,52,66)
+    xs = tuple(30 + 24 * index for index in range(len(closes)))
+    bars = []
+    averages = {5: None, 9: None}
+    for index, (x, close) in enumerate(zip(xs, closes)):
+        opening = closes[index-1] if index else close+12
+        top, bottom = sorted((opening, close))
+        direction = "q-up" if close < opening else "q-down"
+        segments = []
+        for window, style in ((5, ""), (9, " q-slow")):
+            if index+1 < window:
+                continue
+            mean = sum(closes[index-window+1:index+1])/window
+            previous = averages[window]
+            if previous is not None:
+                segments.append(
+                    f'<path class="q-average{style}" pathLength="1" d="M{x-24} {previous:.2f}L{x} {mean:.2f}"/>'
+                )
+            averages[window] = mean
+        volume = 8 + (index*17 % 38)
+        bars.append(
+            f'<g class="q-step" data-bar="{index}"><g class="q-candle {direction}">'
+            f'<path d="M{x} {top-7-index%7}V{bottom+6+index%9}"/>'
+            f'<rect x="{x-5}" y="{top}" width="10" height="{bottom-top}" rx="1"/>'
+            f'<rect class="q-volume" x="{x-5}" y="{256-volume}" width="10" height="{volume}" rx="1"/>'
+            '</g>' + "".join(segments) + '</g>'
         )
     return (
-        '<div class="quant-auth-scene" aria-hidden="true">'
-        '<svg class="quant-auth-spectrum" viewBox="0 0 1440 480" preserveAspectRatio="none" focusable="false">'
-        '<path class="q-trace" d="M0 363H55L91 348H127L163 318H199L235 299H271L307 274H343L379 247H415L451 224H487L523 207H615"/>'
-        '<path class="q-trace" d="M835 309H916L952 293H988L1024 267H1060L1096 237H1132L1168 207H1204L1240 187H1276L1312 161H1348L1384 127H1440"/>'
-        + "".join(shapes) + '</svg><div class="quant-auth-scan"></div></div>'
+        '<div class="quant-auth-scene" aria-hidden="true"></div>'
+        '<div class="quant-auth-layout"><div class="quant-auth-story">'
+        '<p class="quant-auth-kicker">Green Bull · Quant Analysis Lab</p>'
+        '<h2>Research before you trade.</h2>'
+        '<p>Build strategies and test your rules against historical evidence.</p>'
+        '<div class="quant-auth-plot"><svg class="quant-auth-spectrum" viewBox="0 0 720 270" '
+        'aria-hidden="true" focusable="false" preserveAspectRatio="none">'
+        '<path class="q-grid" d="M0 48H720M0 96H720M0 144H720M0 192H720M0 207H720M0 256H720'
+        'M108 0V270M228 0V270M348 0V270M468 0V270M588 0V270M708 0V270"/>'
+        + "".join(bars) + '</svg><div class="quant-auth-legend" aria-label="Illustrative chart, not market data">'
+        '<span>Chart preview</span><span class="q-key">SMA 5</span><span class="q-key-slow">SMA 9</span>'
+        '<span>Volume</span></div></div></div>'
     )
+
+
+BRAND_CSS += "".join(
+    f'.quant-auth-spectrum [data-bar="{index}"]{{--q-delay:{index*78}ms}}'
+    for index in range(28)
+)
 
 
 def _hash(value):
@@ -3269,16 +3339,25 @@ header.top .sub1{display:block;font-size:10px;letter-spacing:0}
     template=template.replace('placeholder="স্টক বা পেজ খুঁজুন  ( / )"',
         'aria-label="Search Stock Universe" placeholder="Search symbol or company"',1)
     template=template.replace('id="gsr" hidden','id="gsr" class="quant-suggest" hidden',1)
-    auth=DESK_AUTH_HTML.replace('<section id="auth"', '<section id="auth" class="card" hidden', 1)
-    auth=auth.replace('<h2 id="deskSignInTitle">Sign in</h2>',
-        '<h2 id="deskSignInTitle">Sign in</h2><p id="quantAuthNotice" role="status"></p>',1)
-    auth=auth.replace('<h2 id="deskSignInTitle">',
-        _quant_auth_scene()+
-        '<div class="quant-auth-body"><p class="quant-auth-kicker">Private workspace</p><h2 id="deskSignInTitle">',1)
-    auth=auth.replace('</h2><p id="quantAuthNotice"',
-        '</h2><p class="quant-auth-caption">Continue to your Green Bull workspace.</p><p id="quantAuthNotice"',1)
-    auth=auth.replace('</details></section>',
-        '</details><p class="quant-auth-disclosure">Live order placement is disabled in this browser test build.</p></div></section>',1)
+    login_form=DESK_AUTH_HTML.split('<form id="login">',1)[1].split('</form>',1)[0]
+    signup_form=DESK_AUTH_HTML.split('<form id="signup">',1)[1].split('</form>',1)[0]
+    auth=(
+        '<section id="auth" class="card" hidden aria-labelledby="deskSignInTitle">'+_quant_auth_scene()+
+        '<div class="quant-auth-body">'
+        '<div id="quantLoginScreen"><p class="quant-auth-kicker">Private workspace</p>'
+        '<h2 id="deskSignInTitle" tabindex="-1">Sign in</h2>'
+        '<p class="quant-auth-caption">Continue to your Green Bull workspace.</p>'
+        '<form id="login">'+login_form+'</form>'
+        '<div class="quant-auth-alternate"><span>Have an invitation?</span>'
+        '<a href="/quant-lab?access=signup" data-auth-view="signup">Create an account <span aria-hidden="true"> →</span></a></div></div>'
+        '<div id="quantSignupScreen" hidden><p class="quant-auth-kicker">Invitation access</p>'
+        '<h2 id="deskSignUpTitle" tabindex="-1">Create your account</h2>'
+        '<p class="quant-auth-caption">Use the invitation code provided by your Green Bull administrator.</p>'
+        '<form id="signup">'+signup_form+'</form>'
+        '<div class="quant-auth-alternate"><span>Already registered?</span>'
+        '<a href="/quant-lab" data-auth-view="login"><span aria-hidden="true">← </span> Back to sign in</a></div></div>'
+        '<p id="quantAuthNotice" role="status"></p></div></div></section>'
+    )
     login_button='<button type="submit">Sign in</button>'
     if auth.count(login_button)!=1:
         raise RuntimeError("Original Quant Lab login submit marker changed")
@@ -3290,10 +3369,12 @@ header.top .sub1{display:block;font-size:10px;letter-spacing:0}
         '<button type="button" data-quant-auth-info="recovery" aria-haspopup="dialog">Forgot password?</button></div>'
         +login_button,1)
     footer=(
-        '<nav class="quant-auth-footer" aria-label="Green Bull information">'
+        '<footer class="quant-auth-footer">'
+        '<p class="quant-auth-disclosure">Browser test · Live order placement disabled</p>'
+        '<div class="quant-auth-footer-links" role="group" aria-label="Green Bull information">'
         '<button type="button" data-quant-auth-info="about" aria-haspopup="dialog">About Green Bull</button>'
         '<button type="button" data-quant-auth-info="privacy" aria-haspopup="dialog">Privacy Policy</button>'
-        '<button type="button" data-quant-auth-info="terms" aria-haspopup="dialog">Terms of Use</button></nav>'
+        '<button type="button" data-quant-auth-info="terms" aria-haspopup="dialog">Terms of Use</button></div></footer>'
         '<dialog id="quantAuthInfo" aria-labelledby="quantAuthInfoTitle">'
         '<h2 id="quantAuthInfoTitle"></h2>'
         '<div data-auth-article="recovery" hidden><p>This invite-only browser test does not send password-reset emails. '
@@ -3307,6 +3388,7 @@ header.top .sub1{display:block;font-size:10px;letter-spacing:0}
         'Access is by invitation. Historical tests are simulations; this browser test does not place live orders.</p></div>'
         '<button type="button" id="quantAuthInfoClose" class="btn quant-auth-close" autofocus>Close</button></dialog>')
     auth=auth.removesuffix('</section>')+footer+'</section>'
+    template=template.replace('<main>','<div id="quantLabBackdrop" aria-hidden="true"></div><main>',1)
     session_control='<button class="btn" id="quantHeaderProfile" type="button" aria-label="Profile" aria-controls="t-profile" hidden>Profile</button>'
     test_badge='<p id="quantBuildMark" class="note">BROWSER TEST BUILD · Live order placement is disabled.</p>'
     old_mark='<div class="brand"><div class="logo"><svg viewBox="0 0 64 64"><use href="#bull"/></svg></div>'

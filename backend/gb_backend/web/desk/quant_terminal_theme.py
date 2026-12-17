@@ -576,26 +576,26 @@ def _studio_photo():
 CSS += ':root{--qt-studio-photo:' + _studio_photo() + '}' + r"""
 /* The art is a stable, noninteractive viewport layer, not part of the scroll tree. */
 :root[data-quant-page] body.quant-signed-in {background-color:var(--qt-clay);background-image:none}
-:root[data-quant-page] body.quant-signed-in main::before {
- position:fixed;inset:0 0 auto;width:auto;height:100vh;height:100lvh;z-index:0;pointer-events:none;
+:root[data-quant-page] body.quant-signed-in > #quantLabBackdrop {
+ position:fixed;inset:0 0 auto;width:auto;height:100vh;height:100lvh;z-index:-1;pointer-events:none;
  transform:translateZ(0);
  background-image:linear-gradient(105deg,#030609e6 0%,#030609ab 50%,#0306094d 100%),var(--qt-studio-photo);
  background-repeat:no-repeat,no-repeat;background-position:center,center;
  background-size:cover,cover;opacity:1;
 }
-:root:is([data-quant-page=quant-builder],[data-quant-page=pre]) body.quant-signed-in main::before {
+:root:is([data-quant-page=quant-builder],[data-quant-page=pre]) body.quant-signed-in > #quantLabBackdrop {
  background-position:center,right 32% center
 }
-:root:is([data-quant-page=res],[data-quant-page=quant-analysis]) body.quant-signed-in main::before {
+:root:is([data-quant-page=res],[data-quant-page=quant-analysis]) body.quant-signed-in > #quantLabBackdrop {
  background-position:center,right 12% center
 }
 @media(max-width:700px) {
- :root[data-quant-page] body.quant-signed-in main::before {
+ :root[data-quant-page] body.quant-signed-in > #quantLabBackdrop {
   background-image:linear-gradient(90deg,#030609e6,#03060972),var(--qt-studio-photo);
   background-position:center,72% center
  }
 }
 @media(forced-colors:active),print {
- :root[data-quant-page] body.quant-signed-in main::before {display:none}
+ :root[data-quant-page] body.quant-signed-in > #quantLabBackdrop {display:none}
 }
 """
