@@ -630,11 +630,18 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
                 raise ValueError('invalid body')
             if path==QUANT_WARM and quant_test_build:
                 return await warm_inputs(body,token,expected)
-            if path == '/api/auth/login' and set(body)=={'username','password'}:
+            if path == '/api/auth/login':
+                if set(body) not in ({'username','password'},{'username','password','remember_me'}):
+                    return response({'error':'invalid_request'},400)
+                # Older clients retain their existing cookie behavior. The new form sends an explicit boolean.
+                remember_me = body.get('remember_me', True)
+                if not isinstance(remember_me, bool):
+                    return response({'error':'invalid_request'},400)
                 raw_token = await run_in_threadpool(auth.login,body['username'],body['password'],request.client.host if request.client else 'unknown')
                 user = await run_in_threadpool(auth.me,raw_token)
                 res = response(user)
-                res.set_cookie(COOKIE,raw_token,max_age=SESSION_TTL,path='/',secure=True,httponly=True,samesite='strict')
+                res.set_cookie(COOKIE,raw_token,max_age=SESSION_TTL if remember_me else None,
+                               path='/',secure=True,httponly=True,samesite='strict')
                 return res
             if path == '/api/auth/signup' and set(body)=={'username','password','invite'}:
                 return response(await run_in_threadpool(auth.signup,body['username'],body['password'],body['invite']),201)
