@@ -10,6 +10,17 @@ from gb_backend.web.desk.research import INSTRUMENT_ANALYSIS_HTML, SCAN_HTML, SC
 
 
 class QuantLabHomeShellTests(unittest.TestCase):
+    def test_signed_in_wallpaper_is_fixed_and_cannot_capture_controls(self):
+        from gb_backend.web.desk.quant_terminal_theme import _full_hd_art
+        from urllib.parse import unquote
+        doc, _ = quant_lab_preview_document()
+        self.assertIn('viewBox="0 0 1920 1080"', unquote(_full_hd_art()))
+        self.assertIn("position:fixed;inset:0;width:auto;height:auto;z-index:0;pointer-events:none", doc)
+        self.assertIn("background-image:var(--qt-page-decoration,none),var(--qt-full-hd-art)", doc)
+        for page in ("quant-builder", "res", "scan", "pf"):
+            self.assertIn(f':root[data-quant-page="{page}"]{{--qt-page-decoration:url(', doc)
+        self.assertEqual(doc.count('id="quantBuilderBacktest"'), 1)
+
     def test_quant_workbench_uses_layered_surfaces_and_separate_action_colours(self):
         doc, _ = quant_lab_preview_document()
         self.assertIn("--qt-workbench-glass:color-mix(in srgb,var(--qt-surface) 72%,transparent)", doc)

@@ -308,7 +308,9 @@ def _page_backdrop_rules():
 
     for page, shapes in _PAGE_SCENES.items():
         drawing = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 700 460"><g fill="none" stroke="#5297d1" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.6">'+shapes+'</g></svg>'
-        yield f':root[data-quant-page="{page}"] body.quant-signed-in main::before{{background-image:url("data:image/svg+xml,{quote(drawing)}")}}'
+        image = f'url("data:image/svg+xml,{quote(drawing)}")'
+        yield f':root[data-quant-page="{page}"]{{--qt-page-decoration:{image}}}'
+        yield f':root[data-quant-page="{page}"] body.quant-signed-in main::before{{background-image:{image}}}'
 
 
 QUANT_BACKDROP_PAGES = frozenset(_PAGE_SCENES) | {"pre"}
@@ -677,5 +679,82 @@ body.quant-signed-in #quantBuilderBacktest {display:inline-flex;gap:.32rem;align
 #t-res :is(.note:not(.warn,.danger),.gb-backtest-card>p) {color:var(--qt-dim)}
 @media(forced-colors:active),print {
  :root {--qt-card-glass:Canvas;--qt-clay:Canvas}
+}
+"""
+
+
+def _full_hd_art():
+    """Decorative vector illustration, not a market chart or live data."""
+    from urllib.parse import quote
+
+    sky = """
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">
+  <defs>
+    <linearGradient id="base" x2=".84" y2="1">
+      <stop stop-color="#0a1c31"/><stop offset=".57" stop-color="#030709"/><stop offset="1" stop-color="#071810"/>
+    </linearGradient>
+    <radialGradient id="blue">
+      <stop stop-color="#1d67af" stop-opacity=".67"/><stop offset="1" stop-color="#0b2f54" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="green">
+      <stop stop-color="#1d7358" stop-opacity=".4"/><stop offset="1" stop-color="#073526" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="route">
+      <stop stop-color="#4089ff" stop-opacity=".09"/><stop offset=".59" stop-color="#67befd" stop-opacity=".54"/>
+      <stop offset="1" stop-color="#4ee3c5" stop-opacity=".34"/>
+    </linearGradient>
+  </defs>
+  <path d="M0 0h1920v1080H0z" fill="url(#base)"/>
+  <ellipse cx="1530" cy="225" rx="932" ry="498" fill="url(#blue)"/>
+  <ellipse cx="350" cy="942" rx="687" ry="381" fill="url(#green)"/>
+  <g fill="none" stroke="url(#route)" stroke-linecap="round">
+    <path d="M0 840c155-34 235-146 399-139s255 108 425 67 225-210 414-231 287 32 444-58 173-118 238-137" stroke-width="2"/>
+    <path d="M0 937c141-42 252-106 417-103s235 49 392 22 285-172 446-180 230 46 372-19 188-136 293-145" stroke-width="1.3"/>
+    <path d="M65 935h136l126-122h156m850-322h144l83-87h146l111-99h103" stroke-width="1.5" stroke-dasharray="5 8"/>
+  </g>
+  <g fill="none" stroke="#87bdff" opacity=".35">
+    <circle cx="1242" cy="284" r="70"/><circle cx="1242" cy="284" r="110" stroke-dasharray="2 9"/>
+    <path d="M1242 152v24m0 216v24m-132-132h25m215 0h24"/>
+  </g>
+  <g fill="#7ebdff" opacity=".62"><circle cx="327" cy="813" r="3"/><circle cx="1560" cy="404" r="4"/><circle cx="1817" cy="305" r="3"/></g>
+  <g fill="#ffc371" opacity=".65"><circle cx="399" cy="701" r="3.5"/><circle cx="1242" cy="284" r="3.5"/></g>
+"""
+    # A sparse ascending candlestick motif at the edge, deliberately unlabelled.
+    bars = (
+        (1040, 832, 32, True), (1097, 805, 46, True), (1154, 829, 40, False),
+        (1211, 779, 50, True), (1268, 734, 40, True), (1325, 749, 36, False),
+        (1382, 694, 53, True), (1439, 661, 48, True), (1496, 688, 37, False),
+        (1553, 633, 47, True), (1610, 610, 35, True), (1667, 627, 33, False),
+        (1724, 564, 49, True), (1781, 520, 38, True), (1838, 485, 49, True),
+    )
+    candles = ''.join(
+        f'<g fill="{swatch}" stroke="{swatch}"><path d="M{x} {y-15}v{h+29}" stroke-width="2"/>'
+        f'<rect x="{x-8}" y="{y}" width="16" height="{h}" rx="2"/></g>'
+        for x, y, h, up in bars for swatch in ("#25896f" if up else "#b25562",)
+    )
+    return 'url("data:image/svg+xml,' + quote(sky + '<g opacity=".51">' + candles + '</g></svg>') + '")'
+
+
+CSS += ':root{--qt-full-hd-art:' + _full_hd_art() + '}' + r"""
+/* Fixed viewport plane: scrolling does not change these image coordinates. */
+:root[data-quant-page] body.quant-signed-in {
+ background-color:var(--qt-clay);background-image:none
+}
+:root[data-quant-page] body.quant-signed-in main::before {
+ position:fixed;inset:0;width:auto;height:auto;z-index:0;pointer-events:none;
+ background-image:var(--qt-page-decoration,none),var(--qt-full-hd-art);
+ background-repeat:no-repeat,no-repeat;
+ background-position:right max(2rem,9vw) top max(8rem,24vh),center center;
+ background-size:min(62vw,1080px) auto,cover;
+ opacity:calc(48% + var(--qt-pattern-mix));
+}
+@media(max-width:700px) {
+ :root[data-quant-page] body.quant-signed-in main::before {
+  background-position:left 44% top 26vh,right 28% center;
+  background-size:134vw auto,cover
+ }
+}
+@media(forced-colors:active),print {
+ :root[data-quant-page] body.quant-signed-in main::before {display:none}
 }
 """
