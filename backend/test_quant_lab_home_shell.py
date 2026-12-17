@@ -10,6 +10,17 @@ from gb_backend.web.desk.research import INSTRUMENT_ANALYSIS_HTML, SCAN_HTML, SC
 
 
 class QuantLabHomeShellTests(unittest.TestCase):
+    def test_quant_workbench_uses_layered_surfaces_and_separate_action_colours(self):
+        doc, _ = quant_lab_preview_document()
+        self.assertIn("--qt-workbench-glass:color-mix(in srgb,var(--qt-surface) 72%,transparent)", doc)
+        self.assertIn("background-repeat:no-repeat;background-position:top 1rem right", doc)
+        self.assertIn("background:var(--qt-fill);color:var(--qt-ink)", doc)
+        self.assertIn("border:1px solid var(--qt-workbench-edge);border-radius:12px", doc)
+        self.assertIn("header.top #menubtn[aria-expanded=true]", doc)
+        self.assertIn("background:var(--qt-active)", doc)
+        self.assertIn("color:var(--qt-down);border-color:color-mix", doc)
+        self.assertEqual(doc.count('id="quantBuilderBacktest"'), 1)
+
     def test_related_shortcuts_and_global_ai_follow_theme_tokens(self):
         doc, _ = quant_lab_preview_document()
         self.assertIn("header.top #gbQuickContext {color:var(--qt-focus)}", doc)

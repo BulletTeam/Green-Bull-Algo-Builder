@@ -519,3 +519,125 @@ header.top #gbQuickTabs button:focus-visible {outline:2px solid var(--qt-focus);
  outline:2px solid var(--qt-focus);outline-offset:2px
 }
 """
+
+CSS += r"""
+/* Quant workbench: one backdrop, layered cards, and distinct actions. */
+:root {
+ --qt-workbench-glass:color-mix(in srgb,var(--qt-surface) 72%,transparent);
+ --qt-workbench-inset:color-mix(in srgb,var(--qt-bg) 89%,transparent);
+ --qt-workbench-edge:color-mix(in srgb,var(--qt-brand) 33%,var(--qt-border));
+ --qt-workbench-canvas:#030507
+}
+:root:is([data-quant-page=quant-builder],[data-quant-page=res]) body.quant-signed-in {
+ background-color:var(--qt-workbench-canvas);
+ background-image:radial-gradient(ellipse at 84% 6%,#10203180,transparent 68%);
+ background-size:100% min(64rem,130vh);background-repeat:no-repeat
+}
+:root[data-quant-page=res] body.quant-signed-in {
+ background-image:radial-gradient(ellipse at 75% 12%,#101d2d8a,transparent 68%)
+}
+:root:is([data-quant-page=quant-builder],[data-quant-page=res]) body.quant-signed-in main::before {
+ background-repeat:no-repeat;background-position:top 1rem right;
+ background-size:min(100%,960px) auto;
+ opacity:calc(.16 + var(--qt-pattern-mix))
+}
+#t-quant-builder,#t-res {--qt-card-glass:var(--qt-workbench-glass)}
+#t-quant-builder>h2,#t-res>h2 {
+ position:relative;margin:.25rem 0 .8rem;padding:.35rem 0 .72rem;
+ color:var(--qt-text);font:750 clamp(1.42rem,4.7vw,2.17rem)/1.2 var(--qt-font-display);
+ letter-spacing:-.025em;border-bottom:1px solid var(--qt-border)
+}
+#t-quant-builder>h2::after,#t-res>h2::after {
+ content:"";position:absolute;bottom:-1px;inset-inline-start:0;
+ width:3.1rem;height:2px;border-radius:2px;background:var(--qt-fill)
+}
+#t-quant-builder :is(.builder-toolbar,.card),#t-res :is(.card,.gb-backtest-card) {
+ border:1px solid var(--qt-workbench-edge);border-radius:12px;
+ background:var(--qt-workbench-glass);box-shadow:0 8px 24px #0002
+}
+#t-quant-builder .builder-toolbar {gap:.72rem;align-items:end;padding:clamp(.72rem,2vw,1.05rem)}
+#t-quant-builder .builder-toolbar label {flex:1 1 12.5rem;min-width:0}
+#t-quant-builder :is(.cond,.ind),#t-res .gb-backtest-kpis>div {
+ background:var(--qt-workbench-inset);border:1px solid var(--qt-border);border-radius:8px
+}
+#t-quant-builder :is(.card summary,.builder-toolbar label),#t-res .gb-backtest-kpis small {color:var(--qt-text)}
+#t-quant-builder .card summary {
+ display:flex;min-height:44px;gap:.65rem;align-items:center;justify-content:space-between;
+ font-size:1rem;line-height:1.38
+}
+#t-quant-builder .card[open]>summary {border-bottom:1px solid var(--qt-border);padding-bottom:.35rem}
+:is(#t-quant-builder,#t-res) :is(input:not([type=checkbox],[type=radio],[type=range]),select,textarea) {
+ min-height:44px;border:1px solid var(--qt-border);border-radius:8px;
+ background:var(--qt-workbench-inset);color:var(--qt-text);color-scheme:dark
+}
+:is(#t-quant-builder,#t-res) :is(button,input,select,textarea,summary):focus-visible {
+ outline:2px solid var(--qt-focus);outline-offset:2px
+}
+:is(#t-quant-builder,#t-res) :is(.btn,.gb-backtest-tabs button,button:not([class])) {
+ min-height:44px;padding:.44rem .78rem;border:1px solid var(--qt-border);border-radius:8px;
+ background:var(--qt-raised);color:var(--qt-text);box-shadow:none
+}
+:is(#t-quant-builder,#t-res) :is(.btn,.gb-backtest-tabs button,button:not([class])):hover:not(:disabled) {
+ border-color:var(--qt-active-border);background:var(--qt-active);color:var(--qt-focus)
+}
+:is(#t-quant-builder,#t-res) :is(.btn.p,#quantBuilderBacktest,button[type=submit]):not(:disabled) {
+ border-color:var(--qt-active-border);background:var(--qt-fill);color:var(--qt-ink);
+ font-weight:750;box-shadow:0 2px 8px #0003
+}
+#t-quant-builder #quantBuilderBacktest:not(:disabled) {min-width:7.2rem}
+:is(#t-quant-builder,#t-res) button:disabled {
+ opacity:1;background:var(--qt-bg);border-color:var(--qt-border);color:var(--qt-dim);cursor:not-allowed
+}
+#t-quant-builder .quant-builder-runbar {
+ background:color-mix(in srgb,var(--qt-surface) 96%,transparent);border-color:var(--qt-workbench-edge);
+ border-radius:12px;box-shadow:0 8px 24px #0007
+}
+#t-quant-builder .quant-builder-runbar span {color:var(--qt-dim)}
+#t-res #quantResultsMain label {display:block;color:var(--qt-dim)}
+#t-res #quantResultsChoice {margin:.32rem 0 .45rem}
+#t-res .gb-backtest-card:has(> .gb-backtest-chart) {overflow:hidden}
+#t-res .gb-backtest-card>.gb-backtest-chart {display:block;width:100%;margin-inline:0}
+@media(max-width:600px) {
+ :root:is([data-quant-page=quant-builder],[data-quant-page=res]) body.quant-signed-in main::before {
+  background-size:125% auto;background-position:top 2.4rem right
+ }
+ :is(#t-quant-builder,#t-res) :is(input:not([type=checkbox],[type=radio],[type=range]),select,textarea) {font-size:16px}
+ #t-quant-builder .builder-toolbar label {flex:1 1 9.5rem}
+ #t-quant-builder .builder-toolbar label:first-child {flex-basis:100%}
+}
+@media(forced-colors:active),print {
+ :root {--qt-workbench-glass:Canvas;--qt-workbench-inset:Canvas;--qt-workbench-edge:CanvasText}
+}
+"""
+
+CSS += r"""
+/* Do not let the legacy green controls leak into a different active palette. */
+header.top #menubtn,header.top #quantMenuClose {
+ color:var(--qt-text);background:var(--qt-raised);border-color:var(--qt-border);box-shadow:none
+}
+header.top #menubtn:hover,header.top #menubtn[aria-expanded=true] {
+ color:var(--qt-focus);background:var(--qt-active);border-color:var(--qt-active-border)
+}
+#drawer #quantMenuClose {
+ color:var(--qt-text);background:var(--qt-raised);border-color:var(--qt-border)
+}
+header.top .gsearch .gsi {color:var(--qt-dim)}
+header.top #gsr.quant-suggest {
+ background:var(--qt-surface);color:var(--qt-text);border-color:var(--qt-border)
+}
+#gsr.quant-suggest :is(.quant-suggest-note,.quant-exchange,[role=option] small) {color:var(--qt-dim)}
+#gsr.quant-suggest [role=option] {border-color:var(--qt-border)}
+#gsr.quant-suggest [role=option]:is(:hover,[aria-selected=true]) {
+ color:var(--qt-focus);background:var(--qt-active)
+}
+#quantNav .ni[aria-current=page]::before,#bnav button.on:not(.bull)::after {
+ background:var(--qt-fill);box-shadow:none
+}
+#t-quant-builder :is(input[type=checkbox],input[type=radio]),#t-res input[type=checkbox] {
+ accent-color:var(--qt-focus)
+}
+:is(#t-quant-builder,#t-res) .btn.danger:not(:disabled) {
+ color:var(--qt-down);border-color:color-mix(in srgb,var(--qt-down) 35%,var(--qt-border));
+ background:color-mix(in srgb,var(--qt-down) 9%,var(--qt-surface))
+}
+"""
