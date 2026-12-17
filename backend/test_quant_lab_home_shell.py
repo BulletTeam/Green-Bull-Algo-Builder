@@ -50,7 +50,9 @@ class QuantLabHomeShellTests(unittest.TestCase):
     def test_signed_out_header_and_login_have_separate_roles(self):
         doc, _ = quant_lab_preview_document()
         form=doc.split('<section id="auth"',1)[1].split("</section>",1)[0]
-        self.assertTrue('class="quant-auth-scene" aria-hidden="true"' in form)
+        self.assertIn('class="quant-auth-layout"',form)
+        self.assertIn('body.quant-auth-visible > #quantLabBackdrop',doc)
+        self.assertIn("classList.toggle('quant-auth-visible',visible)",doc)
         self.assertTrue('class="quant-auth-body"' in form)
         self.assertIn('id="quantLoginScreen"',form)
         self.assertIn('id="quantSignupScreen" hidden',form)
@@ -65,18 +67,16 @@ class QuantLabHomeShellTests(unittest.TestCase):
         self.assertTrue('Live order placement disabled' in form)
         self.assertTrue('main:has(> #auth:not([hidden])) > :is(#t-home,#quantBuildMark)' in doc)
 
-    def test_auth_graphic_is_noninteractive_and_responsive(self):
+    def test_auth_uses_only_fixed_art_behind_a_floating_card(self):
         doc, _ = quant_lab_preview_document()
-        self.assertTrue('class="quant-auth-spectrum"' in doc)
-        self.assertTrue('position:fixed;inset:0;overflow:hidden;z-index:-1;pointer-events:none' in doc)
-        self.assertIn('class="quant-auth-layout"',doc)
+        self.assertNotIn('class="quant-auth-plot"', doc)
+        self.assertNotIn('class="quant-auth-story"', doc)
+        self.assertIn('position:fixed;inset:0 0 auto;width:auto;height:100vh;height:100lvh;', doc)
+        self.assertIn('z-index:-1;pointer-events:none;overflow:hidden;contain:strict', doc)
+        self.assertIn('justify-items:center;align-content:start', doc)
+        self.assertIn('color-mix(in srgb,#101821 88%,transparent)', doc)
+        self.assertIn('@media(pointer:coarse) and (orientation:portrait) and (min-width:800px)', doc)
         self.assertIn('class="quant-auth-footer"',doc)
-        self.assertEqual(len(re.findall(r'<g class="q-step" data-bar=', doc)),28)
-        self.assertIn('class="q-average q-slow" pathLength="1"',doc)
-        self.assertIn('.quant-auth-spectrum :is(.q-candle,.q-average) {animation:none}',doc)
-        self.assertNotIn('quant-auth-scan',doc)
-        self.assertIn('id="quantLabBackdrop" aria-hidden="true"',doc)
-        self.assertIn('overflow-anchor:none;scroll-padding-bottom',doc)
         self.assertEqual(doc.count('id="login"'),1)
 
     def test_approved_brand_assets_are_bound_to_their_own_surfaces(self):

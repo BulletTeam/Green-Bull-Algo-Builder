@@ -5,6 +5,21 @@ from functools import lru_cache
 CSS = r"""
 #quantLabBackdrop {display:none}
 body.quant-signed-in > #quantLabBackdrop {display:block;overflow:hidden;contain:strict}
+/* Reuse the same motion layer on the sign-in screen, never as a chart widget. */
+body.quant-auth-visible > #quantLabBackdrop {
+ display:block;position:fixed;inset:0 0 auto;width:auto;height:100vh;height:100lvh;
+ z-index:-1;pointer-events:none;overflow:hidden;contain:strict;
+ transform:translateZ(0);background:#060d17 var(--qt-studio-photo) center / cover no-repeat;
+ --gb-wall-crop:54%;--gb-wall-mobile:53%;--gb-wall-phase:-2.2s
+}
+body.quant-auth-visible > #quantLabBackdrop .gb-market-wall {opacity:.88}
+body.quant-auth-visible > #quantLabBackdrop::after {
+ background:radial-gradient(ellipse at 50% 36%,#04091030 0%,#04090f18 52%,#03070ccd 100%),
+            linear-gradient(0deg,#03070de0,transparent 37%,#04090f44)
+}
+@media(max-width:700px) {
+ body.quant-auth-visible > #quantLabBackdrop .gb-market-wall {opacity:.75;width:940px;left:53%}
+}
 #quantLabBackdrop .gb-market-wall {
  position:absolute;top:0;left:var(--gb-wall-crop,50%);width:max(125%,1080px);height:100%;
  transform:translateX(-50%);opacity:.64;pointer-events:none
@@ -30,7 +45,7 @@ body.quant-signed-in > #quantLabBackdrop {display:block;overflow:hidden;contain:
  .gb-market-wall :is(.wall-incoming,.wall-pulse) {animation:none}
  .gb-market-wall .wall-incoming {opacity:.66}
 }
-@media(forced-colors:active), print {body.quant-signed-in > #quantLabBackdrop {display:none!important}}
+@media(forced-colors:active), print {body:is(.quant-signed-in,.quant-auth-visible) > #quantLabBackdrop {display:none!important}}
 """
 
 # Width, position and timing do not depend on data, the actual viewport scroll,
