@@ -18,6 +18,7 @@ class QuantLabHomeShellTests(unittest.TestCase):
         self.assertIn("border:1px solid var(--qt-workbench-edge);border-radius:12px", doc)
         self.assertIn("header.top #menubtn[aria-expanded=true]", doc)
         self.assertIn("--qt-sky-light:#122436", doc)
+        self.assertIn("opacity:calc(16% + var(--qt-pattern-mix))", doc)
         self.assertIn("body.quant-signed-in main::before {background-repeat:no-repeat}", doc)
         self.assertIn("background:var(--qt-active)", doc)
         self.assertIn("color:var(--qt-down);border-color:color-mix", doc)
@@ -79,7 +80,7 @@ assert.equal(quantAppearance.lang(),'en');
 
     def test_builder_backtest_reads_normal_dates_and_does_not_open_a_form(self):
         doc,_=quant_lab_preview_document()
-        self.assertIn('id="quantBuilderBacktest" aria-controls="builderSavedActions">▶ Backtest',doc)
+        self.assertIn('id="quantBuilderBacktest" aria-controls="builderSavedActions">▶︎ Backtest',doc)
         self.assertIn('if(!managedBuilder){actions.append(savedBacktestPanel(r,actions));actions.hidden=false;}',doc)
         self.assertIn('const me=managedBuilder?managedViewer:await identity()',doc)
         if not shutil.which("node"):

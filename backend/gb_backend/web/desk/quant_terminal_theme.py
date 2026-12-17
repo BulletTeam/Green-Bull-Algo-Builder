@@ -539,7 +539,7 @@ CSS += r"""
 :root:is([data-quant-page=quant-builder],[data-quant-page=res]) body.quant-signed-in main::before {
  background-repeat:no-repeat;background-position:top 1rem right;
  background-size:min(100%,960px) auto;
- opacity:calc(.16 + var(--qt-pattern-mix))
+ opacity:calc(16% + var(--qt-pattern-mix))
 }
 #t-quant-builder,#t-res {--qt-card-glass:var(--qt-workbench-glass)}
 #t-quant-builder>h2,#t-res>h2 {
