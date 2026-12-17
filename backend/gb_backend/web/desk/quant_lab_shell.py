@@ -2922,6 +2922,43 @@ main:has(> #auth:not([hidden])) > :is(#t-home,#quantBuildMark) {display:none}
 #auth #deskRegistration > summary {font-size:.83rem;color:var(--qt-dim)}
 #auth .quant-auth-disclosure {margin:16px 0 0;color:var(--qt-dim);font-size:.7rem}
 @media(max-width:340px){body:not(.quant-signed-in) .quant-auth-mode {display:none}}
+#auth .quant-auth-intro {display:none}
+@media(min-width:800px){
+ body:not(.quant-signed-in) main:has(> #auth:not([hidden])){
+  max-width:none;padding:0 clamp(24px,5vw,80px) 28px
+ }
+ #auth:not([hidden]){
+  display:grid;grid-template-columns:minmax(0,1.28fr) minmax(320px,420px);
+  align-items:center;gap:clamp(24px,5vw,80px);width:min(100%,1152px);max-width:none;
+  min-height:clamp(450px,calc(100svh - 134px),680px);
+  margin:20px auto 0;padding:0;overflow:visible;
+  border:0;border-radius:0;background:none;box-shadow:none
+ }
+ #auth .quant-auth-art {display:none}
+ #auth .quant-auth-intro {
+  display:block;min-width:0;padding:clamp(24px,4.2vw,64px);overflow:hidden;
+  border:1px solid var(--qt-border);border-radius:20px;background-color:#0b1418;
+  background-image:linear-gradient(100deg,#0a141afc 4%,#0a141adb 57%,#0b1a22a8),var(--qt-studio-photo);
+  background-position:center,center;background-size:cover
+ }
+ #auth .quant-auth-intro .quant-auth-kicker {font-size:.68rem;letter-spacing:.16em}
+ #auth .quant-auth-intro h2 {
+  margin:14px 0 16px;font:760 clamp(2.05rem,3.52vw,3.6rem)/1.08 var(--qt-font-display,system-ui);
+  letter-spacing:-.04em;color:var(--qt-text);max-width:11ch
+ }
+ #auth .quant-auth-intro p:not(.quant-auth-kicker) {
+  margin:0;max-width:38ch;color:var(--qt-dim);font-size:clamp(.87rem,1.2vw,1rem);line-height:1.55
+ }
+ #auth .quant-auth-flow {display:grid;gap:0;margin:26px 0 0;padding:0;list-style:none}
+ #auth .quant-auth-flow li {display:flex;align-items:center;gap:12px;padding:10px 0;border-top:1px solid var(--qt-border)}
+ #auth .quant-auth-flow span {color:var(--qt-brand);font:650 .68rem/1 var(--qt-font-num,monospace);letter-spacing:.08em}
+ #auth .quant-auth-flow strong {color:var(--qt-text);font-size:.82rem;font-weight:650}
+ #auth .quant-auth-body {
+  min-width:0;padding:clamp(22px,3vw,34px);background:var(--qt-surface);
+  border:1px solid var(--qt-border);border-radius:16px;box-shadow:0 22px 72px #0004
+ }
+}
+
 
 .quant-brand-ai-title{display:flex;align-items:center;gap:10px}
 .quant-brand-ai-title h2{margin-block:0}
@@ -3151,8 +3188,18 @@ header.top .sub1{display:block;font-size:10px;letter-spacing:0}
     auth=DESK_AUTH_HTML.replace('<section id="auth"', '<section id="auth" class="card" hidden', 1)
     auth=auth.replace('<h2 id="deskSignInTitle">Sign in</h2>',
         '<h2 id="deskSignInTitle">Sign in</h2><p id="quantAuthNotice" role="status"></p>',1)
+    auth_intro=(
+        '<div class="quant-auth-intro" role="region" aria-labelledby="quantAuthIntroTitle">'
+        '<p class="quant-auth-kicker">Green Bull / Quant Lab</p>'
+        '<h2 id="quantAuthIntroTitle">Research. Build. Validate.</h2>'
+        '<p>A workspace for building trading strategies and testing them against historical data.</p>'
+        '<ol class="quant-auth-flow" aria-label="Quant Lab workflow">'
+        '<li><span aria-hidden="true">01</span><strong>Build a strategy</strong></li>'
+        '<li><span aria-hidden="true">02</span><strong>Run a historical backtest</strong></li>'
+        '<li><span aria-hidden="true">03</span><strong>Review the results</strong></li>'
+        '</ol></div>')
     auth=auth.replace('<h2 id="deskSignInTitle">',
-        '<div class="quant-auth-art" aria-hidden="true">'+_brand_image("welcome",(900,503))+
+        auth_intro+'<div class="quant-auth-art" aria-hidden="true">'+_brand_image("welcome",(900,503))+
         '</div><div class="quant-auth-body"><p class="quant-auth-kicker">Private workspace</p><h2 id="deskSignInTitle">',1)
     auth=auth.replace('</h2><p id="quantAuthNotice"',
         '</h2><p class="quant-auth-caption">Continue to your Green Bull workspace.</p><p id="quantAuthNotice"',1)

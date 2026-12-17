@@ -30,6 +30,14 @@ class QuantLabHomeShellTests(unittest.TestCase):
         self.assertTrue('Live order placement is disabled' in form)
         self.assertTrue('main:has(> #auth:not([hidden])) > :is(#t-home,#quantBuildMark)' in doc)
 
+    def test_desktop_auth_splits_editorial_from_sign_in(self):
+        doc, _ = quant_lab_preview_document()
+        self.assertTrue('#auth .quant-auth-intro {display:none}' in doc)
+        self.assertTrue('grid-template-columns:minmax(0,1.28fr) minmax(320px,420px)' in doc)
+        self.assertTrue('id="quantAuthIntroTitle">Research. Build. Validate.' in doc)
+        self.assertTrue('#auth .quant-auth-art {display:none}' in doc)
+        self.assertEqual(doc.count('id="login"'),1)
+
     def test_approved_brand_assets_are_bound_to_their_own_surfaces(self):
         doc, policy = quant_lab_preview_document()
         for scope,role in (('class="brand quant-wordmark"','bull'),
