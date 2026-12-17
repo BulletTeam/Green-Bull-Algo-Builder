@@ -10,7 +10,7 @@ import json
 
 from sqlalchemy import text
 
-from .private_saved_replay import Attestation, AttestedDay, ContractWindow, _binding
+from .private_saved_replay import Attestation, AttestedDay, ContractWindow, OPTION_FAMILIES, _binding
 from .reference_plans import hash_text
 from desk_auth import Denied
 
@@ -23,7 +23,7 @@ _BATCH_INDEX = text("""
     JOIN gb_private.upstox_minute_batches b USING(trade_day,kind,series_key)
     WHERE b.owner_id=:owner AND b.account_id=:account AND b.instrument=:instrument
       AND (b.kind='spot' OR (b.kind='expired_option'
-            AND b.payload->'identity'->'metadata'->>'selection'='private_provider_exact'))
+            AND b.payload->'identity'->'metadata'->>'selection'=:option_family))
     LIMIT :cap
 """)
 
@@ -37,7 +37,8 @@ def pin_stored_batches(conn, expected):
     No data is committed here; no fallback to shared or alternate accounts.
     """
     if (type(expected) is not Attestation or type(expected.first) is not date
-            or type(expected.last) is not date or type(expected.days) is not tuple
+            or type(expected.last) is not date or type(expected.option_family) is not str or expected.option_family not in OPTION_FAMILIES
+            or type(expected.days) is not tuple
             or not 1 <= len(expected.days) <= _MAX_DAYS
             or len(expected.days) != (expected.last - expected.first).days + 1):
         raise Denied("exact_backtest_attestation_unavailable")
@@ -67,7 +68,7 @@ def pin_stored_batches(conn, expected):
         found = {}
         if wanted:
             params = dict(owner=scope[0], account=scope[1], instrument=scope[2],
-                          cap=len(wanted)+1, requested=json.dumps([
+                          cap=len(wanted)+1, option_family=expected.option_family, requested=json.dumps([
                               dict(trade_day=d.isoformat(), kind=k, series_key=s)
                               for d, k, s in wanted]))
             for row in conn.execute(_BATCH_INDEX, params).mappings():

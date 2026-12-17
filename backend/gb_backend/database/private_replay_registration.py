@@ -17,7 +17,7 @@ from uuid import UUID
 from desk_auth import Denied
 from .continuous_replay_input import Contract, MAX_CONTRACTS
 from .private_replay_batch_pins import workspace_pin_resolver
-from .private_saved_replay import Attestation, AttestedDay, ContractWindow, run_private_saved_replay
+from .private_saved_replay import Attestation, AttestedDay, ContractWindow, OPTION_FAMILIES, run_private_saved_replay
 
 _LIMIT = 16 * 1024 * 1024
 _SHA = re.compile(r"[0-9a-f]{64}\Z")
@@ -107,10 +107,16 @@ def from_pinned_artifact(path, expected_sha256):
     if not raw or len(raw) > _LIMIT or sha256(raw).hexdigest() != expected_sha256:
         raise ValueError("reviewed archive artifact is missing or changed")
     v = json.loads(raw, object_pairs_hook=_unique)
-    _fields(v, "version owner account route_revision strategy_id revision_hash instrument first last catalog_sha256 contracts days")
+    base = "version owner account route_revision strategy_id revision_hash instrument first last catalog_sha256 contracts days"
+    if type(v) is not dict or type(v.get("version")) is not int or v["version"] not in (1, 2):
+        raise ValueError("invalid reviewed archive registration")
+    _fields(v, base if v["version"] == 1 else base + " option_family")
+    family = v.get("option_family", "private_provider_exact")
+    if type(family) is not str or family not in OPTION_FAMILIES:
+        raise ValueError("invalid reviewed archive option family")
     first, last = _date(v["first"]), _date(v["last"])
     revision = v["route_revision"]
-    if (type(v["version"]) is not int or v["version"] != 1 or type(revision) is not int or revision < 0
+    if (type(revision) is not int or revision < 0
             or not date(1990, 1, 1) <= first <= last or (last-first).days >= 1827
             or v["instrument"] not in ("BN", "N50", "FIN", "SEN")):
         raise ValueError("invalid reviewed archive range")
@@ -120,7 +126,7 @@ def from_pinned_artifact(path, expected_sha256):
         raise ValueError("reviewed archive dates are not continuous")
     return RegisteredReplay(Attestation(_scope_uuid(v["owner"]), _scope_uuid(v["account"]), revision,
                             str(_scope_uuid(v["strategy_id"])), _sha(v["revision_hash"]), v["instrument"],
-                            first, last, _sha(v["catalog_sha256"]), contracts, days))
+                            first, last, _sha(v["catalog_sha256"]), contracts, days, family))
 
 
 class RegisteredReplay:

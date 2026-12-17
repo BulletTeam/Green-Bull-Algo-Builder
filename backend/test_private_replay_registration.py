@@ -68,6 +68,15 @@ class PrivateRegistrationTests(TestCase):
         self.assertFalse(receipt["live_orders_enabled"])
         self.assertGreaterEqual(len(self.host.reads), 2)
 
+    def test_explicit_version_two_registration_keeps_legacy_provenance(self):
+        self.host.use_legacy()
+        obj=self.register({"version":2,"option_family":"private_legacy_sqlite_paise"})
+        self.assertEqual(obj.reviewed.option_family,"private_legacy_sqlite_paise")
+        with patch.object(p,"calendar_rows",return_value=self.host.sessions):
+            result=self.host.backtest_saved_strategy("owner-fixture",self.identity)
+        self.assertTrue(result["backtest_performed"])
+        self.assertEqual(result["archive_source"],"private_legacy")
+
     def test_same_registration_can_never_authorize_a_different_account_or_user(self):
         self.register()
         self.host.account = UUID(int=55)

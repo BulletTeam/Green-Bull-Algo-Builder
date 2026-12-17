@@ -108,9 +108,10 @@ def _fits(response):
     return True
 
 
-def seal_private_result(saved, first, last, sessions, contract_count, claim, result):
+def seal_private_result(saved, first, last, sessions, contract_count, claim, result, *,
+                        option_family="private_provider_exact"):
     """Adapt a successfully revalidated worker result; never claims live or global coverage."""
-    if type(saved) is not dict:
+    if type(saved) is not dict or option_family not in ("private_provider_exact", "private_legacy_sqlite_paise"):
         _invalid()
     sid = saved.get("strategy_id")
     revision = saved.get("snapshot_hash")
@@ -124,7 +125,7 @@ def seal_private_result(saved, first, last, sessions, contract_count, claim, res
     normal = dict(first=first.isoformat(),last=last.isoformat())
     dataset = dict(scope=dict(instrument=symbol,**normal,spot_source="owner_private_upstox",
                               option_archive="upstox_option"),
-                   source_policy="owner_private_upstox",option_family="private_provider_exact",
+                   source_policy="owner_private_upstox",option_family=option_family,
                    dataset_sha256=claim,dataset_hash_kind="owner_private_attested_input_v2",
                    replay_mode="one_continuous_run",state="stored_history",
                    reviewed_open_dates=opened,reviewed_spot_only_days=n_spot_only,
@@ -132,7 +133,8 @@ def seal_private_result(saved, first, last, sessions, contract_count, claim, res
                    gaps=[],calendar_verified=True,coverage_verified=False,
                    live=False,execution_eligible=False)
     response = dict(strategy_id=sid,snapshot_hash=revision,instrument=symbol,input_sha256=claim,
-                    archive_source="private_upstox",normal_dates=normal,dataset=dataset,
+                    archive_source="private_legacy" if option_family=="private_legacy_sqlite_paise" else "private_upstox",
+                    normal_dates=normal,dataset=dataset,
                     result=result,backtest_performed=True,coverage_verified=False,
                     execution_eligible=False,live_orders_enabled=False,
                     limitations=["Historical simulation only. The owner-private input identity is not a guarantee of full market coverage.",

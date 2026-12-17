@@ -14,7 +14,7 @@ from gb_backend.database import builder_history as bh
 from gb_backend.database import continuous_replay_input as cr
 from gb_backend.database import private_saved_replay as p
 from gb_backend.database.derivative_plans import epoch_bounds
-from gb_backend.database.private_upstox_archive import exact_option_identity, minute_batch
+from gb_backend.database.private_upstox_archive import exact_option_identity, legacy_option_identity, minute_batch
 from gb_backend.database.reference_plans import digest, session_row
 from gb_backend.strategy.pg_strategy_library import _validate
 from desk_auth import Denied
@@ -139,6 +139,26 @@ class Fixture:
                 (r["owner_id"],r["account_id"],r["instrument"])==(params["owner"],params["account"],params["instrument"])])
         raise AssertionError(sql)
 
+    def use_legacy(self):
+        attested = []
+        new_sid = None
+        for day in self.attestation.days:
+            opt = day.options[0]
+            row = next(r for r in self.data if r["trade_day"] == day.day and r["kind"] == "expired_option")
+            # Same provider contract, independently fingerprinted retained slice for each day.
+            identity = legacy_option_identity("NSE_FO|99990|06-10-2026","N50",LAST.isoformat(),
+                         24000,"CE",0,65,"FIXTURE",digest(["legacy-slice",day.day.isoformat()]))
+            new_sid = identity["series_id"]
+            values = [tuple(x) for x in row["payload"]["rows"]]
+            values[-1] = (*values[-1][:5], None, None)
+            b = minute_batch("N50",day.day.isoformat(),day.option_segment_sha256,opt.spans,values,
+                             identity=identity,today=TODAY)
+            row.update(payload=b,digest=digest(b),series_key=new_sid)
+            attested.append(replace(day,options=(replace(opt,series_id=new_sid,batch_sha256=digest(b)),)))
+        self.attestation = replace(self.attestation,days=tuple(attested),
+             contracts=(replace(self.attestation.contracts[0],series_id=new_sid),),
+             option_family="private_legacy_sqlite_paise")
+
     def use_general(self, **overrides):
         self.settings={**SETTINGS,"general":{**SETTINGS["general"],**overrides}}
         _,_,self.revision=_validate("fixture","N50",self.settings)
@@ -186,6 +206,26 @@ class PrivateSavedReplayTests(unittest.TestCase):
         self.assertEqual(actual["result"],expected["result"])
         self.assertEqual(len(actual["result"]["trades"]),2)
         self.assertEqual(len(f.data[-1]["payload"]["rows"]),375)
+
+    def test_legacy_batch_runs_one_continuous_replay_with_its_own_source(self):
+        f=Fixture()
+        f.use_legacy()
+        r=f.run()
+        self.assertTrue(r["backtest_performed"])
+        self.assertEqual(r["archive_source"],"private_legacy")
+        self.assertEqual(r["dataset"]["option_family"],"private_legacy_sqlite_paise")
+        self.assertEqual(r["dataset"]["replay_mode"],"one_continuous_run")
+        self.assertEqual(r["dataset"]["reviewed_open_dates"],[FIRST.isoformat(),LAST.isoformat()])
+        self.assertFalse(r["live_orders_enabled"])
+        self.assertTrue(all(params["option_family"]=="private_legacy_sqlite_paise" for _,params in f.reads))
+
+    def test_legacy_rows_cannot_be_replayed_under_provider_family(self):
+        f=Fixture()
+        f.use_legacy()
+        f.attestation=replace(f.attestation,option_family="private_provider_exact")
+        with self.assertRaises(Denied) as exc:
+            f.run()
+        self.assertEqual(exc.exception.code,"archive_coverage_changed")
 
     def test_reviewed_uneligible_session_keeps_spot_without_option_bars(self):
         f=Fixture()

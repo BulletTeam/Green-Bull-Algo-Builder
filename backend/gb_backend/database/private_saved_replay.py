@@ -34,8 +34,9 @@ _PAGE = text("""SELECT b.owner_id,b.account_id,b.instrument,b.kind,b.series_key,
     JOIN gb_private.upstox_minute_batches b USING(trade_day,kind,series_key)
     WHERE b.owner_id=:owner AND b.account_id=:account AND b.instrument=:instrument
       AND (b.kind='spot' OR (b.kind='expired_option'
-            AND b.payload->'identity'->'metadata'->>'selection'='private_provider_exact'))
+            AND b.payload->'identity'->'metadata'->>'selection'=:option_family))
     ORDER BY b.trade_day,b.kind,b.series_key LIMIT :cap""")
+OPTION_FAMILIES = frozenset(("private_provider_exact", "private_legacy_sqlite_paise"))
 _MAX_SECONDS = 900
 _MAX_CONTRACTS_PER_DAY = 32
 _MAX_LISTED_EXPIRIES_PER_DAY = 128
@@ -74,6 +75,7 @@ class Attestation:
     catalog_sha256: str  # independently reviewed exact point-in-time strategy contract universe
     contracts: tuple[replay.Contract, ...]
     days: tuple[AttestedDay, ...]
+    option_family: str = "private_provider_exact"
 
 
 def _binding(c, owner):
@@ -102,6 +104,8 @@ def _manifest(attest, owner, saved, first, last, binding, today):
         raise Denied("archive_coverage_changed")
     if type(a.days) is not tuple or len(a.days)!=(last-first).days+1 or type(a.contracts) is not tuple:
         raise Denied("exact_backtest_attestation_unavailable")
+    if type(a.option_family) is not str or a.option_family not in OPTION_FAMILIES:
+        raise Denied("exact_backtest_attestation_unavailable")
     hash_text(a.catalog_sha256)
     contracts={c.series_id:c for c in a.contracts if type(c) is replay.Contract}
     if (len(contracts)!=len(a.contracts) or len(contracts)>replay.MAX_CONTRACTS
@@ -112,6 +116,7 @@ def _manifest(attest, owner, saved, first, last, binding, today):
     claim=digest(dict(version=2,owner=str(owner),account=str(a.account),route=a.route_revision,
         credential_updated=binding[2].isoformat(),revision=a.revision_hash,strategy=a.strategy_id,
         instrument=a.instrument,first=first.isoformat(),last=last.isoformat(),catalog=a.catalog_sha256,
+        option_family=a.option_family,
         contracts=[(c.series_id,c.expiry.isoformat(),c.right,str(c.strike),c.lot) for c in a.contracts]))
     for i,d in enumerate(a.days):
         day=first+timedelta(days=i)
@@ -229,7 +234,7 @@ def _to_columns(engine, day, values, is_option):
     return (np.fromiter((base+(row[0]-lo)//60 for row in values),dtype="int64",count=n),*prices,*counts)
 
 
-def _page(c,engine,owner,account,symbol,claim,wanted,days,contracts,today):
+def _page(c,engine,owner,account,symbol,claim,wanted,days,contracts,today,option_family):
     needed={}
     for d in wanted:
         pinned,ops=days[d.day]
@@ -237,6 +242,7 @@ def _page(c,engine,owner,account,symbol,claim,wanted,days,contracts,today):
         for sid,w in ops.items():
             needed[d.day,"expired_option",sid]=(w.spans,pinned.option_segment_sha256,w.batch_sha256)
     params=dict(owner=owner,account=account,instrument=symbol,cap=len(needed)+1,
+                option_family=option_family,
                 requested=json.dumps([dict(trade_day=d.isoformat(),kind=k,series_key=s) for d,k,s in needed]))
     spot,options={},{}
     for r in c.execution_options(yield_per=8).execute(_PAGE,params).mappings():
@@ -256,7 +262,7 @@ def _page(c,engine,owner,account,symbol,claim,wanted,days,contracts,today):
         if is_option:
             identity=valid["identity"]
             contract=contracts[key[2]]
-            if (identity["metadata"]["selection"]!="private_provider_exact" or
+            if (identity["metadata"]["selection"]!=option_family or
                     (identity["expiry"],identity["option_type"],Decimal(identity["strike"]),identity["lot_size"])
                     !=(contract.expiry.isoformat(),contract.right,contract.strike,contract.lot)):
                 raise Denied("archive_coverage_changed")
@@ -273,11 +279,11 @@ def run_private_saved_replay(service,token,strategy_id,revision,first,last,*,res
                              engine,today=None):
     """Authenticate exact saved scope before admission, every page, and result.
 
-    This internal worker accepts only provider-exact expired-option input.
+    This internal worker accepts one server-attested option provenance per replay.
     Per-batch content pins and repeated role/identity checks allow short
     transactions: no read is trusted merely because a snapshot label matches.
     The trusted resolver may return None when catalog/session evidence is not
-    retained. No fallback to shared, legacy, or alternate private sources.
+    retained. No fallback or mixing between storage families or private accounts.
     """
     today=today or datetime.now(IST).date()
     _window(first,last,today)
@@ -304,7 +310,7 @@ def run_private_saved_replay(service,token,strategy_id,revision,first,last,*,res
             raise Denied("archive_coverage_changed")
         with service.workspace(token) as (c,principal):
             recheck(c,principal)
-            page=_page(c,engine,owner,binding[0],saved["instrument"],claim,wanted,days,contracts,today)
+            page=_page(c,engine,owner,binding[0],saved["instrument"],claim,wanted,days,contracts,today,attestation.option_family)
         if monotonic()>=ends:
             raise Denied("archive_coverage_changed")
         if wanted[-1].day==last_open:
@@ -318,4 +324,4 @@ def run_private_saved_replay(service,token,strategy_id,revision,first,last,*,res
     if any(count and reason.split("] ")[-1] not in ("IV ফিল্টার","গ্যাপ ফিল্টার")
            for reason,count in result["meta"]["skipped"].items()):
         raise Denied("strategy_inputs_incomplete")
-    return seal_private_result(saved,first,last,sessions,len(attestation.contracts),claim,result)
+    return seal_private_result(saved,first,last,sessions,len(attestation.contracts),claim,result,option_family=attestation.option_family)

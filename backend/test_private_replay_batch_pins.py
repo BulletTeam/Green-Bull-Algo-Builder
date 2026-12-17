@@ -54,7 +54,8 @@ class BatchPinsTest(unittest.TestCase):
         self.assertEqual(actual.catalog_sha256, initial.catalog_sha256)
         for sql, args in db.reads:
             self.assertIn("b.owner_id=:owner AND b.account_id=:account", sql)
-            self.assertIn("private_provider_exact", sql)
+            self.assertIn(":option_family", sql)
+            self.assertEqual(args["option_family"], "private_provider_exact")
             self.assertEqual((args["owner"], args["account"], args["instrument"]), (OWNER, ACCOUNT, "BN"))
         for old, new in zip(initial.days, actual.days):
             self.assertIsNone(old.spot_batch_sha256)
