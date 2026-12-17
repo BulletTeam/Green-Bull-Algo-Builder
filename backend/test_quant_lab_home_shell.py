@@ -17,6 +17,8 @@ class QuantLabHomeShellTests(unittest.TestCase):
         self.assertIn("background:var(--qt-fill);color:var(--qt-ink)", doc)
         self.assertIn("border:1px solid var(--qt-workbench-edge);border-radius:12px", doc)
         self.assertIn("header.top #menubtn[aria-expanded=true]", doc)
+        self.assertIn("--qt-sky-light:#122436", doc)
+        self.assertIn("body.quant-signed-in main::before {background-repeat:no-repeat}", doc)
         self.assertIn("background:var(--qt-active)", doc)
         self.assertIn("color:var(--qt-down);border-color:color-mix", doc)
         self.assertEqual(doc.count('id="quantBuilderBacktest"'), 1)

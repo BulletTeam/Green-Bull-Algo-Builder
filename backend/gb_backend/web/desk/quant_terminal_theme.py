@@ -641,3 +641,38 @@ header.top #gsr.quant-suggest {
  background:color-mix(in srgb,var(--qt-down) 9%,var(--qt-surface))
 }
 """
+
+CSS += r"""
+/* Shared natural palette: slate for the surface, blue for depth, green for identity. */
+:root {
+ color-scheme:dark;
+ --qt-sky-light:#122436;
+ --qt-clay:#030507;
+ --qt-card-glass:color-mix(in srgb,var(--qt-surface) 76%,transparent)
+}
+body.quant-signed-in {
+ background-color:var(--qt-clay);
+ background-image:radial-gradient(ellipse at 81% 4%,color-mix(in srgb,var(--qt-sky-light) 66%,transparent),transparent 70%);
+ background-size:100% min(66rem,135vh);background-repeat:no-repeat
+}
+body.quant-signed-in main::before {background-repeat:no-repeat}
+body.quant-signed-in main :is(section.card,article.card,details.card,div.card) {
+ border-color:var(--qt-workbench-edge)
+}
+body.quant-signed-in main .btn:not(.p,.g,.danger,.buy,.sell,[aria-pressed=true]):not(:disabled) {
+ color:var(--qt-text);background:var(--qt-raised);border-color:var(--qt-border);box-shadow:none
+}
+body.quant-signed-in main .btn:not(.danger,.buy,.sell):is([aria-pressed=true],[aria-current=page]):not(:disabled) {
+ color:var(--qt-focus);background:var(--qt-active);border-color:var(--qt-active-border)
+}
+body.quant-signed-in main .btn:is(.p,.g):not(.danger,.buy,.sell):not(:disabled) {
+ color:var(--qt-ink);background:var(--qt-fill);border-color:var(--qt-active-border);box-shadow:none
+}
+body.quant-signed-in #t-quant-builder .btn.g:not(.p):not(:disabled) {
+ color:var(--qt-text);background:var(--qt-raised);border-color:var(--qt-border)
+}
+body.quant-signed-in #quantBuilderBacktest {font-variant-emoji:text}
+@media(forced-colors:active),print {
+ :root {--qt-card-glass:Canvas;--qt-clay:Canvas}
+}
+"""
