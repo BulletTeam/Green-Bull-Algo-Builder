@@ -20,7 +20,9 @@ function node(tag,text=''){return {tag,textContent:text,value:'',children:[],isC
  reset(){},closest(){return {open:false};},focus(){}};}
 const $=id=>{if(!nodes.has(id))nodes.set(id,node(id));return nodes.get(id);};
 const api=(path,payload)=>new Promise(resolve=>pending.push({path,payload,resolve}));
-const resetSetupScan=()=>{},refreshTradingRuns=async()=>{},selectSavedTradingRevision=()=>{},labTable=()=>{};
+const resetSetupScan=()=>{},selectSavedTradingRevision=()=>{},labTable=()=>{};
+let delayedRefresh=null,releaseRefresh=null;
+const refreshTradingRuns=async()=>{if(delayedRefresh){renderStrategyLibrary({items:delayedRefresh},[],opts);await new Promise(resolve=>releaseRefresh=resolve);}};
 const id=n=>'00000000-0000-0000-0000-'+String(n).padStart(12,'0');
 const row=(n,instrument)=>({strategy_id:id(n),source_id:id(n),snapshot_hash:String(n).repeat(64),name:'S'+n,instrument,code:String(n),is_public:false,visibility_revision:1});
 const one=row(1,'BN'),two=row(2,'N50');
@@ -58,7 +60,24 @@ function next(path){const p=pending.shift();assert.ok(p);assert.ok(p.path.endsWi
  assert.match(detail.textContent,/Invalid review scope/);
  action=review.onclick();p=next('/review');p.resolve(receipt);await action;
  assert.match(detail.children[0].textContent,/Shared Builder normalization/);
+ // Import renders its new Library rows before another asynchronous run-share read finishes.
+ // The visible Load button must remain disabled until the mutation's completion.
+ delayedRefresh=[one,two];const previous=button(0,'Load settings');
+ const mutation=libraryMutation('import',{code:'fixture'},null);p=next('/import');
+ p.resolve({code:'fixture'});await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(typeof releaseRefresh,'function');
+ const imported=button(0,'Load settings');assert.equal(imported.disabled,true,'new row must disable while import refresh awaits run shares');
+ assert.equal(previous.disabled,true,'old row must disable during import');
+ await imported.onclick();assert.equal(pending.length,0);
+ releaseRefresh();await mutation;assert.equal(imported.disabled,false);
+ action=imported.onclick();p=next('/export');p.resolve(exportOf(one));await action;
+ assert.equal($('libraryName').value,'S1');assert.equal($('libraryInstrument').value,'BN');
+ // Principal change during any pending export keeps the new owner's draft private.
+ action=imported.onclick();p=next('/export');epoch++;clearStrategyLibrary();
+ $('libraryName').value='new owner draft';p.resolve(exportOf(one));await action;
+ assert.equal($('libraryName').value,'new owner draft');
  assert.equal(pending.length,0);
+
 })().catch(e=>{console.error(e);process.exitCode=1;});
 """
         completed = subprocess.run(["node"], input=fixture+"\n"+src+"\n"+test,

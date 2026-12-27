@@ -125,16 +125,21 @@ function savedBacktestPanel(s,row){
 
 STRATEGY_LIBRARY_JS = r"""
 let libraryRevision=0,libraryLoadRevision=0,libraryBusy=false;
+const libraryLoadButtons=new Set();
+function setLibraryBusy(value){
+ libraryBusy=value;
+ for(const button of libraryLoadButtons)button.disabled=value;
+}
 let builderDraftStaged=false;
 function clearStrategyLibrary(){
- libraryRevision++;libraryLoadRevision++;libraryBusy=false;builderDraftStaged=false;
+ libraryRevision++;libraryLoadRevision++;libraryLoadButtons.clear();setLibraryBusy(false);builderDraftStaged=false;
  $('libraryImport').reset();$('librarySave').reset();
  $('libraryItems').replaceChildren();$('libraryArchived').replaceChildren();$('libraryStatus').textContent='';
  $('libraryRefresh').disabled=false;
 }
 async function libraryMutation(path,payload,button){
  if(libraryBusy)return;
- const gen=epoch;libraryLoadRevision++;libraryBusy=true;if(button)button.disabled=true;
+ const gen=epoch;libraryLoadRevision++;setLibraryBusy(true);if(button)button.disabled=true;
  try{
   const result=await api('/api/workspace/strategies/'+path,payload);
   if(gen!==epoch)return;
@@ -144,10 +149,10 @@ async function libraryMutation(path,payload,button){
   if(path==='save'){$('librarySave').reset();builderDraftStaged=false;}
   await refreshTradingRuns();
  }catch(e){if(gen===epoch)$('libraryStatus').textContent=e.message;}
- finally{if(gen===epoch){libraryBusy=false;if(button&&button.isConnected)button.disabled=false;}}
+ finally{if(gen===epoch){setLibraryBusy(false);if(button&&button.isConnected)button.disabled=false;}}
 }
 function renderStrategyLibrary(result,templates,options={}){
- const items=$('libraryItems'),archive=$('libraryArchived');items.replaceChildren();archive.replaceChildren();
+ const items=$('libraryItems'),archive=$('libraryArchived');libraryLoadButtons.clear();items.replaceChildren();archive.replaceChildren();
  if(!result.items.length)items.append(node('p','No saved strategies. Save exported settings or import a public code.'));
  for(const s of result.items){
   const row=node('article',s.name+' · '+s.instrument+' · '+(s.is_public?'Public':'Private'));
@@ -157,7 +162,7 @@ function renderStrategyLibrary(result,templates,options={}){
   const toggle=node('button',s.is_public?'Make private':'Make public');toggle.type='button';
   toggle.onclick=()=>{if(!confirm(s.is_public?'Prevent new imports of this code?':'Allow other signed-in users to copy this strategy revision?'))return;
    libraryMutation('visibility',{strategy_id:s.strategy_id,is_public:!s.is_public,visibility_revision:s.visibility_revision},toggle);};
-  const load=node('button','Load settings');load.type='button';
+  const load=node('button','Load settings');load.type='button';load.disabled=libraryBusy;libraryLoadButtons.add(load);
   load.onclick=async()=>{
    if(libraryBusy||!row.isConnected)return;
    const gen=epoch,seq=++libraryLoadRevision,listRevision=libraryRevision;
@@ -178,7 +183,7 @@ function renderStrategyLibrary(result,templates,options={}){
     $('libraryStatus').textContent='Saved settings loaded. Copy to Builder or save changes as a new private revision.';
     $('librarySettings').focus();
    }catch(e){if(current()&&draftState()===draft)$('libraryStatus').textContent=e.message;}
-   finally{if(gen===epoch&&load.isConnected)load.disabled=false;}
+   finally{if(gen===epoch&&load.isConnected)load.disabled=libraryBusy;}
   };
   const remove=node('button','Archive strategy');remove.type='button';
   remove.onclick=()=>{if(!confirm('Archive this saved revision? New runs and imports will be blocked. Existing runs and trade history will remain.'))return;
