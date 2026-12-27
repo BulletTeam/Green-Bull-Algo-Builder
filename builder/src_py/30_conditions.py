@@ -2,10 +2,32 @@
 #  কন্ডিশন
 # =====================================================================
 
-def eval_slot(S, sl, n):
+def model_bar_evidence(B):
+    """Complete model bars and adjacency; no missing candle is inserted.
+
+    Overnight transitions retain the existing semantics. A known missing or
+    partial same-session bar breaks the observed condition timeline.
+    """
+    coverage=getattr(B,"coverage_complete",None)
+    if coverage is None or not B.n:return None,None
+    complete=np.asarray(coverage,dtype=bool)
+    if complete.shape!=(B.n,):raise ValueError("Condition bar evidence length mismatch")
+    contiguous=(B.day[1:] != B.day[:-1]) | (B.anchor_t[1:] == B.anchor_end[:-1])
+    adjacent=np.r_[True,contiguous & complete[1:] & complete[:-1]]
+    if complete.all() and adjacent.all():return None,None
+    return complete,adjacent
+
+
+def eval_slot(S, sl, n, *, complete=None, adjacent=None):
     """Use only observed finite samples; a newly available line cannot cross
     retrospectively. This evaluator is shared by historical and runtime review.
     """
+    if complete is not None:
+        complete=np.asarray(complete,dtype=bool)
+        if complete.shape!=(n,):raise ValueError("Condition bar evidence length mismatch")
+    if adjacent is not None:
+        adjacent=np.asarray(adjacent,dtype=bool)
+        if adjacent.shape!=(n,):raise ValueError("Condition bar adjacency length mismatch")
     def series(key, lag):
         if key not in S:
             raise ValueError("অজানা কন্ডিশন সোর্স: %s" % key)
@@ -14,13 +36,25 @@ def eval_slot(S, sl, n):
         values=np.asarray(S[key],dtype=float)
         if values.shape!=(n,):
             raise ValueError("Condition series length mismatch")
-        return shift_arr(values,lag)
+        if complete is not None:
+            values=np.where(complete,values,np.nan)
+        shifted=shift_arr(values,lag)
+        if adjacent is not None and 0<lag<n:
+            broken=np.r_[0,np.cumsum(~adjacent)]
+            # A lag of k bars requires every one of the k intervening edges,
+            # not merely the kth previous row that happened to be available.
+            valid_path=(broken[lag+1:]-broken[1:n-lag+1])==0
+            shifted[lag:]=np.where(valid_path,shifted[lag:],np.nan)
+        if complete is not None and lag:
+            shifted[~complete]=np.nan
+        return shifted
     l,r,op=sl["l"],sl["r"],sl["op"]
     lv=series(l,sl.get("ls",0))
     with np.errstate(invalid="ignore",over="ignore"):
         if op in ("rising","falling"):
             lp=shift_arr(lv,1)
-            return np.isfinite(lv)&np.isfinite(lp)&(lv>lp if op=="rising" else lv<lp)
+            result=np.isfinite(lv)&np.isfinite(lp)&(lv>lp if op=="rising" else lv<lp)
+            return result if adjacent is None else result&adjacent
         if r=="number":
             rv=np.full(n,float(sl.get("num",0)),dtype=float)
         else:
@@ -30,6 +64,7 @@ def eval_slot(S, sl, n):
         if op=="below":return finite&(lv<rv)
         lp,rp=shift_arr(lv,1),shift_arr(rv,1)
         known=finite&np.isfinite(lp)&np.isfinite(rp)
+        if adjacent is not None:known &= adjacent
         if op=="cross_above":return known&(lv>rv)&(lp<=rp)
         if op=="cross_below":return known&(lv<rv)&(lp>=rp)
     raise ValueError("অজানা অপারেটর: %s" % op)
@@ -61,7 +96,7 @@ def validate_condition_groups(slots):
     if depth:raise ValueError("Unclosed condition group")
 
 
-def eval_cond(S, slots, n):
+def eval_cond(S, slots, n, *, complete=None, adjacent=None):
     validate_condition_groups(slots)
     acc=None
     stack=[]
@@ -76,7 +111,7 @@ def eval_cond(S, slots, n):
             stack.append((acc,join))
             acc=None
             join="AND"
-        acc=combine(acc,eval_slot(S,sl,n),join)
+        acc=combine(acc,eval_slot(S,sl,n,complete=complete,adjacent=adjacent),join)
         for _ in range(sl.get("group_close",0)):
             previous,join=stack.pop()
             acc=combine(previous,acc,join)

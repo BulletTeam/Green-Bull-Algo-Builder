@@ -7,9 +7,20 @@ def portfolio_run(D, payload, progress=None, keep_trades=False):
         raise ValueError("পোর্টফোলিওতে কমপক্ষে ২টি স্ট্র্যাটেজি দিন")
     cap = float(payload.get("capital") or 0)
     d_from, d_to = payload.get("from") or "", payload.get("to") or ""
+    weights = []
+    for it in items:
+        value = it.get("weight", 1.0)
+        try:
+            if isinstance(value, (bool, np.bool_)):
+                raise ValueError("boolean")
+            w = float(value)
+        except (TypeError, ValueError, OverflowError):
+            raise ValueError("Portfolio weight must be finite and positive") from None
+        if not math.isfinite(w) or w <= 0:
+            raise ValueError("Portfolio weight must be finite and positive")
+        weights.append(w)
     runs = []
-    for k, it in enumerate(items):
-        w = float(it.get("weight") or 1.0)
+    for k, (it, w) in enumerate(zip(items, weights)):
         if it.get("id") and not it.get("settings"):
             it = dict(it, settings=vault_backend().get(it["id"])["settings"])
         raw = copy.deepcopy(it["settings"])
@@ -41,6 +52,12 @@ def portfolio_run(D, payload, progress=None, keep_trades=False):
             u["net"] = t["net"] * r["w"]
             u["gross"] = t.get("gross", t["net"]) * r["w"]
             u["costs"] = t.get("costs", 0.0) * r["w"]
+            # The same hypothetical lot multiplier scales modeled exposure,
+            # not the actual base trade's quantity or its fill evidence.
+            for field in ("margin", "deployed"):
+                if field in t and t[field] is not None:
+                    v = float(t[field]) * r["w"]
+                    u[field] = v if math.isfinite(v) and v >= 0 else None
             u["strat"] = r["name"]
             merged.append(u)
     merged.sort(key=lambda t: (t["date"], t.get("in", "")))

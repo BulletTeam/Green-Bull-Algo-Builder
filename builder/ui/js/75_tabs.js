@@ -146,11 +146,20 @@ window.addEventListener('hashchange',()=>{
   if(CUR_TAB!==target||raw!==target)showTab(raw);
 });
 $('#run').addEventListener('click',async()=>{
+  if(GB_DRAFT_RECOVERY){const status=$('#status');if(status)status.textContent=GB_DRAFT_RECOVERY_BLOCKED;return;}
+  const invalid=$('#t-build input[data-gb-draft-number][aria-invalid="true"]');
+  if(invalid){
+    const status=$('#status');if(status)status.textContent=GB_DRAFT_RUN_INVALID;
+    if(!$('#t-build')?.hidden){invalid.focus();invalid.reportValidity();}
+    return;
+  }
   const draft=JSON.parse(JSON.stringify(S)),meta=META,gen=GB_TAB_GENERATION;
+  const copyOrigin=typeof VLT!=='undefined'&&VLT.copyOrigin&&VLT.copyDraft===S?JSON.parse(JSON.stringify(VLT.copyOrigin)):null;
   const result=await runJob({kind:'run',settings:draft},'ব্যাকটেস্ট');
   if(!result)return;
   if(meta!==META){const status=$('#status');if(status)status.textContent='Backtest result not applied: dataset changed';return;}
   LASTRUN=JSON.stringify(draft);
+  if(typeof LASTCOPYORIGIN!=='undefined')LASTCOPYORIGIN=copyOrigin;
   if(gen===GB_TAB_GENERATION){
     renderResults(result);showTab('res');
   }else{

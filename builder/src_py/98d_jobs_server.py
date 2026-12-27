@@ -38,10 +38,12 @@ def backtest_job_report(D, raw, src, result):
     settings["cases"] = []
     case_schema = {k:v for k,v in default_case(1).items() if k not in ("entry","exit","legs")}
     leg_schema = leg_from_case(default_case(1))
+    # Group boundaries are engine inputs, not presentation-only metadata.
+    condition_schema = dict(slot(), group_open=0, group_close=0)
     for case in normalized["cases"]:
         kept = select(case, case_schema)
         for name in ("entry","exit"):
-            kept[name] = [select(row,slot()) for row in case[name]]
+            kept[name] = [select(row,condition_schema) for row in case[name]]
         kept["legs"] = [select(leg,leg_schema) for leg in case["legs"]]
         settings["cases"].append(kept)
     settings = clean(settings)

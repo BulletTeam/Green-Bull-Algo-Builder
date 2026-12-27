@@ -3,15 +3,36 @@
 # =====================================================================
 
 
-def contract_view(D, ct):
-    """একটা অপশন কন্ট্র্যাক্টের নিজের প্রিমিয়াম চার্টকে স্পটের মতো ডেটা-অবজেক্ট বানায়"""
+def contract_view(D, ct, key=None):
+    """Build the premium chart with only exact, existing contract evidence."""
     t, o, h, l, c = ct
     mod = t % 1440
     m = (mod >= OPEN_MIN) & (mod <= OPEN_MIN + 374)
     V = Data()
     V._bars, V._cache = {}, {}
     V.t, V.o, V.h, V.l, V.c = t[m], o[m], h[m], l[m], c[m]
-    V.v = np.zeros(len(V.t))
+    V._option_view = True
+    V.base = 1
+    V.v = np.full(len(V.t), np.nan)
+    options = getattr(D, "opt", {})
+    if key is None:
+        # Chart callers already hold the exact tuple from D.opt. Find its
+        # unique identity, never borrow another strike/expiry's volume.
+        matches = [k for k, stored in options.items() if stored is ct]
+        key = matches[0] if len(matches) == 1 else None
+    series = getattr(D, "opt_liq", {}).get(key) if key is not None and options.get(key) is ct else None
+    if isinstance(series, (tuple, list)) and len(series) == 3:
+        volume, _, interval = series
+        # The archived row-aligned array must have explicit one-minute
+        # interval evidence; unknown CSV interval or length is not a match.
+        if interval == 1 and volume is not None:
+            try:
+                values = np.asarray(volume, dtype=float)
+                if values.shape == t.shape:
+                    observed = np.isfinite(values) & (values >= 0) & (values == np.floor(values))
+                    V.v = np.where(observed, values, np.nan)[m]
+            except (TypeError, ValueError, OverflowError):
+                pass
     V.day, V.mod = V.t // 1440, V.t % 1440
     if len(V.t) == 0:
         return V
@@ -23,12 +44,13 @@ def contract_view(D, ct):
     return V
 
 
-def case_entry_signals(G,cs,B,ent,*,delay=0,premium=False):
+def case_entry_signals(G,cs,B,ent,*,delay=0,premium=False,geometry=None):
     """Restrict entries only; preserve legacy premium triggers if no window."""
     emod=B.e%1440
     if B.n==0:return np.zeros(0,dtype=bool)
     if type(delay) is not int or delay<0:raise ValueError("Invalid entry fill delay")
     first=np.r_[True,B.day[1:]!=B.day[:-1]]
+    complete,adjacent=model_bar_evidence(B) if geometry is None else geometry
     explicit=bool(cs.get("entry_end") or cs.get("entry_start"))
     trig=cs["trigger"] if not premium or explicit else "cond"
     start,end=case_entry_bounds(G,cs if trig==cs["trigger"] else dict(cs,trigger=trig))
@@ -37,6 +59,13 @@ def case_entry_signals(G,cs,B,ent,*,delay=0,premium=False):
         prev=np.r_[False,ready[:-1]]
         prev[first]=False
         sig=ready&~prev
+        if hasattr(B,"anchor_end") and hasattr(B,"tf"):
+            # A missing scheduled chart bucket cannot move a fixed-time
+            # trigger to the next surviving candle. For coarse complete
+            # charts retain the first grid close at/after the requested time.
+            minute=hm(cs["entry_time"])
+            expected=min(OPEN_MIN+375,OPEN_MIN+max(1,(minute-OPEN_MIN+B.tf-1)//B.tf)*B.tf)
+            sig &= (B.anchor_end%1440==expected)
     else:
         if ent is None:return np.zeros(B.n,dtype=bool)
         sig=ent
@@ -44,7 +73,9 @@ def case_entry_signals(G,cs,B,ent,*,delay=0,premium=False):
             prev=np.r_[False,ent[:-1]]
             prev[first]=False
             sig=ent&~prev
+            if adjacent is not None:sig &= (adjacent|first)
     mask=sig&(emod>=start)&(emod<=end)
+    if complete is not None:mask &= complete
     # Even legacy setups without a Case-specific cutoff cannot open on/after
     # square-off as a result of modeled delay or incomplete observations.
     mask &= (emod+delay<entry_window_minute(G["sqoff"]))
@@ -59,29 +90,64 @@ def premium_backtest_cases(st):
     return [(i,c) for i,c in enumerate(st["cases"]) if c["on"] and len(c["legs"])==1]
 
 
-def prem_signals(D, st, exset):
+def has_enabled_model_conditions(cases):
+    return any(sl.get("on",True) for cs in cases for part in ("entry","exit") for sl in cs[part])
+
+
+def validate_model_trade_pnl(trades):
+    # Trades-only callers still require the same nonfinite-P&L rejection as
+    # calc_stats, without calculating statistics that they will discard.
+    if any(not math.isfinite(float(t["net"])) for t in trades):
+        raise ValueError("Nonfinite trade P&L")
+
+
+def premium_candidate_pool(D, ex, dpi, cs):
+    """Exact existing daily premium strike selection, before signal evaluation."""
+    typ, sm = cs["opt"], cs["strike"]
+    stks = D.strikes.get((ex, typ))
+    if stks is None or not len(stks):
+        return [], None, None
+    if sm["mode"] == "prem":
+        return [float(x) for x in stks], float(sm["prem"]), float(sm.get("band", 30)) / 100.0
+    atm = int(np.argmin(np.abs(stks - D.dO[dpi])))
+    kk = atm + (int(float(sm["off"])) if typ == "CE" else -int(float(sm["off"])))
+    return ([float(stks[kk])] if 0 <= kk < len(stks) else []), None, None
+
+
+def prem_signals(D, st, exset, *, delay=0, required_keys=None):
     """প্রতিটা কন্ট্র্যাক্টের প্রিমিয়াম চার্টে সিগন্যাল/এক্সিট সময় বের করে (ছোট অ্যারে হিসেবে ক্যাশ হয়)"""
     G = st["general"]
     ck = json.dumps([G["tf"], G["fresh"], G["win_from"], G["win_to"], st["ind"],
-                     G["sqoff"], [[c["opt"], c["on"], len(c["legs"]), c["trigger"], c["entry_time"], c["entry_start"], c["entry_end"], c["entry"], c["exit"]] for c in st["cases"]]], sort_keys=True)
+                     G["sqoff"], delay, [[c["opt"], c["on"], len(c["legs"]), c["trigger"], c["entry_time"], c["entry_start"], c["entry_end"], c["entry"], c["exit"]] for c in st["cases"]]], sort_keys=True)
     pc = D.__dict__.setdefault("_pc", {})
     store = pc.setdefault(ck, {})
     if len(pc) > 3:
         pc.pop(next(iter(pc)))
-    cases=premium_backtest_cases(st)
-    for (ex, typ, stk), ct in D.opt.items():
-        if ex not in exset or (ex, typ, stk) in store:
+    by_type = {}
+    for ci, cs in premium_backtest_cases(st):
+        by_type.setdefault(cs["opt"], []).append((ci, cs))
+    condition_types = {typ for typ,cases in by_type.items() if has_enabled_model_conditions(cs for _,cs in cases)}
+    # The caller may narrow the work to reachable contracts only. Do not
+    # create empty cache entries for skipped keys: later dates or strike
+    # settings can make them reachable with the same signal-cache identity.
+    contracts = (D.opt.items() if required_keys is None else
+                 ((key, D.opt[key]) for key in sorted(required_keys) if key in D.opt))
+    for (ex, typ, stk), ct in contracts:
+        if ex not in exset or (ex, typ, stk) in store or typ not in by_type:
             continue
         res = {}
-        V = contract_view(D, ct)
+        V = contract_view(D, ct, (ex, typ, stk))
         if len(V.t) > 5:
-            S, B = compute_sources(V, G["tf"], st["ind"])
-            for ci, cs in cases:
-                if cs["opt"] != typ:
-                    continue
-                ent = eval_cond(S, cs["entry"], B.n)
-                ent = case_entry_signals(G,cs,B,ent,premium=True)
-                xx = eval_cond(S, cs["exit"], B.n)
+            if typ in condition_types:
+                S, B = compute_sources(V, G["tf"], st["ind"])
+            else:
+                S, B = {}, get_bars(V,G["tf"])
+            geometry=model_bar_evidence(B)
+            complete,adjacent=geometry
+            for ci, cs in by_type[typ]:
+                ent = eval_cond(S, cs["entry"], B.n,complete=complete,adjacent=adjacent)
+                ent = case_entry_signals(G,cs,B,ent,delay=delay,premium=True,geometry=geometry)
+                xx = eval_cond(S, cs["exit"], B.n,complete=complete,adjacent=adjacent)
                 res[ci] = (B.e[ent], B.c[ent], B.e[xx] if xx is not None else np.zeros(0, "int64"))
         V._cache.clear()
         store[(ex, typ, stk)] = res
@@ -260,6 +326,9 @@ def evaluate_leg_trade(cs, xs, ct, j, te, day_end, lot, G, size_state, now, sq, 
     be_on = bool(cs["be"]["on"])
     be_v = float(cs["be"]["val"])
     tstop = int(float(cs.get("time_stop", 0) or 0))
+    scheduled_exit = te//1440*1440 + sq
+    if tstop > 0:
+        scheduled_exit = min(scheduled_exit, te+tstop)
     peak = raw_e
     mfe = mae = 0.0
     nb = len(t)
@@ -278,6 +347,11 @@ def evaluate_leg_trade(cs, xs, ct, j, te, day_end, lot, G, size_state, now, sq, 
     last_sl = sl
     while jj < nb and t[jj] < day_end and (now is None or t[jj] <= now):
         s = int(t[jj])
+        # The modeled scheduled exit requires its exact observed candle.
+        # Do not turn either the prior close or a later open into that fill.
+        # Confirmed-entry review retains its existing trigger-only behavior.
+        if not review and s > scheduled_exit:
+            break
         oo, hh, ll = float(o[jj]), float(h[jj]), float(l[jj])
         if now is not None and s == now:
             hh = ll = oo       # চলতি মিনিটের শুধু open জানা (লাইভে হাই/লো এখনো গঠনাধীন)
@@ -423,14 +497,15 @@ def evaluate_leg_trade(cs, xs, ct, j, te, day_end, lot, G, size_state, now, sq, 
         return dict(state="awaiting_exit_signal",entry_price=raw_e,entry_quantity=int(L*lot),
                     stop=sl,target=tp,quantity=0)
     is_open = False
+    missing_exit_evidence = False
     if exit_idx is None:
+        if now is None:
+            return dict(state="Scheduled single-leg exit bar unavailable",quantity=0,entry_occurred=True)
         exit_idx = jj - 1
-        if now is not None and (now % 1440) < sq:
-            is_open = True       # ট্রেড এখনো চলছে (পেপার/লাইভ) — চলতি দামে MTM
-            reason = "OPEN"
-            px = float(o[exit_idx]) if int(t[exit_idx]) == now else float(c[exit_idx])
-        else:
-            reason, px = "Day End", float(c[exit_idx])
+        is_open = True
+        missing_exit_evidence = now >= scheduled_exit
+        reason = "OPEN"
+        px = float(o[exit_idx]) if int(t[exit_idx]) == now else float(c[exit_idx])
         legs.append((rem, px, int(t[exit_idx]), reason))
     entry_eff = raw_e + side * slip
     qty = L * lot
@@ -460,19 +535,30 @@ def evaluate_leg_trade(cs, xs, ct, j, te, day_end, lot, G, size_state, now, sq, 
                 mfe=float(mfe / raw_e * 100) if raw_e else 0.0,
                 rret=float((raw_w / L - raw_e) * side / raw_e * 100) if raw_e and L else 0.0, legs=ltxt if len(ltxt) > 1 else None,
                 risk=float(abs(raw_e - sl0) * qty) if sl0 is not None else None,
-                ret=float((exit_eff - entry_eff) * side / entry_eff * 100) if entry_eff else 0.0)
+                ret=float((exit_eff - entry_eff) * side / entry_eff * 100) if entry_eff else 0.0,
+                **({"missing_exit_evidence":True} if missing_exit_evidence else {}))
 
 def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=None, closed_rule_observations=None):
     st = norm_settings(raw)
     G = st["general"]
     PM = G.get("chart") == "prem"
     ck = (G["tf"], json.dumps(st["ind"], sort_keys=True))
-    if SRC_CACHE.get("D") is D and SRC_CACHE.get("k") == ck:
-        S, B = SRC_CACHE["v"]
+    # Premium rule sources are computed from each reachable contract, not
+    # spot. Time-only models without active conditions need the bar geometry
+    # but no indicator values. Avoid publishing a partial SRC_CACHE entry.
+    if light=="trades" and (PM or not has_enabled_model_conditions(c for c in st["cases"] if c["on"])):
+        S, B = {}, get_bars(D,G["tf"])
+        condition_cache = {}
     else:
-        S, B = compute_sources(D, G["tf"], st["ind"])
-        SRC_CACHE.update(D=D, k=ck, v=(S, B), cond={})
+        if SRC_CACHE.get("D") is D and SRC_CACHE.get("k") == ck:
+            S, B = SRC_CACHE["v"]
+        else:
+            S, B = compute_sources(D, G["tf"], st["ind"])
+            SRC_CACHE.update(D=D, k=ck, v=(S, B), cond={})
+        condition_cache = SRC_CACHE["cond"]
     n = B.n
+    geometry=model_bar_evidence(B)
+    complete,adjacent=geometry
     w0, w1, sq = hm(G["win_from"]), hm(G["win_to"]), hm(G["sqoff"])
 
     cases, mcases = [], []
@@ -481,16 +567,17 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
         if not cs["on"] or PM:
             continue
         cc = json.dumps([cs["entry"], cs["exit"]], sort_keys=True)
-        hit = SRC_CACHE["cond"].get(cc)
+        hit = condition_cache.get(cc)
         if hit is None:
-            hit = (eval_cond(S, cs["entry"], n), eval_cond(S, cs["exit"], n))
-            if len(SRC_CACHE["cond"]) > 6:
-                SRC_CACHE["cond"].clear()
-            SRC_CACHE["cond"][cc] = hit
+            hit = (eval_cond(S, cs["entry"], n,complete=complete,adjacent=adjacent),
+                   eval_cond(S, cs["exit"], n,complete=complete,adjacent=adjacent))
+            if len(condition_cache) > 6:
+                condition_cache.clear()
+            condition_cache[cc] = hit
         ent = hit[0]
         if ent is None and cs["trigger"]!="time":
             continue
-        sg_ = case_entry_signals(G,cs,B,ent,delay=G["delay"]*int(D.base))
+        sg_ = case_entry_signals(G,cs,B,ent,delay=G["delay"]*int(D.base),geometry=geometry)
         # Optional inert audit sink: capture the rule's completed candle before
         # contract selection, fill delay, or a model/broker order can occur.
         if (type(closed_rule_observations) is list and type(now) is int
@@ -532,7 +619,16 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
         sk_f = {}
 
     pcases=premium_backtest_cases(st) if PM else []
-    PS=prem_signals(D,st,{ex for _,ex in eligible}) if pcases else None
+    premium_delay=G["delay"]*int(D.base) if pcases else 0
+    required_premium_contracts = set()
+    if pcases:
+        for d, ex in eligible:
+            dpi = int(np.searchsorted(D.du, d))
+            for _, cs in pcases:
+                pool, _, _ = premium_candidate_pool(D, ex, dpi, cs)
+                required_premium_contracts.update((ex, cs["opt"], sk) for sk in pool)
+    PS=prem_signals(D,st,{ex for _,ex in eligible},delay=premium_delay,
+                    required_keys=required_premium_contracts) if pcases else None
     skipped = {"ডেটা নেই (কন্ট্র্যাক্টে বার নেই)": 0, "স্ট্রাইক পাওয়া যায়নি": 0}
     skipped.update(sk_f)
     trades = []
@@ -583,28 +679,19 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
         if PM:
             dpi = int(np.searchsorted(D.du, d))
             for ci, cs in pcases:
-                typ, sm = cs["opt"], cs["strike"]
-                stks = D.strikes.get((ex, typ))
+                typ = cs["opt"]
+                pool, X, bd = premium_candidate_pool(D, ex, dpi, cs)
                 lst = []
-                if stks is not None and len(stks):
-                    if sm["mode"] == "prem":
-                        X, bd = float(sm["prem"]), float(sm.get("band", 30)) / 100.0
-                        pool = [float(x) for x in stks]
-                    else:
-                        atm = int(np.argmin(np.abs(stks - D.dO[dpi])))
-                        kk = atm + (int(float(sm["off"])) if typ == "CE" else -int(float(sm["off"])))
-                        pool = [float(stks[kk])] if 0 <= kk < len(stks) else []
-                        X, bd = None, None
-                    for sk in pool:
-                        rr = PS.get((ex, typ, sk), {}).get(ci)
-                        if rr is None:
+                for sk in pool:
+                    rr = PS.get((ex, typ, sk), {}).get(ci)
+                    if rr is None:
+                        continue
+                    a = np.flatnonzero((rr[0] >= d * 1440) & (rr[0] < (d + 1) * 1440))
+                    for q in a:
+                        pr = float(rr[1][q])
+                        if X is not None and (pr <= 0 or abs(pr - X) > X * bd):
                             continue
-                        a = np.flatnonzero((rr[0] >= d * 1440) & (rr[0] < (d + 1) * 1440))
-                        for q in a:
-                            pr = float(rr[1][q])
-                            if X is not None and (pr <= 0 or abs(pr - X) > X * bd):
-                                continue
-                            lst.append((int(rr[0][q]), abs(pr - X) if X is not None else 0.0, sk, ci, cs))
+                        lst.append((int(rr[0][q]), abs(pr - X) if X is not None else 0.0, sk, ci, cs))
                 lst.sort(key=lambda e: (e[0], e[1]))
                 evs.append(lst)
         cursor = -1
@@ -623,7 +710,14 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
                             break
                 if bestp is None:
                     break
-                te, _, sk, ci, cs = bestp
+                signal_time, _, sk, ci, cs = bestp
+                # Contract selection and the premium condition use the closed
+                # signal candle; the modeled fill uses the delayed exact bar.
+                te = signal_time + premium_delay
+                if now is not None and (te > now or (getattr(D,"_strict_paper",False) and te==now)):
+                    break
+                if te >= day_end:
+                    break
                 r0 = locate(ex, cs["opt"], sk, te)
                 if r0 is None:
                     skipped["ডেটা নেই (কন্ট্র্যাক্টে বার নেই)"] += 1
@@ -677,6 +771,10 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
             if "state" in r:
                 reason = r["state"]
                 skipped[reason] = skipped.get(reason, 0) + 1
+                if r.get("entry_occurred"):
+                    # An entered but unresolved trade cannot release the
+                    # serial single-leg lane to another signal that day.
+                    break
                 cursor = te
                 continue
             entry_evidence=option_liquidity(D,key,min(te,int(ct[0][j])),r["qty"],lot,slip)
@@ -699,8 +797,16 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
                 "dte": int(ex - d), "dow": DOWN[(d + 3) % 7], "legs": r["legs"],
                 "deployed": round((float(G["margin_naked"]) * (r["qty"] // max(lot, 1))) if cs["action"] == "SELL" else r["entry_eff"] * r["qty"], 0),
                 "open": bool(r["is_open"]), "rem": r["rem"], "slx": r.get("sl_now"), "tpx": r.get("tp_now"),
-                "slh": [[hm_str(a), round(b, 2)] for a, b in r.get("slh", [])], "sl0": r.get("sl_init")})
+                "slh": [[hm_str(a), round(b, 2)] for a, b in r.get("slh", [])], "sl0": r.get("sl_init"),
+                **({"exit_evidence_state":"scheduled_exit_unavailable"} if r.get("missing_exit_evidence") else {})})
             ntr += 1
+            if r.get("missing_exit_evidence"):
+                reason = "Scheduled single-leg exit bar unavailable"
+                skipped[reason] = skipped.get(reason, 0) + 1
+            if r["is_open"]:
+                # A mark is not realized P&L and does not release the serial
+                # lane for another entry. Retain it only as open evidence.
+                break
             dpnl += r["net"]
             cursor = r["exit_t"]
             size_state["cum"] += r["net"]
@@ -723,7 +829,7 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
             continue
         try:
             rb = sell_backtest(D, unified_to_sell_cfg(st, cs), etimes=etimes, xset=xs,
-                               time_stop=cs["time_stop"],now=now,prior_realized=(prior_basket_pnl or {}).get(ci,0))
+                               time_stop=cs["time_stop"],now=now,prior_realized=(prior_basket_pnl or {}).get(ci,0),trades_only=True)
         except ValueError as e_:
             skipped["বাস্কেট: %s" % e_] = 1
             continue
@@ -731,12 +837,8 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
             skipped["[%s] %s" % (cs["name"], k_)] = skipped.get("[%s] %s" % (cs["name"], k_), 0) + v_
         for t in rb["trades"]:
             te_ = t.pop("te_abs")
-            sells = [x for x in t["legs"] if x["act"] == "SELL"] or t["legs"]
-            qtot = max(1, sum(x["qty"] for x in sells))
-            cred_in = sum((x["entry"] * x["qty"]) * (1 if x["act"] == "SELL" else -1) for x in t["legs"]) / qtot
-            cred_out = sum((x["exit"] * x["qty"]) * (1 if x["act"] == "SELL" else -1) for x in t["legs"]) / qtot
             mg = t.get("margin") or 0.0
-            t.update(case=cs["name"], side="BASKET %d লেগ" % len(cs["legs"]), entry=round(cred_in, 2), exit=round(cred_out, 2),
+            t.update(case=cs["name"], side="BASKET %d লেগ" % len(cs["legs"]),
                      ret=round(100.0 * t["net"] / mg, 2) if mg else 0.0, bars=int(t["hold"] // max(int(D.base), 1)),
                      ib=max(int(np.searchsorted(B.e, te_, side="right")) - 1, 0), mae=round(abs(min(t.get("mtm_low") or 0, 0)) / mg * 100, 2) if mg else 0.0,
                      mfe=round(max(t.get("mtm_peak") or 0, 0) / mg * 100, 2) if mg else 0.0, rem=0, slx=None, tpx=None, slh=[], sl0=None, basket=True,
@@ -748,17 +850,18 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
     days_list = [day_str(d) for d, _ in eligible]
     cut = int(len(days_list) * G["split"] / 100.0)
     split_date = days_list[cut] if 0 < cut < len(days_list) else None
+    meta = {"days": len(days_list), "from": days_list[0] if days_list else None,
+            "to": days_list[-1] if days_list else None, "split_date": split_date,
+            "skipped": skipped, "cases_active": (len(pcases) if PM else len(cases) + len(mcases)),
+            "warn": (["আংশিক প্রফিট বুকিং চালু, কিন্তু লট ১ — ভাগ করা যায় না। লট কমপক্ষে ২ দিন।"]
+                     if G["lots"] < 2 and any(c["on"] and c["tg"]["on"] for c in st["cases"]) else [])}
+    if light == "trades":
+        validate_model_trade_pnl(trades)
+        return {"trades": trades, "meta": meta}
     tr_tr = [t for t in trades if split_date and t["date"] < split_date] if split_date else trades
     tr_te = [t for t in trades if split_date and t["date"] >= split_date] if split_date else []
     cap = G["capital"]
-    out = {"stats": {"all": calc_stats(trades, cap), "train": calc_stats(tr_tr, cap), "test": calc_stats(tr_te, cap)},
-           "meta": {"days": len(days_list), "from": days_list[0] if days_list else None,
-                    "to": days_list[-1] if days_list else None, "split_date": split_date,
-                    "skipped": skipped, "cases_active": (len(pcases) if PM else len(cases) + len(mcases)),
-                    "warn": (["আংশিক প্রফিট বুকিং চালু, কিন্তু লট ১ — ভাগ করা যায় না। লট কমপক্ষে ২ দিন।"]
-                             if G["lots"] < 2 and any(c["on"] and c["tg"]["on"] for c in st["cases"]) else [])}}
-    if light == "trades":
-        return {"trades": trades, "meta": out["meta"]}
+    out = {"stats": {"all": calc_stats(trades, cap), "train": calc_stats(tr_tr, cap), "test": calc_stats(tr_te, cap)},"meta":meta}
     if light:
         return out
     out["trades"] = trades

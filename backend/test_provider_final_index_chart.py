@@ -167,17 +167,24 @@ const context={quantChartRequest:0,gbQuantPage:'stock',quantSelectedInstrument:{
   showQuantPage(page){context.gbQuantPage=page},
   clearQuantChart(){context.quantChartRequest++;elements['#quantChartPlot'].children=[];},
   openQuantAnalysis(...args){archive.push(args)},quantSession:{request(path,body){return new Promise(resolve=>pending.push({path,body,resolve}));}},
-  DeskCandleChart:class {update(r){rendered.push(r);this.bars=r.chart.closed;}}};
+  DESK_CHART_TIMEFRAMES:[60,180,300,900,1800,3600],
+  DeskCandleChart:class {constructor(host,options){assert.equal(options.displayStyles,true);assert.equal(options.liveRunTimeframes,undefined);this.toolbar={append(){}};}
+    enableMinuteTimeframes(tf){this.displayInterval=tf;}
+    update(r){rendered.push(r);this.masterMinutes=r.chart.closed;this.bars=r.chart.closed;}
+    updateStored(r){rendered.push(r);this.bars=r.chart_periods;}}};
 vm.createContext(context);
 vm.runInContext(process.argv[1],context);
+const first=Date.parse('2026-12-14T09:15:00+05:30');
+const bar=(start=first)=>({start_ms:start,calendar_known:true,calendar_digest:'a'.repeat(64),
+ session_start_ms:first,session_end_ms:first+375*60000,open:'10',high:'11',low:'9',close:'10',volume:null});
 function receipt(symbol,extras={}){return {symbol,exchange:'INDEX',source:'stored_upstox_provider_final',state:'stored_closed_minutes',
-  chart_minutes:[{start_ms:1}],closed_minutes_expected:1,latest_ist:'2026-12-14T09:15:00+05:30',
+  chart_minutes:[bar()],closed_minutes_expected:1,latest_ist:'2026-12-14T09:15:00+05:30',
   trade_day:'2026-12-14',live:false,execution_eligible:false,...extras};}
 (async()=>{
  const bn=context.openQuantChart();
  assert.equal(pending[0].path,'/api/workspace/charts/index-provider-minutes');
  assert.equal(pending[0].body.symbol,'BN');
- elements['#quantChartPlot'].children[0].attrs.on.click();
+ elements['#quantChartPlot'].children[1].attrs.on.click();
  assert.equal(archive[0][1],'daily');
  context.quantSelectedInstrument={exchange:'INDEX',symbol:'N50'};
  const n50=context.openQuantChart();
@@ -194,12 +201,47 @@ function receipt(symbol,extras={}){return {symbol,exchange:'INDEX',source:'store
  await missing;
  assert.match(elements['#quantChartStatus'].textContent,/No verified Upstox minutes/);
  assert.equal(rendered.length,1);
- elements['#quantChartPlot'].children[0].attrs.on.click();
+ elements['#quantChartPlot'].children[1].attrs.on.click();
  assert.equal(archive[1][0].symbol,'N50');
+ const archiveReceipt=(symbol)=>({exchange:'INDEX',symbol,instrument_key:symbol,source:'legacy_gb_spot',
+   timeframe:'daily',window:120,chart_periods:[],period_quality:{current_period_excluded:true},
+   status:'no_proven_period',live:false,execution_eligible:false,provider_verified:false,
+   calendar_scope:'regular_reviewed_sessions_only',evidence_sha256:'b'.repeat(64)});
+ const daily=elements['#quantChartPlot'].children[0].attrs.on.click();
+ assert.equal(pending[3].path,'/api/workspace/research');assert.equal(pending[3].body.symbol,'N50');
+ pending[3].resolve(archiveReceipt('N50'));await daily;
+ assert.match(elements['#quantChartStatus'].textContent,/No verified completed daily archive/);
+ const minute=elements['#quantChartPlot'].children[0].attrs.on.click();
+ assert.equal(pending[4].path,'/api/workspace/charts/index-provider-minutes');
+ pending[4].resolve(receipt('N50',{state:'provider_minutes_unavailable',chart_minutes:[]}));await minute;
  context.quantSelectedInstrument={exchange:'INDEX',symbol:'SEN'};
- context.openQuantChart();
- assert.equal(archive[2][0].symbol,'SEN');
- assert.equal(pending.length,3);
+ const sen=context.openQuantChart();
+ assert.equal(pending[5].path,'/api/workspace/research');assert.equal(pending[5].body.symbol,'SEN');
+ pending[5].resolve(archiveReceipt('SEN'));await sen;
+ assert.equal(pending.length,6);
+ context.quantSelectedInstrument={exchange:'INDEX',symbol:'BN'};
+ for(const invalid of [
+  {closed_minutes_expected:2}, // contradictory complete claim
+  {state:'stored_with_gaps'},  // gap claim with count equality
+  {latest_ist:'2026-12-14T09:16:00+05:30'},
+  {trade_day:'2026-12-15'},
+  {chart_minutes:[bar(first+86400000)]},
+  {chart_minutes:[{...bar(),calendar_known:false}]},
+  {chart_minutes:[{...bar(),calendar_digest:'invalid'}]},
+  {chart_minutes:[{...bar(),session_end_ms:first}]},
+  {chart_minutes:[{...bar(),start_ms:first+1}]},
+ ]){
+  const count=rendered.length,req=context.openQuantChart();
+  pending.at(-1).resolve(receipt('BN',invalid));await req;
+  assert.equal(rendered.length,count,'bad coverage must not render');
+  assert.match(elements['#quantChartStatus'].textContent,/unavailable/i);
+ }
+ const validGap=context.openQuantChart();
+ pending.at(-1).resolve(receipt('BN',{state:'stored_with_gaps',closed_minutes_expected:3,
+  chart_minutes:[bar(),bar(first+120000)],latest_ist:'2026-12-14T09:17:00+05:30'}));await validGap;
+ assert.match(elements['#quantChartStatus'].textContent,/2\/3 closed Upstox minutes.*Minute gaps remain/);
+ elements['#quantChartPlot'].children[1].attrs.on.click();
+ assert.equal(archive.at(-1)[0].symbol,'BN');
 })().catch(e=>{console.error(e);process.exitCode=1});
 """
         subprocess.run(["node","-e",script,js],check=True,timeout=15)

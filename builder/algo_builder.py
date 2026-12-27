@@ -598,8 +598,14 @@ def dmi_calc(h, l, c, n, sm):
         dip = 100 * rma_arr(pdm, n) / atr
         dim = 100 * rma_arr(mdm, n) / atr
         dx = 100 * np.abs(dip - dim) / (dip + dim)
-    adx = rma_arr(np.nan_to_num(dx, nan=0.0), sm)
-    adx[np.isnan(dip)] = np.nan
+    # DX is unavailable until both directional indices are observed.
+    # Counting their warm-up as zero biases ADX and exposes it too early.
+    # An observed, positive-range bar with neither direction is truly DX=0.
+    known = np.isfinite(dip) & np.isfinite(dim)
+    dx = np.where(known & ((dip + dim) == 0), 0.0,
+                  np.where(known & np.isfinite(dx), dx, np.nan))
+    adx = rma_arr(dx, sm)
+    adx[~np.isfinite(dx)] = np.nan
     return adx, dip, dim
 
 
@@ -634,19 +640,67 @@ def supertrend_calc(h, l, c, n, mult):
     return st, di
 
 
+def confirmed_indicator_values(H,fn):
+    """Compute an indicator on complete observed contiguous bar segments.
+
+    The base chart and higher timeframe use the same evidence contract;
+    overnight continuity remains as previously defined, while known partial
+    or absent same-session groups require fresh indicator warmup/state.
+    """
+    complete = H.coverage_complete
+    adjacent = ((H.day[1:] != H.day[:-1]) |
+                (H.anchor_t[1:] == H.anchor_end[:-1]))
+    if complete.all() and adjacent.all():
+        return fn(H)
+    else:
+        # Only split on observed gaps; crossing sessions remains compatible
+        # with existing overnight indicator history. No calendar inference.
+        ix = np.flatnonzero(complete)
+        cuts = (np.flatnonzero((np.diff(ix) != 1) |
+                (~adjacent[ix[:-1]])) + 1) if len(ix) > 1 else []
+        res = None
+        for segment in np.split(ix, cuts):
+            if not len(segment):
+                continue
+            X = Bars()
+            for k, values in H.__dict__.items():
+                if k.startswith("_"):
+                    continue
+                setattr(X,k,values[segment] if isinstance(values,np.ndarray) and values.shape==(H.n,) else values)
+            X.n = len(segment)
+            result = fn(X)
+            if res is None:
+                res = {k: np.full(H.n, np.nan) for k in result}
+            for k, values in result.items():
+                res[k][segment] = values
+        if res is None:
+            # Get the indicator's output keys without publishing any values.
+            res = {k: np.full(H.n, np.nan) for k in fn(H)}
+    return res
+
+
 def tf_apply(D, B, tf_ind, fn):
-    """ইন্ডিকেটর অন্য টাইমফ্রেমে গণনা করে চার্ট বারে বসায় (শুধু সম্পূর্ণ হওয়া HTF বার, রিপেইন্ট নেই)"""
+    """Align confirmed indicator values to the chart's closed bars."""
     tf_ind = int(tf_ind or 0)
     if tf_ind <= B.tf:
-        return fn(B)
-    H = get_bars(D, tf_ind)
-    res = fn(H)
+        return confirmed_indicator_values(B,fn)
+    H = get_bars(D,tf_ind)
+    complete=H.coverage_complete
+    res=confirmed_indicator_values(H,fn)
     pos = np.searchsorted(H.e, B.e, side="right") - 1
-    ok = pos >= 0
+    ix = np.flatnonzero(pos >= 0)
+    # If a whole HTF interval is absent, searchsorted points at an older
+    # confirmed bar. Do not bridge that stale value over the missing close.
+    session_open = B.day * 1440 + OPEN_MIN
+    expected_close = session_open + ((np.minimum(B.e, session_open + 375) - session_open) // tf_ind) * tf_ind
+    prior = pos[ix]
+    current_confirmed = complete[prior] & ((H.anchor_end[prior] >= expected_close[ix]) |
+                        (expected_close[ix] <= session_open[ix]))
+    ix = ix[current_confirmed]
     out = {}
     for k, a in res.items():
         m = np.full(B.n, np.nan)
-        m[ok] = a[pos[ok]]
+        m[ix] = a[pos[ix]]
         out[k] = m
     return out
 
@@ -693,111 +747,15 @@ OPS = [("cross_above", "Crosses Above"), ("cross_below", "Crosses Below"), ("abo
        ("below", "Is Below"), ("rising", "Is Rising"), ("falling", "Is Falling")]
 
 
-def compute_sources(D, tf, ind):
-    key = json.dumps([tf, ind], sort_keys=True)
-    if key in D._cache:
-        return D._cache[key]
-    B = get_bars(D, tf)
+def price_action_sources(B):
+    """Immutable bar-derived features shared across all indicator variations.
+
+    B belongs to get_bars' dataset/timeframe cache. No indicator parameter
+    enters these calculations; new dataset or timeframe builds a new B.
+    """
+    if hasattr(B, "_price_action_cache"):
+        return B._price_action_cache
     n = B.n
-    S = {"close": B.c, "open": B.o, "high": B.h, "low": B.l, "hl2": (B.h + B.l) / 2,
-         "hlc3": (B.h + B.l + B.c) / 3, "ohlc4": (B.o + B.h + B.l + B.c) / 4, "volume": B.v,
-         "minsopen": (B.mod - OPEN_MIN).astype(float)}
-    rng_ = B.h - B.l
-    top_, bot_ = np.maximum(B.o, B.c), np.minimum(B.o, B.c)
-    safe_ = np.where(rng_ > 0, rng_, np.nan)
-    S["body"], S["rng"], S["uw"], S["lw"] = np.abs(B.c - B.o), rng_, B.h - top_, bot_ - B.l
-    S["bodyp"] = np.nan_to_num(S["body"] / safe_ * 100)
-    S["uwp"] = np.nan_to_num(S["uw"] / safe_ * 100)
-    S["lwp"] = np.nan_to_num(S["lw"] / safe_ * 100)
-    S["cdir"] = np.sign(B.c - B.o)
-    S["volsma"] = pd.Series(B.v).rolling(max(int(ind["vol"]["len"]), 1)).mean().to_numpy()
-
-    for k in ("ma1", "ma2", "ma3"):
-        p = ind[k]
-        S[k] = tf_apply(D, B, p["tf"], lambda X, p=p: {"v": ma_calc(price_src(X, p["src"]), p["type"], p["len"])})["v"]
-    p = ind["rsi"]
-    S["rsi"] = tf_apply(D, B, p["tf"], lambda X: {"v": rsi_calc(price_src(X, p["src"]), int(p["len"]))})["v"]
-    p = ind["adx"]
-    r = tf_apply(D, B, p["tf"], lambda X: dict(zip(("adx", "dip", "dim"), dmi_calc(X.h, X.l, X.c, int(p["len"]), int(p["smooth"])))))
-    S["adx"], S["dip"], S["dim"] = r["adx"], r["dip"], r["dim"]
-    p = ind["atr"]
-    S["atr"] = tf_apply(D, B, p["tf"], lambda X: {"v": rma_arr(tr_calc(X.h, X.l, X.c), int(p["len"]))})["v"]
-    with np.errstate(all="ignore"):
-        S["bodyatr"] = S["body"] / S["atr"]
-    for k in ("st1", "st2"):
-        p = ind[k]
-        r = tf_apply(D, B, p["tf"], lambda X, p=p: dict(zip(("st", "dir"), supertrend_calc(X.h, X.l, X.c, int(p["len"]), float(p["mult"])))))
-        S[k], S[k + "dir"] = r["st"], r["dir"]
-    p = ind["macd"]
-
-    def _macd(X):
-        c = pd.Series(X.c)
-        m = c.ewm(span=int(p["fast"]), adjust=False).mean() - c.ewm(span=int(p["slow"]), adjust=False).mean()
-        s = m.ewm(span=int(p["sig"]), adjust=False).mean()
-        return {"l": m.to_numpy(), "s": s.to_numpy(), "h": (m - s).to_numpy()}
-    r = tf_apply(D, B, p["tf"], _macd)
-    S["macd_l"], S["macd_s"], S["macd_h"] = r["l"], r["s"], r["h"]
-    p = ind["bb"]
-
-    def _bb(X):
-        s = pd.Series(price_src(X, p["src"]))
-        mid = s.rolling(int(p["len"])).mean()
-        sd = s.rolling(int(p["len"])).std(ddof=0)
-        up, lo = mid + float(p["mult"]) * sd, mid - float(p["mult"]) * sd
-        with np.errstate(divide="ignore", invalid="ignore"):
-            w = ((up - lo) / mid * 100)
-        return {"up": up.to_numpy(), "mid": mid.to_numpy(), "low": lo.to_numpy(), "w": w.to_numpy()}
-    r = tf_apply(D, B, p["tf"], _bb)
-    S["bbup"], S["bbmid"], S["bblow"], S["bbw"] = r["up"], r["mid"], r["low"], r["w"]
-    nn = max(int(ind["don"]["n"]), 1)
-    S["donhi"] = pd.Series(B.h).rolling(nn).max().shift(1).to_numpy()
-    S["donlo"] = pd.Series(B.l).rolling(nn).min().shift(1).to_numpy()
-
-    # VWAP (ইনডেক্সে ভলিউম না থাকলে টাইপিক্যাল প্রাইসের গড়)
-    tp = (B.h + B.l + B.c) / 3
-    df = pd.DataFrame({"d": B.day, "pv": tp * B.v, "v": B.v, "tp": tp})
-    g = df.groupby("d")
-    cv, cpv = g["v"].cumsum().to_numpy(), g["pv"].cumsum().to_numpy()
-    cnt, ctp = (g.cumcount() + 1).to_numpy(), g["tp"].cumsum().to_numpy()
-    with np.errstate(divide="ignore", invalid="ignore"):
-        S["vwap"] = np.where(cv > 0, cpv / np.where(cv > 0, cv, 1), ctp / cnt)
-
-    # দিনের লেভেল
-    S["dayo"] = pd.Series(B.o).groupby(B.day).transform("first").to_numpy()
-    S["dayh"] = pd.Series(B.h).groupby(B.day).cummax().to_numpy()
-    S["dayl"] = pd.Series(B.l).groupby(B.day).cummin().to_numpy()
-    dpos = np.searchsorted(D.du, B.day)
-    pH = np.r_[np.nan, D.dH[:-1]][dpos]
-    pL = np.r_[np.nan, D.dL[:-1]][dpos]
-    pC = np.r_[np.nan, D.dC[:-1]][dpos]
-    S["pdh"], S["pdl"], S["pdc"] = pH, pL, pC
-    with np.errstate(divide="ignore", invalid="ignore"):
-        S["gap"] = (S["dayo"] - pC) / pC * 100
-        P = (pH + pL + pC) / 3
-        S["pivp"] = P
-        S["r1"], S["s1"] = 2 * P - pL, 2 * P - pH
-        S["r2"], S["s2"] = P + (pH - pL), P - (pH - pL)
-        S["r3"], S["s3"] = pH + 2 * (P - pL), pL - 2 * (pH - P)
-        bc = (pH + pL) / 2
-        tc = 2 * P - bc
-        S["cprt"], S["cprb"] = np.maximum(tc, bc), np.minimum(tc, bc)
-        S["cprw"] = (S["cprt"] - S["cprb"]) / P * 100
-
-    # ORB
-    mins = int(ind["orb"]["mins"])
-    m = D.mod < OPEN_MIN + mins
-    if m.any():
-        odf = pd.DataFrame({"d": D.day[m], "h": D.h[m], "l": D.l[m]}).groupby("d").agg(h=("h", "max"), l=("l", "min"))
-        orh = pd.Series(B.day).map(odf["h"]).to_numpy(float)
-        orl = pd.Series(B.day).map(odf["l"]).to_numpy(float)
-    else:
-        orh = np.full(n, np.nan)
-        orl = np.full(n, np.nan)
-    valid = B.mod >= OPEN_MIN + mins
-    orh = np.where(valid, orh, np.nan)
-    orl = np.where(valid, orl, np.nan)
-    S["orbh"], S["orbl"], S["orbm"], S["orbr"] = orh, orl, (orh + orl) / 2, orh - orl
-
     # ---- প্রাইস অ্যাকশন / SMC (কোনো রিপেইন্ট নেই: সুইং ৩ বার পরে নিশ্চিত হয়, দিন-ভিত্তিক রিসেট) ----
     NSW = 3
     swh = np.full(n, np.nan)
@@ -847,9 +805,225 @@ def compute_sources(D, tf, ind):
             insb[i] = 1
         if i >= d0 + 6 and (hi_[i] - lo_[i]) <= np.min(hi_[i - 6:i + 1] - lo_[i - 6:i + 1]) + 1e-12:
             nr7[i] = 1
-    S["swh"], S["swl"], S["bos"], S["choch"], S["fvgb"], S["fvgs"], S["insb"], S["nr7"] = swh, swl, bos, choch, fvgb, fvgs, insb, nr7
+    result = dict(zip(("swh", "swl", "bos", "choch", "fvgb", "fvgs", "insb", "nr7"),
+                      (swh, swl, bos, choch, fvgb, fvgs, insb, nr7)))
+    for array in result.values():
+        array.setflags(write=False)
+    B._price_action_cache = result
+    return result
+
+
+def cached_indicator_group(D,B,name,params,fn):
+    """One immutable latest parameter result per indicator and exact Bars.
+
+    Advisor variations often change only one knob. Keep the other indicator
+    calculations and allocations shared, without retaining an unbounded grid
+    of historical parameter variants or sharing across data/timeframes.
+    """
+    cache=B.__dict__.setdefault("_indicator_group_cache",{})
+    key=json.dumps(params,sort_keys=True)
+    previous=cache.get(name)
+    if previous is not None and previous[0]==key:
+        return previous[1]
+    result=tf_apply(D,B,params["tf"],fn)
+    for array in result.values():
+        array.setflags(write=False)
+    cache[name]=(key,result)
+    return result
+
+
+def exact_interval_extrema(D,start,minutes):
+    """Observed, complete regular-grid extrema by date for one interval."""
+    base=int(getattr(D,"base",1))
+    key=(start,minutes,base)
+    cache=D.__dict__.setdefault("_exact_interval_cache",{})
+    if key in cache:return cache[key]
+    verified=pd.DataFrame({"h":[],"l":[]})
+    if base>0 and OPEN_MIN<=start and minutes>0 and start+minutes<=OPEN_MIN+375 and minutes%base==0:
+        m=(D.mod>=start)&(D.mod<start+minutes)
+        if m.any():
+            observed=(np.isfinite(D.h[m]) & np.isfinite(D.l[m]) & (D.h[m]>=D.l[m]) & ((D.mod[m]-start)%base==0))
+            odf=pd.DataFrame({"d":D.day[m],"t":D.t[m],"h":D.h[m],"l":D.l[m],"observed":observed}).groupby("d").agg(
+                h=("h","max"),l=("l","min"),count=("t","size"),unique=("t","nunique"),
+                first=("t","min"),last=("t","max"),observed=("observed","all"))
+            opening=odf.index.to_numpy()*1440+start
+            expected=minutes//base
+            exact=(odf["observed"]&(odf["count"]==expected)&(odf["unique"]==expected)&
+                   (odf["first"]==opening)&(odf["last"]==opening+minutes-base))
+            verified=odf.loc[exact,["h","l"]]
+    if len(cache)>=8:cache.pop(next(iter(cache)))
+    cache[key]=verified
+    return verified
+
+
+def session_boundary_values(D):
+    """Exact observed regular opening and closing prices per observed date.
+
+    A known final candle can establish its close even if an earlier candle
+    is absent. No earlier row or nonregular observation substitutes for it.
+    This is not certification of the trading calendar or another source.
+    """
+    base=int(getattr(D,"base",1))
+    hit=getattr(D,"_exact_session_boundary_cache",None)
+    if hit is not None and hit[0]==base:return hit[1],hit[2]
+
+    def boundary(minute,values):
+        target=D.du*1440+minute
+        ix=np.searchsorted(D.t,target)
+        good=np.flatnonzero(ix<len(D.t))
+        good=good[D.t[ix[good]]==target[good]]
+        sample=values[ix[good]]
+        valid=np.isfinite(sample)&(sample>0)
+        result=np.full(len(target),np.nan)
+        result[good[valid]]=sample[valid]
+        result.setflags(write=False)
+        return result
+
+    opening=boundary(OPEN_MIN,D.o)
+    closing=boundary(OPEN_MIN+375-base,D.c) if base>0 and 375%base==0 else np.full(len(D.du),np.nan)
+    closing.setflags(write=False)
+    D._exact_session_boundary_cache=(base,opening,closing)
+    return opening,closing
+
+
+def observed_session_gap(D,d):
+    opening,closing=session_boundary_values(D)
+    i=int(np.searchsorted(D.du,d))
+    if i<=0 or i>=len(D.du) or D.du[i]!=d:return None
+    o,c=opening[i],closing[i-1]
+    return float((o/c-1)*100) if np.isfinite(o) and np.isfinite(c) else None
+
+
+def compute_sources(D, tf, ind):
+    key = json.dumps([tf, ind], sort_keys=True)
+    if key in D._cache:
+        return D._cache[key]
+    B = get_bars(D, tf)
+    n = B.n
+    option_view = bool(getattr(D, "_option_view", False))
+    volume = np.where(B.coverage_complete, B.v, np.nan) if option_view else B.v
+    option_gap = np.zeros(n, dtype=bool)
+    if option_view and n:
+        first = np.r_[True, B.day[1:] != B.day[:-1]]
+        option_gap = ((first & (B.anchor_t != B.day*1440+OPEN_MIN)) |
+                      (~first & np.r_[False, B.anchor_t[1:] != B.anchor_end[:-1]]))
+    S = {"close": B.c, "open": B.o, "high": B.h, "low": B.l, "hl2": (B.h + B.l) / 2,
+         "hlc3": (B.h + B.l + B.c) / 3, "ohlc4": (B.o + B.h + B.l + B.c) / 4, "volume": volume,
+         "minsopen": (B.mod - OPEN_MIN).astype(float)}
+    rng_ = B.h - B.l
+    top_, bot_ = np.maximum(B.o, B.c), np.minimum(B.o, B.c)
+    safe_ = np.where(rng_ > 0, rng_, np.nan)
+    S["body"], S["rng"], S["uw"], S["lw"] = np.abs(B.c - B.o), rng_, B.h - top_, bot_ - B.l
+    S["bodyp"] = np.nan_to_num(S["body"] / safe_ * 100)
+    S["uwp"] = np.nan_to_num(S["uw"] / safe_ * 100)
+    S["lwp"] = np.nan_to_num(S["lw"] / safe_ * 100)
+    S["cdir"] = np.sign(B.c - B.o)
+    vol_window = max(int(ind["vol"]["len"]), 1)
+    vol_series = pd.Series(volume)
+    # A fully absent minute is not an adjacent observation in an option
+    # volume moving average. Restart that window after the observed gap.
+    if option_view and option_gap.any():
+        S["volsma"] = vol_series.groupby(np.cumsum(option_gap)).transform(lambda x: x.rolling(vol_window).mean()).to_numpy()
+    else:
+        S["volsma"] = vol_series.rolling(vol_window).mean().to_numpy()
+
+    for k in ("ma1", "ma2", "ma3"):
+        p = ind[k]
+        S[k] = cached_indicator_group(D,B,k,p,lambda X,p=p: {"v": ma_calc(price_src(X,p["src"]),p["type"],p["len"])})["v"]
+    p = ind["rsi"]
+    S["rsi"] = cached_indicator_group(D,B,"rsi",p,lambda X: {"v": rsi_calc(price_src(X,p["src"]),int(p["len"]))})["v"]
+    p = ind["adx"]
+    r = cached_indicator_group(D,B,"adx",p,lambda X: dict(zip(("adx","dip","dim"),dmi_calc(X.h,X.l,X.c,int(p["len"]),int(p["smooth"])))))
+    S["adx"], S["dip"], S["dim"] = r["adx"], r["dip"], r["dim"]
+    p = ind["atr"]
+    S["atr"] = cached_indicator_group(D,B,"atr",p,lambda X: {"v": rma_arr(tr_calc(X.h,X.l,X.c),int(p["len"]))})["v"]
     with np.errstate(all="ignore"):
-        S["rvol"] = B.v / S["volsma"]
+        S["bodyatr"] = S["body"] / S["atr"]
+    for k in ("st1", "st2"):
+        p = ind[k]
+        r = cached_indicator_group(D,B,k,p,lambda X,p=p: dict(zip(("st","dir"),supertrend_calc(X.h,X.l,X.c,int(p["len"]),float(p["mult"])))))
+        S[k], S[k + "dir"] = r["st"], r["dir"]
+    p = ind["macd"]
+
+    def _macd(X):
+        c = pd.Series(X.c)
+        m = c.ewm(span=int(p["fast"]), adjust=False).mean() - c.ewm(span=int(p["slow"]), adjust=False).mean()
+        s = m.ewm(span=int(p["sig"]), adjust=False).mean()
+        return {"l": m.to_numpy(), "s": s.to_numpy(), "h": (m - s).to_numpy()}
+    r = cached_indicator_group(D,B,"macd",p,_macd)
+    S["macd_l"], S["macd_s"], S["macd_h"] = r["l"], r["s"], r["h"]
+    p = ind["bb"]
+
+    def _bb(X):
+        s = pd.Series(price_src(X, p["src"]))
+        mid = s.rolling(int(p["len"])).mean()
+        sd = s.rolling(int(p["len"])).std(ddof=0)
+        up, lo = mid + float(p["mult"]) * sd, mid - float(p["mult"]) * sd
+        with np.errstate(divide="ignore", invalid="ignore"):
+            w = ((up - lo) / mid * 100)
+        return {"up": up.to_numpy(), "mid": mid.to_numpy(), "low": lo.to_numpy(), "w": w.to_numpy()}
+    r = cached_indicator_group(D,B,"bb",p,_bb)
+    S["bbup"], S["bbmid"], S["bblow"], S["bbw"] = r["up"], r["mid"], r["low"], r["w"]
+    nn = max(int(ind["don"]["n"]), 1)
+    S["donhi"] = pd.Series(B.h).rolling(nn).max().shift(1).to_numpy()
+    S["donlo"] = pd.Series(B.l).rolling(nn).min().shift(1).to_numpy()
+
+    # VWAP (ইনডেক্সে ভলিউম না থাকলে টাইপিক্যাল প্রাইসের গড়)
+    tp = (B.h + B.l + B.c) / 3
+    df = pd.DataFrame({"d": B.day, "pv": tp * volume, "v": volume, "tp": tp})
+    g = df.groupby("d")
+    cv, cpv = g["v"].cumsum().to_numpy(), g["pv"].cumsum().to_numpy()
+    cnt, ctp = (g.cumcount() + 1).to_numpy(), g["tp"].cumsum().to_numpy()
+    with np.errstate(divide="ignore", invalid="ignore"):
+        if option_view:
+            # A premium VWAP needs observed volume across the session, not
+            # a price-only fallback or a partial cumulative sum over gaps.
+            missing = option_gap | ~np.isfinite(volume) | (volume < 0) | ~np.isfinite(tp)
+            incomplete = pd.Series(missing).groupby(B.day).cumsum().to_numpy() > 0
+            S["vwap"] = np.where(~incomplete & (cv > 0), cpv / cv, np.nan)
+        else:
+            S["vwap"] = np.where(cv > 0, cpv / np.where(cv > 0, cv, 1), ctp / cnt)
+
+    # দিনের লেভেল
+    dpos = np.searchsorted(D.du, B.day)
+    opening,closing=session_boundary_values(D)
+    S["dayo"] = opening[dpos]
+    S["dayh"] = pd.Series(B.h).groupby(B.day).cummax().to_numpy()
+    S["dayl"] = pd.Series(B.l).groupby(B.day).cummin().to_numpy()
+    daily=exact_interval_extrema(D,OPEN_MIN,375)
+    high=pd.Series(D.du).map(daily["h"]).to_numpy(float)
+    low=pd.Series(D.du).map(daily["l"]).to_numpy(float)
+    pH = np.r_[np.nan, high[:-1]][dpos]
+    pL = np.r_[np.nan, low[:-1]][dpos]
+    pC = np.r_[np.nan, closing[:-1]][dpos]
+    S["pdh"], S["pdl"], S["pdc"] = pH, pL, pC
+    with np.errstate(divide="ignore", invalid="ignore"):
+        S["gap"] = (S["dayo"] - pC) / pC * 100
+        P = (pH + pL + pC) / 3
+        S["pivp"] = P
+        S["r1"], S["s1"] = 2 * P - pL, 2 * P - pH
+        S["r2"], S["s2"] = P + (pH - pL), P - (pH - pL)
+        S["r3"], S["s3"] = pH + 2 * (P - pL), pL - 2 * (pH - P)
+        bc = (pH + pL) / 2
+        tc = 2 * P - bc
+        S["cprt"], S["cprb"] = np.maximum(tc, bc), np.minimum(tc, bc)
+        S["cprw"] = (S["cprt"] - S["cprb"]) / P * 100
+
+    # ORB and full-session prior extrema share the exact interval mesh.
+    mins = int(ind["orb"]["mins"])
+    verified=exact_interval_extrema(D,OPEN_MIN,mins)
+    orh=pd.Series(B.day).map(verified["h"]).to_numpy(float)
+    orl=pd.Series(B.day).map(verified["l"]).to_numpy(float)
+    # Preserve the existing rule release at the first chart bar starting
+    # after the opening interval; do not infer or roll forward another day.
+    valid = B.mod >= OPEN_MIN + mins
+    orh = np.where(valid, orh, np.nan)
+    orl = np.where(valid, orl, np.nan)
+    S["orbh"], S["orbl"], S["orbm"], S["orbr"] = orh, orl, (orh + orl) / 2, orh - orl
+
+    S.update(price_action_sources(B))
+    with np.errstate(all="ignore"):
+        S["rvol"] = volume / S["volsma"]
     try:                                   # আগের ট্রেডিং-দিনের VRP z (শুধু অতীত — লিকেজ নেই); অপশন ডেটা না থাকলে nan
         vz = vrp_series_all(D)
         arr = np.array([vz.get(int(D.du[i - 1]), np.nan) if i > 0 else np.nan for i in range(len(D.du))], float)
@@ -867,10 +1041,32 @@ def compute_sources(D, tf, ind):
 #  কন্ডিশন
 # =====================================================================
 
-def eval_slot(S, sl, n):
+def model_bar_evidence(B):
+    """Complete model bars and adjacency; no missing candle is inserted.
+
+    Overnight transitions retain the existing semantics. A known missing or
+    partial same-session bar breaks the observed condition timeline.
+    """
+    coverage=getattr(B,"coverage_complete",None)
+    if coverage is None or not B.n:return None,None
+    complete=np.asarray(coverage,dtype=bool)
+    if complete.shape!=(B.n,):raise ValueError("Condition bar evidence length mismatch")
+    contiguous=(B.day[1:] != B.day[:-1]) | (B.anchor_t[1:] == B.anchor_end[:-1])
+    adjacent=np.r_[True,contiguous & complete[1:] & complete[:-1]]
+    if complete.all() and adjacent.all():return None,None
+    return complete,adjacent
+
+
+def eval_slot(S, sl, n, *, complete=None, adjacent=None):
     """Use only observed finite samples; a newly available line cannot cross
     retrospectively. This evaluator is shared by historical and runtime review.
     """
+    if complete is not None:
+        complete=np.asarray(complete,dtype=bool)
+        if complete.shape!=(n,):raise ValueError("Condition bar evidence length mismatch")
+    if adjacent is not None:
+        adjacent=np.asarray(adjacent,dtype=bool)
+        if adjacent.shape!=(n,):raise ValueError("Condition bar adjacency length mismatch")
     def series(key, lag):
         if key not in S:
             raise ValueError("অজানা কন্ডিশন সোর্স: %s" % key)
@@ -879,13 +1075,25 @@ def eval_slot(S, sl, n):
         values=np.asarray(S[key],dtype=float)
         if values.shape!=(n,):
             raise ValueError("Condition series length mismatch")
-        return shift_arr(values,lag)
+        if complete is not None:
+            values=np.where(complete,values,np.nan)
+        shifted=shift_arr(values,lag)
+        if adjacent is not None and 0<lag<n:
+            broken=np.r_[0,np.cumsum(~adjacent)]
+            # A lag of k bars requires every one of the k intervening edges,
+            # not merely the kth previous row that happened to be available.
+            valid_path=(broken[lag+1:]-broken[1:n-lag+1])==0
+            shifted[lag:]=np.where(valid_path,shifted[lag:],np.nan)
+        if complete is not None and lag:
+            shifted[~complete]=np.nan
+        return shifted
     l,r,op=sl["l"],sl["r"],sl["op"]
     lv=series(l,sl.get("ls",0))
     with np.errstate(invalid="ignore",over="ignore"):
         if op in ("rising","falling"):
             lp=shift_arr(lv,1)
-            return np.isfinite(lv)&np.isfinite(lp)&(lv>lp if op=="rising" else lv<lp)
+            result=np.isfinite(lv)&np.isfinite(lp)&(lv>lp if op=="rising" else lv<lp)
+            return result if adjacent is None else result&adjacent
         if r=="number":
             rv=np.full(n,float(sl.get("num",0)),dtype=float)
         else:
@@ -895,6 +1103,7 @@ def eval_slot(S, sl, n):
         if op=="below":return finite&(lv<rv)
         lp,rp=shift_arr(lv,1),shift_arr(rv,1)
         known=finite&np.isfinite(lp)&np.isfinite(rp)
+        if adjacent is not None:known &= adjacent
         if op=="cross_above":return known&(lv>rv)&(lp<=rp)
         if op=="cross_below":return known&(lv<rv)&(lp>=rp)
     raise ValueError("অজানা অপারেটর: %s" % op)
@@ -926,7 +1135,7 @@ def validate_condition_groups(slots):
     if depth:raise ValueError("Unclosed condition group")
 
 
-def eval_cond(S, slots, n):
+def eval_cond(S, slots, n, *, complete=None, adjacent=None):
     validate_condition_groups(slots)
     acc=None
     stack=[]
@@ -941,7 +1150,7 @@ def eval_cond(S, slots, n):
             stack.append((acc,join))
             acc=None
             join="AND"
-        acc=combine(acc,eval_slot(S,sl,n),join)
+        acc=combine(acc,eval_slot(S,sl,n,complete=complete,adjacent=adjacent),join)
         for _ in range(sl.get("group_close",0)):
             previous,join=stack.pop()
             acc=combine(previous,acc,join)
@@ -1636,15 +1845,36 @@ def quarter_kelly(win_rate_pct, avg_win, avg_loss, cap_frac=0.05):
 # =====================================================================
 
 
-def contract_view(D, ct):
-    """একটা অপশন কন্ট্র্যাক্টের নিজের প্রিমিয়াম চার্টকে স্পটের মতো ডেটা-অবজেক্ট বানায়"""
+def contract_view(D, ct, key=None):
+    """Build the premium chart with only exact, existing contract evidence."""
     t, o, h, l, c = ct
     mod = t % 1440
     m = (mod >= OPEN_MIN) & (mod <= OPEN_MIN + 374)
     V = Data()
     V._bars, V._cache = {}, {}
     V.t, V.o, V.h, V.l, V.c = t[m], o[m], h[m], l[m], c[m]
-    V.v = np.zeros(len(V.t))
+    V._option_view = True
+    V.base = 1
+    V.v = np.full(len(V.t), np.nan)
+    options = getattr(D, "opt", {})
+    if key is None:
+        # Chart callers already hold the exact tuple from D.opt. Find its
+        # unique identity, never borrow another strike/expiry's volume.
+        matches = [k for k, stored in options.items() if stored is ct]
+        key = matches[0] if len(matches) == 1 else None
+    series = getattr(D, "opt_liq", {}).get(key) if key is not None and options.get(key) is ct else None
+    if isinstance(series, (tuple, list)) and len(series) == 3:
+        volume, _, interval = series
+        # The archived row-aligned array must have explicit one-minute
+        # interval evidence; unknown CSV interval or length is not a match.
+        if interval == 1 and volume is not None:
+            try:
+                values = np.asarray(volume, dtype=float)
+                if values.shape == t.shape:
+                    observed = np.isfinite(values) & (values >= 0) & (values == np.floor(values))
+                    V.v = np.where(observed, values, np.nan)[m]
+            except (TypeError, ValueError, OverflowError):
+                pass
     V.day, V.mod = V.t // 1440, V.t % 1440
     if len(V.t) == 0:
         return V
@@ -1656,12 +1886,13 @@ def contract_view(D, ct):
     return V
 
 
-def case_entry_signals(G,cs,B,ent,*,delay=0,premium=False):
+def case_entry_signals(G,cs,B,ent,*,delay=0,premium=False,geometry=None):
     """Restrict entries only; preserve legacy premium triggers if no window."""
     emod=B.e%1440
     if B.n==0:return np.zeros(0,dtype=bool)
     if type(delay) is not int or delay<0:raise ValueError("Invalid entry fill delay")
     first=np.r_[True,B.day[1:]!=B.day[:-1]]
+    complete,adjacent=model_bar_evidence(B) if geometry is None else geometry
     explicit=bool(cs.get("entry_end") or cs.get("entry_start"))
     trig=cs["trigger"] if not premium or explicit else "cond"
     start,end=case_entry_bounds(G,cs if trig==cs["trigger"] else dict(cs,trigger=trig))
@@ -1670,6 +1901,13 @@ def case_entry_signals(G,cs,B,ent,*,delay=0,premium=False):
         prev=np.r_[False,ready[:-1]]
         prev[first]=False
         sig=ready&~prev
+        if hasattr(B,"anchor_end") and hasattr(B,"tf"):
+            # A missing scheduled chart bucket cannot move a fixed-time
+            # trigger to the next surviving candle. For coarse complete
+            # charts retain the first grid close at/after the requested time.
+            minute=hm(cs["entry_time"])
+            expected=min(OPEN_MIN+375,OPEN_MIN+max(1,(minute-OPEN_MIN+B.tf-1)//B.tf)*B.tf)
+            sig &= (B.anchor_end%1440==expected)
     else:
         if ent is None:return np.zeros(B.n,dtype=bool)
         sig=ent
@@ -1677,7 +1915,9 @@ def case_entry_signals(G,cs,B,ent,*,delay=0,premium=False):
             prev=np.r_[False,ent[:-1]]
             prev[first]=False
             sig=ent&~prev
+            if adjacent is not None:sig &= (adjacent|first)
     mask=sig&(emod>=start)&(emod<=end)
+    if complete is not None:mask &= complete
     # Even legacy setups without a Case-specific cutoff cannot open on/after
     # square-off as a result of modeled delay or incomplete observations.
     mask &= (emod+delay<entry_window_minute(G["sqoff"]))
@@ -1692,29 +1932,64 @@ def premium_backtest_cases(st):
     return [(i,c) for i,c in enumerate(st["cases"]) if c["on"] and len(c["legs"])==1]
 
 
-def prem_signals(D, st, exset):
+def has_enabled_model_conditions(cases):
+    return any(sl.get("on",True) for cs in cases for part in ("entry","exit") for sl in cs[part])
+
+
+def validate_model_trade_pnl(trades):
+    # Trades-only callers still require the same nonfinite-P&L rejection as
+    # calc_stats, without calculating statistics that they will discard.
+    if any(not math.isfinite(float(t["net"])) for t in trades):
+        raise ValueError("Nonfinite trade P&L")
+
+
+def premium_candidate_pool(D, ex, dpi, cs):
+    """Exact existing daily premium strike selection, before signal evaluation."""
+    typ, sm = cs["opt"], cs["strike"]
+    stks = D.strikes.get((ex, typ))
+    if stks is None or not len(stks):
+        return [], None, None
+    if sm["mode"] == "prem":
+        return [float(x) for x in stks], float(sm["prem"]), float(sm.get("band", 30)) / 100.0
+    atm = int(np.argmin(np.abs(stks - D.dO[dpi])))
+    kk = atm + (int(float(sm["off"])) if typ == "CE" else -int(float(sm["off"])))
+    return ([float(stks[kk])] if 0 <= kk < len(stks) else []), None, None
+
+
+def prem_signals(D, st, exset, *, delay=0, required_keys=None):
     """প্রতিটা কন্ট্র্যাক্টের প্রিমিয়াম চার্টে সিগন্যাল/এক্সিট সময় বের করে (ছোট অ্যারে হিসেবে ক্যাশ হয়)"""
     G = st["general"]
     ck = json.dumps([G["tf"], G["fresh"], G["win_from"], G["win_to"], st["ind"],
-                     G["sqoff"], [[c["opt"], c["on"], len(c["legs"]), c["trigger"], c["entry_time"], c["entry_start"], c["entry_end"], c["entry"], c["exit"]] for c in st["cases"]]], sort_keys=True)
+                     G["sqoff"], delay, [[c["opt"], c["on"], len(c["legs"]), c["trigger"], c["entry_time"], c["entry_start"], c["entry_end"], c["entry"], c["exit"]] for c in st["cases"]]], sort_keys=True)
     pc = D.__dict__.setdefault("_pc", {})
     store = pc.setdefault(ck, {})
     if len(pc) > 3:
         pc.pop(next(iter(pc)))
-    cases=premium_backtest_cases(st)
-    for (ex, typ, stk), ct in D.opt.items():
-        if ex not in exset or (ex, typ, stk) in store:
+    by_type = {}
+    for ci, cs in premium_backtest_cases(st):
+        by_type.setdefault(cs["opt"], []).append((ci, cs))
+    condition_types = {typ for typ,cases in by_type.items() if has_enabled_model_conditions(cs for _,cs in cases)}
+    # The caller may narrow the work to reachable contracts only. Do not
+    # create empty cache entries for skipped keys: later dates or strike
+    # settings can make them reachable with the same signal-cache identity.
+    contracts = (D.opt.items() if required_keys is None else
+                 ((key, D.opt[key]) for key in sorted(required_keys) if key in D.opt))
+    for (ex, typ, stk), ct in contracts:
+        if ex not in exset or (ex, typ, stk) in store or typ not in by_type:
             continue
         res = {}
-        V = contract_view(D, ct)
+        V = contract_view(D, ct, (ex, typ, stk))
         if len(V.t) > 5:
-            S, B = compute_sources(V, G["tf"], st["ind"])
-            for ci, cs in cases:
-                if cs["opt"] != typ:
-                    continue
-                ent = eval_cond(S, cs["entry"], B.n)
-                ent = case_entry_signals(G,cs,B,ent,premium=True)
-                xx = eval_cond(S, cs["exit"], B.n)
+            if typ in condition_types:
+                S, B = compute_sources(V, G["tf"], st["ind"])
+            else:
+                S, B = {}, get_bars(V,G["tf"])
+            geometry=model_bar_evidence(B)
+            complete,adjacent=geometry
+            for ci, cs in by_type[typ]:
+                ent = eval_cond(S, cs["entry"], B.n,complete=complete,adjacent=adjacent)
+                ent = case_entry_signals(G,cs,B,ent,delay=delay,premium=True,geometry=geometry)
+                xx = eval_cond(S, cs["exit"], B.n,complete=complete,adjacent=adjacent)
                 res[ci] = (B.e[ent], B.c[ent], B.e[xx] if xx is not None else np.zeros(0, "int64"))
         V._cache.clear()
         store[(ex, typ, stk)] = res
@@ -1893,6 +2168,9 @@ def evaluate_leg_trade(cs, xs, ct, j, te, day_end, lot, G, size_state, now, sq, 
     be_on = bool(cs["be"]["on"])
     be_v = float(cs["be"]["val"])
     tstop = int(float(cs.get("time_stop", 0) or 0))
+    scheduled_exit = te//1440*1440 + sq
+    if tstop > 0:
+        scheduled_exit = min(scheduled_exit, te+tstop)
     peak = raw_e
     mfe = mae = 0.0
     nb = len(t)
@@ -1911,6 +2189,11 @@ def evaluate_leg_trade(cs, xs, ct, j, te, day_end, lot, G, size_state, now, sq, 
     last_sl = sl
     while jj < nb and t[jj] < day_end and (now is None or t[jj] <= now):
         s = int(t[jj])
+        # The modeled scheduled exit requires its exact observed candle.
+        # Do not turn either the prior close or a later open into that fill.
+        # Confirmed-entry review retains its existing trigger-only behavior.
+        if not review and s > scheduled_exit:
+            break
         oo, hh, ll = float(o[jj]), float(h[jj]), float(l[jj])
         if now is not None and s == now:
             hh = ll = oo       # চলতি মিনিটের শুধু open জানা (লাইভে হাই/লো এখনো গঠনাধীন)
@@ -2056,14 +2339,15 @@ def evaluate_leg_trade(cs, xs, ct, j, te, day_end, lot, G, size_state, now, sq, 
         return dict(state="awaiting_exit_signal",entry_price=raw_e,entry_quantity=int(L*lot),
                     stop=sl,target=tp,quantity=0)
     is_open = False
+    missing_exit_evidence = False
     if exit_idx is None:
+        if now is None:
+            return dict(state="Scheduled single-leg exit bar unavailable",quantity=0,entry_occurred=True)
         exit_idx = jj - 1
-        if now is not None and (now % 1440) < sq:
-            is_open = True       # ট্রেড এখনো চলছে (পেপার/লাইভ) — চলতি দামে MTM
-            reason = "OPEN"
-            px = float(o[exit_idx]) if int(t[exit_idx]) == now else float(c[exit_idx])
-        else:
-            reason, px = "Day End", float(c[exit_idx])
+        is_open = True
+        missing_exit_evidence = now >= scheduled_exit
+        reason = "OPEN"
+        px = float(o[exit_idx]) if int(t[exit_idx]) == now else float(c[exit_idx])
         legs.append((rem, px, int(t[exit_idx]), reason))
     entry_eff = raw_e + side * slip
     qty = L * lot
@@ -2093,19 +2377,30 @@ def evaluate_leg_trade(cs, xs, ct, j, te, day_end, lot, G, size_state, now, sq, 
                 mfe=float(mfe / raw_e * 100) if raw_e else 0.0,
                 rret=float((raw_w / L - raw_e) * side / raw_e * 100) if raw_e and L else 0.0, legs=ltxt if len(ltxt) > 1 else None,
                 risk=float(abs(raw_e - sl0) * qty) if sl0 is not None else None,
-                ret=float((exit_eff - entry_eff) * side / entry_eff * 100) if entry_eff else 0.0)
+                ret=float((exit_eff - entry_eff) * side / entry_eff * 100) if entry_eff else 0.0,
+                **({"missing_exit_evidence":True} if missing_exit_evidence else {}))
 
 def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=None, closed_rule_observations=None):
     st = norm_settings(raw)
     G = st["general"]
     PM = G.get("chart") == "prem"
     ck = (G["tf"], json.dumps(st["ind"], sort_keys=True))
-    if SRC_CACHE.get("D") is D and SRC_CACHE.get("k") == ck:
-        S, B = SRC_CACHE["v"]
+    # Premium rule sources are computed from each reachable contract, not
+    # spot. Time-only models without active conditions need the bar geometry
+    # but no indicator values. Avoid publishing a partial SRC_CACHE entry.
+    if light=="trades" and (PM or not has_enabled_model_conditions(c for c in st["cases"] if c["on"])):
+        S, B = {}, get_bars(D,G["tf"])
+        condition_cache = {}
     else:
-        S, B = compute_sources(D, G["tf"], st["ind"])
-        SRC_CACHE.update(D=D, k=ck, v=(S, B), cond={})
+        if SRC_CACHE.get("D") is D and SRC_CACHE.get("k") == ck:
+            S, B = SRC_CACHE["v"]
+        else:
+            S, B = compute_sources(D, G["tf"], st["ind"])
+            SRC_CACHE.update(D=D, k=ck, v=(S, B), cond={})
+        condition_cache = SRC_CACHE["cond"]
     n = B.n
+    geometry=model_bar_evidence(B)
+    complete,adjacent=geometry
     w0, w1, sq = hm(G["win_from"]), hm(G["win_to"]), hm(G["sqoff"])
 
     cases, mcases = [], []
@@ -2114,16 +2409,17 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
         if not cs["on"] or PM:
             continue
         cc = json.dumps([cs["entry"], cs["exit"]], sort_keys=True)
-        hit = SRC_CACHE["cond"].get(cc)
+        hit = condition_cache.get(cc)
         if hit is None:
-            hit = (eval_cond(S, cs["entry"], n), eval_cond(S, cs["exit"], n))
-            if len(SRC_CACHE["cond"]) > 6:
-                SRC_CACHE["cond"].clear()
-            SRC_CACHE["cond"][cc] = hit
+            hit = (eval_cond(S, cs["entry"], n,complete=complete,adjacent=adjacent),
+                   eval_cond(S, cs["exit"], n,complete=complete,adjacent=adjacent))
+            if len(condition_cache) > 6:
+                condition_cache.clear()
+            condition_cache[cc] = hit
         ent = hit[0]
         if ent is None and cs["trigger"]!="time":
             continue
-        sg_ = case_entry_signals(G,cs,B,ent,delay=G["delay"]*int(D.base))
+        sg_ = case_entry_signals(G,cs,B,ent,delay=G["delay"]*int(D.base),geometry=geometry)
         # Optional inert audit sink: capture the rule's completed candle before
         # contract selection, fill delay, or a model/broker order can occur.
         if (type(closed_rule_observations) is list and type(now) is int
@@ -2165,7 +2461,16 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
         sk_f = {}
 
     pcases=premium_backtest_cases(st) if PM else []
-    PS=prem_signals(D,st,{ex for _,ex in eligible}) if pcases else None
+    premium_delay=G["delay"]*int(D.base) if pcases else 0
+    required_premium_contracts = set()
+    if pcases:
+        for d, ex in eligible:
+            dpi = int(np.searchsorted(D.du, d))
+            for _, cs in pcases:
+                pool, _, _ = premium_candidate_pool(D, ex, dpi, cs)
+                required_premium_contracts.update((ex, cs["opt"], sk) for sk in pool)
+    PS=prem_signals(D,st,{ex for _,ex in eligible},delay=premium_delay,
+                    required_keys=required_premium_contracts) if pcases else None
     skipped = {"ডেটা নেই (কন্ট্র্যাক্টে বার নেই)": 0, "স্ট্রাইক পাওয়া যায়নি": 0}
     skipped.update(sk_f)
     trades = []
@@ -2216,28 +2521,19 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
         if PM:
             dpi = int(np.searchsorted(D.du, d))
             for ci, cs in pcases:
-                typ, sm = cs["opt"], cs["strike"]
-                stks = D.strikes.get((ex, typ))
+                typ = cs["opt"]
+                pool, X, bd = premium_candidate_pool(D, ex, dpi, cs)
                 lst = []
-                if stks is not None and len(stks):
-                    if sm["mode"] == "prem":
-                        X, bd = float(sm["prem"]), float(sm.get("band", 30)) / 100.0
-                        pool = [float(x) for x in stks]
-                    else:
-                        atm = int(np.argmin(np.abs(stks - D.dO[dpi])))
-                        kk = atm + (int(float(sm["off"])) if typ == "CE" else -int(float(sm["off"])))
-                        pool = [float(stks[kk])] if 0 <= kk < len(stks) else []
-                        X, bd = None, None
-                    for sk in pool:
-                        rr = PS.get((ex, typ, sk), {}).get(ci)
-                        if rr is None:
+                for sk in pool:
+                    rr = PS.get((ex, typ, sk), {}).get(ci)
+                    if rr is None:
+                        continue
+                    a = np.flatnonzero((rr[0] >= d * 1440) & (rr[0] < (d + 1) * 1440))
+                    for q in a:
+                        pr = float(rr[1][q])
+                        if X is not None and (pr <= 0 or abs(pr - X) > X * bd):
                             continue
-                        a = np.flatnonzero((rr[0] >= d * 1440) & (rr[0] < (d + 1) * 1440))
-                        for q in a:
-                            pr = float(rr[1][q])
-                            if X is not None and (pr <= 0 or abs(pr - X) > X * bd):
-                                continue
-                            lst.append((int(rr[0][q]), abs(pr - X) if X is not None else 0.0, sk, ci, cs))
+                        lst.append((int(rr[0][q]), abs(pr - X) if X is not None else 0.0, sk, ci, cs))
                 lst.sort(key=lambda e: (e[0], e[1]))
                 evs.append(lst)
         cursor = -1
@@ -2256,7 +2552,14 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
                             break
                 if bestp is None:
                     break
-                te, _, sk, ci, cs = bestp
+                signal_time, _, sk, ci, cs = bestp
+                # Contract selection and the premium condition use the closed
+                # signal candle; the modeled fill uses the delayed exact bar.
+                te = signal_time + premium_delay
+                if now is not None and (te > now or (getattr(D,"_strict_paper",False) and te==now)):
+                    break
+                if te >= day_end:
+                    break
                 r0 = locate(ex, cs["opt"], sk, te)
                 if r0 is None:
                     skipped["ডেটা নেই (কন্ট্র্যাক্টে বার নেই)"] += 1
@@ -2310,6 +2613,10 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
             if "state" in r:
                 reason = r["state"]
                 skipped[reason] = skipped.get(reason, 0) + 1
+                if r.get("entry_occurred"):
+                    # An entered but unresolved trade cannot release the
+                    # serial single-leg lane to another signal that day.
+                    break
                 cursor = te
                 continue
             entry_evidence=option_liquidity(D,key,min(te,int(ct[0][j])),r["qty"],lot,slip)
@@ -2332,8 +2639,16 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
                 "dte": int(ex - d), "dow": DOWN[(d + 3) % 7], "legs": r["legs"],
                 "deployed": round((float(G["margin_naked"]) * (r["qty"] // max(lot, 1))) if cs["action"] == "SELL" else r["entry_eff"] * r["qty"], 0),
                 "open": bool(r["is_open"]), "rem": r["rem"], "slx": r.get("sl_now"), "tpx": r.get("tp_now"),
-                "slh": [[hm_str(a), round(b, 2)] for a, b in r.get("slh", [])], "sl0": r.get("sl_init")})
+                "slh": [[hm_str(a), round(b, 2)] for a, b in r.get("slh", [])], "sl0": r.get("sl_init"),
+                **({"exit_evidence_state":"scheduled_exit_unavailable"} if r.get("missing_exit_evidence") else {})})
             ntr += 1
+            if r.get("missing_exit_evidence"):
+                reason = "Scheduled single-leg exit bar unavailable"
+                skipped[reason] = skipped.get(reason, 0) + 1
+            if r["is_open"]:
+                # A mark is not realized P&L and does not release the serial
+                # lane for another entry. Retain it only as open evidence.
+                break
             dpnl += r["net"]
             cursor = r["exit_t"]
             size_state["cum"] += r["net"]
@@ -2356,7 +2671,7 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
             continue
         try:
             rb = sell_backtest(D, unified_to_sell_cfg(st, cs), etimes=etimes, xset=xs,
-                               time_stop=cs["time_stop"],now=now,prior_realized=(prior_basket_pnl or {}).get(ci,0))
+                               time_stop=cs["time_stop"],now=now,prior_realized=(prior_basket_pnl or {}).get(ci,0),trades_only=True)
         except ValueError as e_:
             skipped["বাস্কেট: %s" % e_] = 1
             continue
@@ -2364,12 +2679,8 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
             skipped["[%s] %s" % (cs["name"], k_)] = skipped.get("[%s] %s" % (cs["name"], k_), 0) + v_
         for t in rb["trades"]:
             te_ = t.pop("te_abs")
-            sells = [x for x in t["legs"] if x["act"] == "SELL"] or t["legs"]
-            qtot = max(1, sum(x["qty"] for x in sells))
-            cred_in = sum((x["entry"] * x["qty"]) * (1 if x["act"] == "SELL" else -1) for x in t["legs"]) / qtot
-            cred_out = sum((x["exit"] * x["qty"]) * (1 if x["act"] == "SELL" else -1) for x in t["legs"]) / qtot
             mg = t.get("margin") or 0.0
-            t.update(case=cs["name"], side="BASKET %d লেগ" % len(cs["legs"]), entry=round(cred_in, 2), exit=round(cred_out, 2),
+            t.update(case=cs["name"], side="BASKET %d লেগ" % len(cs["legs"]),
                      ret=round(100.0 * t["net"] / mg, 2) if mg else 0.0, bars=int(t["hold"] // max(int(D.base), 1)),
                      ib=max(int(np.searchsorted(B.e, te_, side="right")) - 1, 0), mae=round(abs(min(t.get("mtm_low") or 0, 0)) / mg * 100, 2) if mg else 0.0,
                      mfe=round(max(t.get("mtm_peak") or 0, 0) / mg * 100, 2) if mg else 0.0, rem=0, slx=None, tpx=None, slh=[], sl0=None, basket=True,
@@ -2381,17 +2692,18 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
     days_list = [day_str(d) for d, _ in eligible]
     cut = int(len(days_list) * G["split"] / 100.0)
     split_date = days_list[cut] if 0 < cut < len(days_list) else None
+    meta = {"days": len(days_list), "from": days_list[0] if days_list else None,
+            "to": days_list[-1] if days_list else None, "split_date": split_date,
+            "skipped": skipped, "cases_active": (len(pcases) if PM else len(cases) + len(mcases)),
+            "warn": (["আংশিক প্রফিট বুকিং চালু, কিন্তু লট ১ — ভাগ করা যায় না। লট কমপক্ষে ২ দিন।"]
+                     if G["lots"] < 2 and any(c["on"] and c["tg"]["on"] for c in st["cases"]) else [])}
+    if light == "trades":
+        validate_model_trade_pnl(trades)
+        return {"trades": trades, "meta": meta}
     tr_tr = [t for t in trades if split_date and t["date"] < split_date] if split_date else trades
     tr_te = [t for t in trades if split_date and t["date"] >= split_date] if split_date else []
     cap = G["capital"]
-    out = {"stats": {"all": calc_stats(trades, cap), "train": calc_stats(tr_tr, cap), "test": calc_stats(tr_te, cap)},
-           "meta": {"days": len(days_list), "from": days_list[0] if days_list else None,
-                    "to": days_list[-1] if days_list else None, "split_date": split_date,
-                    "skipped": skipped, "cases_active": (len(pcases) if PM else len(cases) + len(mcases)),
-                    "warn": (["আংশিক প্রফিট বুকিং চালু, কিন্তু লট ১ — ভাগ করা যায় না। লট কমপক্ষে ২ দিন।"]
-                             if G["lots"] < 2 and any(c["on"] and c["tg"]["on"] for c in st["cases"]) else [])}}
-    if light == "trades":
-        return {"trades": trades, "meta": out["meta"]}
+    out = {"stats": {"all": calc_stats(trades, cap), "train": calc_stats(tr_tr, cap), "test": calc_stats(tr_te, cap)},"meta":meta}
     if light:
         return out
     out["trades"] = trades
@@ -3199,10 +3511,10 @@ def day_filters(D, eligible, G, te_m):
                 skipped["IV ফিল্টার"] = skipped.get("IV ফিল্টার", 0) + 1
                 continue
         if G["gap_max"] > 0:
-            i0 = int(np.searchsorted(D.day, d))
-            j0 = int(np.searchsorted(D.du, d))
-            if j0 > 0 and i0 < len(D.o) and abs(D.o[i0] / D.dC[j0 - 1] - 1) * 100 > G["gap_max"]:
-                skipped["গ্যাপ ফিল্টার"] = skipped.get("গ্যাপ ফিল্টার", 0) + 1
+            gp=observed_session_gap(D,d)
+            reason=("Exact session gap unavailable" if gp is None else "গ্যাপ ফিল্টার" if abs(gp)>G["gap_max"] else None)
+            if reason is not None:
+                skipped[reason]=skipped.get(reason,0)+1
                 continue
         ok.add(d)
     return ok, skipped
@@ -3392,7 +3704,7 @@ def basket_mtm_exit_reason(mtm, peak, sl_b, tp_b, lock_at, lock_to, tr_step, tr_
     return None
 
 
-def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, time_stop=0, now=None, *, prior_realized=0):
+def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, time_stop=0, now=None, *, prior_realized=0,trades_only=False):
     cfg = sell_norm(raw)
     G = cfg["general"]
     E, X, R = cfg["entry"], cfg["exit"], cfg["rules"]
@@ -3457,13 +3769,13 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
             sk("IV ফিল্টার")
             continue
         if E["gap_max"] > 0:
-            i0 = int(np.searchsorted(D.day, d))
-            j0 = int(np.searchsorted(D.du, d))
-            if j0 > 0 and i0 < len(D.o):
-                gp = abs(D.o[i0] / D.dC[j0 - 1] - 1) * 100
-                if gp > E["gap_max"]:
-                    sk("গ্যাপ ফিল্টার")
-                    continue
+            gp=observed_session_gap(D,d)
+            if gp is None:
+                sk("Exact session gap unavailable")
+                continue
+            if abs(gp)>E["gap_max"]:
+                sk("গ্যাপ ফিল্টার")
+                continue
         legs0, spot = _sell_day_setup(D, cfg, d, ex, te)
         if legs0 is None:
             sk(spot)
@@ -3681,11 +3993,20 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
                 done_reason=None
                 pend.clear()
                 roll_pending=None
-        if now is not None and not done_reason and t_end < sqt:
-            is_open_now = True
+        if not done_reason and t_end < sqt:
+            # A shared earlier mark is not a fill at the scheduled exit.
+            # Historical research must not realize that P&L. Paper retains
+            # its observed open legs (marks only), including after a missed
+            # deadline, rather than inventing a closing execution.
+            deadline_observable = now is None or (now > sqt if strict else now >= sqt)
+            if deadline_observable:
+                sk("Scheduled basket exit bar unavailable")
+            is_open_now = now is not None
         if any(x["open"] for x in all_legs) and last_joint_mark!=t_end:
             sk("Incomplete contemporaneous basket marks")
             if not is_open_now:continue
+        if not done_reason and t_end < sqt and now is None:
+            continue
         if last_joint_mark is None:
             sk("Complete basket valuation unavailable")
             continue
@@ -3698,6 +4019,8 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
             x["t_out"]=x.get("last_observed",x["t_in"]) if is_open_now else t_end
             x["why"]=done_reason or ("OPEN" if is_open_now else "Square-off")
         gross = costs = turn = 0.0
+        entry_credit = exit_credit = 0.0
+        modeled_units = 0
         ltxt = []
         for x in all_legs:
             key=(x["ex"],x["opt"],float(x["strike"]))
@@ -3717,12 +4040,20 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
                     event["liquidity"]=option_liquidity(D,key,event["minute"],event["quantity"],leg_lot,slip)
                 parts=[(q,p-x["side"]*slip) for q,p,_,_ in x["partial_records"]]+[(remaining,x["exit"])]
                 g=sum((p-x["entry"])*x["side"]*q for q,p in parts)
+                exit_notional=sum(q*p for q,p in parts)
                 costs+=(1+len(parts))*brk
                 turn+=sum((x["entry"] if x["act"]=="SELL" else p)*q for q,p in parts)
             else:
                 g=(x["exit"]-x["entry"])*x["side"]*x["qty"]
+                exit_notional=x["exit"]*x["qty"]
                 costs+=2*brk
                 turn+=(x["entry"] if x["act"]=="SELL" else x["exit"])*x["qty"]
+            # All modeled entries (including re-entries and rolls) and their
+            # exact partial/remaining exit parts share this credit basis.
+            # Keep the last leg exit price separately for event identity.
+            entry_credit-=x["side"]*x["entry"]*x["qty"]
+            exit_credit-=x["side"]*exit_notional
+            modeled_units+=x["qty"]
             gross+=g
             evidence=option_liquidity(D,key,x["t_in"],x["qty"],leg_lot,slip)
             exit_evidence=option_liquidity(D,key,x["t_out"],remaining,leg_lot,slip)
@@ -3731,31 +4062,45 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
                          "exit_liquidity":exit_evidence, "exit_is_mark":bool(x.get("exit_is_mark",False)),
                          "in": hm_str(x["t_in"] % 1440), "out": hm_str(x["t_out"] % 1440),
                          "entry_minute":int(x["t_in"]),"exit_minute":int(x["t_out"]),
-                         "entry": round(x["entry"], 2), "exit": round(x["exit"], 2), "pnl": round(g, 2), "why": x["why"], "role": x["role"],
+                         "entry": round(x["entry"], 2), "exit": round(x["exit"], 2), "exit_avg":round(exit_notional/x["qty"],2),
+                         "pnl": round(g, 2), "why": x["why"], "role": x["role"],
                          **({"exit_details":exits,"rem":remaining//leg_lot if marked else 0} if exits else {})})
+        if modeled_units<=0 or not math.isclose(entry_credit-exit_credit,gross,rel_tol=1e-9,abs_tol=1e-7):
+            raise ValueError("Basket modeled credit does not reconcile to gross P&L")
         costs += chg / 100.0 * turn
         net = gross - costs
         reason=done_reason or ("OPEN" if is_open_now else "Square-off")
+        initial_buy=sum(x["qty"] for x in legs if x["act"]=="BUY")
+        initial_sell=sum(x["qty"] for x in legs if x["act"]=="SELL")
+        credit_state=("modeled_open_mark" if any(x["exit_is_mark"] for x in ltxt) else
+                      "modeled_pending_reentry" if is_open_now else "modeled_closed")
         trades.append({"date": day_str(d), "case": cfg["name"], "side": cfg["template"], "expiry": day_str(ex), "in": hm_str(te % 1440), "out": hm_str(t_end % 1440),
-                       "reason": reason, "lots": mult, "lot_size": int(lot), "qty": int(sum(x["qty"] for x in legs if x["act"] == "SELL")),
+                       "reason": reason, "lots": mult, "lot_size": int(lot), "qty":int(initial_buy+initial_sell),
+                       "qty_basis":"initial_leg_units", "initial_buy_qty":int(initial_buy),"initial_sell_qty":int(initial_sell),
+                       "modeled_leg_units":int(modeled_units), "modeled_entry_credit":float(entry_credit),"modeled_exit_credit":float(exit_credit),
+                       "credit_basis":"modeled_signed_leg_notional","credit_state":credit_state,
                        "liquidity": {"state":"basket_depth_unknown","liquidity_verified":False,"execution_eligible":False},
                        "gross": round(gross, 2), "costs": round(costs, 2),
                        "net": round(net, 2), "legs": ltxt, "events": events, "spot": round(spot, 2), "dte": int(ex - d), "dow": DOWN[(d + 3) % 7],
                        "margin": round(margin, 0), "rom": round(100.0 * net / margin, 2) if margin else None, "mtm_peak": round(peak, 0), "mtm_low": round(low, 0),
                        "iv": round(iv_now * 100, 2) if iv_now else None, "ivp": round(ivp, 0) if ivp is not None else None,
-                       "hold": int(t_end - te), "r": round(net / sl_b, 2) if sl_b else None, "ret": 0.0, "entry": 0.0, "exit": 0.0, "bars": 0,
+                       "hold": int(t_end - te), "r": round(net / sl_b, 2) if sl_b else None, "ret": 0.0,
+                       "entry":round(entry_credit/modeled_units,2),"exit":round(exit_credit/modeled_units,2),"bars":0,
                        "te_abs": int(te), "open": bool(is_open_now), "deployed": round(margin, 0)})
         if not is_open_now:realized+=trades[-1]["net"]
     cap = G["capital"]
     days_list = [day_str(d) for d, _ in eligible]
     cut = int(len(days_list) * G["split"] / 100.0)
     sd = days_list[cut] if 0 < cut < len(days_list) else None
+    meta={"days": len(days_list), "from": days_list[0] if days_list else None, "to": days_list[-1] if days_list else None,
+          "split_date": sd, "skipped": skipped, "template": cfg["template"]}
+    if trades_only:
+        validate_model_trade_pnl(trades)
+        return {"meta":meta,"trades":trades}
     tr_tr = [t for t in trades if sd and t["date"] < sd] if sd else trades
     tr_te = [t for t in trades if sd and t["date"] >= sd] if sd else []
     out = {"stats": {"all": calc_stats(trades, cap), "train": calc_stats(tr_tr, cap), "test": calc_stats(tr_te, cap)},
-           "meta": {"days": len(days_list), "from": days_list[0] if days_list else None, "to": days_list[-1] if days_list else None, "split_date": sd, "skipped": skipped,
-                    "template": cfg["template"]},
-           "trades": trades}
+           "meta":meta,"trades": trades}
     if trades:
         eq, c_ = [], 0.0
         for t in trades:
@@ -4169,9 +4514,20 @@ def portfolio_run(D, payload, progress=None, keep_trades=False):
         raise ValueError("পোর্টফোলিওতে কমপক্ষে ২টি স্ট্র্যাটেজি দিন")
     cap = float(payload.get("capital") or 0)
     d_from, d_to = payload.get("from") or "", payload.get("to") or ""
+    weights = []
+    for it in items:
+        value = it.get("weight", 1.0)
+        try:
+            if isinstance(value, (bool, np.bool_)):
+                raise ValueError("boolean")
+            w = float(value)
+        except (TypeError, ValueError, OverflowError):
+            raise ValueError("Portfolio weight must be finite and positive") from None
+        if not math.isfinite(w) or w <= 0:
+            raise ValueError("Portfolio weight must be finite and positive")
+        weights.append(w)
     runs = []
-    for k, it in enumerate(items):
-        w = float(it.get("weight") or 1.0)
+    for k, (it, w) in enumerate(zip(items, weights)):
         if it.get("id") and not it.get("settings"):
             it = dict(it, settings=vault_backend().get(it["id"])["settings"])
         raw = copy.deepcopy(it["settings"])
@@ -4203,6 +4559,12 @@ def portfolio_run(D, payload, progress=None, keep_trades=False):
             u["net"] = t["net"] * r["w"]
             u["gross"] = t.get("gross", t["net"]) * r["w"]
             u["costs"] = t.get("costs", 0.0) * r["w"]
+            # The same hypothetical lot multiplier scales modeled exposure,
+            # not the actual base trade's quantity or its fill evidence.
+            for field in ("margin", "deployed"):
+                if field in t and t[field] is not None:
+                    v = float(t[field]) * r["w"]
+                    u[field] = v if math.isfinite(v) and v >= 0 else None
             u["strat"] = r["name"]
             merged.append(u)
     merged.sort(key=lambda t: (t["date"], t.get("in", "")))
@@ -6835,55 +7197,65 @@ def kaufman_er(close, n=14):
 
 
 def futures_volume_flow(B, window=20):
-    """সাইনড ভলিউম-ফ্লো, ক্রমযোগী ডেল্টা, RVOL ও সেশন-VWAP z-স্কোর (বন্ধ হওয়া বার ধরে)।
-    ভলিউম না থাকলে (ইনডেক্স স্পট) volume_available=False এবং শুধু VWAP-হীন সূচক ফেরত যায়।"""
+    """Signed flow and session VWAP from observed bars; missing is not zero.
+
+    Each metric requires its own complete input scope. An older gap prevents
+    a total cumulative delta but need not invalidate a later exact window.
+    This function does not certify the market-data provider or volume basis.
+    """
     n = int(getattr(B, "n", 0))
     out = {"volume_available": False, "flow_last": None, "cum_delta": None, "cum_delta_slope": None,
-           "rvol": None, "vwap": None, "vwap_z": None, "flow_bias": 0}
+           "rvol": None, "vwap": None, "vwap_z": None, "flow_bias": 0,
+           "vwap_basis": "unavailable"}
     if n < 3:
         return out
     o, h, l, c, v = (np.asarray(x, float) for x in (B.o, B.h, B.l, B.c, B.v))
-    window = int(window)
-    if not np.isfinite(v).any() or float(np.nansum(v[-window:])) <= 0:
-        # ভলিউমহীন (ইনডেক্স স্পট): সমান-ওজনের সেশন-গড় (TWAP) দিয়ে ভিডব্লিউএপি-বিকল্প
-        day = np.asarray(B.day)
-        m = day == day[-1]
-        if m.sum() >= 3:
-            tp = (h[m] + l[m] + c[m]) / 3.0
-            tw = np.cumsum(tp) / np.arange(1, len(tp) + 1)
-            dev = c[m] - tw
-            sd = float(np.std(dev, ddof=1))
-            out["vwap"] = _f(tw[-1], 2)
-            out["vwap_z"] = _f(dev[-1] / sd, 3) if sd > 1e-9 else 0.0
-            out["vwap_basis"] = "TWAP (ভলিউম নেই)"
-        return out
-    out["volume_available"] = True
-    out["vwap_basis"] = "VWAP"
-    with np.errstate(all="ignore"):
-        sf = v * (c - o) / (h - l + 1e-9)
-    sf = np.where(np.isfinite(sf), sf, 0.0)
-    cd = np.cumsum(sf)
-    out["flow_last"] = _f(sf[-1], 2)
-    out["cum_delta"] = _f(cd[-1], 2)
+    window = max(1, int(window))
     w = min(window, n)
-    xs = np.arange(w, dtype=float)
-    ys = cd[-w:]
-    if w >= 3 and np.ptp(ys) > 0:
-        out["cum_delta_slope"] = _f(np.polyfit(xs, ys, 1)[0] / (np.mean(np.abs(v[-w:])) + 1e-9), 4)
-    base = v[max(0, n - 1 - window):n - 1]
-    if len(base) >= 3 and np.mean(base) > 0:
-        out["rvol"] = _f(v[-1] / np.mean(base), 3)
-    # শেষ বারের দিনের VWAP
+    known = np.isfinite(v) & (v >= 0)
+    positive = known & (v > 0)
+    out["volume_available"] = bool(known[-w:].all() and positive[-w:].any())
+    observed_flow = known & np.isfinite(o) & np.isfinite(h) & np.isfinite(l) & np.isfinite(c) & (h >= l)
+    sf = np.full(n, np.nan)
+    with np.errstate(all="ignore"):
+        sf[observed_flow] = v[observed_flow] * (c[observed_flow] - o[observed_flow]) / (h[observed_flow] - l[observed_flow] + 1e-9)
+    if positive.any():
+        out["flow_last"] = _f(sf[-1], 2)
+        if np.isfinite(sf).all():
+            out["cum_delta"] = _f(np.sum(sf), 2)
+        # Slope is invariant to a constant cumulative offset; do not need or
+        # invent the missing earlier contribution to the cumulative total.
+        if w >= 3 and out["volume_available"] and np.isfinite(sf[-w:]).all():
+            ys = np.cumsum(sf[-w:])
+            if np.ptp(ys) > 0:
+                out["cum_delta_slope"] = _f(np.polyfit(np.arange(w, dtype=float), ys, 1)[0] / (np.mean(v[-w:]) + 1e-9), 4)
+        start = max(0, n - 1 - window)
+        base = v[start:n - 1]
+        if len(base) >= 3 and known[start:].all() and np.mean(base) > 0:
+            out["rvol"] = _f(v[-1] / np.mean(base), 3)
     day = np.asarray(B.day)
     m = day == day[-1]
     tp = (h[m] + l[m] + c[m]) / 3.0
     vv = v[m]
-    if vv.sum() > 0 and m.sum() >= 3:
-        vw = np.cumsum(tp * vv) / np.cumsum(vv)
-        dev = c[m] - vw
-        sd = float(np.std(dev, ddof=1)) if len(dev) > 2 else 0.0
-        out["vwap"] = _f(vw[-1], 2)
-        out["vwap_z"] = _f(dev[-1] / sd, 3) if sd > 1e-9 else 0.0
+    if m.sum() >= 3 and np.isfinite(tp).all():
+        if known[m].all() and positive[m].any():
+            cv = np.cumsum(vv)
+            vw = np.divide(np.cumsum(tp * vv), cv, out=np.full(len(vv), np.nan), where=cv > 0)
+            out["vwap"] = _f(vw[-1], 2)
+            out["vwap_basis"] = "VWAP"
+        elif not positive[m].any():
+            # A price-only fallback is explicitly TWAP, not market VWAP.
+            vw = np.cumsum(tp) / np.arange(1, len(tp) + 1)
+            out["vwap"] = _f(vw[-1], 2)
+            out["vwap_basis"] = "TWAP (ভলিউম নেই)"
+        else:
+            vw = None
+        if vw is not None:
+            dev = c[m] - vw
+            finite = dev[np.isfinite(dev)]
+            if len(finite) >= 3 and np.isfinite(dev[-1]):
+                sd = float(np.std(finite, ddof=1))
+                out["vwap_z"] = _f(dev[-1] / sd, 3) if sd > 1e-9 else 0.0
     sl = out["cum_delta_slope"]
     out["flow_bias"] = 0 if sl is None else (1 if sl > 0.05 else (-1 if sl < -0.05 else 0))
     return out
@@ -7075,67 +7447,106 @@ def vrp_series_all(D, te_m=840, lookback=60):
 
 
 def fno_live_oi_layer(oi_chain=None):
-    """Tier-2: লাইভ OI চেইন। ইনপুট {"spot":..,"rows":[{strike,ce_oi,pe_oi,ce_oi_chg,pe_oi_chg,ce_ltp_chg,pe_ltp_chg}]}
-    OHLC-ভিত্তিক Tier-1 সবসময় সক্রিয়; OI না থাকলে Tier-2 নিষ্ক্রিয়।"""
-    if not oi_chain or not isinstance(oi_chain, dict) or not oi_chain.get("rows"):
-        return {"tier2_active": False, "note": "OHLC Vol-Surface Tier-1 active; connect OI feed for Tier-2"}
-    rows = [r for r in oi_chain["rows"] if isinstance(r, dict) and r.get("strike") is not None]
-    if not rows:
-        return {"tier2_active": False, "note": "OI চেইনে কোনো বৈধ সারি নেই"}
+    """Tier-2 OI analytics from the supplied chain only, without zero filling.
 
-    def g(r, k):
+    Static OI and directional changes have separate evidence requirements.
+    A missing or ambiguous change cannot become a directional quadrant.
+    No provider completeness or execution verification is implied.
+    """
+    def inactive(note):
+        return {"tier2_active": False, "oi_flow_available": False, "note": note}
+
+    def number(value):
+        if isinstance(value, (bool, np.bool_)):
+            return None
         try:
-            x = float(r.get(k) or 0.0)
-            return x if math.isfinite(x) else 0.0
-        except (TypeError, ValueError):
-            return 0.0
+            x = float(value)
+            return x if math.isfinite(x) else None
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+    if not isinstance(oi_chain, dict) or not isinstance(oi_chain.get("rows"), (list, tuple)) or not oi_chain["rows"]:
+        return inactive("OHLC Vol-Surface Tier-1 active; OI feed unavailable")
+    by_strike = {}
+    for row in oi_chain["rows"]:
+        if not isinstance(row, dict):
+            return inactive("Incomplete OI chain row")
+        strike, ce, pe = (number(row.get(key)) for key in ("strike", "ce_oi", "pe_oi"))
+        if strike is None or strike <= 0 or ce is None or ce < 0 or pe is None or pe < 0:
+            return inactive("Invalid or missing strike-level OI")
+        if strike in by_strike:
+            return inactive("Duplicate OI strike; chain identity ambiguous")
+        by_strike[strike] = (ce, pe, row)
+    strikes = sorted(by_strike)
+    ce_by = {k: by_strike[k][0] for k in strikes}
+    pe_by = {k: by_strike[k][1] for k in strikes}
+    ce_oi, pe_oi = sum(ce_by.values()), sum(pe_by.values())
+    if not math.isfinite(ce_oi) or not math.isfinite(pe_oi) or not (ce_oi > 0 or pe_oi > 0):
+        return inactive("No positive finite OI balances")
 
     def quad(px, oi):
-        if px >= 0 and oi >= 0:
+        if px > 0 and oi > 0:
             return "FRESH_BUYING"
-        if px < 0 and oi >= 0:
+        if px < 0 and oi > 0:
             return "INSTITUTIONAL_WRITING"
-        if px >= 0 and oi < 0:
+        if px > 0 and oi < 0:
             return "SHORT_COVERING"
         return "LONG_UNWINDING"
 
     tot = {"CE": {}, "PE": {}}
-    for r in rows:
+    flow_available = True
+    for k in strikes:
+        row = by_strike[k][2]
         for side, pk, ok in (("CE", "ce_ltp_chg", "ce_oi_chg"), ("PE", "pe_ltp_chg", "pe_oi_chg")):
-            oi = g(r, ok)
-            if oi == 0:
+            change = number(row.get(ok))
+            if change is None:
+                flow_available = False
                 continue
-            qd = quad(g(r, pk), oi)
-            tot[side][qd] = tot[side].get(qd, 0.0) + abs(oi)
-    ce_oi = sum(g(r, "ce_oi") for r in rows)
-    pe_oi = sum(g(r, "pe_oi") for r in rows)
+            if change == 0:
+                continue
+            price = number(row.get(pk))
+            if price is None or price == 0:
+                flow_available = False
+                continue
+            qd = quad(price, change)
+            tot[side][qd] = tot[side].get(qd, 0.0) + abs(change)
+    if not flow_available or not all(math.isfinite(v) for side in tot.values() for v in side.values()):
+        flow_available = False
+        tot = {"CE": {}, "PE": {}}
+
     pcr = pe_oi / ce_oi if ce_oi > 0 else None
-    strikes = sorted({float(r["strike"]) for r in rows})
-    ce_by = {float(r["strike"]): g(r, "ce_oi") for r in rows}
-    pe_by = {float(r["strike"]): g(r, "pe_oi") for r in rows}
     best = None
     for k in strikes:
-        pain = sum(max(0.0, k - s) * ce_by.get(s, 0.0) for s in strikes) + sum(max(0.0, s - k) * pe_by.get(s, 0.0) for s in strikes)
+        pain = sum(max(0.0, k - s) * ce_by[s] for s in strikes) + sum(max(0.0, s - k) * pe_by[s] for s in strikes)
+        if not math.isfinite(pain):
+            return inactive("Nonfinite OI pain calculation")
         if best is None or pain < best[1]:
             best = (k, pain)
     mp = best[0] if best else None
-    spot = oi_chain.get("spot")
-    spot = float(spot) if spot is not None and math.isfinite(float(spot)) else None
-    pin = bool(mp is not None and spot and abs(spot - mp) / spot <= 0.003)
-    wall_ce = max(strikes, key=lambda s: ce_by.get(s, 0.0)) if strikes else None
-    wall_pe = max(strikes, key=lambda s: pe_by.get(s, 0.0)) if strikes else None
-    ce_dom = max(tot["CE"], key=tot["CE"].get) if tot["CE"] else None
-    pe_dom = max(tot["PE"], key=tot["PE"].get) if tot["PE"] else None
+    spot = number(oi_chain.get("spot"))
+    pin = abs(spot - mp) / spot <= 0.003 if mp is not None and spot is not None and spot > 0 else None
+    wall_ce = max(strikes, key=ce_by.get) if ce_oi > 0 else None
+    wall_pe = max(strikes, key=pe_by.get) if pe_oi > 0 else None
+
+    def dominant(counts):
+        if not counts:
+            return None
+        largest = max(counts.values())
+        tied = [key for key, value in counts.items() if value == largest]
+        return tied[0] if len(tied) == 1 else None
+
+    ce_dom, pe_dom = dominant(tot["CE"]), dominant(tot["PE"])
     bias = 0
-    if pe_dom in ("INSTITUTIONAL_WRITING",) or ce_dom in ("LONG_UNWINDING",):
+    if pe_dom == "INSTITUTIONAL_WRITING" or ce_dom == "LONG_UNWINDING":
         bias += 1
-    if ce_dom in ("INSTITUTIONAL_WRITING",) or pe_dom in ("LONG_UNWINDING",):
+    if ce_dom == "INSTITUTIONAL_WRITING" or pe_dom == "LONG_UNWINDING":
         bias -= 1
-    return {"tier2_active": True, "pcr": _f(pcr, 3), "max_pain": _f(mp, 2), "pinning": pin,
-            "resistance_wall": _f(wall_ce, 2), "support_wall": _f(wall_pe, 2),
-            "ce_flow": {k: _f(v, 0) for k, v in tot["CE"].items()}, "pe_flow": {k: _f(v, 0) for k, v in tot["PE"].items()},
+    return {"tier2_active": True, "oi_flow_available": flow_available, "pcr": _f(pcr, 3),
+            "max_pain": _f(mp, 2), "pinning": pin, "resistance_wall": _f(wall_ce, 2),
+            "support_wall": _f(wall_pe, 2), "ce_flow": {k: _f(v, 0) for k, v in tot["CE"].items()},
+            "pe_flow": {k: _f(v, 0) for k, v in tot["PE"].items()},
             "ce_dominant": ce_dom, "pe_dominant": pe_dom, "oi_bias": int(np.sign(bias)),
-            "note": "Tier-2 OI quadrant সক্রিয়"}
+            "note": "Tier-2 OI quadrant active" if flow_available else "Static OI available; directional change evidence incomplete"}
 
 
 def _ai_session_atr(B, n=14):
@@ -8879,10 +9290,51 @@ def advisor_trial(settings, cache, seen, evaluate):
     return cache[key]
 
 
+def complete_advisor_profile_changes(base, candidate, case_index, changes):
+    """Verify that published Apply mutations reproduce the evaluated scope.
+
+    Descriptive knob labels may collapse different units or hide changes to
+    a non-primary leg. Reconcile exact settings, without applying analysis-
+    only case disabling or changing any other strategy's case/general fields.
+    """
+    changes = copy.deepcopy(changes)
+    cp = "cases.%d." % case_index
+    allowed = {"strike", "sl", "tp", "trail", "be", "tg", "legs", "basket", "time_stop", "entry", "exit"}
+    applied = copy.deepcopy(base)
+    for change in changes:
+        for path, value in change["muts"]:
+            if not (path.startswith("ind.") or (path.startswith(cp) and path[len(cp):].split(".")[0] in allowed)):
+                raise ValueError("Advisor Apply mutation outside selected analysis scope")
+            set_path(applied,path,copy.deepcopy(value))
+
+    def reconcile(label, path, before, after):
+        if before != after:
+            changes.append({"label": label, "from": json.dumps(before,sort_keys=True,ensure_ascii=False),
+                            "to": json.dumps(after,sort_keys=True,ensure_ascii=False),
+                            "muts": [(path,copy.deepcopy(after))]})
+            set_path(applied,path,copy.deepcopy(after))
+
+    target = candidate["cases"][case_index]
+    for key in sorted(allowed):
+        current = applied["cases"][case_index].get(key)
+        if key == "legs" and isinstance(current,list) and len(current)==len(target.get(key,[])):
+            for i, (a,b) in enumerate(zip(current,target[key])):
+                reconcile("Leg %d exact settings" % (i+1),cp+"legs.%d"%i,a,b)
+        else:
+            reconcile("Exact %s settings" % key,cp+key,current,target.get(key))
+    for key in sorted(candidate["ind"]):
+        reconcile("Exact %s indicator settings" % key,"ind."+key,applied["ind"].get(key),candidate["ind"][key])
+    if applied["cases"][case_index] != target or applied["ind"] != candidate["ind"]:
+        raise ValueError("Advisor Apply does not reproduce evaluated selected-case settings")
+    return changes
+
+
 def _advise_core(D, raw, opts, progress=None, v4=False):
     t0 = time.time()
     opts = opts or {}
     REQ = _merge_constraints(parse_request(opts.get("req") or opts.get("request") or ""), opts.get("constraints"))
+    advisor_stop_bounds(REQ)
+    keep_ratio=advisor_trade_retention_ratio(REQ)
     base = norm_settings(raw)
     G = base["general"]
     cap = float(G["capital"])
@@ -8931,6 +9383,7 @@ def _advise_core(D, raw, opts, progress=None, v4=False):
     TR = lambda trs: [t for t in trs if t["date"] < split_date]
     TE = lambda trs: [t for t in trs if t["date"] >= split_date]
     bt_tr = TR(bt)
+    train_trade_floor=advisor_trade_floor(len(bt_tr),keep_ratio,max(10,int(0.55*len(bt_tr))))
     if len(bt_tr) < 25:
         raise ValueError("TRAIN অংশে মাত্র %d ট্রেড — Train/Test স্প্লিট বদলান বা ডেটা বাড়ান।" % len(bt_tr))
     Ktr = int(min(6, max(3, len(bt_tr) // 20)))
@@ -8966,7 +9419,7 @@ def _advise_core(D, raw, opts, progress=None, v4=False):
             return score_cache[key][1]
         tr = TR(trs)
         value = None
-        if len(tr) >= max(10, int(0.55 * len(bt_tr))):
+        if len(tr) >= train_trade_floor:
             value = _qscore_train(tr, cap, cap_eff, train_days, seg_pos_tr(tr), REQ, base_dd_tr)
         # Keep the list alive to prevent id reuse. Scope is one advisor run.
         score_cache[key] = (trs, value)
@@ -9049,6 +9502,7 @@ def _advise_core(D, raw, opts, progress=None, v4=False):
                 l["sl"] = {"mode": "none", "val": l["sl"]["val"]} if v is None else {"mode": "pct", "val": float(v)}
         knob("sl", "মেইন-লেগ SL %", [None, 25, 35, 50, 70, 100] if sell_side else [None, 10, 15, 20, 30, 40], s_lsl,
              lambda s: None if s["cases"][ci]["legs"][mains[0]]["sl"]["mode"] == "none" else s["cases"][ci]["legs"][mains[0]]["sl"]["val"])
+        knobs[-1]["bound_values"] = lambda s: [s["cases"][ci]["legs"][k]["sl"]["val"] if s["cases"][ci]["legs"][k]["sl"]["mode"]=="pct" else None for k in mains]
 
         def s_ltp(s, v):
             for k in mains:
@@ -9099,6 +9553,13 @@ def _advise_core(D, raw, opts, progress=None, v4=False):
                 if g == v or (isinstance(g, (int, float)) and isinstance(v, (int, float)) and not isinstance(g, bool) and abs(float(g) - float(v)) < 1e-9):
                     j = i
                     break
+            if j is None and k.get("required"):
+                # A current setting outside hard constraints is comparison
+                # evidence, not an eligible unchanged recommendation.
+                if isinstance(v,(int,float)) and not isinstance(v,bool) and math.isfinite(v) and all(isinstance(q,(int,float)) for q in k["vals"]):
+                    j = min(range(len(k["vals"])),key=lambda i: abs(k["vals"][i]-v))
+                else:
+                    j = 0
             ix[k["key"]] = j
         return ix
 
@@ -9106,6 +9567,8 @@ def _advise_core(D, raw, opts, progress=None, v4=False):
         s = copy.deepcopy(from_s or base)
         for k in knobs:
             j = ix.get(k["key"])
+            if j is None and k.get("required"):
+                raise ValueError("Advisor required parameter missing from candidate")
             if j is not None:
                 k["set"](s, k["vals"][j])
         return s
@@ -9366,6 +9829,8 @@ def _advise_core(D, raw, opts, progress=None, v4=False):
         st = calc_stats(a_tr, cap)
         elig.append({"kk": kk, "ix": ix, "sc": s_, "net": st["net"], "dd": st["dd"], "pf": st["pf"], "n": len(a_tr)})
     if not elig:
+        if keep_ratio is not None:
+            raise ValueError("Advisor no candidate preserves minimum %d TRAIN trades"%train_trade_floor)
         raise ValueError("কোনো বৈধ সেটিং-সংযোগ পাওয়া যায়নি (ট্রেড খুব কমে যাচ্ছে)")
     elig.sort(key=lambda x: -x["sc"])
     top_q = elig[:max(5, len(elig) // 4)]
@@ -9380,6 +9845,8 @@ def _advise_core(D, raw, opts, progress=None, v4=False):
         s = copy.deepcopy(entry_final_s)
         for k in knobs:
             j = s_exit.get(k["key"])
+            if j is None and k.get("required"):
+                raise ValueError("Advisor profile missing required parameter")
             if j is not None:
                 k["set"](s, k["vals"][j])
         return s
@@ -9438,10 +9905,19 @@ def _advise_core(D, raw, opts, progress=None, v4=False):
                 return c["strike"]["off"] if c["strike"]["mode"] == "offset" else c["strike"]["prem"]
             skp = "strike.off" if cb["strike"]["mode"] == "offset" else "strike.prem"
             add("স্ট্রাইক", sk(cb), sk(cn), [(cp + skp, sk(cn))])
-            add("স্টপ-লস", ("pct", cb["sl"]["val"]) if cb["sl"]["mode"] == "pct" else None, ("pct", cn["sl"]["val"]) if cn["sl"]["mode"] == "pct" else None, [(cp + "sl.mode", cn["sl"]["mode"]), (cp + "sl.val", cn["sl"]["val"])])
-            tpv = lambda c: None if c["tp"]["mode"] == "none" else (("rr", c["tp"]["val"]) if c["tp"]["mode"] == "rr" else c["tp"]["val"])
-            add("টার্গেট", tpv(cb), tpv(cn), [(cp + "tp.mode", cn["tp"]["mode"]), (cp + "tp.val", cn["tp"]["val"])])
-            tk = lambda c: None if c["trail"]["mode"] == "none" else (("pct", c["trail"].get("val"), c["trail"].get("act")) if c["trail"]["mode"] == "pct" else ("step", c["trail"].get("trig"), c["trail"].get("move")))
+            def risk_value(c,key):
+                p=c[key]
+                if p["mode"]=="none":return None
+                unit={"pct":"%","pts":" points","rr":" R"}.get(p["mode"]," "+p["mode"])
+                return "%g%s" % (p["val"],unit)
+            add("স্টপ-লস", risk_value(cb,"sl"), risk_value(cn,"sl"), [(cp + "sl.mode", cn["sl"]["mode"]), (cp + "sl.val", cn["sl"]["val"])])
+            add("টার্গেট", risk_value(cb,"tp"), risk_value(cn,"tp"), [(cp + "tp.mode", cn["tp"]["mode"]), (cp + "tp.val", cn["tp"]["val"])])
+            def tk(c):
+                tr=c["trail"]
+                if tr["mode"]=="none":return None
+                if tr["mode"]=="pct":return ("pct",tr.get("val"),tr.get("act"))
+                unit=" points" if tr.get("unit")=="pts" else "%"
+                return "step %g%s → %g%s" % (tr["trig"],unit,tr["move"],unit)
             add("ট্রেইলিং", tk(cb), tk(cn), [(cp + "trail." + k_, cn["trail"].get(k_)) for k_ in ("mode", "val", "act", "unit", "trig", "move") if k_ in cn["trail"]])
             add("ব্রেকইভেন", cb["be"]["val"] if cb["be"]["on"] else None, cn["be"]["val"] if cn["be"]["on"] else None, [(cp + "be.on", cn["be"]["on"]), (cp + "be.val", cn["be"]["val"])])
         else:
@@ -9476,18 +9952,35 @@ def _advise_core(D, raw, opts, progress=None, v4=False):
                     continue
                 if a_ != b_:
                     add("ইন্ডিকেটর %s.%s" % (grp.upper(), pr), a_, b_, [("ind.%s.%s" % (grp, pr), b_)])
-        return chg
+        return complete_advisor_profile_changes(base,s_new,ci,chg)
 
     profiles = []
     for key, label, e in (("safe", "🛡️ Safe (কম DD)", safe), ("bal", "⚖️ Balanced (এক্সপার্ট পিক)", bal), ("agg", "🚀 Aggressive (সর্বোচ্চ রিটার্ন)", agg)):
         s_ = apply_entry_to(e["ix"])
         tr_ = run(s_)["trades"]
+        # Entry/exit coupling can reduce the count even if the exit-only
+        # candidate qualified. Fall back on TRAIN evidence alone, never use
+        # held-out performance to choose a different configuration.
+        retention_fallback=False
+        if keep_ratio is not None and len(TR(tr_)) < train_trade_floor:
+            s_=build(e["ix"])
+            tr_=run(s_)["trades"]
+            retention_fallback=True
+            if len(TR(tr_)) < train_trade_floor:
+                raise ValueError("Advisor profile cannot preserve required TRAIN trade count")
         ch = diff_vs_base(s_)
         profiles.append({"key": key, "label": label, "pack": pack(tr_), "changes": ch,
-                         "apply": [{"path": p, "value": v} for c in ch for p, v in c["muts"]], "_s": s_, "_tr": tr_})
+                         "apply": [{"path": p, "value": v} for c in ch for p, v in c["muts"]], "_s": s_, "_tr": tr_,
+                         **({"trade_retention_fallback":True} if retention_fallback else {})})
     out["base"] = pack(bt)
     P_bal = profiles[1]
     out["final"] = P_bal["pack"]
+    if keep_ratio is not None:
+        test_base,test_candidate=len(TE(bt)),len(TE(P_bal["_tr"]))
+        test_floor=advisor_trade_floor(test_base,keep_ratio,0)
+        out["trade_retention"]={"requested_fraction":keep_ratio,"selection_basis":"TRAIN only",
+            "train":{"base":len(bt_tr),"candidate":len(TR(P_bal["_tr"])),"floor":train_trade_floor,"met":len(TR(P_bal["_tr"]))>=train_trade_floor},
+            "holdout":{"base":test_base,"candidate":test_candidate,"floor":test_floor,"met":test_candidate>=test_floor if test_base else None}}
     out["changes"] = P_bal["changes"]
     out["apply"] = P_bal["apply"]
     alld = sorted({t["date"] for t in bt} | {t["date"] for t in P_bal["_tr"]})
@@ -9495,25 +9988,30 @@ def _advise_core(D, raw, opts, progress=None, v4=False):
     out["mc"] = {"base": mc_fan(bt, cap), "final": mc_fan(P_bal["_tr"], cap)}
 
     # ============ ৭) Rolling Walk-Forward (অনির্দেশিত পুল; প্রতিটি উইন্ডোর [lo,mid] দেখেই বাছাই) ============
-    items = [(kk, pool[kk]) for kk in unguided]
-    base_kk = json.dumps({k: cur_ix.get(k) for k in order}, sort_keys=True)
+    # Stable tie order across interpreter hash seeds and warm/cold cache.
+    items = [(kk, pool[kk]) for kk in sorted(unguided)]
     wfo, oos_all, oos_base = [], [], []
     tr_len = max(2, K - 2)
     for w in range(0, K - tr_len):
         lo, mid, hi = ed_all[w], ed_all[w + tr_len], ed_all[w + tr_len + 1]
         best_kk, best_sc = None, None
+        fold_base_n=len(_slice(bt,lo,mid))
+        fold_floor=advisor_trade_floor(fold_base_n,keep_ratio,8)
         for kk, (ix, tr) in items:
-            r_ = _sc_basic(_slice(tr, lo, mid), cap, 8)
+            r_ = _sc_basic(_slice(tr, lo, mid), cap, fold_floor)
             if r_ and (best_sc is None or r_[0] > best_sc):
                 best_kk, best_sc = kk, r_[0]
         if best_kk is None:
             continue
-        o, ob = _slice(pool[best_kk][1], mid, hi), _slice(pool[base_kk][1], mid, hi)
+        # The user's actual starting strategy, not a forced first grid
+        # candidate under hard settings constraints, is the comparator.
+        o, ob = _slice(pool[best_kk][1], mid, hi), _slice(bt, mid, hi)
         oos_all += o
         oos_base += ob
         wfo.append({"train": "%s→%s" % (lo[:7], mid[:7]), "test": "%s→%s" % (mid[:7], hi[:7] if hi != "9999-12-31" else "শেষ"),
                     "net_oos": float(sum(t["net"] for t in o)), "net_base": float(sum(t["net"] for t in ob)), "n_oos": len(o),
-                    "net_is": float(sum(t["net"] for t in _slice(pool[best_kk][1], lo, mid)))})
+                    "net_is": float(sum(t["net"] for t in _slice(pool[best_kk][1], lo, mid))),
+                    "n_train_base":fold_base_n,"n_train_candidate":len(_slice(pool[best_kk][1],lo,mid)),"train_trade_floor":fold_floor})
     so, sb2 = calc_stats(oos_all, cap), calc_stats(oos_base, cap)
     is_net = sum(w["net_is"] for w in wfo)
     oos_net = sum(w["net_oos"] for w in wfo)
@@ -9683,8 +10181,13 @@ def _advise_core(D, raw, opts, progress=None, v4=False):
     if dsr_warn:
         level = "warn" if level == "pass" else level
         msgs.append(dsr_warn)
+    if keep_ratio is not None and out["trade_retention"]["holdout"]["met"] is not True:
+        level="warn" if level in ("pass","keep") else level
+        msgs.append("Held-out trade retention requirement not verified; TEST did not select the recommendation.")
     out["validation"] = {"level": level, "msgs": msgs}
-    out["constraints"] = {"goal": REQ["goal"], "dd_cap_pct": REQ.get("dd_cap_pct"), "dd_cap_abs": REQ.get("dd_cap_abs"), "frozen": sorted(REQ["freeze"]),
+    out["constraints"] = {"goal": REQ["goal"], "dd_cap_pct": REQ.get("dd_cap_pct"), "dd_cap_abs": REQ.get("dd_cap_abs"),
+                          "sl_min":REQ.get("sl_min"), "sl_max":REQ.get("sl_max"), "keep_trades":keep_ratio,
+                          "train_trade_floor":train_trade_floor,"frozen": sorted(REQ["freeze"]),
                           "disabled": sorted(REQ["disable"]), "notes": cnotes, "understood": REQ["understood"], "ignored": REQ["ignored"]}
     out["_bal_tr"], out["_base_tr"] = P_bal["_tr"], bt
     out["profiles"] = [{k: v for k, v in p.items() if not k.startswith("_")} for p in profiles]
@@ -9716,12 +10219,18 @@ def _merge_constraints(R, extra):
     if extra.get("goal") in ("balanced", "dd", "profit", "win", "pf"):
         R["goal"] = extra["goal"]
     for k in ("dd_cap_pct", "dd_cap_abs", "sl_max", "sl_min", "keep_trades"):
+        v = extra.get(k)
+        if v is None:
+            continue
         try:
-            v = extra.get(k)
-            if v is not None and not isinstance(v,bool) and math.isfinite(float(v)) and float(v)>0:
-                R[k]=float(v)
-        except (TypeError, ValueError):
-            pass
+            if isinstance(v,bool) or not math.isfinite(float(v)) or float(v)<=0:
+                raise ValueError("Invalid constraint")
+            R[k]=float(v)
+        except (TypeError, ValueError, OverflowError):
+            if k in ("sl_min","sl_max"):
+                raise ValueError("Advisor stop-loss bounds must be finite and positive") from None
+            if k=="keep_trades":
+                raise ValueError("Advisor trade retention must be a fraction in (0,1]") from None
     for k in ("freeze", "disable"):
         values=extra.get(k)
         for x in values if isinstance(values,(list,tuple)) else ():
@@ -9731,31 +10240,87 @@ def _merge_constraints(R, extra):
     return R
 
 
+def advisor_trade_retention_ratio(R):
+    value=R.get("keep_trades")
+    if value is None:return None
+    if isinstance(value,bool) or not math.isfinite(float(value)) or not 0<float(value)<=1:
+        raise ValueError("Advisor trade retention must be a fraction in (0,1]")
+    return float(value)
+
+
+def advisor_trade_floor(base_count,ratio,default):
+    if ratio is None:return int(default)
+    from fractions import Fraction
+    return max(int(default),math.ceil(int(base_count)*Fraction(str(ratio))))
+
+
+def advisor_stop_bounds(R):
+    """Exact nominal percentage-stop constraints, not actual loss guarantees."""
+    lo,hi=R.get("sl_min"),R.get("sl_max")
+    for v in (lo,hi):
+        if v is not None and (isinstance(v,bool) or not math.isfinite(float(v)) or float(v)<=0):
+            raise ValueError("Advisor stop-loss bounds must be finite and positive")
+    lo=float(lo) if lo is not None else 0.0
+    hi=float(hi) if hi is not None else float("inf")
+    if lo>hi:
+        raise ValueError("Advisor stop-loss bounds are contradictory")
+    return lo,hi
+
+
 def apply_constraints_to_knobs(knobs, R, base=None):
-    """ব্যবহারকারীর শর্ত নবে প্রয়োগ। freeze → বর্তমান মানই একমাত্র বিকল্প (base দিলে); disable → বন্ধ-মান; sl_min/sl_max → SL-গ্রিড ছাঁটাই।
-    ফেরত: (knobs, notes[])"""
-    notes = []
+    """Hard eligibility constraints on tuned profiles; frozen values stay exact."""
+    notes, result = [], []
+    disabled, frozen=set(R.get("disable",())),set(R.get("freeze",()))
+    if disabled & frozen:
+        raise ValueError("Advisor parameter cannot be both frozen and disabled")
+    if "strike" in disabled:
+        raise ValueError("Advisor cannot disable strike identity; freeze strike instead")
+    unsupported=disabled-{k["key"] for k in knobs}
+    if unsupported:
+        raise ValueError("Advisor cannot disable unsupported parameters: " + ", ".join(sorted(unsupported)))
+    lo,hi=advisor_stop_bounds(R)
+    bounded=R.get("sl_min") is not None or R.get("sl_max") is not None
+    if bounded and "sl" in disabled:
+        raise ValueError("Advisor stop-loss bounds conflict with disabled stop-loss")
     off_val = {"ts": [0], "msl": [0], "mtp": [0], "ols": ["none"]}
-    for k in knobs:
-        key = k["key"]
-        if key in R.get("disable", ()):
-            k["vals"] = off_val.get(key, [None])
+
+    def eligible(v):
+        return isinstance(v,(int,float)) and not isinstance(v,bool) and math.isfinite(v) and v>0 and lo<=v<=hi
+
+    for original in knobs:
+        k=dict(original)
+        key=k["key"]
+        if key in frozen:
+            if base is None:
+                raise ValueError("Advisor frozen parameter requires original settings")
+            if key=="sl" and bounded:
+                values=k["bound_values"](base) if "bound_values" in k else [k["get"](base)]
+                if not values or not all(eligible(v) for v in values):
+                    raise ValueError("Advisor frozen stop-loss conflicts with requested percentage bounds")
+            # A getter can summarize heterogeneous legs or return a mode
+            # sentinel. Never invoke a numeric setter on a frozen setting.
+            notes.append("%s স্থির (পরিবর্তনযোগ্য নয়)" % k["label"])
+            continue
+        if key in disabled:
+            k["vals"]=off_val.get(key,[None])
+            k["required"]=True
             notes.append("%s বন্ধ রাখা হয়েছে" % k["label"])
-            continue
-        if key in R.get("freeze", ()) and base is not None:
-            try:
-                k["vals"] = [k["get"](base)]
-                notes.append("%s স্থির (পরিবর্তনযোগ্য নয়)" % k["label"])
-            except Exception:
-                pass
-            continue
-        if key == "sl" and (R.get("sl_max") or R.get("sl_min")):
-            lo, hi = R.get("sl_min") or 0.0, R.get("sl_max") or 1e9
-            keep = [v for v in k["vals"] if isinstance(v, (int, float)) and lo <= v <= hi]
-            if keep:
-                k["vals"] = keep
-                notes.append("SL সীমা %s–%s%%" % ("%g" % lo if lo else "০", "%g" % hi if hi < 1e9 else "∞"))
-    return knobs, notes
+        elif key=="sl" and bounded:
+            choices=[float(v) for v in k["vals"] if eligible(v)]
+            # Bounds may fall outside every built-in grid point. Include the
+            # exact requested positive endpoints rather than violate them.
+            if eligible(lo):choices.append(lo)
+            if eligible(hi):choices.append(hi)
+            if base is not None:
+                v=k["get"](base)
+                if eligible(v):choices.append(float(v))
+            k["vals"]=sorted(set(choices))
+            if not k["vals"]:
+                raise ValueError("Advisor stop-loss range has no eligible values")
+            k["required"]=True
+            notes.append("SL সীমা %s–%s%%" % ("%g"%lo if lo else "০","%g"%hi if math.isfinite(hi) else "∞"))
+        result.append(k)
+    return result,notes
 
 
 def _cap_eff(trades, cap):
@@ -9893,6 +10458,14 @@ def promotion_gate(A):
         ("perturb_complete","Perturbation evidence complete",complete,
          "observed" if complete else "incomplete" if perturb else "Unavailable"),
     ]
+    ratio=number(scope(A,"constraints"),"keep_trades",0,1)
+    if ratio is not None and ratio>0:
+        for part,key in (("train","keep_trades_train"),("test","keep_trades_holdout")):
+            base_n=integer(scope(scope(A,"base"),part),"n")
+            candidate_n=integer(scope(final,part),"n")
+            floor=advisor_trade_floor(base_n,ratio,0) if base_n else None
+            ok=floor is not None and candidate_n is not None and candidate_n>=floor
+            checks.append((key,"Trade retention: "+part,ok,"%d / %d required"%(candidate_n,floor) if floor is not None and candidate_n is not None else "Unavailable"))
     failed=[{"id":c[0],"rule":c[1],"value":c[3]} for c in checks if not c[2]]
     if not failed:
         status="VERIFIED"
@@ -10209,22 +10782,37 @@ def analyze_algo_portfolio_quant(D, payload):
                         "avg_full": _f(float(np.array(base["corr"])[np.triu_indices(n, 1)].mean()), 3) if n > 1 else None}
     # শীর্ষ মার্জিন ওভারল্যাপ
     by_day = {}
+    observed_exposure = 0
     for t in merged:
-        mg = float(t.get("margin") or t.get("deployed") or 0.0)
-        if mg <= 0:
+        mg = next((float(v) for v in (t.get("margin"), t.get("deployed"))
+                   if v is not None and math.isfinite(float(v)) and float(v) > 0), None)
+        if mg is None:
             continue
         a, b = hm(t["in"]), hm(t["out"])
-        by_day.setdefault(t["date"], []).append((a, b, mg * 1.0))
+        if b < a:
+            continue
+        by_day.setdefault(t["date"], []).append((a, b, mg))
+        observed_exposure += 1
     peak, peak_day = 0.0, None
     for d, lst in by_day.items():
-        ev = sorted([(a, 1, m) for a, b, m in lst] + [(b, 0, m) for a, b, m in lst])
+        # Minute OHLC cannot prove the exit happened before another entry.
+        # Charge all same-minute entries before releasing exits. This is a
+        # conservative modeled overlap bound, including same-minute trades.
+        ev = sorted([(a, 0, m) for a, b, m in lst] + [(b, 1, m) for a, b, m in lst])
         cur = 0.0
         for tm, kind, m in ev:
-            cur += m if kind else -m
+            cur += m if kind == 0 else -m
             if cur > peak:
                 peak, peak_day = cur, d
-    out["margin_overlap"] = {"peak_margin": _f(peak, 0), "peak_day": peak_day, "capital": _f(cap, 0), "peak_pct_of_capital": _f(100 * peak / cap, 1) if cap else None,
-                             "over_capital": bool(cap and peak > cap), "note": "প্রতিটি ট্রেডের নিজস্ব মার্জিন ধরে একই দিনের সমান্তরাল পজিশনের সর্বোচ্চ যোগফল"}
+    complete_exposure = observed_exposure == len(merged) and observed_exposure > 0
+    out["margin_overlap"] = {"peak_margin": _f(peak, 0) if complete_exposure else None,
+                             "peak_day": peak_day if complete_exposure else None, "capital": _f(cap, 0),
+                             "peak_pct_of_capital": _f(100 * peak / cap, 1) if cap and complete_exposure else None,
+                             "over_capital": bool(peak > cap) if cap and complete_exposure else None,
+                             "observed_peak_margin": _f(peak, 0) if observed_exposure else None,
+                             "coverage":{"observed":observed_exposure,"total":len(merged)},
+                             "basis":"weighted_model_minute_upper_bound",
+                             "note": "Weighted modeled exposure; same-minute entries precede releases, a conservative overlap estimate, not broker margin; total unavailable if exposure evidence incomplete"}
     # inverse-CVaR ওজন
     cv = []
     for a in range(n):
@@ -16793,10 +17381,12 @@ def backtest_job_report(D, raw, src, result):
     settings["cases"] = []
     case_schema = {k:v for k,v in default_case(1).items() if k not in ("entry","exit","legs")}
     leg_schema = leg_from_case(default_case(1))
+    # Group boundaries are engine inputs, not presentation-only metadata.
+    condition_schema = dict(slot(), group_open=0, group_close=0)
     for case in normalized["cases"]:
         kept = select(case, case_schema)
         for name in ("entry","exit"):
-            kept[name] = [select(row,slot()) for row in case[name]]
+            kept[name] = [select(row,condition_schema) for row in case[name]]
         kept["legs"] = [select(leg,leg_schema) for leg in case["legs"]]
         settings["cases"].append(kept)
     settings = clean(settings)
@@ -17880,6 +18470,20 @@ main>*{position:relative;z-index:1}
 .heat{grid-template-columns:repeat(2,1fr)!important;gap:8px}
 .heat div{padding:12px 12px;text-align:left;border-radius:14px}.heat b{font-size:14px}.heat i{font-size:16px;display:block;margin-top:2px}
 @media(min-width:900px){.dgrid .heat{grid-template-columns:repeat(3,1fr)!important}.dgrid .heat div{padding:9px 10px}.dgrid .heat b{font-size:12.5px}.dgrid .heat i{font-size:14px}}
+/* Trade rows can be opened by keyboard with visible focus. */
+#t-res tr[data-i]:focus-visible{outline:2px solid var(--neon,#2cf27c);outline-offset:-2px}
+/* Specific evidence and review guidance sits directly under each breakdown. */
+.gb-breakdown-analysis{display:grid;gap:4px;margin:6px 0 14px}
+.gb-breakdown-analysis .note{margin:0;overflow-wrap:anywhere}
+.gb-breakdown-analysis b{color:var(--neon,#2cf27c)}
+/* Compact, searchable source palette; condition menus remain uncluttered. */
+.gb-condition-source-choices{flex:1 1 100%;min-width:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,235px),1fr));gap:8px}
+.gb-condition-source-choices fieldset{min-width:0;border:1px solid var(--ln2,#27412f);border-radius:8px;margin:0;padding:8px;display:flex;flex-direction:column;gap:7px}
+.gb-condition-source-choices legend{color:var(--neon,#2cf27c);font-weight:600;max-width:100%;overflow-wrap:anywhere}
+.gb-condition-source-choices label{display:flex;gap:7px;align-items:flex-start;overflow-wrap:anywhere;font-size:12px;min-width:0}
+.gb-condition-source-choices input[type=checkbox]{flex:none}
+/* Invalid numeric draft values are never silently converted to zero. */
+#t-build input[data-gb-draft-number][aria-invalid="true"]{border-color:var(--dn,#ff5a67);outline:1px solid var(--dn,#ff5a67);outline-offset:1px}
 /* Chart controls stay usable on a phone, with a bounded plot height on tall displays. */
 .lcard .lbox{height:380px!important;height:clamp(248px,48svh,480px)!important}
 .lcard .lctl,#t-mchart .frow,#t-mchart .chips{gap:8px;flex-wrap:wrap;min-width:0}
@@ -17892,6 +18496,30 @@ main>*{position:relative;z-index:1}
   :where(.lcard,#t-mchart,#chOv) button{min-width:44px}
 }
 :where(.lcard,#t-mchart,#chOv) .chart-empty[hidden]{display:none}
+/* View, display timeframe and trade range align on one row where space permits. */
+.gb-tradechart-primary-controls{flex:1 1 100%;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,120px),1fr));gap:7px;min-width:0}
+.gb-tradechart-primary-controls label{display:flex;flex-direction:column;gap:3px;min-width:0;font-size:11px;color:var(--tx2,#8b96a8)}
+.gb-tradechart-primary-controls select{width:100%;min-width:0}
+/* Trade replay: a bounded inspector never changes the plot position as data
+   or indicator values vary; desktop keeps the details alongside the panes. */
+.gb-tradechart-layout{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;margin:0 10px 6px;align-items:start}
+.gb-tradechart-plot{position:relative;min-width:0;overflow:hidden}
+.gb-tradechart-inspector{display:flex;flex-direction:column;min-width:0;box-sizing:border-box;height:142px;overflow:hidden;background:var(--s2,#131922);color:var(--tx,#c7d0de);border:1px solid var(--ln2,#2a3445);border-radius:8px}
+.gb-tradechart-inspector-head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:4px 8px;padding:7px 9px;border-bottom:1px solid var(--ln,#2a3445);font-size:12px;flex:none}
+.gb-tradechart-inspector-time{color:var(--neon,#2cf27c);font-variant-numeric:tabular-nums}
+.gb-tradechart-inspector-body{min-height:0;overflow:auto;scrollbar-gutter:stable;padding:6px 9px;font-size:12px;line-height:1.4;flex:1}
+.gb-tradechart-inspector-body:focus-visible{outline:2px solid var(--neon,#2cf27c);outline-offset:-2px}
+.gb-tradechart-inspector-body section+section{margin-top:7px;padding-top:6px;border-top:1px solid var(--ln,#2a3445)}
+.gb-tradechart-detail-title{display:block;color:var(--neon,#2cf27c);margin-bottom:3px}
+.gb-tradechart-detail-row{display:flex;justify-content:space-between;gap:10px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.gb-tradechart-detail-row>span:last-child{text-align:right}
+.gb-tradechart-up{color:var(--up,#26c281)}.gb-tradechart-down{color:var(--dn,#ff5d5d)}
+.gb-tradechart-unavailable{color:var(--tx2,#8b96a8)}
+@media(min-width:900px){
+  .gb-tradechart-layout{grid-template-columns:minmax(0,1fr) minmax(230px,280px);grid-template-areas:"plot inspector"}
+  .gb-tradechart-plot{grid-area:plot}
+  .gb-tradechart-inspector{grid-area:inspector;position:sticky;top:64px;height:clamp(142px,calc(100vh - 80px),420px)}
+}
 /* মসৃণতা: পেজ ট্রানজিশন, ভারী ইফেক্ট ছাঁটাই */
 main>section:not([hidden]){animation:pgIn .28s cubic-bezier(.2,.7,.2,1)}
 @keyframes pgIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
@@ -17947,6 +18575,64 @@ table.xray{width:100%;font-size:11.5px;border-collapse:collapse;margin-top:6px}t
 #omord .obg{position:absolute;inset:0;background:#02060490}
 #omord .opn2{position:relative;width:min(420px,calc(100% - 24px));background:var(--s1);border:1px solid var(--ln2);border-radius:var(--rad);padding:14px;max-height:90vh;overflow:auto}
 #omord .btn.buy{background:var(--up);color:#04140b}#omord .btn.sell{background:var(--dn);color:#fff}
+
+.gb-draft-recovery{padding:10px;overflow-wrap:anywhere}
+.gb-draft-recovery button{margin:4px 6px 4px 0}
+.gb-draft-recovery p{margin:6px 0}
+
+.gb-trade-pagination{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px}
+@media(max-width:640px),(pointer:coarse){.gb-trade-pagination button{min-height:44px}}
+/* Library grid/list presentation only; no strategy or folder mutation. */
+.gb-library-folders{display:flex;gap:6px;overflow-x:auto;padding:4px 2px 8px;-webkit-overflow-scrolling:touch}
+.gb-library-toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 8px;min-width:0}
+.gb-library-toolbar input{flex:1 1 150px;min-width:0;max-width:100%}
+.gb-library-toolbar select{flex:0 1 auto;min-width:0;max-width:100%}
+.gb-library-view-mode{display:flex;gap:5px;flex:none}
+.gb-library-cards{display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
+.gb-library-cards>.note{grid-column:1/-1}
+.gb-library-card{min-width:0;margin:0!important;overflow-wrap:anywhere}
+.gb-library-card .body{min-width:0}
+.gb-library-card .body b{min-width:0}
+@media(min-width:900px){
+  .gb-library-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:640px),(pointer:coarse){
+  .gb-library-toolbar :is(input,select,button),.gb-library-folders button{min-height:44px}
+}
+
+/* Portfolio comparison scope and compact choices. */
+.gb-portfolio-strategy-choice{flex:1 1 100%;display:flex;align-items:center;flex-wrap:wrap;gap:7px;min-width:0}
+.gb-portfolio-strategy-choice>span:first-of-type{flex:1 1 110px;min-width:0;overflow-wrap:anywhere}
+.gb-portfolio-strategy-choice input[aria-invalid="true"]{outline:1px solid var(--dn,#ff5a67)}
+.gb-portfolio-result-context{margin:8px 0;padding:9px;border:1px solid var(--ln2,#27412f);border-radius:8px;display:grid;gap:4px;overflow-wrap:anywhere}
+.gb-portfolio-result-context b{color:var(--neon,#2cf27c)}
+
+/* Read-only side-by-side saved summary comparison beside portfolio controls. */
+.gb-saved-compare{margin:10px 0;min-width:0}
+.gb-saved-compare .body{display:grid;gap:5px}
+.gb-saved-compare .body h3,.gb-saved-compare .note{margin:0;overflow-wrap:anywhere}
+.gb-saved-compare .scroll{max-width:100%;overflow:auto}
+.gb-saved-compare table th,.gb-saved-compare table td{min-width:110px;white-space:normal;overflow-wrap:anywhere}
+.gb-saved-compare table th[scope=row]{text-align:left}
+
+/* Explicit visible-only selection and safe folder move action bar. */
+.gb-library-selection-actions{display:flex;align-items:center;flex-wrap:wrap;gap:7px;margin-bottom:4px}
+.gb-library-selection-actions:empty{display:none}
+.gb-library-selection-actions select{min-width:0;max-width:100%;flex:0 1 200px}
+#gbLibrarySelectionStatus:empty{display:none}
+@media(max-width:640px),(pointer:coarse){.gb-library-selection-actions :is(button,select){min-height:44px}}
+.gb-library-selected{border-color:var(--neon,#2cf27c)!important;box-shadow:0 0 0 1px var(--neon,#2cf27c)}
+
+/* Saved configuration inspector, fixed to the selected saved receipt. */
+.gb-library-preview-host:empty{display:none}
+.gb-library-preview{min-width:0;padding:10px;margin:0 0 8px;overflow-wrap:anywhere}
+.gb-library-preview-header{display:flex;gap:8px;justify-content:space-between;align-items:center}
+.gb-library-preview-header h3{margin:0;color:var(--neon,#2cf27c);min-width:0}
+.gb-library-preview-summary{display:grid;grid-template-columns:minmax(90px,1fr) minmax(0,2fr);gap:6px;margin:8px 0}
+.gb-library-preview-summary dt,.gb-library-preview-summary dd{margin:0;min-width:0}
+.gb-library-preview-json{max-height:45vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font-size:.85rem}
+@media(max-width:640px),(pointer:coarse){.gb-library-preview button{min-height:44px}}
+.gb-library-print-actions{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}
 /* ===== ব্র্যান্ড-আর্ট (ব্যবহারকারীর দেওয়া ছবি; assets/*.webp → --img-*) ===== */
 :root{--art-hero:var(--img-hero_bull);--art-logo:var(--img-bull_head);--art-robot:var(--img-ai_head)}
 .logo{background-color:#000;background-size:contain;background-position:center;width:50px;height:46px;border-radius:12px;box-shadow:0 0 0 1px #2cff7d55,0 0 18px -2px #19e56f88}
@@ -18142,6 +18828,7 @@ header.top:has(#gbQuickBar){height:auto;flex-wrap:wrap}header.top #gbQuickBar{wi
 <div id="bellpn" hidden></div>
 <main>
   <div id="pghead" class="pghead" hidden></div>
+  <section id="gbDraftRecovery" class="card gb-draft-recovery" role="status" hidden></section>
   <section id="t-home"></section>
   <section id="t-build" hidden></section>
   <section id="t-res" hidden><div class="note">এখনও কোনো রান হয়নি। নিচে ▶ Run চাপুন।</div></section>
@@ -18216,8 +18903,24 @@ function gbUIState(state,detail='',options={}){
 }
 
 function getp(p) { return p.split('.').reduce((o, k) => o[k], S); }
-function setp(p, v) { const ks = p.split('.'); let o = S; for (let i = 0; i < ks.length - 1; i++) o = o[ks[i]]; o[ks[ks.length - 1]] = v; persist(); }
-function persist() { try { localStorage.setItem('ab_S2', JSON.stringify(S)); } catch (e) {} }
+function setp(p, v) { const ks = p.split('.'); let o = S; for (let i = 0; i < ks.length - 1; i++) o = o[ks[i]]; o[ks[ks.length - 1]] = v; return persist(); }
+const GB_DRAFT_NUMERIC_INVALID='Finish the numeric input. The last valid draft value is retained.';
+const GB_DRAFT_RUN_INVALID='Finish the invalid numeric input before running a backtest.';
+let GB_DRAFT_RECOVERY=null;
+const GB_DRAFT_RECOVERY_BLOCKED='Resolve browser draft recovery before saving or running this temporary draft.';
+const GB_DRAFT_SAVE_FAILED='Draft could not be saved in this browser. Keep this page open until you can export or save it.';
+function persist() {
+  const status=typeof document!=='undefined'?$('#status'):null;
+  if(GB_DRAFT_RECOVERY){if(status)status.textContent=GB_DRAFT_RECOVERY_BLOCKED;return false;}
+  try{
+    localStorage.setItem('ab_S2',JSON.stringify(S));
+    if(status?.textContent===GB_DRAFT_SAVE_FAILED)status.textContent='Draft saved in this browser.';
+    return true;
+  }catch(_){
+    if(status)status.textContent=GB_DRAFT_SAVE_FAILED;
+    return false;
+  }
+}
 function merge(def, inc) {
   if (inc == null) return JSON.parse(JSON.stringify(def));
   if (Array.isArray(def) || typeof def !== 'object') return inc;
@@ -18245,14 +18948,30 @@ function selCtl(path, opts, cb, numeric) {
   return s;
 }
 function numCtl(path, label, step, noreg) {
-  const i = h('input', {type: 'number', step: step || 'any', inputmode: 'decimal', value: getp(path)});
-  i.addEventListener('change', () => { const x = parseFloat(i.value); setp(path, isNaN(x) ? 0 : x); });
-  if (!noreg) SW.push({path, label});
+  const i=h('input',{type:'number',step:step||'any',inputmode:'decimal',value:getp(path),'data-gb-draft-number':'true'});
+  const sync=()=>{
+    const value=i.valueAsNumber,valid=i.value.trim()!==''&&Number.isFinite(value)&&
+      !i.validity?.badInput&&!i.validity?.rangeUnderflow&&!i.validity?.rangeOverflow;
+    const status=$('#status');
+    if(!valid){
+      i.setCustomValidity('Enter a valid numeric value.');i.setAttribute('aria-invalid','true');
+      if(status)status.textContent=GB_DRAFT_NUMERIC_INVALID;return;
+    }
+    i.setCustomValidity('');i.removeAttribute('aria-invalid');
+    if([GB_DRAFT_NUMERIC_INVALID,GB_DRAFT_RUN_INVALID].includes(status?.textContent)&&
+       !$('#t-build input[data-gb-draft-number][aria-invalid="true"]'))status.textContent='';
+    // Save on input, not just blur/change: refreshing or leaving the page
+    // must retain the most recent valid value. Blank is never an implicit 0.
+    setp(path,value);
+  };
+  i.addEventListener('input',sync);i.addEventListener('change',sync);
+  if(!noreg)SW.push({path,label});
   return i;
 }
 function txtCtl(path, ph) {
-  const i = h('input', {type: 'text', value: getp(path), placeholder: ph || ''});
-  i.addEventListener('change', () => setp(path, i.value.trim()));
+  const i=h('input',{type:'text',value:getp(path),placeholder:ph||''});
+  const sync=e=>{if(!e?.isComposing)setp(path,i.value.trim());};
+  i.addEventListener('input',sync);i.addEventListener('change',sync);
   return i;
 }
 function chkCtl(path, cb) {
@@ -18515,6 +19234,7 @@ function renderBuild() {
       G('charges_pct', 'চার্জ % (বিক্রয় টার্নওভারে, আনুমানিক)', 0.01),
       h('div', {class: 'note', style: 'flex:1 1 100%'}, 'চার্জ % = STT + এক্সচেঞ্জ + GST ইত্যাদির আনুমানিক যোগফল। নিজের ব্রোকারের চার্জ দেখে ঠিক করুন।'))));
 
+  root.append(conditionSourcePicker());
   const I = (k, l, parts) => h('div', {class: 'ind'}, h('b', {}, l), ...parts);
   const ip = (k, f, l, st) => F(l, numCtl('ind.' + k + '.' + f, l + ' [' + k.toUpperCase() + ']', st));
   const itf = k => F('TF', selCtl('ind.' + k + '.tf', TFS, null, true));
@@ -18538,16 +19258,101 @@ function renderBuild() {
 
 }
 
-function srcSel(path, noNumber) {
-  const s = h('select');
-  let grp = null, gname = '';
-  for (const [id, lb, g] of META.sources) {
-    if (noNumber && id === 'number') continue;
-    if (g !== gname) { grp = h('optgroup', {label: g}); s.append(grp); gname = g; }
-    grp.append(h('option', {value: id}, lb));
+// This is a palette for the condition editor, not an engine setting.
+// Price operands and existing rule sources are always available. An explicitly
+// selected indicator remains available across reload in this local browser.
+const GB_BASIC_CONDITION_SOURCES=new Set(['close','open','high','low','hl2','hlc3','ohlc4','number']);
+let gbExplicitConditionSources=new Set(),gbConditionSourceQuery='';
+try{
+  const saved=JSON.parse(localStorage.getItem('gb_builder_condition_sources')||'[]');
+  if(Array.isArray(saved))gbExplicitConditionSources=new Set(saved.filter(x=>typeof x==='string'));
+}catch(_){}
+function conditionSourceCatalog(){
+  const rows=Array.isArray(META?.sources)?META.sources:[];
+  const seen=new Set();
+  return rows.filter(row=>{
+    if(!Array.isArray(row)||typeof row[0]!=='string'||typeof row[1]!=='string'||typeof row[2]!=='string'||seen.has(row[0]))return false;
+    seen.add(row[0]);return true;
+  });
+}
+function conditionSourcesUsed(){
+  const used=new Set();
+  for(const c of Array.isArray(S?.cases)?S.cases:[]){
+    // Disabled rules may be enabled again; their operands must not disappear.
+    for(const part of ['entry','exit'])for(const r of Array.isArray(c?.[part])?c[part]:[]){
+      for(const k of ['l','r'])if(typeof r?.[k]==='string')used.add(r[k]);
+    }
   }
-  s.value = getp(path);
-  return s;
+  return used;
+}
+function fillConditionSourceSelect(s,path,noNumber,catalog=conditionSourceCatalog(),used=conditionSourcesUsed()){
+  const current=getp(path),groups=new Map();
+  s.replaceChildren();
+  for(const [id,label,group] of catalog){
+    if((noNumber&&id==='number')||(!GB_BASIC_CONDITION_SOURCES.has(id)&&!used.has(id)&&!gbExplicitConditionSources.has(id)&&id!==current))continue;
+    if(!groups.has(group)){const opt=h('optgroup',{label:group});groups.set(group,opt);s.append(opt);}
+    groups.get(group).append(h('option',{value:id},label));
+  }
+  // An imported unknown source stays explicitly unavailable. No nearest
+  // indicator or default operand is substituted or written into the draft.
+  if(typeof current==='string'&&(!catalog.some(([id])=>id===current)||(noNumber&&current==='number'))){
+    s.append(h('option',{value:current,disabled:true},'Unavailable source: '+current));
+  }
+  s.value=typeof current==='string'?current:'';
+}
+function srcSel(path,noNumber){
+  const s=h('select',{'data-gb-condition-source':'true','aria-label':noNumber?'Left condition source':'Right condition source'});
+  s._gbConditionPath=path;s._gbConditionNoNumber=noNumber;
+  fillConditionSourceSelect(s,path,noNumber);return s;
+}
+function refreshConditionSourceSelects(){
+  const catalog=conditionSourceCatalog(),used=conditionSourcesUsed();
+  for(const s of document.querySelectorAll('#t-build select[data-gb-condition-source]')){
+    fillConditionSourceSelect(s,s._gbConditionPath,s._gbConditionNoNumber,catalog,used);
+  }
+}
+function conditionSourcePicker(){
+  const search=h('input',{type:'search',value:gbConditionSourceQuery,placeholder:'Find indicators','aria-label':'Find condition indicators'}),
+    summary=h('div',{class:'note',role:'status'}),choices=h('div',{class:'gb-condition-source-choices'}),
+    note=h('div',{class:'note',role:'status'});
+  const pane=h('div',{class:'body',id:'gbConditionSourcePicker'},F('Find condition indicators',search),summary,choices,note,
+    h('div',{class:'note',style:'flex:1 1 100%'},'Condition menus show price fields, selected indicators and indicators already used in any draft rule. Remove or change a rule before hiding its source. Selection changes menus only; strategy rules and indicator calculations stay unchanged.'));
+  const count=()=>{
+    const used=conditionSourcesUsed(),catalog=conditionSourceCatalog().filter(([id])=>!GB_BASIC_CONDITION_SOURCES.has(id));
+    const n=catalog.filter(([id])=>used.has(id)||gbExplicitConditionSources.has(id)).length;
+    summary.textContent=n+' / '+catalog.length+' condition indicators available';
+  };
+  const paint=()=>{
+    const used=conditionSourcesUsed(),query=gbConditionSourceQuery.trim().toLowerCase(),groups=new Map();
+    choices.replaceChildren();
+    for(const [id,label,group] of conditionSourceCatalog()){
+      if(GB_BASIC_CONDITION_SOURCES.has(id)||(query&&!(label+' '+id+' '+group).toLowerCase().includes(query)))continue;
+      if(!groups.has(group)){
+        const field=h('fieldset',{},h('legend',{},group));groups.set(group,field);choices.append(field);
+      }
+      const inUse=used.has(id),cb=h('input',{type:'checkbox','data-gb-condition-choice':id,checked:inUse||gbExplicitConditionSources.has(id),disabled:inUse});
+      cb.addEventListener('change',()=>{
+        if(conditionSourcesUsed().has(id)){cb.checked=true;return;}
+        if(cb.checked)gbExplicitConditionSources.add(id);else gbExplicitConditionSources.delete(id);
+        try{
+          localStorage.setItem('gb_builder_condition_sources',JSON.stringify([...gbExplicitConditionSources]));
+          note.textContent='';
+        }catch(_){note.textContent='Selection updated for this page, but the browser could not save the preference.';}
+        refreshConditionSourceSelects();count();
+      });
+      groups.get(group).append(h('label',{},cb,h('span',{},label,inUse?' · Used in rule':'')));
+    }
+    if(!groups.size)choices.append(h('div',{class:'note'},'No matching indicators'));
+    count();
+  };
+  pane._gbPaint=paint;
+  search.addEventListener('input',()=>{gbConditionSourceQuery=search.value;paint();});
+  paint();
+  return dtl('condition-source-picker',false,h('summary',{},'Choose condition indicators'),pane);
+}
+function refreshConditionSources(){
+  refreshConditionSourceSelects();
+  document.querySelector('#gbConditionSourcePicker')?._gbPaint?.();
 }
 
 function conditionGroupSummary(list) {
@@ -18574,7 +19379,7 @@ function condRow(cpath, list, i, cname, part) {
   const on = chkCtl(p + '.on', () => renderBuild());
   const join = selCtl(p + '.join', [['AND', 'AND'], ['OR', 'OR']], () => renderBuild()); join.className = 'jn';
   if (!list.slice(0,i).some(r=>r.on)) join.style.visibility='hidden';
-  const L = srcSel(p + '.l', true); L.addEventListener('change', () => setp(p + '.l', L.value));
+  const L = srcSel(p + '.l', true); L.addEventListener('change', () => { setp(p + '.l', L.value); refreshConditionSources(); });
   const op = selCtl(p + '.op', META.ops, () => renderBuild());
   const noR = (sl.op === 'rising' || sl.op === 'falling');
   const isNum = sl.r === 'number';
@@ -18672,6 +19477,19 @@ function backToSingle(c) {
   c.action = l.action; c.opt = l.opt; c.strike = JJ(l.strike); c.sl = JJ(l.sl); c.tp = JJ(l.tp); c.trail = JJ(l.trail); c.be = JJ(l.be); c.tg = JJ(l.tg || c.tg); c.legs = null;
   return true;
 }
+// Draft-only copy: preserve every selected leg field, never silently flip
+// BUY/SELL, role, expiry, quantity, strike or risk settings as Add hedge does.
+function copyLegInputReady(root){
+  if(!root.isConnected)return false;
+  const invalid=root.querySelector('input[data-gb-draft-number][aria-invalid="true"]');
+  if(!invalid)return true;
+  const status=$('#status');if(status)status.textContent='Finish the invalid numeric input before copying this leg.';
+  invalid.focus();invalid.reportValidity();return false;
+}
+function finishLegCopy(message){
+  const saved=persist();renderBuild();
+  const status=$('#status');if(saved&&status)status.textContent=message;
+}
 function legCard(ci, k) {
   const c = S.cases[ci], lg = c.legs[k], p = 'cases.' + ci + '.legs.' + k;
   const rb = () => renderBuild();
@@ -18706,6 +19524,11 @@ function legCard(ci, k) {
   box.append(FC('Breakeven', chkCtl(p + '.be.on', rb)));
   if (lg.be.on) box.append(F('BE ট্রিগার %', numCtl(p + '.be.val', 'লেগ BE', 1)));
   box.append(...tgBlock({...lg,name:c.name+' leg '+(k+1)},p,Number(S.general.lots)*Number(lg.lots)));
+  box.append(h('button',{class:'btn s',type:'button','aria-label':'Copy leg '+(k+1),on:{click:()=>{
+    if(S.cases[ci]!==c||!Array.isArray(c.legs)||c.legs[k]!==lg||!copyLegInputReady(box))return;
+    c.legs.splice(k+1,0,JJ(lg));
+    finishLegCopy('Leg '+(k+1)+' copied to leg '+(k+2)+'. Review both legs before running.');
+  }}},'Copy leg'));
   box.append(h('button', {class: 'btn d s', on: {click: () => {
     if (c.legs.length===2 && !singleLegRepresentable(c.legs[1-k])) {
       toastMsg('অবশিষ্ট লেগের পরের এক্সপায়ারি, লট বা হেজ একক-লেগে রাখা যায় না। আগে লেগের সেটিং বদলান।');
@@ -18863,8 +19686,9 @@ function caseCard(ci) {
   if (isMulti(c)) {
     body.append(h('div', {class: 'sub'}, h('b', {style: 'color:var(--tx)'}, 'লেগ (' + c.legs.length + 'টি)'), h('span', {})));
     c.legs.forEach((lg, k) => body.append(legCard(ci, k)));
+    body.append(h('div',{class:'note',style:'flex:1 1 100%'},'Copy leg duplicates the selected draft leg exactly. If left unchanged, the duplicate can increase modeled exposure; review before backtesting.'));
     body.append(h('div', {style: 'flex:1 1 100%;display:flex;gap:7px;flex-wrap:wrap'},
-      h('button', {class: 'btn s', on: {click: () => { c.legs.push(Object.assign(JJ(c.legs[c.legs.length - 1]), {role: 'hedge', action: 'BUY'})); persist(); renderBuild(); }}}, '➕ লেগ যোগ'),
+      h('button', {class: 'btn s', on: {click: () => { c.legs.push(Object.assign(JJ(c.legs[c.legs.length - 1]), {role: 'hedge', action: 'BUY'})); persist(); renderBuild(); }}}, 'Add hedge leg'),
       h('button', {class: 'btn s', on: {click: () => { if (confirm('শুধু প্রথম লেগ রেখে একক-লেগে ফিরবেন?') && backToSingle(c)) { persist(); renderBuild(); } }}}, '◀ একক-লেগে ফিরুন')));
     body.append(h('div', {class: 'sub'}, h('b', {style: 'color:var(--tx)'}, 'বাস্কেট নিয়ম (সব লেগ একসাথে)'), h('span', {})));
     body.append(F('বাস্কেট MTM SL ₹/লট (0=বন্ধ)', numCtl(p + '.basket.mtm_sl', c.name + ' বাস্কেট SL', 100)), F('বাস্কেট MTM টার্গেট ₹/লট (0=বন্ধ)', numCtl(p + '.basket.mtm_tp', c.name + ' বাস্কেট TP', 100)),
@@ -18894,7 +19718,19 @@ function caseCard(ci) {
       body.append(F('ATM search ± strikes',range),h('div',{class:'note'},'Spot-signal Backtest and bound Paper use this window. Paper requires complete data within its shared 24-contract budget.'));
     }
     if (c.strike.mode === 'prem' && S.general.chart === 'prem') body.append(F('প্রিমিয়াম সীমা ± % (সিগন্যালের সময়)', numCtl(p + '.strike.band', c.name + ' ব্যান্ড', 5)));
-    body.append(h('button', {class: 'btn s', style: 'align-self:flex-start', on: {click: () => { c.legs = [legFromCaseJS(c), Object.assign(legFromCaseJS(c), {role: 'hedge', action: c.action === 'SELL' ? 'BUY' : 'SELL'})]; persist(); renderBuild(); }}}, '➕ লেগ যোগ করুন (মাল্টি-লেগ বানান)'));
+    body.append(h('div',{style:'display:flex;flex-wrap:wrap;gap:7px;flex:1 1 100%'},
+      h('button',{class:'btn s',type:'button','aria-label':'Copy single leg',on:{click:()=>{
+        if(S.cases[ci]!==c||isMulti(c)||!copyLegInputReady(body))return;
+        // Don't flatten an imported one-leg representation whose expiry,
+        // role or quantity cannot be represented by this single-leg form.
+        if(Array.isArray(c.legs)&&c.legs.length===1&&!singleLegRepresentable(c.legs[0])){
+          toastMsg('This imported leg has special expiry, role or quantity settings. Review it in a multi-leg draft before copying.');return;
+        }
+        const first=legFromCaseJS(c);c.legs=[first,JJ(first)];
+        finishLegCopy('Copied the current leg into a two-leg draft. Review both legs before running.');
+      }}},'Copy leg (multi-leg draft)'),
+      h('button',{class:'btn s',type:'button',on:{click:()=>{c.legs=[legFromCaseJS(c),Object.assign(legFromCaseJS(c),{role:'hedge',action:c.action==='SELL'?'BUY':'SELL'})];persist();renderBuild();}}},'Add hedge leg (multi-leg draft)')),
+      h('div',{class:'note',style:'flex:1 1 100%'},'Copy creates an identical second modeled leg; Add hedge creates the existing opposite-action hedge. Review the draft before backtesting.'));
   }
   body.append(h('button', {class: 'btn g s', style: 'align-self:flex-start', on: {click: () => openPayoff(ci)}}, '📊 Payoff ও Greeks দেখুন'));
   body.append(condBlock(ci, 'entry', 'এন্ট্রি শর্ত', 'সিগন্যাল ক্যান্ডেল ক্লোজে, এন্ট্রি পরের বারের ওপেনে'));
@@ -18942,7 +19778,7 @@ async function loadDS(inst, from, to, status, workspace) {
     const ni = META.info; setBase(ni.base || 5); setHeader(ni);
     if (S.general.tf % (ni.base || 5)) S.general.tf = (5 % (ni.base || 5) === 0) ? 5 : (ni.base || 5);
     S.general.from = ''; S.general.to = '';
-    LAST=null; LASTRUN=null;
+    LAST=null; LASTRUN=null; LASTCOPYORIGIN=null;
     $('#t-res').replaceChildren(h('div',{class:'note'},'Dataset changed · Run a new backtest'));
     persist(); if(CUR_TAB==='build')renderBuild(); if (!$('#t-data').hidden) renderData();
     if (r.info && r.info.warn) alert(r.info.warn);
@@ -18950,10 +19786,10 @@ async function loadDS(inst, from, to, status, workspace) {
   } catch (e) { say('ত্রুটি: ' + e.message); alert('ডেটা লোড হয়নি: ' + e.message); return false; }
 }
 let BUSY = false;
-let LASTRUN = null;
+let LASTRUN = null, LASTCOPYORIGIN = null;
 let VLT = {folder: 'all', q: '', sort: 'upd', active: null, trash: false, trashItems: []};
 try { VLT.active = localStorage.getItem('gb_active_id') || null; } catch (e) {}
-function setActive(id) { VLT.active = id; try { if (id) localStorage.setItem('gb_active_id', id); else localStorage.removeItem('gb_active_id'); } catch (e) {} }
+function setActive(id) { VLT.copyOrigin=null; VLT.copyDraft=null; VLT.active = id; try { if (id) localStorage.setItem('gb_active_id', id); else localStorage.removeItem('gb_active_id'); } catch (e) {} }
 function vsummary() {
   if (LAST && LASTRUN === JSON.stringify(S)) { const a = LAST.stats.all; return {n: a.n, net: Math.round(a.net), pf: +a.pf.toFixed(2), win: +a.win.toFixed(1), dd: Math.round(a.dd), from: LAST.meta.from, to: LAST.meta.to}; }
   return null;
@@ -19018,7 +19854,7 @@ const statsSample = (values, count) => count>0?values.map(v=>Number.isFinite(v)?
 const ddPeakLabel=I=>I.peak_at_initial_capital?'Initial capital':I.peak_date||'–';
 const ddRecoveryLabel=I=>I.state==='no_drawdown'?'No drawdown':I.recovered?(I.rec_date||'Recovered'):'Not yet recovered';
 const tbl = (head, rows, mh) => h('div', {class: 'scroll', style: 'max-height:' + (mh || 'none'), html: '<table><tr>' + head.map(x => '<th>' + x + '</th>').join('') + '</tr>' + rows.map(r => '<tr>' + r.map(c => '<td>' + c + '</td>').join('') + '</tr>').join('') + '</table>'});
-const legTxt = t => (t.legs && !t.basket) ? t.legs.map(l => l.why.replace('Target', 'TP') + '×' + l.q).join('→') : t.reason;
+const legTxt = t => (Array.isArray(t.legs)&&t.legs.length&&!t.basket) ? t.legs.map(l => (typeof l?.why==='string'?l.why.replace('Target','TP'):'–')+'×'+(l?.q??'–')).join('→') : t.reason;
 const liqNum = v => Number.isFinite(v) ? Number(v).toLocaleString('en-IN') : '–';
 const liqText = l => !l ? 'Unknown' : (l.state === 'zero_volume' ? 'Zero volume' : l.state === 'volume_observed_depth_unknown' ? 'Depth unknown' : l.state === 'basket_depth_unknown' ? 'Check each leg' : 'Unknown');
 const liqLots = t => liqNum(t.lots) + ' × ' + liqNum(t.lot_size) + (t.liquidity?.lot_status === 'mismatch' ? ' (mismatch)' : t.liquidity?.lot_status === 'unknown' ? ' (unverified)' : '');
@@ -19086,12 +19922,102 @@ function tradeLiquidityDetails(t) {
 }
 const csvVal = (c, v) => v == null ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v);
 const pn = (v, d) => '<span class="' + cls(v) + '">' + (d ? v.toFixed(d) : inr(v)) + '</span>';
-function grpTable(root, title, arr, note) {
-  if (!arr || !arr.length) return;
-  root.append(h('h3', {}, title));
-  root.append(tbl(['', 'ট্রেড', 'Win%', 'নেট ₹', 'PF', 'গড় ₹', 'RR', 'DD ₹'],
-    arr.map(r => [r.k, r.n, r.win.toFixed(0) + '%', pn(r.net), statsRatio(r,'pf'), pn(r.exp), statsRatio(r,'rr'), inr(r.dd)])));
-  if (note) root.append(h('div', {class: 'note'}, note));
+// Breakdown evidence is descriptive only: do not turn incomplete groups,
+// unequal samples or a modeled trade-list drawdown into tuning predictions.
+const GB_BREAKDOWN_REVIEW=Object.freeze({
+  entry_time:'Review candidate entry windows against separate unseen periods; this observed distribution does not establish a better entry rule.',
+  weekday:'Compare weekdays using the number of recorded trades and equal date coverage, not weekday order or raw totals alone.',
+  exit_reason:'Review the recorded exit reasons and test any alternative stop or target separately; the table does not establish counterfactual exits.',
+  case:'Review case-level trade count, net and drawdown together. Case drawdowns are not additive and do not establish portfolio-level risk.',
+  type:'Compare CE, PE and basket outcomes at comparable quantity, modeled cost and risk; different structures are not interchangeable.',
+  dte:'Review expiry-distance groups on independent dates with comparable samples; do not infer a causal expiry effect.',
+  holding:'Review a candidate time-stop separately on unseen trades; realized holding durations are outcomes, not a pre-entry signal.',
+  premium:'Compare premium buckets at comparable position sizes and modeled costs; premium alone is not a profitability signal.',
+  year:'Check each observed year has comparable date coverage before comparing results; unobserved dates are not assumed complete.',
+  month:'Check month-by-month date coverage and sample size before comparing; a partial month is not a full-month performance estimate.'
+});
+function groupMoney(v){
+  return Number.isFinite(v)?(v<0?'−':'')+'₹'+Math.abs(v).toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2}):'Unavailable';
+}
+function groupEvidence(kind,rows,expected,expectedNet){
+  const review=GB_BREAKDOWN_REVIEW[kind]||'Review observable sample size and the selected historical scope before testing changes separately.';
+  if(!rows.length)return ['Group evidence unavailable. No grouped results were recorded.',review];
+  const seen=new Set(),valid=[];
+  let invalid=0;
+  for(const r of rows){
+    if(!r||typeof r.k!=='string'||!r.k.trim()||seen.has(r.k)||!Number.isSafeInteger(r.n)||r.n<=0||!Number.isFinite(r.net)){invalid++;continue;}
+    seen.add(r.k);valid.push(r);
+  }
+  const observed=valid.reduce((n,r)=>n+r.n,0);
+  if(invalid||!Number.isSafeInteger(expected)||expected<=0||!Number.isSafeInteger(observed)||observed!==expected){
+    const coverage=Number.isSafeInteger(expected)&&expected>=0?observed+' of '+expected+' recorded trades':observed+' recorded trades; expected total unavailable';
+    return ['Incomplete group evidence: '+coverage+' in usable rows ('+valid.length+'/'+rows.length+'). Comparisons withheld.',review];
+  }
+  const netTotal=valid.reduce((sum,r)=>sum+r.net,0),absolute=valid.reduce((sum,r)=>sum+Math.abs(r.net),0);
+  const tolerance=Math.max(.000001,Number.EPSILON*absolute*valid.length*4);
+  if(!Number.isFinite(expectedNet)||!Number.isFinite(netTotal)||!Number.isFinite(tolerance)||Math.abs(netTotal-expectedNet)>tolerance){
+    return ['Group net P&L does not reconcile to the recorded result total. Comparisons withheld.',review];
+  }
+  const extreme=(metric,highest)=>{
+    const value=valid.reduce((v,r)=>highest?Math.max(v,metric(r)):Math.min(v,metric(r)),highest?-Infinity:Infinity);
+    return {value,rows:valid.filter(r=>metric(r)===value)};
+  };
+  const refs=rs=>rs.slice(0,2).map(r=>r.k+' ('+r.n+' of '+expected+' trades)').join(', ')+(rs.length>2?' +'+(rs.length-2)+' more':'')+(rs.length>1?' · tied groups':'');
+  const pair=(metric,label)=>{
+    if(valid.length===1)return 'Only one observed group: '+refs(valid)+' · '+groupMoney(metric(valid[0]))+' '+label+'. No cross-group comparison.';
+    const hi=extreme(metric,true),lo=extreme(metric,false);
+    if(hi.value===lo.value)return 'All observed groups tied at '+groupMoney(hi.value)+' '+label+': '+refs(hi.rows)+'.';
+    if(groupMoney(hi.value)===groupMoney(lo.value))return 'Observed '+label+' differences are below displayed currency precision; do not rank the rounded values.';
+    return 'Highest observed '+label+': '+refs(hi.rows)+' · '+groupMoney(hi.value)+'. Lowest: '+refs(lo.rows)+' · '+groupMoney(lo.value)+'.';
+  };
+  const most=extreme(r=>r.n,true),lines=[];
+  if(kind==='entry_time')lines.push('Most recorded entries: '+refs(most.rows)+'.',pair(r=>r.net,'net'));
+  else if(kind==='weekday')lines.push('Most recorded trades by weekday: '+refs(most.rows)+'.',pair(r=>r.net,'net'));
+  else if(kind==='exit_reason')lines.push('Most common exit: '+refs(most.rows)+'.',pair(r=>r.net,'net'));
+  else if(kind==='case'){
+    lines.push(pair(r=>r.net,'net'));
+    if(valid.every(r=>Number.isFinite(r.dd)&&r.dd<=0)){
+      const worst=extreme(r=>Math.abs(r.dd),true);
+      lines.push('Largest observed trade-list drawdown magnitude: '+refs(worst.rows)+' · '+groupMoney(worst.value)+'.');
+    }else lines.push('Comparable trade-list drawdown unavailable for one or more cases.');
+  }else if(kind==='dte')lines.push(pair(r=>r.net/r.n,'net per trade'), 'Most recorded trades by expiry distance: '+refs(most.rows)+'.');
+  else if(kind==='holding')lines.push('Most recorded holding-duration trades: '+refs(most.rows)+'.',pair(r=>r.net/r.n,'net per trade'));
+  else if(kind==='premium')lines.push('Most recorded premium-bucket trades: '+refs(most.rows)+'.',pair(r=>r.net/r.n,'net per trade'));
+  else if(kind==='year'||kind==='month'){
+    const positive=valid.filter(r=>r.net>0).length,negative=valid.filter(r=>r.net<0).length,flat=valid.length-positive-negative;
+    lines.push(valid.length+' observed periods: '+positive+' positive, '+negative+' negative, '+flat+' flat.',pair(r=>r.net,'net'));
+  }else lines.push('Largest recorded trade-count group: '+refs(most.rows)+'.',pair(r=>r.net,'net'));
+  return [...lines,review];
+}
+function grpTable(root,title,arr,kind,expected,expectedNet){
+  const rows=Array.isArray(arr)?arr:[];
+  root.append(h('h3',{'data-result-panel':'bk'},title));
+  if(rows.length){
+    const metric=(v,fmt=String)=>Number.isFinite(v)?fmt(v):'Unavailable';
+    const ratio=(r,key)=>{
+      const state=key==='pf'?r.profit_factor_state:r.payoff_ratio_state;
+      if(['unbounded','capped','undefined','no_trades','unavailable'].includes(state))return statsRatio(r,key);
+      if(state==='finite'&&Number.isFinite(r[key])&&r[key]>=0)return statsRatio(r,key);
+      // A legacy cap without an explicit state is not a measured ratio.
+      if(!state&&key==='pf'&&Number.isFinite(r.pf)&&r.pf>=0&&r.pf<99&&r.n>0)return statsRatio(r,key);
+      if(!state&&key==='rr'&&Number.isFinite(r.rr)&&r.rr>=0&&r.wins>0&&r.losses>0)return statsRatio(r,key);
+      return 'Unavailable';
+    };
+    const cell=(value,style)=>h('td',style?{class:style}:{},String(value));
+    const headers=['Group','Trades','Win %','Net P&L','PF','Avg net/trade','RR','Trade-list DD'];
+    root.append(h('div',{class:'scroll','data-result-panel':'bk',style:'max-height:360px'},h('table',{},
+      h('thead',{},h('tr',{},headers.map(x=>h('th',{},x)))),
+      h('tbody',{},rows.map(row=>{
+        const r=row||{};
+        return h('tr',{},cell(typeof r.k==='string'?r.k:'Unavailable'),
+          cell(Number.isSafeInteger(r.n)&&r.n>=0?r.n:'Unavailable'),cell(metric(r.win,v=>v>=0&&v<=100?v.toFixed(1)+'%':'Unavailable')),
+          cell(groupMoney(r.net),cls(r.net)),cell(ratio(r,'pf')),
+          cell(groupMoney(Number.isSafeInteger(r.n)&&r.n>0&&Number.isFinite(r.net)?r.net/r.n:NaN),cls(r.net)),cell(ratio(r,'rr')),cell(groupMoney(r.dd),cls(r.dd)));
+      })))));
+  }
+  const evidence=groupEvidence(kind,rows,expected,expectedNet);
+  root.append(h('aside',{class:'gb-breakdown-analysis','data-result-panel':'bk','aria-label':title+' analysis'},
+    ...evidence.map((line,i)=>h('div',{class:'note'},h('b',{},i===evidence.length-1?'Review: ':'Observed: '),line))));
 }
 function backtestReportDocument(result) {
   const r=result?.report;
@@ -19137,39 +20063,83 @@ function historicalBasketMarkers(leg,bars) {
     color:p.kind==='entry'?'#26c281':p.kind==='exit'?'#ff5d5d':'#f5c542'}));
 }
 
-async function openBacktestResultChart(result,index) {
-  if(LAST!==result || !Number.isSafeInteger(index) || index<0 || index>=result.trades.length) return;
-  const trade=result.trades[index], report=backtestReportDocument(result);
-  if(!trade.basket || !report || !Array.isArray(trade.legs)||!trade.legs.length) return openChart(index);
-  const dialog=h('dialog', {style:'width:min(92vw,820px);max-height:85vh;color:inherit;background:#131922'},
-    h('h3',{},'বাস্কেট লেগ রিপ্লে · '+trade.date),
-    h('p',{class:'note'},'মার্কার শুধু রেকর্ড করা সময়ের ক্যান্ডেলে দেখায়। ফাঁকা ক্যান্ডেল বা MTM-কে এক্সিট ধরা হয় না।'));
-  const legSelect=h('select',{'aria-label':'Replay basket leg'},trade.legs.map((l,i)=>h('option',{value:i},
-    [l.act,l.opt,l.strike,l.expiry,l.in].join(' · '))));
-  const status=h('div',{class:'note',role:'status'}),area=h('div',{style:'height:300px;min-width:0'});
-  dialog.append(legSelect,status,area,h('button',{type:'button',class:'btn s',on:{click:()=>dialog.close()}},'বন্ধ'));
-  let chart=null, seq=0;
-  const draw=async()=>{
-    const request=++seq, l=trade.legs[Number(legSelect.value)];
-    if(chart){chart.destroy();chart=null;}
-    status.textContent='ক্যান্ডেল লোড হচ্ছে…';
-    try {
-      const data=await api('/api/chart',{settings:report.receipt.settings,date:trade.date,case:trade.case,
-        side:[l.act,l.opt,l.strike].join(' '),expiry:l.expiry,in:l.in,out:l.out,entry:l.entry,exit:l.exit});
-      if(request!==seq||!dialog.open || LAST!==result) return;
-      const bars=(data?.prem||[]).map(b=>({time:b.t,open:b.o,high:b.h,low:b.l,close:b.c})).filter(okBar);
-      if(data?.error||!bars.length) { status.textContent='এই লেগের ক্যান্ডেল পাওয়া যায়নি।';return; }
-      const marks=historicalBasketMarkers(l,bars);
-      chart=makeChartWrap(area,false);
-      chart.setData(bars);chart.setMarkers(marks);
-      status.textContent=marks.length?marks.map(m=>m.text).join(' · '):'রেকর্ড করা মার্কারের সময়ের ক্যান্ডেল নেই।';
-    } catch(error) {if(request===seq&&dialog.open)status.textContent='লেগের ক্যান্ডেল লোড করা যায়নি।';}
-  };
-  legSelect.addEventListener('change',draw);
-  dialog.addEventListener('close',()=>{seq++;if(chart) chart.destroy();dialog.remove();},{once:true});
-  document.body.append(dialog);dialog.showModal();await draw();
+// All trade entrypoints use the same advanced replay for both single legs
+// and baskets, including the selected-leg controls and source evidence guards.
+async function openBacktestResultChart(result,index){
+  if(LAST!==result||!Array.isArray(result?.trades)||!Number.isSafeInteger(index)||index<0||index>=result.trades.length)return;
+  return openChart(index);
+}
+function exactReplayIndex(value,oneBased=false){
+  const text=String(value??'');
+  if(!/^[0-9]+$/.test(text))return null;
+  const n=Number(text);return Number.isSafeInteger(n)?n-(oneBased?1:0):null;
 }
 
+// Save the exact completed-run input, never the mutable Builder draft.
+function backtestVaultSummary(result){
+  const a=result?.stats?.all,m=result?.meta;
+  if(!a||!m||!Number.isSafeInteger(a.n)||a.n<0||!Number.isFinite(a.net)||!Number.isFinite(a.dd)||
+     typeof m.from!=='string'||typeof m.to!=='string')return null;
+  const knownPf=a.n>0&&Number.isFinite(a.pf)&&a.pf>=0&&
+    !['unbounded','capped','undefined','no_trades','unavailable'].includes(a.profit_factor_state);
+  return {n:a.n,net:Math.round(a.net),pf:knownPf?+a.pf.toFixed(2):null,
+    win:a.n>0&&Number.isFinite(a.win)?+a.win.toFixed(1):null,dd:Math.round(a.dd),from:m.from,to:m.to};
+}
+function completedBacktestSaveCard(result,settingsJson){
+  const name=h('input',{type:'text',placeholder:'Strategy name','aria-label':'Backtest strategy name'});
+  const note=h('input',{type:'text',placeholder:'Optional note','aria-label':'Backtest strategy note'});
+  const folders=Array.isArray(META?.vault?.folders)?META.vault.folders.filter(x=>typeof x==='string'):[];
+  const folder=h('select',{'aria-label':'Backtest strategy folder'},folders.map(f=>h('option',{value:f},f)));
+  const origin=typeof LASTCOPYORIGIN!=='undefined'?LASTCOPYORIGIN:null;
+  if(origin){
+    const names=new Set((Array.isArray(META?.vault?.items)?META.vault.items:[]).filter(x=>x.folder===origin.folder).map(x=>x.name));
+    let n=1;while(names.has(origin.name+' Copy '+n))n++;
+    name.value=origin.name+' Copy '+n;
+  }
+  folder.value=origin?(folders.includes(origin.folder)?origin.folder:''):(folders.includes(VLT.folder)?VLT.folder:folders[0]||'');
+  const status=h('div',{class:'note',role:'status','aria-live':'polite'},'Saves the completed run settings and summary as a new copy. The current Builder draft is unchanged.');
+  const button=h('button',{class:'btn p',type:'button','aria-label':'Save completed backtest'},'Save completed run');
+  let settings=null;
+  try{
+    const parsed=JSON.parse(settingsJson);
+    if(parsed&&typeof parsed==='object'&&!Array.isArray(parsed)&&parsed.general&&parsed.ind&&Array.isArray(parsed.cases))settings=parsed;
+  }catch(_){}
+  const summary=backtestVaultSummary(result);
+  if(origin)status.textContent='Copy & Edit: save the completed run as a new copy in '+origin.folder+'. Original '+origin.name+' is unchanged. Only settings and summary are saved in this Builder.';
+  let pending=false,uncertain=false;
+  if(!settings||!summary){button.disabled=true;status.textContent='Completed run settings or summary unavailable. Run a backtest to save its strategy.';}
+  button.addEventListener('click',async()=>{
+    if(pending||uncertain||!settings||!summary)return;
+    if(LAST!==result||LASTRUN!==settingsJson){status.textContent='This result is no longer selected. Open the current completed result.';return;}
+    const title=name.value.trim(),selected=folder.value||null,scope=META,priorVault=scope?.vault;
+    if(!title){status.textContent='Enter a strategy name.';return;}
+    if(origin&&!selected){status.textContent='Select an available destination folder; the original folder is unavailable.';return;}
+    if(!scope||!Array.isArray(priorVault?.items)||!Array.isArray(priorVault?.folders)){status.textContent='Strategy Library unavailable. Reopen the result after Library loads.';return;}
+    if(selected&&!priorVault.folders.includes(selected)){status.textContent='Folder is no longer available. Reopen the result and select a folder.';return;}
+    const priorIds=new Set(priorVault.items.map(x=>x.id));
+    if(VLT.active)priorIds.add(VLT.active);
+    pending=true;button.disabled=true;status.textContent='Saving completed run…';
+    try{
+      const r=await api('/api/vault/save',{name:title,note:note.value.trim(),settings,summary,folder:selected});
+      const saved=Array.isArray(r?.items)?r.items.filter(x=>x.id===r.id):[];
+      if(r?.error||typeof r?.id!=='string'||!r.id||priorIds.has(r.id)||saved.length!==1||
+         saved[0].name!==title||(selected&&saved[0].folder!==selected)){
+        throw new Error('Save receipt unavailable or mismatched');
+      }
+      // This existing endpoint lists the Vault after save. If another action
+      // changed the scope or list while awaiting the reply, do not overwrite it.
+      if(META===scope&&scope.vault===priorVault){META.vault=r;if(CUR_TAB==='pre')renderPresets();}
+      status.textContent='Saved completed run as '+title+'. Builder draft unchanged.';
+      name.value='';
+    }catch(_){
+      // The server may have committed before the response was lost. This
+      // legacy endpoint has no operation token; never silently retry it.
+      uncertain=true;status.textContent='Save not confirmed. Check Strategy Library before attempting another copy.';
+    }finally{pending=false;button.disabled=uncertain;}
+  });
+  return h('details',{class:'card'},h('summary',{},'Save completed backtest strategy'),
+    h('div',{class:'body'},F('Name',name),F('Note',note),F('Folder',folder),button,status));
+}
 function renderResults(res) {
   renderResultContent(res);
   try { tabifyResults(); } catch (e) { console.error(e); }
@@ -19180,6 +20150,7 @@ function renderResultContent(res) {
   const root = $('#t-res'); root.innerHTML = '';
   const A = res.stats.all, T = res.stats.train, E = res.stats.test, M = res.meta, N = res.an || {};
   root.append(backtestReportCard(res));
+  root.append(completedBacktestSaveCard(res,LASTRUN));
   if (!A.n) {
     root.append(h('div', {class: 'warn'}, 'কোনো ট্রেড হয়নি। শর্ত কড়া হতে পারে, বা সময়সীমা/ডেটা মেলেনি। ' + JSON.stringify(M.skipped)));
     return;
@@ -19187,10 +20158,6 @@ function renderResultContent(res) {
   const kp = (l, v, c) => h('div', {class: 'kpi ' + (c === 'neg' ? 'bad' : c === 'pos' ? 'good' : '')}, h('small', {}, l), h('b', {class: c || ''}, v));
   root.append(h('div', {class: 'note', style: 'margin-top:0'}, 'ফাইনাল ফল: পুরো ডেটা ' + M.from + ' → ' + M.to + ' (' + M.days + ' দিন), একবারে চালানো।'));
   (M.warn || []).forEach(w => root.append(h('div', {class: 'warn'}, '⚠ ' + w)));
-  const sn = h('input', {type: 'text', placeholder: 'নাম (যেমন: BB Breakout v3)'}), sno = h('input', {type: 'text', placeholder: 'নোট (ঐচ্ছিক)'});
-  root.append(h('details', {class: 'card'}, h('summary', {}, '💾 এই স্ট্র্যাটেজি সেভ করুন'), h('div', {class: 'body'}, F('নাম', sn), F('নোট', sno),
-    h('button', {class: 'btn p', style: 'align-self:flex-end', on: {click: () => saveStrategy(sn.value, sno.value)}}, 'সেভ'),
-    h('div', {class: 'note', style: 'flex:1 1 100%'}, 'সব সেটিং আর এই ফলাফলের সারাংশ সেভ হবে। পরে "প্রিসেট" ট্যাব থেকে লোড করবেন।'))));
   const hero = h('div', {class: 'kpi hero ' + (A.net >= 0 ? 'up' : 'dn')}, h('small', {}, 'নেট P&L'), h('b', {class: cls(A.net)}, inr(A.net)),
     h('div', {class: 'hsub'}, [['ট্রেড', A.n], ['Win', A.win.toFixed(1) + '%'], ['PF', statsRatio(A,'pf')], ['Max DD', A.dd_pct.toFixed(1) + '%']].map(([k, v]) => h('span', {}, k + ' ', h('i', {}, String(v))))));
   root.append(h('div', {class: 'kpis'},
@@ -19234,14 +20201,14 @@ function renderResultContent(res) {
     root.append(tbl(['', 'Train', 'Test'], [['ট্রেড', T.n, E.n], ['নেট', pn(T.net), pn(E.net)], ['PF', statsRatio(T,'pf'), statsRatio(E,'pf')], ['Win%', T.win.toFixed(0) + '%', E.win.toFixed(0) + '%'], ['DD', inr(T.dd), inr(E.dd)]]));
     root.append(h('div', {class: 'note'}, 'এটা শুধু যাচাইয়ের জন্য। বিভাজন তারিখ: ' + M.split_date + '। বন্ধ করতে সেটিংসে "Train/Test ভাগ" বন্ধ করুন।'));
   }
-  grpTable(root, '⏰ টাইমিং: এন্ট্রির সময় (৩০ মিনিটের স্লট)', N.by_slot, 'Observed entry-time distribution only; test any changed entry window separately on unseen data.');
-  grpTable(root, 'সপ্তাহের দিন', N.by_dow);
-  grpTable(root, 'এক্সিটের কারণ', N.by_reason, 'Observed exits under the selected settings; a different stop must be tested separately.');
-  grpTable(root, 'Case অনুযায়ী', N.by_case);
-  grpTable(root, 'CE / PE / Basket', N.by_type);
-  grpTable(root, 'এক্সপায়ারি থেকে দূরত্ব (DTE)', N.by_dte);
-  grpTable(root, 'হোল্ডিং সময়', N.by_hold);
-  grpTable(root, 'এন্ট্রির প্রিমিয়াম (₹)', N.by_prem);
+  grpTable(root,'Entry timing · 30-minute slots',N.by_slot,'entry_time',A.n,A.net);
+  grpTable(root,'Weekday',N.by_dow,'weekday',A.n,A.net);
+  grpTable(root,'Exit reason',N.by_reason,'exit_reason',A.n,A.net);
+  grpTable(root,'Case breakdown',N.by_case,'case',A.n,A.net);
+  grpTable(root,'CE / PE / Basket',N.by_type,'type',A.n,A.net);
+  grpTable(root,'Days to expiry (DTE)',N.by_dte,'dte',A.n,A.net);
+  grpTable(root,'Holding duration',N.by_hold,'holding',A.n,A.net);
+  grpTable(root,'Entry premium (₹)',N.by_prem,'premium',A.n,A.net);
   const X = N.exc;
   if (X) {
     root.append(h('h3', {}, 'MAE / MFE · Historical excursion evidence'));
@@ -19259,40 +20226,84 @@ function renderResultContent(res) {
   }
   const sk = Object.entries(M.skipped).filter(([, v]) => v > 0);
   if (sk.length) root.append(h('div', {class: 'note'}, 'বাদ পড়া সিগন্যাল: ' + sk.map(([k, v]) => k + ' ' + v).join(', ')));
-  const per = (arr, ttl) => {
-    root.append(h('h3', {}, ttl));
-    root.append(tbl(['', 'ট্রেড', 'Win%', 'নেট ₹', 'PF', 'DD ₹'], arr.map(r => [r.k, r.n, r.win.toFixed(0) + '%', pn(r.net), statsRatio(r,'pf'), inr(r.dd)]), '360px'));
-  };
-  if (N.adv && !N.adv.err) drawAdv(root, N.adv);
-  per(res.yearly, 'বছর অনুযায়ী'); per(res.monthly, 'মাস অনুযায়ী');
+  if(N.adv&&!N.adv.err)drawAdv(root,N.adv);
+  grpTable(root,'Yearly results',res.yearly,'year',A.n,A.net);
+  grpTable(root,'Monthly results',res.monthly,'month',A.n,A.net);
   root.append(h('h3', {}, 'Daily Trade Details · প্রতিদিনের ট্রেড'));
-  const summary=h('div',{id:'dailyLiquiditySummary'},renderTradeLiquiditySummary(res.trades));
-  root.append(summary);
-  const dates=Array.from(new Set(res.trades.map(t=>t.date))).sort();
+  const allLiquidity=renderTradeLiquiditySummary(res.trades);
+  const summary=h('div',{id:'dailyLiquiditySummary'},allLiquidity);root.append(summary);
+  // Index once, then render at most one compact page. Keep original completed
+  // result indices so filtering and pagination cannot pick the wrong chart.
+  const indexed=res.trades.map((trade,index)=>({trade,index})),byDate=new Map();
+  for(const row of indexed){
+    if(!byDate.has(row.trade.date))byDate.set(row.trade.date,[]);
+    byDate.get(row.trade.date).push(row);
+  }
+  const dates=Array.from(byDate.keys()).sort();
   const daySelect=h('select',{'aria-label':'Trade date'},h('option',{value:''},'All trade dates'),
     dates.map(d=>h('option',{value:d},d)));
   const countLabel=h('span',{style:'font-size:12px'},res.trades.length+' trades');
   root.append(h('div',{style:'display:flex;flex-wrap:wrap;gap:8px;align-items:center'},daySelect,countLabel));
-  const jn = h('input', {type: 'number', inputmode: 'numeric', placeholder: 'ট্রেড নং (১ থেকে ' + res.trades.length + ')', style: 'flex:1'});
-  root.append(h('div', {style: 'display:flex;gap:6px;align-items:center'}, jn,
-    h('button', {class: 'btn p s', on: {click: () => { const n = parseInt(jn.value); if (n >= 1 && n <= res.trades.length) openBacktestResultChart(res,n - 1); else alert('১ থেকে ' + res.trades.length + ' এর মধ্যে নম্বর দিন'); }}}, '📈 চার্ট দেখুন'),
-    h('button', {class: 'btn s', on: {click: dlCsv}}, '⬇ CSV')));
+  const exportStatus=h('div',{class:'note',role:'status','aria-live':'polite','aria-label':'Trade CSV export status'});
+  const jn=h('input',{type:'number',inputmode:'numeric',min:1,max:res.trades.length,step:1,placeholder:'Trade number (1–'+res.trades.length+')','aria-label':'Trade number to replay',style:'flex:1'});
+  root.append(h('div',{style:'display:flex;gap:6px;align-items:center'},jn,
+    h('button',{class:'btn p s',type:'button','aria-label':'Open advanced trade chart',on:{click:()=>{
+      const index=exactReplayIndex(jn.value,true);
+      if(index!==null&&index>=0&&index<res.trades.length)return openBacktestResultChart(res,index);
+      alert('Enter a whole trade number from 1 to '+res.trades.length+'.');
+    }}},'Open trade chart'),
+    h('button',{type:'button',class:'btn s','aria-label':'Download date-filtered trades CSV',on:{click:()=>dlCsv(res,daySelect.value,exportStatus)}},'Date-filtered CSV'),
+    h('button',{type:'button',class:'btn s','aria-label':'Download all result trades CSV',on:{click:()=>dlCsv(res,'',exportStatus)}},'All trades CSV')));
+  root.append(exportStatus,h('p',{class:'note'},'Date-filtered CSV includes every page of the selected date (all dates if no filter); All trades CSV ignores the date filter. Original replay numbers are retained. Formula-like text is protected for spreadsheets; the full run JSON retains raw report values.'));
   root.append(h('div', {class: 'note'}, 'যেকোনো ট্রেডের সারিতে ট্যাপ করলে স্পট ও প্রিমিয়াম চার্ট খুলবে। Volume/OI = আগের সম্পূর্ণ option candle-এর provider-reported মান; bid/ask depth অজানা হলে liquidity verified নয়। Lot mismatch বা missing data থাকলে বাস্তব execution অনুমোদিত নয়। P&L এখনও fixed slippage simulation।'));
-  const tb = h('div', {class: 'scroll', style: 'margin-top:6px;max-height:520px', html: '<table><tr><th>#</th><th>তারিখ</th><th>ট্রেড</th><th>ইন</th><th>আউট</th><th>এন্ট্রি</th><th>এক্সিট</th><th>Lots × size</th><th>Qty*</th><th>Prev vol</th><th>OI</th><th>Liquidity</th><th>কারণ</th><th>MAE%</th><th>MFE%</th><th>R</th><th>নেট ₹</th></tr>' +
-    res.trades.map((t, k) => '<tr data-i="' + k + '" style="cursor:pointer"><td>' + (k + 1) + '</td><td>' + t.date + '</td><td>' + t.side + '</td><td>' + t.in + '</td><td>' + t.out + '</td><td>' + t.entry + '</td><td>' + t.exit + '</td><td>' + liqLots(t) + '</td><td>' + liqNum(t.qty) + '</td><td>' + liqVol(t.liquidity) + '</td><td>' + liqNum(t.liquidity?.oi) + '</td><td>' + tradeEntryVolumeLabel(t) + '</td><td>' + legTxt(t) + '</td><td>' + t.mae + '</td><td>' + t.mfe + '</td><td>' + (t.r == null ? '–' : t.r) + '</td><td class="' + cls(t.net) + '">' + Math.round(t.net) + '</td></tr>').join('') + '</table>'});
-  tb.addEventListener('click', e => { const r = e.target.closest('tr[data-i]'); if (r) openChart(parseInt(r.dataset.i)); });
-  daySelect.addEventListener('change',()=>{
-    let count=0;
-    for(const row of tb.querySelectorAll('tr[data-i]')){
-      const visible=!daySelect.value||res.trades[Number(row.dataset.i)].date===daySelect.value;
-      row.style.display=visible?'':'none';
-      if(visible)count++;
-    }
-    countLabel.textContent=count+' trades';
-    summary.replaceChildren(renderTradeLiquiditySummary(res.trades));
-    if(daySelect.value) summary.append(renderTradeLiquiditySummary(res.trades.filter(t=>t.date===daySelect.value),'Selected date: '+daySelect.value));
+  const pageSize=100,thead=h('thead',{},h('tr',{},['#','Date','Trade','In','Out','Entry','Exit','Lots × size','Qty*','Prev vol','OI','Liquidity','Reason','MAE%','MFE%','R','Net ₹'].map(x=>h('th',{scope:'col'},x))));
+  const tbody=h('tbody',{}),table=h('table',{'aria-label':'Backtest trade results table'},thead,tbody);
+  const tb=h('div',{class:'scroll',style:'margin-top:6px;max-height:520px'},table);
+  const pageStatus=h('span',{class:'note',role:'status','aria-live':'polite'});
+  const prev=h('button',{type:'button',class:'btn s','aria-label':'Previous trades page',on:{click:()=>changePage(-1)}},'Previous');
+  const next=h('button',{type:'button',class:'btn s','aria-label':'Next trades page',on:{click:()=>changePage(1)}},'Next');
+  let page=0,visible=indexed;
+  const current=()=>LAST===res;
+  const stale=()=>{pageStatus.textContent='This result is no longer selected. Reopen the current completed result.';};
+  function changePage(delta){
+    if(!current()){stale();return;}
+    const p=page+delta;if(p<0||p>=Math.ceil(visible.length/pageSize))return;
+    page=p;renderPage();
+  }
+  function renderPage(){
+    if(!current()){stale();return;}
+    const start=page*pageSize,end=Math.min(start+pageSize,visible.length),total=visible.length;
+    const td=(x,attrs)=>h('td',attrs||{},x==null?'–':String(x));
+    const rows=visible.slice(start,end).map(({trade:t,index})=>h('tr',{'data-i':String(index),tabindex:0,'aria-label':'Replay trade '+(index+1),style:'cursor:pointer'},
+      td(index+1),td(t.date),td(t.side),td(t.in),td(t.out),td(t.entry),td(t.exit),
+      td(liqLots(t)),td(liqNum(t.qty)),td(liqVol(t.liquidity)),td(liqNum(t.liquidity?.oi)),
+      td(tradeEntryVolumeLabel(t)),td(legTxt(t)),td(t.mae),td(t.mfe),td(t.r),
+      td(Number.isFinite(t.net)?t.net.toFixed(2):'–',{class:cls(t.net)})));
+    if(!rows.length)rows.push(h('tr',{},td('No trades in this selected date',{colspan:17,class:'note'})));
+    tbody.replaceChildren(...rows);
+    countLabel.textContent=total?'Showing '+(start+1)+'–'+end+' of '+total+' trades':'Showing 0 trades';
+    pageStatus.textContent=total?'Page '+(page+1)+' of '+Math.ceil(total/pageSize):'No trades';
+    prev.disabled=page<=0;next.disabled=end>=total;tb.scrollTop=0;
+  }
+  const replayRow=e=>{
+    const row=e.target.closest('tr[data-i]'),index=row?exactReplayIndex(row.dataset.i):null;
+    if(index!==null)return openBacktestResultChart(res,index);
+  };
+  table.addEventListener('click',replayRow);
+  table.addEventListener('keydown',e=>{
+    if(e.key!=='Enter'&&e.key!==' ')return;
+    if(!e.target.closest('tr[data-i]'))return;
+    e.preventDefault();replayRow(e);
   });
-  root.append(tb);
+  daySelect.addEventListener('change',()=>{
+    if(!current()){stale();return;}
+    visible=daySelect.value?byDate.get(daySelect.value)||[]:indexed;page=0;
+    summary.replaceChildren(allLiquidity);
+    if(daySelect.value)summary.append(renderTradeLiquiditySummary(visible.map(x=>x.trade),'Selected date: '+daySelect.value));
+    renderPage();
+  });
+  root.append(h('div',{class:'gb-trade-pagination'},prev,pageStatus,next),tb);
+  renderPage();
 }
 
 /* ---------- Backtest Results: Overview, evidence, and detailed panels ---------- */
@@ -19676,7 +20687,7 @@ const COLS = ['#f1c40f', '#c678dd', '#56b6c2', '#e5894f', '#98c379', '#e06c9f'];
 function hmOf(t) { const d = new Date(t * 1000); return String(d.getUTCHours()).padStart(2, '0') + ':' + String(d.getUTCMinutes()).padStart(2, '0'); }
 /* ---------- চার্ট (নতুন): পিঞ্চ-জুম, ক্রসহেয়ার, সিঙ্ক ---------- */
 let CH = {i: 0, revision: 0};
-const CHS = {view: 'both', hide: {}, vol: true, fvg: true, ctx: false, ruler: false};
+const CHS = {view: 'both', displayMinutes:0, hide: {}, vol: true, fvg: true, ctx: false, ruler: false};
 const CU = '#26c281', CD = '#ff5d5d';
 function fnum(x, rg) { if (x == null || !isFinite(x)) return '–'; return x.toFixed(rg > 80 ? 0 : rg > 6 ? 1 : 2); }
 function niceStep(span) { for (const s of [300, 600, 900, 1800, 3600, 7200]) if (span / s <= 6.5) return s; return 7200; }
@@ -19691,17 +20702,85 @@ function pill(g, txt, x, y, bg, fg, align) {
   g.fillStyle = bg; g.beginPath(); (g.roundRect ? g.roundRect(x1, y - 8, w, 16, 4) : g.rect(x1, y - 8, w, 16)); g.fill();
   g.fillStyle = fg || '#fff'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(txt, x1 + w / 2, y + 0.5);
 }
+// Separate overlapping labels without relocating the actual price line or
+// event marker. All badges use a fixed pixel font and stay inside the plot.
+function drawTradeCallouts(g,items,left,right,top,bottom){
+  const ordered=items.slice().sort((a,b)=>a.priority-b.priority),height=16,gap=2;
+  const clamp=(n,a,b)=>Math.min(Math.max(n,a),b);
+  function layout(lower){
+    const placed=[];let skipped=0;
+    for(const item of ordered){
+      g.font='bold 10px sans-serif';
+      const price=fnum(item.price,.1);let name=String(item.name).slice(0,48),text=name+' '+price,w=g.measureText(text).width+8;
+      if(w>right-left){
+        name=name.slice(0,40);
+        while(name.length&&g.measureText(name+'… '+price).width+8>right-left)name=name.slice(0,-1);
+        text=(name?name+'… ':'')+price;w=g.measureText(text).width+8;
+      }
+      if(w>right-left||lower-top<height){skipped++;continue;}
+      const x=clamp(item.preferX,left+w/2,right-w/2),y0=clamp(item.preferY,top+height/2,lower-height/2);
+      let position=null;
+      for(let i=0;i<=Math.ceil((lower-top)/(height+gap))*2;i++){
+        const shift=i?Math.ceil(i/2)*(height+gap)*(i%2?1:-1):0;
+        const y=clamp(y0+shift,top+height/2,lower-height/2);
+        const box={x:x-w/2,y:y-height/2,w,h:height};
+        if(placed.some(p=>box.x<p.x+p.w+gap&&box.x+box.w+gap>p.x&&box.y<p.y+p.h+gap&&box.y+box.h+gap>p.y))continue;
+        position={...box,cx:x,cy:y,item,text};break;
+      }
+      if(position)placed.push(position);else skipped++;
+    }
+    return {placed,skipped};
+  }
+  let result=layout(bottom);if(result.skipped)result=layout(bottom-16);
+  for(const p of result.placed){
+    const m=p.item,tx=clamp(m.x,p.x,p.x+p.w),ty=clamp(m.y,p.y,p.y+p.h);
+    if(Math.abs(tx-m.x)+Math.abs(ty-m.y)>1){
+      g.strokeStyle=m.color;g.lineWidth=1;g.setLineDash([]);g.beginPath();g.moveTo(m.x,m.y);g.lineTo(tx,ty);g.stroke();
+    }
+    pill(g,p.text,p.cx,p.cy,m.color,'#0b0f14','center');
+  }
+  if(result.skipped){
+    g.fillStyle='#8b96a8';g.font='10px sans-serif';g.textAlign='right';g.textBaseline='middle';
+    g.fillText('+'+result.skipped+' labels · Zoom in',right,bottom-7);
+  }
+}
+// Display-only OHLC aggregation from complete, exactly aligned source bars.
+// Missing, duplicate, off-grid or incomplete buckets are not forward-filled.
+function aggregateReplayBars(bars,sourceStep,targetStep,open,end){
+  const expected=Math.floor((end-open)/targetStep),ratio=targetStep/sourceStep,buckets=new Map();
+  if(!Number.isInteger(ratio)||ratio<1||!Number.isInteger(expected)||expected<0)return {bars:[],expected:0};
+  for(const b of bars){
+    if(!b||!Number.isSafeInteger(b.t)||b.t<open||b.t>=end)continue;
+    const k=Math.floor((b.t-open)/targetStep);if(k>=expected)continue;
+    if(!buckets.has(k))buckets.set(k,[]);buckets.get(k).push(b);
+  }
+  const output=[];
+  for(let k=0;k<expected;k++){
+    const rows=buckets.get(k),start=open+k*targetStep;
+    if(!rows||rows.length!==ratio||rows.some((b,i)=>b.t!==start+i*sourceStep||
+       ![b.o,b.h,b.l,b.c].every(v=>Number.isFinite(v)&&v>=0)||b.h<Math.max(b.o,b.c)||b.l>Math.min(b.o,b.c)))continue;
+    output.push({t:start,o:rows[0].o,h:Math.max(...rows.map(b=>b.h)),l:Math.min(...rows.map(b=>b.l)),c:rows[rows.length-1].c});
+  }
+  return {bars:output,expected};
+}
 function drawPane(cv, o, R) {
   const dpr = cv._dpr, W = cv._w, H = cv._h, g = cv.getContext('2d');
   g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
   const padR = 52, padT = 24, padB = o.last ? 20 : 6, x0 = 2, a = R.a, b = R.b;
   const X = t => x0 + (t - a) / (b - a) * (W - padR - x0);
   const vis = t => t >= a - 900 && t <= b + 900;
+  const barVisible=t=>t+o.step>=a-900&&t<=b+900;
+  const markStep=o.markStep||o.step;
+  const visibleMark=m=>Number.isFinite(m?.t)&&Number.isFinite(m?.p)&&m.t+markStep/2>=a&&m.t+markStep/2<=b;
+  const tradeLabels=[];
+  const callout=(name,price,x,y,preferX,preferY,color,priority)=>tradeLabels.push({name,price,x,y,preferX,preferY,color,priority});
   let vals = [];
-  (o.bars || []).forEach(k => { if (vis(k.t)) vals.push(k.h, k.l); });
+  (o.bars || []).forEach(k => { if (barVisible(k.t)) vals.push(k.h, k.l); });
   (o.lines || []).forEach(L => { if (!L.hide) L.data.forEach(p => { if (vis(p.t)) vals.push(p.v); }); });
   (o.steps || []).forEach(L => L.pts.forEach(p => { if (vis(p.t)) vals.push(p.v); })); (o.hl || []).forEach(v => vals.push(v)); (o.hlines || []).forEach(L => vals.push(L.v));
   (o.hist || []).forEach(k => { if (vis(k.t)) vals.push(k.v, 0); });
+  (o.marks||[]).filter(visibleMark).forEach(m=>vals.push(m.p));
+  vals=vals.filter(Number.isFinite);
   g.fillStyle = '#10151d'; g.fillRect(0, 0, W, H);
   if (!vals.length) { g.fillStyle = '#8b96a8'; g.font = '11px sans-serif'; g.fillText(o.title + ' — এই অংশে ডেটা নেই', 8, 14); return; }
   let mn = Math.min(...vals), mx = Math.max(...vals); if (mx === mn) { mx += 1; mn -= 1; }
@@ -19736,15 +20815,16 @@ function drawPane(cv, o, R) {
     g.closePath(); g.fill();
   }
   // FVG বক্স ও ভলিউম হিস্টোগ্রাম
-  (o.boxes || []).forEach(bx => { const xa = X(bx.a), xb = X(bx.b + o.step), y1 = Y(bx.hi), y2 = Y(bx.lo); g.fillStyle = bx.k === 'bull' ? 'rgba(38,194,129,.14)' : 'rgba(255,93,93,.14)'; g.fillRect(xa, y1, Math.max(xb - xa, 2), Math.max(y2 - y1, 1)); g.fillStyle = bx.k === 'bull' ? '#26c281' : '#ff5d5d'; g.font = '9px sans-serif'; g.textAlign = 'left'; g.fillText('FVG', xa + 2, y1 + 8); });
+  (o.boxes || []).forEach(bx => { const xa = X(bx.a), xb = X(bx.b + markStep), y1 = Y(bx.hi), y2 = Y(bx.lo); g.fillStyle = bx.k === 'bull' ? 'rgba(38,194,129,.14)' : 'rgba(255,93,93,.14)'; g.fillRect(xa, y1, Math.max(xb - xa, 2), Math.max(y2 - y1, 1)); g.fillStyle = bx.k === 'bull' ? '#26c281' : '#ff5d5d'; g.font = '9px sans-serif'; g.textAlign = 'left'; g.fillText('FVG', xa + 2, y1 + 8); });
   (o.hist || []).forEach(k => { if (!vis(k.t)) return; const w = Math.max(1, (X(k.t + o.step) - X(k.t)) * 0.7), xc = X(k.t + o.step / 2); g.fillStyle = k.up ? 'rgba(38,194,129,.7)' : 'rgba(255,93,93,.7)'; g.fillRect(xc - w / 2, Y(k.v), w, Math.max(1, Y(0) - Y(k.v))); });
   // ক্যান্ডেল
   (o.bars || []).forEach(k => {
-    if (!vis(k.t)) return;
-    const upc = k.c >= k.o, col = upc ? CU : CD, xc = X(k.t + o.step / 2), w = Math.max(1, (X(k.t + o.step) - X(k.t)) * 0.7);
-    g.strokeStyle = col; g.fillStyle = col; g.lineWidth = 1;
-    g.beginPath(); g.moveTo(xc, Y(k.h)); g.lineTo(xc, Y(k.l)); g.stroke();
-    const y1 = Y(Math.max(k.o, k.c)), y2 = Y(Math.min(k.o, k.c)); g.fillRect(xc - w / 2, y1, w, Math.max(1, y2 - y1));
+    if(!barVisible(k.t))return;
+    const upc=k.c>=k.o,col=upc?CU:CD,xc=X(k.t+o.step/2),w=Math.max(1,(X(k.t+o.step)-X(k.t))*.7);
+    g.strokeStyle=col;g.fillStyle=col;g.lineWidth=1;
+    if(xc>=x0&&xc<=W-padR){g.beginPath();g.moveTo(xc,Y(k.h));g.lineTo(xc,Y(k.l));g.stroke();}
+    const left=Math.max(x0,xc-w/2),right=Math.min(W-padR,xc+w/2);
+    if(right>left){const y1=Y(Math.max(k.o,k.c)),y2=Y(Math.min(k.o,k.c));g.fillRect(left,y1,right-left,Math.max(1,y2-y1));}
   });
   // ইন্ডিকেটর লাইন
   (o.lines || []).forEach((L, i) => {
@@ -19754,9 +20834,11 @@ function drawPane(cv, o, R) {
   });
   // এন্ট্রি / SL / টার্গেট লেভেল
   (o.hlines || []).forEach(L => {
-    g.strokeStyle = L.color; g.setLineDash([6, 3]); g.lineWidth = 1.1; g.beginPath(); g.moveTo(x0, Y(L.v)); g.lineTo(W - padR, Y(L.v)); g.stroke(); g.setLineDash([]);
-    pill(g, fnum(L.v, 0.1), W - padR + 1, Y(L.v), L.color, '#0b0f14', 'left');
-    g.fillStyle = L.color; g.font = '10px sans-serif'; g.textAlign = 'left'; g.textBaseline = 'middle'; g.fillText(L.name, x0 + 4, Y(L.v) - 7);
+    if(!Number.isFinite(L.v))return;
+    const y=Y(L.v);
+    g.strokeStyle=L.color;g.setLineDash([6,3]);g.lineWidth=1.1;g.beginPath();g.moveTo(x0,y);g.lineTo(W-padR,y);g.stroke();g.setLineDash([]);
+    const name=({'এন্ট্রি':'Entry level','Entry':'Entry level','টার্গেট':'Target'})[L.name]||(typeof L.name==='string'&&L.name?L.name:'Level');
+    callout(name,L.v,x0,y,x0+4,y-9,L.color,0);
   });
   if (R.ruler && R.ruler.id === cv._id && R.ruler.a) {
     const A = R.ruler.a, Bp = R.ruler.b || null, xa = X(A.t), ya = Y(A.p);
@@ -19772,27 +20854,30 @@ function drawPane(cv, o, R) {
   (o.steps || []).forEach(L => {
     if (L.pts.length < 2) return;
     g.strokeStyle = L.color; g.lineWidth = 1.6; g.setLineDash([2, 2]); g.beginPath();
-    L.pts.forEach((p, i) => { const x = X(p.t + o.step / 2), y = Y(p.v); i ? g.lineTo(x, y) : g.moveTo(x, y); });
+    L.pts.forEach((p, i) => { const x = X(p.t + markStep / 2), y = Y(p.v); i ? g.lineTo(x, y) : g.moveTo(x, y); });
     g.stroke(); g.setLineDash([]);
-    const q = L.pts[L.pts.length - 1]; pill(g, 'SL ' + fnum(q.v, 100), X(q.t + o.step / 2), Y(q.v) + 12, L.color, '#0b0f14', 'center');
+    const q=L.pts[L.pts.length-1];
+    if(visibleMark({t:q.t,p:q.v})){const x=X(q.t+markStep/2),y=Y(q.v);callout('Trail SL',q.v,x,y,x,y+14,L.color,2);}
   });
   // এন্ট্রি → এক্সিট সংযোগ ও মার্কার
   const mi = (o.marks || []).find(m => m.k === 'in'), mo = (o.marks || []).find(m => m.k === 'out');
-  if (mi && mo) { g.strokeStyle = mo.win ? CU : CD; g.setLineDash([3, 3]); g.lineWidth = 1.4; g.beginPath(); g.moveTo(X(mi.t + o.step / 2), Y(mi.p)); g.lineTo(X(mo.t + o.step / 2), Y(mo.p)); g.stroke(); g.setLineDash([]); }
-  (o.marks || []).forEach(m => {
+  if (mi && mo) { g.strokeStyle = mo.win ? CU : CD; g.setLineDash([3, 3]); g.lineWidth = 1.4; g.beginPath(); g.moveTo(X(mi.t + markStep / 2), Y(mi.p)); g.lineTo(X(mo.t + markStep / 2), Y(mo.p)); g.stroke(); g.setLineDash([]); }
+  (o.marks || []).filter(visibleMark).forEach(m => {
     if(m.k==='mark'){
-      const x=X(m.t+o.step/2),y=Y(m.p);
+      const x=X(m.t+markStep/2),y=Y(m.p);
       g.fillStyle='#c3b6ff';g.beginPath();g.arc(x,y,4,0,Math.PI*2);g.fill();
-      pill(g,'MTM '+fnum(m.p,100),Math.min(Math.max(x,42),W-padR-42),y-16,'#c3b6ff','#0b0f14','center');
+      callout('MTM',m.p,x,y,x,y-16,'#c3b6ff',1);
       return;
     }
-    if (m.k === 'part') { const px_ = X(m.t + o.step / 2), py_ = Y(m.p); g.fillStyle = '#f5c542'; g.beginPath(); g.moveTo(px_, py_ - 6); g.lineTo(px_ + 6, py_); g.lineTo(px_, py_ + 6); g.lineTo(px_ - 6, py_); g.closePath(); g.fill();
-      pill(g, m.why + ' ×' + m.q + ' ' + fnum(m.p, 100), Math.min(Math.max(px_, 46), W - padR - 46), py_ - 20, '#f5c542', '#0b0f14', 'center'); return; }
-    const x = X(m.t + o.step / 2), y = Y(m.p), inn = m.k === 'in', col = inn ? '#4f9cff' : (m.win ? CU : CD);
+    if (m.k === 'part') { const px_ = X(m.t + markStep / 2), py_ = Y(m.p); g.fillStyle = '#f5c542'; g.beginPath(); g.moveTo(px_, py_ - 6); g.lineTo(px_ + 6, py_); g.lineTo(px_, py_ + 6); g.lineTo(px_ - 6, py_); g.closePath(); g.fill();
+      const why=typeof m.why==='string'&&m.why.length<=18?m.why:'Partial';
+      const quantity=Number.isSafeInteger(m.q)&&m.q>0?' ×'+m.q:' · qty unavailable';
+      callout(why+quantity,m.p,px_,py_,px_,py_-20,'#f5c542',3);return;}
+    const x = X(m.t + markStep / 2), y = Y(m.p), inn = m.k === 'in', col = inn ? '#4f9cff' : (m.win ? CU : CD);
     g.fillStyle = col; g.beginPath();
     if (inn) { g.moveTo(x, y + 3); g.lineTo(x - 6, y + 13); g.lineTo(x + 6, y + 13); } else { g.moveTo(x, y - 3); g.lineTo(x - 6, y - 13); g.lineTo(x + 6, y - 13); }
     g.closePath(); g.fill();
-    pill(g, (inn ? 'IN ' : 'OUT ') + fnum(m.p, 100), Math.min(Math.max(x, 36), W - padR - 36), inn ? y + 25 : y - 25, col, '#0b0f14', 'center');
+    callout(inn?'Entry':'Exit',m.p,x,y,x,inn?y+25:y-25,col,1);
   });
   // শিরোনাম + লেজেন্ড (ট্যাপ করলে লুকায়/দেখায়)
   g.textAlign = 'left'; g.textBaseline = 'alphabetic'; let lx = 6; o._leg = [];
@@ -19815,6 +20900,7 @@ function drawPane(cv, o, R) {
       if (o.last) pill(g, hmOf(R.cx), x, H - 9, '#3a4658', '#fff', 'center');
     }
   }
+  drawTradeCallouts(g,tradeLabels,x0+2,W-padR-2,padT+1,H-padB-1);
   g.setLineDash([]);
 }
 function stepSL(d, mIn, mOut) {
@@ -19885,12 +20971,22 @@ async function openChart(i, legIndex=0, focusLeg=false) {
   if(ov._rs){window.removeEventListener('resize',ov._rs);ov._rs=null;}
   ov.innerHTML = ''; ov.hidden = false;
   const T=result.trades[i], N=result.trades.length;
+  let staleShown=false;
+  const navigate=(next,leg=0,focus=false)=>{
+    if(CH.revision!==revision||ov.hidden)return;
+    if(LAST!==result||LASTRUN!==runSettings||META?.info!==marketContext){
+      if(!staleShown){staleShown=true;ov.append(h('div',{class:'warn',role:'status'},'Backtest or dataset changed. Close the replay and open the current result.'));}
+      return;
+    }
+    if(!Number.isSafeInteger(next)||next<0||next>=N||!Number.isSafeInteger(leg)||leg<0)return;
+    return openChart(next,leg,focus);
+  };
   ov.setAttribute('role','region');
   ov.setAttribute('aria-label','Backtest trade replay');
   const nav = h('div', {style: 'position:sticky;top:0;z-index:6;background:#0b0f14ee;border-bottom:1px solid #2a3445;padding:8px 10px;display:flex;gap:6px;align-items:center'},
-    h('button', {class:'btn s',disabled:i===0,'aria-label':'Previous trade',on:{click:()=>openChart(i-1)}},'◀'),
+    h('button', {class:'btn s',disabled:i===0,'aria-label':'Previous trade',on:{click:()=>navigate(i-1)}},'◀'),
     h('div', {style: 'flex:1;text-align:center;line-height:1.2'}, h('b', {}, 'ট্রেড #' + (i + 1) + ' / ' + N), h('div', {style: 'font-size:11px;color:#8b96a8'}, T.date + ' (' + T.dow + ') · ' + T.case)),
-    h('button', {class:'btn s',disabled:i===N-1,'aria-label':'Next trade',on:{click:()=>openChart(i+1)}},'▶'),
+    h('button', {class:'btn s',disabled:i===N-1,'aria-label':'Next trade',on:{click:()=>navigate(i+1)}},'▶'),
     h('button', {class: 'btn s', 'aria-label':'Toggle fullscreen', on: {click: () => { const e = ov; if (document.fullscreenElement) document.exitFullscreen(); else if (e.requestFullscreen) e.requestFullscreen().catch(() => {}); }}}, '⤢'),
     h('button', {class: 'btn s d', 'aria-label':'Close trade chart',on: {click: () => { if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); CH.revision++; ov.hidden=true; if(ov._rs){window.removeEventListener('resize',ov._rs);ov._rs=null;} }}}, '✕'));
   ov.append(nav);
@@ -19930,7 +21026,10 @@ async function openChart(i, legIndex=0, focusLeg=false) {
       h('div',{class:'note'},'মার্জিন ≈ '+inr(T.margin)+' · ROM '+(T.rom==null?'–':T.rom+'%')+
         ' · MTM '+inr(T.mtm_low)+' / '+inr(T.mtm_peak)));
     if (Array.isArray(T.events)&&T.events.length)ov.append(h('div',{class:'note'},'ঘটনা: '+T.events.join(' · ')));
-    const pick=h('select',{'aria-label':'Backtest basket leg',on:{change:e=>openChart(i,Number(e.target.value),true)}},
+    const pick=h('select',{'aria-label':'Backtest basket leg',on:{change:e=>{
+      if(!/^[0-9]+$/.test(String(e.target.value)))return;
+      const j=Number(e.target.value);if(Number.isSafeInteger(j)&&j>=0&&j<legs.length)return navigate(i,j,true);
+    }}},
       legs.map((l,j)=>h('option',{value:j,selected:j===legIndex},(j+1)+'. '+l.act+' '+l.opt+' '+l.strike+' · '+l.expiry)));
     ov.append(h('label',{style:'display:block;margin:8px 10px'},'Basket leg · ',pick));
     if(focusLeg)pick.focus({preventScroll:true});
@@ -19972,7 +21071,22 @@ async function openChart(i, legIndex=0, focusLeg=false) {
   if(selected.exit_is_mark===true){for(const xs of [validPrem,validSpot])for(const m of xs)if(m.k==='out')m.k='mark';}
   ov.append(h('div',{class:'note'},'Historical backtest · simulated trade marks, not broker fills'+
     (withheld?' · '+withheld+' premium marker(s) unavailable at missing candle times':'')));
-  const R = {a: t0, b: t1, cx: null, cy: null, cid: null};
+  const R = {a:t0,b:t1,cx:null,cy:null,cid:null,rangeMode:'full'};
+  const displayChoices=[...new Set([d.tf,3,5,10,15,20,25,30,45,60,75,90,120,125])]
+    .filter(n=>n>=d.tf&&n%d.tf===0&&n%d.base===0&&!(n===d.tf&&n===d.base)).sort((a,b)=>a-b);
+  if(!displayChoices.includes(CHS.displayMinutes))CHS.displayMinutes=0;
+  const displayCache=new Map();
+  const displayFor=minutes=>{
+    if(displayCache.has(minutes))return displayCache.get(minutes);
+    const spotStep=minutes?minutes*60:tfs,premStep=minutes?minutes*60:base;
+    const s=minutes?aggregateReplayBars(d.spot,tfs,spotStep,t0,t1):{bars:d.spot};
+    const p=minutes?aggregateReplayBars(d.prem,base,premStep,t0,t1):{bars:d.prem};
+    const spotMarks=minutes?validSpot.filter(m=>observed(s.bars,spotStep,m)):validSpot;
+    const premMarks=minutes?validPrem.filter(m=>observed(p.bars,premStep,m)):validPrem;
+    const result={minutes,spot:s.bars,prem:p.bars,spotStep,premStep,spotExpected:s.expected,premExpected:p.expected,spotMarks,premMarks};
+    displayCache.set(minutes,result);return result;
+  };
+  let display=displayFor(CHS.displayMinutes),rangeSelect=null;
   const zone = mIn && mOut && selected.exit_is_mark!==true ? {a: mIn.t, b: mOut.t + base, color: win ? 'rgba(38,194,129,.07)' : 'rgba(255,93,93,.07)'} : null;
   const lv = nm => (d.lines || []).find(l => l.name === nm);
   const bands = [];
@@ -19980,29 +21094,42 @@ async function openChart(i, legIndex=0, focusLeg=false) {
   if (lv('এন্ট্রি') && lv('টার্গেট')) bands.push({v1: lv('এন্ট্রি').v, v2: lv('টার্গেট').v, color: 'rgba(38,194,129,.10)'});
   const ctl = h('div', {style: 'display:flex;gap:6px;flex-wrap:wrap;margin:0 10px 8px'});
   ov.append(ctl);
+  const displayEvidence=h('div',{id:'gbTradechartDisplayEvidence',class:'note',role:'status',style:'margin:0 10px 8px'});
+  ov.append(displayEvidence);
+  const updateDisplayEvidence=()=>{
+    const recorded='Indicators and event anchors retain recorded '+d.tf+'m signal / '+d.base+'m premium source intervals.';
+    if(!display.minutes){displayEvidence.textContent='Recorded candles · Spot '+d.tf+'m / Premium '+d.base+'m. '+recorded;return;}
+    const withheld=validSpot.length+validPrem.length-display.spotMarks.length-display.premMarks.length;
+    displayEvidence.textContent=display.minutes+'m display only · Spot '+display.spot.length+'/'+display.spotExpected+
+      ' complete intervals · Premium '+display.prem.length+'/'+display.premExpected+' complete intervals. Missing or partial intervals are not filled.'+
+      ((t1-t0)%display.premStep?' Short closing interval omitted.':'')+(withheld?' '+withheld+' marker(s) omitted across incomplete display intervals.':'')+' '+recorded;
+  };
   const ctxBox = h('div', {style: 'margin:0 10px 8px'}); ov.append(ctxBox);
   const drawCtxBox = () => { ctxBox.innerHTML = ''; if (!CHS.ctx || !d.ctx) return; const cv = h('canvas', {style: 'display:block;border-radius:8px'}); ctxBox.append(h('div', {style: 'font-size:11px;color:#8b96a8;margin-bottom:3px'}, 'মাল্টি-ডে প্রেক্ষাপট (আগের দিনগুলো + আজ, ' + d.tf + 'm বার; PDH/PDL ও গ্যাপ)'), cv); drawCtx(cv, d); };
-  const info = h('div', {style: 'margin:0 10px 8px;min-height:88px;font-size:12px;line-height:1.5;background:#131922;border:1px solid #2a3445;border-radius:8px;padding:6px 9px;color:#c7d0de'}, 'চার্টে আঙুল রাখুন বা টানুন: ক্রসহেয়ার ও মান দেখাবে। দুই আঙুলে জুম/সরানো, ডবল-ট্যাপে পুরো দিন। ওপরের নামে ট্যাপ করলে ইন্ডিকেটর লুকাবে।');
-  ov.append(info);
-  const box = h('div', {style: 'position:relative;margin:0 0 6px;touch-action:pan-y;user-select:none;-webkit-user-select:none'}); ov.append(box);
+  const infoTime = h('span',{class:'gb-tradechart-inspector-time'},'Select a candle');
+  const info = h('div',{class:'gb-tradechart-inspector-body',tabindex:0},'Tap for crosshair details. Drag horizontally to pan; scroll vertically to move between panes. Pinch to zoom, double-tap to fit the day. Tap an indicator name to hide/show it.');
+  const inspector = h('aside',{id:'gbTradeCrosshairDetails',class:'gb-tradechart-inspector','aria-label':'Crosshair details'},
+    h('div',{class:'gb-tradechart-inspector-head'},h('b',{},'Crosshair details'),infoTime),info);
+  const box = h('div', {class:'gb-tradechart-plot',style:'touch-action:pan-y;user-select:none;-webkit-user-select:none'});
+  ov.append(h('div',{class:'gb-tradechart-layout'},inspector,box));
   let panes = []; const paneCanvases=new Map();
   const mk = (id, h_, o) => { const cv = h('canvas', {'aria-label':id==='spot'?'Historical spot chart':id==='prem'?'Historical option premium chart':id,style: 'display:block;border-bottom:1px solid #1c2431;touch-action:pan-y'}); cv._id = id; cv._H = h_; cv._o = o; return cv; };
   const lines = (arr, tag) => (arr || []).map(x => ({name: x.name, data: x.data, hide: !!CHS.hide[tag + x.name], tag}));
   function build() {
-    const children=[]; panes=[];
-    const v = CHS.view, single = v !== 'both', Hm = single ? 330 : 250;
-    const list = [];
-    if (v !== 'prem') {
-      list.push(['spot', Hm, {title: 'স্পট ' + d.tf + 'm', bars: d.spot, step: tfs, lstep: tfs, lines: lines(d.overlays, 's:'), zone, boxes: CHS.fvg ? d.fvg : [], hlines: [d.pdh != null ? {v: d.pdh, name: 'PDH', color: '#8b96a8'} : null, d.pdl != null ? {v: d.pdl, name: 'PDL', color: '#8b96a8'} : null].filter(Boolean), marks: validSpot.map(m => Object.assign({win}, m))}]);
-      if (CHS.vol && d.vol && d.vol.length) list.push(['vol', 90, {title: 'ভলিউম (শেষ বারের RVOL: ' + rvolTxt(d) + ')', step: tfs, lstep: tfs, hist: d.vol, zone}]);
-      (d.panes || []).forEach((p, k) => list.push(['sp' + k, 110, {title: p.name, step: tfs, lstep: tfs, lines: [{name: '', data: p.data, color: '#56b6c2'}], hl: p.hl, zone}]));
-    }
-    if (v !== 'spot' && d.prem.length) {
-      list.push(['prem', Hm, {title: 'প্রিমিয়াম ' + selected.side.replace(/^BUY |^SELL /, '')+' · '+selected.expiry + (d.pmode ? ' · ' + d.tf + 'm সিগন্যাল' : ''), bars: d.prem, step: base, lstep: tfs, lines: lines(d.pov, 'p:'), hlines: d.lines, steps: stepSL(d, mIn, mOut), zone, bands, marks: validPrem.map(m => Object.assign({win}, m))}]);
-      (d.ppan || []).forEach((p, k) => list.push(['pp' + k, 110, {title: p.name + ' (প্রিমিয়াম)', step: tfs, lstep: tfs, lines: [{name: '', data: p.data, color: '#56b6c2'}], hl: p.hl, zone}]));
-    }
-    if (v !== 'spot' && !d.prem.length) children.push(h('div', {class: 'warn', style: 'margin:10px'}, 'এই কন্ট্র্যাক্টের প্রিমিয়াম ডেটা পাওয়া যায়নি।'));
-    list.forEach(([id, H_, o], k) => { o.id = id; o.last = k === list.length - 1; const cv=paneCanvases.get(id)||mk(id,H_,o); cv._H=H_;cv._o=o;paneCanvases.set(id,cv);children.push(cv);panes.push(cv); });
+    const children=[];panes=[];
+    const v=CHS.view,single=v!=='both',Hm=single?330:250,list=[];
+    updateDisplayEvidence();
+    if(v!=='prem'&&display.spot.length){
+      list.push(['spot',Hm,{title:'Index Spot '+display.spotStep/60+'m',bars:display.spot,step:display.spotStep,markStep:tfs,lstep:tfs,lines:lines(d.overlays,'s:'),zone,boxes:CHS.fvg?d.fvg:[],hlines:[
+        d.pdh!=null?{v:d.pdh,name:'PDH',color:'#8b96a8'}:null,d.pdl!=null?{v:d.pdl,name:'PDL',color:'#8b96a8'}:null].filter(Boolean),marks:display.spotMarks.map(m=>Object.assign({win},m))}]);
+      if(CHS.vol&&d.vol&&d.vol.length)list.push(['vol',90,{title:'Volume '+d.tf+'m (RVOL: '+rvolTxt(d)+')',step:tfs,lstep:tfs,hist:d.vol,zone}]);
+      (d.panes||[]).forEach((p,k)=>list.push(['sp'+k,110,{title:p.name+' · '+d.tf+'m source',step:tfs,lstep:tfs,lines:[{name:'',data:p.data,color:'#56b6c2'}],hl:p.hl,zone}]));
+    }else if(v!=='prem')children.push(h('div',{class:'warn'},'No complete Index Spot display candles at the selected interval.'));
+    if(v!=='spot'&&display.prem.length){
+      list.push(['prem',Hm,{title:'Option Premium '+display.premStep/60+'m · '+selected.side.replace(/^BUY |^SELL /,'')+' · '+selected.expiry,bars:display.prem,step:display.premStep,markStep:base,lstep:tfs,lines:lines(d.pov,'p:'),hlines:d.lines,steps:stepSL(d,mIn,mOut),zone,bands,marks:display.premMarks.map(m=>Object.assign({win},m))}]);
+      (d.ppan||[]).forEach((p,k)=>list.push(['pp'+k,110,{title:p.name+' · Premium '+d.tf+'m source',step:tfs,lstep:tfs,lines:[{name:'',data:p.data,color:'#56b6c2'}],hl:p.hl,zone}]));
+    }else if(v!=='spot')children.push(h('div',{class:'warn'},'No complete Option Premium display candles at the selected interval.'));
+    list.forEach(([id,H_,o],k)=>{o.id=id;o.last=k===list.length-1;const cv=paneCanvases.get(id)||mk(id,H_,o);cv._H=H_;cv._o=o;paneCanvases.set(id,cv);children.push(cv);panes.push(cv);});
     box.replaceChildren(...children);resize();
   }
   function resize() { const W = Math.max(box.clientWidth, 200); panes.forEach(cv => setupCv(cv, W, cv._H)); redraw(); }
@@ -20010,86 +21137,141 @@ async function openChart(i, legIndex=0, focusLeg=false) {
   function redraw() { if (raf) return; raf = requestAnimationFrame(() => { raf=0;if(ov.hidden||revision!==CH.revision)return;panes.forEach(cv => drawPane(cv, cv._o, R)); }); }
   const plotW = () => (panes[0] ? panes[0]._w : 300) - 52 - 2;
   const tAt = x => R.a + (x - 2) / plotW() * (R.b - R.a);
-  function setRange(a, b) {
+  function setRange(a,b,mode='custom') {
     const minS = Math.max(base * 6, 1080); let span = Math.min(Math.max(b - a, minS), full);
     const c = (a + b) / 2; a = c - span / 2; b = c + span / 2;
     if (a < t0) { b += t0 - a; a = t0; } if (b > t1) { a -= b - t1; b = t1; }
-    R.a = Math.max(a, t0); R.b = Math.min(b, t1); redraw();
+    R.a=Math.max(a,t0);R.b=Math.min(b,t1);R.rangeMode=R.a===t0&&R.b===t1?'full':mode;
+    if(rangeSelect)rangeSelect.value=R.rangeMode;redraw();
   }
-  const fitDay = () => setRange(t0, t1);
-  const fitTrade = () => { if (mIn && mOut) setRange(mIn.t - 40 * 60, mOut.t + 40 * 60); };
+  const fitDay = () => setRange(t0,t1,'full');
+  const fitTrade = () => { if (mIn && mOut) setRange(mIn.t-40*60,mOut.t+40*60,'trade'); };
   const zoom = k => { const c = (R.a + R.b) / 2, s = (R.b - R.a) * k / 2; setRange(c - s, c + s); };
   const pan = k => { const s = (R.b - R.a) * k; setRange(R.a + s, R.b + s); };
   const chip = (txt, fn, on) => h('button', {class: 'btn s', style: on ? 'background:#4f9cff;border-color:#4f9cff;color:#fff' : '', on: {click: fn}}, txt);
   function drawCtl() {
-    ctl.innerHTML = '';
-    [['both', 'দুটোই'], ['spot', 'স্পট'], ['prem', 'প্রিমিয়াম']].forEach(([k, t]) => ctl.append(chip(t, () => { CHS.view = k; drawCtl(); build(); }, CHS.view === k)));
-    ctl.append(chip('পুরো দিন', fitDay), chip('ট্রেডে ফোকাস', fitTrade), chip('＋', () => zoom(0.6)), chip('－', () => zoom(1.6)), chip('⟵', () => pan(-0.3)), chip('⟶', () => pan(0.3)),
-      chip('📏 রুলার', () => { CHS.ruler = !CHS.ruler; R.ruler = null; drawCtl(); redraw(); }, CHS.ruler), chip('▮ ভলিউম', () => { CHS.vol = !CHS.vol; drawCtl(); build(); }, CHS.vol), chip('▭ FVG', () => { CHS.fvg = !CHS.fvg; drawCtl(); build(); }, CHS.fvg), chip('📆 ৩ দিন', () => { CHS.ctx = !CHS.ctx; drawCtl(); drawCtxBox(); }, CHS.ctx));
+    ctl.innerHTML='';
+    const view=h('select',{'aria-label':'Chart view',on:{change:e=>{if(!['both','spot','prem'].includes(e.target.value))return;CHS.view=e.target.value;build();}}},
+      h('option',{value:'both'},'Both'),h('option',{value:'spot'},'Index Spot'),h('option',{value:'prem'},'Option Premium'));view.value=CHS.view;
+    const tf=h('select',{'aria-label':'Display timeframe',on:{change:e=>{
+      const n=Number(e.target.value);if(n!==0&&!displayChoices.includes(n))return;
+      CHS.displayMinutes=n;display=displayFor(n);R.ruler=null;build();
+      if(R.cx!=null)showInfo(R.cx);else{infoTime.textContent='Select a candle';info.replaceChildren('Select a candle to view displayed OHLC and recorded indicators.');}
+    }}},h('option',{value:'0'},'Recorded intervals'),displayChoices.map(n=>h('option',{value:n},n+'m display')));tf.value=String(display.minutes);
+    rangeSelect=h('select',{'aria-label':'Trade range',on:{change:e=>{if(e.target.value==='full')fitDay();else if(e.target.value==='trade')fitTrade();}}},
+      h('option',{value:'full'},'Full session'),h('option',{value:'trade',disabled:!mIn||!mOut},'Focus trade'),h('option',{value:'custom',disabled:true},'Custom range'));rangeSelect.value=R.rangeMode;
+    const field=(name,input)=>h('label',{},h('span',{},name),input);
+    ctl.append(h('div',{class:'gb-tradechart-primary-controls'},field('View',view),field('Timeframe',tf),field('Trade range',rangeSelect)));
+    ctl.append(chip('＋',()=>zoom(.6)),chip('－',()=>zoom(1.6)),chip('⟵',()=>pan(-.3)),chip('⟶',()=>pan(.3)),
+      chip('Ruler',()=>{CHS.ruler=!CHS.ruler;R.ruler=null;drawCtl();redraw();},CHS.ruler),
+      chip('Volume',()=>{CHS.vol=!CHS.vol;drawCtl();build();},CHS.vol),
+      chip('FVG',()=>{CHS.fvg=!CHS.fvg;drawCtl();build();},CHS.fvg),
+      chip('3 days',()=>{CHS.ctx=!CHS.ctx;drawCtl();drawCtxBox();},CHS.ctx));
   }
   const find = (arr, t, step) => arr.find(k => t >= k.t && t < k.t + step);
   function showInfo(t) {
-    const a = find(d.spot, t, tfs), b = find(d.prem, t, base), rows = [];
-    const cl = (x, rg) => x ? 'O ' + fnum(x.o, rg) + ' H ' + fnum(x.h, rg) + ' L ' + fnum(x.l, rg) + ' C ' + fnum(x.c, rg) : '–';
-    const colr = x => x ? (x.c >= x.o ? CU : CD) : '#8b96a8';
-    const sp = h('div', {}, h('b', {}, hmOf(t) + '  '), 'স্পট ', h('span', {style: 'color:' + colr(a)}, cl(a, 100)));
-    const pr = h('div', {}, 'প্রিমিয়াম ', h('span', {style: 'color:' + colr(b)}, cl(b, 10)));
-    info.innerHTML = ''; info.append(sp, pr);
-    const iv = [];
-    const val = (L, step) => { const p = L.data.find(q => t >= q.t && t < q.t + step); return p ? L.name + ' ' + p.v.toFixed(2) : null; };
-    [...(d.overlays || []), ...(d.panes || [])].forEach(L => { const s = val(L, tfs); if (s) iv.push(s); });
-    [...(d.pov || []), ...(d.ppan || [])].forEach(L => { const s = val(L, tfs); if (s) iv.push(s + ' (প্রি)'); });
-    if (iv.length) info.append(h('div', {style: 'color:#8b96a8'}, iv.join(' · ')));
+    const a=find(display.spot,t,display.spotStep),b=find(display.prem,t,display.premStep);
+    const row=(name,value,kind='')=>h('div',{class:'gb-tradechart-detail-row'},
+      h('span',{},name),h('span',{class:kind},value));
+    const prices=(title,candle)=>{
+      const label=h('b',{class:'gb-tradechart-detail-title'},title);
+      if(!candle)return h('section',{},label,h('div',{class:'gb-tradechart-unavailable'},'Unavailable at this time'));
+      return h('section',{},label,
+        row('Open',String(candle.o)),row('High',String(candle.h)),
+        row('Low',String(candle.l)),row('Close',String(candle.c),candle.c>=candle.o?'gb-tradechart-up':'gb-tradechart-down'));
+    };
+    const indicators=(title,series)=>{
+      const items=series.filter(L=>L&&typeof L.name==='string'&&L.name.trim());
+      if(!items.length)return null;
+      return h('section',{},h('b',{class:'gb-tradechart-detail-title'},title),items.map(L=>{
+        const point=Array.isArray(L.data)?L.data.find(q=>q&&Number.isFinite(q.t)&&t>=q.t&&t<q.t+tfs):null;
+        return row(L.name,Number.isFinite(point?.v)?point.v.toFixed(2):'Unavailable',
+          Number.isFinite(point?.v)?'':'gb-tradechart-unavailable');
+      }));
+    };
+    infoTime.textContent=hmOf(t)+' IST';
+    info.replaceChildren(prices('Index Spot',a),prices('Option Premium',b),
+      ...[indicators('Spot indicators',[...(d.overlays||[]),...(d.panes||[])]),
+          indicators('Premium indicators',[...(d.pov||[]),...(d.ppan||[])])].filter(Boolean));
   }
   // টাচ/মাউস
-  const P = new Map(); let pinch = null, tapAt = 0, moved = 0, startXY = null;
+  const P = new Map(); let pinch = null, tapAt = 0, gesture = null;
   const local = e => { for (const cv of panes) { const r = cv.getBoundingClientRect(); if (e.clientY >= r.top && e.clientY <= r.bottom) return {cv, x: e.clientX - r.left, y: e.clientY - r.top}; } const r = panes[0].getBoundingClientRect(); return {cv: panes[0], x: e.clientX - r.left, y: 0}; };
   function cross(e) {
     const L = local(e), t = tAt(L.x), snapped = t0 + Math.floor((t - t0) / base) * base + base / 2;
-    if (t < t0 || t > t1) return;
+    if (t < t0 || t >= t1 || t >= R.b || t < R.a) return;
     R.cx = snapped; R.cy = L.y; R.cid = L.cv._id; showInfo(snapped); redraw();
   }
   box.addEventListener('pointerdown', e => {
-    if (!panes.length) return;
-    P.set(e.pointerId, {x: e.clientX, y: e.clientY}); moved = 0; startXY = {x: e.clientX, y: e.clientY};
+    if (!panes.length || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    P.set(e.pointerId, {x: e.clientX, y: e.clientY});
     try { box.setPointerCapture(e.pointerId); } catch (_) {}
-    if (P.size === 2) { const [p, q] = [...P.values()]; const r = box.getBoundingClientRect(); pinch = {d: Math.hypot(p.x - q.x, p.y - q.y) || 1, a: R.a, b: R.b, m: (p.x + q.x) / 2 - r.left}; R.cx = null; }
-    else if (e.pointerType !== 'mouse' || e.button === 0) cross(e);
+    if (P.size === 1) {
+      gesture = {mode:'pending',x:e.clientX,y:e.clientY,a:R.a,b:R.b};
+      cross(e);
+    } else {
+      // A multi-touch sequence is never a tap, even when the fingers hardly move
+      // or one finger leaves earlier. A third finger cancels the pinch geometry.
+      tapAt = 0; R.cx = null;
+      if (P.size === 2 && gesture.mode !== 'multi' && gesture.mode !== 'cancel') {
+        const [p,q] = [...P.values()], r = box.getBoundingClientRect();
+        pinch = {d:Math.hypot(p.x-q.x,p.y-q.y)||1,a:R.a,b:R.b,m:(p.x+q.x)/2-r.left};
+        gesture.mode = 'multi';
+      } else { pinch = null; gesture.mode = 'cancel'; }
+      redraw();
+    }
   });
   box.addEventListener('pointermove', e => {
     if (!panes.length) return;
     const prev = P.get(e.pointerId);
-    if (prev) { moved += Math.abs(e.clientX - prev.x) + Math.abs(e.clientY - prev.y); P.set(e.pointerId, {x: e.clientX, y: e.clientY}); }
-    if (P.size >= 2 && pinch) {
-      const [p, q] = [...P.values()], r = box.getBoundingClientRect(), dist = Math.hypot(p.x - q.x, p.y - q.y) || 1, mid = (p.x + q.x) / 2 - r.left;
-      const span = (pinch.b - pinch.a) * pinch.d / dist, tc = pinch.a + (pinch.m - 2) / plotW() * (pinch.b - pinch.a);
-      const f = (mid - 2) / plotW(); setRange(tc - f * span, tc - f * span + span); return;
+    if (!prev) { if (!P.size && e.pointerType === 'mouse') cross(e); return; }
+    P.set(e.pointerId,{x:e.clientX,y:e.clientY});
+    if (P.size === 2 && pinch) {
+      const [p,q] = [...P.values()], r = box.getBoundingClientRect(), dist = Math.hypot(p.x-q.x,p.y-q.y)||1, mid=(p.x+q.x)/2-r.left;
+      const span=(pinch.b-pinch.a)*pinch.d/dist, tc=pinch.a+(pinch.m-2)/plotW()*(pinch.b-pinch.a), f=(mid-2)/plotW();
+      setRange(tc-f*span,tc-f*span+span); return;
     }
-    if (e.pointerType === 'mouse') {
-      if (e.buttons & 1 && prev) { const dx = e.clientX - prev.x; const s = -dx / plotW() * (R.b - R.a); setRange(R.a + s, R.b + s); }
-      else cross(e);
-    } else if (prev) cross(e);
+    if (P.size !== 1 || !gesture || gesture.mode === 'multi' || gesture.mode === 'cancel') return;
+    const dx=e.clientX-gesture.x, dy=e.clientY-gesture.y;
+    if (gesture.mode === 'pending' && Math.abs(dx)+Math.abs(dy)>=8) {
+      gesture.mode = e.pointerType !== 'mouse' && Math.abs(dy)>Math.abs(dx) ? 'scroll' : 'pan';
+      tapAt=0;
+    }
+    if (gesture.mode === 'pan') {
+      const shift=-dx/plotW()*(gesture.b-gesture.a);
+      R.cx=null; setRange(gesture.a+shift,gesture.b+shift);
+    } else if (gesture.mode === 'pending') cross(e);
   });
   const up = e => {
-    const had = P.delete(e.pointerId); if (P.size < 2) pinch = null;
-    if (!had || P.size) return;
-    if (moved < 8 && panes.length) {
-      const L = local(e), o = L.cv._o;
-      if (L.y < 22 && o._leg) { const hit = o._leg.find(z => L.x >= z.a && L.x <= z.b); if (hit) { const key = (o.id.startsWith('p') && o.id !== 'prem' ? 'p:' : (o.id === 'prem' ? 'p:' : 's:')) + hit.n; CHS.hide[key] = !CHS.hide[key]; build(); return; } }
-      if (CHS.ruler && L.cv._inv) {
-        const tt = t0 + Math.floor((tAt(L.x) - t0) / L.cv._o.step) * L.cv._o.step, pt = {t: tt, p: L.cv._inv(L.y)};
-        if (!R.ruler || R.ruler.id !== L.cv._id || R.ruler.b) R.ruler = {id: L.cv._id, a: pt, b: null}; else R.ruler.b = pt;
-        redraw(); return;
-      }
-      const now = Date.now(); if (now - tapAt < 320) { fitDay(); tapAt = 0; } else tapAt = now;
+    if (!P.delete(e.pointerId)) return;
+    if (P.size < 2) pinch=null;
+    if (P.size) return;
+    const was=gesture; gesture=null;
+    if (!was || was.mode !== 'pending' || Math.abs(e.clientX-was.x)+Math.abs(e.clientY-was.y)>=8 || !panes.length) { tapAt=0; return; }
+    const L = local(e), o = L.cv._o;
+    if (L.y < 22 && o._leg) { const hit = o._leg.find(z => L.x >= z.a && L.x <= z.b); if (hit) { const key = (o.id.startsWith('p') && o.id !== 'prem' ? 'p:' : (o.id === 'prem' ? 'p:' : 's:')) + hit.n; CHS.hide[key] = !CHS.hide[key]; tapAt=0; build(); return; } }
+    if (CHS.ruler && L.cv._inv) {
+      const tt = t0 + Math.floor((tAt(L.x) - t0) / L.cv._o.step) * L.cv._o.step, pt = {t: tt, p: L.cv._inv(L.y)};
+      if (!R.ruler || R.ruler.id !== L.cv._id || R.ruler.b) R.ruler = {id: L.cv._id, a: pt, b: null}; else R.ruler.b = pt;
+      tapAt=0; redraw(); return;
     }
+    const now = Date.now(); if (tapAt && now - tapAt < 320) { fitDay(); tapAt = 0; } else tapAt = now;
   };
-  box.addEventListener('pointerup', up); box.addEventListener('pointercancel', e => { P.delete(e.pointerId); pinch = null; });
+  const cancel = e => {
+    if (!P.delete(e.pointerId)) return;
+    pinch=null; tapAt=0; R.cx=null;
+    if (gesture) gesture.mode='cancel';
+    if (!P.size) gesture=null;
+    redraw();
+  };
+  box.addEventListener('pointerup', up);
+  box.addEventListener('pointercancel', cancel);
+  box.addEventListener('lostpointercapture', cancel);
   box.addEventListener('pointerleave', e => { if (e.pointerType === 'mouse') { R.cx = null; redraw(); } });
   box.addEventListener('wheel', e => { e.preventDefault(); if(!panes.length)return; const L = local(e), t = tAt(L.x), k = e.deltaY > 0 ? 1.18 : 0.85, f = (L.x - 2) / plotW(); const span = (R.b - R.a) * k; setRange(t - f * span, t - f * span + span); }, {passive: false});
   ov._rs && window.removeEventListener('resize', ov._rs); ov._rs = () => resize(); window.addEventListener('resize', ov._rs);
   drawCtl(); build(); drawCtxBox();
-  ov.append(h('div', {class: 'note', style: 'margin:0 10px 24px'}, 'IN = এন্ট্রি (নীল), OUT = এক্সিট (সবুজ/লাল)। প্রিমিয়ামে নীল রেখা = এন্ট্রি, লাল = প্রথম SL, সবুজ = টার্গেট; হালকা লাল/সবুজ জোন = ঝুঁকি/লাভের এলাকা। ইন্ডিকেটর শুধু এই Case-এর শর্তে ব্যবহার হওয়াগুলো দেখায়।'));
+  ov.append(h('div', {class: 'note', style: 'margin:0 10px 24px'}, 'Entry = recorded entry (blue); Exit = recorded exit (green/red). MTM is a mark, not an exit. Price-level labels identify the entry level, initial SL, targets and Trail SL; displaced badges connect to their exact recorded anchors. Indicators are those used by this case.'));
 }
 function rvolTxt(d) { try { const v = d.vol.map(x => x.v), n = v.length; if (n < 6) return '–'; const avg = v.slice(0, n - 1).reduce((a, b) => a + b, 0) / (n - 1); return (v[n - 1] / avg).toFixed(2) + '×'; } catch (e) { return '–'; } }
 function drawCtx(cv, d) {
@@ -20140,37 +21322,121 @@ function drawEq() {
   drawLine('eq', LAST.equity, '#2ee27d');
   drawLine('ddc', (LAST.an || {}).dd, '#ff6161', 'rgba(255,97,97,.18)');
 }
-function dlCsv() {
-  const T = LAST.trades; if (!T.length) return;
-  const cols = Array.from(new Set(T.flatMap(t => Object.keys(t))));
-  const csv = [cols.join(',')].concat(T.map(t => cols.map(c => '"' + csvVal(c, t[c]).replace(/"/g, '""') + '"').join(','))).join('\n');
-  const a = h('a', {href: URL.createObjectURL(new Blob([csv], {type: 'text/csv'})), download: 'trades.csv'}); document.body.append(a); a.click(); a.remove();
+function backtestCsvCell(value){
+  let text=csvVal('',value);
+  // Quoting alone does not prevent spreadsheet formula interpretation. Protect
+  // leading formula/control text; actual negative numbers stay numeric.
+  if(typeof value==='string'&&(/^[\s\u0000-\u001f]*[=+\-@]/.test(text)||/^[\t\r\n]/.test(text)))text="'"+text;
+  return '"'+text.replace(/"/g,'""')+'"';
+}
+function dlCsv(result,date,status) {
+  const say=message=>{if(status)status.textContent=message;};
+  if(LAST!==result||!Array.isArray(result?.trades)){say('This result is no longer selected. Open the current completed result.');return;}
+  if(result.trades.some(trade=>!trade||typeof trade!=='object'||Array.isArray(trade))){say('Trade export unavailable: invalid result row.');return;}
+  const selected=result.trades.map((trade,index)=>({trade,index})).filter(({trade})=>!date||trade.date===date);
+  if(!selected.length){say('No trade rows are available in this export scope.');return;}
+  let url,link;
+  try{
+    const cols=Array.from(new Set(selected.flatMap(({trade})=>Object.keys(trade))));
+    let number='gb_trade_number';while(cols.includes(number))number+='_';
+    const csv=[backtestCsvCell(number)+','+cols.map(backtestCsvCell).join(','),
+      ...selected.map(({trade,index})=>[backtestCsvCell(index+1),...cols.map(c=>backtestCsvCell(trade[c]))].join(','))].join('\r\n');
+    const validHash=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
+    const id=validHash(result.report?.settings_sha256)&&validHash(result.report?.archive?.dataset_sha256)?
+      result.report.settings_sha256.slice(0,12)+'-'+result.report.archive.dataset_sha256.slice(0,12):'legacy-result';
+    const scope=date&&/^\d{4}-\d{2}-\d{2}$/.test(date)?date:'all-trades';
+    url=URL.createObjectURL(new Blob(['\uFEFF',csv],{type:'text/csv;charset=utf-8'}));
+    link=h('a',{href:url,download:'gb-backtest-'+id+'-'+scope+'.csv'});
+    document.body.append(link);link.click();
+    say('Download requested: '+selected.length+' '+(date?'selected-date':'all-result')+' trade rows. Original replay trade numbers retained.');
+  }catch(_){say('Trade CSV download failed. The completed result is unchanged.');}
+  finally{if(link)link.remove();if(url)setTimeout(()=>URL.revokeObjectURL(url),1000);}
 }
 
-/* Explicit comparison only; no parameter optimizer or automatic selection. */
+/* Explicit historical comparison only; no parameter optimizer or automatic selection. */
+function compareIndexScope(){
+  return {meta:META,info:META?.info,mode:META?.info?.mode,inst:META?.info?.inst};
+}
+function compareIndexScopeCurrent(s){
+  return !!s&&s.meta===META&&s.info===META?.info&&s.mode===META?.info?.mode&&s.inst===META?.info?.inst;
+}
 function renderBacktestComparison(){
-  const root=$('#t-res'); if(!root||$('#gbComparison'))return;
-  const box=h('details',{id:'gbComparison',class:'card'},h('summary',{},'Compare unchanged strategy across selected indices'));
-  const ds=(META?.info?.mode==='db'?META.datasets||[]:[]).filter(d=>d.contracts>0);
-  if(!ds.length){box.append(h('p',{class:'note'},'No mapped historical options datasets available for comparison.'));root.append(box);return;}
-  const controls=ds.map(d=>{const input=h('input',{type:'checkbox',value:d.inst});return [input,h('label',{},input,d.name)];});
-  const result=h('div',{class:'body'}),status=h('p',{class:'note'},'Select indices and explicitly run the same current draft. No settings are changed; no best strategy is selected.');
+  const root=$('#t-res'); if(!root)return;
+  const existing=$('#gbComparison');
+  if(existing&&compareIndexScopeCurrent(existing.gbComparisonScope))return;
+  if(existing)existing.remove();
+  const scope=compareIndexScope(),box=h('details',{id:'gbComparison',class:'card'},h('summary',{},'Compare unchanged strategy across selected indices'));
+  box.gbComparisonScope=scope;
+  const ds=(META?.info?.mode==='db'?META.datasets||[]:[]).filter(d=>d.contracts>0&&typeof d.inst==='string'&&d.inst&&typeof d.name==='string');
+  const seen=new Set(),controls=[];
+  for(const d of ds){
+    if(seen.has(d.inst))continue;
+    seen.add(d.inst);
+    const input=h('input',{type:'checkbox',value:d.inst});
+    controls.push([input,h('label',{},input,d.name),d.name]);
+  }
+  if(!controls.length){box.append(h('p',{class:'note'},'No mapped historical options datasets available for comparison.'));root.append(box);return;}
+  const result=h('div',{class:'body'}),status=h('p',{class:'note',role:'status','aria-live':'polite'},'Select indices and explicitly run the same current draft. No settings are changed; no best strategy is selected.');
   const button=h('button',{class:'btn',type:'button'},'Compare selected indices');
+  const setBusy=busy=>{button.disabled=busy;for(const [input] of controls)input.disabled=busy;};
+  let running=false;
   button.addEventListener('click',async()=>{
-    const insts=controls.filter(([input])=>input.checked).map(([input])=>input.value);
-    if(!insts.length){status.textContent='Select at least one index.';return;}
-    const settings=JSON.parse(JSON.stringify(S));button.disabled=true;result.replaceChildren();status.textContent='Comparing frozen draft…';
-    try{const response=await runJob({kind:'multi',settings,insts,from:settings.general.from,to:settings.general.to},'Explicit comparison');
-      if(response){renderMulti(result,response);status.textContent='Historical comparison only; coverage and costs depend on the selected datasets.';}
-      else status.textContent='Comparison unavailable.';
-    }catch(e){status.textContent=e.message;}finally{button.disabled=false;}
+    if(running)return;
+    if(typeof GB_DRAFT_RECOVERY!=='undefined'&&GB_DRAFT_RECOVERY){status.textContent='Resolve browser draft recovery before comparing this temporary draft.';return;}
+    if(!compareIndexScopeCurrent(scope)){result.replaceChildren();status.textContent='Comparison unavailable: workspace changed. Reopen Results.';return;}
+    if($('#t-build input[data-gb-draft-number][aria-invalid="true"]')){status.textContent='Finish the invalid numeric input before comparing the draft.';return;}
+    const selected=controls.filter(([input])=>input.checked).map(([input,,name])=>({inst:input.value,name}));
+    if(!selected.length){status.textContent='Select at least one index.';return;}
+    const settings=JSON.parse(JSON.stringify(S)),insts=selected.map(d=>d.inst),from=settings?.general?.from,to=settings?.general?.to;
+    const validDate=v=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v+'T00:00:00Z'))&&new Date(v+'T00:00:00Z').toISOString().slice(0,10)===v;
+    if(!validDate(from)||!validDate(to)||from>to){
+      status.textContent='Choose a valid Backtest date range.';return;
+    }
+    running=true;setBusy(true);result.replaceChildren();status.textContent='Comparing frozen draft…';
+    try{
+      const response=await runJob({kind:'multi',settings,insts,from,to},'Explicit comparison');
+      if(!compareIndexScopeCurrent(scope)||$('#gbComparison')!==box){status.textContent='Comparison not applied: workspace changed.';return;}
+      if(!response){status.textContent='Comparison unavailable.';return;}
+      const count=renderMulti(result,response,{selected,from,to});
+      status.textContent=count===null?'Comparison receipt does not match the selected indices. No results shown.':
+        count+' of '+selected.length+' indices reported trade summaries. Historical comparison only; coverage, execution assumptions and costs are not independently verified.';
+    }catch(e){status.textContent='Comparison failed: '+(e?.message||'Unknown error');}
+    finally{running=false;setBusy(false);}
   });
   box.append(h('div',{class:'body'},controls.map(x=>x[1]),button),status,result);root.append(box);
 }
-function renderMulti(box, r) {
-  const rows = r.rows.map(x => x.note ? '<tr><td>' + x.name + '</td><td colspan="7" class="note">' + x.note + '</td></tr>'
-    : '<tr><td>' + x.name + '</td><td>' + x.n + '</td><td class="' + cls(x.net) + '">' + inr(x.net) + '</td><td>' + x.pf.toFixed(2) + '</td><td>' + x.win.toFixed(0) + '%</td><td>' + inr(x.dd) + '</td><td>' + x.rec.toFixed(2) + '</td><td>' + x.pm.toFixed(0) + '%</td></tr>').join('');
-  box.innerHTML = '<div class="card"><div class="body"><div class="scroll"><table><tr><th>ইনডেক্স</th><th>ট্রেড</th><th>নেট</th><th>PF</th><th>Win</th><th>DD</th><th>Recov.</th><th>লাভের মাস</th></tr>' + rows + '</table></div></div></div>';
+function renderMulti(box,r,submitted) {
+  const selected=submitted.selected,expected=new Set(selected.map(d=>d.inst)),rows=new Map(),na='Unavailable',finite=v=>typeof v==='number'&&Number.isFinite(v);
+  if(!Array.isArray(r?.rows))return null;
+  for(const row of r.rows){
+    if(!row||!expected.has(row.inst)||rows.has(row.inst))return null;
+    rows.set(row.inst,row);
+  }
+  if(rows.size!==expected.size)return null;
+  const money=v=>finite(v)?(v<0?'−':'')+'₹'+Math.abs(v).toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2}):na;
+  const ratio=v=>finite(v)?v.toFixed(2):na,pct=v=>finite(v)&&v>=0&&v<=100?v.toFixed(1)+'%':na;
+  const table=h('table',{},h('thead',{},h('tr',{},['Index','Observed span','Trades','Net P&L','PF','Win rate','Drawdown','Recovery','Profitable months'].map(x=>h('th',{scope:'col'},x)))));
+  const body=h('tbody',{});let reported=0;
+  const td=(v,attrs)=>h('td',attrs||{},v);
+  for(const d of selected){
+    const x=rows.get(d.inst);
+    if(x.note||!Number.isInteger(x.n)||x.n<0||!finite(x.net)||(x.n===0&&x.net!==0)){
+      body.append(h('tr',{},h('th',{scope:'row'},d.name),td(typeof x.note==='string'&&x.note?x.note:'Trade summary unavailable',{colspan:8,class:'note'})));continue;
+    }
+    reported++;
+    const span=typeof x.span==='string'&&x.span.trim()?x.span:na,nonempty=x.n>0;
+    // Legacy multi-index receipts contain a capped PF, not the loss-basis state.
+    // A value of 99 may be a cap or a finite 99; a zero with no P&L can be undefined.
+    const pf=nonempty&&finite(x.pf)&&x.pf>=0&&x.pf<99&&!(x.pf===0&&x.net===0)?ratio(x.pf):na;
+    body.append(h('tr',{},h('th',{scope:'row'},d.name),td(span),td(x.n),td(money(x.net),{class:cls(x.net)}),td(pf),
+      td(nonempty?pct(x.win):na),td(finite(x.dd)&&x.dd<=0?money(x.dd):na),
+      td(nonempty&&finite(x.dd)&&x.dd<0?ratio(x.rec):na),td(nonempty?pct(x.pm):na)));
+  }
+  table.append(body);
+  box.replaceChildren(h('p',{class:'note'},'Submitted draft snapshot: requested '+submitted.from+' → '+submitted.to+
+    '. Subsequent Builder edits do not alter these results. Observed spans are reported dataset bounds, not proof of complete sessions.'),
+    h('div',{class:'scroll'},table),h('p',{class:'note'},'Unavailable ratios include no-trade cases, ambiguous or capped PF, and zero-drawdown recovery. No automatic ranking or selection.'));
+  return reported;
 }
 /* ---------- প্রিসেট ---------- */
 
@@ -20220,31 +21486,200 @@ function sendToSecureLibrary(name=''){
 }
 
 /* ---------- 📊 পোর্টফোলিও: একাধিক স্ট্র্যাটেজি একসাথে + কোরিলেশন ---------- */
-let PORT = {sel: {}, w: {}, res: null, sellOn: false};
-function renderPortfolio(root) {
-  const vitems = ((META.vault || {}).items || []);
-  const box = h('details', {class: 'card'}), b = h('div', {class: 'body'});
-  box.append(h('summary', {style: 'padding:11px 12px;font-weight:600;display:block'}, '📊 পোর্টফোলিও ব্যাকটেস্ট (একাধিক স্ট্র্যাটেজি একসাথে)'));
-  if (vitems.length < 1) b.append(h('div', {class: 'note'}, 'আগে কমপক্ষে ২টি স্ট্র্যাটেজি ভল্টে সেভ করুন।'));
-  vitems.forEach(it => {
-    const n = it.id;
-    const cb = h('input', {type: 'checkbox'}); cb.checked = !!PORT.sel[n]; cb.addEventListener('change', () => PORT.sel[n] = cb.checked);
-    const w = h('input', {type: 'number', value: PORT.w[n] || 1, min: 0.1, step: 0.5, style: 'width:62px'}); w.addEventListener('change', () => PORT.w[n] = parseFloat(w.value) || 1);
-    b.append(h('div', {style: 'flex:1 1 100%;display:flex;gap:8px;align-items:center'}, cb, h('span', {style: 'flex:1'}, it.name), h('span', {class: 'note', style: 'margin:0'}, 'ওজন ×'), w));
+let PORT={sel:Object.create(null),w:Object.create(null),from:'',to:'',open:false,res:null,snapshot:null,compare:null,pending:false,message:'',sellOn:false};
+const portfolioWeight=id=>Object.prototype.hasOwnProperty.call(PORT.w,id)?PORT.w[id]:1;
+const portfolioDay=d=>typeof d==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(d)&&
+  Number.isFinite(Date.parse(d+'T00:00:00Z'))&&new Date(d+'T00:00:00Z').toISOString().slice(0,10)===d;
+function portfolioDraft(items){
+  const selected=items.filter(x=>PORT.sel[x.id]).map(x=>({id:x.id,name:x.name,type:'buy',weight:portfolioWeight(x.id),updated:x.updated??null}));
+  if(selected.length<2)return {error:'Select at least two saved strategies.'};
+  if(selected.some(x=>typeof x.id!=='string'||!x.id.trim()||typeof x.name!=='string'||!x.name.trim()||!Number.isFinite(x.weight)||x.weight<.1)||
+     new Set(selected.map(x=>x.id)).size!==selected.length)return {error:'Enter valid weights of at least 0.1 for every selected strategy.'};
+  if((PORT.from&&!portfolioDay(PORT.from))||(PORT.to&&!portfolioDay(PORT.to))||(PORT.from&&PORT.to&&PORT.from>PORT.to))
+    return {error:'Select a valid date range.'};
+  const identity=selected.map(x=>[x.id,x.name,x.weight,x.updated]).sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0);
+  return {selected,from:PORT.from,to:PORT.to,fingerprint:JSON.stringify([identity,PORT.from,PORT.to])};
+}
+function portfolioResultMatches(r,snapshot){
+  const n=snapshot.selected.length,days=r?.days,C=r?.combined;
+  if(!Array.isArray(days)||days.length<5||days.some((d,i)=>!portfolioDay(d)||(i>0&&d<=days[i-1])||
+     (snapshot.from&&d<snapshot.from)||(snapshot.to&&d>snapshot.to)))return false;
+  if(!Array.isArray(r.names)||r.names.length!==n||!Array.isArray(r.rows)||r.rows.length!==n||
+     !r.rows.every((row,i)=>row&&r.names[i]===snapshot.selected[i].name&&row.name===snapshot.selected[i].name&&
+       row.w===snapshot.selected[i].weight&&Number.isSafeInteger(row.n)&&row.n>=0&&Number.isFinite(row.net)&&Number.isFinite(row.dd)&&row.dd<=0))return false;
+  const line=x=>Array.isArray(x)&&x.length===days.length&&x.every(Number.isFinite);
+  if(!line(r.equity)||!Array.isArray(r.series)||r.series.length!==n||!r.series.every(line)||
+     !Array.isArray(r.corr)||r.corr.length!==n||!r.corr.every(row=>Array.isArray(row)&&row.length===n))return false;
+  const count=r.rows.reduce((a,x)=>a+x.n,0),net=r.rows.reduce((a,x)=>a+x.net,0);
+  if(!C||!Number.isSafeInteger(C.n)||C.n!==count||!Number.isFinite(C.net)||!Number.isFinite(net)||
+     Math.abs(C.net-net)>.0051||!Number.isFinite(C.dd)||C.dd>0)return false;
+  // Engine returns rounded cumulative series: compare at its actual paise
+  // precision, never substitute a different equity series for the receipt.
+  if(r.rows.some((row,i)=>Math.abs(r.series[i].at(-1)-row.net)>.0051)||
+     Math.abs(r.equity.at(-1)-C.net)>.0051)return false;
+  return r.equity.every((value,j)=>Math.abs(value-r.series.reduce((sum,series)=>sum+series[j],0))<=.0051*(n+1));
+}
+function portfolioVariation(series){
+  // The existing response rounds cumulative equity to paise and may encode
+  // undefined correlation as zero. Withhold when no variation is observable
+  // at that precision rather than treating a placeholder as diversification.
+  if(!Array.isArray(series)||series.length<2)return false;
+  let prev=0,first=null,changed=false;
+  for(const v of series){
+    const cents=Math.round(v*100);if(!Number.isSafeInteger(cents))return false;
+    const delta=cents-prev;if(!Number.isSafeInteger(delta))return false;
+    if(first===null)first=delta;else if(delta!==first)changed=true;
+    prev=cents;
+  }
+  return changed;
+}
+function portfolioWorkspaceKey(meta){
+  const i=meta?.info||{};return JSON.stringify([i.inst??null,i.name??null,i.base??null,i.spot_from??null,i.spot_to??null]);
+}
+// Saved-strategy comparison is read-only: it uses existing Library summaries,
+// not a fresh backtest, and cannot attest to exact data, cost or revision parity.
+function savedComparisonDraft(items){
+  const selected=items.filter(x=>PORT.sel[x.id]);
+  if(selected.length<2)return {error:'Select at least two saved strategies to compare.'};
+  if(selected.some(x=>typeof x.id!=='string'||!x.id.trim()||typeof x.name!=='string'||!x.name.trim())||
+     new Set(selected.map(x=>x.id)).size!==selected.length)return {error:'Selected strategy identities unavailable.'};
+  const safeNumber=v=>Number.isFinite(v)?v:null;
+  const rows=selected.map(x=>{
+    const summary=x.summary&&typeof x.summary==='object'&&!Array.isArray(x.summary)?{
+      n:Number.isSafeInteger(x.summary.n)&&x.summary.n>=0?x.summary.n:null,
+      net:safeNumber(x.summary.net),pf:safeNumber(x.summary.pf),win:safeNumber(x.summary.win),dd:safeNumber(x.summary.dd),
+      from:typeof x.summary.from==='string'?x.summary.from:null,to:typeof x.summary.to==='string'?x.summary.to:null
+    }:null;
+    return {id:x.id,name:x.name,folder:typeof x.folder==='string'?x.folder:null,updated:typeof x.updated==='string'?x.updated:null,
+      summary:summary&&Object.values(summary).some(v=>v!==null)?summary:null};
   });
-  const fa = h('input', {type: 'date'}), fb = h('input', {type: 'date'});
-  b.append(F('শুরু (ঐচ্ছিক)', fa), F('শেষ (ঐচ্ছিক)', fb), h('button', {class: 'btn p', on: {click: async () => {
-    const items = vitems.filter(it => PORT.sel[it.id]).map(it => ({id: it.id, name: it.name, type: 'buy', weight: PORT.w[it.id] || 1}));
-    if (items.length < 2) { alert('কমপক্ষে ২টি বাছুন'); return; }
-    const r = await runJob({kind: 'portfolio', settings: {items, from: fa.value, to: fb.value}}, 'পোর্টফোলিও'); if (r) { PORT.res = r; renderPresets(); }
-  }}}, '▶ পোর্টফোলিও চালান'));
-  box.append(b); root.append(box);
-  const R = PORT.res; if (!R) return;
-  const C = R.combined;
-  root.append(h('h3', {}, 'যৌথ ফল'));
-  root.append(h('div', {class: 'kpis'}, kpiBox('যৌথ নেট', inr(C.net), cls(C.net)), kpiBox('যৌথ Max DD', inr(C.dd), 'neg'), kpiBox('Sharpe', f2(C.sharpe)), kpiBox('Calmar', f2(C.calmar)),
-    kpiBox('DD সাশ্রয় (একা-একা যোগফলের তুলনায়)', C.dd_benefit_pct.toFixed(0) + '%'), kpiBox('ট্রেড / PF', C.n + ' / ' + f2(C.pf))));
-  root.append(tbl(['স্ট্র্যাটেজি', 'ওজন', 'ট্রেড', 'নেট ₹', 'Max DD', 'Sharpe', 'Calmar'], R.rows.map(x => [x.name, x.w, x.n, pn(x.net), inr(x.dd), f2(x.sharpe), f2(x.calmar)])));
+  const fingerprint=JSON.stringify(rows.slice().sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0));
+  return {rows,fingerprint};
+}
+function comparisonAvailable(snap){
+  const items=META?.vault?.items;
+  return META===snap.scope&&Array.isArray(items)&&snap.rows.every(r=>items.some(x=>x.id===r.id));
+}
+function comparisonPeriod(summary){
+  return portfolioDay(summary?.from)&&portfolioDay(summary?.to)&&summary.from<=summary.to?summary.from+' → '+summary.to:null;
+}
+function comparisonMoney(v){
+  return Number.isFinite(v)?(v<0?'−':'')+'₹'+Math.abs(v).toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2}):'Unavailable';
+}
+function renderSavedStrategyComparison(root,snap){
+  const rows=snap.rows,status=h('div',{class:'note',role:'status'}),periods=rows.map(r=>comparisonPeriod(r.summary));
+  const available=rows.filter(r=>r.summary).length,knownPeriods=periods.filter(Boolean);
+  const coverage=knownPeriods.length!==rows.length?'At least one reported range unavailable.':
+    new Set(knownPeriods).size>1?'Different reported backtest periods; totals are not normalized or directly comparable.':
+    'Same reported dates; exact dataset, costs and saved revision parity are not verified.';
+  const section=h('section',{id:'gbSavedStrategyComparison',class:'card gb-saved-compare','aria-label':'Saved strategy summaries'},
+    h('div',{class:'body'},h('h3',{},'Saved strategy summaries'),status,
+      h('div',{class:'note'},available+' of '+rows.length+' saved summaries available. No strategy was re-run. Values are shown as saved; missing fields are unavailable. '+coverage)));
+  const metrics=[
+    ['Strategy ID',r=>r.id],['Folder',r=>r.folder||'Unavailable'],['Library updated',r=>r.updated||'Unavailable'],
+    ['Reported backtest range',r=>comparisonPeriod(r.summary)||'Range unavailable'],
+    ['Trades',r=>r.summary?.n??'Unavailable'],['Net P&L',r=>comparisonMoney(r.summary?.net)],
+    ['Stored drawdown',r=>comparisonMoney(r.summary?.dd)],
+    ['Win rate',r=>r.summary?.n>0&&Number.isFinite(r.summary.win)&&r.summary.win>=0&&r.summary.win<=100?r.summary.win.toFixed(1)+'%':'Unavailable'],
+    ['Profit factor',r=>r.summary?.n>0&&Number.isFinite(r.summary.pf)&&r.summary.pf>=0&&r.summary.pf<99&&
+      !(r.summary.win===0&&r.summary.net===0)?r.summary.pf.toFixed(2):'Unavailable']
+  ];
+  section.append(h('div',{class:'scroll'},h('table',{'aria-label':'Saved comparison metrics'},
+    h('thead',{},h('tr',{},h('th',{scope:'col'},'Metric'),rows.map(r=>h('th',{scope:'col'},r.name)))),
+    h('tbody',{},metrics.map(([label,value])=>h('tr',{},h('th',{scope:'row'},label),rows.map(r=>h('td',{},String(value(r))))))))));
+  section.append(h('div',{class:'note'},'Legacy saved summaries do not distinguish capped/unbounded profit factor or prove the complete result, chart, execution or data coverage. No winner or trading recommendation is inferred.'));
+  root.append(section);return {section,status};
+}
+function refreshSavedStrategyComparison(view,snap){
+  if(!view||!snap)return;
+  if(!comparisonAvailable(snap)){
+    view.section.hidden=true;PORT.compare=null;return;
+  }
+  const current=savedComparisonDraft(META.vault.items);
+  view.status.textContent=!current.error&&current.fingerprint===snap.fingerprint?
+    'Comparison matches current selected saved summaries.':'Previous comparison · selection or recorded Library summary changed. Compare again to refresh.';
+}
+function renderPortfolio(root){
+  const scope=META,vault=scope.vault,vitems=Array.isArray(vault?.items)?vault.items:[];
+  const box=h('details',{class:'card',open:PORT.open}),b=h('div',{class:'body'}),status=h('div',{class:'note',role:'status'});
+  let context=null,compareView=null;
+  const refresh=()=>{
+    status.textContent=PORT.message;
+    refreshSavedStrategyComparison(compareView,PORT.compare);
+    if(!context||!PORT.snapshot)return;
+    const current=portfolioDraft(Array.isArray(META?.vault?.items)?META.vault.items:[]),snap=PORT.snapshot;
+    const matches=META===snap.scope&&META.info===snap.info&&portfolioWorkspaceKey(META)===snap.workspaceKey&&!current.error&&current.fingerprint===snap.fingerprint;
+    context.replaceChildren(
+      h('b',{},matches?'Completed portfolio result matches current selection.':'Previous portfolio result · current workspace, date range, weights or Library selection changed.'),
+      h('div',{},'Submitted workspace: '+snap.instrument+' · '+(snap.from||'Strategy start dates')+' → '+(snap.to||'Strategy end dates')),
+      h('div',{},'Submitted strategies: '+snap.selected.map(x=>x.name+' × '+x.weight).join(' · ')),
+      h('div',{},'Observed trade dates: '+PORT.res.days[0]+' → '+PORT.res.days.at(-1)+' · '+PORT.res.days.length+' distinct dates (not complete session coverage).'),
+      h('div',{class:'note'},'Result names, weights and observed dates checked. Exact saved revision identity is not independently verified by this legacy result endpoint.'));
+  };
+  box.addEventListener('toggle',()=>{PORT.open=box.open;});
+  box.append(h('summary',{style:'padding:11px 12px;font-weight:600;display:block'},'Portfolio Backtest & comparison'));
+  if(vitems.length<2)b.append(h('div',{class:'note'},'Save at least two strategies to run a portfolio backtest.'));
+  for(const it of vitems){
+    const id=it.id,cb=h('input',{type:'checkbox','aria-label':'Select '+it.name+' for portfolio'});
+    cb.checked=!!PORT.sel[id];cb.addEventListener('change',()=>{PORT.sel[id]=cb.checked;refresh();});
+    const weight=portfolioWeight(id),w=h('input',{type:'number',value:weight??'',min:.1,step:.5,style:'width:82px','aria-label':'Portfolio weight '+it.name});
+    const weightSync=()=>{
+      const value=w.valueAsNumber;
+      PORT.w[id]=w.value.trim()&&Number.isFinite(value)&&value>=.1&&!w.validity?.badInput?value:null;
+      w.setAttribute('aria-invalid',String(PORT.w[id]===null));refresh();
+    };
+    if(weight===null)w.setAttribute('aria-invalid','true');
+    w.addEventListener('input',weightSync);w.addEventListener('change',weightSync);
+    b.append(h('div',{class:'gb-portfolio-strategy-choice'},cb,h('span',{},it.name),h('span',{class:'note'},'Weight ×'),w));
+  }
+  const fa=h('input',{type:'date',value:PORT.from,'aria-label':'Portfolio from date'}),fb=h('input',{type:'date',value:PORT.to,'aria-label':'Portfolio to date'});
+  const dateSync=()=>{PORT.from=fa.value;PORT.to=fb.value;refresh();};
+  for(const field of [fa,fb]){field.addEventListener('input',dateSync);field.addEventListener('change',dateSync);}
+  const run=h('button',{class:'btn p',type:'button','aria-label':'Run portfolio backtest',disabled:PORT.pending,on:{click:async()=>{
+    if(PORT.pending)return;
+    if(META!==scope||META.vault!==vault){PORT.message='Library or workspace changed. Reopen Portfolio Backtest before running.';refresh();return;}
+    if(fa.validity?.badInput||fb.validity?.badInput){PORT.message='Finish the invalid date input before running.';refresh();return;}
+    dateSync();const draft=portfolioDraft(vitems);
+    if(draft.error){PORT.message=draft.error;refresh();return;}
+    const snapshot={...draft,scope,info:scope.info,workspaceKey:portfolioWorkspaceKey(scope),instrument:scope.info?.name||scope.info?.inst||'Loaded workspace'};
+    const payload={kind:'portfolio',settings:{items:draft.selected.map(({id,name,type,weight})=>({id,name,type,weight})),from:draft.from,to:draft.to}};
+    PORT.pending=true;run.disabled=true;PORT.message='Running submitted portfolio…';refresh();
+    try{
+      const r=await runJob(payload,'Portfolio backtest');
+      if(r&&portfolioResultMatches(r,snapshot)){PORT.res=r;PORT.snapshot=snapshot;PORT.message='Portfolio result completed.';}
+      else PORT.message=r?'Portfolio response not matched to submitted selection; previous result retained.':'Portfolio run unavailable or failed; previous result retained.';
+    }catch(_){PORT.message='Portfolio run failed; previous result retained.';}
+    finally{PORT.pending=false;run.disabled=false;if(CUR_TAB==='pre')renderPresets();else refresh();}
+  }}},'Run portfolio');
+  const compare=h('button',{class:'btn s',type:'button','aria-label':'Compare saved strategies',on:{click:()=>{
+    if(META!==scope||META.vault!==vault){PORT.message='Library changed. Reopen the selection before comparing.';refresh();return;}
+    const draft=savedComparisonDraft(vitems);
+    if(draft.error){PORT.message=draft.error;refresh();return;}
+    PORT.compare={...draft,scope};PORT.message='Saved-summary comparison ready. No backtest was re-run.';
+    if(CUR_TAB==='pre')renderPresets();else refresh();
+  }}},'Compare saved strategies');
+  b.append(F('From (optional)',fa),F('To (optional)',fb),compare,run,status);box.append(b);root.append(box);
+  if(PORT.compare){
+    if(comparisonAvailable(PORT.compare))compareView=renderSavedStrategyComparison(root,PORT.compare);
+    else{PORT.compare=null;root.append(h('div',{class:'note'},'Earlier comparison is no longer available in this Library scope. Select strategies again.'));}
+  }
+  const R=PORT.res;
+  if(!R){refresh();return;}
+  if(!PORT.snapshot){root.append(h('div',{class:'warn'},'Previous portfolio result lacks submitted context. Run again.'));refresh();return;}
+  const C=R.combined,metric=v=>Number.isFinite(v)?f2(v):'Unavailable';
+  context=h('section',{id:'gbPortfolioResultContext',class:'gb-portfolio-result-context','aria-label':'Submitted portfolio scope'});root.append(context);refresh();
+  root.append(h('h3',{},'Combined portfolio result'));
+  root.append(h('div',{class:'kpis'},kpiBox('Combined net',inr(C.net),cls(C.net)),kpiBox('Daily P&L Max DD',inr(C.dd),'neg'),
+    kpiBox('Sharpe',portfolioVariation(R.equity)?metric(C.sharpe):'Unavailable'),
+    kpiBox('Calmar',C.dd<0?metric(C.calmar):'Unavailable'),
+    kpiBox('DD saving vs standalone',C.sum_dd<0&&Number.isFinite(C.dd_benefit_pct)?C.dd_benefit_pct.toFixed(0)+'%':'Unavailable'),
+    kpiBox('Trades / PF',C.n+' / '+(Number.isFinite(C.pf)&&C.pf>=0&&C.pf<99&&C.n>0&&!(C.win===0&&C.net===0)?f2(C.pf):'Unavailable'))));
+  root.append(h('div',{class:'note'},'Unavailable ratios lack an observable or distinguishable basis in this legacy response. PF display caps are not treated as measured ratios.'));
+  const heads=['Strategy','Weight','Trades','Net P&L','Daily P&L DD','Sharpe','Calmar'];
+  root.append(h('div',{class:'scroll'},h('table',{},h('thead',{},h('tr',{},heads.map(x=>h('th',{},x)))),
+    h('tbody',{},R.rows.map((r,i)=>h('tr',{},h('td',{},r.name),h('td',{},r.w),h('td',{},r.n),
+      h('td',{class:cls(r.net)},inr(r.net)),h('td',{},inr(r.dd)),
+      h('td',{},portfolioVariation(R.series[i])?metric(r.sharpe):'Unavailable'),h('td',{},r.dd<0?metric(r.calmar):'Unavailable')))))));
   root.append(h('h3', {}, 'যৌথ ইকুইটি বনাম প্রতিটি স্ট্র্যাটেজি'));
   const cv = h('canvas', {style: 'width:100%;height:210px;background:#10151d;border-radius:10px'}); root.append(cv);
   setTimeout(() => {
@@ -20257,15 +21692,43 @@ function renderPortfolio(root) {
     R.series.forEach((a, k) => { g.strokeStyle = cols[k % 6]; g.globalAlpha = .75; g.lineWidth = 1.2; g.beginPath(); a.forEach((v, i) => i ? g.lineTo(X(i), Y(v)) : g.moveTo(X(i), Y(v))); g.stroke(); });
     g.globalAlpha = 1; g.strokeStyle = '#26c281'; g.lineWidth = 2.4; g.beginPath(); R.equity.forEach((v, i) => i ? g.lineTo(X(i), Y(v)) : g.moveTo(X(i), Y(v))); g.stroke();
   }, 0);
-  root.append(h('div', {class: 'note', html: 'মোটা সবুজ = যৌথ; বাকিগুলো একেকটি স্ট্র্যাটেজি। ' + R.names.map((nm, k) => '<span style="color:' + ['#f1c40f', '#c678dd', '#56b6c2', '#e5894f', '#98c379', '#e06c9f'][k % 6] + '">■</span> ' + nm.replace(/</g, '&lt;')).join('  ')}));
-  root.append(h('h3', {}, '🔗 কোরিলেশন ম্যাট্রিক্স (দৈনিক P&L)'));
-  root.append(h('div', {class: 'scroll', html: '<table><tr><th></th>' + R.names.map((_, i) => '<th>S' + (i + 1) + '</th>').join('') + '</tr>' + R.corr.map((row, i) => '<tr><th style="text-align:left">S' + (i + 1) + ' ' + R.names[i].slice(0, 16).replace(/</g, '&lt;') + '</th>' + row.map((v, j) => '<td style="text-align:center;background:' + (i === j ? 'rgba(125,136,155,.25)' : v >= 0 ? 'rgba(255,93,93,' + (Math.abs(v) * .7).toFixed(2) + ')' : 'rgba(38,194,129,' + (Math.abs(v) * .7).toFixed(2) + ')') + '">' + v.toFixed(2) + '</td>').join('') + '</tr>').join('') + '</table>'}));
-  root.append(h('div', {class: 'note'}, 'সবুজ/শূন্যের কাছাকাছি = কম কোরিলেশন (ভালো, একে অপরের ড্রডাউন ঢাকে); লাল = একসাথে হারে। ' + R.note));
+  const cols=['#f1c40f','#c678dd','#56b6c2','#e5894f','#98c379','#e06c9f'];
+  root.append(h('div',{class:'note'},'Green = combined. ',R.names.map((name,i)=>h('span',{style:'color:'+cols[i%cols.length]},'■ '+name+' '))));
+  root.append(h('h3',{},'Daily P&L correlation matrix'));
+  const variation=R.series.map(portfolioVariation);
+  root.append(h('div',{class:'scroll'},h('table',{'aria-label':'Daily P&L correlation matrix'},
+    h('thead',{},h('tr',{},h('th',{},'Strategy'),R.names.map((_,i)=>h('th',{},'S'+(i+1))))),
+    h('tbody',{},R.corr.map((row,i)=>h('tr',{},h('th',{},'S'+(i+1)+' '+R.names[i]),row.map((v,j)=>{
+      if(!variation[i]||!variation[j]||!Number.isFinite(v)||Math.abs(v)>1||R.corr[j][i]!==v)return h('td',{},'Unavailable');
+      const bg=i===j?'rgba(125,136,155,.25)':v>=0?'rgba(255,93,93,'+(Math.abs(v)*.7).toFixed(2)+')':'rgba(38,194,129,'+(Math.abs(v)*.7).toFixed(2)+')';
+      return h('td',{style:'text-align:center;background:'+bg},v.toFixed(2));
+    })))))));
+  root.append(h('div',{class:'note'},'Pearson correlation of modeled daily P&L. Unavailable if variation cannot be observed at returned price precision; zero is not substituted. Correlation is not a guarantee of risk reduction. '+(typeof R.note==='string'?R.note:'')));
+
 }
 function kpiBox(l, v, c) { return h('div', {class: 'kpi ' + (c === 'neg' ? 'bad' : c === 'pos' ? 'good' : '')}, h('small', {}, l), h('b', {class: c || ''}, v)); }
+// Only the presentation preference is retained locally, not strategy or results.
+let libraryLayout='grid';
+try { if(localStorage.getItem('gb_library_layout')==='list')libraryLayout='list'; } catch (_) {}
+// Selection is scoped to visible active Library cards, never hidden search
+// results or trash. The existing single-strategy move endpoint is reused.
+const librarySelection={scope:null,folder:null,mode:false,ids:new Set(),destination:'',busy:false,refreshRequired:false,message:''};
+function libraryListReceipt(r){
+  return !!r&&!r.error&&Array.isArray(r.folders)&&r.folders.every(f=>typeof f==='string')&&Array.isArray(r.items)&&
+    r.items.every(x=>x&&typeof x.id==='string'&&typeof x.name==='string'&&typeof x.folder==='string')&&
+    new Set(r.items.map(x=>x.id)).size===r.items.length&&Number.isSafeInteger(r.trash)&&r.trash>=0;
+}
+function lockLibraryMoveControls(root){if(librarySelection.busy)for(const control of root.querySelectorAll('button,input,select,textarea'))control.disabled=true;}
 function renderPresets() {
-  const root = $('#t-pre'); root.innerHTML = '';
+  const root = $('#t-pre'), previousFolderScroll=root.querySelector('.gb-library-folders')?.scrollLeft||0; root.innerHTML = '';
   const V = META.vault || {folders: [], items: [], trash: 0, dir: ''};
+  if(librarySelection.scope!==META){
+    librarySelection.scope=META;librarySelection.folder=VLT.folder;librarySelection.mode=false;librarySelection.ids.clear();
+    librarySelection.destination='';librarySelection.refreshRequired=false;librarySelection.message='';
+  }else if(librarySelection.folder!==VLT.folder){
+    librarySelection.folder=VLT.folder;librarySelection.ids.clear();librarySelection.destination='';
+  }
+  if(VLT.folder==='__trash'){librarySelection.mode=false;librarySelection.ids.clear();}
   const act = V.items.find(x => x.id === VLT.active);
   if (VLT.active && !act) setActive(null);
   /* --- Smart Save --- */
@@ -20281,46 +21744,328 @@ function renderPresets() {
   /* --- পোর্টফোলিও --- */
   renderPortfolio(root);
   /* --- ফোল্ডার চিপ বার --- */
-  const chips = h('div', {style: 'display:flex;gap:6px;overflow-x:auto;padding:4px 2px 8px;-webkit-overflow-scrolling:touch'});
+  const chips = h('div', {class:'gb-library-folders','aria-label':'Strategy folders'});
   const chip = (label, key, extra) => h('button', {class: 'btn s' + (VLT.folder === key ? ' p' : ''), style: 'white-space:nowrap;flex:0 0 auto;padding:5px 11px', on: {click: async () => { VLT.folder = key; if (key === '__trash') { const r = await api('/api/vault/trash_list', {}); VLT.trashItems = r.items || []; } renderPresets(); }}}, label);
   chips.append(chip('সব (' + V.items.length + ')', 'all'));
   V.folders.forEach(f => chips.append(chip(f + ' (' + V.items.filter(x => x.folder === f).length + ')', f)));
   chips.append(h('button', {class: 'btn s', style: 'white-space:nowrap;flex:0 0 auto;padding:5px 11px', on: {click: async () => { const n = prompt('নতুন ফোল্ডারের নাম'); if (!n) return; const r = await api('/api/vault/folder_create', {name: n}); if (r.error) { alert(r.error); return; } META.vault = r; renderPresets(); }}}, '＋ ফোল্ডার'));
   chips.append(chip('🗑 ট্র্যাশ (' + V.trash + ')', '__trash'));
-  root.append(chips);
+  root.append(chips); chips.scrollLeft=previousFolderScroll;
   if (VLT.folder !== 'all' && VLT.folder !== '__trash' && VLT.folder !== 'সাধারণ') {
     root.append(h('div', {style: 'display:flex;gap:6px;margin-bottom:6px'},
       h('button', {class: 'btn s', on: {click: async () => { const n = prompt('ফোল্ডারের নতুন নাম', VLT.folder); if (!n || n === VLT.folder) return; const r = await api('/api/vault/folder_rename', {old: VLT.folder, new: n}); if (r.error) { alert(r.error); return; } VLT.folder = n; META.vault = r; renderPresets(); }}}, '✎ নাম বদলান'),
       h('button', {class: 'btn d s', on: {click: async () => { if (!confirm('"' + VLT.folder + '" ফোল্ডার মুছবেন? ভেতরের স্ট্র্যাটেজি মুছবে না — "সাধারণ"-এ সরে যাবে।')) return; const r = await api('/api/vault/folder_delete', {name: VLT.folder}); if (r.error) { alert(r.error); return; } VLT.folder = 'all'; META.vault = r; renderPresets(); }}}, '✕ ফোল্ডার মুছুন')));
   }
   /* --- সার্চ + সর্ট --- */
-  const q = h('input', {type: 'text', placeholder: '🔍 খুঁজুন…', value: VLT.q}); const so = h('select', {}, h('option', {value: 'upd'}, 'সাম্প্রতিক আপডেট'), h('option', {value: 'net'}, 'সর্বোচ্চ নেট'), h('option', {value: 'pf'}, 'সর্বোচ্চ PF')); so.value = VLT.sort;
-  q.addEventListener('input', () => { VLT.q = q.value; drawList(); }); so.addEventListener('change', () => { VLT.sort = so.value; drawList(); });
-  root.append(h('div', {style: 'display:flex;gap:8px;margin-bottom:8px'}, q, so));
-  const box = h('div'); root.append(box);
+  const q=h('input',{type:'search',placeholder:'Search strategies',value:VLT.q,'aria-label':'Search strategies'});
+  const so=h('select',{'aria-label':'Sort strategies'},h('option',{value:'upd'},'Recently updated'),h('option',{value:'net'},'Highest net P&L'),h('option',{value:'pf'},'Highest PF'));so.value=VLT.sort;
+  q.addEventListener('input',()=>{VLT.q=q.value;drawList();});so.addEventListener('change',()=>{VLT.sort=so.value;drawList();});
+  const grid=h('button',{class:'btn s',type:'button','aria-label':'Grid view',on:{click:()=>setLayout('grid')}},'Grid');
+  const list=h('button',{class:'btn s',type:'button','aria-label':'List view',on:{click:()=>setLayout('list')}},'List');
+  const mode=h('div',{class:'gb-library-view-mode',role:'group','aria-label':'Strategy layout'},list,grid);
+  const selectMode=h('button',{class:'btn s',type:'button','aria-label':'Select strategies','aria-pressed':String(librarySelection.mode),disabled:VLT.folder==='__trash',on:{click:()=>{
+    if(librarySelection.busy||VLT.folder==='__trash')return;
+    librarySelection.mode=!librarySelection.mode;librarySelection.ids.clear();librarySelection.destination='';drawList();
+  }}},'Select');
+  root.append(h('div',{class:'gb-library-toolbar'},q,so,mode,selectMode));
+  let visibleItems=[];
+  const selectionStatus=h('div',{id:'gbLibrarySelectionStatus',class:'note',role:'status'});
+  const selectionActions=h('div',{class:'gb-library-selection-actions'});
+  const previewHost=h('div',{class:'gb-library-preview-host'});
+  root.append(selectionActions,selectionStatus,previewHost);
+  const box=h('div',{class:'gb-library-cards'});root.append(box);
+  function updateSelectionActions(){
+    selectMode.textContent=librarySelection.mode?'Exit selection':'Select';selectMode.setAttribute('aria-pressed',String(librarySelection.mode));
+    const ids=new Set(visibleItems.map(x=>x.id));let hidden=0;
+    for(const id of [...librarySelection.ids])if(!ids.has(id)){librarySelection.ids.delete(id);hidden++;}
+    selectionActions.replaceChildren();
+    selectionStatus.textContent=(librarySelection.mode?librarySelection.ids.size+' selected (visible active strategies only). ':'')+
+      (hidden?hidden+' hidden or unavailable selection(s) cleared. ':'')+librarySelection.message;
+    const refresh=h('button',{class:'btn s',type:'button','aria-label':'Refresh Library after move',disabled:librarySelection.busy,on:{click:refreshMoveLibrary}},'Refresh Library');
+    if(librarySelection.refreshRequired)selectionActions.append(refresh);
+    if(!librarySelection.mode||VLT.folder==='__trash'){lockLibraryMoveControls(root);return;}
+    if(!V.folders.includes(librarySelection.destination))librarySelection.destination='';
+    const dest=h('select',{'aria-label':'Move destination folder',on:{change:e=>{
+      librarySelection.destination=V.folders.includes(e.target.value)?e.target.value:'';
+      updateSelectionActions();
+    }}},h('option',{value:''},'Choose destination folder'),V.folders.map(f=>h('option',{value:f},f)));
+    dest.value=librarySelection.destination;
+    const chooseAll=h('button',{class:'btn s',type:'button','aria-label':'Select all visible strategies',on:{click:()=>{
+      if(librarySelection.busy)return;
+      librarySelection.ids=new Set(visibleItems.map(x=>x.id));drawList();
+    }}},'Select all visible');
+    const clear=h('button',{class:'btn s',type:'button','aria-label':'Clear strategy selection',on:{click:()=>{
+      if(librarySelection.busy)return;librarySelection.ids.clear();drawList();
+    }}},'Clear');
+    const move=h('button',{class:'btn p',type:'button','aria-label':'Move selected strategies',
+      disabled:librarySelection.busy||librarySelection.refreshRequired||!librarySelection.ids.size||!dest.value,on:{click:moveSelected}},'Move selected');
+    selectionActions.append(chooseAll,clear,dest,move);
+    lockLibraryMoveControls(root);
+  }
+  async function refreshMoveLibrary(){
+    if(librarySelection.busy)return;
+    const scope=META,listRef=META.vault;librarySelection.busy=true;librarySelection.message='Refreshing Library…';updateSelectionActions();
+    try{
+      const r=await api('/api/vault/list',{});
+      if(META!==scope||META.vault!==listRef||!libraryListReceipt(r))throw new Error('Readback not confirmed');
+      META.vault=r;librarySelection.refreshRequired=false;librarySelection.message='Library refreshed. Review the visible selection before moving again.';
+    }catch(_){if(META===scope){librarySelection.refreshRequired=true;librarySelection.message='Library refresh not confirmed. Move remains blocked.';}}
+    finally{librarySelection.busy=false;if(CUR_TAB==='pre')renderPresets();}
+  }
+  async function moveSelected(){
+    if(librarySelection.busy||librarySelection.refreshRequired||!librarySelection.mode||VLT.folder==='__trash')return;
+    const scope=META,destination=librarySelection.destination;
+    if(META.vault!==V||!libraryListReceipt(V)||!V.folders.includes(destination)){librarySelection.message='Choose a current destination folder.';updateSelectionActions();return;}
+    const selected=visibleItems.filter(x=>librarySelection.ids.has(x.id)).map(x=>({id:x.id,name:x.name,folder:x.folder}));
+    if(!selected.length){librarySelection.message='Select visible strategies first.';updateSelectionActions();return;}
+    const already=selected.filter(x=>x.folder===destination).length,targets=selected.filter(x=>x.folder!==destination);
+    if(!targets.length){librarySelection.message='All '+already+' selected strategies are already in '+destination+'. No move requested.';updateSelectionActions();return;}
+    const preview=targets.slice(0,20).map(x=>x.name).join(', ')+(targets.length>20?' and '+(targets.length-20)+' more visible selections':'');
+    if(!confirm('Move '+targets.length+' selected strategies ('+preview+') to folder '+destination+'? '+already+' already there. No deletion or settings change.'))return;
+    librarySelection.busy=true;librarySelection.message='Moving selected strategies…';updateSelectionActions();
+    let listRef=V,confirmed=0,attempted=0,unconfirmed='',stopped=false;
+    try{
+      for(const item of targets){
+        if(META!==scope||META.vault!==listRef||!listRef.folders.includes(destination)){stopped=true;break;}
+        const current=listRef.items.filter(x=>x.id===item.id);
+        if(current.length!==1||current[0].name!==item.name||current[0].folder!==item.folder){stopped=true;break;}
+        attempted++;
+        try{
+          const r=await api('/api/vault/move',{id:item.id,folder:destination});
+          const moved=libraryListReceipt(r)?r.items.filter(x=>x.id===item.id):[];
+          if(META!==scope||META.vault!==listRef||moved.length!==1||moved[0].name!==item.name||moved[0].folder!==destination)
+            throw new Error('Move receipt unavailable');
+          META.vault=r;listRef=r;confirmed++;librarySelection.ids.delete(item.id);
+          librarySelection.message=confirmed+' confirmed moved to '+destination+'. Processing selected strategies…';
+          selectionStatus.textContent=librarySelection.message;
+        }catch(_){unconfirmed=item.name;stopped=true;break;}
+      }
+    }catch(_){stopped=true;}finally{
+      librarySelection.busy=false;
+      if(META===scope){
+        librarySelection.refreshRequired=stopped;
+        librarySelection.message=confirmed+' confirmed moved to '+destination+'. '+already+' already there. '+
+          (unconfirmed?'Move of '+unconfirmed+' unconfirmed. ':'')+(stopped?(targets.length-attempted)+' not attempted. Refresh Library before another move.':'Move complete.');
+      }
+      if(CUR_TAB==='pre')renderPresets();
+    }
+  }
+  // Build a standalone local print snapshot from the selected saved receipt.
+  // Browser print owns the destination; we cannot claim a PDF was saved.
+  function printSavedStrategy(identity,rows,json){
+    const popup=window.open('about:blank','_blank');
+    if(!popup)return false;
+    try{
+      popup.opener=null;
+      const doc=popup.document;
+      const el=(tag,text)=>{const n=doc.createElement(tag);if(text!=null)n.textContent=String(text);return n;};
+      doc.documentElement.setAttribute('lang','en');
+      const style=el('style',`@page{size:A4;margin:15mm}
+        html{font-family:system-ui,Arial,sans-serif;color:#17251a;background:#fff;font-size:11pt}
+        body{margin:0 auto;max-width:190mm;padding:12px}
+        h1,h2{color:#13643a;break-after:avoid;overflow-wrap:anywhere}
+        h1{font-size:22pt;margin-bottom:5px} h2{font-size:15pt;margin-top:18px}
+        p{line-height:1.4;overflow-wrap:anywhere}
+        table{border-collapse:collapse;width:100%;table-layout:fixed} th,td{padding:6px;border-bottom:1px solid #d3ddd5;text-align:left;vertical-align:top;overflow-wrap:anywhere}
+        th{width:34%;color:#13643a} tr{break-inside:avoid}
+        pre{font:9pt/1.4 ui-monospace,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;break-inside:auto;color:#17251a}
+        @media print{body{padding:0;max-width:none}}`);
+      doc.head.replaceChildren(style);
+      doc.title='Green Bull · Saved strategy '+identity.id;
+      const table=el('table'),tbody=el('tbody');
+      for(const [key,value] of rows){
+        const tr=el('tr'),th=el('th',key);th.setAttribute('scope','row');
+        tr.append(th,el('td',value));tbody.append(tr);
+      }
+      table.append(tbody);
+      doc.body.replaceChildren(el('p','GREEN BULL · SAVED STRATEGY CONFIGURATION'),
+        el('h1',identity.name),el('h2','Saved record and reported summary'),table,
+        el('p','Private configuration snapshot. Reported summary is not an independently verified complete backtest result or a revision-hash attestation.'),
+        el('h2','Full saved strategy settings'),el('pre',json));
+      // No network fetches, HTML interpolation, or live controls.
+      popup.focus?.();popup.print();
+      return true;
+    }catch(e){try{popup.close();}catch(_){}throw e;}
+  }
+  async function copyEditSavedStrategy(item,button){
+    const say=message=>{librarySelection.message=message;selectionStatus.textContent=message;};
+    if(librarySelection.busy||librarySelection.mode||button.disabled||META.vault!==V||
+      VLT.folder==='__trash'||!visibleItems.includes(item))return;
+    if(typeof GB_DRAFT_RECOVERY!=='undefined'&&GB_DRAFT_RECOVERY){say('Resolve browser draft recovery before opening another editable draft.');return;}
+    const scope=META,priorDraft=S,priorJson=JSON.stringify(S),priorActive=VLT.active;
+    const origin={id:item.id,name:item.name,folder:item.folder,updated:item.updated};
+    if(typeof origin.updated!=='string'||!origin.updated){say('Saved record identity unavailable. Refresh Library first.');return;}
+    if(!confirm('Copy and edit '+origin.name+' as a new draft? This replaces the current working draft; the saved original is unchanged.'))return;
+    let raw,activeRaw;
+    try{raw=localStorage.getItem('ab_S2');activeRaw=localStorage.getItem('gb_active_id');}
+    catch(_){say('Browser draft storage unavailable; current draft unchanged.');return;}
+    button.disabled=true;
+    try{
+      const receipt=await api('/api/vault/get',{id:origin.id});
+      if(META!==scope||META.vault!==V||CUR_TAB!=='pre'||S!==priorDraft||JSON.stringify(S)!==priorJson||
+        VLT.active!==priorActive||!root.contains(button)||!visibleItems.includes(item)||librarySelection.busy||librarySelection.mode){
+        say('Copy not opened: the draft or Library changed.');return;
+      }
+      if(!receipt||receipt.error||receipt.deleted||receipt.id!==origin.id||receipt.name!==origin.name||
+        receipt.folder!==origin.folder||receipt.updated!==origin.updated||!receipt.settings||
+        typeof receipt.settings!=='object'||Array.isArray(receipt.settings)||
+        !receipt.settings.general||typeof receipt.settings.general!=='object'||Array.isArray(receipt.settings.general)||
+        !receipt.settings.ind||typeof receipt.settings.ind!=='object'||Array.isArray(receipt.settings.ind)||!Array.isArray(receipt.settings.cases)){
+        say('Copy not opened: saved strategy receipt does not match. Refresh Library.');return;
+      }
+      const copied=fixSettings(JSON.parse(JSON.stringify(receipt.settings)));
+      if(typeof gbDraftCompatible==='function'&&!gbDraftCompatible(copied,META.defaults)){
+        say('Copy not opened: saved strategy settings cannot be restored.');return;
+      }
+      const candidate=JSON.stringify(copied);
+      if(localStorage.getItem('ab_S2')!==raw||localStorage.getItem('gb_active_id')!==activeRaw){
+        say('Copy not opened: browser draft changed in another window.');return;
+      }
+      // Detach the previous saved identity before writing a different working
+      // draft; never let a copy update the source strategy via stale active ID.
+      localStorage.removeItem('gb_active_id');
+      if(localStorage.getItem('gb_active_id')!==null)throw Error('Active pointer not cleared');
+      VLT.active=null;VLT.copyOrigin=null;VLT.copyDraft=null;
+      localStorage.setItem('ab_S2',candidate);
+      if(localStorage.getItem('ab_S2')!==candidate)throw Error('Draft write not confirmed');
+      S=copied;VLT.copyOrigin=origin;VLT.copyDraft=copied;VLT.folder=origin.folder;
+      renderBuild();showTab('build');
+      $('#status').textContent='Editing a new draft from '+origin.name+'. Saved original unchanged.';
+    }catch(_){say('Copy not confirmed. Current saved strategy is unchanged; check browser draft storage before retrying.');}
+    finally{button.disabled=false;}
+  }
+  async function showSavedStrategy(item){
+    if(librarySelection.busy||META.vault!==V||VLT.folder==='__trash'||!visibleItems.includes(item))return;
+    const scope=META,identity={id:item.id,name:item.name,folder:item.folder,updated:item.updated};
+    const panel=h('section',{class:'card gb-library-preview','aria-label':'Saved strategy details'});
+    const status=h('div',{class:'note',role:'status','aria-live':'polite'},'Reading saved strategy…');
+    const content=h('div',{class:'gb-library-preview-content'});
+    const close=h('button',{class:'btn s',type:'button','aria-label':'Close saved strategy details',on:{click:()=>{
+      if(previewHost.contains(panel))previewHost.replaceChildren();
+    }}},'Close');
+    panel.append(h('div',{class:'gb-library-preview-header'},h('h3',{},'Saved strategy: '+identity.name),close),status,content);
+    previewHost.replaceChildren(panel);
+    panel.scrollIntoView?.({block:'nearest'});
+    const sameIdentity=r=>r&&r.id===identity.id&&r.name===identity.name&&r.folder===identity.folder&&
+      typeof identity.updated==='string'&&identity.updated&&r.updated===identity.updated&&!r.deleted;
+    const current=()=>META===scope&&META.vault===V&&CUR_TAB==='pre'&&root.contains(panel)&&
+      previewHost.contains(panel)&&!librarySelection.mode&&VLT.folder!=='__trash'&&visibleItems.some(x=>sameIdentity(x));
+    const fail=message=>{content.replaceChildren();status.textContent=message;};
+    try{
+      const receipt=await api('/api/vault/get',{id:identity.id});
+      if(!current()){fail('Saved strategy is no longer current. Reopen it from the Library.');return;}
+      const settings=receipt?.settings;
+      if(!sameIdentity(receipt)||receipt.error||!settings||typeof settings!=='object'||Array.isArray(settings)||
+        !settings.general||Array.isArray(settings.general)||typeof settings.general!=='object'||
+        !settings.ind||Array.isArray(settings.ind)||typeof settings.ind!=='object'||!Array.isArray(settings.cases)){
+        fail('Saved strategy receipt does not match the selected record or settings are unavailable. Refresh Library and reopen it.');return;
+      }
+      // Preserve the returned saved settings exactly, without normalizing from
+      // current Builder defaults or using the unsaved draft. Legacy receipts
+      // provide an updated timestamp, not an immutable revision hash.
+      const json=JSON.stringify(settings,null,2),sm=receipt.summary;
+      const metric=(v,fmt=String)=>typeof v==='number'&&Number.isFinite(v)?fmt(v):'Unavailable';
+      const money=v=>v.toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2})+' INR';
+      const summary=sm&&typeof sm==='object'?[
+        ['Period',typeof sm.from==='string'&&typeof sm.to==='string'?sm.from+' → '+sm.to:'Unavailable'],
+        ['Trades',metric(sm.n)],['Net P&L',metric(sm.net,money)],['Drawdown',metric(sm.dd,money)],
+        ['Win rate',sm.n>0?metric(sm.win,v=>v+'%'):'Unavailable'],
+        ['Profit factor',sm.n>0&&sm.pf>=0&&sm.pf<99&&!(sm.net===0&&sm.pf===0)?metric(sm.pf):'Unavailable']
+      ]:[['Backtest summary','Unavailable']];
+      const download=h('button',{type:'button',class:'btn p','aria-label':'Download saved strategy settings JSON',on:{click:()=>{
+        if(!current()){fail('Saved strategy is no longer current. Reopen it from the Library.');return;}
+        const safe=v=>String(v).replace(/[^A-Za-z0-9_-]+/g,'_').slice(0,80);
+        let url,link;
+        try{
+          url=URL.createObjectURL(new Blob([json],{type:'application/json'}));
+          link=h('a',{href:url,download:'gb-strategy-'+safe(identity.name)+'-'+safe(identity.id)+'.json'});
+          document.body.append(link);link.click();
+          status.textContent='Download requested. No strategy or Builder settings changed.';
+        }catch(_){status.textContent='Download failed. Saved settings are unchanged and can still be reviewed.';}
+        finally{if(link)link.remove();if(url)setTimeout(()=>URL.revokeObjectURL(url),1000);}
+      }}},'Download settings JSON');
+      const rows=[['Strategy ID',identity.id],['Folder',identity.folder],['Last updated',identity.updated],['Note',typeof receipt.note==='string'&&receipt.note?receipt.note:'—'],...summary];
+      const print=h('button',{type:'button',class:'btn s','aria-label':'Print or save saved strategy as PDF',on:{click:()=>{
+        if(!current()){fail('Saved strategy is no longer current. Reopen it from the Library.');return;}
+        try{
+          status.textContent=printSavedStrategy(identity,rows,json)?
+            'Print dialog requested. Choose Save as PDF if available; no PDF has been confirmed saved.':
+            'Print window was blocked. Allow pop-ups for this app or use Download settings JSON.';
+        }catch(_){status.textContent='Unable to open print dialog. Download settings JSON is still available.';}
+      }}},'Print / Save as PDF');
+      content.append(h('dl',{class:'gb-library-preview-summary'},
+        ...rows.flatMap(([k,v])=>[h('dt',{},k),h('dd',{},v)])),
+        h('p',{class:'note'},'Saved summary only; not a complete backtest report or revision-hash verification.'),
+        h('div',{class:'gb-library-print-actions'},download,print),h('details',{},h('summary',{},'Full saved strategy settings'),h('pre',{class:'gb-library-preview-json'},json)),
+        h('p',{class:'note'},'JSON contains the returned strategy configuration for manual import, not a complete backtest result or trade chart archive. Keep this private configuration file secure.'));
+      status.textContent='Read-only saved settings. Builder draft and Library record are unchanged.';
+    }catch(_){fail('Saved strategy unavailable. Refresh Library and reopen it.');}
+  }
+  function setLayout(value){
+    libraryLayout=value;
+    try{localStorage.setItem('gb_library_layout',value);}catch(_){}
+    applyLayout();
+  }
+  function applyLayout(){
+    box.className='gb-library-cards'+(libraryLayout==='grid'?' gb-library-grid':'');
+    for(const [button,value] of [[grid,'grid'],[list,'list']]){
+      const active=libraryLayout===value;button.setAttribute('aria-pressed',String(active));button.className='btn s'+(active?' p':'');
+    }
+  }
+  applyLayout();
   function drawList() {
+    previewHost.replaceChildren();
     box.innerHTML = '';
     const trash = VLT.folder === '__trash';
     let items = trash ? VLT.trashItems : V.items.filter(x => VLT.folder === 'all' || x.folder === VLT.folder);
     const qq = VLT.q.trim().toLowerCase(); if (qq) items = items.filter(x => (x.name + ' ' + (x.note || '')).toLowerCase().includes(qq));
-    const key = {upd: x => x.updated || '', net: x => (x.summary && x.summary.net) || -1e12, pf: x => (x.summary && x.summary.pf) || -1e12}[VLT.sort];
-    items = items.slice().sort((a, b) => (b.pinned - a.pinned) || (key(a) < key(b) ? 1 : key(a) > key(b) ? -1 : 0));
-    if (!items.length) box.append(h('div', {class: 'note'}, trash ? 'ট্র্যাশ ফাঁকা।' : 'এই ফোল্ডারে কিছু নেই।'));
+    const key=x=>{
+      if(VLT.sort==='net'||VLT.sort==='pf'){
+        const metric=x.summary?.[VLT.sort];return Number.isFinite(metric)?metric:null;
+      }
+      return typeof x.updated==='string'&&x.updated?x.updated:null;
+    };
+    items=items.slice().sort((a,b)=>{
+      const pinned=Number(!!b.pinned)-Number(!!a.pinned);if(pinned)return pinned;
+      const av=key(a),bv=key(b);if(av===null||bv===null)return av===bv?0:av===null?1:-1;
+      return av<bv?1:av>bv?-1:0;
+    });
+    visibleItems=trash?[]:items;updateSelectionActions();
+    if(!items.length)box.append(h('div',{class:'note'},qq?'No matching strategies':trash?'Trash is empty':'No strategies in this folder'));
     items.forEach(it => {
       const sm = it.summary;
-      const card = h('div', {class: 'card', style: 'margin-bottom:8px;' + (it.id === VLT.active ? 'border-color:#26c281' : '')});
+      const card=h('div',{class:'card gb-library-card'+(librarySelection.mode&&librarySelection.ids.has(it.id)?' gb-library-selected':''),style:it.id===VLT.active?'border-color:var(--neon,#26c281)':''});
       const b = h('div', {class: 'body'});
+      const selectedInput=!trash&&librarySelection.mode?h('input',{type:'checkbox','aria-label':'Select strategy '+it.name,checked:librarySelection.ids.has(it.id)}):null;
+      selectedInput?.addEventListener('change',()=>{
+        if(librarySelection.busy||!librarySelection.mode)return;
+        if(selectedInput.checked)librarySelection.ids.add(it.id);else librarySelection.ids.delete(it.id);
+        card.className='card gb-library-card'+(selectedInput.checked?' gb-library-selected':'');updateSelectionActions();
+      });
       b.append(h('div', {style: 'flex:1 1 100%;display:flex;gap:8px;align-items:center'},
-        trash ? h('span', {}, '🗑') : h('button', {class: 'btn s', style: 'padding:2px 8px;color:' + (it.pinned ? '#f5c542' : '#7d889b'), on: {click: async () => { const r = await api('/api/vault/pin', {id: it.id, on: !it.pinned}); META.vault = r; renderPresets(); }}}, it.pinned ? '★' : '☆'),
+        trash ? h('span', {}, '🗑') : librarySelection.mode?selectedInput:h('button', {class: 'btn s', style: 'padding:2px 8px;color:' + (it.pinned ? '#f5c542' : '#7d889b'), on: {click: async () => { const r = await api('/api/vault/pin', {id: it.id, on: !it.pinned}); META.vault = r; renderPresets(); }}}, it.pinned ? '★' : '☆'),
         h('b', {style: 'flex:1'}, it.name), h('span', {class: 'pill'}, it.folder)));
-      b.append(h('div', {class: 'note', style: 'flex:1 1 100%;margin:0'}, sm ? 'ট্রেড ' + sm.n + ' | নেট ' + inr(sm.net) + ' | PF ' + sm.pf + ' | Win ' + sm.win + '% | DD ' + inr(sm.dd) : 'ব্যাকটেস্ট সারাংশ নেই (সেভের আগে Run দিন)', it.note ? ' — ' + it.note : ''));
+      const metric=(value,format=String)=>Number.isFinite(value)?format(value):'Unavailable';
+      b.append(h('div',{class:'note',style:'flex:1 1 100%;margin:0'},sm?
+        'Trades '+metric(sm.n)+' | Net '+metric(sm.net,inr)+' | PF '+metric(sm.pf)+' | Win '+metric(sm.win,v=>v+'%')+' | DD '+metric(sm.dd,inr):
+        'Backtest summary unavailable',it.note?' — '+it.note:''));
       const row = h('div', {style: 'flex:1 1 100%;display:flex;gap:6px;flex-wrap:wrap'});
       if (trash) {
         row.append(h('button', {class: 'btn s', on: {click: async () => { const r = await api('/api/vault/restore', {id: it.id}); META.vault = r; const t = await api('/api/vault/trash_list', {}); VLT.trashItems = t.items || []; renderPresets(); }}}, '↩ ফিরিয়ে আনুন'),
           h('button', {class: 'btn d s', on: {click: async () => { if (!confirm('"' + it.name + '" স্থায়ীভাবে মুছবেন? আর ফেরানো যাবে না।')) return; await api('/api/vault/purge', {id: it.id}); const r = await api('/api/vault/list', {}); META.vault = r; const t = await api('/api/vault/trash_list', {}); VLT.trashItems = t.items || []; renderPresets(); }}}, '✕ স্থায়ী মুছুন'));
-      } else {
-        row.append(h('button', {class: 'btn p s', on: {click: async () => { const r = await api('/api/vault/get', {id: it.id}); if (r.error) { alert(r.error); return; } S = fixSettings(r.settings); persist(); setActive(it.id); renderBuild(); showTab('build'); $('#status').textContent = '✓ লোড: ' + it.name; }}}, 'লোড'),
-          h('button', {class: 'btn s', on: {click: async () => { const f = prompt('কোন ফোল্ডারে সরাবেন?\n' + V.folders.join(' | '), it.folder); if (!f || f === it.folder) return; const r = await api('/api/vault/move', {id: it.id, folder: f}); if (r.error) { alert(r.error); return; } META.vault = r; renderPresets(); }}}, '📁 সরান'),
+      } else if(!librarySelection.mode) {
+        const copyEdit=h('button',{class:'btn p s',type:'button','aria-label':'Copy and edit strategy '+it.name,on:{click:()=>copyEditSavedStrategy(it,copyEdit)}},'Copy & Edit');
+        row.append(copyEdit,h('button',{class:'btn s',type:'button','aria-label':'Show strategy '+it.name,on:{click:()=>showSavedStrategy(it)}},'Show Strategy'),
+          h('button', {class: 'btn p s', on: {click: async () => { const r = await api('/api/vault/get', {id: it.id}); if (r.error) { alert(r.error); return; } S = fixSettings(r.settings); persist(); setActive(it.id); renderBuild(); showTab('build'); $('#status').textContent = '✓ লোড: ' + it.name; }}}, 'লোড'),
+          h('button',{class:'btn s',type:'button','aria-label':'Move strategy '+it.name,disabled:librarySelection.busy||librarySelection.refreshRequired,on:{click:()=>{
+            // Use exactly the same confirmed move and readback flow as a bulk
+            // selection; the old free-text prompt bypassed receipt verification.
+            if(librarySelection.busy||librarySelection.refreshRequired||librarySelection.mode||
+              librarySelection.scope!==META||META.vault!==V||VLT.folder==='__trash'||!visibleItems.includes(it))return;
+            librarySelection.mode=true;librarySelection.ids=new Set([it.id]);librarySelection.destination='';
+            librarySelection.message='Choose the destination folder for '+it.name+'.';
+            drawList();
+          }}},'Move'),
           h('button', {class: 'btn s', on: {click: async () => { const r = await api('/api/vault/duplicate', {id: it.id}); META.vault = r; renderPresets(); }}}, '⎘ কপি'),
           h('button', {class: 'btn d s', on: {click: async () => { if (!confirm('"' + it.name + '" ট্র্যাশে পাঠাবেন? (পরে ফিরিয়ে আনা যাবে)')) return; const r = await api('/api/vault/delete', {id: it.id}); if (it.id === VLT.active) setActive(null); META.vault = r; renderPresets(); }}}, '🗑 মুছুন'));
       }
@@ -20338,6 +22083,7 @@ function renderPresets() {
     h('button', {class: 'btn s', on: {click: () => { ta.value = JSON.stringify(S, null, 1); }}}, 'Export (বর্তমান সেটিং)'),
     h('button', {class: 'btn s', on: {click: () => { try { S = fixSettings(JSON.parse(ta.value)); persist(); renderBuild(); showTab('build'); } catch (e) { alert('JSON ঠিক নেই: ' + e.message); } }}}, 'Import'),
     h('button', {class: 'btn d s', on: {click: () => { if (confirm('সব সেটিং ডিফল্টে ফেরাবেন?')) { S = fixSettings(META.defaults); persist(); setActive(null); renderBuild(); showTab('build'); } }}}, 'ডিফল্টে ফেরান'))));
+  lockLibraryMoveControls(root);
 }
 
 
@@ -22500,11 +24246,20 @@ window.addEventListener('hashchange',()=>{
   if(CUR_TAB!==target||raw!==target)showTab(raw);
 });
 $('#run').addEventListener('click',async()=>{
+  if(GB_DRAFT_RECOVERY){const status=$('#status');if(status)status.textContent=GB_DRAFT_RECOVERY_BLOCKED;return;}
+  const invalid=$('#t-build input[data-gb-draft-number][aria-invalid="true"]');
+  if(invalid){
+    const status=$('#status');if(status)status.textContent=GB_DRAFT_RUN_INVALID;
+    if(!$('#t-build')?.hidden){invalid.focus();invalid.reportValidity();}
+    return;
+  }
   const draft=JSON.parse(JSON.stringify(S)),meta=META,gen=GB_TAB_GENERATION;
+  const copyOrigin=typeof VLT!=='undefined'&&VLT.copyOrigin&&VLT.copyDraft===S?JSON.parse(JSON.stringify(VLT.copyOrigin)):null;
   const result=await runJob({kind:'run',settings:draft},'ব্যাকটেস্ট');
   if(!result)return;
   if(meta!==META){const status=$('#status');if(status)status.textContent='Backtest result not applied: dataset changed';return;}
   LASTRUN=JSON.stringify(draft);
+  if(typeof LASTCOPYORIGIN!=='undefined')LASTCOPYORIGIN=copyOrigin;
   if(gen===GB_TAB_GENERATION){
     renderResults(result);showTab('res');
   }else{
@@ -23587,14 +25342,89 @@ function perfReport() {
     runs.push({at: Date.now(), marks: GB_PERF.marks, over: GB_PERF.over}); sessionStorage.setItem(k, JSON.stringify(runs.slice(-20)));
   } catch (e) {}
 }
+// A damaged local draft must not blank the whole terminal or be silently
+// overwritten by an unrelated default draft. Preserve its exact original text.
+function gbDraftCompatible(value,template){
+  if(template==null)return true;
+  if(Array.isArray(template))return Array.isArray(value)&&(!template.length||value.every(v=>gbDraftCompatible(v,template[0])));
+  if(typeof template==='object'){
+    if(!value||typeof value!=='object'||Array.isArray(value))return false;
+    return Object.keys(value).every(k=>!['__proto__','prototype','constructor'].includes(k)&&
+      (!Object.prototype.hasOwnProperty.call(template,k)||gbDraftCompatible(value[k],template[k])));
+  }
+  return typeof value===typeof template&&(typeof value!=='number'||Number.isFinite(value));
+}
+function gbReadBrowserDraft(){
+  const fallback=()=>fixSettings(META.defaults);
+  let raw;
+  try{raw=localStorage.getItem('ab_S2');}
+  catch(_){GB_DRAFT_RECOVERY={raw:null};return fallback();}
+  if(raw===null)return fallback();
+  try{
+    const saved=JSON.parse(raw);
+    if(!gbDraftCompatible(saved,META.defaults)||
+      (saved.cases!==undefined&&(!Array.isArray(saved.cases)||saved.cases.some(c=>!gbDraftCompatible(c,META.case)||
+        ['entry','exit'].some(k=>c[k]!==undefined&&(!Array.isArray(c[k])||c[k].some(v=>!gbDraftCompatible(v,META.slot))))))))throw Error('Invalid saved draft shape');
+    return fixSettings(saved);
+  }catch(_){GB_DRAFT_RECOVERY={raw};return fallback();}
+}
+function gbShowDraftRecovery(message=''){
+  const root=$('#gbDraftRecovery');if(!root)return;
+  root.replaceChildren();root.hidden=true;
+  const raw=GB_DRAFT_RECOVERY?.raw;
+  let backup=null;try{backup=localStorage.getItem('ab_S2_recovery');}catch(_){}
+  const download=(label,text)=>h('button',{type:'button',class:'btn s','aria-label':label,on:{click:()=>{
+    let url,link;
+    try{
+      url=URL.createObjectURL(new Blob([text],{type:'text/plain'}));
+      link=h('a',{href:url,download:'gb-browser-draft-recovery.txt'});
+      document.body.append(link);link.click();
+    }catch(_){gbShowDraftRecovery('Recovery download failed; the retained draft has not been removed.');}
+    finally{if(link)link.remove();if(url)setTimeout(()=>URL.revokeObjectURL(url),1000);}
+  }}},label);
+  if(GB_DRAFT_RECOVERY){
+    root.hidden=false;
+    root.append(h('strong',{},raw===null?'Browser storage unavailable':'Could not restore original browser draft'),
+      h('p',{},raw===null?'The temporary default draft is not being saved. Reopen when your browser storage is available.':
+        'The original saved text remains untouched. Temporary defaults and edits are not autosaved; resolve recovery before running this draft.'));
+    if(raw!==null){
+      root.append(download('Download original browser draft',raw),
+        h('button',{type:'button',class:'btn p','aria-label':'Start new local draft',on:{click:()=>{
+          try{
+            if(!GB_DRAFT_RECOVERY||GB_DRAFT_RECOVERY.raw!==raw||localStorage.getItem('ab_S2')!==raw)throw Error('Original changed');
+            const previous=localStorage.getItem('ab_S2_recovery');
+            if(previous!==null&&previous!==raw)throw Error('Earlier backup exists');
+            if(previous===null)localStorage.setItem('ab_S2_recovery',raw);
+            if(localStorage.getItem('ab_S2_recovery')!==raw)throw Error('Backup unconfirmed');
+            const candidate=JSON.stringify(S);
+            if(!gbDraftCompatible(S,META.defaults))throw Error('Invalid temporary draft');
+            // A new draft must never inherit a stale saved-strategy pointer.
+            localStorage.removeItem('gb_active_id');
+            if(localStorage.getItem('gb_active_id')!==null)throw Error('Old active strategy still retained');
+            VLT.active=null;
+            localStorage.setItem('ab_S2',candidate);
+            if(localStorage.getItem('ab_S2')!==candidate)throw Error('New draft unconfirmed');
+            GB_DRAFT_RECOVERY=null;setActive(null);gbShowDraftRecovery('New local draft saved. Original damaged draft retained as a separate backup.');
+          }catch(_){gbShowDraftRecovery('Could not preserve the original and confirm a new draft. No destructive overwrite is permitted without a verified backup.');}
+        }}},'Start new local draft (retain original backup)'));
+    }
+  }
+  if(backup!==null){
+    root.hidden=false;
+    root.append(h('p',{},'Previous damaged browser draft backup retained.'),
+      download('Download previous damaged draft backup',backup));
+  }
+  if(message){root.hidden=false;root.append(h('p',{role:'status'},message));}
+}
 (async function init() {
   buildShell(); perfMark('shell');
   try {
     META = await homeRequest('/api/meta',undefined,20000); perfMark('meta');
     const i = META.info; setBase(i.base || 5);
     setHeader(i);
-    let saved = null; try { saved = JSON.parse(localStorage.getItem('ab_S2')); } catch (e) {}
-    S = fixSettings(saved || META.defaults);
+    S=gbReadBrowserDraft();
+    if(GB_DRAFT_RECOVERY)VLT.active=null;
+    gbShowDraftRecovery();
     if (S.general.tf % (i.base || 5)) S.general.tf = i.base || 5;
     const profileReady=loadProf();
     // A slow profile read must not hold an explicitly selected local page

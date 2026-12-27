@@ -1,0 +1,51 @@
+/* Library grid/list presentation only; no strategy or folder mutation. */
+.gb-library-folders{display:flex;gap:6px;overflow-x:auto;padding:4px 2px 8px;-webkit-overflow-scrolling:touch}
+.gb-library-toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 8px;min-width:0}
+.gb-library-toolbar input{flex:1 1 150px;min-width:0;max-width:100%}
+.gb-library-toolbar select{flex:0 1 auto;min-width:0;max-width:100%}
+.gb-library-view-mode{display:flex;gap:5px;flex:none}
+.gb-library-cards{display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
+.gb-library-cards>.note{grid-column:1/-1}
+.gb-library-card{min-width:0;margin:0!important;overflow-wrap:anywhere}
+.gb-library-card .body{min-width:0}
+.gb-library-card .body b{min-width:0}
+@media(min-width:900px){
+  .gb-library-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:640px),(pointer:coarse){
+  .gb-library-toolbar :is(input,select,button),.gb-library-folders button{min-height:44px}
+}
+
+/* Portfolio comparison scope and compact choices. */
+.gb-portfolio-strategy-choice{flex:1 1 100%;display:flex;align-items:center;flex-wrap:wrap;gap:7px;min-width:0}
+.gb-portfolio-strategy-choice>span:first-of-type{flex:1 1 110px;min-width:0;overflow-wrap:anywhere}
+.gb-portfolio-strategy-choice input[aria-invalid="true"]{outline:1px solid var(--dn,#ff5a67)}
+.gb-portfolio-result-context{margin:8px 0;padding:9px;border:1px solid var(--ln2,#27412f);border-radius:8px;display:grid;gap:4px;overflow-wrap:anywhere}
+.gb-portfolio-result-context b{color:var(--neon,#2cf27c)}
+
+/* Read-only side-by-side saved summary comparison beside portfolio controls. */
+.gb-saved-compare{margin:10px 0;min-width:0}
+.gb-saved-compare .body{display:grid;gap:5px}
+.gb-saved-compare .body h3,.gb-saved-compare .note{margin:0;overflow-wrap:anywhere}
+.gb-saved-compare .scroll{max-width:100%;overflow:auto}
+.gb-saved-compare table th,.gb-saved-compare table td{min-width:110px;white-space:normal;overflow-wrap:anywhere}
+.gb-saved-compare table th[scope=row]{text-align:left}
+
+/* Explicit visible-only selection and safe folder move action bar. */
+.gb-library-selection-actions{display:flex;align-items:center;flex-wrap:wrap;gap:7px;margin-bottom:4px}
+.gb-library-selection-actions:empty{display:none}
+.gb-library-selection-actions select{min-width:0;max-width:100%;flex:0 1 200px}
+#gbLibrarySelectionStatus:empty{display:none}
+@media(max-width:640px),(pointer:coarse){.gb-library-selection-actions :is(button,select){min-height:44px}}
+.gb-library-selected{border-color:var(--neon,#2cf27c)!important;box-shadow:0 0 0 1px var(--neon,#2cf27c)}
+
+/* Saved configuration inspector, fixed to the selected saved receipt. */
+.gb-library-preview-host:empty{display:none}
+.gb-library-preview{min-width:0;padding:10px;margin:0 0 8px;overflow-wrap:anywhere}
+.gb-library-preview-header{display:flex;gap:8px;justify-content:space-between;align-items:center}
+.gb-library-preview-header h3{margin:0;color:var(--neon,#2cf27c);min-width:0}
+.gb-library-preview-summary{display:grid;grid-template-columns:minmax(90px,1fr) minmax(0,2fr);gap:6px;margin:8px 0}
+.gb-library-preview-summary dt,.gb-library-preview-summary dd{margin:0;min-width:0}
+.gb-library-preview-json{max-height:45vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font-size:.85rem}
+@media(max-width:640px),(pointer:coarse){.gb-library-preview button{min-height:44px}}
+.gb-library-print-actions{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}

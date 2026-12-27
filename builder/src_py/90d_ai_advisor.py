@@ -1184,10 +1184,51 @@ def advisor_trial(settings, cache, seen, evaluate):
     return cache[key]
 
 
+def complete_advisor_profile_changes(base, candidate, case_index, changes):
+    """Verify that published Apply mutations reproduce the evaluated scope.
+
+    Descriptive knob labels may collapse different units or hide changes to
+    a non-primary leg. Reconcile exact settings, without applying analysis-
+    only case disabling or changing any other strategy's case/general fields.
+    """
+    changes = copy.deepcopy(changes)
+    cp = "cases.%d." % case_index
+    allowed = {"strike", "sl", "tp", "trail", "be", "tg", "legs", "basket", "time_stop", "entry", "exit"}
+    applied = copy.deepcopy(base)
+    for change in changes:
+        for path, value in change["muts"]:
+            if not (path.startswith("ind.") or (path.startswith(cp) and path[len(cp):].split(".")[0] in allowed)):
+                raise ValueError("Advisor Apply mutation outside selected analysis scope")
+            set_path(applied,path,copy.deepcopy(value))
+
+    def reconcile(label, path, before, after):
+        if before != after:
+            changes.append({"label": label, "from": json.dumps(before,sort_keys=True,ensure_ascii=False),
+                            "to": json.dumps(after,sort_keys=True,ensure_ascii=False),
+                            "muts": [(path,copy.deepcopy(after))]})
+            set_path(applied,path,copy.deepcopy(after))
+
+    target = candidate["cases"][case_index]
+    for key in sorted(allowed):
+        current = applied["cases"][case_index].get(key)
+        if key == "legs" and isinstance(current,list) and len(current)==len(target.get(key,[])):
+            for i, (a,b) in enumerate(zip(current,target[key])):
+                reconcile("Leg %d exact settings" % (i+1),cp+"legs.%d"%i,a,b)
+        else:
+            reconcile("Exact %s settings" % key,cp+key,current,target.get(key))
+    for key in sorted(candidate["ind"]):
+        reconcile("Exact %s indicator settings" % key,"ind."+key,applied["ind"].get(key),candidate["ind"][key])
+    if applied["cases"][case_index] != target or applied["ind"] != candidate["ind"]:
+        raise ValueError("Advisor Apply does not reproduce evaluated selected-case settings")
+    return changes
+
+
 def _advise_core(D, raw, opts, progress=None, v4=False):
     t0 = time.time()
     opts = opts or {}
     REQ = _merge_constraints(parse_request(opts.get("req") or opts.get("request") or ""), opts.get("constraints"))
+    advisor_stop_bounds(REQ)
+    keep_ratio=advisor_trade_retention_ratio(REQ)
     base = norm_settings(raw)
     G = base["general"]
     cap = float(G["capital"])
@@ -1236,6 +1277,7 @@ def _advise_core(D, raw, opts, progress=None, v4=False):
     TR = lambda trs: [t for t in trs if t["date"] < split_date]
     TE = lambda trs: [t for t in trs if t["date"] >= split_date]
     bt_tr = TR(bt)
+    train_trade_floor=advisor_trade_floor(len(bt_tr),keep_ratio,max(10,int(0.55*len(bt_tr))))
     if len(bt_tr) < 25:
         raise ValueError("TRAIN অংশে মাত্র %d ট্রেড — Train/Test স্প্লিট বদলান বা ডেটা বাড়ান।" % len(bt_tr))
     Ktr = int(min(6, max(3, len(bt_tr) // 20)))
@@ -1271,7 +1313,7 @@ def _advise_core(D, raw, opts, progress=None, v4=False):
             return score_cache[key][1]
         tr = TR(trs)
         value = None
-        if len(tr) >= max(10, int(0.55 * len(bt_tr))):
+        if len(tr) >= train_trade_floor:
             value = _qscore_train(tr, cap, cap_eff, train_days, seg_pos_tr(tr), REQ, base_dd_tr)
         # Keep the list alive to prevent id reuse. Scope is one advisor run.
         score_cache[key] = (trs, value)
@@ -1354,6 +1396,7 @@ def _advise_core(D, raw, opts, progress=None, v4=False):
                 l["sl"] = {"mode": "none", "val": l["sl"]["val"]} if v is None else {"mode": "pct", "val": float(v)}
         knob("sl", "মেইন-লেগ SL %", [None, 25, 35, 50, 70, 100] if sell_side else [None, 10, 15, 20, 30, 40], s_lsl,
              lambda s: None if s["cases"][ci]["legs"][mains[0]]["sl"]["mode"] == "none" else s["cases"][ci]["legs"][mains[0]]["sl"]["val"])
+        knobs[-1]["bound_values"] = lambda s: [s["cases"][ci]["legs"][k]["sl"]["val"] if s["cases"][ci]["legs"][k]["sl"]["mode"]=="pct" else None for k in mains]
 
         def s_ltp(s, v):
             for k in mains:
@@ -1404,6 +1447,13 @@ def _advise_core(D, raw, opts, progress=None, v4=False):
                 if g == v or (isinstance(g, (int, float)) and isinstance(v, (int, float)) and not isinstance(g, bool) and abs(float(g) - float(v)) < 1e-9):
                     j = i
                     break
+            if j is None and k.get("required"):
+                # A current setting outside hard constraints is comparison
+                # evidence, not an eligible unchanged recommendation.
+                if isinstance(v,(int,float)) and not isinstance(v,bool) and math.isfinite(v) and all(isinstance(q,(int,float)) for q in k["vals"]):
+                    j = min(range(len(k["vals"])),key=lambda i: abs(k["vals"][i]-v))
+                else:
+                    j = 0
             ix[k["key"]] = j
         return ix
 
@@ -1411,6 +1461,8 @@ def _advise_core(D, raw, opts, progress=None, v4=False):
         s = copy.deepcopy(from_s or base)
         for k in knobs:
             j = ix.get(k["key"])
+            if j is None and k.get("required"):
+                raise ValueError("Advisor required parameter missing from candidate")
             if j is not None:
                 k["set"](s, k["vals"][j])
         return s
@@ -1671,6 +1723,8 @@ def _advise_core(D, raw, opts, progress=None, v4=False):
         st = calc_stats(a_tr, cap)
         elig.append({"kk": kk, "ix": ix, "sc": s_, "net": st["net"], "dd": st["dd"], "pf": st["pf"], "n": len(a_tr)})
     if not elig:
+        if keep_ratio is not None:
+            raise ValueError("Advisor no candidate preserves minimum %d TRAIN trades"%train_trade_floor)
         raise ValueError("কোনো বৈধ সেটিং-সংযোগ পাওয়া যায়নি (ট্রেড খুব কমে যাচ্ছে)")
     elig.sort(key=lambda x: -x["sc"])
     top_q = elig[:max(5, len(elig) // 4)]
@@ -1685,6 +1739,8 @@ def _advise_core(D, raw, opts, progress=None, v4=False):
         s = copy.deepcopy(entry_final_s)
         for k in knobs:
             j = s_exit.get(k["key"])
+            if j is None and k.get("required"):
+                raise ValueError("Advisor profile missing required parameter")
             if j is not None:
                 k["set"](s, k["vals"][j])
         return s
@@ -1743,10 +1799,19 @@ def _advise_core(D, raw, opts, progress=None, v4=False):
                 return c["strike"]["off"] if c["strike"]["mode"] == "offset" else c["strike"]["prem"]
             skp = "strike.off" if cb["strike"]["mode"] == "offset" else "strike.prem"
             add("স্ট্রাইক", sk(cb), sk(cn), [(cp + skp, sk(cn))])
-            add("স্টপ-লস", ("pct", cb["sl"]["val"]) if cb["sl"]["mode"] == "pct" else None, ("pct", cn["sl"]["val"]) if cn["sl"]["mode"] == "pct" else None, [(cp + "sl.mode", cn["sl"]["mode"]), (cp + "sl.val", cn["sl"]["val"])])
-            tpv = lambda c: None if c["tp"]["mode"] == "none" else (("rr", c["tp"]["val"]) if c["tp"]["mode"] == "rr" else c["tp"]["val"])
-            add("টার্গেট", tpv(cb), tpv(cn), [(cp + "tp.mode", cn["tp"]["mode"]), (cp + "tp.val", cn["tp"]["val"])])
-            tk = lambda c: None if c["trail"]["mode"] == "none" else (("pct", c["trail"].get("val"), c["trail"].get("act")) if c["trail"]["mode"] == "pct" else ("step", c["trail"].get("trig"), c["trail"].get("move")))
+            def risk_value(c,key):
+                p=c[key]
+                if p["mode"]=="none":return None
+                unit={"pct":"%","pts":" points","rr":" R"}.get(p["mode"]," "+p["mode"])
+                return "%g%s" % (p["val"],unit)
+            add("স্টপ-লস", risk_value(cb,"sl"), risk_value(cn,"sl"), [(cp + "sl.mode", cn["sl"]["mode"]), (cp + "sl.val", cn["sl"]["val"])])
+            add("টার্গেট", risk_value(cb,"tp"), risk_value(cn,"tp"), [(cp + "tp.mode", cn["tp"]["mode"]), (cp + "tp.val", cn["tp"]["val"])])
+            def tk(c):
+                tr=c["trail"]
+                if tr["mode"]=="none":return None
+                if tr["mode"]=="pct":return ("pct",tr.get("val"),tr.get("act"))
+                unit=" points" if tr.get("unit")=="pts" else "%"
+                return "step %g%s → %g%s" % (tr["trig"],unit,tr["move"],unit)
             add("ট্রেইলিং", tk(cb), tk(cn), [(cp + "trail." + k_, cn["trail"].get(k_)) for k_ in ("mode", "val", "act", "unit", "trig", "move") if k_ in cn["trail"]])
             add("ব্রেকইভেন", cb["be"]["val"] if cb["be"]["on"] else None, cn["be"]["val"] if cn["be"]["on"] else None, [(cp + "be.on", cn["be"]["on"]), (cp + "be.val", cn["be"]["val"])])
         else:
@@ -1781,18 +1846,35 @@ def _advise_core(D, raw, opts, progress=None, v4=False):
                     continue
                 if a_ != b_:
                     add("ইন্ডিকেটর %s.%s" % (grp.upper(), pr), a_, b_, [("ind.%s.%s" % (grp, pr), b_)])
-        return chg
+        return complete_advisor_profile_changes(base,s_new,ci,chg)
 
     profiles = []
     for key, label, e in (("safe", "🛡️ Safe (কম DD)", safe), ("bal", "⚖️ Balanced (এক্সপার্ট পিক)", bal), ("agg", "🚀 Aggressive (সর্বোচ্চ রিটার্ন)", agg)):
         s_ = apply_entry_to(e["ix"])
         tr_ = run(s_)["trades"]
+        # Entry/exit coupling can reduce the count even if the exit-only
+        # candidate qualified. Fall back on TRAIN evidence alone, never use
+        # held-out performance to choose a different configuration.
+        retention_fallback=False
+        if keep_ratio is not None and len(TR(tr_)) < train_trade_floor:
+            s_=build(e["ix"])
+            tr_=run(s_)["trades"]
+            retention_fallback=True
+            if len(TR(tr_)) < train_trade_floor:
+                raise ValueError("Advisor profile cannot preserve required TRAIN trade count")
         ch = diff_vs_base(s_)
         profiles.append({"key": key, "label": label, "pack": pack(tr_), "changes": ch,
-                         "apply": [{"path": p, "value": v} for c in ch for p, v in c["muts"]], "_s": s_, "_tr": tr_})
+                         "apply": [{"path": p, "value": v} for c in ch for p, v in c["muts"]], "_s": s_, "_tr": tr_,
+                         **({"trade_retention_fallback":True} if retention_fallback else {})})
     out["base"] = pack(bt)
     P_bal = profiles[1]
     out["final"] = P_bal["pack"]
+    if keep_ratio is not None:
+        test_base,test_candidate=len(TE(bt)),len(TE(P_bal["_tr"]))
+        test_floor=advisor_trade_floor(test_base,keep_ratio,0)
+        out["trade_retention"]={"requested_fraction":keep_ratio,"selection_basis":"TRAIN only",
+            "train":{"base":len(bt_tr),"candidate":len(TR(P_bal["_tr"])),"floor":train_trade_floor,"met":len(TR(P_bal["_tr"]))>=train_trade_floor},
+            "holdout":{"base":test_base,"candidate":test_candidate,"floor":test_floor,"met":test_candidate>=test_floor if test_base else None}}
     out["changes"] = P_bal["changes"]
     out["apply"] = P_bal["apply"]
     alld = sorted({t["date"] for t in bt} | {t["date"] for t in P_bal["_tr"]})
@@ -1800,25 +1882,30 @@ def _advise_core(D, raw, opts, progress=None, v4=False):
     out["mc"] = {"base": mc_fan(bt, cap), "final": mc_fan(P_bal["_tr"], cap)}
 
     # ============ ৭) Rolling Walk-Forward (অনির্দেশিত পুল; প্রতিটি উইন্ডোর [lo,mid] দেখেই বাছাই) ============
-    items = [(kk, pool[kk]) for kk in unguided]
-    base_kk = json.dumps({k: cur_ix.get(k) for k in order}, sort_keys=True)
+    # Stable tie order across interpreter hash seeds and warm/cold cache.
+    items = [(kk, pool[kk]) for kk in sorted(unguided)]
     wfo, oos_all, oos_base = [], [], []
     tr_len = max(2, K - 2)
     for w in range(0, K - tr_len):
         lo, mid, hi = ed_all[w], ed_all[w + tr_len], ed_all[w + tr_len + 1]
         best_kk, best_sc = None, None
+        fold_base_n=len(_slice(bt,lo,mid))
+        fold_floor=advisor_trade_floor(fold_base_n,keep_ratio,8)
         for kk, (ix, tr) in items:
-            r_ = _sc_basic(_slice(tr, lo, mid), cap, 8)
+            r_ = _sc_basic(_slice(tr, lo, mid), cap, fold_floor)
             if r_ and (best_sc is None or r_[0] > best_sc):
                 best_kk, best_sc = kk, r_[0]
         if best_kk is None:
             continue
-        o, ob = _slice(pool[best_kk][1], mid, hi), _slice(pool[base_kk][1], mid, hi)
+        # The user's actual starting strategy, not a forced first grid
+        # candidate under hard settings constraints, is the comparator.
+        o, ob = _slice(pool[best_kk][1], mid, hi), _slice(bt, mid, hi)
         oos_all += o
         oos_base += ob
         wfo.append({"train": "%s→%s" % (lo[:7], mid[:7]), "test": "%s→%s" % (mid[:7], hi[:7] if hi != "9999-12-31" else "শেষ"),
                     "net_oos": float(sum(t["net"] for t in o)), "net_base": float(sum(t["net"] for t in ob)), "n_oos": len(o),
-                    "net_is": float(sum(t["net"] for t in _slice(pool[best_kk][1], lo, mid)))})
+                    "net_is": float(sum(t["net"] for t in _slice(pool[best_kk][1], lo, mid))),
+                    "n_train_base":fold_base_n,"n_train_candidate":len(_slice(pool[best_kk][1],lo,mid)),"train_trade_floor":fold_floor})
     so, sb2 = calc_stats(oos_all, cap), calc_stats(oos_base, cap)
     is_net = sum(w["net_is"] for w in wfo)
     oos_net = sum(w["net_oos"] for w in wfo)
@@ -1988,8 +2075,13 @@ def _advise_core(D, raw, opts, progress=None, v4=False):
     if dsr_warn:
         level = "warn" if level == "pass" else level
         msgs.append(dsr_warn)
+    if keep_ratio is not None and out["trade_retention"]["holdout"]["met"] is not True:
+        level="warn" if level in ("pass","keep") else level
+        msgs.append("Held-out trade retention requirement not verified; TEST did not select the recommendation.")
     out["validation"] = {"level": level, "msgs": msgs}
-    out["constraints"] = {"goal": REQ["goal"], "dd_cap_pct": REQ.get("dd_cap_pct"), "dd_cap_abs": REQ.get("dd_cap_abs"), "frozen": sorted(REQ["freeze"]),
+    out["constraints"] = {"goal": REQ["goal"], "dd_cap_pct": REQ.get("dd_cap_pct"), "dd_cap_abs": REQ.get("dd_cap_abs"),
+                          "sl_min":REQ.get("sl_min"), "sl_max":REQ.get("sl_max"), "keep_trades":keep_ratio,
+                          "train_trade_floor":train_trade_floor,"frozen": sorted(REQ["freeze"]),
                           "disabled": sorted(REQ["disable"]), "notes": cnotes, "understood": REQ["understood"], "ignored": REQ["ignored"]}
     out["_bal_tr"], out["_base_tr"] = P_bal["_tr"], bt
     out["profiles"] = [{k: v for k, v in p.items() if not k.startswith("_")} for p in profiles]
@@ -2021,12 +2113,18 @@ def _merge_constraints(R, extra):
     if extra.get("goal") in ("balanced", "dd", "profit", "win", "pf"):
         R["goal"] = extra["goal"]
     for k in ("dd_cap_pct", "dd_cap_abs", "sl_max", "sl_min", "keep_trades"):
+        v = extra.get(k)
+        if v is None:
+            continue
         try:
-            v = extra.get(k)
-            if v is not None and not isinstance(v,bool) and math.isfinite(float(v)) and float(v)>0:
-                R[k]=float(v)
-        except (TypeError, ValueError):
-            pass
+            if isinstance(v,bool) or not math.isfinite(float(v)) or float(v)<=0:
+                raise ValueError("Invalid constraint")
+            R[k]=float(v)
+        except (TypeError, ValueError, OverflowError):
+            if k in ("sl_min","sl_max"):
+                raise ValueError("Advisor stop-loss bounds must be finite and positive") from None
+            if k=="keep_trades":
+                raise ValueError("Advisor trade retention must be a fraction in (0,1]") from None
     for k in ("freeze", "disable"):
         values=extra.get(k)
         for x in values if isinstance(values,(list,tuple)) else ():
@@ -2036,31 +2134,87 @@ def _merge_constraints(R, extra):
     return R
 
 
+def advisor_trade_retention_ratio(R):
+    value=R.get("keep_trades")
+    if value is None:return None
+    if isinstance(value,bool) or not math.isfinite(float(value)) or not 0<float(value)<=1:
+        raise ValueError("Advisor trade retention must be a fraction in (0,1]")
+    return float(value)
+
+
+def advisor_trade_floor(base_count,ratio,default):
+    if ratio is None:return int(default)
+    from fractions import Fraction
+    return max(int(default),math.ceil(int(base_count)*Fraction(str(ratio))))
+
+
+def advisor_stop_bounds(R):
+    """Exact nominal percentage-stop constraints, not actual loss guarantees."""
+    lo,hi=R.get("sl_min"),R.get("sl_max")
+    for v in (lo,hi):
+        if v is not None and (isinstance(v,bool) or not math.isfinite(float(v)) or float(v)<=0):
+            raise ValueError("Advisor stop-loss bounds must be finite and positive")
+    lo=float(lo) if lo is not None else 0.0
+    hi=float(hi) if hi is not None else float("inf")
+    if lo>hi:
+        raise ValueError("Advisor stop-loss bounds are contradictory")
+    return lo,hi
+
+
 def apply_constraints_to_knobs(knobs, R, base=None):
-    """ব্যবহারকারীর শর্ত নবে প্রয়োগ। freeze → বর্তমান মানই একমাত্র বিকল্প (base দিলে); disable → বন্ধ-মান; sl_min/sl_max → SL-গ্রিড ছাঁটাই।
-    ফেরত: (knobs, notes[])"""
-    notes = []
+    """Hard eligibility constraints on tuned profiles; frozen values stay exact."""
+    notes, result = [], []
+    disabled, frozen=set(R.get("disable",())),set(R.get("freeze",()))
+    if disabled & frozen:
+        raise ValueError("Advisor parameter cannot be both frozen and disabled")
+    if "strike" in disabled:
+        raise ValueError("Advisor cannot disable strike identity; freeze strike instead")
+    unsupported=disabled-{k["key"] for k in knobs}
+    if unsupported:
+        raise ValueError("Advisor cannot disable unsupported parameters: " + ", ".join(sorted(unsupported)))
+    lo,hi=advisor_stop_bounds(R)
+    bounded=R.get("sl_min") is not None or R.get("sl_max") is not None
+    if bounded and "sl" in disabled:
+        raise ValueError("Advisor stop-loss bounds conflict with disabled stop-loss")
     off_val = {"ts": [0], "msl": [0], "mtp": [0], "ols": ["none"]}
-    for k in knobs:
-        key = k["key"]
-        if key in R.get("disable", ()):
-            k["vals"] = off_val.get(key, [None])
+
+    def eligible(v):
+        return isinstance(v,(int,float)) and not isinstance(v,bool) and math.isfinite(v) and v>0 and lo<=v<=hi
+
+    for original in knobs:
+        k=dict(original)
+        key=k["key"]
+        if key in frozen:
+            if base is None:
+                raise ValueError("Advisor frozen parameter requires original settings")
+            if key=="sl" and bounded:
+                values=k["bound_values"](base) if "bound_values" in k else [k["get"](base)]
+                if not values or not all(eligible(v) for v in values):
+                    raise ValueError("Advisor frozen stop-loss conflicts with requested percentage bounds")
+            # A getter can summarize heterogeneous legs or return a mode
+            # sentinel. Never invoke a numeric setter on a frozen setting.
+            notes.append("%s স্থির (পরিবর্তনযোগ্য নয়)" % k["label"])
+            continue
+        if key in disabled:
+            k["vals"]=off_val.get(key,[None])
+            k["required"]=True
             notes.append("%s বন্ধ রাখা হয়েছে" % k["label"])
-            continue
-        if key in R.get("freeze", ()) and base is not None:
-            try:
-                k["vals"] = [k["get"](base)]
-                notes.append("%s স্থির (পরিবর্তনযোগ্য নয়)" % k["label"])
-            except Exception:
-                pass
-            continue
-        if key == "sl" and (R.get("sl_max") or R.get("sl_min")):
-            lo, hi = R.get("sl_min") or 0.0, R.get("sl_max") or 1e9
-            keep = [v for v in k["vals"] if isinstance(v, (int, float)) and lo <= v <= hi]
-            if keep:
-                k["vals"] = keep
-                notes.append("SL সীমা %s–%s%%" % ("%g" % lo if lo else "০", "%g" % hi if hi < 1e9 else "∞"))
-    return knobs, notes
+        elif key=="sl" and bounded:
+            choices=[float(v) for v in k["vals"] if eligible(v)]
+            # Bounds may fall outside every built-in grid point. Include the
+            # exact requested positive endpoints rather than violate them.
+            if eligible(lo):choices.append(lo)
+            if eligible(hi):choices.append(hi)
+            if base is not None:
+                v=k["get"](base)
+                if eligible(v):choices.append(float(v))
+            k["vals"]=sorted(set(choices))
+            if not k["vals"]:
+                raise ValueError("Advisor stop-loss range has no eligible values")
+            k["required"]=True
+            notes.append("SL সীমা %s–%s%%" % ("%g"%lo if lo else "০","%g"%hi if math.isfinite(hi) else "∞"))
+        result.append(k)
+    return result,notes
 
 
 def _cap_eff(trades, cap):
@@ -2198,6 +2352,14 @@ def promotion_gate(A):
         ("perturb_complete","Perturbation evidence complete",complete,
          "observed" if complete else "incomplete" if perturb else "Unavailable"),
     ]
+    ratio=number(scope(A,"constraints"),"keep_trades",0,1)
+    if ratio is not None and ratio>0:
+        for part,key in (("train","keep_trades_train"),("test","keep_trades_holdout")):
+            base_n=integer(scope(scope(A,"base"),part),"n")
+            candidate_n=integer(scope(final,part),"n")
+            floor=advisor_trade_floor(base_n,ratio,0) if base_n else None
+            ok=floor is not None and candidate_n is not None and candidate_n>=floor
+            checks.append((key,"Trade retention: "+part,ok,"%d / %d required"%(candidate_n,floor) if floor is not None and candidate_n is not None else "Unavailable"))
     failed=[{"id":c[0],"rule":c[1],"value":c[3]} for c in checks if not c[2]]
     if not failed:
         status="VERIFIED"

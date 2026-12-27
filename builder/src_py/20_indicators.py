@@ -139,8 +139,14 @@ def dmi_calc(h, l, c, n, sm):
         dip = 100 * rma_arr(pdm, n) / atr
         dim = 100 * rma_arr(mdm, n) / atr
         dx = 100 * np.abs(dip - dim) / (dip + dim)
-    adx = rma_arr(np.nan_to_num(dx, nan=0.0), sm)
-    adx[np.isnan(dip)] = np.nan
+    # DX is unavailable until both directional indices are observed.
+    # Counting their warm-up as zero biases ADX and exposes it too early.
+    # An observed, positive-range bar with neither direction is truly DX=0.
+    known = np.isfinite(dip) & np.isfinite(dim)
+    dx = np.where(known & ((dip + dim) == 0), 0.0,
+                  np.where(known & np.isfinite(dx), dx, np.nan))
+    adx = rma_arr(dx, sm)
+    adx[~np.isfinite(dx)] = np.nan
     return adx, dip, dim
 
 
@@ -175,19 +181,67 @@ def supertrend_calc(h, l, c, n, mult):
     return st, di
 
 
+def confirmed_indicator_values(H,fn):
+    """Compute an indicator on complete observed contiguous bar segments.
+
+    The base chart and higher timeframe use the same evidence contract;
+    overnight continuity remains as previously defined, while known partial
+    or absent same-session groups require fresh indicator warmup/state.
+    """
+    complete = H.coverage_complete
+    adjacent = ((H.day[1:] != H.day[:-1]) |
+                (H.anchor_t[1:] == H.anchor_end[:-1]))
+    if complete.all() and adjacent.all():
+        return fn(H)
+    else:
+        # Only split on observed gaps; crossing sessions remains compatible
+        # with existing overnight indicator history. No calendar inference.
+        ix = np.flatnonzero(complete)
+        cuts = (np.flatnonzero((np.diff(ix) != 1) |
+                (~adjacent[ix[:-1]])) + 1) if len(ix) > 1 else []
+        res = None
+        for segment in np.split(ix, cuts):
+            if not len(segment):
+                continue
+            X = Bars()
+            for k, values in H.__dict__.items():
+                if k.startswith("_"):
+                    continue
+                setattr(X,k,values[segment] if isinstance(values,np.ndarray) and values.shape==(H.n,) else values)
+            X.n = len(segment)
+            result = fn(X)
+            if res is None:
+                res = {k: np.full(H.n, np.nan) for k in result}
+            for k, values in result.items():
+                res[k][segment] = values
+        if res is None:
+            # Get the indicator's output keys without publishing any values.
+            res = {k: np.full(H.n, np.nan) for k in fn(H)}
+    return res
+
+
 def tf_apply(D, B, tf_ind, fn):
-    """ইন্ডিকেটর অন্য টাইমফ্রেমে গণনা করে চার্ট বারে বসায় (শুধু সম্পূর্ণ হওয়া HTF বার, রিপেইন্ট নেই)"""
+    """Align confirmed indicator values to the chart's closed bars."""
     tf_ind = int(tf_ind or 0)
     if tf_ind <= B.tf:
-        return fn(B)
-    H = get_bars(D, tf_ind)
-    res = fn(H)
+        return confirmed_indicator_values(B,fn)
+    H = get_bars(D,tf_ind)
+    complete=H.coverage_complete
+    res=confirmed_indicator_values(H,fn)
     pos = np.searchsorted(H.e, B.e, side="right") - 1
-    ok = pos >= 0
+    ix = np.flatnonzero(pos >= 0)
+    # If a whole HTF interval is absent, searchsorted points at an older
+    # confirmed bar. Do not bridge that stale value over the missing close.
+    session_open = B.day * 1440 + OPEN_MIN
+    expected_close = session_open + ((np.minimum(B.e, session_open + 375) - session_open) // tf_ind) * tf_ind
+    prior = pos[ix]
+    current_confirmed = complete[prior] & ((H.anchor_end[prior] >= expected_close[ix]) |
+                        (expected_close[ix] <= session_open[ix]))
+    ix = ix[current_confirmed]
     out = {}
     for k, a in res.items():
         m = np.full(B.n, np.nan)
-        m[ok] = a[pos[ok]]
+        m[ix] = a[pos[ix]]
         out[k] = m
     return out
 
@@ -234,111 +288,15 @@ OPS = [("cross_above", "Crosses Above"), ("cross_below", "Crosses Below"), ("abo
        ("below", "Is Below"), ("rising", "Is Rising"), ("falling", "Is Falling")]
 
 
-def compute_sources(D, tf, ind):
-    key = json.dumps([tf, ind], sort_keys=True)
-    if key in D._cache:
-        return D._cache[key]
-    B = get_bars(D, tf)
+def price_action_sources(B):
+    """Immutable bar-derived features shared across all indicator variations.
+
+    B belongs to get_bars' dataset/timeframe cache. No indicator parameter
+    enters these calculations; new dataset or timeframe builds a new B.
+    """
+    if hasattr(B, "_price_action_cache"):
+        return B._price_action_cache
     n = B.n
-    S = {"close": B.c, "open": B.o, "high": B.h, "low": B.l, "hl2": (B.h + B.l) / 2,
-         "hlc3": (B.h + B.l + B.c) / 3, "ohlc4": (B.o + B.h + B.l + B.c) / 4, "volume": B.v,
-         "minsopen": (B.mod - OPEN_MIN).astype(float)}
-    rng_ = B.h - B.l
-    top_, bot_ = np.maximum(B.o, B.c), np.minimum(B.o, B.c)
-    safe_ = np.where(rng_ > 0, rng_, np.nan)
-    S["body"], S["rng"], S["uw"], S["lw"] = np.abs(B.c - B.o), rng_, B.h - top_, bot_ - B.l
-    S["bodyp"] = np.nan_to_num(S["body"] / safe_ * 100)
-    S["uwp"] = np.nan_to_num(S["uw"] / safe_ * 100)
-    S["lwp"] = np.nan_to_num(S["lw"] / safe_ * 100)
-    S["cdir"] = np.sign(B.c - B.o)
-    S["volsma"] = pd.Series(B.v).rolling(max(int(ind["vol"]["len"]), 1)).mean().to_numpy()
-
-    for k in ("ma1", "ma2", "ma3"):
-        p = ind[k]
-        S[k] = tf_apply(D, B, p["tf"], lambda X, p=p: {"v": ma_calc(price_src(X, p["src"]), p["type"], p["len"])})["v"]
-    p = ind["rsi"]
-    S["rsi"] = tf_apply(D, B, p["tf"], lambda X: {"v": rsi_calc(price_src(X, p["src"]), int(p["len"]))})["v"]
-    p = ind["adx"]
-    r = tf_apply(D, B, p["tf"], lambda X: dict(zip(("adx", "dip", "dim"), dmi_calc(X.h, X.l, X.c, int(p["len"]), int(p["smooth"])))))
-    S["adx"], S["dip"], S["dim"] = r["adx"], r["dip"], r["dim"]
-    p = ind["atr"]
-    S["atr"] = tf_apply(D, B, p["tf"], lambda X: {"v": rma_arr(tr_calc(X.h, X.l, X.c), int(p["len"]))})["v"]
-    with np.errstate(all="ignore"):
-        S["bodyatr"] = S["body"] / S["atr"]
-    for k in ("st1", "st2"):
-        p = ind[k]
-        r = tf_apply(D, B, p["tf"], lambda X, p=p: dict(zip(("st", "dir"), supertrend_calc(X.h, X.l, X.c, int(p["len"]), float(p["mult"])))))
-        S[k], S[k + "dir"] = r["st"], r["dir"]
-    p = ind["macd"]
-
-    def _macd(X):
-        c = pd.Series(X.c)
-        m = c.ewm(span=int(p["fast"]), adjust=False).mean() - c.ewm(span=int(p["slow"]), adjust=False).mean()
-        s = m.ewm(span=int(p["sig"]), adjust=False).mean()
-        return {"l": m.to_numpy(), "s": s.to_numpy(), "h": (m - s).to_numpy()}
-    r = tf_apply(D, B, p["tf"], _macd)
-    S["macd_l"], S["macd_s"], S["macd_h"] = r["l"], r["s"], r["h"]
-    p = ind["bb"]
-
-    def _bb(X):
-        s = pd.Series(price_src(X, p["src"]))
-        mid = s.rolling(int(p["len"])).mean()
-        sd = s.rolling(int(p["len"])).std(ddof=0)
-        up, lo = mid + float(p["mult"]) * sd, mid - float(p["mult"]) * sd
-        with np.errstate(divide="ignore", invalid="ignore"):
-            w = ((up - lo) / mid * 100)
-        return {"up": up.to_numpy(), "mid": mid.to_numpy(), "low": lo.to_numpy(), "w": w.to_numpy()}
-    r = tf_apply(D, B, p["tf"], _bb)
-    S["bbup"], S["bbmid"], S["bblow"], S["bbw"] = r["up"], r["mid"], r["low"], r["w"]
-    nn = max(int(ind["don"]["n"]), 1)
-    S["donhi"] = pd.Series(B.h).rolling(nn).max().shift(1).to_numpy()
-    S["donlo"] = pd.Series(B.l).rolling(nn).min().shift(1).to_numpy()
-
-    # VWAP (ইনডেক্সে ভলিউম না থাকলে টাইপিক্যাল প্রাইসের গড়)
-    tp = (B.h + B.l + B.c) / 3
-    df = pd.DataFrame({"d": B.day, "pv": tp * B.v, "v": B.v, "tp": tp})
-    g = df.groupby("d")
-    cv, cpv = g["v"].cumsum().to_numpy(), g["pv"].cumsum().to_numpy()
-    cnt, ctp = (g.cumcount() + 1).to_numpy(), g["tp"].cumsum().to_numpy()
-    with np.errstate(divide="ignore", invalid="ignore"):
-        S["vwap"] = np.where(cv > 0, cpv / np.where(cv > 0, cv, 1), ctp / cnt)
-
-    # দিনের লেভেল
-    S["dayo"] = pd.Series(B.o).groupby(B.day).transform("first").to_numpy()
-    S["dayh"] = pd.Series(B.h).groupby(B.day).cummax().to_numpy()
-    S["dayl"] = pd.Series(B.l).groupby(B.day).cummin().to_numpy()
-    dpos = np.searchsorted(D.du, B.day)
-    pH = np.r_[np.nan, D.dH[:-1]][dpos]
-    pL = np.r_[np.nan, D.dL[:-1]][dpos]
-    pC = np.r_[np.nan, D.dC[:-1]][dpos]
-    S["pdh"], S["pdl"], S["pdc"] = pH, pL, pC
-    with np.errstate(divide="ignore", invalid="ignore"):
-        S["gap"] = (S["dayo"] - pC) / pC * 100
-        P = (pH + pL + pC) / 3
-        S["pivp"] = P
-        S["r1"], S["s1"] = 2 * P - pL, 2 * P - pH
-        S["r2"], S["s2"] = P + (pH - pL), P - (pH - pL)
-        S["r3"], S["s3"] = pH + 2 * (P - pL), pL - 2 * (pH - P)
-        bc = (pH + pL) / 2
-        tc = 2 * P - bc
-        S["cprt"], S["cprb"] = np.maximum(tc, bc), np.minimum(tc, bc)
-        S["cprw"] = (S["cprt"] - S["cprb"]) / P * 100
-
-    # ORB
-    mins = int(ind["orb"]["mins"])
-    m = D.mod < OPEN_MIN + mins
-    if m.any():
-        odf = pd.DataFrame({"d": D.day[m], "h": D.h[m], "l": D.l[m]}).groupby("d").agg(h=("h", "max"), l=("l", "min"))
-        orh = pd.Series(B.day).map(odf["h"]).to_numpy(float)
-        orl = pd.Series(B.day).map(odf["l"]).to_numpy(float)
-    else:
-        orh = np.full(n, np.nan)
-        orl = np.full(n, np.nan)
-    valid = B.mod >= OPEN_MIN + mins
-    orh = np.where(valid, orh, np.nan)
-    orl = np.where(valid, orl, np.nan)
-    S["orbh"], S["orbl"], S["orbm"], S["orbr"] = orh, orl, (orh + orl) / 2, orh - orl
-
     # ---- প্রাইস অ্যাকশন / SMC (কোনো রিপেইন্ট নেই: সুইং ৩ বার পরে নিশ্চিত হয়, দিন-ভিত্তিক রিসেট) ----
     NSW = 3
     swh = np.full(n, np.nan)
@@ -388,9 +346,225 @@ def compute_sources(D, tf, ind):
             insb[i] = 1
         if i >= d0 + 6 and (hi_[i] - lo_[i]) <= np.min(hi_[i - 6:i + 1] - lo_[i - 6:i + 1]) + 1e-12:
             nr7[i] = 1
-    S["swh"], S["swl"], S["bos"], S["choch"], S["fvgb"], S["fvgs"], S["insb"], S["nr7"] = swh, swl, bos, choch, fvgb, fvgs, insb, nr7
+    result = dict(zip(("swh", "swl", "bos", "choch", "fvgb", "fvgs", "insb", "nr7"),
+                      (swh, swl, bos, choch, fvgb, fvgs, insb, nr7)))
+    for array in result.values():
+        array.setflags(write=False)
+    B._price_action_cache = result
+    return result
+
+
+def cached_indicator_group(D,B,name,params,fn):
+    """One immutable latest parameter result per indicator and exact Bars.
+
+    Advisor variations often change only one knob. Keep the other indicator
+    calculations and allocations shared, without retaining an unbounded grid
+    of historical parameter variants or sharing across data/timeframes.
+    """
+    cache=B.__dict__.setdefault("_indicator_group_cache",{})
+    key=json.dumps(params,sort_keys=True)
+    previous=cache.get(name)
+    if previous is not None and previous[0]==key:
+        return previous[1]
+    result=tf_apply(D,B,params["tf"],fn)
+    for array in result.values():
+        array.setflags(write=False)
+    cache[name]=(key,result)
+    return result
+
+
+def exact_interval_extrema(D,start,minutes):
+    """Observed, complete regular-grid extrema by date for one interval."""
+    base=int(getattr(D,"base",1))
+    key=(start,minutes,base)
+    cache=D.__dict__.setdefault("_exact_interval_cache",{})
+    if key in cache:return cache[key]
+    verified=pd.DataFrame({"h":[],"l":[]})
+    if base>0 and OPEN_MIN<=start and minutes>0 and start+minutes<=OPEN_MIN+375 and minutes%base==0:
+        m=(D.mod>=start)&(D.mod<start+minutes)
+        if m.any():
+            observed=(np.isfinite(D.h[m]) & np.isfinite(D.l[m]) & (D.h[m]>=D.l[m]) & ((D.mod[m]-start)%base==0))
+            odf=pd.DataFrame({"d":D.day[m],"t":D.t[m],"h":D.h[m],"l":D.l[m],"observed":observed}).groupby("d").agg(
+                h=("h","max"),l=("l","min"),count=("t","size"),unique=("t","nunique"),
+                first=("t","min"),last=("t","max"),observed=("observed","all"))
+            opening=odf.index.to_numpy()*1440+start
+            expected=minutes//base
+            exact=(odf["observed"]&(odf["count"]==expected)&(odf["unique"]==expected)&
+                   (odf["first"]==opening)&(odf["last"]==opening+minutes-base))
+            verified=odf.loc[exact,["h","l"]]
+    if len(cache)>=8:cache.pop(next(iter(cache)))
+    cache[key]=verified
+    return verified
+
+
+def session_boundary_values(D):
+    """Exact observed regular opening and closing prices per observed date.
+
+    A known final candle can establish its close even if an earlier candle
+    is absent. No earlier row or nonregular observation substitutes for it.
+    This is not certification of the trading calendar or another source.
+    """
+    base=int(getattr(D,"base",1))
+    hit=getattr(D,"_exact_session_boundary_cache",None)
+    if hit is not None and hit[0]==base:return hit[1],hit[2]
+
+    def boundary(minute,values):
+        target=D.du*1440+minute
+        ix=np.searchsorted(D.t,target)
+        good=np.flatnonzero(ix<len(D.t))
+        good=good[D.t[ix[good]]==target[good]]
+        sample=values[ix[good]]
+        valid=np.isfinite(sample)&(sample>0)
+        result=np.full(len(target),np.nan)
+        result[good[valid]]=sample[valid]
+        result.setflags(write=False)
+        return result
+
+    opening=boundary(OPEN_MIN,D.o)
+    closing=boundary(OPEN_MIN+375-base,D.c) if base>0 and 375%base==0 else np.full(len(D.du),np.nan)
+    closing.setflags(write=False)
+    D._exact_session_boundary_cache=(base,opening,closing)
+    return opening,closing
+
+
+def observed_session_gap(D,d):
+    opening,closing=session_boundary_values(D)
+    i=int(np.searchsorted(D.du,d))
+    if i<=0 or i>=len(D.du) or D.du[i]!=d:return None
+    o,c=opening[i],closing[i-1]
+    return float((o/c-1)*100) if np.isfinite(o) and np.isfinite(c) else None
+
+
+def compute_sources(D, tf, ind):
+    key = json.dumps([tf, ind], sort_keys=True)
+    if key in D._cache:
+        return D._cache[key]
+    B = get_bars(D, tf)
+    n = B.n
+    option_view = bool(getattr(D, "_option_view", False))
+    volume = np.where(B.coverage_complete, B.v, np.nan) if option_view else B.v
+    option_gap = np.zeros(n, dtype=bool)
+    if option_view and n:
+        first = np.r_[True, B.day[1:] != B.day[:-1]]
+        option_gap = ((first & (B.anchor_t != B.day*1440+OPEN_MIN)) |
+                      (~first & np.r_[False, B.anchor_t[1:] != B.anchor_end[:-1]]))
+    S = {"close": B.c, "open": B.o, "high": B.h, "low": B.l, "hl2": (B.h + B.l) / 2,
+         "hlc3": (B.h + B.l + B.c) / 3, "ohlc4": (B.o + B.h + B.l + B.c) / 4, "volume": volume,
+         "minsopen": (B.mod - OPEN_MIN).astype(float)}
+    rng_ = B.h - B.l
+    top_, bot_ = np.maximum(B.o, B.c), np.minimum(B.o, B.c)
+    safe_ = np.where(rng_ > 0, rng_, np.nan)
+    S["body"], S["rng"], S["uw"], S["lw"] = np.abs(B.c - B.o), rng_, B.h - top_, bot_ - B.l
+    S["bodyp"] = np.nan_to_num(S["body"] / safe_ * 100)
+    S["uwp"] = np.nan_to_num(S["uw"] / safe_ * 100)
+    S["lwp"] = np.nan_to_num(S["lw"] / safe_ * 100)
+    S["cdir"] = np.sign(B.c - B.o)
+    vol_window = max(int(ind["vol"]["len"]), 1)
+    vol_series = pd.Series(volume)
+    # A fully absent minute is not an adjacent observation in an option
+    # volume moving average. Restart that window after the observed gap.
+    if option_view and option_gap.any():
+        S["volsma"] = vol_series.groupby(np.cumsum(option_gap)).transform(lambda x: x.rolling(vol_window).mean()).to_numpy()
+    else:
+        S["volsma"] = vol_series.rolling(vol_window).mean().to_numpy()
+
+    for k in ("ma1", "ma2", "ma3"):
+        p = ind[k]
+        S[k] = cached_indicator_group(D,B,k,p,lambda X,p=p: {"v": ma_calc(price_src(X,p["src"]),p["type"],p["len"])})["v"]
+    p = ind["rsi"]
+    S["rsi"] = cached_indicator_group(D,B,"rsi",p,lambda X: {"v": rsi_calc(price_src(X,p["src"]),int(p["len"]))})["v"]
+    p = ind["adx"]
+    r = cached_indicator_group(D,B,"adx",p,lambda X: dict(zip(("adx","dip","dim"),dmi_calc(X.h,X.l,X.c,int(p["len"]),int(p["smooth"])))))
+    S["adx"], S["dip"], S["dim"] = r["adx"], r["dip"], r["dim"]
+    p = ind["atr"]
+    S["atr"] = cached_indicator_group(D,B,"atr",p,lambda X: {"v": rma_arr(tr_calc(X.h,X.l,X.c),int(p["len"]))})["v"]
     with np.errstate(all="ignore"):
-        S["rvol"] = B.v / S["volsma"]
+        S["bodyatr"] = S["body"] / S["atr"]
+    for k in ("st1", "st2"):
+        p = ind[k]
+        r = cached_indicator_group(D,B,k,p,lambda X,p=p: dict(zip(("st","dir"),supertrend_calc(X.h,X.l,X.c,int(p["len"]),float(p["mult"])))))
+        S[k], S[k + "dir"] = r["st"], r["dir"]
+    p = ind["macd"]
+
+    def _macd(X):
+        c = pd.Series(X.c)
+        m = c.ewm(span=int(p["fast"]), adjust=False).mean() - c.ewm(span=int(p["slow"]), adjust=False).mean()
+        s = m.ewm(span=int(p["sig"]), adjust=False).mean()
+        return {"l": m.to_numpy(), "s": s.to_numpy(), "h": (m - s).to_numpy()}
+    r = cached_indicator_group(D,B,"macd",p,_macd)
+    S["macd_l"], S["macd_s"], S["macd_h"] = r["l"], r["s"], r["h"]
+    p = ind["bb"]
+
+    def _bb(X):
+        s = pd.Series(price_src(X, p["src"]))
+        mid = s.rolling(int(p["len"])).mean()
+        sd = s.rolling(int(p["len"])).std(ddof=0)
+        up, lo = mid + float(p["mult"]) * sd, mid - float(p["mult"]) * sd
+        with np.errstate(divide="ignore", invalid="ignore"):
+            w = ((up - lo) / mid * 100)
+        return {"up": up.to_numpy(), "mid": mid.to_numpy(), "low": lo.to_numpy(), "w": w.to_numpy()}
+    r = cached_indicator_group(D,B,"bb",p,_bb)
+    S["bbup"], S["bbmid"], S["bblow"], S["bbw"] = r["up"], r["mid"], r["low"], r["w"]
+    nn = max(int(ind["don"]["n"]), 1)
+    S["donhi"] = pd.Series(B.h).rolling(nn).max().shift(1).to_numpy()
+    S["donlo"] = pd.Series(B.l).rolling(nn).min().shift(1).to_numpy()
+
+    # VWAP (ইনডেক্সে ভলিউম না থাকলে টাইপিক্যাল প্রাইসের গড়)
+    tp = (B.h + B.l + B.c) / 3
+    df = pd.DataFrame({"d": B.day, "pv": tp * volume, "v": volume, "tp": tp})
+    g = df.groupby("d")
+    cv, cpv = g["v"].cumsum().to_numpy(), g["pv"].cumsum().to_numpy()
+    cnt, ctp = (g.cumcount() + 1).to_numpy(), g["tp"].cumsum().to_numpy()
+    with np.errstate(divide="ignore", invalid="ignore"):
+        if option_view:
+            # A premium VWAP needs observed volume across the session, not
+            # a price-only fallback or a partial cumulative sum over gaps.
+            missing = option_gap | ~np.isfinite(volume) | (volume < 0) | ~np.isfinite(tp)
+            incomplete = pd.Series(missing).groupby(B.day).cumsum().to_numpy() > 0
+            S["vwap"] = np.where(~incomplete & (cv > 0), cpv / cv, np.nan)
+        else:
+            S["vwap"] = np.where(cv > 0, cpv / np.where(cv > 0, cv, 1), ctp / cnt)
+
+    # দিনের লেভেল
+    dpos = np.searchsorted(D.du, B.day)
+    opening,closing=session_boundary_values(D)
+    S["dayo"] = opening[dpos]
+    S["dayh"] = pd.Series(B.h).groupby(B.day).cummax().to_numpy()
+    S["dayl"] = pd.Series(B.l).groupby(B.day).cummin().to_numpy()
+    daily=exact_interval_extrema(D,OPEN_MIN,375)
+    high=pd.Series(D.du).map(daily["h"]).to_numpy(float)
+    low=pd.Series(D.du).map(daily["l"]).to_numpy(float)
+    pH = np.r_[np.nan, high[:-1]][dpos]
+    pL = np.r_[np.nan, low[:-1]][dpos]
+    pC = np.r_[np.nan, closing[:-1]][dpos]
+    S["pdh"], S["pdl"], S["pdc"] = pH, pL, pC
+    with np.errstate(divide="ignore", invalid="ignore"):
+        S["gap"] = (S["dayo"] - pC) / pC * 100
+        P = (pH + pL + pC) / 3
+        S["pivp"] = P
+        S["r1"], S["s1"] = 2 * P - pL, 2 * P - pH
+        S["r2"], S["s2"] = P + (pH - pL), P - (pH - pL)
+        S["r3"], S["s3"] = pH + 2 * (P - pL), pL - 2 * (pH - P)
+        bc = (pH + pL) / 2
+        tc = 2 * P - bc
+        S["cprt"], S["cprb"] = np.maximum(tc, bc), np.minimum(tc, bc)
+        S["cprw"] = (S["cprt"] - S["cprb"]) / P * 100
+
+    # ORB and full-session prior extrema share the exact interval mesh.
+    mins = int(ind["orb"]["mins"])
+    verified=exact_interval_extrema(D,OPEN_MIN,mins)
+    orh=pd.Series(B.day).map(verified["h"]).to_numpy(float)
+    orl=pd.Series(B.day).map(verified["l"]).to_numpy(float)
+    # Preserve the existing rule release at the first chart bar starting
+    # after the opening interval; do not infer or roll forward another day.
+    valid = B.mod >= OPEN_MIN + mins
+    orh = np.where(valid, orh, np.nan)
+    orl = np.where(valid, orl, np.nan)
+    S["orbh"], S["orbl"], S["orbm"], S["orbr"] = orh, orl, (orh + orl) / 2, orh - orl
+
+    S.update(price_action_sources(B))
+    with np.errstate(all="ignore"):
+        S["rvol"] = volume / S["volsma"]
     try:                                   # আগের ট্রেডিং-দিনের VRP z (শুধু অতীত — লিকেজ নেই); অপশন ডেটা না থাকলে nan
         vz = vrp_series_all(D)
         arr = np.array([vz.get(int(D.du[i - 1]), np.nan) if i > 0 else np.nan for i in range(len(D.du))], float)

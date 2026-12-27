@@ -86,55 +86,65 @@ def kaufman_er(close, n=14):
 
 
 def futures_volume_flow(B, window=20):
-    """সাইনড ভলিউম-ফ্লো, ক্রমযোগী ডেল্টা, RVOL ও সেশন-VWAP z-স্কোর (বন্ধ হওয়া বার ধরে)।
-    ভলিউম না থাকলে (ইনডেক্স স্পট) volume_available=False এবং শুধু VWAP-হীন সূচক ফেরত যায়।"""
+    """Signed flow and session VWAP from observed bars; missing is not zero.
+
+    Each metric requires its own complete input scope. An older gap prevents
+    a total cumulative delta but need not invalidate a later exact window.
+    This function does not certify the market-data provider or volume basis.
+    """
     n = int(getattr(B, "n", 0))
     out = {"volume_available": False, "flow_last": None, "cum_delta": None, "cum_delta_slope": None,
-           "rvol": None, "vwap": None, "vwap_z": None, "flow_bias": 0}
+           "rvol": None, "vwap": None, "vwap_z": None, "flow_bias": 0,
+           "vwap_basis": "unavailable"}
     if n < 3:
         return out
     o, h, l, c, v = (np.asarray(x, float) for x in (B.o, B.h, B.l, B.c, B.v))
-    window = int(window)
-    if not np.isfinite(v).any() or float(np.nansum(v[-window:])) <= 0:
-        # ভলিউমহীন (ইনডেক্স স্পট): সমান-ওজনের সেশন-গড় (TWAP) দিয়ে ভিডব্লিউএপি-বিকল্প
-        day = np.asarray(B.day)
-        m = day == day[-1]
-        if m.sum() >= 3:
-            tp = (h[m] + l[m] + c[m]) / 3.0
-            tw = np.cumsum(tp) / np.arange(1, len(tp) + 1)
-            dev = c[m] - tw
-            sd = float(np.std(dev, ddof=1))
-            out["vwap"] = _f(tw[-1], 2)
-            out["vwap_z"] = _f(dev[-1] / sd, 3) if sd > 1e-9 else 0.0
-            out["vwap_basis"] = "TWAP (ভলিউম নেই)"
-        return out
-    out["volume_available"] = True
-    out["vwap_basis"] = "VWAP"
-    with np.errstate(all="ignore"):
-        sf = v * (c - o) / (h - l + 1e-9)
-    sf = np.where(np.isfinite(sf), sf, 0.0)
-    cd = np.cumsum(sf)
-    out["flow_last"] = _f(sf[-1], 2)
-    out["cum_delta"] = _f(cd[-1], 2)
+    window = max(1, int(window))
     w = min(window, n)
-    xs = np.arange(w, dtype=float)
-    ys = cd[-w:]
-    if w >= 3 and np.ptp(ys) > 0:
-        out["cum_delta_slope"] = _f(np.polyfit(xs, ys, 1)[0] / (np.mean(np.abs(v[-w:])) + 1e-9), 4)
-    base = v[max(0, n - 1 - window):n - 1]
-    if len(base) >= 3 and np.mean(base) > 0:
-        out["rvol"] = _f(v[-1] / np.mean(base), 3)
-    # শেষ বারের দিনের VWAP
+    known = np.isfinite(v) & (v >= 0)
+    positive = known & (v > 0)
+    out["volume_available"] = bool(known[-w:].all() and positive[-w:].any())
+    observed_flow = known & np.isfinite(o) & np.isfinite(h) & np.isfinite(l) & np.isfinite(c) & (h >= l)
+    sf = np.full(n, np.nan)
+    with np.errstate(all="ignore"):
+        sf[observed_flow] = v[observed_flow] * (c[observed_flow] - o[observed_flow]) / (h[observed_flow] - l[observed_flow] + 1e-9)
+    if positive.any():
+        out["flow_last"] = _f(sf[-1], 2)
+        if np.isfinite(sf).all():
+            out["cum_delta"] = _f(np.sum(sf), 2)
+        # Slope is invariant to a constant cumulative offset; do not need or
+        # invent the missing earlier contribution to the cumulative total.
+        if w >= 3 and out["volume_available"] and np.isfinite(sf[-w:]).all():
+            ys = np.cumsum(sf[-w:])
+            if np.ptp(ys) > 0:
+                out["cum_delta_slope"] = _f(np.polyfit(np.arange(w, dtype=float), ys, 1)[0] / (np.mean(v[-w:]) + 1e-9), 4)
+        start = max(0, n - 1 - window)
+        base = v[start:n - 1]
+        if len(base) >= 3 and known[start:].all() and np.mean(base) > 0:
+            out["rvol"] = _f(v[-1] / np.mean(base), 3)
     day = np.asarray(B.day)
     m = day == day[-1]
     tp = (h[m] + l[m] + c[m]) / 3.0
     vv = v[m]
-    if vv.sum() > 0 and m.sum() >= 3:
-        vw = np.cumsum(tp * vv) / np.cumsum(vv)
-        dev = c[m] - vw
-        sd = float(np.std(dev, ddof=1)) if len(dev) > 2 else 0.0
-        out["vwap"] = _f(vw[-1], 2)
-        out["vwap_z"] = _f(dev[-1] / sd, 3) if sd > 1e-9 else 0.0
+    if m.sum() >= 3 and np.isfinite(tp).all():
+        if known[m].all() and positive[m].any():
+            cv = np.cumsum(vv)
+            vw = np.divide(np.cumsum(tp * vv), cv, out=np.full(len(vv), np.nan), where=cv > 0)
+            out["vwap"] = _f(vw[-1], 2)
+            out["vwap_basis"] = "VWAP"
+        elif not positive[m].any():
+            # A price-only fallback is explicitly TWAP, not market VWAP.
+            vw = np.cumsum(tp) / np.arange(1, len(tp) + 1)
+            out["vwap"] = _f(vw[-1], 2)
+            out["vwap_basis"] = "TWAP (ভলিউম নেই)"
+        else:
+            vw = None
+        if vw is not None:
+            dev = c[m] - vw
+            finite = dev[np.isfinite(dev)]
+            if len(finite) >= 3 and np.isfinite(dev[-1]):
+                sd = float(np.std(finite, ddof=1))
+                out["vwap_z"] = _f(dev[-1] / sd, 3) if sd > 1e-9 else 0.0
     sl = out["cum_delta_slope"]
     out["flow_bias"] = 0 if sl is None else (1 if sl > 0.05 else (-1 if sl < -0.05 else 0))
     return out
@@ -326,67 +336,106 @@ def vrp_series_all(D, te_m=840, lookback=60):
 
 
 def fno_live_oi_layer(oi_chain=None):
-    """Tier-2: লাইভ OI চেইন। ইনপুট {"spot":..,"rows":[{strike,ce_oi,pe_oi,ce_oi_chg,pe_oi_chg,ce_ltp_chg,pe_ltp_chg}]}
-    OHLC-ভিত্তিক Tier-1 সবসময় সক্রিয়; OI না থাকলে Tier-2 নিষ্ক্রিয়।"""
-    if not oi_chain or not isinstance(oi_chain, dict) or not oi_chain.get("rows"):
-        return {"tier2_active": False, "note": "OHLC Vol-Surface Tier-1 active; connect OI feed for Tier-2"}
-    rows = [r for r in oi_chain["rows"] if isinstance(r, dict) and r.get("strike") is not None]
-    if not rows:
-        return {"tier2_active": False, "note": "OI চেইনে কোনো বৈধ সারি নেই"}
+    """Tier-2 OI analytics from the supplied chain only, without zero filling.
 
-    def g(r, k):
+    Static OI and directional changes have separate evidence requirements.
+    A missing or ambiguous change cannot become a directional quadrant.
+    No provider completeness or execution verification is implied.
+    """
+    def inactive(note):
+        return {"tier2_active": False, "oi_flow_available": False, "note": note}
+
+    def number(value):
+        if isinstance(value, (bool, np.bool_)):
+            return None
         try:
-            x = float(r.get(k) or 0.0)
-            return x if math.isfinite(x) else 0.0
-        except (TypeError, ValueError):
-            return 0.0
+            x = float(value)
+            return x if math.isfinite(x) else None
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+    if not isinstance(oi_chain, dict) or not isinstance(oi_chain.get("rows"), (list, tuple)) or not oi_chain["rows"]:
+        return inactive("OHLC Vol-Surface Tier-1 active; OI feed unavailable")
+    by_strike = {}
+    for row in oi_chain["rows"]:
+        if not isinstance(row, dict):
+            return inactive("Incomplete OI chain row")
+        strike, ce, pe = (number(row.get(key)) for key in ("strike", "ce_oi", "pe_oi"))
+        if strike is None or strike <= 0 or ce is None or ce < 0 or pe is None or pe < 0:
+            return inactive("Invalid or missing strike-level OI")
+        if strike in by_strike:
+            return inactive("Duplicate OI strike; chain identity ambiguous")
+        by_strike[strike] = (ce, pe, row)
+    strikes = sorted(by_strike)
+    ce_by = {k: by_strike[k][0] for k in strikes}
+    pe_by = {k: by_strike[k][1] for k in strikes}
+    ce_oi, pe_oi = sum(ce_by.values()), sum(pe_by.values())
+    if not math.isfinite(ce_oi) or not math.isfinite(pe_oi) or not (ce_oi > 0 or pe_oi > 0):
+        return inactive("No positive finite OI balances")
 
     def quad(px, oi):
-        if px >= 0 and oi >= 0:
+        if px > 0 and oi > 0:
             return "FRESH_BUYING"
-        if px < 0 and oi >= 0:
+        if px < 0 and oi > 0:
             return "INSTITUTIONAL_WRITING"
-        if px >= 0 and oi < 0:
+        if px > 0 and oi < 0:
             return "SHORT_COVERING"
         return "LONG_UNWINDING"
 
     tot = {"CE": {}, "PE": {}}
-    for r in rows:
+    flow_available = True
+    for k in strikes:
+        row = by_strike[k][2]
         for side, pk, ok in (("CE", "ce_ltp_chg", "ce_oi_chg"), ("PE", "pe_ltp_chg", "pe_oi_chg")):
-            oi = g(r, ok)
-            if oi == 0:
+            change = number(row.get(ok))
+            if change is None:
+                flow_available = False
                 continue
-            qd = quad(g(r, pk), oi)
-            tot[side][qd] = tot[side].get(qd, 0.0) + abs(oi)
-    ce_oi = sum(g(r, "ce_oi") for r in rows)
-    pe_oi = sum(g(r, "pe_oi") for r in rows)
+            if change == 0:
+                continue
+            price = number(row.get(pk))
+            if price is None or price == 0:
+                flow_available = False
+                continue
+            qd = quad(price, change)
+            tot[side][qd] = tot[side].get(qd, 0.0) + abs(change)
+    if not flow_available or not all(math.isfinite(v) for side in tot.values() for v in side.values()):
+        flow_available = False
+        tot = {"CE": {}, "PE": {}}
+
     pcr = pe_oi / ce_oi if ce_oi > 0 else None
-    strikes = sorted({float(r["strike"]) for r in rows})
-    ce_by = {float(r["strike"]): g(r, "ce_oi") for r in rows}
-    pe_by = {float(r["strike"]): g(r, "pe_oi") for r in rows}
     best = None
     for k in strikes:
-        pain = sum(max(0.0, k - s) * ce_by.get(s, 0.0) for s in strikes) + sum(max(0.0, s - k) * pe_by.get(s, 0.0) for s in strikes)
+        pain = sum(max(0.0, k - s) * ce_by[s] for s in strikes) + sum(max(0.0, s - k) * pe_by[s] for s in strikes)
+        if not math.isfinite(pain):
+            return inactive("Nonfinite OI pain calculation")
         if best is None or pain < best[1]:
             best = (k, pain)
     mp = best[0] if best else None
-    spot = oi_chain.get("spot")
-    spot = float(spot) if spot is not None and math.isfinite(float(spot)) else None
-    pin = bool(mp is not None and spot and abs(spot - mp) / spot <= 0.003)
-    wall_ce = max(strikes, key=lambda s: ce_by.get(s, 0.0)) if strikes else None
-    wall_pe = max(strikes, key=lambda s: pe_by.get(s, 0.0)) if strikes else None
-    ce_dom = max(tot["CE"], key=tot["CE"].get) if tot["CE"] else None
-    pe_dom = max(tot["PE"], key=tot["PE"].get) if tot["PE"] else None
+    spot = number(oi_chain.get("spot"))
+    pin = abs(spot - mp) / spot <= 0.003 if mp is not None and spot is not None and spot > 0 else None
+    wall_ce = max(strikes, key=ce_by.get) if ce_oi > 0 else None
+    wall_pe = max(strikes, key=pe_by.get) if pe_oi > 0 else None
+
+    def dominant(counts):
+        if not counts:
+            return None
+        largest = max(counts.values())
+        tied = [key for key, value in counts.items() if value == largest]
+        return tied[0] if len(tied) == 1 else None
+
+    ce_dom, pe_dom = dominant(tot["CE"]), dominant(tot["PE"])
     bias = 0
-    if pe_dom in ("INSTITUTIONAL_WRITING",) or ce_dom in ("LONG_UNWINDING",):
+    if pe_dom == "INSTITUTIONAL_WRITING" or ce_dom == "LONG_UNWINDING":
         bias += 1
-    if ce_dom in ("INSTITUTIONAL_WRITING",) or pe_dom in ("LONG_UNWINDING",):
+    if ce_dom == "INSTITUTIONAL_WRITING" or pe_dom == "LONG_UNWINDING":
         bias -= 1
-    return {"tier2_active": True, "pcr": _f(pcr, 3), "max_pain": _f(mp, 2), "pinning": pin,
-            "resistance_wall": _f(wall_ce, 2), "support_wall": _f(wall_pe, 2),
-            "ce_flow": {k: _f(v, 0) for k, v in tot["CE"].items()}, "pe_flow": {k: _f(v, 0) for k, v in tot["PE"].items()},
+    return {"tier2_active": True, "oi_flow_available": flow_available, "pcr": _f(pcr, 3),
+            "max_pain": _f(mp, 2), "pinning": pin, "resistance_wall": _f(wall_ce, 2),
+            "support_wall": _f(wall_pe, 2), "ce_flow": {k: _f(v, 0) for k, v in tot["CE"].items()},
+            "pe_flow": {k: _f(v, 0) for k, v in tot["PE"].items()},
             "ce_dominant": ce_dom, "pe_dominant": pe_dom, "oi_bias": int(np.sign(bias)),
-            "note": "Tier-2 OI quadrant সক্রিয়"}
+            "note": "Tier-2 OI quadrant active" if flow_available else "Static OI available; directional change evidence incomplete"}
 
 
 def _ai_session_atr(B, n=14):

@@ -1,0 +1,85 @@
+'use strict';
+// Actual Builder field, Run/job, result save, Strategy Library and navigation
+// handlers; synthetic Vault/job transport only. No real DB or provider.
+// This is an offline acceptance matrix, not full owner E2E certification.
+const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),assert=require('node:assert/strict');
+const js=name=>fs.readFileSync(path.join(__dirname,'../builder/ui/js',name),'utf8');
+function find(n,p){return n&&typeof n==='object'&&(p(n)?n:n.children.map(x=>find(x,p)).find(Boolean));}
+function all(n,p){return n&&typeof n==='object'?[...(p(n)?[n]:[]),...n.children.flatMap(x=>all(x,p))]:[];}
+function h(tag,attrs={},...kids){return {tag,attrs,children:kids.flat(8).filter(x=>x!=null),listeners:attrs.on||{},value:String(attrs.value??''),checked:!!attrs.checked,disabled:!!attrs.disabled,hidden:false,textContent:'',style:{},scrollLeft:0,validity:{},dataset:{},classList:{toggle(){}},
+  get valueAsNumber(){return this.value.trim()===''?NaN:Number(this.value);},get childNodes(){return this.children;},
+  append(...xs){this.children.push(...xs.flat(8).filter(x=>x!=null));},replaceChildren(...xs){this.children=[];this.append(...xs);},
+  addEventListener(k,f){this.listeners[k]=f;},setAttribute(k,v){this.attrs[k]=v;},removeAttribute(k){delete this.attrs[k];},setCustomValidity(){},focus(){},reportValidity(){},
+  querySelector(s){return find(this,n=>s.startsWith('.')&&String(n.attrs.class||'').split(' ').includes(s.slice(1)));},
+  querySelectorAll(s){return s==='button,input,select,textarea'?all(this,n=>['button','input','select','textarea'].includes(n.tag)):[];},contains(n){return !!find(this,x=>x===n);},
+  set innerHTML(v){this.children=[];},get innerHTML(){return ''},set className(v){this.attrs.class=v;},get className(){return this.attrs.class||'';}};}
+function text(n){return typeof n==='object'?(n.textContent||'')+' '+n.children.map(text).join(' '):String(n);}
+const clone=x=>JSON.parse(JSON.stringify(x)),storage=new Map(),calls=[],jobs=[],alerts=[];
+const defaults={general:{tf:5,lots:1,from:'2026-12-01',to:'2026-12-03'},ind:{},cases:[{name:'Run case',entry:[],exit:[]}]};
+const server=[{id:'original',name:'Working',folder:'Research',note:'',updated:'2026-12-01',summary:null,settings:clone(defaults)}];
+const list=()=>({folders:['General','Research'],items:server.map(({settings,...r})=>clone(r)),trash:0});
+const nodes={'t-build':h('section'),'t-res':h('section'),'t-pre':h('section'),'t-home':h('section'),run:h('button'),status:h('div'),prog:h('div')};
+const select=s=>s==='#t-build input[data-gb-draft-number][aria-invalid="true"]'?find(nodes['t-build'],n=>n.attrs['aria-invalid']==='true'):nodes[s.slice(1)]||null;
+let ctx,approve=true,getOverride=null,getWait=null;
+const transport=async(url,body)=>{
+ calls.push({url,body:body===undefined?undefined:clone(body)});
+ if(url==='/api/start'){assert.equal(body.kind,'run');jobs.push(clone(body.settings));return {id:String(jobs.length)};}
+ if(url.startsWith('/api/job?id=')){const run=jobs[Number(url.split('=').at(-1))-1],net=run.general.lots*12.4;return {status:'done',progress:1,secs:.1,result:{stats:{all:{n:1,net,pf:99,profit_factor_state:'unbounded',win:100,dd:0,dd_pct:0,exp:net,rec:0,pm:100,nm:1,costs:1,gross:net+1,wins:1,losses:0,avg_w:net,avg_l:0,avg_r:null,best:net,worst:net,mcw:1,mcl:0,hold:20,dd_len:0}},meta:{from:run.general.from,to:run.general.to,days:3,skipped:{}},an:{},yearly:[],monthly:[],trades:[{date:run.general.from,side:'BUY CE',in:'09:30',out:'10:00',entry:10,exit:15,net,reason:'Target'}]}};}
+ if(url==='/api/vault/get'){const row=server.find(x=>x.id===body.id);if(getWait)return getWait;return getOverride|| (row?clone(row):{error:'missing'});}
+ if(url==='/api/vault/save'){const id='saved-'+server.length;server.push({id,name:body.name,folder:body.folder,note:body.note,updated:'2026-12-27T20:00:0'+server.length,summary:clone(body.summary),settings:clone(body.settings)});return {id,...list()};}
+ throw Error('Unexpected API '+url);
+};
+const doc={querySelector:select,querySelectorAll:()=>[],getElementById:id=>nodes[id]||null};
+ctx=vm.createContext({document:doc,window:{addEventListener(){},scrollTo(){}},location:{hash:'#build'},localStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},
+  hStub:h,fixtureMeta:{info:{inst:'BN',mode:'db'},defaults:clone(defaults),case:clone(defaults.cases[0]),slot:{src:'close'},vault:list(),datasets:[],presets:{builtin:{}}},initial:clone(defaults),transport,
+  setTimeout:fn=>{fn();return 1;},alert:m=>alerts.push(m),confirm:()=>approve,gbCatalogUnlock:null,GB_CATALOG_TABS:new Set(),gbWarmVisibleCatalog(){},shellClose(){},tabifyResults(){},drawEq(){},SCAT_REDRAW:null,dlCsv(){},console});
+vm.runInContext(js('00_core.js'),ctx);vm.runInContext('h=hStub; META=fixtureMeta; S=initial;',ctx);
+for(const name of ['20_jobs.js','30_results.js','45_library.js','40_tune.js','75_tabs.js'])vm.runInContext(js(name),ctx);
+vm.runInContext('api=transport; renderPortfolio=()=>{}; renderBuild=()=>{};',ctx);
+// Exercise the actual numeric Builder field inside the page adapter rather than
+// requiring unrelated chart, shell and all indicator DOM dependencies.
+ctx.drawBuild=()=>{nodes['t-build'].replaceChildren(vm.runInContext("numCtl('general.lots','Lots',1)",ctx));};
+vm.runInContext('renderBuild=drawBuild; showTab("build")',ctx);
+const byLabel=(root,label)=>find(root,n=>n.attrs['aria-label']===label),cnt=url=>calls.filter(c=>c.url===url).length;
+const setLots=lots=>{const f=find(nodes['t-build'],n=>n.attrs['data-gb-draft-number']);assert.ok(f);f.value=String(lots);f.listeners.input();};
+const currentDraft=()=>vm.runInContext('JSON.stringify(S)',ctx);
+const currentResult=()=>vm.runInContext('LAST',ctx);
+const page=()=>vm.runInContext('CUR_TAB',ctx);
+async function manualSave(name,folder){const n=byLabel(nodes['t-res'],'Backtest strategy name'),f=byLabel(nodes['t-res'],'Backtest strategy folder');assert.ok(n&&f);if(name!==undefined)n.value=name;if(folder!==undefined)f.value=folder;await byLabel(nodes['t-res'],'Save completed backtest').listeners.click();}
+(async()=>{
+ setLots(2);assert.equal(JSON.parse(storage.get('ab_S2')).general.lots,2);
+ await nodes.run.listeners.click();assert.equal(page(),'res');assert.equal(jobs[0].general.lots,2);assert.equal(currentResult().stats.all.net,24.8);
+ assert.equal(cnt('/api/vault/save'),0,'legacy Run does not auto-save; do not certify this absent contract');
+ const first=currentResult();await manualSave('Run One','Research');
+ assert.equal(cnt('/api/vault/save'),1);const saved=clone(server[1]);assert.equal(saved.settings.general.lots,2);assert.equal(saved.folder,'Research');assert.equal(saved.summary.n,1);assert.equal('result' in saved,false,'legacy endpoint persists only settings/summary');
+ vm.runInContext('showTab("pre")',ctx);assert.match(text(nodes['t-pre']),/Run One/);
+ vm.runInContext('showTab("res")',ctx);assert.equal(currentResult(),first,'same browser session keeps current in-memory result');
+ // Simulate loss of the transient result, retaining only actual Vault record.
+ vm.runInContext('LAST=null; LASTRUN=null; showTab("pre")',ctx);nodes['t-res'].replaceChildren();
+ const show=byLabel(nodes['t-pre'],'Show strategy Run One');await show.listeners.click();assert.match(text(nodes['t-pre']),/Saved strategy: Run One/);assert.equal(currentResult(),null,'saved strategy read does not restore historical result');
+ const copy=byLabel(nodes['t-pre'],'Copy and edit strategy Run One');assert.ok(copy,'Library must expose new editable draft without marking saved original active');
+ const beforeCopy=currentDraft(),beforeRaw=storage.get('ab_S2'),beforeGet=cnt('/api/vault/get');
+ approve=false;await copy.listeners.click();assert.equal(cnt('/api/vault/get'),beforeGet);assert.equal(currentDraft(),beforeCopy);approve=true;
+ getOverride={...saved,id:'wrong'};await copy.listeners.click();assert.equal(currentDraft(),beforeCopy);assert.equal(storage.get('ab_S2'),beforeRaw);assert.match(text(nodes['t-pre']),/receipt does not match/);getOverride=null;
+ let resolve;getWait=new Promise(r=>resolve=r);
+ const pending=copy.listeners.click();await copy.listeners.click();assert.equal(cnt('/api/vault/get'),beforeGet+2,'pending copy click cannot issue duplicate GET');
+ vm.runInContext('S.general.lots=7;persist()',ctx);resolve(clone(saved));await pending;getWait=null;
+ assert.equal(JSON.parse(currentDraft()).general.lots,7);assert.match(text(nodes['t-pre']),/draft or Library changed/);
+ vm.runInContext('setActive("original")',ctx);assert.equal(storage.get('gb_active_id'),'original');
+ await copy.listeners.click();assert.equal(page(),'build');assert.equal(JSON.parse(currentDraft()).general.lots,2);assert.equal(vm.runInContext('VLT.active',ctx),null);assert.equal(storage.get('gb_active_id'),undefined);
+ assert.equal(cnt('/api/vault/save'),1,'Copy & Edit is draft-only, no DB write');
+ setLots(3);assert.equal(server[1].settings.general.lots,2);
+ await nodes.run.listeners.click();assert.equal(page(),'res');assert.equal(jobs[1].general.lots,3);assert.equal(currentResult().stats.all.net,37.2);
+ assert.equal(cnt('/api/vault/save'),1,'auto-save full result remains blocked by legacy contract');
+ const name=byLabel(nodes['t-res'],'Backtest strategy name'),folder=byLabel(nodes['t-res'],'Backtest strategy folder');
+ assert.equal(name.value,'Run One Copy 1');assert.equal(folder.value,'Research');
+ await manualSave();assert.equal(server.length,3);assert.equal(server[2].name,'Run One Copy 1');assert.equal(server[2].folder,'Research');assert.equal(server[2].settings.general.lots,3);
+ assert.deepEqual(server[1],saved,'original saved strategy byte-for-byte unchanged in transport fixture');
+ assert.equal(cnt('/api/vault/update'),0);
+ // Replacing the working draft (not simply editing it) cannot inherit the
+ // copied source metadata for a later, unrelated run.
+ vm.runInContext('S=fixSettings(META.defaults); persist(); showTab("build")',ctx);
+ await nodes.run.listeners.click();assert.equal(byLabel(nodes['t-res'],'Backtest strategy name').value,'');
+ assert.equal(cnt('/api/vault/save'),2);
+ console.log('Offline acceptance: draft edit/run/results PASS; manual new copy save PASS; same-session result retained PASS; read saved settings/summary PASS; Copy & Edit isolation and rerun PASS; same-folder manual fallback PASS; AUTO-SAVE and durable full-result reopen BLOCKED by legacy Vault contract');
+})().catch(e=>{console.error(e);process.exitCode=1});

@@ -124,17 +124,17 @@ function savedBacktestPanel(s,row){
 """
 
 STRATEGY_LIBRARY_JS = r"""
-let libraryRevision=0,libraryBusy=false;
+let libraryRevision=0,libraryLoadRevision=0,libraryBusy=false;
 let builderDraftStaged=false;
 function clearStrategyLibrary(){
- libraryRevision++;libraryBusy=false;builderDraftStaged=false;
+ libraryRevision++;libraryLoadRevision++;libraryBusy=false;builderDraftStaged=false;
  $('libraryImport').reset();$('librarySave').reset();
  $('libraryItems').replaceChildren();$('libraryArchived').replaceChildren();$('libraryStatus').textContent='';
  $('libraryRefresh').disabled=false;
 }
 async function libraryMutation(path,payload,button){
  if(libraryBusy)return;
- const gen=epoch;libraryBusy=true;if(button)button.disabled=true;
+ const gen=epoch;libraryLoadRevision++;libraryBusy=true;if(button)button.disabled=true;
  try{
   const result=await api('/api/workspace/strategies/'+path,payload);
   if(gen!==epoch)return;
@@ -159,16 +159,25 @@ function renderStrategyLibrary(result,templates,options={}){
    libraryMutation('visibility',{strategy_id:s.strategy_id,is_public:!s.is_public,visibility_revision:s.visibility_revision},toggle);};
   const load=node('button','Load settings');load.type='button';
   load.onclick=async()=>{
-   const gen=epoch;load.disabled=true;
+   if(libraryBusy||!row.isConnected)return;
+   const gen=epoch,seq=++libraryLoadRevision,listRevision=libraryRevision;
+   const draftState=()=>JSON.stringify([$('libraryName').value,$('libraryInstrument').value,$('librarySettings').value,builderDraftStaged]);
+   const draft=draftState();
+   const current=()=>gen===epoch&&seq===libraryLoadRevision&&listRevision===libraryRevision&&row.isConnected&&!libraryBusy;
+   load.disabled=true;
    try{
     const v=await api('/api/workspace/strategies/export',{strategy_id:s.strategy_id});
-    if(gen!==epoch)return;
+    if(!current()||draftState()!==draft)return;
+    if(v?.strategy_id!==s.strategy_id||v.source_id!==s.strategy_id||v.snapshot_hash!==s.snapshot_hash||
+      v.instrument!==s.instrument||v.name!==s.name||!v.settings||typeof v.settings.general!=='object'||!v.settings.general||
+      Array.isArray(v.settings.general)||typeof v.settings.ind!=='object'||!v.settings.ind||Array.isArray(v.settings.ind)||
+      !Array.isArray(v.settings.cases))throw Error('Invalid saved revision export scope');
     builderDraftStaged=false;$('libraryName').value=v.name;$('libraryInstrument').value=v.instrument;
     $('librarySettings').value=JSON.stringify(v.settings,null,2);
     $('librarySave').closest('details').open=true;
     $('libraryStatus').textContent='Saved settings loaded. Copy to Builder or save changes as a new private revision.';
     $('librarySettings').focus();
-   }catch(e){if(gen===epoch)$('libraryStatus').textContent=e.message;}
+   }catch(e){if(current()&&draftState()===draft)$('libraryStatus').textContent=e.message;}
    finally{if(gen===epoch&&load.isConnected)load.disabled=false;}
   };
   const remove=node('button','Archive strategy');remove.type='button';
@@ -180,7 +189,9 @@ function renderStrategyLibrary(result,templates,options={}){
    try{
     const r=await api('/api/workspace/strategies/review',{strategy_id:s.strategy_id,snapshot_hash:s.snapshot_hash});
     if(gen!==epoch||!row.isConnected)return;
-    if(r.strategy_id!==s.strategy_id||r.snapshot_hash!==s.snapshot_hash||r.execution_eligible!==false||r.backtest_performed!==false)throw Error('Invalid review scope');
+    if(r.strategy_id!==s.strategy_id||r.snapshot_hash!==s.snapshot_hash||r.instrument!==s.instrument||
+       r.execution_eligible!==false||r.backtest_performed!==false||r.live_orders_enabled!==false||r.normalized_only!==true||
+       !Array.isArray(r.cases)||!Array.isArray(r.limitations))throw Error('Invalid review scope');
     detail.replaceChildren(node('p','Shared Builder normalization · '+r.timeframe+'m · '+r.signal_chart+' signals · Not a backtest'));
     for(const c of r.cases){
      const section=node('article','');section.append(node('strong','Case '+(c.case_index+1)+' · '+(c.enabled?'Enabled':'Disabled')+' · '+c.trigger),node('p','Entry '+c.entry_start+' to '+c.entry_end+' · '+c.entry_conditions+' entry / '+c.exit_conditions+' exit conditions'));
@@ -234,7 +245,7 @@ $('librarySave').onsubmit=e=>{
  if(builderDraftStaged&&!confirm('Save this reviewed configuration to '+$('principal').textContent+' as a private strategy?'))return;
  libraryMutation('save',{name:$('libraryName').value,instrument:$('libraryInstrument').value,settings},e.currentTarget.querySelector('button'));
 };
-$('libraryDiscard').onclick=()=>{if(libraryBusy)return;$('librarySave').reset();builderDraftStaged=false;$('libraryStatus').textContent='Draft discarded.';};
+$('libraryDiscard').onclick=()=>{if(libraryBusy)return;libraryLoadRevision++;$('librarySave').reset();builderDraftStaged=false;$('libraryStatus').textContent='Draft discarded.';};
 $('libraryRefresh').onclick=refreshTradingRuns;
 """
 

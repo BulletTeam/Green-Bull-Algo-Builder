@@ -163,6 +163,7 @@ function renderBuild() {
       G('charges_pct', 'চার্জ % (বিক্রয় টার্নওভারে, আনুমানিক)', 0.01),
       h('div', {class: 'note', style: 'flex:1 1 100%'}, 'চার্জ % = STT + এক্সচেঞ্জ + GST ইত্যাদির আনুমানিক যোগফল। নিজের ব্রোকারের চার্জ দেখে ঠিক করুন।'))));
 
+  root.append(conditionSourcePicker());
   const I = (k, l, parts) => h('div', {class: 'ind'}, h('b', {}, l), ...parts);
   const ip = (k, f, l, st) => F(l, numCtl('ind.' + k + '.' + f, l + ' [' + k.toUpperCase() + ']', st));
   const itf = k => F('TF', selCtl('ind.' + k + '.tf', TFS, null, true));
@@ -186,16 +187,101 @@ function renderBuild() {
 
 }
 
-function srcSel(path, noNumber) {
-  const s = h('select');
-  let grp = null, gname = '';
-  for (const [id, lb, g] of META.sources) {
-    if (noNumber && id === 'number') continue;
-    if (g !== gname) { grp = h('optgroup', {label: g}); s.append(grp); gname = g; }
-    grp.append(h('option', {value: id}, lb));
+// This is a palette for the condition editor, not an engine setting.
+// Price operands and existing rule sources are always available. An explicitly
+// selected indicator remains available across reload in this local browser.
+const GB_BASIC_CONDITION_SOURCES=new Set(['close','open','high','low','hl2','hlc3','ohlc4','number']);
+let gbExplicitConditionSources=new Set(),gbConditionSourceQuery='';
+try{
+  const saved=JSON.parse(localStorage.getItem('gb_builder_condition_sources')||'[]');
+  if(Array.isArray(saved))gbExplicitConditionSources=new Set(saved.filter(x=>typeof x==='string'));
+}catch(_){}
+function conditionSourceCatalog(){
+  const rows=Array.isArray(META?.sources)?META.sources:[];
+  const seen=new Set();
+  return rows.filter(row=>{
+    if(!Array.isArray(row)||typeof row[0]!=='string'||typeof row[1]!=='string'||typeof row[2]!=='string'||seen.has(row[0]))return false;
+    seen.add(row[0]);return true;
+  });
+}
+function conditionSourcesUsed(){
+  const used=new Set();
+  for(const c of Array.isArray(S?.cases)?S.cases:[]){
+    // Disabled rules may be enabled again; their operands must not disappear.
+    for(const part of ['entry','exit'])for(const r of Array.isArray(c?.[part])?c[part]:[]){
+      for(const k of ['l','r'])if(typeof r?.[k]==='string')used.add(r[k]);
+    }
   }
-  s.value = getp(path);
-  return s;
+  return used;
+}
+function fillConditionSourceSelect(s,path,noNumber,catalog=conditionSourceCatalog(),used=conditionSourcesUsed()){
+  const current=getp(path),groups=new Map();
+  s.replaceChildren();
+  for(const [id,label,group] of catalog){
+    if((noNumber&&id==='number')||(!GB_BASIC_CONDITION_SOURCES.has(id)&&!used.has(id)&&!gbExplicitConditionSources.has(id)&&id!==current))continue;
+    if(!groups.has(group)){const opt=h('optgroup',{label:group});groups.set(group,opt);s.append(opt);}
+    groups.get(group).append(h('option',{value:id},label));
+  }
+  // An imported unknown source stays explicitly unavailable. No nearest
+  // indicator or default operand is substituted or written into the draft.
+  if(typeof current==='string'&&(!catalog.some(([id])=>id===current)||(noNumber&&current==='number'))){
+    s.append(h('option',{value:current,disabled:true},'Unavailable source: '+current));
+  }
+  s.value=typeof current==='string'?current:'';
+}
+function srcSel(path,noNumber){
+  const s=h('select',{'data-gb-condition-source':'true','aria-label':noNumber?'Left condition source':'Right condition source'});
+  s._gbConditionPath=path;s._gbConditionNoNumber=noNumber;
+  fillConditionSourceSelect(s,path,noNumber);return s;
+}
+function refreshConditionSourceSelects(){
+  const catalog=conditionSourceCatalog(),used=conditionSourcesUsed();
+  for(const s of document.querySelectorAll('#t-build select[data-gb-condition-source]')){
+    fillConditionSourceSelect(s,s._gbConditionPath,s._gbConditionNoNumber,catalog,used);
+  }
+}
+function conditionSourcePicker(){
+  const search=h('input',{type:'search',value:gbConditionSourceQuery,placeholder:'Find indicators','aria-label':'Find condition indicators'}),
+    summary=h('div',{class:'note',role:'status'}),choices=h('div',{class:'gb-condition-source-choices'}),
+    note=h('div',{class:'note',role:'status'});
+  const pane=h('div',{class:'body',id:'gbConditionSourcePicker'},F('Find condition indicators',search),summary,choices,note,
+    h('div',{class:'note',style:'flex:1 1 100%'},'Condition menus show price fields, selected indicators and indicators already used in any draft rule. Remove or change a rule before hiding its source. Selection changes menus only; strategy rules and indicator calculations stay unchanged.'));
+  const count=()=>{
+    const used=conditionSourcesUsed(),catalog=conditionSourceCatalog().filter(([id])=>!GB_BASIC_CONDITION_SOURCES.has(id));
+    const n=catalog.filter(([id])=>used.has(id)||gbExplicitConditionSources.has(id)).length;
+    summary.textContent=n+' / '+catalog.length+' condition indicators available';
+  };
+  const paint=()=>{
+    const used=conditionSourcesUsed(),query=gbConditionSourceQuery.trim().toLowerCase(),groups=new Map();
+    choices.replaceChildren();
+    for(const [id,label,group] of conditionSourceCatalog()){
+      if(GB_BASIC_CONDITION_SOURCES.has(id)||(query&&!(label+' '+id+' '+group).toLowerCase().includes(query)))continue;
+      if(!groups.has(group)){
+        const field=h('fieldset',{},h('legend',{},group));groups.set(group,field);choices.append(field);
+      }
+      const inUse=used.has(id),cb=h('input',{type:'checkbox','data-gb-condition-choice':id,checked:inUse||gbExplicitConditionSources.has(id),disabled:inUse});
+      cb.addEventListener('change',()=>{
+        if(conditionSourcesUsed().has(id)){cb.checked=true;return;}
+        if(cb.checked)gbExplicitConditionSources.add(id);else gbExplicitConditionSources.delete(id);
+        try{
+          localStorage.setItem('gb_builder_condition_sources',JSON.stringify([...gbExplicitConditionSources]));
+          note.textContent='';
+        }catch(_){note.textContent='Selection updated for this page, but the browser could not save the preference.';}
+        refreshConditionSourceSelects();count();
+      });
+      groups.get(group).append(h('label',{},cb,h('span',{},label,inUse?' · Used in rule':'')));
+    }
+    if(!groups.size)choices.append(h('div',{class:'note'},'No matching indicators'));
+    count();
+  };
+  pane._gbPaint=paint;
+  search.addEventListener('input',()=>{gbConditionSourceQuery=search.value;paint();});
+  paint();
+  return dtl('condition-source-picker',false,h('summary',{},'Choose condition indicators'),pane);
+}
+function refreshConditionSources(){
+  refreshConditionSourceSelects();
+  document.querySelector('#gbConditionSourcePicker')?._gbPaint?.();
 }
 
 function conditionGroupSummary(list) {
@@ -222,7 +308,7 @@ function condRow(cpath, list, i, cname, part) {
   const on = chkCtl(p + '.on', () => renderBuild());
   const join = selCtl(p + '.join', [['AND', 'AND'], ['OR', 'OR']], () => renderBuild()); join.className = 'jn';
   if (!list.slice(0,i).some(r=>r.on)) join.style.visibility='hidden';
-  const L = srcSel(p + '.l', true); L.addEventListener('change', () => setp(p + '.l', L.value));
+  const L = srcSel(p + '.l', true); L.addEventListener('change', () => { setp(p + '.l', L.value); refreshConditionSources(); });
   const op = selCtl(p + '.op', META.ops, () => renderBuild());
   const noR = (sl.op === 'rising' || sl.op === 'falling');
   const isNum = sl.r === 'number';
@@ -320,6 +406,19 @@ function backToSingle(c) {
   c.action = l.action; c.opt = l.opt; c.strike = JJ(l.strike); c.sl = JJ(l.sl); c.tp = JJ(l.tp); c.trail = JJ(l.trail); c.be = JJ(l.be); c.tg = JJ(l.tg || c.tg); c.legs = null;
   return true;
 }
+// Draft-only copy: preserve every selected leg field, never silently flip
+// BUY/SELL, role, expiry, quantity, strike or risk settings as Add hedge does.
+function copyLegInputReady(root){
+  if(!root.isConnected)return false;
+  const invalid=root.querySelector('input[data-gb-draft-number][aria-invalid="true"]');
+  if(!invalid)return true;
+  const status=$('#status');if(status)status.textContent='Finish the invalid numeric input before copying this leg.';
+  invalid.focus();invalid.reportValidity();return false;
+}
+function finishLegCopy(message){
+  const saved=persist();renderBuild();
+  const status=$('#status');if(saved&&status)status.textContent=message;
+}
 function legCard(ci, k) {
   const c = S.cases[ci], lg = c.legs[k], p = 'cases.' + ci + '.legs.' + k;
   const rb = () => renderBuild();
@@ -354,6 +453,11 @@ function legCard(ci, k) {
   box.append(FC('Breakeven', chkCtl(p + '.be.on', rb)));
   if (lg.be.on) box.append(F('BE ট্রিগার %', numCtl(p + '.be.val', 'লেগ BE', 1)));
   box.append(...tgBlock({...lg,name:c.name+' leg '+(k+1)},p,Number(S.general.lots)*Number(lg.lots)));
+  box.append(h('button',{class:'btn s',type:'button','aria-label':'Copy leg '+(k+1),on:{click:()=>{
+    if(S.cases[ci]!==c||!Array.isArray(c.legs)||c.legs[k]!==lg||!copyLegInputReady(box))return;
+    c.legs.splice(k+1,0,JJ(lg));
+    finishLegCopy('Leg '+(k+1)+' copied to leg '+(k+2)+'. Review both legs before running.');
+  }}},'Copy leg'));
   box.append(h('button', {class: 'btn d s', on: {click: () => {
     if (c.legs.length===2 && !singleLegRepresentable(c.legs[1-k])) {
       toastMsg('অবশিষ্ট লেগের পরের এক্সপায়ারি, লট বা হেজ একক-লেগে রাখা যায় না। আগে লেগের সেটিং বদলান।');
@@ -511,8 +615,9 @@ function caseCard(ci) {
   if (isMulti(c)) {
     body.append(h('div', {class: 'sub'}, h('b', {style: 'color:var(--tx)'}, 'লেগ (' + c.legs.length + 'টি)'), h('span', {})));
     c.legs.forEach((lg, k) => body.append(legCard(ci, k)));
+    body.append(h('div',{class:'note',style:'flex:1 1 100%'},'Copy leg duplicates the selected draft leg exactly. If left unchanged, the duplicate can increase modeled exposure; review before backtesting.'));
     body.append(h('div', {style: 'flex:1 1 100%;display:flex;gap:7px;flex-wrap:wrap'},
-      h('button', {class: 'btn s', on: {click: () => { c.legs.push(Object.assign(JJ(c.legs[c.legs.length - 1]), {role: 'hedge', action: 'BUY'})); persist(); renderBuild(); }}}, '➕ লেগ যোগ'),
+      h('button', {class: 'btn s', on: {click: () => { c.legs.push(Object.assign(JJ(c.legs[c.legs.length - 1]), {role: 'hedge', action: 'BUY'})); persist(); renderBuild(); }}}, 'Add hedge leg'),
       h('button', {class: 'btn s', on: {click: () => { if (confirm('শুধু প্রথম লেগ রেখে একক-লেগে ফিরবেন?') && backToSingle(c)) { persist(); renderBuild(); } }}}, '◀ একক-লেগে ফিরুন')));
     body.append(h('div', {class: 'sub'}, h('b', {style: 'color:var(--tx)'}, 'বাস্কেট নিয়ম (সব লেগ একসাথে)'), h('span', {})));
     body.append(F('বাস্কেট MTM SL ₹/লট (0=বন্ধ)', numCtl(p + '.basket.mtm_sl', c.name + ' বাস্কেট SL', 100)), F('বাস্কেট MTM টার্গেট ₹/লট (0=বন্ধ)', numCtl(p + '.basket.mtm_tp', c.name + ' বাস্কেট TP', 100)),
@@ -542,7 +647,19 @@ function caseCard(ci) {
       body.append(F('ATM search ± strikes',range),h('div',{class:'note'},'Spot-signal Backtest and bound Paper use this window. Paper requires complete data within its shared 24-contract budget.'));
     }
     if (c.strike.mode === 'prem' && S.general.chart === 'prem') body.append(F('প্রিমিয়াম সীমা ± % (সিগন্যালের সময়)', numCtl(p + '.strike.band', c.name + ' ব্যান্ড', 5)));
-    body.append(h('button', {class: 'btn s', style: 'align-self:flex-start', on: {click: () => { c.legs = [legFromCaseJS(c), Object.assign(legFromCaseJS(c), {role: 'hedge', action: c.action === 'SELL' ? 'BUY' : 'SELL'})]; persist(); renderBuild(); }}}, '➕ লেগ যোগ করুন (মাল্টি-লেগ বানান)'));
+    body.append(h('div',{style:'display:flex;flex-wrap:wrap;gap:7px;flex:1 1 100%'},
+      h('button',{class:'btn s',type:'button','aria-label':'Copy single leg',on:{click:()=>{
+        if(S.cases[ci]!==c||isMulti(c)||!copyLegInputReady(body))return;
+        // Don't flatten an imported one-leg representation whose expiry,
+        // role or quantity cannot be represented by this single-leg form.
+        if(Array.isArray(c.legs)&&c.legs.length===1&&!singleLegRepresentable(c.legs[0])){
+          toastMsg('This imported leg has special expiry, role or quantity settings. Review it in a multi-leg draft before copying.');return;
+        }
+        const first=legFromCaseJS(c);c.legs=[first,JJ(first)];
+        finishLegCopy('Copied the current leg into a two-leg draft. Review both legs before running.');
+      }}},'Copy leg (multi-leg draft)'),
+      h('button',{class:'btn s',type:'button',on:{click:()=>{c.legs=[legFromCaseJS(c),Object.assign(legFromCaseJS(c),{role:'hedge',action:c.action==='SELL'?'BUY':'SELL'})];persist();renderBuild();}}},'Add hedge leg (multi-leg draft)')),
+      h('div',{class:'note',style:'flex:1 1 100%'},'Copy creates an identical second modeled leg; Add hedge creates the existing opposite-action hedge. Review the draft before backtesting.'));
   }
   body.append(h('button', {class: 'btn g s', style: 'align-self:flex-start', on: {click: () => openPayoff(ci)}}, '📊 Payoff ও Greeks দেখুন'));
   body.append(condBlock(ci, 'entry', 'এন্ট্রি শর্ত', 'সিগন্যাল ক্যান্ডেল ক্লোজে, এন্ট্রি পরের বারের ওপেনে'));
