@@ -309,7 +309,7 @@ async function openChart(i, legIndex=0, focusLeg=false) {
   ov.append(ctl);
   const ctxBox = h('div', {style: 'margin:0 10px 8px'}); ov.append(ctxBox);
   const drawCtxBox = () => { ctxBox.innerHTML = ''; if (!CHS.ctx || !d.ctx) return; const cv = h('canvas', {style: 'display:block;border-radius:8px'}); ctxBox.append(h('div', {style: 'font-size:11px;color:#8b96a8;margin-bottom:3px'}, 'মাল্টি-ডে প্রেক্ষাপট (আগের দিনগুলো + আজ, ' + d.tf + 'm বার; PDH/PDL ও গ্যাপ)'), cv); drawCtx(cv, d); };
-  const info = h('div', {style: 'margin:0 10px 8px;min-height:88px;font-size:12px;line-height:1.5;background:#131922;border:1px solid #2a3445;border-radius:8px;padding:6px 9px;color:#c7d0de'}, 'চার্টে আঙুল রাখুন বা টানুন: ক্রসহেয়ার ও মান দেখাবে। দুই আঙুলে জুম/সরানো, ডবল-ট্যাপে পুরো দিন। ওপরের নামে ট্যাপ করলে ইন্ডিকেটর লুকাবে।');
+  const info = h('div', {style: 'margin:0 10px 8px;min-height:88px;font-size:12px;line-height:1.5;background:#131922;border:1px solid #2a3445;border-radius:8px;padding:6px 9px;color:#c7d0de'}, 'Tap for crosshair details. Drag horizontally to pan; scroll vertically to move between panes. Pinch to zoom, double-tap to fit the day. Tap an indicator name to hide/show it.');
   ov.append(info);
   const box = h('div', {style: 'position:relative;margin:0 0 6px;touch-action:pan-y;user-select:none;-webkit-user-select:none'}); ov.append(box);
   let panes = []; const paneCanvases=new Map();
@@ -369,49 +369,78 @@ async function openChart(i, legIndex=0, focusLeg=false) {
     if (iv.length) info.append(h('div', {style: 'color:#8b96a8'}, iv.join(' · ')));
   }
   // টাচ/মাউস
-  const P = new Map(); let pinch = null, tapAt = 0, moved = 0, startXY = null;
+  const P = new Map(); let pinch = null, tapAt = 0, gesture = null;
   const local = e => { for (const cv of panes) { const r = cv.getBoundingClientRect(); if (e.clientY >= r.top && e.clientY <= r.bottom) return {cv, x: e.clientX - r.left, y: e.clientY - r.top}; } const r = panes[0].getBoundingClientRect(); return {cv: panes[0], x: e.clientX - r.left, y: 0}; };
   function cross(e) {
     const L = local(e), t = tAt(L.x), snapped = t0 + Math.floor((t - t0) / base) * base + base / 2;
-    if (t < t0 || t > t1) return;
+    if (t < t0 || t >= t1 || t >= R.b || t < R.a) return;
     R.cx = snapped; R.cy = L.y; R.cid = L.cv._id; showInfo(snapped); redraw();
   }
   box.addEventListener('pointerdown', e => {
-    if (!panes.length) return;
-    P.set(e.pointerId, {x: e.clientX, y: e.clientY}); moved = 0; startXY = {x: e.clientX, y: e.clientY};
+    if (!panes.length || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    P.set(e.pointerId, {x: e.clientX, y: e.clientY});
     try { box.setPointerCapture(e.pointerId); } catch (_) {}
-    if (P.size === 2) { const [p, q] = [...P.values()]; const r = box.getBoundingClientRect(); pinch = {d: Math.hypot(p.x - q.x, p.y - q.y) || 1, a: R.a, b: R.b, m: (p.x + q.x) / 2 - r.left}; R.cx = null; }
-    else if (e.pointerType !== 'mouse' || e.button === 0) cross(e);
+    if (P.size === 1) {
+      gesture = {mode:'pending',x:e.clientX,y:e.clientY,a:R.a,b:R.b};
+      cross(e);
+    } else {
+      // A multi-touch sequence is never a tap, even when the fingers hardly move
+      // or one finger leaves earlier. A third finger cancels the pinch geometry.
+      tapAt = 0; R.cx = null;
+      if (P.size === 2 && gesture.mode !== 'multi' && gesture.mode !== 'cancel') {
+        const [p,q] = [...P.values()], r = box.getBoundingClientRect();
+        pinch = {d:Math.hypot(p.x-q.x,p.y-q.y)||1,a:R.a,b:R.b,m:(p.x+q.x)/2-r.left};
+        gesture.mode = 'multi';
+      } else { pinch = null; gesture.mode = 'cancel'; }
+      redraw();
+    }
   });
   box.addEventListener('pointermove', e => {
     if (!panes.length) return;
     const prev = P.get(e.pointerId);
-    if (prev) { moved += Math.abs(e.clientX - prev.x) + Math.abs(e.clientY - prev.y); P.set(e.pointerId, {x: e.clientX, y: e.clientY}); }
-    if (P.size >= 2 && pinch) {
-      const [p, q] = [...P.values()], r = box.getBoundingClientRect(), dist = Math.hypot(p.x - q.x, p.y - q.y) || 1, mid = (p.x + q.x) / 2 - r.left;
-      const span = (pinch.b - pinch.a) * pinch.d / dist, tc = pinch.a + (pinch.m - 2) / plotW() * (pinch.b - pinch.a);
-      const f = (mid - 2) / plotW(); setRange(tc - f * span, tc - f * span + span); return;
+    if (!prev) { if (!P.size && e.pointerType === 'mouse') cross(e); return; }
+    P.set(e.pointerId,{x:e.clientX,y:e.clientY});
+    if (P.size === 2 && pinch) {
+      const [p,q] = [...P.values()], r = box.getBoundingClientRect(), dist = Math.hypot(p.x-q.x,p.y-q.y)||1, mid=(p.x+q.x)/2-r.left;
+      const span=(pinch.b-pinch.a)*pinch.d/dist, tc=pinch.a+(pinch.m-2)/plotW()*(pinch.b-pinch.a), f=(mid-2)/plotW();
+      setRange(tc-f*span,tc-f*span+span); return;
     }
-    if (e.pointerType === 'mouse') {
-      if (e.buttons & 1 && prev) { const dx = e.clientX - prev.x; const s = -dx / plotW() * (R.b - R.a); setRange(R.a + s, R.b + s); }
-      else cross(e);
-    } else if (prev) cross(e);
+    if (P.size !== 1 || !gesture || gesture.mode === 'multi' || gesture.mode === 'cancel') return;
+    const dx=e.clientX-gesture.x, dy=e.clientY-gesture.y;
+    if (gesture.mode === 'pending' && Math.abs(dx)+Math.abs(dy)>=8) {
+      gesture.mode = e.pointerType !== 'mouse' && Math.abs(dy)>Math.abs(dx) ? 'scroll' : 'pan';
+      tapAt=0;
+    }
+    if (gesture.mode === 'pan') {
+      const shift=-dx/plotW()*(gesture.b-gesture.a);
+      R.cx=null; setRange(gesture.a+shift,gesture.b+shift);
+    } else if (gesture.mode === 'pending') cross(e);
   });
   const up = e => {
-    const had = P.delete(e.pointerId); if (P.size < 2) pinch = null;
-    if (!had || P.size) return;
-    if (moved < 8 && panes.length) {
-      const L = local(e), o = L.cv._o;
-      if (L.y < 22 && o._leg) { const hit = o._leg.find(z => L.x >= z.a && L.x <= z.b); if (hit) { const key = (o.id.startsWith('p') && o.id !== 'prem' ? 'p:' : (o.id === 'prem' ? 'p:' : 's:')) + hit.n; CHS.hide[key] = !CHS.hide[key]; build(); return; } }
-      if (CHS.ruler && L.cv._inv) {
-        const tt = t0 + Math.floor((tAt(L.x) - t0) / L.cv._o.step) * L.cv._o.step, pt = {t: tt, p: L.cv._inv(L.y)};
-        if (!R.ruler || R.ruler.id !== L.cv._id || R.ruler.b) R.ruler = {id: L.cv._id, a: pt, b: null}; else R.ruler.b = pt;
-        redraw(); return;
-      }
-      const now = Date.now(); if (now - tapAt < 320) { fitDay(); tapAt = 0; } else tapAt = now;
+    if (!P.delete(e.pointerId)) return;
+    if (P.size < 2) pinch=null;
+    if (P.size) return;
+    const was=gesture; gesture=null;
+    if (!was || was.mode !== 'pending' || Math.abs(e.clientX-was.x)+Math.abs(e.clientY-was.y)>=8 || !panes.length) { tapAt=0; return; }
+    const L = local(e), o = L.cv._o;
+    if (L.y < 22 && o._leg) { const hit = o._leg.find(z => L.x >= z.a && L.x <= z.b); if (hit) { const key = (o.id.startsWith('p') && o.id !== 'prem' ? 'p:' : (o.id === 'prem' ? 'p:' : 's:')) + hit.n; CHS.hide[key] = !CHS.hide[key]; tapAt=0; build(); return; } }
+    if (CHS.ruler && L.cv._inv) {
+      const tt = t0 + Math.floor((tAt(L.x) - t0) / L.cv._o.step) * L.cv._o.step, pt = {t: tt, p: L.cv._inv(L.y)};
+      if (!R.ruler || R.ruler.id !== L.cv._id || R.ruler.b) R.ruler = {id: L.cv._id, a: pt, b: null}; else R.ruler.b = pt;
+      tapAt=0; redraw(); return;
     }
+    const now = Date.now(); if (tapAt && now - tapAt < 320) { fitDay(); tapAt = 0; } else tapAt = now;
   };
-  box.addEventListener('pointerup', up); box.addEventListener('pointercancel', e => { P.delete(e.pointerId); pinch = null; });
+  const cancel = e => {
+    if (!P.delete(e.pointerId)) return;
+    pinch=null; tapAt=0; R.cx=null;
+    if (gesture) gesture.mode='cancel';
+    if (!P.size) gesture=null;
+    redraw();
+  };
+  box.addEventListener('pointerup', up);
+  box.addEventListener('pointercancel', cancel);
+  box.addEventListener('lostpointercapture', cancel);
   box.addEventListener('pointerleave', e => { if (e.pointerType === 'mouse') { R.cx = null; redraw(); } });
   box.addEventListener('wheel', e => { e.preventDefault(); if(!panes.length)return; const L = local(e), t = tAt(L.x), k = e.deltaY > 0 ? 1.18 : 0.85, f = (L.x - 2) / plotW(); const span = (R.b - R.a) * k; setRange(t - f * span, t - f * span + span); }, {passive: false});
   ov._rs && window.removeEventListener('resize', ov._rs); ov._rs = () => resize(); window.addEventListener('resize', ov._rs);

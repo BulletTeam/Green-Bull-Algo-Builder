@@ -33,6 +33,31 @@ gbAcceptVisibleBacktest(identity,report,panel);
 assert.match(gbTuneVisibleBacktest().summary,/ড্রডাউন ₹240/);
 assert.match(gbTuneVisibleBacktest().notes[0],/lot size কমানোর প্রভাব তুলনা/);
 assert.equal(S.general.lots,1);
+// A malformed receipt for the currently visible revision must not leave stale tuning evidence.
+for(const mutate of [
+ r=>r.result.stats.all.win=101,
+ r=>r.result.stats.all.net=1e30,
+ r=>r.result.stats.all.dd=NaN,
+ r=>r.result.meta.days=1,
+ r=>r.result.meta.skipped={missing:-1},
+ r=>r.result.trades[0].date='2026-02-30',
+ r=>delete r.result.trades[0].date,
+ r=>r.result.stats.all.n=19,
+]){
+ gbAcceptVisibleBacktest(identity,report,panel);
+ assert.equal(gbReportVisible(),true);
+ const malformed=structuredClone(report);mutate(malformed);
+ gbAcceptVisibleBacktest(identity,malformed,panel);
+ assert.equal(gbReportVisible(),false,'invalid current receipt must invalidate prior tuning evidence');
+}
+// Legacy calculation emits signed drawdown and may expose fractional rupees.
+const fractional=structuredClone(report);fractional.result.stats.all.net=100.125;
+gbAcceptVisibleBacktest(identity,fractional,panel);
+assert.equal(gbReportVisible(),true);
+// A stale receipt for a different selection must not clear the valid current one.
+gbAcceptVisibleBacktest({strategy_id:'old',snapshot_hash:'older'},report,panel);
+assert.equal(gbReportVisible(),true);
+gbAcceptVisibleBacktest(identity,report,panel);
 panel.open=false;
 assert.match(gbTuneVisibleBacktest().summary,/রিপোর্ট সামনে নেই/);
 panel.open=true;gbForgetVisibleBacktest(panel);

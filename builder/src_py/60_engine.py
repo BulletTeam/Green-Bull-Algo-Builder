@@ -59,11 +59,11 @@ def premium_backtest_cases(st):
     return [(i,c) for i,c in enumerate(st["cases"]) if c["on"] and len(c["legs"])==1]
 
 
-def prem_signals(D, st, exset):
+def prem_signals(D, st, exset, *, delay=0):
     """প্রতিটা কন্ট্র্যাক্টের প্রিমিয়াম চার্টে সিগন্যাল/এক্সিট সময় বের করে (ছোট অ্যারে হিসেবে ক্যাশ হয়)"""
     G = st["general"]
     ck = json.dumps([G["tf"], G["fresh"], G["win_from"], G["win_to"], st["ind"],
-                     G["sqoff"], [[c["opt"], c["on"], len(c["legs"]), c["trigger"], c["entry_time"], c["entry_start"], c["entry_end"], c["entry"], c["exit"]] for c in st["cases"]]], sort_keys=True)
+                     G["sqoff"], delay, [[c["opt"], c["on"], len(c["legs"]), c["trigger"], c["entry_time"], c["entry_start"], c["entry_end"], c["entry"], c["exit"]] for c in st["cases"]]], sort_keys=True)
     pc = D.__dict__.setdefault("_pc", {})
     store = pc.setdefault(ck, {})
     if len(pc) > 3:
@@ -80,7 +80,7 @@ def prem_signals(D, st, exset):
                 if cs["opt"] != typ:
                     continue
                 ent = eval_cond(S, cs["entry"], B.n)
-                ent = case_entry_signals(G,cs,B,ent,premium=True)
+                ent = case_entry_signals(G,cs,B,ent,delay=delay,premium=True)
                 xx = eval_cond(S, cs["exit"], B.n)
                 res[ci] = (B.e[ent], B.c[ent], B.e[xx] if xx is not None else np.zeros(0, "int64"))
         V._cache.clear()
@@ -532,7 +532,8 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
         sk_f = {}
 
     pcases=premium_backtest_cases(st) if PM else []
-    PS=prem_signals(D,st,{ex for _,ex in eligible}) if pcases else None
+    premium_delay=G["delay"]*int(D.base) if pcases else 0
+    PS=prem_signals(D,st,{ex for _,ex in eligible},delay=premium_delay) if pcases else None
     skipped = {"ডেটা নেই (কন্ট্র্যাক্টে বার নেই)": 0, "স্ট্রাইক পাওয়া যায়নি": 0}
     skipped.update(sk_f)
     trades = []
@@ -623,7 +624,14 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
                             break
                 if bestp is None:
                     break
-                te, _, sk, ci, cs = bestp
+                signal_time, _, sk, ci, cs = bestp
+                # Contract selection and the premium condition use the closed
+                # signal candle; the modeled fill uses the delayed exact bar.
+                te = signal_time + premium_delay
+                if now is not None and (te > now or (getattr(D,"_strict_paper",False) and te==now)):
+                    break
+                if te >= day_end:
+                    break
                 r0 = locate(ex, cs["opt"], sk, te)
                 if r0 is None:
                     skipped["ডেটা নেই (কন্ট্র্যাক্টে বার নেই)"] += 1
