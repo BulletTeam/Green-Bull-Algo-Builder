@@ -422,9 +422,9 @@ def _quant_scanner(browser, origin, alice, bob):
         quick_backtest.click()
         expect(p.locator("#status")).to_contain_text("ড্রাফটটা সেভ করো")
         expect(p.locator("#builderSavedActions details")).to_have_count(0)
-        # The original shell renders the decorative plus as an aria-hidden SVG.
-        p.locator("#t-build").get_by_role("button",name="লেগ যোগ করুন (মাল্টি-লেগ বানান)",exact=True).click()
-        expect(p.locator("#t-build")).to_contain_text("লেগ 2:")
+        # The current shared Builder exposes an explicit hedge action and numbered copy controls.
+        p.locator("#t-build").get_by_role("button",name="Add hedge leg (multi-leg draft)",exact=True).click()
+        expect(p.locator("#t-build").get_by_role("button",name="Copy leg 2",exact=True)).to_be_visible()
         with p.expect_response(lambda r:r.url==origin+"/api/workspace/strategies/save") as save_strategy:
             p.get_by_role("button",name="Save to Secure Library",exact=True).click()
         assert save_strategy.value.ok,save_strategy.value.text()
@@ -739,8 +739,8 @@ def _signed_in_strategy_builder(browser, origin):
         expect(draft_chat).to_be_hidden()
         page.locator("#builderName").fill("Browser test · two-leg")
         page.locator("#builderInstrument").select_option("BN")
-        page.get_by_role("button",name="➕ লেগ যোগ করুন (মাল্টি-লেগ বানান)").click()
-        expect(page.locator("#t-build")).to_contain_text("লেগ 2:")
+        page.get_by_role("button",name="Add hedge leg (multi-leg draft)",exact=True).click()
+        expect(page.locator("#t-build").get_by_role("button",name="Copy leg 2",exact=True)).to_be_visible()
         with page.expect_response(lambda r:r.url.endswith("/api/workspace/strategies/save")) as saved_request:
             page.get_by_role("button",name="Save to Secure Library").click()
         result=saved_request.value
@@ -768,7 +768,7 @@ def _signed_in_strategy_builder(browser, origin):
         assert direct==f"/strategy-builder#revision={saved['strategy_id']}&snapshot={saved['snapshot_hash']}"
         link.click()
         expect(page.locator("#builderName")).to_have_value("Browser test · two-leg")
-        expect(page.locator("#t-build")).to_contain_text("লেগ 2:")
+        expect(page.locator("#t-build").get_by_role("button",name="Copy leg 2",exact=True)).to_be_visible()
         stranger=other.new_page()
         seen=[]
         stranger.on("request",lambda req:seen.append(req.url))
