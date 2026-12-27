@@ -22,6 +22,12 @@ MAX_CONTRACTS = 1000
 MAX_EXACT_FLOAT_INT = 2**53
 
 
+def _nominal_span(spans):
+    """One continuous session opening 09:15 and lasting at least to 15:30 (the Backtest reader only uses 09:15-15:30; a later close, e.g. 15:45 F&O, is clipped, never read)."""
+    return (isinstance(spans,list) and len(spans)==1 and len(spans[0])==2
+            and spans[0][0]==555 and spans[0][1]>=930)
+
+
 def q(c,statement,**params):
     return c.execute(text(statement),params)
 
@@ -346,7 +352,7 @@ def _automatic_history(pool,body,first,last,today,*,private_archive=None):
             if states==("closed","closed"):continue
             if "unknown" in states:
                 gaps.append(dict(date=stamp,reason="reviewed_calendar_unavailable"));continue
-            if states!=("open","open") or any(r["spans"]!=[[555,930]] for r in (equity,fno)):
+            if states!=("open","open") or not all(_nominal_span(r["spans"]) for r in (equity,fno)):
                 gaps.append(dict(date=stamp,reason="unsupported_or_conflicting_session"));continue
             day_num=(day-EPOCH).days
             expected_days.add(day)
@@ -461,7 +467,7 @@ def saved_backtest_availability(pool,saved,*,today=None,archive_end=None,private
             eq=reviewed_calendar_day(calendar,segment,stamp)
             fno=reviewed_calendar_day(calendar,segment.replace("_EQ","_FNO"),stamp)
             session_states[day]=(eq["status"],fno["status"])
-            if session_states[day]==("open","open") and eq["spans"]==fno["spans"]==[[555,930]]:
+            if session_states[day]==("open","open") and _nominal_span(eq["spans"]) and _nominal_span(fno["spans"]):
                 reviewed_days.add(day)
         if not reviewed_days:return unavailable("no_reviewed_fully_covered_session")
         try:

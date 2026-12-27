@@ -412,3 +412,15 @@ class ReviewedOptionSessionTests(unittest.TestCase):
 
 if __name__=="__main__":
     unittest.main()
+
+
+class NominalSpanTests(unittest.TestCase):
+    def test_nominal_span_accepts_later_close_and_rejects_the_rest(self):
+        from gb_backend.database.builder_history import _nominal_span
+        self.assertTrue(_nominal_span([[555,930]]))
+        self.assertTrue(_nominal_span([[555,945]]))
+        self.assertFalse(_nominal_span([[555,900]]))
+        self.assertFalse(_nominal_span([[860,940]]))
+        self.assertFalse(_nominal_span([[555,600],[700,945]]))
+        self.assertFalse(_nominal_span([]))
+        self.assertFalse(_nominal_span(None))
