@@ -49,8 +49,24 @@ function gbUIState(state,detail='',options={}){
 }
 
 function getp(p) { return p.split('.').reduce((o, k) => o[k], S); }
-function setp(p, v) { const ks = p.split('.'); let o = S; for (let i = 0; i < ks.length - 1; i++) o = o[ks[i]]; o[ks[ks.length - 1]] = v; persist(); }
-function persist() { try { localStorage.setItem('ab_S2', JSON.stringify(S)); } catch (e) {} }
+function setp(p, v) { const ks = p.split('.'); let o = S; for (let i = 0; i < ks.length - 1; i++) o = o[ks[i]]; o[ks[ks.length - 1]] = v; return persist(); }
+const GB_DRAFT_NUMERIC_INVALID='Finish the numeric input. The last valid draft value is retained.';
+const GB_DRAFT_RUN_INVALID='Finish the invalid numeric input before running a backtest.';
+let GB_DRAFT_RECOVERY=null;
+const GB_DRAFT_RECOVERY_BLOCKED='Resolve browser draft recovery before saving or running this temporary draft.';
+const GB_DRAFT_SAVE_FAILED='Draft could not be saved in this browser. Keep this page open until you can export or save it.';
+function persist() {
+  const status=typeof document!=='undefined'?$('#status'):null;
+  if(GB_DRAFT_RECOVERY){if(status)status.textContent=GB_DRAFT_RECOVERY_BLOCKED;return false;}
+  try{
+    localStorage.setItem('ab_S2',JSON.stringify(S));
+    if(status?.textContent===GB_DRAFT_SAVE_FAILED)status.textContent='Draft saved in this browser.';
+    return true;
+  }catch(_){
+    if(status)status.textContent=GB_DRAFT_SAVE_FAILED;
+    return false;
+  }
+}
 function merge(def, inc) {
   if (inc == null) return JSON.parse(JSON.stringify(def));
   if (Array.isArray(def) || typeof def !== 'object') return inc;
@@ -78,14 +94,30 @@ function selCtl(path, opts, cb, numeric) {
   return s;
 }
 function numCtl(path, label, step, noreg) {
-  const i = h('input', {type: 'number', step: step || 'any', inputmode: 'decimal', value: getp(path)});
-  i.addEventListener('change', () => { const x = parseFloat(i.value); setp(path, isNaN(x) ? 0 : x); });
-  if (!noreg) SW.push({path, label});
+  const i=h('input',{type:'number',step:step||'any',inputmode:'decimal',value:getp(path),'data-gb-draft-number':'true'});
+  const sync=()=>{
+    const value=i.valueAsNumber,valid=i.value.trim()!==''&&Number.isFinite(value)&&
+      !i.validity?.badInput&&!i.validity?.rangeUnderflow&&!i.validity?.rangeOverflow;
+    const status=$('#status');
+    if(!valid){
+      i.setCustomValidity('Enter a valid numeric value.');i.setAttribute('aria-invalid','true');
+      if(status)status.textContent=GB_DRAFT_NUMERIC_INVALID;return;
+    }
+    i.setCustomValidity('');i.removeAttribute('aria-invalid');
+    if([GB_DRAFT_NUMERIC_INVALID,GB_DRAFT_RUN_INVALID].includes(status?.textContent)&&
+       !$('#t-build input[data-gb-draft-number][aria-invalid="true"]'))status.textContent='';
+    // Save on input, not just blur/change: refreshing or leaving the page
+    // must retain the most recent valid value. Blank is never an implicit 0.
+    setp(path,value);
+  };
+  i.addEventListener('input',sync);i.addEventListener('change',sync);
+  if(!noreg)SW.push({path,label});
   return i;
 }
 function txtCtl(path, ph) {
-  const i = h('input', {type: 'text', value: getp(path), placeholder: ph || ''});
-  i.addEventListener('change', () => setp(path, i.value.trim()));
+  const i=h('input',{type:'text',value:getp(path),placeholder:ph||''});
+  const sync=e=>{if(!e?.isComposing)setp(path,i.value.trim());};
+  i.addEventListener('input',sync);i.addEventListener('change',sync);
   return i;
 }
 function chkCtl(path, cb) {

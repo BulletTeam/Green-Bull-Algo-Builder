@@ -256,22 +256,37 @@ def analyze_algo_portfolio_quant(D, payload):
                         "avg_full": _f(float(np.array(base["corr"])[np.triu_indices(n, 1)].mean()), 3) if n > 1 else None}
     # শীর্ষ মার্জিন ওভারল্যাপ
     by_day = {}
+    observed_exposure = 0
     for t in merged:
-        mg = float(t.get("margin") or t.get("deployed") or 0.0)
-        if mg <= 0:
+        mg = next((float(v) for v in (t.get("margin"), t.get("deployed"))
+                   if v is not None and math.isfinite(float(v)) and float(v) > 0), None)
+        if mg is None:
             continue
         a, b = hm(t["in"]), hm(t["out"])
-        by_day.setdefault(t["date"], []).append((a, b, mg * 1.0))
+        if b < a:
+            continue
+        by_day.setdefault(t["date"], []).append((a, b, mg))
+        observed_exposure += 1
     peak, peak_day = 0.0, None
     for d, lst in by_day.items():
-        ev = sorted([(a, 1, m) for a, b, m in lst] + [(b, 0, m) for a, b, m in lst])
+        # Minute OHLC cannot prove the exit happened before another entry.
+        # Charge all same-minute entries before releasing exits. This is a
+        # conservative modeled overlap bound, including same-minute trades.
+        ev = sorted([(a, 0, m) for a, b, m in lst] + [(b, 1, m) for a, b, m in lst])
         cur = 0.0
         for tm, kind, m in ev:
-            cur += m if kind else -m
+            cur += m if kind == 0 else -m
             if cur > peak:
                 peak, peak_day = cur, d
-    out["margin_overlap"] = {"peak_margin": _f(peak, 0), "peak_day": peak_day, "capital": _f(cap, 0), "peak_pct_of_capital": _f(100 * peak / cap, 1) if cap else None,
-                             "over_capital": bool(cap and peak > cap), "note": "প্রতিটি ট্রেডের নিজস্ব মার্জিন ধরে একই দিনের সমান্তরাল পজিশনের সর্বোচ্চ যোগফল"}
+    complete_exposure = observed_exposure == len(merged) and observed_exposure > 0
+    out["margin_overlap"] = {"peak_margin": _f(peak, 0) if complete_exposure else None,
+                             "peak_day": peak_day if complete_exposure else None, "capital": _f(cap, 0),
+                             "peak_pct_of_capital": _f(100 * peak / cap, 1) if cap and complete_exposure else None,
+                             "over_capital": bool(peak > cap) if cap and complete_exposure else None,
+                             "observed_peak_margin": _f(peak, 0) if observed_exposure else None,
+                             "coverage":{"observed":observed_exposure,"total":len(merged)},
+                             "basis":"weighted_model_minute_upper_bound",
+                             "note": "Weighted modeled exposure; same-minute entries precede releases, a conservative overlap estimate, not broker margin; total unavailable if exposure evidence incomplete"}
     # inverse-CVaR ওজন
     cv = []
     for a in range(n):

@@ -43,6 +43,28 @@ jobs:
           node backend/test_data_center_ui.js
           node backend/test_broker_settings_ui.js
           node backend/test_payoff_workspace_ui.js
+          node backend/test_tradechart_gestures_ui.js
+          node backend/test_strategy_library_ui.js
+          node backend/test_backtest_result_save_ui.js
+          node backend/test_builder_draft_restore_ui.js
+          node backend/test_builder_startup_recovery_ui.js
+          node backend/test_builder_leg_copy_ui.js
+          node backend/test_builder_condition_sources_ui.js
+          node backend/test_tradechart_labels_ui.js
+          node backend/test_tradechart_timeframe_ui.js
+          node backend/test_backtest_breakdown_analysis_ui.js
+          node backend/test_portfolio_library_ui.js
+          node backend/test_saved_strategy_compare_ui.js
+          node backend/test_strategy_library_bulk_move_ui.js
+          node backend/test_builder_library_workflow_ui.js
+          node backend/test_backtest_trade_navigation_ui.js
+          node backend/test_backtest_trade_csv_ui.js
+          node backend/test_backtest_trade_paging_ui.js
+          node backend/test_cross_index_compare_ui.js
+          node backend/test_saved_strategy_download_ui.js
+          node backend/test_backtest_report_ui.js
+          node backend/test_backtest_scenario_ui.js
+          node backend/test_chart_engine_ui.js
       - name: Integrated AI smoke checks
         run: python backend/ai_v4_smoke.py
       - name: Mobile Chromium browser test

@@ -422,50 +422,88 @@ function exportResearch(saved){
  try{const a=node('a','');a.href=url;a.download='greenbull-research-'+saved.report_id+'.json';document.body.append(a);a.click();a.remove();}
  finally{setTimeout(()=>URL.revokeObjectURL(url),1000);}
 }
+const labReceiptId=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const labReceiptDigest=/^[a-f0-9]{64}$/;
+function validLabReceipt(r,digest){
+ return !!r&&typeof r.report_id==='string'&&labReceiptId.test(r.report_id)&&
+  typeof digest==='string'&&labReceiptDigest.test(digest)&&r.evidence_sha256===digest&&
+  typeof r.created_at==='string'&&Number.isFinite(Date.parse(r.created_at));
+}
+async function exactLabRead(receipt,expected,selection){
+ const hash=expected.evidence_sha256??expected.digest;
+ if(!validLabReceipt(receipt,hash)||receipt.report_id!==expected.report_id||
+    receipt.created_at!==expected.created_at||receipt.private!==true||typeof receipt.canonical_json!=='string'||
+    !selection)throw Error('Invalid immutable research receipt');
+ const bytes=new TextEncoder().encode(receipt.canonical_json);
+ if(bytes.length>524288||!globalThis.crypto?.subtle)throw Error('Research snapshot integrity unavailable');
+ const digest=Array.from(new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
+ if(digest!==hash)throw Error('Research snapshot digest mismatch');
+ const report=JSON.parse(receipt.canonical_json);
+ if(report?.symbol!==selection.symbol||report.exchange!==selection.exchange||report.timeframe!==selection.timeframe||
+    (selection.window!==undefined&&report.window!==selection.window)||(selection.as_of!==undefined&&report.as_of!==selection.as_of)||
+    report.live!==false||report.execution_eligible!==false||!Array.isArray(report.bars))throw Error('Invalid immutable research scope');
+ return report;
+}
 $('labSave').onclick=async()=>{
  if(!labReport||!researchViewActive())return;
  const report=labReport,gen=epoch,rev=labRequest;$('labSave').disabled=true;
+ labSaved=null;$('labExport').disabled=true;
+ const current=()=>gen===epoch&&rev===labRequest&&labReport===report&&researchViewActive();
  try{
   const selection={symbol:report.symbol,exchange:report.exchange,timeframe:report.timeframe,window:report.window};
   const saved=await api('/api/workspace/research/save',{selection,evidence_sha256:report.evidence_sha256});
-  if(gen!==epoch||rev!==labRequest)return;
+  if(!current())return;
+  if(!validLabReceipt(saved,report.evidence_sha256))throw Error('Invalid immutable research save receipt');
   labSaved=saved;$('labExport').disabled=false;$('labEvidenceStatus').textContent='Immutable snapshot saved · '+saved.evidence_sha256;
   refreshResearchLibrary();
- }catch(e){if(gen===epoch&&rev===labRequest)$('labEvidenceStatus').textContent=e.message;}
+ }catch(e){if(current())$('labEvidenceStatus').textContent=e.message;}
  finally{if(gen===epoch&&rev===labRequest)$('labSave').disabled=false;}
 };
 $('labExport').onclick=async()=>{
- if(!labSaved||!researchViewActive())return;
- const gen=epoch,rev=labRequest,saved=labSaved;
- try{const r=await api('/api/workspace/research/read',{report_id:saved.report_id});if(gen===epoch&&rev===labRequest)exportResearch(r);}
- catch(e){if(gen===epoch&&rev===labRequest)$('labEvidenceStatus').textContent=e.message;}
+ if(!labSaved||!labReport||!researchViewActive())return;
+ const gen=epoch,rev=labRequest,saved=labSaved,report=labReport;
+ const current=()=>gen===epoch&&rev===labRequest&&labSaved===saved&&labReport===report&&researchViewActive();
+ try{
+  const r=await api('/api/workspace/research/read',{report_id:saved.report_id});
+  if(!current())return;
+  await exactLabRead(r,saved,report);
+  if(current())exportResearch(r);
+ }catch(e){if(current())$('labEvidenceStatus').textContent=e.message;}
 };
 async function refreshResearchLibrary(){
  if(!researchViewActive())return;
  const gen=epoch,rev=++labLibraryRevision;$('labLibraryRefresh').disabled=true;
  try{
-  const r=await api('/api/workspace/research/library');if(gen!==epoch||rev!==labLibraryRevision)return;
+  const r=await api('/api/workspace/research/library');if(gen!==epoch||rev!==labLibraryRevision||!researchViewActive())return;
+  if(r.private!==true||!Array.isArray(r.items)||r.items.length>100||
+     !r.items.every(item=>item&&labReceiptId.test(item.report_id??'')&&labReceiptDigest.test(item.digest??'')&&
+       typeof item.created_at==='string'&&Number.isFinite(Date.parse(item.created_at)))||
+     new Set(r.items.map(item=>item.report_id)).size!==r.items.length)throw Error('Invalid private research library receipt');
   $('labLibrary').replaceChildren();$('labLibraryStatus').textContent=r.items.length+' private reports';
   for(const item of r.items){
    const row=node('article','');row.append(node('strong',item.exchange+' '+item.symbol+' · '+item.timeframe+' · '+item.as_of),node('p',item.created_at+' · '+item.digest));
    const btn=node('button','Export immutable report');btn.type='button';btn.onclick=async()=>{
-    if(gen!==epoch||rev!==labLibraryRevision)return;btn.disabled=true;
-    try{const report=await api('/api/workspace/research/read',{report_id:item.report_id});if(gen===epoch&&rev===labLibraryRevision)exportResearch(report);}
-    catch(e){if(gen===epoch&&rev===labLibraryRevision)$('labLibraryStatus').textContent=e.message;}
+    const current=()=>gen===epoch&&rev===labLibraryRevision&&row.isConnected&&researchViewActive();
+    if(!current())return;btn.disabled=true;
+    try{
+     const receipt=await api('/api/workspace/research/read',{report_id:item.report_id});if(!current())return;
+     await exactLabRead(receipt,item,item);if(current())exportResearch(receipt);
+    }catch(e){if(current())$('labLibraryStatus').textContent=e.message;}
     finally{btn.disabled=false;}
    };
    const view=node('button','View saved evidence');view.type='button';view.onclick=async()=>{
-    if(gen!==epoch||rev!==labLibraryRevision)return;view.disabled=true;
+    const current=()=>gen===epoch&&rev===labLibraryRevision&&row.isConnected&&researchViewActive();
+    if(!current())return;view.disabled=true;
     try{
      const saved=await api('/api/workspace/research/read',{report_id:item.report_id});
-     if(gen!==epoch||rev!==labLibraryRevision)return;
-     const report=saved.report;
+     if(!current())return;
+     const report=await exactLabRead(saved,item,item);if(!current())return;
      $('labDetailTitle').textContent='Saved evidence · '+report.exchange+' '+report.symbol;
      $('labDetailBody').replaceChildren(node('p','Immutable snapshot · '+saved.created_at),node('p','SHA-256 '+saved.evidence_sha256),
         node('p',report.bars.length+' observed bars · '+report.timeframe+' · '+report.as_of),node('p','Original report; not recalculated or live.'));
      const pre=node('pre',JSON.stringify(report,null,2));$('labDetailBody').append(pre);
      if(!$('labDetail').open)$('labDetail').showModal();
-    }catch(e){if(gen===epoch&&rev===labLibraryRevision)$('labLibraryStatus').textContent=e.message;}
+    }catch(e){if(current())$('labLibraryStatus').textContent=e.message;}
     finally{view.disabled=false;}
    };
    const recipient=node('input','');recipient.maxLength=64;recipient.setAttribute('aria-label','Research recipient '+item.symbol);
@@ -518,16 +556,50 @@ async function refreshResearchShares(){
 }
 $('labSharesRefresh').onclick=refreshResearchShares;
 $('labCompareForm').oninput=()=>{labComparison++;$('labCompareResults').replaceChildren();$('labCompareStatus').textContent='';$('labCompareForm').querySelector('button').disabled=false;};
+const labSameMember=(a,b)=>a?.symbol===b.symbol&&a.exchange===b.exchange;
+function validLabComparison(r,selection){
+ const count=n=>Number.isSafeInteger(n)&&n>=0&&n<=119;
+ const number=v=>typeof v==='string'&&/^-?[0-9]+(?:[.][0-9]+)?$/.test(v)&&Number.isFinite(Number(v));
+ const correlation=(v,n)=>v===null||(n>=10&&number(v)&&Math.abs(Number(v))<=1);
+ const day=s=>typeof s==='string'&&/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(s)&&
+  Number.isFinite(Date.parse(s+'T00:00:00Z'))&&new Date(s+'T00:00:00Z').toISOString().slice(0,10)===s;
+ if(!r||!labSameMember(r.left,selection.left)||!labSameMember(r.right,selection.right)||
+    r.source!=='stored_yahoo_daily'||r.snapshot_atomic!==false||r.corporate_actions_verified!==false||r.calendar_verified!==false||
+    r.live!==false||r.execution_eligible!==false||!count(r.pairs)||!count(r.left_returns)||!count(r.right_returns)||
+    r.pairs>Math.min(r.left_returns,r.right_returns)||!correlation(r.correlation,r.pairs)||
+    !Array.isArray(r.observations)||r.observations.length!==r.pairs||typeof r.method!=='string'||
+    !Array.isArray(r.lags)||r.lags.length!==7||!Array.isArray(r.relative_strength)||r.relative_strength.length!==4)
+  return false;
+ let previous=null;
+ for(const row of r.observations){
+  if(!row||!day(row.start)||!day(row.end)||row.start>=row.end||(previous!==null&&row.start<previous)||
+     !number(row.left_pct)||!number(row.right_pct))return false;
+  previous=row.end;
+ }
+ return r.lags.every((row,i)=>row&&row.lag===[-5,-2,-1,0,1,2,5][i]&&count(row.pairs)&&row.pairs<=r.pairs&&
+  (row.lag!==0||(row.pairs===r.pairs&&row.correlation===r.correlation))&&correlation(row.correlation,row.pairs))&&
+  r.relative_strength.every((row,i)=>row&&row.observations===[1,5,20,60][i]&&
+   ((row.start===null&&row.end===null&&row.left_pct===null&&row.right_pct===null&&row.relative_pct===null)||
+    (row.observations<=r.pairs&&day(row.start)&&day(row.end)&&row.start<row.end&&
+      number(row.left_pct)&&number(row.right_pct)&&number(row.relative_pct))));
+}
 $('labCompareForm').onsubmit=async event=>{
  event.preventDefault();if(!researchViewActive())return;
  const gen=epoch,rev=++labComparison,button=$('labCompareForm').querySelector('button');
  const selection={left:{symbol:$('labLeft').value.trim().toUpperCase(),exchange:$('labLeftExchange').value},right:{symbol:$('labRight').value.trim().toUpperCase(),exchange:$('labRightExchange').value}};
- button.disabled=true;$('labCompareResults').replaceChildren();$('labCompareStatus').textContent='Matching observed return intervals…';
+ const valid=x=>['NSE','BSE'].includes(x.exchange)&&/^[A-Z0-9][A-Z0-9&._-]{0,39}$/.test(x.symbol);
+ const status=$('labCompareStatus'),host=$('labCompareResults'),current=()=>gen===epoch&&rev===labComparison&&researchViewActive();
+ host.replaceChildren();button.disabled=false;
+ if(!valid(selection.left)||!valid(selection.right)||labSameMember(selection.left,selection.right)){
+  status.textContent='Choose two distinct valid exchange instruments.';return;
+ }
+ button.disabled=true;status.textContent='Matching observed return intervals…';
  try{
-  const r=await api('/api/workspace/research/compare',selection);if(gen!==epoch||rev!==labComparison)return;
-  $('labCompareStatus').textContent=r.left.symbol+' vs '+r.right.symbol+' · '+r.pairs+' matched pairs · Pearson '+(r.correlation??'Unavailable');
-  renderRelationship($('labCompareResults'),r);
- }catch(e){if(gen===epoch&&rev===labComparison)$('labCompareStatus').textContent=e.message;}
+  const r=await api('/api/workspace/research/compare',selection);if(!current())return;
+  if(!validLabComparison(r,selection))throw Error('Invalid stored comparison evidence');
+  renderRelationship(host,r);
+  status.textContent=r.left.exchange+':'+r.left.symbol+' vs '+r.right.exchange+':'+r.right.symbol+' · '+r.pairs+' matched pairs · Pearson '+(r.correlation??'Unavailable');
+ }catch(e){if(current()){host.replaceChildren();status.textContent=e.message;}}
  finally{if(gen===epoch&&rev===labComparison)button.disabled=false;}
 };
 """ + """

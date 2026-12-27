@@ -4,8 +4,13 @@ CSS = r"""
 :root{
  --qt-bg:#090b0d;--qt-surface:#111418;--qt-raised:#191d22;--qt-border:#30363d;
  --qt-text:#e8ebee;--qt-dim:#a6afb9;--qt-amber:#ffb000;--qt-focus:#ffc454;
- --qt-up:#31ca8b;--qt-down:#ff6875
+ --qt-up:#31ca8b;--qt-down:#ff6875;--qt-selected:#31ca8b
 }
+/* Accent choices deliberately leave wallpaper, green edge tokens, and
+   the independent market gain/loss palette unchanged. Default surfaces are unchanged. */
+:root[data-quant-palette=emerald]{--qt-amber:#19e56f;--qt-focus:#39ff8a;--em:#19e56f;--em2:#0cb356;--neon:#39ff8a}
+:root[data-quant-palette=cyan]{--qt-amber:#22d3ee;--qt-focus:#67e8f9;--em:#22d3ee;--em2:#0891b2;--neon:#67e8f9}
+:root[data-quant-palette=amber]{--qt-amber:#f4c03e;--qt-focus:#ffd76a;--em:#f4c03e;--em2:#d99a06;--neon:#ffd76a}
 body{
  color:var(--qt-text);background-color:var(--qt-bg);
  background-image:linear-gradient(#8e9aa309 1px,transparent 1px),
@@ -31,8 +36,14 @@ header.top .gsearch input::placeholder,#auth input::placeholder{color:var(--qt-d
 }
 #quantNav .ni:hover,#drawer .ni:hover,#gbQuickTabs button:hover{background:var(--qt-raised)}
 :is(#quantNav,#drawer,#bnav,#gbQuickTabs) [aria-current=page]{
- color:var(--qt-amber);background:#272014;border-color:#644914;box-shadow:none
+ color:var(--qt-selected);background:#272014;border-color:#644914;box-shadow:none
 }
+:is(#quantNav,#drawer,#bnav) [aria-current=page]>span:first-child{color:var(--qt-amber)}
+:root[data-quant-palette] :is(#quantNav,#drawer,#bnav,#gbQuickTabs) [aria-current=page]{
+ background:color-mix(in srgb,var(--qt-amber) 12%,var(--qt-raised));border-color:var(--ln2)
+}
+:root[data-quant-palette] #gbQuickContext{color:var(--qt-amber)}
+#quantAccentPalette{min-height:42px;color:var(--qt-text);background:var(--qt-raised);border-color:var(--ln2)}
 :is(header.top,#side,#drawer,#bnav,#auth) :is(button,input,summary):focus-visible{
  outline:2px solid var(--qt-focus);outline-offset:2px
 }

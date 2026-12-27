@@ -17,7 +17,7 @@ async function loadDS(inst, from, to, status, workspace) {
     const ni = META.info; setBase(ni.base || 5); setHeader(ni);
     if (S.general.tf % (ni.base || 5)) S.general.tf = (5 % (ni.base || 5) === 0) ? 5 : (ni.base || 5);
     S.general.from = ''; S.general.to = '';
-    LAST=null; LASTRUN=null;
+    LAST=null; LASTRUN=null; LASTCOPYORIGIN=null;
     $('#t-res').replaceChildren(h('div',{class:'note'},'Dataset changed · Run a new backtest'));
     persist(); if(CUR_TAB==='build')renderBuild(); if (!$('#t-data').hidden) renderData();
     if (r.info && r.info.warn) alert(r.info.warn);
@@ -25,10 +25,10 @@ async function loadDS(inst, from, to, status, workspace) {
   } catch (e) { say('ত্রুটি: ' + e.message); alert('ডেটা লোড হয়নি: ' + e.message); return false; }
 }
 let BUSY = false;
-let LASTRUN = null;
+let LASTRUN = null, LASTCOPYORIGIN = null;
 let VLT = {folder: 'all', q: '', sort: 'upd', active: null, trash: false, trashItems: []};
 try { VLT.active = localStorage.getItem('gb_active_id') || null; } catch (e) {}
-function setActive(id) { VLT.active = id; try { if (id) localStorage.setItem('gb_active_id', id); else localStorage.removeItem('gb_active_id'); } catch (e) {} }
+function setActive(id) { VLT.copyOrigin=null; VLT.copyDraft=null; VLT.active = id; try { if (id) localStorage.setItem('gb_active_id', id); else localStorage.removeItem('gb_active_id'); } catch (e) {} }
 function vsummary() {
   if (LAST && LASTRUN === JSON.stringify(S)) { const a = LAST.stats.all; return {n: a.n, net: Math.round(a.net), pf: +a.pf.toFixed(2), win: +a.win.toFixed(1), dd: Math.round(a.dd), from: LAST.meta.from, to: LAST.meta.to}; }
   return null;

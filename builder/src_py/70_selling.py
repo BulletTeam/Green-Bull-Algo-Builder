@@ -532,10 +532,10 @@ def day_filters(D, eligible, G, te_m):
                 skipped["IV ফিল্টার"] = skipped.get("IV ফিল্টার", 0) + 1
                 continue
         if G["gap_max"] > 0:
-            i0 = int(np.searchsorted(D.day, d))
-            j0 = int(np.searchsorted(D.du, d))
-            if j0 > 0 and i0 < len(D.o) and abs(D.o[i0] / D.dC[j0 - 1] - 1) * 100 > G["gap_max"]:
-                skipped["গ্যাপ ফিল্টার"] = skipped.get("গ্যাপ ফিল্টার", 0) + 1
+            gp=observed_session_gap(D,d)
+            reason=("Exact session gap unavailable" if gp is None else "গ্যাপ ফিল্টার" if abs(gp)>G["gap_max"] else None)
+            if reason is not None:
+                skipped[reason]=skipped.get(reason,0)+1
                 continue
         ok.add(d)
     return ok, skipped
@@ -725,7 +725,7 @@ def basket_mtm_exit_reason(mtm, peak, sl_b, tp_b, lock_at, lock_to, tr_step, tr_
     return None
 
 
-def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, time_stop=0, now=None, *, prior_realized=0):
+def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, time_stop=0, now=None, *, prior_realized=0,trades_only=False):
     cfg = sell_norm(raw)
     G = cfg["general"]
     E, X, R = cfg["entry"], cfg["exit"], cfg["rules"]
@@ -790,13 +790,13 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
             sk("IV ফিল্টার")
             continue
         if E["gap_max"] > 0:
-            i0 = int(np.searchsorted(D.day, d))
-            j0 = int(np.searchsorted(D.du, d))
-            if j0 > 0 and i0 < len(D.o):
-                gp = abs(D.o[i0] / D.dC[j0 - 1] - 1) * 100
-                if gp > E["gap_max"]:
-                    sk("গ্যাপ ফিল্টার")
-                    continue
+            gp=observed_session_gap(D,d)
+            if gp is None:
+                sk("Exact session gap unavailable")
+                continue
+            if abs(gp)>E["gap_max"]:
+                sk("গ্যাপ ফিল্টার")
+                continue
         legs0, spot = _sell_day_setup(D, cfg, d, ex, te)
         if legs0 is None:
             sk(spot)
@@ -1014,11 +1014,20 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
                 done_reason=None
                 pend.clear()
                 roll_pending=None
-        if now is not None and not done_reason and t_end < sqt:
-            is_open_now = True
+        if not done_reason and t_end < sqt:
+            # A shared earlier mark is not a fill at the scheduled exit.
+            # Historical research must not realize that P&L. Paper retains
+            # its observed open legs (marks only), including after a missed
+            # deadline, rather than inventing a closing execution.
+            deadline_observable = now is None or (now > sqt if strict else now >= sqt)
+            if deadline_observable:
+                sk("Scheduled basket exit bar unavailable")
+            is_open_now = now is not None
         if any(x["open"] for x in all_legs) and last_joint_mark!=t_end:
             sk("Incomplete contemporaneous basket marks")
             if not is_open_now:continue
+        if not done_reason and t_end < sqt and now is None:
+            continue
         if last_joint_mark is None:
             sk("Complete basket valuation unavailable")
             continue
@@ -1031,6 +1040,8 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
             x["t_out"]=x.get("last_observed",x["t_in"]) if is_open_now else t_end
             x["why"]=done_reason or ("OPEN" if is_open_now else "Square-off")
         gross = costs = turn = 0.0
+        entry_credit = exit_credit = 0.0
+        modeled_units = 0
         ltxt = []
         for x in all_legs:
             key=(x["ex"],x["opt"],float(x["strike"]))
@@ -1050,12 +1061,20 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
                     event["liquidity"]=option_liquidity(D,key,event["minute"],event["quantity"],leg_lot,slip)
                 parts=[(q,p-x["side"]*slip) for q,p,_,_ in x["partial_records"]]+[(remaining,x["exit"])]
                 g=sum((p-x["entry"])*x["side"]*q for q,p in parts)
+                exit_notional=sum(q*p for q,p in parts)
                 costs+=(1+len(parts))*brk
                 turn+=sum((x["entry"] if x["act"]=="SELL" else p)*q for q,p in parts)
             else:
                 g=(x["exit"]-x["entry"])*x["side"]*x["qty"]
+                exit_notional=x["exit"]*x["qty"]
                 costs+=2*brk
                 turn+=(x["entry"] if x["act"]=="SELL" else x["exit"])*x["qty"]
+            # All modeled entries (including re-entries and rolls) and their
+            # exact partial/remaining exit parts share this credit basis.
+            # Keep the last leg exit price separately for event identity.
+            entry_credit-=x["side"]*x["entry"]*x["qty"]
+            exit_credit-=x["side"]*exit_notional
+            modeled_units+=x["qty"]
             gross+=g
             evidence=option_liquidity(D,key,x["t_in"],x["qty"],leg_lot,slip)
             exit_evidence=option_liquidity(D,key,x["t_out"],remaining,leg_lot,slip)
@@ -1064,31 +1083,45 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
                          "exit_liquidity":exit_evidence, "exit_is_mark":bool(x.get("exit_is_mark",False)),
                          "in": hm_str(x["t_in"] % 1440), "out": hm_str(x["t_out"] % 1440),
                          "entry_minute":int(x["t_in"]),"exit_minute":int(x["t_out"]),
-                         "entry": round(x["entry"], 2), "exit": round(x["exit"], 2), "pnl": round(g, 2), "why": x["why"], "role": x["role"],
+                         "entry": round(x["entry"], 2), "exit": round(x["exit"], 2), "exit_avg":round(exit_notional/x["qty"],2),
+                         "pnl": round(g, 2), "why": x["why"], "role": x["role"],
                          **({"exit_details":exits,"rem":remaining//leg_lot if marked else 0} if exits else {})})
+        if modeled_units<=0 or not math.isclose(entry_credit-exit_credit,gross,rel_tol=1e-9,abs_tol=1e-7):
+            raise ValueError("Basket modeled credit does not reconcile to gross P&L")
         costs += chg / 100.0 * turn
         net = gross - costs
         reason=done_reason or ("OPEN" if is_open_now else "Square-off")
+        initial_buy=sum(x["qty"] for x in legs if x["act"]=="BUY")
+        initial_sell=sum(x["qty"] for x in legs if x["act"]=="SELL")
+        credit_state=("modeled_open_mark" if any(x["exit_is_mark"] for x in ltxt) else
+                      "modeled_pending_reentry" if is_open_now else "modeled_closed")
         trades.append({"date": day_str(d), "case": cfg["name"], "side": cfg["template"], "expiry": day_str(ex), "in": hm_str(te % 1440), "out": hm_str(t_end % 1440),
-                       "reason": reason, "lots": mult, "lot_size": int(lot), "qty": int(sum(x["qty"] for x in legs if x["act"] == "SELL")),
+                       "reason": reason, "lots": mult, "lot_size": int(lot), "qty":int(initial_buy+initial_sell),
+                       "qty_basis":"initial_leg_units", "initial_buy_qty":int(initial_buy),"initial_sell_qty":int(initial_sell),
+                       "modeled_leg_units":int(modeled_units), "modeled_entry_credit":float(entry_credit),"modeled_exit_credit":float(exit_credit),
+                       "credit_basis":"modeled_signed_leg_notional","credit_state":credit_state,
                        "liquidity": {"state":"basket_depth_unknown","liquidity_verified":False,"execution_eligible":False},
                        "gross": round(gross, 2), "costs": round(costs, 2),
                        "net": round(net, 2), "legs": ltxt, "events": events, "spot": round(spot, 2), "dte": int(ex - d), "dow": DOWN[(d + 3) % 7],
                        "margin": round(margin, 0), "rom": round(100.0 * net / margin, 2) if margin else None, "mtm_peak": round(peak, 0), "mtm_low": round(low, 0),
                        "iv": round(iv_now * 100, 2) if iv_now else None, "ivp": round(ivp, 0) if ivp is not None else None,
-                       "hold": int(t_end - te), "r": round(net / sl_b, 2) if sl_b else None, "ret": 0.0, "entry": 0.0, "exit": 0.0, "bars": 0,
+                       "hold": int(t_end - te), "r": round(net / sl_b, 2) if sl_b else None, "ret": 0.0,
+                       "entry":round(entry_credit/modeled_units,2),"exit":round(exit_credit/modeled_units,2),"bars":0,
                        "te_abs": int(te), "open": bool(is_open_now), "deployed": round(margin, 0)})
         if not is_open_now:realized+=trades[-1]["net"]
     cap = G["capital"]
     days_list = [day_str(d) for d, _ in eligible]
     cut = int(len(days_list) * G["split"] / 100.0)
     sd = days_list[cut] if 0 < cut < len(days_list) else None
+    meta={"days": len(days_list), "from": days_list[0] if days_list else None, "to": days_list[-1] if days_list else None,
+          "split_date": sd, "skipped": skipped, "template": cfg["template"]}
+    if trades_only:
+        validate_model_trade_pnl(trades)
+        return {"meta":meta,"trades":trades}
     tr_tr = [t for t in trades if sd and t["date"] < sd] if sd else trades
     tr_te = [t for t in trades if sd and t["date"] >= sd] if sd else []
     out = {"stats": {"all": calc_stats(trades, cap), "train": calc_stats(tr_tr, cap), "test": calc_stats(tr_te, cap)},
-           "meta": {"days": len(days_list), "from": days_list[0] if days_list else None, "to": days_list[-1] if days_list else None, "split_date": sd, "skipped": skipped,
-                    "template": cfg["template"]},
-           "trades": trades}
+           "meta":meta,"trades": trades}
     if trades:
         eq, c_ = [], 0.0
         for t in trades:

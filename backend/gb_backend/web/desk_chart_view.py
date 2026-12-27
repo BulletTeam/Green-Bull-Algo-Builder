@@ -7,6 +7,19 @@ const DESK_CHART_TIMEFRAMES=[60,180,300,900,1800,3600];
 const DESK_DRAW_STYLES=Object.freeze({
  candlestick:'Candlestick',line:'Line',ohlc:'OHLC Bar',heikin_ashi:'Heikin-Ashi',
 });
+// Presentation-only chart colors. Default dark rendering and directional
+// candle colors are unchanged; no source evidence depends on appearance.
+const DESK_CHART_PALETTES=Object.freeze({
+ dark:Object.freeze({bg:'#131722',text:'#a0a9bd',grid:'#2a2e39',edge:'#394052',cursor:'#8992a5',cursorBadge:'#394052',
+  timeText:'#fff',closeLine:'#6aa9ff',sma20:'#e8bd68',sma50:'#72a8f8',drawing:'#e8bd68',entry:'#6aa9ff',
+  partial:'#f5c542',exit:'#ef8a9a',builder:'#da9ff0',builderEdge:'#331a44',research:'#8dd9ff',linked:'#73b6ff',
+  gpuBackground:Object.freeze([0.0745,.09,.1333,1])}),
+ light:Object.freeze({bg:'#f8fafc',text:'#334155',grid:'#dce3eb',edge:'#94a3b8',cursor:'#64748b',cursorBadge:'#334155',
+  timeText:'#334155',closeLine:'#0756a6',sma20:'#9a6700',sma50:'#1d4ed8',drawing:'#916400',entry:'#0756a6',
+  partial:'#956500',exit:'#b42345',builder:'#7c3aed',builderEdge:'#4c1d95',research:'#0369a1',linked:'#1d4ed8',
+  gpuBackground:Object.freeze([248/255,250/255,252/255,1])}),
+});
+const deskChartPalette=()=>DESK_CHART_PALETTES[(typeof document!=='undefined'&&document.documentElement?.dataset?.quantChartTheme==='light')?'light':'dark'];
 const deskAdjacent=(prior,bar,step)=>prior&&
  (prior.periodEnd!=null?prior.periodEnd===bar.t:bar.t-prior.t===step)&&
  (!prior.sessionKey||!bar.sessionKey||prior.sessionKey===bar.sessionKey);
@@ -273,7 +286,7 @@ function drawDeskStudyLine(add,item,line,x,y,step,{eventY,baseline=0,slot=5}={})
  finish();
 }
 class DeskCandleChart {
- constructor(host,{onCursor,liveRunTimeframes=false}={}){
+ constructor(host,{onCursor,liveRunTimeframes=false,displayStyles=false}={}){
   this.host=host;this.onCursor=onCursor;this.linkedTime=null;this.bars=[];this.count=60;this.offset=0;this.hover=null;this.drag=null;this.identity='';this.totalSlots=0;this.slot=1;this.markers=[];
   this.toolbar=document.createElement('div');this.toolbar.className='gb-chart-toolbar';
   this.info=document.createElement('div');this.info.className='gb-chart-info';
@@ -290,6 +303,8 @@ class DeskCandleChart {
   this.researchResult=null;this.researchState='';this.researchClosed=null;this.researchClosedRevision=null;
   this.onResearchVisibility=()=>{if(document.hidden){this.cancelResearch();this.cancelIndicators();}else{this.refreshResearch();this.refreshIndicators();}};
   document.addEventListener('visibilitychange',this.onResearchVisibility);
+  this.onChartThemeChange=()=>{if(!this.disposed)this.render();};
+  document.addEventListener('gb-chart-theme-change',this.onChartThemeChange);
   this.svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
   this.svg.setAttribute('width','100%');this.svg.setAttribute('height','340');this.svg.setAttribute('role','img');
   this.svg.setAttribute('aria-label','Observed candlestick chart with IST time and INR price axes');
@@ -304,7 +319,9 @@ class DeskCandleChart {
    this.runFrame.onchange=()=>this.setTimeframe(Number(this.runFrame.value));this.toolbar.append(this.runFrame);
   }
   this.displayStyle='candlestick';this.displayCache=null;
-  if(liveRunTimeframes){
+  // Stored Chart Terminal may choose drawing styles without enabling
+  // any live-run state, mapping, or execution evidence.
+  if(liveRunTimeframes||displayStyles){
    this.styleSelect=document.createElement('select');
    this.styleSelect.setAttribute('aria-label','Chart style');
    for(const [name,label] of Object.entries(DESK_DRAW_STYLES))this.styleSelect.append(new Option(label,name));
@@ -746,8 +763,8 @@ class DeskCandleChart {
  }
  renderIndicatorPanes(studies,{w,left,right,x,start,end,slot}){
   if(!this.indicatorPanes)return;
-  const panes=studies.filter(s=>s.item.spec.pane!=='price');
-  const stamp=[this.indicatorResponse,this.indicatorStyleVersion,start,end,w];
+  const panes=studies.filter(s=>s.item.spec.pane!=='price'),palette=deskChartPalette();
+  const stamp=[this.indicatorResponse,this.indicatorStyleVersion,start,end,w,palette];
   if(this.indicatorPaneStamp?.every((v,i)=>v===stamp[i]))return;
   this.indicatorPaneStamp=stamp;this.indicatorPanes.replaceChildren();this.indicatorPanes.hidden=!panes.length;
   for(const {item,lines} of panes){
@@ -762,13 +779,13 @@ class DeskCandleChart {
     if(text!==undefined)element.textContent=text;
     svg.append(element);return element;
    };
-   add('rect',{x:left,y:5,width:right-left,height:96,fill:'#131722',stroke:'#394052'});
+   add('rect',{x:left,y:5,width:right-left,height:96,fill:palette.bg,stroke:palette.edge});
    const values=lines.flatMap(l=>l.points.map(p=>p.v));
    if(lines.some(l=>l.meta.kind==='histogram'))values.push(0);
    const bottom=Math.min(...values),top=Math.max(...values);
    const pad=Math.max((top-bottom)*.08,Math.abs(top)*.0001,.000001);
    const low=bottom-pad,high=top+pad,y=n=>7+(high-n)/(high-low)*91;
-   for(const v of new Set([top,bottom]))add('text',{x:right+4,y:y(v)+3,fill:'#a0a9bd','font-size':9},deskChartPrice(v));
+   for(const v of new Set([top,bottom]))add('text',{x:right+4,y:y(v)+3,fill:palette.text,'font-size':9},deskChartPrice(v));
    for(const line of lines)drawDeskStudyLine(add,item,line,x,y,this.step,{slot});
    pane.append(svg);this.indicatorPanes.append(pane);
   }
@@ -963,7 +980,7 @@ class DeskCandleChart {
    const dpr=Math.min(2,Math.max(1,window.devicePixelRatio||1)),ww=Math.round(w*dpr),hh=Math.round(h*dpr);
    if(canvas.width!==ww)canvas.width=ww;if(canvas.height!==hh)canvas.height=hh;
    canvas.hidden=false;gl.viewport(0,0,ww,hh);gl.disable(gl.SCISSOR_TEST);
-   gl.clearColor(0.0745,.09,.1333,1);gl.clear(gl.COLOR_BUFFER_BIT);gl.enable(gl.SCISSOR_TEST);
+   gl.clearColor(...deskChartPalette().gpuBackground);gl.clear(gl.COLOR_BUFFER_BIT);gl.enable(gl.SCISSOR_TEST);
    const fill=(a,b,c,d)=>{const left=Math.max(0,Math.round(a*dpr)),right=Math.min(ww,Math.round(c*dpr)),top=Math.max(0,Math.round(b*dpr)),bottom=Math.min(hh,Math.round(d*dpr));if(right>left&&bottom>top){gl.scissor(left,hh-bottom,right-left,bottom-top);gl.clear(gl.COLOR_BUFFER_BIT);}};
    for(const b of bars){const xx=x(b.t),bw=Math.max(1,Math.min(16,slot*.68));
     if(b.c>=b.o)gl.clearColor(.031,.6,.506,1);else gl.clearColor(.949,.212,.271,1);
@@ -1029,6 +1046,7 @@ class DeskCandleChart {
   this.clearData();this.disposed=true;this.indicatorCatalogueAbort?.abort();this.indicatorCatalogueAbort=null;
   document.removeEventListener('visibilitychange',this.onMotionVisibility);
   document.removeEventListener('visibilitychange',this.onResearchVisibility);
+  document.removeEventListener('gb-chart-theme-change',this.onChartThemeChange);
   this.motionMedia?.removeEventListener?.('change',this.onMotionPreference);this.resizeObserver?.disconnect();this.resizeObserver=null;
   this.host.classList.remove('gb-chart-expanded');
   if(this.viewFrame!==null){cancelAnimationFrame(this.viewFrame);this.viewFrame=null;}
@@ -1105,7 +1123,7 @@ class DeskCandleChart {
  }
  render(){
   if(this.disposed)return;
-  const renderStart=performance.now();
+  const renderStart=performance.now(),palette=deskChartPalette();
   this.updateControls();this.updateLayerLegend();this.updateIndicatorStatus();this.drawingMeasurements();
   if(this.runFrame)this.runFrame.hidden=!this.masterMinutes;
   const style=this.displayStyle,derived=style==='heikin_ashi',candlestick=style==='candlestick';
@@ -1154,8 +1172,8 @@ class DeskCandleChart {
    previous=el;return el;
   };
   const finish=()=>{for(const [id,el] of this.nodes)if(!used.has(id)){el.remove();this.nodes.delete(id);}};
-  const background=add('rect',{width:w,height:h,fill:'#131722'});
-  if(!bars.length){add('text',{x:left+8,y:40,fill:'#a0a9bd','font-size':12},'No observations in this window');finish();return;}
+  const background=add('rect',{width:w,height:h,fill:palette.bg});
+  if(!bars.length){add('text',{x:left+8,y:40,fill:palette.text,'font-size':12},'No observations in this window');finish();return;}
   // Include raw highs/lows in the scale regardless of style; fill/Builder/
   // AI marks and the current-price badge always refer to observed bars.
   const visual=derived?this.drawingBars().filter(b=>b.t>=start&&b.t<=end):bars;
@@ -1166,10 +1184,10 @@ class DeskCandleChart {
   const low=Math.min(...limits.map(b=>b.l),...studyPrices),high=Math.max(...limits.map(b=>b.h),...studyPrices),pad=Math.max((high-low)*.09,high*.0001,.000001),lo=low-pad,hi=high+pad;
   const x=t=>left+((month?deskMonthOrdinal(t)-startSlot:(t-start)/this.step)+.5)*slot,y=p=>top+(hi-p)/(hi-lo)*(bottom-top);
   const line=(x1,y1,x2,y2,color,dash,key=null)=>add('line',{x1,y1,x2,y2,stroke:color,'stroke-dasharray':dash||'none'},undefined,key);
-  const label=(x,y,s,color='#a0a9bd')=>add('text',{x,y,fill:color,'font-size':10,'font-family':'system-ui,sans-serif'},s);
-  for(let i=0;i<=5;i++){const p=hi-i*(hi-lo)/5,yy=y(p);line(left,yy,right,yy,'#2a2e39');label(right+5,yy+3,price(p));}
-  const ticks=w<480?2:4;for(let i=0;i<ticks;i++){const t=tAt(Math.round(i*(this.count-1)/ticks)),xx=x(t);line(xx,top,xx,bottom,'#2a2e39');label(Math.max(left,xx-16),bottom+15,time(t));}
-  line(right,top,right,bottom,'#394052');line(left,bottom,right,bottom,'#394052');
+  const label=(x,y,s,color=palette.text)=>add('text',{x,y,fill:color,'font-size':10,'font-family':'system-ui,sans-serif'},s);
+  for(let i=0;i<=5;i++){const p=hi-i*(hi-lo)/5,yy=y(p);line(left,yy,right,yy,palette.grid);label(right+5,yy+3,price(p));}
+  const ticks=w<480?2:4;for(let i=0;i<ticks;i++){const t=tAt(Math.round(i*(this.count-1)/ticks)),xx=x(t);line(xx,top,xx,bottom,palette.grid);label(Math.max(left,xx-16),bottom+15,time(t));}
+  line(right,top,right,bottom,palette.edge);line(left,bottom,right,bottom,palette.edge);
   this.projectAnchor=(xx,yy)=>xx>=left&&xx<=right&&yy>=top&&yy<=bottom?{time_ms:month?tAt(Math.floor((xx-left)/slot)):Math.round(start+((xx-left)/slot-.5)*this.step),price:Math.round((hi-(yy-top)/(bottom-top)*(hi-lo))*10000)/10000}:null;
   const liveKey=this.liveMotionKey(last),prior=this.liveGeometry;
   if(prior?.key!==liveKey){this.stopLiveMotion();this.liveGeometry=null;}
@@ -1180,8 +1198,8 @@ class DeskCandleChart {
    let segment=[];
    const drawSegment=()=>{
     if(!segment.length)return;
-    const first=segment[0],key='close-'+first.t,drawing={'data-close-line':first.t,stroke:'#6aa9ff','stroke-width':1.75};
-    if(segment.length===1)add('circle',{...drawing,cx:x(first.t),cy:y(first.c),r:1.8,fill:'#6aa9ff'},undefined,key);
+    const first=segment[0],key='close-'+first.t,drawing={'data-close-line':first.t,stroke:palette.closeLine,'stroke-width':1.75};
+    if(segment.length===1)add('circle',{...drawing,cx:x(first.t),cy:y(first.c),r:1.8,fill:palette.closeLine},undefined,key);
     else add('polyline',{...drawing,points:segment.map(b=>x(b.t)+','+y(b.c)).join(' '),fill:'none',
                          'stroke-linejoin':'round'},undefined,key);
     segment=[];
@@ -1211,19 +1229,19 @@ class DeskCandleChart {
     eventY:(bar,id)=>id.startsWith('bearish')?Math.max(top+6,y(bar.h)-14):Math.min(bottom-6,y(bar.l)+14)});
   this.renderIndicatorPanes(studies,{w,left,right,x,start,end,slot});
   if(this.stored){
-   for(const [key,color] of [['sma20','#e8bd68'],['sma50','#72a8f8']]){
+   for(const [key,color] of [['sma20',palette.sma20],['sma50',palette.sma50]]){
     const pts=this.sma.filter(b=>b.t>=start&&b.t<=end&&b[key]!=null&&Number.isFinite(Number(b[key]))&&Number(b[key])>=lo&&Number(b[key])<=hi);
     if(pts.length>1)add('polyline',{points:pts.map(b=>x(b.t)+','+y(Number(b[key]))).join(' '),fill:'none',stroke:color,'stroke-width':1.5,'data-indicator':key});
    }
    for(const [i,d] of this.drawings.entries()){
     const a=d.anchors[0],b=d.anchors[1];
-    if(d.kind==='horizontal'&&a.price>=lo&&a.price<=hi)line(left,y(a.price),right,y(a.price),'#e8bd68','5 3','drawing-'+i);
+    if(d.kind==='horizontal'&&a.price>=lo&&a.price<=hi)line(left,y(a.price),right,y(a.price),palette.drawing,'5 3','drawing-'+i);
     if(d.kind==='trendline'&&b){
      const slope=(b.price-a.price)/(b.time_ms-a.time_ms),loT=Math.max(start,Math.min(a.time_ms,b.time_ms)),hiT=Math.min(end,Math.max(a.time_ms,b.time_ms));
      if(hiT>=loT){const p=t=>a.price+(t-a.time_ms)*slope;
       let ta=loT,tb=hiT;
       if(slope!==0){const v1=a.time_ms+(lo-a.price)/slope,v2=a.time_ms+(hi-a.price)/slope;ta=Math.max(ta,Math.min(v1,v2));tb=Math.min(tb,Math.max(v1,v2));}
-      if(tb>=ta&&p(ta)>=lo-1e-7&&p(ta)<=hi+1e-7&&p(tb)>=lo-1e-7&&p(tb)<=hi+1e-7)line(x(ta),y(p(ta)),x(tb),y(p(tb)),'#e8bd68',null,'drawing-'+i);
+      if(tb>=ta&&p(ta)>=lo-1e-7&&p(ta)<=hi+1e-7&&p(tb)>=lo-1e-7&&p(tb)<=hi+1e-7)line(x(ta),y(p(ta)),x(tb),y(p(tb)),palette.drawing,null,'drawing-'+i);
      }
     }
    }
@@ -1233,15 +1251,15 @@ class DeskCandleChart {
    if(actual&&this.markerMinuteTimes&&!this.markerMinuteTimes.has(Math.floor(m.time_ms/60000)*60000))continue;
    const b=bars.find(b=>actual?b.t<=m.time_ms&&m.time_ms<b.t+this.step:b.t===m.time_ms);if(!b)continue;
    const xx=actual?x(b.t)+(m.time_ms-b.t)/this.step*slot-slot/2:x(b.t);
-   const color=m.kind==='entry'?'#6aa9ff':m.kind==='partial'?'#f5c542':'#ef8a9a';
+   const color=m.kind==='entry'?palette.entry:m.kind==='partial'?palette.partial:palette.exit;
    const yy=Math.max(top+6,y(b.h)-10);
-   const dot=add('circle',{[actual?'data-actual-marker':'data-model-marker']:m.kind,cx:xx,cy:yy,r:4,fill:color,stroke:'#131722'});
+   const dot=add('circle',{[actual?'data-actual-marker':'data-model-marker']:m.kind,cx:xx,cy:yy,r:4,fill:color,stroke:palette.bg});
    const tip=dot.firstElementChild||document.createElementNS(svg.namespaceURI,'title');const description=(actual?'Actual broker fill ':'Paper model ')+m.kind+' · '+m.contract_label+' · Qty '+m.quantity+' · Premium ₹'+m.premium+(actual?' · '+new Date(m.time_ms).toISOString():'');if(tip.textContent!==description)tip.textContent=description;if(!tip.parentNode)dot.append(tip);
   }
   if(this.layerVisibility.builder)for(const event of this.exactBuilderSignals()||[]){
    const b=bars.find(b=>b.t===event.time_ms);if(!b)continue;
    const xx=x(b.t),yy=Math.min(bottom-8,y(b.l)+11);
-   const marker=add('polygon',{points:`${xx},${yy-5} ${xx+5},${yy} ${xx},${yy+5} ${xx-5},${yy}`,fill:'#da9ff0',stroke:'#331a44','data-builder-signal':event.kind});
+   const marker=add('polygon',{points:`${xx},${yy-5} ${xx+5},${yy} ${xx},${yy+5} ${xx-5},${yy}`,fill:palette.builder,stroke:palette.builderEdge,'data-builder-signal':event.kind});
    const tip=marker.firstElementChild||document.createElementNS(svg.namespaceURI,'title');
    const description='Builder entry rule · case '+(event.case_index+1)+' · '+event.interval_seconds/60+'m bar closed '+this.timeFormat.format(event.bar_close_ms)+' IST · not a fill';
    if(tip.textContent!==description)tip.textContent=description;if(!tip.parentNode)marker.append(tip);
@@ -1252,7 +1270,7 @@ class DeskCandleChart {
    const b=bars.find(b=>b.t===reading.candle_ms&&(b.lastMinute??b.t)<=research.anchor_ms);
    if(b){
     const xx=x(b.t),yy=Math.min(bottom-8,y(b.l)+23);
-    const marker=add('polygon',{points:`${xx},${yy-5} ${xx+5},${yy} ${xx},${yy+5} ${xx-5},${yy}`,fill:'none',stroke:'#8dd9ff',
+    const marker=add('polygon',{points:`${xx},${yy-5} ${xx+5},${yy} ${xx},${yy+5} ${xx-5},${yy}`,fill:'none',stroke:palette.research,
      'stroke-width':1.6,'data-ai-reading':reading.condition});
     const tip=marker.firstElementChild||document.createElementNS(svg.namespaceURI,'title');
     const description='GB AI research · '+deskAICondition(reading)+' · '+research.timeframe_seconds/60+'m · not a Builder signal or order';
@@ -1270,14 +1288,14 @@ class DeskCandleChart {
   else this.stopLiveMotion();
   if(this.hover&&this.hover.x>=left&&this.hover.x<right&&this.hover.y>=top&&this.hover.y<=bottom){
    const {x:xx,y:yy}=this.hover;const t=tAt(Math.floor((xx-left)/slot)),b=bars.find(v=>v.t===t);
-   this.onCursor?.(b?t:null);line(xx,top,xx,bottom,'#8992a5','4 4');line(left,yy,right,yy,'#8992a5','4 4');
-   add('rect',{x:right,y:yy-9,width:w-right,height:18,fill:'#394052'});label(right+4,yy+3,price(hi-(yy-top)/(bottom-top)*(hi-lo)),'#fff');
-   label(Math.min(Math.max(left,xx-38),right-78),bottom+25,time(t),'#fff');if(b)info(b);else{this.infoAuthority=null;this.info.textContent='No observation · '+time(t);}
+   this.onCursor?.(b?t:null);line(xx,top,xx,bottom,palette.cursor,'4 4');line(left,yy,right,yy,palette.cursor,'4 4');
+   add('rect',{x:right,y:yy-9,width:w-right,height:18,fill:palette.cursorBadge});label(right+4,yy+3,price(hi-(yy-top)/(bottom-top)*(hi-lo)),'#fff');
+   label(Math.min(Math.max(left,xx-38),right-78),bottom+25,time(t),palette.timeText);if(b)info(b);else{this.infoAuthority=null;this.info.textContent='No observation · '+time(t);}
   }else{
    if(this.hover)this.onCursor?.(null);
    const t=this.linkedTime===null?null:month?deskMonthTime(deskMonthOrdinal(this.linkedTime)):this.step===DESK_WEEK_MS?deskWeekStart(this.linkedTime):this.linkedTime;
    const b=bars.find(v=>v.t===t);
-   if(b&&this.onCursor){const xx=x(b.t);add('line',{x1:xx,x2:xx,y1:top,y2:bottom,stroke:'#73b6ff','stroke-dasharray':'4 4','data-linked-cursor':b.t},undefined,'linked-cursor');info(b);}
+   if(b&&this.onCursor){const xx=x(b.t);add('line',{x1:xx,x2:xx,y1:top,y2:bottom,stroke:palette.linked,'stroke-dasharray':'4 4','data-linked-cursor':b.t},undefined,'linked-cursor');info(b);}
   }
   finish();
   this.renderSamples.push(performance.now()-renderStart);if(this.renderSamples.length>256)this.renderSamples.shift();
@@ -1326,3 +1344,16 @@ function renderResearchCloseChart(bars,host,cursor,timeframe='daily',onSelect=nu
 """
 
 CHART_CSS = """#chartView{background:#131722;border:1px solid #343b49;border-radius:8px;color:#d1d4dc;overflow:hidden}.gb-chart-toolbar{display:flex;gap:4px;padding:6px;flex-wrap:wrap}.gb-chart-toolbar button,.gb-chart-toolbar select{background:#242936;border:1px solid #394052;color:#d1d4dc;padding:5px 12px;margin:0}.gb-chart-info{font:12px system-ui,sans-serif;min-height:30px;padding:4px 8px;overflow-wrap:anywhere}.gb-chart-plot{touch-action:none;cursor:crosshair;outline-offset:-2px}.gb-chart-plot{position:relative}.gb-chart-plot svg{display:block;position:relative}.gb-chart-gpu{position:absolute;inset:0;width:100%;height:340px;pointer-events:none}.gb-chart-gpu[hidden]{display:none}.gb-chart-toolbar input[type=range]{max-width:150px;min-width:60px}.gb-chart-toolbar output{font-size:11px;align-self:center}.gb-chart-style-caption{color:#bfd7ee;max-width:100%;overflow-wrap:anywhere}.gb-chart-toolbar select{max-width:100%;min-height:34px}.gb-chart-expanded{position:fixed!important;inset:8px!important;z-index:1000;background:#131722;overflow:auto;padding:8px;box-shadow:0 0 0 100vmax #0009}.gb-chart-expanded .gb-chart-plot{min-width:0}.gb-chart-toolbar [hidden],.gb-chart-layers [hidden]{display:none!important}.gb-chart-layers{font:12px system-ui,sans-serif;padding:4px 8px;overflow-wrap:anywhere}.gb-chart-layers summary{color:#a6d8ff;cursor:pointer}.gb-chart-plot svg:not([data-research-scope]) [data-ai-reading]{display:none}.gb-chart-layers p{margin:4px 0}.gb-chart-indicators{margin:5px 6px 0;border:1px solid #343b49;border-radius:6px;padding:6px 8px;font:12px system-ui,sans-serif;color:#d1d4dc}.gb-chart-indicators summary{cursor:pointer;color:#a6d8ff}.gb-indicator-tools{display:flex;gap:5px 8px;flex-wrap:wrap;align-items:baseline;max-width:100%;margin:4px 0}.gb-indicator-tools label{display:flex;gap:5px;align-items:center;max-width:100%;overflow-wrap:anywhere}.gb-indicator-tools input:not([type=checkbox]),.gb-indicator-tools select,.gb-indicator-tools button{flex-shrink:1;min-height:32px;max-width:100%;box-sizing:border-box;color:#d1d4dc;background:#242936;border:1px solid #394052}.gb-indicator-tools input[type=number]{width:58px}.gb-indicator-tools input[type=color]{width:42px}.gb-indicator-tools select{min-width:0}.gb-indicator-settings{min-inline-size:0;margin:7px 0;padding:5px 6px;border:1px solid #394052}.gb-indicator-trace-status{color:#bfd7ee}.gb-indicator-panes section{border-top:1px solid #394052;margin-top:3px}.gb-indicator-panes h4{font:12px system-ui,sans-serif;color:#bfd7ee;margin:5px 8px 0}.gb-indicator-panes svg{display:block}"""
+
+CHART_CSS += r"""
+:root[data-quant-chart-theme=light] :is(#chartView,.gb-chart-expanded,.gb-chart-plot,.gb-chart-toolbar,.gb-chart-info,.gb-chart-layers,.gb-chart-indicators,.gb-indicator-panes){
+ color:#334155;background-color:#f8fafc;border-color:#94a3b8
+}
+:root[data-quant-chart-theme=light] :is(.gb-chart-toolbar,.gb-indicator-tools) :is(button,select,input:not([type=checkbox])){
+ color:#334155;background:#fff;border-color:#94a3b8
+}
+:root[data-quant-chart-theme=light] :is(.gb-chart-style-caption,.gb-chart-layers summary,.gb-chart-indicators summary,.gb-indicator-trace-status,.gb-indicator-panes h4){
+ color:#0756a6
+}
+:root[data-quant-chart-theme=light] :is(.gb-indicator-panes section,.gb-indicator-settings){border-color:#94a3b8}
+"""

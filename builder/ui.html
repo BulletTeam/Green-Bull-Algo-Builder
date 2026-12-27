@@ -493,6 +493,20 @@ main>*{position:relative;z-index:1}
 .heat{grid-template-columns:repeat(2,1fr)!important;gap:8px}
 .heat div{padding:12px 12px;text-align:left;border-radius:14px}.heat b{font-size:14px}.heat i{font-size:16px;display:block;margin-top:2px}
 @media(min-width:900px){.dgrid .heat{grid-template-columns:repeat(3,1fr)!important}.dgrid .heat div{padding:9px 10px}.dgrid .heat b{font-size:12.5px}.dgrid .heat i{font-size:14px}}
+/* Trade rows can be opened by keyboard with visible focus. */
+#t-res tr[data-i]:focus-visible{outline:2px solid var(--neon,#2cf27c);outline-offset:-2px}
+/* Specific evidence and review guidance sits directly under each breakdown. */
+.gb-breakdown-analysis{display:grid;gap:4px;margin:6px 0 14px}
+.gb-breakdown-analysis .note{margin:0;overflow-wrap:anywhere}
+.gb-breakdown-analysis b{color:var(--neon,#2cf27c)}
+/* Compact, searchable source palette; condition menus remain uncluttered. */
+.gb-condition-source-choices{flex:1 1 100%;min-width:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,235px),1fr));gap:8px}
+.gb-condition-source-choices fieldset{min-width:0;border:1px solid var(--ln2,#27412f);border-radius:8px;margin:0;padding:8px;display:flex;flex-direction:column;gap:7px}
+.gb-condition-source-choices legend{color:var(--neon,#2cf27c);font-weight:600;max-width:100%;overflow-wrap:anywhere}
+.gb-condition-source-choices label{display:flex;gap:7px;align-items:flex-start;overflow-wrap:anywhere;font-size:12px;min-width:0}
+.gb-condition-source-choices input[type=checkbox]{flex:none}
+/* Invalid numeric draft values are never silently converted to zero. */
+#t-build input[data-gb-draft-number][aria-invalid="true"]{border-color:var(--dn,#ff5a67);outline:1px solid var(--dn,#ff5a67);outline-offset:1px}
 /* Chart controls stay usable on a phone, with a bounded plot height on tall displays. */
 .lcard .lbox{height:380px!important;height:clamp(248px,48svh,480px)!important}
 .lcard .lctl,#t-mchart .frow,#t-mchart .chips{gap:8px;flex-wrap:wrap;min-width:0}
@@ -505,6 +519,30 @@ main>*{position:relative;z-index:1}
   :where(.lcard,#t-mchart,#chOv) button{min-width:44px}
 }
 :where(.lcard,#t-mchart,#chOv) .chart-empty[hidden]{display:none}
+/* View, display timeframe and trade range align on one row where space permits. */
+.gb-tradechart-primary-controls{flex:1 1 100%;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,120px),1fr));gap:7px;min-width:0}
+.gb-tradechart-primary-controls label{display:flex;flex-direction:column;gap:3px;min-width:0;font-size:11px;color:var(--tx2,#8b96a8)}
+.gb-tradechart-primary-controls select{width:100%;min-width:0}
+/* Trade replay: a bounded inspector never changes the plot position as data
+   or indicator values vary; desktop keeps the details alongside the panes. */
+.gb-tradechart-layout{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;margin:0 10px 6px;align-items:start}
+.gb-tradechart-plot{position:relative;min-width:0;overflow:hidden}
+.gb-tradechart-inspector{display:flex;flex-direction:column;min-width:0;box-sizing:border-box;height:142px;overflow:hidden;background:var(--s2,#131922);color:var(--tx,#c7d0de);border:1px solid var(--ln2,#2a3445);border-radius:8px}
+.gb-tradechart-inspector-head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:4px 8px;padding:7px 9px;border-bottom:1px solid var(--ln,#2a3445);font-size:12px;flex:none}
+.gb-tradechart-inspector-time{color:var(--neon,#2cf27c);font-variant-numeric:tabular-nums}
+.gb-tradechart-inspector-body{min-height:0;overflow:auto;scrollbar-gutter:stable;padding:6px 9px;font-size:12px;line-height:1.4;flex:1}
+.gb-tradechart-inspector-body:focus-visible{outline:2px solid var(--neon,#2cf27c);outline-offset:-2px}
+.gb-tradechart-inspector-body section+section{margin-top:7px;padding-top:6px;border-top:1px solid var(--ln,#2a3445)}
+.gb-tradechart-detail-title{display:block;color:var(--neon,#2cf27c);margin-bottom:3px}
+.gb-tradechart-detail-row{display:flex;justify-content:space-between;gap:10px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.gb-tradechart-detail-row>span:last-child{text-align:right}
+.gb-tradechart-up{color:var(--up,#26c281)}.gb-tradechart-down{color:var(--dn,#ff5d5d)}
+.gb-tradechart-unavailable{color:var(--tx2,#8b96a8)}
+@media(min-width:900px){
+  .gb-tradechart-layout{grid-template-columns:minmax(0,1fr) minmax(230px,280px);grid-template-areas:"plot inspector"}
+  .gb-tradechart-plot{grid-area:plot}
+  .gb-tradechart-inspector{grid-area:inspector;position:sticky;top:64px;height:clamp(142px,calc(100vh - 80px),420px)}
+}
 /* মসৃণতা: পেজ ট্রানজিশন, ভারী ইফেক্ট ছাঁটাই */
 main>section:not([hidden]){animation:pgIn .28s cubic-bezier(.2,.7,.2,1)}
 @keyframes pgIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
@@ -560,6 +598,64 @@ table.xray{width:100%;font-size:11.5px;border-collapse:collapse;margin-top:6px}t
 #omord .obg{position:absolute;inset:0;background:#02060490}
 #omord .opn2{position:relative;width:min(420px,calc(100% - 24px));background:var(--s1);border:1px solid var(--ln2);border-radius:var(--rad);padding:14px;max-height:90vh;overflow:auto}
 #omord .btn.buy{background:var(--up);color:#04140b}#omord .btn.sell{background:var(--dn);color:#fff}
+
+.gb-draft-recovery{padding:10px;overflow-wrap:anywhere}
+.gb-draft-recovery button{margin:4px 6px 4px 0}
+.gb-draft-recovery p{margin:6px 0}
+
+.gb-trade-pagination{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px}
+@media(max-width:640px),(pointer:coarse){.gb-trade-pagination button{min-height:44px}}
+/* Library grid/list presentation only; no strategy or folder mutation. */
+.gb-library-folders{display:flex;gap:6px;overflow-x:auto;padding:4px 2px 8px;-webkit-overflow-scrolling:touch}
+.gb-library-toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 8px;min-width:0}
+.gb-library-toolbar input{flex:1 1 150px;min-width:0;max-width:100%}
+.gb-library-toolbar select{flex:0 1 auto;min-width:0;max-width:100%}
+.gb-library-view-mode{display:flex;gap:5px;flex:none}
+.gb-library-cards{display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
+.gb-library-cards>.note{grid-column:1/-1}
+.gb-library-card{min-width:0;margin:0!important;overflow-wrap:anywhere}
+.gb-library-card .body{min-width:0}
+.gb-library-card .body b{min-width:0}
+@media(min-width:900px){
+  .gb-library-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:640px),(pointer:coarse){
+  .gb-library-toolbar :is(input,select,button),.gb-library-folders button{min-height:44px}
+}
+
+/* Portfolio comparison scope and compact choices. */
+.gb-portfolio-strategy-choice{flex:1 1 100%;display:flex;align-items:center;flex-wrap:wrap;gap:7px;min-width:0}
+.gb-portfolio-strategy-choice>span:first-of-type{flex:1 1 110px;min-width:0;overflow-wrap:anywhere}
+.gb-portfolio-strategy-choice input[aria-invalid="true"]{outline:1px solid var(--dn,#ff5a67)}
+.gb-portfolio-result-context{margin:8px 0;padding:9px;border:1px solid var(--ln2,#27412f);border-radius:8px;display:grid;gap:4px;overflow-wrap:anywhere}
+.gb-portfolio-result-context b{color:var(--neon,#2cf27c)}
+
+/* Read-only side-by-side saved summary comparison beside portfolio controls. */
+.gb-saved-compare{margin:10px 0;min-width:0}
+.gb-saved-compare .body{display:grid;gap:5px}
+.gb-saved-compare .body h3,.gb-saved-compare .note{margin:0;overflow-wrap:anywhere}
+.gb-saved-compare .scroll{max-width:100%;overflow:auto}
+.gb-saved-compare table th,.gb-saved-compare table td{min-width:110px;white-space:normal;overflow-wrap:anywhere}
+.gb-saved-compare table th[scope=row]{text-align:left}
+
+/* Explicit visible-only selection and safe folder move action bar. */
+.gb-library-selection-actions{display:flex;align-items:center;flex-wrap:wrap;gap:7px;margin-bottom:4px}
+.gb-library-selection-actions:empty{display:none}
+.gb-library-selection-actions select{min-width:0;max-width:100%;flex:0 1 200px}
+#gbLibrarySelectionStatus:empty{display:none}
+@media(max-width:640px),(pointer:coarse){.gb-library-selection-actions :is(button,select){min-height:44px}}
+.gb-library-selected{border-color:var(--neon,#2cf27c)!important;box-shadow:0 0 0 1px var(--neon,#2cf27c)}
+
+/* Saved configuration inspector, fixed to the selected saved receipt. */
+.gb-library-preview-host:empty{display:none}
+.gb-library-preview{min-width:0;padding:10px;margin:0 0 8px;overflow-wrap:anywhere}
+.gb-library-preview-header{display:flex;gap:8px;justify-content:space-between;align-items:center}
+.gb-library-preview-header h3{margin:0;color:var(--neon,#2cf27c);min-width:0}
+.gb-library-preview-summary{display:grid;grid-template-columns:minmax(90px,1fr) minmax(0,2fr);gap:6px;margin:8px 0}
+.gb-library-preview-summary dt,.gb-library-preview-summary dd{margin:0;min-width:0}
+.gb-library-preview-json{max-height:45vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font-size:.85rem}
+@media(max-width:640px),(pointer:coarse){.gb-library-preview button{min-height:44px}}
+.gb-library-print-actions{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}
 /* ===== ব্র্যান্ড-আর্ট (ব্যবহারকারীর দেওয়া ছবি; assets/*.webp → --img-*) ===== */
 :root{--art-hero:var(--img-hero_bull);--art-logo:var(--img-bull_head);--art-robot:var(--img-ai_head)}
 .logo{background-color:#000;background-size:contain;background-position:center;width:50px;height:46px;border-radius:12px;box-shadow:0 0 0 1px #2cff7d55,0 0 18px -2px #19e56f88}
@@ -755,6 +851,7 @@ header.top:has(#gbQuickBar){height:auto;flex-wrap:wrap}header.top #gbQuickBar{wi
 <div id="bellpn" hidden></div>
 <main>
   <div id="pghead" class="pghead" hidden></div>
+  <section id="gbDraftRecovery" class="card gb-draft-recovery" role="status" hidden></section>
   <section id="t-home"></section>
   <section id="t-build" hidden></section>
   <section id="t-res" hidden><div class="note">এখনও কোনো রান হয়নি। নিচে ▶ Run চাপুন।</div></section>
@@ -829,8 +926,24 @@ function gbUIState(state,detail='',options={}){
 }
 
 function getp(p) { return p.split('.').reduce((o, k) => o[k], S); }
-function setp(p, v) { const ks = p.split('.'); let o = S; for (let i = 0; i < ks.length - 1; i++) o = o[ks[i]]; o[ks[ks.length - 1]] = v; persist(); }
-function persist() { try { localStorage.setItem('ab_S2', JSON.stringify(S)); } catch (e) {} }
+function setp(p, v) { const ks = p.split('.'); let o = S; for (let i = 0; i < ks.length - 1; i++) o = o[ks[i]]; o[ks[ks.length - 1]] = v; return persist(); }
+const GB_DRAFT_NUMERIC_INVALID='Finish the numeric input. The last valid draft value is retained.';
+const GB_DRAFT_RUN_INVALID='Finish the invalid numeric input before running a backtest.';
+let GB_DRAFT_RECOVERY=null;
+const GB_DRAFT_RECOVERY_BLOCKED='Resolve browser draft recovery before saving or running this temporary draft.';
+const GB_DRAFT_SAVE_FAILED='Draft could not be saved in this browser. Keep this page open until you can export or save it.';
+function persist() {
+  const status=typeof document!=='undefined'?$('#status'):null;
+  if(GB_DRAFT_RECOVERY){if(status)status.textContent=GB_DRAFT_RECOVERY_BLOCKED;return false;}
+  try{
+    localStorage.setItem('ab_S2',JSON.stringify(S));
+    if(status?.textContent===GB_DRAFT_SAVE_FAILED)status.textContent='Draft saved in this browser.';
+    return true;
+  }catch(_){
+    if(status)status.textContent=GB_DRAFT_SAVE_FAILED;
+    return false;
+  }
+}
 function merge(def, inc) {
   if (inc == null) return JSON.parse(JSON.stringify(def));
   if (Array.isArray(def) || typeof def !== 'object') return inc;
@@ -858,14 +971,30 @@ function selCtl(path, opts, cb, numeric) {
   return s;
 }
 function numCtl(path, label, step, noreg) {
-  const i = h('input', {type: 'number', step: step || 'any', inputmode: 'decimal', value: getp(path)});
-  i.addEventListener('change', () => { const x = parseFloat(i.value); setp(path, isNaN(x) ? 0 : x); });
-  if (!noreg) SW.push({path, label});
+  const i=h('input',{type:'number',step:step||'any',inputmode:'decimal',value:getp(path),'data-gb-draft-number':'true'});
+  const sync=()=>{
+    const value=i.valueAsNumber,valid=i.value.trim()!==''&&Number.isFinite(value)&&
+      !i.validity?.badInput&&!i.validity?.rangeUnderflow&&!i.validity?.rangeOverflow;
+    const status=$('#status');
+    if(!valid){
+      i.setCustomValidity('Enter a valid numeric value.');i.setAttribute('aria-invalid','true');
+      if(status)status.textContent=GB_DRAFT_NUMERIC_INVALID;return;
+    }
+    i.setCustomValidity('');i.removeAttribute('aria-invalid');
+    if([GB_DRAFT_NUMERIC_INVALID,GB_DRAFT_RUN_INVALID].includes(status?.textContent)&&
+       !$('#t-build input[data-gb-draft-number][aria-invalid="true"]'))status.textContent='';
+    // Save on input, not just blur/change: refreshing or leaving the page
+    // must retain the most recent valid value. Blank is never an implicit 0.
+    setp(path,value);
+  };
+  i.addEventListener('input',sync);i.addEventListener('change',sync);
+  if(!noreg)SW.push({path,label});
   return i;
 }
 function txtCtl(path, ph) {
-  const i = h('input', {type: 'text', value: getp(path), placeholder: ph || ''});
-  i.addEventListener('change', () => setp(path, i.value.trim()));
+  const i=h('input',{type:'text',value:getp(path),placeholder:ph||''});
+  const sync=e=>{if(!e?.isComposing)setp(path,i.value.trim());};
+  i.addEventListener('input',sync);i.addEventListener('change',sync);
   return i;
 }
 function chkCtl(path, cb) {
@@ -1128,6 +1257,7 @@ function renderBuild() {
       G('charges_pct', 'চার্জ % (বিক্রয় টার্নওভারে, আনুমানিক)', 0.01),
       h('div', {class: 'note', style: 'flex:1 1 100%'}, 'চার্জ % = STT + এক্সচেঞ্জ + GST ইত্যাদির আনুমানিক যোগফল। নিজের ব্রোকারের চার্জ দেখে ঠিক করুন।'))));
 
+  root.append(conditionSourcePicker());
   const I = (k, l, parts) => h('div', {class: 'ind'}, h('b', {}, l), ...parts);
   const ip = (k, f, l, st) => F(l, numCtl('ind.' + k + '.' + f, l + ' [' + k.toUpperCase() + ']', st));
   const itf = k => F('TF', selCtl('ind.' + k + '.tf', TFS, null, true));
@@ -1151,16 +1281,101 @@ function renderBuild() {
 
 }
 
-function srcSel(path, noNumber) {
-  const s = h('select');
-  let grp = null, gname = '';
-  for (const [id, lb, g] of META.sources) {
-    if (noNumber && id === 'number') continue;
-    if (g !== gname) { grp = h('optgroup', {label: g}); s.append(grp); gname = g; }
-    grp.append(h('option', {value: id}, lb));
+// This is a palette for the condition editor, not an engine setting.
+// Price operands and existing rule sources are always available. An explicitly
+// selected indicator remains available across reload in this local browser.
+const GB_BASIC_CONDITION_SOURCES=new Set(['close','open','high','low','hl2','hlc3','ohlc4','number']);
+let gbExplicitConditionSources=new Set(),gbConditionSourceQuery='';
+try{
+  const saved=JSON.parse(localStorage.getItem('gb_builder_condition_sources')||'[]');
+  if(Array.isArray(saved))gbExplicitConditionSources=new Set(saved.filter(x=>typeof x==='string'));
+}catch(_){}
+function conditionSourceCatalog(){
+  const rows=Array.isArray(META?.sources)?META.sources:[];
+  const seen=new Set();
+  return rows.filter(row=>{
+    if(!Array.isArray(row)||typeof row[0]!=='string'||typeof row[1]!=='string'||typeof row[2]!=='string'||seen.has(row[0]))return false;
+    seen.add(row[0]);return true;
+  });
+}
+function conditionSourcesUsed(){
+  const used=new Set();
+  for(const c of Array.isArray(S?.cases)?S.cases:[]){
+    // Disabled rules may be enabled again; their operands must not disappear.
+    for(const part of ['entry','exit'])for(const r of Array.isArray(c?.[part])?c[part]:[]){
+      for(const k of ['l','r'])if(typeof r?.[k]==='string')used.add(r[k]);
+    }
   }
-  s.value = getp(path);
-  return s;
+  return used;
+}
+function fillConditionSourceSelect(s,path,noNumber,catalog=conditionSourceCatalog(),used=conditionSourcesUsed()){
+  const current=getp(path),groups=new Map();
+  s.replaceChildren();
+  for(const [id,label,group] of catalog){
+    if((noNumber&&id==='number')||(!GB_BASIC_CONDITION_SOURCES.has(id)&&!used.has(id)&&!gbExplicitConditionSources.has(id)&&id!==current))continue;
+    if(!groups.has(group)){const opt=h('optgroup',{label:group});groups.set(group,opt);s.append(opt);}
+    groups.get(group).append(h('option',{value:id},label));
+  }
+  // An imported unknown source stays explicitly unavailable. No nearest
+  // indicator or default operand is substituted or written into the draft.
+  if(typeof current==='string'&&(!catalog.some(([id])=>id===current)||(noNumber&&current==='number'))){
+    s.append(h('option',{value:current,disabled:true},'Unavailable source: '+current));
+  }
+  s.value=typeof current==='string'?current:'';
+}
+function srcSel(path,noNumber){
+  const s=h('select',{'data-gb-condition-source':'true','aria-label':noNumber?'Left condition source':'Right condition source'});
+  s._gbConditionPath=path;s._gbConditionNoNumber=noNumber;
+  fillConditionSourceSelect(s,path,noNumber);return s;
+}
+function refreshConditionSourceSelects(){
+  const catalog=conditionSourceCatalog(),used=conditionSourcesUsed();
+  for(const s of document.querySelectorAll('#t-build select[data-gb-condition-source]')){
+    fillConditionSourceSelect(s,s._gbConditionPath,s._gbConditionNoNumber,catalog,used);
+  }
+}
+function conditionSourcePicker(){
+  const search=h('input',{type:'search',value:gbConditionSourceQuery,placeholder:'Find indicators','aria-label':'Find condition indicators'}),
+    summary=h('div',{class:'note',role:'status'}),choices=h('div',{class:'gb-condition-source-choices'}),
+    note=h('div',{class:'note',role:'status'});
+  const pane=h('div',{class:'body',id:'gbConditionSourcePicker'},F('Find condition indicators',search),summary,choices,note,
+    h('div',{class:'note',style:'flex:1 1 100%'},'Condition menus show price fields, selected indicators and indicators already used in any draft rule. Remove or change a rule before hiding its source. Selection changes menus only; strategy rules and indicator calculations stay unchanged.'));
+  const count=()=>{
+    const used=conditionSourcesUsed(),catalog=conditionSourceCatalog().filter(([id])=>!GB_BASIC_CONDITION_SOURCES.has(id));
+    const n=catalog.filter(([id])=>used.has(id)||gbExplicitConditionSources.has(id)).length;
+    summary.textContent=n+' / '+catalog.length+' condition indicators available';
+  };
+  const paint=()=>{
+    const used=conditionSourcesUsed(),query=gbConditionSourceQuery.trim().toLowerCase(),groups=new Map();
+    choices.replaceChildren();
+    for(const [id,label,group] of conditionSourceCatalog()){
+      if(GB_BASIC_CONDITION_SOURCES.has(id)||(query&&!(label+' '+id+' '+group).toLowerCase().includes(query)))continue;
+      if(!groups.has(group)){
+        const field=h('fieldset',{},h('legend',{},group));groups.set(group,field);choices.append(field);
+      }
+      const inUse=used.has(id),cb=h('input',{type:'checkbox','data-gb-condition-choice':id,checked:inUse||gbExplicitConditionSources.has(id),disabled:inUse});
+      cb.addEventListener('change',()=>{
+        if(conditionSourcesUsed().has(id)){cb.checked=true;return;}
+        if(cb.checked)gbExplicitConditionSources.add(id);else gbExplicitConditionSources.delete(id);
+        try{
+          localStorage.setItem('gb_builder_condition_sources',JSON.stringify([...gbExplicitConditionSources]));
+          note.textContent='';
+        }catch(_){note.textContent='Selection updated for this page, but the browser could not save the preference.';}
+        refreshConditionSourceSelects();count();
+      });
+      groups.get(group).append(h('label',{},cb,h('span',{},label,inUse?' · Used in rule':'')));
+    }
+    if(!groups.size)choices.append(h('div',{class:'note'},'No matching indicators'));
+    count();
+  };
+  pane._gbPaint=paint;
+  search.addEventListener('input',()=>{gbConditionSourceQuery=search.value;paint();});
+  paint();
+  return dtl('condition-source-picker',false,h('summary',{},'Choose condition indicators'),pane);
+}
+function refreshConditionSources(){
+  refreshConditionSourceSelects();
+  document.querySelector('#gbConditionSourcePicker')?._gbPaint?.();
 }
 
 function conditionGroupSummary(list) {
@@ -1187,7 +1402,7 @@ function condRow(cpath, list, i, cname, part) {
   const on = chkCtl(p + '.on', () => renderBuild());
   const join = selCtl(p + '.join', [['AND', 'AND'], ['OR', 'OR']], () => renderBuild()); join.className = 'jn';
   if (!list.slice(0,i).some(r=>r.on)) join.style.visibility='hidden';
-  const L = srcSel(p + '.l', true); L.addEventListener('change', () => setp(p + '.l', L.value));
+  const L = srcSel(p + '.l', true); L.addEventListener('change', () => { setp(p + '.l', L.value); refreshConditionSources(); });
   const op = selCtl(p + '.op', META.ops, () => renderBuild());
   const noR = (sl.op === 'rising' || sl.op === 'falling');
   const isNum = sl.r === 'number';
@@ -1285,6 +1500,19 @@ function backToSingle(c) {
   c.action = l.action; c.opt = l.opt; c.strike = JJ(l.strike); c.sl = JJ(l.sl); c.tp = JJ(l.tp); c.trail = JJ(l.trail); c.be = JJ(l.be); c.tg = JJ(l.tg || c.tg); c.legs = null;
   return true;
 }
+// Draft-only copy: preserve every selected leg field, never silently flip
+// BUY/SELL, role, expiry, quantity, strike or risk settings as Add hedge does.
+function copyLegInputReady(root){
+  if(!root.isConnected)return false;
+  const invalid=root.querySelector('input[data-gb-draft-number][aria-invalid="true"]');
+  if(!invalid)return true;
+  const status=$('#status');if(status)status.textContent='Finish the invalid numeric input before copying this leg.';
+  invalid.focus();invalid.reportValidity();return false;
+}
+function finishLegCopy(message){
+  const saved=persist();renderBuild();
+  const status=$('#status');if(saved&&status)status.textContent=message;
+}
 function legCard(ci, k) {
   const c = S.cases[ci], lg = c.legs[k], p = 'cases.' + ci + '.legs.' + k;
   const rb = () => renderBuild();
@@ -1319,6 +1547,11 @@ function legCard(ci, k) {
   box.append(FC('Breakeven', chkCtl(p + '.be.on', rb)));
   if (lg.be.on) box.append(F('BE ট্রিগার %', numCtl(p + '.be.val', 'লেগ BE', 1)));
   box.append(...tgBlock({...lg,name:c.name+' leg '+(k+1)},p,Number(S.general.lots)*Number(lg.lots)));
+  box.append(h('button',{class:'btn s',type:'button','aria-label':'Copy leg '+(k+1),on:{click:()=>{
+    if(S.cases[ci]!==c||!Array.isArray(c.legs)||c.legs[k]!==lg||!copyLegInputReady(box))return;
+    c.legs.splice(k+1,0,JJ(lg));
+    finishLegCopy('Leg '+(k+1)+' copied to leg '+(k+2)+'. Review both legs before running.');
+  }}},'Copy leg'));
   box.append(h('button', {class: 'btn d s', on: {click: () => {
     if (c.legs.length===2 && !singleLegRepresentable(c.legs[1-k])) {
       toastMsg('অবশিষ্ট লেগের পরের এক্সপায়ারি, লট বা হেজ একক-লেগে রাখা যায় না। আগে লেগের সেটিং বদলান।');
@@ -1476,8 +1709,9 @@ function caseCard(ci) {
   if (isMulti(c)) {
     body.append(h('div', {class: 'sub'}, h('b', {style: 'color:var(--tx)'}, 'লেগ (' + c.legs.length + 'টি)'), h('span', {})));
     c.legs.forEach((lg, k) => body.append(legCard(ci, k)));
+    body.append(h('div',{class:'note',style:'flex:1 1 100%'},'Copy leg duplicates the selected draft leg exactly. If left unchanged, the duplicate can increase modeled exposure; review before backtesting.'));
     body.append(h('div', {style: 'flex:1 1 100%;display:flex;gap:7px;flex-wrap:wrap'},
-      h('button', {class: 'btn s', on: {click: () => { c.legs.push(Object.assign(JJ(c.legs[c.legs.length - 1]), {role: 'hedge', action: 'BUY'})); persist(); renderBuild(); }}}, '➕ লেগ যোগ'),
+      h('button', {class: 'btn s', on: {click: () => { c.legs.push(Object.assign(JJ(c.legs[c.legs.length - 1]), {role: 'hedge', action: 'BUY'})); persist(); renderBuild(); }}}, 'Add hedge leg'),
       h('button', {class: 'btn s', on: {click: () => { if (confirm('শুধু প্রথম লেগ রেখে একক-লেগে ফিরবেন?') && backToSingle(c)) { persist(); renderBuild(); } }}}, '◀ একক-লেগে ফিরুন')));
     body.append(h('div', {class: 'sub'}, h('b', {style: 'color:var(--tx)'}, 'বাস্কেট নিয়ম (সব লেগ একসাথে)'), h('span', {})));
     body.append(F('বাস্কেট MTM SL ₹/লট (0=বন্ধ)', numCtl(p + '.basket.mtm_sl', c.name + ' বাস্কেট SL', 100)), F('বাস্কেট MTM টার্গেট ₹/লট (0=বন্ধ)', numCtl(p + '.basket.mtm_tp', c.name + ' বাস্কেট TP', 100)),
@@ -1507,7 +1741,19 @@ function caseCard(ci) {
       body.append(F('ATM search ± strikes',range),h('div',{class:'note'},'Spot-signal Backtest and bound Paper use this window. Paper requires complete data within its shared 24-contract budget.'));
     }
     if (c.strike.mode === 'prem' && S.general.chart === 'prem') body.append(F('প্রিমিয়াম সীমা ± % (সিগন্যালের সময়)', numCtl(p + '.strike.band', c.name + ' ব্যান্ড', 5)));
-    body.append(h('button', {class: 'btn s', style: 'align-self:flex-start', on: {click: () => { c.legs = [legFromCaseJS(c), Object.assign(legFromCaseJS(c), {role: 'hedge', action: c.action === 'SELL' ? 'BUY' : 'SELL'})]; persist(); renderBuild(); }}}, '➕ লেগ যোগ করুন (মাল্টি-লেগ বানান)'));
+    body.append(h('div',{style:'display:flex;flex-wrap:wrap;gap:7px;flex:1 1 100%'},
+      h('button',{class:'btn s',type:'button','aria-label':'Copy single leg',on:{click:()=>{
+        if(S.cases[ci]!==c||isMulti(c)||!copyLegInputReady(body))return;
+        // Don't flatten an imported one-leg representation whose expiry,
+        // role or quantity cannot be represented by this single-leg form.
+        if(Array.isArray(c.legs)&&c.legs.length===1&&!singleLegRepresentable(c.legs[0])){
+          toastMsg('This imported leg has special expiry, role or quantity settings. Review it in a multi-leg draft before copying.');return;
+        }
+        const first=legFromCaseJS(c);c.legs=[first,JJ(first)];
+        finishLegCopy('Copied the current leg into a two-leg draft. Review both legs before running.');
+      }}},'Copy leg (multi-leg draft)'),
+      h('button',{class:'btn s',type:'button',on:{click:()=>{c.legs=[legFromCaseJS(c),Object.assign(legFromCaseJS(c),{role:'hedge',action:c.action==='SELL'?'BUY':'SELL'})];persist();renderBuild();}}},'Add hedge leg (multi-leg draft)')),
+      h('div',{class:'note',style:'flex:1 1 100%'},'Copy creates an identical second modeled leg; Add hedge creates the existing opposite-action hedge. Review the draft before backtesting.'));
   }
   body.append(h('button', {class: 'btn g s', style: 'align-self:flex-start', on: {click: () => openPayoff(ci)}}, '📊 Payoff ও Greeks দেখুন'));
   body.append(condBlock(ci, 'entry', 'এন্ট্রি শর্ত', 'সিগন্যাল ক্যান্ডেল ক্লোজে, এন্ট্রি পরের বারের ওপেনে'));
@@ -1555,7 +1801,7 @@ async function loadDS(inst, from, to, status, workspace) {
     const ni = META.info; setBase(ni.base || 5); setHeader(ni);
     if (S.general.tf % (ni.base || 5)) S.general.tf = (5 % (ni.base || 5) === 0) ? 5 : (ni.base || 5);
     S.general.from = ''; S.general.to = '';
-    LAST=null; LASTRUN=null;
+    LAST=null; LASTRUN=null; LASTCOPYORIGIN=null;
     $('#t-res').replaceChildren(h('div',{class:'note'},'Dataset changed · Run a new backtest'));
     persist(); if(CUR_TAB==='build')renderBuild(); if (!$('#t-data').hidden) renderData();
     if (r.info && r.info.warn) alert(r.info.warn);
@@ -1563,10 +1809,10 @@ async function loadDS(inst, from, to, status, workspace) {
   } catch (e) { say('ত্রুটি: ' + e.message); alert('ডেটা লোড হয়নি: ' + e.message); return false; }
 }
 let BUSY = false;
-let LASTRUN = null;
+let LASTRUN = null, LASTCOPYORIGIN = null;
 let VLT = {folder: 'all', q: '', sort: 'upd', active: null, trash: false, trashItems: []};
 try { VLT.active = localStorage.getItem('gb_active_id') || null; } catch (e) {}
-function setActive(id) { VLT.active = id; try { if (id) localStorage.setItem('gb_active_id', id); else localStorage.removeItem('gb_active_id'); } catch (e) {} }
+function setActive(id) { VLT.copyOrigin=null; VLT.copyDraft=null; VLT.active = id; try { if (id) localStorage.setItem('gb_active_id', id); else localStorage.removeItem('gb_active_id'); } catch (e) {} }
 function vsummary() {
   if (LAST && LASTRUN === JSON.stringify(S)) { const a = LAST.stats.all; return {n: a.n, net: Math.round(a.net), pf: +a.pf.toFixed(2), win: +a.win.toFixed(1), dd: Math.round(a.dd), from: LAST.meta.from, to: LAST.meta.to}; }
   return null;
@@ -1631,7 +1877,7 @@ const statsSample = (values, count) => count>0?values.map(v=>Number.isFinite(v)?
 const ddPeakLabel=I=>I.peak_at_initial_capital?'Initial capital':I.peak_date||'–';
 const ddRecoveryLabel=I=>I.state==='no_drawdown'?'No drawdown':I.recovered?(I.rec_date||'Recovered'):'Not yet recovered';
 const tbl = (head, rows, mh) => h('div', {class: 'scroll', style: 'max-height:' + (mh || 'none'), html: '<table><tr>' + head.map(x => '<th>' + x + '</th>').join('') + '</tr>' + rows.map(r => '<tr>' + r.map(c => '<td>' + c + '</td>').join('') + '</tr>').join('') + '</table>'});
-const legTxt = t => (t.legs && !t.basket) ? t.legs.map(l => l.why.replace('Target', 'TP') + '×' + l.q).join('→') : t.reason;
+const legTxt = t => (Array.isArray(t.legs)&&t.legs.length&&!t.basket) ? t.legs.map(l => (typeof l?.why==='string'?l.why.replace('Target','TP'):'–')+'×'+(l?.q??'–')).join('→') : t.reason;
 const liqNum = v => Number.isFinite(v) ? Number(v).toLocaleString('en-IN') : '–';
 const liqText = l => !l ? 'Unknown' : (l.state === 'zero_volume' ? 'Zero volume' : l.state === 'volume_observed_depth_unknown' ? 'Depth unknown' : l.state === 'basket_depth_unknown' ? 'Check each leg' : 'Unknown');
 const liqLots = t => liqNum(t.lots) + ' × ' + liqNum(t.lot_size) + (t.liquidity?.lot_status === 'mismatch' ? ' (mismatch)' : t.liquidity?.lot_status === 'unknown' ? ' (unverified)' : '');
@@ -1699,12 +1945,102 @@ function tradeLiquidityDetails(t) {
 }
 const csvVal = (c, v) => v == null ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v);
 const pn = (v, d) => '<span class="' + cls(v) + '">' + (d ? v.toFixed(d) : inr(v)) + '</span>';
-function grpTable(root, title, arr, note) {
-  if (!arr || !arr.length) return;
-  root.append(h('h3', {}, title));
-  root.append(tbl(['', 'ট্রেড', 'Win%', 'নেট ₹', 'PF', 'গড় ₹', 'RR', 'DD ₹'],
-    arr.map(r => [r.k, r.n, r.win.toFixed(0) + '%', pn(r.net), statsRatio(r,'pf'), pn(r.exp), statsRatio(r,'rr'), inr(r.dd)])));
-  if (note) root.append(h('div', {class: 'note'}, note));
+// Breakdown evidence is descriptive only: do not turn incomplete groups,
+// unequal samples or a modeled trade-list drawdown into tuning predictions.
+const GB_BREAKDOWN_REVIEW=Object.freeze({
+  entry_time:'Review candidate entry windows against separate unseen periods; this observed distribution does not establish a better entry rule.',
+  weekday:'Compare weekdays using the number of recorded trades and equal date coverage, not weekday order or raw totals alone.',
+  exit_reason:'Review the recorded exit reasons and test any alternative stop or target separately; the table does not establish counterfactual exits.',
+  case:'Review case-level trade count, net and drawdown together. Case drawdowns are not additive and do not establish portfolio-level risk.',
+  type:'Compare CE, PE and basket outcomes at comparable quantity, modeled cost and risk; different structures are not interchangeable.',
+  dte:'Review expiry-distance groups on independent dates with comparable samples; do not infer a causal expiry effect.',
+  holding:'Review a candidate time-stop separately on unseen trades; realized holding durations are outcomes, not a pre-entry signal.',
+  premium:'Compare premium buckets at comparable position sizes and modeled costs; premium alone is not a profitability signal.',
+  year:'Check each observed year has comparable date coverage before comparing results; unobserved dates are not assumed complete.',
+  month:'Check month-by-month date coverage and sample size before comparing; a partial month is not a full-month performance estimate.'
+});
+function groupMoney(v){
+  return Number.isFinite(v)?(v<0?'−':'')+'₹'+Math.abs(v).toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2}):'Unavailable';
+}
+function groupEvidence(kind,rows,expected,expectedNet){
+  const review=GB_BREAKDOWN_REVIEW[kind]||'Review observable sample size and the selected historical scope before testing changes separately.';
+  if(!rows.length)return ['Group evidence unavailable. No grouped results were recorded.',review];
+  const seen=new Set(),valid=[];
+  let invalid=0;
+  for(const r of rows){
+    if(!r||typeof r.k!=='string'||!r.k.trim()||seen.has(r.k)||!Number.isSafeInteger(r.n)||r.n<=0||!Number.isFinite(r.net)){invalid++;continue;}
+    seen.add(r.k);valid.push(r);
+  }
+  const observed=valid.reduce((n,r)=>n+r.n,0);
+  if(invalid||!Number.isSafeInteger(expected)||expected<=0||!Number.isSafeInteger(observed)||observed!==expected){
+    const coverage=Number.isSafeInteger(expected)&&expected>=0?observed+' of '+expected+' recorded trades':observed+' recorded trades; expected total unavailable';
+    return ['Incomplete group evidence: '+coverage+' in usable rows ('+valid.length+'/'+rows.length+'). Comparisons withheld.',review];
+  }
+  const netTotal=valid.reduce((sum,r)=>sum+r.net,0),absolute=valid.reduce((sum,r)=>sum+Math.abs(r.net),0);
+  const tolerance=Math.max(.000001,Number.EPSILON*absolute*valid.length*4);
+  if(!Number.isFinite(expectedNet)||!Number.isFinite(netTotal)||!Number.isFinite(tolerance)||Math.abs(netTotal-expectedNet)>tolerance){
+    return ['Group net P&L does not reconcile to the recorded result total. Comparisons withheld.',review];
+  }
+  const extreme=(metric,highest)=>{
+    const value=valid.reduce((v,r)=>highest?Math.max(v,metric(r)):Math.min(v,metric(r)),highest?-Infinity:Infinity);
+    return {value,rows:valid.filter(r=>metric(r)===value)};
+  };
+  const refs=rs=>rs.slice(0,2).map(r=>r.k+' ('+r.n+' of '+expected+' trades)').join(', ')+(rs.length>2?' +'+(rs.length-2)+' more':'')+(rs.length>1?' · tied groups':'');
+  const pair=(metric,label)=>{
+    if(valid.length===1)return 'Only one observed group: '+refs(valid)+' · '+groupMoney(metric(valid[0]))+' '+label+'. No cross-group comparison.';
+    const hi=extreme(metric,true),lo=extreme(metric,false);
+    if(hi.value===lo.value)return 'All observed groups tied at '+groupMoney(hi.value)+' '+label+': '+refs(hi.rows)+'.';
+    if(groupMoney(hi.value)===groupMoney(lo.value))return 'Observed '+label+' differences are below displayed currency precision; do not rank the rounded values.';
+    return 'Highest observed '+label+': '+refs(hi.rows)+' · '+groupMoney(hi.value)+'. Lowest: '+refs(lo.rows)+' · '+groupMoney(lo.value)+'.';
+  };
+  const most=extreme(r=>r.n,true),lines=[];
+  if(kind==='entry_time')lines.push('Most recorded entries: '+refs(most.rows)+'.',pair(r=>r.net,'net'));
+  else if(kind==='weekday')lines.push('Most recorded trades by weekday: '+refs(most.rows)+'.',pair(r=>r.net,'net'));
+  else if(kind==='exit_reason')lines.push('Most common exit: '+refs(most.rows)+'.',pair(r=>r.net,'net'));
+  else if(kind==='case'){
+    lines.push(pair(r=>r.net,'net'));
+    if(valid.every(r=>Number.isFinite(r.dd)&&r.dd<=0)){
+      const worst=extreme(r=>Math.abs(r.dd),true);
+      lines.push('Largest observed trade-list drawdown magnitude: '+refs(worst.rows)+' · '+groupMoney(worst.value)+'.');
+    }else lines.push('Comparable trade-list drawdown unavailable for one or more cases.');
+  }else if(kind==='dte')lines.push(pair(r=>r.net/r.n,'net per trade'), 'Most recorded trades by expiry distance: '+refs(most.rows)+'.');
+  else if(kind==='holding')lines.push('Most recorded holding-duration trades: '+refs(most.rows)+'.',pair(r=>r.net/r.n,'net per trade'));
+  else if(kind==='premium')lines.push('Most recorded premium-bucket trades: '+refs(most.rows)+'.',pair(r=>r.net/r.n,'net per trade'));
+  else if(kind==='year'||kind==='month'){
+    const positive=valid.filter(r=>r.net>0).length,negative=valid.filter(r=>r.net<0).length,flat=valid.length-positive-negative;
+    lines.push(valid.length+' observed periods: '+positive+' positive, '+negative+' negative, '+flat+' flat.',pair(r=>r.net,'net'));
+  }else lines.push('Largest recorded trade-count group: '+refs(most.rows)+'.',pair(r=>r.net,'net'));
+  return [...lines,review];
+}
+function grpTable(root,title,arr,kind,expected,expectedNet){
+  const rows=Array.isArray(arr)?arr:[];
+  root.append(h('h3',{'data-result-panel':'bk'},title));
+  if(rows.length){
+    const metric=(v,fmt=String)=>Number.isFinite(v)?fmt(v):'Unavailable';
+    const ratio=(r,key)=>{
+      const state=key==='pf'?r.profit_factor_state:r.payoff_ratio_state;
+      if(['unbounded','capped','undefined','no_trades','unavailable'].includes(state))return statsRatio(r,key);
+      if(state==='finite'&&Number.isFinite(r[key])&&r[key]>=0)return statsRatio(r,key);
+      // A legacy cap without an explicit state is not a measured ratio.
+      if(!state&&key==='pf'&&Number.isFinite(r.pf)&&r.pf>=0&&r.pf<99&&r.n>0)return statsRatio(r,key);
+      if(!state&&key==='rr'&&Number.isFinite(r.rr)&&r.rr>=0&&r.wins>0&&r.losses>0)return statsRatio(r,key);
+      return 'Unavailable';
+    };
+    const cell=(value,style)=>h('td',style?{class:style}:{},String(value));
+    const headers=['Group','Trades','Win %','Net P&L','PF','Avg net/trade','RR','Trade-list DD'];
+    root.append(h('div',{class:'scroll','data-result-panel':'bk',style:'max-height:360px'},h('table',{},
+      h('thead',{},h('tr',{},headers.map(x=>h('th',{},x)))),
+      h('tbody',{},rows.map(row=>{
+        const r=row||{};
+        return h('tr',{},cell(typeof r.k==='string'?r.k:'Unavailable'),
+          cell(Number.isSafeInteger(r.n)&&r.n>=0?r.n:'Unavailable'),cell(metric(r.win,v=>v>=0&&v<=100?v.toFixed(1)+'%':'Unavailable')),
+          cell(groupMoney(r.net),cls(r.net)),cell(ratio(r,'pf')),
+          cell(groupMoney(Number.isSafeInteger(r.n)&&r.n>0&&Number.isFinite(r.net)?r.net/r.n:NaN),cls(r.net)),cell(ratio(r,'rr')),cell(groupMoney(r.dd),cls(r.dd)));
+      })))));
+  }
+  const evidence=groupEvidence(kind,rows,expected,expectedNet);
+  root.append(h('aside',{class:'gb-breakdown-analysis','data-result-panel':'bk','aria-label':title+' analysis'},
+    ...evidence.map((line,i)=>h('div',{class:'note'},h('b',{},i===evidence.length-1?'Review: ':'Observed: '),line))));
 }
 function backtestReportDocument(result) {
   const r=result?.report;
@@ -1750,39 +2086,83 @@ function historicalBasketMarkers(leg,bars) {
     color:p.kind==='entry'?'#26c281':p.kind==='exit'?'#ff5d5d':'#f5c542'}));
 }
 
-async function openBacktestResultChart(result,index) {
-  if(LAST!==result || !Number.isSafeInteger(index) || index<0 || index>=result.trades.length) return;
-  const trade=result.trades[index], report=backtestReportDocument(result);
-  if(!trade.basket || !report || !Array.isArray(trade.legs)||!trade.legs.length) return openChart(index);
-  const dialog=h('dialog', {style:'width:min(92vw,820px);max-height:85vh;color:inherit;background:#131922'},
-    h('h3',{},'বাস্কেট লেগ রিপ্লে · '+trade.date),
-    h('p',{class:'note'},'মার্কার শুধু রেকর্ড করা সময়ের ক্যান্ডেলে দেখায়। ফাঁকা ক্যান্ডেল বা MTM-কে এক্সিট ধরা হয় না।'));
-  const legSelect=h('select',{'aria-label':'Replay basket leg'},trade.legs.map((l,i)=>h('option',{value:i},
-    [l.act,l.opt,l.strike,l.expiry,l.in].join(' · '))));
-  const status=h('div',{class:'note',role:'status'}),area=h('div',{style:'height:300px;min-width:0'});
-  dialog.append(legSelect,status,area,h('button',{type:'button',class:'btn s',on:{click:()=>dialog.close()}},'বন্ধ'));
-  let chart=null, seq=0;
-  const draw=async()=>{
-    const request=++seq, l=trade.legs[Number(legSelect.value)];
-    if(chart){chart.destroy();chart=null;}
-    status.textContent='ক্যান্ডেল লোড হচ্ছে…';
-    try {
-      const data=await api('/api/chart',{settings:report.receipt.settings,date:trade.date,case:trade.case,
-        side:[l.act,l.opt,l.strike].join(' '),expiry:l.expiry,in:l.in,out:l.out,entry:l.entry,exit:l.exit});
-      if(request!==seq||!dialog.open || LAST!==result) return;
-      const bars=(data?.prem||[]).map(b=>({time:b.t,open:b.o,high:b.h,low:b.l,close:b.c})).filter(okBar);
-      if(data?.error||!bars.length) { status.textContent='এই লেগের ক্যান্ডেল পাওয়া যায়নি।';return; }
-      const marks=historicalBasketMarkers(l,bars);
-      chart=makeChartWrap(area,false);
-      chart.setData(bars);chart.setMarkers(marks);
-      status.textContent=marks.length?marks.map(m=>m.text).join(' · '):'রেকর্ড করা মার্কারের সময়ের ক্যান্ডেল নেই।';
-    } catch(error) {if(request===seq&&dialog.open)status.textContent='লেগের ক্যান্ডেল লোড করা যায়নি।';}
-  };
-  legSelect.addEventListener('change',draw);
-  dialog.addEventListener('close',()=>{seq++;if(chart) chart.destroy();dialog.remove();},{once:true});
-  document.body.append(dialog);dialog.showModal();await draw();
+// All trade entrypoints use the same advanced replay for both single legs
+// and baskets, including the selected-leg controls and source evidence guards.
+async function openBacktestResultChart(result,index){
+  if(LAST!==result||!Array.isArray(result?.trades)||!Number.isSafeInteger(index)||index<0||index>=result.trades.length)return;
+  return openChart(index);
+}
+function exactReplayIndex(value,oneBased=false){
+  const text=String(value??'');
+  if(!/^[0-9]+$/.test(text))return null;
+  const n=Number(text);return Number.isSafeInteger(n)?n-(oneBased?1:0):null;
 }
 
+// Save the exact completed-run input, never the mutable Builder draft.
+function backtestVaultSummary(result){
+  const a=result?.stats?.all,m=result?.meta;
+  if(!a||!m||!Number.isSafeInteger(a.n)||a.n<0||!Number.isFinite(a.net)||!Number.isFinite(a.dd)||
+     typeof m.from!=='string'||typeof m.to!=='string')return null;
+  const knownPf=a.n>0&&Number.isFinite(a.pf)&&a.pf>=0&&
+    !['unbounded','capped','undefined','no_trades','unavailable'].includes(a.profit_factor_state);
+  return {n:a.n,net:Math.round(a.net),pf:knownPf?+a.pf.toFixed(2):null,
+    win:a.n>0&&Number.isFinite(a.win)?+a.win.toFixed(1):null,dd:Math.round(a.dd),from:m.from,to:m.to};
+}
+function completedBacktestSaveCard(result,settingsJson){
+  const name=h('input',{type:'text',placeholder:'Strategy name','aria-label':'Backtest strategy name'});
+  const note=h('input',{type:'text',placeholder:'Optional note','aria-label':'Backtest strategy note'});
+  const folders=Array.isArray(META?.vault?.folders)?META.vault.folders.filter(x=>typeof x==='string'):[];
+  const folder=h('select',{'aria-label':'Backtest strategy folder'},folders.map(f=>h('option',{value:f},f)));
+  const origin=typeof LASTCOPYORIGIN!=='undefined'?LASTCOPYORIGIN:null;
+  if(origin){
+    const names=new Set((Array.isArray(META?.vault?.items)?META.vault.items:[]).filter(x=>x.folder===origin.folder).map(x=>x.name));
+    let n=1;while(names.has(origin.name+' Copy '+n))n++;
+    name.value=origin.name+' Copy '+n;
+  }
+  folder.value=origin?(folders.includes(origin.folder)?origin.folder:''):(folders.includes(VLT.folder)?VLT.folder:folders[0]||'');
+  const status=h('div',{class:'note',role:'status','aria-live':'polite'},'Saves the completed run settings and summary as a new copy. The current Builder draft is unchanged.');
+  const button=h('button',{class:'btn p',type:'button','aria-label':'Save completed backtest'},'Save completed run');
+  let settings=null;
+  try{
+    const parsed=JSON.parse(settingsJson);
+    if(parsed&&typeof parsed==='object'&&!Array.isArray(parsed)&&parsed.general&&parsed.ind&&Array.isArray(parsed.cases))settings=parsed;
+  }catch(_){}
+  const summary=backtestVaultSummary(result);
+  if(origin)status.textContent='Copy & Edit: save the completed run as a new copy in '+origin.folder+'. Original '+origin.name+' is unchanged. Only settings and summary are saved in this Builder.';
+  let pending=false,uncertain=false;
+  if(!settings||!summary){button.disabled=true;status.textContent='Completed run settings or summary unavailable. Run a backtest to save its strategy.';}
+  button.addEventListener('click',async()=>{
+    if(pending||uncertain||!settings||!summary)return;
+    if(LAST!==result||LASTRUN!==settingsJson){status.textContent='This result is no longer selected. Open the current completed result.';return;}
+    const title=name.value.trim(),selected=folder.value||null,scope=META,priorVault=scope?.vault;
+    if(!title){status.textContent='Enter a strategy name.';return;}
+    if(origin&&!selected){status.textContent='Select an available destination folder; the original folder is unavailable.';return;}
+    if(!scope||!Array.isArray(priorVault?.items)||!Array.isArray(priorVault?.folders)){status.textContent='Strategy Library unavailable. Reopen the result after Library loads.';return;}
+    if(selected&&!priorVault.folders.includes(selected)){status.textContent='Folder is no longer available. Reopen the result and select a folder.';return;}
+    const priorIds=new Set(priorVault.items.map(x=>x.id));
+    if(VLT.active)priorIds.add(VLT.active);
+    pending=true;button.disabled=true;status.textContent='Saving completed run…';
+    try{
+      const r=await api('/api/vault/save',{name:title,note:note.value.trim(),settings,summary,folder:selected});
+      const saved=Array.isArray(r?.items)?r.items.filter(x=>x.id===r.id):[];
+      if(r?.error||typeof r?.id!=='string'||!r.id||priorIds.has(r.id)||saved.length!==1||
+         saved[0].name!==title||(selected&&saved[0].folder!==selected)){
+        throw new Error('Save receipt unavailable or mismatched');
+      }
+      // This existing endpoint lists the Vault after save. If another action
+      // changed the scope or list while awaiting the reply, do not overwrite it.
+      if(META===scope&&scope.vault===priorVault){META.vault=r;if(CUR_TAB==='pre')renderPresets();}
+      status.textContent='Saved completed run as '+title+'. Builder draft unchanged.';
+      name.value='';
+    }catch(_){
+      // The server may have committed before the response was lost. This
+      // legacy endpoint has no operation token; never silently retry it.
+      uncertain=true;status.textContent='Save not confirmed. Check Strategy Library before attempting another copy.';
+    }finally{pending=false;button.disabled=uncertain;}
+  });
+  return h('details',{class:'card'},h('summary',{},'Save completed backtest strategy'),
+    h('div',{class:'body'},F('Name',name),F('Note',note),F('Folder',folder),button,status));
+}
 function renderResults(res) {
   renderResultContent(res);
   try { tabifyResults(); } catch (e) { console.error(e); }
@@ -1793,6 +2173,7 @@ function renderResultContent(res) {
   const root = $('#t-res'); root.innerHTML = '';
   const A = res.stats.all, T = res.stats.train, E = res.stats.test, M = res.meta, N = res.an || {};
   root.append(backtestReportCard(res));
+  root.append(completedBacktestSaveCard(res,LASTRUN));
   if (!A.n) {
     root.append(h('div', {class: 'warn'}, 'কোনো ট্রেড হয়নি। শর্ত কড়া হতে পারে, বা সময়সীমা/ডেটা মেলেনি। ' + JSON.stringify(M.skipped)));
     return;
@@ -1800,10 +2181,6 @@ function renderResultContent(res) {
   const kp = (l, v, c) => h('div', {class: 'kpi ' + (c === 'neg' ? 'bad' : c === 'pos' ? 'good' : '')}, h('small', {}, l), h('b', {class: c || ''}, v));
   root.append(h('div', {class: 'note', style: 'margin-top:0'}, 'ফাইনাল ফল: পুরো ডেটা ' + M.from + ' → ' + M.to + ' (' + M.days + ' দিন), একবারে চালানো।'));
   (M.warn || []).forEach(w => root.append(h('div', {class: 'warn'}, '⚠ ' + w)));
-  const sn = h('input', {type: 'text', placeholder: 'নাম (যেমন: BB Breakout v3)'}), sno = h('input', {type: 'text', placeholder: 'নোট (ঐচ্ছিক)'});
-  root.append(h('details', {class: 'card'}, h('summary', {}, '💾 এই স্ট্র্যাটেজি সেভ করুন'), h('div', {class: 'body'}, F('নাম', sn), F('নোট', sno),
-    h('button', {class: 'btn p', style: 'align-self:flex-end', on: {click: () => saveStrategy(sn.value, sno.value)}}, 'সেভ'),
-    h('div', {class: 'note', style: 'flex:1 1 100%'}, 'সব সেটিং আর এই ফলাফলের সারাংশ সেভ হবে। পরে "প্রিসেট" ট্যাব থেকে লোড করবেন।'))));
   const hero = h('div', {class: 'kpi hero ' + (A.net >= 0 ? 'up' : 'dn')}, h('small', {}, 'নেট P&L'), h('b', {class: cls(A.net)}, inr(A.net)),
     h('div', {class: 'hsub'}, [['ট্রেড', A.n], ['Win', A.win.toFixed(1) + '%'], ['PF', statsRatio(A,'pf')], ['Max DD', A.dd_pct.toFixed(1) + '%']].map(([k, v]) => h('span', {}, k + ' ', h('i', {}, String(v))))));
   root.append(h('div', {class: 'kpis'},
@@ -1847,14 +2224,14 @@ function renderResultContent(res) {
     root.append(tbl(['', 'Train', 'Test'], [['ট্রেড', T.n, E.n], ['নেট', pn(T.net), pn(E.net)], ['PF', statsRatio(T,'pf'), statsRatio(E,'pf')], ['Win%', T.win.toFixed(0) + '%', E.win.toFixed(0) + '%'], ['DD', inr(T.dd), inr(E.dd)]]));
     root.append(h('div', {class: 'note'}, 'এটা শুধু যাচাইয়ের জন্য। বিভাজন তারিখ: ' + M.split_date + '। বন্ধ করতে সেটিংসে "Train/Test ভাগ" বন্ধ করুন।'));
   }
-  grpTable(root, '⏰ টাইমিং: এন্ট্রির সময় (৩০ মিনিটের স্লট)', N.by_slot, 'Observed entry-time distribution only; test any changed entry window separately on unseen data.');
-  grpTable(root, 'সপ্তাহের দিন', N.by_dow);
-  grpTable(root, 'এক্সিটের কারণ', N.by_reason, 'Observed exits under the selected settings; a different stop must be tested separately.');
-  grpTable(root, 'Case অনুযায়ী', N.by_case);
-  grpTable(root, 'CE / PE / Basket', N.by_type);
-  grpTable(root, 'এক্সপায়ারি থেকে দূরত্ব (DTE)', N.by_dte);
-  grpTable(root, 'হোল্ডিং সময়', N.by_hold);
-  grpTable(root, 'এন্ট্রির প্রিমিয়াম (₹)', N.by_prem);
+  grpTable(root,'Entry timing · 30-minute slots',N.by_slot,'entry_time',A.n,A.net);
+  grpTable(root,'Weekday',N.by_dow,'weekday',A.n,A.net);
+  grpTable(root,'Exit reason',N.by_reason,'exit_reason',A.n,A.net);
+  grpTable(root,'Case breakdown',N.by_case,'case',A.n,A.net);
+  grpTable(root,'CE / PE / Basket',N.by_type,'type',A.n,A.net);
+  grpTable(root,'Days to expiry (DTE)',N.by_dte,'dte',A.n,A.net);
+  grpTable(root,'Holding duration',N.by_hold,'holding',A.n,A.net);
+  grpTable(root,'Entry premium (₹)',N.by_prem,'premium',A.n,A.net);
   const X = N.exc;
   if (X) {
     root.append(h('h3', {}, 'MAE / MFE · Historical excursion evidence'));
@@ -1872,40 +2249,84 @@ function renderResultContent(res) {
   }
   const sk = Object.entries(M.skipped).filter(([, v]) => v > 0);
   if (sk.length) root.append(h('div', {class: 'note'}, 'বাদ পড়া সিগন্যাল: ' + sk.map(([k, v]) => k + ' ' + v).join(', ')));
-  const per = (arr, ttl) => {
-    root.append(h('h3', {}, ttl));
-    root.append(tbl(['', 'ট্রেড', 'Win%', 'নেট ₹', 'PF', 'DD ₹'], arr.map(r => [r.k, r.n, r.win.toFixed(0) + '%', pn(r.net), statsRatio(r,'pf'), inr(r.dd)]), '360px'));
-  };
-  if (N.adv && !N.adv.err) drawAdv(root, N.adv);
-  per(res.yearly, 'বছর অনুযায়ী'); per(res.monthly, 'মাস অনুযায়ী');
+  if(N.adv&&!N.adv.err)drawAdv(root,N.adv);
+  grpTable(root,'Yearly results',res.yearly,'year',A.n,A.net);
+  grpTable(root,'Monthly results',res.monthly,'month',A.n,A.net);
   root.append(h('h3', {}, 'Daily Trade Details · প্রতিদিনের ট্রেড'));
-  const summary=h('div',{id:'dailyLiquiditySummary'},renderTradeLiquiditySummary(res.trades));
-  root.append(summary);
-  const dates=Array.from(new Set(res.trades.map(t=>t.date))).sort();
+  const allLiquidity=renderTradeLiquiditySummary(res.trades);
+  const summary=h('div',{id:'dailyLiquiditySummary'},allLiquidity);root.append(summary);
+  // Index once, then render at most one compact page. Keep original completed
+  // result indices so filtering and pagination cannot pick the wrong chart.
+  const indexed=res.trades.map((trade,index)=>({trade,index})),byDate=new Map();
+  for(const row of indexed){
+    if(!byDate.has(row.trade.date))byDate.set(row.trade.date,[]);
+    byDate.get(row.trade.date).push(row);
+  }
+  const dates=Array.from(byDate.keys()).sort();
   const daySelect=h('select',{'aria-label':'Trade date'},h('option',{value:''},'All trade dates'),
     dates.map(d=>h('option',{value:d},d)));
   const countLabel=h('span',{style:'font-size:12px'},res.trades.length+' trades');
   root.append(h('div',{style:'display:flex;flex-wrap:wrap;gap:8px;align-items:center'},daySelect,countLabel));
-  const jn = h('input', {type: 'number', inputmode: 'numeric', placeholder: 'ট্রেড নং (১ থেকে ' + res.trades.length + ')', style: 'flex:1'});
-  root.append(h('div', {style: 'display:flex;gap:6px;align-items:center'}, jn,
-    h('button', {class: 'btn p s', on: {click: () => { const n = parseInt(jn.value); if (n >= 1 && n <= res.trades.length) openBacktestResultChart(res,n - 1); else alert('১ থেকে ' + res.trades.length + ' এর মধ্যে নম্বর দিন'); }}}, '📈 চার্ট দেখুন'),
-    h('button', {class: 'btn s', on: {click: dlCsv}}, '⬇ CSV')));
+  const exportStatus=h('div',{class:'note',role:'status','aria-live':'polite','aria-label':'Trade CSV export status'});
+  const jn=h('input',{type:'number',inputmode:'numeric',min:1,max:res.trades.length,step:1,placeholder:'Trade number (1–'+res.trades.length+')','aria-label':'Trade number to replay',style:'flex:1'});
+  root.append(h('div',{style:'display:flex;gap:6px;align-items:center'},jn,
+    h('button',{class:'btn p s',type:'button','aria-label':'Open advanced trade chart',on:{click:()=>{
+      const index=exactReplayIndex(jn.value,true);
+      if(index!==null&&index>=0&&index<res.trades.length)return openBacktestResultChart(res,index);
+      alert('Enter a whole trade number from 1 to '+res.trades.length+'.');
+    }}},'Open trade chart'),
+    h('button',{type:'button',class:'btn s','aria-label':'Download date-filtered trades CSV',on:{click:()=>dlCsv(res,daySelect.value,exportStatus)}},'Date-filtered CSV'),
+    h('button',{type:'button',class:'btn s','aria-label':'Download all result trades CSV',on:{click:()=>dlCsv(res,'',exportStatus)}},'All trades CSV')));
+  root.append(exportStatus,h('p',{class:'note'},'Date-filtered CSV includes every page of the selected date (all dates if no filter); All trades CSV ignores the date filter. Original replay numbers are retained. Formula-like text is protected for spreadsheets; the full run JSON retains raw report values.'));
   root.append(h('div', {class: 'note'}, 'যেকোনো ট্রেডের সারিতে ট্যাপ করলে স্পট ও প্রিমিয়াম চার্ট খুলবে। Volume/OI = আগের সম্পূর্ণ option candle-এর provider-reported মান; bid/ask depth অজানা হলে liquidity verified নয়। Lot mismatch বা missing data থাকলে বাস্তব execution অনুমোদিত নয়। P&L এখনও fixed slippage simulation।'));
-  const tb = h('div', {class: 'scroll', style: 'margin-top:6px;max-height:520px', html: '<table><tr><th>#</th><th>তারিখ</th><th>ট্রেড</th><th>ইন</th><th>আউট</th><th>এন্ট্রি</th><th>এক্সিট</th><th>Lots × size</th><th>Qty*</th><th>Prev vol</th><th>OI</th><th>Liquidity</th><th>কারণ</th><th>MAE%</th><th>MFE%</th><th>R</th><th>নেট ₹</th></tr>' +
-    res.trades.map((t, k) => '<tr data-i="' + k + '" style="cursor:pointer"><td>' + (k + 1) + '</td><td>' + t.date + '</td><td>' + t.side + '</td><td>' + t.in + '</td><td>' + t.out + '</td><td>' + t.entry + '</td><td>' + t.exit + '</td><td>' + liqLots(t) + '</td><td>' + liqNum(t.qty) + '</td><td>' + liqVol(t.liquidity) + '</td><td>' + liqNum(t.liquidity?.oi) + '</td><td>' + tradeEntryVolumeLabel(t) + '</td><td>' + legTxt(t) + '</td><td>' + t.mae + '</td><td>' + t.mfe + '</td><td>' + (t.r == null ? '–' : t.r) + '</td><td class="' + cls(t.net) + '">' + Math.round(t.net) + '</td></tr>').join('') + '</table>'});
-  tb.addEventListener('click', e => { const r = e.target.closest('tr[data-i]'); if (r) openChart(parseInt(r.dataset.i)); });
-  daySelect.addEventListener('change',()=>{
-    let count=0;
-    for(const row of tb.querySelectorAll('tr[data-i]')){
-      const visible=!daySelect.value||res.trades[Number(row.dataset.i)].date===daySelect.value;
-      row.style.display=visible?'':'none';
-      if(visible)count++;
-    }
-    countLabel.textContent=count+' trades';
-    summary.replaceChildren(renderTradeLiquiditySummary(res.trades));
-    if(daySelect.value) summary.append(renderTradeLiquiditySummary(res.trades.filter(t=>t.date===daySelect.value),'Selected date: '+daySelect.value));
+  const pageSize=100,thead=h('thead',{},h('tr',{},['#','Date','Trade','In','Out','Entry','Exit','Lots × size','Qty*','Prev vol','OI','Liquidity','Reason','MAE%','MFE%','R','Net ₹'].map(x=>h('th',{scope:'col'},x))));
+  const tbody=h('tbody',{}),table=h('table',{'aria-label':'Backtest trade results table'},thead,tbody);
+  const tb=h('div',{class:'scroll',style:'margin-top:6px;max-height:520px'},table);
+  const pageStatus=h('span',{class:'note',role:'status','aria-live':'polite'});
+  const prev=h('button',{type:'button',class:'btn s','aria-label':'Previous trades page',on:{click:()=>changePage(-1)}},'Previous');
+  const next=h('button',{type:'button',class:'btn s','aria-label':'Next trades page',on:{click:()=>changePage(1)}},'Next');
+  let page=0,visible=indexed;
+  const current=()=>LAST===res;
+  const stale=()=>{pageStatus.textContent='This result is no longer selected. Reopen the current completed result.';};
+  function changePage(delta){
+    if(!current()){stale();return;}
+    const p=page+delta;if(p<0||p>=Math.ceil(visible.length/pageSize))return;
+    page=p;renderPage();
+  }
+  function renderPage(){
+    if(!current()){stale();return;}
+    const start=page*pageSize,end=Math.min(start+pageSize,visible.length),total=visible.length;
+    const td=(x,attrs)=>h('td',attrs||{},x==null?'–':String(x));
+    const rows=visible.slice(start,end).map(({trade:t,index})=>h('tr',{'data-i':String(index),tabindex:0,'aria-label':'Replay trade '+(index+1),style:'cursor:pointer'},
+      td(index+1),td(t.date),td(t.side),td(t.in),td(t.out),td(t.entry),td(t.exit),
+      td(liqLots(t)),td(liqNum(t.qty)),td(liqVol(t.liquidity)),td(liqNum(t.liquidity?.oi)),
+      td(tradeEntryVolumeLabel(t)),td(legTxt(t)),td(t.mae),td(t.mfe),td(t.r),
+      td(Number.isFinite(t.net)?t.net.toFixed(2):'–',{class:cls(t.net)})));
+    if(!rows.length)rows.push(h('tr',{},td('No trades in this selected date',{colspan:17,class:'note'})));
+    tbody.replaceChildren(...rows);
+    countLabel.textContent=total?'Showing '+(start+1)+'–'+end+' of '+total+' trades':'Showing 0 trades';
+    pageStatus.textContent=total?'Page '+(page+1)+' of '+Math.ceil(total/pageSize):'No trades';
+    prev.disabled=page<=0;next.disabled=end>=total;tb.scrollTop=0;
+  }
+  const replayRow=e=>{
+    const row=e.target.closest('tr[data-i]'),index=row?exactReplayIndex(row.dataset.i):null;
+    if(index!==null)return openBacktestResultChart(res,index);
+  };
+  table.addEventListener('click',replayRow);
+  table.addEventListener('keydown',e=>{
+    if(e.key!=='Enter'&&e.key!==' ')return;
+    if(!e.target.closest('tr[data-i]'))return;
+    e.preventDefault();replayRow(e);
   });
-  root.append(tb);
+  daySelect.addEventListener('change',()=>{
+    if(!current()){stale();return;}
+    visible=daySelect.value?byDate.get(daySelect.value)||[]:indexed;page=0;
+    summary.replaceChildren(allLiquidity);
+    if(daySelect.value)summary.append(renderTradeLiquiditySummary(visible.map(x=>x.trade),'Selected date: '+daySelect.value));
+    renderPage();
+  });
+  root.append(h('div',{class:'gb-trade-pagination'},prev,pageStatus,next),tb);
+  renderPage();
 }
 
 /* ---------- Backtest Results: Overview, evidence, and detailed panels ---------- */
@@ -2289,7 +2710,7 @@ const COLS = ['#f1c40f', '#c678dd', '#56b6c2', '#e5894f', '#98c379', '#e06c9f'];
 function hmOf(t) { const d = new Date(t * 1000); return String(d.getUTCHours()).padStart(2, '0') + ':' + String(d.getUTCMinutes()).padStart(2, '0'); }
 /* ---------- চার্ট (নতুন): পিঞ্চ-জুম, ক্রসহেয়ার, সিঙ্ক ---------- */
 let CH = {i: 0, revision: 0};
-const CHS = {view: 'both', hide: {}, vol: true, fvg: true, ctx: false, ruler: false};
+const CHS = {view: 'both', displayMinutes:0, hide: {}, vol: true, fvg: true, ctx: false, ruler: false};
 const CU = '#26c281', CD = '#ff5d5d';
 function fnum(x, rg) { if (x == null || !isFinite(x)) return '–'; return x.toFixed(rg > 80 ? 0 : rg > 6 ? 1 : 2); }
 function niceStep(span) { for (const s of [300, 600, 900, 1800, 3600, 7200]) if (span / s <= 6.5) return s; return 7200; }
@@ -2304,17 +2725,85 @@ function pill(g, txt, x, y, bg, fg, align) {
   g.fillStyle = bg; g.beginPath(); (g.roundRect ? g.roundRect(x1, y - 8, w, 16, 4) : g.rect(x1, y - 8, w, 16)); g.fill();
   g.fillStyle = fg || '#fff'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(txt, x1 + w / 2, y + 0.5);
 }
+// Separate overlapping labels without relocating the actual price line or
+// event marker. All badges use a fixed pixel font and stay inside the plot.
+function drawTradeCallouts(g,items,left,right,top,bottom){
+  const ordered=items.slice().sort((a,b)=>a.priority-b.priority),height=16,gap=2;
+  const clamp=(n,a,b)=>Math.min(Math.max(n,a),b);
+  function layout(lower){
+    const placed=[];let skipped=0;
+    for(const item of ordered){
+      g.font='bold 10px sans-serif';
+      const price=fnum(item.price,.1);let name=String(item.name).slice(0,48),text=name+' '+price,w=g.measureText(text).width+8;
+      if(w>right-left){
+        name=name.slice(0,40);
+        while(name.length&&g.measureText(name+'… '+price).width+8>right-left)name=name.slice(0,-1);
+        text=(name?name+'… ':'')+price;w=g.measureText(text).width+8;
+      }
+      if(w>right-left||lower-top<height){skipped++;continue;}
+      const x=clamp(item.preferX,left+w/2,right-w/2),y0=clamp(item.preferY,top+height/2,lower-height/2);
+      let position=null;
+      for(let i=0;i<=Math.ceil((lower-top)/(height+gap))*2;i++){
+        const shift=i?Math.ceil(i/2)*(height+gap)*(i%2?1:-1):0;
+        const y=clamp(y0+shift,top+height/2,lower-height/2);
+        const box={x:x-w/2,y:y-height/2,w,h:height};
+        if(placed.some(p=>box.x<p.x+p.w+gap&&box.x+box.w+gap>p.x&&box.y<p.y+p.h+gap&&box.y+box.h+gap>p.y))continue;
+        position={...box,cx:x,cy:y,item,text};break;
+      }
+      if(position)placed.push(position);else skipped++;
+    }
+    return {placed,skipped};
+  }
+  let result=layout(bottom);if(result.skipped)result=layout(bottom-16);
+  for(const p of result.placed){
+    const m=p.item,tx=clamp(m.x,p.x,p.x+p.w),ty=clamp(m.y,p.y,p.y+p.h);
+    if(Math.abs(tx-m.x)+Math.abs(ty-m.y)>1){
+      g.strokeStyle=m.color;g.lineWidth=1;g.setLineDash([]);g.beginPath();g.moveTo(m.x,m.y);g.lineTo(tx,ty);g.stroke();
+    }
+    pill(g,p.text,p.cx,p.cy,m.color,'#0b0f14','center');
+  }
+  if(result.skipped){
+    g.fillStyle='#8b96a8';g.font='10px sans-serif';g.textAlign='right';g.textBaseline='middle';
+    g.fillText('+'+result.skipped+' labels · Zoom in',right,bottom-7);
+  }
+}
+// Display-only OHLC aggregation from complete, exactly aligned source bars.
+// Missing, duplicate, off-grid or incomplete buckets are not forward-filled.
+function aggregateReplayBars(bars,sourceStep,targetStep,open,end){
+  const expected=Math.floor((end-open)/targetStep),ratio=targetStep/sourceStep,buckets=new Map();
+  if(!Number.isInteger(ratio)||ratio<1||!Number.isInteger(expected)||expected<0)return {bars:[],expected:0};
+  for(const b of bars){
+    if(!b||!Number.isSafeInteger(b.t)||b.t<open||b.t>=end)continue;
+    const k=Math.floor((b.t-open)/targetStep);if(k>=expected)continue;
+    if(!buckets.has(k))buckets.set(k,[]);buckets.get(k).push(b);
+  }
+  const output=[];
+  for(let k=0;k<expected;k++){
+    const rows=buckets.get(k),start=open+k*targetStep;
+    if(!rows||rows.length!==ratio||rows.some((b,i)=>b.t!==start+i*sourceStep||
+       ![b.o,b.h,b.l,b.c].every(v=>Number.isFinite(v)&&v>=0)||b.h<Math.max(b.o,b.c)||b.l>Math.min(b.o,b.c)))continue;
+    output.push({t:start,o:rows[0].o,h:Math.max(...rows.map(b=>b.h)),l:Math.min(...rows.map(b=>b.l)),c:rows[rows.length-1].c});
+  }
+  return {bars:output,expected};
+}
 function drawPane(cv, o, R) {
   const dpr = cv._dpr, W = cv._w, H = cv._h, g = cv.getContext('2d');
   g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
   const padR = 52, padT = 24, padB = o.last ? 20 : 6, x0 = 2, a = R.a, b = R.b;
   const X = t => x0 + (t - a) / (b - a) * (W - padR - x0);
   const vis = t => t >= a - 900 && t <= b + 900;
+  const barVisible=t=>t+o.step>=a-900&&t<=b+900;
+  const markStep=o.markStep||o.step;
+  const visibleMark=m=>Number.isFinite(m?.t)&&Number.isFinite(m?.p)&&m.t+markStep/2>=a&&m.t+markStep/2<=b;
+  const tradeLabels=[];
+  const callout=(name,price,x,y,preferX,preferY,color,priority)=>tradeLabels.push({name,price,x,y,preferX,preferY,color,priority});
   let vals = [];
-  (o.bars || []).forEach(k => { if (vis(k.t)) vals.push(k.h, k.l); });
+  (o.bars || []).forEach(k => { if (barVisible(k.t)) vals.push(k.h, k.l); });
   (o.lines || []).forEach(L => { if (!L.hide) L.data.forEach(p => { if (vis(p.t)) vals.push(p.v); }); });
   (o.steps || []).forEach(L => L.pts.forEach(p => { if (vis(p.t)) vals.push(p.v); })); (o.hl || []).forEach(v => vals.push(v)); (o.hlines || []).forEach(L => vals.push(L.v));
   (o.hist || []).forEach(k => { if (vis(k.t)) vals.push(k.v, 0); });
+  (o.marks||[]).filter(visibleMark).forEach(m=>vals.push(m.p));
+  vals=vals.filter(Number.isFinite);
   g.fillStyle = '#10151d'; g.fillRect(0, 0, W, H);
   if (!vals.length) { g.fillStyle = '#8b96a8'; g.font = '11px sans-serif'; g.fillText(o.title + ' — এই অংশে ডেটা নেই', 8, 14); return; }
   let mn = Math.min(...vals), mx = Math.max(...vals); if (mx === mn) { mx += 1; mn -= 1; }
@@ -2349,15 +2838,16 @@ function drawPane(cv, o, R) {
     g.closePath(); g.fill();
   }
   // FVG বক্স ও ভলিউম হিস্টোগ্রাম
-  (o.boxes || []).forEach(bx => { const xa = X(bx.a), xb = X(bx.b + o.step), y1 = Y(bx.hi), y2 = Y(bx.lo); g.fillStyle = bx.k === 'bull' ? 'rgba(38,194,129,.14)' : 'rgba(255,93,93,.14)'; g.fillRect(xa, y1, Math.max(xb - xa, 2), Math.max(y2 - y1, 1)); g.fillStyle = bx.k === 'bull' ? '#26c281' : '#ff5d5d'; g.font = '9px sans-serif'; g.textAlign = 'left'; g.fillText('FVG', xa + 2, y1 + 8); });
+  (o.boxes || []).forEach(bx => { const xa = X(bx.a), xb = X(bx.b + markStep), y1 = Y(bx.hi), y2 = Y(bx.lo); g.fillStyle = bx.k === 'bull' ? 'rgba(38,194,129,.14)' : 'rgba(255,93,93,.14)'; g.fillRect(xa, y1, Math.max(xb - xa, 2), Math.max(y2 - y1, 1)); g.fillStyle = bx.k === 'bull' ? '#26c281' : '#ff5d5d'; g.font = '9px sans-serif'; g.textAlign = 'left'; g.fillText('FVG', xa + 2, y1 + 8); });
   (o.hist || []).forEach(k => { if (!vis(k.t)) return; const w = Math.max(1, (X(k.t + o.step) - X(k.t)) * 0.7), xc = X(k.t + o.step / 2); g.fillStyle = k.up ? 'rgba(38,194,129,.7)' : 'rgba(255,93,93,.7)'; g.fillRect(xc - w / 2, Y(k.v), w, Math.max(1, Y(0) - Y(k.v))); });
   // ক্যান্ডেল
   (o.bars || []).forEach(k => {
-    if (!vis(k.t)) return;
-    const upc = k.c >= k.o, col = upc ? CU : CD, xc = X(k.t + o.step / 2), w = Math.max(1, (X(k.t + o.step) - X(k.t)) * 0.7);
-    g.strokeStyle = col; g.fillStyle = col; g.lineWidth = 1;
-    g.beginPath(); g.moveTo(xc, Y(k.h)); g.lineTo(xc, Y(k.l)); g.stroke();
-    const y1 = Y(Math.max(k.o, k.c)), y2 = Y(Math.min(k.o, k.c)); g.fillRect(xc - w / 2, y1, w, Math.max(1, y2 - y1));
+    if(!barVisible(k.t))return;
+    const upc=k.c>=k.o,col=upc?CU:CD,xc=X(k.t+o.step/2),w=Math.max(1,(X(k.t+o.step)-X(k.t))*.7);
+    g.strokeStyle=col;g.fillStyle=col;g.lineWidth=1;
+    if(xc>=x0&&xc<=W-padR){g.beginPath();g.moveTo(xc,Y(k.h));g.lineTo(xc,Y(k.l));g.stroke();}
+    const left=Math.max(x0,xc-w/2),right=Math.min(W-padR,xc+w/2);
+    if(right>left){const y1=Y(Math.max(k.o,k.c)),y2=Y(Math.min(k.o,k.c));g.fillRect(left,y1,right-left,Math.max(1,y2-y1));}
   });
   // ইন্ডিকেটর লাইন
   (o.lines || []).forEach((L, i) => {
@@ -2367,9 +2857,11 @@ function drawPane(cv, o, R) {
   });
   // এন্ট্রি / SL / টার্গেট লেভেল
   (o.hlines || []).forEach(L => {
-    g.strokeStyle = L.color; g.setLineDash([6, 3]); g.lineWidth = 1.1; g.beginPath(); g.moveTo(x0, Y(L.v)); g.lineTo(W - padR, Y(L.v)); g.stroke(); g.setLineDash([]);
-    pill(g, fnum(L.v, 0.1), W - padR + 1, Y(L.v), L.color, '#0b0f14', 'left');
-    g.fillStyle = L.color; g.font = '10px sans-serif'; g.textAlign = 'left'; g.textBaseline = 'middle'; g.fillText(L.name, x0 + 4, Y(L.v) - 7);
+    if(!Number.isFinite(L.v))return;
+    const y=Y(L.v);
+    g.strokeStyle=L.color;g.setLineDash([6,3]);g.lineWidth=1.1;g.beginPath();g.moveTo(x0,y);g.lineTo(W-padR,y);g.stroke();g.setLineDash([]);
+    const name=({'এন্ট্রি':'Entry level','Entry':'Entry level','টার্গেট':'Target'})[L.name]||(typeof L.name==='string'&&L.name?L.name:'Level');
+    callout(name,L.v,x0,y,x0+4,y-9,L.color,0);
   });
   if (R.ruler && R.ruler.id === cv._id && R.ruler.a) {
     const A = R.ruler.a, Bp = R.ruler.b || null, xa = X(A.t), ya = Y(A.p);
@@ -2385,27 +2877,30 @@ function drawPane(cv, o, R) {
   (o.steps || []).forEach(L => {
     if (L.pts.length < 2) return;
     g.strokeStyle = L.color; g.lineWidth = 1.6; g.setLineDash([2, 2]); g.beginPath();
-    L.pts.forEach((p, i) => { const x = X(p.t + o.step / 2), y = Y(p.v); i ? g.lineTo(x, y) : g.moveTo(x, y); });
+    L.pts.forEach((p, i) => { const x = X(p.t + markStep / 2), y = Y(p.v); i ? g.lineTo(x, y) : g.moveTo(x, y); });
     g.stroke(); g.setLineDash([]);
-    const q = L.pts[L.pts.length - 1]; pill(g, 'SL ' + fnum(q.v, 100), X(q.t + o.step / 2), Y(q.v) + 12, L.color, '#0b0f14', 'center');
+    const q=L.pts[L.pts.length-1];
+    if(visibleMark({t:q.t,p:q.v})){const x=X(q.t+markStep/2),y=Y(q.v);callout('Trail SL',q.v,x,y,x,y+14,L.color,2);}
   });
   // এন্ট্রি → এক্সিট সংযোগ ও মার্কার
   const mi = (o.marks || []).find(m => m.k === 'in'), mo = (o.marks || []).find(m => m.k === 'out');
-  if (mi && mo) { g.strokeStyle = mo.win ? CU : CD; g.setLineDash([3, 3]); g.lineWidth = 1.4; g.beginPath(); g.moveTo(X(mi.t + o.step / 2), Y(mi.p)); g.lineTo(X(mo.t + o.step / 2), Y(mo.p)); g.stroke(); g.setLineDash([]); }
-  (o.marks || []).forEach(m => {
+  if (mi && mo) { g.strokeStyle = mo.win ? CU : CD; g.setLineDash([3, 3]); g.lineWidth = 1.4; g.beginPath(); g.moveTo(X(mi.t + markStep / 2), Y(mi.p)); g.lineTo(X(mo.t + markStep / 2), Y(mo.p)); g.stroke(); g.setLineDash([]); }
+  (o.marks || []).filter(visibleMark).forEach(m => {
     if(m.k==='mark'){
-      const x=X(m.t+o.step/2),y=Y(m.p);
+      const x=X(m.t+markStep/2),y=Y(m.p);
       g.fillStyle='#c3b6ff';g.beginPath();g.arc(x,y,4,0,Math.PI*2);g.fill();
-      pill(g,'MTM '+fnum(m.p,100),Math.min(Math.max(x,42),W-padR-42),y-16,'#c3b6ff','#0b0f14','center');
+      callout('MTM',m.p,x,y,x,y-16,'#c3b6ff',1);
       return;
     }
-    if (m.k === 'part') { const px_ = X(m.t + o.step / 2), py_ = Y(m.p); g.fillStyle = '#f5c542'; g.beginPath(); g.moveTo(px_, py_ - 6); g.lineTo(px_ + 6, py_); g.lineTo(px_, py_ + 6); g.lineTo(px_ - 6, py_); g.closePath(); g.fill();
-      pill(g, m.why + ' ×' + m.q + ' ' + fnum(m.p, 100), Math.min(Math.max(px_, 46), W - padR - 46), py_ - 20, '#f5c542', '#0b0f14', 'center'); return; }
-    const x = X(m.t + o.step / 2), y = Y(m.p), inn = m.k === 'in', col = inn ? '#4f9cff' : (m.win ? CU : CD);
+    if (m.k === 'part') { const px_ = X(m.t + markStep / 2), py_ = Y(m.p); g.fillStyle = '#f5c542'; g.beginPath(); g.moveTo(px_, py_ - 6); g.lineTo(px_ + 6, py_); g.lineTo(px_, py_ + 6); g.lineTo(px_ - 6, py_); g.closePath(); g.fill();
+      const why=typeof m.why==='string'&&m.why.length<=18?m.why:'Partial';
+      const quantity=Number.isSafeInteger(m.q)&&m.q>0?' ×'+m.q:' · qty unavailable';
+      callout(why+quantity,m.p,px_,py_,px_,py_-20,'#f5c542',3);return;}
+    const x = X(m.t + markStep / 2), y = Y(m.p), inn = m.k === 'in', col = inn ? '#4f9cff' : (m.win ? CU : CD);
     g.fillStyle = col; g.beginPath();
     if (inn) { g.moveTo(x, y + 3); g.lineTo(x - 6, y + 13); g.lineTo(x + 6, y + 13); } else { g.moveTo(x, y - 3); g.lineTo(x - 6, y - 13); g.lineTo(x + 6, y - 13); }
     g.closePath(); g.fill();
-    pill(g, (inn ? 'IN ' : 'OUT ') + fnum(m.p, 100), Math.min(Math.max(x, 36), W - padR - 36), inn ? y + 25 : y - 25, col, '#0b0f14', 'center');
+    callout(inn?'Entry':'Exit',m.p,x,y,x,inn?y+25:y-25,col,1);
   });
   // শিরোনাম + লেজেন্ড (ট্যাপ করলে লুকায়/দেখায়)
   g.textAlign = 'left'; g.textBaseline = 'alphabetic'; let lx = 6; o._leg = [];
@@ -2428,6 +2923,7 @@ function drawPane(cv, o, R) {
       if (o.last) pill(g, hmOf(R.cx), x, H - 9, '#3a4658', '#fff', 'center');
     }
   }
+  drawTradeCallouts(g,tradeLabels,x0+2,W-padR-2,padT+1,H-padB-1);
   g.setLineDash([]);
 }
 function stepSL(d, mIn, mOut) {
@@ -2498,12 +2994,22 @@ async function openChart(i, legIndex=0, focusLeg=false) {
   if(ov._rs){window.removeEventListener('resize',ov._rs);ov._rs=null;}
   ov.innerHTML = ''; ov.hidden = false;
   const T=result.trades[i], N=result.trades.length;
+  let staleShown=false;
+  const navigate=(next,leg=0,focus=false)=>{
+    if(CH.revision!==revision||ov.hidden)return;
+    if(LAST!==result||LASTRUN!==runSettings||META?.info!==marketContext){
+      if(!staleShown){staleShown=true;ov.append(h('div',{class:'warn',role:'status'},'Backtest or dataset changed. Close the replay and open the current result.'));}
+      return;
+    }
+    if(!Number.isSafeInteger(next)||next<0||next>=N||!Number.isSafeInteger(leg)||leg<0)return;
+    return openChart(next,leg,focus);
+  };
   ov.setAttribute('role','region');
   ov.setAttribute('aria-label','Backtest trade replay');
   const nav = h('div', {style: 'position:sticky;top:0;z-index:6;background:#0b0f14ee;border-bottom:1px solid #2a3445;padding:8px 10px;display:flex;gap:6px;align-items:center'},
-    h('button', {class:'btn s',disabled:i===0,'aria-label':'Previous trade',on:{click:()=>openChart(i-1)}},'◀'),
+    h('button', {class:'btn s',disabled:i===0,'aria-label':'Previous trade',on:{click:()=>navigate(i-1)}},'◀'),
     h('div', {style: 'flex:1;text-align:center;line-height:1.2'}, h('b', {}, 'ট্রেড #' + (i + 1) + ' / ' + N), h('div', {style: 'font-size:11px;color:#8b96a8'}, T.date + ' (' + T.dow + ') · ' + T.case)),
-    h('button', {class:'btn s',disabled:i===N-1,'aria-label':'Next trade',on:{click:()=>openChart(i+1)}},'▶'),
+    h('button', {class:'btn s',disabled:i===N-1,'aria-label':'Next trade',on:{click:()=>navigate(i+1)}},'▶'),
     h('button', {class: 'btn s', 'aria-label':'Toggle fullscreen', on: {click: () => { const e = ov; if (document.fullscreenElement) document.exitFullscreen(); else if (e.requestFullscreen) e.requestFullscreen().catch(() => {}); }}}, '⤢'),
     h('button', {class: 'btn s d', 'aria-label':'Close trade chart',on: {click: () => { if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); CH.revision++; ov.hidden=true; if(ov._rs){window.removeEventListener('resize',ov._rs);ov._rs=null;} }}}, '✕'));
   ov.append(nav);
@@ -2543,7 +3049,10 @@ async function openChart(i, legIndex=0, focusLeg=false) {
       h('div',{class:'note'},'মার্জিন ≈ '+inr(T.margin)+' · ROM '+(T.rom==null?'–':T.rom+'%')+
         ' · MTM '+inr(T.mtm_low)+' / '+inr(T.mtm_peak)));
     if (Array.isArray(T.events)&&T.events.length)ov.append(h('div',{class:'note'},'ঘটনা: '+T.events.join(' · ')));
-    const pick=h('select',{'aria-label':'Backtest basket leg',on:{change:e=>openChart(i,Number(e.target.value),true)}},
+    const pick=h('select',{'aria-label':'Backtest basket leg',on:{change:e=>{
+      if(!/^[0-9]+$/.test(String(e.target.value)))return;
+      const j=Number(e.target.value);if(Number.isSafeInteger(j)&&j>=0&&j<legs.length)return navigate(i,j,true);
+    }}},
       legs.map((l,j)=>h('option',{value:j,selected:j===legIndex},(j+1)+'. '+l.act+' '+l.opt+' '+l.strike+' · '+l.expiry)));
     ov.append(h('label',{style:'display:block;margin:8px 10px'},'Basket leg · ',pick));
     if(focusLeg)pick.focus({preventScroll:true});
@@ -2585,7 +3094,22 @@ async function openChart(i, legIndex=0, focusLeg=false) {
   if(selected.exit_is_mark===true){for(const xs of [validPrem,validSpot])for(const m of xs)if(m.k==='out')m.k='mark';}
   ov.append(h('div',{class:'note'},'Historical backtest · simulated trade marks, not broker fills'+
     (withheld?' · '+withheld+' premium marker(s) unavailable at missing candle times':'')));
-  const R = {a: t0, b: t1, cx: null, cy: null, cid: null};
+  const R = {a:t0,b:t1,cx:null,cy:null,cid:null,rangeMode:'full'};
+  const displayChoices=[...new Set([d.tf,3,5,10,15,20,25,30,45,60,75,90,120,125])]
+    .filter(n=>n>=d.tf&&n%d.tf===0&&n%d.base===0&&!(n===d.tf&&n===d.base)).sort((a,b)=>a-b);
+  if(!displayChoices.includes(CHS.displayMinutes))CHS.displayMinutes=0;
+  const displayCache=new Map();
+  const displayFor=minutes=>{
+    if(displayCache.has(minutes))return displayCache.get(minutes);
+    const spotStep=minutes?minutes*60:tfs,premStep=minutes?minutes*60:base;
+    const s=minutes?aggregateReplayBars(d.spot,tfs,spotStep,t0,t1):{bars:d.spot};
+    const p=minutes?aggregateReplayBars(d.prem,base,premStep,t0,t1):{bars:d.prem};
+    const spotMarks=minutes?validSpot.filter(m=>observed(s.bars,spotStep,m)):validSpot;
+    const premMarks=minutes?validPrem.filter(m=>observed(p.bars,premStep,m)):validPrem;
+    const result={minutes,spot:s.bars,prem:p.bars,spotStep,premStep,spotExpected:s.expected,premExpected:p.expected,spotMarks,premMarks};
+    displayCache.set(minutes,result);return result;
+  };
+  let display=displayFor(CHS.displayMinutes),rangeSelect=null;
   const zone = mIn && mOut && selected.exit_is_mark!==true ? {a: mIn.t, b: mOut.t + base, color: win ? 'rgba(38,194,129,.07)' : 'rgba(255,93,93,.07)'} : null;
   const lv = nm => (d.lines || []).find(l => l.name === nm);
   const bands = [];
@@ -2593,29 +3117,42 @@ async function openChart(i, legIndex=0, focusLeg=false) {
   if (lv('এন্ট্রি') && lv('টার্গেট')) bands.push({v1: lv('এন্ট্রি').v, v2: lv('টার্গেট').v, color: 'rgba(38,194,129,.10)'});
   const ctl = h('div', {style: 'display:flex;gap:6px;flex-wrap:wrap;margin:0 10px 8px'});
   ov.append(ctl);
+  const displayEvidence=h('div',{id:'gbTradechartDisplayEvidence',class:'note',role:'status',style:'margin:0 10px 8px'});
+  ov.append(displayEvidence);
+  const updateDisplayEvidence=()=>{
+    const recorded='Indicators and event anchors retain recorded '+d.tf+'m signal / '+d.base+'m premium source intervals.';
+    if(!display.minutes){displayEvidence.textContent='Recorded candles · Spot '+d.tf+'m / Premium '+d.base+'m. '+recorded;return;}
+    const withheld=validSpot.length+validPrem.length-display.spotMarks.length-display.premMarks.length;
+    displayEvidence.textContent=display.minutes+'m display only · Spot '+display.spot.length+'/'+display.spotExpected+
+      ' complete intervals · Premium '+display.prem.length+'/'+display.premExpected+' complete intervals. Missing or partial intervals are not filled.'+
+      ((t1-t0)%display.premStep?' Short closing interval omitted.':'')+(withheld?' '+withheld+' marker(s) omitted across incomplete display intervals.':'')+' '+recorded;
+  };
   const ctxBox = h('div', {style: 'margin:0 10px 8px'}); ov.append(ctxBox);
   const drawCtxBox = () => { ctxBox.innerHTML = ''; if (!CHS.ctx || !d.ctx) return; const cv = h('canvas', {style: 'display:block;border-radius:8px'}); ctxBox.append(h('div', {style: 'font-size:11px;color:#8b96a8;margin-bottom:3px'}, 'মাল্টি-ডে প্রেক্ষাপট (আগের দিনগুলো + আজ, ' + d.tf + 'm বার; PDH/PDL ও গ্যাপ)'), cv); drawCtx(cv, d); };
-  const info = h('div', {style: 'margin:0 10px 8px;min-height:88px;font-size:12px;line-height:1.5;background:#131922;border:1px solid #2a3445;border-radius:8px;padding:6px 9px;color:#c7d0de'}, 'চার্টে আঙুল রাখুন বা টানুন: ক্রসহেয়ার ও মান দেখাবে। দুই আঙুলে জুম/সরানো, ডবল-ট্যাপে পুরো দিন। ওপরের নামে ট্যাপ করলে ইন্ডিকেটর লুকাবে।');
-  ov.append(info);
-  const box = h('div', {style: 'position:relative;margin:0 0 6px;touch-action:pan-y;user-select:none;-webkit-user-select:none'}); ov.append(box);
+  const infoTime = h('span',{class:'gb-tradechart-inspector-time'},'Select a candle');
+  const info = h('div',{class:'gb-tradechart-inspector-body',tabindex:0},'Tap for crosshair details. Drag horizontally to pan; scroll vertically to move between panes. Pinch to zoom, double-tap to fit the day. Tap an indicator name to hide/show it.');
+  const inspector = h('aside',{id:'gbTradeCrosshairDetails',class:'gb-tradechart-inspector','aria-label':'Crosshair details'},
+    h('div',{class:'gb-tradechart-inspector-head'},h('b',{},'Crosshair details'),infoTime),info);
+  const box = h('div', {class:'gb-tradechart-plot',style:'touch-action:pan-y;user-select:none;-webkit-user-select:none'});
+  ov.append(h('div',{class:'gb-tradechart-layout'},inspector,box));
   let panes = []; const paneCanvases=new Map();
   const mk = (id, h_, o) => { const cv = h('canvas', {'aria-label':id==='spot'?'Historical spot chart':id==='prem'?'Historical option premium chart':id,style: 'display:block;border-bottom:1px solid #1c2431;touch-action:pan-y'}); cv._id = id; cv._H = h_; cv._o = o; return cv; };
   const lines = (arr, tag) => (arr || []).map(x => ({name: x.name, data: x.data, hide: !!CHS.hide[tag + x.name], tag}));
   function build() {
-    const children=[]; panes=[];
-    const v = CHS.view, single = v !== 'both', Hm = single ? 330 : 250;
-    const list = [];
-    if (v !== 'prem') {
-      list.push(['spot', Hm, {title: 'স্পট ' + d.tf + 'm', bars: d.spot, step: tfs, lstep: tfs, lines: lines(d.overlays, 's:'), zone, boxes: CHS.fvg ? d.fvg : [], hlines: [d.pdh != null ? {v: d.pdh, name: 'PDH', color: '#8b96a8'} : null, d.pdl != null ? {v: d.pdl, name: 'PDL', color: '#8b96a8'} : null].filter(Boolean), marks: validSpot.map(m => Object.assign({win}, m))}]);
-      if (CHS.vol && d.vol && d.vol.length) list.push(['vol', 90, {title: 'ভলিউম (শেষ বারের RVOL: ' + rvolTxt(d) + ')', step: tfs, lstep: tfs, hist: d.vol, zone}]);
-      (d.panes || []).forEach((p, k) => list.push(['sp' + k, 110, {title: p.name, step: tfs, lstep: tfs, lines: [{name: '', data: p.data, color: '#56b6c2'}], hl: p.hl, zone}]));
-    }
-    if (v !== 'spot' && d.prem.length) {
-      list.push(['prem', Hm, {title: 'প্রিমিয়াম ' + selected.side.replace(/^BUY |^SELL /, '')+' · '+selected.expiry + (d.pmode ? ' · ' + d.tf + 'm সিগন্যাল' : ''), bars: d.prem, step: base, lstep: tfs, lines: lines(d.pov, 'p:'), hlines: d.lines, steps: stepSL(d, mIn, mOut), zone, bands, marks: validPrem.map(m => Object.assign({win}, m))}]);
-      (d.ppan || []).forEach((p, k) => list.push(['pp' + k, 110, {title: p.name + ' (প্রিমিয়াম)', step: tfs, lstep: tfs, lines: [{name: '', data: p.data, color: '#56b6c2'}], hl: p.hl, zone}]));
-    }
-    if (v !== 'spot' && !d.prem.length) children.push(h('div', {class: 'warn', style: 'margin:10px'}, 'এই কন্ট্র্যাক্টের প্রিমিয়াম ডেটা পাওয়া যায়নি।'));
-    list.forEach(([id, H_, o], k) => { o.id = id; o.last = k === list.length - 1; const cv=paneCanvases.get(id)||mk(id,H_,o); cv._H=H_;cv._o=o;paneCanvases.set(id,cv);children.push(cv);panes.push(cv); });
+    const children=[];panes=[];
+    const v=CHS.view,single=v!=='both',Hm=single?330:250,list=[];
+    updateDisplayEvidence();
+    if(v!=='prem'&&display.spot.length){
+      list.push(['spot',Hm,{title:'Index Spot '+display.spotStep/60+'m',bars:display.spot,step:display.spotStep,markStep:tfs,lstep:tfs,lines:lines(d.overlays,'s:'),zone,boxes:CHS.fvg?d.fvg:[],hlines:[
+        d.pdh!=null?{v:d.pdh,name:'PDH',color:'#8b96a8'}:null,d.pdl!=null?{v:d.pdl,name:'PDL',color:'#8b96a8'}:null].filter(Boolean),marks:display.spotMarks.map(m=>Object.assign({win},m))}]);
+      if(CHS.vol&&d.vol&&d.vol.length)list.push(['vol',90,{title:'Volume '+d.tf+'m (RVOL: '+rvolTxt(d)+')',step:tfs,lstep:tfs,hist:d.vol,zone}]);
+      (d.panes||[]).forEach((p,k)=>list.push(['sp'+k,110,{title:p.name+' · '+d.tf+'m source',step:tfs,lstep:tfs,lines:[{name:'',data:p.data,color:'#56b6c2'}],hl:p.hl,zone}]));
+    }else if(v!=='prem')children.push(h('div',{class:'warn'},'No complete Index Spot display candles at the selected interval.'));
+    if(v!=='spot'&&display.prem.length){
+      list.push(['prem',Hm,{title:'Option Premium '+display.premStep/60+'m · '+selected.side.replace(/^BUY |^SELL /,'')+' · '+selected.expiry,bars:display.prem,step:display.premStep,markStep:base,lstep:tfs,lines:lines(d.pov,'p:'),hlines:d.lines,steps:stepSL(d,mIn,mOut),zone,bands,marks:display.premMarks.map(m=>Object.assign({win},m))}]);
+      (d.ppan||[]).forEach((p,k)=>list.push(['pp'+k,110,{title:p.name+' · Premium '+d.tf+'m source',step:tfs,lstep:tfs,lines:[{name:'',data:p.data,color:'#56b6c2'}],hl:p.hl,zone}]));
+    }else if(v!=='spot')children.push(h('div',{class:'warn'},'No complete Option Premium display candles at the selected interval.'));
+    list.forEach(([id,H_,o],k)=>{o.id=id;o.last=k===list.length-1;const cv=paneCanvases.get(id)||mk(id,H_,o);cv._H=H_;cv._o=o;paneCanvases.set(id,cv);children.push(cv);panes.push(cv);});
     box.replaceChildren(...children);resize();
   }
   function resize() { const W = Math.max(box.clientWidth, 200); panes.forEach(cv => setupCv(cv, W, cv._H)); redraw(); }
@@ -2623,86 +3160,141 @@ async function openChart(i, legIndex=0, focusLeg=false) {
   function redraw() { if (raf) return; raf = requestAnimationFrame(() => { raf=0;if(ov.hidden||revision!==CH.revision)return;panes.forEach(cv => drawPane(cv, cv._o, R)); }); }
   const plotW = () => (panes[0] ? panes[0]._w : 300) - 52 - 2;
   const tAt = x => R.a + (x - 2) / plotW() * (R.b - R.a);
-  function setRange(a, b) {
+  function setRange(a,b,mode='custom') {
     const minS = Math.max(base * 6, 1080); let span = Math.min(Math.max(b - a, minS), full);
     const c = (a + b) / 2; a = c - span / 2; b = c + span / 2;
     if (a < t0) { b += t0 - a; a = t0; } if (b > t1) { a -= b - t1; b = t1; }
-    R.a = Math.max(a, t0); R.b = Math.min(b, t1); redraw();
+    R.a=Math.max(a,t0);R.b=Math.min(b,t1);R.rangeMode=R.a===t0&&R.b===t1?'full':mode;
+    if(rangeSelect)rangeSelect.value=R.rangeMode;redraw();
   }
-  const fitDay = () => setRange(t0, t1);
-  const fitTrade = () => { if (mIn && mOut) setRange(mIn.t - 40 * 60, mOut.t + 40 * 60); };
+  const fitDay = () => setRange(t0,t1,'full');
+  const fitTrade = () => { if (mIn && mOut) setRange(mIn.t-40*60,mOut.t+40*60,'trade'); };
   const zoom = k => { const c = (R.a + R.b) / 2, s = (R.b - R.a) * k / 2; setRange(c - s, c + s); };
   const pan = k => { const s = (R.b - R.a) * k; setRange(R.a + s, R.b + s); };
   const chip = (txt, fn, on) => h('button', {class: 'btn s', style: on ? 'background:#4f9cff;border-color:#4f9cff;color:#fff' : '', on: {click: fn}}, txt);
   function drawCtl() {
-    ctl.innerHTML = '';
-    [['both', 'দুটোই'], ['spot', 'স্পট'], ['prem', 'প্রিমিয়াম']].forEach(([k, t]) => ctl.append(chip(t, () => { CHS.view = k; drawCtl(); build(); }, CHS.view === k)));
-    ctl.append(chip('পুরো দিন', fitDay), chip('ট্রেডে ফোকাস', fitTrade), chip('＋', () => zoom(0.6)), chip('－', () => zoom(1.6)), chip('⟵', () => pan(-0.3)), chip('⟶', () => pan(0.3)),
-      chip('📏 রুলার', () => { CHS.ruler = !CHS.ruler; R.ruler = null; drawCtl(); redraw(); }, CHS.ruler), chip('▮ ভলিউম', () => { CHS.vol = !CHS.vol; drawCtl(); build(); }, CHS.vol), chip('▭ FVG', () => { CHS.fvg = !CHS.fvg; drawCtl(); build(); }, CHS.fvg), chip('📆 ৩ দিন', () => { CHS.ctx = !CHS.ctx; drawCtl(); drawCtxBox(); }, CHS.ctx));
+    ctl.innerHTML='';
+    const view=h('select',{'aria-label':'Chart view',on:{change:e=>{if(!['both','spot','prem'].includes(e.target.value))return;CHS.view=e.target.value;build();}}},
+      h('option',{value:'both'},'Both'),h('option',{value:'spot'},'Index Spot'),h('option',{value:'prem'},'Option Premium'));view.value=CHS.view;
+    const tf=h('select',{'aria-label':'Display timeframe',on:{change:e=>{
+      const n=Number(e.target.value);if(n!==0&&!displayChoices.includes(n))return;
+      CHS.displayMinutes=n;display=displayFor(n);R.ruler=null;build();
+      if(R.cx!=null)showInfo(R.cx);else{infoTime.textContent='Select a candle';info.replaceChildren('Select a candle to view displayed OHLC and recorded indicators.');}
+    }}},h('option',{value:'0'},'Recorded intervals'),displayChoices.map(n=>h('option',{value:n},n+'m display')));tf.value=String(display.minutes);
+    rangeSelect=h('select',{'aria-label':'Trade range',on:{change:e=>{if(e.target.value==='full')fitDay();else if(e.target.value==='trade')fitTrade();}}},
+      h('option',{value:'full'},'Full session'),h('option',{value:'trade',disabled:!mIn||!mOut},'Focus trade'),h('option',{value:'custom',disabled:true},'Custom range'));rangeSelect.value=R.rangeMode;
+    const field=(name,input)=>h('label',{},h('span',{},name),input);
+    ctl.append(h('div',{class:'gb-tradechart-primary-controls'},field('View',view),field('Timeframe',tf),field('Trade range',rangeSelect)));
+    ctl.append(chip('＋',()=>zoom(.6)),chip('－',()=>zoom(1.6)),chip('⟵',()=>pan(-.3)),chip('⟶',()=>pan(.3)),
+      chip('Ruler',()=>{CHS.ruler=!CHS.ruler;R.ruler=null;drawCtl();redraw();},CHS.ruler),
+      chip('Volume',()=>{CHS.vol=!CHS.vol;drawCtl();build();},CHS.vol),
+      chip('FVG',()=>{CHS.fvg=!CHS.fvg;drawCtl();build();},CHS.fvg),
+      chip('3 days',()=>{CHS.ctx=!CHS.ctx;drawCtl();drawCtxBox();},CHS.ctx));
   }
   const find = (arr, t, step) => arr.find(k => t >= k.t && t < k.t + step);
   function showInfo(t) {
-    const a = find(d.spot, t, tfs), b = find(d.prem, t, base), rows = [];
-    const cl = (x, rg) => x ? 'O ' + fnum(x.o, rg) + ' H ' + fnum(x.h, rg) + ' L ' + fnum(x.l, rg) + ' C ' + fnum(x.c, rg) : '–';
-    const colr = x => x ? (x.c >= x.o ? CU : CD) : '#8b96a8';
-    const sp = h('div', {}, h('b', {}, hmOf(t) + '  '), 'স্পট ', h('span', {style: 'color:' + colr(a)}, cl(a, 100)));
-    const pr = h('div', {}, 'প্রিমিয়াম ', h('span', {style: 'color:' + colr(b)}, cl(b, 10)));
-    info.innerHTML = ''; info.append(sp, pr);
-    const iv = [];
-    const val = (L, step) => { const p = L.data.find(q => t >= q.t && t < q.t + step); return p ? L.name + ' ' + p.v.toFixed(2) : null; };
-    [...(d.overlays || []), ...(d.panes || [])].forEach(L => { const s = val(L, tfs); if (s) iv.push(s); });
-    [...(d.pov || []), ...(d.ppan || [])].forEach(L => { const s = val(L, tfs); if (s) iv.push(s + ' (প্রি)'); });
-    if (iv.length) info.append(h('div', {style: 'color:#8b96a8'}, iv.join(' · ')));
+    const a=find(display.spot,t,display.spotStep),b=find(display.prem,t,display.premStep);
+    const row=(name,value,kind='')=>h('div',{class:'gb-tradechart-detail-row'},
+      h('span',{},name),h('span',{class:kind},value));
+    const prices=(title,candle)=>{
+      const label=h('b',{class:'gb-tradechart-detail-title'},title);
+      if(!candle)return h('section',{},label,h('div',{class:'gb-tradechart-unavailable'},'Unavailable at this time'));
+      return h('section',{},label,
+        row('Open',String(candle.o)),row('High',String(candle.h)),
+        row('Low',String(candle.l)),row('Close',String(candle.c),candle.c>=candle.o?'gb-tradechart-up':'gb-tradechart-down'));
+    };
+    const indicators=(title,series)=>{
+      const items=series.filter(L=>L&&typeof L.name==='string'&&L.name.trim());
+      if(!items.length)return null;
+      return h('section',{},h('b',{class:'gb-tradechart-detail-title'},title),items.map(L=>{
+        const point=Array.isArray(L.data)?L.data.find(q=>q&&Number.isFinite(q.t)&&t>=q.t&&t<q.t+tfs):null;
+        return row(L.name,Number.isFinite(point?.v)?point.v.toFixed(2):'Unavailable',
+          Number.isFinite(point?.v)?'':'gb-tradechart-unavailable');
+      }));
+    };
+    infoTime.textContent=hmOf(t)+' IST';
+    info.replaceChildren(prices('Index Spot',a),prices('Option Premium',b),
+      ...[indicators('Spot indicators',[...(d.overlays||[]),...(d.panes||[])]),
+          indicators('Premium indicators',[...(d.pov||[]),...(d.ppan||[])])].filter(Boolean));
   }
   // টাচ/মাউস
-  const P = new Map(); let pinch = null, tapAt = 0, moved = 0, startXY = null;
+  const P = new Map(); let pinch = null, tapAt = 0, gesture = null;
   const local = e => { for (const cv of panes) { const r = cv.getBoundingClientRect(); if (e.clientY >= r.top && e.clientY <= r.bottom) return {cv, x: e.clientX - r.left, y: e.clientY - r.top}; } const r = panes[0].getBoundingClientRect(); return {cv: panes[0], x: e.clientX - r.left, y: 0}; };
   function cross(e) {
     const L = local(e), t = tAt(L.x), snapped = t0 + Math.floor((t - t0) / base) * base + base / 2;
-    if (t < t0 || t > t1) return;
+    if (t < t0 || t >= t1 || t >= R.b || t < R.a) return;
     R.cx = snapped; R.cy = L.y; R.cid = L.cv._id; showInfo(snapped); redraw();
   }
   box.addEventListener('pointerdown', e => {
-    if (!panes.length) return;
-    P.set(e.pointerId, {x: e.clientX, y: e.clientY}); moved = 0; startXY = {x: e.clientX, y: e.clientY};
+    if (!panes.length || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    P.set(e.pointerId, {x: e.clientX, y: e.clientY});
     try { box.setPointerCapture(e.pointerId); } catch (_) {}
-    if (P.size === 2) { const [p, q] = [...P.values()]; const r = box.getBoundingClientRect(); pinch = {d: Math.hypot(p.x - q.x, p.y - q.y) || 1, a: R.a, b: R.b, m: (p.x + q.x) / 2 - r.left}; R.cx = null; }
-    else if (e.pointerType !== 'mouse' || e.button === 0) cross(e);
+    if (P.size === 1) {
+      gesture = {mode:'pending',x:e.clientX,y:e.clientY,a:R.a,b:R.b};
+      cross(e);
+    } else {
+      // A multi-touch sequence is never a tap, even when the fingers hardly move
+      // or one finger leaves earlier. A third finger cancels the pinch geometry.
+      tapAt = 0; R.cx = null;
+      if (P.size === 2 && gesture.mode !== 'multi' && gesture.mode !== 'cancel') {
+        const [p,q] = [...P.values()], r = box.getBoundingClientRect();
+        pinch = {d:Math.hypot(p.x-q.x,p.y-q.y)||1,a:R.a,b:R.b,m:(p.x+q.x)/2-r.left};
+        gesture.mode = 'multi';
+      } else { pinch = null; gesture.mode = 'cancel'; }
+      redraw();
+    }
   });
   box.addEventListener('pointermove', e => {
     if (!panes.length) return;
     const prev = P.get(e.pointerId);
-    if (prev) { moved += Math.abs(e.clientX - prev.x) + Math.abs(e.clientY - prev.y); P.set(e.pointerId, {x: e.clientX, y: e.clientY}); }
-    if (P.size >= 2 && pinch) {
-      const [p, q] = [...P.values()], r = box.getBoundingClientRect(), dist = Math.hypot(p.x - q.x, p.y - q.y) || 1, mid = (p.x + q.x) / 2 - r.left;
-      const span = (pinch.b - pinch.a) * pinch.d / dist, tc = pinch.a + (pinch.m - 2) / plotW() * (pinch.b - pinch.a);
-      const f = (mid - 2) / plotW(); setRange(tc - f * span, tc - f * span + span); return;
+    if (!prev) { if (!P.size && e.pointerType === 'mouse') cross(e); return; }
+    P.set(e.pointerId,{x:e.clientX,y:e.clientY});
+    if (P.size === 2 && pinch) {
+      const [p,q] = [...P.values()], r = box.getBoundingClientRect(), dist = Math.hypot(p.x-q.x,p.y-q.y)||1, mid=(p.x+q.x)/2-r.left;
+      const span=(pinch.b-pinch.a)*pinch.d/dist, tc=pinch.a+(pinch.m-2)/plotW()*(pinch.b-pinch.a), f=(mid-2)/plotW();
+      setRange(tc-f*span,tc-f*span+span); return;
     }
-    if (e.pointerType === 'mouse') {
-      if (e.buttons & 1 && prev) { const dx = e.clientX - prev.x; const s = -dx / plotW() * (R.b - R.a); setRange(R.a + s, R.b + s); }
-      else cross(e);
-    } else if (prev) cross(e);
+    if (P.size !== 1 || !gesture || gesture.mode === 'multi' || gesture.mode === 'cancel') return;
+    const dx=e.clientX-gesture.x, dy=e.clientY-gesture.y;
+    if (gesture.mode === 'pending' && Math.abs(dx)+Math.abs(dy)>=8) {
+      gesture.mode = e.pointerType !== 'mouse' && Math.abs(dy)>Math.abs(dx) ? 'scroll' : 'pan';
+      tapAt=0;
+    }
+    if (gesture.mode === 'pan') {
+      const shift=-dx/plotW()*(gesture.b-gesture.a);
+      R.cx=null; setRange(gesture.a+shift,gesture.b+shift);
+    } else if (gesture.mode === 'pending') cross(e);
   });
   const up = e => {
-    const had = P.delete(e.pointerId); if (P.size < 2) pinch = null;
-    if (!had || P.size) return;
-    if (moved < 8 && panes.length) {
-      const L = local(e), o = L.cv._o;
-      if (L.y < 22 && o._leg) { const hit = o._leg.find(z => L.x >= z.a && L.x <= z.b); if (hit) { const key = (o.id.startsWith('p') && o.id !== 'prem' ? 'p:' : (o.id === 'prem' ? 'p:' : 's:')) + hit.n; CHS.hide[key] = !CHS.hide[key]; build(); return; } }
-      if (CHS.ruler && L.cv._inv) {
-        const tt = t0 + Math.floor((tAt(L.x) - t0) / L.cv._o.step) * L.cv._o.step, pt = {t: tt, p: L.cv._inv(L.y)};
-        if (!R.ruler || R.ruler.id !== L.cv._id || R.ruler.b) R.ruler = {id: L.cv._id, a: pt, b: null}; else R.ruler.b = pt;
-        redraw(); return;
-      }
-      const now = Date.now(); if (now - tapAt < 320) { fitDay(); tapAt = 0; } else tapAt = now;
+    if (!P.delete(e.pointerId)) return;
+    if (P.size < 2) pinch=null;
+    if (P.size) return;
+    const was=gesture; gesture=null;
+    if (!was || was.mode !== 'pending' || Math.abs(e.clientX-was.x)+Math.abs(e.clientY-was.y)>=8 || !panes.length) { tapAt=0; return; }
+    const L = local(e), o = L.cv._o;
+    if (L.y < 22 && o._leg) { const hit = o._leg.find(z => L.x >= z.a && L.x <= z.b); if (hit) { const key = (o.id.startsWith('p') && o.id !== 'prem' ? 'p:' : (o.id === 'prem' ? 'p:' : 's:')) + hit.n; CHS.hide[key] = !CHS.hide[key]; tapAt=0; build(); return; } }
+    if (CHS.ruler && L.cv._inv) {
+      const tt = t0 + Math.floor((tAt(L.x) - t0) / L.cv._o.step) * L.cv._o.step, pt = {t: tt, p: L.cv._inv(L.y)};
+      if (!R.ruler || R.ruler.id !== L.cv._id || R.ruler.b) R.ruler = {id: L.cv._id, a: pt, b: null}; else R.ruler.b = pt;
+      tapAt=0; redraw(); return;
     }
+    const now = Date.now(); if (tapAt && now - tapAt < 320) { fitDay(); tapAt = 0; } else tapAt = now;
   };
-  box.addEventListener('pointerup', up); box.addEventListener('pointercancel', e => { P.delete(e.pointerId); pinch = null; });
+  const cancel = e => {
+    if (!P.delete(e.pointerId)) return;
+    pinch=null; tapAt=0; R.cx=null;
+    if (gesture) gesture.mode='cancel';
+    if (!P.size) gesture=null;
+    redraw();
+  };
+  box.addEventListener('pointerup', up);
+  box.addEventListener('pointercancel', cancel);
+  box.addEventListener('lostpointercapture', cancel);
   box.addEventListener('pointerleave', e => { if (e.pointerType === 'mouse') { R.cx = null; redraw(); } });
   box.addEventListener('wheel', e => { e.preventDefault(); if(!panes.length)return; const L = local(e), t = tAt(L.x), k = e.deltaY > 0 ? 1.18 : 0.85, f = (L.x - 2) / plotW(); const span = (R.b - R.a) * k; setRange(t - f * span, t - f * span + span); }, {passive: false});
   ov._rs && window.removeEventListener('resize', ov._rs); ov._rs = () => resize(); window.addEventListener('resize', ov._rs);
   drawCtl(); build(); drawCtxBox();
-  ov.append(h('div', {class: 'note', style: 'margin:0 10px 24px'}, 'IN = এন্ট্রি (নীল), OUT = এক্সিট (সবুজ/লাল)। প্রিমিয়ামে নীল রেখা = এন্ট্রি, লাল = প্রথম SL, সবুজ = টার্গেট; হালকা লাল/সবুজ জোন = ঝুঁকি/লাভের এলাকা। ইন্ডিকেটর শুধু এই Case-এর শর্তে ব্যবহার হওয়াগুলো দেখায়।'));
+  ov.append(h('div', {class: 'note', style: 'margin:0 10px 24px'}, 'Entry = recorded entry (blue); Exit = recorded exit (green/red). MTM is a mark, not an exit. Price-level labels identify the entry level, initial SL, targets and Trail SL; displaced badges connect to their exact recorded anchors. Indicators are those used by this case.'));
 }
 function rvolTxt(d) { try { const v = d.vol.map(x => x.v), n = v.length; if (n < 6) return '–'; const avg = v.slice(0, n - 1).reduce((a, b) => a + b, 0) / (n - 1); return (v[n - 1] / avg).toFixed(2) + '×'; } catch (e) { return '–'; } }
 function drawCtx(cv, d) {
@@ -2753,37 +3345,121 @@ function drawEq() {
   drawLine('eq', LAST.equity, '#2ee27d');
   drawLine('ddc', (LAST.an || {}).dd, '#ff6161', 'rgba(255,97,97,.18)');
 }
-function dlCsv() {
-  const T = LAST.trades; if (!T.length) return;
-  const cols = Array.from(new Set(T.flatMap(t => Object.keys(t))));
-  const csv = [cols.join(',')].concat(T.map(t => cols.map(c => '"' + csvVal(c, t[c]).replace(/"/g, '""') + '"').join(','))).join('\n');
-  const a = h('a', {href: URL.createObjectURL(new Blob([csv], {type: 'text/csv'})), download: 'trades.csv'}); document.body.append(a); a.click(); a.remove();
+function backtestCsvCell(value){
+  let text=csvVal('',value);
+  // Quoting alone does not prevent spreadsheet formula interpretation. Protect
+  // leading formula/control text; actual negative numbers stay numeric.
+  if(typeof value==='string'&&(/^[\s\u0000-\u001f]*[=+\-@]/.test(text)||/^[\t\r\n]/.test(text)))text="'"+text;
+  return '"'+text.replace(/"/g,'""')+'"';
+}
+function dlCsv(result,date,status) {
+  const say=message=>{if(status)status.textContent=message;};
+  if(LAST!==result||!Array.isArray(result?.trades)){say('This result is no longer selected. Open the current completed result.');return;}
+  if(result.trades.some(trade=>!trade||typeof trade!=='object'||Array.isArray(trade))){say('Trade export unavailable: invalid result row.');return;}
+  const selected=result.trades.map((trade,index)=>({trade,index})).filter(({trade})=>!date||trade.date===date);
+  if(!selected.length){say('No trade rows are available in this export scope.');return;}
+  let url,link;
+  try{
+    const cols=Array.from(new Set(selected.flatMap(({trade})=>Object.keys(trade))));
+    let number='gb_trade_number';while(cols.includes(number))number+='_';
+    const csv=[backtestCsvCell(number)+','+cols.map(backtestCsvCell).join(','),
+      ...selected.map(({trade,index})=>[backtestCsvCell(index+1),...cols.map(c=>backtestCsvCell(trade[c]))].join(','))].join('\r\n');
+    const validHash=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
+    const id=validHash(result.report?.settings_sha256)&&validHash(result.report?.archive?.dataset_sha256)?
+      result.report.settings_sha256.slice(0,12)+'-'+result.report.archive.dataset_sha256.slice(0,12):'legacy-result';
+    const scope=date&&/^\d{4}-\d{2}-\d{2}$/.test(date)?date:'all-trades';
+    url=URL.createObjectURL(new Blob(['\uFEFF',csv],{type:'text/csv;charset=utf-8'}));
+    link=h('a',{href:url,download:'gb-backtest-'+id+'-'+scope+'.csv'});
+    document.body.append(link);link.click();
+    say('Download requested: '+selected.length+' '+(date?'selected-date':'all-result')+' trade rows. Original replay trade numbers retained.');
+  }catch(_){say('Trade CSV download failed. The completed result is unchanged.');}
+  finally{if(link)link.remove();if(url)setTimeout(()=>URL.revokeObjectURL(url),1000);}
 }
 
-/* Explicit comparison only; no parameter optimizer or automatic selection. */
+/* Explicit historical comparison only; no parameter optimizer or automatic selection. */
+function compareIndexScope(){
+  return {meta:META,info:META?.info,mode:META?.info?.mode,inst:META?.info?.inst};
+}
+function compareIndexScopeCurrent(s){
+  return !!s&&s.meta===META&&s.info===META?.info&&s.mode===META?.info?.mode&&s.inst===META?.info?.inst;
+}
 function renderBacktestComparison(){
-  const root=$('#t-res'); if(!root||$('#gbComparison'))return;
-  const box=h('details',{id:'gbComparison',class:'card'},h('summary',{},'Compare unchanged strategy across selected indices'));
-  const ds=(META?.info?.mode==='db'?META.datasets||[]:[]).filter(d=>d.contracts>0);
-  if(!ds.length){box.append(h('p',{class:'note'},'No mapped historical options datasets available for comparison.'));root.append(box);return;}
-  const controls=ds.map(d=>{const input=h('input',{type:'checkbox',value:d.inst});return [input,h('label',{},input,d.name)];});
-  const result=h('div',{class:'body'}),status=h('p',{class:'note'},'Select indices and explicitly run the same current draft. No settings are changed; no best strategy is selected.');
+  const root=$('#t-res'); if(!root)return;
+  const existing=$('#gbComparison');
+  if(existing&&compareIndexScopeCurrent(existing.gbComparisonScope))return;
+  if(existing)existing.remove();
+  const scope=compareIndexScope(),box=h('details',{id:'gbComparison',class:'card'},h('summary',{},'Compare unchanged strategy across selected indices'));
+  box.gbComparisonScope=scope;
+  const ds=(META?.info?.mode==='db'?META.datasets||[]:[]).filter(d=>d.contracts>0&&typeof d.inst==='string'&&d.inst&&typeof d.name==='string');
+  const seen=new Set(),controls=[];
+  for(const d of ds){
+    if(seen.has(d.inst))continue;
+    seen.add(d.inst);
+    const input=h('input',{type:'checkbox',value:d.inst});
+    controls.push([input,h('label',{},input,d.name),d.name]);
+  }
+  if(!controls.length){box.append(h('p',{class:'note'},'No mapped historical options datasets available for comparison.'));root.append(box);return;}
+  const result=h('div',{class:'body'}),status=h('p',{class:'note',role:'status','aria-live':'polite'},'Select indices and explicitly run the same current draft. No settings are changed; no best strategy is selected.');
   const button=h('button',{class:'btn',type:'button'},'Compare selected indices');
+  const setBusy=busy=>{button.disabled=busy;for(const [input] of controls)input.disabled=busy;};
+  let running=false;
   button.addEventListener('click',async()=>{
-    const insts=controls.filter(([input])=>input.checked).map(([input])=>input.value);
-    if(!insts.length){status.textContent='Select at least one index.';return;}
-    const settings=JSON.parse(JSON.stringify(S));button.disabled=true;result.replaceChildren();status.textContent='Comparing frozen draft…';
-    try{const response=await runJob({kind:'multi',settings,insts,from:settings.general.from,to:settings.general.to},'Explicit comparison');
-      if(response){renderMulti(result,response);status.textContent='Historical comparison only; coverage and costs depend on the selected datasets.';}
-      else status.textContent='Comparison unavailable.';
-    }catch(e){status.textContent=e.message;}finally{button.disabled=false;}
+    if(running)return;
+    if(typeof GB_DRAFT_RECOVERY!=='undefined'&&GB_DRAFT_RECOVERY){status.textContent='Resolve browser draft recovery before comparing this temporary draft.';return;}
+    if(!compareIndexScopeCurrent(scope)){result.replaceChildren();status.textContent='Comparison unavailable: workspace changed. Reopen Results.';return;}
+    if($('#t-build input[data-gb-draft-number][aria-invalid="true"]')){status.textContent='Finish the invalid numeric input before comparing the draft.';return;}
+    const selected=controls.filter(([input])=>input.checked).map(([input,,name])=>({inst:input.value,name}));
+    if(!selected.length){status.textContent='Select at least one index.';return;}
+    const settings=JSON.parse(JSON.stringify(S)),insts=selected.map(d=>d.inst),from=settings?.general?.from,to=settings?.general?.to;
+    const validDate=v=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v+'T00:00:00Z'))&&new Date(v+'T00:00:00Z').toISOString().slice(0,10)===v;
+    if(!validDate(from)||!validDate(to)||from>to){
+      status.textContent='Choose a valid Backtest date range.';return;
+    }
+    running=true;setBusy(true);result.replaceChildren();status.textContent='Comparing frozen draft…';
+    try{
+      const response=await runJob({kind:'multi',settings,insts,from,to},'Explicit comparison');
+      if(!compareIndexScopeCurrent(scope)||$('#gbComparison')!==box){status.textContent='Comparison not applied: workspace changed.';return;}
+      if(!response){status.textContent='Comparison unavailable.';return;}
+      const count=renderMulti(result,response,{selected,from,to});
+      status.textContent=count===null?'Comparison receipt does not match the selected indices. No results shown.':
+        count+' of '+selected.length+' indices reported trade summaries. Historical comparison only; coverage, execution assumptions and costs are not independently verified.';
+    }catch(e){status.textContent='Comparison failed: '+(e?.message||'Unknown error');}
+    finally{running=false;setBusy(false);}
   });
   box.append(h('div',{class:'body'},controls.map(x=>x[1]),button),status,result);root.append(box);
 }
-function renderMulti(box, r) {
-  const rows = r.rows.map(x => x.note ? '<tr><td>' + x.name + '</td><td colspan="7" class="note">' + x.note + '</td></tr>'
-    : '<tr><td>' + x.name + '</td><td>' + x.n + '</td><td class="' + cls(x.net) + '">' + inr(x.net) + '</td><td>' + x.pf.toFixed(2) + '</td><td>' + x.win.toFixed(0) + '%</td><td>' + inr(x.dd) + '</td><td>' + x.rec.toFixed(2) + '</td><td>' + x.pm.toFixed(0) + '%</td></tr>').join('');
-  box.innerHTML = '<div class="card"><div class="body"><div class="scroll"><table><tr><th>ইনডেক্স</th><th>ট্রেড</th><th>নেট</th><th>PF</th><th>Win</th><th>DD</th><th>Recov.</th><th>লাভের মাস</th></tr>' + rows + '</table></div></div></div>';
+function renderMulti(box,r,submitted) {
+  const selected=submitted.selected,expected=new Set(selected.map(d=>d.inst)),rows=new Map(),na='Unavailable',finite=v=>typeof v==='number'&&Number.isFinite(v);
+  if(!Array.isArray(r?.rows))return null;
+  for(const row of r.rows){
+    if(!row||!expected.has(row.inst)||rows.has(row.inst))return null;
+    rows.set(row.inst,row);
+  }
+  if(rows.size!==expected.size)return null;
+  const money=v=>finite(v)?(v<0?'−':'')+'₹'+Math.abs(v).toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2}):na;
+  const ratio=v=>finite(v)?v.toFixed(2):na,pct=v=>finite(v)&&v>=0&&v<=100?v.toFixed(1)+'%':na;
+  const table=h('table',{},h('thead',{},h('tr',{},['Index','Observed span','Trades','Net P&L','PF','Win rate','Drawdown','Recovery','Profitable months'].map(x=>h('th',{scope:'col'},x)))));
+  const body=h('tbody',{});let reported=0;
+  const td=(v,attrs)=>h('td',attrs||{},v);
+  for(const d of selected){
+    const x=rows.get(d.inst);
+    if(x.note||!Number.isInteger(x.n)||x.n<0||!finite(x.net)||(x.n===0&&x.net!==0)){
+      body.append(h('tr',{},h('th',{scope:'row'},d.name),td(typeof x.note==='string'&&x.note?x.note:'Trade summary unavailable',{colspan:8,class:'note'})));continue;
+    }
+    reported++;
+    const span=typeof x.span==='string'&&x.span.trim()?x.span:na,nonempty=x.n>0;
+    // Legacy multi-index receipts contain a capped PF, not the loss-basis state.
+    // A value of 99 may be a cap or a finite 99; a zero with no P&L can be undefined.
+    const pf=nonempty&&finite(x.pf)&&x.pf>=0&&x.pf<99&&!(x.pf===0&&x.net===0)?ratio(x.pf):na;
+    body.append(h('tr',{},h('th',{scope:'row'},d.name),td(span),td(x.n),td(money(x.net),{class:cls(x.net)}),td(pf),
+      td(nonempty?pct(x.win):na),td(finite(x.dd)&&x.dd<=0?money(x.dd):na),
+      td(nonempty&&finite(x.dd)&&x.dd<0?ratio(x.rec):na),td(nonempty?pct(x.pm):na)));
+  }
+  table.append(body);
+  box.replaceChildren(h('p',{class:'note'},'Submitted draft snapshot: requested '+submitted.from+' → '+submitted.to+
+    '. Subsequent Builder edits do not alter these results. Observed spans are reported dataset bounds, not proof of complete sessions.'),
+    h('div',{class:'scroll'},table),h('p',{class:'note'},'Unavailable ratios include no-trade cases, ambiguous or capped PF, and zero-drawdown recovery. No automatic ranking or selection.'));
+  return reported;
 }
 /* ---------- প্রিসেট ---------- */
 
@@ -2833,31 +3509,200 @@ function sendToSecureLibrary(name=''){
 }
 
 /* ---------- 📊 পোর্টফোলিও: একাধিক স্ট্র্যাটেজি একসাথে + কোরিলেশন ---------- */
-let PORT = {sel: {}, w: {}, res: null, sellOn: false};
-function renderPortfolio(root) {
-  const vitems = ((META.vault || {}).items || []);
-  const box = h('details', {class: 'card'}), b = h('div', {class: 'body'});
-  box.append(h('summary', {style: 'padding:11px 12px;font-weight:600;display:block'}, '📊 পোর্টফোলিও ব্যাকটেস্ট (একাধিক স্ট্র্যাটেজি একসাথে)'));
-  if (vitems.length < 1) b.append(h('div', {class: 'note'}, 'আগে কমপক্ষে ২টি স্ট্র্যাটেজি ভল্টে সেভ করুন।'));
-  vitems.forEach(it => {
-    const n = it.id;
-    const cb = h('input', {type: 'checkbox'}); cb.checked = !!PORT.sel[n]; cb.addEventListener('change', () => PORT.sel[n] = cb.checked);
-    const w = h('input', {type: 'number', value: PORT.w[n] || 1, min: 0.1, step: 0.5, style: 'width:62px'}); w.addEventListener('change', () => PORT.w[n] = parseFloat(w.value) || 1);
-    b.append(h('div', {style: 'flex:1 1 100%;display:flex;gap:8px;align-items:center'}, cb, h('span', {style: 'flex:1'}, it.name), h('span', {class: 'note', style: 'margin:0'}, 'ওজন ×'), w));
+let PORT={sel:Object.create(null),w:Object.create(null),from:'',to:'',open:false,res:null,snapshot:null,compare:null,pending:false,message:'',sellOn:false};
+const portfolioWeight=id=>Object.prototype.hasOwnProperty.call(PORT.w,id)?PORT.w[id]:1;
+const portfolioDay=d=>typeof d==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(d)&&
+  Number.isFinite(Date.parse(d+'T00:00:00Z'))&&new Date(d+'T00:00:00Z').toISOString().slice(0,10)===d;
+function portfolioDraft(items){
+  const selected=items.filter(x=>PORT.sel[x.id]).map(x=>({id:x.id,name:x.name,type:'buy',weight:portfolioWeight(x.id),updated:x.updated??null}));
+  if(selected.length<2)return {error:'Select at least two saved strategies.'};
+  if(selected.some(x=>typeof x.id!=='string'||!x.id.trim()||typeof x.name!=='string'||!x.name.trim()||!Number.isFinite(x.weight)||x.weight<.1)||
+     new Set(selected.map(x=>x.id)).size!==selected.length)return {error:'Enter valid weights of at least 0.1 for every selected strategy.'};
+  if((PORT.from&&!portfolioDay(PORT.from))||(PORT.to&&!portfolioDay(PORT.to))||(PORT.from&&PORT.to&&PORT.from>PORT.to))
+    return {error:'Select a valid date range.'};
+  const identity=selected.map(x=>[x.id,x.name,x.weight,x.updated]).sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0);
+  return {selected,from:PORT.from,to:PORT.to,fingerprint:JSON.stringify([identity,PORT.from,PORT.to])};
+}
+function portfolioResultMatches(r,snapshot){
+  const n=snapshot.selected.length,days=r?.days,C=r?.combined;
+  if(!Array.isArray(days)||days.length<5||days.some((d,i)=>!portfolioDay(d)||(i>0&&d<=days[i-1])||
+     (snapshot.from&&d<snapshot.from)||(snapshot.to&&d>snapshot.to)))return false;
+  if(!Array.isArray(r.names)||r.names.length!==n||!Array.isArray(r.rows)||r.rows.length!==n||
+     !r.rows.every((row,i)=>row&&r.names[i]===snapshot.selected[i].name&&row.name===snapshot.selected[i].name&&
+       row.w===snapshot.selected[i].weight&&Number.isSafeInteger(row.n)&&row.n>=0&&Number.isFinite(row.net)&&Number.isFinite(row.dd)&&row.dd<=0))return false;
+  const line=x=>Array.isArray(x)&&x.length===days.length&&x.every(Number.isFinite);
+  if(!line(r.equity)||!Array.isArray(r.series)||r.series.length!==n||!r.series.every(line)||
+     !Array.isArray(r.corr)||r.corr.length!==n||!r.corr.every(row=>Array.isArray(row)&&row.length===n))return false;
+  const count=r.rows.reduce((a,x)=>a+x.n,0),net=r.rows.reduce((a,x)=>a+x.net,0);
+  if(!C||!Number.isSafeInteger(C.n)||C.n!==count||!Number.isFinite(C.net)||!Number.isFinite(net)||
+     Math.abs(C.net-net)>.0051||!Number.isFinite(C.dd)||C.dd>0)return false;
+  // Engine returns rounded cumulative series: compare at its actual paise
+  // precision, never substitute a different equity series for the receipt.
+  if(r.rows.some((row,i)=>Math.abs(r.series[i].at(-1)-row.net)>.0051)||
+     Math.abs(r.equity.at(-1)-C.net)>.0051)return false;
+  return r.equity.every((value,j)=>Math.abs(value-r.series.reduce((sum,series)=>sum+series[j],0))<=.0051*(n+1));
+}
+function portfolioVariation(series){
+  // The existing response rounds cumulative equity to paise and may encode
+  // undefined correlation as zero. Withhold when no variation is observable
+  // at that precision rather than treating a placeholder as diversification.
+  if(!Array.isArray(series)||series.length<2)return false;
+  let prev=0,first=null,changed=false;
+  for(const v of series){
+    const cents=Math.round(v*100);if(!Number.isSafeInteger(cents))return false;
+    const delta=cents-prev;if(!Number.isSafeInteger(delta))return false;
+    if(first===null)first=delta;else if(delta!==first)changed=true;
+    prev=cents;
+  }
+  return changed;
+}
+function portfolioWorkspaceKey(meta){
+  const i=meta?.info||{};return JSON.stringify([i.inst??null,i.name??null,i.base??null,i.spot_from??null,i.spot_to??null]);
+}
+// Saved-strategy comparison is read-only: it uses existing Library summaries,
+// not a fresh backtest, and cannot attest to exact data, cost or revision parity.
+function savedComparisonDraft(items){
+  const selected=items.filter(x=>PORT.sel[x.id]);
+  if(selected.length<2)return {error:'Select at least two saved strategies to compare.'};
+  if(selected.some(x=>typeof x.id!=='string'||!x.id.trim()||typeof x.name!=='string'||!x.name.trim())||
+     new Set(selected.map(x=>x.id)).size!==selected.length)return {error:'Selected strategy identities unavailable.'};
+  const safeNumber=v=>Number.isFinite(v)?v:null;
+  const rows=selected.map(x=>{
+    const summary=x.summary&&typeof x.summary==='object'&&!Array.isArray(x.summary)?{
+      n:Number.isSafeInteger(x.summary.n)&&x.summary.n>=0?x.summary.n:null,
+      net:safeNumber(x.summary.net),pf:safeNumber(x.summary.pf),win:safeNumber(x.summary.win),dd:safeNumber(x.summary.dd),
+      from:typeof x.summary.from==='string'?x.summary.from:null,to:typeof x.summary.to==='string'?x.summary.to:null
+    }:null;
+    return {id:x.id,name:x.name,folder:typeof x.folder==='string'?x.folder:null,updated:typeof x.updated==='string'?x.updated:null,
+      summary:summary&&Object.values(summary).some(v=>v!==null)?summary:null};
   });
-  const fa = h('input', {type: 'date'}), fb = h('input', {type: 'date'});
-  b.append(F('শুরু (ঐচ্ছিক)', fa), F('শেষ (ঐচ্ছিক)', fb), h('button', {class: 'btn p', on: {click: async () => {
-    const items = vitems.filter(it => PORT.sel[it.id]).map(it => ({id: it.id, name: it.name, type: 'buy', weight: PORT.w[it.id] || 1}));
-    if (items.length < 2) { alert('কমপক্ষে ২টি বাছুন'); return; }
-    const r = await runJob({kind: 'portfolio', settings: {items, from: fa.value, to: fb.value}}, 'পোর্টফোলিও'); if (r) { PORT.res = r; renderPresets(); }
-  }}}, '▶ পোর্টফোলিও চালান'));
-  box.append(b); root.append(box);
-  const R = PORT.res; if (!R) return;
-  const C = R.combined;
-  root.append(h('h3', {}, 'যৌথ ফল'));
-  root.append(h('div', {class: 'kpis'}, kpiBox('যৌথ নেট', inr(C.net), cls(C.net)), kpiBox('যৌথ Max DD', inr(C.dd), 'neg'), kpiBox('Sharpe', f2(C.sharpe)), kpiBox('Calmar', f2(C.calmar)),
-    kpiBox('DD সাশ্রয় (একা-একা যোগফলের তুলনায়)', C.dd_benefit_pct.toFixed(0) + '%'), kpiBox('ট্রেড / PF', C.n + ' / ' + f2(C.pf))));
-  root.append(tbl(['স্ট্র্যাটেজি', 'ওজন', 'ট্রেড', 'নেট ₹', 'Max DD', 'Sharpe', 'Calmar'], R.rows.map(x => [x.name, x.w, x.n, pn(x.net), inr(x.dd), f2(x.sharpe), f2(x.calmar)])));
+  const fingerprint=JSON.stringify(rows.slice().sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0));
+  return {rows,fingerprint};
+}
+function comparisonAvailable(snap){
+  const items=META?.vault?.items;
+  return META===snap.scope&&Array.isArray(items)&&snap.rows.every(r=>items.some(x=>x.id===r.id));
+}
+function comparisonPeriod(summary){
+  return portfolioDay(summary?.from)&&portfolioDay(summary?.to)&&summary.from<=summary.to?summary.from+' → '+summary.to:null;
+}
+function comparisonMoney(v){
+  return Number.isFinite(v)?(v<0?'−':'')+'₹'+Math.abs(v).toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2}):'Unavailable';
+}
+function renderSavedStrategyComparison(root,snap){
+  const rows=snap.rows,status=h('div',{class:'note',role:'status'}),periods=rows.map(r=>comparisonPeriod(r.summary));
+  const available=rows.filter(r=>r.summary).length,knownPeriods=periods.filter(Boolean);
+  const coverage=knownPeriods.length!==rows.length?'At least one reported range unavailable.':
+    new Set(knownPeriods).size>1?'Different reported backtest periods; totals are not normalized or directly comparable.':
+    'Same reported dates; exact dataset, costs and saved revision parity are not verified.';
+  const section=h('section',{id:'gbSavedStrategyComparison',class:'card gb-saved-compare','aria-label':'Saved strategy summaries'},
+    h('div',{class:'body'},h('h3',{},'Saved strategy summaries'),status,
+      h('div',{class:'note'},available+' of '+rows.length+' saved summaries available. No strategy was re-run. Values are shown as saved; missing fields are unavailable. '+coverage)));
+  const metrics=[
+    ['Strategy ID',r=>r.id],['Folder',r=>r.folder||'Unavailable'],['Library updated',r=>r.updated||'Unavailable'],
+    ['Reported backtest range',r=>comparisonPeriod(r.summary)||'Range unavailable'],
+    ['Trades',r=>r.summary?.n??'Unavailable'],['Net P&L',r=>comparisonMoney(r.summary?.net)],
+    ['Stored drawdown',r=>comparisonMoney(r.summary?.dd)],
+    ['Win rate',r=>r.summary?.n>0&&Number.isFinite(r.summary.win)&&r.summary.win>=0&&r.summary.win<=100?r.summary.win.toFixed(1)+'%':'Unavailable'],
+    ['Profit factor',r=>r.summary?.n>0&&Number.isFinite(r.summary.pf)&&r.summary.pf>=0&&r.summary.pf<99&&
+      !(r.summary.win===0&&r.summary.net===0)?r.summary.pf.toFixed(2):'Unavailable']
+  ];
+  section.append(h('div',{class:'scroll'},h('table',{'aria-label':'Saved comparison metrics'},
+    h('thead',{},h('tr',{},h('th',{scope:'col'},'Metric'),rows.map(r=>h('th',{scope:'col'},r.name)))),
+    h('tbody',{},metrics.map(([label,value])=>h('tr',{},h('th',{scope:'row'},label),rows.map(r=>h('td',{},String(value(r))))))))));
+  section.append(h('div',{class:'note'},'Legacy saved summaries do not distinguish capped/unbounded profit factor or prove the complete result, chart, execution or data coverage. No winner or trading recommendation is inferred.'));
+  root.append(section);return {section,status};
+}
+function refreshSavedStrategyComparison(view,snap){
+  if(!view||!snap)return;
+  if(!comparisonAvailable(snap)){
+    view.section.hidden=true;PORT.compare=null;return;
+  }
+  const current=savedComparisonDraft(META.vault.items);
+  view.status.textContent=!current.error&&current.fingerprint===snap.fingerprint?
+    'Comparison matches current selected saved summaries.':'Previous comparison · selection or recorded Library summary changed. Compare again to refresh.';
+}
+function renderPortfolio(root){
+  const scope=META,vault=scope.vault,vitems=Array.isArray(vault?.items)?vault.items:[];
+  const box=h('details',{class:'card',open:PORT.open}),b=h('div',{class:'body'}),status=h('div',{class:'note',role:'status'});
+  let context=null,compareView=null;
+  const refresh=()=>{
+    status.textContent=PORT.message;
+    refreshSavedStrategyComparison(compareView,PORT.compare);
+    if(!context||!PORT.snapshot)return;
+    const current=portfolioDraft(Array.isArray(META?.vault?.items)?META.vault.items:[]),snap=PORT.snapshot;
+    const matches=META===snap.scope&&META.info===snap.info&&portfolioWorkspaceKey(META)===snap.workspaceKey&&!current.error&&current.fingerprint===snap.fingerprint;
+    context.replaceChildren(
+      h('b',{},matches?'Completed portfolio result matches current selection.':'Previous portfolio result · current workspace, date range, weights or Library selection changed.'),
+      h('div',{},'Submitted workspace: '+snap.instrument+' · '+(snap.from||'Strategy start dates')+' → '+(snap.to||'Strategy end dates')),
+      h('div',{},'Submitted strategies: '+snap.selected.map(x=>x.name+' × '+x.weight).join(' · ')),
+      h('div',{},'Observed trade dates: '+PORT.res.days[0]+' → '+PORT.res.days.at(-1)+' · '+PORT.res.days.length+' distinct dates (not complete session coverage).'),
+      h('div',{class:'note'},'Result names, weights and observed dates checked. Exact saved revision identity is not independently verified by this legacy result endpoint.'));
+  };
+  box.addEventListener('toggle',()=>{PORT.open=box.open;});
+  box.append(h('summary',{style:'padding:11px 12px;font-weight:600;display:block'},'Portfolio Backtest & comparison'));
+  if(vitems.length<2)b.append(h('div',{class:'note'},'Save at least two strategies to run a portfolio backtest.'));
+  for(const it of vitems){
+    const id=it.id,cb=h('input',{type:'checkbox','aria-label':'Select '+it.name+' for portfolio'});
+    cb.checked=!!PORT.sel[id];cb.addEventListener('change',()=>{PORT.sel[id]=cb.checked;refresh();});
+    const weight=portfolioWeight(id),w=h('input',{type:'number',value:weight??'',min:.1,step:.5,style:'width:82px','aria-label':'Portfolio weight '+it.name});
+    const weightSync=()=>{
+      const value=w.valueAsNumber;
+      PORT.w[id]=w.value.trim()&&Number.isFinite(value)&&value>=.1&&!w.validity?.badInput?value:null;
+      w.setAttribute('aria-invalid',String(PORT.w[id]===null));refresh();
+    };
+    if(weight===null)w.setAttribute('aria-invalid','true');
+    w.addEventListener('input',weightSync);w.addEventListener('change',weightSync);
+    b.append(h('div',{class:'gb-portfolio-strategy-choice'},cb,h('span',{},it.name),h('span',{class:'note'},'Weight ×'),w));
+  }
+  const fa=h('input',{type:'date',value:PORT.from,'aria-label':'Portfolio from date'}),fb=h('input',{type:'date',value:PORT.to,'aria-label':'Portfolio to date'});
+  const dateSync=()=>{PORT.from=fa.value;PORT.to=fb.value;refresh();};
+  for(const field of [fa,fb]){field.addEventListener('input',dateSync);field.addEventListener('change',dateSync);}
+  const run=h('button',{class:'btn p',type:'button','aria-label':'Run portfolio backtest',disabled:PORT.pending,on:{click:async()=>{
+    if(PORT.pending)return;
+    if(META!==scope||META.vault!==vault){PORT.message='Library or workspace changed. Reopen Portfolio Backtest before running.';refresh();return;}
+    if(fa.validity?.badInput||fb.validity?.badInput){PORT.message='Finish the invalid date input before running.';refresh();return;}
+    dateSync();const draft=portfolioDraft(vitems);
+    if(draft.error){PORT.message=draft.error;refresh();return;}
+    const snapshot={...draft,scope,info:scope.info,workspaceKey:portfolioWorkspaceKey(scope),instrument:scope.info?.name||scope.info?.inst||'Loaded workspace'};
+    const payload={kind:'portfolio',settings:{items:draft.selected.map(({id,name,type,weight})=>({id,name,type,weight})),from:draft.from,to:draft.to}};
+    PORT.pending=true;run.disabled=true;PORT.message='Running submitted portfolio…';refresh();
+    try{
+      const r=await runJob(payload,'Portfolio backtest');
+      if(r&&portfolioResultMatches(r,snapshot)){PORT.res=r;PORT.snapshot=snapshot;PORT.message='Portfolio result completed.';}
+      else PORT.message=r?'Portfolio response not matched to submitted selection; previous result retained.':'Portfolio run unavailable or failed; previous result retained.';
+    }catch(_){PORT.message='Portfolio run failed; previous result retained.';}
+    finally{PORT.pending=false;run.disabled=false;if(CUR_TAB==='pre')renderPresets();else refresh();}
+  }}},'Run portfolio');
+  const compare=h('button',{class:'btn s',type:'button','aria-label':'Compare saved strategies',on:{click:()=>{
+    if(META!==scope||META.vault!==vault){PORT.message='Library changed. Reopen the selection before comparing.';refresh();return;}
+    const draft=savedComparisonDraft(vitems);
+    if(draft.error){PORT.message=draft.error;refresh();return;}
+    PORT.compare={...draft,scope};PORT.message='Saved-summary comparison ready. No backtest was re-run.';
+    if(CUR_TAB==='pre')renderPresets();else refresh();
+  }}},'Compare saved strategies');
+  b.append(F('From (optional)',fa),F('To (optional)',fb),compare,run,status);box.append(b);root.append(box);
+  if(PORT.compare){
+    if(comparisonAvailable(PORT.compare))compareView=renderSavedStrategyComparison(root,PORT.compare);
+    else{PORT.compare=null;root.append(h('div',{class:'note'},'Earlier comparison is no longer available in this Library scope. Select strategies again.'));}
+  }
+  const R=PORT.res;
+  if(!R){refresh();return;}
+  if(!PORT.snapshot){root.append(h('div',{class:'warn'},'Previous portfolio result lacks submitted context. Run again.'));refresh();return;}
+  const C=R.combined,metric=v=>Number.isFinite(v)?f2(v):'Unavailable';
+  context=h('section',{id:'gbPortfolioResultContext',class:'gb-portfolio-result-context','aria-label':'Submitted portfolio scope'});root.append(context);refresh();
+  root.append(h('h3',{},'Combined portfolio result'));
+  root.append(h('div',{class:'kpis'},kpiBox('Combined net',inr(C.net),cls(C.net)),kpiBox('Daily P&L Max DD',inr(C.dd),'neg'),
+    kpiBox('Sharpe',portfolioVariation(R.equity)?metric(C.sharpe):'Unavailable'),
+    kpiBox('Calmar',C.dd<0?metric(C.calmar):'Unavailable'),
+    kpiBox('DD saving vs standalone',C.sum_dd<0&&Number.isFinite(C.dd_benefit_pct)?C.dd_benefit_pct.toFixed(0)+'%':'Unavailable'),
+    kpiBox('Trades / PF',C.n+' / '+(Number.isFinite(C.pf)&&C.pf>=0&&C.pf<99&&C.n>0&&!(C.win===0&&C.net===0)?f2(C.pf):'Unavailable'))));
+  root.append(h('div',{class:'note'},'Unavailable ratios lack an observable or distinguishable basis in this legacy response. PF display caps are not treated as measured ratios.'));
+  const heads=['Strategy','Weight','Trades','Net P&L','Daily P&L DD','Sharpe','Calmar'];
+  root.append(h('div',{class:'scroll'},h('table',{},h('thead',{},h('tr',{},heads.map(x=>h('th',{},x)))),
+    h('tbody',{},R.rows.map((r,i)=>h('tr',{},h('td',{},r.name),h('td',{},r.w),h('td',{},r.n),
+      h('td',{class:cls(r.net)},inr(r.net)),h('td',{},inr(r.dd)),
+      h('td',{},portfolioVariation(R.series[i])?metric(r.sharpe):'Unavailable'),h('td',{},r.dd<0?metric(r.calmar):'Unavailable')))))));
   root.append(h('h3', {}, 'যৌথ ইকুইটি বনাম প্রতিটি স্ট্র্যাটেজি'));
   const cv = h('canvas', {style: 'width:100%;height:210px;background:#10151d;border-radius:10px'}); root.append(cv);
   setTimeout(() => {
@@ -2870,15 +3715,43 @@ function renderPortfolio(root) {
     R.series.forEach((a, k) => { g.strokeStyle = cols[k % 6]; g.globalAlpha = .75; g.lineWidth = 1.2; g.beginPath(); a.forEach((v, i) => i ? g.lineTo(X(i), Y(v)) : g.moveTo(X(i), Y(v))); g.stroke(); });
     g.globalAlpha = 1; g.strokeStyle = '#26c281'; g.lineWidth = 2.4; g.beginPath(); R.equity.forEach((v, i) => i ? g.lineTo(X(i), Y(v)) : g.moveTo(X(i), Y(v))); g.stroke();
   }, 0);
-  root.append(h('div', {class: 'note', html: 'মোটা সবুজ = যৌথ; বাকিগুলো একেকটি স্ট্র্যাটেজি। ' + R.names.map((nm, k) => '<span style="color:' + ['#f1c40f', '#c678dd', '#56b6c2', '#e5894f', '#98c379', '#e06c9f'][k % 6] + '">■</span> ' + nm.replace(/</g, '&lt;')).join('  ')}));
-  root.append(h('h3', {}, '🔗 কোরিলেশন ম্যাট্রিক্স (দৈনিক P&L)'));
-  root.append(h('div', {class: 'scroll', html: '<table><tr><th></th>' + R.names.map((_, i) => '<th>S' + (i + 1) + '</th>').join('') + '</tr>' + R.corr.map((row, i) => '<tr><th style="text-align:left">S' + (i + 1) + ' ' + R.names[i].slice(0, 16).replace(/</g, '&lt;') + '</th>' + row.map((v, j) => '<td style="text-align:center;background:' + (i === j ? 'rgba(125,136,155,.25)' : v >= 0 ? 'rgba(255,93,93,' + (Math.abs(v) * .7).toFixed(2) + ')' : 'rgba(38,194,129,' + (Math.abs(v) * .7).toFixed(2) + ')') + '">' + v.toFixed(2) + '</td>').join('') + '</tr>').join('') + '</table>'}));
-  root.append(h('div', {class: 'note'}, 'সবুজ/শূন্যের কাছাকাছি = কম কোরিলেশন (ভালো, একে অপরের ড্রডাউন ঢাকে); লাল = একসাথে হারে। ' + R.note));
+  const cols=['#f1c40f','#c678dd','#56b6c2','#e5894f','#98c379','#e06c9f'];
+  root.append(h('div',{class:'note'},'Green = combined. ',R.names.map((name,i)=>h('span',{style:'color:'+cols[i%cols.length]},'■ '+name+' '))));
+  root.append(h('h3',{},'Daily P&L correlation matrix'));
+  const variation=R.series.map(portfolioVariation);
+  root.append(h('div',{class:'scroll'},h('table',{'aria-label':'Daily P&L correlation matrix'},
+    h('thead',{},h('tr',{},h('th',{},'Strategy'),R.names.map((_,i)=>h('th',{},'S'+(i+1))))),
+    h('tbody',{},R.corr.map((row,i)=>h('tr',{},h('th',{},'S'+(i+1)+' '+R.names[i]),row.map((v,j)=>{
+      if(!variation[i]||!variation[j]||!Number.isFinite(v)||Math.abs(v)>1||R.corr[j][i]!==v)return h('td',{},'Unavailable');
+      const bg=i===j?'rgba(125,136,155,.25)':v>=0?'rgba(255,93,93,'+(Math.abs(v)*.7).toFixed(2)+')':'rgba(38,194,129,'+(Math.abs(v)*.7).toFixed(2)+')';
+      return h('td',{style:'text-align:center;background:'+bg},v.toFixed(2));
+    })))))));
+  root.append(h('div',{class:'note'},'Pearson correlation of modeled daily P&L. Unavailable if variation cannot be observed at returned price precision; zero is not substituted. Correlation is not a guarantee of risk reduction. '+(typeof R.note==='string'?R.note:'')));
+
 }
 function kpiBox(l, v, c) { return h('div', {class: 'kpi ' + (c === 'neg' ? 'bad' : c === 'pos' ? 'good' : '')}, h('small', {}, l), h('b', {class: c || ''}, v)); }
+// Only the presentation preference is retained locally, not strategy or results.
+let libraryLayout='grid';
+try { if(localStorage.getItem('gb_library_layout')==='list')libraryLayout='list'; } catch (_) {}
+// Selection is scoped to visible active Library cards, never hidden search
+// results or trash. The existing single-strategy move endpoint is reused.
+const librarySelection={scope:null,folder:null,mode:false,ids:new Set(),destination:'',busy:false,refreshRequired:false,message:''};
+function libraryListReceipt(r){
+  return !!r&&!r.error&&Array.isArray(r.folders)&&r.folders.every(f=>typeof f==='string')&&Array.isArray(r.items)&&
+    r.items.every(x=>x&&typeof x.id==='string'&&typeof x.name==='string'&&typeof x.folder==='string')&&
+    new Set(r.items.map(x=>x.id)).size===r.items.length&&Number.isSafeInteger(r.trash)&&r.trash>=0;
+}
+function lockLibraryMoveControls(root){if(librarySelection.busy)for(const control of root.querySelectorAll('button,input,select,textarea'))control.disabled=true;}
 function renderPresets() {
-  const root = $('#t-pre'); root.innerHTML = '';
+  const root = $('#t-pre'), previousFolderScroll=root.querySelector('.gb-library-folders')?.scrollLeft||0; root.innerHTML = '';
   const V = META.vault || {folders: [], items: [], trash: 0, dir: ''};
+  if(librarySelection.scope!==META){
+    librarySelection.scope=META;librarySelection.folder=VLT.folder;librarySelection.mode=false;librarySelection.ids.clear();
+    librarySelection.destination='';librarySelection.refreshRequired=false;librarySelection.message='';
+  }else if(librarySelection.folder!==VLT.folder){
+    librarySelection.folder=VLT.folder;librarySelection.ids.clear();librarySelection.destination='';
+  }
+  if(VLT.folder==='__trash'){librarySelection.mode=false;librarySelection.ids.clear();}
   const act = V.items.find(x => x.id === VLT.active);
   if (VLT.active && !act) setActive(null);
   /* --- Smart Save --- */
@@ -2894,46 +3767,328 @@ function renderPresets() {
   /* --- পোর্টফোলিও --- */
   renderPortfolio(root);
   /* --- ফোল্ডার চিপ বার --- */
-  const chips = h('div', {style: 'display:flex;gap:6px;overflow-x:auto;padding:4px 2px 8px;-webkit-overflow-scrolling:touch'});
+  const chips = h('div', {class:'gb-library-folders','aria-label':'Strategy folders'});
   const chip = (label, key, extra) => h('button', {class: 'btn s' + (VLT.folder === key ? ' p' : ''), style: 'white-space:nowrap;flex:0 0 auto;padding:5px 11px', on: {click: async () => { VLT.folder = key; if (key === '__trash') { const r = await api('/api/vault/trash_list', {}); VLT.trashItems = r.items || []; } renderPresets(); }}}, label);
   chips.append(chip('সব (' + V.items.length + ')', 'all'));
   V.folders.forEach(f => chips.append(chip(f + ' (' + V.items.filter(x => x.folder === f).length + ')', f)));
   chips.append(h('button', {class: 'btn s', style: 'white-space:nowrap;flex:0 0 auto;padding:5px 11px', on: {click: async () => { const n = prompt('নতুন ফোল্ডারের নাম'); if (!n) return; const r = await api('/api/vault/folder_create', {name: n}); if (r.error) { alert(r.error); return; } META.vault = r; renderPresets(); }}}, '＋ ফোল্ডার'));
   chips.append(chip('🗑 ট্র্যাশ (' + V.trash + ')', '__trash'));
-  root.append(chips);
+  root.append(chips); chips.scrollLeft=previousFolderScroll;
   if (VLT.folder !== 'all' && VLT.folder !== '__trash' && VLT.folder !== 'সাধারণ') {
     root.append(h('div', {style: 'display:flex;gap:6px;margin-bottom:6px'},
       h('button', {class: 'btn s', on: {click: async () => { const n = prompt('ফোল্ডারের নতুন নাম', VLT.folder); if (!n || n === VLT.folder) return; const r = await api('/api/vault/folder_rename', {old: VLT.folder, new: n}); if (r.error) { alert(r.error); return; } VLT.folder = n; META.vault = r; renderPresets(); }}}, '✎ নাম বদলান'),
       h('button', {class: 'btn d s', on: {click: async () => { if (!confirm('"' + VLT.folder + '" ফোল্ডার মুছবেন? ভেতরের স্ট্র্যাটেজি মুছবে না — "সাধারণ"-এ সরে যাবে।')) return; const r = await api('/api/vault/folder_delete', {name: VLT.folder}); if (r.error) { alert(r.error); return; } VLT.folder = 'all'; META.vault = r; renderPresets(); }}}, '✕ ফোল্ডার মুছুন')));
   }
   /* --- সার্চ + সর্ট --- */
-  const q = h('input', {type: 'text', placeholder: '🔍 খুঁজুন…', value: VLT.q}); const so = h('select', {}, h('option', {value: 'upd'}, 'সাম্প্রতিক আপডেট'), h('option', {value: 'net'}, 'সর্বোচ্চ নেট'), h('option', {value: 'pf'}, 'সর্বোচ্চ PF')); so.value = VLT.sort;
-  q.addEventListener('input', () => { VLT.q = q.value; drawList(); }); so.addEventListener('change', () => { VLT.sort = so.value; drawList(); });
-  root.append(h('div', {style: 'display:flex;gap:8px;margin-bottom:8px'}, q, so));
-  const box = h('div'); root.append(box);
+  const q=h('input',{type:'search',placeholder:'Search strategies',value:VLT.q,'aria-label':'Search strategies'});
+  const so=h('select',{'aria-label':'Sort strategies'},h('option',{value:'upd'},'Recently updated'),h('option',{value:'net'},'Highest net P&L'),h('option',{value:'pf'},'Highest PF'));so.value=VLT.sort;
+  q.addEventListener('input',()=>{VLT.q=q.value;drawList();});so.addEventListener('change',()=>{VLT.sort=so.value;drawList();});
+  const grid=h('button',{class:'btn s',type:'button','aria-label':'Grid view',on:{click:()=>setLayout('grid')}},'Grid');
+  const list=h('button',{class:'btn s',type:'button','aria-label':'List view',on:{click:()=>setLayout('list')}},'List');
+  const mode=h('div',{class:'gb-library-view-mode',role:'group','aria-label':'Strategy layout'},list,grid);
+  const selectMode=h('button',{class:'btn s',type:'button','aria-label':'Select strategies','aria-pressed':String(librarySelection.mode),disabled:VLT.folder==='__trash',on:{click:()=>{
+    if(librarySelection.busy||VLT.folder==='__trash')return;
+    librarySelection.mode=!librarySelection.mode;librarySelection.ids.clear();librarySelection.destination='';drawList();
+  }}},'Select');
+  root.append(h('div',{class:'gb-library-toolbar'},q,so,mode,selectMode));
+  let visibleItems=[];
+  const selectionStatus=h('div',{id:'gbLibrarySelectionStatus',class:'note',role:'status'});
+  const selectionActions=h('div',{class:'gb-library-selection-actions'});
+  const previewHost=h('div',{class:'gb-library-preview-host'});
+  root.append(selectionActions,selectionStatus,previewHost);
+  const box=h('div',{class:'gb-library-cards'});root.append(box);
+  function updateSelectionActions(){
+    selectMode.textContent=librarySelection.mode?'Exit selection':'Select';selectMode.setAttribute('aria-pressed',String(librarySelection.mode));
+    const ids=new Set(visibleItems.map(x=>x.id));let hidden=0;
+    for(const id of [...librarySelection.ids])if(!ids.has(id)){librarySelection.ids.delete(id);hidden++;}
+    selectionActions.replaceChildren();
+    selectionStatus.textContent=(librarySelection.mode?librarySelection.ids.size+' selected (visible active strategies only). ':'')+
+      (hidden?hidden+' hidden or unavailable selection(s) cleared. ':'')+librarySelection.message;
+    const refresh=h('button',{class:'btn s',type:'button','aria-label':'Refresh Library after move',disabled:librarySelection.busy,on:{click:refreshMoveLibrary}},'Refresh Library');
+    if(librarySelection.refreshRequired)selectionActions.append(refresh);
+    if(!librarySelection.mode||VLT.folder==='__trash'){lockLibraryMoveControls(root);return;}
+    if(!V.folders.includes(librarySelection.destination))librarySelection.destination='';
+    const dest=h('select',{'aria-label':'Move destination folder',on:{change:e=>{
+      librarySelection.destination=V.folders.includes(e.target.value)?e.target.value:'';
+      updateSelectionActions();
+    }}},h('option',{value:''},'Choose destination folder'),V.folders.map(f=>h('option',{value:f},f)));
+    dest.value=librarySelection.destination;
+    const chooseAll=h('button',{class:'btn s',type:'button','aria-label':'Select all visible strategies',on:{click:()=>{
+      if(librarySelection.busy)return;
+      librarySelection.ids=new Set(visibleItems.map(x=>x.id));drawList();
+    }}},'Select all visible');
+    const clear=h('button',{class:'btn s',type:'button','aria-label':'Clear strategy selection',on:{click:()=>{
+      if(librarySelection.busy)return;librarySelection.ids.clear();drawList();
+    }}},'Clear');
+    const move=h('button',{class:'btn p',type:'button','aria-label':'Move selected strategies',
+      disabled:librarySelection.busy||librarySelection.refreshRequired||!librarySelection.ids.size||!dest.value,on:{click:moveSelected}},'Move selected');
+    selectionActions.append(chooseAll,clear,dest,move);
+    lockLibraryMoveControls(root);
+  }
+  async function refreshMoveLibrary(){
+    if(librarySelection.busy)return;
+    const scope=META,listRef=META.vault;librarySelection.busy=true;librarySelection.message='Refreshing Library…';updateSelectionActions();
+    try{
+      const r=await api('/api/vault/list',{});
+      if(META!==scope||META.vault!==listRef||!libraryListReceipt(r))throw new Error('Readback not confirmed');
+      META.vault=r;librarySelection.refreshRequired=false;librarySelection.message='Library refreshed. Review the visible selection before moving again.';
+    }catch(_){if(META===scope){librarySelection.refreshRequired=true;librarySelection.message='Library refresh not confirmed. Move remains blocked.';}}
+    finally{librarySelection.busy=false;if(CUR_TAB==='pre')renderPresets();}
+  }
+  async function moveSelected(){
+    if(librarySelection.busy||librarySelection.refreshRequired||!librarySelection.mode||VLT.folder==='__trash')return;
+    const scope=META,destination=librarySelection.destination;
+    if(META.vault!==V||!libraryListReceipt(V)||!V.folders.includes(destination)){librarySelection.message='Choose a current destination folder.';updateSelectionActions();return;}
+    const selected=visibleItems.filter(x=>librarySelection.ids.has(x.id)).map(x=>({id:x.id,name:x.name,folder:x.folder}));
+    if(!selected.length){librarySelection.message='Select visible strategies first.';updateSelectionActions();return;}
+    const already=selected.filter(x=>x.folder===destination).length,targets=selected.filter(x=>x.folder!==destination);
+    if(!targets.length){librarySelection.message='All '+already+' selected strategies are already in '+destination+'. No move requested.';updateSelectionActions();return;}
+    const preview=targets.slice(0,20).map(x=>x.name).join(', ')+(targets.length>20?' and '+(targets.length-20)+' more visible selections':'');
+    if(!confirm('Move '+targets.length+' selected strategies ('+preview+') to folder '+destination+'? '+already+' already there. No deletion or settings change.'))return;
+    librarySelection.busy=true;librarySelection.message='Moving selected strategies…';updateSelectionActions();
+    let listRef=V,confirmed=0,attempted=0,unconfirmed='',stopped=false;
+    try{
+      for(const item of targets){
+        if(META!==scope||META.vault!==listRef||!listRef.folders.includes(destination)){stopped=true;break;}
+        const current=listRef.items.filter(x=>x.id===item.id);
+        if(current.length!==1||current[0].name!==item.name||current[0].folder!==item.folder){stopped=true;break;}
+        attempted++;
+        try{
+          const r=await api('/api/vault/move',{id:item.id,folder:destination});
+          const moved=libraryListReceipt(r)?r.items.filter(x=>x.id===item.id):[];
+          if(META!==scope||META.vault!==listRef||moved.length!==1||moved[0].name!==item.name||moved[0].folder!==destination)
+            throw new Error('Move receipt unavailable');
+          META.vault=r;listRef=r;confirmed++;librarySelection.ids.delete(item.id);
+          librarySelection.message=confirmed+' confirmed moved to '+destination+'. Processing selected strategies…';
+          selectionStatus.textContent=librarySelection.message;
+        }catch(_){unconfirmed=item.name;stopped=true;break;}
+      }
+    }catch(_){stopped=true;}finally{
+      librarySelection.busy=false;
+      if(META===scope){
+        librarySelection.refreshRequired=stopped;
+        librarySelection.message=confirmed+' confirmed moved to '+destination+'. '+already+' already there. '+
+          (unconfirmed?'Move of '+unconfirmed+' unconfirmed. ':'')+(stopped?(targets.length-attempted)+' not attempted. Refresh Library before another move.':'Move complete.');
+      }
+      if(CUR_TAB==='pre')renderPresets();
+    }
+  }
+  // Build a standalone local print snapshot from the selected saved receipt.
+  // Browser print owns the destination; we cannot claim a PDF was saved.
+  function printSavedStrategy(identity,rows,json){
+    const popup=window.open('about:blank','_blank');
+    if(!popup)return false;
+    try{
+      popup.opener=null;
+      const doc=popup.document;
+      const el=(tag,text)=>{const n=doc.createElement(tag);if(text!=null)n.textContent=String(text);return n;};
+      doc.documentElement.setAttribute('lang','en');
+      const style=el('style',`@page{size:A4;margin:15mm}
+        html{font-family:system-ui,Arial,sans-serif;color:#17251a;background:#fff;font-size:11pt}
+        body{margin:0 auto;max-width:190mm;padding:12px}
+        h1,h2{color:#13643a;break-after:avoid;overflow-wrap:anywhere}
+        h1{font-size:22pt;margin-bottom:5px} h2{font-size:15pt;margin-top:18px}
+        p{line-height:1.4;overflow-wrap:anywhere}
+        table{border-collapse:collapse;width:100%;table-layout:fixed} th,td{padding:6px;border-bottom:1px solid #d3ddd5;text-align:left;vertical-align:top;overflow-wrap:anywhere}
+        th{width:34%;color:#13643a} tr{break-inside:avoid}
+        pre{font:9pt/1.4 ui-monospace,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;break-inside:auto;color:#17251a}
+        @media print{body{padding:0;max-width:none}}`);
+      doc.head.replaceChildren(style);
+      doc.title='Green Bull · Saved strategy '+identity.id;
+      const table=el('table'),tbody=el('tbody');
+      for(const [key,value] of rows){
+        const tr=el('tr'),th=el('th',key);th.setAttribute('scope','row');
+        tr.append(th,el('td',value));tbody.append(tr);
+      }
+      table.append(tbody);
+      doc.body.replaceChildren(el('p','GREEN BULL · SAVED STRATEGY CONFIGURATION'),
+        el('h1',identity.name),el('h2','Saved record and reported summary'),table,
+        el('p','Private configuration snapshot. Reported summary is not an independently verified complete backtest result or a revision-hash attestation.'),
+        el('h2','Full saved strategy settings'),el('pre',json));
+      // No network fetches, HTML interpolation, or live controls.
+      popup.focus?.();popup.print();
+      return true;
+    }catch(e){try{popup.close();}catch(_){}throw e;}
+  }
+  async function copyEditSavedStrategy(item,button){
+    const say=message=>{librarySelection.message=message;selectionStatus.textContent=message;};
+    if(librarySelection.busy||librarySelection.mode||button.disabled||META.vault!==V||
+      VLT.folder==='__trash'||!visibleItems.includes(item))return;
+    if(typeof GB_DRAFT_RECOVERY!=='undefined'&&GB_DRAFT_RECOVERY){say('Resolve browser draft recovery before opening another editable draft.');return;}
+    const scope=META,priorDraft=S,priorJson=JSON.stringify(S),priorActive=VLT.active;
+    const origin={id:item.id,name:item.name,folder:item.folder,updated:item.updated};
+    if(typeof origin.updated!=='string'||!origin.updated){say('Saved record identity unavailable. Refresh Library first.');return;}
+    if(!confirm('Copy and edit '+origin.name+' as a new draft? This replaces the current working draft; the saved original is unchanged.'))return;
+    let raw,activeRaw;
+    try{raw=localStorage.getItem('ab_S2');activeRaw=localStorage.getItem('gb_active_id');}
+    catch(_){say('Browser draft storage unavailable; current draft unchanged.');return;}
+    button.disabled=true;
+    try{
+      const receipt=await api('/api/vault/get',{id:origin.id});
+      if(META!==scope||META.vault!==V||CUR_TAB!=='pre'||S!==priorDraft||JSON.stringify(S)!==priorJson||
+        VLT.active!==priorActive||!root.contains(button)||!visibleItems.includes(item)||librarySelection.busy||librarySelection.mode){
+        say('Copy not opened: the draft or Library changed.');return;
+      }
+      if(!receipt||receipt.error||receipt.deleted||receipt.id!==origin.id||receipt.name!==origin.name||
+        receipt.folder!==origin.folder||receipt.updated!==origin.updated||!receipt.settings||
+        typeof receipt.settings!=='object'||Array.isArray(receipt.settings)||
+        !receipt.settings.general||typeof receipt.settings.general!=='object'||Array.isArray(receipt.settings.general)||
+        !receipt.settings.ind||typeof receipt.settings.ind!=='object'||Array.isArray(receipt.settings.ind)||!Array.isArray(receipt.settings.cases)){
+        say('Copy not opened: saved strategy receipt does not match. Refresh Library.');return;
+      }
+      const copied=fixSettings(JSON.parse(JSON.stringify(receipt.settings)));
+      if(typeof gbDraftCompatible==='function'&&!gbDraftCompatible(copied,META.defaults)){
+        say('Copy not opened: saved strategy settings cannot be restored.');return;
+      }
+      const candidate=JSON.stringify(copied);
+      if(localStorage.getItem('ab_S2')!==raw||localStorage.getItem('gb_active_id')!==activeRaw){
+        say('Copy not opened: browser draft changed in another window.');return;
+      }
+      // Detach the previous saved identity before writing a different working
+      // draft; never let a copy update the source strategy via stale active ID.
+      localStorage.removeItem('gb_active_id');
+      if(localStorage.getItem('gb_active_id')!==null)throw Error('Active pointer not cleared');
+      VLT.active=null;VLT.copyOrigin=null;VLT.copyDraft=null;
+      localStorage.setItem('ab_S2',candidate);
+      if(localStorage.getItem('ab_S2')!==candidate)throw Error('Draft write not confirmed');
+      S=copied;VLT.copyOrigin=origin;VLT.copyDraft=copied;VLT.folder=origin.folder;
+      renderBuild();showTab('build');
+      $('#status').textContent='Editing a new draft from '+origin.name+'. Saved original unchanged.';
+    }catch(_){say('Copy not confirmed. Current saved strategy is unchanged; check browser draft storage before retrying.');}
+    finally{button.disabled=false;}
+  }
+  async function showSavedStrategy(item){
+    if(librarySelection.busy||META.vault!==V||VLT.folder==='__trash'||!visibleItems.includes(item))return;
+    const scope=META,identity={id:item.id,name:item.name,folder:item.folder,updated:item.updated};
+    const panel=h('section',{class:'card gb-library-preview','aria-label':'Saved strategy details'});
+    const status=h('div',{class:'note',role:'status','aria-live':'polite'},'Reading saved strategy…');
+    const content=h('div',{class:'gb-library-preview-content'});
+    const close=h('button',{class:'btn s',type:'button','aria-label':'Close saved strategy details',on:{click:()=>{
+      if(previewHost.contains(panel))previewHost.replaceChildren();
+    }}},'Close');
+    panel.append(h('div',{class:'gb-library-preview-header'},h('h3',{},'Saved strategy: '+identity.name),close),status,content);
+    previewHost.replaceChildren(panel);
+    panel.scrollIntoView?.({block:'nearest'});
+    const sameIdentity=r=>r&&r.id===identity.id&&r.name===identity.name&&r.folder===identity.folder&&
+      typeof identity.updated==='string'&&identity.updated&&r.updated===identity.updated&&!r.deleted;
+    const current=()=>META===scope&&META.vault===V&&CUR_TAB==='pre'&&root.contains(panel)&&
+      previewHost.contains(panel)&&!librarySelection.mode&&VLT.folder!=='__trash'&&visibleItems.some(x=>sameIdentity(x));
+    const fail=message=>{content.replaceChildren();status.textContent=message;};
+    try{
+      const receipt=await api('/api/vault/get',{id:identity.id});
+      if(!current()){fail('Saved strategy is no longer current. Reopen it from the Library.');return;}
+      const settings=receipt?.settings;
+      if(!sameIdentity(receipt)||receipt.error||!settings||typeof settings!=='object'||Array.isArray(settings)||
+        !settings.general||Array.isArray(settings.general)||typeof settings.general!=='object'||
+        !settings.ind||Array.isArray(settings.ind)||typeof settings.ind!=='object'||!Array.isArray(settings.cases)){
+        fail('Saved strategy receipt does not match the selected record or settings are unavailable. Refresh Library and reopen it.');return;
+      }
+      // Preserve the returned saved settings exactly, without normalizing from
+      // current Builder defaults or using the unsaved draft. Legacy receipts
+      // provide an updated timestamp, not an immutable revision hash.
+      const json=JSON.stringify(settings,null,2),sm=receipt.summary;
+      const metric=(v,fmt=String)=>typeof v==='number'&&Number.isFinite(v)?fmt(v):'Unavailable';
+      const money=v=>v.toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2})+' INR';
+      const summary=sm&&typeof sm==='object'?[
+        ['Period',typeof sm.from==='string'&&typeof sm.to==='string'?sm.from+' → '+sm.to:'Unavailable'],
+        ['Trades',metric(sm.n)],['Net P&L',metric(sm.net,money)],['Drawdown',metric(sm.dd,money)],
+        ['Win rate',sm.n>0?metric(sm.win,v=>v+'%'):'Unavailable'],
+        ['Profit factor',sm.n>0&&sm.pf>=0&&sm.pf<99&&!(sm.net===0&&sm.pf===0)?metric(sm.pf):'Unavailable']
+      ]:[['Backtest summary','Unavailable']];
+      const download=h('button',{type:'button',class:'btn p','aria-label':'Download saved strategy settings JSON',on:{click:()=>{
+        if(!current()){fail('Saved strategy is no longer current. Reopen it from the Library.');return;}
+        const safe=v=>String(v).replace(/[^A-Za-z0-9_-]+/g,'_').slice(0,80);
+        let url,link;
+        try{
+          url=URL.createObjectURL(new Blob([json],{type:'application/json'}));
+          link=h('a',{href:url,download:'gb-strategy-'+safe(identity.name)+'-'+safe(identity.id)+'.json'});
+          document.body.append(link);link.click();
+          status.textContent='Download requested. No strategy or Builder settings changed.';
+        }catch(_){status.textContent='Download failed. Saved settings are unchanged and can still be reviewed.';}
+        finally{if(link)link.remove();if(url)setTimeout(()=>URL.revokeObjectURL(url),1000);}
+      }}},'Download settings JSON');
+      const rows=[['Strategy ID',identity.id],['Folder',identity.folder],['Last updated',identity.updated],['Note',typeof receipt.note==='string'&&receipt.note?receipt.note:'—'],...summary];
+      const print=h('button',{type:'button',class:'btn s','aria-label':'Print or save saved strategy as PDF',on:{click:()=>{
+        if(!current()){fail('Saved strategy is no longer current. Reopen it from the Library.');return;}
+        try{
+          status.textContent=printSavedStrategy(identity,rows,json)?
+            'Print dialog requested. Choose Save as PDF if available; no PDF has been confirmed saved.':
+            'Print window was blocked. Allow pop-ups for this app or use Download settings JSON.';
+        }catch(_){status.textContent='Unable to open print dialog. Download settings JSON is still available.';}
+      }}},'Print / Save as PDF');
+      content.append(h('dl',{class:'gb-library-preview-summary'},
+        ...rows.flatMap(([k,v])=>[h('dt',{},k),h('dd',{},v)])),
+        h('p',{class:'note'},'Saved summary only; not a complete backtest report or revision-hash verification.'),
+        h('div',{class:'gb-library-print-actions'},download,print),h('details',{},h('summary',{},'Full saved strategy settings'),h('pre',{class:'gb-library-preview-json'},json)),
+        h('p',{class:'note'},'JSON contains the returned strategy configuration for manual import, not a complete backtest result or trade chart archive. Keep this private configuration file secure.'));
+      status.textContent='Read-only saved settings. Builder draft and Library record are unchanged.';
+    }catch(_){fail('Saved strategy unavailable. Refresh Library and reopen it.');}
+  }
+  function setLayout(value){
+    libraryLayout=value;
+    try{localStorage.setItem('gb_library_layout',value);}catch(_){}
+    applyLayout();
+  }
+  function applyLayout(){
+    box.className='gb-library-cards'+(libraryLayout==='grid'?' gb-library-grid':'');
+    for(const [button,value] of [[grid,'grid'],[list,'list']]){
+      const active=libraryLayout===value;button.setAttribute('aria-pressed',String(active));button.className='btn s'+(active?' p':'');
+    }
+  }
+  applyLayout();
   function drawList() {
+    previewHost.replaceChildren();
     box.innerHTML = '';
     const trash = VLT.folder === '__trash';
     let items = trash ? VLT.trashItems : V.items.filter(x => VLT.folder === 'all' || x.folder === VLT.folder);
     const qq = VLT.q.trim().toLowerCase(); if (qq) items = items.filter(x => (x.name + ' ' + (x.note || '')).toLowerCase().includes(qq));
-    const key = {upd: x => x.updated || '', net: x => (x.summary && x.summary.net) || -1e12, pf: x => (x.summary && x.summary.pf) || -1e12}[VLT.sort];
-    items = items.slice().sort((a, b) => (b.pinned - a.pinned) || (key(a) < key(b) ? 1 : key(a) > key(b) ? -1 : 0));
-    if (!items.length) box.append(h('div', {class: 'note'}, trash ? 'ট্র্যাশ ফাঁকা।' : 'এই ফোল্ডারে কিছু নেই।'));
+    const key=x=>{
+      if(VLT.sort==='net'||VLT.sort==='pf'){
+        const metric=x.summary?.[VLT.sort];return Number.isFinite(metric)?metric:null;
+      }
+      return typeof x.updated==='string'&&x.updated?x.updated:null;
+    };
+    items=items.slice().sort((a,b)=>{
+      const pinned=Number(!!b.pinned)-Number(!!a.pinned);if(pinned)return pinned;
+      const av=key(a),bv=key(b);if(av===null||bv===null)return av===bv?0:av===null?1:-1;
+      return av<bv?1:av>bv?-1:0;
+    });
+    visibleItems=trash?[]:items;updateSelectionActions();
+    if(!items.length)box.append(h('div',{class:'note'},qq?'No matching strategies':trash?'Trash is empty':'No strategies in this folder'));
     items.forEach(it => {
       const sm = it.summary;
-      const card = h('div', {class: 'card', style: 'margin-bottom:8px;' + (it.id === VLT.active ? 'border-color:#26c281' : '')});
+      const card=h('div',{class:'card gb-library-card'+(librarySelection.mode&&librarySelection.ids.has(it.id)?' gb-library-selected':''),style:it.id===VLT.active?'border-color:var(--neon,#26c281)':''});
       const b = h('div', {class: 'body'});
+      const selectedInput=!trash&&librarySelection.mode?h('input',{type:'checkbox','aria-label':'Select strategy '+it.name,checked:librarySelection.ids.has(it.id)}):null;
+      selectedInput?.addEventListener('change',()=>{
+        if(librarySelection.busy||!librarySelection.mode)return;
+        if(selectedInput.checked)librarySelection.ids.add(it.id);else librarySelection.ids.delete(it.id);
+        card.className='card gb-library-card'+(selectedInput.checked?' gb-library-selected':'');updateSelectionActions();
+      });
       b.append(h('div', {style: 'flex:1 1 100%;display:flex;gap:8px;align-items:center'},
-        trash ? h('span', {}, '🗑') : h('button', {class: 'btn s', style: 'padding:2px 8px;color:' + (it.pinned ? '#f5c542' : '#7d889b'), on: {click: async () => { const r = await api('/api/vault/pin', {id: it.id, on: !it.pinned}); META.vault = r; renderPresets(); }}}, it.pinned ? '★' : '☆'),
+        trash ? h('span', {}, '🗑') : librarySelection.mode?selectedInput:h('button', {class: 'btn s', style: 'padding:2px 8px;color:' + (it.pinned ? '#f5c542' : '#7d889b'), on: {click: async () => { const r = await api('/api/vault/pin', {id: it.id, on: !it.pinned}); META.vault = r; renderPresets(); }}}, it.pinned ? '★' : '☆'),
         h('b', {style: 'flex:1'}, it.name), h('span', {class: 'pill'}, it.folder)));
-      b.append(h('div', {class: 'note', style: 'flex:1 1 100%;margin:0'}, sm ? 'ট্রেড ' + sm.n + ' | নেট ' + inr(sm.net) + ' | PF ' + sm.pf + ' | Win ' + sm.win + '% | DD ' + inr(sm.dd) : 'ব্যাকটেস্ট সারাংশ নেই (সেভের আগে Run দিন)', it.note ? ' — ' + it.note : ''));
+      const metric=(value,format=String)=>Number.isFinite(value)?format(value):'Unavailable';
+      b.append(h('div',{class:'note',style:'flex:1 1 100%;margin:0'},sm?
+        'Trades '+metric(sm.n)+' | Net '+metric(sm.net,inr)+' | PF '+metric(sm.pf)+' | Win '+metric(sm.win,v=>v+'%')+' | DD '+metric(sm.dd,inr):
+        'Backtest summary unavailable',it.note?' — '+it.note:''));
       const row = h('div', {style: 'flex:1 1 100%;display:flex;gap:6px;flex-wrap:wrap'});
       if (trash) {
         row.append(h('button', {class: 'btn s', on: {click: async () => { const r = await api('/api/vault/restore', {id: it.id}); META.vault = r; const t = await api('/api/vault/trash_list', {}); VLT.trashItems = t.items || []; renderPresets(); }}}, '↩ ফিরিয়ে আনুন'),
           h('button', {class: 'btn d s', on: {click: async () => { if (!confirm('"' + it.name + '" স্থায়ীভাবে মুছবেন? আর ফেরানো যাবে না।')) return; await api('/api/vault/purge', {id: it.id}); const r = await api('/api/vault/list', {}); META.vault = r; const t = await api('/api/vault/trash_list', {}); VLT.trashItems = t.items || []; renderPresets(); }}}, '✕ স্থায়ী মুছুন'));
-      } else {
-        row.append(h('button', {class: 'btn p s', on: {click: async () => { const r = await api('/api/vault/get', {id: it.id}); if (r.error) { alert(r.error); return; } S = fixSettings(r.settings); persist(); setActive(it.id); renderBuild(); showTab('build'); $('#status').textContent = '✓ লোড: ' + it.name; }}}, 'লোড'),
-          h('button', {class: 'btn s', on: {click: async () => { const f = prompt('কোন ফোল্ডারে সরাবেন?\n' + V.folders.join(' | '), it.folder); if (!f || f === it.folder) return; const r = await api('/api/vault/move', {id: it.id, folder: f}); if (r.error) { alert(r.error); return; } META.vault = r; renderPresets(); }}}, '📁 সরান'),
+      } else if(!librarySelection.mode) {
+        const copyEdit=h('button',{class:'btn p s',type:'button','aria-label':'Copy and edit strategy '+it.name,on:{click:()=>copyEditSavedStrategy(it,copyEdit)}},'Copy & Edit');
+        row.append(copyEdit,h('button',{class:'btn s',type:'button','aria-label':'Show strategy '+it.name,on:{click:()=>showSavedStrategy(it)}},'Show Strategy'),
+          h('button', {class: 'btn p s', on: {click: async () => { const r = await api('/api/vault/get', {id: it.id}); if (r.error) { alert(r.error); return; } S = fixSettings(r.settings); persist(); setActive(it.id); renderBuild(); showTab('build'); $('#status').textContent = '✓ লোড: ' + it.name; }}}, 'লোড'),
+          h('button',{class:'btn s',type:'button','aria-label':'Move strategy '+it.name,disabled:librarySelection.busy||librarySelection.refreshRequired,on:{click:()=>{
+            // Use exactly the same confirmed move and readback flow as a bulk
+            // selection; the old free-text prompt bypassed receipt verification.
+            if(librarySelection.busy||librarySelection.refreshRequired||librarySelection.mode||
+              librarySelection.scope!==META||META.vault!==V||VLT.folder==='__trash'||!visibleItems.includes(it))return;
+            librarySelection.mode=true;librarySelection.ids=new Set([it.id]);librarySelection.destination='';
+            librarySelection.message='Choose the destination folder for '+it.name+'.';
+            drawList();
+          }}},'Move'),
           h('button', {class: 'btn s', on: {click: async () => { const r = await api('/api/vault/duplicate', {id: it.id}); META.vault = r; renderPresets(); }}}, '⎘ কপি'),
           h('button', {class: 'btn d s', on: {click: async () => { if (!confirm('"' + it.name + '" ট্র্যাশে পাঠাবেন? (পরে ফিরিয়ে আনা যাবে)')) return; const r = await api('/api/vault/delete', {id: it.id}); if (it.id === VLT.active) setActive(null); META.vault = r; renderPresets(); }}}, '🗑 মুছুন'));
       }
@@ -2951,6 +4106,7 @@ function renderPresets() {
     h('button', {class: 'btn s', on: {click: () => { ta.value = JSON.stringify(S, null, 1); }}}, 'Export (বর্তমান সেটিং)'),
     h('button', {class: 'btn s', on: {click: () => { try { S = fixSettings(JSON.parse(ta.value)); persist(); renderBuild(); showTab('build'); } catch (e) { alert('JSON ঠিক নেই: ' + e.message); } }}}, 'Import'),
     h('button', {class: 'btn d s', on: {click: () => { if (confirm('সব সেটিং ডিফল্টে ফেরাবেন?')) { S = fixSettings(META.defaults); persist(); setActive(null); renderBuild(); showTab('build'); } }}}, 'ডিফল্টে ফেরান'))));
+  lockLibraryMoveControls(root);
 }
 
 
@@ -5113,11 +6269,20 @@ window.addEventListener('hashchange',()=>{
   if(CUR_TAB!==target||raw!==target)showTab(raw);
 });
 $('#run').addEventListener('click',async()=>{
+  if(GB_DRAFT_RECOVERY){const status=$('#status');if(status)status.textContent=GB_DRAFT_RECOVERY_BLOCKED;return;}
+  const invalid=$('#t-build input[data-gb-draft-number][aria-invalid="true"]');
+  if(invalid){
+    const status=$('#status');if(status)status.textContent=GB_DRAFT_RUN_INVALID;
+    if(!$('#t-build')?.hidden){invalid.focus();invalid.reportValidity();}
+    return;
+  }
   const draft=JSON.parse(JSON.stringify(S)),meta=META,gen=GB_TAB_GENERATION;
+  const copyOrigin=typeof VLT!=='undefined'&&VLT.copyOrigin&&VLT.copyDraft===S?JSON.parse(JSON.stringify(VLT.copyOrigin)):null;
   const result=await runJob({kind:'run',settings:draft},'ব্যাকটেস্ট');
   if(!result)return;
   if(meta!==META){const status=$('#status');if(status)status.textContent='Backtest result not applied: dataset changed';return;}
   LASTRUN=JSON.stringify(draft);
+  if(typeof LASTCOPYORIGIN!=='undefined')LASTCOPYORIGIN=copyOrigin;
   if(gen===GB_TAB_GENERATION){
     renderResults(result);showTab('res');
   }else{
@@ -6200,14 +7365,89 @@ function perfReport() {
     runs.push({at: Date.now(), marks: GB_PERF.marks, over: GB_PERF.over}); sessionStorage.setItem(k, JSON.stringify(runs.slice(-20)));
   } catch (e) {}
 }
+// A damaged local draft must not blank the whole terminal or be silently
+// overwritten by an unrelated default draft. Preserve its exact original text.
+function gbDraftCompatible(value,template){
+  if(template==null)return true;
+  if(Array.isArray(template))return Array.isArray(value)&&(!template.length||value.every(v=>gbDraftCompatible(v,template[0])));
+  if(typeof template==='object'){
+    if(!value||typeof value!=='object'||Array.isArray(value))return false;
+    return Object.keys(value).every(k=>!['__proto__','prototype','constructor'].includes(k)&&
+      (!Object.prototype.hasOwnProperty.call(template,k)||gbDraftCompatible(value[k],template[k])));
+  }
+  return typeof value===typeof template&&(typeof value!=='number'||Number.isFinite(value));
+}
+function gbReadBrowserDraft(){
+  const fallback=()=>fixSettings(META.defaults);
+  let raw;
+  try{raw=localStorage.getItem('ab_S2');}
+  catch(_){GB_DRAFT_RECOVERY={raw:null};return fallback();}
+  if(raw===null)return fallback();
+  try{
+    const saved=JSON.parse(raw);
+    if(!gbDraftCompatible(saved,META.defaults)||
+      (saved.cases!==undefined&&(!Array.isArray(saved.cases)||saved.cases.some(c=>!gbDraftCompatible(c,META.case)||
+        ['entry','exit'].some(k=>c[k]!==undefined&&(!Array.isArray(c[k])||c[k].some(v=>!gbDraftCompatible(v,META.slot))))))))throw Error('Invalid saved draft shape');
+    return fixSettings(saved);
+  }catch(_){GB_DRAFT_RECOVERY={raw};return fallback();}
+}
+function gbShowDraftRecovery(message=''){
+  const root=$('#gbDraftRecovery');if(!root)return;
+  root.replaceChildren();root.hidden=true;
+  const raw=GB_DRAFT_RECOVERY?.raw;
+  let backup=null;try{backup=localStorage.getItem('ab_S2_recovery');}catch(_){}
+  const download=(label,text)=>h('button',{type:'button',class:'btn s','aria-label':label,on:{click:()=>{
+    let url,link;
+    try{
+      url=URL.createObjectURL(new Blob([text],{type:'text/plain'}));
+      link=h('a',{href:url,download:'gb-browser-draft-recovery.txt'});
+      document.body.append(link);link.click();
+    }catch(_){gbShowDraftRecovery('Recovery download failed; the retained draft has not been removed.');}
+    finally{if(link)link.remove();if(url)setTimeout(()=>URL.revokeObjectURL(url),1000);}
+  }}},label);
+  if(GB_DRAFT_RECOVERY){
+    root.hidden=false;
+    root.append(h('strong',{},raw===null?'Browser storage unavailable':'Could not restore original browser draft'),
+      h('p',{},raw===null?'The temporary default draft is not being saved. Reopen when your browser storage is available.':
+        'The original saved text remains untouched. Temporary defaults and edits are not autosaved; resolve recovery before running this draft.'));
+    if(raw!==null){
+      root.append(download('Download original browser draft',raw),
+        h('button',{type:'button',class:'btn p','aria-label':'Start new local draft',on:{click:()=>{
+          try{
+            if(!GB_DRAFT_RECOVERY||GB_DRAFT_RECOVERY.raw!==raw||localStorage.getItem('ab_S2')!==raw)throw Error('Original changed');
+            const previous=localStorage.getItem('ab_S2_recovery');
+            if(previous!==null&&previous!==raw)throw Error('Earlier backup exists');
+            if(previous===null)localStorage.setItem('ab_S2_recovery',raw);
+            if(localStorage.getItem('ab_S2_recovery')!==raw)throw Error('Backup unconfirmed');
+            const candidate=JSON.stringify(S);
+            if(!gbDraftCompatible(S,META.defaults))throw Error('Invalid temporary draft');
+            // A new draft must never inherit a stale saved-strategy pointer.
+            localStorage.removeItem('gb_active_id');
+            if(localStorage.getItem('gb_active_id')!==null)throw Error('Old active strategy still retained');
+            VLT.active=null;
+            localStorage.setItem('ab_S2',candidate);
+            if(localStorage.getItem('ab_S2')!==candidate)throw Error('New draft unconfirmed');
+            GB_DRAFT_RECOVERY=null;setActive(null);gbShowDraftRecovery('New local draft saved. Original damaged draft retained as a separate backup.');
+          }catch(_){gbShowDraftRecovery('Could not preserve the original and confirm a new draft. No destructive overwrite is permitted without a verified backup.');}
+        }}},'Start new local draft (retain original backup)'));
+    }
+  }
+  if(backup!==null){
+    root.hidden=false;
+    root.append(h('p',{},'Previous damaged browser draft backup retained.'),
+      download('Download previous damaged draft backup',backup));
+  }
+  if(message){root.hidden=false;root.append(h('p',{role:'status'},message));}
+}
 (async function init() {
   buildShell(); perfMark('shell');
   try {
     META = await homeRequest('/api/meta',undefined,20000); perfMark('meta');
     const i = META.info; setBase(i.base || 5);
     setHeader(i);
-    let saved = null; try { saved = JSON.parse(localStorage.getItem('ab_S2')); } catch (e) {}
-    S = fixSettings(saved || META.defaults);
+    S=gbReadBrowserDraft();
+    if(GB_DRAFT_RECOVERY)VLT.active=null;
+    gbShowDraftRecovery();
     if (S.general.tf % (i.base || 5)) S.general.tf = i.base || 5;
     const profileReady=loadProf();
     // A slow profile read must not hold an explicitly selected local page

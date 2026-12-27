@@ -522,12 +522,15 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
                 path in {'/api/workspace/strategies','/api/workspace/holdings','/api/workspace/watchlist','/api/workspace/brokers',
                          '/api/workspace/routing','/api/workspace/brokers/connect',QUANT_BROKER_ENROLL,
                          '/api/workspace/trading/runs','/api/workspace/trading/templates','/api/workspace/trading/chart',
-                         '/api/workspace/trading/start','/api/workspace/trading/paper/preflight',
+                         '/api/workspace/trading/start','/api/workspace/trading/paper/preflight','/api/workspace/trading/live-preflight',
                          '/api/workspace/trading/paper/stop',
                          '/api/workspace/instrument/research','/api/workspace/research',
                          '/api/workspace/strategies/save','/api/workspace/strategies/export',
                          '/api/workspace/backtest/coverage','/api/workspace/backtest/saved','/api/workspace/backtest/payoff',
-                         '/api/workspace/gb-ai/command','/api/workspace/gb-ai/scorecard','/api/admin/guardian'}
+                         '/api/workspace/gb-ai/command','/api/workspace/gb-ai/scorecard',
+                         '/api/workspace/gb-ai/journal','/api/workspace/gb-ai/journal/evaluate',
+                         '/api/workspace/safety','/api/workspace/safety/limits','/api/workspace/safety/latch',
+                         '/api/admin/guardian'}
                 or path.startswith(('/api/workspace/scans/','/api/workspace/labs/','/api/workspace/research/',
                                     '/api/workspace/strategies/','/api/workspace/holdings/','/api/workspace/watchlist/',
                                     '/api/workspace/notifications/'))) or

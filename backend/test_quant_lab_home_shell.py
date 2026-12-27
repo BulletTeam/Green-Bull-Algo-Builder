@@ -394,9 +394,11 @@ assert.throws(()=>showIntake({state:'stored',last_success_at:'2026-12-15T09:00:0
         for key in ("t-intel","quantNavMarket","quantMarketOutput","quantMarketRefresh"):
             self.assertEqual(doc.count(f'id="{key}"'),1,key)
         view=doc.split("const quantMarket=(()=>{",1)[1].split("const quantData=",1)[0]
-        self.assertIn("api('/api/workspace/quant-lab/market-intelligence',undefined",view)
-        self.assertIn("advancing+declining+unchanged!==matched",view)
-        self.assertIn("No symbols had a matching Yahoo close on both exact dates.",view)
+        self.assertIn("api('/api/workspace/gb-ai/journal',undefined",view)
+        self.assertNotIn("api('/api/workspace/quant-lab/market-intelligence'",view)
+        self.assertIn("Confidence: not calibrated",view)
+        self.assertIn("fetch('/api/workspace/quant-lab/market-intelligence'",HOME_JS)
+        self.assertIn("quantHomeMoverRows(b)",HOME_JS)
         self.assertNotIn("api('/api/mkt",view)
         self.assertIn("quantMarket.show(null)",doc)
 
@@ -444,10 +446,13 @@ const spot=Object.keys(GB_HOME_INDEX_NAMES).map(instrument=>({instrument,source:
  live:false,coverage_verified:false,state:'stored',last_observation:at('19'),
  recent_observations:[at('15'),at('18'),at('19','120')]}));
 const breadth={state:'observed_sample',day:'2026-12-14',prior:'2026-12-11',
- catalog_count:4,matched:3,missing:1,advancing:2,declining:1,unchanged:0};
+ catalog_count:4,matched:3,missing:1,advancing:2,declining:1,unchanged:0,
+ leaders:[{symbol:'TCS',change_pct:'1.0000'}],laggards:[{symbol:'INFY',change_pct:'-0.0000'}]};
 const r={live:false,execution_eligible:false,snapshot_atomic:false,spot,breadth};
 assert.deepEqual(quantHomeMarketReceipt(r,'N50').trace,[at('18'),at('19')]);
 assert.equal(quantHomeMarketReceipt(r,'BN').breadth.missing,1);
+assert.deepEqual(quantHomeMoverRows(breadth),{leaders:breadth.leaders,laggards:breadth.laggards});
+assert.equal(quantHomeMoverRows({...breadth,laggards:[{symbol:'TCS',change_pct:'-1.0000'}]}),null);
 for(const bad of [{...r,live:true},{...r,breadth:{...breadth,unchanged:2}},
  {...r,spot:spot.map(x=>({...x,last_observation:at('20')}))}])
  assert.throws(()=>quantHomeMarketReceipt(bad,'N50'));

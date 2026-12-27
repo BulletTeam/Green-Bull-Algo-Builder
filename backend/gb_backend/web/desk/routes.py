@@ -475,20 +475,42 @@ function gbAcceptVisibleBacktest(identity,r,panel){
  // Use only the report currently on the same authenticated Results screen.
  // Reading it must not require loading or replacing the Builder draft.
  if(!managedBuilder||gbChatPage!=='res'||!user||!panel.isConnected||!panel.open||!resultsReport.contains(panel)||
-    resultRow?.strategy_id!==identity.strategy_id||resultRow.snapshot_hash!==identity.snapshot_hash||
-    !r||r.backtest_performed!==true||r.execution_eligible!==false||r.live_orders_enabled!==false||
-    r.strategy_id!==identity.strategy_id||r.snapshot_hash!==identity.snapshot_hash)return;
+    resultRow?.strategy_id!==identity.strategy_id||resultRow.snapshot_hash!==identity.snapshot_hash)return;
+ // A rejected receipt for this exact visible revision invalidates older advice;
+ // an unrelated or stale response must not clear the current report's evidence.
+ const reject=()=>gbForgetVisibleBacktest(panel);
+ if(!r||r.backtest_performed!==true||r.execution_eligible!==false||r.live_orders_enabled!==false||
+    r.strategy_id!==identity.strategy_id||r.snapshot_hash!==identity.snapshot_hash){reject();return;}
  const a=r.result?.stats?.all,m=r.result?.meta,d=r.dataset;
- if(!a||!m||!d||!Array.isArray(r.result.trades)||!Number.isInteger(a.n)||a.n<0||
-    a.n!==r.result.trades.length||!Number.isInteger(m.days)||m.days<1||
-    ![a.net,a.dd,a.win].every(Number.isFinite))return;
- const tradedDays=new Set(r.result.trades.map(t=>t.date).filter(x=>typeof x==='string')).size;
+ const count=x=>Number.isSafeInteger(x)&&x>=0;
+ // This repository's legacy engine may emit fractional rupee totals and signed
+ // drawdown. Bound the paise representation without inventing rounded results.
+ const money=x=>Number.isFinite(x)&&Number.isSafeInteger(Math.round(x*100));
+ const day=x=>{
+  if(typeof x!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(x))return false;
+  const date=new Date(x+'T00:00:00Z');
+  return Number.isFinite(date.valueOf())&&date.toISOString().slice(0,10)===x;
+ };
+ if(!a||!m||!d||!Array.isArray(r.result.trades)||!count(a.n)||
+    a.n!==r.result.trades.length||!count(m.days)||m.days<1||
+    !money(a.net)||!money(a.dd)||!Number.isFinite(a.win)||a.win<0||a.win>100||
+    r.result.trades.some(t=>!day(t?.date))){reject();return;}
+ const tradedDays=new Set(r.result.trades.map(t=>t.date)).size;
+ if(tradedDays>m.days){reject();return;}
+ let skipped=0;
+ if(m.skipped!=null){
+  if(typeof m.skipped!=='object'||Array.isArray(m.skipped)){reject();return;}
+  for(const v of Object.values(m.skipped)){
+   if(!count(v)||!Number.isSafeInteger(skipped+v)){reject();return;}
+   skipped+=v;
+  }
+ }
  gbChatSession();
  const draftAtReceipt=S&&!dirty&&savedRevision?.strategy_id===identity.strategy_id&&
     savedRevision.snapshot_hash===identity.snapshot_hash?JSON.stringify(S):null;
  gbBacktestEvidence={gen:epoch,uid:user.uid,panel,identity,draftAtReceipt,
     n:a.n,net:a.net,dd:Math.abs(a.dd),win:a.win,days:m.days,tradedDays,
-    skipped:m.skipped&&typeof m.skipped==='object'?Object.values(m.skipped).reduce((total,v)=>total+(Number.isInteger(v)&&v>0?v:0),0):0};
+    skipped};
  if(!gbChatPanel.hidden)gbChatContextLabel();
 }
 function gbForgetVisibleBacktest(panel){
