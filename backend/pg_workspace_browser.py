@@ -227,19 +227,37 @@ def _quant_scanner(browser, origin, alice, bob):
         expect(p.locator("#menubtn")).to_be_visible()
         expect(p.locator("#quantNav")).to_be_hidden()
         market_path=origin+"/api/workspace/quant-lab/market-intelligence"
-        with p.expect_response(lambda r:r.url==market_path) as viewed_market:
+        journal_path=origin+"/api/workspace/gb-ai/journal"
+        # Market Intelligence intentionally reads only frozen owner-scoped
+        # analysis evidence. Index quotes and equity breadth now live on Dashboard.
+        with p.expect_response(lambda r:r.url==journal_path and r.request.method=="GET") as viewed_market:
             _open_quant_page(p,"Market")
         assert viewed_market.value.ok and viewed_market.value.request.header_value("x-gb-principal")==alice_uid
-        assert viewed_market.value.json()["execution_eligible"] is False
+        journal=viewed_market.value.json()
+        assert journal["execution_eligible"] is False
+        assert isinstance(journal["items"],list) and isinstance(journal["truncated"],bool)
         expect(p.locator("#t-intel")).to_be_visible()
-        expect(p.locator("#quantMarketOutput")).to_contain_text("NIFTY 50")
-        expect(p.locator("#quantMarketOutput")).to_contain_text("NSE equity breadth")
+        expect(p.locator("#quantMarketStatus")).to_contain_text(f"{len(journal['items'])} recorded rule observations")
+        expect(p.locator("#quantMarketStatus")).to_contain_text("Not live")
+        if journal["items"]:
+            expect(p.locator("#quantMarketOutput")).to_contain_text(journal["items"][0]["symbol"])
+            expect(p.locator("#quantMarketOutput")).to_contain_text("Confidence: not calibrated")
+        else:
+            expect(p.locator("#quantMarketOutput")).to_contain_text("No recorded GB AI rule observations")
+            expect(p.locator("#quantMarketOutput")).to_contain_text("No current signal is inferred")
+        expect(p.locator("#quantMarketOutput")).not_to_contain_text("NSE equity breadth")
+        assert bob.request.get(journal_path,headers={"X-GB-Principal":alice_uid}).status==409
         assert bob.request.get(market_path,headers={"X-GB-Principal":alice_uid}).status==409
         assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
-        with p.expect_response(lambda r:r.url==origin+"/api/workspace/quant-lab/startup") as renewed:
+        with p.expect_response(lambda r:r.url==origin+"/api/workspace/quant-lab/startup") as renewed, \
+             p.expect_response(lambda r:r.url==market_path and r.request.method=="GET") as dashboard_market:
             _open_quant_page(p,"Home")
         assert renewed.value.ok and any(x["symbol"]==ticker for x in renewed.value.json()["home"]["watchlist"]["items"])
+        assert dashboard_market.value.ok and dashboard_market.value.request.header_value("x-gb-principal")==alice_uid
+        assert dashboard_market.value.json()["execution_eligible"] is False
         expect(p.locator("#t-home")).to_contain_text(ticker)
+        expect(p.locator("#t-home")).to_contain_text("NIFTY 50")
+        expect(p.locator("#t-home")).to_contain_text("NSE breadth · archived closes")
         with p.expect_response(lambda r:r.url==origin+"/api/workspace/watchlist") as revisited:
             _open_quant_page(p,"Portfolio")
         assert revisited.value.ok,revisited.value.text()
