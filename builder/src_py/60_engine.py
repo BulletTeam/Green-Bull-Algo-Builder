@@ -1121,17 +1121,27 @@ def advanced_stats(trades, cap, days_list, Sx=None, D=None):
 def stress_test(D, raw):
     """স্লিপেজ/খরচ/দেরিতে-এন্ট্রি স্ট্রেস: আসল ইঞ্জিনে বাড়িয়ে আবার চালানো"""
     base = norm_settings(raw)
-    rows = []
+    rows, unavailable = [], []
+    g = base["general"]
     for lab, ms, mb, dl in (("এখনকার খরচ", 1, 1, 0), ("স্লিপেজ ×2", 2, 1, 0), ("স্লিপেজ ×3", 3, 1, 0), ("স্লিপেজ ×3 + ব্রোকারেজ ×1.5", 3, 1.5, 0),
                             ("+১ ক্যান্ডেল দেরিতে এন্ট্রি", 1, 1, 1), ("+২ ক্যান্ডেল দেরি + স্লিপেজ ×2", 2, 1, 2)):
+        # Like explicit cost scenarios, default delay stresses are relative
+        # to the selected strategy. Do not let normalization silently clamp
+        # a scenario above the shared five-source-bar limit.
+        delay = g["delay"] + dl
+        if delay > 5:
+            unavailable.append(dict(k=lab, state="total_delay_exceeds_supported_limit",
+                                    requested_total_delay_bars=delay, maximum_delay_bars=5))
+            continue
         s = copy.deepcopy(base)
-        s["general"]["slip"] = float(base["general"]["slip"]) * ms
-        s["general"]["brokerage"] = float(base["general"]["brokerage"]) * mb
-        s["general"]["delay"] = dl
+        assumed = dict(slip=g["slip"] * ms, brokerage=g["brokerage"] * mb,
+                       charges_pct=g["charges_pct"], delay=delay)
+        s["general"].update(assumed)
         r = backtest(D, s, light=True)
         a = r["stats"]["all"]
-        rows.append({"k": lab, "n": a["n"], "net": a["net"], "pf": a["pf"], "win": a["win"], "dd": a["dd"], "exp": a["exp"]})
-    return {"rows": rows}
+        rows.append({"k": lab, "n": a["n"], "net": a["net"], "pf": a["pf"], "win": a["win"], "dd": a["dd"], "exp": a["exp"],
+                     "assumptions": assumed})
+    return {"rows": rows, "unavailable": unavailable}
 
 
 
