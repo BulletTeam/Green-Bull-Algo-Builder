@@ -2,16 +2,10 @@ STORE = None
 
 
 def init_store(app_data_dir):
-    """GB_MONGO_URI থাকলে MongoDB (pymongo লাগবে), না হলে/ব্যর্থ হলে SQLite"""
+    """Local-only SQLite compatibility workspace; Private Desk uses PostgreSQL."""
     global STORE
-    uri = os.environ.get("GB_MONGO_URI")
-    if uri:
-        try:
-            STORE = MongoStore(uri, os.environ.get("GB_MONGO_DB", "greenbull"), key_dir=app_data_dir)
-            print("✔ MongoDB ব্যবহার হচ্ছে")
-            return STORE
-        except Exception as e:
-            print("⚠ MongoDB সংযোগ ব্যর্থ (%s) — SQLite ব্যবহার হচ্ছে।" % type(e).__name__)
+    if os.environ.get("GB_MONGO_URI"):
+        raise RuntimeError("MongoDB runtime is retired; unset GB_MONGO_URI. Use PostgreSQL Private Desk.")
     STORE = SQLiteStore(os.path.join(app_data_dir, "gb_app.db"))
     return STORE
 

@@ -72,7 +72,7 @@ UNIVERSAL = ["every item below proven by a test that FAILS on baseline main and 
              "end-to-end path works (UI/API -> logic -> storage -> back), not a stub",
              "missing / stale / failed states are explicit, never silent defaults",
              "no secrets in code/logs; live gates stay closed (fail-closed fixture tests only)",
-             "exact-head CI green (pg-runtime-integration, offline-tests, mongo-paper-recovery, android)"]
+             "exact-head CI green (pg-runtime-integration, offline-tests, pg-paper-recovery, android)"]
 prog=f'{out}/PROGRESS.csv'
 if not os.path.exists(prog):
     with open(prog,'w',newline='') as f:

@@ -11,13 +11,12 @@ def main(server_factory=ThreadingHTTPServer, public_origin=None, argv=None):
     ap.add_argument("--market-only", action="store_true", help="Browse market data without loading option history or running backtests; default spot window 30 days (requires --db)")
     ap.add_argument("--port", type=int, default=8000)
     ap.add_argument("--host", default="127.0.0.1")
-    ap.add_argument("--migrate-to-mongo", dest="mig_mongo", default="", metavar="URI", help="প্রোফাইল-ডেটা (gb_app.db) → MongoDB কপি করে বেরিয়ে যাও (pymongo লাগবে)")
+    ap.add_argument("--migrate-to-mongo", dest="mig_mongo", default=None, metavar="URI", help="Retired; existing data is unchanged")
     a = ap.parse_args(argv)
-    if a.mig_mongo:
-        ad = app_data_dir(os.path.expanduser(a.db) if a.db else None)
-        res = migrate_sqlite_to_mongo(os.path.join(ad, "gb_app.db"), a.mig_mongo, os.environ.get("GB_MONGO_DB", "greenbull"))
-        print("✔ মাইগ্রেশন শেষ:", res, "\nপরের বার GB_MONGO_URI সেট করে চালান।")
-        return
+    if a.mig_mongo is not None:
+        ap.error("MongoDB migration is retired; existing data is unchanged. Use PostgreSQL Private Desk and reviewed migration tools.")
+    if os.environ.get("GB_MONGO_URI"):
+        ap.error("MongoDB runtime is retired; unset GB_MONGO_URI. Use PostgreSQL Private Desk.")
     if a.host not in ("127.0.0.1","localhost"):
         ap.error("Unauthenticated local workspace: only loopback hosts are permitted")
     if a.market_only and not a.db:
@@ -50,7 +49,7 @@ def main(server_factory=ThreadingHTTPServer, public_origin=None, argv=None):
     print("প্রোফাইল-ডেটা: %s%s" % (os.path.join(ad, "gb_app.db"), ("  (মাইগ্রেট: %s)" % mg) if mg else ""))
     srv = server_factory((a.host, a.port), Handler)
     print("\nতৈরি! ব্রাউজারে খুলুন:  %s\n(বন্ধ করতে Ctrl+C)" % (public_origin or ("http://127.0.0.1:%d" % a.port)))
-    start_replay_supervisor(STORE.paper_checkpoint_dir(ad) if isinstance(STORE, MongoStore) else ad)
+    start_replay_supervisor(ad)
     start_paper_worker()
     try:
         srv.serve_forever()

@@ -260,6 +260,125 @@ class ModelOrders(unittest.TestCase):
         self.assertEqual(final["committed_markers"][:2],summary["committed_markers"])
         begin.assert_called_once();fill.assert_called_once()
 
+    def test_postgres_claim_open_runner_then_exactly_once_exit(self):
+        """Real checkpoint + model ledger logic; a disposable simulated SQL boundary."""
+        from contextlib import contextmanager
+        from types import SimpleNamespace
+        from gb_backend.strategy.pg_paper_checkpoints import PgPaperCheckpoints
+        from desk_auth import Denied
+        import json
+
+        owner,account=uuid4(),uuid4()
+        route={"live_orders_enabled":False,"execution_account_id":str(account)}
+        self.s.update(id=str(self.run),_uid=str(owner),execution_mode="paper",mode="live",
+                      status="running",live_orders_enabled=False,
+                      feed_binding={"owner":str(owner),"route":route},saved_strategy_revision="a"*64,
+                      strategy_id=str(uuid4()),strategy_revision="b"*64,inst="N50",
+                      replay_data_sha256="c"*64,feed_day=self.start//1440)
+        module="gb_backend.execution.strategy_model_orders"
+        c=MagicMock()
+        c.execute.return_value.mappings.return_value.all.return_value=[]
+        states={}
+        def filled(_c,u,event):
+            self.assertEqual(u,owner)
+            self.assertEqual(event.account,account)
+            state=dict(state="simulated_filled",filled_quantity=event.quantity,
+                       filled_notional=str(Decimal(event.price)*event.quantity),
+                       request_id=str(event.request_id),account_id=str(account),remaining_quantity=0,
+                       execution_mode="paper",synthetic_only=True,execution_eligible=False,
+                       live_orders_enabled=False)
+            states[event.request_id]=state
+            return state
+        with patch(module+".begin_paper_intent",return_value={"state":"simulated_accepted"}), \
+             patch(module+".record_paper_event",side_effect=filled):
+            summary=commit_model_orders(c,owner,self.run,account,
+                {"execution_started_minute":self.start},self.s,self.contracts,"NSE")
+        self.assertEqual(summary["open_legs"][0]["qty"],65)
+        self.s["execution_evidence"]=summary
+        rows=[dict(request_id=rid,account_id=account,segment="FNO",symbol=d["contract"]["groww_symbol"],
+                   exchange="NSE",side=d["side"],quantity=d["quantity"],limit_price=Decimal(d["price"]),
+                   contract_identity=d["contract"],model_event=d["event"]) for rid,d in self.plan().items()]
+        checkpoint=dict(snapshot=copy.deepcopy({k:v for k,v in self.s.items() if k!="_uid"}),
+                        stop_requested=False,status="running",version=8,expired=True,
+                        execution_mode="paper",route_binding=route,dataset_digest=self.s["replay_data_sha256"],
+                        strategy_id=self.s["strategy_id"],strategy_revision=self.s["strategy_revision"],
+                        instrument="N50")
+        inserted=[]
+        def execute(statement,params):
+            sql=str(statement)
+            result=MagicMock()
+            if "pg_advisory_xact_lock" in sql:
+                self.assertEqual(params["key"],"intent:"+str(owner))
+            else:
+                self.assertEqual(params["u"],owner)
+                self.assertEqual(params.get("r",params.get("run")),self.run)
+                if "SELECT" in sql and "gb_private.strategy_runs" in sql:
+                    result.mappings.return_value.first.return_value=copy.deepcopy(checkpoint)
+                elif "SELECT" in sql and "gb_private.order_intents" in sql:
+                    result.mappings.return_value.all.return_value=copy.deepcopy(rows)
+                elif "INSERT INTO gb_private.order_intents" in sql:
+                    self.assertEqual(params["a"],account)
+                    self.assertNotIn(params["id"],states)
+                    inserted.append(params["id"])
+                elif "UPDATE gb_private.strategy_runs" in sql:
+                    self.assertEqual(params["v"],checkpoint["version"])
+                    if "snapshot" in params:
+                        checkpoint["snapshot"]=json.loads(params["snapshot"])
+                    else:
+                        self.assertTrue(checkpoint["expired"])
+                        checkpoint["expired"]=False
+                    checkpoint["version"]+=1
+                    result.scalar.return_value=checkpoint["version"]
+                else:
+                    self.fail("unexpected SQL: "+sql)
+            return result
+        c.execute.side_effect=execute
+        @contextmanager
+        def transaction(u):
+            self.assertEqual(u,owner)
+            yield c
+        auth=SimpleNamespace(paper_worker_workspace=transaction,
+                             workspaces=SimpleNamespace(workspace=transaction))
+        store=PgPaperCheckpoints(auth,owner,route)
+        wrong=copy.deepcopy(self.s);wrong["_uid"]=str(uuid4())
+        with self.assertRaisesRegex(ValueError,"scope mismatch"):
+            store.claim_recovery(wrong,8)
+        store.claim_recovery(self.s,8)
+        self.assertEqual(store.version,9)
+        self.assertTrue(store.recovery_pending)
+        with self.assertRaisesRegex(Denied,"recovery_not_available"):
+            PgPaperCheckpoints(auth,owner,route).claim_recovery(self.s,8)
+        candidate=copy.deepcopy(self.s)
+        candidate["now"]+=1
+        candidate["today"][0].update(open=False,rem=0)
+        candidate["today"][0]["exit_details"][-1].update(kind="exit",minute=self.start+2,price=110)
+        lost=rows.pop()
+        with patch(module+".read_paper_intent",side_effect=lambda _c,_o,rid:states[rid]), \
+             patch(module+".begin_paper_intent") as begin, patch(module+".record_paper_event") as fill:
+            with self.assertRaisesRegex(ValueError,"missing an order"):
+                store.save(candidate,model_contracts=self.contracts,exchange="NSE")
+            self.assertEqual((store.version,checkpoint["version"]),(9,9))
+            self.assertTrue(store.recovery_pending)
+            self.assertEqual(inserted,[])
+            begin.assert_not_called();fill.assert_not_called()
+        rows.append(lost)
+        with patch(module+".read_paper_intent",side_effect=lambda _c,_o,rid:states[rid]), \
+             patch(module+".begin_paper_intent",return_value={"state":"simulated_accepted"}) as begin, \
+             patch(module+".record_paper_event",side_effect=filled) as fill:
+            store.save(candidate,model_contracts=self.contracts,exchange="NSE")
+            begin.assert_called_once();fill.assert_called_once()
+        self.assertEqual(len(inserted),1)
+        self.assertEqual(len(states),3)
+        self.assertEqual((store.version,checkpoint["version"]),(10,10))
+        self.assertFalse(store.recovery_pending)
+        final=candidate["execution_evidence"]
+        self.assertEqual(final["committed_markers"][:2],summary["committed_markers"])
+        self.assertEqual(final["open_legs"],[])
+        self.assertEqual(final["committed_orders"],3)
+        self.assertEqual(candidate["checkpoint_reconciliation"],
+                         {"state":"verified_model_ledger","claimed_version":9,"execution_eligible":False})
+        self.assertEqual(checkpoint["snapshot"]["execution_evidence"],final)
+
     def test_uninitialized_recovery_rejects_unexpected_order_or_open_position(self):
         c=MagicMock()
         owner,account=uuid4(),uuid4()
