@@ -57,7 +57,23 @@ async function search(term){input.value=term;document.activeElement=input;input.
  assert.equal(opened.length,5);assert.equal(opened[4].symbol,'BN');assert.equal(opened[4].exchange,'INDEX');
  // Escape closes suggestions and Enter after dismissal cannot use stale rows.
  await search('NIFTY');key('Escape');key('Enter');assert.equal(opened.length,5);
+ // An exact company name with a different ticker must not disappear below
+ // the eight visible slots simply because partial ticker prefixes sort first.
+ const partials=Array.from({length:8},(_,i)=>({symbol:'ACME'+i,name:'Acme subsidiary '+i,exchange:'NSE'}));
+ results.NSE=[...partials,{symbol:'ZZZ',name:'ACME',exchange:'NSE'}];results.BSE=[];
+ await search('ACME');key('Enter');
+ assert.equal(opened.length,6,'exact company label must remain reachable before prefix matches');assert.equal(opened[5].symbol,'ZZZ');
+ // A duplicate exact company name stays ambiguous but both exact options
+ // precede partial ticker matches so the user can choose explicitly.
+ results.BSE=[{symbol:'YYY',name:'ACME',exchange:'BSE'}];await search('ACME');key('Enter');
+ assert.equal(opened.length,6);key('ArrowDown');key('Enter');
+ assert.equal(opened.length,7);assert.equal(opened[6].symbol,'YYY');assert.equal(opened[6].exchange,'BSE');
+ // A capped result stays ambiguous even if the exact label is now visible.
+ results.NSE=Array.from({length:30},(_,i)=>i===29?{symbol:'ZZZ',name:'ACME',exchange:'NSE'}:{symbol:'ACME'+i,name:'Other',exchange:'NSE'});
+ results.BSE=[];await search('ACME');key('Enter');assert.equal(opened.length,7);
+ key('ArrowDown');key('Enter');assert.equal(opened[7].symbol,'ZZZ');
  assert.ok(requests.every(([path])=>path==='/api/workspace/labs/catalog'));
+
 })().catch(e=>{console.error(e);process.exitCode=1;});
 """
         result = subprocess.run(["node"], input=fixture+"\n"+src+"\n"+test,

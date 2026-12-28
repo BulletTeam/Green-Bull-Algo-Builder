@@ -46,7 +46,15 @@ function sendToSecureLibrary(name=''){
 }
 
 /* ---------- 📊 পোর্টফোলিও: একাধিক স্ট্র্যাটেজি একসাথে + কোরিলেশন ---------- */
-let PORT={sel:Object.create(null),w:Object.create(null),from:'',to:'',open:false,res:null,snapshot:null,compare:null,pending:false,message:'',sellOn:false};
+let PORT={scope:null,scopeGeneration:0,sel:Object.create(null),w:Object.create(null),from:'',to:'',open:false,res:null,snapshot:null,compare:null,pending:false,message:'',sellOn:false};
+function bindPortfolioWorkspace(scope){
+  // loadDS replaces META when a dataset changes. Prior results belong to the
+  // original workspace, not to the new one, even if strategy IDs overlap.
+  if(PORT.scope===scope)return;
+  const changed=PORT.scope!==null;
+  PORT.scope=scope;PORT.scopeGeneration++;PORT.res=null;PORT.snapshot=null;
+  if(changed)PORT.message='Workspace changed. Run a new portfolio backtest.';
+}
 const portfolioWeight=id=>Object.prototype.hasOwnProperty.call(PORT.w,id)?PORT.w[id]:1;
 const portfolioDay=d=>typeof d==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(d)&&
   Number.isFinite(Date.parse(d+'T00:00:00Z'))&&new Date(d+'T00:00:00Z').toISOString().slice(0,10)===d;
@@ -160,10 +168,13 @@ function refreshSavedStrategyComparison(view,snap){
     'Comparison matches current selected saved summaries.':'Previous comparison · selection or recorded Library summary changed. Compare again to refresh.';
 }
 function renderPortfolio(root){
-  const scope=META,vault=scope.vault,vitems=Array.isArray(vault?.items)?vault.items:[];
+  const scope=META;bindPortfolioWorkspace(scope);
+  const generation=PORT.scopeGeneration,vault=scope.vault,vitems=Array.isArray(vault?.items)?vault.items:[];
+  const currentWorkspace=()=>META===scope&&PORT.scopeGeneration===generation;
   const box=h('details',{class:'card',open:PORT.open}),b=h('div',{class:'body'}),status=h('div',{class:'note',role:'status'});
   let context=null,compareView=null;
   const refresh=()=>{
+    if(!currentWorkspace())return;
     status.textContent=PORT.message;
     refreshSavedStrategyComparison(compareView,PORT.compare);
     if(!context||!PORT.snapshot)return;
@@ -181,9 +192,10 @@ function renderPortfolio(root){
   if(vitems.length<2)b.append(h('div',{class:'note'},'Save at least two strategies to run a portfolio backtest.'));
   for(const it of vitems){
     const id=it.id,cb=h('input',{type:'checkbox','aria-label':'Select '+it.name+' for portfolio'});
-    cb.checked=!!PORT.sel[id];cb.addEventListener('change',()=>{PORT.sel[id]=cb.checked;refresh();});
+    cb.checked=!!PORT.sel[id];cb.addEventListener('change',()=>{if(!currentWorkspace())return;PORT.sel[id]=cb.checked;refresh();});
     const weight=portfolioWeight(id),w=h('input',{type:'number',value:weight??'',min:.1,step:.5,style:'width:82px','aria-label':'Portfolio weight '+it.name});
     const weightSync=()=>{
+      if(!currentWorkspace())return;
       const value=w.valueAsNumber;
       PORT.w[id]=w.value.trim()&&Number.isFinite(value)&&value>=.1&&!w.validity?.badInput?value:null;
       w.setAttribute('aria-invalid',String(PORT.w[id]===null));refresh();
@@ -193,11 +205,11 @@ function renderPortfolio(root){
     b.append(h('div',{class:'gb-portfolio-strategy-choice'},cb,h('span',{},it.name),h('span',{class:'note'},'Weight ×'),w));
   }
   const fa=h('input',{type:'date',value:PORT.from,'aria-label':'Portfolio from date'}),fb=h('input',{type:'date',value:PORT.to,'aria-label':'Portfolio to date'});
-  const dateSync=()=>{PORT.from=fa.value;PORT.to=fb.value;refresh();};
+  const dateSync=()=>{if(!currentWorkspace())return;PORT.from=fa.value;PORT.to=fb.value;refresh();};
   for(const field of [fa,fb]){field.addEventListener('input',dateSync);field.addEventListener('change',dateSync);}
   const run=h('button',{class:'btn p',type:'button','aria-label':'Run portfolio backtest',disabled:PORT.pending,on:{click:async()=>{
-    if(PORT.pending)return;
-    if(META!==scope||META.vault!==vault){PORT.message='Library or workspace changed. Reopen Portfolio Backtest before running.';refresh();return;}
+    if(PORT.pending||!currentWorkspace())return;
+    if(META.vault!==vault){PORT.message='Library or workspace changed. Reopen Portfolio Backtest before running.';refresh();return;}
     if(fa.validity?.badInput||fb.validity?.badInput){PORT.message='Finish the invalid date input before running.';refresh();return;}
     dateSync();const draft=portfolioDraft(vitems);
     if(draft.error){PORT.message=draft.error;refresh();return;}
@@ -206,13 +218,26 @@ function renderPortfolio(root){
     PORT.pending=true;run.disabled=true;PORT.message='Running submitted portfolio…';refresh();
     try{
       const r=await runJob(payload,'Portfolio backtest');
+      if(!currentWorkspace())return;
+      if(META.info!==snapshot.info||portfolioWorkspaceKey(META)!==snapshot.workspaceKey){
+        PORT.message='Workspace changed during the run. Run a new portfolio backtest.';return;
+      }
       if(r&&portfolioResultMatches(r,snapshot)){PORT.res=r;PORT.snapshot=snapshot;PORT.message='Portfolio result completed.';}
       else PORT.message=r?'Portfolio response not matched to submitted selection; previous result retained.':'Portfolio run unavailable or failed; previous result retained.';
-    }catch(_){PORT.message='Portfolio run failed; previous result retained.';}
-    finally{PORT.pending=false;run.disabled=false;if(CUR_TAB==='pre')renderPresets();else refresh();}
+    }catch(_){
+      if(currentWorkspace())PORT.message=META.info===snapshot.info&&portfolioWorkspaceKey(META)===snapshot.workspaceKey?
+        'Portfolio run failed; previous result retained.':'Workspace changed during the run. Run a new portfolio backtest.';
+    }
+    finally{
+      // Do not let an old callback publish a result, status or chart into a
+      // new workspace. The single job is settled, so release the busy guard.
+      bindPortfolioWorkspace(META);PORT.pending=false;run.disabled=false;
+      if(CUR_TAB==='pre')renderPresets();else if(currentWorkspace())refresh();
+    }
   }}},'Run portfolio');
   const compare=h('button',{class:'btn s',type:'button','aria-label':'Compare saved strategies',on:{click:()=>{
-    if(META!==scope||META.vault!==vault){PORT.message='Library changed. Reopen the selection before comparing.';refresh();return;}
+    if(!currentWorkspace())return;
+    if(META.vault!==vault){PORT.message='Library changed. Reopen the selection before comparing.';refresh();return;}
     const draft=savedComparisonDraft(vitems);
     if(draft.error){PORT.message=draft.error;refresh();return;}
     PORT.compare={...draft,scope};PORT.message='Saved-summary comparison ready. No backtest was re-run.';

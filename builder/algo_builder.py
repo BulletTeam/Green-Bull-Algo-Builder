@@ -2963,17 +2963,27 @@ def advanced_stats(trades, cap, days_list, Sx=None, D=None):
 def stress_test(D, raw):
     """স্লিপেজ/খরচ/দেরিতে-এন্ট্রি স্ট্রেস: আসল ইঞ্জিনে বাড়িয়ে আবার চালানো"""
     base = norm_settings(raw)
-    rows = []
+    rows, unavailable = [], []
+    g = base["general"]
     for lab, ms, mb, dl in (("এখনকার খরচ", 1, 1, 0), ("স্লিপেজ ×2", 2, 1, 0), ("স্লিপেজ ×3", 3, 1, 0), ("স্লিপেজ ×3 + ব্রোকারেজ ×1.5", 3, 1.5, 0),
                             ("+১ ক্যান্ডেল দেরিতে এন্ট্রি", 1, 1, 1), ("+২ ক্যান্ডেল দেরি + স্লিপেজ ×2", 2, 1, 2)):
+        # Like explicit cost scenarios, default delay stresses are relative
+        # to the selected strategy. Do not let normalization silently clamp
+        # a scenario above the shared five-source-bar limit.
+        delay = g["delay"] + dl
+        if delay > 5:
+            unavailable.append(dict(k=lab, state="total_delay_exceeds_supported_limit",
+                                    requested_total_delay_bars=delay, maximum_delay_bars=5))
+            continue
         s = copy.deepcopy(base)
-        s["general"]["slip"] = float(base["general"]["slip"]) * ms
-        s["general"]["brokerage"] = float(base["general"]["brokerage"]) * mb
-        s["general"]["delay"] = dl
+        assumed = dict(slip=g["slip"] * ms, brokerage=g["brokerage"] * mb,
+                       charges_pct=g["charges_pct"], delay=delay)
+        s["general"].update(assumed)
         r = backtest(D, s, light=True)
         a = r["stats"]["all"]
-        rows.append({"k": lab, "n": a["n"], "net": a["net"], "pf": a["pf"], "win": a["win"], "dd": a["dd"], "exp": a["exp"]})
-    return {"rows": rows}
+        rows.append({"k": lab, "n": a["n"], "net": a["net"], "pf": a["pf"], "win": a["win"], "dd": a["dd"], "exp": a["exp"],
+                     "assumptions": assumed})
+    return {"rows": rows, "unavailable": unavailable}
 
 
 
@@ -15413,7 +15423,7 @@ def deliver(channels, al, text, sleep=None):
     return out
 
 
-def send_alert(uid, event_type, title, body=""):
+def send_alert(uid, event_type, title, body="", dedupe_key=None):
     """ইভেন্ট-টগল দেখে Telegram/WhatsApp-এ ডেমন-থ্রেডে (১২ সেকেন্ড টাইমআউট) পাঠায় — লাইভ লুপ কখনো আটকায় না"""
     if STORE is None:
         return False
@@ -15433,7 +15443,12 @@ def send_alert(uid, event_type, title, body=""):
     if not critical:
         if in_quiet_hours(al.get("quiet"), time.strftime("%H:%M")):
             return False
-        if is_duplicate((uid, event_type, title), time.time()):
+        # Explicit model event identity is only used by trusted Paper target
+        # notifications; unkeyed callers retain the existing title dedupe.
+        key=(uid,event_type,title)
+        if dedupe_key is not None:
+            key=key+(dedupe_key,)
+        if is_duplicate(key, time.time()):
             return False
     text = "%s\n%s" % (title, body) if body else title
     chans = []
@@ -15702,8 +15717,25 @@ def paper_diff(sess, today, now):
         k = _tkey(t)
         nl = paper_progress_count(t)
         cur[k] = (bool(t["open"]), nl)
-        if k not in prev:
+        new = k not in prev
+        if new:
             paper_event(sess, now, "ENTRY", "%s %s | ইন %s @ %.2f | %d লট" % (t["case"], t["side"], t["in"], t["entry"], t["lots"]))
+        if not t.get("basket"):
+            # Single-leg model receipts can contain T1/T2 in the same bar,
+            # including a terminal runner exit. The last leg is the runner
+            # (mark or exit), so the persisted progress count minus one is
+            # the number of previously observed target slices.
+            po, pl = prev.get(k, (True, 1))
+            if po:
+                targets = [lg for lg in (t.get("legs") or []) if lg.get("why") in ("T1", "T2")]
+                for lg in targets[max(0, pl-1):]:
+                    paper_event(sess, now, "PARTIAL", "%s | %s %d lots @ %.2f | %s" %
+                                (t["side"], lg["why"], lg["q"], lg["px"], lg["t"]),
+                                alert_key=(sess.get("id"), k, lg["why"]))
+                if not t["open"]:
+                    paper_event(sess, now, "EXIT", "%s | %s @ %.2f | নেট %+.0f" % (t["side"], t["reason"], t["exit"], t["net"]))
+            continue
+        if new:
             if not t["open"]:
                 paper_event(sess, now, "EXIT", "%s | %s @ %.2f | নেট %+.0f" % (t["side"], t["reason"], t["exit"], t["net"]))
         else:
@@ -15725,7 +15757,7 @@ def paper_notify(sess, callback, *args):
         callback(*args)
 
 
-def paper_event(sess, now, kind, msg):
+def paper_event(sess, now, kind, msg, *, alert_key=None):
     with PLOCK:
         sess["events"].append({"t": hm_str(now), "day": day_str(now // 1440), "k": kind, "msg": msg})
         del sess["events"][:-400]
@@ -15733,7 +15765,8 @@ def paper_event(sess, now, kind, msg):
         ic = {"ENTRY": "🟢", "EXIT": "🔴", "PARTIAL": "🟡", "KILL": "⛔", "FEED_ERROR": "⚠️"}[kind]
         paper_notify(sess, tg_send, sess, "%s %s | %s" % (ic, kind, msg))
         if sess.get("_uid"):
-            paper_notify(sess, send_alert, sess["_uid"], kind, "%s Green Bull %s" % (ic, kind), "%s | %s" % (sess.get("name", ""), msg))
+            args=(sess["_uid"], kind, "%s Green Bull %s" % (ic, kind), "%s | %s" % (sess.get("name", ""), msg))
+            paper_notify(sess, send_alert, *args, *((alert_key,) if alert_key is not None else ()))
 
 
 def paper_tick(sess, D, now):
@@ -21486,7 +21519,15 @@ function sendToSecureLibrary(name=''){
 }
 
 /* ---------- 📊 পোর্টফোলিও: একাধিক স্ট্র্যাটেজি একসাথে + কোরিলেশন ---------- */
-let PORT={sel:Object.create(null),w:Object.create(null),from:'',to:'',open:false,res:null,snapshot:null,compare:null,pending:false,message:'',sellOn:false};
+let PORT={scope:null,scopeGeneration:0,sel:Object.create(null),w:Object.create(null),from:'',to:'',open:false,res:null,snapshot:null,compare:null,pending:false,message:'',sellOn:false};
+function bindPortfolioWorkspace(scope){
+  // loadDS replaces META when a dataset changes. Prior results belong to the
+  // original workspace, not to the new one, even if strategy IDs overlap.
+  if(PORT.scope===scope)return;
+  const changed=PORT.scope!==null;
+  PORT.scope=scope;PORT.scopeGeneration++;PORT.res=null;PORT.snapshot=null;
+  if(changed)PORT.message='Workspace changed. Run a new portfolio backtest.';
+}
 const portfolioWeight=id=>Object.prototype.hasOwnProperty.call(PORT.w,id)?PORT.w[id]:1;
 const portfolioDay=d=>typeof d==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(d)&&
   Number.isFinite(Date.parse(d+'T00:00:00Z'))&&new Date(d+'T00:00:00Z').toISOString().slice(0,10)===d;
@@ -21600,10 +21641,13 @@ function refreshSavedStrategyComparison(view,snap){
     'Comparison matches current selected saved summaries.':'Previous comparison · selection or recorded Library summary changed. Compare again to refresh.';
 }
 function renderPortfolio(root){
-  const scope=META,vault=scope.vault,vitems=Array.isArray(vault?.items)?vault.items:[];
+  const scope=META;bindPortfolioWorkspace(scope);
+  const generation=PORT.scopeGeneration,vault=scope.vault,vitems=Array.isArray(vault?.items)?vault.items:[];
+  const currentWorkspace=()=>META===scope&&PORT.scopeGeneration===generation;
   const box=h('details',{class:'card',open:PORT.open}),b=h('div',{class:'body'}),status=h('div',{class:'note',role:'status'});
   let context=null,compareView=null;
   const refresh=()=>{
+    if(!currentWorkspace())return;
     status.textContent=PORT.message;
     refreshSavedStrategyComparison(compareView,PORT.compare);
     if(!context||!PORT.snapshot)return;
@@ -21621,9 +21665,10 @@ function renderPortfolio(root){
   if(vitems.length<2)b.append(h('div',{class:'note'},'Save at least two strategies to run a portfolio backtest.'));
   for(const it of vitems){
     const id=it.id,cb=h('input',{type:'checkbox','aria-label':'Select '+it.name+' for portfolio'});
-    cb.checked=!!PORT.sel[id];cb.addEventListener('change',()=>{PORT.sel[id]=cb.checked;refresh();});
+    cb.checked=!!PORT.sel[id];cb.addEventListener('change',()=>{if(!currentWorkspace())return;PORT.sel[id]=cb.checked;refresh();});
     const weight=portfolioWeight(id),w=h('input',{type:'number',value:weight??'',min:.1,step:.5,style:'width:82px','aria-label':'Portfolio weight '+it.name});
     const weightSync=()=>{
+      if(!currentWorkspace())return;
       const value=w.valueAsNumber;
       PORT.w[id]=w.value.trim()&&Number.isFinite(value)&&value>=.1&&!w.validity?.badInput?value:null;
       w.setAttribute('aria-invalid',String(PORT.w[id]===null));refresh();
@@ -21633,11 +21678,11 @@ function renderPortfolio(root){
     b.append(h('div',{class:'gb-portfolio-strategy-choice'},cb,h('span',{},it.name),h('span',{class:'note'},'Weight ×'),w));
   }
   const fa=h('input',{type:'date',value:PORT.from,'aria-label':'Portfolio from date'}),fb=h('input',{type:'date',value:PORT.to,'aria-label':'Portfolio to date'});
-  const dateSync=()=>{PORT.from=fa.value;PORT.to=fb.value;refresh();};
+  const dateSync=()=>{if(!currentWorkspace())return;PORT.from=fa.value;PORT.to=fb.value;refresh();};
   for(const field of [fa,fb]){field.addEventListener('input',dateSync);field.addEventListener('change',dateSync);}
   const run=h('button',{class:'btn p',type:'button','aria-label':'Run portfolio backtest',disabled:PORT.pending,on:{click:async()=>{
-    if(PORT.pending)return;
-    if(META!==scope||META.vault!==vault){PORT.message='Library or workspace changed. Reopen Portfolio Backtest before running.';refresh();return;}
+    if(PORT.pending||!currentWorkspace())return;
+    if(META.vault!==vault){PORT.message='Library or workspace changed. Reopen Portfolio Backtest before running.';refresh();return;}
     if(fa.validity?.badInput||fb.validity?.badInput){PORT.message='Finish the invalid date input before running.';refresh();return;}
     dateSync();const draft=portfolioDraft(vitems);
     if(draft.error){PORT.message=draft.error;refresh();return;}
@@ -21646,13 +21691,26 @@ function renderPortfolio(root){
     PORT.pending=true;run.disabled=true;PORT.message='Running submitted portfolio…';refresh();
     try{
       const r=await runJob(payload,'Portfolio backtest');
+      if(!currentWorkspace())return;
+      if(META.info!==snapshot.info||portfolioWorkspaceKey(META)!==snapshot.workspaceKey){
+        PORT.message='Workspace changed during the run. Run a new portfolio backtest.';return;
+      }
       if(r&&portfolioResultMatches(r,snapshot)){PORT.res=r;PORT.snapshot=snapshot;PORT.message='Portfolio result completed.';}
       else PORT.message=r?'Portfolio response not matched to submitted selection; previous result retained.':'Portfolio run unavailable or failed; previous result retained.';
-    }catch(_){PORT.message='Portfolio run failed; previous result retained.';}
-    finally{PORT.pending=false;run.disabled=false;if(CUR_TAB==='pre')renderPresets();else refresh();}
+    }catch(_){
+      if(currentWorkspace())PORT.message=META.info===snapshot.info&&portfolioWorkspaceKey(META)===snapshot.workspaceKey?
+        'Portfolio run failed; previous result retained.':'Workspace changed during the run. Run a new portfolio backtest.';
+    }
+    finally{
+      // Do not let an old callback publish a result, status or chart into a
+      // new workspace. The single job is settled, so release the busy guard.
+      bindPortfolioWorkspace(META);PORT.pending=false;run.disabled=false;
+      if(CUR_TAB==='pre')renderPresets();else if(currentWorkspace())refresh();
+    }
   }}},'Run portfolio');
   const compare=h('button',{class:'btn s',type:'button','aria-label':'Compare saved strategies',on:{click:()=>{
-    if(META!==scope||META.vault!==vault){PORT.message='Library changed. Reopen the selection before comparing.';refresh();return;}
+    if(!currentWorkspace())return;
+    if(META.vault!==vault){PORT.message='Library changed. Reopen the selection before comparing.';refresh();return;}
     const draft=savedComparisonDraft(vitems);
     if(draft.error){PORT.message=draft.error;refresh();return;}
     PORT.compare={...draft,scope};PORT.message='Saved-summary comparison ready. No backtest was re-run.';

@@ -75,5 +75,49 @@ const run=()=>control('Run portfolio backtest').listeners.click();
   // Mutating the visible Library metadata or workspace does not label old result current.
   META.info.inst='N50';ctx.redraw();prior=find(root,n=>n.attrs.id==='gbPortfolioResultContext');assert.match(text(prior),/previous portfolio result/i);
   assert.match(text(prior),/Bank Nifty/);
+  // A real dataset load replaces META with a new workspace object. Unlike
+  // edited controls in the same workspace, these results must not follow it.
+  ctx.META={info:{inst:'FIN',name:'Fin Nifty'},vault:{items:items.map(x=>({...x}))}};ctx.redraw();
+  const completedResultCrossedScope=!!find(root,n=>n.attrs.id==='gbPortfolioResultContext');
+  const completedChartCrossedScope=!!find(root,n=>n.tag==='canvas');
+  check('Select Alpha for portfolio',true);check('Select Beta for portfolio',true);
+  set('Portfolio weight Alpha','1');set('Portfolio weight Beta','1');
+  set('Portfolio from date','2026-12-01');set('Portfolio to date','2026-12-07');
+  let finishOld;respond=p=>new Promise(r=>finishOld=()=>r(receipt(p)));
+  const nBeforeScopeRun=calls.length,oldRun=run();assert.equal(calls.length,nBeforeScopeRun+1);
+  ctx.META={info:{inst:'SEN',name:'Sensex'},vault:{items:items.map(x=>({...x}))}};ctx.redraw();
+  finishOld();await oldRun;
+  const lateContext=find(root,n=>n.attrs.id==='gbPortfolioResultContext');
+  const lateResultCrossedScope=!!lateContext,lateChartCrossedScope=!!find(root,n=>n.tag==='canvas');
+  assert.deepEqual({completedResultCrossedScope,lateResultCrossedScope,completedChartCrossedScope,lateChartCrossedScope},
+    {completedResultCrossedScope:false,lateResultCrossedScope:false,completedChartCrossedScope:false,lateChartCrossedScope:false},
+    'completed results and late responses belong only to their submitted workspace');
+  assert.doesNotMatch(text(root),/Portfolio result completed|Submitted workspace: Fin Nifty|Combined portfolio result/);
+  // A new explicit run in the new workspace must remain possible after the old
+  // request settles; retaining the global busy flag indefinitely is not a fix.
+  check('Select Alpha for portfolio',true);check('Select Beta for portfolio',true);
+  set('Portfolio weight Alpha','1');set('Portfolio weight Beta','1');
+  set('Portfolio from date','2026-12-01');set('Portfolio to date','2026-12-07');
+  respond=async p=>receipt(p);await run();
+  assert.equal(calls.length,nBeforeScopeRun+2);
+  const fresh=find(root,n=>n.attrs.id==='gbPortfolioResultContext');
+  assert.match(text(fresh),/Submitted workspace: Sensex/);
+  assert.match(text(fresh),/matches current selection/i);
+  // A thrown request in the same scope may retain the earlier valid result.
+  respond=async()=>{throw Error('fixture request failure');};await run();
+  assert.match(text(root),/Portfolio run failed; previous result retained/);
+  assert.match(text(find(root,n=>n.attrs.id==='gbPortfolioResultContext')),/Submitted workspace: Sensex/);
+  // Switching away and back before completion must not revive the original
+  // generation, even if an old workspace object is reused.
+  const sensexScope=ctx.META;
+  let finishRoundTrip;respond=p=>new Promise(r=>finishRoundTrip=()=>r(receipt(p)));
+  const roundTrip=run();
+  ctx.META={info:{inst:'BN',name:'Bank Nifty'},vault:{items:items.map(x=>({...x}))}};ctx.redraw();
+  ctx.META=sensexScope;ctx.redraw();finishRoundTrip();await roundTrip;
+  assert.equal(find(root,n=>n.attrs.id==='gbPortfolioResultContext'),undefined,'old generation cannot return after a round trip');
+  assert.equal(find(root,n=>n.tag==='canvas'),undefined,'stale chart cannot return after a round trip');
+  assert.doesNotMatch(text(root),/Portfolio result completed|Submitted workspace: Sensex/);
+  respond=async p=>receipt(p);await run();
+  assert.match(text(find(root,n=>n.attrs.id==='gbPortfolioResultContext')),/Submitted workspace: Sensex/);
   console.log('Portfolio submitted scope, date retention, weight validation, stale/mismatched result and undefined correlation PASS');
 })().catch(e=>{console.error(e);process.exitCode=1;});

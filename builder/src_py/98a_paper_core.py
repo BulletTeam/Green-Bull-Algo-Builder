@@ -84,8 +84,25 @@ def paper_diff(sess, today, now):
         k = _tkey(t)
         nl = paper_progress_count(t)
         cur[k] = (bool(t["open"]), nl)
-        if k not in prev:
+        new = k not in prev
+        if new:
             paper_event(sess, now, "ENTRY", "%s %s | ইন %s @ %.2f | %d লট" % (t["case"], t["side"], t["in"], t["entry"], t["lots"]))
+        if not t.get("basket"):
+            # Single-leg model receipts can contain T1/T2 in the same bar,
+            # including a terminal runner exit. The last leg is the runner
+            # (mark or exit), so the persisted progress count minus one is
+            # the number of previously observed target slices.
+            po, pl = prev.get(k, (True, 1))
+            if po:
+                targets = [lg for lg in (t.get("legs") or []) if lg.get("why") in ("T1", "T2")]
+                for lg in targets[max(0, pl-1):]:
+                    paper_event(sess, now, "PARTIAL", "%s | %s %d lots @ %.2f | %s" %
+                                (t["side"], lg["why"], lg["q"], lg["px"], lg["t"]),
+                                alert_key=(sess.get("id"), k, lg["why"]))
+                if not t["open"]:
+                    paper_event(sess, now, "EXIT", "%s | %s @ %.2f | নেট %+.0f" % (t["side"], t["reason"], t["exit"], t["net"]))
+            continue
+        if new:
             if not t["open"]:
                 paper_event(sess, now, "EXIT", "%s | %s @ %.2f | নেট %+.0f" % (t["side"], t["reason"], t["exit"], t["net"]))
         else:
@@ -107,7 +124,7 @@ def paper_notify(sess, callback, *args):
         callback(*args)
 
 
-def paper_event(sess, now, kind, msg):
+def paper_event(sess, now, kind, msg, *, alert_key=None):
     with PLOCK:
         sess["events"].append({"t": hm_str(now), "day": day_str(now // 1440), "k": kind, "msg": msg})
         del sess["events"][:-400]
@@ -115,7 +132,8 @@ def paper_event(sess, now, kind, msg):
         ic = {"ENTRY": "🟢", "EXIT": "🔴", "PARTIAL": "🟡", "KILL": "⛔", "FEED_ERROR": "⚠️"}[kind]
         paper_notify(sess, tg_send, sess, "%s %s | %s" % (ic, kind, msg))
         if sess.get("_uid"):
-            paper_notify(sess, send_alert, sess["_uid"], kind, "%s Green Bull %s" % (ic, kind), "%s | %s" % (sess.get("name", ""), msg))
+            args=(sess["_uid"], kind, "%s Green Bull %s" % (ic, kind), "%s | %s" % (sess.get("name", ""), msg))
+            paper_notify(sess, send_alert, *args, *((alert_key,) if alert_key is not None else ()))
 
 
 def paper_tick(sess, D, now):

@@ -121,7 +121,7 @@ def deliver(channels, al, text, sleep=None):
     return out
 
 
-def send_alert(uid, event_type, title, body=""):
+def send_alert(uid, event_type, title, body="", dedupe_key=None):
     """ইভেন্ট-টগল দেখে Telegram/WhatsApp-এ ডেমন-থ্রেডে (১২ সেকেন্ড টাইমআউট) পাঠায় — লাইভ লুপ কখনো আটকায় না"""
     if STORE is None:
         return False
@@ -141,7 +141,12 @@ def send_alert(uid, event_type, title, body=""):
     if not critical:
         if in_quiet_hours(al.get("quiet"), time.strftime("%H:%M")):
             return False
-        if is_duplicate((uid, event_type, title), time.time()):
+        # Explicit model event identity is only used by trusted Paper target
+        # notifications; unkeyed callers retain the existing title dedupe.
+        key=(uid,event_type,title)
+        if dedupe_key is not None:
+            key=key+(dedupe_key,)
+        if is_duplicate(key, time.time()):
             return False
     text = "%s\n%s" % (title, body) if body else title
     chans = []

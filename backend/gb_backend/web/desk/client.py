@@ -21,11 +21,21 @@ function savedBacktestPanel(s,row){
  const run=node('button','Run historical backtest');run.type='submit';run.disabled=true;
  const identity={strategy_id:s.strategy_id,snapshot_hash:s.snapshot_hash};
  const selected=()=>({...identity,archive_source:archive.value,...(cutoff.value?{archive_end:cutoff.value}:{})});
- let availability=null,busy=false,token=0;
+ let availability=null,busy=false,token=0,durationRevision=0,lastDuration=days.value;
  const attached=()=>row.isConnected&&panel.isConnected&&row.contains(panel);
- const usable=()=>availability?.state==='verified'&&(availability.archive_end??'')===cutoff.value&&availability.archive_source===archive.value&&days.validity.valid&&Number.isInteger(Number(days.value))
+ const verified=()=>availability?.state==='verified'&&(availability.archive_end??'')===cutoff.value&&availability.archive_source===archive.value;
+ const usable=()=>verified()&&days.validity.valid&&Number.isInteger(Number(days.value))
     &&Number(days.value)>=1&&Number(days.value)<=availability.max_days;
- days.oninput=()=>{run.disabled=busy||!usable();};
+ const clearResult=()=>{
+  output.replaceChildren();
+  if(typeof gbForgetVisibleBacktest==='function')gbForgetVisibleBacktest(panel);
+ };
+ days.oninput=()=>{
+  if(days.value!==lastDuration){
+   lastDuration=days.value;durationRevision++;clearResult();
+  }
+  run.disabled=busy||!usable();
+ };
  async function check(){
   const gen=epoch,req=++token,planned=selected();availability=null;days.disabled=true;run.disabled=true;
   coverageLine.textContent='Checking stored trading sessions…';
@@ -40,7 +50,8 @@ function savedBacktestPanel(s,row){
       archive_cutoff_outside_saved_revision:'This date is outside the saved strategy window.'};
     coverageLine.textContent='Available trading days: unavailable. '+(reasons[r.reason]??'The stored archive could not verify this strategy’s window.');return;
    }
-   availability=r;days.max=String(r.max_days);days.disabled=false;if(!days.value)days.value='1';
+   availability=r;days.max=String(r.max_days);days.disabled=busy;if(!days.value)days.value='1';
+   lastDuration=days.value;
    const source={upstox_spot:'Upstox stored index',legacy_gb_spot:'Legacy GB stored index',owner_private_upstox:'Personal Upstox spot'}[r.spot_source]||'Verified archive';
    coverageLine.textContent='Available: '+r.max_days+' trading day'+(r.max_days===1?'':'s')+
      ' through '+r.through_date+' (IST) · '+source+' · exact archived options. Today is excluded unless archive publication is verified.';
@@ -49,13 +60,12 @@ function savedBacktestPanel(s,row){
  }
  cutoff.onchange=()=>{
   if(busy)return;
-  days.value='';output.replaceChildren();
-  if(typeof gbForgetVisibleBacktest==='function')gbForgetVisibleBacktest(panel);
+  days.value='';lastDuration=days.value;durationRevision++;clearResult();
   if(cutoff.validity.valid)check();
   else{++token;availability=null;days.disabled=true;run.disabled=true;coverageLine.textContent='Choose a valid archive cutoff.';}
  };
  archive.onchange=cutoff.onchange;
- panel.ontoggle=()=>{if(panel.open)check();else if(typeof gbForgetVisibleBacktest==='function')gbForgetVisibleBacktest(panel);};
+ panel.ontoggle=()=>{if(panel.open){if(!busy)check();}else if(typeof gbForgetVisibleBacktest==='function')gbForgetVisibleBacktest(panel);};
  form.append(archiveLabel,cutoffLabel,cutoffHint,coverageLine,label,run);panel.append(form,output);
  form.onsubmit=async e=>{
   e.preventDefault();if(busy||!attached())return;
@@ -64,10 +74,16 @@ function savedBacktestPanel(s,row){
    run.disabled=true;return;
   }
   if(typeof gbForgetVisibleBacktest==='function')gbForgetVisibleBacktest(panel);
-  const gen=epoch,planned=selected();busy=true;cutoff.disabled=true;archive.disabled=true;run.disabled=true;output.textContent='Rechecking archive coverage and running the saved revision…';
+  const gen=epoch,planned=selected(),requestedDays=Number(days.value),
+   requestedToken=availability.coverage_token,durationAtStart=durationRevision;
+  const current=()=>gen===epoch&&attached()&&durationRevision===durationAtStart&&Number(days.value)===requestedDays&&
+   cutoff.value===(planned.archive_end??'')&&archive.value===planned.archive_source&&
+   availability?.coverage_token===requestedToken;
+  busy=true;cutoff.disabled=true;archive.disabled=true;days.disabled=true;run.disabled=true;
+  output.textContent='Rechecking archive coverage and running the saved revision…';
   try{
-   const r=await api('/api/workspace/backtest/saved',{...planned,days:Number(days.value),coverage_token:availability.coverage_token});
-   if(gen!==epoch||!attached())return;
+   const r=await api('/api/workspace/backtest/saved',{...planned,days:requestedDays,coverage_token:requestedToken});
+   if(!current()){if(gen===epoch&&attached())clearResult();return;}
    if(r.strategy_id!==s.strategy_id||r.snapshot_hash!==s.snapshot_hash||r.instrument!==s.instrument||
       r.archive_source!==planned.archive_source||r.execution_eligible!==false||r.live_orders_enabled!==false||!r.dataset)throw Error('Invalid historical result scope');
    const d=r.dataset,spot=d.scope?.spot_source,options=d.scope?.option_archive;
@@ -113,11 +129,13 @@ function savedBacktestPanel(s,row){
    };
    paint();output.append(tradeHost,pager);
    for(const note of r.limitations||[])output.append(node('p',String(note)));
-  }catch(error){if(gen===epoch&&attached()){
+  }catch(error){if(current()){
    output.textContent='Backtest unavailable: '+error.message;
    if(['archive_coverage_changed','backtest_duration_exceeds_archive','archive_coverage_unavailable'].includes(error.message))await check();
+  }else if(gen===epoch&&attached())clearResult();}
+  finally{if(gen===epoch&&attached()){
+   busy=false;cutoff.disabled=false;archive.disabled=false;days.disabled=!verified();run.disabled=!usable();
   }}
-  finally{if(gen===epoch&&attached()){busy=false;cutoff.disabled=false;archive.disabled=false;run.disabled=!usable();}}
  };
  return panel;
 }

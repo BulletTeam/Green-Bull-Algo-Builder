@@ -240,7 +240,7 @@ async function runScanHistory(after=null,windowStart=null){
  if(!start||!end||start>end){$('scanHistoryStatus').textContent='Select an ordered historical date range.';return;}
  const continuing=!!(after||windowStart),request=continuing&&scanHistoryRequest?scanHistoryRequest:{criteria:scanSaved?null:scanCriteria(),scan_id:scanSaved};
  const previousHash=continuing?scanHistory?.criteria_sha256:null;
- const gen=epoch,rev=++scanHistoryRev;scanHistoryBusy=true;$('scanRun').disabled=true;scanHistory=null;scanHistoryRequest=null;scanPage=null;scanPageRequest=null;$('scanXLSX').disabled=true;$('scanEvidence').disabled=true;$('scanHistoryEvidence').disabled=true;$('scanResults').replaceChildren();$('scanCSV').disabled=true;$('scanNext').disabled=true;
+ const gen=epoch,rev=++scanHistoryRev;scanHistoryBusy=true;$('scanRun').disabled=true;scanHistory=null;scanHistoryRequest=null;scanPage=null;scanPageRequest=null;$('scanStatus').textContent='';$('scanXLSX').disabled=true;$('scanEvidence').disabled=true;$('scanHistoryEvidence').disabled=true;$('scanResults').replaceChildren();$('scanCSV').disabled=true;$('scanNext').disabled=true;
  $('scanHistoryRun').disabled=true;$('scanHistoryNext').disabled=true;$('scanHistoryNextDates').disabled=true;$('scanHistoryDay').replaceChildren();$('scanHistorySummary').replaceChildren();$('scanHistoryStatus').textContent='Evaluating historical cutoff snapshots…';
  try{
   const r=await api('/api/workspace/scans/history',{...request,after,start,end});

@@ -386,11 +386,38 @@ const quantPaper=(()=>{
       chart:{closed:r.bars,current:null,generation:r.run_id},markers:r.markers});
     }else $('quantRunChart').textContent='No saved completed spot candles.';
    }else{
-    const e=r.execution_evidence;
+    const e=r.execution_evidence,route=r.route_binding,provider=e?.execution_provider;
+    // The saved run's owner-bound execution provider is authoritative, not
+    // today's routing preferences or the legacy top-level chart source label.
     if(r.markers_simulated!==false||!e||e.source!=='live_run_broker_evidence'||e.run_id!==r.run_id||
-       e.account_id!==r.execution_account_id||e.execution_mode!=='live'||e.live_orders_enabled!==false||
-       r.markers.some(m=>m.source!=='groww_order_trade_observation'))throw Error('Unexpected actual-fill evidence');
-    out.textContent='Live checkpoint '+r.version+' · '+e.state+' · Existing evidence only; no broker was contacted';
+       !uuid.test(r.execution_account_id??'')||e.account_id!==r.execution_account_id||e.execution_mode!=='live'||
+       e.live_orders_enabled!==false||e.execution_eligible!==false||!['groww','kotak'].includes(provider)||
+       route?.execution_account_id!==r.execution_account_id||route.providers?.execution_account_id!==provider||
+       !['primary','backup'].includes(route.source_role)||!Number.isSafeInteger(route.revision)||route.revision<1||
+       !uuid.test(r.data_account_id??'')||route[route.source_role==='primary'?'data_account_id':'backup_account_id']!==r.data_account_id||
+       !Number.isSafeInteger(r.version)||!Number.isSafeInteger(item.version)||r.version<item.version||
+       !['awaiting_reconciliation','open','flat'].includes(e.state)||!Array.isArray(e.markers)||e.markers.length>4096||
+       r.markers.length!==Math.min(e.markers.length,400)||r.markers_truncated!==(e.markers.length>400))
+     throw Error('Unexpected actual-fill evidence');
+    const source=provider+'_order_trade_observation',seen=new Set(),fillIdentity=/^[A-Za-z0-9_-]{1,128}$/;
+    // Each displayed marker must be an exact projection of retained actual
+    // trade evidence. A dispatch ACK or empty observation cannot be a fill.
+    const verified=e.markers.map(m=>{
+     const t=typeof m?.timestamp==='string'&&/T.*(?:Z|[+-]\d{2}:\d{2})$/.test(m.timestamp)?Date.parse(m.timestamp):NaN;
+     const ident=m?.binding_id+':'+m?.fill_id;
+     if(m?.source!==source||!uuid.test(m.binding_id??'')||!fillIdentity.test(m.fill_id??'')||
+        !fillIdentity.test(m.exchange_trade_id??'')||seen.has(ident)||!Number.isSafeInteger(t)||t<0||
+        !['entry','exit'].includes(m.kind)||!['buy','sell'].includes(m.side)||
+        typeof m.contract?.symbol!=='string'||!m.contract.symbol.trim()||m.contract.symbol.length>100||
+        !Number.isSafeInteger(m.quantity)||m.quantity<1||m.quantity>999999999||
+        typeof m.premium!=='string'||!/^\d{1,14}(?:\.\d{1,6})?$/.test(m.premium)||Number(m.premium)<=0)
+      throw Error('Unexpected actual-fill evidence');
+     seen.add(ident);return {id:ident,kind:m.kind,time_ms:t,contract_label:m.side.toUpperCase()+' '+m.contract.symbol,
+      quantity:m.quantity,premium:m.premium,source};
+    }).slice(-400);
+    if(r.markers.some((m,i)=>!m||Object.keys(verified[i]).some(key=>m[key]!==verified[i][key])))
+     throw Error('Unexpected actual-fill evidence');
+    out.textContent='Live checkpoint '+r.version+' · '+(provider==='kotak'?'Kotak':'Groww')+' · '+e.state+' · Existing evidence only; no broker was contacted';
    }
    presentMarks(r);
   }catch(e){if(rev===selection&&gen===generation)out.textContent='Stored run unavailable: '+e.message;}
@@ -2388,14 +2415,15 @@ const quantSearch=(()=>{
         matches.set(market+':'+item.symbol,{symbol:item.symbol,exchange:market,name,archived:item.active===false});
       }
      }
-     const allMatches=[...matches.values()],exact=allMatches.filter(row=>
-      row.symbol===prefix||(row.name&&row.name.toUpperCase()===prefix));
+     const allMatches=[...matches.values()],isExact=row=>row.symbol===prefix||row.name?.toUpperCase()===prefix;
+     const exact=allMatches.filter(isExact);
      // A capped response may omit another exact company label. Require
      // uncapped responses from both catalogs before automatic selection.
      exactCandidate=responsive===markets.length&&results.every(r=>r.status==='fulfilled'&&r.value.items.length<30)&&
       exact.length===1?exact[0]:null;
      rows=allMatches.sort((a,b)=>
-      Number(b.symbol===prefix)-Number(a.symbol===prefix)||Number(b.symbol.startsWith(prefix))-Number(a.symbol.startsWith(prefix))||
+      Number(b.symbol===prefix)-Number(a.symbol===prefix)||Number(isExact(b))-Number(isExact(a))||
+      Number(b.symbol.startsWith(prefix))-Number(a.symbol.startsWith(prefix))||
       a.symbol.localeCompare(b.symbol)||a.exchange.localeCompare(b.exchange)).slice(0,8);
      for(const [index,row] of rows.entries()){
       const name=row.name&&row.name!==row.symbol?h('small',{},row.name):null;
