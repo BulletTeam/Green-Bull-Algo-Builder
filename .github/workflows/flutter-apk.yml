@@ -11,7 +11,15 @@ on:
         type: boolean
         default: false
       desk_origin:
-        description: 'Exact approved HTTPS VPS origin (leave empty for the local Desk)'
+        description: 'Exact approved HTTPS VPS origin for the signed candidate (required)'
+        type: string
+        default: ''
+      release_version_name:
+        description: 'Approved Android release version name (required for signed candidate)'
+        type: string
+        default: ''
+      release_version_code:
+        description: 'Approved Android version code greater than last signed baseline (1); verify installed version before upgrade'
         type: string
         default: ''
 permissions:
@@ -31,11 +39,15 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.50.1'
+      - name: Test fail-closed signed release CI admission
+        run: PYTHONDONTWRITEBYTECODE=1 python3 flutter_app/tool/test_release_ci_gate.py
       - run: flutter_app/build.sh --ci-test
         env:
           GB_ANDROID_DESK_ORIGIN: https://gb-vps.example.test
       - name: Record release-mode build verification (no APK distribution)
-        run: printf 'source_commit=%s\n' "$GITHUB_SHA" >> flutter_app/build/release-verification.txt
+        run: |
+          test "$(grep -c '^source_commit=' flutter_app/build/release-verification.txt)" = 1
+          grep -Fx "source_commit=$GITHUB_SHA" flutter_app/build/release-verification.txt
       - uses: actions/upload-artifact@v4
         with:
           name: green-bull-release-ci-verification
@@ -58,7 +70,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/data-tests.yml/runs?head_sha=$GITHUB_SHA&status=success&per_page=100" --jq '.workflow_runs[].head_sha' | grep -Fx "$GITHUB_SHA"
+          set -euo pipefail
+          gate=flutter_app/tool/release_ci_gate.py
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/workflows/data-tests.yml/runs?head_sha=$GITHUB_SHA&branch=main&event=push&per_page=100" > "$RUNNER_TEMP/gb-ci-runs.json"
+          read -r run_id run_attempt < <(python3 "$gate" pick "$RUNNER_TEMP/gb-ci-runs.json" "$GITHUB_SHA")
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/attempts/$run_attempt/jobs?per_page=100" > "$RUNNER_TEMP/gb-ci-jobs.json"
+          python3 "$gate" jobs "$RUNNER_TEMP/gb-ci-jobs.json" "$GITHUB_SHA" "$run_id" "$run_attempt"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" > "$RUNNER_TEMP/gb-ci-run.json"
+          python3 "$gate" run "$RUNNER_TEMP/gb-ci-run.json" "$GITHUB_SHA" "$run_id" "$run_attempt"
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -74,6 +93,8 @@ jobs:
           GB_ANDROID_KEY_PASSWORD: ${{ secrets.GB_ANDROID_KEY_PASSWORD }}
           GB_ANDROID_CERT_SHA256: ${{ vars.GB_ANDROID_CERT_SHA256 }}
           GB_ANDROID_DESK_ORIGIN: ${{ inputs.desk_origin }}
+          GB_ANDROID_VERSION_NAME: ${{ inputs.release_version_name }}
+          GB_ANDROID_VERSION_CODE: ${{ inputs.release_version_code }}
         run: |
           set -euo pipefail
           umask 077
@@ -83,7 +104,11 @@ jobs:
           printf '%s' "$GB_ANDROID_KEYSTORE_B64" | base64 --decode > "$GB_ANDROID_KEYSTORE"
           unset GB_ANDROID_KEYSTORE_B64
           flutter_app/build.sh --release
-          printf 'source_commit=%s\n' "$GITHUB_SHA" >> flutter_app/build/release-verification.txt
+          test "$(grep -c '^source_commit=' flutter_app/build/release-verification.txt)" = 1
+          grep -Fx "source_commit=$GITHUB_SHA" flutter_app/build/release-verification.txt
+          grep -Fx 'desk_origin=https://32.237.71.230' flutter_app/build/release-verification.txt
+          grep -Fx 'signer_cert_sha256=b9d0668f81e3a18a3af528e0673c46e2ab929f74337f1ea9049e71f84974e3eb' flutter_app/build/release-verification.txt
+          (cd flutter_app/build && sha256sum --check SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
           name: green-bull-signed-release-test-candidate

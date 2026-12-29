@@ -29,7 +29,13 @@ import java.io.ByteArrayInputStream
 class SecureDeskActivity : Activity() {
     private lateinit var web: WebView
     private lateinit var notice: TextView
-    private val home by lazy { "${origin(this)}/" }
+    private val home by lazy {
+        // A remote signed client opens Green Bull's managed Quant Lab, not
+        // the separate legacy Desk shell. Preserve explicit legacy draft
+        // review and the local Termux Desk entry point.
+        val path = if (isVps(this) && pendingDraft == null) "/quant-lab" else "/"
+        "${origin(this)}$path"
+    }
     private val authority by lazy { requireNotNull(Uri.parse(home).encodedAuthority) }
     companion object {
         const val DRAFT_EXTRA = "app.greenbull.strategy_draft"
