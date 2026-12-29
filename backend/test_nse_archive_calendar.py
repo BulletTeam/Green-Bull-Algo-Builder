@@ -180,3 +180,52 @@ class NseArchiveCalendarTests(TestCase):
                        return_value={("NSE_EQ", DAY): changed}):
                 with self.assertRaisesRegex(ValueError, "reference conflict"):
                     reference_store._preserve_reviewed_hours(Mock(), incoming)
+
+
+BSE_NOTICE = "https://www.bseindia.com/markets/MarketInfo/BhavCopy.aspx"
+
+
+def bse_schedule():
+    return (HEAD + f"BSE_EQ,open,{DAY},{SATURDAY},09:15,15:30,{BSE_NOTICE},2026-11-18T12:00:00+00:00\n"
+            f"BSE_FNO,open,{DAY},{SATURDAY},09:15,15:30,{BSE_NOTICE},2026-11-18T12:00:00+00:00").encode()
+
+
+def bse_report(segment, day, *, body=None):
+    url, name = archive_location(segment, day)
+    seg = "CM" if segment == "BSE_EQ" else "FO"
+    text = body if body is not None else f"TradDt,BizDt,Sgmt,TtlTradgVol\n{day},{day},{seg},500\n"
+    return url, text.encode()
+
+
+class BseArchiveCalendarTests(TestCase):
+    def test_bse_location_is_plain_csv_on_the_official_host(self):
+        url, name = archive_location("BSE_FNO", DAY)
+        self.assertEqual(url, "https://www.bseindia.com/download/BhavCopy/Derivative/"
+                              "BhavCopy_BSE_FO_0_0_0_20261119_F_0000.CSV")
+        self.assertEqual(name, url.rsplit("/", 1)[1])
+        self.assertTrue(archive_location("BSE_EQ", DAY)[0].startswith(
+            "https://www.bseindia.com/download/BhavCopy/Equity/"))
+
+    def test_bse_open_day_needs_a_positive_dated_report_and_reviewed_hours(self):
+        docs = dict(bse_report(s, DAY) for s in ("BSE_EQ", "BSE_FNO"))
+        plan, status = archive_calendar_plan(bse_schedule(), DAY, DAY, now=NOW, fetch=docs.get)
+        bse = [(r["segment"], r["state"]) for r in status if r["segment"].startswith("BSE")]
+        self.assertEqual(bse, [("BSE_EQ", "open"), ("BSE_FNO", "open")])
+        rows = {r["segment"]: r for r in plan["observations"]}
+        self.assertEqual(rows["BSE_FNO"]["spans"], [[555, 930]])
+        self.assertTrue(rows["BSE_FNO"]["source_url"].startswith("https://www.bseindia.com/"))
+
+    def test_bse_html_or_wrong_date_or_zero_volume_is_not_open(self):
+        for body in ("<html>not found</html>",
+                     f"TradDt,BizDt,Sgmt,TtlTradgVol\n{NEXT},{NEXT},CM,5\n",
+                     f"TradDt,BizDt,Sgmt,TtlTradgVol\n{DAY},{DAY},CM,0\n"):
+            docs = dict([bse_report("BSE_EQ", DAY, body=body)])
+            plan, status = archive_calendar_plan(bse_schedule(), DAY, DAY, now=NOW, fetch=docs.get)
+            eq = [r for r in status if r["segment"] == "BSE_EQ"][0]
+            self.assertNotEqual(eq["state"], "open")
+            self.assertFalse([r for r in plan["observations"] if r["segment"] == "BSE_EQ"])
+
+    def test_nse_only_schedule_never_adds_bse_outcomes(self):
+        docs = dict(report(s, DAY) for s in ("NSE_EQ", "NSE_FNO"))
+        _, status = archive_calendar_plan(schedule(), DAY, DAY, now=NOW, fetch=docs.get)
+        self.assertEqual({r["segment"] for r in status}, {"NSE_EQ", "NSE_FNO"})

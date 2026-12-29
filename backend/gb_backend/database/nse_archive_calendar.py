@@ -14,14 +14,25 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from .reference_plans import IST, calendar_source_review, checked_day, digest, session_row
 
 SOURCE = "official_exchange_bhavcopy"
-SEGMENTS = {"NSE_EQ": "CM", "NSE_FNO": "FO"}
+SEGMENTS = {"NSE_EQ": "CM", "NSE_FNO": "FO", "BSE_EQ": "CM", "BSE_FNO": "FO"}
+NSE_SEGMENTS = ("NSE_EQ", "NSE_FNO")
+BSE_ROOT = "https://www.bseindia.com/download/BhavCopy"
 MAX_BYTES = 32 * 1024 * 1024
 MAX_DAYS = 31
 EXCHANGE = "https://archives.nseindia.com"
 
 
+def _exchange(segment):
+    return segment.split("_")[0]
+
+
 def archive_location(segment, day):
     group = SEGMENTS[segment]
+    if _exchange(segment) == "BSE":
+        # BSE publishes the same UDiFF report as a plain, unzipped CSV.
+        filename = f"BhavCopy_BSE_{group}_0_0_0_{checked_day(day).replace('-', '')}_F_0000.CSV"
+        folder = "Equity" if group == "CM" else "Derivative"
+        return f"{BSE_ROOT}/{folder}/{filename}", filename
     filename = f"BhavCopy_NSE_{group}_0_0_0_{checked_day(day).replace('-', '')}_F_0000.csv"
     return f"{EXCHANGE}/content/{group.lower()}/{filename}.zip", filename
 
@@ -50,12 +61,15 @@ def _report_digest(raw, segment, day):
         raise ValueError("invalid NSE archive size")
     _, expected = archive_location(segment, day)
     try:
-        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
-            items = archive.infolist()
-            if len(items) != 1 or items[0].filename != expected or items[0].file_size > MAX_BYTES:
-                raise ValueError("unexpected NSE archive member")
-            with archive.open(items[0]) as csv:
-                body = csv.read(MAX_BYTES + 1)
+        if _exchange(segment) == "BSE":
+            body = raw
+        else:
+            with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+                items = archive.infolist()
+                if len(items) != 1 or items[0].filename != expected or items[0].file_size > MAX_BYTES:
+                    raise ValueError("unexpected NSE archive member")
+                with archive.open(items[0]) as csv:
+                    body = csv.read(MAX_BYTES + 1)
         found_trade = False
         for row in csv_rows(body, {"TRADDT", "BIZDT", "SGMT", "TTLTRADGVOL"}):
             if (row["TRADDT"], row["BIZDT"], row["SGMT"]) != (day, day, SEGMENTS[segment]):
@@ -81,7 +95,7 @@ def _schedule(raw):
         if segment not in SEGMENTS or status not in {"open", "closed"}:
             raise ValueError("invalid NSE hours evidence")
         begin, end = (date_value(row[key], True) for key in ("VALID_FROM", "VALID_THROUGH"))
-        notice = source_url(row["SOURCE"], "NSE")
+        notice = source_url(row["SOURCE"], _exchange(segment))
         review = calendar_source_review(begin, dict(fetched_at=row["FETCHED_AT"], valid_from=begin, valid_through=end))
         # Exact closures may take precedence over an ordinary timetable.
         if status == "closed" and (begin != end or row["START"] or row["END"]):
@@ -151,7 +165,10 @@ def archive_calendar_plan(raw, first, last, *, now=None, fetch=None, exact_raw=N
     for offset in range((last - first).days + 1):
         day = first + timedelta(days=offset)
         label = day.isoformat()
-        for segment in sorted(SEGMENTS):
+        # BSE is only processed when its hours were explicitly reviewed, so NSE-only
+        # runs keep their previous output.
+        for segment in sorted(s for s in SEGMENTS if s in NSE_SEGMENTS or schedule[s]
+                              or any(k[0] == s for k in exact_rows)):
             entries = schedule[segment]
             matches = [e for e in entries if e[0] <= label <= e[1]]
             bundled = exact_rows.get((segment, label))
@@ -194,7 +211,7 @@ def verify_archive_review(row):
     proof = row.get("archive_review")
     if not isinstance(proof, dict) or set(proof) != {"notice_url", "report_sha256"} or row["segment"] not in SEGMENTS:
         raise ValueError("invalid NSE archive evidence")
-    notice = source_url(proof["notice_url"], "NSE")
+    notice = source_url(proof["notice_url"], _exchange(row["segment"]))
     sha = proof["report_sha256"]
     if row["status"] == "closed":
         if sha is not None or row["source_url"] != notice:
