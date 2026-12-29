@@ -21,6 +21,7 @@ umask 077
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mode="${1:---release}"
+apk_version_args=()
 case "$mode" in
   --ci-test)
     # Disposable CI signing identity; never distribute this APK.
@@ -40,7 +41,30 @@ case "$mode" in
     : "${GB_ANDROID_STORE_PASSWORD:?Release keystore password required}"
     : "${GB_ANDROID_KEY_PASSWORD:?Release key password required}"
     : "${GB_ANDROID_CERT_SHA256:?Expected release certificate SHA-256 required}"
+    : "${GB_ANDROID_VERSION_NAME:?Approved release version name required}"
+    : "${GB_ANDROID_VERSION_CODE:?Approved monotonically increasing release version code required}"
+    [[ "$GB_ANDROID_VERSION_NAME" =~ ^[0-9]+(\.[0-9]+){1,3}([-+][A-Za-z0-9.-]+)?$ ]]
+    [[ "$GB_ANDROID_VERSION_CODE" =~ ^[1-9][0-9]{0,9}$ ]]
+    # The verified previous signed artifact used versionCode 1. A new test
+    # candidate must preserve its signing identity and target the approved
+    # HTTPS origin. A device may have a higher version; check before install.
+    (( GB_ANDROID_VERSION_CODE > 1 && GB_ANDROID_VERSION_CODE <= 2100000000 ))
+    [[ "${GB_ANDROID_DESK_ORIGIN:-}" = 'https://32.237.71.230' ]]
+    [[ "$desk_origin" = 'https://32.237.71.230' ]]
+    pinned_release_cert=$(printf '%s' "$GB_ANDROID_CERT_SHA256" | tr -d ':' | tr '[:upper:]' '[:lower:]')
+    [[ "$pinned_release_cert" = 'b9d0668f81e3a18a3af528e0673c46e2ab929f74337f1ea9049e71f84974e3eb' ]]
+    apk_version_args=(--build-name="$GB_ANDROID_VERSION_NAME" --build-number="$GB_ANDROID_VERSION_CODE")
+    release_commit=$(git -C "$src" rev-parse --verify HEAD)
+    [[ "$release_commit" =~ ^[0-9a-f]{40}$ ]]
+    test -z "$(git -C "$src" status --porcelain --untracked-files=all)"
     test -f "$GB_ANDROID_KEYSTORE"
+    # Fail before creating a Flutter project if the protected environment has
+    # the wrong keystore/alias. The same certificate is checked again against
+    # the actual signed APK below.
+    keytool -exportcert -keystore "$GB_ANDROID_KEYSTORE" -alias "$GB_ANDROID_KEY_ALIAS" \
+      -storepass:env GB_ANDROID_STORE_PASSWORD > "$work/preflight-signing-cert.der"
+    preflight_signer_sha=$(sha256sum "$work/preflight-signing-cert.der" | cut -d' ' -f1)
+    test "$preflight_signer_sha" = "$pinned_release_cert"
     export GB_ANDROID_KEYSTORE GB_ANDROID_KEY_ALIAS GB_ANDROID_STORE_PASSWORD GB_ANDROID_KEY_PASSWORD GB_ANDROID_CERT_SHA256
     ;;
   *) echo "Usage: build.sh --ci-test | --release" >&2; exit 2 ;;
@@ -128,7 +152,7 @@ dart "$src/tool/check_api.dart"
 flutter pub get
 flutter analyze
 flutter test
-flutter build apk --release --dart-define="GB_VPS_DESK=$vps_desk"
+flutter build apk --release --dart-define="GB_VPS_DESK=$vps_desk" "${apk_version_args[@]}"
 apk=build/app/outputs/flutter-apk/app-release.apk
 sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?Android SDK required}}"
 signer=$(find "$sdk/build-tools" -type f -name apksigner | sort -V | tail -1)
@@ -142,6 +166,9 @@ python3 - "$work/signature.txt" "$mode" "$work/signing-cert.der" <<'PY'
 import hashlib,os,re,sys
 from pathlib import Path
 report=Path(sys.argv[1]).read_text()
+numbers=re.findall(r"^Number of signers: (\d+)$",report,re.M)
+if numbers and numbers!=["1"]:
+    raise SystemExit("APK must contain exactly one signer")
 expected=hashlib.sha256(Path(sys.argv[3]).read_bytes()).hexdigest()
 lines=[line.strip() for line in report.splitlines() if "certificate SHA-256 digest:" in line and "Signer" in line]
 digests=set()
@@ -163,12 +190,40 @@ PY
 analyzer="$sdk/cmdline-tools/latest/bin/apkanalyzer"
 test -x "$analyzer"
 test "$("$analyzer" manifest debuggable "$apk")" = false
-test "$("$analyzer" manifest application-id "$apk")" = app.greenbull.green_bull
+application_id=$("$analyzer" manifest application-id "$apk")
+test "$application_id" = app.greenbull.green_bull
+# Read the origin from the signed binary, never just the configured input.
+aapt2="$(dirname "$signer")/aapt2"
+test -x "$aapt2"
+"$aapt2" dump resources "$apk" > "$work/apk-resources.txt"
+python3 - "$work/apk-resources.txt" "$desk_origin" <<'GB_ORIGIN_CHECK'
+import re,sys
+from pathlib import Path
+text=Path(sys.argv[1]).read_text()
+blocks=re.findall(r'^\s*resource 0x[0-9a-f]+ string/gb_private_desk_origin\s*\n((?:\s+\([^\n]*\) [^\n]+\n)+)',text,re.M)
+if len(blocks)!=1:
+    raise SystemExit("Missing or ambiguous embedded Desk origin")
+values=re.findall(r'^\s*\(([^\n]*)\) "([^"\n]+)"\s*$',blocks[0],re.M)
+if values != [('',sys.argv[2])]:
+    raise SystemExit("Embedded Desk origin mismatch or resource overlay")
+GB_ORIGIN_CHECK
+version_name=$("$analyzer" manifest version-name "$apk")
+version_code=$("$analyzer" manifest version-code "$apk")
+[[ "$version_name" =~ ^[0-9]+(\.[0-9]+){1,3}([-+][A-Za-z0-9.-]+)?$ ]]
+[[ "$version_code" =~ ^[1-9][0-9]{0,9}$ ]]
+(( version_code <= 2100000000 ))
+signer_cert_sha=$(sha256sum "$work/signing-cert.der" | cut -d' ' -f1)
+[[ "$signer_cert_sha" =~ ^[0-9a-f]{64}$ ]]
+if [ "$mode" = --release ]; then
+  test "$version_name" = "$GB_ANDROID_VERSION_NAME"
+  test "$version_code" = "$GB_ANDROID_VERSION_CODE"
+fi
 mkdir -p "$src/build"
 commit=$(git -C "$src" rev-parse HEAD 2>/dev/null || echo unknown)
+if [ "$mode" = --release ]; then test "$commit" = "$release_commit"; fi
 apk_sha=$(sha256sum "$apk" | cut -d' ' -f1)
 built_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-provenance="source_commit=$commit\napk_sha256=$apk_sha\nbuilt_utc=$built_utc\nvps_desk=$vps_desk\n"
+provenance="source_commit=$commit\napk_sha256=$apk_sha\nbuilt_utc=$built_utc\nvps_desk=$vps_desk\ndesk_origin=$desk_origin\napplication_id=$application_id\nversion_name=$version_name\nversion_code=$version_code\nsigner_cert_sha256=$signer_cert_sha\n"
 if [ "$mode" = --ci-test ]; then
   printf "mode=release-build-ci-only\nmanifest_debuggable=false\napk_signature_verified=true\ndistributable=false\n$provenance" > "$src/build/release-verification.txt"
 else
