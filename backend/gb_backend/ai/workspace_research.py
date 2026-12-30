@@ -1,7 +1,7 @@
 """Independent descriptive research on a single, bounded market snapshot."""
 from collections import defaultdict
 from datetime import date, datetime, timedelta
-from decimal import Decimal as D, localcontext
+from decimal import Decimal as D, InvalidOperation, localcontext
 from itertools import groupby
 from statistics import mean, median
 from zoneinfo import ZoneInfo
@@ -263,17 +263,33 @@ def participation(rows):
 
 
 def time_cycles(rows, timeframe):
+    if timeframe not in TIMEFRAMES or not isinstance(rows,(list,tuple)) or len(rows)>MAX_BARS:
+        raise ValueError("invalid cycle observation scope")
     groups = defaultdict(list)
+    durations = defaultdict(int)
     increments = []
     last = None
+    previous_day = None
     for row in rows:
-        day = date.fromisoformat(row['period_start'] if timeframe=='monthly' else row['day'])
-        close = D(row['close'])
+        try:
+            observed_day=date.fromisoformat(row['day'])
+            day=date.fromisoformat(row['period_start']) if timeframe=='monthly' else observed_day
+            op,close=(D(str(row[k])) for k in ('open','close'))
+        except (KeyError,TypeError,ValueError,InvalidOperation) as exc:
+            raise ValueError("invalid cycle observation") from exc
+        if (observed_day.isoformat()!=row['day'] or (previous_day is not None and observed_day<=previous_day)
+                or (timeframe=='monthly' and (day.isoformat()!=row['period_start'] or day!=observed_day.replace(day=1)))
+                or not all(x.is_finite() and 0<x<D('1e12') for x in (op,close))):
+            raise ValueError("invalid cycle observation chronology or price")
         label = day.strftime('%a') if timeframe == 'daily' else day.strftime('%b')
-        groups[label].append(100*(close/D(row['open'])-1))
+        groups[label].append(100*(close/op-1))
         if last is not None:
             increments.append(close/last-1)
+            # A calendar distance is an observed endpoint property, not a
+            # reviewed expected-session count. Never insert synthetic sessions.
+            durations[(observed_day-previous_day).days]+=1
         last = close
+        previous_day = observed_day
     seasonal=[]
     for label,values in groups.items():
         avg=mean(values);n=len(values)
@@ -296,7 +312,8 @@ def time_cycles(rows, timeframe):
         periodicity.append(dict(lag=lag, pairs=len(xs), correlation=fmt(corr),
                                 state="descriptive" if corr is not None else "insufficient_or_constant"))
     return dict(seasonality=seasonal, periodicity=periodicity,return_observations=len(increments),
-                method="Open-to-close returns bucketed by weekday for daily, closing month for weekly, or calendar month for monthly. Close-to-close autocorrelation uses observation lags; daily session coverage is not verified. Small samples, dependence, missing sessions and multiple comparisons limit interpretation. No periodic forecast.")
+                interval_durations=[dict(calendar_days=days,count=count) for days,count in sorted(durations.items())],
+                method="Open-to-close returns bucketed by weekday for daily, closing month for weekly, or calendar month for monthly. Close-to-close autocorrelation uses observation lags; calendar-day distances are the exact observed closing date differences, not a verified missing-session count. No exchange calendar is inferred. Small samples, dependence, missing sessions and multiple comparisons limit interpretation. No periodic forecast.")
 
 
 def joint_observation_evidence(bars, timeframe):

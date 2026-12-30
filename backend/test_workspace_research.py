@@ -110,6 +110,60 @@ class WorkspaceResearchTests(unittest.TestCase):
         different=dict(result[1],price_basis='explicit_other')
         self.assertEqual(contiguous_period_suffix([result[0],different]),[different])
 
+    def test_cycle_intervals_expose_actual_observation_date_spacing(self):
+        from gb_backend.ai.workspace_research import time_cycles
+        from gb_backend.ai.research_engine_views import project
+        from gb_backend.ai.research_evidence import canonical
+        source=history(5)
+        dates=("2025-01-01","2025-01-02","2025-01-06","2025-01-07","2025-01-15")
+        for row,day in zip(source["bars"],dates):
+            row.update(day=day,fetched_at=day+"T18:00:00+05:30")
+        report=analyze(source,"daily",20,today=TODAY)
+        expected=[dict(calendar_days=1,count=2),dict(calendar_days=4,count=1),dict(calendar_days=8,count=1)]
+        self.assertEqual(report["time"]["interval_durations"],expected)
+        self.assertEqual(sum(x["count"] for x in expected),report["time"]["return_observations"])
+        report["evidence_sha256"]=canonical(report)[1]
+        self.assertEqual(project(report)["cycle"]["interval_durations"],expected)
+        self.assertEqual(time_cycles([],"weekly")["interval_durations"],[])
+        self.assertEqual(time_cycles(source["bars"][:1],"daily")["interval_durations"],[])
+        # Count actual ending observation dates, not synthetic period starts.
+        monthly=[dict(day=d,period_start=d[:7]+"-01",open="10",close="11")
+                 for d in ("2025-01-31","2025-02-28","2025-03-28")]
+        self.assertEqual(time_cycles(monthly,"monthly")["interval_durations"],
+                         [dict(calendar_days=28,count=2)])
+        for invalid in ([{"open":"10","close":"11"}],
+                        [dict(day="2025-02-30",open="10",close="11")],
+                        source["bars"][:1]*2,source["bars"][::-1],
+                        [dict(source["bars"][0],close=None)],
+                        [dict(source["bars"][0],open="0")]):
+            with self.subTest(invalid=invalid),self.assertRaises(ValueError):
+                time_cycles(invalid,"daily")
+
+    def test_cycle_panel_renders_exact_calendar_interval_histogram(self):
+        import json,shutil,subprocess
+        from pathlib import Path
+        from gb_backend.ai.workspace_research import time_cycles
+        node=shutil.which("node")
+        if not node:self.skipTest("Node unavailable")
+        rows=[dict(day=d,open="10",close="11") for d in
+              ("2025-01-01","2025-01-02","2025-01-06","2025-01-07","2025-01-15")]
+        cycle=time_cycles(rows,"daily")
+        source=Path(__file__).parent/"gb_backend"/"web"/"desk"/"lab_engine_views.py"
+        script=r"""
+const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
+const source=fs.readFileSync(process.argv[1],'utf8'),start=source.indexOf('function renderCycleEvidence('),end=source.indexOf('function renderRegimeEvidence(',start);
+assert.ok(start>=0&&end>start);
+const tables=[],paragraphs=[],host={append:(...items)=>paragraphs.push(...items)};
+const ctx=vm.createContext({labTable:(_,columns,rows)=>tables.push({columns,rows}),node:(_,text)=>text,cycle:JSON.parse(process.argv[2]),host});
+vm.runInContext(source.slice(start,end)+'\nrenderCycleEvidence(host,cycle);',ctx);
+const data=tables.find(x=>x.columns[0]==='Calendar days');
+assert.ok(data,'canonical response must render existing interval table');
+assert.deepEqual(JSON.parse(JSON.stringify(data.rows)),[[1,2],[4,1],[8,1]]);
+assert.ok(paragraphs.some(x=>x.includes('not verified missing exchange sessions')));
+"""
+        r=subprocess.run([node,"-e",script,str(source),json.dumps(cycle)],text=True,capture_output=True,check=False)
+        self.assertEqual(r.returncode,0,r.stderr)
+
     def test_flat_history_and_intraday_boundaries(self):
         source=history(30)
         for r in source['bars']:r.update(open='4',high='4',low='4',close='4',volume='0')
