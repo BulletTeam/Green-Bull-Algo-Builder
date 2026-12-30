@@ -104,6 +104,46 @@ class LinkedReplayTests(TestCase):
         bad=deepcopy(self.spec);bad["project_id"]=uid(999)
         with self.assertRaises(Denied):self.prepare(bad)
 
+    def test_maximum_staggered_grid_matches_clock_without_per_date_clock_rebuild(self):
+        from datetime import timedelta
+        from unittest.mock import patch
+        from gb_backend.ai.linked_replay import prepare
+        from gb_backend.ai.research_replay import Observation,ReplayClock
+        from hashlib import sha256
+        project,base=fixtures()
+        lab=project["layout"]["labs"][0]
+        members=[];panels=[];refs=[];reports={};sources=[]
+        for i in range(8):
+            symbol=f"FIXTURE{i}";pid=uid(400+i);rid=uid(500+i)
+            members.append(dict(exchange="NSE",symbol=symbol,weight="1"))
+            panels.append(dict(id=pid,tool="chart" if i%2==0 else "table",wide=False,note="",group_id=GROUP))
+            rows=[];observations=[]
+            for j in range(120):
+                day=(date(2024,1,1)+timedelta(days=8*j+i)).isoformat()
+                row=dict(day=day,open="100",high="102",low="99",close=str(100+i%2),volume="7",fetched_at=ACQUIRED,price_basis="unknown")
+                raw=canonical(row)[0].encode()
+                rows.append(row);observations.append(Observation(day+"T00:00:00Z",ACQUIRED,None,raw,sha256(raw).hexdigest()))
+            report=dict(base[REPORT_A]["report"],symbol=symbol,as_of=rows[-1]["day"],bars=rows,window=120,
+                        instrument=dict(id=uid(600+i),isin=f"INE000{i}01001"))
+            raw,digest=canonical(report)
+            reports[rid]=dict(report_id=rid,created_at=ACQUIRED,evidence_sha256=digest,canonical_json=raw,report=report,private=True)
+            refs.append(dict(panel_id=pid,report_id=rid,report_sha256=digest))
+            sources.append((pid,tuple(observations)))
+        lab.update(members=members,panels=panels);lab["groups"][0]["context"]["members"]=members
+        project["evidence_sha256"]=canonical({k:v for k,v in project.items() if k not in ("current","evidence_sha256")})[1]
+        spec=dict(self.spec,project_sha256=project["evidence_sha256"],panels=refs)
+        with patch.object(ReplayClock,"seek",side_effect=AssertionError("must not rebuild for each date")):
+            receipt=prepare(spec,lambda *_:project,lambda rid:reports[rid])
+        timeline=receipt["timeline"];counts=receipt["prefix_counts"]
+        self.assertEqual(len(timeline),960)
+        self.assertEqual(counts[0],[1,0,0,0,0,0,0,0]);self.assertEqual(counts[-1],[120]*8)
+        # Actual frame semantics independently checked at sparse boundaries.
+        clock=ReplayClock(tuple(sources),timeline[0]+"T00:00:00Z",basis="retrospective_observed")
+        for index in (0,1,7,8,119,300,601,958,959):
+            f=clock.seek(timeline[index]+"T00:00:00Z").frame()
+            want=[next((k+1 for k,row in enumerate(values) if row is f[pid]["observation"]),0) for pid,values in sources]
+            self.assertEqual(counts[index],want)
+
     def test_retrospective_clock_preserves_acquisition_without_certifying_as_of(self):
         import hashlib
         from gb_backend.ai.research_replay import Observation,ReplayClock,reopen_checkpoint

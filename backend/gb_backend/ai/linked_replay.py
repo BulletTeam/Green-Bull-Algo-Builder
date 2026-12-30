@@ -4,6 +4,7 @@ The caller supplies authenticated project-revision and research-report readers;
 this module has no market/provider/strategy execution access. Checkpoints bind
 the immutable owned references, not uploaded prices or latest market data.
 """
+from bisect import bisect_right
 from datetime import date, datetime
 from hashlib import sha256
 import json
@@ -175,13 +176,13 @@ def _resolve(spec,project_read,report_read,*,cursor=None,pins=None):
         raise ValueError("replay cursor or comparison pin outside frozen timeline")
     clock=ReplayClock(tuple(sources),_instant(selected_day),pins=tuple(_instant(p) for p in pins),
                       basis="retrospective_observed")
-    assert [t[:10] for t in clock.timeline]==timeline
-    indexes={panel:{row.observed_at:i+1 for i,row in enumerate(values)} for panel,values in sources}
-    prefix_counts=[]
-    for day in timeline:
-        frame=clock.seek(_instant(day)).frame()
-        prefix_counts.append([indexes[panel][frame[panel]["observation"].observed_at]
-                              if frame[panel]["observation"] is not None else 0 for panel,_ in sources])
+    if [t[:10] for t in clock.timeline]!=timeline:raise ValueError("linked replay timeline mismatch")
+    # ReplayClock validates the immutable timeline, selected cursor and pins
+    # once. Each retrospective frame is exactly the latest observed date at or
+    # before the cursor, so use a precomputed sorted vector per panel instead
+    # of rebuilding and revalidating every clock for every date.
+    observed_days=[tuple(row.observed_at[:10] for row in values) for _,values in sources]
+    prefix_counts=[[bisect_right(days,day) for days in observed_days] for day in timeline]
     checkpoint=dict(version=VERSION,format=FORMAT,mode=MODE,project_id=scope["project_id"],
                     project_revision=scope["project_revision"],project_sha256=scope["project_sha256"],
                     project_layout_sha256=canonical(project["layout"])[1],lab_id=lab["id"],group_id=group["id"],
