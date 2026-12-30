@@ -767,6 +767,17 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
                 exact_lot=getattr(D,"opt_contract_lot",{}).get(key)
                 if not exact_lot:raise ValueError("Exact single-leg contract lot unavailable")
                 lot=int(exact_lot)
+            elif now is None and (getattr(D,"historical_input",{}) or {}).get("source") in ("sqlite_archive","csv_archive"):
+                # Local raw historical archives have exact contract lots as
+                # well as a legacy expiry-wide lot. Never persist a modeled
+                # fill with an absent or contradictory selected lot. Secure
+                # Desk already rejects this before invoking the evaluator.
+                exact_lot=getattr(D,"opt_contract_lot",{}).get(key)
+                expiry_lot=D.exp_lot.get(ex)
+                if (type(exact_lot) is not int or exact_lot<=0 or
+                        type(expiry_lot) is not int or expiry_lot<=0 or exact_lot!=expiry_lot):
+                    raise ValueError("Exact selected historical contract lot is unavailable or conflicts with the expiry lot. Review archive metadata.")
+                lot=exact_lot
             r = evaluate_leg_trade(cs,xs,ct,j,te,day_end,lot,G,size_state,now,sq,slip,sl_first)
             if "state" in r:
                 reason = r["state"]
