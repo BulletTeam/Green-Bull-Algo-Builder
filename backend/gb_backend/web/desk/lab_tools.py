@@ -213,7 +213,7 @@ function dockDownload(name,data,type='application/json'){
 }
 function dockEvidenceFill(host,tool,items,p,l){
  if(!items.length){host.textContent='Select instruments in the master Lab.';return;}
- const [label,pick]=dockChoice('Evidence instrument',items.map((x,i)=>[String(i),x.exchange+':'+x.symbol]),'0'),content=node('div','');host.append(label,content);
+ const [label,pick]=dockChoice('Evidence instrument',items.map((x,i)=>[String(i),x.exchange+':'+x.symbol]),'0'),content=node('div','');pick.setAttribute('aria-label','Evidence instrument');host.append(label,content);
  const render=()=>{
   content.replaceChildren();const item=items[Number(pick.value)],r=item.report;
   content.append(node('p',item.exchange+':'+item.symbol+' · '+item.source+' · '+item.status),node('p','Evidence SHA-256 '+item.evidence_sha256));
@@ -225,14 +225,46 @@ function dockEvidenceFill(host,tool,items,p,l){
   else if(tool==='financial'){labTable(content,['Metric','Frequency','Period','Value','Reason'],r.financial_ratios.map(x=>[x.metric,x.frequency,x.period,x.value,x.reason??'Matched']));}
   else if(tool==='timeline'){labTable(content,['Date','Close','Volume','Acquired'],r.timeline.map(x=>[x.day,x.close,x.volume,x.fetched_at]));}
   else if(tool==='research_export'){content.append(dockButton('Export selected evidence JSON',()=>dockDownload('greenbull-evidence.json',JSON.stringify(item,null,2))));}
-  else if(tool==='replay'){dockReplay(content,r.timeline,item.evidence_sha256);}
+  else if(tool==='replay'){dockReplay(content,item);}
   else if(tool==='workbench'){dockDataset(content,item);dockTransfer(content,l);}
   for(const caveat of r.limitations)content.append(node('p',caveat));
   if(!r.timeline.length)content.append(node('p','No stored observations available.'));
  };
  pick.onchange=render;render();
 }
-function dockReplay(host,rows,digest){
+function replayCanonicalJSON(value){
+ if(Array.isArray(value))return '['+value.map(replayCanonicalJSON).join(',')+']';
+ if(value!==null&&typeof value==='object')return '{'+Object.keys(value).sort().map(k=>JSON.stringify(k)+':'+replayCanonicalJSON(value[k])).join(',')+'}';
+ return JSON.stringify(value);
+}
+async function replayCheckpoint(item,index){
+ const rows=item?.report?.timeline;
+ // This panel consumes the existing daily evidence API. A checkpoint is the
+ // selected historical prefix, never a reread of current data or a point-in-
+ // time acquisition claim. Bind the source receipt AND instrument metadata.
+ if(!Array.isArray(rows)||!rows.length||rows.length>120||!Number.isInteger(index)||index<0||index>=rows.length||
+    ![item.exchange,item.symbol,item.source,item.status].every(v=>typeof v==='string'&&v.length>0&&v.length<=128)||
+    !/^[a-f0-9]{64}$/.test(item.evidence_sha256||''))throw Error('Invalid replay evidence scope');
+ const prefix=rows.slice(0,index+1);
+ let previous='';
+ for(const row of prefix){
+  if(!row||Object.keys(row).sort().join(',')!=='close,day,fetched_at,volume'||
+     typeof row.day!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(row.day)||row.day<=previous||
+     typeof row.close!=='string'||![row.volume,row.fetched_at].every(v=>v===null||typeof v==='string'))
+   throw Error('Invalid observed history');
+  previous=row.day;
+ }
+ const payload={version:1,format:'greenbull-research-replay-v1',mode:'historical_observation_replay',
+  instrument:{exchange:item.exchange,symbol:item.symbol},source:item.source,source_status:item.status,timeframe:'daily',
+  source_evidence_sha256:item.evidence_sha256,observation_index:index,as_of:prefix.at(-1).day,
+  data_basis:'latest_stored_revisions',rows:prefix.map(row=>({...row})),point_in_time_verified:false,live:false,execution_eligible:false};
+ if(!globalThis.crypto?.subtle||!globalThis.TextEncoder)throw Error('Replay checkpoint hash unavailable in this browser');
+ const canonical=replayCanonicalJSON(payload);
+ const hash=Array.from(new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256',new TextEncoder().encode(canonical))),b=>b.toString(16).padStart(2,'0')).join('');
+ return {...payload,checkpoint_sha256:hash};
+}
+function dockReplay(host,item){
+ const rows=item.report.timeline;
  if(!rows.length)return;
  const [label,slider]=dockField('Observation index','range','0',{min:'0',max:String(rows.length-1),step:'1'}),detail=node('div',''),clock=node('p','');
  slider.setAttribute('aria-label','Observation index');let timer=null;
@@ -242,7 +274,21 @@ function dockReplay(host,rows,digest){
  const play=dockButton('Play observations',()=>{if(timer!==null){stop();return;}if(Number(slider.value)===rows.length-1)slider.value='0';show();play.textContent='Pause observations';timer=setInterval(()=>{if(!host.isConnected||!slider.isConnected||Number(slider.value)>=rows.length-1){stop();return;}step(1);},600);});
  dockRenderers.push({dispose:stop});
  slider.oninput=()=>{stop();show();};
- host.append(node('p','Historical observation replay; latest stored revisions, not point-in-time or live.'),label,play,dockButton('Previous observation',()=>{stop();step(-1);}),dockButton('Next observation',()=>{stop();step(1);}),clock,dockButton('Export replay checkpoint',()=>{stop();dockDownload('greenbull-replay-checkpoint.json',JSON.stringify({source_evidence_sha256:digest,observation_index:Number(slider.value),rows:rows.slice(0,Number(slider.value)+1),live:false,execution_eligible:false},null,2));}),detail);show();
+ const exportStatus=node('p',''),exportButton=dockButton('Export replay checkpoint',async()=>{
+  stop();if(exportButton.disabled)return;
+  const gen=epoch,index=Number(slider.value),alive=()=>gen===epoch&&host.isConnected&&slider.isConnected&&exportButton.isConnected;
+  exportButton.disabled=true;exportStatus.textContent='Preparing exact observed prefix…';
+  try{
+   const checkpoint=await replayCheckpoint(item,index);
+   if(!alive())return;
+   if(index!==Number(slider.value)){exportStatus.textContent='Observation changed; export again.';return;}
+   dockDownload('greenbull-replay-checkpoint.json',JSON.stringify(checkpoint,null,2));
+   exportStatus.textContent='Historical prefix exported · SHA-256 '+checkpoint.checkpoint_sha256;
+  }catch(error){if(alive())exportStatus.textContent=error.message;}
+  finally{if(alive())exportButton.disabled=false;}
+ });
+ exportStatus.setAttribute('role','status');
+ host.append(node('p','Historical observation replay; latest stored revisions, not point-in-time or live.'),label,play,dockButton('Previous observation',()=>{stop();step(-1);}),dockButton('Next observation',()=>{stop();step(1);}),clock,exportButton,exportStatus,detail);show();
 }
 function dockDataset(host,item){
  const [fromLabel,from]=dockField('From observation','date',item.report.timeline[0]?.day??'');
