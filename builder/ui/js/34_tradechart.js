@@ -363,7 +363,7 @@ async function openChart(i, legIndex=0, focusLeg=false) {
   }
   let d;
   try {
-    d=await api('/api/chart',{settings:JSON.parse(runSettings),date:selected.date,side:selected.side,
+    d=result.saved_run?await api('/api/vault/run_chart',{run_id:result.saved_run.run_id,trade_index:i,leg_index:T.basket?legIndex:0}):await api('/api/chart',{settings:JSON.parse(runSettings),date:selected.date,side:selected.side,
       expiry:selected.expiry,in:selected.in,out:selected.out,entry:selected.entry,exit:selected.exit,
       case:selected.case,legs:selected.legs,slh:selected.slh,sl0:selected.sl0});
   } catch (_) {d=null;}

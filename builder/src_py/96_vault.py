@@ -329,6 +329,8 @@ class DBVault:
              "created": r["created_at"], "updated": r["updated_at"], "summary": r["stats"]}
         if r.get("deleted_at"):
             d["deleted"] = r["deleted_at"]
+        if r.get("run_id"):
+            d["run_id"]=r["run_id"]
         if "settings" in r:
             d["settings"] = r["settings"]
         return d
@@ -400,6 +402,13 @@ def vault_api(op, b):
         return {"folders": V.folders(), "items": V.list(), "trash": len(V.list(trash=True)), "dir": V.root()}
     if op == "trash_list":
         return {"items": V.list(trash=True)}
+    if op in ("run","run_chart"):
+        if not isinstance(V,DBVault):raise ValueError("Saved backtest store unavailable")
+        if op=="run":
+            if set(b)!={"run_id"}:raise ValueError("Invalid saved run request")
+            return V.S.read_completed_backtest(V._u(),b["run_id"])
+        if set(b)!={"run_id","trade_index","leg_index"}:raise ValueError("Invalid saved chart request")
+        return V.S.read_completed_backtest_chart(V._u(),b["run_id"],b["trade_index"],b["leg_index"])
     if op == "get":
         return V.get(b["id"], bool(b.get("trash")))
     if op == "save":

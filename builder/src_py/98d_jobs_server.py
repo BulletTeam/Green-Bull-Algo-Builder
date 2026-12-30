@@ -68,6 +68,34 @@ def backtest_job_report(D, raw, src, result):
     )
 
 
+# Retain chart evidence at evaluation time, never rebuild it from a later dataset.
+# Explicitly bound the snapshot; an oversized run must be narrowed rather than
+# silently saving just part of its report.
+def completed_backtest_charts(D, settings, result):
+    charts, total = {}, 0
+    for i, trade in enumerate(result.get("trades", [])):
+        legs = trade.get("legs", []) if trade.get("basket") else [trade]
+        for j, leg in enumerate(legs):
+            body = dict(leg)
+            if trade.get("basket"):
+                body.update(date=trade["date"], case=trade.get("case"),
+                            side=" ".join(str(leg[k]) for k in ("act","opt","strike")),
+                            legs=[dict(t=e["time"], px=e["price"], q=e["lots"], why=e.get("why",""))
+                                  for e in leg.get("exit_details",[])
+                                  if all(k in e for k in ("time","price","lots"))])
+            try:
+                chart = clean(chart_data(D, settings, body))
+                if not chart.get("spot") or not chart.get("prem"):
+                    chart = {"state":"unavailable","reason":"recorded chart candles unavailable"}
+            except (KeyError,TypeError,ValueError,IndexError):
+                chart = {"state":"unavailable","reason":"recorded chart identity or candles unavailable"}
+            total += len(json.dumps(chart,ensure_ascii=False,allow_nan=False).encode("utf-8"))
+            if total > 64*1024*1024:
+                raise ValueError("Completed chart archive exceeds limit; narrow the backtest range")
+            charts[f"{i}:{j}"] = chart
+    return charts
+
+
 _JOB_LOCK = threading.Lock()
 _BACKTEST_JOB_KINDS = {"run","sell","sellprev","portfolio","stress","advise_v4","advise2","advise","multi","sweep"}
 
@@ -76,7 +104,7 @@ class BacktestQueueFull(Exception):
     pass
 
 
-def start_job(kind, payload):
+def start_job(kind, payload, *, owner=None):
     if kind not in _BACKTEST_JOB_KINDS:
         raise ValueError("Unknown backtest job")
     # Reject a workspace switch rather than quietly replaying a different
@@ -84,6 +112,9 @@ def start_job(kind, payload):
     expected_data = DATA["D"]
     job_src = dict(DATA.get("src") or {})
     payload = copy.deepcopy(payload)
+    store=STORE
+    owner=owner if owner is not None else (get_current_user() if store is not None else None)
+    run_id=uuid.uuid4().hex if kind=="run" else None
     with _JOB_LOCK:
         while len(JOBS) >= 20:
             terminal = next((jid for jid,job in JOBS.items() if job["status"] in ("done","error")),None)
@@ -92,7 +123,7 @@ def start_job(kind, payload):
             JOBS.pop(terminal)
         JOB_N[0] += 1
         jid = str(JOB_N[0])
-        JOBS[jid] = {"status": "queued", "progress": 0.0}
+        JOBS[jid] = {"status": "queued", "progress": 0.0, "_owner":owner}
 
     def work():
         with RUN_LOCK:
@@ -112,6 +143,14 @@ def start_job(kind, payload):
                 if kind == "run":
                     res = backtest(D, payload["settings"], progress=prog)
                     res["report"] = backtest_job_report(D, payload["settings"], job_src, res)
+                    if store is not None:
+                        if not owner:raise ValueError("Authenticated backtest owner required")
+                        snapshot=res["report"]["settings"]
+                        charts=completed_backtest_charts(D,snapshot,res)
+                        res=store.save_completed_backtest(owner,run_id,job_src.get("inst",""),
+                            clean(res),charts,payload.get("save_folder"))
+                    elif owner is not None:
+                        raise ValueError("Backtest persistence unavailable")
                     try:
                         a_ = ((res.get("stats") or {}).get("all") or {})
                         LAST_RUN_SUMMARY["txt"] = "ট্রেড %s, নেট %s, উইন%% %s, PF %s, MaxDD%% %s" % (a_.get("n"), a_.get("net"), a_.get("win"), a_.get("pf"), a_.get("dd_pct"))
@@ -265,7 +304,9 @@ class BuilderRequestHandler(BaseHTTPRequestHandler):
             if u.path == "/api/job":
                 jid = parse_qs(u.query).get("id", [""])[0]
                 j = JOBS.get(jid)
-                return self._json(j if j else {"status": "error", "error": "job নেই"})
+                if not j or j.get("_owner")!=get_current_user(self):
+                    return self._json({"status": "error", "error": "job নেই"})
+                return self._json({k:v for k,v in j.items() if k!="_owner"})
             return self._send(404, "not found", "text/plain")
         except Exception as e:
             traceback.print_exc()
@@ -321,7 +362,7 @@ class BuilderRequestHandler(BaseHTTPRequestHandler):
                 if src.get("mobile_runtime") and body.get("kind")=="multi":
                     return self._json({"error":"Multi-dataset job requires standard mode"},409)
                 try:
-                    return self._json({"id": start_job(body.get("kind"), body)})
+                    return self._json({"id": start_job(body.get("kind"), body, owner=get_current_user(self))})
                 except ValueError as exc:
                     return self._json({"error":str(exc)},400)
                 except BacktestQueueFull as exc:

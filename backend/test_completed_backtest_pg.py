@@ -1,0 +1,83 @@
+"""GB-09-09 real PostgreSQL workspace acceptance; no broker or live data."""
+from datetime import date
+from uuid import uuid4
+from unittest.mock import patch
+from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
+from gb_backend.database import builder_history as h
+from gb_backend.database import private_upstox_backtest
+from gb_backend.database.derivative_plans import wall_timestamp
+
+
+def exercise_completed_backtest(auth,reader,post,alice,bob,client):
+    import sys
+    from pathlib import Path
+    sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"builder"))
+    import algo_builder as engine
+    day="2025-10-01";expiry="2025-10-02"
+    minute=engine.day_int(day)*1440+555
+    ts,_=wall_timestamp(minute)
+    col=lambda x:str(x)
+    spot=[dict(minute=minute+i,open="24000",high="24002",low="23998",close="24001",volume=100)
+          for i in range(375)]
+    options=[]
+    for i in range(375):
+        px=100 if i<20 else 102
+        options.append(dict(series_id="a"*64,ts=ts+i*60,trade_day=day,open=col(px),
+            high=col(px+1),low=col(px-1),close=col(px),volume=1000,oi=1000,
+            volume_zero_ambiguous=False,oi_zero_ambiguous=False))
+    data=dict(scope={"instrument":"N50","first":day,"last":day,"spot_source":"legacy_gb_spot","option_archive":"upstox_option"},
+        spot=spot,contracts=[dict(series_id="a"*64,expiry=expiry,option_type="CE",strike="24000",lot_size=65)],
+        options=options)
+    receipt=dict(state="stored_history",scope=data["scope"],dataset_sha256="b"*64,
+                 reviewed_open_dates=[day],spot_rows=len(spot),option_rows=len(options))
+    settings=dict(general=dict(tf=1,win_from="09:20",sqoff="09:35",max_trades=1,slip=0,brokerage=0,charges_pct=0),
+        ind={},cases=[dict(on=True,trigger="time",entry_time="09:20",entry=[],exit=[],action="BUY",opt="CE",
+                         sl={"mode":"none","val":0},tp={"mode":"none","val":0})])
+    saved=post(alice,"/api/workspace/strategies/save",dict(name="Persist completed run fixture",instrument="N50",settings=settings))
+    scope={k:saved[k] for k in ("strategy_id","snapshot_hash")}
+    request=dict(scope,days=1,coverage_token="c"*64,archive_source="existing_archive",run_id=str(uuid4()))
+    availability=dict(state="verified",max_days=1,covered_dates=[day],through_date=day,coverage_token="c"*64)
+    base="/api/workspace/backtest/"
+    # Synthetic observations, actual pricing/evaluation/receipt/chart code,
+    # actual authenticated API + migrated PostgreSQL. No provider requests.
+    with patch.object(auth,"market_reader",reader),patch.object(private_upstox_backtest,"route",return_value=None), \
+         patch.object(h,"saved_backtest_availability",return_value=availability), \
+         patch.object(h,"_automatic_history",return_value=(data,receipt)):
+        assert post(alice,base+"reports",scope)["items"]==[]
+        first=post(alice,base+"saved",request)
+        assert first["backtest_performed"] and first["run_id"]==request["run_id"],first
+        a=first["result"]["stats"]["all"]
+        assert a["net"]==130,a
+        assert first["input_snapshot"]==settings
+        assert first["result"]["report"]["coverage_certified"] is False
+        assert first["execution_eligible"] is False and first["live_orders_enabled"] is False
+        charts=post(alice,base+"report/chart",dict(run_id=request["run_id"],trade_index=0,leg_index=0))
+        assert charts["spot"] and charts["prem"] and charts["marks"]["prem"]
+        # A distinct completion ID cannot overwrite the earlier report.
+        second=post(alice,base+"saved",dict(request,run_id=str(uuid4())))
+        assert second["run_id"]!=first["run_id"]
+        assert len(post(alice,base+"reports",scope)["items"])==2
+    # New authenticated HTTP session, no recompute, private even if revision shared.
+    with client() as reopened,patch.object(engine,"backtest",side_effect=AssertionError("must not rerun")), \
+         patch.object(h,"saved_backtest_availability",side_effect=AssertionError("must not re-read archive")):
+        assert reopened.post("/api/auth/login",json={"username":"alice","password":"ci-fixture-password-123"}).status_code==200
+        restored=post(reopened,base+"report",{"run_id":first["run_id"]})
+        assert restored==first, (restored.keys(),first.keys())
+        assert post(reopened,base+"report/chart",dict(run_id=first["run_id"],trade_index=0,leg_index=0))==charts
+        assert post(reopened,base+"saved",request)==first
+        post(reopened,base+"saved",dict(request,days=2),400)
+        post(bob,base+"report",{"run_id":first["run_id"]},404)
+        post(bob,base+"report/chart",dict(run_id=first["run_id"],trade_index=0,leg_index=0),404)
+        assert post(bob,base+"reports",scope)["items"]==[]
+    # The real owner RLS, role grants and no-update contract, independently of HTTP.
+    from uuid import UUID
+    owner=UUID(alice.get("/api/auth/me").json()["uid"])
+    stranger=UUID(bob.get("/api/auth/me").json()["uid"])
+    with auth.workspaces.workspace(owner) as c:
+        assert c.execute(text("SELECT count(*) FROM gb_private.completed_backtest_reports WHERE strategy_id=:s"),{"s":UUID(scope["strategy_id"])}).scalar_one()==2
+    with auth.workspaces.workspace(stranger) as c:
+        assert c.execute(text("SELECT count(*) FROM gb_private.completed_backtest_reports WHERE strategy_id=:s"),{"s":UUID(scope["strategy_id"])}).scalar_one()==0
+    # Leave the pre-existing CI Library fixture's active list unchanged.
+    post(alice,"/api/workspace/strategies/archive",{"strategy_id":saved["strategy_id"],"visibility_revision":saved["visibility_revision"]})
+    print("COMPLETED BACKTEST PASS: actual engine P/L 130, immutable report/input/chart, retry, separate runs, new owner session, RLS and no rerun",flush=True)

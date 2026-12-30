@@ -82,6 +82,11 @@ class SQLiteStore(StoreCommon, AppStore):
             CREATE TABLE IF NOT EXISTS strategies (strategy_id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE, folder_id TEXT,
                 schema_ver INTEGER, name TEXT, note TEXT, inst TEXT, tags_json TEXT, pinned INTEGER DEFAULT 0, settings_json TEXT, stats_json TEXT,
                 created_at TEXT, updated_at TEXT, deleted_at TEXT);
+            CREATE TABLE IF NOT EXISTS completed_backtests (
+                user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+                run_id TEXT NOT NULL, strategy_id TEXT NOT NULL UNIQUE REFERENCES strategies(strategy_id) ON DELETE CASCADE,
+                snapshot_hash TEXT NOT NULL, report_json TEXT NOT NULL, charts BLOB NOT NULL,
+                PRIMARY KEY(user_id,run_id));
             CREATE TABLE IF NOT EXISTS portfolios (holding_id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
                 portfolio_name TEXT DEFAULT 'Main Portfolio', symbol TEXT, exchange TEXT DEFAULT 'NSE', asset_type TEXT DEFAULT 'EQ', qty REAL, avg_price REAL,
                 target REAL, sl REAL, buy_date TEXT, thesis TEXT, tags_json TEXT, status TEXT DEFAULT 'OPEN', updated_at TEXT);
@@ -244,6 +249,8 @@ class SQLiteStore(StoreCommon, AppStore):
              "deleted_at": r["deleted_at"], "schema_ver": r["schema_ver"]}
         if "fname" in r.keys():
             d["folder"] = r["fname"]
+        if "run_id" in r.keys() and r["run_id"]:
+            d["run_id"]=r["run_id"]
         if full:
             d["settings"] = json.loads(r["settings_json"] or "{}")
         return d
@@ -269,13 +276,77 @@ class SQLiteStore(StoreCommon, AppStore):
             self.db.commit()
         return sid
 
+    def save_completed_backtest(self, uid, run_id, inst, result, charts, folder=None):
+        """Atomic, owner-scoped historical copy; retries never overwrite it."""
+        import zlib
+        if not isinstance(run_id,str) or not re.fullmatch(r"[0-9a-f]{32}",run_id):
+            raise ValueError("Invalid completed run identity")
+        receipt=result["report"]
+        settings=receipt["settings"]
+        digest=receipt["settings_sha256"]
+        sid="st_"+run_id
+        canonical=lambda value:json.dumps(value,ensure_ascii=False,sort_keys=True,separators=(",",":"),allow_nan=False)
+        if hashlib.sha256(canonical(settings).encode("utf-8")).hexdigest()!=digest:
+            raise ValueError("Completed run settings digest mismatch")
+        frozen=copy.deepcopy(result)
+        frozen["saved_run"]={"run_id":run_id,"strategy_id":sid,"snapshot_hash":digest}
+        report_json=canonical(frozen)
+        chart_json=canonical(charts).encode("utf-8")
+        if len(report_json.encode("utf-8"))>16*1024*1024 or len(chart_json)>64*1024*1024:
+            raise ValueError("Completed report exceeds storage limit; narrow the date range")
+        with self.lock:
+            existing=self.db.execute("SELECT report_json,snapshot_hash FROM completed_backtests WHERE user_id=? AND run_id=?",(uid,run_id)).fetchone()
+            if existing:
+                if existing["report_json"]!=report_json:
+                    raise ValueError("Conflicting completed run identity")
+                return json.loads(existing["report_json"])
+            if not self.get_user(uid):
+                raise ValueError("Backtest owner unavailable")
+            fid=self._folder_by_name(uid,folder) if isinstance(folder,str) else None
+            if fid is None:fid=self._folder_by_name(uid,STORE_GENERAL,create=True)
+            a=frozen["stats"]["all"];m=frozen["meta"]
+            summary=dict(n=a["n"],net=a["net"],dd=a["dd"],pf=a.get("pf"),win=a.get("win"),from_=m.get("from"),to=m.get("to"))
+            summary["from"]=summary.pop("from_")
+            now=_now_iso()
+            name="Backtest "+(inst or "Strategy")+" "+run_id[:8]
+            with self.db:
+                self.db.execute("INSERT INTO strategies VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (sid,uid,fid,STORE_SCHEMA,name,"Automatically retained completed backtest",inst,"[]",0,
+                     canonical(settings),canonical(summary),now,now,None))
+                self.db.execute("INSERT INTO completed_backtests VALUES(?,?,?,?,?,?)",
+                    (uid,run_id,sid,digest,report_json,zlib.compress(chart_json)))
+        return frozen
+
+    def read_completed_backtest(self,uid,run_id):
+        with self.lock:
+            r=self.db.execute("""SELECT b.report_json,b.snapshot_hash FROM completed_backtests b
+                JOIN strategies s ON s.strategy_id=b.strategy_id AND s.user_id=b.user_id
+                WHERE b.user_id=? AND b.run_id=? AND s.deleted_at IS NULL""",(uid,run_id)).fetchone()
+        if not r:raise ValueError("Saved backtest not found")
+        result=json.loads(r["report_json"])
+        return {"run_id":run_id,"snapshot_hash":r["snapshot_hash"],
+                "settings":result["report"]["settings"],"result":result}
+
+    def read_completed_backtest_chart(self,uid,run_id,trade_index,leg_index):
+        import zlib
+        if type(trade_index) is not int or type(leg_index) is not int or min(trade_index,leg_index)<0:
+            raise ValueError("Invalid saved chart identity")
+        with self.lock:
+            row=self.db.execute("""SELECT b.charts FROM completed_backtests b
+                JOIN strategies s ON s.strategy_id=b.strategy_id AND s.user_id=b.user_id
+                WHERE b.user_id=? AND b.run_id=? AND s.deleted_at IS NULL""",(uid,run_id)).fetchone()
+        if not row:raise ValueError("Saved backtest not found")
+        chart=json.loads(zlib.decompress(row["charts"])).get(f"{trade_index}:{leg_index}")
+        if chart is None:raise ValueError("Saved chart unavailable")
+        return chart
+
     def get_strategy(self, uid, sid):
         with self.lock:
-            r = self.db.execute("SELECT s.*, f.name fname FROM strategies s LEFT JOIN folders f ON f.folder_id=s.folder_id WHERE s.strategy_id=? AND s.user_id=?", (sid, uid)).fetchone()
+            r = self.db.execute("SELECT s.*, f.name fname, b.run_id FROM strategies s LEFT JOIN folders f ON f.folder_id=s.folder_id LEFT JOIN completed_backtests b ON b.strategy_id=s.strategy_id AND b.user_id=s.user_id WHERE s.strategy_id=? AND s.user_id=?", (sid, uid)).fetchone()
         return self._srow(r) if r else None
 
     def list_strategies(self, uid, folder="ALL", trash=False, q="", sort="updated"):
-        sql = "SELECT s.*, f.name fname FROM strategies s LEFT JOIN folders f ON f.folder_id=s.folder_id WHERE s.user_id=? AND s.deleted_at IS %s" % ("NOT NULL" if trash else "NULL")
+        sql = "SELECT s.*, f.name fname, b.run_id FROM strategies s LEFT JOIN folders f ON f.folder_id=s.folder_id LEFT JOIN completed_backtests b ON b.strategy_id=s.strategy_id AND b.user_id=s.user_id WHERE s.user_id=? AND s.deleted_at IS %s" % ("NOT NULL" if trash else "NULL")
         args = [uid]
         if folder and folder != "ALL":
             sql += " AND f.name=?"

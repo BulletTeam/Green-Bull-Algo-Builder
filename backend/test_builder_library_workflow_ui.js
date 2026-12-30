@@ -20,11 +20,26 @@ const server=[{id:'original',name:'Working',folder:'Research',note:'',updated:'2
 const list=()=>({folders:['General','Research'],items:server.map(({settings,...r})=>clone(r)),trash:0});
 const nodes={'t-build':h('section'),'t-res':h('section'),'t-pre':h('section'),'t-home':h('section'),run:h('button'),status:h('div'),prog:h('div')};
 const select=s=>s==='#t-build input[data-gb-draft-number][aria-invalid="true"]'?find(nodes['t-build'],n=>n.attrs['aria-invalid']==='true'):nodes[s.slice(1)]||null;
-let ctx,approve=true,getOverride=null,getWait=null;
+let ctx,approve=true,getOverride=null,getWait=null,automatic=false;
+const completed=new Map();
 const transport=async(url,body)=>{
  calls.push({url,body:body===undefined?undefined:clone(body)});
  if(url==='/api/start'){assert.equal(body.kind,'run');jobs.push(clone(body.settings));return {id:String(jobs.length)};}
- if(url.startsWith('/api/job?id=')){const run=jobs[Number(url.split('=').at(-1))-1],net=run.general.lots*12.4;return {status:'done',progress:1,secs:.1,result:{stats:{all:{n:1,net,pf:99,profit_factor_state:'unbounded',win:100,dd:0,dd_pct:0,exp:net,rec:0,pm:100,nm:1,costs:1,gross:net+1,wins:1,losses:0,avg_w:net,avg_l:0,avg_r:null,best:net,worst:net,mcw:1,mcl:0,hold:20,dd_len:0}},meta:{from:run.general.from,to:run.general.to,days:3,skipped:{}},an:{},yearly:[],monthly:[],trades:[{date:run.general.from,side:'BUY CE',in:'09:30',out:'10:00',entry:10,exit:15,net,reason:'Target'}]}};}
+ if(url.startsWith('/api/job?id=')){const jid=url.split('=').at(-1),run=jobs[Number(jid)-1],net=run.general.lots*12.4;const result={stats:{all:{n:1,net,pf:99,profit_factor_state:'unbounded',win:100,dd:0,dd_pct:0,exp:net,rec:0,pm:100,nm:1,costs:1,gross:net+1,wins:1,losses:0,avg_w:net,avg_l:0,avg_r:null,best:net,worst:net,mcw:1,mcl:0,hold:20,dd_len:0}},meta:{from:run.general.from,to:run.general.to,days:3,skipped:{}},an:{},yearly:[],monthly:[],trades:[{date:run.general.from,side:'BUY CE',in:'09:30',out:'10:00',entry:10,exit:15,net,reason:'Target'}]};
+  if(automatic){
+   const run_id='run-'+jid, id='auto-'+jid, hash='a'.repeat(64);
+   if(!completed.has(run_id)){
+    result.report={schema_version:1,settings_sha256:hash,settings:clone(run),archive:{dataset_sha256:'b'.repeat(64)}};
+    result.saved_run={run_id,strategy_id:id,snapshot_hash:hash};
+    completed.set(run_id,{run_id,snapshot_hash:hash,settings:clone(run),result:clone(result)});
+    server.push({id,run_id,name:'Auto '+jid,folder:'Research',note:'',updated:'2026-12-28',summary:{n:1,net,dd:0},settings:clone(run)});
+   }
+   return {status:'done',progress:1,secs:.1,result:clone(completed.get(run_id).result)};
+  }
+  return {status:'done',progress:1,secs:.1,result};
+ }
+ if(url==='/api/vault/list')return list();
+ if(url==='/api/vault/run')return clone(completed.get(body.run_id));
  if(url==='/api/vault/get'){const row=server.find(x=>x.id===body.id);if(getWait)return getWait;return getOverride|| (row?clone(row):{error:'missing'});}
  if(url==='/api/vault/save'){const id='saved-'+server.length;server.push({id,name:body.name,folder:body.folder,note:body.note,updated:'2026-12-27T20:00:0'+server.length,summary:clone(body.summary),settings:clone(body.settings)});return {id,...list()};}
  throw Error('Unexpected API '+url);
@@ -49,14 +64,14 @@ async function manualSave(name,folder){const n=byLabel(nodes['t-res'],'Backtest 
 (async()=>{
  setLots(2);assert.equal(JSON.parse(storage.get('ab_S2')).general.lots,2);
  await nodes.run.listeners.click();assert.equal(page(),'res');assert.equal(jobs[0].general.lots,2);assert.equal(currentResult().stats.all.net,24.8);
- assert.equal(cnt('/api/vault/save'),0,'legacy Run does not auto-save; do not certify this absent contract');
+ assert.equal(cnt('/api/vault/save'),0,'legacy server response does not advertise a durable saved run');
  const first=currentResult();await manualSave('Run One','Research');
  assert.equal(cnt('/api/vault/save'),1);const saved=clone(server[1]);assert.equal(saved.settings.general.lots,2);assert.equal(saved.folder,'Research');assert.equal(saved.summary.n,1);assert.equal('result' in saved,false,'legacy endpoint persists only settings/summary');
  vm.runInContext('showTab("pre")',ctx);assert.match(text(nodes['t-pre']),/Run One/);
  vm.runInContext('showTab("res")',ctx);assert.equal(currentResult(),first,'same browser session keeps current in-memory result');
  // Simulate loss of the transient result, retaining only actual Vault record.
  vm.runInContext('LAST=null; LASTRUN=null; showTab("pre")',ctx);nodes['t-res'].replaceChildren();
- const show=byLabel(nodes['t-pre'],'Show strategy Run One');await show.listeners.click();assert.match(text(nodes['t-pre']),/Saved strategy: Run One/);assert.equal(currentResult(),null,'saved strategy read does not restore historical result');
+ const show=byLabel(nodes['t-pre'],'Show strategy Run One');await show.listeners.click();assert.match(text(nodes['t-pre']),/Saved strategy: Run One/);assert.equal(currentResult(),null,'legacy summary-only strategy does not invent a report');
  const copy=byLabel(nodes['t-pre'],'Copy and edit strategy Run One');assert.ok(copy,'Library must expose new editable draft without marking saved original active');
  const beforeCopy=currentDraft(),beforeRaw=storage.get('ab_S2'),beforeGet=cnt('/api/vault/get');
  approve=false;await copy.listeners.click();assert.equal(cnt('/api/vault/get'),beforeGet);assert.equal(currentDraft(),beforeCopy);approve=true;
@@ -70,7 +85,7 @@ async function manualSave(name,folder){const n=byLabel(nodes['t-res'],'Backtest 
  assert.equal(cnt('/api/vault/save'),1,'Copy & Edit is draft-only, no DB write');
  setLots(3);assert.equal(server[1].settings.general.lots,2);
  await nodes.run.listeners.click();assert.equal(page(),'res');assert.equal(jobs[1].general.lots,3);assert.equal(currentResult().stats.all.net,37.2);
- assert.equal(cnt('/api/vault/save'),1,'auto-save full result remains blocked by legacy contract');
+ assert.equal(cnt('/api/vault/save'),1,'legacy server still supports explicit fallback save');
  const name=byLabel(nodes['t-res'],'Backtest strategy name'),folder=byLabel(nodes['t-res'],'Backtest strategy folder');
  assert.equal(name.value,'Run One Copy 1');assert.equal(folder.value,'Research');
  await manualSave();assert.equal(server.length,3);assert.equal(server[2].name,'Run One Copy 1');assert.equal(server[2].folder,'Research');assert.equal(server[2].settings.general.lots,3);
@@ -81,5 +96,25 @@ async function manualSave(name,folder){const n=byLabel(nodes['t-res'],'Backtest 
  vm.runInContext('S=fixSettings(META.defaults); persist(); showTab("build")',ctx);
  await nodes.run.listeners.click();assert.equal(byLabel(nodes['t-res'],'Backtest strategy name').value,'');
  assert.equal(cnt('/api/vault/save'),2);
- console.log('Offline acceptance: draft edit/run/results PASS; manual new copy save PASS; same-session result retained PASS; read saved settings/summary PASS; Copy & Edit isolation and rerun PASS; same-folder manual fallback PASS; AUTO-SAVE and durable full-result reopen BLOCKED by legacy Vault contract');
+ // Fresh-server completion is saved by the worker before the job receipt.
+ automatic=true;
+ vm.runInContext('showTab("build")',ctx);setLots(4);
+ const saves=cnt('/api/vault/save');
+ await nodes.run.listeners.click();assert.equal(page(),'res');
+ const durable=clone(currentResult()),rid=durable.saved_run.run_id;
+ assert.ok(completed.has(rid));assert.equal(cnt('/api/vault/save'),saves,'no manual save needed');
+ assert.match(text(nodes['t-res']),/Automatically saved completed run/);
+ const savedName=server.find(x=>x.run_id===rid).name;
+ const started=cnt('/api/start');
+ // Erase in-memory result and settings to emulate a fresh browser session.
+ vm.runInContext('LAST=null; LASTRUN=null; showTab("pre")',ctx);nodes['t-res'].replaceChildren();
+ await byLabel(nodes['t-pre'],'Show strategy '+savedName).listeners.click();
+ const opener=byLabel(nodes['t-pre'],'Open saved backtest report');assert.ok(opener,'server-declared report has explicit reopen control');
+ await opener.listeners.click();
+ assert.equal(page(),'res');assert.deepEqual(clone(currentResult()),durable);
+ assert.equal(cnt('/api/start'),started,'reopen must not rerun');
+ assert.deepEqual(JSON.parse(vm.runInContext('LASTRUN',ctx)),completed.get(rid).settings);
+ vm.runInContext('showTab("build")',ctx);setLots(5);await nodes.run.listeners.click();
+ assert.notEqual(currentResult().saved_run.run_id,rid);assert.deepEqual(completed.get(rid).result,durable);
+ console.log('Offline acceptance: legacy summary-only fallback + automatic durable receipt, exact report reopen without rerun, distinct runs and unchanged original settings PASS.');
 })().catch(e=>{console.error(e);process.exitCode=1});
