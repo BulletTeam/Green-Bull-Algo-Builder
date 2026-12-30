@@ -115,6 +115,41 @@ def exercise_reference(pools,root):
     assert by["SEN"]["days"][0]["expected_minutes"] is None
     assert by["N50"]["days"][2]["state"]=="calendar_unknown"
     assert result["evidence_sha256"]==plans.digest({k:v for k,v in result.items() if k!="evidence_sha256"})
+    # The inspector reads one latest bar per instrument/date, but must also
+    # expose retained source revisions instead of reporting them as duplicates
+    # or silently discarding their presence. Test a second valid acquisition,
+    # exact-key retry and scope isolation in a rollback-only fixture.
+    with ingest.transaction() as c:
+        nested=c.begin_nested()
+        try:
+            eqscope=dict(first="2026-01-05",last="2026-01-06",isins=[ISIN_A,ISIN_B])
+            before=inspector._read_equities(c,eqscope,{})[0]
+            base=before["days"][0]["observation"]
+            latest=c.execute(text("""SELECT d.instrument_id,d.trade_day,d.provider,
+                d.observed_at,d.open,d.high,d.low,d.close,d.volume
+                FROM gb_market.daily_observations d JOIN gb_market.instruments i USING(instrument_id)
+                WHERE i.isin=:isin AND d.provider='yahoo' AND d.trade_day='2026-01-05'
+                ORDER BY d.observed_at DESC LIMIT 1"""),dict(isin=ISIN_A)).mappings().one()
+            revision=dict(latest)
+            revision["observed_at"]+=dt.timedelta(minutes=1)
+            sql=text("""INSERT INTO gb_market.daily_observations
+                (instrument_id,trade_day,provider,observed_at,open,high,low,close,volume)
+                VALUES (:instrument_id,:trade_day,:provider,:observed_at,:open,:high,:low,:close,:volume)
+                ON CONFLICT DO NOTHING""")
+            c.execute(sql,revision);c.execute(sql,revision)
+            items=inspector._read_equities(c,eqscope,{})
+            after=items[0];updated=after["days"][0]["observation"]
+            assert after["observed_days"]==before["observed_days"]==2
+            assert updated["retained_revisions"]==base["retained_revisions"]+1
+            assert updated["first_observed_at"]==base["first_observed_at"]
+            assert dt.datetime.fromisoformat(updated["observed_at"])==revision["observed_at"]
+            assert updated["close"]==base["close"]
+            assert after["retained_daily_acquisition_rows"]==before["retained_daily_acquisition_rows"]+1
+            assert after["multi_revision_days"]==sum(d["retained_revisions"]>1 for d in after["days"])
+            assert items[1]["retained_daily_acquisition_rows"]==0 and items[1]["multi_revision_days"]==0
+        finally:
+            nested.rollback()
+    print("EQUITY REVISION VISIBILITY PASS: latest daily bar, distinct acquisition revisions, exact-key retry, bounded instrument scope",flush=True)
     auth=PgIdentity(pools["identity"],pools["workspace"],market_reader=reader)
     origin="https://desk.example"
     base="/api/admin/data-center"
@@ -137,6 +172,10 @@ def exercise_reference(pools,root):
                 assert c.post(base+"/actions",json=dict(aquery,after=["bad","bad"])).status_code==400
                 eq=c.post(base+"/inspect",json=dict(first="2026-01-05",last="2026-01-06",isins=[ISIN_A,ISIN_B],indices=[])).json()
                 assert [d["state"] for d in eq["items"][0]["days"]]==["observed","observed"]
+                assert eq["items"][0]["retained_daily_acquisition_rows"]>=2
+                assert eq["items"][0]["multi_revision_days"]==sum(d["retained_revisions"]>1 for d in eq["items"][0]["days"])
+                assert eq["items"][1]["retained_daily_acquisition_rows"]==0
+                assert eq["evidence_sha256"]==plans.digest({k:v for k,v in eq.items() if k!="evidence_sha256"})
                 # Fixture B has 2025 history only; no Jan 2026 observation.
                 assert [d["state"] for d in eq["items"][1]["days"]]==["missing_candidate","inactive_snapshot"]
             assert c.post("/api/auth/logout",json={}).status_code==200

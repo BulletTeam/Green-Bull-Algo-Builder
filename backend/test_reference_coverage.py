@@ -413,6 +413,29 @@ class InspectionMathTests(unittest.TestCase):
         self.assertEqual(inspector.date_state(self.closed,membership,True),"unexpected_observation")
         self.assertEqual(inspector.date_state(inspector.empty_calendar("NSE_EQ",DAY),membership,False),"calendar_unknown")
 
+    def test_retained_equity_revisions_are_not_duplicate_bars(self):
+        first=dt.datetime(2026,1,5,11,tzinfo=dt.timezone.utc)
+        latest=first+dt.timedelta(days=1)
+        def row(n, observed=latest, earliest=first):
+            return dict(trade_day=dt.date.fromisoformat(DAY),observed_at=observed,
+                        first_observed_at=earliest,retained_revisions=n,
+                        open=100,high=110,low=90,close=105,volume=None)
+        observation=inspector._daily_row(row(2))
+        self.assertEqual(observation["retained_revisions"],2)
+        self.assertEqual(observation["first_observed_at"],first.isoformat())
+        self.assertEqual(observation["observed_at"],latest.isoformat())
+        one=inspector._daily_row(row(1,latest,latest))
+        result=inspector.equity_report(dict(isin=ISIN),[DAY,NEXT,"2026-01-07"],self.calendar,{},
+                                       {DAY:observation,NEXT:one})
+        self.assertEqual(result["observed_days"],2)
+        self.assertEqual(result["retained_daily_acquisition_rows"],3)
+        self.assertEqual(result["multi_revision_days"],1)
+        self.assertEqual([x["retained_revisions"] for x in result["days"]],[2,1,0])
+        self.assertFalse(result["complete"])
+        for invalid in (row(0),row(True),row(1),row(2,first,latest)):
+            with self.subTest(invalid=invalid),self.assertRaises(ValueError):
+                inspector._daily_row(invalid)
+
     def test_split_session_gap_and_outside_observation(self):
         rows=[dict(minute=555,volume=None),dict(minute=557,volume=0),dict(minute=558,volume=100),dict(minute=560,volume=1)]
         r=inspector.index_day("N50",DAY,self.calendar,rows)

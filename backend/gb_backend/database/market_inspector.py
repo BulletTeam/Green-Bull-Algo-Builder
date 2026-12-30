@@ -111,7 +111,17 @@ def date_state(calendar,membership,present):
 
 def _daily_row(r):
     if r is None:return None
-    return dict(day=stamp(r["trade_day"]),observed_at=stamp(r["observed_at"]),
+    retained,earliest,latest=(r["retained_revisions"],r["first_observed_at"],r["observed_at"])
+    # The database's exact (instrument, day, provider, acquisition) key is
+    # unique. Multiple retained acquisitions on a date are revisions, not
+    # additional market-day observations or duplicate exact identities.
+    if (type(retained) is not int or retained<1 or
+            not isinstance(earliest,datetime) or earliest.utcoffset() is None or
+            not isinstance(latest,datetime) or latest.utcoffset() is None or
+            earliest>latest or (earliest==latest)!=(retained==1)):
+        raise ValueError("invalid retained daily revision evidence")
+    return dict(day=stamp(r["trade_day"]),observed_at=stamp(latest),
+                retained_revisions=retained,first_observed_at=stamp(earliest),
                 open=str(r["open"]),high=str(r["high"]),low=str(r["low"]),
                 close=str(r["close"]),volume=str(r["volume"]) if r["volume"] is not None else None,
                 provider="yahoo",price_basis=r.get("basis") or "unknown",
@@ -135,10 +145,13 @@ def equity_report(identity,dates,calendar,membership,observations,repairs=None,a
         attempt=(repairs or {}).get(day)
         if state=="missing_candidate" and attempt and attempt["state"]=="source_empty":
             gap=classify_reviewed_gap(cal,[],unit="session",provider_empty=True)
-        result.append(dict(day=day,state=state,calendar=cal,membership=m,observation=o,gap=gap,repair_attempt=attempt))
+        result.append(dict(day=day,state=state,calendar=cal,membership=m,observation=o,gap=gap,
+                           repair_attempt=attempt,retained_revisions=o["retained_revisions"] if o else 0))
     counts=dict(sorted(Counter(x["state"] for x in result).items()))
     return dict(kind="equity",identity=identity,days=result,counts=counts,
                 observed_days=sum(x["observation"] is not None for x in result),
+                retained_daily_acquisition_rows=sum(x["retained_revisions"] for x in result),
+                multi_revision_days=sum(x["retained_revisions"]>1 for x in result),
                 missing_candidates=counts.get("missing_candidate",0),
                 unknown_volume_days=sum(x["observation"] is not None and x["observation"]["volume"] is None for x in result),
                 explicit_price_basis_days=sum(x["observation"] is not None and x["observation"].get("price_basis")=="auto_adjust_false" for x in result),
@@ -199,14 +212,22 @@ def _read_equities(c,scope,calendar):
             ORDER BY instrument_id,observed_day""",ids=instrument_ids,
             a=iso_day(scope["first"]),b=iso_day(scope["last"])).mappings().all()
         for r in m:memberships.setdefault(r["instrument_id"],{})[stamp(r["observed_day"])]=_membership(r)
-        o=q(c,"""SELECT DISTINCT ON(instrument_id,trade_day) instrument_id,trade_day,observed_at,
-                  d.open,d.high,d.low,d.close,d.volume,b.basis,f.adjusted_close
-            FROM gb_market.daily_observations d
+        o=q(c,"""WITH bounded AS (
+              SELECT d.*, count(*) OVER(PARTITION BY instrument_id,trade_day,provider) AS retained_revisions,
+                     min(observed_at) OVER(PARTITION BY instrument_id,trade_day,provider) AS first_observed_at
+              FROM gb_market.daily_observations d
+              WHERE instrument_id=ANY(:ids) AND provider='yahoo' AND trade_day BETWEEN :a AND :b
+                AND observed_at<=now()
+            ), latest AS (
+              SELECT DISTINCT ON(instrument_id,trade_day) * FROM bounded
+              ORDER BY instrument_id,trade_day,observed_at DESC
+            )
+            SELECT instrument_id,trade_day,observed_at,d.retained_revisions,d.first_observed_at,
+                   d.open,d.high,d.low,d.close,d.volume,b.basis,f.adjusted_close
+            FROM latest d
             LEFT JOIN gb_market.daily_price_basis b USING(instrument_id,trade_day,provider,observed_at)
             LEFT JOIN gb_market.daily_source_fields f USING(instrument_id,trade_day,provider,observed_at)
-            WHERE instrument_id=ANY(:ids) AND provider='yahoo' AND trade_day BETWEEN :a AND :b
-            AND observed_at<=now()
-            ORDER BY instrument_id,trade_day,observed_at DESC""",ids=instrument_ids,
+            ORDER BY instrument_id,trade_day""",ids=instrument_ids,
             a=iso_day(scope["first"]),b=iso_day(scope["last"])).mappings().all()
         requests=daily_request_evidence(c,instrument_ids,scope["first"],scope["last"])
         for r in o:
@@ -221,6 +242,7 @@ def _read_equities(c,scope,calendar):
         if r is None:
             out.append(dict(kind="equity",identity=dict(isin=isin,exchange="NSE",symbol=None,instrument_id=None),
                             state="catalog_unavailable",days=[],counts={},observed_days=0,missing_candidates=0,
+                            retained_daily_acquisition_rows=None,multi_revision_days=None,
                             unknown_volume_days=0,complete=False))
             continue
         history=catalog[str(r["instrument_id"])]
@@ -300,6 +322,7 @@ def inspect(pool,body):
                 method="Latest stored observations compared only with explicitly reviewed calendar days and exact-day membership. Gaps are repair candidates, not proof of provider error.",
                 limitations=["No calendar inferred from weekdays or holidays.",
                              "No membership inferred from current catalog or listing date alone.",
+                             "Daily acquisition counts include retained Yahoo revisions through the inspection snapshot, not extra sessions or duplicate exact source keys.",
                              "Legacy minute evidence is regular-grid only; special-session minutes outside its import bounds may be absent.",
                              "No corporate-action adjustment, live data, historical acquisition-cutoff or exchange certification."])
     return dict(report,evidence_sha256=digest(report))
