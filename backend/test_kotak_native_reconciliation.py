@@ -2,6 +2,9 @@
 import datetime as dt
 import unittest
 from unittest.mock import Mock, patch
+from uuid import uuid4
+
+from gb_backend.execution.order_intents import reconcile_order_observation
 
 from kotak_readonly import NeoError
 from gb_backend.brokers.common.native_execution import NativeExecution, native_contract
@@ -59,6 +62,31 @@ class KotakNativeReconciliationTests(unittest.TestCase):
             ("OID", "accepted", 0, []),
         )
         self.assertFalse(evidence["execution_eligible"])
+
+    def test_native_partial_trade_status_and_ledger_use_same_confirmed_fills(self):
+        account = uuid4()
+        book = self.orderbook(dict(self.order, ordSt="part traded", fldQty=25))
+        trade = dict(nOrdNo="OID", exSeg="nse_fo", prod="MIS", prcTp="L", trnsTp="B",
+                     trdSym="NIFTYTESTCE", GuiOrdId=self.terms["reference"], rptTp="fill",
+                     flId="FILL1", exOrdId="EX1", fldQty=25, avgPrc="100.00",
+                     flDt="04-Dec-2026", flTm="10:29:30")
+        with patch(REQUEST, side_effect=[book, self.orderbook(trade), book]) as req:
+            evidence = self.adapter.recover(self.terms, self.contract)
+        self.assertEqual([call.args[1] for call in req.call_args_list], ["GET"] * 3)
+        self.assertEqual((evidence["broker_status"], evidence["state"], evidence["filled_quantity"]),
+                         ("PART_TRADED", "partially_filled", 25))
+        evidence["account_id"] = str(account)
+        self.assertEqual(reconcile_order_observation(evidence["order_binding"], account,
+                         evidence, provider="kotak"), evidence)
+
+        # A PART_TRADED label without partial-fill evidence is not enough.
+        empty = self.orderbook(dict(self.order, ordSt="part traded", fldQty=0))
+        with patch(REQUEST, side_effect=[empty, NO_TRADES, empty]):
+            zero = self.adapter.recover(self.terms, self.contract)
+        with self.assertRaises(ValueError):
+            reconcile_order_observation(zero["order_binding"], account,
+                                        dict(zero, account_id=str(account)), provider="kotak")
+        self.permit.assert_not_called()
 
     def test_rejection_and_cancelled_require_stable_orderbook_evidence(self):
         for broker_status, expected in (("rejected", "rejected"), ("cancelled", "cancelled"),
