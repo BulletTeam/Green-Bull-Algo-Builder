@@ -23,6 +23,7 @@ class CompletedRun(unittest.TestCase):
             # The predecessor schema had the same strategies table but no
             # completed_backtests table. Reopen with the new schema initializer.
             store.db.execute("DROP TABLE completed_backtests")
+            store.db.execute("DROP TABLE strategy_revisions")
             store.db.commit()
             store.db.close()
             reopened=gb.SQLiteStore(db)
@@ -32,6 +33,7 @@ class CompletedRun(unittest.TestCase):
                     self.assertEqual(record["settings"],settings)
                     self.assertEqual(record["summary"],summary)
                     self.assertNotIn("run_id",record)
+                    self.assertEqual(record["paper_revisions"],[])
             finally:reopened.db.close()
 
     def test_run_auto_saved_owner_scoped_and_exact_reopen(self):
@@ -72,6 +74,10 @@ class CompletedRun(unittest.TestCase):
                     second=store.save_completed_backtest(owner,second_id,"N50",result,charts)
                     self.assertNotEqual(second["saved_run"]["strategy_id"],sid)
                     self.assertEqual(store.read_completed_backtest(owner,rid)["result"],result)
+                # Simulate an existing GB-09-09 database predating the
+                # strategy revision table: exact report input is still provable.
+                store.db.execute("DROP TABLE strategy_revisions")
+                store.db.commit()
                 store.db.close()
                 reopened=gb.SQLiteStore(db)
                 try:
@@ -87,6 +93,10 @@ class CompletedRun(unittest.TestCase):
                         self.assertTrue(chart["spot"] and chart["prem"])
                         self.assertEqual(chart,charts["0:0"])
                         self.assertEqual(reopened.get_strategy(owner,sid)["run_id"],rid)
+                        digest=result["report"]["settings_sha256"]
+                        self.assertEqual(reopened.paper_revision_items(owner,sid)[0]["snapshot_hash"],digest)
+                        self.assertEqual(reopened.get_paper_revision(owner,sid,digest)["settings"],snapshot)
+                        self.assertIsNone(reopened.get_paper_revision(other,sid,digest))
                         self.assertIsNone(reopened.get_strategy(other,sid))
                         reopened.set_active_user(other)
                         with self.assertRaises(ValueError):gb.vault_api("run",{"run_id":rid})

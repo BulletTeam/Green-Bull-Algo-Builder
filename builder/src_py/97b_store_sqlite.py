@@ -82,6 +82,12 @@ class SQLiteStore(StoreCommon, AppStore):
             CREATE TABLE IF NOT EXISTS strategies (strategy_id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE, folder_id TEXT,
                 schema_ver INTEGER, name TEXT, note TEXT, inst TEXT, tags_json TEXT, pinned INTEGER DEFAULT 0, settings_json TEXT, stats_json TEXT,
                 created_at TEXT, updated_at TEXT, deleted_at TEXT);
+            CREATE TABLE IF NOT EXISTS strategy_revisions (
+                user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+                strategy_id TEXT NOT NULL REFERENCES strategies(strategy_id) ON DELETE CASCADE,
+                snapshot_hash TEXT NOT NULL, name TEXT NOT NULL, inst TEXT NOT NULL,
+                settings_json TEXT NOT NULL, created_at TEXT NOT NULL,
+                PRIMARY KEY(user_id,strategy_id,snapshot_hash));
             CREATE TABLE IF NOT EXISTS completed_backtests (
                 user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
                 run_id TEXT NOT NULL, strategy_id TEXT NOT NULL UNIQUE REFERENCES strategies(strategy_id) ON DELETE CASCADE,
@@ -255,12 +261,70 @@ class SQLiteStore(StoreCommon, AppStore):
             d["settings"] = json.loads(r["settings_json"] or "{}")
         return d
 
+    def _retain_strategy_revision(self, uid, sid, name, inst, settings, now):
+        raw=paper_snapshot_json(settings)
+        digest=hashlib.sha256(raw.encode("utf-8")).hexdigest()
+        self.db.execute("""INSERT INTO strategy_revisions
+            (user_id,strategy_id,snapshot_hash,name,inst,settings_json,created_at)
+            VALUES(?,?,?,?,?,?,?) ON CONFLICT(user_id,strategy_id,snapshot_hash) DO NOTHING""",
+            (uid,sid,digest,name,inst or "",raw,now))
+        retained=self.db.execute("""SELECT inst,settings_json FROM strategy_revisions
+            WHERE user_id=? AND strategy_id=? AND snapshot_hash=?""",(uid,sid,digest)).fetchone()
+        if retained["inst"]!=(inst or "") or retained["settings_json"]!=raw:
+            raise ValueError("Revision identity conflicts with a saved instrument; Save As a new strategy")
+
+    def paper_revision_items(self, uid, sid):
+        """Only explicit saved snapshots, including exact retained backtests."""
+        with self.lock:
+            rows=self.db.execute("""SELECT r.snapshot_hash,r.name,r.inst,r.created_at
+                FROM strategy_revisions r JOIN strategies s
+                ON s.strategy_id=r.strategy_id AND s.user_id=r.user_id
+                WHERE r.user_id=? AND r.strategy_id=? AND s.deleted_at IS NULL
+                ORDER BY r.created_at DESC,r.snapshot_hash""",(uid,sid)).fetchall()
+            out=[dict(r) for r in rows]
+            # Pre-GB-08-10 completed reports have an authentic saved snapshot,
+            # unlike mutable summary-only Library records.
+            old=self.db.execute("""SELECT b.snapshot_hash,s.name,s.created_at,
+                       json_extract(b.report_json,'$.report.archive.instrument') AS inst
+                FROM completed_backtests b JOIN strategies s
+                ON s.strategy_id=b.strategy_id AND s.user_id=b.user_id
+                WHERE b.user_id=? AND b.strategy_id=? AND s.deleted_at IS NULL
+                AND NOT EXISTS(SELECT 1 FROM strategy_revisions r WHERE r.user_id=b.user_id
+                    AND r.strategy_id=b.strategy_id AND r.snapshot_hash=b.snapshot_hash)""",(uid,sid)).fetchone()
+            if old and old["inst"]:
+                # The actual snapshot digest is rechecked before execution.
+                out.append(dict(old))
+        return out
+
+    def get_paper_revision(self, uid, sid, digest):
+        with self.lock:
+            row=self.db.execute("""SELECT r.name,r.inst,r.settings_json FROM strategy_revisions r
+                JOIN strategies s ON s.strategy_id=r.strategy_id AND s.user_id=r.user_id
+                WHERE r.user_id=? AND r.strategy_id=? AND r.snapshot_hash=? AND s.deleted_at IS NULL""",
+                (uid,sid,digest)).fetchone()
+            if row:
+                saved=dict(name=row["name"],inst=row["inst"],settings=json.loads(row["settings_json"]))
+            else:
+                old=self.db.execute("""SELECT b.report_json,s.name FROM completed_backtests b
+                    JOIN strategies s ON s.strategy_id=b.strategy_id AND s.user_id=b.user_id
+                    WHERE b.user_id=? AND b.strategy_id=? AND b.snapshot_hash=? AND s.deleted_at IS NULL""",
+                    (uid,sid,digest)).fetchone()
+                if not old:return None
+                receipt=json.loads(old["report_json"])["report"]
+                saved=dict(name=old["name"],inst=receipt.get("archive",{}).get("instrument"),
+                           settings=receipt["settings"])
+            if paper_snapshot_hash(saved["settings"])!=digest:
+                raise ValueError("Saved strategy revision hash mismatch")
+            return saved
+
     def save_strategy(self, uid, name, settings, folder=None, note="", stats=None, inst="", strategy_id=None, tags=None):
         name = (name or "").strip()
         if not name:
             raise ValueError("স্ট্র্যাটেজির নাম দিন")
         now = _now_iso()
-        with self.lock:
+        # Validate before any write; settings and their revision commit together.
+        paper_snapshot_json(settings)
+        with self.lock, self.db:
             fid = self._folder_by_name(uid, folder or STORE_GENERAL, create=True)
             if strategy_id:
                 r = self.db.execute("SELECT 1 FROM strategies WHERE strategy_id=? AND user_id=? AND deleted_at IS NULL", (strategy_id, uid)).fetchone()
@@ -273,7 +337,7 @@ class SQLiteStore(StoreCommon, AppStore):
                 sid = "st_" + secrets.token_hex(6)
                 self.db.execute("INSERT INTO strategies VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (sid, uid, fid, STORE_SCHEMA, name, note, inst, json.dumps(tags or []), 0,
                                                                                                json.dumps(settings, ensure_ascii=False), json.dumps(stats), now, now, None))
-            self.db.commit()
+            self._retain_strategy_revision(uid,sid,name,inst,settings,now)
         return sid
 
     def save_completed_backtest(self, uid, run_id, inst, result, charts, folder=None):
@@ -315,6 +379,7 @@ class SQLiteStore(StoreCommon, AppStore):
                      canonical(settings),canonical(summary),now,now,None))
                 self.db.execute("INSERT INTO completed_backtests VALUES(?,?,?,?,?,?)",
                     (uid,run_id,sid,digest,report_json,zlib.compress(chart_json)))
+                self._retain_strategy_revision(uid,sid,name,inst,settings,now)
         return frozen
 
     def read_completed_backtest(self,uid,run_id):
@@ -367,7 +432,8 @@ class SQLiteStore(StoreCommon, AppStore):
 
     def update_strategy(self, uid, sid, name=None, folder=None, pinned=None, note=None, stats=None, settings=None):
         sets, args = [], []
-        with self.lock:
+        if settings is not None:paper_snapshot_json(settings)
+        with self.lock, self.db:
             if not self.db.execute("SELECT 1 FROM strategies WHERE strategy_id=? AND user_id=?", (sid, uid)).fetchone():
                 raise ValueError("স্ট্র্যাটেজি পাওয়া যায়নি")
             if name is not None:
@@ -383,8 +449,11 @@ class SQLiteStore(StoreCommon, AppStore):
             if settings is not None:
                 sets.append("settings_json=?"); args.append(json.dumps(settings, ensure_ascii=False))
             if sets:
-                self.db.execute("UPDATE strategies SET %s, updated_at=? WHERE strategy_id=? AND user_id=?" % ", ".join(sets), args + [_now_iso(), sid, uid])
-                self.db.commit()
+                now=_now_iso()
+                self.db.execute("UPDATE strategies SET %s, updated_at=? WHERE strategy_id=? AND user_id=?" % ", ".join(sets), args + [now, sid, uid])
+                if settings is not None:
+                    current=self.db.execute("SELECT name,inst FROM strategies WHERE strategy_id=? AND user_id=?",(sid,uid)).fetchone()
+                    self._retain_strategy_revision(uid,sid,current["name"],current["inst"],settings,now)
 
     def import_strategy_raw(self, uid, rec):
         """পুরনো ফাইল-ভল্টের রেকর্ড আইডি/তারিখসহ হুবহু আমদানি (আইডি আগে থাকলে বাদ)"""
@@ -486,7 +555,7 @@ class SQLiteStore(StoreCommon, AppStore):
         pnl = float(sum(t.get("net", 0) for t in closed))
         with self.lock, self.db:
             self.db.execute("INSERT OR REPLACE INTO trade_sessions VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                            (str(s["id"]), uid, strategy_id, s.get("name"), s.get("mode"), s.get("inst"), s.get("status"),
+                            (str(s["id"]), uid, strategy_id or s.get("strategy_id"), s.get("name"), s.get("mode"), s.get("inst"), s.get("status"),
                              float(((s.get("settings") or {}).get("general") or {}).get("capital") or 0), pnl, s.get("from"), s.get("to"),
                              json.dumps(clean(closed), ensure_ascii=False), json.dumps(clean(s.get("events") or []), ensure_ascii=False),
                              json.dumps(clean(s.get("settings") or {}), ensure_ascii=False), s.get("started"), s.get("ended") or (_now_iso() if s.get("status") not in ("running", None) else None)))

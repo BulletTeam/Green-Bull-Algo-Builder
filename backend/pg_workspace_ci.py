@@ -1346,7 +1346,7 @@ def exercise_workspace(pools,directory):
             gb._spot_finish(D,lambda *args:None,view=True)
             D.base=1
             strategy_id=str(uuid4())
-            settings={"general":{"tf":1,"sqoff":"09:17"},"ind":{},"cases":[]}
+            settings={"general":{"tf":1,"sqoff":"09:17","capital":110000},"ind":{},"cases":[]}
             # Explicit template selection, not a resumed historical session.
             source_id=uuid4()
             import json
@@ -1370,8 +1370,20 @@ def exercise_workspace(pools,directory):
             post(a,"/api/workspace/strategies/adopt",archive_body,404)
             adopted=post(new,"/api/workspace/strategies/adopt",archive_body)
             assert post(new,"/api/workspace/strategies/adopt",archive_body)==adopted
+            # Desk saves each revision as its own immutable strategy ID. The
+            # later B snapshot must never replace A, even under the same owner.
+            latest_settings={**settings,"general":{**settings["general"],"capital":220000}}
+            latest=post(new,"/api/workspace/strategies/save",{"name":"CHART-FIXTURE B","instrument":"N50","settings":latest_settings})
+            assert latest["snapshot_hash"]!=adopted["snapshot_hash"]
+            assert new.get("/api/workspace/strategies").json()["items"][0]["strategy_id"]==latest["strategy_id"]
             start_body={k:adopted[k] for k in ("source_id","strategy_id","snapshot_hash")}
             start_body["route"]=worker_body
+            before_invalid=new.get("/api/workspace/trading/runs").json()["items"]
+            post(new,start_path,{**start_body,"snapshot_hash":latest["snapshot_hash"]},404)
+            post(new,start_path,{**start_body,"source_id":latest["strategy_id"]},404)
+            post(new,start_path,{k:v for k,v in start_body.items() if k!="snapshot_hash"},400)
+            post(a,start_path,start_body,404)
+            assert new.get("/api/workspace/trading/runs").json()["items"]==before_invalid
             post(new,start_path,start_body,400)
             assert not new.get("/api/workspace/trading/templates").json()["warmup_configured"]
             with patch("groww_builder_feed.verify_account",return_value="synthetic-issued-token"), \
@@ -1431,7 +1443,11 @@ def exercise_workspace(pools,directory):
                 assert saved["checkpoint_status"]=="done",saved
                 assert saved["snapshot"]["now"]==minute and saved["snapshot"]["execution_mode"]=="paper"
                 assert saved["snapshot"]["saved_strategy_revision"]==adopted["snapshot_hash"]
+                assert saved["snapshot"]["settings"]["general"]["capital"]==110000
+                assert matches[0]["sess"]["settings"]["general"]["capital"]==110000
                 assert saved["snapshot"]["strategy_id"]==expected_strategy and saved["version"]>=2
+                print("PAPER REVISION PASS: Desk selected A after B, actual worker and persisted receipt A, wrong/foreign/missing/ambiguous revision denied before run",flush=True)
+                post(new,"/api/workspace/strategies/archive",{"strategy_id":latest["strategy_id"],"visibility_revision":latest["visibility_revision"]})
                 assert saved["snapshot"]["feed_binding"]["route"]["execution_account_id"]==ka
                 assert "synthetic-issued-token" not in str(saved) and not saved["live_orders_enabled"]
                 runs="/api/workspace/trading/runs"

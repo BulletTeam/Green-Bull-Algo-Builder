@@ -105,8 +105,18 @@ def paper_archive_trades(session):
     return list(session.get("closed") or []) + [t for t in session.get("today") or [] if not t["open"]]
 
 
+def paper_snapshot_json(settings):
+    return json.dumps(settings,ensure_ascii=False,sort_keys=True,separators=(",",":"),allow_nan=False)
+
+
+def paper_snapshot_hash(settings):
+    return hashlib.sha256(paper_snapshot_json(settings).encode("utf-8")).hexdigest()
+
+
 def paper_archive_state(session):
-    keys = ("today", "open", "now", "day", "day_pnl", "days_done", "n_days", "msg", "killed", "kill_why", "feed_recovery", "feed")
+    keys = ("today", "open", "now", "day", "day_pnl", "days_done", "n_days", "msg", "killed", "kill_why", "feed_recovery", "feed",
+            "strategy_id", "strategy_revision", "saved_strategy_revision", "saved_strategy_snapshot",
+            "execution_mode", "live_orders_enabled", "execution_eligible")
     state = {key: clean(session[key]) for key in keys if key in session}
     if "today" in state:
         state["today"] = [t for t in state["today"] if t["open"]]

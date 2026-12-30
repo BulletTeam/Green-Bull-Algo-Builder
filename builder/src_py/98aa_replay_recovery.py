@@ -169,6 +169,14 @@ def start_replay_supervisor(directory):
             }
         if not owner["is_active"]:
             sess["status"] = "stopped"
+        if sess["status"]=="running" and "saved_strategy_revision" in sess:
+            try:
+                if (paper_snapshot_hash(sess["saved_strategy_snapshot"])!=sess["saved_strategy_revision"]
+                        or hashlib.sha256(json.dumps(sess["settings"],sort_keys=True,
+                            separators=(",",":"),allow_nan=False).encode()).hexdigest()!=sess["strategy_revision"]):
+                    raise ValueError("hash mismatch")
+            except (ValueError,TypeError,KeyError):
+                sess.update(status="error",msg="Saved strategy revision changed before recovery")
         if sess["status"] == "running" and (sess["replay_data_sha256"] != digest
                 or sess["inst"] != (DATA.get("src") or {}).get("inst", "")):
             sess.update(status="error", msg="Replay workspace changed before recovery")
