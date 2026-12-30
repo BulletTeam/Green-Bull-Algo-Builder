@@ -245,6 +245,9 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
         if hasattr(auth,'lab_project_history'):
             post_ops['/api/workspace/labs/projects/history']=('lab_project_history',{'project_id'})
             post_ops['/api/workspace/labs/projects/revision']=('read_lab_project_revision',{'project_id','revision'})
+        if hasattr(auth,'lab_linked_replay_prepare') and hasattr(auth,'lab_linked_replay_reopen'):
+            post_ops['/api/workspace/labs/replay/prepare']=('lab_linked_replay_prepare',{'project_id','project_revision','project_sha256','lab_id','group_id','panels'})
+            post_ops['/api/workspace/labs/replay/reopen']=('lab_linked_replay_reopen',{'file'})
         if hasattr(auth,'create_lab_attachment'):
             attachment_base='/api/workspace/labs/attachments'
             attachment_scope={'project_id','lab_id','panel_id'}
@@ -621,6 +624,9 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
             raw = bytearray()
             # Large bodies are restricted to the authenticated, bounded editors.
             body_limit=32768 if path=='/api/workspace/labs/projects/save' and operational and hasattr(auth,'save_lab_project') else MAX_BODY
+            if path=='/api/workspace/labs/replay/reopen' and path in post_ops:
+                await run_in_threadpool(auth.me,token)
+                body_limit=32768
             if path==STRATEGY_SAVE and path in post_ops:
                 await run_in_threadpool(auth.me,token)
                 body_limit=132000

@@ -848,8 +848,112 @@ def exercise_market(pools,root):
         assert c.post('/api/workspace/labs/financial-history',json=dict(payload,through_day='9999-12-31')).status_code==400
         print('A03 FINANCIAL CUTOFF PASS: filing and acquisition, unknown statement dates, authenticated query',flush=True)
         assert c.post("/api/auth/logout",json={}).status_code==200
+    exercise_linked_replay(pools)
     exercise_scoped_financial_import(pools)
     print("CENTRAL MARKET PASS: production SQLite schema, append-only OHLCV, exact retry, conflict rollback, coverage, owner-only HTTP",flush=True)
+
+
+def exercise_linked_replay(pools):
+    """Owned immutable reports/revision over actual isolated PostgreSQL/HTTPS."""
+    import os
+    from copy import deepcopy
+    from unittest.mock import patch
+    from gb_backend.ai.research_evidence import canonical
+    if os.environ.get("GB_PG_DISPOSABLE")!="yes" or os.environ.get("GITHUB_ACTIONS")!="true":
+        raise RuntimeError("disposable CI cluster required")
+    # The preceding integration suite intentionally exercises many sessions.
+    # Reset only the disposable fixture counters; no production policy changes.
+    with pools["identity"].transaction() as conn:conn.execute(text("DELETE FROM gb_identity.attempts"))
+    auth=PgIdentity(pools["identity"],pools["workspace"],market_reader=pools["reader"])
+    origin="https://desk.example";endpoint="/api/workspace/labs/replay"
+    project,lab,group,panel_a,panel_b,foreign_panel=[str(uuid.uuid4()) for _ in range(6)]
+    members=[dict(exchange="NSE",symbol=s,weight="1") for s in ("FIXTUREA","FIXTUREB")]
+    layout=dict(active=lab,labs=[dict(id=lab,name="Linked evidence",kind="portfolio",members=members,strategy=None,
+        groups=[dict(id=group,name="Replay group",context=dict(members=members,strategy=None))],
+        panels=[dict(id=i,tool=tool,wide=False,note="",group_id=group)
+                for i,tool in ((panel_a,"chart"),(panel_b,"table"),(foreign_panel,"trend_engine"))])])
+    def login(c,name):
+        response=c.post("/api/auth/login",json=dict(username=name,password="ci-fixture-password-123"))
+        assert response.status_code==200,response.text
+    def save_report(c,symbol):
+        select=dict(symbol=symbol,exchange="NSE",timeframe="daily",window=20)
+        r=c.post("/api/workspace/research",json=select)
+        assert r.status_code==200,r.text
+        r=r.json();response=c.post("/api/workspace/research/save",json=dict(selection=select,evidence_sha256=r["evidence_sha256"]))
+        assert response.status_code==200,response.text
+        return r,response.json()
+    with TestClient(create_app(None,origin,auth=auth),base_url=origin,headers={"Origin":origin}) as c:
+        assert c.post(endpoint+"/prepare",json=dict(project_id=project,project_revision=1,project_sha256="0"*64,lab_id=lab,group_id=group,panels=[])).status_code==401
+        login(c,"alice")
+        a,sa=save_report(c,"FIXTUREA");b,sb=save_report(c,"FIXTUREB")
+        named=dict(project_id=project,name="Exact linked evidence",revision=0,layout=layout)
+        saved=c.post("/api/workspace/labs/projects/save",json=named)
+        assert saved.status_code==200,saved.text
+        revision=c.post("/api/workspace/labs/projects/revision",json=dict(project_id=project,revision=1))
+        assert revision.status_code==200,revision.text
+        spec=dict(project_id=project,project_revision=1,project_sha256=revision.json()["evidence_sha256"],
+                  lab_id=lab,group_id=group,panels=[dict(panel_id=pid,report_id=r["report_id"],report_sha256=r["evidence_sha256"])
+                                               for pid,r in ((panel_a,sa),(panel_b,sb))])
+        # Prevent latest market lookups, even if a future refactor introduces one.
+        with patch.object(auth,"_stored_instrument_research",side_effect=AssertionError("latest market substitution")),patch.object(auth,"workspace_research",side_effect=AssertionError("latest research substitution")):
+            prepared=c.post(endpoint+"/prepare",json=spec)
+            assert prepared.status_code==200,prepared.text
+            r=prepared.json();timeline=sorted({x["day"] for x in a["bars"]+b["bars"]})
+            assert r["timeline"]==timeline and not r["point_in_time_verified"] and not r["execution_eligible"]
+            assert r["panels"][0]["rows"]==a["bars"] and r["panels"][1]["rows"]==b["bars"]
+            assert r["prefix_counts"]==[[sum(x["day"]<=day for x in report["bars"]) for report in (a,b)] for day in timeline]
+            assert any(0 in row for row in r["prefix_counts"]),r["prefix_counts"]
+            assert r["checkpoint_sha256"]==canonical(r["checkpoint"])[1]
+            checkpoint=dict(r["checkpoint"],cursor_day=timeline[-1],pins=[timeline[0],timeline[-1]])
+            envelope=lambda item,digest=None:canonical(dict(checkpoint=item,checkpoint_sha256=digest or canonical(item)[1]))[0]
+            file=envelope(checkpoint)
+            corrupt=dict(checkpoint,cursor_day=timeline[0])
+            assert c.post(endpoint+"/reopen",json=dict(file=envelope(corrupt,canonical(checkpoint)[1]))).status_code==400
+            corrupt=deepcopy(checkpoint);corrupt["panels"][0]["tool_revision"]="forged"
+            assert c.post(endpoint+"/reopen",json=dict(file=envelope(corrupt))).status_code==400
+            wrong=deepcopy(spec);wrong["panels"][0]["panel_id"]=foreign_panel
+            assert c.post(endpoint+"/prepare",json=wrong).status_code==400
+            # Exercise real browser controls over the authorized PostgreSQL
+            # endpoints. Unrelated normal latest panels are empty synthetic
+            # views here; replay requests must never substitute those results.
+            from test_linked_replay import exercise_linked_browser
+            browser_paths={"/api/workspace/labs/projects","/api/workspace/labs/projects/read",
+                           "/api/workspace/labs/projects/revision","/api/workspace/research/library",
+                           endpoint+"/prepare",endpoint+"/reopen"}
+            def browser_api(path,body):
+                if path in browser_paths:
+                    response=c.get(path) if body is None else c.post(path,json=body)
+                    return response.json()
+                if path.endswith("/data"):return dict(kind=body["kind"],results=[],live=False,execution_eligible=False)
+                if path.endswith("/evidence"):return dict(items=[],live=False,execution_eligible=False)
+                return dict(error="not part of linked replay fixture")
+            exercise_linked_browser(browser_api,project,[sa["report_id"],sb["report_id"]],r)
+            # Exact previously saved revision is now archived, not the latest.
+            edited=c.post("/api/workspace/labs/projects/save",json=dict(named,revision=1,name="Changed latest project"))
+            assert edited.status_code==200,edited.text
+            assert c.post("/api/auth/logout",json={}).status_code==200
+            assert c.post(endpoint+"/reopen",json=dict(file=file)).status_code==401
+            login(c,"bob")
+            assert c.post(endpoint+"/reopen",json=dict(file=file)).status_code==404
+            assert c.post(endpoint+"/prepare",json=spec).status_code==404
+            assert c.post("/api/auth/logout",json={}).status_code==200
+            login(c,"alice")
+            reopened=c.post(endpoint+"/reopen",json=dict(file=file))
+            assert reopened.status_code==200,reopened.text
+            restored=reopened.json()
+            assert restored["checkpoint"]==checkpoint and restored["checkpoint_sha256"]==canonical(checkpoint)[1]
+            assert all(restored[k]==r[k] for k in ("timeline","prefix_counts","panels","project_name","lab_name","group_name"))
+        assert c.post("/api/auth/logout",json={}).status_code==200
+        login(c,"bob")
+        _,foreign=save_report(c,"FIXTUREA")
+        assert foreign["report_id"]!=sa["report_id"]
+        assert c.post("/api/auth/logout",json={}).status_code==200
+        login(c,"alice")
+        wrong=deepcopy(spec);wrong["panels"][0].update(report_id=foreign["report_id"],report_sha256=foreign["evidence_sha256"])
+        assert c.post(endpoint+"/prepare",json=wrong).status_code==404
+        assert c.post("/api/auth/logout",json={}).status_code==200
+    with pools["identity"].transaction() as conn:conn.execute(text("DELETE FROM gb_identity.attempts"))
+    print("LINKED HISTORICAL REPLAY PASS: staggered immutable own reports, exact archived layout, export/reopen, foreign project/report and tamper refused, no latest research",flush=True)
 
 
 def exercise_universe_catalog(pool, identity, first, renamed, absent, relisted, digests):

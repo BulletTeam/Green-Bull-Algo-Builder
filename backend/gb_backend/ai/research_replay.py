@@ -58,9 +58,12 @@ class ReplayClock:
     cursor: str
     paused: bool = True
     pins: tuple[str, ...] = ()
+    basis: str = "acquisition_aware"
 
     def __post_init__(self):
         object.__setattr__(self, 'cursor', _utc(self.cursor))
+        if self.basis not in ("acquisition_aware","retrospective_observed"):
+            raise ValueError('unsupported replay clock basis')
         if not isinstance(self.panels, tuple) or not self.panels:
             raise ValueError('selected panels required')
         names = set()
@@ -78,6 +81,10 @@ class ReplayClock:
 
     @property
     def timeline(self):
+        # Retrospective observations preserve acquisition/effective metadata,
+        # but step by observed dates only. They must never be marked point-in-time.
+        if self.basis=="retrospective_observed":
+            return tuple(sorted({r.observed_at for _,rows in self.panels for r in rows}))
         return tuple(sorted({max(x for x in (r.observed_at, r.acquired_at, r.effective_at)
                                   if x is not None) for _, rows in self.panels for r in rows}))
 
@@ -104,9 +111,10 @@ class ReplayClock:
             raise ValueError('invalid maximum age')
         result = {}
         for name, rows in self.panels:
-            row = next((r for r in reversed(rows) if r.available(self.cursor)), None)
+            row = next((r for r in reversed(rows)
+                        if (r.observed_at<=self.cursor if self.basis=="retrospective_observed" else r.available(self.cursor))),None)
             status = 'missing' if row is None else 'unverified'
-            if row is not None and row.verified:
+            if row is not None and row.verified and self.basis=="acquisition_aware":
                 status = 'verified'
                 if max_age_seconds is not None and (datetime.fromisoformat(self.cursor) -
                         datetime.fromisoformat(row.observed_at)).total_seconds() > max_age_seconds:
@@ -119,9 +127,11 @@ class ReplayClock:
     def checkpoint(self, *, inputs, layout, tool_revisions):
         panels = [[name, [{**r.__dict__, 'payload': r.payload.hex()} for r in rows]]
                   for name, rows in self.panels]
-        body = _encode({'version': 1, 'mode': 'historical_replay', 'panels': panels,
-                        'cursor': self.cursor, 'paused': self.paused, 'pins': self.pins,
-                        'inputs': inputs, 'layout': layout, 'tool_revisions': tool_revisions})
+        payload={'version': 1, 'mode': 'historical_replay', 'panels': panels,
+                 'cursor': self.cursor, 'paused': self.paused, 'pins': self.pins,
+                 'inputs': inputs, 'layout': layout, 'tool_revisions': tool_revisions}
+        if self.basis!="acquisition_aware":payload['basis']=self.basis
+        body = _encode(payload)
         return body, _hash(body)
 
 
@@ -134,5 +144,6 @@ def reopen_checkpoint(body: bytes, expected_hash: str):
         raise ValueError('unsupported checkpoint')
     panels = tuple((name, tuple(Observation(**{**r, 'payload': bytes.fromhex(r['payload'])})
                                 for r in rows)) for name, rows in data['panels'])
-    clock = ReplayClock(panels, data['cursor'], data['paused'], tuple(data['pins']))
+    clock = ReplayClock(panels, data['cursor'], data['paused'], tuple(data['pins']),
+                        data.get('basis','acquisition_aware'))
     return clock, {k: data[k] for k in ('inputs', 'layout', 'tool_revisions')}
