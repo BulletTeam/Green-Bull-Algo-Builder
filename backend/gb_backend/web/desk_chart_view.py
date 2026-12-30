@@ -1303,7 +1303,7 @@ class DeskCandleChart {
 }
 """
 RESEARCH_CLOSE_CHART_JS = r"""
-function renderResearchCloseChart(bars,host,cursor,timeframe='daily',onSelect=null){
+function renderResearchCloseChart(bars,host,cursor,timeframe='daily',onSelect=null,recordedTrade=null){
  host.replaceChildren();cursor.textContent='';
  const period=timeframe==='monthly'||timeframe==='weekly';
  if(!bars?.length){host.textContent=period?'No verified completed periods':'No stored price observations';return;}
@@ -1312,10 +1312,30 @@ function renderResearchCloseChart(bars,host,cursor,timeframe='daily',onSelect=nu
  const labelFor=b=>period?b.period_start:b.day;
  const values=bars.map(b=>Number(b.close));
  if(values.some(v=>!Number.isFinite(v)||v<=0))return;
- const low=Math.min(...values),high=Math.max(...values),pad=Math.max((high-low)*.1,high*.002);
+ // Optional, explicit saved-backtest layer only. Builder timestamps are
+ // exchange-local wall coordinates; match each retained mark to its own
+ // spot/premium bar, never a nearest candle, live fill or inferred price.
+ const recorded=recordedTrade&&['spot','prem'].includes(recordedTrade.scope)&&!period?recordedTrade:null;
+ const markNames={in:'entry',part:'partial exit',out:'exit'};
+ const markList=recorded&&Array.isArray(recorded.marks)?recorded.marks:[];
+ const exactTimes=new Map();
+ if(recorded)bars.forEach((b,i)=>{if(Number.isSafeInteger(b.t))exactTimes.set(b.t,exactTimes.has(b.t)?null:i);});
+ const marks=[];
+ let invalid=0;
+ for(const m of markList){
+  if(!m||!Object.hasOwn(markNames,m.k)||!Number.isSafeInteger(m.t)||m.t<0||m.t>8640000000000||
+     typeof m.p!=='number'||!Number.isFinite(m.p)||m.p<=0){invalid++;continue;}
+  const index=exactTimes.get(m.t);
+  const title=(recorded.scope==='spot'?'Spot signal-associated ':'Simulated premium ')+markNames[m.k]+
+    ' · '+new Date(m.t*1000).toISOString().slice(11,16)+' IST · ₹'+String(m.p);
+  marks.push({mark:m,index,title});
+ }
+ const visibleMarks=marks.filter(m=>Number.isInteger(m.index));
+ const scaleValues=values.concat(visibleMarks.map(m=>m.mark.p));
+ const low=Math.min(...scaleValues),high=Math.max(...scaleValues),pad=Math.max((high-low)*.1,high*.002);
  const lo=low-pad,hi=high+pad,w=340,h=172,left=9,right=274,top=10,bottom=140;
  const x=i=>left+(right-left)*(bars.length===1?.5:i/(bars.length-1)),y=p=>top+(hi-p)/(hi-lo)*(bottom-top);
- const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 340 172');svg.setAttribute('role','img');svg.setAttribute('aria-label','Stored '+timeframe+' close chart');
+ const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 340 172');svg.setAttribute('role','img');svg.setAttribute('aria-label',recorded?'Saved historical '+(recorded.scope==='spot'?'spot signal-associated':'simulated premium')+' chart':'Stored '+timeframe+' close chart');
  const add=(tag,attrs,label)=>{const el=document.createElementNS(svg.namespaceURI,tag);for(const [k,v] of Object.entries(attrs))el.setAttribute(k,String(v));if(label!==undefined)el.textContent=label;svg.append(el);return el;};
  for(let i=0;i<4;i++){const p=hi-(hi-lo)*i/3,yy=y(p);add('line',{x1:left,x2:right,y1:yy,y2:yy,stroke:'#343e50'});add('text',{x:right+4,y:yy+3,fill:'#a8b2c6','font-size':9},p.toFixed(2));}
  let start=0;
@@ -1331,6 +1351,17 @@ function renderResearchCloseChart(bars,host,cursor,timeframe='daily',onSelect=nu
  const vline=add('line',{stroke:'#a8b2c6','stroke-dasharray':'3 3',y1:top,y2:bottom});
  const hline=add('line',{stroke:'#a8b2c6','stroke-dasharray':'3 3',x1:left,x2:right});
  const dot=add('circle',{r:3,fill:'#21bba0',stroke:'#fff'});
+ // Historical marks intentionally use their own layer and labels, not
+ // the Paper/Live renderer's data-actual-marker or execution semantics.
+ for(const {mark,index,title} of visibleMarks){
+  const palette=deskChartPalette();
+  const marker=add('circle',{cx:x(index),cy:y(mark.p),r:mark.k==='part'?5:4,
+    fill:mark.k==='in'?palette.entry:mark.k==='part'?palette.partial:palette.exit,
+    stroke:palette.bg,'stroke-width':1.5,'data-backtest-scope':recorded.scope,
+    'data-backtest-marker':mark.k,'data-backtest-time':mark.t,'data-backtest-price':mark.p,
+    role:'img','aria-label':title});
+  const tooltip=document.createElementNS(svg.namespaceURI,'title');tooltip.textContent=title;marker.append(tooltip);
+ }
  let selected=bars.length-1;
  function select(i,commit=false){selected=i;const b=bars[i],xx=x(i),yy=y(values[i]);for(const k of ['x1','x2'])vline.setAttribute(k,xx);for(const k of ['y1','y2'])hline.setAttribute(k,yy);dot.setAttribute('cx',xx);dot.setAttribute('cy',yy);cursor.textContent=(period?b.period_start+' to '+b.period_end+' (exclusive)':b.day)+' · O '+b.open+' H '+b.high+' L '+b.low+' C '+b.close+' · Volume '+(b.volume??'Unavailable');if(commit&&onSelect)onSelect(b,i);}
  svg.addEventListener('pointermove',e=>{const rect=svg.getBoundingClientRect(),xx=(e.clientX-rect.left)*w/rect.width;select(Math.max(0,Math.min(bars.length-1,Math.round((xx-left)/(right-left)*(bars.length-1)))));});
@@ -1339,7 +1370,25 @@ function renderResearchCloseChart(bars,host,cursor,timeframe='daily',onSelect=nu
   svg.addEventListener('click',e=>{const rect=svg.getBoundingClientRect(),xx=(e.clientX-rect.left)*w/rect.width;select(Math.max(0,Math.min(bars.length-1,Math.round((xx-left)/(right-left)*(bars.length-1)))),true);});
   svg.addEventListener('keydown',e=>{if(!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;e.preventDefault();select(e.key==='Home'?0:e.key==='End'?bars.length-1:Math.max(0,Math.min(bars.length-1,selected+(e.key==='ArrowLeft'?-1:1))),true);});
  }
- host.append(svg);select(bars.length-1,Boolean(onSelect));return i=>select(i,true);
+ host.append(svg);
+ if(recorded){
+  const description=document.createElement('p');
+  description.textContent=(recorded.scope==='spot'?'Stored signal-associated spot marks (not fills)':'Stored simulated premium marks (not broker fills)')+
+    ' · Entry / partial exit / exit · '+visibleMarks.length+' of '+markList.length+' plotted.';
+  host.append(description);
+  if(marks.length){
+   const list=document.createElement('ul');list.setAttribute('aria-label','Exact retained historical markers');
+   for(const m of marks){
+    const item=document.createElement('li');
+    item.textContent=m.title+(Number.isInteger(m.index)?'':' · Not plotted: exact recorded bar unavailable');
+    list.append(item);
+   }
+   host.append(list);
+  }
+  if(invalid){const note=document.createElement('p');note.textContent=invalid+' invalid retained marker(s) not plotted.';host.append(note);}
+  if(!markList.length){const note=document.createElement('p');note.textContent='No retained markers for this pane.';host.append(note);}
+ }
+ select(bars.length-1,Boolean(onSelect));return i=>select(i,true);
 }
 """
 
