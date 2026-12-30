@@ -12,6 +12,28 @@ import algo_builder as gb
 
 
 class CompletedRun(unittest.TestCase):
+    def test_preexisting_summary_only_library_survives_upgrade(self):
+        with tempfile.TemporaryDirectory() as home:
+            db=str(Path(home)/"app.db")
+            store=gb.SQLiteStore(db)
+            owner=store.active_user()
+            settings={"general":{"tf":5},"cases":[]}
+            summary={"n":2,"net":145,"dd":20}
+            sid=store.save_strategy(owner,"Old strategy",settings,stats=summary,inst="N50")
+            # The predecessor schema had the same strategies table but no
+            # completed_backtests table. Reopen with the new schema initializer.
+            store.db.execute("DROP TABLE completed_backtests")
+            store.db.commit()
+            store.db.close()
+            reopened=gb.SQLiteStore(db)
+            try:
+                with patch.object(gb,"STORE",reopened),patch.object(gb,"backtest",side_effect=AssertionError("no rerun")):
+                    record=gb.vault_api("get",{"id":sid})
+                    self.assertEqual(record["settings"],settings)
+                    self.assertEqual(record["summary"],summary)
+                    self.assertNotIn("run_id",record)
+            finally:reopened.db.close()
+
     def test_run_auto_saved_owner_scoped_and_exact_reopen(self):
         with tempfile.TemporaryDirectory() as home:
             D,key,start=fixture.Tests().fixture(home)

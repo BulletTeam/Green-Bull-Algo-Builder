@@ -81,3 +81,36 @@ def exercise_completed_backtest(auth,reader,post,alice,bob,client):
     # Leave the pre-existing CI Library fixture's active list unchanged.
     post(alice,"/api/workspace/strategies/archive",{"strategy_id":saved["strategy_id"],"visibility_revision":saved["visibility_revision"]})
     print("COMPLETED BACKTEST PASS: actual engine P/L 130, immutable report/input/chart, retry, separate runs, new owner session, RLS and no rerun",flush=True)
+
+
+def exercise_core_100_upgrade(engine):
+    """Rollback-only test at the actual predecessor with a populated Library."""
+    from alembic.migration import MigrationContext
+    from gb_backend.strategy.pg_strategy_library import save, export_owned
+    from gb_backend.strategy.pg_backtest_reports import list_owned
+    from pg_migrate import migrate
+
+    owner=uuid4()
+    settings=dict(general={"tf":5},ind={},cases=[])
+    with engine.connect() as c:
+        tx=c.begin()
+        try:
+            assert MigrationContext.configure(c).get_current_revision()=="core_100"
+            c.execute(text("""INSERT INTO gb_identity.users
+                (uid,username,password_hash,password_salt,password_iterations,role)
+                VALUES(:u,'upgrade_fixture',:z,:z,600000,'trader')"""),
+                dict(u=owner,z=bytes(32)))
+            c.execute(text("SET LOCAL ROLE gb_core_runtime"))
+            c.execute(text("SELECT set_config('gb.user_id',:u,true)"),dict(u=str(owner)))
+            saved=save(c,owner,"Before 101","N50",settings)
+            before=export_owned(c,owner,saved["strategy_id"])
+            c.execute(text("RESET ROLE"))
+            assert migrate(c,"core")=="core_101"
+            c.execute(text("SET LOCAL ROLE gb_core_runtime"))
+            c.execute(text("SELECT set_config('gb.user_id',:u,true)"),dict(u=str(owner)))
+            assert export_owned(c,owner,saved["strategy_id"])==before
+            assert before["settings"]==settings
+            assert list_owned(c,owner,saved["strategy_id"],saved["snapshot_hash"])=={"items":[],"truncated":False}
+        finally:
+            tx.rollback()
+    print("CORE 100 TO 101 UPGRADE PASS: saved revision reopens unchanged; no invented historical reports",flush=True)

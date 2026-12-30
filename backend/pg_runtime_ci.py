@@ -1780,6 +1780,9 @@ def main():
         engine=create_engine(URL.create("postgresql+psycopg",username="gb_admin",password=password,host="127.0.0.1",port=port,database=db),hide_parameters=True)
         if target=='core':
             with engine.begin() as c:command.upgrade(config_for(target,c),'core_001')
+            with engine.begin() as c:command.upgrade(config_for(target,c),'core_100')
+            from test_completed_backtest_pg import exercise_core_100_upgrade
+            exercise_core_100_upgrade(engine)
         with engine.begin() as c:migrate(c,target)
         engine.dispose()
     pools={}
