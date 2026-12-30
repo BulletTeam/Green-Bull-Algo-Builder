@@ -250,6 +250,12 @@ def reconcile_order_observation(binding,account_id,current,previous=None,*,provi
             state=reduce_execution_transition(record,SimpleNamespace(kind="cancel"))["state"]
         elif status=="REJECTED":
             state=reduce_execution_transition(record,SimpleNamespace(kind="reject"))["state"]
+        elif provider=="kotak" and status=="PART_TRADED":
+            # NativeExecution already normalizes this status. Accept only a
+            # strictly partial quantity backed by the exact reconciled trades;
+            # a status label alone cannot create a fill or execution permit.
+            if not 0<n<qty:raise ValueError("invalid partial fill status")
+            state=record["state"]
         elif status in open_status and n<qty:
             state=record["state"]
         if o["state"]!=state:raise ValueError("observation state mismatch")

@@ -1857,6 +1857,8 @@ def main():
                           dict(u=uid,n=name,h=bytes(32),s=bytes(32)))
         exercise_private_upstox_archive(pools,archive_owner,archive_stranger)
         exercise_observed_orders(pools,u,v)
+        from pg_kotak_recovery_ci import exercise_kotak_recovery
+        exercise_kotak_recovery(pools)
         from pg_workspace_ci import exercise_workspace
         exercise_workspace(pools,directory)
         # Isolate the market suite from prior suites' deliberate login-throttling tests.
