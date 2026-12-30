@@ -8,6 +8,7 @@ credential authority. A playbook run is: lock -> circuit breaker -> pre-checks
 safe reversible changes or isolate/escalate. Raw exception messages are never
 stored, only the exception class name.
 """
+import math
 import threading
 
 APPROVED = ("restart_worker", "reconnect_feed", "retry_idempotent_job",
@@ -75,6 +76,10 @@ class Playbook:
         self.breaker_failures, self.breaker_cooldown = breaker_failures, float(breaker_cooldown)
 
 
+def _finite_number(value):
+    return type(value) is int or (type(value) is float and math.isfinite(value))
+
+
 def invariant_failures(ctx, now):
     """Explicit pre/post recovery invariants. A missing input is a failure, never a pass."""
     bad = []
@@ -88,7 +93,7 @@ def invariant_failures(ctx, now):
     if not ctx.get("owner") or ctx.get("owner") != ctx.get("lease_owner"):
         bad.append("ownership_mismatch")
     exp = ctx.get("lease_expires_at")
-    if type(exp) not in (int, float) or exp <= now:
+    if not _finite_number(exp) or not _finite_number(now) or exp <= now:
         bad.append("lease_invalid")
     if "expected_checkpoint_version" in ctx and \
             ctx.get("checkpoint_version") != ctx["expected_checkpoint_version"]:
@@ -145,16 +150,28 @@ class PlaybookRunner:
             with self._guard:
                 self._locks.discard(key)
 
-    def _run_locked(self, book, target, ctx):
+    def _before_action(self, book, target, ctx, attempts, phase):
+        # Backoff, failed health checks and another actor can invalidate the
+        # previous permission or lease. Recheck at each side-effect boundary.
+        if book.name in self._disabled:
+            return self._finish(book.name, target, "disabled", attempts=attempts, phase=phase)
         pre = invariant_failures(ctx, self._clock())
         if pre:
-            return self._finish(book.name, target, "isolated", attempts=0, failed=pre, phase="pre")
+            return self._finish(book.name, target, "isolated", attempts=attempts,
+                                failed=pre, phase=phase)
+        return None
+
+    def _run_locked(self, book, target, ctx):
         attempts, last, rb_failed = 0, None, False
         while attempts <= book.retry_budget:
             if attempts:
                 delay = book.backoff[min(attempts - 1, len(book.backoff) - 1)] if book.backoff else 0
                 if self._sleep:
                     self._sleep(delay)
+            blocked = self._before_action(book, target, ctx, attempts,
+                                          "retry_pre" if attempts else "pre")
+            if blocked is not None:
+                return blocked
             attempts += 1
             try:
                 book.action(target, ctx)
@@ -166,6 +183,9 @@ class PlaybookRunner:
                 return self._finish(book.name, target, "recovered", attempts=attempts)
             last = last or post
             if book.rollback is not None:
+                blocked = self._before_action(book, target, ctx, attempts, "rollback_pre")
+                if blocked is not None:
+                    return blocked
                 try:
                     book.rollback(target, ctx)
                     rolled = True

@@ -68,6 +68,70 @@ class PlaybookTests(unittest.TestCase):
         self.assertEqual(len(calls), 3)
         self.assertEqual(sleeps, [1, 2])
 
+    def test_retry_rechecks_lease_after_backoff_before_second_action(self):
+        calls = []
+        def sleep(delay):
+            self.clock.t += delay
+        r = pb.PlaybookRunner(clock=self.clock, sleep=sleep)
+        r.register(book(calls=calls, healthy=False, retry_budget=2, backoff=(2,)))
+        out = r.run("restart_worker", "w1", ctx(lease_expires_at=101.0))
+        self.assertEqual((out["outcome"], out["attempts"]), ("isolated", 1))
+        self.assertIn("lease_invalid", out["failed"])
+        self.assertEqual(calls, [("act", "w1")])
+        self.assertEqual(r.audit[-1]["outcome"], "isolated")
+
+    def test_retry_rechecks_owner_and_checkpoint_after_backoff(self):
+        calls = []
+        context = ctx(expected_checkpoint_version=3, checkpoint_version=3)
+        def sleep(_):
+            context.update(lease_owner="u2", checkpoint_version=4)
+        r = pb.PlaybookRunner(clock=self.clock, sleep=sleep)
+        r.register(book(calls=calls, healthy=False, retry_budget=2))
+        out = r.run("restart_worker", "w1", context)
+        self.assertEqual((out["outcome"], out["attempts"]), ("isolated", 1))
+        self.assertIn("ownership_mismatch", out["failed"])
+        self.assertIn("checkpoint_version_mismatch", out["failed"])
+        self.assertEqual(calls, [("act", "w1")])
+
+    def test_admin_disable_during_backoff_fences_retry(self):
+        calls = []
+        def sleep(_):
+            r.set_disabled("restart_worker", True, "admin")
+        r = pb.PlaybookRunner(clock=self.clock, sleep=sleep)
+        r.register(book(calls=calls, healthy=False, retry_budget=2))
+        out = r.run("restart_worker", "w1", ctx())
+        self.assertEqual((out["outcome"], out["attempts"]), ("disabled", 1))
+        self.assertEqual(calls, [("act", "w1")])
+        self.assertEqual(r.audit[-1]["outcome"], "disabled")
+
+    def test_nonfinite_lease_never_authorizes_action(self):
+        calls = []
+        self.r.register(book(calls=calls))
+        for expiry in (float("nan"), float("inf"), float("-inf")):
+            with self.subTest(expiry=expiry):
+                out = self.r.run("restart_worker", "w1", ctx(lease_expires_at=expiry))
+                self.assertEqual((out["outcome"], out["attempts"]), ("isolated", 0))
+                self.assertIn("lease_invalid", out["failed"])
+        self.assertEqual(calls, [])
+        self.clock.t = float("nan")
+        out = self.r.run("restart_worker", "w1", ctx())
+        self.assertEqual((out["outcome"], out["attempts"]), ("isolated", 0))
+        self.assertEqual(calls, [])
+
+    def test_rollback_does_not_act_under_expired_lease(self):
+        acts, rolls = [], []
+        def health(*_):
+            self.clock.t = 102.0
+            return False
+        self.r.register(pb.Playbook("invalidate_cache", lambda *args: acts.append(args),
+                                    health=health, rollback=lambda *args: rolls.append(args),
+                                    retry_budget=2))
+        out = self.r.run("invalidate_cache", "cache", ctx(lease_expires_at=101.0))
+        self.assertEqual((out["outcome"], out["attempts"]), ("isolated", 1))
+        self.assertIn("lease_invalid", out["failed"])
+        self.assertEqual(len(acts), 1)
+        self.assertEqual(rolls, [])
+
     def test_action_exception_never_leaks_message(self):
         def boom(t, c):
             raise RuntimeError("secret-token-123")
