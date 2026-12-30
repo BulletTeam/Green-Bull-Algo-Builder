@@ -116,8 +116,8 @@ function drawAdvisorEvidence(root, A) {
       ...(A.warnings || []).map(w => h('p',{class:'note'},w))
     ]));
 }
-function advV4Card(root) {
-  const ta = h('textarea', {rows: 2, placeholder: 'শর্ত (ঐচ্ছিক): যেমন ড্রডাউন ৮% এর মধ্যে, ব্রেকইভেন অপরিবর্তিত, SL সর্বোচ্চ ২৫%', style: 'width:100%', on: {input: () => { AIV4.req = ta.value; AIV4.res = null; const old = $('#advisorEvidence', root); if (old) old.remove(); }}}); ta.value = AIV4.req;
+function advV4Card(root, invalidateExplanation) {
+  const ta = h('textarea', {rows: 2, placeholder: 'শর্ত (ঐচ্ছিক): যেমন ড্রডাউন ৮% এর মধ্যে, ব্রেকইভেন অপরিবর্তিত, SL সর্বোচ্চ ২৫%', style: 'width:100%', on: {input: () => { AIV4.req = ta.value; AIV4.res = null; const old = $('#advisorEvidence', root); if (old) old.remove(); invalidateExplanation?.(); }}}); ta.value = AIV4.req;
   const cs = h('select', {on: {change: e => { AIOPT.case = parseInt(e.target.value); renderScreenAI(); }}}); (S.cases || []).forEach((c, i) => { if (c.on) cs.append(h('option', {value: i, selected: i === AIOPT.case}, c.name)); });
   root.append(h('div', {class: 'h2'}, 'Strategy Research'), h('div', {class: 'note'}, 'নির্বাচন শুধু TRAIN-ডেটায়; TEST-ডেটা, ২× স্লিপেজ, Deflated Sharpe ও প্যারামিটার-পারটারবেশনে যাচাই। ফল VERIFIED, SANDBOX বা REJECTED। ঐতিহাসিক ফল; অর্ডার পাঠায় না বা Live অনুমতি দেয় না।'),
     h('div', {class: 'card'}, h('div', {class: 'body', style: 'flex-direction:column;align-items:stretch'}, F('Case', cs), F('শর্ত', ta), h('button', {class: 'btn p', disabled: AIV4.busy, on: {click: runAdviseV4}}, AIV4.busy ? 'বিশ্লেষণ চলছে…' : 'বিশ্লেষণ চালান'))));

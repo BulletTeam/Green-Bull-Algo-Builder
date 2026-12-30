@@ -136,22 +136,32 @@ function gbAIChartPayload(file,Reader=FileReader) {
 function renderAI(host) {
   const root=host || $('#t-sai');
   root.innerHTML='';
+  const report=h('div',{class:'note',role:'status','aria-live':'polite',style:'flex:1 1 100%;white-space:pre-wrap'});
+  // The explanation is another view of the exact selected Advisor evidence.
+  // Clear it when the user edits the research constraints, without disturbing
+  // unrelated chat/image feedback or resetting the focused input.
+  const invalidateExplanation=()=>{
+    if(report.dataset.advisorExplanation==='true'){
+      report.textContent='Settings changed. Run Strategy Research again.';
+      delete report.dataset.advisorExplanation;
+    }
+  };
   const enabled=(S.cases || []).map((c,i)=>[i,c.name,c.on]).filter(c=>c[2]);
   if (enabled.length) {
     if (!enabled.some(c=>c[0]===AIOPT.case)) AIOPT.case=enabled[0][0];
-    advV4Card(root);
+    advV4Card(root,invalidateExplanation);
   } else {
     root.append(h('div',{class:'note'},'বিশ্লেষণের জন্য Algo Builder-এ অন্তত একটি Case চালু করুন।'));
   }
   const li=h('textarea',{rows:2,placeholder:'এই কাজ বা স্ট্র্যাটেজি নিয়ে প্রশ্ন লিখুন…',
     'aria-label':'GB AI প্রশ্ন',style:'width:100%;flex:1 1 100%;background:#0b130f;color:inherit;border:1px solid var(--line);border-radius:10px;padding:8px;font:inherit'});
-  const report=h('div',{class:'note',role:'status','aria-live':'polite',style:'flex:1 1 100%;white-space:pre-wrap'});
   let generation=0;
   const picker=h('input',{type:'file',accept:'image/png,.png','aria-label':'চার্টের PNG ছবি',
     on:{change:async ()=>{
       const file=picker.files && picker.files[0];
       if (!file) return;
       const request=++generation;
+      delete report.dataset.advisorExplanation;
       const current=()=>report.isConnected && request===generation;
       picker.value='';
       report.textContent='চার্ট ছবি যাচাই হচ্ছে…';
@@ -172,13 +182,19 @@ function renderAI(host) {
     ++generation;
     const query=li.value && li.value.trim() || gbAIContextSeed(collectAIContext());
     const localChart=typeof chartCmd==='function' && query.startsWith('/chart') ? chartCmd(query) : null;
-    if (localChart) {report.textContent='';report.after(localChart);return;}
+    if (localChart) {delete report.dataset.advisorExplanation;report.textContent='';report.after(localChart);return;}
     openOmniAI(query);
   };
   const explain=()=>{
     ++generation;
+    delete report.dataset.advisorExplanation;
     const A=AIV4.res;
-    if (!A) {report.textContent='আগে Strategy Research চালান।';return;}
+    if (!A || AIV4.busy) {report.textContent='আগে Strategy Research চালান।';return;}
+    if (!advisorCurrent()) {
+      report.textContent='Settings changed. Run Strategy Research again.';
+      return;
+    }
+    report.dataset.advisorExplanation='true';
     const gate=A.promotion_gate || {};
     const checks=(Array.isArray(gate.failed)?gate.failed:[]).filter(x=>x && x.rule);
     const steps=A.recommended_plan && A.recommended_plan.steps || [];

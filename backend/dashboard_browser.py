@@ -468,11 +468,43 @@ def main():
                         expect(pane.get_by_text('আগে Strategy Research চালান।',exact=True)).to_be_visible()
                         page.evaluate("""() => {
                             AIV4.res={engine:'GB-QAI v4',promotion_gate:{status:'SANDBOX',message:'V4 evidence fixture'},quant:{dsr:{dsr:0.5}}};
+                            AIV4.signature=advisorSignature(); AIV4.dataset=META;
                         }""")
                         copilot_calls=[]
                         page.route('**/api/copilot',lambda route:(copilot_calls.append(route.request.url),route.abort()))
                         explain.click()
                         expect(pane.get_by_text('V4 evidence fixture',exact=True)).to_be_visible()
+                        # Editing constraints invalidates both detailed evidence and
+                        # any explanation already displayed from that result.
+                        constraints=pane.locator('textarea').first
+                        constraints.fill('fixture constraint changed')
+                        expect(pane.get_by_text('V4 evidence fixture',exact=True)).to_have_count(0)
+                        expect(pane.get_by_text('Settings changed. Run Strategy Research again.',exact=True)).to_be_visible()
+                        page.evaluate("""() => {
+                            AIV4.req=''; AIV4.res={promotion_gate:{status:'SANDBOX',message:'Old case evidence fixture'}};
+                            AIV4.signature=advisorSignature(); AIV4.dataset=META;
+                            S.cases[0].name='Changed draft'; renderScreenAI();
+                        }""")
+                        expect(pane.get_by_text('Settings changed. Run again to see current evidence.',exact=True)).to_be_visible()
+                        explain.click()
+                        expect(pane.get_by_text('Old case evidence fixture',exact=True)).to_have_count(0)
+                        expect(pane.get_by_text('Settings changed. Run Strategy Research again.',exact=True)).to_be_visible()
+                        # Actual case selection must also fence an otherwise
+                        # unchanged draft; return to the original case list after.
+                        next_case=page.evaluate("""() => {
+                            const copy=JSON.parse(JSON.stringify(S.cases[0]));
+                            copy.name='Other fixture case'; copy.on=true; S.cases.push(copy);
+                            AIOPT.case=0;
+                            AIV4.res={promotion_gate:{status:'SANDBOX',message:'Earlier selected case fixture'}};
+                            AIV4.signature=advisorSignature(); AIV4.dataset=META;
+                            renderScreenAI(); return S.cases.length-1;
+                        }""")
+                        pane.locator('select').first.select_option(str(next_case))
+                        expect(pane.get_by_text('Settings changed. Run again to see current evidence.',exact=True)).to_be_visible()
+                        explain.click()
+                        expect(pane.get_by_text('Earlier selected case fixture',exact=True)).to_have_count(0)
+                        expect(pane.get_by_text('Settings changed. Run Strategy Research again.',exact=True)).to_be_visible()
+                        page.evaluate("S.cases.pop(); AIOPT.case=0; AIV4.res=null; renderScreenAI()")
                         assert copilot_calls==[]
                         page.unroute('**/api/copilot')
                         assistant.click()
