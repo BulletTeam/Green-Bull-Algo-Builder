@@ -254,6 +254,76 @@ class GuardianDeliveryContractTests(TestCase):
         self.assertTrue(any("SET critical_delivery=true" in str(x.args[0]) for x in c.execute.call_args_list))
         self.assertNotIn("fixture delivery failure",str(attempted))
 
+    def _two_pending_critical_notices(self, failure):
+        from contextlib import nullcontext
+        from datetime import datetime,timezone
+        from unittest.mock import Mock
+        from uuid import uuid4
+        owner,first,second=uuid4(),uuid4(),uuid4()
+        records={incident:dict(incident_id=incident,check_id=check,
+                    last_seen=datetime(2026,12,10,tzinfo=timezone.utc),
+                    resolved_at=None,opened_delivery=True,resolved_delivery=False,
+                    critical_seen=True,critical_delivery=False)
+                 for incident,check in ((first,"market_db"),(second,"identity_db"))}
+        event_ids={incident:"guardian:"+str(incident)+":critical" for incident in records}
+        c,w=Mock(),Mock()
+        def identity_result(statement,bindings=None):
+            sql=str(statement);result=Mock()
+            if "LIMIT 16" in sql:
+                result.mappings.return_value.all.return_value=list(records.values())
+            elif "FOR UPDATE" in sql:
+                result.mappings.return_value.first.return_value=records[bindings["i"]]
+            elif "guardian_playbook_policy" in sql:
+                result.scalar.return_value=None  # Retry not opted in.
+            elif "SET critical_delivery=true" in sql:
+                incident=bindings["i"]
+                if incident==first and failure=="version":
+                    result.scalar.return_value=None
+                else:
+                    result.scalar.return_value=incident
+                    records[incident]["critical_delivery"]=True
+            else:
+                result.scalar_one_or_none.return_value=owner
+                result.scalar.return_value=owner
+            return result
+        def workspace_result(statement,bindings=None):
+            sql=str(statement);result=Mock()
+            self.assertEqual(bindings["u"],owner)
+            if bindings["id"]==event_ids[first] and failure=="outage":
+                raise RuntimeError("fixture workspace unavailable")
+            if "SELECT event_id" in sql:
+                result.scalar.return_value=(None if bindings["id"]==event_ids[first]
+                                            and failure=="conflict" else bindings["id"])
+            return result
+        c.execute.side_effect=identity_result
+        w.execute.side_effect=workspace_result
+        identity=Mock(transaction=lambda:nullcontext(c))
+        workspace=Mock();workspace.workspace.return_value=nullcontext(w)
+        return identity,workspace,records,event_ids,w,first,second
+
+    def test_local_notice_conflict_does_not_starve_later_critical_receipt(self):
+        from gb_backend.reliability.guardian import deliver_notices
+        for failure,message in (("conflict","notice_reconciliation_failed"),
+                                ("version","notice_version_changed")):
+            with self.subTest(failure=failure):
+                identity,workspace,records,ids,w,first,second=self._two_pending_critical_notices(failure)
+                with self.assertRaisesRegex(RuntimeError,message):
+                    deliver_notices(identity,workspace)
+                self.assertFalse(records[first]["critical_delivery"])
+                self.assertTrue(records[second]["critical_delivery"])
+                calls=[x.args[1]["id"] for x in w.execute.call_args_list
+                       if "INSERT INTO" in str(x.args[0])]
+                self.assertEqual(calls,[ids[first],ids[second]])
+
+    def test_global_sink_outage_fails_closed_without_fanning_out(self):
+        from gb_backend.reliability.guardian import deliver_notices
+        identity,workspace,records,ids,w,first,second=self._two_pending_critical_notices("outage")
+        with self.assertRaisesRegex(RuntimeError,"fixture workspace unavailable"):
+            deliver_notices(identity,workspace)
+        self.assertFalse(records[first]["critical_delivery"])
+        self.assertFalse(records[second]["critical_delivery"])
+        self.assertEqual([x.args[1]["id"] for x in w.execute.call_args_list],[ids[first]])
+
     def test_health_cycle_correlates_same_check_and_retains_critical(self):
         from contextlib import nullcontext
         from unittest.mock import Mock
