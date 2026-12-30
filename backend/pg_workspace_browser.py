@@ -1555,8 +1555,12 @@ def exercise_browser(pools,directory,root):
             expect(strategy).to_contain_text("Historical simulation · not a live certification")
             expect(strategy).to_contain_text("Trades 1 · Net ₹40")
             expect(strategy).to_contain_text("unknown")
-            assert requests_backtest==[dict(strategy_id=saved["strategy_id"],snapshot_hash=saved["snapshot_hash"],
-                archive_source="existing_archive",days=2,coverage_token="b"*64)]
+            assert len(requests_backtest)==1
+            request=dict(requests_backtest[0])
+            run_id=request.pop("run_id")
+            assert str(uuid.UUID(run_id))==run_id and uuid.UUID(run_id).version==4
+            assert request==dict(strategy_id=saved["strategy_id"],snapshot_hash=saved["snapshot_hash"],
+                archive_source="existing_archive",days=2,coverage_token="b"*64)
             expect(strategy).to_contain_text("Legacy GB stored index")
             expect(strategy).to_contain_text("Upstox exact archived options")
             page.unroute("**/api/workspace/backtest/saved")

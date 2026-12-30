@@ -174,9 +174,11 @@ class TradingMixin:
         from ..strategy.revision_review import owned_revision
         from ..database.builder_history import run_saved_backtest,saved_backtest_availability
         from ..database.private_upstox_backtest import route,load_batches
+        from ..strategy import pg_backtest_reports as reports
+        from uuid import uuid4
         keys={"strategy_id","snapshot_hash"}
         required=keys if coverage_only else keys|{"days","coverage_token"}
-        if (not isinstance(b,dict) or not required<=set(b)<=required|{"archive_end","archive_source"} or
+        if (not isinstance(b,dict) or not required<=set(b)<=required|{"archive_end","archive_source"}|({"run_id"} if not coverage_only else set()) or
                 "archive_end" in b and type(b["archive_end"]) is not str):
             raise ValueError("invalid saved backtest scope")
         source=b.get("archive_source")
@@ -185,7 +187,12 @@ class TradingMixin:
         if not coverage_only and (type(b["days"]) is not int or not 1<=b["days"]<=31
                 or not isinstance(b["coverage_token"],str) or len(b["coverage_token"])!=64):
             raise ValueError("invalid saved backtest duration")
+        run_id=None if coverage_only else reports.parse_run_id(b["run_id"]) if "run_id" in b else uuid4()
+        digest=None if coverage_only else reports.request_digest(b)
         with self.workspace(token) as (c,owner):
+            if "run_id" in b:
+                prior=reports.previous(c,owner,run_id,digest,b["strategy_id"],b["snapshot_hash"])
+                if prior is not None:return prior
             saved=owned_revision(c,owner,b["strategy_id"],b["snapshot_hash"])
             binding=route(c,owner)
         if self.market_reader is None:raise Denied("market_service_unavailable")
@@ -208,12 +215,33 @@ class TradingMixin:
             if b["coverage_token"]!=coverage["coverage_token"]:raise Denied("archive_coverage_changed")
             scope=dict(instrument=saved["instrument"],first=coverage["covered_dates"][b["days"]-1],
                        last=coverage["through_date"])
-            result=run_saved_backtest(self.market_reader,saved,scope,**private)
+            result=run_saved_backtest(self.market_reader,saved,scope,capture_report=True,**private)
         with self.workspace(token) as (c,principal):
             if principal!=owner:raise Denied("not_found")
             owned_revision(c,owner,b["strategy_id"],b["snapshot_hash"])
             if route(c,owner)!=binding:raise Denied("archive_coverage_changed")
+            if not coverage_only and result.get("backtest_performed") is True:
+                charts=result.pop("_completed_charts",None)
+                if charts is None or not isinstance(result.get("result"),dict):
+                    raise Denied("backtest_persistence_unavailable")
+                if source is not None:result=dict(result,archive_source=source)
+                return reports.retain(c,owner,run_id,digest,saved,result,charts)
         return dict(result,archive_source=source) if source is not None else result
+
+    def saved_backtest_reports(self,token,b):
+        from ..strategy.pg_backtest_reports import list_owned
+        with self.workspace(token) as (c,owner):
+            return list_owned(c,owner,b["strategy_id"],b["snapshot_hash"])
+
+    def read_backtest_report(self,token,b):
+        from ..strategy.pg_backtest_reports import read_owned
+        with self.workspace(token) as (c,owner):
+            return read_owned(c,owner,b["run_id"])
+
+    def read_backtest_chart(self,token,b):
+        from ..strategy.pg_backtest_reports import read_chart
+        with self.workspace(token) as (c,owner):
+            return read_chart(c,owner,b["run_id"],b["trade_index"],b["leg_index"])
 
     def preview_saved_strategy_payoff(self,token,b):
         from ..strategy.revision_review import owned_revision

@@ -186,7 +186,9 @@ function backtestReportDocument(result) {
   if(r?.schema_version!==1 || !/^[a-f0-9]{64}$/.test(r.settings_sha256||'') ||
     !/^[a-f0-9]{64}$/.test(r.archive?.dataset_sha256||'')) return null;
   return {receipt:r,stats:result.stats,analytics:result.an??null,
-    equity:result.equity??[],trades:result.trades??[]};
+    equity:result.equity??[],trades:result.trades??[],
+    ...(result.saved_run?{saved_run:result.saved_run,complete_result:result,
+      chart_archive:"Owner-scoped snapshots in Strategy Library; raw full input archive not embedded."}:{})};
 }
 
 function backtestReportCard(result) {
@@ -198,7 +200,7 @@ function backtestReportCard(result) {
   const save=()=>{
     const blob=new Blob([JSON.stringify(p,null,2)],{type:'application/json'});
     const url=URL.createObjectURL(blob);
-    const link=h('a',{href:url,download:'gb-backtest-'+r.settings_sha256.slice(0,12)+'.json'});
+    const link=h('a',{href:url,download:'gb-backtest-'+(result.saved_run?.run_id||r.settings_sha256.slice(0,12))+'.json'});
     try { document.body.append(link);link.click(); } finally { link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000); }
   };
   return h('section',{class:'card','data-result-panel':'ov','aria-label':'Backtest report'},
@@ -312,7 +314,10 @@ function renderResultContent(res) {
   const root = $('#t-res'); root.innerHTML = '';
   const A = res.stats.all, T = res.stats.train, E = res.stats.test, M = res.meta, N = res.an || {};
   root.append(backtestReportCard(res));
-  root.append(completedBacktestSaveCard(res,LASTRUN));
+  if(res.saved_run){
+    root.append(h('div',{class:'note',role:'status'},'Automatically saved completed run · '+res.saved_run.run_id+
+      ' · Strategy Library can reopen this exact report without a new backtest.'));
+  }else root.append(completedBacktestSaveCard(res,LASTRUN));
   if (!A.n) {
     root.append(h('div', {class: 'warn'}, 'কোনো ট্রেড হয়নি। শর্ত কড়া হতে পারে, বা সময়সীমা/ডেটা মেলেনি। ' + JSON.stringify(M.skipped)));
     return;

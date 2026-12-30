@@ -633,7 +633,7 @@ def preview_saved_payoff(pool,saved,day,expiry,case_index,*,today=None):
         engine.RUN_LOCK.release()
 
 
-def run_saved_backtest(pool, saved, scope, *, today=None, private_archive=None):
+def run_saved_backtest(pool, saved, scope, *, today=None, private_archive=None, capture_report=False):
     """Run the actual Builder engine against an exact, bounded central dataset.
 
     The caller resolves the active owner-owned revision. This function never
@@ -725,6 +725,10 @@ def run_saved_backtest(pool, saved, scope, *, today=None, private_archive=None):
             unsafe={reason:count for reason,count in skipped.items()
                     if count and reason.split("] ")[-1] not in ("IV ফিল্টার","গ্যাপ ফিল্টার")}
             if unsafe:return _saved_result(saved,dict(receipt,state="strategy_inputs_incomplete",engine_skips=unsafe))
+        if capture_report:
+            result["report"]=engine.backtest_job_report(D,raw,{"inst":saved["instrument"]},result)
+            charts=engine.completed_backtest_charts(D,raw,result)
+            return dict(_saved_result(saved,receipt,result=result),_completed_charts=charts)
         return _saved_result(saved,receipt,result=result)
     finally:
         engine.BASE_TF=previous

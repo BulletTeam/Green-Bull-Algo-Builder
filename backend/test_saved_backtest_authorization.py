@@ -42,15 +42,18 @@ class SavedBacktestAuthorizationTests(unittest.TestCase):
         self.addCleanup(route.stop)
 
     def test_exact_revision_is_rechecked_before_release(self):
-        result=dict(backtest_performed=True,execution_eligible=False,live_orders_enabled=False)
+        result=dict(backtest_performed=True,execution_eligible=False,live_orders_enabled=False,result={},_completed_charts={})
         with patch.object(revision_review,"owned_revision",return_value=self.saved) as select, \
-             patch.object(builder_history,"run_saved_backtest",return_value=result) as run:
-            self.assertIs(self.host.backtest_saved_strategy("owner-token",self.body),result)
+             patch.object(builder_history,"run_saved_backtest",return_value=result) as run, \
+             patch("gb_backend.strategy.pg_backtest_reports.retain",return_value={"persisted":True}) as save:
+            self.assertEqual(self.host.backtest_saved_strategy("owner-token",self.body),{"persisted":True})
+            self.assertEqual(save.call_args.args[:2],(self.conn,self.owner))
+            self.assertEqual(save.call_args.args[4],self.saved)
         self.assertEqual(select.call_count,2)
         for call in select.call_args_list:
             self.assertEqual(call.args,(self.conn,self.owner,self.sid,self.digest))
         run.assert_called_once_with(self.reader,self.saved,dict(
-            first="2026-11-26",last="2026-11-27",instrument="N50"))
+            first="2026-11-26",last="2026-11-27",instrument="N50"),capture_report=True)
         self.prove.assert_called_once_with(self.reader,self.saved)
 
     def test_existing_archive_remains_an_explicit_separate_choice(self):
@@ -70,7 +73,7 @@ class SavedBacktestAuthorizationTests(unittest.TestCase):
     def test_private_selected_account_binds_proof_and_replay(self):
         account=uuid4()
         self.route.return_value=(account,7)
-        result={"backtest_performed":True}
+        result={"backtest_performed":False}
         with patch.object(revision_review,"owned_revision",return_value=self.saved), \
              patch.object(builder_history,"run_saved_backtest",return_value=result) as run, \
              patch.object(private_upstox_backtest,"load_batches",return_value=([],[],[])) as load:
@@ -93,14 +96,14 @@ class SavedBacktestAuthorizationTests(unittest.TestCase):
                              covered_dates=["2022-01-07","2022-01-06"])
         expected={"instrument":"N50","first":"2022-01-06","last":"2022-01-07"}
         with patch.object(revision_review,"owned_revision",return_value=self.saved), \
-             patch.object(builder_history,"run_saved_backtest",return_value={"backtest_performed":True}) as run:
+             patch.object(builder_history,"run_saved_backtest",return_value={"backtest_performed":False}) as run:
             self.host.backtest_saved_strategy("owner-token",dict(self.identity,archive_end=cutoff),coverage_only=True)
             self.host.backtest_saved_strategy("owner-token",dict(self.body,archive_end=cutoff))
         self.assertEqual(self.prove.call_count,2)
         for proof in self.prove.call_args_list:
             self.assertEqual(proof.args,(self.reader,self.saved))
             self.assertEqual(proof.kwargs,{"archive_end":cutoff})
-        run.assert_called_once_with(self.reader,self.saved,expected)
+        run.assert_called_once_with(self.reader,self.saved,expected,capture_report=True)
 
     def test_tampering_with_the_requested_date_does_not_reuse_prior_proof(self):
         def proof(*_,archive_end=None):
@@ -138,6 +141,49 @@ class SavedBacktestAuthorizationTests(unittest.TestCase):
             with self.assertRaises(Denied):
                 self.host.backtest_saved_strategy("owner-token",self.body)
             run.assert_called_once()
+
+    def test_retry_uses_stored_result_without_compute_or_provider_lookup(self):
+        req=dict(self.body,run_id=str(uuid4()))
+        retained={"run_id":req["run_id"],"result":{"stats":{"all":{"net":123}}}}
+        with patch("gb_backend.strategy.pg_backtest_reports.previous",return_value=retained), \
+             patch.object(builder_history,"run_saved_backtest") as run:
+            self.assertEqual(self.host.backtest_saved_strategy("owner-token",req),retained)
+            run.assert_not_called()
+            self.route.assert_not_called()
+            self.prove.assert_not_called()
+
+    @unittest.skipUnless(shutil.which("node"),"Node is required for browser-state verification")
+    def test_saved_report_reopen_reads_only_original_run(self):
+        from gb_backend.web.desk.client import BACKTEST_JS
+        scenario=r"""
+const assert=require('node:assert/strict');let epoch=1;
+function node(tag,text){return {tag,textContent:text,children:[],isConnected:true,value:'',validity:{valid:true},
+ append(...xs){this.children.push(...xs)},replaceChildren(...xs){this.children=[...xs]},setAttribute(){},contains(x){return this.children.includes(x)}}}
+function labTable(host,heads,rows){host.append(node('p',JSON.stringify(rows)))}
+const calls=[],id={strategy_id:'s',snapshot_hash:'a'.repeat(64),instrument:'N50'},run='fixture-run';
+const report={...id,run_id:run,input_snapshot:{general:{tf:1},cases:[{}],ind:{}},backtest_performed:true,
+ execution_eligible:false,live_orders_enabled:false,dataset:{scope:{},spot_rows:2,option_rows:2},
+ result:{stats:{all:{n:1,net:130,win:100,dd:0}},meta:{days:1},trades:[{date:'2025-10-01',side:'BUY CE',qty:65,net:130}]},limitations:['No broker fills']};
+async function api(path,body){calls.push([path,body]);
+ if(path.endsWith('/reports'))return {items:[{run_id:run,created_at:'2025-10-01',stats:{net:130}}]};
+ if(path.endsWith('/report'))return report;
+ if(path.endsWith('/chart'))return {spot:[{t:1,o:1,h:2,l:1,c:2}],prem:[{t:1,o:1,h:2,l:1,c:2}]};
+ throw Error('unexpected '+path);}
+(async()=>{
+ const row=node('div',''),panel=savedBacktestPanel(id,row);row.append(panel);panel.open=true;
+ const history=panel.children[3];await history.children[0].onclick();
+ const open=history.children[1].children[0];await open.onclick();
+ const output=panel.children[2];
+ const texts=n=>[n.textContent,...n.children.flatMap(texts)];
+ assert.ok(texts(output).some(x=>String(x).includes('Net ₹130')));
+ assert.ok(texts(output).some(x=>String(x).includes('Exact saved input snapshot')));
+ assert.ok(texts(output).some(x=>String(x).includes('No broker fills')));
+ assert.ok(calls.every(([p])=>!p.endsWith('/saved')));
+ assert.deepEqual(calls.map(c=>c[0]),['/api/workspace/backtest/reports','/api/workspace/backtest/report']);
+})().catch(e=>{console.error(e);process.exitCode=1;});
+"""
+        result=subprocess.run(["node","-"],input=BACKTEST_JS+scenario,text=True,capture_output=True,timeout=15)
+        self.assertEqual(result.returncode,0,result.stderr)
 
     @unittest.skipUnless(shutil.which("node"),"Node is required for browser-state verification")
     def test_date_picker_discards_stale_coverage_and_sends_cutoff_on_submit(self):

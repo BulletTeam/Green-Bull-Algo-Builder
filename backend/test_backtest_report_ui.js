@@ -8,6 +8,14 @@ const base={schema_version:1,settings_sha256:'a'.repeat(64),archive:{dataset_sha
 const payload=pack({report:base,stats:{all:{n:0}},an:{pnl_evidence:{status:'no_closed_trades'}},trades:[]});
 assert.equal(payload.receipt,base);
 assert.equal(payload.stats.all.n,0);
+const full={report:base,saved_run:{run_id:'one',strategy_id:'s',snapshot_hash:base.settings_sha256},
+ stats:{all:{n:1,net:130,dd:0}},meta:{days:1,skipped:{}},trades:[{net:130}],equity:[130],yearly:[{net:130}]};
+const exported=pack(full);
+assert.equal(exported.saved_run.run_id,'one');
+assert.deepEqual(JSON.parse(JSON.stringify(exported.complete_result)),full);
+assert.match(exported.chart_archive,/raw full input archive not embedded/);
+assert.equal(JSON.stringify(pack(JSON.parse(JSON.stringify(full)))),JSON.stringify(exported),'new session exact export');
+
 const toTime=Date.UTC(2026,11,3,9,16)/1000;
 const markers=vm.runInContext('historicalBasketMarkers',ctx);
 const leg={entry_minute:toTime/60,exit_minute:toTime/60+2,exit_details:[

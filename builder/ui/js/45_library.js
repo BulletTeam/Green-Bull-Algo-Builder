@@ -578,9 +578,31 @@ function renderPresets() {
             'Print window was blocked. Allow pop-ups for this app or use Download settings JSON.';
         }catch(_){status.textContent='Unable to open print dialog. Download settings JSON is still available.';}
       }}},'Print / Save as PDF');
+      if(receipt.run_id){
+        const openRun=h('button',{class:'btn p',type:'button','aria-label':'Open saved backtest report'});
+        openRun.textContent='Open completed backtest report';
+        openRun.addEventListener('click',async()=>{
+          if(openRun.disabled||!current())return;
+          openRun.disabled=true;status.textContent='Opening stored report…';
+          try{
+            const saved=await api('/api/vault/run',{run_id:receipt.run_id});
+            if(!current())return;
+            const result=saved?.result;
+            if(saved?.run_id!==receipt.run_id||result?.saved_run?.run_id!==receipt.run_id||
+               result.saved_run.strategy_id!==identity.id||result.saved_run.snapshot_hash!==saved.snapshot_hash||
+               result.report?.settings_sha256!==saved.snapshot_hash||!saved.settings||!Array.isArray(result.trades)||
+               !result.stats?.all||!result.meta)throw Error('Invalid report identity');
+            // Preserve the working draft. The renderer uses the recorded run settings.
+            LASTRUN=JSON.stringify(saved.settings);LASTCOPYORIGIN=null;
+            renderResults(result);showTab('res');
+          }catch(_){if(current())status.textContent='Saved report unavailable. No backtest was rerun.';}
+          finally{openRun.disabled=false;}
+        });
+        content.append(openRun);
+      }
       content.append(h('dl',{class:'gb-library-preview-summary'},
         ...rows.flatMap(([k,v])=>[h('dt',{},k),h('dd',{},v)])),
-        h('p',{class:'note'},'Saved summary only; not a complete backtest report or revision-hash verification.'),
+        h('p',{class:'note'},receipt.run_id?'Completed report available above.':'Saved summary only; not a complete backtest report or revision-hash verification.'),
         h('div',{class:'gb-library-print-actions'},download,print),h('details',{},h('summary',{},'Full saved strategy settings'),h('pre',{class:'gb-library-preview-json'},json)),
         h('p',{class:'note'},'JSON contains the returned strategy configuration for manual import, not a complete backtest result or trade chart archive. Keep this private configuration file secure.'));
       status.textContent='Read-only saved settings. Builder draft and Library record are unchanged.';

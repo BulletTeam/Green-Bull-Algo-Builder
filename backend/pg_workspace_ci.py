@@ -316,6 +316,8 @@ def exercise_workspace(pools,directory):
         assert reviewed["cases"][0]["normalization_notes"]
         assert not reviewed["backtest_performed"] and not reviewed["execution_eligible"] and not reviewed["live_orders_enabled"]
         exercise_setup_receipt(auth,pools["reader"],post,a,b,client)
+        from test_completed_backtest_pg import exercise_completed_backtest
+        exercise_completed_backtest(auth,pools["reader"],post,a,b,client)
         # Actual authenticated HTTP and owner RLS, with no market reader in
         # this workspace fixture. The simulation may not start without it.
         backtest_path="/api/workspace/backtest/saved"

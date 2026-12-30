@@ -337,6 +337,10 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
     if operational and hasattr(auth,'backtest_saved_strategy'):
         post_ops['/api/workspace/backtest/saved']=('backtest_saved_strategy',{'strategy_id','snapshot_hash','days','coverage_token'})
         post_ops['/api/workspace/backtest/coverage']=('backtest_saved_strategy',{'strategy_id','snapshot_hash'})
+    if operational and hasattr(auth,'saved_backtest_reports'):
+        post_ops['/api/workspace/backtest/reports']=('saved_backtest_reports',{'strategy_id','snapshot_hash'})
+        post_ops['/api/workspace/backtest/report']=('read_backtest_report',{'run_id'})
+        post_ops['/api/workspace/backtest/report/chart']=('read_backtest_chart',{'run_id','trade_index','leg_index'})
     if operational and hasattr(auth,'preview_saved_strategy_payoff'):
         post_ops['/api/workspace/backtest/payoff']=('preview_saved_strategy_payoff',{'strategy_id','snapshot_hash','day','expiry','case'})
     if operational and hasattr(auth,'strategy_library'):
@@ -527,6 +531,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
                          '/api/workspace/instrument/research','/api/workspace/research',
                          '/api/workspace/strategies/save','/api/workspace/strategies/export',
                          '/api/workspace/backtest/coverage','/api/workspace/backtest/saved','/api/workspace/backtest/payoff',
+                         '/api/workspace/backtest/reports','/api/workspace/backtest/report','/api/workspace/backtest/report/chart',
                          '/api/workspace/gb-ai/command','/api/workspace/gb-ai/scorecard',
                          '/api/workspace/gb-ai/journal','/api/workspace/gb-ai/journal/evaluate',
                          '/api/workspace/safety','/api/workspace/safety/limits','/api/workspace/safety/latch',
@@ -711,7 +716,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
                          or (method=='lab_financial_history' and set(body)==keys|{'through_day'})
                          or (method=='market_inspection' and set(body)==keys|{'index_source'})
                          or (method=='workspace_chart_research' and set(body)==keys|{'studies'})
-                         or (method=='backtest_saved_strategy' and keys<=set(body)<=keys|{'archive_end','archive_source'}
+                         or (method=='backtest_saved_strategy' and keys<=set(body)<=keys|{'archive_end','archive_source'}|({'run_id'} if path=='/api/workspace/backtest/saved' else set())
                              and ('archive_end' not in body or isinstance(body['archive_end'],str))
                              and ('archive_source' not in body or body['archive_source'] in
                                   ('existing_archive','private_upstox','private_legacy')))

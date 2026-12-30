@@ -13024,6 +13024,8 @@ class DBVault:
              "created": r["created_at"], "updated": r["updated_at"], "summary": r["stats"]}
         if r.get("deleted_at"):
             d["deleted"] = r["deleted_at"]
+        if r.get("run_id"):
+            d["run_id"]=r["run_id"]
         if "settings" in r:
             d["settings"] = r["settings"]
         return d
@@ -13095,6 +13097,13 @@ def vault_api(op, b):
         return {"folders": V.folders(), "items": V.list(), "trash": len(V.list(trash=True)), "dir": V.root()}
     if op == "trash_list":
         return {"items": V.list(trash=True)}
+    if op in ("run","run_chart"):
+        if not isinstance(V,DBVault):raise ValueError("Saved backtest store unavailable")
+        if op=="run":
+            if set(b)!={"run_id"}:raise ValueError("Invalid saved run request")
+            return V.S.read_completed_backtest(V._u(),b["run_id"])
+        if set(b)!={"run_id","trade_index","leg_index"}:raise ValueError("Invalid saved chart request")
+        return V.S.read_completed_backtest_chart(V._u(),b["run_id"],b["trade_index"],b["leg_index"])
     if op == "get":
         return V.get(b["id"], bool(b.get("trash")))
     if op == "save":
@@ -14423,6 +14432,11 @@ class SQLiteStore(StoreCommon, AppStore):
             CREATE TABLE IF NOT EXISTS strategies (strategy_id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE, folder_id TEXT,
                 schema_ver INTEGER, name TEXT, note TEXT, inst TEXT, tags_json TEXT, pinned INTEGER DEFAULT 0, settings_json TEXT, stats_json TEXT,
                 created_at TEXT, updated_at TEXT, deleted_at TEXT);
+            CREATE TABLE IF NOT EXISTS completed_backtests (
+                user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+                run_id TEXT NOT NULL, strategy_id TEXT NOT NULL UNIQUE REFERENCES strategies(strategy_id) ON DELETE CASCADE,
+                snapshot_hash TEXT NOT NULL, report_json TEXT NOT NULL, charts BLOB NOT NULL,
+                PRIMARY KEY(user_id,run_id));
             CREATE TABLE IF NOT EXISTS portfolios (holding_id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
                 portfolio_name TEXT DEFAULT 'Main Portfolio', symbol TEXT, exchange TEXT DEFAULT 'NSE', asset_type TEXT DEFAULT 'EQ', qty REAL, avg_price REAL,
                 target REAL, sl REAL, buy_date TEXT, thesis TEXT, tags_json TEXT, status TEXT DEFAULT 'OPEN', updated_at TEXT);
@@ -14585,6 +14599,8 @@ class SQLiteStore(StoreCommon, AppStore):
              "deleted_at": r["deleted_at"], "schema_ver": r["schema_ver"]}
         if "fname" in r.keys():
             d["folder"] = r["fname"]
+        if "run_id" in r.keys() and r["run_id"]:
+            d["run_id"]=r["run_id"]
         if full:
             d["settings"] = json.loads(r["settings_json"] or "{}")
         return d
@@ -14610,13 +14626,77 @@ class SQLiteStore(StoreCommon, AppStore):
             self.db.commit()
         return sid
 
+    def save_completed_backtest(self, uid, run_id, inst, result, charts, folder=None):
+        """Atomic, owner-scoped historical copy; retries never overwrite it."""
+        import zlib
+        if not isinstance(run_id,str) or not re.fullmatch(r"[0-9a-f]{32}",run_id):
+            raise ValueError("Invalid completed run identity")
+        receipt=result["report"]
+        settings=receipt["settings"]
+        digest=receipt["settings_sha256"]
+        sid="st_"+run_id
+        canonical=lambda value:json.dumps(value,ensure_ascii=False,sort_keys=True,separators=(",",":"),allow_nan=False)
+        if hashlib.sha256(canonical(settings).encode("utf-8")).hexdigest()!=digest:
+            raise ValueError("Completed run settings digest mismatch")
+        frozen=copy.deepcopy(result)
+        frozen["saved_run"]={"run_id":run_id,"strategy_id":sid,"snapshot_hash":digest}
+        report_json=canonical(frozen)
+        chart_json=canonical(charts).encode("utf-8")
+        if len(report_json.encode("utf-8"))>16*1024*1024 or len(chart_json)>64*1024*1024:
+            raise ValueError("Completed report exceeds storage limit; narrow the date range")
+        with self.lock:
+            existing=self.db.execute("SELECT report_json,snapshot_hash FROM completed_backtests WHERE user_id=? AND run_id=?",(uid,run_id)).fetchone()
+            if existing:
+                if existing["report_json"]!=report_json:
+                    raise ValueError("Conflicting completed run identity")
+                return json.loads(existing["report_json"])
+            if not self.get_user(uid):
+                raise ValueError("Backtest owner unavailable")
+            fid=self._folder_by_name(uid,folder) if isinstance(folder,str) else None
+            if fid is None:fid=self._folder_by_name(uid,STORE_GENERAL,create=True)
+            a=frozen["stats"]["all"];m=frozen["meta"]
+            summary=dict(n=a["n"],net=a["net"],dd=a["dd"],pf=a.get("pf"),win=a.get("win"),from_=m.get("from"),to=m.get("to"))
+            summary["from"]=summary.pop("from_")
+            now=_now_iso()
+            name="Backtest "+(inst or "Strategy")+" "+run_id[:8]
+            with self.db:
+                self.db.execute("INSERT INTO strategies VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (sid,uid,fid,STORE_SCHEMA,name,"Automatically retained completed backtest",inst,"[]",0,
+                     canonical(settings),canonical(summary),now,now,None))
+                self.db.execute("INSERT INTO completed_backtests VALUES(?,?,?,?,?,?)",
+                    (uid,run_id,sid,digest,report_json,zlib.compress(chart_json)))
+        return frozen
+
+    def read_completed_backtest(self,uid,run_id):
+        with self.lock:
+            r=self.db.execute("""SELECT b.report_json,b.snapshot_hash FROM completed_backtests b
+                JOIN strategies s ON s.strategy_id=b.strategy_id AND s.user_id=b.user_id
+                WHERE b.user_id=? AND b.run_id=? AND s.deleted_at IS NULL""",(uid,run_id)).fetchone()
+        if not r:raise ValueError("Saved backtest not found")
+        result=json.loads(r["report_json"])
+        return {"run_id":run_id,"snapshot_hash":r["snapshot_hash"],
+                "settings":result["report"]["settings"],"result":result}
+
+    def read_completed_backtest_chart(self,uid,run_id,trade_index,leg_index):
+        import zlib
+        if type(trade_index) is not int or type(leg_index) is not int or min(trade_index,leg_index)<0:
+            raise ValueError("Invalid saved chart identity")
+        with self.lock:
+            row=self.db.execute("""SELECT b.charts FROM completed_backtests b
+                JOIN strategies s ON s.strategy_id=b.strategy_id AND s.user_id=b.user_id
+                WHERE b.user_id=? AND b.run_id=? AND s.deleted_at IS NULL""",(uid,run_id)).fetchone()
+        if not row:raise ValueError("Saved backtest not found")
+        chart=json.loads(zlib.decompress(row["charts"])).get(f"{trade_index}:{leg_index}")
+        if chart is None:raise ValueError("Saved chart unavailable")
+        return chart
+
     def get_strategy(self, uid, sid):
         with self.lock:
-            r = self.db.execute("SELECT s.*, f.name fname FROM strategies s LEFT JOIN folders f ON f.folder_id=s.folder_id WHERE s.strategy_id=? AND s.user_id=?", (sid, uid)).fetchone()
+            r = self.db.execute("SELECT s.*, f.name fname, b.run_id FROM strategies s LEFT JOIN folders f ON f.folder_id=s.folder_id LEFT JOIN completed_backtests b ON b.strategy_id=s.strategy_id AND b.user_id=s.user_id WHERE s.strategy_id=? AND s.user_id=?", (sid, uid)).fetchone()
         return self._srow(r) if r else None
 
     def list_strategies(self, uid, folder="ALL", trash=False, q="", sort="updated"):
-        sql = "SELECT s.*, f.name fname FROM strategies s LEFT JOIN folders f ON f.folder_id=s.folder_id WHERE s.user_id=? AND s.deleted_at IS %s" % ("NOT NULL" if trash else "NULL")
+        sql = "SELECT s.*, f.name fname, b.run_id FROM strategies s LEFT JOIN folders f ON f.folder_id=s.folder_id LEFT JOIN completed_backtests b ON b.strategy_id=s.strategy_id AND b.user_id=s.user_id WHERE s.user_id=? AND s.deleted_at IS %s" % ("NOT NULL" if trash else "NULL")
         args = [uid]
         if folder and folder != "ALL":
             sql += " AND f.name=?"
@@ -17438,6 +17518,34 @@ def backtest_job_report(D, raw, src, result):
     )
 
 
+# Retain chart evidence at evaluation time, never rebuild it from a later dataset.
+# Explicitly bound the snapshot; an oversized run must be narrowed rather than
+# silently saving just part of its report.
+def completed_backtest_charts(D, settings, result):
+    charts, total = {}, 0
+    for i, trade in enumerate(result.get("trades", [])):
+        legs = trade.get("legs", []) if trade.get("basket") else [trade]
+        for j, leg in enumerate(legs):
+            body = dict(leg)
+            if trade.get("basket"):
+                body.update(date=trade["date"], case=trade.get("case"),
+                            side=" ".join(str(leg[k]) for k in ("act","opt","strike")),
+                            legs=[dict(t=e["time"], px=e["price"], q=e["lots"], why=e.get("why",""))
+                                  for e in leg.get("exit_details",[])
+                                  if all(k in e for k in ("time","price","lots"))])
+            try:
+                chart = clean(chart_data(D, settings, body))
+                if not chart.get("spot") or not chart.get("prem"):
+                    chart = {"state":"unavailable","reason":"recorded chart candles unavailable"}
+            except (KeyError,TypeError,ValueError,IndexError):
+                chart = {"state":"unavailable","reason":"recorded chart identity or candles unavailable"}
+            total += len(json.dumps(chart,ensure_ascii=False,allow_nan=False).encode("utf-8"))
+            if total > 64*1024*1024:
+                raise ValueError("Completed chart archive exceeds limit; narrow the backtest range")
+            charts[f"{i}:{j}"] = chart
+    return charts
+
+
 _JOB_LOCK = threading.Lock()
 _BACKTEST_JOB_KINDS = {"run","sell","sellprev","portfolio","stress","advise_v4","advise2","advise","multi","sweep"}
 
@@ -17446,7 +17554,7 @@ class BacktestQueueFull(Exception):
     pass
 
 
-def start_job(kind, payload):
+def start_job(kind, payload, *, owner=None):
     if kind not in _BACKTEST_JOB_KINDS:
         raise ValueError("Unknown backtest job")
     # Reject a workspace switch rather than quietly replaying a different
@@ -17454,6 +17562,9 @@ def start_job(kind, payload):
     expected_data = DATA["D"]
     job_src = dict(DATA.get("src") or {})
     payload = copy.deepcopy(payload)
+    store=STORE
+    owner=owner if owner is not None else (get_current_user() if store is not None else None)
+    run_id=uuid.uuid4().hex if kind=="run" else None
     with _JOB_LOCK:
         while len(JOBS) >= 20:
             terminal = next((jid for jid,job in JOBS.items() if job["status"] in ("done","error")),None)
@@ -17462,7 +17573,7 @@ def start_job(kind, payload):
             JOBS.pop(terminal)
         JOB_N[0] += 1
         jid = str(JOB_N[0])
-        JOBS[jid] = {"status": "queued", "progress": 0.0}
+        JOBS[jid] = {"status": "queued", "progress": 0.0, "_owner":owner}
 
     def work():
         with RUN_LOCK:
@@ -17482,6 +17593,14 @@ def start_job(kind, payload):
                 if kind == "run":
                     res = backtest(D, payload["settings"], progress=prog)
                     res["report"] = backtest_job_report(D, payload["settings"], job_src, res)
+                    if store is not None:
+                        if not owner:raise ValueError("Authenticated backtest owner required")
+                        snapshot=res["report"]["settings"]
+                        charts=completed_backtest_charts(D,snapshot,res)
+                        res=store.save_completed_backtest(owner,run_id,job_src.get("inst",""),
+                            clean(res),charts,payload.get("save_folder"))
+                    elif owner is not None:
+                        raise ValueError("Backtest persistence unavailable")
                     try:
                         a_ = ((res.get("stats") or {}).get("all") or {})
                         LAST_RUN_SUMMARY["txt"] = "ট্রেড %s, নেট %s, উইন%% %s, PF %s, MaxDD%% %s" % (a_.get("n"), a_.get("net"), a_.get("win"), a_.get("pf"), a_.get("dd_pct"))
@@ -17635,7 +17754,9 @@ class BuilderRequestHandler(BaseHTTPRequestHandler):
             if u.path == "/api/job":
                 jid = parse_qs(u.query).get("id", [""])[0]
                 j = JOBS.get(jid)
-                return self._json(j if j else {"status": "error", "error": "job নেই"})
+                if not j or j.get("_owner")!=get_current_user(self):
+                    return self._json({"status": "error", "error": "job নেই"})
+                return self._json({k:v for k,v in j.items() if k!="_owner"})
             return self._send(404, "not found", "text/plain")
         except Exception as e:
             traceback.print_exc()
@@ -17691,7 +17812,7 @@ class BuilderRequestHandler(BaseHTTPRequestHandler):
                 if src.get("mobile_runtime") and body.get("kind")=="multi":
                     return self._json({"error":"Multi-dataset job requires standard mode"},409)
                 try:
-                    return self._json({"id": start_job(body.get("kind"), body)})
+                    return self._json({"id": start_job(body.get("kind"), body, owner=get_current_user(self))})
                 except ValueError as exc:
                     return self._json({"error":str(exc)},400)
                 except BacktestQueueFull as exc:
@@ -20050,7 +20171,9 @@ function backtestReportDocument(result) {
   if(r?.schema_version!==1 || !/^[a-f0-9]{64}$/.test(r.settings_sha256||'') ||
     !/^[a-f0-9]{64}$/.test(r.archive?.dataset_sha256||'')) return null;
   return {receipt:r,stats:result.stats,analytics:result.an??null,
-    equity:result.equity??[],trades:result.trades??[]};
+    equity:result.equity??[],trades:result.trades??[],
+    ...(result.saved_run?{saved_run:result.saved_run,complete_result:result,
+      chart_archive:"Owner-scoped snapshots in Strategy Library; raw full input archive not embedded."}:{})};
 }
 
 function backtestReportCard(result) {
@@ -20062,7 +20185,7 @@ function backtestReportCard(result) {
   const save=()=>{
     const blob=new Blob([JSON.stringify(p,null,2)],{type:'application/json'});
     const url=URL.createObjectURL(blob);
-    const link=h('a',{href:url,download:'gb-backtest-'+r.settings_sha256.slice(0,12)+'.json'});
+    const link=h('a',{href:url,download:'gb-backtest-'+(result.saved_run?.run_id||r.settings_sha256.slice(0,12))+'.json'});
     try { document.body.append(link);link.click(); } finally { link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000); }
   };
   return h('section',{class:'card','data-result-panel':'ov','aria-label':'Backtest report'},
@@ -20176,7 +20299,10 @@ function renderResultContent(res) {
   const root = $('#t-res'); root.innerHTML = '';
   const A = res.stats.all, T = res.stats.train, E = res.stats.test, M = res.meta, N = res.an || {};
   root.append(backtestReportCard(res));
-  root.append(completedBacktestSaveCard(res,LASTRUN));
+  if(res.saved_run){
+    root.append(h('div',{class:'note',role:'status'},'Automatically saved completed run · '+res.saved_run.run_id+
+      ' · Strategy Library can reopen this exact report without a new backtest.'));
+  }else root.append(completedBacktestSaveCard(res,LASTRUN));
   if (!A.n) {
     root.append(h('div', {class: 'warn'}, 'কোনো ট্রেড হয়নি। শর্ত কড়া হতে পারে, বা সময়সীমা/ডেটা মেলেনি। ' + JSON.stringify(M.skipped)));
     return;
@@ -21073,7 +21199,7 @@ async function openChart(i, legIndex=0, focusLeg=false) {
   }
   let d;
   try {
-    d=await api('/api/chart',{settings:JSON.parse(runSettings),date:selected.date,side:selected.side,
+    d=result.saved_run?await api('/api/vault/run_chart',{run_id:result.saved_run.run_id,trade_index:i,leg_index:T.basket?legIndex:0}):await api('/api/chart',{settings:JSON.parse(runSettings),date:selected.date,side:selected.side,
       expiry:selected.expiry,in:selected.in,out:selected.out,entry:selected.entry,exit:selected.exit,
       case:selected.case,legs:selected.legs,slh:selected.slh,sl0:selected.sl0});
   } catch (_) {d=null;}
@@ -22044,9 +22170,31 @@ function renderPresets() {
             'Print window was blocked. Allow pop-ups for this app or use Download settings JSON.';
         }catch(_){status.textContent='Unable to open print dialog. Download settings JSON is still available.';}
       }}},'Print / Save as PDF');
+      if(receipt.run_id){
+        const openRun=h('button',{class:'btn p',type:'button','aria-label':'Open saved backtest report'});
+        openRun.textContent='Open completed backtest report';
+        openRun.addEventListener('click',async()=>{
+          if(openRun.disabled||!current())return;
+          openRun.disabled=true;status.textContent='Opening stored report…';
+          try{
+            const saved=await api('/api/vault/run',{run_id:receipt.run_id});
+            if(!current())return;
+            const result=saved?.result;
+            if(saved?.run_id!==receipt.run_id||result?.saved_run?.run_id!==receipt.run_id||
+               result.saved_run.strategy_id!==identity.id||result.saved_run.snapshot_hash!==saved.snapshot_hash||
+               result.report?.settings_sha256!==saved.snapshot_hash||!saved.settings||!Array.isArray(result.trades)||
+               !result.stats?.all||!result.meta)throw Error('Invalid report identity');
+            // Preserve the working draft. The renderer uses the recorded run settings.
+            LASTRUN=JSON.stringify(saved.settings);LASTCOPYORIGIN=null;
+            renderResults(result);showTab('res');
+          }catch(_){if(current())status.textContent='Saved report unavailable. No backtest was rerun.';}
+          finally{openRun.disabled=false;}
+        });
+        content.append(openRun);
+      }
       content.append(h('dl',{class:'gb-library-preview-summary'},
         ...rows.flatMap(([k,v])=>[h('dt',{},k),h('dd',{},v)])),
-        h('p',{class:'note'},'Saved summary only; not a complete backtest report or revision-hash verification.'),
+        h('p',{class:'note'},receipt.run_id?'Completed report available above.':'Saved summary only; not a complete backtest report or revision-hash verification.'),
         h('div',{class:'gb-library-print-actions'},download,print),h('details',{},h('summary',{},'Full saved strategy settings'),h('pre',{class:'gb-library-preview-json'},json)),
         h('p',{class:'note'},'JSON contains the returned strategy configuration for manual import, not a complete backtest result or trade chart archive. Keep this private configuration file secure.'));
       status.textContent='Read-only saved settings. Builder draft and Library record are unchanged.';
@@ -24306,10 +24454,18 @@ $('#run').addEventListener('click',async()=>{
   }
   const draft=JSON.parse(JSON.stringify(S)),meta=META,gen=GB_TAB_GENERATION;
   const copyOrigin=typeof VLT!=='undefined'&&VLT.copyOrigin&&VLT.copyDraft===S?JSON.parse(JSON.stringify(VLT.copyOrigin)):null;
-  const result=await runJob({kind:'run',settings:draft},'ব্যাকটেস্ট');
+  const result=await runJob({kind:'run',settings:draft,save_folder:copyOrigin?.folder||(typeof VLT!=='undefined'&&VLT.folder!=='all'&&VLT.folder!=='__trash'?VLT.folder:null)},'ব্যাকটেস্ট');
   if(!result)return;
   if(meta!==META){const status=$('#status');if(status)status.textContent='Backtest result not applied: dataset changed';return;}
-  LASTRUN=JSON.stringify(draft);
+  LASTRUN=JSON.stringify(result.saved_run&&result.report?.settings?result.report.settings:draft);
+  if(result.saved_run){
+    // The durable completion is server-owned; refreshing the list is not a save.
+    try{
+      const library=await api('/api/vault/list',{});
+      if(meta===META&&Array.isArray(library.items)&&Array.isArray(library.folders))META.vault=library;
+    }catch(_){$('#status').textContent='Completed run saved; refresh Strategy Library to view it.';}
+    if(meta!==META)return;
+  }
   if(typeof LASTCOPYORIGIN!=='undefined')LASTCOPYORIGIN=copyOrigin;
   if(gen===GB_TAB_GENERATION){
     renderResults(result);showTab('res');

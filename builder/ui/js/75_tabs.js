@@ -155,10 +155,18 @@ $('#run').addEventListener('click',async()=>{
   }
   const draft=JSON.parse(JSON.stringify(S)),meta=META,gen=GB_TAB_GENERATION;
   const copyOrigin=typeof VLT!=='undefined'&&VLT.copyOrigin&&VLT.copyDraft===S?JSON.parse(JSON.stringify(VLT.copyOrigin)):null;
-  const result=await runJob({kind:'run',settings:draft},'ব্যাকটেস্ট');
+  const result=await runJob({kind:'run',settings:draft,save_folder:copyOrigin?.folder||(typeof VLT!=='undefined'&&VLT.folder!=='all'&&VLT.folder!=='__trash'?VLT.folder:null)},'ব্যাকটেস্ট');
   if(!result)return;
   if(meta!==META){const status=$('#status');if(status)status.textContent='Backtest result not applied: dataset changed';return;}
-  LASTRUN=JSON.stringify(draft);
+  LASTRUN=JSON.stringify(result.saved_run&&result.report?.settings?result.report.settings:draft);
+  if(result.saved_run){
+    // The durable completion is server-owned; refreshing the list is not a save.
+    try{
+      const library=await api('/api/vault/list',{});
+      if(meta===META&&Array.isArray(library.items)&&Array.isArray(library.folders))META.vault=library;
+    }catch(_){$('#status').textContent='Completed run saved; refresh Strategy Library to view it.';}
+    if(meta!==META)return;
+  }
   if(typeof LASTCOPYORIGIN!=='undefined')LASTCOPYORIGIN=copyOrigin;
   if(gen===GB_TAB_GENERATION){
     renderResults(result);showTab('res');
