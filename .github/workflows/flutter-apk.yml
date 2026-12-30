@@ -35,7 +35,7 @@ jobs:
         env:
           GB_ANDROID_DESK_ORIGIN: https://gb-vps.example.test
       - name: Record release-mode build verification (no APK distribution)
-        run: printf 'source_commit=%s\n' "$GITHUB_SHA" >> flutter_app/build/release-verification.txt
+        run: test "$(grep '^source_commit=' flutter_app/build/release-verification.txt)" = "source_commit=$GITHUB_SHA"
       - uses: actions/upload-artifact@v4
         with:
           name: green-bull-release-ci-verification
@@ -83,7 +83,7 @@ jobs:
           printf '%s' "$GB_ANDROID_KEYSTORE_B64" | base64 --decode > "$GB_ANDROID_KEYSTORE"
           unset GB_ANDROID_KEYSTORE_B64
           flutter_app/build.sh --release
-          printf 'source_commit=%s\n' "$GITHUB_SHA" >> flutter_app/build/release-verification.txt
+          test "$(grep '^source_commit=' flutter_app/build/release-verification.txt)" = "source_commit=$GITHUB_SHA"
       - uses: actions/upload-artifact@v4
         with:
           name: green-bull-signed-release-test-candidate

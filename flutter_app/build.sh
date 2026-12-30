@@ -138,7 +138,7 @@ test -x "$signer"
 # including SDK tools that report signers by SDK range rather than number.
 keytool -exportcert -keystore "$GB_ANDROID_KEYSTORE" -alias "$GB_ANDROID_KEY_ALIAS" \
   -storepass:env GB_ANDROID_STORE_PASSWORD > "$work/signing-cert.der"
-python3 - "$work/signature.txt" "$mode" "$work/signing-cert.der" <<'PY'
+signer_sha=$(python3 - "$work/signature.txt" "$mode" "$work/signing-cert.der" <<'PY'
 import hashlib,os,re,sys
 from pathlib import Path
 report=Path(sys.argv[1]).read_text()
@@ -159,20 +159,56 @@ if sys.argv[2]=="--release":
     pinned=os.environ["GB_ANDROID_CERT_SHA256"].replace(":","").lower()
     if not re.fullmatch(r"[0-9a-f]{64}",pinned) or pinned!=expected:
         raise SystemExit("Release certificate fingerprint mismatch")
+# Print only the independently verified public certificate digest.
+print(expected)
 PY
+)
 analyzer="$sdk/cmdline-tools/latest/bin/apkanalyzer"
 test -x "$analyzer"
 test "$("$analyzer" manifest debuggable "$apk")" = false
-test "$("$analyzer" manifest application-id "$apk")" = app.greenbull.green_bull
-mkdir -p "$src/build"
-commit=$(git -C "$src" rev-parse HEAD 2>/dev/null || echo unknown)
+application_id=$("$analyzer" manifest application-id "$apk")
+test "$application_id" = app.greenbull.green_bull
+version_code=$("$analyzer" manifest version-code "$apk")
+version_name=$("$analyzer" manifest version-name "$apk")
+if [[ ! "$version_code" =~ ^[1-9][0-9]{0,9}$ || ! "$version_name" =~ ^[a-zA-Z0-9][a-zA-Z0-9.+_-]{0,127}$ ]]; then
+  echo "Invalid APK manifest version identity" >&2
+  exit 1
+fi
+commit=$(git -C "$src" rev-parse HEAD)
+if [[ ! "$commit" =~ ^[a-f0-9]{40}$ || ( -n "${GITHUB_SHA:-}" && "$commit" != "$GITHUB_SHA" ) ]]; then
+  echo "Checkout does not match expected source commit" >&2
+  exit 1
+fi
 apk_sha=$(sha256sum "$apk" | cut -d' ' -f1)
+desk_origin_sha=$(printf '%s' "$desk_origin" | sha256sum | cut -d' ' -f1)
 built_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-provenance="source_commit=$commit\napk_sha256=$apk_sha\nbuilt_utc=$built_utc\nvps_desk=$vps_desk\n"
+mkdir -p "$src/build"
+# Record public, verified identity by key. The origin digest binds the
+# candidate to the reviewed origin without exposing its hostname in logs.
+write_provenance() {
+  printf '%s\n' \
+    "manifest_debuggable=false" \
+    "apk_signature_verified=true" \
+    "source_commit=$commit" \
+    "apk_sha256=$apk_sha" \
+    "apk_signer_sha256=$signer_sha" \
+    "manifest_application_id=$application_id" \
+    "manifest_version_code=$version_code" \
+    "manifest_version_name=$version_name" \
+    "desk_origin_sha256=$desk_origin_sha" \
+    "built_utc=$built_utc" \
+    "vps_desk=$vps_desk"
+}
 if [ "$mode" = --ci-test ]; then
-  printf "mode=release-build-ci-only\nmanifest_debuggable=false\napk_signature_verified=true\ndistributable=false\n$provenance" > "$src/build/release-verification.txt"
+  (
+    printf '%s\n' 'mode=release-build-ci-only' 'distributable=false'
+    write_provenance
+  ) > "$src/build/release-verification.txt"
 else
   cp "$apk" "$src/build/green-bull-release.apk"
-  printf "mode=release-signed-client\nmanifest_debuggable=false\napk_signature_verified=true\nbackend_bundled=false\nlive_orders_enabled=false\n$provenance" > "$src/build/release-verification.txt"
+  (
+    printf '%s\n' 'mode=release-signed-client' 'backend_bundled=false' 'live_orders_enabled=false'
+    write_provenance
+  ) > "$src/build/release-verification.txt"
   (cd "$src/build" && sha256sum green-bull-release.apk > SHA256SUMS)
 fi
