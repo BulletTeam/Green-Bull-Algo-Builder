@@ -43,6 +43,13 @@ CSS="""*{box-sizing:border-box}body{margin:0;background:#0a1710;color:#e7f4ea;fo
 #deskBrokers #brokerProfile{margin-top:16px;padding-top:12px;border-top:1px solid #34513d}
 #deskPanels input,#deskPanels select{min-width:0;max-width:100%}
 #librarySettings{width:100%;max-width:100%;box-sizing:border-box;background:#0a1710;color:white;border:1px solid #64816c;border-radius:8px;padding:10px;font:14px monospace;resize:vertical}
+/* Retained report tables must not split dates, contract identities or numbers
+   into characters under the containing private panel's overflow-wrap rule. */
+.saved-backtest-table{min-inline-size:0;max-inline-size:100%;overflow-x:auto;overscroll-behavior-inline:contain;margin-block:8px;scrollbar-color:#64816c #13271b}
+.saved-backtest-table>table{width:max-content;min-width:100%;table-layout:auto;border-collapse:collapse;font-variant-numeric:tabular-nums}
+.saved-backtest-table :is(th,td){white-space:nowrap;overflow-wrap:normal;word-break:normal;text-align:left;padding:6px 8px;border-bottom:1px solid #385141}
+.saved-backtest-table:focus-visible{outline:2px solid #a5edb9;outline-offset:-2px}
+
 .portfolio-toolbar,.portfolio-actions{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
 #portfolioStatus,.portfolio-note{color:#b4c7ba;font-size:13px;margin:4px 0}
 #portfolioValuation{margin:8px 0}.broker-portfolio{min-width:0;margin:8px 0;padding:10px;border:1px solid #385141;border-radius:8px;overflow-wrap:anywhere}.broker-portfolio h4{margin:0 0 8px}.broker-portfolio p{font-size:13px;margin:5px 0}.portfolio-report-link{color:#b5f2c8}.broker-portfolio details{margin:8px 0}.broker-portfolio summary{cursor:pointer}.holding-value{width:100%;font-size:12px;color:#b4c7ba}

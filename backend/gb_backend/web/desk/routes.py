@@ -8,7 +8,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from starlette.responses import HTMLResponse,Response
 from starlette.routing import Route
-from desk_chart_view import CHART_JS,CHART_CSS
+from desk_chart_view import CHART_JS,CHART_CSS,RESEARCH_CLOSE_CHART_JS
 from desk_instrument_view import INSTRUMENT_CSS
 from desk_gb_ai import AI_CSS
 from .markup import HTML
@@ -725,7 +725,11 @@ def builder_javascript(managed=False):
     # Document-local draft tracking; platform mutation remains owner-scoped.
     core += "\npersist = markDraftChanged;\n"
     payoff = (_BUILDER_ROOT / "ui/js/50_sell_lab.js").read_text(encoding="utf-8")
-    prefix="const quantBuilder=(()=>{\nconst managedBuilder=true;\n" if managed else "(()=>{\nconst managedBuilder=false;\n"
+    # Quant Lab already mounts the shared chart declarations. The standalone
+    # Builder loads only strategy-builder.js and needs the same read-only
+    # renderer for exact saved backtest marks (no new API or feed).
+    prefix=("const quantBuilder=(()=>{\nconst managedBuilder=true;\n" if managed else
+            CHART_JS + "\n" + RESEARCH_CLOSE_CHART_JS + "\n(()=>{\nconst managedBuilder=false;\n")
     return (prefix + _BUILDER_APP + core + "\n" + controls + "\n" + payoff +
             "\n" + LAB_TABLE_JS + BACKTEST_JS + CHAT_CORE_JS + PROMPT_JS + _BUILDER_GB_AI_JS + "\nMETA=" +
             json.dumps(metadata, ensure_ascii=True) + ";\n" +

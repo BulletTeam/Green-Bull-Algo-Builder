@@ -8,6 +8,16 @@ function downloadBacktestJson(value,name){
  const a=document.createElement('a');a.href=url;a.download=name;document.body.append(a);
  try{a.click();}finally{a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}
 }
+// The shared evidence table keeps immutable recorded values. Saved report
+// tables are labelled keyboard/touch-scroll regions, not clipped cell text.
+function savedBacktestTable(panel,label,headers,rows){
+ if(!rows.length)return;
+ labTable(panel,headers,rows);
+ const scroll=panel.lastElementChild;
+ if(!scroll)return; // Keep report evidence available if no table was mounted.
+ scroll.classList.add('saved-backtest-table');
+ scroll.tabIndex=0;scroll.setAttribute('role','region');scroll.setAttribute('aria-label',label);
+}
 function savedBacktestPanel(s,row){
  const panel=node('details','');panel.append(node('summary','Backtest saved revision'));
  const form=node('form',''),output=node('div','');output.setAttribute('role','status');
@@ -80,7 +90,7 @@ function savedBacktestPanel(s,row){
         open:b.o,high:b.h,low:b.l,close:b.c})),plot,cursor,'intraday',null,{scope,marks:chart.marks?.[scope]});
       }
       const details=node('details','');details.append(node('summary',title+' recorded OHLC'));
-      labTable(details,['Time coordinate','Open','High','Low','Close'],bars.map(b=>[new Date(b.t*1000).toISOString().slice(11,16),b.o,b.h,b.l,b.c]));chartHost.append(details);
+      savedBacktestTable(details,title+' recorded OHLC',['Time coordinate','Open','High','Low','Close'],bars.map(b=>[new Date(b.t*1000).toISOString().slice(11,16),b.o,b.h,b.l,b.c]));chartHost.append(details);
      }
      const dl=node('button','Download exact saved chart JSON');dl.type='button';
      dl.onclick=()=>downloadBacktestJson(chart,'gb-chart-'+r.run_id+'-'+index+'-'+leg+'.json');chartHost.append(dl);
@@ -90,12 +100,12 @@ function savedBacktestPanel(s,row){
     tradeHost.replaceChildren();pager.replaceChildren();
     const rows=r.result.trades.slice(offset,offset+25);
     if(!rows.length){tradeHost.append(node('p','No simulated trades in this window.'));return;}
-    labTable(tradeHost,['Date','Entry','Exit','Contract','Qty','Net ₹','Liquidity'],rows.map(t=>[
+    savedBacktestTable(tradeHost,'Recorded trades',['Date','Entry','Exit','Contract','Qty','Net ₹','Liquidity'],rows.map(t=>[
       shown(t.date),shown(t.in),shown(t.out),shown(t.side),shown(t.qty),shown(t.net),
       t.basket?'Per-leg evidence':shown(t.liquidity?.state)]));
     for(const t of rows){if(!t.basket||!Array.isArray(t.legs))continue;
      const legs=node('details','');legs.append(node('summary','Basket '+shown(t.date)+' '+shown(t.in)));
-     labTable(legs,['Leg','Strike','Expiry','Entry','Exit','Qty','Liquidity'],t.legs.map(k=>[
+     savedBacktestTable(legs,'Recorded basket legs',['Leg','Strike','Expiry','Entry','Exit','Qty','Liquidity'],t.legs.map(k=>[
        [k.act,k.opt].join(' '),shown(k.strike),shown(k.expiry),shown(k.entry),shown(k.exit),shown(k.qty),shown(k.liquidity?.state)]));tradeHost.append(legs);}
     if(r.run_id)rows.forEach((t,i)=>{
       const n=t.basket&&Array.isArray(t.legs)?t.legs.length:1;
