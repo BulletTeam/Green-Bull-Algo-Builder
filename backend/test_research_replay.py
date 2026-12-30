@@ -85,4 +85,82 @@ class ResearchReplayTests(unittest.TestCase):
         with self.assertRaises(ValueError):ReplayClock((('price',(self.early,)),('price',(self.early,))),at(15))
 
 
+class DeskReplayCheckpointTests(unittest.TestCase):
+    def test_normal_replay_export_binds_selected_source_and_exact_prefix(self):
+        import shutil,subprocess
+        from pathlib import Path
+        node=shutil.which("node")
+        if not node:self.skipTest("Node unavailable")
+        source=Path(__file__).parent/"gb_backend"/"web"/"desk"/"lab_tools.py"
+        script=r"""
+const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),crypto=require('node:crypto');
+const raw=fs.readFileSync(process.argv[1],'utf8');
+const start=raw.indexOf('function dockEvidenceFill('),end=raw.indexOf('function dockDataset(',start);
+assert.ok(start>=0&&end>start);
+const disconnect=x=>{x.isConnected=false;for(const c of x.children||[])disconnect(c);};
+const node=(tag,text)=>({tag,textContent:text,children:[],isConnected:true,disabled:false,
+ append(...args){this.children.push(...args);},replaceChildren(...args){for(const c of this.children)disconnect(c);this.children=args;},
+ setAttribute(){},value:''});
+const find=(el,fn)=>{if(fn(el))return el;for(const x of el.children||[]){const result=find(x,fn);if(result)return result;}return null;};
+const downloads=[];
+const ctx=vm.createContext({node,epoch:1,TextEncoder,crypto:crypto.webcrypto,dockRenderers:[],
+ dockChoice:(label,options,value)=>{const l=node('label',label),p=Object.assign(node('select',''),{value});l.append(p);return [l,p];},
+ dockField:(label,type,value)=>{const l=node('label',label),p=Object.assign(node('input',''),{value});l.append(p);return [l,p];},
+ dockButton:(text,onclick)=>Object.assign(node('button',text),{onclick}),
+ labTable:()=>{},setInterval,clearInterval,
+ dockDownload:(name,data)=>downloads.push({name,body:JSON.parse(data)})});
+vm.runInContext(raw.slice(start,end),ctx);
+const timeline=[{day:'2025-01-01',close:'100.00',volume:null,fetched_at:'2025-01-02T12:00:00Z'},
+ {day:'2025-01-03',close:'101.00',volume:'0',fetched_at:'2025-01-04T12:00:00Z'},
+ {day:'2025-01-07',close:'999.00',volume:'99',fetched_at:'2025-01-08T12:00:00Z'}];
+const report={timeline,limitations:[]};
+const digest='a'.repeat(64);
+const first={exchange:'NSE',symbol:'ABC',source:'yahoo',status:'stored_history',evidence_sha256:digest,report};
+const second={exchange:'BSE',symbol:'XYZ',source:'recorded_fixture',status:'stored_history',evidence_sha256:digest,report};
+const host=node('div','');
+ctx.dockEvidenceFill(host,'replay',[first,second],{},{});
+const button=text=>find(host,n=>n.tag==='button'&&n.textContent===text);
+const selected=find(host,n=>n.tag==='select');
+const canonical=x=>Array.isArray(x)?'['+x.map(canonical).join(',')+']':x!==null&&typeof x==='object'?'{' + Object.keys(x).sort().map(k=>JSON.stringify(k)+':'+canonical(x[k])).join(',')+'}':JSON.stringify(x);
+const verify=(checkpoint,item,index)=>{
+ assert.equal(checkpoint.version,1);assert.equal(checkpoint.format,'greenbull-research-replay-v1');
+ assert.equal(checkpoint.mode,'historical_observation_replay');
+ assert.deepEqual(checkpoint.instrument,{exchange:item.exchange,symbol:item.symbol});
+ assert.equal(checkpoint.source,item.source);assert.equal(checkpoint.timeframe,'daily');
+ assert.equal(checkpoint.source_evidence_sha256,digest);
+ assert.equal(checkpoint.observation_index,index);assert.equal(checkpoint.as_of,timeline[index].day);
+ assert.deepEqual(checkpoint.rows,timeline.slice(0,index+1));
+ assert.equal(checkpoint.point_in_time_verified,false);assert.equal(checkpoint.live,false);
+ assert.equal(checkpoint.execution_eligible,false);
+ const {checkpoint_sha256,...payload}=checkpoint;
+ assert.match(checkpoint_sha256,/^[a-f0-9]{64}$/);
+ assert.equal(checkpoint_sha256,crypto.createHash('sha256').update(canonical(payload),'utf8').digest('hex'));
+};
+(async()=>{
+ await button('Next observation').onclick();
+ await button('Export replay checkpoint').onclick();assert.equal(downloads.length,1);
+ verify(downloads[0].body,first,1);
+ assert.ok(!JSON.stringify(downloads[0].body).includes('999.00'));
+ await button('Export replay checkpoint').onclick();assert.equal(downloads.length,2);
+ assert.deepEqual(downloads[0].body,downloads[1].body);
+ selected.value='1';selected.onchange();
+ await button('Next observation').onclick();
+ await button('Export replay checkpoint').onclick();assert.equal(downloads.length,3);
+ verify(downloads[2].body,second,1);
+ assert.deepEqual(downloads[0].body.rows,downloads[2].body.rows);
+ assert.notEqual(downloads[0].body.checkpoint_sha256,downloads[2].body.checkpoint_sha256);
+ // A hash calculation from an abandoned instrument must not deliver later.
+ let resume;
+ ctx.crypto={subtle:{digest:(...args)=>new Promise(resolve=>{resume=()=>crypto.webcrypto.subtle.digest(...args).then(resolve);})}};
+ const pending=button('Export replay checkpoint').onclick();
+ selected.value='0';selected.onchange();resume();await pending;
+ assert.equal(downloads.length,3);
+ ctx.crypto={};await button('Export replay checkpoint').onclick();
+ assert.equal(downloads.length,3);
+})().catch(err=>{console.error(err);process.exitCode=1;});
+"""
+        result=subprocess.run([node,"-e",script,str(source)],capture_output=True,text=True,check=False)
+        self.assertEqual(result.returncode,0,result.stderr)
+
+
 if __name__=='__main__':unittest.main()
