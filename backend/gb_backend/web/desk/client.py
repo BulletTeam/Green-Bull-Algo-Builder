@@ -73,10 +73,11 @@ function savedBacktestPanel(s,row){
       chartHost.replaceChildren(node('p','Saved chart unavailable; no current dataset substituted.'));return;
      }
      chartHost.replaceChildren(node('h4','Recorded historical chart · simulated trade'));
-     for(const [title,bars] of [['Spot',chart.spot],['Premium',chart.prem]]){
+     for(const [title,scope,bars] of [['Spot','spot',chart.spot],['Premium','prem',chart.prem]]){
       const plot=node('div',''),cursor=node('p','');chartHost.append(node('h5',title),plot,cursor);
       if(typeof renderResearchCloseChart==='function'){
-       renderResearchCloseChart(bars.map(b=>({day:new Date(b.t*1000).toISOString().slice(11,16),close:b.c})),plot,cursor);
+       renderResearchCloseChart(bars.map(b=>({t:b.t,day:new Date(b.t*1000).toISOString().slice(11,16),
+        open:b.o,high:b.h,low:b.l,close:b.c})),plot,cursor,'intraday',null,{scope,marks:chart.marks?.[scope]});
       }
       const details=node('details','');details.append(node('summary',title+' recorded OHLC'));
       labTable(details,['Time coordinate','Open','High','Low','Close'],bars.map(b=>[new Date(b.t*1000).toISOString().slice(11,16),b.o,b.h,b.l,b.c]));chartHost.append(details);

@@ -3353,6 +3353,8 @@ def exercise_browser(pools,directory,root):
             logout()
             ctx.close()
             _signed_in_strategy_builder(browser,origin)
+            from pg_completed_backtest_browser import exercise_completed_backtest_browser
+            exercise_completed_backtest_browser(browser,origin)
             browser.close()
         print("PRIVATE DESK HTTPS BROWSER PASS: sign-in/out, manual holding create/edit, watchlist, write-only token, account isolation, admin panel",flush=True)
     finally:

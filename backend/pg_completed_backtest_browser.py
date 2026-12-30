@@ -1,0 +1,246 @@
+"""Actual TLS, browser UI -> engine -> PostgreSQL -> fresh Library receipt.
+
+Only deterministic synthetic history is supplied by the fixture. The API
+routes, strategy save, engine, persisted reports, chart and downloads are
+not mocked. No provider network, live credentials or execution is permitted.
+"""
+import json
+from pathlib import Path
+from unittest.mock import patch
+from uuid import uuid4
+
+from playwright.sync_api import expect
+
+
+def exercise_completed_backtest_browser(browser, origin, *, password="ci-fixture-password-123", quant=True):
+    """Called by the existing disposable PG browser CI, never production."""
+    if not origin.startswith("https://127.0.0.1:"):
+        raise ValueError("loopback TLS fixture required")
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "builder"))
+    import algo_builder as engine
+    from gb_backend.database import builder_history as history, private_upstox_backtest
+    from gb_backend.database.derivative_plans import wall_timestamp
+
+    day, expiry = "2025-10-01", "2025-10-02"
+    minute = engine.day_int(day) * 1440 + 555
+    ts, _ = wall_timestamp(minute)
+    spot = [dict(minute=minute+i, open="24000", high="24002", low="23998",
+                 close="24001", volume=100) for i in range(375)]
+    options = []
+    for i in range(375):
+        px = 100 if i < 20 else 102
+        options.append(dict(series_id="a"*64, ts=ts+i*60, trade_day=day,
+            open=str(px), high=str(px+1), low=str(px-1), close=str(px),
+            volume=1000, oi=1000, volume_zero_ambiguous=False, oi_zero_ambiguous=False))
+    scope = dict(instrument="N50", first=day, last=day, spot_source="legacy_gb_spot",
+                 option_archive="upstox_option")
+    contracts = [dict(series_id="a"*64, expiry=expiry, option_type="CE",
+                      strike="24000", lot_size=65)]
+    data, receipt = history._dataset_receipt(scope, spot, contracts, options,
+                                             reviewed_open_dates=[day])
+    reads = []
+    unavailable = False
+
+    def availability(_pool, saved, **_kw):
+        return dict(strategy_id=saved["strategy_id"], snapshot_hash=saved["snapshot_hash"],
+                    instrument=saved["instrument"], state="unavailable" if unavailable else "verified",
+                    reason="missing_archived_spot_minutes" if unavailable else None,
+                    max_days=None if unavailable else 1,
+                    covered_dates=[] if unavailable else [day], through_date=None if unavailable else day,
+                    coverage_token=None if unavailable else "c"*64,
+                    spot_source="legacy_gb_spot", execution_eligible=False, live_orders_enabled=False)
+
+    def synthetic_history(*_a, **_kw):
+        if unavailable:
+            raise AssertionError("Reopening a retained report must not load archive inputs or rerun")
+        reads.append(True)
+        return data, receipt
+
+    external = []
+    def context():
+        ctx = browser.new_context(ignore_https_errors=True, viewport={"width":390, "height":844},
+                                  is_mobile=True, has_touch=True, accept_downloads=True)
+        def safe_route(route):
+            if route.request.url.startswith(origin + "/"):
+                route.continue_()
+            else:
+                external.append(route.request.url)
+                route.abort()
+        ctx.route("**/*", safe_route)
+        return ctx
+
+    def login(page):
+        page.goto(origin + ("/quant-lab" if quant else "/"))
+        expect(page.locator("#login")).to_be_visible()
+        page.locator("#login [name=username]").fill("owner")
+        page.locator("#login [name=password]").fill(password)
+        page.locator("#login button").click()
+        if quant:
+            expect(page.locator("#auth")).to_be_hidden(timeout=15000)
+            expect(page.locator("#dinfo")).to_contain_text("owner")
+        else:
+            expect(page.locator("#principal")).to_contain_text("owner", timeout=15000)
+            expect(page.locator("#login button")).to_be_enabled(timeout=15000)
+
+    def nav(page, destination):
+        if quant:
+            if not page.locator("#drawer").is_visible():
+                page.locator("#menubtn").click()
+            page.locator("#quantNav" + destination).click()
+        elif destination == "Builder":
+            page.get_by_role("link", name="Strategy Builder", exact=True).click()
+        elif destination == "Library":
+            page.locator('#deskNavigation a[href="#deskLibrary"]').click()
+
+    def control(panel, label, value, select=False):
+        field = panel.locator("label").filter(has=panel.page.get_by_text(label, exact=True)).locator("input,select")
+        assert field.count() == 1, label
+        if select:
+            field.select_option(value)
+        else:
+            field.fill(value)
+
+    def check_markers(page, chart):
+        expected = sorted((scope, m["k"], str(m["t"]), m["p"])
+                          for scope in ("spot", "prem") for m in chart["marks"][scope]
+                          if any(m["t"] == b["t"] for b in chart[scope]))
+        markers = page.locator("[data-backtest-marker]")
+        expect(markers).to_have_count(len(expected))
+        got = sorted((m[0], m[1], m[2], float(m[3])) for m in markers.evaluate_all(
+            """(nodes)=>nodes.map(n=>[n.dataset.backtestScope,n.dataset.backtestMarker,
+                                      n.dataset.backtestTime,n.dataset.backtestPrice])"""))
+        assert got == expected, (got, expected)
+        # Do not classify retained historical simulation as actual Paper/Live
+        # fills, and never silently snap a mark to a different timestamp.
+        assert not page.locator("[data-actual-marker]").count()
+        # The identical renderer also refuses an off-grid timestamp and an
+        # invalid marker. An entry above the close remains at its own price;
+        # coincident partial/exit marks retain separate exact identities.
+        diagnostic = page.evaluate("""()=>{
+            const host=document.createElement('div'),cursor=document.createElement('p');
+            const bars=[{day:'09:15',t:1759310100,open:100,high:100,low:99,close:100},
+                        {day:'09:16',t:1759310160,open:102,high:102,low:101,close:102}];
+            renderResearchCloseChart(bars,host,cursor,'intraday',null,{scope:'prem',marks:[
+                {k:'in',t:1759310100,p:105.25},{k:'part',t:1759310160,p:101.5},
+                {k:'out',t:1759310160,p:101.5},{k:'out',t:1759310130,p:99},
+                {k:'unknown',t:1759310160,p:100}
+            ]});
+            return {attributes:[...host.querySelectorAll('[data-backtest-marker]')].map(n=>
+                        [n.dataset.backtestMarker,n.dataset.backtestTime,n.dataset.backtestPrice]),
+                    text:host.textContent, actual:host.querySelectorAll('[data-actual-marker]').length};
+        }""")
+        assert diagnostic["attributes"] == [["in","1759310100","105.25"],
+                   ["part","1759310160","101.5"],["out","1759310160","101.5"]], diagnostic
+        assert "Not plotted: exact recorded bar unavailable" in diagnostic["text"]
+        assert "1 invalid retained marker(s) not plotted." in diagnostic["text"] and not diagnostic["actual"]
+
+    label = "Completed report browser fixture " + uuid4().hex[:8]
+    errors = []
+    with patch.object(history, "saved_backtest_availability", side_effect=availability), \
+         patch.object(history, "_automatic_history", side_effect=synthetic_history), \
+         patch.object(private_upstox_backtest, "route", return_value=None):
+        with context() as ctx:
+            page = ctx.new_page()
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            login(page)
+            nav(page, "Builder")
+            expect(page.locator("#builderEditor")).to_be_visible()
+            page.locator("#builderName").fill(label)
+            page.locator("#builderInstrument").select_option("N50")
+            general = page.locator("#t-build details").filter(has=page.get_by_text("① সাধারণ সেটিংস", exact=True))
+            control(general, "চার্ট টাইমফ্রেম", "1", select=True)
+            control(general, "এন্ট্রি শুরু (HH:MM)", "09:20")
+            control(general, "স্কয়ার-অফ", "09:35")
+            control(general, "দিনে সর্বোচ্চ ট্রেড", "1")
+            costs = page.locator("#t-build details").filter(has=page.get_by_text("② খরচ (বাস্তব করুন)", exact=True))
+            costs.locator("summary").click()
+            for field in ("ব্রোকারেজ ₹/অর্ডার", "স্লিপেজ (প্রিমিয়াম পয়েন্ট/সাইড)",
+                          "চার্জ % (বিক্রয় টার্নওভারে, আনুমানিক)"):
+                control(costs, field, "0")
+            case = page.locator("#t-build details.case").first
+            if not case.evaluate("(element)=>element.open"):
+                case.locator("summary").first.click()
+            control(case, "এন্ট্রি ট্রিগার", "time", select=True)
+            control(case, "Stop Loss", "none", select=True)
+            control(case, "Target", "none", select=True)
+            page.once("dialog", lambda d: d.accept())
+            with page.expect_response(lambda r: r.url.endswith("/api/workspace/strategies/save")) as saved:
+                page.get_by_role("button", name="Save to Secure Library", exact=True).click()
+            assert saved.value.ok, saved.value.text()
+            identity = saved.value.json()
+            settings = saved.value.request.post_data_json["settings"]
+            if quant:
+                page.locator("#quantBuilderBacktest").click()
+            else:
+                page.get_by_text("Backtest saved revision", exact=True).click()
+            run = page.get_by_role("button", name="Run historical backtest", exact=True)
+            expect(run).to_be_enabled(timeout=15000)
+            with page.expect_response(lambda r: r.url.endswith("/api/workspace/backtest/saved")) as completed:
+                run.click()
+            assert completed.value.ok, completed.value.text()
+            report = completed.value.json()
+            run_id = report["run_id"]
+            assert report["backtest_performed"] is True
+            assert (report["strategy_id"], report["snapshot_hash"]) == (identity["strategy_id"], identity["snapshot_hash"])
+            assert report["input_snapshot"] == settings and report["dataset"]["dataset_sha256"] == receipt["dataset_sha256"]
+            assert report["result"]["stats"]["all"]["net"] == 130
+            assert len(report["result"]["trades"]) == 1
+            assert report["live_orders_enabled"] is False and report["execution_eligible"] is False
+            expect(page.get_by_text("Automatically saved run " + run_id, exact=False)).to_be_visible()
+            expect(page.get_by_text("Trades 1 · Net ₹130", exact=False)).to_be_visible()
+            with page.expect_response(lambda r: r.url.endswith("/api/workspace/backtest/report/chart")) as chart_response:
+                page.get_by_role("button", name="Trade 1 · Saved chart", exact=True).click()
+            assert chart_response.value.ok, chart_response.value.text()
+            chart = chart_response.value.json()
+            assert chart["spot"] and chart["prem"] and chart["marks"]["prem"]
+            expect(page.get_by_text("Recorded historical chart · simulated trade", exact=True)).to_be_visible()
+            check_markers(page, chart)
+
+        # A new, empty context signs in normally. A disappeared archive must
+        # not prevent the retained report and exact historical chart opening.
+        unavailable = True
+        with context() as ctx, patch.object(engine, "backtest", side_effect=AssertionError("Unexpected rerun")):
+            page = ctx.new_page()
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            login(page)
+            nav(page, "Library")
+            entry = page.locator("#libraryItems article").filter(has_text=label)
+            expect(entry).to_be_visible()
+            if quant:
+                entry.get_by_role("button", name="Open in Backtest Results", exact=True).click()
+                panel = page.locator("#quantResultsReport")
+            else:
+                entry.get_by_text("Backtest saved revision", exact=True).click()
+                panel = entry
+            expect(panel).to_contain_text("Available trading days: unavailable.")
+            expect(panel.get_by_role("button", name="Run historical backtest")).to_be_disabled()
+            with page.expect_response(lambda r: r.url.endswith("/api/workspace/backtest/reports")) as history_list:
+                panel.get_by_role("button", name="Saved completed backtest reports").click()
+            assert history_list.value.ok and any(item["run_id"] == run_id for item in history_list.value.json()["items"])
+            with page.expect_response(lambda r: r.url.endswith("/api/workspace/backtest/report")) as reopened:
+                panel.get_by_role("button", name=run_id, exact=False).click()
+            assert reopened.value.ok and reopened.value.json() == report
+            expect(panel.get_by_text("Trades 1 · Net ₹130", exact=False)).to_be_visible()
+            with page.expect_response(lambda r: r.url.endswith("/api/workspace/backtest/report/chart")) as reopened_chart:
+                panel.get_by_role("button", name="Trade 1 · Saved chart", exact=True).click()
+            assert reopened_chart.value.ok and reopened_chart.value.json() == chart
+            expect(panel.get_by_text("Recorded historical chart · simulated trade", exact=True)).to_be_visible()
+            check_markers(page, chart)
+            for button, expected in (("Download full saved report JSON", report),
+                                     ("Download exact saved chart JSON", chart)):
+                with page.expect_download() as downloaded:
+                    panel.get_by_role("button", name=button, exact=True).click()
+                assert json.loads(Path(downloaded.value.path()).read_text()) == expected
+            assert len(reads) == 1 and not external and not errors, (reads, external, errors)
+            # Do not leave a new active row in the existing CI Library.
+            if quant:
+                nav(page, "Library")
+                entry = page.locator("#libraryItems article").filter(has_text=label)
+            page.once("dialog", lambda d: d.accept())
+            with page.expect_response(lambda r: r.url.endswith("/api/workspace/strategies/archive")) as archived:
+                entry.get_by_role("button", name="Archive strategy", exact=True).click()
+            assert archived.value.ok, archived.value.text()
+    print("COMPLETED BACKTEST BROWSER PASS: "+("/quant-lab" if quant else "/strategy-builder")+" 390px touch Builder -> actual engine (1 trade, net 130) -> "
+          "auto-saved real PG run -> archive-unavailable fresh Library session -> identical report, chart and JSON downloads; "
+          "exact spot/premium historical markers, unmatched/invalid marks not plotted, one archive read, no rerun, no external requests", flush=True)
