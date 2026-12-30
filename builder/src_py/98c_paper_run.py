@@ -283,27 +283,33 @@ PAPER_CONTROL = threading.RLock()
 
 def paper_start(payload, *, test_clock=None, test_sleep=None):
     """New local Paper runs accept only an explicitly saved owner-scoped strategy."""
-    allowed = {"strategy_id", "mode", "from", "to", "step", "delay", "band",
+    allowed = {"strategy_id", "snapshot_hash", "mode", "from", "to", "step", "delay", "band",
                "feed", "kill_loss", "kill_feed"}
     if not isinstance(payload, dict) or set(payload)-allowed:
         raise ValueError("Start Paper from a saved Strategy Library item; raw settings are not accepted")
     sid = payload.get("strategy_id")
     if not isinstance(sid, str) or not 1 <= len(sid) <= 128:
         raise ValueError("Select a saved Strategy Library item")
+    digest=payload.get("snapshot_hash")
+    if not isinstance(digest,str) or not re.fullmatch(r"[0-9a-f]{64}",digest):
+        raise ValueError("Select an explicit saved strategy revision (snapshot_hash)")
     with PAPER_CONTROL:
         owner = get_current_user()
-        if STORE is None:
-            raise ValueError("Strategy Library unavailable")
-        saved = STORE.get_strategy(owner, sid)
-        if not saved or saved.get("deleted_at"):
-            raise ValueError("Saved strategy not found")
+        resolve=getattr(STORE,"get_paper_revision",None)
+        if not callable(resolve):
+            raise ValueError("Immutable Strategy Library unavailable")
+        saved = resolve(owner,sid,digest)
+        if not saved:
+            raise ValueError("Saved strategy revision not found; legacy entries must be explicitly saved as a new revision")
         inst = (DATA.get("src") or {}).get("inst", "")
-        if saved.get("inst") and saved["inst"] != inst:
+        if not saved.get("inst") or saved["inst"] != inst:
             raise ValueError("Saved strategy instrument differs from the loaded dataset")
         settings = saved.get("settings")
         if (not isinstance(settings, dict) or not isinstance(settings.get("general"), dict)
                 or not isinstance(settings.get("cases"), list)):
             raise ValueError("Invalid saved strategy settings")
+        if paper_snapshot_hash(settings)!=digest:
+            raise ValueError("Saved strategy revision hash mismatch")
         request = dict(payload, settings=copy.deepcopy(settings), name=saved["name"])
         if test_clock is not None:
             request.update(_test_clock=test_clock, _test_sleep=test_sleep or (lambda _:None))
@@ -502,6 +508,8 @@ def _paper_start(payload, *, trusted=None, library_owner=None):
                                     "instrument":sess["inst"],"route":trusted["route"]})
     if trusted is None:
         sess.update(execution_mode="paper", strategy_id=payload["strategy_id"],
+                    saved_strategy_revision=payload["snapshot_hash"],
+                    saved_strategy_snapshot=copy.deepcopy(payload["settings"]),
                     strategy_revision=hashlib.sha256(json.dumps(st, sort_keys=True,
                         separators=(",", ":"), allow_nan=False).encode()).hexdigest(),
                     live_orders_enabled=False, execution_eligible=False)

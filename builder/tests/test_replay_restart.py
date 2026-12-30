@@ -81,15 +81,15 @@ def fixture(directory, phase):
     gb.PaperReplayStore.save = save
     gb.start_replay_supervisor(checkpoint_dir)
     if phase in ("crash", "baseline", "stop", "feed-crash", "feed-baseline", "feed-running-gap", "feed-stale"):
-        sid=gb.STORE.save_strategy("local_admin","Saved fixture",{"general":{"min_dte":0,"tf":5,"sqoff":"09:22","capital":100},"cases":[]})
-        gb.paper_start({"strategy_id":sid,"mode":"live" if live else "replay","feed":"upstox" if live else None,
+        sid=gb.STORE.save_strategy("local_admin","Saved fixture",{"general":{"min_dte":0,"tf":5,"sqoff":"09:22","capital":100},"cases":[]},inst=gb.DATA["src"]["inst"])
+        gb.paper_start({"strategy_id":sid,"snapshot_hash":gb.paper_snapshot_hash(gb.STORE.get_strategy("local_admin",sid)["settings"]),"mode":"live" if live else "replay","feed":"upstox" if live else None,
                         "from":gb.day_str(1),"to":gb.day_str(2),"step":1,"delay":10 if phase=="stop" else 0},
                        **({"test_clock":clock,"test_sleep":lambda _:None} if phase in ("feed-running-gap","feed-stale") else {}))
     if phase in ("multi-stop","multi-crash"):
         settings={"general":{"tf":5,"sqoff":"09:22","capital":100},"cases":[]}
-        first_id=gb.STORE.save_strategy("local_admin","First",settings)
-        second_id=gb.STORE.save_strategy("local_admin","Second",settings)
-        payload={"mode":"replay","from":gb.day_str(1),"to":gb.day_str(2),"step":1,"delay":.25}
+        first_id=gb.STORE.save_strategy("local_admin","First",settings,inst=gb.DATA["src"]["inst"])
+        second_id=gb.STORE.save_strategy("local_admin","Second",settings,inst=gb.DATA["src"]["inst"])
+        payload={"snapshot_hash":gb.paper_snapshot_hash(settings),"mode":"replay","from":gb.day_str(1),"to":gb.day_str(2),"step":1,"delay":.25}
         first=gb.paper_start({**payload,"strategy_id":first_id})
         second=gb.paper_start({**payload,"strategy_id":second_id})
         assert first!=second
@@ -253,13 +253,15 @@ class RestartTests(unittest.TestCase):
             store.delete_strategy("local_admin",deleted)
             wrong=store.save_strategy("local_admin","Wrong instrument",settings,inst="BN")
             with unittest.mock.patch.object(gb,"STORE",store), unittest.mock.patch.object(gb,"DATA",{"src":{"inst":"N50"}}), unittest.mock.patch.object(gb,"get_current_user",return_value="local_admin"), unittest.mock.patch.object(gb,"_paper_start",return_value="run") as start:
+                digest=gb.paper_snapshot_hash(settings)
                 for request in ({"settings":settings},{"strategy_id":own,"settings":settings},
-                                {"strategy_id":foreign},{"strategy_id":deleted},{"strategy_id":wrong},
-                                {"strategy_id":"missing"},{"strategy_id":own,"_test_clock":True}):
+                                {"strategy_id":own},{"strategy_id":foreign,"snapshot_hash":digest},
+                                {"strategy_id":deleted,"snapshot_hash":digest},{"strategy_id":wrong,"snapshot_hash":digest},
+                                {"strategy_id":"missing","snapshot_hash":digest},{"strategy_id":own,"_test_clock":True}):
                     with self.subTest(request=request), self.assertRaises(ValueError):
                         gb.paper_start(request)
                 start.assert_not_called()
-                self.assertEqual(gb.paper_start({"strategy_id":own,"mode":"replay"}),"run")
+                self.assertEqual(gb.paper_start({"strategy_id":own,"snapshot_hash":digest,"mode":"replay"}),"run")
                 resolved=start.call_args.args[0]
                 self.assertEqual(resolved["settings"],settings)
                 self.assertEqual(resolved["name"],"Saved")

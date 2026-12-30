@@ -331,6 +331,8 @@ class DBVault:
             d["deleted"] = r["deleted_at"]
         if r.get("run_id"):
             d["run_id"]=r["run_id"]
+        revisions=getattr(self.S,"paper_revision_items",None)
+        d["paper_revisions"]=revisions(self._u(),r["id"]) if callable(revisions) else []
         if "settings" in r:
             d["settings"] = r["settings"]
         return d
@@ -343,7 +345,8 @@ class DBVault:
 
     def save_new(self, name, settings, folder=None, summary=None, note=""):
         fl = self.folders()
-        return self.S.save_strategy(self._u(), name, settings, folder if folder in fl else GENERAL_FOLDER, note or "", summary)
+        return self.S.save_strategy(self._u(), name, settings, folder if folder in fl else GENERAL_FOLDER, note or "", summary,
+                                    inst=(DATA.get("src") or {}).get("inst",""))
 
     def update(self, sid, settings=None, summary=None, name=None, note=None):
         self.get(sid)

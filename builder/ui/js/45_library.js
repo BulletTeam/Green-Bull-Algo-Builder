@@ -661,6 +661,21 @@ function renderPresets() {
         row.append(h('button', {class: 'btn s', on: {click: async () => { const r = await api('/api/vault/restore', {id: it.id}); META.vault = r; const t = await api('/api/vault/trash_list', {}); VLT.trashItems = t.items || []; renderPresets(); }}}, '↩ ফিরিয়ে আনুন'),
           h('button', {class: 'btn d s', on: {click: async () => { if (!confirm('"' + it.name + '" স্থায়ীভাবে মুছবেন? আর ফেরানো যাবে না।')) return; await api('/api/vault/purge', {id: it.id}); const r = await api('/api/vault/list', {}); META.vault = r; const t = await api('/api/vault/trash_list', {}); VLT.trashItems = t.items || []; renderPresets(); }}}, '✕ স্থায়ী মুছুন'));
       } else if(!librarySelection.mode) {
+        if(typeof paperRevisionOptions==='function'){
+          const revisions=paperRevisionOptions([it],META?.info?.inst);
+          if(revisions.length){
+            const pick=h('select',{'aria-label':'Paper revision '+it.name},
+              h('option',{value:''},'Choose saved revision'),
+              revisions.map(r=>h('option',{value:r.key},r.name+' · '+r.snapshot_hash.slice(0,12))));
+            pick.value='';
+            const paper=h('button',{class:'btn s',type:'button',disabled:true,'aria-label':'Select for Paper '+it.name,on:{click:()=>{
+              const choice=revisions.find(r=>r.key===pick.value);
+              if(choice&&META.vault===V&&visibleItems.includes(it))paperOpenRevision(choice);
+            }}},'Select for Paper');
+            pick.addEventListener('change',()=>{paper.disabled=!revisions.some(r=>r.key===pick.value);});
+            row.append(pick,paper);
+          }else row.append(h('span',{class:'note'},'Paper: save a new revision for this instrument.'));
+        }
         const copyEdit=h('button',{class:'btn p s',type:'button','aria-label':'Copy and edit strategy '+it.name,on:{click:()=>copyEditSavedStrategy(it,copyEdit)}},'Copy & Edit');
         row.append(copyEdit,h('button',{class:'btn s',type:'button','aria-label':'Show strategy '+it.name,on:{click:()=>showSavedStrategy(it)}},'Show Strategy'),
           h('button', {class: 'btn p s', on: {click: async () => { const r = await api('/api/vault/get', {id: it.id}); if (r.error) { alert(r.error); return; } S = fixSettings(r.settings); persist(); setActive(it.id); renderBuild(); showTab('build'); $('#status').textContent = '✓ লোড: ' + it.name; }}}, 'লোড'),

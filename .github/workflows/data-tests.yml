@@ -57,6 +57,7 @@ jobs:
           node backend/test_saved_strategy_compare_ui.js
           node backend/test_strategy_library_bulk_move_ui.js
           node backend/test_builder_library_workflow_ui.js
+          node backend/test_paper_revision_ui.js
           node backend/test_backtest_trade_navigation_ui.js
           node backend/test_backtest_trade_csv_ui.js
           node backend/test_backtest_trade_paging_ui.js

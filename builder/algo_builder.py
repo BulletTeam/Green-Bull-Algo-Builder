@@ -13026,6 +13026,8 @@ class DBVault:
             d["deleted"] = r["deleted_at"]
         if r.get("run_id"):
             d["run_id"]=r["run_id"]
+        revisions=getattr(self.S,"paper_revision_items",None)
+        d["paper_revisions"]=revisions(self._u(),r["id"]) if callable(revisions) else []
         if "settings" in r:
             d["settings"] = r["settings"]
         return d
@@ -13038,7 +13040,8 @@ class DBVault:
 
     def save_new(self, name, settings, folder=None, summary=None, note=""):
         fl = self.folders()
-        return self.S.save_strategy(self._u(), name, settings, folder if folder in fl else GENERAL_FOLDER, note or "", summary)
+        return self.S.save_strategy(self._u(), name, settings, folder if folder in fl else GENERAL_FOLDER, note or "", summary,
+                                    inst=(DATA.get("src") or {}).get("inst",""))
 
     def update(self, sid, settings=None, summary=None, name=None, note=None):
         self.get(sid)
@@ -13820,8 +13823,18 @@ def paper_archive_trades(session):
     return list(session.get("closed") or []) + [t for t in session.get("today") or [] if not t["open"]]
 
 
+def paper_snapshot_json(settings):
+    return json.dumps(settings,ensure_ascii=False,sort_keys=True,separators=(",",":"),allow_nan=False)
+
+
+def paper_snapshot_hash(settings):
+    return hashlib.sha256(paper_snapshot_json(settings).encode("utf-8")).hexdigest()
+
+
 def paper_archive_state(session):
-    keys = ("today", "open", "now", "day", "day_pnl", "days_done", "n_days", "msg", "killed", "kill_why", "feed_recovery", "feed")
+    keys = ("today", "open", "now", "day", "day_pnl", "days_done", "n_days", "msg", "killed", "kill_why", "feed_recovery", "feed",
+            "strategy_id", "strategy_revision", "saved_strategy_revision", "saved_strategy_snapshot",
+            "execution_mode", "live_orders_enabled", "execution_eligible")
     state = {key: clean(session[key]) for key in keys if key in session}
     if "today" in state:
         state["today"] = [t for t in state["today"] if t["open"]]
@@ -14432,6 +14445,12 @@ class SQLiteStore(StoreCommon, AppStore):
             CREATE TABLE IF NOT EXISTS strategies (strategy_id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE, folder_id TEXT,
                 schema_ver INTEGER, name TEXT, note TEXT, inst TEXT, tags_json TEXT, pinned INTEGER DEFAULT 0, settings_json TEXT, stats_json TEXT,
                 created_at TEXT, updated_at TEXT, deleted_at TEXT);
+            CREATE TABLE IF NOT EXISTS strategy_revisions (
+                user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+                strategy_id TEXT NOT NULL REFERENCES strategies(strategy_id) ON DELETE CASCADE,
+                snapshot_hash TEXT NOT NULL, name TEXT NOT NULL, inst TEXT NOT NULL,
+                settings_json TEXT NOT NULL, created_at TEXT NOT NULL,
+                PRIMARY KEY(user_id,strategy_id,snapshot_hash));
             CREATE TABLE IF NOT EXISTS completed_backtests (
                 user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
                 run_id TEXT NOT NULL, strategy_id TEXT NOT NULL UNIQUE REFERENCES strategies(strategy_id) ON DELETE CASCADE,
@@ -14605,12 +14624,70 @@ class SQLiteStore(StoreCommon, AppStore):
             d["settings"] = json.loads(r["settings_json"] or "{}")
         return d
 
+    def _retain_strategy_revision(self, uid, sid, name, inst, settings, now):
+        raw=paper_snapshot_json(settings)
+        digest=hashlib.sha256(raw.encode("utf-8")).hexdigest()
+        self.db.execute("""INSERT INTO strategy_revisions
+            (user_id,strategy_id,snapshot_hash,name,inst,settings_json,created_at)
+            VALUES(?,?,?,?,?,?,?) ON CONFLICT(user_id,strategy_id,snapshot_hash) DO NOTHING""",
+            (uid,sid,digest,name,inst or "",raw,now))
+        retained=self.db.execute("""SELECT inst,settings_json FROM strategy_revisions
+            WHERE user_id=? AND strategy_id=? AND snapshot_hash=?""",(uid,sid,digest)).fetchone()
+        if retained["inst"]!=(inst or "") or retained["settings_json"]!=raw:
+            raise ValueError("Revision identity conflicts with a saved instrument; Save As a new strategy")
+
+    def paper_revision_items(self, uid, sid):
+        """Only explicit saved snapshots, including exact retained backtests."""
+        with self.lock:
+            rows=self.db.execute("""SELECT r.snapshot_hash,r.name,r.inst,r.created_at
+                FROM strategy_revisions r JOIN strategies s
+                ON s.strategy_id=r.strategy_id AND s.user_id=r.user_id
+                WHERE r.user_id=? AND r.strategy_id=? AND s.deleted_at IS NULL
+                ORDER BY r.created_at DESC,r.snapshot_hash""",(uid,sid)).fetchall()
+            out=[dict(r) for r in rows]
+            # Pre-GB-08-10 completed reports have an authentic saved snapshot,
+            # unlike mutable summary-only Library records.
+            old=self.db.execute("""SELECT b.snapshot_hash,s.name,s.created_at,
+                       json_extract(b.report_json,'$.report.archive.instrument') AS inst
+                FROM completed_backtests b JOIN strategies s
+                ON s.strategy_id=b.strategy_id AND s.user_id=b.user_id
+                WHERE b.user_id=? AND b.strategy_id=? AND s.deleted_at IS NULL
+                AND NOT EXISTS(SELECT 1 FROM strategy_revisions r WHERE r.user_id=b.user_id
+                    AND r.strategy_id=b.strategy_id AND r.snapshot_hash=b.snapshot_hash)""",(uid,sid)).fetchone()
+            if old and old["inst"]:
+                # The actual snapshot digest is rechecked before execution.
+                out.append(dict(old))
+        return out
+
+    def get_paper_revision(self, uid, sid, digest):
+        with self.lock:
+            row=self.db.execute("""SELECT r.name,r.inst,r.settings_json FROM strategy_revisions r
+                JOIN strategies s ON s.strategy_id=r.strategy_id AND s.user_id=r.user_id
+                WHERE r.user_id=? AND r.strategy_id=? AND r.snapshot_hash=? AND s.deleted_at IS NULL""",
+                (uid,sid,digest)).fetchone()
+            if row:
+                saved=dict(name=row["name"],inst=row["inst"],settings=json.loads(row["settings_json"]))
+            else:
+                old=self.db.execute("""SELECT b.report_json,s.name FROM completed_backtests b
+                    JOIN strategies s ON s.strategy_id=b.strategy_id AND s.user_id=b.user_id
+                    WHERE b.user_id=? AND b.strategy_id=? AND b.snapshot_hash=? AND s.deleted_at IS NULL""",
+                    (uid,sid,digest)).fetchone()
+                if not old:return None
+                receipt=json.loads(old["report_json"])["report"]
+                saved=dict(name=old["name"],inst=receipt.get("archive",{}).get("instrument"),
+                           settings=receipt["settings"])
+            if paper_snapshot_hash(saved["settings"])!=digest:
+                raise ValueError("Saved strategy revision hash mismatch")
+            return saved
+
     def save_strategy(self, uid, name, settings, folder=None, note="", stats=None, inst="", strategy_id=None, tags=None):
         name = (name or "").strip()
         if not name:
             raise ValueError("স্ট্র্যাটেজির নাম দিন")
         now = _now_iso()
-        with self.lock:
+        # Validate before any write; settings and their revision commit together.
+        paper_snapshot_json(settings)
+        with self.lock, self.db:
             fid = self._folder_by_name(uid, folder or STORE_GENERAL, create=True)
             if strategy_id:
                 r = self.db.execute("SELECT 1 FROM strategies WHERE strategy_id=? AND user_id=? AND deleted_at IS NULL", (strategy_id, uid)).fetchone()
@@ -14623,7 +14700,7 @@ class SQLiteStore(StoreCommon, AppStore):
                 sid = "st_" + secrets.token_hex(6)
                 self.db.execute("INSERT INTO strategies VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (sid, uid, fid, STORE_SCHEMA, name, note, inst, json.dumps(tags or []), 0,
                                                                                                json.dumps(settings, ensure_ascii=False), json.dumps(stats), now, now, None))
-            self.db.commit()
+            self._retain_strategy_revision(uid,sid,name,inst,settings,now)
         return sid
 
     def save_completed_backtest(self, uid, run_id, inst, result, charts, folder=None):
@@ -14665,6 +14742,7 @@ class SQLiteStore(StoreCommon, AppStore):
                      canonical(settings),canonical(summary),now,now,None))
                 self.db.execute("INSERT INTO completed_backtests VALUES(?,?,?,?,?,?)",
                     (uid,run_id,sid,digest,report_json,zlib.compress(chart_json)))
+                self._retain_strategy_revision(uid,sid,name,inst,settings,now)
         return frozen
 
     def read_completed_backtest(self,uid,run_id):
@@ -14717,7 +14795,8 @@ class SQLiteStore(StoreCommon, AppStore):
 
     def update_strategy(self, uid, sid, name=None, folder=None, pinned=None, note=None, stats=None, settings=None):
         sets, args = [], []
-        with self.lock:
+        if settings is not None:paper_snapshot_json(settings)
+        with self.lock, self.db:
             if not self.db.execute("SELECT 1 FROM strategies WHERE strategy_id=? AND user_id=?", (sid, uid)).fetchone():
                 raise ValueError("স্ট্র্যাটেজি পাওয়া যায়নি")
             if name is not None:
@@ -14733,8 +14812,11 @@ class SQLiteStore(StoreCommon, AppStore):
             if settings is not None:
                 sets.append("settings_json=?"); args.append(json.dumps(settings, ensure_ascii=False))
             if sets:
-                self.db.execute("UPDATE strategies SET %s, updated_at=? WHERE strategy_id=? AND user_id=?" % ", ".join(sets), args + [_now_iso(), sid, uid])
-                self.db.commit()
+                now=_now_iso()
+                self.db.execute("UPDATE strategies SET %s, updated_at=? WHERE strategy_id=? AND user_id=?" % ", ".join(sets), args + [now, sid, uid])
+                if settings is not None:
+                    current=self.db.execute("SELECT name,inst FROM strategies WHERE strategy_id=? AND user_id=?",(sid,uid)).fetchone()
+                    self._retain_strategy_revision(uid,sid,current["name"],current["inst"],settings,now)
 
     def import_strategy_raw(self, uid, rec):
         """পুরনো ফাইল-ভল্টের রেকর্ড আইডি/তারিখসহ হুবহু আমদানি (আইডি আগে থাকলে বাদ)"""
@@ -14836,7 +14918,7 @@ class SQLiteStore(StoreCommon, AppStore):
         pnl = float(sum(t.get("net", 0) for t in closed))
         with self.lock, self.db:
             self.db.execute("INSERT OR REPLACE INTO trade_sessions VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                            (str(s["id"]), uid, strategy_id, s.get("name"), s.get("mode"), s.get("inst"), s.get("status"),
+                            (str(s["id"]), uid, strategy_id or s.get("strategy_id"), s.get("name"), s.get("mode"), s.get("inst"), s.get("status"),
                              float(((s.get("settings") or {}).get("general") or {}).get("capital") or 0), pnl, s.get("from"), s.get("to"),
                              json.dumps(clean(closed), ensure_ascii=False), json.dumps(clean(s.get("events") or []), ensure_ascii=False),
                              json.dumps(clean(s.get("settings") or {}), ensure_ascii=False), s.get("started"), s.get("ended") or (_now_iso() if s.get("status") not in ("running", None) else None)))
@@ -16163,6 +16245,14 @@ def start_replay_supervisor(directory):
             }
         if not owner["is_active"]:
             sess["status"] = "stopped"
+        if sess["status"]=="running" and "saved_strategy_revision" in sess:
+            try:
+                if (paper_snapshot_hash(sess["saved_strategy_snapshot"])!=sess["saved_strategy_revision"]
+                        or hashlib.sha256(json.dumps(sess["settings"],sort_keys=True,
+                            separators=(",",":"),allow_nan=False).encode()).hexdigest()!=sess["strategy_revision"]):
+                    raise ValueError("hash mismatch")
+            except (ValueError,TypeError,KeyError):
+                sess.update(status="error",msg="Saved strategy revision changed before recovery")
         if sess["status"] == "running" and (sess["replay_data_sha256"] != digest
                 or sess["inst"] != (DATA.get("src") or {}).get("inst", "")):
             sess.update(status="error", msg="Replay workspace changed before recovery")
@@ -17089,27 +17179,33 @@ PAPER_CONTROL = threading.RLock()
 
 def paper_start(payload, *, test_clock=None, test_sleep=None):
     """New local Paper runs accept only an explicitly saved owner-scoped strategy."""
-    allowed = {"strategy_id", "mode", "from", "to", "step", "delay", "band",
+    allowed = {"strategy_id", "snapshot_hash", "mode", "from", "to", "step", "delay", "band",
                "feed", "kill_loss", "kill_feed"}
     if not isinstance(payload, dict) or set(payload)-allowed:
         raise ValueError("Start Paper from a saved Strategy Library item; raw settings are not accepted")
     sid = payload.get("strategy_id")
     if not isinstance(sid, str) or not 1 <= len(sid) <= 128:
         raise ValueError("Select a saved Strategy Library item")
+    digest=payload.get("snapshot_hash")
+    if not isinstance(digest,str) or not re.fullmatch(r"[0-9a-f]{64}",digest):
+        raise ValueError("Select an explicit saved strategy revision (snapshot_hash)")
     with PAPER_CONTROL:
         owner = get_current_user()
-        if STORE is None:
-            raise ValueError("Strategy Library unavailable")
-        saved = STORE.get_strategy(owner, sid)
-        if not saved or saved.get("deleted_at"):
-            raise ValueError("Saved strategy not found")
+        resolve=getattr(STORE,"get_paper_revision",None)
+        if not callable(resolve):
+            raise ValueError("Immutable Strategy Library unavailable")
+        saved = resolve(owner,sid,digest)
+        if not saved:
+            raise ValueError("Saved strategy revision not found; legacy entries must be explicitly saved as a new revision")
         inst = (DATA.get("src") or {}).get("inst", "")
-        if saved.get("inst") and saved["inst"] != inst:
+        if not saved.get("inst") or saved["inst"] != inst:
             raise ValueError("Saved strategy instrument differs from the loaded dataset")
         settings = saved.get("settings")
         if (not isinstance(settings, dict) or not isinstance(settings.get("general"), dict)
                 or not isinstance(settings.get("cases"), list)):
             raise ValueError("Invalid saved strategy settings")
+        if paper_snapshot_hash(settings)!=digest:
+            raise ValueError("Saved strategy revision hash mismatch")
         request = dict(payload, settings=copy.deepcopy(settings), name=saved["name"])
         if test_clock is not None:
             request.update(_test_clock=test_clock, _test_sleep=test_sleep or (lambda _:None))
@@ -17308,6 +17404,8 @@ def _paper_start(payload, *, trusted=None, library_owner=None):
                                     "instrument":sess["inst"],"route":trusted["route"]})
     if trusted is None:
         sess.update(execution_mode="paper", strategy_id=payload["strategy_id"],
+                    saved_strategy_revision=payload["snapshot_hash"],
+                    saved_strategy_snapshot=copy.deepcopy(payload["settings"]),
                     strategy_revision=hashlib.sha256(json.dumps(st, sort_keys=True,
                         separators=(",", ":"), allow_nan=False).encode()).hexdigest(),
                     live_orders_enabled=False, execution_eligible=False)
@@ -22253,6 +22351,21 @@ function renderPresets() {
         row.append(h('button', {class: 'btn s', on: {click: async () => { const r = await api('/api/vault/restore', {id: it.id}); META.vault = r; const t = await api('/api/vault/trash_list', {}); VLT.trashItems = t.items || []; renderPresets(); }}}, '↩ ফিরিয়ে আনুন'),
           h('button', {class: 'btn d s', on: {click: async () => { if (!confirm('"' + it.name + '" স্থায়ীভাবে মুছবেন? আর ফেরানো যাবে না।')) return; await api('/api/vault/purge', {id: it.id}); const r = await api('/api/vault/list', {}); META.vault = r; const t = await api('/api/vault/trash_list', {}); VLT.trashItems = t.items || []; renderPresets(); }}}, '✕ স্থায়ী মুছুন'));
       } else if(!librarySelection.mode) {
+        if(typeof paperRevisionOptions==='function'){
+          const revisions=paperRevisionOptions([it],META?.info?.inst);
+          if(revisions.length){
+            const pick=h('select',{'aria-label':'Paper revision '+it.name},
+              h('option',{value:''},'Choose saved revision'),
+              revisions.map(r=>h('option',{value:r.key},r.name+' · '+r.snapshot_hash.slice(0,12))));
+            pick.value='';
+            const paper=h('button',{class:'btn s',type:'button',disabled:true,'aria-label':'Select for Paper '+it.name,on:{click:()=>{
+              const choice=revisions.find(r=>r.key===pick.value);
+              if(choice&&META.vault===V&&visibleItems.includes(it))paperOpenRevision(choice);
+            }}},'Select for Paper');
+            pick.addEventListener('change',()=>{paper.disabled=!revisions.some(r=>r.key===pick.value);});
+            row.append(pick,paper);
+          }else row.append(h('span',{class:'note'},'Paper: save a new revision for this instrument.'));
+        }
         const copyEdit=h('button',{class:'btn p s',type:'button','aria-label':'Copy and edit strategy '+it.name,on:{click:()=>copyEditSavedStrategy(it,copyEdit)}},'Copy & Edit');
         row.append(copyEdit,h('button',{class:'btn s',type:'button','aria-label':'Show strategy '+it.name,on:{click:()=>showSavedStrategy(it)}},'Show Strategy'),
           h('button', {class: 'btn p s', on: {click: async () => { const r = await api('/api/vault/get', {id: it.id}); if (r.error) { alert(r.error); return; } S = fixSettings(r.settings); persist(); setActive(it.id); renderBuild(); showTab('build'); $('#status').textContent = '✓ লোড: ' + it.name; }}}, 'লোড'),
@@ -23814,7 +23927,28 @@ function aiPsychStrip() {
   return box;
 }
 /* ---------- 📄 Paper (রিপ্লে + লাইভ) ---------- */
-let PP = {strategyId: '', library: [], selected: '', sessions: [], generation: 0, mode: 'replay', from: '', to: '', step: 30, delay: 0, band: 3, feed: '', timer: null, last: null, test: null, sig: '', run: null, stopping: false};
+let PP = {revisionKey: '', library: [], pendingRevision: null, selected: '', sessions: [], generation: 0, mode: 'replay', from: '', to: '', step: 30, delay: 0, band: 3, feed: '', timer: null, last: null, test: null, sig: '', run: null, stopping: false};
+// A Library strategy can have multiple immutable snapshots. A choice is an
+// exact (strategy_id, snapshot_hash) tuple, not the current mutable row.
+function paperRevisionOptions(items,inst){
+  const valid=[];
+  for(const item of Array.isArray(items)?items:[]){
+    if(!item||typeof item.id!=='string'||!item.id||!Array.isArray(item.paper_revisions))continue;
+    for(const rev of item.paper_revisions){
+      if(!rev||typeof rev.name!=='string'||!rev.name.trim()||rev.inst!==inst||
+         typeof rev.snapshot_hash!=='string'||!/^[0-9a-f]{64}$/.test(rev.snapshot_hash))continue;
+      valid.push({key:JSON.stringify([item.id,rev.snapshot_hash]),strategy_id:item.id,snapshot_hash:rev.snapshot_hash,name:rev.name});
+    }
+  }
+  const counts=new Map();for(const v of valid)counts.set(v.key,(counts.get(v.key)||0)+1);
+  return valid.filter(v=>counts.get(v.key)===1);
+}
+function paperOpenRevision(choice){
+  PP.pendingRevision=choice.key;PM.tab='strat';showTab('paper');
+}
+function selectedPaperRevision(){
+  return paperRevisionOptions(PP.library,META?.info?.inst).find(v=>v.key===PP.revisionKey)||null;
+}
 function ppRun() { return !!(PP.last && PP.last.running); }
 function paperStatusPath() { return '/api/paper/status' + (PP.selected ? '?id='+encodeURIComponent(PP.selected) : ''); }
 function updatePaperSessions(r) {
@@ -23853,8 +23987,9 @@ function renderPaper() {
     h('div', {class: 'h2'}, '📈 লাইভ চার্ট'), liveChartCard({open: false}),
     h('div', {id: 'pp-active'}), h('div', {id: 'pp-form'}), h('div', {id: 'pp-stat'}), h('div', {id: 'pp-list'}));
   const gen=++PP.generation;
-  PP.selected=''; PP.strategyId=''; PP.library=[];
-  Promise.all([api(paperStatusPath()),api('/api/vault/list',{})]).then(([r,library]) => { if(gen!==PP.generation)return; PP.library=Array.isArray(library.items)?library.items:[]; updatePaperSessions(r); PP.run = ppRun(); drawPaperForm(); drawPaperStat(); loadPaperList(); if (PP.run||PP.sessions.some(s=>s.running)) paperPoll(); });
+  const requested=PP.pendingRevision; PP.pendingRevision=null;
+  PP.selected=''; PP.revisionKey=''; PP.library=[];
+  Promise.all([api(paperStatusPath()),api('/api/vault/list',{})]).then(([r,library]) => { if(gen!==PP.generation)return; PP.library=Array.isArray(library.items)?library.items:[]; PP.revisionKey=requested||''; if(!selectedPaperRevision())PP.revisionKey=''; updatePaperSessions(r); PP.run = ppRun(); drawPaperForm(); drawPaperStat(); loadPaperList(); if (PP.run||PP.sessions.some(s=>s.running)) paperPoll(); });
 }
 function drawPaperForm() {
   const f = $('#pp-form'); if (!f) return; f.innerHTML = '';
@@ -23863,13 +23998,14 @@ function drawPaperForm() {
   if (!PP.from) PP.from = d0.toISOString().slice(0, 10); if (!PP.to) PP.to = dEnd;
   const ms = h('select', {}, h('option', {value: 'replay'}, '🔁 রিপ্লে (পুরনো দিন)'), h('option', {value: 'live'}, '🟢 লাইভ (আজকের বাজার)')); ms.value = PP.mode;
   ms.addEventListener('change', () => { PP.mode = ms.value; drawPaperForm(); });
-  const chosen = h('select', {'aria-label':'Saved strategy'}, h('option',{value:''},'Strategy Library থেকে বাছুন'),
-    PP.library.map(item=>h('option',{value:item.id},item.name)));
-  chosen.value=PP.strategyId;
-  chosen.onchange=()=>{PP.strategyId=chosen.value;};
+  const choices=paperRevisionOptions(PP.library,i.inst);
+  const chosen = h('select', {'aria-label':'Saved strategy revision'}, h('option',{value:''},'Strategy Library revision বাছুন'),
+    choices.map(item=>h('option',{value:item.key},item.name+' · '+item.snapshot_hash.slice(0,12))));
+  chosen.value=PP.revisionKey;
+  chosen.onchange=()=>{PP.revisionKey=chosen.value;};
   const box = h('div', {class: 'body'}, F('সংরক্ষিত স্ট্র্যাটেজি', chosen), F('মোড', ms));
-  if(!PP.library.length)box.append(h('div',{class:'note'},'প্রথমে Strategy Library-তে স্ট্র্যাটেজি Save করুন।'));
-  box.append(h('button',{class:'btn s',on:{click:async()=>{const gen=PP.generation;try{const r=await api('/api/vault/list',{});if(gen!==PP.generation||!f.isConnected)return;if(r.error)throw Error(r.error);PP.library=r.items||[];if(!PP.library.some(x=>x.id===PP.strategyId))PP.strategyId='';drawPaperForm();}catch(e){alert(String(e));}}}},'Refresh Library'));
+  if(!choices.length)box.append(h('div',{class:'note'},'No explicit saved revision for this instrument. Save a new revision in Strategy Library; legacy entries cannot run automatically.'));
+  box.append(h('button',{class:'btn s',on:{click:async()=>{const gen=PP.generation;try{const r=await api('/api/vault/list',{});if(gen!==PP.generation||!f.isConnected)return;if(r.error)throw Error(r.error);PP.library=r.items||[];if(!selectedPaperRevision())PP.revisionKey='';drawPaperForm();}catch(e){alert(String(e));}}}},'Refresh Library'));
   if (PP.mode === 'replay') {
     const a = h('input', {type: 'date', value: PP.from}), b = h('input', {type: 'date', value: PP.to});
     a.addEventListener('change', () => PP.from = a.value); b.addEventListener('change', () => PP.to = b.value);
@@ -23897,17 +24033,18 @@ function drawPaperForm() {
   }
   box.append(h('button', {class: 'btn g', on: {click: async e => {
     if (PP.mode === 'live' && !PP.feed) { alert('ডেটা ব্রোকার বাছুন'); return; }
-    if (!PP.strategyId || !PP.library.some(item=>item.id===PP.strategyId)) { alert('Strategy Library থেকে সংরক্ষিত স্ট্র্যাটেজি বাছুন'); return; }
+    const choice=selectedPaperRevision();
+    if (!choice) { alert('Select an exact saved Strategy Library revision'); return; }
     if(PP.starting)return;
     PP.starting=true; e.currentTarget.disabled=true;
     const btn=e.currentTarget;
     let r;
-    try { r = await api('/api/paper/start', {mode: PP.mode, strategy_id: PP.strategyId, from: PP.from, to: PP.to, delay: PP.delay, step: PP.step, band: PP.band, feed: PP.mode === 'live' ? PP.feed : null, kill_loss: PP.kill_loss || 0, kill_feed: PP.kill_feed || 0}); }
+    try { r = await api('/api/paper/start', {mode: PP.mode, strategy_id: choice.strategy_id, snapshot_hash: choice.snapshot_hash, from: PP.from, to: PP.to, delay: PP.delay, step: PP.step, band: PP.band, feed: PP.mode === 'live' ? PP.feed : null, kill_loss: PP.kill_loss || 0, kill_feed: PP.kill_feed || 0}); }
     catch(err) { alert(String(err)); return; }
     finally { PP.starting=false;btn.disabled=false; }
     if (r.error) { alert(r.error); return; }
     PP.selected=r.id; PP.generation++;
-    PP.last = {id:r.id,running: true, status: 'running', msg: 'শুরু হচ্ছে…', stats: {n: 0, win: 0, pf: 0, dd: 0}, trades: [], events: [], live_pnl: 0}; PP.run = true; PP.sig = '';
+    PP.last = {id:r.id,saved_strategy_revision:choice.snapshot_hash,running: true, status: 'running', msg: 'শুরু হচ্ছে…', stats: {n: 0, win: 0, pf: 0, dd: 0}, trades: [], events: [], live_pnl: 0}; PP.run = true; PP.sig = '';
     drawPaperForm(); drawPaperStat(); paperPoll();
   }}}, '▶ পেপার শুরু'));
   f.append(h('div', {class: 'card'}, box));
@@ -23944,6 +24081,7 @@ function drawPaperStat() {
     h('div', {style: 'flex:1 1 100%'}, h('b', {style: 'color:' + col}, PP.stopping ? '… থামছে' : ({running: '● চলছে', done: '✔ শেষ', interrupted: '■ ফিডের ধারাবাহিকতা ভেঙেছে', stopped: '■ থামানো', error: '✕ ত্রুটি'}[P.status] || P.status)), h('span', {class: 'pill'}, P.mode === 'live' ? 'লাইভ · ' + (P.feed || 'উৎস অযাচাইকৃত') : 'রিপ্লে'),
       h('span', {class: 'pill'}, (P.day || '') + (P.now ? ' ' + String(Math.floor((P.now % 1440) / 60)).padStart(2, '0') + ':' + String(P.now % 60).padStart(2, '0') : ''))),
     h('div', {class: 'note', style: 'flex:1 1 100%;margin:0'}, (P.msg || '') + (P.mode === 'replay' && P.n_days ? ' | দিন ' + P.days_done + '/' + P.n_days : '')), stopBtn)));
+  if(P.saved_strategy_revision)root.append(h('div',{class:'note'},'Saved revision · '+P.saved_strategy_revision));
   if (P.feed_recovery) {
     const r = P.feed_recovery;
     // Builder stores IST wall-clock minutes relative to the epoch.
@@ -23981,10 +24119,10 @@ function drawPaperStat() {
   if (P.trades && P.trades.length) {
     root.append(h('h3', {}, 'বন্ধ হওয়া ট্রেড (' + P.trades.length + ')'));
     root.append(tbl(['তারিখ', 'ট্রেড', 'ইন', 'আউট', 'Lots × size', 'Qty', 'Prev vol', 'OI', 'Liquidity', 'কারণ', 'নেট ₹'], P.trades.slice(-80).reverse().map(t => [t.date.slice(5), t.side, t.in, t.out, liqLots(t), liqNum(t.qty), liqVol(t.liquidity), liqNum(t.liquidity?.oi), liqText(t.liquidity), legTxt(t), pn(t.net)]), '320px'));
-    if (P.mode === 'replay' && P.status === 'done') {
+    if (P.mode === 'replay' && P.status === 'done' && P.saved_strategy_snapshot) {
       const cmp = h('div', {class: 'note'});
       root.append(h('div', {class: 'card'}, h('div', {class: 'body'}, h('button', {class: 'btn p', on: {click: async () => {
-        const s2 = JSON.parse(JSON.stringify(S)); s2.general.from = P.from; s2.general.to = P.to;
+        const s2 = JSON.parse(JSON.stringify(P.saved_strategy_snapshot)); s2.general.from = P.from; s2.general.to = P.to;
         const r = await runJob({kind: 'run', settings: s2}, 'ব্যাকটেস্ট (তুলনা)'); if (!r) return;
         const a = r.stats.all, same = a.n === st.n && Math.abs(a.net - st.net) < 1;
         cmp.innerHTML = same ? '✅ <b>পেপার ও ব্যাকটেস্ট হুবহু মিলেছে</b> (' + a.n + ' ট্রেড, নেট ' + inr(a.net) + ')।' : '⚠ মেলেনি: ব্যাকটেস্ট ' + a.n + ' ট্রেড / ' + inr(a.net) + ', পেপার ' + st.n + ' ট্রেড / ' + inr(st.net) + ' (সেটিংস বদলেছে কিনা দেখুন)।';

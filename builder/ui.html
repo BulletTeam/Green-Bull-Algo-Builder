@@ -4129,6 +4129,21 @@ function renderPresets() {
         row.append(h('button', {class: 'btn s', on: {click: async () => { const r = await api('/api/vault/restore', {id: it.id}); META.vault = r; const t = await api('/api/vault/trash_list', {}); VLT.trashItems = t.items || []; renderPresets(); }}}, '↩ ফিরিয়ে আনুন'),
           h('button', {class: 'btn d s', on: {click: async () => { if (!confirm('"' + it.name + '" স্থায়ীভাবে মুছবেন? আর ফেরানো যাবে না।')) return; await api('/api/vault/purge', {id: it.id}); const r = await api('/api/vault/list', {}); META.vault = r; const t = await api('/api/vault/trash_list', {}); VLT.trashItems = t.items || []; renderPresets(); }}}, '✕ স্থায়ী মুছুন'));
       } else if(!librarySelection.mode) {
+        if(typeof paperRevisionOptions==='function'){
+          const revisions=paperRevisionOptions([it],META?.info?.inst);
+          if(revisions.length){
+            const pick=h('select',{'aria-label':'Paper revision '+it.name},
+              h('option',{value:''},'Choose saved revision'),
+              revisions.map(r=>h('option',{value:r.key},r.name+' · '+r.snapshot_hash.slice(0,12))));
+            pick.value='';
+            const paper=h('button',{class:'btn s',type:'button',disabled:true,'aria-label':'Select for Paper '+it.name,on:{click:()=>{
+              const choice=revisions.find(r=>r.key===pick.value);
+              if(choice&&META.vault===V&&visibleItems.includes(it))paperOpenRevision(choice);
+            }}},'Select for Paper');
+            pick.addEventListener('change',()=>{paper.disabled=!revisions.some(r=>r.key===pick.value);});
+            row.append(pick,paper);
+          }else row.append(h('span',{class:'note'},'Paper: save a new revision for this instrument.'));
+        }
         const copyEdit=h('button',{class:'btn p s',type:'button','aria-label':'Copy and edit strategy '+it.name,on:{click:()=>copyEditSavedStrategy(it,copyEdit)}},'Copy & Edit');
         row.append(copyEdit,h('button',{class:'btn s',type:'button','aria-label':'Show strategy '+it.name,on:{click:()=>showSavedStrategy(it)}},'Show Strategy'),
           h('button', {class: 'btn p s', on: {click: async () => { const r = await api('/api/vault/get', {id: it.id}); if (r.error) { alert(r.error); return; } S = fixSettings(r.settings); persist(); setActive(it.id); renderBuild(); showTab('build'); $('#status').textContent = '✓ লোড: ' + it.name; }}}, 'লোড'),
@@ -5690,7 +5705,28 @@ function aiPsychStrip() {
   return box;
 }
 /* ---------- 📄 Paper (রিপ্লে + লাইভ) ---------- */
-let PP = {strategyId: '', library: [], selected: '', sessions: [], generation: 0, mode: 'replay', from: '', to: '', step: 30, delay: 0, band: 3, feed: '', timer: null, last: null, test: null, sig: '', run: null, stopping: false};
+let PP = {revisionKey: '', library: [], pendingRevision: null, selected: '', sessions: [], generation: 0, mode: 'replay', from: '', to: '', step: 30, delay: 0, band: 3, feed: '', timer: null, last: null, test: null, sig: '', run: null, stopping: false};
+// A Library strategy can have multiple immutable snapshots. A choice is an
+// exact (strategy_id, snapshot_hash) tuple, not the current mutable row.
+function paperRevisionOptions(items,inst){
+  const valid=[];
+  for(const item of Array.isArray(items)?items:[]){
+    if(!item||typeof item.id!=='string'||!item.id||!Array.isArray(item.paper_revisions))continue;
+    for(const rev of item.paper_revisions){
+      if(!rev||typeof rev.name!=='string'||!rev.name.trim()||rev.inst!==inst||
+         typeof rev.snapshot_hash!=='string'||!/^[0-9a-f]{64}$/.test(rev.snapshot_hash))continue;
+      valid.push({key:JSON.stringify([item.id,rev.snapshot_hash]),strategy_id:item.id,snapshot_hash:rev.snapshot_hash,name:rev.name});
+    }
+  }
+  const counts=new Map();for(const v of valid)counts.set(v.key,(counts.get(v.key)||0)+1);
+  return valid.filter(v=>counts.get(v.key)===1);
+}
+function paperOpenRevision(choice){
+  PP.pendingRevision=choice.key;PM.tab='strat';showTab('paper');
+}
+function selectedPaperRevision(){
+  return paperRevisionOptions(PP.library,META?.info?.inst).find(v=>v.key===PP.revisionKey)||null;
+}
 function ppRun() { return !!(PP.last && PP.last.running); }
 function paperStatusPath() { return '/api/paper/status' + (PP.selected ? '?id='+encodeURIComponent(PP.selected) : ''); }
 function updatePaperSessions(r) {
@@ -5729,8 +5765,9 @@ function renderPaper() {
     h('div', {class: 'h2'}, '📈 লাইভ চার্ট'), liveChartCard({open: false}),
     h('div', {id: 'pp-active'}), h('div', {id: 'pp-form'}), h('div', {id: 'pp-stat'}), h('div', {id: 'pp-list'}));
   const gen=++PP.generation;
-  PP.selected=''; PP.strategyId=''; PP.library=[];
-  Promise.all([api(paperStatusPath()),api('/api/vault/list',{})]).then(([r,library]) => { if(gen!==PP.generation)return; PP.library=Array.isArray(library.items)?library.items:[]; updatePaperSessions(r); PP.run = ppRun(); drawPaperForm(); drawPaperStat(); loadPaperList(); if (PP.run||PP.sessions.some(s=>s.running)) paperPoll(); });
+  const requested=PP.pendingRevision; PP.pendingRevision=null;
+  PP.selected=''; PP.revisionKey=''; PP.library=[];
+  Promise.all([api(paperStatusPath()),api('/api/vault/list',{})]).then(([r,library]) => { if(gen!==PP.generation)return; PP.library=Array.isArray(library.items)?library.items:[]; PP.revisionKey=requested||''; if(!selectedPaperRevision())PP.revisionKey=''; updatePaperSessions(r); PP.run = ppRun(); drawPaperForm(); drawPaperStat(); loadPaperList(); if (PP.run||PP.sessions.some(s=>s.running)) paperPoll(); });
 }
 function drawPaperForm() {
   const f = $('#pp-form'); if (!f) return; f.innerHTML = '';
@@ -5739,13 +5776,14 @@ function drawPaperForm() {
   if (!PP.from) PP.from = d0.toISOString().slice(0, 10); if (!PP.to) PP.to = dEnd;
   const ms = h('select', {}, h('option', {value: 'replay'}, '🔁 রিপ্লে (পুরনো দিন)'), h('option', {value: 'live'}, '🟢 লাইভ (আজকের বাজার)')); ms.value = PP.mode;
   ms.addEventListener('change', () => { PP.mode = ms.value; drawPaperForm(); });
-  const chosen = h('select', {'aria-label':'Saved strategy'}, h('option',{value:''},'Strategy Library থেকে বাছুন'),
-    PP.library.map(item=>h('option',{value:item.id},item.name)));
-  chosen.value=PP.strategyId;
-  chosen.onchange=()=>{PP.strategyId=chosen.value;};
+  const choices=paperRevisionOptions(PP.library,i.inst);
+  const chosen = h('select', {'aria-label':'Saved strategy revision'}, h('option',{value:''},'Strategy Library revision বাছুন'),
+    choices.map(item=>h('option',{value:item.key},item.name+' · '+item.snapshot_hash.slice(0,12))));
+  chosen.value=PP.revisionKey;
+  chosen.onchange=()=>{PP.revisionKey=chosen.value;};
   const box = h('div', {class: 'body'}, F('সংরক্ষিত স্ট্র্যাটেজি', chosen), F('মোড', ms));
-  if(!PP.library.length)box.append(h('div',{class:'note'},'প্রথমে Strategy Library-তে স্ট্র্যাটেজি Save করুন।'));
-  box.append(h('button',{class:'btn s',on:{click:async()=>{const gen=PP.generation;try{const r=await api('/api/vault/list',{});if(gen!==PP.generation||!f.isConnected)return;if(r.error)throw Error(r.error);PP.library=r.items||[];if(!PP.library.some(x=>x.id===PP.strategyId))PP.strategyId='';drawPaperForm();}catch(e){alert(String(e));}}}},'Refresh Library'));
+  if(!choices.length)box.append(h('div',{class:'note'},'No explicit saved revision for this instrument. Save a new revision in Strategy Library; legacy entries cannot run automatically.'));
+  box.append(h('button',{class:'btn s',on:{click:async()=>{const gen=PP.generation;try{const r=await api('/api/vault/list',{});if(gen!==PP.generation||!f.isConnected)return;if(r.error)throw Error(r.error);PP.library=r.items||[];if(!selectedPaperRevision())PP.revisionKey='';drawPaperForm();}catch(e){alert(String(e));}}}},'Refresh Library'));
   if (PP.mode === 'replay') {
     const a = h('input', {type: 'date', value: PP.from}), b = h('input', {type: 'date', value: PP.to});
     a.addEventListener('change', () => PP.from = a.value); b.addEventListener('change', () => PP.to = b.value);
@@ -5773,17 +5811,18 @@ function drawPaperForm() {
   }
   box.append(h('button', {class: 'btn g', on: {click: async e => {
     if (PP.mode === 'live' && !PP.feed) { alert('ডেটা ব্রোকার বাছুন'); return; }
-    if (!PP.strategyId || !PP.library.some(item=>item.id===PP.strategyId)) { alert('Strategy Library থেকে সংরক্ষিত স্ট্র্যাটেজি বাছুন'); return; }
+    const choice=selectedPaperRevision();
+    if (!choice) { alert('Select an exact saved Strategy Library revision'); return; }
     if(PP.starting)return;
     PP.starting=true; e.currentTarget.disabled=true;
     const btn=e.currentTarget;
     let r;
-    try { r = await api('/api/paper/start', {mode: PP.mode, strategy_id: PP.strategyId, from: PP.from, to: PP.to, delay: PP.delay, step: PP.step, band: PP.band, feed: PP.mode === 'live' ? PP.feed : null, kill_loss: PP.kill_loss || 0, kill_feed: PP.kill_feed || 0}); }
+    try { r = await api('/api/paper/start', {mode: PP.mode, strategy_id: choice.strategy_id, snapshot_hash: choice.snapshot_hash, from: PP.from, to: PP.to, delay: PP.delay, step: PP.step, band: PP.band, feed: PP.mode === 'live' ? PP.feed : null, kill_loss: PP.kill_loss || 0, kill_feed: PP.kill_feed || 0}); }
     catch(err) { alert(String(err)); return; }
     finally { PP.starting=false;btn.disabled=false; }
     if (r.error) { alert(r.error); return; }
     PP.selected=r.id; PP.generation++;
-    PP.last = {id:r.id,running: true, status: 'running', msg: 'শুরু হচ্ছে…', stats: {n: 0, win: 0, pf: 0, dd: 0}, trades: [], events: [], live_pnl: 0}; PP.run = true; PP.sig = '';
+    PP.last = {id:r.id,saved_strategy_revision:choice.snapshot_hash,running: true, status: 'running', msg: 'শুরু হচ্ছে…', stats: {n: 0, win: 0, pf: 0, dd: 0}, trades: [], events: [], live_pnl: 0}; PP.run = true; PP.sig = '';
     drawPaperForm(); drawPaperStat(); paperPoll();
   }}}, '▶ পেপার শুরু'));
   f.append(h('div', {class: 'card'}, box));
@@ -5820,6 +5859,7 @@ function drawPaperStat() {
     h('div', {style: 'flex:1 1 100%'}, h('b', {style: 'color:' + col}, PP.stopping ? '… থামছে' : ({running: '● চলছে', done: '✔ শেষ', interrupted: '■ ফিডের ধারাবাহিকতা ভেঙেছে', stopped: '■ থামানো', error: '✕ ত্রুটি'}[P.status] || P.status)), h('span', {class: 'pill'}, P.mode === 'live' ? 'লাইভ · ' + (P.feed || 'উৎস অযাচাইকৃত') : 'রিপ্লে'),
       h('span', {class: 'pill'}, (P.day || '') + (P.now ? ' ' + String(Math.floor((P.now % 1440) / 60)).padStart(2, '0') + ':' + String(P.now % 60).padStart(2, '0') : ''))),
     h('div', {class: 'note', style: 'flex:1 1 100%;margin:0'}, (P.msg || '') + (P.mode === 'replay' && P.n_days ? ' | দিন ' + P.days_done + '/' + P.n_days : '')), stopBtn)));
+  if(P.saved_strategy_revision)root.append(h('div',{class:'note'},'Saved revision · '+P.saved_strategy_revision));
   if (P.feed_recovery) {
     const r = P.feed_recovery;
     // Builder stores IST wall-clock minutes relative to the epoch.
@@ -5857,10 +5897,10 @@ function drawPaperStat() {
   if (P.trades && P.trades.length) {
     root.append(h('h3', {}, 'বন্ধ হওয়া ট্রেড (' + P.trades.length + ')'));
     root.append(tbl(['তারিখ', 'ট্রেড', 'ইন', 'আউট', 'Lots × size', 'Qty', 'Prev vol', 'OI', 'Liquidity', 'কারণ', 'নেট ₹'], P.trades.slice(-80).reverse().map(t => [t.date.slice(5), t.side, t.in, t.out, liqLots(t), liqNum(t.qty), liqVol(t.liquidity), liqNum(t.liquidity?.oi), liqText(t.liquidity), legTxt(t), pn(t.net)]), '320px'));
-    if (P.mode === 'replay' && P.status === 'done') {
+    if (P.mode === 'replay' && P.status === 'done' && P.saved_strategy_snapshot) {
       const cmp = h('div', {class: 'note'});
       root.append(h('div', {class: 'card'}, h('div', {class: 'body'}, h('button', {class: 'btn p', on: {click: async () => {
-        const s2 = JSON.parse(JSON.stringify(S)); s2.general.from = P.from; s2.general.to = P.to;
+        const s2 = JSON.parse(JSON.stringify(P.saved_strategy_snapshot)); s2.general.from = P.from; s2.general.to = P.to;
         const r = await runJob({kind: 'run', settings: s2}, 'ব্যাকটেস্ট (তুলনা)'); if (!r) return;
         const a = r.stats.all, same = a.n === st.n && Math.abs(a.net - st.net) < 1;
         cmp.innerHTML = same ? '✅ <b>পেপার ও ব্যাকটেস্ট হুবহু মিলেছে</b> (' + a.n + ' ট্রেড, নেট ' + inr(a.net) + ')।' : '⚠ মেলেনি: ব্যাকটেস্ট ' + a.n + ' ট্রেড / ' + inr(a.net) + ', পেপার ' + st.n + ' ট্রেড / ' + inr(st.net) + ' (সেটিংস বদলেছে কিনা দেখুন)।';
