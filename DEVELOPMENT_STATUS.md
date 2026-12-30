@@ -38,9 +38,9 @@ snapshot does not change any blueprint checkbox or execution gate.
   trading-flow run (385 Python methods and 3 JS suites passed across that run).
   The other 32 suites were rerun in isolated repo-declared dependencies and
   per-suite homes with actual Python INET socket I/O blocked: all 32 passed
-  (498 unittest methods, 0 errors, 0 assertion failures, 0 skipped). Thus all
+  (510 unittest methods, 0 errors, 0 assertion failures, 0 skipped). Thus all
   50 historical non-passing suites now have subsequent pass evidence. Separate
-  12 crosscutting suites passed (87 methods, no failures/errors/skips).
+  12 crosscutting suites passed (89 methods, no failures/errors/skips).
   A resolved dependency/setup error is not evidence of a code change.
 - Fixture tests and isolated PG exercise account identity, risk rejection,
   durable claim, timeout/unknown-order reconciliation and duplicate-submission
