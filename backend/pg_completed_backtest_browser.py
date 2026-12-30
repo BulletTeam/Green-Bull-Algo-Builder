@@ -12,8 +12,13 @@ from uuid import uuid4
 from playwright.sync_api import expect
 
 
-def exercise_completed_backtest_browser(browser, origin, *, password="ci-fixture-password-123", quant=True):
+def exercise_completed_backtest_browser(browser, origin, *, password="ci-fixture-password-123", quant=None):
     """Called by the existing disposable PG browser CI, never production."""
+    if quant is None:
+        # Both supported entry points must remain readable on a narrow viewport.
+        for shell in (True, False):
+            exercise_completed_backtest_browser(browser, origin, password=password, quant=shell)
+        return
     if not origin.startswith("https://127.0.0.1:"):
         raise ValueError("loopback TLS fixture required")
     import sys
@@ -135,6 +140,44 @@ def exercise_completed_backtest_browser(browser, origin, *, password="ci-fixture
         assert "Not plotted: exact recorded bar unavailable" in diagnostic["text"]
         assert "1 invalid retained marker(s) not plotted." in diagnostic["text"] and not diagnostic["actual"]
 
+    def check_trade_table(panel, report):
+        # Real rendered text on a 390px touch viewport, not just DOM values.
+        # The private Desk formerly squeezed Date/Qty/P&L into separate characters.
+        table=panel.locator("table").filter(
+            has=panel.page.get_by_role("columnheader",name="Contract",exact=True))
+        expect(table).to_have_count(1)
+        headers=["Date","Entry","Exit","Contract","Qty","Net ₹","Liquidity"]
+        expect(table.locator("th")).to_have_text(headers)
+        trade=report["result"]["trades"][0]
+        value=lambda v: "Unavailable" if v is None else format(v,"g") if isinstance(v,float) else str(v)
+        expected=[value(trade.get(k)) for k in ("date","in","out","side","qty","net")]
+        expected.append("Per-leg evidence" if trade.get("basket") else value((trade.get("liquidity") or {}).get("state")))
+        expect(table.locator("tbody tr").first.locator("td")).to_have_text(expected)
+        metrics=table.evaluate("""table=>{
+          const cells=[...table.querySelectorAll('th,td')].map(c=>{
+            const range=document.createRange();range.selectNodeContents(c);
+            return {text:c.textContent,lines:[...new Set([...range.getClientRects()].map(r=>Math.round(r.y)))].length};
+          });
+          const scroll=table.parentElement;
+          return {cells,bodyOverflow:document.documentElement.scrollWidth-innerWidth,
+            scrollWidth:scroll.scrollWidth,clientWidth:scroll.clientWidth};
+        }""")
+        assert all(c["lines"]==1 for c in metrics["cells"]),("saved_report_cell_wrapped",metrics)
+        assert metrics["bodyOverflow"]<=1 and metrics["scrollWidth"]>metrics["clientWidth"],metrics
+        scroll=table.locator("..")
+        expect(scroll).to_have_attribute("role","region")
+        expect(scroll).to_have_attribute("aria-label","Recorded trades")
+        expect(scroll).to_have_attribute("tabindex","0")
+        scroll.evaluate("el=>{el.scrollIntoView({block:'center'});el.scrollLeft=0;}")
+        scroll.focus()
+        expect(scroll).to_be_focused()
+        for _ in range(3):
+            panel.page.keyboard.press("ArrowRight")
+        panel.page.wait_for_function("el=>el.scrollLeft>0",arg=scroll.element_handle(),timeout=5000)
+        expect(table.locator("tbody tr").first.locator("td")).to_have_text(expected)
+        print("SAVED REPORT TABLE PASS: "+("/quant-lab" if quant else "Private Desk")+
+              " 390px exact unwrapped cells, focusable horizontal scroll, no document overflow",flush=True)
+
     label = "Completed report browser fixture " + uuid4().hex[:8]
     errors = []
     with patch.object(history, "saved_backtest_availability", side_effect=availability), \
@@ -222,6 +265,7 @@ def exercise_completed_backtest_browser(browser, origin, *, password="ci-fixture
                 panel.get_by_role("button", name=run_id, exact=False).click()
             assert reopened.value.ok and reopened.value.json() == report
             expect(panel.get_by_text("Trades 1 · Net ₹130", exact=False)).to_be_visible()
+            check_trade_table(panel, report)
             with page.expect_response(lambda r: r.url.endswith("/api/workspace/backtest/report/chart")) as reopened_chart:
                 panel.get_by_role("button", name="Trade 1 · Saved chart", exact=True).click()
             assert reopened_chart.value.ok and reopened_chart.value.json() == chart
