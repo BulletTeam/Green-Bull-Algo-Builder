@@ -244,6 +244,10 @@ class _NoticeConflict(RuntimeError):
     """Exact incident receipt conflicts are local; service failures are not."""
 
 
+class _NoticeRecoveryUnavailable(RuntimeError):
+    """Redacted service failure during a retry; never a local conflict permit."""
+
+
 def _notice_due(row,phase):
     return not row[_NOTICE_RECEIPT_COLUMNS[phase]] and (
         phase=="opened" or (phase=="critical" and row["critical_seen"]) or
@@ -307,7 +311,9 @@ def _retry_incident_notice(identity,workspace,owner,incident,phase,version,resol
                 dict(r=run,i=incident,p=phase,v=version,pv=policy)).scalar()
             if receipt!=run:return False
     except Exception:
-        return False
+        # A permission/claim transaction outage is not an explicit policy
+        # decline. Do not let a previous local conflict authorize fan-out.
+        raise _NoticeRecoveryUnavailable("notice_retry_unavailable") from None
     try:
         with identity.transaction() as c:
             # Re-read under lock at the real action boundary. A policy change,
@@ -318,12 +324,17 @@ def _retry_incident_notice(identity,workspace,owner,incident,phase,version,resol
                 return False
             _write_notice(c,workspace,owner,row,phase)
             _recovery_result(c,run,"recovered")
-    except Exception:
+    except Exception as exc:
         try:
             with identity.transaction() as c:_recovery_result(c,run,"failed")
         except Exception:
             LOG.warning("Guardian notice retry finish unavailable")
-        return False
+            raise _NoticeRecoveryUnavailable("notice_retry_finish_unavailable") from None
+        # A repeated exact receipt conflict is still local. Any other retry
+        # failure (including its policy/owner/database boundary) stops the
+        # batch, even if the initial regular attempt was a local conflict.
+        if isinstance(exc,_NoticeConflict):return False
+        raise _NoticeRecoveryUnavailable("notice_retry_unavailable") from None
     return True
 
 

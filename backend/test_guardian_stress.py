@@ -267,6 +267,7 @@ class GuardianDeliveryContractTests(TestCase):
                  for incident,check in ((first,"market_db"),(second,"identity_db"))}
         event_ids={incident:"guardian:"+str(incident)+":critical" for incident in records}
         c,w=Mock(),Mock()
+        attempted=[]
         def identity_result(statement,bindings=None):
             sql=str(statement);result=Mock()
             if "LIMIT 16" in sql:
@@ -274,7 +275,15 @@ class GuardianDeliveryContractTests(TestCase):
             elif "FOR UPDATE" in sql:
                 result.mappings.return_value.first.return_value=records[bindings["i"]]
             elif "guardian_playbook_policy" in sql:
-                result.scalar.return_value=None  # Retry not opted in.
+                if failure=="retry_policy_outage":
+                    raise RuntimeError("private fixture policy failure")
+                result.scalar.return_value=(datetime(2026,12,10,tzinfo=timezone.utc)
+                                            if failure.startswith("retry_") else None)
+            elif "INSERT INTO gb_identity.guardian_notice_recovery_result" in sql:
+                if failure=="retry_finish_outage":
+                    raise RuntimeError("private fixture audit failure")
+            elif "INSERT INTO gb_identity.guardian_notice_recovery" in sql:
+                result.scalar.return_value=bindings["r"]
             elif "SET critical_delivery=true" in sql:
                 incident=bindings["i"]
                 if incident==first and failure=="version":
@@ -289,11 +298,17 @@ class GuardianDeliveryContractTests(TestCase):
         def workspace_result(statement,bindings=None):
             sql=str(statement);result=Mock()
             self.assertEqual(bindings["u"],owner)
-            if bindings["id"]==event_ids[first] and failure=="outage":
-                raise RuntimeError("fixture workspace unavailable")
+            if "INSERT INTO" in sql:
+                attempted.append(bindings["id"])
+            if bindings["id"]==event_ids[first]:
+                if failure=="outage":
+                    raise RuntimeError("fixture workspace unavailable")
+                if failure=="retry_write_outage" and attempted.count(event_ids[first])>1:
+                    raise RuntimeError("private fixture retry service failure")
             if "SELECT event_id" in sql:
                 result.scalar.return_value=(None if bindings["id"]==event_ids[first]
-                                            and failure=="conflict" else bindings["id"])
+                                            and (failure=="conflict" or failure.startswith("retry_"))
+                                            else bindings["id"])
             return result
         c.execute.side_effect=identity_result
         w.execute.side_effect=workspace_result
@@ -323,6 +338,34 @@ class GuardianDeliveryContractTests(TestCase):
         self.assertFalse(records[first]["critical_delivery"])
         self.assertFalse(records[second]["critical_delivery"])
         self.assertEqual([x.args[1]["id"] for x in w.execute.call_args_list],[ids[first]])
+
+    def test_local_conflict_retry_service_failure_stops_before_later_incident(self):
+        from gb_backend.reliability.guardian import deliver_notices
+        for failure,message in (("retry_policy_outage","notice_retry_unavailable"),
+                                ("retry_write_outage","notice_retry_unavailable"),
+                                ("retry_finish_outage","notice_retry_finish_unavailable")):
+            with self.subTest(failure=failure):
+                identity,workspace,records,ids,w,first,second=self._two_pending_critical_notices(failure)
+                with self.assertRaises(RuntimeError) as error:
+                    deliver_notices(identity,workspace)
+                self.assertFalse(records[first]["critical_delivery"])
+                self.assertFalse(records[second]["critical_delivery"])
+                self.assertEqual(str(error.exception),message)
+                self.assertNotIn("private fixture",str(error.exception))
+                self.assertTrue(error.exception.__suppress_context__)
+                attempted=[x.args[1]["id"] for x in w.execute.call_args_list]
+                self.assertNotIn(ids[second],attempted)
+
+    def test_opted_in_local_retry_conflict_stays_local(self):
+        from gb_backend.reliability.guardian import deliver_notices
+        identity,workspace,records,ids,w,first,second=self._two_pending_critical_notices("retry_conflict")
+        with self.assertRaisesRegex(RuntimeError,"notice_reconciliation_failed"):
+            deliver_notices(identity,workspace)
+        self.assertFalse(records[first]["critical_delivery"])
+        self.assertTrue(records[second]["critical_delivery"])
+        calls=[x.args[1]["id"] for x in w.execute.call_args_list
+               if "INSERT INTO" in str(x.args[0])]
+        self.assertEqual(calls,[ids[first],ids[first],ids[second]])
 
     def test_health_cycle_correlates_same_check_and_retains_critical(self):
         from contextlib import nullcontext

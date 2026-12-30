@@ -341,6 +341,41 @@ def exercise_guardian_notice_recovery(pools,directory):
             assert audit(first)==[] and audit(second)==[]
         print("GUARDIAN NOTICE ISOLATION PG PASS: immutable conflict remains pending; later scoped critical receipt delivered exactly once; no recovery opt-in",flush=True)
 
+        # Same pending conflict, now with one explicitly opted-in retry. The
+        # initial local conflict is real PostgreSQL; the next sink failure is
+        # injected at the workspace boundary. A global outage on that retry
+        # must not be mistaken for another local conflict/fan-out permit.
+        third=uuid4()
+        with identity.transaction() as c:
+            c.execute(text("""INSERT INTO gb_identity.guardian_incidents
+                (incident_id,check_id,severity,evidence,resolved_at,
+                 opened_delivery,resolved_delivery,critical_seen)
+                VALUES(:i,'load','critical','{}',clock_timestamp(),true,true,true)"""),dict(i=third))
+        from contextlib import contextmanager
+        attempted=[]
+        @contextmanager
+        def retry_outage(uid):
+            assert uid==owner
+            attempted.append(uid)
+            if len(attempted)==2:raise RuntimeError("private synthetic retry failure")
+            with workspace.workspace(uid) as c:yield c
+        toggle(True)
+        retry_error=None
+        try:guardian.deliver_notices(identity,SimpleNamespace(workspace=retry_outage))
+        except RuntimeError as exc:retry_error=exc
+        else:raise AssertionError("Retry outage must remain a failure")
+        assert len(attempted)==2,attempted
+        assert str(retry_error)=="notice_retry_unavailable",str(retry_error)
+        assert "private synthetic" not in str(retry_error) and retry_error.__suppress_context__
+        with identity.transaction() as c:
+            delivered=dict(c.execute(text("""SELECT incident_id,critical_delivery
+                FROM gb_identity.guardian_incidents WHERE incident_id IN (:a,:b)"""),
+                dict(a=first,b=third)).all())
+            assert delivered=={first:False,third:False},delivered
+        assert audit(first)==[("critical","failed")] and audit(third)==[]
+        toggle(False)
+        print("GUARDIAN NOTICE RETRY OUTAGE PG PASS: scoped failed retry audited once, global error redacted, later receipt untouched",flush=True)
+
         for table in ("guardian_notice_recovery","guardian_notice_recovery_result"):
             try:
                 with identity.transaction() as c:c.execute(text("DELETE FROM gb_identity."+table))
