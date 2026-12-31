@@ -460,6 +460,9 @@ def _validate_checkpoint_inputs(row,snapshot,saved_revision,binding):
         raise ValueError("paper checkpoint immutable input mismatch")
     _validate_checkpoint_trade_cases(old)
     _validate_checkpoint_trade_cases(snapshot)
+    from .paper_model_trace import validate_paper_model_trace
+    validate_paper_model_trace(old)
+    validate_paper_model_trace(snapshot)
 
 
 class PgPaperCheckpoints:
