@@ -80,7 +80,7 @@ def app_factory():
         auth.paper_warmup=PostgresWarmup(auth.market_reader)
     @asynccontextmanager
     async def lifespan(app):
-        worker=None;stress=None;research=None;kotak_runtime=None
+        worker=None;stress=None;research=None;scan_alerts=None;kotak_runtime=None
         try:
             # Fail before accepting traffic or starting workers if any required
             # canonical DB login or migration head is unavailable. No SQLite fallback.
@@ -118,13 +118,24 @@ def app_factory():
                     batch=int(os.environ.get("GB_RESEARCH_BATCH","4")))
                 auth.research_monitor=research
                 research.start()
+            # Rules are individually disabled/absent by default. This worker
+            # only reads stored market evidence and owner-scoped opt-in rules.
+            alert_mode=os.environ.get("GB_SAVED_SCAN_ALERTS","stored")
+            if alert_mode not in ("stored","off"):raise ValueError("invalid saved scan alert mode")
+            if alert_mode=="stored":
+                from gb_backend.database.saved_scan_alerts import SavedScanAlertWorker
+                scan_alerts=SavedScanAlertWorker(auth)
+                scan_alerts.start()
             yield
         finally:
             # Drain a bounded provider read before disposing its pools.
             try:
                 import asyncio
                 try:
-                    if research is not None:await asyncio.to_thread(research.close)
+                    try:
+                        if scan_alerts is not None:await asyncio.to_thread(scan_alerts.close)
+                    finally:
+                        if research is not None:await asyncio.to_thread(research.close)
                 finally:
                     try:
                         if stress is not None:await asyncio.to_thread(stress.close)

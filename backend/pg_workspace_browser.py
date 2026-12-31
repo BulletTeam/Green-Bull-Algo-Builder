@@ -554,6 +554,19 @@ def _quant_scanner(browser, origin, alice, bob):
         expect(p.locator("#scanStatus")).to_contain_text("Loaded immutable")
         assert not any(x["scan_id"]==saved["scan_id"] for x in
                        bob.request.get(origin+path+"/library").json()["items"])
+        expect(row.get_by_role("button",name="Enable daily match alert")).to_be_visible()
+        p.once("dialog",lambda d:d.accept())
+        with p.expect_response(lambda r:r.url==origin+path+"/alerts/set") as enabled:
+            row.get_by_role("button",name="Enable daily match alert").click()
+        assert enabled.value.ok,enabled.value.text()
+        assert enabled.value.json()["scan_id"]==saved["scan_id"] and enabled.value.json()["digest"]==saved["digest"]
+        expect(row.get_by_role("button",name="Disable daily match alert")).to_be_visible()
+        assert not any(x["scan_id"]==saved["scan_id"] for x in bob.request.get(origin+path+"/alerts").json()["items"])
+        with p.expect_response(lambda r:r.url==origin+path+"/alerts/set") as disabled:
+            row.get_by_role("button",name="Disable daily match alert").click()
+        assert disabled.value.ok and disabled.value.json()["enabled"] is False
+        expect(row.get_by_role("button",name="Enable daily match alert")).to_be_visible()
+        print("SAVED SCAN ALERT MOBILE CONTROL PASS: exact private saved revision enable/disable",flush=True)
         # A changed session cannot save another account's already-rendered draft.
         alice.add_cookies(bob.cookies())
         assert alice.request.get(origin+"/api/auth/me").json()["uid"]==bob_uid

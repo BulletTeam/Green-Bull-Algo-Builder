@@ -304,6 +304,9 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
         post_ops['/api/workspace/scans/history']=('advanced_scan_history',{'criteria','scan_id','after','start','end'})
         post_ops['/api/workspace/scans/save']=('save_advanced_scan',{'name','criteria'})
         post_ops['/api/workspace/scans/archive']=('archive_advanced_scan',{'scan_id'})
+        if hasattr(auth,'saved_scan_alert_list'):
+            get_ops['/api/workspace/scans/alerts']='saved_scan_alert_list'
+            post_ops['/api/workspace/scans/alerts/set']=('saved_scan_alert_set',{'scan_id','digest','enabled'})
         if hasattr(auth,'strategy_setup_scan'):
             post_ops['/api/workspace/scans/strategy-setup']=('strategy_setup_scan',{'strategy_id','snapshot_hash','start','end'})
 

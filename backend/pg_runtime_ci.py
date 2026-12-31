@@ -1920,6 +1920,12 @@ def main():
             c.execute(text("DELETE FROM gb_identity.attempts"))
         from pg_market_ci import exercise_calendar_chart
         exercise_calendar_chart(pools)
+        with pools["identity"].transaction() as c:
+            c.execute(text("DELETE FROM gb_identity.attempts"))
+        from pg_saved_scan_alert_ci import exercise_saved_scan_alerts
+        exercise_saved_scan_alerts(pools)
+        with pools["identity"].transaction() as c:
+            c.execute(text("DELETE FROM gb_identity.attempts"))
         from pg_workspace_browser import exercise_calendar_browser
         exercise_calendar_browser(pools,directory,Path(tmp.name))
         # All suites above have stopped writing. Use the same backup CLI code
