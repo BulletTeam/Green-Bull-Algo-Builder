@@ -374,6 +374,85 @@ def deliver_notices(identity,workspace):
                     if conflict is None:conflict=exc
     if conflict is not None:raise conflict
 
+# Fixed redacted descriptions. A claim or launch is not recovered health, and
+# a busy cache is not a successful invalidation. No incident/run/account IDs,
+# exception text or credentials from the underlying record enter these messages.
+RECOVERY_NOTICE_TEXT={
+    "restart_started":("info","Guardian watchdog restart started; health not yet verified."),
+    "cache_recovered":("info","Idle public research computation cache invalidated."),
+    "cache_busy":("warning","Public cache recovery skipped: computation still active."),
+    "checkpoint_claimed":("info","Expired Paper checkpoint claimed; worker health and model reconciliation not yet verified."),
+    "reconnect_started":("info","Bounded diagnostic reconnect started; receiving feed not yet verified."),
+    "notice_retry_recovered":("info","Private incident notice retry recorded success."),
+    "notice_retry_superseded":("info","Private incident notice retry superseded by changed incident or policy."),
+    "notice_retry_failed":("warning","Private incident notice retry failed; incident delivery may need review."),
+}
+_RECOVERY_PAGE_SIZE=8
+
+
+def _recovery_page(c,source,before=None):
+    # Both sources have immutable append-only receipts and existing recent
+    # indexes; fixed selectors only. Keyset order also handles equal times.
+    if source=="action":
+        statement="""SELECT event_id,action,created_at FROM gb_identity.guardian_actions
+            WHERE action IN ('restart_started','cache_recovered','cache_busy','checkpoint_claimed','reconnect_started')"""
+        time_col,id_col="created_at","event_id"
+    elif source=="notice":
+        statement="""SELECT run_id AS event_id,'notice_retry_'||outcome AS action,finished_at AS created_at
+            FROM gb_identity.guardian_notice_recovery_result WHERE outcome IN ('recovered','superseded','failed')"""
+        time_col,id_col="finished_at","run_id"
+    else:raise ValueError("invalid recovery notice source")
+    params=dict(limit=_RECOVERY_PAGE_SIZE)
+    if before is not None:
+        statement+=f" AND ({time_col},{id_col})<(:at,:id)"
+        params.update(at=before[0],id=before[1])
+    statement+=f" ORDER BY {time_col} DESC,{id_col} DESC LIMIT :limit"
+    return c.execute(text(statement),params).mappings().all()
+
+
+def deliver_recovery_notices(identity,workspace,cursors=None):
+    """Bound recovery audit notices with durable receipt deduplication.
+
+    Each cycle checks recent events and one older keyset page per source. The
+    process cursor is merely a fair scan hint: restart revisits recent and older
+    records and the unique owner/event receipt prevents duplicate inbox entries.
+    No new policy/action is executed here; delivery is system informational.
+    """
+    cursors=cursors or {}
+    next_cursors={};batch=[]
+    with identity.transaction() as c:
+        owner=c.execute(text("SELECT uid FROM gb_identity.users WHERE role='owner' AND active")).scalar_one_or_none()
+        if owner is None:return {}
+        for source in ("action","notice"):
+            recent=_recovery_page(c,source)
+            before=cursors.get(source)
+            older=_recovery_page(c,source,before) if before is not None else recent
+            batch.extend((source,row) for row in recent)
+            if before is not None:batch.extend((source,row) for row in older)
+            next_cursors[source]=(older[-1]["created_at"],older[-1]["event_id"]) if len(older)==_RECOVERY_PAGE_SIZE else None
+    seen=set()
+    for source,row in batch:
+        event_id="guardian:recovery:"+source+":"+str(row["event_id"])
+        if event_id in seen:continue
+        seen.add(event_id)
+        severity,message=RECOVERY_NOTICE_TEXT[row["action"]]
+        expected=dict(u=owner,id=event_id,severity=severity,message=message)
+        with identity.transaction() as c:
+            if c.execute(text("SELECT uid FROM gb_identity.users WHERE uid=:u AND role='owner' AND active FOR SHARE"),dict(u=owner)).scalar() is None:
+                return {}
+            with workspace.workspace(owner) as w:
+                w.execute(text("""INSERT INTO gb_private.notifications(owner_id,event_id,category,severity,execution_mode,message)
+                    VALUES(:u,:id,'system',:severity,'informational',:message) ON CONFLICT DO NOTHING"""),expected)
+                verified=w.execute(text("""SELECT event_id FROM gb_private.notifications
+                    WHERE owner_id=:u AND event_id=:id AND category='system' AND execution_mode='informational'
+                    AND severity=:severity AND message=:message AND run_id IS NULL"""),expected).scalar()
+                if verified!=event_id:
+                    # Existing immutable conflicting receipt survives. Other
+                    # records still get a chance; rotation will revisit it.
+                    LOG.warning("Guardian recovery notice receipt conflict")
+    return next_cursors
+
+
 def main(argv=None):
     from pg_provision import DEFAULT_DIR,credentials
     from credential_vault import LocalVault
@@ -401,6 +480,7 @@ def main(argv=None):
         for service in ("identity","reader","workspace"):
             pools[service]=RuntimePool(service,pw[service],port=args.pg_port,pool_size=1)
         failures=0
+        recovery_notice_cursors={}
         while not stop.is_set():
             write_heartbeat(directory,interval=args.interval,phase="sampling")
             try:
@@ -410,6 +490,7 @@ def main(argv=None):
                 deliver_notices(pools["identity"],pools["workspace"])
                 record_daily_report(pools["identity"])
                 deliver_periodic(pools["identity"],pools["workspace"])
+                recovery_notice_cursors=deliver_recovery_notices(pools["identity"],pools["workspace"],recovery_notice_cursors)
                 write_heartbeat(directory,interval=args.interval,phase="journal_ok")
                 failures=0
             except Exception:

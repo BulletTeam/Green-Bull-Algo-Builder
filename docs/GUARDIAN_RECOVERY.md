@@ -28,3 +28,11 @@ operator actions. Enabling a policy does not run an action.
   and retry backoff. If policy/database access fails, no new data is claimed as
   recovered; a prior lease may expire. Real provider license and market coverage
   remain separately required. Do not run on production without authorization.
+
+The independent Guardian observer also scans bounded pages of durable recovery
+receipts and delivers fixed redacted owner-only Notification Centre entries.
+Claim/start receipts say verification is pending, not that a worker or feed is
+healthy. Stable event IDs deduplicate replay after interruption; older receipts
+are revisited by a rotating scan. No device push or actual health is inferred.
+Canonical market gap attempts remain in their separate market-data journal;
+ordinary acquisition and Guardian one-shot outcomes are not conflated.

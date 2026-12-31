@@ -451,6 +451,47 @@ def exercise_guardian_notice_recovery(pools,directory):
                 with identity.transaction() as c:c.execute(text("DELETE FROM gb_identity."+table))
             except DBAPIError as exc:assert exc.orig.sqlstate=="42501"
             else:raise AssertionError("Recovery audit was mutable")
+        # Recovery outcomes themselves are durable private notifications, not
+        # claims that an unverified restart/reconnect/checkpoint is healthy.
+        # Seed more than one bounded page in the disposable DB and exercise
+        # crash after workspace commit, replay, older scan and other-owner RLS.
+        from contextlib import contextmanager
+        from types import SimpleNamespace
+        ids=[uuid4() for _ in range(20)]
+        with identity.transaction() as c:
+            trader=c.execute(text("SELECT uid FROM gb_identity.users WHERE username='alice' AND active")).scalar_one()
+            for i,event in enumerate(ids):
+                c.execute(text("""INSERT INTO gb_identity.guardian_actions(event_id,actor,action,playbook,created_at)
+                    VALUES(:id,:owner,'cache_busy','invalidate_cache',clock_timestamp()-interval '1 day'+make_interval(secs=>:i))"""),dict(id=event,owner=owner,i=i))
+        @contextmanager
+        def committed_then_failed(uid):
+            assert uid==owner
+            with workspace.workspace(uid) as c:yield c
+            raise RuntimeError("fixture delivery interrupted after commit")
+        try:guardian.deliver_recovery_notices(identity,SimpleNamespace(workspace=committed_then_failed))
+        except RuntimeError:pass
+        else:raise AssertionError("simulated delivery failure was swallowed")
+        def delivered(uid):
+            with workspace.workspace(uid) as c:
+                return dict(c.execute(text("""SELECT event_id,message FROM gb_private.notifications
+                    WHERE event_id LIKE 'guardian:recovery:%' AND category='system' AND execution_mode='informational' AND run_id IS NULL""")).all())
+        checkpoint=delivered(owner)
+        assert len(checkpoint)==1
+        cursor=guardian.deliver_recovery_notices(identity,workspace)
+        first=delivered(owner)
+        assert len([event for event in ids if 'guardian:recovery:action:'+str(event) in first])<len(ids)
+        for _ in range(8):cursor=guardian.deliver_recovery_notices(identity,workspace,cursor)
+        all_notices=delivered(owner)
+        assert all('guardian:recovery:action:'+str(event) in all_notices for event in ids)
+        assert all_notices['guardian:recovery:action:'+str(ids[0])]=="Public cache recovery skipped: computation still active."
+        assert any('not yet verified' in msg for msg in all_notices.values())
+        assert any('incident notice retry recorded success' in msg for msg in all_notices.values())
+        assert any('incident notice retry failed' in msg for msg in all_notices.values())
+        assert not delivered(trader)
+        # Restarts reset the scan cursor; receipt IDs and unread/read state stay.
+        guardian.deliver_recovery_notices(identity,workspace)
+        assert delivered(owner)==all_notices
+        print("GUARDIAN RECOVERY NOTICES PG PASS: redacted start/claim vs outcome, bounded older scan, replay dedup, owner RLS",flush=True)
     print("GUARDIAN NOTICE RECOVERY PG PASS: durable opt-in, owner scope, before/after version, idempotence and one audited retry",flush=True)
 
 if __name__ == "__main__":
