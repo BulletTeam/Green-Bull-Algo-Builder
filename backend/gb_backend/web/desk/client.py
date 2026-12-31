@@ -4,9 +4,35 @@ from desk_gb_ai import AI_JS
 from . import research, quick_nav, market_inspector_view, derivative_archive_view
 BACKTEST_JS=r"""
 function downloadBacktestJson(value,name){
- const url=URL.createObjectURL(new Blob([JSON.stringify(value,null,2)],{type:'application/json'}));
+ let bytes;
+ try{bytes=backtestDownloadBytes(value);}catch(e){return {error:e.message};}
+ const url=URL.createObjectURL(new Blob([bytes],{type:'application/json'}));
  const a=document.createElement('a');a.href=url;a.download=name;document.body.append(a);
  try{a.click();}finally{a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}
+ return {downloaded:true};
+}
+function backtestDownloadBytes(value){
+ const receipt=value?.result?.report,modelRaw=receipt?.settings_canonical_json,savedRaw=value?.input_snapshot_canonical_json;
+ if(typeof modelRaw!=='string'&&typeof savedRaw!=='string')return JSON.stringify(value,null,2);
+ const equal=(a,b)=>{
+  if(a===b)return true;
+  if(!a||!b||typeof a!=='object'||typeof b!=='object'||Array.isArray(a)!==Array.isArray(b))return false;
+  const keys=Object.keys(a);return keys.length===Object.keys(b).length&&keys.every(k=>Object.hasOwn(b,k)&&equal(a[k],b[k]));
+ };
+ const objectJson=(obj,override)=>'{'+Object.entries(obj).flatMap(([key,v])=>{
+   const encoded=Object.hasOwn(override,key)?override[key]:JSON.stringify(v);
+   return encoded===undefined?[]:[JSON.stringify(key)+':'+encoded];
+ }).join(',')+'}';
+ const overrides={};
+ if(typeof modelRaw==='string'){
+  if(!equal(JSON.parse(modelRaw),receipt.settings))throw Error('Recorded model input envelope differs');
+  overrides.result=objectJson(value.result,{report:objectJson(receipt,{settings:modelRaw})});
+ }
+ if(typeof savedRaw==='string'){
+  if(!equal(JSON.parse(savedRaw),value.input_snapshot))throw Error('Saved revision input envelope differs');
+  overrides.input_snapshot=savedRaw;
+ }
+ return objectJson(value,overrides);
 }
 // The shared evidence table keeps immutable recorded values. Saved report
 // tables are labelled keyboard/touch-scroll regions, not clipped cell text.
@@ -69,9 +95,11 @@ function savedBacktestPanel(s,row){
    if(r.run_id){
     output.append(node('p','Automatically saved run '+r.run_id+' · Reopen from Strategy Library without rerunning.'));
     const download=node('button','Download full saved report JSON');download.type='button';
-    download.onclick=()=>{if(!attached())return;downloadBacktestJson(r,'gb-backtest-'+r.run_id+'.json');};
-    const snapshot=node('details','');snapshot.append(node('summary','Exact saved input snapshot'),node('pre',JSON.stringify(r.input_snapshot,null,2)));
-    output.append(download,snapshot);
+    const downloadStatus=node('p','');downloadStatus.setAttribute('role','status');
+    download.onclick=()=>{if(!attached())return;const answer=downloadBacktestJson(r,'gb-backtest-'+r.run_id+'.json');if(answer?.error)downloadStatus.textContent=answer.error+' · download withheld.';};
+    const snapshot=node('details','');snapshot.append(node('summary','Exact saved input snapshot'),node('pre',typeof r.input_snapshot_canonical_json==='string'?r.input_snapshot_canonical_json:JSON.stringify(r.input_snapshot,null,2)));
+    output.append(download,snapshot,downloadStatus);
+    output.append(node('p',typeof r.input_snapshot_canonical_json==='string'&&typeof r.result.report?.settings_canonical_json==='string'?'Exact saved revision and model input JSON retained. The matching source archive and engine revision are required for independent replay.':'Legacy report: exact producer input JSON or saved revision hash evidence may be unavailable.'));
    }
    const tradeHost=node('div',''),pager=node('div',''),chartHost=node('div','');let offset=0,chartSeq=0;
    const openChart=async(index,leg)=>{

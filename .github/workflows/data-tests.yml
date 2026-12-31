@@ -78,6 +78,7 @@ jobs:
           python backend/dashboard_browser.py
           python backend/payoff_browser.py
           python backend/paper_multicase_browser.py
+          python backend/canonical_backtest_browser.py
           python backend/lab_market_workbench_browser.py
       - name: Upload visual review evidence
         if: always() && matrix.python-version == '3.11'

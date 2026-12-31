@@ -1,4 +1,7 @@
 import sys
+import copy
+import hashlib
+import json
 import time
 import unittest
 from pathlib import Path
@@ -40,6 +43,39 @@ class JobReport(unittest.TestCase):
             row["left_formula"]="close - high"
             b=gb.backtest_job_report(D,raw,{"inst":"N50","mode":"db"},{"meta":{}})
             self.assertNotEqual(a["settings_sha256"],b["settings_sha256"])
+
+    def test_exact_normal_report_inputs_independent_engine_archive_reproduction(self):
+        from test_model_condition_bar_evidence import ModelConditionBarEvidenceTests
+        f=ModelConditionBarEvidenceTests()
+        D=f.fixture();raw=f.raw({});raw["general"]["slip"]=1.0
+        with patch.object(gb,"BASE_TF",1):
+            result=gb.clean(gb.backtest(D,raw))
+            receipt=gb.backtest_job_report(D,raw,{"inst":"N50"},result)
+        canonical=receipt["settings_canonical_json"]
+        self.assertEqual(hashlib.sha256(canonical.encode()).hexdigest(),receipt["settings_sha256"])
+        self.assertEqual(json.loads(canonical),receipt["settings"])
+        self.assertIs(type(json.loads(canonical)["general"]["slip"]),float)
+        self.assertEqual(len(result["trades"]),1)
+        document=dict(receipt=receipt,stats=result["stats"],analytics=result["an"],trades=result["trades"],equity=result["equity"],
+                      complete_result=dict(result,report=receipt,saved_run={"run_id":"fixture"}))
+        exported=json.loads(json.dumps(document,allow_nan=False))
+        reproduced=gb.reproduce_backtest_export(f.fixture(),exported,instrument="N50")
+        self.assertEqual(result,reproduced)
+        # Browser JSON.stringify without exact producer bytes changed 1.0 to 1.
+        altered=copy.deepcopy(exported);altered["receipt"]["settings"]["general"]["slip"]=1
+        with self.assertRaisesRegex(ValueError,"settings digest differs"):
+            gb.reproduce_backtest_export(f.fixture(),altered,instrument="N50")
+        altered=copy.deepcopy(exported);altered["receipt"]["engine_sha256"]="0"*64
+        with self.assertRaisesRegex(ValueError,"engine revision unavailable"):
+            gb.reproduce_backtest_export(f.fixture(),altered,instrument="N50")
+        mismatched=f.fixture();mismatched.v[0]+=1
+        with self.assertRaisesRegex(ValueError,"archive differs"):
+            gb.reproduce_backtest_export(mismatched,exported,instrument="N50")
+        with self.assertRaisesRegex(ValueError,"archive differs"):
+            gb.reproduce_backtest_export(f.fixture(),exported,instrument="BN")
+        altered=copy.deepcopy(exported);altered["trades"][0]["net"]+=1
+        with self.assertRaisesRegex(ValueError,"reproduction differs"):
+            gb.reproduce_backtest_export(f.fixture(),altered,instrument="N50")
 
     def test_queued_job_rejects_standard_workspace_change(self):
         saved=gb.DATA.copy()

@@ -1,5 +1,7 @@
 """GB-09-09 real PostgreSQL workspace acceptance; no broker or live data."""
 from datetime import date
+import hashlib
+import json
 from uuid import uuid4
 from unittest.mock import patch
 from sqlalchemy import text
@@ -31,7 +33,7 @@ def exercise_completed_backtest(auth,reader,post,alice,bob,client):
         options=options)
     receipt=dict(state="stored_history",scope=data["scope"],dataset_sha256="b"*64,
                  reviewed_open_dates=[day],spot_rows=len(spot),option_rows=len(options))
-    settings=dict(general=dict(tf=1,win_from="09:20",sqoff="09:35",max_trades=1,slip=0,brokerage=0,charges_pct=0),
+    settings=dict(general=dict(tf=1,win_from="09:20",sqoff="09:35",max_trades=1,slip=0.0,brokerage=0,charges_pct=0),
         ind={},cases=[dict(on=True,trigger="time",entry_time="09:20",entry=[],exit=[],action="BUY",opt="CE",
                          sl={"mode":"none","val":0},tp={"mode":"none","val":0})])
     saved=post(alice,"/api/workspace/strategies/save",dict(name="Persist completed run fixture",instrument="N50",settings=settings))
@@ -50,7 +52,14 @@ def exercise_completed_backtest(auth,reader,post,alice,bob,client):
         a=first["result"]["stats"]["all"]
         assert a["net"]==130,a
         assert first["input_snapshot"]==settings
+        saved_raw=first["input_snapshot_canonical_json"]
+        assert hashlib.sha256(saved_raw.encode()).hexdigest()==saved["snapshot_hash"]
+        assert type(json.loads(saved_raw)["general"]["slip"]) is float
         assert first["result"]["report"]["coverage_certified"] is False
+        exact=first["result"]["report"]
+        raw=exact["settings_canonical_json"]
+        assert hashlib.sha256(raw.encode("utf-8")).hexdigest()==exact["settings_sha256"]
+        assert json.loads(raw)==exact["settings"] and type(json.loads(raw)["general"]["slip"]) is float
         assert first["execution_eligible"] is False and first["live_orders_enabled"] is False
         charts=post(alice,base+"report/chart",dict(run_id=request["run_id"],trade_index=0,leg_index=0))
         assert charts["spot"] and charts["prem"] and charts["marks"]["prem"]
@@ -64,12 +73,26 @@ def exercise_completed_backtest(auth,reader,post,alice,bob,client):
         assert reopened.post("/api/auth/login",json={"username":"alice","password":"ci-fixture-password-123"}).status_code==200
         restored=post(reopened,base+"report",{"run_id":first["run_id"]})
         assert restored==first, (restored.keys(),first.keys())
+        restored_receipt=restored["result"]["report"]
+        assert restored_receipt["settings_canonical_json"]==raw
+        assert hashlib.sha256(restored_receipt["settings_canonical_json"].encode()).hexdigest()==restored_receipt["settings_sha256"]
         assert post(reopened,base+"report/chart",dict(run_id=first["run_id"],trade_index=0,leg_index=0))==charts
         assert post(reopened,base+"saved",request)==first
         post(reopened,base+"saved",dict(request,days=2),400)
         post(bob,base+"report",{"run_id":first["run_id"]},404)
         post(bob,base+"report/chart",dict(run_id=first["run_id"],trade_index=0,leg_index=0),404)
         assert post(bob,base+"reports",scope)["items"]==[]
+    # Independently rebuild the synthetic supplied archive, not from the retained
+    # result/chart, and verify the exact receipt after actual PostgreSQL reopen.
+    rr=restored["result"]
+    assert restored["input_snapshot_canonical_json"]==saved_raw
+    independent=h.builder_input(data,engine)
+    rerun=engine.reproduce_backtest_export(independent,restored,instrument="N50")
+    assert rerun["stats"]["all"]["net"]==130 and rerun["trades"]==rr["trades"]
+    with patch.object(engine,"BASE_TF",independent.base):
+        replay_charts=engine.completed_backtest_charts(independent,json.loads(raw),rerun)
+    assert replay_charts["0:0"]==charts
+    print("CANONICAL BACKTEST PG PASS: exact producer settings bytes survived persisted report, fresh owner session, and independent supplied-archive model replay",flush=True)
     # The real owner RLS, role grants and no-update contract, independently of HTTP.
     from uuid import UUID
     owner=UUID(alice.get("/api/auth/me").json()["uid"])
