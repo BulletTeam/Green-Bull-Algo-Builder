@@ -130,6 +130,8 @@ class ResearchArtifactsTests(TestCase):
         records={r["report_id"]:r for r in (self.receipt,changed)}
         reads=Mock(side_effect=lambda token,body:records[body["report_id"]])
         service=MagicMock(read_research=reads)
+        # Exercise the actual extracted pin resolver; a MagicMock method would skip exact reads.
+        service._lab_pinned_sheet_inputs=MarketMixin._lab_pinned_sheet_inputs.__get__(service,MarketMixin)
         request=dict(kind="portfolio",members=self.members,cells=first["cells"],report_ids=[first["report_id"]])
         pinned=MarketMixin.lab_sheet_snapshot(service,"fixture-session",request)
         reads.assert_called_once_with("fixture-session",{"report_id":first["report_id"]})

@@ -280,6 +280,9 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
             post_ops['/api/workspace/labs/options/depth']=('lab_option_depth',{'account_id','underlying','expiry','option_type','strike','exchange_token','side','quantity'})
         post_ops['/api/workspace/labs/sheet']=('lab_sheet',{'kind','members','cells'})
         post_ops['/api/workspace/labs/sheet/snapshot']=('lab_sheet_snapshot',{'kind','members','cells','report_ids'})
+        if hasattr(auth,'lab_sheet_graph'):
+            post_ops['/api/workspace/labs/sheet/graph']=('lab_sheet_graph',{'lab'})
+            post_ops['/api/workspace/labs/sheet/graph/xlsx']=('lab_sheet_graph_export',{'lab','expected_sha256'})
         post_ops['/api/workspace/labs/sheet/import']=('lab_sheet_import',{'csv'})
         if hasattr(auth,'lab_sheet_xlsx_import'):
             post_ops['/api/workspace/labs/sheet/xlsx/import']=('lab_sheet_xlsx_import',{'workbook'})
@@ -665,6 +668,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
                 body_limit=132000
             if path=='/api/workspace/notifications/delivery/receipt' and path in post_ops:body_limit=18432
             if path in ('/api/workspace/labs/sheet','/api/workspace/labs/sheet/snapshot','/api/workspace/labs/sheet/xlsx/export') and path in post_ops:body_limit=16384
+            if path in ('/api/workspace/labs/sheet/graph','/api/workspace/labs/sheet/graph/xlsx') and path in post_ops:body_limit=96000
             if path=='/api/workspace/labs/sheet/xlsx/import' and operational and hasattr(auth,'lab_sheet_xlsx_import'):body_limit=44000
             if path=='/api/workspace/labs/attachments/create' and operational and hasattr(auth,'create_lab_attachment'):
                 from gb_backend.database.lab_attachments import MAX_ENCODED

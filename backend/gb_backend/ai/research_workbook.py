@@ -38,7 +38,10 @@ def worksheet(rows):
             cell=ET.SubElement(r,"c",{"r":chr(65+j)+str(i),"t":"inlineStr"})
             inline=ET.SubElement(cell,"is")
             s=ET.SubElement(inline,"t",{"xml:space":"preserve"})
-            s.text=str(value)
+            value=str(value)
+            if any(not (c in "\t\r\n" or 0x20<=ord(c)<=0xD7FF or 0xE000<=ord(c)<=0xFFFD or 0x10000<=ord(c)<=0x10FFFF) for c in value):
+                raise ValueError("unsupported workbook XML character")
+            s.text=value
     return bytes_xml(root)
 
 def export_workbook(cells,calculated):
@@ -60,7 +63,44 @@ def export_workbook(cells,calculated):
             provenance.append(["Sheet setting",key,json.dumps(value,sort_keys=True,separators=(",",":")),None,None,None,None,None])
     # Keep large lineage explicit in the separately downloadable JSON receipt.
     if len(provenance)>2000:raise ValueError("workbook lineage exceeds export bound")
-    names=["Results","Inputs (literal)","Provenance"]
+    return _write_workbook(["Results","Inputs (literal)","Provenance"],[result,inputs,provenance])
+
+
+def export_graph_workbook(packet):
+    """Inert multi-sheet results/inputs plus exact graph provenance manifest."""
+    from .research_evidence import canonical
+    if (not isinstance(packet,dict) or packet.get("method")!="bounded_same_lab_sheet_graph_v1"
+        or packet.get("live") is not False or packet.get("execution_eligible") is not False
+        or canonical({k:v for k,v in packet.items() if k!="evidence_sha256"})[1]!=packet.get("evidence_sha256")):
+        raise ValueError("invalid linked workbook receipt")
+    names=[];rows=[];meta=[["Graph evidence SHA256",packet["evidence_sha256"]],["Lab ID",packet["lab_id"]],
+        ["Source scope","Pinned owner reports only"],["Worksheet","Sheet ID","Name","Input SHA256"]]
+    links=[["Sheet ID","Cell","Referenced sheet ID","Referenced cell","Referenced input SHA256"]]
+    lineage=[["Sheet ID","Cell","Instrument","Field","Day","Acquired","Report ID","Evidence SHA256"]]
+    sheets=packet["sheets"]
+    if not 1<=len(sheets)<=8:raise ValueError("invalid linked workbook sheet bound")
+    for i,entry in enumerate(sheets,1):
+        sheet=entry["sheet"];result=entry["result"];sid=sheet["sheet_id"]
+        if canonical(sheet)[1]!=entry["input_sha256"]:raise ValueError("linked sheet digest mismatch")
+        title=f"S{i:02d}";names.extend([title+" Results",title+" Inputs"])
+        values=result["cells"];cells=validate_cells(sheet["cells"])
+        rows.append([[values.get(f"{c}{r}",{}).get("value") if not values.get(f"{c}{r}",{}).get("error")
+                      else "#"+values[f"{c}{r}"]["error"] for c in "ABCDEF"] for r in range(1,13)])
+        rows.append([[cells.get(f"{c}{r}") for c in "ABCDEF"] for r in range(1,13)])
+        meta.append([title,sid,sheet["name"],entry["input_sha256"]])
+        for pin in sheet["source_pins"]:meta.append(["Pinned report",sid,pin["report_id"],pin["evidence_sha256"]])
+        meta.append(["Sheet settings",sid,canonical(sheet["settings"])[0]])
+        for cell,refs in sorted(entry["references"].items()):
+            for ref in refs:links.append([sid,cell,ref["sheet_id"],ref["cell"],ref["input_sha256"]])
+        for cell,refs in sorted(result["lineage"].items()):
+            for ref in refs:lineage.append([sid,cell,ref["exchange"]+":"+ref["symbol"],ref["field"],ref["day"],
+                ref["fetched_at"],ref.get("report_id"),ref.get("evidence_sha256")])
+    if sum(map(len,(meta,links,lineage)))>2000:raise ValueError("linked workbook lineage exceeds export bound; use exact JSON")
+    names.extend(["Graph manifest","Linked cells","Source lineage"]);rows.extend([meta,links,lineage])
+    return _write_workbook(names,rows)
+
+
+def _write_workbook(names,all_rows):
     types=xml("Types",{"xmlns":CT})
     for ext,mime in [("rels","application/vnd.openxmlformats-package.relationships+xml"),("xml","application/xml")]:
         ET.SubElement(types,"Default",Extension=ext,ContentType=mime)
@@ -70,7 +110,7 @@ def export_workbook(cells,calculated):
     ET.SubElement(rootrels,"Relationship",Id="rId1",Type=REL+"/officeDocument",Target="xl/workbook.xml")
     rels=xml("Relationships",{"xmlns":PKG})
     files={}
-    for i,(name,rows) in enumerate(zip(names,[result,inputs,provenance]),1):
+    for i,(name,rows) in enumerate(zip(names,all_rows),1):
         ET.SubElement(sheets,"sheet",{"name":name,"sheetId":str(i),"r:id":"rId"+str(i)})
         ET.SubElement(rels,"Relationship",Id="rId"+str(i),Type=REL+"/worksheet",Target="worksheets/sheet"+str(i)+".xml")
         ET.SubElement(types,"Override",PartName="/xl/worksheets/sheet"+str(i)+".xml",ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml")
@@ -80,7 +120,10 @@ def export_workbook(cells,calculated):
     if sum(map(len,files.values()))>MAX_XML:raise ValueError("workbook XML exceeds export bound")
     stream=io.BytesIO()
     with zipfile.ZipFile(stream,"w",compression=zipfile.ZIP_DEFLATED) as z:
-        for name,data in files.items():z.writestr(name,data)
+        for name,data in files.items():
+            member=zipfile.ZipInfo(name,(1980,1,1,0,0,0))
+            member.compress_type=zipfile.ZIP_DEFLATED
+            z.writestr(member,data)
     if stream.tell()>MAX_ARCHIVE:raise ValueError("workbook archive exceeds export bound")
     return base64.b64encode(stream.getvalue()).decode("ascii")
 

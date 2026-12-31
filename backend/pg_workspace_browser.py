@@ -3793,6 +3793,11 @@ def exercise_browser(pools,directory,root):
             _signed_in_strategy_builder(browser,origin)
             from pg_completed_backtest_browser import exercise_completed_backtest_browser
             exercise_completed_backtest_browser(browser,origin)
+            # Independent disposable login quota after earlier browser cases.
+            from sqlalchemy import text
+            with pools["identity"].transaction() as c:c.execute(text("DELETE FROM gb_identity.attempts"))
+            from pg_sheet_graph_browser import exercise_sheet_graph_browser
+            exercise_sheet_graph_browser(browser,origin)
             browser.close()
         print("PRIVATE DESK HTTPS BROWSER PASS: sign-in/out, manual holding create/edit, watchlist, write-only token, account isolation, admin panel",flush=True)
     finally:

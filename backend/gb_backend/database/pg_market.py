@@ -1312,22 +1312,58 @@ class MarketMixin:
             ]
         return evaluate_sheet(cells,results,body.get("sheet_settings"))
 
-    def lab_sheet_snapshot(self,token,body):
-        from gb_backend.ai.research_artifacts import report_ids,pinned_results
-        from gb_backend.ai.lab_layout import selection
-        from gb_backend.ai.research_sheet import evaluate_sheet,validate_cells
-        members,_=selection(body["kind"],body["members"],None)
-        cells=validate_cells(body["cells"]);ids=report_ids(body["report_ids"])
-        if not ids:raise ValueError("select saved evidence")
+    def _lab_pinned_sheet_inputs(self,token,members,cells,ids):
+        from gb_backend.ai.research_artifacts import pinned_results
         from gb_backend.ai.scan_result_snapshot import KIND,mapping,unchanged_literal_lineage
         receipts=[self.read_research(token,{"report_id":i}) for i in ids]
         scan=[r for r in receipts if r["report"].get("snapshot_kind")==KIND]
         daily=[r for r in receipts if r["report"].get("snapshot_kind")!=KIND]
         if len(scan)>1:raise ValueError("one selected scan mapping per sheet")
         literals=unchanged_literal_lineage(mapping(scan[0],members),cells) if scan else None
-        result=evaluate_sheet(cells,pinned_results(members,daily),body.get("sheet_settings"),literal_lineage=literals)
+        return dict(results=pinned_results(members,daily),literal_lineage=literals,
+                    pins=[dict(report_id=r["report_id"],evidence_sha256=r["evidence_sha256"]) for r in receipts])
+
+    def lab_sheet_snapshot(self,token,body):
+        from gb_backend.ai.research_artifacts import report_ids
+        from gb_backend.ai.lab_layout import selection
+        from gb_backend.ai.research_sheet import evaluate_sheet,validate_cells
+        members,_=selection(body["kind"],body["members"],None)
+        cells=validate_cells(body["cells"]);ids=report_ids(body["report_ids"])
+        if not ids:raise ValueError("select saved evidence")
+        inputs=self._lab_pinned_sheet_inputs(token,members,cells,ids)
+        result=evaluate_sheet(cells,inputs["results"],body.get("sheet_settings"),literal_lineage=inputs["literal_lineage"])
         with self.identity.transaction() as c:self.principal(c,token)
         return dict(result,snapshot_mode=True,report_ids=ids)
+
+    def lab_sheet_graph(self,token,body):
+        from gb_backend.ai.research_sheet_graph import graph_scope,evaluate_graph
+        lab,sheets=graph_scope(body["lab"])
+        with self.workspace(token) as (c,owner):pass
+        from gb_backend.ai.lab_layout import strategy_references
+        if len({i for sheet in sheets for i in sheet["report_ids"]})>16:
+            raise ValueError("linked workbook saved report bound exceeded")
+        for strategy in strategy_references(dict(labs=[lab])):
+            self.review_strategy_revision(token,strategy)
+        # Each source is re-read from this authorized owner's immutable
+        # saved evidence. No current-data substitution or cross-Lab fetch.
+        sources={}
+        for sheet in sheets:
+            ids=sheet["report_ids"]
+            sources[sheet["sheet_id"]]=self._lab_pinned_sheet_inputs(token,sheet["members"],sheet["cells"],ids) if ids else dict(results=[],literal_lineage=None,pins=[])
+        packet=evaluate_graph(lab["id"],sheets,sources)
+        with self.workspace(token) as (c,after):
+            if after!=owner:raise Denied("stale_or_missing")
+        return packet
+
+    def lab_sheet_graph_export(self,token,body):
+        from gb_backend.ai.research_workbook import export_graph_workbook
+        if not isinstance(body["expected_sha256"],str) or not re.fullmatch("[a-f0-9]{64}",body["expected_sha256"]):
+            raise ValueError("invalid linked workbook receipt digest")
+        packet=self.lab_sheet_graph(token,{"lab":body["lab"]})
+        if packet["evidence_sha256"]!=body["expected_sha256"]:raise ValueError("linked workbook changed; calculate again")
+        workbook=export_graph_workbook(packet)
+        with self.workspace(token) as (c,owner):pass
+        return dict(workbook=workbook,evidence_sha256=packet["evidence_sha256"],live=False,execution_eligible=False)
 
     def lab_dataset_correlation(self,token,body):
         from gb_backend.ai.dataset_correlation import compare
