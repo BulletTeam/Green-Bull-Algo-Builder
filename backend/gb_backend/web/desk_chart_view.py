@@ -20,6 +20,40 @@ const DESK_CHART_PALETTES=Object.freeze({
   gpuBackground:Object.freeze([248/255,250/255,252/255,1])}),
 });
 const deskChartPalette=()=>DESK_CHART_PALETTES[(typeof document!=='undefined'&&document.documentElement?.dataset?.quantChartTheme==='light')?'light':'dark'];
+// Drawings retain canonical price/UTC millisecond anchors; rendered bars never
+// rewrite them into a different timeframe or manufacture missing observations.
+const DESK_DRAWING_ANCHORS=Object.freeze({horizontal:1,vertical:1,trendline:2,range:2,rectangle:2,fibonacci:2,channel:3});
+const DESK_FIB_RATIOS=[0,.236,.382,.5,.618,.786,1];
+const deskDrawingAnchorValid=a=>!!a&&Object.keys(a).sort().join(',')==='price,time_ms'&&
+ Number.isSafeInteger(a.time_ms)&&a.time_ms>=946684800000&&a.time_ms<=4102444800000&&
+ typeof a.price==='number'&&Number.isFinite(a.price)&&a.price>0&&a.price<1e12;
+function deskDrawingValid(d){
+ if(!d||Object.keys(d).sort().join(',')!=='anchors,kind'||!Object.hasOwn(DESK_DRAWING_ANCHORS,d.kind)||
+    !Array.isArray(d.anchors)||d.anchors.length!==DESK_DRAWING_ANCHORS[d.kind]||!d.anchors.every(deskDrawingAnchorValid))return false;
+ const [a,b,c]=d.anchors;
+ if(!b)return true;
+ if(a.time_ms===b.time_ms||(['fibonacci','rectangle'].includes(d.kind)&&a.price===b.price))return false;
+ if(c){const offset=c.price-(a.price+(b.price-a.price)/(b.time_ms-a.time_ms)*(c.time_ms-a.time_ms));if(!Number.isFinite(offset)||offset===0)return false;}
+ return true;
+}
+function deskDrawingMath(d,bars){
+ if(!deskDrawingValid(d)||!Array.isArray(bars))return null;
+ const [a,b,c]=d.anchors;
+ const observed=bars.filter(v=>Number.isFinite(v?.t)&&Number.isFinite(v?.l)&&Number.isFinite(v?.h)&&v.l<=v.h);
+ const touches=(rows,level)=>rows.filter(v=>v.l<=level&&v.h>=level).length;
+ if(d.kind==='horizontal')return {kind:d.kind,price:a.price,touches:touches(observed,a.price),observed:observed.length};
+ if(d.kind==='vertical')return {kind:d.kind,time_ms:a.time_ms};
+ const first=Math.min(a.time_ms,b.time_ms),last=Math.max(a.time_ms,b.time_ms),rows=observed.filter(v=>v.t>=first&&v.t<=last);
+ const days=(b.time_ms-a.time_ms)/86400000,delta=b.price-a.price,slope=delta/(b.time_ms-a.time_ms);
+ const low=Math.min(a.price,b.price),high=Math.max(a.price,b.price),p=t=>a.price+(t-a.time_ms)*slope;
+ const base={kind:d.kind,first,last,days,delta,delta_pct:100*delta/a.price,slope_per_day:delta/days,ratio:b.price/a.price,observed:rows.length};
+ if(d.kind==='trendline')return {...base,touches:rows.filter(v=>v.l<=p(v.t)&&v.h>=p(v.t)).length};
+ if(['range','rectangle'].includes(d.kind))return {...base,low,high,overlap:rows.filter(v=>v.h>=low&&v.l<=high).length,inside:rows.filter(v=>v.l>=low&&v.h<=high).length};
+ if(d.kind==='fibonacci')return {...base,levels:DESK_FIB_RATIOS.map(r=>{const value=b.price+(a.price-b.price)*r;return {ratio:r,price:value,touches:touches(rows,value)};})};
+ const offset=c.price-p(c.time_ms),lo=t=>p(t)+Math.min(0,offset),hi=t=>p(t)+Math.max(0,offset);
+ return {...base,offset,width:Math.abs(offset),inside:rows.filter(v=>v.l>=lo(v.t)&&v.h<=hi(v.t)).length,
+  touches:rows.filter(v=>v.l<=p(v.t)&&v.h>=p(v.t)||v.l<=p(v.t)+offset&&v.h>=p(v.t)+offset).length};
+}
 const deskAdjacent=(prior,bar,step)=>prior&&
  (prior.periodEnd!=null?prior.periodEnd===bar.t:bar.t-prior.t===step)&&
  (!prior.sessionKey||!bar.sessionKey||prior.sessionKey===bar.sessionKey);
@@ -402,10 +436,14 @@ class DeskCandleChart {
   this.plot.addEventListener('pointerdown',e=>{
    if(this.drawMode&&this.projectAnchor){
     const rect=this.plot.getBoundingClientRect(),a=this.projectAnchor(e.clientX-rect.left,e.clientY-rect.top);
-    if(!a||this.drawings.length>=32)return;
-    if(this.drawMode==='horizontal'){this.rememberDrawing();this.drawings.push({kind:'horizontal',anchors:[a]});this.drawMode=null;}
-    else if(!this.anchor)this.anchor=a;
-    else if(a.time_ms!==this.anchor.time_ms){this.rememberDrawing();this.drawings.push({kind:'trendline',anchors:[this.anchor,a]});this.anchor=null;this.drawMode=null;}
+    if(!deskDrawingAnchorValid(a)||this.drawings.length>=32){this.onDrawingStatus?.("Invalid price/time anchor or 32-drawing limit.");return;}
+    const kind=this.drawMode,needed=DESK_DRAWING_ANCHORS[kind],pending=Array.isArray(this.anchor)?this.anchor:[];
+    if(pending.length===1&&a.time_ms===pending[0].time_ms){this.onDrawingStatus?.("Choose a distinct chart timestamp.");return;}
+    const anchors=[...pending,a];
+    if(anchors.length<needed){this.anchor=anchors;this.onDrawingStatus?.("Anchor "+anchors.length+" of "+needed+" selected.");this.render();return;}
+    const drawing={kind,anchors};
+    if(!deskDrawingValid(drawing)){this.onDrawingStatus?.("Choose a non-degenerate drawing anchor or parallel boundary.");return;}
+    this.rememberDrawing();this.drawings.push(drawing);this.anchor=null;this.drawMode=null;this.onDrawingStatus?.("Drawing anchored locally; save to persist.");
     this.render();return;
    }
    this.stopLiveMotion();this.drag={x:e.clientX,offset:this.offset};this.plot.setPointerCapture(e.pointerId);});
@@ -989,7 +1027,7 @@ class DeskCandleChart {
   if(was&&restore){this.refreshResearch();this.refreshIndicators();}
   this.updateControls();
  }
- beginDrawing(kind){if(!this.stored||!['horizontal','trendline'].includes(kind))return;this.drawMode=kind;this.anchor=null;}
+ beginDrawing(kind){if(!this.stored||!Object.hasOwn(DESK_DRAWING_ANCHORS,kind))return;this.drawMode=kind;this.anchor=null;}
  toggleGPU(){this.stopLiveMotion();this.gpuWanted=!this.gpuWanted;this.render();}
  gpuCandles(bars,x,y,w,h,slot){
   if(!this.gpuWanted)return false;
@@ -1139,11 +1177,14 @@ class DeskCandleChart {
  }
  drawingMeasurements(){
   const rows=[];if(this.stored&&this.bars.length)for(const d of this.drawings){
-   const a=d.anchors[0],b=d.anchors[1];if(!a||!Number.isFinite(a.price)||a.price<=0)continue;
-   if(d.kind==='horizontal'){rows.push('Horizontal price: '+a.price.toFixed(4));continue;}
-   if(d.kind!=='trendline'||!b||!Number.isFinite(b.price)||a.time_ms===b.time_ms)continue;
-   const days=(b.time_ms-a.time_ms)/86400000,delta=b.price-a.price;
-   rows.push('Trendline · Δ price '+delta.toFixed(4)+' · Δ % '+(100*delta/a.price).toFixed(4)+' · elapsed days '+days.toFixed(4)+' · slope price/day '+(delta/days).toFixed(4)+' · ratio '+(b.price/a.price).toFixed(6));
+   const m=deskDrawingMath(d,this.bars);if(!m)continue;
+   const f=v=>v.toFixed(4),scope=' · observed candle ranges only';
+   if(m.kind==='horizontal')rows.push('Horizontal price: '+f(m.price)+' · touches '+m.touches+'/'+m.observed+scope);
+   else if(m.kind==='vertical')rows.push('Vertical timestamp: '+new Date(m.time_ms).toISOString());
+   else if(m.kind==='trendline')rows.push('Trendline · Δ price '+f(m.delta)+' · Δ % '+f(m.delta_pct)+' · elapsed days '+f(m.days)+' · slope price/day '+f(m.slope_per_day)+' · ratio '+m.ratio.toFixed(6)+' · touches '+m.touches+'/'+m.observed+scope);
+   else if(['range','rectangle'].includes(m.kind))rows.push((m.kind==='range'?'Price/date range':'Rectangle zone')+' · Δ price '+f(m.delta)+' · Δ % '+f(m.delta_pct)+' · elapsed days '+f(m.days)+' · low/high '+f(m.low)+' / '+f(m.high)+' · overlap '+m.overlap+'/'+m.observed+' · full candle inside '+m.inside+scope);
+   else if(m.kind==='fibonacci')rows.push('Fibonacci retracement · anchor B toward A · '+m.levels.map(x=>(100*x.ratio).toFixed(1)+'%: '+f(x.price)+' (touches '+x.touches+'/'+m.observed+')').join(' · ')+scope);
+   else rows.push('Parallel channel · width '+f(m.width)+' price units · signed offset '+f(m.offset)+' · slope price/day '+f(m.slope_per_day)+' · full candle inside '+m.inside+'/'+m.observed+' · boundary touches '+m.touches+scope);
   }
   const text=rows.join(' | ');if(this.measurements.textContent!==text)this.measurements.textContent=text;this.measurements.hidden=!rows.length;
  }
@@ -1209,7 +1250,7 @@ class DeskCandleChart {
    s.lines.filter(line=>line.meta.kind!=='event').flatMap(line=>line.points.map(p=>p.v)));
   const low=Math.min(...limits.map(b=>b.l),...studyPrices),high=Math.max(...limits.map(b=>b.h),...studyPrices),pad=Math.max((high-low)*.09,high*.0001,.000001),lo=low-pad,hi=high+pad;
   const x=t=>left+((month?deskMonthOrdinal(t)-startSlot:(t-start)/this.step)+.5)*slot,y=p=>top+(hi-p)/(hi-lo)*(bottom-top);
-  const line=(x1,y1,x2,y2,color,dash,key=null)=>add('line',{x1,y1,x2,y2,stroke:color,'stroke-dasharray':dash||'none'},undefined,key);
+  const line=(x1,y1,x2,y2,color,dash,key=null,extra={})=>add('line',{x1,y1,x2,y2,stroke:color,'stroke-dasharray':dash||'none',...extra},undefined,key);
   const label=(x,y,s,color=palette.text)=>add('text',{x,y,fill:color,'font-size':10,'font-family':'system-ui,sans-serif'},s);
   for(let i=0;i<=5;i++){const p=hi-i*(hi-lo)/5,yy=y(p);line(left,yy,right,yy,palette.grid);label(right+5,yy+3,price(p));}
   const ticks=w<480?2:4;for(let i=0;i<ticks;i++){const t=tAt(Math.round(i*(this.count-1)/ticks)),xx=x(t);line(xx,top,xx,bottom,palette.grid);label(Math.max(left,xx-16),bottom+15,time(t));}
@@ -1275,15 +1316,33 @@ class DeskCandleChart {
     const pts=this.sma.filter(b=>b.t>=start&&b.t<=end&&b[key]!=null&&Number.isFinite(Number(b[key]))&&Number(b[key])>=lo&&Number(b[key])<=hi);
     if(pts.length>1)add('polyline',{points:pts.map(b=>x(b.t)+','+y(Number(b[key]))).join(' '),fill:'none',stroke:color,'stroke-width':1.5,'data-indicator':key});
    }
+   const segment=(a,b,offset,key,kind)=>{
+    const slope=(b.price-a.price)/(b.time_ms-a.time_ms),loT=Math.max(start,Math.min(a.time_ms,b.time_ms)),hiT=Math.min(end,Math.max(a.time_ms,b.time_ms));
+    if(hiT<loT)return;
+    const p=t=>a.price+offset+(t-a.time_ms)*slope;
+    let ta=loT,tb=hiT;
+    if(slope!==0){const v1=a.time_ms+(lo-a.price-offset)/slope,v2=a.time_ms+(hi-a.price-offset)/slope;ta=Math.max(ta,Math.min(v1,v2));tb=Math.min(tb,Math.max(v1,v2));}
+    if(tb>=ta&&p(ta)>=lo-1e-7&&p(ta)<=hi+1e-7&&p(tb)>=lo-1e-7&&p(tb)<=hi+1e-7)line(x(ta),y(p(ta)),x(tb),y(p(tb)),palette.drawing,null,key,{"data-drawing-kind":kind});
+   };
    for(const [i,d] of this.drawings.entries()){
-    const a=d.anchors[0],b=d.anchors[1];
-    if(d.kind==='horizontal'&&a.price>=lo&&a.price<=hi)line(left,y(a.price),right,y(a.price),palette.drawing,'5 3','drawing-'+i);
-    if(d.kind==='trendline'&&b){
-     const slope=(b.price-a.price)/(b.time_ms-a.time_ms),loT=Math.max(start,Math.min(a.time_ms,b.time_ms)),hiT=Math.min(end,Math.max(a.time_ms,b.time_ms));
-     if(hiT>=loT){const p=t=>a.price+(t-a.time_ms)*slope;
-      let ta=loT,tb=hiT;
-      if(slope!==0){const v1=a.time_ms+(lo-a.price)/slope,v2=a.time_ms+(hi-a.price)/slope;ta=Math.max(ta,Math.min(v1,v2));tb=Math.min(tb,Math.max(v1,v2));}
-      if(tb>=ta&&p(ta)>=lo-1e-7&&p(ta)<=hi+1e-7&&p(tb)>=lo-1e-7&&p(tb)<=hi+1e-7)line(x(ta),y(p(ta)),x(tb),y(p(tb)),palette.drawing,null,'drawing-'+i);
+    if(!deskDrawingValid(d))continue;
+    const [a,b,c]=d.anchors,key='drawing-'+i;
+    if(d.kind==='horizontal'&&a.price>=lo&&a.price<=hi)line(left,y(a.price),right,y(a.price),palette.drawing,'5 3',key,{'data-drawing-kind':d.kind});
+    if(d.kind==='vertical'&&a.time_ms>=start&&a.time_ms<=end)line(x(a.time_ms),top,x(a.time_ms),bottom,palette.drawing,'5 3',key,{'data-drawing-kind':d.kind});
+    if(d.kind==='trendline')segment(a,b,0,key,d.kind);
+    if(d.kind==='channel'){
+     const offset=c.price-(a.price+(b.price-a.price)/(b.time_ms-a.time_ms)*(c.time_ms-a.time_ms));
+     segment(a,b,0,key+'-base',d.kind);segment(a,b,offset,key+'-parallel',d.kind);
+    }
+    if(['range','rectangle','fibonacci'].includes(d.kind)){
+     const ta=Math.max(start,Math.min(a.time_ms,b.time_ms)),tb=Math.min(end,Math.max(a.time_ms,b.time_ms));
+     if(tb<ta)continue;
+     if(d.kind==='fibonacci')for(const ratio of DESK_FIB_RATIOS){
+      const level=b.price+(a.price-b.price)*ratio;
+      if(level>=lo&&level<=hi){line(x(ta),y(level),x(tb),y(level),palette.drawing,'3 2',key+'-fib-'+ratio,{'data-drawing-kind':d.kind,'data-fib-ratio':ratio});label(x(ta)+2,y(level)-2,(100*ratio).toFixed(1)+'% '+level.toFixed(4),palette.drawing);}
+     }else{
+      const p1=Math.max(lo,Math.min(a.price,b.price)),p2=Math.min(hi,Math.max(a.price,b.price));
+      if(p2>=p1)add('rect',{x:x(ta),y:y(p2),width:Math.max(1,x(tb)-x(ta)),height:Math.max(1,y(p1)-y(p2)),fill:palette.drawing,'fill-opacity':.08,stroke:palette.drawing,'stroke-dasharray':d.kind==='range'?'4 2':'none','data-drawing-kind':d.kind},undefined,key);
      }
     }
    }

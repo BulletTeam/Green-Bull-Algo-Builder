@@ -19,6 +19,7 @@ from .advanced_chart_research import HTML as ADVANCED_RESEARCH_HTML, JS as ADVAN
 from . import historical_stress_view
 from .quant_terminal_theme import CSS as QUANT_TERMINAL_CSS
 from .quant_route_state import JS as QUANT_ROUTE_STATE_JS
+from .quant_math_drawings import HTML as QUANT_DRAWINGS_HTML, JS as QUANT_DRAWINGS_JS
 from .quant_blind_audit import HTML as BLIND_AUDIT_HTML, JS as BLIND_AUDIT_JS
 from .prepared_latency_view import JS as PREPARED_LATENCY_JS
 from .client import NOTICE_LINE_JS, PORTFOLIO_JS, STRATEGY_LIBRARY_JS
@@ -1736,7 +1737,7 @@ const quantSession=(()=>{
   'research/shares/create','research/shares/read','research/shares/revoke',
   'charts/stress-bundle','research/chart/calendar-studies','labs/catalog','labs/data','labs/engines','labs/evidence',
   'labs/replay/acquired/prepare','labs/replay/acquired/reopen','labs/citations/strategy',
-  'charts/stress-replay',
+  'charts/stress-replay','charts/drawings/read','charts/drawings/save',
   'labs/projects/read','labs/projects/save','labs/projects/history','labs/projects/revision','labs/projects/package',
   'labs/projects/chart-preferences','labs/save','labs/options/catalog','labs/options/model','labs/options/risk',
   'labs/options/history/expiries','labs/options/history/contracts','labs/options/history/read','labs/options/history/snapshot','labs/options/history/term',
@@ -2632,7 +2633,7 @@ const quantAlerts=(()=>{
  return {show(page){if(page==='alerts'){if(!active){active=true;load(false);}}else reset();}};
 })();
 """ + PAPER_REVIEW_JS + SAFETY_SETTINGS_JS + ACCOUNT_JS + r"""
-"""+QUANT_ROUTE_STATE_JS+r"""
+"""+QUANT_ROUTE_STATE_JS+QUANT_DRAWINGS_JS+r"""
 let gbQuantPage='home',quantSelectedInstrument=null,quantIndexSnapshot=null,quantInstrumentReport=null,quantInstrumentChart=null,quantInstrumentRev=0,quantChartRequest=0;
 const quantHistoricalStress=historicalStressForm('quantHistoricalStress',quantSession.request,()=>gbQuantPage==='mchart'?quantSession.account():null);
 function quantCopilotContext(){
@@ -2781,7 +2782,7 @@ const quantPopup=(()=>{
 })();
 
 function clearQuantChart(){
- ++quantChartRequest;quantPopup.viewport(null);quantInstrumentChart?.dispose();quantInstrumentChart=null;$('#quantChartPlot').replaceChildren();if(typeof quantResearch!=='undefined'){quantResearch.clearChartResearch();if(gbQuantPage==='mchart')quantResearch.bindChartResearch();}
+ quantMathDrawings.clear();++quantChartRequest;quantPopup.viewport(null);quantInstrumentChart?.dispose();quantInstrumentChart=null;$('#quantChartPlot').replaceChildren();if(typeof quantResearch!=='undefined'){quantResearch.clearChartResearch();if(gbQuantPage==='mchart')quantResearch.bindChartResearch();}
  $('#quantChartStrategyItems')?.replaceChildren();
  const status=$('#quantChartStrategyStatus');if(status)status.textContent='Choose an index to see matching saved revisions.';
 }
@@ -3256,6 +3257,8 @@ function openQuantChart(){
   status.textContent='The chart could not verify these stored observations.';return;
  }
  bindQuantChartStyle(quantInstrumentChart,'equity-daily');
+ const chart=quantInstrumentChart,selection=quantSelectedInstrument,owner=quantSession.account(),revision=quantChartRequest;
+ quantMathDrawings.bind(chart,data.instrument?.id,()=>!!owner&&quantSession.account()===owner&&quantChartRequest===revision&&gbQuantPage==='mchart'&&quantInstrumentChart===chart&&quantSelectedInstrument===selection);
  status.textContent=data.exchange+' · '+data.symbol+' · '+data.bars.length+' stored daily observations · Not live';
 }
 function openQuantAnalysis(item,frame,periodWindow){
@@ -3711,7 +3714,7 @@ html:has(#drawer[open]){overflow:hidden}
         '<div id="quantChartStrategyItems"></div></aside></div><div id="quantAdvancedResearchCard">'+ADVANCED_RESEARCH_HTML+'</div></section>'),1)
     # Independent current and stored-history diagnostics, not tied to a new chart lease.
     replay_marker='<div id="quantChartStrategyItems"></div></aside></div>'
-    template=template.replace(replay_marker,replay_marker+historical_stress_view.html('quantHistoricalStress'),1)
+    template=template.replace(replay_marker,replay_marker+QUANT_DRAWINGS_HTML+historical_stress_view.html('quantHistoricalStress'),1)
     retained_marker='<p id="quantChartStatus" role="status"></p>'
     template=template.replace(retained_marker,RETAINED_STRESS_HTML+retained_marker,1)
     marker='<section id="t-stock" aria-label="Instrument Home" hidden>'

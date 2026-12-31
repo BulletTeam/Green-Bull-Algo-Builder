@@ -21,7 +21,7 @@ INSTRUMENT_HTML = """
 </section>
 <section id="instrumentAdvanced" hidden><button id="advancedBack" type="button">← Instrument</button><h2 id="advancedTitle"></h2>
 <p id="advancedDiagnosticNote">Read-only chart diagnostic. Enter an exact broker instrument token independently; no verified link to the selected instrument yet. Do not use this chart to infer order identity.</p>
-<section id="storedAdvancedPanel" class="research-card" hidden><h3>Stored historical chart</h3><p>PostgreSQL daily observations · SMA 20 / 50 from research engine · no verified live mapping</p><p id="storedChartStatus" role="status"></p><div id="storedChart"></div><div class="research-row"><button id="storedHorizontal" type="button" disabled>Horizontal line</button><button id="storedTrend" type="button" disabled>Trendline</button><button id="storedClear" type="button" disabled>Clear drawings</button><button id="storedSave" type="button" disabled>Save drawings</button><button id="storedGPU" type="button" aria-pressed="false">WebGL candles</button></div><p id="storedDrawingStatus" role="status"></p></section>
+<section id="storedAdvancedPanel" class="research-card" hidden><h3>Stored historical chart</h3><p>PostgreSQL daily observations · SMA 20 / 50 from research engine · no verified live mapping</p><p id="storedChartStatus" role="status"></p><div id="storedChart"></div><div class="research-row"><button id="storedHorizontal" type="button" disabled>Horizontal line</button><button id="storedTrend" type="button" disabled>Trendline</button><button id="storedVertical" type="button" disabled>Vertical line</button><button id="storedRange" type="button" disabled>Price/date range</button><button id="storedRectangle" type="button" disabled>Rectangle zone</button><button id="storedFib" type="button" disabled>Fibonacci</button><button id="storedChannel" type="button" disabled>Parallel channel</button><button id="storedClear" type="button" disabled>Clear drawings</button><button id="storedSave" type="button" disabled>Save drawings</button><button id="storedGPU" type="button" aria-pressed="false">WebGL candles</button></div><p id="storedDrawingStatus" role="status"></p></section>
 <div id="advancedChartMount"></div>
 <div id="deskAdvancedResearchCard" hidden>""" + ADVANCED_RESEARCH_HTML + """</div>
 <div id="advancedRunPanel" hidden><p id="advancedRunStatus" role="status"></p><button id="advancedRunRefresh" type="button">Refresh checkpoint</button><div id="advancedRunChart"></div><div id="advancedRunMarkers"></div><div id="runStreamPanel"><h3>Groww market observations</h3><p>One-minute observed candles, internal one-second OHLC. Not a complete tick tape, not execution prices or fills.</p><button id="runStreamStart" type="button">Start market observations</button><button id="runStreamStop" type="button" disabled>Stop observations</button><p id="runStreamStatus" role="status"></p><div id="runStreamChart"></div></div></div>
@@ -159,7 +159,7 @@ function clearStoredHistory(){
  $('storedGPU').setAttribute('aria-pressed','false');storedDrawingControls();gbPopupChartView(null);
 }
 function storedDrawingControls(){
- for(const id of ['storedHorizontal','storedTrend','storedClear','storedSave'])$(id).disabled=!storedRenderer?.bars.length||!storedLayout||storedSaveBusy;
+ for(const id of ['storedHorizontal','storedTrend','storedVertical','storedRange','storedRectangle','storedFib','storedChannel','storedClear','storedSave'])$(id).disabled=!storedRenderer?.bars.length||!storedLayout||storedSaveBusy;
 }
 function renderStoredHistory(){
  if($('instrumentAdvanced').hidden||runChartSelection||!instrumentSelection)return;
@@ -171,6 +171,7 @@ function renderStoredHistory(){
  if(!storedRenderer){
   storedRenderer=new DeskCandleChart($('storedChart'));
   storedRenderer.onStoredViewport=gbPopupChartView;
+  storedRenderer.onDrawingStatus=text=>{if(storedRenderer)$('storedDrawingStatus').textContent=text;};
  }
  storedRenderer.updateStored(r);
  if(storedLayout?.instrument_id===r.instrument.id&&!storedRenderer.layoutLoaded){
@@ -182,13 +183,7 @@ function renderStoredHistory(){
 function storedDrawingReceipt(layout,identity,revision=null){
  if(!layout||layout.instrument_id!==identity||!Number.isSafeInteger(layout.revision)||layout.revision<0||
     (revision!==null&&layout.revision!==revision)||!Array.isArray(layout.drawings)||layout.drawings.length>32)return false;
- return layout.drawings.every(d=>{
-  if(!d||!['horizontal','trendline'].includes(d.kind)||!Array.isArray(d.anchors)||
-     d.anchors.length!==(d.kind==='horizontal'?1:2))return false;
-  return d.anchors.every(a=>a&&Number.isSafeInteger(a.time_ms)&&a.time_ms>=946684800000&&a.time_ms<=4102444800000&&
-    typeof a.price==='number'&&Number.isFinite(a.price)&&a.price>0&&a.price<1e12)&&
-    (d.anchors.length===1||d.anchors[0].time_ms!==d.anchors[1].time_ms);
- });
+ return layout.drawings.every(deskDrawingValid);
 }
 function storedDrawingFingerprint(drawings){
  return JSON.stringify(drawings.map(d=>[d.kind,d.anchors.map(a=>[a.time_ms,a.price])]));
@@ -205,6 +200,8 @@ async function preloadStoredDrawings(r,gen,rev){
 }
 $('storedHorizontal').onclick=()=>{storedRenderer?.beginDrawing('horizontal');$('storedDrawingStatus').textContent='Tap chart to anchor horizontal price; then save.';};
 $('storedTrend').onclick=()=>{storedRenderer?.beginDrawing('trendline');$('storedDrawingStatus').textContent='Tap two distinct chart timestamps; then save.';};
+for(const [id,kind,hint] of [['storedVertical','vertical','Tap chart to anchor the vertical timestamp.'],['storedRange','range','Tap two distinct date/price points.'],['storedRectangle','rectangle','Tap two distinct date/price corners.'],['storedFib','fibonacci','Tap two distinct date and price anchors (levels measured from B toward A).'],['storedChannel','channel','Tap two trendline anchors, then a third point on the parallel boundary.']])$(id).onclick=()=>{storedRenderer?.beginDrawing(kind);$('storedDrawingStatus').textContent=hint+' Save to persist.';};
+
 $('storedClear').onclick=()=>{storedRenderer?.setDrawings([],{record:true});$('storedDrawingStatus').textContent='Drawings cleared locally; save to persist.';};
 $('storedGPU').onclick=()=>{if(!storedRenderer)return;storedRenderer.toggleGPU();$('storedGPU').setAttribute('aria-pressed',String(storedRenderer.gpuWanted));$('storedChartStatus').textContent=storedRenderer.gpuWanted?'WebGL candle layer requested · stored data only':'SVG candle layer · stored data only';};
 $('storedSave').onclick=async()=>{

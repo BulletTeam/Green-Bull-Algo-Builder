@@ -21,6 +21,7 @@ const nodes=new Map(),pending=[];
 function el(){return {children:[],value:'',replaceChildren(...x){this.children=x;},append(...x){this.children.push(...x);}};}
 const $=id=>{if(id==='#quantChartStrategyItems')return null;if(!nodes.has(id))nodes.set(id,el());return nodes.get(id);};
 const h=(tag,attrs,text)=>({tag,attrs,text});
+const quantMathDrawings={clear(){},bind(){throw Error('Index scope must not bind equity drawings');}};
 const quantPopup={viewport(){}},showQuantPage=page=>{gbQuantPage=page;};
 let visionRefreshes=0;const quantBuilder={refreshChartContext(){assert.equal(quantInstrumentReport,null);visionRefreshes++;}};
 const quantSession={request(path,payload){return new Promise(resolve=>pending.push({path,payload,resolve}));}};

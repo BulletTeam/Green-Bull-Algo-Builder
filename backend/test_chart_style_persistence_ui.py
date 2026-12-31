@@ -16,6 +16,7 @@ class ChartStylePersistenceUITests(unittest.TestCase):
 const assert=require('node:assert/strict');
 let quantChartRequest=0,quantInstrumentRev=0,gbQuantPage='mchart',quantInstrumentReport=null;
 let quantSelectedInstrument={exchange:'INDEX',symbol:'BN'},quantInstrumentChart=null,owner='owner-a';
+const quantMathDrawings={clear(){},bind(){throw Error('Index scope must not bind equity drawings');}};
 const quantPopup={viewport(){}},quantSession={account:()=>owner};
 let visionRefreshes=0;const quantBuilder={refreshChartContext(){assert.equal(quantInstrumentReport,null);visionRefreshes++;}};
 const nodes=new Map();
