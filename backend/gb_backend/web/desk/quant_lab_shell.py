@@ -11,7 +11,7 @@ import base64
 import json
 
 from ..desk_chart_view import CHART_CSS, CHART_JS, RESEARCH_CLOSE_CHART_JS
-from ..desk_gb_ai import AI_CSS, GB_POPUP_PREVIEW_HTML
+from ..desk_gb_ai import AI_CSS, GB_POPUP_PREVIEW_HTML, WORKSPACE_COPILOT_HTML, WORKSPACE_COPILOT_JS
 from .chart_divergence import JS as DIVERGENCE_JS
 from .advanced_chart_research import HTML as ADVANCED_RESEARCH_HTML, JS as ADVANCED_RESEARCH_JS, CSS as ADVANCED_RESEARCH_CSS
 from .quant_terminal_theme import CSS as QUANT_TERMINAL_CSS
@@ -1798,7 +1798,9 @@ const quantResearch=(()=>{
 """ + ANALYSIS_JS.replace(
     "member.append(node('strong',m.exchange+' '+m.symbol))",
     "member.append(quantInstrumentLink(m,m.exchange+' · '+m.symbol))",
-) + SCAN_JS.replace(
+) + r"""
+const gbCopilotHostActive=()=>!!principal&&!document.hidden&&!$('t-quant-labs').hidden&&$('gbCopilot').open;
+""" + WORKSPACE_COPILOT_JS + SCAN_JS.replace(
     "for(const v of scanColumns.map(k=>r[k]))tr.insertCell().textContent=v??'Unavailable';",
     "for(const k of scanColumns){const td=tr.insertCell();"
     "if(k==='symbol')td.append(quantInstrumentLink(r));else td.textContent=r[k]??'Unavailable';}",
@@ -1900,13 +1902,14 @@ const quantResearch=(()=>{
   }finally{if(rev===fundRevision)fundAbort=null;}
  };
  return {
-  enable(uid){if(!uid||uid!==principal){epoch++;clearLab(true);resetFund(true);
+  enable(uid){if(!uid||uid!==principal){epoch++;clearLab(true);resetFund(true);gbResetCopilot();
     $('labDetailTitle').textContent='';$('labDetailBody').replaceChildren();
    }
    principal=uid;},
-  suspend(){resetFund(true);if($('labDetail').open)$('labDetail').close();},
+  suspend(){resetFund(true);if($('labDetail').open)$('labDetail').close();gbResetCopilot();},
   show(page){
    $('workspace').hidden=page!=='scan';
+   if(page!=='quant-labs')gbResetCopilot();
    if(page!=='fund'&&fundAbort)resetFund();
    if($('labDetail').open)$('labDetail').close();
   },
@@ -3613,7 +3616,7 @@ html:has(#drawer[open]){overflow:hidden}
     template=template.replace(marker,
         '<section id="t-quant-labs" aria-label="Research Workspace" hidden><h2>Research Workspace</h2>'
         '<p>Uses stored inputs. Broker-backed history and depth are not connected in this test.</p>'+
-        WORKSPACE_HTML+'</section>'
+        WORKSPACE_HTML+'<section class="card" aria-label="GB AI Workspace Copilot"><h3>GB AI · Workspace Copilot</h3>'+WORKSPACE_COPILOT_HTML+'</section></section>'
         '<section id="t-quant-analysis" aria-label="Instrument AI Analysis" hidden>'
         '<h2>Instrument AI Analysis</h2><p>Stored research evidence, not live signals or forecast accuracy.</p>'+
         INSTRUMENT_ANALYSIS_HTML.replace('<!-- Quant Lab AI evidence slot -->',
