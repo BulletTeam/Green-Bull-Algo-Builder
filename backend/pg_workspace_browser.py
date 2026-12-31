@@ -2531,7 +2531,8 @@ def exercise_browser(pools,directory,root):
                 const args={criteria:null,scan_id:scan,after:null},page=await api('/api/workspace/scans/run',args);
                 const match=page.items.find(x=>x.state==='match'&&x.symbol==='FIXTUREB');
                 if(!match)throw Error('Expected stored fixture match');
-                return api('/api/workspace/scans/snapshot',{...args,expected_page_sha256:page.evidence_sha256,selected_ids:[match.instrument_id]});
+                const saved=await api('/api/workspace/scans/snapshot',{...args,expected_page_sha256:page.evidence_sha256,selected_ids:[match.instrument_id]});
+                return {...saved,selected_instrument_id:match.instrument_id};
             }""",citation_scan["scan_id"])
             page.get_by_role("button",name="Load citation retained scan datasets",exact=True).click()
             page.get_by_label("Citation retained scan dataset",exact=True).select_option(retained["report_id"])
@@ -2541,7 +2542,7 @@ def exercise_browser(pools,directory,root):
             expect(exact).to_have_count(1)
             matches.select_option(value=exact.get_attribute("value"))
             page.get_by_role("button",name="Link retained scan match citation",exact=True).click()
-            expect(page.get_by_text("Retained scan match ",exact=False)).to_be_visible()
+            expect(page.get_by_text("Retained scan match "+retained["selected_instrument_id"],exact=False)).to_be_visible()
             page.get_by_label("Research hypothesis",exact=True).fill("Compare evidence")
             page.get_by_role("button",name="Add heading",exact=True).click()
             page.get_by_label("Heading 1",exact=True).fill("Evidence notes")
