@@ -246,6 +246,12 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
         get_ops['/api/workspace/labs/layout']='lab_layout'
         if hasattr(auth,'lab_strategy_citation'):
             post_ops['/api/workspace/labs/citations/strategy']=('lab_strategy_citation',{'strategy_id','snapshot_hash'})
+        if hasattr(auth,'lab_chart_drawing_citations') and hasattr(auth,'lab_chart_drawing_citation'):
+            get_ops['/api/workspace/labs/citations/chart-drawings']='lab_chart_drawing_citations'
+            post_ops['/api/workspace/labs/citations/chart-drawing']=('lab_chart_drawing_citation',{'instrument_id','revision','evidence_sha256','created_at'})
+        if hasattr(auth,'lab_scan_match_citations') and hasattr(auth,'lab_scan_match_citation'):
+            post_ops['/api/workspace/labs/citations/scan-matches']=('lab_scan_match_citations',{'report_id'})
+            post_ops['/api/workspace/labs/citations/scan-match']=('lab_scan_match_citation',{'report_id','instrument_id','evidence_sha256','row_sha256','created_at'})
         get_ops['/api/workspace/labs/projects']='lab_projects'
         post_ops['/api/workspace/labs/projects/read']=('read_lab_project',{'project_id'})
         post_ops['/api/workspace/labs/projects/save']=('save_lab_project',{'project_id','name','revision','layout'})

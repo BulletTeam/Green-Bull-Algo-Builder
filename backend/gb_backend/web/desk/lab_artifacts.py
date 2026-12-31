@@ -88,11 +88,13 @@ function dockNotebookAttachments(host,p){
 const dockCitationStrategyKey=x=>x.strategy_id+'|'+x.snapshot_hash;
 const dockCitationStrategySelected=(items,key)=>items.find(x=>dockCitationStrategyKey(x)===key)||null;
 function dockNotebookCitations(host,m,touch){
- const region=node('section',''),list=node('div',''),status=node('p','');region.append(node('h4','Exact saved citations'),node('p','Private read-only identities. Scan definitions are not stored scan matches; a daily range is not a verified complete session history.'));
- const key=x=>JSON.stringify(x),hash=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x),uuid=x=>typeof x==='string'&&/^[a-f0-9-]{36}$/.test(x),stamp=x=>typeof x==='string'&&Number.isFinite(Date.parse(x));
+ const region=node('section',''),list=node('div',''),status=node('p','');region.append(node('h4','Exact saved citations'),node('p','Private read-only identities. Retained scan matches are not scan definitions, market forecasts or trades. Chart annotations are exact saved revisions, not market evidence; pre-retention history is unavailable.'));
+ const key=x=>JSON.stringify(Object.keys(x).sort().map(k=>[k,x[k]])),hash=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x),uuid=x=>typeof x==='string'&&/^[a-f0-9-]{36}$/.test(x),stamp=x=>typeof x==='string'&&Number.isFinite(Date.parse(x));
  const caption=x=>x.kind==='strategy_revision'?'Strategy revision '+x.strategy_id+' · '+x.snapshot_hash:
   x.kind==='backtest_run'?'Completed historical run '+x.run_id+' · '+x.snapshot_hash+' · '+x.created_at:
   x.kind==='scan_definition'?'Saved scan definition (not match) '+x.scan_id+' · '+x.digest+' · '+x.created_at:
+  x.kind==='scan_match'?'Retained scan match '+x.instrument_id+' · '+x.report_id+' · '+x.row_sha256:
+  x.kind==='chart_drawing_revision'?'Chart drawing revision '+x.instrument_id+' · '+x.revision+' · '+x.evidence_sha256:
   (x.kind==='research_range'?'Stored daily range '+x.first+' to '+x.last:'Saved research snapshot')+' · '+x.report_id+' · '+x.evidence_sha256+' · '+x.created_at;
  function add(x){if((m.citations||[]).length>=8){status.textContent='Maximum eight citations';return;}if((m.citations||[]).some(r=>key(r)===key(x)))return;
   m.citations=[...(m.citations||[]),x];touch();show();status.textContent='Linked exact saved identity';}
@@ -103,6 +105,8 @@ function dockNotebookCitations(host,m,touch){
     if(x.kind==='strategy_revision'){const r=await api('/api/workspace/labs/citations/strategy',{strategy_id:x.strategy_id,snapshot_hash:x.snapshot_hash});if(r.strategy_id!==x.strategy_id||r.snapshot_hash!==x.snapshot_hash||r.execution_eligible!==false)throw Error('Citation scope mismatch');message='Read-only saved identity · '+r.instrument+' · '+r.case_count+' case(s)'+(r.archived?' · archived':'')+' · execution not evaluated';}
     else if(x.kind==='backtest_run'){const r=await api('/api/workspace/backtest/report',{run_id:x.run_id});if(r.run_id!==x.run_id||r.strategy_id!==x.strategy_id||r.snapshot_hash!==x.snapshot_hash||r.execution_eligible!==false)throw Error('Citation scope mismatch');message='Retained historical simulation · '+(r.result?.stats?.all?.trades??'unknown')+' trades · no live fill claim';}
     else if(x.kind==='scan_definition'){const r=await api('/api/workspace/scans/library'),item=r.items.find(y=>y.scan_id===x.scan_id&&y.digest===x.digest&&y.created_at===x.created_at);if(!item)throw Error('Definition archived or unavailable');message='Saved criteria only: '+item.name;}
+    else if(x.kind==='chart_drawing_revision'){const r=await inspectTyped(x);message='Historical drawing annotations · revision '+x.revision+' · '+r.drawings.length+' drawing(s) · '+r.drawings.map(d=>d.kind+': '+d.anchors.map(a=>a.time_ms+' @ '+a.price).join(', ')).join('; ')+' · not market evidence';}
+    else if(x.kind==='scan_match'){const r=await inspectTyped(x);message='Retained exact scan match · '+r.row.exchange+':'+r.row.symbol+' · '+(r.row.day||'unknown day')+' · observation SHA-256 '+r.row.observation_sha256+' · page SHA-256 '+r.scan_page_sha256+' · no rescan or trade';}
     else{const r=await api('/api/workspace/research/read',{report_id:x.report_id});if(r.report_id!==x.report_id||r.evidence_sha256!==x.evidence_sha256||r.created_at!==x.created_at)throw Error('Citation scope mismatch');
      if(x.kind==='research_range'){const rows=r.report?.bars;if(r.report?.timeframe!=='daily'||!rows?.some(b=>b.day===x.first)||!rows?.some(b=>b.day===x.last))throw Error('Citation range mismatch');message='Stored daily range · '+rows.filter(b=>b.day>=x.first&&b.day<=x.last).length+' observed bars · no gap filling';}
      else message='Immutable saved source · '+r.report.exchange+':'+r.report.symbol+' · '+r.report.timeframe;}
@@ -110,6 +114,13 @@ function dockNotebookCitations(host,m,touch){
    }catch(e){if(current())detail.textContent=e.message;}
   }),dockButton('Unlink citation '+(i+1),()=>{m.citations=m.citations.filter(r=>r!==x);touch();show();}),detail);
  }}
+ async function inspectTyped(x){
+  const {kind,...body}=x,r=await api('/api/workspace/labs/citations/'+(kind==='scan_match'?'scan-match':'chart-drawing'),body);
+  if(!r.ref||key(r.ref)!==key(x)||r.private!==true||r.execution_eligible!==false)throw Error('Citation scope mismatch');
+  if(kind==='scan_match'&&(!r.row||r.row.state!=='match'||r.row.instrument_id!==x.instrument_id||!hash(r.scan_page_sha256)))throw Error('Match mismatch');
+  if(kind==='chart_drawing_revision'&&(!Array.isArray(r.drawings)||r.drawings.length>32))throw Error('Drawing mismatch');
+  return r;
+ }
  const [firstLabel,first]=dockField('Citation first observed day','date',''),[lastLabel,last]=dockField('Citation last observed day','date','');
  const report=dockReportPicker(region,async(id,info)=>{const gen=epoch,start=first.value,end=last.value;try{const r=await api('/api/workspace/research/read',{report_id:id});if(gen!==epoch||!host.isConnected||report.select.value!==id||first.value!==start||last.value!==end)return;
   if(r.report_id!==id||!hash(r.evidence_sha256)||!stamp(r.created_at))throw Error('Citation scope mismatch');
@@ -120,6 +131,18 @@ function dockNotebookCitations(host,m,touch){
  region.querySelector('button').textContent='Load citation research snapshots';report.select.setAttribute('aria-label','Citation saved research snapshot');region.append(firstLabel,lastLabel,dockButton('Link exact research citation',report.choose));
  const strategy=node('select',''),runs=node('select',''),scan=node('select','');strategy.setAttribute('aria-label','Citation saved strategy revision');runs.setAttribute('aria-label','Citation completed run');scan.setAttribute('aria-label','Citation saved scan definition');
  let strategies=[],runItems=[],scanItems=[],request=0;
+ const charts=node('select',''),scanReport=node('select',''),matches=node('select','');
+ charts.setAttribute('aria-label','Citation chart drawing revision');scanReport.setAttribute('aria-label','Citation retained scan dataset');matches.setAttribute('aria-label','Citation retained scan match');
+ let chartItems=[],scanReports=[],matchItems=[];
+ const chartKey=x=>x.instrument_id+'|'+x.revision+'|'+x.evidence_sha256;
+ const matchKey=x=>x.instrument_id+'|'+x.row_sha256;
+ const chartChoice=()=>chartItems.find(x=>chartKey(x)===charts.value),matchChoice=()=>matchItems.find(x=>matchKey(x)===matches.value);
+ charts.onchange=matches.onchange=()=>{request++;};
+ scanReport.onchange=()=>{request++;matchItems=[];matches.replaceChildren();};
+ async function linkTyped(selected){const x=selected();if(!x)return;const gen=epoch,rq=++request;
+  try{await inspectTyped(x);if(gen===epoch&&rq===request&&host.isConnected&&selected()===x)add(x);}
+  catch(e){if(gen===epoch&&rq===request&&host.isConnected)status.textContent=e.message;}
+ }
  const selected=()=>dockCitationStrategySelected(strategies,strategy.value);
  strategy.onchange=()=>{request++;runs.replaceChildren();runItems=[];};
  region.append(dockButton('Load citation strategies',async()=>{const gen=epoch,rq=++request;try{const r=await api('/api/workspace/strategies');if(gen!==epoch||rq!==request||!host.isConnected)return;
@@ -131,6 +154,25 @@ function dockNotebookCitations(host,m,touch){
  }catch(e){if(gen===epoch&&host.isConnected)status.textContent=e.message;}}),runs,dockButton('Link completed run citation',()=>{const x=selected(),r=runItems.find(y=>y.run_id===runs.value);if(x&&r)add({kind:'backtest_run',run_id:r.run_id,strategy_id:x.strategy_id,snapshot_hash:x.snapshot_hash,created_at:r.created_at});}),dockButton('Load citation saved scans',async()=>{const gen=epoch,rq=++request;try{const r=await api('/api/workspace/scans/library');if(gen!==epoch||rq!==request||!host.isConnected)return;
   scanItems=(r.items||[]).filter(x=>uuid(x.scan_id)&&hash(x.digest)&&stamp(x.created_at)).slice(0,100);scan.replaceChildren(new Option('Choose saved definition',''),...scanItems.map(x=>new Option(x.name,x.scan_id)));
  }catch(e){if(gen===epoch&&host.isConnected)status.textContent=e.message;}}),scan,dockButton('Link saved scan definition citation',()=>{const x=scanItems.find(y=>y.scan_id===scan.value);if(x)add({kind:'scan_definition',scan_id:x.scan_id,digest:x.digest,created_at:x.created_at});}),status,list);
+ region.append(dockButton('Load citation chart revisions',async()=>{const gen=epoch,rq=++request;try{
+  const r=await api('/api/workspace/labs/citations/chart-drawings');if(gen!==epoch||rq!==request||!host.isConnected)return;
+  if(r.private!==true||r.execution_eligible!==false||!Array.isArray(r.items)||r.items.length>100)throw Error('Invalid chart revision library');
+  chartItems=r.items.filter(x=>x.kind==='chart_drawing_revision'&&uuid(x.instrument_id)&&Number.isSafeInteger(x.revision)&&x.revision>0&&hash(x.evidence_sha256)&&stamp(x.created_at));
+  charts.replaceChildren(new Option('Choose chart revision',''),...chartItems.map(x=>new Option(x.instrument_id+' · revision '+x.revision+' · '+x.created_at,chartKey(x))));
+ }catch(e){if(gen===epoch&&rq===request&&host.isConnected)status.textContent=e.message;}}),charts,dockButton('Link chart revision citation',()=>linkTyped(chartChoice)),
+ dockButton('Load citation retained scan datasets',async()=>{const gen=epoch,rq=++request;try{
+  const r=await api('/api/workspace/research/library');if(gen!==epoch||rq!==request||!host.isConnected)return;
+  scanReports=(r.items||[]).filter(x=>x.timeframe==='scan_result'&&uuid(x.report_id)&&hash(x.digest)).slice(0,100);
+  scanReport.replaceChildren(new Option('Choose retained dataset',''),...scanReports.map(x=>new Option(x.symbol+' · '+x.created_at,x.report_id)));matchItems=[];matches.replaceChildren();
+ }catch(e){if(gen===epoch&&rq===request&&host.isConnected)status.textContent=e.message;}}),scanReport,
+ dockButton('Load citation retained matches',async()=>{const id=scanReport.value,src=scanReports.find(x=>x.report_id===id);if(!src)return;const gen=epoch,rq=++request;
+  try{const r=await api('/api/workspace/labs/citations/scan-matches',{report_id:id});if(gen!==epoch||rq!==request||!host.isConnected||scanReport.value!==id)return;
+   if(r.private!==true||r.execution_eligible!==false||!Array.isArray(r.items)||r.items.length>12)throw Error('Invalid retained matches');
+   const exact=r.items.filter(m=>m.ref?.kind==='scan_match'&&m.ref.report_id===id&&m.ref.evidence_sha256===src.digest&&uuid(m.ref.instrument_id)&&hash(m.ref.row_sha256)&&stamp(m.ref.created_at)&&m.row?.state==='match'&&m.row.instrument_id===m.ref.instrument_id);
+   if(exact.length!==r.items.length)throw Error('Match scope mismatch');
+   matchItems=exact.map(m=>m.ref);matches.replaceChildren(new Option('Choose retained match',''),...exact.map(m=>new Option(m.row.exchange+':'+m.row.symbol+' · '+m.row.day+' · '+m.ref.row_sha256.slice(0,12),matchKey(m.ref))));
+   status.textContent=matchItems.length?matchItems.length+' exact retained match(es)':'No match in this retained selected dataset';
+  }catch(e){if(gen===epoch&&rq===request&&host.isConnected)status.textContent=e.message;}}),matches,dockButton('Link retained scan match citation',()=>linkTyped(matchChoice)));
  host.append(region);show();
 }
 function dockNotebook(host,p){
