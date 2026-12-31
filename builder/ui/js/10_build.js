@@ -92,6 +92,10 @@ function mappedSessionPanel() {
       if (snapshot!==JSON.stringify(S)) { output.textContent='Draft changed. Review again.'; return; }
       if (r.error) throw new Error(r.error);
       if (r.state!=='reviewed') { output.textContent=r.state.replaceAll('_',' '); return; }
+      if(r.instrument!==subject.value||r.segment!==exchange.value||r.security_id!==security.value||
+         r.day!==date.value||r.interval!==Number(interval.value)||r.execution_eligible!==false||
+         (runModel && (!r.model||r.model.scope!=='historical_price_scenario'||r.model.execution_eligible!==false||
+                         r.model.units_per_lot!==Number(units.value)))) throw Error('Historical scenario receipt does not match the request.');
       output.replaceChildren(h('b',{},r.instrument+' · '+r.segment+' '+r.security_id+' · '+r.day+' IST'),
         h('div',{},r.bars+' historical candles · Dhan · '+r.interval+' min'));
       if (r.model) {
