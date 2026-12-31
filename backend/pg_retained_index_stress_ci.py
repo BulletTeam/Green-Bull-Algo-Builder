@@ -18,18 +18,21 @@ from gb_backend.web.desk_identity_api import create_app
 NOW=datetime(2024,6,3,9,21,10,tzinfo=IST)
 DAY=NOW.date()
 RANGE_NOW=NOW+timedelta(minutes=16)
+LATE_NOW=NOW+timedelta(days=4)
+LATE_DAY=LATE_NOW.date()
 ORIGIN="https://desk.example"
 ROUTE="/api/workspace/charts/stress-bundle"
 
 def seed(pools):
     source="https://www.nseindia.com/calendar"
-    day=DAY.isoformat()
-    calendar=session_row("NSE_EQ",day,"open",source,[("09:15","15:30",source)])
-    calendar["source_review"]=calendar_source_review(day,dict(fetched_at="2024-05-31T12:00:00+00:00",
-                                     valid_from="2024-06-01",valid_through="2024-06-30"))
-    plan=dict(version=1,kind="calendar",source="official_exchange_circular",
-              scope=dict(first=day,last=day),observations=[calendar])
-    assert apply_reference(pools["ingest"],plan,report(plan)["sha256"])["state"]=="imported"
+    for sample_day in (DAY,LATE_DAY):
+        day=sample_day.isoformat()
+        calendar=session_row("NSE_EQ",day,"open",source,[("09:15","15:30",source)])
+        calendar["source_review"]=calendar_source_review(day,dict(fetched_at="2024-05-31T12:00:00+00:00",
+                                         valid_from="2024-06-01",valid_through="2024-06-30"))
+        plan=dict(version=1,kind="calendar",source="official_exchange_circular",
+                  scope=dict(first=day,last=day),observations=[calendar])
+        assert apply_reference(pools["ingest"],plan,report(plan)["sha256"])["state"]=="imported"
     with pools["ingest"].transaction() as c:
         for symbol in ("N50","BN"):
             iid=uuid4();key=PROVIDER_INDEX_KEYS[symbol];digest=sha256(key.encode()).hexdigest()
@@ -65,6 +68,18 @@ def seed(pools):
                 spike=symbol=="N50" and n==21
                 put(n,100,"provider_final",minute+timedelta(seconds=65),"range",
                     high=106 if spike else 101,low=94 if spike else 99)
+            # Separate historical fixture day. The BN final latest minute
+            # exists with an acquisition clock 10s later than the first
+            # due read, not a fabricated/mutated or backdated source.
+            c.execute(text("""INSERT INTO gb_market.minute_source_mapping(instrument_id,segment,trade_day,provider,source_key,mapping_digest)
+                VALUES(:i,'NSE_EQ',:day,'upstox',:key,:d)"""),dict(i=iid,day=LATE_DAY,key=key,d=digest))
+            for n in range(6):
+                minute=datetime.combine(LATE_DAY,time(9,15),IST)+timedelta(minutes=n)
+                price=(96 if symbol=="N50" else 101) if n==5 else 100
+                acquired=LATE_NOW+timedelta(seconds=10) if symbol=="BN" and n==5 else minute+timedelta(seconds=65)
+                c.execute(sql,dict(i=iid,day=LATE_DAY,minute=minute,key=key,at=acquired,
+                    digest=sha256(f"{symbol}:{n}:late_day".encode()).hexdigest(),finality="provider_final",
+                    open=100,high=max(100,price),low=min(100,price),close=price))
 
 
 @contextmanager
@@ -179,6 +194,39 @@ def exercise_retained_index_stress(pools):
         StressObserver(auth,retained_index_alerts=True).cycle()
         assert retained_events(owner)==events
     print("RETAINED INDEX ALERT ONLY PG PASS: explicit opt-in, complete lane only, active owner RLS, restart dedup, stale no notice",flush=True)
+    # Actual source reader and durable owner inbox on the separate late day.
+    # N50 is complete on the first due read; BN's provider-final acquisition
+    # becomes visible within that same due bucket. No new provider request.
+    from gb_backend.database.pg_index_minutes import provider_final_index_minutes
+    from gb_backend.reliability.retained_index_alerts import READ_RECHECK_MS
+    previous={row["event_id"] for row in retained_events(owner)}
+    clock=LATE_NOW
+    observer=StressObserver(auth,retained_index_alerts=True)
+    with patch("gb_backend.database.pg_index_minutes.provider_final_index_minutes",wraps=provider_final_index_minutes) as read, \
+         patch("gb_backend.reliability.retained_index_alerts.stress_clock",side_effect=lambda:clock):
+        observer.cycle()
+        first={row["event_id"] for row in retained_events(owner)}-previous
+        assert len(first)==1 and all(x.startswith("stress_retained_index:N50:") for x in first),first
+        clock=LATE_NOW+timedelta(milliseconds=READ_RECHECK_MS-1)
+        observer.cycle();assert read.call_count==2
+        clock=LATE_NOW+timedelta(milliseconds=READ_RECHECK_MS)
+        observer.cycle()
+        late={row["event_id"] for row in retained_events(owner)}-previous
+        assert len(late)==2 and len(late-first)==1 and all(x.startswith("stress_retained_index:BN:") for x in late-first),late
+        assert [call.args[1] for call in read.call_args_list]==["N50","BN","BN"]
+        clock+=timedelta(milliseconds=READ_RECHECK_MS)
+        observer.cycle();assert read.call_count==3
+        StressObserver(auth,retained_index_alerts=True).cycle()
+        assert {row["event_id"] for row in retained_events(owner)}-previous==late
+        assert not retained_events(alice)
+        for username,visible in (("owner",True),("alice",False)):
+            with client() as c:
+                assert c.post("/api/auth/login",json=dict(username=username,password="ci-fixture-password-123")).status_code==200
+                answer=c.post("/api/workspace/notifications/list",json={"before":None})
+                assert answer.status_code==200,answer.text
+                seen={x["event_id"] for x in answer.json()["items"] if x["event_id"] in late}
+                assert seen==(late if visible else set()),seen
+    print("LATE RETAINED INDEX ALERT PG PASS: same due N50 then newly acquired BN, bounded source-only retry, owner notification list and restart dedup, no provider request or trade",flush=True)
     # Reuse the real canonical reader at a later closed-session cutoff. It
     # might contain every stored minute, but cannot claim current stress.
     from gb_backend.reliability.retained_index_stress import collect_retained_index_stress

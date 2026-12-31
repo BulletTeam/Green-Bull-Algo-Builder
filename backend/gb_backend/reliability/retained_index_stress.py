@@ -90,13 +90,19 @@ def evaluate_retained_index(lane,symbol,label,report,now,*,warning=DEFAULT_WARNI
                                else range_unavailable("incomplete_retained_session"))
 
 
-def collect_retained_index_stress(pool,*,now=None,warning=DEFAULT_WARNING,critical=DEFAULT_CRITICAL):
+def collect_retained_index_stress(pool,*,now=None,warning=DEFAULT_WARNING,critical=DEFAULT_CRITICAL,symbols=None):
     from gb_backend.database.pg_index_minutes import provider_final_index_minutes
     clock=stress_clock() if now is None else now
     if not isinstance(clock,datetime) or clock.utcoffset() is None:
         raise ValueError("invalid retained index stress clock")
+    canonical=tuple(lane[1] for lane in LANES)
+    if symbols is None:symbols=canonical
+    elif (not isinstance(symbols,tuple) or not symbols or
+          any(symbol not in canonical for symbol in symbols) or len(set(symbols))!=len(symbols)):
+        raise ValueError("invalid retained index stress lanes")
     result={"benchmarks":[],"sectors":[]}
     for lane,symbol,label in LANES:
+        if symbol not in symbols:continue
         try:
             report=provider_final_index_minutes(pool,symbol,now=clock)
             reading=evaluate_retained_index(lane,symbol,label,report,clock,warning=warning,critical=critical)
