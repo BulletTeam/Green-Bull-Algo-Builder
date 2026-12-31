@@ -357,15 +357,31 @@ def _retry_incident_notice(identity,workspace,owner,incident,phase,version,resol
     return True
 
 
-def deliver_notices(identity,workspace):
-    """Deliver a bounded private inbox batch, with an opt-in single retry."""
+def deliver_notices(identity,workspace,cursor=None):
+    """Deliver a bounded private inbox batch, with an opt-in single retry.
+
+    A caller-owned scan hint rotates through immutable local conflicts. It
+    carries no authority; a global outage leaves the current page unchanged.
+    """
     with identity.transaction() as c:
         owner=c.execute(text("SELECT uid FROM gb_identity.users WHERE role='owner' AND active")).scalar_one_or_none()
-        if owner is None:return
-        rows=c.execute(text("""SELECT incident_id,last_seen,resolved_at,opened_delivery,resolved_delivery,critical_seen,critical_delivery
+        if owner is None:
+            if cursor is not None:cursor.clear()
+            return
+        sql="""SELECT incident_id,last_seen,resolved_at,opened_delivery,resolved_delivery,critical_seen,critical_delivery,
+                   first_seen,NOT (critical_seen AND NOT critical_delivery) AS noncritical
             FROM gb_identity.guardian_incidents
-            WHERE NOT opened_delivery OR (critical_seen AND NOT critical_delivery) OR (resolved_at IS NOT NULL AND NOT resolved_delivery)
-            ORDER BY (critical_seen AND NOT critical_delivery) DESC,first_seen,incident_id LIMIT 16""")).mappings().all()
+            WHERE (NOT opened_delivery OR (critical_seen AND NOT critical_delivery) OR
+                   (resolved_at IS NOT NULL AND NOT resolved_delivery))"""
+        order=" ORDER BY noncritical,first_seen,incident_id LIMIT 16"
+        after=cursor.get("after") if cursor is not None else None
+        if after is not None:
+            rows=c.execute(text(sql+" AND (NOT (critical_seen AND NOT critical_delivery),first_seen,incident_id)>(:low,:at,:id)"+order),
+                dict(low=after[0],at=after[1],id=after[2])).mappings().all()
+            # If previous selection exhausted the tail, wrap without a blank
+            # success cycle while unresolved older conflicts still exist.
+            if not rows:rows=c.execute(text(sql+order)).mappings().all()
+        else:rows=c.execute(text(sql+order)).mappings().all()
     conflict=None
     for row in rows:
         for phase in _NOTICE_PHASES:
@@ -391,6 +407,11 @@ def deliver_notices(identity,workspace):
                     # other selected notices still reauthorize their owners and
                     # incident locks independently. Keep main's error/backoff.
                     if conflict is None:conflict=exc
+    if cursor is not None:
+        if len(rows)==16:
+            last=rows[-1]
+            cursor["after"]=(last["noncritical"],last["first_seen"],last["incident_id"])
+        else:cursor.clear()
     if conflict is not None:raise conflict
 
 # Fixed redacted descriptions. A claim or launch is not recovered health, and
@@ -500,13 +521,14 @@ def main(argv=None):
             pools[service]=RuntimePool(service,pw[service],port=args.pg_port,pool_size=1)
         failures=0
         recovery_notice_cursors={}
+        incident_notice_cursor={}
         while not stop.is_set():
             write_heartbeat(directory,interval=args.interval,phase="sampling")
             try:
                 samples=collect(pools["identity"],pools["reader"],args.runtime_dir,args.desk_port)
                 for sample in samples.values():sample['evidence']['interval_seconds']=args.interval
                 record_cycle(pools["identity"],samples)
-                deliver_notices(pools["identity"],pools["workspace"])
+                deliver_notices(pools["identity"],pools["workspace"],incident_notice_cursor)
                 record_daily_report(pools["identity"])
                 deliver_periodic(pools["identity"],pools["workspace"])
                 recovery_notice_cursors=deliver_recovery_notices(pools["identity"],pools["workspace"],recovery_notice_cursors)

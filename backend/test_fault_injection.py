@@ -446,6 +446,60 @@ def exercise_guardian_notice_recovery(pools,directory):
         toggle(False)
         print("GUARDIAN NOTICE RETRY OUTAGE PG PASS: scoped failed retry audited once, global error redacted, later receipt untouched",flush=True)
 
+        # A full page of old immutable conflicts must not hide a later valid
+        # incident indefinitely. Keep all synthetic conflict receipts intact.
+        rotation_ids=[uuid4() for _ in range(17)]
+        with identity.transaction() as c:
+            for i,incident in enumerate(rotation_ids):
+                c.execute(text("""INSERT INTO gb_identity.guardian_incidents
+                    (incident_id,check_id,severity,evidence,first_seen,resolved_at,
+                     opened_delivery,resolved_delivery,critical_seen)
+                    VALUES(:i,'load','critical','{}',
+                           clock_timestamp()-make_interval(mins=>:m),clock_timestamp(),
+                           true,true,true)"""),dict(i=incident,m=120-i))
+        conflict_events=["guardian:"+str(incident)+":critical" for incident in rotation_ids[:-1]]
+        valid_event="guardian:"+str(rotation_ids[-1])+":critical"
+        with workspace.workspace(owner) as c:
+            for event in conflict_events:
+                c.execute(text("""INSERT INTO gb_private.notifications
+                    (owner_id,event_id,category,severity,execution_mode,message)
+                    VALUES(:u,:e,'system','critical','informational','Rotation conflict fixture')"""),dict(u=owner,e=event))
+        rotation_cursor={}
+        def rotation_conflict():
+            try:guardian.deliver_notices(identity,workspace,rotation_cursor)
+            except RuntimeError as exc:assert str(exc)=="notice_reconciliation_failed",str(exc)
+            else:raise AssertionError("Immutable conflicting receipts were not reported")
+        rotation_conflict()
+        assert rotation_cursor["after"][2]==rotation_ids[-2]
+        with workspace.workspace(owner) as c:
+            assert c.execute(text("SELECT count(*) FROM gb_private.notifications WHERE event_id=:e"),dict(e=valid_event)).scalar_one()==0
+        with identity.transaction() as c:
+            assert c.execute(text("""SELECT critical_delivery FROM gb_identity.guardian_incidents
+                WHERE incident_id=:i"""),dict(i=rotation_ids[-1])).scalar_one() is False
+        # A shared sink outage must stop the selected batch and preserve the
+        # scan hint so recovery can retry the exact same page.
+        @contextmanager
+        def rotation_outage(uid):
+            assert uid==owner
+            raise RuntimeError("rotation sink outage")
+            yield
+        prior_cursor=rotation_cursor.copy()
+        try:guardian.deliver_notices(identity,SimpleNamespace(workspace=rotation_outage),rotation_cursor)
+        except RuntimeError as exc:assert str(exc)=="rotation sink outage"
+        else:raise AssertionError("Global outage masked")
+        assert rotation_cursor==prior_cursor
+        rotation_conflict()
+        with identity.transaction() as c:
+            for incident in rotation_ids:
+                assert c.execute(text("""SELECT critical_delivery FROM gb_identity.guardian_incidents
+                    WHERE incident_id=:i"""),dict(i=incident)).scalar_one() is (incident==rotation_ids[-1])
+        assert all(audit(incident)==[] for incident in rotation_ids)
+        with workspace.workspace(owner) as c:
+            for event in conflict_events:
+                assert c.execute(text("SELECT message FROM gb_private.notifications WHERE event_id=:e"),dict(e=event)).scalar_one()=="Rotation conflict fixture"
+            assert c.execute(text("SELECT message FROM gb_private.notifications WHERE event_id=:e"),dict(e=valid_event)).scalar_one()=="System observation: load critical"
+        print("GUARDIAN INCIDENT ROTATION PG PASS: sixteen pending immutable conflicts, next exact notice and outage cursor fence",flush=True)
+
         for table in ("guardian_notice_recovery","guardian_notice_recovery_result"):
             try:
                 with identity.transaction() as c:c.execute(text("DELETE FROM gb_identity."+table))
