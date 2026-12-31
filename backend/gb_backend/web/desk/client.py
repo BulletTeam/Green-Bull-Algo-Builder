@@ -131,6 +131,16 @@ function savedBacktestPanel(s,row){
       chartHost.replaceChildren(node('p','Saved chart unavailable; no current dataset substituted.'));return;
      }
      chartHost.replaceChildren(node('h4','Recorded historical chart · simulated trade'));
+     const selectedTrade=r.result.trades[index], cases=r.result.report?.settings?.cases,e=chart.case_evidence;
+     const names=Array.isArray(cases)?cases.map((c,i)=>c?.name===selectedTrade?.case?i:-1).filter(i=>i>=0):[];
+     const hasIndex=selectedTrade?.case_index!=null,ci=hasIndex?selectedTrade.case_index:names.length===1?names[0]:-1;
+     const identity=Number.isSafeInteger(ci)&&names.includes(ci)&&cases[ci]?.on===true;
+     const exact=identity&&e?.state==='exact_case_index'&&hasIndex&&e.case_index===ci&&e.case_name===selectedTrade.case;
+     const legacy=identity&&names.length===1&&(e==null||!hasIndex&&e.state==='unique_legacy_name'&&e.case_index===ci&&e.case_name===selectedTrade.case);
+     chartHost.append(node('p',exact?'Recorded strategy case #'+(ci+1)+' · '+selectedTrade.case:
+      legacy?'Legacy case name unique in recorded settings; no exact case-index chart receipt.':
+       'Case identity ambiguous or unmatched; only retained candles and trade markers are shown.'));
+
      for(const [title,scope,bars] of [['Spot','spot',chart.spot],['Premium','prem',chart.prem]]){
       const plot=node('div',''),cursor=node('p','');chartHost.append(node('h5',title),plot,cursor);
       if(typeof renderResearchCloseChart==='function'){

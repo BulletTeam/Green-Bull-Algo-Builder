@@ -9,7 +9,7 @@ PLAIN_PRICE = {"close", "open", "high", "low", "hl2", "hlc3", "ohlc4"}
 
 
 def chart_data(D, raw, body):
-    st = norm_settings(raw)
+    st = norm_settings(raw, source_interval=getattr(D,"base",BASE_TF))
     G = st["general"]
     S, B = compute_sources(D, G["tf"], st["ind"])
     d = day_int(body["date"])
@@ -19,10 +19,22 @@ def chart_data(D, raw, body):
         raise ValueError("এই দিনের স্পট ডেটা নেই")
     labels = {x[0]: x[1] for x in SOURCES}
     cs = None
-    for c in st["cases"]:
-        if c["name"] == body.get("case"):
-            cs = c
-    cases = [cs] if cs else [c for c in st["cases"] if c["on"]]
+    requested_index, requested_name = body.get("case_index"), body.get("case")
+    matched = ([i for i,c in enumerate(st["cases"]) if c["name"] == requested_name]
+               if isinstance(requested_name,str) and requested_name.strip() else [])
+    case_evidence = dict(state="unavailable", reason="recorded case identity ambiguous or unmatched")
+    # Name is a user-editable label, not unique case identity. An explicitly
+    # recorded engine index must match the immutable settings and exact name.
+    if requested_index is not None:
+        if type(requested_index) is int and requested_index in matched and st["cases"][requested_index]["on"]:
+            cs = st["cases"][requested_index]
+            case_evidence = dict(state="exact_case_index",case_index=requested_index,case_name=requested_name)
+    elif len(matched)==1 and st["cases"][matched[0]]["on"]:
+        cs = st["cases"][matched[0]]
+        case_evidence = dict(state="unique_legacy_name",case_index=matched[0],case_name=requested_name)
+    # Preserve candles and actual recorded trade markers even when case
+    # identity cannot be established. Never show another case's indicators.
+    cases = [cs] if cs else []
     ids, hl = [], {}
     for c in cases:
         for part in ("entry", "exit"):
@@ -176,5 +188,5 @@ def chart_data(D, raw, body):
     return {"spot": spot, "overlays": overlays, "panes": panes, "prem": prem, "lines": lines, "marks": marks,
             "vol": vol, "volume_evidence_version": 1, "fvg": fvg[-12:], "ctx": ctx, "pdh": pdh, "pdl": pdl,
             "pov": pov, "ppan": ppan, "pmode": PMC,
-            "tf": int(G["tf"]), "base": getattr(D, "base", BASE_TF), "open": OPEN_MIN * 60 + d * 86400}
+            "tf": int(G["tf"]), "base": getattr(D, "base", BASE_TF), "open": OPEN_MIN * 60 + d * 86400, "case_evidence": case_evidence}
 
