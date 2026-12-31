@@ -102,6 +102,16 @@ def exercise_derivatives(pools,root):
     for r in (current,previous):verify_receipt(r)
     d=reader.inspect(read,scope)
     verify_receipt(d)
+    retained=d["retained_revisions"]["days"]
+    assert len(retained)==2 and retained[0]["retained_rows"]==5 and retained[0]["distinct_timestamps"]==4
+    assert retained[0]["additional_revision_keys"]==1 and retained[0]["duplicate_exact_keys"]==0
+    assert retained[0]["unknown_acquisition_rows"]==0 and retained[0]["first_acquired_at"]==cutoff
+    assert retained[1]["state"]=="no_retained_observations" and retained[1]["latest_acquired_at"] is None
+    old=reader.inspect(read,dict(scope,as_of=cutoff))
+    assert old["retained_revisions"]["cutoff_applied"]
+    assert old["retained_revisions"]["days"][0]["retained_rows"]==len(previous["items"])==1
+    assert old["retained_revisions"]["days"][0]["additional_revision_keys"]==0
+    assert not d["retained_revisions"]["import_attempt_counts_included"]
     assert d["future_contract_evidence"]["state"]=="provider_master_observed"
     assert d["future_contract_evidence"]["items"][0]["evidence"]==contract_evidence
     assert not d["future_contract_evidence"]["exchange_verified"]
@@ -120,6 +130,10 @@ def exercise_derivatives(pools,root):
     assert reader.inspect(read,dict(scope,series_id=dr))["quality"]["days"][0]["oi_changes"]["net_change_units"] is None
     proxy=reader.inspect(read,dict(scope,series_id=fv))
     assert proxy["quality"]["days"][0]["prices"]["close"] is None and proxy["future_proxy"]
+    unknown=proxy["retained_revisions"]["days"][0]
+    assert unknown["state"]=="acquisition_unknown" and unknown["unknown_acquisition_rows"]==unknown["retained_rows"]>0
+    assert unknown["first_acquired_at"] is None and unknown["latest_acquired_at"] is None
+    print("DERIVATIVE RETAINED REVISION DATE AND CUTOFF PASS")
     opt=reader.bars(read,dict(scope,series_id=oc,after=None))
     assert len(opt["items"])==500 and opt["next"] is not None
     assert opt["items"][1]["volume"]=="9007199254740993"
