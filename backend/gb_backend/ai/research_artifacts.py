@@ -18,8 +18,41 @@ def report_ids(ids):
     return result
 
 
+def notebook_citations(value):
+    """Only typed bounded identifiers, immutable content hashes and dates."""
+    if not isinstance(value,list) or len(value)>8:raise ValueError('citation limit')
+    schemas={
+        'strategy_revision':{'strategy_id','snapshot_hash'},
+        'backtest_run':{'run_id','strategy_id','snapshot_hash','created_at'},
+        'scan_definition':{'scan_id','digest','created_at'},
+        'research_snapshot':{'report_id','evidence_sha256','created_at'},
+        'research_range':{'report_id','evidence_sha256','created_at','first','last'},
+    }
+    out=[];seen=set()
+    for item in value:
+        if not isinstance(item,dict) or not isinstance(item.get('kind'),str) or item['kind'] not in schemas or set(item)!=(schemas[item['kind']]|{'kind'}):
+            raise ValueError('invalid citation type or fields')
+        for k,v in item.items():
+            if k.endswith('_id'):ident(v)
+            elif k in ('digest','evidence_sha256','snapshot_hash') and (not isinstance(v,str) or not re.fullmatch('[a-f0-9]{64}',v)):
+                raise ValueError('invalid citation hash')
+            elif k=='created_at':
+                if not isinstance(v,str) or len(v)>64:raise ValueError('invalid citation timestamp')
+                try:stamp=datetime.fromisoformat(v.replace('Z','+00:00'))
+                except ValueError:raise ValueError('invalid citation timestamp') from None
+                if stamp.utcoffset() is None:raise ValueError('citation timestamp requires timezone')
+        if item['kind']=='research_range':
+            try:a,b=date.fromisoformat(item['first']),date.fromisoformat(item['last'])
+            except (TypeError,ValueError):raise ValueError('invalid citation range') from None
+            if a.isoformat()!=item['first'] or b.isoformat()!=item['last'] or a>b:raise ValueError('invalid citation range')
+        raw=canonical(item)[0]
+        if raw in seen:raise ValueError('duplicate citation')
+        seen.add(raw);out.append(dict(item))
+    return out
+
+
 def notebook(value):
-    if not isinstance(value,dict) or set(value)-{'blocks'}!={'title','tags','hypothesis','decision','tasks','reports'}:
+    if not isinstance(value,dict) or set(value)-{'blocks','citations'}!={'title','tags','hypothesis','decision','tasks','reports'}:
         raise ValueError('invalid notebook')
     def text(v,n):
         if not isinstance(v,str) or len(v)>n:raise ValueError('invalid notebook text')
@@ -51,6 +84,7 @@ def notebook(value):
                 result.append(dict(kind=kind,rows=[[text(cell,80) for cell in row] for row in rows]))
             else:raise ValueError('invalid notebook block')
         out['blocks']=result
+    if 'citations' in value:out['citations']=notebook_citations(value['citations'])
     return out
 
 

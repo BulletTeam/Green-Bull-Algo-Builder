@@ -242,6 +242,8 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
 
     if operational and hasattr(auth,'lab_layout'):
         get_ops['/api/workspace/labs/layout']='lab_layout'
+        if hasattr(auth,'lab_strategy_citation'):
+            post_ops['/api/workspace/labs/citations/strategy']=('lab_strategy_citation',{'strategy_id','snapshot_hash'})
         get_ops['/api/workspace/labs/projects']='lab_projects'
         post_ops['/api/workspace/labs/projects/read']=('read_lab_project',{'project_id'})
         post_ops['/api/workspace/labs/projects/save']=('save_lab_project',{'project_id','name','revision','layout'})
