@@ -31,7 +31,7 @@ LATENCY_SAMPLES = 128
 
 def _latency_bucket():
     return dict(counts=dict(requests=0, warm_hits=0, cold_leaders=0, joined=0,
-                            rejected=0, deferred=0, errors=0),
+                            rejected=0, deferred=0, errors=0, durable_hits=0, durable_writes=0),
                 **{name: deque(maxlen=LATENCY_SAMPLES)
                    for name in ("cold", "warm", "joined_latency", "admission")})
 
@@ -333,12 +333,16 @@ class PreparedMath:
             if store is not None and disk_key is not None:
                 saved=store.get(method,disk_key)
                 if saved is not None:
-                    with self.condition:self.durable_hits+=1
+                    with self.condition:
+                        self.durable_hits+=1
+                        self.domain_latency[method]["counts"]["durable_hits"]+=1
                     return saved
             value=({**summarize(bars),**risk_metrics(bars)} if method=='daily-metrics-v1'
                    else chart_sma_series(bars))
             if store is not None and disk_key is not None and store.put(method,disk_key,value):
-                with self.condition:self.durable_writes+=1
+                with self.condition:
+                    self.durable_writes+=1
+                    self.domain_latency[method]["counts"]["durable_writes"]+=1
             return value
         return self.get(method,bars,compute)
 

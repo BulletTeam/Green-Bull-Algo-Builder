@@ -27,6 +27,8 @@ class PublicPreparedStoreTests(TestCase):
             self.assertEqual(first.public_daily('daily-metrics-v1',rows),expected)
             self.assertEqual(first.public_daily('chart-sma-v1',rows),chart_sma_series(rows))
             self.assertEqual(first.stats()['durable_writes'],2)
+            self.assertEqual(first.stats()['domains']['daily-metrics-v1']['durable_writes'],1)
+            self.assertEqual(first.stats()['domains']['chart-sma-v1']['durable_writes'],1)
             # Generic private calls, even if their names look similar, cannot enter disk.
             first.get('private-portfolio-v1',{'owner':'PRIVATE'},lambda:{'secret':'NEVER_PERSIST'})
             self.assertEqual(len(list(store.directory.iterdir())),2)
@@ -34,6 +36,8 @@ class PublicPreparedStoreTests(TestCase):
                 second=PreparedMath();second.set_public_store(PublicPreparedStore(store.directory))
                 self.assertEqual(second.public_daily('daily-metrics-v1',rows),expected)
                 self.assertEqual(second.stats()['durable_hits'],1)
+                self.assertEqual(second.stats()['domains']['daily-metrics-v1']['durable_hits'],1)
+                self.assertEqual(second.stats()['domains']['chart-sma-v1']['durable_hits'],0)
             changed=deepcopy(rows);changed[-1]['close']='160.5';changed[-1]['fetched_at']='2025-03-05T18:00:00+05:30'
             correction=second.public_daily('daily-metrics-v1',changed)
             self.assertEqual(correction,{**summarize(changed),**risk_metrics(changed)})
