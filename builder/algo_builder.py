@@ -49,6 +49,70 @@ class Data:
     pass
 
 
+# Model arithmetic uses float64. Validate exact archive counts before casting,
+# rather than accepting a rounded integer as provider-reported evidence.
+from decimal import Decimal as _ArchiveDecimal, InvalidOperation as _ArchiveCountInvalid
+MAX_ARCHIVE_EXACT_COUNT=2**53
+
+
+def archive_count(value):
+    if value is None or value is pd.NA:
+        return float("nan"),"missing"
+    if isinstance(value,(bool,np.bool_)):
+        return float("nan"),"invalid"
+    if isinstance(value,(int,np.integer)):
+        if value<0:return float("nan"),"invalid"
+        if value>MAX_ARCHIVE_EXACT_COUNT:return float("nan"),"precision_limited"
+        return float(value),"observed"
+    if isinstance(value,(float,np.floating)):
+        v=float(value)
+        if math.isnan(v):return float("nan"),"missing"
+        if not math.isfinite(v) or v<0 or not v.is_integer():
+            return float("nan"),"invalid"
+        # REAL input may have rounded 2**53+1 to 2**53 before this read.
+        if v>=MAX_ARCHIVE_EXACT_COUNT:return float("nan"),"precision_limited"
+        return v,"observed"
+    if not isinstance(value,(str,_ArchiveDecimal)):
+        return float("nan"),"invalid"
+    raw=str(value).strip()
+    if not raw:return float("nan"),"missing"
+    if len(raw)>64:return float("nan"),"invalid"
+    try:v=_ArchiveDecimal(raw)
+    except _ArchiveCountInvalid:return float("nan"),"invalid"
+    if not v.is_finite() or v<0 or v!=v.to_integral_value():
+        return float("nan"),"invalid"
+    if v>MAX_ARCHIVE_EXACT_COUNT:return float("nan"),"precision_limited"
+    return float(v),"observed"
+
+
+def archive_count_tally():
+    return {"observed":0,"missing":0,"invalid":0,"precision_limited":0,"observed_zero":0}
+
+
+def archive_count_array(values,tally):
+    def checked():
+        for raw in values:
+            value,state=archive_count(raw)
+            tally[state]+=1
+            if state=="observed" and value==0:tally["observed_zero"]+=1
+            yield value
+    return np.fromiter(checked(),dtype="float64",count=len(values))
+
+
+def _read_count_csv(path,**kwargs):
+    # Preserve original count lexemes even when a column mixes integers and
+    # blanks. Pandas' inferred float dtype can round before validation.
+    headers=pd.read_csv(path,nrows=0,**kwargs).columns
+    dtypes={c:"string" for c in headers if c.strip().lower() in ("volume","oi","open_interest")}
+    return pd.read_csv(path,dtype=dtypes,**kwargs)
+
+
+def _archive_count_receipt(D,tallies,volume_basis):
+    D.historical_input["count_evidence"]={"model_max_exact_source_integer":MAX_ARCHIVE_EXACT_COUNT,
+          "real_boundary_precision_unknown":True,"unknown_not_zero":True,
+          "volume_model_basis":volume_basis,**tallies}
+
+
 def _to_min(series):
     d = pd.to_datetime(series)
     if getattr(d.dt, "tz", None) is not None:
@@ -188,13 +252,14 @@ def load_data(spot_csv, opt_dir, log=print):
     D = Data()
     D._bars = {}
     D._cache = {}
-    sp = pd.read_csv(spot_csv)
+    tallies={k:archive_count_tally() for k in ("spot_volume","futures_volume","option_volume","option_oi")}
+    sp = _read_count_csv(spot_csv)
     sp.columns = [c.strip().lower() for c in sp.columns]
     for c in ["datetime", "open", "high", "low", "close"]:
         if c not in sp.columns:
             raise ValueError("স্পট CSV-তে '%s' কলাম নেই" % c)
     if "volume" not in sp.columns:
-        sp["volume"] = 0
+        sp["volume"] = pd.NA
     sp["t"] = _to_min(sp["datetime"])
     sp = sp.sort_values("t").drop_duplicates("t")
     mod = sp["t"] % 1440
@@ -204,7 +269,7 @@ def load_data(spot_csv, opt_dir, log=print):
     D.h = sp["high"].to_numpy("float64")
     D.l = sp["low"].to_numpy("float64")
     D.c = sp["close"].to_numpy("float64")
-    D.v = sp["volume"].fillna(0).to_numpy("float64")
+    D.v = archive_count_array(sp["volume"],tallies["spot_volume"])
     _spot_finish(D, log)
 
     D.opt = {}
@@ -218,7 +283,7 @@ def load_data(spot_csv, opt_dir, log=print):
     want = {"datetime", "expiry", "type", "strike", "lot", "open", "high", "low", "close", "volume", "oi", "open_interest"}
     for f in files:
         try:
-            df = pd.read_csv(f, usecols=lambda c: c.strip().lower() in want)
+            df = _read_count_csv(f, usecols=lambda c: c.strip().lower() in want)
         except Exception as e:
             log("  বাদ (পড়া যায়নি): %s %s" % (f, e))
             continue
@@ -241,10 +306,12 @@ def load_data(spot_csv, opt_dir, log=print):
                 D.opt_contract_lot[key] = int(lots[0])
             else:
                 D.opt_contract_lot.pop(key,None)
-            def column(name):
-                return pd.to_numeric(g[name],errors="coerce").to_numpy("float64") if name in g else None
+            def column(name,field):
+                if name not in g:
+                    tallies[field]["missing"]+=len(g);return None
+                return archive_count_array(g[name],tallies[field])
             # CSV has no authoritative candle interval metadata.
-            D.opt_liq[key] = (column("volume"),column("oi" if "oi" in g else "open_interest"),None)
+            D.opt_liq[key] = (column("volume","option_volume"),column("oi" if "oi" in g else "open_interest","option_oi"),None)
         for ex, g in df.groupby("ex"):
             ex = int(ex)
             D.exp_lot[ex] = int(g["lot"].mode().iloc[0])
@@ -256,6 +323,7 @@ def load_data(spot_csv, opt_dir, log=print):
     _opt_finish(D, log)
     _historical_input(D, "csv_archive", None, None,
                       "observed" if D.opt else "no_option_rows")
+    _archive_count_receipt(D,tallies,"spot_csv")
     return D
 
 
@@ -291,17 +359,22 @@ def _load_db_raw(db_dir, inst, d0=None, d1=None, log=print, spot_only=False, opt
         con.close()
     if not rows:
         raise ValueError("%s: এই সময়ে স্পট ডেটা নেই (%s → %s)" % (inst, day_str(day0), day_str(day1)))
-    a = np.array(rows, dtype="float64")
+    tallies={k:archive_count_tally() for k in ("spot_volume","futures_volume","option_volume","option_oi")}
+    a = np.array([r[:5] for r in rows], dtype="float64")
     t = a[:, 0].astype("int64")
     mod = t % 1440
     keep = (mod >= OPEN_MIN) & (mod <= OPEN_MIN + 374)
     D.t = t[keep]
-    D.o, D.h, D.l, D.c, D.v = (a[keep, k].copy() for k in (1, 2, 3, 4, 5))
+    D.o, D.h, D.l, D.c = (a[keep, k].copy() for k in (1, 2, 3, 4))
+    D.v=archive_count_array([row[5] for row,in_session in zip(rows,keep) if in_session],tallies["spot_volume"])
     if fv:      # স্পট ইনডেক্সে ভলিউম নেই, তাই নিকটতম মাসিক ফিউচারের ভলিউম বসাই
-        fa = np.array(fv, dtype="float64")
-        ft = fa[:, 0].astype("int64")
-        idx = np.minimum(np.searchsorted(ft, D.t), len(ft) - 1)
-        D.v = np.where(ft[idx] == D.t, fa[idx, 1], 0.0)
+        ft=np.array([row[0] for row in fv],dtype="int64")
+        values=archive_count_array([row[1] for row in fv],tallies["futures_volume"])
+        idx=np.minimum(np.searchsorted(ft,D.t),len(ft)-1)
+        matched=ft[idx]==D.t
+        # Missing overlay minute is neither observed zero nor a nearest row.
+        D.v=np.where(matched,values[idx],np.nan)
+        tallies["futures_volume"]["unmatched_spot_minutes"]=int(np.count_nonzero(~matched))
     _spot_finish(D, log)
 
     D.opt = {}
@@ -343,8 +416,11 @@ def _load_db_raw(db_dir, inst, d0=None, d1=None, log=print, spot_only=False, opt
                     raise ValueError("Duplicate or unordered option candle minute")
                 D.opt[key] = (b[:, 0].copy(), b[:, 1] / 100.0, b[:, 2] / 100.0,
                               b[:, 3] / 100.0, b[:, 4] / 100.0)
-                D.opt_liq[key] = (np.array([row[5] for row in r],dtype="float64") if "v" in cols else None,
-                                  np.array([row[6] for row in r],dtype="float64") if "oi" in cols else None,1)
+                def count_column(column,offset,field):
+                    if column not in cols:
+                        tallies[field]["missing"]+=len(r);return None
+                    return archive_count_array([row[offset] for row in r],tallies[field])
+                D.opt_liq[key] = (count_column("v",5,"option_volume"),count_column("oi",6,"option_oi"),1)
                 if lot:
                     D.exp_lot[ex] = int(lot)
                     if isinstance(lot,(int,float)) and lot>0 and int(lot)==lot:
@@ -361,6 +437,7 @@ def _load_db_raw(db_dir, inst, d0=None, d1=None, log=print, spot_only=False, opt
     option_state = ("not_requested" if spot_only else "observed" if D.opt else
                     "no_option_rows" if os.path.exists(op_path) else "archive_missing")
     _historical_input(D, "sqlite_archive", d0, d1, option_state)
+    _archive_count_receipt(D,tallies,"futures_exact_minute_overlay" if fv else "spot_sqlite")
     return D
 
 
