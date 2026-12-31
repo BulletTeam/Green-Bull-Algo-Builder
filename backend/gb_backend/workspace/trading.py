@@ -228,6 +228,49 @@ class TradingMixin:
                 return reports.retain(c,owner,run_id,digest,saved,result,charts)
         return dict(result,archive_source=source) if source is not None else result
 
+    def advisor_saved_strategy(self,token,b):
+        """Explicit owner-owned saved revision and one enabled research Case.
+
+        Only retained archive reads and the existing deterministic model. No
+        run retention, apply, provider calls, credentials or trading actions.
+        """
+        from ..strategy.revision_review import owned_revision
+        from ..database.builder_history import run_saved_backtest,saved_backtest_availability
+        from ..database.private_upstox_backtest import route,load_batches
+        required={"strategy_id","snapshot_hash","days","coverage_token","archive_source","case_index"}
+        if (not isinstance(b,dict) or not required<=set(b)<=required|{"archive_end"}
+                or ("archive_end" in b and type(b["archive_end"]) is not str)
+                or type(b["days"]) is not int or not 1<=b["days"]<=31
+                or not isinstance(b["coverage_token"],str) or not re.fullmatch(r"[0-9a-f]{64}",b["coverage_token"])
+                or type(b["case_index"]) is not int or b["case_index"]<0
+                or b["archive_source"] not in ("existing_archive","private_upstox","private_legacy")):
+            raise ValueError("invalid saved Advisor scope")
+        source=b["archive_source"];case_index=b["case_index"]
+        with self.workspace(token) as (c,owner):
+            saved=owned_revision(c,owner,b["strategy_id"],b["snapshot_hash"])
+            cases=saved["settings"].get("cases",[])
+            if not 0<=case_index<len(cases) or cases[case_index].get("on") is not True:
+                raise Denied("advisor_case_unavailable")
+            binding=route(c,owner) if source!="existing_archive" else None
+        if self.market_reader is None:raise Denied("market_service_unavailable")
+        archive_scope={"archive_end":b["archive_end"]} if "archive_end" in b else {}
+        private={}
+        if source!="existing_archive":
+            if binding is None:raise Denied("private_upstox_account_unavailable")
+            family="private_legacy_sqlite_paise" if source=="private_legacy" else "private_provider_exact"
+            private["private_archive"]=lambda *args:load_batches(lambda:self.workspace(token),owner,binding,*args,option_family=family)
+        coverage=saved_backtest_availability(self.market_reader,saved,**archive_scope,**private)
+        if coverage["state"]!="verified":raise Denied("archive_coverage_unavailable")
+        if b["days"]>coverage["max_days"]:raise Denied("backtest_duration_exceeds_archive")
+        if b["coverage_token"]!=coverage["coverage_token"]:raise Denied("archive_coverage_changed")
+        scope=dict(instrument=saved["instrument"],first=coverage["covered_dates"][b["days"]-1],last=coverage["through_date"])
+        result=run_saved_backtest(self.market_reader,saved,scope,advisor_case=case_index,**private)
+        with self.workspace(token) as (c,principal):
+            if principal!=owner:raise Denied("not_found")
+            owned_revision(c,owner,b["strategy_id"],b["snapshot_hash"])
+            if source!="existing_archive" and route(c,owner)!=binding:raise Denied("archive_coverage_changed")
+        return dict(result,archive_source=source,archive_end=b.get("archive_end"),days=b["days"])
+
     def saved_backtest_reports(self,token,b):
         from ..strategy.pg_backtest_reports import list_owned
         with self.workspace(token) as (c,owner):

@@ -4169,6 +4169,9 @@ def exercise_browser(pools,directory,root):
             # Independent disposable login quota after earlier browser cases.
             from sqlalchemy import text
             with pools["identity"].transaction() as c:c.execute(text("DELETE FROM gb_identity.attempts"))
+            from managed_advisor_browser import exercise_managed_advisor_browser
+            exercise_managed_advisor_browser(browser,origin,_open_quant_page)
+            with pools["identity"].transaction() as c:c.execute(text("DELETE FROM gb_identity.attempts"))
             from pg_sheet_graph_browser import exercise_sheet_graph_browser
             exercise_sheet_graph_browser(browser,origin)
             browser.close()

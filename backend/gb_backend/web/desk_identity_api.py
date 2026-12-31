@@ -381,6 +381,8 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
     if operational and hasattr(auth,'backtest_saved_strategy'):
         post_ops['/api/workspace/backtest/saved']=('backtest_saved_strategy',{'strategy_id','snapshot_hash','days','coverage_token'})
         post_ops['/api/workspace/backtest/coverage']=('backtest_saved_strategy',{'strategy_id','snapshot_hash'})
+    if operational and hasattr(auth,'advisor_saved_strategy'):
+        post_ops['/api/workspace/backtest/advisor']=('advisor_saved_strategy',{'strategy_id','snapshot_hash','days','coverage_token','archive_source','case_index'})
     if operational and hasattr(auth,'saved_backtest_reports'):
         post_ops['/api/workspace/backtest/reports']=('saved_backtest_reports',{'strategy_id','snapshot_hash'})
         post_ops['/api/workspace/backtest/report']=('read_backtest_report',{'run_id'})
@@ -590,7 +592,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
                          '/api/workspace/trading/paper/stop',
                          '/api/workspace/instrument/research','/api/workspace/research','/api/workspace/charts/stress-replay',
                          '/api/workspace/strategies/save','/api/workspace/strategies/export',
-                         '/api/workspace/backtest/coverage','/api/workspace/backtest/saved','/api/workspace/backtest/payoff',
+                         '/api/workspace/backtest/coverage','/api/workspace/backtest/saved','/api/workspace/backtest/payoff','/api/workspace/backtest/advisor',
                          '/api/workspace/backtest/reports','/api/workspace/backtest/report','/api/workspace/backtest/report/chart',
                          '/api/workspace/gb-ai/command','/api/workspace/gb-ai/scorecard',
                          '/api/workspace/gb-ai/journal','/api/workspace/gb-ai/journal/evaluate',
@@ -789,6 +791,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
                              and ('archive_end' not in body or isinstance(body['archive_end'],str))
                              and ('archive_source' not in body or body['archive_source'] in
                                   ('existing_archive','private_upstox','private_legacy')))
+                         or (method=='advisor_saved_strategy' and set(body)==keys|{'archive_end'} and isinstance(body['archive_end'],str))
                          or (method=='workspace_calendar_chart_studies' and set(body)==keys|{'view'})
                          or (method=='lab_data' and keys<=set(body)<=keys|{'benchmark','book'} and body.get('kind')=='portfolio')
                          or (method=='groww_snapshot' and set(body)==keys|{'valuation_exchange'})

@@ -774,7 +774,7 @@ function quantBacktestChoice(){
  const row=items.get(resultsChoice.value);resultsReport.replaceChildren();resultRow=row||null;
  if(!row||!builderScope){resultsStatus.textContent='Choose a saved Strategy Library revision.';return;}
  resultsStatus.textContent=row.name+' · '+row.instrument+' · '+row.snapshot_hash;
- const receipt= savedBacktestPanel(row,resultsReport);receipt.open=true;resultsReport.append(receipt);
+ const receipt=savedBacktestPanel(row,resultsReport,{advisorCurrent:()=>gbChatPage==='res'&&resultRow===row&&builderScope===user?.uid});receipt.open=true;resultsReport.append(receipt);
 }
 resultsChoice.onchange=quantBacktestChoice;
 async function readyEditor(){
@@ -821,8 +821,10 @@ async function openSavedInBuilder(row){
  }catch(e){toastMsg(e.message);}
 }
 const followPage=page=>{
- if(gbChatPage!==page)gbCloseBuilderChat();
+ const changed=gbChatPage!==page;
+ if(changed)gbCloseBuilderChat();
  gbChatPage=page;
+ if(changed)resultsReport.querySelector('details')?.gbAdvisorScopeChanged?.();
 };
 const openSavedInResults=row=>{followPage('res');return showResults(row);};
 document.getElementById('quantResultsRefresh').onclick=()=>showResults();

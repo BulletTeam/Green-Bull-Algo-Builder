@@ -694,7 +694,99 @@ def preview_saved_payoff(pool,saved,day,expiry,case_index,*,today=None):
         engine.RUN_LOCK.release()
 
 
-def run_saved_backtest(pool, saved, scope, *, today=None, private_archive=None, capture_report=False):
+def _advisor_result(saved,receipt,case_index,*,advisor=None,reason=None,sample=None):
+    return dict(state="completed" if advisor is not None else "unavailable",reason=reason,
+                strategy_id=saved["strategy_id"],snapshot_hash=saved["snapshot_hash"],instrument=saved["instrument"],
+                dataset=receipt,case_index=case_index,advisor=advisor,sample=sample,
+                assistant=dict(name="GB AI",capability="strategy_research",mode="deterministic_history",llm_used=False),
+                execution_eligible=False,live_orders_enabled=False)
+
+
+def _historical_model_skips(result):
+    # Intentional strategy IV/gap filters are not missing source observations.
+    return {reason:count for reason,count in result.get("meta",{}).get("skipped",{}).items()
+            if count and reason.split("] ")[-1] not in ("IV ফিল্টার","গ্যাপ ফিল্টার")}
+
+
+def _run_exact_advisor(engine,D,raw,saved,receipt,index):
+    """Use the canonical deterministic engine, never auto-apply its suggestions."""
+    import json
+    from copy import deepcopy
+    from time import monotonic
+
+    def unavailable(reason,sample=None):
+        return _advisor_result(saved,receipt,index,reason=reason,sample=sample)
+    baseline=engine.norm_settings(raw)
+    for i,case in enumerate(baseline["cases"]):case["on"]=(i==index)
+    if baseline["general"]["split"]<=0:baseline["general"]["split"]=70
+    try:engine.advisor_formula_guard(baseline)
+    except ValueError:return unavailable("custom_formula_advisor_unsupported")
+    witness=engine.backtest(D,baseline,light="trades")
+    if _historical_model_skips(witness):return unavailable("strategy_inputs_incomplete")
+    trades=witness["trades"];split=witness["meta"].get("split_date") or "9999-12-31"
+    sample=dict(total_trades=len(trades),train_trades=sum(t["date"]<split for t in trades),
+                min_total_trades=40,min_train_trades=25)
+    if sample["total_trades"]<40:return unavailable("advisor_insufficient_total_trades",sample)
+    if sample["train_trades"]<25:return unavailable("advisor_insufficient_train_trades",sample)
+    # Bypass the legacy candidate-search's broad Exception guards so an
+    # expired cooperative budget cannot be mistaken for an invalid trial.
+    class AdvisorBudgetExceeded(BaseException):pass
+    deadline=monotonic()+60
+    def progress(_fraction):
+        # Cooperative wall budget at deterministic engine trial boundaries;
+        # never return partially searched suggestions as a completed result.
+        if monotonic()>deadline:raise AdvisorBudgetExceeded()
+    try:
+        advised=engine.clean(engine.advise_v4(D,baseline,{"case":index,"req":""},progress))
+        progress(1)
+    except AdvisorBudgetExceeded:return unavailable("advisor_compute_budget_exceeded",sample)
+    except ValueError:return unavailable("advisor_model_unavailable",sample)
+    if (advised.get("engine")!="GB-QAI v4" or advised.get("execution_eligible") is not False or
+            advised.get("assistant",{}).get("llm_used") is not False or
+            advised.get("analysis_scope",{}).get("case_index")!=index):
+        return unavailable("advisor_scope_unverified",sample)
+    # Re-evaluate only the published proposals against the same exact loaded
+    # source; an omitted candidate source or mismatched metric cannot be shown
+    # as a successful historical suggestion. Never change the saved revision.
+    try:
+        checked_base=engine.clean(engine.backtest(D,baseline,light=True))
+        if _historical_model_skips(checked_base):return unavailable("strategy_inputs_incomplete",sample)
+        for split in ("all","train","test"):
+            for field in ("n","net","dd","pf"):
+                if checked_base["stats"][split][field]!=advised["base"][split][field]:
+                    return unavailable("advisor_baseline_metrics_unverified",sample)
+        progress(1)
+        profiles=advised.get("profiles")
+        if not isinstance(profiles,list) or {p.get("key") for p in profiles}!={"safe","bal","agg"}:
+            return unavailable("advisor_scope_unverified",sample)
+        for profile in profiles:
+            candidate=deepcopy(baseline)
+            for mutation in profile["apply"]:
+                path=mutation["path"];prefix=f"cases.{index}."
+                if (not isinstance(path,str) or not (path.startswith("ind.") or
+                        path.startswith(prefix) and path[len(prefix):].split(".")[0] in
+                        {"strike","sl","tp","trail","be","tg","legs","basket","time_stop","entry","exit"})):
+                    return unavailable("advisor_scope_unverified",sample)
+                engine.set_path(candidate,path,deepcopy(mutation["value"]))
+            if (candidate["general"]!=baseline["general"] or any(c!=baseline["cases"][i]
+                    for i,c in enumerate(candidate["cases"]) if i!=index)):
+                return unavailable("advisor_scope_unverified",sample)
+            checked=engine.clean(engine.backtest(D,candidate,light=True))
+            if _historical_model_skips(checked):return unavailable("advisor_candidate_inputs_incomplete",sample)
+            for split in ("all","train","test"):
+                for field in ("n","net","dd","pf"):
+                    if checked["stats"][split][field]!=profile["pack"][split][field]:
+                        return unavailable("advisor_candidate_metrics_unverified",sample)
+            progress(1)
+    except AdvisorBudgetExceeded:return unavailable("advisor_compute_budget_exceeded",sample)
+    except (KeyError,TypeError,ValueError,IndexError):return unavailable("advisor_scope_unverified",sample)
+    advised.pop("secs",None)  # elapsed machine time is not deterministic model evidence
+    if len(json.dumps(advised,ensure_ascii=False,allow_nan=False).encode("utf-8"))>1_000_000:
+        return unavailable("advisor_response_budget_exceeded",sample)
+    return _advisor_result(saved,receipt,index,advisor=advised,sample=sample)
+
+
+def run_saved_backtest(pool, saved, scope, *, today=None, private_archive=None, capture_report=False, advisor_case=None):
     """Run the actual Builder engine against an exact, bounded central dataset.
 
     The caller resolves the active owner-owned revision. This function never
@@ -720,6 +812,13 @@ def run_saved_backtest(pool, saved, scope, *, today=None, private_archive=None, 
         raise Denied("secondary_index_research_only")
     if not raw["cases"]:
         raise ValueError("saved strategy has no cases")
+    advisor=advisor_case is not None
+    if advisor and (not auto or capture_report or type(advisor_case) is not int or not 0<=advisor_case<len(raw["cases"])
+                    or raw["cases"][advisor_case].get("on") is not True):
+        raise ValueError("explicit enabled Advisor case required")
+    def unavailable(receipt):
+        if advisor:return _advisor_result(saved,receipt,advisor_case,reason=receipt.get("state","history_unavailable"))
+        return _saved_result(saved,receipt)
     for field,chosen in (("from",first),("to",last)):
         value=raw["general"].get(field)
         if value:
@@ -729,7 +828,7 @@ def run_saved_backtest(pool, saved, scope, *, today=None, private_archive=None, 
 
     if auto:
         data,receipt=_automatic_history(pool,validated,first,last,today,**({"private_archive":private_archive} if private_archive else {}))
-        if data is None:return _saved_result(saved,receipt)
+        if data is None:return unavailable(receipt)
     builder=str(Path(__file__).resolve().parents[3]/"builder")
     if builder not in sys.path:sys.path.insert(0,builder)
     import algo_builder as engine
@@ -741,7 +840,7 @@ def run_saved_backtest(pool, saved, scope, *, today=None, private_archive=None, 
     try:
         engine.BASE_TF=1
         normalized=engine.norm_settings(raw)
-        enabled=[c for c in normalized["cases"] if c["on"]]
+        enabled=[normalized["cases"][advisor_case]] if advisor else [c for c in normalized["cases"] if c["on"]]
         if not enabled:
             raise ValueError("saved strategy has no enabled cases")
         if not 1<=normalized["general"]["max_trades"]<=100:
@@ -765,28 +864,27 @@ def run_saved_backtest(pool, saved, scope, *, today=None, private_archive=None, 
                         or (expiries[k],day) not in expiry_dates):
                     expiry_gaps.append(dict(date=day,reason="missing_strategy_expiry_archive"))
             if expiry_gaps:
-                return _saved_result(saved,dict(receipt,state="history_unavailable",gaps=expiry_gaps))
+                return unavailable(dict(receipt,state="history_unavailable",gaps=expiry_gaps))
             # The engine applies all other saved settings unchanged.
             raw["general"].update({"from":first.isoformat(),"to":last.isoformat()})
         else:
             _,D,receipt=load_builder_dataset(pool,validated,today=today,engine=engine)
         if receipt["state"]!="stored_history" or not D.opt:
+            if advisor:return unavailable(dict(receipt,state="history_unavailable"))
             raise ValueError("exact historical option data unavailable")
         # The legacy single-leg evaluator uses an expiry-wide lot. Refuse
         # unknown or inconsistent lots rather than accepting its fallback of 1.
         if any(ex not in D.exp_lot for ex in D.expiries) or any(
                 key not in D.opt_contract_lot or D.opt_contract_lot[key]!=D.exp_lot[key[0]]
                 for key in D.opt):
+            if advisor:return unavailable(dict(receipt,state="contract_lot_metadata_unavailable"))
             raise ValueError("exact consistent archived contract lots required")
+        if advisor:return _run_exact_advisor(engine,D,raw,saved,receipt,advisor_case)
         result=engine.clean(engine.backtest(D,raw))
         if len(json.dumps(result,ensure_ascii=False,allow_nan=False).encode("utf-8"))>4_000_000:
             raise ValueError("backtest result exceeds response budget; narrow the date range")
         if auto:
-            skipped=result.get("meta",{}).get("skipped",{})
-            # An IV/gap strategy filter intentionally removes sessions. The
-            # other known skips denote missing or unsupported model inputs.
-            unsafe={reason:count for reason,count in skipped.items()
-                    if count and reason.split("] ")[-1] not in ("IV ফিল্টার","গ্যাপ ফিল্টার")}
+            unsafe=_historical_model_skips(result)
             if unsafe:return _saved_result(saved,dict(receipt,state="strategy_inputs_incomplete",engine_skips=unsafe))
         if capture_report:
             result["report"]=engine.backtest_job_report(D,raw,{"inst":saved["instrument"]},result)
