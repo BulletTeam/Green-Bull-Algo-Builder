@@ -9,7 +9,7 @@ import sqlite3
 
 from .setup_evidence import known_slots, slot_supported
 from .setup_sources import ORB, session_sources, source_plan
-from .mapped_model import simulate
+from .mapped_model import simulate, mapped_volume_count
 
 IST = timezone(timedelta(hours=5, minutes=30))
 SEGMENTS = {
@@ -82,9 +82,12 @@ def session_row_state(rows,start,interval):
     if [r[0] for r in rows] != list(range(start, start+375*60, interval*60)):
         return "incomplete_session" if rows else "missing_session"
     for _, o, h, l, c, vol in rows:
+        # Finite numeric but invalid count (negative, fractional, unsafe
+        # REAL) remains raw in the export and unknown to count evidence;
+        # it must not discard otherwise valid OHLC for price-only modeling.
         if (any(type(p) not in (float, int) or not math.isfinite(p) or p <= 0 for p in (o,h,l,c))
                 or h < max(o,l,c) or l > min(o,c)
-                or vol is not None and (type(vol) not in (float,int) or not math.isfinite(vol) or vol < 0)):
+                or vol is not None and (type(vol) not in (float,int) or not math.isfinite(vol))):
             return "invalid_candles"
     return None
 
@@ -95,8 +98,8 @@ def session_view(engine, rows, interval):
     data=engine.contract_view(None,(minutes,*arrays[1:5]))
     # Never turn an unrepresentable exact count into a rounded strategy input.
     # Preserve the original source row for the private export and liquidity.
-    data.v=engine.np.array([float(r[5]) if r[5] is not None and
-                           r[5]<=2**53-1 and int(r[5])==r[5] else engine.np.nan for r in rows])
+    counts=[mapped_volume_count(r[5]) for r in rows]
+    data.v=engine.np.array([float(v) if v is not None and v<=2**53-1 else engine.np.nan for v in counts])
     data.base=interval
     return data
 

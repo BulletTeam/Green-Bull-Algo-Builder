@@ -85,6 +85,17 @@ function mappedScenarioReceiptMatches(m,r,units){
     Array.isArray(m.chart.markers)&&Array.isArray(m.chart.equity)&&Array.isArray(m.chart.payoffs)&&
     Number.isFinite(m.chart.drawdown)&&m.input_snapshot?.general?.mapped_series?.series_id===b.series_id);
 }
+function mappedLiquidityLabel(m, evidence, state){
+  if(m.liquidity_basis!=='previous_completed_source_minute')return 'Legacy liquidity '+state+' (previous completed minute not verified)';
+  if(!evidence||evidence.basis!==m.liquidity_basis||evidence.state!==state||
+    !Number.isSafeInteger(evidence.expected_minute))return 'Previous completed minute unavailable';
+  const hm=minute=>String(Math.floor((minute%1440)/60)).padStart(2,'0')+':'+String(minute%60).padStart(2,'0');
+  const known=['observed_positive','observed_zero'].includes(state)&&evidence.source_minute===evidence.expected_minute&&
+    typeof evidence.volume_exact==='string'&&/^(0|[1-9][0-9]*)$/.test(evidence.volume_exact)&&
+    (state==='observed_zero'?evidence.volume_exact==='0':evidence.volume_exact!=='0');
+  if(!known)return 'Previous completed '+hm(evidence.expected_minute)+' IST · Volume unavailable';
+  return 'Previous completed '+hm(evidence.source_minute)+' IST · Volume '+evidence.volume_exact+' · '+(state==='observed_zero'?'Observed zero':'Observed positive');
+}
 function mappedScenarioReport(m,exportJson){
   const premium=m.price_basis==='exact_mapped_option_premium';
   const host=h('section',{class:'card','aria-label':'Mapped historical scenario report',style:'overflow-wrap:anywhere'},
@@ -101,8 +112,8 @@ function mappedScenarioReport(m,exportJson){
     mappedScenarioLine(m.chart.candles.map(p=>({x:p.minute,y:p.close})),marks,premium?'Observed premium close chart with modeled entry and exit markers':'Observed close chart with modeled entry and exit markers'));
   for(const t of m.trades){
     const details=h('details',{},h('summary',{},t.side+' '+t.quantity+' · '+t.entry+' @ '+t.entry_price+' → '+t.exit+' @ '+t.exit_price+' · net '+t.net.toFixed(2)+' · '+t.reason),
-      h('p',{},'Entry liquidity: '+t.entry_liquidity+' · gross '+t.gross.toFixed(2)+' · costs '+t.costs.toFixed(2)));
-    for(const e of t.exits)details.append(h('div',{},'Modeled exit · '+e.quantity+' @ '+e.price+' · '+e.liquidity));
+      h('p',{},'Entry liquidity: '+mappedLiquidityLabel(m,t.entry_liquidity_evidence,t.entry_liquidity)+' · gross '+t.gross.toFixed(2)+' · costs '+t.costs.toFixed(2)));
+    for(const e of t.exits)details.append(h('div',{},'Modeled exit · '+e.quantity+' @ '+e.price+' · '+mappedLiquidityLabel(m,e.liquidity_evidence,e.liquidity)));
     host.append(details);
   }
   if(m.chart.equity.length){

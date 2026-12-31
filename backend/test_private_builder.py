@@ -106,6 +106,8 @@ class PrivateBuilderTests(unittest.TestCase):
                 db.executemany("INSERT INTO bars(series_id,ts,o,h,l,c,volume,fetched_at) VALUES (?,?,?,?,?,?,?,?)",
                     [(option_series,start+i*60,120 if i==15 else 100,121 if i==15 else 101,
                       119 if i==15 else 99,120 if i==15 else 100,2,start+86400) for i in range(375)])
+                db.execute("UPDATE bars SET volume=0 WHERE series_id=? AND ts=?",(option_series,start+4*60))
+                db.execute("UPDATE bars SET volume=999999 WHERE series_id=? AND ts=?",(option_series,start+5*60))
                 db.commit()
             finally:
                 db.close()
@@ -117,6 +119,11 @@ class PrivateBuilderTests(unittest.TestCase):
             self.assertEqual(model["net"],1000.)
             self.assertEqual(model["price_basis"],"exact_mapped_option_premium")
             self.assertEqual(model["source_snapshot"]["binding"]["series_id"],option_series)
+            trade,=model["trades"]
+            self.assertEqual(trade["entry_liquidity"],"observed_zero")
+            self.assertEqual(trade["entry_liquidity_evidence"]["source_minute"],trade["entry_minute"]-1)
+            self.assertEqual(trade["entry_liquidity_evidence"]["volume_exact"],"0")
+            self.assertEqual(model["source_snapshot"]["rows"][5][5],999999)
             self.assertFalse(model["expiry_payoff_available"] or model["broker_contract_metadata_verified"] or model["execution_eligible"])
             self.assertEqual(json.loads(result["model_export"]),model)
             self.assertEqual(self.call(alice,route,body=option_body,cookie=cookie_b)[0],401)

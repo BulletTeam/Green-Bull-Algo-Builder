@@ -188,8 +188,10 @@ class MappedSessionTests(unittest.TestCase):
         self.settings["cases"][0].update(trigger="time",entry_time="09:20",exit=[],
              sl={"mode":"none"},tp={"mode":"none"},tg={"on":True,"unit":"pts",
              "t1":{"val":5,"qty":50},"a1":{"mode":"none"},"t2":{"on":False}})
-        self.db.execute("UPDATE bars SET o=100,h=106,l=99,c=105,volume=0 WHERE series_id=? AND ts=?",
+        self.db.execute("UPDATE bars SET o=100,h=106,l=99,c=105,volume=999999 WHERE series_id=? AND ts=?",
                         (key,self.start+6*60))
+        self.db.execute("UPDATE bars SET volume=0 WHERE series_id=? AND ts=?",
+                        (key,self.start+5*60))
         self.db.execute("UPDATE bars SET o=110,h=111,l=109,c=110 WHERE series_id=? AND ts=?",
                         (key,self.start+15*60))
         self.db.commit()
@@ -220,6 +222,80 @@ class MappedSessionTests(unittest.TestCase):
         self.assertEqual([r["drawdown"] for r in receipt["chart"]["equity"]],[10,0])
         self.assertEqual(receipt["chart"]["drawdown"],10)
         self.assertEqual(receipt["net"],10)
+
+    def make_integer_volume_archive(self):
+        # Exact retained INTEGER fixture; ordinary Dhan archive REAL affinity
+        # cannot assert source integer precision at or above 2**53.
+        self.db.executescript("""
+            ALTER TABLE bars RENAME TO bars_real;
+            CREATE TABLE bars (series_id TEXT NOT NULL, ts INTEGER NOT NULL,
+                o REAL,h REAL,l REAL,c REAL,volume INTEGER,iv REAL,oi REAL,
+                strike REAL,spot REAL,fetched_at INTEGER NOT NULL,
+                PRIMARY KEY(series_id,ts)) WITHOUT ROWID;
+            INSERT INTO bars SELECT * FROM bars_real;
+            DROP TABLE bars_real;
+        """)
+        self.db.commit()
+
+    def test_previous_completed_counts_never_entry_candle_or_invalid_real(self):
+        from gb_backend.strategy.mapped_model import reproduce, mapped_liquidity_evidence
+        key=self.seed("OPTIDX","NSE_FNO")
+        self.settings["general"].update(tf=5,lots=1,sqoff="09:30",brokerage=0,slip=0,charges_pct=0)
+        self.settings["cases"][0].update(trigger="time",entry_time="09:20",exit=[])
+        self.db.execute("UPDATE bars SET o=110,h=111,l=109,c=110,volume=999999 WHERE series_id=? AND ts=?",
+                        (key,self.start+15*60))
+        self.db.execute("UPDATE bars SET volume=999999 WHERE series_id=? AND ts=?",(key,self.start+5*60))
+        self.db.execute("UPDATE bars SET volume=0 WHERE series_id=? AND ts=?",(key,self.start+14*60))
+        for value,expected,count in ((2,"observed_positive",2),(0,"observed_zero",0),(None,"unknown",None),
+                                     (.5,"unknown",None),(-1,"unknown",None),(2**53+1,"unknown",None)):
+            with self.subTest(value=value):
+                self.db.execute("UPDATE bars SET volume=? WHERE series_id=? AND ts=?",(value,key,self.start+4*60))
+                self.db.commit()
+                result=self.model("OPTIDX","NSE_FNO",65);model=result["model"]
+                self.assertEqual(model["net"],650.)
+                self.assertEqual(model["trades"][0]["quantity"],65)
+                trade,=model["trades"]
+                incoming=trade["entry_liquidity_evidence"]
+                self.assertEqual(trade["entry_liquidity"],expected)
+                self.assertEqual(incoming["state"],expected)
+                self.assertEqual(incoming["source_minute"],trade["entry_minute"]-1)
+                self.assertEqual(incoming["volume"],count)
+                self.assertEqual(incoming["volume_exact"],None if count is None else str(count))
+                self.assertEqual(trade["exits"][0]["liquidity"],"observed_zero")
+                self.assertEqual(trade["exits"][0]["liquidity_evidence"]["source_minute"],trade["exit_minute"]-1)
+                self.assertEqual(model["chart"]["candles"][4]["volume"],count)
+                self.assertEqual(model["source_snapshot"]["rows"][5][5],999999)
+                if value==2**53+1:
+                    self.assertEqual(model["source_snapshot"]["rows"][4][5],float(value))
+                    self.assertIsInstance(model["source_snapshot"]["rows"][4][5],float)
+                self.assertEqual(reproduce(engine,json.loads(result["model_export"])),model)
+        rows=model["source_snapshot"]["rows"];data=mapped_session.session_view(engine,rows,1)
+        first=mapped_liquidity_evidence(engine,rows,data,int(data.t[0]))
+        self.assertEqual(first["state"],"unknown")
+        self.assertIsNone(first["source_minute"])
+
+    def test_exact_integer_archive_retains_high_count_bytes_but_not_float_signal(self):
+        from gb_backend.strategy.mapped_model import reproduce
+        key=self.seed("OPTSTK","NSE_FNO")
+        self.make_integer_volume_archive()
+        exact=2**53+1
+        self.settings["general"].update(tf=5,lots=1,sqoff="09:30",brokerage=0,slip=0,charges_pct=0)
+        self.settings["cases"][0].update(trigger="time",entry_time="09:20",exit=[])
+        self.db.execute("UPDATE bars SET volume=? WHERE series_id=? AND ts=?",(exact,key,self.start+4*60))
+        self.db.execute("UPDATE bars SET o=110,h=111,l=109,c=110 WHERE series_id=? AND ts=?",(key,self.start+15*60))
+        self.db.commit()
+        response=self.model("OPTSTK","NSE_FNO",65);model=response["model"]
+        self.assertEqual(model["net"],650.)
+        evidence=model["trades"][0]["entry_liquidity_evidence"]
+        self.assertEqual(evidence["count_origin"],"retained_integer")
+        self.assertEqual(evidence["volume"],exact)
+        self.assertEqual(evidence["volume_exact"],str(exact))
+        self.assertIsInstance(model["source_snapshot"]["rows"][4][5],int)
+        self.assertEqual(model["source_snapshot"]["rows"][4][5],exact)
+        self.assertEqual(model["chart"]["candles"][4]["volume"],exact)
+        data=mapped_session.session_view(engine,model["source_snapshot"]["rows"],1)
+        self.assertTrue(engine.np.isnan(data.v[4]))
+        self.assertEqual(reproduce(engine,json.loads(response["model_export"])),model)
 
     def test_historical_model_refuses_unknown_source_units_and_basket(self):
         self.seed("EQUITY","NSE_EQ")
