@@ -105,7 +105,7 @@ assert.equal(dockCitationStrategySelected([a,b],id),null);
         page=seal_page(dict(criteria=criteria,criteria_sha256=canonical(criteria)[1],method='fixture',
             items=items,source='stored_yahoo_daily',scanned=3,as_of_cutoff_exclusive='2025-01-02',
             live=False,execution_eligible=False))
-        report=prepare(page,self.ids,None)
+        report=prepare(page,self.ids[:3],None)
         receipt=dict(private=True,report_id=self.ids[1],created_at=stamp,
                      evidence_sha256=canonical(report)[1],report=report)
         matches=retained_scan_matches(receipt)
