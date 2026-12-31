@@ -210,6 +210,14 @@ def exercise_derivatives(pools,root):
                 (key,wall(FIRST,m),premium,premium+100,premium-100,premium,10,oi if m!=558 else None)
                 for m in (555,556,558)])
             c.execute("INSERT INTO ostate VALUES(?,?,?,?)",(key,1,3,"2026-11-28T10:00:00"))
+        # Separate FIN fixture: three same-side exact archive strikes with
+        # known convex completed-close premiums; never a market quote.
+        for key,strike,premium in ((7,90,1500),(8,100,800),(9,110,400)):
+            c.execute("INSERT INTO contracts VALUES(?,?,?,?,?,?,?,?,?)",
+                      (key,f"NSE_FO|{93000+key}|27-11-2026","FIN",LAST,strike,"CE",1,65,f"FIXTURE FIN {strike} CE"))
+            c.execute("INSERT INTO obars VALUES(?,?,?,?,?,?,?,?)",
+                      (key,wall(FIRST,556),premium,premium,premium,premium,10,20))
+            c.execute("INSERT INTO ostate VALUES(?,?,?,?)",(key,1,1,"2026-11-28T10:00:00"))
         automatic_day=(dt.date.fromisoformat("2026-10-13")-plans.EPOCH).days*1440
         c.execute("INSERT INTO contracts VALUES(?,?,?,?,?,?,?,?,?)",
                   (3,"NSE_FO|91301|15-10-2026","N50","2026-10-15",26000,"CE",1,65,"FIXTURE NIFTY 26000 CE"))
@@ -224,11 +232,19 @@ def exercise_derivatives(pools,root):
             c.executemany("INSERT INTO obars VALUES(?,?,?,?,?,?,?,?)",[
                 (key,automatic_day+m,8000,8100,7900,8000,500,1500) for m in range(555,930)])
             c.execute("INSERT INTO ostate VALUES(?,?,375,?)",(key,1,"2026-10-23T10:00:00"))
-    paired_ids=[]
+    paired_ids=[];density_ids=[]
     for plan in pages(paired,"upstox_option"):
         assert store.apply_plan(ingest,plan,plans.report(plan)["sha256"])["state"]=="imported"
-        paired_ids.append(plan["identity"]["series_id"])
-    assert len(set(paired_ids))==2
+        if plan["identity"]["underlying"]=="BN":paired_ids.append(plan["identity"]["series_id"])
+        elif plan["identity"]["underlying"]=="FIN":density_ids.append(plan["identity"]["series_id"])
+    assert len(set(paired_ids))==2 and len(set(density_ids))==3
+    from gb_backend.database.pg_index_minutes import apply_plan as apply_spot, report as spot_report
+    fin_spot=dict(version=1,source=SOURCE,instrument="FIN",first=FIRST,last=FIRST,rows=[
+        dict(minute=wall(FIRST,m),open="100",high="100",low="100",close="100",volume=100)
+        for m in (555,556,558)])
+    assert apply_spot(ingest,fin_spot,spot_report(fin_spot)["sha256"])["state"]=="imported"
+    density_request=dict(account_id=None,underlying="FINNIFTY",expiry=LAST,contracts=density_ids,
+                         day=FIRST,assumptions=dict(iv_pct="20",rate_pct="0"))
     paired_request=dict(account_id=None,underlying="BANKNIFTY",expiry=LAST,contracts=paired_ids,
                         day=FIRST,assumptions=dict(iv_pct="20",rate_pct="5"))
     auth=PgIdentity(pools["identity"],pools["workspace"],market_reader=read)
@@ -297,6 +313,19 @@ def exercise_derivatives(pools,root):
             assert stored.json()["report"]==p["report"] and stored.json()["evidence_sha256"]==p["evidence_sha256"]
             if name=="alice":alice_archive_snapshot=receipt["report_id"]
             print("OPTION ARCHIVE SNAPSHOT PASS: private exact central rows, paired closes, source hash and idempotence",flush=True)
+            density_response=c.post(history+"/read",json=density_request)
+            assert density_response.status_code==200,density_response.text
+            density_report=density_response.json()["report"]["probability_distribution_evidence"]
+            assert density_report["state"]=="finite_strike_diagnostic",density_report
+            assert density_report["empirical"]["samples"]==1 and density_report["empirical"]["gap_pairs_skipped"]==1
+            side,=density_report["sides"];point,=side["points"]
+            assert point["implied_local_density_per_inr"]=="0.03000000"
+            assert point["triangular_weighted_mass_diagnostic"]=="0.30000000"
+            assert len(side["exact_option_rows"])==3
+            assert {r["series_id"] for r in side["exact_option_rows"]}==set(density_ids)
+            assert all(r["source_batch_sha256"] in density_report["batch_digests"] and r["source_acquired_at"] is None for r in side["exact_option_rows"])
+            assert not density_report["terminal_distribution_complete"] and not density_report["execution_eligible"]
+            assert density_report["tail_probability"] is None and not density_report["simultaneous_executable_quotes"]
             assert c.post(history+"/read",json=dict(paired_request,underlying="NIFTY")).status_code==400
             assert c.post(history+"/read",json=dict(request,contracts=[dr])).status_code==400
             assert c.post(base+"/catalog",json=catalog_scope(archive="upstox_option")).status_code==status
@@ -309,6 +338,7 @@ def exercise_derivatives(pools,root):
                 assert c.post(base+"/inspect",json=dict(scope,series_id=oc,as_of=cutoff)).status_code==400
                 assert c.post(base+"/catalog",json=dict(catalog_scope(),security_id="13")).status_code==400
             assert c.post("/api/auth/logout",json={}).status_code==200
+    print("GB-04-04 RETAINED FINITE STRIKE DENSITY PASS: authenticated PostgreSQL fixture; no terminal normalization",flush=True)
     print("A3 EXACT PAIR PASS: canonical archive, authenticated synthetic/straddle, missing spot, selected OI and descriptive parity",flush=True)
     exercise_dhan_option_receipts(pools)
     exercise_automatic_saved_backtest(pools,root,paired)
