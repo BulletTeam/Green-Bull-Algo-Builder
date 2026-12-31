@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy.exc import SQLAlchemyError
 from desk_auth import Denied
 from .stress import evaluate,DEFAULT_WARNING,DEFAULT_CRITICAL
+from .retained_realized_range import evaluate_retained_range,unavailable as range_unavailable
 
 IST=ZoneInfo("Asia/Kolkata")
 MINUTE=60000
@@ -28,7 +29,7 @@ def _base(lane,symbol,label,now):
                 source_key=PROVIDER_INDEX_KEYS[symbol],trade_day=now.astimezone(IST).date().isoformat(),
                 state="unavailable",coverage="unavailable",expected_closed_minutes=None,observed_closed_minutes=0,
                 missing_closed_minutes=None,live=False,execution_eligible=False,live_orders_enabled=False,
-                basis="stored_provider_final_closed_minutes")
+                basis="stored_provider_final_closed_minutes",realized_range=range_unavailable("retained_session_unavailable"))
 
 
 def evaluate_retained_index(lane,symbol,label,report,now,*,warning=DEFAULT_WARNING,critical=DEFAULT_CRITICAL):
@@ -84,7 +85,9 @@ def evaluate_retained_index(lane,symbol,label,report,now,*,warning=DEFAULT_WARNI
     return dict(out,**result,coverage="observed" if len(rows)==expected else "partial",
                 calendar_digest=digest,last_closed_minute_start_ms=latest,
                 closed_age_seconds=(clock-latest-MINUTE)//1000,
-                windows=evidence["windows"],observed_gap=evidence["observed_gap"])
+                windows=evidence["windows"],observed_gap=evidence["observed_gap"],
+                realized_range=evaluate_retained_range(rows) if len(rows)==expected
+                               else range_unavailable("incomplete_retained_session"))
 
 
 def collect_retained_index_stress(pool,*,now=None,warning=DEFAULT_WARNING,critical=DEFAULT_CRITICAL):

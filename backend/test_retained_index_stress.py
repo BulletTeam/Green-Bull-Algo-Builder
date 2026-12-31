@@ -25,6 +25,39 @@ def receipt(symbol,*,gap=False,stale=False,wrong_source=False):
 
 
 class RetainedIndexStress(TestCase):
+    def test_realized_range_exact_same_session_median_and_unavailable(self):
+        from gb_backend.reliability.retained_realized_range import evaluate_retained_range
+        lane,symbol,label=LANES[0]
+        now=NOW+timedelta(minutes=11)
+        r=receipt(symbol)
+        rows=[]
+        for n in range(17):
+            bar=dict(r["chart_minutes"][0],start_ms=START+n*60000,high="101",low="99")
+            rows.append(bar)
+        rows[-1].update(high="106",low="94")
+        r.update(chart_minutes=rows,closed_minutes_expected=17,
+                 latest_ist=datetime.fromtimestamp(rows[-1]["start_ms"]/1000,IST).isoformat())
+        range_result=evaluate_retained_index(lane,symbol,label,r,now)["realized_range"]
+        self.assertEqual((range_result["state"],range_result["current_range_pct"],range_result["median_prior_range_pct"],
+                          range_result["range_ratio"],range_result["threshold_ratio"]),
+                         ("elevated","12.000000","2.000000","6.000000","3"))
+        self.assertFalse(range_result["execution_eligible"])
+        rows[-1].update(high="101",low="99")
+        self.assertEqual(evaluate_retained_range(rows)["state"],"below_threshold")
+        # Exactly 3x is classified elevated by the unrounded observed ratio.
+        rows[-1].update(high="103",low="97")
+        self.assertEqual(evaluate_retained_range(rows)["state"],"elevated")
+        self.assertEqual(evaluate_retained_index(lane,symbol,label,r,now+timedelta(minutes=1))["realized_range"]["state"],"unavailable")
+        r.update(state="stored_with_gaps",chart_minutes=rows[:2]+rows[3:])
+        partial=evaluate_retained_index(lane,symbol,label,r,now)["realized_range"]
+        self.assertEqual(partial["reason"],"incomplete_retained_session")
+        self.assertEqual(evaluate_retained_range(rows[:-1])["reason"],"insufficient_same_session_minutes")
+        for bar in rows[:-1]:bar.update(high="100",low="100")
+        self.assertEqual(evaluate_retained_range(rows)["reason"],"zero_prior_range_baseline")
+        rows[-1]["high"]="NaN"
+        self.assertEqual(evaluate_retained_range(rows)["reason"],"invalid_contiguous_range_evidence")
+
+
     def test_actual_lanes_are_distinct_closed_sources(self):
         with patch("gb_backend.database.pg_index_minutes.provider_final_index_minutes",
                    side_effect=[receipt("N50"),receipt("BN",gap=True)]) as read:
