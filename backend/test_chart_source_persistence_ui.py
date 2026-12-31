@@ -22,6 +22,7 @@ function el(){return {children:[],value:'',replaceChildren(...x){this.children=x
 const $=id=>{if(id==='#quantChartStrategyItems')return null;if(!nodes.has(id))nodes.set(id,el());return nodes.get(id);};
 const h=(tag,attrs,text)=>({tag,attrs,text});
 const quantPopup={viewport(){}},showQuantPage=page=>{gbQuantPage=page;};
+let visionRefreshes=0;const quantBuilder={refreshChartContext(){assert.equal(quantInstrumentReport,null);visionRefreshes++;}};
 const quantSession={request(path,payload){return new Promise(resolve=>pending.push({path,payload,resolve}));}};
 const provider=symbol=>({symbol,exchange:'INDEX',source:'stored_upstox_provider_final',state:'provider_minutes_unavailable',
  chart_minutes:[],live:false,execution_eligible:false});
@@ -44,7 +45,8 @@ const minutePath='/api/workspace/charts/index-provider-minutes',archivePath='/ap
  clearQuantChart();action=openQuantChart();p=next(minutePath,'BN');p.resolve(provider('BN'));await action;
  action=button('Open stored archive chart').attrs.on.click();p=next(archivePath,'BN');p.resolve(daily('BN'));await action;
  // Real owner-clear helper invalidates both prior selection and source choice.
- clearQuantInstrument(true);assert.equal(quantSelectedInstrument,null);
+ const priorRefreshes=visionRefreshes;clearQuantInstrument(true);assert.equal(quantSelectedInstrument,null);
+ assert.equal(visionRefreshes,priorRefreshes+1);
  action=openQuantChart();p=next(minutePath,'BN');p.resolve(provider('BN'));await action;
  assert.equal(pending.length,0);
 })().catch(e=>{console.error(e);process.exitCode=1;});

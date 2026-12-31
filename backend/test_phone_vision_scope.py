@@ -6,7 +6,7 @@ import unittest
 from gb_backend.web.desk_gb_ai import VISION_CORE_JS
 from gb_backend.web.desk.phone_vision import JS
 from gb_backend.web.desk.routes import _QUANT_BUILDER_HOST
-from gb_backend.web.desk.quant_lab_shell import HOME_JS
+from gb_backend.web.desk.quant_lab_shell import SCAN_BRIDGE_JS, quant_lab_preview_document
 
 FIXTURE = r"""
 const assert=require('node:assert/strict');
@@ -108,10 +108,12 @@ CHECKS = r"""
 
 class PhoneVisionScopeTests(unittest.TestCase):
     def test_actual_instrument_lifecycle_notifies_open_popup(self):
+        doc,_=quant_lab_preview_document()
+        self.assertLess(doc.index("const quantBuilder=(()=>{"),doc.index("function clearQuantInstrument("))
         self.assertIn("refreshChartContext(){if(!gbChatPanel.hidden)gbChatContextLabel();}", _QUANT_BUILDER_HOST)
-        clear = HOME_JS.split("function clearQuantInstrument(", 1)[1].split("function showQuantPage(", 1)[0]
+        clear = SCAN_BRIDGE_JS.split("function clearQuantInstrument(", 1)[1].split("function showQuantPage(", 1)[0]
         self.assertIn("quantInstrumentReport=null;quantBuilder.refreshChartContext();", clear)
-        load = HOME_JS.split("async function loadQuantInstrument(", 1)[1].split("async function openQuantProviderIndexChart(", 1)[0]
+        load = SCAN_BRIDGE_JS.split("async function loadQuantInstrument(", 1)[1].split("async function openQuantProviderIndexChart(", 1)[0]
         self.assertIn("quantInstrumentReport=data;quantBuilder.refreshChartContext();", load)
 
     @unittest.skipUnless(shutil.which("node"), "Node required for real Chart Vision handlers")
