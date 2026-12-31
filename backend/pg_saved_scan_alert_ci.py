@@ -92,4 +92,101 @@ def exercise_saved_scan_alerts(pools):
         assert owner.post(scope+"/archive",json={"scan_id":saved["scan_id"]}).status_code==200
         assert own_rule(owner)==[]
         assert owner.post(alerts+"/set",json=binding).status_code==404
+        # First-class Alert Center uses the same canonical evaluator and store.
+        direct="/api/workspace/alerts"
+        rule=dict(name="Configured close fixture",exchange="NSE",symbol="SCALERTFIXTURE",
+                  field="close",operator="gt",threshold="100",params={})
+        assert owner.post(direct+"/create",json=dict(rule,params={"period":14})).status_code==400
+        added=owner.post(direct+"/create",json=rule);assert added.status_code==200,added.text
+        created=added.json();assert created["enabled"] and created["revision"]==1
+        assert owner.post(direct+"/create",json=rule).json()["scan_id"]==created["scan_id"]
+        def direct_rows(client):
+            r=client.get(direct+"/rules");assert r.status_code==200,r.text
+            return [v for v in r.json()["items"] if v["scan_id"]==created["scan_id"]]
+        assert direct_rows(alice)==[]
+        assert alice.post(alerts+"/set",json=dict(scan_id=created["scan_id"],digest=created["digest"],enabled=False)).status_code==404
+        clock[0]=now;sweep()
+        direct_record,=direct_rows(owner)
+        assert direct_record["latest"]["state"]=="match",direct_record
+        positive=direct_record["positive_receipt"]
+        assert positive==direct_record["latest"]
+        condition,=positive["items"][0]["conditions"]
+        assert float(condition["left"])==120 and float(condition["right"])==100 and condition["matched"] is True
+        assert positive["receipt_sha256"]==canonical({k:v for k,v in positive.items() if k!="receipt_sha256"})[1]
+        clock[0]+=timedelta(days=1);sweep()
+        stale,=direct_rows(owner)
+        assert stale["latest"]["state"]=="unavailable" and stale["positive_receipt"]==positive
+        # Rule quota denial rolls back the scan insertion too.
+        additional=[]
+        for i in range(3):
+            result=owner.post(direct+"/create",json=dict(rule,name="Rule quota fixture "+str(i)))
+            assert result.status_code==200,result.text
+            additional.append(result.json())
+        before=owner.get(scope+"/library").json()
+        denied=owner.post(direct+"/create",json=dict(rule,name="Rejected quota fixture"))
+        assert denied.status_code==400,denied.text
+        assert owner.get(scope+"/library").json()==before
+        for selected in [created,*additional]:
+            binding2=dict(scan_id=selected["scan_id"],digest=selected["digest"],enabled=False)
+            assert owner.post(alerts+"/set",json=binding2).status_code==200
+            assert owner.post(scope+"/archive",json={"scan_id":selected["scan_id"]}).status_code==200
+
+
+        # Privileged isolated fixture-only event collision; ordinary HTTP
+        # routes expose list/acknowledge/delivery, not arbitrary event creation.
+        import json
+        clock[0]=now
+        assert owner.post("/api/workspace/notifications/create",json={"event_id":"scan:arbitrary"}).status_code in (404,405)
+        collision=owner.post(scope+"/save",json=dict(name="Collision fixture",criteria=criteria)).json()
+        collision_binding=dict(scan_id=collision["scan_id"],digest=collision["digest"],enabled=True)
+        assert owner.post(alerts+"/set",json=collision_binding).is_success
+        collision_id=uuid.UUID(collision["scan_id"])
+        collision_event="scan:"+canonical([collision["scan_id"],collision["digest"],day])[1]
+        with pools["workspace"].workspace(uuid.UUID(uid)) as c:
+            c.execute(text("""INSERT INTO gb_private.notifications(owner_id,event_id,category,severity,execution_mode,message)
+                VALUES(:u,:e,'market','warning','informational','unrelated collision fixture')"""),dict(u=uuid.UUID(uid),e=collision_event))
+        def latest(s):
+            return next(x["latest"] for x in owner.get(alerts).json()["items"] if x["scan_id"]==s["scan_id"])
+        sweep()
+        wrong=latest(collision)
+        assert wrong["state"]=="match" and wrong["notice_state"]=="conflicting_event" and wrong["notice_event_id"] is None
+        assert wrong["receipt_sha256"]==canonical({k:v for k,v in wrong.items() if k!="receipt_sha256"})[1]
+        with pools["workspace"].workspace(uuid.UUID(uid)) as c:
+            assert c.execute(text("SELECT count(*) FROM gb_private.saved_scan_alert_receipts WHERE scan_id=:s"),dict(s=collision_id)).scalar_one()==0
+            n=c.execute(text("SELECT category,severity,execution_mode,message FROM gb_private.notifications WHERE event_id=:e"),dict(e=collision_event)).mappings().one()
+            assert n["severity"]=="warning" and n["message"]=="unrelated collision fixture"
+            # Simulate the pre-fix already-linked positive receipt. Old
+            # immutable data must remain untouched and its notice revalidated.
+            legacy={k:v for k,v in wrong.items() if k not in ("notice_state","notice_event_id","receipt_sha256")}
+            legacy["receipt_sha256"]=canonical(legacy)[1]
+            c.execute(text("""INSERT INTO gb_private.saved_scan_alert_receipts(owner_id,scan_id,event_id,trade_day,receipt)
+                VALUES(:u,:s,:e,:d,CAST(:r AS jsonb))"""),dict(u=uuid.UUID(uid),s=collision_id,e=collision_event,d=day,r=json.dumps(legacy)))
+        clock[0]+=timedelta(minutes=20);sweep()
+        assert latest(collision)["notice_state"]=="conflicting_event"
+        with pools["workspace"].workspace(uuid.UUID(uid)) as c:
+            assert c.execute(text("SELECT receipt FROM gb_private.saved_scan_alert_receipts WHERE scan_id=:s"),dict(s=collision_id)).scalar_one()==legacy
+
+        # A later acquired correction may change today's match count; its
+        # current positive evidence must never rewrite the original notice.
+        second=market.instrument("INECOL040012","SCALERTSECOND")
+        def second_revision(price,acquired):
+            obs=market.daily_observation(second,day,price,price,price,price,500,acquired,price,0,0,"auto_adjust_false",None)
+            plan=dict(version=1,kind="daily",instruments=[second],start=day,end=day,observations=[obs])
+            assert market.apply_plan(pools["ingest"],plan,market.report(plan)["sha256"])["state"]=="imported"
+        second_revision(90,day+"T16:00:00+05:30")
+        corrected=owner.post(scope+"/save",json=dict(name="Corrected source fixture",criteria=dict(criteria,symbols=["SCALERTFIXTURE","SCALERTSECOND"]))).json()
+        assert owner.post(alerts+"/set",json=dict(scan_id=corrected["scan_id"],digest=corrected["digest"],enabled=True)).is_success
+        sweep()
+        first=latest(corrected);assert first["notice_state"]=="recorded"
+        assert sum(x["state"]=="match" for x in first["items"])==1
+        second_revision(130,"2024-10-11T09:00:00+05:30")
+        clock[0]+=timedelta(minutes=20);sweep()
+        revised=latest(corrected)
+        assert revised["notice_state"]=="already_recorded" and revised["notice_event_id"]==first["notice_event_id"]
+        assert sum(x["state"]=="match" for x in revised["items"])==2
+        with pools["workspace"].workspace(uuid.UUID(uid)) as c:
+            assert c.execute(text("SELECT receipt FROM gb_private.saved_scan_alert_receipts WHERE scan_id=:s"),dict(s=uuid.UUID(corrected["scan_id"]))).scalar_one()==first
+            assert c.execute(text("SELECT message FROM gb_private.notifications WHERE event_id=:e"),dict(e=first["notice_event_id"])).scalar_one()=="Saved daily scan Corrected source fixture: 1 match(es) on "+day+" (stored observations only)"
+        print("SAVED SCAN NOTICE COLLISION GUARD PG PASS: exact notice before trigger receipt, mismatched legacy immutable event preserved and disclosed, later corrected two matches retains first one-match notice, no duplication",flush=True)
+    print("CONFIGURED DAILY ALERT PG PASS: atomic owner rule activation, exact condition values, immutable receipt after stale day, foreign denial and quota rollback",flush=True)
     print("SAVED DAILY SCAN ALERT PASS: exact owner opt-in, completed retained session, digest and foreign denial, durable restart dedup, stale abstention and archive",flush=True)

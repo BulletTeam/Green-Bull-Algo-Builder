@@ -331,6 +331,9 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
         if hasattr(auth,'saved_scan_alert_list'):
             get_ops['/api/workspace/scans/alerts']='saved_scan_alert_list'
             post_ops['/api/workspace/scans/alerts/set']=('saved_scan_alert_set',{'scan_id','digest','enabled'})
+        if hasattr(auth,'configured_alert_rules'):
+            get_ops['/api/workspace/alerts/rules']='configured_alert_rules'
+            post_ops['/api/workspace/alerts/create']=('configured_alert_create',{'name','exchange','symbol','field','operator','threshold','params'})
         if hasattr(auth,'strategy_setup_scan'):
             post_ops['/api/workspace/scans/strategy-setup']=('strategy_setup_scan',{'strategy_id','snapshot_hash','start','end'})
             if hasattr(auth,'strategy_setup_export'):

@@ -495,7 +495,7 @@ async function refreshScanLibrary(){
    const alert=alertRules?.get(item.scan_id);
    const canAlert=item.criteria.as_of===null&&(item.criteria.timeframe||'daily')==='daily'&&Array.isArray(item.criteria.symbols)&&item.criteria.symbols.length>=1&&item.criteria.symbols.length<=8;
    if(canAlert&&alertRules!==null){
-    row.append(node('p','Stored daily match alert: '+(alert?.enabled?'enabled':'off')+(alert?.latest?' · last check '+alert.latest.state+' · '+(alert.latest.observed_day||'session unverified'):'')));
+    row.append(node('p','Stored daily match alert: '+(alert?.enabled?'enabled':'off')+(alert?.latest?' · last check '+alert.latest.state+' · '+(alert.latest.observed_day||'session unverified')+' · notice '+({recorded:'recorded in inbox',already_recorded:'prior exact inbox notice retained',conflicting_event:'conflicting event — notice not verified',not_applicable:'not applicable'}[alert.latest.notice_state]||'receipt outcome unverified'):'')));
     if(alert?.digest&&alert.digest!==item.digest)row.append(node('p','Alert revision mismatch; cannot change.'));
     else{
      const button=scanButton(alert?.enabled?'Disable daily match alert':'Enable daily match alert',async()=>{

@@ -846,6 +846,38 @@ def _quant_scanner(browser, origin, alice, bob):
         else:
             expect(p.locator("#quantNoticeStatus")).to_have_text("No recorded notifications")
         print("QUANT GLOBAL UNREAD PASS: normal header shortcut, owner-bound exact count and mark refresh; signed-out badge cleared",flush=True)
+        # Explicit configure path on the real 390px Quant Alerts page.
+        config=p.locator("#quantConfiguredAlerts")
+        config.locator("summary").click()
+        expect(p.locator("#quantConfiguredAlertStatus")).to_contain_text("stored alert rule(s)")
+        config.locator("[name=name]").fill("Phone explicit close rule")
+        config.locator("[name=symbol]").fill("FIXTUREB")
+        config.locator("[name=field]").select_option("rsi")
+        expect(config.locator("[name=period]")).to_have_value("14")
+        config.locator("[name=field]").select_option("close")
+        config.locator("[name=threshold]").fill("100")
+        with p.expect_response(lambda r:r.url.endswith("/api/workspace/alerts/create")) as configured:
+            config.get_by_role("button",name="Save and enable rule",exact=True).click()
+        assert configured.value.request.post_data_json==dict(name="Phone explicit close rule",exchange="NSE",
+            symbol="FIXTUREB",field="close",operator="gt",threshold="100",params={}),configured.value.request.post_data_json
+        assert configured.value.ok,(configured.value.text(),configured.value.request.post_data_json)
+        assert configured.value.request.header_value("x-gb-principal")==alice_uid
+        created=configured.value.json()
+        assert created["criteria"]["filters"]=={"left":{"field":"close","offset":0},"op":"gt","right":{"number":"100"}}
+        item=config.locator("article").filter(has_text="Phone explicit close rule")
+        expect(item).to_contain_text("Enabled")
+        assert not any(x["scan_id"]==created["scan_id"] for x in bob.request.get(origin+"/api/workspace/alerts/rules").json()["items"])
+        with p.expect_response(lambda r:r.url.endswith("/api/workspace/scans/alerts/set")) as off:
+            item.get_by_role("button",name="Disable rule",exact=True).click()
+        assert off.value.ok and off.value.json()["enabled"] is False
+        expect(item).to_contain_text("Disabled")
+        _open_quant_page(p,"Settings");_open_quant_page(p,"Alerts")
+        config.locator("summary").click();expect(item).to_contain_text("Disabled")
+        assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        assert alice.request.post(origin+"/api/workspace/scans/archive",headers={"Origin":origin},
+            data={"scan_id":created["scan_id"]}).ok
+        config.locator("summary").click()
+        print("CONFIGURED DAILY ALERT MOBILE PASS: create, exact private condition, toggle, reopen and foreign denial",flush=True)
         p.locator("#quantNoticePrefs summary").click()
         expect(p.locator("#quantNoticePrefStatus")).to_contain_text("Saved preferences")
         expect(p.locator("#quantAnnounceForm")).to_be_hidden()
