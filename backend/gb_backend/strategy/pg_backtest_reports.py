@@ -38,7 +38,12 @@ def _record(c,owner,run_id):
 
 
 def _response(row,run_id):
-    return dict(row["report"],run_id=str(run_id),input_snapshot=row["input_snapshot"])
+    snapshot=row["input_snapshot"]
+    raw=canonical(snapshot)
+    # Old records remain readable even if exact original JSON number spelling
+    # is unavailable. Never imply a matching immutable revision in that case.
+    witness=raw if hashlib.sha256(raw.encode("utf-8")).hexdigest()==row["revision_hash"] else None
+    return dict(row["report"],run_id=str(run_id),input_snapshot=snapshot,input_snapshot_canonical_json=witness)
 
 
 def previous(c,owner,run_id,digest,strategy_id,revision):

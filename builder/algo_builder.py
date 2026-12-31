@@ -13495,11 +13495,12 @@ def vault_api(op, b):
         return {"folders": V.folders(), "items": V.list(), "trash": len(V.list(trash=True)), "dir": V.root()}
     if op == "trash_list":
         return {"items": V.list(trash=True)}
-    if op in ("run","run_chart"):
+    if op in ("run","run_export","run_chart"):
         if not isinstance(V,DBVault):raise ValueError("Saved backtest store unavailable")
-        if op=="run":
+        if op in ("run","run_export"):
             if set(b)!={"run_id"}:raise ValueError("Invalid saved run request")
-            return V.S.read_completed_backtest(V._u(),b["run_id"])
+            saved=V.S.read_completed_backtest(V._u(),b["run_id"])
+            return backtest_export_document(saved["result"]) if op=="run_export" else saved
         if set(b)!={"run_id","trade_index","leg_index"}:raise ValueError("Invalid saved chart request")
         return V.S.read_completed_backtest_chart(V._u(),b["run_id"],b["trade_index"],b["leg_index"])
     if op == "get":
@@ -18122,7 +18123,8 @@ def backtest_job_report(D, raw, src, result):
     m = result.get("meta") or {}
     return dict(
         schema_version=1, engine_sha256=engine_sha,
-        settings=settings, settings_sha256=hashlib.sha256(raw_settings.encode("utf-8")).hexdigest(),
+        settings=settings, settings_canonical_json=raw_settings,
+        settings_sha256=hashlib.sha256(raw_settings.encode("utf-8")).hexdigest(),
         archive=dict(instrument=src.get("inst") or None, base_minutes=D.base,
                      dataset_sha256=replay_dataset_digest(D),
                      coverage=getattr(D,"historical_input",None)),
@@ -18130,8 +18132,100 @@ def backtest_job_report(D, raw, src, result):
         coverage_certified=False, live_certified=False,
         limitations=["hash_identifies_loaded_archive_not_embedded_candles",
                      "no_point_in_time_exchange_universe_attestation",
-                     "historical_fill_model_not_broker_execution"],
+                     "historical_fill_model_not_broker_execution",
+                     "model_float_count_precision_not_raw_source_attestation"],
     )
+
+
+def backtest_export_document(result):
+    """Build the existing download envelope from the authoritative Python result."""
+    if not isinstance(result,dict) or not isinstance(result.get("report"),dict) or not isinstance(result.get("trades"),list):
+        raise ValueError("Completed historical report unavailable")
+    receipt=result["report"]
+    document=dict(receipt=receipt,stats=result["stats"],analytics=result.get("an"),
+                  equity=result.get("equity",[]),trades=result["trades"])
+    if result.get("saved_run"):
+        document.update(saved_run=result["saved_run"],complete_result=result,
+            chart_archive="Owner-scoped snapshots in Strategy Library; raw full input archive not embedded.")
+    return document
+
+
+def reproduce_backtest_export(D, document, *, instrument):
+    """Independently replay an exported normal model report against supplied archive.
+
+    No provider/DB acquisition, saved-report mutation, or trading. An archive
+    identity hash identifies observed rows, not exchange coverage or fills.
+    """
+    import hashlib
+    def canonical(value):
+        return json.dumps(value,ensure_ascii=False,sort_keys=True,separators=(",",":"),allow_nan=False)
+    if not isinstance(document,dict):
+        raise ValueError("Invalid exported backtest report")
+    if "receipt" not in document and isinstance(document.get("result"),dict):
+        # Desk exports the owner-scoped persisted HTTP envelope, retaining
+        # both the saved revision settings and the normalized model settings.
+        if (document.get("instrument")!=instrument or document.get("backtest_performed") is not True or
+                document.get("live_orders_enabled") is not False or document.get("execution_eligible") is not False):
+            raise ValueError("Invalid saved historical report scope")
+        snapshot=document.get("input_snapshot")
+        saved_raw=document.get("input_snapshot_canonical_json")
+        if (not isinstance(saved_raw,str) or canonical(snapshot)!=saved_raw or
+                hashlib.sha256(saved_raw.encode("utf-8")).hexdigest()!=document.get("snapshot_hash")):
+            raise ValueError("Saved revision input digest differs")
+        r=document["result"]
+        document=dict(receipt=r.get("report"),stats=r.get("stats"),analytics=r.get("an"),trades=r.get("trades"),equity=r.get("equity"),complete_result=r)
+    if not isinstance(document.get("receipt"),dict):
+        raise ValueError("Invalid exported backtest report")
+    receipt=document["receipt"]
+    if receipt.get("schema_version")!=1 or receipt.get("live_certified") is not False:
+        raise ValueError("Unsupported historical model receipt")
+    raw=receipt.get("settings_canonical_json")
+    if raw is None:
+        # Legacy server receipts can still be checked if exact numeric types
+        # survived transport. Never reconstruct a failed hash heuristically.
+        raw=canonical(receipt.get("settings"))
+    if not isinstance(raw,str) or len(raw.encode("utf-8"))>4*1024*1024:
+        raise ValueError("Invalid canonical model inputs")
+    settings=json.loads(raw)
+    if canonical(settings)!=raw or canonical(receipt.get("settings"))!=raw or hashlib.sha256(raw.encode("utf-8")).hexdigest()!=receipt.get("settings_sha256"):
+        raise ValueError("Exported settings digest differs")
+    with open(__file__,"rb") as f:
+        engine_sha=hashlib.sha256(f.read()).hexdigest()
+    if receipt.get("engine_sha256")!=engine_sha:
+        raise ValueError("Exact backtest engine revision unavailable")
+    archive=receipt.get("archive")
+    if (not isinstance(archive,dict) or archive.get("instrument")!=instrument or
+            archive.get("base_minutes")!=D.base or archive.get("dataset_sha256")!=replay_dataset_digest(D) or
+            archive.get("coverage")!=getattr(D,"historical_input",None)):
+        raise ValueError("Exact supplied historical archive differs")
+    if getattr(D,"_strict_paper",False):
+        raise ValueError("Historical archive required, not Paper session")
+    global BASE_TF
+    # The normal model uses module caches and a source timeframe. Isolate
+    # these from the active Builder workspace; restore even on failure.
+    with RUN_LOCK:
+        previous=BASE_TF
+        old_src,old_adv=SRC_CACHE.copy(),ADV_CACHE.copy()
+        old_bars,old_cache=D._bars,D._cache
+        try:
+            BASE_TF=D.base
+            SRC_CACHE.clear();ADV_CACHE.clear();D._bars={};D._cache={}
+            result=clean(backtest(D,settings))
+        finally:
+            BASE_TF=previous
+            SRC_CACHE.clear();SRC_CACHE.update(old_src);ADV_CACHE.clear();ADV_CACHE.update(old_adv)
+            D._bars,D._cache=old_bars,old_cache
+    for exported,field in (("stats","stats"),("analytics","an"),("trades","trades"),("equity","equity")):
+        if exported not in document or document[exported]!=result[field]:
+            raise ValueError("Independent backtest reproduction differs: "+field)
+    meta=result["meta"]
+    if receipt.get("outcome")!={k:meta[k] for k in ("days","from","to","split_date","skipped","warn") if k in meta}:
+        raise ValueError("Independent backtest reproduction differs: outcome")
+    if "complete_result" in document:
+        complete=document["complete_result"]
+        if not isinstance(complete,dict) or canonical(complete.get("report"))!=canonical(receipt) or any(complete.get(k)!=v for k,v in result.items()):
+            raise ValueError("Independent backtest reproduction differs: complete result")
+    return result
 
 
 # Retain chart evidence at evaluation time, never rebuild it from a later dataset.
@@ -18367,11 +18461,15 @@ class BuilderRequestHandler(BaseHTTPRequestHandler):
                 return self._json({"feeds": list(CHART_FEEDS), "streams": STREAM_STATS})
             if u.path == "/api/paper/list":
                 return self._json(paper_list())
-            if u.path == "/api/job":
+            if u.path in ("/api/job","/api/job/export"):
                 jid = parse_qs(u.query).get("id", [""])[0]
                 j = JOBS.get(jid)
                 if not j or j.get("_owner")!=get_current_user(self):
                     return self._json({"status": "error", "error": "job নেই"})
+                if u.path=="/api/job/export":
+                    if j.get("status")!="done":
+                        return self._json({"error":"Completed historical report unavailable"},404)
+                    return self._json(backtest_export_document(j.get("result")))
                 return self._json({k:v for k,v in j.items() if k!="_owner"})
             return self._send(404, "not found", "text/plain")
         except Exception as e:
@@ -20702,6 +20800,7 @@ async function loadDS(inst, from, to, status, workspace) {
     return true;
   } catch (e) { say('ত্রুটি: ' + e.message); alert('ডেটা লোড হয়নি: ' + e.message); return false; }
 }
+const BACKTEST_JOB_IDS=new WeakMap();
 let BUSY = false;
 let LASTRUN = null, LASTCOPYORIGIN = null;
 let VLT = {folder: 'all', q: '', sort: 'upd', active: null, trash: false, trashItems: []};
@@ -20740,7 +20839,7 @@ async function runJob(payload, label) {
       const j = await api('/api/job?id=' + s.id);
       pg.style.width = Math.max(2, (j.progress || 0) * 100) + '%';
       st.textContent = label + ' ' + Math.round((j.progress || 0) * 100) + '%';
-      if (j.status === 'done') { st.textContent = 'শেষ (' + (j.secs || 0).toFixed(1) + ' সেকেন্ড)'; return j.result; }
+      if (j.status === 'done') { st.textContent = 'শেষ (' + (j.secs || 0).toFixed(1) + ' সেকেন্ড)'; if(payload.kind==='run'&&j.result?.report)BACKTEST_JOB_IDS.set(j.result,s.id);return j.result; }
       if (j.status === 'error') throw new Error(j.error);
     }
   } catch (e) {
@@ -20974,24 +21073,75 @@ function backtestReportDocument(result) {
       chart_archive:"Owner-scoped snapshots in Strategy Library; raw full input archive not embedded."}:{})};
 }
 
+// Keep producer number spellings (1.0 vs 1, large exact integers) inside
+// both receipt copies. Never synthesize a canonical hash from JS numbers.
+function backtestReportJson(document,validateOnly=false){
+  const receipt=document.receipt,raw=receipt.settings_canonical_json;
+  if(typeof raw!=='string')return validateOnly?null:JSON.stringify(document,null,2);
+  const parsed=JSON.parse(raw);
+  const equal=(a,b)=>{
+    if(a===b)return true;
+    if(!a||!b||typeof a!=='object'||typeof b!=='object'||Array.isArray(a)!==Array.isArray(b))return false;
+    const keys=Object.keys(a);return keys.length===Object.keys(b).length&&keys.every(k=>Object.hasOwn(b,k)&&equal(a[k],b[k]));
+  };
+  if(!equal(parsed,receipt.settings))throw Error('Recorded input envelope differs');
+  if(document.complete_result&&!equal(document.complete_result.report,receipt))throw Error('Recorded report envelope differs');
+  if(validateOnly)return null;
+  const objectJson=(obj,override)=>'{'+Object.entries(obj).flatMap(([key,v])=>{
+    const encoded=Object.hasOwn(override,key)?override[key]:JSON.stringify(v);
+    return encoded===undefined?[]:[JSON.stringify(key)+':'+encoded];
+  }).join(',')+'}';
+  const producerReceipt=objectJson(receipt,{settings:raw});
+  const overrides={receipt:producerReceipt};
+  if(document.complete_result){
+    if(!equal(document.complete_result.report,receipt))throw Error('Recorded report envelope differs');
+    overrides.complete_result=objectJson(document.complete_result,{report:producerReceipt});
+  }
+  return objectJson(document,overrides);
+}
+
 function backtestReportCard(result) {
   const p=backtestReportDocument(result);
   if(!p) return h('div',{class:'note'},'এই পুরোনো ফলের রান-রিপোর্ট নেই। নতুন ব্যাকটেস্ট চালালে সেটিং ও ডেটার পরিচয় পাওয়া যাবে।');
   const {receipt:r}=p, a=r.archive, c=a.coverage;
   const status={observed:'বার পাওয়া গেছে',archive_missing:'অপশন আর্কাইভ নেই',
     no_option_rows:'এই সময়ে অপশন বার নেই',not_requested:'অপশন লোড করা হয়নি'};
-  const save=()=>{
-    const blob=new Blob([JSON.stringify(p,null,2)],{type:'application/json'});
+  const exportStatus=h('p',{class:'note',role:'status','aria-live':'polite'});
+  const jobId=typeof BACKTEST_JOB_IDS!=='undefined'?BACKTEST_JOB_IDS.get(result):null;
+  const savedCandidate=result.saved_run;
+  const saved=typeof savedCandidate?.run_id==='string'&&/^[a-f0-9]{32}$/.test(savedCandidate.run_id)&&
+    typeof savedCandidate.strategy_id==='string'&&savedCandidate.strategy_id&&
+    savedCandidate.snapshot_hash===r.settings_sha256?savedCandidate.run_id:null;
+  const authoritative=!!(saved||jobId);
+  const save=async()=>{
+    let bytes;
+    try{
+      if(authoritative){
+        backtestReportJson(p,true);
+        const path=saved?'/api/vault/run_export':'/api/job/export?id='+encodeURIComponent(jobId);
+        const response=await fetch(path,{cache:'no-store',credentials:'same-origin',...(saved?{method:'POST',
+          headers:{'Content-Type':'application/json'},body:JSON.stringify({run_id:saved})}:{})});
+        bytes=await response.text();
+        const actual=JSON.parse(bytes);
+        if(LAST!==result)throw Error('This report is no longer selected');
+        if(!response.ok||actual.error||actual.receipt?.settings_sha256!==r.settings_sha256||
+           actual.receipt?.archive?.dataset_sha256!==a.dataset_sha256||
+           (saved&&(actual.saved_run?.run_id!==saved||actual.saved_run?.snapshot_hash!==result.saved_run.snapshot_hash||
+                    actual.saved_run?.strategy_id!==result.saved_run.strategy_id)))throw Error('Exact authoritative report unavailable');
+      }else bytes=backtestReportJson(p);
+    }catch(e){exportStatus.textContent=e.message+' · download withheld. No backtest rerun.';return;}
+    const blob=new Blob([bytes],{type:'application/json'});
     const url=URL.createObjectURL(blob);
-    const link=h('a',{href:url,download:'gb-backtest-'+(result.saved_run?.run_id||r.settings_sha256.slice(0,12))+'.json'});
-    try { document.body.append(link);link.click(); } finally { link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000); }
+    const link=h('a',{href:url,download:'gb-backtest-'+(saved||r.settings_sha256.slice(0,12))+'.json'});
+    try{document.body.append(link);link.click();}finally{link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}
   };
   return h('section',{class:'card','data-result-panel':'ov','aria-label':'Backtest report'},
     h('h3',{},'ব্যাকটেস্ট রিপোর্ট'),
     h('p',{},'ডেটা: '+(a.instrument||'নাম অনুপলব্ধ')+' · '+a.base_minutes+' মিনিট · '+
       (c?((c.observed_from||'–')+' → '+(c.observed_to||'–')+' · '+(status[c.options]||'অপশন কভারেজ অজানা')):'লোড করা দিনের কভারেজ অজানা')),
     h('p', {class:'note'},'রিপোর্টে ব্যবহৃত সেটিং ও ডেটার SHA-256 আছে। ক্যান্ডেল ফাইল এতে নেই। সম্পূর্ণ এক্সচেঞ্জ কভারেজ বা আসল অর্ডার ফিল যাচাই করা হয়নি।'),
-    h('button',{type:'button',class:'btn s',on:{click:save}},'⬇ রান রিপোর্ট JSON'));
+    h('p',{class:'note'},authoritative?'Download reads the authoritative stored or completed server report, including exact numeric payload. Loaded model precision is not raw provider-count attestation; matching archive and engine are required for replay.':'Display copy only: no authoritative server report reference. Exact input digest is retained when available; browser numeric precision and full result replay are not certified.'),
+    h('button',{type:'button',class:'btn s',on:{click:save}},'⬇ রান রিপোর্ট JSON'),exportStatus);
 }
 
 function historicalBasketMarkers(leg,bars) {
