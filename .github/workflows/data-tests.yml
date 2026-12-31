@@ -2,9 +2,9 @@ name: Integrated GB V4 tests
 on:
   push:
     branches: [main, 'feature/universal-market-data', 'integration/gb-ai-v4', 'fix/dashboard-v4', 'fix/scanner-local-performance', 'fix/mobile-runtime', 'fix/stability-workspace', 'fix/app-foundation', 'fix/prelive-integrity', 'fix/prelive-ledger-pg', 'fix/runtime-vault', 'fix/pg-identity-workspace', 'fix/legacy-import-admin', 'fix/history-migration', 'fix/operational-workspace', 'fix/central-market']
-    paths: ['backend/**', 'builder/**', '.github/workflows/data-tests.yml']
+    paths: ['backend/**', 'builder/**', 'flutter_app/**', '.github/workflows/data-tests.yml', '.github/workflows/flutter-apk.yml']
   pull_request:
-    paths: ['backend/**', 'builder/**', '.github/workflows/data-tests.yml']
+    paths: ['backend/**', 'builder/**', 'flutter_app/**', '.github/workflows/data-tests.yml', '.github/workflows/flutter-apk.yml']
   workflow_dispatch:
 permissions:
   contents: read
