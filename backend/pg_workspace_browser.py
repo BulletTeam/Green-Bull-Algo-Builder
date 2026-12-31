@@ -2827,6 +2827,30 @@ def exercise_browser(pools,directory,root):
             assert source_receipt["days"][0]["cases"][0]["samples"][0]["close"]=="300.0"
             page.evaluate("""async item=>api('/api/workspace/strategies/archive',{
               strategy_id:item.strategy_id,visibility_revision:item.visibility_revision})""",source_item)
+            premium_item=page.evaluate("""async()=>api('/api/workspace/strategies/save',{
+              name:'Browser exact premium context',instrument:'N50',
+              settings:{general:{chart:'prem',tf:5,fresh:false,win_from:'09:20',win_to:'09:30'},ind:{},
+                cases:[{name:'Premium conditions',exp:'selected',expiry_date:'2023-02-03',strike:{mode:'fixed',fixed:26000},
+                  entry:[{l:'close',op:'above',r:'pdh'},{l:'rsi',op:'above',r:'number',num:50}]}]}})""")
+            page.locator("#setupScanRefresh").click()
+            expect(page.locator("#setupScanStrategy")).to_contain_text("Browser exact premium context")
+            page.locator("#setupScanStrategy").select_option(premium_item["strategy_id"])
+            page.locator("#setupScanStart").fill("2023-02-02")
+            page.locator("#setupScanEnd").fill("2023-02-02")
+            page.locator("#setupScanContextStart").fill("2023-02-01")
+            page.locator("#setupScanRun").click()
+            expect(page.locator("#setupScanResults")).to_contain_text("premium condition matches")
+            expect(page.locator("#setupScanResults")).to_contain_text("Retained premium price source upstox_option")
+            expect(page.locator("#setupScanResults")).to_contain_text("Exact retained premium close")
+            with page.expect_download() as premium_download:page.locator("#setupScanExport").click()
+            with open(premium_download.value.path(),encoding="utf-8") as stream:premium_receipt=json.load(stream)
+            assert premium_receipt==seal_page(premium_receipt) and premium_receipt["price_source"]=="upstox_option"
+            assert premium_receipt["days"][0]["cases"][0]["samples"][0]["close"]=="35.0"
+            with page.expect_download() as premium_xlsx:page.locator("#setupScanExcel").click()
+            with zipfile.ZipFile(premium_xlsx.value.path()) as archive:
+                assert premium_receipt["premium_contract"]["series_id"].encode() in archive.read("xl/worksheets/sheet2.xml")
+            page.evaluate("""async item=>api('/api/workspace/strategies/archive',{
+              strategy_id:item.strategy_id,visibility_revision:item.visibility_revision})""",premium_item)
             page.locator("#labSymbol").fill("FIXTUREB")
             page.locator("#labForm button").click()
             expect(page.locator("#labStatus")).to_contain_text("120 observations")
