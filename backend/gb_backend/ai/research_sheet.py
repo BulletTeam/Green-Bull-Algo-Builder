@@ -5,12 +5,17 @@ functions use only the caller's current authorized Lab selection.
 """
 import ast
 import re
-from decimal import Decimal, DecimalException, localcontext
+from decimal import (Context,Decimal,DecimalException,DivisionByZero,InvalidOperation,
+                     Overflow,ROUND_HALF_EVEN,localcontext)
 
 ROWS=12
 COLS=6
 CELL=re.compile(r"[A-F](?:[1-9]|1[0-2])")
 MAX_TEXT=96
+# A sheet is a reproducible calculation receipt, not a continuation of the
+# Decimal context left by a research, pricing, or scenario engine.
+SHEET_CONTEXT=Context(prec=28,rounding=ROUND_HALF_EVEN,Emin=-999999,Emax=999999,
+                      capitals=1,clamp=0,flags=[],traps=[InvalidOperation,DivisionByZero,Overflow])
 
 def validate_cells(cells):
     if not isinstance(cells,dict) or len(cells)>ROWS*COLS:raise ValueError("invalid sheet")
@@ -22,6 +27,13 @@ def validate_cells(cells):
 class CellError(ValueError):pass
 
 def evaluate_sheet(cells,results,settings=None,*,literal_lineage=None):
+    # Include metadata validation, view ordering and display conversion in
+    # the same private context; restore the caller's context after return.
+    with localcontext(SHEET_CONTEXT):
+        return _evaluate_sheet(cells,results,settings,literal_lineage=literal_lineage)
+
+
+def _evaluate_sheet(cells,results,settings=None,*,literal_lineage=None):
     from .research_sheet_settings import validate_settings,accepts,display,view_projection
     settings=validate_settings(settings)
     cells=validate_cells(cells);cache={};active=set();evidence={};dependencies={}

@@ -11,7 +11,7 @@ class ScreenerHistoryStatusUITests(unittest.TestCase):
         src = (Path(__file__).parent / "gb_backend/web/desk/research.py").read_text()
         state = src[src.index("let scanRevision=0"):src.index("const scanCondition=")]
         request = src[src.index("function scanRequest()"):src.index("function duplicateScanName(")]
-        current = src[src.index("async function runScan(after=null)"):src.index("$('scanReset').onclick")]
+        current = src[src.index("function scanResetPreviousPages()"):src.index("$('scanReset').onclick")]
         history = src[src.index("function showScanHistoryDay()"):src.index("for(const id of ['scanSearch','scanState','scanSort'])")]
         fixture = r"""
 const assert=require('node:assert/strict');

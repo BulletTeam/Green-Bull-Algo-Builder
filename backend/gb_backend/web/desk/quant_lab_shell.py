@@ -561,7 +561,10 @@ const quantPaper=(()=>{
     throw Error('Unexpected stored run identity');
    let observationCases=null,paperReceipt=null;
    if(r.execution_mode==='paper'){
-    if(r.markers_simulated!==true||!Array.isArray(r.bars))throw Error('Unexpected Paper chart evidence');
+    if(r.markers_simulated!==true||!Array.isArray(r.bars)||
+       !Number.isSafeInteger(item.version)||item.version<1||
+       !Number.isSafeInteger(r.version)||r.version<item.version)
+      throw Error('Unexpected Paper chart evidence or stale checkpoint version');
     paperReceipt=validatedPaperReceipt(r,item);
     out.textContent='Paper checkpoint '+r.version+' · '+r.checkpoint_status+' · Simulated, not broker fills';
     if(r.bars.length){
