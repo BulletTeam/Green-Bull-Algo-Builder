@@ -170,6 +170,7 @@ class MarketWorkbenchTests(unittest.TestCase):
             self.assertEqual(unavailable['reason'],'historical_report_size_limit')
             self.assertEqual(unavailable['state'],'unavailable_size_limit')
             self.assertNotIn('series',unavailable)
+            self.assertEqual(unavailable['contract_symbols'],sorted(x['contract']['symbol'] for x in bundle()['items']))
             self.assertFalse(unavailable['execution_eligible'])
             self.assertLessEqual(len(canonical(unavailable)[0].encode('utf-8')),1500)
 

@@ -293,7 +293,7 @@ def historical_research(bundle,assumptions,engine=None):
         # If even the underlying canonical report is too large, abstain with
         # a typed minimal response, not partial market evidence or adapter work.
         unavailable=dict(state="unavailable_size_limit",reason="historical_report_size_limit",underlying=bundle['underlying'],day=bundle['day'],expiry=bundle['expiry'],source=bundle['source'],
-                         method="Complete retained historical report exceeds the response budget. No partial data shown; choose fewer contracts.",live=False,execution_eligible=False)
+                         contract_symbols=sorted(x["contract"]["symbol"] for x in result["series"]),method="Complete retained historical report exceeds the response budget. No partial data shown; choose fewer contracts.",live=False,execution_eligible=False)
         sealed,size=measured(unavailable)
         if size>MAX_HISTORICAL_REPORT_BYTES:raise ValueError("historical_report_size_limit")
         return sealed

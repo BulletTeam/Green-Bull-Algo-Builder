@@ -484,6 +484,19 @@ def _quant_scanner(browser, origin, alice, bob):
         expect(greek).to_contain_text("spot_unavailable")
         expect(greek).to_contain_text("per option unit · fixed user IV/rate")
         assert len(research_requests)==n,"model Greek switching unexpectedly made a data request"
+        # Force a small test-only pure report budget, not a provider or data
+        # mutation: same exact request must yield a typed no-data response.
+        from unittest.mock import patch
+        with patch('gb_backend.ai.derivative_research.MAX_HISTORICAL_REPORT_BYTES',1500):
+            with p.expect_response(lambda r:r.url.endswith('/api/workspace/labs/options/history/read')) as limited:
+                advanced.get_by_role("button",name="Read completed historical session",exact=True).click()
+            assert limited.value.ok,limited.value.text()
+            unavailable=limited.value.json()["report"]
+            assert unavailable["state"]=="unavailable_size_limit" and "series" not in unavailable
+            assert unavailable["contract_symbols"]==sorted(limited.value.request.post_data_json["contracts"])
+            expect(advanced).to_contain_text("Complete retained historical report exceeds the response budget")
+            expect(advanced.get_by_role("button",name="Prepare retained option replay",exact=True)).to_have_count(0)
+            expect(advanced.get_by_text("Modeled Greeks · BANKNIFTY 24000 CE",exact=True)).to_have_count(0)
         print("HISTORICAL MODEL GREEKS PASS: same matched source, fixed assumptions, explicit unavailable, lazy Gamma chart with no new request")
         assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
         advanced.get_by_role("button",name="Close chart research",exact=True).click()
