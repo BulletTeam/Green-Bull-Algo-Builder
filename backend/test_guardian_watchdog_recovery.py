@@ -28,3 +28,57 @@ class WatchdogRecoveryTests(TestCase):
             for delay in (-1,121,True,1.5):
                 with self.assertRaises(ValueError):supervise(["guardian"],wait_seconds=delay)
         launch.assert_not_called()
+
+    def test_stop_while_permission_waits_never_launches_again(self):
+        from threading import Event
+        for suppress in (False,True):
+            with self.subTest(suppress=suppress):
+                stop=Event()
+                failed=Mock(returncode=1);failed.poll.return_value=1
+                second=Mock();second.poll.return_value=None
+                def permitted(begin):
+                    # Stop arrives after entering the permission callback,
+                    # immediately before the actual launch boundary.
+                    stop.set()
+                    try:return begin()
+                    except Exception:
+                        if suppress:return None
+                        raise
+                with patch("subprocess.Popen",side_effect=[failed,second]) as launch:
+                    self.assertEqual(supervise(["guardian"],restart_budget=1,wait_seconds=0,
+                                               stop=stop,restart=permitted),0)
+                self.assertEqual(launch.call_count,1)
+                second.terminate.assert_not_called()
+
+    def test_stop_before_guarded_launch_rolls_back_unstarted_restart_receipt(self):
+        from contextlib import contextmanager
+        from threading import Event
+        from types import SimpleNamespace
+        from gb_backend.reliability.playbooks import with_durable_permission
+        stop=Event();committed=[];rolled_back=[]
+        failed=Mock(returncode=1);failed.poll.return_value=1
+        unstarted=Mock();unstarted.poll.return_value=None
+        @contextmanager
+        def transaction():
+            staged=[]
+            def execute(statement,params):
+                sql=str(statement)
+                if "SELECT p.enabled" in sql:
+                    return SimpleNamespace(scalar_one_or_none=lambda:True)
+                self.assertIn("restart_started",sql)
+                staged.append("restart_started")
+                # Cancellation after reserving the receipt but before begin().
+                stop.set()
+            try:yield SimpleNamespace(execute=execute)
+            except Exception:
+                rolled_back.extend(staged);raise
+            else:committed.extend(staged)
+        pool=SimpleNamespace(transaction=transaction)
+        def permitted(begin):
+            return with_durable_permission(pool,"restart_worker",begin,record_restart=True)
+        with patch("subprocess.Popen",side_effect=[failed,unstarted]) as launch:
+            self.assertEqual(supervise(["guardian"],restart_budget=1,wait_seconds=0,
+                                       stop=stop,restart=permitted),0)
+        self.assertEqual(launch.call_count,1)
+        self.assertEqual(committed,[])
+        self.assertEqual(rolled_back,["restart_started"])

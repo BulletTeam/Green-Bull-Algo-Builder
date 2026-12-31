@@ -117,6 +117,27 @@ class ResearchArtifactsTests(TestCase):
         self.assertEqual(evaluated["D1"]["value"],"9007199254740993")
         self.assertEqual(evaluated["D2"]["error"],"UNAVAILABLE")
 
+    def test_cross_tool_import_rejects_impossible_acquisition_chronology(self):
+        from copy import deepcopy
+        from datetime import datetime,timedelta,timezone
+        future=(datetime.now(timezone.utc)+timedelta(days=2)).isoformat()
+        for stamp in ("2024-12-31T17:00:00Z",future):
+            broken=deepcopy(self.receipt)
+            broken["report"]["bars"][0]["fetched_at"]=stamp
+            broken["evidence_sha256"]=canonical(broken["report"])[1]
+            with self.subTest(stamp=stamp):
+                with self.assertRaisesRegex(ValueError,"acquisition timestamp"):
+                    dataset(broken,"2025-01-01","2025-01-02")
+                with self.assertRaisesRegex(ValueError,"acquisition timestamp"):
+                    pinned_results(self.members,[broken])
+        # UTC day rollover must use the exchange clock, not the UTC date.
+        valid=deepcopy(self.receipt)
+        valid["report"]["bars"][0]["fetched_at"]="2024-12-31T20:00:00Z"
+        valid["evidence_sha256"]=canonical(valid["report"])[1]
+        self.assertEqual(dataset(valid,"2025-01-01","2025-01-02")["rows"][0]["fetched_at"],
+                         "2024-12-31T20:00:00Z")
+        self.assertEqual(pinned_results(self.members,[valid])[0]["bars"][0]["day"],"2025-01-01")
+
     def test_independent_sheet_transfer_does_not_accept_newer_source_revision(self):
         from copy import deepcopy
         first=dataset(self.receipt,"2025-01-01","2025-01-03")

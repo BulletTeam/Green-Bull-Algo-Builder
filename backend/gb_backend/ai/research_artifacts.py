@@ -4,6 +4,7 @@ import io
 import json
 import re
 from datetime import date, datetime
+from zoneinfo import ZoneInfo
 from decimal import Decimal, localcontext
 from .lab_layout import ident, label, selection, member
 from .lab_analytics import number, scenario_compare
@@ -78,14 +79,22 @@ def _daily_receipt(receipt):
     metrics=summarize(bars)
     # Cross-tool formulas rely on the actual acquisition stamp and exact
     # reported count. A valid digest alone does not certify these fields.
+    # Daily archive identity is an IST date. Capture one clock so an import
+    # cannot acquire fabricated future evidence or predate the observation.
+    now=datetime.now(ZoneInfo("Asia/Kolkata"))
     for bar in bars:
         stamp=bar.get("fetched_at")
         try:
             acquired=datetime.fromisoformat(stamp.replace("Z","+00:00")) if isinstance(stamp,str) and len(stamp)<=64 else None
         except ValueError as exc:
             raise ValueError("invalid report acquisition timestamp") from exc
-        if acquired is None or acquired.utcoffset() is None:
-            raise ValueError("invalid report acquisition timestamp")
+        try:
+            observed_day=date.fromisoformat(bar["day"])
+            if (acquired is None or acquired.utcoffset() is None or acquired>now
+                    or observed_day>=now.date() or acquired.astimezone(now.tzinfo).date()<observed_day):
+                raise ValueError("invalid report acquisition timestamp")
+        except (ValueError,OverflowError) as exc:
+            raise ValueError("invalid report acquisition timestamp") from exc
         volume=bar.get("volume")
         if volume is not None:
             if type(volume) not in (str,int) or not re.fullmatch(r"[0-9]{1,19}",str(volume)) or int(volume)>9223372036854775807:
