@@ -7,7 +7,8 @@ def exercise_pinned_chart_range_browser(page,origin):
     def add(name):
         page.locator('#dockTools').get_by_role('button',name=name,exact=True).click()
         return page.locator('#dockCanvas article').filter(has=page.get_by_text(name,exact=True))
-    sheet=add('Research Spreadsheet');work=add('Cross-tool Data Workbench')
+    sheet=add('Research Spreadsheet');terminal_id=sheet.get_attribute('data-panel')
+    sheet=page.locator(f'#dockCanvas [data-panel="{terminal_id}"]');work=add('Cross-tool Data Workbench')
     work.get_by_role('button',name='Load saved research snapshots',exact=True).first.click()
     picker=work.get_by_label('Saved research snapshot',exact=True).first
     options=picker.locator('option').filter(has_text='NSE:FIXTUREB')
@@ -131,7 +132,6 @@ def exercise_pinned_chart_range_browser(page,origin):
 
     # Actual captured graph Workbench row highlights both exact linked cells;
     # terminal data is the same owner-pinned daily receipt, never latest.
-    terminal_id=sheet.get_attribute('data-panel')
     page.locator('#dockTools').get_by_role('button',name='Research Spreadsheet',exact=True).click()
     linked=page.locator('#dockCanvas article').filter(has=page.get_by_text('Research Spreadsheet',exact=True)).last
     linked_id=linked.get_attribute('data-panel')
