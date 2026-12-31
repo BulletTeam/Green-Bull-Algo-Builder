@@ -1264,12 +1264,18 @@ $('intentRefresh').onclick=intentJournal;
 let guardianRev=0,guardianTimer=null;
 function clearGuardian(){
  guardianRev++;clearTimeout(guardianTimer);guardianTimer=null;
- for(const id of ['guardianStatus','guardianChecks','guardianIncidents','guardianHistory','guardianReports','guardianPlaybooks','guardianActions'])$(id).replaceChildren();
+ for(const id of ['guardianStatus','guardianChecks','guardianDomains','guardianIncidents','guardianHistory','guardianReports','guardianPlaybooks','guardianActions'])$(id).replaceChildren();
  $('guardianRefresh').disabled=false;
 }
 function scheduleGuardian(){
  clearTimeout(guardianTimer);
  if(!$('admin').hidden&&!document.hidden)guardianTimer=setTimeout(refreshGuardian,30000);
+}
+const guardianProbeScope={market_port:'Fixed loopback HTTP liveness only',builder_port:'Loopback TCP listener only',desk_port:'Loopback TCP listener only',identity_db:'Identity database SELECT 1 probe only',market_db:'Market database SELECT 1 probe only',disk:'Host filesystem free space',memory:'Host memory availability',load:'Host one-minute load, not CPU utilization'};
+function guardianIncidentEvidence(item){
+ const evidence=item.evidence_state==='observed'&&item.evidence&&Object.entries(item.evidence).length?
+  Object.entries(item.evidence).map(([k,v])=>k.replaceAll('_',' ')+': '+v).join(' · '):'Unavailable or not recorded';
+ return node('p','Last incident probe evidence: '+evidence+' · '+(guardianProbeScope[item.check_id]||'Observed probe')+' · Root cause not established');
 }
 function renderGuardianHistory(samples,reports){
  const host=$('guardianHistory');host.replaceChildren();$('guardianReports').replaceChildren();
@@ -1287,8 +1293,18 @@ function renderGuardianHistory(samples,reports){
    const dot=document.createElementNS(svg.namespaceURI,'circle');dot.setAttribute('cx',x);dot.setAttribute('cy',y);dot.setAttribute('r','2');dot.setAttribute('fill','currentColor');svg.append(dot);last=t;}
   flush();panel.append(svg,node('p',rows.length+' observed buckets · Latest '+rows.at(-1).evidence[key]+' · gaps not interpolated'));host.append(panel);
  }
- for(const r of reports){$('guardianReports').append(node('article',r.report_day+' · '+Object.entries(r.evidence.samples).map(([k,v])=>k+' '+v).join(' · ')+' · '+(r.delivered?'Delivered':'Pending delivery')));}
+ for(const r of reports){$('guardianReports').append(node('article',r.report_day+' · '+(r.evidence_state==='observed'?Object.entries(r.evidence.samples).map(([k,v])=>k+' '+v).join(' · '):'Evidence unavailable')+' · '+(r.delivered?'Delivered':'Pending delivery')));}
  if(!reports.length)$('guardianReports').append(node('p','No previous-day report recorded.'));
+}
+function renderGuardianDomains(workers){
+ const host=$('guardianDomains');host.replaceChildren();
+ const labels={reconciliation:'Reconciliation / Paper recovery loop',stored_research:'Stored-market research monitor',stress_observer:'Stress observer thread',chart_workers:'Chart worker registry',paper_warmup:'Paper warm-up configuration'};
+ const keys=['state','phase','cycle_age_seconds','last_outcome','failures','last_cycle_age_seconds','completed_sweeps','retained','deferred','checked','failed','sessions','worker_alive','connecting','receiving','stopping','stopped','inactive','revoked','unavailable'];
+ for(const [name,label] of Object.entries(labels)){
+  const snapshot=workers?.[name]||{state:'not_configured'},panel=node('article','');panel.append(node('strong',label));
+  panel.append(node('p',keys.filter(k=>snapshot[k]!==undefined&&snapshot[k]!==null).map(k=>k.replaceAll('_',' ')+': '+snapshot[k]).join(' · ')));
+  panel.append(node('p','This Desk process only; no provider, ledger, execution or 24-hour health claim.'));host.append(panel);
+ }
 }
 async function refreshGuardian(){
  if($('admin').hidden||document.hidden)return;
@@ -1299,7 +1315,7 @@ async function refreshGuardian(){
   if(gen!==epoch||rev!==guardianRev||$('admin').hidden)return;
   $('guardianStatus').textContent='Observer: '+r.supervisor_state.replaceAll('_',' ')+' · '+r.pending_delivery+' pending incident deliveries · no trade recovery authority';
   if(r.heartbeat)$('guardianStatus').textContent+=' · Local heartbeat: '+r.heartbeat.state+(r.heartbeat.age_seconds===undefined?'':' ('+r.heartbeat.age_seconds+'s old)');
-  renderGuardianHistory(r.resource_samples||[],r.daily_reports||[]);
+  renderGuardianHistory(r.resource_samples||[],r.daily_reports||[]);renderGuardianDomains(r.domain_workers);
   $('guardianChecks').replaceChildren();$('guardianIncidents').replaceChildren();
   function control(label,path,payload){
    const btn=node('button',label);btn.type='button';btn.onclick=async()=>{
@@ -1336,13 +1352,15 @@ async function refreshGuardian(){
   for(const check of r.checks){
    const a=node('article','');a.append(node('strong',check.check_id.replaceAll('_',' ')),
     node('p',(check.stale?'Stale sample · ':'')+check.state+' · '+check.age_seconds+' seconds old'),
+    node('p',guardianProbeScope[check.check_id]||'Observed probe'),
     node('p',Object.entries(check.evidence).map(([k,v])=>k.replaceAll('_',' ')+': '+v).join(' · ')));
    $('guardianChecks').append(a);
   }
   if(!r.checks.length)$('guardianChecks').append(node('p','No observer samples recorded. Start the independent Guardian process.'));
   for(const item of r.incidents){
    const a=node('article','');a.append(node('strong',item.check_id.replaceAll('_',' ')+' · '+item.severity),
-    node('p',(item.resolved_at?'Recovered '+item.resolved_at:'Open')+' · '+item.occurrences+' samples · First seen '+item.first_seen+' · Last seen '+item.last_seen),
+    node('p',(item.resolved_at?'Recovered (probe only) '+item.resolved_at:'Open')+' · '+item.occurrences+' samples · First seen '+item.first_seen+' · Last seen '+item.last_seen),
+    guardianIncidentEvidence(item),
     node('p',item.acknowledged_at?'Acknowledged '+item.acknowledged_at:'Awaiting acknowledgement'),
     node('p',item.assigned_username?'Assigned to '+item.assigned_username:'Unassigned'),
     node('p',item.workflow_resolved_at?'Admin workflow closed '+item.workflow_resolved_at:'Admin workflow open'));
@@ -1362,7 +1380,7 @@ async function refreshGuardian(){
    $('guardianIncidents').append(a);
   }
   if(!r.incidents.length)$('guardianIncidents').append(node('p','No recorded incidents.'));
- }catch(e){if(gen===epoch&&rev===guardianRev){for(const id of ['guardianChecks','guardianIncidents','guardianHistory','guardianReports','guardianPlaybooks','guardianActions'])$(id).replaceChildren();$('guardianStatus').textContent='Observation unavailable: '+e.message;}}
+ }catch(e){if(gen===epoch&&rev===guardianRev){for(const id of ['guardianChecks','guardianDomains','guardianIncidents','guardianHistory','guardianReports','guardianPlaybooks','guardianActions'])$(id).replaceChildren();$('guardianStatus').textContent='Observation unavailable: '+e.message;}}
  finally{if(gen===epoch&&rev===guardianRev){$('guardianRefresh').disabled=false;scheduleGuardian();}}
 }
 $('guardianRefresh').onclick=refreshGuardian;
