@@ -1,5 +1,5 @@
 """User-added research docks. Existing data and chart adapters, no execution."""
-from . import lab_tools, lab_artifacts, lab_market_workbench, lab_engine_views, portfolio_book_view, option_risk_view, lab_linked_replay, lab_dataset_transform, lab_commands, lab_acquired_replay, lab_saved_scan
+from . import lab_tools, lab_artifacts, lab_market_workbench, lab_engine_views, portfolio_book_view, option_risk_view, lab_linked_replay, lab_dataset_transform, lab_commands, lab_acquired_replay, lab_saved_scan, lab_shape_templates
 from gb_backend.ai.lab_layout import tool_registry
 import json
 HTML = """
@@ -15,7 +15,7 @@ HTML = """
 <label><input id="dockSyncTimeframe" type="checkbox"> Sync timeframe</label>
 <p>Linked charts share the time cursor, not the price level.</p><p id="dockChartPrefsStatus" role="status"></p></fieldset>
 <div class="dock-controls"><label>Search tools<input id="dockSearch" type="search"></label><label>Add at slot<select id="dockSlot" aria-label="Add tool at slot"></select></label></div>
-""" + lab_commands.HTML + """
+""" + lab_shape_templates.HTML + lab_commands.HTML + """
 <div class="dock-shell"><aside id="dockTools" aria-label="Research toolbox"></aside><div id="dockCanvas" aria-label="Research docks"></div></div>
 </section>
 """
@@ -146,14 +146,14 @@ function dockNew(kind,template=false){
 function dockDispose(){dockChartClearCursor();for(const view of dockCharts.values())view.remember();dockCharts.clear();for(const c of dockRenderers)c.dispose();dockRenderers=[];dockReadController?.abort();dockReadController=null;}
 function clearDock(){
  dockCommandsClose(false);linkedReplayReset();acquiredReplayReset();
- dockStopAutosave();dockProjectItems=[];$('dockProjectSearch').value='';$('dockProjectFavoritesOnly').checked=false;dockResetRevisions();dockProjectRequest++;dockProject=null;dockProjectBusy=false;dockLayoutBusy=false;dockFocus=null;dockChartReset();dockChartControls(null);dockEvidenceCache.clear();$('dockProjects').replaceChildren();$('dockProjectName').value='';$('dockProjectStatus').textContent='';$('dockUpdateProject').disabled=true;$('dockOpenProject').disabled=true;$('dockSaveAs').disabled=true;$('dockListProjects').disabled=false;
+ dockStopAutosave();dockShapeReset();dockProjectItems=[];$('dockProjectSearch').value='';$('dockProjectFavoritesOnly').checked=false;dockResetRevisions();dockProjectRequest++;dockProject=null;dockProjectBusy=false;dockLayoutBusy=false;dockFocus=null;dockChartReset();dockChartControls(null);dockEvidenceCache.clear();$('dockProjects').replaceChildren();$('dockProjectName').value='';$('dockProjectStatus').textContent='';$('dockUpdateProject').disabled=true;$('dockOpenProject').disabled=true;$('dockSaveAs').disabled=true;$('dockListProjects').disabled=false;
  dockRequest++;dockSelectionRequest++;dockPersist++;dockMutation++;dockDispose();dockCache=null;dockDataTask=null;dockModelCache=null;dockVersion=0;dockState=null;dockMetaRestore();
  for(const id of ['dockTabs','dockSelection','dockTools','dockCanvas','dockStatus','dockDataStatus'])$(id).replaceChildren();
  $('dockSearch').value='';$('dockSlot').replaceChildren();$('dockKind').value='stock';$('dockSave').disabled=true;$('dockLoad').disabled=false;$('dockRefresh').disabled=true;
  $('dockCanvas').append(node('p','Create a blank Lab or restore your saved workspace.'));dockResetHistory();
 }
 function dockChange(){dockMutation++;dockSelectionRequest++;dockRemember();renderDock();dockScheduleAutosave();}
-function dockTouch(){dockMutation++;dockRemember();dockScheduleAutosave();}
+function dockTouch(){dockMutation++;dockRemember();dockShapeControls();dockScheduleAutosave();}
 function dockContext(l=dockCurrent()){const value={kind:l.kind,members:l.members,strategy:l.strategy};if(l.kind==='portfolio'&&l.benchmark)value.benchmark=l.benchmark;if(l.kind==='portfolio'&&l.book)value.book=l.book;return value;}
 function dockPanelContext(p,l){const group=l.groups?.find(g=>g.id===p.group_id);return group?{kind:l.kind,...group.context}:p.context?{kind:l.kind,...p.context}:l;}
 function dockCapture(l){const value={members:l.members,strategy:l.strategy};if(l.draft)value.draft=l.draft;if(l.engine_scope)value.engine_scope=l.engine_scope;if(l.benchmark)value.benchmark=l.benchmark;if(l.book)value.book=l.book;if(l.risk_terms)value.risk_terms=l.risk_terms;return structuredClone(value);}
@@ -544,7 +544,7 @@ function dockResetRevisions(){
 function dockRevisionControls(){
  $('dockLoadRevisions').disabled=!dockProject||dockPersistenceBusy();
  const ready=dockProject&&!dockPersistenceBusy()&&dockRevisionProject===dockProject.project_id&&$('dockRevisions').value;
- $('dockRestoreRevision').disabled=!ready;$('dockExportRevision').disabled=!ready;
+ $('dockRestoreRevision').disabled=!ready;$('dockExportRevision').disabled=!ready;dockShapeControls();
 }
 $('dockRevisions').onchange=dockRevisionControls;
 $('dockLoadRevisions').onclick=async()=>{
@@ -644,5 +644,5 @@ $('dockOpenProject').onclick=async()=>{
 """
 HTML += lab_linked_replay.HTML + lab_acquired_replay.HTML
 CSS += lab_commands.CSS + lab_linked_replay.CSS + lab_acquired_replay.CSS + lab_tools.CSS + portfolio_book_view.CSS + option_risk_view.CSS + '''\n.dock-panel.dock-size-compact .dock-body{max-height:240px;overflow:auto}.dock-panel.dock-size-regular .dock-body{max-height:420px;overflow:auto}.dock-panel.dock-size-tall .dock-body{max-height:640px;overflow:auto}.dock-panel header select{max-width:100%}.dock-panel header label{min-width:0}#dockSelection label{max-width:100%}\n'''
-JS = 'const DOCK_REGISTRY='+json.dumps(tool_registry(),ensure_ascii=True)+';\n'+lab_tools.JS + lab_artifacts.JS + lab_market_workbench.JS + lab_engine_views.JS + portfolio_book_view.JS + option_risk_view.JS + JS + lab_linked_replay.JS + lab_acquired_replay.JS + lab_dataset_transform.JS + lab_commands.JS + lab_saved_scan.JS + '\nclearDock();\n'
+JS = 'const DOCK_REGISTRY='+json.dumps(tool_registry(),ensure_ascii=True)+';\n'+lab_tools.JS + lab_artifacts.JS + lab_market_workbench.JS + lab_engine_views.JS + portfolio_book_view.JS + option_risk_view.JS + JS + lab_linked_replay.JS + lab_acquired_replay.JS + lab_dataset_transform.JS + lab_commands.JS + lab_saved_scan.JS + lab_shape_templates.JS + '\nclearDock();\n'
 
