@@ -1,25 +1,20 @@
 """Disposable retained scanner inputs and owner-scope acceptance; no provider."""
 import os
-import sqlite3
 from starlette.testclient import TestClient
-from gb_backend.database.pg_market import read_plan,report,apply_plan
+from gb_backend.database.pg_market import instrument,daily_observation,report,apply_plan
 from gb_backend.ai.scan_reproduction import reproduce
-from equity_ingest import SCHEMA
 from desk_identity_api import create_app
 
 
 def exercise_scan_reproduction(pools,root,auth,fixture_password):
     if os.environ.get('GB_PG_DISPOSABLE')!='yes':
         raise RuntimeError('disposable integration fixture required')
-    path=root/'exact-scan-reproduction-source.db'
-    with sqlite3.connect(path) as c:
-        c.executescript(SCHEMA)
-        c.executemany("INSERT INTO universe VALUES(?,?,NULL,'EQ',NULL,1,'2026-01-01','{}')",
-                      [('INEREP010011','SCANREPROA'),('INEREP010012','SCANREPROB')])
-        c.executemany("INSERT INTO daily_bars VALUES(?,?,'yahoo',100,110,90,105,?,104,0,0,'2026-01-06T18:00:00+05:30')",
-                      [('INEREP010012','2026-01-05',1000),('INEREP010012','2026-01-06',None)])
-    for plan in (read_plan(path,'catalog'),read_plan(path,'daily',['INEREP010012'],'2026-01-01','2026-01-06')):
-        assert apply_plan(pools['ingest'],plan,report(plan)['sha256'])['state']=='imported'
+    first=instrument('INEREP010011','SCANREPROA');second=instrument('INEREP010012','SCANREPROB')
+    def row(day,close,when,volume):
+        return daily_observation(second,day,100,110,90,close,volume,when,104,0,0,None,None)
+    plan=dict(version=1,kind='daily',instruments=[first,second],start='2026-01-01',end='2026-01-06',observations=[
+        row('2026-01-05',105,'2026-01-06T18:00:00+05:30',1000),row('2026-01-06',105,'2026-01-06T18:00:00+05:30',None)])
+    assert apply_plan(pools['ingest'],plan,report(plan)['sha256'])['state']=='imported'
     origin='https://desk.example';scan='/api/workspace/scans'
     with TestClient(create_app(None,origin,auth=auth),base_url=origin,headers={'Origin':origin}) as c:
         def sign_in(name):
@@ -36,9 +31,8 @@ def exercise_scan_reproduction(pools,root,auth,fixture_password):
         got=c.post(scan+'/reproduction',json=body);assert got.status_code==200,got.text
         assert reproduce(got.json()['export_json'])['evaluated_page']==page
         # Actual disposable retained correction, no substitution for the older hash.
-        with sqlite3.connect(path) as fixture:
-            fixture.execute("UPDATE daily_bars SET close=106,fetched_at='2026-01-07T18:00:00+05:30' WHERE day='2026-01-06'")
-        revision=read_plan(path,'daily',['INEREP010012'],'2026-01-06','2026-01-06')
+        revision=dict(version=1,kind='daily',instruments=[second],start='2026-01-06',end='2026-01-06',
+                      observations=[row('2026-01-06',106,'2026-01-07T18:00:00+05:30',None)])
         assert apply_plan(pools['ingest'],revision,report(revision)['sha256'])['state']=='imported'
         stale=c.post(scan+'/reproduction',json=body)
         assert stale.status_code==400 and stale.json()['error']=='scan_changed_refresh',stale.text
