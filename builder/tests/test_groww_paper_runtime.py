@@ -178,6 +178,40 @@ class GrowwBuilderTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"Invalid single-leg dynamic"):
             gb.bound_basket_offsets(st)
 
+    def test_fixed_strike_fetches_exact_distant_contract_and_rejects_missing(self):
+        rows=catalog()
+        far=dict(rows["NSE-FIXTURE-CE"],groww_symbol="NSE-CE-FIXED",
+                 exchange_token="102",strike_price_raw="24100")
+        rows[far["groww_symbol"]]=far
+        self.feed.catalog_loader=lambda:rows
+        raw={"general":{"tf":1,"sqoff":"09:17","win_from":"09:15","win_to":"09:17","max_trades":1},
+             "cases":[{"name":"Fixed","trigger":"time","entry_time":"09:16","entry":[],"exit":[],
+                       "time_stop":1,"strike":{"mode":"fixed","fixed":24100},
+                       "sl":{"mode":"none"},"tp":{"mode":"none"}}]}
+        with patch.object(gb,"BASE_TF",1):
+            st=gb.norm_settings(raw)
+            self.state.basket_offsets=gb.bound_basket_offsets(st,allow_fixed=True)
+            self.state.basket_fixed=gb.bound_basket_fixed(st)
+            self.assertTrue(self.state.refresh(self.minute+1))
+            self.assertIn(("CE",24100.),self.state.opt)
+            self.assertIn("NSE-CE-FIXED",self.calls)
+            history=gb.Data()
+            history.t=gb.np.array([self.minute-1442,self.minute-1441],dtype="int64")
+            history.o=history.c=gb.np.array([24000.,24000.])
+            history.h=history.o+1;history.l=history.o-1
+            history.v=gb.np.ones(2);history.day=history.t//1440;history.base=1
+            D=self.state.build(history,self.minute+1)
+            date=gb.day_str(self.minute//1440)
+            st["general"]["from"]=st["general"]["to"]=date
+            paper,=gb.paper_eval(D,st,self.minute+1)
+            historical,=gb.backtest(D,st,light="trades")["trades"]
+            self.assertEqual(paper["option_strike"],24100.)
+            self.assertEqual(paper["option_strike"],historical["option_strike"])
+            self.assertEqual(paper["qty"],historical["qty"])
+            self.state.basket_fixed=[("CE",24125.,"near")]
+            with self.assertRaisesRegex(ValueError,"Fixed strike unavailable"):
+                self.state.refresh(self.minute+2)
+
     def test_single_leg_backtest_and_paper_select_same_premium(self):
         rows=catalog()
         far=dict(rows["NSE-FIXTURE-CE"],groww_symbol="NSE-CE-PLUS",

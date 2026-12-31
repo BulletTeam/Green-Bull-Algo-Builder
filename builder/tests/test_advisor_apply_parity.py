@@ -67,6 +67,20 @@ class AdvisorApplyParityTests(unittest.TestCase):
         self.assertEqual(warm['apply'],A['apply'])
         self.assertEqual(warm['profiles'],A['profiles'])
 
+    def test_fixed_strike_candidates_keep_exact_identity(self):
+        D,raw,opts=self.fixture()
+        raw["cases"][0]["strike"]={"mode":"fixed","fixed":100}
+        opts["constraints"]["freeze"].remove("strike")
+        with patch.object(gb,"BASE_TF",1):
+            base=gb.norm_settings(raw)
+            result=gb.advise_v4(D,raw,opts)
+            for profile in result["profiles"]:
+                strategy=copy.deepcopy(base)
+                for mutation in profile["apply"]:
+                    gb.set_path(strategy,mutation["path"],mutation["value"])
+                self.assertEqual(strategy["cases"][0]["strike"],base["cases"][0]["strike"])
+                self.assertEqual(gb.norm_settings(strategy)["cases"][0]["strike"]["fixed"],100.)
+
     def test_exact_secondary_leg_and_indicator_reconcile_without_other_case_edits(self):
         multi=dict(legs=[gb.default_leg('BUY','CE'),gb.default_leg('BUY','PE')])
         base=gb.norm_settings(dict(cases=[multi,dict(name='Unrelated')]))

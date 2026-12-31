@@ -136,9 +136,9 @@ def sell_norm(raw):
             mode=s.get("mode","atm")
             value=float(s.get("val",0) or 0)
             lots,exp=lg.get("lots",1),lg.get("exp",0)
-            if act not in ("BUY","SELL") or opt not in ("CE","PE") or mode not in ("atm","pts","prem","delta"):
+            if act not in ("BUY","SELL") or opt not in ("CE","PE") or mode not in ("atm","pts","prem","delta","fixed"):
                 raise ValueError("Invalid basket action, option type or strike mode")
-            if not math.isfinite(value) or (mode=="atm" and value!=int(value)) or (mode=="prem" and value<=0) or (mode=="delta" and not 0<value<=1):
+            if not math.isfinite(value) or (mode=="atm" and value!=int(value)) or (mode in ("prem","fixed") and value<=0) or (mode=="delta" and not 0<value<=1):
                 raise ValueError("Invalid basket strike target")
             if type(lots) not in (int,float) or not math.isfinite(lots) or lots!=int(lots) or lots<1:
                 raise ValueError("Invalid basket leg lots")
@@ -247,6 +247,13 @@ def basket_strike_window(strikes, spot, steps):
     return strikes[max(0,atm-steps):atm+steps+1]
 
 
+def exact_fixed_strike(grid,target):
+    """Absolute strike identity; never round or fall back to nearest ATM."""
+    if not any(float(x)==float(target) for x in grid):
+        raise ValueError("Fixed strike unavailable in selected expiry/option side: %s" % target)
+    return float(target)
+
+
 def _pick_strike(D, ex, typ, spec, te, spot, avoid_beyond=None):
     mode, val = spec["mode"], float(spec["val"])
     # Bound baskets resolve all strike modes against the actual catalog.
@@ -254,6 +261,8 @@ def _pick_strike(D, ex, typ, spec, te, spot, avoid_beyond=None):
     grid=getattr(D,"_basket_catalog_strikes",{})
     strict_catalog=bool(getattr(D,"_strict_paper",False) and (ex,typ) in grid)
     stk=grid.get((ex,typ),D.strikes.get((ex,typ)))
+    if mode == "fixed":
+        return exact_fixed_strike(stk if stk is not None else [],val)
     if stk is None or not len(stk):
         return None
     atm = int(np.argmin(np.abs(stk - spot)))
@@ -446,7 +455,7 @@ def unified_to_sell_cfg(st, cs):
     legs = []
     for lg in cs["legs"]:
         sk = lg["strike"]
-        spec = {"mode": "atm", "val": sk["off"]} if sk["mode"] == "offset" else ({"mode": "prem", "val": sk["prem"]} if sk["mode"] == "prem" else {"mode": "delta", "val": sk["delta"]})
+        spec = {"mode": "atm", "val": sk["off"]} if sk["mode"] == "offset" else {"mode":sk["mode"],"val":sk[sk["mode"]]}
         if sk["mode"] in ("prem","delta"):
             spec["search_steps"]=basket_search_steps(sk.get("search_steps",45))
         sm,tm=lg["sl"]["mode"],lg["tp"]["mode"]
