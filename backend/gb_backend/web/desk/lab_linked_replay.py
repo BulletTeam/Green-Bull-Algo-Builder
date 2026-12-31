@@ -134,7 +134,7 @@ function linkedReplayRender(){
    else labTable(v.content,['Observed day','Acquisition evidence','Close'],rows.map(b=>[b.day,b.fetched_at,b.close]));}
  }
  const box=$('linkedReplayPins');box.replaceChildren();
- labTable(box,['Common date',...r.panels.map(p=>p.exchange+':'+p.symbol+' '+p.tool)],s.pins.map(d=>[d,...r.panels.map((p,j)=>{const n=r.prefix_counts[r.timeline.indexOf(d)][j],b=n&&p.rows[n-1];return b?b.day+' · close '+b.close:'No stored observation';})]));
+ labTable(box,['Common date',...r.panels.map(p=>p.exchange+':'+p.symbol+' '+p.tool)],s.pins.map(pin=>[pin,...r.panels.map((p,j)=>{if(pin>d)return 'Later than cursor; hidden';const n=r.prefix_counts[r.timeline.indexOf(pin)][j],b=n&&p.rows[n-1];return b?b.day+' · close '+b.close:'No stored observation';})]));
  for(const d of s.pins)box.append(dockButton('Remove pin '+d,()=>{if(linkedReplayState===s){s.pins=s.pins.filter(x=>x!==d);linkedReplayRender();}}));
 }
 function linkedReplayStep(n){const s=linkedReplayState;if(!s)return;s.cursor=Math.min(s.receipt.timeline.length-1,Math.max(0,s.cursor+n));if(s.cursor===s.receipt.timeline.length-1)linkedReplayPause();linkedReplayRender();}
