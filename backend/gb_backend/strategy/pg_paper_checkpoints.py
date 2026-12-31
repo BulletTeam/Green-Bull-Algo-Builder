@@ -309,9 +309,10 @@ def read_chart(c,owner,run_id):
         grouped={}
         if evidence.get("multicase_observation_only") is True:
             from gb_backend.execution.multicase_coordination_review import safe_coordination_review
+            from gb_backend.execution.multicase_review_journal import latest_observation_reviews
             grouped=dict(strategy_revision=row["strategy_revision"],
-                         coordination=safe_coordination_review(evidence,datetime.now(timezone.utc)))
-
+                         coordination=safe_coordination_review(evidence,datetime.now(timezone.utc)),
+                         case_review_journal=latest_observation_reviews(c,owner,run_id,evidence))
         # The observation-only run has no verified spot history. Preserve exact
         # actual timestamps in the marker list; never fabricate candle data.
         fills=evidence["markers"]
