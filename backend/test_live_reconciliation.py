@@ -626,8 +626,10 @@ class SavedExecutionAdapterTests(unittest.TestCase):
         preflight=dict(run_id=str(self.run),account_id=str(self.account),
             session_day=terms["session_day"],observed_at=self.now.isoformat(),state="review_passed",
             execution_eligible=False,live_orders_enabled=False,account_risk_digest=risk["digest"],
+            oldest_broker_observed_at=self.now.isoformat(),
             risk={"blockers":[]},contract=native,preflight=dict(reference=terms["reference"],
-                instrument_key="321",side="buy",quantity=50,limit_price="100.05"))
+                instrument_key="321",side="buy",quantity=50,limit_price="100.05",
+                broker_observed_at=self.now.isoformat()))
         claims={}
         projected={}
         candidate=dict(contract=identity,side="buy",quantity=50)
@@ -815,7 +817,7 @@ class SavedLiveLaunchTests(unittest.TestCase):
 class KotakWholeRouteTests(unittest.TestCase):
     def setUp(self):
         self.owner,self.run,self.attempt,self.account=(uuid4() for _ in range(4))
-        self.now=datetime.now(timezone.utc)
+        self.now=datetime(2026,12,9,5,tzinfo=timezone.utc)
         self.auth=SimpleNamespace(paper_worker_workspace=self.workspace,reconcile_saved_live_attempt=Mock())
 
     @contextmanager
