@@ -663,6 +663,24 @@ def exercise_market(pools,root):
         assert extra_saved.json()["criteria"]["view"]==view
         assert c.post(scan+"/run",json={"criteria":None,"scan_id":extra_saved.json()["scan_id"],"after":None}).json()["items"]==extra.json()["items"]
         assert c.post(scan+"/archive",json={"scan_id":extra_saved.json()["scan_id"]}).status_code==200
+        # Reverse Market Search: real stored rising fixture vs independently
+        # normalized uploaded/drawn numeric shape. Save/re-run uses exact DSL.
+        pattern=dict(exchange="NSE",as_of=None,timeframe="daily",symbols=["FIXTUREB"],
+            filters=dict(left=dict(pattern=[1,2,3,4],offset=0),op="lte",right=dict(number="0.01")))
+        match=c.post(scan+"/run",json={**body,"criteria":pattern})
+        assert match.status_code==200,match.text
+        page=match.json();assert page==seal_page(page)
+        item=page["items"][0];assert item["state"]=="match" and float(item["conditions"][0]["left"])==0
+        assert item["conditions"][0]["left_operand"]==dict(pattern=["1","2","3","4"],offset=0)
+        inverse=c.post(scan+"/run",json={**body,"criteria":dict(pattern,filters=dict(pattern["filters"],
+            left=dict(pattern=[4,3,2,1],offset=0)))})
+        assert inverse.status_code==200 and inverse.json()["items"][0]["state"]=="no_match"
+        saved_pattern=c.post(scan+"/save",json={"name":"CI exact reverse pattern","criteria":pattern})
+        assert saved_pattern.status_code==200,saved_pattern.text
+        restored=c.post(scan+"/run",json={"criteria":None,"scan_id":saved_pattern.json()["scan_id"],"after":None})
+        assert restored.status_code==200 and restored.json()["items"]==page["items"]
+        assert c.post(scan+"/archive",json={"scan_id":saved_pattern.json()["scan_id"]}).status_code==200
+        print("REVERSE PATTERN SEARCH PASS: real PostgreSQL stored observations, match/inverse and immutable saved revision",flush=True)
         scope={**criteria,"timeframe":"weekly","symbols":["FIXTUREB","UNKNOWN"]}
         weekly_scan=c.post(scan+"/run",json={**body,"criteria":scope})
         assert weekly_scan.status_code==200,weekly_scan.text

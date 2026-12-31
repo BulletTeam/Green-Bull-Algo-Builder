@@ -4,7 +4,7 @@ SCAN_HTML = """
 <section id="advancedScreener" class="research-card" aria-labelledby="scanHeading">
 <h3 id="scanHeading">Advanced Screener · Reverse Market Search</h3><p>Stored daily observations only. Historical dates use acquisition-time cutoff; catalog membership and exchange sessions are not historically certified. Unknown evidence is not a match. No trading action.</p>
 <div class="scan-controls"><label>Exchange<select id="scanExchange"><option>NSE</option><option>BSE</option></select></label><label>Timeframe<select id="scanTimeframe"><option value="daily">Daily</option><option value="weekly">Completed weeks</option></select></label><label>Explicit symbols (optional, comma-separated)<input id="scanSymbols" maxlength="2049" placeholder="RELIANCE, INFY"></label><label>Historical cutoff day (optional)<input type="date" id="scanDay"></label><label>Scan name<input id="scanName" maxlength="100" placeholder="Name this scan"></label></div>
-<div class="scan-controls"><label>Observed behavior<select id="scanBehavior"><option value="trend">Rising trend: close above SMA20</option><option value="breakout">Break above previous 20-observation range</option><option value="momentum">RSI crosses above 50</option><option value="expansion">Close crosses above upper Bollinger Band</option></select></label><button id="scanBehaviorDraft" type="button">Load editable behavior draft</button></div><p>Behavior drafts are descriptive filters, not recommended trades. Review or edit every condition before running.</p><div id="scanFilters"></div><div class="scan-controls"><label>Scan tags (comma-separated)<input id="scanTags" maxlength="199" placeholder="Momentum, Swing"></label></div><fieldset id="scanColumns"><legend>Result columns</legend></fieldset><div class="scan-controls"><button id="scanRun" type="button">Run scan</button><button id="scanSave" type="button">Save scan revision</button><button id="scanReset" type="button">Reset filters</button><button id="scanLibraryRefresh" type="button">Refresh saved scans</button></div><p id="scanStatus" role="status"></p><div id="scanLibrary"></div>
+<div class="scan-controls"><label>Observed behavior<select id="scanBehavior"><option value="trend">Rising trend: close above SMA20</option><option value="breakout">Break above previous 20-observation range</option><option value="momentum">RSI crosses above 50</option><option value="expansion">Close crosses above upper Bollinger Band</option><option value="pattern">Draw or upload price pattern</option></select></label><button id="scanBehaviorDraft" type="button">Load editable behavior draft</button></div><p>Behavior drafts are descriptive filters, not recommended trades. Review or edit every condition before running.</p><div id="scanFilters"></div><div class="scan-controls"><label>Scan tags (comma-separated)<input id="scanTags" maxlength="199" placeholder="Momentum, Swing"></label></div><fieldset id="scanColumns"><legend>Result columns</legend></fieldset><div class="scan-controls"><button id="scanRun" type="button">Run scan</button><button id="scanSave" type="button">Save scan revision</button><button id="scanReset" type="button">Reset filters</button><button id="scanLibraryRefresh" type="button">Refresh saved scans</button></div><p id="scanStatus" role="status"></p><div id="scanLibrary"></div>
 <div class="scan-controls"><label>Result search<input id="scanSearch" maxlength="40"></label><label>State<select id="scanState"><option value="match">Matches</option><option value="all">All states</option><option value="unknown">Unknown</option><option value="no_match">No match</option></select></label><label>Sort<select id="scanSort"><option value="symbol">Symbol</option><option value="close">Close descending</option><option value="change_pct">Change descending</option><option value="volume">Volume descending</option></select></label><button id="scanCSV" type="button" disabled>Export displayed page CSV</button><button id="scanXLSX" type="button" disabled>Export displayed page Excel</button><button id="scanEvidence" type="button" disabled>Export exact page evidence</button><button id="scanNext" type="button" disabled>Next catalog page</button></div><div id="scanResults"></div><section><h4>Historical scan snapshots</h4><p>Select up to 366 calendar days. Each request evaluates at most seven cutoff days per catalog page. The same filter runs on data acquired before each cutoff. A match is not a trade or necessarily a new occurrence.</p><div class="scan-controls"><label>From cutoff day<input type="date" id="scanHistoryStart"></label><label>Through cutoff day<input type="date" id="scanHistoryEnd"></label><button id="scanHistoryRun" type="button">Run historical scan</button><button id="scanHistoryNext" type="button" disabled>Next historical catalog page</button><button id="scanHistoryNextDates" type="button" disabled>Next date window</button><label>Historical result day<select id="scanHistoryDay"></select></label></div><p id="scanHistoryStatus" role="status"></p><div id="scanHistorySummary"></div><button id="scanHistoryEvidence" type="button" disabled>Export historical window evidence</button></section>
 """ + setup_scan_view.HTML + """
 </section>
@@ -44,7 +44,7 @@ HTML = """
 )
 
 SCAN_CSS = """
-#advancedScreener{min-width:0;margin:10px 0}.scan-controls,.scan-condition{display:flex;gap:6px;flex-wrap:wrap;align-items:end}.scan-controls label,.scan-condition label{flex:1 1 7rem;min-width:0}.scan-controls input,.scan-controls select,.scan-condition input,.scan-condition select{width:100%;box-sizing:border-box}#scanColumns{display:flex;flex-wrap:wrap;gap:8px;min-width:0}#scanColumns label{display:inline-flex;align-items:center;gap:4px}#scanColumns input[type=checkbox]{width:auto;min-width:16px;min-height:16px}.scan-condition>.scan-controls{min-width:0;max-width:100%;flex:1 1 12rem}.scan-group{border:1px solid currentColor;border-radius:6px;padding:6px;margin:5px 0;min-width:0}.scan-condition{border-bottom:1px solid #64748b;padding:5px 0}.scan-condition button,.scan-group button{margin:2px}.scan-results-wrap{overflow:auto;max-height:24rem}#scanLibrary article{overflow-wrap:anywhere}#labDetail pre{white-space:pre-wrap;overflow-wrap:anywhere}#labDetail{max-width:min(90vw,40rem);max-height:80vh;overflow:auto}
+.scan-pattern-editor{min-width:0;max-width:100%;display:grid;gap:5px}.scan-pattern-editor textarea{width:100%;box-sizing:border-box}.scan-pattern-editor canvas{border:1px solid currentColor;max-width:100%}#advancedScreener{min-width:0;margin:10px 0}.scan-controls,.scan-condition{display:flex;gap:6px;flex-wrap:wrap;align-items:end}.scan-controls label,.scan-condition label{flex:1 1 7rem;min-width:0}.scan-controls input,.scan-controls select,.scan-condition input,.scan-condition select{width:100%;box-sizing:border-box}#scanColumns{display:flex;flex-wrap:wrap;gap:8px;min-width:0}#scanColumns label{display:inline-flex;align-items:center;gap:4px}#scanColumns input[type=checkbox]{width:auto;min-width:16px;min-height:16px}.scan-condition>.scan-controls{min-width:0;max-width:100%;flex:1 1 12rem}.scan-group{border:1px solid currentColor;border-radius:6px;padding:6px;margin:5px 0;min-width:0}.scan-condition{border-bottom:1px solid #64748b;padding:5px 0}.scan-condition button,.scan-group button{margin:2px}.scan-results-wrap{overflow:auto;max-height:24rem}#scanLibrary article{overflow-wrap:anywhere}#labDetail pre{white-space:pre-wrap;overflow-wrap:anywhere}#labDetail{max-width:min(90vw,40rem);max-height:80vh;overflow:auto}
 """
 
 CSS = SCAN_CSS + """
@@ -119,14 +119,16 @@ function invalidateScan(){clearScanHistory();scanRevision++;$('scanXLSX').disabl
 function editScan(){invalidateScan();renderScanFilters();}
 function scanOperand(parent,key,label,depth=0){
  const value=parent[key],host=node('div','');host.className='scan-controls';
- const choices=[['number','Number'],...SCAN_FIELDS.map(x=>[x,x.replaceAll('_',' ')]),...Object.keys(SCAN_INDICATORS).map(x=>['indicator:'+x,x.toUpperCase().replaceAll('_',' ')+' (configurable)'])];
+ const choices=[['number','Number'],['pattern','Pattern shape distance (0–1)'],...SCAN_FIELDS.map(x=>[x,x.replaceAll('_',' ')]),...Object.keys(SCAN_INDICATORS).map(x=>['indicator:'+x,x.toUpperCase().replaceAll('_',' ')+' (configurable)'])];
  if(depth<2)choices.push(['expression','Arithmetic expression']);
- host.append(scanLabel(label,scanSelect(choices,value.math?'expression':value.indicator?'indicator:'+value.indicator:value.field||'number',v=>{
-  parent[key]=v==='expression'?{math:'add',left:structuredClone(value),right:{number:'0'}}:v==='number'?{number:'0'}:v.startsWith('indicator:')?scanIndicator(v.slice(10)):{field:v,offset:0};editScan();
+ host.append(scanLabel(label,scanSelect(choices,value.math?'expression':value.pattern?'pattern':value.indicator?'indicator:'+value.indicator:value.field||'number',v=>{
+  parent[key]=v==='expression'?{math:'add',left:structuredClone(value),right:{number:'0'}}:v==='number'?{number:'0'}:v==='pattern'?{pattern:[],offset:0}:v.startsWith('indicator:')?scanIndicator(v.slice(10)):{field:v,offset:0};editScan();
  })));
  if('math' in value){
   const box=node('div','');box.className='scan-controls';
   box.append(scanOperand(value,'left','Left arithmetic operand',depth+1),scanLabel('Arithmetic operator',scanSelect(SCAN_MATH,value.math,v=>{value.math=v;invalidateScan();})),scanOperand(value,'right','Right arithmetic operand',depth+1));host.append(box);
+ }else if('pattern' in value){
+  host.append(scanPatternEditor(value));
  }else if('number' in value){
   const input=node('input','');input.type='number';input.step='any';input.value=value.number;input.oninput=()=>{value.number=input.value;invalidateScan();};
   host.append(scanLabel('Value',input));
@@ -135,6 +137,54 @@ function scanOperand(parent,key,label,depth=0){
   host.append(scanLabel('Observation offset',input));
   if(value.indicator)for(const [k,limits] of Object.entries(SCAN_INDICATORS[value.indicator])){const n=node('input','');n.type='number';n.min=String(limits[1]);n.max=String(limits[2]);n.step=k==='width'?'any':'1';n.value=String(value.params[k]);n.oninput=()=>{value.params[k]=n.value===''?null:Number(n.value);invalidateScan();};host.append(scanLabel(k+' ('+value.indicator+')',n));}
  }return host;
+}
+
+function scanPatternEditor(value){
+ const box=node('div','');box.className='scan-pattern-editor';
+ box.append(node('p','Shape distance: independently scale the query and the latest equal-length close window to 0–1; mean absolute distance. Lower is closer. Use ≤ an explicit threshold (e.g. 0.1). Equal stored observations, not equal verified sessions; not prediction or execution.'));
+ const status=node('p','4–60 numeric points required; upload a JSON array of numbers or draw a left-to-right shape.');
+ status.setAttribute('role','status');
+ const input=node('textarea','');input.maxLength=4096;input.value=value.pattern.join(', ');input.rows=3;
+ const offset=node('input','');offset.type='number';offset.min='0';offset.max='10';offset.step='1';offset.value=String(value.offset);
+ offset.oninput=()=>{value.offset=offset.value===''?-1:Number(offset.value);invalidateScan();};
+ const canvas=node('canvas','');canvas.width=300;canvas.height=120;canvas.style.width='100%';canvas.style.maxWidth='300px';canvas.style.touchAction='none';
+ canvas.setAttribute('aria-label','Draw pattern left to right; alternatively enter numeric values');
+ const ctx=canvas.getContext('2d');
+ function render(points){
+  if(!ctx)return;
+  ctx.clearRect(0,0,canvas.width,canvas.height);if(points.length<2)return;
+  const lo=Math.min(...points),hi=Math.max(...points);ctx.strokeStyle='#35d399';ctx.lineWidth=2;ctx.beginPath();
+  points.forEach((p,i)=>{const x=2+i*(canvas.width-4)/(points.length-1),y=hi===lo?canvas.height/2:2+(hi-p)*(canvas.height-4)/(hi-lo);if(i)ctx.lineTo(x,y);else ctx.moveTo(x,y);});ctx.stroke();
+ }
+ function apply(points,origin){
+  if(!Array.isArray(points)||points.length<4||points.length>60||points.some(x=>!['number','string'].includes(typeof x)||!/^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$/.test(String(x).trim())||String(x).length>48||!Number.isFinite(Number(x))||Math.abs(Number(x))>1e12||(Number(x)!==0&&Math.abs(Number(x))<1e-12))){
+   value.pattern=[];render([]);invalidateScan();status.textContent='Invalid pattern. Enter 4–60 finite numeric points within ±1e12.';return false;
+  }
+  value.pattern=points.map(x=>String(x).trim());input.value=value.pattern.join(', ');render(value.pattern.map(Number));invalidateScan();status.textContent=origin+' · '+points.length+' points; review threshold and run scan.';return true;
+ }
+ input.oninput=()=>apply(input.value.split(',').map(s=>s.trim()),'Numeric query');
+ const file=node('input','');file.type='file';file.accept='.json,application/json';
+ file.onchange=async()=>{
+  const f=file.files?.[0],generation=scanRevision;file.value='';if(!f)return;
+  if(f.size<1||f.size>8192){value.pattern=[];input.value='';render([]);invalidateScan();status.textContent='JSON file must be 1–8192 bytes; no pattern loaded.';return;}
+  try{const points=JSON.parse(await f.text());if(generation!==scanRevision||!box.isConnected)return;
+   if(!Array.isArray(points)||points.some(p=>typeof p!=='number'))throw Error('JSON array of numbers required');apply(points,'Uploaded JSON query');
+  }catch(e){if(generation===scanRevision&&box.isConnected){value.pattern=[];input.value='';render([]);invalidateScan();status.textContent='Invalid JSON sequence; no pattern loaded.';}}
+ };
+ let stroke=null,pointer=null;
+ const position=e=>{const r=canvas.getBoundingClientRect();return {x:Math.max(0,Math.min(1,(e.clientX-r.left)/r.width)),y:Math.max(0,Math.min(1,1-(e.clientY-r.top)/r.height))};};
+ function collect(e){const p=position(e);if(!stroke.length||p.x>stroke.at(-1).x+.002){if(stroke.length<501)stroke.push(p);}render(stroke.map(p=>p.y));}
+ canvas.onpointerdown=e=>{if(pointer!==null)return;pointer=e.pointerId;stroke=[];canvas.setPointerCapture(pointer);collect(e);};
+ canvas.onpointermove=e=>{if(e.pointerId===pointer)collect(e);};
+ canvas.onpointercancel=e=>{if(e.pointerId!==pointer)return;stroke=null;pointer=null;render(value.pattern.map(Number));};
+ canvas.onpointerup=e=>{
+  if(e.pointerId!==pointer)return;collect(e);pointer=null;const samples=stroke;stroke=null;
+  if(samples.length<3||samples.at(-1).x-samples[0].x<.15){status.textContent='Draw a longer left-to-right shape.';render(value.pattern.map(Number));return;}
+  const first=samples[0].x,span=samples.at(-1).x-first,points=[];let j=0;
+  for(let i=0;i<20;i++){const x=first+span*i/19;while(j+1<samples.length-1&&samples[j+1].x<x)j++;const a=samples[j],b=samples[j+1];points.push(Number((a.y+(b.y-a.y)*(x-a.x)/(b.x-a.x)).toFixed(6)));}
+  apply(points,'Drawn query resampled to 20 equal positions');
+ };
+ render(value.pattern.map(Number));box.append(scanLabel('Numeric pattern (comma-separated)',input),scanLabel('Upload numeric JSON pattern',file),canvas,status,scanLabel('Observation offset',offset));return box;
 }
 function renderScanFilters(){
  const host=$('scanFilters');host.replaceChildren();
@@ -200,7 +250,7 @@ function visibleScanRows(){
   return (b[sort]===null?-Infinity:Number(b[sort]))-(a[sort]===null?-Infinity:Number(a[sort]))||a.symbol.localeCompare(b.symbol);
  });
 }
-function scanOperandText(value){if(!value)return 'Unavailable';if('number' in value)return value.number;if('field' in value)return value.field+' ['+value.offset+']';if('indicator' in value)return value.indicator+' '+JSON.stringify(value.params)+' ['+value.offset+']';return '('+scanOperandText(value.left)+' '+(SCAN_MATH.find(x=>x[0]===value.math)?.[1]??'?')+' '+scanOperandText(value.right)+')';}
+function scanOperandText(value){if(!value)return 'Unavailable';if('number' in value)return value.number;if('pattern' in value)return 'Min-max mean absolute shape distance ('+value.pattern.length+' points, offset '+value.offset+'): '+value.pattern.join(', ');if('field' in value)return value.field+' ['+value.offset+']';if('indicator' in value)return value.indicator+' '+JSON.stringify(value.params)+' ['+value.offset+']';return '('+scanOperandText(value.left)+' '+(SCAN_MATH.find(x=>x[0]===value.math)?.[1]??'?')+' '+scanOperandText(value.right)+')';}
 function renderScanResults(){
  const host=$('scanResults');host.replaceChildren();$('scanXLSX').disabled=true;$('scanEvidence').disabled=true;if(!scanPage)return;
  const rows=visibleScanRows();$('scanCSV').disabled=!rows.length;$('scanXLSX').disabled=!rows.length;$('scanEvidence').disabled=false;
@@ -214,6 +264,8 @@ function renderScanResults(){
    $('labDetailTitle').textContent=r.exchange+' '+r.symbol+' · '+r.state;
    const d=$('labDetailBody');d.replaceChildren(node('p','Source acquired: '+(r.fetched_at||'Unavailable')+' · Observations '+r.observations),node('p','Observation input SHA-256: '+(r.observation_sha256||'Unavailable')));
    labTable(d,['Condition path','Left expression','Left value','Operator','Right expression','Right value','Prior left','Prior right','Result'],r.conditions.map(x=>[x.path.join('.'),scanOperandText(x.left_operand),x.left,x.op,scanOperandText(x.right_operand),x.right,x.previous_left,x.previous_right,x.disabled?'Disabled':x.matched===null?'Unknown':x.matched?'Match':'No match']));
+   const patternWindows=r.conditions.flatMap(x=>(x.pattern_windows||[]).map(p=>[x.path.join('.'),p.path.join('.'),p.method,p.requested_observations,p.available_observations,p.first_day,p.last_day,p.candidate_sha256]));
+   if(patternWindows.length)labTable(d,['Condition','Operand','Distance method','Query points','Candidate points','First observed','Last observed','Candidate input SHA-256'],patternWindows);
    if(r.transition){d.append(node('p','Adjacent cutoff: '+r.transition.state.replaceAll('_',' ')+' · prior state '+r.transition.prior_state+' · prior observation '+(r.transition.prior_observation_day||'Unavailable')));labTable(d,['Prior condition path','Prior left','Prior right','Prior result'],r.transition.prior_conditions.map(x=>[x.path.join('.'),x.left,x.right,x.disabled?'Disabled':x.matched===null?'Unknown':x.matched?'Match':'No match']));}
    if(!$('labDetail').open)$('labDetail').showModal();
   }));
@@ -243,7 +295,7 @@ $('scanRun').onclick=()=>runScan();$('scanNext').onclick=()=>{if(scanPage?.next)
 $('scanReset').onclick=()=>{scanTree=scanDefault();editScan();};
 $('scanBehaviorDraft').onclick=()=>{
  const field=(field,offset=0)=>({field,offset}),rule=(left,op,right)=>({left,op,right});
- const drafts={trend:rule(field('close'),'gt',field('sma20')),breakout:rule(field('close'),'gt',field('range20_high',1)),momentum:rule(scanIndicator('rsi'),'cross_above',{number:'50'}),expansion:rule(field('close'),'cross_above',scanIndicator('bb_upper'))};
+ const drafts={trend:rule(field('close'),'gt',field('sma20')),breakout:rule(field('close'),'gt',field('range20_high',1)),momentum:rule(scanIndicator('rsi'),'cross_above',{number:'50'}),expansion:rule(field('close'),'cross_above',scanIndicator('bb_upper')),pattern:rule({pattern:[],offset:0},'lte',{number:'0.1'})};
  scanTree={group:'all',children:[drafts[$('scanBehavior').value]]};editScan();$('scanStatus').textContent='Behavior draft loaded. Review editable conditions; no scan run yet.';
 };
 $('scanExchange').onchange=invalidateScan;$('scanDay').onchange=invalidateScan;$('scanTimeframe').onchange=invalidateScan;$('scanSymbols').oninput=invalidateScan;
