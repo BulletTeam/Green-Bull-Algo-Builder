@@ -568,7 +568,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
                 or path.startswith(('/api/workspace/scans/','/api/workspace/labs/','/api/workspace/research/',
                                     '/api/workspace/strategies/','/api/workspace/holdings/','/api/workspace/watchlist/',
                                     '/api/workspace/notifications/'))) or
-                request.method=='POST' and path in desk_ai and desk_ai[path] in {'query','popup-settings','popup-settings-save'})
+                request.method=='POST' and path in desk_ai and desk_ai[path] in {'query','history','forget','popup-settings','popup-settings-save'})
             admin_bound=path in {'/api/admin/users','/api/admin/invites','/api/admin/data-center',
                                  '/api/admin/data-center/scheduler','/api/admin/data-center/archive-dates'}
             if operational and (account_bound or admin_bound or path==QUANT_MARKET) and expected is not None:
