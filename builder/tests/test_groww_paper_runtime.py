@@ -462,6 +462,15 @@ class GrowwBuilderTests(unittest.TestCase):
         self.assertEqual(old["exit_details"][0]["quantity"],130)
         self.assertEqual(old["exit_details"][-1]["quantity"],130)
         self.assertEqual(new["exit_details"][-1]["quantity"],130)
+        self.assertEqual(old["chart_levels"],dict(raw_entry=100,initial_sl=None,target=None,
+            partial_targets=[dict(price=60,lots=2,tag="T1")]))
+        self.assertEqual(new["chart_levels"],dict(raw_entry=180,initial_sl=None,target=None,
+            partial_targets=[dict(price=108,lots=1,tag="T1")]))
+        with patch.object(gb,"BASE_TF",1):
+            replacement_chart=gb.chart_data(D,{"general":{"tf":1},"cases":[]},
+                dict(new,date=gb.day_str(d),side="SELL CE 23900",basket_leg=True))
+        self.assertEqual(replacement_chart["level_evidence"],"recorded_basket_initial_plan")
+        self.assertEqual({x["name"]:x["v"] for x in replacement_chart["lines"]},{"এন্ট্রি":180,"T1":108})
         final=gb.sell_backtest(D,raw,only_day=d,now=te+4)["trades"][0]
         self.assertEqual(old,final["legs"][2])
         # Explicit case cutoff permits the original entry and partial exit,

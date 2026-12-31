@@ -146,10 +146,25 @@ function savedBacktestPanel(s,row){
       const plot=node('div',''),cursor=node('p','');chartHost.append(node('h5',title),plot,cursor);
       if(typeof renderResearchCloseChart==='function'){
        renderResearchCloseChart(bars.map(b=>({t:b.t,day:new Date(b.t*1000).toISOString().slice(11,16),
-        open:b.o,high:b.h,low:b.l,close:b.c})),plot,cursor,'intraday',null,{scope,marks:chart.marks?.[scope]});
+        open:b.o,high:b.h,low:b.l,close:b.c})),plot,cursor,'intraday',null,{scope,marks:chart.marks?.[scope],spot_reference_evidence:chart.marks?.spot_reference_evidence});
       }
       const details=node('details','');details.append(node('summary',title+' recorded OHLC'));
       savedBacktestTable(details,title+' recorded OHLC',['Time coordinate','Open','High','Low','Close'],bars.map(b=>[new Date(b.t*1000).toISOString().slice(11,16),b.o,b.h,b.l,b.c]));chartHost.append(details);
+     }
+     const trade=r.result.trades[index];
+     if(trade?.basket){
+      const plan=trade.legs?.[leg]?.chart_levels, names={'এন্ট্রি':'Entry reference','SL':'Initial SL','টার্গেট':'Target','T1':'T1','T2':'T2'};
+      const expected=plan&&Array.isArray(plan.partial_targets)?[['এন্ট্রি',plan.raw_entry],
+       ...(plan.initial_sl==null?[]:[['SL',plan.initial_sl]]),...(plan.target==null?[]:[['টার্গেট',plan.target]]),
+       ...plan.partial_targets.map(t=>[t?.tag,t?.price])]:null;
+      const verified=chart.level_evidence==='recorded_basket_initial_plan'&&expected&&Array.isArray(chart.lines)&&
+       expected.every(([name,v])=>Object.hasOwn(names,name)&&Number.isFinite(v)&&v>0)&&
+       new Set(expected.map(x=>x[0])).size===expected.length&&chart.lines.length===expected.length&&
+       chart.lines.every((l,i)=>l&&l.name===expected[i][0]&&l.v===expected[i][1]);
+      if(verified){
+       chartHost.append(node('p','Selected leg · recorded initial modeled plan. Trailing level history not retained; not broker order evidence.'));
+       savedBacktestTable(chartHost,'Recorded basket leg initial levels',['Level','Premium ₹'],expected.map(([name,v])=>[names[name],v]));
+      }else chartHost.append(node('p','Selected basket leg initial levels unavailable; parent-case levels are not substituted.'));
      }
      const dl=node('button','Download exact saved chart JSON');dl.type='button';
      dl.onclick=async()=>{
