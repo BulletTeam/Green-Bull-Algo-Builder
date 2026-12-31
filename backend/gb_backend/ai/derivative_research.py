@@ -11,6 +11,7 @@ from pathlib import Path
 import sys
 from .market_workbench import decimal,fmt,seal,IST,iso_day
 from .option_premium_attribution import premium_attribution
+from .historical_curve_diagnostics import historical_curve_diagnostics
 
 EPOCH=date(1970,1,1)
 
@@ -251,6 +252,8 @@ def historical_research(bundle,assumptions,engine=None):
                 batch_digests=bundle['batch_digests'],read_at=bundle['read_at'],
                 source_note=bundle['source_note'])
             result['method']=result['method'].replace('Exact provider-listed contracts','Exact archived source keys').replace('nominal expiry time','explicit reviewed-or-nominal expiry cutoff')+' '+bundle['source_note']+' Reviewed session evidence is used when present; expiry cutoff is '+('reviewed' if bundle['expiry_calendar'] else 'nominal assumption')+'.'
+        result['selected_curve_diagnostics']=historical_curve_diagnostics(series,straddles,bundle['expiry'],rate,
+            lambda minute:max((expiry_cutoff-timestamp(minute)).total_seconds(),0)/(365*86400))
         # JavaScript's Number cannot preserve arbitrary int64 counters.
         # Keep existing small numeric values; transport large quantities as text.
         def exact(value):

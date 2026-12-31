@@ -265,6 +265,12 @@ def exercise_derivatives(pools,root):
             paired_response=c.post(history+"/read",json=paired_request)
             assert paired_response.status_code==200,paired_response.text
             pair_report=paired_response.json()["report"]
+            curves=pair_report["selected_curve_diagnostics"]
+            assert not curves["observed_forward_quote"] and not curves["multi_expiry_term_structure"]
+            forward=curves["parity_implied_forward"][0]
+            assert forward["call_contract"]["option_type"]=="CE" and forward["put_contract"]["option_type"]=="PE"
+            assert forward["exact_minute_pairs"]==3 and forward["positive_preexpiry_pairs"]==3
+            assert forward["latest"]["close_time"]==pair_report["straddles"][0]["points"][-1]["close_time"]
             pair=pair_report["straddles"][0];assert pair["matched"]==3 and pair["spot_matched"]==2
             first=pair["points"][0];assert first["observed_straddle"]=="180.00000000"
             assert first["observed_difference"]=="20.00000000" and first["spot_close"] is None
@@ -279,6 +285,31 @@ def exercise_derivatives(pools,root):
             assert exp["strikes"][0]["points"][0]["call_oi"]==120 and exp["strikes"][0]["points"][0]["put_oi"]==80
             assert exp["strikes"][0]["points"][2]["call_oi"] is None
             assert not pair_report["execution_eligible"] and not pair_report["observed_tick_ltp_available"]
+            # Exact owner-only central archive snapshot preview/save/read.
+            snapshot_args=dict(underlying="BANKNIFTY",expiry=LAST,day=FIRST,contracts=paired_ids,expected_sha256=None)
+            preview=c.post(history+"/snapshot",json=snapshot_args)
+            assert preview.status_code==200,preview.text
+            p=preview.json();saved_body=dict(snapshot_args,expected_sha256=p["evidence_sha256"])
+            from gb_backend.ai.research_evidence import canonical
+            assert p["evidence_sha256"]==canonical(p["report"])[1]
+            assert p["report"]["snapshot_kind"]=="option_archive_snapshot_v1" and not p["report"]["point_in_time_verified"]
+            assert len(p["report"]["pairs"][0]["points"])==3
+            assert p["report"]["pairs"][0]["points"][0]["observed_straddle"]=="180.00000000"
+            assert p["report"]["pairs"][0]["points"][0]["spot_close"] is None
+            assert p["report"]["series"][0]["points"][0]["source_acquired_at"] is None
+            assert c.post(history+"/snapshot",json=dict(saved_body,expected_sha256="0"*64)).status_code==400
+            assert c.post(history+"/snapshot",json=dict(snapshot_args,account_id="not_allowed")).status_code==400
+            if name=="owner":
+                assert c.post("/api/workspace/research/read",json={"report_id":alice_archive_snapshot}).status_code==404
+            saved=c.post(history+"/snapshot",json=saved_body)
+            assert saved.status_code==200,saved.text
+            receipt=saved.json()
+            assert c.post(history+"/snapshot",json=saved_body).json()==receipt
+            stored=c.post("/api/workspace/research/read",json={"report_id":receipt["report_id"]})
+            assert stored.status_code==200 and stored.json()["private"] is True
+            assert stored.json()["report"]==p["report"] and stored.json()["evidence_sha256"]==p["evidence_sha256"]
+            if name=="alice":alice_archive_snapshot=receipt["report_id"]
+            print("OPTION ARCHIVE SNAPSHOT PASS: private exact central rows, paired closes, source hash and idempotence",flush=True)
             assert c.post(history+"/read",json=dict(paired_request,underlying="NIFTY")).status_code==400
             assert c.post(history+"/read",json=dict(request,contracts=[dr])).status_code==400
             assert c.post(base+"/catalog",json=catalog_scope(archive="upstox_option")).status_code==status

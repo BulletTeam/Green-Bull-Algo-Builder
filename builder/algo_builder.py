@@ -1057,10 +1057,83 @@ def model_bar_evidence(B):
     return complete,adjacent
 
 
-def eval_slot(S, sl, n, *, complete=None, adjacent=None):
-    """Use only observed finite samples; a newly available line cannot cross
-    retrospectively. This evaluator is shared by historical and runtime review.
-    """
+def formula_tree(text):
+    """Bounded arithmetic only; never execute evaluated Python code."""
+    import ast
+    import re
+    if (not isinstance(text,str) or not 1<=len(text)<=200 or
+            not re.fullmatch(r"[A-Za-z0-9_+*/(). \t-]+",text)):
+        raise ValueError("Invalid condition formula syntax")
+    try:
+        tree=ast.parse(text.strip(),mode="eval").body
+    except (SyntaxError,RecursionError,ValueError):
+        raise ValueError("Invalid condition formula syntax") from None
+    names=set();nodes=0
+    def check(node,depth):
+        nonlocal nodes
+        nodes+=1
+        if depth>8 or nodes>32:raise ValueError("Condition formula exceeds complexity limit")
+        if isinstance(node,ast.Name):
+            if node.id not in SRC_IDS or node.id=="number":
+                raise ValueError("Unknown condition formula source: "+node.id)
+            names.add(node.id);return
+        if isinstance(node,ast.Constant):
+            v=node.value
+            if type(v) not in (int,float) or abs(v)>10**12 or not math.isfinite(v):
+                raise ValueError("Invalid condition formula number")
+            return
+        if isinstance(node,ast.UnaryOp) and type(node.op) in (ast.UAdd,ast.USub):
+            check(node.operand,depth+1);return
+        if isinstance(node,ast.BinOp) and type(node.op) in (ast.Add,ast.Sub,ast.Mult,ast.Div):
+            check(node.left,depth+1);check(node.right,depth+1);return
+        raise ValueError("Condition formula supports only sources, finite numbers and + - * /")
+    check(tree,1)
+    if not names:raise ValueError("Condition formula requires at least one source")
+    return tree,names
+
+
+def condition_formula(sl,side):
+    value=sl.get(side+"_formula","")
+    if not isinstance(value,str):raise ValueError("Invalid condition formula")
+    value=value.strip()
+    if value:formula_tree(value)
+    return value
+
+
+def slot_source_names(sl,side):
+    formula=condition_formula(sl,side)
+    if formula:return sorted(formula_tree(formula)[1])
+    key=sl["l" if side=="left" else "r"]
+    return [] if key=="number" else [key]
+
+
+def condition_has_formula(sl):
+    return bool(condition_formula(sl,"left") or
+                (sl["op"] not in ("rising","falling") and condition_formula(sl,"right")))
+
+
+def formula_values(tree,series,lag,n):
+    import ast
+    def run(node):
+        if isinstance(node,ast.Name):return series(node.id,lag)
+        if isinstance(node,ast.Constant):return np.full(n,float(node.value))
+        if isinstance(node,ast.UnaryOp):
+            v=run(node.operand)
+            return v if isinstance(node.op,ast.UAdd) else -v
+        left,right=run(node.left),run(node.right)
+        if isinstance(node.op,ast.Add):return left+right
+        if isinstance(node.op,ast.Sub):return left-right
+        if isinstance(node.op,ast.Mult):return left*right
+        if isinstance(node.op,ast.Div):return np.divide(left,right)
+        raise ValueError("Invalid condition formula operation")
+    with np.errstate(all="ignore"):
+        value=run(tree)
+    return np.where(np.isfinite(value),value,np.nan)
+
+
+def slot_operands(S, sl, n, *, complete=None, adjacent=None):
+    """Exact shared operands with the existing gap/lag evidence contract."""
+
     if complete is not None:
         complete=np.asarray(complete,dtype=bool)
         if complete.shape!=(n,):raise ValueError("Condition bar evidence length mismatch")
@@ -1088,16 +1161,30 @@ def eval_slot(S, sl, n, *, complete=None, adjacent=None):
             shifted[~complete]=np.nan
         return shifted
     l,r,op=sl["l"],sl["r"],sl["op"]
-    lv=series(l,sl.get("ls",0))
+    lf=condition_formula(sl,"left")
+    rf=condition_formula(sl,"right")
+    lv=formula_values(formula_tree(lf)[0],series,sl.get("ls",0),n) if lf else series(l,sl.get("ls",0))
+    if op in ("rising","falling"):
+        return lv,None
+    with np.errstate(invalid="ignore",over="ignore"):
+        if rf:
+            rv=formula_values(formula_tree(rf)[0],series,sl.get("rs",0),n)
+        elif r=="number":
+            rv=np.full(n,float(sl.get("num",0)),dtype=float)
+        else:
+            rv=series(r,sl.get("rs",0))*float(sl.get("mul",1))
+    return lv,rv
+
+
+def eval_slot(S, sl, n, *, complete=None, adjacent=None):
+    """Observed finite operands; unknown arithmetic never becomes a signal."""
+    lv,rv=slot_operands(S,sl,n,complete=complete,adjacent=adjacent)
+    op=sl["op"]
     with np.errstate(invalid="ignore",over="ignore"):
         if op in ("rising","falling"):
             lp=shift_arr(lv,1)
             result=np.isfinite(lv)&np.isfinite(lp)&(lv>lp if op=="rising" else lv<lp)
             return result if adjacent is None else result&adjacent
-        if r=="number":
-            rv=np.full(n,float(sl.get("num",0)),dtype=float)
-        else:
-            rv=series(r,sl.get("rs",0))*float(sl.get("mul",1))
         finite=np.isfinite(lv)&np.isfinite(rv)
         if op=="above":return finite&(lv>rv)
         if op=="below":return finite&(lv<rv)
@@ -1545,6 +1632,9 @@ def norm_settings(inp, *, mapped_binding=None, source_interval=None):
                 s["num"]=float(s["num"])
                 if not all(math.isfinite(s[k]) for k in ("mul","num")):
                     raise ValueError("Condition values must be finite")
+                for side in ("left","right"):
+                    if side+"_formula" in s:
+                        s[side+"_formula"]=condition_formula(s,side)
     return st
 
 
@@ -2010,11 +2100,72 @@ def premium_candidate_pool(D, ex, dpi, cs):
     return ([float(stks[kk])] if 0 <= kk < len(stks) else []), None, None
 
 
-def prem_signals(D, st, exset, *, delay=0, required_keys=None):
+def formula_model_evidence(S,B,G,cs,days,delay,*,premium=False,now=None,geometry=None):
+    """Fail explicitly for undefined formula operands in reachable closed bars.
+
+    Historical/Paper evaluation cannot describe unknown mathematical results
+    as no-match. Entry uncertainty fails here; exit uncertainty is returned
+    for checking against the actual modeled exposure. Unrelated dates/times
+    and not-yet-closed bars are excluded.
+    """
+    if not days or not any(sl["on"] and condition_has_formula(sl) for part in ("entry","exit") for sl in cs[part]):
+        return set()
+    complete,adjacent=model_bar_evidence(B) if geometry is None else geometry
+    closed=np.isin(B.day,list(days))
+    if now is not None:closed &= B.e<=now
+    emod=B.e%1440
+    explicit=bool(cs.get("entry_start") or cs.get("entry_end"))
+    trig=cs["trigger"] if not premium or explicit else "cond"
+    effective=cs if trig==cs["trigger"] else dict(cs,trigger=trig)
+    start,end=case_entry_bounds(G,effective)
+    square=hm(G["sqoff"])
+    entry=closed&(emod>=start)&(emod<=end)&(emod+delay<square)
+    if cs.get("entry_end"):entry &= emod+delay<=end
+    # Record unknown exits, but do not reject a bar at which no position
+    # actually exists. The trade path checks the observed exposure interval.
+    exit_window=closed & (emod>start) & (emod<square)
+    exit_unknown=set()
+    for part,mask in (("entry",entry),("exit",exit_window)):
+        if part=="entry" and trig=="time":continue
+        for sl in cs[part]:
+            if not sl["on"] or not condition_has_formula(sl) or not mask.any():continue
+            left,right=slot_operands(S,sl,B.n,complete=complete,adjacent=adjacent)
+            known=np.isfinite(left)
+            if right is not None:known &= np.isfinite(right)
+            op=sl["op"]
+            if op not in ("above","below"):
+                known &= np.isfinite(shift_arr(left,1))
+                if right is not None:known &= np.isfinite(shift_arr(right,1))
+                if adjacent is not None:known &= adjacent
+            if part=="entry" and G["fresh"] and B.n:
+                first=np.r_[True,B.day[1:]!=B.day[:-1]]
+                prior=np.r_[False,known[:-1]]
+                if adjacent is not None:prior &= adjacent
+                known &= first|prior
+            if part=="exit":
+                exit_unknown.update(int(t) for t in B.e[mask & ~known])
+            elif np.any(mask & ~known):
+                raise ValueError("Custom formula operands unknown in "+cs["name"]+" entry window")
+    return exit_unknown
+
+
+def formula_exit_evidence(unknown,entry,exit_time,case):
+    if any(entry<t<=exit_time for t in unknown):
+        raise ValueError("Custom formula operands unknown in "+case["name"]+" exit window")
+
+
+def prem_signals(D, st, exset, *, delay=0, required_keys=None, formula_days=None,now=None):
     """প্রতিটা কন্ট্র্যাক্টের প্রিমিয়াম চার্টে সিগন্যাল/এক্সিট সময় বের করে (ছোট অ্যারে হিসেবে ক্যাশ হয়)"""
     G = st["general"]
     ck = json.dumps([G["tf"], G["fresh"], G["win_from"], G["win_to"], st["ind"],
                      G["sqoff"], delay, [[c["opt"], c["on"], len(c["legs"]), c["trigger"], c["entry_time"], c["entry_start"], c["entry_end"], c["entry"], c["exit"]] for c in st["cases"]]], sort_keys=True)
+    formula_cases={i for i,cs in premium_backtest_cases(st)
+                   if any(sl["on"] and condition_has_formula(sl) for part in ("entry","exit") for sl in cs[part])}
+    if formula_cases:
+        # A narrower prior scan must not cache away uncertainty in a later
+        # broader interval, or count an open future candle in Paper replay.
+        ck += json.dumps([G["from"],G["to"],G["dows"],now,
+              sorted((list(key),ci,sorted(days)) for (key,ci),days in (formula_days or {}).items())],sort_keys=True)
     pc = D.__dict__.setdefault("_pc", {})
     store = pc.setdefault(ck, {})
     if len(pc) > 3:
@@ -2033,7 +2184,7 @@ def prem_signals(D, st, exset, *, delay=0, required_keys=None):
             continue
         res = {}
         V = contract_view(D, ct, (ex, typ, stk))
-        if len(V.t) > 5:
+        if len(V.t) > 5 or (len(V.t)>0 and any(ci in formula_cases for ci,_ in by_type[typ])):
             if typ in condition_types:
                 S, B = compute_sources(V, G["tf"], st["ind"])
             else:
@@ -2043,8 +2194,16 @@ def prem_signals(D, st, exset, *, delay=0, required_keys=None):
             for ci, cs in by_type[typ]:
                 ent = eval_cond(S, cs["entry"], B.n,complete=complete,adjacent=adjacent)
                 ent = case_entry_signals(G,cs,B,ent,delay=delay,premium=True,geometry=geometry)
+                unknown_exit=set()
+                if ci in formula_cases:
+                    key=(ex,typ,stk)
+                    days=(formula_days.get((key,ci),set()) if formula_days is not None else
+                          {int(d) for d in B.day if ((d+3)%7) in G["dows"]
+                           and (not G["from"] or d>=day_int(G["from"])) and (not G["to"] or d<=day_int(G["to"]))})
+                    unknown_exit=formula_model_evidence(S,B,G,cs,days,delay,premium=True,now=now,geometry=geometry)
                 xx = eval_cond(S, cs["exit"], B.n,complete=complete,adjacent=adjacent)
                 res[ci] = (B.e[ent], B.c[ent], B.e[xx] if xx is not None else np.zeros(0, "int64"))
+                if ci in formula_cases:res[ci]+=(unknown_exit,)
         V._cache.clear()
         store[(ex, typ, stk)] = res
     return store
@@ -2437,6 +2596,14 @@ def evaluate_leg_trade(cs, xs, ct, j, te, day_end, lot, G, size_state, now, sq, 
 def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=None, closed_rule_observations=None):
     st = norm_settings(raw)
     G = st["general"]
+    # Formula checks can reject after candidate computation. Do not publish
+    # incomplete audit observations to the caller when a model run fails.
+    original_formula_audit=None
+    if (light=="trades" and type(closed_rule_observations) is list and
+            any(c["on"] and any(sl["on"] and condition_has_formula(sl)
+                for part in ("entry","exit") for sl in c[part]) for c in st["cases"])):
+        original_formula_audit=closed_rule_observations
+        closed_rule_observations=list(closed_rule_observations)
     PM = G.get("chart") == "prem"
     ck = (G["tf"], json.dumps(st["ind"], sort_keys=True))
     # Premium rule sources are computed from each reachable contract, not
@@ -2520,19 +2687,39 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
     else:
         sk_f = {}
 
+    # The date/DTE/day filters are now resolved. Strict formula checks use
+    # only candidate days for this case, not the archive's unrelated bars.
+    case_formula_exits={}
+    if not PM:
+        for ci,cs,sg,_ in cases+mcases:
+            if not any(sl["on"] and condition_has_formula(sl) for part in ("entry","exit") for sl in cs[part]):
+                continue
+            days=set()
+            for d,ex in eligible:
+                chosen=[case_expiry_for_day(D,ex,d,expiry_role(lg)) for lg in cs["legs"]]
+                if all(x is not None and x-d<=G["max_dte"] and
+                       (not G["skip_expiry_day"] or x!=d) for x in chosen):
+                    days.add(d)
+            case_formula_exits[ci]=formula_model_evidence(S,B,G,cs,days,G["delay"]*int(D.base),now=now,geometry=geometry)
+
     pcases=premium_backtest_cases(st) if PM else []
     premium_delay=G["delay"]*int(D.base) if pcases else 0
     required_premium_contracts = set()
+    formula_days={}
     if pcases:
         for d, ex in eligible:
             dpi = int(np.searchsorted(D.du, d))
-            for _, cs in pcases:
+            for ci, cs in pcases:
                 chosen=case_expiry_for_day(D,ex,d,expiry_role(cs["legs"][0]))
                 if chosen is None or chosen-d>G["max_dte"] or (G["skip_expiry_day"] and chosen==d):continue
                 pool, _, _ = premium_candidate_pool(D, chosen, dpi, cs)
-                required_premium_contracts.update((chosen, cs["opt"], sk) for sk in pool)
+                for sk in pool:
+                    key=(chosen,cs["opt"],sk)
+                    required_premium_contracts.add(key)
+                    if any(sl["on"] and condition_has_formula(sl) for part in ("entry","exit") for sl in cs[part]):
+                        formula_days.setdefault((key,ci),set()).add(d)
     PS=prem_signals(D,st,{key[0] for key in required_premium_contracts},delay=premium_delay,
-                    required_keys=required_premium_contracts) if pcases else None
+                    required_keys=required_premium_contracts,formula_days=formula_days,now=now) if pcases else None
     skipped = {"ডেটা নেই (কন্ট্র্যাক্টে বার নেই)": 0, "স্ট্রাইক পাওয়া যায়নি": 0}
     skipped.update(sk_f)
     trades = []
@@ -2696,6 +2883,15 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
                     raise ValueError("Exact selected historical contract lot is unavailable or conflicts with the expiry lot. Review archive metadata.")
                 lot=exact_lot
             r = evaluate_leg_trade(cs,xs,ct,j,te,day_end,lot,G,size_state,now,sq,slip,sl_first)
+            if PM:
+                cached=PS[key][ci]
+                unknown_exit=cached[3] if len(cached)>3 else set()
+            else:
+                unknown_exit=case_formula_exits.get(ci,set())
+            if "state" not in r:
+                formula_exit_evidence(unknown_exit,te,r["exit_t"],cs)
+            elif r.get("entry_occurred"):
+                formula_exit_evidence(unknown_exit,te,min(now if now is not None else day_end,day_end),cs)
             if "state" in r:
                 reason = r["state"]
                 skipped[reason] = skipped.get(reason, 0) + 1
@@ -2765,6 +2961,7 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
             skipped["[%s] %s" % (cs["name"], k_)] = skipped.get("[%s] %s" % (cs["name"], k_), 0) + v_
         for t in rb["trades"]:
             te_ = t.pop("te_abs")
+            formula_exit_evidence(case_formula_exits.get(ci,set()),te_,te_+int(t["hold"]),cs)
             mg = t.get("margin") or 0.0
             t.update(case=cs["name"], side="BASKET %d লেগ" % len(cs["legs"]),
                      ret=round(100.0 * t["net"] / mg, 2) if mg else 0.0, bars=int(t["hold"] // max(int(D.base), 1)),
@@ -2785,6 +2982,8 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
                      if G["lots"] < 2 and any(c["on"] and c["tg"]["on"] for c in st["cases"]) else [])}
     if light == "trades":
         validate_model_trade_pnl(trades)
+        if original_formula_audit is not None:
+            original_formula_audit[:]=closed_rule_observations
         return {"trades": trades, "meta": meta}
     tr_tr = [t for t in trades if split_date and t["date"] < split_date] if split_date else trades
     tr_te = [t for t in trades if split_date and t["date"] >= split_date] if split_date else []
@@ -8441,9 +8640,16 @@ def _bucket_diag(trades):
     return out
 
 
+def advisor_formula_guard(settings):
+    if any(condition_has_formula(slot) for c in settings["cases"] if c["on"]
+           for part in ("entry","exit") for slot in c[part] if slot["on"]):
+        raise ValueError("Advisor suggestions for custom formulas are unavailable; use explicit Backtest comparisons.")
+
+
 def advise(D, raw, opts, progress=None):
     t0 = time.time()
     base = norm_settings(raw)
+    advisor_formula_guard(base)
     G = base["general"]
     quick = (opts or {}).get("mode") == "quick"
     on_cases = [i for i, c in enumerate(base["cases"]) if c["on"]]
@@ -8896,6 +9102,7 @@ def _daily_curve(trades, dates):
 def advise2(D, raw, opts, progress=None):
     t0 = time.time()
     base = norm_settings(raw)
+    advisor_formula_guard(base)
     G = base["general"]
     cap = G["capital"]
     on_cases = [i for i, c in enumerate(base["cases"]) if c["on"]]
@@ -9459,6 +9666,7 @@ def _advise_core(D, raw, opts, progress=None, v4=False):
     advisor_stop_bounds(REQ)
     keep_ratio=advisor_trade_retention_ratio(REQ)
     base = norm_settings(raw)
+    advisor_formula_guard(base)
     G = base["general"]
     cap = float(G["capital"])
     on_cases = [i for i, c in enumerate(base["cases"]) if c["on"]]
@@ -12552,11 +12760,12 @@ def chart_data(D, raw, body):
             for sl_ in c[part]:
                 if not sl_["on"]:
                     continue
-                for k in ("l", "r"):
-                    v = sl_[k]
-                    if v != "number" and v in S and v not in PLAIN_PRICE and v not in ids:
-                        ids.append(v)
-                if sl_["r"] == "number" and sl_["l"] not in PRICE_OVERLAY and sl_["l"] not in PLAIN_PRICE:
+                for side in ("left", "right"):
+                    for v in slot_source_names(sl_,side):
+                        if v in S and v not in PLAIN_PRICE and v not in ids:
+                            ids.append(v)
+                if (not condition_has_formula(sl_) and sl_["r"] == "number" and
+                        sl_["l"] not in PRICE_OVERLAY and sl_["l"] not in PLAIN_PRICE):
                     hl.setdefault(sl_["l"], [])
                     if float(sl_["num"]) not in hl[sl_["l"]]:
                         hl[sl_["l"]].append(float(sl_["num"]))
@@ -17053,8 +17262,11 @@ def paper_needs_spot_volume(settings):
         if case["trigger"] != "time":
             conditions = conditions + case["entry"]
         for slot in conditions:
-            if slot["on"] and (slot["l"] in volume_sources or
-                    (slot["op"] not in ("rising", "falling") and slot["r"] in volume_sources)):
+            if not slot["on"]:continue
+            names=set(slot_source_names(slot,"left"))
+            if slot["op"] not in ("rising","falling"):
+                names.update(slot_source_names(slot,"right"))
+            if names & volume_sources:
                 return True
     return False
 
@@ -17624,13 +17836,28 @@ def paper_status(session_id=None):
     with PLOCK:
         out = {k: v for k, v in sess.items() if not k.startswith("_") and k not in ("settings", "closed")}
         closed = list(sess["closed"])
-        today_closed = [t for t in sess.get("today", []) if not t["open"]]
+        today = list(sess.get("today", []))
+        today_closed = [t for t in today if not t["open"]]
+        open_trades = [t for t in today if t["open"]]
+        open_coverage = "all_today"
+        # Old exports may retain only one open summary rather than today's
+        # complete ledger. Show what was saved, never invent other positions.
+        if not today and isinstance(sess.get("open"), dict):
+            open_trades = [sess["open"]]
+            open_coverage = "legacy_single"
     allc = closed + today_closed
     cap = sess.get("capital") or (sess.get("settings") or {}).get("general", {}).get("capital", 0)
     out["stats"] = calc_stats(allc, cap)
     out["trades"] = allc
     out["equity"] = [round(x, 2) for x in np.cumsum([t["net"] for t in allc]).tolist()] if allc else []
-    out["live_pnl"] = float(sum(t["net"] for t in allc) + (out["open"]["net"] if out.get("open") else 0.0))
+    out["open_trades"] = open_trades
+    out["open_trade_coverage"] = open_coverage
+    # Compatibility only: older consumers still receive the first open row.
+    # The complete current total is always derived from all modeled trades.
+    out["open"] = open_trades[0] if open_trades else None
+    out["closed_trade_pnl"] = float(sum(t["net"] for t in allc))
+    out["open_trade_mtm"] = float(sum(t["net"] for t in open_trades))
+    out["live_pnl"] = out["closed_trade_pnl"] + out["open_trade_mtm"]
     out["running"] = bool(slot["thread"] is not None and slot["thread"].is_alive())
     return {"sess": out,"sessions":summaries}
 
@@ -17742,7 +17969,7 @@ def backtest_job_report(D, raw, src, result):
     case_schema = {k:v for k,v in default_case(1).items() if k not in ("entry","exit","legs")}
     leg_schema = leg_from_case(default_case(1))
     # Group boundaries are engine inputs, not presentation-only metadata.
-    condition_schema = dict(slot(), group_open=0, group_close=0)
+    condition_schema = dict(slot(), group_open=0, group_close=0, left_formula="", right_formula="")
     for case in normalized["cases"]:
         kept = select(case, case_schema)
         for name in ("entry","exit"):
@@ -19512,6 +19739,92 @@ function dtl(key, def, ...kids) {
 }
 // The historical subject is independent of the active options workspace.
 const mappedDraft = {asset:'EQUITY', segment:'NSE_EQ', security_id:'', interval:'15', day:''};
+function mappedScenarioLine(points,marks,label){
+  const canvas=h('canvas',{width:640,height:185,role:'img','aria-label':label,style:'display:block;width:100%;max-width:640px;height:auto'});
+  const ctx=canvas.getContext?.('2d');
+  const series=[...points,...marks].filter(p=>Number.isFinite(p.x)&&Number.isFinite(p.y));
+  if(!ctx||!points.length||!series.length)return canvas;
+  const xs=series.map(p=>p.x),ys=series.map(p=>p.y);
+  const x0=Math.min(...xs),x1=Math.max(...xs),y0=Math.min(...ys),y1=Math.max(...ys);
+  const px=x=>55+(x-x0)/(x1-x0||1)*570,py=y=>160-(y-y0)/(y1-y0||1)*145;
+  ctx.fillStyle='#111c2b';ctx.fillRect(0,0,640,185);ctx.strokeStyle='#526174';ctx.lineWidth=1;
+  for(const y of [y0,y1]){ctx.beginPath();ctx.moveTo(55,py(y));ctx.lineTo(625,py(y));ctx.stroke();}
+  ctx.fillStyle='#e2e8f0';ctx.font='11px sans-serif';ctx.fillText(y1.toFixed(2),4,15);ctx.fillText(y0.toFixed(2),4,160);
+  if(y0<0&&y1>0){ctx.beginPath();ctx.moveTo(55,py(0));ctx.lineTo(625,py(0));ctx.stroke();}
+  ctx.beginPath();ctx.strokeStyle='#69b5f5';ctx.lineWidth=2;
+  points.forEach((p,i)=>{if(i===0)ctx.moveTo(px(p.x),py(p.y));else ctx.lineTo(px(p.x),py(p.y));});
+  ctx.stroke();
+  if(points.length===1){ctx.fillStyle="#69b5f5";ctx.beginPath();ctx.arc(px(points[0].x),py(points[0].y),3,0,Math.PI*2);ctx.fill();}
+  for(const p of marks){ctx.fillStyle=p.kind==='model_entry'?'#6ee7a7':'#fbbf24';ctx.beginPath();ctx.arc(px(p.x),py(p.y),4,0,Math.PI*2);ctx.fill();}
+  return canvas;
+}
+function mappedScenarioReceiptMatches(m,r,units){
+  const hash=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
+  const b=m?.source_snapshot?.binding,code=m?.component_sha256;
+  const codeNames=['engine','mapped_model','mapped_session','setup_sources','setup_evidence'];
+  const codeValid=!!code&&codeNames.every(k=>code[k]===null||hash(code[k]));
+  const reproducible=codeValid&&codeNames.every(k=>hash(code[k]));
+  let exported;
+  try{exported=typeof r.model_export==='string'&&JSON.parse(r.model_export);}catch{return false;}
+  const equal=(a,b)=>{
+    if(a===b)return true;
+    if(!a||!b||typeof a!=='object'||typeof b!=='object'||Array.isArray(a)!==Array.isArray(b))return false;
+    const keys=Object.keys(a);
+    return keys.length===Object.keys(b).length&&keys.every(k=>Object.hasOwn(b,k)&&equal(a[k],b[k]));
+  };
+  if(!exported||!equal(exported,m))return false;
+  return !!(m&&codeValid&&m.engine_sha256===code.engine&&m.model_code_sha256===code.mapped_model&&m.reproduction_eligible===reproducible&&m.schema_version===1&&m.scope==='historical_price_scenario'&&m.execution_eligible===false&&
+    m.day===r.day&&m.units_per_lot===units&&hash(m.receipt_sha256)&&hash(m.source_sha256)&&
+    b&&r.binding&&['source','instrument','segment','security_id','interval','series_id'].every(k=>b[k]===r.binding[k])&&
+    Array.isArray(m.source_snapshot.rows)&&m.source_snapshot.rows.length===r.bars&&
+    Array.isArray(m.trades)&&Array.isArray(m.chart?.candles)&&m.chart.candles.length===r.bars&&
+    Array.isArray(m.chart.markers)&&Array.isArray(m.chart.equity)&&Array.isArray(m.chart.payoffs)&&
+    Number.isFinite(m.chart.drawdown)&&m.input_snapshot?.general?.mapped_series?.series_id===b.series_id);
+}
+function mappedScenarioReport(m,exportJson){
+  const host=h('section',{class:'card','aria-label':'Mapped historical scenario report',style:'overflow-wrap:anywhere'},
+    h('b',{},'Historical model only · '+m.currency),
+    h('div',{},'Gross '+m.gross.toFixed(2)+' · costs '+m.costs.toFixed(2)+' · net '+m.net.toFixed(2)),
+    h('div',{},'Closed-trade drawdown '+m.chart.drawdown.toFixed(2)+' ('+m.currency+')'),
+    h('div',{},'Assumed units/lot '+m.units_per_lot+' · source SHA-256 '+m.source_sha256),
+    h('div',{},'Receipt SHA-256 '+m.receipt_sha256),
+    h('div',{class:'note'},'Engine SHA-256 '+(m.engine_sha256||'Unavailable')+' · model code SHA-256 '+(m.model_code_sha256||'Unavailable')),
+    h('div',{class:'note'},m.reproduction_eligible?'Exact code component identities retained for replay.':'Exact reproduction unavailable: one or more code identities are missing.'));
+  const marks=m.chart.markers.map(p=>({x:p.minute,y:p.price,kind:p.kind}));
+  host.append(h('p',{class:'note'},'Observed close chart · green entry / amber exit markers are modeled, not actual orders.'),
+    mappedScenarioLine(m.chart.candles.map(p=>({x:p.minute,y:p.close})),marks,'Observed close chart with modeled entry and exit markers'));
+  for(const t of m.trades){
+    const details=h('details',{},h('summary',{},t.side+' '+t.quantity+' · '+t.entry+' @ '+t.entry_price+' → '+t.exit+' @ '+t.exit_price+' · net '+t.net.toFixed(2)+' · '+t.reason),
+      h('p',{},'Entry liquidity: '+t.entry_liquidity+' · gross '+t.gross.toFixed(2)+' · costs '+t.costs.toFixed(2)));
+    for(const e of t.exits)details.append(h('div',{},'Modeled exit · '+e.quantity+' @ '+e.price+' · '+e.liquidity));
+    host.append(details);
+  }
+  if(m.chart.equity.length){
+    host.append(h('p',{class:'note'},'Closed-trade cumulative modeled net'),
+      mappedScenarioLine([{x:-1,y:0},...m.chart.equity.map(p=>({x:p.trade_index,y:p.net}))],[],'Closed-trade modeled net curve'));
+  }
+  if(m.chart.payoffs.length){
+    const payoff=h('div',{}),picker=h('select',{'aria-label':'Modeled trade payoff'},...m.chart.payoffs.map((p,i)=>
+      h('option',{value:i},'Trade '+(p.trade_index+1)+' · '+m.trades[p.trade_index].side)));
+    const show=()=>{
+      const p=m.chart.payoffs[Number(picker.value)]||m.chart.payoffs[0];
+      const values=p.points.map(v=>v.gross);
+      payoff.replaceChildren(h('p',{},'Gross-only modeled payoff · initial position · observed price range '+p.observed_low+'–'+p.observed_high),
+        h('div',{},'Gross break-even '+p.break_even_gross+' · range '+Math.min(...values).toFixed(2)+' to '+Math.max(...values).toFixed(2)),
+        mappedScenarioLine(p.points.map(v=>({x:v.price,y:v.gross})),[],'Gross linear hypothetical payoff over observed session price range'));
+    };
+    picker.onchange=show;show();host.append(F('Modeled trade payoff',picker),payoff);
+  }else host.append(h('p',{class:'note'},'No modeled entry; payoff unavailable. Observed source chart remains available.'));
+  for(const limit of m.limitations)host.append(h('div',{class:'note'},limit));
+  host.append(h('details',{},h('summary',{},'Recorded model input snapshot'),h('pre',{style:'white-space:pre-wrap;overflow-wrap:anywhere;max-height:360px;overflow:auto'},JSON.stringify(m.input_snapshot,null,2))),
+    h('button',{type:'button',class:'btn s',on:{click:()=>{
+      const url=URL.createObjectURL(new Blob([exportJson],{type:'application/json'}));
+      const link=h('a',{href:url,download:'gb-mapped-model-'+m.receipt_sha256.slice(0,12)+'.json'});
+      try{document.body.append(link);link.click();}finally{link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}
+    }}},m.reproduction_eligible?'Download reproducible model JSON':'Download model evidence JSON'),
+    h('p',{class:'note'},'Export includes exact stored source rows, consumed settings and report evidence. This private model is not a saved Strategy Library backtest or an execution authorization.'));
+  return host;
+}
 function mappedSessionPanel() {
   const segments = {EQUITY:['NSE_EQ','BSE_EQ'], INDEX:['IDX_I'], FUTIDX:['NSE_FNO','BSE_FNO'],
     FUTSTK:['NSE_FNO','BSE_FNO'], OPTIDX:['NSE_FNO','BSE_FNO'], OPTSTK:['NSE_FNO','BSE_FNO']};
@@ -19565,17 +19878,10 @@ function mappedSessionPanel() {
       if (r.state!=='reviewed') { output.textContent=r.state.replaceAll('_',' '); return; }
       if(r.instrument!==subject.value||r.segment!==exchange.value||r.security_id!==security.value||
          r.day!==date.value||r.interval!==Number(interval.value)||r.execution_eligible!==false||
-         (runModel && (!r.model||r.model.scope!=='historical_price_scenario'||r.model.execution_eligible!==false||
-                         r.model.units_per_lot!==Number(units.value)))) throw Error('Historical scenario receipt does not match the request.');
+         (runModel && !mappedScenarioReceiptMatches(r.model,r,Number(units.value)))) throw Error('Historical scenario receipt does not match the request.');
       output.replaceChildren(h('b',{},r.instrument+' · '+r.segment+' '+r.security_id+' · '+r.day+' IST'),
         h('div',{},r.bars+' historical candles · Dhan · '+r.interval+' min'));
-      if (r.model) {
-        const m=r.model;
-        output.append(h('b',{},'Historical model only · '+m.currency),h('div',{},'Gross '+m.gross.toFixed(2)+' · costs '+m.costs.toFixed(2)+' · net '+m.net.toFixed(2)),
-          h('div',{},'Assumed units/lot '+m.units_per_lot+' · source SHA-256 '+m.source_sha256));
-        for(const t of m.trades) output.append(h('div',{},t.side+' '+t.quantity+' · '+t.entry+' @ '+t.entry_price+' → '+t.exit+' @ '+t.exit_price+' · net '+t.net.toFixed(2)+' · '+t.reason));
-        for(const limit of m.limitations) output.append(h('div',{},limit));
-      }
+      if (runModel) output.append(mappedScenarioReport(r.model,r.model_export));
       if (!binding) output.append(h('button',{type:'button',class:'btn g',on:{click:()=>{
         if (snapshot!==JSON.stringify(S)) { output.textContent='Draft changed. Review again.'; return; }
         S.general.mapped_series=r.binding; setActive(null); persist(); renderBuild();
@@ -19696,6 +20002,10 @@ function conditionSourcesUsed(){
     // Disabled rules may be enabled again; their operands must not disappear.
     for(const part of ['entry','exit'])for(const r of Array.isArray(c?.[part])?c[part]:[]){
       for(const k of ['l','r'])if(typeof r?.[k]==='string')used.add(r[k]);
+      // Formula inputs are text only; this token scan pins known display
+      // sources. Server grammar remains the sole validation authority.
+      for(const k of ['left_formula','right_formula'])if(typeof r?.[k]==='string')
+        for(const name of r[k].match(/[A-Za-z_][A-Za-z0-9_]*/g)||[])used.add(name);
     }
   }
   return used;
@@ -19798,13 +20108,14 @@ function condRow(cpath, list, i, cname, part) {
   const op = selCtl(p + '.op', META.ops, () => renderBuild());
   const noR = (sl.op === 'rising' || sl.op === 'falling');
   const isNum = sl.r === 'number';
+  const rightFormula=typeof sl.right_formula==='string'&&!!sl.right_formula.trim();
   const R = srcSel(p + '.r', false); R.addEventListener('change', () => { setp(p + '.r', R.value); renderBuild(); });
   const mini = (label, ctl) => h('label', {class: 'f mini'}, h('span', {}, label), ctl);
   const ls = numCtl(p + '.ls', tag + ' বাম shift', 1); ls.min = 0;
   const r3 = h('div', {class: 'r1'}, mini('বাম shift (বার আগে)', ls));
   if (!noR) {
-    if (!isNum) { const rs = numCtl(p + '.rs', tag + ' ডান shift', 1); rs.min = 0; r3.append(mini('ডান shift', rs)); }
-    r3.append(mini(isNum ? 'সংখ্যা' : 'গুণক ×', isNum ? numCtl(p + '.num', tag + ' সংখ্যা', 'any') : numCtl(p + '.mul', tag + ' গুণক', 0.05)));
+    if (!isNum||rightFormula) { const rs = numCtl(p + '.rs', tag + ' ডান shift', 1); rs.min = 0; r3.append(mini('ডান shift', rs)); }
+    if(!rightFormula) r3.append(mini(isNum ? 'সংখ্যা' : 'গুণক ×', isNum ? numCtl(p + '.num', tag + ' সংখ্যা', 'any') : numCtl(p + '.mul', tag + ' গুণক', 0.05)));
   }
   const bracket=(key,mark)=>{
     const ctl=h('select',{'aria-label':tag+' '+key});
@@ -19814,8 +20125,21 @@ function condRow(cpath, list, i, cname, part) {
     return ctl;
   };
   r3.append(h('button', {class: 'btn d s', on: {click: () => { list.splice(i, 1); persist(); renderBuild(); }}}, '✕'));
+  const formulaCtl=(side,placeholder)=>{
+    const ctl=txtCtl(p+'.'+side+'_formula',placeholder);
+    ctl.maxLength=200;ctl.setAttribute('aria-label',tag+' '+side+' formula');
+    ctl.addEventListener('change',()=>{refreshConditionSources();renderBuild();});
+    return ctl;
+  };
+  const formulas=h('details',{},h('summary',{},'Custom arithmetic formulas'),
+    h('div',{class:'note'},'Optional formula replaces the selected operand (and right multiplier/number). Shift applies to each source. Use source IDs (close, open, ma1, volume), numbers, + - * / and parentheses. Unsupported syntax or unknown source is rejected.'));
+  formulas.open=!!(sl.left_formula||sl.right_formula);
+  formulas.append(h('details',{},h('summary',{},'Available formula source IDs'),
+    h('div',{class:'note'},conditionSourceCatalog().map(x=>x[0]).filter(id=>id!=='number').join(' · '))));
+  formulas.append(h('div',{class:'r1'},mini('Left formula',formulaCtl('left','(close - open) / open * 100'))));
+  if(!noR)formulas.append(h('div',{class:'r1'},mini('Right formula',formulaCtl('right','ma1 * 1.01'))));
   row.append(h('div',{class:'r1'},on,join,L),h('div',{class:'r1'},op,noR?null:R),r3,
-    h('div',{class:'r1'},mini('Open group (',bracket('group_open','(')),mini('Close group )',bracket('group_close',')'))));
+    h('div',{class:'r1'},mini('Open group (',bracket('group_open','(')),mini('Close group )',bracket('group_close',')'))),formulas);
   return row;
 }
 
@@ -19835,7 +20159,11 @@ function condBlock(ci, part, title, hint) {
 const MIR_SWAP = {orbh: 'orbl', orbl: 'orbh', donhi: 'donlo', donlo: 'donhi', bbup: 'bblow', bblow: 'bbup', pdh: 'pdl', pdl: 'pdh', swh: 'swl', swl: 'swh', fvgb: 'fvgs', fvgs: 'fvgb', r1: 's1', s1: 'r1', r2: 's2', s2: 'r2', r3: 's3', s3: 'r3', cprt: 'cprb', cprb: 'cprt'};
 const MIR_OP = {cross_above: 'cross_below', cross_below: 'cross_above', above: 'below', below: 'above', rising: 'falling', falling: 'rising'};
 const MIR_NEUTRAL = new Set(['adx', 'atr', 'volume', 'volsma', 'bbw', 'rng', 'body', 'bodyp', 'bodyatr', 'uw', 'lw', 'uwp', 'lwp', 'minsopen', 'cprw', 'orbr', 'gap', 'insb', 'nr7', 'rvol', 'number']);
+function caseHasFormula(c){
+  return ['entry','exit'].some(part=>(c[part]||[]).some(s=>s.left_formula||s.right_formula));
+}
 function mirrorCase(c) {
+  if(caseHasFormula(c))throw Error('Custom formulas must be mirrored explicitly by the user.');
   const m = JSON.parse(JSON.stringify(c));
   m.opt = c.opt === 'CE' ? 'PE' : 'CE'; m.name = c.name + ' → ' + m.opt + ' মিরর';
   const fl = s => {
@@ -20096,7 +20424,7 @@ function caseCard(ci) {
   const body = h('div', {class: 'body'});
   body.append(h('div', {style: 'flex:1 1 100%;display:flex;gap:7px;flex-wrap:wrap'},
     h('button', {class: 'btn s', on: {click: () => { S.cases.splice(ci + 1, 0, JSON.parse(JSON.stringify(c))); S.cases[ci + 1].name += ' copy'; persist(); renderBuild(); $('#status').textContent = '✓ Case কপি হয়েছে (নিচে)'; }}}, '⎘ হুবহু কপি'),
-    h('button', {class: 'btn s', on: {click: () => { S.cases.splice(ci + 1, 0, mirrorCase(c)); persist(); renderBuild(); $('#status').textContent = '✓ ' + (c.opt === 'CE' ? 'PE' : 'CE') + ' মিরর তৈরি — শর্তগুলো চোখে দেখে নিন'; }}}, '🔁 ' + (c.opt === 'CE' ? 'PE' : 'CE') + ' মিরর কপি')),
+    h('button', {class: 'btn s', disabled:caseHasFormula(c),title:caseHasFormula(c)?'Custom formulas require manual mirroring':'',on: {click: () => { S.cases.splice(ci + 1, 0, mirrorCase(c)); persist(); renderBuild(); $('#status').textContent = '✓ ' + (c.opt === 'CE' ? 'PE' : 'CE') + ' মিরর তৈরি — শর্তগুলো চোখে দেখে নিন'; }}}, '🔁 ' + (c.opt === 'CE' ? 'PE' : 'CE') + ' মিরর কপি')),
     F('Case নাম', txtCtl(p + '.name')),
     FC('চালু', chkCtl(p + '.on')),
     F('⚡ Quick Template', (() => { const sl = h('select', {}, h('option', {value: ''}, '— বেছে নিন —'), ...Object.keys(META.case_templates).map(k => h('option', {value: k}, META.case_templates[k].name))); sl.addEventListener('change', () => { if (sl.value && confirm('এই Case-এর ট্রিগার/বাস্কেট/লেগ টেমপ্লেট দিয়ে বদলাবে। চালিয়ে যাবেন?')) applyTemplate(ci, sl.value); else sl.value = ''; }); return sl; })()),
@@ -24269,7 +24597,8 @@ function drawSeries(cv, ys, ts, marks, zero) {
 function drawPaperStat() {
   const root = $('#pp-stat'); if (!root) return;
   const P = PP.last;
-  const sig = JSON.stringify([P && P.status, P && P.msg, P && P.now, P && P.stats && P.stats.n, P && P.live_pnl, P && P.open && P.open.net, P && P.events && P.events.length, P && P.mtm && P.mtm.length, PP.stopping, P && P.days_done, P && P.feed_recovery]);
+  const opens = Array.isArray(P?.open_trades) ? P.open_trades : P?.open ? [P.open] : [];
+  const sig = JSON.stringify([P && P.status, P && P.msg, P && P.now, P && P.stats && P.stats.n, P && P.live_pnl, opens, P?.open_trade_coverage, P && P.events && P.events.length, P && P.mtm && P.mtm.length, PP.stopping, P && P.days_done, P && P.feed_recovery]);
   if (sig === PP.sig) return; PP.sig = sig;
   root.innerHTML = '';
   if (!P) return;
@@ -24296,6 +24625,10 @@ function drawPaperStat() {
   root.append(h('div', {class: 'kpis'},
     h('div', {class: 'kpi hero ' + (P.live_pnl >= 0 ? 'up' : 'dn')}, h('small', {}, 'মোট P&L (খোলা ট্রেড সহ)'), h('b', {class: cls(P.live_pnl)}, inr(P.live_pnl))),
     [['বন্ধ ট্রেড', st.n], ['Win%', st.win.toFixed(0) + '%'], ['PF', f2(st.pf)], ['সর্বোচ্চ DD', inr(st.dd)]].map(([k, v]) => h('div', {class: 'kpi'}, h('small', {}, k), h('b', {}, String(v))))));
+  if (typeof P.closed_trade_pnl === 'number' && typeof P.open_trade_mtm === 'number')
+    root.append(h('div', {class:'note'}, 'Closed trade P&L '+inr(P.closed_trade_pnl)+' · Open trade MTM '+inr(P.open_trade_mtm)+' (includes booked portions of open baskets)'));
+  if (P.open_trade_coverage === 'legacy_single' || (!Array.isArray(P.open_trades) && P.open))
+    root.append(h('div', {class:'note'}, 'Legacy receipt: only one saved open-trade summary; total/open coverage may be incomplete.'));
   if (P.spot && P.spot.length > 1) {
     root.append(h('h3', {}, '📈 লাইভ স্পট (আজ) ও এন্ট্রি/এক্সিট'));
     const c1 = h('canvas', {style: 'width:100%;height:170px;background:#10151d;border-radius:10px'}); root.append(c1);
@@ -24306,10 +24639,17 @@ function drawPaperStat() {
     const c2 = h('canvas', {style: 'width:100%;height:150px;background:#10151d;border-radius:10px'}); root.append(c2);
     setTimeout(() => drawSeries(c2, P.mtm.map(x => x[1]), P.mtm.map(x => x[0] % 1440), [], true), 0);
   }
-  if (P.open) {
-    const o = P.open;
-    root.append(h('h3', {}, '🟢 চলমান ট্রেড'));
-    root.append(tbl(['ট্রেড', 'ইন', 'এন্ট্রি', 'বাকি লট', 'Lots × size', 'Qty', 'Prev vol', 'OI', 'Liquidity', 'SL', 'টার্গেট', 'MTM নেট ₹'], [[o.side, o.in, o.entry, o.rem + '/' + o.lots, liqLots(o), liqNum(o.qty), liqVol(o.liquidity), liqNum(o.liquidity?.oi), liqText(o.liquidity), o.slx == null ? '–' : o.slx.toFixed(1), o.tpx == null ? '–' : o.tpx.toFixed(1), pn(o.net)]]));
+  if (opens.length) {
+    root.append(h('h3', {}, '🟢 চলমান ট্রেড ('+opens.length+')'));
+    const headings=['Case', 'ট্রেড', 'ইন', 'এন্ট্রি', 'বাকি লট', 'Lots × size', 'Qty', 'Prev vol', 'OI', 'Liquidity', 'SL', 'টার্গেট', 'MTM নেট ₹'];
+    const rows=opens.map(o=>[
+      Number.isSafeInteger(o.case_index)&&o.case_index>=0?'Case '+(o.case_index+1)+' · '+(o.case||''):(o.case||'Legacy case'),
+      o.side, o.in, o.entry, o.rem + '/' + o.lots, liqLots(o), liqNum(o.qty), liqVol(o.liquidity), liqNum(o.liquidity?.oi),
+      liqText(o.liquidity), o.slx == null ? '–' : o.slx.toFixed(1), o.tpx == null ? '–' : o.tpx.toFixed(1), inr(o.net)]);
+    // Display stored case labels as text, never executable HTML.
+    root.append(h('div',{class:'scroll'},h('table',{},h('thead',{},h('tr',{},headings.map(x=>h('th',{},x)))),
+      h('tbody',{},rows.map((row,i)=>h('tr',{'data-case-index':opens[i].case_index},row.map((cell,j)=>h('td',
+        j===row.length-1?{class:cls(opens[i].net)}:{},String(cell??'–')))))))));
     root.append(h('div', {class: 'note'}, 'MTM = এখনই বেরোলে যা হতো (খরচ সহ)। SL/টার্গেট = এই মুহূর্তের স্তর।'));
   }
   if (P.events && P.events.length) {

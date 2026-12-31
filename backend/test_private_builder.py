@@ -87,6 +87,10 @@ class PrivateBuilderTests(unittest.TestCase):
             model=json.loads(data)["model"]
             self.assertEqual(model["net"],650)
             self.assertFalse(model["execution_eligible"])
+            self.assertEqual(len(model["source_snapshot"]["rows"]),375)
+            self.assertEqual(len(model["chart"]["candles"]),375)
+            self.assertEqual(model["chart"]["payoffs"][0]["break_even_gross"],100)
+            self.assertEqual(len(model["receipt_sha256"]),64)
             self.assertEqual(self.call(alice,route,body=body,cookie=cookie_b)[0],401)
             code, _, data=self.call(bob,route,body=body,cookie=cookie_b)
             self.assertEqual(code,200,data)

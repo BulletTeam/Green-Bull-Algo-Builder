@@ -18,10 +18,83 @@ def model_bar_evidence(B):
     return complete,adjacent
 
 
-def eval_slot(S, sl, n, *, complete=None, adjacent=None):
-    """Use only observed finite samples; a newly available line cannot cross
-    retrospectively. This evaluator is shared by historical and runtime review.
-    """
+def formula_tree(text):
+    """Bounded arithmetic only; never execute evaluated Python code."""
+    import ast
+    import re
+    if (not isinstance(text,str) or not 1<=len(text)<=200 or
+            not re.fullmatch(r"[A-Za-z0-9_+*/(). \t-]+",text)):
+        raise ValueError("Invalid condition formula syntax")
+    try:
+        tree=ast.parse(text.strip(),mode="eval").body
+    except (SyntaxError,RecursionError,ValueError):
+        raise ValueError("Invalid condition formula syntax") from None
+    names=set();nodes=0
+    def check(node,depth):
+        nonlocal nodes
+        nodes+=1
+        if depth>8 or nodes>32:raise ValueError("Condition formula exceeds complexity limit")
+        if isinstance(node,ast.Name):
+            if node.id not in SRC_IDS or node.id=="number":
+                raise ValueError("Unknown condition formula source: "+node.id)
+            names.add(node.id);return
+        if isinstance(node,ast.Constant):
+            v=node.value
+            if type(v) not in (int,float) or abs(v)>10**12 or not math.isfinite(v):
+                raise ValueError("Invalid condition formula number")
+            return
+        if isinstance(node,ast.UnaryOp) and type(node.op) in (ast.UAdd,ast.USub):
+            check(node.operand,depth+1);return
+        if isinstance(node,ast.BinOp) and type(node.op) in (ast.Add,ast.Sub,ast.Mult,ast.Div):
+            check(node.left,depth+1);check(node.right,depth+1);return
+        raise ValueError("Condition formula supports only sources, finite numbers and + - * /")
+    check(tree,1)
+    if not names:raise ValueError("Condition formula requires at least one source")
+    return tree,names
+
+
+def condition_formula(sl,side):
+    value=sl.get(side+"_formula","")
+    if not isinstance(value,str):raise ValueError("Invalid condition formula")
+    value=value.strip()
+    if value:formula_tree(value)
+    return value
+
+
+def slot_source_names(sl,side):
+    formula=condition_formula(sl,side)
+    if formula:return sorted(formula_tree(formula)[1])
+    key=sl["l" if side=="left" else "r"]
+    return [] if key=="number" else [key]
+
+
+def condition_has_formula(sl):
+    return bool(condition_formula(sl,"left") or
+                (sl["op"] not in ("rising","falling") and condition_formula(sl,"right")))
+
+
+def formula_values(tree,series,lag,n):
+    import ast
+    def run(node):
+        if isinstance(node,ast.Name):return series(node.id,lag)
+        if isinstance(node,ast.Constant):return np.full(n,float(node.value))
+        if isinstance(node,ast.UnaryOp):
+            v=run(node.operand)
+            return v if isinstance(node.op,ast.UAdd) else -v
+        left,right=run(node.left),run(node.right)
+        if isinstance(node.op,ast.Add):return left+right
+        if isinstance(node.op,ast.Sub):return left-right
+        if isinstance(node.op,ast.Mult):return left*right
+        if isinstance(node.op,ast.Div):return np.divide(left,right)
+        raise ValueError("Invalid condition formula operation")
+    with np.errstate(all="ignore"):
+        value=run(tree)
+    return np.where(np.isfinite(value),value,np.nan)
+
+
+def slot_operands(S, sl, n, *, complete=None, adjacent=None):
+    """Exact shared operands with the existing gap/lag evidence contract."""
+
     if complete is not None:
         complete=np.asarray(complete,dtype=bool)
         if complete.shape!=(n,):raise ValueError("Condition bar evidence length mismatch")
@@ -49,16 +122,30 @@ def eval_slot(S, sl, n, *, complete=None, adjacent=None):
             shifted[~complete]=np.nan
         return shifted
     l,r,op=sl["l"],sl["r"],sl["op"]
-    lv=series(l,sl.get("ls",0))
+    lf=condition_formula(sl,"left")
+    rf=condition_formula(sl,"right")
+    lv=formula_values(formula_tree(lf)[0],series,sl.get("ls",0),n) if lf else series(l,sl.get("ls",0))
+    if op in ("rising","falling"):
+        return lv,None
+    with np.errstate(invalid="ignore",over="ignore"):
+        if rf:
+            rv=formula_values(formula_tree(rf)[0],series,sl.get("rs",0),n)
+        elif r=="number":
+            rv=np.full(n,float(sl.get("num",0)),dtype=float)
+        else:
+            rv=series(r,sl.get("rs",0))*float(sl.get("mul",1))
+    return lv,rv
+
+
+def eval_slot(S, sl, n, *, complete=None, adjacent=None):
+    """Observed finite operands; unknown arithmetic never becomes a signal."""
+    lv,rv=slot_operands(S,sl,n,complete=complete,adjacent=adjacent)
+    op=sl["op"]
     with np.errstate(invalid="ignore",over="ignore"):
         if op in ("rising","falling"):
             lp=shift_arr(lv,1)
             result=np.isfinite(lv)&np.isfinite(lp)&(lv>lp if op=="rising" else lv<lp)
             return result if adjacent is None else result&adjacent
-        if r=="number":
-            rv=np.full(n,float(sl.get("num",0)),dtype=float)
-        else:
-            rv=series(r,sl.get("rs",0))*float(sl.get("mul",1))
         finite=np.isfinite(lv)&np.isfinite(rv)
         if op=="above":return finite&(lv>rv)
         if op=="below":return finite&(lv<rv)
