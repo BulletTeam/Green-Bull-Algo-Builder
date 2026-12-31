@@ -2805,6 +2805,28 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#setupScanResults")).to_contain_text("prior context gap")
             page.evaluate("""async item=>api('/api/workspace/strategies/archive',{
               strategy_id:item.strategy_id,visibility_revision:item.visibility_revision})""",context_item)
+            source_item=page.evaluate("""async()=>api('/api/workspace/strategies/save',{
+              name:'Browser explicit retained source',instrument:'N50',
+              settings:{general:{tf:5,fresh:false,win_from:'09:20',win_to:'09:30'},ind:{},
+                cases:[{name:'Selected source',entry:[{l:'close',op:'above',r:'number',num:150}]}]}})""")
+            page.locator("#setupScanRefresh").click()
+            expect(page.locator("#setupScanStrategy")).to_contain_text("Browser explicit retained source")
+            page.locator("#setupScanStrategy").select_option(source_item["strategy_id"])
+            page.locator("#setupScanStart").fill("2023-02-02")
+            page.locator("#setupScanEnd").fill("2023-02-02")
+            page.locator("#setupScanRun").click()
+            expect(page.locator("#setupScanResults")).to_contain_text("no observed spot match")
+            page.locator("#setupScanSource").select_option("upstox_spot")
+            expect(page.locator("#setupScanExport")).to_be_disabled()
+            page.locator("#setupScanRun").click()
+            expect(page.locator("#setupScanResults")).to_contain_text("spot condition matches")
+            expect(page.locator("#setupScanResults")).to_contain_text("retained upstox_spot")
+            with page.expect_download() as source_download:page.locator("#setupScanExport").click()
+            with open(source_download.value.path(),encoding="utf-8") as stream:source_receipt=json.load(stream)
+            assert source_receipt==seal_page(source_receipt) and source_receipt["source"]=="upstox_spot"
+            assert source_receipt["days"][0]["cases"][0]["samples"][0]["close"]=="300.0"
+            page.evaluate("""async item=>api('/api/workspace/strategies/archive',{
+              strategy_id:item.strategy_id,visibility_revision:item.visibility_revision})""",source_item)
             page.locator("#labSymbol").fill("FIXTUREB")
             page.locator("#labForm button").click()
             expect(page.locator("#labStatus")).to_contain_text("120 observations")

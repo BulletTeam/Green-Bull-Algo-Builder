@@ -64,7 +64,8 @@ def combined_data(engine,sessions):
     return data
 
 
-def scan_context(saved,archive,first,start,end,*,engine=None):
+def scan_context(saved,archive,first,start,end,*,engine=None,spot_source="legacy_gb_spot"):
+    if spot_source not in ("legacy_gb_spot","upstox_spot"):raise ValueError("invalid exact setup spot source")
     engine=engine or engine_module();settings=normalized(engine,saved["settings"]);general=settings["general"]
     if general["chart"]!="spot":raise ValueError("retained context requires a saved spot-chart revision")
     if general.get("secondary_index") is not None:raise ValueError("retained context requires a single saved spot index")
@@ -77,7 +78,7 @@ def scan_context(saved,archive,first,start,end,*,engine=None):
     for key in ("from","to"):
         value=general[key]
         if value and (not isinstance(value,str) or date.fromisoformat(value).isoformat()!=value):raise ValueError("invalid saved date scope")
-    if archive["scope"]!=dict(instrument=saved["instrument"],first=first.isoformat(),last=end.isoformat(),source="legacy_gb_spot"):
+    if archive["scope"]!=dict(instrument=saved["instrument"],first=first.isoformat(),last=end.isoformat(),source=spot_source):
         raise ValueError("retained setup archive scope mismatch")
     grouped={};previous=None
     for row in archive["rows"]:
@@ -120,7 +121,7 @@ def scan_context(saved,archive,first,start,end,*,engine=None):
         days.append(dict(day=x["day"],minute_count=x["minute_count"],nominal_grid_complete=x["nominal_grid_complete"],
             observation_sha256=x["observation_sha256"],context_state=x["state"],cases=daily))
     return seal_page(dict(strategy_id=saved["strategy_id"],snapshot_hash=saved["snapshot_hash"],instrument=saved["instrument"],
-        timeframe_minutes=tf,start=start.isoformat(),end=end.isoformat(),source="legacy_gb_spot",scope="spot_retained_context_entry_conditions",
+        timeframe_minutes=tf,start=start.isoformat(),end=end.isoformat(),source=spot_source,scope="spot_retained_context_entry_conditions",
         context_start=first.isoformat(),context_seed_day=seed,context_days=context,context_archive_sha256=canonical(archive)[1],
         days=days,cases=definitions,supported_sources=sorted(available),method="builder_retained_complete_prefix_v1",
         contract_mapping_verified=False,calendar_verified=False,provider_verified=False,acquisition_cutoff_verified=False,live=False,execution_eligible=False,
