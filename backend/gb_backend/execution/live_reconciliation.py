@@ -230,8 +230,9 @@ def register_saved_live_supervisor(auth,owner,run_id,*,strategy_id,strategy_revi
     engine,warmup=loader(template["instrument"])
     digest=engine.replay_dataset_digest(warmup)
     if active:
-        _,cases=_normalized_review_settings(engine,template["settings"])
+        st,cases=_normalized_review_settings(engine,template["settings"])
         if len(cases)!=1:raise Denied("one_case_required")
+        if st["general"]["size_mode"]!="fixed":raise Denied("fixed_size_required")
     from contextlib import contextmanager
     @contextmanager
     def registration_scope():

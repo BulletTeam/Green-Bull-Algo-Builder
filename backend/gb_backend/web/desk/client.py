@@ -825,6 +825,8 @@ const liveBlockerLabels={
  connect_saved_broker_first:'Connect the selected data broker in Profile.',
  invalid_route_override:'Select a valid data and execution route.',
  live_execution_provider_unsupported:'Selected execution broker has no active certified dispatch adapter.',
+ one_case_required:'Live execution currently supports exactly one enabled strategy case.',
+ fixed_size_required:'Live execution currently requires fixed sizing.',
  account_risk_limits_unconfigured:'Configure all account risk limits in Safety.',
  emergency_latched:'Account emergency stop is latched.',
  connect_saved_execution_account_first:'Connect the selected execution account in Profile.',

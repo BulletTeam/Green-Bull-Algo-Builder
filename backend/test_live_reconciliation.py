@@ -699,7 +699,7 @@ class SavedLiveLaunchTests(unittest.TestCase):
             selected=stack.enter_context(patch.object(live_dispatch,"active_execution_adapter",
                 side_effect=Denied("live_provider_not_certified")))
             register=stack.enter_context(patch.object(live_reconciliation,"register_saved_live_supervisor"))
-            stack.enter_context(patch("gb_backend.strategy.pg_paper_start.selected_template",return_value={"strategy_id":strategy}))
+            stack.enter_context(patch("gb_backend.strategy.pg_paper_start.selected_template",return_value={"strategy_id":strategy,"settings":{"general":{},"ind":{},"cases":[{"on":True}]}}))
             stack.enter_context(patch.object(trading,"q",return_value=SimpleNamespace(
                 mappings=lambda:SimpleNamespace(first=lambda:policy))))
             with self.assertRaisesRegex(Denied,"live_provider_not_certified"):

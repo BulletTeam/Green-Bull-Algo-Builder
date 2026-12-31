@@ -536,6 +536,7 @@ const quantPaper=(()=>{
   live_execution_provider_unsupported:'Execution provider unsupported.',account_risk_limits_unconfigured:'Account risk limits unconfigured.',
   emergency_latched:'Emergency stop latched.',connect_saved_execution_account_first:'Connect the saved execution account.',
   live_provider_not_certified:'Execution provider not certified.',kotak_executor_not_certified:'Kotak executor not certified.',
+  one_case_required:'Live requires exactly one enabled strategy case.',fixed_size_required:'Live requires fixed sizing.',
   strategy_or_route_unavailable:'Strategy or route unavailable.',invalid_strategy_or_route:'Invalid strategy or route.'};
  const riskFields=[['max_quantity','Order quantity'],['max_gross','Order gross'],['max_account_gross','Account gross'],
   ['max_daily_loss','Daily loss'],['daily_cost_reserve','Daily reserve'],['max_spread_bps','Spread']];
