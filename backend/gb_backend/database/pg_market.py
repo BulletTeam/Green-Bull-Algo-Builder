@@ -910,7 +910,8 @@ class MarketMixin:
                 self.principal(c,token)
             now=dt.datetime.now(IST).date()
             if timeframe=="intraday":
-                return research_minutes(self.market_reader,body["symbol"],window,now)
+                from gb_backend.ai.index_archive_snapshot import prepare
+                return prepare(research_minutes(self.market_reader,body["symbol"],window,now))
             return research_calendar_periods(self.market_reader,body["symbol"],timeframe,window,now)
         selection(timeframe, window)
         # Genesis uses the same bounded raw history, while other engines keep
@@ -1722,12 +1723,19 @@ class MarketMixin:
         from gb_backend.ai.research_evidence import canonical
         selection=body["selection"];expected=body["evidence_sha256"]
         if (not isinstance(selection,dict) or set(selection)!={"symbol","exchange","timeframe","window"}
-            or selection["timeframe"] not in ("daily","weekly","monthly")
+            or selection["timeframe"] not in ("daily","weekly","monthly","intraday")
+            or selection["timeframe"]=="intraday" and selection["exchange"]!="INDEX"
             or not isinstance(expected,str) or not re.fullmatch("[0-9a-f]{64}",expected)):
             raise ValueError("invalid research snapshot")
         # Recompute server-side; never accept a client-provided calculation or market snapshot.
         report=self.workspace_research(token,selection)
-        if not report.get("instrument") or not report["bars"]:raise Denied("not_found")
+        if selection["timeframe"]=="intraday":
+            from gb_backend.ai.index_archive_snapshot import KIND
+            if (report.get("snapshot_kind")!=KIND or not report.get("chart_minutes")
+                    or report.get("point_in_time_verified") is not False):
+                raise Denied("not_found")
+            if report.get("snapshot_saveable") is not True:raise ValueError("report too large")
+        elif not report.get("instrument") or not report["bars"]:raise Denied("not_found")
         digest=report.pop("evidence_sha256")
         raw,actual=canonical(report)
         if digest!=expected or actual!=expected:raise Denied("research_changed_refresh")

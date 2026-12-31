@@ -144,6 +144,7 @@ def exercise_minutes(pools,root):
     except ValueError:pass
     assert research_minutes(pools["reader"],"FIN",5,today)["observations"]==1
     exercise_index_gap_receipts(pools['reader'],r,today,days[0])
+    exercise_immutable_index_snapshot(pools)
     print("INDEX MINUTE PASS: explicit import, idempotence, conflict rollback, reader isolation and complete warm-up",flush=True)
 
 
@@ -178,3 +179,76 @@ def exercise_index_gap_receipts(pool,nifty,today,extended_day):
     except ValueError as exc:assert "closed date window" in str(exc)
     else:raise AssertionError("Uncompleted session accepted")
     print("INDEX GAP RECEIPTS PASS: no synthetic rows, reviewed-day coverage and closed-only cutoff",flush=True)
+
+def exercise_immutable_index_snapshot(pools):
+    """Same owner-authenticated archive endpoint/save/read; exact retained snapshot."""
+    from gb_backend.ai.research_evidence import canonical
+    from pg_identity import PgIdentity
+    from desk_identity_api import create_app
+    from starlette.testclient import TestClient
+    from unittest.mock import patch
+    from gb_backend.database import pg_index_minutes
+    # Separate old fixture dates, safely outside the 2026 calendar and derivative
+    # fixtures. This function runs only on the disposable PG integration cluster.
+    day=date(2001,1,8)
+    base=(day-EPOCH).days*1440
+    observations=[(base+555,100,102,99,101,0)]
+    def publish():
+        plan=dict(version=1,source=pg_index_minutes.SOURCE,instrument="SEN",
+                  first=day.isoformat(),last=day.isoformat(),
+                  rows=pg_index_minutes.normalize_rows(observations,base,base+1440))
+        assert apply_plan(pools["ingest"],plan,report(plan)["sha256"])["state"]=="imported"
+    auth=PgIdentity(pools["identity"],pools["workspace"],pools["account"],None,pools["reader"])
+    origin="https://desk.example"
+    prefix="/api/workspace/research"
+    selection=dict(symbol="SEN",exchange="INDEX",timeframe="intraday",window=5)
+    def post(c,path,body,expected=200):
+        response=c.post(path,json=body)
+        assert response.status_code==expected,response.text
+        return response.json()
+    with pools["identity"].transaction() as c:c.execute(text("DELETE FROM gb_identity.attempts"))
+    with TestClient(create_app(None,origin,auth=auth),base_url=origin,headers={"Origin":origin}) as alice, \
+         TestClient(create_app(None,origin,auth=auth),base_url=origin,headers={"Origin":origin}) as bob:
+        post(alice,prefix,selection,401)
+        post(alice,"/api/auth/login",dict(username="alice",password="ci-fixture-password-123"))
+        empty=post(alice,prefix,selection)
+        assert empty["snapshot_kind"]=="index_archive_snapshot_v1" and not empty["snapshot_saveable"]
+        assert empty["chart_minutes"]==[] and empty["as_of"] is None
+        empty_save=alice.post(prefix+"/save",json=dict(selection=selection,evidence_sha256=empty["evidence_sha256"]))
+        assert empty_save.status_code in (400,404),empty_save.text
+        publish()
+        exact=post(alice,prefix,selection)
+        assert exact==post(alice,prefix,selection)
+        assert exact["snapshot_saveable"] and not exact["point_in_time_verified"]
+        minutes=exact["chart_minutes"]
+        assert len(minutes)==1 and minutes[0]["close_ms"]==minutes[0]["start_ms"]+60000
+        assert minutes[0]["close"]=="101" or str(float(minutes[0]["close"]))=="101.0"
+        assert exact["source_scope"]["source_acquisition_available"] is False
+        assert exact["source_snapshot_sha256"]==canonical(dict(scope=exact["source_scope"],rows=minutes))[1]
+        assert exact["evidence_sha256"]==canonical({k:v for k,v in exact.items() if k!="evidence_sha256"})[1]
+        body=dict(selection=selection,evidence_sha256=exact["evidence_sha256"])
+        saved=post(alice,prefix+"/save",body)
+        assert saved==post(alice,prefix+"/save",body)
+        observations.append((base+556,101,103,100,102,5))
+        publish()
+        updated=post(alice,prefix,selection)
+        assert len(updated["chart_minutes"])==2
+        assert updated["source_snapshot_sha256"]!=exact["source_snapshot_sha256"]
+        stale=alice.post(prefix+"/save",json=body)
+        assert stale.status_code==400 and "research_changed_refresh" in stale.text,stale.text
+        fresh=post(alice,prefix+"/save",dict(selection=selection,evidence_sha256=updated["evidence_sha256"]))
+        assert fresh["report_id"]!=saved["report_id"]
+        with patch.object(pg_index_minutes,"research_minutes",side_effect=AssertionError("latest archive substitution")):
+            read=post(alice,prefix+"/read",dict(report_id=saved["report_id"]))
+            assert read["private"] and read["evidence_sha256"]==exact["evidence_sha256"]
+            assert canonical(read["report"])[0]==read["canonical_json"]
+            assert read["report"]=={k:v for k,v in exact.items() if k!="evidence_sha256"}
+            listed=alice.get(prefix+"/library").json()["items"]
+            item=next(x for x in listed if x["report_id"]==saved["report_id"])
+            assert item["exchange"]=="INDEX" and item["symbol"]=="SEN" and item["timeframe"]=="intraday"
+            assert item["as_of"]==exact["as_of"]
+            post(bob,"/api/auth/login",dict(username="bob",password="ci-fixture-password-123"))
+            foreign=bob.post(prefix+"/read",json=dict(report_id=saved["report_id"]))
+            assert foreign.status_code==404,foreign.text
+            assert not any(x["report_id"]==saved["report_id"] for x in bob.get(prefix+"/library").json()["items"])
+    print("INDEX IMMUTABLE SNAPSHOT PASS: exact observed-close scope, owner-only save/read, stale digest rejected, archive-independent reopen",flush=True)
