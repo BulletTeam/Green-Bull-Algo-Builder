@@ -372,7 +372,7 @@ const quantPaper=(()=>{
   // observation ledger, never as a Live configuration or a send permit.
   if(e.multicase_observation_only!==true||item.status!=='interrupted'||
      r.checkpoint_status!=='interrupted'||e.checkpoint_status!=='interrupted'||
-     e.stop_requested!==true||!uuid.test(item.strategy_id??'')||
+     e.stop_requested!==true||!uuid.test(item.strategy_id??'')||!hash.test(r.strategy_revision??'')||
      !Array.isArray(e.confirmed_case_groups)||e.confirmed_case_groups.length>32||
      !Array.isArray(e.legs)||e.legs.length>32)
    throw Error('Unexpected multicase observation scope');
@@ -398,7 +398,7 @@ const quantPaper=(()=>{
   let revision=null,lastCase=-1,awaiting=false;
   for(const c of e.confirmed_case_groups){
    if(!c||!Number.isSafeInteger(c.case_index)||c.case_index<0||c.case_index>=32||c.case_index<=lastCase||
-      seenCases.has(c.case_index)||c.strategy_id!==item.strategy_id||!hash.test(c.strategy_revision??'')||
+      seenCases.has(c.case_index)||c.strategy_id!==item.strategy_id||c.strategy_revision!==r.strategy_revision||
       (revision!==null&&c.strategy_revision!==revision)||c.live_orders_enabled!==false||c.execution_eligible!==false||
       (c.account_id!==undefined&&c.account_id!==e.account_id)||
       !Array.isArray(c.initial_leg_ids)||!c.initial_leg_ids.length||c.initial_leg_ids.length>24||

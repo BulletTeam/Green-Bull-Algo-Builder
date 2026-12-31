@@ -301,6 +301,7 @@ def read_chart(c,owner,run_id):
                     chart_spot_available=spot is not None,chart_spot=spot,
                     observation_only=row["snapshot"].get("chart_only") is True,
                     marker_source="groww_order_trade_observation",source="live_run_broker_evidence",
+                    **({"strategy_revision":row["strategy_revision"]} if evidence.get("multicase_observation_only") is True else {}),
                     execution_evidence=evidence,worker_liveness="not_started",live_orders_enabled=False,
                     server_review=live_review_checkpoint_status(row["snapshot"],evidence))
     return checkpoint_chart(row,run_id)

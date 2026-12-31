@@ -80,7 +80,7 @@ const allText=n=>String(n?.textContent??'')+' '+(n?.children??[]).map(allText).j
  run.status='interrupted';
  const multicase=()=>{
   const r=chart('groww'),e=r.execution_evidence,f=e.markers[0];
-  r.checkpoint_status='interrupted';e.checkpoint_status='interrupted';e.stop_requested=true;
+  r.checkpoint_status='interrupted';r.strategy_revision='a'.repeat(64);e.checkpoint_status='interrupted';e.stop_requested=true;
   e.multicase_observation_only=true;e.state='awaiting_observation';f.leg_id=id(10);
   const l={leg_id:id(10),entry_quantity:30,closed_quantity:0,remaining_quantity:30,state:'open',
    contract_identity:{trading_symbol:'BANKNIFTY-CE'}};
@@ -112,6 +112,7 @@ const allText=n=>String(n?.textContent??'')+' '+(n?.children??[]).map(allText).j
  g=multicase();g.execution_evidence.confirmed_case_groups[0].legs[0].remaining_quantity=999;malformed.push(g);
  g=multicase();g.execution_evidence.confirmed_case_groups[0].state='flat';malformed.push(g);
  g=multicase();g.execution_evidence.confirmed_case_groups[1].strategy_id=id(99);malformed.push(g);
+ g=multicase();g.strategy_revision='b'.repeat(64);malformed.push(g);
  g=multicase();g.execution_evidence.confirmed_case_groups[1].missing_leg_ids=[];malformed.push(g);
  for(const invalid of malformed){await show(invalid);assert.match(status.textContent,/unavailable/i);
   assert.doesNotMatch(allText(marks),/101.25|BANKNIFTY-CE|Remaining 30/);}
@@ -123,3 +124,54 @@ const allText=n=>String(n?.textContent??'')+' '+(n?.children??[]).map(allText).j
 """
         run=subprocess.run(['node'],input=fixture+'\n'+script+'\n'+test,text=True,capture_output=True,timeout=15)
         self.assertEqual(run.returncode,0,run.stderr)
+
+
+def exercise_multicase_checkpoint_payload(item, receipt):
+    """Real disposable PG chart response through normal stored-checkpoint JS handler.
+
+    Called only from PG CI; all broker reports in that database are fixtures.
+    No regenerated markers, quantities, case IDs or revision values.
+    """
+    import json
+    src=(Path(__file__).parent/'gb_backend/web/desk/quant_lab_shell.py').read_text()
+    script=next(ast.literal_eval(n.value) for n in ast.parse(src).body if isinstance(n,ast.Assign)
+                and any(isinstance(t,ast.Name) and t.id=='PAPER_REVIEW_JS' for t in n.targets))
+    fixture=r"""
+const assert=require('node:assert/strict');
+const nodes=new Map();
+function el(text=''){return {value:'',textContent:text,hidden:false,disabled:false,children:[],
+ replaceChildren(...x){this.children=x;this.value=x[0]?.value??'';this.textContent='';},append(...x){this.children.push(...x);},
+ setAttribute(){},createTHead(){const n=el();this.append(n);return n;},createTBody(){const n=el();this.append(n);return n;},
+ insertRow(){const n=el();this.append(n);return n;},insertCell(){const n=el();this.append(n);return n;}};}
+const document={getElementById:id=>{if(!nodes.has(id))nodes.set(id,el());return nodes.get(id);}};
+const $=id=>document.getElementById(id),h=(t,a,text)=>el(text);
+const Option=class{constructor(text,value){this.text=text;this.value=value;}};
+const calls=[];
+const quantSession={account:()=> 'owner-fixture',async request(path,body){
+ calls.push(path);if(path.endsWith('/runs'))return {items:[item],live_orders_enabled:false};
+ if(path.endsWith('/templates'))return {items:[],live_orders_enabled:false,warmup_configured:false};
+ if(path.endsWith('/chart')){assert.deepEqual(body,{run_id:item.run_id});return receipt;}
+ throw Error('unexpected operation '+path);
+}};
+const settle=()=>new Promise(resolve=>setImmediate(resolve));
+const allText=n=>String(n?.textContent??'')+' '+(n?.children??[]).map(allText).join(' ');
+"""
+    test=r"""
+(async()=>{
+ quantPaper.bind('owner-fixture');$('quantRunMode').value='live';quantPaper.show('paper');await settle();
+ const open=$('quantRunList').children[0].children.find(n=>n.textContent==='View stored checkpoint');
+ open.onclick();await settle();
+ const status=$('quantRunEvidenceStatus'),marks=$('quantRunMarks');
+ assert.match(status.textContent,/Observation only.*Existing evidence only/i);
+ const text=allText(marks);
+ for(const c of receipt.execution_evidence.confirmed_case_groups){
+  assert.ok(text.includes('Case '+(c.case_index+1)),text);
+  for(const l of c.legs)assert.ok(text.includes(l.contract_identity.trading_symbol+' · Entry '+l.entry_quantity+' · Remaining '+l.remaining_quantity),text);
+ }
+ for(const m of receipt.markers)assert.ok(text.includes(m.contract_label),text);
+ assert.ok(calls.every(p=>p.endsWith('/runs')||p.endsWith('/templates')||p.endsWith('/chart')));
+})().catch(e=>{console.error(e);process.exitCode=1});
+"""
+    data="const item="+json.dumps(item,allow_nan=False)+";\nconst receipt="+json.dumps(receipt,allow_nan=False)+";\n"
+    run=subprocess.run(["node"],input=data+fixture+"\n"+script+"\n"+test,text=True,capture_output=True,timeout=15)
+    if run.returncode!=0:raise AssertionError(run.stderr)
