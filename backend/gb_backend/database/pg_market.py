@@ -922,6 +922,24 @@ class MarketMixin:
                                         include_financial_history=True,include_calendar=timeframe in ("weekly","monthly"))
         return self._prepare_workspace_report(data,timeframe,window,dt.datetime.now(IST).date())
 
+    def workspace_xray_prefix(self,token,body):
+        from gb_backend.ai.market_xray import request_scope,selected_prefix,PrefixUnavailable
+        selection,expected,rid,_=request_scope(body)
+        with self.identity.transaction() as c:owner=self.principal(c,token)["uid"]
+        if rid is None:
+            report=self.workspace_research(token,selection)
+            if report.get("evidence_sha256")!=expected:raise Denied("research_changed_refresh")
+        else:
+            receipt=self.read_research(token,{"report_id":rid})
+            if receipt.get("private") is not True or receipt.get("evidence_sha256")!=expected:
+                raise Denied("research_changed_refresh")
+            report=receipt["report"]
+        try:result=selected_prefix(report,body)
+        except PrefixUnavailable:raise Denied("xray_observation_unavailable") from None
+        with self.identity.transaction() as c:
+            if self.principal(c,token)["uid"]!=owner:raise Denied("stale_or_missing")
+        return result
+
     def workspace_index_provider_minutes(self,token,body):
         """Signed-in Chart Terminal, separate from strategy and archive reads."""
         from .pg_index_minutes import provider_final_index_minutes

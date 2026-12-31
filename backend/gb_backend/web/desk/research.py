@@ -910,14 +910,33 @@ function renderChartXray(r){
  for(const [i,row] of rows.entries())pick.append(new Option(row.day,String(i)));
  label.append(pick);const detail=node('div','');detail.setAttribute('aria-live','polite');
  host.append(node('h4','Market X-Ray'),node('p','Select a chart point or date. Latest stored revisions, not a point-in-time claim.'),label,detail);
+ let selectedIndex=-1,insightVersion=0;
  const inspect=(bar,i)=>{
-  const x=rows[i];detail.replaceChildren();if(!x||x.day!==bar.day){detail.textContent='Exact observation evidence unavailable';return;}
+  const x=rows[i];if(i===selectedIndex&&x?.day===bar.day)return;selectedIndex=i;insightVersion++;detail.replaceChildren();if(!x||x.day!==bar.day){detail.textContent='Exact observation evidence unavailable';return;}
   pick.value=String(i);detail.append(node('p',r.exchange+':'+r.symbol+' · '+r.timeframe+' · '+x.day+' · '+r.source),node('p','Source acquired '+(x.anatomy.fetched_at??'Unavailable')+' · Evidence SHA-256 '+r.evidence_sha256));
   labTable(detail,['OHLC anatomy','Value'],Object.entries(x.anatomy));
   labTable(detail,['Volume evidence','Value'],[['Relative to prior 20 observed bars',x.relative_volume20],['Prior observation count',x.prior_volume_samples],['Prior volume mean',x.prior_volume_mean]]);
   labTable(detail,['Horizon observations','Start','End','Return (%)'],x.horizons.map(h=>[h.observations,h.start,h.end,h.return_pct]));
   if(x.movement)for(const component of x.movement.components)detail.append(scanButton(component.name+': '+component.contribution_pp+' pp',()=>movementDetail(x.movement,component)));
   else detail.append(node('p','No prior observation available for movement decomposition.'));
+  const read=node('button','Read selected prefix metrics'),out=node('div','');read.type='button';out.setAttribute('role','status');out.setAttribute('data-xray-prefix','');
+  detail.append(node('p','Optional explicit read: 30 canonical descriptive context metrics for this selected observation only, not 30 independent trading indicators.'),read,out);
+  read.onclick=async()=>{
+   const gen=epoch,rev=labRequest,request=++insightVersion,day=x.day,selected=i;
+   const current=()=>gen===epoch&&rev===labRequest&&request===insightVersion&&selectedIndex===selected&&labReport===r&&researchViewActive()&&out.isConnected;
+   if(!current())return;read.disabled=true;out.textContent='Calculating exact selected prefix…';
+   const selection={exchange:r.exchange,symbol:r.symbol,timeframe:r.timeframe,window:r.window},saved=labSaved?.evidence_sha256===r.evidence_sha256&&labReceiptId.test(labSaved.report_id??'')?labSaved.report_id:null;
+   try{
+    const v=await api('/api/workspace/research/xray',{selection,evidence_sha256:r.evidence_sha256,report_id:saved,day});
+    if(!current())return;
+    if(v?.version!=='selected_prefix_metrics_v1'||v.live!==false||v.execution_eligible!==false||v.source!==r.source||v.report_id!==saved||v.source_report_sha256!==r.evidence_sha256||v.selected_day!==day||v.prefix_observations!==i+1||!labReceiptDigest.test(v.prefix_sha256??'')||!labReceiptDigest.test(v.evidence_sha256??'')||Object.keys(selection).some(k=>v[k]!==selection[k])||!Array.isArray(v.metrics)||v.metrics.length!==30||new Set(v.metrics.map(m=>m.key)).size!==30||!v.metrics.every(m=>m&&typeof m.label==='string'&&['available','unavailable'].includes(m.state)&&(m.state==='unavailable'?m.value===null:m.value!==null))||!Number.isSafeInteger(v.available)||!Number.isSafeInteger(v.unavailable)||v.available!==v.metrics.filter(m=>m.state==='available').length||v.unavailable!==v.metrics.filter(m=>m.state==='unavailable').length||v.available+v.unavailable!==30)throw Error('Invalid selected prefix evidence');
+    out.replaceChildren(node('h4','Selected prefix metrics · '+day),node('p',v.prefix_observations+' observations · '+v.available+' available · '+v.unavailable+' unavailable'),node('p','Prefix SHA-256 '+v.prefix_sha256),node('p',v.method));
+    labTable(out,['Group','Canonical metric','Value','Unit','State'],v.metrics.map(m=>[m.group,m.label,m.value,m.unit,m.state]));
+    out.append(node('p','Session-dependent studies unavailable: '+(v.session_studies?.studies||[]).join(', ')+'. Reviewed intraday observations required.'));
+    for(const note of v.context_limits||[])out.append(node('p',note));
+   }catch(e){if(current())out.textContent='Selected prefix unavailable · '+(e.message==='research_changed_refresh'?'Stored evidence changed; refresh research first.':e.message==='xray_observation_unavailable'?'No exact selected observation is retained in this report.':e.message);}
+   finally{if(current())read.disabled=false;}
+  };
  };
  const select=chart(inspect);pick.onchange=()=>select?.(Number(pick.value));
 }
