@@ -118,6 +118,16 @@ class ResearchMonitorTests(TestCase):
         self.assertEqual(self.calls,self.ids)
 
 
+def reviewed_cycle_day(day,spans,*,with_source=True):
+    # Use the exact existing canonical reference plan, not a fake digest.
+    from gb_backend.database.reference_plans import session_row
+    url="https://www.nseindia.com/fixture"
+    row=session_row("NSE_EQ",day,"open" if spans else "closed",url,
+        [(f"{a//60:02d}:{a%60:02d}",f"{b//60:02d}:{b%60:02d}",url) for a,b in spans])
+    return dict(row,source_review=dict(fetched_at="2025-01-10T18:00:00+05:30",
+        valid_from=day,valid_through=day) if with_source else None)
+
+
 class IntradayCycleTests(TestCase):
     def test_reviewed_spans_missing_minutes_and_unknown_sessions(self):
         base=(date(2025,1,1)-date(1970,1,1)).days*1440
@@ -125,9 +135,9 @@ class IntradayCycleTests(TestCase):
             return dict(minute=base+minute,open="100",high="102",low="99",close="101",volume=volume)
         rows=[bar(555,0),bar(556,10),bar(558),bar(560,20),bar(600,99),
               bar(1440+555,5),bar(1440+556,5)]
-        calendar={("NSE_EQ","2025-01-01"):dict(status="open",spans=[(555,559),(560,562)],evidence_digest="a"*64),
-                  ("NSE_EQ","2025-01-03"):dict(status="open",spans=[(555,557)],evidence_digest="b"*64),
-                  ("NSE_EQ","2025-01-04"):dict(status="closed",spans=[],evidence_digest="c"*64)}
+        calendar={("NSE_EQ","2025-01-01"):reviewed_cycle_day("2025-01-01",[(555,559),(560,562)]),
+                  ("NSE_EQ","2025-01-03"):reviewed_cycle_day("2025-01-03",[(555,557)]),
+                  ("NSE_EQ","2025-01-04"):reviewed_cycle_day("2025-01-04",[])}
         r=intraday_cycle_evidence(rows,calendar,"NSE_EQ")
         self.assertEqual(r["excluded_minutes"],1)
         self.assertEqual(r["observed_minutes"],6)
@@ -141,3 +151,35 @@ class IntradayCycleTests(TestCase):
         self.assertEqual(sum(x["known_volume"] for x in r["buckets"]),5)
         self.assertEqual(sum(int(x["observed_volume"] or 0) for x in r["buckets"]),40)
         with self.assertRaises(ValueError):intraday_cycle_evidence(rows[::-1],calendar,"NSE_EQ")
+
+    def test_retained_calendar_without_source_review_never_certifies_clock(self):
+        day="2025-01-01";base=(date(2025,1,1)-date(1970,1,1)).days*1440
+        rows=[dict(minute=base+m,open="100",high="102",low="99",close="101",volume=10)
+              for m in (555,556)]
+        for spans in ([(555,557)],[]):
+            with self.subTest(spans=spans):
+                calendar={("NSE_EQ",day):reviewed_cycle_day(day,spans,with_source=False)}
+                r=intraday_cycle_evidence(rows,calendar,"NSE_EQ",selected_days=[day])
+                self.assertEqual(r["observed_minutes"],2)
+                self.assertEqual(r["coverage"],[dict(day=day,calendar="nominal_unverified",calendar_digest=None,
+                    observations=2,expected_minutes=None,missing_minutes=None)])
+                self.assertEqual(sum(x["count"] for x in r["buckets"] if x["calendar"]=="reviewed"),0)
+                self.assertEqual(sum(x["count"] for x in r["horizons"] if x["calendar"]=="reviewed"),0)
+                empty=intraday_cycle_evidence([],calendar,"NSE_EQ",selected_days=[day])
+                self.assertEqual(empty["coverage"][0]["calendar"],"nominal_unverified")
+                self.assertIsNone(empty["coverage"][0]["expected_minutes"])
+        qualified=reviewed_cycle_day(day,[(555,557)])
+        self.assertEqual(intraday_cycle_evidence(rows,{("NSE_EQ",day):qualified},"NSE_EQ")["coverage"][0]["expected_minutes"],2)
+        with self.assertRaises(ValueError):
+            intraday_cycle_evidence(rows,{("NSE_EQ",day):dict(qualified,evidence_digest="0"*64)},"NSE_EQ")
+
+    def test_explicit_selected_window_never_counts_foreign_day(self):
+        day="2025-01-01";other="2025-01-02";base=(date(2025,1,1)-date(1970,1,1)).days*1440
+        row=dict(minute=base+555,open="100",high="102",low="99",close="101",volume=10)
+        calendar={("NSE_EQ",day):reviewed_cycle_day(day,[(555,557)]),
+                  ("NSE_EQ",other):reviewed_cycle_day(other,[(555,557)])}
+        result=intraday_cycle_evidence([row],calendar,"NSE_EQ",selected_days=[day])
+        self.assertEqual([x["day"] for x in result["coverage"]],[day])
+        self.assertEqual(result["observed_minutes"],1)
+        with self.assertRaises(ValueError):
+            intraday_cycle_evidence([row,dict(row,minute=base+1440+555)],calendar,"NSE_EQ",selected_days=[day])
