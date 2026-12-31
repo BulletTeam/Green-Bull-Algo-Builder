@@ -1869,6 +1869,8 @@ def main():
 
         from pg_workspace_ci import exercise_workspace
         exercise_workspace(pools,directory)
+        from pg_daily_portfolio_ci import exercise_daily_portfolio
+        exercise_daily_portfolio(pools)
         # Isolate the market suite from prior suites' deliberate login-throttling tests.
         # This runner is restricted to a disposable CI database; production limits are unchanged.
         with pools["identity"].transaction() as c:

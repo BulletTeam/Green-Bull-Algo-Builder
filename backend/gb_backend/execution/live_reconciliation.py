@@ -146,9 +146,10 @@ def coordinate_saved_live_action(workspace,owner,run_id,*,clock,read_limit,engin
         return value
     inputs=dict(engine=engine,route=route,catalog=catalog,samples=samples,
         spot_samples=spot_samples,dataset=dataset,contracts=contracts)
-    now=tick()
     with workspace(owner) as c:
         _,_,state,fence=_saved_action_scope(c,owner,run_id,route)
+        # Sample the decision clock only after the owner ledger lock is held.
+        now=tick()
         if expected_fence is not None and expected_fence!=fence:return result("execution_evidence_changed")
         if expected_minute is not None and expected_minute!=_minute(now):return result("decision_window_changed")
         preview=reserve_next_saved_live_action(c,owner,run_id,now=now,**inputs)
@@ -168,10 +169,26 @@ def coordinate_saved_live_action(workspace,owner,run_id,*,clock,read_limit,engin
             if str(exc)=="route_binding_changed":return result("route_binding_changed")
             raise
         if current!=fence:return result("execution_evidence_changed")
-        checked=reserve_next_saved_live_action(c,owner,run_id,now=after,**inputs)
+        # Owner lock contention and decision recomputation can both outlast
+        # the observed minute/quote. Never reserve using the pre-lock clock.
+        stamp=evidence.get("observed_at") if isinstance(evidence,dict) else None
+        def check_clock(current_time,lower_bound):
+            if current_time<lower_bound or _minute(current_time)!=_minute(now):
+                return "decision_window_changed"
+            if (not isinstance(stamp,datetime) or stamp.utcoffset() is None
+                    or not 0<=(current_time-stamp).total_seconds()<=5):
+                return "stale_or_mismatched_execution_limit"
+            return None
+        locked=tick()
+        blocker=check_clock(locked,after)
+        if blocker:return result(blocker)
+        checked=reserve_next_saved_live_action(c,owner,run_id,now=locked,**inputs)
         if checked["state"]!="fresh_execution_limit_required" or checked.get("candidate")!=candidate:
             return result("execution_decision_changed")
-        return reserve_next_saved_live_action(c,owner,run_id,now=after,
+        ready=tick()
+        blocker=check_clock(ready,locked)
+        if blocker:return result(blocker)
+        return reserve_next_saved_live_action(c,owner,run_id,now=ready,
             limit_evidence=evidence,**inputs)
 
 

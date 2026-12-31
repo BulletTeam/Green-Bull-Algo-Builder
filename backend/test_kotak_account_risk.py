@@ -77,3 +77,36 @@ class KotakAccountRiskTests(unittest.TestCase):
         with self.assertRaisesRegex(NeoError,"invalid_kotak_ledger_evidence"):self.reconcile()
         self.catalog[("NSE","OTHER-CANONICAL")]=self.catalog[("NSE","GB-CANONICAL-CE")].copy()
         with self.assertRaisesRegex(NeoError,"kotak_account_contract_ambiguous"):self.reconcile()
+
+    def test_position_turnover_must_match_confirmed_fills_even_when_net_matches(self):
+        for buy, sell in (("21", "1"), ("50", "30")):
+            with self.subTest(buy=buy, sell=sell), self.assertRaisesRegex(
+                    NeoError, "kotak_account_position_turnover_mismatch"):
+                self.reconcile(positions=self.changed("positions", flBuyQty=buy, flSellQty=sell))
+
+    def test_offsetting_position_without_any_confirmed_fills_is_rejected(self):
+        blank = dict(stat="Not_Ok", stCode=5203)
+        self.observations = []
+        with self.assertRaisesRegex(NeoError, "kotak_account_position_turnover_mismatch"):
+            self.reconcile(orders=blank, trades=blank, positions=self.changed(
+                "positions", flBuyQty="1", flSellQty="1"))
+
+    def test_confirmed_offsetting_fills_keep_exact_turnover_and_allow_omitted_flat_row(self):
+        sell_terms = dict(self.terms, order_id="O2", side="sell", quantity=20,
+                          reference="GB0123456789ABCDEF13")
+        self.observations.append(dict(terms=sell_terms, observation=dict(
+            account_id=str(self.account), source="kotak_order_trade_observation",
+            order_binding=sell_terms, broker_status="COMPLETE", state="filled",
+            filled_quantity=20, filled_notional="2010.00",
+            fills=[dict(exchange_trade_id="F2", exchange_order_id="E2", quantity=20,
+                        price="100.50")])))
+        order = self.books["orders"]["data"][0]
+        trade = self.books["trades"]["data"][0]
+        self.books["orders"] = self.report(order, dict(order, nOrdNo="O2", trnsTp="S",
+            qty=20, fldQty=20, ordSt="COMPLETE", GuiOrdId=sell_terms["reference"]))
+        self.books["trades"] = self.report(trade, dict(trade, nOrdNo="O2", flId="F2",
+            exOrdId="E2", trnsTp="S", avgPrc="100.50", GuiOrdId=sell_terms["reference"]))
+        flat = self.changed("positions", flBuyQty="20", flSellQty="20")
+        self.assertEqual(self.reconcile(positions=flat), ({}, Decimal("10.00")))
+        blank = dict(stat="Not_Ok", stCode=5203)
+        self.assertEqual(self.reconcile(positions=blank), ({}, Decimal("10.00")))

@@ -152,15 +152,37 @@ def reconcile_intraday_basis(account_id,day,observations,catalog,*,orders,trades
             raise NeoError("kotak_trade_evidence_mismatch")
         actual_fills[fid]=(oid,_key(row.get("exOrdId")),_qty(row.get("fldQty")),_price(row.get("avgPrc")))
     if actual_fills!=expected_fills:raise NeoError("kotak_trade_book_mismatch")
+    # Net positions alone cannot distinguish an exactly reconciled book from
+    # one with unexplained offsetting buy/sell quantities. The independently
+    # observed full trade book already matched immutable fills above.
+    confirmed_turnover={}
+    for oid,_,quantity,_ in actual_fills.values():
+        terms,_=known[oid]
+        key=(terms["exchange"],terms["symbol"])
+        side=terms["side"]
+        if side not in ("buy","sell"):
+            raise NeoError("invalid_kotak_ledger_evidence")
+        turnover=confirmed_turnover.setdefault(key,{"buy":0,"sell":0})
+        turnover[side]+=quantity
     mapped_positions=[]
+    reported_turnover={}
     for row in _book(positions,"positions"):
         key,_=_mapped(row,reverse)
         if _qty(row.get("cfBuyQty")) or _qty(row.get("cfSellQty")):
             raise NeoError("outside_kotak_dedicated_intraday_scope")
-        qty=_qty(row.get("flBuyQty"))-_qty(row.get("flSellQty"))
+        bought,sold=_qty(row.get("flBuyQty")),_qty(row.get("flSellQty"))
+        reported_turnover[key]={"buy":bought,"sell":sold}
+        qty=bought-sold
         mapped_positions.append(dict(segment="FNO",product="MIS",exchange=key[0],trading_symbol=key[1],
             quantity=qty,net_carry_forward_quantity=0,carry_forward_credit_quantity=0,carry_forward_debit_quantity=0))
     try:
-        return account_risk_basis(observations,mapped_orders,mapped_positions)
+        basis=account_risk_basis(observations,mapped_orders,mapped_positions)
     except (KeyError,TypeError,ValueError):
         raise NeoError("kotak_account_risk_reconciliation_failed") from None
+    # Compare every reported position (including net-zero positions). A
+    # missing fully closed position is still allowed: the complete reconciled
+    # order and trade books prove its zero net and fill cash independently.
+    for key,turnover in reported_turnover.items():
+        if turnover!=confirmed_turnover.get(key,{"buy":0,"sell":0}):
+            raise NeoError("kotak_account_position_turnover_mismatch")
+    return basis

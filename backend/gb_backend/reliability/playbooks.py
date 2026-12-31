@@ -19,7 +19,7 @@ MAX_AUDIT = 500
 
 
 def with_durable_permission(pool, name, begin, *, record_restart=False):
-    """Start an approved action only while the persisted enable decision is locked.
+    """Start an approved action only while the enable decision and its current owner are locked.
 
     Do not turn a failed permission read into a retry. The callback should only
     begin the bounded action; it must never wait for the child to finish.
@@ -33,8 +33,10 @@ def with_durable_permission(pool, name, begin, *, record_restart=False):
     entered = False
     try:
         with pool.transaction() as conn:
-            enabled = conn.execute(text("""SELECT enabled FROM gb_identity.guardian_playbook_policy
-                WHERE playbook=:p FOR SHARE"""),dict(p=name)).scalar_one_or_none()
+            enabled = conn.execute(text("""SELECT p.enabled FROM gb_identity.guardian_playbook_policy p
+                JOIN gb_identity.users u ON u.uid=p.updated_by
+                WHERE p.playbook=:p AND u.active AND u.role='owner'
+                FOR SHARE OF p,u"""),dict(p=name)).scalar_one_or_none()
             if enabled is not True:
                 return None
             if record_restart:
