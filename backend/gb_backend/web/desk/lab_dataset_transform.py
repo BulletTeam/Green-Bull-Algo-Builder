@@ -14,7 +14,7 @@ function dockDatasetTransform(host,l){
  const [minLabel,min]=dockField('Minimum close (optional)','number','',{min:'0',step:'any'});
  const [maxLabel,max]=dockField('Maximum close (optional)','number','',{min:'0',step:'any'});
  const [volLabel,vol]=dockChoice('Volume availability',[['all','All'],['known','Known only'],['unknown','Unknown only']],'all');
- const [groupLabel,group]=dockChoice('Pivot group',[['month','Observed month'],['all','All selected rows']],'month');
+ const [groupLabel,group]=dockChoice('Pivot group',[['month','Observed month'],['all','All selected rows']],'month');group.setAttribute('aria-label','Pivot group');
  const columns=[['close_mean','Mean close'],['close_min','Minimum close'],['close_max','Maximum close'],['known_volume_sum','Known volume sum'],['change_mean_pct','Mean observed change (%)']];
  const fields=columns.map(([key,label])=>{const c=node('input','');c.type='checkbox';c.checked=true;c.setAttribute('aria-label',label);const h=node('label',label);h.prepend(c);return {key,label,c,h};});
  let rev=0;
