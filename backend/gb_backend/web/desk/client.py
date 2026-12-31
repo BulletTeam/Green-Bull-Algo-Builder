@@ -1,7 +1,7 @@
 """Existing desk browser logic."""
 from desk_instrument_view import INSTRUMENT_JS
 from desk_gb_ai import AI_JS
-from . import research, quick_nav, market_inspector_view, derivative_archive_view
+from . import research, quick_nav, market_inspector_view, derivative_archive_view, prepared_latency_view
 BACKTEST_JS=r"""
 function downloadBacktestJson(value,name){
  let bytes;
@@ -1403,7 +1403,8 @@ async function refreshGuardian(){
      (event.playbook||event.incident_id)+(event.assignee?' · assigned to '+event.assignee:'')));
   }
   if(!(r.action_history||[]).length)$('guardianActions').append(node('p','No recorded admin actions.'));
-  if(r.prepared_math){const a=node('article','');a.append(node('strong','Prepared research math · this process'),node('p',Object.entries(r.prepared_math).map(([k,v])=>k+' '+v).join(' · ')));$('guardianChecks').append(a);}
+  if(r.prepared_math)$('guardianChecks').append(preparedMathDiagnostics(r.prepared_math,node));
+
   for(const check of r.checks){
    const a=node('article','');a.append(node('strong',check.check_id.replaceAll('_',' ')),
     node('p',(check.stale?'Stale sample · ':'')+check.state+' · '+check.age_seconds+' seconds old'),
@@ -1889,6 +1890,6 @@ $('chartForm').onsubmit=async e=>{e.preventDefault();clearChart();const gen=epoc
  catch(e){if(gen===epoch&&rev===chartGeneration)$('chartStatus').textContent=e.message;}
  finally{btn.disabled=false;}
 };
-""" + INSTRUMENT_JS + research.JS + AI_JS + quick_nav.JS + market_inspector_view.JS + derivative_archive_view.JS + """
+""" + INSTRUMENT_JS + research.JS + AI_JS + quick_nav.JS + market_inspector_view.JS + derivative_archive_view.JS + prepared_latency_view.JS + """
 refresh().catch(e=>msg(e.message));
 """
