@@ -206,9 +206,10 @@ def _attempt_lifecycle(row,claimed):
 
 def read_owner_execution_timing(c,owner,run_id,evidence,*,review_checkpoint=None):
     """Use the validated owner run ledger and stored clocks only, never route I/O."""
-    if (evidence.get("run_id")!=str(run_id) or evidence.get("execution_mode")!="live"
-            or evidence.get("source")!="live_run_broker_evidence"):
-        raise ValueError("invalid timing receipt scope")
+    from gb_backend.execution.retained_run_evidence import retained_marker_source,run_uncertainty
+    source=retained_marker_source(evidence,run_id)
+    if source is None:raise ValueError("invalid timing receipt scope")
+    uncertainty=run_uncertainty(evidence,run_id)
     rows=q(c,"""SELECT a.attempt_id,a.terms->>'symbol' AS symbol,a.terms->>'side' AS side,
                    a.recorded_at AS reserved_at,d.claimed_at AS claimed_at,
                    o.outcome AS outcome,o.recorded_at AS outcome_recorded_at,
@@ -233,9 +234,28 @@ def read_owner_execution_timing(c,owner,run_id,evidence,*,review_checkpoint=None
         u=owner,r=run_id,limit=EXECUTION_RECEIPT_LIMIT+1).mappings().all()
     selected=rows[:EXECUTION_RECEIPT_LIMIT]
     fills={str(row["attempt_id"]):[] for row in selected}
-    for fill in evidence["markers"]:
-        if fill.get("source")=="groww_order_trade_observation" and fill.get("binding_id") in fills:
-            fills[fill["binding_id"]].append(fill)
+    raw=evidence.get("markers")
+    source_valid=isinstance(raw,list) and uncertainty["state"]!="unavailable"
+    seen=set()
+    if source_valid:
+        try:
+            for fill in raw:
+                key=(fill["binding_id"],fill["fill_id"])
+                premium=fill["premium"]
+                if (fill.get("source")!=source or key[0] not in evidence["dispatch_states"]
+                        or not isinstance(key[1],str) or not key[1] or key in seen
+                        or type(fill["quantity"]) is not int or fill["quantity"]<=0
+                        or _execution_stamp(fill["timestamp"]) is None or type(premium) not in (int,str,float)
+                        or len(str(premium))>32 or not Decimal(str(premium)).is_finite()
+                        or not 0<Decimal(str(premium))<=10000000):
+                    raise ValueError("unqualified retained fill")
+                seen.add(key)
+        except (ValueError,TypeError,KeyError,AttributeError,InvalidOperation):
+            source_valid=False
+    if source_valid:
+        for fill in raw:
+            if fill.get("binding_id") in fills:
+                fills[fill["binding_id"]].append(fill)
     def iso(value):return value.isoformat() if value is not None else None
     items=[]
     for row in selected:
@@ -281,6 +301,9 @@ def read_owner_execution_timing(c,owner,run_id,evidence,*,review_checkpoint=None
             measured_slippage_state="decision_quote_not_persisted"))
     return dict(state="observed" if items else "unavailable",attempts=items,
         truncated=len(rows)>len(selected),slippage_state="decision_quote_not_persisted",
+        execution_provider=evidence["execution_provider"],confirmed_fill_source=source if source_valid else None,
+        confirmed_fill_source_state="qualified_retained_provider" if source_valid else "source_mismatch_or_unavailable",
+        run_uncertainty=uncertainty,
         decision_review=execution_review_projection(review_checkpoint),
         stage_availability={
             "ui_submit_and_server_receive":"not_persisted",

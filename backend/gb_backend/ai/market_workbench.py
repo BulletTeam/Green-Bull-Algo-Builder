@@ -200,13 +200,45 @@ def execution_quality(chart, reference_prices, *, timing_receipt=None):
     mode=chart['execution_mode'];source=chart['marker_source']
     if mode not in ('paper','live') or not isinstance(reference_prices,dict) or len(reference_prices)>40:
         raise ValueError('invalid run benchmark scope')
-    actual=mode=='live' and source=='groww_order_trade_observation'
-    synthetic=mode=='paper' and source=='paper_model_ledger'
-    markers=chart.get('markers',[]) if actual or synthetic else []
-    if len(markers)>400:raise ValueError('fill projection bound')
+    from gb_backend.execution.retained_run_evidence import retained_marker_source,PROVIDERS
+    evidence=chart.get("execution_evidence")
+    qualified=retained_marker_source(evidence,chart["run_id"]) if mode=="live" else None
+    named_sources={provider+"_order_trade_observation" for provider in PROVIDERS}
+    actual=mode=="live" and source in named_sources
+    synthetic=mode=="paper" and source=="paper_model_ledger"
+    markers=chart.get("markers",[]) if actual or synthetic else []
+    if not isinstance(markers,list) or len(markers)>400:raise ValueError("fill projection bound")
     observed={}
     if actual:
-        observed={m['binding_id']+':'+m['fill_id']:m for m in chart['execution_evidence']['markers']}
+        # The legacy chart envelope may label all broker markers Groww.
+        # Do not trust that label for this report; only the exact run route
+        # and the validated individual retained broker markers qualify it.
+        route=chart.get("route_binding")
+        providers=route.get("providers") if isinstance(route,dict) else None
+        if (qualified is None or source not in (qualified,"groww_order_trade_observation")
+                or not isinstance(providers,dict) or providers.get("execution_account_id")!=evidence["execution_provider"]
+                or not isinstance(evidence.get("account_id"),str) or route.get("execution_account_id")!=evidence["account_id"]):
+            raise ValueError("invalid retained execution source")
+        raw=evidence.get("markers")
+        if not isinstance(raw,list):raise ValueError("invalid retained fill evidence")
+        for fill in raw:
+            if not isinstance(fill,dict) or fill.get("source")!=qualified:
+                raise ValueError("retained fill source mismatch")
+            ident=fill["binding_id"]+":"+fill["fill_id"]
+            if ident in observed:raise ValueError("duplicate retained fill")
+            observed[ident]=fill
+        if (len(markers)!=min(len(raw),400) or chart.get("markers_truncated") is not (len(raw)>400)):
+            raise ValueError("retained marker coverage mismatch")
+        expected=raw[-400:]
+        for marker,fill in zip(markers,expected):
+            stamp=datetime.fromisoformat(fill["timestamp"])
+            if (not isinstance(marker,dict) or stamp.utcoffset() is None
+                    or marker.get("id")!=fill["binding_id"]+":"+fill["fill_id"] or marker.get("source")!=qualified
+                    or type(marker.get("quantity")) is not int or marker["quantity"]!=fill["quantity"]
+                    or marker.get("time_ms")!=int(stamp.timestamp()*1000)
+                    or decimal(marker.get("premium"),".0001",10000000)!=decimal(fill["premium"],".0001",10000000)):
+                raise ValueError("retained marker identity mismatch")
+        source=qualified
     ids={m['id'] for m in markers}
     if set(reference_prices)-ids:raise ValueError('benchmark outside selected run fills')
     benchmarks={k:decimal(v,'.0001',10000000) for k,v in reference_prices.items()}
