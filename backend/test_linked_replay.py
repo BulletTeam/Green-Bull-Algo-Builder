@@ -186,7 +186,7 @@ assert.match($('linkedReplayPins').rows[1][1],/close 103/);
         self.assertEqual(restored,clock)
 
 
-def exercise_linked_browser(api,project_id,report_ids,expected):
+def exercise_linked_browser(api,project_id,report_ids,expected,acquired=None):
     """Real mobile Chromium controls against supplied explicit fixture API.
     
     Business/ownership acceptance is the actual PostgreSQL HTTP test in
@@ -281,6 +281,34 @@ def exercise_linked_browser(api,project_id,report_ids,expected):
             expect(page.locator("#linkedReplayStatus")).not_to_contain_text("immutable owned sources")
             expect(page.locator("#linkedReplayPanels article")).to_have_count(0)
             expect(page.locator("#linkedReplayControls")).to_be_hidden()
+            if acquired is not None:
+                page.locator("#dockListProjects").click()
+                page.locator("#dockProjects").select_option(project_id);page.locator("#dockOpenProject").click()
+                expect(page.locator("#dockProjectStatus")).to_contain_text("Opened project")
+                page.locator("#acquiredReplayLoad").click()
+                selections=page.locator("#acquiredReplaySelection select");expect(selections).to_have_count(len(acquired["panels"]))
+                for k,p in enumerate(acquired["panels"]):selections.nth(k).select_option(p["report_id"])
+                page.locator("#acquiredReplayPrepare").click()
+                expect(page.locator("#acquiredReplayCursor")).to_contain_text(acquired["timeline"][0])
+                panels=page.locator("#acquiredReplayPanels article");expect(panels).to_have_count(2)
+                for j,n in enumerate(acquired["prefix_counts"][0]):
+                    expect(panels.nth(j)).to_contain_text(f"{n} known acquired observations" if n else "No known acquisition")
+                page.locator("#acquiredReplaySeek").evaluate("(e,n)=>{e.value=n;e.dispatchEvent(new Event('input'));}",len(acquired["timeline"])-1)
+                expect(page.locator("#acquiredReplayCursor")).to_contain_text(acquired["timeline"][-1])
+                actual=page.evaluate("acquiredReplayViews[0].chart.bars.map(b=>new Date(b.t).toISOString().slice(0,10))")
+                assert actual==sorted(row["day"] for row in acquired["panels"][0]["rows"])
+                page.locator("#acquiredReplayPin").click()
+                page.locator("#acquiredReplaySeek").evaluate("e=>{e.value=0;e.dispatchEvent(new Event('input'));}")
+                expect(page.locator("#acquiredReplayCursor")).to_contain_text(acquired["timeline"][0])
+                if len(acquired["timeline"])>1:expect(page.locator("#acquiredReplayPins")).to_contain_text("Later than cursor; hidden")
+                with page.expect_download() as ac:page.locator("#acquiredReplayExport").click()
+                ar_raw=Path(ac.value.path()).read_bytes();ar_checkpoint=json.loads(ar_raw)
+                assert ar_checkpoint["checkpoint_sha256"]==canonical(ar_checkpoint["checkpoint"])[1]
+                assert ar_checkpoint["checkpoint"]["cursor_at"]==acquired["timeline"][0]
+                page.close();page=new_page()
+                page.locator("#acquiredReplayImport").set_input_files(dict(name="acquisition.json",mimeType="application/json",buffer=ar_raw))
+                expect(page.locator("#acquiredReplayCursor")).to_contain_text(acquired["timeline"][0])
+                print("ACQUIRED LINKED REPLAY MOBILE PASS: exact owner source acquisition clock, observed-date sort, future pins hidden and fresh checkpoint",flush=True)
             assert not errors,errors;browser.close()
     finally:
         server.shutdown();server.server_close()

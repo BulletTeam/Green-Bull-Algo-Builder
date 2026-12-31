@@ -141,6 +141,19 @@ function dockCost(host){
  host.append(node('h4','Selected run execution quality'),load,runs,dockButton('Read exact run fills',read),fills,price,dockButton('Apply benchmark',()=>{if(fills.value&&price.value){refs={...refs,[fills.value]:price.value};read();}}),status,out);
 }
 function dockHistoricalResult(out,r,tool){const a=r.report;out.append(node('p',a.method),node('p',(r.archive_source?'Central read '+r.central_read_at+' · Source acquisition unavailable':'Acquired '+r.acquired_at)+' · '+a.source+' · Spot observations '+a.spot_observations));
+ if(a.probability_distribution_evidence){
+  const prob=a.probability_distribution_evidence;
+  out.append(node('h4','Empirical returns versus observed finite-strike diagnostic'),node('p',prob.method),
+   node('p','Empirical observations '+prob.empirical.samples+' · skipped nonconsecutive pairs '+prob.empirical.gap_pairs_skipped+' · '+prob.empirical.method));
+  labTable(out,['Empirical return lower %','Upper %','Observed count','Frequency %'],prob.empirical.bins.map(x=>[x.lower,x.upper,x.count,x.frequency_pct]));
+  out.append(node('h5','Option-implied finite-strike diagnostic'),node('p',prob.state+(prob.reason?' · '+prob.reason:'')));
+  for(const side of prob.sides){
+   out.append(node('h5',side.side+' · '+side.state),node('p',(side.reason||'Latest exact common completed close: '+side.close_time)+' · common '+(side.exact_common_spot_minutes??'Unavailable')+' / observed '+(side.option_observed_minutes??'Unavailable')+' minutes'));
+   labTable(out,['Left strike','Interior strike','Right strike','Left premium','Interior premium','Right premium','Density / INR','Triangular-weighted mass diagnostic'],side.points.map(x=>[x.left_strike,x.strike,x.right_strike,x.left_premium,x.premium,x.right_premium,x.implied_local_density_per_inr,x.triangular_weighted_mass_diagnostic]));
+   if(side.exact_option_rows?.length){out.append(node('p','Exact option source rows · legacy acquisition times remain unavailable. Spot retained row '+side.spot_retained_row_sha256));labTable(out,['Series ID','Premium close','Source batch SHA-256','Retained row SHA-256'],side.exact_option_rows.map(x=>[x.series_id,x.observed_close,x.source_batch_sha256,x.retained_row_sha256]));}
+  }
+  out.append(node('p','Terminal distribution and unobserved tails unavailable; not an executable price, forecast, or normalized probability.'));
+ }
  if(a.selected_curve_diagnostics&&['historical_options','parity','straddle_chart'].includes(tool))engineDetails(out,'Historical selected-strike IV skew and parity-implied forward',part=>{
   const c=a.selected_curve_diagnostics;part.append(node('p',c.method),node('p','Single exact expiry '+c.expiry+' · assumed rate '+c.rate_pct+'% · no observed forward quote or multi-expiry term structure.'));
   labTable(part,['Side','Left contract','Right contract','Exact pairs','Known model IV pairs','Latest exact close','Left IV %','Right IV %','Right − left pp'],c.skew.map(x=>[x.side,x.left_contract.label||x.left_contract.symbol,x.right_contract.label||x.right_contract.symbol,x.exact_minute_pairs,x.model_iv_pairs,x.latest?.close_time,x.latest?.left_model_implied_iv_pct,x.latest?.right_model_implied_iv_pct,x.latest?.right_minus_left_iv_pp]));

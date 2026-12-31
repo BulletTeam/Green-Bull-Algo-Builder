@@ -70,3 +70,24 @@ assert.ok(vm.runInContext("conditionSourcesUsed().has('macd_l')",ctx),'formula s
 assert.ok(vm.runInContext("caseHasFormula(S.cases[0])",ctx));
 assert.throws(()=>vm.runInContext("mirrorCase(S.cases[0])",ctx),/mirrored explicitly/);
 console.log('Custom formula input, exact draft persistence, right shift and mirror guard PASS');
+
+// Actual paired-index selector pins a distinct primary/secondary identity;
+// reference source visibility follows the binding, and clearing a binding
+// never silently rewrites an existing saved operand.
+S.general={};META.info={inst:'N50'};
+META.sources.push(['ref_close','Secondary close','Paired index research'],['ref_volume','Secondary volume','Paired index research']);
+ctx.setActive=()=>{};
+assert.ok(!vm.runInContext("conditionSourceCatalog().some(x=>x[0]==='ref_close')",ctx));
+const paired=vm.runInContext('pairedIndexPanel()',ctx);
+const secondary=find(paired,n=>n.attrs['aria-label']==='Pinned secondary index (historical research only)');
+assert.ok(secondary);
+assert.ok(!options(secondary).includes('N50'),'primary is not a valid secondary');
+secondary.value='BN';secondary.onchange();
+assert.equal(S.general.secondary_index,'BN');
+assert.ok(vm.runInContext("conditionSourceCatalog().some(x=>x[0]==='ref_close')",ctx));
+S.cases[0].entry[0].r='ref_close';
+secondary.value='';secondary.onchange();
+assert.ok(!Object.hasOwn(S.general,'secondary_index'));
+assert.equal(S.cases[0].entry[0].r,'ref_close','clearing binding retains explicitly unresolved operand for user correction');
+assert.ok(vm.runInContext("conditionSourceCatalog().some(x=>x[0]==='ref_close')",ctx));
+console.log('Pinned distinct secondary index and no silent source rewrite PASS');
