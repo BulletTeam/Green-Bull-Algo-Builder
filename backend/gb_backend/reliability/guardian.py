@@ -457,6 +457,12 @@ def deliver_notices(identity,workspace,cursor=None):
 # exception text or credentials from the underlying record enter these messages.
 RECOVERY_NOTICE_TEXT={
     "restart_started":("info","Guardian watchdog restart started; health not yet verified."),
+    "stress_restart_claimed":("info","Dead diagnostic stress observer restart claimed; worker launch not yet verified."),
+    "stress_restart_started":("info","Diagnostic stress observer thread restart started; health not yet verified."),
+    "stress_restart_failed":("warning","Diagnostic stress observer restart failed; retry budget consumed."),
+    "stress_restart_fenced":("info","Diagnostic stress observer restart fenced by changed scope, policy or shutdown."),
+    "stress_restart_start_uncertain":("warning","Diagnostic stress observer restart outcome uncertain; do not retry."),
+
     "cache_recovered":("info","Idle public research computation cache invalidated."),
     "cache_busy":("warning","Public cache recovery skipped: computation still active."),
     "checkpoint_claimed":("info","Expired Paper checkpoint claimed; worker health and model reconciliation not yet verified."),
@@ -469,7 +475,7 @@ _RECOVERY_PAGE_SIZE=8
 
 
 def _recovery_page(c,source,before=None):
-    # Both sources have immutable append-only receipts and existing recent
+    # All sources have immutable append-only receipts and existing recent
     # indexes; fixed selectors only. Keyset order also handles equal times.
     if source=="action":
         statement="""SELECT event_id,action,created_at FROM gb_identity.guardian_actions
@@ -479,6 +485,14 @@ def _recovery_page(c,source,before=None):
         statement="""SELECT run_id AS event_id,'notice_retry_'||outcome AS action,finished_at AS created_at
             FROM gb_identity.guardian_notice_recovery_result WHERE outcome IN ('recovered','superseded','failed')"""
         time_col,id_col="finished_at","run_id"
+    elif source=="stress_claim":
+        statement="""SELECT generation AS event_id,'stress_restart_claimed' AS action,claimed_at AS created_at
+            FROM gb_identity.guardian_stress_restart WHERE true"""
+        time_col,id_col="claimed_at","generation"
+    elif source=="stress_result":
+        statement="""SELECT generation AS event_id,'stress_restart_'||outcome AS action,finished_at AS created_at
+            FROM gb_identity.guardian_stress_restart_result WHERE outcome IN ('started','failed','fenced','start_uncertain')"""
+        time_col,id_col="finished_at","generation"
     else:raise ValueError("invalid recovery notice source")
     params=dict(limit=_RECOVERY_PAGE_SIZE)
     if before is not None:
@@ -501,7 +515,7 @@ def deliver_recovery_notices(identity,workspace,cursors=None):
     with identity.transaction() as c:
         owner=c.execute(text("SELECT uid FROM gb_identity.users WHERE role='owner' AND active")).scalar_one_or_none()
         if owner is None:return {}
-        for source in ("action","notice"):
+        for source in ("action","notice","stress_claim","stress_result"):
             recent=_recovery_page(c,source)
             before=cursors.get(source)
             older=_recovery_page(c,source,before) if before is not None else recent

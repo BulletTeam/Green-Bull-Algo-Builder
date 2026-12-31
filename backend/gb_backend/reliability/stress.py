@@ -7,7 +7,8 @@ from datetime import datetime
 from decimal import Decimal,InvalidOperation,localcontext
 from hashlib import sha256
 import logging
-from threading import Event,Thread
+from threading import Event,Lock,Thread
+from uuid import uuid4
 from time import time_ns
 from zoneinfo import ZoneInfo
 
@@ -363,6 +364,8 @@ class StressObserver:
         if retained_index_alerts:
             from .retained_index_alerts import RetainedIndexAlerts
             self.retained_index_alerts=RetainedIndexAlerts(auth,self.warning,self.critical)
+        self._lifecycle_lock=Lock();self.restart_generation=uuid4()
+        self._restart_attempted=False;self._restart_claim=None
 
     def cycle(self):
         if self.retained_index_alerts is not None:
@@ -422,10 +425,75 @@ class StressObserver:
             except Exception:LOG.warning("Market stress observation unavailable")
             self.stop.wait(self.interval)
 
+    def _worker(self):
+        # Existing diagnostic loop only: no subscription, new provider or
+        # active trading worker. Restart preserves cursor and thresholds.
+        return Thread(target=self._loop,name="gb-market-stress-observer",daemon=True)
+
     def start(self):
-        if self.thread is not None or self.stop.is_set():raise ValueError("observer already used")
-        self.thread=Thread(target=self._loop,name="gb-market-stress-observer",daemon=True);self.thread.start()
+        with self._lifecycle_lock:
+            if self.thread is not None or self.stop.is_set():raise ValueError("observer already used")
+            self.thread=self._worker();self.thread.start()
+
+    def recovery_status(self):
+        with self._lifecycle_lock:
+            return dict(restart_available=(not self._restart_attempted and not self.stop.is_set()
+                and self.thread is not None and not self.thread.is_alive()),
+                restart_attempted=self._restart_attempted)
+
+    def claim_dead_restart(self,record):
+        """One fixed observer generation: durable claim callback precedes launch.
+
+        A failed or uncertain journal claim consumes the process-local budget
+        but cannot start a worker. The opaque token never leaves server code.
+        """
+        if not callable(record):raise ValueError("invalid stress observer claim")
+        with self._lifecycle_lock:
+            if self._restart_attempted:raise ValueError("stress_observer_restart_budget_exhausted")
+            if self.stop.is_set() or self.thread is None or self.thread.is_alive():
+                raise ValueError("stress_observer_not_failed")
+            self._restart_attempted=True
+            if record(self.restart_generation) is not True:raise ValueError("stress_observer_restart_claim_unavailable")
+            token=object();self._restart_claim=token
+            return token
+
+    def cancel_dead_restart(self,token):
+        with self._lifecycle_lock:
+            if token is self._restart_claim:self._restart_claim=None
+
+    def launch_dead_restart(self,token):
+        """Caller holds/rechecked persisted owner policy lock at side effect.
+
+        Never restart an intentionally stopped or already-alive observer.
+        A successful thread start is not proof of diagnostic health. Any
+        uncertainty leaves the one-attempt budget consumed.
+        """
+        with self._lifecycle_lock:
+            if token is None or token is not self._restart_claim:return "fenced"
+            self._restart_claim=None
+            previous=self.thread
+            if self.stop.is_set() or previous is None or previous.is_alive():return "fenced"
+            try:
+                worker=self._worker()
+            except Exception:
+                return "failed"
+            self.thread=worker
+            try:
+                worker.start()
+            except Exception:
+                try:alive=worker.is_alive()
+                except Exception:return "start_uncertain"
+                if alive:return "start_uncertain"
+                self.thread=previous
+                return "failed"
+            try:return "started" if worker.is_alive() else "failed"
+            except Exception:return "start_uncertain"
 
     def close(self):
-        self.stop.set()
-        if self.thread is not None:self.thread.join()
+        with self._lifecycle_lock:
+            self.stop.set();self._restart_claim=None
+            worker=self.thread
+        if worker is not None:
+            try:worker.join()
+            except RuntimeError:
+                if worker.is_alive():raise

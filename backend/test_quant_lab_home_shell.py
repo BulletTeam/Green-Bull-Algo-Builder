@@ -459,7 +459,7 @@ assert.throws(()=>planLibraryLegCopy(current,bad),/quantity/);
             self.assertEqual(doc.count(f'id="{key}"'),1,key)
         self.assertIn("const ownerAdmin=role==='owner'",doc)
         self.assertEqual(set(__import__("re").findall(r'/api/admin/[a-z-/]+',doc)),{
-            "/api/admin/guardian","/api/admin/users","/api/admin/invites","/api/admin/data-center",
+            "/api/admin/guardian","/api/admin/guardian/restart-stress-observer","/api/admin/users","/api/admin/invites","/api/admin/data-center",
             "/api/admin/data-center/archive-dates","/api/admin/data-center/private-upstox-dates",
             "/api/admin/data-center/scheduler","/api/admin/quant-lab/preload",
             "/api/admin/announcements/create","/api/admin/announcements/withdraw",
@@ -476,13 +476,15 @@ assert.throws(()=>planLibraryLegCopy(current,bad),/quantity/);
             "/api/admin/data-center/scheduler","/api/admin/quant-lab/preload",
             "/api/workspace/brokers/upstox-intake-status"})
         self.assertEqual(paths(post_gate),{
-            "/api/admin/invites","/api/admin/data-center/scheduler",
+            "/api/admin/guardian/restart-stress-observer","/api/admin/invites","/api/admin/data-center/scheduler",
             "/api/admin/announcements/create","/api/admin/announcements/withdraw",
             "/api/admin/gb-ai/blind-research"})
         self.assertIn(".includes(target)",get_gate)
         self.assertIn(".includes(path)",post_gate)
         for key in ("quantAdmin-health","quantAdmin-users","quantAdmin-data","quantInviteForm","quantSchedulerPause","quantBlindAudit"):
             self.assertEqual(doc.count(f'id="{key}"'),1)
+        self.assertIn("stress.restart_available===true",doc)
+        self.assertIn("x.playbook==='restart_worker'&&x.enabled===true",doc)
         self.assertNotIn("/api/admin/brokers",doc)
         self.assertIn("api('/api/workspace/brokers/connect',{id:account.id}",doc)
         self.assertIn("api('/api/workspace/routing',{...body,data_mode:'own',revision:rev}",doc)
