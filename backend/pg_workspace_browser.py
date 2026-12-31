@@ -46,6 +46,44 @@ def _open_quant_page(page,nav_id):
     page.locator("#quantNav"+nav_id).click()
 
 
+def _assert_quant_broker_slots(page,registry):
+    """Inspect the actual responsive Profile, using only its server registry."""
+    cards=page.locator("#quantBrokerRows [data-broker-slot]")
+    expect(cards).to_have_count(6)
+    assert [slot["provider"] for slot in registry["slots"]]==["dhan","upstox","kotak","groww",None,None]
+    for slot in registry["slots"]:
+        card=page.locator(f'#quantBrokerRows [data-broker-slot="{slot["slot"]}"]')
+        expect(card).to_be_visible()
+        expect(card.locator("h4")).to_have_text(f'Slot {slot["slot"]} · {slot["display_name"]}')
+        accounts=[item for item in registry["items"] if item["provider"]==slot["provider"]]
+        if slot["reserved"]:
+            expect(card).to_contain_text("Reserved for future broker integration")
+            expect(card.locator("button")).to_have_count(0)
+        elif not accounts:
+            expect(card).to_contain_text("No saved account for this slot")
+            expect(card.locator("button")).to_have_count(0)
+        else:
+            expect(card.locator("article")).to_have_count(len(accounts))
+            expect(card.get_by_role("button",name="Verify read-only connection")).to_have_count(
+                sum(item["configured"] is True for item in accounts))
+            # The profile masks each stored broker identity; full identifiers
+            # do not appear in the slot text even in the authorized owner view.
+            for item in accounts:
+                if len(item["account"])>4:
+                    assert item["account"] not in card.inner_text()
+    legacy=[item for item in registry["items"] if item["provider"] not in
+            {slot["provider"] for slot in registry["slots"]}]
+    unsupported=page.locator("#quantBrokerRows [data-broker-legacy]")
+    expect(unsupported).to_have_count(1 if legacy else 0)
+    if legacy:
+        expect(unsupported).to_contain_text("Unsupported providers")
+        expect(unsupported.locator("article")).to_have_count(len(legacy))
+        expect(unsupported.locator("button")).to_have_count(0)
+    for name in ("data_account_id","backup_account_id","execution_account_id"):
+        expect(page.locator(f'#quantRouteForm select[name="{name}"] option')).to_have_count(1+len(registry["items"]))
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
 def _quant_scanner(browser, origin, alice, bob):
     # Exercise the actual opt-in HTTPS route and canonical PostgreSQL session.
     url=origin+"/quant-lab"
@@ -70,8 +108,12 @@ def _quant_scanner(browser, origin, alice, bob):
         fresh=p.locator("#login")
         fresh.get_by_label("Username").fill("alice")
         fresh.get_by_label("Password").fill("ci-fixture-password-123")
-        with p.expect_response(lambda r:r.url==origin+"/api/auth/login") as signed:
-            fresh.get_by_role("button",name="Sign in",exact=True).click()
+        with p.expect_response(lambda r:r.url==origin+"/api/workspace/quant-lab/preload" and
+            r.request.post_data_json.get("surface")=="portfolio",timeout=15000) as prepared:
+            with p.expect_response(lambda r:r.url==origin+"/api/auth/login") as signed:
+                fresh.get_by_role("button",name="Sign in",exact=True).click()
+        assert prepared.value.ok and prepared.value.json()["outcome"]=="ready",prepared.value.text()
+        warm_data=prepared.value.json()["data"]
         assert signed.value.ok,signed.value.status
         assert signed.value.json()["uid"]==alice_uid
         cookies_fresh=anonymous.cookies(origin)
@@ -81,6 +123,22 @@ def _quant_scanner(browser, origin, alice, bob):
         expect(fresh.get_by_label("Password")).to_have_value("")
         expect(p.locator("#t-home")).to_contain_text("ওয়াচলিস্ট")
         expect(p.locator("#dinfo")).to_contain_text("alice")
+        # First portfolio navigation consumes the real owner-bound prewarm;
+        # manual refresh deliberately uses both canonical cold endpoints.
+        paths=[]
+        p.on("request",lambda r:paths.append(r.url))
+        _open_quant_page(p,"Portfolio")
+        expect(p.locator("#portfolioStatus")).to_contain_text("Not broker verified")
+        warm_view=tuple(p.locator("#"+id).inner_text() for id in ("portfolioStatus","holdings","watchlist"))
+        assert origin+"/api/workspace/holdings" not in paths and origin+"/api/workspace/watchlist" not in paths,paths
+        with p.expect_response(lambda r:r.url==origin+"/api/workspace/holdings") as cold_h:
+            with p.expect_response(lambda r:r.url==origin+"/api/workspace/watchlist") as cold_w:
+                p.locator("#portfolioRefresh").click()
+        assert cold_h.value.json()==warm_data["holdings"]
+        assert cold_w.value.json()==warm_data["watchlist"]
+        expect(p.locator("#portfolioRefresh")).to_be_enabled()
+        assert tuple(p.locator("#"+id).inner_text() for id in ("portfolioStatus","holdings","watchlist"))==warm_view
+        print("QUANT PORTFOLIO PREWARM PASS: actual owner-bound one-use response matches cold API and rendered rows",flush=True)
         _open_quant_page(p,"Scan")
         expect(p.locator("#t-scan")).to_be_visible()
         with p.expect_response(lambda r:r.url==origin+"/api/auth/logout") as signed_out:
@@ -109,6 +167,9 @@ def _quant_scanner(browser, origin, alice, bob):
         assert bob.request.get(origin+"/api/workspace/routing",headers={"X-GB-Principal":alice_uid}).status==409
         expect(p.locator("#quantProfileName")).to_have_text("alice")
         expect(p.locator("#quantBrokerStatus")).to_contain_text("Status only")
+        registry=alice.request.get(origin+"/api/workspace/brokers",headers={"X-GB-Principal":alice_uid})
+        assert registry.ok
+        _assert_quant_broker_slots(p,registry.json())
         with p.expect_response(lambda r:r.url==origin+"/api/workspace/gb-ai/popup-settings") as prefs:
             _open_quant_page(p,"Settings")
         assert prefs.value.ok and prefs.value.request.header_value("x-gb-principal")==alice_uid
@@ -148,6 +209,19 @@ def _quant_scanner(browser, origin, alice, bob):
             expect(op.locator("#t-quant-builder")).to_be_visible()
             expect(op.locator("#gbQuickContext")).to_have_text("Strategy Builder")
             assert op.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            profile_requests=[]
+            def note_profile_request(request):profile_requests.append(request.url)
+            op.on("request",note_profile_request)
+            with op.expect_response(lambda r:r.url==origin+"/api/workspace/brokers") as profile:
+                _open_quant_page(op,"Profile")
+            assert profile.value.ok and profile.value.request.header_value("x-gb-principal")==login.json()["uid"]
+            expect(op.locator("#quantBrokerStatus")).to_contain_text("Status only")
+            _assert_quant_broker_slots(op,profile.value.json())
+            assert not any(path.endswith(("/brokers/connect","/brokers/enroll","/brokers/upstox/begin"))
+                           for path in profile_requests)
+            op.remove_listener("request",note_profile_request)
+            print("QUANT MOBILE PROFILE SIX BROKER SLOTS PASS: actual owner-scoped registry, "
+                  "reserved/empty states, masked accounts, no automatic verification, 390px",flush=True)
             menu.click()
             op.locator("#drawer #quantNavSettings").click()
             expect(op.locator("#drawer")).to_be_hidden()
@@ -204,6 +278,24 @@ def _quant_scanner(browser, origin, alice, bob):
             assert alice.request.post(origin+"/api/admin/data-center/scheduler",headers={"Origin":origin,"X-GB-Principal":alice_uid},
                 data={"action":"pause"}).status==403
             assert ops.request.get(origin+"/api/admin/data-center",headers={"X-GB-Principal":alice_uid}).status==409
+            _open_quant_page(op,"Alerts")
+            op.locator("#quantNoticePrefs summary").click()
+            expect(op.locator("#quantNoticePrefStatus")).to_contain_text("Saved preferences")
+            expect(op.locator("#quantAnnounceForm")).to_be_visible()
+            op.locator("#quantAnnounceForm").get_by_label("Announcement message").fill("Quant fixture announcement")
+            op.once("dialog",lambda d:d.accept())
+            with op.expect_response(lambda r:r.url==origin+"/api/admin/announcements/create") as published:
+                op.locator("#quantAnnounceForm").get_by_role("button",name="Publish announcement").click()
+            assert published.value.ok and published.value.request.header_value("x-gb-principal")==login.json()["uid"]
+            msg=op.locator("#quantAnnouncements article").filter(has_text="Quant fixture announcement")
+            expect(msg).to_be_visible()
+            assert any(x["id"]==published.value.json()["id"] for x in alice.request.get(origin+"/api/announcements").json()["items"])
+            assert alice.request.post(origin+"/api/admin/announcements/withdraw",headers={"Origin":origin,"X-GB-Principal":alice_uid},data={"announcement_id":published.value.json()["id"]}).status==403
+            op.once("dialog",lambda d:d.accept())
+            with op.expect_response(lambda r:r.url==origin+"/api/admin/announcements/withdraw") as withdrawn:
+                msg.get_by_role("button",name="Withdraw announcement").click()
+            assert withdrawn.value.ok and withdrawn.value.json()["withdrawn"] is True
+            expect(msg).to_have_count(0)
         _open_quant_page(p,"Portfolio")
         expect(p.locator("#portfolioStatus")).to_contain_text("manual holdings")
         ticker="AAQPORTVIEW"
@@ -436,6 +528,36 @@ def _quant_scanner(browser, origin, alice, bob):
         assert native_chat.value.json()["execution_eligible"] is False
         expect(p.locator("#gbResult")).to_contain_text("NSE:FIXTUREB")
         expect(p.locator("#gbResult")).to_contain_text("stored_yahoo_daily")
+        expect(p.locator("#gbResearchCommands")).to_be_visible()
+        for task,route,heading,field in (
+            ("backtest","command","Fixed-rule historical replay","validation"),
+            ("walkforward","command","Chronological walk-forward","walkforward"),
+            ("levels","query","Confirmed historical swing levels","levels_analysis"),
+            ("gaps","query","Historical opening gap fills","gap_analysis"),
+        ):
+            p.locator("#gbCommand").fill(task+" NSE:FIXTUREB")
+            with p.expect_response(lambda r:r.url==origin+"/api/workspace/gb-ai/"+route) as answer:
+                p.locator("#gbSubmit").click()
+            assert answer.value.ok,answer.value.text()
+            assert answer.value.request.header_value("x-gb-principal")==alice_uid
+            assert answer.value.request.post_data_json=={"command":task+" NSE:FIXTUREB","context":None}
+            payload=answer.value.json()
+            assert payload["task"]==task and payload["live"] is False and payload["execution_eligible"] is False
+            assert field in payload and payload["instrument"]=={"exchange":"NSE","symbol":"FIXTUREB"}
+            expect(p.locator("#gbResult")).to_contain_text(heading)
+            if task in ("backtest","walkforward"):
+                expect(p.locator("#gbResult")).to_contain_text("Not the saved Builder strategy")
+                if payload[field]["status"]=="insufficient_history":
+                    expect(p.locator("#gbResult")).to_contain_text("No performance estimated")
+        assert bob.request.post(origin+"/api/workspace/gb-ai/query",headers={"X-GB-Principal":alice_uid},
+                    data={"command":"levels NSE:FIXTUREB","context":None}).status==409
+        before=len([u for u in requests if "/api/workspace/gb-ai/" in u])
+        p.locator("#gbCommand").fill("place order NSE:FIXTUREB")
+        p.locator("#gbSubmit").click()
+        expect(p.locator("#gbResult")).to_be_empty()
+        expect(p.locator("#gbPanel")).to_contain_text("No order or settings change")
+        assert len([u for u in requests if "/api/workspace/gb-ai/" in u])==before
+        print("QUANT GB AI COMMAND PARITY PASS: fixed-rule replay, walk-forward, levels, gaps from actual canonical stored evidence; unsupported order no request; foreign principal denied",flush=True)
         p.locator("#gbChatMove").press("ArrowLeft")
         assert p.locator("#gbPanel").evaluate("(d)=>d.style.left.endsWith('px')")
         p.locator("#gbClose").click()
@@ -472,7 +594,10 @@ def _quant_scanner(browser, origin, alice, bob):
         assert lookup.value.ok,lookup.value.text()
         assert lookup.value.request.header_value("x-gb-principal")==alice_uid
         p.get_by_role("button",name="Add FIXTUREB",exact=True).click()
-        p.locator("#dockTools").get_by_role("button",name="Portfolio Allocation",exact=True).click()
+        p.locator("#dockCommandOpen").click()
+        p.locator("#dockCommandSearch").fill("Portfolio Allocation")
+        p.locator("#dockCommandResults").get_by_role("button",name="Add Portfolio Allocation",exact=True).click()
+        expect(p.locator("#dockCommandPalette")).to_be_hidden()
         expect(p.locator("#dockCanvas")).to_contain_text("100.0000")
         assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
         from option_archive_browser import exercise_option_archive_browser
@@ -581,6 +706,33 @@ def _quant_scanner(browser, origin, alice, bob):
                 data={"event_id":item["event_id"],"read":True}).status==409
         else:
             expect(p.locator("#quantNoticeStatus")).to_have_text("No recorded notifications")
+        p.locator("#quantNoticePrefs summary").click()
+        expect(p.locator("#quantNoticePrefStatus")).to_contain_text("Saved preferences")
+        expect(p.locator("#quantAnnounceForm")).to_be_hidden()
+        expect(p.locator("#quantNoticeCategories")).to_contain_text("Critical notices are always delivered")
+        pref=p.get_by_label("Noncritical market notices",exact=True)
+        initial=pref.is_checked()
+        with p.expect_response(lambda r:r.url==inbox_path+"preferences/save") as saved_pref:
+            pref.set_checked(not initial)
+        assert saved_pref.value.ok and saved_pref.value.request.header_value("x-gb-principal")==alice_uid
+        expect(p.locator("#quantNoticePrefStatus")).to_contain_text("Saved preferences")
+        expect(pref).to_be_checked(checked=not initial)
+        assert bob.request.post(inbox_path+"preferences/save",headers={"Origin":origin,"X-GB-Principal":alice_uid},
+            data={"category":"market","enabled":initial}).status==409
+        p.locator("#quantQuietStart").fill("22:00");p.locator("#quantQuietEnd").fill("06:00")
+        with p.expect_response(lambda r:r.url==inbox_path+"quiet-hours/save") as quiet:
+            p.locator("#quantQuietSave").click()
+        assert quiet.value.ok and quiet.value.json()["quiet_hours"]=={"start_minute":1320,"end_minute":360,"tz":"Asia/Kolkata"}
+        expect(p.locator("#quantNoticePrefStatus")).to_contain_text("Saved preferences")
+        _open_quant_page(p,"Settings");_open_quant_page(p,"Alerts");p.locator("#quantNoticePrefs summary").click()
+        expect(p.locator("#quantQuietStart")).to_have_value("22:00")
+        expect(p.locator("#quantQuietEnd")).to_have_value("06:00")
+        expect(pref).to_be_checked(checked=not initial)
+        p.locator("#quantQuietClear").click()
+        expect(p.locator("#quantQuietStart")).to_have_value("")
+        p.get_by_label("Noncritical market notices",exact=True).set_checked(initial)
+        expect(p.locator("#quantNoticePrefStatus")).to_contain_text("Saved preferences")
+        print("QUANT NOTIFICATION PREFERENCES PASS: canonical saved category and IST quiet hours reopen; critical unchanged; owner announcement authorized and withdrawn, other account denied",flush=True)
         expect(p.locator("#quantPaperControls")).to_be_hidden()
         assert not [r for r in requests if r.endswith(("/trading/live-start","/trading/start","/trading/reconcile","/trading/paper/stop"))]
         _open_quant_page(p,"Builder")
@@ -2055,7 +2207,15 @@ def exercise_browser(pools,directory,root):
             page.get_by_label("Catalog symbol prefix",exact=True).fill("FIXTUREB")
             page.get_by_role("button",name="Find instruments",exact=True).click()
             page.get_by_role("button",name="Add FIXTUREB",exact=True).click()
-            page.locator("#dockTools").get_by_role("button",name="Portfolio Allocation",exact=True).click()
+            page.keyboard.press("Alt+k")
+            expect(page.locator("#dockCommandPalette")).to_be_visible()
+            page.locator("#dockCommandSearch").fill("Portfolio Allocation")
+            page.locator("#dockCommandSearch").press("ArrowDown")
+            expect(page.locator("#dockCommandResults").get_by_role("button",name="Add Portfolio Allocation",exact=True)).to_be_focused()
+            page.keyboard.press("Enter")
+            expect(page.locator("#dockCommandPalette")).to_be_hidden()
+            expect(page.locator("#dockCanvas .dock-panel")).to_have_count(1)
+            print("WORKSPACE COMMAND PALETTE PASS: actual 390px Quant and Desk with touch/click and keyboard focus",flush=True)
             page.get_by_label("Add tool at slot",exact=True).select_option("0")
             page.locator("#dockTools").get_by_role("button",name="Portfolio Performance",exact=True).click()
             expect(page.locator("#dockCanvas .dock-panel").first).to_contain_text("Portfolio Performance")
@@ -2192,6 +2352,57 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#gbCopilotResult")).to_be_empty()
             new_note.get_by_role("button",name="Close",exact=True).click()
             expect(canvas).to_have_count(initial_panel_count)
+            def copilot_review():
+                page.locator("#gbLauncher").click()
+                page.locator("#gbCopilot summary").click()
+                page.locator("#gbCopilotList").click()
+                page.locator("#gbCopilotTool").select_option(label="Market Microscope · 1")
+                page.locator("#gbCopilotMember").select_option("NSE:FIXTUREB")
+                page.locator("#gbCopilotRead").click()
+                expect(page.locator("#gbCopilotResult")).to_contain_text("Evidence SHA-256")
+                expect(canvas).to_have_count(initial_panel_count)
+            copilot_review()
+            page.get_by_role("button",name="Apply pinned chart",exact=True).click()
+            expect(canvas).to_have_count(initial_panel_count+1)
+            page.locator("#gbClose").click()
+            expect(canvas.last.locator(".dock-context")).to_contain_text("Pinned selection · NSE:FIXTUREB")
+            canvas.last.get_by_role("button",name="Close",exact=True).click()
+            copilot_review()
+            page.get_by_role("button",name="Apply formula tool",exact=True).click()
+            expect(canvas).to_have_count(initial_panel_count+1)
+            page.locator("#gbClose").click()
+            formula_sheet=canvas.last
+            expect(formula_sheet.get_by_label("Cell C3",exact=True)).to_have_value("=(B3/B2-1)*100")
+            assert len(formula_sheet.get_by_label("Cell D1",exact=True).input_value())==64
+            from decimal import Decimal as CopilotDecimal
+            before=CopilotDecimal(formula_sheet.get_by_label("Cell B2",exact=True).input_value())
+            after=CopilotDecimal(formula_sheet.get_by_label("Cell B3",exact=True).input_value())
+            formula_sheet.get_by_role("button",name="Calculate sheet",exact=True).click()
+            output=formula_sheet.get_by_label("Cell C3",exact=True).locator("..").locator("output")
+            expect(output).not_to_be_empty()
+            assert abs(CopilotDecimal(output.inner_text())-(after/before-1)*100)<CopilotDecimal('0.0001')
+            # Regression: previous non-note proposals could not save because note fields violated layout schema.
+            page.locator("#dockSave").click()
+            expect(page.locator("#dockStatus")).to_contain_text("Saved revision")
+            page.once("dialog",lambda dialog:dialog.accept())
+            page.locator("#dockLoad").click()
+            expect(page.locator("#dockStatus")).to_contain_text("Restored revision")
+            expect(canvas.last.get_by_label("Cell C3",exact=True)).to_have_value("=(B3/B2-1)*100")
+            canvas.last.get_by_role("button",name="Close",exact=True).click()
+            copilot_review()
+            apply_scenario=page.get_by_role("button",name="Apply What-if tool",exact=True)
+            expect(apply_scenario).to_be_disabled()
+            page.get_by_label("Copilot hypothetical price shock (%)",exact=True).fill("-12")
+            expect(apply_scenario).to_be_enabled()
+            apply_scenario.click()
+            expect(canvas).to_have_count(initial_panel_count+1)
+            page.locator("#gbClose").click()
+            expect(canvas.last).to_contain_text("Reviewed hypothetical shock")
+            canvas.last.get_by_role("button",name="Compare saved branches",exact=True).click()
+            expect(canvas.last).to_contain_text("Hypothetical results only")
+            expect(canvas.last).to_contain_text("-12")
+            canvas.last.get_by_role("button",name="Close",exact=True).click()
+            print("GB AI COPILOT PROPOSALS PASS: no unreviewed changes; exact-source formula saved/reopened, pinned chart, explicit user shock hypothetical only")
             page.locator("#dockTools").get_by_role("button",name="What-if Comparison",exact=True).click()
             page.get_by_label("Spot shock (%)",exact=True).fill("-10")
             page.get_by_role("button",name="Compare what-if scenario",exact=True).click()
@@ -2290,11 +2501,18 @@ def exercise_browser(pools,directory,root):
             expect(page.get_by_role("button",name="Download browser-note.txt",exact=True)).to_have_count(0)
             print("NOTEBOOK STRUCTURED ATTACHMENT PASS: literal blocks/table reopen and owner-scoped exact bytes upload, download, refresh, delete via actual UI")
             page.locator("#dockProjectName").fill("Browser research project")
+            page.get_by_label("Project tags",exact=True).fill("Research, Risk")
+            page.get_by_label("Favorite project",exact=True).check()
+            page.get_by_label("Checkpoint name (next manual save)",exact=True).fill("First research checkpoint")
             page.locator("#dockSaveAs").click()
             expect(page.locator("#dockProjectStatus")).to_contain_text("Saved project Browser research project")
             page.locator("#dockListProjects").click()
             expect(page.locator("#dockProjectStatus")).to_contain_text("saved projects")
-            page.locator("#dockProjects").select_option(label="Browser research project · revision 1")
+            page.get_by_label("Search saved projects",exact=True).fill("nonmatching")
+            expect(page.locator("#dockProjects option")).to_have_count(0)
+            page.get_by_label("Search saved projects",exact=True).fill("Risk")
+            page.get_by_label("Favorites only",exact=True).check()
+            page.locator("#dockProjects").select_option(label="★ Browser research project · revision 1 · Research, Risk")
             page.once("dialog",lambda dialog:dialog.accept())
             page.locator("#dockOpenProject").click()
             expect(page.locator("#dockProjectStatus")).to_contain_text("Opened project Browser research project")
@@ -2303,12 +2521,41 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#dockProjectStatus")).to_contain_text("revision 2")
             page.locator("#dockLoadRevisions").click()
             expect(page.locator("#dockRevisionStatus")).to_contain_text("2 saved revisions")
+            expect(page.locator("#dockRevisions option[value='1']")).to_contain_text("First research checkpoint")
             page.locator("#dockRevisions").select_option("1")
             page.once("dialog",lambda dialog:dialog.accept())
             page.locator("#dockRestoreRevision").click()
             expect(page.locator("#dockRevisionStatus")).to_contain_text("Restored locally")
             expect(page.locator("#dockProjectName")).to_have_value("Browser research project")
             expect(page.get_by_label("Research note",exact=True)).to_have_value("browser private research")
+            expect(page.get_by_label("Project tags",exact=True)).to_have_value("Research, Risk")
+            expect(page.get_by_label("Favorite project",exact=True)).to_be_checked()
+            autosave=page.get_by_label("Autosave this named project",exact=True)
+            expect(autosave).not_to_be_checked()
+            autosave.check()
+            page.get_by_label("Research note",exact=True).fill("autosave witness")
+            expect(page.locator("#dockAutoStatus")).to_contain_text("Autosaved revision 3",timeout=22000)
+            written=page.evaluate("async()=>await api('/api/workspace/labs/projects/read',{project_id:dockProject.project_id})")
+            assert written["revision"]==3 and any(p["note"]=="autosave witness" for l in written["layout"]["labs"] for p in l["panels"])
+            # A concurrent owner edit advances the version; old local revision cannot overwrite it.
+            newer=page.evaluate("async()=>{const r=await api('/api/workspace/labs/projects/read',{project_id:dockProject.project_id});return api('/api/workspace/labs/projects/save',{project_id:r.project_id,name:r.name,revision:r.revision,layout:r.layout});}")
+            assert newer["revision"]==4
+            page.get_by_label("Research note",exact=True).fill("local conflict witness")
+            expect(page.locator("#dockAutoStatus")).to_contain_text("Autosave stopped",timeout=22000)
+            expect(autosave).not_to_be_checked()
+            expect(page.get_by_label("Research note",exact=True)).to_have_value("local conflict witness")
+            assert page.evaluate("async()=> (await api('/api/workspace/labs/projects/read',{project_id:dockProject.project_id})).revision")==4
+            # Save a distinct project explicitly; autosave must never become silently rearmed.
+            page.locator("#dockProjectName").fill("Independent project")
+            page.get_by_label("Favorite project",exact=True).uncheck()
+            page.get_by_label("Project tags",exact=True).fill("Independent")
+            page.locator("#dockSaveAs").click()
+            expect(page.locator("#dockProjectStatus")).to_contain_text("Saved project Independent project · revision 1")
+            expect(autosave).not_to_be_checked()
+            page.get_by_label("Favorites only",exact=True).uncheck()
+            page.get_by_label("Search saved projects",exact=True).fill("")
+            expect(page.locator("#dockProjects option").filter(has_text="Independent project")).to_have_count(1)
+            print("PROJECT MANAGEMENT PASS: owner revisioned metadata/checkpoint/search, explicit opt-in autosave, conflict leaves local edits, independent project scope")
             # Public metadata is an explicitly injected fixture; model endpoint is real.
             catalog_fixture={"underlying":"NIFTY","exchange":"NSE","expiry":"2026-12-31","expiries":["2026-12-31"],
                 "contracts":[{"expiry":"2026-12-31","strike":"26000","option_type":"CE","lot_size":65,"exchange_token":"2","tick_size":"0.05","groww_symbol":"TEST-CE"}],
@@ -2917,8 +3164,17 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#tradingTemplate option")).to_have_count(2)
             expect(page.locator("#tradingStartStatus")).to_contain_text("warm-up source not configured")
             expect(page.locator("#tradingStart")).to_be_disabled()
-            # Real stored run from the earlier PostgreSQL worker integration.
-            expect(page.locator("#tradingRuns").get_by_role("button",name="Show Trades on Chart")).to_have_count(9)
+            # Match every persisted owner Paper run from the authenticated API,
+            # including the extra independently recovered Guardian fixture.
+            # Never hide, duplicate, or blindly count an obsolete fixture set.
+            paper_rows=page.evaluate("""async()=>{const r=await fetch('/api/workspace/trading/runs',{credentials:'same-origin',cache:'no-store'});
+                if(!r.ok)throw Error('Unable to read owner Paper runs');return (await r.json()).items.filter(x=>x.execution_mode==='paper');}""")
+            guarded=[r for r in paper_rows if r["name"]=="GUARDIAN-CHECKPOINT-FIXTURE"]
+            assert len(guarded)==1 and guarded[0]["status"]=="stopped"
+            expect(page.locator("#tradingRuns").get_by_role("button",name="Show Trades on Chart")).to_have_count(len(paper_rows))
+            visible_ids=page.locator("#tradingRuns article[data-run-id]").evaluate_all("rows=>rows.map(x=>x.dataset.runId)")
+            assert sorted(visible_ids)==sorted(r["run_id"] for r in paper_rows)
+            expect(page.locator('#tradingRuns article[data-run-id="'+guarded[0]["run_id"]+'"]')).to_contain_text("stopped")
             expect(page.locator("#tradingStatus")).to_contain_text("0 / 4 active Paper checkpoints")
             for index in range(4):
                 expect(page.locator("#tradingRuns article").filter(has_text="CONCURRENT-"+str(index))).to_contain_text("stopped")

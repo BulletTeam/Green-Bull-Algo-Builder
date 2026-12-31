@@ -1,7 +1,7 @@
-"""Read-only saved-strategy spot-condition research on archived index minutes.
+"""Read-only saved-strategy entry-condition research on archived minute data.
 
-Never substitutes a daily scan for intraday rules, changes a strategy, resolves
-an option contract, or treats a spot condition as an executable setup.
+Never substitutes a daily scan for intraday rules, changes a strategy, infers
+a dynamic contract, or treats a condition as an executable setup.
 """
 from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
@@ -12,6 +12,7 @@ from gb_backend.ai.research_evidence import canonical
 from gb_backend.ai.scan_receipts import seal_page
 from .setup_sources import source_plan, session_sources
 from .setup_evidence import slot_supported, slot_definition, known_slots, sample_conditions
+from .setup_contracts import exact_contracts, leg_evidence, selected_key, selected_keys, attach_sample_closes
 
 EPOCH = date(1970, 1, 1)
 MAX_DAYS = 7
@@ -41,11 +42,16 @@ def normalized(engine, settings):
     return result
 
 
-def case_capability(case, general, available):
+def case_capability(case, general, available, *, contract_data=False):
     if not case["on"]:
         return "disabled"
     if general["chart"] != "spot":
-        return "premium_chart_requires_contract_history"
+        if not contract_data:
+            return "premium_chart_requires_contract_history"
+        if len(case["legs"]) != 1 or selected_key(case["legs"][0]) is None:
+            return "premium_chart_requires_single_fixed_selected_contract"
+        if case["trigger"] == "time":
+            return "premium_time_only_not_supported"
     if case["trigger"] == "time":
         return None
     active = [slot for slot in case["entry"] if slot["on"]]
@@ -96,12 +102,14 @@ def complete_data(engine, rows, day):
     return data
 
 
-def signal_evidence(engine, case, general, sources, bars, day):
+def signal_evidence(engine, case, general, sources, bars, day, *, premium=False):
     np = engine.np
     conditions = None if case["trigger"] == "time" else engine.eval_cond(sources, case["entry"], bars.n)
-    signals = engine.case_entry_signals(general, case, bars, conditions, delay=general["delay"])
-    start, end = engine.case_entry_bounds(general, case)
+    signals = engine.case_entry_signals(general, case, bars, conditions, delay=general["delay"],premium=premium)
+    effective = dict(case,trigger="cond") if premium and not (case.get("entry_start") or case.get("entry_end")) else case
+    start, end = engine.case_entry_bounds(general, effective)
     window = (bars.e % 1440 >= start) & (bars.e % 1440 <= end)
+    window &= bars.e % 1440 + general["delay"] < engine.hm(general["sqoff"])
     if case.get("entry_end"):
         window &= bars.e % 1440 + general["delay"] <= end
     if conditions is None:
@@ -116,16 +124,16 @@ def signal_evidence(engine, case, general, sources, bars, day):
         return day.isoformat() + "T%02d:%02d:00+05:30" % ((int(m)%1440)//60, int(m)%60)
     samples = [dict(closed_at=label(bars.e[i]), open=str(float(bars.o[i])), high=str(float(bars.h[i])),
                     low=str(float(bars.l[i])), close=str(float(bars.c[i])),
-                    condition_state="time_trigger" if conditions is None else "spot_condition_true",
+                    condition_state="time_trigger" if conditions is None else "premium_condition_true" if premium else "spot_condition_true",
                     conditions=sample_conditions(engine,sources,values,i,bars.n))
                for i in indices[:MAX_SAMPLES]]
-    return dict(state="spot_condition_matches" if len(indices) else "unknown" if np.any(window & ~known) else "no_observed_spot_match",
+    return dict(state=("premium_condition_matches" if premium else "spot_condition_matches") if len(indices) else "unknown" if np.any(window & ~known) else ("no_observed_premium_match" if premium else "no_observed_spot_match"),
                 matches=int(len(indices)), unknown_bars=int(np.count_nonzero(window & ~known)),
                 window_bars=int(np.count_nonzero(window)), samples=samples,
                 samples_truncated=len(indices)>MAX_SAMPLES)
 
 
-def scan(saved, rows, start, end, *, engine=None):
+def scan(saved, rows, start, end, *, engine=None, contract_data=None):
     engine = engine or engine_module()
     settings = normalized(engine, saved["settings"])
     if not 0<=(end-start).days<MAX_DAYS:raise ValueError("invalid setup scan window")
@@ -151,10 +159,13 @@ def scan(saved, rows, start, end, *, engine=None):
         if value and (not isinstance(value,str) or date.fromisoformat(value).isoformat()!=value):
             raise ValueError("invalid saved date scope")
     params,available=source_plan(engine,settings)
+    if contract_data is not None and rows != contract_data["spot"]:
+        raise ValueError("setup spot data differs from retained contract snapshot")
+    contracts = exact_contracts(saved["instrument"], contract_data,start,end,selected_keys(settings))
     cases = []
     definitions = []
     for i, case in enumerate(settings["cases"]):
-        reason = case_capability(case, general, available)
+        reason = case_capability(case, general, available, contract_data=contract_data is not None)
         cases.append((i, case, reason))
         definitions.append(dict(case_index=i,name=str(case["name"])[:100],trigger=case["trigger"],
             enabled=bool(case["on"]),entry_conditions=[slot_definition(slot) for slot in case["entry"]],
@@ -171,21 +182,43 @@ def scan(saved, rows, start, end, *, engine=None):
             base = dict(case_index=i, full_setup_state="unknown_contract_and_execution_evidence")
             outside = ((general["from"] and day.isoformat() < general["from"]) or
                        (general["to"] and day.isoformat() > general["to"]) or day.weekday() not in general["dows"])
-            if reason or outside or bars is None:
-                state = reason or ("outside_saved_date_or_weekday_scope" if outside else "missing_or_incomplete_nominal_session")
+            cbars, csources = bars, sources
+            premium = general["chart"] == "prem"
+            if contract_data is not None and case["on"]:
+                evidence = [leg_evidence(engine,leg,contracts,day) for leg in case["legs"]]
+                base["contract_evidence"] = [e for e,_ in evidence]
+                if premium and reason is None and not outside:
+                    e, cdata = evidence[0]
+                    if cdata is None:
+                        reason_for_day = e["state"]
+                        cbars = None
+                    else:
+                        csources, cbars = session_sources(engine,cdata,tf,params,available)
+                        reason_for_day = None
+                else:
+                    reason_for_day = None
+            else:
+                reason_for_day = None
+            if reason or reason_for_day or outside or cbars is None:
+                state = reason or reason_for_day or ("outside_saved_date_or_weekday_scope" if outside else "missing_or_incomplete_nominal_session")
                 daily.append(dict(base,state=state,matches=0,unknown_bars=None,window_bars=None,samples=[],samples_truncated=False))
             else:
-                daily.append(dict(base,**signal_evidence(engine,case,general,sources,bars,day)))
+                observed_signals=signal_evidence(engine,case,general,csources,cbars,day,premium=premium)
+                if contract_data is not None and case["on"]:
+                    attach_sample_closes(evidence,observed_signals["samples"])
+                daily.append(dict(base,**observed_signals))
         days.append(dict(day=day.isoformat(),minute_count=len(observed),nominal_grid_complete=bars is not None,
                          observation_sha256=canonical(observed)[1],cases=daily))
     return seal_page(dict(strategy_id=saved["strategy_id"],snapshot_hash=saved["snapshot_hash"],
                 instrument=saved["instrument"],timeframe_minutes=tf,start=start.isoformat(),end=end.isoformat(),
-                source="legacy_gb_spot",scope="spot_entry_condition_only",cases=definitions,days=days,
-                supported_sources=sorted(available),method="builder_session_local_v2",
+                source="legacy_gb_spot",scope="spot_entry_condition_only" if contract_data is None else "saved_entry_condition_research",cases=definitions,days=days,
+                **({} if contract_data is None else {"option_archive":"upstox_option","contract_dataset_sha256":canonical(contract_data)[1]}),
+                supported_sources=sorted(available),method="builder_session_local_v2" if contract_data is None else "builder_session_local_exact_option_v1",
                 contract_mapping_verified=False,calendar_verified=False,provider_verified=False,
                 acquisition_cutoff_verified=False,live=False,execution_eligible=False,
                 limitations=["Stored nominal minutes; no historical acquisition cutoff or exchange-session certification.",
                     "Raw OHLC, session-local candle/structure, ORB, finite-window MA/Bollinger/Donchian and observed volume sources only; preceding-session dependencies and recursive indicators remain unknown.",
                     "Missing or non-representable volume counts remain unknown for dependent bars/windows; incomplete cumulative volume invalidates subsequent session VWAP.",
                     "Expiry, DTE, IV percentile, gap eligibility, leg selection, liquidity, position state and risk gates are not resolved.",
-                    "Spot condition occurrences are not complete strategy setups, backtest trades, orders or fill evidence."]))
+                    "Condition occurrences are not complete strategy setups, backtest trades, orders or fill evidence."] +
+                    ([] if contract_data is None else ["Exact retained selected-expiry/fixed-strike option evidence only. Premium conditions require one complete single-contract minute session; no dynamic mapping or complete setup authority."])))

@@ -27,7 +27,7 @@ class LiveReadinessContractTests(TestCase):
                                 execution_account_id=self.execution, revision=7)
         self.providers = {self.data:'groww', self.backup:'groww', self.execution:'kotak'}
         self.execution_reread = 'kotak'
-        settings = {'general':{},'ind':{},'cases':[]}
+        settings = {'general':{},'ind':{},'cases':[{'on':True,'entry':[],'exit':[]}]}
         _,_,digest = _validate('fixture', 'BN', settings)
         self.saved_strategy = dict(strategy_id=self.strategy,name='fixture',instrument='BN',settings=settings,revision_hash=digest)
         self.body = dict(source_id=str(self.strategy),strategy_id=str(self.strategy),snapshot_hash=digest,
@@ -98,6 +98,29 @@ class LiveReadinessContractTests(TestCase):
         self.host._chart_account.assert_called_once_with(self.connection,self.owner,self.data)
         self.host.groww_sessions.read.assert_called_once_with(self.owner,self.data,b'fixture',b'fixture')
         self.assertEqual(self.runtime.call_args_list[1].kwargs,{'provider':'kotak'})
+
+    def test_unsupported_saved_model_shape_is_not_configuration_ready(self):
+        # Readiness used to verify only route/certification/risk and claim
+        # "configuration_ready" for a case layout the supervisor then denies.
+        for cases,mode,blocker in (
+            ([{"on":True},{"on":False},{"on":True}],"fixed","one_case_required"),
+            ([{"on":False}],"fixed","one_case_required"),
+            ([{"on":True}],"compound","fixed_size_required"),
+            ([{"on":True}],"risk","fixed_size_required"),
+        ):
+            with self.subTest(mode=mode,blocker=blocker,cases=cases):
+                settings={"general":{"size_mode":mode},"ind":{},"cases":cases}
+                _,_,digest=_validate("fixture","BN",settings)
+                self.saved_strategy=dict(self.saved_strategy,settings=settings,revision_hash=digest)
+                body=dict(self.body,snapshot_hash=digest)
+                self.check(body,blocker)
+                self.session.require_saved_session.assert_not_called()
+                self.adapter.assert_not_called()
+                self.assertEqual(self.host._make_bound_paper_feed.return_value.mock_calls,[])
+                # Active startup also takes the exact same configuration gate.
+                with self.assertRaisesRegex(Denied,blocker):
+                    self.host.start_live_template("fixture-token",dict(body,confirm_live=True))
+                self.launch.assert_not_called()
 
     def test_missing_each_limit_missing_policy_and_latched_stop(self):
         original=self.policy.copy()

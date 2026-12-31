@@ -102,6 +102,16 @@ def exercise_derivatives(pools,root):
     for r in (current,previous):verify_receipt(r)
     d=reader.inspect(read,scope)
     verify_receipt(d)
+    retained=d["retained_revisions"]["days"]
+    assert len(retained)==2 and retained[0]["retained_rows"]==5 and retained[0]["distinct_timestamps"]==4
+    assert retained[0]["additional_revision_keys"]==1 and retained[0]["duplicate_exact_keys"]==0
+    assert retained[0]["unknown_acquisition_rows"]==0 and retained[0]["first_acquired_at"]==cutoff
+    assert retained[1]["state"]=="no_retained_observations" and retained[1]["latest_acquired_at"] is None
+    old=reader.inspect(read,dict(scope,as_of=cutoff))
+    assert old["retained_revisions"]["cutoff_applied"]
+    assert old["retained_revisions"]["days"][0]["retained_rows"]==len(previous["items"])==1
+    assert old["retained_revisions"]["days"][0]["additional_revision_keys"]==0
+    assert not d["retained_revisions"]["import_attempt_counts_included"]
     assert d["future_contract_evidence"]["state"]=="provider_master_observed"
     assert d["future_contract_evidence"]["items"][0]["evidence"]==contract_evidence
     assert not d["future_contract_evidence"]["exchange_verified"]
@@ -120,6 +130,10 @@ def exercise_derivatives(pools,root):
     assert reader.inspect(read,dict(scope,series_id=dr))["quality"]["days"][0]["oi_changes"]["net_change_units"] is None
     proxy=reader.inspect(read,dict(scope,series_id=fv))
     assert proxy["quality"]["days"][0]["prices"]["close"] is None and proxy["future_proxy"]
+    unknown=proxy["retained_revisions"]["days"][0]
+    assert unknown["state"]=="acquisition_unknown" and unknown["unknown_acquisition_rows"]==unknown["retained_rows"]>0
+    assert unknown["first_acquired_at"] is None and unknown["latest_acquired_at"] is None
+    print("DERIVATIVE RETAINED REVISION DATE AND CUTOFF PASS")
     opt=reader.bars(read,dict(scope,series_id=oc,after=None))
     assert len(opt["items"])==500 and opt["next"] is not None
     assert opt["items"][1]["volume"]=="9007199254740993"
@@ -202,6 +216,14 @@ def exercise_derivatives(pools,root):
         c.executemany("INSERT INTO obars VALUES(?,?,?,?,?,?,?,?)",[
             (3,automatic_day+m,10000,10100,9900,10000,500,1500) for m in range(555,930)])
         c.execute("INSERT INTO ostate VALUES(3,1,375,?)",("2026-10-16T10:00:00",))
+        # Other valid retained contracts deliberately form the cross-product
+        # of two later selected setup keys without satisfying either full tuple.
+        for key,expiry,strike,side in ((4,"2026-10-15",25900,"PE"),(5,"2026-10-22",26000,"CE")):
+            c.execute("INSERT INTO contracts VALUES(?,?,?,?,?,?,?,?,?)",
+                      (key,f"NSE_FO|9130{key}|{expiry}","N50",expiry,strike,side,1,65,"FIXTURE CROSS PRODUCT"))
+            c.executemany("INSERT INTO obars VALUES(?,?,?,?,?,?,?,?)",[
+                (key,automatic_day+m,8000,8100,7900,8000,500,1500) for m in range(555,930)])
+            c.execute("INSERT INTO ostate VALUES(?,?,375,?)",(key,1,"2026-10-23T10:00:00"))
     paired_ids=[]
     for plan in pages(paired,"upstox_option"):
         assert store.apply_plan(ingest,plan,plans.report(plan)["sha256"])["state"]=="imported"
@@ -235,6 +257,12 @@ def exercise_derivatives(pools,root):
             paired_response=c.post(history+"/read",json=paired_request)
             assert paired_response.status_code==200,paired_response.text
             pair_report=paired_response.json()["report"]
+            curves=pair_report["selected_curve_diagnostics"]
+            assert not curves["observed_forward_quote"] and not curves["multi_expiry_term_structure"]
+            forward=curves["parity_implied_forward"][0]
+            assert forward["call_contract"]["option_type"]=="CE" and forward["put_contract"]["option_type"]=="PE"
+            assert forward["exact_minute_pairs"]==3 and forward["positive_preexpiry_pairs"]==3
+            assert forward["latest"]["close_time"]==pair_report["straddles"][0]["points"][-1]["close_time"]
             pair=pair_report["straddles"][0];assert pair["matched"]==3 and pair["spot_matched"]==2
             first=pair["points"][0];assert first["observed_straddle"]=="180.00000000"
             assert first["observed_difference"]=="20.00000000" and first["spot_close"] is None
@@ -351,6 +379,61 @@ def exercise_automatic_saved_backtest(pools,root,archive):
             "strategy_id":item["strategy_id"],"visibility_revision":item["visibility_revision"]})
         assert archived.is_success,archived.text
         assert alice.post("/api/workspace/backtest/saved",json=params).status_code==404
+        premium=alice.post("/api/workspace/strategies/save",json={
+            "name":"Exact premium setup fixture","instrument":"N50",
+            "settings":{"general":{"chart":"prem","tf":1,"fresh":False,"win_from":"09:16","win_to":"09:18"},
+                        "ind":{},"cases":[{"trigger":"cond","action":"BUY","opt":"CE","exp":"selected",
+                        "expiry_date":"2026-10-15","entry":[{"l":"close","op":"above","r":"number","num":90}],
+                        "strike":{"mode":"fixed","fixed":26000},"exit":[]}]}})
+        assert premium.status_code==200,premium.text
+        premium_id=premium.json()
+        setup_body={k:premium_id[k] for k in ("strategy_id","snapshot_hash")}
+        setup_body.update(start=first,end=first)
+        path="/api/workspace/scans/strategy-setup"
+        setup=alice.post(path,json=setup_body)
+        assert setup.status_code==200,setup.text
+        receipt=setup.json()
+        from gb_backend.ai.scan_receipts import seal_page
+        assert receipt==seal_page(receipt) and not receipt["execution_eligible"]
+        assert receipt["scope"]=="saved_entry_condition_research" and receipt["option_archive"]=="upstox_option"
+        case,=receipt["days"][0]["cases"]
+        assert (case["state"],case["matches"])==("premium_condition_matches",3),case
+        assert case["samples"][0]["conditions"][0]["left"]=="100.0"
+        evidence,=case["contract_evidence"]
+        assert evidence["state"]=="complete_nominal_contract_session" and evidence["observed_minutes"]==375
+        assert case["full_setup_state"]=="unknown_contract_and_execution_evidence"
+        with TestClient(app,base_url=origin,headers={"Origin":origin}) as bob:
+            assert bob.post(path,json=setup_body).status_code==401
+            assert bob.post("/api/auth/login",json={"username":"bob","password":"ci-fixture-password-123"}).status_code==200
+            assert bob.post(path,json=setup_body).status_code==404
+        assert alice.post(path,json={**setup_body,"snapshot_hash":"0"*64}).status_code==404
+        # Exact selected keys: CE 26000 / Oct15 (present) and PE 25900 /
+        # Oct22 (absent). The two other actual PG series are cross-products
+        # and must not be returned, even when the broad contract cap is one.
+        mixed=alice.post("/api/workspace/strategies/save",json={
+            "name":"Exact multi-leg setup fixture","instrument":"N50",
+            "settings":{"general":{"tf":1,"fresh":False,"win_from":"09:16","win_to":"09:18"},
+                        "ind":{},"cases":[{"trigger":"cond","entry":[{"l":"close","op":"above","r":"number","num":90}],
+                          "exit":[],"legs":[
+                           {"action":"BUY","opt":"CE","exp":"selected","expiry_date":"2026-10-15",
+                            "strike":{"mode":"fixed","fixed":26000}},
+                           {"action":"SELL","opt":"PE","exp":"selected","expiry_date":"2026-10-22",
+                            "strike":{"mode":"fixed","fixed":25900}}]}]}})
+        assert mixed.status_code==200,mixed.text
+        mixed_body={k:mixed.json()[k] for k in ("strategy_id","snapshot_hash")}
+        mixed_body.update(start=first,end=first)
+        from unittest.mock import patch
+        with patch("gb_backend.database.builder_history.MAX_CONTRACTS",1):
+            response=alice.post(path,json=mixed_body)
+        assert response.status_code==200,response.text
+        case,=response.json()["days"][0]["cases"]
+        assert case["state"]=="spot_condition_matches" and case["matches"]==3
+        assert [r["state"] for r in case["contract_evidence"]]==[
+            "complete_nominal_contract_session","exact_archived_contract_unavailable"],case
+        assert len(case["contract_evidence"][0]["sample_closes"])==3
+        assert case["contract_evidence"][0]["sample_closes"][0]["close"]=="100.00000000"
+        assert case["full_setup_state"]=="unknown_contract_and_execution_evidence"
+        print("EXACT PREMIUM SETUP PASS: actual PostgreSQL retained contract, private saved revision, shared evaluator and no execution authority",flush=True)
     print("AUTOMATIC SAVED BACKTEST PASS: actual HTTPS, PostgreSQL, shared evaluator; forged and stale limits rejected",flush=True)
 
 

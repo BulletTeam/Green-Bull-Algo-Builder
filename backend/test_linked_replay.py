@@ -21,7 +21,7 @@ def fixtures():
     def panel(i,tool):return dict(id=i,tool=tool,wide=False,note="",group_id=GROUP)
     layout=dict(active=LAB,labs=[dict(id=LAB,name="Linked historical Lab",kind="portfolio",
         members=members,strategy=None,groups=[dict(id=GROUP,name="Replay group",context=dict(members=members,strategy=None))],
-        panels=[panel(PANEL_A,"chart"),panel(PANEL_B,"table"),panel(PANEL_C,"trend_engine")])])
+        panels=[panel(PANEL_A,"chart"),panel(PANEL_B,"table"),panel(PANEL_C,"microscope")])])
     project=dict(project_id=PROJECT,name="Exact project",revision=3,layout=layout,saved_at=ACQUIRED,live=False,execution_eligible=False)
     project=dict(project,evidence_sha256=canonical(project)[1],current=False)
     def receipt(i,symbol,isin,dates):
@@ -68,7 +68,7 @@ class LinkedReplayTests(TestCase):
         render=source[source.index("function linkedReplayRender()"):source.index("function linkedReplayStep(")]
         r=self.prepare()
         fixture=r"""
-const assert=require('node:assert/strict'), nodes=new Map();
+const assert=require('node:assert/strict'), nodes=new Map(), LINKED_REPLAY_ENGINES=new Set();
 function node(){return {replaceChildren(){this.rows=[]},append(){},setAttribute(){}};}
 const $=id=>{if(!nodes.has(id))nodes.set(id,node());return nodes.get(id);};
 const labTable=(host,head,rows)=>{host.rows=rows;};
@@ -245,6 +245,10 @@ def exercise_linked_browser(api,project_id,report_ids,expected):
             page.locator("#linkedReplaySeek").evaluate("(e,n)=>{e.value=n;e.dispatchEvent(new Event('input'));}",len(expected["timeline"])-1)
             expect(page.locator("#linkedReplayDate")).to_contain_text(expected["timeline"][-1])
             assert page.evaluate("linkedReplayViews[0].chart.bars.length")==expected["prefix_counts"][-1][0]
+            for j,p in enumerate(expected["panels"]):
+                if "engine_frames" in p:
+                    expect(panels.nth(j)).to_contain_text(p["engine_frames"][-1]["source_prefix_sha256"])
+                    expect(panels.nth(j)).to_contain_text("Metric")
             page.locator("#linkedReplayPin").click()
             with page.expect_download() as event:page.locator("#linkedReplayExport").click()
             raw=Path(event.value.path()).read_bytes();export=json.loads(raw)

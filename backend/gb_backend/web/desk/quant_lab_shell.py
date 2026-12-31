@@ -368,6 +368,97 @@ const quantPaper=(()=>{
   host.append(table);
   if(r.markers_truncated===true)host.append(node('p','Display limited to a bounded number of markers.'));
  }
+ function validatedObservationCases(e,item,r){
+  // Grouped case evidence is available only for an explicitly stopped
+  // observation ledger, never as a Live configuration or a send permit.
+  if(e.multicase_observation_only!==true||item.status!=='interrupted'||
+     r.checkpoint_status!=='interrupted'||e.checkpoint_status!=='interrupted'||
+     e.stop_requested!==true||!uuid.test(item.strategy_id??'')||!hash.test(r.strategy_revision??'')||
+     !Array.isArray(e.confirmed_case_groups)||e.confirmed_case_groups.length>32||
+     !Array.isArray(e.legs)||e.legs.length>32)
+   throw Error('Unexpected multicase observation scope');
+  const states=['awaiting_reconciliation','open','flat'],byLeg=new Map();
+  const number=x=>Number.isSafeInteger(x)&&x>=0&&x<=999999999;
+  const validLeg=l=>l&&uuid.test(l.leg_id??'')&&number(l.entry_quantity)&&number(l.closed_quantity)&&
+   number(l.remaining_quantity)&&l.entry_quantity-l.closed_quantity===l.remaining_quantity&&states.includes(l.state)&&
+   (l.state==='open'?l.remaining_quantity>0:l.state==='flat'?l.remaining_quantity===0:true)&&
+   typeof l.contract_identity?.trading_symbol==='string'&&l.contract_identity.trading_symbol.length>0&&
+   l.contract_identity.trading_symbol.length<=100;
+  for(const l of e.legs){
+   if(!validLeg(l)||byLeg.has(l.leg_id))throw Error('Unexpected observed case leg');
+   byLeg.set(l.leg_id,l);
+  }
+  const allMarkers=new Map();
+  const markerId=m=>String(m.binding_id)+':'+String(m.fill_id);
+  const markerFields=['binding_id','fill_id','exchange_trade_id','timestamp','quantity','premium','side','kind','source','leg_id'];
+  for(const m of e.markers){
+   if(!byLeg.has(m.leg_id)||allMarkers.has(markerId(m)))throw Error('Unexpected observed case fill');
+   allMarkers.set(markerId(m),m);
+  }
+  const seenCases=new Set(),seenLegs=new Set(),seenObserved=new Set(),seenFills=new Set(),out=[];
+  let revision=null,lastCase=-1,awaiting=false;
+  for(const c of e.confirmed_case_groups){
+   if(!c||!Number.isSafeInteger(c.case_index)||c.case_index<0||c.case_index>=32||c.case_index<=lastCase||
+      seenCases.has(c.case_index)||c.strategy_id!==item.strategy_id||c.strategy_revision!==r.strategy_revision||
+      (revision!==null&&c.strategy_revision!==revision)||c.live_orders_enabled!==false||c.execution_eligible!==false||
+      (c.account_id!==undefined&&c.account_id!==e.account_id)||
+      !Array.isArray(c.initial_leg_ids)||!c.initial_leg_ids.length||c.initial_leg_ids.length>24||
+      !Array.isArray(c.missing_leg_ids)||!Array.isArray(c.legs)||!Array.isArray(c.markers)||
+      c.markers.length>4096||!['awaiting_observation',...states].includes(c.state))
+    throw Error('Unexpected multicase observation group');
+   revision=c.strategy_revision;lastCase=c.case_index;seenCases.add(c.case_index);
+   const expected=new Set(c.initial_leg_ids),missing=new Set(c.missing_leg_ids);
+   if(expected.size!==c.initial_leg_ids.length||missing.size!==c.missing_leg_ids.length||
+      [...expected].some(lid=>!uuid.test(lid)||seenLegs.has(lid))||
+      [...missing].some(lid=>!expected.has(lid)||byLeg.has(lid))||
+      (missing.size>0)!==(c.state==='awaiting_observation')||
+      c.legs.length!==expected.size-missing.size||
+      (c.legs.length>0&&c.account_id!==e.account_id))
+    throw Error('Unexpected multicase leg membership');
+   for(const lid of expected)seenLegs.add(lid);
+   if(seenLegs.size>32)throw Error('Unexpected multicase leg capacity');
+   const legs=[];
+   for(const l of c.legs){
+    const canonical=byLeg.get(l?.leg_id);
+    if(!canonical||!validLeg(l)||!expected.has(l.leg_id)||missing.has(l.leg_id)||seenObserved.has(l.leg_id)||
+       ['entry_quantity','closed_quantity','remaining_quantity','state'].some(k=>canonical[k]!==l[k])||
+       canonical.contract_identity.trading_symbol!==l.contract_identity.trading_symbol)
+     throw Error('Unexpected observed case leg');
+    seenObserved.add(l.leg_id);legs.push(canonical);
+   }
+   for(const m of c.markers){
+    if(!m)throw Error('Unexpected observed case fill');
+    const ident=markerId(m),canonical=allMarkers.get(ident);
+    if(!canonical||!expected.has(m.leg_id)||missing.has(m.leg_id)||seenFills.has(ident)||
+       markerFields.some(k=>canonical[k]!==m[k])||canonical.contract?.symbol!==m.contract?.symbol)
+     throw Error('Unexpected observed case fill');
+    seenFills.add(ident);
+   }
+   const groupState=missing.size?'awaiting_observation':legs.some(l=>l.state==='awaiting_reconciliation')?
+    'awaiting_reconciliation':legs.some(l=>l.remaining_quantity>0)?'open':'flat';
+   if(c.state!==groupState)throw Error('Unexpected observed case state');
+   awaiting||=missing.size>0;
+   out.push({index:c.case_index,state:c.state,missing:missing.size,legs});
+  }
+  const expectedState=awaiting||!out.length?'awaiting_observation':
+   out.some(c=>c.state==='awaiting_reconciliation')?'awaiting_reconciliation':
+   out.some(c=>c.state==='open')?'open':'flat';
+  if(seenObserved.size!==byLeg.size||seenFills.size!==allMarkers.size||e.state!==expectedState)
+   throw Error('Incomplete multicase observation evidence');
+  return out;
+ }
+ function presentObservationCases(groups){
+  const host=$('quantRunMarks');
+  host.append(node('h3','Observed strategy cases · no execution authority'));
+  if(!groups.length){host.append(node('p','No case model scope pinned yet.'));return;}
+  for(const c of groups){
+   const card=node('section','');card.append(node('strong','Case '+(c.index+1)+' · '+c.state.replaceAll('_',' ')));
+   for(const l of c.legs)
+    card.append(node('p',l.contract_identity.trading_symbol+' · Entry '+l.entry_quantity+' · Remaining '+l.remaining_quantity+' · '+l.state.replaceAll('_',' ')));
+   if(c.missing)card.append(node('p',c.missing+' planned leg'+(c.missing===1?'':'s')+' not observed. No fill inferred.'));
+   host.append(card);
+  }
+ }
  async function checkpoint(item){
   clearEvidence();const rev=selection, gen=generation,out=$('quantRunEvidenceStatus');
   $('quantRunEvidence').hidden=false;out.textContent='Reading the stored run checkpoint…';
@@ -377,6 +468,7 @@ const quantPaper=(()=>{
    if(r.run_id!==item.run_id||r.instrument!==item.instrument||r.execution_mode!==item.execution_mode||
       r.live_orders_enabled!==false||r.execution_eligible!==false||!Array.isArray(r.markers)||r.markers.length>400)
     throw Error('Unexpected stored run identity');
+   let observationCases=null;
    if(r.execution_mode==='paper'){
     if(r.markers_simulated!==true||!Array.isArray(r.bars))throw Error('Unexpected Paper chart evidence');
     out.textContent='Paper checkpoint '+r.version+' · '+r.checkpoint_status+' · Simulated, not broker fills';
@@ -388,6 +480,9 @@ const quantPaper=(()=>{
     }else $('quantRunChart').textContent='No saved completed spot candles.';
    }else{
     const e=r.execution_evidence,route=r.route_binding,provider=e?.execution_provider;
+    const multicase=e?.multicase_observation_only===true;
+    if(e&&!multicase&&(Object.hasOwn(e,'multicase_observation_only')||Object.hasOwn(e,'confirmed_case_groups')))
+     throw Error('Unexpected multicase observation scope');
     // The saved run's owner-bound execution provider is authoritative, not
     // today's routing preferences or the legacy top-level chart source label.
     if(r.markers_simulated!==false||!e||e.source!=='live_run_broker_evidence'||e.run_id!==r.run_id||
@@ -397,7 +492,7 @@ const quantPaper=(()=>{
        !['primary','backup'].includes(route.source_role)||!Number.isSafeInteger(route.revision)||route.revision<1||
        !uuid.test(r.data_account_id??'')||route[route.source_role==='primary'?'data_account_id':'backup_account_id']!==r.data_account_id||
        !Number.isSafeInteger(r.version)||!Number.isSafeInteger(item.version)||r.version<item.version||
-       !['awaiting_reconciliation','open','flat'].includes(e.state)||!Array.isArray(e.markers)||e.markers.length>4096||
+       !(multicase?['awaiting_observation','awaiting_reconciliation','open','flat']:['awaiting_reconciliation','open','flat']).includes(e.state)||!Array.isArray(e.markers)||e.markers.length>4096||
        r.markers.length!==Math.min(e.markers.length,400)||r.markers_truncated!==(e.markers.length>400))
      throw Error('Unexpected actual-fill evidence');
     const source=provider+'_order_trade_observation',seen=new Set(),fillIdentity=/^[A-Za-z0-9_-]{1,128}$/;
@@ -418,10 +513,15 @@ const quantPaper=(()=>{
     }).slice(-400);
     if(r.markers.some((m,i)=>!m||Object.keys(verified[i]).some(key=>m[key]!==verified[i][key])))
      throw Error('Unexpected actual-fill evidence');
-    out.textContent='Live checkpoint '+r.version+' · '+(provider==='kotak'?'Kotak':'Groww')+' · '+e.state+' · Existing evidence only; no broker was contacted';
+    if(multicase)observationCases=validatedObservationCases(e,item,r);
+    out.textContent='Live checkpoint '+r.version+' · '+(provider==='kotak'?'Kotak':'Groww')+' · '+e.state+
+     (multicase?' · Observation only (no send authority)':'')+' · Existing evidence only; no broker was contacted';
    }
    presentMarks(r);
-  }catch(e){if(rev===selection&&gen===generation)out.textContent='Stored run unavailable: '+e.message;}
+   if(observationCases!==null)presentObservationCases(observationCases);
+  }catch(e){if(rev===selection&&gen===generation){
+   $('quantRunMarks').replaceChildren();out.textContent='Stored run unavailable: '+e.message;
+  }}
  }
  async function refresh(preselected=null,noticeRun=null){
   if(!account)return;
@@ -537,6 +637,7 @@ const quantPaper=(()=>{
   live_execution_provider_unsupported:'Execution provider unsupported.',account_risk_limits_unconfigured:'Account risk limits unconfigured.',
   emergency_latched:'Emergency stop latched.',connect_saved_execution_account_first:'Connect the saved execution account.',
   live_provider_not_certified:'Execution provider not certified.',kotak_executor_not_certified:'Kotak executor not certified.',
+  one_case_required:'Live requires exactly one enabled strategy case.',fixed_size_required:'Live requires fixed sizing.',
   strategy_or_route_unavailable:'Strategy or route unavailable.',invalid_strategy_or_route:'Invalid strategy or route.'};
  const riskFields=[['max_quantity','Order quantity'],['max_gross','Order gross'],['max_account_gross','Account gross'],
   ['max_daily_loss','Daily loss'],['daily_cost_reserve','Daily reserve'],['max_spread_bps','Spread']];
@@ -1210,6 +1311,65 @@ function bounded(request,ms){
 
  const prefsActive=()=>session&&!$('t-settings').hidden&&!document.hidden;
  const adminActive=()=>prefsActive()&&session.role==='owner'&&$('quantAdmin').open&&!$('quantAdmin').hidden;
+ function brokerSlotGroups(r){
+  // The server registry is the authoritative six-slot product contract. An
+  // absent/invalid slot list is not a connected broker or a usable route.
+  const expected=['dhan','upstox','kotak','groww',null,null];
+  // Previously assigned legacy providers can still be owner-visible stored
+  // account records, but are not active six-slot integrations or verifiable.
+  const legacy=new Set(['angel','fyers','breeze','shoonya','zerodha','flattrade']);
+  if(!Array.isArray(r.slots)||r.slots.length!==expected.length||
+     r.slots.some((slot,i)=>!slot||slot.slot!==i+1||slot.provider!==expected[i]||
+       slot.reserved!==(expected[i]===null)||typeof slot.display_name!=='string'||
+       !slot.display_name.trim()||slot.display_name.length>64)||
+     !Array.isArray(r.items)||r.items.length>100||
+     r.items.some(x=>!accountId.test(x?.id??'')||x.live_orders_enabled!==false||
+       (!supported.has(x.provider)&&!legacy.has(x.provider))||typeof x.configured!=='boolean')||
+     new Set(r.items.map(x=>x.id)).size!==r.items.length)
+   throw Error('Unexpected broker report scope');
+  return {slots:r.slots.map(slot=>({slot,accounts:r.items.filter(x=>x.provider===slot.provider)})),
+          legacy:r.items.filter(x=>legacy.has(x.provider))};
+ }
+ function renderBrokerSlots(groups,out,n){
+  for(const {slot,accounts} of groups.slots){
+   const card=node('section','');card.setAttribute('data-broker-slot',slot.slot);
+   card.setAttribute('aria-label','Broker slot '+slot.slot+' '+slot.display_name);
+   card.append(node('h4','Slot '+slot.slot+' · '+slot.display_name));
+   if(slot.reserved){
+    card.append(node('p','Reserved for future broker integration. No account or verification available.'));
+    out.append(card);continue;
+   }
+   if(!accounts.length)card.append(node('p','No saved account for this slot.'));
+   for(const x of accounts){
+    profileAccounts.set(x.id,x);
+    for(const k of routeFields)routing.elements[k].append(new Option(masked(x),x.id));
+    const row=node('article',''),line=node('p',x.configured?'Configuration saved · not verified here':'Not configured');
+    line.setAttribute('role','status');
+    row.append(node('strong',masked(x)),line);
+    if(x.configured&&supported.has(x.provider)){
+     const button=node('button','Verify read-only connection');button.type='button';button.className='btn';
+     button.onclick=()=>verification(x,line,button,n);row.append(button);
+    }
+    card.append(row);
+   }
+   out.append(card);
+  }
+  if(groups.legacy.length){
+   const card=node('section','');card.setAttribute('data-broker-legacy','true');
+   card.append(node('h4','Other saved accounts · Unsupported providers'),
+    node('p','These are existing assigned account records, not active six-slot integrations. No verification available.'));
+   for(const x of groups.legacy){
+    // Preserve an existing saved route reference without presenting a
+    // legacy provider as supported by Paper or Live execution.
+    profileAccounts.set(x.id,x);
+    for(const k of routeFields)routing.elements[k].append(new Option(masked(x)+' · Unsupported',x.id));
+    const row=node('article','');row.append(node('strong',masked(x)),
+     node('p',x.configured?'Configuration saved · Unsupported provider':'Not configured · Unsupported provider'));
+    card.append(row);
+   }
+   out.append(card);
+  }
+ }
  async function brokers(){
   if(!profileActive()||enrollWait)return;
   enrollFields.disabled=true;
@@ -1234,28 +1394,15 @@ function bounded(request,ms){
   try{
    const r=await api('/api/workspace/brokers');
    if(!profileActive()||n!==profileRev)return;
-   if(!Array.isArray(r.items)||r.items.length>100||
-      r.items.some(x=>!accountId.test(x?.id??'')||x.live_orders_enabled!==false||typeof x.provider!=='string'||typeof x.configured!=='boolean')||
-      new Set(r.items.map(x=>x.id)).size!==r.items.length)
-    throw Error('Unexpected broker report scope');
+   const groups=brokerSlotGroups(r);
    if(r.self_enrollment_available===true){enrollHost.hidden=false;enrollFields.disabled=false;enrollMode();}
    else clearEnrollment();
    status.textContent=r.items.length+' saved account'+(r.items.length===1?'':'s')+' · Status only';
-   if(!r.items.length)out.append(node('p','No stored broker accounts for this profile.'));
-   for(const x of r.items){
-    profileAccounts.set(x.id,x);
-    for(const k of routeFields)routing.elements[k].append(new Option(masked(x),x.id));
-    const row=node('article',''),line=node('p',x.configured?'Configuration saved · not verified here':'Not configured');
-    line.setAttribute('role','status');
-    row.append(node('strong',masked(x)),line);
-    if(x.configured&&supported.has(x.provider)){
-     const button=node('button','Verify read-only connection');button.type='button';button.className='btn';
-     button.onclick=()=>verification(x,line,button,n);row.append(button);
-    }
-    out.append(row);
-   }
+   renderBrokerSlots(groups,out,n);
    await loadRoute(n);
-  }catch(_){if(profileActive()&&n===profileRev)status.textContent='Stored broker status unavailable.';}
+  }catch(_){if(profileActive()&&n===profileRev){
+    clearRoute();clearEnrollment();out.replaceChildren();status.textContent='Stored broker status unavailable.';
+  }}
   finally{if(profileActive()&&n===profileRev)btn.disabled=false;}
  }
  function applyPrefs(r){
@@ -1360,7 +1507,7 @@ function bounded(request,ms){
    const input=await api('/api/admin/quant-lab/preload',undefined,q.signal).catch(()=>null);
    if(q.active()&&input?.scope==='this_process_last_hour'&&input.preload_inputs_only===true&&input.live_orders_enabled===false){
     const prep=node('section','');prep.append(node('h4','Background input preparation'));
-    for(const [key,title] of [['instrument','Instrument Home and chart inputs'],['builder','Builder Library inputs']]){
+    for(const [key,title] of [['instrument','Instrument Home and chart inputs'],['builder','Builder Library inputs'],['portfolio','Manual Portfolio inputs']]){
      const group=input.groups?.[key];
      if(!group||![group.ready,group.not_ready].every(n=>Number.isInteger(n)&&n>=0&&n<=128))continue;
      if(group.ready&&Number.isFinite(group.average_ready_ms)&&group.average_ready_ms>=0)
@@ -1404,11 +1551,11 @@ const quantSession=(()=>{
  let epoch=0,principal=null,role=null,ready=false;
  const getOperations=new Set([
   'scans/library','strategies','holdings','watchlist','brokers','routing','safety','trading/runs','trading/templates','quant-lab/startup','quant-lab/market-intelligence',
-  'research/library','research/shares','research/chart/indicators','labs/layout','labs/projects','gb-ai/scorecard','gb-ai/journal',
+  'notifications/preferences','research/library','research/shares','research/chart/indicators','labs/layout','labs/projects','gb-ai/scorecard','gb-ai/journal',
  ]);
  const postOperations=new Set([
   'scans/run','scans/history','scans/save','scans/archive','scans/strategy-setup',
-  'notifications/list','notifications/mark','quant-lab/preload',
+  'notifications/list','notifications/mark','notifications/preferences/save','notifications/quiet-hours/save','quant-lab/preload',
   'instrument/research','research','research/read','research/save','research/compare','backtest/coverage',
   'research/shares/create','research/shares/read','research/shares/revoke',
   'research/chart/calendar-studies','labs/catalog','labs/data','labs/engines','labs/evidence',
@@ -1417,7 +1564,7 @@ const quantSession=(()=>{
   'labs/options/history/expiries','labs/options/history/contracts','labs/options/history/read','labs/options/history/snapshot',
   'labs/replay/prepare','labs/replay/reopen',
   'strategies/save','strategies/import','strategies/archive','strategies/visibility','strategies/export',
-  'strategies/review','routing','safety/limits','brokers/connect','brokers/enroll','holdings/save','holdings/delete','watchlist/add','watchlist/delete','trading/chart','trading/paper/preflight','trading/live-preflight','trading/start','trading/paper/stop','gb-ai/popup-settings','gb-ai/popup-settings-save','labs/portfolio/import','labs/scenario','labs/scenario/board','labs/dataset','labs/dataset/transform','labs/financial-history',
+  'strategies/review','routing','safety/limits','brokers/connect','brokers/enroll','holdings/save','holdings/delete','watchlist/add','watchlist/delete','trading/chart','trading/paper/preflight','trading/live-preflight','trading/start','trading/paper/stop','gb-ai/popup-settings','gb-ai/popup-settings-save','labs/portfolio/import','labs/scenario','labs/scenario/board','labs/dataset','labs/dataset/transform','labs/dataset/correlation','labs/financial-history',
   'labs/equation','labs/cost','labs/execution-quality','labs/sheet','labs/sheet/snapshot',
   'labs/sheet/import','labs/sheet/xlsx/import','labs/sheet/xlsx/export',
  ]);
@@ -1429,9 +1576,16 @@ const quantSession=(()=>{
     throw Error('Quant Lab supports explicit central archive history only.');
   const ownerAdmin=role==='owner'&&(method==='GET'
     ? ['/api/admin/guardian','/api/admin/users','/api/admin/data-center','/api/admin/data-center/archive-dates','/api/admin/data-center/private-upstox-dates','/api/admin/data-center/scheduler','/api/admin/quant-lab/preload','/api/workspace/brokers/upstox-intake-status'].includes(target)
-    : ['/api/admin/invites','/api/admin/data-center/scheduler'].includes(path));
-  if(!principal||!ready||(!ownerAdmin&&!(method==='GET'?getOperations:postOperations).has(operation)))
+    : ['/api/admin/invites','/api/admin/data-center/scheduler','/api/admin/announcements/create','/api/admin/announcements/withdraw'].includes(path));
+  const announcementRead=method==='GET'&&path==='/api/announcements';
+  if(!principal||!ready||(!ownerAdmin&&!announcementRead&&!(method==='GET'?getOperations:postOperations).has(operation)))
     throw Error('This data connection is unavailable in the browser test.');
+  if(method==='POST'){
+   if(operation?.startsWith('strategies/')&&['save','import','archive','visibility','adopt'].includes(operation.split('/').pop()))quantWarm.invalidate('builder');
+   if(operation?.startsWith('backtest/')&&operation!=='backtest/coverage')quantWarm.invalidate('builder');
+   if(operation?.startsWith('holdings/')||operation?.startsWith('watchlist/'))quantWarm.invalidate('portfolio');
+   if(operation?.startsWith('watchlist/'))quantWarm.invalidate('instrument');
+  }
   const owner=principal,requestEpoch=epoch;
   const response=await fetch(path,{method,credentials:'same-origin',mode:'same-origin',cache:'no-store',
    redirect:'error',signal,headers:{'X-GB-Principal':owner,...(method==='POST'?{'Content-Type':'application/json'}:{})},
@@ -1446,22 +1600,22 @@ const quantSession=(()=>{
   if(!response.ok||result?.error)throw Error(result?.error||'Stored workspace request unavailable');
   return result;
  }
- return {request,account:()=>principal,enable(uid,nextRole=null){if(uid!==principal||nextRole!==role)epoch++;principal=uid;role=nextRole;ready=!!uid;},suspend(){ready=false;epoch++;}};
+ return {request,account:()=>principal,isOwner:()=>ready&&role==='owner',enable(uid,nextRole=null){if(uid!==principal||nextRole!==role)epoch++;principal=uid;role=nextRole;ready=!!uid;},suspend(){ready=false;epoch++;}};
 })();
 const quantWarm=(()=>{
- const cached=new Map();
+ const cached=new Map(),versions=new Map();
  let timer=null,owner=null,generation=0;
- const name=(surface,selection)=>surface==='builder'?'builder':selection?.exchange+':'+selection?.symbol;
+ const name=(surface,selection)=>surface==='instrument'?'instrument:'+selection?.exchange+':'+selection?.symbol:surface;
  const allowed=()=>!document.hidden&&gbQuantPage==='home'&&navigator.onLine!==false&&
       !navigator.connection?.saveData&&!['slow-2g','2g'].includes(navigator.connection?.effectiveType);
  const stop=()=>{
   generation++;owner=null;clearTimeout(timer);timer=null;
   for(const item of cached.values())item.abort.abort();
-  cached.clear();
+  cached.clear();versions.clear();
  };
  async function background(uid,seq,surface,selection){
   if(!allowed()||owner!==uid||generation!==seq||quantSession.account()!==uid)return;
-  const key=name(surface,selection),abort=new AbortController(),slot={abort,value:null,expires:0};
+  const key=name(surface,selection),abort=new AbortController(),slot={surface,abort,value:null,expires:0};
   if(cached.has(key))return;
   cached.set(key,slot);
   const timeout=setTimeout(()=>abort.abort(),2800);
@@ -1473,7 +1627,9 @@ const quantWarm=(()=>{
    if(surface==='instrument'&&(r.data.exchange!==selection.exchange||r.data.symbol!==selection.symbol||
       r.data.live!==false||r.data.execution_eligible!==false||r.data.source!=='stored_yahoo_daily'||
       !Array.isArray(r.data.bars)||!r.data.bars.length||!r.data.instrument?.id))return;
-   slot.value=r.data;slot.expires=performance.now()+45000;
+   if(surface==='portfolio'&&(r.data.holdings?.source!=='manual_unverified'||
+     ![r.data.holdings,r.data.watchlist].every(x=>Array.isArray(x?.items)&&x.items.length<=100)))return;
+   slot.value=r.data;slot.expires=performance.now()+(surface==='instrument'?45000:12000);
   }catch(_){/* Foreground reads still use the existing API. */}
   finally{clearTimeout(timeout);if(!slot.value&&cached.get(key)===slot)cached.delete(key);}
  }
@@ -1488,17 +1644,35 @@ const quantWarm=(()=>{
    timer=null;
    if(first)await background(uid,seq,'instrument',first);
    if(allowed())await background(uid,seq,'builder',null);
+   if(allowed())await background(uid,seq,'portfolio',null);
   },1000);
  }
- function take(surface,selection=null){
+ function invalidate(surface){
+  versions.set(surface,(versions.get(surface)||0)+1);
+  for(const [key,item] of cached)if(item.surface===surface){item.abort.abort();cached.delete(key);}
+ }
+ async function take(surface,selection=null){
   if(!owner||quantSession.account()!==owner||document.hidden)return null;
   const key=name(surface,selection),item=cached.get(key);
   if(!item)return null;
   cached.delete(key);
   if(!item.value||performance.now()>item.expires){item.abort.abort();return null;}
-  return item.value;
+  const uid=owner,seq=generation,version=versions.get(surface)||0,abort=new AbortController();
+  const timeout=setTimeout(()=>abort.abort(),1800);
+  try{
+   // Cookie may have changed in a different visible tab since preload.
+   const r=await fetch('/api/auth/me',{credentials:'same-origin',mode:'same-origin',cache:'no-store',
+      redirect:'error',signal:abort.signal,headers:{'X-GB-Principal':uid}});
+   const data=r.ok?await r.json():null;
+   if(seq!==generation||owner!==uid||quantSession.account()!==uid||document.hidden)return null;
+   if(r.status===401||(r.ok&&data?.uid!==uid)){clearQuantSession('Session changed');return null;}
+   if(data?.uid!==uid||abort.signal.aborted||performance.now()>item.expires||
+      version!==(versions.get(surface)||0))return null;
+   return item.value;
+  }catch(_){return null;}
+  finally{clearTimeout(timeout);}
  }
- return {start,stop,take};
+ return {start,stop,take,invalidate};
 })();
 
 const quantResearch=(()=>{
@@ -1810,12 +1984,12 @@ const quantLibrary=(()=>{
  const selectSavedTradingRevision=row=>{showQuantPage('paper',false,true);quantPaper.fromLibrary(row);};
  const options={paper:true,openBuilder(row){showQuantPage('quant-builder');quantBuilder.openSavedInBuilder(row);},
   openResults(row){showQuantPage('res',false,true);quantBuilder.openSavedInResults(row);}};
- async function refreshTradingRuns(){
+ async function refreshTradingRuns(warm=false){
   if(!owner)return;
   const gen=epoch,seq=++libraryRevision;
   $('libraryRefresh').disabled=true;
   try{
-   const result=await api('/api/workspace/strategies');
+   const result=(warm===true?await quantWarm.take('builder'):null)??await api('/api/workspace/strategies');
    if(gen!==epoch||seq!==libraryRevision)return;
    if(!Array.isArray(result.items))throw Error('Strategy Library unavailable');
    renderStrategyLibrary(result,[],options);
@@ -1825,7 +1999,7 @@ const quantLibrary=(()=>{
 """ + STRATEGY_LIBRARY_JS + r"""
  return {
   bind(uid){if(uid!==owner||!uid){owner=uid;epoch++;clearStrategyLibrary();}},
-  show(page){if(page==='pre')refreshTradingRuns();}
+  show(page){if(page==='pre')refreshTradingRuns(true);}
  };
 })();
 
@@ -1834,6 +2008,7 @@ const quantPortfolio=(()=>{
  let epoch=0,owner=null;
  const onPortfolioContext=null,afterPortfolioChange=()=>{quantHomeDirty=true;};
  const msg=content=>{$('quantPortfolioNotice').textContent=content;};
+ const portfolioWarmInputs=async()=>{const data=await quantWarm.take('portfolio');return data?[data.holdings,data.watchlist]:null;};
  const instrumentLink=(item,gen)=>h('button',{class:'btn',type:'button',
     on:{click:()=>{if(gen===epoch&&!$('t-pf').hidden)openQuantInstrument(item);}}},item.exchange+' · '+item.symbol);
 """ + PORTFOLIO_JS + r"""
@@ -1846,7 +2021,7 @@ const quantPortfolio=(()=>{
     $('portfolioRefresh').disabled=false;
    }
   },
-  show(page){if(page==='pf')portfolioRefresh();}
+  show(page){if(page==='pf')portfolioRefresh(true);}
  };
 })();
 
@@ -2107,6 +2282,83 @@ const quantData=(()=>{
 })();
 
 """ + NOTICE_LINE_JS + r"""
+const quantNoticePreferences=(()=>{
+ const $=id=>document.getElementById(id),node=(tag,t)=>h(tag,{},t),api=quantSession.request;
+ const panel=$('quantNoticePrefs'),host=$('quantNoticeCategories'),status=$('quantNoticePrefStatus'),
+   start=$('quantQuietStart'),end=$('quantQuietEnd'),announcements=$('quantAnnouncements'),form=$('quantAnnounceForm');
+ const categories=['strategy','order','system','market'],uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+ let active=false,generation=0,busy=false,request=null,loaded=false;
+ const validQuiet=q=>q===null||q?.tz==='Asia/Kolkata'&&[q.start_minute,q.end_minute].every(x=>Number.isInteger(x)&&x>=0&&x<1440)&&q.start_minute!==q.end_minute;
+ const hhmm=m=>String(Math.floor(m/60)).padStart(2,'0')+':'+String(m%60).padStart(2,'0');
+ const minutes=value=>{const m=/^([0-9]{2}):([0-9]{2})$/.exec(value||'');return m?Number(m[1])*60+Number(m[2]):null;};
+ const current=(gen,owner)=>active&&gen===generation&&owner===quantSession.account()&&panel.open;
+ function lock(value){for(const control of panel.querySelectorAll('button,input,select'))control.disabled=value;}
+ function clear(){generation++;request?.abort();request=null;busy=false;loaded=false;panel.open=false;active=false;host.replaceChildren();
+  announcements.replaceChildren();form.reset();form.hidden=true;start.value=end.value='';status.textContent='';lock(true);}
+ function showQuiet(q){if(!validQuiet(q))throw Error('Unexpected quiet hours');
+  start.value=q?hhmm(q.start_minute):'';end.value=q?hhmm(q.end_minute):'';quantPopup.setQuiet(q);}
+ function showAnnouncements(items,gen,owner){
+  if(!Array.isArray(items)||items.length>20||!items.every(x=>uuid.test(x.id)&&typeof x.message==='string'&&x.message.length<=500&&
+     ['info','warning'].includes(x.severity)&&Number.isFinite(Date.parse(x.created_at))&&(x.expires_at===null||Number.isFinite(Date.parse(x.expires_at)))))
+    throw Error('Invalid announcement receipt');
+  announcements.replaceChildren();
+  for(const item of items){const row=node('article',''),date=new Date(item.created_at).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'});
+   row.append(node('strong',item.severity.toUpperCase()+' · '+item.message),node('p',date+' IST'+(item.expires_at?' · until '+new Date(item.expires_at).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'})+' IST':'')));
+   if(quantSession.isOwner()){
+    const withdraw=node('button','Withdraw announcement');withdraw.type='button';
+    withdraw.onclick=()=>{if(current(gen,owner)&&quantSession.isOwner()&&!busy&&confirm('Withdraw this announcement for all users?'))
+      mutate('/api/admin/announcements/withdraw',{announcement_id:item.id},r=>{if(r.id!==item.id||r.withdrawn!==true)throw Error('Withdrawal not confirmed');},true);};
+    row.append(withdraw);
+   }
+   announcements.append(row);
+  }
+  if(!items.length)announcements.append(node('p','No active announcements.'));
+  form.hidden=!quantSession.isOwner();
+ }
+ async function load(note=''){
+  if(!active||!panel.open||busy||!quantSession.account())return;
+  const gen=generation,owner=quantSession.account(),controller=new AbortController();request=controller;busy=true;loaded=false;lock(true);status.textContent='Reading saved preferences…';
+  try{
+   const [p,a]=await Promise.all([api('/api/workspace/notifications/preferences',undefined,controller.signal),api('/api/announcements',undefined,controller.signal)]);
+   if(!current(gen,owner))return;
+   if(p.critical_always_delivered!==true||!Array.isArray(p.categories)||p.categories.length!==4||
+     !categories.every(k=>p.categories.filter(x=>x.category===k&&typeof x.enabled==='boolean').length===1)||
+     p.channels?.in_app!=='available'||!validQuiet(p.quiet_hours))throw Error('Invalid notification preferences');
+   host.replaceChildren();
+   for(const category of categories){
+    const item=p.categories.find(x=>x.category===category),label=node('label',category+' '),box=node('input','');
+    box.type='checkbox';box.checked=item.enabled;box.setAttribute('aria-label','Noncritical '+category+' notices');
+    box.onchange=()=>{const enabled=box.checked;mutate('/api/workspace/notifications/preferences/save',{category,enabled},r=>{
+      if(r.category!==category||r.enabled!==enabled)throw Error('Preference not confirmed');
+    },true);};
+    label.append(box);host.append(label);
+   }
+   host.append(node('p','Critical notices are always delivered. In-app available. Android background: permission and signed-in session required. External channels: Builder profile only.'));
+   showQuiet(p.quiet_hours);showAnnouncements(a.items,gen,owner);loaded=true;status.textContent=(typeof note==='string'&&note?note+' · ':'')+'Saved preferences · IST';
+  }catch(e){if(current(gen,owner)){host.replaceChildren();announcements.replaceChildren();form.hidden=true;start.value=end.value='';status.textContent='Preferences unavailable: '+e.message;}}
+  finally{if(current(gen,owner)){busy=false;request=null;lock(!loaded);$('quantNoticePrefsRefresh').disabled=false;}}
+ }
+ async function mutate(path,body,check,refresh){
+  if(!active||!panel.open||busy||!loaded||!quantSession.account())return;
+  const gen=generation,owner=quantSession.account(),controller=new AbortController();request=controller;busy=true;lock(true);status.textContent='Saving…';
+  let note='Saved · critical notices unchanged';
+  try{const r=await api(path,body,controller.signal);if(!current(gen,owner))return;check(r);status.textContent='Saved · critical notices unchanged';}
+  catch(e){if(current(gen,owner))note='Change not confirmed: '+e.message;}
+  finally{if(current(gen,owner)){busy=false;request=null;lock(false);if(refresh)load(note);else status.textContent=note;}}
+ }
+ $('quantNoticePrefsRefresh').onclick=load;
+ $('quantQuietSave').onclick=()=>{const a=minutes(start.value),b=minutes(end.value);if(a===null||b===null||a===b){status.textContent='Enter two different IST times.';return;}
+  mutate('/api/workspace/notifications/quiet-hours/save',{start_minute:a,end_minute:b},r=>{if(r.quiet_hours?.start_minute!==a||r.quiet_hours?.end_minute!==b)throw Error('Quiet hours not confirmed');showQuiet(r.quiet_hours);},true);};
+ $('quantQuietClear').onclick=()=>mutate('/api/workspace/notifications/quiet-hours/save',{start_minute:null,end_minute:null},r=>{if(r.quiet_hours!==null)throw Error('Quiet hours not cleared');showQuiet(null);},true);
+ form.onsubmit=event=>{event.preventDefault();if(!quantSession.isOwner()||!active||!panel.open||busy)return;
+  const f=new FormData(form),message=String(f.get('message')).trim(),severity=String(f.get('severity')),raw=f.get('hours'),expires_hours=raw===''?null:Number(raw);
+  if(!message||message.length>500||!['info','warning'].includes(severity)||expires_hours!==null&&(!Number.isInteger(expires_hours)||expires_hours<1||expires_hours>720))return;
+  if(!confirm('Publish this announcement to all signed-in users?'))return;
+  mutate('/api/admin/announcements/create',{message,severity,expires_hours},r=>{if(!uuid.test(r.id))throw Error('Publication not confirmed');form.reset();},true);
+ };
+ panel.addEventListener('toggle',()=>{if(panel.open)load();else{generation++;request?.abort();request=null;busy=false;lock(true);}});
+ return {show(page){if(page==='alerts'){if(!active){active=true;lock(true);}}else clear();}};
+})();
 const quantAlerts=(()=>{
  const $=id=>document.getElementById(id),node=(tag,t)=>h(tag,{},t),api=quantSession.request;
  const status=$('quantNoticeStatus'),host=$('quantNoticeRows'),reload=$('quantNoticeRefresh'),older=$('quantNoticeOlder');
@@ -2208,6 +2460,10 @@ const quantPopup=(()=>{
   preferencesRev++;prefs=r.settings;quiet=q??null;
   if(!prefs.analysis||!prefs.screen_context)cached=null;
   render();
+ }
+ function setQuiet(q){
+  if(!owner||q!==null&&(![q.start_minute,q.end_minute].every(x=>Number.isInteger(x)&&x>=0&&x<1440)||q.start_minute===q.end_minute))return;
+  preferencesRev++;quiet=q;render();
  }
  function isQuiet(now){
   if(!quiet)return false;
@@ -2312,7 +2568,7 @@ const quantPopup=(()=>{
     node('p','No orders were sent by this preview.'));
  };
  new MutationObserver(render).observe(panel,{attributes:true,attributeFilter:['hidden']});
- return {update,bind,stop,render,viewport,takeNotices};
+ return {update,bind,stop,render,viewport,takeNotices,setQuiet};
 })();
 
 function clearQuantChart(){
@@ -2334,7 +2590,7 @@ function showQuantPage(page,loadLibrary=false,enteredWithRevision=false){
  if(changed)quantSearch.dismiss();
  for(const id of Object.keys(quantPages))$('#t-'+id).hidden=page!==id;
  quantResearch.show(page);if(!enteredWithRevision||page!=='res')quantBuilder.show(page);
- quantLibrary.show(page);if(!enteredWithRevision||page!=='paper')quantPaper.show(page);quantSafety.show(page);quantAccount.show(page);quantPortfolio.show(page);quantPortfolioAnalytics.show(page);quantMarket.show(page);quantData.show(page);quantAlerts.show(page);quantPopup.render();
+ quantLibrary.show(page);if(!enteredWithRevision||page!=='paper')quantPaper.show(page);quantSafety.show(page);quantAccount.show(page);quantPortfolio.show(page);quantPortfolioAnalytics.show(page);quantMarket.show(page);quantData.show(page);quantAlerts.show(page);quantNoticePreferences.show(page);quantPopup.render();
  const preview=$('#quantPopupEvidence');preview.replaceChildren();preview.hidden=true;
  quantNavigation.show(page);
  if(changed)window.scrollTo({top:0,behavior:'instant'});
@@ -2534,7 +2790,7 @@ async function loadQuantInstrument(selection){
  const rev=quantInstrumentRev,status=$('#quantInstrumentStatus');
  status.textContent='Reading the stored instrument…';
  try{
-  const data=quantWarm.take('instrument',selection)??await quantSession.request('/api/workspace/instrument/research',selection);
+  const data=await quantWarm.take('instrument',selection)??await quantSession.request('/api/workspace/instrument/research',selection);
   if(rev!==quantInstrumentRev)return;
   if(data.symbol!==selection.symbol||data.exchange!==selection.exchange||
      data.source!=='stored_yahoo_daily'||data.live!==false||data.execution_eligible!==false||
@@ -2864,7 +3120,7 @@ function suspendQuantSession(){
  quantNavigation.enable(false);$('#quantCopilot').hidden=true;$('#t-home').hidden=false;$('#quantSignOut').hidden=!logoutUnconfirmed;
  for(const tab of Object.keys(quantPages))if(tab!=='home')$('#t-'+tab).hidden=true;
  quantWarm.stop();quantSession.suspend();quantBuilder.suspend();clearQuantChart();
- quantResearch.suspend();quantResearch.show(null);quantPaper.show(null);quantSafety.show(null);quantAccount.show(null);quantPortfolioAnalytics.show(null);quantMarket.show(null);quantData.show(null);quantAlerts.show(null);quantPopup.stop();
+ quantResearch.suspend();quantResearch.show(null);quantPaper.show(null);quantSafety.show(null);quantAccount.show(null);quantPortfolioAnalytics.show(null);quantMarket.show(null);quantData.show(null);quantAlerts.show(null);quantNoticePreferences.show(null);quantPopup.stop();
  $('#quantPopupEvidence').replaceChildren();$('#quantPopupEvidence').hidden=true;
 }
 function clearStoredAccount(){
@@ -3300,7 +3556,16 @@ html:has(#drawer[open]){overflow:hidden}
         '<h2>Alerts</h2><p>Private notifications from recorded runs and system observations. This is not an emergency push channel.</p>'
         '<button class="btn" id="quantNoticeRefresh" type="button">Refresh notifications</button>'
         '<p id="quantNoticeStatus" role="status"></p><div id="quantNoticeRows"></div>'
-        '<button class="btn" id="quantNoticeOlder" type="button" hidden>Load older notifications</button></section>',1)
+        '<button class="btn" id="quantNoticeOlder" type="button" hidden>Load older notifications</button>'
+        '<details class="card" id="quantNoticePrefs"><summary>Notification preferences and announcements</summary>'
+        '<p>Critical notices always delivered. Change noncritical categories and quiet hours only.</p>'
+        '<button type="button" id="quantNoticePrefsRefresh">Refresh preferences</button><div id="quantNoticeCategories"></div>'
+        '<label>Quiet from (IST)<input id="quantQuietStart" type="time"></label><label>Quiet to (IST)<input id="quantQuietEnd" type="time"></label>'
+        '<button type="button" id="quantQuietSave">Save quiet hours</button><button type="button" id="quantQuietClear">Clear quiet hours</button>'
+        '<p id="quantNoticePrefStatus" role="status"></p><h3>Announcements</h3><div id="quantAnnouncements"></div>'
+        '<form id="quantAnnounceForm" hidden><label>Announcement message<input name="message" maxlength="500" required></label>'
+        '<label>Level<select name="severity"><option value="info">Info</option><option value="warning">Warning</option></select></label>'
+        '<label>Expires (hours, blank = none)<input name="hours" type="number" min="1" max="720"></label><button type="submit">Publish announcement</button></form></details></section>',1)
     data='<section id="t-data" hidden></section>'
     if template.count(data)!=1:
         raise RuntimeError("Original Data Manager slot changed")

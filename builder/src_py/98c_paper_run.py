@@ -23,8 +23,11 @@ def paper_needs_spot_volume(settings):
         if case["trigger"] != "time":
             conditions = conditions + case["entry"]
         for slot in conditions:
-            if slot["on"] and (slot["l"] in volume_sources or
-                    (slot["op"] not in ("rising", "falling") and slot["r"] in volume_sources)):
+            if not slot["on"]:continue
+            names=set(slot_source_names(slot,"left"))
+            if slot["op"] not in ("rising","falling"):
+                names.update(slot_source_names(slot,"right"))
+            if names & volume_sources:
                 return True
     return False
 
@@ -594,13 +597,28 @@ def paper_status(session_id=None):
     with PLOCK:
         out = {k: v for k, v in sess.items() if not k.startswith("_") and k not in ("settings", "closed")}
         closed = list(sess["closed"])
-        today_closed = [t for t in sess.get("today", []) if not t["open"]]
+        today = list(sess.get("today", []))
+        today_closed = [t for t in today if not t["open"]]
+        open_trades = [t for t in today if t["open"]]
+        open_coverage = "all_today"
+        # Old exports may retain only one open summary rather than today's
+        # complete ledger. Show what was saved, never invent other positions.
+        if not today and isinstance(sess.get("open"), dict):
+            open_trades = [sess["open"]]
+            open_coverage = "legacy_single"
     allc = closed + today_closed
     cap = sess.get("capital") or (sess.get("settings") or {}).get("general", {}).get("capital", 0)
     out["stats"] = calc_stats(allc, cap)
     out["trades"] = allc
     out["equity"] = [round(x, 2) for x in np.cumsum([t["net"] for t in allc]).tolist()] if allc else []
-    out["live_pnl"] = float(sum(t["net"] for t in allc) + (out["open"]["net"] if out.get("open") else 0.0))
+    out["open_trades"] = open_trades
+    out["open_trade_coverage"] = open_coverage
+    # Compatibility only: older consumers still receive the first open row.
+    # The complete current total is always derived from all modeled trades.
+    out["open"] = open_trades[0] if open_trades else None
+    out["closed_trade_pnl"] = float(sum(t["net"] for t in allc))
+    out["open_trade_mtm"] = float(sum(t["net"] for t in open_trades))
+    out["live_pnl"] = out["closed_trade_pnl"] + out["open_trade_mtm"]
     out["running"] = bool(slot["thread"] is not None and slot["thread"].is_alive())
     return {"sess": out,"sessions":summaries}
 

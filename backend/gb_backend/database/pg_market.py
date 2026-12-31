@@ -1310,7 +1310,7 @@ class MarketMixin:
                 for bar in weekly_bars(bars,today,len(bars)>=MAX_BARS)
                 if bar["price_basis"]!="mixed"
             ]
-        return evaluate_sheet(cells,results)
+        return evaluate_sheet(cells,results,body.get("sheet_settings"))
 
     def lab_sheet_snapshot(self,token,body):
         from gb_backend.ai.research_artifacts import report_ids,pinned_results
@@ -1319,9 +1319,22 @@ class MarketMixin:
         members,_=selection(body["kind"],body["members"],None)
         cells=validate_cells(body["cells"]);ids=report_ids(body["report_ids"])
         if not ids:raise ValueError("select saved evidence")
-        result=evaluate_sheet(cells,pinned_results(members,[self.read_research(token,{"report_id":i}) for i in ids]))
+        result=evaluate_sheet(cells,pinned_results(members,[self.read_research(token,{"report_id":i}) for i in ids]),body.get("sheet_settings"))
         with self.identity.transaction() as c:self.principal(c,token)
         return dict(result,snapshot_mode=True,report_ids=ids)
+
+    def lab_dataset_correlation(self,token,body):
+        from gb_backend.ai.dataset_correlation import compare
+        for side in ("left","right"):
+            if not isinstance(body[side],dict) or "report_id" not in body[side]:
+                raise ValueError("invalid pinned correlation report")
+        with self.workspace(token) as (c,owner):pass
+        left=self.read_research(token,{"report_id":body["left"]["report_id"]})
+        right=self.read_research(token,{"report_id":body["right"]["report_id"]})
+        result=compare(left,right,body)
+        with self.workspace(token) as (c,after):
+            if after!=owner:raise Denied("stale_or_missing")
+        return result
 
     def lab_dataset_transform(self,token,body):
         from gb_backend.ai.dataset_transform import transform
@@ -1342,6 +1355,7 @@ class MarketMixin:
         from gb_backend.ai.research_evidence import canonical
         ids=report_ids(body["report_ids"])
         args=dict(kind=body["kind"],members=body["members"],cells=body["cells"])
+        if "sheet_settings" in body:args["sheet_settings"]=body["sheet_settings"]
         result=self.lab_sheet_snapshot(token,dict(args,report_ids=ids)) if ids else self.lab_sheet(token,args)
         workbook=export_workbook(body["cells"],result)
         with self.identity.transaction() as c:self.principal(c,token)
@@ -1385,23 +1399,25 @@ class MarketMixin:
         return layout
 
     def lab_projects(self,token):
+        from gb_backend.ai.lab_layout import project_metadata
         with self.workspace(token) as (c,owner):
-            rows=q(c,"""SELECT project_id,name,revision,updated_at FROM gb_private.lab_projects
+            rows=q(c,"""SELECT project_id,name,revision,updated_at,layout->'project_meta' AS project_meta FROM gb_private.lab_projects
                          WHERE owner_id=:u ORDER BY updated_at DESC,project_id LIMIT 12""",u=owner).mappings().all()
         return dict(items=[dict(project_id=str(r["project_id"]),name=r["name"],revision=r["revision"],
-                                updated_at=r["updated_at"].isoformat()) for r in rows])
+                                updated_at=r["updated_at"].isoformat(),
+                                project_meta=project_metadata(r["project_meta"]) if r["project_meta"] is not None else None) for r in rows])
 
     def lab_project_history(self,token,body):
-        from gb_backend.ai.lab_layout import ident
+        from gb_backend.ai.lab_layout import ident,project_metadata
         project=uuid.UUID(ident(body["project_id"]))
         with self.workspace(token) as (c,owner):
-            rows=q(c,"""SELECT revision,name,updated_at AS saved_at,true AS current
+            rows=q(c,"""SELECT revision,name,updated_at AS saved_at,true AS current,layout->'project_meta' AS project_meta
                          FROM gb_private.lab_projects WHERE owner_id=:u AND project_id=:p
                          UNION ALL
-                         SELECT revision,name,saved_at,false AS current FROM gb_private.lab_project_revisions
+                         SELECT revision,name,saved_at,false AS current,layout->'project_meta' AS project_meta FROM gb_private.lab_project_revisions
                          WHERE owner_id=:u AND project_id=:p ORDER BY revision DESC LIMIT 65""",u=owner,p=project).mappings().all()
             if not rows:raise Denied("not_found")
-        return dict(project_id=str(project),items=[dict(r,saved_at=r["saved_at"].isoformat()) for r in rows])
+        return dict(project_id=str(project),items=[dict(r,saved_at=r["saved_at"].isoformat(),project_meta=project_metadata(r["project_meta"]) if r["project_meta"] is not None else None) for r in rows])
 
     def read_lab_project_revision(self,token,body):
         from gb_backend.ai.lab_layout import ident
@@ -1569,13 +1585,22 @@ class MarketMixin:
     def strategy_setup_scan(self,token,body):
         """Saved revision spot-condition research, with no order or run authority."""
         from gb_backend.strategy.revision_review import owned_revision
-        from gb_backend.strategy.setup_scan import date_window,scan
-        from .pg_index_minutes import setup_scan_minutes
+        from gb_backend.strategy.setup_scan import date_window,scan,normalized,engine_module
+        from gb_backend.strategy.setup_contracts import selected_keys
+        from .pg_index_minutes import setup_scan_minutes,SOURCE
         with self.workspace(token) as (c,owner):
             saved=owned_revision(c,owner,body["strategy_id"],body["snapshot_hash"])
         start,end=date_window(body["start"],body["end"],dt.datetime.now(IST).date())
-        rows=setup_scan_minutes(self.market_reader,saved["instrument"],start,end)
-        try:result=scan(saved,rows,start,end)
+        try:
+            data=None
+            keys=selected_keys(normalized(engine_module(),saved["settings"]))
+            if keys:
+                # Same repeatable-read snapshot for spot and exact retained option rows.
+                from .builder_history import read_setup_dataset
+                data,_=read_setup_dataset(self.market_reader,dict(instrument=saved["instrument"],
+                    first=start.isoformat(),last=end.isoformat(),spot_source=SOURCE,option_archive="upstox_option"),keys)
+            rows=data["spot"] if data is not None else setup_scan_minutes(self.market_reader,saved["instrument"],start,end)
+            result=scan(saved,rows,start,end,contract_data=data)
         except (KeyError,AttributeError,OverflowError,IndexError,TypeError,ValueError):
             raise Denied("strategy_setup_research_unavailable") from None
         # Reauthorize immediately before releasing private evidence.

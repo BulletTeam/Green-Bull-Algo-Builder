@@ -377,6 +377,28 @@ class ReviewedOptionSessionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"unsupported non-nominal session"):
                 h._spot_rows(self.c,scope,self.day-timedelta(days=1),self.day)
 
+    def test_exact_setup_filter_binds_full_tuple_and_rejects_unexpected_strike(self):
+        from decimal import Decimal
+        from unittest.mock import patch
+        exact=((date(2026,11,23),"CE",Decimal("53000")), (date(2026,12,31),"PE",Decimal("52500")))
+        self.rows=self.rows[:375]
+        with patch.object(h,"q",side_effect=self.response),patch.object(h,"series_row",lambda x:x), \
+                patch.object(h,"verify_identity",lambda x:x):
+            contracts,rows=h._option_rows(self.c,self.scope,self.day,self.day,exact_keys=exact)
+        self.assertEqual(contracts,[self.contract])
+        self.assertEqual(rows,self.rows)
+        sql,params=self.results[0]
+        self.assertIn("selected.expiry=s.expiry AND selected.side=s.option_type AND selected.strike=s.strike",sql)
+        self.assertEqual(params["selected_expiries"],[k[0] for k in exact])
+        self.assertEqual(params["selected_sides"],[k[1] for k in exact])
+        self.assertEqual(params["selected_strikes"],[k[2] for k in exact])
+        self.results.clear()
+        self.contract["strike"]="52500"  # right strike, wrong expiry/type tuple
+        with patch.object(h,"q",side_effect=self.response),patch.object(h,"series_row",lambda x:x), \
+                patch.object(h,"verify_identity",lambda x:x):
+            with self.assertRaisesRegex(ValueError,"unexpected exact setup option key"):
+                h._option_rows(self.c,self.scope,self.day,self.day,exact_keys=exact)
+
     def test_explicit_raw_archive_read_remains_strict(self):
         from unittest.mock import patch
         with patch.object(h,"q",side_effect=self.response),patch.object(h,"series_row",lambda x:x), \

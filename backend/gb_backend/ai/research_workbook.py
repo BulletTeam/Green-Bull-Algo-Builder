@@ -52,6 +52,12 @@ def export_workbook(cells,calculated):
     for key,refs in sorted(calculated["lineage"].items()):
         for r in refs:
             provenance.append([key,r["exchange"]+":"+r["symbol"],r["field"],r["day"],r["fetched_at"],r.get("report_id"),r.get("evidence_sha256"),r.get("unit")])
+    # Preserve named range, validation and display/view metadata as inert
+    # provenance rows; imports remain literal first-sheet only.
+    if calculated.get("sheet_settings"):
+        import json
+        for key,value in sorted(calculated["sheet_settings"].items()):
+            provenance.append(["Sheet setting",key,json.dumps(value,sort_keys=True,separators=(",",":")),None,None,None,None,None])
     # Keep large lineage explicit in the separately downloadable JSON receipt.
     if len(provenance)>2000:raise ValueError("workbook lineage exceeds export bound")
     names=["Results","Inputs (literal)","Provenance"]

@@ -301,6 +301,7 @@ def read_chart(c,owner,run_id):
                     chart_spot_available=spot is not None,chart_spot=spot,
                     observation_only=row["snapshot"].get("chart_only") is True,
                     marker_source="groww_order_trade_observation",source="live_run_broker_evidence",
+                    **({"strategy_revision":row["strategy_revision"]} if evidence.get("multicase_observation_only") is True else {}),
                     execution_evidence=evidence,worker_liveness="not_started",live_orders_enabled=False,
                     server_review=live_review_checkpoint_status(row["snapshot"],evidence))
     return checkpoint_chart(row,run_id)
@@ -328,11 +329,14 @@ def validate_recovery_binding(row,sess,owner,run_id,binding):
 
 
 class PgPaperCheckpoints:
-    def __init__(self,auth,owner,binding,*,saved_revision=None):
+    def __init__(self,auth,owner,binding,*,saved_revision=None,claim_workspace=None):
         if not isinstance(owner,UUID) or binding.get("live_orders_enabled") is not False:
             raise ValueError("invalid paper scope")
         self.auth,self.owner,self.binding=auth,owner,copy.deepcopy(binding)
         self.saved_revision=saved_revision
+        if claim_workspace is not None and not callable(claim_workspace):raise ValueError("invalid claim guard")
+        self.claim_workspace=claim_workspace
+        self.claim_guard_used=False
         self.lock=Lock()
         self.run_id=None
         self.version=None
@@ -435,7 +439,14 @@ class PgPaperCheckpoints:
         with self.lock:
             run_id=self._scope(sess)
             if self.run_id is not None:raise ValueError("paper run already bound")
-            with self.auth.paper_worker_workspace(self.owner) as c:
+            # An optional explicitly authorized operator guard is consumed once
+            # and only at the exact recovery CAS. Ordinary Paper recovery uses
+            # the same existing workspace path and is not policy-gated here.
+            if self.claim_guard_used:raise Denied("recovery_not_available")
+            workspace=self.claim_workspace or self.auth.paper_worker_workspace
+            self.claim_guard_used=self.claim_workspace is not None
+            self.claim_workspace=None
+            with workspace(self.owner) as c:
                 row=recovery_candidate(c,self.owner,run_id,version)
                 if (row["stop_requested"] or row["route_binding"]!=self.binding
                         or row["dataset_digest"]!=sess["replay_data_sha256"]

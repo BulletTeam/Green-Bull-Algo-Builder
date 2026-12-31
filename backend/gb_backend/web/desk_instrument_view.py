@@ -549,7 +549,38 @@ function appendConfirmedRunReview(host,h){
     r.session_day!==h.session_day||r.execution_eligible!==false||r.live_orders_enabled!==false||
     typeof r.state!=='string'||!Array.isArray(r.candidates)||r.candidates.length>24)
   throw Error('Unexpected exit review scope');
+ const multicase=r.multicase_observation_only===true;
+ if(!multicase&&(Object.hasOwn(r,'multicase_observation_only')||Object.hasOwn(r,'case_reviews')))
+  throw Error('Unexpected multicase observation review scope');
  const status=node('p',r.state.replaceAll('_',' '));status.setAttribute('role','status');card.append(status);
+ if(multicase){
+  const hash=/^[a-f0-9]{64}$/,uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+  if(r.state!=='multicase_observation_review'||r.candidates.length||!hash.test(h.strategy_revision??'')||
+     r.strategy_revision!==h.strategy_revision||!Array.isArray(r.case_reviews)||r.case_reviews.length>32)
+   throw Error('Unexpected multicase observation review scope');
+  let index=-1,strategy=null;
+  const fmt=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Kolkata',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+  for(const c of r.case_reviews){
+   if(!c||!Number.isSafeInteger(c.case_index)||c.case_index<=index||c.case_index>=32||
+      !uuid.test(c.strategy_id??'')||(strategy!==null&&c.strategy_id!==strategy)||
+      c.strategy_revision!==h.strategy_revision||c.execution_eligible!==false||c.live_orders_enabled!==false||
+      !Array.isArray(c.candidates)||c.candidates.length||
+      typeof c.state!=='string'||!(/^[a-z_]{1,100}$/).test(c.state))
+    throw Error('Unexpected multicase observation review group');
+   index=c.case_index;strategy=c.strategy_id;
+   const signal=c.state==='observed_case_exit_signal';
+   if(signal&&(typeof c.reason!=='string'||!c.reason.trim()||c.reason.length>100||
+      !Number.isSafeInteger(c.trigger_minute)||c.trigger_minute<0||
+      !Number.isFinite(new Date(c.trigger_minute*60000-19800000).valueOf()))||
+      (!signal&&(Object.hasOwn(c,'reason')||Object.hasOwn(c,'trigger_minute'))))
+    throw Error('Unexpected observed case trigger');
+   card.append(node('p','Case '+(c.case_index+1)+' · '+c.state.replaceAll('_',' ')+
+    (signal?' · '+c.reason+' · '+fmt.format(new Date(c.trigger_minute*60000-19800000))+' IST':'')+' · no order sent'));
+  }
+  card.append(node('p','Observation only · each immutable case reviewed separately; never a dispatch instruction.'));
+  if(!r.case_reviews.length)card.append(node('p','No pinned case review available.'));
+  host.append(card);return;
+ }
  if(r.condition_evidence==='completed_session_bars')card.append(node('p','Condition evidence: complete same-session bars · shared Backtest rules.'));
  if(r.reason)card.append(node('p','Observed strategy trigger: '+r.reason+
     (r.historical_trigger?' · earlier completed minute':'')+' · no order sent'));

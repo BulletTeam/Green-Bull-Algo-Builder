@@ -165,7 +165,7 @@ def exercise_kotak_recovery(pools):
         elapsed[0] = COOLDOWN
         return make_auth(sessions)
 
-    def recover(i, auth, status, filled, *, uid=owner, rid=run, mapped=None, ambiguous=False):
+    def recover(i, auth, status, filled, *, uid=owner, rid=run, mapped=None, ambiguous=False, early=False, conflicting=False):
         original = terms[i]
         oid = "KOTAKOID" + str(i)
         order = dict(GuiOrdId=original["reference"], exSeg="nse_fo", prod="MIS",
@@ -180,6 +180,12 @@ def exercise_kotak_recovery(pools):
             exOrdId="KEX" + str(i), fldQty=filled,
             avgPrc=("100.00" if i == 0 else "100.10"), flDt="09-Dec-2026", flTm="10:29:30")]} if filled else {
             "stat": "Not_Ok", "stCode": 5203, "errMsg": "No Data"}
+        if early:
+            trade_report["data"][0]["flTm"]="10:28:59"
+        if conflicting:
+            row=trade_report["data"][0]
+            row["fldQty"]=filled//2
+            trade_report["data"].append(dict(row, flId="KFILL-OTHER", exOrdId="KEX-OTHER"))
         def read_wire(client, method, url, headers, **kwargs):
             assert client is session and method == "GET"
             assert url.endswith(("/quick/user/orders", "/quick/user/trades"))
@@ -212,6 +218,13 @@ def exercise_kotak_recovery(pools):
           "kotak_native_order_reference_unresolved")
     with w.workspace(owner) as c:
         _deny(lambda: read_observed_order(c, owner, attempts[0]), "not_found")
+    _deny(lambda: recover(0, fresh_read_session(), "part traded", 50, early=True),
+          "kotak_native_fill_before_order")
+    _deny(lambda: recover(0, fresh_read_session(), "part traded", 50, conflicting=True),
+          "kotak_native_exchange_order_mismatch")
+    with w.workspace(owner) as c:
+        _deny(lambda: read_observed_order(c, owner, attempts[0]), "not_found")
+        assert dispatch_state(c, owner, attempts[0])["state"] == "unknown"
     partial = recover(0, fresh_read_session(), "part traded", 50)
     assert partial["version"] == 1 and partial["observation"]["filled_quantity"] == 50
     assert partial["observation"]["state"] == "partially_filled"
@@ -247,7 +260,7 @@ def exercise_kotak_recovery(pools):
     assert second["version"] == 1 and second["observation"]["state"] == "filled"
     assert second["observation"]["filled_quantity"] == 50
     assert second["observation"]["account_id"] == str(account)
-    assert wire_calls == [(0, "POST")] + [(0, "GET")] * 7 + [(1, "POST")] + [(1, "GET")] * 3
+    assert wire_calls == [(0, "POST")] + [(0, "GET")] * 12 + [(1, "POST")] + [(1, "GET")] * 3
     session.request.assert_not_called()
     with w.workspace(owner) as c:
         reopened = read_live_run_state(c, owner, run)
@@ -269,4 +282,89 @@ def exercise_kotak_recovery(pools):
         assert c.execute(text("SELECT count(*) FROM gb_private.broker_order_observations")).scalar_one() == 0
     assert not live_runtime_available(make_auth(KotakSessions()))
     print("KOTAK PG FAKE-WIRE PASS: owner/account claim scope, risk rejection, timeout and lost process, "
-          "no duplicate POST, read-only reconciliation, two exact confirmed legs, RLS, live gates closed", flush=True)
+          "no duplicate POST, impossible fill chronology/exchange identity fenced, read-only reconciliation, "
+          "two exact confirmed legs, RLS, live gates closed", flush=True)
+    exercise_inactive_native_observations(pools, owner, stranger)
+
+
+def exercise_inactive_native_observations(pools, owner, stranger):
+    """Dhan/Upstox wire normalization -> real PG evidence, never active dispatch."""
+    from gb_backend.execution.pg_order_lifecycle import bind_observed_order, record_observed_order
+    w=pools["workspace"]
+    now=dt.datetime(2026,12,9,5,tzinfo=dt.timezone.utc)
+    for provider in ("dhan","upstox"):
+        account,binding=uuid4(),uuid4()
+        ucc="CI"+provider.upper()
+        with pools["account"].transaction() as c:
+            c.execute(text("""INSERT INTO gb_private.broker_accounts
+                (owner_id,account_id,provider,canonical_account_id,assigned_by,assigned_at)
+                VALUES(:u,:a,:p,:n,:u,clock_timestamp())"""),
+                dict(u=owner,a=account,p=provider,n=ucc))
+        terms=dict(reference="GB0123456789ABCDEF20",symbol="NIFTYCI",exchange="NSE",segment="FNO",
+            product="MIS",side="buy",quantity=50,limit_price="100.05",session_day="2026-12-09")
+        canonical=dict(exchange="NSE",segment="FNO",underlying_symbol="NIFTY",expiry="2026-12-15",
+            strike="25000",option_type="CE",lot_size=50,tick_size="0.05")
+        key="321" if provider=="dhan" else "NSE_FO|321"
+        contract=native.native_contract(provider,canonical,dict(canonical,provider=provider,
+            instrument_key=key,trading_symbol="NIFTYCI",freeze_quantity=500))
+        session=Mock()
+        session.request.side_effect=AssertionError("external broker I/O forbidden")
+        permit=Mock(side_effect=AssertionError("inactive provider mutation forbidden"))
+        clock=[now]
+        adapter=native.NativeExecution(provider,session,ucc,token="ci-only-fake-token",
+            clock=lambda:clock[0],authorize=permit)
+        if provider=="dhan":
+            profile=dict(dhanClientId=ucc)
+            order=dict(dhanClientId=ucc,correlationId=terms["reference"],exchangeSegment="NSE_FNO",
+                productType="INTRADAY",orderType="LIMIT",validity="DAY",transactionType="BUY",
+                securityId=key,orderId="OID",orderStatus="PART_TRADED",quantity=50,filledQty=20,
+                price="100.05",createTime="2026-12-09 10:29:00")
+            trade=dict(dhanClientId=ucc,orderId="OID",exchangeSegment="NSE_FNO",productType="INTRADAY",
+                orderType="LIMIT",transactionType="BUY",securityId=key,exchangeTradeId="TID",
+                exchangeOrderId="EID",tradedQuantity=20,tradedPrice="100.00",
+                exchangeTime="2026-12-09 10:29:30")
+            def responses(terminal=False):
+                row=dict(order,orderStatus="CANCELLED") if terminal else order
+                return [profile,row,[trade],row,profile]
+        else:
+            data=lambda v:dict(status="success",data=v)
+            profile=data(dict(user_id=ucc,is_active=True,broker="UPSTOX"))
+            order=dict(tag=terms["reference"],exchange="NSE",product="I",order_type="LIMIT",
+                validity="DAY",transaction_type="BUY",instrument_token=key,is_amo=False,order_id="OID",
+                status="open",quantity=50,filled_quantity=20,price="100.05",
+                order_timestamp="2026-12-09 10:29:00")
+            trade=dict(order_id="OID",exchange="NSE",product="I",transaction_type="BUY",
+                instrument_token=key,trade_id="TID",exchange_order_id="EID",quantity=20,
+                average_price="100.00",exchange_timestamp="2026-12-09 10:29:30")
+            def responses(terminal=False):
+                row=dict(order,status="cancelled") if terminal else order
+                return [profile,data([row]),data([trade]),data([row]),profile]
+        def read(terminal=False):
+            with patch.object(native,"request",side_effect=responses(terminal)) as wire:
+                observation=adapter.recover(terms,contract,"OID")
+                assert [c.args[1] for c in wire.call_args_list]==["GET"]*5
+            return dict(observation,account_id=str(account))
+        partial=read()
+        with w.workspace(owner) as c:
+            bind_observed_order(c,owner,account,binding,partial["order_binding"],expected_provider=provider)
+            saved=record_observed_order(c,owner,binding,account,partial)
+            assert saved["version"]==1 and saved["observation"]["state"]=="partially_filled"
+            assert record_observed_order(c,owner,binding,account,partial)==saved
+        w.dispose()
+        clock[0]+=dt.timedelta(seconds=1)
+        terminal=read(True)
+        with w.workspace(owner) as c:
+            saved=record_observed_order(c,owner,binding,account,terminal)
+            assert saved["version"]==2 and saved["observation"]["state"]=="cancelled"
+            reopened=read_observed_order(c,owner,binding)
+            assert reopened["observation"]["filled_quantity"]==20
+            assert reopened["observation"]["remaining_quantity"]==30
+            assert not reopened["observation"]["live_orders_enabled"]
+            assert not reopened["observation"]["execution_eligible"]
+            _deny(lambda:record_observed_order(c,owner,binding,account,partial),kind=ValueError)
+        with w.workspace(stranger) as c:
+            _deny(lambda:read_observed_order(c,stranger,binding),"not_found")
+        session.request.assert_not_called()
+        permit.assert_not_called()
+        print(provider.upper()+" PG FAKE-NATIVE OBSERVATION PASS: exact account/instrument, partial/cancelled, "
+              "durable restart/idempotency, RLS, no mutation/activation",flush=True)

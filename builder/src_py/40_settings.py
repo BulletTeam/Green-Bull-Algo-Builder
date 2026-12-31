@@ -387,6 +387,9 @@ def norm_settings(inp, *, mapped_binding=None, source_interval=None):
                 s["num"]=float(s["num"])
                 if not all(math.isfinite(s[k]) for k in ("mul","num")):
                     raise ValueError("Condition values must be finite")
+                for side in ("left","right"):
+                    if side+"_formula" in s:
+                        s[side+"_formula"]=condition_formula(s,side)
     return st
 
 

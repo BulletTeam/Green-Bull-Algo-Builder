@@ -83,6 +83,31 @@ class Tests(unittest.TestCase):
         self.assertEqual(outcomes,["rollback","commit"])
 
 
+    def test_explicit_guarded_claim_never_falls_back_on_denial(self):
+        from contextlib import contextmanager
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from pg_paper_checkpoints import PgPaperCheckpoints
+        owner,rid=uuid4(),uuid4()
+        ordinary=Mock()
+        auth=SimpleNamespace(paper_worker_workspace=ordinary)
+        route={"live_orders_enabled":False}
+        calls=[]
+        @contextmanager
+        def guard(actual):
+            calls.append(actual)
+            raise Denied("forbidden")
+            yield
+        store=PgPaperCheckpoints(auth,owner,route,claim_workspace=guard)
+        sess=dict(id=str(rid),_uid=str(owner),execution_mode="paper",mode="live",live_orders_enabled=False,
+                  feed_binding={"owner":str(owner),"route":route})
+        for _ in range(2):
+            with self.assertRaises(Denied):store.claim_recovery(sess,1)
+        self.assertEqual(calls,[owner])
+        ordinary.assert_not_called()
+        self.assertIsNone(store.claim_workspace)
+        self.assertIsNone(store.run_id)
+
     def test_recovery_binding_rejects_corrupt_or_changed_snapshot(self):
         from copy import deepcopy
         from pg_paper_checkpoints import validate_recovery_binding
