@@ -155,7 +155,9 @@ def case_metadata(settings,available,*,contract_data=False):
     return cases,definitions
 
 
-def scan(saved, rows, start, end, *, engine=None, contract_data=None,secondary_data=None):
+def scan(saved, rows, start, end, *, engine=None, contract_data=None,secondary_data=None,spot_source="legacy_gb_spot"):
+    if spot_source not in ("legacy_gb_spot","upstox_spot") or secondary_data is not None and spot_source!="legacy_gb_spot":
+        raise ValueError("invalid exact setup spot source")
     engine = engine or engine_module()
     settings = normalized(engine, saved["settings"])
     if not 0<=(end-start).days<MAX_DAYS:raise ValueError("invalid setup scan window")
@@ -183,7 +185,7 @@ def scan(saved, rows, start, end, *, engine=None, contract_data=None,secondary_d
     params,available=source_plan(engine,settings)
     paired=validate_secondary(saved,settings,start,end,secondary_data)
     condition_available=available|REFERENCE_IDS if secondary_data is not None else available
-    if contract_data is not None and rows != contract_data["spot"]:
+    if contract_data is not None and (rows != contract_data["spot"] or contract_data["scope"].get("spot_source","legacy_gb_spot")!=spot_source):
         raise ValueError("setup spot data differs from retained contract snapshot")
     contracts = exact_contracts(saved["instrument"], contract_data,start,end,selected_keys(settings))
     cases,definitions=case_metadata(settings,condition_available,contract_data=contract_data is not None)
@@ -232,7 +234,7 @@ def scan(saved, rows, start, end, *, engine=None, contract_data=None,secondary_d
                          **({"secondary_evidence":secondary_evidence} if secondary_data is not None else {})))
     return seal_page(dict(strategy_id=saved["strategy_id"],snapshot_hash=saved["snapshot_hash"],
                 instrument=saved["instrument"],timeframe_minutes=tf,start=start.isoformat(),end=end.isoformat(),
-                source="legacy_gb_spot",scope=("paired_index_entry_condition_research" if secondary_data is not None else
+                source=spot_source,scope=("paired_index_entry_condition_research" if secondary_data is not None else
                      "spot_entry_condition_only" if contract_data is None else "saved_entry_condition_research"),cases=definitions,days=days,
                 **({} if contract_data is None else {"option_archive":"upstox_option","contract_dataset_sha256":canonical(contract_data)[1]}),
                 **({} if secondary_data is None else {"secondary_source":secondary_data["scope"],

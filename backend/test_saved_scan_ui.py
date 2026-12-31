@@ -109,7 +109,7 @@ const node=(tag,text)=>new El(tag,text),$=id=>{if(!fields.has(id))fields.set(id,
 const Option=class{constructor(label,value){this.label=label;this.value=value}};
 const labTable=(host,cols,rows)=>tables.push({cols,rows});
 let epoch=1;const day='2025-10-01',hex='a'.repeat(64),item={strategy_id:'exact',snapshot_hash:hex,instrument:'N50',name:'Case'};
-const receipt={...item,start:day,end:day,scope:'saved_entry_condition_research',option_archive:'upstox_option',contract_dataset_sha256:hex,
+const receipt={...item,start:day,end:day,source:'legacy_gb_spot',scope:'saved_entry_condition_research',option_archive:'upstox_option',contract_dataset_sha256:hex,
  evidence_sha256:hex,timeframe_minutes:1,live:false,execution_eligible:false,contract_mapping_verified:false,calendar_verified:false,provider_verified:false,acquisition_cutoff_verified:false,
  supported_sources:['close'],limitations:[],cases:[{case_index:0,name:'Case',trigger:'cond',enabled:true,entry_conditions:[],legs:[]}],
  days:[{day,minute_count:375,nominal_grid_complete:true,observation_sha256:hex,cases:[{case_index:0,state:'premium_condition_matches',matches:3,unknown_bars:0,
@@ -126,6 +126,9 @@ async function api(path){return path==='/api/workspace/strategies'?{items:[item]
  const contractTable=tables.find(t=>t.cols.includes('Series ID'));
  assert.equal(contractTable.rows[0][2],'26000');assert.equal(contractTable.rows[0][3],'complete_nominal_contract_session');
  assert.equal(setupScanReceipt.contract_dataset_sha256,hex);
+ response={...receipt,source:'upstox_spot'};await $('setupScanRun').onclick();assert.equal(setupScanReceipt,null);
+ $('setupScanSource').value='upstox_spot';await $('setupScanRun').onclick();assert.equal(setupScanReceipt.source,'upstox_spot');
+ $('setupScanSource').value='legacy_gb_spot';
  response={...receipt,contract_dataset_sha256:'invalid'};await $('setupScanRun').onclick();
  assert.equal($('setupScanStatus').textContent,'Invalid setup research receipt');assert.equal(setupScanReceipt,null);
  response={...receipt,execution_eligible:true};await $('setupScanRun').onclick();assert.equal(setupScanReceipt,null);
@@ -146,7 +149,7 @@ const node=(tag,text)=>new El(tag,text),$=id=>{if(!fields.has(id))fields.set(id,
 const Option=class{constructor(label,value){this.label=label;this.value=value}};
 const labTable=(host,cols,rows)=>tables.push({cols,rows});
 let epoch=1;const day='2025-10-01',hex='a'.repeat(64),item={strategy_id:'exact',snapshot_hash:hex,instrument:'N50',secondary_index:'BN',name:'Paired'};
-const receipt={...item,start:day,end:day,scope:'paired_index_entry_condition_research',timeframe_minutes:5,
+const receipt={...item,start:day,end:day,source:'legacy_gb_spot',scope:'paired_index_entry_condition_research',timeframe_minutes:5,
  secondary_source:{instrument:'BN',spot_source:'legacy_gb_spot',first:day,last:day,option_archive:null},
  paired_input_sha256:hex,secondary_dataset_sha256:'b'.repeat(64),evidence_sha256:hex,live:false,execution_eligible:false,contract_mapping_verified:false,calendar_verified:false,provider_verified:false,acquisition_cutoff_verified:false,
  supported_sources:['close','ref_close'],limitations:[],cases:[{case_index:0,name:'Case',trigger:'cond',enabled:true,entry_conditions:[],legs:[]}],

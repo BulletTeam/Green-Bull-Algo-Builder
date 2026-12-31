@@ -1609,33 +1609,37 @@ class MarketMixin:
         from gb_backend.strategy.revision_review import owned_revision
         from gb_backend.strategy.setup_scan import date_window,scan,normalized,engine_module
         from gb_backend.strategy.setup_contracts import selected_keys
-        from .pg_index_minutes import setup_scan_minutes,SOURCE
+        from .pg_index_minutes import setup_scan_minutes,SOURCE,SOURCES
         with self.workspace(token) as (c,owner):
             saved=owned_revision(c,owner,body["strategy_id"],body["snapshot_hash"])
         start,end=date_window(body["start"],body["end"],dt.datetime.now(IST).date())
         try:
+            source=body.get("spot_source",SOURCE)
+            if not isinstance(source,str) or source not in SOURCES:raise ValueError("invalid spot archive source")
+            settings=normalized(engine_module(),saved["settings"])
+            secondary=settings["general"].get("secondary_index")
+            if secondary is not None and source!=SOURCE:raise Denied("paired_setup_requires_legacy_spot_source")
             if "context_start" in body:
                 from gb_backend.strategy.setup_context import context_window,scan_context
                 from .pg_index_minutes import setup_context_minutes
                 context=context_window(body["context_start"],start,end,dt.datetime.now(IST).date())
-                if normalized(engine_module(),saved["settings"])["general"]["chart"]!="spot":raise Denied("spot_retained_context_requires_spot_chart")
-                if normalized(engine_module(),saved["settings"])["general"].get("secondary_index") is not None:raise Denied("retained_context_requires_single_spot_index")
-                archive=setup_context_minutes(self.market_reader,saved["instrument"],context,end)
-                result=scan_context(saved,archive,context,start,end)
+                if settings["general"]["chart"]!="spot":raise Denied("spot_retained_context_requires_spot_chart")
+                if settings["general"].get("secondary_index") is not None:raise Denied("retained_context_requires_single_spot_index")
+                archive=setup_context_minutes(self.market_reader,saved["instrument"],context,end,source=source)
+                result=scan_context(saved,archive,context,start,end,spot_source=source)
             else:
                 data=None
-                settings=normalized(engine_module(),saved["settings"])
-                keys=selected_keys(settings);secondary=settings["general"].get("secondary_index")
+                keys=selected_keys(settings)
                 if keys or secondary is not None:
                     # One repeatable-read snapshot, exact primary and secondary
                     # identities, and optional exact selected option keys.
                     from .builder_history import read_setup_dataset
                     data,_=read_setup_dataset(self.market_reader,dict(instrument=saved["instrument"],
-                        first=start.isoformat(),last=end.isoformat(),spot_source=SOURCE,
+                        first=start.isoformat(),last=end.isoformat(),spot_source=source,
                         option_archive="upstox_option" if keys else None),keys,secondary_index=secondary)
-                rows=data["spot"] if data is not None else setup_scan_minutes(self.market_reader,saved["instrument"],start,end)
+                rows=data["spot"] if data is not None else setup_scan_minutes(self.market_reader,saved["instrument"],start,end,**({} if source==SOURCE else {"source":source}))
                 result=scan(saved,rows,start,end,contract_data=data if keys else None,
-                            secondary_data=data["secondary"] if secondary is not None else None)
+                            secondary_data=data["secondary"] if secondary is not None else None,spot_source=source)
         except (KeyError,AttributeError,OverflowError,IndexError,TypeError,ValueError):
             raise Denied("strategy_setup_research_unavailable") from None
         # Reauthorize immediately before releasing private evidence.
