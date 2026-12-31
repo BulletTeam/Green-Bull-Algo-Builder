@@ -46,12 +46,19 @@ class NotificationService : JobService() {
             Build.VERSION.SDK_INT < 33 ||
                 context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
+        // Android's app-wide notification switch is independent of the
+        // runtime POST_NOTIFICATIONS permission on older Android versions.
+        fun systemNotificationsEnabled(context: Context): Boolean =
+            Build.VERSION.SDK_INT < 24 ||
+                context.getSystemService(NotificationManager::class.java)?.areNotificationsEnabled() == true
+
         fun isScheduled(context: Context): Boolean {
             val scheduler = context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as JobScheduler
             return scheduler.getPendingJob(JOB_ID) != null
         }
 
         fun schedule(context: Context): Boolean {
+            if (!canPost(context) || !systemNotificationsEnabled(context)) return false
             ensureChannels(context)
             val scheduler = context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as JobScheduler
             val job = JobInfo.Builder(JOB_ID, ComponentName(context, NotificationService::class.java))
@@ -137,8 +144,8 @@ class NotificationService : JobService() {
 
     private fun poll() {
         if (!canPost(this)) return
+        if (!systemNotificationsEnabled(this)) return
         val manager = getSystemService(NotificationManager::class.java)
-        if (Build.VERSION.SDK_INT >= 24 && !manager.areNotificationsEnabled()) return
         val cookie = sessionCookie() ?: return
         val batch = request("claim", cookie, JSONObject()) ?: return
         val scope = batch.getString("scope")

@@ -5,7 +5,7 @@ function dockScanDatasetTransfer(host,l){
  source.setAttribute('aria-label','Saved selected scan dataset');dest.setAttribute('aria-label','Destination scan sheet');status.setAttribute('role','status');
  for(const p of l.panels.filter(p=>p.tool==='sheet'))dest.append(new Option(p.sheet_name||('Sheet '+p.id.slice(0,8)),p.id));
  let items=new Map(),preview=null,rev=0;
- const invalidate=()=>{rev++;preview=null;out.replaceChildren();status.textContent='Select and preview exact scan dataset.';};
+ const invalidate=()=>{dockClearLinkedHighlight();rev++;preview=null;out.replaceChildren();status.textContent='Select and preview exact scan dataset.';};
  source.onchange=dest.onchange=invalidate;
  const load=dockButton('Load selected scan datasets',async()=>{invalidate();const gen=epoch,req=rev;
   try{const r=await api('/api/workspace/research/library');if(gen!==epoch||req!==rev||!box.isConnected)return;
@@ -24,6 +24,7 @@ function dockScanDatasetTransfer(host,l){
     throw Error('Invalid exact scan mapping scope');
    preview=r;status.textContent='Exact '+r.rows.length+' selected scan rows · page SHA-256 '+r.scan_page_sha256;
    labTable(out,['Instrument','State','Close','Change %','Volume','Observed day'],r.rows.map((_,i)=>[...'ABCDEF'].map(col=>r.cells[col+(i+1)])));
+   dockLinkedRowActions(out,r,'scan',(i,button)=>dockHighlightMappedRow(out,l,dest,r,i,'scan',status,button,()=>preview===r));
   }catch(e){if(gen===epoch&&req===rev&&box.isConnected)status.textContent=e.message;}
  });
  const map=dockButton('Map pinned scan rows to sheet',async()=>{

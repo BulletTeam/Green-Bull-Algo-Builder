@@ -69,3 +69,44 @@ class PaperReceiptTests(TestCase):
         r=self.project()
         self.assertEqual((r["state"],r["closed_count"],r["open_count"],r["total_pnl"]),
                          ("reconciled_model_receipt",2,0,20))
+
+    def test_future_entries_and_contradictory_native_time_never_certify_totals(self):
+        original=deepcopy(self.row)
+        # Each mutation preserves the same reconciled MTM/cents and case
+        # identity. Chronology alone must defeat the otherwise valid receipt.
+        edits=(
+            lambda s:s["today"][0].update({"in":"09:19"}),
+            lambda s:s["today"][1].update(entry_minute=s["now"]+1),
+            lambda s:s["today"][1].update(entry_minute=s["now"]-1),
+            lambda s:s["today"][1].update(entry_minute=bool(s["now"])),
+            lambda s:s["today"][1].update(te_abs=s["now"]+1),
+            lambda s:s["today"][1].update({"out":"09:19"}),
+            lambda s:s["today"][1].update({"out":"09:15"}),
+            lambda s:s["today"][1].update({"out":"9:16"}),
+        )
+        for edit in edits:
+            self.row=deepcopy(original);edit(self.row["snapshot"])
+            with self.subTest(edit=edit):
+                r=self.project()
+                self.assertEqual(r["state"],"model_evidence_incomplete",r)
+                self.assertNotIn("total_pnl",r)
+                self.assertNotIn("open_trades",r)
+        # A finalized receipt can also contain a same-day trade. It is not
+        # allowed to bypass the observation bound just because it is closed.
+        self.row=deepcopy(original);s=self.row["snapshot"]
+        s["closed"]=[dict(t,open=False) for t in s["today"]]
+        s["closed"][0]["in"]="23:59"
+        s["today"]=[];s["open"]=None
+        self.assertEqual(self.project()["state"],"model_evidence_incomplete")
+
+    def test_exact_native_entry_and_current_mark_or_previous_closed_day(self):
+        s=self.row["snapshot"];entry=s["now"]-2
+        s["today"][0].update(entry_minute=entry,out="09:18")
+        s["today"][1].update(te_abs=entry,out="09:16")
+        r=self.project()
+        self.assertEqual((r["state"],r["total_pnl"]),("reconciled_model_receipt",20))
+        previous=dict(s["today"].pop(),open=False,date="2026-12-02",te_abs=entry-1440,out="15:30")
+        s["closed"]=[previous];s["day_pnl"]=60
+        r=self.project()
+        self.assertEqual((r["state"],r["closed_trade_pnl"],r["open_trade_mtm"],r["total_pnl"]),
+                         ("reconciled_model_receipt",-40,60,20))
