@@ -14,7 +14,7 @@ class SetupScanUICompleteness(TestCase):
 const assert=require('node:assert/strict');
 const fixture={
  strategy_id:"fixture",snapshot_hash:"a".repeat(64),instrument:"N50",start:"2025-10-01",end:"2025-10-03",
- scope:"spot_entry_condition_only",execution_eligible:false,live:false,contract_mapping_verified:false,calendar_verified:false,
+ source:"legacy_gb_spot",scope:"spot_entry_condition_only",execution_eligible:false,live:false,contract_mapping_verified:false,calendar_verified:false,
  provider_verified:false,acquisition_cutoff_verified:false,evidence_sha256:"b".repeat(64),timeframe_minutes:5,
  limitations:[],supported_sources:["close"],cases:[{case_index:0,name:"Case1"},{case_index:1,name:"Case2"}],days:[]
 };
@@ -27,6 +27,8 @@ fixture.days=[{day:d,observation_sha256:"c".repeat(64),minute_count:375,nominal_
  ...["2025-10-02","2025-10-03"].map(day=>({day,observation_sha256:"c".repeat(64),minute_count:0,nominal_grid_complete:false,cases:[unavailable(0),unavailable(1)]}))];
 const tests=[
  ["explicit unknown calendar rows are retained",r=>{},true],
+ ["missing source identity",r=>delete r.source,false],
+ ["different archive source",r=>r.source="upstox_spot",false],
  ["omit first date",r=>r.days.shift(),false],
  ["omit interior date",r=>r.days.splice(1,1),false],
  ["omit last date",r=>r.days.pop(),false],

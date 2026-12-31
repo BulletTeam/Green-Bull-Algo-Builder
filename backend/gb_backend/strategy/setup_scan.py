@@ -103,24 +103,30 @@ def complete_data(engine, rows, day):
     return data
 
 
-def signal_evidence(engine, case, general, sources, bars, day, *, premium=False):
+def signal_evidence(engine, case, general, sources, bars, day, *, premium=False,source_interval=1):
     np = engine.np
+    delay=general["delay"]*source_interval
     conditions = None if case["trigger"] == "time" else engine.eval_cond(sources, case["entry"], bars.n)
-    signals = engine.case_entry_signals(general, case, bars, conditions, delay=general["delay"],premium=premium)
+    signals = engine.case_entry_signals(general, case, bars, conditions, delay=delay,premium=premium)
     effective = dict(case,trigger="cond") if premium and not (case.get("entry_start") or case.get("entry_end")) else case
     start, end = engine.case_entry_bounds(general, effective)
     window = (bars.e % 1440 >= start) & (bars.e % 1440 <= end)
-    window &= bars.e % 1440 + general["delay"] < engine.hm(general["sqoff"])
+    window &= bars.e % 1440 + delay < engine.hm(general["sqoff"])
     if case.get("entry_end"):
-        window &= bars.e % 1440 + general["delay"] <= end
+        window &= bars.e % 1440 + delay <= end
     if conditions is None:
         known=np.ones(bars.n,dtype=bool);values=[]
     else:
         known,values=known_slots(engine,sources,case["entry"],bars.n)
         if general["fresh"]:
             prior=np.r_[True,known[:-1]]
+            # Canonical fresh-entry logic resets the previous condition at
+            # the first chart bar of each complete retained session.
+            prior[np.r_[True,bars.day[1:]!=bars.day[:-1]]]=True
             known=known&prior
-    indices = np.flatnonzero(signals & known)
+    target=bars.day==(day-EPOCH).days
+    window &= target
+    indices = np.flatnonzero(signals & known & target)
     def label(m):
         return day.isoformat() + "T%02d:%02d:00+05:30" % ((int(m)%1440)//60, int(m)%60)
     samples = [dict(closed_at=label(bars.e[i]), open=str(float(bars.o[i])), high=str(float(bars.h[i])),
@@ -138,7 +144,21 @@ def signal_evidence(engine, case, general, sources, bars, day, *, premium=False)
                 samples_truncated=len(indices)>MAX_SAMPLES)
 
 
-def scan(saved, rows, start, end, *, engine=None, contract_data=None,secondary_data=None):
+def case_metadata(settings,available,*,contract_data=False):
+    cases=[];definitions=[]
+    for i,case in enumerate(settings["cases"]):
+        reason=case_capability(case,settings["general"],available,contract_data=contract_data)
+        cases.append((i,case,reason))
+        definitions.append(dict(case_index=i,name=str(case["name"])[:100],trigger=case["trigger"],
+            enabled=bool(case["on"]),entry_conditions=[slot_definition(slot) for slot in case["entry"]],
+            legs=[dict(action=leg["action"],option_type=leg["opt"],role=leg["role"],expiry=leg["exp"],
+                       lots=str(leg["lots"]),strike_mode=leg["strike"]["mode"]) for leg in case["legs"]]))
+    return cases,definitions
+
+
+def scan(saved, rows, start, end, *, engine=None, contract_data=None,secondary_data=None,spot_source="legacy_gb_spot"):
+    if spot_source not in ("legacy_gb_spot","upstox_spot") or secondary_data is not None and spot_source!="legacy_gb_spot":
+        raise ValueError("invalid exact setup spot source")
     engine = engine or engine_module()
     settings = normalized(engine, saved["settings"])
     if not 0<=(end-start).days<MAX_DAYS:raise ValueError("invalid setup scan window")
@@ -166,18 +186,11 @@ def scan(saved, rows, start, end, *, engine=None, contract_data=None,secondary_d
     params,available=source_plan(engine,settings)
     paired=validate_secondary(saved,settings,start,end,secondary_data)
     condition_available=available|REFERENCE_IDS if secondary_data is not None else available
-    if contract_data is not None and rows != contract_data["spot"]:
+    if contract_data is not None and (rows != contract_data["spot"] or contract_data["scope"].get("spot_source","legacy_gb_spot")!=spot_source):
         raise ValueError("setup spot data differs from retained contract snapshot")
     contracts = exact_contracts(saved["instrument"], contract_data,start,end,selected_keys(settings))
-    cases = []
-    definitions = []
-    for i, case in enumerate(settings["cases"]):
-        reason = case_capability(case, general, condition_available, contract_data=contract_data is not None)
-        cases.append((i, case, reason))
-        definitions.append(dict(case_index=i,name=str(case["name"])[:100],trigger=case["trigger"],
-            enabled=bool(case["on"]),entry_conditions=[slot_definition(slot) for slot in case["entry"]],
-            legs=[dict(action=leg["action"],option_type=leg["opt"],role=leg["role"],expiry=leg["exp"],
-                       lots=str(leg["lots"]),strike_mode=leg["strike"]["mode"]) for leg in case["legs"]]))
+    cases,definitions=case_metadata(settings,condition_available,contract_data=contract_data is not None)
+    from .setup_eligibility import gap_evidence,attach_gate_evidence
     days = []
     for offset in range((end-start).days+1):
         day = start + timedelta(days=offset)
@@ -218,12 +231,13 @@ def scan(saved, rows, start, end, *, engine=None, contract_data=None,secondary_d
                 if contract_data is not None and case["on"]:
                     attach_sample_closes(evidence,observed_signals["samples"])
                 daily.append(dict(base,**observed_signals))
+        attach_gate_evidence(daily,cases,general,day,gap_evidence(engine,general,grouped,day,source=spot_source))
         days.append(dict(day=day.isoformat(),minute_count=len(observed),nominal_grid_complete=bars is not None,
                          observation_sha256=canonical(observed)[1],cases=daily,
                          **({"secondary_evidence":secondary_evidence} if secondary_data is not None else {})))
     return seal_page(dict(strategy_id=saved["strategy_id"],snapshot_hash=saved["snapshot_hash"],
                 instrument=saved["instrument"],timeframe_minutes=tf,start=start.isoformat(),end=end.isoformat(),
-                source="legacy_gb_spot",scope=("paired_index_entry_condition_research" if secondary_data is not None else
+                source=spot_source,scope=("paired_index_entry_condition_research" if secondary_data is not None else
                      "spot_entry_condition_only" if contract_data is None else "saved_entry_condition_research"),cases=definitions,days=days,
                 **({} if contract_data is None else {"option_archive":"upstox_option","contract_dataset_sha256":canonical(contract_data)[1]}),
                 **({} if secondary_data is None else {"secondary_source":secondary_data["scope"],
@@ -237,7 +251,7 @@ def scan(saved, rows, start, end, *, engine=None, contract_data=None,secondary_d
                 limitations=["Stored nominal minutes; no historical acquisition cutoff or exchange-session certification.",
                     "Raw OHLC, session-local candle/structure, ORB, finite-window MA/Bollinger/Donchian and observed volume sources only; preceding-session dependencies and recursive indicators remain unknown.",
                     "Missing or non-representable volume counts remain unknown for dependent bars/windows; incomplete cumulative volume invalidates subsequent session VWAP.",
-                    "Expiry, DTE, IV percentile, gap eligibility, leg selection, liquidity, position state and risk gates are not resolved.",
+                    "Known selected-expiry maximum DTE/expiry-day and exact observed spot gap filters are reported separately; raw condition matches are unchanged. Base expiry selection, IV percentile, leg mapping, liquidity, position and risk remain unknown.",
                     "Condition occurrences are not complete strategy setups, backtest trades, orders or fill evidence."] +
                     ([] if contract_data is None else ["Exact retained selected-expiry/fixed-strike option evidence only. Premium conditions require one complete single-contract minute session; no dynamic mapping or complete setup authority."]) +
                     ([] if secondary_data is None else ["Pinned secondary index from the same historical spot source snapshot. Every chart bucket requires all its exact minutes; missing buckets are unknown, never filled. Secondary execution/Backtest/Paper/Live not supported."])))

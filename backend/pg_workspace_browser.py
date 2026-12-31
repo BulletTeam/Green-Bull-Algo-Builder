@@ -280,6 +280,36 @@ def _quant_scanner(browser, origin, alice, bob):
             assert alice.request.post(origin+"/api/admin/data-center/scheduler",headers={"Origin":origin,"X-GB-Principal":alice_uid},
                 data={"action":"pause"}).status==403
             assert ops.request.get(origin+"/api/admin/data-center",headers={"X-GB-Principal":alice_uid}).status==409
+            import json,zipfile
+            from pg_mapped_setup_ci import mapped_binding,mapped_settings,EQUITY
+            from gb_backend.ai.scan_receipts import seal_page
+            saved_mapped=ops.request.post(origin+"/api/workspace/strategies/save",headers={"Origin":origin,"X-GB-Principal":login.json()["uid"]},
+                data=dict(name="Owner browser mapped fixture",instrument="MAPPED",settings=mapped_settings(mapped_binding(EQUITY))))
+            assert saved_mapped.ok,saved_mapped.text()
+            mapped_item=saved_mapped.json()
+            _open_quant_page(op,"Scan")
+            op.locator("#setupScanRefresh").click()
+            expect(op.locator("#setupScanStrategy")).to_contain_text("Owner browser mapped fixture")
+            op.locator("#setupScanStrategy").select_option(mapped_item["strategy_id"])
+            expect(op.locator("#setupScanMappedHint")).to_be_visible()
+            expect(op.locator("#setupScanSource")).to_be_disabled()
+            expect(op.locator("#setupScanContextStart")).to_be_disabled()
+            op.locator("#setupScanStart").fill("2023-02-02")
+            op.locator("#setupScanEnd").fill("2023-02-02")
+            op.locator("#setupScanRun").click()
+            expect(op.locator("#setupScanResults")).to_contain_text("Exact retained Dhan EQUITY")
+            expect(op.locator("#setupScanResults")).to_contain_text("spot condition matches")
+            expect(op.locator("#setupScanResults")).to_contain_text("Exact mapped source close")
+            with op.expect_download() as mapped_download:op.locator("#setupScanExport").click()
+            with open(mapped_download.value.path(),encoding="utf-8") as stream:mapped_receipt=json.load(stream)
+            assert mapped_receipt==seal_page(mapped_receipt)
+            assert mapped_receipt["scope"]=="mapped_saved_entry_conditions"
+            assert float(mapped_receipt["days"][0]["cases"][0]["samples"][0]["retained_mapped_close"]["close"])==125
+            with op.expect_download() as mapped_xlsx:op.locator("#setupScanExcel").click()
+            with zipfile.ZipFile(mapped_xlsx.value.path()) as archive:
+                assert mapped_receipt["mapped_identity"]["series_id"].encode() in archive.read("xl/worksheets/sheet2.xml")
+            assert ops.request.post(origin+"/api/workspace/strategies/archive",headers={"Origin":origin,"X-GB-Principal":login.json()["uid"]},
+                data=dict(strategy_id=mapped_item["strategy_id"],visibility_revision=mapped_item["visibility_revision"])).ok
             _open_quant_page(op,"Alerts")
             op.locator("#quantNoticePrefs summary").click()
             expect(op.locator("#quantNoticePrefStatus")).to_contain_text("Saved preferences")
@@ -678,6 +708,26 @@ def _quant_scanner(browser, origin, alice, bob):
         assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
         from quant_copilot_browser import exercise_quant_copilot
         exercise_quant_copilot(p,origin,alice_uid,"FIXTUREB")
+        # Same owner retained the Desk citation fixture earlier; read it from
+        # normal Quant notebook, not a second backtest or a broker request.
+        p.locator("#dockTools").get_by_role("button",name="Research Notepad",exact=True).click()
+        p.get_by_role("button",name="Load citation strategies",exact=True).click()
+        pick=p.get_by_label("Citation saved strategy revision",exact=True)
+        option=pick.locator("option").filter(has_text="BROWSER STRATEGY")
+        expect(option).to_have_count(1)
+        pick.select_option(value=option.get_attribute("value"))
+        with p.expect_response(lambda r:r.url==origin+"/api/workspace/backtest/reports") as runs:
+            p.get_by_role("button",name="Load citation completed runs",exact=True).click()
+        assert runs.value.ok and runs.value.request.header_value("x-gb-principal")==alice_uid
+        retained=runs.value.json()["items"][0]
+        p.get_by_label("Citation completed run",exact=True).select_option(retained["run_id"])
+        p.get_by_role("button",name="Link completed run citation",exact=True).click()
+        expect(p.get_by_text("Completed historical run "+retained["run_id"],exact=False)).to_be_visible()
+        with p.expect_response(lambda r:r.url==origin+"/api/workspace/backtest/report") as opened:
+            p.get_by_role("button",name="Inspect citation 1",exact=True).click()
+        assert opened.value.ok and opened.value.request.header_value("x-gb-principal")==alice_uid
+        expect(p.get_by_text("Retained historical simulation",exact=False)).to_be_visible()
+        print("QUANT COMPLETED RUN CITATION PASS: normal notebook read exact existing retained report without recomputation",flush=True)
         from pinned_chart_range_browser import exercise_pinned_chart_range_browser
         exercise_pinned_chart_range_browser(p,origin)
         from option_archive_browser import exercise_option_archive_browser
@@ -859,17 +909,38 @@ def _quant_scanner(browser, origin, alice, bob):
         expect(row).to_contain_text(name)
         row.get_by_role("button",name="Load saved scan",exact=True).click()
         expect(p.locator("#scanStatus")).to_contain_text("Loaded immutable")
+        expect(row.get_by_role("button",name="Enable daily match alert")).to_be_visible()
+        p.once("dialog",lambda d:d.accept())
+        with p.expect_response(lambda r:r.url==origin+path+"/alerts/set") as enabled:
+            row.get_by_role("button",name="Enable daily match alert").click()
+        assert enabled.value.ok,enabled.value.text()
+        assert enabled.value.json()["scan_id"]==saved["scan_id"] and enabled.value.json()["digest"]==saved["digest"]
+        expect(row.get_by_role("button",name="Disable daily match alert")).to_be_visible()
+        assert not any(x["scan_id"]==saved["scan_id"] for x in bob.request.get(origin+path+"/alerts").json()["items"])
+        with p.expect_response(lambda r:r.url==origin+path+"/alerts/set") as disabled:
+            row.get_by_role("button",name="Disable daily match alert").click()
+        assert disabled.value.ok and disabled.value.json()["enabled"] is False
+        expect(row.get_by_role("button",name="Enable daily match alert")).to_be_visible()
+        print("SAVED SCAN ALERT MOBILE CONTROL PASS: exact private saved revision enable/disable",flush=True)
         assert not any(x["scan_id"]==saved["scan_id"] for x in
                        bob.request.get(origin+path+"/library").json()["items"])
         from saved_scan_dock_browser import exercise_saved_scan_dock_browser
         exercise_saved_scan_dock_browser(p,origin,saved)
+        # Returning to Scan normally starts library + alert refresh. Await the
+        # old owner's settled visible controls before intentionally replacing
+        # the cookie; otherwise that in-flight GET legitimately clears the page
+        # before this deliberate stale WRITE acceptance can exercise its fence.
+        expect(p.locator("#t-scan")).to_be_visible()
+        expect(p.locator("#scanLibraryRefresh")).to_be_enabled()
+        expect(row).to_contain_text(name)
+        expect(p.locator("#scanName")).to_be_visible()
+        p.locator("#scanName").fill("Must not be saved under the changed session")
         # A changed session cannot save another account's already-rendered draft.
         alice.add_cookies(bob.cookies())
         assert alice.request.get(origin+"/api/auth/me").json()["uid"]==bob_uid
         stale=alice.request.get(origin+"/api/workspace/labs/layout",headers={"X-GB-Principal":alice_uid})
         assert stale.status==409 and stale.json()["error"]=="profile_session_changed"
 
-        p.locator("#scanName").fill("Must not be saved under the changed session")
         with p.expect_response(lambda r:r.url==origin+path+"/save") as denied:
             p.locator("#scanSave").click()
         assert denied.value.status==409,denied.value.text()
@@ -2340,6 +2411,40 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#dockSelection")).to_contain_text("Stress fixture")
             page.get_by_label("Research note",exact=True).fill("browser private research")
             page.get_by_label("Notebook title",exact=True).fill("Research journal")
+            # Actual owner-scoped citation sources. Retain a synthetic completed report through the
+            # canonical persistence service; this is a citation test, not a simulated-order claim.
+            from gb_backend.strategy.pg_backtest_reports import retain as retain_citation_run
+            from gb_backend.strategy.pg_strategy_library import export_owned as citation_strategy
+            citation_owner=uuid.UUID(page.request.get(origin+"/api/auth/me").json()["uid"])
+            citation_run=uuid.uuid4()
+            with auth.workspaces.workspace(citation_owner) as connection:
+                source_strategy=citation_strategy(connection,citation_owner,saved["strategy_id"])
+                retain_citation_run(connection,citation_owner,citation_run,"f"*64,source_strategy,
+                    dict(backtest_performed=True,execution_eligible=False,live_orders_enabled=False,strategy_id=saved["strategy_id"],snapshot_hash=saved["snapshot_hash"],result=dict(stats=dict(all=dict(trades=1))),test_scope="citation_only_fixture"),{})
+            citation_scan=page.evaluate("""async()=>api('/api/workspace/scans/save',{name:'Browser citation scan',criteria:{exchange:'NSE',as_of:null,filters:{group:'all',children:[{left:{field:'close',offset:0},op:'gt',right:{number:'100'}}]}}})""")
+            citation_report=page.evaluate("""async()=>{const x=(await api('/api/workspace/research/library')).items.find(x=>x.timeframe==='daily');return api('/api/workspace/research/read',{report_id:x.report_id});}""")
+            page.get_by_role("button",name="Load citation research snapshots",exact=True).click()
+            page.get_by_label("Citation saved research snapshot",exact=True).select_option(citation_report["report_id"])
+            page.get_by_role("button",name="Link exact research citation",exact=True).click()
+            expect(page.get_by_text("Saved research snapshot · "+citation_report["report_id"],exact=False)).to_be_visible()
+            page.get_by_label("Citation first observed day",exact=True).fill(citation_report["report"]["bars"][0]["day"])
+            page.get_by_label("Citation last observed day",exact=True).fill(citation_report["report"]["bars"][-1]["day"])
+            page.get_by_role("button",name="Link exact research citation",exact=True).click()
+            expect(page.get_by_text("Stored daily range ",exact=False)).to_be_visible()
+            page.get_by_role("button",name="Load citation strategies",exact=True).click()
+            page.get_by_label("Citation saved strategy revision",exact=True).select_option(saved["strategy_id"]+"|"+saved["snapshot_hash"])
+            page.get_by_role("button",name="Link strategy citation",exact=True).click()
+            expect(page.get_by_text("Strategy revision "+saved["strategy_id"],exact=False)).to_be_visible()
+            page.get_by_role("button",name="Inspect citation 3",exact=True).click()
+            expect(page.get_by_text("Read-only saved identity",exact=False)).to_contain_text("0 case(s) · execution not evaluated")
+            page.get_by_role("button",name="Load citation completed runs",exact=True).click()
+            page.get_by_label("Citation completed run",exact=True).select_option(str(citation_run))
+            page.get_by_role("button",name="Link completed run citation",exact=True).click()
+            expect(page.get_by_text("Completed historical run "+str(citation_run),exact=False)).to_be_visible()
+            page.get_by_role("button",name="Load citation saved scans",exact=True).click()
+            page.get_by_label("Citation saved scan definition",exact=True).select_option(citation_scan["scan_id"])
+            page.get_by_role("button",name="Link saved scan definition citation",exact=True).click()
+            expect(page.get_by_text("Saved scan definition (not match) "+citation_scan["scan_id"],exact=False)).to_be_visible()
             page.get_by_label("Research hypothesis",exact=True).fill("Compare evidence")
             page.get_by_role("button",name="Add heading",exact=True).click()
             page.get_by_label("Heading 1",exact=True).fill("Evidence notes")
@@ -2585,6 +2690,10 @@ def exercise_browser(pools,directory,root):
             expect(page.get_by_label("Notebook title",exact=True)).to_have_value("Research journal")
             expect(page.get_by_label("Verify source",exact=True)).to_be_checked()
             expect(page.get_by_label("Heading 1",exact=True)).to_have_value("Evidence notes")
+            for i,expected_citation in enumerate(("Immutable saved source","Stored daily range ·","Read-only saved identity","Retained historical simulation","Saved criteria only"),1):
+                page.get_by_role("button",name="Inspect citation "+str(i),exact=True).click()
+                expect(page.get_by_text(expected_citation,exact=False)).to_be_visible()
+            print("NOTEBOOK TYPED CITATIONS PASS: actual owner snapshot/range, exact revision, retained run and definition links reopen and inspect via user controls; no new run")
             expect(page.get_by_label("Paragraph 2",exact=True)).to_have_value("<script>literal only</script>")
             expect(page.get_by_label("Table 3 row 1 column 1",exact=True)).to_have_value("Risk")
             expect(page.get_by_label("Table 3 row 2 column 1",exact=True)).to_have_value("=1+2")
@@ -2869,6 +2978,140 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#setupScanExcel")).to_be_disabled()
             page.evaluate("""async item=>api('/api/workspace/strategies/archive',{
               strategy_id:item.strategy_id,visibility_revision:item.visibility_revision})""",setup_item)
+            context_item=page.evaluate("""async()=>api('/api/workspace/strategies/save',{
+              name:'Browser retained context fixture',instrument:'N50',
+              settings:{general:{tf:5,fresh:false,win_from:'09:20',win_to:'09:30'},ind:{},
+                cases:[{name:'Previous close known',entry:[{l:'pdc',op:'above',r:'number',num:23000}]}]}})""")
+            page.locator("#setupScanRefresh").click()
+            expect(page.locator("#setupScanStrategy")).to_contain_text("Browser retained context fixture")
+            page.locator("#setupScanStrategy").select_option(context_item["strategy_id"])
+            page.locator("#setupScanStart").fill("2026-11-27")
+            page.locator("#setupScanEnd").fill("2026-11-27")
+            page.locator("#setupScanContextStart").fill("2026-11-26")
+            page.locator("#setupScanRun").click()
+            expect(page.locator("#setupScanStatus")).to_contain_text("Full strategy setup remains unknown")
+            # The earlier reference fixture deliberately marks Nov27 closed,
+            # despite retained legacy rows. The product must refuse context.
+            expect(page.locator("#setupScanResults")).to_contain_text("reviewed calendar conflict or nonregular session")
+            # Separate complete contiguous sessions with no reviewed conflict.
+            page.locator("#setupScanStart").fill("2026-12-01")
+            page.locator("#setupScanEnd").fill("2026-12-01")
+            page.locator("#setupScanContextStart").fill("2026-11-30")
+            page.locator("#setupScanRun").click()
+            expect(page.locator("#setupScanStatus")).to_contain_text("Full strategy setup remains unknown")
+            expect(page.locator("#setupScanResults")).to_contain_text("actual seed 2026-11-30")
+            expect(page.locator("#setupScanResults")).to_contain_text("spot condition matches")
+            with page.expect_download() as context_download:
+                page.locator("#setupScanExport").click()
+            with open(context_download.value.path(),encoding="utf-8") as stream:
+                context_receipt=json.load(stream)
+            assert context_receipt==seal_page(context_receipt) and context_receipt["snapshot_hash"]==context_item["snapshot_hash"]
+            assert len(context_receipt["context_days"])==2 and context_receipt["days"][0]["cases"][0]["matches"]==3
+            assert context_receipt["days"][0]["cases"][0]["samples"][0]["conditions"][0]["left"]=="24000.0"
+            with page.expect_download() as context_xlsx:
+                page.locator("#setupScanExcel").click()
+            with zipfile.ZipFile(context_xlsx.value.path()) as archive:
+                assert archive.testzip() is None and context_receipt["context_archive_sha256"].encode() in archive.read("xl/worksheets/sheet4.xml")
+                assert [x.attrib["name"] for x in ET.fromstring(archive.read("xl/workbook.xml")).findall(".//s:sheet",ns)][-1]=="Retained context"
+            page.locator("#setupScanContextStart").fill("2026-11-29")
+            expect(page.locator("#setupScanExport")).to_be_disabled()
+            page.locator("#setupScanRun").click()
+            expect(page.locator("#setupScanResults")).to_contain_text("prior context gap")
+            page.evaluate("""async item=>api('/api/workspace/strategies/archive',{
+              strategy_id:item.strategy_id,visibility_revision:item.visibility_revision})""",context_item)
+            source_item=page.evaluate("""async()=>api('/api/workspace/strategies/save',{
+              name:'Browser explicit retained source',instrument:'N50',
+              settings:{general:{tf:5,fresh:false,win_from:'09:20',win_to:'09:30'},ind:{},
+                cases:[{name:'Selected source',entry:[{l:'close',op:'above',r:'number',num:150}]}]}})""")
+            page.locator("#setupScanRefresh").click()
+            expect(page.locator("#setupScanStrategy")).to_contain_text("Browser explicit retained source")
+            page.locator("#setupScanStrategy").select_option(source_item["strategy_id"])
+            page.locator("#setupScanStart").fill("2023-02-02")
+            page.locator("#setupScanEnd").fill("2023-02-02")
+            page.locator("#setupScanRun").click()
+            expect(page.locator("#setupScanResults")).to_contain_text("no observed spot match")
+            page.locator("#setupScanSource").select_option("upstox_spot")
+            expect(page.locator("#setupScanExport")).to_be_disabled()
+            page.locator("#setupScanRun").click()
+            expect(page.locator("#setupScanResults")).to_contain_text("spot condition matches")
+            expect(page.locator("#setupScanResults")).to_contain_text("retained upstox_spot")
+            with page.expect_download() as source_download:page.locator("#setupScanExport").click()
+            with open(source_download.value.path(),encoding="utf-8") as stream:source_receipt=json.load(stream)
+            assert source_receipt==seal_page(source_receipt) and source_receipt["source"]=="upstox_spot"
+            assert source_receipt["days"][0]["cases"][0]["samples"][0]["close"]=="300.0"
+            page.evaluate("""async item=>api('/api/workspace/strategies/archive',{
+              strategy_id:item.strategy_id,visibility_revision:item.visibility_revision})""",source_item)
+            premium_item=page.evaluate("""async()=>api('/api/workspace/strategies/save',{
+              name:'Browser exact premium context',instrument:'N50',
+              settings:{general:{chart:'prem',tf:5,fresh:false,win_from:'09:20',win_to:'09:30'},ind:{},
+                cases:[{name:'Premium conditions',exp:'selected',expiry_date:'2023-02-03',strike:{mode:'fixed',fixed:26000},
+                  entry:[{l:'close',op:'above',r:'pdh'},{l:'rsi',op:'above',r:'number',num:50}]}]}})""")
+            page.locator("#setupScanRefresh").click()
+            expect(page.locator("#setupScanStrategy")).to_contain_text("Browser exact premium context")
+            page.locator("#setupScanStrategy").select_option(premium_item["strategy_id"])
+            page.locator("#setupScanStart").fill("2023-02-02")
+            page.locator("#setupScanEnd").fill("2023-02-02")
+            page.locator("#setupScanContextStart").fill("2023-02-01")
+            page.locator("#setupScanRun").click()
+            expect(page.locator("#setupScanResults")).to_contain_text("premium condition matches")
+            expect(page.locator("#setupScanResults")).to_contain_text("Retained premium price source upstox_option")
+            expect(page.locator("#setupScanResults")).to_contain_text("Exact retained premium close")
+            with page.expect_download() as premium_download:page.locator("#setupScanExport").click()
+            with open(premium_download.value.path(),encoding="utf-8") as stream:premium_receipt=json.load(stream)
+            assert premium_receipt==seal_page(premium_receipt) and premium_receipt["price_source"]=="upstox_option"
+            assert premium_receipt["days"][0]["cases"][0]["samples"][0]["close"]=="35.0"
+            with page.expect_download() as premium_xlsx:page.locator("#setupScanExcel").click()
+            with zipfile.ZipFile(premium_xlsx.value.path()) as archive:
+                assert premium_receipt["premium_contract"]["series_id"].encode() in archive.read("xl/worksheets/sheet2.xml")
+            page.evaluate("""async item=>api('/api/workspace/strategies/archive',{
+              strategy_id:item.strategy_id,visibility_revision:item.visibility_revision})""",premium_item)
+            gate_item=page.evaluate("""async()=>api('/api/workspace/strategies/save',{
+              name:'Browser independently rejected setup',instrument:'N50',
+              settings:{general:{tf:5,fresh:false,win_from:'09:20',win_to:'09:30',gap_max:5,max_dte:0,ivp_min:10},ind:{},
+                cases:[{name:'Raw matches only',exp:'selected',expiry_date:'2023-02-03',strike:{mode:'fixed',fixed:26000},
+                  entry:[{l:'close',op:'above',r:'number',num:150}]}]}})""")
+            page.locator("#setupScanRefresh").click()
+            expect(page.locator("#setupScanStrategy")).to_contain_text("Browser independently rejected setup")
+            page.locator("#setupScanStrategy").select_option(gate_item["strategy_id"])
+            page.locator("#setupScanSource").select_option("upstox_spot")
+            page.locator("#setupScanStart").fill("2023-02-02")
+            page.locator("#setupScanEnd").fill("2023-02-02")
+            page.locator("#setupScanContextStart").fill("2023-02-01")
+            page.locator("#setupScanRun").click()
+            expect(page.locator("#setupScanResults")).to_contain_text("Known filter rejection — condition occurrences remain")
+            expect(page.locator("#setupScanResults")).to_contain_text("spot condition matches")
+            expect(page.locator("#setupScanResults")).to_contain_text("selected_expiry_above_saved_max_dte")
+            with page.expect_download() as gate_download:page.locator("#setupScanExport").click()
+            with open(gate_download.value.path(),encoding="utf-8") as stream:gate_receipt=json.load(stream)
+            assert gate_receipt==seal_page(gate_receipt)
+            assert gate_receipt["days"][0]["cases"][0]["matches"]==3
+            assert gate_receipt["days"][0]["cases"][0]["eligibility"]["known_filter_rejection"]
+            with page.expect_download() as gate_xlsx:page.locator("#setupScanExcel").click()
+            with zipfile.ZipFile(gate_xlsx.value.path()) as archive:
+                assert b"known_filter_rejection" in archive.read("xl/worksheets/sheet1.xml")
+            page.evaluate("""async item=>api('/api/workspace/strategies/archive',{
+              strategy_id:item.strategy_id,visibility_revision:item.visibility_revision})""",gate_item)
+            replay_item=page.evaluate("""async()=>api('/api/workspace/strategies/save',{
+              name:'Browser setup reproducible package',instrument:'N50',
+              settings:{general:{tf:5,fresh:false,win_from:'09:20',win_to:'09:30'},ind:{},
+                cases:[{name:'Exact raw inputs',entry:[{l:'close',op:'above',r:'number',num:300}]}]}})""")
+            page.locator("#setupScanRefresh").click()
+            expect(page.locator("#setupScanStrategy")).to_contain_text("Browser setup reproducible package")
+            page.locator("#setupScanStrategy").select_option(replay_item["strategy_id"])
+            page.locator("#setupScanStart").fill("2023-02-06")
+            page.locator("#setupScanEnd").fill("2023-02-06")
+            page.locator("#setupScanRun").click()
+            expect(page.locator("#setupScanResults")).to_contain_text("spot condition matches")
+            with page.expect_download() as replay_download:page.locator("#setupScanPackage").click()
+            with open(replay_download.value.path(),encoding="utf-8") as stream:raw_package=stream.read()
+            from gb_backend.strategy.setup_reproduction import reproduce
+            replay_result=reproduce(raw_package)
+            assert replay_result["receipt"]["snapshot_hash"]==replay_item["snapshot_hash"]
+            assert replay_result["receipt"]["days"][0]["cases"][0]["matches"]==3
+            from hashlib import sha256 as package_digest
+            expect(page.locator("#setupScanStatus")).to_contain_text(package_digest(raw_package.encode()).hexdigest())
+            page.evaluate("""async item=>api('/api/workspace/strategies/archive',{
+              strategy_id:item.strategy_id,visibility_revision:item.visibility_revision})""",replay_item)
             page.locator("#labSymbol").fill("FIXTUREB")
             page.locator("#labForm button").click()
             expect(page.locator("#labStatus")).to_contain_text("120 observations")
@@ -3896,6 +4139,11 @@ def exercise_browser(pools,directory,root):
             _signed_in_strategy_builder(browser,origin)
             from pg_completed_backtest_browser import exercise_completed_backtest_browser
             exercise_completed_backtest_browser(browser,origin)
+            # Independent disposable login quota after earlier browser cases.
+            from sqlalchemy import text
+            with pools["identity"].transaction() as c:c.execute(text("DELETE FROM gb_identity.attempts"))
+            from pg_sheet_graph_browser import exercise_sheet_graph_browser
+            exercise_sheet_graph_browser(browser,origin)
             browser.close()
         print("PRIVATE DESK HTTPS BROWSER PASS: sign-in/out, manual holding create/edit, watchlist, write-only token, account isolation, admin panel",flush=True)
     finally:

@@ -783,6 +783,27 @@ def exercise_market(pools,root):
         assert saved_scan.status_code==200,saved_scan.text
         scan_id=saved_scan.json()["scan_id"]
         assert c.post(scan+"/save",json={"name":"CI daily scan","criteria":criteria}).json()==saved_scan.json()
+        # Typed citations: owner-only immutable source identities, not scan recomputation.
+        scan_meta=next(x for x in c.get(scan+"/library").json()["items"] if x["scan_id"]==scan_id)
+        first_day=stored["report"]["bars"][0]["day"];last_day=stored["report"]["bars"][-1]["day"]
+        references=[dict(kind="strategy_revision",**{k:setup_item[k] for k in ("strategy_id","snapshot_hash")}),
+                    dict(kind="scan_definition",scan_id=scan_id,digest=scan_meta["digest"],created_at=scan_meta["created_at"]),
+                    dict(kind="research_range",report_id=stored["report_id"],evidence_sha256=stored["evidence_sha256"],created_at=stored["created_at"],first=first_day,last=last_day)]
+        strategy_cite={k:setup_item[k] for k in ("strategy_id","snapshot_hash")}
+        identity=c.post(dock+"/citations/strategy",json=strategy_cite)
+        assert identity.status_code==200,identity.text
+        assert identity.json()["execution_eligible"] is False and "settings" not in identity.json()
+        assert c.post(dock+"/citations/strategy",json={**strategy_cite,"snapshot_hash":"f"*64}).status_code==404
+        cite_panel=dict(state["labs"][0]["panels"][0],notebook=dict(title="Exact citations",tags=[],hypothesis="",decision="",tasks=[],reports=[],citations=references))
+        cite_layout={"active":lab_id,"labs":[dict(state["labs"][0],panels=[cite_panel]) ]}
+        cite_project={"project_id":pid,"name":"Citation project","revision":2,"layout":cite_layout}
+        cite=c.post(dock+"/projects/save",json=cite_project)
+        assert cite.status_code==200,cite.text
+        assert c.post(dock+"/projects/read",json={"project_id":pid}).json()["layout"]==cite_layout
+        from copy import deepcopy
+        forged=deepcopy(cite_project);forged["revision"]=3;forged["layout"]["labs"][0]["panels"][0]["notebook"]["citations"][2]["evidence_sha256"]="f"*64
+        assert c.post(dock+"/projects/save",json=forged).status_code==404
+        assert c.post(dock+"/projects/read",json={"project_id":pid}).json()["revision"]==3
         saved_body={"criteria":None,"scan_id":scan_id,"after":None}
         assert c.post(scan+"/run",json=saved_body).json()["items"]==scanned["items"]
         scan_lab=dict(id=str(uuid4()),name="Pinned scan Lab",kind="stock",members=[],strategy=None,
@@ -819,6 +840,41 @@ def exercise_market(pools,root):
         edited=c.post(dock+"/sheet/snapshot",json=dict(scan_sheet,cells=dict(scan_sheet["cells"],C1="1")))
         assert edited.status_code==200 and "C1" not in edited.json()["lineage"] and "F2" not in edited.json()["lineage"]
         print("PINNED SCAN MAPPING PASS: exact selected page, private literal grid and transitive lineage, edits invalidate source",flush=True)
+        # A separate named same-Lab sheet links the exact mapped cell. No
+        # reread of latest scan/daily data or synthetic implied value.
+        graph_lab,source_sheet,target_sheet,project=[str(uuid4()) for _ in range(4)]
+        source_panel=dict(id=source_sheet,tool="sheet",wide=False,note="",sheet_name="Exact scan source",
+                          cells=dict(mapped["cells"]),sheet_pins=[mapped["report_id"]])
+        target_panel=dict(id=target_sheet,tool="sheet",wide=False,note="",sheet_name="Linked calculation",
+                          cells={"A1":f'=GB.CELL("{source_sheet}","C1")',"B1":"=A1*2"})
+        graph=dict(lab=dict(id=graph_lab,name="Exact linked workbook",kind="stock",members=member,
+                           strategy=None,panels=[source_panel,target_panel]))
+        response=c.post(dock+"/sheet/graph",json=graph);assert response.status_code==200,response.text
+        graph_receipt=response.json()
+        assert graph_receipt["evidence_sha256"]==canonical({k:v for k,v in graph_receipt.items() if k!="evidence_sha256"})[1]
+        destination=next(s for s in graph_receipt["sheets"] if s["sheet"]["sheet_id"]==target_sheet)
+        result=destination["result"]
+        assert Decimal(result["cells"]["B1"]["value"])==Decimal(mapped["cells"]["C1"])*2
+        assert result["lineage"]["B1"][0]["scan_page_sha256"]==exact_page["evidence_sha256"]
+        assert destination["references"]["A1"][0]["sheet_id"]==source_sheet
+        graph_export=c.post(dock+"/sheet/graph/xlsx",json=dict(graph,expected_sha256=graph_receipt["evidence_sha256"]))
+        assert graph_export.status_code==200 and graph_export.json()["evidence_sha256"]==graph_receipt["evidence_sha256"],graph_export.text
+        assert c.post(dock+"/sheet/graph/xlsx",json=dict(graph,expected_sha256="0"*64)).status_code==400
+        layout_graph=dict(active=graph_lab,labs=[graph["lab"]])
+        saved_graph=c.post(dock+"/projects/save",json=dict(project_id=project,name="Exact linked workbook",revision=0,layout=layout_graph))
+        assert saved_graph.status_code==200,saved_graph.text
+        reopen=c.post(dock+"/projects/revision",json=dict(project_id=project,revision=1))
+        assert reopen.status_code==200,reopen.text
+        persisted=reopen.json()["layout"]["labs"][0]
+        assert c.post(dock+"/sheet/graph",json=dict(lab=persisted)).json()==graph_receipt
+        cycle_graph=dict(lab=dict(graph["lab"],panels=[dict(source_panel,cells=dict(source_panel["cells"],
+                    C1=f'=GB.CELL("{target_sheet}","A1")')),target_panel]))
+        cycle=c.post(dock+"/sheet/graph",json=cycle_graph)
+        assert cycle.status_code==200,cycle.text
+        for z in cycle.json()["sheets"]:
+            if z["sheet"]["sheet_id"]==target_sheet:assert z["result"]["cells"]["A1"]["error"]=="CYCLE"
+        print("LINKED SHEET GRAPH PASS: exact saved scan literal lineage across cells, persisted reopen and cycle",flush=True)
+
 
         assert c.post(scan+"/run",json={**body,"owner_id":"other"}).status_code==400
         historical=c.post(scan+"/run",json={**body,"criteria":{**criteria,"as_of":"2025-09-30"}}).json()
@@ -828,12 +884,15 @@ def exercise_market(pools,root):
         assert c.post(setup,json=setup_body).status_code==401
         assert c.post("/api/auth/login",json={"username":"bob","password":"ci-fixture-password-123"}).status_code==200
         assert c.get(scan+"/library").json()["items"]==[]
+        assert c.post(dock+"/projects/save",json={**cite_project,"project_id":str(uuid4()),"revision":0}).status_code==404
+        assert c.post(dock+"/citations/strategy",json=strategy_cite).status_code==404
         assert c.post(setup,json=setup_body).status_code==404
         assert c.post(scan+"/run",json=saved_body).status_code==404
         assert c.post(dock+"/projects/save",json=dict(scan_project,project_id=str(uuid4()))).status_code==404
         assert c.post(scan+"/snapshot",json=snapshot_body).status_code==404
         assert c.post(dock+"/dataset/scan",json=mapping_args).status_code==404
         assert c.post(dock+"/sheet/snapshot",json=scan_sheet).status_code==404
+        assert c.post(dock+"/sheet/graph",json=graph).status_code==404
 
         assert c.post(scan+"/history",json={**saved_body,"start":"2025-09-29","end":"2025-10-01"}).status_code==404
         assert c.post(scan+"/archive",json={"scan_id":scan_id}).status_code==404
@@ -1187,6 +1246,7 @@ def exercise_calendar_chart(pools):
     with TestClient(create_app(None,origin,auth=auth),base_url=origin,headers={"Origin":origin}) as client:
         scope=dict(symbol="PERIODFIXTURE",exchange="BSE",timeframe="monthly",window=20)
         assert client.post("/api/workspace/research",json=scope).status_code==401
+        assert client.post("/api/workspace/charts/stress-replay",json=dict(instrument="SEN",day="2024-03-18",source="legacy_gb_spot")).status_code==401
         assert client.post("/api/auth/login",json=dict(username="alice",password="ci-fixture-password-123")).status_code==200
         _exercise_calendar_chart(pools,client)
 
@@ -1268,3 +1328,25 @@ def _exercise_calendar_chart(pools,client):
     assert result.status_code==200 and not result.json()["live"] and not result.json()["execution_eligible"],result.text
     assert client.post(route,json=dict(symbol="OPT:123",exchange="INDEX",timeframe="monthly",window=20)).status_code==400
     print("INDEX CALENDAR CHART PASS: 375 exact legacy source minutes, no alternate fill, read-only and honest acquisition clock",flush=True)
+    stress_route="/api/workspace/charts/stress-replay"
+    scope=dict(instrument="SEN",day="2024-03-18",source="legacy_gb_spot")
+    legacy=client.post(stress_route,json=scope)
+    assert legacy.status_code==200,legacy.text
+    a=legacy.json()
+    assert a["state"]=="stored_with_gaps" and a["observed_minutes"]==374 and a["missing_minutes"]==1
+    assert a["window_counts"]["1"]["critical"]==374 and a["window_counts"]["5"]["unavailable"]==5
+    assert a["event_count"]==374 and len(a["events"])==50
+    assert a==client.post(stress_route,json=scope).json()
+    alternate=client.post(stress_route,json=dict(scope,source="upstox_spot")).json()
+    assert alternate["state"]=="stored_complete_grid" and alternate["observed_minutes"]==375 and alternate["missing_minutes"]==0
+    assert alternate["evidence_sha256"]!=a["evidence_sha256"] and alternate["calendar_digest"]==a["calendar_digest"]
+    assert alternate["coverage_verified"] and not alternate["provider_verified"] and not alternate["execution_eligible"] and not alternate["live_orders_enabled"]
+    closed=client.post(stress_route,json=dict(scope,day="2024-02-20")).json()
+    assert closed["state"]=="reviewed_closed" and closed["event_count"]==0 and closed["expected_minutes"]==0
+    unknown=client.post(stress_route,json=dict(scope,day="2000-01-03")).json()
+    assert unknown["state"]=="calendar_unreviewed" and unknown["expected_minutes"] is None
+    for invalid_scope in (dict(scope,source="another"),dict(scope,day="2099-01-01"),dict(scope,rows=[])):
+        assert client.post(stress_route,json=invalid_scope).status_code==400
+    assert client.post(stress_route,json=scope,headers={"Origin":"https://other.example"}).status_code==403
+    assert client.post(stress_route,json=scope,headers={"X-GB-Principal":str(uuid.uuid4())}).status_code==409
+    print("HISTORICAL STRESS REPLAY PG PASS: exact date/source 374 vs 375, reviewed grid, no fallback, stable digest, closed/unknown calendar, session guards",flush=True)

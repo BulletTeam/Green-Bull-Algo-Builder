@@ -1,0 +1,95 @@
+"""Disposable PostgreSQL exact owner scan rule, stored closed session and dedup."""
+from datetime import datetime, timedelta, timezone
+from starlette.testclient import TestClient
+from sqlalchemy import text
+from pg_identity import PgIdentity
+from desk_identity_api import create_app
+from gb_backend.database import pg_market as market
+from gb_backend.database.reference_plans import session_row,report as reference_report
+from gb_backend.database.reference_store import apply_reference
+from gb_backend.database.saved_scan_alerts import SavedScanAlertWorker
+from gb_backend.ai.research_evidence import canonical
+
+def exercise_saved_scan_alerts(pools):
+    day="2024-10-10"
+    ins=market.instrument("INESCA010013","SCALERTFIXTURE")
+    obs=market.daily_observation(ins,day,120,120,120,120,500,day+"T16:00:00+05:30",120,0,0,"auto_adjust_false",None)
+    plan=dict(version=1,kind="daily",instruments=[ins],start=day,end=day,observations=[obs])
+    assert market.apply_plan(pools["ingest"],plan,market.report(plan)["sha256"])["state"]=="imported"
+    cal=dict(version=1,kind="calendar",source="reviewed_sqlite_sessions",scope=dict(first=day,last=day),
+        observations=[session_row("NSE_EQ",day,"open","https://www.nseindia.com/market-data/holiday-calendar",
+                     [("09:15","15:30","https://www.nseindia.com/market-data/holiday-calendar")])])
+    assert apply_reference(pools["ingest"],cal,reference_report(cal)["sha256"])["state"]=="imported"
+    auth=PgIdentity(pools["identity"],pools["workspace"],market_reader=pools["reader"])
+    base="https://desk.example";scope="/api/workspace/scans";alerts=scope+"/alerts"
+    criteria=dict(exchange="NSE",as_of=None,timeframe="daily",symbols=["SCALERTFIXTURE"],
+        filters=dict(group="all",children=[dict(left=dict(field="close",offset=0),op="gt",right=dict(number="100"))]))
+    now=datetime(2024,10,11,8,tzinfo=timezone.utc);clock=[now]
+    def sweep():
+        # A cycle intentionally visits only a bounded active-owner keyset
+        # page. The full ordered runtime fixture creates many more users than
+        # the minimal standalone fixture; a single cycle cannot assert that
+        # an arbitrary UUID owner was visited.
+        worker=SavedScanAlertWorker(auth,clock=lambda:clock[0])
+        for _ in range(128):
+            worker.cycle()
+            if worker.after is None:return
+        raise AssertionError("disposable alert owner sweep did not complete")
+    with TestClient(create_app(None,base,auth=auth),base_url=base,headers={"Origin":base}) as owner, \
+         TestClient(create_app(None,base,auth=auth),base_url=base,headers={"Origin":base}) as alice:
+        assert owner.get(alerts).status_code==401
+        for client,name in ((owner,"owner"),(alice,"alice")):
+            response=client.post("/api/auth/login",json={"username":name,"password":"ci-fixture-password-123"})
+            assert response.status_code==200,response.text
+        saved=owner.post(scope+"/save",json=dict(name="Exact daily fixture",criteria=criteria))
+        assert saved.status_code==200,saved.text
+        saved=saved.json();binding=dict(scan_id=saved["scan_id"],digest=saved["digest"],enabled=True)
+        def own_rule(client):
+            return [r for r in client.get(alerts).json()["items"] if r["scan_id"]==saved["scan_id"]]
+        assert own_rule(owner)==[]
+        sweep()
+        assert own_rule(owner)==[]
+        assert alice.post(alerts+"/set",json=binding).status_code==404
+        assert owner.post(alerts+"/set",json=dict(binding,digest="0"*64)).status_code==400
+        broad=owner.post(scope+"/save",json=dict(name="No symbols fixture",criteria=dict(criteria,symbols=[]))).json()
+        assert owner.post(alerts+"/set",json=dict(scan_id=broad["scan_id"],digest=broad["digest"],enabled=True)).status_code==400
+        set_result=owner.post(alerts+"/set",json=binding);assert set_result.status_code==200,set_result.text
+        assert set_result.json()["revision"]==1 and set_result.json()["enabled"]
+        assert owner.post(alerts+"/set",json=binding).json()["revision"]==1
+        sweep()
+        result,=own_rule(owner);receipt=result["latest"]
+        assert receipt["state"]=="match",receipt
+        assert receipt["observed_day"]==day and receipt["scan_digest"]==saved["digest"]
+        assert receipt["receipt_sha256"]==canonical({k:v for k,v in receipt.items() if k!="receipt_sha256"})[1]
+        assert receipt["items"][0]["symbol"]=="SCALERTFIXTURE" and not receipt["execution_eligible"]
+        assert own_rule(alice)==[]
+        # Restart and later due scan of same historical day must not duplicate
+        # or overwrite its exact first positive receipt.
+        event="scan:"+canonical([saved["scan_id"],saved["digest"],day])[1]
+        for _ in range(2):
+            clock[0]+=timedelta(minutes=20)
+            sweep()
+        def notice(client):
+            r=client.post("/api/workspace/notifications/list",json={"before":None})
+            assert r.status_code==200,r.text
+            return [x for x in r.json()["items"] if x["event_id"]==event]
+        assert len(notice(owner))==1 and notice(alice)==[]
+        uid=owner.get("/api/auth/me").json()["uid"]
+        import uuid
+        with pools["workspace"].workspace(uuid.UUID(uid)) as c:
+            rows=c.execute(text("""SELECT receipt FROM gb_private.saved_scan_alert_receipts
+                WHERE scan_id=:s"""),dict(s=uuid.UUID(saved["scan_id"]))).scalars().all()
+            assert rows==[receipt]
+        # Unknown current session produces explicit unavailable, never a new
+        # notification based on stale closes from the previous session.
+        clock[0]+=timedelta(days=1)
+        sweep()
+        assert own_rule(owner)[0]["latest"]["state"]=="unavailable"
+        assert len(notice(owner))==1
+        off=owner.post(alerts+"/set",json=dict(binding,enabled=False)).json();assert off["revision"]==2 and not off["enabled"]
+        clock[0]+=timedelta(minutes=20);sweep()
+        assert own_rule(owner)[0]["latest"] is None
+        assert owner.post(scope+"/archive",json={"scan_id":saved["scan_id"]}).status_code==200
+        assert own_rule(owner)==[]
+        assert owner.post(alerts+"/set",json=binding).status_code==404
+    print("SAVED DAILY SCAN ALERT PASS: exact owner opt-in, completed retained session, digest and foreign denial, durable restart dedup, stale abstention and archive",flush=True)
