@@ -9,6 +9,7 @@ from .research_evidence import canonical
 from .project_package_source import project_source
 from .sheet_model_iv import KIND as MODEL_IV_KIND
 from .project_package_model_iv import project_model_iv,model_formula_display
+from .project_package_citations import project_notebook_citation
 
 KIND="selected_lab_project_package_v1"
 MAX_REPORT=524288
@@ -30,7 +31,8 @@ def _secret_guard(value):
         raise ValueError("selected artifact contains credential-like text; remove it before export")
 
 def validate_scope(body):
-    if (not isinstance(body,dict) or set(body)!={"project_id","revision","project_sha256","selections","expected_sha256"}
+    required={"project_id","revision","project_sha256","selections","expected_sha256"}
+    if (not isinstance(body,dict) or not required<=set(body)<=required|{"citation_selections"}
             or type(body["revision"]) is not int or not 1<=body["revision"]<2**53-1
             or not isinstance(body["project_sha256"],str) or not re.fullmatch("[0-9a-f]{64}",body["project_sha256"])
             or body["expected_sha256"] is not None and (not isinstance(body["expected_sha256"],str)
@@ -43,7 +45,23 @@ def validate_scope(body):
         key=(ident(pair["lab_id"]),ident(pair["panel_id"]))
         if key in seen:raise ValueError("duplicate package panel")
         seen.add(key);selected.append(dict(lab_id=key[0],panel_id=key[1]))
-    return dict(body,project_id=project,selections=sorted(selected,key=lambda x:(x["lab_id"],x["panel_id"])))
+    scope=dict(body,project_id=project,selections=sorted(selected,key=lambda x:(x["lab_id"],x["panel_id"])))
+    citations=body.get("citation_selections",[])
+    if not isinstance(citations,list) or len(citations)>8:raise ValueError("select at most eight explicit citation summaries")
+    checked=[];seen_citations=set()
+    for ref in citations:
+        if (not isinstance(ref,dict) or set(ref)!={"lab_id","panel_id","index","ref_sha256"}
+                or type(ref["index"]) is not int or not 0<=ref["index"]<8
+                or not isinstance(ref["ref_sha256"],str) or not re.fullmatch("[0-9a-f]{64}",ref["ref_sha256"])):
+            raise ValueError("invalid explicit citation selection")
+        parent=(ident(ref["lab_id"]),ident(ref["panel_id"]))
+        key=parent+(ref["index"],)
+        if parent not in seen or key in seen_citations:raise ValueError("citation selection must belong to a selected panel and be unique")
+        seen_citations.add(key)
+        checked.append(dict(lab_id=parent[0],panel_id=parent[1],index=ref["index"],ref_sha256=ref["ref_sha256"]))
+    if "citation_selections" in body:
+        scope["citation_selections"]=sorted(checked,key=lambda x:(x["lab_id"],x["panel_id"],x["index"]))
+    return scope
 
 def _report(receipt,rid):
     if (not isinstance(receipt,dict) or receipt.get("private") is not True or receipt.get("report_id")!=rid
@@ -95,6 +113,8 @@ def build_package(body,project,load_report):
     selected_sheets={(lab["id"],p["id"]) for lab in labs.values() for p in lab["panels"]
                      if p["tool"]=="sheet" and not p.get("collapsed") and (lab["id"],p["id"]) in selected}
     artifacts=[];report_ids=set();expected_reports={}
+    citation_selections=scope.get("citation_selections",[])
+    citation_private_ids=set();citation_source_ids=set()
     for entry in scope["selections"]:
         lab=labs.get(entry["lab_id"])
         p=next((x for x in (lab or {}).get("panels",[]) if x["id"]==entry["panel_id"]),None)
@@ -120,6 +140,23 @@ def build_package(body,project,load_report):
             item["notebook"]={k:deepcopy(notebook[k]) for k in ("title","tags","hypothesis","decision","tasks","blocks") if k in notebook}
             refs=list(notebook.get("reports",[]))
             omissions.append("structured attachment records/bytes and private run/chart citation records excluded; selected authored free text may mention personal content")
+            chosen=[x for x in citation_selections if (x["lab_id"],x["panel_id"])==(lab["id"],p["id"])]
+            if chosen:
+                from .research_artifacts import notebook_citations
+                saved_refs=notebook_citations(notebook.get("citations",[]))
+                summaries=[]
+                for chosen_ref in chosen:
+                    index=chosen_ref["index"]
+                    if index>=len(saved_refs) or canonical(saved_refs[index])[1]!=chosen_ref["ref_sha256"]:
+                        raise ValueError("saved citation changed; reload explicit selection")
+                    ref=saved_refs[index]
+                    projection,private_ids=project_notebook_citation(ref,load_report)
+                    citation_private_ids.update(private_ids);citation_source_ids.add(ref["report_id"])
+                    _secret_guard(projection)
+                    summaries.append(dict(index=index,ref_sha256=chosen_ref["ref_sha256"],
+                                          projection_sha256=canonical(projection)[1],summary=projection))
+                item["citation_summaries"]=summaries
+                omissions.append("Only explicitly selected redacted citation summaries included; private citation records and source rows excluded.")
         elif p["tool"]=="sheet":
             item["sheet"]={k:deepcopy(p[k]) for k in ("sheet_name","cells","sheet_settings") if k in p}
             for raw in p.get("cells",{}).values():
@@ -139,9 +176,13 @@ def build_package(body,project,load_report):
             if not refs:omissions.append("hypothetical assumptions only; no observed market source substituted")
         else:
             omissions.append("configuration only: no pinned materialized tool results in saved panel")
+        if p["tool"]!="notes" and any(x["lab_id"]==lab["id"] and x["panel_id"]==p["id"] for x in citation_selections):
+            raise ValueError("citation selection requires a visible selected Notebook")
         item["report_ids"]=sorted(set(refs))
         report_ids.update(refs)
         _secret_guard(item);artifacts.append(item)
+    if report_ids&citation_source_ids:
+        raise ValueError("remove direct source-report pin before including its redacted citation summary")
     if len(report_ids)>8:raise ValueError("selected package exceeds eight exact saved report sources")
     # Model IV is a narrow exception ONLY for exact visible sheet pins,
     # not a new generic report allowlist entry. Its private model and upstream
@@ -191,6 +232,9 @@ def build_package(body,project,load_report):
                 limitations=["Selected visible panels only. Not a whole-layout export or a current market result.",
                     "Private holdings books, structured broker/account/strategy/attachment records, unselected panels and attachment bytes excluded. Selected authored free text may contain personal content; review it explicitly.",
                     "Owner-pinned source report SHA identifies original receipt; included typed source projection has its own SHA and is not a full original report. Omitted original bytes cannot be verified from this package. Unpinned tools remain configuration."])
+    if citation_selections:
+        report["citation_selections"]=citation_selections
+        report["limitations"].append("Only explicitly chosen Notebook citation summaries are included. Private citation identities and original source observations/rules are omitted; receipt and projection digests are not complete original source bytes.")
     if model_ids:
         report["limitations"].append("Modeled IV aliases identify selected derived receipt projections only; all package formulas are display-only, not runnable GB.IV references. Private model/upstream report identities and raw underlying rows are excluded.")
     _secret_guard(report)
@@ -199,5 +243,7 @@ def build_package(body,project,load_report):
     # expression or any other selected object rather than silently exposing it.
     if any(rid.casefold() in raw.casefold() for rid in model_ids|upstream_ids):
         raise ValueError("selected package contains private modeled IV source identity; remove it before sharing")
+    if any(rid.casefold() in raw.casefold() for rid in citation_private_ids):
+        raise ValueError("selected package contains private citation identity; remove it before sharing")
     if len(raw.encode("utf-8"))>MAX_REPORT:raise ValueError("selected package exceeds 512 KiB; select fewer panels")
     return report,raw,digest
