@@ -53,6 +53,52 @@ void main() {
     expect(desk, 1);
   });
 
+  testWidgets('VPS notification permission or schedule changes require a post-risk user action', (tester) async {
+    var stateCalls = 0;
+    var enableCalls = 0;
+    var disableCalls = 0;
+    var deskCalls = 0;
+    await tester.pumpWidget(GreenBullApp(
+      vpsDesk: true,
+      request: (_) async => throw StateError('unexpected local request'),
+      openBuilder: () async => throw StateError('unexpected local Builder'),
+      openDesk: () async { deskCalls++; },
+      notices: NoticeControls(
+        state: () async {
+          if (++stateCalls == 1) throw StateError('unavailable');
+          return {'permission': 'granted', 'scheduled': false};
+        },
+        enable: () async {
+          enableCalls++;
+          return {'permission': 'granted', 'scheduled': true};
+        },
+        disable: () async {
+          disableCalls++;
+          return {'permission': 'granted', 'scheduled': false};
+        },
+      ),
+    ));
+    await tester.pumpAndSettle();
+    expect([stateCalls, enableCalls, disableCalls, deskCalls], [0, 0, 0, 0]);
+    expect(find.byKey(const Key('toggleNotices')), findsNothing);
+    await acknowledgeRisk(tester);
+    expect([stateCalls, enableCalls, disableCalls, deskCalls], [1, 0, 0, 1]);
+    final toggle = find.byKey(const Key('toggleNotices'));
+    expect(find.text('নোটিফিকেশনের অবস্থা জানা যায়নি।'), findsOneWidget);
+    await tester.ensureVisible(toggle);
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect([stateCalls, enableCalls, disableCalls, deskCalls], [2, 0, 0, 1]);
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect([stateCalls, enableCalls, disableCalls, deskCalls], [2, 1, 0, 1]);
+    expect(find.text('নোটিফিকেশন বন্ধ করুন'), findsOneWidget);
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect([stateCalls, enableCalls, disableCalls, deskCalls], [2, 1, 1, 1]);
+    expect(find.text('নোটিফিকেশন চালু করুন'), findsOneWidget);
+  });
+
   testWidgets('VPS Desk start failure offers retry without a local fallback', (tester) async {
     var desk = 0;
     await tester.pumpWidget(GreenBullApp(
