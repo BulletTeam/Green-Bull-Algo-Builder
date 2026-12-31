@@ -335,8 +335,12 @@ def _write_notice(c,workspace,owner,row,phase):
 
 
 def _recovery_permission(c):
-    return c.execute(text("""SELECT updated_at FROM gb_identity.guardian_playbook_policy
-        WHERE playbook=:p AND enabled FOR SHARE"""),dict(p=_NOTICE_RETRY_POLICY)).scalar()
+    # An enabled bit from a missing or no-longer-authorized actor cannot
+    # grant an automatic retry. Retain the exact policy version under lock.
+    return c.execute(text("""SELECT p.updated_at FROM gb_identity.guardian_playbook_policy p
+        JOIN gb_identity.users u ON u.uid=p.updated_by
+        WHERE p.playbook=:p AND p.enabled AND u.active AND u.role='owner'
+        FOR SHARE OF p,u"""),dict(p=_NOTICE_RETRY_POLICY)).scalar()
 
 
 def _recovery_result(c,run,outcome):

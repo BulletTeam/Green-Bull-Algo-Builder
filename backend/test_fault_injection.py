@@ -329,6 +329,25 @@ def exercise_guardian_notice_recovery(pools,directory):
         assert seen==["opened"] and audit(disabled)==[] and notice(disabled)==0
         guardian.deliver_notices(identity,workspace)
 
+        # An enabled bit without active-owner provenance cannot claim the
+        # one-time retry for a failed ordinary receipt. These are isolated
+        # fixture rows, never operator policy changes in production.
+        for author in (None,"alice"):
+            with identity.transaction() as c:
+                c.execute(text("""UPDATE gb_identity.guardian_playbook_policy SET enabled=true,
+                    updated_by=(SELECT uid FROM gb_identity.users WHERE username=:n)
+                    WHERE playbook='retry_idempotent_job'"""),dict(n=author))
+            no_permission=seed()
+            seen,faulty=simulate("always")
+            try:guardian.deliver_notices(identity,faulty)
+            except RuntimeError as exc:assert str(exc)=="fixture transient sink unavailable"
+            else:raise AssertionError("Unqualified policy granted automatic retry")
+            assert seen==["opened"] and audit(no_permission)==[] and notice(no_permission)==0
+            guardian.deliver_notices(identity,workspace)
+        with identity.transaction() as c:
+            c.execute(text("""UPDATE gb_identity.guardian_playbook_policy SET enabled=false,updated_by=NULL
+                WHERE playbook='retry_idempotent_job'"""))
+
         toggle(True)
         enabled=seed()
         seen,faulty=simulate("after_once")
