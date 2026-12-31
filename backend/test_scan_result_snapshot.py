@@ -100,11 +100,12 @@ const renderScanResults=()=>{};
         import json,shutil,subprocess
         if not shutil.which("node"):self.skipTest("Node required")
         from gb_backend.web.desk.lab_scan_dataset import JS
+        from gb_backend.web.desk.lab_linked_highlights import JS as HIGHLIGHTS
         from gb_backend.ai.research_sheet import evaluate_sheet
         from gb_backend.ai.scan_result_snapshot import unchanged_literal_lineage
         receipt=self.receipt([self.ids[0]])
         mapped=mapping(receipt,self.members)
-        checked=dict(evaluate_sheet(mapped["cells"],[],literal_lineage=unchanged_literal_lineage(mapped,mapped["cells"])),snapshot_mode=True)
+        checked=dict(evaluate_sheet(mapped["cells"],[],literal_lineage=unchanged_literal_lineage(mapped,mapped["cells"])),snapshot_mode=True,report_ids=[mapped["report_id"]])
         fixture=dict(members=self.members,items=[dict(report_id=receipt["report_id"],digest=receipt["evidence_sha256"],exchange="NSE",timeframe="scan_result",as_of="2025-01-03")],mapped=mapped,checked=checked)
         setup=r"""
 const assert=require('node:assert/strict'),fields={},buttons={},calls=[];let epoch=1,changed=0;
@@ -125,13 +126,16 @@ const api=async(path,body)=>{calls.push([path,body]);if(path.endsWith('/library'
  await buttons['Preview exact scan mapping'].fn();
  await buttons['Map pinned scan rows to sheet'].fn();
  assert.deepEqual(sheet.cells,fixture.mapped.cells);assert.deepEqual(sheet.sheet_pins,[fixture.mapped.report_id]);assert.equal(changed,1);
+ assert.equal(dockLinkedHighlightMatches(fixture.mapped,sheet,0,'scan',fixture.checked),true);
  // Missing verified provenance on any one mapped cell must not overwrite a sheet.
  await buttons['Preview exact scan mapping'].fn();
  delete fixture.checked.lineage.C1;
+ assert.equal(dockLinkedHighlightMatches(fixture.mapped,sheet,0,'scan',fixture.checked),false);
  sheet.cells={A1:'KEEP'};
+ assert.equal(dockLinkedHighlightMatches(fixture.mapped,sheet,0,'scan',fixture.checked),false);
  await buttons['Map pinned scan rows to sheet'].fn();
  assert.deepEqual(sheet.cells,{A1:'KEEP'});assert.equal(changed,1);
 })().catch(e=>{console.error(e);process.exitCode=1;});
 """
-        run=subprocess.run(["node","-"],input="const fixture="+json.dumps(fixture)+";"+setup+JS+checks,text=True,capture_output=True)
+        run=subprocess.run(["node","-"],input="const fixture="+json.dumps(fixture)+";"+setup+HIGHLIGHTS+JS+checks,text=True,capture_output=True)
         self.assertEqual(run.returncode,0,run.stderr)
