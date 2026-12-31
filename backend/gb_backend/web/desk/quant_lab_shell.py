@@ -367,6 +367,97 @@ const quantPaper=(()=>{
   host.append(table);
   if(r.markers_truncated===true)host.append(node('p','Display limited to a bounded number of markers.'));
  }
+ function validatedObservationCases(e,item,r){
+  // Grouped case evidence is available only for an explicitly stopped
+  // observation ledger, never as a Live configuration or a send permit.
+  if(e.multicase_observation_only!==true||item.status!=='interrupted'||
+     r.checkpoint_status!=='interrupted'||e.checkpoint_status!=='interrupted'||
+     e.stop_requested!==true||!uuid.test(item.strategy_id??'')||!hash.test(r.strategy_revision??'')||
+     !Array.isArray(e.confirmed_case_groups)||e.confirmed_case_groups.length>32||
+     !Array.isArray(e.legs)||e.legs.length>32)
+   throw Error('Unexpected multicase observation scope');
+  const states=['awaiting_reconciliation','open','flat'],byLeg=new Map();
+  const number=x=>Number.isSafeInteger(x)&&x>=0&&x<=999999999;
+  const validLeg=l=>l&&uuid.test(l.leg_id??'')&&number(l.entry_quantity)&&number(l.closed_quantity)&&
+   number(l.remaining_quantity)&&l.entry_quantity-l.closed_quantity===l.remaining_quantity&&states.includes(l.state)&&
+   (l.state==='open'?l.remaining_quantity>0:l.state==='flat'?l.remaining_quantity===0:true)&&
+   typeof l.contract_identity?.trading_symbol==='string'&&l.contract_identity.trading_symbol.length>0&&
+   l.contract_identity.trading_symbol.length<=100;
+  for(const l of e.legs){
+   if(!validLeg(l)||byLeg.has(l.leg_id))throw Error('Unexpected observed case leg');
+   byLeg.set(l.leg_id,l);
+  }
+  const allMarkers=new Map();
+  const markerId=m=>String(m.binding_id)+':'+String(m.fill_id);
+  const markerFields=['binding_id','fill_id','exchange_trade_id','timestamp','quantity','premium','side','kind','source','leg_id'];
+  for(const m of e.markers){
+   if(!byLeg.has(m.leg_id)||allMarkers.has(markerId(m)))throw Error('Unexpected observed case fill');
+   allMarkers.set(markerId(m),m);
+  }
+  const seenCases=new Set(),seenLegs=new Set(),seenObserved=new Set(),seenFills=new Set(),out=[];
+  let revision=null,lastCase=-1,awaiting=false;
+  for(const c of e.confirmed_case_groups){
+   if(!c||!Number.isSafeInteger(c.case_index)||c.case_index<0||c.case_index>=32||c.case_index<=lastCase||
+      seenCases.has(c.case_index)||c.strategy_id!==item.strategy_id||c.strategy_revision!==r.strategy_revision||
+      (revision!==null&&c.strategy_revision!==revision)||c.live_orders_enabled!==false||c.execution_eligible!==false||
+      (c.account_id!==undefined&&c.account_id!==e.account_id)||
+      !Array.isArray(c.initial_leg_ids)||!c.initial_leg_ids.length||c.initial_leg_ids.length>24||
+      !Array.isArray(c.missing_leg_ids)||!Array.isArray(c.legs)||!Array.isArray(c.markers)||
+      c.markers.length>4096||!['awaiting_observation',...states].includes(c.state))
+    throw Error('Unexpected multicase observation group');
+   revision=c.strategy_revision;lastCase=c.case_index;seenCases.add(c.case_index);
+   const expected=new Set(c.initial_leg_ids),missing=new Set(c.missing_leg_ids);
+   if(expected.size!==c.initial_leg_ids.length||missing.size!==c.missing_leg_ids.length||
+      [...expected].some(lid=>!uuid.test(lid)||seenLegs.has(lid))||
+      [...missing].some(lid=>!expected.has(lid)||byLeg.has(lid))||
+      (missing.size>0)!==(c.state==='awaiting_observation')||
+      c.legs.length!==expected.size-missing.size||
+      (c.legs.length>0&&c.account_id!==e.account_id))
+    throw Error('Unexpected multicase leg membership');
+   for(const lid of expected)seenLegs.add(lid);
+   if(seenLegs.size>32)throw Error('Unexpected multicase leg capacity');
+   const legs=[];
+   for(const l of c.legs){
+    const canonical=byLeg.get(l?.leg_id);
+    if(!canonical||!validLeg(l)||!expected.has(l.leg_id)||missing.has(l.leg_id)||seenObserved.has(l.leg_id)||
+       ['entry_quantity','closed_quantity','remaining_quantity','state'].some(k=>canonical[k]!==l[k])||
+       canonical.contract_identity.trading_symbol!==l.contract_identity.trading_symbol)
+     throw Error('Unexpected observed case leg');
+    seenObserved.add(l.leg_id);legs.push(canonical);
+   }
+   for(const m of c.markers){
+    if(!m)throw Error('Unexpected observed case fill');
+    const ident=markerId(m),canonical=allMarkers.get(ident);
+    if(!canonical||!expected.has(m.leg_id)||missing.has(m.leg_id)||seenFills.has(ident)||
+       markerFields.some(k=>canonical[k]!==m[k])||canonical.contract?.symbol!==m.contract?.symbol)
+     throw Error('Unexpected observed case fill');
+    seenFills.add(ident);
+   }
+   const groupState=missing.size?'awaiting_observation':legs.some(l=>l.state==='awaiting_reconciliation')?
+    'awaiting_reconciliation':legs.some(l=>l.remaining_quantity>0)?'open':'flat';
+   if(c.state!==groupState)throw Error('Unexpected observed case state');
+   awaiting||=missing.size>0;
+   out.push({index:c.case_index,state:c.state,missing:missing.size,legs});
+  }
+  const expectedState=awaiting||!out.length?'awaiting_observation':
+   out.some(c=>c.state==='awaiting_reconciliation')?'awaiting_reconciliation':
+   out.some(c=>c.state==='open')?'open':'flat';
+  if(seenObserved.size!==byLeg.size||seenFills.size!==allMarkers.size||e.state!==expectedState)
+   throw Error('Incomplete multicase observation evidence');
+  return out;
+ }
+ function presentObservationCases(groups){
+  const host=$('quantRunMarks');
+  host.append(node('h3','Observed strategy cases · no execution authority'));
+  if(!groups.length){host.append(node('p','No case model scope pinned yet.'));return;}
+  for(const c of groups){
+   const card=node('section','');card.append(node('strong','Case '+(c.index+1)+' · '+c.state.replaceAll('_',' ')));
+   for(const l of c.legs)
+    card.append(node('p',l.contract_identity.trading_symbol+' · Entry '+l.entry_quantity+' · Remaining '+l.remaining_quantity+' · '+l.state.replaceAll('_',' ')));
+   if(c.missing)card.append(node('p',c.missing+' planned leg'+(c.missing===1?'':'s')+' not observed. No fill inferred.'));
+   host.append(card);
+  }
+ }
  async function checkpoint(item){
   clearEvidence();const rev=selection, gen=generation,out=$('quantRunEvidenceStatus');
   $('quantRunEvidence').hidden=false;out.textContent='Reading the stored run checkpoint…';
@@ -376,6 +467,7 @@ const quantPaper=(()=>{
    if(r.run_id!==item.run_id||r.instrument!==item.instrument||r.execution_mode!==item.execution_mode||
       r.live_orders_enabled!==false||r.execution_eligible!==false||!Array.isArray(r.markers)||r.markers.length>400)
     throw Error('Unexpected stored run identity');
+   let observationCases=null;
    if(r.execution_mode==='paper'){
     if(r.markers_simulated!==true||!Array.isArray(r.bars))throw Error('Unexpected Paper chart evidence');
     out.textContent='Paper checkpoint '+r.version+' · '+r.checkpoint_status+' · Simulated, not broker fills';
@@ -387,6 +479,9 @@ const quantPaper=(()=>{
     }else $('quantRunChart').textContent='No saved completed spot candles.';
    }else{
     const e=r.execution_evidence,route=r.route_binding,provider=e?.execution_provider;
+    const multicase=e?.multicase_observation_only===true;
+    if(e&&!multicase&&(Object.hasOwn(e,'multicase_observation_only')||Object.hasOwn(e,'confirmed_case_groups')))
+     throw Error('Unexpected multicase observation scope');
     // The saved run's owner-bound execution provider is authoritative, not
     // today's routing preferences or the legacy top-level chart source label.
     if(r.markers_simulated!==false||!e||e.source!=='live_run_broker_evidence'||e.run_id!==r.run_id||
@@ -396,7 +491,7 @@ const quantPaper=(()=>{
        !['primary','backup'].includes(route.source_role)||!Number.isSafeInteger(route.revision)||route.revision<1||
        !uuid.test(r.data_account_id??'')||route[route.source_role==='primary'?'data_account_id':'backup_account_id']!==r.data_account_id||
        !Number.isSafeInteger(r.version)||!Number.isSafeInteger(item.version)||r.version<item.version||
-       !['awaiting_reconciliation','open','flat'].includes(e.state)||!Array.isArray(e.markers)||e.markers.length>4096||
+       !(multicase?['awaiting_observation','awaiting_reconciliation','open','flat']:['awaiting_reconciliation','open','flat']).includes(e.state)||!Array.isArray(e.markers)||e.markers.length>4096||
        r.markers.length!==Math.min(e.markers.length,400)||r.markers_truncated!==(e.markers.length>400))
      throw Error('Unexpected actual-fill evidence');
     const source=provider+'_order_trade_observation',seen=new Set(),fillIdentity=/^[A-Za-z0-9_-]{1,128}$/;
@@ -417,10 +512,15 @@ const quantPaper=(()=>{
     }).slice(-400);
     if(r.markers.some((m,i)=>!m||Object.keys(verified[i]).some(key=>m[key]!==verified[i][key])))
      throw Error('Unexpected actual-fill evidence');
-    out.textContent='Live checkpoint '+r.version+' · '+(provider==='kotak'?'Kotak':'Groww')+' · '+e.state+' · Existing evidence only; no broker was contacted';
+    if(multicase)observationCases=validatedObservationCases(e,item,r);
+    out.textContent='Live checkpoint '+r.version+' · '+(provider==='kotak'?'Kotak':'Groww')+' · '+e.state+
+     (multicase?' · Observation only (no send authority)':'')+' · Existing evidence only; no broker was contacted';
    }
    presentMarks(r);
-  }catch(e){if(rev===selection&&gen===generation)out.textContent='Stored run unavailable: '+e.message;}
+   if(observationCases!==null)presentObservationCases(observationCases);
+  }catch(e){if(rev===selection&&gen===generation){
+   $('quantRunMarks').replaceChildren();out.textContent='Stored run unavailable: '+e.message;
+  }}
  }
  async function refresh(preselected=null,noticeRun=null){
   if(!account)return;

@@ -212,6 +212,19 @@ def exercise_multicase_observation(pools):
         chart=read_chart(c,owner,run)
         assert chart["execution_evidence"]["confirmed_case_groups"]==state["confirmed_case_groups"]
         assert len(chart["markers"])==5 and chart["bars"]==[] and not chart["live_orders_enabled"]
+        # Drive the actual owner workspace chart method and feed its exact
+        # disposable-PG reply to the normal stored-checkpoint button handler.
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+        from gb_backend.workspace.trading import TradingMixin
+        from gb_backend.strategy.pg_paper_checkpoints import list_runs
+        from test_quant_live_checkpoint_ui import exercise_multicase_checkpoint_payload
+        host=SimpleNamespace(workspace=lambda token:nullcontext((c,owner)))
+        receipt=TradingMixin.bound_paper_chart(host,"fixture-owner",{"run_id":str(run)})
+        item=next(row for row in list_runs(c,owner)["items"] if row["run_id"]==str(run))
+        assert receipt["strategy_revision"]==args["strategy_revision"]
+        exercise_multicase_checkpoint_payload(item,receipt)
+        print("MULTICASE PG TO QUANT CHECKPOINT UI PASS: actual owner-scoped receipt, exact revision and case quantities, no order requests",flush=True)
         assert c.execute(text("SELECT count(*) FROM gb_private.broker_dispatch_claims WHERE owner_id=:u"),
                          dict(u=owner)).scalar_one()==0
     with w.workspace(stranger) as c:
