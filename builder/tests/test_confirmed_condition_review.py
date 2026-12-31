@@ -47,6 +47,17 @@ class CompletedConditionTests(unittest.TestCase):
         slot.update(l="close",op="cross_above",ls=1)
         self.assertEqual(self.evaluate()[0],"condition_prior_session_required")
 
+    def test_formula_exact_completed_minutes_and_unknown_operand_fail_closed(self):
+        slot=self.raw["cases"][0]["exit"][0]
+        slot.update(left_formula="close * 2",num=210)
+        self.assertEqual(self.evaluate(),(None,{self.opening+3,self.opening+6,self.opening+7}))
+        slot.update(left_formula="close / (high-low)",num=1)
+        self.assertEqual(self.evaluate(),("condition_formula_operands_unknown",set()))
+        slot.update(left_formula="close * 2",num=210,ls=1)
+        self.assertEqual(self.evaluate(),("condition_prior_session_required",set()))
+        slot.update(ls=0,left_formula="volume/close")
+        self.assertEqual(self.evaluate(),("condition_volume_unavailable",set()))
+
     def test_recursive_indicator_explicitly_unavailable(self):
         self.raw["cases"][0]["exit"][0].update(l="rsi")
         self.assertEqual(self.evaluate()[0],"condition_source_requires_warmup")
