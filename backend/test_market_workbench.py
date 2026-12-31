@@ -250,7 +250,7 @@ class MarketFinancialEvidenceTests(unittest.TestCase):
         market.identity.transaction.return_value=contextlib.nullcontext("identity-check")
         market.market_reader=Mock()
         market.market_reader.transaction.return_value=contextlib.nullcontext(Mock())
-        market.principal=Mock()
+        market.principal=Mock(return_value={"role":"trader"})
         fixture=dict(exchange="NSE",symbol="FIXTURE",instrument=dict(id="a02d7040-ccba-4554-802e-09025cf3eea5"),
                      bars=[],financial_history=dict(facts=[],truncated=[],per_metric_limit=16))
         market.instrument_research=Mock(return_value=fixture)
@@ -262,7 +262,24 @@ class MarketFinancialEvidenceTests(unittest.TestCase):
         self.assertTrue(market.instrument_research.call_args.kwargs["include_financial_history"])
         market.market_reader.transaction.assert_not_called()
         second.assert_not_called()
-        market.principal.assert_called_once_with("identity-check","token")
+        self.assertFalse(market.instrument_research.call_args.kwargs["include_reviewed_actions"])
+        self.assertEqual(result["action_history"]["status"],"not_requested")
+        self.assertEqual(market.principal.call_count,2)
+        market.principal.assert_called_with("identity-check","token")
+
+    def test_reviewed_action_role_downgrade_denied_before_release(self):
+        import contextlib
+        from unittest.mock import Mock
+        from gb_backend.database.pg_market import MarketMixin
+        from desk_auth import Denied
+        market=MarketMixin();market.identity=Mock()
+        market.identity.transaction.return_value=contextlib.nullcontext("identity-check")
+        market.principal=Mock(side_effect=[{"role":"owner"},{"role":"trader"}])
+        market.instrument_research=Mock(return_value=dict(exchange="NSE",symbol="FIXTURE",instrument={"id":"fixture"},bars=[],
+            financial_history=dict(facts=[],truncated=[],per_metric_limit=16),reviewed_actions=dict(status="no_retained_actions")))
+        with self.assertRaises(Denied):market.lab_financial_history("token",dict(member=dict(exchange="NSE",symbol="FIXTURE",weight="1"),include_reviewed_actions=True))
+        self.assertTrue(market.instrument_research.call_args.kwargs["include_reviewed_actions"])
+
 class DurableExecutionReceiptTests(unittest.TestCase):
     def setUp(self):
         from uuid import uuid4

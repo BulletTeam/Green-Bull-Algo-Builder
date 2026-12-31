@@ -164,6 +164,26 @@ def exercise_reference(pools,root):
             aquery=dict(symbol="FIXTUREA",first="2026-01-01",last="2026-01-10",after=None)
             actions=c.post(base+"/actions",json=aquery)
             assert actions.status_code==status,actions.text
+            replay_body=dict(member=dict(exchange="NSE",symbol="FIXTUREA",weight="1"),include_reviewed_actions=True)
+            unrequested=c.post("/api/workspace/labs/financial-history",json={"member":replay_body["member"]})
+            assert unrequested.status_code==200 and unrequested.json()["action_history"]["status"]=="not_requested"
+            assert c.post("/api/workspace/labs/financial-history",json=dict(replay_body,include_reviewed_actions="yes")).status_code==400
+            replay=c.post("/api/workspace/labs/financial-history",json=replay_body)
+            assert replay.status_code==200,replay.text
+            action_replay=replay.json()["action_history"]
+            if name=="owner":
+                assert action_replay["status"]=="available" and len(action_replay["events"])==1
+                event=action_replay["events"][0]
+                assert event["purpose"]=="Dividend" and event["ex_day"]=="2026-01-05" and event["symbol"]=="FIXTUREA"
+                assert event["same_day"]["day"]=="2026-01-05" and event["pre_event"] is None
+                assert [v["day"] for v in event["after"]]==["2026-01-06"] and event["after"][0]["raw_close_change_pct"] is None
+                assert event["references"][0]["report_digest"]==actions.json()["items"][0]["report_digest"]
+                assert not action_replay["identity_verified"] and not action_replay["point_in_time_verified"]
+                cutoff=c.post("/api/workspace/labs/financial-history",json=dict(replay_body,through_day="2026-01-06"))
+                assert cutoff.status_code==200 and not cutoff.json()["action_history"]["events"],cutoff.text
+                print("OWNER REVIEWED ACTION REPLAY PASS: actual symbol/EQ event, provenance and strict cutoff; no invented prior/adjusted return",flush=True)
+            else:
+                assert action_replay["status"]=="owner_scope_required" and not action_replay["events"] and action_replay["retained_observations"]==0
             if name=="owner":
                 evidence=actions.json()
                 assert evidence["items"][0]["purpose"]=="Dividend"

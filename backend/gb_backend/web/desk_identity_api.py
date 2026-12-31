@@ -577,7 +577,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
                 or path.startswith(('/api/workspace/scans/','/api/workspace/labs/','/api/workspace/research/',
                                     '/api/workspace/strategies/','/api/workspace/holdings/','/api/workspace/watchlist/',
                                     '/api/workspace/notifications/'))) or
-                request.method=='POST' and path in desk_ai and desk_ai[path] in {'query','popup-settings','popup-settings-save'})
+                request.method=='POST' and path in desk_ai and desk_ai[path] in {'query','history','forget','popup-settings','popup-settings-save'})
             admin_bound=path in {'/api/admin/users','/api/admin/invites','/api/admin/data-center',
                                  '/api/admin/data-center/scheduler','/api/admin/data-center/archive-dates',
                                  '/api/announcements','/api/admin/announcements/create','/api/admin/announcements/withdraw'}
@@ -668,6 +668,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
                 body_limit=132000
             if path=='/api/workspace/notifications/delivery/receipt' and path in post_ops:body_limit=18432
             if path in ('/api/workspace/labs/sheet','/api/workspace/labs/sheet/snapshot','/api/workspace/labs/sheet/xlsx/export') and path in post_ops:body_limit=16384
+            if path=='/api/workspace/labs/scenario/board' and path in post_ops:body_limit=32768
             if path=='/api/workspace/labs/sheet/xlsx/import' and operational and hasattr(auth,'lab_sheet_xlsx_import'):body_limit=44000
             if path=='/api/workspace/labs/attachments/create' and operational and hasattr(auth,'create_lab_attachment'):
                 from gb_backend.database.lab_attachments import MAX_ENCODED
@@ -756,7 +757,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
                 allowed=(set(body)==keys or (method=='save_holding' and set(body)==keys|{'id','revision'})
                          or (path==STRATEGY_SAVE and set(body)==keys|{'principal_uid'} and isinstance(body['principal_uid'],str) and len(body['principal_uid'])==36)
                          or (method=='gb_ai_command' and set(body)==keys|{'through_day'})
-                         or (method=='lab_financial_history' and set(body)==keys|{'through_day'})
+                         or (method=='lab_financial_history' and set(body) in (keys|{'through_day'},keys|{'include_reviewed_actions'},keys|{'through_day','include_reviewed_actions'}))
                          or (method in ('lab_sheet','lab_sheet_snapshot','lab_sheet_xlsx_export') and set(body)==keys|{'sheet_settings'})
                          or (method=='market_inspection' and set(body)==keys|{'index_source'})
                          or (method=='workspace_chart_research' and set(body)==keys|{'studies'})

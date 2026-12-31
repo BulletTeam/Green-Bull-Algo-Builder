@@ -1924,12 +1924,23 @@ def main():
         exercise_calendar_chart(pools)
         with pools["identity"].transaction() as c:
             c.execute(text("DELETE FROM gb_identity.attempts"))
-        from pg_saved_scan_alert_ci import exercise_saved_scan_alerts
-        exercise_saved_scan_alerts(pools)
+        from pg_portfolio_scenario_risk_ci import exercise_portfolio_scenario_risk
+        exercise_portfolio_scenario_risk(pools)
+        with pools["identity"].transaction() as c:
+            c.execute(text("DELETE FROM gb_identity.attempts"))
+        from pg_portfolio_scenario_risk_browser import exercise_portfolio_scenario_risk_browser
+        exercise_portfolio_scenario_risk_browser(pools,directory,Path(tmp.name))
         with pools["identity"].transaction() as c:
             c.execute(text("DELETE FROM gb_identity.attempts"))
         from pg_workspace_browser import exercise_calendar_browser
         exercise_calendar_browser(pools,directory,Path(tmp.name))
+        # Saved scan alerts use their own reviewed latest-day fixture and
+        # bounded owner sweep. Keep this after calendar and other market UI
+        # fixtures so it cannot change their expected notification inventory.
+        with pools["identity"].transaction() as c:
+            c.execute(text("DELETE FROM gb_identity.attempts"))
+        from pg_saved_scan_alert_ci import exercise_saved_scan_alerts
+        exercise_saved_scan_alerts(pools)
         # Separate synthetic blind research fixture; reset disposable login
         # throttling as for other authenticated fixture suites.
         with pools["identity"].transaction() as c:

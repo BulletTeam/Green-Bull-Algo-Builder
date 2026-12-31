@@ -12,6 +12,7 @@ def contract_view(D, ct, key=None):
     V._bars, V._cache = {}, {}
     V.t, V.o, V.h, V.l, V.c = t[m], o[m], h[m], l[m], c[m]
     V._option_view = True
+    V._exact_archive_counts=getattr(D,"_exact_archive_counts",False)
     V.base = 1
     V.v = np.full(len(V.t), np.nan)
     options = getattr(D, "opt", {})
@@ -934,7 +935,7 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
                 "gross": round(r["gross"], 2), "costs": round(r["costs"], 2), "net": round(r["net"], 2),
                 "ret": round(r["ret"], 2), "spot": round(spot_px, 2), "bars": r["bars"],
                 "hold": max(int(D.base), int(r["exit_t"] - te)), "ib": int(ii), "mae": round(r["mae"], 2), "mfe": round(r["mfe"], 2),
-                "rret": round(r["rret"], 2),
+                "rret": round(r["rret"], 2), "excursion_basis":"single_entry_premium_pct",
                 "r": round(r["net"] / r["risk"], 2) if r["risk"] else None,
                 "dte": int(ex - d), "dow": DOWN[(d + 3) % 7], "legs": r["legs"],
                 "deployed": round((float(G["margin_naked"]) * (r["qty"] // max(lot, 1))) if cs["action"] == "SELL" else r["entry_eff"] * r["qty"], 0),
@@ -980,12 +981,13 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
         for t in rb["trades"]:
             te_ = t.pop("te_abs")
             formula_exit_evidence(case_formula_exits.get(ci,set()),te_,te_+int(t["hold"]),cs)
-            mg = t.get("margin") or 0.0
+            mg = t.get("margin")
+            margin_known=_finite_number(mg) and mg>0
+            adverse,favorable=basket_excursion_values(t)
             t.update(case=cs["name"], side="BASKET %d লেগ" % len(cs["legs"]),
-                     ret=round(100.0 * t["net"] / mg, 2) if mg else 0.0, bars=int(t["hold"] // max(int(D.base), 1)),
-                     ib=max(int(np.searchsorted(B.e, te_, side="right")) - 1, 0), mae=round(abs(min(t.get("mtm_low") or 0, 0)) / mg * 100, 2) if mg else 0.0,
-                     mfe=round(max(t.get("mtm_peak") or 0, 0) / mg * 100, 2) if mg else 0.0, rem=0, slx=None, tpx=None, slh=[], sl0=None, basket=True,
-                     rret=round(100.0 * t["net"] / mg, 2) if mg else 0.0,
+                     ret=round(100.0 * t["net"] / mg, 2) if margin_known else None, bars=int(t["hold"] // max(int(D.base), 1)),
+                     ib=max(int(np.searchsorted(B.e, te_, side="right")) - 1, 0), mae=adverse, mfe=favorable, excursion_basis="basket_model_margin_pct", rem=0, slx=None, tpx=None, slh=[], sl0=None, basket=True,
+                     rret=round(100.0 * t["gross"] / mg, 2) if margin_known else None,
                      case_index=int(ci),entry_minute=int(te_))
             trades.append(t)
     if mcases:
@@ -1063,10 +1065,8 @@ def advanced_stats(trades, cap, days_list, Sx=None, D=None):
     rs = np.array([t["r"] for t in trades if t.get("r") is not None], float)
     base_r = rs if len(rs) >= max(10, 0.8 * len(trades)) else np.array([t["net"] for t in trades], float)
     sqn = float(np.sqrt(len(base_r)) * base_r.mean() / base_r.std(ddof=1)) if len(base_r) > 1 and base_r.std(ddof=1) > 0 else 0.0
-    # E-ratio = গড় MFE ÷ গড় MAE (শতাংশে, দুটোই ধনাত্মক ধরে)
-    mfe = np.array([abs(t["mfe"]) for t in trades], float)
-    mae = np.array([abs(t["mae"]) for t in trades], float)
-    eratio = float(mfe.mean() / mae.mean()) if mae.mean() > 0 else 0.0
+    excursions=excursion_summary(trades)
+    eratio=excursions.get("eratio")
     # Do not substitute a signed basket credit or an assumed margin for
     # missing deployment evidence. A zero or unknown denominator is not ROI.
     deployment = []
@@ -1259,7 +1259,9 @@ def advanced_stats(trades, cap, days_list, Sx=None, D=None):
     for t in trades:
         mh[(t["date"][:4], int(t["date"][5:7]))] = mh.get((t["date"][:4], int(t["date"][5:7])), 0.0) + t["net"]
     out["heat_month"] = [{"y": k[0], "m": k[1], "net": v} for k, v in sorted(mh.items())]
-    out["scatter"] = [[round(abs(t["mae"]), 1), round(abs(t["mfe"]), 1), 1 if t["net"] > 0 else 0] for t in trades][:1500]
+    out["excursion_evidence"]={"state":excursions["state"],"observed":excursions["observed"],
+        "unknown":excursions["unknown"],"total":excursions["total"],"groups":excursions["groups"]}
+    out["scatter"] = excursions["groups"][0]["scatter"] if excursions["state"]=="available" else []
     return out
 
 
