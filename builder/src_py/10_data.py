@@ -66,8 +66,11 @@ def _read_count_csv(path,**kwargs):
 
 
 def _archive_count_receipt(D,tallies,volume_basis):
+    D._exact_archive_counts=True
     D.historical_input["count_evidence"]={"model_max_exact_source_integer":MAX_ARCHIVE_EXACT_COUNT,
           "real_boundary_precision_unknown":True,"unknown_not_zero":True,
+          "grouped_volume_above_exact_limit":"unknown",
+          "derived_volume_indicators":"float_model_not_exact_raw_count_attestation",
           "volume_model_basis":volume_basis,**tallies}
 
 

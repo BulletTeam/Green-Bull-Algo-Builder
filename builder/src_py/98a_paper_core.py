@@ -31,6 +31,7 @@ def paper_view(D, now, tf, warm=25):
     _spot_finish(V, lambda *a: None, view=True)
     V.opt, V.strikes, V.exp_lot, V.exp_range, V.expiries = D.opt, D.strikes, D.exp_lot, D.exp_range, D.expiries
     V.opt_liq = getattr(D,"opt_liq",{})
+    V._exact_archive_counts=getattr(D,"_exact_archive_counts",False)
     V.opt_contract_lot = getattr(D,"opt_contract_lot",{})
     V._strict_paper=getattr(D,"_strict_paper",False)
     V._basket_catalog_strikes=getattr(D,"_basket_catalog_strikes",{})

@@ -54,6 +54,34 @@ class Tests(unittest.TestCase):
             self.assertEqual(proof["option_oi"]["precision_limited"],1)
             self.assertTrue(proof["unknown_not_zero"])
 
+    def test_exact_source_rows_overflow_group_is_unknown_for_spot_premium_and_replay(self):
+        with tempfile.TemporaryDirectory() as root:
+            _,key,start=self.fixture(root)
+            for first,expected in ((2**53-1,None),(2**53-2,float(2**53))):
+                values=[first,2,0]
+                with sqlite3.connect(Path(root)/"gb.db") as c:
+                    for i,v in enumerate(values):c.execute("UPDATE bars SET v=? WHERE t=?",(v,start+i))
+                with sqlite3.connect(Path(root)/"gb_opt.db") as c:
+                    for i,v in enumerate(values):c.execute("UPDATE obars SET v=? WHERE cid=1 AND t=?",(v,start+i))
+                D=gb._load_db_raw(root,"N50",log=lambda *_:None)
+                self.assertTrue(D._exact_archive_counts)
+                exact_digest=gb.replay_dataset_digest(D)
+                D._exact_archive_counts=False
+                predecessor_digest=gb.replay_dataset_digest(D)
+                D._exact_archive_counts=True
+                if expected is None:self.assertNotEqual(exact_digest,predecessor_digest)
+                else:self.assertEqual(exact_digest,predecessor_digest)
+                self.assertEqual(D.historical_input["count_evidence"]["grouped_volume_above_exact_limit"],"unknown")
+                premium=gb.contract_view(D,D.opt[key],key)
+                replay=gb.paper_view(D,start+3,3)
+                for source in (D,premium,replay):
+                    result=gb.get_bars(source,3).v[0]
+                    if expected is None:self.assertTrue(np.isnan(result))
+                    else:self.assertEqual(result,expected)
+                    self.assertEqual(gb.get_bars(source,1).v[0],first)
+                if expected is None:
+                    self.assertTrue(np.isnan(gb.compute_sources(D,3,gb.default_settings()["ind"])[0]["volume"][0]))
+
     def test_futures_overlay_missing_and_unsafe_are_not_zero(self):
         with tempfile.TemporaryDirectory() as root:
             _,key,start=self.fixture(root)
@@ -75,22 +103,25 @@ class Tests(unittest.TestCase):
                             "2026-12-03 09:15:00,100,101,99,100,9007199254740993\n"
                             "2026-12-03 09:16:00,100,101,99,100,0\n"
                             "2026-12-03 09:17:00,100,101,99,100,\n"
-                            "2026-12-03 09:18:00,100,101,99,100,9007199254740992\n")
+                            "2026-12-03 09:18:00,100,101,99,100,9007199254740992\n"
+                            "2026-12-03 09:19:00,100,101,99,100,NA\n")
             (opts/"one.csv").write_text("DateTime,Expiry,Type,Strike,Lot,Open,High,Low,Close,Volume,Open_Interest\n"
                            "2026-12-03 09:15:00,2026-12-10,CE,100,65,10,11,9,10,9007199254740993,9007199254740993\n"
                            "2026-12-03 09:16:00,2026-12-10,CE,100,65,10,11,9,10,0,2.5\n"
                            "2026-12-03 09:17:00,2026-12-10,CE,100,65,10,11,9,10,,bad\n"
-                           "2026-12-03 09:18:00,2026-12-10,CE,100,65,10,11,9,10,9007199254740992,1\n")
+                           "2026-12-03 09:18:00,2026-12-10,CE,100,65,10,11,9,10,9007199254740992,1\n"
+                           "2026-12-03 09:19:00,2026-12-10,CE,100,65,10,11,9,10,NA,NULL\n")
             D=gb.load_data(str(spot),str(opts),log=lambda *_:None)
             vol,oi,interval=next(iter(D.opt_liq.values()))
             for counts in (D.v,vol):
                 self.assertTrue(np.isnan(counts[0]) and np.isnan(counts[2]))
                 self.assertEqual(counts[1],0)
                 self.assertEqual(counts[3],2**53)
-            self.assertTrue(np.isnan(oi[:3]).all());self.assertEqual(oi[3],1)
+                self.assertTrue(np.isnan(counts[4]))
+            self.assertTrue(np.isnan(oi[:3]).all());self.assertEqual(oi[3],1);self.assertTrue(np.isnan(oi[4]))
             self.assertIsNone(interval) # CSV does not establish minute completion.
             proof=D.historical_input["count_evidence"]
-            self.assertEqual(proof["option_volume"],{"observed":2,"missing":1,"invalid":0,"precision_limited":1,"observed_zero":1})
+            self.assertEqual(proof["option_volume"],{"observed":2,"missing":2,"invalid":0,"precision_limited":1,"observed_zero":1})
             self.assertEqual(proof["option_oi"]["invalid"],2)
             self.assertEqual(gb.archive_count(float(2**53))[1],"precision_limited")
             self.assertEqual(gb.archive_count(2**53)[1],"observed")

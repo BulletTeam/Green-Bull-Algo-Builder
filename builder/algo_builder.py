@@ -108,8 +108,11 @@ def _read_count_csv(path,**kwargs):
 
 
 def _archive_count_receipt(D,tallies,volume_basis):
+    D._exact_archive_counts=True
     D.historical_input["count_evidence"]={"model_max_exact_source_integer":MAX_ARCHIVE_EXACT_COUNT,
           "real_boundary_precision_unknown":True,"unknown_not_zero":True,
+          "grouped_volume_above_exact_limit":"unknown",
+          "derived_volume_indicators":"float_model_not_exact_raw_count_attestation",
           "volume_model_basis":volume_basis,**tallies}
 
 
@@ -557,7 +560,20 @@ def get_bars(D, tf):
     B.h = np.maximum.reduceat(D.h, ch)
     B.l = np.minimum.reduceat(D.l, ch)
     B.c = D.c[en - 1]
-    B.v = np.add.reduceat(D.v, ch)
+    if getattr(D,"_exact_archive_counts",False):
+        # Each loaded nominal-session bucket has at most 375 exact integral
+        # source rows, so its sum fits signed int64 before the Float64 bound
+        # check. A rounded sum must not masquerade as observed volume.
+        if np.any(en-ch>375):
+            B.v=np.full(len(ch),np.nan)
+        else:
+            values=D.v
+            valid=np.isfinite(values)&(values>=0)&(values<=MAX_ARCHIVE_EXACT_COUNT)&(values==np.floor(values))
+            exact=np.add.reduceat(np.where(valid,values,0).astype("int64"),ch)
+            known=np.logical_and.reduceat(valid,ch)&(exact<=MAX_ARCHIVE_EXACT_COUNT)
+            B.v=np.where(known,exact.astype("float64"),np.nan)
+    else:
+        B.v = np.add.reduceat(D.v, ch)
     B.t = D.t[ch]
     B.e = B.t + tf
     B.day = D.day[ch]
@@ -2073,6 +2089,7 @@ def contract_view(D, ct, key=None):
     V._bars, V._cache = {}, {}
     V.t, V.o, V.h, V.l, V.c = t[m], o[m], h[m], l[m], c[m]
     V._option_view = True
+    V._exact_archive_counts=getattr(D,"_exact_archive_counts",False)
     V.base = 1
     V.v = np.full(len(V.t), np.nan)
     options = getattr(D, "opt", {})
@@ -16220,6 +16237,7 @@ def paper_view(D, now, tf, warm=25):
     _spot_finish(V, lambda *a: None, view=True)
     V.opt, V.strikes, V.exp_lot, V.exp_range, V.expiries = D.opt, D.strikes, D.exp_lot, D.exp_range, D.expiries
     V.opt_liq = getattr(D,"opt_liq",{})
+    V._exact_archive_counts=getattr(D,"_exact_archive_counts",False)
     V.opt_contract_lot = getattr(D,"opt_contract_lot",{})
     V._strict_paper=getattr(D,"_strict_paper",False)
     V._basket_catalog_strikes=getattr(D,"_basket_catalog_strikes",{})
@@ -16620,6 +16638,22 @@ REPLAY_STORE = None
 REPLAY_STOPPING = False
 
 
+
+def _archive_group_overflow_possible(times,values):
+    if values is None or len(times)!=len(values) or not len(times):return False
+    v=np.asarray(values,dtype="float64")
+    finite=np.isfinite(v)
+    if np.any(finite&(v>MAX_ARCHIVE_EXACT_COUNT)):return True
+    valid=finite&(v>=0)&(v==np.floor(v))
+    # A complete nominal session has at most 375 observations.
+    if not np.any(valid&(v>MAX_ARCHIVE_EXACT_COUNT/375)):return False
+    days=np.asarray(times,dtype="int64")//1440
+    starts=np.r_[0,np.flatnonzero(days[1:]!=days[:-1])+1]
+    ends=np.r_[starts[1:],len(days)]
+    if np.any(ends-starts>375):return True
+    totals=np.add.reduceat(np.where(valid,v,0).astype("int64"),starts)
+    return bool(np.any(totals>MAX_ARCHIVE_EXACT_COUNT))
+
 def replay_dataset_digest(D):
     digest = hashlib.sha256()
     def add_array(a):
@@ -16642,6 +16676,15 @@ def replay_dataset_digest(D):
         digest.update(repr(sorted(getattr(D,"opt_contract_lot",{}).items())).encode())
     digest.update(repr(sorted(D.exp_lot.items())).encode())
     digest.update(repr(sorted(D.exp_range.items())).encode())
+    # Old local replay checkpoints must not silently continue if an
+    # unchanged source array can now produce a different grouped volume.
+    # Normal bounded archives and unmarked PG/live model inputs retain
+    # their existing identity; actual minute changes already alter it.
+    if getattr(D,"_exact_archive_counts",False) and (
+            _archive_group_overflow_possible(D.t,D.v) or any(
+                key in D.opt and _archive_group_overflow_possible(D.opt[key][0],series[0])
+                for key,series in getattr(D,"opt_liq",{}).items())):
+        digest.update(b"local-exact-grouped-volume-v1")
     return digest.hexdigest()
 
 
