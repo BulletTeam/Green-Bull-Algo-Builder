@@ -90,18 +90,21 @@ class GrowwMixin:
 
     def lab_historical_options(self,token,body):
         from gb_backend.brokers.groww.groww_historical_research import completed_session
-        from gb_backend.ai.derivative_research import historical_research
+        from gb_backend.ai.derivative_research import historical_research,HistoricalReportTooLarge
         from gb_backend.ai.market_workbench import seal,decimal
         a=body['assumptions']
         if not isinstance(a,dict) or set(a)!={'iv_pct','rate_pct'}:raise ValueError('explicit model assumptions required')
         decimal(a['iv_pct'],'.01',500);decimal(a['rate_pct'],-10,30)
+        def report(bundle):
+            try:return historical_research(bundle,a)
+            except HistoricalReportTooLarge:raise Denied('historical_report_size_limit') from None
         if body['account_id'] is None:
             from gb_backend.database.derivative_reader import lab_session
-            return self._lab_archived_read(token,lambda p:dict(report=historical_research(
-                lab_session(p,body['underlying'],body['expiry'],body['contracts'],body['day']),a)))
+            return self._lab_archived_read(token,lambda p:dict(report=report(
+                lab_session(p,body['underlying'],body['expiry'],body['contracts'],body['day']))))
         def read(s,t,n):
             result=completed_session(s,t,body['underlying'],body['expiry'],body['contracts'],body['day'],n)
-            return dict(report=historical_research(result,a))
+            return dict(report=report(result))
         result=self._lab_historical_read(token,body['account_id'],read)
         return seal(result)
 

@@ -142,6 +142,22 @@ class MarketWorkbenchTests(unittest.TestCase):
         result=historical_research(expired,dict(iv_pct='20',rate_pct='5'),engine=engine)
         self.assertTrue(all(s['points'][0]['model_greeks'] is None and s['points'][0]['model_greeks_state']=='expiry_unavailable' for s in result['series']))
 
+    def test_four_full_sessions_model_greeks_response_is_bounded(self):
+        from copy import deepcopy
+        from gb_backend.ai.derivative_research import MAX_HISTORICAL_REPORT_BYTES,HistoricalReportTooLarge
+        from gb_backend.ai.research_evidence import canonical
+        b=bundle();large=9007199254740993
+        b['spot']=sample([(BASE+i,100,103,98,100,large) for i in range(375)])
+        for item in b['items']:item['sample']=sample([(BASE+i,5,6,4,5,large,large) for i in range(375)])
+        for item in list(b['items']):
+            other=deepcopy(item);other['contract'].update(symbol=item['contract']['symbol']+'-101',strike='101');b['items'].append(other)
+        result=historical_research(b,dict(iv_pct='20',rate_pct='5'))
+        self.assertLess(len(canonical(result)[0].encode('utf-8')),MAX_HISTORICAL_REPORT_BYTES)
+        self.assertEqual([len(s['points']) for s in result['series']],[375]*4)
+        self.assertTrue(all(x['known']==375 and x['unavailable']==0 for x in result['greeks_evidence']['contracts']))
+        with patch('gb_backend.ai.derivative_research.MAX_HISTORICAL_REPORT_BYTES',100):
+            with self.assertRaises(HistoricalReportTooLarge):historical_research(bundle(),dict(iv_pct='20',rate_pct='5'))
+
     def test_historical_exact_pairs_oi_and_model_accuracy(self):
         r=historical_research(bundle(),dict(iv_pct='20',rate_pct='5'))
         s=r['series'][0];self.assertEqual(s['accuracy']['paired'],2);self.assertEqual(s['points'][1]['oi_delta'],20);self.assertIsNone(s['points'][2]['oi_delta']);self.assertIsNone(s['points'][2]['model_close']);self.assertEqual(r['straddles'][0]['matched'],3);self.assertEqual(Decimal(r['straddles'][0]['points'][0]['observed_straddle']),10);self.assertEqual(r['levels'][0]['support_candidates'][0]['strike'],'100');self.assertFalse(r['observed_tick_ltp_available']);self.assertTrue(r['reversals']);self.assertEqual(r['oi_coverage'][0]['known'],2);self.assertEqual(r['oi_coverage'][0]['consecutive_net_change'],20);self.assertEqual(r['parity_summary'][0]['matched'],2);self.assertFalse(r['parity_summary'][0]['simultaneous_executable_quotes'])

@@ -11,8 +11,14 @@ from pathlib import Path
 import sys
 from .market_workbench import decimal,fmt,seal,IST,iso_day
 from .model_greeks import GREEK_UNITS,unit_model_greeks
+from .research_evidence import canonical
 
 EPOCH=date(1970,1,1)
+MAX_HISTORICAL_REPORT_BYTES=4*1024*1024
+
+
+class HistoricalReportTooLarge(ValueError):
+    """Return no partial or truncated historical result when response bound is exceeded."""
 
 
 def _engine():
@@ -267,4 +273,7 @@ def historical_research(bundle,assumptions,engine=None):
             if isinstance(value,list):return [exact(v) for v in value]
             if isinstance(value,dict):return {k:exact(v) for k,v in value.items()}
             return value
-        return seal(exact(result))
+        sealed=seal(exact(result))
+        if len(canonical(sealed)[0].encode("utf-8"))>MAX_HISTORICAL_REPORT_BYTES:
+            raise HistoricalReportTooLarge("historical report exceeds bounded response")
+        return sealed
