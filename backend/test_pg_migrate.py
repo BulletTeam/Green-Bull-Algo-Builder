@@ -41,6 +41,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(revisions.get_revision('core_103').down_revision, 'core_102')
         self.assertEqual(revisions.get_revision('core_104').down_revision, 'core_103')
         self.assertEqual(revisions.get_revision('core_105').down_revision, 'core_104')
+        self.assertEqual(revisions.get_revision('core_106').down_revision, 'core_105')
         self.assertEqual(len(revisions.get_heads()),1)
 
     def test_offline_sql(self):
@@ -58,7 +59,7 @@ class Tests(unittest.TestCase):
                 self.assertIn("VALUES ('"+name+"_001')", sql)
 
     def test_runtime_schema_acl_migrations(self):
-        self.assertEqual(HEADS, {'core': 'core_105', 'market': 'market_013'})
+        self.assertEqual(HEADS, {'core': 'core_106', 'market': 'market_013'})
         roles = {'core': 'gb_identity_runtime,gb_core_runtime,gb_account_admin',
                  'market': 'gb_market_ingest,gb_market_reader'}
         for name in roles:
@@ -122,7 +123,7 @@ class Tests(unittest.TestCase):
 
     def test_vps_core_revisions_preserve_named_checks_and_user_isolation(self):
         output = io.StringIO()
-        command.upgrade(config_for('core', output=output), 'core_069:core_105', sql=True)
+        command.upgrade(config_for('core', output=output), 'core_069:core_106', sql=True)
         sql = output.getvalue()
         expected = {
             'quant_view_state': ('quant_view_state_revision_check', 'quant_view_state_state_check'),
@@ -137,7 +138,7 @@ class Tests(unittest.TestCase):
                 for name in constraints:
                     self.assertIn('CONSTRAINT ' + name + ' CHECK(', sql)
         self.assertNotIn('DROP TABLE', sql)
-        self.assertIn("SET version_num='core_105'", sql)
+        self.assertIn("SET version_num='core_106'", sql)
 
     def test_live_minute_schema_and_recovery_evidence(self):
         output = io.StringIO()

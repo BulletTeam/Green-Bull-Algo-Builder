@@ -12,6 +12,7 @@ from unittest.mock import Mock, patch
 from uuid import UUID, uuid4
 
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 from desk_auth import Denied
 from groww_paper_candles import IST
 from routing_preferences import public
@@ -124,18 +125,24 @@ def exercise_multicase_observation(pools):
         assert model_scope["multicase_observation_only"] and model_scope["recorded_attempts"]==0
         assert all(case["state"]=="awaiting_observation" and len(case["missing_leg_ids"])==2
                    and not case["markers"] for case in model_scope["confirmed_case_groups"])
-        # Corrupt stored scope in a savepoint. A flag without observation mode
-        # or with a missing flag is rejected, not promoted to legacy dispatch.
-        for expression in ("jsonb_set(snapshot,'{_multicase_observation_only}','false')","snapshot - '_multicase_observation_only'",
-                           "jsonb_set(snapshot,'{_confirmed_case_groups,0,case_index}','2')"):
-            tx=c.begin_nested()
+        # Core106 protects mode and immutable scope even from direct runtime SQL.
+        def refused_sql(sql,params,code="23514"):
             try:
-                c.execute(text("UPDATE gb_private.strategy_runs SET snapshot="+expression+
-                    " WHERE owner_id=:u AND run_id=:r"),dict(u=owner,r=run))
-                try:read_live_run_state(c,owner,run)
-                except ValueError:pass
-                else:raise AssertionError("corrupt multicase scope accepted")
-            finally:tx.rollback()
+                with c.begin_nested():c.execute(text(sql),params)
+            except DBAPIError as exc:assert exc.orig.sqlstate==code,str(exc)
+            else:raise AssertionError("runtime mutation unexpectedly accepted")
+        for expression in ("jsonb_set(snapshot,'{_multicase_observation_only}','false')",
+                           "snapshot - '_multicase_observation_only'",
+                           "snapshot - '_multicase_observation_only' - '_confirmed_case_groups'",
+                           "jsonb_set(snapshot,'{_confirmed_case_groups,0,case_index}','2')",
+                           "jsonb_set(snapshot,'{session_day}',to_jsonb('2026-12-10'::text))"):
+            refused_sql("UPDATE gb_private.strategy_runs SET snapshot="+expression+
+                       " WHERE owner_id=:u AND run_id=:r",dict(u=owner,r=run))
+        refused_sql("UPDATE gb_private.strategy_runs SET snapshot=jsonb_set(snapshot,'{source}',to_jsonb('live_supervisor'::text)),"
+                    "status='running',stop_requested=false WHERE owner_id=:u AND run_id=:r",dict(u=owner,r=run))
+        refused_sql("UPDATE gb_private.strategy_runs SET snapshot=jsonb_set(snapshot,'{_multicase_observation_only}','true')"
+                    " WHERE owner_id=:u AND run_id=:r",dict(u=owner,r=legacy))
+        assert read_live_run_state(c,owner,run)==model_scope
 
     def terms(pin,i,*,side=None,price="100.05"):
         return dict(reference="GBMULTICASE%08d"%i,symbol=catalog[pin["contract"]["groww_symbol"]]["trading_symbol"],
@@ -215,6 +222,45 @@ def exercise_multicase_observation(pools):
         projected=project_confirmed_review(c,owner,run,state,samples,reviewed_at,engine=gb)
         assert projected["source"]=="confirmed_run_exit_review" and projected["case_reviews"]==review["case_reviews"]
         assert projected["candidates"]==[]
+        from gb_backend.execution.pg_order_lifecycle import record_live_review_checkpoint
+        from gb_backend.execution.multicase_review_journal import latest_observation_reviews
+        from gb_backend.strategy.pg_paper_checkpoints import read_chart
+        assert all(x["evidence_state"]=="not_reviewed" for x in read_chart(c,owner,run)["case_review_journal"])
+        table="gb_private.multicase_observation_review_events"
+        def count():return c.execute(text("SELECT count(*) FROM "+table+" WHERE owner_id=:u AND run_id=:r"),
+                         dict(u=owner,r=run)).scalar_one()
+        assert record_live_review_checkpoint(c,owner,run,state,projected)
+        assert count()==2
+        assert record_live_review_checkpoint(c,owner,run,state,projected) and count()==2
+        same_time=deepcopy(projected);same_time["case_reviews"][0]["reason"]="conflicting reason"
+        _deny(lambda:record_live_review_checkpoint(c,owner,run,state,same_time),
+              "case journal review conflict",ValueError)
+        assert count()==2
+        newer=dict(projected,reviewed_at=(reviewed_at+timedelta(seconds=1)).isoformat())
+        assert record_live_review_checkpoint(c,owner,run,state,newer) and count()==2
+        forged=deepcopy(newer);forged["case_reviews"][0]["case_evidence_sha256"]="0"*64
+        _deny(lambda:record_live_review_checkpoint(c,owner,run,state,forged),
+              "invalid case journal identity or provenance",ValueError)
+        conflicting=deepcopy(projected);conflicting["case_reviews"][0]["reason"]="forged"
+        # The generic checkpoint is already newer, so old review is refused.
+        assert not record_live_review_checkpoint(c,owner,run,state,conflicting)
+        before=read_chart(c,owner,run)["case_review_journal"]
+        assert [x["evidence_state"] for x in before]==["current","current"]
+        assert before[0]["reason"]=="Basket TP" and before[0]["market_evidence_sha256"]
+        assert before[1]["decision_state"]=="pending_reconciliation" and before[1]["market_evidence_sha256"] is None
+        def denied_statement(sql,params,code):
+            try:
+                with c.begin_nested():c.execute(text(sql),params)
+            except DBAPIError as exc:assert exc.orig.sqlstate==code,str(exc)
+            else:raise AssertionError("journal mutation unexpectedly accepted")
+        params=dict(u=owner,r=run,s=UUID(saved["strategy_id"]),rev=args["strategy_revision"],t=reviewed_at,
+                    digest="0"*64)
+        insert="INSERT INTO "+table+" (owner_id,run_id,strategy_id,strategy_revision,case_index,reviewed_at,run_evidence_sha256,case_evidence_sha256,decision_state) "
+        denied_statement(insert+"VALUES(:u,:r,:s,:rev,1,:t,:digest,:digest,'flat')",params,"23514")
+        denied_statement(insert+"VALUES(:u,:r,:s,:digest,0,:t,:digest,:digest,'flat')",params,"23514")
+        denied_statement("UPDATE "+table+" SET reason='edited' WHERE owner_id=:u AND run_id=:r",params,"42501")
+        denied_statement("DELETE FROM "+table+" WHERE owner_id=:u AND run_id=:r",params,"42501")
+        assert count()==2
         from test_multicase_exit_review_ui import exercise_multicase_exit_review_payload
         exercise_multicase_exit_review_payload(dict(run_id=str(run),execution_account_id=str(account),
             session_day=day,strategy_revision=args["strategy_revision"],exit_review=projected))
@@ -242,6 +288,12 @@ def exercise_multicase_observation(pools):
         chart=read_chart(c,owner,run)
         assert chart["execution_evidence"]["confirmed_case_groups"]==state["confirmed_case_groups"]
         assert len(chart["markers"])==5 and chart["bars"]==[] and not chart["live_orders_enabled"]
+        journal=chart["case_review_journal"]
+        assert [x["evidence_state"] for x in journal]==["stale","current"],journal
+        assert journal[0]["reason"]=="Basket TP" and journal[0]["reviewed_at"]==before[0]["reviewed_at"]
+        assert journal[1]==before[1]
+        assert count()==2
+        print("MULTICASE PG JOURNAL PASS: append-only exact reason, per-case dedup, stale A / unchanged B, runtime immutable mode and RLS",flush=True)
         # Drive the actual owner workspace chart method and feed its exact
         # disposable-PG reply to the normal stored-checkpoint button handler.
         from contextlib import nullcontext
@@ -257,8 +309,92 @@ def exercise_multicase_observation(pools):
         print("MULTICASE PG TO QUANT CHECKPOINT UI PASS: actual owner-scoped receipt, exact revision and case quantities, no order requests",flush=True)
         assert c.execute(text("SELECT count(*) FROM gb_private.broker_dispatch_claims WHERE owner_id=:u"),
                          dict(u=owner)).scalar_one()==0
+    w.dispose()
+    with w.workspace(owner) as c:
+        reopened=read_chart(c,owner,run)["case_review_journal"]
+        assert reopened==journal
     with w.workspace(stranger) as c:
+        assert c.execute(text("SELECT count(*) FROM gb_private.multicase_observation_review_events WHERE owner_id=:u AND run_id=:r"),
+                         dict(u=owner,r=run)).scalar_one()==0
+        try:
+            with c.begin_nested():
+                c.execute(text("""INSERT INTO gb_private.multicase_observation_review_events
+                    (owner_id,run_id,strategy_id,strategy_revision,case_index,reviewed_at,
+                     run_evidence_sha256,case_evidence_sha256,decision_state)
+                    VALUES(:u,:r,:s,:rev,0,:t,:digest,:digest,'flat')"""),
+                    dict(u=owner,r=run,s=UUID(saved["strategy_id"]),rev=args["strategy_revision"],
+                         t=reviewed_at+timedelta(seconds=3),digest="0"*64))
+        except DBAPIError as exc:assert exc.orig.sqlstate in ("42501","23514")
+        else:raise AssertionError("cross-owner journal insert accepted")
         _deny(lambda:read_live_run_state(c,stranger,run),"not_found")
         _deny(lambda:read_chart(c,stranger,run),"not_found")
     print("MULTICASE PG OBSERVATION PASS: immutable case groups, overlapping token separated, "
           "partial and independent close readback, RLS, no submit/cancel claim, no active promotion",flush=True)
+
+
+def exercise_core_105_observation_upgrade(engine):
+    """Upgrade retained grouped and legacy observations in a rolled-back fixture."""
+    import json
+    from uuid import uuid5
+    from alembic.runtime.migration import MigrationContext
+    from pg_migrate import migrate
+    from gb_backend.strategy.pg_paper_checkpoints import read_chart
+    owner,account,run,legacy=uuid4(),uuid4(),uuid4(),uuid4()
+    day="2026-12-09"
+    # Model minutes are naive IST calendar epoch minutes, independent of host TZ.
+    from datetime import date
+    minute=(date.fromisoformat(day)-date(1970,1,1)).days*1440+556
+    with engine.connect() as c:
+        tx=c.begin()
+        try:
+            assert MigrationContext.configure(c).get_current_revision()=="core_105"
+            c.execute(text("""INSERT INTO gb_identity.users
+                (uid,username,password_hash,password_salt,password_iterations,role)
+                VALUES(:u,'ci_core105_multicase',:z,:z,600000,'trader')"""),dict(u=owner,z=bytes(32)))
+            c.execute(text("""INSERT INTO gb_private.broker_accounts
+                (owner_id,account_id,provider,canonical_account_id,assigned_by,assigned_at)
+                VALUES(:u,:a,'groww','CI105MC',:u,clock_timestamp())"""),dict(u=owner,a=account))
+            c.execute(text("SET LOCAL ROLE gb_core_runtime"))
+            c.execute(text("SELECT set_config('gb.user_id',:u,true)"),dict(u=str(owner)))
+            settings=dict(general=dict(tf=1),ind={},cases=[dict(on=True),dict(on=False),dict(on=True)])
+            saved=save(c,owner,"Existing 105 revision","N50",settings)
+            strategy=UUID(saved["strategy_id"]);revision=saved["snapshot_hash"]
+            route=dict(public(dict(data_mode="own",data_account_id=account,backup_account_id=None,
+                    execution_account_id=account,revision=1)),source_role="primary",
+                    scope="saved_default",providers={"data_account_id":"groww","execution_account_id":"groww"})
+            args=dict(strategy_id=strategy,strategy_revision=revision,dataset_digest="b"*64,
+                      instrument="N50",name="Prior observation",route=route,session_day=day)
+            register_live_observation_run(c,owner,legacy,**args)
+            register_live_observation_run(c,owner,run,**args,multicase_observation=True)
+            groups=[]
+            for idx in (0,2):
+                contract=dict(groww_symbol="NSE-TEST",expiry="2026-12-10")
+                key=json.dumps([minute,idx,"BUY",contract["groww_symbol"],contract["expiry"]],separators=(",",":"))
+                groups.append(dict(version=1,owner_id=str(owner),run_id=str(run),account_id=str(account),
+                    strategy_id=str(strategy),strategy_revision=revision,case_index=idx,
+                    legs={str(uuid5(run,key+":0")):dict(trade_key=key,side="buy",quantity=1,
+                                                       signal_minute=minute,contract=contract)}))
+            # Synthetic exact identity persisted before the new schema existed.
+            c.execute(text("""UPDATE gb_private.strategy_runs SET snapshot=jsonb_set(snapshot,
+                '{_confirmed_case_groups}',CAST(:g AS jsonb)) WHERE owner_id=:u AND run_id=:r"""),
+                dict(g=json.dumps(groups),u=owner,r=run))
+            before=read_live_run_state(c,owner,run)
+            old=read_live_run_state(c,owner,legacy)
+            c.execute(text("RESET ROLE"))
+            assert migrate(c,"core")=="core_106"
+            c.execute(text("SET LOCAL ROLE gb_core_runtime"))
+            c.execute(text("SELECT set_config('gb.user_id',:u,true)"),dict(u=str(owner)))
+            assert read_live_run_state(c,owner,run)==before
+            assert read_live_run_state(c,owner,legacy)==old
+            chart=read_chart(c,owner,run)
+            assert [x["evidence_state"] for x in chart["case_review_journal"]]==["not_reviewed","not_reviewed"]
+            assert "case_review_journal" not in read_chart(c,owner,legacy)
+            try:
+                with c.begin_nested():
+                    c.execute(text("""UPDATE gb_private.strategy_runs SET snapshot=snapshot
+                        - '_multicase_observation_only' - '_confirmed_case_groups'
+                        WHERE owner_id=:u AND run_id=:r"""),dict(u=owner,r=run))
+            except DBAPIError as exc:assert exc.orig.sqlstate=="23514"
+            else:raise AssertionError("upgraded observation scope was erasable")
+        finally:tx.rollback()
+    print("CORE 105 TO 106 OBSERVATION UPGRADE PASS: retained grouped and legacy exact state; no invented reasons; immutable upgraded mode",flush=True)

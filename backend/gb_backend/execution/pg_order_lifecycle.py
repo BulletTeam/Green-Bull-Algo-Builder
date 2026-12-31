@@ -842,8 +842,11 @@ def record_live_review_checkpoint(c,owner,run_id,state,review):
             hits={(e["time_ms"],e["case_index"]):e for e in last["events"]+builder["events"]}
             builder["events"]=[hits[k] for k in sorted(hits)[-128:]]
     if builder is not None:record["builder_signal_review"]=builder
-    if prior==record:return True
-    updated=q(c,"""UPDATE gb_private.strategy_runs
+    from .multicase_review_journal import prepare_review_events,append_review_events
+    journal=prepare_review_events(owner,run_id,run,actual,review,stamp)
+    def save_checkpoint():
+        if prior==record:return True
+        updated=q(c,"""UPDATE gb_private.strategy_runs
         SET snapshot=jsonb_set(snapshot,'{_live_review_checkpoint}',CAST(:p AS jsonb)),
             version=version+1,updated_at=clock_timestamp()
         WHERE owner_id=:u AND run_id=:r AND execution_mode='live'
@@ -851,7 +854,13 @@ def record_live_review_checkpoint(c,owner,run_id,state,review):
           AND COALESCE(snapshot->'_live_review_checkpoint','null'::jsonb)=CAST(:prior AS jsonb)
         RETURNING version""",u=owner,r=run_id,p=json.dumps(record,allow_nan=False),
         prior=json.dumps(prior,allow_nan=False)).scalar()
-    return updated is not None
+        return updated is not None
+    if journal is None:return save_checkpoint()
+    # A malformed or refused append cannot leave even a generic checkpoint.
+    with c.begin_nested():
+        if not save_checkpoint():return False
+        append_review_events(c,journal)
+    return True
 
 
 def read_live_builder_signals(c,owner,run_id,route_generation,*,instrument=None):
@@ -1175,10 +1184,15 @@ def review_multicase_observation_exits(c,owner,run_id,*,engine,settings,samples,
     if local.date().isoformat()!=state["session_day"]:return dict(base,state="session_changed",case_reviews=[])
     if not isinstance(samples,dict):raise ValueError("invalid observed samples")
     st,_=_normalized_review_settings(engine,settings)
+    from .multicase_review_journal import case_projection_digest,completed_market_digest,_groups
+    projections=_groups(state)
+    pins=run["snapshot"].get(MULTICASE_OBSERVATION_GROUPS,[])
+    if list(projections)!=[g["case_index"] for g in pins]:raise ValueError("observed case projection mismatch")
     results=[]
-    for group in run["snapshot"].get(MULTICASE_OBSERVATION_GROUPS,[]):
+    for group in pins:
         index=group["case_index"]
         identity=dict(case_index=index,strategy_id=group["strategy_id"],strategy_revision=group["strategy_revision"],
+                      case_evidence_sha256=case_projection_digest(projections[index],state),market_evidence_sha256=None,
                       execution_eligible=False,live_orders_enabled=False,candidates=[])
         try:ctx=_observed_static_case_context(run,state,owner,run_id,engine,st,index)
         except Denied as exc:
@@ -1216,6 +1230,7 @@ def review_multicase_observation_exits(c,owner,run_id,*,engine,settings,samples,
             leg_samples[key]=window
         if bad:
             results.append(dict(identity,state="incomplete_post_fill_bars" if len(selected)==1 else "incomplete_basket_marks"));continue
+        identity["market_evidence_sha256"]=completed_market_digest(leg_samples)
         if len(selected)==1:
             contract=selected[0]["contract_identity"];key=(contract["exchange"],contract["groww_symbol"])
             outcome=_review_confirmed_single_leg_exit(c,owner,run_id,UUID(order[0]),engine=engine,

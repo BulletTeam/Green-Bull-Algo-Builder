@@ -169,6 +169,19 @@ const allText=n=>String(n?.textContent??'')+' '+(n?.children??[]).map(allText).j
   for(const l of c.legs)assert.ok(text.includes(l.contract_identity.trading_symbol+' · Entry '+l.entry_quantity+' · Remaining '+l.remaining_quantity),text);
  }
  for(const m of receipt.markers)assert.ok(text.includes(m.contract_label),text);
+ if(receipt.case_review_journal){
+  for(const j of receipt.case_review_journal){
+   if(j.evidence_state==='current')assert.ok(text.includes('same confirmed case evidence; no live refresh'),text);
+   else if(j.evidence_state==='stale')assert.ok(text.includes('stale after confirmed case evidence changed'),text);
+   else assert.ok(text.includes('No stored case review yet.'),text);
+   if(j.reason)assert.ok(text.includes(j.reason),text);
+  }
+  // A false current claim or extra actionable field cannot render any group.
+  receipt.case_review_journal[0].evidence_state=receipt.case_review_journal[0].evidence_state==='stale'?'current':'stale';
+  open.onclick();await settle();
+  assert.match(status.textContent,/Unexpected stored case review provenance/);
+  assert.ok(!allText(marks).includes('Observed strategy cases'));
+ }
  assert.ok(calls.every(p=>p.endsWith('/runs')||p.endsWith('/templates')||p.endsWith('/chart')));
 })().catch(e=>{console.error(e);process.exitCode=1});
 """
