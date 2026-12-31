@@ -45,7 +45,7 @@ def contract_view(D, ct, key=None):
     return V
 
 
-def case_entry_signals(G,cs,B,ent,*,delay=0,premium=False,geometry=None):
+def case_entry_signals(G,cs,B,ent,*,delay=0,premium=False,geometry=None,entry_known=None):
     """Restrict entries only; preserve legacy premium triggers if no window."""
     emod=B.e%1440
     if B.n==0:return np.zeros(0,dtype=bool)
@@ -74,6 +74,12 @@ def case_entry_signals(G,cs,B,ent,*,delay=0,premium=False,geometry=None):
             prev=np.r_[False,ent[:-1]]
             prev[first]=False
             sig=ent&~prev
+            if entry_known is not None:
+                known=np.asarray(entry_known,dtype=bool)
+                if known.shape!=(B.n,):raise ValueError("Condition evidence length mismatch")
+                prior_known=np.r_[True,known[:-1]]
+                prior_known[first]=True  # preserve the explicit session reset
+                sig &= known & prior_known
             if adjacent is not None:sig &= (adjacent|first)
     mask=sig&(emod>=start)&(emod<=end)
     if complete is not None:mask &= complete
@@ -209,8 +215,8 @@ def prem_signals(D, st, exset, *, delay=0, required_keys=None, formula_days=None
             geometry=model_bar_evidence(B)
             complete,adjacent=geometry
             for ci, cs in by_type[typ]:
-                ent = eval_cond(S, cs["entry"], B.n,complete=complete,adjacent=adjacent)
-                ent = case_entry_signals(G,cs,B,ent,delay=delay,premium=True,geometry=geometry)
+                ent,known = eval_cond_evidence(S, cs["entry"], B.n,complete=complete,adjacent=adjacent)
+                ent = case_entry_signals(G,cs,B,ent,delay=delay,premium=True,geometry=geometry,entry_known=known)
                 unknown_exit=set()
                 if ci in formula_cases:
                     key=(ex,typ,stk)
@@ -804,13 +810,13 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
             cc=json.dumps([cs["entry"],cs["exit"]],sort_keys=True)
             hit=condition_cache.get(cc)
             if hit is None:
-                hit=(eval_cond(S,cs["entry"],n,complete=complete,adjacent=adjacent),
-                     eval_cond(S,cs["exit"],n,complete=complete,adjacent=adjacent))
+                ent,known=eval_cond_evidence(S,cs["entry"],n,complete=complete,adjacent=adjacent)
+                hit=(ent,eval_cond(S,cs["exit"],n,complete=complete,adjacent=adjacent),known)
                 if len(condition_cache)>6:condition_cache.clear()
                 condition_cache[cc]=hit
             ent=hit[0]
             if ent is None and cs["trigger"]!="time":continue
-            sg_=case_entry_signals(G,cs,B,ent,delay=G["delay"]*int(D.base),geometry=geometry)
+            sg_=case_entry_signals(G,cs,B,ent,delay=G["delay"]*int(D.base),geometry=geometry,entry_known=hit[2])
             ex=hit[1];xs=set(B.e[ex].tolist()) if ex is not None else set()
             if daily_signals is not None:daily_signals["cases"][ci]=(sg_,xs)
         # Optional inert audit sink: capture the rule's completed candle before

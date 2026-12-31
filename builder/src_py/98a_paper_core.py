@@ -153,6 +153,32 @@ def paper_gap_filter_revision_matches(snapshot):
              snapshot.get("gap_filter_revision")==PAPER_GAP_FILTER_REVISION))
 
 
+# Fresh false-to-true entries previously treated missing prior observations as
+# false. Only affected checkpoint scopes require this new immutable evidence.
+PAPER_FRESH_ENTRY_REVISION="known_false_edge_v1"
+
+
+def _paper_fresh_entry_scope(settings):
+    try:
+        general=settings["general"];fresh=general["fresh"];chart=general["chart"];cases=settings["cases"]
+        if type(fresh) is not bool or chart not in ("spot","prem") or not isinstance(cases,list):return None
+        if any(type(case.get("on")) is not bool or case.get("trigger") not in ("time","cond","both") for case in cases):return None
+        if not fresh:return False
+        return any(case["on"] and (case["trigger"]!="time" or
+                   chart=="prem" and not (case.get("entry_start") or case.get("entry_end"))) for case in cases)
+    except (AttributeError,KeyError,TypeError):return None
+
+
+def paper_fresh_entry_revision_required(settings):
+    return _paper_fresh_entry_scope(settings) is not False
+
+
+def paper_fresh_entry_revision_matches(snapshot):
+    if not isinstance(snapshot,dict):return False
+    scope=_paper_fresh_entry_scope(snapshot.get("settings"))
+    return scope is not None and (not scope or snapshot.get("fresh_entry_revision")==PAPER_FRESH_ENTRY_REVISION)
+
+
 def _tkey(t):
     return (t["date"], t["in"], t["side"], t["case"],t.get("case_index",-1))
 
