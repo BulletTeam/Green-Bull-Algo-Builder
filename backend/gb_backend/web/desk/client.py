@@ -264,6 +264,56 @@ function retainedBacktestAnalytics(result){
  });
  return panel;
 }
+// Compare user-selected retained completed reports only. Copy primitive
+// evidence, not mutable report objects, and never calculate missing metrics.
+function retainedBacktestCompareSummary(r){
+ const uuid=v=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v);
+ const hash=v=>typeof v==='string'&&/^[0-9a-f]{64}$/.test(v)?v:null;
+ const finite=v=>typeof v==='number'&&Number.isFinite(v)?v:null;
+ const count=v=>Number.isSafeInteger(v)&&v>=0?v:null;
+ const day=v=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v+'T00:00:00Z'))&&new Date(v+'T00:00:00Z').toISOString().slice(0,10)===v;
+ const range=(a,b)=>day(a)&&day(b)&&a<=b?a+' → '+b:null;
+ if(!r||!uuid(r.run_id)||typeof r.strategy_id!=='string'||!r.strategy_id||!hash(r.snapshot_hash)||
+    typeof r.instrument!=='string'||!r.instrument||r.backtest_performed!==true||
+    r.execution_eligible!==false||r.live_orders_enabled!==false||!Array.isArray(r.result?.trades))return null;
+ const a=r.result.stats?.all,meta=r.result.meta,dataset=r.dataset,scope=dataset?.scope,receipt=r.result.report;
+ const n=count(a?.n)===r.result.trades.length?count(a.n):null;
+ const wins=count(a?.wins),losses=count(a?.losses),flat=count(a?.flat);
+ const outcomes=n!==null&&wins!==null&&losses!==null&&flat!==null&&wins+losses+flat===n?
+   String(wins)+' / '+String(losses)+' / '+String(flat):null;
+ const source=retainedBacktestSources(r);
+ return Object.freeze({
+  run:r.run_id,strategy:r.strategy_id,revision:r.snapshot_hash,instrument:r.instrument,
+  archiveSource:source.spot!=='Unavailable'&&source.options!=='Unavailable'?
+   source.spot+' · '+source.options:null,
+  archiveWindow:scope?.instrument===r.instrument?range(scope.first,scope.last):null,
+  observedWindow:range(meta?.from,meta?.to),observedSessions:count(meta?.days),
+  sourceHash:hash(dataset?.dataset_sha256),modelArchiveHash:hash(receipt?.archive?.dataset_sha256),
+  modelSettingsHash:hash(receipt?.settings_sha256),
+  trades:n,outcomes,gross:finite(a?.gross),costs:finite(a?.costs),net:finite(a?.net),
+  drawdown:finite(a?.dd),drawdownBasis:a?.drawdown_basis==='trade_list_cumulative_pnl'?'Trade-list cumulative P/L':null
+ });
+}
+function renderRetainedBacktestComparison(host,pinned,current){
+ if(!pinned||!current||pinned.run===current.run||pinned.strategy!==current.strategy||
+    pinned.revision!==current.revision||pinned.instrument!==current.instrument)return false;
+ const scopeFields=['archiveSource','archiveWindow','observedWindow','observedSessions','sourceHash','modelArchiveHash','modelSettingsHash','drawdownBasis'];
+ const different=scopeFields.some(k=>pinned[k]!==null&&current[k]!==null&&pinned[k]!==current[k]);
+ const matching=scopeFields.every(k=>pinned[k]!==null&&current[k]!==null&&pinned[k]===current[k]);
+ host.append(node('h5','Recorded completed reports comparison'),
+  node('p',different?'Recorded scope differs across the retained fields.':matching?'Recorded scope matches across the retained fields.':'Recorded scope unknown: one or more required fields were not retained.'),
+  node('p','Side-by-side retained observations for this saved revision only. No normalization, combined portfolio P/L, ranking or live recommendation.'));
+ const shown=v=>v===null?'Unavailable':String(v);
+ const fields=[['Run ID','run'],['Saved revision hash','revision'],['Instrument','instrument'],
+  ['Archive source','archiveSource'],['Archive requested window','archiveWindow'],['Modeled observation window','observedWindow'],
+  ['Observed modeled sessions','observedSessions'],['Source dataset receipt hash','sourceHash'],
+  ['Model archive hash','modelArchiveHash'],['Model settings hash','modelSettingsHash'],
+  ['Trades','trades'],['Winning / losing / flat trades','outcomes'],['Gross ₹','gross'],['Costs ₹','costs'],
+  ['Net ₹','net'],['Recorded drawdown ₹','drawdown'],['Recorded drawdown basis','drawdownBasis']];
+ savedBacktestTable(host,'Retained completed reports comparison',['Field','Pinned report','Current report'],
+  fields.map(([label,k])=>[label,shown(pinned[k]),shown(current[k])]));
+ return true;
+}
 function savedBacktestPanel(s,row){
  const panel=node('details','');panel.append(node('summary','Backtest saved revision'));
  const form=node('form',''),output=node('div','');output.setAttribute('role','status');
@@ -309,11 +359,24 @@ function savedBacktestPanel(s,row){
  // stored-report read must not replace a newer report or explicit run.
  let historySeq=0,reportSeq=0;
  const attached=()=>row.isConnected&&panel.isConnected&&row.contains(panel);
+ let pinned=null,visibleComparison=null;
+ const pinStatus=node('p','No completed report pinned for comparison.');
+ pinStatus.setAttribute('role','status');
+ const clearPin=node('button','Clear pinned Backtest report');clearPin.type='button';clearPin.disabled=true;
+ const resetPin=()=>{
+  pinned=null;pinStatus.textContent='No completed report pinned for comparison.';clearPin.disabled=true;
+  if(visibleComparison)visibleComparison.replaceChildren();
+ };
+ const checkPin=()=>{
+  if(pinned&&(pinned.epoch!==epoch||!attached()||!panel.open))resetPin();
+  return pinned;
+ };
+ clearPin.onclick=()=>{if(attached()&&panel.open)resetPin();};
  const verified=()=>availability?.state==='verified'&&(availability.archive_end??'')===cutoff.value&&availability.archive_source===archive.value;
  const usable=()=>verified()&&days.validity.valid&&Number.isInteger(Number(days.value))
     &&Number(days.value)>=1&&Number(days.value)<=availability.max_days;
  const clearResult=()=>{
-  reportSeq++;output.replaceChildren();
+  checkPin();reportSeq++;visibleComparison=null;output.replaceChildren();
   if(typeof gbForgetVisibleBacktest==='function')gbForgetVisibleBacktest(panel);
  };
  days.oninput=()=>{
@@ -337,6 +400,28 @@ function savedBacktestPanel(s,row){
     node('p','Observed sessions '+shown(meta.days)+' · Coverage not certified · No real orders authorized.'));
    if(meta.skipped&&Object.keys(meta.skipped).length)output.append(node('p','Skipped observations: '+JSON.stringify(meta.skipped)));
    output.append(retainedBacktestAnalytics(r.result));
+   const compare=retainedBacktestCompareSummary(r),compareHost=node('div','');
+   const selectionEpoch=epoch,selectionSerial=reportSeq;
+   visibleComparison=compareHost;
+   const selectedNow=()=>selectionEpoch===epoch&&selectionSerial===reportSeq&&attached()&&panel.open&&output.contains(compareHost);
+   const refreshComparison=()=>{
+    compareHost.replaceChildren();
+    const prior=checkPin();
+    if(!prior||!compare)return;
+    if(prior.summary.run===compare.run){compareHost.append(node('p','Pinned current completed report. Open another saved report for comparison.'));return;}
+    if(!renderRetainedBacktestComparison(compareHost,prior.summary,compare))compareHost.append(node('p','Pinned comparison is unavailable for this exact saved revision.'));
+   };
+   if(compare){
+    const pinButton=node('button','Pin this completed report for comparison');pinButton.type='button';
+    pinButton.onclick=()=>{
+     checkPin();if(!selectedNow()||!output.contains(pinButton))return;
+     pinned={epoch:selectionEpoch,summary:compare};
+     pinStatus.textContent='Pinned completed run '+compare.run+' · this saved revision only.';clearPin.disabled=false;
+     refreshComparison();
+    };
+    output.append(pinButton);
+   }else output.append(node('p','Completed report identity unavailable for comparison.'));
+   output.append(compareHost);refreshComparison();
    if(r.run_id){
     output.append(node('p','Automatically saved run '+r.run_id+' · Reopen from Strategy Library without rerunning.'));
     const download=node('button','Download full saved report JSON');download.type='button';
@@ -434,9 +519,9 @@ function savedBacktestPanel(s,row){
  }
  const history=node('div',''),showHistory=node('button','Saved completed backtest reports');
  showHistory.type='button';history.append(showHistory);
- const historyList=node('div','');history.append(historyList);
+ const historyList=node('div','');history.append(historyList,pinStatus,clearPin);
  showHistory.onclick=async()=>{
-  const gen=epoch,seq=++historySeq;historyList.replaceChildren(node('p','Reading saved reports…'));
+  checkPin();const gen=epoch,seq=++historySeq;historyList.replaceChildren(node('p','Reading saved reports…'));
   try{
    const result=await api('/api/workspace/backtest/reports',identity);
    if(gen!==epoch||seq!==historySeq||!attached())return;
@@ -500,7 +585,7 @@ function savedBacktestPanel(s,row){
   else{++token;coveragePending=null;availability=null;days.disabled=true;run.disabled=true;retry.disabled=false;coverageLine.textContent='Choose a valid archive cutoff.';}
  };
  archive.onchange=cutoff.onchange;
- panel.ontoggle=()=>{if(panel.open){if(!busy)check();}else if(typeof gbForgetVisibleBacktest==='function')gbForgetVisibleBacktest(panel);};
+ panel.ontoggle=()=>{if(panel.open){checkPin();if(!busy)check();}else{resetPin();if(typeof gbForgetVisibleBacktest==='function')gbForgetVisibleBacktest(panel);}};
  form.append(archiveLabel,cutoffLabel,cutoffHint,coverageLine,label,run,retry);panel.append(form,output,history);
  form.onsubmit=async e=>{
   e.preventDefault();if(busy||!attached())return;
@@ -776,6 +861,65 @@ NOTICE_LINE_JS=r"""
 function notificationSummary(item,dateText){
  const mode=item.execution_mode==='paper'?'Paper · simulated':item.execution_mode==='live'?'Live · actual evidence / saved run':'Informational · no order action';
  return mode+' · '+item.category+' · '+item.severity+' · '+(item.read_at?'Read':'Unread')+' · '+dateText;
+}
+
+function guardianNoticeIdentity(item){
+ if(!item||item.category!=='system'||item.execution_mode!=='informational'||item.run_id!==null||
+    typeof item.event_id!=='string'||typeof item.message!=='string')return null;
+ const m=/^guardian:([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}):(opened|critical|resolved|reminder:\d{4}-\d{2}-\d{2})$/.exec(item.event_id);
+ if(!m)return null;
+ const phase=m[2].startsWith('reminder:')?'reminder':m[2];
+ if(item.severity!==({opened:'warning',critical:'critical',resolved:'info',reminder:'critical'})[phase])return null;
+ const checks=['market_port','builder_port','desk_port','identity_db','market_db','disk','memory','load'];
+ const check=checks.find(c=>item.message===(phase==='reminder'?'Unacknowledged critical incident: '+c:'System observation: '+c+' '+phase));
+ const observed=guardianNoticeTime(item.recorded_at);
+ return check&&observed!==null?{incident:m[1],check,phase,recorded:observed}:null;
+}
+function guardianNoticeTime(value){
+ if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/.test(value))return null;
+ const n=Date.parse(value);return Number.isFinite(n)?n:null;
+}
+function guardianNoticeCurrent(identity,result){
+ if(!identity||!Array.isArray(result?.incidents)||result.incidents.length>100)return null;
+ const matches=result.incidents.filter(i=>i?.incident_id===identity.incident);
+ if(matches.length!==1)return null;
+ const i=matches[0],first=guardianNoticeTime(i.first_seen),last=guardianNoticeTime(i.last_seen),resolved=guardianNoticeTime(i.resolved_at),ack=guardianNoticeTime(i.acknowledged_at);
+ if(i.check_id!==identity.check||i.diagnostic_scope!=='recorded_probe_symptom'||i.root_cause!=='unverified'||
+    !['warning','critical','unavailable'].includes(i.severity)||
+    !Number.isSafeInteger(i.occurrences)||i.occurrences<1||first===null||last===null||last<first||first>identity.recorded||
+    (i.resolved_at!==null&&(resolved===null||resolved<first))||(i.acknowledged_at!==null&&(ack===null||ack<first)))return null;
+ const keys={kind:['tcp_listener','http_liveness','select_1','host_memory','host_load'],
+  reason:['unreachable','unexpected_health_response','health_request_unavailable','not_configured','query_unavailable','disk_probe_unavailable','memory_probe_unavailable','load_probe_unavailable','probe_failed']};
+ const numeric=['port','latency_ms','free_bytes','total_bytes','free_pct','available_bytes','available_pct','load_1m','logical_cpus','interval_seconds'];
+ const evidence=i.evidence_state==='observed'&&i.evidence&&typeof i.evidence==='object'&&!Array.isArray(i.evidence)?Object.entries(i.evidence):[];
+ const valid=evidence.length>0&&evidence.every(([k,v])=>Object.hasOwn(keys,k)?keys[k].includes(v):numeric.includes(k)&&typeof v==='number'&&Number.isFinite(v)&&v>=0&&v<=1e18&&
+   (!['free_pct','available_pct'].includes(k)||v<=100)&&(k!=='interval_seconds'||Number.isInteger(v)&&v>=15&&v<=300));
+ return {check:i.check_id,severity:i.severity,first:i.first_seen,last:i.last_seen,occurrences:i.occurrences,
+         resolved:i.resolved_at,ack:i.acknowledged_at,evidence:valid?evidence.map(([k,v])=>k.replaceAll('_',' ')+': '+v).join(' · '):null};
+}
+function attachGuardianNoticeDetail(row,item,node,read,current){
+ const identity=guardianNoticeIdentity(item);
+ if(!identity||!current())return;
+ const btn=node('button','View recorded incident'),detail=node('p','');btn.type='button';detail.setAttribute('role','status');
+ let pending=false;
+ btn.onclick=async()=>{
+  if(pending||!current()||!row.isConnected)return;
+  pending=true;btn.disabled=true;detail.textContent='Reading current recorded incident…';
+  const owns=()=>current()&&row.isConnected;
+  try{
+   const result=await read('/api/admin/guardian');
+   if(!owns())return;
+   const record=guardianNoticeCurrent(identity,result);
+   if(!record){detail.textContent='Exact current recorded incident unavailable in the bounded history. Probe recovery is not established.';return;}
+   detail.textContent='Current recorded incident · '+record.check.replaceAll('_',' ')+' · '+record.severity+
+     ' · First '+record.first+' · Last '+record.last+' · '+record.occurrences+' observations · '+
+     (record.resolved?'Probe recovery recorded '+record.resolved:'No probe recovery recorded')+' · '+
+     (record.ack?'Acknowledged '+record.ack:'No acknowledgement recorded')+' · Last probe evidence: '+(record.evidence||'Unavailable')+
+     ' · Root cause unverified. No independent current health verification or protective action established. Prior notice is shown separately.';
+  }catch(_){if(owns())detail.textContent='Current incident unavailable. Probe recovery is not established.';}
+  finally{pending=false;if(owns())btn.disabled=false;}
+ };
+ row.append(btn,detail);
 }
 """
 
@@ -1613,24 +1757,82 @@ function guardianIncidentEvidence(item){
   Object.entries(item.evidence).map(([k,v])=>k.replaceAll('_',' ')+': '+v).join(' · '):'Unavailable or not recorded';
  return node('p','Last incident probe evidence: '+evidence+' · '+(guardianProbeScope[item.check_id]||'Observed probe')+' · Root cause not established');
 }
+// Resource samples are exact five-minute Guardian buckets, not uptime
+// samples. These bounds follow the existing owner endpoint (220 resource
+// rows, 7 reports) and Guardian probe evidence contract.
+const guardianHistoryStates=['healthy','warning','critical','unavailable'];
+const guardianDailyMaxSamples=8*288; // 8 registered checks × 288 IST-day 5-minute slots
+function guardianHistoryDay(value){
+ if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(value))return false;
+ const t=Date.parse(value+'T00:00:00Z');
+ return Number.isFinite(t)&&new Date(t).toISOString().slice(0,10)===value;
+}
+function guardianHistoryBucket(value){
+ if(typeof value!=='string')return null;
+ const m=/^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.0{1,6})?(Z|[+-]\d{2}:\d{2})$/.exec(value);
+ if(!m||!guardianHistoryDay(m[1])||Number(m[2])>23||Number(m[3])>59||Number(m[4])>59)return null;
+ const t=Date.parse(value);
+ return Number.isSafeInteger(t)&&t%300000===0?t:null;
+}
+function guardianHistoryRows(samples,kind,key,maximum){
+ if(!Array.isArray(samples)||samples.length>220||samples.some(r=>!r||!['disk','memory','load'].includes(r.check_id)))return null;
+ let previous=null;const rows=[];
+ for(const r of samples){
+  if(r.check_id!==kind)continue;
+  const t=guardianHistoryBucket(r.bucket),e=r.evidence;
+  if(t===null||(previous!==null&&t<=previous)||!guardianHistoryStates.includes(r.state)||
+     r.evidence_state!=='observed'||!e||typeof e!=='object'||Array.isArray(e))return null;
+  previous=t;
+  // An unavailable measurement is a gap; it is never a zero or a
+  // substitute resource value. Contradictory numeric evidence abstains.
+  if(!Object.hasOwn(e,key))continue;
+  const value=e[key];
+  if(r.state==='unavailable'||typeof value!=='number'||!Number.isFinite(value)||value<0||
+     value>(maximum===null?1e18:maximum))return null;
+  rows.push({t,value});
+ }
+ return rows;
+}
+function guardianHistoryReportText(r,duplicate){
+ const day=guardianHistoryDay(r?.report_day)?r.report_day:null;
+ const e=r?.evidence,s=e?.samples;
+ if(!day||duplicate||r.evidence_state!=='observed'||e?.scope!=='observed_5_minute_buckets_not_uptime'||
+    !s||typeof s!=='object'||Array.isArray(s)||typeof r.delivered!=='boolean')
+  return (day||'Report day unavailable')+' · Evidence unavailable · Delivery status unavailable';
+ const counts=Object.entries(s);
+ const total=counts.reduce((n,[,v])=>n+(Number.isSafeInteger(v)&&v>=0?v:0),0);
+ if(!counts.length||counts.some(([k,v])=>!guardianHistoryStates.includes(k)||!Number.isSafeInteger(v)||v<0)||
+    total<1||total>guardianDailyMaxSamples)
+  return day+' · Evidence unavailable · Delivery status unavailable';
+ return day+' · '+counts.map(([k,v])=>k+' '+v).join(' · ')+
+  ' · '+total+' observed check-buckets; not uptime · '+(r.delivered?'Delivered':'Pending delivery');
+}
 function renderGuardianHistory(samples,reports){
  const host=$('guardianHistory');host.replaceChildren();$('guardianReports').replaceChildren();
  const configs=[['disk','free_pct','Storage free (%)',100],['memory','available_pct','Available RAM (%)',100],['load','load_1m','System load (1 min)',null]];
  for(const [kind,key,label,maximum] of configs){
-  const rows=samples.filter(r=>r.check_id===kind&&typeof r.evidence[key]==='number'&&Number.isFinite(r.evidence[key]));
+  const rows=guardianHistoryRows(samples,kind,key,maximum);
   const panel=node('article','');panel.append(node('strong',label));
+  if(rows===null){panel.append(node('p','Resource evidence unavailable'));host.append(panel);continue;}
   if(!rows.length){panel.append(node('p','No measured samples'));host.append(panel);continue;}
   const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 320 90');svg.setAttribute('width','100%');svg.setAttribute('role','img');svg.setAttribute('aria-label',label+' observed samples');
-  const t0=Date.parse(rows[0].bucket),end=Date.parse(rows.at(-1).bucket),scale=maximum||Math.max(1,...rows.map(r=>r.evidence[key]));
+  const t0=rows[0].t,end=rows.at(-1).t,scale=maximum??Math.max(1,...rows.map(r=>r.value));
   let segment=[],last=null;
   const flush=()=>{if(!segment.length)return;const line=document.createElementNS(svg.namespaceURI,'polyline');line.setAttribute('points',segment.join(' '));line.setAttribute('stroke','currentColor');line.setAttribute('stroke-width','2');line.setAttribute('fill','none');svg.append(line);segment=[];};
-  for(const r of rows){const t=Date.parse(r.bucket),v=r.evidence[key];if(last!==null&&t-last>300000)flush();
-   const x=8+304*(t-t0)/Math.max(300000,end-t0),y=82-74*Math.min(1,Math.max(0,v/scale));segment.push(x+','+y);
+  for(const r of rows){const t=r.t,v=r.value;if(last!==null&&t-last!==300000)flush();
+   const x=8+304*(t-t0)/Math.max(300000,end-t0),y=82-74*(v/scale);segment.push(x+','+y);
    const dot=document.createElementNS(svg.namespaceURI,'circle');dot.setAttribute('cx',x);dot.setAttribute('cy',y);dot.setAttribute('r','2');dot.setAttribute('fill','currentColor');svg.append(dot);last=t;}
-  flush();panel.append(svg,node('p',rows.length+' observed buckets · Latest '+rows.at(-1).evidence[key]+' · gaps not interpolated'));host.append(panel);
+  flush();panel.append(svg,node('p',rows.length+' observed buckets · Latest '+rows.at(-1).value+' · gaps not interpolated'));host.append(panel);
  }
- for(const r of reports){$('guardianReports').append(node('article',r.report_day+' · '+(r.evidence_state==='observed'?Object.entries(r.evidence.samples).map(([k,v])=>k+' '+v).join(' · '):'Evidence unavailable')+' · '+(r.delivered?'Delivered':'Pending delivery')));}
- if(!reports.length)$('guardianReports').append(node('p','No previous-day report recorded.'));
+ if(!Array.isArray(reports)||reports.length>7){
+  $('guardianReports').append(node('p','Daily report evidence unavailable.'));
+ }else if(!reports.length){
+  $('guardianReports').append(node('p','No previous-day report recorded.'));
+ }else{
+  const days=new Map();
+  for(const r of reports)if(guardianHistoryDay(r?.report_day))days.set(r.report_day,(days.get(r.report_day)||0)+1);
+  for(const r of reports)$('guardianReports').append(node('article',guardianHistoryReportText(r,days.get(r?.report_day)>1)));
+ }
 }
 function renderGuardianDomains(workers){
  const host=$('guardianDomains');host.replaceChildren();
@@ -1782,6 +1984,7 @@ function renderNotification(item,gen){
  else if(item.category==='order'){const link=node('a','Broker reports');link.href='#deskReports';row.append(link);}
  else if(item.category==='system'){const link=node('a','Reliability Centre');link.href='#guardianPanel';row.append(link);}
  else if(item.category==='market'){const link=node('a','Market chart diagnostics');link.href='#deskCharts';row.append(link);}
+ if(deskOwner)attachGuardianNoticeDetail(row,item,node,api,()=>gen===epoch&&deskOwner&&!$('workspace').hidden);
  return row;
 }
 async function loadNotifications(append=false,badgeOnly=false){
