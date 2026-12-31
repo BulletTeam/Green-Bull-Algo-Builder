@@ -216,6 +216,14 @@ class IndexArchiveCoverageTests(unittest.TestCase):
         self.assertEqual(calendar_days[closed]["state"],"closed")
         unknown=next(d for d in calendar_days.values() if d["state"]=="calendar_unknown")
         self.assertIsNone(unknown["expected_minutes"])
+        cycle_days={r["day"]:r for r in result["cycle_evidence"]["coverage"]}
+        self.assertEqual(list(cycle_days),list(calendar_days))
+        self.assertEqual(cycle_days[DAY]["missing_minutes"],1)
+        self.assertEqual(cycle_days[closed]["expected_minutes"],0)
+        for day,row in calendar_days.items():
+            if row["state"]=="calendar_unknown":
+                self.assertEqual(cycle_days[day],dict(day=day,calendar="nominal_unverified",
+                    calendar_digest=None,observations=0,expected_minutes=None,missing_minutes=None))
         self.assertFalse(result["execution_eligible"])
 
     def test_no_archive_does_not_synthesize_candles_or_a_last_session(self):
@@ -229,6 +237,14 @@ class IndexArchiveCoverageTests(unittest.TestCase):
         self.assertIsNone(coverage["uncovered_recent_calendar_days"])
         self.assertEqual(coverage["days"][-1]["day"],DAY)
         self.assertTrue(all(d["state"]=="calendar_unknown" for d in coverage["days"]))
+        cycle=result["cycle_evidence"]
+        self.assertEqual([r["day"] for r in cycle["coverage"]],[r["day"] for r in coverage["days"]])
+        self.assertTrue(all(r["observations"]==0 and r["calendar"]=="nominal_unverified"
+                            and r["expected_minutes"] is None and r["missing_minutes"] is None
+                            for r in cycle["coverage"]))
+        self.assertEqual(cycle["observed_minutes"],0)
+        self.assertEqual(cycle["buckets"],[])
+
 
     def test_setup_scan_rejects_uncompleted_day_before_reading(self):
         today=dt.datetime.now(pg.IST).date()
