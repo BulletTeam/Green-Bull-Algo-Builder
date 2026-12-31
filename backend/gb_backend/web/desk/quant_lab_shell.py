@@ -564,6 +564,33 @@ const quantPaper=(()=>{
    out.some(c=>c.state==='open')?'open':'flat';
   if(seenObserved.size!==byLeg.size||seenFills.size!==allMarkers.size||e.state!==expectedState)
    throw Error('Incomplete multicase observation evidence');
+  if(r.case_review_journal!==undefined){
+   const journal=r.case_review_journal;
+   if(!Array.isArray(journal)||journal.length!==out.length)throw Error('Unexpected stored case review journal');
+   for(let i=0;i<journal.length;i++){
+    const j=journal[i],g=out[i];
+    const keys=['case_index','strategy_id','strategy_revision','current_case_evidence_sha256',
+      'execution_eligible','live_orders_enabled','evidence_state'];
+    const recorded=['reviewed_at','run_evidence_sha256','case_evidence_sha256','market_evidence_sha256',
+      'decision_state','reason','trigger_minute'];
+    if(!j||j.case_index!==g.index||j.strategy_id!==item.strategy_id||j.strategy_revision!==r.strategy_revision||
+      j.execution_eligible!==false||j.live_orders_enabled!==false||!hash.test(j.current_case_evidence_sha256??'')||
+      !['current','stale','not_reviewed'].includes(j.evidence_state))throw Error('Unexpected stored case review identity');
+    if(j.evidence_state==='not_reviewed'){
+     if(Object.keys(j).some(k=>!keys.includes(k)))throw Error('Unexpected unreviewed case journal');
+    }else if(Object.keys(j).some(k=>![...keys,...recorded].includes(k))||recorded.some(k=>!(k in j))||
+      typeof j.reviewed_at!=='string'||!Number.isFinite(Date.parse(j.reviewed_at))||
+      !hash.test(j.run_evidence_sha256??'')||!hash.test(j.case_evidence_sha256??'')||
+      (j.evidence_state==='current')!==(j.case_evidence_sha256===j.current_case_evidence_sha256)||
+      (j.market_evidence_sha256!==null&&!hash.test(j.market_evidence_sha256??''))||
+      !/^[a-z_]{1,100}$/.test(j.decision_state??'')||
+      (j.decision_state==='observed_case_exit_signal'?
+       !hash.test(j.market_evidence_sha256??'')||typeof j.reason!=='string'||!j.reason.trim()||j.reason.length>100||
+         !Number.isSafeInteger(j.trigger_minute)||j.trigger_minute<=0:
+       j.reason!==null||j.trigger_minute!==null))throw Error('Unexpected stored case review provenance');
+    g.review=j;
+   }
+  }
   return out;
  }
  function presentObservationCases(groups){
@@ -575,6 +602,15 @@ const quantPaper=(()=>{
    for(const l of c.legs)
     card.append(node('p',l.contract_identity.trading_symbol+' · Entry '+l.entry_quantity+' · Remaining '+l.remaining_quantity+' · '+l.state.replaceAll('_',' ')));
    if(c.missing)card.append(node('p',c.missing+' planned leg'+(c.missing===1?'':'s')+' not observed. No fill inferred.'));
+   if(c.review){
+    const j=c.review;
+    if(j.evidence_state==='not_reviewed')card.append(node('p','No stored case review yet.'));
+    else{
+     card.append(node('p',j.evidence_state==='current'?'Stored review · same confirmed case evidence; no live refresh':
+       'Previous review · stale after confirmed case evidence changed'));
+     card.append(node('p',j.decision_state.replaceAll('_',' ')+(j.reason?' · '+j.reason:'')+' · '+j.reviewed_at));
+    }
+   }
    host.append(card);
   }
  }

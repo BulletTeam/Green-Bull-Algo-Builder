@@ -308,6 +308,11 @@ def read_chart(c,owner,run_id):
         spot=live_chart_spot(evidence,row["instrument"])
         # The observation-only run has no verified spot history. Preserve exact
         # actual timestamps in the marker list; never fabricate candle data.
+        case_review={}
+        if evidence.get("multicase_observation_only") is True:
+            from gb_backend.execution.multicase_review_journal import latest_observation_reviews
+            case_review=dict(strategy_revision=row["strategy_revision"],
+                             case_review_journal=latest_observation_reviews(c,owner,run_id,evidence))
         fills=evidence["markers"]
         markers=[dict(id=m["binding_id"]+":"+m["fill_id"],kind=m["kind"],
                       time_ms=int(datetime.fromisoformat(m["timestamp"]).timestamp()*1000),
@@ -320,7 +325,7 @@ def read_chart(c,owner,run_id):
                     chart_spot_available=spot is not None,chart_spot=spot,
                     observation_only=row["snapshot"].get("chart_only") is True,
                     marker_source="groww_order_trade_observation",source="live_run_broker_evidence",
-                    **({"strategy_revision":row["strategy_revision"]} if evidence.get("multicase_observation_only") is True else {}),
+                    **case_review,
                     execution_evidence=evidence,worker_liveness="not_started",live_orders_enabled=False,
                     server_review=live_review_checkpoint_status(row["snapshot"],evidence))
     return checkpoint_chart(row,run_id)
