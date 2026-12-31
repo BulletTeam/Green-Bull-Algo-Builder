@@ -1204,12 +1204,14 @@ def exercise_workspace(pools,directory):
             def emit(self,stamp,price):
                 self.data={"ltp":{"NSE":{"CASH":{"2885":{"tsInMillis":stamp,"ltp":price}}}}}
                 self.cb(None)
+        chart_sources=[]
         def chart_factory_fixture(*args,**kwargs):
             assert args==("synthetic-issued-token","GROWWFIXTURE")
             assert kwargs["seconds"]==120
             def open_feed(inbox):
                 feed=ChartFeed()
                 inbox.subscribe(feed)
+                chart_sources.append(feed)
                 now=time.time_ns()//1000000
                 feed.emit(now-1100,100);feed.emit(now,101)
                 return lambda:None
@@ -1304,13 +1306,30 @@ def exercise_workspace(pools,directory):
             post(a,chart_updates,{"id":ga},404)
             with client() as anonymous:post(anonymous,chart_updates,{"id":ga},401)
             post(o,chart_updates,{"id":ga,"owner_id":"bad"},400)
-            # Real DB authorization and session pinning, controlled in-memory
-            # observation revisions to test the delta wire protocol.
+            # The real two-second freshness guard must remain active, even
+            # when preceding integration checks take longer on a slow runner.
+            # First prove the original one-shot synthetic feed is stale.
+            deadline=time.monotonic()+3
+            stale=post(o,chart_read,{"id":ga})
+            while stale["chart"] is not None and time.monotonic()<deadline:
+                time.sleep(.02);stale=post(o,chart_read,{"id":ga})
+            assert stale["state"]=="receiving" and stale["chart"] is None
+            # Keep real DB authorization/session pinning for the delta wire
+            # protocol. Refresh the SAME test-only feed after authorization;
+            # no bypass of freshness, account scope or provider request.
             original_reader=auth.groww_chart_stream_reader
             def fixture_reader(token,body):
                 read=original_reader(token,body)
+                assert read()["chart"] is None and len(chart_sources)==1
+                fresh_stamp=time.time_ns()//1000000
+                chart_sources[0].emit(fresh_stamp,101.5)
+                deadline=time.monotonic()+1.5
                 first=read()
+                while first["chart"] is None and time.monotonic()<deadline:
+                    time.sleep(.01);first=read()
                 assert first["chart"] is not None
+                assert first["chart"]["current"]["close"]=="101.5"
+                assert first["chart"]["last_observed_second"]["last_observed_ms"]==fresh_stamp
                 second={**first,"chart":{**first["chart"],"current":{**first["chart"]["current"],"close":"102"}}}
                 sequence=iter((first,second))
                 return lambda:next(sequence,second)
@@ -1323,6 +1342,7 @@ def exercise_workspace(pools,directory):
                 assert frames[1]["chart"]["current"]["close"]=="102" and "closed" not in frames[1]["chart"]
                 assert "synthetic-issued-token" not in streamed.text
                 authorized.assert_called_once()
+            print("PINNED CHART NDJSON FRESHNESS PASS: stale real source refused, same authorized synthetic feed refreshed, delta stream",flush=True)
             post(o,"/api/auth/logout",{})
             post(o,chart_updates,{"id":ga},401)
             post(o,chart_read,{"id":ga},401)
