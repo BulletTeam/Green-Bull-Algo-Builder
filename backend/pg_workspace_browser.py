@@ -3147,6 +3147,13 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#admin")).to_be_hidden()
             expect(page.locator("#deskSettings #deskAdminOpen")).to_be_visible()
             assert not admin_reads, admin_reads
+            # The earlier offline acceptance checks real stale detection and
+            # then records these synthetic healthy probes. Long preceding
+            # browser scenarios can legitimately age them beyond the product
+            # freshness window; inject a new synthetic observation now via
+            # the normal recorder, not a relaxed product clock or predicate.
+            from gb_backend.reliability.guardian import CHECKS,record_cycle
+            record_cycle(pools["identity"],{k:dict(state="healthy",evidence={"interval_seconds":30}) for k in CHECKS})
             page.locator("#deskAdminOpen").click()
             expect(page.locator("#deskSettings #admin")).to_be_visible()
             page.locator("#deskAdminClose").click()
