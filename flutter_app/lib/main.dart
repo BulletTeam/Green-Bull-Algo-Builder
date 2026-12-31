@@ -20,14 +20,15 @@ class GreenBullApp extends StatelessWidget {
     darkTheme: _greenBullTheme(Brightness.dark),
     themeMode: ThemeMode.dark,
     home: LaunchRiskGate(child: vpsDesk
-        ? _VpsDeskHome(openDesk: openDesk)
+        ? _VpsDeskHome(openDesk: openDesk, notices: notices)
         : MarketStatus(request: request, openBuilder: openBuilder, openDesk: openDesk, notices: notices)),
   );
 }
 
 class _VpsDeskHome extends StatefulWidget {
-  const _VpsDeskHome({required this.openDesk});
+  const _VpsDeskHome({required this.openDesk, required this.notices});
   final Future<void> Function() openDesk;
+  final NoticeControls notices;
 
   @override
   State<_VpsDeskHome> createState() => _VpsDeskHomeState();
@@ -63,21 +64,27 @@ class _VpsDeskHomeState extends State<_VpsDeskHome> {
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: const Text('Green Bull')),
-    body: Center(child: Padding(
-      padding: const EdgeInsets.all(24),
-      child: Column(mainAxisSize: MainAxisSize.min, children: [
-        if (failed) const Padding(
-          padding: EdgeInsets.only(bottom: 12),
-          child: Text('VPS ডেস্ক খোলা যায়নি।', textAlign: TextAlign.center),
-        ),
-        FilledButton.icon(
-          key: const Key('openVpsDesk'),
-          onPressed: opening ? null : open,
-          icon: const Icon(Icons.lock_outline),
-          label: Text(failed ? 'আবার চেষ্টা করুন' : 'Secure Private Desk'),
-        ),
-      ]),
-    )),
+    body: SafeArea(child: Center(child: ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 640),
+      child: ListView(
+        key: const Key('nativeVpsHomeScroll'),
+        padding: const EdgeInsets.all(24),
+        children: [
+          if (failed) const Padding(
+            padding: EdgeInsets.only(bottom: 12),
+            child: Text('VPS ডেস্ক খোলা যায়নি।', textAlign: TextAlign.center),
+          ),
+          FilledButton.icon(
+            key: const Key('openVpsDesk'),
+            onPressed: opening ? null : open,
+            icon: const Icon(Icons.lock_outline),
+            label: Text(failed ? 'আবার চেষ্টা করুন' : 'Secure Private Desk'),
+          ),
+          const SizedBox(height: 12),
+          _NoticeControlsPanel(controls: widget.notices),
+        ],
+      ),
+    ))),
   );
 }
 
@@ -210,6 +217,62 @@ String noticeStatusText(Map<String, dynamic>? s) {
   return 'নোটিফিকেশন চালু করা হয়নি।';
 }
 
+// Both entry points share the same device-only controls. Never request
+// permission or enable delivery during app launch or status refresh.
+class _NoticeControlsPanel extends StatefulWidget {
+  const _NoticeControlsPanel({required this.controls});
+  final NoticeControls controls;
+
+  @override
+  State<_NoticeControlsPanel> createState() => _NoticeControlsPanelState();
+}
+
+class _NoticeControlsPanelState extends State<_NoticeControlsPanel> {
+  bool busy = false;
+  Map<String, dynamic>? noticeState;
+
+  @override
+  void initState() {
+    super.initState();
+    load(widget.controls.state);
+  }
+
+  Future<void> load(Future<Map<String, dynamic>> Function() action) async {
+    if (busy) return;
+    setState(() => busy = true);
+    try {
+      final next = await action();
+      if (mounted) setState(() => noticeState = next);
+    } catch (_) {
+      if (mounted) setState(() => noticeState = null);
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheduled = noticeState?['scheduled'] == true;
+    return _ShellPanel(children: [
+      Text('ডিভাইস নোটিফিকেশন', style: theme.textTheme.titleMedium),
+      const SizedBox(height: 5),
+      Text(busy ? 'নোটিফিকেশনের অবস্থা যাচাই হচ্ছে।' : noticeStatusText(noticeState),
+        key: const Key('noticeStatus'),
+        style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
+      const SizedBox(height: 8),
+      OutlinedButton(
+        key: const Key('toggleNotices'),
+        onPressed: busy ? null : () => load(noticeState == null
+          ? widget.controls.state
+          : scheduled ? widget.controls.disable : widget.controls.enable),
+        child: Text(noticeState == null ? 'নোটিফিকেশনের অবস্থা যাচাই করুন'
+          : scheduled ? 'নোটিফিকেশন বন্ধ করুন' : 'নোটিফিকেশন চালু করুন'),
+      ),
+    ]);
+  }
+}
+
 class MarketStatus extends StatefulWidget {
   const MarketStatus({super.key, required this.request, required this.openBuilder, required this.openDesk, this.notices = const NoticeControls()});
   final Future<Map<String, dynamic>> Function(bool) request;
@@ -227,27 +290,10 @@ class _MarketStatusState extends State<MarketStatus> {
   bool unavailable = false;
   bool busy = false;
   bool updating = false;
-  bool noticeBusy = false;
-  Map<String, dynamic>? noticeState;
-
   @override
   void initState() {
     super.initState();
     refresh(false);
-    loadNotice(widget.notices.state);
-  }
-
-  Future<void> loadNotice(Future<Map<String, dynamic>> Function() action) async {
-    if (noticeBusy) return;
-    setState(() => noticeBusy = true);
-    try {
-      final next = await action();
-      if (mounted) setState(() => noticeState = next);
-    } catch (_) {
-      if (mounted) setState(() => noticeState = null);
-    } finally {
-      if (mounted) setState(() => noticeBusy = false);
-    }
   }
 
   Future<void> refresh(bool start) async {
@@ -426,20 +472,7 @@ class _MarketStatusState extends State<MarketStatus> {
               ]),
             ]),
             const SizedBox(height: 12),
-            _ShellPanel(children: [
-              Text('ডিভাইস নোটিফিকেশন', style: theme.textTheme.titleMedium),
-              const SizedBox(height: 5),
-              Text(noticeBusy ? 'নোটিফিকেশনের অবস্থা যাচাই হচ্ছে।' : noticeStatusText(noticeState),
-                key: const Key('noticeStatus'), style: theme.textTheme.bodyMedium?.copyWith(color: colors.onSurfaceVariant)),
-              const SizedBox(height: 8),
-              OutlinedButton(
-                key: const Key('toggleNotices'),
-                onPressed: noticeBusy ? null : () => loadNotice(
-                  noticeState?['scheduled'] == true ? widget.notices.disable : widget.notices.enable,
-                ),
-                child: Text(noticeState?['scheduled'] == true ? 'নোটিফিকেশন বন্ধ করুন' : 'নোটিফিকেশন চালু করুন'),
-              ),
-            ]),
+            _NoticeControlsPanel(controls: widget.notices),
           ],
         ),
       ))),

@@ -186,14 +186,19 @@ class NotificationService : JobService() {
 
     private fun post(count: Int, critical: Boolean) {
         val channel = if (critical) CHANNEL_CRITICAL else CHANNEL_INFO
-        val openDesk = PendingIntent.getActivity(
-            this, 0, Intent(this, SecureDeskActivity::class.java),
+        // Go through Flutter's versioned risk gate on a fresh launch; never
+        // start the authenticated Desk directly from a background notice.
+        val openApp = PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java)
+                // Bring an existing app task forward without clearing its
+                // active Desk (which may contain an unsaved draft).
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         // Lock-screen text is intentionally generic: no symbols, amounts or message text.
         fun build(text: String): Notification.Builder {
             val b = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, channel) else Notification.Builder(this)
             return b.setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle("Green Bull")
-                .setContentText(text).setAutoCancel(true).setContentIntent(openDesk)
+                .setContentText(text).setAutoCancel(true).setContentIntent(openApp)
         }
         val publicVersion = build("নতুন নোটিশ").build()
         val text = if (critical) "জরুরি নোটিশ আছে — অ্যাপ খুলে দেখুন" else "$count টি নতুন নোটিশ — অ্যাপ খুলে দেখুন"
