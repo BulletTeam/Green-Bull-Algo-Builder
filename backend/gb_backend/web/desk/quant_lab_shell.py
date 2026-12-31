@@ -1697,7 +1697,7 @@ const quantSession=(()=>{
   'research/shares/create','research/shares/read','research/shares/revoke',
   'charts/stress-bundle','research/chart/calendar-studies','labs/catalog','labs/data','labs/engines','labs/evidence',
   'labs/replay/acquired/prepare','labs/replay/acquired/reopen',
-  'labs/projects/read','labs/projects/save','labs/projects/history','labs/projects/revision',
+  'labs/projects/read','labs/projects/save','labs/projects/history','labs/projects/revision','labs/projects/package',
   'labs/projects/chart-preferences','labs/save','labs/options/catalog','labs/options/model','labs/options/risk',
   'labs/options/history/expiries','labs/options/history/contracts','labs/options/history/read','labs/options/history/snapshot','labs/options/history/term',
   'labs/replay/prepare','labs/replay/reopen',
