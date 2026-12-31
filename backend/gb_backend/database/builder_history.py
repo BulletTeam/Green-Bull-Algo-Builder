@@ -306,7 +306,7 @@ def read_dataset(pool,body,*,today=None):
     return _dataset_receipt(scope,spot,contracts,options)
 
 
-def read_setup_dataset(pool,body,keys,*,today=None,secondary_index=None):
+def read_setup_dataset(pool,body,keys,*,today=None,secondary_index=None,premium_context=False):
     """Read the exact requested setup contracts and/or secondary index in one snapshot."""
     if pool is None or pool.service!="reader":raise ValueError("market reader required")
     scope,first,last=request_scope(body,today=today)
@@ -315,6 +315,7 @@ def read_setup_dataset(pool,body,keys,*,today=None,secondary_index=None):
     if not keys and (secondary_index is None or scope["option_archive"] is not None):
         raise ValueError("exact setup archive scope required")
     exact_keys=tuple((date.fromisoformat(exp),side,strike) for exp,side,strike in keys)
+    if premium_context and (len(exact_keys)!=1 or secondary_index is not None):raise ValueError("one exact premium context contract required")
     secondary_scope=None
     if secondary_index is not None:
         if secondary_index not in INSTRUMENTS or secondary_index==scope["instrument"] or scope["spot_source"]!=SOURCE:
@@ -328,12 +329,24 @@ def read_setup_dataset(pool,body,keys,*,today=None,secondary_index=None):
         contracts,options=_option_rows(c,scope,first,last,exact_keys=exact_keys) if exact_keys else ([],[])
         if secondary_scope is not None:
             secondary=_spot_rows(c,secondary_scope,first,last)
+        if premium_context:
+            from .market_inspector import calendar_rows
+            from ..market_data.chart_sessions import reviewed_calendar_day
+            calendar=calendar_rows(c,first.isoformat(),last.isoformat())
+            segment="BSE_FNO" if scope["instrument"]=="SEN" else "NSE_FNO"
+            option_calendar={}
+            for i in range((last-first).days+1):
+                day=(first+timedelta(days=i)).isoformat()
+                option_calendar[day]=reviewed_calendar_day(calendar,segment,day)
     scope=dict(scope,exact_contract_keys=[dict(expiry=exp.isoformat(),option_type=side,strike=str(strike))
                                   for exp,side,strike in exact_keys])
     data,receipt=_dataset_receipt(scope,spot,contracts,options)
     if secondary_scope is not None:
         data["secondary"]=dict(scope=secondary_scope,rows=[_canonical_row(r) for r in secondary])
         receipt.update(secondary_rows=len(secondary),dataset_sha256=digest(data))
+    if premium_context:
+        data["option_calendar"]=option_calendar
+        receipt["dataset_sha256"]=digest(data)
     return data,receipt
 
 
