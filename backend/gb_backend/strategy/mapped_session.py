@@ -9,6 +9,7 @@ import sqlite3
 
 from .setup_evidence import known_slots, slot_supported
 from .setup_sources import ORB, session_sources, source_plan
+from .mapped_model import simulate
 
 IST = timezone(timedelta(hours=5, minutes=30))
 SEGMENTS = {
@@ -68,14 +69,36 @@ def _read(home, kind, segment, security, interval, day):
             WHERE series_id=? AND ts>=? AND ts<? ORDER BY ts LIMIT 376""",
             (key, start, start+375*60)).fetchall()
     result = dict(series_id=key, source="dhan_intraday", bars=len(rows))
+    state=session_row_state(rows,start,interval)
+    return (dict(result,state=state),[]) if state else (result,rows)
+
+
+def session_row_state(rows,start,interval):
+    """Shared nominal-grid and finite-OHLC contract for archive and replay."""
+    if not isinstance(rows,(list,tuple)) or any(not isinstance(r,(list,tuple)) or len(r)!=6 for r in rows):
+        return "invalid_candles"
+    if any(type(r[0]) is not int for r in rows):
+        return "invalid_candles"
     if [r[0] for r in rows] != list(range(start, start+375*60, interval*60)):
-        return dict(result, state="incomplete_session" if rows else "missing_session"), []
+        return "incomplete_session" if rows else "missing_session"
     for _, o, h, l, c, vol in rows:
         if (any(type(p) not in (float, int) or not math.isfinite(p) or p <= 0 for p in (o,h,l,c))
                 or h < max(o,l,c) or l > min(o,c)
                 or vol is not None and (type(vol) not in (float,int) or not math.isfinite(vol) or vol < 0)):
-            return dict(result, state="invalid_candles"), []
-    return result, rows
+            return "invalid_candles"
+    return None
+
+
+def session_view(engine, rows, interval):
+    arrays=engine.np.asarray(rows,dtype=float).T
+    minutes=arrays[0].astype("int64")//60+330
+    data=engine.contract_view(None,(minutes,*arrays[1:5]))
+    # Never turn an unrepresentable exact count into a rounded strategy input.
+    # Preserve the original source row for the private export and liquidity.
+    data.v=engine.np.array([float(r[5]) if r[5] is not None and
+                           r[5]<=2**53-1 and int(r[5])==r[5] else engine.np.nan for r in rows])
+    data.base=interval
+    return data
 
 
 def _case(engine, case, general, sources, bars, available, interval):
@@ -136,13 +159,16 @@ def review(engine, home, request):
         raise ValueError("Chart timeframe must group complete source candles within the session")
     if day.weekday() not in g["dows"] or (g["from"] and day.isoformat()<g["from"]) or (g["to"] and day.isoformat()>g["to"]):
         return dict(result, state="outside_strategy_dates")
-    arrays = engine.np.asarray(rows,dtype=float).T
-    minutes = arrays[0].astype("int64")//60 + 330
-    data = engine.contract_view(None,(minutes,*arrays[1:5]))
-    data.v, data.base = arrays[5], interval
+    data=session_view(engine,rows,interval)
     params, available = source_plan(engine,settings)
     if params["orb"]["mins"] % interval:
         available = available - ORB
     sources, bars = session_sources(engine,data,tf,params,available)
+    if "model_units" in request:
+        result["model"] = simulate(engine, settings, binding, rows, data, sources, bars, available, request["model_units"])
+        # Preserve the producer's exact JSON number representations and full
+        # integer precision: browser JSON.stringify can turn 1.0 into 1 or
+        # round large archived volume values, invalidating receipt hashes.
+        result["model_export"] = json.dumps(result["model"],sort_keys=True,separators=(",",":"),ensure_ascii=False,allow_nan=False)
     return dict(result,state="reviewed",binding=binding,cases=[
         _case(engine,c,g,sources,bars,available,interval) for c in settings["cases"] if c["on"]])

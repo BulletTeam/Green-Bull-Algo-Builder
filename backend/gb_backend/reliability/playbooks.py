@@ -52,6 +52,22 @@ def with_durable_permission(pool, name, begin, *, record_restart=False):
         return None
 
 
+from contextlib import contextmanager
+
+
+@contextmanager
+def missing_data_permission(pool):
+    """Only persisted, current owner approval for the fixed shared minute lane."""
+    from sqlalchemy import text
+    if pool.service!="identity":raise ValueError("identity role required")
+    with pool.transaction() as c:
+        enabled=c.execute(text("""SELECT p.enabled FROM gb_identity.guardian_playbook_policy p
+            JOIN gb_identity.users u ON u.uid=p.updated_by
+            WHERE p.playbook='resume_missing_data_fetch' AND u.active AND u.role='owner'
+            FOR SHARE OF p,u""")).scalar_one_or_none()
+        yield enabled is True
+
+
 class Playbook:
     def __init__(self, name, action, *, health, reconcile=None, rollback=None,
                  retry_budget=2, backoff=(1.0, 2.0, 4.0), breaker_failures=3,

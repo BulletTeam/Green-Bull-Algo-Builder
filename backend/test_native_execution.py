@@ -104,6 +104,80 @@ class NativeExecutionTests(unittest.TestCase):
         self.assertEqual(project_observed_leg(account,row,[])["remaining_quantity"],50)
         with patch(MOD,side_effect=[profile,order,[dict(trade,tradedQuantity=49)],order,profile]):
             with self.assertRaises(NeoError):self.adapter("dhan").recover(self.original,c)
+    def test_native_recovery_rejects_fill_before_order_creation(self):
+        # Matching reference, account, quantity and price are insufficient:
+        # a trade predating its own order cannot certify this execution.
+        ref=self.original["reference"]
+        dhan_order=dict(dhanClientId="TEST",correlationId=ref,exchangeSegment="NSE_FNO",
+            productType="INTRADAY",orderType="LIMIT",validity="DAY",transactionType="BUY",
+            securityId="321",orderId="OID",orderStatus="TRADED",quantity=50,filledQty=50,
+            price="100.05",createTime="2026-12-04 10:29:00")
+        dhan_trade=dict(dhanClientId="TEST",orderId="OID",exchangeSegment="NSE_FNO",
+            productType="INTRADAY",orderType="LIMIT",transactionType="BUY",securityId="321",
+            exchangeTradeId="TID",exchangeOrderId="EID",tradedQuantity=50,
+            tradedPrice="100.00",exchangeTime="2026-12-04 10:28:59")
+        upstox_order=dict(tag=ref,exchange="NSE",product="I",order_type="LIMIT",validity="DAY",
+            transaction_type="BUY",instrument_token="NSE_FO|321",is_amo=False,order_id="OID",
+            status="complete",quantity=50,filled_quantity=50,price="100.05",
+            order_timestamp="2026-12-04 10:29:00")
+        upstox_trade=dict(order_id="OID",exchange="NSE",product="I",transaction_type="BUY",
+            instrument_token="NSE_FO|321",trade_id="TID",exchange_order_id="EID",quantity=50,
+            average_price="100.00",exchange_timestamp="2026-12-04 10:28:59")
+        kotak_order=dict(GuiOrdId=ref,exSeg="nse_fo",prod="MIS",prcTp="L",vldt="DAY",
+            trnsTp="B",tok="321",trdSym="NIFTYTESTCE",nOrdNo="OID",ordSt="complete",
+            qty="50",fldQty="50",prc="100.05",ordDtTm="04-Dec-2026 10:29:00")
+        kotak_trade=dict(nOrdNo="OID",exSeg="nse_fo",prod="MIS",prcTp="L",trnsTp="B",
+            trdSym="NIFTYTESTCE",GuiOrdId=ref,rptTp="fill",flId="TID",exOrdId="EID",
+            fldQty="50",avgPrc="100.00",flDt="04-Dec-2026",flTm="10:28:59")
+        up=lambda v:dict(status="success",data=v)
+        ko=lambda v:dict(stat="Ok",data=v)
+        cases={
+            "dhan":[self.profile("dhan"),dhan_order,[dhan_trade],dhan_order,self.profile("dhan")],
+            "upstox":[self.profile("upstox"),up([upstox_order]),up([upstox_trade]),
+                up([upstox_order]),self.profile("upstox")],
+            "kotak":[ko([kotak_order]),ko([kotak_trade]),ko([kotak_order])],
+        }
+        for provider,responses in cases.items():
+            with self.subTest(provider=provider),patch(MOD,side_effect=responses) as req:
+                with self.assertRaisesRegex(NeoError,"native_fill_before_order"):
+                    self.adapter(provider).recover(self.original,self.contract(provider))
+                self.assertTrue(all(call.args[1]=="GET" for call in req.call_args_list))
+
+    def test_partial_cancel_requires_consistent_exchange_identity(self):
+        c=self.contract("dhan");ref=self.original["reference"]
+        profile=self.profile("dhan")
+        order=dict(dhanClientId="TEST",correlationId=ref,exchangeSegment="NSE_FNO",
+            productType="INTRADAY",orderType="LIMIT",validity="DAY",transactionType="BUY",
+            securityId="321",orderId="OID",orderStatus="PART_TRADED",quantity=50,filledQty=20,
+            price="100.05",createTime="2026-12-04 10:29:00")
+        trade=dict(dhanClientId="TEST",orderId="OID",exchangeSegment="NSE_FNO",
+            productType="INTRADAY",orderType="LIMIT",transactionType="BUY",securityId="321",
+            exchangeTradeId="T1",exchangeOrderId="EID",tradedQuantity=10,tradedPrice="100.00",
+            exchangeTime="2026-12-04 10:29:01")
+        ack=dict(orderId="OID",orderStatus="CANCELLED")
+        permit=Mock(return_value=True)
+        wrong=dict(trade,exchangeTradeId="T2",exchangeOrderId="OTHER")
+        with patch(MOD,side_effect=[profile,order,[trade,wrong],order,profile,ack]) as req:
+            with self.assertRaisesRegex(NeoError,"native_exchange_order_mismatch"):
+                self.adapter("dhan",permit).cancel(self.original,c,"OID")
+            permit.assert_not_called()
+            self.assertTrue(all(call.args[1]=="GET" for call in req.call_args_list))
+        good=dict(trade,exchangeTradeId="T2")
+        with patch(MOD,side_effect=[profile,order,[trade,good],order,profile,ack]) as req:
+            result=self.adapter("dhan",permit).cancel(self.original,c,"OID")
+            self.assertFalse(result["confirmed_fill"])
+            self.assertEqual(result["state"],"awaiting_reconciliation")
+            self.assertEqual([call.args[1] for call in req.call_args_list],["GET"]*5+["DELETE"])
+            permit.assert_called_once()
+        cancelled=dict(order,orderStatus="CANCELLED")
+        with patch(MOD,side_effect=[profile,cancelled,[trade,good],cancelled,profile]):
+            observed=self.adapter("dhan").recover(self.original,c,"OID")
+            account=uuid4();observed["account_id"]=str(account)
+            self.assertEqual(reconcile_order_observation(observed["order_binding"],account,
+                                observed,provider="dhan"),observed)
+            self.assertEqual((observed["state"],observed["filled_quantity"],
+                              observed["remaining_quantity"]),("cancelled",20,30))
+
     def test_upstox_lost_ack_recovery_no_new_post(self):
         c=self.contract("upstox")
         order=dict(tag=self.original["reference"],exchange="NSE",product="I",order_type="LIMIT",validity="DAY",

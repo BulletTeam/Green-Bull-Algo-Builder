@@ -1859,6 +1859,8 @@ def main():
         exercise_observed_orders(pools,u,v)
         from pg_kotak_recovery_ci import exercise_kotak_recovery
         exercise_kotak_recovery(pools)
+        from pg_multicase_observation_ci import exercise_multicase_observation
+        exercise_multicase_observation(pools)
         from pg_workspace_ci import exercise_workspace
         exercise_workspace(pools,directory)
         # Isolate the market suite from prior suites' deliberate login-throttling tests.
@@ -1920,6 +1922,12 @@ def main():
         exercise_calendar_chart(pools)
         from pg_workspace_browser import exercise_calendar_browser
         exercise_calendar_browser(pools,directory,Path(tmp.name))
+        # Separate synthetic blind research fixture; reset disposable login
+        # throttling as for other authenticated fixture suites.
+        with pools["identity"].transaction() as c:
+            c.execute(text("DELETE FROM gb_identity.attempts"))
+        from pg_blind_calibration_ci import exercise_blind_calibration
+        exercise_blind_calibration(pools)
         # All suites above have stopped writing. Use the same backup CLI code
         # and PostgreSQL major-version clients on the disposable cluster.
         from gb_backend.database import pg_backup

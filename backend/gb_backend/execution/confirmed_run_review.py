@@ -92,18 +92,18 @@ def completed_condition_minutes(engine,st,case,rows,day,first,cutoff):
     for slot in enabled:
         lhs,rhs=slot["l"],slot["r"]
         if lhs=="number":raise ValueError("invalid condition source")
-        sources.add(lhs)
+        sources.update(engine.slot_source_names(slot,"left"))
         op=slot["op"]
         if op not in ("above","below","cross_above","cross_below","rising","falling"):
             raise ValueError("invalid condition operator")
         if op not in ("rising","falling"):
-            sources.add(rhs)
+            sources.update(engine.slot_source_names(slot,"right"))
         ls,rs=slot["ls"],slot["rs"]
         if any(type(x) is not int or not 0<=x<=375 for x in (ls,rs)):
             raise ValueError("invalid condition shift")
         if not all(isfinite(float(slot[k])) for k in ("mul","num")):
             raise ValueError("invalid condition value")
-        lag=max(ls,rs if rhs!="number" and op not in ("rising","falling") else 0)
+        lag=max(ls,rs if (rhs!="number" or slot.get("right_formula")) and op not in ("rising","falling") else 0)
         lookback=max(lookback,lag+(op not in ("above","below")))
     allowed=_SESSION_PRICE_SOURCES|set(_ROLLING_GROUPS)|{"number","volume","vwap"}
     if not sources<=allowed:return "condition_source_requires_warmup",set()
@@ -145,6 +145,13 @@ def completed_condition_minutes(engine,st,case,rows,day,first,cutoff):
             # a false rule. Include the previous operand for crossing/slope.
             for slot in enabled:
                 op=slot["op"]
+                if engine.condition_has_formula(slot):
+                    left,right=engine.slot_operands(S,slot,B.n)
+                    indices=relevant if op in ("above","below") else np.concatenate((relevant,relevant-1))
+                    values=(left,) if right is None else (left,right)
+                    if any(not np.isfinite(v[indices]).all() for v in values):
+                        return "condition_formula_operands_unknown",set()
+                    continue
                 operands=[(slot["l"],slot["ls"])]
                 if op not in ("rising","falling"):
                     operands.append((slot["r"],slot["rs"]))
@@ -197,8 +204,10 @@ def project_confirmed_review(c,owner,run_id,state,samples,now,*,engine=None,spot
               account_id=state["account_id"],session_day=state["session_day"],
               reviewed_at=now.isoformat(),execution_eligible=False,live_orders_enabled=False)
     def blocked(reason):return dict(base,state=reason,candidates=[])
+    observation_multicase=state.get("multicase_observation_only") is True
+    if observation_multicase and _coordinate is not None:return blocked("multicase_observation_only")
     status=review_scope(state,now)
-    if status:return blocked(status)
+    if status and not (observation_multicase and status=="pending_reconciliation"):return blocked(status)
     # Resolve only the immutable revision retained on THIS run, never a public
     # strategy owned by another user or the newest edited revision.
     settings=q(c,"""SELECT l.settings FROM gb_private.strategy_runs r
@@ -217,6 +226,11 @@ def project_confirmed_review(c,owner,run_id,state,samples,now,*,engine=None,spot
             builder=str(Path(__file__).resolve().parents[3]/"builder")
             if builder not in sys.path:sys.path.insert(0,builder)
             import algo_builder as engine
+        if observation_multicase:
+            from .pg_order_lifecycle import review_multicase_observation_exits
+            result=review_multicase_observation_exits(c,owner,run_id,engine=engine,
+                settings=settings,samples=samples,now=now,expected_state=state)
+            return dict(result,source=base["source"],monitor=base["monitor"])
         st,cases=_normalized_review_settings(engine,settings)
         if len(cases)!=1:return blocked("case_leg_mapping_unavailable")
         review_legs=state["legs"];plans=[]

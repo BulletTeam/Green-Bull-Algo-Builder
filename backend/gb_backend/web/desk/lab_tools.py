@@ -226,7 +226,7 @@ function dockEvidenceFill(host,tool,items,p,l){
   else if(tool==='timeline'){labTable(content,['Date','Close','Volume','Acquired'],r.timeline.map(x=>[x.day,x.close,x.volume,x.fetched_at]));}
   else if(tool==='research_export'){content.append(dockButton('Export selected evidence JSON',()=>dockDownload('greenbull-evidence.json',JSON.stringify(item,null,2))));}
   else if(tool==='replay'){dockReplay(content,item);}
-  else if(tool==='workbench'){dockDataset(content,item);dockTransfer(content,l);}
+  else if(tool==='workbench'){dockDataset(content,item);dockTransfer(content,l);dockDatasetTransform(content,l);}
   for(const caveat of r.limitations)content.append(node('p',caveat));
   if(!r.timeline.length)content.append(node('p','No stored observations available.'));
  };
@@ -325,13 +325,58 @@ function dockScenario(host,l,p){
  host.append(node('p','Independent what-if assumptions; never changes the Lab master or starts a strategy.'),input,calculate,status,result);
  dockBranchBoard(host,l,p,controls);
 }
+function sheetRelativeFill(cells,source,target){
+ const key=/^[A-F](?:[1-9]|1[0-2])$/;
+ if(!key.test(source)||!key.test(target)||!cells[source]?.startsWith('='))throw Error('Choose formula source and valid destination');
+ const original=cells[source],sx=source.charCodeAt(0),sy=Number(source.slice(1)),tx=target.charCodeAt(0),ty=Number(target.slice(1));
+ // Fill is syntax-only, not another evaluator. Tokenize exactly the bounded
+ // formula language and reject quoted/escaped literals (unsupported by the
+ // canonical Decimal evaluator) rather than rewriting identity-like text.
+ const body=original.slice(1),tokens=[],scanner=/\s+|[0-9]+(?:\.[0-9]+)?|R_[A-Z][A-Z0-9_]{0,19}|[A-F](?:1[0-2]|[1-9])\b|GB\.[A-Z0-9]+|[A-Z]+|[()+*\/,:-]/gy;
+ let offset=0;while(offset<body.length){
+  scanner.lastIndex=offset;const m=scanner.exec(body);
+  if(!m)throw Error('Unsupported formula syntax; quoted or escaped literals cannot be filled');
+  if(!/^\s+$/.test(m[0]))tokens.push(m[0]);offset=scanner.lastIndex;
+ }
+ if(tokens.length>180)throw Error('Formula syntax limit');
+ const aggregates=new Set(['SUM','AVG','MIN','MAX','COUNT','STDEV','MEDIAN']),marketOne=new Set(['GB.PRICE','GB.RSI','GB.SMA20','GB.VOLUME','GB.IV']),marketTwo=new Set(['GB.CLOSEAT','GB.VOLUMEAT']);
+ let at=0;const peek=()=>tokens[at],take=()=>tokens[at++],need=x=>{if(take()!==x)throw Error('Invalid formula syntax');};
+ function factor(){
+  const token=take();
+  if(token==='+'||token==='-'){factor();return;}
+  if(token==='('){expr();need(')');return;}
+  if(key.test(token||'')||/^[0-9]+(?:\.[0-9]+)?$/.test(token||''))return;
+  if(!aggregates.has(token)&&!marketOne.has(token)&&!marketTwo.has(token))throw Error('Invalid formula syntax');
+  need('(');
+  if(aggregates.has(token)&&/^R_[A-Z][A-Z0-9_]{0,19}$/.test(peek()||'')){take();need(')');return;}
+  if(aggregates.has(token)&&key.test(peek()||'')&&tokens[at+1]===':'){
+   take();take();if(!key.test(take()||''))throw Error('Invalid formula range');need(')');return;
+  }
+  let count=1;expr();while(peek()===','){take();expr();count++;}need(')');
+  if(count>72||(marketOne.has(token)&&count!==1)||(marketTwo.has(token)&&count!==2))throw Error('Invalid formula arity');
+ }
+ function term(){factor();while(peek()==='*'||peek()==='/'){take();factor();}}
+ function expr(){term();while(peek()==='+'||peek()==='-'){take();term();}}
+ expr();if(at!==tokens.length)throw Error('Invalid formula syntax');
+ const output={...cells};
+ for(let row=Math.min(sy,ty);row<=Math.max(sy,ty);row++)for(let col=Math.min(sx,tx);col<=Math.max(sx,tx);col++){
+  const shifted=original.replace(/\b([A-F])(1[0-2]|[1-9])\b/g,(_,letter,n)=>{
+   const x=letter.charCodeAt(0)+col-sx,y=Number(n)+row-sy;
+   if(x<65||x>70||y<1||y>12)throw Error('Fill would move a cell reference outside the sheet');
+   return String.fromCharCode(x)+y;
+  });
+  if(shifted.length>96)throw Error('Filled formula exceeds cell limit');
+  output[String.fromCharCode(col)+row]=shifted;
+ }
+ return output;
+}
 function dockSheet(host,p,l){
  p.cells??={};let revision=0,last=null;
  const status=node('p','Editable 12 × 6 research grid. =A1+B1, =SUM(A1:B2), =AVG(A1:B2), =GB.PRICE(A1), =GB.RSI(A1), =GB.SMA20(A1), =GB.VOLUME(A1). Market functions use selected Lab members only; daily stored observations.');
  const wrap=node('div','');wrap.className='dock-sheet-wrap';const table=node('table','');table.className='dock-sheet';
  const head=table.createTHead().insertRow();head.append(node('th',''));for(const col of 'ABCDEF')head.append(node('th',col));
- const outputs={},inputs={};const body=table.createTBody();
- function invalidate(){revision++;last=null;for(const output of Object.values(outputs)){output.textContent='';output.title='';}status.textContent='Edited · calculate to refresh formula results.';}
+ const outputs={},inputs={};const body=table.createTBody(),viewHost=node('div','');
+ function invalidate(){revision++;last=null;viewHost.replaceChildren();for(const output of Object.values(outputs)){output.textContent='';output.title='';}status.textContent='Edited · calculate to refresh formula results.';}
  for(let i=1;i<=12;i++){
   const tr=body.insertRow();tr.append(node('th',String(i)));
   for(const col of 'ABCDEF'){
@@ -342,14 +387,93 @@ function dockSheet(host,p,l){
   }
  }
  wrap.append(table);host.append(status,wrap);
+ const metaHost=node('fieldset',''),summary=node('p','');metaHost.append(node('legend','Sheet settings'));
+ const keyPattern=/^[A-F](?:[1-9]|1[0-2])$/;
+ const [rangeNameLabel,rangeName]=dockField('Named range (R_NAME)','text','R_VALUES',{maxlength:'22'}),
+  [rangeFromLabel,rangeFrom]=dockField('Range from','text','A1',{maxlength:'3'}),
+  [rangeToLabel,rangeTo]=dockField('Range through','text','A3',{maxlength:'3'});
+ const [cellLabel,cellKey]=dockField('Format or validate cell','text','A1',{maxlength:'3'}),
+  [fmtLabel,fmt]=dockChoice('Display format',[['number','Decimal'],['percent','Percent']], 'number'),
+  [decLabel,dec]=dockField('Decimal places','number','2',{min:'0',max:'6',step:'1'}),
+  [ruleLabel,rule]=dockChoice('Validation',[['number','Number'],['text','Nonempty text'],['nonempty','Nonempty']], 'number'),
+  [minLabel,min]=dockField('Optional numeric minimum','text','',{maxlength:'32'}),
+  [maxLabel,max]=dockField('Optional numeric maximum','text','',{maxlength:'32'});
+ const columns=[['','None'],...[...'ABCDEF'].map(c=>[c,c])],view=p.sheet_settings?.view||{};
+ const [filterLabel,filterColumn]=dockChoice('Filter column',columns,view.filter_column||''),
+  [containsLabel,contains]=dockField('Filter contains','text',view.contains||'',{maxlength:'64'}),
+  [sortLabel,sortColumn]=dockChoice('Sort numeric column',columns,view.sort_column||''),
+  [directionLabel,direction]=dockChoice('Sort direction',[['asc','Ascending'],['desc','Descending']],view.direction||'asc'),
+  [chartLabel,chartColumn]=dockChoice('Chart numeric column',columns,view.chart_column||'');
+ function showMeta(){summary.textContent=JSON.stringify(p.sheet_settings||{});}
+ function changeMeta(key,change){
+  const settings=structuredClone(p.sheet_settings||{});settings[key]=change;
+  p.sheet_settings=settings;invalidate();dockTouch();showMeta();
+ }
+ function keyed(key,name,value,maxKeys){
+  const entries={...(p.sheet_settings?.[key]||{})};
+  if(value===null)delete entries[name];else entries[name]=value;
+  if(Object.keys(entries).length>maxKeys){status.textContent='Sheet setting limit reached';return;}
+  changeMeta(key,entries);
+ }
+ metaHost.append(rangeNameLabel,rangeFromLabel,rangeToLabel,dockButton('Save named range',()=>{
+  const n=rangeName.value.trim().toUpperCase(),a=rangeFrom.value.trim().toUpperCase(),b=rangeTo.value.trim().toUpperCase();
+  if(!/^R_[A-Z][A-Z0-9_]{0,19}$/.test(n)||!keyPattern.test(a)||!keyPattern.test(b)){status.textContent='Invalid named range';return;}keyed('named_ranges',n,[a,b],8);
+ }),dockButton('Remove named range',()=>keyed('named_ranges',rangeName.value.trim().toUpperCase(),null,8)),
+ cellLabel,fmtLabel,decLabel,dockButton('Save display format',()=>{
+  const k=cellKey.value.trim().toUpperCase();if(!keyPattern.test(k)||!dec.checkValidity()||dec.value===''){status.textContent='Invalid format';return;}
+  keyed('formats',k,{kind:fmt.value,decimals:Number(dec.value)},24);
+ }),dockButton('Remove display format',()=>keyed('formats',cellKey.value.trim().toUpperCase(),null,24)),
+ ruleLabel,minLabel,maxLabel,dockButton('Save validation',()=>{
+  const k=cellKey.value.trim().toUpperCase(),v={kind:rule.value},bounds=/^[+-]?[0-9]+(?:\.[0-9]+)?$/;
+  if(!keyPattern.test(k)){status.textContent='Invalid validation cell';return;}
+  for(const [name,input] of [['min',min],['max',max]])if(input.value!==''){
+   if(rule.value!=='number'||!bounds.test(input.value)||Math.abs(Number(input.value))>1e20){status.textContent='Invalid numeric validation bound';return;}
+   v[name]=input.value;
+  }
+  if('min' in v&&'max' in v&&Number(v.min)>Number(v.max)){status.textContent='Inverted validation bounds';return;}
+  keyed('validation',k,v,24);
+ }),dockButton('Remove validation',()=>keyed('validation',cellKey.value.trim().toUpperCase(),null,24)),
+ filterLabel,containsLabel,sortLabel,directionLabel,chartLabel,dockButton('Save filter sort and chart view',()=>{
+  const v={};if(filterColumn.value){v.filter_column=filterColumn.value;v.contains=contains.value;}
+  if(sortColumn.value){v.sort_column=sortColumn.value;v.direction=direction.value;}
+  if(chartColumn.value)v.chart_column=chartColumn.value;changeMeta('view',v);
+ }),summary);showMeta();host.append(metaHost,viewHost);
+ const [fillFromLabel,fillFrom]=dockField('Fill formula from','text','A1',{maxlength:'3'}),
+  [fillToLabel,fillTo]=dockField('Fill formula through','text','A1',{maxlength:'3'});
+ host.append(fillFromLabel,fillToLabel,dockButton('Fill relative formula range',()=>{
+  try{const next=sheetRelativeFill(p.cells,fillFrom.value.trim().toUpperCase(),fillTo.value.trim().toUpperCase());
+   if(!confirm('Replace the selected formula rectangle?'))return;p.cells=next;
+   for(const [k,input] of Object.entries(inputs))input.value=p.cells[k]||'';invalidate();dockTouch();
+  }catch(e){status.textContent=e.message;}
+ }));
+ function renderView(r){
+  if(!r.view)return;const rows=r.view.rows;
+  if(!Array.isArray(rows)||rows.length>12||new Set(rows).size!==rows.length||rows.some(i=>!Number.isInteger(i)||i<1||i>12))throw Error('Invalid filtered sheet rows');
+  labTable(viewHost,['Original row',...'ABCDEF'],rows.map(i=>[i,...[...'ABCDEF'].map(c=>{
+   const v=r.cells[c+i];return v?.error?'#'+v.error:v?.display??v?.value??'';
+  })]));
+  const chart=r.view.chart;if(!chart)return;
+  if(typeof chart.column!=='string'||!(/^[A-F]$/).test(chart.column)||!Array.isArray(chart.points)||chart.points.length!==rows.length||
+    chart.points.some((point,i)=>point.row!==rows[i]||point.cell!==chart.column+rows[i]||
+     (point.value!==null&&(typeof point.value!=='string'||!Number.isFinite(Number(point.value))||r.cells[point.cell]?.value!==point.value))))throw Error('Invalid chart cell evidence');
+  viewHost.append(node('h4','Calculated column '+chart.column+' · original row identities'));
+  const scale=Math.max(1,...chart.points.map(point=>Math.abs(Number(point.value||0))));
+  for(const point of chart.points){
+   const item=node('div',''),title=node('span',point.cell+' · '+(point.value??'Unavailable'));item.append(title);
+   if(point.value!==null){const bar=node('span','');bar.style.display='inline-block';bar.style.width=(100*Math.abs(Number(point.value))/scale)+'%';bar.style.maxWidth='100%';bar.style.height='6px';bar.style.backgroundColor=Number(point.value)<0?'#ff4057':'#00d084';item.append(bar);}
+   viewHost.append(item);
+  }
+ }
  const calc=dockButton('Calculate sheet',async()=>{
   invalidate();const gen=epoch,req=++revision;calc.disabled=true;status.textContent='Calculating with current Lab selection…';
-  try{const args={kind:l.kind,members:l.members,cells:structuredClone(p.cells)};const r=p.sheet_pins?.length?await api('/api/workspace/labs/sheet/snapshot',{...args,report_ids:p.sheet_pins}):await api('/api/workspace/labs/sheet',args);
+  try{const args={kind:l.kind,members:l.members,cells:structuredClone(p.cells)};if(p.sheet_settings&&Object.keys(p.sheet_settings).length)args.sheet_settings=structuredClone(p.sheet_settings);const r=p.sheet_pins?.length?await api('/api/workspace/labs/sheet/snapshot',{...args,report_ids:p.sheet_pins}):await api('/api/workspace/labs/sheet',args);
    if(gen!==epoch||req!==revision||!host.isConnected)return;
+   const same=(a,b)=>a===b||(a!==null&&b!==null&&typeof a==='object'&&typeof b==='object'&&Array.isArray(a)===Array.isArray(b)&&Object.keys(a).length===Object.keys(b).length&&Object.keys(a).every(k=>Object.hasOwn(b,k)&&same(a[k],b[k])));
+   if(args.sheet_settings&&!same(args.sheet_settings,r.sheet_settings))throw Error('Sheet settings evidence mismatch');
    const refsByCell=sheetEvidenceForGrid(r,outputs);
    const titles=Object.fromEntries(Object.entries(refsByCell).map(([key,refs])=>[key,refs.map(x=>x.exchange+':'+x.symbol+' '+x.field+' '+x.day+' acquired '+x.fetched_at+(x.report_id?' · saved '+x.report_id+' · '+x.evidence_sha256:'')).join('; ')]));
-   for(const [key,out] of Object.entries(outputs)){const cell=r.cells[key];out.textContent=cell?(cell.error?'#'+cell.error:cell.value??''):'';out.title=titles[key]||'';}
-   last=r;status.textContent=(r.snapshot_mode?'Pinned saved snapshots':'Calculated')+' · '+Object.keys(refsByCell).length+' source-linked cells';
+   for(const [key,out] of Object.entries(outputs)){const cell=r.cells[key];out.textContent=cell?(cell.error?'#'+cell.error:cell.display??cell.value??''):'';out.title=titles[key]||'';}
+   renderView(r);last=r;status.textContent=(r.snapshot_mode?'Pinned saved snapshots':'Calculated')+' · '+Object.keys(refsByCell).length+' source-linked cells';
   }catch(e){if(gen===epoch&&req===revision&&host.isConnected)status.textContent=e.message;}
   finally{if(gen===epoch&&host.isConnected)calc.disabled=false;}
  });
@@ -378,7 +502,7 @@ function dockSheet(host,p,l){
  });
  const exportXlsx=dockButton('Export calculated XLSX',async()=>{
   const gen=epoch,req=++revision;exportXlsx.disabled=true;
-  try{const r=await api('/api/workspace/labs/sheet/xlsx/export',{kind:l.kind,members:l.members,cells:structuredClone(p.cells),report_ids:p.sheet_pins||[]});
+  try{const body={kind:l.kind,members:l.members,cells:structuredClone(p.cells),report_ids:p.sheet_pins||[]};if(p.sheet_settings)body.sheet_settings=structuredClone(p.sheet_settings);const r=await api('/api/workspace/labs/sheet/xlsx/export',body);
    if(gen!==epoch||req!==revision||!host.isConnected)return;
    if(r.execution_eligible!==false||r.live!==false)throw Error('Invalid workbook scope');
    const bytes=Uint8Array.from(atob(r.workbook),ch=>ch.charCodeAt(0));dockDownload('greenbull-research.xlsx',bytes,'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');status.textContent='Workbook exported · '+r.evidence_sha256.slice(0,12);

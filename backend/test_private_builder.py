@@ -1,4 +1,6 @@
 """Exercise real private Builder processes with synthetic, disjoint market databases."""
+import datetime as dt
+import hashlib
 import http.client
 import json
 import os
@@ -59,6 +61,40 @@ class PrivateBuilderTests(unittest.TestCase):
                 code, _, data = self.call(host, route, body=draft, cookie=cookie)
                 self.assertEqual(code, 200, data)
                 self.assertEqual(json.loads(data)["state"],state)
+
+            # Same authenticated model entry point, exact historical fixture.
+            from gb_backend.brokers.dhan.dhan_ingest import connect
+            spec = json.dumps(dict(securityId="13", exchangeSegment="NSE_FNO",
+                                  instrument="FUTSTK", interval="1"), sort_keys=True, separators=(",", ":"))
+            series = hashlib.sha256(("intraday"+spec).encode()).hexdigest()
+            start = int(dt.datetime.fromisoformat("2025-01-02T09:15:00+05:30").timestamp())
+            db = connect(self.root/"alice"/"market"/"gb_dhan.db")
+            try:
+                db.execute("INSERT INTO series VALUES (?,?,?)", (series,"intraday",spec))
+                db.executemany("INSERT INTO bars(series_id,ts,o,h,l,c,volume,fetched_at) VALUES (?,?,?,?,?,?,?,?)",
+                    [(series,start+i*60,110 if i==15 else 100,111 if i==15 else 101,
+                      109 if i==15 else 99,110 if i==15 else 100,2,start+86400) for i in range(375)])
+                db.commit()
+            finally:
+                db.close()
+            scenario = json.loads(draft)
+            scenario.update(model_units=65, settings={"general":{"tf":5,"sqoff":"09:30",
+                "brokerage":0,"charges_pct":0,"slip":0},
+                "cases":[{"trigger":"time","entry_time":"09:20","exit":[]}]})
+            body=json.dumps(scenario).encode()
+            code, _, data=self.call(alice,route,body=body,cookie=cookie_a)
+            self.assertEqual(code,200,data)
+            model=json.loads(data)["model"]
+            self.assertEqual(model["net"],650)
+            self.assertFalse(model["execution_eligible"])
+            self.assertEqual(len(model["source_snapshot"]["rows"]),375)
+            self.assertEqual(len(model["chart"]["candles"]),375)
+            self.assertEqual(model["chart"]["payoffs"][0]["break_even_gross"],100)
+            self.assertEqual(len(model["receipt_sha256"]),64)
+            self.assertEqual(self.call(alice,route,body=body,cookie=cookie_b)[0],401)
+            code, _, data=self.call(bob,route,body=body,cookie=cookie_b)
+            self.assertEqual(code,200,data)
+            self.assertEqual(json.loads(data)["state"],"archive_unavailable")
 
             for host, cookie in ((alice, cookie_a), (bob, cookie_b)):
                 code, _, data = self.call(host, "/api/app/status", cookie=cookie)

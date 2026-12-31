@@ -267,7 +267,7 @@ class NativeExecution:
                 return []
             rows=_rows(_data(report,"kotak"))
             rows=[r for r in rows if r.get("nOrdNo")==oid]
-        result=[];seen=set()
+        result=[];seen=set();exchange_orders=set()
         if len(rows)>400:raise NeoError("native_fill_capacity")
         for row in rows:
             if p=="dhan":
@@ -285,6 +285,8 @@ class NativeExecution:
                 when=str(row.get("flDt"))+" "+str(row.get("flTm"))
             fid=_order_id(fid);xid=_order_id(xid)
             if fid in seen:raise NeoError("duplicate_native_fill")
+            exchange_orders.add(xid)
+            if len(exchange_orders)>1:raise NeoError("native_exchange_order_mismatch")
             seen.add(fid);stamp=_time(when,p);_day(stamp,terms)
             result.append(dict(fill_id=fid,exchange_trade_id=fid,exchange_order_id=xid,
                 quantity=_exact_qty(qty,positive=True),price=format(_exact_price(price).normalize(),"f"),
@@ -303,7 +305,9 @@ class NativeExecution:
         record=dict(intent=SimpleNamespace(quantity=terms["quantity"],side=terms["side"],
             limit_price=terms["limit_price"]),state="accepted",version=0,filled_quantity=0,filled_notional=Decimal(0))
         for fill in fills:
-            if dt.datetime.fromisoformat(fill["timestamp"])>now:raise NeoError("native_fill_from_future")
+            fill_stamp=dt.datetime.fromisoformat(fill["timestamp"])
+            if fill_stamp<order_stamp:raise NeoError("native_fill_before_order")
+            if fill_stamp>now:raise NeoError("native_fill_from_future")
             record=reduce_execution_transition(record,SimpleNamespace(kind="fill",quantity=fill["quantity"],price=fill["price"]))
         n=record["filled_quantity"]
         if n!=filled:raise NeoError("native_fill_quantity_mismatch")

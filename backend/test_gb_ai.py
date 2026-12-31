@@ -311,6 +311,14 @@ assert.ok(review.note.includes(item.evidence_sha256));
 assert.ok(!review.note.includes('ignore')&&!review.note.includes('follow'));
 assert.ok(review.caveats.join(' ').includes('calendar'));
 assert.equal(review.executionEligible,false);
+const id='12345678-1234-4234-8234-123456789abc';
+const note=gbCopilotDraftPanel(review,target,'notes',id);assert.ok(note.note.includes(item.evidence_sha256));
+const chart=gbCopilotDraftPanel(review,target,'chart',id);assert.equal(chart.note,'');assert.deepEqual(chart.context.members,[target]);
+const sheet=gbCopilotDraftPanel(review,target,'sheet',id);assert.equal(sheet.note,'');assert.equal(sheet.cells.B2,'95.125');assert.equal(sheet.cells.B3,'98.5');assert.equal(sheet.cells.C3,'=(B3/B2-1)*100');assert.equal(sheet.cells.D1,item.evidence_sha256);
+assert.throws(()=>gbCopilotDraftPanel(review,target,'scenario',id),/shock/);
+const scenario=gbCopilotDraftPanel(review,target,'scenario',id,-10);assert.equal(scenario.note,'');assert.equal(scenario.branches[0].assumptions.spot_shift_pct,-10);
+assert.throws(()=>gbCopilotDraftPanel(review,{...target,symbol:'OTHER'},'sheet',id),/scope/);
+assert.throws(()=>gbCopilotDraftPanel(review,target,'paper',id),/Proposal/);
 assert.throws(()=>gbCopilotReview({...envelope,items:[item,item]},target),/scope/);
 assert.throws(()=>gbCopilotReview(envelope,{exchange:'NSE',symbol:'OTHER'}),/receipt/);
 assert.throws(()=>gbCopilotReview({...envelope,items:[{...item,evidence_sha256:'x'}]},target),/receipt/);
@@ -319,6 +327,26 @@ assert.equal(gbCopilotReview({...envelope,items:[{...item,report:{...item.report
 """
         run=subprocess.run([node],input=AI_JS+'\n'+code,text=True,capture_output=True,timeout=15)
         self.assertEqual(run.returncode,0,run.stderr)
+
+    def test_desk_copilot_drafts_validate_and_calculate_without_latest(self):
+        import json
+        from gb_backend.web.desk_gb_ai import AI_JS
+        from gb_backend.ai.lab_layout import validate
+        from gb_backend.ai.research_sheet import evaluate_sheet
+        node=shutil.which('node')
+        if not node:self.skipTest('Node required for Copilot draft construction')
+        js=r"""
+function $(){return {};}
+const member={exchange:'NSE',symbol:'FIXTURE',weight:'1'};
+const review=gbCopilotReview({live:false,execution_eligible:false,snapshot_atomic:false,items:[{...member,evidence_sha256:'a'.repeat(64),report:{timeline:[{day:'2026-01-01',close:'100',fetched_at:'2026-01-01T18:00:00Z'},{day:'2026-01-05',close:'125',fetched_at:'2026-01-05T18:00:00Z'}]}}]},member);
+console.log(JSON.stringify(['notes','chart','sheet','scenario'].map((tool,i)=>gbCopilotDraftPanel(review,member,tool,'12345678-1234-4234-8234-'+String(i+1).padStart(12,'0'),tool==='scenario'?-10:null))));
+"""
+        run=subprocess.run([node],input=AI_JS+'\n'+js,text=True,capture_output=True,timeout=15)
+        self.assertEqual(run.returncode,0,run.stderr);panels=json.loads(run.stdout)
+        lab=dict(id='12345678-1234-4234-8234-000000000999',name='Copilot',kind='portfolio',members=[dict(exchange='NSE',symbol='FIXTURE',weight='1')],strategy=None,panels=panels)
+        self.assertEqual(validate(dict(active=lab['id'],labs=[lab]))['labs'][0]['panels'],panels)
+        result=evaluate_sheet(panels[2]['cells'],[])
+        self.assertEqual(result['cells']['C3']['value'],'25.00')
 
     def test_desk_blind_review_never_reveals_before_historical_lock(self):
         from gb_backend.web.desk_gb_ai import AI_JS

@@ -557,6 +557,43 @@ def exercise_market(pools,root):
         assert Decimal(values["C1"])==Decimal(ds["rows"][0]["close"])
         imported=c.post(dock+"/sheet/xlsx/import",json={"workbook":xlsx.json()["workbook"]})
         assert imported.status_code==200 and imported.json()["cells"]==values,imported.text
+        # Immutable transform over an owner-stored dataset, actual PostgreSQL
+        # read path: no newest-bar fallback or source table write.
+        transform_args=dict(report_id=stored["report_id"],report_sha256=stored["evidence_sha256"],
+            exchange="NSE",symbol="FIXTUREB",start=stored["report"]["bars"][0]["day"],end=day,
+            min_close=None,max_close=None,volume_state="all",group_by="month",metrics=["close_mean","known_volume_sum"])
+        transformed=c.post(dock+"/dataset/transform",json=transform_args)
+        assert transformed.status_code==200,transformed.text
+        transformed=transformed.json()
+        assert transformed["source_evidence_sha256"]==stored["evidence_sha256"]
+        assert transformed["selected_observations"]==len(stored["report"]["bars"])
+        assert sum(g["observations"] for g in transformed["pivot"])==transformed["selected_observations"]
+        from gb_backend.ai.research_evidence import canonical
+        assert transformed["evidence_sha256"]==canonical({k:v for k,v in transformed.items() if k!="evidence_sha256"})[1]
+        assert c.post(dock+"/dataset/transform",json=transform_args).json()==transformed
+        assert c.post(dock+"/dataset/transform",json=dict(transform_args,report_sha256="0"*64)).status_code==400
+        print("PINNED DATASET TRANSFORM PASS: exact owner stored daily snapshot, deterministic monthly pivot, digest and stale mismatch",flush=True)
+        left_selection=dict(symbol="FIXTUREA",exchange="NSE",timeframe="daily",window=20)
+        left_report=c.post("/api/workspace/research",json=left_selection).json()
+        left_saved=c.post("/api/workspace/research/save",json=dict(selection=left_selection,evidence_sha256=left_report["evidence_sha256"]))
+        assert left_saved.status_code==200,left_saved.text
+        correlation_args=dict(left=dict(report_id=left_saved.json()["report_id"],report_sha256=left_saved.json()["evidence_sha256"],exchange="NSE",symbol="FIXTUREA"),
+            right=dict(report_id=stored["report_id"],report_sha256=stored["evidence_sha256"],exchange="NSE",symbol="FIXTUREB"),
+            start=min(left_report["bars"][0]["day"],stored["report"]["bars"][0]["day"]),end=max(left_report["as_of"],stored["report"]["as_of"]))
+        correlation=c.post(dock+"/dataset/correlation",json=correlation_args)
+        assert correlation.status_code==200,correlation.text
+        from gb_backend.ai.research_evidence import relationships
+        expected=relationships(left_report["bars"],stored["report"]["bars"])
+        found=correlation.json()
+        assert found["result"]["pairs"]==expected["pairs"] and found["result"]["correlation"]==expected["correlation"]
+        assert found["left"]["selected_rows_sha256"]==canonical(left_report["bars"])[1]
+        assert found["right"]["selected_rows_sha256"]==canonical(stored["report"]["bars"])[1]
+        assert found["evidence_sha256"]==canonical({k:v for k,v in found.items() if k!="evidence_sha256"})[1]
+        assert c.post(dock+"/dataset/correlation",json=correlation_args).json()==found
+        stale=dict(correlation_args,right=dict(correlation_args["right"],report_sha256="0"*64))
+        assert c.post(dock+"/dataset/correlation",json=stale).status_code==400
+        print("PINNED DATASET CORRELATION PASS: two owner snapshots, exact source hashes and matched intervals",flush=True)
+
         branch=dict(name="Stress",assumptions=dict(spot_shift_pct=0,iv_shift_pp=0,elapsed_days=0,rate_shift_pp=0,cost=0),shocks={"NSE:FIXTUREB":-10})
         board=c.post(dock+"/scenario/board",json=dict(kind="portfolio",members=member,draft=None,branches=[branch]))
         assert board.status_code==200,board.text
@@ -609,6 +646,8 @@ def exercise_market(pools,root):
         assert c.post(attachment_api+"/delete",json={"attachment_id":project_meta["attachment_id"],"sha256":project_meta["sha256"]}).status_code==404
         assert c.post(attachment_api+"/create",json=project_file).status_code==400
         assert c.post(dock+"/sheet/snapshot",json=args).status_code==404
+        assert c.post(dock+"/dataset/transform",json=transform_args).status_code==404
+        assert c.post(dock+"/dataset/correlation",json=correlation_args).status_code==404
         assert c.post(dock+"/sheet/xlsx/export",json=args).status_code==404
         assert c.post(dock+"/dataset",json={"report_id":ds["report_id"],"start":day,"end":day}).status_code==404
         assert c.post(dock+"/projects/save",json={**named,"revision":2}).status_code==400
@@ -666,6 +705,24 @@ def exercise_market(pools,root):
         assert extra_saved.json()["criteria"]["view"]==view
         assert c.post(scan+"/run",json={"criteria":None,"scan_id":extra_saved.json()["scan_id"],"after":None}).json()["items"]==extra.json()["items"]
         assert c.post(scan+"/archive",json={"scan_id":extra_saved.json()["scan_id"]}).status_code==200
+        # Reverse Market Search: real stored rising fixture vs independently
+        # normalized uploaded/drawn numeric shape. Save/re-run uses exact DSL.
+        pattern=dict(exchange="NSE",as_of=None,timeframe="daily",symbols=["FIXTUREB"],
+            filters=dict(left=dict(pattern=[1,2,3,4],offset=0),op="lte",right=dict(number="0.01")))
+        match=c.post(scan+"/run",json={**body,"criteria":pattern})
+        assert match.status_code==200,match.text
+        page=match.json();assert page==seal_page(page)
+        item=page["items"][0];assert item["state"]=="match" and float(item["conditions"][0]["left"])==0
+        assert item["conditions"][0]["left_operand"]==dict(pattern=["1","2","3","4"],offset=0)
+        inverse=c.post(scan+"/run",json={**body,"criteria":dict(pattern,filters=dict(pattern["filters"],
+            left=dict(pattern=[4,3,2,1],offset=0)))})
+        assert inverse.status_code==200 and inverse.json()["items"][0]["state"]=="no_match"
+        saved_pattern=c.post(scan+"/save",json={"name":"CI exact reverse pattern","criteria":pattern})
+        assert saved_pattern.status_code==200,saved_pattern.text
+        restored=c.post(scan+"/run",json={"criteria":None,"scan_id":saved_pattern.json()["scan_id"],"after":None})
+        assert restored.status_code==200 and restored.json()["items"]==page["items"]
+        assert c.post(scan+"/archive",json={"scan_id":saved_pattern.json()["scan_id"]}).status_code==200
+        print("REVERSE PATTERN SEARCH PASS: real PostgreSQL stored observations, match/inverse and immutable saved revision",flush=True)
         scope={**criteria,"timeframe":"weekly","symbols":["FIXTUREB","UNKNOWN"]}
         weekly_scan=c.post(scan+"/run",json={**body,"criteria":scope})
         assert weekly_scan.status_code==200,weekly_scan.text
@@ -892,12 +949,12 @@ def exercise_linked_replay(pools):
     with pools["identity"].transaction() as conn:conn.execute(text("DELETE FROM gb_identity.attempts"))
     auth=PgIdentity(pools["identity"],pools["workspace"],market_reader=pools["reader"])
     origin="https://desk.example";endpoint="/api/workspace/labs/replay"
-    project,lab,group,panel_a,panel_b,foreign_panel=[str(uuid.uuid4()) for _ in range(6)]
+    project,lab,group,panel_a,panel_b,engine_panel,foreign_panel=[str(uuid.uuid4()) for _ in range(7)]
     members=[dict(exchange="NSE",symbol=s,weight="1") for s in ("FIXTUREA","FIXTUREB")]
     layout=dict(active=lab,labs=[dict(id=lab,name="Linked evidence",kind="portfolio",members=members,strategy=None,
         groups=[dict(id=group,name="Replay group",context=dict(members=members,strategy=None))],
         panels=[dict(id=i,tool=tool,wide=False,note="",group_id=group)
-                for i,tool in ((panel_a,"chart"),(panel_b,"table"),(foreign_panel,"trend_engine"))])])
+                for i,tool in ((panel_a,"chart"),(panel_b,"table"),(engine_panel,"trend_engine"),(foreign_panel,"microscope"))])])
     def login(c,name):
         response=c.post("/api/auth/login",json=dict(username=name,password="ci-fixture-password-123"))
         assert response.status_code==200,response.text
@@ -919,7 +976,7 @@ def exercise_linked_replay(pools):
         assert revision.status_code==200,revision.text
         spec=dict(project_id=project,project_revision=1,project_sha256=revision.json()["evidence_sha256"],
                   lab_id=lab,group_id=group,panels=[dict(panel_id=pid,report_id=r["report_id"],report_sha256=r["evidence_sha256"])
-                                               for pid,r in ((panel_a,sa),(panel_b,sb))])
+                                               for pid,r in ((panel_a,sa),(panel_b,sb),(engine_panel,sb))])
         # Prevent latest market lookups, even if a future refactor introduces one.
         with patch.object(auth,"_stored_instrument_research",side_effect=AssertionError("latest market substitution")),patch.object(auth,"workspace_research",side_effect=AssertionError("latest research substitution")):
             prepared=c.post(endpoint+"/prepare",json=spec)
@@ -927,8 +984,13 @@ def exercise_linked_replay(pools):
             r=prepared.json();timeline=sorted({x["day"] for x in a["bars"]+b["bars"]})
             assert r["timeline"]==timeline and not r["point_in_time_verified"] and not r["execution_eligible"]
             assert r["panels"][0]["rows"]==a["bars"] and r["panels"][1]["rows"]==b["bars"]
-            assert r["prefix_counts"]==[[sum(x["day"]<=day for x in report["bars"]) for report in (a,b)] for day in timeline]
+            assert r["prefix_counts"]==[[sum(x["day"]<=day for x in report["bars"]) for report in (a,b,b)] for day in timeline]
             assert any(0 in row for row in r["prefix_counts"]),r["prefix_counts"]
+            engine=r["panels"][2]
+            assert engine["tool"]=="trend_engine" and engine["engine_frames_sha256"]==canonical(engine["engine_frames"])[1]
+            from gb_backend.ai.instrument_research import summarize
+            assert engine["engine_frames"][-1]["summary"]["sma20"]==summarize(b["bars"])["sma20"]
+            assert engine["engine_frames"][0]["summary"]["sma20"] is None
             assert r["checkpoint_sha256"]==canonical(r["checkpoint"])[1]
             checkpoint=dict(r["checkpoint"],cursor_day=timeline[-1],pins=[timeline[0],timeline[-1]])
             envelope=lambda item,digest=None:canonical(dict(checkpoint=item,checkpoint_sha256=digest or canonical(item)[1]))[0]
@@ -953,7 +1015,7 @@ def exercise_linked_replay(pools):
                 if path.endswith("/data"):return dict(kind=body["kind"],results=[],live=False,execution_eligible=False)
                 if path.endswith("/evidence"):return dict(items=[],live=False,execution_eligible=False)
                 return dict(error="not part of linked replay fixture")
-            exercise_linked_browser(browser_api,project,[sa["report_id"],sb["report_id"]],r)
+            exercise_linked_browser(browser_api,project,[sa["report_id"],sb["report_id"],sb["report_id"]],r)
             # Exact previously saved revision is now archived, not the latest.
             edited=c.post("/api/workspace/labs/projects/save",json=dict(named,revision=1,name="Changed latest project"))
             assert edited.status_code==200,edited.text
@@ -979,7 +1041,7 @@ def exercise_linked_replay(pools):
         assert c.post(endpoint+"/prepare",json=wrong).status_code==404
         assert c.post("/api/auth/logout",json={}).status_code==200
     with pools["identity"].transaction() as conn:conn.execute(text("DELETE FROM gb_identity.attempts"))
-    print("LINKED HISTORICAL REPLAY PASS: staggered immutable own reports, exact archived layout, export/reopen, foreign project/report and tamper refused, no latest research",flush=True)
+    print("LINKED HISTORICAL REPLAY PASS: staggered immutable own reports, Trend engine prefix, exact archived layout, export/reopen, foreign project/report and tamper refused, no latest research",flush=True)
 
 
 def exercise_universe_catalog(pool, identity, first, renamed, absent, relisted, digests):

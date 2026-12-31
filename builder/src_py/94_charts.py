@@ -29,11 +29,12 @@ def chart_data(D, raw, body):
             for sl_ in c[part]:
                 if not sl_["on"]:
                     continue
-                for k in ("l", "r"):
-                    v = sl_[k]
-                    if v != "number" and v in S and v not in PLAIN_PRICE and v not in ids:
-                        ids.append(v)
-                if sl_["r"] == "number" and sl_["l"] not in PRICE_OVERLAY and sl_["l"] not in PLAIN_PRICE:
+                for side in ("left", "right"):
+                    for v in slot_source_names(sl_,side):
+                        if v in S and v not in PLAIN_PRICE and v not in ids:
+                            ids.append(v)
+                if (not condition_has_formula(sl_) and sl_["r"] == "number" and
+                        sl_["l"] not in PRICE_OVERLAY and sl_["l"] not in PLAIN_PRICE):
                     hl.setdefault(sl_["l"], [])
                     if float(sl_["num"]) not in hl[sl_["l"]]:
                         hl[sl_["l"]].append(float(sl_["num"]))

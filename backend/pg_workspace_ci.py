@@ -209,9 +209,36 @@ def exercise_workspace(pools,directory):
         guardian="/api/admin/guardian"
         assert a.get(guardian).status_code==403
         with client() as anonymous:assert anonymous.get(guardian).status_code==401
+        bundle="/api/workspace/charts/stress-bundle"
+        post(a,bundle,{},403)
+        with client() as anonymous:post(anonymous,bundle,{},401)
+        post(o,bundle,{"snapshots":[]},400)
+        assert o.post(bundle,json={},headers={"Origin":"https://other.example"}).status_code==403
+        stress=post(o,bundle,{})
+        assert not stress["execution_eligible"] and not stress["live_orders_enabled"]
+        assert stress["declared_count"]==0 and all(v=="unavailable" for v in stress["coverage"].values())
+        print("OWNER CHART STRESS BUNDLE PASS: verified session scope only, unavailable no-data coverage, owner and CSRF guards",flush=True)
         healthy={k:dict(state="healthy",evidence={"interval_seconds":30}) for k in CHECKS}
         record_cycle(pools["identity"],healthy)
         assert o.get(guardian).json()["supervisor_state"]=="observed"
+        # Existing process health hooks, fixed aggregate output only. No
+        # worker cycle or real provider reads are invoked by the owner GET.
+        from types import SimpleNamespace
+        from unittest.mock import Mock,patch
+        reconciliation=SimpleNamespace(thread=None,health=Mock(return_value=dict(state="idle",phase="paper",cycle_age_seconds=None,
+            last_outcome="idle",failures=0,raw="fixture-secret")))
+        research=SimpleNamespace(snapshot=Mock(return_value=dict(state="running",source="canonical_stored_market",live=False,execution_eligible=False,
+            last_cycle=None,completed_sweeps=1,retained=2,deferred=0,counters=dict(checked=2,failed=0),items=["fixture-secret"])))
+        with patch.object(auth,"reconciliation_monitor",reconciliation,create=True),patch.object(auth,"research_monitor",research,create=True):
+            assert a.get(guardian).status_code==403
+            reconciliation.health.assert_not_called();research.snapshot.assert_not_called()
+            health=o.get(guardian)
+            assert 'fixture-secret' not in health.text
+            domains=health.json()["domain_workers"]
+            assert domains["scope"]=="desk_process_only" and not domains["execution_eligible"]
+            assert domains["reconciliation"]["phase"]=="paper" and domains["stored_research"]["checked"]==2
+            reconciliation.health.assert_called_once_with();research.snapshot.assert_called_once_with([])
+        print("GUARDIAN DESK DOMAIN HEALTH PASS: owner scoped existing process snapshots, aggregate redaction, no execution authority",flush=True)
         warning={**healthy,"disk":dict(state="warning",evidence={"free_bytes":512000000,"interval_seconds":30})}
         record_cycle(pools["identity"],warning)
         deliver_notices(pools["identity"],pools["workspace"])
@@ -251,6 +278,39 @@ def exercise_workspace(pools,directory):
         audit=o.get(guardian).json()["action_history"]
         assert [x["action"] for x in reversed(audit)]==["acknowledge","assign","assign","assign","resolve","enable","restart_started","disable"]
         assert all(x["actor"]==("Guardian watchdog" if x["action"]=="restart_started" else "owner") for x in audit)
+        # Exercise the actual owner-only fixed idle-public-cache action.
+        from gb_backend.ai.prepared_math import PUBLIC_MATH
+        cache_action=guardian+"/invalidate-public-cache"
+        PUBLIC_MATH.get("guardian-ci",[1],lambda:1)
+        post(a,cache_action,{},403)
+        with client() as anonymous:post(anonymous,cache_action,{},401)
+        post(o,cache_action,{},403) # default disabled
+        assert PUBLIC_MATH.get("guardian-ci",[1],lambda:2)==1
+        post(o,controls,{"playbook":"invalidate_cache","enabled":True})
+        post(o,cache_action,{"target":"private"},400)
+        assert o.post(cache_action,json={},headers={"Origin":"https://other.example"}).status_code==403
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+        entered=Event();release=Event()
+        def held_compute():
+            entered.set()
+            assert release.wait(5)
+            return 3
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            held=executor.submit(PUBLIC_MATH.get,"guardian-inflight",[],held_compute)
+            assert entered.wait(1)
+            try:
+                assert post(o,cache_action,{})["outcome"]=="busy"
+                assert PUBLIC_MATH.get("guardian-ci",[1],lambda:2)==1
+            finally:release.set()
+            assert held.result(timeout=5)==3
+        assert any(x["action"]=="cache_busy" for x in o.get(guardian).json()["action_history"])
+        assert post(o,cache_action,{})["outcome"]=="recovered"
+        assert PUBLIC_MATH.get("guardian-ci",[1],lambda:2)==2
+        assert any(x["action"]=="cache_recovered" and x["actor"]=="owner" for x in o.get(guardian).json()["action_history"])
+        post(o,controls,{"playbook":"invalidate_cache","enabled":False})
+        post(o,cache_action,{},403)
+        print("GUARDIAN PUBLIC CACHE RECOVERY PASS: owner, persisted policy, scope, audit, default closed",flush=True)
         try:
             with pool.transaction() as conn:conn.execute(text("DELETE FROM gb_identity.guardian_actions"))
         except DBAPIError as exc:assert exc.orig.sqlstate=="42501"
@@ -264,6 +324,20 @@ def exercise_workspace(pools,directory):
         updated=next(x for x in o.get(guardian).json()["incidents"] if x["incident_id"]==incident_id)
         assert updated["resolved_at"] and updated["critical_seen"] and updated["critical_delivery"]
         assert updated["occurrences"]==3 and updated["acknowledged_at"]
+        assert updated["evidence_state"]=="observed" and updated["evidence"]["free_bytes"]==1000000
+        assert updated["root_cause"]=="unverified" and updated["diagnostic_scope"]=="recorded_probe_symptom"
+        # A historical bad/legacy journal payload cannot escape the owner
+        # endpoint through incident details after the current probe recovered.
+        with pools["identity"].transaction() as c:
+            c.execute(text("UPDATE gb_identity.guardian_incidents SET evidence=CAST(:bad AS jsonb) WHERE incident_id=:i"),dict(i=incident_id,bad='{"raw_exception":"fixture-secret"}'))
+        redacted_response=o.get(guardian)
+        assert 'fixture-secret' not in redacted_response.text
+        redacted=next(x for x in redacted_response.json()["incidents"] if x["incident_id"]==incident_id)
+        assert redacted["evidence"]=={} and redacted["evidence_state"]=="invalid_evidence"
+        with pools["identity"].transaction() as c:
+            c.execute(text("UPDATE gb_identity.guardian_incidents SET evidence=CAST(:valid AS jsonb) WHERE incident_id=:i"),dict(i=incident_id,valid='{"free_bytes":1000000,"interval_seconds":30}'))
+        assert 'guardianIncidentEvidence' in o.get('/desk.js').text
+        print("GUARDIAN INCIDENT EVIDENCE PASS: recovered historical symptom retained, root cause unverified, malformed legacy value redacted",flush=True)
         notices="/api/workspace/notifications/list"
         owner_events=[x for x in post(o,notices,{"before":None})["items"] if x["category"]=="system" and incident_id in x["event_id"]]
         assert len(owner_events)==3 and {x["severity"] for x in owner_events}=={"warning","critical","info"}
@@ -1182,6 +1256,46 @@ def exercise_workspace(pools,directory):
             deadline=time.monotonic()+2
             while not post(o,chart_stop,{"id":ga})["stopped"] and time.monotonic()<deadline:time.sleep(.01)
             assert post(o,chart_read,{"id":ga})["chart"] is None
+            # Fixed Guardian reconnect uses a failed bounded diagnostic only,
+            # with actual PostgreSQL owner/policy guards and fake transport.
+            reconnect="/api/workspace/charts/guardian-reconnect"
+            controls="/api/admin/guardian/playbook-policy"
+            original_deadline=time.monotonic()+30
+            def failed_fixture(*args,**kwargs):
+                assert args==("synthetic-issued-token","GROWWFIXTURE")
+                def fail(_):raise RuntimeError("fixture feed failed")
+                fail.recovery_deadline=original_deadline
+                return fail
+            with patch("pg_workspace.chart_factory",side_effect=failed_fixture) as failed_factory:
+                assert post(o,chart_start,chart_body)["started"]
+                deadline=time.monotonic()+2
+                observed=post(o,chart_read,{"id":ga})
+                while observed["state"]!="failed" and time.monotonic()<deadline:
+                    time.sleep(.01);observed=post(o,chart_read,{"id":ga})
+                assert observed["state"]=="failed"
+                post(o,reconnect,{"id":ga},403);post(a,reconnect,{"id":ga},403)
+                with client() as anonymous:post(anonymous,reconnect,{"id":ga},401)
+                post(o,reconnect,{"id":ga,"exchange_token":"forged"},400)
+                assert failed_factory.call_count==1
+            post(o,controls,{"playbook":"reconnect_feed","enabled":True})
+            def reconnect_fixture(*args,**kwargs):
+                assert kwargs["absolute_deadline"]==original_deadline
+                assert 5<=kwargs["seconds"]<=30
+                factory=chart_factory_fixture(*args,seconds=120)
+                factory.recovery_deadline=original_deadline
+                return factory
+            with patch("pg_workspace.chart_factory",side_effect=reconnect_fixture) as recovered_factory:
+                assert o.post(reconnect,json={"id":ga},headers={"Origin":"https://other.example"}).status_code==403
+                recovered=post(o,reconnect,{"id":ga})
+                assert recovered["started"] and recovered["max_session_seconds"]<=30 and not recovered["live_orders_enabled"]
+                post(o,reconnect,{"id":ga},400)
+                recovered_factory.assert_called_once()
+            assert any(x["action"]=="reconnect_started" and x["actor"]=="owner" for x in o.get("/api/admin/guardian").json()["action_history"])
+            deadline=time.monotonic()+2
+            while not post(o,chart_stop,{"id":ga})["stopped"] and time.monotonic()<deadline:time.sleep(.01)
+            post(o,reconnect,{"id":ga},400) # explicit stop cannot be resurrected
+            post(o,controls,{"playbook":"reconnect_feed","enabled":False})
+            print("GUARDIAN BOUNDED CHART RECONNECT PASS: real owner and policy, exact original deadline, one attempt, explicit stop fenced",flush=True)
             assert post(o,chart_start,chart_body)["started"]
             post(o,"/api/auth/logout-all",{})
             post(o,"/api/auth/login",{"username":"owner","password":"ci-fixture-password-123"})
@@ -1680,6 +1794,64 @@ def exercise_workspace(pools,directory):
                 assert final["checkpoint_status"]=="stopped" and final["stop_requested"]
                 assert final["snapshot"]["today"]==[] and final["snapshot"]["closed"]==[]
                 assert post(new,stop_path,{"run_id":sid})["worker_acknowledged"]
+                # Explicit Guardian checkpoint operation is separate from the
+                # just-proven regular automatic supervisor recovery above.
+                # Use a second orphan, actual CAS/worker, entirely fake feed.
+                guarded_path="/api/workspace/trading/guardian-recover"
+                guardian_controls="/api/admin/guardian/playbook-policy"
+                waiting.clear();release.clear()
+                with patch.object(fresh,"_bind_paper_worker",side_effect=fixture_bind):
+                    guardian_run=fresh.start_bound_paper_run(new.cookies[COOKIE],worker_body,
+                        engine=gb,dataset=D,instrument="N50",strategy_id=adopted["strategy_id"],snapshot_hash=adopted["snapshot_hash"],
+                        name="GUARDIAN-CHECKPOINT-FIXTURE",band=0,clock=lambda:(minute-3,59),sleeper=wait_before_open)
+                gid=guardian_run["run_id"]
+                gslot=next(s for (u,r),s in gb.REPLAY_SLOTS.items() if r==gid)
+                try:
+                    assert waiting.wait(5)
+                    orphan=fresh.bound_paper_run(new.cookies[COOKIE],gid)
+                    gbody={"run_id":gid,"version":orphan["version"]}
+                    gslot.update(shutdown=True,stop=True)
+                    release.set();gslot["thread"].join(10)
+                    assert not gslot["thread"].is_alive()
+                    with fresh.workspace(new.cookies[COOKIE]) as (c,owner):
+                        c.execute(text("UPDATE gb_private.strategy_runs SET updated_at=clock_timestamp()-interval '4 minutes' WHERE run_id=:r"),{"r":gid})
+                    with patch.object(fresh,"_bind_paper_worker",side_effect=fixture_bind) as binder:
+                        post(new,guarded_path,gbody,403) # default disabled
+                        post(a,guarded_path,gbody,403)
+                        post(new,guarded_path,{**gbody,"owner_id":"forged"},400)
+                        binder.assert_not_called()
+                    post(new,guardian_controls,{"playbook":"recover_checkpoint","enabled":True})
+                    fresh.paper_warmup=lambda inst:(gb,D)
+                    actual_guard=fresh.guardian_recover_checkpoint
+                    def timed_guard(*args):
+                        return actual_guard(*args,clock=lambda:(minute-3,59),sleeper=wait_before_open)
+                    def disable_mid_bind(*args,**kwargs):
+                        fresh.guardian_playbook_policy(new.cookies[COOKIE],{"playbook":"recover_checkpoint","enabled":False})
+                        return fixture_bind(*args,**kwargs)
+                    with patch.object(fresh,"guardian_recover_checkpoint",side_effect=timed_guard),                          patch.object(fresh,"_bind_paper_worker",side_effect=disable_mid_bind):
+                        post(new,guarded_path,gbody,403)
+                    assert fresh.bound_paper_run(new.cookies[COOKIE],gid)["version"]==gbody["version"]
+                    post(new,guardian_controls,{"playbook":"recover_checkpoint","enabled":True})
+                    waiting.clear();release.clear()
+                    with patch.object(fresh,"guardian_recover_checkpoint",side_effect=timed_guard),                          patch.object(fresh,"_bind_paper_worker",side_effect=fixture_bind) as binder:
+                        post(new,guarded_path,{**gbody,"version":gbody["version"]+1},400)
+                        binder.assert_not_called()
+                        recovered=post(new,guarded_path,gbody)
+                        assert recovered["run_id"]==gid and recovered["execution_mode"]=="paper" and not recovered["live_orders_enabled"]
+                        assert waiting.wait(5)
+                        post(new,guarded_path,gbody,400) # old version cannot launch duplicate
+                    assert fresh.bound_paper_run(new.cookies[COOKIE],gid)["version"]==gbody["version"]+1
+                    audit=new.get("/api/admin/guardian").json()["action_history"]
+                    assert len([x for x in audit if x["action"]=="checkpoint_claimed"])==1
+                    assert gid not in str([x for x in audit if x["action"]=="checkpoint_claimed"])
+                    post(new,guardian_controls,{"playbook":"recover_checkpoint","enabled":False})
+                    post(new,stop_path,{"run_id":gid})
+                finally:
+                    release.set();gslot["thread"].join(10)
+                    if hasattr(fresh,"paper_warmup"):del fresh.paper_warmup
+                assert not gslot["thread"].is_alive()
+                assert fresh.bound_paper_run(new.cookies[COOKIE],gid)["checkpoint_status"]=="stopped"
+                print("GUARDIAN PAPER CHECKPOINT CLAIM PASS: separate explicit owner scope, default closed, late disable fenced, exact CAS, duplicate denied, redacted audit",flush=True)
                 # Existing evaluator and supervisor; synthetic completed-minute
                 # provider transport, real PostgreSQL execution journal.
                 live_settings={"general":{"tf":1,"sqoff":"09:19","win_from":"09:15",

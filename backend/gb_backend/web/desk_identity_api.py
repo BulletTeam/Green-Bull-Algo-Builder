@@ -116,7 +116,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
     # A bounded, anonymous in-process aggregate. Persist neither user identity
     # nor instrument in samples. The short-lived rate bucket is not reported.
     warm_slots=asyncio.Semaphore(2)
-    warm_samples={"instrument":deque(maxlen=128),"builder":deque(maxlen=128)}
+    warm_samples={surface:deque(maxlen=128) for surface in ("instrument","builder","portfolio")}
     warm_budget={}
     enroll_slots=asyncio.Semaphore(2)
     enroll_budget={}
@@ -199,6 +199,10 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
 
     if operational and hasattr(auth,'market_stress_preview'):
         post_ops['/api/workspace/charts/stress']=('market_stress_preview',{'id'})
+    if operational and hasattr(auth,'market_stress_bundle'):
+        post_ops['/api/workspace/charts/stress-bundle']=('market_stress_bundle',set())
+    if operational and hasattr(auth,'guardian_reconnect_chart'):
+        post_ops['/api/workspace/charts/guardian-reconnect']=('guardian_reconnect_chart',{'id'})
 
     if operational and hasattr(auth,'guardian_status'):
         get_ops['/api/admin/guardian']='guardian_status'
@@ -207,6 +211,8 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
             post_ops['/api/admin/guardian/assign']=('guardian_assign',{'incident_id','username'})
             post_ops['/api/admin/guardian/resolve']=('guardian_resolve',{'incident_id'})
             post_ops['/api/admin/guardian/playbook-policy']=('guardian_playbook_policy',{'playbook','enabled'})
+        if hasattr(auth,'guardian_invalidate_public_cache'):
+            post_ops['/api/admin/guardian/invalidate-public-cache']=('guardian_invalidate_public_cache',set())
 
     if operational and hasattr(auth,'notification_list'):
         post_ops['/api/workspace/notifications/list']=('notification_list',{'before'})
@@ -267,6 +273,8 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
             post_ops['/api/workspace/labs/options/history/expiries']=('lab_historical_expiries',{'account_id','underlying','year','month'})
             post_ops['/api/workspace/labs/options/history/contracts']=('lab_historical_contracts',{'account_id','underlying','expiry','prefix','after'})
             post_ops['/api/workspace/labs/options/history/read']=('lab_historical_options',{'account_id','underlying','expiry','contracts','day','assumptions'})
+        if hasattr(auth,'lab_option_archive_snapshot'):
+            post_ops['/api/workspace/labs/options/history/snapshot']=('lab_option_archive_snapshot',{'underlying','expiry','contracts','day','expected_sha256'})
         if hasattr(auth,'lab_option_depth'):
             post_ops['/api/workspace/labs/options/depth']=('lab_option_depth',{'account_id','underlying','expiry','option_type','strike','exchange_token','side','quantity'})
         post_ops['/api/workspace/labs/sheet']=('lab_sheet',{'kind','members','cells'})
@@ -276,6 +284,10 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
             post_ops['/api/workspace/labs/sheet/xlsx/import']=('lab_sheet_xlsx_import',{'workbook'})
             post_ops['/api/workspace/labs/sheet/xlsx/export']=('lab_sheet_xlsx_export',{'kind','members','cells','report_ids'})
         post_ops['/api/workspace/labs/dataset']=('lab_dataset',{'report_id','start','end'})
+        if hasattr(auth,'lab_dataset_transform'):
+            post_ops['/api/workspace/labs/dataset/transform']=('lab_dataset_transform',{'report_id','report_sha256','exchange','symbol','start','end','min_close','max_close','volume_state','group_by','metrics'})
+        if hasattr(auth,'lab_dataset_correlation'):
+            post_ops['/api/workspace/labs/dataset/correlation']=('lab_dataset_correlation',{'left','right','start','end'})
         post_ops['/api/workspace/labs/scenario/board']=('lab_scenario_board',{'kind','members','draft','branches'})
         post_ops['/api/workspace/labs/save']=('save_lab_layout',{'revision','layout'})
         post_ops['/api/workspace/labs/catalog']=('lab_catalog',{'prefix','exchange'})
@@ -383,6 +395,8 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
         if hasattr(auth,'stop_only_paper_checkpoint'):
             post_ops['/api/workspace/trading/paper/stop']=('stop_only_paper_checkpoint',{'run_id'})
         post_ops['/api/workspace/trading/recover']=('recover_bound_paper_run',{'run_id','version'})
+        if hasattr(auth,'guardian_recover_checkpoint'):
+            post_ops['/api/workspace/trading/guardian-recover']=('guardian_recover_checkpoint',{'run_id','version'})
         post_ops['/api/workspace/trading/interrupt']=('interrupt_bound_paper_run',{'run_id','version'})
         if hasattr(auth,'start_paper_template'):
             get_ops['/api/workspace/trading/templates']='paper_strategy_templates'
@@ -464,13 +478,13 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
 
     async def warm_inputs(body,token,expected):
         surface=body.get("surface")
-        if surface not in ("instrument","builder") or set(body)!={"surface","selection"}:
+        if surface not in ("instrument","builder","portfolio") or set(body)!={"surface","selection"}:
             return response({"error":"invalid_request"},400)
         me=await run_in_threadpool(auth.me,token)
         if not expected or expected!=me["uid"]:
             return response({"error":"profile_session_changed"},409)
         selection=body["selection"]
-        if surface=="builder":
+        if surface in ("builder","portfolio"):
             if selection is not None:return response({"error":"invalid_request"},400)
         elif (not isinstance(selection,dict) or set(selection)!={"exchange","symbol"} or
               selection["exchange"] not in ("NSE","BSE") or not isinstance(selection["symbol"],str) or
@@ -495,10 +509,22 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
                         return response({"error":"not_found"},404)
                     data=await run_in_threadpool(auth.instrument_research,token,selection)
                     outcome="ready" if data.get("bars") and data.get("live") is False else "unavailable"
-                else:
+                elif surface=="builder":
                     data=await run_in_threadpool(auth.strategy_library,token)
-                    outcome="ready" if isinstance(data.get("items"),list) else "unavailable"
-                return response({"surface":surface,"data":data,"outcome":outcome})
+                    outcome="ready" if isinstance(data.get("items"),list) and len(data["items"])<=100 else "unavailable"
+                else:
+                    h=await run_in_threadpool(auth.holdings,token)
+                    w=await run_in_threadpool(auth.watchlist,token)
+                    data={"holdings":h,"watchlist":w}
+                    outcome="ready" if (h.get("source")=="manual_unverified" and
+                        all(isinstance(x.get("items"),list) and len(x["items"])<=100 for x in (h,w))) else "unavailable"
+                # No private cache payload on a changed/revoked session or an oversized response.
+                if (await run_in_threadpool(auth.me,token))["uid"]!=expected:
+                    outcome="failed"
+                    return response({"error":"profile_session_changed"},409)
+                if outcome=="ready" and len(json.dumps(data,separators=(",",":"),allow_nan=False).encode())>512*1024:
+                    outcome="unavailable"
+                return response({"surface":surface,"data":data if outcome=="ready" else None,"outcome":outcome})
             finally:
                 finished=monotonic()
                 duration=(finished-begun)*1000
@@ -544,9 +570,10 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
                 or path.startswith(('/api/workspace/scans/','/api/workspace/labs/','/api/workspace/research/',
                                     '/api/workspace/strategies/','/api/workspace/holdings/','/api/workspace/watchlist/',
                                     '/api/workspace/notifications/'))) or
-                request.method=='POST' and path in desk_ai and desk_ai[path] in {'popup-settings','popup-settings-save'})
+                request.method=='POST' and path in desk_ai and desk_ai[path] in {'query','popup-settings','popup-settings-save'})
             admin_bound=path in {'/api/admin/users','/api/admin/invites','/api/admin/data-center',
-                                 '/api/admin/data-center/scheduler','/api/admin/data-center/archive-dates'}
+                                 '/api/admin/data-center/scheduler','/api/admin/data-center/archive-dates',
+                                 '/api/announcements','/api/admin/announcements/create','/api/admin/announcements/withdraw'}
             if operational and (account_bound or admin_bound or path==QUANT_MARKET) and expected is not None:
                 actual=await run_in_threadpool(auth.me,token)
                 if actual['uid']!=expected:
@@ -633,6 +660,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
                 await run_in_threadpool(auth.me,token)
                 body_limit=132000
             if path=='/api/workspace/notifications/delivery/receipt' and path in post_ops:body_limit=18432
+            if path in ('/api/workspace/labs/sheet','/api/workspace/labs/sheet/snapshot','/api/workspace/labs/sheet/xlsx/export') and path in post_ops:body_limit=16384
             if path=='/api/workspace/labs/sheet/xlsx/import' and operational and hasattr(auth,'lab_sheet_xlsx_import'):body_limit=44000
             if path=='/api/workspace/labs/attachments/create' and operational and hasattr(auth,'create_lab_attachment'):
                 from gb_backend.database.lab_attachments import MAX_ENCODED
@@ -722,6 +750,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
                          or (path==STRATEGY_SAVE and set(body)==keys|{'principal_uid'} and isinstance(body['principal_uid'],str) and len(body['principal_uid'])==36)
                          or (method=='gb_ai_command' and set(body)==keys|{'through_day'})
                          or (method=='lab_financial_history' and set(body)==keys|{'through_day'})
+                         or (method in ('lab_sheet','lab_sheet_snapshot','lab_sheet_xlsx_export') and set(body)==keys|{'sheet_settings'})
                          or (method=='market_inspection' and set(body)==keys|{'index_source'})
                          or (method=='workspace_chart_research' and set(body)==keys|{'studies'})
                          or (method=='backtest_saved_strategy' and keys<=set(body)<=keys|{'archive_end','archive_source'}|({'run_id'} if path=='/api/workspace/backtest/saved' else set())

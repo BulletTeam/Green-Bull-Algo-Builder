@@ -196,10 +196,75 @@ function dockTransfer(host,l){
   try{const result=await api('/api/workspace/labs/sheet/snapshot',{kind:l.kind,members:context.members,cells:r.cells,report_ids:[r.report_id]});if(gen!==epoch||rq!==mapRev||!host.isConnected||r!==data||target.value!==p.id||!l.panels.includes(p)||JSON.stringify([p.cells||{},p.sheet_pins||[]])!==old||JSON.stringify(dockPanelContext(p,l))!==contextKey)return;if(result.execution_eligible!==false||result.live!==false||result.snapshot_mode!==true)throw Error('Invalid snapshot validation response');p.cells={...r.cells};p.sheet_pins=[r.report_id];dockChange();}catch(e){if(gen===epoch&&rq===mapRev&&host.isConnected)picker.status.textContent=e.message;}}));
 }
 function dockBranchBoard(host,l,p,controls){
- const [nameLabel,name]=dockField('Scenario branch name','text','',{maxlength:'60'}),status=node('p',''),list=node('div',''),result=node('div','');const shocks={};let rev=0;
- if(l.kind!=='options')for(const m of l.members){const k=m.exchange+':'+m.symbol,[label,input]=dockField('Shock override '+k+' (%)','number','',{min:'-90',max:'200',step:'any'});shocks[k]=input;host.append(label);}
+ const [nameLabel,name]=dockField('Scenario branch name','text','',{maxlength:'60'}),status=node('p',''),list=node('div',''),result=node('div','');
+ const shocks={},typed={},weights={},legs=[];let rev=0;
+ const optional=(target,key,title,min,max,step='any')=>{
+  const [label,input]=dockField(title,'number','',{min:String(min),max:String(max),step});
+  target[key]=input;host.append(label);
+ };
+ if(l.kind!=='options')for(const m of l.members){
+  const k=m.exchange+':'+m.symbol;optional(shocks,k,'Shock override '+k+' (%)',-90,200);
+  if(l.kind==='portfolio')optional(weights,k,'Hypothetical weight '+k,0,100);
+ }
+ if(l.kind==='stock'&&l.members.length===1){
+  host.append(node('p','Optional equity valuation scenario: explicitly supplied EPS, PE and volume; no inferred quote.'));
+  for(const [key,title,min,max] of [['eps','Baseline EPS',.000001,10000000],['pe','Baseline PE',.000001,10000000],
+   ['volume','Baseline volume (units)',0,1000000000000],['earnings_shift_pct','Earnings shock (%)',-90,200],
+   ['multiple_shift_pct','Valuation multiple shock (%)',-90,200],['volume_shift_pct','Volume shock (%)',-100,1000]])
+   optional(typed,key,title,min,max);
+ }else if(l.kind==='portfolio'){
+  host.append(node('p','Optional hypothetical portfolio allocation and cash. Correlation and liquidity require independently verified inputs and remain unavailable.'));
+  optional(typed,'cash_weight_pct','Cash weight (%)',0,100);
+  optional(typed,'cash_shock_pct','Cash shock (%)',-100,200);
+ }else if(l.kind==='options'){
+  host.append(node('p','Optional leg overrides. Changed strike requires an explicit hypothetical entry premium; no broker contract or trade is created.'));
+  for(const [i,leg] of (l.draft?.legs||[]).entries()){
+   const fields={};optional(fields,'strike','Leg '+(i+1)+' hypothetical strike',.01,10000000);
+   optional(fields,'quantity','Leg '+(i+1)+' hypothetical quantity',1,1000000,'1');
+   optional(fields,'entry','Leg '+(i+1)+' hypothetical entry premium',0,10000000);
+   legs.push(fields);
+  }
+ }
+ const values=fields=>Object.fromEntries(Object.entries(fields).filter(([,v])=>v.value!=='').map(([k,v])=>[k,Number(v.value)]));
+ // The server returns normalized numbers; JSON object key order is immaterial.
+ const same=(a,b)=>a===b||(a!==null&&b!==null&&typeof a==='object'&&typeof b==='object'&&
+  Array.isArray(a)===Array.isArray(b)&&Object.keys(a).length===Object.keys(b).length&&
+  Object.keys(a).every(k=>Object.hasOwn(b,k)&&same(a[k],b[k])));
  function show(){list.replaceChildren();for(const [i,b] of (p.branches||[]).entries())list.append(node('p',b.name+' · '+JSON.stringify(b.assumptions)+' · '+JSON.stringify(b.shocks)),dockButton('Remove branch '+(i+1),()=>{p.branches.splice(i,1);rev++;dockTouch();result.replaceChildren();show();}));}
- host.append(nameLabel,dockButton('Add scenario branch',()=>{if(!name.value.trim()||(p.branches||[]).length>=6||(p.branches||[]).some(x=>x.name.toLowerCase()===name.value.trim().toLowerCase())||Object.values(controls).some(x=>!x.checkValidity()||x.value==='')||Object.values(shocks).some(x=>!x.checkValidity())){status.textContent='Enter unique branch name and valid values';return;}
-  p.branches??=[];p.branches.push({name:name.value.trim(),assumptions:Object.fromEntries(Object.entries(controls).map(([k,v])=>[k,Number(v.value)])),shocks:Object.fromEntries(Object.entries(shocks).filter(([k,v])=>v.value!=='').map(([k,v])=>[k,Number(v.value)]))});rev++;name.value='';dockTouch();result.replaceChildren();show();}),list,dockButton('Compare saved branches',async()=>{const gen=epoch,rq=++rev,body={kind:l.kind,members:l.members,draft:l.draft??null,branches:p.branches||[]},stamp=JSON.stringify(body);result.replaceChildren();try{const r=await api('/api/workspace/labs/scenario/board',JSON.parse(stamp));if(gen!==epoch||rq!==rev||!host.isConnected||JSON.stringify({kind:l.kind,members:l.members,draft:l.draft??null,branches:p.branches||[]})!==stamp)return;if(r?.live!==false||r.execution_eligible!==false||!Array.isArray(r.branches)||r.branches.length!==body.branches.length||r.branches.some((x,i)=>x?.live!==false||x.execution_eligible!==false||x.branch?.name!==body.branches[i].name||!/^[a-f0-9]{64}$/.test(x.evidence_sha256||'')))throw Error('Scenario evidence scope mismatch');labTable(result,['Branch','Baseline','Scenario','Difference','Receipt'],r.branches.map(x=>[x.branch.name,x.result.before_pnl??x.result.before_return_pct,x.result.after_pnl??x.result.after_return_pct,x.result.delta_pnl??x.result.delta_return_pct,x.evidence_sha256]));for(const x of r.branches.filter(x=>x.result.contributions))labTable(result,['Member','Weight (%)','Shock (%)','Contribution (pp)'],x.result.contributions.map(y=>[y.instrument,y.weight_pct,y.shock_pct,y.contribution_pp]));result.append(dockButton('Export comparison receipts',()=>dockDownload('greenbull-scenarios.json',JSON.stringify(r,null,2))));status.textContent='Hypothetical results only';}catch(e){if(gen===epoch&&rq===rev&&host.isConnected)status.textContent=e.message;}}),status,result);show();
+ host.append(nameLabel,dockButton('Add scenario branch',()=>{
+  if(!name.value.trim()||(p.branches||[]).length>=6||(p.branches||[]).some(x=>x.name.toLowerCase()===name.value.trim().toLowerCase())||
+   Object.values(controls).some(x=>!x.checkValidity()||x.value==='')||
+   [shocks,typed,weights,...legs].some(fields=>Object.values(fields).some(x=>!x.checkValidity()))){
+   status.textContent='Enter unique branch name and valid values';return;
+  }
+  const assumptions=values(controls),inputs=values(typed),memberWeights=values(weights);
+  let memberShocks=values(shocks);
+  if(l.kind==='stock'&&Object.keys(inputs).length){
+   if(Object.keys(memberShocks).length){status.textContent='Use either equity inputs or individual shock override';return;}
+   assumptions.equity_inputs=inputs;
+  }else if(l.kind==='portfolio'&&(Object.keys(inputs).length||Object.keys(memberWeights).length)){
+   assumptions.portfolio_inputs={...inputs,member_shocks:memberShocks,member_weights:memberWeights};memberShocks={};
+  }else if(l.kind==='options'){
+   const overrides=legs.map((fields,i)=>({leg:i+1,...values(fields)})).filter(x=>Object.keys(x).length>1);
+   if(overrides.length)assumptions.option_overrides=overrides;
+  }
+  p.branches??=[];p.branches.push({name:name.value.trim(),assumptions,shocks:memberShocks});
+  rev++;name.value='';dockTouch();result.replaceChildren();show();
+ }),list,dockButton('Compare saved branches',async()=>{
+  const gen=epoch,rq=++rev,body={kind:l.kind,members:l.members,draft:l.draft??null,branches:p.branches||[]},stamp=JSON.stringify(body);result.replaceChildren();
+  try{const r=await api('/api/workspace/labs/scenario/board',JSON.parse(stamp));
+   if(gen!==epoch||rq!==rev||!host.isConnected||JSON.stringify({kind:l.kind,members:l.members,draft:l.draft??null,branches:p.branches||[]})!==stamp)return;
+   if(r?.live!==false||r.execution_eligible!==false||!Array.isArray(r.branches)||r.branches.length!==body.branches.length||r.branches.some((x,i)=>x?.live!==false||x.execution_eligible!==false||!same(x.branch,body.branches[i])||!/^[a-f0-9]{64}$/.test(x.evidence_sha256||'')))throw Error('Scenario evidence scope mismatch');
+   labTable(result,['Branch','Baseline','Scenario','Difference','Receipt'],r.branches.map(x=>[x.branch.name,x.result.before_pnl??x.result.before_return_pct,x.result.after_pnl??x.result.after_return_pct,x.result.delta_pnl??x.result.delta_return_pct,x.evidence_sha256]));
+   for(const x of r.branches){
+    result.append(node('h4',x.branch.name),node('p',x.result.method));
+    if(x.result.valuation)labTable(result,['Model field','Value'],Object.entries(x.result.valuation).map(([k,v])=>[k,v??'Unavailable']));
+    if(x.result.contributions)labTable(result,['Member','Weight (%)','Shock (%)','Contribution (pp)'],x.result.contributions.map(y=>[y.instrument,y.weight_pct,y.shock_pct,y.contribution_pp]));
+    if(x.result.correlation_state)result.append(node('p','Correlation: '+x.result.correlation_state));
+    if(x.result.waterfall)labTable(result,['Leg','Before strike','After strike','Before quantity','After quantity','P&L difference'],x.result.waterfall.map(y=>[y.leg??y.component,y.before_strike??'—',y.after_strike??'—',y.before_quantity??'—',y.after_quantity??'—',y.delta_pnl]));
+   }
+   result.append(dockButton('Export comparison receipts',()=>dockDownload('greenbull-scenarios.json',JSON.stringify(r,null,2))));status.textContent='Hypothetical results only';
+  }catch(e){if(gen===epoch&&rq===rev&&host.isConnected)status.textContent=e.message;}
+ }),status,result);show();
 }
 """

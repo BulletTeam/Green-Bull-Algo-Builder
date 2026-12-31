@@ -176,11 +176,17 @@ async function derivativeSearch(next=false){
 $('derivativeCatalogForm').onsubmit=e=>{e.preventDefault();derivativeSearch();};
 $('derivativeCatalogNext').onclick=()=>derivativeSearch(true);
 $('derivativeReadForm').oninput=()=>{derivativeResetRead();$('derivativeReadStatus').textContent='Date or cutoff changed; inspect again.';};
+function derivativeRevisionRows(r){
+ const header=['Day','Retained rows','Distinct timestamps','Additional revision keys','Duplicate exact keys','Unknown acquisition rows','First acquired','Latest acquired','State'];
+ const rows=r.retained_revisions?.days;
+ if(!Array.isArray(rows))return [header];
+ return [header,...rows.map(d=>[d.day,d.retained_rows,d.distinct_timestamps,d.additional_revision_keys,d.duplicate_exact_keys,d.unknown_acquisition_rows,d.first_acquired_at,d.latest_acquired_at,d.state])];
+}
 function derivativeSummaryWorkbook(r){
  const q=r.quality,i=r.identity;
  const summary=[['Field','Value'],['Series',i.series_id],['Archive',i.archive],['Identity',i.identity_kind],
   ['Provider key',i.source_key],['First',r.scope.first],['Last',r.scope.last],['Acquisition cutoff',r.scope.as_of],
-  ['Evidence SHA-256',r.evidence_sha256],['Execution eligible',r.execution_eligible],...r.limitations.map(x=>['Limitation',x])];
+  ['Evidence SHA-256',r.evidence_sha256],['Execution eligible',r.execution_eligible],...r.limitations.map(x=>['Limitation',x]),...(r.retained_revisions?[['Retained revisions',r.retained_revisions.note]]:[])];
  const prices=[['Day','Observations','Open','High','Low','Close','Observed strike values','IV raw min','IV raw max','Spot min','Spot max']];
  const quantities=[['Day','Known volume observations','Unknown volume','Ambiguous volume zeros','Known volume sum','All-observed volume sum','Known OI observations','Unknown OI','Ambiguous OI zeros','First OI','Last OI']];
  const changes=[['Day','State','Pairs','Missing pairs','Increases','Decreases','Unchanged','Net change units']];
@@ -196,7 +202,8 @@ function derivativeSummaryWorkbook(r){
  const jobs=[['First','End exclusive','Status','Attempts','Reported rows','Snapshot digest','Imported at'],
   ...r.jobs.items.map(x=>[x.first_day,x.end_exclusive,x.status,x.attempts,x.reported_rows,x.snapshot_digest,x.imported_at])];
  return scanWorkbook([{name:'Provenance',rows:summary},{name:'Observed prices',rows:prices},{name:'Volume and OI',rows:quantities},
-  {name:'OI changes',rows:changes},{name:'OI pair evidence',rows:events},{name:'Nominal grid',rows:grids},{name:'Source jobs',rows:jobs}]);
+  {name:'OI changes',rows:changes},{name:'OI pair evidence',rows:events},{name:'Nominal grid',rows:grids},{name:'Source jobs',rows:jobs},
+  ...(r.retained_revisions?[{name:'Retained revisions',rows:derivativeRevisionRows(r)}]:[])]);
 }
 function derivativeExportWorkbook(host,label,name,build){
  const b=node('button',label);b.type='button';b.onclick=()=>scanDownloadBlob(name,build());host.append(b);
@@ -204,6 +211,11 @@ function derivativeExportWorkbook(host,label,name,build){
 function derivativeSummaryRender(host,r){
  const q=r.quality;host.replaceChildren(node('h4','Stored observation quality'),node('p',q.note),
   node('p',q.observations+' observations · '+q.observed_days+' observed days · '+q.known_oi_observations+' known OI observations · '+q.same_source_oi_pairs+' comparable OI pairs'));
+ if(r.retained_revisions){
+  const [headers,...rows]=derivativeRevisionRows(r);
+  host.append(node('h5','Retained source revisions by date'),node('p',r.retained_revisions.note));
+  marketTable(host,headers,rows);
+ }
  const contract=r.future_contract_evidence;
  if(contract&&contract.state!=='not_applicable'){
   host.append(node('h5','Observed futures contract master'),node('p',contract.note||contract.state));

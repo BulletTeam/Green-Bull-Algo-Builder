@@ -34,7 +34,10 @@ def claim_dispatch(c,owner,attempt_id,claim_id,now):
         raise Denied("dispatch_already_observed")
     terms=attempt["terms"]
     from .pg_order_lifecycle import _live_run
-    if attempt.get("event_index")==0 and _live_run(c,owner,attempt["run_id"])["snapshot"].get("_basket_abort"):
+    run=_live_run(c,owner,attempt["run_id"])
+    if run["snapshot"].get("_multicase_observation_only") is True:
+        raise Denied("multicase_observation_only")
+    if attempt.get("event_index")==0 and run["snapshot"].get("_basket_abort"):
         raise Denied("basket_recovery_required")
     row=q(c,"""SELECT max_quantity,max_gross,emergency_latched FROM gb_private.execution_safety
         WHERE owner_id=:u AND account_id=:a FOR SHARE""",u=owner,a=attempt["account_id"]).mappings().first()
@@ -628,7 +631,10 @@ def claim_cancel(c,owner,attempt_id,claim_id,now,*,purpose="cancel"):
             or purpose not in ("cancel","replace_exit")):
         raise ValueError("invalid cancel claim")
     attempt=read_live_attempt(c,owner,attempt_id);run_id=attempt["run_id"]
-    run=_live_run(c,owner,run_id);prior=run["snapshot"].get("_live_cancel_journal",{})
+    run=_live_run(c,owner,run_id)
+    if run["snapshot"].get("_multicase_observation_only") is True:
+        raise Denied("multicase_observation_only")
+    prior=run["snapshot"].get("_live_cancel_journal",{})
     key=str(attempt_id)
     if key in prior:raise Denied("cancel_already_claimed")
     if len(prior)>=512:raise Denied("cancel_journal_capacity")
