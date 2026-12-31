@@ -89,4 +89,7 @@ def run():
         exposure.get_by_role('button',name='Load historical expiries').click()
         expect(exposure.get_by_label('Listed expiry').locator('option')).to_have_count(2)
         assert not errors,errors;browser.close();print('MARKET WORKBENCH BROWSER PASS (fixture API)')
-if __name__=='__main__':run()
+if __name__=='__main__':
+    run()
+    from option_attribution_browser import run as run_attribution
+    run_attribution()

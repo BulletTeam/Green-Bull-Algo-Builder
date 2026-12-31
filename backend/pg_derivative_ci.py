@@ -262,6 +262,13 @@ def exercise_derivatives(pools,root):
             assert first["observed_difference"]=="20.00000000" and first["spot_close"] is None
             assert first["parity_residual"] is None and first["parity_state"]=="spot_unavailable"
             assert pair_report["parity_summary"][0]["missing_spot"]==1
+            for series in pair_report["series"]:
+                attribution=series["premium_attribution"]
+                assert attribution["eligible_pairs"]==1 and attribution["unmatched_spot_pairs"]==1,attribution
+                components=attribution["component_sums"]
+                from decimal import Decimal
+                assert Decimal(components["observed_change"])==sum(Decimal(components[key]) for key in ("model_spot_change","model_time_change","unexplained_change"))
+                assert not attribution["execution_eligible"] and not attribution["calibrated"]
             exp=pair_report["exposure_map"];assert not exp["market_wide"] and not exp["signed_positions_available"]
             assert exp["strikes"][0]["points"][0]["call_oi"]==120 and exp["strikes"][0]["points"][0]["put_oi"]==80
             assert exp["strikes"][0]["points"][2]["call_oi"] is None
