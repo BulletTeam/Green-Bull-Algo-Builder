@@ -79,3 +79,72 @@ class SelectedPackageTest(TestCase):
         for update in (dict(snapshot_kind="selected_lab_project_package_v1"),dict(live=True),dict(execution_eligible=True)):
             rr=deepcopy(r);rr["report"].update(update);rr["evidence_sha256"]=canonical(rr["report"])[1]
             with self.assertRaises(ValueError):build_package(body,p,lambda _:rr)
+
+
+class ModeledIvSelectedPackageTest(TestCase):
+    def fixture(self):
+        from test_sheet_model_iv import fixture as source_fixture
+        from gb_backend.ai.sheet_model_iv import prepare
+        source,scope=source_fixture()
+        source["created_at"]="2026-01-01T10:00:00+00:00"
+        report=prepare(source,scope);rid=str(uuid4())
+        modeled=dict(private=True,report_id=rid,evidence_sha256=canonical(report)[1],
+                     created_at=source["created_at"],report=report)
+        project,lab,first,second,note,hidden=[str(uuid4()) for _ in range(6)]
+        citation=dict(kind="research_snapshot",report_id=source["report_id"],evidence_sha256=source["evidence_sha256"],created_at=source["created_at"])
+        panels=[dict(id=first,tool="sheet",wide=False,note="",sheet_name="Pinned model",cells={"A1":'=GB.IV("'+rid+'")',"A2":"=A1*2"},sheet_pins=[rid]),
+                dict(id=second,tool="sheet",wide=False,note="",sheet_name="Linked result",cells={"A1":'=GB.CELL("'+first+'","A2")'}),
+                dict(id=note,tool="notes",wide=False,note="Public selected authored note",notebook=dict(title="Model question",tags=[],hypothesis="",decision="",tasks=[],reports=[],citations=[citation])),
+                dict(id=hidden,tool="notes",wide=False,note="HIDDEN MODEL NOTE",collapsed=True)]
+        layout=dict(active=lab,labs=[dict(id=lab,name="Model evidence",kind="options",members=[],strategy=None,panels=panels)])
+        project=dict(project_id=project,revision=1,name="Modeled IV package fixture",saved_at=source["created_at"],layout=layout,live=False,execution_eligible=False)
+        project.update(evidence_sha256=canonical(project)[1],current=True)
+        body=dict(project_id=project["project_id"],revision=1,project_sha256=project["evidence_sha256"],
+                  selections=[dict(lab_id=lab,panel_id=x) for x in (first,second,note)],expected_sha256=None)
+        return project,body,modeled,source
+
+    def test_model_projection_alias_and_exact_linked_selection(self):
+        p,body,model,source=self.fixture();receipts={r["report_id"]:r for r in (model,source)}
+        result,raw,digest=build_package(body,p,receipts.__getitem__)
+        alias="MODEL_IV_SHA256:"+model["evidence_sha256"]
+        pin=result["source_reports"][0]
+        self.assertEqual(pin["source_ref"],alias)
+        self.assertNotIn("report_id",pin);self.assertFalse(pin["source_report_complete"])
+        self.assertEqual(pin["evidence_sha256"],model["evidence_sha256"])
+        self.assertEqual(pin["projection_sha256"],canonical(pin["report"])[1])
+        self.assertEqual(pin["report"]["source_receipt"]["evidence_sha256"],source["evidence_sha256"])
+        self.assertEqual(pin["report"]["implied_volatility_pct"],model["report"]["implied_volatility_pct"])
+        self.assertFalse(pin["report"]["provider_reported"])
+        self.assertFalse(pin["report"]["point_in_time_verified"])
+        self.assertNotIn("option_row",pin["report"]["source_receipt"]);self.assertNotIn("spot_row",pin["report"]["source_receipt"])
+        self.assertNotIn("report_id",pin["report"]["source_receipt"]);self.assertNotIn("bars",pin["report"])
+        self.assertNotIn(model["report_id"],raw);self.assertNotIn(source["report_id"],raw)
+        self.assertNotIn("HIDDEN MODEL NOTE",raw);self.assertNotIn("citations",next(a["notebook"] for a in result["artifacts"] if a["tool"]=="notes"))
+        sheet=next(a for a in result["artifacts"] if a.get("sheet",{}).get("sheet_name")=="Pinned model")
+        self.assertEqual(sheet["report_ids"],[]);self.assertEqual(sheet["model_source_refs"],[alias])
+        self.assertEqual(sheet["sheet"]["cells"]["A1"],'=GB.IV("'+alias+'")')
+        self.assertEqual(sheet["sheet"]["formula_mode"],"package_local_display_only")
+        self.assertEqual(build_package(dict(body,selections=list(reversed(body["selections"]))),p,receipts.__getitem__),(result,raw,digest))
+
+    def test_owner_scope_tamper_hidden_missing_and_no_implicit_disclosure(self):
+        p,body,model,source=self.fixture();receipts={r["report_id"]:r for r in (model,source)}
+        lab=p["layout"]["labs"][0];first,linked,note,hidden=lab["panels"]
+        for selections in ([dict(lab_id=lab["id"],panel_id=linked["id"])],
+                           [dict(lab_id=lab["id"],panel_id=hidden["id"])]):
+            with self.assertRaises(ValueError):build_package(dict(body,selections=selections),p,receipts.__getitem__)
+        for update in (dict(private=False),dict(evidence_sha256="0"*64),dict(report_id=str(uuid4()))):
+            bad=dict(receipts);bad[source["report_id"]]=dict(source,**update)
+            with self.assertRaises(ValueError):build_package(body,p,bad.__getitem__)
+        with self.assertRaises(KeyError):build_package(body,p,{model["report_id"]:model}.__getitem__)
+        bad=deepcopy(model);bad["report"]["source_receipt"]["option_row"]["close"]="999"
+        bad["report"]["source_receipt"]["option_row_sha256"]=canonical(bad["report"]["source_receipt"]["option_row"])[1]
+        bad["evidence_sha256"]=canonical(bad["report"])[1]
+        with self.assertRaises(ValueError):build_package(body,p,{model["report_id"]:bad,source["report_id"]:source}.__getitem__)
+        for mutate in (lambda sheet,note:sheet["cells"].update(A1="123"),
+                       lambda sheet,note:sheet["sheet_pins"].append(source["report_id"]),
+                       lambda sheet,note:note.update(note="Private alias "+source["report_id"]),
+                       lambda sheet,note:sheet["cells"].update(A3='=GB.PRICE("'+model["report_id"]+'")'),
+                       lambda sheet,note:note["notebook"]["reports"].append(model["report_id"])):
+            modified=deepcopy(p);new_scope=deepcopy(body);panels=modified["layout"]["labs"][0]["panels"]
+            mutate(panels[0],panels[2]);resign(modified,new_scope)
+            with self.assertRaises(ValueError):build_package(new_scope,modified,receipts.__getitem__)

@@ -140,3 +140,153 @@ class RetainedIndexStress(TestCase):
                    side_effect=[NOW,NOW,NOW,NOW+timedelta(minutes=1)]):
             RetainedIndexAlerts(auth,"0.75","1.50").cycle()
         c.execute.assert_not_called()
+
+
+    def test_late_lane_rechecks_only_pending_evidence_and_consumes_qualified(self):
+        from contextlib import contextmanager
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from gb_backend.reliability.retained_index_alerts import RetainedIndexAlerts,READ_RECHECK_MS
+        identity=Mock();connection=Mock()
+        identity.execute.return_value.scalars.return_value.all.return_value=["fixture-owner"]
+        @contextmanager
+        def txn():yield identity
+        @contextmanager
+        def workspace(owner):yield connection
+        auth=SimpleNamespace(identity=SimpleNamespace(transaction=txn),
+            workspaces=SimpleNamespace(workspace=workspace),market_reader=object())
+        # N50 is qualified immediately, BN lacks one minute but later has
+        # a complete same-due session. Re-read only BN, not the consumed N50.
+        def read(pool,symbol,*,now):
+            return receipt(symbol,gap=symbol=="BN" and now==NOW)
+        clock=NOW
+        observer=RetainedIndexAlerts(auth,"0.75","1.50")
+        with patch("gb_backend.database.pg_index_minutes.provider_final_index_minutes",side_effect=read) as provider, \
+             patch("gb_backend.reliability.retained_index_alerts.stress_clock",side_effect=lambda:clock):
+            observer.cycle()
+            first=[call.args[1]["e"] for call in connection.execute.call_args_list]
+            self.assertEqual(len(first),2)
+            self.assertTrue(all(x.startswith("stress_retained_index:N50:") for x in first))
+            observer.cycle()
+            clock=NOW+timedelta(milliseconds=READ_RECHECK_MS-1)
+            observer.cycle()
+            self.assertEqual(provider.call_count,2)
+            clock=NOW+timedelta(milliseconds=READ_RECHECK_MS)
+            observer.cycle()
+            events=[call.args[1]["e"] for call in connection.execute.call_args_list]
+            self.assertEqual(len(events),4)
+            self.assertEqual(events[:2],first)
+            self.assertTrue(all(x.startswith("stress_retained_index:BN:") for x in events[2:]))
+            self.assertEqual([call.args[1] for call in provider.call_args_list],["N50","BN","BN"])
+            clock+=timedelta(milliseconds=READ_RECHECK_MS)
+            observer.cycle()
+            self.assertEqual(provider.call_count,3)
+            self.assertEqual(connection.execute.call_count,4)
+
+    def test_missing_lane_read_budget_is_bounded_and_resets_on_next_bucket(self):
+        from types import SimpleNamespace
+        from gb_backend.reliability.retained_index_alerts import (
+            RetainedIndexAlerts,MAX_READ_ATTEMPTS,READ_RECHECK_MS,
+        )
+        auth=SimpleNamespace(market_reader=object())
+        observer=RetainedIndexAlerts(auth,"0.75","1.50")
+        # At first due clock (9:21:05), both sources unavailable. Normal
+        # cycles faster than the recheck spacing cannot spend more budget.
+        clock=NOW.replace(second=5)
+        with patch("gb_backend.database.pg_index_minutes.provider_final_index_minutes",return_value=None) as provider, \
+             patch("gb_backend.reliability.retained_index_alerts.stress_clock",side_effect=lambda:clock):
+            for _ in range(MAX_READ_ATTEMPTS):
+                observer.cycle();observer.cycle()
+                clock+=timedelta(milliseconds=READ_RECHECK_MS)
+            self.assertEqual(provider.call_count,2*MAX_READ_ATTEMPTS)
+            # At the subsequent due boundary the independent read budgets reset.
+            observer.cycle()
+            self.assertEqual(provider.call_count,2*MAX_READ_ATTEMPTS+2)
+            # A clock rollback must not reset consumed/attempt evidence.
+            clock-=timedelta(minutes=1)
+            observer.cycle()
+            self.assertEqual(provider.call_count,2*MAX_READ_ATTEMPTS+2)
+
+    def test_notice_receipt_source_scope_clock_and_threshold_are_exact(self):
+        from copy import deepcopy
+        from gb_backend.reliability.retained_index_alerts import notices
+        with patch("gb_backend.database.pg_index_minutes.provider_final_index_minutes",
+                   side_effect=[receipt("N50"),receipt("BN",gap=True)]):
+            bundle=collect_retained_index_stress(object(),now=NOW)
+        self.assertEqual(len(notices(bundle,NOW)),2)
+        for field,value in (
+            ("source","foreign_provider"),("source_key","foreign_key"),("basis","wrong"),
+            ("calendar_digest","bad"),("archive_state","stored_with_gaps"),
+            ("expected_closed_minutes",5),("observed_closed_minutes",5),
+            ("missing_closed_minutes",False),("closed_age_seconds",999),
+            ("warning_pct","0.1"),("critical_pct","0.2"),("live_orders_enabled",True),
+            ("windows",[]),("observed_gap",None),("minutes",9),
+        ):
+            altered=deepcopy(bundle);altered["benchmarks"][0][field]=value
+            self.assertEqual(notices(altered,NOW),[],field)
+        altered=deepcopy(bundle);altered["as_of"]=(NOW-timedelta(seconds=1)).isoformat()
+        self.assertEqual(notices(altered,NOW),[])
+        altered=deepcopy(bundle);altered["source_scope"]="other"
+        self.assertEqual(notices(altered,NOW),[])
+        altered=deepcopy(bundle);altered["benchmarks"][0]["direction"]="up"
+        self.assertEqual(notices(altered,NOW),[])
+        for path,field,value in (
+            (("windows",0),"minutes",True), (("windows",0),"last_ms",float(bundle["benchmarks"][0]["last_closed_minute_start_ms"])),
+            (("windows",0),"return_pct","1E999999"), (("windows",0),"up_pct","1E999999"),
+            (("observed_gap",),"current_ms",float(bundle["benchmarks"][0]["last_closed_minute_start_ms"])),
+        ):
+            altered=deepcopy(bundle);target=altered["benchmarks"][0]
+            for part in path:target=target[part]
+            target[field]=value
+            self.assertEqual(notices(altered,NOW),[],(path,field))
+
+    def test_uncertain_notice_mutation_is_never_retried_in_same_due_bucket(self):
+        from contextlib import contextmanager
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from gb_backend.reliability.retained_index_alerts import RetainedIndexAlerts,READ_RECHECK_MS
+        identity=Mock();connection=Mock()
+        identity.execute.return_value.scalars.return_value.all.return_value=["fixture-owner"]
+        connection.execute.side_effect=RuntimeError("fixture uncertain write")
+        @contextmanager
+        def txn():yield identity
+        @contextmanager
+        def workspace(owner):yield connection
+        auth=SimpleNamespace(identity=SimpleNamespace(transaction=txn),
+            workspaces=SimpleNamespace(workspace=workspace),market_reader=object())
+        observer=RetainedIndexAlerts(auth,"0.75","1.50")
+        clock=NOW
+        with patch("gb_backend.database.pg_index_minutes.provider_final_index_minutes",
+                   side_effect=lambda pool,symbol,now:receipt(symbol,gap=symbol=="BN")) as provider, \
+             patch("gb_backend.reliability.retained_index_alerts.stress_clock",side_effect=lambda:clock):
+            with self.assertRaisesRegex(RuntimeError,"fixture uncertain write"):observer.cycle()
+            self.assertEqual(connection.execute.call_count,1)
+            clock+=timedelta(milliseconds=READ_RECHECK_MS)
+            observer.cycle()
+            self.assertEqual([c.args[1] for c in provider.call_args_list],["N50","BN","BN"])
+            self.assertEqual(connection.execute.call_count,1)
+
+
+    def test_notice_journal_checks_bucket_again_before_each_insert(self):
+        from contextlib import contextmanager
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from gb_backend.reliability.retained_index_alerts import RetainedIndexAlerts
+        with patch("gb_backend.database.pg_index_minutes.provider_final_index_minutes",
+                   side_effect=[receipt("N50"),receipt("BN",gap=True)]):
+            bundle=collect_retained_index_stress(object(),now=NOW)
+        identity=Mock();connection=Mock()
+        identity.execute.return_value.scalars.return_value.all.return_value=["fixture-owner"]
+        @contextmanager
+        def txn():yield identity
+        @contextmanager
+        def workspace(owner):yield connection
+        auth=SimpleNamespace(identity=SimpleNamespace(transaction=txn),
+            workspaces=SimpleNamespace(workspace=workspace),market_reader=object())
+        observer=RetainedIndexAlerts(auth,"0.75","1.50")
+        with patch("gb_backend.reliability.retained_index_alerts.collect_retained_index_stress",return_value=bundle), \
+             patch("gb_backend.reliability.retained_index_alerts.stress_clock",side_effect=[NOW]*5+[NOW+timedelta(minutes=1)]):
+            observer.cycle()
+        # First idempotent notice admitted in time, second becomes stale.
+        self.assertEqual(connection.execute.call_count,1)
+        self.assertTrue(observer.lanes["N50"]["consumed"])
