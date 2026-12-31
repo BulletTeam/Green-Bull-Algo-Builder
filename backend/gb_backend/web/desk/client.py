@@ -1316,7 +1316,8 @@ async function refreshGuardian(){
     (({guardian_watchdog:' · isolated Guardian watchdog only',
        guardian_notice_journal:' · one retry of the private incident notice journal only',
        public_math_cache:' · manual recovery of idle public research math cache only',
-       guardian_paper_checkpoint:' · optional owner-only guarded recovery from expired Paper checkpoint (choose in Paper page)'})[rule.runtime]||
+       guardian_paper_checkpoint:' · optional owner-only guarded recovery from expired Paper checkpoint (choose in Paper page)',
+       guardian_gap_repair_operator:' · explicit server operator one-shot current-day Upstox gaps; capture opt-in and storage guard required'})[rule.runtime]||
        ' · no production action is registered')));
    article.append(control((rule.enabled?'Disable ':'Enable ')+name,'playbook-policy',()=>({playbook:rule.playbook,enabled:!rule.enabled})));
    if(rule.runtime==='public_math_cache'&&rule.enabled)article.append(control('Invalidate idle public math cache','invalidate-public-cache',()=>({})));

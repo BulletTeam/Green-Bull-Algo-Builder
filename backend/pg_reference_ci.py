@@ -251,6 +251,44 @@ def exercise_live_minute_recovery(pools):
             assert retry['lease_token']!=claim['lease_token']
             assert settle_live_repair(scoped,retry,[],now,outcome='rate_limited')==dict(requested=1,recovered=0,pending=1)
             assert run("SELECT count(*) FROM gb_market.minute_observations WHERE instrument_id=CAST(:iid AS uuid)",iid=iid).scalar_one()==1
+            # Real identity policy lock + existing canonical lease, synthetic
+            # historical day/transport only. Never hit an upstream provider.
+            from downloader import guardian_recover_current_minutes
+            from unittest.mock import Mock
+            identity=pools['identity']
+            with identity.transaction() as c:
+                owner=c.execute(text("SELECT uid FROM gb_identity.users WHERE role='owner' AND active")).scalar_one()
+                prior=dict(c.execute(text("SELECT enabled,updated_by,updated_at FROM gb_identity.guardian_playbook_policy WHERE playbook='resume_missing_data_fetch'")).mappings().one())
+            def set_policy(enabled):
+                with identity.transaction() as c:
+                    c.execute(text("UPDATE gb_identity.guardian_playbook_policy SET enabled=:enabled,updated_by=:owner,updated_at=clock_timestamp() WHERE playbook='resume_missing_data_fetch'"),dict(enabled=enabled,owner=owner))
+            def due():run("UPDATE gb_market.minute_gap_queue SET next_at=now() WHERE instrument_id=CAST(:iid AS uuid) AND state IN ('pending','unavailable')",iid=iid)
+            fake_clock=lambda:second+dt.timedelta(hours=1)
+            fetch=Mock(return_value=[[second.isoformat(),100,101,99,100,12]])
+            def repair():return guardian_recover_current_minutes(scoped,identity,guard=lambda:None,clock=fake_clock,fetch=fetch,option_fetch=fetch)
+            try:
+                due();set_policy(False)
+                assert repair()==dict(state='paused',requested=0,recovered=0,pending=0)
+                fetch.assert_not_called()
+                set_policy(True)
+                def revoke_then_return(*args):
+                    assert args==(key,day)
+                    set_policy(False)
+                    return [[second.isoformat(),100,101,99,100,12]]
+                fetch.side_effect=revoke_then_return
+                assert repair()==dict(state='paused',requested=1,recovered=0,pending=1)
+                assert run("SELECT count(*) FROM gb_market.minute_observations WHERE instrument_id=CAST(:iid AS uuid)",iid=iid).scalar_one()==1
+                due();set_policy(True);fetch.side_effect=None;fetch.reset_mock()
+                assert repair()==dict(state='recovered',requested=1,recovered=1,pending=0)
+                fetch.assert_called_once_with(key,day)
+                assert run("SELECT count(*) FROM gb_market.minute_observations WHERE instrument_id=CAST(:iid AS uuid)",iid=iid).scalar_one()==2
+                fetch.reset_mock()
+                assert repair()==dict(state='idle',requested=0,recovered=0,pending=0)
+                fetch.assert_not_called()
+            finally:
+                with identity.transaction() as c:
+                    c.execute(text("UPDATE gb_identity.guardian_playbook_policy SET enabled=:enabled,updated_by=:updated_by,updated_at=:updated_at WHERE playbook='resume_missing_data_fetch'"),prior)
+            print('GUARDIAN GAP REPAIR PASS: real identity policy, canonical lease, late revoke discards response, exact data, no duplicate fetch',flush=True)
         finally:
             outer.rollback()
     print('LIVE MINUTE RECOVERY PASS: real PG queue, exact source, leases, partial and rate-limited evidence',flush=True)
