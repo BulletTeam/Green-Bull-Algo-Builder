@@ -86,6 +86,19 @@ def app_factory():
             # canonical DB login or migration head is unavailable. No SQLite fallback.
             import asyncio
             await asyncio.to_thread(auth.check_database_ready)
+            # Optional pure public numerical restart cache. Canonical PostgreSQL
+            # authorization and source reads remain mandatory before each use.
+            disk_mode=os.environ.get("GB_PREPARED_PUBLIC_DISK","off")
+            if disk_mode not in ("off","enabled"):raise ValueError("invalid public prepared cache mode")
+            from gb_backend.ai.prepared_math import PUBLIC_MATH
+            store=None
+            if disk_mode=="enabled":
+                from gb_backend.ai.prepared_public_store import PublicPreparedStore
+                try:
+                    store=PublicPreparedStore(auth.guardian_runtime_dir/"public-prepared-v1")
+                except (OSError,ValueError):
+                    pass  # optional cache must never take the canonical service down
+            PUBLIC_MATH.set_public_store(store)
             kotak_runtime=await asyncio.to_thread(_prepare_kotak_runtime,auth,auth.guardian_runtime_dir,os.environ)
             review_mode=os.environ.get("GB_LIVE_STRATEGY_REVIEW")
             from gb_backend.execution.live_dispatch import live_runtime_available

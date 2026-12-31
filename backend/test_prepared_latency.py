@@ -82,8 +82,8 @@ class PreparedLatencyTests(TestCase):
 const assert=require('node:assert/strict');
 const node=(tag,text='')=>({tag,text,children:[],append(...items){this.children.push(...items);}});
 const missing={samples:0,p50_ms:null,p95_ms:null,p99_ms:null};
-const out=preparedMathDiagnostics({hit:1,domains:{
- 'daily-metrics-v1':{requests:2,warm_hits:1,cold_leaders:1,joined:0,rejected:0,deferred:0,errors:0,
+const out=preparedMathDiagnostics({hit:1,durable_enabled:true,durable_hits:1,durable_writes:2,domains:{
+ 'daily-metrics-v1':{requests:2,warm_hits:1,cold_leaders:1,joined:0,rejected:0,deferred:0,errors:0,durable_hits:1,durable_writes:2,
  cold:{samples:1,p50_ms:2,p95_ms:2,p99_ms:2},warm:missing,joined_latency:missing,admission:missing},
  'PRIVATE_LABEL':{requests:1,secret:'PRIVATE_VALUE'}}},node);
 const text=JSON.stringify(out);
@@ -91,6 +91,7 @@ assert.ok(text.includes('Daily summary/risk'));
 assert.ok(text.includes('Cold n=1 p50 2 ms'));
 assert.ok(text.includes('Warm n=0 p50 — ms'));
 assert.ok(text.includes('No durable history'));
+assert.ok(text.includes('durable_enabled true')&&text.includes('durable hits 1')&&text.includes('durable writes 2'));
 assert.ok(!text.includes('PRIVATE_LABEL')&&!text.includes('PRIVATE_VALUE'));
 """
         run=subprocess.run(["node","-"],input=JS+"\n"+script,text=True,capture_output=True,timeout=15)
