@@ -21,6 +21,7 @@ umask 077
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mode="${1:---release}"
+apk_version_args=()
 case "$mode" in
   --ci-test)
     # Disposable CI signing identity; never distribute this APK.
@@ -40,6 +41,11 @@ case "$mode" in
     : "${GB_ANDROID_STORE_PASSWORD:?Release keystore password required}"
     : "${GB_ANDROID_KEY_PASSWORD:?Release key password required}"
     : "${GB_ANDROID_CERT_SHA256:?Expected release certificate SHA-256 required}"
+    : "${GB_ANDROID_VERSION_NAME:?Approved release version name required}"
+    : "${GB_ANDROID_VERSION_CODE:?Approved new release version code required}"
+    : "${GB_ANDROID_PREVIOUS_VERSION_CODE:?Reviewed previous signed version code required}"
+    python3 "$src/tool/release_identity.py" version "$GB_ANDROID_VERSION_NAME" "$GB_ANDROID_VERSION_CODE" "$GB_ANDROID_PREVIOUS_VERSION_CODE"
+    apk_version_args=(--build-name="$GB_ANDROID_VERSION_NAME" --build-number="$GB_ANDROID_VERSION_CODE")
     test -f "$GB_ANDROID_KEYSTORE"
     export GB_ANDROID_KEYSTORE GB_ANDROID_KEY_ALIAS GB_ANDROID_STORE_PASSWORD GB_ANDROID_KEY_PASSWORD GB_ANDROID_CERT_SHA256
     ;;
@@ -128,7 +134,7 @@ dart "$src/tool/check_api.dart"
 flutter pub get
 flutter analyze
 flutter test
-flutter build apk --release --dart-define="GB_VPS_DESK=$vps_desk"
+flutter build apk --release --dart-define="GB_VPS_DESK=$vps_desk" "${apk_version_args[@]}"
 apk=build/app/outputs/flutter-apk/app-release.apk
 sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?Android SDK required}}"
 signer=$(find "$sdk/build-tools" -type f -name apksigner | sort -V | tail -1)
@@ -168,11 +174,21 @@ test -x "$analyzer"
 test "$("$analyzer" manifest debuggable "$apk")" = false
 application_id=$("$analyzer" manifest application-id "$apk")
 test "$application_id" = app.greenbull.green_bull
+# Verify the literal origin from compiled APK resources, not just the input.
+aapt2="$(dirname "$signer")/aapt2"
+test -x "$aapt2"
+"$aapt2" dump resources "$apk" > "$work/apk-resources.txt"
+python3 "$src/tool/release_identity.py" origin "$work/apk-resources.txt" "$desk_origin"
 version_code=$("$analyzer" manifest version-code "$apk")
 version_name=$("$analyzer" manifest version-name "$apk")
 if [[ ! "$version_code" =~ ^[1-9][0-9]{0,9}$ || ! "$version_name" =~ ^[a-zA-Z0-9][a-zA-Z0-9.+_-]{0,127}$ ]]; then
   echo "Invalid APK manifest version identity" >&2
   exit 1
+fi
+if [ "$mode" = --release ]; then
+  test "$version_name" = "$GB_ANDROID_VERSION_NAME"
+  test "$version_code" = "$GB_ANDROID_VERSION_CODE"
+  python3 "$src/tool/release_identity.py" version "$version_name" "$version_code" "$GB_ANDROID_PREVIOUS_VERSION_CODE"
 fi
 commit=$(git -C "$src" rev-parse HEAD)
 if [[ ! "$commit" =~ ^[a-f0-9]{40}$ || ( -n "${GITHUB_SHA:-}" && "$commit" != "$GITHUB_SHA" ) ]]; then
@@ -196,6 +212,7 @@ write_provenance() {
     "manifest_version_code=$version_code" \
     "manifest_version_name=$version_name" \
     "desk_origin_sha256=$desk_origin_sha" \
+    "embedded_desk_origin_verified=true" \
     "built_utc=$built_utc" \
     "vps_desk=$vps_desk"
 }

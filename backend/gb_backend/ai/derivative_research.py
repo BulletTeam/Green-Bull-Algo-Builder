@@ -10,10 +10,13 @@ from decimal import Decimal as D,DecimalException,localcontext
 from pathlib import Path
 import sys
 from .market_workbench import decimal,fmt,seal,IST,iso_day
+from .model_greeks import GREEK_UNITS,unit_model_greeks
+from .research_evidence import canonical
 from .option_premium_attribution import premium_attribution
 from .historical_curve_diagnostics import historical_curve_diagnostics
 
 EPOCH=date(1970,1,1)
+MAX_HISTORICAL_REPORT_BYTES=4*1024*1024
 
 
 def _engine():
@@ -96,9 +99,9 @@ def historical_research(bundle,assumptions,engine=None):
                 raise ValueError('ambiguous historical contract scope')
             contracts.add(name);rows,missing,coverage=checked_sample(item['sample'],True)
             previous=None;points=[];errors=[]
-            iv_inputs=[]
+            iv_inputs=[];greek_inputs=[]
             for minute,r in rows.items():
-                close=D(str(r[4]));oi=r[6];s=spot.get(minute);mark=None;error=None;delta=None;change=None
+                close=D(str(r[4]));oi=r[6];s=spot.get(minute);mark=None;error=None;delta=None;change=None;years=None
                 if previous is not None:
                     delta=consecutive_oi_delta(previous[0],minute,previous[6],oi,1)
                     if delta is not None and previous[6]:change=fmt(100*D(delta)/previous[6])
@@ -110,6 +113,7 @@ def historical_research(bundle,assumptions,engine=None):
                     value=max(D(0),price-strike if side=='CE' else strike-price) if not years else D(str(engine.bs_price(float(price),float(strike),years,float(iv/100),side,r=float(rate/100))))
                     if not value.is_finite() or value<0:raise ValueError('nonfinite canonical pricing result')
                     mark=value;error=value-close;errors.append(error)
+                    if years>0:greek_inputs.append((len(points),float(price),years))
                     if years>0 and close>0:
                         # Invert the observed premium using the same explicit
                         # rate, expiry cutoff and matched spot. Enforce the
@@ -120,8 +124,19 @@ def historical_research(bundle,assumptions,engine=None):
                         if lower<close<upper:iv_inputs.append((len(points),float(close),float(price),years))
                 points.append(dict(minute=minute,close_time=timestamp(minute).isoformat(),observed_close=str(close),spot_close=str(s[4]) if s else None,
                     volume=r[5],oi=oi,oi_delta=delta,oi_change_pct=change,model_close=fmt(mark),model_minus_observed=fmt(error),
-                    implied_volatility_pct=None,iv_state="spot_unavailable" if s is None else "unavailable_model_bounds_or_expiry"))
+                    implied_volatility_pct=None,iv_state="spot_unavailable" if s is None else "unavailable_model_bounds_or_expiry",
+                    model_greeks=None,model_greeks_state="spot_unavailable" if s is None else "expiry_unavailable" if not years else "model_calculation_unavailable"))
                 previous=r
+            if greek_inputs and callable(getattr(engine,'bs_greeks',None)):
+                # Same exact completed spot close and explicit time-to-expiry as
+                # fixed-IV pricing. No Greek at expiry, no inference from OI.
+                indices,spots,years=zip(*greek_inputs)
+                g=unit_model_greeks(engine,spots,float(strike),years,float(iv/100),side,float(rate/100))
+                for offset,idx in enumerate(indices):
+                    values={k:float(g[k][offset]) for k in GREEK_UNITS}
+                    if all(math.isfinite(v) for v in values.values()):
+                        points[idx]["model_greeks"]={k:format(v,".12g") for k,v in values.items()}
+                        points[idx]["model_greeks_state"]="fixed_user_assumptions"
             if iv_inputs:
                 # Existing vectorized Builder inverter; verify repricing so
                 # clipped/saturated solutions cannot become observed IV.
@@ -241,6 +256,9 @@ def historical_research(bundle,assumptions,engine=None):
             volatility_evidence=dict(contracts=[dict(contract=s["contract"],**s["implied_volatility"]) for s in series],
                 method="Annualized model-implied IV from matched completed spot and option closes, explicit rate, zero-dividend European model and stated expiry cutoff. Repricing verified; unavailable outside model bounds, at expiry or without matched spot. Not provider IV, contemporaneous tick IV or a trading signal.",
                 provider_reported=False,live=False,execution_eligible=False),
+            greeks_evidence=dict(units=GREEK_UNITS,assumptions_basis="fixed_user_iv_rate",per_unit=True,provider_reported=False,
+                method="Per-option-unit fixed user IV/rate model Greeks using exact matched completed spot close and reviewed-or-nominal expiry cutoff. Values rounded to 12 significant digits. Missing spot or expiry Greeks unavailable. Not observed provider Greeks, signed positions, executable quotes or trade signals.",
+                contracts=[dict(contract=s["contract"],known=sum(p["model_greeks"] is not None for p in s["points"]),unavailable=sum(p["model_greeks"] is None for p in s["points"])) for s in series],live=False,execution_eligible=False),
             exposure_map=dict(strikes=exposure,market_wide=False,signed_positions_available=False),
             method='Exact provider-listed contracts; completed minute closes, not ticks. Model uses canonical European zero-dividend pricing, fixed user IV/rate and nominal expiry time. Same-minute close parity is descriptive, not simultaneous executable quotes. OI changes require consecutive minutes; OI maxima over selected strikes are candidate levels, not market-wide exposure or buyer/seller direction. Prior-level touch and next-close outcomes are retrospective, not a calibrated reversal forecast. Missing inputs remain unavailable.')
         if archived:
@@ -263,4 +281,26 @@ def historical_research(bundle,assumptions,engine=None):
             if isinstance(value,list):return [exact(v) for v in value]
             if isinstance(value,dict):return {k:exact(v) for k,v in value.items()}
             return value
-        return seal(exact(result))
+        def measured(value):
+            sealed=seal(exact(value))
+            return sealed,len(canonical(sealed)[0].encode("utf-8"))
+        sealed,size=measured(result)
+        if size<=MAX_HISTORICAL_REPORT_BYTES:return sealed
+        # The new optional overlay may not cause a previously available
+        # canonical report to disappear. Never return a silently truncated
+        # subset of modeled rows or a misleading count.
+        for contract in result["series"]:
+            for point in contract["points"]:
+                point.pop("model_greeks",None);point.pop("model_greeks_state",None)
+        g=result["greeks_evidence"]
+        g.update(state="unavailable_size_limit",method="Model Greek overlay unavailable: adding all exact rows exceeds the bounded historical report response. No partial Greek values are shown; choose a narrower contract selection.",
+                 contracts=[dict(contract=x["contract"],known=0,unavailable=len(x["points"])) for x in result["series"]])
+        sealed,size=measured(result)
+        if size<=MAX_HISTORICAL_REPORT_BYTES:return sealed
+        # If even the underlying canonical report is too large, abstain with
+        # a typed minimal response, not partial market evidence or adapter work.
+        unavailable=dict(state="unavailable_size_limit",reason="historical_report_size_limit",underlying=bundle['underlying'],day=bundle['day'],expiry=bundle['expiry'],source=bundle['source'],
+                         contract_symbols=sorted(x["contract"]["symbol"] for x in result["series"]),method="Complete retained historical report exceeds the response budget. No partial data shown; choose fewer contracts.",live=False,execution_eligible=False)
+        sealed,size=measured(unavailable)
+        if size>MAX_HISTORICAL_REPORT_BYTES:raise ValueError("historical_report_size_limit")
+        return sealed
