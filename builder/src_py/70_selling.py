@@ -755,9 +755,7 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
     d_to = day_int(G["to"]) if G["to"] else 10 ** 9
     exps = D.expiries
     eligible = []
-    for d in D.du.tolist():
-        if d < d_from or d > d_to:
-            continue
+    for d in D.du[np.searchsorted(D.du,d_from,"left"):np.searchsorted(D.du,d_to,"right")].tolist():
         if ((d + 3) % 7) not in [int(x) for x in E["dows"]]:
             continue
         k = bisect.bisect_left(exps, d + int(E["min_dte"]))

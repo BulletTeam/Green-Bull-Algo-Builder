@@ -20,7 +20,8 @@ def run(executable_path=None):
         # Exact representable model float, not a claim about provider raw count.
         D=fixture.fixture();key=next(iter(D.opt));n=len(D.opt[key][0])
         D.opt_liq={key:(engine.np.full(n,float(big)),engine.np.full(n,float(big)),1)}
-        D.v[0]=float(big)
+        D.v[0]=float(big)  # unsafe count: must not become a chart observation
+        D.v[1]=0.0        # observed zero: must remain distinct from unknown
         return D
     D=dataset()
     raw=fixture.raw({});raw["general"]["slip"]=1.0
@@ -31,7 +32,14 @@ def run(executable_path=None):
     run_id="a"*32
     result["saved_run"]={"run_id":run_id,"strategy_id":"st_"+run_id,"snapshot_hash":result["report"]["settings_sha256"]}
     assert len(result["trades"])==1 and result["trades"][0]["liquidity"]["volume"]==big
-    assert any(x["v"]==float(big) for x in chart["vol"])
+    # The canonical report uses native Python integer bytes for the exact
+    # synthetic model amount; the browser chart uses JSON/JS-safe evidence.
+    # Every observed minute retains its timestamp. Unsafe volume is unknown,
+    # zero is observed, and all ordinary positive controls are unchanged.
+    expected=[None,0]+[100]*(len(D.t)-2)
+    assert chart["volume_evidence_version"]==1
+    assert [x["t"] for x in chart["vol"]]==[int(t)*60 for t in D.t]
+    assert [x["v"] for x in chart["vol"]]==expected
     canonical_document=json.dumps(engine.backtest_export_document(result),ensure_ascii=False,allow_nan=False)
 
     with sync_playwright() as pw:
@@ -127,13 +135,15 @@ def run(executable_path=None):
             with page.expect_download() as info:
                 page.get_by_role("button",name="Download exact saved chart JSON").click()
             assert Path(info.value.path()).read_text()==chart_bytes
+            exported_chart=json.loads(Path(info.value.path()).read_text())
+            assert [p["v"] for p in exported_chart["vol"]]==expected
             assert exact_requests==[("/api/workspace/backtest/report",{"run_id":"desk-fixture"}),
                 ("/api/workspace/backtest/report/chart",{"run_id":"desk-fixture","trade_index":0,"leg_index":0})]
             page.evaluate("fixtureReport.input_snapshot.general.slip=3")
             page.get_by_role("button",name="Download full saved report JSON").click()
             assert page.get_by_text("Saved revision input envelope differs · download withheld.",exact=True).is_visible()
             assert not errors,errors
-            page.close();print(width,"Builder + Desk saved report JSON exact >2^53 model report + chart payload, model/revision digests, no rerun, independent supplied-archive replay PASS",flush=True)
+            page.close();print(width,"Builder + Desk saved report JSON exact >2^53 model report + safe chart unknown/zero/positive counts, model/revision digests, no rerun, independent supplied-archive replay PASS",flush=True)
         browser.close()
 
 
