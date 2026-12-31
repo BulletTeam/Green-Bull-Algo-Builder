@@ -116,27 +116,27 @@ formula_browser_acceptance()
 # The real private mapped report producer supplies the browser fixture. The
 # exported file is then independently replayed from its rows after the
 # temporary archive database has been removed.
-def mapped_report_browser_acceptance():
+def mapped_report_browser_acceptance(kind="FUTSTK",width=390):
     import json
     from test_mapped_strategy_session import MappedSessionTests,engine as mapped_engine
     from gb_backend.strategy.mapped_model import reproduce
     fixture=MappedSessionTests()
     fixture.setUp()
     try:
-        key=fixture.seed("FUTSTK","NSE_FNO")
+        key=fixture.seed(kind,"NSE_FNO")
         fixture.settings["general"].update(tf=5,lots=1,sqoff="09:30",brokerage=0,slip=0,charges_pct=0)
         fixture.settings["cases"][0].update(trigger="time",entry_time="09:20",exit=[])
         fixture.db.execute("UPDATE bars SET o=110,h=111,l=109,c=110 WHERE series_id=? AND ts=?",
                            (key,fixture.start+15*60))
         fixture.db.execute("UPDATE bars SET volume=9007199254740992 WHERE series_id=? AND ts=?", (key,fixture.start))
         fixture.db.commit()
-        response=fixture.model("FUTSTK","NSE_FNO",65)
+        response=fixture.model(kind,"NSE_FNO",65)
         settings=json.loads(json.dumps(fixture.settings))
     finally:
         fixture.doCleanups()
     with sync_playwright() as pw:
         browser=pw.chromium.launch(headless=True)
-        page=browser.new_page(viewport={"width":390,"height":850},accept_downloads=True)
+        page=browser.new_page(viewport={"width":width,"height":850},accept_downloads=True)
         errors=[]
         page.on("pageerror",lambda e:errors.append(str(e)))
         page.route("https://mapped-report-fixture.test/**",lambda route:route.fulfill(
@@ -150,7 +150,7 @@ def mapped_report_browser_acceptance():
           document.getElementById('t-build').append(mappedSessionPanel());
         }""",dict(settings=settings,response=response))
         page.get_by_text("Historical instrument rule review",exact=True).click()
-        page.get_by_label("Instrument",exact=True).select_option("FUTSTK")
+        page.get_by_label("Instrument",exact=True).select_option(kind)
         page.get_by_label("Dhan security ID",exact=True).fill("13")
         page.get_by_label("Source candle interval",exact=True).select_option("1")
         page.get_by_label("Historical date (IST)",exact=True).fill("2025-01-02")
@@ -158,9 +158,16 @@ def mapped_report_browser_acceptance():
         page.get_by_text("Run historical price scenario",exact=True).click()
         report=page.get_by_role("region",name="Mapped historical scenario report")
         assert report.get_by_text("Gross 650.00 · costs 0.00 · net 650.00",exact=True).is_visible()
-        assert report.get_by_role("img",name="Observed close chart with modeled entry and exit markers").is_visible()
-        assert report.get_by_role("img",name="Gross linear hypothetical payoff over observed session price range").is_visible()
+        if kind.startswith("OPT"):
+            assert report.get_by_text("Historical option premium model only · model_INR",exact=True).is_visible()
+            assert report.get_by_role("img",name="Observed premium close chart with modeled entry and exit markers").is_visible()
+            assert report.get_by_role("img",name="Gross linear hypothetical exit premium P/L over observed session range").is_visible()
+            assert report.get_by_text("Gross-only hypothetical exit premium P/L · NOT expiry payoff",exact=False).is_visible()
+        else:
+            assert report.get_by_role("img",name="Observed close chart with modeled entry and exit markers").is_visible()
+            assert report.get_by_role("img",name="Gross linear hypothetical payoff over observed session price range").is_visible()
         assert page.evaluate("lastMappedRequest.body.model_units")==65
+        assert page.evaluate("lastMappedRequest.body.instrument")==kind
         with page.expect_download() as download_info:
             report.get_by_text("Download reproducible model JSON",exact=True).click()
         download=download_info.value
@@ -173,10 +180,12 @@ def mapped_report_browser_acceptance():
         assert reproduce(mapped_engine,downloaded)==downloaded
         assert not errors,errors
         page.close();browser.close()
-        print("390 mobile mapped model chart/payoff + downloadable exact independent reproduction PASS")
+        print(width,kind,"mapped historical model chart/payoff + downloadable exact independent reproduction PASS")
 
 
 mapped_report_browser_acceptance()
+mapped_report_browser_acceptance("OPTIDX",390)
+mapped_report_browser_acceptance("OPTSTK",1280)
 
 
 from paired_index_browser import run as paired_index_browser_acceptance

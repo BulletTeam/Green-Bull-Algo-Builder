@@ -1,7 +1,7 @@
 """Owner Library retained-minute replay uses one frozen observed-close prefix."""
 import subprocess
 import unittest
-from gb_backend.web.desk import index_archive_replay, research, lab_tools
+from gb_backend.web.desk import index_archive_replay, research, lab_tools, option_term_compare
 from gb_backend.web.desk_chart_view import CHART_JS
 
 
@@ -131,6 +131,6 @@ const fileOf=raw=>({size:Buffer.byteLength(raw),text:async()=>raw});
 })().catch(e=>{console.error(e);process.exitCode=1;});
 """
         actual_chart=CHART_JS.replace("class DeskCandleChart {","class ActualDeskCandleChart {",1)
-        result=subprocess.run(["node"],input=actual_chart+"\n"+fixture+canonical+read+library+index_archive_replay.JS+checks,
+        result=subprocess.run(["node"],input=actual_chart+"\n"+fixture+canonical+read+library+index_archive_replay.JS+option_term_compare.JS+checks,
                               text=True,capture_output=True,timeout=20)
         self.assertEqual(result.returncode,0,result.stderr)
