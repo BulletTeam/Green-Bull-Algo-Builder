@@ -455,6 +455,7 @@ async function gbLoadPrivateHistory(older=false){
  }catch(e){if(active()){gbPrivateHistoryCursor=null;out.textContent='Private history unavailable: '+e.message;}}
  finally{if(active()){gbPrivateHistoryBusy=false;gbChatEl('gbPrivateHistoryLoad').disabled=gbMemoryForgetting.has(owner);gbChatEl('gbPrivateHistoryForget').disabled=gbMemoryWritePending(owner);gbChatEl('gbPrivateHistoryMore').disabled=!gbPrivateHistoryCursor;}}
 }
+function gbWirePrivateHistory(){
 gbChatEl('gbPrivateHistoryLoad').onclick=()=>gbLoadPrivateHistory(false);
 gbChatEl('gbPrivateHistoryMore').onclick=()=>gbLoadPrivateHistory(true);
 gbChatEl('gbPrivateHistory').ontoggle=()=>{if(!gbChatEl('gbPrivateHistory').open)gbClearPrivateHistory();};
@@ -477,6 +478,7 @@ gbChatEl('gbPrivateHistoryForget').onclick=async()=>{
  }
 };
 gbChatEl('gbCommand').addEventListener('input',gbRememberControl);
+}
 
 function gbChatContextLabel(){
  const context=gbChartContext(),draft=gbDraftVisible(),report=gbReportVisible(),text=gbChatEl('gbContext');
@@ -604,6 +606,7 @@ function gbTuneVisibleBacktest(){
  return {summary,notes};
 }
 gbWireChatMovement();
+gbWirePrivateHistory();
 gbChatEl('gbLauncher').onclick=gbOpenBuilderChat;
 gbChatEl('gbClose').onclick=gbCloseBuilderChat;
 gbChatPanel.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();e.stopPropagation();gbCloseBuilderChat();}});
