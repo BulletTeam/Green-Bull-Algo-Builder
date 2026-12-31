@@ -358,7 +358,7 @@ def submit_claimed_kotak_order(auth,owner,run_id,attempt_id,account,terms,report
             evidence=deepcopy(report),egress=dict(egress),now=clock())
         if (not isinstance(certified,dict) or certified.get("broker_whitelist_verified") is not True
                 or certified.get("operator_approved") is not True or certified.get("claim_id")!=claim_id
-                or not fresh(clock()) or binding()!=(ucc,envelope,canonical)):
+                or not fresh(clock()) or binding()!=(ucc,envelope,canonical) or not fresh(clock())):
             return False
         used=True
         return True

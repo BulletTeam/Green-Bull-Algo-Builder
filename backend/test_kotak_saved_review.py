@@ -148,6 +148,7 @@ class KotakClaimedTransportTests(unittest.TestCase):
                 side="buy",quantity=50,limit_price="100.05",
                 broker_observed_at=(now-dt.timedelta(seconds=1)).isoformat()))
         current=[now]
+        slow_final_binding=[False]
         row=dict(run_id=run,account_id=account,terms=terms,contract=canonical,event_index=0)
         risk=dict(digest="digest",policy=dict(emergency_latched=False))
         session=Mock(trust_env=False,proxies={})
@@ -167,6 +168,7 @@ class KotakClaimedTransportTests(unittest.TestCase):
             if "broker_dispatch_claims" in sql:
                 self.assertIn("o.outcome IS NULL",sql)
                 return SimpleNamespace(scalar=lambda:now if p["claim"]==claim else None)
+            if slow_final_binding[0]:current[0]=now+dt.timedelta(seconds=4)
             return SimpleNamespace(mappings=lambda:SimpleNamespace(first=lambda:
                 dict(canonical_account_id="UCC01",envelope=b"envelope")))
 
@@ -212,6 +214,15 @@ class KotakClaimedTransportTests(unittest.TestCase):
             with self.assertRaisesRegex(workspace.NeoError,"native_mutation_not_authorized"):send()
             wire.assert_not_called()
             cert.side_effect=None
+            current[0]=now
+            def delayed_final_binding(**_):
+                slow_final_binding[0]=True
+                return cert.return_value
+            cert.side_effect=delayed_final_binding
+            with self.assertRaisesRegex(workspace.NeoError,"native_mutation_not_authorized"):send()
+            wire.assert_not_called()
+            cert.side_effect=None
+            slow_final_binding[0]=False
             current[0]=now
             oldest=evidence.pop("oldest_broker_observed_at")
             with self.assertRaisesRegex(Denied,"kotak_execution_evidence_stale"):send()
