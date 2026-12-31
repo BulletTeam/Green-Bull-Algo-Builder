@@ -1863,6 +1863,8 @@ def main():
         exercise_multicase_observation(pools)
         from pg_paper_receipt_ci import exercise_paper_receipt
         exercise_paper_receipt(pools)
+        from pg_paper_dynamic_multicase_ci import exercise_dynamic_paper_multicase
+        exercise_dynamic_paper_multicase(pools)
 
         from pg_multicase_coordination_review_ci import exercise_multicase_coordination_review
         exercise_multicase_coordination_review(pools)
