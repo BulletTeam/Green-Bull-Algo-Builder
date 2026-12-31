@@ -84,13 +84,35 @@ def paper_basket_target_parts(t):
     treat a retained mark/runner exit or a dynamic leg count as a target.
     """
     if not t or not t.get("basket"):return []
-    parts=[]
-    for i,leg in enumerate(t.get("legs") or []):
-        for event in leg.get("exit_details") or []:
-            if event.get("kind")!="exit" or event.get("why") not in ("T1","T2"):continue
-            identity=(i,leg["act"],leg["opt"],leg["strike"],leg["expiry"],leg["entry_minute"],
-                      event["why"],event["minute"],event["quantity"],event["price"])
-            parts.append((identity,leg,event))
+    legs=t.get("legs")
+    if not isinstance(legs,list):return None
+    parts=[];seen=set()
+    for i,leg in enumerate(legs):
+        if not isinstance(leg,dict):return None
+        details=leg.get("exit_details",[])
+        if not isinstance(details,list):return None
+        for event in details:
+            if not isinstance(event,dict):return None
+            if event.get("why") not in ("T1","T2"):continue
+            # Old checkpoints may contain only a target label and quantity.
+            # They cannot establish exact target identity or safe dedup.
+            try:
+                if (event.get("kind")!="exit" or leg["act"] not in ("BUY","SELL")
+                        or leg["opt"] not in ("CE","PE") or type(leg["strike"]) not in (int,float)
+                        or not math.isfinite(leg["strike"]) or leg["strike"]<=0
+                        or dt.date.fromisoformat(leg["expiry"]).isoformat()!=leg["expiry"]
+                        or type(leg["entry_minute"]) is not int or type(event["minute"]) is not int
+                        or not 0<leg["entry_minute"]<=event["minute"]
+                        or type(event["quantity"]) is not int or event["quantity"]<=0
+                        or type(event["lots"]) is not int or event["lots"]<=0
+                        or type(event["price"]) not in (int,float) or not math.isfinite(event["price"])
+                        or event["price"]<=0 or event["time"]!=hm_str(event["minute"]%1440)):
+                    return None
+                identity=(i,leg["act"],leg["opt"],leg["strike"],leg["expiry"],leg["entry_minute"],
+                          event["why"],event["minute"],event["quantity"],event["price"])
+            except (KeyError,TypeError,ValueError,OverflowError):return None
+            if identity in seen:continue
+            seen.add(identity);parts.append((identity,leg,event))
     return sorted(parts,key=lambda x:(x[0][7],x[0][0],x[0][6]))
 
 
@@ -129,11 +151,16 @@ def paper_diff(sess, today, now):
         po, _ = prev.get(k, (True, 0))
         if po:
             previous=prior_trades.get(k)
-            prior_parts={identity for identity,_,_ in paper_basket_target_parts(previous)}
+            prior=paper_basket_target_parts(previous) if previous or new else None
+            current=paper_basket_target_parts(t)
+            if prior is None or current is None:
+                paper_event(sess,now,"EVIDENCE","%s | Incomplete stored target identity; no target booking inferred"%basket_label)
+                prior=[];current=[]
+            prior_parts={identity for identity,_,_ in prior}
             # On first observation the receipt may already include both
             # targets and terminal exit. On recovery compare exact retained
             # target identities, not the count of newly appended legs.
-            for ident,leg,event in paper_basket_target_parts(t):
+            for ident,leg,event in current:
                 if ident in prior_parts:continue
                 paper_event(sess,now,"PARTIAL","%s | %s %s %s %s | %s %d units (%d lots) @ %.2f | %s" %
                     (basket_label,leg["act"],leg["opt"],leg["strike"],leg["expiry"],event["why"],

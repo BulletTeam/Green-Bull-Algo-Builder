@@ -342,6 +342,26 @@ class StrategyParity(unittest.TestCase):
                 self.assertEqual(len(keys),4);self.assertEqual(len(set(keys)),4)
                 self.assertEqual([t["open"] for t in terminal["today"]],[False,False])
 
+    def test_legacy_basket_target_identity_missing_is_incomplete_not_fabricated(self):
+        from copy import deepcopy
+        sess,_=self.multicase_fixture()
+        actual=gb.paper_tick(sess,self.d,self.start+2)
+        previous=deepcopy(actual)
+        prior_target=next(e for l in previous[0]["legs"] for e in l.get("exit_details",[]) if e["why"]=="T1")
+        prior_target.pop("minute") # legacy summary retained no exact time
+        restored=dict(sess,today=previous,events=[],
+                      _prev={gb._tkey(t):(bool(t["open"]),gb.paper_progress_count(t)) for t in previous})
+        gb.paper_diff(restored,actual,self.start+3)
+        self.assertEqual([e["k"] for e in restored["events"]],["EVIDENCE"])
+        self.assertIn("no target booking inferred",restored["events"][0]["msg"])
+        # The exact repeated target row does not represent an extra fill.
+        duplicated=deepcopy(actual[0])
+        leg=next(l for l in duplicated["legs"] if l.get("exit_details"))
+        leg["exit_details"].insert(1,deepcopy(leg["exit_details"][0]))
+        fresh=dict(events=[],mode="replay",today=[])
+        gb.paper_diff(fresh,[duplicated],self.start+3)
+        self.assertEqual([e["k"] for e in fresh["events"]],["ENTRY","PARTIAL"])
+
     def test_dynamic_live_without_checkpoint_does_not_infer_hedge_fills(self):
         self.raw["cases"][0]["basket"]["auto_hedge"]=True
         trade,=gb.backtest(self.d,self.raw,light="trades")["trades"]
