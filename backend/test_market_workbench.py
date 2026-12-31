@@ -144,7 +144,7 @@ class MarketWorkbenchTests(unittest.TestCase):
 
     def test_four_full_sessions_model_greeks_response_is_bounded(self):
         from copy import deepcopy
-        from gb_backend.ai.derivative_research import MAX_HISTORICAL_REPORT_BYTES,HistoricalReportTooLarge
+        from gb_backend.ai.derivative_research import MAX_HISTORICAL_REPORT_BYTES
         from gb_backend.ai.research_evidence import canonical
         b=bundle();large=9007199254740993
         b['spot']=sample([(BASE+i,100,103,98,100,large) for i in range(375)])
@@ -155,8 +155,23 @@ class MarketWorkbenchTests(unittest.TestCase):
         self.assertLess(len(canonical(result)[0].encode('utf-8')),MAX_HISTORICAL_REPORT_BYTES)
         self.assertEqual([len(s['points']) for s in result['series']],[375]*4)
         self.assertTrue(all(x['known']==375 and x['unavailable']==0 for x in result['greeks_evidence']['contracts']))
-        with patch('gb_backend.ai.derivative_research.MAX_HISTORICAL_REPORT_BYTES',100):
-            with self.assertRaises(HistoricalReportTooLarge):historical_research(bundle(),dict(iv_pct='20',rate_pct='5'))
+        assumptions=dict(iv_pct='20',rate_pct='5')
+        full=historical_research(bundle(),assumptions)
+        budget=len(canonical(full)[0].encode('utf-8'))-100
+        with patch('gb_backend.ai.derivative_research.MAX_HISTORICAL_REPORT_BYTES',budget):
+            limited=historical_research(bundle(),assumptions)
+            self.assertEqual(limited['greeks_evidence']['state'],'unavailable_size_limit')
+            self.assertTrue(all(not x['known'] and x['unavailable']==3 for x in limited['greeks_evidence']['contracts']))
+            self.assertEqual([len(s['points']) for s in limited['series']],[3,3])
+            self.assertTrue(all('model_greeks' not in p for s in limited['series'] for p in s['points']))
+            self.assertLessEqual(len(canonical(limited)[0].encode('utf-8')),budget)
+        with patch('gb_backend.ai.derivative_research.MAX_HISTORICAL_REPORT_BYTES',1500):
+            unavailable=historical_research(bundle(),assumptions)
+            self.assertEqual(unavailable['reason'],'historical_report_size_limit')
+            self.assertEqual(unavailable['state'],'unavailable_size_limit')
+            self.assertNotIn('series',unavailable)
+            self.assertFalse(unavailable['execution_eligible'])
+            self.assertLessEqual(len(canonical(unavailable)[0].encode('utf-8')),1500)
 
     def test_historical_exact_pairs_oi_and_model_accuracy(self):
         r=historical_research(bundle(),dict(iv_pct='20',rate_pct='5'))

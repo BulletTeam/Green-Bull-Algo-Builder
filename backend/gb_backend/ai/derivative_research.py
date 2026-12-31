@@ -18,10 +18,6 @@ EPOCH=date(1970,1,1)
 MAX_HISTORICAL_REPORT_BYTES=4*1024*1024
 
 
-class HistoricalReportTooLarge(ValueError):
-    """Return no partial or truncated historical result when response bound is exceeded."""
-
-
 def _engine():
     builder=str(Path(__file__).resolve().parents[3]/'builder')
     if builder not in sys.path:sys.path.insert(0,builder)
@@ -259,6 +255,8 @@ def historical_research(bundle,assumptions,engine=None):
             exposure_map=dict(strikes=exposure,market_wide=False,signed_positions_available=False),
             method='Exact provider-listed contracts; completed minute closes, not ticks. Model uses canonical European zero-dividend pricing, fixed user IV/rate and nominal expiry time. Same-minute close parity is descriptive, not simultaneous executable quotes. OI changes require consecutive minutes; OI maxima over selected strikes are candidate levels, not market-wide exposure or buyer/seller direction. Prior-level touch and next-close outcomes are retrospective, not a calibrated reversal forecast. Missing inputs remain unavailable.')
         if archived:
+            from .option_density import retained_probability_evidence
+            result["probability_distribution_evidence"]=retained_probability_evidence(bundle,series,spot,rate,expiry_cutoff)
             result.update(archive_session=True,spot_source=bundle['spot_source'],
                 contract_source=bundle['contract_source'],source_acquisition_available=False,
                 expiry_end_minute=end_minute,expiry_calendar=bundle['expiry_calendar'],
@@ -276,7 +274,26 @@ def historical_research(bundle,assumptions,engine=None):
             if isinstance(value,list):return [exact(v) for v in value]
             if isinstance(value,dict):return {k:exact(v) for k,v in value.items()}
             return value
-        sealed=seal(exact(result))
-        if len(canonical(sealed)[0].encode("utf-8"))>MAX_HISTORICAL_REPORT_BYTES:
-            raise HistoricalReportTooLarge("historical report exceeds bounded response")
+        def measured(value):
+            sealed=seal(exact(value))
+            return sealed,len(canonical(sealed)[0].encode("utf-8"))
+        sealed,size=measured(result)
+        if size<=MAX_HISTORICAL_REPORT_BYTES:return sealed
+        # The new optional overlay may not cause a previously available
+        # canonical report to disappear. Never return a silently truncated
+        # subset of modeled rows or a misleading count.
+        for contract in result["series"]:
+            for point in contract["points"]:
+                point.pop("model_greeks",None);point.pop("model_greeks_state",None)
+        g=result["greeks_evidence"]
+        g.update(state="unavailable_size_limit",method="Model Greek overlay unavailable: adding all exact rows exceeds the bounded historical report response. No partial Greek values are shown; choose a narrower contract selection.",
+                 contracts=[dict(contract=x["contract"],known=0,unavailable=len(x["points"])) for x in result["series"]])
+        sealed,size=measured(result)
+        if size<=MAX_HISTORICAL_REPORT_BYTES:return sealed
+        # If even the underlying canonical report is too large, abstain with
+        # a typed minimal response, not partial market evidence or adapter work.
+        unavailable=dict(state="unavailable_size_limit",reason="historical_report_size_limit",underlying=bundle['underlying'],day=bundle['day'],expiry=bundle['expiry'],source=bundle['source'],
+                         method="Complete retained historical report exceeds the response budget. No partial data shown; choose fewer contracts.",live=False,execution_eligible=False)
+        sealed,size=measured(unavailable)
+        if size>MAX_HISTORICAL_REPORT_BYTES:raise ValueError("historical_report_size_limit")
         return sealed
