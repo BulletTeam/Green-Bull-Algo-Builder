@@ -617,6 +617,23 @@ def _quant_scanner(browser, origin, alice, bob):
         p.locator("#gbPrivateHistoryLoad").click()
         expect(p.locator("#gbPrivateHistoryStatus")).to_have_text("No saved answers.")
         print("QUANT PRIVATE AI MEMORY PASS: explicit exact command consent, receipt, close/reopen, foreign owner denial, confirmed forget",flush=True)
+        p.locator("#gbCommand").fill("research NSE:FIXTUREB")
+        model=p.get_by_label("Highlight verified evidence with local model",exact=True)
+        expect(model).not_to_be_checked()
+        model.check()
+        with p.expect_response(lambda r:r.url==origin+"/api/workspace/gb-ai/query") as explained:
+            p.locator("#gbSubmit").click()
+        assert explained.value.ok,explained.value.text()
+        assert explained.value.request.post_data_json=={"command":"research NSE:FIXTUREB","context":None,"explain":True}
+        # Disposable CI deliberately configures no local model transport.
+        assert explained.value.json()["model_review"]=={"state":"not_configured","items":[]}
+        expect(p.locator("#gbResult")).to_contain_text("Local model not configured.")
+        expect(model).not_to_be_checked()
+        p.locator("#gbCommand").fill("risk NSE:FIXTUREB")
+        with p.expect_response(lambda r:r.url==origin+"/api/workspace/gb-ai/command") as deterministic:
+            p.locator("#gbSubmit").click()
+        assert deterministic.value.ok and "explain" not in deterministic.value.request.post_data_json
+        print("QUANT OPTIONAL LOCAL MODEL REVIEW PASS: exact explicit request, not configured disclosed, next deterministic command sends no model request",flush=True)
         p.locator("#gbChatMove").press("ArrowLeft")
         assert p.locator("#gbPanel").evaluate("(d)=>d.style.left.endsWith('px')")
         p.locator("#gbClose").click()

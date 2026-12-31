@@ -264,6 +264,29 @@ const clearQuantSession=()=>{};
         self.assertIn("scope.instrument===context?context:null",doc)
         self.assertIn("gbWireChatMovement()",doc)
 
+    @unittest.skipUnless(shutil.which("node"),"Node required for bounded model citation display")
+    def test_quant_optional_model_review_displays_only_exact_existing_evidence(self):
+        doc,_=quant_lab_preview_document()
+        self.assertIn("...(explain?{explain:true}:{})",doc)
+        a=doc.index("function gbRenderQuantModelReview(")
+        b=doc.index("function gbRenderHistoricalResearch(",a)
+        harness=r"""
+const assert=require('node:assert/strict'),rows=[];
+const node=(tag,value)=>String(value),host={append:(...v)=>rows.push(...v)};
+"""
+        checks=r"""
+const base={evidence:[{label:'Stored close',value:105},{label:'ATR 14',value:null}]};
+gbRenderQuantModelReview(host,{...base,model_review:{state:'selected_evidence',items:[{label:'Stored close',value:'105'}]}});
+assert(rows.includes('Evidence selected by the local model')&&rows.includes('Stored close: 105'));
+rows.length=0;gbRenderQuantModelReview(host,{...base,model_review:{state:'selected_evidence',items:[{label:'Invented target',value:'999'}]}});
+assert(!rows.some(x=>x.includes('999'))&&rows.some(x=>x.includes('not verified')));
+rows.length=0;gbRenderQuantModelReview(host,{...base,model_review:{state:'selected_evidence',items:[{label:'ATR 14',value:'null'}]}});assert(rows.some(x=>x.includes('not verified')));
+rows.length=0;gbRenderQuantModelReview(host,{...base,model_review:{state:'not_configured',items:[]}});
+assert(rows.includes('Local model not configured.'));
+"""
+        result=subprocess.run(["node"],input=harness+doc[a:b]+checks,text=True,capture_output=True,timeout=15)
+        self.assertEqual(result.returncode,0,result.stderr)
+
     @unittest.skipUnless(shutil.which("node"),"Node required for unread badge privacy")
     def test_quant_global_unread_badge_has_owner_and_request_fence(self):
         doc,_=quant_lab_preview_document()

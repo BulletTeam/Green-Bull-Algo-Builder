@@ -36,12 +36,12 @@ _BUILDER_ROOT = Path(__file__).resolve().parents[4] / "builder"
 BUILDER_CHAT_HTML="""<button type="button" id="gbLauncher" aria-controls="gbPanel" aria-expanded="false">GB AI · Chat</button>
 <section id="gbPanel" role="dialog" aria-labelledby="gbChatTitle" hidden>
 """ + CHAT_HEADER_HTML + """
-<form id="gbForm"><label>GB AI-কে জিজ্ঞেস করো<input id="gbCommand" maxlength="160" autocomplete="off" required placeholder="আমার স্ট্র্যাটেজিটা চেক করো"></label><button type="submit" id="gbSubmit">Send</button><label id="gbRememberLabel" hidden><input id="gbRememberResearch" type="checkbox" disabled> Save this research answer summary privately</label></form>
+<form id="gbForm"><label>GB AI-কে জিজ্ঞেস করো<input id="gbCommand" maxlength="160" autocomplete="off" required placeholder="আমার স্ট্র্যাটেজিটা চেক করো"></label><button type="submit" id="gbSubmit">Send</button><label id="gbRememberLabel" hidden><input id="gbRememberResearch" type="checkbox" disabled> Save this research answer summary privately</label><label id="gbModelReviewLabel" hidden><input id="gbModelReview" type="checkbox" disabled> Highlight verified evidence with local model</label></form>
 <details id="gbPrivateHistory" hidden><summary>Private saved answers</summary><p>Opt in for each exact historical instrument command. Saves answer text and verified summary evidence, not a full strategy report. No Builder draft, unsupported prompt, account secrets or chat history sent to models. Shared with your own Desk GB AI history only.</p><div class="gb-ai-quick"><button id="gbPrivateHistoryLoad" type="button">Load saved answers</button><button id="gbPrivateHistoryMore" type="button" disabled>Older saved answers</button><button id="gbPrivateHistoryForget" type="button">Forget saved GB AI answers</button></div><p id="gbPrivateHistoryStatus" role="status"></p><ol id="gbPrivateHistoryRows"></ol></details>
 <div class="gb-ai-quick"><button type="button" id="gbReviewDraft">বর্তমান স্ট্র্যাটেজি দেখো</button><button type="button" id="gbTuneDraft">রিপোর্ট দেখে টিউনিং প্রস্তাব</button><button type="button" id="gbReadChart" hidden>Research this instrument</button></div>
 """ + PHONE_VISION_HTML + """
 <details id="gbResearchCommands" hidden><summary>Historical research commands</summary><p>Use an exact NSE/BSE ticker, e.g. research NSE:RELIANCE. Backtest here means a fixed historical research rule, not a Builder run or an order.</p>
-<p>research · risk · regime · structure · backtest · walkforward · levels · gaps</p></details>
+<p>research · risk · regime · structure · backtest · walkforward · levels · gaps</p><p>Optional local model selects verified numeric evidence only. No question text, account details, image or saved history is sent. It cannot forecast or execute, and may be unavailable.</p></details>
 <div id="gbResult" role="status" aria-live="polite"></div></section>"""
 
 BUILDER_CONTENT = """<p id="status" role="status" aria-live="polite">সেশন যাচাই চলছে…</p>
@@ -416,6 +416,8 @@ const gbReportDraftMatches=r=>Boolean(r.draftAtReceipt!==null&&S&&savedRevision&
  JSON.stringify(S)===r.draftAtReceipt);
 const gbChartContext=()=>managedBuilder&&gbChatHints?.screen_context===true?quantCopilotContext():null;
 const gbMemoryTasks=new Set(['research','risk','regime','structure','backtest','walkforward','levels','gaps']);
+const gbModelTasks=new Set(['research','risk','regime','structure','levels','gaps']);
+const gbModelAllowed=scope=>managedBuilder&&gbModelTasks.has(scope.task)&&!!scope.instrument;
 let gbPrivateHistoryRevision=0,gbPrivateHistoryCursor=null,gbPrivateHistoryBusy=false;
 const gbMemorySaving=new Map(),gbMemoryForgetting=new Map();
 const gbMemoryWritePending=owner=>gbMemorySaving.has(owner)||gbMemoryForgetting.has(owner);
@@ -425,6 +427,8 @@ function gbRememberControl(){
  gbChatEl('gbRememberLabel').hidden=!managedBuilder;
  box.disabled=!gbMemoryAllowed(scope)||gbPrivateHistoryBusy||gbMemoryWritePending(gbChatOwner());if(box.disabled)box.checked=false;
  gbChatEl('gbPrivateHistory').hidden=!managedBuilder;
+ const model=gbChatEl('gbModelReview');gbChatEl('gbModelReviewLabel').hidden=!managedBuilder;
+ model.disabled=!gbModelAllowed(scope);if(model.disabled)model.checked=false;
 }
 function gbClearPrivateHistory(close=false){
  gbPrivateHistoryRevision++;gbPrivateHistoryCursor=null;gbPrivateHistoryBusy=false;
@@ -499,7 +503,7 @@ function gbPopupReset(){
 }
 function gbCloseBuilderChat(){
  const target=gbChatReturnFocus;
- gbBuilderAsk++;gbChatHints=null;gbChatPanel.hidden=true;gbChatPointer=null;gbChatEl('gbRememberResearch').checked=false;gbClearPrivateHistory(true);gbResetPhoneVision();
+ gbBuilderAsk++;gbChatHints=null;gbChatPanel.hidden=true;gbChatPointer=null;gbChatEl('gbRememberResearch').checked=false;gbChatEl('gbModelReview').checked=false;gbClearPrivateHistory(true);gbResetPhoneVision();
  gbChatEl('gbLauncher').setAttribute('aria-expanded','false');
  gbChatEl('gbSubmit').disabled=false;
  if(gbChatOwner()&&target?.isConnected&&target.getClientRects().length)target.focus({preventScroll:true});
@@ -616,6 +620,20 @@ gbChatEl('gbClose').onclick=gbCloseBuilderChat;
 gbChatPanel.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();e.stopPropagation();gbCloseBuilderChat();}});
 for(const [id,command] of [['gbReviewDraft','আমার স্ট্র্যাটেজিটা চেক করো'],['gbTuneDraft','ব্যাকটেস্ট রিপোর্টটা দেখে স্ট্র্যাটেজি টিউন করো'],['gbReadChart','research']])
  gbChatEl(id).onclick=()=>{gbChatEl('gbCommand').value=command;gbChatEl('gbForm').requestSubmit();};
+function gbRenderQuantModelReview(host,result){
+ const review=result.model_review,items=review?.items;
+ if(review?.state==='selected_evidence'&&Array.isArray(items)&&items.length>=1&&items.length<=3&&
+    items.every(x=>typeof x.label==='string'&&typeof x.value==='string'&&/^-?\d{1,18}(?:\.\d{1,20})?$/.test(x.value)&&result.evidence.some(v=>x.label===v.label&&['string','number'].includes(typeof v.value)&&x.value===String(v.value)))&&
+    new Set(items.map(x=>JSON.stringify([x.label,x.value]))).size===items.length){
+  host.append(node('h3','Evidence selected by the local model'));
+  for(const item of items)host.append(node('p',item.label+': '+item.value));
+  host.append(node('p','Only existing verified observations were highlighted; not a forecast or order.'));
+ }else{
+  const states={not_configured:'Local model not configured.',no_evidence:'No verified numeric evidence to review.',busy:'Local model busy.',
+    unavailable:'Local model did not respond.',invalid_configuration:'Invalid local model configuration.',invalid_response:'Local model returned invalid citations.'};
+  host.append(node('p',states[review?.state]||'Local model review unavailable or citations not verified.'));
+ }
+}
 function gbRenderHistoricalResearch(host,r){
  const line=(label,value)=>host.append(node('p',label+': '+(typeof value==='number'&&Number.isFinite(value)||typeof value==='string'||typeof value==='boolean'?value:'Unavailable')));
  const fields=(value,names)=>{for(const [key,label] of names)line(label,value?.[key]);};
@@ -672,7 +690,7 @@ gbChatEl('gbForm').onsubmit=async event=>{
  const active=()=>generation===epoch&&ask===gbBuilderAsk&&owner===gbChatOwner()&&accountRevision===scopeRevision&&
    !gbChatPanel.hidden&&JSON.stringify(context)===JSON.stringify(gbChartContext());
  const scope=gbCommandScope({command,context});
- const remember=gbMemoryAllowed(scope)&&gbChatEl('gbRememberResearch').checked;gbChatEl('gbRememberResearch').checked=false;
+ const remember=gbMemoryAllowed(scope)&&gbChatEl('gbRememberResearch').checked,explain=gbModelAllowed(scope)&&gbChatEl('gbModelReview').checked;gbChatEl('gbRememberResearch').checked=false;gbChatEl('gbModelReview').checked=false;
  if(remember&&(gbPrivateHistoryBusy||gbMemoryWritePending(owner))){gbChatBubble('assistant','Private history is busy; please retry explicitly to save the answer.');return;}
  gbChatBubble('user',command);gbChatEl('gbCommand').value='';
  view.replaceChildren();gbChatEl('gbSubmit').disabled=true;
@@ -689,10 +707,10 @@ gbChatEl('gbForm').onsubmit=async event=>{
    return;
   }
   if(scope.task==='news'||(managedBuilder&&['research','risk','regime','structure','backtest','walkforward','levels','gaps'].includes(scope.task))){
-   const route=remember||['levels','gaps'].includes(scope.task)?'/api/workspace/gb-ai/query':'/api/workspace/gb-ai/command';
+   const route=remember||explain||['levels','gaps'].includes(scope.task)?'/api/workspace/gb-ai/query':'/api/workspace/gb-ai/command';
    const turn=remember?crypto.randomUUID():null;
    if(turn){gbMemorySaving.set(owner,ask);gbChatEl('gbPrivateHistoryForget').disabled=true;}
-   const result=await api(route,{command,context:scope.instrument===context?context:null,...(turn?{remember_turn:turn}:{})});
+   const result=await api(route,{command,context:scope.instrument===context?context:null,...(turn?{remember_turn:turn}:{}),...(explain?{explain:true}:{})});
    if(!active())return;
    const same=(a,b)=>a&&b?a.exchange===b.exchange&&a.symbol===b.symbol:!a&&!b;
    if(result.task!==scope.task||result.execution_eligible!==false||result.live!==false||
@@ -709,6 +727,7 @@ gbChatEl('gbForm').onsubmit=async event=>{
      view.append(node('p',item.label+': '+(item.value??'Unavailable')));
     }
     gbRenderHistoricalResearch(view,result);
+    if(explain)gbRenderQuantModelReview(view,result);
     if(turn){view.append(node('p','Saved to your private GB AI history.'));if(gbChatEl('gbPrivateHistory').open)gbClearPrivateHistory();}
    }
    gbChatBubble('assistant',result.message);return;
