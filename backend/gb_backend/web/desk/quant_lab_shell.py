@@ -1644,7 +1644,7 @@ const quantSession=(()=>{
   'notifications/preferences','research/library','research/shares','research/chart/indicators','labs/layout','labs/projects','gb-ai/scorecard','gb-ai/journal',
  ]);
  const postOperations=new Set([
-  'scans/run','scans/snapshot','scans/history','scans/save','scans/archive','scans/strategy-setup',
+  'scans/run','scans/snapshot','scans/history','scans/save','scans/archive','scans/strategy-setup','scans/strategy-setup/export',
   'notifications/list','notifications/mark','notifications/preferences/save','notifications/quiet-hours/save','quant-lab/preload',
   'instrument/research','research','research/read','research/save','research/compare','backtest/coverage',
   'research/shares/create','research/shares/read','research/shares/revoke',

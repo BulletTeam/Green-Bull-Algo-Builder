@@ -13,19 +13,20 @@ HTML = """
 <button id="setupScanRun" type="button" disabled>Check saved entry conditions</button>
 <button id="setupScanExport" type="button" disabled>Export setup research evidence</button>
 <button id="setupScanExcel" type="button" disabled>Export setup research Excel</button>
+<button id="setupScanPackage" type="button" disabled>Export reproducible setup inputs (bounded)</button>
 </div><p id="setupScanMappedHint" hidden>Mapped revision uses its exact retained central Dhan archive (owner only), not the index spot selector or retained context.</p><p id="setupScanStatus" role="status"></p><div id="setupScanResults"></div>
 </section>
 """
 JS = r"""
-let setupScanGeneration=0,setupScanRefreshGeneration=0,setupScanItems=[],setupScanReceipt=null,setupScanBusy=false;
+let setupScanGeneration=0,setupScanRefreshGeneration=0,setupScanItems=[],setupScanReceipt=null,setupScanBusy=false,setupScanPackageBusy=false;
 function setupScanControls(){
  const item=setupScanItems.find(i=>i.strategy_id===$('setupScanStrategy').value),mapped=item?.instrument==='MAPPED';
  $('setupScanSource').disabled=mapped;$('setupScanContextStart').disabled=mapped;$('setupScanMappedHint').hidden=!mapped;if(mapped)$('setupScanContextStart').value='';
  $('setupScanRun').disabled=setupScanBusy||!$('setupScanStrategy').value||!$('setupScanStart').value||!$('setupScanEnd').value;
- $('setupScanExport').disabled=!setupScanReceipt;$('setupScanExcel').disabled=!setupScanReceipt;
+ $('setupScanExport').disabled=!setupScanReceipt;$('setupScanExcel').disabled=!setupScanReceipt;$('setupScanPackage').disabled=!setupScanReceipt||setupScanPackageBusy;
 }
 function setupScanInvalidate(){
- setupScanGeneration++;setupScanBusy=false;setupScanReceipt=null;
+ setupScanGeneration++;setupScanBusy=false;setupScanPackageBusy=false;setupScanReceipt=null;
  $('setupScanResults').replaceChildren();$('setupScanStatus').textContent='';setupScanControls();
 }
 function resetSetupScan(){
@@ -141,6 +142,26 @@ $('setupScanRun').onclick=async()=>{
  finally{if(gen===epoch&&rev===setupScanGeneration){setupScanBusy=false;setupScanControls();}}
 };
 $('setupScanExport').onclick=()=>{if(setupScanReceipt&&!$('workspace').hidden)scanDownloadBlob('greenbull-setup-research.json',new Blob([JSON.stringify(setupScanReceipt,null,2)],{type:'application/json'}));};
+$('setupScanPackage').onclick=async()=>{
+ const r=setupScanReceipt;if(!r||setupScanPackageBusy||$('workspace').hidden)return;
+ const generation=setupScanGeneration,gen=epoch;
+ const valid=()=>generation===setupScanGeneration&&gen===epoch&&setupScanReceipt===r&&!$('workspace').hidden;
+ setupScanPackageBusy=true;setupScanControls();$('setupScanStatus').textContent='Checking exact retained inputs against the displayed evidence SHA-256…';
+ try{
+  const body={strategy_id:r.strategy_id,snapshot_hash:r.snapshot_hash,start:r.start,end:r.end,expected_evidence_sha256:r.evidence_sha256,
+   ...(r.instrument==='MAPPED'?{}:{spot_source:r.source}),...(r.context_start?{context_start:r.context_start}:{})};
+  const p=await api('/api/workspace/scans/strategy-setup/export',body);if(!valid())return;
+  if(!p||p.method!=='saved_setup_reproduction_v1'||p.evidence_sha256!==r.evidence_sha256||p.execution_eligible!==false||p.live!==false||
+     typeof p.export_json!=='string'||! /^[a-f0-9]{64}$/.test(p.file_sha256||'')||! /^[a-f0-9]{64}$/.test(p.package_sha256||''))throw Error('Invalid reproducible package.');
+  const bytes=new TextEncoder().encode(p.export_json);
+  if(bytes.length!==p.byte_count||bytes.length>4*1024*1024)throw Error('Invalid export byte count.');
+  const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))).map(v=>v.toString(16).padStart(2,'0')).join('');
+  if(!valid())return;if(hash!==p.file_sha256)throw Error('Export file checksum differs.');
+  scanDownloadBlob('greenbull-setup-reproduction.json',new Blob([p.export_json],{type:'application/json'}));
+  $('setupScanStatus').textContent='Exact reproducible input package exported. File SHA-256 '+hash;
+ }catch(e){if(valid())$('setupScanStatus').textContent=e.message.includes('setup_reproduction_size_limit')?'Input package exceeds 4 MiB. Choose a shorter historical range and run again.':e.message.includes('setup_research_evidence_changed')?'Retained evidence has changed. No old receipt was substituted; rerun setup research.':e.message;}
+ finally{if(valid()){setupScanPackageBusy=false;setupScanControls();}}
+};
 $('setupScanExcel').onclick=()=>{
  const r=setupScanReceipt;if(!r||$('workspace').hidden)return;
  const results=[['Day','Case','Entry state','Matches','Unknown bars','Full setup','Stored minutes','Observation SHA256','Contract evidence','Secondary alignment','Independent saved eligibility evidence',...(r.mapped_binding?['Mapped source candles','Mapped calendar evidence']:[])]];
