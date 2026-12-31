@@ -264,6 +264,56 @@ function retainedBacktestAnalytics(result){
  });
  return panel;
 }
+// Compare user-selected retained completed reports only. Copy primitive
+// evidence, not mutable report objects, and never calculate missing metrics.
+function retainedBacktestCompareSummary(r){
+ const uuid=v=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v);
+ const hash=v=>typeof v==='string'&&/^[0-9a-f]{64}$/.test(v)?v:null;
+ const finite=v=>typeof v==='number'&&Number.isFinite(v)?v:null;
+ const count=v=>Number.isSafeInteger(v)&&v>=0?v:null;
+ const day=v=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v+'T00:00:00Z'))&&new Date(v+'T00:00:00Z').toISOString().slice(0,10)===v;
+ const range=(a,b)=>day(a)&&day(b)&&a<=b?a+' → '+b:null;
+ if(!r||!uuid(r.run_id)||typeof r.strategy_id!=='string'||!r.strategy_id||!hash(r.snapshot_hash)||
+    typeof r.instrument!=='string'||!r.instrument||r.backtest_performed!==true||
+    r.execution_eligible!==false||r.live_orders_enabled!==false||!Array.isArray(r.result?.trades))return null;
+ const a=r.result.stats?.all,meta=r.result.meta,dataset=r.dataset,scope=dataset?.scope,receipt=r.result.report;
+ const n=count(a?.n)===r.result.trades.length?count(a.n):null;
+ const wins=count(a?.wins),losses=count(a?.losses),flat=count(a?.flat);
+ const outcomes=n!==null&&wins!==null&&losses!==null&&flat!==null&&wins+losses+flat===n?
+   String(wins)+' / '+String(losses)+' / '+String(flat):null;
+ const source=retainedBacktestSources(r);
+ return Object.freeze({
+  run:r.run_id,strategy:r.strategy_id,revision:r.snapshot_hash,instrument:r.instrument,
+  archiveSource:source.spot!=='Unavailable'&&source.options!=='Unavailable'?
+   source.spot+' · '+source.options:null,
+  archiveWindow:scope?.instrument===r.instrument?range(scope.first,scope.last):null,
+  observedWindow:range(meta?.from,meta?.to),observedSessions:count(meta?.days),
+  sourceHash:hash(dataset?.dataset_sha256),modelArchiveHash:hash(receipt?.archive?.dataset_sha256),
+  modelSettingsHash:hash(receipt?.settings_sha256),
+  trades:n,outcomes,gross:finite(a?.gross),costs:finite(a?.costs),net:finite(a?.net),
+  drawdown:finite(a?.dd),drawdownBasis:a?.drawdown_basis==='trade_list_cumulative_pnl'?'Trade-list cumulative P/L':null
+ });
+}
+function renderRetainedBacktestComparison(host,pinned,current){
+ if(!pinned||!current||pinned.run===current.run||pinned.strategy!==current.strategy||
+    pinned.revision!==current.revision||pinned.instrument!==current.instrument)return false;
+ const scopeFields=['archiveSource','archiveWindow','observedWindow','observedSessions','sourceHash','modelArchiveHash','modelSettingsHash','drawdownBasis'];
+ const different=scopeFields.some(k=>pinned[k]!==null&&current[k]!==null&&pinned[k]!==current[k]);
+ const matching=scopeFields.every(k=>pinned[k]!==null&&current[k]!==null&&pinned[k]===current[k]);
+ host.append(node('h5','Recorded completed reports comparison'),
+  node('p',different?'Recorded scope differs across the retained fields.':matching?'Recorded scope matches across the retained fields.':'Recorded scope unknown: one or more required fields were not retained.'),
+  node('p','Side-by-side retained observations for this saved revision only. No normalization, combined portfolio P/L, ranking or live recommendation.'));
+ const shown=v=>v===null?'Unavailable':String(v);
+ const fields=[['Run ID','run'],['Saved revision hash','revision'],['Instrument','instrument'],
+  ['Archive source','archiveSource'],['Archive requested window','archiveWindow'],['Modeled observation window','observedWindow'],
+  ['Observed modeled sessions','observedSessions'],['Source dataset receipt hash','sourceHash'],
+  ['Model archive hash','modelArchiveHash'],['Model settings hash','modelSettingsHash'],
+  ['Trades','trades'],['Winning / losing / flat trades','outcomes'],['Gross ₹','gross'],['Costs ₹','costs'],
+  ['Net ₹','net'],['Recorded drawdown ₹','drawdown'],['Recorded drawdown basis','drawdownBasis']];
+ savedBacktestTable(host,'Retained completed reports comparison',['Field','Pinned report','Current report'],
+  fields.map(([label,k])=>[label,shown(pinned[k]),shown(current[k])]));
+ return true;
+}
 function savedBacktestPanel(s,row){
  const panel=node('details','');panel.append(node('summary','Backtest saved revision'));
  const form=node('form',''),output=node('div','');output.setAttribute('role','status');
@@ -309,11 +359,24 @@ function savedBacktestPanel(s,row){
  // stored-report read must not replace a newer report or explicit run.
  let historySeq=0,reportSeq=0;
  const attached=()=>row.isConnected&&panel.isConnected&&row.contains(panel);
+ let pinned=null,visibleComparison=null;
+ const pinStatus=node('p','No completed report pinned for comparison.');
+ pinStatus.setAttribute('role','status');
+ const clearPin=node('button','Clear pinned Backtest report');clearPin.type='button';clearPin.disabled=true;
+ const resetPin=()=>{
+  pinned=null;pinStatus.textContent='No completed report pinned for comparison.';clearPin.disabled=true;
+  if(visibleComparison)visibleComparison.replaceChildren();
+ };
+ const checkPin=()=>{
+  if(pinned&&(pinned.epoch!==epoch||!attached()||!panel.open))resetPin();
+  return pinned;
+ };
+ clearPin.onclick=()=>{if(attached()&&panel.open)resetPin();};
  const verified=()=>availability?.state==='verified'&&(availability.archive_end??'')===cutoff.value&&availability.archive_source===archive.value;
  const usable=()=>verified()&&days.validity.valid&&Number.isInteger(Number(days.value))
     &&Number(days.value)>=1&&Number(days.value)<=availability.max_days;
  const clearResult=()=>{
-  reportSeq++;output.replaceChildren();
+  checkPin();reportSeq++;visibleComparison=null;output.replaceChildren();
   if(typeof gbForgetVisibleBacktest==='function')gbForgetVisibleBacktest(panel);
  };
  days.oninput=()=>{
@@ -337,6 +400,28 @@ function savedBacktestPanel(s,row){
     node('p','Observed sessions '+shown(meta.days)+' · Coverage not certified · No real orders authorized.'));
    if(meta.skipped&&Object.keys(meta.skipped).length)output.append(node('p','Skipped observations: '+JSON.stringify(meta.skipped)));
    output.append(retainedBacktestAnalytics(r.result));
+   const compare=retainedBacktestCompareSummary(r),compareHost=node('div','');
+   const selectionEpoch=epoch,selectionSerial=reportSeq;
+   visibleComparison=compareHost;
+   const selectedNow=()=>selectionEpoch===epoch&&selectionSerial===reportSeq&&attached()&&panel.open&&output.contains(compareHost);
+   const refreshComparison=()=>{
+    compareHost.replaceChildren();
+    const prior=checkPin();
+    if(!prior||!compare)return;
+    if(prior.summary.run===compare.run){compareHost.append(node('p','Pinned current completed report. Open another saved report for comparison.'));return;}
+    if(!renderRetainedBacktestComparison(compareHost,prior.summary,compare))compareHost.append(node('p','Pinned comparison is unavailable for this exact saved revision.'));
+   };
+   if(compare){
+    const pinButton=node('button','Pin this completed report for comparison');pinButton.type='button';
+    pinButton.onclick=()=>{
+     checkPin();if(!selectedNow()||!output.contains(pinButton))return;
+     pinned={epoch:selectionEpoch,summary:compare};
+     pinStatus.textContent='Pinned completed run '+compare.run+' · this saved revision only.';clearPin.disabled=false;
+     refreshComparison();
+    };
+    output.append(pinButton);
+   }else output.append(node('p','Completed report identity unavailable for comparison.'));
+   output.append(compareHost);refreshComparison();
    if(r.run_id){
     output.append(node('p','Automatically saved run '+r.run_id+' · Reopen from Strategy Library without rerunning.'));
     const download=node('button','Download full saved report JSON');download.type='button';
@@ -434,9 +519,9 @@ function savedBacktestPanel(s,row){
  }
  const history=node('div',''),showHistory=node('button','Saved completed backtest reports');
  showHistory.type='button';history.append(showHistory);
- const historyList=node('div','');history.append(historyList);
+ const historyList=node('div','');history.append(historyList,pinStatus,clearPin);
  showHistory.onclick=async()=>{
-  const gen=epoch,seq=++historySeq;historyList.replaceChildren(node('p','Reading saved reports…'));
+  checkPin();const gen=epoch,seq=++historySeq;historyList.replaceChildren(node('p','Reading saved reports…'));
   try{
    const result=await api('/api/workspace/backtest/reports',identity);
    if(gen!==epoch||seq!==historySeq||!attached())return;
@@ -500,7 +585,7 @@ function savedBacktestPanel(s,row){
   else{++token;coveragePending=null;availability=null;days.disabled=true;run.disabled=true;retry.disabled=false;coverageLine.textContent='Choose a valid archive cutoff.';}
  };
  archive.onchange=cutoff.onchange;
- panel.ontoggle=()=>{if(panel.open){if(!busy)check();}else if(typeof gbForgetVisibleBacktest==='function')gbForgetVisibleBacktest(panel);};
+ panel.ontoggle=()=>{if(panel.open){checkPin();if(!busy)check();}else{resetPin();if(typeof gbForgetVisibleBacktest==='function')gbForgetVisibleBacktest(panel);}};
  form.append(archiveLabel,cutoffLabel,cutoffHint,coverageLine,label,run,retry);panel.append(form,output,history);
  form.onsubmit=async e=>{
   e.preventDefault();if(busy||!attached())return;
