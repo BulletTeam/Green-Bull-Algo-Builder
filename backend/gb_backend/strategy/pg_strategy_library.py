@@ -9,6 +9,7 @@ from desk_auth import Denied
 
 INSTRUMENTS=("N50","BN","SEN","FIN","MAPPED")
 FIELDS="strategy_id,code,name,instrument,revision_hash,is_public,visibility_revision"
+METADATA_FIELDS=FIELDS+",settings #>> '{general,secondary_index}' AS secondary_index"
 FORBIDDEN={"apikey","accesstoken","refreshtoken","authtoken","token","totp","totpsecret",
            "password","secret","clientsecret","consumerkey","mpin","credentials",
            "ownerid","accountid","dataaccountid","backupaccountid","executionaccountid","routebinding"}
@@ -17,7 +18,9 @@ def _q(c,sql,**params):
     return c.execute(text(sql),params)
 
 def _public(row):
-    return {"source_id":str(row["strategy_id"]),"strategy_id":str(row["strategy_id"]),
+    secondary=row.get("secondary_index")
+    if secondary is None and isinstance(row.get("settings"),dict):secondary=row["settings"]["general"].get("secondary_index")
+    return {**({"secondary_index":secondary,"research_only":True} if secondary is not None else {}),"source_id":str(row["strategy_id"]),"strategy_id":str(row["strategy_id"]),
             "snapshot_hash":row["revision_hash"],"name":row["name"],"instrument":row["instrument"],
             "code":row["code"],"is_public":row["is_public"],"visibility_revision":row["visibility_revision"]}
 
@@ -37,6 +40,12 @@ def _validate(name,instrument,settings):
             raise Denied("invalid_strategy") from None
     elif "mapped_series" in settings["general"]:
         raise Denied("invalid_strategy")
+    secondary=settings["general"].get("secondary_index")
+    if "secondary_index" in settings["general"]:
+        if (not isinstance(secondary,str) or secondary not in INSTRUMENTS[:-1] or
+                instrument not in INSTRUMENTS[:-1] or secondary==instrument or
+                settings["general"].get("chart","spot")!="spot"):
+            raise Denied("invalid_secondary_index")
     def walk(value,depth=0):
         if depth>24:raise Denied("invalid_strategy")
         if isinstance(value,dict):
@@ -55,13 +64,18 @@ def _validate(name,instrument,settings):
             if not isinstance(rows,list):continue
             for slot in rows:
                 if not isinstance(slot,dict):continue
+                references={slot[k] for k in ("l","r") if isinstance(slot.get(k),str)}
                 if "left_formula" in slot or "right_formula" in slot:
                     from .setup_scan import engine_module
                     try:
+                        engine=engine_module()
                         for side in ("left","right"):
-                            engine_module().condition_formula(slot,side)
+                            formula=engine.condition_formula(slot,side)
+                            if formula:references.update(engine.formula_tree(formula)[1])
                     except ValueError:
                         raise Denied("invalid_strategy_formula") from None
+                if references & {"ref_open","ref_high","ref_low","ref_close","ref_volume"} and secondary is None:
+                    raise Denied("secondary_index_binding_required")
     try:
         raw=json.dumps(settings,ensure_ascii=False,sort_keys=True,separators=(",",":"),allow_nan=False)
     except (TypeError,ValueError,RecursionError):
@@ -85,9 +99,11 @@ def verify_saved_revision(row):
 
 
 def own_items(c,owner):
-    rows=_q(c,f"""SELECT {FIELDS} FROM gb_private.strategy_library WHERE owner_id=:u AND archived_at IS NULL
+    rows=_q(c,f"""SELECT {METADATA_FIELDS}
+        FROM gb_private.strategy_library WHERE owner_id=:u AND archived_at IS NULL
         ORDER BY created_at DESC,strategy_id LIMIT 101""",u=owner).mappings().all()
-    return {"items":[_public(x) for x in rows[:100]],"truncated":len(rows)>100}
+    return {"items":[_public(x) for x in rows[:100]],
+            "truncated":len(rows)>100}
 
 def save(c,owner,name,instrument,settings,*,strategy_id=None):
     name,raw,digest=_validate(name,instrument,settings)
@@ -97,10 +113,10 @@ def save(c,owner,name,instrument,settings,*,strategy_id=None):
         row=_q(c,f"""INSERT INTO gb_private.strategy_library
           (strategy_id,owner_id,code,name,instrument,revision_hash,settings)
           VALUES(:sid,:u,:code,:name,:inst,:hash,CAST(:raw AS jsonb))
-          ON CONFLICT DO NOTHING RETURNING {FIELDS}""",sid=sid,u=owner,code=code,
+          ON CONFLICT DO NOTHING RETURNING {METADATA_FIELDS}""",sid=sid,u=owner,code=code,
           name=name,inst=instrument,hash=digest,raw=raw).mappings().first()
         if row is not None:return _public(row)
-        old=_q(c,f"""SELECT {FIELDS},archived_at FROM gb_private.strategy_library
+        old=_q(c,f"""SELECT {METADATA_FIELDS},archived_at FROM gb_private.strategy_library
             WHERE owner_id=:u AND strategy_id=:sid""",u=owner,sid=sid).mappings().first()
         if old is not None:
             if old["archived_at"] is not None:raise Denied("strategy_archived")
@@ -120,7 +136,7 @@ def visibility(c,owner,strategy_id,public,revision):
     if type(public) is not bool or type(revision) is not int or not 1<=revision<2147483647:
         raise Denied("invalid_revision")
     row=_q(c,f"""UPDATE gb_private.strategy_library SET is_public=:p,visibility_revision=visibility_revision+1
-       WHERE owner_id=:u AND strategy_id=:sid AND visibility_revision=:r AND archived_at IS NULL RETURNING {FIELDS}""",
+       WHERE owner_id=:u AND strategy_id=:sid AND visibility_revision=:r AND archived_at IS NULL RETURNING {METADATA_FIELDS}""",
        u=owner,sid=sid,p=public,r=revision).mappings().first()
     if row is None:raise Denied("not_found")
     return _public(row)
@@ -165,7 +181,7 @@ def archive(c,owner,strategy_id,revision):
     row=_q(c,f"""UPDATE gb_private.strategy_library
         SET archived_at=clock_timestamp(),is_public=false,visibility_revision=visibility_revision+1
         WHERE owner_id=:u AND strategy_id=:sid AND visibility_revision=:r AND archived_at IS NULL
-        RETURNING {FIELDS}""",u=owner,sid=sid,r=revision).mappings().first()
+        RETURNING {METADATA_FIELDS}""",u=owner,sid=sid,r=revision).mappings().first()
     if row is None:raise Denied("not_found")
     return {**_public(row),"archived":True}
 

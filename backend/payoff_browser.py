@@ -177,3 +177,7 @@ def mapped_report_browser_acceptance():
 
 
 mapped_report_browser_acceptance()
+
+
+from paired_index_browser import run as paired_index_browser_acceptance
+paired_index_browser_acceptance()

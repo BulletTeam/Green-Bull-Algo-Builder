@@ -139,7 +139,7 @@ def _json_caller(caller, system, text, key):
 
 def copilot_idea(text, key, caller=None):
     """ট্রেডিং-আইডিয়া → একক বা মাল্টি-লেগ Case। LLM শুধু কাঠামো দেয়; প্রতিটি ক্ষেত্র whitelist ও norm_settings-এ যাচাই।"""
-    src = ", ".join(sorted(SRC_IDS - {"number"}))
+    src = ", ".join(sorted(SRC_IDS - SECONDARY_SOURCE_IDS - {"number"}))
     ops = ", ".join(o[0] for o in OPS)
     system = ("তুমি Green Bull Algo Builder-এর জন্য ট্রেডিং-আইডিয়াকে সেটিংস JSON-এ রূপান্তর করো। শুধু একটি JSON অবজেক্ট ফেরত দাও, অন্য কিছু নয়।\n"
               "একক-লেগ: {\"name\":str,\"action\":\"BUY\"|\"SELL\",\"opt\":\"CE\"|\"PE\",\"strike\":{\"mode\":\"offset\",\"off\":int}, "
@@ -163,9 +163,11 @@ def copilot_idea(text, key, caller=None):
         if part in out:
             lst = []
             for x in out[part] or []:
-                if x.get("l") not in SRC_IDS or x.get("l") == "number" or x.get("op") not in {o[0] for o in OPS}:
+                if x.get("l") not in SRC_IDS-SECONDARY_SOURCE_IDS or x.get("l") == "number" or x.get("op") not in {o[0] for o in OPS}:
                     raise ValueError("LLM অবৈধ শর্ত দিয়েছে: %s" % json.dumps(x, ensure_ascii=False)[:100])
                 r = x.get("r", "number")
+                if r in SECONDARY_SOURCE_IDS:
+                    raise ValueError("Secondary-index rules require explicit historical research binding")
                 if r not in SRC_IDS:
                     r = "number"
                 lst.append(slot(x["l"], x["op"], r, float(x.get("num", 0) or 0), join=("OR" if str(x.get("join", "AND")).upper() == "OR" else "AND")))

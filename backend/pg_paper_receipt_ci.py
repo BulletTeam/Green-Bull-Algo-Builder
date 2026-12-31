@@ -1,0 +1,163 @@
+"""Disposable PostgreSQL: actual Paper engine/model fill checkpoint -> normal mobile receipt.
+
+All candles, accounts and contract metadata are synthetic. No feed, broker
+mutation, provider credentials or real orders are used.
+"""
+from copy import deepcopy
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+from types import SimpleNamespace
+from contextlib import nullcontext
+from unittest.mock import patch
+from uuid import uuid4
+from sqlalchemy import text
+
+from desk_auth import Denied
+from routing_preferences import public
+from gb_backend.strategy.pg_strategy_library import save
+from gb_backend.strategy.pg_paper_checkpoints import PgPaperCheckpoints,list_runs,read_chart
+from gb_backend.workspace.trading import TradingMixin
+from test_strategy_parity import StrategyParity,gb
+
+
+def exercise_paper_receipt(pools):
+    fixture=StrategyParity();fixture.setUp()
+    a=fixture.raw["cases"][0];a["name"]="Same";a["basket"]={}
+    a["legs"][0].update(lots=2,tg=dict(on=True,unit="pct",t1=dict(val=1,qty=50)))
+    b=deepcopy(a);b["legs"][0].update(exp="next",lots=1,tg={"on":False},action="SELL",role="main")
+    b["legs"][1]["action"]="BUY";b["time_stop"]=3
+    raw=dict(fixture.raw,ind={},cases=[a,dict(on=False),b])
+    settings=gb.norm_settings(raw)
+    engine_hash=sha256(json.dumps(settings,sort_keys=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()
+    owner,other,account,run=(uuid4() for _ in range(4))
+    w=pools["workspace"]
+    for uid,name in ((owner,"ci_paper_receipt_owner"),(other,"ci_paper_receipt_other")):
+        with pools["identity"].transaction() as c:
+            c.execute(text("""INSERT INTO gb_identity.users
+                 (uid,username,password_hash,password_salt,password_iterations,role)
+                 VALUES(:u,:n,:z,:z,600000,'trader')"""),dict(u=uid,n=name,z=bytes(32)))
+    with pools["account"].transaction() as c:
+        c.execute(text("""INSERT INTO gb_private.broker_accounts
+             (owner_id,account_id,provider,canonical_account_id,assigned_by,assigned_at)
+             VALUES(:u,:a,'groww','CIPAPERRECEIPT',:u,clock_timestamp())"""),dict(u=owner,a=account))
+    route=dict(public(dict(data_mode="own",data_account_id=account,backup_account_id=None,
+                           execution_account_id=account,revision=1)),source_role="primary",
+               scope="saved_default",providers={"data_account_id":"groww","execution_account_id":"groww"})
+    with w.workspace(owner) as c:
+        selected=save(c,owner,"Selected A","N50",raw)
+        newer=deepcopy(raw);newer["general"]["capital"]=678900
+        latest=save(c,owner,"Newer B","N50",newer)
+        assert selected["snapshot_hash"]!=latest["snapshot_hash"]
+        c.execute(text("""INSERT INTO gb_private.execution_safety(owner_id,account_id,max_quantity,max_gross)
+             VALUES(:u,:a,1000,1000000)"""),dict(u=owner,a=account))
+    # Exact selected Library hash is bound by PgPaperCheckpoints; the
+    # normalized engine digest is separately pinned in the run row.
+    auth=SimpleNamespace(paper_worker_workspace=w.workspace,workspaces=w)
+    store=PgPaperCheckpoints(auth,owner,route,saved_revision=selected["snapshot_hash"])
+    data=fixture.d;data._strict_paper=True;data._basket_catalog_strikes=data.strikes.copy()
+    sess=dict(id=str(run),name="Multicase saved A",_uid=str(owner),mode="live",execution_mode="paper",
+              execution_eligible=False,live_orders_enabled=False,status="running",now=0,
+              settings=settings,closed=[],today=[],open=None,events=[],mtm=[],inst="N50",
+              strategy_id=selected["strategy_id"],strategy_revision=engine_hash,replay_data_sha256=gb.replay_dataset_digest(data),
+              feed_binding=dict(owner=str(owner),route=route),execution_started_minute=fixture.start+1,
+              _checkpoint_store=store)
+    contracts=[]
+    for i,(expiry,opt,strike) in enumerate(data.opt):
+        contracts.append(dict(expiry=gb.day_str(expiry),option_type=opt,strike=strike,lot_size=10,
+                              tick_size="0.05",groww_symbol="NSE-PAPERRECEIPT"+str(i),exchange_token=str(i+10)))
+    store.save(sess,new=True)
+    with w.workspace(owner) as c:
+        initial=read_chart(c,owner,run)["paper_receipt"]
+        assert initial["state"]=="not_sampled" and initial["saved_strategy_revision"]==selected["snapshot_hash"]
+    both=None;mixed=None
+    with patch.object(gb,"make_feed",side_effect=AssertionError("no provider")), \
+         patch.object(gb,"tg_send",side_effect=AssertionError("no external notifications")),patch.object(gb,"send_alert",side_effect=AssertionError("no external notifications")):
+        for tick in range(fixture.start+2,fixture.start+7):
+            gb.paper_tick(sess,data,tick)
+            store.save(sess,model_contracts=contracts,exchange="NSE")
+            with w.workspace(owner) as c:
+                host=SimpleNamespace(workspace=lambda token:nullcontext((c,owner)))
+                chart=TradingMixin.bound_paper_chart(host,"fixture",{"run_id":str(run)})
+                r=chart["paper_receipt"]
+                assert r["state"]=="reconciled_model_receipt",r
+                assert r["saved_strategy_revision"]==selected["snapshot_hash"] and r["engine_settings_sha256"]==engine_hash
+                assert r["saved_strategy_revision"]!=latest["snapshot_hash"] and r["strategy_id"]==selected["strategy_id"]
+                assert r["total_pnl"]==sess["mtm"][-1][1]
+                assert chart["execution_evidence"]["synthetic_only"] and not chart["live_orders_enabled"]
+                if r["open_count"]==2 and r["total_pnl"]==20:
+                    both=chart
+                if r["open_count"]==1 and r["closed_count"]==1 and r["total_pnl"]==20:
+                    mixed=chart
+        assert both is not None and mixed is not None,(both,mixed)
+    assert [(x["case_index"],x["net"]) for x in both["paper_receipt"]["open_trades"]]==[(0,60),(2,-40)]
+    assert mixed["paper_receipt"]["closed_trade_pnl"]==-40 and mixed["paper_receipt"]["open_trade_mtm"]==60
+    w.dispose()
+    with w.workspace(owner) as c:
+        reopened=read_chart(c,owner,run)
+        assert reopened["paper_receipt"]==chart["paper_receipt"]
+        item=next(x for x in list_runs(c,owner)["items"] if x["run_id"]==str(run))
+        # Use the versions paired to each stored receipt for the reviewed UI.
+        both_item=dict(item,version=both["version"])
+        mixed_item=dict(item,version=mixed["version"])
+        assert c.execute(text("SELECT count(*) FROM gb_private.broker_run_attempts WHERE owner_id=:u AND run_id=:r"),
+                         dict(u=owner,r=run)).scalar_one()==0
+        assert c.execute(text("SELECT count(*) FROM gb_private.order_intents WHERE owner_id=:u AND strategy_run_id=:r"),
+                         dict(u=owner,r=run)).scalar_one()>0
+    with w.workspace(other) as c:
+        try:read_chart(c,other,run)
+        except Denied:pass
+        else:raise AssertionError("cross-owner Paper receipt accepted")
+    fixture.doCleanups()
+    exercise_mobile_receipt(both_item,both,mixed_item,mixed)
+    print("PG PAPER MULTICASE RECEIPT PASS: selected older immutable Library hash, exact normalized input hash, all-case persisted model P&L, RLS, simulated-only ledger and actual mobile view",flush=True)
+
+
+def exercise_mobile_receipt(item,both,mixed_item,mixed):
+    from playwright.sync_api import sync_playwright,expect
+    from gb_backend.web.desk.quant_lab_shell import PAPER_REVIEW_HTML,PAPER_REVIEW_JS
+    ui=Path(__file__).resolve().parents[1]/"builder/ui/js/00_core.js"
+    executable=os.environ.get("GB_TEST_CHROMIUM")
+    with sync_playwright() as pw:
+        browser=pw.chromium.launch(headless=True,**({"executable_path":executable} if executable else {}))
+        try:
+            ctx=browser.new_context(viewport={"width":390,"height":844},is_mobile=True,has_touch=True)
+            external=[];errors=[]
+            ctx.route("**/*",lambda route:(external.append(route.request.url),route.abort())[-1])
+            page=ctx.new_page();page.on("pageerror",lambda error:errors.append(str(error)))
+            page.set_content('<meta name="viewport" content="width=device-width,initial-scale=1">'+PAPER_REVIEW_HTML)
+            page.add_script_tag(content=ui.read_text())
+            page.evaluate("""([item,chart])=>{
+              window.fixtureItem=item;window.fixtureChart=chart;window.fixtureCalls=[];
+              window.quantSession={account:()=> 'owner',async request(path,body){
+                fixtureCalls.push(path);
+                if(path.endsWith('/runs'))return {items:[fixtureItem],live_orders_enabled:false};
+                if(path.endsWith('/templates'))return {items:[],live_orders_enabled:false,warmup_configured:false};
+                if(path.endsWith('/chart')&&body.run_id===fixtureItem.run_id)return fixtureChart;
+                throw Error('Unexpected operation '+path);
+              }};
+            }""",[item,both])
+            page.add_script_tag(content=PAPER_REVIEW_JS)
+            page.evaluate("()=>{document.getElementById('t-paper').hidden=false;quantPaper.bind('owner');quantPaper.show('paper');}")
+            button=page.get_by_role("button",name="View stored checkpoint")
+            button.click()
+            marks=page.locator("#quantRunMarks")
+            expect(marks).to_contain_text(both["paper_receipt"]["saved_strategy_revision"])
+            expect(marks).to_contain_text(both["paper_receipt"]["engine_settings_sha256"])
+            expect(marks).to_contain_text("Total model P&L ₹20.00")
+            expect(marks).to_contain_text("Case 1 · Same")
+            expect(marks).to_contain_text("Case 3 · Same")
+            expect(marks).to_contain_text("₹60.00")
+            expect(marks).to_contain_text("−₹40.00")
+            page.evaluate("([i,r])=>{fixtureItem=i;fixtureChart=r;}",[mixed_item,mixed])
+            button.click()
+            expect(marks).to_contain_text("Closed trade P&L −₹40.00 · Open trade MTM ₹60.00")
+            page.evaluate("()=>{fixtureChart=structuredClone(fixtureChart);fixtureChart.paper_receipt.total_pnl=60;}")
+            button.click()
+            expect(page.locator("#quantRunEvidenceStatus")).to_contain_text("Stored run unavailable")
+            expect(marks).not_to_contain_text("Total model P&L")
+            assert all(p.endswith(("/runs","/templates","/chart")) for p in page.evaluate("fixtureCalls"))
+            assert not errors and not external,(errors,external)
+            ctx.close()
+        finally:browser.close()

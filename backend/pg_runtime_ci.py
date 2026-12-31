@@ -1861,8 +1861,12 @@ def main():
         exercise_kotak_recovery(pools)
         from pg_multicase_observation_ci import exercise_multicase_observation
         exercise_multicase_observation(pools)
+        from pg_paper_receipt_ci import exercise_paper_receipt
+        exercise_paper_receipt(pools)
+
         from pg_multicase_coordination_review_ci import exercise_multicase_coordination_review
         exercise_multicase_coordination_review(pools)
+
         from pg_workspace_ci import exercise_workspace
         exercise_workspace(pools,directory)
         # Isolate the market suite from prior suites' deliberate login-throttling tests.
@@ -1930,6 +1934,12 @@ def main():
             c.execute(text("DELETE FROM gb_identity.attempts"))
         from pg_blind_calibration_ci import exercise_blind_calibration
         exercise_blind_calibration(pools)
+        # This fixture appends exact index minutes, so it follows the existing
+        # archive suites that assert an initially empty market/minute history.
+        with pools["identity"].transaction() as c:
+            c.execute(text("DELETE FROM gb_identity.attempts"))
+        from pg_workspace_ci import exercise_paired_workspace
+        exercise_paired_workspace(pools,directory)
         # All suites above have stopped writing. Use the same backup CLI code
         # and PostgreSQL major-version clients on the disposable cluster.
         from gb_backend.database import pg_backup
