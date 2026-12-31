@@ -81,6 +81,18 @@ gbChatPage='res';quickBacktest.onclick();assert.equal(scrolled,1);
         self.assertIn("res:['quant-builder','pre','mchart','paper','data']",doc)
         self.assertIn('quantNavigation.enable(false)',doc)
 
+    def test_advanced_chart_mounts_existing_research_without_automatic_request(self):
+        from gb_backend.web.desk_instrument_view import INSTRUMENT_HTML
+        from gb_backend.web.desk.advanced_chart_research import JS
+        doc,_=quant_lab_preview_document()
+        self.assertIn('id="quantAdvancedResearchCard"',doc)
+        self.assertIn('id="deskAdvancedResearchCard"',INSTRUMENT_HTML)
+        self.assertIn('dockEquation(panel,',JS)
+        self.assertIn('dockHistoricalResearch(panel,',JS)
+        self.assertNotIn('/api/workspace/labs/options/history/read',JS)
+        self.assertNotIn('/api/workspace/labs/equation',JS)
+        self.assertNotIn('api(',JS[JS.index('function bindAdvancedResearchCard'):JS.index('function mountAdvancedResearch')])
+
     def test_stock_universe_search_and_context_page_use_existing_scoped_routes(self):
         doc,_=quant_lab_preview_document()
         self.assertIn('aria-label="Search Stock Universe"',doc)
