@@ -160,6 +160,14 @@ def exercise_pinned_chart_range_browser(page,origin):
     assert linked.locator('.dock-linked-target-cell').get_attribute('data-linked-evidence')==mark
     expect(linked.get_by_label('Cell A1',exact=True)).to_have_value(formula)
     expect(sheet.get_by_label('Cell C1',exact=True)).to_have_value('=GB.CLOSEAT(A1,B1)')
+    from pg_workspace_browser import _open_quant_page
+    _open_quant_page(page,"Home")
+    expect(page.locator('#t-quant-labs')).to_be_hidden()
+    expect(page.locator('#dockCanvas .dock-linked-target-cell')).to_have_count(0)
+    expect(page.locator('#dockCanvas .dock-linked-source-row')).to_have_count(0)
+    _open_quant_page(page,"Labs")
+    expect(page.locator('#t-quant-labs')).to_be_visible()
+    show.click();expect(show).to_have_attribute('aria-current','true')
     linked.get_by_label('Cell A1',exact=True).fill('1')
     expect(page.locator('#dockCanvas .dock-linked-target-cell')).to_have_count(0)
     expect(scope.locator('.dock-linked-source-row')).to_have_count(0)
