@@ -1619,7 +1619,12 @@ function bounded(request,ms){
    for(const x of r.checks.slice(0,50)){
     if(typeof x.check_id!=='string'||typeof x.state!=='string')continue;
     const ms=Number.isFinite(x.evidence?.latency_ms)&&x.evidence.latency_ms>=0?' · '+x.evidence.latency_ms+' ms check latency':'';
-    checks.append(node('p',x.check_id.replaceAll('_',' ')+' · '+x.state+' · '+(x.sampled_at??'No stored sample')+ms));
+    // A historic healthy result is not current evidence when the observer
+    // marks it stale, nor when an older response omits freshness altogether.
+    const state=x.stale===true?'Stale sample · last state '+x.state:
+     x.stale===false?x.state:'Freshness unavailable · last state '+x.state;
+    const age=Number.isFinite(x.age_seconds)&&x.age_seconds>=0?' · '+x.age_seconds+'s old':'';
+    checks.append(node('p',x.check_id.replaceAll('_',' ')+' · '+state+' · '+(x.sampled_at??'No stored sample')+age+ms));
    }
    if(checks.childElementCount===1)checks.append(node('p','No observer samples recorded.'));
    incidents.append(node('h4','Recorded incidents'));
