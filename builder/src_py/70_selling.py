@@ -548,8 +548,8 @@ def day_filters(D, eligible, G, te_m):
                 skipped["IV ফিল্টার"] = skipped.get("IV ফিল্টার", 0) + 1
                 continue
         if G["gap_max"] > 0:
-            gp=observed_session_gap(D,d)
-            reason=("Exact session gap unavailable" if gp is None else "গ্যাপ ফিল্টার" if abs(gp)>G["gap_max"] else None)
+            exceeds=observed_session_gap_exceeds(D,d,G["gap_max"])
+            reason=("Exact session gap unavailable" if exceeds is None else "গ্যাপ ফিল্টার" if exceeds else None)
             if reason is not None:
                 skipped[reason]=skipped.get(reason,0)+1
                 continue
@@ -806,11 +806,11 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
             sk("IV ফিল্টার")
             continue
         if E["gap_max"] > 0:
-            gp=observed_session_gap(D,d)
-            if gp is None:
+            exceeds=observed_session_gap_exceeds(D,d,E["gap_max"])
+            if exceeds is None:
                 sk("Exact session gap unavailable")
                 continue
-            if abs(gp)>E["gap_max"]:
+            if exceeds:
                 sk("গ্যাপ ফিল্টার")
                 continue
         legs0, spot = _sell_day_setup(D, cfg, d, ex, te)
