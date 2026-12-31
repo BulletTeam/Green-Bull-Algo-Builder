@@ -16188,17 +16188,63 @@ def paper_progress_count(t):
                          if e.get("kind")=="exit" and e.get("why") in ("T1","T2"))
 
 
+def paper_basket_target_parts(t):
+    """Exact modeled target parts, ordered by completed minute and leg index.
+
+    The model retains initial leg order and appends each re-entry/roll leg.
+    The ordinal distinguishes identical contracts even in one case. Never
+    treat a retained mark/runner exit or a dynamic leg count as a target.
+    """
+    if not t or not t.get("basket"):return []
+    legs=t.get("legs")
+    if not isinstance(legs,list):return None
+    parts=[];seen=set()
+    for i,leg in enumerate(legs):
+        if not isinstance(leg,dict):return None
+        details=leg.get("exit_details",[])
+        if not isinstance(details,list):return None
+        for event in details:
+            if not isinstance(event,dict):return None
+            if event.get("why") not in ("T1","T2"):continue
+            # Old checkpoints may contain only a target label and quantity.
+            # They cannot establish exact target identity or safe dedup.
+            try:
+                if (event.get("kind")!="exit" or leg["act"] not in ("BUY","SELL")
+                        or leg["opt"] not in ("CE","PE") or type(leg["strike"]) not in (int,float)
+                        or not math.isfinite(leg["strike"]) or leg["strike"]<=0
+                        or dt.date.fromisoformat(leg["expiry"]).isoformat()!=leg["expiry"]
+                        or type(leg["entry_minute"]) is not int or type(event["minute"]) is not int
+                        or not 0<leg["entry_minute"]<=event["minute"]
+                        or type(event["quantity"]) is not int or event["quantity"]<=0
+                        or type(event["lots"]) is not int or event["lots"]<=0
+                        or type(event["price"]) not in (int,float) or not math.isfinite(event["price"])
+                        or event["price"]<=0 or event["time"]!=hm_str(event["minute"]%1440)):
+                    return None
+                identity=(i,leg["act"],leg["opt"],leg["strike"],leg["expiry"],leg["entry_minute"],
+                          event["why"],event["minute"],event["quantity"],event["price"])
+            except (KeyError,TypeError,ValueError,OverflowError):return None
+            if identity in seen:continue
+            seen.add(identity);parts.append((identity,leg,event))
+    return sorted(parts,key=lambda x:(x[0][7],x[0][0],x[0][6]))
+
+
 def paper_diff(sess, today, now):
     """আগের টিকের সাথে তুলনা করে ঘটনা-লগ (ENTRY / PARTIAL / EXIT) বানায়।"""
     prev = sess.get("_prev", {})
+    # The preceding exact receipt survives checkpoint/recovery, unlike an
+    # inferred aggregate count which cannot identify distinct target slices.
+    prior_trades={_tkey(t):t for t in sess.get("today", [])}
     cur = {}
     for t in today:
         k = _tkey(t)
         nl = paper_progress_count(t)
         cur[k] = (bool(t["open"]), nl)
         new = k not in prev
+        ci=t.get("case_index")
+        basket_label=("Case %d"%(ci+1) if type(ci) is int and ci>=0 else "Basket case") if t.get("basket") else None
         if new:
-            paper_event(sess, now, "ENTRY", "%s %s | ইন %s @ %.2f | %d লট" % (t["case"], t["side"], t["in"], t["entry"], t["lots"]))
+            label=("%s · %s"%(basket_label,t["case"])) if basket_label else t["case"]
+            paper_event(sess, now, "ENTRY", "%s %s | ইন %s @ %.2f | %d লট" % (label, t["side"], t["in"], t["entry"], t["lots"]))
         if not t.get("basket"):
             # Single-leg model receipts can contain T1/T2 in the same bar,
             # including a terminal runner exit. The last leg is the runner
@@ -16214,15 +16260,31 @@ def paper_diff(sess, today, now):
                 if not t["open"]:
                     paper_event(sess, now, "EXIT", "%s | %s @ %.2f | নেট %+.0f" % (t["side"], t["reason"], t["exit"], t["net"]))
             continue
-        if new:
+        po, _ = prev.get(k, (True, 0))
+        if po:
+            previous=prior_trades.get(k)
+            prior=paper_basket_target_parts(previous) if previous or new else None
+            current=paper_basket_target_parts(t)
+            if prior is None or current is None:
+                paper_event(sess,now,"EVIDENCE","%s | Incomplete stored target identity; no target booking inferred"%basket_label)
+                prior=[];current=[]
+            prior_parts={identity for identity,_,_ in prior}
+            # On first observation the receipt may already include both
+            # targets and terminal exit. On recovery compare exact retained
+            # target identities, not the count of newly appended legs.
+            for ident,leg,event in current:
+                if ident in prior_parts:continue
+                paper_event(sess,now,"PARTIAL","%s | %s %s %s %s | %s %d units (%d lots) @ %.2f | %s" %
+                    (basket_label,leg["act"],leg["opt"],leg["strike"],leg["expiry"],event["why"],
+                     event["quantity"],event["lots"],event["price"],event["time"]),
+                    alert_key=(sess.get("id"),k,"basket_target",ident))
             if not t["open"]:
-                paper_event(sess, now, "EXIT", "%s | %s @ %.2f | নেট %+.0f" % (t["side"], t["reason"], t["exit"], t["net"]))
-        else:
-            po, pl = prev[k]
-            if po and not t["open"]:
-                paper_event(sess, now, "EXIT", "%s | %s @ %.2f | নেট %+.0f" % (t["side"], t["reason"], t["exit"], t["net"]))
-            elif t["open"] and nl > pl:
-                paper_event(sess, now, "PARTIAL", "%s | আংশিক বুকিং (লেগ %d)" % (t["side"], nl))
+                paper_event(sess, now, "EXIT", "%s · %s | %s @ %.2f | নেট %+.0f" % (basket_label,t["side"], t["reason"], t["exit"], t["net"]))
+            elif not new and previous and len(t.get("legs") or [])>len(previous.get("legs") or []):
+                # Preserve existing event visibility for leg additions, but
+                # do not call a roll/re-entry an observed target booking.
+                paper_event(sess,now,"PARTIAL","%s · %s | Basket leg count increased (%d)" %
+                            (basket_label,t["side"],len(t.get("legs") or [])))
     sess["_prev"] = cur
 
 
@@ -17836,13 +17898,28 @@ def paper_status(session_id=None):
     with PLOCK:
         out = {k: v for k, v in sess.items() if not k.startswith("_") and k not in ("settings", "closed")}
         closed = list(sess["closed"])
-        today_closed = [t for t in sess.get("today", []) if not t["open"]]
+        today = list(sess.get("today", []))
+        today_closed = [t for t in today if not t["open"]]
+        open_trades = [t for t in today if t["open"]]
+        open_coverage = "all_today"
+        # Old exports may retain only one open summary rather than today's
+        # complete ledger. Show what was saved, never invent other positions.
+        if not today and isinstance(sess.get("open"), dict):
+            open_trades = [sess["open"]]
+            open_coverage = "legacy_single"
     allc = closed + today_closed
     cap = sess.get("capital") or (sess.get("settings") or {}).get("general", {}).get("capital", 0)
     out["stats"] = calc_stats(allc, cap)
     out["trades"] = allc
     out["equity"] = [round(x, 2) for x in np.cumsum([t["net"] for t in allc]).tolist()] if allc else []
-    out["live_pnl"] = float(sum(t["net"] for t in allc) + (out["open"]["net"] if out.get("open") else 0.0))
+    out["open_trades"] = open_trades
+    out["open_trade_coverage"] = open_coverage
+    # Compatibility only: older consumers still receive the first open row.
+    # The complete current total is always derived from all modeled trades.
+    out["open"] = open_trades[0] if open_trades else None
+    out["closed_trade_pnl"] = float(sum(t["net"] for t in allc))
+    out["open_trade_mtm"] = float(sum(t["net"] for t in open_trades))
+    out["live_pnl"] = out["closed_trade_pnl"] + out["open_trade_mtm"]
     out["running"] = bool(slot["thread"] is not None and slot["thread"].is_alive())
     return {"sess": out,"sessions":summaries}
 
@@ -24582,7 +24659,8 @@ function drawSeries(cv, ys, ts, marks, zero) {
 function drawPaperStat() {
   const root = $('#pp-stat'); if (!root) return;
   const P = PP.last;
-  const sig = JSON.stringify([P && P.status, P && P.msg, P && P.now, P && P.stats && P.stats.n, P && P.live_pnl, P && P.open && P.open.net, P && P.events && P.events.length, P && P.mtm && P.mtm.length, PP.stopping, P && P.days_done, P && P.feed_recovery]);
+  const opens = Array.isArray(P?.open_trades) ? P.open_trades : P?.open ? [P.open] : [];
+  const sig = JSON.stringify([P && P.status, P && P.msg, P && P.now, P && P.stats && P.stats.n, P && P.live_pnl, opens, P?.open_trade_coverage, P && P.events && P.events.length, P && P.mtm && P.mtm.length, PP.stopping, P && P.days_done, P && P.feed_recovery]);
   if (sig === PP.sig) return; PP.sig = sig;
   root.innerHTML = '';
   if (!P) return;
@@ -24609,6 +24687,10 @@ function drawPaperStat() {
   root.append(h('div', {class: 'kpis'},
     h('div', {class: 'kpi hero ' + (P.live_pnl >= 0 ? 'up' : 'dn')}, h('small', {}, 'মোট P&L (খোলা ট্রেড সহ)'), h('b', {class: cls(P.live_pnl)}, inr(P.live_pnl))),
     [['বন্ধ ট্রেড', st.n], ['Win%', st.win.toFixed(0) + '%'], ['PF', f2(st.pf)], ['সর্বোচ্চ DD', inr(st.dd)]].map(([k, v]) => h('div', {class: 'kpi'}, h('small', {}, k), h('b', {}, String(v))))));
+  if (typeof P.closed_trade_pnl === 'number' && typeof P.open_trade_mtm === 'number')
+    root.append(h('div', {class:'note'}, 'Closed trade P&L '+inr(P.closed_trade_pnl)+' · Open trade MTM '+inr(P.open_trade_mtm)+' (includes booked portions of open baskets)'));
+  if (P.open_trade_coverage === 'legacy_single' || (!Array.isArray(P.open_trades) && P.open))
+    root.append(h('div', {class:'note'}, 'Legacy receipt: only one saved open-trade summary; total/open coverage may be incomplete.'));
   if (P.spot && P.spot.length > 1) {
     root.append(h('h3', {}, '📈 লাইভ স্পট (আজ) ও এন্ট্রি/এক্সিট'));
     const c1 = h('canvas', {style: 'width:100%;height:170px;background:#10151d;border-radius:10px'}); root.append(c1);
@@ -24619,15 +24701,25 @@ function drawPaperStat() {
     const c2 = h('canvas', {style: 'width:100%;height:150px;background:#10151d;border-radius:10px'}); root.append(c2);
     setTimeout(() => drawSeries(c2, P.mtm.map(x => x[1]), P.mtm.map(x => x[0] % 1440), [], true), 0);
   }
-  if (P.open) {
-    const o = P.open;
-    root.append(h('h3', {}, '🟢 চলমান ট্রেড'));
-    root.append(tbl(['ট্রেড', 'ইন', 'এন্ট্রি', 'বাকি লট', 'Lots × size', 'Qty', 'Prev vol', 'OI', 'Liquidity', 'SL', 'টার্গেট', 'MTM নেট ₹'], [[o.side, o.in, o.entry, o.rem + '/' + o.lots, liqLots(o), liqNum(o.qty), liqVol(o.liquidity), liqNum(o.liquidity?.oi), liqText(o.liquidity), o.slx == null ? '–' : o.slx.toFixed(1), o.tpx == null ? '–' : o.tpx.toFixed(1), pn(o.net)]]));
+  if (opens.length) {
+    root.append(h('h3', {}, '🟢 চলমান ট্রেড ('+opens.length+')'));
+    const headings=['Case', 'ট্রেড', 'ইন', 'এন্ট্রি', 'বাকি লট', 'Lots × size', 'Qty', 'Prev vol', 'OI', 'Liquidity', 'SL', 'টার্গেট', 'MTM নেট ₹'];
+    const rows=opens.map(o=>[
+      Number.isSafeInteger(o.case_index)&&o.case_index>=0?'Case '+(o.case_index+1)+' · '+(o.case||''):(o.case||'Legacy case'),
+      o.side, o.in, o.entry, o.rem + '/' + o.lots, liqLots(o), liqNum(o.qty), liqVol(o.liquidity), liqNum(o.liquidity?.oi),
+      liqText(o.liquidity), o.slx == null ? '–' : o.slx.toFixed(1), o.tpx == null ? '–' : o.tpx.toFixed(1), inr(o.net)]);
+    // Display stored case labels as text, never executable HTML.
+    root.append(h('div',{class:'scroll'},h('table',{},h('thead',{},h('tr',{},headings.map(x=>h('th',{},x)))),
+      h('tbody',{},rows.map((row,i)=>h('tr',{'data-case-index':opens[i].case_index},row.map((cell,j)=>h('td',
+        j===row.length-1?{class:cls(opens[i].net)}:{},String(cell??'–')))))))));
     root.append(h('div', {class: 'note'}, 'MTM = এখনই বেরোলে যা হতো (খরচ সহ)। SL/টার্গেট = এই মুহূর্তের স্তর।'));
   }
   if (P.events && P.events.length) {
     root.append(h('h3', {}, 'ঘটনা-লগ'));
-    root.append(h('div', {class: 'card'}, h('div', {class: 'body'}, h('div', {class: 'scroll', style: 'flex:1 1 100%;max-height:230px', html: P.events.slice(-40).reverse().map(e => '<div style="margin:2px 0"><span style="color:var(--mut)">' + e.day.slice(5) + ' ' + e.t + '</span> <b style="color:' + ({ENTRY: '#7fe0a8', EXIT: '#ff9aa4', PARTIAL: '#f5c542'}[e.k] || '#fff') + '">' + e.k + '</b> ' + e.msg + '</div>').join('')}))));
+    const eventRows=P.events.slice(-40).reverse().map(e=>h('div',{style:'margin:2px 0'},
+      h('span',{style:'color:var(--mut)'},e.day.slice(5)+' '+e.t),' ',
+      h('b',{style:'color:'+({ENTRY:'#7fe0a8',EXIT:'#ff9aa4',PARTIAL:'#f5c542'}[e.k]||'#fff')},e.k),' ',e.msg));
+    root.append(h('div',{class:'card'},h('div',{class:'body'},h('div',{class:'scroll',style:'flex:1 1 100%;max-height:230px'},eventRows))));
   }
   if (P.trades && P.trades.length) {
     root.append(h('h3', {}, 'বন্ধ হওয়া ট্রেড (' + P.trades.length + ')'));
