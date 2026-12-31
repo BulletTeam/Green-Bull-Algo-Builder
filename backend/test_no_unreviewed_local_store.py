@@ -221,6 +221,10 @@ review("backend/test_normalize_data.py", AUDIT, "Filing-date archive fixture (PR
        ("FilingDates.test_all_statement_frequencies_from_archive", "sqlite3.connect(home / 'gb_equity.db')"))
 
 
+review("backend/pg_sheet_model_iv_ci.py", AUDIT, "Disposable PostgreSQL CI import fixtures (temporary spot and option archives only)",
+       ("seed_model_iv", "sqlite3.connect(path)", 2))
+
+
 def tracked_api(name):
     if name in ("sqlite3.connect", "sqlite3.dbapi2.connect"):
         return "sqlite3.connect"
