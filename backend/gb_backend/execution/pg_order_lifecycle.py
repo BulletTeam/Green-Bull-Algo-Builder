@@ -30,12 +30,59 @@ def _latest(c,i):
            WHERE owner_id=:u AND request_id=:r ORDER BY version DESC LIMIT 1""",
            u=i.owner,r=i.request_id).scalar()
 
+_PAPER_NOTICE_STATES={
+    "blocked":("warning","blocked by configured risk policy"),
+    "simulated_accepted":("info","accepted"),
+    "simulated_partially_filled":("info","partially filled"),
+    "simulated_filled":("info","filled"),
+    "simulated_cancelled":("info","cancelled"),
+    "simulated_rejected":("warning","rejected"),
+    "simulated_unknown":("critical","outcome unknown"),
+}
+
+def _paper_transition_notice(c,i,state):
+    """Publish only a committed, scoped synthetic ledger transition."""
+    label=state.get("state")
+    version=state.get("version")
+    if (label not in _PAPER_NOTICE_STATES or type(version) is not int or not 0<=version<=128
+            or state.get("request_id")!=str(i.request_id) or state.get("account_id")!=str(i.account)
+            or state.get("execution_mode")!="paper" or state.get("synthetic_only") is not True
+            or state.get("execution_eligible") is not False or state.get("live_orders_enabled") is not False):
+        raise ValueError("invalid Paper notice evidence")
+    binding=q(c,"""SELECT i.strategy_run_id,i.model_event,r.execution_mode
+        FROM gb_private.order_intents i LEFT JOIN gb_private.strategy_runs r
+          ON r.owner_id=i.owner_id AND r.run_id=i.strategy_run_id
+        WHERE i.owner_id=:u AND i.request_id=:r""",u=i.owner,r=i.request_id).mappings().one()
+    run=binding["strategy_run_id"]
+    if run is not None and binding["execution_mode"]!="paper":
+        raise ValueError("invalid Paper notice run")
+    phase=(binding["model_event"] or {}).get("phase")
+    kind=" "+phase if phase in ("entry","exit") else ""
+    severity,description=_PAPER_NOTICE_STATES[label]
+    message=f"Paper simulated{kind} order {description}: {i.side.upper()} {i.symbol}"
+    if label in ("simulated_partially_filled","simulated_filled"):
+        message+=f" · {state['filled_quantity']}/{i.quantity} simulated quantity"
+    event_id=f"paper-order:{i.request_id}:{version}"
+    expected=dict(category="order",severity=severity,execution_mode="paper",run_id=run,message=message)
+    q(c,"""INSERT INTO gb_private.notifications(owner_id,event_id,category,severity,execution_mode,run_id,message)
+        VALUES(:u,:e,'order',:severity,'paper',:run,:message) ON CONFLICT DO NOTHING""",
+        u=i.owner,e=event_id,severity=severity,run=run,message=message)
+    observed=q(c,"""SELECT category,severity,execution_mode,run_id,message
+        FROM gb_private.notifications WHERE owner_id=:u AND event_id=:e FOR SHARE""",
+        u=i.owner,e=event_id).mappings().first()
+    if observed is None or dict(observed)!=expected:
+        raise ValueError("Paper notice identity conflict")
+
 def _append(c,i,event_id,evidence,state):
-    q(c,"""INSERT INTO gb_private.order_execution_events
-       (owner_id,request_id,version,event_id,execution_mode,evidence,state)
-       VALUES(:u,:r,:v,:e,'paper',CAST(:p AS jsonb),CAST(:s AS jsonb))""",
-       u=i.owner,r=i.request_id,v=state["version"],e=event_id,
-       p=json.dumps(evidence,allow_nan=False,default=str),s=json.dumps(state,allow_nan=False))
+    # Ledger evidence and its verified private notice are atomic even when a
+    # caller catches a validation error within a larger simulation transaction.
+    with c.begin_nested():
+        q(c,"""INSERT INTO gb_private.order_execution_events
+           (owner_id,request_id,version,event_id,execution_mode,evidence,state)
+           VALUES(:u,:r,:v,:e,'paper',CAST(:p AS jsonb),CAST(:s AS jsonb))""",
+           u=i.owner,r=i.request_id,v=state["version"],e=event_id,
+           p=json.dumps(evidence,allow_nan=False,default=str),s=json.dumps(state,allow_nan=False))
+        _paper_transition_notice(c,i,state)
     return state
 
 def begin_paper_intent(c,owner,request_id):
