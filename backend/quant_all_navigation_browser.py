@@ -48,7 +48,12 @@ def exercise_quant_all_navigation(page, origin, open_page, prior_errors):
     buttons = page.locator("#quantNav button")
     expect(buttons).to_have_count(18)
     assert buttons.evaluate_all("(xs) => xs.map(x => x.id)") == expected_ids
-    assert buttons.evaluate_all("(xs) => xs.map(x => x.lastElementChild.textContent.trim())") == expected_labels
+    # The Alerts button has a dynamic aria-hidden unread badge, and every
+    # button has an aria-hidden icon. Neither is the navigational label.
+    actual_labels = buttons.evaluate_all("""xs => xs.map(x => [...x.children]
+      .filter(child => child.tagName === 'SPAN' && child.getAttribute('aria-hidden') !== 'true')
+      .map(child => child.textContent.trim()))""")
+    assert actual_labels == [[label] for label in expected_labels], actual_labels
 
     route_keys = [key for key, _, _ in QUANT_MENU]
     # Instrument Home is contextual, not one of the 18 menu destinations.
