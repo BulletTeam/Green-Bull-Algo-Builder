@@ -3831,6 +3831,11 @@ def exercise_browser(pools,directory,root):
             logout()
             ctx.close()
             _signed_in_strategy_builder(browser,origin)
+            # The independent completed-backtest suite creates fresh signed-in
+            # contexts for its Desk, Quant and basket scenarios. Do not charge
+            # it for prior browser assertions' successful fixture logins.
+            from pg_ci_login_fixture import reset_completed_backtest_fixture_quota
+            reset_completed_backtest_fixture_quota(pools["identity"],origin)
             from pg_completed_backtest_browser import exercise_completed_backtest_browser
             exercise_completed_backtest_browser(browser,origin)
             browser.close()
