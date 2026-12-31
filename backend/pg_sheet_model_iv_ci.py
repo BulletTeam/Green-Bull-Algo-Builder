@@ -1,5 +1,5 @@
 """Disposable central archive import → exact saved model IV → owner sheet witness."""
-import sqlite3,datetime as dt,json
+import datetime as dt,json
 from uuid import uuid4
 from starlette.testclient import TestClient
 from pg_identity import PgIdentity
@@ -8,28 +8,26 @@ from gb_backend.ai.derivative_research import _engine
 from gb_backend.ai.sheet_model_iv import IST
 from gb_backend.ai.research_evidence import canonical
 from gb_backend.database import derivative_plans as plans,derivative_store as store,pg_index_minutes as spot_store
-from store import OPT_SCHEMA
 
 DAY="2024-06-03";EXPIRY="2024-07-04";STRIKE=100;UNDERLYING="FINNIFTY"
 
 def seed_model_iv(pools,root):
-    path=root/"sheet-iv-spot-fixture.db";day=dt.date.fromisoformat(DAY);base=(day-plans.EPOCH).days*1440
-    with sqlite3.connect(path) as c:
-        c.execute("CREATE TABLE bars(instr text,t integer,o real,h real,l real,c real,v integer,PRIMARY KEY(instr,t))")
-        c.execute("INSERT INTO bars VALUES(?,?,?,?,?,?,?)",("FIN",base+556,100,100,100,100,10))
-    plan=spot_store.read_plan(path,"FIN",DAY,DAY);assert spot_store.apply_plan(pools["ingest"],plan,spot_store.report(plan)["sha256"])["state"]=="imported"
+    # Disposable synthetic fixture directly exercises the normalized PG ingest boundary.
+    # No new SQLite file or provider request; no actual source claim.
+    day=dt.date.fromisoformat(DAY);base=(day-plans.EPOCH).days*1440
+    spot_plan=dict(version=1,source=spot_store.SOURCE,instrument="FIN",first=DAY,last=DAY,
+        rows=spot_store.normalize_rows([(base+556,100,100,100,100,10)],base,base+1440))
+    assert spot_store.apply_plan(pools["ingest"],spot_plan,spot_store.report(spot_plan)["sha256"])["state"]=="imported"
     close=dt.datetime.combine(day,dt.time(9,17),IST)
     expiry=dt.datetime.combine(dt.date.fromisoformat(EXPIRY),dt.time(15,30),IST)
     years=(expiry-close).total_seconds()/(365*86400)
     premium_cents=round(float(_engine().bs_price(100,100,years,.2,"CE",r=.06))*100)
-    path=root/"sheet-iv-option-fixture.db"
-    with sqlite3.connect(path) as c:
-        for ddl in OPT_SCHEMA:c.execute(ddl)
-        c.execute("INSERT INTO contracts VALUES(?,?,?,?,?,?,?,?,?)",(1,"NSE_FO|991001|04-07-2024","FIN",EXPIRY,STRIKE,"CE",1,25,"FINNIFTY IV FIXTURE"))
-        c.executemany("INSERT INTO obars VALUES(?,?,?,?,?,?,?,?)",[(1,base+m,premium_cents,premium_cents,premium_cents,premium_cents,50,100) for m in (555,556)])
-        c.execute("INSERT INTO ostate VALUES(1,1,2,'2024-06-04T10:00:00')")
-    plan,_=plans.read_page(path,"upstox_option",DAY,DAY);assert store.apply_plan(pools["ingest"],plan,plans.report(plan)["sha256"])["state"]=="imported"
-    return plan["identity"]["series_id"]
+    identity=plans.upstox_option_identity("NSE_FO|991001|04-07-2024","FIN",EXPIRY,STRIKE,"CE",1,25,"FINNIFTY IV FIXTURE")
+    plan=dict(version=1,archive="upstox_option",identity=identity,scope=dict(first=DAY,last=DAY,after=None,source_native_key=1,limit=plans.MAX_PAGE,
+        legacy_downloader_state=dict(downloader_done=True,downloader_reported_rows=2,coverage_verified=False)),
+        observations=[plans.option_row((base+m,premium_cents,premium_cents,premium_cents,premium_cents,50,100),identity) for m in (555,556)],jobs=[])
+    assert store.apply_plan(pools["ingest"],plan,plans.verify_plan(plan)["sha256"])["state"]=="imported"
+    return identity["series_id"]
 
 def save_model_iv_source(client,series):
     endpoint="/api/workspace/labs/options/history/snapshot"
@@ -87,5 +85,5 @@ def exercise_sheet_model_iv(pools,root):
         c.post("/api/auth/logout",json={});assert c.post("/api/auth/login",json=dict(username="alice",password=pw)).is_success
         assert c.post(endpoint,json=body).status_code==404
         assert c.post(sheet,json=req).status_code==404
-    print("MODELED IV SHEET PG PASS: actual retained central source import, exact matched close, explicit assumptions and model-only 20% fixture, immutable pin/reopen/transitive lineage and foreign denial",flush=True)
+    print("MODELED IV SHEET PG PASS: synthetic normalized PostgreSQL ingest, exact matched close, explicit assumptions and model-only 20% fixture, immutable pin/reopen/transitive lineage and foreign denial",flush=True)
     return series
