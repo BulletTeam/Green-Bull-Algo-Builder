@@ -60,6 +60,33 @@ class LinkedReplayTests(TestCase):
         return reopen(json.dumps(dict(checkpoint=checkpoint,checkpoint_sha256=digest or canonical(checkpoint)[1])),
                       self.project_read,self.report_read)
 
+    def test_ui_comparison_pins_never_show_future_close(self):
+        import shutil, subprocess
+        from pathlib import Path
+        if not shutil.which("node"): self.skipTest("Node required")
+        source=(Path(__file__).parent/"gb_backend/web/desk/lab_linked_replay.py").read_text()
+        render=source[source.index("function linkedReplayRender()"):source.index("function linkedReplayStep(")]
+        r=self.prepare()
+        fixture=r"""
+const assert=require('node:assert/strict'), nodes=new Map();
+function node(){return {replaceChildren(){this.rows=[]},append(){},setAttribute(){}};}
+const $=id=>{if(!nodes.has(id))nodes.set(id,node());return nodes.get(id);};
+const labTable=(host,head,rows)=>{host.rows=rows;};
+const dockButton=()=>node();
+const linkedReplayViews=[{info:node(),content:node()},{info:node(),content:node()}];
+"""
+        check=r"""
+linkedReplayRender();
+for(const row of $('linkedReplayPins').rows){
+ assert.equal(row[1],'Later than cursor; hidden');assert.equal(row[2],'Later than cursor; hidden');
+}
+linkedReplayState.cursor=4;linkedReplayRender();
+assert.match($('linkedReplayPins').rows[1][1],/close 103/);
+"""
+        js=fixture+"let linkedReplayState="+json.dumps(dict(receipt=r,cursor=0,pins=[r['timeline'][1],r['timeline'][-1]]))+";"+render+check
+        result=subprocess.run(["node","-"],input=js,text=True,capture_output=True)
+        self.assertEqual(result.returncode,0,result.stderr)
+
     def test_staggered_date_clock_frozen_sources_and_exact_reopen(self):
         r=self.prepare()
         self.assertEqual(r["timeline"],["2025-01-01","2025-01-02","2025-01-03","2025-01-05","2025-01-08"])
@@ -233,6 +260,17 @@ def exercise_linked_browser(api,project_id,report_ids,expected):
             assert page.evaluate("linkedReplayViews[0].chart.bars.length")==expected["prefix_counts"][-1][0]
             expect(page.locator("#linkedReplayPins")).to_contain_text(expected["timeline"][1])
             expect(page.locator("#linkedReplayPins")).to_contain_text(expected["timeline"][-1])
+            # Seeking backwards must keep comparison timestamp references but
+            # not expose close values that were unavailable at this cursor.
+            page.locator("#linkedReplaySeek").evaluate("e=>{e.value=0;e.dispatchEvent(new Event('input'));}")
+            expect(page.locator("#linkedReplayDate")).to_contain_text(expected["timeline"][0])
+            pin_rows=page.locator("#linkedReplayPins tbody tr")
+            expect(pin_rows).to_have_count(2)
+            for row in pin_rows.all():
+                expect(row).to_contain_text("Later than cursor; hidden")
+                expect(row).not_to_contain_text("· close ")
+            page.locator("#linkedReplaySeek").evaluate("(e,n)=>{e.value=n;e.dispatchEvent(new Event('input'));}",len(expected["timeline"])-1)
+            expect(pin_rows.last).to_contain_text("· close ")
             # A new invalid import must clear every old panel before refusal.
             tamper=json.loads(raw);tamper["checkpoint"]["cursor_day"]=expected["timeline"][0]
             page.locator("#linkedReplayImport").set_input_files(dict(name="tamper.json",mimeType="application/json",buffer=canonical(tamper)[0].encode()))
