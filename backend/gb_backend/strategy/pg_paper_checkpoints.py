@@ -372,6 +372,46 @@ def _checkpoint_inputs(snapshot):
     return digest,data
 
 
+def _same_checkpoint_value(a,b,key):
+    """Compare exact JSON types, not Python's bool/int equality."""
+    if (key in a)!=(key in b):
+        return False
+    return key not in a or json.dumps(a[key],sort_keys=True,separators=(",",":"),allow_nan=False)==json.dumps(b[key],sort_keys=True,separators=(",",":"),allow_nan=False)
+
+
+def _validate_initial_paper_state(snapshot):
+    """A new bound Paper run has no observed model tick or ledger."""
+    if (type(snapshot.get("now")) is not int or snapshot["now"]!=0
+            or snapshot.get("closed",[])!=[] or snapshot.get("today",[])!=[]
+            or snapshot.get("open") is not None or snapshot.get("mtm",[])!=[]
+            or snapshot.get("execution_evidence") is not None
+            or snapshot.get("checkpoint_reconciliation") is not None
+            or snapshot.get("day_pnl",0)!=0 or snapshot.get("days_done",0)!=0):
+        raise ValueError("paper checkpoint uncommitted model state")
+
+
+def _validate_plain_checkpoint(old,snapshot):
+    """A no-model CAS may store diagnostics or a completed-day relocation only."""
+    if any(not _same_checkpoint_value(old,snapshot,k) for k in (
+            "now","day","day_pnl","mtm","spot","chart_bars","chart_spot","_feed_cache",
+            "execution_evidence","checkpoint_reconciliation","capital")):
+        raise ValueError("paper checkpoint uncommitted model state")
+    if all(_same_checkpoint_value(old,snapshot,k) for k in ("closed","today","open","days_done")):
+        return
+    # The bound worker's only legitimate economic-structure change outside
+    # model_orders is paper_finalize_day, after every modeled leg is closed.
+    # Preserve the exact order/content and never synthesize an exit.
+    closed,today=old.get("closed"),old.get("today")
+    days=old.get("days_done",0)
+    if (snapshot.get("status")!="done" or not isinstance(closed,list) or not isinstance(today,list)
+            or old.get("open") is not None or type(days) is not int or days<0
+            or any(not isinstance(t,dict) or t.get("open") is not False for t in today)
+            or snapshot.get("today")!=[] or snapshot.get("open") is not None
+            or type(snapshot.get("days_done")) is not int or snapshot["days_done"]!=days+1
+            or not _same_checkpoint_value({"closed":closed+today},snapshot,"closed")):
+        raise ValueError("paper checkpoint uncommitted model state")
+
+
 def _validate_checkpoint_trade_cases(snapshot):
     """Fence modeled identities before ledger mutation or checkpoint CAS."""
     from .paper_receipt import validate_trade_case_identity
@@ -482,6 +522,7 @@ class PgPaperCheckpoints:
                         raise ValueError("paper checkpoint selected strategy input mismatch")
                     raw=encode()
                     _validate_checkpoint_trade_cases(json.loads(raw))
+                    _validate_initial_paper_state(json.loads(raw))
                     slot=allocate_paper_slot(c,self.owner)
                     q(c,"""INSERT INTO gb_private.strategy_runs(owner_id,run_id,strategy_id,strategy_revision,
                         execution_mode,instrument,data_account_id,backup_account_id,execution_account_id,
@@ -507,6 +548,11 @@ class PgPaperCheckpoints:
                     if row is None or row["version"]!=self.version or row["status"]!="running":
                         raise RuntimeError("paper checkpoint conflict")
                     _validate_checkpoint_inputs(row,json.loads(raw),self.saved_revision,self.binding)
+                    if model_contracts is None:
+                        _validate_plain_checkpoint(row["snapshot"],json.loads(raw))
+                        if "_builder_entry_rules" in row["snapshot"]:
+                            snapshot["_builder_entry_rules"]=row["snapshot"]["_builder_entry_rules"]
+                            raw=encode()
                     if model_contracts is not None:
                         from gb_backend.execution.strategy_model_orders import commit_model_orders,verify_model_checkpoint
                         if row["stop_requested"]:
