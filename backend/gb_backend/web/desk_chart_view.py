@@ -85,6 +85,20 @@ function deskVolume(value){
  const s=String(value);if(!/^[0-9]{1,19}$/.test(s))return null;
  return BigInt(s).toString();
 }
+// Candle-close volume distribution, not exchange volume-at-trade-price.
+// Attribute whole reported volume to the observed candle close; retain exact
+// integer totals and never treat unreported volume as zero. Bounded by viewport.
+function deskCloseVolumeProfile(bars){
+ // Aggregation can sum up to 1001 validated 19-digit minute volumes.
+ const known=bars.filter(b=>typeof b.v==='string'&&/^[0-9]{1,23}$/.test(b.v)),missing=bars.length-known.length;
+ if(!known.length)return {bins:[],total:0n,known:0,missing};
+ const lo=Math.min(...known.map(b=>b.c)),hi=Math.max(...known.map(b=>b.c));
+ const n=lo===hi?1:Math.min(12,Math.max(1,Math.ceil(Math.sqrt(known.length)))),step=(hi-lo)/n;
+ const bins=Array.from({length:n},(_,i)=>({lo:lo+i*step,hi:i===n-1?hi:lo+(i+1)*step,volume:0n}));
+ let total=0n;
+ for(const b of known){const i=step===0?0:Math.min(n-1,Math.floor((b.c-lo)/step)),v=BigInt(b.v);bins[i].volume+=v;total+=v;}
+ return {bins,total,known:known.length,missing};
+}
 function aggregateDeskMinutes(minutes,interval){
  if(!DESK_CHART_TIMEFRAMES.includes(interval))throw Error('Unsupported chart timeframe');
  const step=interval*1000,out=[];
@@ -361,6 +375,12 @@ class DeskCandleChart {
   this.replayLabel=document.createElement('output');this.toolbar.append(this.replayLabel);
   this.expandButton=actionButton('Expand chart',()=>this.expand());
   this.screenshotButton=actionButton('Save chart PNG',()=>this.saveScreenshot());
+  this.profileEnabled=false;
+  this.profileButton=actionButton('Candle-close volume profile',()=>{this.profileEnabled=!this.profileEnabled;this.render();});
+  this.profileButton.setAttribute('aria-pressed','false');
+  this.profileStatus=document.createElement('output');this.profileStatus.className='gb-chart-volume-profile-caption';
+  this.profileStatus.setAttribute('aria-live','polite');this.toolbar.append(this.profileStatus);
+
   this.builderToggle=actionButton('Builder signals',()=>{this.layerVisibility.builder=!this.layerVisibility.builder;this.render();});
   this.fillToggle=actionButton('Fills / model markers',()=>{this.layerVisibility.fills=!this.layerVisibility.fills;this.render();});
   this.researchToggle=actionButton('GB AI research',()=>{this.researchEnabled=!this.researchEnabled;if(this.researchEnabled&&this.researchInput&&this.fullBars){
@@ -904,6 +924,12 @@ class DeskCandleChart {
    this.replayLabel.textContent=(i+1)+' / '+(max+1)+' observed timestamps';
   }
   this.screenshotButton.disabled=!this.bars.length;
+  if(this.profileButton){
+   this.profileButton.hidden=!this.stored;this.profileButton.disabled=!this.bars.length;
+   this.profileButton.setAttribute('aria-pressed',String(this.profileEnabled&&this.stored));
+   this.profileStatus.hidden=!this.profileEnabled||!this.stored;
+   if(this.profileStatus.hidden||!this.bars.length)this.profileStatus.textContent=this.profileStatus.hidden?'':'No volume observations in this window.';
+  }
  }
  requestViewRender(){
   if(this.disposed||this.viewFrame!==null)return;
@@ -1173,7 +1199,7 @@ class DeskCandleChart {
   };
   const finish=()=>{for(const [id,el] of this.nodes)if(!used.has(id)){el.remove();this.nodes.delete(id);}};
   const background=add('rect',{width:w,height:h,fill:palette.bg});
-  if(!bars.length){add('text',{x:left+8,y:40,fill:palette.text,'font-size':12},'No observations in this window');finish();return;}
+  if(!bars.length){if(this.profileStatus&&!this.profileStatus.hidden)this.profileStatus.textContent='No volume observations in this window.';add('text',{x:left+8,y:40,fill:palette.text,'font-size':12},'No observations in this window');finish();return;}
   // Include raw highs/lows in the scale regardless of style; fill/Builder/
   // AI marks and the current-price badge always refer to observed bars.
   const visual=derived?this.drawingBars().filter(b=>b.t>=start&&b.t<=end):bars;
@@ -1224,6 +1250,22 @@ class DeskCandleChart {
    const body=add('rect',{[derived?'data-heikin-ashi':'data-candle']:b.t,...(b.periodStart?{'data-period-start':b.periodStart,'data-period-end':b.periodFinish}:{}),x:xx-bw/2,y:Math.min(open,close),width:bw,height:Math.max(1,Math.abs(close-open)),fill:color},undefined,'candle-'+b.t);
    if(current)overlay={key:liveKey,wick,body,visual:points,target:prior?.key===liveKey?prior.target:points,
      revision:prior?.key===liveKey?prior.revision:this.liveMotionSource.revision,project:p=>Math.max(top,Math.min(bottom,y(p)))};
+  }
+  if(this.profileEnabled&&this.stored&&this.profileStatus){
+   const p=deskCloseVolumeProfile(bars);
+   this.profileStatus.textContent=(p.known?p.known+' of '+bars.length+' visible candles report volume · total '+p.total.toString():'Reported volume unavailable')+
+    ' · candle-close buckets, not traded-price volume'+(p.missing?' · '+p.missing+' volume missing':'');
+   if(p.total>0n){
+    const max=p.bins.reduce((m,b)=>b.volume>m?b.volume:m,0n),maxWidth=Math.max(10,Math.min(100,(right-left)*.28));
+    for(const [i,b] of p.bins.entries()){
+     if(b.volume===0n)continue;
+     const bw=maxWidth*Number(b.volume)/Number(max),yy=Math.max(top,Math.min(bottom-2,y(b.hi))),hh=Math.max(2,Math.min(bottom-yy,y(b.lo)-yy));
+     add('rect',{'data-volume-profile-bin':i,'data-reported-volume':b.volume,'data-close-low':b.lo,'data-close-high':b.hi,
+      x:right-bw,y:yy,width:bw,height:hh,fill:palette.closeLine,opacity:.38,'pointer-events':'none',
+      'aria-label':'Observed candle-close bucket '+price(b.lo)+' to '+price(b.hi)+': '+b.volume.toString()},undefined,'volume-profile-'+i);
+    }
+    label(left+3,top+10,'Close-binned volume (approx.)',palette.text);
+   }
   }
   for(const {item,lines} of priceStudies)for(const studyLine of lines)drawDeskStudyLine(add,item,studyLine,x,y,this.step,{slot,
     eventY:(bar,id)=>id.startsWith('bearish')?Math.max(top+6,y(bar.h)-14):Math.min(bottom-6,y(bar.l)+14)});
@@ -1392,7 +1434,7 @@ function renderResearchCloseChart(bars,host,cursor,timeframe='daily',onSelect=nu
 }
 """
 
-CHART_CSS = """#chartView{background:#131722;border:1px solid #343b49;border-radius:8px;color:#d1d4dc;overflow:hidden}.gb-chart-toolbar{display:flex;gap:4px;padding:6px;flex-wrap:wrap}.gb-chart-toolbar button,.gb-chart-toolbar select{background:#242936;border:1px solid #394052;color:#d1d4dc;padding:5px 12px;margin:0}.gb-chart-info{font:12px system-ui,sans-serif;min-height:30px;padding:4px 8px;overflow-wrap:anywhere}.gb-chart-plot{touch-action:none;cursor:crosshair;outline-offset:-2px}.gb-chart-plot{position:relative}.gb-chart-plot svg{display:block;position:relative}.gb-chart-gpu{position:absolute;inset:0;width:100%;height:340px;pointer-events:none}.gb-chart-gpu[hidden]{display:none}.gb-chart-toolbar input[type=range]{max-width:150px;min-width:60px}.gb-chart-toolbar output{font-size:11px;align-self:center}.gb-chart-style-caption{color:#bfd7ee;max-width:100%;overflow-wrap:anywhere}.gb-chart-toolbar select{max-width:100%;min-height:34px}.gb-chart-expanded{position:fixed!important;inset:8px!important;z-index:1000;background:#131722;overflow:auto;padding:8px;box-shadow:0 0 0 100vmax #0009}.gb-chart-expanded .gb-chart-plot{min-width:0}.gb-chart-toolbar [hidden],.gb-chart-layers [hidden]{display:none!important}.gb-chart-layers{font:12px system-ui,sans-serif;padding:4px 8px;overflow-wrap:anywhere}.gb-chart-layers summary{color:#a6d8ff;cursor:pointer}.gb-chart-plot svg:not([data-research-scope]) [data-ai-reading]{display:none}.gb-chart-layers p{margin:4px 0}.gb-chart-indicators{margin:5px 6px 0;border:1px solid #343b49;border-radius:6px;padding:6px 8px;font:12px system-ui,sans-serif;color:#d1d4dc}.gb-chart-indicators summary{cursor:pointer;color:#a6d8ff}.gb-indicator-tools{display:flex;gap:5px 8px;flex-wrap:wrap;align-items:baseline;max-width:100%;margin:4px 0}.gb-indicator-tools label{display:flex;gap:5px;align-items:center;max-width:100%;overflow-wrap:anywhere}.gb-indicator-tools input:not([type=checkbox]),.gb-indicator-tools select,.gb-indicator-tools button{flex-shrink:1;min-height:32px;max-width:100%;box-sizing:border-box;color:#d1d4dc;background:#242936;border:1px solid #394052}.gb-indicator-tools input[type=number]{width:58px}.gb-indicator-tools input[type=color]{width:42px}.gb-indicator-tools select{min-width:0}.gb-indicator-settings{min-inline-size:0;margin:7px 0;padding:5px 6px;border:1px solid #394052}.gb-indicator-trace-status{color:#bfd7ee}.gb-indicator-panes section{border-top:1px solid #394052;margin-top:3px}.gb-indicator-panes h4{font:12px system-ui,sans-serif;color:#bfd7ee;margin:5px 8px 0}.gb-indicator-panes svg{display:block}"""
+CHART_CSS = """#chartView{background:#131722;border:1px solid #343b49;border-radius:8px;color:#d1d4dc;overflow:hidden}.gb-chart-toolbar{display:flex;gap:4px;padding:6px;flex-wrap:wrap}.gb-chart-toolbar button,.gb-chart-toolbar select{background:#242936;border:1px solid #394052;color:#d1d4dc;padding:5px 12px;margin:0}.gb-chart-info{font:12px system-ui,sans-serif;min-height:30px;padding:4px 8px;overflow-wrap:anywhere}.gb-chart-plot{touch-action:none;cursor:crosshair;outline-offset:-2px}.gb-chart-plot{position:relative}.gb-chart-plot svg{display:block;position:relative}.gb-chart-gpu{position:absolute;inset:0;width:100%;height:340px;pointer-events:none}.gb-chart-gpu[hidden]{display:none}.gb-chart-toolbar input[type=range]{max-width:150px;min-width:60px}.gb-chart-toolbar output{font-size:11px;align-self:center}.gb-chart-style-caption,.gb-chart-volume-profile-caption{color:#bfd7ee;max-width:100%;overflow-wrap:anywhere}.gb-chart-toolbar select{max-width:100%;min-height:34px}.gb-chart-expanded{position:fixed!important;inset:8px!important;z-index:1000;background:#131722;overflow:auto;padding:8px;box-shadow:0 0 0 100vmax #0009}.gb-chart-expanded .gb-chart-plot{min-width:0}.gb-chart-toolbar [hidden],.gb-chart-layers [hidden]{display:none!important}.gb-chart-layers{font:12px system-ui,sans-serif;padding:4px 8px;overflow-wrap:anywhere}.gb-chart-layers summary{color:#a6d8ff;cursor:pointer}.gb-chart-plot svg:not([data-research-scope]) [data-ai-reading]{display:none}.gb-chart-layers p{margin:4px 0}.gb-chart-indicators{margin:5px 6px 0;border:1px solid #343b49;border-radius:6px;padding:6px 8px;font:12px system-ui,sans-serif;color:#d1d4dc}.gb-chart-indicators summary{cursor:pointer;color:#a6d8ff}.gb-indicator-tools{display:flex;gap:5px 8px;flex-wrap:wrap;align-items:baseline;max-width:100%;margin:4px 0}.gb-indicator-tools label{display:flex;gap:5px;align-items:center;max-width:100%;overflow-wrap:anywhere}.gb-indicator-tools input:not([type=checkbox]),.gb-indicator-tools select,.gb-indicator-tools button{flex-shrink:1;min-height:32px;max-width:100%;box-sizing:border-box;color:#d1d4dc;background:#242936;border:1px solid #394052}.gb-indicator-tools input[type=number]{width:58px}.gb-indicator-tools input[type=color]{width:42px}.gb-indicator-tools select{min-width:0}.gb-indicator-settings{min-inline-size:0;margin:7px 0;padding:5px 6px;border:1px solid #394052}.gb-indicator-trace-status{color:#bfd7ee}.gb-indicator-panes section{border-top:1px solid #394052;margin-top:3px}.gb-indicator-panes h4{font:12px system-ui,sans-serif;color:#bfd7ee;margin:5px 8px 0}.gb-indicator-panes svg{display:block}"""
 
 CHART_CSS += r"""
 :root[data-quant-chart-theme=light] :is(#chartView,.gb-chart-expanded,.gb-chart-plot,.gb-chart-toolbar,.gb-chart-info,.gb-chart-layers,.gb-chart-indicators,.gb-indicator-panes){
@@ -1401,7 +1443,7 @@ CHART_CSS += r"""
 :root[data-quant-chart-theme=light] :is(.gb-chart-toolbar,.gb-indicator-tools) :is(button,select,input:not([type=checkbox])){
  color:#334155;background:#fff;border-color:#94a3b8
 }
-:root[data-quant-chart-theme=light] :is(.gb-chart-style-caption,.gb-chart-layers summary,.gb-chart-indicators summary,.gb-indicator-trace-status,.gb-indicator-panes h4){
+:root[data-quant-chart-theme=light] :is(.gb-chart-style-caption,.gb-chart-volume-profile-caption,.gb-chart-layers summary,.gb-chart-indicators summary,.gb-indicator-trace-status,.gb-indicator-panes h4){
  color:#0756a6
 }
 :root[data-quant-chart-theme=light] :is(.gb-indicator-panes section,.gb-indicator-settings){border-color:#94a3b8}

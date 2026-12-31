@@ -1026,6 +1026,30 @@ def exercise_candle_geometry(browser):
           return {observedFrames:sorted.length,firstDurationMs:duration,rapidDurationMs:burst,
                    currentGeometryCpuMsP95:sorted[Math.ceil(sorted.length*.95)-1]};
         }""")
+        page.evaluate(r"""()=>{
+          const host=document.querySelector('#geometry'),t=Date.UTC(2026,11,1,3,45);
+          window.volumeProfileChart=new DeskCandleChart(host,{displayStyles:true});
+          volumeProfileChart.updateStoredMinutes({exchange:'INDEX',symbol:'fixture',source:'local_fixture',
+            timeframe:'intraday',live:false,execution_eligible:false,chart_minutes:[
+              {start_ms:t,open:10,high:12,low:9,close:11,volume:'9007199254740993'},
+              {start_ms:t+60000,open:11,high:13,low:8,close:10,volume:'200'},
+              {start_ms:t+120000,open:11,high:13,low:8,close:12,volume:null}]});
+        }""")
+        profile=page.get_by_role("button",name="Candle-close volume profile")
+        profile.click()
+        bins=page.locator("[data-volume-profile-bin]")
+        expect(bins).to_have_count(2)
+        assert sum(int(v) for v in bins.evaluate_all("els=>els.map(e=>e.dataset.reportedVolume)"))==9007199254741193
+        expect(page.get_by_text("2 of 3 visible candles report volume",exact=False)).to_be_visible()
+        expect(page.get_by_text("not traded-price volume",exact=False)).to_be_visible()
+        page.get_by_role("button",name="Replay stored history").click()
+        expect(page.get_by_text("1 of 1 visible candles report volume",exact=False)).to_be_visible()
+        expect(bins).to_have_count(1)
+        assert bins.first.get_attribute("data-reported-volume")=="9007199254740993"
+        profile.click()
+        expect(bins).to_have_count(0)
+        page.evaluate("()=>{volumeProfileChart.dispose();delete window.volumeProfileChart;}")
+        print("CHART VOLUME PROFILE PASS: exact visible reported totals, missing marker, replay prefix, user toggle on 390px browser")
         page.emulate_media(reduced_motion="reduce")
         gpu_active=page.evaluate(r"""()=>{
           const host=document.querySelector('#geometry'),chart=new DeskCandleChart(host),t=Date.UTC(2026,11,1,3,45);
