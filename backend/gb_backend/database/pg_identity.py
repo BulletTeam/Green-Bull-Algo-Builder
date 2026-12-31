@@ -187,7 +187,8 @@ class PgIdentity(WorkspaceMixin,MarketMixin,AttachmentMixin):
                     for k,v in row.items()}
         checks=[_guardian_sample(r,serialize) for r in health]
         from gb_backend.ai.prepared_math import PUBLIC_MATH
-        return dict(prepared_math=PUBLIC_MATH.stats(),checks=checks,incidents=[dict(_guardian_evidence_row(r,serialize),root_cause="unverified",diagnostic_scope="recorded_probe_symptom") for r in incidents],pending_delivery=pending,
+        from gb_backend.reliability.domain_health import collect_desk_domain_health
+        return dict(domain_workers=collect_desk_domain_health(self),prepared_math=PUBLIC_MATH.stats(),checks=checks,incidents=[dict(_guardian_evidence_row(r,serialize),root_cause="unverified",diagnostic_scope="recorded_probe_symptom") for r in incidents],pending_delivery=pending,
                     heartbeat=heartbeat,resource_samples=[_guardian_evidence_row(r,serialize) for r in samples],daily_reports=[_guardian_evidence_row(r,serialize,report=True) for r in reports],
                     supervisor_state="not_observed" if not checks else "stale" if any(r["stale"] for r in checks) else "observed",
                     playbooks=[dict(serialize(r),runtime={"restart_worker":"guardian_watchdog",

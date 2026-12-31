@@ -1262,7 +1262,7 @@ $('intentRefresh').onclick=intentJournal;
 let guardianRev=0,guardianTimer=null;
 function clearGuardian(){
  guardianRev++;clearTimeout(guardianTimer);guardianTimer=null;
- for(const id of ['guardianStatus','guardianChecks','guardianIncidents','guardianHistory','guardianReports','guardianPlaybooks','guardianActions'])$(id).replaceChildren();
+ for(const id of ['guardianStatus','guardianChecks','guardianDomains','guardianIncidents','guardianHistory','guardianReports','guardianPlaybooks','guardianActions'])$(id).replaceChildren();
  $('guardianRefresh').disabled=false;
 }
 function scheduleGuardian(){
@@ -1294,6 +1294,16 @@ function renderGuardianHistory(samples,reports){
  for(const r of reports){$('guardianReports').append(node('article',r.report_day+' · '+(r.evidence_state==='observed'?Object.entries(r.evidence.samples).map(([k,v])=>k+' '+v).join(' · '):'Evidence unavailable')+' · '+(r.delivered?'Delivered':'Pending delivery')));}
  if(!reports.length)$('guardianReports').append(node('p','No previous-day report recorded.'));
 }
+function renderGuardianDomains(workers){
+ const host=$('guardianDomains');host.replaceChildren();
+ const labels={reconciliation:'Reconciliation / Paper recovery loop',stored_research:'Stored-market research monitor',stress_observer:'Stress observer thread',chart_workers:'Chart worker registry',paper_warmup:'Paper warm-up configuration'};
+ const keys=['state','phase','cycle_age_seconds','last_outcome','failures','last_cycle_age_seconds','completed_sweeps','retained','deferred','checked','failed','sessions','worker_alive','connecting','receiving','stopping','stopped','inactive','revoked','unavailable'];
+ for(const [name,label] of Object.entries(labels)){
+  const snapshot=workers?.[name]||{state:'not_configured'},panel=node('article','');panel.append(node('strong',label));
+  panel.append(node('p',keys.filter(k=>snapshot[k]!==undefined&&snapshot[k]!==null).map(k=>k.replaceAll('_',' ')+': '+snapshot[k]).join(' · ')));
+  panel.append(node('p','This Desk process only; no provider, ledger, execution or 24-hour health claim.'));host.append(panel);
+ }
+}
 async function refreshGuardian(){
  if($('admin').hidden||document.hidden)return;
  const gen=epoch,rev=++guardianRev;
@@ -1303,7 +1313,7 @@ async function refreshGuardian(){
   if(gen!==epoch||rev!==guardianRev||$('admin').hidden)return;
   $('guardianStatus').textContent='Observer: '+r.supervisor_state.replaceAll('_',' ')+' · '+r.pending_delivery+' pending incident deliveries · no trade recovery authority';
   if(r.heartbeat)$('guardianStatus').textContent+=' · Local heartbeat: '+r.heartbeat.state+(r.heartbeat.age_seconds===undefined?'':' ('+r.heartbeat.age_seconds+'s old)');
-  renderGuardianHistory(r.resource_samples||[],r.daily_reports||[]);
+  renderGuardianHistory(r.resource_samples||[],r.daily_reports||[]);renderGuardianDomains(r.domain_workers);
   $('guardianChecks').replaceChildren();$('guardianIncidents').replaceChildren();
   function control(label,path,payload){
    const btn=node('button',label);btn.type='button';btn.onclick=async()=>{
@@ -1368,7 +1378,7 @@ async function refreshGuardian(){
    $('guardianIncidents').append(a);
   }
   if(!r.incidents.length)$('guardianIncidents').append(node('p','No recorded incidents.'));
- }catch(e){if(gen===epoch&&rev===guardianRev){for(const id of ['guardianChecks','guardianIncidents','guardianHistory','guardianReports','guardianPlaybooks','guardianActions'])$(id).replaceChildren();$('guardianStatus').textContent='Observation unavailable: '+e.message;}}
+ }catch(e){if(gen===epoch&&rev===guardianRev){for(const id of ['guardianChecks','guardianDomains','guardianIncidents','guardianHistory','guardianReports','guardianPlaybooks','guardianActions'])$(id).replaceChildren();$('guardianStatus').textContent='Observation unavailable: '+e.message;}}
  finally{if(gen===epoch&&rev===guardianRev){$('guardianRefresh').disabled=false;scheduleGuardian();}}
 }
 $('guardianRefresh').onclick=refreshGuardian;

@@ -221,6 +221,24 @@ def exercise_workspace(pools,directory):
         healthy={k:dict(state="healthy",evidence={"interval_seconds":30}) for k in CHECKS}
         record_cycle(pools["identity"],healthy)
         assert o.get(guardian).json()["supervisor_state"]=="observed"
+        # Existing process health hooks, fixed aggregate output only. No
+        # worker cycle or real provider reads are invoked by the owner GET.
+        from types import SimpleNamespace
+        from unittest.mock import Mock,patch
+        reconciliation=SimpleNamespace(thread=None,health=Mock(return_value=dict(state="idle",phase="paper",cycle_age_seconds=None,
+            last_outcome="idle",failures=0,raw="fixture-secret")))
+        research=SimpleNamespace(snapshot=Mock(return_value=dict(state="running",source="canonical_stored_market",live=False,execution_eligible=False,
+            last_cycle=None,completed_sweeps=1,retained=2,deferred=0,counters=dict(checked=2,failed=0),items=["fixture-secret"])))
+        with patch.object(auth,"reconciliation_monitor",reconciliation,create=True),patch.object(auth,"research_monitor",research,create=True):
+            assert a.get(guardian).status_code==403
+            reconciliation.health.assert_not_called();research.snapshot.assert_not_called()
+            health=o.get(guardian)
+            assert 'fixture-secret' not in health.text
+            domains=health.json()["domain_workers"]
+            assert domains["scope"]=="desk_process_only" and not domains["execution_eligible"]
+            assert domains["reconciliation"]["phase"]=="paper" and domains["stored_research"]["checked"]==2
+            reconciliation.health.assert_called_once_with();research.snapshot.assert_called_once_with([])
+        print("GUARDIAN DESK DOMAIN HEALTH PASS: owner scoped existing process snapshots, aggregate redaction, no execution authority",flush=True)
         warning={**healthy,"disk":dict(state="warning",evidence={"free_bytes":512000000,"interval_seconds":30})}
         record_cycle(pools["identity"],warning)
         deliver_notices(pools["identity"],pools["workspace"])
