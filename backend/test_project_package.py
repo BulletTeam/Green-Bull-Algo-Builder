@@ -148,3 +148,79 @@ class ModeledIvSelectedPackageTest(TestCase):
             modified=deepcopy(p);new_scope=deepcopy(body);panels=modified["layout"]["labs"][0]["panels"]
             mutate(panels[0],panels[2]);resign(modified,new_scope)
             with self.assertRaises(ValueError):build_package(new_scope,modified,receipts.__getitem__)
+
+
+class ExplicitNotebookCitationSummaryTest(TestCase):
+    def fixture(self):
+        from test_scan_result_snapshot import ScanResultSnapshotTests
+        from gb_backend.ai.research_artifacts import retained_scan_matches
+        p,body,source=fixture();lab=p["layout"]["labs"][0];note,sheet,hidden,_=lab["panels"]
+        instrument=str(uuid4())
+        source["report"].update(source="stored_yahoo_daily",as_of="2025-01-01",instrument=dict(id=instrument))
+        source["evidence_sha256"]=canonical(source["report"])[1]
+        snapshot=dict(kind="research_snapshot",report_id=source["report_id"],evidence_sha256=source["evidence_sha256"],created_at=source["created_at"])
+        daily=dict(snapshot,kind="research_range",first="2025-01-01",last="2025-01-01")
+        scan_fixture=ScanResultSnapshotTests();scan_fixture.setUp()
+        scan=scan_fixture.receipt([scan_fixture.ids[0],scan_fixture.ids[1]])
+        scan["created_at"]=source["created_at"]
+        match=retained_scan_matches(scan)[0]["ref"]
+        strategy=dict(kind="strategy_revision",strategy_id=str(uuid4()),snapshot_hash="a"*64)
+        note["notebook"]=dict(title="Evidence note",tags=[],hypothesis="",decision="",tasks=[],reports=[],citations=[snapshot,daily,match,strategy])
+        body["selections"]=[dict(lab_id=lab["id"],panel_id=note["id"])]
+        resign(p,body)
+        receipts={x["report_id"]:x for x in (source,scan)}
+        choices=[dict(lab_id=lab["id"],panel_id=note["id"],index=i,ref_sha256=canonical(ref)[1]) for i,ref in enumerate(note["notebook"]["citations"])]
+        return p,body,receipts,choices,instrument
+
+    def test_explicit_summary_exact_hash_and_legacy_empty_unchanged(self):
+        p,body,receipts,choices,instrument=self.fixture();load=receipts.__getitem__
+        legacy=build_package(body,p,lambda _:self.fail("default citation read"))
+        self.assertEqual(build_package(dict(body,citation_selections=[]),p,lambda _:self.fail("empty citation read")),legacy)
+        self.assertNotIn("citation_selections",legacy[0]);self.assertNotIn("citation_summaries",legacy[0]["artifacts"][0])
+        selected=[choices[1],choices[2]]
+        result,raw,digest=build_package(dict(body,citation_selections=selected),p,load)
+        self.assertEqual(result["citation_selections"],selected);self.assertEqual(result["source_reports"],[])
+        self.assertEqual(result["artifacts"][0]["report_ids"],[])
+        self.assertNotIn("citations",result["artifacts"][0]["notebook"])
+        summaries=result["artifacts"][0]["citation_summaries"]
+        self.assertEqual([x["index"] for x in summaries],[1,2])
+        for chosen,summary in zip(selected,summaries):
+            self.assertEqual(summary["ref_sha256"],chosen["ref_sha256"])
+            self.assertEqual(summary["projection_sha256"],canonical(summary["summary"])[1])
+            for k in ("report_id","instrument_id","bars","row","conditions","close","volume"):
+                self.assertNotIn(k,summary["summary"])
+        self.assertEqual(summaries[0]["summary"]["first_observed_day"],"2025-01-01")
+        self.assertEqual(summaries[1]["summary"]["state"],"match")
+        ref=p["layout"]["labs"][0]["panels"][0]["notebook"]["citations"][2]
+        self.assertEqual(summaries[1]["summary"]["scan_row_sha256"],ref["row_sha256"])
+        for private in [*receipts,instrument,ref["instrument_id"]]:
+            self.assertNotIn(private,raw)
+        self.assertEqual(build_package(dict(body,citation_selections=list(reversed(selected))),p,load),(result,raw,digest))
+        snap=build_package(dict(body,citation_selections=[choices[0]]),p,load)[0]
+        self.assertEqual(snap["artifacts"][0]["citation_summaries"][0]["summary"]["kind"],"research_snapshot")
+
+    def test_hidden_foreign_stale_collision_and_unsupported_denied(self):
+        p,body,receipts,choices,instrument=self.fixture();load=receipts.__getitem__
+        lab=p["layout"]["labs"][0];note,sheet,hidden,_=lab["panels"];selection=choices[0]
+        for selected in ([dict(selection,ref_sha256="0"*64)],[dict(selection,index=7)],[selection,selection],
+                         [dict(selection,index=True)],[choices[3]]):
+            with self.assertRaises(ValueError):build_package(dict(body,citation_selections=selected),p,load)
+        for selected_panel in (sheet,hidden):
+            modified=dict(body,selections=[dict(lab_id=lab["id"],panel_id=selected_panel["id"])],
+                          citation_selections=[dict(selection,panel_id=selected_panel["id"])])
+            with self.assertRaises(ValueError):build_package(modified,p,load)
+        with self.assertRaises(ValueError):build_package(dict(body,selections=[dict(lab_id=lab["id"],panel_id=sheet["id"])],citation_selections=[selection]),p,load)
+        with self.assertRaises(ValueError):build_package(dict(body,selections=[*body["selections"],dict(lab_id=lab["id"],panel_id=sheet["id"])],citation_selections=[selection]),p,load)
+        rid=note["notebook"]["citations"][0]["report_id"];source=receipts[rid]
+        for bad in (dict(source,private=False),dict(source,evidence_sha256="0"*64),dict(source,created_at="2026-02-01T00:00:00Z"),dict(source,report_id=str(uuid4()))):
+            with self.assertRaises(ValueError):build_package(dict(body,citation_selections=[selection]),p,dict(receipts,**{rid:bad}).__getitem__)
+        with self.assertRaises(KeyError):build_package(dict(body,citation_selections=[selection]),p,{}.__getitem__)
+        for private in (rid,instrument):
+            changed=deepcopy(p);scope=deepcopy(body);changed["layout"]["labs"][0]["panels"][0]["note"]="Private identity "+private
+            resign(changed,scope)
+            with self.assertRaises(ValueError):build_package(dict(scope,citation_selections=[selection]),changed,load)
+        # A re-signed row with different matched identity cannot satisfy the
+        # exact immutable citation even if the caller supplies a new digest.
+        changed=deepcopy(p);scope=deepcopy(body);ref=changed["layout"]["labs"][0]["panels"][0]["notebook"]["citations"][2]
+        ref["row_sha256"]="0"*64;resign(changed,scope)
+        with self.assertRaises(ValueError):build_package(dict(scope,citation_selections=[dict(choices[2],ref_sha256=canonical(ref)[1])]),changed,load)

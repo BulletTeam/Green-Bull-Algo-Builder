@@ -508,7 +508,8 @@ async function refreshScanLibrary(){
      });
      row.append(button);
     }
-   }else if(!canAlert)row.append(node('p','Daily match alert requires latest daily scan with 1–8 explicit symbols.'));
+   }else if(!canAlert&&item.criteria.timeframe==='weekly'&&alert)row.append(node('p','Reviewed weekly configured rule '+(alert.enabled?'enabled':'off')+' · manage in Alerts Center.'));
+   else if(!canAlert)row.append(node('p','Daily match alert requires latest daily scan with 1–8 explicit symbols. Configure verified weekly rules in Alerts Center.'));
    else row.append(node('p','Daily match alert service unavailable.'));
    row.append(scanButton('Duplicate scan',()=>{invalidateScan();scanTree=structuredClone(item.criteria.filters);setScanScope(item.criteria);$('scanName').value=duplicateScanName(item.name,r.items);setScanView(item.criteria.view);renderScanFilters();$('scanStatus').textContent='Editable duplicate; save as a new revision.';}));
    row.append(scanButton('Archive scan',async()=>{if(gen!==epoch||!confirm('Archive this scan revision?'))return;try{await api('/api/workspace/scans/archive',{scan_id:item.scan_id});if(gen===epoch){if(scanSaved===item.scan_id)invalidateScan();refreshScanLibrary();}}catch(e){if(gen===epoch)$('scanStatus').textContent=e.message;}}));host.append(row);

@@ -24,7 +24,10 @@ def create_package_project(c,name):
     saved=c.post("/api/workspace/research/save",json=dict(selection=choose,evidence_sha256=observed.json()["evidence_sha256"]));assert saved.is_success,saved.text
     pin=saved.json()
     project,lab,note,sheet,hidden,other=[str(uuid4()) for _ in range(6)]
-    panels=[dict(id=note,tool="notes",wide=False,note="PKG visible chosen note"),
+    report=observed.json()
+    snapshot=dict(kind="research_snapshot",report_id=pin["report_id"],evidence_sha256=pin["evidence_sha256"],created_at=pin["created_at"])
+    exact_range=dict(snapshot,kind="research_range",first=report["bars"][0]["day"],last=report["bars"][-1]["day"])
+    panels=[dict(id=note,tool="notes",wide=False,note="PKG visible chosen note",notebook=dict(title="PKG visible chosen note",tags=[],hypothesis="",decision="",tasks=[],reports=[],citations=[snapshot,exact_range])),
             dict(id=sheet,tool="sheet",wide=False,note="",sheet_name="PKG chosen sheet",cells={"A1":"15"},sheet_pins=[pin["report_id"]]),
             dict(id=hidden,tool="notes",wide=False,note="PKG hidden sentinel",collapsed=True),
             dict(id=other,tool="notes",wide=False,note="PKG other unselected sentinel")]
@@ -54,6 +57,53 @@ def exercise_project_package(pools):
         assert canonical(report)[1]==preview["evidence_sha256"]
         assert c.post(endpoint,json=dict(body,expected_sha256="0"*64)).status_code==400
         assert c.post(endpoint,json=dict(body,selections=[dict(lab_id=project["layout"]["active"],panel_id=hidden)])).status_code==400
+        # Separate note-only selected citation summary. Selecting the note
+        # by itself still never implicitly includes its typed private refs.
+        lab=project["layout"]["labs"][0];note,sheet,*_=lab["panels"]
+        assert "citation_summaries" not in next(a for a in report["artifacts"] if a["tool"]=="notes")
+        note_scope=dict(body,selections=[dict(lab_id=lab["id"],panel_id=note["id"])])
+        no_cite=c.post(endpoint,json=note_scope);assert no_cite.is_success,no_cite.text
+        assert c.post(endpoint,json=dict(note_scope,citation_selections=[])).json()==no_cite.json()
+        assert json.loads(no_cite.json()["canonical_json"])["source_reports"]==[]
+        ref=note["notebook"]["citations"][1]
+        selected=dict(lab_id=lab["id"],panel_id=note["id"],index=1,ref_sha256=canonical(ref)[1])
+        cite_scope=dict(note_scope,citation_selections=[selected])
+        private_source=c.post("/api/workspace/research/read",json=dict(report_id=pin["report_id"]));assert private_source.is_success
+        instrument=private_source.json()["report"]["instrument"]["id"]
+        cite_preview=c.post(endpoint,json=cite_scope);assert cite_preview.is_success,cite_preview.text
+        cite_preview=cite_preview.json();cite_raw=cite_preview["canonical_json"];cite_report=json.loads(cite_raw)
+        assert cite_preview["citation_selections"]==[selected] and cite_report["citation_selections"]==[selected]
+        assert cite_report["source_reports"]==[] and cite_report["artifacts"][0]["report_ids"]==[]
+        summary=cite_report["artifacts"][0]["citation_summaries"][0]
+        assert summary["ref_sha256"]==selected["ref_sha256"] and summary["projection_sha256"]==canonical(summary["summary"])[1]
+        assert summary["summary"]["first_observed_day"]==ref["first"] and summary["summary"]["last_observed_day"]==ref["last"]
+        assert summary["summary"]["source_evidence_sha256"]==pin["evidence_sha256"] and summary["summary"]["source_report_complete"] is False
+        assert "bars" not in summary["summary"] and "report_id" not in summary["summary"] and "instrument_id" not in summary["summary"]
+        assert pin["report_id"] not in cite_raw and instrument not in cite_raw
+        assert c.post(endpoint,json=dict(cite_scope,expected_sha256="0"*64)).status_code==400
+        assert c.post(endpoint,json=dict(cite_scope,citation_selections=[dict(selected,ref_sha256="0"*64)])).status_code==400
+        assert c.post(endpoint,json=dict(cite_scope,citation_selections=[dict(selected,index=7)])).status_code==400
+        assert c.post(endpoint,json=dict(cite_scope,citation_selections=[selected,selected])).status_code==400
+        assert c.post(endpoint,json=dict(cite_scope,selections=body["selections"])).status_code==400
+        assert c.post(endpoint,json=dict(cite_scope,selections=[dict(lab_id=lab["id"],panel_id=sheet["id"])] )).status_code==400
+        assert c.post(endpoint,json=dict(cite_scope,selections=[dict(lab_id=lab["id"],panel_id=hidden)],citation_selections=[dict(selected,panel_id=hidden)])).status_code==400
+        cite_saved=c.post(endpoint,json=dict(cite_scope,expected_sha256=cite_preview["evidence_sha256"]));assert cite_saved.is_success,cite_saved.text
+        citation_package=cite_saved.json()["saved"]["report_id"]
+        assert cite_saved.json()["canonical_json"]==cite_raw
+        cite_grant=c.post("/api/workspace/research/shares/create",json=dict(report_id=citation_package,recipient="bob"));assert cite_grant.is_success,cite_grant.text
+        cite_share=cite_grant.json()["share_id"]
+        login("alice")
+        assert c.post(endpoint,json=cite_scope).status_code==404 and c.post("/api/workspace/research/shares/read",json=dict(share_id=cite_share)).status_code==404
+        login("bob")
+        received=c.post("/api/workspace/research/shares/read",json=dict(share_id=cite_share));assert received.is_success,received.text
+        assert received.json()["report"]==cite_report and received.json()["evidence_sha256"]==cite_preview["evidence_sha256"]
+        for private in (pin["report_id"],citation_package):
+            assert c.post("/api/workspace/research/read",json=dict(report_id=private)).status_code==404
+        login("package_api")
+        assert c.post("/api/workspace/research/shares/revoke",json=dict(share_id=cite_share)).is_success
+        login("bob");assert c.post("/api/workspace/research/shares/read",json=dict(share_id=cite_share)).status_code==404
+        login("package_api")
+        print("EXPLICIT NOTEBOOK CITATION PACKAGE PG PASS: default absent, exact selected range metadata, no private IDs/rows, stale/hidden/foreign/collision denial, exact recipient read and revoke",flush=True)
         later=c.post("/api/workspace/labs/projects/save",json=dict(project,revision=1,name="New current package fixture"));assert later.is_success,later.text
         assert c.post(endpoint,json=body).json()==preview
         assert c.post(endpoint,json=dict(body,revision=2)).status_code==400

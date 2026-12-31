@@ -1,4 +1,4 @@
-"""Explicitly enabled saved-scan alerts on retained daily observations only.
+"""Explicitly enabled saved-scan alerts on retained daily and reviewed weekly observations.
 
 No provider transports, no execution authority, no client-supplied evaluator
 receipt. The bounded worker only publishes when the exact reviewed latest
@@ -32,10 +32,11 @@ def _digest(row):return canonical({"name":row["name"],"criteria":row["criteria"]
 
 def eligible(criteria):
     return (isinstance(criteria,dict) and criteria.get("as_of") is None
-            and criteria.get("timeframe","daily")=="daily"
             and isinstance(criteria.get("symbols"),list)
             and 1<=len(criteria["symbols"])<=MAX_SYMBOLS
-            and criteria.get("exchange") in ("NSE","BSE"))
+            and criteria.get("exchange") in ("NSE","BSE")
+            and (criteria.get("timeframe","daily")=="daily"
+                 or criteria.get("timeframe")=="weekly" and _explicit_condition(criteria)))
 
 def _public(r):
     return dict(scan_id=str(r["scan_id"]),digest=r["digest"],enabled=r["enabled"],
@@ -63,7 +64,7 @@ def _set_locked(c,u,ident,digest,enabled):
     s=_scope(c,u,ident)
     if s is None or s["archived_at"] is not None:raise Denied("not_found")
     if s["digest"]!=digest or _digest(s)!=digest:raise ValueError("saved scan digest mismatch")
-    if enabled and not eligible(s["criteria"]):raise ValueError("alert requires latest daily scan with 1–8 explicit symbols")
+    if enabled and not eligible(s["criteria"]):raise ValueError("alert requires latest daily scan (1–8 symbols) or reviewed weekly exact single condition")
     old=q(c,"SELECT * FROM gb_private.saved_scan_alerts WHERE owner_id=:u AND scan_id=:i",u=u,i=ident).mappings().first()
     if old is not None and old["digest"]!=digest:raise ValueError("stored alert digest mismatch")
     if enabled and (old is None or not old["enabled"]):
@@ -90,8 +91,11 @@ ALERT_OPS=("gt","gte","lt","lte","eq","cross_above","cross_below")
 
 def rule_definition(body):
     from gb_backend.ai.advanced_scan import validate,validate_universe
-    if not isinstance(body,dict) or set(body)!={"name","exchange","symbol","field","operator","threshold","params"}:
+    keys={"name","exchange","symbol","field","operator","threshold","params"}
+    if not isinstance(body,dict) or set(body) not in (keys,keys|{"timeframe"}):
         raise ValueError("invalid alert rule")
+    timeframe=body.get("timeframe","daily")
+    if timeframe not in ("daily","weekly"):raise ValueError("invalid alert timeframe")
     name=body["name"]
     if not isinstance(name,str) or not 1<=len(name.strip())<=100 or any(ord(x)<32 for x in name):
         raise ValueError("invalid alert name")
@@ -106,7 +110,7 @@ def rule_definition(body):
         left=dict(field=field,offset=0)
     filters=validate(dict(left=left,op=body["operator"],right=dict(number=body["threshold"])))
     if body["exchange"] not in ("NSE","BSE"):raise ValueError("invalid exchange")
-    return name.strip(),dict(exchange=body["exchange"],as_of=None,timeframe="daily",symbols=[symbol],filters=filters)
+    return name.strip(),dict(exchange=body["exchange"],as_of=None,timeframe=timeframe,symbols=[symbol],filters=filters)
 
 def _explicit_condition(criteria):
     """A single supported comparator; other saved-scan expressions still work."""
@@ -148,6 +152,9 @@ def _verified_receipt(receipt,row,positive=False):
             or receipt.get("execution_eligible") is not False
             or receipt.get("state") not in (("match",) if positive else ("match","no_match","unavailable"))
             or canonical({k:v for k,v in receipt.items() if k!="receipt_sha256"})[1]!=receipt.get("receipt_sha256")):
+        raise Denied("alert_receipt_integrity")
+    if (row["criteria"].get("timeframe")=="weekly" and
+            (receipt.get("timeframe")!="weekly" or receipt.get("dedup_day")!=receipt.get("week_start"))):
         raise Denied("alert_receipt_integrity")
     return receipt
 
@@ -261,17 +268,32 @@ class SavedScanAlertWorker:
         for r in rows:
             if self.stop.is_set():return
             if not eligible(r["criteria"]) or _digest(r)!=r["digest"]:continue
+            criteria=r["criteria"];weekly=criteria.get("timeframe")=="weekly"
             try:
-                calendar=latest_completed(self.auth.market_reader,r["criteria"]["exchange"],now)
-                page=self.auth._scan_page_public(r["criteria"],None) if calendar else {}
-                receipt=evaluate_page(r["criteria"],page,calendar,now)
+                if weekly:
+                    from gb_backend.ai.gb_ai_walkforward import MAX_HISTORY
+                    from .weekly_alert_evidence import weekly_receipt
+                    data=self.auth._stored_instrument_research({"symbol":criteria["symbols"][0],"exchange":criteria["exchange"]},
+                        history_limit=MAX_HISTORY,today=now.astimezone(IST).date(),include_calendar=True)
+                    receipt=weekly_receipt(criteria,data,now)
+                else:
+                    calendar=latest_completed(self.auth.market_reader,criteria["exchange"],now)
+                    page=self.auth._scan_page_public(criteria,None) if calendar else {}
+                    receipt=evaluate_page(criteria,page,calendar,now)
             except Exception:
-                receipt=dict(state="unavailable",source="stored_yahoo_daily",calendar=None,
-                    criteria_sha256=canonical(r["criteria"])[1],observed_day=None,items=[],live=False,execution_eligible=False)
+                if weekly:
+                    from .weekly_alert_evidence import unavailable
+                    receipt=unavailable(criteria,now)
+                else:
+                    receipt=dict(state="unavailable",source="stored_yahoo_daily",calendar=None,
+                        criteria_sha256=canonical(criteria)[1],observed_day=None,items=[],live=False,execution_eligible=False)
             if not self.stop.is_set():self._publish(u,r,receipt,now)
     def _publish(self,u,r,receipt,now):
         ident=r["scan_id"];digest=r["digest"]
         receipt=dict(receipt,scan_id=str(ident),scan_digest=digest,checked_at=now.isoformat())
+        if r["criteria"].get("timeframe")=="weekly":
+            # Stable week identity, not the last observed day (calendar corrections may shift it).
+            receipt["dedup_day"]=receipt["week_start"]
         receipt["receipt_sha256"]=canonical(receipt)[1]
         with self.auth.paper_worker_workspace(u) as c:
             _lock(c,u)
@@ -282,13 +304,17 @@ class SavedScanAlertWorker:
                     or current["revision"]!=r["revision"] or current["checked_at"]!=r["checked_at"]):return
             raw=json.dumps(receipt)
             if receipt["state"]=="match":
-                day=receipt["observed_day"];event="scan:"+canonical([str(ident),digest,day])[1]
+                day=receipt["observed_day"];bucket=receipt.get("dedup_day",day)
+                event="scan:"+canonical([str(ident),digest,bucket])[1]
                 count=sum(x["state"]=="match" for x in receipt["items"])
-                message="Saved daily scan "+s["name"]+": "+str(count)+" match(es) on "+day+" (stored observations only)"
+                if receipt.get("timeframe")=="weekly":
+                    message="Saved weekly scan "+s["name"]+": "+str(count)+" match(es) for week starting "+bucket+" (last reviewed session "+day+"; stored only)"
+                else:
+                    message="Saved daily scan "+s["name"]+": "+str(count)+" match(es) on "+day+" (stored observations only)"
                 q(c,"""INSERT INTO gb_private.notifications(owner_id,event_id,category,severity,execution_mode,message)
                     VALUES(:u,:e,'market','info','informational',:m) ON CONFLICT DO NOTHING""",u=u,e=event,m=message)
                 q(c,"""INSERT INTO gb_private.saved_scan_alert_receipts(owner_id,scan_id,event_id,trade_day,receipt)
-                    VALUES(:u,:i,:e,:d,CAST(:r AS jsonb)) ON CONFLICT DO NOTHING""",u=u,i=ident,e=event,d=day,r=raw)
+                    VALUES(:u,:i,:e,:d,CAST(:r AS jsonb)) ON CONFLICT DO NOTHING""",u=u,i=ident,e=event,d=bucket,r=raw)
             q(c,"""UPDATE gb_private.saved_scan_alerts SET checked_at=:n,latest=CAST(:r AS jsonb)
                 WHERE owner_id=:u AND scan_id=:i""",u=u,i=ident,n=now,r=raw)
     def _loop(self):

@@ -26,10 +26,13 @@ def inspect(report):
         return books.get(k,{}).get("data",[]) if k not in missing else []
     orders={}
     ambiguous_orders=set()
+    unknown_order_identity=False
     for r in rows("orders"):
         oid=r.get("order_id")
         if not _identity(oid) or not _identity(r.get("status")) or type(r.get("quantity")) is not int or r["quantity"]<0 or not _identity(r.get("symbol")):
             issues["invalid_order_identity"]+=1
+            if _identity(oid):ambiguous_orders.add(oid)
+            else:unknown_order_identity=True
             continue
         if oid in orders:
             ambiguous_orders.add(oid)
@@ -50,10 +53,13 @@ def inspect(report):
     seen=set()
     uncertain_orders=set(ambiguous_orders)
     uncertain_cash=False
+    unknown_trade_order=False
     for trade in trades:
         oid=trade.get("order_id")
         if not _identity(oid) or not _identity(trade.get("symbol")):
             issues["invalid_trade_identity"]+=1
+            if _identity(oid):uncertain_orders.add(oid)
+            else:unknown_trade_order=True
             uncertain_cash=True
             continue
         fill=trade.get("fill_id")
@@ -86,13 +92,21 @@ def inspect(report):
             order=orders.get(oid)
             if order is None:
                 issues["unmatched_trade_order"]+=1
+                if segment in CASH:uncertain_cash=True
             elif _trade_scope(order) and any(trade[k]!=order[k] for k in ("symbol","segment","product","side")):
                 issues["order_trade_identity_mismatch"]+=1
-                # No meaningful per-order fill total after identity diverges.
+                # Identity disagreement taints both per-order aggregation
+                # and cash scope attribution, even when quantity matches.
                 uncertain_orders.add(oid)
+                if segment in CASH or order["segment"] in CASH:uncertain_cash=True
+            if (oid in ambiguous_orders and (segment in CASH or order is None or
+                    not _identity(order.get("segment")) or order.get("segment") in CASH)
+                    or segment in CASH and unknown_order_identity):
+                uncertain_cash=True
         if segment in CASH:
             cash_totals[segment,trade["symbol"],trade["product"],trade["side"]]+=qty
     unresolved=0
+    order_totals_checked=0
     for oid,order in orders.items():
         state=order["status"].strip().lower()
         if state not in TERMINAL:unresolved+=1
@@ -103,7 +117,9 @@ def inspect(report):
             issues["order_fill_quantity_missing"]+=1
         elif not valid_filled:
             issues["order_fill_quantity_invalid"]+=1
-        if "trades" not in missing and oid not in uncertain_orders and valid_filled:
+        if ("trades" not in missing and oid not in uncertain_orders and valid_filled
+                and not unknown_trade_order and not unknown_order_identity):
+            order_totals_checked+=1
             if order_totals[oid]!=filled:issues["order_trade_quantity_difference"]+=1
     cash_checked=0
     position_keys=set()
@@ -144,6 +160,10 @@ def inspect(report):
     else:state="no_detected_difference"
     return {"state":state,"missing_reports":missing,"issue_counts":dict(sorted(issues.items())),
             "orders_checked":len(orders),"trade_rows":len(trades),"cash_positions_checked":cash_checked,
+            "order_total_comparisons":order_totals_checked,
+            "order_total_comparisons_abstained":len(orders)-order_totals_checked,
+            "cash_comparison_scope":("unavailable_missing_books" if "trades" in missing or "positions" in missing
+                else "unavailable_disputed_lineage" if uncertain_cash else "qualified_cash_day_positions_only"),
             "unresolved_orders":unresolved,"full_reconciliation":False,
             "live_orders_enabled":False,"execution_eligible":False,
             "blockers":["live_routing_disabled","account_identity_unverified","non_atomic_reports",

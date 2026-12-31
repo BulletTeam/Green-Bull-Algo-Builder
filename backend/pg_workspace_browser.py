@@ -899,7 +899,7 @@ def _quant_scanner(browser, origin, alice, bob):
         print("QUANT GLOBAL UNREAD PASS: normal header shortcut, owner-bound exact count and mark refresh; signed-out badge cleared",flush=True)
         # Explicit configure path on the real 390px Quant Alerts page.
         config=p.locator("#quantConfiguredAlerts")
-        config.get_by_text("Configure retained daily market alerts",exact=True).click()
+        config.get_by_text("Configure retained market alerts",exact=True).click()
         expect(p.locator("#quantConfiguredAlertStatus")).to_contain_text("stored alert rule(s)")
         config.locator("[name=name]").fill("Phone explicit close rule")
         config.locator("[name=symbol]").fill("FIXTUREB")
@@ -928,11 +928,35 @@ def _quant_scanner(browser, origin, alice, bob):
         assert off.value.ok and off.value.json()["enabled"] is False
         expect(item).to_contain_text("Disabled")
         _open_quant_page(p,"Settings");_open_quant_page(p,"Alerts")
-        config.get_by_text("Configure retained daily market alerts",exact=True).click();expect(item).to_contain_text("Disabled")
+        config.get_by_text("Configure retained market alerts",exact=True).click();expect(item).to_contain_text("Disabled")
         assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
         assert alice.request.post(origin+"/api/workspace/scans/archive",headers={"Origin":origin},
             data={"scan_id":created["scan_id"]}).ok
-        config.get_by_text("Configure retained daily market alerts",exact=True).click()
+        # Weekly is explicit, not a renamed daily alert.
+        config.locator("[name=name]").fill("Phone explicit weekly rule")
+        config.locator("[name=symbol]").fill("PERIODFIXTURE")
+        config.locator("[name=exchange]").select_option("BSE")
+        config.locator("[name=timeframe]").select_option("weekly")
+        config.locator("[name=threshold]").fill("100")
+        with p.expect_response(lambda r:r.url.endswith("/api/workspace/alerts/create")) as weekly:
+            config.get_by_role("button",name="Save and enable rule",exact=True).click()
+        assert weekly.value.request.post_data_json==dict(name="Phone explicit weekly rule",exchange="BSE",
+            symbol="PERIODFIXTURE",field="close",operator="gt",threshold="100",params={},timeframe="weekly")
+        assert weekly.value.ok,weekly.value.text()
+        chosen=weekly.value.json();assert chosen["criteria"]["timeframe"]=="weekly" and chosen["enabled"]
+        week_item=config.locator("article").filter(has_text="Phone explicit weekly rule")
+        expect(week_item).to_contain_text("weekly")
+        assert bob.request.post(origin+"/api/workspace/alerts/create",headers=wrong_principal,
+            data=weekly.value.request.post_data_json).status==409
+        with p.expect_response(lambda r:r.url.endswith("/api/workspace/scans/alerts/set")) as off_week:
+            week_item.get_by_role("button",name="Disable rule",exact=True).click()
+        assert off_week.value.ok and not off_week.value.json()["enabled"]
+        expect(week_item).to_contain_text("Disabled")
+        assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        assert alice.request.post(origin+"/api/workspace/scans/archive",headers={"Origin":origin},
+            data={"scan_id":chosen["scan_id"]}).ok
+        config.get_by_text("Configure retained market alerts",exact=True).click()
+        print("CONFIGURED WEEKLY ALERT MOBILE PASS: explicit weekly timeframe and symbol, owner-bound create and toggle",flush=True)
         print("CONFIGURED DAILY ALERT MOBILE PASS: create, exact private condition, toggle, reopen and foreign denial",flush=True)
         p.locator("#quantNoticePrefs summary").click()
         expect(p.locator("#quantNoticePrefStatus")).to_contain_text("Saved preferences")
@@ -2000,6 +2024,7 @@ def exercise_browser(pools,directory,root):
             # in pg_workspace_ci and test_builder_history. Never contact a broker.
             saved=page.evaluate("async()=> (await api('/api/workspace/strategies')).items.find(s=>s.name==='BROWSER STRATEGY')")
             requests_backtest=[]
+            coverage_requests=[]
             def historical_fixture(route):
                 body=route.request.post_data_json
                 requests_backtest.append(body)
@@ -2018,8 +2043,13 @@ def exercise_browser(pools,directory,root):
                 assert archive in {"existing_archive","private_upstox"}
                 identity=dict(strategy_id=saved["strategy_id"],snapshot_hash=saved["snapshot_hash"],
                               instrument="N50",archive_source=archive,execution_eligible=False,live_orders_enabled=False)
-                if archive=="private_upstox":
-                    route.fulfill(json=dict(**identity,state="unavailable",reason="history_unavailable"))
+                coverage_requests.append(archive)
+                if len(coverage_requests)==1:
+                    assert archive=="existing_archive"
+                    route.fulfill(status=429,json={"error":"rate_limited"})
+                elif archive=="private_upstox":
+                    route.fulfill(json=dict(**identity,state="unavailable",reason="no_complete_exact_option_archive_in_checked_window",
+                                            checked_first="2026-10-28",checked_last="2026-11-27"))
                 else:
                     route.fulfill(json=dict(**identity,state="verified",through_date="2026-11-27",max_days=2,
                                             spot_source="legacy_gb_spot",coverage_token="b"*64))
@@ -2028,18 +2058,29 @@ def exercise_browser(pools,directory,root):
             strategy.get_by_text("Backtest saved revision",exact=True).click()
             duration=strategy.get_by_label("Trading days",exact=True)
             submit=strategy.get_by_role("button",name="Run historical backtest")
+            retry=strategy.get_by_role("button",name="Check archive availability",exact=True)
+            expect(strategy).to_contain_text("Backtest service is busy. Retry the archive check.")
+            expect(submit).to_be_disabled()
+            expect(retry).to_be_enabled()
+            assert coverage_requests==["existing_archive"]
+            retry.click()
             expect(duration).to_have_attribute("max","2")
+            assert coverage_requests==["existing_archive","existing_archive"]
             expect(strategy).to_contain_text("Available: 2 trading days through 2026-11-27")
             expect(strategy.get_by_label("Stored spot source")).to_have_count(0)
             expect(strategy.get_by_label("First historical date")).to_have_count(0)
             archive_source=strategy.get_by_label("Backtest data source",exact=True)
             expect(archive_source).to_have_value("existing_archive")
             archive_source.select_option("private_upstox")
-            expect(strategy).to_contain_text("Available trading days: unavailable")
+            expect(strategy).to_contain_text("No complete archived contract evidence")
+            expect(strategy).to_contain_text("Checked archive window: 2026-10-28 → 2026-11-27.")
+            expect(retry).to_be_enabled()
             expect(submit).to_be_disabled()
             assert not requests_backtest
             archive_source.select_option("existing_archive")
+            expect(strategy).to_contain_text("Available: 2 trading days through 2026-11-27")
             expect(duration).to_have_attribute("max","2")
+            assert coverage_requests==["existing_archive","existing_archive","private_upstox","existing_archive"]
             duration.fill("3")
             expect(submit).to_be_disabled()
             assert not requests_backtest
@@ -2058,6 +2099,7 @@ def exercise_browser(pools,directory,root):
                 archive_source="existing_archive",days=2,coverage_token="b"*64)
             expect(strategy).to_contain_text("Legacy GB stored index")
             expect(strategy).to_contain_text("Upstox exact archived options")
+            print("SAVED BACKTEST COVERAGE RETRY MOBILE PASS: explicit busy recovery, exact unavailable reason/window, no duplicate check or run",flush=True)
             page.unroute("**/api/workspace/backtest/saved")
             page.unroute("**/api/workspace/backtest/coverage")
             strategy.get_by_role("button",name="Select for Paper / Live").click()

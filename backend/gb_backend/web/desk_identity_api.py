@@ -786,7 +786,8 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
                 return response(await run_in_threadpool(desk_ai_request,auth,token,desk_ai[path],body))
             if operational and path in post_ops:
                 method,keys=post_ops[path]
-                allowed=(set(body)==keys or (method=='save_holding' and set(body)==keys|{'id','revision'})
+                allowed=(set(body)==keys or (method=='configured_alert_create' and set(body)==keys|{'timeframe'})
+                         or (method=='save_holding' and set(body)==keys|{'id','revision'})
                          or (path==STRATEGY_SAVE and set(body)==keys|{'principal_uid'} and isinstance(body['principal_uid'],str) and len(body['principal_uid'])==36)
                          or (method=='gb_ai_command' and set(body)==keys|{'through_day'})
                          or (method=='lab_financial_history' and set(body) in (keys|{'through_day'},keys|{'include_reviewed_actions'},keys|{'through_day','include_reviewed_actions'}))
@@ -794,6 +795,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
                          or (method in ('lab_sheet','lab_sheet_snapshot','lab_sheet_xlsx_export') and set(body)==keys|{'sheet_settings'})
                          or (method=='market_inspection' and set(body)==keys|{'index_source'})
                          or (method=='workspace_chart_research' and set(body)==keys|{'studies'})
+                         or (method=='lab_project_package' and set(body)==keys|{'citation_selections'})
                          or (method=='backtest_saved_strategy' and keys<=set(body)<=keys|{'archive_end','archive_source'}|({'run_id'} if path=='/api/workspace/backtest/saved' else set())
                              and ('archive_end' not in body or isinstance(body['archive_end'],str))
                              and ('archive_source' not in body or body['archive_source'] in
