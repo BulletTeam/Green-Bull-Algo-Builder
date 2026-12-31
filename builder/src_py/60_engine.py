@@ -266,10 +266,12 @@ def model_realized_amount(value):
     """Canonical settled model P&L in exact persisted cents for sizing."""
     from decimal import Decimal,InvalidOperation
     if isinstance(value,bool):raise ValueError("Invalid realized model P&L")
+    try:amount=Decimal(str(value))
+    except (InvalidOperation,TypeError,ValueError,OverflowError):
+        raise ValueError("Invalid realized model P&L") from None
+    if not amount.is_finite():raise ValueError("Nonfinite trade P&L")
     try:
-        amount=Decimal(str(value))
-        if not amount.is_finite() or amount!=amount.quantize(Decimal(".01")):
-            raise ValueError("Invalid realized model P&L")
+        if amount!=amount.quantize(Decimal(".01")):raise ValueError("Invalid realized model P&L")
         return amount
     except (InvalidOperation,TypeError,ValueError,OverflowError):
         raise ValueError("Invalid realized model P&L") from None
