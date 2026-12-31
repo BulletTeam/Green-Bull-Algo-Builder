@@ -108,7 +108,7 @@ class RetainedIndexStress(TestCase):
         self.assertTrue(all("Upstox provider-final; alert only" in x["m"] for x in alerts))
         self.assertEqual(notices(bundle,NOW+timedelta(minutes=1)),[])
         self.assertEqual(notices(bundle,NOW+timedelta(hours=7)),[])
-        auth=SimpleNamespace(chart_sessions=SimpleNamespace(lock=RLock(),sessions={}),market_reader=object())
+        auth=SimpleNamespace(chart_sessions=SimpleNamespace(lock=RLock(),sessions={},revoked=set(),closed=False),market_reader=object())
         with patch("gb_backend.reliability.retained_index_alerts.collect_retained_index_stress",return_value=bundle) as read, \
              patch("gb_backend.reliability.retained_index_alerts.stress_clock",side_effect=[NOW,NOW+timedelta(minutes=1),NOW]):
             StressObserver(auth).cycle()
