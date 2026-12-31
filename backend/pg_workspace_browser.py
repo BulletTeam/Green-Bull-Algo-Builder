@@ -373,6 +373,36 @@ def _quant_scanner(browser, origin, alice, bob):
         assert native_chat.value.json()["execution_eligible"] is False
         expect(p.locator("#gbResult")).to_contain_text("NSE:FIXTUREB")
         expect(p.locator("#gbResult")).to_contain_text("stored_yahoo_daily")
+        expect(p.locator("#gbResearchCommands")).to_be_visible()
+        for task,route,heading,field in (
+            ("backtest","command","Fixed-rule historical replay","validation"),
+            ("walkforward","command","Chronological walk-forward","walkforward"),
+            ("levels","query","Confirmed historical swing levels","levels_analysis"),
+            ("gaps","query","Historical opening gap fills","gap_analysis"),
+        ):
+            p.locator("#gbCommand").fill(task+" NSE:FIXTUREB")
+            with p.expect_response(lambda r:r.url==origin+"/api/workspace/gb-ai/"+route) as answer:
+                p.locator("#gbSubmit").click()
+            assert answer.value.ok,answer.value.text()
+            assert answer.value.request.header_value("x-gb-principal")==alice_uid
+            assert answer.value.request.post_data_json=={"command":task+" NSE:FIXTUREB","context":None}
+            payload=answer.value.json()
+            assert payload["task"]==task and payload["live"] is False and payload["execution_eligible"] is False
+            assert field in payload and payload["instrument"]=={"exchange":"NSE","symbol":"FIXTUREB"}
+            expect(p.locator("#gbResult")).to_contain_text(heading)
+            if task in ("backtest","walkforward"):
+                expect(p.locator("#gbResult")).to_contain_text("Not the saved Builder strategy")
+                if payload[field]["status"]=="insufficient_history":
+                    expect(p.locator("#gbResult")).to_contain_text("No performance estimated")
+        assert bob.request.post(origin+"/api/workspace/gb-ai/query",headers={"X-GB-Principal":alice_uid},
+                    data={"command":"levels NSE:FIXTUREB","context":None}).status==409
+        before=len([u for u in requests if "/api/workspace/gb-ai/" in u])
+        p.locator("#gbCommand").fill("place order NSE:FIXTUREB")
+        p.locator("#gbSubmit").click()
+        expect(p.locator("#gbResult")).to_be_empty()
+        expect(p.locator("#gbPanel")).to_contain_text("No order or settings change")
+        assert len([u for u in requests if "/api/workspace/gb-ai/" in u])==before
+        print("QUANT GB AI COMMAND PARITY PASS: fixed-rule replay, walk-forward, levels, gaps from actual canonical stored evidence; unsupported order no request; foreign principal denied",flush=True)
         p.locator("#gbChatMove").press("ArrowLeft")
         assert p.locator("#gbPanel").evaluate("(d)=>d.style.left.endsWith('px')")
         p.locator("#gbClose").click()
