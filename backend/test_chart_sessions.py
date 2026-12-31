@@ -129,7 +129,8 @@ for(const bad of [
 class Engine:
     def __init__(self):self.workers={};self.stuck=False
     def start_groww(self,key,revision,instruments,factory,**kwargs):
-        assert kwargs['callback_mode'] and kwargs['attempts']==3
+        assert kwargs['callback_mode'] and kwargs['attempts'] in (1,3)
+        self.last_attempts=kwargs['attempts']
         self.workers[key]={'revision':revision,'state':'receiving','worker_alive':True};return True
     def status(self,key,revision):
         row=self.workers.get(key)
@@ -152,8 +153,69 @@ class Tests(unittest.TestCase):
         self.addCleanup(self.service.close)
     def start(self,key=None,revision=R,instrument=I):
         return self.service.start(key or self.a,revision,instrument,60,lambda _:None)
+    def test_guardian_reconnect_original_window_one_dead_failed_lease_only(self):
+        from time import monotonic
+        from unittest.mock import Mock
+        def initial(_):return None
+        deadline=monotonic()+30
+        initial.recovery_deadline=deadline
+        self.assertTrue(self.service.start(self.a,R,I,60,initial))
+        old=self.service.recovery_lease(self.a,R)
+        old_reader=self.service.stream_reader(self.a,R)
+        factory=Mock()
+        with self.assertRaisesRegex(ValueError,"chart_reconnect_unavailable"):
+            self.service.reconnect_failed(self.a,R,old,factory)
+        factory.assert_not_called()
+        self.engine.workers[self.a].update(state="failed",worker_alive=False)
+        with self.assertRaisesRegex(ValueError,"chart_reconnect_unavailable"):
+            self.service.reconnect_failed(self.a,'b'*64,old,factory)
+        def make_factory(original,remaining):
+            self.assertEqual(original,deadline)
+            self.assertTrue(5<=remaining<=30)
+            def fresh(_):return None
+            fresh.recovery_deadline=original
+            return fresh
+        result=self.service.reconnect_failed(self.a,R,old,make_factory)
+        self.assertTrue(result['started']);self.assertFalse(result['live_orders_enabled'])
+        self.assertEqual(self.engine.last_attempts,1)
+        self.assertLessEqual(result['max_session_seconds'],30)
+        self.assertIsNone(old_reader()['chart'])
+        self.assertIsNotNone(self.service.stream_reader(self.a,R)()['chart'])
+        self.engine.workers[self.a].update(state="failed",worker_alive=False)
+        with self.assertRaisesRegex(ValueError,"chart_reconnect_unavailable"):
+            self.service.recovery_lease(self.a,R)
+        with self.assertRaisesRegex(ValueError,"chart_reconnect_unavailable"):
+            self.service.reconnect_failed(self.a,R,old,factory)
+        factory.assert_not_called()
+
+    def test_guardian_reconnect_no_revoked_naturally_stopped_or_extended_lease(self):
+        from time import monotonic
+        from unittest.mock import Mock
+        def initial(_):return None
+        initial.recovery_deadline=monotonic()+30
+        self.service.start(self.a,R,I,60,initial)
+        old=self.service.recovery_lease(self.a,R)
+        make=Mock()
+        self.engine.workers[self.a].update(state="stopped",worker_alive=False)
+        with self.assertRaisesRegex(ValueError,"chart_reconnect_unavailable"):
+            self.service.reconnect_failed(self.a,R,old,make)
+        make.assert_not_called()
+        self.engine.workers[self.a].update(state="failed",worker_alive=False)
+        def extends(deadline,remaining):
+            def bad(_):return None
+            bad.recovery_deadline=deadline+10
+            return bad
+        with self.assertRaisesRegex(ValueError,"chart_reconnect_unavailable"):
+            self.service.reconnect_failed(self.a,R,old,extends)
+        self.engine.stuck=True
+        self.service.invalidate(owner=self.a.owner)
+        with self.assertRaisesRegex(ValueError,"chart_reconnect_unavailable"):
+            self.service.reconnect_failed(self.a,R,old,make)
+        make.assert_not_called()
+
     def test_scope_revision_and_duplicate(self):
         self.assertTrue(self.start());self.assertFalse(self.start())
+        self.assertEqual(self.engine.last_attempts,3)
         self.assertEqual(self.service.snapshot(self.a,R)['chart']['current']['close'],'100')
         self.assertIsNone(self.service.snapshot(self.a,'b'*64)['chart'])
         self.assertIsNone(self.service.snapshot(self.b,R)['chart'])

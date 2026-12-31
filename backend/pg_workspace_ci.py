@@ -1224,6 +1224,46 @@ def exercise_workspace(pools,directory):
             deadline=time.monotonic()+2
             while not post(o,chart_stop,{"id":ga})["stopped"] and time.monotonic()<deadline:time.sleep(.01)
             assert post(o,chart_read,{"id":ga})["chart"] is None
+            # Fixed Guardian reconnect uses a failed bounded diagnostic only,
+            # with actual PostgreSQL owner/policy guards and fake transport.
+            reconnect="/api/workspace/charts/guardian-reconnect"
+            controls="/api/admin/guardian/playbook-policy"
+            original_deadline=time.monotonic()+30
+            def failed_fixture(*args,**kwargs):
+                assert args==("synthetic-issued-token","GROWWFIXTURE")
+                def fail(_):raise RuntimeError("fixture feed failed")
+                fail.recovery_deadline=original_deadline
+                return fail
+            with patch("pg_workspace.chart_factory",side_effect=failed_fixture) as failed_factory:
+                assert post(o,chart_start,chart_body)["started"]
+                deadline=time.monotonic()+2
+                observed=post(o,chart_read,{"id":ga})
+                while observed["state"]!="failed" and time.monotonic()<deadline:
+                    time.sleep(.01);observed=post(o,chart_read,{"id":ga})
+                assert observed["state"]=="failed"
+                post(o,reconnect,{"id":ga},403);post(a,reconnect,{"id":ga},403)
+                with client() as anonymous:post(anonymous,reconnect,{"id":ga},401)
+                post(o,reconnect,{"id":ga,"exchange_token":"forged"},400)
+                assert failed_factory.call_count==1
+            post(o,controls,{"playbook":"reconnect_feed","enabled":True})
+            def reconnect_fixture(*args,**kwargs):
+                assert kwargs["absolute_deadline"]==original_deadline
+                assert 5<=kwargs["seconds"]<=30
+                factory=chart_factory_fixture(*args,seconds=120)
+                factory.recovery_deadline=original_deadline
+                return factory
+            with patch("pg_workspace.chart_factory",side_effect=reconnect_fixture) as recovered_factory:
+                assert o.post(reconnect,json={"id":ga},headers={"Origin":"https://other.example"}).status_code==403
+                recovered=post(o,reconnect,{"id":ga})
+                assert recovered["started"] and recovered["max_session_seconds"]<=30 and not recovered["live_orders_enabled"]
+                post(o,reconnect,{"id":ga},400)
+                recovered_factory.assert_called_once()
+            assert any(x["action"]=="reconnect_started" and x["actor"]=="owner" for x in o.get("/api/admin/guardian").json()["action_history"])
+            deadline=time.monotonic()+2
+            while not post(o,chart_stop,{"id":ga})["stopped"] and time.monotonic()<deadline:time.sleep(.01)
+            post(o,reconnect,{"id":ga},400) # explicit stop cannot be resurrected
+            post(o,controls,{"playbook":"reconnect_feed","enabled":False})
+            print("GUARDIAN BOUNDED CHART RECONNECT PASS: real owner and policy, exact original deadline, one attempt, explicit stop fenced",flush=True)
             assert post(o,chart_start,chart_body)["started"]
             post(o,"/api/auth/logout-all",{})
             post(o,"/api/auth/login",{"username":"owner","password":"ci-fixture-password-123"})
