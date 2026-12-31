@@ -16188,17 +16188,41 @@ def paper_progress_count(t):
                          if e.get("kind")=="exit" and e.get("why") in ("T1","T2"))
 
 
+def paper_basket_target_parts(t):
+    """Exact modeled target parts, ordered by completed minute and leg index.
+
+    The model retains initial leg order and appends each re-entry/roll leg.
+    The ordinal distinguishes identical contracts even in one case. Never
+    treat a retained mark/runner exit or a dynamic leg count as a target.
+    """
+    if not t or not t.get("basket"):return []
+    parts=[]
+    for i,leg in enumerate(t.get("legs") or []):
+        for event in leg.get("exit_details") or []:
+            if event.get("kind")!="exit" or event.get("why") not in ("T1","T2"):continue
+            identity=(i,leg["act"],leg["opt"],leg["strike"],leg["expiry"],leg["entry_minute"],
+                      event["why"],event["minute"],event["quantity"],event["price"])
+            parts.append((identity,leg,event))
+    return sorted(parts,key=lambda x:(x[0][7],x[0][0],x[0][6]))
+
+
 def paper_diff(sess, today, now):
     """আগের টিকের সাথে তুলনা করে ঘটনা-লগ (ENTRY / PARTIAL / EXIT) বানায়।"""
     prev = sess.get("_prev", {})
+    # The preceding exact receipt survives checkpoint/recovery, unlike an
+    # inferred aggregate count which cannot identify distinct target slices.
+    prior_trades={_tkey(t):t for t in sess.get("today", [])}
     cur = {}
     for t in today:
         k = _tkey(t)
         nl = paper_progress_count(t)
         cur[k] = (bool(t["open"]), nl)
         new = k not in prev
+        ci=t.get("case_index")
+        basket_label=("Case %d"%(ci+1) if type(ci) is int and ci>=0 else "Basket case") if t.get("basket") else None
         if new:
-            paper_event(sess, now, "ENTRY", "%s %s | ইন %s @ %.2f | %d লট" % (t["case"], t["side"], t["in"], t["entry"], t["lots"]))
+            label=("%s · %s"%(basket_label,t["case"])) if basket_label else t["case"]
+            paper_event(sess, now, "ENTRY", "%s %s | ইন %s @ %.2f | %d লট" % (label, t["side"], t["in"], t["entry"], t["lots"]))
         if not t.get("basket"):
             # Single-leg model receipts can contain T1/T2 in the same bar,
             # including a terminal runner exit. The last leg is the runner
@@ -16214,15 +16238,26 @@ def paper_diff(sess, today, now):
                 if not t["open"]:
                     paper_event(sess, now, "EXIT", "%s | %s @ %.2f | নেট %+.0f" % (t["side"], t["reason"], t["exit"], t["net"]))
             continue
-        if new:
+        po, _ = prev.get(k, (True, 0))
+        if po:
+            previous=prior_trades.get(k)
+            prior_parts={identity for identity,_,_ in paper_basket_target_parts(previous)}
+            # On first observation the receipt may already include both
+            # targets and terminal exit. On recovery compare exact retained
+            # target identities, not the count of newly appended legs.
+            for ident,leg,event in paper_basket_target_parts(t):
+                if ident in prior_parts:continue
+                paper_event(sess,now,"PARTIAL","%s | %s %s %s %s | %s %d units (%d lots) @ %.2f | %s" %
+                    (basket_label,leg["act"],leg["opt"],leg["strike"],leg["expiry"],event["why"],
+                     event["quantity"],event["lots"],event["price"],event["time"]),
+                    alert_key=(sess.get("id"),k,"basket_target",ident))
             if not t["open"]:
-                paper_event(sess, now, "EXIT", "%s | %s @ %.2f | নেট %+.0f" % (t["side"], t["reason"], t["exit"], t["net"]))
-        else:
-            po, pl = prev[k]
-            if po and not t["open"]:
-                paper_event(sess, now, "EXIT", "%s | %s @ %.2f | নেট %+.0f" % (t["side"], t["reason"], t["exit"], t["net"]))
-            elif t["open"] and nl > pl:
-                paper_event(sess, now, "PARTIAL", "%s | আংশিক বুকিং (লেগ %d)" % (t["side"], nl))
+                paper_event(sess, now, "EXIT", "%s · %s | %s @ %.2f | নেট %+.0f" % (basket_label,t["side"], t["reason"], t["exit"], t["net"]))
+            elif not new and previous and len(t.get("legs") or [])>len(previous.get("legs") or []):
+                # Preserve existing event visibility for leg additions, but
+                # do not call a roll/re-entry an observed target booking.
+                paper_event(sess,now,"PARTIAL","%s · %s | Basket leg count increased (%d)" %
+                            (basket_label,t["side"],len(t.get("legs") or [])))
     sess["_prev"] = cur
 
 
@@ -24575,7 +24610,10 @@ function drawPaperStat() {
   }
   if (P.events && P.events.length) {
     root.append(h('h3', {}, 'ঘটনা-লগ'));
-    root.append(h('div', {class: 'card'}, h('div', {class: 'body'}, h('div', {class: 'scroll', style: 'flex:1 1 100%;max-height:230px', html: P.events.slice(-40).reverse().map(e => '<div style="margin:2px 0"><span style="color:var(--mut)">' + e.day.slice(5) + ' ' + e.t + '</span> <b style="color:' + ({ENTRY: '#7fe0a8', EXIT: '#ff9aa4', PARTIAL: '#f5c542'}[e.k] || '#fff') + '">' + e.k + '</b> ' + e.msg + '</div>').join('')}))));
+    const eventRows=P.events.slice(-40).reverse().map(e=>h('div',{style:'margin:2px 0'},
+      h('span',{style:'color:var(--mut)'},e.day.slice(5)+' '+e.t),' ',
+      h('b',{style:'color:'+({ENTRY:'#7fe0a8',EXIT:'#ff9aa4',PARTIAL:'#f5c542'}[e.k]||'#fff')},e.k),' ',e.msg));
+    root.append(h('div',{class:'card'},h('div',{class:'body'},h('div',{class:'scroll',style:'flex:1 1 100%;max-height:230px'},eventRows))));
   }
   if (P.trades && P.trades.length) {
     root.append(h('h3', {}, 'বন্ধ হওয়া ট্রেড (' + P.trades.length + ')'));

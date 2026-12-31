@@ -289,6 +289,59 @@ class StrategyParity(unittest.TestCase):
             self.assertEqual(legacy["open_trade_coverage"],"legacy_single")
             self.assertEqual(legacy["open_trades"],[receipt["open_trades"][0]])
 
+    def test_basket_target_events_are_distinct_per_case_and_retained_on_first_observation(self):
+        from copy import deepcopy
+        a=self.raw["cases"][0];a["name"]="Same";a["basket"]={}
+        a["legs"][0].update(lots=4,tg=dict(on=True,unit="pct",t1=dict(val=1,qty=50),
+                                         t2=dict(on=True,val=2,qty=25)))
+        self.raw["cases"]=[a,dict(on=False),deepcopy(a)]
+        with patch.object(gb,"make_feed",side_effect=AssertionError("no provider")):
+            sess=dict(settings=gb.norm_settings(self.raw),closed=[],events=[],mode="replay",id="fixture")
+            opened=gb.paper_tick(sess,self.d,self.start+2)
+            self.assertEqual([x["case_index"] for x in opened],[0,2])
+            parts=[(x["case_index"],e["why"],e["quantity"])
+                   for x in opened for leg in x["legs"] for e in leg.get("exit_details",[])
+                   if e["kind"]=="exit" and e["why"] in ("T1","T2")]
+            self.assertEqual(parts,[(0,"T1",20),(0,"T2",10),(2,"T1",20),(2,"T2",10)])
+            partials=[e for e in sess["events"] if e["k"]=="PARTIAL"]
+            self.assertEqual(len(partials),4) # old first observation logs only ENTRY
+            for idx,tag,qty in parts:
+                self.assertTrue(any(f"Case {idx+1}" in x["msg"] and tag in x["msg"] and
+                                    f"{qty} units" in x["msg"] for x in partials))
+            first=deepcopy(sess["events"])
+            recovered=json.loads(json.dumps(gb.clean({k:v for k,v in sess.items() if not k.startswith("_")}),allow_nan=False))
+            recovered["_prev"]={gb._tkey(t):(bool(t["open"]),gb.paper_progress_count(t)) for t in recovered["today"]}
+            gb.paper_tick(recovered,self.d,self.start+3)
+            self.assertEqual(recovered["events"],first)
+            gb.paper_tick(recovered,self.d,self.start+6)
+            self.assertEqual([e["k"] for e in recovered["events"]].count("PARTIAL"),4)
+            self.assertEqual([e["k"] for e in recovered["events"]].count("EXIT"),2)
+            # A fresh first observation already contains each completed target
+            # and terminal basket; none can disappear behind the EXIT event.
+            closed=dict(settings=gb.norm_settings(self.raw),closed=[],events=[],mode="replay",id="fixture2")
+            gb.paper_tick(closed,self.d,self.start+6)
+            self.assertEqual([e["k"] for e in closed["events"]],
+                ["ENTRY","PARTIAL","PARTIAL","EXIT","ENTRY","PARTIAL","PARTIAL","EXIT"])
+            prior=deepcopy(closed["events"]);gb.paper_tick(closed,self.d,self.start+6)
+            self.assertEqual(closed["events"],prior)
+            # First target is observed individually. The second target occurs
+            # on each case's terminal minute; it is not hidden by EXIT.
+            for case in self.raw["cases"]:
+                if case.get("on"):case["time_stop"]=2
+            for key,ct in self.d.opt.items():
+                if key[1]=="CE":
+                    for col in ct[1:]:col[2]=col[1]*1.012
+            terminal=dict(settings=gb.norm_settings(self.raw),closed=[],events=[],mode="replay",id="fixture3")
+            with patch.object(gb,"paper_event",wraps=gb.paper_event) as events:
+                gb.paper_tick(terminal,self.d,self.start+2)
+                self.assertEqual([e["k"] for e in terminal["events"]],["ENTRY","PARTIAL","ENTRY","PARTIAL"])
+                gb.paper_tick(terminal,self.d,self.start+3)
+                self.assertEqual([e["k"] for e in terminal["events"]],
+                    ["ENTRY","PARTIAL","ENTRY","PARTIAL","PARTIAL","EXIT","PARTIAL","EXIT"])
+                keys=[c.kwargs["alert_key"] for c in events.call_args_list if c.args[2]=="PARTIAL"]
+                self.assertEqual(len(keys),4);self.assertEqual(len(set(keys)),4)
+                self.assertEqual([t["open"] for t in terminal["today"]],[False,False])
+
     def test_dynamic_live_without_checkpoint_does_not_infer_hedge_fills(self):
         self.raw["cases"][0]["basket"]["auto_hedge"]=True
         trade,=gb.backtest(self.d,self.raw,light="trades")["trades"]
