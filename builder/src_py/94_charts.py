@@ -8,6 +8,43 @@ PRICE_OVERLAY = {"ma1", "ma2", "ma3", "st1", "st2", "vwap", "bbup", "bbmid", "bb
 PLAIN_PRICE = {"close", "open", "high", "low", "hl2", "hlc3", "ohlc4"}
 
 
+def spot_reference_marks(D,B,d,i0,i1,te,tx,G,body,PMC):
+    # A modeled premium entry is a different event from the spot signal
+    # candle that generated it. Use the actual model index for spot-signal
+    # entries; other lanes retain only an exact completed spot context.
+    # Never attach a fabricated spot fill or clamp to a neighboring candle.
+    spot_marks = []
+    spot_reference_evidence = {"entry":"unavailable","exit":"unavailable"}
+    def complete(k):
+        return i0 <= k < i1 and bool(B.coverage_complete[k]) and B.anchor_t[k] == B.t[k]
+    def spot_mark(k,kind,event,reference):
+        if not complete(k):
+            return
+        spot_marks.append(dict(t=int(B.t[k])*60,p=float(B.c[k]),k=kind,
+            event_t=int(event)*60,source_end=int(B.anchor_end[k])*60,reference=reference))
+        spot_reference_evidence["entry" if kind=="in" else "exit"]=reference
+    basket_context = body.get("spot_context_only") is True or body.get("basket_leg") is True or ("act" in body and "opt" in body)
+    if not PMC and not basket_context:
+        k=body.get("ib")
+        recorded=body.get("spot")
+        if (type(k) is int and complete(k) and B.e[k]+int(G["delay"])*int(getattr(D,"base",BASE_TF))==te and
+                B.anchor_end[k]<=te and isinstance(recorded,(int,float)) and math.isfinite(recorded) and
+                round(float(B.c[k]),2)==float(recorded)):
+            spot_mark(k,"in",te,"signal_close")
+    else:
+        # Premium-signal and basket/adjustment entries do not prove a
+        # spot-signal decision for this leg. A source close is context only.
+        day_open=d*1440+OPEN_MIN
+        expected_end=day_open+((te-day_open)//int(G["tf"]))*int(G["tf"])
+        candidates=np.flatnonzero(B.anchor_end[i0:i1]==expected_end)
+        if len(candidates)==1:
+            spot_mark(i0+int(candidates[0]),"in",te,"entry_context_close")
+    kx=i0+int(np.searchsorted(B.anchor_t[i0:i1],tx,side="right"))-1
+    if complete(kx) and B.anchor_t[kx]<=tx<B.anchor_end[kx]:
+        spot_mark(kx,"out",tx,"exit_context_close")
+    return spot_marks,spot_reference_evidence
+
+
 def chart_data(D, raw, body):
     st = norm_settings(raw)
     G = st["general"]
@@ -121,13 +158,8 @@ def chart_data(D, raw, body):
             if tpv is not None:
                 lines.append(dict(v=tpv, name="টার্গেট", color="#2ecc71"))
     # স্পটে মার্কার: যে বারে সিগন্যাল শেষ / যে বারে এক্সিট
-    def spot_idx(tm_):
-        k = int(np.searchsorted(B.e[i0:i1], tm_, side="left"))
-        return min(k, len(spot) - 1)
-    ke = spot_idx(te)
-    kx = min(int(np.searchsorted(B.t[i0:i1], tx, side="right")) - 1, len(spot) - 1)
-    kx = max(kx, 0)
-    marks = {"spot": [dict(t=spot[ke]["t"], p=spot[ke]["c"], k="in"), dict(t=spot[kx]["t"], p=spot[kx]["c"], k="out")],
+    spot_marks,spot_reference_evidence=spot_reference_marks(D,B,d,i0,i1,te,tx,G,body,PMC)
+    marks = {"spot": spot_marks,"spot_reference_evidence":spot_reference_evidence,
              "prem": [dict(t=te * 60, p=float(body.get("entry", 0)), k="in"), dict(t=tx * 60, p=float(body.get("exit", 0)), k="out")]}
     for lg in (body.get("legs") or [])[:-1]:       # শেষ লেগ = মূল এক্সিট; বাকিগুলো আংশিক বুকিং
         try:

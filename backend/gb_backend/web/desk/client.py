@@ -134,7 +134,7 @@ function savedBacktestPanel(s,row){
       const plot=node('div',''),cursor=node('p','');chartHost.append(node('h5',title),plot,cursor);
       if(typeof renderResearchCloseChart==='function'){
        renderResearchCloseChart(bars.map(b=>({t:b.t,day:new Date(b.t*1000).toISOString().slice(11,16),
-        open:b.o,high:b.h,low:b.l,close:b.c})),plot,cursor,'intraday',null,{scope,marks:chart.marks?.[scope]});
+        open:b.o,high:b.h,low:b.l,close:b.c})),plot,cursor,'intraday',null,{scope,marks:chart.marks?.[scope],spot_reference_evidence:chart.marks?.spot_reference_evidence});
       }
       const details=node('details','');details.append(node('summary',title+' recorded OHLC'));
       savedBacktestTable(details,title+' recorded OHLC',['Time coordinate','Open','High','Low','Close'],bars.map(b=>[new Date(b.t*1000).toISOString().slice(11,16),b.o,b.h,b.l,b.c]));chartHost.append(details);
