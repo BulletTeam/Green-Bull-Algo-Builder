@@ -1,5 +1,5 @@
 """User-added research docks. Existing data and chart adapters, no execution."""
-from . import lab_tools, lab_artifacts, lab_market_workbench, lab_engine_views, portfolio_book_view, option_risk_view, lab_linked_replay, lab_dataset_transform
+from . import lab_tools, lab_artifacts, lab_market_workbench, lab_engine_views, portfolio_book_view, option_risk_view, lab_linked_replay, lab_dataset_transform, lab_commands
 from gb_backend.ai.lab_layout import tool_registry
 import json
 HTML = """
@@ -15,6 +15,7 @@ HTML = """
 <label><input id="dockSyncTimeframe" type="checkbox"> Sync timeframe</label>
 <p>Linked charts share the time cursor, not the price level.</p><p id="dockChartPrefsStatus" role="status"></p></fieldset>
 <div class="dock-controls"><label>Search tools<input id="dockSearch" type="search"></label><label>Add at slot<select id="dockSlot" aria-label="Add tool at slot"></select></label></div>
+""" + lab_commands.HTML + """
 <div class="dock-shell"><aside id="dockTools" aria-label="Research toolbox"></aside><div id="dockCanvas" aria-label="Research docks"></div></div>
 </section>
 """
@@ -144,7 +145,7 @@ function dockNew(kind,template=false){
 }
 function dockDispose(){dockChartClearCursor();for(const view of dockCharts.values())view.remember();dockCharts.clear();for(const c of dockRenderers)c.dispose();dockRenderers=[];dockReadController?.abort();dockReadController=null;}
 function clearDock(){
- linkedReplayReset();
+ dockCommandsClose(false);linkedReplayReset();
  dockStopAutosave();dockProjectItems=[];$('dockProjectSearch').value='';$('dockProjectFavoritesOnly').checked=false;dockResetRevisions();dockProjectRequest++;dockProject=null;dockProjectBusy=false;dockLayoutBusy=false;dockFocus=null;dockChartReset();dockChartControls(null);dockEvidenceCache.clear();$('dockProjects').replaceChildren();$('dockProjectName').value='';$('dockProjectStatus').textContent='';$('dockUpdateProject').disabled=true;$('dockOpenProject').disabled=true;$('dockSaveAs').disabled=true;$('dockListProjects').disabled=false;
  dockRequest++;dockSelectionRequest++;dockPersist++;dockMutation++;dockDispose();dockCache=null;dockDataTask=null;dockModelCache=null;dockVersion=0;dockState=null;dockMetaRestore();
  for(const id of ['dockTabs','dockSelection','dockTools','dockCanvas','dockStatus','dockDataStatus'])$(id).replaceChildren();
@@ -502,7 +503,7 @@ async function dockRead(force=false){
  if(valid())$('dockDataStatus').textContent=errors?'Some selected contexts unavailable · no live orders':'Stored research evidence · separate source snapshots · no live orders';
 }
 function renderDock(force=false){
- dockRequest++;dockDispose();$('dockDataStatus').textContent='';$('dockTabs').replaceChildren();$('dockSelection').replaceChildren();$('dockCanvas').replaceChildren();
+ dockCommandsClose(false);dockRequest++;dockDispose();$('dockDataStatus').textContent='';$('dockTabs').replaceChildren();$('dockSelection').replaceChildren();$('dockCanvas').replaceChildren();
  const livePanels=new Set(dockState?.labs.flatMap(l=>l.panels.filter(p=>p.tool==='chart').map(p=>l.id+':'+p.id))||[]);
  for(const key of dockChartStates.keys())if(!livePanels.has(key))dockChartStates.delete(key);
  for(const key of dockLinkedFrames.keys())if(!dockState?.labs.some(l=>l.id===key))dockLinkedFrames.delete(key);
@@ -640,6 +641,6 @@ $('dockOpenProject').onclick=async()=>{
 };
 """
 HTML += lab_linked_replay.HTML
-CSS += lab_linked_replay.CSS + lab_tools.CSS + portfolio_book_view.CSS + option_risk_view.CSS + '''\n.dock-panel.dock-size-compact .dock-body{max-height:240px;overflow:auto}.dock-panel.dock-size-regular .dock-body{max-height:420px;overflow:auto}.dock-panel.dock-size-tall .dock-body{max-height:640px;overflow:auto}.dock-panel header select{max-width:100%}.dock-panel header label{min-width:0}#dockSelection label{max-width:100%}\n'''
-JS = 'const DOCK_REGISTRY='+json.dumps(tool_registry(),ensure_ascii=True)+';\n'+lab_tools.JS + lab_artifacts.JS + lab_market_workbench.JS + lab_engine_views.JS + portfolio_book_view.JS + option_risk_view.JS + JS + lab_linked_replay.JS + lab_dataset_transform.JS + '\nclearDock();\n'
+CSS += lab_commands.CSS + lab_linked_replay.CSS + lab_tools.CSS + portfolio_book_view.CSS + option_risk_view.CSS + '''\n.dock-panel.dock-size-compact .dock-body{max-height:240px;overflow:auto}.dock-panel.dock-size-regular .dock-body{max-height:420px;overflow:auto}.dock-panel.dock-size-tall .dock-body{max-height:640px;overflow:auto}.dock-panel header select{max-width:100%}.dock-panel header label{min-width:0}#dockSelection label{max-width:100%}\n'''
+JS = 'const DOCK_REGISTRY='+json.dumps(tool_registry(),ensure_ascii=True)+';\n'+lab_tools.JS + lab_artifacts.JS + lab_market_workbench.JS + lab_engine_views.JS + portfolio_book_view.JS + option_risk_view.JS + JS + lab_linked_replay.JS + lab_dataset_transform.JS + lab_commands.JS + '\nclearDock();\n'
 

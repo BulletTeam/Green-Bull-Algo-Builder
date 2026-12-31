@@ -221,6 +221,24 @@ def exercise_workspace(pools,directory):
         healthy={k:dict(state="healthy",evidence={"interval_seconds":30}) for k in CHECKS}
         record_cycle(pools["identity"],healthy)
         assert o.get(guardian).json()["supervisor_state"]=="observed"
+        # Existing process health hooks, fixed aggregate output only. No
+        # worker cycle or real provider reads are invoked by the owner GET.
+        from types import SimpleNamespace
+        from unittest.mock import Mock,patch
+        reconciliation=SimpleNamespace(thread=None,health=Mock(return_value=dict(state="idle",phase="paper",cycle_age_seconds=None,
+            last_outcome="idle",failures=0,raw="fixture-secret")))
+        research=SimpleNamespace(snapshot=Mock(return_value=dict(state="running",source="canonical_stored_market",live=False,execution_eligible=False,
+            last_cycle=None,completed_sweeps=1,retained=2,deferred=0,counters=dict(checked=2,failed=0),items=["fixture-secret"])))
+        with patch.object(auth,"reconciliation_monitor",reconciliation,create=True),patch.object(auth,"research_monitor",research,create=True):
+            assert a.get(guardian).status_code==403
+            reconciliation.health.assert_not_called();research.snapshot.assert_not_called()
+            health=o.get(guardian)
+            assert 'fixture-secret' not in health.text
+            domains=health.json()["domain_workers"]
+            assert domains["scope"]=="desk_process_only" and not domains["execution_eligible"]
+            assert domains["reconciliation"]["phase"]=="paper" and domains["stored_research"]["checked"]==2
+            reconciliation.health.assert_called_once_with();research.snapshot.assert_called_once_with([])
+        print("GUARDIAN DESK DOMAIN HEALTH PASS: owner scoped existing process snapshots, aggregate redaction, no execution authority",flush=True)
         warning={**healthy,"disk":dict(state="warning",evidence={"free_bytes":512000000,"interval_seconds":30})}
         record_cycle(pools["identity"],warning)
         deliver_notices(pools["identity"],pools["workspace"])
@@ -306,6 +324,20 @@ def exercise_workspace(pools,directory):
         updated=next(x for x in o.get(guardian).json()["incidents"] if x["incident_id"]==incident_id)
         assert updated["resolved_at"] and updated["critical_seen"] and updated["critical_delivery"]
         assert updated["occurrences"]==3 and updated["acknowledged_at"]
+        assert updated["evidence_state"]=="observed" and updated["evidence"]["free_bytes"]==1000000
+        assert updated["root_cause"]=="unverified" and updated["diagnostic_scope"]=="recorded_probe_symptom"
+        # A historical bad/legacy journal payload cannot escape the owner
+        # endpoint through incident details after the current probe recovered.
+        with pools["identity"].transaction() as c:
+            c.execute(text("UPDATE gb_identity.guardian_incidents SET evidence=CAST(:bad AS jsonb) WHERE incident_id=:i"),dict(i=incident_id,bad='{"raw_exception":"fixture-secret"}'))
+        redacted_response=o.get(guardian)
+        assert 'fixture-secret' not in redacted_response.text
+        redacted=next(x for x in redacted_response.json()["incidents"] if x["incident_id"]==incident_id)
+        assert redacted["evidence"]=={} and redacted["evidence_state"]=="invalid_evidence"
+        with pools["identity"].transaction() as c:
+            c.execute(text("UPDATE gb_identity.guardian_incidents SET evidence=CAST(:valid AS jsonb) WHERE incident_id=:i"),dict(i=incident_id,valid='{"free_bytes":1000000,"interval_seconds":30}'))
+        assert 'guardianIncidentEvidence' in o.get('/desk.js').text
+        print("GUARDIAN INCIDENT EVIDENCE PASS: recovered historical symptom retained, root cause unverified, malformed legacy value redacted",flush=True)
         notices="/api/workspace/notifications/list"
         owner_events=[x for x in post(o,notices,{"before":None})["items"] if x["category"]=="system" and incident_id in x["event_id"]]
         assert len(owner_events)==3 and {x["severity"] for x in owner_events}=={"warning","critical","info"}
