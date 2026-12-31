@@ -23,6 +23,17 @@ def review_scope(state, now):
         raise ValueError("aware review clock required")
     if state["execution_mode"]!="live" or state["source"]!="live_run_broker_evidence":
         raise ValueError("invalid confirmed review scope")
+    # Stopped multicase pins describe the entire group universe. No confirmed
+    # open units does not mean all pinned legs were observed, and a global
+    # abort must remain visible even when there is pending/flat evidence.
+    if state.get("multicase_observation_only") is True:
+        if state.get("basket_abort_requested"):return "basket_recovery_required"
+        if now.astimezone(IST).date().isoformat()!=state["session_day"]:return "session_changed"
+        if state["pending_bindings"]:return "pending_reconciliation"
+        groups=state.get("confirmed_case_groups")
+        if isinstance(groups,list) and (not groups or any(g.get("missing_leg_ids") for g in groups)):
+            return "awaiting_observation"
+        if not state["legs"] and not groups:return "awaiting_observation"
     if state["pending_bindings"]:return "pending_reconciliation"
     if not any(l["remaining_quantity"] for l in state["legs"]) and not state.get("basket_reentry_enabled"):return "flat"
     if state.get("basket_abort_requested"):return "basket_recovery_required"
@@ -205,9 +216,14 @@ def project_confirmed_review(c,owner,run_id,state,samples,now,*,engine=None,spot
               reviewed_at=now.isoformat(),execution_eligible=False,live_orders_enabled=False)
     def blocked(reason):return dict(base,state=reason,candidates=[])
     observation_multicase=state.get("multicase_observation_only") is True
+    if observation_multicase:
+        from .multicase_coordination_review import safe_coordination_review
+        base["coordination"]=safe_coordination_review(state,now)
     if observation_multicase and _coordinate is not None:return blocked("multicase_observation_only")
     status=review_scope(state,now)
-    if status and not (observation_multicase and status=="pending_reconciliation"):return blocked(status)
+    partial_readonly=observation_multicase and (status=="pending_reconciliation" or
+        status=="awaiting_observation" and any(l["remaining_quantity"] for l in state["legs"]))
+    if status and not partial_readonly:return blocked(status)
     # Resolve only the immutable revision retained on THIS run, never a public
     # strategy owned by another user or the newest edited revision.
     settings=q(c,"""SELECT l.settings FROM gb_private.strategy_runs r
@@ -230,7 +246,7 @@ def project_confirmed_review(c,owner,run_id,state,samples,now,*,engine=None,spot
             from .pg_order_lifecycle import review_multicase_observation_exits
             result=review_multicase_observation_exits(c,owner,run_id,engine=engine,
                 settings=settings,samples=samples,now=now,expected_state=state)
-            return dict(result,source=base["source"],monitor=base["monitor"])
+            return dict(result,source=base["source"],monitor=base["monitor"],coordination=base["coordination"])
         st,cases=_normalized_review_settings(engine,settings)
         if len(cases)!=1:return blocked("case_leg_mapping_unavailable")
         review_legs=state["legs"];plans=[]

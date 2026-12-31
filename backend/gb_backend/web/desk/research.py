@@ -1,5 +1,5 @@
 """The authenticated research panel shares Instrument Home's chart renderer."""
-from . import lab_dock, setup_scan_view, index_archive_replay, option_archive_replay
+from . import lab_dock, setup_scan_view, index_archive_replay, option_archive_replay, option_term_compare
 SCAN_HTML = """
 <section id="advancedScreener" class="research-card" aria-labelledby="scanHeading">
 <h3 id="scanHeading">Advanced Screener · Reverse Market Search</h3><p>Stored daily observations only. Historical dates use acquisition-time cutoff; catalog membership and exchange sessions are not historically certified. Unknown evidence is not a match. No trading action.</p>
@@ -579,6 +579,7 @@ async function refreshResearchLibrary(){
        typeof item.created_at==='string'&&Number.isFinite(Date.parse(item.created_at)))||
      new Set(r.items.map(item=>item.report_id)).size!==r.items.length)throw Error('Invalid private research library receipt');
   $('labLibrary').replaceChildren();$('labLibraryStatus').textContent=r.items.length+' private reports';
+  optionTermControls($('labLibrary'),r.items,()=>gen===epoch&&rev===labLibraryRevision&&researchViewActive());
   for(const item of r.items){
    const row=node('article','');row.append(node('strong',item.exchange+' '+item.symbol+' · '+item.timeframe+' · '+item.as_of),node('p',item.created_at+' · '+item.digest));
    const btn=node('button','Export immutable report');btn.type='button';btn.onclick=async()=>{
@@ -922,7 +923,7 @@ $('labForm').onsubmit=async event=>{
   renderLab(r);
  }catch(error){if(request===labRequest&&gen===epoch){clearLab();$('labStatus').textContent=error.message;}}
 };
-""" + lab_dock.JS + index_archive_replay.JS + option_archive_replay.JS
+""" + lab_dock.JS + index_archive_replay.JS + option_archive_replay.JS + option_term_compare.JS
 
 JS = """
 const researchViewActive=()=>!$('workspace').hidden;

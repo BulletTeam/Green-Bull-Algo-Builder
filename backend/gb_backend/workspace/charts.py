@@ -169,6 +169,9 @@ class ChartsMixin:
             if reason:
                 review=dict(run_id=str(run_id),account_id=state["account_id"],session_day=state["session_day"],
                     reviewed_at=now.isoformat(),state=reason,candidates=[],execution_eligible=False,live_orders_enabled=False)
+                if state.get("multicase_observation_only") is True:
+                    from gb_backend.execution.multicase_coordination_review import safe_coordination_review
+                    review["coordination"]=safe_coordination_review(state,now)
                 if reason!="session_changed":
                     from groww_paper_candles import IST
                     if now.astimezone(IST).date().isoformat()==state["session_day"]:
