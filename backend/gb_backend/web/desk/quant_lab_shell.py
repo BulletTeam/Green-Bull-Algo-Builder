@@ -15,6 +15,7 @@ from ..desk_gb_ai import AI_CSS, GB_POPUP_PREVIEW_HTML, WORKSPACE_COPILOT_HTML, 
 from .chart_divergence import JS as DIVERGENCE_JS
 from .retained_index_stress_view import HTML as RETAINED_STRESS_HTML, JS as RETAINED_STRESS_JS
 from .advanced_chart_research import HTML as ADVANCED_RESEARCH_HTML, JS as ADVANCED_RESEARCH_JS, CSS as ADVANCED_RESEARCH_CSS
+from . import historical_stress_view
 from .quant_terminal_theme import CSS as QUANT_TERMINAL_CSS
 from .client import NOTICE_LINE_JS, PORTFOLIO_JS, STRATEGY_LIBRARY_JS
 from .markup import (
@@ -1651,6 +1652,7 @@ const quantSession=(()=>{
   'research/shares/create','research/shares/read','research/shares/revoke',
   'charts/stress-bundle','research/chart/calendar-studies','labs/catalog','labs/data','labs/engines','labs/evidence',
   'labs/replay/acquired/prepare','labs/replay/acquired/reopen',
+  'charts/stress-replay',
   'labs/projects/read','labs/projects/save','labs/projects/history','labs/projects/revision',
   'labs/projects/chart-preferences','labs/save','labs/options/catalog','labs/options/model','labs/options/risk',
   'labs/options/history/expiries','labs/options/history/contracts','labs/options/history/read','labs/options/history/snapshot','labs/options/history/term',
@@ -2545,6 +2547,7 @@ const quantAlerts=(()=>{
 })();
 """ + PAPER_REVIEW_JS + SAFETY_SETTINGS_JS + ACCOUNT_JS + r"""
 let gbQuantPage='home',quantSelectedInstrument=null,quantIndexSnapshot=null,quantInstrumentReport=null,quantInstrumentChart=null,quantInstrumentRev=0,quantChartRequest=0;
+const quantHistoricalStress=historicalStressForm('quantHistoricalStress',quantSession.request,()=>gbQuantPage==='mchart'?quantSession.account():null);
 function quantCopilotContext(){
  if(!['stock','mchart'].includes(gbQuantPage)||!quantInstrumentReport?.instrument?.id)return null;
  const {exchange,symbol}=quantInstrumentReport;
@@ -2704,7 +2707,7 @@ function clearQuantInstrument(clearSelection=true){
 function showQuantPage(page,loadLibrary=false,enteredWithRevision=false){
  if(!Object.hasOwn(quantPages,page))return;
  const changed=gbQuantPage!==page;
- if(gbQuantPage==='mchart'&&page!=='mchart')clearQuantChart();
+ if(gbQuantPage==='mchart'&&page!=='mchart'){quantHistoricalStress.clear(true);clearQuantChart();}
  gbQuantPage=page;
  if(changed)quantSearch.dismiss();
  for(const id of Object.keys(quantPages))$('#t-'+id).hidden=page!==id;
@@ -3237,6 +3240,7 @@ async function canonicalAuth(action,body){
  return data;
 }
 function suspendQuantSession(){
+ quantHistoricalStress.clear(true);
  quantRetainedStress.show(null);
  quantNavigation.enable(false);$('#quantCopilot').hidden=true;$('#t-home').hidden=false;$('#quantSignOut').hidden=!logoutUnconfirmed;
  for(const tab of Object.keys(quantPages))if(tab!=='home')$('#t-'+tab).hidden=true;
@@ -3337,6 +3341,7 @@ def quant_lab_preview_document():
     )
     css=assets+"\n".join(p.read_text(encoding="utf-8") for p in sorted((_ROOT/"css").glob("*.css")))
     js="\n".join((_ROOT/"js"/name).read_text(encoding="utf-8") for name in _HOME_LIBRARIES)
+    js+="\n"+historical_stress_view.JS
     # Only integrated destinations are visible in the private preview.
     page_registry = {page: [key, label, icon] for _, pages in _QUANT_NAV_GROUPS
                      for page, key, label, icon in pages}
@@ -3616,6 +3621,9 @@ html:has(#drawer[open]){overflow:hidden}
         '<header><h3>Saved strategies</h3><button class="btn" type="button" id="quantChartStrategyRefresh">Refresh</button></header>'
         '<p>Matching saved revisions only. Not live signals or orders.</p><p id="quantChartStrategyStatus" role="status"></p>'
         '<div id="quantChartStrategyItems"></div></aside></div><div id="quantAdvancedResearchCard">'+ADVANCED_RESEARCH_HTML+'</div></section>'),1)
+    # Independent current and stored-history diagnostics, not tied to a new chart lease.
+    replay_marker='<div id="quantChartStrategyItems"></div></aside></div>'
+    template=template.replace(replay_marker,replay_marker+historical_stress_view.html('quantHistoricalStress'),1)
     retained_marker='<p id="quantChartStatus" role="status"></p>'
     template=template.replace(retained_marker,RETAINED_STRESS_HTML+retained_marker,1)
     marker='<section id="t-stock" aria-label="Instrument Home" hidden>'

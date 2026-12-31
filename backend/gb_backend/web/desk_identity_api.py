@@ -201,6 +201,8 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
         post_ops['/api/workspace/charts/stress']=('market_stress_preview',{'id'})
     if operational and hasattr(auth,'market_stress_bundle'):
         post_ops['/api/workspace/charts/stress-bundle']=('market_stress_bundle',set())
+    if operational and hasattr(auth,'historical_stress_replay'):
+        post_ops['/api/workspace/charts/stress-replay']=('historical_stress_replay',{'instrument','day','source'})
     if operational and hasattr(auth,'guardian_reconnect_chart'):
         post_ops['/api/workspace/charts/guardian-reconnect']=('guardian_reconnect_chart',{'id'})
 
@@ -566,7 +568,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
                          '/api/workspace/charts/stress-bundle',
                          '/api/workspace/trading/start','/api/workspace/trading/paper/preflight','/api/workspace/trading/live-preflight',
                          '/api/workspace/trading/paper/stop',
-                         '/api/workspace/instrument/research','/api/workspace/research',
+                         '/api/workspace/instrument/research','/api/workspace/research','/api/workspace/charts/stress-replay',
                          '/api/workspace/strategies/save','/api/workspace/strategies/export',
                          '/api/workspace/backtest/coverage','/api/workspace/backtest/saved','/api/workspace/backtest/payoff',
                          '/api/workspace/backtest/reports','/api/workspace/backtest/report','/api/workspace/backtest/report/chart',
