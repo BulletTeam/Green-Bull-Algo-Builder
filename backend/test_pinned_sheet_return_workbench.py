@@ -69,6 +69,15 @@ CHECKS=r'''
  assert.equal(projection.report_id,fixture.left_id);
  assert.equal(projection.unit,'percent');assert.equal(projection.rows[0].value,fixture.reply.cells.E3.value);
  assert.deepEqual(projection.rows.map(x=>x.cell),['E3','E4']);
+ const digest=await dockSheetReturnDigest(projection),grouped=await dockTypedPivotProject(projection,digest,1,2,'month','mean',()=>true);
+ assert.equal(grouped.groups[0].values.mean,'10.00000000');assert.equal(grouped.groups[0].members.length,2);
+ assert.equal(grouped.groups[0].members[0].refs.length,2);assert.equal(grouped.source_series_sha256,digest);
+ assert.deepEqual(grouped.groups[0].members.map(x=>x.cell),['E3','E4']);
+ assert.equal(dockTypedPivotAggregate(['-0.000000015'],'percent').mean,'-0.00000002');
+ assert.equal(dockTypedPivotAggregate(['0.000000005'],'percent').mean,'0.00000000');
+ const wrongUnit=structuredClone(projection);wrongUnit.rows[0].unit='INR';
+ await assert.rejects(()=>dockTypedPivotProject(wrongUnit,digest,1,2,'month','mean',()=>true));
+ await assert.rejects(()=>dockTypedPivotProject(projection,'0'.repeat(64),1,2,'month','mean',()=>true));
  assert.throws(()=>dockSheetReturnSpec(source,lab,lab,'A',3,4)); // literal
  assert.throws(()=>dockSheetReturnSpec(wrong,wrong.context,lab,'E',3,4)); // foreign scope
  const ambiguous=structuredClone(source);ambiguous.cells.A4='NSE:XYZ';
@@ -86,6 +95,9 @@ CHECKS=r'''
  assert(svg.all().some(x=>x.tag==='polyline'||x.tag==='circle'));
  assert(w.host.all().some(x=>x.tag==='table'&&x.textContent.includes(fixture.reply.cells.E3.value)&&x.textContent.includes(fixture.left_id)));
  assert(w.host.all().some(x=>x.textContent.includes(fixture.input_sha)));
+ const pivot=w.host.all().find(x=>x.tag==='button'&&x.textContent==='Group selected captured typed rows');assert(pivot);await pivot.onclick();
+ assert(w.host.all().some(x=>x.attrs['aria-label']==='Captured typed pivot — Arithmetic mean endpoint return (%)'));
+ assert(w.host.all().some(x=>x.tag==='table'&&x.textContent.includes('10.00000000')&&x.textContent.includes('E4')));assert.equal(calls.length,1);
  // Changing explicit range clears the immutable copy immediately.
  w.last.value='3';w.last.oninput();assert(!w.host.all().some(x=>x.tag==='svg'));
  // Wrong owner context cannot even call snapshot.
