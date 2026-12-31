@@ -213,13 +213,16 @@ function savedBacktestPanel(s,row,opts={}){
  const identity={strategy_id:s.strategy_id,snapshot_hash:s.snapshot_hash};
  const selected=()=>({...identity,archive_source:archive.value,...(cutoff.value?{archive_end:cutoff.value}:{})});
  let availability=null,busy=false,token=0,durationRevision=0,lastDuration=days.value,advisor=null;
+ // History-list requests and result-selection intents are separate. A late
+ // stored-report read must not replace a newer report or explicit run.
+ let historySeq=0,reportSeq=0;
  const attached=()=>row.isConnected&&panel.isConnected&&row.contains(panel);
  const verified=()=>availability?.state==='verified'&&(availability.archive_end??'')===cutoff.value&&availability.archive_source===archive.value;
  const usable=()=>verified()&&days.validity.valid&&Number.isInteger(Number(days.value))
     &&Number(days.value)>=1&&Number(days.value)<=availability.max_days;
  const updateRun=()=>{run.disabled=busy||advisor?.activeJob()===true||!usable();};
  const clearResult=()=>{
-  output.replaceChildren();
+  reportSeq++;output.replaceChildren();
   if(typeof gbForgetVisibleBacktest==='function')gbForgetVisibleBacktest(panel);
  };
  days.oninput=()=>{
@@ -326,29 +329,32 @@ function savedBacktestPanel(s,row,opts={}){
  showHistory.type='button';history.append(showHistory);
  const historyList=node('div','');history.append(historyList);
  showHistory.onclick=async()=>{
-  const gen=epoch;historyList.replaceChildren(node('p','Reading saved reports…'));
+  const gen=epoch,seq=++historySeq;historyList.replaceChildren(node('p','Reading saved reports…'));
   try{
    const result=await api('/api/workspace/backtest/reports',identity);
-   if(gen!==epoch||!attached())return;
+   if(gen!==epoch||seq!==historySeq||!attached())return;
    historyList.replaceChildren();
    if(!Array.isArray(result.items))throw Error('Invalid report list');
    if(!result.items.length)historyList.append(node('p','No completed report stored for this revision. Saved settings remain available.'));
    for(const item of result.items){
     const open=node('button',item.created_at+' · Net ₹'+(item.stats?.net??'Unavailable')+' · '+item.run_id);open.type='button';
     open.onclick=async()=>{
-     const g=epoch;open.disabled=true;
+     if(!attached()||!historyList.contains(open)||open.disabled)return;
+     clearResult();const g=epoch,request=reportSeq;open.disabled=true;
+     const current=()=>g===epoch&&request===reportSeq&&attached();
+     output.textContent='Reading exact saved report…';
      try{
       const report=await api('/api/workspace/backtest/report',{run_id:item.run_id});
-      if(g!==epoch||!attached())return;
+      if(!current())return;
       if(report.run_id!==item.run_id)throw Error('Saved run ID mismatch');
       renderReport(report);
-     }catch(e){if(g===epoch&&attached())output.textContent='Saved report unavailable: '+e.message;}
+     }catch(e){if(current()){clearResult();output.textContent='Saved report unavailable: '+e.message;}}
      finally{open.disabled=false;}
     };
     historyList.append(open);
    }
    if(result.truncated)historyList.append(node('p','Showing latest 100 results.'));
-  }catch(e){if(gen===epoch&&attached())historyList.textContent=e.message;}
+  }catch(e){if(gen===epoch&&seq===historySeq&&attached())historyList.textContent=e.message;}
  };
  async function check(){
   const gen=epoch,req=++token,planned=selected();availability=null;days.disabled=true;run.disabled=true;advisor?.clear();
@@ -393,10 +399,11 @@ function savedBacktestPanel(s,row,opts={}){
    output.textContent=availability?'Choose between 1 and '+availability.max_days+' verified trading days.':'Archive coverage is unavailable.';
    run.disabled=true;return;
   }
-  if(typeof gbForgetVisibleBacktest==='function')gbForgetVisibleBacktest(panel);
-  const gen=epoch,planned=selected(),requestedDays=Number(days.value),
+  clearResult();
+  const gen=epoch,requestSeq=reportSeq,planned=selected(),requestedDays=Number(days.value),
    requestedToken=availability.coverage_token,durationAtStart=durationRevision;
-  const current=()=>gen===epoch&&attached()&&durationRevision===durationAtStart&&Number(days.value)===requestedDays&&
+  const stillSelected=()=>gen===epoch&&requestSeq===reportSeq&&attached();
+  const current=()=>stillSelected()&&durationRevision===durationAtStart&&Number(days.value)===requestedDays&&
    cutoff.value===(planned.archive_end??'')&&archive.value===planned.archive_source&&
    availability?.coverage_token===requestedToken;
   busy=true;cutoff.disabled=true;archive.disabled=true;days.disabled=true;run.disabled=true;advisor?.clear();
@@ -409,7 +416,7 @@ function savedBacktestPanel(s,row,opts={}){
     request.run_id=pendingRun.id;
    }
    const r=await api('/api/workspace/backtest/saved',request);
-   if(!current()){if(gen===epoch&&attached())clearResult();return;}
+   if(!current()){if(stillSelected())clearResult();return;}
    if(r.strategy_id!==s.strategy_id||r.snapshot_hash!==s.snapshot_hash||r.instrument!==s.instrument||
       r.archive_source!==planned.archive_source||r.execution_eligible!==false||r.live_orders_enabled!==false||!r.dataset)throw Error('Invalid historical result scope');
    const d=r.dataset,spot=d.scope?.spot_source,options=d.scope?.option_archive;
@@ -432,7 +439,7 @@ function savedBacktestPanel(s,row,opts={}){
   }catch(error){if(current()){
    output.textContent='Backtest unavailable: '+error.message;
    if(['archive_coverage_changed','backtest_duration_exceeds_archive','archive_coverage_unavailable'].includes(error.message))await check();
-  }else if(gen===epoch&&attached())clearResult();}
+  }else if(stillSelected())clearResult();}
   finally{if(gen===epoch&&attached()){
    busy=false;cutoff.disabled=false;archive.disabled=false;days.disabled=!verified();updateRun();advisor?.refresh();
   }}

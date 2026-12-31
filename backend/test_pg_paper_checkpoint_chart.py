@@ -42,8 +42,15 @@ class Tests(unittest.TestCase):
         saved={"id":str(rid),"execution_mode":"paper","mode":"live","live_orders_enabled":False,
                "status":"running","now":100,"closed":[],"today":[],"open":None,
                "feed_binding":{"owner":str(owner),"route":route}}
+        from hashlib import sha256
+        sid=str(uuid4())
+        digest=sha256(b"{}").hexdigest()
+        saved.update(settings={},strategy_revision=digest,saved_strategy_revision="a"*64,
+                     replay_data_sha256="b"*64,strategy_id=sid,inst="N50")
         candidate=dict(copy.deepcopy(saved),_uid=str(owner),now=101)
-        row=dict(snapshot=saved,stop_requested=False,status="running",version=8)
+        row=dict(snapshot=saved,stop_requested=False,status="running",version=8,
+                 route_binding=route,execution_mode="paper",strategy_id=sid,
+                 strategy_revision=digest,instrument="N50",dataset_digest="b"*64)
         c=MagicMock()
         c.execute.return_value.mappings.return_value.first.return_value=row
         c.execute.return_value.scalar.return_value=9
@@ -58,7 +65,7 @@ class Tests(unittest.TestCase):
             else:outcomes.append("commit")
         auth=SimpleNamespace(workspaces=SimpleNamespace(workspace=transaction))
         store=PgPaperCheckpoints(auth,owner,route)
-        store.run_id=rid;store.version=8;store.recovery_pending=True
+        store.run_id=rid;store.version=8;store.recovery_pending=True;store.saved_revision="a"*64
         module="gb_backend.execution.strategy_model_orders"
         summary={"source":"paper_model_ledger","open_legs":[]}
         with patch(module+".verify_model_checkpoint",side_effect=ValueError("missing evidence")) as verify, \

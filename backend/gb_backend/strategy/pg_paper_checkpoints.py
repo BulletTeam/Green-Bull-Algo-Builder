@@ -353,6 +353,45 @@ def validate_recovery_binding(row,sess,owner,run_id,binding):
     return saved
 
 
+def _checkpoint_inputs(snapshot):
+    """Canonical engine input digest must agree with the recorded revision."""
+    settings=snapshot.get("settings")
+    if not isinstance(settings,dict):
+        raise ValueError("paper checkpoint immutable input mismatch")
+    try:
+        digest=sha256(json.dumps(settings,sort_keys=True,separators=(",",":"),
+                                 allow_nan=False).encode()).hexdigest()
+    except (TypeError,ValueError):
+        raise ValueError("paper checkpoint immutable input mismatch") from None
+    if digest!=snapshot.get("strategy_revision"):
+        raise ValueError("paper checkpoint immutable input mismatch")
+    data=snapshot.get("replay_data_sha256")
+    if not isinstance(data,str) or len(data)!=64 or any(ch not in "0123456789abcdef" for ch in data):
+        raise ValueError("paper checkpoint immutable input mismatch")
+    return digest,data
+
+
+def _validate_checkpoint_inputs(row,snapshot,saved_revision,binding):
+    """Validate both immutable row columns and retained snapshot before any write."""
+    old=row.get("snapshot")
+    if (not isinstance(old,dict) or not isinstance(saved_revision,str)
+            or len(saved_revision)!=64 or any(ch not in "0123456789abcdef" for ch in saved_revision)
+            or old.get("saved_strategy_revision")!=saved_revision
+            or snapshot.get("saved_strategy_revision")!=saved_revision
+            or row.get("route_binding")!=binding or row.get("execution_mode")!="paper"
+            or str(row.get("strategy_id"))!=snapshot.get("strategy_id")
+            or row.get("instrument")!=snapshot.get("inst")
+            or row.get("strategy_revision")!=snapshot.get("strategy_revision")
+            or row.get("dataset_digest")!=snapshot.get("replay_data_sha256")
+            or any(old.get(k)!=snapshot.get(k) for k in
+                   ("id","strategy_id","strategy_revision","inst","replay_data_sha256",
+                    "feed_binding","execution_mode","mode","live_orders_enabled",
+                    "execution_eligible","paper_model_revision","execution_started_minute","feed_day"))
+            or snapshot.get("execution_eligible",False) is not False
+            or _checkpoint_inputs(old)!=_checkpoint_inputs(snapshot)):
+        raise ValueError("paper checkpoint immutable input mismatch")
+
+
 class PgPaperCheckpoints:
     def __init__(self,auth,owner,binding,*,saved_revision=None,claim_workspace=None):
         if not isinstance(owner,UUID) or binding.get("live_orders_enabled") is not False:
@@ -408,6 +447,7 @@ class PgPaperCheckpoints:
                     from .pg_strategy_library import lock_active_revision
                     lock_active_revision(c,self.owner,UUID(sess["strategy_id"]),self.saved_revision,instrument=sess["inst"])
                     snapshot["saved_strategy_revision"]=self.saved_revision
+                    _checkpoint_inputs(snapshot)
                     raw=encode()
                     slot=allocate_paper_slot(c,self.owner)
                     q(c,"""INSERT INTO gb_private.strategy_runs(owner_id,run_id,strategy_id,strategy_revision,
@@ -427,13 +467,16 @@ class PgPaperCheckpoints:
                 # Permit final state persistence after owner deactivation; the
                 # feed itself still requires the active-owner authorization.
                 with self.auth.workspaces.workspace(self.owner) as c:
+                    row=q(c,"""SELECT snapshot,stop_requested,status,version,route_binding,
+                               execution_mode,strategy_id,strategy_revision,instrument,dataset_digest
+                        FROM gb_private.strategy_runs WHERE owner_id=:u AND run_id=:r FOR UPDATE""",
+                        u=self.owner,r=run_id).mappings().first()
+                    if row is None or row["version"]!=self.version or row["status"]!="running":
+                        raise RuntimeError("paper checkpoint conflict")
+                    _validate_checkpoint_inputs(row,json.loads(raw),self.saved_revision,self.binding)
                     if model_contracts is not None:
                         from gb_backend.execution.strategy_model_orders import commit_model_orders,verify_model_checkpoint
-                        row=q(c,"""SELECT snapshot,stop_requested,status,version
-                            FROM gb_private.strategy_runs WHERE owner_id=:u AND run_id=:r FOR UPDATE""",
-                            u=self.owner,r=run_id).mappings().first()
-                        if (row is None or row["version"]!=self.version or row["status"]!="running"
-                                or row["stop_requested"]):
+                        if row["stop_requested"]:
                             raise ValueError("model checkpoint no longer active")
                         account=UUID(self.binding["execution_account_id"])
                         if self.recovery_pending:
@@ -480,6 +523,10 @@ class PgPaperCheckpoints:
                         or row["instrument"]!=sess["inst"]):
                     raise Denied("recovery_not_available")
                 saved=validate_recovery_binding(row,sess,self.owner,run_id,self.binding)
+                try:
+                    _validate_checkpoint_inputs(row,sess,saved,self.binding)
+                except ValueError:
+                    raise Denied("recovery_not_available") from None
                 new=q(c,"""UPDATE gb_private.strategy_runs SET version=version+1,updated_at=clock_timestamp()
                      WHERE owner_id=:u AND run_id=:r AND version=:v AND status='running'
                      AND NOT stop_requested AND updated_at<=clock_timestamp()-make_interval(secs=>:ttl)
