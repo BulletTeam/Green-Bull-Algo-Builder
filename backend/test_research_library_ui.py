@@ -4,6 +4,7 @@ import shutil
 import subprocess
 import unittest
 from gb_backend.web.desk.index_archive_replay import JS as INDEX_REPLAY_JS
+from gb_backend.web.desk.option_term_compare import JS as OPTION_TERM_JS
 
 
 class ResearchLibraryUITests(unittest.TestCase):
@@ -61,6 +62,6 @@ const settle=()=>new Promise(resolve=>setImmediate(resolve));
  assert.equal(pending.length,0);
 })().catch(e=>{console.error(e);process.exitCode=1;});
 """
-        result = subprocess.run(["node"], input=fixture+"\n"+src+"\n"+INDEX_REPLAY_JS+"\n"+test,
+        result = subprocess.run(["node"], input=fixture+"\n"+src+"\n"+INDEX_REPLAY_JS+"\n"+OPTION_TERM_JS+"\n"+test,
                                 text=True, capture_output=True, timeout=15)
         self.assertEqual(result.returncode, 0, result.stderr)

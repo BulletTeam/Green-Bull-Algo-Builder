@@ -108,6 +108,63 @@ class SingleLegExitEvidenceTests(unittest.TestCase):
         self.assertEqual(out[1]['lots'],2)
         self.assertFalse(out[1]['open'])
 
+    def test_paper_multiday_compound_and_risk_use_same_closed_single_lane_equity(self):
+        D=fixture()
+        first=gb.day_int("2026-12-07")
+        for key,ct in list(D.opt.items()):
+            if key[1]=="CE":
+                t,*cols=ct
+                gain=(t//1440==first)&(t%1440>=562)
+                values=[a.copy() for a in cols]
+                for a in values:a[gain]+=110
+                D.opt[key]=(t,*values)
+        for mode,expected_lots in (("compound",[2,4,4]),("risk",[2,4,4]),("fixed",[2,2,2])):
+            with self.subTest(mode=mode):
+                raw=self.raw();raw["general"].update(chart="spot",size_mode=mode,capital=1000,lots=2,max_lots=10,risk_pct=10)
+                if mode=="risk":raw["cases"][0]["sl"]=dict(mode="pts",val=10)
+                expected=model(D,raw)["trades"]
+                self.assertEqual([t["lots"] for t in expected],expected_lots)
+                prior=[]
+                with patch.object(gb,"make_feed",side_effect=AssertionError("no provider")):
+                    for d in range(first,first+3):
+                        # No open mark, same-day record or independent basket
+                        # can inflate the serial single-leg realized budget.
+                        extras=[dict(expected[0],open=True,net=900000),
+                                dict(expected[0],basket=True,net=900000),
+                                dict(expected[0],date=gb.day_str(d),net=900000)]
+                        rows=gb.paper_eval(D,raw,d*1440+565,closed=prior+extras)
+                        self.assertEqual(rows,[t for t in expected if t["date"]==gb.day_str(d)])
+                        prior.extend(rows)
+                        # Exact checkpoint JSON round-trip between sessions.
+                        import json
+                        prior=json.loads(json.dumps(gb.clean(prior),allow_nan=False))
+                self.assertEqual(prior,expected)
+
+    def test_nonfixed_sizing_uses_exact_persisted_cents_and_refuses_incomplete_prior(self):
+        D=fixture()
+        first=gb.day_int("2026-12-07")
+        for key,ct in list(D.opt.items()):
+            if key[1]=="CE":
+                t,o,h,l,c=ct
+                entry=o[t==first*1440+560][0]
+                rows=(t//1440==first)&(t%1440>=562)
+                values=[a.copy() for a in (o,h,l,c)]
+                for a in values:a[rows]=entry+49.9999
+                D.opt[key]=(t,*values)
+        raw=self.raw();raw["general"].update(chart="spot",size_mode="compound",capital=1000,lots=2,max_lots=10)
+        trades=model(D,raw)["trades"]
+        # Raw modeled gain is 499.999. Settled receipt is ₹500.00,
+        # therefore both paths must advance to exactly three whole lots.
+        self.assertEqual((trades[0]["net"],trades[1]["lots"]),(500.0,3))
+        self.assertEqual(gb.paper_eval(D,raw,(first+1)*1440+565,closed=[trades[0]]),[trades[1]])
+        for prior in ([dict(trades[0],open=None)],[trades[0],copy.deepcopy(trades[0])],
+                      [dict(trades[0],net=499.999)],[{k:v for k,v in trades[0].items() if k!="date"}]):
+            with self.assertRaisesRegex(ValueError,"Exact prior single-leg realized evidence unavailable"):
+                gb.paper_eval(D,raw,(first+1)*1440+565,closed=prior)
+        raw["general"]["size_mode"]="fixed"
+        # Legacy incomplete summary cannot affect an explicitly fixed size.
+        self.assertEqual(gb.paper_eval(D,raw,(first+1)*1440+565,closed=[{"net":500}])[0]["lots"],2)
+
     def test_open_before_due_has_no_missing_exit_diagnostic(self):
         D=fixture()
         self.short_ce(D)
