@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from unittest import TestCase
 from gb_backend.strategy.setup_scan import date_window, scan, engine_module
 from gb_backend.ai.scan_receipts import seal_page
@@ -35,6 +35,69 @@ class SavedSetupScanTests(TestCase):
         self.settings["cases"][0]["entry"]=[self.engine.slot("rsi","above","number",50)]
         case=scan(self.saved,self.rows,self.day,self.day,engine=self.engine)["days"][0]["cases"][0]
         self.assertEqual(case["state"],"condition_source_or_operator_unavailable")
+
+    def contract_dataset(self):
+        from gb_backend.database.derivative_identity import upstox_option_identity
+        expiry="2025-10-02"
+        identity=upstox_option_identity("NSE_FO|101|02-10-2025","N50",expiry,26000,"CE",1,65,"FIXTURE CE")
+        start=int(datetime.fromisoformat("2025-10-01T09:15:00+05:30").timestamp())
+        options=[dict(series_id=identity["series_id"],ts=start+i*60,trade_day=self.day.isoformat(),
+                      open="25",high="26",low="24",close="25",volume=3,volume_zero_ambiguous=False,
+                      revision_epoch=0,batch_digest="b"*64) for i in range(375)]
+        return dict(scope=dict(instrument="N50",option_archive="upstox_option",first=self.day.isoformat(),last=self.day.isoformat()),spot=self.rows,
+                    contracts=[identity],options=options)
+
+    def fixed_selected_case(self):
+        c=self.settings["cases"][0]
+        c.update(exp="selected",expiry_date="2025-10-02",strike={"mode":"fixed","fixed":26000},
+                 entry=[self.engine.slot("close","above","number",20)])
+        return c
+
+    def test_exact_premium_single_contract_and_incomplete_session(self):
+        self.fixed_selected_case()
+        self.settings["general"]["chart"]="prem"
+        data=self.contract_dataset()
+        # 09:20 open/minute close belongs to the NEXT chart bucket.
+        data["options"][5].update(open="99",high="100",low="98",close="99")
+        result=scan(self.saved,self.rows,self.day,self.day,engine=self.engine,contract_data=data)
+        c=result["days"][0]["cases"][0]
+        self.assertEqual(result["scope"],"saved_entry_condition_research")
+        self.assertEqual((c["state"],c["matches"]),("premium_condition_matches",3))
+        self.assertEqual(c["samples"][0]["conditions"][0]["left"],"25.0")
+        self.assertEqual(c["samples"][0]["condition_state"],"premium_condition_true")
+        self.assertEqual(c["contract_evidence"][0]["state"],"complete_nominal_contract_session")
+        self.assertEqual(c["contract_evidence"][0]["series_id"],data["contracts"][0]["series_id"])
+        self.assertEqual(c["contract_evidence"][0]["sample_closes"][0],
+                         {"closed_at":"2025-10-01T09:20:00+05:30","close":"25"})
+        self.assertFalse(result["execution_eligible"])
+        self.assertFalse(result["contract_mapping_verified"])
+        # A missing minute cannot be filled by a spot observation or another strike.
+        data["options"].pop(0)
+        c=scan(self.saved,self.rows,self.day,self.day,engine=self.engine,contract_data=data)["days"][0]["cases"][0]
+        self.assertEqual((c["state"],c["matches"]),("missing_or_incomplete_contract_session",0))
+        self.settings["cases"][0]["strike"]["fixed"]=26050
+        data.update(contracts=[],options=[])
+        c=scan(self.saved,self.rows,self.day,self.day,engine=self.engine,contract_data=data)["days"][0]["cases"][0]
+        self.assertEqual((c["state"],c["matches"]),("exact_archived_contract_unavailable",0))
+
+    def test_spot_multi_leg_reports_each_exact_retained_state(self):
+        c=self.fixed_selected_case()
+        ce=self.engine.default_leg("BUY","CE")
+        pe=self.engine.default_leg("SELL","PE")
+        for leg, strike in ((ce,26000),(pe,25900)):
+            leg.update(exp="selected",expiry_date="2025-10-02",strike={"mode":"fixed","fixed":strike})
+        c["legs"]=[ce,pe]
+        data=self.contract_dataset()
+        result=scan(self.saved,self.rows,self.day,self.day,engine=self.engine,contract_data=data)
+        c=result["days"][0]["cases"][0]
+        self.assertEqual(c["state"],"spot_condition_matches")
+        self.assertEqual([e["state"] for e in c["contract_evidence"]],
+                         ["complete_nominal_contract_session","exact_archived_contract_unavailable"])
+        self.assertEqual(c["full_setup_state"],"unknown_contract_and_execution_evidence")
+        self.assertFalse(result["execution_eligible"])
+        self.settings["general"]["chart"]="prem"
+        c=scan(self.saved,self.rows,self.day,self.day,engine=self.engine,contract_data=data)["days"][0]["cases"][0]
+        self.assertEqual(c["state"],"premium_chart_requires_single_fixed_selected_contract")
 
     def test_first_bar_offset_is_unknown_and_not_a_match(self):
         self.settings["general"]["win_to"]="09:20"

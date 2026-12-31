@@ -1565,13 +1565,22 @@ class MarketMixin:
     def strategy_setup_scan(self,token,body):
         """Saved revision spot-condition research, with no order or run authority."""
         from gb_backend.strategy.revision_review import owned_revision
-        from gb_backend.strategy.setup_scan import date_window,scan
-        from .pg_index_minutes import setup_scan_minutes
+        from gb_backend.strategy.setup_scan import date_window,scan,normalized,engine_module
+        from gb_backend.strategy.setup_contracts import selected_keys
+        from .pg_index_minutes import setup_scan_minutes,SOURCE
         with self.workspace(token) as (c,owner):
             saved=owned_revision(c,owner,body["strategy_id"],body["snapshot_hash"])
         start,end=date_window(body["start"],body["end"],dt.datetime.now(IST).date())
-        rows=setup_scan_minutes(self.market_reader,saved["instrument"],start,end)
-        try:result=scan(saved,rows,start,end)
+        try:
+            data=None
+            keys=selected_keys(normalized(engine_module(),saved["settings"]))
+            if keys:
+                # Same repeatable-read snapshot for spot and exact retained option rows.
+                from .builder_history import read_setup_dataset
+                data,_=read_setup_dataset(self.market_reader,dict(instrument=saved["instrument"],
+                    first=start.isoformat(),last=end.isoformat(),spot_source=SOURCE,option_archive="upstox_option"),keys)
+            rows=data["spot"] if data is not None else setup_scan_minutes(self.market_reader,saved["instrument"],start,end)
+            result=scan(saved,rows,start,end,contract_data=data)
         except (KeyError,AttributeError,OverflowError,IndexError,TypeError,ValueError):
             raise Denied("strategy_setup_research_unavailable") from None
         # Reauthorize immediately before releasing private evidence.
