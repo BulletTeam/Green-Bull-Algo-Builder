@@ -23,6 +23,33 @@ def _now(clock):
     return current
 
 
+def kotak_broker_evidence_fresh(report,now):
+    """Recheck the source exchange clock, not only the enclosing review clock.
+
+    The oldest timestamp is captured from the actual candidate quote and
+    all verified held-position liquidation marks. Never refresh or infer it.
+    """
+    try:
+        if not isinstance(now,dt.datetime) or now.utcoffset() is None:
+            return False
+        raw=(report["observed_at"],report["preflight"]["broker_observed_at"],
+             report["oldest_broker_observed_at"])
+        if any(not isinstance(v,str) or len(v)>64 for v in raw):
+            return False
+        reviewed,quote,oldest=map(dt.datetime.fromisoformat,raw)
+        if any(stamp.utcoffset() is None for stamp in (reviewed,quote,oldest)):
+            return False
+        day=report["session_day"]
+        if not all(stamp.astimezone(IST).date().isoformat()==day for stamp in (now,reviewed,quote,oldest)):
+            return False
+        return (oldest<=quote<=reviewed and
+                0<=(reviewed-oldest).total_seconds()<=2 and
+                0<=(now-reviewed).total_seconds()<=5 and
+                0<=(now-oldest).total_seconds()<=5)
+    except (KeyError,TypeError,ValueError,OverflowError):
+        return False
+
+
 def review_flat_limit_candidate(session,base,consumer,trade_headers,*,account_id,account_ucc,
                                 observations,catalog,terms,policy,verify_account,clock,select_bounded_limit=False,allow_position_risk=False):
     """Compose tick, broker books, depth, margin and shared policy without sending.
@@ -98,7 +125,9 @@ def review_flat_limit_candidate(session,base,consumer,trade_headers,*,account_id
     return dict(source=source,account_id=str(account_id),
                 session_day=day.isoformat(),contract=contract,preflight=evidence,risk=risk,
                 state="blocked" if risk["blockers"] else "review_passed",
-                observed_at=now.isoformat(),execution_eligible=False,live_orders_enabled=False,
+                observed_at=now.isoformat(),
+                oldest_broker_observed_at=min([broker_time,*marks_time]).isoformat(),
+                execution_eligible=False,live_orders_enabled=False,
                 **({"bounded_proposal":proposal} if proposal is not None else {}))
 
 

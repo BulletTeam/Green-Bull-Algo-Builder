@@ -861,6 +861,19 @@ class KotakWholeRouteTests(unittest.TestCase):
             self.auth.certify_kotak_live_attempt=Mock()
             adapter=live_dispatch.active_execution_adapter(self.auth,self.owner,"kotak")
             adapter.require_saved_session("db",self.account)
+            # A valid aggregate clock cannot hide a stale broker source clock.
+            from datetime import timedelta
+            proof=dict(account_id=str(self.account),state="review_passed",execution_eligible=False,
+                account_risk_verified=True,risk={"blockers":[]},session_day=self.now.date().isoformat(),
+                observed_at=self.now.isoformat(),
+                oldest_broker_observed_at=(self.now-timedelta(seconds=2)).isoformat(),
+                preflight=dict(broker_observed_at=(self.now-timedelta(seconds=1)).isoformat(),
+                    side="buy",quantity=25,limit_price="100.05"))
+            candidate=dict(contract={"trading_symbol":"FIXTURE"},side="buy",quantity=25)
+            self.assertEqual(adapter.validate_limit(proof,self.account,candidate,
+                self.now+timedelta(seconds=3))["limit_price"],"100.05")
+            with self.assertRaisesRegex(Denied,"execution_preflight_stale"):
+                adapter.validate_limit(proof,self.account,candidate,self.now+timedelta(seconds=4))
             with self.assertRaisesRegex(Denied,"kotak_executor_not_certified"):
                 adapter.require_saved_session("db",uuid4())
             context["broker_whitelist_verified"]=False

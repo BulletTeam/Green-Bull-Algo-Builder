@@ -143,8 +143,11 @@ class KotakClaimedTransportTests(unittest.TestCase):
         evidence=dict(run_id=str(run),account_id=str(account),session_day=terms["session_day"],
             observed_at=now.isoformat(),state="review_passed",execution_eligible=False,
             account_risk_digest="digest",risk={"blockers":[]},contract=mapping,
+            oldest_broker_observed_at=(now-dt.timedelta(seconds=2)).isoformat(),
             preflight=dict(reference=terms["reference"],instrument_key="321",
-                side="buy",quantity=50,limit_price="100.05"))
+                side="buy",quantity=50,limit_price="100.05",
+                broker_observed_at=(now-dt.timedelta(seconds=1)).isoformat()))
+        current=[now]
         row=dict(run_id=run,account_id=account,terms=terms,contract=canonical,event_index=0)
         risk=dict(digest="digest",policy=dict(emergency_latched=False))
         session=Mock(trust_env=False,proxies={})
@@ -169,7 +172,7 @@ class KotakClaimedTransportTests(unittest.TestCase):
 
         def send(ident=claim):
             return workspace.submit_claimed_kotak_order(auth,owner,run,attempt,account,
-                terms,evidence,ident,session=session,lease=lease,registered_ip="8.8.8.8",clock=lambda:now)
+                terms,evidence,ident,session=session,lease=lease,registered_ip="8.8.8.8",clock=lambda:current[0])
 
         with ExitStack() as stack:
             for module,name,settings in (
@@ -195,6 +198,26 @@ class KotakClaimedTransportTests(unittest.TestCase):
             wire.assert_called_once()
             self.assertEqual(wire.call_args.args[1],"POST")
             wire.reset_mock()
+
+            # Aggregate review is only four seconds old, but the oldest
+            # broker evidence is six: it cannot reach the native mutation.
+            current[0]=now+dt.timedelta(seconds=4)
+            with self.assertRaisesRegex(Denied,"kotak_execution_evidence_stale"):send()
+            wire.assert_not_called()
+            current[0]=now
+            def delayed_cert(**_):
+                current[0]=now+dt.timedelta(seconds=4)
+                return cert.return_value
+            cert.side_effect=delayed_cert
+            with self.assertRaisesRegex(workspace.NeoError,"native_mutation_not_authorized"):send()
+            wire.assert_not_called()
+            cert.side_effect=None
+            current[0]=now
+            oldest=evidence.pop("oldest_broker_observed_at")
+            with self.assertRaisesRegex(Denied,"kotak_execution_evidence_stale"):send()
+            wire.assert_not_called()
+            evidence["oldest_broker_observed_at"]=oldest
+
             risk["digest"]="changed"
             with self.assertRaisesRegex(Denied,"kotak_execution_risk_changed"):send()
             wire.assert_not_called()

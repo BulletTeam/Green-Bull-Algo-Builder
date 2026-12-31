@@ -265,7 +265,7 @@ def submit_claimed_kotak_order(auth,owner,run_id,attempt_id,account,terms,report
     from gb_backend.execution.live_reconciliation import _active_execution_provider
     from gb_backend.execution.pg_order_lifecycle import (live_account_risk_scope,read_live_attempt,
         require_active_live_run,read_live_run_state)
-    from gb_backend.execution.kotak_readiness import IST
+    from gb_backend.execution.kotak_readiness import kotak_broker_evidence_fresh
     from gb_backend.execution.kotak_runtime import _quote_reference
 
     certify=getattr(auth,"certify_kotak_live_attempt",None)
@@ -300,9 +300,8 @@ def submit_claimed_kotak_order(auth,owner,run_id,attempt_id,account,terms,report
     if stamp.utcoffset() is None:raise Denied("kotak_execution_evidence_stale")
 
     def fresh(now):
-        return (isinstance(now,datetime) and now.utcoffset() is not None
-            and now.astimezone(IST).date().isoformat()==terms["session_day"]
-            and 0<=(now-stamp).total_seconds()<=5)
+        return (kotak_broker_evidence_fresh(report,now)
+                and report.get("session_day")==terms["session_day"])
 
     def binding():
         now=clock()
