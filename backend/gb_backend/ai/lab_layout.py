@@ -208,8 +208,20 @@ def strategy_references(layout):
                     seen.add(key)
                     yield dict(strategy)
 
+def project_metadata(value):
+    """Bounded authored metadata only, not private source data or credentials."""
+    if not isinstance(value,dict) or set(value)!={'tags','favorite','checkpoint'} or type(value['favorite']) is not bool:
+        raise ValueError('invalid project metadata')
+    tags=value['tags'];checkpoint=value['checkpoint']
+    if not isinstance(tags,list) or len(tags)>8 or not isinstance(checkpoint,str) or len(checkpoint)>60:
+        raise ValueError('invalid project metadata')
+    tags=[label(t,32) for t in tags]
+    if len({t.casefold() for t in tags})!=len(tags):raise ValueError('duplicate project tags')
+    return dict(tags=tags,favorite=value['favorite'],checkpoint=checkpoint.strip())
+
+
 def validate(layout):
-    if not isinstance(layout,dict) or set(layout)!={"active","labs"} or not isinstance(layout["labs"],list) or not 1<=len(layout["labs"])<=4:raise ValueError("invalid layout")
+    if not isinstance(layout,dict) or set(layout)-{"project_meta"}!={"active","labs"} or not isinstance(layout["labs"],list) or not 1<=len(layout["labs"])<=4:raise ValueError("invalid layout")
     result=[];seen=set()
     for lab in layout["labs"]:
         if not isinstance(lab,dict) or set(lab)-{"draft","engine_scope","groups","benchmark","book","risk_terms"}!={"id","name","kind","members","strategy","panels"}:raise ValueError("invalid lab")
@@ -270,7 +282,9 @@ def validate(layout):
             item["risk_terms"]=normalize_context(lab["kind"],item.get("draft"),lab["risk_terms"])
         result.append(item)
     if ident(layout["active"]) not in seen:raise ValueError("invalid active lab")
-    return dict(active=layout["active"],labs=result)
+    out=dict(active=layout["active"],labs=result)
+    if "project_meta" in layout:out["project_meta"]=project_metadata(layout["project_meta"])
+    return out
 
 def _portfolio_histories(members,results):
     """Exact selected histories; preserve the internal close-only adapter."""
