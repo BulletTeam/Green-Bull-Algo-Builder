@@ -56,5 +56,17 @@ vm.runInContext(tabs,ctx);
   // The same restore helper used by 99_init.js can reload the saved draft.
   const restored=vm.runInContext('META={defaults:seed,case:{entry:[],exit:[]},slot:{}};S=fixSettings(JSON.parse(localStorage.getItem("ab_S2")));S',ctx);
   assert.equal(restored.general.lots,8);assert.equal(restored.general.win_from,'10:15');
+  // New strike mode starts without a fixed field. Use the actual core
+  // select and number event callbacks (no default zero or hidden ATM).
+  vm.runInContext("S.cases=[{strike:{mode:'offset',off:0}}]",ctx);
+  const mode=vm.runInContext("selCtl('cases.0.strike.mode',[['offset','ATM'],['fixed','Fixed strike']])",ctx);
+  mode.value='fixed';mode.listeners.change();
+  assert.equal(JSON.parse(saved.get('ab_S2')).cases[0].strike.mode,'fixed');
+  assert.equal(JSON.parse(saved.get('ab_S2')).cases[0].strike.fixed,undefined);
+  const exact=vm.runInContext("numCtl('cases.0.strike.fixed','Exact strike','any')",ctx);
+  assert.equal(exact.value,'');
+  exact.value='24100';exact.listeners.input();
+  assert.deepEqual(JSON.parse(saved.get('ab_S2')).cases[0].strike,{mode:'fixed',off:0,fixed:24100});
+  console.log('Builder fixed-strike mode change, blank field and exact draft persistence PASS');
   console.log('Builder unblurred draft restore, invalid numeric input gate, explicit zero, current Run snapshot and storage failure PASS');
 })().catch(e=>{console.error(e);process.exitCode=1;});
