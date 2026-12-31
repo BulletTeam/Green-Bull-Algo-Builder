@@ -157,6 +157,81 @@ class StrategyParity(unittest.TestCase):
         self.assertTrue(any(l["strike"]==23950. and l["entry_minute"]==self.start+3 for l in modeled["legs"]))
         self.assertEqual(review["legs"],[])
 
+    def test_multicase_readonly_opening_review_keeps_immutable_case_scope(self):
+        # Two enabled baskets run independently on the exact same observed prefix.
+        # One disabled case between them proves that indices are original, not compacted.
+        from copy import deepcopy
+        from gb_backend.execution.strategy_model_orders import (
+            review_initial_live_entry, reserve_initial_live_entry)
+        a=deepcopy(self.raw["cases"][0]);a["name"]="A";a["basket"]={}
+        b=deepcopy(a);b["name"]="B"
+        a["legs"][0].update(exp="near",strike=dict(mode="fixed",fixed=24000))
+        b["legs"][0].update(exp="next",strike=dict(mode="fixed",fixed=24000))
+        self.raw["cases"]=[a,dict(on=False),b]
+        self.d._strict_paper=True
+        self.d._basket_catalog_strikes=self.d.strikes.copy()
+        # Only completed spot minutes are permitted by the review boundary.
+        self.d.t=self.d.t[:2]
+        for name in ("o","h","l","c","v"):
+            setattr(self.d,name,getattr(self.d,name)[:2])
+        gb._spot_finish(self.d,lambda _:None)
+        contracts=[]
+        for i,(expiry,opt,strike) in enumerate(self.d.opt):
+            contracts.append(dict(expiry=gb.day_str(expiry),option_type=opt,strike=strike,
+                lot_size=10,tick_size="0.05",groww_symbol="NSE-FIXTURE-"+str(i),exchange_token=str(i+1)))
+        owner,run,account,strategy=uuid4(),uuid4(),uuid4(),uuid4()
+        digest=hashlib.sha256(json.dumps(self.raw,sort_keys=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()
+        route={"fixture":True}
+        row=dict(instrument="N50",route_binding=route,strategy_id=strategy,
+                 strategy_revision=digest,settings=self.raw)
+        state=dict(account_id=str(account),session_day=self.date,pending_bindings=[],
+                   recorded_attempts=0,legs=[])
+        db=SimpleNamespace(mappings=lambda:SimpleNamespace(first=lambda:row))
+        now=datetime.fromisoformat(self.date+"T09:17:00").replace(tzinfo=IST)
+        with patch.object(ledger,"_live_run",return_value={"snapshot":{}}),patch.object(ledger,"q",return_value=db) as q, \
+             patch.object(ledger,"_confirmed_review_state",return_value=state), \
+             patch.object(gb,"make_feed",side_effect=AssertionError("no network")):
+            result=review_initial_live_entry(None,owner,run,engine=gb,dataset=self.d,
+                route=route,contracts=contracts,now=now)
+            self.assertEqual(result["state"],"multi_case_initial_model_review")
+            self.assertEqual(result["candidates"],[])
+            self.assertFalse(result["execution_eligible"] or result["live_orders_enabled"])
+            cases=result["case_reviews"]
+            self.assertEqual([case["case_index"] for case in cases],[0,2])
+            for case in cases:
+                self.assertEqual((case["owner_id"],case["run_id"],case["account_id"]),
+                                 (str(owner),str(run),str(account)))
+                self.assertEqual((case["strategy_id"],case["strategy_revision"]),(str(strategy),digest))
+                self.assertEqual(len(case["legs"]),2)
+                self.assertTrue(all(json.loads(x["trade_key"])[1]==case["case_index"]
+                                    for x in case["legs"].values()))
+            self.assertFalse(set(cases[0]["legs"]) & set(cases[1]["legs"]))
+            self.assertEqual([next(leg["contract"]["expiry"] for leg in case["legs"].values()
+                                   if leg["contract"]["option_type"]=="CE") for case in cases],
+                             ["2026-12-10","2026-12-17"])
+            # Existing persisted-case contract validates each group independently
+            # and rejects a false join to the other case even if tokens overlap.
+            for case in cases:
+                ledger._require_pinned_case_scope({"_confirmed_case_binding":case},
+                    owner,run,account,strategy,digest)
+                with self.assertRaises(ValueError):
+                    ledger._require_pinned_case_scope({"_confirmed_case_binding":dict(case,case_index=1)},
+                        owner,run,account,strategy,digest)
+            missing=[contract for contract in contracts
+                     if contract["expiry"]!="2026-12-17"]
+            denied=review_initial_live_entry(None,owner,run,engine=gb,dataset=self.d,
+                route=route,contracts=missing,now=now)
+            self.assertEqual(denied["state"],"entry_model_evidence_unavailable")
+            self.assertEqual(denied["case_reviews"],[])
+            self.assertEqual(denied["candidates"],[])
+            self.assertFalse(denied["execution_eligible"])
+            # Public read-only model review is not a reservation; the existing
+            # active and stopped-ledger reservation entry still denies multi-case.
+            r=reserve_initial_live_entry(None,owner,run,engine=gb,dataset=self.d,
+                route=route,contracts=contracts,now=now,limit_evidence={},catalog={})
+            self.assertEqual(r["state"],"initial_fixed_case_required")
+            self.assertTrue(all("SELECT" in call.args[1] for call in q.call_args_list))
+
     def test_dynamic_live_without_checkpoint_does_not_infer_hedge_fills(self):
         self.raw["cases"][0]["basket"]["auto_hedge"]=True
         trade,=gb.backtest(self.d,self.raw,light="trades")["trades"]

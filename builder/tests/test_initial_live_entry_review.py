@@ -218,7 +218,23 @@ class InitialEntryReviewTests(unittest.TestCase):
 
     def test_multiple_enabled_cases_still_cannot_reserve(self):
         self.raw["cases"].append(dict(self.raw["cases"][0],name="Other case"))
-        self.assertEqual(self.review()["state"],"initial_fixed_case_required")
+        # The canonical serial model only selects the first competing single
+        # case. Read-only grouping is a model review, not permission to reserve.
+        review=self.review()
+        self.assertEqual(review["state"],"multi_case_initial_model_review")
+        self.assertEqual(review["candidates"],[])
+        self.assertEqual([x["case_index"] for x in review["case_reviews"]],[0])
+        self.assertFalse(review["execution_eligible"] or review["live_orders_enabled"])
+        # Exercise the actual reservation function, not the read-only wrapper.
+        with patch.object(ledger,"_live_run",return_value={"snapshot":{}}), \
+             patch.object(ledger,"q",return_value=self.db) as query, \
+             patch.object(ledger,"_confirmed_review_state",return_value=self.state), \
+             patch.object(ledger,"stage_live_order_attempt") as stage:
+            reserved=reserve_initial_live_entry(None,self.owner,self.run,engine=gb,dataset=self.dataset,
+                route=self.route,contracts=self.contracts,now=self.now,limit_evidence={},catalog={})
+            self.assertEqual(reserved["state"],"initial_fixed_case_required")
+            stage.assert_not_called()
+            self.assertTrue(all("SELECT" in c.args[1] for c in query.call_args_list))
 
 
     def test_case_binding_keeps_original_index_when_earlier_case_is_disabled(self):

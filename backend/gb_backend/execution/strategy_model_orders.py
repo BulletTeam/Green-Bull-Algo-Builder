@@ -286,7 +286,7 @@ def verify_model_checkpoint(c,owner,run_id,account,snapshot,contracts,exchange):
 
 def review_initial_live_entry(c,owner,run_id,*,engine,dataset,route,contracts,now):
     return _review_initial_live_entry(c,owner,run_id,engine=engine,dataset=dataset,
-                                      route=route,contracts=contracts,now=now)
+                                      route=route,contracts=contracts,now=now,allow_multi_case_preview=True)
 
 
 def auto_hedge_entry_specs(engine,cfg,candidates):
@@ -350,15 +350,17 @@ def confirmed_auto_hedge_specs(engine,cfg,plan,actual):
 
 
 def _review_initial_live_entry(c,owner,run_id,*,engine,dataset,route,contracts,now,
-                               basket_prefix=False,include_case_binding=False,closed_rule_observations=None):
+                               basket_prefix=False,include_case_binding=False,closed_rule_observations=None,
+                               allow_multi_case_preview=False):
     """Trusted host, read-only first-entry review for a stopped Live run.
 
     Dataset and catalog must be assembled by the exact authenticated feed,
     not supplied by an HTTP client. This is a model decision, never a fill,
     executable price, broker reservation, or permission to start trading.
-    Only a first, still-open, fixed-size single case on the latest completed
-    minute is eligible for review; adjustment and existing exposure need
-    authoritative fill-driven replay.
+    Only a first, still-open, fixed-size case on the latest completed minute
+    is eligible for reservation review; adjustment and existing exposure need
+    authoritative fill-driven replay. The separate read-only preview may group
+    several pristine cases, but cannot reserve them or change these gates.
     """
     from datetime import datetime
     from uuid import UUID
@@ -399,6 +401,10 @@ def _review_initial_live_entry(c,owner,run_id,*,engine,dataset,route,contracts,n
         return blocked("entry_history_incomplete")
     st,cases=_normalized_review_settings(engine,row["settings"])
     if len(cases)!=1 or st["general"]["size_mode"]!="fixed":
+        if (len(cases)>1 and st["general"]["size_mode"]=="fixed"
+                and allow_multi_case_preview and not basket_prefix and not include_case_binding):
+            return _preview_initial_case_groups(owner,run_id,row,state,engine,dataset,st,
+                                                cutoff,contracts,base,closed_rule_observations)
         return blocked("initial_fixed_case_required")
     case=cases[0]
     auto_hedge=False;mixed_roll=False
@@ -500,6 +506,58 @@ def _initial_case_binding(owner,run_id,account_id,revision,settings,orders):
         raise ValueError("case binding requires entries")
     return dict(version=1,owner_id=str(owner),run_id=str(run_id),account_id=str(account),
                 strategy_id=str(strategy),strategy_revision=digest,case_index=selected_case,legs=legs)
+
+
+def _preview_initial_case_groups(owner,run_id,revision,state,engine,dataset,settings,
+                                 cutoff,contracts,base,closed_rule_observations):
+    """Read-only first-entry model scope for multiple enabled cases.
+
+    Evaluate the *full* settings once, preserving canonical case arbitration.
+    Each group has its original immutable case index and exact leg identities.
+    No flat candidates, no reserved plan, no execution permit or guessed fill.
+    The singular active reservation and confirmed lifecycle stay unchanged.
+    """
+    def blocked(reason):return dict(base,state=reason,candidates=[],case_reviews=[])
+    try:
+        options=(dict(closed_rule_observations=closed_rule_observations)
+                 if type(closed_rule_observations) is list and settings["general"]["chart"]=="spot" else {})
+        trades=engine.clean(engine.paper_eval(dataset,settings,cutoff,**options))
+        if not trades:return blocked("awaiting_entry_signal")
+        # A first-entry preview cannot treat earlier hypothetical positions,
+        # completed exits or duplicate trade groups as confirmed run history.
+        if (any(not t["open"] or t["entry_minute"]!=cutoff-1 for t in trades)
+                or len({t["case_index"] for t in trades})!=len(trades)):
+            return blocked("historical_or_competing_model_trade")
+        exchange={"N50":"NSE","BN":"NSE","SEN":"BSE"}[revision["instrument"]]
+        orders=model_orders(run_id,dict(now=cutoff,execution_started_minute=cutoff-1,
+                            closed=[],today=trades),contracts,exchange)
+        grouped={}
+        for rid,order in orders.items():
+            event=order["event"]
+            if event["phase"]!="entry" or event["minute"]!=cutoff-1:
+                return blocked("initial_entry_model_not_pristine")
+            index=json.loads(event["trade_key"])[1]
+            grouped.setdefault(index,{})[rid]=order
+        if set(grouped)!={t["case_index"] for t in trades}:
+            return blocked("initial_case_binding_unavailable")
+        bindings=[]
+        for index,group in sorted(grouped.items()):
+            case=settings["cases"][index]
+            if len(case["legs"])>1:
+                cfg=engine.sell_norm(engine.unified_to_sell_cfg(settings,case))
+                if cfg["rules"]["auto_hedge"]:
+                    candidates=[dict(candidate_id=str(rid),side=o["side"],quantity=o["quantity"],
+                                     contract=o["contract"]) for rid,o in group.items()]
+                    auto_hedge_entry_specs(engine,cfg,candidates)
+                elif len(group)!=len(case["legs"]):
+                    return blocked("initial_entry_model_not_pristine")
+            elif len(group)!=1:
+                return blocked("initial_entry_model_not_pristine")
+            bindings.append(_initial_case_binding(owner,run_id,state["account_id"],revision,settings,group))
+    except (ValueError,KeyError,TypeError,OverflowError,IndexError,InvalidOperation,ZeroDivisionError):
+        return blocked("entry_model_evidence_unavailable")
+    return dict(base,state="multi_case_initial_model_review",candidates=[],case_reviews=bindings,
+                session_day=state["session_day"])
 
 
 def _pin_initial_case_binding(c,owner,run_id,binding,receipt,plan=None):
