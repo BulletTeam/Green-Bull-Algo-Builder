@@ -2213,7 +2213,7 @@ def exercise_browser(pools,directory,root):
             expect(page.get_by_label("Notebook title",exact=True)).to_have_value("Research journal")
             expect(page.get_by_label("Verify source",exact=True)).to_be_checked()
             expect(page.get_by_label("Heading 1",exact=True)).to_have_value("Evidence notes")
-            for i,expected_citation in enumerate(("Immutable saved source","Stored daily range ·","Read-only configuration","Retained historical simulation","Saved criteria only"),1):
+            for i,expected_citation in enumerate(("Immutable saved source","Stored daily range ·","Read-only saved identity","Retained historical simulation","Saved criteria only"),1):
                 page.get_by_role("button",name="Inspect citation "+str(i),exact=True).click()
                 expect(page.get_by_text(expected_citation,exact=False)).to_be_visible()
             print("NOTEBOOK TYPED CITATIONS PASS: actual owner snapshot/range, exact revision, retained run and definition links reopen and inspect via user controls; no new run")
