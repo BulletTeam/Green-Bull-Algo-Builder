@@ -1703,6 +1703,13 @@ class MarketMixin:
         return self._scan_page(token,self._resolve_scan(token,body),body["after"])
 
     def _scan_page(self,token,criteria,after):
+        with self.identity.transaction() as c:self.principal(c,token)
+        result=self._scan_page_public(criteria,after)
+        with self.identity.transaction() as c:self.principal(c,token)
+        return result
+
+    def _scan_page_public(self,criteria,after):
+        """Server-internal stored market evaluator; never accepts a caller principal."""
         from gb_backend.ai.advanced_scan import evaluate,VERSION
         from gb_backend.ai.research_evidence import canonical
         from gb_backend.ai.scan_receipts import observation_digest,seal_page
@@ -1710,7 +1717,6 @@ class MarketMixin:
         timeframe=criteria.get("timeframe","daily")
         symbols=criteria.get("symbols",[])
         history_limit=700 if timeframe=="weekly" else 131
-        with self.identity.transaction() as c:self.principal(c,token)
         if after is not None and not isinstance(after,str):raise ValueError("invalid cursor")
         cursor=uuid.UUID(after) if after is not None else None
         if self.market_reader is None:raise Denied("market_service_unavailable")
@@ -1752,7 +1758,6 @@ class MarketMixin:
             counts[result["state"]]+=1
         # Explicit symbols absent from the catalog are not silently treated as no match.
         missing=sorted(set(symbols)-{r["symbol"] for r in items}) if symbols and cursor is None else []
-        with self.identity.transaction() as c:self.principal(c,token)
         return seal_page(dict(criteria=criteria,criteria_sha256=canonical(criteria)[1],method=VERSION,items=items,counts=counts,
                     timeframe=timeframe,missing_catalog_symbols=missing,
                     next=str(selected[-1]["instrument_id"]) if len(ids)>50 else None,scanned=len(items),
@@ -1813,6 +1818,14 @@ class MarketMixin:
                 if row["archived_at"] is not None:raise Denied("scan_revision_archived")
                 ident=row["scan_id"]
         return dict(scan_id=str(ident),name=name,digest=digest,criteria=criteria)
+
+    def saved_scan_alert_list(self,token):
+        from .saved_scan_alerts import list_alerts
+        return list_alerts(self,token)
+
+    def saved_scan_alert_set(self,token,body):
+        from .saved_scan_alerts import set_alert
+        return set_alert(self,token,body)
 
     def advanced_scan_library(self,token):
         with self.workspace(token) as (c,owner):

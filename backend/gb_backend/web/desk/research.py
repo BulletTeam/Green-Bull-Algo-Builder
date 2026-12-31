@@ -369,11 +369,32 @@ async function refreshScanLibrary(){
  const gen=epoch,rev=++scanLibraryRev;$('scanLibraryRefresh').disabled=true;
  try{
   const r=await api('/api/workspace/scans/library');if(gen!==epoch||rev!==scanLibraryRev)return;
+  let alertRules=null;
+  try{const a=await api('/api/workspace/scans/alerts');alertRules=new Map(a.items.map(x=>[x.scan_id,x]));}catch(_){}
+  if(gen!==epoch||rev!==scanLibraryRev)return;
   const host=$('scanLibrary');host.replaceChildren();
   for(const item of r.items){
    const row=node('article','');row.append(node('strong',item.name),node('p',item.criteria.exchange+' · '+(item.criteria.timeframe||'daily')+' · '+(item.criteria.as_of||'Latest stored')+' · '+item.created_at));
    row.append(scanButton('Load saved scan',()=>{invalidateScan();scanTree=structuredClone(item.criteria.filters);setScanScope(item.criteria);$('scanName').value=item.name;setScanView(item.criteria.view);scanSaved=item.scan_id;scanSavedCriteria=JSON.stringify(scanCriteria());renderScanFilters();$('scanStatus').textContent='Loaded immutable saved revision';}));
    if(item.criteria.view?.tags?.length)row.append(node('p','Tags: '+item.criteria.view.tags.join(', ')));
+   const alert=alertRules?.get(item.scan_id);
+   const canAlert=item.criteria.as_of===null&&(item.criteria.timeframe||'daily')==='daily'&&Array.isArray(item.criteria.symbols)&&item.criteria.symbols.length>=1&&item.criteria.symbols.length<=8;
+   if(canAlert&&alertRules!==null){
+    row.append(node('p','Stored daily match alert: '+(alert?.enabled?'enabled':'off')+(alert?.latest?' · last check '+alert.latest.state+' · '+(alert.latest.observed_day||'session unverified'):'')));
+    if(alert?.digest&&alert.digest!==item.digest)row.append(node('p','Alert revision mismatch; cannot change.'));
+    else{
+     const button=scanButton(alert?.enabled?'Disable daily match alert':'Enable daily match alert',async()=>{
+      if(gen!==epoch||rev!==scanLibraryRev)return;
+      const enabled=!alert?.enabled;
+      if(enabled&&!confirm('Enable private daily match alerts for this exact saved scan revision? Stored completed daily observations only, no execution.'))return;
+      button.disabled=true;
+      try{await api('/api/workspace/scans/alerts/set',{scan_id:item.scan_id,digest:item.digest,enabled});if(gen===epoch&&rev===scanLibraryRev)refreshScanLibrary();}
+      catch(e){if(gen===epoch&&rev===scanLibraryRev){button.disabled=false;$('scanStatus').textContent=e.message;}}
+     });
+     row.append(button);
+    }
+   }else if(!canAlert)row.append(node('p','Daily match alert requires latest daily scan with 1–8 explicit symbols.'));
+   else row.append(node('p','Daily match alert service unavailable.'));
    row.append(scanButton('Duplicate scan',()=>{invalidateScan();scanTree=structuredClone(item.criteria.filters);setScanScope(item.criteria);$('scanName').value=duplicateScanName(item.name,r.items);setScanView(item.criteria.view);renderScanFilters();$('scanStatus').textContent='Editable duplicate; save as a new revision.';}));
    row.append(scanButton('Archive scan',async()=>{if(gen!==epoch||!confirm('Archive this scan revision?'))return;try{await api('/api/workspace/scans/archive',{scan_id:item.scan_id});if(gen===epoch){if(scanSaved===item.scan_id)invalidateScan();refreshScanLibrary();}}catch(e){if(gen===epoch)$('scanStatus').textContent=e.message;}}));host.append(row);
   }

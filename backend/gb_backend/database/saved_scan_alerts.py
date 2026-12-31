@@ -1,0 +1,203 @@
+"""Explicitly enabled saved-scan alerts on retained daily observations only.
+
+No provider transports, no execution authority, no client-supplied evaluator
+receipt. The bounded worker only publishes when the exact reviewed latest
+completed equity session and every named symbol agree with the stored page.
+"""
+from datetime import date, datetime, timedelta, timezone
+from threading import Event, Lock, Thread
+from zoneinfo import ZoneInfo
+import json, logging, re, uuid
+
+from sqlalchemy import text
+from gb_backend.ai.research_evidence import canonical
+from gb_backend.market_data.chart_sessions import reviewed_calendar_day
+from gb_backend.database.market_inspector import calendar_rows
+from desk_auth import Denied
+
+IST=ZoneInfo("Asia/Kolkata")
+LOG=logging.getLogger(__name__)
+MAX_SYMBOLS=8
+MAX_RULES=4
+INTERVAL=900
+OWNER_PAGE=8
+
+def q(c,s,**p):return c.execute(text(s),p)
+def _lock(c,owner):
+    q(c,"SELECT pg_advisory_xact_lock(hashtextextended(:u,710286211))",u=str(owner))
+def _scope(c,owner,ident):
+    return q(c,"""SELECT name,digest,criteria,archived_at FROM gb_private.saved_scans
+        WHERE owner_id=:u AND scan_id=:i FOR SHARE""",u=owner,i=ident).mappings().first()
+def _digest(row):return canonical({"name":row["name"],"criteria":row["criteria"]})[1]
+
+def eligible(criteria):
+    return (isinstance(criteria,dict) and criteria.get("as_of") is None
+            and criteria.get("timeframe","daily")=="daily"
+            and isinstance(criteria.get("symbols"),list)
+            and 1<=len(criteria["symbols"])<=MAX_SYMBOLS
+            and criteria.get("exchange") in ("NSE","BSE"))
+
+def _public(r):
+    return dict(scan_id=str(r["scan_id"]),digest=r["digest"],enabled=r["enabled"],
+                revision=r["revision"],checked_at=r["checked_at"].isoformat() if r["checked_at"] else None,
+                latest=r["latest"])
+
+def list_alerts(auth,token):
+    with auth.workspace(token) as (c,u):
+        rows=q(c,"""SELECT a.* FROM gb_private.saved_scan_alerts a
+            JOIN gb_private.saved_scans s USING(owner_id,scan_id)
+            WHERE a.owner_id=:u AND s.archived_at IS NULL ORDER BY a.scan_id""",u=u).mappings().all()
+    return dict(items=[_public(r) for r in rows],live=False,execution_eligible=False)
+
+def set_alert(auth,token,body):
+    if (not isinstance(body,dict) or set(body)!={"scan_id","digest","enabled"}
+            or not isinstance(body["scan_id"],str) or not isinstance(body["digest"],str)
+            or not re.fullmatch("[0-9a-f]{64}",body["digest"]) or type(body["enabled"]) is not bool):
+        raise ValueError("invalid stored scan alert binding")
+    ident=uuid.UUID(body["scan_id"]);enabled=body["enabled"];digest=body["digest"]
+    with auth.workspace(token) as (c,u):
+        _lock(c,u)
+        s=_scope(c,u,ident)
+        if s is None or s["archived_at"] is not None:raise Denied("not_found")
+        if s["digest"]!=digest or _digest(s)!=digest:raise ValueError("saved scan digest mismatch")
+        if enabled and not eligible(s["criteria"]):raise ValueError("alert requires latest daily scan with 1–8 explicit symbols")
+        old=q(c,"SELECT * FROM gb_private.saved_scan_alerts WHERE owner_id=:u AND scan_id=:i",u=u,i=ident).mappings().first()
+        if old is not None and old["digest"]!=digest:raise ValueError("stored alert digest mismatch")
+        if enabled and (old is None or not old["enabled"]):
+            count=q(c,"""SELECT count(*) FROM gb_private.saved_scan_alerts a
+                JOIN gb_private.saved_scans s USING(owner_id,scan_id)
+                WHERE a.owner_id=:u AND a.enabled AND s.archived_at IS NULL""",u=u).scalar_one()
+            if count>=MAX_RULES:raise ValueError("enabled alert limit reached")
+        if old is None:
+            if not enabled:return dict(scan_id=str(ident),digest=digest,enabled=False,revision=0,checked_at=None,latest=None)
+            out=q(c,"""INSERT INTO gb_private.saved_scan_alerts(owner_id,scan_id,digest,enabled,revision)
+                VALUES(:u,:i,:d,true,1) RETURNING *""",u=u,i=ident,d=digest).mappings().one()
+        elif old["enabled"]==enabled:out=old
+        else:
+            out=q(c,"""UPDATE gb_private.saved_scan_alerts SET enabled=:e,revision=revision+1,
+                updated_at=clock_timestamp(),checked_at=NULL,latest=NULL WHERE owner_id=:u AND scan_id=:i RETURNING *""",
+                u=u,i=ident,e=enabled).mappings().one()
+        return _public(out)
+
+def latest_completed(reader,exchange,now):
+    """Conservative: scan excludes today; unknown intervening days abstain."""
+    yesterday=now.astimezone(IST).date()-timedelta(days=1);first=yesterday-timedelta(days=6)
+    with reader.transaction() as c:
+        rows=calendar_rows(c,first.isoformat(),yesterday.isoformat())
+    for offset in range(7):
+        day=(yesterday-timedelta(days=offset)).isoformat()
+        r=reviewed_calendar_day(rows,exchange+"_EQ",day)
+        if r["status"]=="unknown" or not r.get("batch_digest"):return None
+        if r["status"]=="open":return r
+        if r["status"]!="closed":return None
+    return None
+
+def evaluate_page(criteria,page,calendar,now):
+    """Fail closed if page identity, exact reviewed date or freshness incomplete."""
+    receipt=dict(state="unavailable",source="stored_yahoo_daily",calendar=calendar,
+                 criteria_sha256=canonical(criteria)[1],observed_day=None,items=[],live=False,execution_eligible=False)
+    if calendar is None:return receipt
+    day=calendar["trade_day"];receipt["observed_day"]=day
+    if (page.get("criteria_sha256")!=receipt["criteria_sha256"] or page.get("criteria")!=criteria
+            or page.get("source")!="stored_yahoo_daily" or page.get("live") is not False
+            or page.get("execution_eligible") is not False or page.get("next") or page.get("missing_catalog_symbols")
+            or not page.get("page_snapshot_atomic") or page.get("timeframe")!="daily"):
+        return receipt
+    items=page.get("items",[])
+    if not isinstance(items,list) or len(items)!=len(criteria["symbols"]) or {x["symbol"] for x in items}!=set(criteria["symbols"]):
+        return receipt
+    if len({x["instrument_id"] for x in items})!=len(items):return receipt
+    receipts=[]
+    for item in items:
+        if (item["exchange"]!=criteria["exchange"] or item["day"]!=day
+                or item["state"] not in ("match","no_match") or not item.get("fetched_at")
+                or not re.fullmatch("[0-9a-f]{64}",item["observation_sha256"])):
+            return receipt
+        try:fetched=datetime.fromisoformat(item["fetched_at"])
+        except (TypeError,ValueError):return receipt
+        if fetched.utcoffset() is None or fetched>now:return receipt
+        # Intraday or same-day acquisitions before reviewed close are not
+        # completed-session evidence. Overnight revisions remain explicit.
+        close_minute=calendar["spans"][-1][1]
+        close=datetime.combine(date.fromisoformat(day),datetime.min.time(),tzinfo=IST)+timedelta(minutes=close_minute)
+        if fetched<close:return receipt
+        receipts.append({k:item[k] for k in ("instrument_id","symbol","exchange","day","fetched_at","state","observation_sha256")})
+    reported=page.get("evidence_sha256")
+    if not isinstance(reported,str) or canonical({k:v for k,v in page.items() if k!="evidence_sha256"})[1]!=reported:return receipt
+    receipt.update(state="match" if any(x["state"]=="match" for x in receipts) else "no_match",
+                   items=receipts,page_sha256=reported)
+    return receipt
+
+class SavedScanAlertWorker:
+    """One bounded owner-keyset sweep; opt-in rules, durable dedup after restart."""
+    def __init__(self,auth,*,clock=None,interval=INTERVAL):
+        if type(interval) is not int or not 60<=interval<=INTERVAL:raise ValueError("invalid alert interval")
+        self.auth=auth;self.clock=clock or (lambda:datetime.now(timezone.utc));self.interval=interval
+        self.stop=Event();self.lock=Lock();self.thread=None;self.after=None
+    def cycle(self):
+        if self.stop.is_set() or not self.lock.acquire(blocking=False):return
+        try:
+            now=self.clock()
+            if not isinstance(now,datetime) or now.utcoffset() is None:raise ValueError("aware worker clock required")
+            with self.auth.identity.transaction() as c:
+                owners=q(c,"""SELECT uid FROM gb_identity.users WHERE active
+                    AND (CAST(:after AS uuid) IS NULL OR uid>CAST(:after AS uuid))
+                    ORDER BY uid LIMIT :lim""",after=self.after,lim=OWNER_PAGE).scalars().all()
+            for owner in owners:
+                if self.stop.is_set():return
+                self.after=owner
+                try:self._owner(owner,now)
+                except Exception:LOG.warning("Stored scan alert owner cycle unavailable")
+            if len(owners)<OWNER_PAGE:self.after=None
+        finally:self.lock.release()
+    def _owner(self,u,now):
+        with self.auth.paper_worker_workspace(u) as c:
+            rows=q(c,"""SELECT a.scan_id,a.digest,a.revision,a.checked_at,s.name,s.criteria
+                FROM gb_private.saved_scan_alerts a JOIN gb_private.saved_scans s USING(owner_id,scan_id)
+                WHERE a.owner_id=:u AND a.enabled AND s.archived_at IS NULL
+                    AND (a.checked_at IS NULL OR a.checked_at<=:due)
+                ORDER BY a.scan_id LIMIT :lim""",u=u,due=now-timedelta(seconds=INTERVAL),lim=MAX_RULES).mappings().all()
+        for r in rows:
+            if self.stop.is_set():return
+            if not eligible(r["criteria"]) or _digest(r)!=r["digest"]:continue
+            try:
+                calendar=latest_completed(self.auth.market_reader,r["criteria"]["exchange"],now)
+                page=self.auth._scan_page_public(r["criteria"],None) if calendar else {}
+                receipt=evaluate_page(r["criteria"],page,calendar,now)
+            except Exception:
+                receipt=dict(state="unavailable",source="stored_yahoo_daily",calendar=None,
+                    criteria_sha256=canonical(r["criteria"])[1],observed_day=None,items=[],live=False,execution_eligible=False)
+            if not self.stop.is_set():self._publish(u,r,receipt,now)
+    def _publish(self,u,r,receipt,now):
+        ident=r["scan_id"];digest=r["digest"]
+        receipt=dict(receipt,scan_id=str(ident),scan_digest=digest,checked_at=now.isoformat())
+        receipt["receipt_sha256"]=canonical(receipt)[1]
+        with self.auth.paper_worker_workspace(u) as c:
+            _lock(c,u)
+            s=_scope(c,u,ident)
+            if s is None or s["archived_at"] is not None or s["digest"]!=digest or _digest(s)!=digest:return
+            current=q(c,"SELECT * FROM gb_private.saved_scan_alerts WHERE owner_id=:u AND scan_id=:i FOR UPDATE",u=u,i=ident).mappings().first()
+            if (current is None or not current["enabled"] or current["digest"]!=digest
+                    or current["revision"]!=r["revision"] or current["checked_at"]!=r["checked_at"]):return
+            raw=json.dumps(receipt)
+            if receipt["state"]=="match":
+                day=receipt["observed_day"];event="scan:"+canonical([str(ident),digest,day])[1]
+                count=sum(x["state"]=="match" for x in receipt["items"])
+                message="Saved daily scan "+s["name"]+": "+str(count)+" match(es) on "+day+" (stored observations only)"
+                q(c,"""INSERT INTO gb_private.notifications(owner_id,event_id,category,severity,execution_mode,message)
+                    VALUES(:u,:e,'market','info','informational',:m) ON CONFLICT DO NOTHING""",u=u,e=event,m=message)
+                q(c,"""INSERT INTO gb_private.saved_scan_alert_receipts(owner_id,scan_id,event_id,trade_day,receipt)
+                    VALUES(:u,:i,:e,:d,CAST(:r AS jsonb)) ON CONFLICT DO NOTHING""",u=u,i=ident,e=event,d=day,r=raw)
+            q(c,"""UPDATE gb_private.saved_scan_alerts SET checked_at=:n,latest=CAST(:r AS jsonb)
+                WHERE owner_id=:u AND scan_id=:i""",u=u,i=ident,n=now,r=raw)
+    def _loop(self):
+        while not self.stop.is_set():
+            try:self.cycle()
+            except Exception:LOG.warning("Stored scan alert cycle unavailable")
+            self.stop.wait(self.interval)
+    def start(self):
+        if self.thread is not None or self.stop.is_set():raise ValueError("alert worker already used")
+        self.thread=Thread(target=self._loop,name="gb-saved-scan-alerts",daemon=True);self.thread.start()
+    def close(self):
+        self.stop.set()
+        if self.thread is not None:self.thread.join()
