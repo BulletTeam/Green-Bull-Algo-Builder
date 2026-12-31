@@ -101,7 +101,7 @@ def _linked_sheet_ids(raw):
         targets.append(ident(sheet))
     return targets
 
-def build_package(body,project,load_report):
+def build_package(body,project,load_report,*,load_chart=None):
     scope=validate_scope(body)
     if (project.get("project_id")!=scope["project_id"] or project.get("revision")!=scope["revision"]
             or project.get("evidence_sha256")!=scope["project_sha256"]
@@ -150,8 +150,9 @@ def build_package(body,project,load_report):
                     if index>=len(saved_refs) or canonical(saved_refs[index])[1]!=chosen_ref["ref_sha256"]:
                         raise ValueError("saved citation changed; reload explicit selection")
                     ref=saved_refs[index]
-                    projection,private_ids=project_notebook_citation(ref,load_report)
-                    citation_private_ids.update(private_ids);citation_source_ids.add(ref["report_id"])
+                    projection,private_ids=project_notebook_citation(ref,load_report,load_chart=load_chart)
+                    citation_private_ids.update(private_ids)
+                    if "report_id" in ref:citation_source_ids.add(ref["report_id"])
                     _secret_guard(projection)
                     summaries.append(dict(index=index,ref_sha256=chosen_ref["ref_sha256"],
                                           projection_sha256=canonical(projection)[1],summary=projection))

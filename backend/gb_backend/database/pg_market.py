@@ -1654,7 +1654,8 @@ class MarketMixin:
         scope=validate_scope(body)
         with self.workspace(token) as (c,owner):pass
         project=self.read_lab_project_revision(token,{"project_id":scope["project_id"],"revision":scope["revision"]})
-        report,raw,digest=build_package(scope,project,lambda rid:self.read_research(token,{"report_id":rid}))
+        report,raw,digest=build_package(scope,project,lambda rid:self.read_research(token,{"report_id":rid}),
+            load_chart=lambda ref:self.lab_chart_drawing_citation(token,{k:v for k,v in ref.items() if k!="kind"}))
         expected=scope["expected_sha256"]
         if expected is not None and expected!=digest:raise ValueError("selected package changed; preview again")
         with self.workspace(token) as (c,after):
