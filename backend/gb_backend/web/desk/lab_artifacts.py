@@ -1,4 +1,5 @@
 """Browser controls for private saved research artifacts; no trading endpoints."""
+from .lab_pinned_chart_range import JS as PINNED_CHART_RANGE_JS
 JS = r"""
 function dockReportPicker(host,action,filter=()=>true){
  const select=node('select',''),status=node('p','');select.setAttribute('aria-label','Saved research snapshot');
@@ -139,9 +140,12 @@ function dockDatasetMatches(receipt,id,start,end,members){
 function dockTransfer(host,l){
  const [startLabel,start]=dockField('Dataset first observation','date',''),[endLabel,end]=dockField('Dataset last observation','date','');
  const target=node('select','');target.setAttribute('aria-label','Destination research sheet');for(const p of l.panels.filter(p=>p.tool==='sheet'))target.append(new Option(p.sheet_name||('Sheet '+p.id.slice(0,8)),p.id));
- let data=null,rev=0,mapRev=0;const preview=node('div','');
- const picker=dockReportPicker(host,async(id,status)=>{const gen=epoch,rq=++rev,first=start.value,last=end.value;mapRev++;data=null;preview.replaceChildren();try{const r=await api('/api/workspace/labs/dataset',{report_id:id,start:first,end:last});if(gen!==epoch||rq!==rev||!host.isConnected)return;if(!dockDatasetMatches(r,id,first,last,l.members))throw Error('Dataset evidence scope mismatch');data=r;labTable(preview,['Date','Close','Volume','Acquired'],r.rows.map(x=>[x.day,x.close,x.volume,x.fetched_at]));status.textContent='Saved evidence '+r.evidence_sha256;}catch(e){if(gen===epoch&&rq===rev&&host.isConnected)status.textContent=e.message;}},x=>x.timeframe==='daily'&&l.members.some(m=>m.exchange===x.exchange&&m.symbol===x.symbol));
- start.oninput=end.oninput=picker.select.onchange=()=>{rev++;mapRev++;data=null;preview.replaceChildren();};
+ let data=null,chartPin=null,rev=0,mapRev=0;const preview=node('div','');
+ const picker=dockReportPicker(host,async(id,status)=>{const gen=epoch,rq=++rev,first=start.value,last=end.value;mapRev++;data=null;preview.replaceChildren();try{const r=await api('/api/workspace/labs/dataset',{report_id:id,start:first,end:last});if(gen!==epoch||rq!==rev||!host.isConnected)return;if(!dockDatasetMatches(r,id,first,last,l.members)||chartPin&&(chartPin.report_id!==id||chartPin.evidence_sha256!==r.evidence_sha256||replayCanonicalJSON(chartPin.rows)!==replayCanonicalJSON(r.rows)))throw Error('Dataset evidence scope mismatch');data=r;labTable(preview,['Date','Close','Volume','Acquired'],r.rows.map(x=>[x.day,x.close,x.volume,x.fetched_at]));status.textContent='Saved evidence '+r.evidence_sha256;}catch(e){if(gen===epoch&&rq===rev&&host.isConnected)status.textContent=e.message;}},x=>x.timeframe==='daily'&&l.members.some(m=>m.exchange===x.exchange&&m.symbol===x.symbol));
+ const resetPreview=()=>{rev++;mapRev++;data=null;preview.replaceChildren();};
+ const chart=dockPinnedChartRange(host,l,picker,pin=>{resetPreview();chartPin=pin;start.value=pin.rows[0].day;end.value=pin.rows.at(-1).day;picker.status.textContent='Chart rows selected; preview exact dataset.';},()=>{chartPin=null;resetPreview();});
+ start.oninput=end.oninput=()=>{chartPin=null;resetPreview();};
+ picker.select.onchange=()=>{chartPin=null;chart.invalidate();resetPreview();};
  target.onchange=()=>{mapRev++;};
  host.append(startLabel,endLabel,target,dockButton('Preview saved dataset',picker.choose),preview,dockButton('Map dataset to sheet',async()=>{const p=l.panels.find(x=>x.id===target.value&&x.tool==='sheet'),r=data;if(!p||!r){picker.status.textContent='Choose sheet and preview data';return;}if(!confirm('Replace destination sheet and pin exact saved report?'))return;const gen=epoch,rq=++mapRev,old=JSON.stringify([p.cells||{},p.sheet_pins||[]]),context=dockPanelContext(p,l),contextKey=JSON.stringify(context);
   try{const result=await api('/api/workspace/labs/sheet/snapshot',{kind:l.kind,members:context.members,cells:r.cells,report_ids:[r.report_id]});if(gen!==epoch||rq!==mapRev||!host.isConnected||r!==data||target.value!==p.id||!l.panels.includes(p)||JSON.stringify([p.cells||{},p.sheet_pins||[]])!==old||JSON.stringify(dockPanelContext(p,l))!==contextKey)return;if(result.execution_eligible!==false||result.live!==false||result.snapshot_mode!==true)throw Error('Invalid snapshot validation response');p.cells={...r.cells};p.sheet_pins=[r.report_id];dockChange();}catch(e){if(gen===epoch&&rq===mapRev&&host.isConnected)picker.status.textContent=e.message;}}));
@@ -219,3 +223,5 @@ function dockBranchBoard(host,l,p,controls){
  }),status,result);show();
 }
 """
+
+JS+=PINNED_CHART_RANGE_JS

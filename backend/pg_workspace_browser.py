@@ -586,6 +586,8 @@ def _quant_scanner(browser, origin, alice, bob):
         expect(p.locator("#dockCommandPalette")).to_be_hidden()
         expect(p.locator("#dockCanvas")).to_contain_text("100.0000")
         assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        from pinned_chart_range_browser import exercise_pinned_chart_range_browser
+        exercise_pinned_chart_range_browser(p,origin)
         from option_archive_browser import exercise_option_archive_browser
         exercise_option_archive_browser(p,origin,_open_quant_page)
         _open_quant_page(p,"Builder")
