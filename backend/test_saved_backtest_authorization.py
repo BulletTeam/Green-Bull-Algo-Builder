@@ -76,6 +76,50 @@ class SavedBacktestAuthorizationTests(unittest.TestCase):
         self.assertEqual(r["archive_source"],"existing_archive")
         self.prove.assert_called_once_with(self.reader,self.saved)
 
+    def test_explicit_central_archive_ignores_unrelated_private_route_changes(self):
+        # Existing archive does not consume the selected private account.
+        # Before the fix the first coverage check falsely failed when the
+        # account changed between owner-scoped transactions.
+        self.route.side_effect=[(uuid4(),7),(uuid4(),8)]
+        with patch.object(revision_review,"owned_revision",return_value=self.saved) as select, \
+             patch.object(builder_history,"run_saved_backtest",return_value={"backtest_performed":False}) as run:
+            coverage=self.host.backtest_saved_strategy("owner-token",dict(self.identity,archive_source="existing_archive"),coverage_only=True)
+            result=self.host.backtest_saved_strategy("owner-token",dict(self.body,archive_source="existing_archive"))
+            self.assertEqual(coverage["archive_source"],"existing_archive")
+            self.assertEqual(result,{"archive_source":"existing_archive","backtest_performed":False})
+            self.assertEqual(select.call_count,4)
+            for call in select.call_args_list:
+                self.assertEqual(call.args,(self.conn,self.owner,self.sid,self.digest))
+        self.assertEqual(self.prove.call_count,2)
+        for proof in self.prove.call_args_list:
+            self.assertEqual(proof.args,(self.reader,self.saved))
+            self.assertEqual(proof.kwargs,{})
+        run.assert_called_once_with(self.reader,self.saved,dict(
+            first="2026-11-26",last="2026-11-27",instrument="N50"),capture_report=True)
+        self.route.assert_not_called()
+
+    def test_explicit_central_archive_still_rechecks_owner_revision(self):
+        for coverage_only in (True,False):
+            with self.subTest(coverage_only=coverage_only):
+                body=dict(self.identity if coverage_only else self.body,archive_source="existing_archive")
+                with patch.object(revision_review,"owned_revision",side_effect=[self.saved,Denied("not_found")]), \
+                     patch.object(builder_history,"run_saved_backtest",return_value={"backtest_performed":False}):
+                    with self.assertRaisesRegex(Denied,"not_found"):
+                        self.host.backtest_saved_strategy("owner-token",body,coverage_only=coverage_only)
+        self.route.assert_not_called()
+
+    def test_explicit_private_families_still_reject_route_revision_change(self):
+        account=uuid4()
+        for source in ("private_upstox","private_legacy"):
+            for coverage_only in (True,False):
+                with self.subTest(source=source,coverage_only=coverage_only):
+                    self.route.side_effect=[(account,7),(account,8)]
+                    body=dict(self.identity if coverage_only else self.body,archive_source=source)
+                    with patch.object(revision_review,"owned_revision",return_value=self.saved), \
+                         patch.object(builder_history,"run_saved_backtest",return_value={"backtest_performed":False}):
+                        with self.assertRaisesRegex(Denied,"archive_coverage_changed"):
+                            self.host.backtest_saved_strategy("owner-token",body,coverage_only=coverage_only)
+
     def test_legacy_daily_proof_does_not_mutate_contract_identity(self):
         family="private_legacy_sqlite_paise"
         a={"series_id":"one","metadata":{"selection":family,"source_slice_sha256":"0"*64},"metadata_digest":"a"}

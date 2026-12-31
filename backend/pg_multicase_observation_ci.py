@@ -336,8 +336,9 @@ def exercise_core_105_observation_upgrade(engine):
     """Upgrade retained grouped and legacy observations in a rolled-back fixture."""
     import json
     from uuid import uuid5
+    from alembic import command
     from alembic.runtime.migration import MigrationContext
-    from pg_migrate import migrate
+    from pg_migrate import config_for,migrate
     from gb_backend.strategy.pg_paper_checkpoints import read_chart
     owner,account,run,legacy=uuid4(),uuid4(),uuid4(),uuid4()
     day="2026-12-09"
@@ -381,7 +382,8 @@ def exercise_core_105_observation_upgrade(engine):
             before=read_live_run_state(c,owner,run)
             old=read_live_run_state(c,owner,legacy)
             c.execute(text("RESET ROLE"))
-            assert migrate(c,"core")=="core_106"
+            command.upgrade(config_for("core",connection=c),"core_106")
+            assert MigrationContext.configure(c).get_current_revision()=="core_106"
             c.execute(text("SET LOCAL ROLE gb_core_runtime"))
             c.execute(text("SELECT set_config('gb.user_id',:u,true)"),dict(u=str(owner)))
             assert read_live_run_state(c,owner,run)==before
@@ -396,5 +398,22 @@ def exercise_core_105_observation_upgrade(engine):
                         WHERE owner_id=:u AND run_id=:r"""),dict(u=owner,r=run))
             except DBAPIError as exc:assert exc.orig.sqlstate=="23514"
             else:raise AssertionError("upgraded observation scope was erasable")
+            # Prove current head preserves this exact 105 → 106 witness;
+            # the dedicated chart history upgrade checks the new 107 scope.
+            c.execute(text("RESET ROLE"))
+            assert migrate(c,"core")=="core_107"
+            c.execute(text("SET LOCAL ROLE gb_core_runtime"))
+            c.execute(text("SELECT set_config('gb.user_id',:u,true)"),dict(u=str(owner)))
+            assert read_live_run_state(c,owner,run)==before
+            assert read_live_run_state(c,owner,legacy)==old
+            assert read_chart(c,owner,run)==chart
+            assert "case_review_journal" not in read_chart(c,owner,legacy)
+            try:
+                with c.begin_nested():
+                    c.execute(text("""UPDATE gb_private.strategy_runs SET snapshot=snapshot
+                        - '_multicase_observation_only' - '_confirmed_case_groups'
+                        WHERE owner_id=:u AND run_id=:r"""),dict(u=owner,r=run))
+            except DBAPIError as exc:assert exc.orig.sqlstate=="23514"
+            else:raise AssertionError("current observation scope was erasable")
         finally:tx.rollback()
-    print("CORE 105 TO 106 OBSERVATION UPGRADE PASS: retained grouped and legacy exact state; no invented reasons; immutable upgraded mode",flush=True)
+    print("CORE 105 THROUGH 106 TO 107 OBSERVATION UPGRADE PASS: retained grouped and legacy exact state; no invented reasons; immutable upgraded mode",flush=True)

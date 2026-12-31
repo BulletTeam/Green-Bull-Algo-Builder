@@ -200,6 +200,68 @@ class PreparedMathTests(TestCase):
             finally:release.set()
             self.assertEqual(leader.result(timeout=2),1)
 
+    def test_warm_decode_releases_shared_lock_and_bounds_busy_readers(self):
+        from unittest.mock import patch
+        from gb_backend.ai import prepared_math as module
+        from gb_backend.ai.prepared_math import PreparedBusy, background_preparation, PUBLIC_METHODS
+
+        c = PreparedMath(max_inflight=2, max_pending=2)
+        first, second, third = PUBLIC_METHODS[:3]
+        a, b = {"domain": ["one"]}, {"domain": ["two"]}
+        self.assertEqual(c.get(first, [1], lambda: a), a)
+        self.assertEqual(c.get(second, [2], lambda: b), b)
+        raw_a, raw_b = c.encode(a), c.encode(b)
+        entered_a, entered_b, release = Event(), Event(), Event()
+        original_loads = module.json.loads
+
+        def controlled_loads(raw, *args, **kwargs):
+            if raw == raw_a or raw == raw_b:
+                (entered_a if raw == raw_a else entered_b).set()
+                if not release.wait(5):
+                    raise RuntimeError("warm decoder fixture timed out")
+            return original_loads(raw, *args, **kwargs)
+
+        with patch.object(module.json, "loads", side_effect=controlled_loads):
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                reader_a = pool.submit(c.get, first, [1], lambda: self.fail("recomputed warm A"))
+                try:
+                    self.assertTrue(entered_a.wait(2))
+                    # Another chart/scanner domain must not wait for the first
+                    # result's JSON decode under the shared scheduler mutex.
+                    reader_b = pool.submit(c.get, second, [2], lambda: self.fail("recomputed warm B"))
+                    self.assertTrue(entered_b.wait(2), "warm decoder held scheduler mutex")
+                    cold = pool.submit(c.get, third, [3], lambda: {"cold": True})
+                    self.assertEqual(cold.result(timeout=2), {"cold": True})
+                    with self.assertRaises(PreparedBusy):
+                        c.get(first, [1], lambda: self.fail("reader budget bypass"))
+                    with background_preparation(), self.assertRaises(PreparedBusy):
+                        c.get(second, [2], lambda: self.fail("background reader budget bypass"))
+                    stats = c.stats()
+                    self.assertEqual((stats["warm_readers"], stats["peak_warm_readers"]), (2, 2))
+                    self.assertEqual((stats["rejected"], stats["deferred"]), (1, 1))
+                    # New Main's durable store switch is also a startup-only
+                    # mutation; never reconfigure it during a warm read.
+                    with self.assertRaises(PreparedBusy):
+                        c.set_public_store(None)
+                    self.assertEqual(c.invalidate_idle(lambda outcome, apply: apply()), "busy")
+                    self.assertEqual(c.stats()["entries"], 3)
+                finally:
+                    release.set()
+                first_copy = reader_a.result(timeout=2)
+                self.assertEqual(reader_b.result(timeout=2), b)
+                first_copy["domain"].append("local edit")
+        stats = c.stats()
+        self.assertEqual((stats["warm_readers"], stats["running"], stats["inflight"]), (0, 0, 0))
+        self.assertEqual((stats["hit"], stats["miss"]), (2, 3))
+        for domain in (first, second):
+            self.assertEqual(stats["domains"][domain]["warm_hits"], 1)
+        self.assertEqual(c.get(first, [1], lambda: self.fail("cache lost")), a)
+        with patch.object(module.json, "loads", side_effect=ValueError("decode failure")):
+            with self.assertRaisesRegex(ValueError, "decode failure"):
+                c.get(first, [1], lambda: self.fail("cache lost"))
+        self.assertEqual(c.stats()["warm_readers"], 0, "failed decode leaked warm slot")
+        self.assertEqual(c.invalidate_idle(lambda outcome, apply: apply()), "recovered")
+
     def test_canonical_stream_digest_matches_encoded_source(self):
         from hashlib import sha256
         source=[{"b":"হ্যালো","a":[1,2,3]}]
