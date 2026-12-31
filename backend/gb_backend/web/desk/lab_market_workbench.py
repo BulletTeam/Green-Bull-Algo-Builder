@@ -114,6 +114,15 @@ function dockExecutionTiming(out,receipt){
  out.append(node('h4','Execution Report'),node('p',receipt.method),
    node('p','UI submission, pre-reservation processing, on-wire send and provider acceptance/market wait are unavailable. Adapter timing includes SDK, network and broker/API time together.'));
  dockExecutionDecisionReview(out,receipt.decision_review);
+ const u=receipt.run_uncertainty;
+ if(u){
+  out.append(node('h5','Recovery evidence · retained run only'));
+  if(u.state==='unavailable')out.append(node('p','Full retained run uncertainty unavailable.'));
+  else out.append(node('p',u.state.replaceAll('_',' ')+' · '+u.recorded_attempts+' attempts · '+u.unobserved_attempts+' unobserved · '+u.pending_observed_attempts+' pending observed · '+u.terminal_observed_attempts+' terminal observed'),
+   node('p','Unknown dispatch '+u.dispatch_counts.unknown+' · Unknown dispatch with terminal observation '+u.transport_unknown_with_terminal_observation+' · Pending cancel receipts '+u.pending_cancel_receipts+' · Observed open legs '+u.observed_open_legs));
+  out.append(node('p','No current account-position verification, recovery or retry authority.'));
+ }
+ if(receipt.confirmed_fill_source_state==='source_mismatch_or_unavailable')out.append(node('p','Confirmed provider fill timing unavailable: retained source mismatch.'));
  if(!receipt.attempts.length){
   const empty=node('p','');empty.append(node('strong','Where did the delay happen? '),node('span','Unavailable: no recorded order attempts.'));out.append(empty);return;
  }
