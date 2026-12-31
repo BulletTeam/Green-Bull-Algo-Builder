@@ -104,12 +104,99 @@ class MappedSessionTests(unittest.TestCase):
             self.assertEqual((t["entry"],t["exit"],t["quantity"],t["entry_price"],t["exit_price"]),
                              ("09:20","09:30",2*units,100,110))
             self.assertEqual(t["entry_liquidity"],"observed_positive")
+            self.assertEqual(len(model["source_snapshot"]["rows"]),375)
+            self.assertEqual(set(model["component_sha256"]),{"engine","mapped_model","mapped_session","setup_sources","setup_evidence"})
+            self.assertTrue(all(len(x)==64 for x in model["component_sha256"].values()))
+            chart=model["chart"]
+            self.assertEqual((len(chart["candles"]),chart["drawdown"]),(375,0))
+            self.assertEqual([m["kind"] for m in chart["markers"]],["model_entry","model_exit"])
+            self.assertEqual([m["price"] for m in chart["markers"]],[100,110])
+            self.assertEqual(chart["payoffs"][0]["points"],[{"price":99,"gross":-2*units},{"price":111,"gross":22*units}])
+            self.assertEqual(chart["equity"][0]["net"],20*units)
+            from gb_backend.strategy.mapped_model import reproduce
+            exported=json.loads(json.dumps(model,allow_nan=False))
+            self.assertEqual(reproduce(engine,exported),exported)
             self.db.execute("UPDATE bars SET volume=NULL WHERE series_id=?", (key,))
             self.db.commit()
             replay=self.model(kind,segment,units)["model"]
             self.assertEqual(replay["net"],model["net"])
             self.assertEqual(replay["trades"][0]["entry_liquidity"],"unknown")
             self.assertNotEqual(replay["source_sha256"],model["source_sha256"])
+
+    def test_report_export_has_consumed_inputs_only_and_detects_tampering(self):
+        from gb_backend.strategy.mapped_model import reproduce,digest
+        self.seed("EQUITY","NSE_EQ")
+        self.settings["general"].update(tf=5,api_token="not-in-export")
+        c=self.settings["cases"][0]
+        c["private_extra"]="not-in-export"
+        c["entry"]=[dict(engine.slot("close","above","number",999),left_formula="close - open",
+                         ignored_secret="not-in-export")]
+        c["exit"]=[]
+        receipt=self.model("EQUITY","NSE_EQ",1)["model"]
+        self.assertEqual(receipt["trades"],[])
+        self.assertEqual((len(receipt["chart"]["candles"]),receipt["chart"]["payoffs"]),(375,[]))
+        self.assertEqual(receipt["input_snapshot"]["cases"][0]["entry"][0]["left_formula"],"close - open")
+        self.assertNotIn("not-in-export",json.dumps(receipt))
+        self.assertEqual(reproduce(engine,receipt),receipt)
+        altered=json.loads(json.dumps(receipt))
+        altered["source_snapshot"]["rows"][0][1]=101
+        with self.assertRaisesRegex(ValueError,"receipt digest differs"):
+            reproduce(engine,altered)
+        altered["receipt_sha256"]=digest({k:v for k,v in altered.items() if k!="receipt_sha256"})
+        with self.assertRaisesRegex(ValueError,"source evidence differs"):
+            reproduce(engine,altered)
+        altered=json.loads(json.dumps(receipt));altered["engine_sha256"]="0"*64
+        altered["receipt_sha256"]=digest({k:v for k,v in altered.items() if k!="receipt_sha256"})
+        with self.assertRaisesRegex(ValueError,"code revision unavailable"):
+            reproduce(engine,altered)
+
+    def test_huge_volume_is_unknown_not_rounded_in_model_condition(self):
+        key=self.seed("EQUITY","NSE_EQ")
+        self.db.execute("UPDATE bars SET volume=? WHERE series_id=? AND ts=?",
+                        (2**53+1,key,self.start))
+        self.db.commit()
+        self.settings["cases"][0]["entry"]=[engine.slot("volume","above","number",1)]
+        with self.assertRaisesRegex(ValueError,"unknown observations"):
+            self.model("EQUITY","NSE_EQ",1)
+
+    def test_partial_exits_are_retained_in_chart_and_original_quantity_payoff(self):
+        key=self.seed("FUTSTK","NSE_FNO")
+        self.settings["general"].update(tf=5,lots=2,sqoff="09:30",brokerage=2,slip=0,charges_pct=0)
+        self.settings["cases"][0].update(trigger="time",entry_time="09:20",exit=[],
+             sl={"mode":"none"},tp={"mode":"none"},tg={"on":True,"unit":"pts",
+             "t1":{"val":5,"qty":50},"a1":{"mode":"none"},"t2":{"on":False}})
+        self.db.execute("UPDATE bars SET o=100,h=106,l=99,c=105,volume=0 WHERE series_id=? AND ts=?",
+                        (key,self.start+6*60))
+        self.db.execute("UPDATE bars SET o=110,h=111,l=109,c=110 WHERE series_id=? AND ts=?",
+                        (key,self.start+15*60))
+        self.db.commit()
+        receipt=self.model("FUTSTK","NSE_FNO",65)["model"]
+        trade,=receipt["trades"]
+        self.assertEqual((trade["gross"],trade["costs"],trade["net"]),(975,6,969))
+        self.assertEqual([(x["quantity"],x["price"],x["liquidity"]) for x in trade["exits"]],
+                         [(65,105,"observed_zero"),(65,110,"observed_positive")])
+        self.assertEqual([m["quantity"] for m in receipt["chart"]["markers"]],[130,65,65])
+        self.assertEqual(receipt["chart"]["payoffs"][0]["points"],
+                         [{"price":99,"gross":-130},{"price":111,"gross":1430}])
+        from gb_backend.strategy.mapped_model import reproduce
+        self.assertEqual(reproduce(engine,receipt),receipt)
+
+    def test_closed_equity_drawdown_is_reconciled_from_actual_modeled_trades(self):
+        key=self.seed("EQUITY","NSE_EQ")
+        self.settings["general"].update(tf=1,lots=1,win_from="09:20",win_to="09:24",sqoff="09:30",
+                                        max_trades=2,brokerage=0,slip=0,charges_pct=0,fresh=False)
+        self.settings["cases"][0].update(trigger="cond",entry=[engine.slot("close","above","number",0)],
+                         exit=[],time_stop=1,sl={"mode":"none"},tp={"mode":"none"})
+        for i,p in ((6,90),(7,100),(8,120)):
+            self.db.execute("UPDATE bars SET o=?,h=?,l=?,c=? WHERE series_id=? AND ts=?",
+                            (p,p+1,p-1,p,key,self.start+i*60))
+        self.db.commit()
+        receipt=self.model("EQUITY","NSE_EQ",1)["model"]
+        self.assertEqual([t["net"] for t in receipt["trades"]],[-10,20])
+        self.assertEqual([r["net"] for r in receipt["chart"]["equity"]],[-10,10])
+        self.assertEqual([r["drawdown"] for r in receipt["chart"]["equity"]],[10,0])
+        self.assertEqual(receipt["chart"]["drawdown"],10)
+        self.assertEqual(receipt["net"],10)
 
     def test_historical_model_refuses_unknown_source_units_and_basket(self):
         self.seed("EQUITY","NSE_EQ")
