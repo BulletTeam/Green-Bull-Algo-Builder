@@ -412,6 +412,8 @@ def _quant_scanner(browser, origin, alice, bob):
         p.locator("#dockTools").get_by_role("button",name="Portfolio Allocation",exact=True).click()
         expect(p.locator("#dockCanvas")).to_contain_text("100.0000")
         assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        from option_archive_browser import exercise_option_archive_browser
+        exercise_option_archive_browser(p,origin,_open_quant_page)
         _open_quant_page(p,"Builder")
         expect(p.locator("#builderPrincipal")).to_contain_text("alice")
         label="Quant Lab native Editor"
