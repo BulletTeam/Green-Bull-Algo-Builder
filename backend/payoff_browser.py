@@ -30,8 +30,12 @@ with sync_playwright() as pw:
           return payoffPreviewMatches(model,'2026-12-03','2026-12-10') &&
             !payoffPreviewMatches({...model,source:'live_quote'},'2026-12-03','2026-12-10') &&
             !payoffPreviewMatches(model,'2026-12-03','2026-12-17') &&
-            !singleLegRepresentable({exp:'next',lots:1,role:'main'}) &&
+            singleLegRepresentable({exp:'next',lots:1,role:'main'}) &&
+            singleLegRepresentable({exp:'selected',expiry_date:'2026-12-24',lots:1,role:'main'}) &&
+            !singleLegRepresentable({exp:'selected',lots:1,role:'main'}) &&
+            !singleLegRepresentable({exp:'selected',expiry_date:'2026-02-30',lots:1,role:'main'}) &&
             !singleLegRepresentable({exp:'near',lots:2,role:'main'}) &&
+            !singleLegRepresentable({exp:'selected',expiry_date:'2026-12-24',lots:1,role:'hedge'}) &&
             singleLegRepresentable({exp:'near',lots:1,role:'main'});
         }""")
         page.get_by_text('বন্ধ',exact=False).click()

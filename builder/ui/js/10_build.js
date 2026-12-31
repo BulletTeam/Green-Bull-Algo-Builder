@@ -397,12 +397,12 @@ function applyTemplate(ci, key) {
 }
 function singleLegRepresentable(l) {
   // Single leg supports exact expiry, but not a hedge role or extra leg multiplier.
-  return !!l && ['near','next','selected'].includes(l.exp) && Number(l.lots)===1 && l.role==='main';
+  return !!l && ['near','next','selected'].includes(l.exp) && (l.exp!=='selected'||payoffDay(l.expiry_date)) && Number(l.lots)===1 && l.role==='main';
 }
 function backToSingle(c) {
   const l = c.legs[0];
   if (!singleLegRepresentable(l)) {
-    toastMsg('একক লেগে ফেরার আগে লট ×১ এবং মূল ভূমিকা বাছুন।');
+    toastMsg('একক লেগে ফেরার আগে লট ×১, মূল ভূমিকা এবং বৈধ নির্বাচিত এক্সপায়ারি দিন।');
     return false;
   }
   c.action = l.action; c.opt = l.opt; c.strike = JJ(l.strike); c.sl = JJ(l.sl); c.tp = JJ(l.tp); c.trail = JJ(l.trail); c.be = JJ(l.be); c.tg = JJ(l.tg || c.tg); c.exp=l.exp; if(l.exp==='selected')c.expiry_date=l.expiry_date;else delete c.expiry_date; c.legs = null;

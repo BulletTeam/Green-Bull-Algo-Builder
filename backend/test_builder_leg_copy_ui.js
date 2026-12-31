@@ -84,3 +84,16 @@ assert.equal(matchPreview(selectedPreview,'2026-12-03','2026-12-10'),true);
 assert.equal(matchPreview(selectedPreview,'2026-12-03','2026-12-17'),false);
 assert.equal(matchPreview({...selectedPreview,base_expiry:'2026-12-31'},'2026-12-03','2026-12-31'),false);
 console.log('Selected payoff actual terminal expiry and base request identity PASS');
+
+const representable=vm.runInContext('singleLegRepresentable',ctx);
+assert.equal(representable({exp:'next',lots:1,role:'main'}),true);
+assert.equal(representable({exp:'selected',expiry_date:'2026-12-24',lots:1,role:'main'}),true);
+assert.equal(representable({exp:'selected',lots:1,role:'main'}),false);
+assert.equal(representable({exp:'selected',expiry_date:'2026-02-30',lots:1,role:'main'}),false);
+assert.equal(representable({exp:'selected',expiry_date:'2026-12-24',lots:1,role:'hedge'}),false);
+const invalidSelected={...clone(base),legs:[{...clone(main),lots:1,role:'main',exp:'selected'}]};
+S.cases.push(invalidSelected);
+const beforeInvalid=JSON.stringify(invalidSelected);
+assert.equal(vm.runInContext('backToSingle(S.cases.at(-1))',ctx),false);
+assert.equal(JSON.stringify(invalidSelected),beforeInvalid,'malformed selected date must not erase leg identity');
+console.log('Next/selected valid single conversion and malformed date fail-closed PASS');
