@@ -1123,6 +1123,7 @@ def exercise_calendar_chart(pools):
     with TestClient(create_app(None,origin,auth=auth),base_url=origin,headers={"Origin":origin}) as client:
         scope=dict(symbol="PERIODFIXTURE",exchange="BSE",timeframe="monthly",window=20)
         assert client.post("/api/workspace/research",json=scope).status_code==401
+        assert client.post("/api/workspace/charts/stress-replay",json=dict(instrument="SEN",day="2024-03-18",source="legacy_gb_spot")).status_code==401
         assert client.post("/api/auth/login",json=dict(username="alice",password="ci-fixture-password-123")).status_code==200
         _exercise_calendar_chart(pools,client)
 
@@ -1204,3 +1205,25 @@ def _exercise_calendar_chart(pools,client):
     assert result.status_code==200 and not result.json()["live"] and not result.json()["execution_eligible"],result.text
     assert client.post(route,json=dict(symbol="OPT:123",exchange="INDEX",timeframe="monthly",window=20)).status_code==400
     print("INDEX CALENDAR CHART PASS: 375 exact legacy source minutes, no alternate fill, read-only and honest acquisition clock",flush=True)
+    stress_route="/api/workspace/charts/stress-replay"
+    scope=dict(instrument="SEN",day="2024-03-18",source="legacy_gb_spot")
+    legacy=client.post(stress_route,json=scope)
+    assert legacy.status_code==200,legacy.text
+    a=legacy.json()
+    assert a["state"]=="stored_with_gaps" and a["observed_minutes"]==374 and a["missing_minutes"]==1
+    assert a["window_counts"]["1"]["critical"]==374 and a["window_counts"]["5"]["unavailable"]==5
+    assert a["event_count"]==374 and len(a["events"])==50
+    assert a==client.post(stress_route,json=scope).json()
+    alternate=client.post(stress_route,json=dict(scope,source="upstox_spot")).json()
+    assert alternate["state"]=="stored_complete_grid" and alternate["observed_minutes"]==375 and alternate["missing_minutes"]==0
+    assert alternate["evidence_sha256"]!=a["evidence_sha256"] and alternate["calendar_digest"]==a["calendar_digest"]
+    assert alternate["coverage_verified"] and not alternate["provider_verified"] and not alternate["execution_eligible"] and not alternate["live_orders_enabled"]
+    closed=client.post(stress_route,json=dict(scope,day="2024-02-20")).json()
+    assert closed["state"]=="reviewed_closed" and closed["event_count"]==0 and closed["expected_minutes"]==0
+    unknown=client.post(stress_route,json=dict(scope,day="2000-01-03")).json()
+    assert unknown["state"]=="calendar_unreviewed" and unknown["expected_minutes"] is None
+    for invalid_scope in (dict(scope,source="another"),dict(scope,day="2099-01-01"),dict(scope,rows=[])):
+        assert client.post(stress_route,json=invalid_scope).status_code==400
+    assert client.post(stress_route,json=scope,headers={"Origin":"https://other.example"}).status_code==403
+    assert client.post(stress_route,json=scope,headers={"X-GB-Principal":str(uuid.uuid4())}).status_code==409
+    print("HISTORICAL STRESS REPLAY PG PASS: exact date/source 374 vs 375, reviewed grid, no fallback, stable digest, closed/unknown calendar, session guards",flush=True)

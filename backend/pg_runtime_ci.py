@@ -1920,6 +1920,8 @@ def main():
             c.execute(text("DELETE FROM gb_identity.attempts"))
         from pg_market_ci import exercise_calendar_chart
         exercise_calendar_chart(pools)
+        from pg_historical_stress_browser import exercise_historical_stress_browser
+        exercise_historical_stress_browser(pools,directory,Path(tmp.name))
         from pg_workspace_browser import exercise_calendar_browser
         exercise_calendar_browser(pools,directory,Path(tmp.name))
         # Separate synthetic blind research fixture; reset disposable login

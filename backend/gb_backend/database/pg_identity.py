@@ -139,6 +139,17 @@ class PgIdentity(WorkspaceMixin,MarketMixin,AttachmentMixin):
             with self.workspaces.workspace(owner) as workspace:
                 return collect_owner_diagnostic_scopes(self,workspace,owner,warning=warning,critical=critical)
 
+    def historical_stress_replay(self,token,body):
+        from gb_backend.reliability.historical_stress import read_historical_stress
+        from gb_backend.reliability.stress import DEFAULT_WARNING,DEFAULT_CRITICAL
+        warning,critical=getattr(self,"stress_thresholds",(DEFAULT_WARNING,DEFAULT_CRITICAL))
+        with self.identity.transaction() as c:
+            owner=self.principal(c,token)["uid"]
+        result=read_historical_stress(self.market_reader,body,warning=warning,critical=critical)
+        with self.identity.transaction() as c:
+            if self.principal(c,token)["uid"]!=owner:raise Denied("stale_or_missing")
+        return result
+
     def guardian_status(self,token):
         with self.identity.transaction() as c:
             if self.principal(c,token)["role"]!="owner":raise Denied("forbidden")
