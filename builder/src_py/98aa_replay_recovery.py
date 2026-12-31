@@ -210,6 +210,9 @@ def start_replay_supervisor(directory):
         if sess["status"] == "running" and (sess["replay_data_sha256"] != digest
                 or sess["inst"] != (DATA.get("src") or {}).get("inst", "")):
             sess.update(status="error", msg="Replay workspace changed before recovery")
+        if sess["status"]=="running" and not paper_gap_filter_revision_matches(sess):
+            sess.update(status="interrupted",msg="Saved Paper gap filter revision incompatible; checkpoint retained for review",
+                        gap_filter_recovery="unverified_model_revision")
         if sess["status"] != "running":
             archive_replay(sess)
             continue
