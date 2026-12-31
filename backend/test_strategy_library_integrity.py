@@ -32,6 +32,16 @@ class StrategyLibraryIntegrityTests(unittest.TestCase):
                 library.lock_active_revision(object(),owner,sid,value)
         self.assertTrue(library.revision_hash_valid(self.row["revision_hash"]))
 
+    def test_invalid_formula_cannot_be_saved_and_valid_raw_hash_is_stable(self):
+        settings=deepcopy(self.row["settings"])
+        settings["cases"][0]["entry"]=[dict(l="close",op="above",r="number",num=0,left_formula="close - open")]
+        name,raw,digest=library._validate("Saved","N50",settings)
+        self.assertIn("close - open",raw)
+        self.assertEqual(library.verify_saved_revision(dict(self.row,settings=settings,revision_hash=digest))["revision_hash"],digest)
+        settings["cases"][0]["entry"][0]["left_formula"]="close.attr"
+        with self.assertRaisesRegex(Denied,"invalid_strategy_formula"):
+            library._validate("Saved","N50",settings)
+
     def test_credentials_in_retained_settings_are_rejected(self):
         bad=deepcopy(self.row)
         bad["settings"]["general"]["access_token"]="fixture-not-a-credential"

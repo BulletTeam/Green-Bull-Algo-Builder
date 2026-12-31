@@ -573,18 +573,41 @@ def exercise_market(pools,root):
         assert c.post(dock+"/dataset/transform",json=transform_args).json()==transformed
         assert c.post(dock+"/dataset/transform",json=dict(transform_args,report_sha256="0"*64)).status_code==400
         print("PINNED DATASET TRANSFORM PASS: exact owner stored daily snapshot, deterministic monthly pivot, digest and stale mismatch",flush=True)
+        left_selection=dict(symbol="FIXTUREA",exchange="NSE",timeframe="daily",window=20)
+        left_report=c.post("/api/workspace/research",json=left_selection).json()
+        left_saved=c.post("/api/workspace/research/save",json=dict(selection=left_selection,evidence_sha256=left_report["evidence_sha256"]))
+        assert left_saved.status_code==200,left_saved.text
+        correlation_args=dict(left=dict(report_id=left_saved.json()["report_id"],report_sha256=left_saved.json()["evidence_sha256"],exchange="NSE",symbol="FIXTUREA"),
+            right=dict(report_id=stored["report_id"],report_sha256=stored["evidence_sha256"],exchange="NSE",symbol="FIXTUREB"),
+            start=min(left_report["bars"][0]["day"],stored["report"]["bars"][0]["day"]),end=max(left_report["as_of"],stored["report"]["as_of"]))
+        correlation=c.post(dock+"/dataset/correlation",json=correlation_args)
+        assert correlation.status_code==200,correlation.text
+        from gb_backend.ai.research_evidence import relationships
+        expected=relationships(left_report["bars"],stored["report"]["bars"])
+        found=correlation.json()
+        assert found["result"]["pairs"]==expected["pairs"] and found["result"]["correlation"]==expected["correlation"]
+        assert found["left"]["selected_rows_sha256"]==canonical(left_report["bars"])[1]
+        assert found["right"]["selected_rows_sha256"]==canonical(stored["report"]["bars"])[1]
+        assert found["evidence_sha256"]==canonical({k:v for k,v in found.items() if k!="evidence_sha256"})[1]
+        assert c.post(dock+"/dataset/correlation",json=correlation_args).json()==found
+        stale=dict(correlation_args,right=dict(correlation_args["right"],report_sha256="0"*64))
+        assert c.post(dock+"/dataset/correlation",json=stale).status_code==400
+        print("PINNED DATASET CORRELATION PASS: two owner snapshots, exact source hashes and matched intervals",flush=True)
+
         branch=dict(name="Stress",assumptions=dict(spot_shift_pct=0,iv_shift_pp=0,elapsed_days=0,rate_shift_pp=0,cost=0),shocks={"NSE:FIXTUREB":-10})
         board=c.post(dock+"/scenario/board",json=dict(kind="portfolio",members=member,draft=None,branches=[branch]))
         assert board.status_code==200,board.text
         assert board.json()["branches"][0]["result"]["after_return_pct"]=="-10.000000"
         pid=str(uuid4())
-        named={"project_id":pid,"name":"Alice research project","revision":0,"layout":state}
+        project_fields={"tags":["Research","Risk"],"favorite":True,"checkpoint":"First checkpoint"}
+        named={"project_id":pid,"name":"Alice research project","revision":0,"layout":dict(state,project_meta=project_fields)}
         first=c.post(dock+"/projects/save",json=named)
         assert first.status_code==200,first.text
         assert first.json()["revision"]==1
         assert c.post(dock+"/projects/save",json=named).status_code==400
         assert c.post(dock+"/projects/read",json={"project_id":pid}).json()==first.json()
         assert c.get(dock+"/projects").json()["items"][0]["project_id"]==pid
+        assert c.get(dock+"/projects").json()["items"][0]["project_meta"]==project_fields
         project_scope=dict(file_scope,project_id=pid)
         project_file=dict(file_body,project_id=pid,attachment_id=str(uuid4()))
         project_upload=c.post(attachment_api+"/create",json=project_file)
@@ -592,12 +615,13 @@ def exercise_market(pools,root):
         project_meta=project_upload.json()
         assert c.post(attachment_api+"/list",json=project_scope).json()["items"]==[project_meta]
         assert c.post(attachment_api+"/list",json=file_scope).json()["items"]==[meta]
-        second=c.post(dock+"/projects/save",json={**named,"revision":1,"name":"Renamed research"})
+        second=c.post(dock+"/projects/save",json={**named,"revision":1,"name":"Renamed research","layout":dict(state,project_meta=dict(project_fields,checkpoint="Second checkpoint"))})
         assert second.status_code==200 and second.json()["revision"]==2,second.text
         assert c.post(dock+"/projects/save",json={**named,"revision":1}).status_code==400
         history=c.post(dock+"/projects/history",json={"project_id":pid})
         assert history.status_code==200,history.text
         assert [(x["revision"],x["current"]) for x in history.json()["items"]]==[(2,True),(1,False)]
+        assert [x["project_meta"]["checkpoint"] for x in history.json()["items"]]==["Second checkpoint","First checkpoint"]
         old=c.post(dock+"/projects/revision",json={"project_id":pid,"revision":1})
         assert old.status_code==200,old.text
         payload=old.json()
@@ -623,6 +647,7 @@ def exercise_market(pools,root):
         assert c.post(attachment_api+"/create",json=project_file).status_code==400
         assert c.post(dock+"/sheet/snapshot",json=args).status_code==404
         assert c.post(dock+"/dataset/transform",json=transform_args).status_code==404
+        assert c.post(dock+"/dataset/correlation",json=correlation_args).status_code==404
         assert c.post(dock+"/sheet/xlsx/export",json=args).status_code==404
         assert c.post(dock+"/dataset",json={"report_id":ds["report_id"],"start":day,"end":day}).status_code==404
         assert c.post(dock+"/projects/save",json={**named,"revision":2}).status_code==400

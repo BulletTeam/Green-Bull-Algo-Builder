@@ -201,6 +201,8 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
         post_ops['/api/workspace/charts/stress']=('market_stress_preview',{'id'})
     if operational and hasattr(auth,'market_stress_bundle'):
         post_ops['/api/workspace/charts/stress-bundle']=('market_stress_bundle',set())
+    if operational and hasattr(auth,'guardian_reconnect_chart'):
+        post_ops['/api/workspace/charts/guardian-reconnect']=('guardian_reconnect_chart',{'id'})
 
     if operational and hasattr(auth,'guardian_status'):
         get_ops['/api/admin/guardian']='guardian_status'
@@ -283,6 +285,8 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
         post_ops['/api/workspace/labs/dataset']=('lab_dataset',{'report_id','start','end'})
         if hasattr(auth,'lab_dataset_transform'):
             post_ops['/api/workspace/labs/dataset/transform']=('lab_dataset_transform',{'report_id','report_sha256','exchange','symbol','start','end','min_close','max_close','volume_state','group_by','metrics'})
+        if hasattr(auth,'lab_dataset_correlation'):
+            post_ops['/api/workspace/labs/dataset/correlation']=('lab_dataset_correlation',{'left','right','start','end'})
         post_ops['/api/workspace/labs/scenario/board']=('lab_scenario_board',{'kind','members','draft','branches'})
         post_ops['/api/workspace/labs/save']=('save_lab_layout',{'revision','layout'})
         post_ops['/api/workspace/labs/catalog']=('lab_catalog',{'prefix','exchange'})
@@ -390,6 +394,8 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
         if hasattr(auth,'stop_only_paper_checkpoint'):
             post_ops['/api/workspace/trading/paper/stop']=('stop_only_paper_checkpoint',{'run_id'})
         post_ops['/api/workspace/trading/recover']=('recover_bound_paper_run',{'run_id','version'})
+        if hasattr(auth,'guardian_recover_checkpoint'):
+            post_ops['/api/workspace/trading/guardian-recover']=('guardian_recover_checkpoint',{'run_id','version'})
         post_ops['/api/workspace/trading/interrupt']=('interrupt_bound_paper_run',{'run_id','version'})
         if hasattr(auth,'start_paper_template'):
             get_ops['/api/workspace/trading/templates']='paper_strategy_templates'

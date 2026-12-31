@@ -12,7 +12,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from sqlalchemy import text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from desk_auth import Denied,ROLES,ITERATIONS,SESSION_TTL,INVITE_TTL,username,password_bytes,digest,derive
 from pg_runtime import RuntimePool
 from pg_provision import DEFAULT_DIR,credentials
@@ -181,7 +181,10 @@ class PgIdentity(WorkspaceMixin,MarketMixin,AttachmentMixin):
                     supervisor_state="not_observed" if not checks else "stale" if any(r["stale"] for r in checks) else "observed",
                     playbooks=[dict(serialize(r),runtime={"restart_worker":"guardian_watchdog",
                         "retry_idempotent_job":"guardian_notice_journal",
-                        "invalidate_cache":"public_math_cache"}.get(r["playbook"]))
+                        "invalidate_cache":"public_math_cache",
+                        "recover_checkpoint":"guardian_paper_checkpoint",
+                        "resume_missing_data_fetch":"guardian_gap_repair_operator",
+                        "reconnect_feed":"guardian_bounded_chart"}.get(r["playbook"]))
                                for r in controls],action_history=[serialize(r) for r in actions],
                     recovery_authority=False)
 
@@ -280,6 +283,80 @@ class PgIdentity(WorkspaceMixin,MarketMixin,AttachmentMixin):
         outcome=PUBLIC_MATH.invalidate_idle(authorize_and_record)
         return dict(playbook="invalidate_cache",target="public_math_cache",outcome=outcome,
                     recovery_authority=False,live_orders_enabled=False)
+
+    def guardian_recover_checkpoint(self,token,body,*,clock=None,sleeper=None):
+        """Explicit owner-only opt-in for the existing expired Paper CAS.
+
+        Not the ordinary Paper supervisor or manual recovery endpoint. No
+        automatic action is registered, and no account switch or Live scope.
+        The first gate precedes even feed binding; policy and owner session
+        are checked again at claim, which cannot be retried under a stale lock.
+        """
+        if not isinstance(body,dict) or set(body)!={"run_id","version"}:
+            raise ValueError("invalid checkpoint action")
+        def allowed(c):
+            actor=self._guardian_owner(c,token)
+            enabled=query(c,"""SELECT enabled FROM gb_identity.guardian_playbook_policy
+                WHERE playbook='recover_checkpoint' FOR SHARE""").scalar_one_or_none()
+            if enabled is not True:raise Denied("forbidden")
+            return actor
+        with self.identity.transaction() as c:
+            actor=allowed(c)
+        @contextmanager
+        def claim_workspace(owner):
+            with self.identity.transaction() as c:
+                if allowed(c)!=actor or owner!=actor:raise Denied("forbidden")
+                # Do not record a claimed checkpoint if the CAS fails. The
+                # workspace commit precedes the identity journal commit; if the
+                # latter fails the worker never launches, and its fenced
+                # retained checkpoint must expire before a new recovery.
+                self._guardian_audit(c,actor,"checkpoint_claimed",playbook="recover_checkpoint")
+                with self.workspaces.workspace(owner) as w:yield w
+        return self.recover_bound_paper_run(token,body,clock=clock,sleeper=sleeper,
+                                          claim_workspace=claim_workspace)
+
+    def guardian_reconnect_chart(self,token,body):
+        """Explicit owner-only read-only bounded diagnostic reconnect."""
+        from gb_backend.workspace import shared
+        from gb_backend.workspace.shared import FeedKey,decrypt_profile,uid
+        if not isinstance(body,dict) or set(body)!={"id"}:raise ValueError("unexpected reconnect scope")
+        mid=uid(body["id"]);result=None
+        try:
+            with self.identity.transaction() as c:
+                owner=self._guardian_owner(c,token)
+                enabled=query(c,"""SELECT enabled FROM gb_identity.guardian_playbook_policy
+                    WHERE playbook='reconnect_feed' FOR SHARE""").scalar_one_or_none()
+                if enabled is not True:raise Denied("forbidden")
+                with self.workspaces.workspace(owner) as w:
+                    row=self._chart_account(w,owner,mid)
+                    if row is None:raise Denied("not_found")
+                    key=FeedKey(owner,mid,"groww")
+                    envelope=bytes(row["envelope"])
+                    rev=self.groww_sessions.revision(bytes(row["groww_session"] or envelope))
+                    lease=self.chart_sessions.recovery_lease(key,rev)
+                    if self.broker_key is None:raise Denied("broker_vault_unavailable")
+                    try:profile=decrypt_profile(self.broker_key,owner,mid,"groww",envelope)
+                    except (ValueError,KeyError):raise Denied("broker_vault_unavailable") from None
+                    status=None
+                    if profile.get("auto_connect") is True:
+                        status=self.groww_sessions.read(owner,mid,envelope,row["groww_session"])
+                        if status is None:raise Denied("connect_saved_broker_first")
+                        access=status.access
+                    else:access=profile["access_token"]
+                    def make_factory(deadline,remaining):
+                        if status is not None:
+                            remaining=min(remaining,int((status.expires_at-self.groww_sessions.clock()).total_seconds()))
+                        if remaining<5:raise Denied("connect_saved_broker_first")
+                        return shared.chart_factory(access,row["canonical_account_id"],seconds=remaining,absolute_deadline=deadline)
+                    self._guardian_audit(c,owner,"reconnect_started",playbook="reconnect_feed")
+                    result=self.chart_sessions.reconnect_failed(key,rev,lease,make_factory)
+        except SQLAlchemyError:
+            if result is not None:
+                # Authorized bounded worker already started; never invite an
+                # automatic repeat because only the journal commit failed.
+                return dict(result,audit_state="outcome_unavailable")
+            raise
+        return dict(result,audit_state="recorded")
 
     def notification_list(self,token,body):
         if not isinstance(body,dict) or set(body)!={"before"}:

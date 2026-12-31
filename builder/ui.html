@@ -1319,6 +1319,10 @@ function conditionSourcesUsed(){
     // Disabled rules may be enabled again; their operands must not disappear.
     for(const part of ['entry','exit'])for(const r of Array.isArray(c?.[part])?c[part]:[]){
       for(const k of ['l','r'])if(typeof r?.[k]==='string')used.add(r[k]);
+      // Formula inputs are text only; this token scan pins known display
+      // sources. Server grammar remains the sole validation authority.
+      for(const k of ['left_formula','right_formula'])if(typeof r?.[k]==='string')
+        for(const name of r[k].match(/[A-Za-z_][A-Za-z0-9_]*/g)||[])used.add(name);
     }
   }
   return used;
@@ -1421,13 +1425,14 @@ function condRow(cpath, list, i, cname, part) {
   const op = selCtl(p + '.op', META.ops, () => renderBuild());
   const noR = (sl.op === 'rising' || sl.op === 'falling');
   const isNum = sl.r === 'number';
+  const rightFormula=typeof sl.right_formula==='string'&&!!sl.right_formula.trim();
   const R = srcSel(p + '.r', false); R.addEventListener('change', () => { setp(p + '.r', R.value); renderBuild(); });
   const mini = (label, ctl) => h('label', {class: 'f mini'}, h('span', {}, label), ctl);
   const ls = numCtl(p + '.ls', tag + ' বাম shift', 1); ls.min = 0;
   const r3 = h('div', {class: 'r1'}, mini('বাম shift (বার আগে)', ls));
   if (!noR) {
-    if (!isNum) { const rs = numCtl(p + '.rs', tag + ' ডান shift', 1); rs.min = 0; r3.append(mini('ডান shift', rs)); }
-    r3.append(mini(isNum ? 'সংখ্যা' : 'গুণক ×', isNum ? numCtl(p + '.num', tag + ' সংখ্যা', 'any') : numCtl(p + '.mul', tag + ' গুণক', 0.05)));
+    if (!isNum||rightFormula) { const rs = numCtl(p + '.rs', tag + ' ডান shift', 1); rs.min = 0; r3.append(mini('ডান shift', rs)); }
+    if(!rightFormula) r3.append(mini(isNum ? 'সংখ্যা' : 'গুণক ×', isNum ? numCtl(p + '.num', tag + ' সংখ্যা', 'any') : numCtl(p + '.mul', tag + ' গুণক', 0.05)));
   }
   const bracket=(key,mark)=>{
     const ctl=h('select',{'aria-label':tag+' '+key});
@@ -1437,8 +1442,21 @@ function condRow(cpath, list, i, cname, part) {
     return ctl;
   };
   r3.append(h('button', {class: 'btn d s', on: {click: () => { list.splice(i, 1); persist(); renderBuild(); }}}, '✕'));
+  const formulaCtl=(side,placeholder)=>{
+    const ctl=txtCtl(p+'.'+side+'_formula',placeholder);
+    ctl.maxLength=200;ctl.setAttribute('aria-label',tag+' '+side+' formula');
+    ctl.addEventListener('change',()=>{refreshConditionSources();renderBuild();});
+    return ctl;
+  };
+  const formulas=h('details',{},h('summary',{},'Custom arithmetic formulas'),
+    h('div',{class:'note'},'Optional formula replaces the selected operand (and right multiplier/number). Shift applies to each source. Use source IDs (close, open, ma1, volume), numbers, + - * / and parentheses. Unsupported syntax or unknown source is rejected.'));
+  formulas.open=!!(sl.left_formula||sl.right_formula);
+  formulas.append(h('details',{},h('summary',{},'Available formula source IDs'),
+    h('div',{class:'note'},conditionSourceCatalog().map(x=>x[0]).filter(id=>id!=='number').join(' · '))));
+  formulas.append(h('div',{class:'r1'},mini('Left formula',formulaCtl('left','(close - open) / open * 100'))));
+  if(!noR)formulas.append(h('div',{class:'r1'},mini('Right formula',formulaCtl('right','ma1 * 1.01'))));
   row.append(h('div',{class:'r1'},on,join,L),h('div',{class:'r1'},op,noR?null:R),r3,
-    h('div',{class:'r1'},mini('Open group (',bracket('group_open','(')),mini('Close group )',bracket('group_close',')'))));
+    h('div',{class:'r1'},mini('Open group (',bracket('group_open','(')),mini('Close group )',bracket('group_close',')'))),formulas);
   return row;
 }
 
@@ -1458,7 +1476,11 @@ function condBlock(ci, part, title, hint) {
 const MIR_SWAP = {orbh: 'orbl', orbl: 'orbh', donhi: 'donlo', donlo: 'donhi', bbup: 'bblow', bblow: 'bbup', pdh: 'pdl', pdl: 'pdh', swh: 'swl', swl: 'swh', fvgb: 'fvgs', fvgs: 'fvgb', r1: 's1', s1: 'r1', r2: 's2', s2: 'r2', r3: 's3', s3: 'r3', cprt: 'cprb', cprb: 'cprt'};
 const MIR_OP = {cross_above: 'cross_below', cross_below: 'cross_above', above: 'below', below: 'above', rising: 'falling', falling: 'rising'};
 const MIR_NEUTRAL = new Set(['adx', 'atr', 'volume', 'volsma', 'bbw', 'rng', 'body', 'bodyp', 'bodyatr', 'uw', 'lw', 'uwp', 'lwp', 'minsopen', 'cprw', 'orbr', 'gap', 'insb', 'nr7', 'rvol', 'number']);
+function caseHasFormula(c){
+  return ['entry','exit'].some(part=>(c[part]||[]).some(s=>s.left_formula||s.right_formula));
+}
 function mirrorCase(c) {
+  if(caseHasFormula(c))throw Error('Custom formulas must be mirrored explicitly by the user.');
   const m = JSON.parse(JSON.stringify(c));
   m.opt = c.opt === 'CE' ? 'PE' : 'CE'; m.name = c.name + ' → ' + m.opt + ' মিরর';
   const fl = s => {
@@ -1719,7 +1741,7 @@ function caseCard(ci) {
   const body = h('div', {class: 'body'});
   body.append(h('div', {style: 'flex:1 1 100%;display:flex;gap:7px;flex-wrap:wrap'},
     h('button', {class: 'btn s', on: {click: () => { S.cases.splice(ci + 1, 0, JSON.parse(JSON.stringify(c))); S.cases[ci + 1].name += ' copy'; persist(); renderBuild(); $('#status').textContent = '✓ Case কপি হয়েছে (নিচে)'; }}}, '⎘ হুবহু কপি'),
-    h('button', {class: 'btn s', on: {click: () => { S.cases.splice(ci + 1, 0, mirrorCase(c)); persist(); renderBuild(); $('#status').textContent = '✓ ' + (c.opt === 'CE' ? 'PE' : 'CE') + ' মিরর তৈরি — শর্তগুলো চোখে দেখে নিন'; }}}, '🔁 ' + (c.opt === 'CE' ? 'PE' : 'CE') + ' মিরর কপি')),
+    h('button', {class: 'btn s', disabled:caseHasFormula(c),title:caseHasFormula(c)?'Custom formulas require manual mirroring':'',on: {click: () => { S.cases.splice(ci + 1, 0, mirrorCase(c)); persist(); renderBuild(); $('#status').textContent = '✓ ' + (c.opt === 'CE' ? 'PE' : 'CE') + ' মিরর তৈরি — শর্তগুলো চোখে দেখে নিন'; }}}, '🔁 ' + (c.opt === 'CE' ? 'PE' : 'CE') + ' মিরর কপি')),
     F('Case নাম', txtCtl(p + '.name')),
     FC('চালু', chkCtl(p + '.on')),
     F('⚡ Quick Template', (() => { const sl = h('select', {}, h('option', {value: ''}, '— বেছে নিন —'), ...Object.keys(META.case_templates).map(k => h('option', {value: k}, META.case_templates[k].name))); sl.addEventListener('change', () => { if (sl.value && confirm('এই Case-এর ট্রিগার/বাস্কেট/লেগ টেমপ্লেট দিয়ে বদলাবে। চালিয়ে যাবেন?')) applyTemplate(ci, sl.value); else sl.value = ''; }); return sl; })()),

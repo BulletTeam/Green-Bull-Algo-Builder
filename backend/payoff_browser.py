@@ -62,3 +62,52 @@ with sync_playwright() as pw:
         page.close()
         print(w,'desktop/mobile payoff flow PASS')
     browser.close()
+
+
+# Real Chromium condition row controls at phone and desktop widths. The
+# temporary HTTPS origin is entirely fulfilled by Playwright, not a server.
+def formula_browser_acceptance():
+    with sync_playwright() as pw:
+        browser=pw.chromium.launch(headless=True)
+        for w in (390,1280):
+            page=browser.new_page(viewport={"width":w,"height":850})
+            errors=[]
+            page.on("pageerror",lambda e:errors.append(str(e)))
+            page.route("https://formula-fixture.test/**",lambda route:route.fulfill(
+                content_type="text/html",body='<div id="t-build"></div><p id="status"></p>'))
+            page.goto("https://formula-fixture.test/")
+            page.add_script_tag(content="\n".join(Path("builder/ui/js/"+name+".js").read_text(encoding="utf-8")
+                                                  for name in ("00_core","10_build")))
+            page.evaluate("""() => {
+              META={sources:[['close','Close','Price'],['open','Open','Price'],
+                     ['ma1','MA 1','MA'],['number','Number','Value']],
+                    ops:[['above','Is Above']]};
+              S={general:{tf:5},cases:[{name:'Fixture',entry:[{on:true,join:'AND',
+                l:'close',op:'above',r:'number',ls:0,rs:0,num:0,mul:1}],exit:[]}]};
+              renderBuild=()=>document.getElementById('t-build').replaceChildren(
+                condRow('cases.0.entry',S.cases[0].entry,0,'Fixture','Entry'));
+              renderBuild();
+            }""")
+            page.get_by_text("Custom arithmetic formulas",exact=True).click()
+            left=page.get_by_label("Fixture Entry#1 left formula",exact=True)
+            left.fill("(close-open)/open*100")
+            left.blur()
+            right=page.get_by_label("Fixture Entry#1 right formula",exact=True)
+            right.fill("ma1 * 1.01")
+            right.blur()
+            witness=page.evaluate("""() => {
+              const draft=JSON.parse(localStorage.getItem('ab_S2')),slot=draft.cases[0].entry[0];
+              let guarded=false;try{mirrorCase(draft.cases[0]);}catch(e){guarded=true;}
+              return {left:slot.left_formula,right:slot.right_formula,legacy:slot.r,
+                      pinned:conditionSourcesUsed().has('ma1'),guarded};
+            }""")
+            assert witness==dict(left="(close-open)/open*100",right="ma1 * 1.01",
+                                 legacy="number",pinned=True,guarded=True),witness
+            assert page.get_by_label("Fixture Entry#1 right formula",exact=True).is_visible()
+            assert not errors,errors
+            page.close()
+            print(w,"desktop/mobile custom formula rule controls PASS")
+        browser.close()
+
+
+formula_browser_acceptance()

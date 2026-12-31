@@ -1,5 +1,7 @@
 """Trusted process-local chart session ownership and explicit stop control."""
 from threading import Lock
+from time import monotonic
+from math import isfinite
 
 CHART_INTERVALS = (60, 300, 900, 3600)
 
@@ -33,6 +35,7 @@ class ChartSessions:
         self.engine=engine
         self.lock=Lock()
         self.sessions={}
+        self.recovery_deadlines={}
         # A failed worker stop is still a revoked read lease. Keep its slot
         # occupied until the engine confirms termination; never reuse it.
         self.revoked=set()
@@ -57,8 +60,57 @@ class ChartSessions:
             started=self.engine.start_groww(key,revision,[dict(zip(('exchange','segment','exchange_token'),instrument))],factory,
                                             interval_seconds=interval,callback_mode=True,attempts=3)
             if not started:raise ValueError('chart_worker_unavailable')
-            self.sessions[key]=(revision,instrument,interval,mode)
+            lease=(revision,instrument,interval,mode)
+            self.sessions[key]=lease
+            deadline=getattr(factory,"recovery_deadline",None)
+            now=monotonic()
+            if (mode=='bounded_diagnostic' and type(deadline) in (int,float) and isfinite(deadline)
+                    and now<deadline<=now+120):
+                self.recovery_deadlines[key]=(lease,deadline)
             return True
+
+    def recovery_lease(self,key,revision):
+        """Return an exact trusted process lease, never an arbitrary browser scope."""
+        with self.lock:
+            lease=self.sessions.get(key)
+            bound=self.recovery_deadlines.get(key)
+            if (self.closed or key in self.revoked or lease is None or lease[0]!=revision
+                    or bound is None or bound[0] is not lease):
+                raise ValueError("chart_reconnect_unavailable")
+            return lease
+
+    def reconnect_failed(self,key,revision,expected,make_factory):
+        """One optional attempt on a failed bounded worker, original deadline.
+
+        Consume the recovery authorization before starting any replacement.
+        Never reuse a revoked, active, run-bound or naturally stopped lease.
+        Old stream readers stay invalid after the replacement.
+        """
+        with self.lock:
+            lease=self.sessions.get(key)
+            bound=self.recovery_deadlines.get(key)
+            if (self.closed or key in self.revoked or lease is None or lease is not expected
+                    or lease[0]!=revision or lease[3]!='bounded_diagnostic'
+                    or bound is None or bound[0] is not lease):
+                raise ValueError("chart_reconnect_unavailable")
+            status=self.engine.status(key,revision)
+            if status is None or status.get("state")!="failed" or status.get("worker_alive") is not False:
+                raise ValueError("chart_reconnect_unavailable")
+            deadline=bound[1];remaining=int(deadline-monotonic())
+            if remaining<5:raise ValueError("chart_reconnect_unavailable")
+            factory=make_factory(deadline,remaining)
+            capped=getattr(factory,"recovery_deadline",None)
+            if (type(capped) not in (int,float) or not isfinite(capped) or not monotonic()<capped<=deadline):
+                raise ValueError("chart_reconnect_unavailable")
+            del self.recovery_deadlines[key]
+            if not self._stop_locked(key,revision):raise ValueError("chart_reconnect_unavailable")
+            _,instrument,interval,mode=lease
+            if not self.engine.start_groww(key,revision,[dict(zip(('exchange','segment','exchange_token'),instrument))],
+                                   factory,interval_seconds=interval,callback_mode=True,attempts=1):
+                raise ValueError("chart_reconnect_unavailable")
+            self.sessions[key]=(revision,instrument,interval,mode)
+            return dict(started=True,mode=mode,max_session_seconds=max(0,int(capped-monotonic())),
+                        execution_eligible=False,live_orders_enabled=False)
 
     def stream_reader(self,key,revision):
         # Pin the actual session object, not just the reusable account/revision.
@@ -87,6 +139,7 @@ class ChartSessions:
 
     def _stop_locked(self,key,revision):
         self.revoked.add(key)
+        self.recovery_deadlines.pop(key,None)
         stopped=self.engine.stop(key,revision,timeout=.1)
         if stopped:
             del self.sessions[key]
@@ -108,6 +161,7 @@ class ChartSessions:
     def close(self):
         with self.lock:
             self.closed=True
+            self.recovery_deadlines.clear()
             result=self.engine.close()
             if result:
                 self.sessions.clear()
