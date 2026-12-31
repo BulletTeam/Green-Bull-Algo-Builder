@@ -358,6 +358,15 @@ def exercise_workspace(pools,directory):
             c.execute(text("UPDATE gb_identity.guardian_playbook_policy SET enabled=false,updated_by=NULL "
                            "WHERE playbook='restart_worker'"))
         controls=guardian+"/playbook-policy"
+        def stale_guardian_policy(playbook,author,client):
+            # Only disposable fixture rows. Simulate enabled boolean without
+            # a current owner receipt; UI and recovery gates must abstain.
+            with pool.transaction() as conn:
+                conn.execute(text("""UPDATE gb_identity.guardian_playbook_policy
+                    SET enabled=true,updated_by=(SELECT uid FROM gb_identity.users WHERE username=:n)
+                    WHERE playbook=:p"""),dict(n=author,p=playbook))
+            policy=next(x for x in client.get(guardian).json()["playbooks"] if x["playbook"]==playbook)
+            assert policy["enabled"] is False,policy
         post(o,controls,{"playbook":"start_orders","enabled":True},400)
         post(o,controls,{"playbook":"restart_worker","enabled":"true"},400)
         assert post(o,controls,{"playbook":"restart_worker","enabled":True})["enabled"]
@@ -375,7 +384,17 @@ def exercise_workspace(pools,directory):
         with client() as anonymous:post(anonymous,cache_action,{},401)
         post(o,cache_action,{},403) # default disabled
         assert PUBLIC_MATH.get("guardian-ci",[1],lambda:2)==1
+        for invalid_author in (None,"alice"):
+            stale_guardian_policy("invalidate_cache",invalid_author,o)
+            post(o,cache_action,{},403)
+            assert PUBLIC_MATH.get("guardian-ci",[1],lambda:2)==1
         post(o,controls,{"playbook":"invalidate_cache","enabled":True})
+        assert next(x for x in o.get(guardian).json()["playbooks"] if x["playbook"]=="invalidate_cache")["enabled"]
+        approval_count=sum(x["action"]=="enable" and x["playbook"]=="invalidate_cache"
+                           for x in o.get(guardian).json()["action_history"])
+        post(o,controls,{"playbook":"invalidate_cache","enabled":True})
+        assert sum(x["action"]=="enable" and x["playbook"]=="invalidate_cache"
+                   for x in o.get(guardian).json()["action_history"])==approval_count
         post(o,cache_action,{"target":"private"},400)
         assert o.post(cache_action,json={},headers={"Origin":"https://other.example"}).status_code==403
         from concurrent.futures import ThreadPoolExecutor
@@ -399,7 +418,7 @@ def exercise_workspace(pools,directory):
         assert any(x["action"]=="cache_recovered" and x["actor"]=="owner" for x in o.get(guardian).json()["action_history"])
         post(o,controls,{"playbook":"invalidate_cache","enabled":False})
         post(o,cache_action,{},403)
-        print("GUARDIAN PUBLIC CACHE RECOVERY PASS: owner, persisted policy, scope, audit, default closed",flush=True)
+        print("GUARDIAN PUBLIC CACHE RECOVERY PASS: owner and exact policy author, stale enable denied, explicit reapproval and idempotence, scope, audit, default closed",flush=True)
         try:
             with pool.transaction() as conn:conn.execute(text("DELETE FROM gb_identity.guardian_actions"))
         except DBAPIError as exc:assert exc.orig.sqlstate=="42501"
@@ -1365,6 +1384,9 @@ def exercise_workspace(pools,directory):
                 post(o,reconnect,{"id":ga},403);post(a,reconnect,{"id":ga},403)
                 with client() as anonymous:post(anonymous,reconnect,{"id":ga},401)
                 post(o,reconnect,{"id":ga,"exchange_token":"forged"},400)
+                for invalid_author in (None,"alice"):
+                    stale_guardian_policy("reconnect_feed",invalid_author,o)
+                    post(o,reconnect,{"id":ga},403)
                 assert failed_factory.call_count==1
             post(o,controls,{"playbook":"reconnect_feed","enabled":True})
             def reconnect_fixture(*args,**kwargs):
@@ -1384,7 +1406,7 @@ def exercise_workspace(pools,directory):
             while not post(o,chart_stop,{"id":ga})["stopped"] and time.monotonic()<deadline:time.sleep(.01)
             post(o,reconnect,{"id":ga},400) # explicit stop cannot be resurrected
             post(o,controls,{"playbook":"reconnect_feed","enabled":False})
-            print("GUARDIAN BOUNDED CHART RECONNECT PASS: real owner and policy, exact original deadline, one attempt, explicit stop fenced",flush=True)
+            print("GUARDIAN BOUNDED CHART RECONNECT PASS: real owner and current-author policy, stale enables denied, exact original deadline, one attempt, explicit stop fenced",flush=True)
             assert post(o,chart_start,chart_body)["started"]
             post(o,"/api/auth/logout-all",{})
             post(o,"/api/auth/login",{"username":"owner","password":"ci-fixture-password-123"})
@@ -1908,6 +1930,9 @@ def exercise_workspace(pools,directory):
                         post(new,guarded_path,gbody,403) # default disabled
                         post(a,guarded_path,gbody,403)
                         post(new,guarded_path,{**gbody,"owner_id":"forged"},400)
+                        for invalid_author in (None,"alice"):
+                            stale_guardian_policy("recover_checkpoint",invalid_author,new)
+                            post(new,guarded_path,gbody,403)
                         binder.assert_not_called()
                     post(new,guardian_controls,{"playbook":"recover_checkpoint","enabled":True})
                     fresh.paper_warmup=lambda inst:(gb,D)
