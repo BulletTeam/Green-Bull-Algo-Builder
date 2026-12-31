@@ -1653,7 +1653,7 @@ const quantSession=(()=>{
   'labs/replay/acquired/prepare','labs/replay/acquired/reopen',
   'labs/projects/read','labs/projects/save','labs/projects/history','labs/projects/revision',
   'labs/projects/chart-preferences','labs/save','labs/options/catalog','labs/options/model','labs/options/risk',
-  'labs/options/history/expiries','labs/options/history/contracts','labs/options/history/read','labs/options/history/snapshot',
+  'labs/options/history/expiries','labs/options/history/contracts','labs/options/history/read','labs/options/history/snapshot','labs/options/history/term',
   'labs/replay/prepare','labs/replay/reopen',
   'strategies/save','strategies/import','strategies/archive','strategies/visibility','strategies/export',
   'strategies/review','routing','safety/limits','brokers/connect','brokers/enroll','holdings/save','holdings/delete','watchlist/add','watchlist/delete','trading/chart','trading/paper/preflight','trading/live-preflight','trading/start','trading/paper/stop','gb-ai/popup-settings','gb-ai/popup-settings-save','labs/portfolio/import','labs/scenario','labs/scenario/board','labs/dataset','labs/dataset/transform','labs/dataset/correlation','labs/dataset/scan','labs/financial-history',

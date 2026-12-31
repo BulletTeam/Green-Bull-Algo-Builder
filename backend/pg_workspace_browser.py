@@ -634,6 +634,8 @@ def _quant_scanner(browser, origin, alice, bob):
         exercise_pinned_chart_range_browser(p,origin)
         from option_archive_browser import exercise_option_archive_browser
         exercise_option_archive_browser(p,origin,_open_quant_page)
+        from option_term_browser import exercise_option_term_browser
+        exercise_option_term_browser(p,origin)
         _open_quant_page(p,"Builder")
         expect(p.locator("#builderPrincipal")).to_contain_text("alice")
         label="Quant Lab native Editor"
