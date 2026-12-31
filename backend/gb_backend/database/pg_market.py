@@ -1310,7 +1310,7 @@ class MarketMixin:
                 for bar in weekly_bars(bars,today,len(bars)>=MAX_BARS)
                 if bar["price_basis"]!="mixed"
             ]
-        return evaluate_sheet(cells,results)
+        return evaluate_sheet(cells,results,body.get("sheet_settings"))
 
     def lab_sheet_snapshot(self,token,body):
         from gb_backend.ai.research_artifacts import report_ids,pinned_results
@@ -1319,7 +1319,7 @@ class MarketMixin:
         members,_=selection(body["kind"],body["members"],None)
         cells=validate_cells(body["cells"]);ids=report_ids(body["report_ids"])
         if not ids:raise ValueError("select saved evidence")
-        result=evaluate_sheet(cells,pinned_results(members,[self.read_research(token,{"report_id":i}) for i in ids]))
+        result=evaluate_sheet(cells,pinned_results(members,[self.read_research(token,{"report_id":i}) for i in ids]),body.get("sheet_settings"))
         with self.identity.transaction() as c:self.principal(c,token)
         return dict(result,snapshot_mode=True,report_ids=ids)
 
@@ -1342,6 +1342,7 @@ class MarketMixin:
         from gb_backend.ai.research_evidence import canonical
         ids=report_ids(body["report_ids"])
         args=dict(kind=body["kind"],members=body["members"],cells=body["cells"])
+        if "sheet_settings" in body:args["sheet_settings"]=body["sheet_settings"]
         result=self.lab_sheet_snapshot(token,dict(args,report_ids=ids)) if ids else self.lab_sheet(token,args)
         workbook=export_workbook(body["cells"],result)
         with self.identity.transaction() as c:self.principal(c,token)
