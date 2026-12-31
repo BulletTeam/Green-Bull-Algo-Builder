@@ -131,6 +131,19 @@ def simulate(engine, settings, binding, rows, data, sources, bars, available, un
     complete, adjacent = engine.model_bar_evidence(bars)
     candidates = []
     for ci, case in cases:
+        # Compute every potentially eligible completed signal with precisely
+        # the shared entry clock/window, before testing condition truth.
+        # Fresh rules also depend on the preceding operand (except the
+        # canonical first completed bar of a session).
+        first=np.r_[True,bars.day[1:]!=bars.day[:-1]]
+        potential=engine.case_entry_signals(dict(g,fresh=False),case,bars,np.ones(n,dtype=bool),
+                                            delay=g["delay"],geometry=(complete,adjacent))
+        if g["fresh"] and case["trigger"]!="time":
+            potential &= (adjacent|first)
+        possible=bars.e[potential]
+        earliest=int(possible.min())+g["delay"] if len(possible) else None
+        exit_scope=(complete & (bars.e>=earliest) & (bars.e%1440<=engine.hm(g["sqoff"]))
+                    if earliest is not None else np.zeros(n,dtype=bool))
         signals = {}
         for part in ("entry", "exit"):
             active = [s for s in case[part] if s["on"]]
@@ -143,10 +156,15 @@ def simulate(engine, settings, binding, rows, data, sources, bars, available, un
             if any(not slot_supported(s, available) for s in active):
                 raise ValueError("Selected condition requires unavailable historical source")
             known, _ = known_slots(engine, sources, active, n)
-            # A missing operand must not become a false entry/exit or P/L.
-            # Refuse the entire bounded model if any selected case is unknown.
-            if not known.all():
-                raise ValueError("Historical condition includes unknown observations")
+            # Unknown warmup before the possible trade window is irrelevant,
+            # but an unknown inside that window must never become a false rule.
+            # For a fresh entry the previous condition can change the edge;
+            # exit coverage is conservative through every possible open minute.
+            scope=potential if part=="entry" else exit_scope
+            if part=="entry" and g["fresh"]:
+                known=known & (first|np.r_[False,known[:-1]])
+            if not known[scope].all():
+                raise ValueError("Historical condition includes unknown observations in possible trade window")
             signals[part] = engine.eval_cond(sources, active, n, complete=complete, adjacent=adjacent)
         ent = engine.case_entry_signals(g, case, bars, signals["entry"], delay=g["delay"],
                                        geometry=(complete, adjacent))
