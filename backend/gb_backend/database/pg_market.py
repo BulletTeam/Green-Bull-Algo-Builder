@@ -867,26 +867,9 @@ class MarketMixin:
                     drawings=row["drawings"] if row else [])
 
     def save_chart_drawings(self,token,body):
-        import math
+        from gb_backend.ai.chart_drawings import validate_chart_drawings
         version,drawings=body["revision"],body["drawings"]
-        if type(version) is not int or not 0<=version<2**53-1 or not isinstance(drawings,list) or len(drawings)>32:
-            raise ValueError("invalid chart layout")
-        for drawing in drawings:
-            if not isinstance(drawing,dict) or set(drawing)!={"kind","anchors"} or drawing["kind"] not in ("horizontal","trendline"):
-                raise ValueError("invalid drawing")
-            anchors=drawing["anchors"]
-            if not isinstance(anchors,list) or len(anchors)!=(1 if drawing["kind"]=="horizontal" else 2):
-                raise ValueError("invalid anchors")
-            for a in anchors:
-                if not isinstance(a,dict) or set(a)!={"time_ms","price"}:
-                    raise ValueError("invalid anchor")
-                if type(a["time_ms"]) is not int or not 946684800000<=a["time_ms"]<=4102444800000:
-                    raise ValueError("invalid timestamp")
-                p=a["price"]
-                if type(p) not in (int,float) or not 0<p<1e12 or not math.isfinite(p):
-                    raise ValueError("invalid price")
-            if len(anchors)==2 and anchors[0]["time_ms"]==anchors[1]["time_ms"]:
-                raise ValueError("identical trend timestamps")
+        validate_chart_drawings(version,drawings)
         with self.workspace(token) as (c,owner):
             instrument=self._drawing_instrument(body)
             if version==0:
