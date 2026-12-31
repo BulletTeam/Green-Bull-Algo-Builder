@@ -37,6 +37,73 @@ def save_model_iv_source(client,series):
     r=p.json();saved=client.post(endpoint,json=dict(args,expected_sha256=r["evidence_sha256"]));assert saved.is_success,saved.text
     return saved.json(),r["report"]
 
+def create_model_iv_package_project(c,name,source,model):
+    """Exact selected linked sheet project, including a private citation to omit."""
+    project,lab,first,linked,note,hidden=[str(uuid4()) for _ in range(6)]
+    rid=model["report_id"]
+    panels=[dict(id=first,tool="sheet",wide=False,note="",sheet_name="Pinned exact model",cells={"A1":'=GB.IV("'+rid+'")',"A2":"=A1*2"},sheet_pins=[rid]),
+            dict(id=linked,tool="sheet",wide=False,note="",sheet_name="Linked exact model",cells={"A1":'=GB.CELL("'+first+'","A2")'}),
+            dict(id=note,tool="notes",wide=False,note="Selected model question",notebook=dict(title="Selected model notes",tags=[],hypothesis="",decision="",tasks=[],reports=[],
+                citations=[dict(kind="research_snapshot",report_id=source["report_id"],evidence_sha256=source["evidence_sha256"],created_at=source["created_at"])])),
+            dict(id=hidden,tool="notes",wide=False,note="HIDDEN model private sentinel",collapsed=True)]
+    layout=dict(active=lab,labs=[dict(id=lab,name="Exact model package Lab",kind="options",members=[],strategy=None,panels=panels)])
+    saved=c.post("/api/workspace/labs/projects/save",json=dict(project_id=project,revision=0,name=name,layout=layout))
+    assert saved.is_success,saved.text
+    revision=c.post("/api/workspace/labs/projects/revision",json=dict(project_id=project,revision=1))
+    assert revision.is_success,revision.text
+    request=dict(project_id=project,revision=1,project_sha256=revision.json()["evidence_sha256"],
+                 selections=[dict(lab_id=lab,panel_id=x) for x in (first,linked,note)],expected_sha256=None)
+    return request,dict(first=first,linked=linked,note=note,hidden=hidden)
+
+
+def exercise_model_iv_package(c,source,model,pw):
+    endpoint="/api/workspace/labs/projects/package"
+    scope,ids=create_model_iv_package_project(c,"Modeled IV selected package API",source,model)
+    before=c.get("/api/workspace/research/library").json()
+    preview=c.post(endpoint,json=scope);assert preview.is_success,preview.text
+    packet=preview.json();raw=packet["canonical_json"];report=json.loads(raw)
+    assert packet["saved"] is None and c.get("/api/workspace/research/library").json()==before
+    alias="MODEL_IV_SHA256:"+model["evidence_sha256"]
+    assert model["report_id"] not in raw and source["report_id"] not in raw and "HIDDEN model private sentinel" not in raw
+    assert canonical(report)[1]==packet["evidence_sha256"]
+    pin=report["source_reports"][0];assert pin["source_ref"]==alias and "report_id" not in pin
+    assert pin["projection_sha256"]==canonical(pin["report"])[1]
+    projected=pin["report"];upstream=projected["source_receipt"]
+    assert upstream["evidence_sha256"]==source["evidence_sha256"] and "option_row" not in upstream and "spot_row" not in upstream
+    assert "report_id" not in upstream and "bars" not in projected
+    assert abs(float(projected["implied_volatility_pct"])-20)<.15 and projected["provider_reported"] is False
+    selected={a["panel_id"]:a for a in report["artifacts"]}
+    assert selected[ids["first"]]["sheet"]["cells"]["A1"]=='=GB.IV("'+alias+'")'
+    assert selected[ids["first"]]["model_source_refs"]==[alias] and selected[ids["first"]]["report_ids"]==[]
+    assert "citations" not in selected[ids["note"]]["notebook"]
+    for selection in ([x for x in scope["selections"] if x["panel_id"]==ids["linked"]],
+                      [dict(lab_id=scope["selections"][0]["lab_id"],panel_id=ids["hidden"])]):
+        assert c.post(endpoint,json=dict(scope,selections=selection)).status_code==400
+    assert c.post(endpoint,json=dict(scope,expected_sha256="0"*64)).status_code==400
+    saved=c.post(endpoint,json=dict(scope,expected_sha256=packet["evidence_sha256"]));assert saved.is_success,saved.text
+    saved=saved.json();assert saved["canonical_json"]==raw
+    package_id=saved["saved"]["report_id"]
+    assert c.post(endpoint,json=dict(scope,expected_sha256=packet["evidence_sha256"])).json()==saved
+    grant=c.post("/api/workspace/research/shares/create",json=dict(report_id=package_id,recipient="bob"));assert grant.is_success,grant.text
+    share=grant.json()["share_id"]
+    def login(name):
+        c.post("/api/auth/logout",json={})
+        assert c.post("/api/auth/login",json=dict(username=name,password=pw)).is_success
+    login("alice")
+    assert c.post(endpoint,json=scope).status_code==404
+    assert c.post("/api/workspace/research/shares/read",json=dict(share_id=share)).status_code==404
+    login("bob")
+    shared=c.post("/api/workspace/research/shares/read",json=dict(share_id=share));assert shared.is_success,shared.text
+    assert shared.json()["report"]==report and shared.json()["evidence_sha256"]==packet["evidence_sha256"]
+    for private in (model["report_id"],source["report_id"],package_id):
+        assert c.post("/api/workspace/research/read",json=dict(report_id=private)).status_code==404
+    login("model_iv_api")
+    assert c.post("/api/workspace/research/shares/revoke",json=dict(share_id=share)).is_success
+    login("bob");assert c.post("/api/workspace/research/shares/read",json=dict(share_id=share)).status_code==404
+    login("model_iv_api")
+    print("MODELED IV SELECTED PACKAGE PG PASS: exact linked sheet and private alias, source row hashes only, no private UUID/raw rows/citations, preview/save/share/revoke and foreign denial",flush=True)
+
+
 def exercise_sheet_model_iv(pools,root):
     series=seed_model_iv(pools,root)
     auth=PgIdentity(pools["identity"],pools["workspace"],market_reader=pools["reader"])
@@ -83,6 +150,7 @@ def exercise_sheet_model_iv(pools,root):
             assert result["evidence_sha256"] in workbook.read("xl/worksheets/sheet7.xml").decode()
         reopened=c.post("/api/workspace/labs/projects/read",json=dict(project_id=project));assert reopened.is_success,reopened.text
         p=reopened.json()["layout"]["labs"][0]["panels"][0];assert c.post(sheet,json=dict(req,cells=p["cells"],report_ids=p["sheet_pins"])).json()==cells
+        exercise_model_iv_package(c,saved,dict(result["saved"],evidence_sha256=result["evidence_sha256"]),pw)
         c.post("/api/auth/logout",json={});assert c.post("/api/auth/login",json=dict(username="alice",password=pw)).is_success
         assert c.post(endpoint,json=body).status_code==404
         assert c.post(sheet,json=req).status_code==404
