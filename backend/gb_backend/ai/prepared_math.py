@@ -20,6 +20,25 @@ class PreparedBusy(RuntimeError):
 
 _background = ContextVar("prepared_background", default=False)
 
+# Fixed public computations only; no source keys, account or instrument labels.
+PUBLIC_METHODS = ("daily-metrics-v1", "chart-sma-v1", "workspace-calendar-periods-v6",
+                  "lab-evidence-v4", "scan-configurable-indicator-v1")
+LATENCY_SAMPLES = 128
+
+
+def _latency_bucket():
+    return dict(counts=dict(requests=0, warm_hits=0, cold_leaders=0, joined=0,
+                            rejected=0, deferred=0, errors=0),
+                **{name: deque(maxlen=LATENCY_SAMPLES)
+                   for name in ("cold", "warm", "joined_latency", "admission")})
+
+
+def _distribution(values):
+    ordered = sorted(values)
+    n = len(ordered)
+    return dict(samples=n, **{f"p{p}_ms": ordered[(p*n+99)//100-1] if n else None
+                              for p in (50, 95, 99)})
+
 
 @contextmanager
 def background_preparation():
@@ -52,6 +71,7 @@ class PreparedMath:
         self.running = 0
         self.bytes = 0
         self.active = local()
+        self.domain_latency = {method: _latency_bucket() for method in PUBLIC_METHODS}
         self.counters = dict(hit=0, miss=0, joined=0, evicted=0, bypassed=0,
                              rejected=0, deferred=0, peak_running=0,
                              compute_count=0, compute_ms=0, queue_wait_ms=0)
@@ -75,27 +95,64 @@ class PreparedMath:
             size += len(raw)
         return digest.digest(), size
 
-    def _busy(self, background):
-        self.counters["deferred" if background else "rejected"] += 1
+    def _busy(self, background, trace=None):
+        outcome = "deferred" if background else "rejected"
+        self.counters[outcome] += 1
+        if trace is not None:
+            trace["outcome"] = outcome
         raise PreparedBusy("prepared computation budget busy")
+
+    def _record_latency(self, method, trace, started):
+        if trace is None:
+            return
+        elapsed = max(0, round((monotonic() - started) * 1000, 3))
+        with self.condition:
+            bucket = self.domain_latency[method]
+            counts = bucket["counts"]
+            counts["requests"] += 1
+            path, outcome = trace.get("path"), trace.get("outcome")
+            if path == "cold":
+                counts["cold_leaders"] += 1
+            elif path == "joined_latency":
+                counts["joined"] += 1
+            if outcome == "completed":
+                if path == "warm":
+                    counts["warm_hits"] += 1
+                bucket[path].append(elapsed)
+            elif outcome in ("rejected", "deferred", "errors"):
+                counts[outcome] += 1
+            if "admission_ms" in trace:
+                bucket["admission"].append(trace["admission_ms"])
 
     def get(self, method, source, compute):
         if not callable(compute):
             raise ValueError("invalid calculation callback")
-        key, size = self.key(method, source)
-        active = getattr(self.active, "keys", None)
-        if active is None:
-            active = self.active.keys = set()
-        if key in active or len(active) >= 8:
-            raise ValueError("recursive or excessively nested prepared calculation")
-        nested = bool(active)
-        active.add(key)
+        trace = {} if isinstance(method, str) and method in PUBLIC_METHODS else None
+        started = monotonic() if trace is not None else None
         try:
-            return self._get(key, size, compute, nested, _background.get())
+            key, size = self.key(method, source)
+            active = getattr(self.active, "keys", None)
+            if active is None:
+                active = self.active.keys = set()
+            if key in active or len(active) >= 8:
+                raise ValueError("recursive or excessively nested prepared calculation")
+            nested = bool(active)
+            active.add(key)
+            try:
+                result = self._get(key, size, compute, nested, _background.get(), trace)
+                if trace is not None:
+                    trace["outcome"] = "completed"
+                return result
+            finally:
+                active.remove(key)
+        except BaseException:
+            if trace is not None and trace.get("outcome") not in ("rejected", "deferred"):
+                trace["outcome"] = "errors"
+            raise
         finally:
-            active.remove(key)
+            self._record_latency(method, trace, started)
 
-    def _get(self, key, size, compute, nested, background):
+    def _get(self, key, size, compute, nested, background, trace=None):
         started = monotonic()
         deadline = started + self.wait_seconds
         ticket = None
@@ -111,6 +168,8 @@ class PreparedMath:
                     if cached is not None:
                         self.entries.move_to_end(key)
                         self.counters["hit"] += 1
+                        if trace is not None:
+                            trace["path"] = "warm"
                         return json.loads(cached)
                     future = self.flights.get(key)
                     if future is not None:
@@ -119,14 +178,16 @@ class PreparedMath:
                         if nested:
                             raise ValueError("nested prepared calculation would wait")
                         if background:
-                            self._busy(True)
+                            self._busy(True, trace)
                         if ticket is not None:
                             self.queue.remove(ticket)
                             ticket = None
                         if len(self.queue) + self.followers >= self.max_pending:
-                            self._busy(False)
+                            self._busy(False, trace)
                         self.followers += 1
                         self.counters["joined"] += 1
+                        if trace is not None:
+                            trace["path"] = "joined_latency"
                         follower = True
                         break
                     if nested:
@@ -144,22 +205,26 @@ class PreparedMath:
                             self.counters["peak_running"], self.running)
                         break
                     if background:
-                        self._busy(True)
+                        self._busy(True, trace)
                     if ticket is None:
                         if len(self.queue) + self.followers >= self.max_pending:
-                            self._busy(False)
+                            self._busy(False, trace)
                         ticket = object()
                         self.queue.append(ticket)
                     remaining = deadline - monotonic()
                     if remaining <= 0:
-                        self._busy(False)
+                        self._busy(False, trace)
                     self.condition.wait(remaining)
                 if not follower:
                     future = Future()
                     self.flights[key] = future
                     self.counters["miss"] += 1
+                    if trace is not None:
+                        trace["path"] = "cold"
                 self.counters["queue_wait_ms"] += round((monotonic() - started) * 1000)
             finally:
+                if trace is not None:
+                    trace["admission_ms"] = max(0, round((monotonic() - started) * 1000, 3))
                 if ticket is not None:
                     self.queue.remove(ticket)
                 self.condition.notify_all()
@@ -173,7 +238,7 @@ class PreparedMath:
                         raw = future.result()  # preserve actual callback exception
                     else:
                         with self.condition:
-                            self._busy(False)
+                            self._busy(False, trace)
                 return json.loads(raw)
             finally:
                 with self.condition:
@@ -244,7 +309,12 @@ class PreparedMath:
             return dict(self.counters, entries=len(self.entries), bytes=self.bytes,
                         inflight=len(self.flights), running=self.running,
                         pending=len(self.queue)+self.followers,
-                        foreground_queued=len(self.queue))
+                        foreground_queued=len(self.queue),
+                        domain_sample_limit=LATENCY_SAMPLES,
+                        domains={method: dict(bucket["counts"],
+                                              **{name: _distribution(bucket[name]) for name in
+                                                 ("cold", "warm", "joined_latency", "admission")})
+                                 for method, bucket in self.domain_latency.items()})
 
 
 PUBLIC_MATH = PreparedMath()

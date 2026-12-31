@@ -93,7 +93,7 @@ function labTable(panel,headers,rows){
 # The same controls and evidence renderer are mounted in both shells.
 SCAN_JS = r"""
 const SCAN_FIELDS=['open','high','low','close','volume','last_observation_change_pct','change_5_observations_pct','change_20_observations_pct','sma20','sma50','rsi14','range20_high','range20_low','atr14','bollinger20_mid','bollinger20_upper','bollinger20_lower','return_volatility20_pct'];
-const SCAN_DISPLAY=[['symbol','Symbol'],['state','State'],['exchange','Exchange'],['close','Close'],['change_pct','Change (%)'],['volume','Volume'],['day','Last observed day'],['fetched_at','Source acquired']];
+const SCAN_DISPLAY=[['symbol','Symbol'],['state','State'],['exchange','Exchange'],['close','Close'],['change_pct','Change (%)'],['volume','Volume'],['day','Last observed day'],['fetched_at','Source acquired'],['matched_conditions','Matched leaf condition values']];
 const SCAN_DEFAULT_COLUMNS=['symbol','state','close','change_pct','volume','day'];
 let scanColumns=[...SCAN_DEFAULT_COLUMNS];
 const SCAN_INDICATORS={rsi:{period:[14,2,60]},adx:{period:[14,2,60],smooth:[14,2,60]},bb_upper:{period:[20,2,60],width:[2,.1,5]},bb_mid:{period:[20,2,60],width:[2,.1,5]},bb_lower:{period:[20,2,60],width:[2,.1,5]},macd:{fast:[12,2,40],slow:[26,3,80],signal:[9,2,30]},macd_signal:{fast:[12,2,40],slow:[26,3,80],signal:[9,2,30]},macd_hist:{fast:[12,2,40],slow:[26,3,80],signal:[9,2,30]}};
@@ -281,6 +281,30 @@ function visibleScanRows(){
  });
 }
 function scanOperandText(value){if(!value)return 'Unavailable';if('number' in value)return value.number;if('pattern' in value)return 'Min-max mean absolute shape distance ('+value.pattern.length+' points, offset '+value.offset+'): '+value.pattern.join(', ');if('field' in value)return value.field+' ['+value.offset+']';if('indicator' in value)return value.indicator+' '+JSON.stringify(value.params)+' ['+value.offset+']';return '('+scanOperandText(value.left)+' '+(SCAN_MATH.find(x=>x[0]===value.math)?.[1]??'?')+' '+scanOperandText(value.right)+')';}
+// This optional display-only column uses the same sealed leaf operands as the
+// Conditions detail, never recalculating a match or converting decimal strings
+// to Number. In a nested group a matched leaf is not the overall scan state.
+function scanDisplayedValue(row,key){
+ if(key!=='matched_conditions')return row[key];
+ if(!Array.isArray(row.conditions)||!row.conditions.length)return 'Unavailable';
+ if(row.conditions.some(c=>!c||typeof c!=='object'||(c.disabled!==true&&![true,false,null].includes(c.matched))))return 'Unavailable — incomplete matched leaf evidence';
+ const enabled=row.conditions.filter(c=>c.disabled!==true);
+ const matched=enabled.filter(c=>c.matched===true);
+ if(!matched.length)return enabled.some(c=>c.matched===null)?'No matched leaf values; unknown conditions remain':'No matched leaf values';
+ try{
+  const decimal=x=>typeof x==='string'&&/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(x);
+  const values=matched.map(c=>{
+   if(!Array.isArray(c.path)||c.path.some(i=>!Number.isSafeInteger(i)||i<0)||!decimal(c.left)||!decimal(c.right)||
+      !c.left_operand||typeof c.left_operand!=='object'||!c.right_operand||typeof c.right_operand!=='object'||
+      !['gt','gte','lt','lte','eq','cross_above','cross_below'].includes(c.op))throw Error('Incomplete matched leaf evidence');
+   const cross=c.op==='cross_above'||c.op==='cross_below';
+   if(cross&&(!decimal(c.previous_left)||!decimal(c.previous_right)))throw Error('Incomplete crossing evidence');
+   return 'Rule '+(c.path.length?c.path.join('.'):'root')+': '+scanOperandText(c.left_operand)+' = '+c.left+' · '+c.op+' · '+scanOperandText(c.right_operand)+' = '+c.right+
+     (cross?' (prior operands '+c.previous_left+' / '+c.previous_right+')':'');
+  });
+  return values.join(' | ');
+ }catch(_){return 'Unavailable — incomplete matched leaf evidence';}
+}
 function renderScanResults(){
  const host=$('scanResults');host.replaceChildren();$('scanXLSX').disabled=true;$('scanEvidence').disabled=true;scanDatasetRefresh();if(!scanPage)return;
  const rows=visibleScanRows();$('scanCSV').disabled=!rows.length;$('scanXLSX').disabled=!rows.length;$('scanEvidence').disabled=false;
@@ -288,7 +312,7 @@ function renderScanResults(){
  for(const h of [...scanColumns.map(k=>SCAN_DISPLAY.find(x=>x[0]===k)[1]),...(scanPage.cutoff_day?['Cutoff transition']:[]),'Evidence']){const th=node('th',h);th.scope='col';head.append(th);}
  const body=table.createTBody();for(const r of rows){
   const tr=body.insertRow();
-  for(const v of scanColumns.map(k=>r[k]))tr.insertCell().textContent=v??'Unavailable';
+  for(const v of scanColumns.map(k=>scanDisplayedValue(r,k)))tr.insertCell().textContent=v??'Unavailable';
   if(scanPage.cutoff_day)tr.insertCell().textContent=(r.transition?.state||'unknown').replaceAll('_',' ');
   const cell=tr.insertCell();cell.append(scanButton('Conditions',()=>{
    $('labDetailTitle').textContent=r.exchange+' '+r.symbol+' · '+r.state;
@@ -437,7 +461,7 @@ $('scanCSV').onclick=()=>{
  const quote=value=>{let t=String(value??'');if(('=+-@'.includes(t[0])||[9,13].includes(t.charCodeAt(0)))&&! /^-?[0-9]+([.][0-9]+)?$/.test(t))t="'"+t;return '"'+t.replaceAll('"','""')+'"';};
  const fields=[...new Set(['exchange',...scanColumns,'fetched_at'])];
  const lines=[fields.concat(['criteria_sha256','cutoff_exclusive','evidence_sha256','observation_sha256','cutoff_transition']).map(quote).join(',')];
- for(const r of visibleScanRows())lines.push(fields.map(k=>quote(r[k])).concat([quote(scanPage.criteria_sha256),quote(scanPage.as_of_cutoff_exclusive),quote(scanPage.evidence_sha256),quote(r.observation_sha256),quote(r.transition?.state)]).join(','));
+ for(const r of visibleScanRows())lines.push(fields.map(k=>quote(scanDisplayedValue(r,k))).concat([quote(scanPage.criteria_sha256),quote(scanPage.as_of_cutoff_exclusive),quote(scanPage.evidence_sha256),quote(r.observation_sha256),quote(r.transition?.state)]).join(','));
  const url=URL.createObjectURL(new Blob([lines.join(String.fromCharCode(13,10))],{type:'text/csv;charset=utf-8'}));
  try{const a=node('a','');a.href=url;a.download='greenbull-scan-page.csv';document.body.append(a);a.click();a.remove();}finally{setTimeout(()=>URL.revokeObjectURL(url),1000);}
 };
@@ -471,7 +495,7 @@ $('scanXLSX').onclick=()=>{
  if(!scanPage)return;
  const fields=[...new Set(['exchange',...scanColumns,'fetched_at'])],rows=visibleScanRows(),conditionRows=[['Symbol','Condition path','Left expression','Left','Operator','Right expression','Right','Prior left','Prior right','State']];
  for(const r of rows)for(const c of r.conditions)conditionRows.push([r.symbol,c.path.join('.'),scanOperandText(c.left_operand),c.left,c.op,scanOperandText(c.right_operand),c.right,c.previous_left,c.previous_right,c.disabled?'disabled':c.matched===null?'unknown':c.matched?'match':'no_match']);
- const data=[fields.concat(['Cutoff transition','Observation SHA256']),...rows.map(r=>fields.map(k=>r[k]).concat([r.transition?.state||'',r.observation_sha256||'']))];
+ const data=[fields.concat(['Cutoff transition','Observation SHA256']),...rows.map(r=>fields.map(k=>scanDisplayedValue(r,k)).concat([r.transition?.state||'',r.observation_sha256||'']))];
  const meta=[['Field','Value'],['Criteria SHA256',scanPage.criteria_sha256],['Page evidence SHA256',scanPage.evidence_sha256],['Cutoff exclusive',scanPage.as_of_cutoff_exclusive],['Source',scanPage.source],['Method',scanPage.method],['Scanned',scanPage.scanned],['Matched',scanPage.counts.match],['No match',scanPage.counts.no_match],['Unknown',scanPage.counts.unknown],['Displayed',rows.length],['Coverage','Bounded catalog page; no trade, historical catalog or session guarantee']];
  scanDownloadBlob('greenbull-scan-page.xlsx',scanWorkbook([{name:'Results',rows:data},{name:'Conditions',rows:conditionRows},{name:'Provenance',rows:meta}]));
 };

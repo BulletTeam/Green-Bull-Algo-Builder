@@ -1,7 +1,7 @@
 """Bounded chronological threshold selection, never live or point-in-time verified."""
 from decimal import Decimal as D, localcontext
 from .gb_ai_validation import _er14, WARMUP, HORIZON, COST, validated_replay_history, history_digest
-from .gb_ai_bootstrap import simulate
+from .gb_ai_bootstrap import simulate, CALC_CONTEXT as WALKFORWARD_CONTEXT
 
 MAX_HISTORY = 1000
 TRAIN = 12
@@ -32,8 +32,7 @@ def walkforward(rows):
                                'Unverified corporate actions, session coverage, fills and liquidity; no annualization.'])
     if len(rows) < MIN_HISTORY:
         return result
-    with localcontext() as ctx:
-        ctx.prec = 50
+    with localcontext(WALKFORWARD_CONTEXT):
         periods = []
         for entry in range(WARMUP, len(rows)-HORIZON, HORIZON):
             exit_ = entry+HORIZON

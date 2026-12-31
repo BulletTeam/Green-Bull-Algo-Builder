@@ -89,6 +89,21 @@ class Tests(unittest.TestCase):
         self.assertEqual(folds[1]['train_input_sha256'],other[1]['train_input_sha256'])
         self.assertEqual(folds[1]['threshold'],other[1]['threshold'])
 
+    def test_replay_and_walkforward_receipts_ignore_unrelated_caller_arithmetic(self):
+        from decimal import Inexact,ROUND_UP,ROUND_DOWN,localcontext
+        from gb_ai_validation import current_rule,replay
+        sample=rows(206,lambda i:100+i+(i%3))
+        short=sample[:120]
+        expected=(current_rule(short),replay(short),walkforward(sample))
+        self.assertEqual(expected[1]['status'],'historical_replay')
+        self.assertEqual(expected[2]['status'],'walkforward_replay')
+        self.assertGreater(expected[2]['metrics']['tested_periods'],0)
+        for rounding in (ROUND_UP,ROUND_DOWN):
+            with self.subTest(rounding=rounding),localcontext() as caller:
+                caller.prec=9;caller.rounding=rounding;caller.Emax=4;caller.traps[Inexact]=True
+                self.assertEqual((current_rule(short),replay(short),walkforward(sample)),expected)
+                self.assertEqual((caller.prec,caller.rounding,caller.Emax,caller.traps[Inexact]),(9,rounding,4,True))
+
     def test_invalid_numeric_history_and_container(self):
         for invalid in (None,{},[dict(rows(1)[0],open="1e-21",high="1e-21",low="1e-21",close="1e-21")]):
             with self.assertRaises(ValueError):walkforward(invalid)
