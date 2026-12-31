@@ -111,7 +111,7 @@ def pinned_value(receipt):
     if value is not None:
         if r["state"]!="model_implied_from_matched_close" or not D("0.5")<D(value)<400:raise ValueError("invalid modeled IV value")
     elif r["state"]!="unavailable_expired_or_model_bounds":raise ValueError("invalid modeled IV state")
-    evidence=dict(symbol=r["symbol"],exchange=EXCHANGE,field="IV",unit=r["unit"],as_of=r["as_of"],provider_reported=False,
+    evidence=dict(symbol=r["symbol"],exchange=EXCHANGE,field="IV",unit=r["unit"],day=s["day"],fetched_at=None,as_of=r["as_of"],provider_reported=False,
       report_id=rid,evidence_sha256=digest,source_report_id=s["report_id"],source_report_sha256=s["evidence_sha256"],
       source_archive_sha256=s["archive_scope_sha256"],contract_series_id=s["contract"]["series_id"],
       close_ms=s["close_ms"],source_batch_sha256=s["source_batch_sha256"],source_acquired_at=None,

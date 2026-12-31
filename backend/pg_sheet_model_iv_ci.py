@@ -72,6 +72,16 @@ def exercise_sheet_model_iv(pools,root):
         assert second["cells"]["A1"]["value"]==cells["cells"]["A2"]["value"]
         assert second["lineage"]["A1"][0]["source_report_sha256"]==saved["evidence_sha256"]
         assert graph["evidence_sha256"]==canonical({k:v for k,v in graph.items() if k!="evidence_sha256"})[1]
+        # Both existing export paths must accept actual modeled IV lineage.
+        import base64,io,zipfile
+        single=c.post("/api/workspace/labs/sheet/xlsx/export",json=req);assert single.is_success,single.text
+        with zipfile.ZipFile(io.BytesIO(base64.b64decode(single.json()["workbook"]))) as workbook:
+            assert result["evidence_sha256"] in workbook.read("xl/worksheets/sheet3.xml").decode()
+        graph_xlsx=c.post("/api/workspace/labs/sheet/graph/xlsx",json=dict(lab=graph_lab,expected_sha256=graph["evidence_sha256"]))
+        assert graph_xlsx.is_success,graph_xlsx.text
+        assert graph_xlsx.json()["evidence_sha256"]==graph["evidence_sha256"]
+        with zipfile.ZipFile(io.BytesIO(base64.b64decode(graph_xlsx.json()["workbook"]))) as workbook:
+            assert result["evidence_sha256"] in workbook.read("xl/worksheets/sheet7.xml").decode()
         reopened=c.post("/api/workspace/labs/projects/read",json=dict(project_id=project));assert reopened.is_success,reopened.text
         p=reopened.json()["layout"]["labs"][0]["panels"][0];assert c.post(sheet,json=dict(req,cells=p["cells"],report_ids=p["sheet_pins"])).json()==cells
         c.post("/api/auth/logout",json={});assert c.post("/api/auth/login",json=dict(username="alice",password=pw)).is_success

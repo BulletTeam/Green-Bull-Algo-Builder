@@ -44,6 +44,16 @@ class SheetModelIvTest(TestCase):
         self.assertEqual(out["cells"]["A2"]["error"],"UNAVAILABLE")
         self.assertEqual(out["lineage"]["B1"][0]["source_report_sha256"],source["evidence_sha256"])
         self.assertEqual(out["lineage"]["B1"][0]["unit"],"model_IV_percent")
+        self.assertEqual(out["lineage"]["B1"][0]["day"],result["source_receipt"]["day"])
+        self.assertIsNone(out["lineage"]["B1"][0]["fetched_at"])
+        # Existing workbook export must retain the exact model report receipt
+        # with explicit unknown acquisition; never fabricate a fetched_at.
+        from gb_backend.ai.research_workbook import export_workbook
+        import base64,io,zipfile
+        with zipfile.ZipFile(io.BytesIO(base64.b64decode(export_workbook(cells,out)))) as archive:
+            provenance=archive.read("xl/worksheets/sheet3.xml").decode()
+            self.assertIn(receipt["evidence_sha256"],provenance)
+            self.assertIn("model_IV_percent",provenance)
         self.assertEqual(evaluate_sheet(cells,[])["cells"]["A1"]["error"],"UNAVAILABLE")
     def test_no_nearest_fallback_tamper_or_provider_iv(self):
         source,scope=fixture()
