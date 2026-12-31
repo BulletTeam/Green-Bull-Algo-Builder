@@ -86,3 +86,32 @@ const labTable=(host,h,rows)=>host.append({h,rows});const dockButton=()=>node('b
 """
         run=subprocess.run(["node","-"],input="const report="+json.dumps(fixture)+";"+setup+canonical_js+digest+declarations+checks,text=True,capture_output=True)
         self.assertEqual(run.returncode,0,run.stderr)
+
+    def test_typical_full_one_two_and_bounded_four_contract_sessions(self):
+        from gb_backend.ai.option_archive_snapshot import MAX_BYTES
+        bundle=deepcopy(self.bundle);base=self.base
+        bundle["spot"].update(rows=[(base+i,"26000.00000000","26000.00000000","26000.00000000","26000.00000000",100000) for i in range(375)],expected_minutes=375,missing_minutes=0)
+        items=deepcopy(bundle["items"])
+        for item in items:
+            item["sample"].update(rows=[(base+i,"100.00000000","101.00000000","99.00000000","100.00000000",12345678,12345678) for i in range(375)],
+                expected_minutes=375,missing_minutes=0,source_evidence={str(base+i):dict(batch_digest="a"*64,observed_at=None,revision_epoch=0) for i in range(375)})
+        for j in range(2):
+            extra=deepcopy(items[j]);sid=str(j+3)*64
+            extra["contract"].update(symbol=sid,series_id=sid,strike="101");items.append(extra)
+        for n in (1,2,4):
+            report=prepare(dict(bundle,items=items[:n]))
+            self.assertLessEqual(len(canonical(report)[0].encode("utf-8")),MAX_BYTES)
+            scope=report["source_scope"]
+            self.assertEqual(scope["archive_union_observations"],375)
+            self.assertEqual(scope["contract_ids"],[i["contract"]["series_id"] for i in items[:n]])
+            self.assertEqual(len(report["series"]),n)
+            self.assertEqual(scope["first_retained_close_ms"],report["timeline"][0])
+            self.assertEqual(scope["last_retained_close_ms"],report["timeline"][-1])
+            self.assertEqual(report["timeline"],[p["close_ms"] for p in report["bars"]])
+            self.assertTrue(all([p["close_ms"] for p in s["points"]]==report["timeline"] for s in report["series"]))
+            if n<4:
+                self.assertEqual(len(report["timeline"]),375)
+                self.assertEqual(scope["retention_reason"],"all_observed_minutes")
+            else:
+                self.assertTrue(0<len(report["timeline"])<375)
+                self.assertEqual(scope["retention_reason"],"library_byte_bound")

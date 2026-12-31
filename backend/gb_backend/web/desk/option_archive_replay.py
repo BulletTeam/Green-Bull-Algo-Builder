@@ -26,7 +26,7 @@ function dockOptionArchiveCapture(host,request){
       s.underlying!==scope.underlying||s.expiry!==scope.expiry||s.day!==scope.day||JSON.stringify(s.contract_ids)!==JSON.stringify(scope.contracts)||
       !Array.isArray(a.timeline)||!a.timeline.length||await optionSnapshotDigest(a)!==r.evidence_sha256)throw Error('Archive preview scope or digest mismatch');
    if(gen!==epoch||req!==revision||!box.isConnected)return;
-   preview=r;save.disabled=false;status.textContent=a.timeline.length+' shared observed minutes · '+a.series.length+' exact contract series · SHA-256 '+r.evidence_sha256;
+   preview=r;save.disabled=false;status.textContent=a.timeline.length+' of '+s.archive_union_observations+' shared observed minutes retained · '+new Date(s.first_retained_close_ms).toISOString()+' to '+new Date(s.last_retained_close_ms).toISOString()+' · '+s.retention_reason+' · '+a.series.length+' exact contract series · SHA-256 '+r.evidence_sha256;
   }catch(e){if(gen===epoch&&req===revision&&box.isConnected)status.textContent=e.message;}
   finally{if(gen===epoch&&req===revision&&box.isConnected)prepare.disabled=false;}
  });
@@ -60,7 +60,7 @@ async function optionReplayValidate(a){
  if(a?.snapshot_kind!=='option_archive_snapshot_v1'||a.exchange!=='OPTION_ARCHIVE'||a.timeframe!=='intraday'||a.source!=='central_upstox_option_archive'||
     a.live!==false||a.execution_eligible!==false||a.point_in_time_verified!==false||!optionReplayHash(a.source_snapshot_sha256)||
     !s||s.underlying!==a.symbol||s.source!==a.source||s.spot_source!=='legacy_gb_spot'||s.interval_seconds!==60||s.source_acquisition_available!==false||
-    !Array.isArray(timeline)||!timeline.length||timeline.length>480||s.retained_union_observations!==timeline.length||
+    !Array.isArray(timeline)||!timeline.length||timeline.length>480||s.retained_union_observations!==timeline.length||s.archive_union_observations<timeline.length||s.first_retained_close_ms!==timeline[0]||s.last_retained_close_ms!==timeline.at(-1)||s.retention_policy!=='latest_shared_observed_union_suffix'||!['library_byte_bound','minute_bound','all_observed_minutes'].includes(s.retention_reason)||
     timeline.some((x,i)=>!optionReplayMinute(x)||i>0&&x<=timeline[i-1])||Date.parse(a.as_of)!==timeline.at(-1)||
     !Array.isArray(series)||series.length<1||series.length>4||!Array.isArray(spot)||!Array.isArray(pairs)||
     JSON.stringify(s.contract_ids)!==JSON.stringify(series.map(x=>x.contract.series_id)))throw Error('Invalid retained option replay scope');
@@ -138,7 +138,7 @@ async function optionReplayOpenItem(item,active,checkpoint=null){
    cursor=report.timeline.indexOf(checkpoint.cursor_close_ms);pins=[...checkpoint.pins];
   }
   optionReplayState={receipt,report,cursor,pins,active:current};
-  $('optionReplayScope').textContent=report.symbol+' · '+report.source_scope.day+' · expiry '+report.source_scope.expiry+' · '+report.series.length+' exact archived contracts · source '+report.source_snapshot_sha256;
+  $('optionReplayScope').textContent=report.symbol+' · '+report.source_scope.day+' · expiry '+report.source_scope.expiry+' · '+report.series.length+' exact archived contracts · '+report.timeline.length+' of '+report.source_scope.archive_union_observations+' shared observed minutes retained ('+report.source_scope.retention_reason+') · source '+report.source_snapshot_sha256;
   $('optionArchiveReplay').showModal();optionReplayRender();
  }catch(e){if(current()){$('labLibraryStatus').textContent=e.message;optionReplayReset();}}
 }

@@ -72,7 +72,7 @@ def _coverage(sample,total,retained):
                 missing_minutes=missing,calendar=sample.get("calendar"),excluded_outside_reviewed_grid=sample.get("excluded_outside_reviewed_grid",[]))
 
 
-def prepare(bundle):
+def prepare(bundle,*,_retained_limit=MAX_MINUTES):
     if (not isinstance(bundle,dict) or bundle.get("archive_session") is not True or
             bundle.get("source")!="central_upstox_option_archive" or bundle.get("contract_source")!="upstox_option" or
             bundle.get("spot_source")!="legacy_gb_spot" or bundle.get("source_acquisition_available") is not False or
@@ -100,7 +100,7 @@ def prepare(bundle):
         _hash(contract["metadata_digest"]);ids.add(sid);strikes.add(key)
         series.append((contract,item["sample"],_rows(item["sample"],day,True,batches)))
     timeline=sorted({r["close_ms"] for r in spot}|{r["close_ms"] for _,_,rows in series for r in rows})
-    retained=set(timeline[-MAX_MINUTES:])
+    retained=set(timeline[-_retained_limit:])
     if not any(r["close_ms"] in retained for _,_,rows in series for r in rows):
         raise ValueError("no retained option observations in selected replay range")
     retained_spot=[r for r in spot if r["close_ms"] in retained]
@@ -131,13 +131,23 @@ def prepare(bundle):
                contract_ids=[c["series_id"] for c,_,_ in series],source=bundle["source"],spot_source=bundle["spot_source"],
                interval_seconds=60,source_acquisition_available=False,observation_basis="completed_minute_close_retrospective",
                archive_union_observations=len(timeline),retained_union_observations=len(retained),
+               first_retained_close_ms=min(retained),last_retained_close_ms=max(retained),
+               retention_policy="latest_shared_observed_union_suffix",
+               retention_reason="library_byte_bound" if _retained_limit<min(MAX_MINUTES,len(timeline)) else "minute_bound" if len(timeline)>MAX_MINUTES else "all_observed_minutes",
                spot_coverage=_coverage(bundle["spot"],len(spot),len(retained_spot)))
     source=dict(scope=scope,spot=retained_spot,series=result_series,pairs=pairs)
     payload=dict(snapshot_kind=KIND,exchange="OPTION_ARCHIVE",symbol=bundle["underlying"],timeframe="intraday",
                  as_of=datetime.fromtimestamp(timeline[-1]/1000,IST).isoformat(),bars=retained_spot,
                  source_snapshot_sha256=canonical(source)[1],source_scope=scope,series=result_series,pairs=pairs,
-                 timeline=timeline[-MAX_MINUTES:],source=bundle["source"],live=False,execution_eligible=False,point_in_time_verified=False,
+                 timeline=timeline[-_retained_limit:],source=bundle["source"],live=False,execution_eligible=False,point_in_time_verified=False,
                  method="Retained completed minute closes of exact archived source keys. Matched spot and CE/PE only at identical minute; unknown volume/OI remain unknown. No interpolation, provider certification, source acquisition chronology, model quote or executable fill.")
-    if len(canonical(payload)[0].encode("utf-8"))>MAX_BYTES:
-        raise ValueError("retained option snapshot exceeds library bound")
+    size=len(canonical(payload)[0].encode("utf-8"))
+    if size>MAX_BYTES:
+        # Retain a smaller common suffix of the same selected exact series.
+        # The result always discloses original/retained counts and boundaries.
+        # Never drop a contract identity or silently imply a complete session.
+        count=len(retained)
+        if count<=1:raise ValueError("retained option snapshot metadata exceeds library bound")
+        reduced=max(1,min(count-1,int(count*MAX_BYTES/size*.95)))
+        return prepare(bundle,_retained_limit=reduced)
     return payload
