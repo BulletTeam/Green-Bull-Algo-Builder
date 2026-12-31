@@ -134,7 +134,7 @@ def exercise_core_100_upgrade(engine):
             saved=save(c,owner,"Before 101","N50",settings)
             before=export_owned(c,owner,saved["strategy_id"])
             c.execute(text("RESET ROLE"))
-            assert migrate(c,"core")=="core_104"
+            assert migrate(c,"core")=="core_105"
             c.execute(text("SET LOCAL ROLE gb_core_runtime"))
             c.execute(text("SELECT set_config('gb.user_id',:u,true)"),dict(u=str(owner)))
             assert export_owned(c,owner,saved["strategy_id"])==before
