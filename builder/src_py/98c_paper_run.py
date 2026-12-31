@@ -2,11 +2,14 @@ PAPER_RECOVERY_MAX_GAP=30
 
 
 def paper_recovery_receipt_matches(current, stored):
-    """Exact model receipt, allowing only absent legacy basket-chart metadata.
+    """Exact model receipt, allowing only absent legacy presentation metadata.
 
     Chart levels are presentation of the initial modeled plan, not a new
     trading term. A pre-feature receipt may lack the whole field, but any
     previously retained level and every other key must still match exactly.
+    A legacy basket leg may lack both explicit lineage fields. Its old receipt
+    remains lineage-unavailable; no existing partial or differing lineage is
+    ignored.
     """
     actual, expected = clean(current), clean(stored)
     if actual == expected:
@@ -20,8 +23,11 @@ def paper_recovery_receipt_matches(current, stored):
         if not isinstance(x,list) or not isinstance(y,list) or len(x)!=len(y):
             continue
         for leg,old in zip(x,y):
-            if isinstance(leg,dict) and isinstance(old,dict) and "chart_levels" not in old:
-                leg.pop("chart_levels",None)
+            if isinstance(leg,dict) and isinstance(old,dict):
+                if "chart_levels" not in old:leg.pop("chart_levels",None)
+                lineage=("model_leg_parent_index","model_leg_transition")
+                if all(k not in old for k in lineage):
+                    for k in lineage:leg.pop(k,None)
     return actual == expected
 
 
