@@ -317,14 +317,10 @@ def model(draft,engine=None,*,catalog=None,catalog_acquired_at=None,as_of=None):
         T=((date.fromisoformat(l["expiry"])-day).days+0.25)/365
         sign=1 if l["side"]=="BUY" else -1
         signed=sign*l["quantity"]
-        g=engine.bs_greeks(S,l["strike"],T,l["iv_pct"]/100,l["option_type"],r=rate)
+        from .model_greeks import unit_model_greeks
+        g=unit_model_greeks(engine,S,l["strike"],T,l["iv_pct"]/100,l["option_type"],rate)
         price=finite(engine.bs_price(S,l["strike"],T,l["iv_pct"]/100,l["option_type"],r=rate))
-        # Rho: central derivative of the existing pricing function per +1 rate percentage point.
-        bump=.0001
-        rho=(finite(engine.bs_price(S,l["strike"],T,l["iv_pct"]/100,l["option_type"],r=rate+bump))-
-             finite(engine.bs_price(S,l["strike"],T,l["iv_pct"]/100,l["option_type"],r=rate-bump)))/(2*bump*100)
-        greeks={k:finite(g[k])*signed for k in totals if k!="rho"}
-        greeks["rho"]=rho*signed
+        greeks={k:finite(g[k])*signed for k in totals}
         for k in totals:totals[k]+=greeks[k]
         pnl=signed*(price-l["entry"]);cash-=signed*l["entry"];mtm+=pnl
         intrinsic=max(0,S-l["strike"]) if l["option_type"]=="CE" else max(0,l["strike"]-S)

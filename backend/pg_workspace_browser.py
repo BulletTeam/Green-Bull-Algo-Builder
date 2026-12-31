@@ -471,6 +471,33 @@ def _quant_scanner(browser, origin, alice, bob):
         expect(advanced.get_by_role("img",name="Exact same-minute straddle",exact=True)).to_be_visible()
         expect(advanced.get_by_role("img",name="Synthetic signed option-price difference",exact=True)).to_be_visible()
         expect(advanced).to_contain_text("spot_unavailable")
+        greek_source=result["report"]["greeks_evidence"]
+        assert greek_source["provider_reported"] is False and greek_source["per_unit"] is True
+        assert all(x["known"]==2 and x["unavailable"]==1 for x in greek_source["contracts"])
+        ce_series=next(x for x in result["report"]["series"] if x["contract"]["option_type"]=="CE")
+        assert ce_series["points"][0]["model_greeks"] is None
+        n=len(research_requests)
+        greek=advanced.locator("details").filter(has=p.get_by_text("Modeled Greeks · BANKNIFTY 24000 CE",exact=True))
+        greek.get_by_text("Modeled Greeks · BANKNIFTY 24000 CE",exact=True).click()
+        greek.get_by_label("Model Greek measure",exact=True).select_option("gamma")
+        expect(greek.get_by_role("img",name="Fixed-assumption model Gamma timeflow",exact=True)).to_be_visible()
+        expect(greek).to_contain_text("spot_unavailable")
+        expect(greek).to_contain_text("per option unit · fixed user IV/rate")
+        assert len(research_requests)==n,"model Greek switching unexpectedly made a data request"
+        # Force a small test-only pure report budget, not a provider or data
+        # mutation: same exact request must yield a typed no-data response.
+        from unittest.mock import patch
+        with patch('gb_backend.ai.derivative_research.MAX_HISTORICAL_REPORT_BYTES',1500):
+            with p.expect_response(lambda r:r.url.endswith('/api/workspace/labs/options/history/read')) as limited:
+                advanced.get_by_role("button",name="Read completed historical session",exact=True).click()
+            assert limited.value.ok,limited.value.text()
+            unavailable=limited.value.json()["report"]
+            assert unavailable["state"]=="unavailable_size_limit" and "series" not in unavailable
+            assert unavailable["contract_symbols"]==sorted(limited.value.request.post_data_json["contracts"])
+            expect(advanced).to_contain_text("Complete retained historical report exceeds the response budget")
+            expect(advanced.get_by_role("button",name="Prepare retained option replay",exact=True)).to_have_count(0)
+            expect(advanced.get_by_text("Modeled Greeks · BANKNIFTY 24000 CE",exact=True)).to_have_count(0)
+        print("HISTORICAL MODEL GREEKS PASS: same matched source, fixed assumptions, explicit unavailable, lazy Gamma chart with no new request")
         assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
         advanced.get_by_role("button",name="Close chart research",exact=True).click()
         expect(advanced.locator('[data-chart-research-host]')).to_be_empty()
