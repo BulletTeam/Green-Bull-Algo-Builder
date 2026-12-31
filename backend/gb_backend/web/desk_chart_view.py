@@ -1368,8 +1368,17 @@ function renderResearchCloseChart(bars,host,cursor,timeframe='daily',onSelect=nu
   if(!m||!Object.hasOwn(markNames,m.k)||!Number.isSafeInteger(m.t)||m.t<0||m.t>8640000000000||
      typeof m.p!=='number'||!Number.isFinite(m.p)||m.p<=0){invalid++;continue;}
   const index=exactTimes.get(m.t);
-  const title=(recorded.scope==='spot'?'Spot signal-associated ':'Simulated premium ')+markNames[m.k]+
-    ' · '+new Date(m.t*1000).toISOString().slice(11,16)+' IST · ₹'+String(m.p);
+  if(recorded.scope==='spot'&&Number.isInteger(index)&&Number(bars[index].close)!==m.p){invalid++;continue;}
+  const hm=t=>new Date(t*1000).toISOString().slice(11,16);
+  const refNames={signal_close:'Spot signal close',entry_context_close:'Spot entry context close',exit_context_close:'Spot exit context close'};
+  const exactRef=recorded.scope==='spot'&&Object.hasOwn(refNames,m.reference)&&Number.isSafeInteger(m.source_end)&&
+   Number.isSafeInteger(m.event_t)&&m.source_end>m.t&&m.source_end<=8640000000000&&m.event_t>=0&&m.event_t<=8640000000000&&
+   (m.k==='in'&&['signal_close','entry_context_close'].includes(m.reference)&&m.source_end<=m.event_t||
+    m.k==='out'&&m.reference==='exit_context_close'&&m.t<=m.event_t&&m.event_t<m.source_end);
+  if(recorded.scope==='spot'&&m.reference!==undefined&&!exactRef){invalid++;continue;}
+  const title=exactRef?refNames[m.reference]+' · source '+hm(m.t)+'–'+hm(m.source_end)+' IST · premium '+markNames[m.k]+' '+hm(m.event_t)+' IST · ₹'+String(m.p):
+    (recorded.scope==='spot'?'Legacy recorded spot context (completion not verified) ':'Simulated premium ')+markNames[m.k]+
+    ' · '+hm(m.t)+' IST · ₹'+String(m.p);
   marks.push({mark:m,index,title});
  }
  const visibleMarks=marks.filter(m=>Number.isInteger(m.index));
@@ -1377,7 +1386,7 @@ function renderResearchCloseChart(bars,host,cursor,timeframe='daily',onSelect=nu
  const low=Math.min(...scaleValues),high=Math.max(...scaleValues),pad=Math.max((high-low)*.1,high*.002);
  const lo=low-pad,hi=high+pad,w=340,h=172,left=9,right=274,top=10,bottom=140;
  const x=i=>left+(right-left)*(bars.length===1?.5:i/(bars.length-1)),y=p=>top+(hi-p)/(hi-lo)*(bottom-top);
- const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 340 172');svg.setAttribute('role','img');svg.setAttribute('aria-label',recorded?'Saved historical '+(recorded.scope==='spot'?'spot signal-associated':'simulated premium')+' chart':'Stored '+timeframe+' close chart');
+ const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 340 172');svg.setAttribute('role','img');svg.setAttribute('aria-label',recorded?'Saved historical '+(recorded.scope==='spot'?'spot signal/context':'simulated premium')+' chart':'Stored '+timeframe+' close chart');
  const add=(tag,attrs,label)=>{const el=document.createElementNS(svg.namespaceURI,tag);for(const [k,v] of Object.entries(attrs))el.setAttribute(k,String(v));if(label!==undefined)el.textContent=label;svg.append(el);return el;};
  for(let i=0;i<4;i++){const p=hi-(hi-lo)*i/3,yy=y(p);add('line',{x1:left,x2:right,y1:yy,y2:yy,stroke:'#343e50'});add('text',{x:right+4,y:yy+3,fill:'#a8b2c6','font-size':9},p.toFixed(2));}
  let start=0;
@@ -1415,8 +1424,9 @@ function renderResearchCloseChart(bars,host,cursor,timeframe='daily',onSelect=nu
  host.append(svg);
  if(recorded){
   const description=document.createElement('p');
-  description.textContent=(recorded.scope==='spot'?'Stored signal-associated spot marks (not fills)':'Stored simulated premium marks (not broker fills)')+
-    ' · Entry / partial exit / exit · '+visibleMarks.length+' of '+markList.length+' plotted.';
+  description.textContent=(recorded.scope==='spot'?'Stored spot signal/context references (not fills)':'Stored simulated premium marks (not broker fills)')+
+    ' · Entry / partial exit / exit · '+visibleMarks.length+' of '+markList.length+' plotted.'+
+    (recorded.scope==='spot'&&recorded.spot_reference_evidence?' · '+Math.max(0,2-visibleMarks.length)+' spot reference(s) unavailable; no substitute candle.':'');
   host.append(description);
   if(marks.length){
    const list=document.createElement('ul');list.setAttribute('aria-label','Exact retained historical markers');

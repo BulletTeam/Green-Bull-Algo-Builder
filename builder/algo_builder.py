@@ -4708,6 +4708,12 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
                          "entry_minute":int(x["t_in"]),"exit_minute":int(x["t_out"]),
                          "entry": round(x["entry"], 2), "exit": round(x["exit"], 2), "exit_avg":round(exit_notional/x["qty"],2),
                          "pnl": round(g, 2), "why": x["why"], "role": x["role"],
+                         # Presentation evidence from this exact modeled entry,
+                         # not the parent Case or reconstructed current rules.
+                         # Re-entry/roll uses a fresh basket_open_leg plan.
+                         "chart_levels": dict(raw_entry=x["entry_raw"], initial_sl=x["initial_sl"],
+                             target=x["tp_px"], partial_targets=[
+                                 dict(price=p,lots=n,tag=tag) for p,n,tag in x.get("partial_plan",[])]),
                          **({"exit_details":exits,"rem":remaining//leg_lot if marked else 0} if exits else {})})
         if modeled_units<=0 or not math.isclose(entry_credit-exit_credit,gross,rel_tol=1e-9,abs_tol=1e-7):
             raise ValueError("Basket modeled credit does not reconcile to gross P&L")
@@ -13081,6 +13087,43 @@ PRICE_OVERLAY = {"ma1", "ma2", "ma3", "st1", "st2", "vwap", "bbup", "bbmid", "bb
 PLAIN_PRICE = {"close", "open", "high", "low", "hl2", "hlc3", "ohlc4"}
 
 
+def spot_reference_marks(D,B,d,i0,i1,te,tx,G,body,PMC):
+    # A modeled premium entry is a different event from the spot signal
+    # candle that generated it. Use the actual model index for spot-signal
+    # entries; other lanes retain only an exact completed spot context.
+    # Never attach a fabricated spot fill or clamp to a neighboring candle.
+    spot_marks = []
+    spot_reference_evidence = {"entry":"unavailable","exit":"unavailable"}
+    def complete(k):
+        return i0 <= k < i1 and bool(B.coverage_complete[k]) and B.anchor_t[k] == B.t[k]
+    def spot_mark(k,kind,event,reference):
+        if not complete(k):
+            return
+        spot_marks.append(dict(t=int(B.t[k])*60,p=float(B.c[k]),k=kind,
+            event_t=int(event)*60,source_end=int(B.anchor_end[k])*60,reference=reference))
+        spot_reference_evidence["entry" if kind=="in" else "exit"]=reference
+    basket_context = body.get("spot_context_only") is True or body.get("basket_leg") is True or ("act" in body and "opt" in body)
+    if not PMC and not basket_context:
+        k=body.get("ib")
+        recorded=body.get("spot")
+        if (type(k) is int and complete(k) and B.e[k]+int(G["delay"])*int(getattr(D,"base",BASE_TF))==te and
+                B.anchor_end[k]<=te and isinstance(recorded,(int,float)) and math.isfinite(recorded) and
+                round(float(B.c[k]),2)==float(recorded)):
+            spot_mark(k,"in",te,"signal_close")
+    else:
+        # Premium-signal and basket/adjustment entries do not prove a
+        # spot-signal decision for this leg. A source close is context only.
+        day_open=d*1440+OPEN_MIN
+        expected_end=day_open+((te-day_open)//int(G["tf"]))*int(G["tf"])
+        candidates=np.flatnonzero(B.anchor_end[i0:i1]==expected_end)
+        if len(candidates)==1:
+            spot_mark(i0+int(candidates[0]),"in",te,"entry_context_close")
+    kx=i0+int(np.searchsorted(B.anchor_t[i0:i1],tx,side="right"))-1
+    if complete(kx) and B.anchor_t[kx]<=tx<B.anchor_end[kx]:
+        spot_mark(kx,"out",tx,"exit_context_close")
+    return spot_marks,spot_reference_evidence
+
+
 def chart_data(D, raw, body):
     st = norm_settings(raw, source_interval=getattr(D,"base",BASE_TF))
     G = st["general"]
@@ -13160,6 +13203,8 @@ def chart_data(D, raw, body):
     ex = day_int(body["expiry"])
     ct = D.opt.get((ex, typ, stk))
     prem, lines = [], []
+    basket_leg = body.get("basket_leg") is True or ("act" in body and "opt" in body)
+    level_evidence = "unavailable" if basket_leg else "single_case_model"
     te = d * 1440 + hm(body["in"])
     tx = d * 1440 + hm(body["out"])
     if ct is not None:
@@ -13167,7 +13212,7 @@ def chart_data(D, raw, body):
         idx = np.flatnonzero(m)
         prem = [dict(t=int(ct[0][k]) * 60, o=float(ct[1][k]), h=float(ct[2][k]), l=float(ct[3][k]), c=float(ct[4][k])) for k in idx]
         j = np.flatnonzero(ct[0] == te)
-        if len(j) and cs:
+        if len(j) and cs and not basket_leg:
             raw_e = float(ct[1][j[0]])
             sd = 1 if cs["action"] == "BUY" else -1
             sm, sv = cs["sl"]["mode"], float(cs["sl"]["val"])
@@ -13205,14 +13250,35 @@ def chart_data(D, raw, body):
                         lines.append(dict(v=p2, name="T2", color="#f59e42"))
             if tpv is not None:
                 lines.append(dict(v=tpv, name="টার্গেট", color="#2ecc71"))
+    if basket_leg and ct is not None:
+        # Basket SL/TP/partial levels are the actual immutable modeled leg
+        # plan, independent of the parent case direction or current defaults.
+        # The previous report schema did not record them: do not guess them.
+        receipt = body.get("chart_levels")
+        def price(value):
+            return (type(value) in (int,float) and math.isfinite(value) and value > 0)
+        if isinstance(receipt,dict) and set(receipt) == {"raw_entry","initial_sl","target","partial_targets"}:
+            raw_e, slv, tpv = receipt["raw_entry"],receipt["initial_sl"],receipt["target"]
+            targets = receipt["partial_targets"]
+            valid = (price(raw_e) and len(j) == 1 and raw_e == float(ct[1][j[0]]) and
+                     (slv is None or price(slv)) and (tpv is None or price(tpv)) and
+                     isinstance(targets,list) and len(targets) <= 2 and
+                     all(isinstance(t,dict) and set(t) == {"price","lots","tag"} and price(t["price"]) and
+                         type(t["lots"]) is int and t["lots"] > 0 and t["tag"] in ("T1","T2") for t in targets) and
+                     len({t["tag"] for t in targets}) == len(targets))
+            if valid:
+                lines.append(dict(v=raw_e,name="এন্ট্রি",color="#4f9cff"))
+                if slv is not None:
+                    lines.append(dict(v=slv,name="SL",color="#ff6161"))
+                if tpv is not None:
+                    lines.append(dict(v=tpv,name="টার্গেট",color="#2ecc71"))
+                for target in targets:
+                    lines.append(dict(v=target["price"],name=target["tag"],
+                        color="#f5c542" if target["tag"]=="T1" else "#f59e42"))
+                level_evidence = "recorded_basket_initial_plan"
     # স্পটে মার্কার: যে বারে সিগন্যাল শেষ / যে বারে এক্সিট
-    def spot_idx(tm_):
-        k = int(np.searchsorted(B.e[i0:i1], tm_, side="left"))
-        return min(k, len(spot) - 1)
-    ke = spot_idx(te)
-    kx = min(int(np.searchsorted(B.t[i0:i1], tx, side="right")) - 1, len(spot) - 1)
-    kx = max(kx, 0)
-    marks = {"spot": [dict(t=spot[ke]["t"], p=spot[ke]["c"], k="in"), dict(t=spot[kx]["t"], p=spot[kx]["c"], k="out")],
+    spot_marks,spot_reference_evidence=spot_reference_marks(D,B,d,i0,i1,te,tx,G,body,PMC)
+    marks = {"spot": spot_marks,"spot_reference_evidence":spot_reference_evidence,
              "prem": [dict(t=te * 60, p=float(body.get("entry", 0)), k="in"), dict(t=tx * 60, p=float(body.get("exit", 0)), k="out")]}
     for lg in (body.get("legs") or [])[:-1]:       # শেষ লেগ = মূল এক্সিট; বাকিগুলো আংশিক বুকিং
         try:
@@ -13258,7 +13324,7 @@ def chart_data(D, raw, body):
     pd_ = ctx[-2]["bars"] if len(ctx) >= 2 else None
     pdh = max(b_[1] for b_ in pd_) if pd_ else None
     pdl = min(b_[2] for b_ in pd_) if pd_ else None
-    return {"spot": spot, "overlays": overlays, "panes": panes, "prem": prem, "lines": lines, "marks": marks,
+    return {"spot": spot, "overlays": overlays, "panes": panes, "prem": prem, "lines": lines, "level_evidence": level_evidence, "marks": marks,
             "vol": vol, "volume_evidence_version": 1, "fvg": fvg[-12:], "ctx": ctx, "pdh": pdh, "pdl": pdl,
             "pov": pov, "ppan": ppan, "pmode": PMC,
             "tf": int(G["tf"]), "base": getattr(D, "base", BASE_TF), "open": OPEN_MIN * 60 + d * 86400, "case_evidence": case_evidence}
@@ -17765,6 +17831,30 @@ def live_selftest(inst, provider="upstox"):
 PAPER_RECOVERY_MAX_GAP=30
 
 
+def paper_recovery_receipt_matches(current, stored):
+    """Exact model receipt, allowing only absent legacy basket-chart metadata.
+
+    Chart levels are presentation of the initial modeled plan, not a new
+    trading term. A pre-feature receipt may lack the whole field, but any
+    previously retained level and every other key must still match exactly.
+    """
+    actual, expected = clean(current), clean(stored)
+    if actual == expected:
+        return True
+    if not isinstance(actual,list) or not isinstance(expected,list) or len(actual)!=len(expected):
+        return False
+    for a,b in zip(actual,expected):
+        if not isinstance(a,dict) or not isinstance(b,dict) or a.get("basket") is not True or b.get("basket") is not True:
+            continue
+        x,y=a.get("legs"),b.get("legs")
+        if not isinstance(x,list) or not isinstance(y,list) or len(x)!=len(y):
+            continue
+        for leg,old in zip(x,y):
+            if isinstance(leg,dict) and isinstance(old,dict) and "chart_levels" not in old:
+                leg.pop("chart_levels",None)
+    return actual == expected
+
+
 def paper_recovery_minutes(last,now,*,bound,restoring):
     """Only authenticated Paper recovery may replay a bounded missed interval.
     Live broker execution must never reuse this synthetic catch-up rule.
@@ -17979,7 +18069,7 @@ def paper_live(sess):
             # Evaluate the previous checkpoint with only candles that had
             # completed then. Current full-day bars may include missed minutes.
             old_view=LS.build(D,last_now) if bound else LS.build(D,now)
-            matched = clean(paper_eval(old_view, sess["settings"], last_now,closed=sess["closed"])) == clean(sess["today"])
+            matched = paper_recovery_receipt_matches(paper_eval(old_view, sess["settings"], last_now,closed=sess["closed"]),sess["today"])
             sess["feed_recovery"].update(result="matched" if matched else "revised", observed_minute=now)
             if not matched:
                 sess.update(status="interrupted", msg="আগের টিকের ট্রেড বর্তমান ফিডে বদলেছে। শেষ সংরক্ষিত হিসাব দেখানো হচ্ছে।")
@@ -18631,7 +18721,7 @@ def completed_backtest_charts(D, settings, result):
         for j, leg in enumerate(legs):
             body = dict(leg)
             if trade.get("basket"):
-                body.update(date=trade["date"], case=trade.get("case"),
+                body.update(date=trade["date"], case=trade.get("case"), basket_leg=True,
                             side=" ".join(str(leg[k]) for k in ("act","opt","strike")),
                             legs=[dict(t=e["time"], px=e["price"], q=e["lots"], why=e.get("why",""))
                                   for e in leg.get("exit_details",[])
@@ -22455,12 +22545,12 @@ function drawPane(cv, o, R) {
   });
   // এন্ট্রি → এক্সিট সংযোগ ও মার্কার
   const mi = (o.marks || []).find(m => m.k === 'in'), mo = (o.marks || []).find(m => m.k === 'out');
-  if (mi && mo) { g.strokeStyle = mo.win ? CU : CD; g.setLineDash([3, 3]); g.lineWidth = 1.4; g.beginPath(); g.moveTo(X(mi.t + markStep / 2), Y(mi.p)); g.lineTo(X(mo.t + markStep / 2), Y(mo.p)); g.stroke(); g.setLineDash([]); }
+  if (mi && mo && !mi.reference && !mo.reference) { g.strokeStyle = mo.win ? CU : CD; g.setLineDash([3, 3]); g.lineWidth = 1.4; g.beginPath(); g.moveTo(X(mi.t + markStep / 2), Y(mi.p)); g.lineTo(X(mo.t + markStep / 2), Y(mo.p)); g.stroke(); g.setLineDash([]); }
   (o.marks || []).filter(visibleMark).forEach(m => {
     if(m.k==='mark'){
       const x=X(m.t+markStep/2),y=Y(m.p);
       g.fillStyle='#c3b6ff';g.beginPath();g.arc(x,y,4,0,Math.PI*2);g.fill();
-      callout('MTM',m.p,x,y,x,y-16,'#c3b6ff',1);
+      callout(m.reference?'Spot mark context':'MTM',m.p,x,y,x,y-16,'#c3b6ff',1);
       return;
     }
     if (m.k === 'part') { const px_ = X(m.t + markStep / 2), py_ = Y(m.p); g.fillStyle = '#f5c542'; g.beginPath(); g.moveTo(px_, py_ - 6); g.lineTo(px_ + 6, py_); g.lineTo(px_, py_ + 6); g.lineTo(px_ - 6, py_); g.closePath(); g.fill();
@@ -22471,7 +22561,7 @@ function drawPane(cv, o, R) {
     g.fillStyle = col; g.beginPath();
     if (inn) { g.moveTo(x, y + 3); g.lineTo(x - 6, y + 13); g.lineTo(x + 6, y + 13); } else { g.moveTo(x, y - 3); g.lineTo(x - 6, y - 13); g.lineTo(x + 6, y - 13); }
     g.closePath(); g.fill();
-    callout(inn?'Entry':'Exit',m.p,x,y,x,inn?y+25:y-25,col,1);
+    callout(m.reference?(m.reference==='signal_close'?'Spot signal close':m.reference==='legacy_context'?'Legacy spot context':inn?'Spot entry context':'Spot exit context'):(inn?'Entry':'Exit'),m.p,x,y,x,inn?y+25:y-25,col,1);
   });
   // শিরোনাম + লেজেন্ড (ট্যাপ করলে লুকায়/দেখায়)
   g.textAlign = 'left'; g.textBaseline = 'alphabetic'; let lx = 6; o._leg = [];
@@ -22503,6 +22593,29 @@ function stepSL(d, mIn, mOut) {
   sl.forEach(x => { pts.push({t: x.t, v: cur}); pts.push({t: x.t, v: x.p}); cur = x.p; });
   pts.push({t: mOut.t, v: cur});
   return [{color: '#e5894f', pts}];
+}
+// Retained spot references identify source candle starts, not premium
+// execution times. Validate the distinct event anchor and exact source bar.
+function recordedSpotChartMarks(d){
+  const step=d.tf*60,end=d.open+375*60;
+  const spotList=d.marks?.spot||[];
+  return spotList.flatMap(m=>{
+    if(spotList.filter(x=>x.k===m.k).length!==1)return [];
+    const candle=d.spot.find(b=>b.t===m.t),events=d.marks.prem.filter(p=>p.k===m.k);
+    if(!candle||m.p!==candle.c||events.length!==1||!['in','out'].includes(m.k))return [];
+    const event=events[0].t,sourceEnd=Math.min(m.t+step,end);
+    if(m.reference===undefined){
+      // Old stored context lacks proof of the actual signal/complete source.
+      // Preserve its exact retained candle only, never relabel as a fill.
+      if(m.k==='in'&&m.t<=event||m.k==='out'&&m.t<=event&&event<sourceEnd)
+        return [{...m,reference:'legacy_context',event_t:event,source_end:sourceEnd}];
+      return [];
+    }
+    if(m.event_t!==event||m.source_end!==sourceEnd)return [];
+    if(m.k==='in'&&['signal_close','entry_context_close'].includes(m.reference)&&sourceEnd<=event||
+        m.k==='out'&&m.reference==='exit_context_close'&&m.t<=event&&event<sourceEnd)return [{...m}];
+    return [];
+  });
 }
 function recordedEntryPayoff(trade) {
   const isoDay = value => typeof value==='string' && /^\d{4}-\d{2}-\d{2}$/.test(value) ? Date.parse(value+'T00:00:00Z') : NaN;
@@ -22571,6 +22684,16 @@ function tradeChartEvidence(d,t){
     const matching=d.marks.prem.filter(m=>m.k===kind);
     return matching.length===1&&matching[0].t===ts(time)&&matching[0].p===price;
   });
+}
+function retainedBasketLevelLines(chart,receipt){
+  if(chart?.level_evidence!=='recorded_basket_initial_plan'||!receipt||!Array.isArray(receipt.partial_targets)||!Array.isArray(chart.lines))return null;
+  const expected=[['এন্ট্রি',receipt.raw_entry],...(receipt.initial_sl==null?[]:[['SL',receipt.initial_sl]]),
+    ...(receipt.target==null?[]:[['টার্গেট',receipt.target]]),
+    ...receipt.partial_targets.map(t=>[t?.tag,t?.price])];
+  if(expected.some(([name,v])=>!['এন্ট্রি','SL','টার্গেট','T1','T2'].includes(name)||!Number.isFinite(v)||v<=0)||
+      new Set(expected.map(x=>x[0])).size!==expected.length||
+      chart.lines.length!==expected.length||!chart.lines.every((l,i)=>l&&l.name===expected[i][0]&&l.v===expected[i][1]))return null;
+  return chart.lines;
 }
 async function openChart(i, legIndex=0, focusLeg=false) {
   const result=LAST, runSettings=LASTRUN, marketContext=META?.info;
@@ -22645,7 +22768,7 @@ async function openChart(i, legIndex=0, focusLeg=false) {
     if(focusLeg)pick.focus({preventScroll:true});
     const l=legs[legIndex];
     selected=l && {date:T.date,case:T.case,side:[l.act,l.opt,l.strike].join(' '),expiry:l.expiry,
-      in:l.in,out:l.out,entry:l.entry,exit:l.exit,qty:l.qty,slh:l.slh,sl0:l.sl0,exit_is_mark:l.exit_is_mark===true,
+      in:l.in,out:l.out,entry:l.entry,exit:l.exit,qty:l.qty,slh:l.slh,sl0:l.sl0,exit_is_mark:l.exit_is_mark===true,chart_levels:l.chart_levels,
       legs:Array.isArray(l.exit_details)?l.exit_details.filter(x=>x&&typeof x.time==='string'&&
         Number.isFinite(x.price)&&Number.isSafeInteger(x.lots)&&x.lots>0)
         .map(x=>({t:x.time,px:x.price,q:x.lots,why:x.why})):[]};
@@ -22656,11 +22779,18 @@ async function openChart(i, legIndex=0, focusLeg=false) {
     loading.remove(); fail('Recorded backtest settings or complete leg evidence unavailable.'); return;
   }
   let d;
+  const readChart=api;
+  {
+    // Direct, unsaved chart requests carry the actual model source receipt.
+    // Stored chart reads remain exactly owner/run/leg-scoped.
+    const api=(path,payload)=>readChart(path,path==='/api/chart'?{...payload,
+      ib:selected.ib,spot:selected.spot,spot_context_only:T.basket===true}:payload);
   try {
     d=result.saved_run?await api('/api/vault/run_chart',{run_id:result.saved_run.run_id,trade_index:i,leg_index:T.basket?legIndex:0}):await api('/api/chart',{settings:JSON.parse(runSettings),date:selected.date,side:selected.side,case_index:T.case_index,
       expiry:selected.expiry,in:selected.in,out:selected.out,entry:selected.entry,exit:selected.exit,
-      case:selected.case,legs:selected.legs,slh:selected.slh,sl0:selected.sl0});
+      case:selected.case,legs:selected.legs,slh:selected.slh,sl0:selected.sl0,basket_leg:T.basket===true,chart_levels:selected.chart_levels});
   } catch (_) {d=null;}
+  }
   if(ov.hidden||CH.revision!==revision)return;
   loading.remove();
   if(LAST!==result||LASTRUN!==runSettings||META?.info!==marketContext){
@@ -22685,8 +22815,14 @@ async function openChart(i, legIndex=0, focusLeg=false) {
   // Do not pin any marker to a substitute candle when that minute is missing.
   const observed=(bars,step,m)=>bars.some(b=>m.t>=b.t&&m.t<b.t+step);
   const validPrem=d.marks.prem.filter(m=>observed(d.prem,base,m)).map(m=>({...m}));
-  const validSpot=d.marks.spot.filter(m=>d.marks.prem.some(p=>p.k===m.k&&observed(d.spot,tfs,p)&&
-    d.spot.some(b=>b.t===m.t&&p.t>=b.t&&p.t<b.t+tfs))).map(m=>({...m}));
+  const validSpot=recordedSpotChartMarks(d);
+  const spotNote=validSpot.map(m=>{
+    const label=m.reference==='signal_close'?'Spot signal close':m.reference==='legacy_context'?'Legacy recorded spot context (completion not verified)':
+      m.k==='in'?'Spot entry context close':'Spot exit context close';
+    return label+' · source '+hmOf(m.t)+'–'+hmOf(m.source_end)+' IST · premium '+(m.k==='in'?'entry ':'exit ')+hmOf(m.event_t)+' IST';
+  }).join(' · ');
+  ov.append(h('div',{class:'note',id:'gbTradechartSpotReference',role:'status'},(spotNote?spotNote+' · ':'')+
+    (2-validSpot.length)+' spot reference(s) unavailable; no substitute candle. Spot references are not fills.'));
   const withheld=d.marks.prem.length-validPrem.length;
   const mIn=validPrem.find(m=>m.k==='in'),mOut=validPrem.find(m=>m.k==='out');
   if(selected.exit_is_mark===true){for(const xs of [validPrem,validSpot])for(const m of xs)if(m.k==='out')m.k='mark';}
@@ -22710,7 +22846,12 @@ async function openChart(i, legIndex=0, focusLeg=false) {
   let display=displayFor(CHS.displayMinutes),rangeSelect=null;
   const volume=chartVolumeEvidence(d);
   const zone = mIn && mOut && selected.exit_is_mark!==true ? {a: mIn.t, b: mOut.t + base, color: win ? 'rgba(38,194,129,.07)' : 'rgba(255,93,93,.07)'} : null;
-  const lv = nm => (d.lines || []).find(l => l.name === nm);
+  const recordedLegLevels=T.basket?retainedBasketLevelLines(d,selected.chart_levels):null;
+  const legLevels=T.basket?recordedLegLevels||[]:d.lines||[];
+  if(T.basket)ov.append(h('div',{class:'note',id:'gbTradechartLegLevels',role:'status'},
+    recordedLegLevels?'Selected leg · recorded initial modeled plan (entry, SL, targets). Trailing level history not retained.':
+      'Selected leg initial levels unavailable in the retained report; parent-case levels are not substituted.'));
+  const lv = nm => legLevels.find(l => l.name === nm);
   const bands = [];
   if (lv('এন্ট্রি') && lv('SL')) bands.push({v1: lv('এন্ট্রি').v, v2: lv('SL').v, color: 'rgba(255,93,93,.10)'});
   if (lv('এন্ট্রি') && lv('টার্গেট')) bands.push({v1: lv('এন্ট্রি').v, v2: lv('টার্গেট').v, color: 'rgba(38,194,129,.10)'});
@@ -22751,7 +22892,7 @@ async function openChart(i, legIndex=0, focusLeg=false) {
       (d.panes||[]).forEach((p,k)=>list.push(['sp'+k,110,{title:p.name+' · '+d.tf+'m source',step:tfs,lstep:tfs,lines:[{name:'',data:p.data,color:'#56b6c2'}],hl:p.hl,zone}]));
     }else if(v!=='prem')children.push(h('div',{class:'warn'},'No complete Index Spot display candles at the selected interval.'));
     if(v!=='spot'&&display.prem.length){
-      list.push(['prem',Hm,{title:'Option Premium '+display.premStep/60+'m · '+selected.side.replace(/^BUY |^SELL /,'')+' · '+selected.expiry,bars:display.prem,step:display.premStep,markStep:base,lstep:tfs,lines:lines(d.pov,'p:'),hlines:d.lines,steps:stepSL(d,mIn,mOut),zone,bands,marks:display.premMarks.map(m=>Object.assign({win},m))}]);
+      list.push(['prem',Hm,{title:'Option Premium '+display.premStep/60+'m · '+selected.side.replace(/^BUY |^SELL /,'')+' · '+selected.expiry,bars:display.prem,step:display.premStep,markStep:base,lstep:tfs,lines:lines(d.pov,'p:'),hlines:legLevels,steps:stepSL(d,mIn,mOut),zone,bands,marks:display.premMarks.map(m=>Object.assign({win},m))}]);
       (d.ppan||[]).forEach((p,k)=>list.push(['pp'+k,110,{title:p.name+' · Premium '+d.tf+'m source',step:tfs,lstep:tfs,lines:[{name:'',data:p.data,color:'#56b6c2'}],hl:p.hl,zone}]));
     }else if(v!=='spot')children.push(h('div',{class:'warn'},'No complete Option Premium display candles at the selected interval.'));
     list.forEach(([id,H_,o],k)=>{o.id=id;o.last=k===list.length-1;const cv=paneCanvases.get(id)||mk(id,H_,o);cv._H=H_;cv._o=o;paneCanvases.set(id,cv);children.push(cv);panes.push(cv);});
@@ -22899,7 +23040,7 @@ async function openChart(i, legIndex=0, focusLeg=false) {
   box.addEventListener('wheel', e => { e.preventDefault(); if(!panes.length)return; const L = local(e), t = tAt(L.x), k = e.deltaY > 0 ? 1.18 : 0.85, f = (L.x - 2) / plotW(); const span = (R.b - R.a) * k; setRange(t - f * span, t - f * span + span); }, {passive: false});
   ov._rs && window.removeEventListener('resize', ov._rs); ov._rs = () => resize(); window.addEventListener('resize', ov._rs);
   drawCtl(); build(); drawCtxBox();
-  ov.append(h('div', {class: 'note', style: 'margin:0 10px 24px'}, 'Entry = recorded entry (blue); Exit = recorded exit (green/red). MTM is a mark, not an exit. Price-level labels identify the entry level, initial SL, targets and Trail SL; displaced badges connect to their exact recorded anchors. Indicators are those used by this case.'));
+  ov.append(h('div', {class: 'note', style: 'margin:0 10px 24px'}, 'Premium Entry = modeled entry (blue); Premium Exit = modeled exit (green/red). Spot references are contextual, not spot fills. MTM is a mark, not an exit. Price-level labels identify the entry level, initial SL, targets and Trail SL; displaced badges connect to their exact recorded anchors. Indicators are those used by this case.'));
 }
 function volumeCount(v){return Number.isSafeInteger(v)&&v>=0;}
 function chartVolumeEvidence(d){

@@ -5,6 +5,7 @@ routes, strategy save, engine, persisted reports, chart and downloads are
 not mocked. No provider network, live credentials or execution is permitted.
 """
 import json
+import re
 from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
@@ -12,12 +13,13 @@ from uuid import uuid4
 from playwright.sync_api import expect
 
 
-def exercise_completed_backtest_browser(browser, origin, *, password="ci-fixture-password-123", quant=None):
+def exercise_completed_backtest_browser(browser, origin, *, password="ci-fixture-password-123", quant=None, basket=False):
     """Called by the existing disposable PG browser CI, never production."""
     if quant is None:
         # Both supported entry points must remain readable on a narrow viewport.
         for shell in (True, False):
             exercise_completed_backtest_browser(browser, origin, password=password, quant=shell)
+        exercise_completed_backtest_browser(browser, origin, password=password, quant=True, basket=True)
         return
     if not origin.startswith("https://127.0.0.1:"):
         raise ValueError("loopback TLS fixture required")
@@ -34,7 +36,7 @@ def exercise_completed_backtest_browser(browser, origin, *, password="ci-fixture
                  close="24001", volume=100) for i in range(375)]
     options = []
     for i in range(375):
-        px = 100 if i < 20 else 102
+        px = (100 if i < 10 else 105 if i < 20 else 108) if basket else (100 if i < 20 else 102)
         options.append(dict(series_id="a"*64, ts=ts+i*60, trade_day=day,
             open=str(px), high=str(px+1), low=str(px-1), close=str(px),
             volume=1000, oi=1000, volume_zero_ambiguous=False, oi_zero_ambiguous=False))
@@ -42,8 +44,21 @@ def exercise_completed_backtest_browser(browser, origin, *, password="ci-fixture
                  option_archive="upstox_option")
     contracts = [dict(series_id="a"*64, expiry=expiry, option_type="CE",
                       strike="24000", lot_size=65)]
+    if basket:
+        contracts.append(dict(series_id="b"*64, expiry="2025-10-09", option_type="PE",
+                              strike="24000", lot_size=50))
+        for i in range(375):
+            px=100 if i<10 else 93 if i<20 else 90
+            options.append(dict(series_id="b"*64,ts=ts+i*60,trade_day=day,
+                open=str(px),high=str(px+1),low=str(px-1),close=str(px),
+                volume=1000,oi=1000,volume_zero_ambiguous=False,oi_zero_ambiguous=False))
     data, receipt = history._dataset_receipt(scope, spot, contracts, options,
                                              reviewed_open_dates=[day])
+    expected_net=1695 if basket else 130
+    expected_levels=[
+        dict(raw_entry=100,initial_sl=90,target=120,partial_targets=[dict(price=105,lots=1,tag="T1")]),
+        dict(raw_entry=100,initial_sl=111,target=75,partial_targets=[dict(price=93,lots=1,tag="T1")]),
+    ]
     reads = []
     unavailable = False
 
@@ -119,6 +134,13 @@ def exercise_completed_backtest_browser(browser, origin, *, password="ci-fixture
             """(nodes)=>nodes.map(n=>[n.dataset.backtestScope,n.dataset.backtestMarker,
                                       n.dataset.backtestTime,n.dataset.backtestPrice])"""))
         assert got == expected, (got, expected)
+        from datetime import datetime,timezone
+        wall=lambda t:datetime.fromtimestamp(t,timezone.utc).strftime("%H:%M")
+        for m in chart["marks"]["spot"]:
+            assert m["reference"] in ("signal_close","entry_context_close","exit_context_close")
+            label={"signal_close":"Spot signal close","entry_context_close":"Spot entry context close","exit_context_close":"Spot exit context close"}[m["reference"]]
+            title=label+" · source "+wall(m["t"])+"–"+wall(m["source_end"])+" IST · premium "+("entry" if m["k"]=="in" else "exit")+" "+wall(m["event_t"])+" IST · ₹"+(str(int(m["p"])) if m["p"]==int(m["p"]) else str(m["p"]))
+            expect(page.locator('[data-backtest-scope="spot"][data-backtest-marker="'+m["k"]+'"]')).to_have_attribute("aria-label",title)
         # Do not classify retained historical simulation as actual Paper/Live
         # fills, and never silently snap a mark to a different timestamp.
         assert not page.locator("[data-actual-marker]").count()
@@ -142,6 +164,20 @@ def exercise_completed_backtest_browser(browser, origin, *, password="ci-fixture
                    ["part","1759310160","101.5"],["out","1759310160","101.5"]], diagnostic
         assert "Not plotted: exact recorded bar unavailable" in diagnostic["text"]
         assert "1 invalid retained marker(s) not plotted." in diagnostic["text"] and not diagnostic["actual"]
+        source_diagnostic=page.evaluate("""()=>{
+            const host=document.createElement('div'),cursor=document.createElement('p'),t=1759310100;
+            const bars=[{day:'09:15',t,open:100,high:100,low:99,close:100},
+                        {day:'09:16',t:t+60,open:102,high:102,low:101,close:102}];
+            renderResearchCloseChart(bars,host,cursor,'intraday',null,{scope:'spot',spot_reference_evidence:{entry:'signal_close',exit:'unavailable'},marks:[
+                {k:'in',t,p:100,reference:'signal_close',source_end:t+60,event_t:t+120},
+                {k:'out',t:t+60,p:99},
+                {k:'out',t:t+120,p:104,reference:'exit_context_close',source_end:t+180,event_t:t+120}
+            ]});
+            return {labels:[...host.querySelectorAll('[data-backtest-marker]')].map(n=>n.getAttribute('aria-label')),text:host.textContent};
+        }""")
+        assert len(source_diagnostic["labels"])==1 and "Spot signal close" in source_diagnostic["labels"][0]
+        assert "1 invalid retained marker(s) not plotted." in source_diagnostic["text"]
+        assert "Not plotted: exact recorded bar unavailable" in source_diagnostic["text"]
 
     def check_trade_table(panel, report):
         # Real rendered text on a 390px touch viewport, not just DOM values.
@@ -181,6 +217,22 @@ def exercise_completed_backtest_browser(browser, origin, *, password="ci-fixture
         print("SAVED REPORT TABLE PASS: "+("/quant-lab" if quant else "Private Desk")+
               " 390px exact unwrapped cells, focusable horizontal scroll, no document overflow",flush=True)
 
+    def chart_button(leg=0):
+        return "Trade 1"+(" · Leg "+str(leg+1) if basket else "")+" · Saved chart"
+
+    def check_leg_levels(panel,chart,leg):
+        plan=expected_levels[leg]
+        assert chart["level_evidence"]=="recorded_basket_initial_plan"
+        assert {v["name"]:v["v"] for v in chart["lines"]}=={
+            "এন্ট্রি":plan["raw_entry"],"SL":plan["initial_sl"],
+            "টার্গেট":plan["target"],"T1":plan["partial_targets"][0]["price"]}
+        table=panel.get_by_role("region",name="Recorded basket leg initial levels",exact=True).locator("table")
+        expect(table).to_have_count(1)
+        expect(table.locator("tbody tr")).to_have_text([
+            "Entry reference"+str(plan["raw_entry"]),"Initial SL"+str(plan["initial_sl"]),
+            "Target"+str(plan["target"]),"T1"+str(plan["partial_targets"][0]["price"])])
+        expect(panel.get_by_text("Selected leg · recorded initial modeled plan.",exact=False)).to_be_visible()
+
     label = "Completed report browser fixture " + uuid4().hex[:8]
     errors = []
     with patch.object(history, "saved_backtest_availability", side_effect=availability), \
@@ -208,8 +260,28 @@ def exercise_completed_backtest_browser(browser, origin, *, password="ci-fixture
             if not case.evaluate("(element)=>element.open"):
                 case.locator("summary").first.click()
             control(case, "এন্ট্রি ট্রিগার", "time", select=True)
-            control(case, "Stop Loss", "none", select=True)
-            control(case, "Target", "none", select=True)
+            if basket:
+                # Parent BUY case has intentionally different SL/TP. Two
+                # actual per-leg plans must survive the saved revision.
+                control(case,"Stop Loss","pts",select=True)
+                control(case,"SL মান","40")
+                control(case,"Target","pts",select=True)
+                control(case,"টার্গেট মান","60")
+                case.get_by_role("button",name="Add hedge leg (multi-leg draft)",exact=True).click()
+                for i,role,kind,stop,target,part in ((1,"hedge","CE",10,20,5),(2,"main","PE",11,25,7)):
+                    leg=case.locator("div.ind").filter(has=page.get_by_text(re.compile("^লেগ "+str(i)+":")))
+                    control(leg,"ভূমিকা",role,select=True)
+                    control(leg,"অপশন",kind,select=True)
+                    if i==2: control(leg,"এক্সপায়ারি","next",select=True)
+                    control(leg,"লট ×","2")
+                    control(leg,"SL pts",str(stop))
+                    control(leg,"TP pts",str(target))
+                    leg.get_by_text("চালু: Target ছুঁলে কিছু লট বেচে SL সরান",exact=True).click()
+                    control(leg,"টার্গেটের একক","pts",select=True)
+                    control(leg,"Target 1 মান",str(part))
+            else:
+                control(case, "Stop Loss", "none", select=True)
+                control(case, "Target", "none", select=True)
             page.once("dialog", lambda d: d.accept())
             with page.expect_response(lambda r: r.url.endswith("/api/workspace/strategies/save")) as saved:
                 page.get_by_role("button", name="Save to Secure Library", exact=True).click()
@@ -230,18 +302,29 @@ def exercise_completed_backtest_browser(browser, origin, *, password="ci-fixture
             assert report["backtest_performed"] is True
             assert (report["strategy_id"], report["snapshot_hash"]) == (identity["strategy_id"], identity["snapshot_hash"])
             assert report["input_snapshot"] == settings and report["dataset"]["dataset_sha256"] == receipt["dataset_sha256"]
-            assert report["result"]["stats"]["all"]["net"] == 130
+            assert report["result"]["stats"]["all"]["net"] == expected_net
+            if basket:
+                trade=report["result"]["trades"][0];legs=trade["legs"]
+                assert [l["chart_levels"] for l in legs]==expected_levels
+                assert [(l["act"],l["opt"],l["qty"],l["lot_size"],l["pnl"]) for l in legs]==[("BUY","CE",130,65,845),("SELL","PE",100,50,850)],legs
+                assert [l["expiry"] for l in legs]==["2025-10-02","2025-10-09"]
+                assert trade["qty"]==230 and trade["net"]==1695
+                assert [(e["kind"],e["why"],e["time"],e["quantity"],e["price"]) for l in legs for e in l["exit_details"]]==[
+                    ("exit","T1","09:25",65,105),("exit",legs[0]["why"],"09:35",65,108),
+                    ("exit","T1","09:25",50,93),("exit",legs[1]["why"],"09:35",50,90)],legs
+                assert report["result"]["stats"]["all"]["dd"]==0
             assert len(report["result"]["trades"]) == 1
             assert report["live_orders_enabled"] is False and report["execution_eligible"] is False
             expect(page.get_by_text("Automatically saved run " + run_id, exact=False)).to_be_visible()
-            expect(page.get_by_text("Trades 1 · Net ₹130", exact=False)).to_be_visible()
+            expect(page.get_by_text("Trades 1 · Net ₹"+str(expected_net), exact=False)).to_be_visible()
             with page.expect_response(lambda r: r.url.endswith("/api/workspace/backtest/report/chart")) as chart_response:
-                page.get_by_role("button", name="Trade 1 · Saved chart", exact=True).click()
+                page.get_by_role("button", name=chart_button(), exact=True).click()
             assert chart_response.value.ok, chart_response.value.text()
             chart = chart_response.value.json()
             assert chart["spot"] and chart["prem"] and chart["marks"]["prem"]
             expect(page.get_by_text("Recorded historical chart · simulated trade", exact=True)).to_be_visible()
             check_markers(page, chart)
+            if basket: check_leg_levels(page,chart,0)
 
         # A new, empty context signs in normally. A disappeared archive must
         # not prevent the retained report and exact historical chart opening.
@@ -267,13 +350,86 @@ def exercise_completed_backtest_browser(browser, origin, *, password="ci-fixture
             with page.expect_response(lambda r: r.url.endswith("/api/workspace/backtest/report")) as reopened:
                 panel.get_by_role("button", name=run_id, exact=False).click()
             assert reopened.value.ok and reopened.value.json() == report
-            expect(panel.get_by_text("Trades 1 · Net ₹130", exact=False)).to_be_visible()
+            expect(panel.get_by_text("Trades 1 · Net ₹"+str(expected_net), exact=False)).to_be_visible()
             check_trade_table(panel, report)
+            # Reopened full receipt contains exact modeled trade details, never
+            # an invented order/fill. No additional report request or rerun.
+            detail=panel.locator("details").filter(has=page.get_by_text("Trade 1 · recorded details",exact=True)).last
+            expect(detail).to_have_count(1)
+            detail.locator("summary").first.click()
+            trade=report["result"]["trades"][0]
+            value=lambda v: "Unavailable" if v is None else format(v,"g") if isinstance(v,float) else str(v)
+            def check_fields(host,region,record,pairs):
+                table=host.get_by_role("region",name=region,exact=True)
+                for field,key in pairs:
+                    expect(table.get_by_role("row").filter(has=page.get_by_role("cell",name=field,exact=True)).locator("td").last).to_have_text(value(record.get(key)))
+            def check_events(host,prefix,record):
+                check_fields(host,prefix+" entry liquidity",record.get("liquidity",{}),
+                    (("Prior completed candle time (IST)","candle_time"),("Provider-reported volume","volume"),("Provider-reported OI","oi")))
+                events=record["exit_details"]
+                assert events
+                event_table=host.get_by_role("region",name=prefix+" exit events",exact=True)
+                expect(event_table.locator("tbody tr")).to_have_count(len(events))
+                for i,event in enumerate(events):
+                    expected=[value(event.get(k)) for k in ("kind","time","lots","quantity","price","why")]
+                    expected.extend(value((event.get("liquidity") or {}).get(k)) for k in ("candle_time","volume","oi","volume_unit","state"))
+                    expect(event_table.locator("tbody tr").nth(i).locator("td")).to_have_text(expected)
+                # The full detail column count is large; allow deliberate
+                # scrolling, not squeezed prices or page-breaking overflow.
+                assert event_table.evaluate("el=>el.scrollWidth>el.clientWidth&&document.documentElement.scrollWidth<=innerWidth+1")
+            if basket:
+                check_fields(detail,"Recorded trade 1 model fields",trade,(("Retained basket quantity","qty"),("Net ₹","net")))
+                for i,leg in enumerate(trade["legs"]):
+                    host=detail.locator(":scope > details").nth(i);host.locator("summary").first.click()
+                    prefix="Recorded trade 1 leg "+str(i+1)
+                    check_fields(host,prefix+" model fields",leg,(("Action","act"),("Option type","opt"),("Role","role"),
+                        ("Entry time (IST)","in"),("Exit time (IST)","out"),("Entry modeled premium ₹","entry"),
+                        ("Average modeled exit premium ₹","exit_avg"),("Lots","lots"),("Model lot size","lot_size"),("Quantity","qty"),("Gross modeled leg P/L ₹","pnl")))
+                    check_events(host,prefix,leg)
+                    host.locator("summary").first.click()
+            else:
+                check_fields(detail,"Recorded trade 1 model fields",trade,(("Entry modeled premium ₹","entry"),("Exit modeled average premium ₹","exit"),
+                              ("Entry time (IST)","in"),("Exit time (IST)","out"),("Quantity","qty")))
+                check_events(detail,"Recorded trade 1",trade)
+            expect(detail).to_contain_text("no broker orders or fills")
+            # Rendering an intentionally incomplete old summary does not assert
+            # a quantity or event; retained basket fields remain separate.
+            from gb_backend.web.desk.client import BACKTEST_JS
+            from gb_backend.web.desk.research import LAB_TABLE_JS
+            # The production renderer sits in a private Desk closure. Run its
+            # exact helper and table implementation in this detached DOM probe.
+            helpers=BACKTEST_JS[BACKTEST_JS.index("function savedBacktestTable"):BACKTEST_JS.index("function savedBacktestPanel")]
+            diagnostic=page.evaluate("""()=>{
+                function node(tag,text){const e=document.createElement(tag);e.textContent=text;return e;}
+                """+LAB_TABLE_JS+helpers+"""
+                const sources={spot:'fixture',options:'fixture'};
+                const legacy=savedTradeDetail({side:'Legacy',net:12,legs:[{q:1,t:'09:22',px:10,why:'partial'}]},0,sources);
+                const basket=savedTradeDetail({basket:true,legs:[{act:'BUY',opt:'CE',strike:24000,qty:65,entry:100,
+                    liquidity:{volume:'9007199254740993',oi:9007199254740992,volume_unit:'provider_reported'}}]},0,sources);
+                return [legacy.textContent,basket.textContent];
+            }""")
+            assert "Exact exit-event list unavailable" in diagnostic[0]
+            assert "Unavailable" in diagnostic[0] and "09:22" in diagnostic[0]
+            assert "9007199254740993" in diagnostic[1] and "Unavailable in browser numeric projection" in diagnostic[1]
+            assert "no event reconstructed" in diagnostic[1]
+            detail.locator("summary").first.click()
+            print("SAVED TRADE DETAIL PASS: fresh Library exact price/time/quantity, prior liquidity and exit events; legacy and basket guarded",flush=True)
             with page.expect_response(lambda r: r.url.endswith("/api/workspace/backtest/report/chart")) as reopened_chart:
-                panel.get_by_role("button", name="Trade 1 · Saved chart", exact=True).click()
+                panel.get_by_role("button", name=chart_button(), exact=True).click()
             assert reopened_chart.value.ok and reopened_chart.value.json() == chart
             expect(panel.get_by_text("Recorded historical chart · simulated trade", exact=True)).to_be_visible()
             check_markers(page, chart)
+            if basket:
+                check_leg_levels(panel,chart,0)
+                with page.expect_response(lambda r:r.url.endswith("/api/workspace/backtest/report/chart")) as second:
+                    panel.get_by_role("button",name=chart_button(1),exact=True).click()
+                assert second.value.ok
+                check_leg_levels(panel,second.value.json(),1)
+                check_markers(page,second.value.json())
+                # The exact chart download still refers to the opened leg.
+                with page.expect_response(lambda r:r.url.endswith("/api/workspace/backtest/report/chart")) as first:
+                    panel.get_by_role("button",name=chart_button(0),exact=True).click()
+                assert first.value.ok and first.value.json()==chart
             for button, expected in (("Download full saved report JSON", report),
                                      ("Download exact saved chart JSON", chart)):
                 with page.expect_download() as downloaded:
@@ -288,6 +444,6 @@ def exercise_completed_backtest_browser(browser, origin, *, password="ci-fixture
             with page.expect_response(lambda r: r.url.endswith("/api/workspace/strategies/archive")) as archived:
                 entry.get_by_role("button", name="Archive strategy", exact=True).click()
             assert archived.value.ok, archived.value.text()
-    print("COMPLETED BACKTEST BROWSER PASS: "+("/quant-lab" if quant else "/strategy-builder")+" 390px touch Builder -> actual engine (1 trade, net 130) -> "
+    print("COMPLETED BACKTEST BROWSER PASS: "+("/quant-lab" if quant else "/strategy-builder")+" 390px touch Builder -> actual engine (1 trade, net "+str(expected_net)+") -> "
           "auto-saved real PG run -> archive-unavailable fresh Library session -> identical report, chart and JSON downloads; "
           "exact spot/premium historical markers, unmatched/invalid marks not plotted, one archive read, no rerun, no external requests", flush=True)
