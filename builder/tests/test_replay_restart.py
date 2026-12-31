@@ -26,6 +26,11 @@ def fixture(directory, phase):
     d.du = gb.np.array([1, 2])
     d.t = gb.np.array([day * 1440 + 560 + i for day in d.du for i in range(3)])
     d.o = d.h = d.l = d.c = d.v = gb.np.ones(6)
+    if phase in ("precision-crash","precision-resume"):
+        # Identical source arrays on both processes. Only the upgraded exact
+        # local archive aggregation policy differs from the predecessor.
+        d.v=gb.np.array([2**53-1,2,0,1,1,1],dtype="float64")
+        d._exact_archive_counts=phase=="precision-resume"
     d.opt, d.exp_range, d.exp_lot = {}, {}, {}
     live = phase.startswith("feed-")
     gb.DATA.update(D=d, src={"inst": "N50" if live else "TEST"})
@@ -61,7 +66,7 @@ def fixture(directory, phase):
         return [dict(date=gb.day_str(now // 1440), side="long", case="A", entry=1,
                      lots=1, open=now % 1440 < 562, net=6 if phase == "feed-revised" else 5, gross=6 if phase == "feed-revised" else 5, costs=0, reason="close", exit=2,
                      **{"in": "09:20"})]
-    gb.paper_eval = evaluate
+    gb.paper_eval = evaluate if phase!="precision-resume" else lambda *a,**k: (_ for _ in ()).throw(AssertionError("precision-risk checkpoint must not rerun"))
     gb.norm_settings = lambda value: value
     if phase == "feed-source-changed":
         # Tamper only with the disposable checkpoint's provider identity.
@@ -76,11 +81,11 @@ def fixture(directory, phase):
         original(store, sess, new)
         if phase == "feed-crash" and sess.get("open"):
             os._exit(42)
-        if phase == "crash" and sess["days_done"] == 1 and sess.get("open"):
+        if phase in ("crash","precision-crash") and sess["days_done"] == 1 and sess.get("open"):
             os._exit(42)
     gb.PaperReplayStore.save = save
     gb.start_replay_supervisor(checkpoint_dir)
-    if phase in ("crash", "baseline", "stop", "feed-crash", "feed-baseline", "feed-running-gap", "feed-stale"):
+    if phase in ("crash", "precision-crash", "baseline", "stop", "feed-crash", "feed-baseline", "feed-running-gap", "feed-stale"):
         sid=gb.STORE.save_strategy("local_admin","Saved fixture",{"general":{"min_dte":0,"tf":5,"sqoff":"09:22","capital":100},"cases":[]},inst=gb.DATA["src"]["inst"])
         gb.paper_start({"strategy_id":sid,"snapshot_hash":gb.paper_snapshot_hash(gb.STORE.get_strategy("local_admin",sid)["settings"]),"mode":"live" if live else "replay","feed":"upstox" if live else None,
                         "from":gb.day_str(1),"to":gb.day_str(2),"step":1,"delay":10 if phase=="stop" else 0},
@@ -151,6 +156,14 @@ class RestartTests(unittest.TestCase):
             self.run_phase(directory, "crash", 42)
             self.run_phase(directory, "changed")
             self.assertEqual(self.results(directory)[0][1:3], ("error", 5))
+
+    def test_legacy_precision_risk_checkpoint_stops_without_rerun(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.run_phase(directory,"precision-crash",42)
+            self.run_phase(directory,"precision-resume")
+            self.assertEqual(self.results(directory)[0][1:3],("error",5))
+            self.run_phase(directory,"precision-resume")
+            self.assertEqual(len(self.results(directory)),1)
 
     def check_feed_recovery(self, prefix):
         with tempfile.TemporaryDirectory() as crashed, tempfile.TemporaryDirectory() as baseline:
