@@ -562,15 +562,15 @@ def exercise_market(pools,root):
         assert board.status_code==200,board.text
         assert board.json()["branches"][0]["result"]["after_return_pct"]=="-10.000000"
         pid=str(uuid4())
-        project_meta={"tags":["Research","Risk"],"favorite":True,"checkpoint":"First checkpoint"}
-        named={"project_id":pid,"name":"Alice research project","revision":0,"layout":dict(state,project_meta=project_meta)}
+        project_fields={"tags":["Research","Risk"],"favorite":True,"checkpoint":"First checkpoint"}
+        named={"project_id":pid,"name":"Alice research project","revision":0,"layout":dict(state,project_meta=project_fields)}
         first=c.post(dock+"/projects/save",json=named)
         assert first.status_code==200,first.text
         assert first.json()["revision"]==1
         assert c.post(dock+"/projects/save",json=named).status_code==400
         assert c.post(dock+"/projects/read",json={"project_id":pid}).json()==first.json()
         assert c.get(dock+"/projects").json()["items"][0]["project_id"]==pid
-        assert c.get(dock+"/projects").json()["items"][0]["project_meta"]==project_meta
+        assert c.get(dock+"/projects").json()["items"][0]["project_meta"]==project_fields
         project_scope=dict(file_scope,project_id=pid)
         project_file=dict(file_body,project_id=pid,attachment_id=str(uuid4()))
         project_upload=c.post(attachment_api+"/create",json=project_file)
@@ -578,7 +578,7 @@ def exercise_market(pools,root):
         project_meta=project_upload.json()
         assert c.post(attachment_api+"/list",json=project_scope).json()["items"]==[project_meta]
         assert c.post(attachment_api+"/list",json=file_scope).json()["items"]==[meta]
-        second=c.post(dock+"/projects/save",json={**named,"revision":1,"name":"Renamed research","layout":dict(state,project_meta=dict(project_meta,checkpoint="Second checkpoint"))})
+        second=c.post(dock+"/projects/save",json={**named,"revision":1,"name":"Renamed research","layout":dict(state,project_meta=dict(project_fields,checkpoint="Second checkpoint"))})
         assert second.status_code==200 and second.json()["revision"]==2,second.text
         assert c.post(dock+"/projects/save",json={**named,"revision":1}).status_code==400
         history=c.post(dock+"/projects/history",json={"project_id":pid})
