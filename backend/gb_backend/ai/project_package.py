@@ -7,6 +7,8 @@ from copy import deepcopy
 from .lab_layout import ident,validate
 from .research_evidence import canonical
 from .project_package_source import project_source
+from .sheet_model_iv import KIND as MODEL_IV_KIND
+from .project_package_model_iv import project_model_iv,model_formula_display
 
 KIND="selected_lab_project_package_v1"
 MAX_REPORT=524288
@@ -141,9 +143,40 @@ def build_package(body,project,load_report):
         report_ids.update(refs)
         _secret_guard(item);artifacts.append(item)
     if len(report_ids)>8:raise ValueError("selected package exceeds eight exact saved report sources")
+    # Model IV is a narrow exception ONLY for exact visible sheet pins,
+    # not a new generic report allowlist entry. Its private model and upstream
+    # report UUIDs must not enter the shared package.
+    receipts={rid:load_report(rid) for rid in sorted(report_ids)}
+    model_ids={rid for rid,r in receipts.items() if isinstance(r,dict)
+               and isinstance(r.get("report"),dict) and r["report"].get("snapshot_kind")==MODEL_IV_KIND}
+    model_sources={};aliases={};upstream_ids=set()
+    for rid in sorted(model_ids):
+        owners=[a for a in artifacts if rid in a["report_ids"]]
+        if not owners or any(a["tool"]!="sheet" for a in owners):
+            raise ValueError("modeled IV package sources require selected visible sheet pins only")
+        receipt=receipts[rid]
+        if receipt.get("report_id")!=rid:raise ValueError("exact modeled IV source receipt required")
+        projected,upstream_id=project_model_iv(receipt,load_report)
+        if upstream_id in report_ids:
+            raise ValueError("remove direct upstream archive pin before sharing modeled IV only")
+        if projected["source_ref"] in aliases.values():raise ValueError("ambiguous modeled IV package source")
+        aliases[rid]=projected["source_ref"];model_sources[rid]=projected;upstream_ids.add(upstream_id)
+    for a in artifacts:
+        pins=set(a["report_ids"])&model_ids
+        if not pins:continue
+        allowed={rid:aliases[rid] for rid in pins}
+        rewritten={};used=set()
+        for cell,raw in a["sheet"].get("cells",{}).items():
+            display,found=model_formula_display(raw,allowed);rewritten[cell]=display;used.update(found)
+        if used!=pins:raise ValueError("each modeled IV package pin must be explicitly referenced by an exact GB.IV formula")
+        a["sheet"]["cells"]=rewritten
+        a["sheet"]["formula_mode"]="package_local_display_only"
+        a["report_ids"]=[rid for rid in a["report_ids"] if rid not in pins]
+        a["model_source_refs"]=sorted(allowed.values())
+        a["omissions"].append("Private model source identity replaced by non-executable package-local alias; original archived spot/option rows excluded.")
     sources=[];size=0
     for rid in sorted(report_ids):
-        r=_report(load_report(rid),rid)
+        r=model_sources[rid] if rid in model_sources else _report(receipts[rid],rid)
         if rid in expected_reports and r["evidence_sha256"]!=expected_reports[rid]:
             raise ValueError("scenario pinned report digest mismatch")
         size+=len(canonical(r)[0].encode("utf-8"))
@@ -158,7 +191,13 @@ def build_package(body,project,load_report):
                 limitations=["Selected visible panels only. Not a whole-layout export or a current market result.",
                     "Private holdings books, structured broker/account/strategy/attachment records, unselected panels and attachment bytes excluded. Selected authored free text may contain personal content; review it explicitly.",
                     "Owner-pinned source report SHA identifies original receipt; included typed source projection has its own SHA and is not a full original report. Omitted original bytes cannot be verified from this package. Unpinned tools remain configuration."])
+    if model_ids:
+        report["limitations"].append("Modeled IV aliases identify selected derived receipt projections only; all package formulas are display-only, not runnable GB.IV references. Private model/upstream report identities and raw underlying rows are excluded.")
     _secret_guard(report)
     raw,digest=canonical(report)
+    # Reject an incidental model/upstream UUID in authored text, an unpinned
+    # expression or any other selected object rather than silently exposing it.
+    if any(rid.casefold() in raw.casefold() for rid in model_ids|upstream_ids):
+        raise ValueError("selected package contains private modeled IV source identity; remove it before sharing")
     if len(raw.encode("utf-8"))>MAX_REPORT:raise ValueError("selected package exceeds 512 KiB; select fewer panels")
     return report,raw,digest
