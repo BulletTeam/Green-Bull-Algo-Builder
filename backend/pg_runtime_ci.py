@@ -1938,6 +1938,11 @@ def main():
         exercise_portfolio_scenario_risk_browser(pools,directory,Path(tmp.name))
         with pools["identity"].transaction() as c:
             c.execute(text("DELETE FROM gb_identity.attempts"))
+
+        from pg_historical_stress_browser import exercise_historical_stress_browser
+        exercise_historical_stress_browser(pools,directory,Path(tmp.name))
+        with pools["identity"].transaction() as c:
+            c.execute(text("DELETE FROM gb_identity.attempts"))
         from pg_workspace_browser import exercise_calendar_browser
         exercise_calendar_browser(pools,directory,Path(tmp.name))
         # Separate synthetic blind research fixture; reset disposable login
