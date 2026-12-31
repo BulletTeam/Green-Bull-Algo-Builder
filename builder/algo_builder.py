@@ -17890,13 +17890,28 @@ def paper_status(session_id=None):
     with PLOCK:
         out = {k: v for k, v in sess.items() if not k.startswith("_") and k not in ("settings", "closed")}
         closed = list(sess["closed"])
-        today_closed = [t for t in sess.get("today", []) if not t["open"]]
+        today = list(sess.get("today", []))
+        today_closed = [t for t in today if not t["open"]]
+        open_trades = [t for t in today if t["open"]]
+        open_coverage = "all_today"
+        # Old exports may retain only one open summary rather than today's
+        # complete ledger. Show what was saved, never invent other positions.
+        if not today and isinstance(sess.get("open"), dict):
+            open_trades = [sess["open"]]
+            open_coverage = "legacy_single"
     allc = closed + today_closed
     cap = sess.get("capital") or (sess.get("settings") or {}).get("general", {}).get("capital", 0)
     out["stats"] = calc_stats(allc, cap)
     out["trades"] = allc
     out["equity"] = [round(x, 2) for x in np.cumsum([t["net"] for t in allc]).tolist()] if allc else []
-    out["live_pnl"] = float(sum(t["net"] for t in allc) + (out["open"]["net"] if out.get("open") else 0.0))
+    out["open_trades"] = open_trades
+    out["open_trade_coverage"] = open_coverage
+    # Compatibility only: older consumers still receive the first open row.
+    # The complete current total is always derived from all modeled trades.
+    out["open"] = open_trades[0] if open_trades else None
+    out["closed_trade_pnl"] = float(sum(t["net"] for t in allc))
+    out["open_trade_mtm"] = float(sum(t["net"] for t in open_trades))
+    out["live_pnl"] = out["closed_trade_pnl"] + out["open_trade_mtm"]
     out["running"] = bool(slot["thread"] is not None and slot["thread"].is_alive())
     return {"sess": out,"sessions":summaries}
 
@@ -19778,6 +19793,92 @@ function dtl(key, def, ...kids) {
 }
 // The historical subject is independent of the active options workspace.
 const mappedDraft = {asset:'EQUITY', segment:'NSE_EQ', security_id:'', interval:'15', day:''};
+function mappedScenarioLine(points,marks,label){
+  const canvas=h('canvas',{width:640,height:185,role:'img','aria-label':label,style:'display:block;width:100%;max-width:640px;height:auto'});
+  const ctx=canvas.getContext?.('2d');
+  const series=[...points,...marks].filter(p=>Number.isFinite(p.x)&&Number.isFinite(p.y));
+  if(!ctx||!points.length||!series.length)return canvas;
+  const xs=series.map(p=>p.x),ys=series.map(p=>p.y);
+  const x0=Math.min(...xs),x1=Math.max(...xs),y0=Math.min(...ys),y1=Math.max(...ys);
+  const px=x=>55+(x-x0)/(x1-x0||1)*570,py=y=>160-(y-y0)/(y1-y0||1)*145;
+  ctx.fillStyle='#111c2b';ctx.fillRect(0,0,640,185);ctx.strokeStyle='#526174';ctx.lineWidth=1;
+  for(const y of [y0,y1]){ctx.beginPath();ctx.moveTo(55,py(y));ctx.lineTo(625,py(y));ctx.stroke();}
+  ctx.fillStyle='#e2e8f0';ctx.font='11px sans-serif';ctx.fillText(y1.toFixed(2),4,15);ctx.fillText(y0.toFixed(2),4,160);
+  if(y0<0&&y1>0){ctx.beginPath();ctx.moveTo(55,py(0));ctx.lineTo(625,py(0));ctx.stroke();}
+  ctx.beginPath();ctx.strokeStyle='#69b5f5';ctx.lineWidth=2;
+  points.forEach((p,i)=>{if(i===0)ctx.moveTo(px(p.x),py(p.y));else ctx.lineTo(px(p.x),py(p.y));});
+  ctx.stroke();
+  if(points.length===1){ctx.fillStyle="#69b5f5";ctx.beginPath();ctx.arc(px(points[0].x),py(points[0].y),3,0,Math.PI*2);ctx.fill();}
+  for(const p of marks){ctx.fillStyle=p.kind==='model_entry'?'#6ee7a7':'#fbbf24';ctx.beginPath();ctx.arc(px(p.x),py(p.y),4,0,Math.PI*2);ctx.fill();}
+  return canvas;
+}
+function mappedScenarioReceiptMatches(m,r,units){
+  const hash=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
+  const b=m?.source_snapshot?.binding,code=m?.component_sha256;
+  const codeNames=['engine','mapped_model','mapped_session','setup_sources','setup_evidence'];
+  const codeValid=!!code&&codeNames.every(k=>code[k]===null||hash(code[k]));
+  const reproducible=codeValid&&codeNames.every(k=>hash(code[k]));
+  let exported;
+  try{exported=typeof r.model_export==='string'&&JSON.parse(r.model_export);}catch{return false;}
+  const equal=(a,b)=>{
+    if(a===b)return true;
+    if(!a||!b||typeof a!=='object'||typeof b!=='object'||Array.isArray(a)!==Array.isArray(b))return false;
+    const keys=Object.keys(a);
+    return keys.length===Object.keys(b).length&&keys.every(k=>Object.hasOwn(b,k)&&equal(a[k],b[k]));
+  };
+  if(!exported||!equal(exported,m))return false;
+  return !!(m&&codeValid&&m.engine_sha256===code.engine&&m.model_code_sha256===code.mapped_model&&m.reproduction_eligible===reproducible&&m.schema_version===1&&m.scope==='historical_price_scenario'&&m.execution_eligible===false&&
+    m.day===r.day&&m.units_per_lot===units&&hash(m.receipt_sha256)&&hash(m.source_sha256)&&
+    b&&r.binding&&['source','instrument','segment','security_id','interval','series_id'].every(k=>b[k]===r.binding[k])&&
+    Array.isArray(m.source_snapshot.rows)&&m.source_snapshot.rows.length===r.bars&&
+    Array.isArray(m.trades)&&Array.isArray(m.chart?.candles)&&m.chart.candles.length===r.bars&&
+    Array.isArray(m.chart.markers)&&Array.isArray(m.chart.equity)&&Array.isArray(m.chart.payoffs)&&
+    Number.isFinite(m.chart.drawdown)&&m.input_snapshot?.general?.mapped_series?.series_id===b.series_id);
+}
+function mappedScenarioReport(m,exportJson){
+  const host=h('section',{class:'card','aria-label':'Mapped historical scenario report',style:'overflow-wrap:anywhere'},
+    h('b',{},'Historical model only · '+m.currency),
+    h('div',{},'Gross '+m.gross.toFixed(2)+' · costs '+m.costs.toFixed(2)+' · net '+m.net.toFixed(2)),
+    h('div',{},'Closed-trade drawdown '+m.chart.drawdown.toFixed(2)+' ('+m.currency+')'),
+    h('div',{},'Assumed units/lot '+m.units_per_lot+' · source SHA-256 '+m.source_sha256),
+    h('div',{},'Receipt SHA-256 '+m.receipt_sha256),
+    h('div',{class:'note'},'Engine SHA-256 '+(m.engine_sha256||'Unavailable')+' · model code SHA-256 '+(m.model_code_sha256||'Unavailable')),
+    h('div',{class:'note'},m.reproduction_eligible?'Exact code component identities retained for replay.':'Exact reproduction unavailable: one or more code identities are missing.'));
+  const marks=m.chart.markers.map(p=>({x:p.minute,y:p.price,kind:p.kind}));
+  host.append(h('p',{class:'note'},'Observed close chart · green entry / amber exit markers are modeled, not actual orders.'),
+    mappedScenarioLine(m.chart.candles.map(p=>({x:p.minute,y:p.close})),marks,'Observed close chart with modeled entry and exit markers'));
+  for(const t of m.trades){
+    const details=h('details',{},h('summary',{},t.side+' '+t.quantity+' · '+t.entry+' @ '+t.entry_price+' → '+t.exit+' @ '+t.exit_price+' · net '+t.net.toFixed(2)+' · '+t.reason),
+      h('p',{},'Entry liquidity: '+t.entry_liquidity+' · gross '+t.gross.toFixed(2)+' · costs '+t.costs.toFixed(2)));
+    for(const e of t.exits)details.append(h('div',{},'Modeled exit · '+e.quantity+' @ '+e.price+' · '+e.liquidity));
+    host.append(details);
+  }
+  if(m.chart.equity.length){
+    host.append(h('p',{class:'note'},'Closed-trade cumulative modeled net'),
+      mappedScenarioLine([{x:-1,y:0},...m.chart.equity.map(p=>({x:p.trade_index,y:p.net}))],[],'Closed-trade modeled net curve'));
+  }
+  if(m.chart.payoffs.length){
+    const payoff=h('div',{}),picker=h('select',{'aria-label':'Modeled trade payoff'},...m.chart.payoffs.map((p,i)=>
+      h('option',{value:i},'Trade '+(p.trade_index+1)+' · '+m.trades[p.trade_index].side)));
+    const show=()=>{
+      const p=m.chart.payoffs[Number(picker.value)]||m.chart.payoffs[0];
+      const values=p.points.map(v=>v.gross);
+      payoff.replaceChildren(h('p',{},'Gross-only modeled payoff · initial position · observed price range '+p.observed_low+'–'+p.observed_high),
+        h('div',{},'Gross break-even '+p.break_even_gross+' · range '+Math.min(...values).toFixed(2)+' to '+Math.max(...values).toFixed(2)),
+        mappedScenarioLine(p.points.map(v=>({x:v.price,y:v.gross})),[],'Gross linear hypothetical payoff over observed session price range'));
+    };
+    picker.onchange=show;show();host.append(F('Modeled trade payoff',picker),payoff);
+  }else host.append(h('p',{class:'note'},'No modeled entry; payoff unavailable. Observed source chart remains available.'));
+  for(const limit of m.limitations)host.append(h('div',{class:'note'},limit));
+  host.append(h('details',{},h('summary',{},'Recorded model input snapshot'),h('pre',{style:'white-space:pre-wrap;overflow-wrap:anywhere;max-height:360px;overflow:auto'},JSON.stringify(m.input_snapshot,null,2))),
+    h('button',{type:'button',class:'btn s',on:{click:()=>{
+      const url=URL.createObjectURL(new Blob([exportJson],{type:'application/json'}));
+      const link=h('a',{href:url,download:'gb-mapped-model-'+m.receipt_sha256.slice(0,12)+'.json'});
+      try{document.body.append(link);link.click();}finally{link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}
+    }}},m.reproduction_eligible?'Download reproducible model JSON':'Download model evidence JSON'),
+    h('p',{class:'note'},'Export includes exact stored source rows, consumed settings and report evidence. This private model is not a saved Strategy Library backtest or an execution authorization.'));
+  return host;
+}
 function mappedSessionPanel() {
   const segments = {EQUITY:['NSE_EQ','BSE_EQ'], INDEX:['IDX_I'], FUTIDX:['NSE_FNO','BSE_FNO'],
     FUTSTK:['NSE_FNO','BSE_FNO'], OPTIDX:['NSE_FNO','BSE_FNO'], OPTSTK:['NSE_FNO','BSE_FNO']};
@@ -19831,17 +19932,10 @@ function mappedSessionPanel() {
       if (r.state!=='reviewed') { output.textContent=r.state.replaceAll('_',' '); return; }
       if(r.instrument!==subject.value||r.segment!==exchange.value||r.security_id!==security.value||
          r.day!==date.value||r.interval!==Number(interval.value)||r.execution_eligible!==false||
-         (runModel && (!r.model||r.model.scope!=='historical_price_scenario'||r.model.execution_eligible!==false||
-                         r.model.units_per_lot!==Number(units.value)))) throw Error('Historical scenario receipt does not match the request.');
+         (runModel && !mappedScenarioReceiptMatches(r.model,r,Number(units.value)))) throw Error('Historical scenario receipt does not match the request.');
       output.replaceChildren(h('b',{},r.instrument+' · '+r.segment+' '+r.security_id+' · '+r.day+' IST'),
         h('div',{},r.bars+' historical candles · Dhan · '+r.interval+' min'));
-      if (r.model) {
-        const m=r.model;
-        output.append(h('b',{},'Historical model only · '+m.currency),h('div',{},'Gross '+m.gross.toFixed(2)+' · costs '+m.costs.toFixed(2)+' · net '+m.net.toFixed(2)),
-          h('div',{},'Assumed units/lot '+m.units_per_lot+' · source SHA-256 '+m.source_sha256));
-        for(const t of m.trades) output.append(h('div',{},t.side+' '+t.quantity+' · '+t.entry+' @ '+t.entry_price+' → '+t.exit+' @ '+t.exit_price+' · net '+t.net.toFixed(2)+' · '+t.reason));
-        for(const limit of m.limitations) output.append(h('div',{},limit));
-      }
+      if (runModel) output.append(mappedScenarioReport(r.model,r.model_export));
       if (!binding) output.append(h('button',{type:'button',class:'btn g',on:{click:()=>{
         if (snapshot!==JSON.stringify(S)) { output.textContent='Draft changed. Review again.'; return; }
         S.general.mapped_series=r.binding; setActive(null); persist(); renderBuild();
@@ -24590,7 +24684,8 @@ function drawSeries(cv, ys, ts, marks, zero) {
 function drawPaperStat() {
   const root = $('#pp-stat'); if (!root) return;
   const P = PP.last;
-  const sig = JSON.stringify([P && P.status, P && P.msg, P && P.now, P && P.stats && P.stats.n, P && P.live_pnl, P && P.open && P.open.net, P && P.events && P.events.length, P && P.mtm && P.mtm.length, PP.stopping, P && P.days_done, P && P.feed_recovery]);
+  const opens = Array.isArray(P?.open_trades) ? P.open_trades : P?.open ? [P.open] : [];
+  const sig = JSON.stringify([P && P.status, P && P.msg, P && P.now, P && P.stats && P.stats.n, P && P.live_pnl, opens, P?.open_trade_coverage, P && P.events && P.events.length, P && P.mtm && P.mtm.length, PP.stopping, P && P.days_done, P && P.feed_recovery]);
   if (sig === PP.sig) return; PP.sig = sig;
   root.innerHTML = '';
   if (!P) return;
@@ -24617,6 +24712,10 @@ function drawPaperStat() {
   root.append(h('div', {class: 'kpis'},
     h('div', {class: 'kpi hero ' + (P.live_pnl >= 0 ? 'up' : 'dn')}, h('small', {}, 'মোট P&L (খোলা ট্রেড সহ)'), h('b', {class: cls(P.live_pnl)}, inr(P.live_pnl))),
     [['বন্ধ ট্রেড', st.n], ['Win%', st.win.toFixed(0) + '%'], ['PF', f2(st.pf)], ['সর্বোচ্চ DD', inr(st.dd)]].map(([k, v]) => h('div', {class: 'kpi'}, h('small', {}, k), h('b', {}, String(v))))));
+  if (typeof P.closed_trade_pnl === 'number' && typeof P.open_trade_mtm === 'number')
+    root.append(h('div', {class:'note'}, 'Closed trade P&L '+inr(P.closed_trade_pnl)+' · Open trade MTM '+inr(P.open_trade_mtm)+' (includes booked portions of open baskets)'));
+  if (P.open_trade_coverage === 'legacy_single' || (!Array.isArray(P.open_trades) && P.open))
+    root.append(h('div', {class:'note'}, 'Legacy receipt: only one saved open-trade summary; total/open coverage may be incomplete.'));
   if (P.spot && P.spot.length > 1) {
     root.append(h('h3', {}, '📈 লাইভ স্পট (আজ) ও এন্ট্রি/এক্সিট'));
     const c1 = h('canvas', {style: 'width:100%;height:170px;background:#10151d;border-radius:10px'}); root.append(c1);
@@ -24627,10 +24726,17 @@ function drawPaperStat() {
     const c2 = h('canvas', {style: 'width:100%;height:150px;background:#10151d;border-radius:10px'}); root.append(c2);
     setTimeout(() => drawSeries(c2, P.mtm.map(x => x[1]), P.mtm.map(x => x[0] % 1440), [], true), 0);
   }
-  if (P.open) {
-    const o = P.open;
-    root.append(h('h3', {}, '🟢 চলমান ট্রেড'));
-    root.append(tbl(['ট্রেড', 'ইন', 'এন্ট্রি', 'বাকি লট', 'Lots × size', 'Qty', 'Prev vol', 'OI', 'Liquidity', 'SL', 'টার্গেট', 'MTM নেট ₹'], [[o.side, o.in, o.entry, o.rem + '/' + o.lots, liqLots(o), liqNum(o.qty), liqVol(o.liquidity), liqNum(o.liquidity?.oi), liqText(o.liquidity), o.slx == null ? '–' : o.slx.toFixed(1), o.tpx == null ? '–' : o.tpx.toFixed(1), pn(o.net)]]));
+  if (opens.length) {
+    root.append(h('h3', {}, '🟢 চলমান ট্রেড ('+opens.length+')'));
+    const headings=['Case', 'ট্রেড', 'ইন', 'এন্ট্রি', 'বাকি লট', 'Lots × size', 'Qty', 'Prev vol', 'OI', 'Liquidity', 'SL', 'টার্গেট', 'MTM নেট ₹'];
+    const rows=opens.map(o=>[
+      Number.isSafeInteger(o.case_index)&&o.case_index>=0?'Case '+(o.case_index+1)+' · '+(o.case||''):(o.case||'Legacy case'),
+      o.side, o.in, o.entry, o.rem + '/' + o.lots, liqLots(o), liqNum(o.qty), liqVol(o.liquidity), liqNum(o.liquidity?.oi),
+      liqText(o.liquidity), o.slx == null ? '–' : o.slx.toFixed(1), o.tpx == null ? '–' : o.tpx.toFixed(1), inr(o.net)]);
+    // Display stored case labels as text, never executable HTML.
+    root.append(h('div',{class:'scroll'},h('table',{},h('thead',{},h('tr',{},headings.map(x=>h('th',{},x)))),
+      h('tbody',{},rows.map((row,i)=>h('tr',{'data-case-index':opens[i].case_index},row.map((cell,j)=>h('td',
+        j===row.length-1?{class:cls(opens[i].net)}:{},String(cell??'–')))))))));
     root.append(h('div', {class: 'note'}, 'MTM = এখনই বেরোলে যা হতো (খরচ সহ)। SL/টার্গেট = এই মুহূর্তের স্তর।'));
   }
   if (P.events && P.events.length) {

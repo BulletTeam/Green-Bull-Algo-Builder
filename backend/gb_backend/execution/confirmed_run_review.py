@@ -204,8 +204,10 @@ def project_confirmed_review(c,owner,run_id,state,samples,now,*,engine=None,spot
               account_id=state["account_id"],session_day=state["session_day"],
               reviewed_at=now.isoformat(),execution_eligible=False,live_orders_enabled=False)
     def blocked(reason):return dict(base,state=reason,candidates=[])
+    observation_multicase=state.get("multicase_observation_only") is True
+    if observation_multicase and _coordinate is not None:return blocked("multicase_observation_only")
     status=review_scope(state,now)
-    if status:return blocked(status)
+    if status and not (observation_multicase and status=="pending_reconciliation"):return blocked(status)
     # Resolve only the immutable revision retained on THIS run, never a public
     # strategy owned by another user or the newest edited revision.
     settings=q(c,"""SELECT l.settings FROM gb_private.strategy_runs r
@@ -224,6 +226,11 @@ def project_confirmed_review(c,owner,run_id,state,samples,now,*,engine=None,spot
             builder=str(Path(__file__).resolve().parents[3]/"builder")
             if builder not in sys.path:sys.path.insert(0,builder)
             import algo_builder as engine
+        if observation_multicase:
+            from .pg_order_lifecycle import review_multicase_observation_exits
+            result=review_multicase_observation_exits(c,owner,run_id,engine=engine,
+                settings=settings,samples=samples,now=now,expected_state=state)
+            return dict(result,source=base["source"],monitor=base["monitor"])
         st,cases=_normalized_review_settings(engine,settings)
         if len(cases)!=1:return blocked("case_leg_mapping_unavailable")
         review_legs=state["legs"];plans=[]

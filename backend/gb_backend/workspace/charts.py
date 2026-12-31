@@ -267,6 +267,7 @@ class ChartsMixin:
                 marks if fresh["execution_evidence"]==evidence_state else {})
             return dict(run_id=str(run_id),execution_mode="live",data_account_id=str(key.account),
                 execution_account_id=fresh["execution_evidence"]["account_id"],instrument=list(inst),
+                **({"strategy_revision":fresh["strategy_revision"]} if current.get("multicase_observation_only") is True else {}),
                 interval_seconds=60,run_checkpoint=True,session_day=session_day.isoformat(),
                 source="groww_completed_minute_history",marker_source="groww_order_trade_observation",
                 markers=fresh["markers"],markers_truncated=fresh["markers_truncated"],builder_signals=builder_signals,

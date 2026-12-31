@@ -46,6 +46,44 @@ def _open_quant_page(page,nav_id):
     page.locator("#quantNav"+nav_id).click()
 
 
+def _assert_quant_broker_slots(page,registry):
+    """Inspect the actual responsive Profile, using only its server registry."""
+    cards=page.locator("#quantBrokerRows [data-broker-slot]")
+    expect(cards).to_have_count(6)
+    assert [slot["provider"] for slot in registry["slots"]]==["dhan","upstox","kotak","groww",None,None]
+    for slot in registry["slots"]:
+        card=page.locator(f'#quantBrokerRows [data-broker-slot="{slot["slot"]}"]')
+        expect(card).to_be_visible()
+        expect(card.locator("h4")).to_have_text(f'Slot {slot["slot"]} · {slot["display_name"]}')
+        accounts=[item for item in registry["items"] if item["provider"]==slot["provider"]]
+        if slot["reserved"]:
+            expect(card).to_contain_text("Reserved for future broker integration")
+            expect(card.locator("button")).to_have_count(0)
+        elif not accounts:
+            expect(card).to_contain_text("No saved account for this slot")
+            expect(card.locator("button")).to_have_count(0)
+        else:
+            expect(card.locator("article")).to_have_count(len(accounts))
+            expect(card.get_by_role("button",name="Verify read-only connection")).to_have_count(
+                sum(item["configured"] is True for item in accounts))
+            # The profile masks each stored broker identity; full identifiers
+            # do not appear in the slot text even in the authorized owner view.
+            for item in accounts:
+                if len(item["account"])>4:
+                    assert item["account"] not in card.inner_text()
+    legacy=[item for item in registry["items"] if item["provider"] not in
+            {slot["provider"] for slot in registry["slots"]}]
+    unsupported=page.locator("#quantBrokerRows [data-broker-legacy]")
+    expect(unsupported).to_have_count(1 if legacy else 0)
+    if legacy:
+        expect(unsupported).to_contain_text("Unsupported providers")
+        expect(unsupported.locator("article")).to_have_count(len(legacy))
+        expect(unsupported.locator("button")).to_have_count(0)
+    for name in ("data_account_id","backup_account_id","execution_account_id"):
+        expect(page.locator(f'#quantRouteForm select[name="{name}"] option')).to_have_count(1+len(registry["items"]))
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
 def _quant_scanner(browser, origin, alice, bob):
     # Exercise the actual opt-in HTTPS route and canonical PostgreSQL session.
     url=origin+"/quant-lab"
@@ -129,6 +167,9 @@ def _quant_scanner(browser, origin, alice, bob):
         assert bob.request.get(origin+"/api/workspace/routing",headers={"X-GB-Principal":alice_uid}).status==409
         expect(p.locator("#quantProfileName")).to_have_text("alice")
         expect(p.locator("#quantBrokerStatus")).to_contain_text("Status only")
+        registry=alice.request.get(origin+"/api/workspace/brokers",headers={"X-GB-Principal":alice_uid})
+        assert registry.ok
+        _assert_quant_broker_slots(p,registry.json())
         with p.expect_response(lambda r:r.url==origin+"/api/workspace/gb-ai/popup-settings") as prefs:
             _open_quant_page(p,"Settings")
         assert prefs.value.ok and prefs.value.request.header_value("x-gb-principal")==alice_uid
@@ -168,6 +209,19 @@ def _quant_scanner(browser, origin, alice, bob):
             expect(op.locator("#t-quant-builder")).to_be_visible()
             expect(op.locator("#gbQuickContext")).to_have_text("Strategy Builder")
             assert op.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            profile_requests=[]
+            def note_profile_request(request):profile_requests.append(request.url)
+            op.on("request",note_profile_request)
+            with op.expect_response(lambda r:r.url==origin+"/api/workspace/brokers") as profile:
+                _open_quant_page(op,"Profile")
+            assert profile.value.ok and profile.value.request.header_value("x-gb-principal")==login.json()["uid"]
+            expect(op.locator("#quantBrokerStatus")).to_contain_text("Status only")
+            _assert_quant_broker_slots(op,profile.value.json())
+            assert not any(path.endswith(("/brokers/connect","/brokers/enroll","/brokers/upstox/begin"))
+                           for path in profile_requests)
+            op.remove_listener("request",note_profile_request)
+            print("QUANT MOBILE PROFILE SIX BROKER SLOTS PASS: actual owner-scoped registry, "
+                  "reserved/empty states, masked accounts, no automatic verification, 390px",flush=True)
             menu.click()
             op.locator("#drawer #quantNavSettings").click()
             expect(op.locator("#drawer")).to_be_hidden()
@@ -224,6 +278,24 @@ def _quant_scanner(browser, origin, alice, bob):
             assert alice.request.post(origin+"/api/admin/data-center/scheduler",headers={"Origin":origin,"X-GB-Principal":alice_uid},
                 data={"action":"pause"}).status==403
             assert ops.request.get(origin+"/api/admin/data-center",headers={"X-GB-Principal":alice_uid}).status==409
+            _open_quant_page(op,"Alerts")
+            op.locator("#quantNoticePrefs summary").click()
+            expect(op.locator("#quantNoticePrefStatus")).to_contain_text("Saved preferences")
+            expect(op.locator("#quantAnnounceForm")).to_be_visible()
+            op.locator("#quantAnnounceForm").get_by_label("Announcement message").fill("Quant fixture announcement")
+            op.once("dialog",lambda d:d.accept())
+            with op.expect_response(lambda r:r.url==origin+"/api/admin/announcements/create") as published:
+                op.locator("#quantAnnounceForm").get_by_role("button",name="Publish announcement").click()
+            assert published.value.ok and published.value.request.header_value("x-gb-principal")==login.json()["uid"]
+            msg=op.locator("#quantAnnouncements article").filter(has_text="Quant fixture announcement")
+            expect(msg).to_be_visible()
+            assert any(x["id"]==published.value.json()["id"] for x in alice.request.get(origin+"/api/announcements").json()["items"])
+            assert alice.request.post(origin+"/api/admin/announcements/withdraw",headers={"Origin":origin,"X-GB-Principal":alice_uid},data={"announcement_id":published.value.json()["id"]}).status==403
+            op.once("dialog",lambda d:d.accept())
+            with op.expect_response(lambda r:r.url==origin+"/api/admin/announcements/withdraw") as withdrawn:
+                msg.get_by_role("button",name="Withdraw announcement").click()
+            assert withdrawn.value.ok and withdrawn.value.json()["withdrawn"] is True
+            expect(msg).to_have_count(0)
         _open_quant_page(p,"Portfolio")
         expect(p.locator("#portfolioStatus")).to_contain_text("manual holdings")
         ticker="AAQPORTVIEW"
@@ -459,7 +531,10 @@ def _quant_scanner(browser, origin, alice, bob):
         assert lookup.value.ok,lookup.value.text()
         assert lookup.value.request.header_value("x-gb-principal")==alice_uid
         p.get_by_role("button",name="Add FIXTUREB",exact=True).click()
-        p.locator("#dockTools").get_by_role("button",name="Portfolio Allocation",exact=True).click()
+        p.locator("#dockCommandOpen").click()
+        p.locator("#dockCommandSearch").fill("Portfolio Allocation")
+        p.locator("#dockCommandResults").get_by_role("button",name="Add Portfolio Allocation",exact=True).click()
+        expect(p.locator("#dockCommandPalette")).to_be_hidden()
         expect(p.locator("#dockCanvas")).to_contain_text("100.0000")
         assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
         from option_archive_browser import exercise_option_archive_browser
@@ -568,6 +643,33 @@ def _quant_scanner(browser, origin, alice, bob):
                 data={"event_id":item["event_id"],"read":True}).status==409
         else:
             expect(p.locator("#quantNoticeStatus")).to_have_text("No recorded notifications")
+        p.locator("#quantNoticePrefs summary").click()
+        expect(p.locator("#quantNoticePrefStatus")).to_contain_text("Saved preferences")
+        expect(p.locator("#quantAnnounceForm")).to_be_hidden()
+        expect(p.locator("#quantNoticeCategories")).to_contain_text("Critical notices are always delivered")
+        pref=p.get_by_label("Noncritical market notices",exact=True)
+        initial=pref.is_checked()
+        with p.expect_response(lambda r:r.url==inbox_path+"preferences/save") as saved_pref:
+            pref.set_checked(not initial)
+        assert saved_pref.value.ok and saved_pref.value.request.header_value("x-gb-principal")==alice_uid
+        expect(p.locator("#quantNoticePrefStatus")).to_contain_text("Saved preferences")
+        expect(pref).to_be_checked(checked=not initial)
+        assert bob.request.post(inbox_path+"preferences/save",headers={"Origin":origin,"X-GB-Principal":alice_uid},
+            data={"category":"market","enabled":initial}).status==409
+        p.locator("#quantQuietStart").fill("22:00");p.locator("#quantQuietEnd").fill("06:00")
+        with p.expect_response(lambda r:r.url==inbox_path+"quiet-hours/save") as quiet:
+            p.locator("#quantQuietSave").click()
+        assert quiet.value.ok and quiet.value.json()["quiet_hours"]=={"start_minute":1320,"end_minute":360,"tz":"Asia/Kolkata"}
+        expect(p.locator("#quantNoticePrefStatus")).to_contain_text("Saved preferences")
+        _open_quant_page(p,"Settings");_open_quant_page(p,"Alerts");p.locator("#quantNoticePrefs summary").click()
+        expect(p.locator("#quantQuietStart")).to_have_value("22:00")
+        expect(p.locator("#quantQuietEnd")).to_have_value("06:00")
+        expect(pref).to_be_checked(checked=not initial)
+        p.locator("#quantQuietClear").click()
+        expect(p.locator("#quantQuietStart")).to_have_value("")
+        p.get_by_label("Noncritical market notices",exact=True).set_checked(initial)
+        expect(p.locator("#quantNoticePrefStatus")).to_contain_text("Saved preferences")
+        print("QUANT NOTIFICATION PREFERENCES PASS: canonical saved category and IST quiet hours reopen; critical unchanged; owner announcement authorized and withdrawn, other account denied",flush=True)
         expect(p.locator("#quantPaperControls")).to_be_hidden()
         assert not [r for r in requests if r.endswith(("/trading/live-start","/trading/start","/trading/reconcile","/trading/paper/stop"))]
         _open_quant_page(p,"Builder")
@@ -2030,7 +2132,15 @@ def exercise_browser(pools,directory,root):
             page.get_by_label("Catalog symbol prefix",exact=True).fill("FIXTUREB")
             page.get_by_role("button",name="Find instruments",exact=True).click()
             page.get_by_role("button",name="Add FIXTUREB",exact=True).click()
-            page.locator("#dockTools").get_by_role("button",name="Portfolio Allocation",exact=True).click()
+            page.keyboard.press("Alt+k")
+            expect(page.locator("#dockCommandPalette")).to_be_visible()
+            page.locator("#dockCommandSearch").fill("Portfolio Allocation")
+            page.locator("#dockCommandSearch").press("ArrowDown")
+            expect(page.locator("#dockCommandResults").get_by_role("button",name="Add Portfolio Allocation",exact=True)).to_be_focused()
+            page.keyboard.press("Enter")
+            expect(page.locator("#dockCommandPalette")).to_be_hidden()
+            expect(page.locator("#dockCanvas .dock-panel")).to_have_count(1)
+            print("WORKSPACE COMMAND PALETTE PASS: actual 390px Quant and Desk with touch/click and keyboard focus",flush=True)
             page.get_by_label("Add tool at slot",exact=True).select_option("0")
             page.locator("#dockTools").get_by_role("button",name="Portfolio Performance",exact=True).click()
             expect(page.locator("#dockCanvas .dock-panel").first).to_contain_text("Portfolio Performance")
