@@ -1390,6 +1390,15 @@ class MarketMixin:
         def receipt(i):
             if i not in receipts:receipts[i]=self.read_research(token,{"report_id":i})
             return receipts[i]
+        scan_refs={(panel["saved_scan_ref"]["scan_id"],panel["saved_scan_ref"]["digest"])
+                   for lab in layout["labs"] for panel in lab["panels"] if "saved_scan_ref" in panel}
+        if scan_refs:
+            with self.workspace(token) as (c,owner):
+                for scan_id,digest in scan_refs:
+                    # Archived owned definitions may still be reopened as an
+                    # unavailable reference; the execution read remains active-only.
+                    row=q(c,"SELECT digest FROM gb_private.saved_scans WHERE owner_id=:u AND scan_id=:i",u=owner,i=uuid.UUID(scan_id)).scalar()
+                    if row!=digest:raise Denied("not_found")
         for lab in layout["labs"]:
             for panel in lab["panels"]:
                 for i in panel.get("notebook",{}).get("reports",[]):receipt(i)

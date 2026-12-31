@@ -785,6 +785,15 @@ def exercise_market(pools,root):
         assert c.post(scan+"/save",json={"name":"CI daily scan","criteria":criteria}).json()==saved_scan.json()
         saved_body={"criteria":None,"scan_id":scan_id,"after":None}
         assert c.post(scan+"/run",json=saved_body).json()["items"]==scanned["items"]
+        scan_lab=dict(id=str(uuid4()),name="Pinned scan Lab",kind="stock",members=[],strategy=None,
+            panels=[dict(id=str(uuid4()),tool="saved_scan",wide=False,note="",saved_scan_ref=dict(scan_id=scan_id,digest=saved_scan.json()["digest"]))])
+        scan_layout=dict(active=scan_lab["id"],labs=[scan_lab])
+        scan_project=dict(project_id=str(uuid4()),revision=0,name="Pinned scan project",layout=scan_layout)
+        persisted=c.post(dock+"/projects/save",json=scan_project)
+        assert persisted.status_code==200,persisted.text
+        wrong=json.loads(json.dumps(scan_project))
+        wrong["project_id"]=str(uuid4());wrong["layout"]["labs"][0]["panels"][0]["saved_scan_ref"]["digest"]="0"*64
+        assert c.post(dock+"/projects/save",json=wrong).status_code==404
         assert c.post(scan+"/run",json={**body,"owner_id":"other"}).status_code==400
         historical=c.post(scan+"/run",json={**body,"criteria":{**criteria,"as_of":"2025-09-30"}}).json()
         assert next(r for r in historical["items"] if r["symbol"]=="FIXTUREB")["state"]=="unknown"
@@ -795,6 +804,7 @@ def exercise_market(pools,root):
         assert c.get(scan+"/library").json()["items"]==[]
         assert c.post(setup,json=setup_body).status_code==404
         assert c.post(scan+"/run",json=saved_body).status_code==404
+        assert c.post(dock+"/projects/save",json=dict(scan_project,project_id=str(uuid4()))).status_code==404
         assert c.post(scan+"/history",json={**saved_body,"start":"2025-09-29","end":"2025-10-01"}).status_code==404
         assert c.post(scan+"/archive",json={"scan_id":scan_id}).status_code==404
         assert c.post("/api/auth/logout",json={}).status_code==200
@@ -812,6 +822,9 @@ def exercise_market(pools,root):
         assert c.post(scan+"/archive",json={"scan_id":historical_id}).status_code==200
         assert c.post(scan+"/archive",json={"scan_id":scan_id}).json()["archived"]
         assert c.post(scan+"/run",json=saved_body).status_code==404
+        archived_ref=c.post(dock+"/projects/revision",json=dict(project_id=scan_project["project_id"],revision=1))
+        assert archived_ref.status_code==200 and archived_ref.json()["layout"]["labs"][0]["panels"][0]["saved_scan_ref"]==scan_lab["panels"][0]["saved_scan_ref"]
+        print("SAVED SCAN DOCK REFERENCE PASS: private exact persisted hash, foreign/wrong refs denied, archived owned ref reopen without run",flush=True)
         assert c.post(lab,json={**selection,"owner_id":"other"}).status_code==400
         assert c.post(lab,json={**selection,"window":21}).status_code==400
         weekly=c.post(lab,json={**selection,"timeframe":"weekly","window":20}).json()
