@@ -112,8 +112,10 @@ let epoch=1;const day='2025-10-01',hex='a'.repeat(64),item={strategy_id:'exact',
 const receipt={...item,start:day,end:day,scope:'saved_entry_condition_research',option_archive:'upstox_option',contract_dataset_sha256:hex,
  evidence_sha256:hex,timeframe_minutes:1,live:false,execution_eligible:false,contract_mapping_verified:false,calendar_verified:false,provider_verified:false,acquisition_cutoff_verified:false,
  supported_sources:['close'],limitations:[],cases:[{case_index:0,name:'Case',trigger:'cond',enabled:true,entry_conditions:[],legs:[]}],
- days:[{day,minute_count:375,nominal_grid_complete:true,observation_sha256:hex,cases:[{case_index:0,state:'premium_condition_matches',matches:3,unknown_bars:0,
- full_setup_state:'unknown_contract_and_execution_evidence',samples:[],contract_evidence:[{expiry:'2025-10-02',option_type:'CE',strike:'26000',state:'complete_nominal_contract_session',observed_minutes:375,series_id:hex,observation_sha256:hex}]}]}]};
+ days:[{day,minute_count:375,nominal_grid_complete:true,observation_sha256:hex,cases:[{case_index:0,state:'premium_condition_matches',matches:3,unknown_bars:0,window_bars:3,samples_truncated:false,
+ full_setup_state:'unknown_contract_and_execution_evidence',samples:[16,17,18].map(m=>({closed_at:day+'T09:'+m+':00+05:30',
+ open:'25.0',high:'26.0',low:'24.0',close:'25.0',condition_state:'premium_condition_true',
+ conditions:[{slot_index:0,left:'25.0',right:'20.0',state:'match'}]})),contract_evidence:[{expiry:'2025-10-02',option_type:'CE',strike:'26000',state:'complete_nominal_contract_session',observed_minutes:375,series_id:hex,observation_sha256:hex}]}]}]};
 let response=receipt;
 async function api(path){return path==='/api/workspace/strategies'?{items:[item]}:response;}
 """
@@ -151,7 +153,7 @@ const receipt={...item,start:day,end:day,scope:'paired_index_entry_condition_res
  paired_input_sha256:hex,secondary_dataset_sha256:'b'.repeat(64),evidence_sha256:hex,live:false,execution_eligible:false,contract_mapping_verified:false,calendar_verified:false,provider_verified:false,acquisition_cutoff_verified:false,
  supported_sources:['close','ref_close'],limitations:[],cases:[{case_index:0,name:'Case',trigger:'cond',enabled:true,entry_conditions:[],legs:[]}],
  days:[{day,minute_count:375,nominal_grid_complete:true,observation_sha256:hex,secondary_evidence:{minute_count:374,missing_minutes:1,complete_chart_buckets:74,aligned_chart_buckets:75,volume_known_buckets:74,observation_sha256:'b'.repeat(64)},
- cases:[{case_index:0,state:'spot_condition_matches',matches:1,unknown_bars:1,full_setup_state:'unknown_contract_and_execution_evidence',
+ cases:[{case_index:0,state:'spot_condition_matches',matches:1,unknown_bars:1,window_bars:2,samples_truncated:false,full_setup_state:'unknown_contract_and_execution_evidence',
  samples:[{closed_at:day+'T09:20:00+05:30',open:'101',high:'102',low:'100',close:'101',condition_state:'spot_condition_true',
  conditions:[{slot_index:0,left:'101',right:'90',state:'match'}],secondary_bar:{ref_close:'90.0'}}]}]}]};
 let response=receipt;

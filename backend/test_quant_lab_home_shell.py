@@ -461,8 +461,26 @@ assert.throws(()=>planLibraryLegCopy(current,bad),/quantity/);
             "/api/admin/guardian","/api/admin/users","/api/admin/invites","/api/admin/data-center",
             "/api/admin/data-center/archive-dates","/api/admin/data-center/private-upstox-dates",
             "/api/admin/data-center/scheduler","/api/admin/quant-lab/preload",
-            "/api/admin/announcements/create","/api/admin/announcements/withdraw"})
-        for key in ("quantAdmin-health","quantAdmin-users","quantAdmin-data","quantInviteForm","quantSchedulerPause"):
+            "/api/admin/announcements/create","/api/admin/announcements/withdraw",
+            "/api/admin/gb-ai/blind-research"})
+        # The existing read-only blind evidence endpoint uses an explicit POST
+        # cursor under the owner gate. Preserve the full prior owner GET scope.
+        from gb_backend.web.desk.quant_lab_shell import SCAN_BRIDGE_JS
+        gate=SCAN_BRIDGE_JS.split("const ownerAdmin=role==='owner'&&(method==='GET'",1)[1].split("const announcementRead=",1)[0]
+        get_gate,post_gate=gate.split(": [",1)
+        paths=lambda value:set(__import__("re").findall(r"'(/api/[a-z/-]+)'",value))
+        self.assertEqual(paths(get_gate),{
+            "/api/admin/guardian","/api/admin/users","/api/admin/data-center",
+            "/api/admin/data-center/archive-dates","/api/admin/data-center/private-upstox-dates",
+            "/api/admin/data-center/scheduler","/api/admin/quant-lab/preload",
+            "/api/workspace/brokers/upstox-intake-status"})
+        self.assertEqual(paths(post_gate),{
+            "/api/admin/invites","/api/admin/data-center/scheduler",
+            "/api/admin/announcements/create","/api/admin/announcements/withdraw",
+            "/api/admin/gb-ai/blind-research"})
+        self.assertIn(".includes(target)",get_gate)
+        self.assertIn(".includes(path)",post_gate)
+        for key in ("quantAdmin-health","quantAdmin-users","quantAdmin-data","quantInviteForm","quantSchedulerPause","quantBlindAudit"):
             self.assertEqual(doc.count(f'id="{key}"'),1)
         self.assertNotIn("/api/admin/brokers",doc)
         self.assertIn("api('/api/workspace/brokers/connect',{id:account.id}",doc)

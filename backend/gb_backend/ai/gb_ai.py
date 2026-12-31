@@ -167,7 +167,7 @@ def reply(task, selection, research=None, *, news=None):
         if task == 'levels':
             result['levels_analysis'] = swing_levels([(float(b['high']),float(b['low']),float(b['close'])) for b in bars]) if bars else None
         if task == 'gaps':
-            result['gap_analysis'] = gap_fill_stats([(float(a['close']),float(b['open']),float(b['high']),float(b['low']),float(b['close'])) for a,b in zip(bars,bars[1:])]) if len(bars) > 1 else None
+            result['gap_analysis'] = gap_fill_stats([(a['close'],b['open'],b['high'],b['low'],b['close']) for a,b in zip(bars,bars[1:])]) if len(bars) > 1 else None
         if task == 'regime':
             result['regime_analysis'] = regime_analysis(bars)
         if task == 'walkforward':

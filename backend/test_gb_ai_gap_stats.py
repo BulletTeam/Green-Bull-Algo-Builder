@@ -32,6 +32,25 @@ class Gap(unittest.TestCase):
         self.assertEqual(gap_fill_stats([(100, 101)])["state"], "invalid_input")
         self.assertEqual(gap_fill_stats([(0, 1, 2, 1, 1)])["state"], "invalid_input")
 
+    def test_exact_inclusive_decimal_gap_threshold_in_both_directions(self):
+        up_boundary=(100,100.3,101,99,100)
+        down_boundary=(100,99.7,101,99,100)
+        r=gap_fill_stats([up_boundary]*30+[down_boundary]*30)
+        for side in ("up","down"):
+            self.assertEqual((r[side]["state"],r[side]["n"],r[side]["fill_rate_pct"],r[side]["avg_gap_pct"]),
+                             ("ok",30,100.0,0.3))
+        for opening,expected in (("100.299999999999999999",0),("100.300000000000000001",1),
+                                 ("99.700000000000000001",0),("99.699999999999999999",1)):
+            result=gap_fill_stats([("100",opening,"101","99","100")])
+            self.assertEqual(sum(result[side]["n"] for side in ("up","down")),expected)
+
+    def test_invalid_threshold_and_sample_bounds_are_not_observations(self):
+        for threshold in (0,-1,float("nan"),float("inf"),True,"garbage"):
+            self.assertEqual(gap_fill_stats([up(True)],threshold_pct=threshold),{"state":"invalid_input"})
+        for sample in (0,-1,True,1.5,"30"):
+            self.assertEqual(gap_fill_stats([up(True)],min_sample=sample),{"state":"invalid_input"})
+        self.assertEqual(gap_fill_stats(None),{"state":"invalid_input"})
+
     def test_wilson_bounds(self):
         self.assertIsNone(wilson_low_pct(0, 0))
         self.assertAlmostEqual(wilson_low_pct(50, 100), 40.38, places=1)

@@ -159,6 +159,19 @@ class Tests(unittest.TestCase):
         self.assertEqual(g['gap_analysis']['up']['state'],'insufficient_sample')
         self.assertIsNone(reply('levels',S,{**data,'bars':[],'status':'no_history'})['levels_analysis'])
 
+    def test_direct_gaps_counts_exact_decimal_threshold_from_stored_prices(self):
+        from datetime import date,timedelta
+        bars=[dict(day=(date(2025,1,1)+timedelta(days=i)).isoformat(),
+                   open="100.3" if i else "100",high="101",low="99",close="100",
+                   volume="100",fetched_at="2025-03-01T00:00:00Z") for i in range(31)]
+        data=dict(**S,live=False,execution_eligible=False,source="stored_yahoo_daily",
+                  status="stored_history",bars=bars)
+        result=reply("gaps",S,data)
+        up=result["gap_analysis"]["up"]
+        self.assertEqual((up["state"],up["n"],up["fill_rate_pct"],up["avg_gap_pct"]),
+                         ("ok",30,100.0,0.3))
+        self.assertFalse(result["live"]);self.assertFalse(result["execution_eligible"])
+
     def test_desk_drops_wrong_instrument_revision_and_unverified_structure(self):
         from gb_backend.web.desk_gb_ai import AI_JS
         node=shutil.which('node')
