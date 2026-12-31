@@ -50,9 +50,36 @@ def report_inputs(engine, settings, binding):
     return result
 
 
+def mapped_volume_count(value):
+    """Retained integer or safe integral REAL only; never round an unsafe count.
+
+    Dhan's ordinary SQLite archive uses REAL affinity. A REAL at/above 2^53
+    cannot prove the original integer, unlike a retained INTEGER from an
+    exact typed archive. This is source evidence, not order-book depth.
+    """
+    if type(value) is int:
+        return value if 0<=value<2**63 else None
+    if type(value) is float and math.isfinite(value) and 0<=value<2**53 and value.is_integer():
+        return int(value)
+    return None
+
+
+def mapped_liquidity_evidence(engine,rows,data,minute):
+    previous=int(minute)-1
+    idx=int(engine.np.searchsorted(data.t,previous))
+    observed=(previous//1440==int(minute)//1440 and idx<len(rows) and int(data.t[idx])==previous)
+    raw=rows[idx][5] if observed else None
+    count=mapped_volume_count(raw)
+    return dict(state="unknown" if count is None else "observed_positive" if count>0 else "observed_zero",
+                basis="previous_completed_source_minute",expected_minute=previous,
+                source_minute=previous if observed else None,volume=count,
+                volume_exact=str(count) if count is not None else None,
+                count_origin=("retained_integer" if type(raw) is int else "safe_integral_real") if count is not None else None)
+
+
 def model_charts(engine, rows, data, trades):
     """Observed minute close/OHLC plus explicitly modeled trade markers/payoff."""
-    candles=[dict(minute=int(m),time=engine.hm_str(int(m)),open=r[1],high=r[2],low=r[3],close=r[4],volume=r[5])
+    candles=[dict(minute=int(m),time=engine.hm_str(int(m)),open=r[1],high=r[2],low=r[3],close=r[4],volume=mapped_volume_count(r[5]))
              for m,r in zip(data.t,rows)]
     markers=[];payoffs=[];equity=[];running=peak=drawdown=0.
     lo=min(r[3] for r in rows);hi=max(r[2] for r in rows)
@@ -143,29 +170,33 @@ def simulate(engine, settings, binding, rows, data, sources, bars, available, un
                                       state, None, sq, g["slip"], bool(g["sl_first"]))
         if "state" in r:
             raise ValueError("Modeled result unavailable: " + r["state"])
+        if r.get("is_open") or r.get("missing_exit_evidence") or sum(e["quantity"] for e in r["exit_events"])!=r["qty"]:
+            raise ValueError("Completed mapped session requires exact modeled position closure")
         if min(r["entry_eff"], r["exit_eff"], *(e["price"] for e in r["exit_events"])) <= 0:
             raise ValueError("Slippage produced a nonpositive modeled price")
         if not all(math.isfinite(r[k]) for k in ("gross", "costs", "net")):
             raise ValueError("Non-finite modeled result")
         cursor = r["exit_t"]
         state["cum"] += r["net"]
-        def liquidity(minute):
-            idx = int(np.searchsorted(data.t, minute))
-            volume = rows[idx][5] if idx < len(rows) and int(data.t[idx]) == minute else None
-            return "unknown" if volume is None else "observed_positive" if volume > 0 else "observed_zero"
+        entry_evidence=mapped_liquidity_evidence(engine,rows,data,te)
+        exits=[]
+        for e in r["exit_events"]:
+            evidence=mapped_liquidity_evidence(engine,rows,data,e["minute"])
+            exits.append(dict(e,liquidity=evidence["state"],liquidity_evidence=evidence))
         trades.append(dict(entry=engine.hm_str(te), exit=engine.hm_str(cursor),
                            entry_price=r["entry_eff"], exit_price=r["exit_eff"],
                            entry_minute=te, exit_minute=cursor, side=case["action"],
                            lots=r["qty"] // units, quantity=r["qty"], reason=r["reason"],
                            gross=r["gross"], costs=r["costs"], net=r["net"],
-                           entry_liquidity=liquidity(te),
-                           exits=[dict(e, liquidity=liquidity(e["minute"])) for e in r["exit_events"]]))
+                           entry_liquidity=entry_evidence["state"],entry_liquidity_evidence=entry_evidence,
+                           exits=exits))
     from .mapped_session import IST
     source=dict(binding=dict(binding),rows=[list(r) for r in rows])
     charts=model_charts(engine,rows,data,trades)
     components=component_digests(engine)
     receipt=dict(schema_version=1,scope="historical_price_scenario", execution_eligible=False,
                 quantity_basis="user_assumption_not_broker_metadata", units_per_lot=units,
+                liquidity_basis="previous_completed_source_minute",
                 price_basis="exact_mapped_option_premium" if premium_option else "exact_mapped_ohlc",
                 expiry_payoff_available=False, broker_contract_metadata_verified=False,
                 currency="model_points" if kind == "INDEX" else "model_INR",
@@ -177,6 +208,7 @@ def simulate(engine, settings, binding, rows, data, sources, bars, available, un
                 gross=sum(t["gross"] for t in trades),costs=sum(t["costs"] for t in trades),net=state["cum"],
                 chart=charts,limitations=["One completed session; one single-leg case; no portfolio or expiry selection.",
                     "Observed OHLC prices and assumed quantities/costs, not actual fills, margin or market depth.",
+                    "Previous completed minute count evidence only; invalid/unsafe counts unknown; never order-book depth or actual fills.",
                     "Liquidity observations never filter, resize or modify modeled P/L.",
                     "Gross payoff is static initial quantity within observed price bounds; no future fees, fills or predictions.",
                     "Stored observations, not independently certified acquisition history; export is an integrity receipt, not broker authority."] +
@@ -185,8 +217,81 @@ def simulate(engine, settings, binding, rows, data, sources, bars, available, un
     return dict(receipt,receipt_sha256=digest(receipt))
 
 
+def aggregate_completed_sessions(engine, receipts):
+    """Canonical cumulative closed P/L from independently evaluated sessions."""
+    if not isinstance(receipts,list) or not 1<=len(receipts)<=10:
+        raise ValueError("Invalid mapped session receipt count")
+    first=receipts[0]
+    binding=first["source_snapshot"]["binding"]
+    days=[r["day"] for r in receipts]
+    if days!=sorted(set(days)) or any(r.get("scope")!="historical_price_scenario" or
+            r["source_snapshot"]["binding"]!=binding or r["input_snapshot"]!=first["input_snapshot"] or
+            r["units_per_lot"]!=first["units_per_lot"] or r["execution_eligible"] is not False or
+            r["component_sha256"]!=first["component_sha256"] or r["price_basis"]!=first["price_basis"] or
+            r["currency"]!=first["currency"] for r in receipts):
+        raise ValueError("Mapped session set identity differs")
+    from fractions import Fraction
+    # Exact arithmetic over the retained nominal model decimal values;
+    # chart/display floats are a rendering of that cumulative series.
+    running=peak=drawdown=Fraction(0)
+    equity=[];summary=[]
+    for r in receipts:
+        summary.append(dict(day=r["day"],bars=len(r["source_snapshot"]["rows"]),trades=len(r["trades"]),
+                            gross=r["gross"],costs=r["costs"],net=r["net"],drawdown=r["chart"]["drawdown"],
+                            receipt_sha256=r["receipt_sha256"]))
+        for t in r["trades"]:
+            running+=Fraction(str(t["net"]))
+            peak=max(peak,running)
+            drawdown=max(drawdown,peak-running)
+            equity.append(dict(day=r["day"],trade_index=len(equity),minute=t["exit_minute"],
+                               net=float(running),drawdown=float(peak-running)))
+    components=component_digests(engine)
+    source=dict(binding=dict(binding),sessions=[dict(day=r["day"],source_sha256=r["source_sha256"]) for r in receipts])
+    aggregate=dict(schema_version=1,scope="independent_historical_session_set",execution_eligible=False,
+                   daily_context_reset=True,calendar_coverage_certified=False,dates=days,
+                   source_binding=dict(binding),source_set_sha256=digest(source),sessions=receipts,
+                   input_snapshot=first["input_snapshot"],units_per_lot=first["units_per_lot"],
+                   currency=first["currency"],price_basis=first["price_basis"],
+                   expiry_payoff_available=False,broker_contract_metadata_verified=False,
+                   quantity_basis=first["quantity_basis"],liquidity_basis=first["liquidity_basis"],
+                   engine_sha256=components["engine"],model_code_sha256=components["mapped_model"],component_sha256=components,
+                   reproduction_eligible=all(components.values()) and all(r["reproduction_eligible"] for r in receipts),
+                   session_summary=summary,gross=math.fsum(t["gross"] for r in receipts for t in r["trades"]),
+                   costs=math.fsum(t["costs"] for r in receipts for t in r["trades"]),
+                   net=float(running),trade_count=len(equity),chart=dict(equity=equity,drawdown=float(drawdown),
+                       drawdown_basis="selected_sessions_closed_trade_cumulative_net"),
+                   limitations=["Explicit selected complete sessions only; no continuous date range or verified trading calendar.",
+                     "Each date is evaluated independently with reset source context, fixed assumed quantity and closed intraday positions; no cross-session warmup or compounding.",
+                     "Daily limits reset each session; no multi-leg, rolling options, Paper, live execution or broker contract certification.",
+                     "Cumulative drawdown uses only modeled closed trades of the selected sessions; dates not selected or unavailable make no assertion.",
+                     "Each embedded session retains exact source rows and private model receipt; independent reproduction requires exact code identity."])
+    return dict(aggregate,receipt_sha256=digest(aggregate))
+
+
+def reproduce_completed_sessions(engine,receipt):
+    if not isinstance(receipt,dict) or receipt.get("schema_version")!=1 or receipt.get("scope")!="independent_historical_session_set":
+        raise ValueError("Unsupported mapped session set receipt")
+    if receipt.get("receipt_sha256")!=digest({k:v for k,v in receipt.items() if k!="receipt_sha256"}):
+        raise ValueError("Mapped session set receipt digest differs")
+    components=component_digests(engine)
+    if receipt.get("reproduction_eligible") is not True or receipt.get("component_sha256")!=components:
+        raise ValueError("Exact mapped session set code revision unavailable")
+    from .mapped_session import selected_completed_dates
+    dates=selected_completed_dates(receipt["dates"])
+    daily=receipt.get("sessions")
+    if not isinstance(daily,list) or len(daily)!=len(dates) or any(not isinstance(r,dict) or
+            r.get("scope")!="historical_price_scenario" or r.get("day")!=d.isoformat() for r,d in zip(daily,dates)):
+        raise ValueError("Mapped session set source dates differ")
+    recreated=[reproduce(engine,r) for r in daily]
+    result=aggregate_completed_sessions(engine,recreated)
+    if result!=receipt:raise ValueError("Mapped session set independent reproduction differs")
+    return result
+
+
 def reproduce(engine, receipt):
     """Independent re-evaluation from exported exact rows, without DB/provider access."""
+    if isinstance(receipt,dict) and receipt.get("scope")=="independent_historical_session_set":
+        return reproduce_completed_sessions(engine,receipt)
     from .mapped_session import IST,session_row_state,session_view,validate_binding
     from .setup_sources import source_plan,session_sources
     if not isinstance(receipt,dict) or receipt.get("schema_version")!=1 or receipt.get("scope")!="historical_price_scenario":

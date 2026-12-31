@@ -121,6 +121,8 @@ review("builder/src_py/98aa_replay_recovery.py", PRIMARY, "Durable local paper r
        ("PaperReplayStore.__init__", "sqlite3.connect(path, check_same_thread=False)"))
 
 # Existing test and CI rehearsal databases: not runtime primary stores.
+review("backend/test_mapped_completed_sessions.py", AUDIT, "Synthetic concurrent WAL writer changes only temporary fixture archive for read-snapshot isolation",
+       ("MappedCompletedSessionsTests.test_all_dates_from_one_sqlite_read_transaction.after_first", "sqlite3.connect(self.f.home / 'gb_dhan.db', timeout=2)"))
 review("backend/legacy_history_ci.py", AUDIT, "History import and coordinated import fixtures",
        ("exercise_history", "sqlite3.connect(app)"),
        ("exercise_history", "sqlite3.connect(paper)", 2),
