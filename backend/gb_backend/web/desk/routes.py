@@ -824,6 +824,7 @@ return {
   if(page==='quant-builder')readyEditor();
   else if(page==='res')showResults();
  },
+ refreshChartContext(){if(!gbChatPanel.hidden)gbChatContextLabel();},
  openSavedInBuilder,openSavedInResults
 };
 """
