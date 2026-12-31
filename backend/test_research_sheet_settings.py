@@ -92,6 +92,11 @@ let r=sheetRelativeFill(cells,'B1','B3');
 assert.equal(r.B2,'=A2+SUM(R_VALUES)');assert.equal(r.B3,'=A3+SUM(R_VALUES)');
 assert(!('B2' in cells));assert.throws(()=>sheetRelativeFill(cells,'B1','A1'),/outside/);
 assert.throws(()=>sheetRelativeFill(cells,'A1','A3'),/formula/);
+for(const raw of ['=GB.PRICE("A1")',"=GB.PRICE('A1')",'=A1+','=SUM(A1:Z1)','=GB.PRICE(A1,A2)']){
+ const original={A1:'1',B1:raw};assert.throws(()=>sheetRelativeFill(original,'B1','B3'),/syntax|range|arity/);
+ assert.deepEqual(original,{A1:'1',B1:raw});
+}
+assert.equal(sheetRelativeFill({B1:'=SUM(A1:A2)*2'},'B1','B2').B2,'=SUM(A2:A3)*2');
 """
         subprocess.run(['node','-e',JS+code],check=True,timeout=15)
 

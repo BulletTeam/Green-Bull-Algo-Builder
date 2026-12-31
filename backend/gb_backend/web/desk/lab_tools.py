@@ -329,6 +329,35 @@ function sheetRelativeFill(cells,source,target){
  const key=/^[A-F](?:[1-9]|1[0-2])$/;
  if(!key.test(source)||!key.test(target)||!cells[source]?.startsWith('='))throw Error('Choose formula source and valid destination');
  const original=cells[source],sx=source.charCodeAt(0),sy=Number(source.slice(1)),tx=target.charCodeAt(0),ty=Number(target.slice(1));
+ // Fill is syntax-only, not another evaluator. Tokenize exactly the bounded
+ // formula language and reject quoted/escaped literals (unsupported by the
+ // canonical Decimal evaluator) rather than rewriting identity-like text.
+ const body=original.slice(1),tokens=[],scanner=/\s+|[0-9]+(?:\.[0-9]+)?|R_[A-Z][A-Z0-9_]{0,19}|[A-F](?:1[0-2]|[1-9])\b|GB\.[A-Z0-9]+|[A-Z]+|[()+*\/,:-]/gy;
+ let offset=0;while(offset<body.length){
+  scanner.lastIndex=offset;const m=scanner.exec(body);
+  if(!m)throw Error('Unsupported formula syntax; quoted or escaped literals cannot be filled');
+  if(!/^\s+$/.test(m[0]))tokens.push(m[0]);offset=scanner.lastIndex;
+ }
+ if(tokens.length>180)throw Error('Formula syntax limit');
+ const aggregates=new Set(['SUM','AVG','MIN','MAX','COUNT','STDEV','MEDIAN']),marketOne=new Set(['GB.PRICE','GB.RSI','GB.SMA20','GB.VOLUME','GB.IV']),marketTwo=new Set(['GB.CLOSEAT','GB.VOLUMEAT']);
+ let at=0;const peek=()=>tokens[at],take=()=>tokens[at++],need=x=>{if(take()!==x)throw Error('Invalid formula syntax');};
+ function factor(){
+  const token=take();
+  if(token==='+'||token==='-'){factor();return;}
+  if(token==='('){expr();need(')');return;}
+  if(key.test(token||'')||/^[0-9]+(?:\.[0-9]+)?$/.test(token||''))return;
+  if(!aggregates.has(token)&&!marketOne.has(token)&&!marketTwo.has(token))throw Error('Invalid formula syntax');
+  need('(');
+  if(aggregates.has(token)&&/^R_[A-Z][A-Z0-9_]{0,19}$/.test(peek()||'')){take();need(')');return;}
+  if(aggregates.has(token)&&key.test(peek()||'')&&tokens[at+1]===':'){
+   take();take();if(!key.test(take()||''))throw Error('Invalid formula range');need(')');return;
+  }
+  let count=1;expr();while(peek()===','){take();expr();count++;}need(')');
+  if(count>72||(marketOne.has(token)&&count!==1)||(marketTwo.has(token)&&count!==2))throw Error('Invalid formula arity');
+ }
+ function term(){factor();while(peek()==='*'||peek()==='/'){take();factor();}}
+ function expr(){term();while(peek()==='+'||peek()==='-'){take();term();}}
+ expr();if(at!==tokens.length)throw Error('Invalid formula syntax');
  const output={...cells};
  for(let row=Math.min(sy,ty);row<=Math.max(sy,ty);row++)for(let col=Math.min(sx,tx);col<=Math.max(sx,tx);col++){
   const shifted=original.replace(/\b([A-F])(1[0-2]|[1-9])\b/g,(_,letter,n)=>{
