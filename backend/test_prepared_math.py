@@ -262,6 +262,80 @@ class PreparedMathTests(TestCase):
         self.assertEqual(c.stats()["warm_readers"], 0, "failed decode leaked warm slot")
         self.assertEqual(c.invalidate_idle(lambda outcome, apply: apply()), "recovered")
 
+    def test_source_fingerprint_has_foreground_reserve_and_busy_recovery_fence(self):
+        from unittest.mock import patch
+        from gb_backend.ai.prepared_math import PreparedBusy, background_preparation, PUBLIC_METHODS
+        c=PreparedMath(max_inflight=2)
+        first,second,third=PUBLIC_METHODS[:3]
+        entered_a,entered_b,release=Event(),Event(),Event()
+        original=c.key
+        seen=[]
+        def blocked(method,source):
+            seen.append((method,source))
+            if source in ([1],[2]):
+                (entered_a if source==[1] else entered_b).set()
+                if not release.wait(5):raise RuntimeError("fingerprint fixture timeout")
+            return original(method,source)
+        def background():
+            with background_preparation():
+                return c.get(first,[1],lambda:1)
+        with patch.object(c,"key",side_effect=blocked),ThreadPoolExecutor(max_workers=2) as pool:
+            a=pool.submit(background)
+            try:
+                self.assertTrue(entered_a.wait(2))
+                with background_preparation(),self.assertRaises(PreparedBusy):
+                    c.get(third,[3],lambda:self.fail("background exceeded fingerprint reserve"))
+                b=pool.submit(c.get,second,[2],lambda:2)
+                self.assertTrue(entered_b.wait(2),"foreground could not enter reserved fingerprint slot")
+                with self.assertRaises(PreparedBusy):
+                    c.get(third,[4],lambda:self.fail("foreground exceeded fingerprint limit"))
+                self.assertEqual(seen,[(first,[1]),(second,[2])])
+                stats=c.stats()
+                self.assertEqual((stats["fingerprinting"],stats["peak_fingerprinting"]),(2,2))
+                self.assertEqual((stats["running"],stats["warm_readers"]),(0,0))
+                self.assertEqual((stats["domains"][third]["deferred"],stats["domains"][third]["rejected"]),(1,1))
+                self.assertEqual(c.invalidate_idle(lambda outcome,apply:apply()),"busy")
+                with self.assertRaises(PreparedBusy):c.set_public_store(None)
+            finally:release.set()
+            self.assertEqual(a.result(timeout=3),1)
+            self.assertEqual(b.result(timeout=3),2)
+        self.assertEqual(c.stats()["fingerprinting"],0)
+        with patch.object(c,"key",side_effect=ValueError("bad source")):
+            with self.assertRaisesRegex(ValueError,"bad source"):c.get(third,[5],lambda:3)
+        self.assertEqual(c.stats()["fingerprinting"],0)
+        self.assertEqual(c.get(third,[5],lambda:3),3)
+        self.assertEqual(c.invalidate_idle(lambda outcome,apply:apply()),"recovered")
+
+    def test_nested_fingerprint_never_waits_on_another_source(self):
+        from unittest.mock import patch
+        from gb_backend.ai.prepared_math import PreparedBusy
+        c=PreparedMath(max_inflight=1)
+        outer_ready,hash_ready,release_outer,release_hash=Event(),Event(),Event(),Event()
+        original=c.key
+        def blocked(method,source):
+            if method=="other":
+                hash_ready.set()
+                if not release_hash.wait(5):raise RuntimeError("fixture timeout")
+            return original(method,source)
+        def outer():
+            outer_ready.set()
+            if not release_outer.wait(5):raise RuntimeError("fixture timeout")
+            with self.assertRaises(PreparedBusy):
+                c.get("nested",[],lambda:self.fail("nested fingerprint bypass"))
+            return 1
+        with patch.object(c,"key",side_effect=blocked),ThreadPoolExecutor(max_workers=2) as pool:
+            a=pool.submit(c.get,"outer",[],outer)
+            try:
+                self.assertTrue(outer_ready.wait(2))
+                b=pool.submit(c.get,"other",[],lambda:2)
+                self.assertTrue(hash_ready.wait(2))
+                release_outer.set()
+                self.assertEqual(a.result(timeout=2),1)
+            finally:
+                release_outer.set();release_hash.set()
+            self.assertEqual(b.result(timeout=3),2)
+        self.assertEqual((c.stats()["fingerprinting"],c.stats()["running"],c.stats()["inflight"]),(0,0,0))
+
     def test_canonical_stream_digest_matches_encoded_source(self):
         from hashlib import sha256
         source=[{"b":"হ্যালো","a":[1,2,3]}]

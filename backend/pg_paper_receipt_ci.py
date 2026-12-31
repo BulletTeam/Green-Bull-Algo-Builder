@@ -4,7 +4,7 @@ All candles, accounts and contract metadata are synthetic. No feed, broker
 mutation, provider credentials or real orders are used.
 """
 from copy import deepcopy
-from hashlib import sha256
+from hashlib import sha256,pbkdf2_hmac
 import json
 import os
 from pathlib import Path
@@ -37,7 +37,8 @@ def exercise_paper_receipt(pools):
         with pools["identity"].transaction() as c:
             c.execute(text("""INSERT INTO gb_identity.users
                  (uid,username,password_hash,password_salt,password_iterations,role)
-                 VALUES(:u,:n,:z,:z,600000,'trader')"""),dict(u=uid,n=name,z=bytes(32)))
+                 VALUES(:u,:n,:h,:z,600000,'trader')"""),dict(u=uid,n=name,z=bytes(32),
+                    h=pbkdf2_hmac('sha256',b'ci-paper-alert-fixture-password',bytes(32),600000)))
     with pools["account"].transaction() as c:
         c.execute(text("""INSERT INTO gb_private.broker_accounts
              (owner_id,account_id,provider,canonical_account_id,assigned_by,assigned_at)
@@ -248,6 +249,10 @@ def exercise_paper_receipt(pools):
                 host=SimpleNamespace(workspace=lambda token:nullcontext((c,owner)))
                 chart=TradingMixin.bound_paper_chart(host,"fixture",{"run_id":str(run)})
                 r=chart["paper_receipt"]
+                lifecycle=chart["paper_lifecycle"]
+                assert lifecycle["state"]=="reconciled",lifecycle
+                assert lifecycle["checkpoint_version"]==chart["version"] and lifecycle["observed_minute"]==sess["now"]
+                assert {e["id"] for g in lifecycle["cases"] for t in g["trades"] for l in t["legs"] for e in l["events"]}=={m["id"] for m in sess["execution_evidence"]["committed_markers"]}
                 assert r["state"]=="reconciled_model_receipt",r
                 assert r["saved_strategy_revision"]==selected["snapshot_hash"] and r["engine_settings_sha256"]==engine_hash
                 assert r["saved_strategy_revision"]!=latest["snapshot_hash"] and r["strategy_id"]==selected["strategy_id"]
@@ -313,7 +318,7 @@ def exercise_paper_receipt(pools):
         pending_sess.update(id=str(pending_id),settings=pending_settings,strategy_revision=digest,
                             strategy_id=picked["strategy_id"],_checkpoint_store=pending_store)
         pending_store.save(pending_sess,new=True)
-        saw_pending=False;saw_reentry=False
+        saw_pending=False;saw_reentry=False;pending_chart=None;pending_item=None;pending_keys=None
         for tick in range(fixture.start+2,fixture.start+7):
             gb.paper_tick(pending_sess,data,tick)
             for trade in pending_sess["today"]:
@@ -332,7 +337,21 @@ def exercise_paper_receipt(pools):
             pending_store.save(pending_sess,model_contracts=contracts,exchange="NSE")
             if any(t["credit_state"]=="modeled_pending_reentry" for t in pending_sess["today"]):
                 assert not pending_sess["execution_evidence"]["open_legs"]
-            if saw_reentry:break
+                before_read=ledger_state(pending_id)
+                with w.workspace(owner) as c:
+                    host=SimpleNamespace(workspace=lambda token:nullcontext((c,owner)))
+                    pending_chart=TradingMixin.bound_paper_chart(host,"fixture",{"run_id":str(pending_id)})
+                    pending_item=next(x for x in list_runs(c,owner)["items"] if x["run_id"]==str(pending_id))
+                assert ledger_state(pending_id)==before_read
+                t=pending_chart["paper_lifecycle"]["cases"][0]["trades"][0]
+                assert t["state"]=="modeled_pending_reentry" and all(not l["remaining_quantity"] for l in t["legs"])
+                pending_keys=(t["trade_id"],[l["leg_id"] for l in t["legs"]])
+            if saw_reentry:
+                with w.workspace(owner) as c:reentered=read_chart(c,owner,pending_id)["paper_lifecycle"]
+                t=reentered["cases"][0]["trades"][0]
+                assert t["trade_id"]==pending_keys[0] and [l["leg_id"] for l in t["legs"][:2]]==pending_keys[1]
+                assert t["state"]=="modeled_open_mark" and len(t["legs"])>2
+                break
         assert saw_pending and saw_reentry
     print("PG PAPER TERMINAL TRACE PASS: invalid terminal event/mark/credit state unchanged; partial, mixed, closed and actual pending reentry preserved",flush=True)
     print("PG PAPER PLAIN CAS PASS: initial/model/clock/P&L/evidence mutations rejected; valid diagnostics, EOD relocation and open-position stop preserved",flush=True)
@@ -343,6 +362,16 @@ def exercise_paper_receipt(pools):
     with w.workspace(owner) as c:
         reopened=read_chart(c,owner,run)
         assert reopened["paper_receipt"]==chart["paper_receipt"]
+        assert reopened["paper_lifecycle"]["cases"]==chart["paper_lifecycle"]["cases"]
+        assert reopened["paper_lifecycle"]["checkpoint_version"]==reopened["version"]
+        from gb_backend.strategy.paper_lifecycle import read_paper_lifecycle
+        row=dict(c.execute(text("""SELECT snapshot,route_binding,version FROM gb_private.strategy_runs
+                             WHERE owner_id=:u AND run_id=:r"""),dict(u=owner,r=run)).mappings().one())
+        corrupt=deepcopy(row);corrupt["snapshot"]["execution_evidence"]["committed_markers"][0]["quantity"]+=10
+        assert read_paper_lifecycle(c,owner,run,corrupt,reopened["paper_receipt"])["state"]=="unavailable"
+        stale=dict(row,version=row["version"]+1)
+        assert read_paper_lifecycle(c,owner,run,stale,reopened["paper_receipt"])["state"]=="unavailable"
+        assert read_chart(c,owner,run)["paper_lifecycle"]==reopened["paper_lifecycle"]
         item=next(x for x in list_runs(c,owner)["items"] if x["run_id"]==str(run))
         # Use the versions paired to each stored receipt for the reviewed UI.
         both_item=dict(item,version=both["version"])
@@ -355,12 +384,137 @@ def exercise_paper_receipt(pools):
         try:read_chart(c,other,run)
         except Denied:pass
         else:raise AssertionError("cross-owner Paper receipt accepted")
+    exercise_paper_alert(pools,owner,other,run,reopened)
     fixture.doCleanups()
-    exercise_mobile_receipt(both_item,both,mixed_item,mixed)
+    assert [g["case_index"] for g in both["paper_lifecycle"]["cases"]]==[0,2]
+    assert any(e["kind"]=="partial" for g in both["paper_lifecycle"]["cases"] for t in g["trades"] for l in t["legs"] for e in l["events"])
+    exercise_mobile_receipt(both_item,both,mixed_item,mixed,pending_item,pending_chart)
+    print("PG PAPER CASE LIFECYCLE PASS: exact case/leg/event IDs, partial/mixed/closed, pending/reentry continuity, no read mutation, corrupt/stale/foreign unavailable, actual mobile",flush=True)
     print("PG PAPER MULTICASE RECEIPT PASS: selected older immutable Library hash, exact normalized input hash, all-case persisted model P&L, RLS, simulated-only ledger and actual mobile view",flush=True)
 
 
-def exercise_mobile_receipt(item,both,mixed_item,mixed):
+def exercise_paper_alert(pools,owner,other,run,expected):
+    """Actual owner API, exact synthetic ledger and mobile form; no live start."""
+    from datetime import datetime,timedelta,timezone
+    from uuid import UUID
+    from starlette.testclient import TestClient
+    from pg_identity import PgIdentity
+    from desk_identity_api import create_app
+    from gb_backend.database.saved_scan_alerts import SavedScanAlertWorker
+    from gb_backend.database.paper_alert_evidence import paper_receipt
+    from gb_backend.ai.research_evidence import canonical
+    from gb_backend.web.desk.configured_alerts import HTML,JS
+    from playwright.sync_api import sync_playwright,expect
+    auth=PgIdentity(pools["identity"],pools["workspace"],market_reader=pools["reader"])
+    origin="https://desk.example";scope="/api/workspace/alerts";alerts="/api/workspace/scans/alerts"
+    live,legacy=uuid4(),uuid4();w=pools["workspace"]
+    # Disposable observation-only row is deliberately not a real Live run,
+    # and never touches a broker or any order. Legacy Paper lacks ledger.
+    with w.workspace(owner) as c:
+        c.execute(text("""INSERT INTO gb_private.strategy_runs(owner_id,run_id,strategy_id,strategy_revision,execution_mode,
+            instrument,data_account_id,backup_account_id,execution_account_id,route_binding,dataset_digest,snapshot,status,stop_requested)
+            SELECT owner_id,:id,strategy_id,strategy_revision,'live',instrument,data_account_id,backup_account_id,execution_account_id,
+                route_binding,dataset_digest,jsonb_build_object('execution_mode','live','source','live_observation_only',
+                    'live_orders_enabled',false,'id',CAST(:id AS text)),'interrupted',true
+            FROM gb_private.strategy_runs WHERE owner_id=:u AND run_id=:r"""),dict(id=live,u=owner,r=run))
+        c.execute(text("""INSERT INTO gb_private.strategy_runs(owner_id,run_id,strategy_id,strategy_revision,execution_mode,
+            instrument,data_account_id,backup_account_id,execution_account_id,route_binding,dataset_digest,snapshot,status)
+            SELECT owner_id,:id,strategy_id,strategy_revision,'paper',instrument,data_account_id,backup_account_id,execution_account_id,
+                route_binding,dataset_digest,(snapshot-'execution_evidence')||jsonb_build_object('id',CAST(:id AS text),
+                    'status','done'),'done' FROM gb_private.strategy_runs WHERE owner_id=:u AND run_id=:r"""),dict(id=legacy,u=owner,r=run))
+    with TestClient(create_app(None,origin,auth=auth),base_url=origin,headers={"Origin":origin}) as client, \
+         TestClient(create_app(None,origin,auth=auth),base_url=origin,headers={"Origin":origin}) as stranger:
+        for cli,name in ((client,"ci_paper_receipt_owner"),(stranger,"ci_paper_receipt_other")):
+            login=cli.post("/api/auth/login",json=dict(username=name,password="ci-paper-alert-fixture-password"))
+            assert login.status_code==200,login.text
+        owner_uid=client.get("/api/auth/me").json()["uid"]
+        model_total=expected["paper_receipt"]["total_pnl"]
+        threshold=f"{model_total:.2f}"
+        definition=dict(name="Paper model threshold fixture",run_id=str(run),operator="gte",threshold=threshold,timeframe="paper_run")
+        assert stranger.post(scope+"/create",json=definition).status_code==404
+        assert stranger.post(scope+"/create",json=definition,headers={"X-GB-Principal":owner_uid}).status_code==409
+        assert client.post(scope+"/create",json=dict(definition,run_id=str(live))).status_code==404
+        assert client.post(scope+"/create",json=dict(definition,run_id=str(uuid4()))).status_code==404
+        assert client.post(scope+"/create",json=dict(definition,run_id=str(legacy))).status_code==400
+        assert client.post(scope+"/create",json=dict(definition,operator="cross_above")).status_code==400
+        assert client.post(scope+"/create",json=dict(definition,threshold="NaN")).status_code==400
+        # This is the actual Alerts UI and owner API. Browser routes only the
+        # exact fixture origin to authenticated local TestClient calls; no network.
+        executable=os.environ.get("GB_TEST_CHROMIUM")
+        markup='<meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="data:,">'+HTML
+        markup+='<script>window.quantSession={account:()=>'+json.dumps(owner_uid)+',async request(path,body,signal){const r=await fetch(path,{method:body===undefined?"GET":"POST",headers:{"Content-Type":"application/json","X-GB-Principal":'+json.dumps(owner_uid)+'},body:body===undefined?undefined:JSON.stringify(body),signal});const v=await r.json();if(!r.ok)throw Error(v.error||r.status);return v;}};</script><script>'+JS+';quantConfiguredAlerts.show("alerts");</script>'
+        with sync_playwright() as pw:
+            browser=pw.chromium.launch(headless=True,**({"executable_path":executable} if executable else {}))
+            try:
+                ctx=browser.new_context(viewport={"width":390,"height":844},is_mobile=True,has_touch=True)
+                external=[];errors=[];requests=[]
+                def route_handler(rt):
+                    req=rt.request;url=req.url
+                    if url==origin+"/paper-alert-fixture":
+                        rt.fulfill(status=200,content_type="text/html",body=markup);return
+                    if not url.startswith(origin+"/api/workspace/"):
+                        external.append(url);rt.abort();return
+                    path=url[len(origin):]
+                    if path not in (scope+"/rules",scope+"/create",alerts+"/set","/api/workspace/trading/runs"):
+                        external.append(url);rt.abort();return
+                    requests.append((path,req.method,req.post_data_json if req.method=="POST" else None))
+                    response=client.request(req.method,path,headers={"X-GB-Principal":owner_uid},
+                                            **({"json":req.post_data_json} if req.method=="POST" else {}))
+                    rt.fulfill(status=response.status_code,content_type="application/json",body=response.text)
+                ctx.route("**/*",route_handler)
+                page=ctx.new_page();page.on("pageerror",lambda e:errors.append(str(e)));page.goto(origin+"/paper-alert-fixture")
+                page.get_by_text("Configure retained market alerts",exact=True).click()
+                form=page.locator("#quantPaperAlertForm")
+                expect(form.locator('[name=run_id] option[value="'+str(run)+'"]')).to_have_count(1)
+                expect(form.locator('[name=run_id] option[value="'+str(live)+'"]')).to_have_count(0)
+                form.locator('[name=name]').fill(definition["name"]);form.locator('[name=run_id]').select_option(str(run))
+                form.locator('[name=operator]').select_option("gte");form.locator('[name=threshold]').fill(threshold)
+                with page.expect_response(lambda r:r.url.endswith(scope+"/create")) as created:
+                    form.get_by_role("button",name="Save and enable Paper rule",exact=True).click()
+                assert created.value.ok,created.value.text()
+                added=created.value.json();assert added["criteria"]["run_id"]==str(run) and added["enabled"]
+                assert requests[-1][2]==definition or any(x[2]==definition for x in requests)
+                criteria=added["criteria"];assert criteria["saved_strategy_revision"]==expected["paper_receipt"]["saved_strategy_revision"]
+                assert criteria["engine_settings_sha256"]==expected["paper_receipt"]["engine_settings_sha256"]
+                item=page.locator("#quantConfiguredAlertRows article").filter(has_text=definition["name"])
+                expect(item).to_contain_text("Synthetic Paper run "+str(run))
+                assert not any(x["scan_id"]==added["scan_id"] for x in stranger.get(scope+"/rules").json()["items"])
+                assert stranger.post(alerts+"/set",json=dict(scan_id=added["scan_id"],digest=added["digest"],enabled=False)).status_code==404
+                now=datetime.now(timezone.utc)
+                worker=SavedScanAlertWorker(auth,clock=lambda:now)
+                worker._owner(owner,now)
+                def own_rule():
+                    return next(x for x in client.get(scope+"/rules").json()["items"] if x["scan_id"]==added["scan_id"])
+                result=own_rule();first=result["positive_receipt"]
+                assert first==result["latest"] and first["state"]=="match",result
+                assert first["version"]==expected["version"] and first["items"][0]["model_total_pnl"]==threshold
+                assert first["checkpoint_receipt_sha256"]==canonical(expected["paper_receipt"])[1]
+                assert first["dedup_day"]==first["model_day"] and first["synthetic_only"] and not first["live_orders_enabled"]
+                with w.workspace(owner) as c:
+                    assert paper_receipt(c,owner,dict(criteria,engine_settings_sha256="0"*64),now)["state"]=="unavailable"
+                worker._owner(owner,now+timedelta(minutes=20));assert own_rule()["positive_receipt"]==first
+                with w.workspace(owner) as c:
+                    saved=c.execute(text("""SELECT receipt FROM gb_private.saved_scan_alert_receipts WHERE scan_id=:id"""),
+                        dict(id=UUID(added["scan_id"]))).scalars().all()
+                    assert saved==[first]
+                    assert c.execute(text("""SELECT count(*) FROM gb_private.broker_run_attempts WHERE run_id=:r"""),
+                        dict(r=run)).scalar_one()==0
+                page.get_by_role("button",name="Refresh rules and evidence",exact=True).click()
+                item.get_by_text("Newest immutable positive receipt",exact=True).click()
+                expect(item).to_contain_text(first["checkpoint_receipt_sha256"])
+                with page.expect_response(lambda r:r.url.endswith(alerts+"/set")) as disabled:
+                    item.get_by_role("button",name="Disable rule",exact=True).click()
+                assert disabled.value.ok and not disabled.value.json()["enabled"]
+                expect(item).to_contain_text("Disabled")
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                assert not external and not errors,(external,errors)
+                ctx.close()
+            finally:browser.close()
+        assert client.post("/api/workspace/scans/archive",json={"scan_id":added["scan_id"]}).status_code==200
+    print("CONFIGURED PAPER ALERT PG MOBILE PASS: actual reconciled owner model threshold, exact run/revisions/dataset/version, legacy/live/foreign denied, model-day dedup and mobile select/toggle",flush=True)
+
+
+def exercise_mobile_receipt(item,both,mixed_item,mixed,pending_item,pending_chart):
     from playwright.sync_api import sync_playwright,expect
     from gb_backend.web.desk.quant_lab_shell import PAPER_REVIEW_HTML,PAPER_REVIEW_JS
     ui=Path(__file__).resolve().parents[1]/"builder/ui/js/00_core.js"
@@ -396,13 +550,27 @@ def exercise_mobile_receipt(item,both,mixed_item,mixed):
             expect(marks).to_contain_text("Case 3 · Same")
             expect(marks).to_contain_text("₹60.00")
             expect(marks).to_contain_text("−₹40.00")
+            expect(marks).to_contain_text("Lifecycle · Case 1 · Same")
+            expect(marks).to_contain_text("Lifecycle · Case 3 · Same")
+            expect(marks).to_contain_text("partial · 10 × ₹")
+            expect(marks).to_contain_text("Terminal mark")
             page.evaluate("([i,r])=>{fixtureItem=i;fixtureChart=r;}",[mixed_item,mixed])
             button.click()
             expect(marks).to_contain_text("Closed trade P&L −₹40.00 · Open trade MTM ₹60.00")
+            expect(marks).to_contain_text("Closed model trade")
+            page.evaluate("()=>{fixtureChart=structuredClone(fixtureChart);fixtureChart.paper_lifecycle.cases[0].trades[0].legs[0].events[0].quantity+=10;}")
+            button.click()
+            expect(page.locator("#quantRunEvidenceStatus")).to_contain_text("Stored run unavailable")
+            expect(marks).not_to_contain_text("Case-level modeled lifecycle")
+            page.evaluate("([i,r])=>{fixtureItem=i;fixtureChart=r;}",[mixed_item,mixed])
             page.evaluate("()=>{fixtureChart=structuredClone(fixtureChart);fixtureChart.paper_receipt.total_pnl=60;}")
             button.click()
             expect(page.locator("#quantRunEvidenceStatus")).to_contain_text("Stored run unavailable")
             expect(marks).not_to_contain_text("Total model P&L")
+            page.evaluate("([i,r])=>{fixtureItem=i;fixtureChart=r;quantPaper.bind('owner');quantPaper.show('paper');}",[pending_item,pending_chart])
+            button.click()
+            expect(marks).to_contain_text("Pending re-entry · no open model legs")
+            expect(marks).to_contain_text("Remaining 0")
             assert all(p.endswith(("/runs","/templates","/chart")) for p in page.evaluate("fixtureCalls"))
             assert not errors and not external,(errors,external)
             ctx.close()

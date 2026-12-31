@@ -2,6 +2,7 @@
 from .lab_scan_dataset import JS as SCAN_DATASET_JS
 from .lab_dataset_correlation import JS as CORRELATION_JS
 from .lab_transform_sheet import JS as TRANSFORM_SHEET_JS
+from .lab_pivot_sheet import JS as PIVOT_SHEET_JS
 from .lab_sheet_return_workbench import JS as SHEET_RETURN_WORKBENCH_JS
 from .lab_sheet_measure_workbench import JS as SHEET_MEASURE_WORKBENCH_JS
 from .lab_linked_sheet_series_workbench import JS as LINKED_SHEET_SERIES_WORKBENCH_JS
@@ -13,7 +14,7 @@ function dockDatasetTransform(host,l){
  const [minLabel,min]=dockField('Minimum close (optional)','number','',{min:'0',step:'any'});
  const [maxLabel,max]=dockField('Maximum close (optional)','number','',{min:'0',step:'any'});
  const [volLabel,vol]=dockChoice('Volume availability',[['all','All'],['known','Known only'],['unknown','Unknown only']],'all');
- const [groupLabel,group]=dockChoice('Pivot group',[['month','Observed month'],['all','All selected rows']],'month');
+ const [groupLabel,group]=dockChoice('Pivot group',[['month','Observed month'],['all','All selected rows']],'month');group.setAttribute('aria-label','Pivot group');
  const columns=[['close_mean','Mean close'],['close_min','Minimum close'],['close_max','Maximum close'],['known_volume_sum','Known volume sum'],['change_mean_pct','Mean observed change (%)']];
  const fields=columns.map(([key,label])=>{const c=node('input','');c.type='checkbox';c.checked=true;c.setAttribute('aria-label',label);const h=node('label',label);h.prepend(c);return {key,label,c,h};});
  let rev=0;
@@ -45,6 +46,7 @@ function dockDatasetTransform(host,l){
    }else out.append(node('p','No retained observations match these explicit filters.'));
    out.append(dockButton('Export exact filter/pivot receipt',()=>{if(alive())dockDownload('greenbull-dataset-transform.json',replayCanonicalJSON(result));}));
    dockTransformSheetTransfer(out,l,result,alive);
+   dockPivotSheetTransfer(out,l,result,alive);
   }catch(e){if(alive())status.textContent=e.message;}
  },x=>x.timeframe==='daily'&&l.members.some(m=>m.exchange===x.exchange&&m.symbol===x.symbol));
  picker.select.onchange=invalidate;
@@ -58,4 +60,4 @@ function dockDatasetTransform(host,l){
  dockLinkedSheetSeriesWorkbench(host,l);
 }
 """
-JS+=SCAN_DATASET_JS+CORRELATION_JS+TRANSFORM_SHEET_JS+SHEET_RETURN_WORKBENCH_JS+SHEET_MEASURE_WORKBENCH_JS+LINKED_SHEET_SERIES_WORKBENCH_JS
+JS+=SCAN_DATASET_JS+CORRELATION_JS+TRANSFORM_SHEET_JS+PIVOT_SHEET_JS+SHEET_RETURN_WORKBENCH_JS+SHEET_MEASURE_WORKBENCH_JS+LINKED_SHEET_SERIES_WORKBENCH_JS
