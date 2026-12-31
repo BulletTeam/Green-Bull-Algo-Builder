@@ -9,21 +9,34 @@ from threading import Event
 from pathlib import Path
 from .heartbeat import inspect_heartbeat,private_dir
 
+class _StopBeforeLaunch(Exception):
+    """Abort a guarded restart before subprocess and audit commit."""
+
+
 def supervise(command,*,restart_budget=3,stop=None,wait_seconds=15,directory=None,interval=30,restart=None):
     if type(restart_budget) is not int or not 0<=restart_budget<=5:raise ValueError("invalid budget")
     if type(interval) is not int or not 15<=interval<=300:raise ValueError("invalid interval")
     if type(wait_seconds) is not int or not 0<=wait_seconds<=120:raise ValueError("invalid backoff")
     stop=stop or Event()
+    def begin_restart():
+        # A permission read/lock can wait while SIGINT/SIGTERM sets stop.
+        # Raise rather than return None so the durable permission transaction
+        # rolls back its restart_started receipt when no child was launched.
+        if stop.is_set():raise _StopBeforeLaunch()
+        return subprocess.Popen(command)
     for attempt in range(restart_budget+1):
         if stop.is_set():return 0
         try:
             if attempt and restart is not None:
-                child=restart(lambda:subprocess.Popen(command))
+                child=restart(begin_restart)
                 if child is None:
+                    if stop.is_set():return 0
                     print(json.dumps(dict(event="guardian_restart_blocked",reason="policy_disabled_or_unavailable")),flush=True)
                     return 1
             else:
                 child=subprocess.Popen(command)
+        except _StopBeforeLaunch:
+            return 0
         except OSError:
             print(json.dumps(dict(event="guardian_launch_failed",attempt=attempt)),flush=True)
             code=1
