@@ -303,7 +303,9 @@ class NativeExecution:
         record=dict(intent=SimpleNamespace(quantity=terms["quantity"],side=terms["side"],
             limit_price=terms["limit_price"]),state="accepted",version=0,filled_quantity=0,filled_notional=Decimal(0))
         for fill in fills:
-            if dt.datetime.fromisoformat(fill["timestamp"])>now:raise NeoError("native_fill_from_future")
+            fill_stamp=dt.datetime.fromisoformat(fill["timestamp"])
+            if fill_stamp<order_stamp:raise NeoError("native_fill_before_order")
+            if fill_stamp>now:raise NeoError("native_fill_from_future")
             record=reduce_execution_transition(record,SimpleNamespace(kind="fill",quantity=fill["quantity"],price=fill["price"]))
         n=record["filled_quantity"]
         if n!=filled:raise NeoError("native_fill_quantity_mismatch")
