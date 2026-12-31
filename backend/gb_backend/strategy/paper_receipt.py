@@ -21,6 +21,17 @@ def _money(value):
     return amount
 
 
+def _model_minute(day,clock):
+    """Use the engine's IST calendar minute encoding, without a timezone shift."""
+    if not isinstance(day,str) or not isinstance(clock,str):
+        raise ValueError("invalid model trade time")
+    d=date.fromisoformat(day)
+    t=datetime.strptime(clock,"%H:%M")
+    if d.isoformat()!=day or t.strftime("%H:%M")!=clock:
+        raise ValueError("invalid model trade time")
+    return (d-date(1970,1,1)).days*1440+t.hour*60+t.minute
+
+
 def _scope(row,snapshot):
     strategy=str(row.get("strategy_id",""))
     saved=snapshot.get("saved_strategy_revision")
@@ -68,11 +79,18 @@ def project_paper_receipt(row,marker_source):
                         or cases[ci].get("on") is not True or case!=cases[ci].get("name")
                         or not isinstance(case,str) or not 1<=len(case)<=100
                         or not isinstance(side,str) or not 1<=len(side)<=100
-                        or date.fromisoformat(day_str).isoformat()!=day_str or day_str>day
-                        or (not prior and day_str!=day)
-                        or not isinstance(clock,str) or datetime.strptime(clock,"%H:%M").strftime("%H:%M")!=clock
                         or type(t["open"]) is not bool or (prior and t["open"])):
                     raise ValueError("invalid trade identity")
+                entry=_model_minute(day_str,clock)
+                if entry>now or (not prior and day_str!=day):
+                    raise ValueError("trade entry outside observed checkpoint")
+                # Older retained records may omit these native fields, but
+                # contradictory supplied chronology is never an exact receipt.
+                for key in ("entry_minute","te_abs"):  # native single-leg / basket forms
+                    if key in t and (type(t[key]) is not int or t[key]!=entry):
+                        raise ValueError("model entry timestamp mismatch")
+                if "out" in t and not entry<=_model_minute(day_str,t["out"])<=now:
+                    raise ValueError("trade exit or mark outside observed checkpoint")
                 key=(day_str,clock,side,ci)
                 if key in seen:raise ValueError("duplicate modeled trade")
                 seen.add(key)
