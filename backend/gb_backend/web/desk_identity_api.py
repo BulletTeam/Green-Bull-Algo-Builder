@@ -276,6 +276,8 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
             post_ops['/api/workspace/labs/sheet/xlsx/import']=('lab_sheet_xlsx_import',{'workbook'})
             post_ops['/api/workspace/labs/sheet/xlsx/export']=('lab_sheet_xlsx_export',{'kind','members','cells','report_ids'})
         post_ops['/api/workspace/labs/dataset']=('lab_dataset',{'report_id','start','end'})
+        if hasattr(auth,'lab_dataset_transform'):
+            post_ops['/api/workspace/labs/dataset/transform']=('lab_dataset_transform',{'report_id','report_sha256','exchange','symbol','start','end','min_close','max_close','volume_state','group_by','metrics'})
         post_ops['/api/workspace/labs/scenario/board']=('lab_scenario_board',{'kind','members','draft','branches'})
         post_ops['/api/workspace/labs/save']=('save_lab_layout',{'revision','layout'})
         post_ops['/api/workspace/labs/catalog']=('lab_catalog',{'prefix','exchange'})
