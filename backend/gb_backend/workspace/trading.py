@@ -383,13 +383,13 @@ class TradingMixin:
         return dict(run_id=str(rid),execution_mode="live",live_orders_enabled=True)
 
 
-    def recover_bound_paper_run(self,token,b,*,clock=None,sleeper=None):
+    def recover_bound_paper_run(self,token,b,*,clock=None,sleeper=None,claim_workspace=None):
         from pg_paper_checkpoints import recovery_candidate
         run_id=uid(b["run_id"]);version=b["version"]
         with self.workspace(token) as (c,owner):
             row=recovery_candidate(c,owner,run_id,version)
         return self._resume_paper_candidate(owner,row,version,lambda request:self._bind_paper_worker(token,request),
-                                            clock=clock,sleeper=sleeper)
+                                            clock=clock,sleeper=sleeper,claim_workspace=claim_workspace)
 
     def recover_saved_paper_run(self,owner,run_id,version,*,clock=None,sleeper=None):
         """Trusted server recovery; no browser session or implicit account switch."""
@@ -405,7 +405,7 @@ class TradingMixin:
             return owner,binding,self._make_bound_paper_feed(owner,mid,issued,credentials)
         return self._resume_paper_candidate(owner,row,version,bind,clock=clock,sleeper=sleeper)
 
-    def _resume_paper_candidate(self,owner,row,version,bind,*,clock=None,sleeper=None):
+    def _resume_paper_candidate(self,owner,row,version,bind,*,clock=None,sleeper=None,claim_workspace=None):
         from pg_paper_checkpoints import PgPaperCheckpoints
         if row["stop_requested"]:raise Denied("recovery_not_available")
         loader=getattr(self,"paper_warmup",None)
@@ -418,7 +418,7 @@ class TradingMixin:
         actual_owner,binding,feed=bind(request)
         if actual_owner!=owner or binding!=route:raise Denied("recovery_not_available")
         engine,dataset=loader(row["instrument"])
-        store=PgPaperCheckpoints(self,owner,binding)
+        store=PgPaperCheckpoints(self,owner,binding,claim_workspace=claim_workspace)
         sid=engine.recover_bound_paper_run(str(owner),binding,feed,store,dataset,row["snapshot"],version,
                                           clock=clock,sleeper=sleeper)
         return {"run_id":sid,"execution_mode":"paper","live_orders_enabled":False}

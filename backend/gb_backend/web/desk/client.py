@@ -1078,6 +1078,7 @@ async function refreshTradingRuns(){
    if(i.recovery_candidate===true){
     row.append(node('p','Worker heartbeat expired · checkpoint retained. Recover only if the original inputs and minute still match.'));
     for(const [action,label,disabled] of [['recover','Recover saved Paper run',!tradingWarmup||i.stop_requested],
+                                           ...(deskOwner?[['guardian-recover','Guardian recovery (requires enabled playbook)',!tradingWarmup||i.stop_requested]]:[]),
                                            ['interrupt','Retain as interrupted',false]]){
      const btn=node('button',label);btn.type='button';btn.disabled=disabled;
      btn.onclick=async()=>{
@@ -1314,7 +1315,8 @@ async function refreshGuardian(){
    article.append(node('strong',name),node('p',(rule.enabled?'Enabled':'Disabled')+
     (({guardian_watchdog:' · isolated Guardian watchdog only',
        guardian_notice_journal:' · one retry of the private incident notice journal only',
-       public_math_cache:' · manual recovery of idle public research math cache only'})[rule.runtime]||
+       public_math_cache:' · manual recovery of idle public research math cache only',
+       guardian_paper_checkpoint:' · optional owner-only guarded recovery from expired Paper checkpoint (choose in Paper page)'})[rule.runtime]||
        ' · no production action is registered')));
    article.append(control((rule.enabled?'Disable ':'Enable ')+name,'playbook-policy',()=>({playbook:rule.playbook,enabled:!rule.enabled})));
    if(rule.runtime==='public_math_cache'&&rule.enabled)article.append(control('Invalidate idle public math cache','invalidate-public-cache',()=>({})));
