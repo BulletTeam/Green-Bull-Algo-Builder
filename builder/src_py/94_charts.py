@@ -75,6 +75,8 @@ def chart_data(D, raw, body):
     ex = day_int(body["expiry"])
     ct = D.opt.get((ex, typ, stk))
     prem, lines = [], []
+    basket_leg = body.get("basket_leg") is True or ("act" in body and "opt" in body)
+    level_evidence = "unavailable" if basket_leg else "single_case_model"
     te = d * 1440 + hm(body["in"])
     tx = d * 1440 + hm(body["out"])
     if ct is not None:
@@ -82,7 +84,7 @@ def chart_data(D, raw, body):
         idx = np.flatnonzero(m)
         prem = [dict(t=int(ct[0][k]) * 60, o=float(ct[1][k]), h=float(ct[2][k]), l=float(ct[3][k]), c=float(ct[4][k])) for k in idx]
         j = np.flatnonzero(ct[0] == te)
-        if len(j) and cs:
+        if len(j) and cs and not basket_leg:
             raw_e = float(ct[1][j[0]])
             sd = 1 if cs["action"] == "BUY" else -1
             sm, sv = cs["sl"]["mode"], float(cs["sl"]["val"])
@@ -120,6 +122,32 @@ def chart_data(D, raw, body):
                         lines.append(dict(v=p2, name="T2", color="#f59e42"))
             if tpv is not None:
                 lines.append(dict(v=tpv, name="টার্গেট", color="#2ecc71"))
+    if basket_leg and ct is not None:
+        # Basket SL/TP/partial levels are the actual immutable modeled leg
+        # plan, independent of the parent case direction or current defaults.
+        # The previous report schema did not record them: do not guess them.
+        receipt = body.get("chart_levels")
+        def price(value):
+            return (type(value) in (int,float) and math.isfinite(value) and value > 0)
+        if isinstance(receipt,dict) and set(receipt) == {"raw_entry","initial_sl","target","partial_targets"}:
+            raw_e, slv, tpv = receipt["raw_entry"],receipt["initial_sl"],receipt["target"]
+            targets = receipt["partial_targets"]
+            valid = (price(raw_e) and len(j) == 1 and raw_e == float(ct[1][j[0]]) and
+                     (slv is None or price(slv)) and (tpv is None or price(tpv)) and
+                     isinstance(targets,list) and len(targets) <= 2 and
+                     all(isinstance(t,dict) and set(t) == {"price","lots","tag"} and price(t["price"]) and
+                         type(t["lots"]) is int and t["lots"] > 0 and t["tag"] in ("T1","T2") for t in targets) and
+                     len({t["tag"] for t in targets}) == len(targets))
+            if valid:
+                lines.append(dict(v=raw_e,name="এন্ট্রি",color="#4f9cff"))
+                if slv is not None:
+                    lines.append(dict(v=slv,name="SL",color="#ff6161"))
+                if tpv is not None:
+                    lines.append(dict(v=tpv,name="টার্গেট",color="#2ecc71"))
+                for target in targets:
+                    lines.append(dict(v=target["price"],name=target["tag"],
+                        color="#f5c542" if target["tag"]=="T1" else "#f59e42"))
+                level_evidence = "recorded_basket_initial_plan"
     # স্পটে মার্কার: যে বারে সিগন্যাল শেষ / যে বারে এক্সিট
     def spot_idx(tm_):
         k = int(np.searchsorted(B.e[i0:i1], tm_, side="left"))
@@ -173,7 +201,7 @@ def chart_data(D, raw, body):
     pd_ = ctx[-2]["bars"] if len(ctx) >= 2 else None
     pdh = max(b_[1] for b_ in pd_) if pd_ else None
     pdl = min(b_[2] for b_ in pd_) if pd_ else None
-    return {"spot": spot, "overlays": overlays, "panes": panes, "prem": prem, "lines": lines, "marks": marks,
+    return {"spot": spot, "overlays": overlays, "panes": panes, "prem": prem, "lines": lines, "level_evidence": level_evidence, "marks": marks,
             "vol": vol, "volume_evidence_version": 1, "fvg": fvg[-12:], "ctx": ctx, "pdh": pdh, "pdl": pdl,
             "pov": pov, "ppan": ppan, "pmode": PMC,
             "tf": int(G["tf"]), "base": getattr(D, "base", BASE_TF), "open": OPEN_MIN * 60 + d * 86400}

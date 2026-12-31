@@ -1,6 +1,30 @@
 PAPER_RECOVERY_MAX_GAP=30
 
 
+def paper_recovery_receipt_matches(current, stored):
+    """Exact model receipt, allowing only absent legacy basket-chart metadata.
+
+    Chart levels are presentation of the initial modeled plan, not a new
+    trading term. A pre-feature receipt may lack the whole field, but any
+    previously retained level and every other key must still match exactly.
+    """
+    actual, expected = clean(current), clean(stored)
+    if actual == expected:
+        return True
+    if not isinstance(actual,list) or not isinstance(expected,list) or len(actual)!=len(expected):
+        return False
+    for a,b in zip(actual,expected):
+        if not isinstance(a,dict) or not isinstance(b,dict) or a.get("basket") is not True or b.get("basket") is not True:
+            continue
+        x,y=a.get("legs"),b.get("legs")
+        if not isinstance(x,list) or not isinstance(y,list) or len(x)!=len(y):
+            continue
+        for leg,old in zip(x,y):
+            if isinstance(leg,dict) and isinstance(old,dict) and "chart_levels" not in old:
+                leg.pop("chart_levels",None)
+    return actual == expected
+
+
 def paper_recovery_minutes(last,now,*,bound,restoring):
     """Only authenticated Paper recovery may replay a bounded missed interval.
     Live broker execution must never reuse this synthetic catch-up rule.
@@ -215,7 +239,7 @@ def paper_live(sess):
             # Evaluate the previous checkpoint with only candles that had
             # completed then. Current full-day bars may include missed minutes.
             old_view=LS.build(D,last_now) if bound else LS.build(D,now)
-            matched = clean(paper_eval(old_view, sess["settings"], last_now,closed=sess["closed"])) == clean(sess["today"])
+            matched = paper_recovery_receipt_matches(paper_eval(old_view, sess["settings"], last_now,closed=sess["closed"]),sess["today"])
             sess["feed_recovery"].update(result="matched" if matched else "revised", observed_minute=now)
             if not matched:
                 sess.update(status="interrupted", msg="আগের টিকের ট্রেড বর্তমান ফিডে বদলেছে। শেষ সংরক্ষিত হিসাব দেখানো হচ্ছে।")

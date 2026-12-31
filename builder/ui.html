@@ -3233,6 +3233,16 @@ function tradeChartEvidence(d,t){
     return matching.length===1&&matching[0].t===ts(time)&&matching[0].p===price;
   });
 }
+function retainedBasketLevelLines(chart,receipt){
+  if(chart?.level_evidence!=='recorded_basket_initial_plan'||!receipt||!Array.isArray(receipt.partial_targets)||!Array.isArray(chart.lines))return null;
+  const expected=[['এন্ট্রি',receipt.raw_entry],...(receipt.initial_sl==null?[]:[['SL',receipt.initial_sl]]),
+    ...(receipt.target==null?[]:[['টার্গেট',receipt.target]]),
+    ...receipt.partial_targets.map(t=>[t?.tag,t?.price])];
+  if(expected.some(([name,v])=>!['এন্ট্রি','SL','টার্গেট','T1','T2'].includes(name)||!Number.isFinite(v)||v<=0)||
+      new Set(expected.map(x=>x[0])).size!==expected.length||
+      chart.lines.length!==expected.length||!chart.lines.every((l,i)=>l&&l.name===expected[i][0]&&l.v===expected[i][1]))return null;
+  return chart.lines;
+}
 async function openChart(i, legIndex=0, focusLeg=false) {
   const result=LAST, runSettings=LASTRUN, marketContext=META?.info;
   if(!Array.isArray(result?.trades)||!result.trades.length||!Number.isInteger(i))return;
@@ -3306,7 +3316,7 @@ async function openChart(i, legIndex=0, focusLeg=false) {
     if(focusLeg)pick.focus({preventScroll:true});
     const l=legs[legIndex];
     selected=l && {date:T.date,case:T.case,side:[l.act,l.opt,l.strike].join(' '),expiry:l.expiry,
-      in:l.in,out:l.out,entry:l.entry,exit:l.exit,qty:l.qty,slh:l.slh,sl0:l.sl0,exit_is_mark:l.exit_is_mark===true,
+      in:l.in,out:l.out,entry:l.entry,exit:l.exit,qty:l.qty,slh:l.slh,sl0:l.sl0,exit_is_mark:l.exit_is_mark===true,chart_levels:l.chart_levels,
       legs:Array.isArray(l.exit_details)?l.exit_details.filter(x=>x&&typeof x.time==='string'&&
         Number.isFinite(x.price)&&Number.isSafeInteger(x.lots)&&x.lots>0)
         .map(x=>({t:x.time,px:x.price,q:x.lots,why:x.why})):[]};
@@ -3320,7 +3330,7 @@ async function openChart(i, legIndex=0, focusLeg=false) {
   try {
     d=result.saved_run?await api('/api/vault/run_chart',{run_id:result.saved_run.run_id,trade_index:i,leg_index:T.basket?legIndex:0}):await api('/api/chart',{settings:JSON.parse(runSettings),date:selected.date,side:selected.side,
       expiry:selected.expiry,in:selected.in,out:selected.out,entry:selected.entry,exit:selected.exit,
-      case:selected.case,legs:selected.legs,slh:selected.slh,sl0:selected.sl0});
+      case:selected.case,legs:selected.legs,slh:selected.slh,sl0:selected.sl0,basket_leg:T.basket===true,chart_levels:selected.chart_levels});
   } catch (_) {d=null;}
   if(ov.hidden||CH.revision!==revision)return;
   loading.remove();
@@ -3360,7 +3370,12 @@ async function openChart(i, legIndex=0, focusLeg=false) {
   let display=displayFor(CHS.displayMinutes),rangeSelect=null;
   const volume=chartVolumeEvidence(d);
   const zone = mIn && mOut && selected.exit_is_mark!==true ? {a: mIn.t, b: mOut.t + base, color: win ? 'rgba(38,194,129,.07)' : 'rgba(255,93,93,.07)'} : null;
-  const lv = nm => (d.lines || []).find(l => l.name === nm);
+  const recordedLegLevels=T.basket?retainedBasketLevelLines(d,selected.chart_levels):null;
+  const legLevels=T.basket?recordedLegLevels||[]:d.lines||[];
+  if(T.basket)ov.append(h('div',{class:'note',id:'gbTradechartLegLevels',role:'status'},
+    recordedLegLevels?'Selected leg · recorded initial modeled plan (entry, SL, targets). Trailing level history not retained.':
+      'Selected leg initial levels unavailable in the retained report; parent-case levels are not substituted.'));
+  const lv = nm => legLevels.find(l => l.name === nm);
   const bands = [];
   if (lv('এন্ট্রি') && lv('SL')) bands.push({v1: lv('এন্ট্রি').v, v2: lv('SL').v, color: 'rgba(255,93,93,.10)'});
   if (lv('এন্ট্রি') && lv('টার্গেট')) bands.push({v1: lv('এন্ট্রি').v, v2: lv('টার্গেট').v, color: 'rgba(38,194,129,.10)'});
@@ -3401,7 +3416,7 @@ async function openChart(i, legIndex=0, focusLeg=false) {
       (d.panes||[]).forEach((p,k)=>list.push(['sp'+k,110,{title:p.name+' · '+d.tf+'m source',step:tfs,lstep:tfs,lines:[{name:'',data:p.data,color:'#56b6c2'}],hl:p.hl,zone}]));
     }else if(v!=='prem')children.push(h('div',{class:'warn'},'No complete Index Spot display candles at the selected interval.'));
     if(v!=='spot'&&display.prem.length){
-      list.push(['prem',Hm,{title:'Option Premium '+display.premStep/60+'m · '+selected.side.replace(/^BUY |^SELL /,'')+' · '+selected.expiry,bars:display.prem,step:display.premStep,markStep:base,lstep:tfs,lines:lines(d.pov,'p:'),hlines:d.lines,steps:stepSL(d,mIn,mOut),zone,bands,marks:display.premMarks.map(m=>Object.assign({win},m))}]);
+      list.push(['prem',Hm,{title:'Option Premium '+display.premStep/60+'m · '+selected.side.replace(/^BUY |^SELL /,'')+' · '+selected.expiry,bars:display.prem,step:display.premStep,markStep:base,lstep:tfs,lines:lines(d.pov,'p:'),hlines:legLevels,steps:stepSL(d,mIn,mOut),zone,bands,marks:display.premMarks.map(m=>Object.assign({win},m))}]);
       (d.ppan||[]).forEach((p,k)=>list.push(['pp'+k,110,{title:p.name+' · Premium '+d.tf+'m source',step:tfs,lstep:tfs,lines:[{name:'',data:p.data,color:'#56b6c2'}],hl:p.hl,zone}]));
     }else if(v!=='spot')children.push(h('div',{class:'warn'},'No complete Option Premium display candles at the selected interval.'));
     list.forEach(([id,H_,o],k)=>{o.id=id;o.last=k===list.length-1;const cv=paneCanvases.get(id)||mk(id,H_,o);cv._H=H_;cv._o=o;paneCanvases.set(id,cv);children.push(cv);panes.push(cv);});
