@@ -1,11 +1,12 @@
-"""Owner-configured retained daily rules using the existing PostgreSQL scan worker."""
-HTML=r"""<details class="card" id="quantConfiguredAlerts"><summary>Configure retained daily market alerts</summary>
-<p>Exact owner rules on completed retained equity sessions. Conditions are checked using the shared scanner; no tick alerts, orders, automatic trades or external channel guarantee. A matching reviewed day produces at most one notice per rule; disabled rules stop future evaluations.</p>
+"""Owner-configured daily and reviewed weekly rules using the PostgreSQL scan worker."""
+HTML=r"""<details class="card" id="quantConfiguredAlerts"><summary>Configure retained market alerts</summary>
+<p>Exact owner rules on completed retained equity sessions. Conditions are checked using the shared scanner; no tick alerts, orders, automatic trades or external channel guarantee. Daily rules cover a completed reviewed session. Weekly rules require the preceding complete reviewed week and contiguous qualified history, never the current week. Each matching day/week produces at most one notice per rule; disabled rules stop future evaluations.</p>
 <form id="quantConfiguredAlertForm"><fieldset disabled><legend>New rule</legend>
 <label>Name <input name="name" maxlength="100" required></label>
 <label>Exchange <select name="exchange"><option>NSE</option><option>BSE</option></select></label>
 <label>Exact symbol <input name="symbol" maxlength="40" required autocomplete="off"></label>
-<label>Daily field / indicator <select name="field"><option value="close">Close price</option><option value="open">Open price</option><option value="high">High price</option><option value="low">Low price</option><option value="volume">Observed volume</option><option value="sma20">SMA 20</option><option value="sma50">SMA 50</option><option value="rsi14">RSI 14</option><option value="atr14">ATR 14</option><option value="rsi">RSI (custom period)</option><option value="adx">ADX (custom)</option><option value="macd">MACD line</option><option value="macd_signal">MACD signal</option><option value="macd_hist">MACD histogram</option><option value="bb_upper">Bollinger upper</option><option value="bb_mid">Bollinger mid</option><option value="bb_lower">Bollinger lower</option></select></label>
+<label>Timeframe <select name="timeframe"><option value="daily">Completed daily session</option><option value="weekly">Completed reviewed week</option></select></label>
+<label>Field / indicator <select name="field"><option value="close">Close price</option><option value="open">Open price</option><option value="high">High price</option><option value="low">Low price</option><option value="volume">Observed volume</option><option value="sma20">SMA 20</option><option value="sma50">SMA 50</option><option value="rsi14">RSI 14</option><option value="atr14">ATR 14</option><option value="rsi">RSI (custom period)</option><option value="adx">ADX (custom)</option><option value="macd">MACD line</option><option value="macd_signal">MACD signal</option><option value="macd_hist">MACD histogram</option><option value="bb_upper">Bollinger upper</option><option value="bb_mid">Bollinger mid</option><option value="bb_lower">Bollinger lower</option></select></label>
 <div id="quantAlertOperands"></div>
 <label>Comparator <select name="operator"><option value="gt">Above</option><option value="gte">At or above</option><option value="lt">Below</option><option value="lte">At or below</option><option value="eq">Equal</option><option value="cross_above">Cross above</option><option value="cross_below">Cross below</option></select></label>
 <label>Threshold <input name="threshold" type="number" step="any" required></label>
@@ -39,7 +40,7 @@ JS=r"""const quantConfiguredAlerts=(()=>{
   const pre=node('pre',JSON.stringify(r,null,2));pre.style.whiteSpace='pre-wrap';pre.style.overflowWrap='anywhere';section.append(pre);return section;
  }
  function render(r,g,u){
-  const card=node('article','');card.className='card';card.style.overflowWrap='anywhere';card.append(node('h3',r.name),node('p',(r.enabled?'Enabled':'Disabled')+' · revision '+r.revision+' · '+r.criteria.exchange+' '+r.criteria.symbols.join(', ')));
+  const card=node('article','');card.className='card';card.style.overflowWrap='anywhere';card.append(node('h3',r.name),node('p',(r.enabled?'Enabled':'Disabled')+' · revision '+r.revision+' · '+(r.criteria.timeframe||'daily')+' · '+r.criteria.exchange+' '+r.criteria.symbols.join(', ')));
   const definition=node('details','');const condition=node('pre',JSON.stringify(r.criteria.filters,null,2));condition.style.whiteSpace='pre-wrap';condition.style.overflowWrap='anywhere';definition.append(node('summary','Exact stored condition · '+r.digest.slice(0,12)),condition);card.append(definition);
   card.append(receiptView(r.latest,'Latest evaluation'),receiptView(r.positive_receipt,'Newest immutable positive receipt'));
   const toggle=node('button',r.enabled?'Disable rule':'Enable rule');toggle.type='button';
@@ -68,6 +69,7 @@ JS=r"""const quantConfiguredAlerts=(()=>{
  form.elements.field.onchange=paintParams;paintParams();
  form.onsubmit=e=>{e.preventDefault();const value=k=>form.elements.namedItem(k)?.value??'',params={};for(const [k] of paramSpecs())params[k]=Number(value(k));
   const body={name:value('name').trim(),exchange:value('exchange'),symbol:value('symbol').trim().toUpperCase(),field:value('field'),operator:value('operator'),threshold:value('threshold'),params};
+  if(value('timeframe')==='weekly')body.timeframe='weekly';
   if(!body.name||!body.symbol||!body.threshold)return;
   mutate('/api/workspace/alerts/create',body,r=>{if(!valid(r)||r.enabled!==true||r.live!==false||r.execution_eligible!==false)throw Error('Activation not confirmed');form.reset();paintParams();});
  };

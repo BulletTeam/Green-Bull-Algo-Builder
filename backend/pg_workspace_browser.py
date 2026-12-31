@@ -899,7 +899,7 @@ def _quant_scanner(browser, origin, alice, bob):
         print("QUANT GLOBAL UNREAD PASS: normal header shortcut, owner-bound exact count and mark refresh; signed-out badge cleared",flush=True)
         # Explicit configure path on the real 390px Quant Alerts page.
         config=p.locator("#quantConfiguredAlerts")
-        config.get_by_text("Configure retained daily market alerts",exact=True).click()
+        config.get_by_text("Configure retained market alerts",exact=True).click()
         expect(p.locator("#quantConfiguredAlertStatus")).to_contain_text("stored alert rule(s)")
         config.locator("[name=name]").fill("Phone explicit close rule")
         config.locator("[name=symbol]").fill("FIXTUREB")
@@ -928,11 +928,35 @@ def _quant_scanner(browser, origin, alice, bob):
         assert off.value.ok and off.value.json()["enabled"] is False
         expect(item).to_contain_text("Disabled")
         _open_quant_page(p,"Settings");_open_quant_page(p,"Alerts")
-        config.get_by_text("Configure retained daily market alerts",exact=True).click();expect(item).to_contain_text("Disabled")
+        config.get_by_text("Configure retained market alerts",exact=True).click();expect(item).to_contain_text("Disabled")
         assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
         assert alice.request.post(origin+"/api/workspace/scans/archive",headers={"Origin":origin},
             data={"scan_id":created["scan_id"]}).ok
-        config.get_by_text("Configure retained daily market alerts",exact=True).click()
+        # Weekly is explicit, not a renamed daily alert.
+        config.locator("[name=name]").fill("Phone explicit weekly rule")
+        config.locator("[name=symbol]").fill("PERIODFIXTURE")
+        config.locator("[name=exchange]").select_option("BSE")
+        config.locator("[name=timeframe]").select_option("weekly")
+        config.locator("[name=threshold]").fill("100")
+        with p.expect_response(lambda r:r.url.endswith("/api/workspace/alerts/create")) as weekly:
+            config.get_by_role("button",name="Save and enable rule",exact=True).click()
+        assert weekly.value.request.post_data_json==dict(name="Phone explicit weekly rule",exchange="BSE",
+            symbol="PERIODFIXTURE",field="close",operator="gt",threshold="100",params={},timeframe="weekly")
+        assert weekly.value.ok,weekly.value.text()
+        chosen=weekly.value.json();assert chosen["criteria"]["timeframe"]=="weekly" and chosen["enabled"]
+        week_item=config.locator("article").filter(has_text="Phone explicit weekly rule")
+        expect(week_item).to_contain_text("weekly")
+        assert bob.request.post(origin+"/api/workspace/alerts/create",headers=wrong_principal,
+            data=weekly.value.request.post_data_json).status==409
+        with p.expect_response(lambda r:r.url.endswith("/api/workspace/scans/alerts/set")) as off_week:
+            week_item.get_by_role("button",name="Disable rule",exact=True).click()
+        assert off_week.value.ok and not off_week.value.json()["enabled"]
+        expect(week_item).to_contain_text("Disabled")
+        assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        assert alice.request.post(origin+"/api/workspace/scans/archive",headers={"Origin":origin},
+            data={"scan_id":chosen["scan_id"]}).ok
+        config.get_by_text("Configure retained market alerts",exact=True).click()
+        print("CONFIGURED WEEKLY ALERT MOBILE PASS: explicit weekly timeframe and symbol, owner-bound create and toggle",flush=True)
         print("CONFIGURED DAILY ALERT MOBILE PASS: create, exact private condition, toggle, reopen and foreign denial",flush=True)
         p.locator("#quantNoticePrefs summary").click()
         expect(p.locator("#quantNoticePrefStatus")).to_contain_text("Saved preferences")
