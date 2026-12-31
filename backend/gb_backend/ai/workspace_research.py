@@ -469,6 +469,7 @@ def intraday_cycle_evidence(rows,calendar,segment,*,selected_days=()):
     No interpolation, cross-session return or inferred missing-volume zero.
     """
     from datetime import date,timedelta
+    from gb_backend.market_data.chart_sessions import reviewed_calendar_day
     epoch=date(1970,1,1)
     if len(rows)>20*1440:raise ValueError("intraday evidence bound")
     if not isinstance(selected_days,(list,tuple)) or len(selected_days)>20:
@@ -477,6 +478,16 @@ def intraday_cycle_evidence(rows,calendar,segment,*,selected_days=()):
         raise ValueError("invalid cycle selected date")
     if list(selected_days)!=sorted(set(selected_days)):
         raise ValueError("invalid cycle selected date order")
+    selected=set(selected_days)
+    resolved={}
+    def exact_review(day):
+        # A LEFT JOIN may retain an official calendar row without a valid
+        # independent acquisition/source review. Its stored day status and
+        # spans cannot establish reviewed-session coverage on their own.
+        if day not in resolved:
+            candidate=reviewed_calendar_day(calendar,segment,day)
+            resolved[day]=candidate if candidate["source_review"] is not None else None
+        return resolved[day]
     sessions={};by_bucket=defaultdict(list);pairs=defaultdict(list);excluded=0
     previous=None
     with localcontext() as ctx:
@@ -487,11 +498,13 @@ def intraday_cycle_evidence(rows,calendar,segment,*,selected_days=()):
                 raise ValueError("invalid intraday chronology")
             previous=minute
             day=(epoch+timedelta(days=minute//1440)).isoformat()
+            if selected and day not in selected:
+                raise ValueError("intraday observation outside selected archive window")
             wall=minute%1440
             o,h,l,c=(D(str(row[k])) for k in ("open","high","low","close"))
             if any(not x.is_finite() or x<=0 or x>=D("1e12") for x in (o,h,l,c)) or not l<=min(o,c)<=max(o,c)<=h:
                 raise ValueError("invalid intraday OHLC")
-            review=calendar.get((segment,day))
+            review=exact_review(day)
             spans=review["spans"] if review is not None and review["status"]=="open" else [] if review is not None else [(555,930)]
             span=next(((a,b) for a,b in spans if a<=wall<b),None)
             if span is None:
@@ -534,10 +547,14 @@ def intraday_cycle_evidence(rows,calendar,segment,*,selected_days=()):
                   for basis in ("reviewed","nominal_unverified") for lag in (1,5,15,30,60)]
         coverage=[]
         # Include reviewed open/closed dates even if the source has zero rows.
-        for (seg,day),review in sorted(calendar.items()):
-            if seg!=segment or day in sessions:continue
-            expected=sum(b-a for a,b in review["spans"]) if review["status"]=="open" else 0
-            sessions[day]=dict(day=day,calendar="reviewed",calendar_digest=review.get("evidence_digest"),expected=expected,rows={})
+        for (seg,day),_ in sorted(calendar.items()):
+            if seg!=segment or day in sessions or (selected and day not in selected):continue
+            review=exact_review(day)
+            if review is None:
+                sessions[day]=dict(day=day,calendar="nominal_unverified",calendar_digest=None,expected=None,rows={})
+            else:
+                expected=sum(b-a for a,b in review["spans"]) if review["status"]=="open" else 0
+                sessions[day]=dict(day=day,calendar="reviewed",calendar_digest=review["evidence_digest"],expected=expected,rows={})
         # Empty dates without a reviewed calendar are still part of the
         # selected archive window. Show zero observations with unknown expected
         # and missing counts, never infer an open/closed session from absence.
