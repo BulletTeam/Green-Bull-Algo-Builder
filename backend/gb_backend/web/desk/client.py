@@ -56,7 +56,145 @@ function savedBacktestTable(panel,label,headers,rows){
  scroll.classList.add('saved-backtest-table');
  scroll.tabIndex=0;scroll.setAttribute('role','region');scroll.setAttribute('aria-label',label);
 }
-function savedBacktestPanel(s,row){
+// One explicit read-only GB AI strategy research action for the exact saved
+// Results revision. No draft substitution, LLM, automatic apply or execution.
+function savedAdvisorPanel(s,scope){
+ const root=node('details','');root.append(node('summary','GB AI · Strategy Advisor research'));
+ root.append(node('p','Compare model-only profiles on this exact saved strategy, selected case and verified historical window. Selection uses TRAIN; held-out TEST and robustness gates remain research evidence only.'));
+ const load=node('button','Load eligible saved cases');load.type='button';
+ const label=node('label','Advisor saved case'),choice=node('select','');choice.name='advisor_case';choice.setAttribute('aria-label','Advisor saved case');label.append(choice);
+ choice.append(new Option('Choose an enabled case',''));choice.disabled=true;
+ const run=node('button','Run GB AI Advisor');run.type='button';run.disabled=true;
+ const result=node('div','');result.setAttribute('role','status');
+ root.append(load,label,run,result);
+ const identity={strategy_id:s.strategy_id,snapshot_hash:s.snapshot_hash};
+ let serial=0,loading=false,running=false,enabled=new Set();
+ const current=()=>scope.current()&&root.open;
+ function refresh(){
+  const visible=current(),busy=loading||running||scope.backtestBusy();
+  load.disabled=busy||!visible;
+  choice.disabled=busy||!visible||!enabled.size;
+  run.disabled=busy||!visible||!scope.usable()||choice.value===''||!enabled.has(Number(choice.value));
+  scope.updateBacktest();
+ }
+ function clear(){serial++;result.replaceChildren();refresh();}
+ function chooseReset(){enabled=new Set();choice.replaceChildren(new Option('Choose an enabled case',''));}
+ root.ontoggle=()=>{if(!root.open)clear();else refresh();};
+ choice.onchange=clear;
+ load.onclick=async()=>{
+  if(!current()||loading||running||scope.backtestBusy())return;
+  const gen=epoch,seq=++serial,active=()=>gen===epoch&&seq===serial&&current();
+  loading=true;chooseReset();result.textContent='Reading exact saved case configuration…';refresh();
+  try{
+   const r=await api('/api/workspace/strategies/review',identity);
+   if(!active())return;
+   if(r.strategy_id!==identity.strategy_id||r.snapshot_hash!==identity.snapshot_hash||r.instrument!==s.instrument||
+      r.execution_eligible!==false||r.live_orders_enabled!==false||!Array.isArray(r.cases)||r.cases.length>32||
+      r.cases.some(c=>!Number.isInteger(c.case_index)||c.case_index<0||c.case_index>=32||typeof c.enabled!=='boolean'||typeof c.trigger!=='string'||!Array.isArray(c.legs))||
+      new Set(r.cases.map(c=>c.case_index)).size!==r.cases.length)throw Error('Invalid saved-case review receipt');
+   for(const c of r.cases){if(!c.enabled)continue;enabled.add(c.case_index);
+    const option=new Option('Case '+(c.case_index+1)+' · '+c.trigger+' · '+c.legs.length+' leg(s)',String(c.case_index));choice.append(option);}
+   result.textContent=enabled.size?'Choose the exact saved case. No research has run yet.':'No enabled saved cases are available.';
+  }catch(e){if(active()){chooseReset();result.textContent=e.message;}}
+  finally{loading=false;refresh();}
+ };
+ function display(r,requested){
+  const d=r.dataset,a=r.advisor,text=v=>v==null?'Unavailable':typeof v==='number'&&Number.isFinite(v)?String(v):typeof v==='string'?v:'Unavailable';
+  if(r.strategy_id!==identity.strategy_id||r.snapshot_hash!==identity.snapshot_hash||r.archive_source!==requested.archive_source||
+     r.case_index!==requested.case_index||r.days!==requested.days||(r.archive_end??null)!==(requested.archive_end??null)||r.execution_eligible!==false||r.live_orders_enabled!==false||
+     !['completed','unavailable'].includes(r.state))throw Error('Invalid Advisor research receipt');
+  result.replaceChildren(node('h4','GB AI research · saved Case '+(r.case_index+1)),node('p','Saved revision '+r.snapshot_hash+' · '+r.archive_source));
+  if(r.state==='unavailable'){
+   if(a!==null||typeof r.reason!=='string')throw Error('Invalid Advisor unavailable receipt');
+   result.append(node('p','Advisor unavailable: '+r.reason.replaceAll('_',' ')));
+   if(r.sample&&typeof r.sample==='object'){
+    const values=Object.entries(r.sample).filter(([k,v])=>/^(?:total|train|test|min(?:imum)?_total|min(?:imum)?_train|total_trades|train_trades|test_trades|min_total_trades|min_train_trades|minimum_total_trades|minimum_train_trades)$/.test(k)&&Number.isSafeInteger(v)&&v>=0);
+    if(values.length)result.append(node('p','Observed sample: '+values.map(([k,v])=>k.replaceAll('_',' ')+': '+v).join(' · ')));
+   }
+   result.append(node('p','No candidate, saved setting change or order.'));return;
+  }
+  if(!d||typeof d.dataset_sha256!=='string'||!/^[a-f0-9]{64}$/.test(d.dataset_sha256)||!a||a.engine!=='GB-QAI v4'||
+     a.execution_eligible!==false||a.analysis_scope?.case_index!==r.case_index||a.assistant?.name!=='GB AI'||a.assistant?.llm_used!==false||
+     !a.base||!Array.isArray(a.profiles)||a.profiles.length!==3||
+     new Set(a.profiles.map(p=>p.key)).size!==3||a.profiles.some(p=>!['safe','bal','agg'].includes(p.key)||!p.pack||
+     !Array.isArray(p.changes)||p.changes.length>128)||!['VERIFIED','SANDBOX','REJECTED'].includes(a.promotion_gate?.status)||
+     a.promotion_gate.execution_eligible!==false||!Array.isArray(a.promotion_gate.checks)||a.promotion_gate.checks.length>64)
+   throw Error('Invalid bounded Advisor model evidence');
+  result.append(node('p','Exact selected archive dataset SHA-256 '+d.dataset_sha256),
+    node('p','GB-QAI v4 · deterministic historical model · no local/external LLM used'),
+    node('p','Promotion gate '+a.promotion_gate.status+' · '+text(a.promotion_gate.message)),
+    node('p','TRAIN chooses profiles; held-out TEST is separate. No live approval, automatic apply or execution.'));
+  const rows=[];
+  for(const p of [{key:'baseline',pack:a.base},...a.profiles]){
+   for(const split of ['all','train','test']){
+    const q=p.pack[split];if(!q||!Number.isInteger(q.n)||q.n<0||!Number.isFinite(q.net)||!Number.isFinite(q.dd))throw Error('Invalid Advisor split metrics');
+    const pf=q.n===0?'Unavailable':q.pf===99?'Capped ≥99 or no losing trades (engine sentinel)':text(q.pf);
+    rows.push([p.key,split.toUpperCase(),q.n,q.net,q.dd,pf]);
+   }
+  }
+  savedBacktestTable(result,'Advisor historical profile metrics',['Profile','Split','Trades','Net ₹','Drawdown ₹','Profit factor'],rows);
+  const evidence=node('details','');evidence.append(node('summary','Model validation and historical risk evidence'));
+  const metric=(name,value)=>[name,text(value)];
+  savedBacktestTable(evidence,'Advisor validation evidence',['Metric','Recorded value'],[
+   metric('Health score',a.health?.score),metric('Deflated Sharpe',a.quant?.dsr?.dsr),
+   metric('Walk-forward out-of-sample net ₹',a.wfo?.oos?.net),metric('2× slippage net ₹',a.slip2x_net),
+   metric('Perturbation attempted',a.perturb?.attempted),metric('Perturbation completed',a.perturb?.runs),
+   metric('Perturbation failed',a.perturb?.failed),metric('Perturbation profitable %',a.perturb?.profitable_pct),
+   metric('Distinct settings tested',a.quant?.n_trials),metric('New model backtests',a.computed_runs)
+  ]);
+  const mc=a.block_mc?.final;
+  if(mc&&typeof mc==='object'){
+   evidence.append(node('p','Historical session-block resampling only; frequencies and drawdown bands are not forecasts or margin guarantees.'));
+   savedBacktestTable(evidence,'Advisor historical block resampling',['Metric','Recorded value'],[
+    metric('Observed sessions',mc.n_days),metric('No-trade sessions',mc.no_trade_days),metric('Block length (sessions)',mc.block_days),
+    metric('Resampled paths',mc.N),metric('Final net P5 ₹',mc.final?.p5),metric('Final net P50 ₹',mc.final?.p50),
+    metric('Final net P95 ₹',mc.final?.p95),metric('Drawdown P50 ₹',mc.dd_p50),metric('Drawdown P95 ₹',mc.dd_p95)
+   ]);
+  }else evidence.append(node('p','Historical block resampling unavailable for this sample.'));
+  result.append(evidence);
+  const download=node('button','Download Advisor research receipt JSON');download.type='button';
+  const downloadStatus=node('p','');downloadStatus.setAttribute('role','status');
+  download.onclick=()=>{
+   if(!current()||!result.contains(download))return;
+   let url,link;
+   try{
+    url=URL.createObjectURL(new Blob([JSON.stringify(r,null,2)],{type:'application/json'}));
+    link=document.createElement('a');link.href=url;link.download='gb-advisor-'+r.snapshot_hash.slice(0,12)+'-case-'+(r.case_index+1)+'.json';
+    document.body.append(link);link.click();
+   }catch(e){downloadStatus.textContent='Advisor receipt download unavailable: '+e.message;}
+   finally{if(link)link.remove();if(url)setTimeout(()=>URL.revokeObjectURL(url),1000);}
+  };
+  result.append(download,downloadStatus);
+  savedBacktestTable(result,'Advisor promotion checks',['Rule','Value','Observed state'],a.promotion_gate.checks.map(c=>{
+   if(typeof c.rule!=='string'||typeof c.ok!=='boolean')throw Error('Invalid Advisor check');
+   return [c.rule,text(c.value),c.ok?'Passed':'Not passed'];
+  }));
+  for(const p of a.profiles){
+   const detail=node('details','');detail.append(node('summary',p.key+' · proposed changes, not applied'));
+   const safe=v=>{const j=JSON.stringify(v);return typeof j==='string'&&j.length<=2048?j:'Unavailable';};
+   savedBacktestTable(detail,p.key+' candidate setting comparison',['Setting','Saved','Candidate'],p.changes.map(c=>{
+    if(typeof c.label!=='string')throw Error('Invalid Advisor parameter comparison');
+    return [c.label,safe(c.from),safe(c.to)];
+   }));
+   if(!p.changes.length)detail.append(node('p','No proposed difference.'));
+   result.append(detail);
+  }
+  result.append(node('p','Keep the original saved revision. To compare a candidate, create a separate Builder revision and run an independent verified backtest.'));
+ }
+ run.onclick=async()=>{
+  if(!current()||run.disabled||running||scope.backtestBusy())return;
+  const requested={...scope.selection(),days:scope.days(),coverage_token:scope.coverage().coverage_token,case_index:Number(choice.value)};
+  const gen=epoch,seq=++serial,key=JSON.stringify(requested);
+  const active=()=>gen===epoch&&seq===serial&&current()&&scope.usable()&&
+    JSON.stringify({...scope.selection(),days:scope.days(),coverage_token:scope.coverage().coverage_token,case_index:Number(choice.value)})===key;
+  running=true;result.textContent='Running deterministic selected-case historical Advisor research…';refresh();
+  try{const r=await api('/api/workspace/backtest/advisor',requested);if(active())display(r,requested);}
+  catch(e){if(active())result.replaceChildren(node('p','Advisor unavailable: '+e.message));}
+  finally{running=false;refresh();}
+ };
+ return {root,refresh,clear,activeJob:()=>running};
+}
+function savedBacktestPanel(s,row,opts={}){
  const panel=node('details','');panel.append(node('summary','Backtest saved revision'));
  const form=node('form',''),output=node('div','');output.setAttribute('role','status');
  const cutoffLabel=node('label','Archive cutoff (optional)'),cutoff=node('input','');
@@ -74,20 +212,21 @@ function savedBacktestPanel(s,row){
  const run=node('button','Run historical backtest');run.type='submit';run.disabled=true;
  const identity={strategy_id:s.strategy_id,snapshot_hash:s.snapshot_hash};
  const selected=()=>({...identity,archive_source:archive.value,...(cutoff.value?{archive_end:cutoff.value}:{})});
- let availability=null,busy=false,token=0,durationRevision=0,lastDuration=days.value;
+ let availability=null,busy=false,token=0,durationRevision=0,lastDuration=days.value,advisor=null;
  const attached=()=>row.isConnected&&panel.isConnected&&row.contains(panel);
  const verified=()=>availability?.state==='verified'&&(availability.archive_end??'')===cutoff.value&&availability.archive_source===archive.value;
  const usable=()=>verified()&&days.validity.valid&&Number.isInteger(Number(days.value))
     &&Number(days.value)>=1&&Number(days.value)<=availability.max_days;
+ const updateRun=()=>{run.disabled=busy||advisor?.activeJob()===true||!usable();};
  const clearResult=()=>{
   output.replaceChildren();
   if(typeof gbForgetVisibleBacktest==='function')gbForgetVisibleBacktest(panel);
  };
  days.oninput=()=>{
   if(days.value!==lastDuration){
-   lastDuration=days.value;durationRevision++;clearResult();
+   lastDuration=days.value;durationRevision++;clearResult();advisor?.clear();
   }
-  run.disabled=busy||!usable();
+  updateRun();advisor?.refresh();
  };
  let pendingRun=null;
  function renderReport(r){
@@ -212,7 +351,7 @@ function savedBacktestPanel(s,row){
   }catch(e){if(gen===epoch&&attached())historyList.textContent=e.message;}
  };
  async function check(){
-  const gen=epoch,req=++token,planned=selected();availability=null;days.disabled=true;run.disabled=true;
+  const gen=epoch,req=++token,planned=selected();availability=null;days.disabled=true;run.disabled=true;advisor?.clear();
   coverageLine.textContent='Checking stored trading sessions…';
   try{
    const r=await api('/api/workspace/backtest/coverage',planned);
@@ -231,20 +370,25 @@ function savedBacktestPanel(s,row){
    const source={upstox_spot:'Upstox stored index',legacy_gb_spot:'Legacy GB stored index',owner_private_upstox:'Personal Upstox spot'}[r.spot_source]||'Verified archive';
    coverageLine.textContent='Available: '+r.max_days+' trading day'+(r.max_days===1?'':'s')+
      ' through '+r.through_date+' (IST) · '+source+' · exact archived options. Today is excluded unless archive publication is verified.';
-   run.disabled=busy||!usable();
+   updateRun();advisor?.refresh();
   }catch(e){if(gen===epoch&&req===token&&attached())coverageLine.textContent='Available trading days: unavailable. '+e.message;}
  }
  cutoff.onchange=()=>{
   if(busy)return;
-  days.value='';lastDuration=days.value;durationRevision++;clearResult();
+  days.value='';lastDuration=days.value;durationRevision++;clearResult();advisor?.clear();
   if(cutoff.validity.valid)check();
   else{++token;availability=null;days.disabled=true;run.disabled=true;coverageLine.textContent='Choose a valid archive cutoff.';}
  };
  archive.onchange=cutoff.onchange;
- panel.ontoggle=()=>{if(panel.open){if(!busy)check();}else if(typeof gbForgetVisibleBacktest==='function')gbForgetVisibleBacktest(panel);};
+ panel.ontoggle=()=>{if(panel.open){if(!busy)check();}else{advisor?.clear();if(typeof gbForgetVisibleBacktest==='function')gbForgetVisibleBacktest(panel);}};
  form.append(archiveLabel,cutoffLabel,cutoffHint,coverageLine,label,run);panel.append(form,output,history);
+ if(typeof opts.advisorCurrent==='function'){
+  advisor=savedAdvisorPanel(s,{current:()=>attached()&&panel.open&&opts.advisorCurrent(),usable,
+   selection:selected,days:()=>Number(days.value),coverage:()=>availability,backtestBusy:()=>busy,updateBacktest:updateRun});
+  panel.append(advisor.root);panel.gbAdvisorScopeChanged=()=>advisor.clear();
+ }
  form.onsubmit=async e=>{
-  e.preventDefault();if(busy||!attached())return;
+  e.preventDefault();if(busy||advisor?.activeJob()||!attached())return;
   if(!usable()){
    output.textContent=availability?'Choose between 1 and '+availability.max_days+' verified trading days.':'Archive coverage is unavailable.';
    run.disabled=true;return;
@@ -255,7 +399,7 @@ function savedBacktestPanel(s,row){
   const current=()=>gen===epoch&&attached()&&durationRevision===durationAtStart&&Number(days.value)===requestedDays&&
    cutoff.value===(planned.archive_end??'')&&archive.value===planned.archive_source&&
    availability?.coverage_token===requestedToken;
-  busy=true;cutoff.disabled=true;archive.disabled=true;days.disabled=true;run.disabled=true;
+  busy=true;cutoff.disabled=true;archive.disabled=true;days.disabled=true;run.disabled=true;advisor?.clear();
   output.textContent='Rechecking archive coverage and running the saved revision…';
   try{
    const request={...planned,days:requestedDays,coverage_token:requestedToken};
@@ -290,7 +434,7 @@ function savedBacktestPanel(s,row){
    if(['archive_coverage_changed','backtest_duration_exceeds_archive','archive_coverage_unavailable'].includes(error.message))await check();
   }else if(gen===epoch&&attached())clearResult();}
   finally{if(gen===epoch&&attached()){
-   busy=false;cutoff.disabled=false;archive.disabled=false;days.disabled=!verified();run.disabled=!usable();
+   busy=false;cutoff.disabled=false;archive.disabled=false;days.disabled=!verified();updateRun();advisor?.refresh();
   }}
  };
  return panel;
