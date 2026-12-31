@@ -22,7 +22,8 @@ class DomainHealthTests(unittest.TestCase):
             last_cycle_age_seconds=2.1,last_outcome="completed",failures=0,execution_eligible=False,
             live_orders_enabled=False,private="fixture-secret")))
         charts=SimpleNamespace(health_counts=Mock(return_value=dict(state="observed",sessions=1,worker_alive=1,connecting=0,
-            receiving=1,stopping=0,stopped=0,failed=0,inactive=0,revoked=0,unavailable=0,account="fixture-secret")))
+            receiving=1,stopping=0,stopped=0,failed=0,inactive=0,revoked=0,unavailable=0,
+            receiving_receipt_fresh=1,receiving_receipt_stale=0,receiving_receipt_unavailable=0,account="fixture-secret")))
         auth=SimpleNamespace(reconciliation_monitor=worker,research_monitor=research,stress_observer=stress,
                              chart_sessions=charts,paper_warmup=lambda *_:self.fail("warmup invoked"))
         health=collect_desk_domain_health(auth,now=now)
@@ -33,6 +34,7 @@ class DomainHealthTests(unittest.TestCase):
         self.assertEqual(health["stress_observer"]["state"],"idle")
         self.assertEqual(health["stress_observer"]["last_cycle_age_seconds"],2.1)
         self.assertEqual(health["chart_workers"]["receiving"],1)
+        self.assertEqual(health["chart_workers"]["receiving_receipt_fresh"],1)
         self.assertEqual(health["paper_warmup"]["state"],"configured")
         self.assertNotIn("fixture-secret",str(health))
         worker.health.assert_called_once_with();research.snapshot.assert_called_once_with([]);charts.health_counts.assert_called_once_with();stress.health.assert_called_once_with()
@@ -56,8 +58,43 @@ class DomainHealthTests(unittest.TestCase):
         health=charts.health_counts()
         self.assertEqual((health["sessions"],health["receiving"],health["unavailable"],health["failed"],health["revoked"]),(4,1,1,1,1))
         self.assertEqual(health["worker_alive"],1)
+        self.assertEqual(health["receiving_receipt_unavailable"],1)
         self.assertNotIn(str(keys[0].owner),str(health))
         engine.candles.assert_not_called();engine.start_groww.assert_not_called();engine.stop.assert_not_called()
+
+
+    def test_chart_receipt_quality_uses_only_bounded_local_status_and_redacts_scope(self):
+        ages=[0,2000,2000.001,None,-1,float("nan"),float("inf"),True,"10",10**30]
+        keys=[FeedKey(uuid4(),uuid4(),"groww") for _ in ages]
+        status={k:dict(state="receiving",worker_alive=True,local_receipt_age_ms=age,
+                       secret="chart-private-fixture") for k,age in zip(keys,ages)}
+        engine=Mock()
+        engine.status.side_effect=lambda key,revision:status[key]
+        charts=ChartSessions(engine)
+        for key in keys:charts.sessions[key]=("a"*64,("NSE","CASH","123"),60,"bounded_diagnostic")
+        result=collect_desk_domain_health(SimpleNamespace(chart_sessions=charts))["chart_workers"]
+        self.assertEqual(result["receiving"],10)
+        self.assertEqual((result["receiving_receipt_fresh"],result["receiving_receipt_stale"],
+                          result["receiving_receipt_unavailable"]),(2,1,7))
+        self.assertNotIn("chart-private-fixture",str(result))
+        self.assertNotIn(str(keys[0].owner),str(result))
+        self.assertEqual(engine.status.call_count,10)
+        for call in (engine.start_groww,engine.stop,engine.chart_snapshot,engine.candles):
+            call.assert_not_called()
+
+    def test_unavailable_or_inconsistent_receipt_aggregates_fail_closed(self):
+        raw=dict(state="observed",sessions=1,worker_alive=1,connecting=0,receiving=1,
+            stopping=0,stopped=0,failed=0,inactive=0,revoked=0,unavailable=0,
+            receiving_receipt_fresh=1,receiving_receipt_stale=0,receiving_receipt_unavailable=0)
+        for change in ({"receiving_receipt_fresh":2},{"receiving_receipt_stale":True},
+                       {"receiving_receipt_unavailable":None},{"worker_alive":0}):
+            charts=SimpleNamespace(health_counts=lambda:dict(raw,**change))
+            self.assertEqual(collect_desk_domain_health(SimpleNamespace(chart_sessions=charts))["chart_workers"],
+                             {"state":"unavailable"})
+        del raw["receiving_receipt_fresh"]
+        charts=SimpleNamespace(health_counts=lambda:raw)
+        self.assertEqual(collect_desk_domain_health(SimpleNamespace(chart_sessions=charts))["chart_workers"],
+                         {"state":"unavailable"})
 
     def test_alive_stress_thread_needs_monotonic_progress_and_stall_evidence(self):
         from gb_backend.reliability.stress import StressObserver
@@ -135,8 +172,8 @@ class DomainHealthTests(unittest.TestCase):
 const node=(tag,text)=>({tag,textContent:text,children:[],append(...rows){this.children.push(...rows);},replaceChildren(){this.children=[];}});
 const host=node('div','');const $=id=>host;
 """+code+"""
-renderGuardianDomains({reconciliation:{state:'stalled',cycle_age_seconds:300,secret:'fixture-secret'},stored_research:{state:'degraded',failed:5},stress_observer:{state:'stalled',phase:'observation',cycle_age_seconds:64,last_outcome:'partial',failures:1,secret:'fixture-secret'}});
-a.equal(host.children.length,5);a.match(JSON.stringify(host.children[0]),/state: stalled/);a.match(JSON.stringify(host.children[0]),/Desk process only/);a.match(JSON.stringify(host.children[2]),/state: stalled/);a.match(JSON.stringify(host.children[2]),/cycle age seconds: 64/);a.match(JSON.stringify(host.children[2]),/last outcome: partial/);a.doesNotMatch(JSON.stringify(host.children),/fixture-secret/);
+renderGuardianDomains({reconciliation:{state:'stalled',cycle_age_seconds:300,secret:'fixture-secret'},stored_research:{state:'degraded',failed:5},stress_observer:{state:'stalled',phase:'observation',cycle_age_seconds:64,last_outcome:'partial',failures:1,secret:'fixture-secret'},chart_workers:{state:'observed',receiving:3,receiving_receipt_fresh:1,receiving_receipt_stale:1,receiving_receipt_unavailable:1,secret:'fixture-secret'}});
+a.equal(host.children.length,5);a.match(JSON.stringify(host.children[0]),/state: stalled/);a.match(JSON.stringify(host.children[0]),/Desk process only/);a.match(JSON.stringify(host.children[2]),/state: stalled/);a.match(JSON.stringify(host.children[2]),/cycle age seconds: 64/);a.match(JSON.stringify(host.children[2]),/last outcome: partial/);a.match(JSON.stringify(host.children[3]),/receiving receipt fresh: 1/);a.match(JSON.stringify(host.children[3]),/receiving receipt stale: 1/);a.match(JSON.stringify(host.children[3]),/receiving receipt unavailable: 1/);a.match(JSON.stringify(host.children[3]),/not an exchange tick/);a.doesNotMatch(JSON.stringify(host.children),/fixture-secret/);
 """
         done=subprocess.run([node],input=script,text=True,capture_output=True,timeout=15)
         self.assertEqual(done.returncode,0,done.stderr)

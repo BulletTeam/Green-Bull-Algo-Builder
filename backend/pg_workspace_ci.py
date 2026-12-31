@@ -345,6 +345,37 @@ def exercise_workspace(pools,directory):
             cycle.assert_not_called()
             assert "private stress cycle" not in str(stalled)
         print("GUARDIAN STRESS OBSERVER HEALTH PG PASS: alive worker processing/stalled/idle and missed cycle, monotonic evidence, owner-only read-only diagnostics",flush=True)
+        # Owner-facing actual chart receipt diagnostics. No chart worker is
+        # launched, stopped, queried for data or reconnected by this GET.
+        from uuid import uuid4
+        from dedicated_feed_worker import FeedKey
+        from gb_backend.market_data.chart_sessions import ChartSessions
+        chart_engine=Mock()
+        chart_registry=ChartSessions(chart_engine)
+        receipt_keys=[FeedKey(uuid4(),uuid4(),"groww") for _ in range(5)]
+        for receipt_key in receipt_keys:
+            chart_registry.sessions[receipt_key]=("a"*64,("NSE","CASH","PRIVATE-TOKEN"),60,"bounded_diagnostic")
+        ages=[2000,2000.01,None,0,0]
+        chart_registry.revoked.add(receipt_keys[4])
+        statuses={key:dict(state="receiving",worker_alive=i!=3,local_receipt_age_ms=age,
+                           secret="PRIVATE-STATUS") for i,(key,age) in enumerate(zip(receipt_keys,ages))}
+        chart_engine.status.side_effect=lambda key,revision: statuses[key]
+        with patch.object(auth,"chart_sessions",chart_registry):
+            assert a.get(guardian).status_code==403
+            chart_engine.status.assert_not_called()
+            receipt_response=o.get(guardian)
+            assert receipt_response.status_code==200,receipt_response.text
+            domains=receipt_response.json()["domain_workers"]
+            receipt=domains["chart_workers"]
+            assert domains["execution_eligible"] is False
+            assert (receipt["receiving"],receipt["receiving_receipt_fresh"],receipt["receiving_receipt_stale"],
+                    receipt["receiving_receipt_unavailable"],receipt["unavailable"],receipt["revoked"])==(3,1,1,1,1,1)
+            assert receipt["worker_alive"]==3 and receipt["sessions"]==5
+            assert "PRIVATE-TOKEN" not in receipt_response.text and "PRIVATE-STATUS" not in receipt_response.text and str(receipt_keys[0].account) not in receipt_response.text
+            assert chart_engine.status.call_count==4
+            for method in (chart_engine.start_groww,chart_engine.stop,chart_engine.chart_snapshot):
+                method.assert_not_called()
+        print("GUARDIAN CHART RECEIPT HEALTH PG PASS: local only age subcounts, exact partition, owner-only redacted diagnostic, no feed calls",flush=True)
         warning={**healthy,"disk":dict(state="warning",evidence={"free_bytes":512000000,"interval_seconds":30})}
         record_cycle(pools["identity"],warning)
         deliver_notices(pools["identity"],pools["workspace"])
