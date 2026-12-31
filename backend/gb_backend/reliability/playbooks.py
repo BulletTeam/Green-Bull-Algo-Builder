@@ -68,12 +68,31 @@ class Playbook:
             raise ValueError("retry budget must be an integer 0..5")
         if type(breaker_failures) is not int or breaker_failures < 1:
             raise ValueError("invalid breaker threshold")
-        if breaker_cooldown <= 0 or any(b < 0 for b in backoff):
+        # Materialize once so a valid one-shot iterable cannot silently lose
+        # every retry delay during validation. Reject invalid timing before
+        # calling a recovery action or the injected sleep implementation.
+        if isinstance(backoff, (str, bytes)):
+            raise ValueError("invalid backoff or cooldown")
+        try:
+            backoff = tuple(backoff)
+        except TypeError:
+            raise ValueError("invalid backoff or cooldown") from None
+        if (not _timing_number(breaker_cooldown) or breaker_cooldown <= 0
+                or any(not _timing_number(b) or b < 0 for b in backoff)):
             raise ValueError("invalid backoff or cooldown")
         self.name, self.action, self.health = name, action, health
         self.reconcile, self.rollback = reconcile, rollback
         self.retry_budget, self.backoff = retry_budget, tuple(backoff)
         self.breaker_failures, self.breaker_cooldown = breaker_failures, float(breaker_cooldown)
+
+
+def _timing_number(value):
+    if type(value) not in (int, float):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
 
 
 def _finite_number(value):
