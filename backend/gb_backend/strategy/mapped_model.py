@@ -77,11 +77,37 @@ def mapped_liquidity_evidence(engine,rows,data,minute):
                 count_origin=("retained_integer" if type(raw) is int else "safe_integral_real") if count is not None else None)
 
 
-def model_charts(engine, rows, data, trades):
+def retained_report_totals(trades):
+    """One nominal decimal report curve over retained modeled trade values.
+
+    This is reporting only. The evaluator's already-observed trade values,
+    sizing and raw daily decision state must not be rewritten by this curve.
+    """
+    from fractions import Fraction
+    running=peak=drawdown=gross=costs=Fraction(0)
+    equity=[]
+    def amount(value):
+        if type(value) not in (int,float) or not math.isfinite(value):
+            raise ValueError("Non-finite retained modeled amount")
+        return Fraction(str(value))
+    for metadata,t in trades:
+        running+=amount(t["net"])
+        gross+=amount(t["gross"]);costs+=amount(t["costs"])
+        peak=max(peak,running)
+        drawdown=max(drawdown,peak-running)
+        equity.append(dict(metadata,net=float(running),drawdown=float(peak-running)))
+    return dict(net=float(running),gross=float(gross),costs=float(costs),
+                drawdown=float(drawdown),equity=equity)
+
+
+def model_charts(engine, rows, data, trades, *, totals=None):
     """Observed minute close/OHLC plus explicitly modeled trade markers/payoff."""
     candles=[dict(minute=int(m),time=engine.hm_str(int(m)),open=r[1],high=r[2],low=r[3],close=r[4],volume=mapped_volume_count(r[5]))
              for m,r in zip(data.t,rows)]
-    markers=[];payoffs=[];equity=[];running=peak=drawdown=0.
+    markers=[];payoffs=[]
+    if totals is None:
+        totals=retained_report_totals((dict(trade_index=i,minute=t["exit_minute"]),t)
+                                      for i,t in enumerate(trades))
     lo=min(r[3] for r in rows);hi=max(r[2] for r in rows)
     for i,t in enumerate(trades):
         markers.append(dict(trade_index=i,kind="model_entry",minute=t["entry_minute"],
@@ -89,8 +115,6 @@ def model_charts(engine, rows, data, trades):
         for event in t["exits"]:
             markers.append(dict(trade_index=i,kind="model_exit",minute=event["minute"],
                                 price=event["price"],quantity=event["quantity"]))
-        running+=t["net"];peak=max(peak,running);drawdown=max(drawdown,peak-running)
-        equity.append(dict(trade_index=i,minute=t["exit_minute"],net=running,drawdown=peak-running))
         side=1 if t["side"]=="BUY" else -1
         # This is a static initial-position gross payoff at hypothetical
         # effective exit prices within observed session bounds, not a future
@@ -99,7 +123,7 @@ def model_charts(engine, rows, data, trades):
                             break_even_gross=t["entry_price"],observed_low=lo,observed_high=hi,
                             points=[dict(price=p,gross=(p-t["entry_price"])*side*t["quantity"])
                                     for p in sorted({lo,hi})]))
-    return dict(candles=candles,markers=markers,equity=equity,drawdown=drawdown,
+    return dict(candles=candles,markers=markers,equity=totals["equity"],drawdown=totals["drawdown"],
                 drawdown_basis="closed_trade_cumulative_net",payoffs=payoffs)
 
 
@@ -198,7 +222,9 @@ def simulate(engine, settings, binding, rows, data, sources, bars, available, un
                            exits=exits))
     from .mapped_session import IST
     source=dict(binding=dict(binding),rows=[list(r) for r in rows])
-    charts=model_charts(engine,rows,data,trades)
+    totals=retained_report_totals((dict(trade_index=i,minute=t["exit_minute"]),t)
+                                  for i,t in enumerate(trades))
+    charts=model_charts(engine,rows,data,trades,totals=totals)
     components=component_digests(engine)
     receipt=dict(schema_version=1,scope="historical_price_scenario", execution_eligible=False,
                 quantity_basis="user_assumption_not_broker_metadata", units_per_lot=units,
@@ -211,11 +237,12 @@ def simulate(engine, settings, binding, rows, data, sources, bars, available, un
                 reproduction_eligible=all(components.values()),
                 source_sha256=digest(source),source_snapshot=source,
                 input_snapshot=report_inputs(engine,settings,binding), trades=trades,
-                gross=sum(t["gross"] for t in trades),costs=sum(t["costs"] for t in trades),net=state["cum"],
+                gross=totals["gross"],costs=totals["costs"],net=totals["net"],
                 chart=charts,limitations=["One completed session; serial single-leg cases on the same mapped series; no simultaneous positions, basket, portfolio or expiry selection.",
                     "Observed OHLC prices and assumed quantities/costs, not actual fills, margin or market depth.",
                     "Previous completed minute count evidence only; invalid/unsafe counts unknown; never order-book depth or actual fills.",
                     "Liquidity observations never filter, resize or modify modeled P/L.",
+                    "Reported cumulative amounts use retained nominal trade values; no strategy decision is recomputed.",
                     "Gross payoff is static initial quantity within observed price bounds; no future fees, fills or predictions.",
                     "Stored observations, not independently certified acquisition history; export is an integrity receipt, not broker authority."] +
                     (["Selected exact Dhan security premium only. No underlying spot, expiry, strike, CE/PE classification or actual lot metadata is inferred from the series.",
@@ -236,21 +263,14 @@ def aggregate_completed_sessions(engine, receipts):
             r["component_sha256"]!=first["component_sha256"] or r["price_basis"]!=first["price_basis"] or
             r["currency"]!=first["currency"] for r in receipts):
         raise ValueError("Mapped session set identity differs")
-    from fractions import Fraction
-    # Exact arithmetic over the retained nominal model decimal values;
-    # chart/display floats are a rendering of that cumulative series.
-    running=peak=drawdown=Fraction(0)
-    equity=[];summary=[]
+    summary=[];retained=[]
     for r in receipts:
         summary.append(dict(day=r["day"],bars=len(r["source_snapshot"]["rows"]),trades=len(r["trades"]),
                             gross=r["gross"],costs=r["costs"],net=r["net"],drawdown=r["chart"]["drawdown"],
                             receipt_sha256=r["receipt_sha256"]))
         for t in r["trades"]:
-            running+=Fraction(str(t["net"]))
-            peak=max(peak,running)
-            drawdown=max(drawdown,peak-running)
-            equity.append(dict(day=r["day"],trade_index=len(equity),minute=t["exit_minute"],
-                               net=float(running),drawdown=float(peak-running)))
+            retained.append((dict(day=r["day"],trade_index=len(retained),minute=t["exit_minute"]),t))
+    totals=retained_report_totals(retained)
     components=component_digests(engine)
     source=dict(binding=dict(binding),sessions=[dict(day=r["day"],source_sha256=r["source_sha256"]) for r in receipts])
     aggregate=dict(schema_version=1,scope="independent_historical_session_set",execution_eligible=False,
@@ -262,14 +282,14 @@ def aggregate_completed_sessions(engine, receipts):
                    quantity_basis=first["quantity_basis"],liquidity_basis=first["liquidity_basis"],
                    engine_sha256=components["engine"],model_code_sha256=components["mapped_model"],component_sha256=components,
                    reproduction_eligible=all(components.values()) and all(r["reproduction_eligible"] for r in receipts),
-                   session_summary=summary,gross=math.fsum(t["gross"] for r in receipts for t in r["trades"]),
-                   costs=math.fsum(t["costs"] for r in receipts for t in r["trades"]),
-                   net=float(running),trade_count=len(equity),chart=dict(equity=equity,drawdown=float(drawdown),
+                   session_summary=summary,gross=totals["gross"],costs=totals["costs"],
+                   net=totals["net"],trade_count=len(retained),chart=dict(equity=totals["equity"],drawdown=totals["drawdown"],
                        drawdown_basis="selected_sessions_closed_trade_cumulative_net"),
                    limitations=["Explicit selected complete sessions only; no continuous date range or verified trading calendar.",
                      "Each date is evaluated independently with reset source context, fixed assumed quantity and closed intraday positions; no cross-session warmup or compounding.",
                      "Daily limits reset each session; no multi-leg, rolling options, Paper, live execution or broker contract certification.",
                      "Cumulative drawdown uses only modeled closed trades of the selected sessions; dates not selected or unavailable make no assertion.",
+                     "Session and aggregate totals share the same retained nominal decimal accumulation.",
                      "Each embedded session retains exact source rows and private model receipt; independent reproduction requires exact code identity."])
     return dict(aggregate,receipt_sha256=digest(aggregate))
 
