@@ -557,6 +557,22 @@ def exercise_market(pools,root):
         assert Decimal(values["C1"])==Decimal(ds["rows"][0]["close"])
         imported=c.post(dock+"/sheet/xlsx/import",json={"workbook":xlsx.json()["workbook"]})
         assert imported.status_code==200 and imported.json()["cells"]==values,imported.text
+        # Immutable transform over an owner-stored dataset, actual PostgreSQL
+        # read path: no newest-bar fallback or source table write.
+        transform_args=dict(report_id=stored["report_id"],report_sha256=stored["evidence_sha256"],
+            exchange="NSE",symbol="FIXTUREB",start=stored["report"]["bars"][0]["day"],end=day,
+            min_close=None,max_close=None,volume_state="all",group_by="month",metrics=["close_mean","known_volume_sum"])
+        transformed=c.post(dock+"/dataset/transform",json=transform_args)
+        assert transformed.status_code==200,transformed.text
+        transformed=transformed.json()
+        assert transformed["source_evidence_sha256"]==stored["evidence_sha256"]
+        assert transformed["selected_observations"]==len(stored["report"]["bars"])
+        assert sum(g["observations"] for g in transformed["pivot"])==transformed["selected_observations"]
+        from gb_backend.ai.research_evidence import canonical
+        assert transformed["evidence_sha256"]==canonical({k:v for k,v in transformed.items() if k!="evidence_sha256"})[1]
+        assert c.post(dock+"/dataset/transform",json=transform_args).json()==transformed
+        assert c.post(dock+"/dataset/transform",json=dict(transform_args,report_sha256="0"*64)).status_code==400
+        print("PINNED DATASET TRANSFORM PASS: exact owner stored daily snapshot, deterministic monthly pivot, digest and stale mismatch",flush=True)
         branch=dict(name="Stress",assumptions=dict(spot_shift_pct=0,iv_shift_pp=0,elapsed_days=0,rate_shift_pp=0,cost=0),shocks={"NSE:FIXTUREB":-10})
         board=c.post(dock+"/scenario/board",json=dict(kind="portfolio",members=member,draft=None,branches=[branch]))
         assert board.status_code==200,board.text
@@ -606,6 +622,7 @@ def exercise_market(pools,root):
         assert c.post(attachment_api+"/delete",json={"attachment_id":project_meta["attachment_id"],"sha256":project_meta["sha256"]}).status_code==404
         assert c.post(attachment_api+"/create",json=project_file).status_code==400
         assert c.post(dock+"/sheet/snapshot",json=args).status_code==404
+        assert c.post(dock+"/dataset/transform",json=transform_args).status_code==404
         assert c.post(dock+"/sheet/xlsx/export",json=args).status_code==404
         assert c.post(dock+"/dataset",json={"report_id":ds["report_id"],"start":day,"end":day}).status_code==404
         assert c.post(dock+"/projects/save",json={**named,"revision":2}).status_code==400

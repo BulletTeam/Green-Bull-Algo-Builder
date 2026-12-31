@@ -1323,6 +1323,10 @@ class MarketMixin:
         with self.identity.transaction() as c:self.principal(c,token)
         return dict(result,snapshot_mode=True,report_ids=ids)
 
+    def lab_dataset_transform(self,token,body):
+        from gb_backend.ai.dataset_transform import transform
+        return transform(self.read_research(token,{"report_id":body["report_id"]}),body)
+
     def lab_dataset(self,token,body):
         from gb_backend.ai.research_artifacts import dataset
         return dataset(self.read_research(token,{"report_id":body["report_id"]}),body["start"],body["end"])

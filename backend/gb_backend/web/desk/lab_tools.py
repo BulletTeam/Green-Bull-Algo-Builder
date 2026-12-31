@@ -226,7 +226,7 @@ function dockEvidenceFill(host,tool,items,p,l){
   else if(tool==='timeline'){labTable(content,['Date','Close','Volume','Acquired'],r.timeline.map(x=>[x.day,x.close,x.volume,x.fetched_at]));}
   else if(tool==='research_export'){content.append(dockButton('Export selected evidence JSON',()=>dockDownload('greenbull-evidence.json',JSON.stringify(item,null,2))));}
   else if(tool==='replay'){dockReplay(content,item);}
-  else if(tool==='workbench'){dockDataset(content,item);dockTransfer(content,l);}
+  else if(tool==='workbench'){dockDataset(content,item);dockTransfer(content,l);dockDatasetTransform(content,l);}
   for(const caveat of r.limitations)content.append(node('p',caveat));
   if(!r.timeline.length)content.append(node('p','No stored observations available.'));
  };
