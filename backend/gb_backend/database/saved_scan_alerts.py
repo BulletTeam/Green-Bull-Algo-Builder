@@ -131,7 +131,7 @@ def create_rule(auth,token,body):
                 raise Denied("scan_library_full")
             ident=uuid.uuid4()
             q(c,"""INSERT INTO gb_private.saved_scans(owner_id,scan_id,name,digest,criteria)
-                VALUES(:u,:i,:n,:d,CAST(:c AS jsonb))""",u=u,i=ident,n=name,d=digest,c=json.dumps(criteria))
+                VALUES(:u,:i,:n,:d,CAST(:criteria AS jsonb))""",u=u,i=ident,n=name,d=digest,criteria=json.dumps(criteria))
         else:
             if s["archived_at"] is not None:raise Denied("scan_revision_archived")
             ident=s["scan_id"]

@@ -867,6 +867,11 @@ def _quant_scanner(browser, origin, alice, bob):
         item=config.locator("article").filter(has_text="Phone explicit close rule")
         expect(item).to_contain_text("Enabled")
         assert not any(x["scan_id"]==created["scan_id"] for x in bob.request.get(origin+"/api/workspace/alerts/rules").json()["items"])
+        wrong_principal={"Origin":origin,"X-GB-Principal":alice_uid}
+        assert bob.request.get(origin+"/api/workspace/alerts/rules",headers=wrong_principal).status==409
+        assert bob.request.post(origin+"/api/workspace/alerts/create",headers=wrong_principal,
+            data=configured.value.request.post_data_json).status==409
+        assert not any(x["name"]==created["name"] for x in bob.request.get(origin+"/api/workspace/alerts/rules").json()["items"])
         with p.expect_response(lambda r:r.url.endswith("/api/workspace/scans/alerts/set")) as off:
             item.get_by_role("button",name="Disable rule",exact=True).click()
         assert off.value.ok and off.value.json()["enabled"] is False

@@ -97,6 +97,11 @@ def exercise_saved_scan_alerts(pools):
         rule=dict(name="Configured close fixture",exchange="NSE",symbol="SCALERTFIXTURE",
                   field="close",operator="gt",threshold="100",params={})
         assert owner.post(direct+"/create",json=dict(rule,params={"period":14})).status_code==400
+        owner_uid=owner.get("/api/auth/me").json()["uid"]
+        wrong_principal={"X-GB-Principal":owner_uid}
+        assert alice.get(direct+"/rules",headers=wrong_principal).status_code==409
+        assert alice.post(direct+"/create",headers=wrong_principal,json=rule).status_code==409
+        assert not any(v["name"]==rule["name"] for v in alice.get(direct+"/rules").json()["items"])
         added=owner.post(direct+"/create",json=rule);assert added.status_code==200,added.text
         created=added.json();assert created["enabled"] and created["revision"]==1
         assert owner.post(direct+"/create",json=rule).json()["scan_id"]==created["scan_id"]
