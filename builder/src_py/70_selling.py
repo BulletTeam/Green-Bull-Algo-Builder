@@ -142,15 +142,17 @@ def sell_norm(raw):
                 raise ValueError("Invalid basket strike target")
             if type(lots) not in (int,float) or not math.isfinite(lots) or lots!=int(lots) or lots<1:
                 raise ValueError("Invalid basket leg lots")
-            if type(exp) not in (int,float) or not math.isfinite(exp) or exp!=int(exp) or not 0<=exp<=1:
+            if isinstance(exp,str):exp=exact_expiry_date(exp)
+            elif type(exp) not in (int,float) or not math.isfinite(exp) or exp!=int(exp) or not 0<=exp<=1:
                 raise ValueError("Unsupported basket expiry offset")
+            else:exp=int(exp)
             if lg.get("role","core") not in ("core","hedge"):
                 raise ValueError("Invalid basket leg role")
             d["legs"].append({"act":act,"opt":opt,
                               "strike":{"mode":mode,"val":value,"search_steps":basket_search_steps(s.get("search_steps",45))},
                               "lots":int(lots), "sl": float(lg.get("sl", 0) or 0), "tp": float(lg.get("tp", 0) or 0),
                               "sl_mode":lg.get("sl_mode","pct"),"tp_mode":lg.get("tp_mode","pct"),
-                              "role":lg.get("role","core"),"exp":int(exp),
+                              "role":lg.get("role","core"),"exp":exp,
                               "be": lg.get("be"), "trail": lg.get("trail"),"tg":normalize_partial_targets(lg.get("tg"))})
     if not d["legs"]:
         raise ValueError("কমপক্ষে একটি লেগ দিন")
@@ -400,10 +402,15 @@ def _sell_day_setup(D, cfg, d, ex, te, auto_hedge=True):
     out = []
     core_short = []
     for lg in cfg["legs"]:
-        k = k0 + int(lg["exp"])
-        if k >= len(exps):
-            return None, "পরের এক্সপায়ারি নেই"
-        e2 = exps[k]
+        role=lg["exp"]
+        if isinstance(role,str):
+            e2=case_expiry_for_day(D,ex,d,role)
+            if e2 is None:return None,"Selected expiry session coverage unavailable: "+role
+        else:
+            k = k0 + int(role)
+            if k >= len(exps):
+                return None, "পরের এক্সপায়ারি নেই"
+            e2 = exps[k]
         if e2 < d:
             return None,"Expiry precedes entry session"
         stk = _pick_strike(D, e2, lg["opt"], lg["strike"], te, spot)
@@ -465,7 +472,7 @@ def unified_to_sell_cfg(st, cs):
             tp = min(max(tp, 0.05), 95.0)
         legs.append({"act": lg["action"], "opt": lg["opt"], "strike": spec, "lots": lg["lots"], "sl": sl, "tp": tp,
                      "sl_mode":sm,"tp_mode":tm,
-                     "role": "core" if lg["role"] == "main" else "hedge", "exp": 1 if lg["exp"] == "next" else 0,
+                     "role": "core" if lg["role"] == "main" else "hedge", "exp": expiry_role(lg) if lg["exp"]=="selected" else 1 if lg["exp"] == "next" else 0,
                      "be": lg["be"] if lg["be"].get("on") else None, "trail": lg["trail"] if lg["trail"].get("mode") != "none" else None,
                      "tg":lg.get("tg")})
     bk = cs["basket"]
@@ -477,7 +484,7 @@ def unified_to_sell_cfg(st, cs):
         except (TypeError, ValueError):
             return d
     return {"name": cs["name"], "template": cs["name"], "legs": legs,
-            "entry": {"time": G["win_from"], "end_time": hm_str(case_entry_bounds(G,cs)[1]) if cs.get("entry_end") else "", "min_dte": G["min_dte"], "max_dte": G["max_dte"], "dows": G["dows"], "ivp_min": G["ivp_min"], "ivp_max": G["ivp_max"], "gap_max": G["gap_max"]},
+            "entry": {"time": G["win_from"], "end_time": hm_str(case_entry_bounds(G,cs)[1]) if cs.get("entry_end") else "", "min_dte": G["min_dte"], "max_dte": G["max_dte"], "dows": G["dows"], "ivp_min": G["ivp_min"], "ivp_max": G["ivp_max"], "gap_max": G["gap_max"], **({"skip_expiry_day":True} if G.get("skip_expiry_day") else {})},
             "exit": {"time": G["sqoff"], "basket_sl": bk["mtm_sl"], "basket_tp": bk["mtm_tp"], "lock_at": _bk("lock_at", 0), "lock_to": _bk("lock_to", 0),
                      "trail_step": _bk("trail_step", 0), "trail_lock": _bk("trail_lock", 0)},
             "rules": {"sl_to_cost": bk["on_leg_sl"] == "cost", "exit_all_on_sl": bk["on_leg_sl"] == "exit_all", "reentry_max": bk["reentry"], "reentry_mode": bk.get("reentry_mode","asap"),
@@ -759,7 +766,8 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
         if ex - d > E["max_dte"]:
             continue
         lo, hi = D.exp_range[ex]
-        if lo <= d * 1440 + 1439 and hi >= d * 1440:
+        if (lo <= d * 1440 + 1439 and hi >= d * 1440) or any(
+                isinstance(lg["exp"],str) and case_expiry_for_day(D,ex,d,lg["exp"]) is not None for lg in cfg["legs"]):
             eligible.append((d, ex))
     if only_day is not None:
         eligible = [x for x in eligible if x[0] == only_day]
@@ -809,6 +817,9 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
         legs0, spot = _sell_day_setup(D, cfg, d, ex, te)
         if legs0 is None:
             sk(spot)
+            continue
+        if E.get("skip_expiry_day") and any(lg["ex"]==d for lg in legs0):
+            sk("Basket selected leg expires on entry session")
             continue
         lot = D.exp_lot.get(ex)
         if lot is None:
@@ -1244,6 +1255,11 @@ def sell_preview(D, raw, date_str=None, expiry_str=None):
         raise ValueError("Historical preview unavailable: %s" % spot)
     if not np.isfinite(spot) or spot <= 0:
         raise ValueError("Invalid historical spot")
+    base_expiry=ex
+    if len(legs)==1 and len(cfg["legs"])==1 and cfg["legs"][0]["exp"]!=0:
+        # The selected single contract has a single terminal horizon. Keep
+        # the hypothetical preview's base selector as evidence separately.
+        ex=legs[0]["ex"]
     lot = D.exp_lot.get(ex)
     # Preview is a standalone hypothetical entry at configured initial
     # capital; no unobserved previous trades are assumed.
@@ -1277,6 +1293,7 @@ def sell_preview(D, raw, date_str=None, expiry_str=None):
     m = None if mixed else sell_margin([dict(act=x["act"], opt=x["opt"], strike=x["strike"], qty=x["qty"], entry=x["premium"]) for x in res], spot, cfg, lot)
     stk = D.strikes.get((ex, "CE"))
     return {"date": day_str(d), "time": hm_str(te % 1440), "expiry": day_str(ex), "source": "historical_dataset",
+            **({"base_expiry":day_str(base_expiry)} if base_expiry!=ex else {}),
             "available_expiries": [day_str(e) for e in eligible], "spot": round(spot, 2), "lot": lot, "legs": res,
             "size_mode":cfg["size"]["mode"],"basket_units":mult,
             "atm_iv":round(atm_iv*100,2) if atm_iv is not None else None,

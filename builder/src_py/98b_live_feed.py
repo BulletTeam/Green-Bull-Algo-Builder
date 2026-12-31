@@ -276,6 +276,7 @@ class LiveState:
         self.expiry = None
         self.next_expiry = None
         self.expiry_count = 1
+        self.selected_expiries = []
         self.spot = []
         self.opt = {}               # (typ, strike) -> rows
         self.fetched = set()
@@ -291,6 +292,11 @@ class LiveState:
     def key_expiry(self, key):
         return self.expiry if len(key)==2 else dt.date.fromisoformat(key[2])
 
+    def expiry_for_role(self,role):
+        if role=="near":return self.expiry
+        if role=="next":return self.next_expiry
+        return dt.date.fromisoformat(exact_expiry_date(role))
+
     def checkpoint(self,through=None):
         # A catch-up checkpoint must never contain candles from its future.
         result = {"expiry": self.expiry.isoformat() if self.expiry else None,
@@ -300,15 +306,20 @@ class LiveState:
                   "fetched": list(self.fetched)}
         if self.expiry_count==2:
             result["next_expiry"] = self.next_expiry.isoformat() if self.next_expiry else None
+        if self.selected_expiries:result["selected_expiries"]=list(self.selected_expiries)
         return result
 
     def restore(self, cache):
+        if cache.get("selected_expiries",[])!=list(self.selected_expiries):
+            raise ValueError("Saved paper selected expiry identity changed")
         if cache["expiry"]:
             self.expiry = dt.date.fromisoformat(cache["expiry"])
             self.next_expiry = dt.date.fromisoformat(cache["next_expiry"]) if cache.get("next_expiry") else None
             if (self.expiry_count==2)!=(self.next_expiry is not None) or (self.next_expiry and self.next_expiry<=self.expiry):
                 raise ValueError("Saved paper expiry selection changed")
             self.contracts = {tuple(row[:-2]): tuple(row[-2:]) for row in cache["contracts"]}
+            if not set(self.selected_expiries)<={self.key_expiry(k).isoformat() for k in self.contracts}:
+                raise ValueError("Saved paper selected expiry mapping unavailable")
         self.opt = {tuple(row[:-1]): row[-1] for row in cache["options"]}
         self.fetched = {tuple(k) for k in cache["fetched"]}
         if not (set(self.opt)|self.fetched)<=set(self.contracts or {}):
@@ -316,7 +327,9 @@ class LiveState:
 
     def pick_expiry(self, today):
         strict = getattr(self.feed, "strict_complete", False) is True
-        if strict and self.expiry_count==2:
+        if strict and self.selected_expiries:
+            st, cons=self.feed.contracts(self.key,min_dte=self.min_dte,expiry_count=self.expiry_count,selected_expiries=self.selected_expiries)
+        elif strict and self.expiry_count==2:
             st, cons = self.feed.contracts(self.key, min_dte=self.min_dte, expiry_count=2)
         else:
             st, cons = self.feed.contracts(self.key, min_dte=self.min_dte) if strict else self.feed.contracts(self.key)
@@ -358,9 +371,11 @@ class LiveState:
         self.expiry = ex[0]
         self.next_expiry = ex[1] if self.expiry_count==2 else None
         self.contracts = dict(by[self.expiry])
-        if self.next_expiry:
-            self.contracts.update({(typ,stk,self.next_expiry.isoformat()):value
-                                   for (typ,stk),value in by[self.next_expiry].items()})
+        for expiry in [self.next_expiry]+[dt.date.fromisoformat(x) for x in self.selected_expiries]:
+            if expiry is None or expiry==self.expiry:continue
+            if expiry not in by:raise ValueError("Selected expiry unavailable")
+            self.contracts.update({(typ,stk,expiry.isoformat()):value
+                                   for (typ,stk),value in by[expiry].items()})
 
     def refresh(self, now):
         today = now // 1440
@@ -392,7 +407,7 @@ class LiveState:
             # This covers historical signal reference changes and distant hedges.
             # The existing 24-contract budget still fails closed.
             for typ,off,expiry_role in getattr(self,"basket_offsets",()):
-                expiry=self.next_expiry if expiry_role=="next" else self.expiry
+                expiry=self.expiry_for_role(expiry_role)
                 if expiry is None:raise ValueError("Basket expiry unavailable")
                 grid=np.array(sorted(k[1] for k in self.contracts
                                      if k[0]==typ and self.key_expiry(k)==expiry))
@@ -404,7 +419,7 @@ class LiveState:
                         if not 0<=k<len(grid):raise ValueError("Basket offset unavailable")
                         self.fetched.add(self.contract_key(typ,grid[k],expiry.isoformat()))
             for typ,target,expiry_role in getattr(self,"basket_fixed",()):
-                expiry=self.next_expiry if expiry_role=="next" else self.expiry
+                expiry=self.expiry_for_role(expiry_role)
                 if expiry is None:raise ValueError("Fixed strike expiry unavailable")
                 grid=[k[1] for k in self.contracts if k[0]==typ and self.key_expiry(k)==expiry]
                 self.fetched.add(self.contract_key(typ,exact_fixed_strike(grid,target),expiry.isoformat()))
@@ -412,7 +427,7 @@ class LiveState:
             # evaluator uses. Include historical spot references as the worker
             # replays today's completed minutes. Never truncate to fit budget.
             for typ,steps,expiry_role in getattr(self,"basket_dynamic",()):
-                expiry=self.next_expiry if expiry_role=="next" else self.expiry
+                expiry=self.expiry_for_role(expiry_role)
                 if expiry is None:raise ValueError("Basket expiry unavailable")
                 grid=np.array(sorted(k[1] for k in self.contracts
                                      if k[0]==typ and self.key_expiry(k)==expiry))
@@ -503,7 +518,7 @@ class LiveState:
         if V._strict_paper and (getattr(self,"basket_offsets",()) or getattr(self,"basket_dynamic",()) or getattr(self,"basket_fixed",())):
             V._basket_catalog_strikes={(day_int(expiry.isoformat()),typ):
                 np.array(sorted(k[1] for k in self.contracts if k[0]==typ and self.key_expiry(k)==expiry))
-                for expiry in (self.expiry,self.next_expiry) if expiry is not None for typ in ("CE","PE")}
+                for expiry in sorted({self.key_expiry(k) for k in self.contracts}) for typ in ("CE","PE")}
         return V
 
 

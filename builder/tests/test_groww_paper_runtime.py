@@ -178,6 +178,51 @@ class GrowwBuilderTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"Invalid single-leg dynamic"):
             gb.bound_basket_offsets(st)
 
+    def test_selected_expiry_exact_bound_catalog_checkpoint_and_receipt(self):
+        rows=catalog()
+        for i,date in enumerate(("2026-12-17","2026-12-24")):
+            for j,typ in enumerate(("CE","PE")):
+                original=rows["NSE-FIXTURE-"+typ]
+                sym="NSE-EXPLICIT-"+str(i)+"-"+typ
+                rows[sym]=dict(original,groww_symbol=sym,exchange_token=str(300+i*2+j),
+                               expiry_date_raw=date)
+        self.feed.catalog_loader=lambda:rows
+        raw={"general":{"tf":1,"sqoff":"09:17","win_from":"09:15","win_to":"09:17","max_trades":1},
+             "cases":[{"name":"Selected","trigger":"time","entry_time":"09:16","entry":[],"exit":[],
+                       "time_stop":1,"exp":"selected","expiry_date":"2026-12-24",
+                       "sl":{"mode":"none"},"tp":{"mode":"none"}}]}
+        with patch.object(gb,"BASE_TF",1):
+            st=gb.norm_settings(raw)
+            with self.assertRaisesRegex(ValueError,"Unsupported single-leg expiry"):
+                gb.bound_basket_offsets(st)
+            self.state.selected_expiries=gb.bound_basket_selected(st)
+            self.state.basket_offsets=gb.bound_basket_offsets(st,allow_fixed=True,allow_selected=True)
+            self.assertTrue(self.state.refresh(self.minute+1))
+            self.assertIn(("CE",24000.,"2026-12-24"),self.state.opt)
+            self.assertIn("NSE-EXPLICIT-1-CE",self.calls)
+            history=gb.Data()
+            history.t=gb.np.array([self.minute-1442,self.minute-1441],dtype="int64")
+            history.o=history.c=gb.np.array([24000.,24000.])
+            history.h=history.o+1;history.l=history.o-1
+            history.v=gb.np.ones(2);history.day=history.t//1440;history.base=1
+            D=self.state.build(history,self.minute+1)
+            date=gb.day_str(self.minute//1440)
+            st["general"]["from"]=st["general"]["to"]=date
+            paper,=gb.paper_eval(D,st,self.minute+1)
+            self.assertEqual(paper["expiry"],"2026-12-24")
+            self.assertEqual(paper["expiry"],gb.backtest(D,st,light="trades")["trades"][0]["expiry"])
+            cache=self.state.checkpoint()
+            restored=gb.LiveState(self.feed,"N50",0,0)
+            with self.assertRaisesRegex(ValueError,"selected expiry identity changed"):
+                restored.restore(cache)
+            restored.selected_expiries=["2026-12-24"]
+            restored.restore(cache)
+            self.assertEqual(restored.contracts,self.state.contracts)
+            self.state.selected_expiries=["2026-12-31"]
+            with self.assertRaisesRegex(ValueError,"selected_expiry_unavailable"):
+                self.state.refresh(self.minute+2)
+            self.assertIsNone(self.feed.mapping)
+
     def test_fixed_strike_fetches_exact_distant_contract_and_rejects_missing(self):
         rows=catalog()
         far=dict(rows["NSE-FIXTURE-CE"],groww_symbol="NSE-CE-FIXED",

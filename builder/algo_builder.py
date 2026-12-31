@@ -1196,7 +1196,9 @@ def default_leg(action="BUY", opt="CE", role="main", off=0, lots=1):
 
 def leg_from_case(c):
     """পুরনো একক-লেগ Case-এর সংশ্লিষ্ট ক্ষেত্র থেকে ১টি লেগ"""
-    lg = {"role": "main", "exp": "near", "lots": 1}
+    lg = {"role": "main", "exp":c.get("exp","near"), "lots": 1}
+    if lg["exp"]=="selected":lg["expiry_date"]=c.get("expiry_date")
+    normalize_expiry(lg)
     for k in LEG_KEYS:
         lg[k] = copy.deepcopy(c[k])
     lg["strike"].setdefault("delta", 0.25)
@@ -1260,6 +1262,45 @@ def strategy_strike(raw,defaults,*,name="Case"):
     return sk
 
 
+def exact_expiry_date(value):
+    if not isinstance(value,str):
+        raise ValueError("Selected expiry must be an exact ISO date")
+    try:parsed=dt.date.fromisoformat(value)
+    except ValueError:raise ValueError("Selected expiry must be an exact ISO date") from None
+    if parsed.isoformat()!=value:raise ValueError("Selected expiry must be an exact ISO date")
+    return value
+
+
+def normalize_expiry(item):
+    role=item.get("exp","near")
+    if isinstance(role,bool) or role not in ("near","next","selected",0,1):
+        raise ValueError("Invalid option leg expiry")
+    item["exp"]="next" if role in ("next",1) else "selected" if role=="selected" else "near"
+    if item["exp"]=="selected":
+        item["expiry_date"]=exact_expiry_date(item.get("expiry_date"))
+    else:
+        item.pop("expiry_date",None)
+    return item
+
+
+def expiry_role(leg):
+    return leg["expiry_date"] if leg["exp"]=="selected" else leg["exp"]
+
+
+def case_expiry_for_day(D, base, day, role):
+    """Resolve exactly the saved relative role or ISO date; never nearest guess."""
+    if role=="near":ex=base
+    elif role=="next":
+        k=bisect.bisect_right(D.expiries,base)
+        ex=D.expiries[k] if k<len(D.expiries) else None
+    else:
+        ex=day_int(exact_expiry_date(role))
+        if ex not in D.expiries:raise ValueError("Selected expiry unavailable: "+role)
+    if ex is None or ex<max(day,base):return None
+    bounds=D.exp_range.get(ex)
+    return ex if bounds and bounds[0]//1440<=day<=bounds[1]//1440 else None
+
+
 def _norm_leg(lg, name="Case"):
     d = default_leg()
     if not isinstance(lg,dict):raise ValueError("Invalid strategy leg")
@@ -1269,11 +1310,8 @@ def _norm_leg(lg, name="Case"):
     if side not in ("BUY","SELL") or opt not in ("CE","PE"):
         raise ValueError("Invalid option leg identity")
     if out["role"] not in ("main","hedge"):raise ValueError("Invalid option leg role")
-    exp=out["exp"]
-    if exp not in ("near","next",0,1) or isinstance(exp,bool):
-        raise ValueError("Invalid option leg expiry")
+    normalize_expiry(out)
     out["action"],out["opt"]=side,opt
-    out["exp"]="next" if exp in ("next",1) else "near"
     out["lots"]=strategy_number(out["lots"],"option leg lots",minimum=1,maximum=10000,integer=True)
     return out
 
@@ -1400,7 +1438,7 @@ def norm_settings(inp, *, mapped_binding=None, source_interval=None):
             validate_condition_groups(m[part])
         # ---- Tier-3 লেগ: পুরনো Case-এ legs না থাকলে নিজে থেকে ১-লেগে মোড়ানো (অটো-মাইগ্রেশন) ----
         raw_legs = c.get("legs")
-        if raw_legs is not None and not isinstance(raw_legs,list):raise ValueError("Invalid strategy legs")
+        if raw_legs is not None and (not isinstance(raw_legs,list) or any(not isinstance(lg,dict) for lg in raw_legs)):raise ValueError("Invalid strategy legs")
         if raw_legs and len(raw_legs) == 1 and any(k not in c for k in LEG_KEYS):
             lg1 = _norm_leg(raw_legs[0])            # শুধু legs দেওয়া একক-লেগ (যেমন LLM আউটপুট): লেগই প্রামাণিক
             for k in LEG_KEYS:
@@ -1411,6 +1449,18 @@ def norm_settings(inp, *, mapped_binding=None, source_interval=None):
             m["action"], m["opt"] = m["legs"][0]["action"], m["legs"][0]["opt"]
         else:
             m["legs"] = [leg_from_case(m)]
+        if len(m["legs"])==1:
+            # New UI saves explicit case expiry; older imported leg-only
+            # snapshots may already carry a non-near expiry. Preserve that
+            # identity instead of silently converting it to nearest.
+            if "exp" not in c and raw_legs and len(raw_legs)==1 and raw_legs[0].get("exp","near") not in ("near",0):
+                m["exp"]=raw_legs[0]["exp"]
+                if m["exp"]=="selected":m["expiry_date"]=raw_legs[0].get("expiry_date")
+            if "exp" in m:
+                normalize_expiry(m)
+                if m["exp"]=="near":m.pop("exp",None)
+            elif "expiry_date" in m:
+                raise ValueError("Selected expiry mode required")
         if m.get("trigger") not in ("cond","time","both"):
             raise ValueError("Invalid case trigger")
         entry_window_minute(m["entry_time"])
@@ -2442,6 +2492,10 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
     d_from = day_int(G["from"]) if G["from"] else -10 ** 9
     d_to = day_int(G["to"]) if G["to"] else 10 ** 9
     exps = D.expiries
+    for cs in st["cases"]:
+        for lg in cs["legs"] if cs["on"] else ():
+            if lg["exp"]=="selected" and day_int(lg["expiry_date"]) not in exps:
+                raise ValueError("Selected expiry unavailable: "+lg["expiry_date"])
     eligible = []
     for d in D.du.tolist():
         if d < d_from or d > d_to:
@@ -2450,12 +2504,14 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
         if k >= len(exps):
             continue
         ex = exps[k]
-        if G["skip_expiry_day"] and ex == d:
-            continue
+        # Skip expiry-day trades against the actual selected leg below, not
+        # against this base-relative archive index.
         if ((d + 3) % 7) not in G["dows"] or ex - d > G["max_dte"]:
             continue
         lo, hi = D.exp_range[ex]
-        if lo <= d * 1440 + 1439 and hi >= d * 1440:
+        if (lo <= d * 1440 + 1439 and hi >= d * 1440) or any(
+                lg["exp"]!="near" and case_expiry_for_day(D,ex,d,expiry_role(lg)) is not None
+                for cs in st["cases"] if cs["on"] for lg in cs["legs"]):
             eligible.append((d, ex))
     if G["ivp_min"] > 0 or G["ivp_max"] < 100 or G["gap_max"] > 0:
         ok_days, sk_f = day_filters(D, eligible, G, hm(G["win_from"]))
@@ -2471,9 +2527,11 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
         for d, ex in eligible:
             dpi = int(np.searchsorted(D.du, d))
             for _, cs in pcases:
-                pool, _, _ = premium_candidate_pool(D, ex, dpi, cs)
-                required_premium_contracts.update((ex, cs["opt"], sk) for sk in pool)
-    PS=prem_signals(D,st,{ex for _,ex in eligible},delay=premium_delay,
+                chosen=case_expiry_for_day(D,ex,d,expiry_role(cs["legs"][0]))
+                if chosen is None or chosen-d>G["max_dte"] or (G["skip_expiry_day"] and chosen==d):continue
+                pool, _, _ = premium_candidate_pool(D, chosen, dpi, cs)
+                required_premium_contracts.update((chosen, cs["opt"], sk) for sk in pool)
+    PS=prem_signals(D,st,{key[0] for key in required_premium_contracts},delay=premium_delay,
                     required_keys=required_premium_contracts) if pcases else None
     skipped = {"ডেটা নেই (কন্ট্র্যাক্টে বার নেই)": 0, "স্ট্রাইক পাওয়া যায়নি": 0}
     skipped.update(sk_f)
@@ -2515,7 +2573,7 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
         return (r[0],r[1],s_)
 
     total = max(len(eligible), 1)
-    for di, (d, ex) in enumerate(eligible):
+    for di, (d, base_expiry) in enumerate(eligible):
         if progress and di % 15 == 0:
             progress(di / total)
         i0 = int(np.searchsorted(B.day, d, "left"))
@@ -2528,10 +2586,15 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
             dpi = int(np.searchsorted(D.du, d))
             for ci, cs in pcases:
                 typ = cs["opt"]
-                pool, X, bd = premium_candidate_pool(D, ex, dpi, cs)
+                chosen=case_expiry_for_day(D,base_expiry,d,expiry_role(cs["legs"][0]))
+                if chosen is None or chosen-d>G["max_dte"] or (G["skip_expiry_day"] and chosen==d):
+                    reason="Selected/next expiry coverage or DTE unavailable"
+                    skipped[reason]=skipped.get(reason,0)+1
+                    continue
+                pool, X, bd = premium_candidate_pool(D, chosen, dpi, cs)
                 lst = []
                 for sk in pool:
-                    rr = PS.get((ex, typ, sk), {}).get(ci)
+                    rr = PS.get((chosen, typ, sk), {}).get(ci)
                     if rr is None:
                         continue
                     a = np.flatnonzero((rr[0] >= d * 1440) & (rr[0] < (d + 1) * 1440))
@@ -2539,14 +2602,13 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
                         pr = float(rr[1][q])
                         if X is not None and (pr <= 0 or abs(pr - X) > X * bd):
                             continue
-                        lst.append((int(rr[0][q]), abs(pr - X) if X is not None else 0.0, sk, ci, cs))
+                        lst.append((int(rr[0][q]), abs(pr - X) if X is not None else 0.0, sk, ci, cs, chosen))
                 lst.sort(key=lambda e: (e[0], e[1]))
                 evs.append(lst)
         cursor = -1
         ntr = 0
         dpnl = 0.0
         day_end = (d + 1) * 1440
-        lot = D.exp_lot.get(ex, 1)
         while ntr < G["max_trades"]:
             if PM:
                 bestp = None
@@ -2558,7 +2620,7 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
                             break
                 if bestp is None:
                     break
-                signal_time, _, sk, ci, cs = bestp
+                signal_time, _, sk, ci, cs, ex = bestp
                 # Contract selection and the premium condition use the closed
                 # signal candle; the modeled fill uses the delayed exact bar.
                 te = signal_time + premium_delay
@@ -2600,6 +2662,12 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
                     break
                 if te >= day_end:
                     break
+                ex=case_expiry_for_day(D,base_expiry,d,expiry_role(cs["legs"][0]))
+                if ex is None or ex-d>G["max_dte"] or (G["skip_expiry_day"] and ex==d):
+                    reason="Selected/next expiry coverage or DTE unavailable"
+                    skipped[reason]=skipped.get(reason,0)+1
+                    cursor=te
+                    continue
                 pk = pick(cs, ex, te, float(B.c[ii]))
                 if pk is None or pk == "nostrike":
                     skipped["ডেটা নেই (কন্ট্র্যাক্টে বার নেই)" if pk is None else "স্ট্রাইক পাওয়া যায়নি"] += 1
@@ -2611,6 +2679,7 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
                     continue
                 spot_px = float(B.c[ii])
             key=(ex,cs["opt"],float(stk))
+            lot=D.exp_lot.get(ex,1)
             if getattr(D,"_strict_paper",False) and (ex,cs["opt"]) in getattr(D,"_basket_catalog_strikes",{}):
                 exact_lot=getattr(D,"opt_contract_lot",{}).get(key)
                 if not exact_lot:raise ValueError("Exact single-leg contract lot unavailable")
@@ -3148,15 +3217,17 @@ def sell_norm(raw):
                 raise ValueError("Invalid basket strike target")
             if type(lots) not in (int,float) or not math.isfinite(lots) or lots!=int(lots) or lots<1:
                 raise ValueError("Invalid basket leg lots")
-            if type(exp) not in (int,float) or not math.isfinite(exp) or exp!=int(exp) or not 0<=exp<=1:
+            if isinstance(exp,str):exp=exact_expiry_date(exp)
+            elif type(exp) not in (int,float) or not math.isfinite(exp) or exp!=int(exp) or not 0<=exp<=1:
                 raise ValueError("Unsupported basket expiry offset")
+            else:exp=int(exp)
             if lg.get("role","core") not in ("core","hedge"):
                 raise ValueError("Invalid basket leg role")
             d["legs"].append({"act":act,"opt":opt,
                               "strike":{"mode":mode,"val":value,"search_steps":basket_search_steps(s.get("search_steps",45))},
                               "lots":int(lots), "sl": float(lg.get("sl", 0) or 0), "tp": float(lg.get("tp", 0) or 0),
                               "sl_mode":lg.get("sl_mode","pct"),"tp_mode":lg.get("tp_mode","pct"),
-                              "role":lg.get("role","core"),"exp":int(exp),
+                              "role":lg.get("role","core"),"exp":exp,
                               "be": lg.get("be"), "trail": lg.get("trail"),"tg":normalize_partial_targets(lg.get("tg"))})
     if not d["legs"]:
         raise ValueError("কমপক্ষে একটি লেগ দিন")
@@ -3406,10 +3477,15 @@ def _sell_day_setup(D, cfg, d, ex, te, auto_hedge=True):
     out = []
     core_short = []
     for lg in cfg["legs"]:
-        k = k0 + int(lg["exp"])
-        if k >= len(exps):
-            return None, "পরের এক্সপায়ারি নেই"
-        e2 = exps[k]
+        role=lg["exp"]
+        if isinstance(role,str):
+            e2=case_expiry_for_day(D,ex,d,role)
+            if e2 is None:return None,"Selected expiry session coverage unavailable: "+role
+        else:
+            k = k0 + int(role)
+            if k >= len(exps):
+                return None, "পরের এক্সপায়ারি নেই"
+            e2 = exps[k]
         if e2 < d:
             return None,"Expiry precedes entry session"
         stk = _pick_strike(D, e2, lg["opt"], lg["strike"], te, spot)
@@ -3471,7 +3547,7 @@ def unified_to_sell_cfg(st, cs):
             tp = min(max(tp, 0.05), 95.0)
         legs.append({"act": lg["action"], "opt": lg["opt"], "strike": spec, "lots": lg["lots"], "sl": sl, "tp": tp,
                      "sl_mode":sm,"tp_mode":tm,
-                     "role": "core" if lg["role"] == "main" else "hedge", "exp": 1 if lg["exp"] == "next" else 0,
+                     "role": "core" if lg["role"] == "main" else "hedge", "exp": expiry_role(lg) if lg["exp"]=="selected" else 1 if lg["exp"] == "next" else 0,
                      "be": lg["be"] if lg["be"].get("on") else None, "trail": lg["trail"] if lg["trail"].get("mode") != "none" else None,
                      "tg":lg.get("tg")})
     bk = cs["basket"]
@@ -3483,7 +3559,7 @@ def unified_to_sell_cfg(st, cs):
         except (TypeError, ValueError):
             return d
     return {"name": cs["name"], "template": cs["name"], "legs": legs,
-            "entry": {"time": G["win_from"], "end_time": hm_str(case_entry_bounds(G,cs)[1]) if cs.get("entry_end") else "", "min_dte": G["min_dte"], "max_dte": G["max_dte"], "dows": G["dows"], "ivp_min": G["ivp_min"], "ivp_max": G["ivp_max"], "gap_max": G["gap_max"]},
+            "entry": {"time": G["win_from"], "end_time": hm_str(case_entry_bounds(G,cs)[1]) if cs.get("entry_end") else "", "min_dte": G["min_dte"], "max_dte": G["max_dte"], "dows": G["dows"], "ivp_min": G["ivp_min"], "ivp_max": G["ivp_max"], "gap_max": G["gap_max"], **({"skip_expiry_day":True} if G.get("skip_expiry_day") else {})},
             "exit": {"time": G["sqoff"], "basket_sl": bk["mtm_sl"], "basket_tp": bk["mtm_tp"], "lock_at": _bk("lock_at", 0), "lock_to": _bk("lock_to", 0),
                      "trail_step": _bk("trail_step", 0), "trail_lock": _bk("trail_lock", 0)},
             "rules": {"sl_to_cost": bk["on_leg_sl"] == "cost", "exit_all_on_sl": bk["on_leg_sl"] == "exit_all", "reentry_max": bk["reentry"], "reentry_mode": bk.get("reentry_mode","asap"),
@@ -3765,7 +3841,8 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
         if ex - d > E["max_dte"]:
             continue
         lo, hi = D.exp_range[ex]
-        if lo <= d * 1440 + 1439 and hi >= d * 1440:
+        if (lo <= d * 1440 + 1439 and hi >= d * 1440) or any(
+                isinstance(lg["exp"],str) and case_expiry_for_day(D,ex,d,lg["exp"]) is not None for lg in cfg["legs"]):
             eligible.append((d, ex))
     if only_day is not None:
         eligible = [x for x in eligible if x[0] == only_day]
@@ -3815,6 +3892,9 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
         legs0, spot = _sell_day_setup(D, cfg, d, ex, te)
         if legs0 is None:
             sk(spot)
+            continue
+        if E.get("skip_expiry_day") and any(lg["ex"]==d for lg in legs0):
+            sk("Basket selected leg expires on entry session")
             continue
         lot = D.exp_lot.get(ex)
         if lot is None:
@@ -4250,6 +4330,11 @@ def sell_preview(D, raw, date_str=None, expiry_str=None):
         raise ValueError("Historical preview unavailable: %s" % spot)
     if not np.isfinite(spot) or spot <= 0:
         raise ValueError("Invalid historical spot")
+    base_expiry=ex
+    if len(legs)==1 and len(cfg["legs"])==1 and cfg["legs"][0]["exp"]!=0:
+        # The selected single contract has a single terminal horizon. Keep
+        # the hypothetical preview's base selector as evidence separately.
+        ex=legs[0]["ex"]
     lot = D.exp_lot.get(ex)
     # Preview is a standalone hypothetical entry at configured initial
     # capital; no unobserved previous trades are assumed.
@@ -4283,6 +4368,7 @@ def sell_preview(D, raw, date_str=None, expiry_str=None):
     m = None if mixed else sell_margin([dict(act=x["act"], opt=x["opt"], strike=x["strike"], qty=x["qty"], entry=x["premium"]) for x in res], spot, cfg, lot)
     stk = D.strikes.get((ex, "CE"))
     return {"date": day_str(d), "time": hm_str(te % 1440), "expiry": day_str(ex), "source": "historical_dataset",
+            **({"base_expiry":day_str(base_expiry)} if base_expiry!=ex else {}),
             "available_expiries": [day_str(e) for e in eligible], "spot": round(spot, 2), "lot": lot, "legs": res,
             "size_mode":cfg["size"]["mode"],"basket_units":mult,
             "atm_iv":round(atm_iv*100,2) if atm_iv is not None else None,
@@ -16646,6 +16732,7 @@ class LiveState:
         self.expiry = None
         self.next_expiry = None
         self.expiry_count = 1
+        self.selected_expiries = []
         self.spot = []
         self.opt = {}               # (typ, strike) -> rows
         self.fetched = set()
@@ -16661,6 +16748,11 @@ class LiveState:
     def key_expiry(self, key):
         return self.expiry if len(key)==2 else dt.date.fromisoformat(key[2])
 
+    def expiry_for_role(self,role):
+        if role=="near":return self.expiry
+        if role=="next":return self.next_expiry
+        return dt.date.fromisoformat(exact_expiry_date(role))
+
     def checkpoint(self,through=None):
         # A catch-up checkpoint must never contain candles from its future.
         result = {"expiry": self.expiry.isoformat() if self.expiry else None,
@@ -16670,15 +16762,20 @@ class LiveState:
                   "fetched": list(self.fetched)}
         if self.expiry_count==2:
             result["next_expiry"] = self.next_expiry.isoformat() if self.next_expiry else None
+        if self.selected_expiries:result["selected_expiries"]=list(self.selected_expiries)
         return result
 
     def restore(self, cache):
+        if cache.get("selected_expiries",[])!=list(self.selected_expiries):
+            raise ValueError("Saved paper selected expiry identity changed")
         if cache["expiry"]:
             self.expiry = dt.date.fromisoformat(cache["expiry"])
             self.next_expiry = dt.date.fromisoformat(cache["next_expiry"]) if cache.get("next_expiry") else None
             if (self.expiry_count==2)!=(self.next_expiry is not None) or (self.next_expiry and self.next_expiry<=self.expiry):
                 raise ValueError("Saved paper expiry selection changed")
             self.contracts = {tuple(row[:-2]): tuple(row[-2:]) for row in cache["contracts"]}
+            if not set(self.selected_expiries)<={self.key_expiry(k).isoformat() for k in self.contracts}:
+                raise ValueError("Saved paper selected expiry mapping unavailable")
         self.opt = {tuple(row[:-1]): row[-1] for row in cache["options"]}
         self.fetched = {tuple(k) for k in cache["fetched"]}
         if not (set(self.opt)|self.fetched)<=set(self.contracts or {}):
@@ -16686,7 +16783,9 @@ class LiveState:
 
     def pick_expiry(self, today):
         strict = getattr(self.feed, "strict_complete", False) is True
-        if strict and self.expiry_count==2:
+        if strict and self.selected_expiries:
+            st, cons=self.feed.contracts(self.key,min_dte=self.min_dte,expiry_count=self.expiry_count,selected_expiries=self.selected_expiries)
+        elif strict and self.expiry_count==2:
             st, cons = self.feed.contracts(self.key, min_dte=self.min_dte, expiry_count=2)
         else:
             st, cons = self.feed.contracts(self.key, min_dte=self.min_dte) if strict else self.feed.contracts(self.key)
@@ -16728,9 +16827,11 @@ class LiveState:
         self.expiry = ex[0]
         self.next_expiry = ex[1] if self.expiry_count==2 else None
         self.contracts = dict(by[self.expiry])
-        if self.next_expiry:
-            self.contracts.update({(typ,stk,self.next_expiry.isoformat()):value
-                                   for (typ,stk),value in by[self.next_expiry].items()})
+        for expiry in [self.next_expiry]+[dt.date.fromisoformat(x) for x in self.selected_expiries]:
+            if expiry is None or expiry==self.expiry:continue
+            if expiry not in by:raise ValueError("Selected expiry unavailable")
+            self.contracts.update({(typ,stk,expiry.isoformat()):value
+                                   for (typ,stk),value in by[expiry].items()})
 
     def refresh(self, now):
         today = now // 1440
@@ -16762,7 +16863,7 @@ class LiveState:
             # This covers historical signal reference changes and distant hedges.
             # The existing 24-contract budget still fails closed.
             for typ,off,expiry_role in getattr(self,"basket_offsets",()):
-                expiry=self.next_expiry if expiry_role=="next" else self.expiry
+                expiry=self.expiry_for_role(expiry_role)
                 if expiry is None:raise ValueError("Basket expiry unavailable")
                 grid=np.array(sorted(k[1] for k in self.contracts
                                      if k[0]==typ and self.key_expiry(k)==expiry))
@@ -16774,7 +16875,7 @@ class LiveState:
                         if not 0<=k<len(grid):raise ValueError("Basket offset unavailable")
                         self.fetched.add(self.contract_key(typ,grid[k],expiry.isoformat()))
             for typ,target,expiry_role in getattr(self,"basket_fixed",()):
-                expiry=self.next_expiry if expiry_role=="next" else self.expiry
+                expiry=self.expiry_for_role(expiry_role)
                 if expiry is None:raise ValueError("Fixed strike expiry unavailable")
                 grid=[k[1] for k in self.contracts if k[0]==typ and self.key_expiry(k)==expiry]
                 self.fetched.add(self.contract_key(typ,exact_fixed_strike(grid,target),expiry.isoformat()))
@@ -16782,7 +16883,7 @@ class LiveState:
             # evaluator uses. Include historical spot references as the worker
             # replays today's completed minutes. Never truncate to fit budget.
             for typ,steps,expiry_role in getattr(self,"basket_dynamic",()):
-                expiry=self.next_expiry if expiry_role=="next" else self.expiry
+                expiry=self.expiry_for_role(expiry_role)
                 if expiry is None:raise ValueError("Basket expiry unavailable")
                 grid=np.array(sorted(k[1] for k in self.contracts
                                      if k[0]==typ and self.key_expiry(k)==expiry))
@@ -16873,7 +16974,7 @@ class LiveState:
         if V._strict_paper and (getattr(self,"basket_offsets",()) or getattr(self,"basket_dynamic",()) or getattr(self,"basket_fixed",())):
             V._basket_catalog_strikes={(day_int(expiry.isoformat()),typ):
                 np.array(sorted(k[1] for k in self.contracts if k[0]==typ and self.key_expiry(k)==expiry))
-                for expiry in (self.expiry,self.next_expiry) if expiry is not None for typ in ("CE","PE")}
+                for expiry in sorted({self.key_expiry(k) for k in self.contracts}) for typ in ("CE","PE")}
         return V
 
 
@@ -17024,7 +17125,8 @@ def paper_live(sess):
     LS = LiveState(feed, inst, int(sess.get("band", 3)), int(G["min_dte"]))
     LS.slot = slot
     if binding.get("authority")=="postgresql":
-        LS.basket_offsets=bound_basket_offsets(sess["settings"],allow_fixed=True)
+        LS.basket_offsets=bound_basket_offsets(sess["settings"],allow_fixed=True,allow_selected=True)
+        LS.selected_expiries=bound_basket_selected(sess["settings"])
         LS.basket_fixed=bound_basket_fixed(sess["settings"])
         LS.basket_dynamic=bound_basket_dynamic(sess["settings"])
         LS.expiry_count=2 if any(exp=="next" for _,_,exp in LS.basket_offsets+LS.basket_dynamic+LS.basket_fixed) else 1
@@ -17323,7 +17425,7 @@ def recover_bound_paper_run(owner,route,feed,store,dataset,snapshot,version,*,cl
     return sess["id"]
 
 
-def bound_basket_offsets(st,*,allow_fixed=False):
+def bound_basket_offsets(st,*,allow_fixed=False,allow_selected=False):
     """Use the existing basket engine; reject features it cannot model faithfully
     with the currently bound complete-minute feed."""
     offsets=set()
@@ -17334,8 +17436,10 @@ def bound_basket_offsets(st,*,allow_fixed=False):
             leg=case["legs"][0];sk=leg["strike"]
             if sk["mode"] not in modes:
                 raise ValueError("Unsupported single-leg strike selection")
+            if leg["exp"]!="near" and not allow_selected:
+                raise ValueError("Unsupported single-leg expiry selection")
             if sk["mode"]=="offset":
-                offsets.add((leg["opt"],int(sk["off"]),"near"))
+                offsets.add((leg["opt"],int(sk["off"]),expiry_role(leg)))
             elif sk["mode"] in ("prem","delta"):
                 basket_search_steps(sk.get("search_steps",45))
                 target=sk["prem"] if sk["mode"]=="prem" else sk["delta"]
@@ -17347,7 +17451,7 @@ def bound_basket_offsets(st,*,allow_fixed=False):
         basket_size_multiplier(cfg)
         for leg in case["legs"]:
             sk=leg["strike"]
-            if leg["exp"] not in ("near","next") or sk["mode"] not in modes:
+            if (leg["exp"] not in ("near","next") and not allow_selected) or sk["mode"] not in modes:
                 raise ValueError("Unsupported basket expiry or strike selection")
             if sk["mode"] in ("prem","delta"):
                 basket_search_steps(sk.get("search_steps",45))
@@ -17355,20 +17459,26 @@ def bound_basket_offsets(st,*,allow_fixed=False):
                 if not math.isfinite(target) or target<=0 or (sk["mode"]=="delta" and target>1):
                     raise ValueError("Invalid basket dynamic strike target")
             if sk["mode"]=="offset":
-                offsets.add((leg["opt"],int(sk["off"]),leg["exp"]))
+                offsets.add((leg["opt"],int(sk["off"]),expiry_role(leg)))
     return sorted(offsets)
+
+
+def bound_basket_selected(st):
+    dates=sorted({lg["expiry_date"] for c in st["cases"] if c["on"] for lg in c["legs"] if lg["exp"]=="selected"})
+    if len(dates)>2:raise ValueError("Paper selected expiry limit exceeded")
+    return dates
 
 
 def bound_basket_fixed(st):
     """Exact absolute contracts needed by authenticated Paper (not Live)."""
-    return sorted({(leg["opt"],float(leg["strike"]["fixed"]),leg["exp"])
+    return sorted({(leg["opt"],float(leg["strike"]["fixed"]),expiry_role(leg))
                    for case in st["cases"] if case["on"] for leg in case["legs"]
                    if leg["strike"]["mode"]=="fixed"})
 
 
 def bound_basket_dynamic(st):
     """Only call after bound_basket_offsets has validated the strategy."""
-    windows={(leg["opt"],basket_search_steps(leg["strike"].get("search_steps",45)),leg["exp"])
+    windows={(leg["opt"],basket_search_steps(leg["strike"].get("search_steps",45)),expiry_role(leg))
                    for case in st["cases"] if case["on"]
                    for leg in case["legs"] if leg["strike"]["mode"] in ("prem","delta")}
     for case in st["cases"]:
@@ -17377,7 +17487,7 @@ def bound_basket_dynamic(st):
         if bk.get("adjust") or bk.get("auto_hedge"):
             for leg in case["legs"]:
                 if leg["action"]=="SELL":
-                    windows.add((leg["opt"],basket_search_steps(bk.get("adjust_search_steps",5)),leg["exp"]))
+                    windows.add((leg["opt"],basket_search_steps(bk.get("adjust_search_steps",5)),expiry_role(leg)))
     return sorted(windows)
 
 
@@ -17413,9 +17523,10 @@ def _paper_start(payload, *, trusted=None, library_owner=None):
     if st["general"].get("chart") == "prem":
         raise ValueError("পেপার ট্রেড এখন শুধু স্পট-সিগন্যাল মোডে চলে (প্রিমিয়াম-চার্ট মোডে নয়)")
     if trusted is not None:
-        bound_basket_offsets(st,allow_fixed=True)
-    elif mode=="live" and bound_basket_fixed(st):
-        raise ValueError("Fixed strike market-data Paper requires authenticated PostgreSQL Trading workspace")
+        bound_basket_offsets(st,allow_fixed=True,allow_selected=True)
+        bound_basket_selected(st)
+    elif mode=="live" and (bound_basket_fixed(st) or any(lg["exp"]!="near" for c in st["cases"] if c["on"] for lg in c["legs"])):
+        raise ValueError("Fixed strike/explicit expiry market-data Paper requires authenticated PostgreSQL Trading workspace")
     elif any(c["on"] and len(c["legs"]) > 1 for c in st["cases"]):
         raise ValueError("Multi-leg market-data Paper requires the authenticated PostgreSQL Trading workspace")
     D = trusted["dataset"] if trusted is not None else DATA["D"]
@@ -19742,28 +19853,30 @@ const isMulti = c => !!(c.legs && c.legs.length > 1);
 const JJ = x => JSON.parse(JSON.stringify(x));
 function legFromCaseJS(c) {
   const st = JJ(c.strike); if (st.delta == null) st.delta = 0.25;
-  return {action: c.action, opt: c.opt, role: 'main', exp: 'near', lots: 1, strike: st, sl: JJ(c.sl), tp: JJ(c.tp), trail: JJ(c.trail), be: JJ(c.be), tg: JJ(c.tg)};
+  const prior=Array.isArray(c.legs)&&c.legs.length===1?c.legs[0]:{};
+  const exp=c.exp||prior.exp||'near';
+  return {action: c.action, opt: c.opt, role: 'main', exp, ...(exp==='selected'?{expiry_date:c.expiry_date||prior.expiry_date}:{}), lots: 1, strike: st, sl: JJ(c.sl), tp: JJ(c.tp), trail: JJ(c.trail), be: JJ(c.be), tg: JJ(c.tg)};
 }
 function applyTemplate(ci, key) {
   const T = META.case_templates[key]; if (!T) return;
   const c = S.cases[ci];
   c.name = T.name; c.trigger = T.trigger; c.basket = JJ(T.basket); if (T.entry_time) c.entry_time = T.entry_time;
   if (T.legs.length === 1) {
-    const l = T.legs[0]; c.legs = null; c.action = l.action; c.opt = l.opt; c.strike = JJ(l.strike); c.sl = JJ(l.sl); c.tp = JJ(l.tp); c.trail = JJ(l.trail); c.be = JJ(l.be);
+    const l = T.legs[0]; c.legs = null; delete c.exp; delete c.expiry_date; c.action = l.action; c.opt = l.opt; c.strike = JJ(l.strike); c.sl = JJ(l.sl); c.tp = JJ(l.tp); c.trail = JJ(l.trail); c.be = JJ(l.be);
   } else { c.legs = JJ(T.legs); c.action = c.legs[0].action; c.opt = c.legs[0].opt; }
   persist(); renderBuild(); $('#status').textContent = '✓ টেমপ্লেট বসেছে: ' + T.name + ' — এবার Run দিন';
 }
 function singleLegRepresentable(l) {
-  // The legacy single-leg runtime has one near-expiry unit and no hedge role.
-  return !!l && l.exp==='near' && Number(l.lots)===1 && l.role==='main';
+  // Single leg supports exact expiry, but not a hedge role or extra leg multiplier.
+  return !!l && ['near','next','selected'].includes(l.exp) && (l.exp!=='selected'||payoffDay(l.expiry_date)) && Number(l.lots)===1 && l.role==='main';
 }
 function backToSingle(c) {
   const l = c.legs[0];
   if (!singleLegRepresentable(l)) {
-    toastMsg('একক লেগে ফেরার আগে কাছের এক্সপায়ারি, লট ×১ এবং মূল ভূমিকা বাছুন।');
+    toastMsg('একক লেগে ফেরার আগে লট ×১, মূল ভূমিকা এবং বৈধ নির্বাচিত এক্সপায়ারি দিন।');
     return false;
   }
-  c.action = l.action; c.opt = l.opt; c.strike = JJ(l.strike); c.sl = JJ(l.sl); c.tp = JJ(l.tp); c.trail = JJ(l.trail); c.be = JJ(l.be); c.tg = JJ(l.tg || c.tg); c.legs = null;
+  c.action = l.action; c.opt = l.opt; c.strike = JJ(l.strike); c.sl = JJ(l.sl); c.tp = JJ(l.tp); c.trail = JJ(l.trail); c.be = JJ(l.be); c.tg = JJ(l.tg || c.tg); c.exp=l.exp; if(l.exp==='selected')c.expiry_date=l.expiry_date;else delete c.expiry_date; c.legs = null;
   return true;
 }
 // Draft-only copy: preserve every selected leg field, never silently flip
@@ -19779,12 +19892,19 @@ function finishLegCopy(message){
   const saved=persist();renderBuild();
   const status=$('#status');if(saved&&status)status.textContent=message;
 }
+function expiryControls(path,item,rerender) {
+  const mode=selCtl(path+'.exp',[['near','কাছের'],['next','পরের'],['selected','Selected date']],rerender);
+  if(!item.exp)mode.value='near';
+  const controls=[F('এক্সপায়ারি',mode)];
+  if(item.exp==='selected')controls.push(F('Selected expiry (YYYY-MM-DD)',txtCtl(path+'.expiry_date','YYYY-MM-DD')));
+  return controls;
+}
 function legCard(ci, k) {
   const c = S.cases[ci], lg = c.legs[k], p = 'cases.' + ci + '.legs.' + k;
   const rb = () => renderBuild();
   const box = h('div', {class: 'ind'}, h('b', {}, 'লেগ ' + (k + 1) + ': ' + lg.action + ' ' + lg.opt + (lg.role === 'hedge' ? ' (হেজ)' : '')));
   box.append(F('Action', selCtl(p + '.action', [['BUY', 'BUY'], ['SELL', 'SELL']], rb)), F('অপশন', selCtl(p + '.opt', [['CE', 'CE'], ['PE', 'PE']], rb)),
-    F('ভূমিকা', selCtl(p + '.role', [['main', 'মূল (main)'], ['hedge', 'হেজ']], rb)), F('এক্সপায়ারি', selCtl(p + '.exp', [['near', 'কাছের'], ['next', 'পরের']])),
+    F('ভূমিকা', selCtl(p + '.role', [['main', 'মূল (main)'], ['hedge', 'হেজ']], rb)), ...expiryControls(p,lg,rb),
     F('লট ×', numCtl(p + '.lots', 'লেগ লট', 1)),
     F('স্ট্রাইক বাছাই', selCtl(p + '.strike.mode', [['offset', 'ATM / ITM / OTM'], ['fixed', 'Fixed strike'], ['prem', 'প্রিমিয়াম কাছাকাছি'], ['delta', 'ডেল্টা কাছাকাছি']], rb)));
   if (lg.strike.mode === 'offset') box.append(F('স্ট্রাইক', selCtl(p + '.strike.off', OFFS, null, true)));
@@ -19837,7 +19957,9 @@ function payoffDay(value) {
 }
 function payoffPreviewMatches(r, day, expiry) {
   return !!r && r.source==='historical_dataset' && r.date===day &&
-    payoffDay(day) && payoffDay(r.expiry) && r.expiry>=day && (!expiry || r.expiry===expiry) &&
+    payoffDay(day) && payoffDay(r.expiry) && r.expiry>=day &&
+    (!r.base_expiry || (payoffDay(r.base_expiry)&&r.base_expiry>=day&&r.base_expiry<=r.expiry)) &&
+    (!expiry || (r.base_expiry||r.expiry)===expiry) &&
     typeof r.time==='string' && /^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/.test(r.time) &&
     Array.isArray(r.legs) && r.legs.length>0 && r.legs.every(l=>l &&
       (l.act==='BUY'||l.act==='SELL') && (l.opt==='CE'||l.opt==='PE') &&
@@ -19971,6 +20093,7 @@ function caseCard(ci) {
     ...(isMulti(c) ? [] : [
       F('Action', selCtl(p + '.action', [['BUY', 'BUY (কেনা)'], ['SELL', 'SELL (বিক্রি)']], () => renderBuild())),
       F('অপশন', selCtl(p + '.opt', [['CE', 'CE'], ['PE', 'PE']])),
+      ...expiryControls(p,c,()=>renderBuild()),
       F('স্ট্রাইক বাছাই', selCtl(p + '.strike.mode', [['offset', 'ATM / ITM / OTM'], ['fixed', 'Fixed strike'], ['prem', 'প্রিমিয়াম কাছাকাছি'], ...(S.general.chart==='prem'?[]:[['delta','ডেল্টা কাছাকাছি']])], () => renderBuild()))])
   );
   if (isMulti(c)) {

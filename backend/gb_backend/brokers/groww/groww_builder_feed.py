@@ -139,13 +139,13 @@ class GrowwPaperFeed:
         with self.session_factory() as session:
             return parse(download(session))[0]
 
-    def contracts(self, key, *, min_dte=0, expiry_count=1):
+    def contracts(self, key, *, min_dte=0, expiry_count=1, selected_expiries=()):
         # Select identities under the same lock as a candle sample; never
         # mix an old symbol with the newly selected exchange or minute.
         with self.lock:
-            return self._select_contracts(key,min_dte=min_dte,expiry_count=expiry_count)
+            return self._select_contracts(key,min_dte=min_dte,expiry_count=expiry_count,selected_expiries=selected_expiries)
 
-    def _select_contracts(self,key,*,min_dte,expiry_count):
+    def _select_contracts(self,key,*,min_dte,expiry_count,selected_expiries=()):
         # Failed selection must not leave old contracts eligible for reads.
         self.mapping = None
         if key not in INDEX_KEYS:
@@ -166,7 +166,7 @@ class GrowwPaperFeed:
             raise ValueError('Groww exact index identity unavailable')
         mapping = resolve_options(self.catalog,exchange=self.exchange,spot_symbol=symbol,
                                   spot_token=spots[0]['exchange_token'],as_of=self.now.date(),
-                                  min_dte=min_dte,expiry_count=expiry_count)
+                                  min_dte=min_dte,expiry_count=expiry_count,selected_expiries=selected_expiries)
         options=mapping['options']
         lots_by_expiry={}
         for o in options:

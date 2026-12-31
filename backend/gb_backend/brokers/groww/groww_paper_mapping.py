@@ -67,12 +67,13 @@ def _resolve_option_groups(catalog, *, exchange, spot_symbol, spot_token, as_of,
 
 
 def resolve_options(catalog, *, exchange, spot_symbol, spot_token, as_of, min_dte=0,
-                    expiry_count=1):
-    """Resolve the first one or two listed expiries without skipping gaps.
+                    expiry_count=1, selected_expiries=()):
+    """Resolve near/next plus at most two explicit selected dates without guessing.
 
     One remains the default for all existing callers. Two is an explicit
     opt-in for a future calendar/diagonal paper basket. A missing or
     incomplete second expiry must not silently become a same-expiry basket.
+    Explicit selected dates are Paper-only opt-in; absent dates are errors.
     """
     if type(expiry_count) is not int or expiry_count not in (1, 2):
         raise ValueError('invalid_expiry_count')
@@ -81,6 +82,17 @@ def resolve_options(catalog, *, exchange, spot_symbol, spot_token, as_of, min_dt
     selected = sorted(groups)[:expiry_count]
     if len(selected) != expiry_count:
         raise ValueError('insufficient_listed_expiries')
+    if not isinstance(selected_expiries,(tuple,list)) or len(selected_expiries)>2:
+        raise ValueError('invalid_selected_expiries')
+    explicit=[]
+    for raw in selected_expiries:
+        if not isinstance(raw,str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}',raw):
+            raise ValueError('invalid_selected_expiry')
+        expiry=date.fromisoformat(raw)
+        if expiry not in groups:raise ValueError('selected_expiry_unavailable')
+        explicit.append(expiry)
+    if len(set(explicit))!=len(explicit):raise ValueError('duplicate_selected_expiry')
+    selected=sorted(set(selected+explicit))
     options = []
     for expiry in selected:
         group = groups[expiry]
@@ -89,7 +101,7 @@ def resolve_options(catalog, *, exchange, spot_symbol, spot_token, as_of, min_dt
         options.extend(group)
     result = {'spot_groww_symbol':spot, 'expiry':selected[0].isoformat(),
               'options':options, 'master_date_verified':False, 'execution_eligible':False}
-    if expiry_count == 2:
+    if len(selected)>1:
         result['expiries'] = [expiry.isoformat() for expiry in selected]
     return result
 
