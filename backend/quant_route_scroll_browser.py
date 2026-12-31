@@ -1,5 +1,16 @@
 """Normal 390px mobile menu route scroll and owner-switch witness."""
 from playwright.sync_api import expect
+from time import monotonic
+
+
+def wait_scroll(page,target,timeout=5):
+    """Host-side bounded polling; do not ask CSP-restricted page to eval a string."""
+    deadline=monotonic()+timeout
+    while True:
+        actual=page.evaluate("() => window.scrollY")
+        if abs(actual-target)<=2:return
+        if monotonic()>=deadline:raise AssertionError(f"Expected scroll {target}, observed {actual}")
+        page.wait_for_timeout(40)
 
 
 def exercise_quant_route_scroll(browser,origin,open_page):
@@ -17,18 +28,18 @@ def exercise_quant_route_scroll(browser,origin,open_page):
         expect(p.locator('#quantBrokerRows [data-broker-slot]')).to_have_count(6)
         assert p.evaluate('document.documentElement.scrollHeight-innerHeight')>350
         p.evaluate('window.scrollTo(0,340)')
-        p.wait_for_function('Math.abs(window.scrollY-340)<=2')
+        wait_scroll(p,340)
         open_page(p,'Home')
         expect(p.locator('#t-home')).to_be_visible()
-        p.wait_for_function('window.scrollY<3')
+        wait_scroll(p,0)
         open_page(p,'Profile')
         expect(p.locator('#t-profile')).to_be_visible()
-        p.wait_for_function('Math.abs(window.scrollY-340)<=2',timeout=5000)
+        wait_scroll(p,340)
         # Same browser, same authenticated owner, updated local scroll replaces old.
         p.evaluate('window.scrollTo(0,180)')
-        p.wait_for_function('Math.abs(window.scrollY-180)<=2')
+        wait_scroll(p,180)
         open_page(p,'Home');open_page(p,'Profile')
-        p.wait_for_function('Math.abs(window.scrollY-180)<=2',timeout=5000)
+        wait_scroll(p,180)
         p.locator('#quantSignOut').click()
         expect(p.locator('#auth')).to_be_visible()
         sign_in('bob');open_page(p,'Profile')

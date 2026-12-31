@@ -57,6 +57,7 @@ class MappedSessionTests(unittest.TestCase):
     def test_missing_mapping_and_incomplete_or_invalid_bars(self):
         self.seed("OPTIDX","NSE_FNO",endpoint="rollingoption")
         self.assertEqual(self.review("OPTIDX","NSE_FNO")["state"], "unmapped")
+        self.assertEqual(self.model("OPTIDX","NSE_FNO",50)["state"],"unmapped")
         key = self.seed("FUTSTK","NSE_FNO")
         self.db.execute("UPDATE bars SET h=1 WHERE series_id=? AND ts=?", (key,self.start))
         self.db.commit()
@@ -90,7 +91,7 @@ class MappedSessionTests(unittest.TestCase):
                                         slip=0, charges_pct=0)
         self.settings["cases"][0].update(trigger="time", entry_time="09:20", exit=[])
         for kind, segment, units in (("EQUITY","NSE_EQ",1), ("FUTSTK","NSE_FNO",65),
-                                     ("INDEX","IDX_I",1)):
+                                     ("INDEX","IDX_I",1),("OPTIDX","NSE_FNO",50),("OPTSTK","NSE_FNO",25)):
             key=self.seed(kind,segment)
             self.db.execute("UPDATE bars SET o=110,h=111,l=109,c=110 WHERE series_id=? AND ts=?",
                             (key,self.start+15*60))
@@ -98,6 +99,8 @@ class MappedSessionTests(unittest.TestCase):
             result=self.model(kind,segment,units)
             model=result["model"]
             self.assertFalse(model["execution_eligible"])
+            self.assertFalse(model["expiry_payoff_available"] or model["broker_contract_metadata_verified"])
+            self.assertEqual(model["price_basis"],"exact_mapped_option_premium" if kind.startswith("OPT") else "exact_mapped_ohlc")
             self.assertEqual(model["units_per_lot"],units)
             self.assertEqual(model["net"],20*units)
             t,=model["trades"]
@@ -122,6 +125,26 @@ class MappedSessionTests(unittest.TestCase):
             self.assertEqual(replay["net"],model["net"])
             self.assertEqual(replay["trades"][0]["entry_liquidity"],"unknown")
             self.assertNotEqual(replay["source_sha256"],model["source_sha256"])
+
+    def test_short_exact_option_premium_is_price_scenario_not_expiry_loss_bound(self):
+        key=self.seed("OPTIDX","NSE_FNO")
+        self.settings["general"].update(tf=5,lots=2,sqoff="09:30",brokerage=0,slip=0,charges_pct=0)
+        self.settings["cases"][0].update(trigger="time",entry_time="09:20",exit=[],action="SELL")
+        self.db.execute("UPDATE bars SET o=90,h=91,l=89,c=90 WHERE series_id=? AND ts=?",(key,self.start+15*60))
+        self.db.commit()
+        model=self.model("OPTIDX","NSE_FNO",50)["model"]
+        self.assertEqual(model["net"],1000.)
+        self.assertEqual(model["trades"][0]["side"],"SELL")
+        self.assertEqual(model["chart"]["payoffs"][0]["points"],[{"price":89,"gross":1100.},{"price":101,"gross":-100.}])
+        self.assertFalse(model["expiry_payoff_available"] or model["broker_contract_metadata_verified"] or model["execution_eligible"])
+        self.assertIn("NOT an option expiry payoff",str(model["limitations"]))
+        self.assertEqual(model["source_snapshot"]["binding"]["security_id"],"13")
+        from gb_backend.strategy.mapped_model import reproduce
+        self.assertEqual(reproduce(engine,model),model)
+        self.settings["cases"][0]["strike"]["mode"]="fixed"
+        self.settings["cases"][0]["strike"]["fixed"]=100
+        with self.assertRaisesRegex(ValueError,"outside this model"):
+            self.model("OPTIDX","NSE_FNO",50)
 
     def test_report_export_has_consumed_inputs_only_and_detects_tampering(self):
         from gb_backend.strategy.mapped_model import reproduce,digest

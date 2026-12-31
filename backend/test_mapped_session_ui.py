@@ -75,6 +75,13 @@ function nested(e,predicate){if(typeof e==='string')return null;return predicate
  await model.onclick();assert.match(output.textContent,/does not match/);
  answer=resp({...calls.at(-1).body,day:day.value});delete answer.model_export;
  await model.onclick();assert.match(output.textContent,/does not match/);
+ subject.value='OPTIDX';subject.onchange();body.handlers.input();
+ answer=resp({...calls.at(-1).body,instrument:'OPTIDX',day:day.value});
+ await model.onclick();assert.match(output.textContent,/does not match/);
+ Object.assign(answer.model,{price_basis:'exact_mapped_option_premium',expiry_payoff_available:false,broker_contract_metadata_verified:false});
+ answer.model_export=JSON.stringify(answer.model);
+ await model.onclick();assert.match(output.text,/Historical option premium model only/);
+ assert.match(output.text,/NOT expiry payoff/);
  answer={error:'authentication_required'};await model.onclick();assert.equal(output.textContent,'authentication_required');
  answer=resp({...calls.at(-1).body,day:day.value},{security_id:'99'});await model.onclick();assert.match(output.textContent,/does not match/);
 })().catch(e=>{console.error(e);process.exitCode=1});

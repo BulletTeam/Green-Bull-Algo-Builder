@@ -210,6 +210,15 @@ def exercise_derivatives(pools,root):
                 (key,wall(FIRST,m),premium,premium+100,premium-100,premium,10,oi if m!=558 else None)
                 for m in (555,556,558)])
             c.execute("INSERT INTO ostate VALUES(?,?,?,?)",(key,1,3,"2026-11-28T10:00:00"))
+        # A second exact BN expiry on the same archived session, not a rolling selector.
+        c.executemany("INSERT INTO contracts VALUES(?,?,?,?,?,?,?,?,?)",[
+            (10,"NSE_FO|310|26-11-2026","BN",FIRST,24000,"CE",1,30,"BANKNIFTY 24000 CE nearer expiry"),
+            (11,"NSE_FO|311|26-11-2026","BN",FIRST,24000,"PE",1,30,"BANKNIFTY 24000 PE nearer expiry")])
+        for key,premium,oi in ((10,9000,100),(11,7000,75)):
+            c.executemany("INSERT INTO obars VALUES(?,?,?,?,?,?,?,?)",[
+                (key,wall(FIRST,m),premium,premium+100,premium-100,premium,10,oi)
+                for m in (555,556,558)])
+            c.execute("INSERT INTO ostate VALUES(?,?,?,?)",(key,1,3,"2026-11-28T10:00:00"))
         # Separate FIN fixture: three same-side exact archive strikes with
         # known convex completed-close premiums; never a market quote.
         for key,strike,premium in ((7,90,1500),(8,100,800),(9,110,400)):
@@ -232,12 +241,13 @@ def exercise_derivatives(pools,root):
             c.executemany("INSERT INTO obars VALUES(?,?,?,?,?,?,?,?)",[
                 (key,automatic_day+m,8000,8100,7900,8000,500,1500) for m in range(555,930)])
             c.execute("INSERT INTO ostate VALUES(?,?,375,?)",(key,1,"2026-10-23T10:00:00"))
-    paired_ids=[];density_ids=[]
+    paired_ids=[];term_ids=[];density_ids=[]
     for plan in pages(paired,"upstox_option"):
         assert store.apply_plan(ingest,plan,plans.report(plan)["sha256"])["state"]=="imported"
-        if plan["identity"]["underlying"]=="BN":paired_ids.append(plan["identity"]["series_id"])
+        if plan["identity"]["underlying"]=="BN":
+            (paired_ids if plan["identity"]["expiry"]==LAST else term_ids).append(plan["identity"]["series_id"])
         elif plan["identity"]["underlying"]=="FIN":density_ids.append(plan["identity"]["series_id"])
-    assert len(set(paired_ids))==2 and len(set(density_ids))==3
+    assert len(set(paired_ids))==2 and len(set(term_ids))==2 and len(set(density_ids))==3
     from gb_backend.database.pg_index_minutes import apply_plan as apply_spot, report as spot_report
     fin_spot=dict(version=1,source=SOURCE,instrument="FIN",first=FIRST,last=FIRST,rows=[
         dict(minute=wall(FIRST,m),open="100",high="100",low="100",close="100",volume=100)
@@ -270,6 +280,14 @@ def exercise_derivatives(pools,root):
             evidence=replay.json()
             assert evidence["archive_source"] and evidence["acquired_at"] is None and evidence["account_id"] is None
             assert evidence["report"]["series"][0]["observations"]==4
+            attribution=evidence["report"]["series"][0]["premium_attribution"]
+            assert (attribution["eligible_pairs"],attribution["nonconsecutive_pairs"],attribution["unmatched_spot_pairs"])==(2,1,0),attribution
+            components=attribution["component_sums"]
+            from decimal import Decimal
+            assert Decimal(components["observed_change"])==Decimal("4.5")
+            assert Decimal(components["observed_change"])==sum(Decimal(components[key]) for key in ("model_spot_change","model_time_change","unexplained_change"))
+            assert not attribution["execution_eligible"] and not attribution["calibrated"]
+            print("HISTORICAL PREMIUM ATTRIBUTION PG PASS: exact consecutive NIFTY pairs, gap excluded, matched-close model residual",flush=True)
             paired_response=c.post(history+"/read",json=paired_request)
             assert paired_response.status_code==200,paired_response.text
             pair_report=paired_response.json()["report"]
@@ -284,6 +302,11 @@ def exercise_derivatives(pools,root):
             assert first["observed_difference"]=="20.00000000" and first["spot_close"] is None
             assert first["parity_residual"] is None and first["parity_state"]=="spot_unavailable"
             assert pair_report["parity_summary"][0]["missing_spot"]==1
+            for series in pair_report["series"]:
+                attribution=series["premium_attribution"]
+                assert (attribution["eligible_pairs"],attribution["nonconsecutive_pairs"],attribution["unmatched_spot_pairs"])==(0,1,1),attribution
+                assert attribution["latest_pair"] is None and all(v is None for v in attribution["component_sums"].values())
+                assert not attribution["execution_eligible"] and not attribution["calibrated"]
             exp=pair_report["exposure_map"];assert not exp["market_wide"] and not exp["signed_positions_available"]
             assert exp["strikes"][0]["points"][0]["call_oi"]==120 and exp["strikes"][0]["points"][0]["put_oi"]==80
             assert exp["strikes"][0]["points"][2]["call_oi"] is None
@@ -312,6 +335,28 @@ def exercise_derivatives(pools,root):
             assert stored.status_code==200 and stored.json()["private"] is True
             assert stored.json()["report"]==p["report"] and stored.json()["evidence_sha256"]==p["evidence_sha256"]
             if name=="alice":alice_archive_snapshot=receipt["report_id"]
+            # Compare two saved exact expiries only. Verify private same-owner IDs/hashes.
+            near_args=dict(snapshot_args,expiry=FIRST,contracts=term_ids)
+            near_preview=c.post(history+"/snapshot",json=near_args)
+            assert near_preview.status_code==200,near_preview.text
+            near_saved=c.post(history+"/snapshot",json=dict(near_args,expected_sha256=near_preview.json()["evidence_sha256"]))
+            assert near_saved.status_code==200,near_saved.text
+            near=near_saved.json()
+            refs=[{k:x[k] for k in ("report_id","evidence_sha256")} for x in (near,receipt)]
+            term_body=dict(reports=refs,strike="24000",side="CE",rate_pct="5",expiry_cutoff="15:30")
+            term=c.post(history+"/term",json=term_body)
+            assert term.status_code==200,term.text
+            t=term.json();verify_receipt(t)
+            assert [x["expiry"] for x in t["rows"]]==[FIRST,LAST] and t["common_retained_preexpiry_minutes"]==2
+            assert all(x["pair_state"]=="parity_implied_from_completed_closes" for x in t["rows"])
+            assert not t["observed_forward_quote"] and not t["execution_eligible"]
+            assert c.post(history+"/term",json=dict(term_body,reports=[dict(refs[0],evidence_sha256="0"*64),refs[1]])).status_code==400
+            assert c.post(history+"/term",json=dict(term_body,account_id="forbidden")).status_code==400
+            library=c.get("/api/workspace/research/library").json()["items"]
+            assert {(x["option_day"],x["option_expiry"]) for x in library if x["report_id"] in {r["report_id"] for r in refs}}=={(FIRST,FIRST),(FIRST,LAST)}
+            if name=="alice":alice_term_refs=refs
+            else:assert c.post(history+"/term",json=dict(term_body,reports=alice_term_refs)).status_code==404
+            print("RETAINED OPTION TERM COMPARE PASS: real same-owner archive snapshots, exact common close, hash/owner and no account path",flush=True)
             print("OPTION ARCHIVE SNAPSHOT PASS: private exact central rows, paired closes, source hash and idempotence",flush=True)
             density_response=c.post(history+"/read",json=density_request)
             assert density_response.status_code==200,density_response.text

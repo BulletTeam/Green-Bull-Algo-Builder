@@ -1248,18 +1248,27 @@ class MarketMixin:
     def lab_financial_history(self,token,body):
         from gb_backend.ai.lab_layout import selection
         from gb_backend.ai.market_workbench import financial_history,seal
+        from gb_backend.ai.reviewed_action_replay import reviewed_action_replay,unavailable
+        requested=body.get("include_reviewed_actions",False)
+        if type(requested) is not bool:raise ValueError("invalid reviewed action request")
+        with self.identity.transaction() as c:
+            actor=self.principal(c,token)
+            owner_actions=requested and actor["role"]=="owner"
         members,_=selection('stock',[body['member']],None)
         through=financial_facts.financial_cutoff(body['through_day'])['through'] if 'through_day' in body else None
         if 'through_day' in body and through is None:raise ValueError('invalid financial cutoff')
         # One market snapshot supplies both the bars and their financial evidence.
         # A concurrent ingest must not splice later facts into an earlier read.
-        data=self.instrument_research(token,members[0],through_day=through,include_financial_history=True)
+        data=self.instrument_research(token,members[0],through_day=through,include_financial_history=True,include_reviewed_actions=owner_actions)
         if data['instrument'] is None:raise Denied('not_found')
         sample=data['financial_history']
         report=financial_history(data['bars'],sample['facts'])
-        with self.identity.transaction() as c:self.principal(c,token)
+        actions=reviewed_action_replay(data['bars'],data['reviewed_actions']) if owner_actions else unavailable('owner_scope_required' if requested else 'not_requested')
+        with self.identity.transaction() as c:
+            actor=self.principal(c,token)
+            if owner_actions and actor["role"]!="owner":raise Denied("forbidden")
         return seal(dict(exchange=data['exchange'],symbol=data['symbol'],instrument=data['instrument'],report=report,
-                         truncated=sample['truncated'],per_metric_limit=sample['per_metric_limit'],snapshot_atomic=True,
+                         action_history=actions,truncated=sample['truncated'],per_metric_limit=sample['per_metric_limit'],snapshot_atomic=True,
                          through_day=through.isoformat() if through else None))
 
     def lab_transaction_cost(self,token,body):
@@ -1374,9 +1383,16 @@ class MarketMixin:
 
     def lab_scenario_board(self,token,body):
         from gb_backend.ai.research_artifacts import board
-        with self.identity.transaction() as c:self.principal(c,token)
-        result=board(body["kind"],body["members"],body["draft"],body["branches"])
-        with self.identity.transaction() as c:self.principal(c,token)
+        with self.workspace(token) as (c,owner):pass
+        receipts={}
+        def load(rid):
+            if rid not in receipts:
+                if len(receipts)>=16:raise ValueError("portfolio risk saved report limit exceeded")
+                receipts[rid]=self.read_research(token,{"report_id":rid})
+            return receipts[rid]
+        result=board(body["kind"],body["members"],body["draft"],body["branches"],load_receipt=load)
+        with self.workspace(token) as (c,after):
+            if after!=owner:raise Denied("stale_or_missing")
         return result
 
     def lab_layout(self,token):
@@ -1402,6 +1418,15 @@ class MarketMixin:
                 if panel.get("sheet_pins"):
                     # Validate ownership even if current master selection changed; calculation itself fails closed.
                     for i in panel["sheet_pins"]:receipt(i)
+                for branch in panel.get("branches",[]):
+                    risk=branch["assumptions"].get("portfolio_inputs",{}).get("risk_scope")
+                    if risk:
+                        for ref in risk["reports"]:
+                            r=receipt(ref["report_id"])
+                            if (r.get("private") is not True or r["report"].get("timeframe")!="daily" or
+                                r["evidence_sha256"]!=ref["report_sha256"] or
+                                (r["report"].get("exchange"),r["report"].get("symbol"))!=(ref["exchange"],ref["symbol"])):
+                                raise ValueError("scenario risk pinned report mismatch")
         return layout
 
     def lab_projects(self,token):
@@ -1830,9 +1855,17 @@ class MarketMixin:
         with self.workspace(token) as (c,owner):
             rows=q(c,"""SELECT report_id,digest,created_at,report::jsonb->>'symbol' AS symbol,
                 report::jsonb->>'exchange' AS exchange,report::jsonb->>'timeframe' AS timeframe,
-                report::jsonb->>'as_of' AS as_of FROM gb_private.research_library
+                report::jsonb->>'as_of' AS as_of,report::jsonb->>'snapshot_kind' AS snapshot_kind,
+                report::jsonb->'source_scope'->>'expiry' AS option_expiry,
+                report::jsonb->'source_scope'->>'day' AS option_day FROM gb_private.research_library
                 WHERE owner_id=:u ORDER BY created_at DESC,report_id LIMIT 100""",u=owner).mappings().all()
-        return dict(items=[dict(r,report_id=str(r["report_id"]),created_at=r["created_at"].isoformat()) for r in rows],private=True)
+        items=[]
+        for r in rows:
+            item=dict(r,report_id=str(r["report_id"]),created_at=r["created_at"].isoformat())
+            if item.pop("snapshot_kind")!="option_archive_snapshot_v1":
+                item.pop("option_expiry");item.pop("option_day")
+            items.append(item)
+        return dict(items=items,private=True)
 
     def share_research(self,token,body):
         from desk_auth import username
@@ -1903,6 +1936,14 @@ class MarketMixin:
                     created_at=row["created_at"].isoformat(),expires_at=row["expires_at"].isoformat(),
                     report=report,permission="read_only",live=False,execution_eligible=False)
 
+    def lab_option_term_compare(self,token,body):
+        from gb_backend.ai.retained_option_term_compare import compare
+        with self.workspace(token) as (c,owner):pass
+        result=compare(body,lambda rid:self.read_research(token,{"report_id":rid}))
+        with self.workspace(token) as (c,after):
+            if after!=owner:raise Denied("stale_or_missing")
+        return result
+
     def read_research(self,token,body):
         from gb_backend.ai.research_evidence import canonical
         if not isinstance(body["report_id"],str):raise ValueError("invalid report id")
@@ -1917,15 +1958,17 @@ class MarketMixin:
                     report=report,canonical_json=row["report"],private=True)
 
     def instrument_research(self,token,body,*,history_limit=MAX_BARS,through_day=None,include_facts=False,
-                            include_financial_history=False,include_calendar=False):
+                            include_financial_history=False,include_calendar=False,include_reviewed_actions=False):
         with self.identity.transaction() as c:
-            self.principal(c,token)
+            actor=self.principal(c,token)
+            if include_reviewed_actions and actor["role"]!="owner":raise Denied("forbidden")
         return self._stored_instrument_research(body,history_limit=history_limit,through_day=through_day,
-                    include_facts=include_facts,include_financial_history=include_financial_history,include_calendar=include_calendar)
+                    include_facts=include_facts,include_financial_history=include_financial_history,include_calendar=include_calendar,
+                    include_reviewed_actions=include_reviewed_actions)
 
     def _stored_instrument_research(self,body,*,history_limit=MAX_BARS,through_day=None,include_facts=False,
-                                    include_financial_history=False,today=None,include_calendar=False):
-        """Server-only public market reader; no owner/private data access."""
+                                    include_financial_history=False,today=None,include_calendar=False,include_reviewed_actions=False):
+        """Server-only market reader; reviewed action archive flag requires owner gate upstream."""
         if history_limit not in (MAX_BARS,MAX_HISTORY,MAX_REGIME_BARS):raise ValueError('invalid history limit')
         today=today or dt.datetime.now(IST).date()
         symbol,exchange=body["symbol"],body["exchange"]
@@ -1971,6 +2014,11 @@ class MarketMixin:
                   AND (CAST(:cutoff AS timestamptz) IS NULL OR d.observed_at<:cutoff)
                 ORDER BY d.trade_day DESC,d.observed_at DESC LIMIT :n""",
                 i=match["instrument_id"],day_limit=day_limit,cutoff=cutoff if through_day else None,n=history_limit).mappings().all()
+            if include_reviewed_actions:
+                from .reviewed_action_history import read_reviewed_actions
+                action_cutoff=cutoff if through_day else c.execute(text("SELECT transaction_timestamp()")).scalar_one()
+                result["reviewed_actions"]=read_reviewed_actions(c,exchange,symbol,rows[-1]["trade_day"] if rows else None,
+                    rows[0]["trade_day"] if rows else None,action_cutoff)
             if rows and include_calendar:
                 from .market_inspector import calendar_rows
                 from gb_backend.market_data.chart_sessions import reviewed_calendar_day
