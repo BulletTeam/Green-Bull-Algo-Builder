@@ -2694,7 +2694,7 @@ function clearQuantChart(){
  const status=$('#quantChartStrategyStatus');if(status)status.textContent='Choose an index to see matching saved revisions.';
 }
 function clearQuantInstrument(clearSelection=true){
- ++quantInstrumentRev;quantInstrumentReport=null;clearQuantChart();
+ ++quantInstrumentRev;quantInstrumentReport=null;quantBuilder.refreshChartContext();clearQuantChart();
  for(const id of ['quantChartOpen','quantSwingOpen','quantLongOpen','quantFundOpen'])$('#'+id).disabled=true;$('#quantInstrumentData').replaceChildren();
  $('#quantInstrumentStatus').textContent='';$('#quantChartStatus').textContent='';
  if(clearSelection){quantSelectedInstrument=null;quantChartSourceModes.clear();quantChartTimeframes.clear();quantChartArchiveFrames.clear();quantChartArchiveWindows.clear();quantChartStyles.clear();$('#quantInstrumentTitle').textContent='';}
@@ -2919,7 +2919,7 @@ async function loadQuantInstrument(selection){
    host.replaceChildren(gbUIState('unavailable','No exact catalog identity or daily observations were found.'));
    return;
   }
-  quantInstrumentReport=data;
+  quantInstrumentReport=data;quantBuilder.refreshChartContext();
   host.replaceChildren(h('article',{class:'card'},
    h('p',{},'Catalog ISIN: '+(data.instrument.isin||'Unavailable')),
    h('strong',{},'₹'+last.close),h('p',{},'Stored close · '+last.day+' · acquired '+last.fetched_at),
