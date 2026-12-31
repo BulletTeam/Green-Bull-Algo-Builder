@@ -1861,6 +1861,8 @@ def main():
         exercise_kotak_recovery(pools)
         from pg_multicase_observation_ci import exercise_multicase_observation
         exercise_multicase_observation(pools)
+        from pg_paper_receipt_ci import exercise_paper_receipt
+        exercise_paper_receipt(pools)
         from pg_workspace_ci import exercise_workspace
         exercise_workspace(pools,directory)
         # Isolate the market suite from prior suites' deliberate login-throttling tests.

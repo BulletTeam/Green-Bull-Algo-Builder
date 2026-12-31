@@ -368,6 +368,94 @@ const quantPaper=(()=>{
   host.append(table);
   if(r.markers_truncated===true)host.append(node('p','Display limited to a bounded number of markers.'));
  }
+ function validatedPaperReceipt(r,item){
+  // An older server/summary may not have a revision receipt. Never display
+  // the current Library hash, a guessed case or a total from a partial list.
+  const q=r.paper_receipt;
+  if(q===undefined)return null;
+  const states=['revision_unavailable','not_sampled','model_evidence_incomplete','reconciled_model_receipt','retained_model_summary'];
+  const base=['source','synthetic_only','execution_eligible','live_orders_enabled','state'];
+  const identity=['strategy_id','saved_strategy_revision','engine_settings_sha256'];
+  const summary=['observed_minute','closed_trade_pnl','open_trade_mtm','total_pnl','closed_count','open_count','cases','open_trades'];
+  if(!q||q.source!=='persisted_paper_model'||q.synthetic_only!==true||q.execution_eligible!==false||
+     q.live_orders_enabled!==false||!states.includes(q.state))throw Error('Unexpected Paper receipt provenance');
+  if(q.state==='revision_unavailable'){
+   if(Object.keys(q).some(k=>!base.includes(k)))throw Error('Unexpected unverified Paper revision');
+   return q;
+  }
+  if(!uuid.test(item.strategy_id??'')||q.strategy_id!==item.strategy_id||
+     !hash.test(q.saved_strategy_revision??'')||!hash.test(q.engine_settings_sha256??''))
+   throw Error('Unexpected saved Paper revision');
+  const complete=['reconciled_model_receipt','retained_model_summary'].includes(q.state);
+  if(Object.keys(q).some(k=>![...base,...identity,...(complete?summary:[])].includes(k)))
+   throw Error('Unexpected Paper receipt fields');
+  if(!complete)return q;
+  if(q.state==='reconciled_model_receipt'&&(r.marker_source!=='paper_model_ledger'||
+     r.execution_evidence?.source!=='paper_model_ledger'||r.execution_evidence.synthetic_only!==true||
+     r.execution_evidence.live_orders_enabled!==false))throw Error('Unexpected synthetic ledger evidence');
+  const count=x=>Number.isSafeInteger(x)&&x>=0&&x<=1000;
+  const money=x=>typeof x==='number'&&Number.isFinite(x)&&Math.abs(x)<=1e12&&
+     Math.abs(x*100-Math.round(x*100))<.02;
+  const cents=x=>Math.round(x*100);
+  if(!Number.isSafeInteger(q.observed_minute)||q.observed_minute<=0||q.observed_minute!==r.observed_minute||
+     !count(q.closed_count)||!count(q.open_count)||q.closed_count+q.open_count>1000||
+     ![q.closed_trade_pnl,q.open_trade_mtm,q.total_pnl].every(money)||
+     cents(q.closed_trade_pnl)+cents(q.open_trade_mtm)!==cents(q.total_pnl)||
+     !Array.isArray(q.cases)||q.cases.length>32||!Array.isArray(q.open_trades)||q.open_trades.length!==q.open_count||
+     q.open_trades.length>128)throw Error('Unexpected Paper model totals');
+  const groups=new Map(),openCounts=new Map(),openTotals=new Map(),seen=new Set();
+  let last=-1,cc=0,oc=0,cp=0,op=0;
+  for(const g of q.cases){
+   if(!g||!Number.isSafeInteger(g.case_index)||g.case_index<=last||g.case_index>=32||
+      typeof g.case_name!=='string'||!g.case_name.length||g.case_name.length>100||
+      !count(g.closed_count)||!count(g.open_count)||!g.closed_count&&!g.open_count||
+      !money(g.closed_trade_pnl)||!money(g.open_trade_mtm)||
+      (!g.closed_count&&g.closed_trade_pnl!==0)||(!g.open_count&&g.open_trade_mtm!==0))
+    throw Error('Unexpected Paper case totals');
+   last=g.case_index;groups.set(g.case_index,g);cc+=g.closed_count;oc+=g.open_count;
+   cp+=cents(g.closed_trade_pnl);op+=cents(g.open_trade_mtm);
+  }
+  if(cc!==q.closed_count||oc!==q.open_count||cp!==cents(q.closed_trade_pnl)||op!==cents(q.open_trade_mtm))
+   throw Error('Paper case totals do not reconcile');
+  for(const t of q.open_trades){
+   if(!t||!groups.has(t.case_index)||!money(t.net)||typeof t.side!=='string'||!t.side.length||t.side.length>100||
+      !/^\d{4}-\d{2}-\d{2}$/.test(t.trade_date??'')||!/^([01]\d|2[0-3]):[0-5]\d$/.test(t.entry_time??''))
+    throw Error('Unexpected stored Paper open trade');
+   const key=JSON.stringify([t.case_index,t.trade_date,t.entry_time,t.side]);
+   if(seen.has(key))throw Error('Duplicate stored Paper trade');
+   seen.add(key);openCounts.set(t.case_index,(openCounts.get(t.case_index)||0)+1);
+   openTotals.set(t.case_index,(openTotals.get(t.case_index)||0)+cents(t.net));
+  }
+  for(const g of q.cases)
+   if((openCounts.get(g.case_index)||0)!==g.open_count||(openTotals.get(g.case_index)||0)!==cents(g.open_trade_mtm))
+    throw Error('Paper open trades do not reconcile');
+  return q;
+ }
+ function presentPaperReceipt(q){
+  const host=$('quantRunMarks');
+  host.append(node('h3','Saved Paper run receipt'));
+  if(!q||q.state==='revision_unavailable'){
+   host.append(node('p','Saved revision evidence unavailable in this checkpoint. No current or latest revision assumed.'));return;
+  }
+  const saved=node('p','Saved Library revision · '+q.saved_strategy_revision);
+  const engine=node('p','Normalized engine input SHA-256 · '+q.engine_settings_sha256);
+  for(const line of [saved,engine])line.setAttribute('style','overflow-wrap:anywhere');
+  host.append(saved,engine);
+  if(q.state==='not_sampled'){host.append(node('p','No completed model sample retained yet.'));return;}
+  if(q.state==='model_evidence_incomplete'){host.append(node('p','Model totals or open position evidence incomplete; no complete total inferred.'));return;}
+  const money=x=>(x<0?'−':'')+'₹'+Math.abs(x).toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2});
+  host.append(node('p',q.state==='reconciled_model_receipt'?'Persisted simulated fill ledger and model MTM; not broker fills.':
+    'Retained model summary only; simulated ledger proof unavailable.'),
+    node('strong','Total model P&L '+money(q.total_pnl)),
+    node('p','Closed trade P&L '+money(q.closed_trade_pnl)+' · Open trade MTM '+money(q.open_trade_mtm)),
+    node('p','Open trade MTM includes booked portions of open baskets. Stored model values, not a live quote.'));
+  for(const g of q.cases){
+   host.append(node('strong','Case '+(g.case_index+1)+' · '+g.case_name),
+    node('p',g.closed_count+' closed · '+g.open_count+' open · Closed '+money(g.closed_trade_pnl)+' · Open MTM '+money(g.open_trade_mtm)));
+   for(const t of q.open_trades.filter(t=>t.case_index===g.case_index))
+    host.append(node('p',t.trade_date+' '+t.entry_time+' · '+t.side+' · '+money(t.net)));
+  }
+ }
  function validatedObservationCases(e,item,r){
   // Grouped case evidence is available only for an explicitly stopped
   // observation ledger, never as a Live configuration or a send permit.
@@ -468,9 +556,10 @@ const quantPaper=(()=>{
    if(r.run_id!==item.run_id||r.instrument!==item.instrument||r.execution_mode!==item.execution_mode||
       r.live_orders_enabled!==false||r.execution_eligible!==false||!Array.isArray(r.markers)||r.markers.length>400)
     throw Error('Unexpected stored run identity');
-   let observationCases=null;
+   let observationCases=null,paperReceipt=null;
    if(r.execution_mode==='paper'){
     if(r.markers_simulated!==true||!Array.isArray(r.bars))throw Error('Unexpected Paper chart evidence');
+    paperReceipt=validatedPaperReceipt(r,item);
     out.textContent='Paper checkpoint '+r.version+' · '+r.checkpoint_status+' · Simulated, not broker fills';
     if(r.bars.length){
      chart=new DeskCandleChart($('quantRunChart'));
@@ -518,6 +607,7 @@ const quantPaper=(()=>{
      (multicase?' · Observation only (no send authority)':'')+' · Existing evidence only; no broker was contacted';
    }
    presentMarks(r);
+   if(r.execution_mode==='paper')presentPaperReceipt(paperReceipt);
    if(observationCases!==null)presentObservationCases(observationCases);
   }catch(e){if(rev===selection&&gen===generation){
    $('quantRunMarks').replaceChildren();out.textContent='Stored run unavailable: '+e.message;
