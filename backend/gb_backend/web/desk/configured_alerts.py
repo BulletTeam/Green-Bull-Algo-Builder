@@ -11,10 +11,17 @@ HTML=r"""<details class="card" id="quantConfiguredAlerts"><summary>Configure ret
 <label>Comparator <select name="operator"><option value="gt">Above</option><option value="gte">At or above</option><option value="lt">Below</option><option value="lte">At or below</option><option value="eq">Equal</option><option value="cross_above">Cross above</option><option value="cross_below">Cross below</option></select></label>
 <label>Threshold <input name="threshold" type="number" step="any" required></label>
 <button type="submit">Save and enable rule</button></fieldset></form>
+<form id="quantPaperAlertForm"><fieldset disabled><legend>Retained Paper model P&amp;L rule</legend><p>Informational threshold on one selected persisted synthetic Paper run. Not a trade, real position, or strategy SL/target event. At most one positive notice per modeled session day; no provider or external delivery.</p>
+<label>Name <input name="name" maxlength="100" required></label>
+<label>Exact Paper run <select name="run_id" required style="width:100%;max-width:100%"><option value="">No reconciled run selected</option></select></label>
+<label>Model total P&amp;L <select name="operator"><option value="lte">At or below (loss threshold)</option><option value="gte">At or above (profit threshold)</option></select></label>
+<label>Signed threshold (₹) <input name="threshold" type="number" step="0.01" required></label>
+<button type="submit">Save and enable Paper rule</button></fieldset></form>
 <button type="button" id="quantConfiguredAlertRefresh">Refresh rules and evidence</button>
 <p id="quantConfiguredAlertStatus" role="status"></p><div id="quantConfiguredAlertRows"></div></details>"""
 JS=r"""const quantConfiguredAlerts=(()=>{
  const panel=document.getElementById('quantConfiguredAlerts'),form=document.getElementById('quantConfiguredAlertForm');
+ const paperForm=document.getElementById('quantPaperAlertForm'),paperFields=paperForm.querySelector('fieldset'),runSelect=paperForm.elements.run_id;
  const fields=form.querySelector('fieldset'),inputs=document.getElementById('quantAlertOperands'),status=document.getElementById('quantConfiguredAlertStatus'),rows=document.getElementById('quantConfiguredAlertRows'),refresh=document.getElementById('quantConfiguredAlertRefresh');
  const api=quantSession.request,hash=/^[a-f0-9]{64}$/,uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
  const node=(tag,txt)=>{const elm=document.createElement(tag);elm.textContent=txt;return elm;};
@@ -29,20 +36,20 @@ JS=r"""const quantConfiguredAlerts=(()=>{
   }
  }
  const current=(g,u)=>active&&panel.open&&g===generation&&u===quantSession.account();
- function lock(v){fields.disabled=v;refresh.disabled=v;for(const b of rows.querySelectorAll('button'))b.disabled=v;}
- function clear(){generation++;controller?.abort();controller=null;busy=false;rows.replaceChildren();status.textContent='';form.reset();timeframeFields();lock(true);}
- function valid(r){return r&&uuid.test(r.scan_id)&&hash.test(r.digest)&&typeof r.name==='string'&&typeof r.enabled==='boolean'&&Number.isSafeInteger(r.revision)&&r.revision>0&&r.criteria&&Array.isArray(r.criteria.symbols);}
+ function lock(v){fields.disabled=v;paperFields.disabled=v||runSelect.options.length<=1;refresh.disabled=v;for(const b of rows.querySelectorAll('button'))b.disabled=v;}
+ function clear(){generation++;controller?.abort();controller=null;busy=false;rows.replaceChildren();status.textContent='';form.reset();timeframeFields();paperForm.reset();runSelect.replaceChildren(new Option('No reconciled run selected',''));lock(true);}
+ function valid(r){return r&&uuid.test(r.scan_id)&&hash.test(r.digest)&&typeof r.name==='string'&&typeof r.enabled==='boolean'&&Number.isSafeInteger(r.revision)&&r.revision>0&&r.criteria&&(Array.isArray(r.criteria.symbols)||(r.criteria.timeframe==='paper_run'&&uuid.test(r.criteria.run_id)&&hash.test(r.criteria.saved_strategy_revision)&&hash.test(r.criteria.engine_settings_sha256)&&hash.test(r.criteria.dataset_sha256)));}
  function receiptView(r,title){
   const section=node('details','');section.append(node('summary',title));
   if(!r){section.append(node('p','No retained evidence yet.'));return section;}
   const known=['match','no_match','unavailable'].includes(r.state)&&hash.test(r.receipt_sha256)&&r.live===false&&r.execution_eligible===false;
   if(!known){section.append(node('p','Unverified receipt shape; refresh required.'));return section;}
-  section.append(node('p',r.state+' · reviewed day '+(r.observed_day||'unavailable')+(r.observed_minute?' · minute '+r.observed_minute:'')+' · SHA-256 '+r.receipt_sha256));
+  section.append(node('p',r.state+(r.timeframe==='paper_run'?' · model session day ':' · reviewed day ')+(r.observed_day||'unavailable')+(r.observed_minute?' · minute '+r.observed_minute:'')+' · SHA-256 '+r.receipt_sha256));
   const pre=node('pre',JSON.stringify(r,null,2));pre.style.whiteSpace='pre-wrap';pre.style.overflowWrap='anywhere';section.append(pre);return section;
  }
  function render(r,g,u){
-  const card=node('article','');card.className='card';card.style.overflowWrap='anywhere';card.append(node('h3',r.name),node('p',(r.enabled?'Enabled':'Disabled')+' · revision '+r.revision+' · '+(r.criteria.timeframe||'daily')+' · '+r.criteria.exchange+' '+r.criteria.symbols.join(', ')));
-  const definition=node('details','');const condition=node('pre',JSON.stringify(r.criteria.filters,null,2));condition.style.whiteSpace='pre-wrap';condition.style.overflowWrap='anywhere';definition.append(node('summary','Exact stored condition · '+r.digest.slice(0,12)),condition);card.append(definition);
+  const card=node('article','');card.className='card';card.style.overflowWrap='anywhere';card.append(node('h3',r.name),node('p',(r.enabled?'Enabled':'Disabled')+' · revision '+r.revision+' · '+(r.criteria.timeframe||'daily')+' · '+(r.criteria.timeframe==='paper_run'?'Synthetic Paper run '+r.criteria.run_id:r.criteria.exchange+' '+r.criteria.symbols.join(', '))));
+  const definition=node('details','');const condition=node('pre',JSON.stringify(r.criteria.timeframe==='paper_run'?r.criteria:r.criteria.filters,null,2));condition.style.whiteSpace='pre-wrap';condition.style.overflowWrap='anywhere';definition.append(node('summary','Exact stored condition · '+r.digest.slice(0,12)),condition);card.append(definition);
   card.append(receiptView(r.latest,'Latest evaluation'),receiptView(r.positive_receipt,'Newest immutable positive receipt'));
   const toggle=node('button',r.enabled?'Disable rule':'Enable rule');toggle.type='button';
   toggle.onclick=()=>{if(!current(g,u)||busy)return;return mutate('/api/workspace/scans/alerts/set',{scan_id:r.scan_id,digest:r.digest,enabled:!r.enabled},result=>{
@@ -57,6 +64,14 @@ JS=r"""const quantConfiguredAlerts=(()=>{
   try{const res=await api('/api/workspace/alerts/rules',undefined,controller.signal);if(!current(g,u))return;
    if(res.live!==false||res.execution_eligible!==false||!Array.isArray(res.items)||res.items.length>100||!res.items.every(valid)||new Set(res.items.map(x=>x.scan_id)).size!==res.items.length)throw Error('Unexpected alert scope.');
    for(const r of res.items)rows.append(render(r,g,u));status.textContent=res.items.length+' stored alert rule(s); at most 4 enabled.';
+   const previous=runSelect.value;runSelect.replaceChildren(new Option('Select a stored Paper run',''));
+   try{const runs=await api('/api/workspace/trading/runs',undefined,controller.signal);if(!current(g,u))return;
+     if(runs.live_orders_enabled!==false||!Array.isArray(runs.items)||runs.items.length>100)throw Error('Unexpected run list');
+     const paper=runs.items.filter(x=>x.execution_mode==='paper'&&uuid.test(x.run_id)&&uuid.test(x.strategy_id)&&Number.isSafeInteger(x.version)&&x.version>0);
+     if(new Set(paper.map(x=>x.run_id)).size!==paper.length)throw Error('Ambiguous run list');
+     for(const x of paper)runSelect.append(new Option(String(x.name||'Paper')+' · '+String(x.instrument||'')+' · '+x.run_id,x.run_id));
+     if(paper.some(x=>x.run_id===previous))runSelect.value=previous;
+   }catch(e){if(current(g,u))runSelect.replaceChildren(new Option('Stored Paper runs unavailable',''));}
   }catch(e){if(current(g,u))status.textContent='Private rules unavailable: '+String(e.message||e);}
   finally{if(current(g,u)){busy=false;controller=null;lock(false);}}
  }
@@ -73,6 +88,11 @@ JS=r"""const quantConfiguredAlerts=(()=>{
   if(value('timeframe')!=='daily')body.timeframe=value('timeframe');
   if(!body.name||!body.symbol||!body.threshold)return;
   mutate('/api/workspace/alerts/create',body,r=>{if(!valid(r)||r.enabled!==true||r.live!==false||r.execution_eligible!==false)throw Error('Activation not confirmed');form.reset();timeframeFields();});
+ };
+ paperForm.onsubmit=e=>{e.preventDefault();const value=k=>paperForm.elements.namedItem(k)?.value??'';
+  const body={name:value('name').trim(),run_id:value('run_id'),operator:value('operator'),threshold:value('threshold'),timeframe:'paper_run'};
+  if(!body.name||!uuid.test(body.run_id)||!body.threshold)return;
+  mutate('/api/workspace/alerts/create',body,r=>{if(!valid(r)||r.enabled!==true||r.live!==false||r.execution_eligible!==false||r.criteria.timeframe!=='paper_run'||r.criteria.run_id!==body.run_id)throw Error('Paper rule activation not confirmed');paperForm.reset();});
  };
  refresh.onclick=load;panel.addEventListener('toggle',()=>{if(panel.open&&active)load();else clear();});
  return {show(page){if(page==='alerts'){if(!active){active=true;if(panel.open)load();}}else{active=false;clear();panel.open=false;}}};
