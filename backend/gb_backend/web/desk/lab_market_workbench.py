@@ -155,6 +155,19 @@ function dockHistoricalResult(out,r,tool){const a=r.report;out.append(node('p',a
   }
   out.append(node('p','Terminal distribution and unobserved tails unavailable; not an executable price, forecast, or normalized probability.'));
  }
+ if(a.assumed_terminal_price_scenario){
+  const d=a.assumed_terminal_price_scenario;
+  out.append(node('h4','Assumed terminal-price model scenario (not observed probability)'),node('p',d.method),node('p','Explicit assumed IV '+d.iv_pct+'% · rate '+d.rate_pct+'% · '+d.state+(d.reason?' · '+d.reason:'')));
+  if(d.state==='assumed_terminal_price_scenario'){
+   out.append(node('p','Exact retained spot '+d.anchor_spot+' at '+d.anchor_close_time+' · reviewed expiry cutoff '+d.expiry_cutoff+' · '+d.common_retained_minutes+' common minutes'),
+    node('p','Model mean '+d.model_terminal_mean+' · median '+d.model_terminal_median+' · assumed probability above anchor '+d.model_probability_above_anchor_pct+'%'));
+   labTable(out,['Assumed return lower %','Upper %','Model probability %'],d.return_bins.map(x=>[x.lower_return_pct,x.upper_return_pct,x.probability_pct]));
+   labTable(out,['Model quantile %','Assumed terminal price'],d.terminal_price_quantiles.map(x=>[x.probability_pct,x.terminal_price]));
+   out.append(node('p','Model mass '+d.unrounded_model_mass_pct+'% · displayed rounding residual '+d.displayed_rounding_residual_pct+'% · '+d.rounding_note),
+    node('p','Spot retained row '+d.spot_retained_row_sha256+' · reviewed expiry calendar '+d.expiry_calendar_sha256+' · no calibration or observed tail inference.'));
+   labTable(out,['Exact selected contract series','Source batch SHA-256','Retained row SHA-256'],d.exact_selected_option_rows.map(x=>[x.series_id,x.source_batch_sha256,x.retained_row_sha256]));
+  }
+ }
  if(a.selected_curve_diagnostics&&['historical_options','parity','straddle_chart'].includes(tool))engineDetails(out,'Historical selected-strike IV skew and parity-implied forward',part=>{
   const c=a.selected_curve_diagnostics;part.append(node('p',c.method),node('p','Single exact expiry '+c.expiry+' · assumed rate '+c.rate_pct+'% · no observed forward quote or multi-expiry term structure.'));
   labTable(part,['Side','Left contract','Right contract','Exact pairs','Known model IV pairs','Latest exact close','Left IV %','Right IV %','Right − left pp'],c.skew.map(x=>[x.side,x.left_contract.label||x.left_contract.symbol,x.right_contract.label||x.right_contract.symbol,x.exact_minute_pairs,x.model_iv_pairs,x.latest?.close_time,x.latest?.left_model_implied_iv_pct,x.latest?.right_model_implied_iv_pct,x.latest?.right_minus_left_iv_pp]));
