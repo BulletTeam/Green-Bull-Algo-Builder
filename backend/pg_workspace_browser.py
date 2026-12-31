@@ -609,6 +609,26 @@ def _quant_scanner(browser, origin, alice, bob):
             expect(p.locator("#labPanels")).to_contain_text("Master Research Fusion")
             expect(p.locator("#labTimeframe")).to_have_value(frame)
             assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            if frame=="daily":
+                xray_path=origin+"/api/workspace/research/xray"
+                xray_calls=[]
+                def track_xray(req):
+                    if req.url==xray_path:xray_calls.append(req.url)
+                p.on("request",track_xray)
+                p.get_by_label("X-Ray observation",exact=True).select_option("0")
+                assert not xray_calls,"selecting a candle caused an implicit request"
+                with p.expect_response(lambda r:r.url==xray_path) as xray_reply:
+                    p.locator("#labXray").get_by_role("button",name="Read selected prefix metrics",exact=True).click()
+                assert xray_reply.value.ok,xray_reply.value.text()
+                assert xray_reply.value.request.header_value("x-gb-principal")==alice_uid
+                xray_witness=xray_reply.value.json();assert xray_witness["source_report_sha256"]==data["evidence_sha256"] and xray_witness["prefix_observations"]==1
+                expect(p.locator("#labXray")).to_contain_text("Selected prefix metrics")
+                expect(p.locator("#labXray")).to_contain_text("Session-dependent studies unavailable")
+                p.get_by_label("X-Ray observation",exact=True).select_option(str(len(data["bars"])-1))
+                expect(p.locator("#labXray [data-xray-prefix]")).to_be_empty()
+                assert len(xray_calls)==1
+                p.remove_listener("request",track_xray)
+                print("QUANT MARKET X-RAY PREFIX PASS: explicit existing chart observation, exact source/digest/principal and stale view cleared",flush=True)
             p.locator("#gbQuickTabs").get_by_role("button",name="FIXTUREB",exact=True).click()
         _open_quant_page(p,"Labs")
         expect(p.locator("#t-quant-labs")).to_be_visible()
@@ -2840,6 +2860,13 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#labEvidenceViews")).to_contain_text("Brier")
             page.get_by_label("X-Ray observation",exact=True).select_option("0")
             expect(page.locator("#labXray")).to_contain_text("No prior observation available")
+            with page.expect_response(lambda r:r.url==origin+"/api/workspace/research/xray") as selected_prefix:
+                page.locator("#labXray").get_by_role("button",name="Read selected prefix metrics",exact=True).click()
+            assert selected_prefix.value.ok,selected_prefix.value.text()
+            xray_context=selected_prefix.value.json();assert xray_context["prefix_observations"]==1 and len(xray_context["metrics"])==30
+            assert next(m for m in xray_context["metrics"] if m["key"]=="sma20")["value"] is None
+            expect(page.locator("#labXray")).to_contain_text("Prefix SHA-256")
+            expect(page.locator("#labXray")).to_contain_text("Session-dependent studies unavailable")
             page.locator("#labChart svg").focus()
             page.keyboard.press("End")
             expect(page.get_by_label("X-Ray observation",exact=True)).to_have_value("119")

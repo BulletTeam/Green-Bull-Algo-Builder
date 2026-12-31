@@ -330,6 +330,8 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
 
     if operational and hasattr(auth,'workspace_research'):
         post_ops['/api/workspace/research']=('workspace_research',{'symbol','exchange','timeframe','window'})
+    if operational and hasattr(auth,'workspace_xray_prefix'):
+        post_ops['/api/workspace/research/xray']=('workspace_xray_prefix',{'selection','evidence_sha256','report_id','day'})
     if operational and hasattr(auth,'workspace_calendar_chart_studies'):
         post_ops['/api/workspace/research/chart/calendar-studies']=('workspace_calendar_chart_studies',
             {'symbol','exchange','timeframe','window','evidence_sha256','studies'})
