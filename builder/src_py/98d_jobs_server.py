@@ -171,7 +171,7 @@ def completed_backtest_charts(D, settings, result):
         for j, leg in enumerate(legs):
             body = dict(leg)
             if trade.get("basket"):
-                body.update(date=trade["date"], case=trade.get("case"),
+                body.update(date=trade["date"], case=trade.get("case"), basket_leg=True,
                             side=" ".join(str(leg[k]) for k in ("act","opt","strike")),
                             legs=[dict(t=e["time"], px=e["price"], q=e["lots"], why=e.get("why",""))
                                   for e in leg.get("exit_details",[])

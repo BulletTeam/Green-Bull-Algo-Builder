@@ -1105,6 +1105,12 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
                          "entry_minute":int(x["t_in"]),"exit_minute":int(x["t_out"]),
                          "entry": round(x["entry"], 2), "exit": round(x["exit"], 2), "exit_avg":round(exit_notional/x["qty"],2),
                          "pnl": round(g, 2), "why": x["why"], "role": x["role"],
+                         # Presentation evidence from this exact modeled entry,
+                         # not the parent Case or reconstructed current rules.
+                         # Re-entry/roll uses a fresh basket_open_leg plan.
+                         "chart_levels": dict(raw_entry=x["entry_raw"], initial_sl=x["initial_sl"],
+                             target=x["tp_px"], partial_targets=[
+                                 dict(price=p,lots=n,tag=tag) for p,n,tag in x.get("partial_plan",[])]),
                          **({"exit_details":exits,"rem":remaining//leg_lot if marked else 0} if exits else {})})
         if modeled_units<=0 or not math.isclose(entry_credit-exit_credit,gross,rel_tol=1e-9,abs_tol=1e-7):
             raise ValueError("Basket modeled credit does not reconcile to gross P&L")
