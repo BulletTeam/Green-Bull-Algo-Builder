@@ -726,6 +726,22 @@ def exercise_market(pools,root):
         assert saved_scan.status_code==200,saved_scan.text
         scan_id=saved_scan.json()["scan_id"]
         assert c.post(scan+"/save",json={"name":"CI daily scan","criteria":criteria}).json()==saved_scan.json()
+        # Typed citations: owner-only immutable source identities, not scan recomputation.
+        scan_meta=next(x for x in c.get(scan+"/library").json()["items"] if x["scan_id"]==scan_id)
+        first_day=stored["report"]["bars"][0]["day"];last_day=stored["report"]["bars"][-1]["day"]
+        references=[dict(kind="strategy_revision",**{k:setup_item[k] for k in ("strategy_id","snapshot_hash")}),
+                    dict(kind="scan_definition",scan_id=scan_id,digest=scan_meta["digest"],created_at=scan_meta["created_at"]),
+                    dict(kind="research_range",report_id=stored["report_id"],evidence_sha256=stored["evidence_sha256"],created_at=stored["created_at"],first=first_day,last=last_day)]
+        cite_panel=dict(state["labs"][0]["panels"][0],notebook=dict(title="Exact citations",tags=[],hypothesis="",decision="",tasks=[],reports=[],citations=references))
+        cite_layout={"active":lab_id,"labs":[dict(state["labs"][0],panels=[cite_panel]) ]}
+        cite_project={"project_id":pid,"name":"Citation project","revision":2,"layout":cite_layout}
+        cite=c.post(dock+"/projects/save",json=cite_project)
+        assert cite.status_code==200,cite.text
+        assert c.post(dock+"/projects/read",json={"project_id":pid}).json()["layout"]==cite_layout
+        from copy import deepcopy
+        forged=deepcopy(cite_project);forged["revision"]=3;forged["layout"]["labs"][0]["panels"][0]["notebook"]["citations"][2]["evidence_sha256"]="f"*64
+        assert c.post(dock+"/projects/save",json=forged).status_code==404
+        assert c.post(dock+"/projects/read",json={"project_id":pid}).json()["revision"]==3
         saved_body={"criteria":None,"scan_id":scan_id,"after":None}
         assert c.post(scan+"/run",json=saved_body).json()["items"]==scanned["items"]
         assert c.post(scan+"/run",json={**body,"owner_id":"other"}).status_code==400
@@ -736,6 +752,7 @@ def exercise_market(pools,root):
         assert c.post(setup,json=setup_body).status_code==401
         assert c.post("/api/auth/login",json={"username":"bob","password":"ci-fixture-password-123"}).status_code==200
         assert c.get(scan+"/library").json()["items"]==[]
+        assert c.post(dock+"/projects/save",json={**cite_project,"project_id":str(uuid4()),"revision":0}).status_code==404
         assert c.post(setup,json=setup_body).status_code==404
         assert c.post(scan+"/run",json=saved_body).status_code==404
         assert c.post(scan+"/history",json={**saved_body,"start":"2025-09-29","end":"2025-10-01"}).status_code==404

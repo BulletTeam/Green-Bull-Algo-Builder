@@ -1363,6 +1363,41 @@ class MarketMixin:
             return dict(revision=row["revision"],layout=layout)
         return dict(revision=0,layout=None)
 
+    def _authorize_notebook_citations(self,token,citations,receipt):
+        """Verify each retained owner-scoped reference; never recompute a scan or backtest."""
+        from gb_backend.ai.research_artifacts import notebook_citations
+        def same_stamp(a,b):
+            return dt.datetime.fromisoformat(a.replace('Z','+00:00'))==dt.datetime.fromisoformat(b.replace('Z','+00:00'))
+        for ref in notebook_citations(citations):
+            kind=ref['kind']
+            if kind=='strategy_revision':
+                # Archived immutable revisions may remain cited in historical notebooks.
+                # Read only the exact owner row and verify the settings hash; never resolve latest.
+                from gb_backend.strategy.pg_strategy_library import verify_saved_revision
+                with self.workspace(token) as (c,owner):
+                    row=q(c,"""SELECT name,instrument,settings,revision_hash FROM gb_private.strategy_library
+                        WHERE owner_id=:u AND strategy_id=:s AND revision_hash=:h""",u=owner,s=uuid.UUID(ref['strategy_id']),h=ref['snapshot_hash']).mappings().first()
+                    if row is None:raise Denied('not_found')
+                    verify_saved_revision(row)
+            elif kind in ('backtest_run','scan_definition'):
+                with self.workspace(token) as (c,owner):
+                    if kind=='backtest_run':
+                        stamp=q(c,"""SELECT created_at FROM gb_private.completed_backtest_reports WHERE owner_id=:u
+                            AND run_id=:r AND strategy_id=:s AND revision_hash=:h""",u=owner,r=uuid.UUID(ref['run_id']),s=uuid.UUID(ref['strategy_id']),h=ref['snapshot_hash']).scalar()
+                    else:
+                        # This is the saved *definition*, not an immutable observed match.
+                        stamp=q(c,"""SELECT created_at FROM gb_private.saved_scans WHERE owner_id=:u
+                            AND scan_id=:s AND digest=:h""",u=owner,s=uuid.UUID(ref['scan_id']),h=ref['digest']).scalar()
+                    if stamp is None or not same_stamp(ref['created_at'],stamp.isoformat()):raise Denied('not_found')
+            else:
+                r=receipt(ref['report_id'])
+                if r['evidence_sha256']!=ref['evidence_sha256'] or not same_stamp(ref['created_at'],r['created_at']):raise Denied('not_found')
+                if kind=='research_range':
+                    report=r['report'];rows=report.get('bars')
+                    if report.get('timeframe')!='daily' or not isinstance(rows,list):raise Denied('not_found')
+                    days={x.get('day') for x in rows if isinstance(x,dict)}
+                    if ref['first'] not in days or ref['last'] not in days:raise Denied('not_found')
+
     def _authorized_lab_layout(self,token,layout):
         from gb_backend.ai.lab_layout import validate,strategy_references
         layout=validate(layout)
@@ -1375,6 +1410,7 @@ class MarketMixin:
         for lab in layout["labs"]:
             for panel in lab["panels"]:
                 for i in panel.get("notebook",{}).get("reports",[]):receipt(i)
+                self._authorize_notebook_citations(token,panel.get("notebook",{}).get("citations",[]),receipt)
                 if panel.get("sheet_pins"):
                     # Validate ownership even if current master selection changed; calculation itself fails closed.
                     for i in panel["sheet_pins"]:receipt(i)

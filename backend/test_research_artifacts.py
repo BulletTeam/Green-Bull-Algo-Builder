@@ -58,6 +58,19 @@ class ResearchArtifactsTests(TestCase):
                     [dict(kind='table',rows=[['a'],['b','c']])],[dict(kind='table',rows=[['x']*5])],blocks*3):
             with self.assertRaises(ValueError):notebook(dict(base,blocks=bad))
 
+    def test_notebook_typed_citations_exact_fields_and_scope_validation(self):
+        from gb_backend.ai.research_artifacts import notebook_citations
+        base=dict(title='Journal',tags=[],hypothesis='',decision='',tasks=[],reports=[])
+        timestamp='2026-01-01T12:00:00Z'
+        refs=[dict(kind='strategy_revision',strategy_id=self.ids[0],snapshot_hash='a'*64),
+              dict(kind='backtest_run',run_id=self.ids[1],strategy_id=self.ids[0],snapshot_hash='a'*64,created_at=timestamp),
+              dict(kind='scan_definition',scan_id=self.ids[2],digest='b'*64,created_at=timestamp),
+              dict(kind='research_range',report_id=self.ids[1],evidence_sha256='c'*64,created_at=timestamp,first='2025-01-01',last='2025-01-02')]
+        self.assertEqual(notebook(dict(base,citations=refs))['citations'],refs)
+        for bad in ([dict(refs[0],account_id='foreign')],[dict(refs[2],kind='scan_match')],[dict(refs[1],created_at='2026-01-01')],
+                    [dict(refs[3],first='2025-01-03')],[dict(refs[0],snapshot_hash='x')],[refs[0],refs[0]],refs*3):
+            with self.assertRaises(ValueError):notebook_citations(bad)
+
     def test_scenario_branch_receipts_and_isolation(self):
         a=dict(spot_shift_pct=0,iv_shift_pp=0,elapsed_days=0,rate_shift_pp=0,cost=0)
         row=dict(name='Stress',assumptions=a,shocks={'NSE:ABC':-20,'NSE:XYZ':10})
