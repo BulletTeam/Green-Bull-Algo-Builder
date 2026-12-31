@@ -813,6 +813,8 @@ def _quant_scanner(browser, origin, alice, bob):
         expect(p.locator("#scanStatus")).to_contain_text("Loaded immutable")
         assert not any(x["scan_id"]==saved["scan_id"] for x in
                        bob.request.get(origin+path+"/library").json()["items"])
+        from saved_scan_dock_browser import exercise_saved_scan_dock_browser
+        exercise_saved_scan_dock_browser(p,origin,saved)
         # A changed session cannot save another account's already-rendered draft.
         alice.add_cookies(bob.cookies())
         assert alice.request.get(origin+"/api/auth/me").json()["uid"]==bob_uid
