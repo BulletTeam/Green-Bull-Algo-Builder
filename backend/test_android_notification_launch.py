@@ -40,7 +40,8 @@ class AndroidNotificationLaunch(unittest.TestCase):
         self.assertIn('"system_enabled" to NotificationService.systemNotificationsEnabled(this)', MAIN)
         self.assertIn("?.areNotificationsEnabled() == true", SERVICE)
         self.assertIn("if (!canPost(context) || !systemNotificationsEnabled(context)) return false", SERVICE)
-        self.assertIn("if (!canPost(this) || !systemNotificationsEnabled(this)) return", SERVICE)
+        self.assertIn("if (!canPost(this)) return", SERVICE)
+        self.assertIn("if (!systemNotificationsEnabled(this)) return", SERVICE)
         self.assertIn("if (NotificationService.canPost(this) && NotificationService.systemNotificationsEnabled(this))", MAIN)
         panel = DART.split("class _NoticeControlsPanelState", 1)[1].split("class MarketStatus", 1)[0]
         self.assertIn("AppLifecycleState.resumed", panel)

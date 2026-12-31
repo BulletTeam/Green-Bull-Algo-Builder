@@ -143,7 +143,8 @@ class NotificationService : JobService() {
     }
 
     private fun poll() {
-        if (!canPost(this) || !systemNotificationsEnabled(this)) return
+        if (!canPost(this)) return
+        if (!systemNotificationsEnabled(this)) return
         val manager = getSystemService(NotificationManager::class.java)
         val cookie = sessionCookie() ?: return
         val batch = request("claim", cookie, JSONObject()) ?: return

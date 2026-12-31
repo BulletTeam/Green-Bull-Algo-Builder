@@ -136,7 +136,7 @@ void main() {
     await acknowledgeRisk(tester);
     final toggle = find.byKey(const Key('toggleNotices'));
     await tester.ensureVisible(toggle);
-    expect(find.textContaining('Android Settings'), findsOneWidget);
+    expect(find.text('নোটিফিকেশন বন্ধ: Android Settings থেকে এই অ্যাপের নোটিফিকেশন চালু করুন।'), findsOneWidget);
     expect(find.text('নোটিফিকেশনের অবস্থা যাচাই করুন'), findsOneWidget);
     await tester.tap(toggle);
     await tester.pumpAndSettle();
@@ -174,7 +174,7 @@ void main() {
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await tester.pumpAndSettle();
-    expect(find.textContaining('Android Settings'), findsOneWidget);
+    expect(find.text('নোটিফিকেশন বন্ধ: Android Settings থেকে এই অ্যাপের নোটিফিকেশন চালু করুন।'), findsOneWidget);
     final toggle = find.byKey(const Key('toggleNotices'));
     await tester.ensureVisible(toggle);
     expect(find.text('নোটিফিকেশন বন্ধ করুন'), findsOneWidget);
