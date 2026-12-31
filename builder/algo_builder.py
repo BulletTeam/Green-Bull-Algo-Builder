@@ -13423,11 +13423,12 @@ def vault_api(op, b):
         return {"folders": V.folders(), "items": V.list(), "trash": len(V.list(trash=True)), "dir": V.root()}
     if op == "trash_list":
         return {"items": V.list(trash=True)}
-    if op in ("run","run_chart"):
+    if op in ("run","run_export","run_chart"):
         if not isinstance(V,DBVault):raise ValueError("Saved backtest store unavailable")
-        if op=="run":
+        if op in ("run","run_export"):
             if set(b)!={"run_id"}:raise ValueError("Invalid saved run request")
-            return V.S.read_completed_backtest(V._u(),b["run_id"])
+            saved=V.S.read_completed_backtest(V._u(),b["run_id"])
+            return backtest_export_document(saved["result"]) if op=="run_export" else saved
         if set(b)!={"run_id","trade_index","leg_index"}:raise ValueError("Invalid saved chart request")
         return V.S.read_completed_backtest_chart(V._u(),b["run_id"],b["trade_index"],b["leg_index"])
     if op == "get":
@@ -17995,8 +17996,22 @@ def backtest_job_report(D, raw, src, result):
         coverage_certified=False, live_certified=False,
         limitations=["hash_identifies_loaded_archive_not_embedded_candles",
                      "no_point_in_time_exchange_universe_attestation",
-                     "historical_fill_model_not_broker_execution"],
+                     "historical_fill_model_not_broker_execution",
+                     "model_float_count_precision_not_raw_source_attestation"],
     )
+
+
+def backtest_export_document(result):
+    """Build the existing download envelope from the authoritative Python result."""
+    if not isinstance(result,dict) or not isinstance(result.get("report"),dict) or not isinstance(result.get("trades"),list):
+        raise ValueError("Completed historical report unavailable")
+    receipt=result["report"]
+    document=dict(receipt=receipt,stats=result["stats"],analytics=result.get("an"),
+                  equity=result.get("equity",[]),trades=result["trades"])
+    if result.get("saved_run"):
+        document.update(saved_run=result["saved_run"],complete_result=result,
+            chart_archive="Owner-scoped snapshots in Strategy Library; raw full input archive not embedded.")
+    return document
 
 
 def reproduce_backtest_export(D, document, *, instrument):
@@ -18310,11 +18325,15 @@ class BuilderRequestHandler(BaseHTTPRequestHandler):
                 return self._json({"feeds": list(CHART_FEEDS), "streams": STREAM_STATS})
             if u.path == "/api/paper/list":
                 return self._json(paper_list())
-            if u.path == "/api/job":
+            if u.path in ("/api/job","/api/job/export"):
                 jid = parse_qs(u.query).get("id", [""])[0]
                 j = JOBS.get(jid)
                 if not j or j.get("_owner")!=get_current_user(self):
                     return self._json({"status": "error", "error": "job নেই"})
+                if u.path=="/api/job/export":
+                    if j.get("status")!="done":
+                        return self._json({"error":"Completed historical report unavailable"},404)
+                    return self._json(backtest_export_document(j.get("result")))
                 return self._json({k:v for k,v in j.items() if k!="_owner"})
             return self._send(404, "not found", "text/plain")
         except Exception as e:
@@ -20621,6 +20640,7 @@ async function loadDS(inst, from, to, status, workspace) {
     return true;
   } catch (e) { say('ত্রুটি: ' + e.message); alert('ডেটা লোড হয়নি: ' + e.message); return false; }
 }
+const BACKTEST_JOB_IDS=new WeakMap();
 let BUSY = false;
 let LASTRUN = null, LASTCOPYORIGIN = null;
 let VLT = {folder: 'all', q: '', sort: 'upd', active: null, trash: false, trashItems: []};
@@ -20659,7 +20679,7 @@ async function runJob(payload, label) {
       const j = await api('/api/job?id=' + s.id);
       pg.style.width = Math.max(2, (j.progress || 0) * 100) + '%';
       st.textContent = label + ' ' + Math.round((j.progress || 0) * 100) + '%';
-      if (j.status === 'done') { st.textContent = 'শেষ (' + (j.secs || 0).toFixed(1) + ' সেকেন্ড)'; return j.result; }
+      if (j.status === 'done') { st.textContent = 'শেষ (' + (j.secs || 0).toFixed(1) + ' সেকেন্ড)'; if(payload.kind==='run'&&j.result?.report)BACKTEST_JOB_IDS.set(j.result,s.id);return j.result; }
       if (j.status === 'error') throw new Error(j.error);
     }
   } catch (e) {
@@ -20867,9 +20887,9 @@ function backtestReportDocument(result) {
 
 // Keep producer number spellings (1.0 vs 1, large exact integers) inside
 // both receipt copies. Never synthesize a canonical hash from JS numbers.
-function backtestReportJson(document){
+function backtestReportJson(document,validateOnly=false){
   const receipt=document.receipt,raw=receipt.settings_canonical_json;
-  if(typeof raw!=='string')return JSON.stringify(document,null,2);
+  if(typeof raw!=='string')return validateOnly?null:JSON.stringify(document,null,2);
   const parsed=JSON.parse(raw);
   const equal=(a,b)=>{
     if(a===b)return true;
@@ -20877,6 +20897,8 @@ function backtestReportJson(document){
     const keys=Object.keys(a);return keys.length===Object.keys(b).length&&keys.every(k=>Object.hasOwn(b,k)&&equal(a[k],b[k]));
   };
   if(!equal(parsed,receipt.settings))throw Error('Recorded input envelope differs');
+  if(document.complete_result&&!equal(document.complete_result.report,receipt))throw Error('Recorded report envelope differs');
+  if(validateOnly)return null;
   const objectJson=(obj,override)=>'{'+Object.entries(obj).flatMap(([key,v])=>{
     const encoded=Object.hasOwn(override,key)?override[key]:JSON.stringify(v);
     return encoded===undefined?[]:[JSON.stringify(key)+':'+encoded];
@@ -20897,21 +20919,40 @@ function backtestReportCard(result) {
   const status={observed:'বার পাওয়া গেছে',archive_missing:'অপশন আর্কাইভ নেই',
     no_option_rows:'এই সময়ে অপশন বার নেই',not_requested:'অপশন লোড করা হয়নি'};
   const exportStatus=h('p',{class:'note',role:'status','aria-live':'polite'});
-  const save=()=>{
+  const jobId=typeof BACKTEST_JOB_IDS!=='undefined'?BACKTEST_JOB_IDS.get(result):null;
+  const savedCandidate=result.saved_run;
+  const saved=typeof savedCandidate?.run_id==='string'&&/^[a-f0-9]{32}$/.test(savedCandidate.run_id)&&
+    typeof savedCandidate.strategy_id==='string'&&savedCandidate.strategy_id&&
+    savedCandidate.snapshot_hash===r.settings_sha256?savedCandidate.run_id:null;
+  const authoritative=!!(saved||jobId);
+  const save=async()=>{
     let bytes;
-    try{bytes=backtestReportJson(p);}
-    catch(e){exportStatus.textContent=e.message+' · download withheld.';return;}
+    try{
+      if(authoritative){
+        backtestReportJson(p,true);
+        const path=saved?'/api/vault/run_export':'/api/job/export?id='+encodeURIComponent(jobId);
+        const response=await fetch(path,{cache:'no-store',credentials:'same-origin',...(saved?{method:'POST',
+          headers:{'Content-Type':'application/json'},body:JSON.stringify({run_id:saved})}:{})});
+        bytes=await response.text();
+        const actual=JSON.parse(bytes);
+        if(LAST!==result)throw Error('This report is no longer selected');
+        if(!response.ok||actual.error||actual.receipt?.settings_sha256!==r.settings_sha256||
+           actual.receipt?.archive?.dataset_sha256!==a.dataset_sha256||
+           (saved&&(actual.saved_run?.run_id!==saved||actual.saved_run?.snapshot_hash!==result.saved_run.snapshot_hash||
+                    actual.saved_run?.strategy_id!==result.saved_run.strategy_id)))throw Error('Exact authoritative report unavailable');
+      }else bytes=backtestReportJson(p);
+    }catch(e){exportStatus.textContent=e.message+' · download withheld. No backtest rerun.';return;}
     const blob=new Blob([bytes],{type:'application/json'});
     const url=URL.createObjectURL(blob);
-    const link=h('a',{href:url,download:'gb-backtest-'+(result.saved_run?.run_id||r.settings_sha256.slice(0,12))+'.json'});
-    try { document.body.append(link);link.click(); } finally { link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000); }
+    const link=h('a',{href:url,download:'gb-backtest-'+(saved||r.settings_sha256.slice(0,12))+'.json'});
+    try{document.body.append(link);link.click();}finally{link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}
   };
   return h('section',{class:'card','data-result-panel':'ov','aria-label':'Backtest report'},
     h('h3',{},'ব্যাকটেস্ট রিপোর্ট'),
     h('p',{},'ডেটা: '+(a.instrument||'নাম অনুপলব্ধ')+' · '+a.base_minutes+' মিনিট · '+
       (c?((c.observed_from||'–')+' → '+(c.observed_to||'–')+' · '+(status[c.options]||'অপশন কভারেজ অজানা')):'লোড করা দিনের কভারেজ অজানা')),
     h('p', {class:'note'},'রিপোর্টে ব্যবহৃত সেটিং ও ডেটার SHA-256 আছে। ক্যান্ডেল ফাইল এতে নেই। সম্পূর্ণ এক্সচেঞ্জ কভারেজ বা আসল অর্ডার ফিল যাচাই করা হয়নি।'),
-    h('p',{class:'note'},typeof r.settings_canonical_json==='string'?'Exact engine input JSON retained for independent digest verification; the matching archive and engine revision are still required.':'Legacy report: exact producer JSON may be unavailable. Digest verification can fail after browser serialization.'),
+    h('p',{class:'note'},authoritative?'Download reads the authoritative stored or completed server report, including exact numeric payload. Loaded model precision is not raw provider-count attestation; matching archive and engine are required for replay.':'Display copy only: no authoritative server report reference. Exact input digest is retained when available; browser numeric precision and full result replay are not certified.'),
     h('button',{type:'button',class:'btn s',on:{click:save}},'⬇ রান রিপোর্ট JSON'),exportStatus);
 }
 

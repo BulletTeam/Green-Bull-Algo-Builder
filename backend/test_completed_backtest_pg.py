@@ -22,11 +22,14 @@ def exercise_completed_backtest(auth,reader,post,alice,bob,client):
     col=lambda x:str(x)
     spot=[dict(minute=minute+i,open="24000",high="24002",low="23998",close="24001",volume=100)
           for i in range(375)]
+    # PG loader explicitly withholds >2**53 source counts rather than
+    # converting to a rounded model float or falsely observed zero.
+    spot[4]["volume"]=2**53+1
     options=[]
     for i in range(375):
         px=100 if i<20 else 102
         options.append(dict(series_id="a"*64,ts=ts+i*60,trade_day=day,open=col(px),
-            high=col(px+1),low=col(px-1),close=col(px),volume=1000,oi=1000,
+            high=col(px+1),low=col(px-1),close=col(px),volume=2**53+1 if i==4 else 1000,oi=2**53+1 if i==4 else 1000,
             volume_zero_ambiguous=False,oi_zero_ambiguous=False))
     data=dict(scope={"instrument":"N50","first":day,"last":day,"spot_source":"legacy_gb_spot","option_archive":"upstox_option"},
         spot=spot,contracts=[dict(series_id="a"*64,expiry=expiry,option_type="CE",strike="24000",lot_size=65)],
@@ -51,6 +54,8 @@ def exercise_completed_backtest(auth,reader,post,alice,bob,client):
         assert first["backtest_performed"] and first["run_id"]==request["run_id"],first
         a=first["result"]["stats"]["all"]
         assert a["net"]==130,a
+        assert first["result"]["trades"][0]["liquidity"]["volume"] is None
+        assert first["result"]["trades"][0]["liquidity"]["oi"] is None
         assert first["input_snapshot"]==settings
         saved_raw=first["input_snapshot_canonical_json"]
         assert hashlib.sha256(saved_raw.encode()).hexdigest()==saved["snapshot_hash"]
@@ -63,6 +68,7 @@ def exercise_completed_backtest(auth,reader,post,alice,bob,client):
         assert first["execution_eligible"] is False and first["live_orders_enabled"] is False
         charts=post(alice,base+"report/chart",dict(run_id=request["run_id"],trade_index=0,leg_index=0))
         assert charts["spot"] and charts["prem"] and charts["marks"]["prem"]
+        assert any(v["v"] is None for v in charts["vol"])
         # A distinct completion ID cannot overwrite the earlier report.
         second=post(alice,base+"saved",dict(request,run_id=str(uuid4())))
         assert second["run_id"]!=first["run_id"]

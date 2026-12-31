@@ -5,7 +5,7 @@ import json
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock,patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from test_option_liquidity import Tests as OptionFixture
@@ -76,6 +76,26 @@ class JobReport(unittest.TestCase):
         altered=copy.deepcopy(exported);altered["trades"][0]["net"]+=1
         with self.assertRaisesRegex(ValueError,"reproduction differs"):
             gb.reproduce_backtest_export(f.fixture(),altered,instrument="N50")
+
+    def test_completed_job_authoritative_export_preserves_integer_and_owner(self):
+        big=1000000000000000128
+        result=dict(report={"schema_version":1},stats={"all":{"n":1}},trades=[{"volume":big}],equity=[])
+        jid="export-fixture"
+        handler=object.__new__(gb.BuilderRequestHandler)
+        handler.path="/api/job/export?id="+jid
+        handler._json=Mock()
+        with patch.dict(gb.JOBS,{jid:{"_owner":"alice","status":"done","result":result}}):
+            with patch.object(gb,"get_current_user",return_value="alice"):
+                handler.do_GET()
+            document=handler._json.call_args.args[0]
+            self.assertEqual(json.loads(json.dumps(document))["trades"][0]["volume"],big)
+            with patch.object(gb,"get_current_user",return_value="bob"):
+                handler.do_GET()
+            self.assertEqual(handler._json.call_args.args[0]["status"],"error")
+            self.assertNotIn("trades",handler._json.call_args.args[0])
+        with patch.dict(gb.JOBS,{jid:{"_owner":"alice","status":"running"}}),patch.object(gb,"get_current_user",return_value="alice"):
+            handler.do_GET()
+            self.assertEqual(handler._json.call_args.args[1],404)
 
     def test_queued_job_rejects_standard_workspace_change(self):
         saved=gb.DATA.copy()

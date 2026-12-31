@@ -65,8 +65,22 @@ def backtest_job_report(D, raw, src, result):
         coverage_certified=False, live_certified=False,
         limitations=["hash_identifies_loaded_archive_not_embedded_candles",
                      "no_point_in_time_exchange_universe_attestation",
-                     "historical_fill_model_not_broker_execution"],
+                     "historical_fill_model_not_broker_execution",
+                     "model_float_count_precision_not_raw_source_attestation"],
     )
+
+
+def backtest_export_document(result):
+    """Build the existing download envelope from the authoritative Python result."""
+    if not isinstance(result,dict) or not isinstance(result.get("report"),dict) or not isinstance(result.get("trades"),list):
+        raise ValueError("Completed historical report unavailable")
+    receipt=result["report"]
+    document=dict(receipt=receipt,stats=result["stats"],analytics=result.get("an"),
+                  equity=result.get("equity",[]),trades=result["trades"])
+    if result.get("saved_run"):
+        document.update(saved_run=result["saved_run"],complete_result=result,
+            chart_archive="Owner-scoped snapshots in Strategy Library; raw full input archive not embedded.")
+    return document
 
 
 def reproduce_backtest_export(D, document, *, instrument):
@@ -380,11 +394,15 @@ class BuilderRequestHandler(BaseHTTPRequestHandler):
                 return self._json({"feeds": list(CHART_FEEDS), "streams": STREAM_STATS})
             if u.path == "/api/paper/list":
                 return self._json(paper_list())
-            if u.path == "/api/job":
+            if u.path in ("/api/job","/api/job/export"):
                 jid = parse_qs(u.query).get("id", [""])[0]
                 j = JOBS.get(jid)
                 if not j or j.get("_owner")!=get_current_user(self):
                     return self._json({"status": "error", "error": "job নেই"})
+                if u.path=="/api/job/export":
+                    if j.get("status")!="done":
+                        return self._json({"error":"Completed historical report unavailable"},404)
+                    return self._json(backtest_export_document(j.get("result")))
                 return self._json({k:v for k,v in j.items() if k!="_owner"})
             return self._send(404, "not found", "text/plain")
         except Exception as e:
