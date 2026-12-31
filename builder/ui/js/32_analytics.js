@@ -99,7 +99,7 @@ function drawAdv(root, V) {
   const R = V.regime || {}, keys = Object.keys(R);
   if (keys.length) {
     root.append(h('h3', {}, '🌦 মার্কেট রেজিম অনুযায়ী (সিগন্যালের সময়ের মান)'));
-    keys.forEach(k => root.append(tbl(['রেজিম', 'ট্রেড', 'Win%', 'নেট ₹', 'PF', 'গড়/ট্রেড'], R[k].map(r => [r.k, r.n, r.win.toFixed(0) + '%', pn(r.net), f2(r.pf), pn(r.exp)]))));
+    keys.forEach(k => root.append(tbl(['রেজিম', 'ট্রেড', 'Win%', 'নেট ₹', 'PF', 'গড়/ট্রেড'], R[k].map(r => [r.k, r.n, r.win.toFixed(0) + '%', pn(r.net), statsRatio(r,'pf'), pn(r.exp)]))));
     root.append(h('div', {class: 'note'}, 'Entry-time observed regimes are descriptive; ATR uses preceding observations only. Changing rules after inspecting these results requires independent validation.'));
   }
   if (V.sync) {
