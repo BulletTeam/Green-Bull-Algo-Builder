@@ -215,3 +215,25 @@ class Tests(unittest.TestCase):
             self.assertFalse(r["execution_eligible"] or r["live_orders_enabled"] or r["full_reconciliation"])
             self.assertNotIn("PRIVATE-EQ",str(r));self.assertNotIn("private-one",str(r))
             self.assertEqual([c.args[0] for c in self.s.request.call_args_list],["GET","GET","GET","GET","POST"])
+
+    def test_actual_normalized_report_pack_whole_holdings_before_display_slice(self):
+        from kotak_portfolio_report import portfolio_totals
+        rows=[dict(symbol="FIXTURE"+str(i),exchangeSegment="nse_cm",quantity=2,averagePrice="1.25",
+                   mktValue="2.50") for i in range(201)]
+        empty={"stat":"Ok","stCode":200,"data":[]}
+        self.s.request.side_effect=[Response({"data":rows}),Response(empty),Response(empty),Response(empty),
+                                    Response({"stat":"Ok","stCode":200,"Net":"100"})]
+        report=k.fetch_reports(self.s,"https://cis.kotaksecurities.com",{})
+        self.assertTrue(report["complete"])
+        self.assertNotIn("complete",report["reports"]["holdings"])
+        full=portfolio_totals(report)
+        self.assertEqual(full["holding_market_value"],{"state":"reported","value":"502.50","rows":201})
+        self.assertEqual(full["coverage"]["holdings"],"reported")
+        self.assertFalse(full["account_identity_verified"] or full["execution_eligible"])
+        self.assertEqual(self.s.request.call_count,5)
+        item=report["reports"]["holdings"]
+        item.update(count=201,truncated=True,data=item["data"][:200])
+        clipped=portfolio_totals(report)
+        self.assertEqual(clipped["coverage"]["holdings"],"partial")
+        self.assertIsNone(clipped["holding_market_value"]["value"])
+        self.assertEqual(full["holding_market_value"]["value"],"502.50")
