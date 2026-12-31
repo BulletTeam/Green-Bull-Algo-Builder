@@ -1783,6 +1783,9 @@ def main():
             with engine.begin() as c:command.upgrade(config_for(target,c),'core_100')
             from test_completed_backtest_pg import exercise_core_100_upgrade
             exercise_core_100_upgrade(engine)
+            with engine.begin() as c:command.upgrade(config_for(target,c),'core_105')
+            from pg_multicase_observation_ci import exercise_core_105_observation_upgrade
+            exercise_core_105_observation_upgrade(engine)
         with engine.begin() as c:migrate(c,target)
         engine.dispose()
     pools={}

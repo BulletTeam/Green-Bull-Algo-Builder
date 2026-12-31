@@ -68,6 +68,9 @@ class MulticaseObservationReviewTests(TestCase):
         self.assertEqual((owner,run),(self.owner,self.run))
         if self.digest(settings)!=self.revision:raise ValueError("strategy revision mismatch")
         self.assertEqual(settings,self.settings) # never filtered or re-hashed per case
+        self.state["confirmed_case_groups"]=[dict(case_index=g["case_index"],strategy_id=g["strategy_id"],
+            strategy_revision=g["strategy_revision"],legs=[l for l in self.state["legs"] if l["leg_id"] in g["legs"]],
+            markers=[m for m in self.state["markers"] if m["leg_id"] in g["legs"]]) for g in self.groups]
         return self.state
 
     def review(self,settings=None):
@@ -93,6 +96,17 @@ class MulticaseObservationReviewTests(TestCase):
             self.assertFalse(case["execution_eligible"] or case["live_orders_enabled"])
             for forbidden in ("legs","side","quantity","contract","model_threshold","price"):
                 self.assertNotIn(forbidden,case)
+
+    def test_case_journal_hash_binds_shared_review_fence_not_other_case_fills(self):
+        from gb_backend.execution.multicase_review_journal import case_projection_digest
+        self.review()  # populate the actual per-case projection in this fixture
+        a,b=self.state["confirmed_case_groups"]
+        digest=case_projection_digest(a,self.state)
+        changed=deepcopy(self.state)
+        changed["confirmed_case_groups"][1]["legs"][0]["remaining_quantity"]=1
+        self.assertEqual(case_projection_digest(changed["confirmed_case_groups"][0],changed),digest)
+        changed["basket_abort_requested"]=True
+        self.assertNotEqual(case_projection_digest(changed["confirmed_case_groups"][0],changed),digest)
 
     def test_wrong_revision_and_pending_case_never_infer_fills(self):
         edited=deepcopy(self.settings);edited["cases"][0]["basket"]["mtm_tp"]=999
