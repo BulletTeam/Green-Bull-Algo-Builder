@@ -1,13 +1,16 @@
 """GB AI read-only command foundation; no model, microphone or order execution."""
 import re
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
 from gb_ai_validation import current_rule, replay
 from gb_ai_quant import features
-from gb_ai_walkforward import walkforward
-from gb_ai_regime import analyze as regime_analysis
+from gb_ai_walkforward import MAX_HISTORY, walkforward
+from gb_ai_regime import MAX_REGIME_BARS, analyze as regime_analysis
 from gb_ai_structure import structure
 from .gb_ai_swing_levels import levels as swing_levels
 from .gb_ai_gap_stats import gap_fill_stats
-from .instrument_research import summarize
+from .instrument_research import MAX_BARS
+from .prepared_math import prepared_daily_metrics
 
 # One grammar for the read-only backend and the browser's scope check.
 RESEARCH_TASKS = ("research", "risk", "backtest", "walkforward", "regime", "structure", "levels", "gaps")
@@ -131,9 +134,34 @@ def reply(task, selection, research=None, *, news=None):
                 research.get('execution_eligible') is not False or research.get('source')!='stored_yahoo_daily'):
             raise ValueError('invalid_research_scope')
         result['source'] = research['source']
-        bars = research['bars']
-        if task in ('levels','gaps'):
-            summarize(bars)
+        bars = research.get('bars')
+        bound = {'walkforward': MAX_HISTORY, 'regime': MAX_REGIME_BARS}.get(task, MAX_BARS)
+        if not isinstance(bars, (list, tuple)) or len(bars) > bound:
+            raise ValueError('invalid research observation bound')
+        # Only observed completed days with a valid retained acquisition clock
+        # may be represented as historical evidence. Metrics supplied alongside
+        # the rows are not authoritative and may belong to a different sample.
+        status = research.get('status')
+        if not isinstance(status, str) or not status or bool(bars) != (status == 'stored_history'):
+            raise ValueError('invalid research observation status')
+        now = datetime.now(ZoneInfo('Asia/Kolkata'))
+        prior = None
+        for row in bars:
+            try:
+                day = date.fromisoformat(row['day'])
+                fetched = datetime.fromisoformat(row['fetched_at'])
+                if (day.isoformat() != row['day'] or day >= now.date()
+                        or prior is not None and day <= prior
+                        or fetched.utcoffset() is None or fetched > now
+                        or fetched.astimezone(now.tzinfo).date() < day):
+                    raise ValueError('invalid research chronology')
+            except (KeyError, TypeError, ValueError, AttributeError, OverflowError) as exc:
+                raise ValueError('invalid research chronology') from exc
+            prior = day
+        # Reuse the canonical shared exact-sample scheduler, the same latest
+        # MAX_BARS slice as the instrument read. Longer replay/regime histories
+        # retain their original bounds and are validated by their own engines.
+        metrics = prepared_daily_metrics(bars[-MAX_BARS:]) if bars else {}
         if task == 'structure':
             result['structure_analysis'] = structure(bars)
         if task == 'levels':
@@ -150,7 +178,7 @@ def reply(task, selection, research=None, *, news=None):
             result['rule_analysis'] = current_rule(bars)
             result['quant_features'] = features(bars)
         if not bars:
-            result['message'] = 'Stored history unavailable: '+research['status']+'.'
+            result['message'] = 'Stored history unavailable: '+status+'.'
         else:
             result['as_of'] = bars[-1]['day']
             result['fetched_at'] = bars[-1]['fetched_at']
@@ -159,7 +187,7 @@ def reply(task, selection, research=None, *, news=None):
                       ('sample_max_drawdown_pct','Sample max drawdown %')) if task == 'risk' else (
                       ('latest_close','Stored close'),('sma20','SMA 20'),('sma50','SMA 50'),('rsi14','RSI 14'),
                       ('change_20_observations_pct','20-observation return %'))
-            result['evidence'] = [{'label':label,'value':research['metrics'].get(key)} for key,label in fields]
+            result['evidence'] = [{'label':label,'value':metrics.get(key)} for key,label in fields]
             result['limitations'] = ['Corporate actions and session coverage unverified',
                                      'Broker mapping and live quotes unverified',
                                      'Deterministic result. No model output or execution authority']
