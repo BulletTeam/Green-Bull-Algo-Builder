@@ -292,7 +292,12 @@ class SecureDeskActivity : Activity() {
         if (requestCode != saveExportRequest) return
         val bytes = pendingExport
         pendingExport = null
-        if (resultCode != RESULT_OK || bytes == null) return
+        if (resultCode != RESULT_OK) return
+        if (bytes == null) {
+            // Activity recreation/process death drops in-memory exports by design.
+            showNotice("Export interrupted. Retry from the Desk; the selected document may be empty.")
+            return
+        }
         val uri = result?.data
         try {
             require(uri?.scheme == "content")

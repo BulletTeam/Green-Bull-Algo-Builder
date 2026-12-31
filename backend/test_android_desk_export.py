@@ -60,6 +60,28 @@ class AndroidDeskExport(unittest.TestCase):
         """
         subprocess.run(["node", "-e", harness], check=True)
 
+    def test_real_producer_retains_blob_for_download_listener_then_revokes(self):
+        producer = (ROOT / "backend/gb_backend/web/desk/client.py").read_text()
+        producer = producer[producer.index("function downloadBacktestJson("):
+                            producer.index("// The shared evidence table")]
+        harness = """
+        const assert=require('node:assert/strict');
+        let revoke, started, objectUrl;
+        global.URL={createObjectURL:b=>{objectUrl=b;return 'blob:https://desk.example/abc';},
+          revokeObjectURL:u=>{assert.equal(u,'blob:https://desk.example/abc');objectUrl=null;}};
+        const fetchBlob=async()=>{if(!objectUrl)throw Error('revoked');return objectUrl;};
+        global.setTimeout=(cb,ms)=>{assert.equal(ms,1000);revoke=cb;};
+        global.document={createElement:()=>({click(){started=fetchBlob();},remove(){}}),body:{append(){}}};
+        """ + producer + """
+        (async()=>{
+         downloadBacktestJson({pnl:130,trade_count:1},'fixture.json');
+         assert(revoke);revoke();
+         assert.deepEqual(JSON.parse(await (await started).text()),{pnl:130,trade_count:1});
+         await assert.rejects(fetchBlob(),/revoked/);
+        })().catch(e=>{console.error(e);process.exitCode=1;});
+        """
+        subprocess.run(["node", "-e", harness], check=True)
+
     def test_generated_desk_csp_allows_only_self_and_local_blobs(self):
         from gb_backend.web.desk.quant_lab_shell import quant_lab_preview_document
         from gb_backend.web.desk.routes import SECURITY_HEADERS
@@ -78,6 +100,7 @@ class AndroidDeskExport(unittest.TestCase):
         self.assertIn("web.url != deskUrl", DESK)
         self.assertIn("delete window[", DESK)
         self.assertIn("pendingExport = null", DESK)
+        self.assertIn("the selected document may be empty", DESK)
 
 
 if __name__ == "__main__":
