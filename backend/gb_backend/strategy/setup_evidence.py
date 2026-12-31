@@ -25,7 +25,11 @@ def slot_supported(slot,available):
             names.update(engine.slot_source_names(slot,"right"))
         supported=names<=available
     else:
-        supported=slot["l"] in available and slot["r"] in available|{"number"}
+        # A saved editor row retains a RHS selection even when changed to a
+        # unary operator. Canonical Builder slot_operands returns no RHS for
+        # rising/falling: unavailable unused data must not change that rule.
+        supported=slot["l"] in available and (slot["op"] in ("rising","falling")
+                                              or slot["r"] in available|{"number"})
     return (supported
             and slot["op"] in OPS and slot["join"] in ("AND","OR")
             and math.isfinite(slot["num"]) and math.isfinite(slot["mul"])
@@ -33,14 +37,10 @@ def slot_supported(slot,available):
 
 
 def operands(engine,sources,slot,n):
-    np=engine.np
-    if slot.get("left_formula") or slot.get("right_formula"):
-        left,right=engine.slot_operands(sources,slot,n)
-        return left,right if right is not None else np.full(n,np.nan)
-    left=engine.shift_arr(sources[slot["l"]],slot["ls"])
-    right=(np.full(n,slot["num"]) if slot["r"]=="number" else
-           engine.shift_arr(sources[slot["r"]],slot["rs"])*slot["mul"])
-    return left,right
+    # Use exactly the Builder operand implementation for every slot, not just
+    # formula rows. In particular unary operators produce no right operand.
+    left,right=engine.slot_operands(sources,slot,n)
+    return left,right if right is not None else engine.np.full(n,engine.np.nan)
 
 
 def known_slots(engine,sources,slots,n):

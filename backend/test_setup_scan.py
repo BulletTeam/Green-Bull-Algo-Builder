@@ -36,6 +36,31 @@ class SavedSetupScanTests(TestCase):
         case=scan(self.saved,self.rows,self.day,self.day,engine=self.engine)["days"][0]["cases"][0]
         self.assertEqual(case["state"],"condition_source_or_operator_unavailable")
 
+    def test_saved_unary_trigger_does_not_require_hidden_rhs(self):
+        # Builder's rising operator uses only current/prior left values.
+        # The saved editor may retain its previous RHS selection (RSI), which
+        # has no session-local evidence and must not gate a unary operator.
+        for i,row in enumerate(self.rows):
+            v=101+i//5
+            row.update(open=str(v),high=str(v+1),low=str(v-1),close=str(v))
+        self.settings["cases"][0]["entry"]=[self.engine.slot("close","rising","rsi")]
+        result=scan(self.saved,self.rows,self.day,self.day,engine=self.engine)
+        c=result["days"][0]["cases"][0]
+        self.assertEqual((c["state"],c["matches"],c["unknown_bars"]),("spot_condition_matches",2,1))
+        self.assertEqual([sample["closed_at"] for sample in c["samples"]],
+                         ["2025-10-01T09:25:00+05:30","2025-10-01T09:30:00+05:30"])
+        self.assertTrue(all(sample["conditions"][0]["right"] is None for sample in c["samples"]))
+        self.assertEqual(result,seal_page(result))
+        self.assertFalse(result["execution_eligible"])
+        # Same RHS genuinely participates in a binary operator and remains unavailable.
+        self.settings["cases"][0]["entry"]=[self.engine.slot("close","above","rsi")]
+        denied=scan(self.saved,self.rows,self.day,self.day,engine=self.engine)["days"][0]["cases"][0]
+        self.assertEqual(denied["state"],"condition_source_or_operator_unavailable")
+        # An absent actual left operand is never approximated.
+        self.settings["cases"][0]["entry"]=[self.engine.slot("rsi","rising","close")]
+        denied=scan(self.saved,self.rows,self.day,self.day,engine=self.engine)["days"][0]["cases"][0]
+        self.assertEqual(denied["state"],"condition_source_or_operator_unavailable")
+
     def contract_dataset(self):
         from gb_backend.database.derivative_identity import upstox_option_identity
         expiry="2025-10-02"
