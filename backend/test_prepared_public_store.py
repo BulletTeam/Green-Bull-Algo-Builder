@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from gb_backend.ai.instrument_research import summarize,chart_sma_series
 from gb_backend.ai.research_risk import risk_metrics
-from gb_backend.ai.prepared_math import PreparedMath
+from gb_backend.ai.prepared_math import PreparedMath,public_disk_key,public_math_fingerprint
 from gb_backend.ai.prepared_public_store import PublicPreparedStore
 from gb_backend.ai.workspace_research import analyze
 from gb_backend.ai.research_evidence import canonical
@@ -42,13 +42,33 @@ class PublicPreparedStoreTests(TestCase):
             for p in store.directory.iterdir():
                 self.assertNotIn('PRIVATE',p.read_text());self.assertNotIn('NEVER_PERSIST',p.read_text());self.assertNotIn('fetched_at',p.read_text())
 
+    def test_implementation_fingerprint_prevents_old_durable_hit(self):
+        rows=bars();self.assertEqual(len(public_math_fingerprint()),32)
+        with TemporaryDirectory() as d:
+            store=PublicPreparedStore(Path(d)/'prepared')
+            first=PreparedMath();first.set_public_store(store)
+            expected=first.public_daily('daily-metrics-v1',rows)
+            source_key,_=first.key('daily-metrics-v1',rows);old=public_disk_key(source_key)
+            self.assertIsNotNone(store.get('daily-metrics-v1',old))
+            with patch('gb_backend.ai.prepared_math.public_math_fingerprint',return_value=b'X'*32):
+                new=public_disk_key(source_key);self.assertNotEqual(new,old)
+                fresh=PreparedMath();fresh.set_public_store(store)
+                self.assertEqual(fresh.public_daily('daily-metrics-v1',rows),expected)
+                self.assertEqual(fresh.stats()['durable_hits'],0)
+                self.assertEqual(fresh.stats()['durable_writes'],1)
+                self.assertIsNotNone(store.get('daily-metrics-v1',new))
+            with patch('gb_backend.ai.prepared_math.public_math_fingerprint',return_value=None):
+                no_source=PreparedMath();no_source.set_public_store(store)
+                self.assertFalse(no_source.stats()['durable_enabled'])
+                self.assertEqual(no_source.public_daily('daily-metrics-v1',rows),expected)
+
     def test_corruption_expiry_size_symlink_and_process_recovery(self):
         rows=bars();clock=[int(time())]
         with TemporaryDirectory() as d:
             directory=Path(d)/'prepared';store=PublicPreparedStore(directory,max_entries=2,ttl_seconds=3,clock=lambda:clock[0])
             first=PreparedMath();first.set_public_store(store)
             expected=first.public_daily('daily-metrics-v1',rows)
-            key,_=PreparedMath.key('daily-metrics-v1',rows);entry=directory/(key.hex()+'.json')
+            source_key,_=PreparedMath.key('daily-metrics-v1',rows);key=public_disk_key(source_key);entry=directory/(key.hex()+'.json')
             entry.write_bytes(b'corrupt');self.assertIsNone(store.get('daily-metrics-v1',key))
             other=PreparedMath();other.set_public_store(store)
             self.assertEqual(other.public_daily('daily-metrics-v1',rows),expected)

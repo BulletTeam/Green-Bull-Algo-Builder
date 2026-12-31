@@ -9,6 +9,9 @@ from concurrent.futures import Future, TimeoutError as FutureTimeout
 from contextlib import contextmanager
 from contextvars import ContextVar
 from hashlib import sha256
+from functools import lru_cache
+from importlib.resources import files
+import sys
 import json
 from threading import Condition, Lock, local
 from time import monotonic
@@ -19,6 +22,35 @@ class PreparedBusy(RuntimeError):
 
 
 _background = ContextVar("prepared_background", default=False)
+
+
+@lru_cache(maxsize=1)
+def public_math_fingerprint():
+    """Fingerprint only the bounded installed canonical source implementations.
+
+    A method label alone is not a durable algorithm identity. A changed
+    canonical implementation or Python runtime invalidates old disk keys even
+    if a developer accidentally omits a method version bump. If source is not
+    packaged or cannot be read, optional durable reuse remains disabled.
+    """
+    digest=sha256(b"green-bull-public-prepared-implementation-v1\0")
+    digest.update(repr((sys.implementation.name,sys.version_info[:3])).encode("ascii"))
+    try:
+        package=files(__package__)
+        for name in ("instrument_research.py","research_risk.py","prepared_math.py","prepared_public_store.py"):
+            with package.joinpath(name).open("rb") as source:
+                raw=source.read(128*1024+1)
+            if not raw or len(raw)>128*1024:return None
+            digest.update(name.encode("ascii"));digest.update(len(raw).to_bytes(4,"big"));digest.update(raw)
+        return digest.digest()
+    except (OSError,TypeError,AttributeError,ImportError):return None
+
+
+def public_disk_key(key):
+    fingerprint=public_math_fingerprint()
+    if fingerprint is None:return None
+    if type(key) is not bytes or len(key)!=32:raise ValueError("invalid public prepared source digest")
+    return sha256(b"green-bull-public-disk-key-v1\0"+fingerprint+key).digest()
 
 
 @contextmanager
@@ -218,7 +250,7 @@ class PreparedMath:
         with self.condition:
             if self.flights or self.running or self.queue or self.followers:
                 raise PreparedBusy("prepared computation budget busy")
-            self.public_store=store
+            self.public_store=store if store is not None and public_math_fingerprint() is not None else None
             self.public_store_suppressed=False
 
     def public_daily(self, method, bars):
@@ -227,18 +259,20 @@ class PreparedMath:
         if method not in METHODS:raise ValueError("unsupported public prepared calculation")
         from .instrument_research import summarize,chart_sma_series
         from .research_risk import risk_metrics
-        key,_=self.key(method,bars)
         def compute():
             with self.condition:
                 store=None if self.public_store_suppressed else self.public_store
-            if store is not None:
-                saved=store.get(method,key)
+            # Optional persistent path only; the default in-memory scheduler
+            # does not need another source digest or source-file read.
+            disk_key=public_disk_key(self.key(method,bars)[0]) if store is not None else None
+            if store is not None and disk_key is not None:
+                saved=store.get(method,disk_key)
                 if saved is not None:
                     with self.condition:self.durable_hits+=1
                     return saved
             value=({**summarize(bars),**risk_metrics(bars)} if method=='daily-metrics-v1'
                    else chart_sma_series(bars))
-            if store is not None and store.put(method,key,value):
+            if store is not None and disk_key is not None and store.put(method,disk_key,value):
                 with self.condition:self.durable_writes+=1
             return value
         return self.get(method,bars,compute)
