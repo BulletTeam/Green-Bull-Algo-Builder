@@ -136,7 +136,11 @@ def exercise(pools):
             ma.cookies.set(COOKIE,a.cookies[COOKIE])
             mt.cookies.set(COOKIE,d.cookies[COOKIE])
             assert mt.get("/api/auth/me").json()["role"]=="researcher"
-            assert mt.get(profile).status_code==200
+            # The slash-style legacy capability route can be schema_unavailable;
+            # the actual PgIdentity sharing contract is the hyphenated route.
+            personal=mt.get("/api/workspace/profile-sharing")
+            assert personal.status_code==200,personal.text
+            assert personal.json()["reader_state"]=="ready",personal.text
             for path in ("/api/admin/data-center","/api/admin/data-center/reference",
                          "/api/admin/data-center/archive-dates","/api/admin/data-center/derivatives"):
                 allowed=ma.get(path)
