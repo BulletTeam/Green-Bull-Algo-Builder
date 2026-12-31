@@ -35,9 +35,13 @@ class Tests(unittest.TestCase):
         f=fixture();t=f["reports"]["trades"]["data"][0]
         t["symbol"]="OTHER-EQ";t["filled_quantity"]=1
         r=inspect(f)
-        for k in ("order_trade_identity_mismatch","order_trade_quantity_difference","cash_position_trade_difference","cash_trade_position_missing"):
+        for k in ("order_trade_identity_mismatch","cash_position_trade_difference","cash_trade_position_missing"):
             self.assertIn(k,r["issue_counts"])
+        self.assertNotIn("order_trade_quantity_difference",r["issue_counts"])
         self.assertNotIn("OTHER-EQ",str(r))
+        # Do still compare exact same-scope order/fill quantities.
+        f=fixture();f["reports"]["trades"]["data"][0]["filled_quantity"]=1
+        self.assertEqual(inspect(f)["issue_counts"]["order_trade_quantity_difference"],1)
     def test_unknown_and_derivatives_not_reconciled(self):
         f=fixture();del f["reports"]["orders"]["data"][0]["filled_quantity"]
         f["reports"]["positions"]["data"][0]["segment"]="nse_fo"
@@ -95,3 +99,40 @@ class Tests(unittest.TestCase):
         self.assertNotIn("order_trade_quantity_difference",result["issue_counts"])
         self.assertIn("local_order_ledger_not_reconciled",result["blockers"])
         self.assertFalse(result["execution_eligible"])
+
+    def test_missing_order_scope_never_combines_unverified_fill_identity(self):
+        for field in ("segment","product","side"):
+            f=fixture();del f["reports"]["orders"]["data"][0][field]
+            result=inspect(f)
+            self.assertEqual(result["state"],"review_required")
+            self.assertEqual(result["issue_counts"]["order_scope_missing"],1)
+            self.assertNotIn("order_trade_quantity_difference",result["issue_counts"])
+            self.assertFalse(result["execution_eligible"] or result["full_reconciliation"])
+
+    def test_non_cash_scope_never_claims_no_detected_difference_for_matched_books(self):
+        f=fixture()
+        for name in ("orders","trades"):
+            f["reports"][name]["data"][0].update(segment="nse_fo",product="NRML")
+        f["reports"]["positions"]["data"]=[]
+        result=inspect(f)
+        self.assertEqual(result["state"],"review_required")
+        self.assertEqual(result["issue_counts"]["noncash_order_not_reconciled"],1)
+        self.assertEqual(result["issue_counts"]["noncash_fill_not_reconciled"],1)
+        self.assertEqual(result["cash_positions_checked"],0)
+        self.assertFalse(result["execution_eligible"] or result["live_orders_enabled"] or result["full_reconciliation"])
+
+    def test_invalid_scope_and_position_duplicates_do_not_yield_arbitrary_comparison(self):
+        for field,value in (("segment",["nse_cm"]),("fill_id",["fill1"]),("product","  "),("side","X")):
+            f=fixture();f["reports"]["trades"]["data"][0][field]=value
+            result=inspect(f)
+            self.assertEqual(result["state"],"review_required")
+            self.assertEqual(result["cash_positions_checked"],0)
+            self.assertNotIn("order_trade_quantity_difference",result["issue_counts"])
+        f=fixture();f["reports"]["positions"]["data"]*=2
+        result=inspect(f)
+        self.assertEqual(result["state"],"review_required")
+        self.assertEqual(result["cash_positions_checked"],0)
+        self.assertEqual(result["issue_counts"]["duplicate_position_scope"],1)
+        for field,value in (("complete",None),("complete",0),("truncated","false")):
+            f=fixture();f["reports"]["trades"][field]=value
+            self.assertEqual(inspect(f)["state"],"incomplete")
