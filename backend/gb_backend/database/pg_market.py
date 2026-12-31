@@ -1783,9 +1783,17 @@ class MarketMixin:
         with self.workspace(token) as (c,owner):
             rows=q(c,"""SELECT report_id,digest,created_at,report::jsonb->>'symbol' AS symbol,
                 report::jsonb->>'exchange' AS exchange,report::jsonb->>'timeframe' AS timeframe,
-                report::jsonb->>'as_of' AS as_of FROM gb_private.research_library
+                report::jsonb->>'as_of' AS as_of,report::jsonb->>'snapshot_kind' AS snapshot_kind,
+                report::jsonb->'source_scope'->>'expiry' AS option_expiry,
+                report::jsonb->'source_scope'->>'day' AS option_day FROM gb_private.research_library
                 WHERE owner_id=:u ORDER BY created_at DESC,report_id LIMIT 100""",u=owner).mappings().all()
-        return dict(items=[dict(r,report_id=str(r["report_id"]),created_at=r["created_at"].isoformat()) for r in rows],private=True)
+        items=[]
+        for r in rows:
+            item=dict(r,report_id=str(r["report_id"]),created_at=r["created_at"].isoformat())
+            if item.pop("snapshot_kind")!="option_archive_snapshot_v1":
+                item.pop("option_expiry");item.pop("option_day")
+            items.append(item)
+        return dict(items=items,private=True)
 
     def share_research(self,token,body):
         from desk_auth import username
@@ -1855,6 +1863,14 @@ class MarketMixin:
         return dict(share_id=str(share),report_id=str(row["report_id"]),evidence_sha256=row["digest"],
                     created_at=row["created_at"].isoformat(),expires_at=row["expires_at"].isoformat(),
                     report=report,permission="read_only",live=False,execution_eligible=False)
+
+    def lab_option_term_compare(self,token,body):
+        from gb_backend.ai.retained_option_term_compare import compare
+        with self.workspace(token) as (c,owner):pass
+        result=compare(body,lambda rid:self.read_research(token,{"report_id":rid}))
+        with self.workspace(token) as (c,after):
+            if after!=owner:raise Denied("stale_or_missing")
+        return result
 
     def read_research(self,token,body):
         from gb_backend.ai.research_evidence import canonical
