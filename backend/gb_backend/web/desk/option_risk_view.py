@@ -1,4 +1,5 @@
 """Existing Options Lab adapters for exact expiry risk and scenario sensitivity."""
+from .lab_model_sensitivity_sheet import JS as MODEL_SENSITIVITY_SHEET_JS
 CSS = """
 .dock-risk-editor{border-top:1px solid #64748b55;padding:8px 0;min-width:0}
 .dock-risk-fields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
@@ -226,13 +227,13 @@ function riskWorkbook(r){
  for(const row of r.grid.rows)for(const c of row.cells)grid.push([row.iv_shift_pp,c.spot_shift_pct,c.spot,c.net_pnl,c.change_from_baseline,c.reason]);
  return scanWorkbook([{name:'Provenance',rows:provenance},{name:'Leg assumptions',rows:legs},{name:'Baseline',rows:baseline},{name:'Role attribution',rows:roles},{name:'Expiry bounds',rows:envelope},{name:'Payoff segments',rows:segments},{name:'Scenarios',rows:scenarios},{name:'Scenario legs',rows:details},{name:'Sensitivity matrix',rows:matrix},{name:'Grid evidence',rows:grid}]);
 }
-function dockRiskFill(host,tool,r){
+function dockRiskFill(host,tool,r,p=null,l=null){
  if(!r){host.textContent='Select at least one research contract in the Options master selector.';return;}
  riskSummary(host,r);
  if(tool==='option_risk'){
   if(r.expiry.state==='mixed_expiry_unavailable')host.append(node('p','Combined terminal payoff unavailable for mixed expiries; isolated expiry groups below.'));
   for(const g of r.expiry.expiry_groups)riskEnvelope(host,g,r.draft.spot);
- }else{riskMatrix(host,r);riskBranches(host,r);}
+ }else{riskMatrix(host,r);riskBranches(host,r);if(p&&l)dockRiskGridTransfer(host,l,p,r);}
  const receipt=node('details','');receipt.append(node('summary','Risk evidence and limitations'));
  for(const line of r.limitations)receipt.append(node('p',line));
  receipt.append(node('p','Input SHA-256 '+r.input_sha256),node('p','Receipt SHA-256 '+r.evidence_sha256),
@@ -241,3 +242,5 @@ function dockRiskFill(host,tool,r){
  host.append(receipt);
 }
 """
+
+JS+=MODEL_SENSITIVITY_SHEET_JS
