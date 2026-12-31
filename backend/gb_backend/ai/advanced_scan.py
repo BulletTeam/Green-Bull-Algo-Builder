@@ -4,6 +4,7 @@ from decimal import Decimal,DecimalException,InvalidOperation,localcontext
 from .instrument_research import summarize
 from .research_risk import risk_metrics
 from .prepared_math import prepared_daily_metrics
+from .pattern_scan import validate_pattern, pattern_distance, window_evidence
 
 FIELDS=("open","high","low","close","volume","last_observation_change_pct","change_5_observations_pct",
         "change_20_observations_pct","sma20","sma50","rsi14","range20_high","range20_low",
@@ -158,8 +159,9 @@ def validate(tree):
     """No expression evaluation or silently dropped conditions."""
     count=0
     operand_count=0
+    pattern_count=0
     def operand(obj,depth=0):
-        nonlocal operand_count
+        nonlocal operand_count,pattern_count
         operand_count+=1
         if operand_count>96 or depth>2 or not isinstance(obj,dict):raise ValueError("operand budget exceeded")
         if set(obj)=={"math","left","right"}:
@@ -172,6 +174,10 @@ def validate(tree):
             if not d.is_finite() or d.copy_abs()>Decimal("1e15") or (d and d.adjusted() < -15):raise ValueError("invalid number")
             return {"number":str(d)}
         if set(obj)=={"indicator","params","offset"}:return indicator_operand(obj)
+        if set(obj)=={"pattern","offset"}:
+            pattern_count+=1
+            if pattern_count>4:raise ValueError("at most four pattern operands allowed")
+            return validate_pattern(obj)
         if set(obj)!={"field","offset"} or obj["field"] not in FIELDS or type(obj["offset"]) is not int or not 0<=obj["offset"]<=10:
             raise ValueError("invalid field or observation offset")
         return dict(obj)
@@ -220,7 +226,9 @@ def evaluate(rows,tree):
                     else:v=a/b
                     return v if v.is_finite() and abs(v)<=Decimal("1e15") else None
             except DecimalException:return None
-        if "indicator" in operand:
+        if "pattern" in operand:
+            raw=pattern_distance(rows,operand,shift)
+        elif "indicator" in operand:
             end=max(0,len(rows)-operand["offset"]-shift)
             raw=indicator_value(rows[max(0,end-120):end],operand)
         else:raw=values(operand["offset"]+shift).get(operand["field"])
@@ -229,6 +237,10 @@ def evaluate(rows,tree):
             return v if v is not None and v.is_finite() else None
         except DecimalException:return None
     evidence=[]
+    def patterns(operand,path):
+        if "pattern" in operand:return [dict(path=path,**window_evidence(rows,operand))]
+        if "math" in operand:return patterns(operand["left"],path+["left"])+patterns(operand["right"],path+["right"])
+        return []
     def visit(node,path):
         if "group" in node:
             children=[]
@@ -252,9 +264,12 @@ def evaluate(rows,tree):
                 previous_a,previous_b=val(node["left"],1),val(node["right"],1)
                 if previous_a is not None and previous_b is not None:
                     ok=(a>b and previous_a<=previous_b) if op=="cross_above" else (a<b and previous_a>=previous_b)
-        evidence.append(dict(path=path,left=str(a) if a is not None else None,right=str(b) if b is not None else None,
+        condition=dict(path=path,left=str(a) if a is not None else None,right=str(b) if b is not None else None,
             previous_left=str(previous_a) if previous_a is not None else None,previous_right=str(previous_b) if previous_b is not None else None,
-            op=op,matched=ok,left_operand=node["left"],right_operand=node["right"]))
+            op=op,matched=ok,left_operand=node["left"],right_operand=node["right"])
+        pattern_details=patterns(node["left"],["left"])+patterns(node["right"],["right"])
+        if pattern_details:condition["pattern_windows"]=pattern_details
+        evidence.append(condition)
         return ok
     result=visit(tree,[]) if rows else None
     return dict(state="unknown" if result is None else "match" if result else "no_match",conditions=evidence,
