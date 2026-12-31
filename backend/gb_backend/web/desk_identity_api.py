@@ -595,6 +595,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
                          '/api/workspace/backtest/reports','/api/workspace/backtest/report','/api/workspace/backtest/report/chart',
                          '/api/workspace/gb-ai/command','/api/workspace/gb-ai/scorecard',
                          '/api/workspace/gb-ai/journal','/api/workspace/gb-ai/journal/evaluate',
+                         '/api/workspace/alerts/rules','/api/workspace/alerts/create',
                          '/api/workspace/safety','/api/workspace/safety/limits','/api/workspace/safety/latch',
                          '/api/admin/guardian'}
                 or path.startswith(('/api/workspace/scans/','/api/workspace/labs/','/api/workspace/research/',

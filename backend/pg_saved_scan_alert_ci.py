@@ -97,6 +97,15 @@ def exercise_saved_scan_alerts(pools):
         rule=dict(name="Configured close fixture",exchange="NSE",symbol="SCALERTFIXTURE",
                   field="close",operator="gt",threshold="100",params={})
         assert owner.post(direct+"/create",json=dict(rule,params={"period":14})).status_code==400
+        # A stale integrated-shell principal after another account signs in
+        # must not read or create a rule under the replacement cookie owner.
+        stale={"X-GB-Principal":alice.get("/api/auth/me").json()["uid"]}
+        before_stale=owner.get(scope+"/library").json()
+        stale_read=owner.get(direct+"/rules",headers=stale)
+        stale_write=owner.post(direct+"/create",json=dict(rule,name="Stale principal rule"),headers=stale)
+        assert (stale_read.status_code,stale_write.status_code)==(409,409),(
+            stale_read.status_code,stale_write.status_code)
+        assert owner.get(scope+"/library").json()==before_stale
         added=owner.post(direct+"/create",json=rule);assert added.status_code==200,added.text
         created=added.json();assert created["enabled"] and created["revision"]==1
         assert owner.post(direct+"/create",json=rule).json()["scan_id"]==created["scan_id"]
