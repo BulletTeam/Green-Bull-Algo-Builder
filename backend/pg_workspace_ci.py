@@ -353,8 +353,8 @@ def exercise_workspace(pools,directory):
         chart_engine=Mock()
         chart_registry=ChartSessions(chart_engine)
         receipt_keys=[FeedKey(uuid4(),uuid4(),"groww") for _ in range(5)]
-        for key in receipt_keys:
-            chart_registry.sessions[key]=("a"*64,("NSE","CASH","PRIVATE-TOKEN"),60,"bounded_diagnostic")
+        for receipt_key in receipt_keys:
+            chart_registry.sessions[receipt_key]=("a"*64,("NSE","CASH","PRIVATE-TOKEN"),60,"bounded_diagnostic")
         ages=[2000,2000.01,None,0,0]
         chart_registry.revoked.add(receipt_keys[4])
         statuses={key:dict(state="receiving",worker_alive=i!=3,local_receipt_age_ms=age,
