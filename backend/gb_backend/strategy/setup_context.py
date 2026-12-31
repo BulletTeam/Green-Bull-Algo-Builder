@@ -67,6 +67,7 @@ def combined_data(engine,sessions):
 def scan_context(saved,archive,first,start,end,*,engine=None):
     engine=engine or engine_module();settings=normalized(engine,saved["settings"]);general=settings["general"]
     if general["chart"]!="spot":raise ValueError("retained context requires a saved spot-chart revision")
+    if general.get("secondary_index") is not None:raise ValueError("retained context requires a single saved spot index")
     if not first<=start<=end or not 0<=(end-first).days<MAX_CONTEXT_DAYS or not 0<=(end-start).days<MAX_DAYS:
         raise ValueError("invalid retained setup context")
     if sum(len(c["entry"]) for c in settings["cases"])>128 or any(len(c["entry"])>16 for c in settings["cases"]) or not settings["cases"]:

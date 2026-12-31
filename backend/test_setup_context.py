@@ -81,6 +81,9 @@ class RetainedSetupContextTests(TestCase):
         sources,bars=session_sources(self.engine,data,5,params,available)
         self.assertTrue(self.engine.np.isnan(sources["vwap"][:75]).all())
         self.assertTrue((sources["vwap"][75:]==110).all())
+        self.settings["general"]["secondary_index"]="BN"
+        with self.assertRaisesRegex(ValueError,"single saved spot"):self.evaluate(self.rows1+self.rows2)
+        self.settings["general"].pop("secondary_index")
         self.settings["general"]["chart"]="prem"
         with self.assertRaisesRegex(ValueError,"spot-chart"):self.evaluate(self.rows1+self.rows2)
         with self.assertRaises(ValueError):context_window("2025-08-01",self.second,self.second,self.third)

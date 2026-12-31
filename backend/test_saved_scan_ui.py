@@ -98,9 +98,6 @@ const latest=path=>calls.filter(c=>c.path.endsWith(path)).at(-1).body;
         self.assertEqual(result.returncode, 0, result.stderr)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
     def test_exact_contract_receipt_rendering_and_scope_guard(self):
         fixture=r"""
 const assert=require('node:assert/strict');
@@ -136,3 +133,49 @@ async function api(path){return path==='/api/workspace/strategies'?{items:[item]
 """
         result=subprocess.run(["node"],input=fixture+setup_scan_view.JS+checks,text=True,capture_output=True,timeout=15)
         self.assertEqual(result.returncode,0,result.stderr)
+
+    def test_paired_setups_render_exact_secondary_scope_and_missing_buckets(self):
+        fixture=r"""
+const assert=require('node:assert/strict');
+class El{constructor(tag,text=''){this.tag=tag;this.textContent=text;this.children=[];this.value='';}
+ append(...items){this.children.push(...items)}replaceChildren(...items){this.children=items}
+ get text(){return [this.textContent,...this.children.map(x=>typeof x==='string'?x:x.text)].join(' ');}
+}
+const fields=new Map(),tables=[];
+const node=(tag,text)=>new El(tag,text),$=id=>{if(!fields.has(id))fields.set(id,new El(id));return fields.get(id)};
+const Option=class{constructor(label,value){this.label=label;this.value=value}};
+const labTable=(host,cols,rows)=>tables.push({cols,rows});
+let epoch=1;const day='2025-10-01',hex='a'.repeat(64),item={strategy_id:'exact',snapshot_hash:hex,instrument:'N50',secondary_index:'BN',name:'Paired'};
+const receipt={...item,start:day,end:day,scope:'paired_index_entry_condition_research',timeframe_minutes:5,
+ secondary_source:{instrument:'BN',spot_source:'legacy_gb_spot',first:day,last:day,option_archive:null},
+ paired_input_sha256:hex,secondary_dataset_sha256:'b'.repeat(64),evidence_sha256:hex,live:false,execution_eligible:false,contract_mapping_verified:false,calendar_verified:false,provider_verified:false,acquisition_cutoff_verified:false,
+ supported_sources:['close','ref_close'],limitations:[],cases:[{case_index:0,name:'Case',trigger:'cond',enabled:true,entry_conditions:[],legs:[]}],
+ days:[{day,minute_count:375,nominal_grid_complete:true,observation_sha256:hex,secondary_evidence:{minute_count:374,missing_minutes:1,complete_chart_buckets:74,aligned_chart_buckets:75,volume_known_buckets:74,observation_sha256:'b'.repeat(64)},
+ cases:[{case_index:0,state:'spot_condition_matches',matches:1,unknown_bars:1,full_setup_state:'unknown_contract_and_execution_evidence',
+ samples:[{closed_at:day+'T09:20:00+05:30',open:'101',high:'102',low:'100',close:'101',condition_state:'spot_condition_true',
+ conditions:[{slot_index:0,left:'101',right:'90',state:'match'}],secondary_bar:{ref_close:'90.0'}}]}]}]};
+let response=receipt;
+async function api(path){return path==='/api/workspace/strategies'?{items:[item]}:response;}
+"""
+        checks=r"""
+(async()=>{
+ await $('setupScanRefresh').onclick();
+ assert.match($('setupScanStrategy').children[1].label,/N50 \+ BN.*historical only/);
+ $('setupScanStrategy').value=item.strategy_id;$('setupScanStart').value=day;$('setupScanEnd').value=day;
+ await $('setupScanRun').onclick();
+ assert.match($('setupScanResults').text,/Pinned secondary index BN/);
+ assert.match($('setupScanResults').text,/374 \/ 375.*missing 1.*74 \/ 75/);
+ const sampleTable=tables.find(x=>x.cols.includes('Secondary closed bucket'));
+ assert.equal(JSON.parse(sampleTable.rows[0].at(-1)).ref_close,'90.0');
+ assert.equal(setupScanReceipt.paired_input_sha256,hex);
+ response={...receipt,secondary_source:{...receipt.secondary_source,instrument:'FIN'}};await $('setupScanRun').onclick();
+ assert.equal($('setupScanStatus').textContent,'Invalid setup research receipt');assert.equal(setupScanReceipt,null);
+ response={...receipt,execution_eligible:true};await $('setupScanRun').onclick();assert.equal(setupScanReceipt,null);
+})().catch(e=>{console.error(e);process.exitCode=1});
+"""
+        result=subprocess.run(["node"],input=fixture+setup_scan_view.JS+checks,text=True,capture_output=True,timeout=15)
+        self.assertEqual(result.returncode,0,result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1319,7 +1319,13 @@ class MarketMixin:
         members,_=selection(body["kind"],body["members"],None)
         cells=validate_cells(body["cells"]);ids=report_ids(body["report_ids"])
         if not ids:raise ValueError("select saved evidence")
-        result=evaluate_sheet(cells,pinned_results(members,[self.read_research(token,{"report_id":i}) for i in ids]),body.get("sheet_settings"))
+        from gb_backend.ai.scan_result_snapshot import KIND,mapping,unchanged_literal_lineage
+        receipts=[self.read_research(token,{"report_id":i}) for i in ids]
+        scan=[r for r in receipts if r["report"].get("snapshot_kind")==KIND]
+        daily=[r for r in receipts if r["report"].get("snapshot_kind")!=KIND]
+        if len(scan)>1:raise ValueError("one selected scan mapping per sheet")
+        literals=unchanged_literal_lineage(mapping(scan[0],members),cells) if scan else None
+        result=evaluate_sheet(cells,pinned_results(members,daily),body.get("sheet_settings"),literal_lineage=literals)
         with self.identity.transaction() as c:self.principal(c,token)
         return dict(result,snapshot_mode=True,report_ids=ids)
 
@@ -1604,24 +1610,59 @@ class MarketMixin:
                 from .pg_index_minutes import setup_context_minutes
                 context=context_window(body["context_start"],start,end,dt.datetime.now(IST).date())
                 if normalized(engine_module(),saved["settings"])["general"]["chart"]!="spot":raise Denied("spot_retained_context_requires_spot_chart")
+                if normalized(engine_module(),saved["settings"])["general"].get("secondary_index") is not None:raise Denied("retained_context_requires_single_spot_index")
                 archive=setup_context_minutes(self.market_reader,saved["instrument"],context,end)
                 result=scan_context(saved,archive,context,start,end)
             else:
                 data=None
-                keys=selected_keys(normalized(engine_module(),saved["settings"]))
-                if keys:
-                    # Same repeatable-read snapshot for spot and exact retained option rows.
+                settings=normalized(engine_module(),saved["settings"])
+                keys=selected_keys(settings);secondary=settings["general"].get("secondary_index")
+                if keys or secondary is not None:
+                    # One repeatable-read snapshot, exact primary and secondary
+                    # identities, and optional exact selected option keys.
                     from .builder_history import read_setup_dataset
                     data,_=read_setup_dataset(self.market_reader,dict(instrument=saved["instrument"],
-                        first=start.isoformat(),last=end.isoformat(),spot_source=SOURCE,option_archive="upstox_option"),keys)
+                        first=start.isoformat(),last=end.isoformat(),spot_source=SOURCE,
+                        option_archive="upstox_option" if keys else None),keys,secondary_index=secondary)
                 rows=data["spot"] if data is not None else setup_scan_minutes(self.market_reader,saved["instrument"],start,end)
-                result=scan(saved,rows,start,end,contract_data=data)
+                result=scan(saved,rows,start,end,contract_data=data if keys else None,
+                            secondary_data=data["secondary"] if secondary is not None else None)
         except (KeyError,AttributeError,OverflowError,IndexError,TypeError,ValueError):
             raise Denied("strategy_setup_research_unavailable") from None
         # Reauthorize immediately before releasing private evidence.
         with self.workspace(token) as (c,owner):
             owned_revision(c,owner,body["strategy_id"],body["snapshot_hash"])
         return result
+
+    def save_scan_result_snapshot(self,token,body):
+        from gb_backend.ai.scan_result_snapshot import prepare
+        from gb_backend.ai.research_evidence import canonical
+        expected=body["expected_page_sha256"]
+        if not isinstance(expected,str) or not re.fullmatch("[0-9a-f]{64}",expected):
+            raise ValueError("exact scan page hash required")
+        with self.workspace(token) as (c,owner):pass
+        criteria=self._resolve_scan(token,body)
+        page=self._scan_page(token,criteria,body["after"])
+        if page["evidence_sha256"]!=expected:raise Denied("scan_changed_refresh")
+        report=prepare(page,body["selected_ids"],body["after"])
+        raw,digest=canonical(report)
+        with self.workspace(token) as (c,after):
+            if after!=owner:raise Denied("stale_or_missing")
+            q(c,"SELECT pg_advisory_xact_lock(hashtextextended(:u,573418701))",u=str(owner))
+            existing=q(c,"SELECT report_id,created_at FROM gb_private.research_library WHERE owner_id=:u AND digest=:d",u=owner,d=digest).mappings().first()
+            if existing is None:
+                if q(c,"SELECT count(*) FROM gb_private.research_library WHERE owner_id=:u",u=owner).scalar_one()>=100:
+                    raise Denied("research_library_full")
+                existing=q(c,"""INSERT INTO gb_private.research_library(owner_id,report_id,digest,report)
+                    VALUES(:u,:i,:d,:r) RETURNING report_id,created_at""",u=owner,i=uuid.uuid4(),d=digest,r=raw).mappings().one()
+        return dict(report_id=str(existing["report_id"]),evidence_sha256=digest,created_at=existing["created_at"].isoformat(),
+                    selected_rows=len(report["bars"]),scan_page_sha256=expected,live=False,execution_eligible=False)
+
+    def lab_scan_dataset_mapping(self,token,body):
+        from gb_backend.ai.scan_result_snapshot import mapping
+        from gb_backend.ai.lab_layout import selection
+        members,_=selection(body["kind"],body["members"],None)
+        return mapping(self.read_research(token,{"report_id":body["report_id"]}),members,body["report_sha256"])
 
     def run_advanced_scan(self,token,body):
         return self._scan_page(token,self._resolve_scan(token,body),body["after"])
