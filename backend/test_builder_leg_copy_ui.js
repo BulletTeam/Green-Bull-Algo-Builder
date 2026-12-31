@@ -17,7 +17,7 @@ const base={...clone(main),name:'Case A',trigger:'cond',on:true,entry:[],exit:[]
 const c={...clone(base),legs:[clone(main),clone(hedge)]},single=clone(base);
 const S={general:{lots:2,chart:'spot',win_from:'09:15',win_to:'15:00',sqoff:'15:20'},cases:[c,single]};
 const snapshots=[],renders=[],status={textContent:''},notices=[];
-const ctx=vm.createContext({S,META:{case_templates:{}},h,F:(_,v)=>v,FC:(_,v)=>v,selCtl:()=>h('select'),numCtl:()=>h('input'),txtCtl:()=>h('input'),chkCtl:()=>h('input'),OFFS:[],
+const ctx=vm.createContext({S,META:{case_templates:{}},h,F:(_,v)=>v,FC:(_,v)=>v,selCtl:(p,opts)=>h('select',{path:p,opts}),numCtl:(p)=>h('input',{path:p}),txtCtl:()=>h('input'),chkCtl:()=>h('input'),OFFS:[],
   sessionStorage:{getItem:()=>null,setItem(){}},$:(sel)=>status,persist:()=>{snapshots.push(clone(S));return true;},render:()=>renders.push(1),toastMsg:t=>notices.push(t),
   stub:()=>h('div'),empty:()=>[],detail:(_,__,...x)=>h('details',{},...x)});
 vm.runInContext(source,ctx);vm.runInContext('renderBuild=render;tgBlock=empty;condBlock=stub;dtl=detail',ctx);
@@ -49,3 +49,18 @@ const failed=vm.runInContext('legCard(0,0)',ctx);copy(failed,'Copy leg 1').liste
 assert.equal(S.cases[0].legs.length,5,'in-memory copy survives storage failure');
 assert.equal(status.textContent,'Draft could not be saved','storage failure must not be overwritten by false success');
 console.log('Selected leg copy, nested independence, stale/invalid control, exact single-leg conversion, imported guard and storage failure PASS');
+
+// Fixed absolute strike is an explicit choice in the normal single and basket cards,
+// with a dedicated numeric path; it isn't an offset or premium fallback.
+S.cases[0].legs[0].strike={mode:'fixed',fixed:24100};
+const fixedLeg=vm.runInContext('legCard(0,0)',ctx);
+const fixedLegSel=find(fixedLeg,n=>n.attrs.path==='cases.0.legs.0.strike.mode');
+assert.ok(fixedLegSel.attrs.opts.some(([v])=>v==='fixed'));
+assert.ok(find(fixedLeg,n=>n.attrs.path==='cases.0.legs.0.strike.fixed'));
+const fixedSingle={...clone(base),strike:{mode:'fixed',fixed:23950},legs:null};
+S.cases.push(fixedSingle);
+const fixedSingleCard=vm.runInContext('caseCard(3)',ctx);
+const fixedSingleSel=find(fixedSingleCard,n=>n.attrs.path==='cases.3.strike.mode');
+assert.ok(fixedSingleSel.attrs.opts.some(([v])=>v==='fixed'));
+assert.ok(find(fixedSingleCard,n=>n.attrs.path==='cases.3.strike.fixed'));
+console.log('Absolute fixed-strike controls PASS');

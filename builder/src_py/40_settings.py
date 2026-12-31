@@ -90,7 +90,9 @@ def strategy_strike(raw,defaults,*,name="Case"):
     if not isinstance(raw,dict):raise ValueError("Invalid strike settings")
     sk=deep_merge(defaults,raw)
     mode=sk["mode"]
-    if mode not in ("offset","prem","delta"):raise ValueError("Invalid strike mode")
+    if mode not in ("offset","prem","delta","fixed"):raise ValueError("Invalid strike mode")
+    if mode=="fixed":
+        sk["fixed"]=strategy_number(sk.get("fixed"),name+" fixed strike",minimum=0.000001,maximum=10**8)
     for k in ("off","prem","delta","band"):
         sk[k]=strategy_number(sk[k],name+" strike "+k,minimum=-10000 if k=="off" else 0,
                               maximum=1 if k=="delta" else 10**8,integer=k=="off")

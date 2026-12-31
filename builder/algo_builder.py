@@ -1248,7 +1248,9 @@ def strategy_strike(raw,defaults,*,name="Case"):
     if not isinstance(raw,dict):raise ValueError("Invalid strike settings")
     sk=deep_merge(defaults,raw)
     mode=sk["mode"]
-    if mode not in ("offset","prem","delta"):raise ValueError("Invalid strike mode")
+    if mode not in ("offset","prem","delta","fixed"):raise ValueError("Invalid strike mode")
+    if mode=="fixed":
+        sk["fixed"]=strategy_number(sk.get("fixed"),name+" fixed strike",minimum=0.000001,maximum=10**8)
     for k in ("off","prem","delta","band"):
         sk[k]=strategy_number(sk[k],name+" strike "+k,minimum=-10000 if k=="off" else 0,
                               maximum=1 if k=="delta" else 10**8,integer=k=="off")
@@ -1947,6 +1949,8 @@ def premium_candidate_pool(D, ex, dpi, cs):
     """Exact existing daily premium strike selection, before signal evaluation."""
     typ, sm = cs["opt"], cs["strike"]
     stks = D.strikes.get((ex, typ))
+    if sm["mode"] == "fixed":
+        return [exact_fixed_strike(stks if stks is not None else [],sm["fixed"])], None, None
     if stks is None or not len(stks):
         return [], None, None
     if sm["mode"] == "prem":
@@ -2491,9 +2495,11 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
         typ,sm=cs["opt"],cs["strike"]
         grid=getattr(D,"_basket_catalog_strikes",{})
         stk=grid.get((ex,typ),D.strikes.get((ex,typ)))
-        if stk is None or not len(stk):
+        if sm["mode"]=="fixed":
+            s_=exact_fixed_strike(stk if stk is not None else [],sm["fixed"])
+        elif stk is None or not len(stk):
             return None
-        if sm["mode"] in ("prem","delta"):
+        elif sm["mode"] in ("prem","delta"):
             spec={"mode":sm["mode"],"val":sm["prem"] if sm["mode"]=="prem" else sm["delta"],
                   "search_steps":basket_search_steps(sm.get("search_steps",45))}
             s_=_pick_strike(D,ex,typ,spec,te,spot_ref)
@@ -3136,9 +3142,9 @@ def sell_norm(raw):
             mode=s.get("mode","atm")
             value=float(s.get("val",0) or 0)
             lots,exp=lg.get("lots",1),lg.get("exp",0)
-            if act not in ("BUY","SELL") or opt not in ("CE","PE") or mode not in ("atm","pts","prem","delta"):
+            if act not in ("BUY","SELL") or opt not in ("CE","PE") or mode not in ("atm","pts","prem","delta","fixed"):
                 raise ValueError("Invalid basket action, option type or strike mode")
-            if not math.isfinite(value) or (mode=="atm" and value!=int(value)) or (mode=="prem" and value<=0) or (mode=="delta" and not 0<value<=1):
+            if not math.isfinite(value) or (mode=="atm" and value!=int(value)) or (mode in ("prem","fixed") and value<=0) or (mode=="delta" and not 0<value<=1):
                 raise ValueError("Invalid basket strike target")
             if type(lots) not in (int,float) or not math.isfinite(lots) or lots!=int(lots) or lots<1:
                 raise ValueError("Invalid basket leg lots")
@@ -3247,6 +3253,13 @@ def basket_strike_window(strikes, spot, steps):
     return strikes[max(0,atm-steps):atm+steps+1]
 
 
+def exact_fixed_strike(grid,target):
+    """Absolute strike identity; never round or fall back to nearest ATM."""
+    if not any(float(x)==float(target) for x in grid):
+        raise ValueError("Fixed strike unavailable in selected expiry/option side: %s" % target)
+    return float(target)
+
+
 def _pick_strike(D, ex, typ, spec, te, spot, avoid_beyond=None):
     mode, val = spec["mode"], float(spec["val"])
     # Bound baskets resolve all strike modes against the actual catalog.
@@ -3254,6 +3267,8 @@ def _pick_strike(D, ex, typ, spec, te, spot, avoid_beyond=None):
     grid=getattr(D,"_basket_catalog_strikes",{})
     strict_catalog=bool(getattr(D,"_strict_paper",False) and (ex,typ) in grid)
     stk=grid.get((ex,typ),D.strikes.get((ex,typ)))
+    if mode == "fixed":
+        return exact_fixed_strike(stk if stk is not None else [],val)
     if stk is None or not len(stk):
         return None
     atm = int(np.argmin(np.abs(stk - spot)))
@@ -3446,7 +3461,7 @@ def unified_to_sell_cfg(st, cs):
     legs = []
     for lg in cs["legs"]:
         sk = lg["strike"]
-        spec = {"mode": "atm", "val": sk["off"]} if sk["mode"] == "offset" else ({"mode": "prem", "val": sk["prem"]} if sk["mode"] == "prem" else {"mode": "delta", "val": sk["delta"]})
+        spec = {"mode": "atm", "val": sk["off"]} if sk["mode"] == "offset" else {"mode":sk["mode"],"val":sk[sk["mode"]]}
         if sk["mode"] in ("prem","delta"):
             spec["search_steps"]=basket_search_steps(sk.get("search_steps",45))
         sm,tm=lg["sl"]["mode"],lg["tp"]["mode"]
@@ -8503,7 +8518,7 @@ def advise(D, raw, opts, progress=None):
             rng_ = tuple(v for v in rng_ if v <= 0)
         run_stage("strike", "স্ট্রাইক (ATM থেকে ধাপ; − = ITM, + = OTM)",
                   [("%+d" % v if v else "ATM", [(cp + "strike.off", v)], True) for v in rng_])
-    else:
+    elif mode_s == "prem":
         run_stage("strike", "স্ট্রাইক (লক্ষ্য প্রিমিয়াম ₹)",
                   [("₹%d" % v, [(cp + "strike.prem", v)], True) for v in (100, 150, 200, 300, 400, 500)])
 
@@ -8972,7 +8987,7 @@ def advise2(D, raw, opts, progress=None):
     c0 = base["cases"][ci]
     L0 = G["lots"]
     grid = {
-        "strike": [-2, -1, 0, 1, 2] if c0["strike"]["mode"] == "offset" else [100, 150, 200, 300, 400],
+        "strike": [-2, -1, 0, 1, 2] if c0["strike"]["mode"] == "offset" else [100, 150, 200, 300, 400] if c0["strike"]["mode"]=="prem" else [None],
         "sl": [None, 8, 10, 12, 15, 20, 25, 30, 40],
         "tp": [None, 30, 50, 80, 120, ("rr", 1.5), ("rr", 2.0), ("rr", 3.0)],
         "trail": [None] + [("pct", v, a) for v in (8, 10, 15, 20) for a in (0, 10, 20)] + [("step", 10, 5), ("step", 15, 10), ("step", 20, 10), ("step", 30, 15)],
@@ -8984,7 +8999,7 @@ def advise2(D, raw, opts, progress=None):
     def to_idx(k):
         c = c0
         if k == "strike":
-            v = c["strike"]["off"] if c["strike"]["mode"] == "offset" else c["strike"]["prem"]
+            v = c["strike"]["off"] if c["strike"]["mode"] == "offset" else c["strike"]["prem"] if c["strike"]["mode"]=="prem" else None
         elif k == "sl":
             v = None if c["sl"]["mode"] == "none" else (c["sl"]["val"] if c["sl"]["mode"] == "pct" else "x")
         elif k == "tp":
@@ -9012,7 +9027,7 @@ def advise2(D, raw, opts, progress=None):
         if g is not None:
             if c["strike"]["mode"] == "offset":
                 c["strike"]["off"] = g
-            else:
+            elif c["strike"]["mode"]=="prem":
                 c["strike"]["prem"] = g
         k = idx["sl"]
         if k is not None:
@@ -9221,9 +9236,10 @@ def advise2(D, raw, opts, progress=None):
         if a != b2:
             chg.append({"label": label, "from": a, "to": b2, "muts": muts})
     cb, cn = base["cases"][ci], comb["cases"][ci]
-    addc("স্ট্রাইক", cb["strike"]["off"] if cb["strike"]["mode"] == "offset" else cb["strike"]["prem"],
-         cn["strike"]["off"] if cn["strike"]["mode"] == "offset" else cn["strike"]["prem"],
-         [(cp + "strike.off", cn["strike"]["off"])] if cn["strike"]["mode"] == "offset" else [(cp + "strike.prem", cn["strike"]["prem"])])
+    if cb["strike"]["mode"]==cn["strike"]["mode"] and cb["strike"]["mode"] in ("offset","prem"):
+        addc("স্ট্রাইক", cb["strike"]["off"] if cb["strike"]["mode"] == "offset" else cb["strike"]["prem"],
+             cn["strike"]["off"] if cn["strike"]["mode"] == "offset" else cn["strike"]["prem"],
+             [(cp + "strike.off", cn["strike"]["off"])] if cn["strike"]["mode"] == "offset" else [(cp + "strike.prem", cn["strike"]["prem"])])
     addc("SL", (cb["sl"]["mode"], cb["sl"]["val"]), (cn["sl"]["mode"], cn["sl"]["val"]), [(cp + "sl.mode", cn["sl"]["mode"]), (cp + "sl.val", cn["sl"]["val"])])
     addc("টার্গেট", (cb["tp"]["mode"], cb["tp"]["val"]), (cn["tp"]["mode"], cn["tp"]["val"]), [(cp + "tp.mode", cn["tp"]["mode"]), (cp + "tp.val", cn["tp"]["val"])])
     tk = lambda c: (c["trail"]["mode"], c["trail"].get("val"), c["trail"].get("act"), c["trail"].get("trig"), c["trail"].get("move"))
@@ -9922,10 +9938,11 @@ def _advise_core(D, raw, opts, progress=None, v4=False):
                 chg.append({"label": label, "from": a, "to": b2, "muts": muts})
         cb, cn = c0, s_new["cases"][ci]
         if not multi:
-            def sk(c):
-                return c["strike"]["off"] if c["strike"]["mode"] == "offset" else c["strike"]["prem"]
-            skp = "strike.off" if cb["strike"]["mode"] == "offset" else "strike.prem"
-            add("স্ট্রাইক", sk(cb), sk(cn), [(cp + skp, sk(cn))])
+            if cb["strike"]["mode"]==cn["strike"]["mode"] and cb["strike"]["mode"] in ("offset","prem"):
+                def sk(c):
+                    return c["strike"]["off"] if c["strike"]["mode"] == "offset" else c["strike"]["prem"]
+                skp = "strike.off" if cb["strike"]["mode"] == "offset" else "strike.prem"
+                add("স্ট্রাইক", sk(cb), sk(cn), [(cp + skp, sk(cn))])
             def risk_value(c,key):
                 p=c[key]
                 if p["mode"]=="none":return None
@@ -16756,6 +16773,11 @@ class LiveState:
                         k=atm+(off if typ=="CE" else -off)
                         if not 0<=k<len(grid):raise ValueError("Basket offset unavailable")
                         self.fetched.add(self.contract_key(typ,grid[k],expiry.isoformat()))
+            for typ,target,expiry_role in getattr(self,"basket_fixed",()):
+                expiry=self.next_expiry if expiry_role=="next" else self.expiry
+                if expiry is None:raise ValueError("Fixed strike expiry unavailable")
+                grid=[k[1] for k in self.contracts if k[0]==typ and self.key_expiry(k)==expiry]
+                self.fetched.add(self.contract_key(typ,exact_fixed_strike(grid,target),expiry.isoformat()))
             # Dynamic selection needs every candidate in the same window the
             # evaluator uses. Include historical spot references as the worker
             # replays today's completed minutes. Never truncate to fit budget.
@@ -16848,7 +16870,7 @@ class LiveState:
             V.exp_range[ex]=(min(lo,int(b[0,0])),max(hi,int(b[-1,0])))
         _opt_finish(V, lambda *x: None)
         V._strict_paper=getattr(self.feed,"strict_complete",False) is True
-        if V._strict_paper and (getattr(self,"basket_offsets",()) or getattr(self,"basket_dynamic",())):
+        if V._strict_paper and (getattr(self,"basket_offsets",()) or getattr(self,"basket_dynamic",()) or getattr(self,"basket_fixed",())):
             V._basket_catalog_strikes={(day_int(expiry.isoformat()),typ):
                 np.array(sorted(k[1] for k in self.contracts if k[0]==typ and self.key_expiry(k)==expiry))
                 for expiry in (self.expiry,self.next_expiry) if expiry is not None for typ in ("CE","PE")}
@@ -17002,9 +17024,10 @@ def paper_live(sess):
     LS = LiveState(feed, inst, int(sess.get("band", 3)), int(G["min_dte"]))
     LS.slot = slot
     if binding.get("authority")=="postgresql":
-        LS.basket_offsets=bound_basket_offsets(sess["settings"])
+        LS.basket_offsets=bound_basket_offsets(sess["settings"],allow_fixed=True)
+        LS.basket_fixed=bound_basket_fixed(sess["settings"])
         LS.basket_dynamic=bound_basket_dynamic(sess["settings"])
-        LS.expiry_count=2 if any(exp=="next" for _,_,exp in LS.basket_offsets+LS.basket_dynamic) else 1
+        LS.expiry_count=2 if any(exp=="next" for _,_,exp in LS.basket_offsets+LS.basket_dynamic+LS.basket_fixed) else 1
     if "_feed_cache" in sess:
         LS.restore(sess["_feed_cache"])
     sq = hm(G["sqoff"])
@@ -17300,19 +17323,20 @@ def recover_bound_paper_run(owner,route,feed,store,dataset,snapshot,version,*,cl
     return sess["id"]
 
 
-def bound_basket_offsets(st):
+def bound_basket_offsets(st,*,allow_fixed=False):
     """Use the existing basket engine; reject features it cannot model faithfully
     with the currently bound complete-minute feed."""
     offsets=set()
+    modes=("offset","prem","delta","fixed") if allow_fixed else ("offset","prem","delta")
     for case in st["cases"]:
         if not case["on"]:continue
         if len(case["legs"])==1:
             leg=case["legs"][0];sk=leg["strike"]
-            if sk["mode"] not in ("offset","prem","delta"):
+            if sk["mode"] not in modes:
                 raise ValueError("Unsupported single-leg strike selection")
             if sk["mode"]=="offset":
                 offsets.add((leg["opt"],int(sk["off"]),"near"))
-            else:
+            elif sk["mode"] in ("prem","delta"):
                 basket_search_steps(sk.get("search_steps",45))
                 target=sk["prem"] if sk["mode"]=="prem" else sk["delta"]
                 if not math.isfinite(target) or target<=0 or (sk["mode"]=="delta" and target>1):
@@ -17323,7 +17347,7 @@ def bound_basket_offsets(st):
         basket_size_multiplier(cfg)
         for leg in case["legs"]:
             sk=leg["strike"]
-            if leg["exp"] not in ("near","next") or sk["mode"] not in ("offset","prem","delta"):
+            if leg["exp"] not in ("near","next") or sk["mode"] not in modes:
                 raise ValueError("Unsupported basket expiry or strike selection")
             if sk["mode"] in ("prem","delta"):
                 basket_search_steps(sk.get("search_steps",45))
@@ -17333,6 +17357,13 @@ def bound_basket_offsets(st):
             if sk["mode"]=="offset":
                 offsets.add((leg["opt"],int(sk["off"]),leg["exp"]))
     return sorted(offsets)
+
+
+def bound_basket_fixed(st):
+    """Exact absolute contracts needed by authenticated Paper (not Live)."""
+    return sorted({(leg["opt"],float(leg["strike"]["fixed"]),leg["exp"])
+                   for case in st["cases"] if case["on"] for leg in case["legs"]
+                   if leg["strike"]["mode"]=="fixed"})
 
 
 def bound_basket_dynamic(st):
@@ -17382,7 +17413,9 @@ def _paper_start(payload, *, trusted=None, library_owner=None):
     if st["general"].get("chart") == "prem":
         raise ValueError("পেপার ট্রেড এখন শুধু স্পট-সিগন্যাল মোডে চলে (প্রিমিয়াম-চার্ট মোডে নয়)")
     if trusted is not None:
-        bound_basket_offsets(st)
+        bound_basket_offsets(st,allow_fixed=True)
+    elif mode=="live" and bound_basket_fixed(st):
+        raise ValueError("Fixed strike market-data Paper requires authenticated PostgreSQL Trading workspace")
     elif any(c["on"] and len(c["legs"]) > 1 for c in st["cases"]):
         raise ValueError("Multi-leg market-data Paper requires the authenticated PostgreSQL Trading workspace")
     D = trusted["dataset"] if trusted is not None else DATA["D"]
@@ -19753,8 +19786,9 @@ function legCard(ci, k) {
   box.append(F('Action', selCtl(p + '.action', [['BUY', 'BUY'], ['SELL', 'SELL']], rb)), F('অপশন', selCtl(p + '.opt', [['CE', 'CE'], ['PE', 'PE']], rb)),
     F('ভূমিকা', selCtl(p + '.role', [['main', 'মূল (main)'], ['hedge', 'হেজ']], rb)), F('এক্সপায়ারি', selCtl(p + '.exp', [['near', 'কাছের'], ['next', 'পরের']])),
     F('লট ×', numCtl(p + '.lots', 'লেগ লট', 1)),
-    F('স্ট্রাইক বাছাই', selCtl(p + '.strike.mode', [['offset', 'ATM / ITM / OTM'], ['prem', 'প্রিমিয়াম কাছাকাছি'], ['delta', 'ডেল্টা কাছাকাছি']], rb)));
+    F('স্ট্রাইক বাছাই', selCtl(p + '.strike.mode', [['offset', 'ATM / ITM / OTM'], ['fixed', 'Fixed strike'], ['prem', 'প্রিমিয়াম কাছাকাছি'], ['delta', 'ডেল্টা কাছাকাছি']], rb)));
   if (lg.strike.mode === 'offset') box.append(F('স্ট্রাইক', selCtl(p + '.strike.off', OFFS, null, true)));
+  else if (lg.strike.mode === 'fixed') box.append(F('Fixed strike', numCtl(p + '.strike.fixed', 'Exact strike', 'any')));
   else if (lg.strike.mode === 'prem') box.append(F('প্রিমিয়াম ≈ ₹', numCtl(p + '.strike.prem', 'লেগ প্রিমিয়াম', 5)));
   else box.append(F('|ডেল্টা| ≈', numCtl(p + '.strike.delta', 'লেগ ডেল্টা', 0.05)));
   if (lg.strike.mode === 'prem' || lg.strike.mode === 'delta') {
@@ -19937,7 +19971,7 @@ function caseCard(ci) {
     ...(isMulti(c) ? [] : [
       F('Action', selCtl(p + '.action', [['BUY', 'BUY (কেনা)'], ['SELL', 'SELL (বিক্রি)']], () => renderBuild())),
       F('অপশন', selCtl(p + '.opt', [['CE', 'CE'], ['PE', 'PE']])),
-      F('স্ট্রাইক বাছাই', selCtl(p + '.strike.mode', [['offset', 'ATM / ITM / OTM'], ['prem', 'প্রিমিয়াম কাছাকাছি'], ...(S.general.chart==='prem'?[]:[['delta','ডেল্টা কাছাকাছি']])], () => renderBuild()))])
+      F('স্ট্রাইক বাছাই', selCtl(p + '.strike.mode', [['offset', 'ATM / ITM / OTM'], ['fixed', 'Fixed strike'], ['prem', 'প্রিমিয়াম কাছাকাছি'], ...(S.general.chart==='prem'?[]:[['delta','ডেল্টা কাছাকাছি']])], () => renderBuild()))])
   );
   if (isMulti(c)) {
     body.append(h('div', {class: 'sub'}, h('b', {style: 'color:var(--tx)'}, 'লেগ (' + c.legs.length + 'টি)'), h('span', {})));
@@ -19966,6 +20000,7 @@ function caseCard(ci) {
       h('div', {class: 'note', style: 'flex:1 1 100%'}, 'মাল্টি-লেগে লেগ-লেভেল SL (%/points), TP (%/points/RR), trailing (%/step), BE ও T1/T2 চলে; partial booking ও re-entry একসঙ্গে চলে; re-entry-তে নতুন entry price থেকে target ও stop আবার শুরু হয়। Auto roll: completed candle signal, next observed open, remaining whole quantity; auto hedge: entry-time same-expiry protective wing. Paper requires complete selected candidate windows within 24-contract budget; no fallback if hedge unavailable। Fixed: সাধারণ লট × লেগ লট। Compound: পূর্বের closed case P&L অনুযায়ী basket units। Risk: basket SL আবশ্যক; budget-এর মধ্যে পূর্ণ basket units, max-lots সীমা। এটি portfolio-level risk limit নয়; gap ও fees-এ loss বেশি হতে পারে। Authenticated Paper: supported intraday baskets only; broker Live remains disabled.'));
   } else {
     if (c.strike.mode === 'offset') body.append(F('স্ট্রাইক', selCtl(p + '.strike.off', OFFS, null, true)));
+    else if(c.strike.mode==='fixed') body.append(F('Fixed strike',numCtl(p+'.strike.fixed',c.name+' Exact strike','any')));
     else if(c.strike.mode==='delta') body.append(F('|ডেল্টা| ≈',numCtl(p+'.strike.delta',c.name+' Delta',0.05)));
     else body.append(F('প্রিমিয়াম ≈ ₹', numCtl(p + '.strike.prem', c.name + ' প্রিমিয়াম লক্ষ্য', 10)));
     if (S.general.chart!=='prem' && ['prem','delta'].includes(c.strike.mode)) {

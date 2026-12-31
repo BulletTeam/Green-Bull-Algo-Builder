@@ -95,9 +95,10 @@ def paper_live(sess):
     LS = LiveState(feed, inst, int(sess.get("band", 3)), int(G["min_dte"]))
     LS.slot = slot
     if binding.get("authority")=="postgresql":
-        LS.basket_offsets=bound_basket_offsets(sess["settings"])
+        LS.basket_offsets=bound_basket_offsets(sess["settings"],allow_fixed=True)
+        LS.basket_fixed=bound_basket_fixed(sess["settings"])
         LS.basket_dynamic=bound_basket_dynamic(sess["settings"])
-        LS.expiry_count=2 if any(exp=="next" for _,_,exp in LS.basket_offsets+LS.basket_dynamic) else 1
+        LS.expiry_count=2 if any(exp=="next" for _,_,exp in LS.basket_offsets+LS.basket_dynamic+LS.basket_fixed) else 1
     if "_feed_cache" in sess:
         LS.restore(sess["_feed_cache"])
     sq = hm(G["sqoff"])
@@ -393,19 +394,20 @@ def recover_bound_paper_run(owner,route,feed,store,dataset,snapshot,version,*,cl
     return sess["id"]
 
 
-def bound_basket_offsets(st):
+def bound_basket_offsets(st,*,allow_fixed=False):
     """Use the existing basket engine; reject features it cannot model faithfully
     with the currently bound complete-minute feed."""
     offsets=set()
+    modes=("offset","prem","delta","fixed") if allow_fixed else ("offset","prem","delta")
     for case in st["cases"]:
         if not case["on"]:continue
         if len(case["legs"])==1:
             leg=case["legs"][0];sk=leg["strike"]
-            if sk["mode"] not in ("offset","prem","delta"):
+            if sk["mode"] not in modes:
                 raise ValueError("Unsupported single-leg strike selection")
             if sk["mode"]=="offset":
                 offsets.add((leg["opt"],int(sk["off"]),"near"))
-            else:
+            elif sk["mode"] in ("prem","delta"):
                 basket_search_steps(sk.get("search_steps",45))
                 target=sk["prem"] if sk["mode"]=="prem" else sk["delta"]
                 if not math.isfinite(target) or target<=0 or (sk["mode"]=="delta" and target>1):
@@ -416,7 +418,7 @@ def bound_basket_offsets(st):
         basket_size_multiplier(cfg)
         for leg in case["legs"]:
             sk=leg["strike"]
-            if leg["exp"] not in ("near","next") or sk["mode"] not in ("offset","prem","delta"):
+            if leg["exp"] not in ("near","next") or sk["mode"] not in modes:
                 raise ValueError("Unsupported basket expiry or strike selection")
             if sk["mode"] in ("prem","delta"):
                 basket_search_steps(sk.get("search_steps",45))
@@ -426,6 +428,13 @@ def bound_basket_offsets(st):
             if sk["mode"]=="offset":
                 offsets.add((leg["opt"],int(sk["off"]),leg["exp"]))
     return sorted(offsets)
+
+
+def bound_basket_fixed(st):
+    """Exact absolute contracts needed by authenticated Paper (not Live)."""
+    return sorted({(leg["opt"],float(leg["strike"]["fixed"]),leg["exp"])
+                   for case in st["cases"] if case["on"] for leg in case["legs"]
+                   if leg["strike"]["mode"]=="fixed"})
 
 
 def bound_basket_dynamic(st):
@@ -475,7 +484,9 @@ def _paper_start(payload, *, trusted=None, library_owner=None):
     if st["general"].get("chart") == "prem":
         raise ValueError("পেপার ট্রেড এখন শুধু স্পট-সিগন্যাল মোডে চলে (প্রিমিয়াম-চার্ট মোডে নয়)")
     if trusted is not None:
-        bound_basket_offsets(st)
+        bound_basket_offsets(st,allow_fixed=True)
+    elif mode=="live" and bound_basket_fixed(st):
+        raise ValueError("Fixed strike market-data Paper requires authenticated PostgreSQL Trading workspace")
     elif any(c["on"] and len(c["legs"]) > 1 for c in st["cases"]):
         raise ValueError("Multi-leg market-data Paper requires the authenticated PostgreSQL Trading workspace")
     D = trusted["dataset"] if trusted is not None else DATA["D"]

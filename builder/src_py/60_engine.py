@@ -105,6 +105,8 @@ def premium_candidate_pool(D, ex, dpi, cs):
     """Exact existing daily premium strike selection, before signal evaluation."""
     typ, sm = cs["opt"], cs["strike"]
     stks = D.strikes.get((ex, typ))
+    if sm["mode"] == "fixed":
+        return [exact_fixed_strike(stks if stks is not None else [],sm["fixed"])], None, None
     if stks is None or not len(stks):
         return [], None, None
     if sm["mode"] == "prem":
@@ -649,9 +651,11 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
         typ,sm=cs["opt"],cs["strike"]
         grid=getattr(D,"_basket_catalog_strikes",{})
         stk=grid.get((ex,typ),D.strikes.get((ex,typ)))
-        if stk is None or not len(stk):
+        if sm["mode"]=="fixed":
+            s_=exact_fixed_strike(stk if stk is not None else [],sm["fixed"])
+        elif stk is None or not len(stk):
             return None
-        if sm["mode"] in ("prem","delta"):
+        elif sm["mode"] in ("prem","delta"):
             spec={"mode":sm["mode"],"val":sm["prem"] if sm["mode"]=="prem" else sm["delta"],
                   "search_steps":basket_search_steps(sm.get("search_steps",45))}
             s_=_pick_strike(D,ex,typ,spec,te,spot_ref)

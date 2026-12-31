@@ -376,7 +376,7 @@ def advise(D, raw, opts, progress=None):
             rng_ = tuple(v for v in rng_ if v <= 0)
         run_stage("strike", "স্ট্রাইক (ATM থেকে ধাপ; − = ITM, + = OTM)",
                   [("%+d" % v if v else "ATM", [(cp + "strike.off", v)], True) for v in rng_])
-    else:
+    elif mode_s == "prem":
         run_stage("strike", "স্ট্রাইক (লক্ষ্য প্রিমিয়াম ₹)",
                   [("₹%d" % v, [(cp + "strike.prem", v)], True) for v in (100, 150, 200, 300, 400, 500)])
 
@@ -845,7 +845,7 @@ def advise2(D, raw, opts, progress=None):
     c0 = base["cases"][ci]
     L0 = G["lots"]
     grid = {
-        "strike": [-2, -1, 0, 1, 2] if c0["strike"]["mode"] == "offset" else [100, 150, 200, 300, 400],
+        "strike": [-2, -1, 0, 1, 2] if c0["strike"]["mode"] == "offset" else [100, 150, 200, 300, 400] if c0["strike"]["mode"]=="prem" else [None],
         "sl": [None, 8, 10, 12, 15, 20, 25, 30, 40],
         "tp": [None, 30, 50, 80, 120, ("rr", 1.5), ("rr", 2.0), ("rr", 3.0)],
         "trail": [None] + [("pct", v, a) for v in (8, 10, 15, 20) for a in (0, 10, 20)] + [("step", 10, 5), ("step", 15, 10), ("step", 20, 10), ("step", 30, 15)],
@@ -857,7 +857,7 @@ def advise2(D, raw, opts, progress=None):
     def to_idx(k):
         c = c0
         if k == "strike":
-            v = c["strike"]["off"] if c["strike"]["mode"] == "offset" else c["strike"]["prem"]
+            v = c["strike"]["off"] if c["strike"]["mode"] == "offset" else c["strike"]["prem"] if c["strike"]["mode"]=="prem" else None
         elif k == "sl":
             v = None if c["sl"]["mode"] == "none" else (c["sl"]["val"] if c["sl"]["mode"] == "pct" else "x")
         elif k == "tp":
@@ -885,7 +885,7 @@ def advise2(D, raw, opts, progress=None):
         if g is not None:
             if c["strike"]["mode"] == "offset":
                 c["strike"]["off"] = g
-            else:
+            elif c["strike"]["mode"]=="prem":
                 c["strike"]["prem"] = g
         k = idx["sl"]
         if k is not None:
@@ -1094,9 +1094,10 @@ def advise2(D, raw, opts, progress=None):
         if a != b2:
             chg.append({"label": label, "from": a, "to": b2, "muts": muts})
     cb, cn = base["cases"][ci], comb["cases"][ci]
-    addc("স্ট্রাইক", cb["strike"]["off"] if cb["strike"]["mode"] == "offset" else cb["strike"]["prem"],
-         cn["strike"]["off"] if cn["strike"]["mode"] == "offset" else cn["strike"]["prem"],
-         [(cp + "strike.off", cn["strike"]["off"])] if cn["strike"]["mode"] == "offset" else [(cp + "strike.prem", cn["strike"]["prem"])])
+    if cb["strike"]["mode"]==cn["strike"]["mode"] and cb["strike"]["mode"] in ("offset","prem"):
+        addc("স্ট্রাইক", cb["strike"]["off"] if cb["strike"]["mode"] == "offset" else cb["strike"]["prem"],
+             cn["strike"]["off"] if cn["strike"]["mode"] == "offset" else cn["strike"]["prem"],
+             [(cp + "strike.off", cn["strike"]["off"])] if cn["strike"]["mode"] == "offset" else [(cp + "strike.prem", cn["strike"]["prem"])])
     addc("SL", (cb["sl"]["mode"], cb["sl"]["val"]), (cn["sl"]["mode"], cn["sl"]["val"]), [(cp + "sl.mode", cn["sl"]["mode"]), (cp + "sl.val", cn["sl"]["val"])])
     addc("টার্গেট", (cb["tp"]["mode"], cb["tp"]["val"]), (cn["tp"]["mode"], cn["tp"]["val"]), [(cp + "tp.mode", cn["tp"]["mode"]), (cp + "tp.val", cn["tp"]["val"])])
     tk = lambda c: (c["trail"]["mode"], c["trail"].get("val"), c["trail"].get("act"), c["trail"].get("trig"), c["trail"].get("move"))
@@ -1795,10 +1796,11 @@ def _advise_core(D, raw, opts, progress=None, v4=False):
                 chg.append({"label": label, "from": a, "to": b2, "muts": muts})
         cb, cn = c0, s_new["cases"][ci]
         if not multi:
-            def sk(c):
-                return c["strike"]["off"] if c["strike"]["mode"] == "offset" else c["strike"]["prem"]
-            skp = "strike.off" if cb["strike"]["mode"] == "offset" else "strike.prem"
-            add("স্ট্রাইক", sk(cb), sk(cn), [(cp + skp, sk(cn))])
+            if cb["strike"]["mode"]==cn["strike"]["mode"] and cb["strike"]["mode"] in ("offset","prem"):
+                def sk(c):
+                    return c["strike"]["off"] if c["strike"]["mode"] == "offset" else c["strike"]["prem"]
+                skp = "strike.off" if cb["strike"]["mode"] == "offset" else "strike.prem"
+                add("স্ট্রাইক", sk(cb), sk(cn), [(cp + skp, sk(cn))])
             def risk_value(c,key):
                 p=c[key]
                 if p["mode"]=="none":return None

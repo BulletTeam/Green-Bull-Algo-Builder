@@ -403,6 +403,11 @@ class LiveState:
                         k=atm+(off if typ=="CE" else -off)
                         if not 0<=k<len(grid):raise ValueError("Basket offset unavailable")
                         self.fetched.add(self.contract_key(typ,grid[k],expiry.isoformat()))
+            for typ,target,expiry_role in getattr(self,"basket_fixed",()):
+                expiry=self.next_expiry if expiry_role=="next" else self.expiry
+                if expiry is None:raise ValueError("Fixed strike expiry unavailable")
+                grid=[k[1] for k in self.contracts if k[0]==typ and self.key_expiry(k)==expiry]
+                self.fetched.add(self.contract_key(typ,exact_fixed_strike(grid,target),expiry.isoformat()))
             # Dynamic selection needs every candidate in the same window the
             # evaluator uses. Include historical spot references as the worker
             # replays today's completed minutes. Never truncate to fit budget.
@@ -495,7 +500,7 @@ class LiveState:
             V.exp_range[ex]=(min(lo,int(b[0,0])),max(hi,int(b[-1,0])))
         _opt_finish(V, lambda *x: None)
         V._strict_paper=getattr(self.feed,"strict_complete",False) is True
-        if V._strict_paper and (getattr(self,"basket_offsets",()) or getattr(self,"basket_dynamic",())):
+        if V._strict_paper and (getattr(self,"basket_offsets",()) or getattr(self,"basket_dynamic",()) or getattr(self,"basket_fixed",())):
             V._basket_catalog_strikes={(day_int(expiry.isoformat()),typ):
                 np.array(sorted(k[1] for k in self.contracts if k[0]==typ and self.key_expiry(k)==expiry))
                 for expiry in (self.expiry,self.next_expiry) if expiry is not None for typ in ("CE","PE")}
