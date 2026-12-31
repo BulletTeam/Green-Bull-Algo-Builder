@@ -248,6 +248,45 @@ def _live_pool():
     return RuntimePool('ingest',credentials(LocalVault(directory),port)['ingest'],port=port,pool_size=1)
 
 
+def _guardian_identity_pool():
+    from pg_provision import DEFAULT_DIR,credentials
+    from credential_vault import LocalVault
+    from pg_runtime import RuntimePool
+    port=int(os.environ.get('GB_PG_PORT','5433'))
+    directory=Path(os.environ.get('GB_RUNTIME_DIR',str(DEFAULT_DIR)))
+    return RuntimePool('identity',credentials(LocalVault(directory),port)['identity'],port=port,pool_size=1)
+
+
+def guardian_gap_repair_once(home,reserve,*,identity_factory=_guardian_identity_pool,pool_factory=_live_pool,repair=None):
+    """Explicit one-shot server operator command, no schedule or pause change.
+
+    Existing licensed shared capture opt-in and ingestion storage gate are
+    required in addition to the owner-enforced Guardian policy. Main owns the
+    normal central scheduler lock, preventing two acquisition processes.
+    """
+    from gb_backend.reliability.playbooks import missing_data_permission
+    home=Path(home)
+    def guard():
+        if not live_recovery_enabled(home):return 'paused'
+        pg=Path(os.environ.get('GB_PG_DATA',str(Path.home()/'greenbull-pg/data')))
+        return ingestion_guard(home,reserve,volumes=(pg,))
+    blocked=guard()
+    if blocked:return dict(state=blocked,requested=0,recovered=0,pending=0)
+    identity=pool=None
+    try:
+        identity=identity_factory()
+        with missing_data_permission(identity) as allowed:
+            if not allowed:return dict(state='paused',requested=0,recovered=0,pending=0)
+        pool=pool_factory()
+        if repair is None:
+            from downloader import guardian_recover_current_minutes
+            repair=guardian_recover_current_minutes
+        return repair(pool,identity,guard=guard)
+    finally:
+        if pool is not None:pool.dispose()
+        if identity is not None:identity.dispose()
+
+
 def live_recovery_status(home, stamp):
     from gb_backend.security.credential_vault import read_private
     enabled=live_recovery_enabled(home)
@@ -363,7 +402,7 @@ def supervise_live_recovery(home,reserve,stop):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument('command', choices=['sync', 'status', 'loop'])
+    p.add_argument('command', choices=['sync', 'status', 'loop', 'guardian-gap-repair'])
     p.add_argument('--min-free-gb', type=float, default=5)
     p.add_argument('--max-runtime-seconds', type=int,
                    help='Bound a single sync pass, including child cleanup (sync only)')
@@ -384,8 +423,16 @@ def main():
     with open(HOME / '.central_sync.lock', 'a') as lock:
         try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
+            if a.command=='guardian-gap-repair':
+                print(json.dumps(dict(state='busy',requested=0,recovered=0,pending=0)),flush=True)
+                return 3
             print('Central sync already running')
             return
+        if a.command=='guardian-gap-repair':
+            try:result=guardian_gap_repair_once(HOME,int(a.min_free_gb*1e9))
+            except Exception:result=dict(state='failed',requested=0,recovered=0,pending=0)
+            print(json.dumps(result,sort_keys=True),flush=True)
+            return 0 if result["state"] in ("idle","recovered","partial") else 3 if result["state"] in ("paused","low_storage") else 1
         state = json.loads(path.read_text()) if path.exists() else {}
         from threading import Event,Thread
         stop=Event();worker=None
@@ -406,4 +453,4 @@ def main():
             stop.set()
             if worker is not None:worker.join(timeout=30)
 
-if __name__ == '__main__': main()
+if __name__ == '__main__': raise SystemExit(main())

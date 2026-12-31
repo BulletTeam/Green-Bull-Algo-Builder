@@ -155,6 +155,25 @@ def recover_current_minutes(pool, *, guard=lambda:None, clock=lambda:dt.datetime
     return recover_live_once(pool,'upstox',upstox.fetch_intraday_1m,option_fetch=fetch_current_option_minutes,guard=guard,clock=clock)
 
 
+def guardian_recover_current_minutes(pool, identity, *, guard, clock=lambda:dt.datetime.now(dt.timezone.utc),
+                                     fetch=None, option_fetch=None):
+    """Fixed Upstox current-day queue, server-operator invocation only.
+
+    The identity role can read the owner-enabled playbook, but no private
+    account data enters the acquisition adapter. Market ingest writes are
+    limited to the canonical mapped minute lease/receipt.
+    """
+    from gap_recovery import recover_live_once
+    from options import fetch_current_option_minutes
+    from gb_backend.reliability.playbooks import missing_data_permission
+    if ((fetch is not None and not callable(fetch)) or (option_fetch is not None and not callable(option_fetch))
+            or not callable(guard) or not callable(clock)):
+        raise ValueError("invalid Guardian repair adapter")
+    return recover_live_once(pool,'upstox',upstox.fetch_intraday_1m if fetch is None else fetch,
+        option_fetch=fetch_current_option_minutes if option_fetch is None else option_fetch,guard=guard,clock=clock,
+        permission=lambda:missing_data_permission(identity))
+
+
 def main():
     args = sys.argv[1:]
     since = None

@@ -469,16 +469,31 @@ def capture_current_once(pool, provider, fetch, *, cursor=None, guard=lambda:Non
     return iid,receipt('captured',len(normalized),stored)
 
 
-def recover_live_once(pool, provider, fetch, *, option_fetch=None, guard=lambda:None, clock=lambda:dt.datetime.now(dt.timezone.utc)):
-    """Single bounded recovery operation, reusable by the central supervisor."""
+def recover_live_once(pool, provider, fetch, *, option_fetch=None, guard=lambda:None,
+                      clock=lambda:dt.datetime.now(dt.timezone.utc), permission=None):
+    """Single bounded recovery operation, reusable by the central supervisor.
+
+    Optional operator playbook permission pins the persisted approval during
+    lease acquisition and data settlement. Never keep the permission transaction
+    open across provider I/O; recheck before it and discard any response if
+    approval was withdrawn while a read was in flight. Ordinary acquisition
+    uses the existing configured guard, unaffected by the operator playbook.
+    """
+    from contextlib import nullcontext
+    if permission is not None and not callable(permission):raise ValueError("invalid recovery permission")
+    authorize=permission if permission is not None else (lambda:nullcontext(True))
     reason=guard()
     if reason:
         return dict(state=reason,requested=0,recovered=0,pending=0)
-    claim=claim_live_gaps(pool,provider,clock().astimezone(IST).date())
+    with authorize() as allowed:
+        if allowed is not True:return dict(state='paused',requested=0,recovered=0,pending=0)
+        claim=claim_live_gaps(pool,provider,clock().astimezone(IST).date())
     if claim is None:
         return dict(state='idle',requested=0,recovered=0,pending=0)
     started=clock()
     reason=guard()
+    with authorize() as allowed:
+        if allowed is not True:reason='paused'
     outcome='empty'; rows=[]
     if reason:
         outcome=reason
@@ -493,7 +508,11 @@ def recover_live_once(pool, provider, fetch, *, option_fetch=None, guard=lambda:
         reason=guard()
         if reason:
             rows=[];outcome=reason
-    result=settle_live_repair(pool,claim,rows,started,outcome=outcome)
+    with authorize() as allowed:
+        if allowed is not True:rows=[];outcome='paused'
+        # Denial can only return the already-held lease to pending; no new
+        # market observation is published without the persisted permission.
+        result=settle_live_repair(pool,claim,rows,started,outcome=outcome)
     return dict(state='recovered' if result['recovered']==result['requested'] else outcome if outcome!='empty' else 'partial',**result)
 
 

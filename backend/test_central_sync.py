@@ -16,6 +16,30 @@ class Tests(unittest.TestCase):
         self.path = self.home / 'state.json'
     def tearDown(self): self.tmp.cleanup()
     def plan(self, env=None): return m.plan(self.home, env or {}, dt.date(2026,12,1))
+    def test_guardian_gap_operator_requires_both_opt_ins_and_preserves_pause(self):
+        from contextlib import nullcontext
+        from unittest.mock import Mock
+        identity=Mock(service='identity');market=Mock()
+        connection=Mock();identity.transaction.return_value=nullcontext(connection)
+        connection.execute.return_value.scalar_one_or_none.return_value=False
+        identity_factory=Mock(return_value=identity);market_factory=Mock(return_value=market)
+        repair=Mock(return_value=dict(state='idle',requested=0,recovered=0,pending=0))
+        def invoke():return m.guardian_gap_repair_once(self.home,10**9,identity_factory=identity_factory,pool_factory=market_factory,repair=repair)
+        with patch.object(m,'live_recovery_enabled',return_value=False):
+            self.assertEqual(invoke()['state'],'paused')
+            identity_factory.assert_not_called()
+        with patch.object(m,'live_recovery_enabled',return_value=True),patch.object(m,'ingestion_guard',return_value='paused'):
+            self.assertEqual(invoke()['state'],'paused')
+            identity_factory.assert_not_called()
+        with patch.object(m,'live_recovery_enabled',return_value=True),patch.object(m,'ingestion_guard',return_value=None):
+            self.assertEqual(invoke()['state'],'paused')
+            market_factory.assert_not_called();repair.assert_not_called()
+            connection.execute.return_value.scalar_one_or_none.return_value=True
+            self.assertEqual(invoke()['state'],'idle')
+            market_factory.assert_called_once();repair.assert_called_once()
+            market.dispose.assert_called_once()
+        self.assertEqual(identity.dispose.call_count,2)
+
     def test_no_token(self):
         self.assertEqual([j[0] for j in self.plan()], ['universe','equity_prices','equity_fundamentals','shareholding','normalize'])
     def test_both(self):

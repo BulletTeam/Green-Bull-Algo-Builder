@@ -182,7 +182,8 @@ class PgIdentity(WorkspaceMixin,MarketMixin,AttachmentMixin):
                     playbooks=[dict(serialize(r),runtime={"restart_worker":"guardian_watchdog",
                         "retry_idempotent_job":"guardian_notice_journal",
                         "invalidate_cache":"public_math_cache",
-                        "recover_checkpoint":"guardian_paper_checkpoint"}.get(r["playbook"]))
+                        "recover_checkpoint":"guardian_paper_checkpoint",
+                        "resume_missing_data_fetch":"guardian_gap_repair_operator"}.get(r["playbook"]))
                                for r in controls],action_history=[serialize(r) for r in actions],
                     recovery_authority=False)
 
