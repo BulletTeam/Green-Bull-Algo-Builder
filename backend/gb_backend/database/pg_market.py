@@ -1248,18 +1248,27 @@ class MarketMixin:
     def lab_financial_history(self,token,body):
         from gb_backend.ai.lab_layout import selection
         from gb_backend.ai.market_workbench import financial_history,seal
+        from gb_backend.ai.reviewed_action_replay import reviewed_action_replay,unavailable
+        requested=body.get("include_reviewed_actions",False)
+        if type(requested) is not bool:raise ValueError("invalid reviewed action request")
+        with self.identity.transaction() as c:
+            actor=self.principal(c,token)
+            owner_actions=requested and actor["role"]=="owner"
         members,_=selection('stock',[body['member']],None)
         through=financial_facts.financial_cutoff(body['through_day'])['through'] if 'through_day' in body else None
         if 'through_day' in body and through is None:raise ValueError('invalid financial cutoff')
         # One market snapshot supplies both the bars and their financial evidence.
         # A concurrent ingest must not splice later facts into an earlier read.
-        data=self.instrument_research(token,members[0],through_day=through,include_financial_history=True)
+        data=self.instrument_research(token,members[0],through_day=through,include_financial_history=True,include_reviewed_actions=owner_actions)
         if data['instrument'] is None:raise Denied('not_found')
         sample=data['financial_history']
         report=financial_history(data['bars'],sample['facts'])
-        with self.identity.transaction() as c:self.principal(c,token)
+        actions=reviewed_action_replay(data['bars'],data['reviewed_actions']) if owner_actions else unavailable('owner_scope_required' if requested else 'not_requested')
+        with self.identity.transaction() as c:
+            actor=self.principal(c,token)
+            if owner_actions and actor["role"]!="owner":raise Denied("forbidden")
         return seal(dict(exchange=data['exchange'],symbol=data['symbol'],instrument=data['instrument'],report=report,
-                         truncated=sample['truncated'],per_metric_limit=sample['per_metric_limit'],snapshot_atomic=True,
+                         action_history=actions,truncated=sample['truncated'],per_metric_limit=sample['per_metric_limit'],snapshot_atomic=True,
                          through_day=through.isoformat() if through else None))
 
     def lab_transaction_cost(self,token,body):
@@ -1917,15 +1926,17 @@ class MarketMixin:
                     report=report,canonical_json=row["report"],private=True)
 
     def instrument_research(self,token,body,*,history_limit=MAX_BARS,through_day=None,include_facts=False,
-                            include_financial_history=False,include_calendar=False):
+                            include_financial_history=False,include_calendar=False,include_reviewed_actions=False):
         with self.identity.transaction() as c:
-            self.principal(c,token)
+            actor=self.principal(c,token)
+            if include_reviewed_actions and actor["role"]!="owner":raise Denied("forbidden")
         return self._stored_instrument_research(body,history_limit=history_limit,through_day=through_day,
-                    include_facts=include_facts,include_financial_history=include_financial_history,include_calendar=include_calendar)
+                    include_facts=include_facts,include_financial_history=include_financial_history,include_calendar=include_calendar,
+                    include_reviewed_actions=include_reviewed_actions)
 
     def _stored_instrument_research(self,body,*,history_limit=MAX_BARS,through_day=None,include_facts=False,
-                                    include_financial_history=False,today=None,include_calendar=False):
-        """Server-only public market reader; no owner/private data access."""
+                                    include_financial_history=False,today=None,include_calendar=False,include_reviewed_actions=False):
+        """Server-only market reader; reviewed action archive flag requires owner gate upstream."""
         if history_limit not in (MAX_BARS,MAX_HISTORY,MAX_REGIME_BARS):raise ValueError('invalid history limit')
         today=today or dt.datetime.now(IST).date()
         symbol,exchange=body["symbol"],body["exchange"]
@@ -1971,6 +1982,11 @@ class MarketMixin:
                   AND (CAST(:cutoff AS timestamptz) IS NULL OR d.observed_at<:cutoff)
                 ORDER BY d.trade_day DESC,d.observed_at DESC LIMIT :n""",
                 i=match["instrument_id"],day_limit=day_limit,cutoff=cutoff if through_day else None,n=history_limit).mappings().all()
+            if include_reviewed_actions:
+                from .reviewed_action_history import read_reviewed_actions
+                action_cutoff=cutoff if through_day else c.execute(text("SELECT transaction_timestamp()")).scalar_one()
+                result["reviewed_actions"]=read_reviewed_actions(c,exchange,symbol,rows[-1]["trade_day"] if rows else None,
+                    rows[0]["trade_day"] if rows else None,action_cutoff)
             if rows and include_calendar:
                 from .market_inspector import calendar_rows
                 from gb_backend.market_data.chart_sessions import reviewed_calendar_day
