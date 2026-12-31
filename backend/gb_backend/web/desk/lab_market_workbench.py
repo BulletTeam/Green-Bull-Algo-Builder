@@ -155,6 +155,7 @@ function dockHistoricalResult(out,r,tool){const a=r.report;out.append(node('p',a
   labTable(out,['Exact contract','Known model Greeks','Unavailable'],g.contracts.map(x=>[x.contract.label||x.contract.symbol,x.known,x.unavailable]));
   for(const s of a.series)engineDetails(out,'Modeled Greeks · '+(s.contract.label||s.contract.symbol),part=>{
    const names={delta:'Delta',gamma:'Gamma',vega:'Vega',theta:'Theta',rho:'Rho'},[label,pick]=dockChoice('Model Greek measure',Object.entries(names),'delta'),view=node('div','');
+   pick.setAttribute('aria-label','Model Greek measure');
    const draw=()=>{view.replaceChildren(node('p',g.units[pick.value]+' · per option unit · fixed user IV/rate'));
     dockNumericChart(view,s.points,[[names[pick.value],x=>x.model_greeks?.[pick.value]??null]],'Fixed-assumption model '+names[pick.value]+' timeflow');
     labTable(view,['Close time','Matched spot','Model '+names[pick.value],'State'],s.points.map(x=>[x.close_time,x.spot_close,x.model_greeks?.[pick.value]??null,x.model_greeks_state]));};
