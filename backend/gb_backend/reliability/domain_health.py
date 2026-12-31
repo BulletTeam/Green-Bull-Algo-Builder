@@ -53,9 +53,25 @@ def _research(monitor,now):
 
 
 def _stress(monitor):
-    worker=monitor.thread
-    return dict(state="running" if worker is not None and worker.is_alive() else
-        "stopped" if monitor.stop.is_set() else "thread_unavailable" if worker is not None else "not_started")
+    raw=monitor.health()
+    if raw.get("execution_eligible") is not False or raw.get("live_orders_enabled") is not False:
+        raise ValueError("invalid stress health scope")
+    state=_enum(raw["state"],("not_started","starting","processing","idle","stalled","stopping",
+                              "thread_unavailable","stopped","unavailable"))
+    if state=="unavailable":return dict(state=state)
+    phase=_enum(raw["phase"],(None,"startup","observation","between_cycles"))
+    cycle_age=_age(raw["cycle_age_seconds"]);last_age=_age(raw["last_cycle_age_seconds"])
+    outcome=_enum(raw["last_outcome"],(None,"completed","partial","unavailable"))
+    # No invented progress from an alive thread or malformed heartbeat.
+    if ((phase in ("startup","observation"))!=(cycle_age is not None)
+            or (last_age is None)!=(outcome is None)
+            or (state=="starting" and phase!="startup")
+            or (state=="processing" and phase!="observation")
+            or (state=="idle" and (phase!="between_cycles" or last_age is None))
+            or (state=="stalled" and cycle_age is None and last_age is None)):
+        raise ValueError("invalid stress health evidence")
+    return dict(state=state,phase=phase,cycle_age_seconds=cycle_age,
+                last_cycle_age_seconds=last_age,last_outcome=outcome,failures=_count(raw["failures"]))
 
 def _charts(sessions):
     raw=sessions.health_counts()

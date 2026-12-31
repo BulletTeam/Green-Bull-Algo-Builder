@@ -314,6 +314,37 @@ def exercise_workspace(pools,directory):
             assert domains["reconciliation"]["phase"]=="paper" and domains["stored_research"]["checked"]==2
             reconciliation.health.assert_called_once_with();research.snapshot.assert_called_once_with([])
         print("GUARDIAN DESK DOMAIN HEALTH PASS: owner scoped existing process snapshots, aggregate redaction, no execution authority",flush=True)
+        # Actual Guardian HTTP entrypoint, synthetic monotonic heartbeat
+        # only. No stress cycle, provider or service is started by inspection.
+        from gb_backend.reliability.stress import StressObserver
+        from gb_backend.reliability.stress_health import StressHeartbeat
+        stress_clock=[100]
+        stress_observer=StressObserver(auth)
+        stress_observer._heartbeat=StressHeartbeat(stress_observer.interval,clock=lambda:stress_clock[0])
+        stress_observer._heartbeat.launched()
+        assert stress_observer._heartbeat.begin()
+        stress_observer.thread=Mock();stress_observer.thread.is_alive.return_value=True
+        with patch.object(auth,"stress_observer",stress_observer,create=True), \
+             patch.object(stress_observer,"cycle",side_effect=AssertionError("probe started private stress cycle")) as cycle:
+            assert a.get(guardian).status_code==403
+            stress_clock[0]+=2
+            processing=o.get(guardian)
+            assert processing.status_code==200,processing.text
+            raw=processing.json()["domain_workers"]
+            assert raw["scope"]=="desk_process_only" and raw["execution_eligible"] is False
+            assert raw["stress_observer"]["state"]=="processing" and raw["stress_observer"]["cycle_age_seconds"]==2
+            stress_clock[0]+=stress_observer._heartbeat.stall_after
+            stalled=o.get(guardian).json()["domain_workers"]["stress_observer"]
+            assert stalled["state"]=="stalled" and stalled["phase"]=="observation"
+            assert stalled["cycle_age_seconds"]==stress_observer._heartbeat.stall_after+2
+            stress_observer._heartbeat.finish("partial")
+            idle=o.get(guardian).json()["domain_workers"]["stress_observer"]
+            assert idle["state"]=="idle" and idle["last_outcome"]=="partial" and idle["failures"]==1
+            stress_clock[0]+=stress_observer._heartbeat.stall_after
+            assert o.get(guardian).json()["domain_workers"]["stress_observer"]["state"]=="stalled"
+            cycle.assert_not_called()
+            assert "private stress cycle" not in str(stalled)
+        print("GUARDIAN STRESS OBSERVER HEALTH PG PASS: alive worker processing/stalled/idle and missed cycle, monotonic evidence, owner-only read-only diagnostics",flush=True)
         warning={**healthy,"disk":dict(state="warning",evidence={"free_bytes":512000000,"interval_seconds":30})}
         record_cycle(pools["identity"],warning)
         deliver_notices(pools["identity"],pools["workspace"])

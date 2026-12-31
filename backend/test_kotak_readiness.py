@@ -43,6 +43,7 @@ class KotakReadinessTests(unittest.TestCase):
         self.assertEqual(result["risk"]["blockers"],[])
         self.assertFalse(result["live_orders_enabled"])
         self.assertFalse(result["execution_eligible"])
+        self.assertEqual(result["oldest_broker_observed_at"],self.now.isoformat())
         self.assertEqual(book.call_count,6)
         self.assertTrue(all(c.args[1]=="GET" for c in book.call_args_list))
         self.assertEqual([c.args[1] for c in preflight.call_args_list],["POST","GET"])
@@ -218,6 +219,21 @@ class HeldKotakPositionReviewTests(unittest.TestCase):
                 self.review()
             self.assertEqual(books.call_count, 3)
             wire.assert_not_called()
+
+    def test_oldest_held_mark_is_preserved_in_read_only_review(self):
+        from gb_backend.execution.kotak_readiness import kotak_broker_evidence_fresh
+        old_depth=[dict(self.depth[0],lstup_time=str(int(self.now.timestamp())-2))]
+        with patch(REVIEW_REQUEST,side_effect=self.books()*2),patch(
+                PREFLIGHT_REQUEST,side_effect=[old_depth,self.depth,self.margin,self.depth]):
+            result=self.review()
+        self.assertEqual(result["oldest_broker_observed_at"],(self.now-dt.timedelta(seconds=2)).isoformat())
+        self.assertTrue(kotak_broker_evidence_fresh(result,self.now+dt.timedelta(seconds=3)))
+        self.assertFalse(kotak_broker_evidence_fresh(result,self.now+dt.timedelta(seconds=4)))
+        for damaged in (dict(result,oldest_broker_observed_at=None),
+                        dict(result,oldest_broker_observed_at="2026-12-09T05:00:00"),
+                        dict(result,oldest_broker_observed_at=(self.now+dt.timedelta(seconds=1)).isoformat()),
+                        dict(result,preflight={**result["preflight"],"broker_observed_at":None})):
+            self.assertFalse(kotak_broker_evidence_fresh(damaged,self.now))
 
     def test_changed_confirmed_fill_instant_blocks_before_read_only_preflight(self):
         self.trade["flTm"]="10:29:01"
