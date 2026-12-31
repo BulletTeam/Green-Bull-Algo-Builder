@@ -978,6 +978,14 @@ def _quant_scanner(browser, origin, alice, bob):
             minute_item.get_by_role("button",name="Disable rule",exact=True).click()
         assert off_minute.value.ok and not off_minute.value.json()["enabled"]
         expect(minute_item).to_contain_text("Disabled")
+        _open_quant_page(p,"Scan")
+        library_minute=p.locator("#scanLibrary article").filter(has_text="Phone explicit minute rule")
+        expect(library_minute).to_contain_text("manage in Alerts Center")
+        expect(library_minute.get_by_role("button",name="Load saved scan",exact=True)).to_have_count(0)
+        expect(library_minute.get_by_role("button",name="Duplicate scan",exact=True)).to_have_count(0)
+        _open_quant_page(p,"Alerts")
+        config.get_by_text("Configure retained market alerts",exact=True).click()
+        expect(minute_item).to_contain_text("Disabled")
         assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
         assert alice.request.post(origin+"/api/workspace/scans/archive",headers={"Origin":origin},
             data={"scan_id":chosen["scan_id"]}).ok
