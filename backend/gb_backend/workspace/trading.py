@@ -194,7 +194,9 @@ class TradingMixin:
                 prior=reports.previous(c,owner,run_id,digest,b["strategy_id"],b["snapshot_hash"])
                 if prior is not None:return prior
             saved=owned_revision(c,owner,b["strategy_id"],b["snapshot_hash"])
-            binding=route(c,owner)
+            # The explicitly selected central retained archive does not
+            # depend on a private Upstox account or its routing revision.
+            binding=None if source=="existing_archive" else route(c,owner)
         if self.market_reader is None:raise Denied("market_service_unavailable")
         archive_scope={"archive_end":b["archive_end"]} if "archive_end" in b else {}
         private={}
@@ -219,7 +221,8 @@ class TradingMixin:
         with self.workspace(token) as (c,principal):
             if principal!=owner:raise Denied("not_found")
             owned_revision(c,owner,b["strategy_id"],b["snapshot_hash"])
-            if route(c,owner)!=binding:raise Denied("archive_coverage_changed")
+            if source!="existing_archive" and route(c,owner)!=binding:
+                raise Denied("archive_coverage_changed")
             if not coverage_only and result.get("backtest_performed") is True:
                 charts=result.pop("_completed_charts",None)
                 if charts is None or not isinstance(result.get("result"),dict):
