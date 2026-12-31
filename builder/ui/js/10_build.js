@@ -382,28 +382,30 @@ const isMulti = c => !!(c.legs && c.legs.length > 1);
 const JJ = x => JSON.parse(JSON.stringify(x));
 function legFromCaseJS(c) {
   const st = JJ(c.strike); if (st.delta == null) st.delta = 0.25;
-  return {action: c.action, opt: c.opt, role: 'main', exp: 'near', lots: 1, strike: st, sl: JJ(c.sl), tp: JJ(c.tp), trail: JJ(c.trail), be: JJ(c.be), tg: JJ(c.tg)};
+  const prior=Array.isArray(c.legs)&&c.legs.length===1?c.legs[0]:{};
+  const exp=c.exp||prior.exp||'near';
+  return {action: c.action, opt: c.opt, role: 'main', exp, ...(exp==='selected'?{expiry_date:c.expiry_date||prior.expiry_date}:{}), lots: 1, strike: st, sl: JJ(c.sl), tp: JJ(c.tp), trail: JJ(c.trail), be: JJ(c.be), tg: JJ(c.tg)};
 }
 function applyTemplate(ci, key) {
   const T = META.case_templates[key]; if (!T) return;
   const c = S.cases[ci];
   c.name = T.name; c.trigger = T.trigger; c.basket = JJ(T.basket); if (T.entry_time) c.entry_time = T.entry_time;
   if (T.legs.length === 1) {
-    const l = T.legs[0]; c.legs = null; c.action = l.action; c.opt = l.opt; c.strike = JJ(l.strike); c.sl = JJ(l.sl); c.tp = JJ(l.tp); c.trail = JJ(l.trail); c.be = JJ(l.be);
+    const l = T.legs[0]; c.legs = null; delete c.exp; delete c.expiry_date; c.action = l.action; c.opt = l.opt; c.strike = JJ(l.strike); c.sl = JJ(l.sl); c.tp = JJ(l.tp); c.trail = JJ(l.trail); c.be = JJ(l.be);
   } else { c.legs = JJ(T.legs); c.action = c.legs[0].action; c.opt = c.legs[0].opt; }
   persist(); renderBuild(); $('#status').textContent = '✓ টেমপ্লেট বসেছে: ' + T.name + ' — এবার Run দিন';
 }
 function singleLegRepresentable(l) {
-  // The legacy single-leg runtime has one near-expiry unit and no hedge role.
-  return !!l && l.exp==='near' && Number(l.lots)===1 && l.role==='main';
+  // Single leg supports exact expiry, but not a hedge role or extra leg multiplier.
+  return !!l && ['near','next','selected'].includes(l.exp) && Number(l.lots)===1 && l.role==='main';
 }
 function backToSingle(c) {
   const l = c.legs[0];
   if (!singleLegRepresentable(l)) {
-    toastMsg('একক লেগে ফেরার আগে কাছের এক্সপায়ারি, লট ×১ এবং মূল ভূমিকা বাছুন।');
+    toastMsg('একক লেগে ফেরার আগে লট ×১ এবং মূল ভূমিকা বাছুন।');
     return false;
   }
-  c.action = l.action; c.opt = l.opt; c.strike = JJ(l.strike); c.sl = JJ(l.sl); c.tp = JJ(l.tp); c.trail = JJ(l.trail); c.be = JJ(l.be); c.tg = JJ(l.tg || c.tg); c.legs = null;
+  c.action = l.action; c.opt = l.opt; c.strike = JJ(l.strike); c.sl = JJ(l.sl); c.tp = JJ(l.tp); c.trail = JJ(l.trail); c.be = JJ(l.be); c.tg = JJ(l.tg || c.tg); c.exp=l.exp; if(l.exp==='selected')c.expiry_date=l.expiry_date;else delete c.expiry_date; c.legs = null;
   return true;
 }
 // Draft-only copy: preserve every selected leg field, never silently flip
@@ -419,12 +421,19 @@ function finishLegCopy(message){
   const saved=persist();renderBuild();
   const status=$('#status');if(saved&&status)status.textContent=message;
 }
+function expiryControls(path,item,rerender) {
+  const mode=selCtl(path+'.exp',[['near','কাছের'],['next','পরের'],['selected','Selected date']],rerender);
+  if(!item.exp)mode.value='near';
+  const controls=[F('এক্সপায়ারি',mode)];
+  if(item.exp==='selected')controls.push(F('Selected expiry (YYYY-MM-DD)',txtCtl(path+'.expiry_date','YYYY-MM-DD')));
+  return controls;
+}
 function legCard(ci, k) {
   const c = S.cases[ci], lg = c.legs[k], p = 'cases.' + ci + '.legs.' + k;
   const rb = () => renderBuild();
   const box = h('div', {class: 'ind'}, h('b', {}, 'লেগ ' + (k + 1) + ': ' + lg.action + ' ' + lg.opt + (lg.role === 'hedge' ? ' (হেজ)' : '')));
   box.append(F('Action', selCtl(p + '.action', [['BUY', 'BUY'], ['SELL', 'SELL']], rb)), F('অপশন', selCtl(p + '.opt', [['CE', 'CE'], ['PE', 'PE']], rb)),
-    F('ভূমিকা', selCtl(p + '.role', [['main', 'মূল (main)'], ['hedge', 'হেজ']], rb)), F('এক্সপায়ারি', selCtl(p + '.exp', [['near', 'কাছের'], ['next', 'পরের']])),
+    F('ভূমিকা', selCtl(p + '.role', [['main', 'মূল (main)'], ['hedge', 'হেজ']], rb)), ...expiryControls(p,lg,rb),
     F('লট ×', numCtl(p + '.lots', 'লেগ লট', 1)),
     F('স্ট্রাইক বাছাই', selCtl(p + '.strike.mode', [['offset', 'ATM / ITM / OTM'], ['fixed', 'Fixed strike'], ['prem', 'প্রিমিয়াম কাছাকাছি'], ['delta', 'ডেল্টা কাছাকাছি']], rb)));
   if (lg.strike.mode === 'offset') box.append(F('স্ট্রাইক', selCtl(p + '.strike.off', OFFS, null, true)));
@@ -477,7 +486,9 @@ function payoffDay(value) {
 }
 function payoffPreviewMatches(r, day, expiry) {
   return !!r && r.source==='historical_dataset' && r.date===day &&
-    payoffDay(day) && payoffDay(r.expiry) && r.expiry>=day && (!expiry || r.expiry===expiry) &&
+    payoffDay(day) && payoffDay(r.expiry) && r.expiry>=day &&
+    (!r.base_expiry || (payoffDay(r.base_expiry)&&r.base_expiry>=day&&r.base_expiry<=r.expiry)) &&
+    (!expiry || (r.base_expiry||r.expiry)===expiry) &&
     typeof r.time==='string' && /^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/.test(r.time) &&
     Array.isArray(r.legs) && r.legs.length>0 && r.legs.every(l=>l &&
       (l.act==='BUY'||l.act==='SELL') && (l.opt==='CE'||l.opt==='PE') &&
@@ -611,6 +622,7 @@ function caseCard(ci) {
     ...(isMulti(c) ? [] : [
       F('Action', selCtl(p + '.action', [['BUY', 'BUY (কেনা)'], ['SELL', 'SELL (বিক্রি)']], () => renderBuild())),
       F('অপশন', selCtl(p + '.opt', [['CE', 'CE'], ['PE', 'PE']])),
+      ...expiryControls(p,c,()=>renderBuild()),
       F('স্ট্রাইক বাছাই', selCtl(p + '.strike.mode', [['offset', 'ATM / ITM / OTM'], ['fixed', 'Fixed strike'], ['prem', 'প্রিমিয়াম কাছাকাছি'], ...(S.general.chart==='prem'?[]:[['delta','ডেল্টা কাছাকাছি']])], () => renderBuild()))])
   );
   if (isMulti(c)) {

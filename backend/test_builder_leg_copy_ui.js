@@ -17,7 +17,7 @@ const base={...clone(main),name:'Case A',trigger:'cond',on:true,entry:[],exit:[]
 const c={...clone(base),legs:[clone(main),clone(hedge)]},single=clone(base);
 const S={general:{lots:2,chart:'spot',win_from:'09:15',win_to:'15:00',sqoff:'15:20'},cases:[c,single]};
 const snapshots=[],renders=[],status={textContent:''},notices=[];
-const ctx=vm.createContext({S,META:{case_templates:{}},h,F:(_,v)=>v,FC:(_,v)=>v,selCtl:(p,opts)=>h('select',{path:p,opts}),numCtl:(p)=>h('input',{path:p}),txtCtl:()=>h('input'),chkCtl:()=>h('input'),OFFS:[],
+const ctx=vm.createContext({S,META:{case_templates:{}},h,F:(_,v)=>v,FC:(_,v)=>v,selCtl:(p,opts)=>h('select',{path:p,opts}),numCtl:(p)=>h('input',{path:p}),txtCtl:(p)=>h('input',{path:p}),chkCtl:()=>h('input'),OFFS:[],
   sessionStorage:{getItem:()=>null,setItem(){}},$:(sel)=>status,persist:()=>{snapshots.push(clone(S));return true;},render:()=>renders.push(1),toastMsg:t=>notices.push(t),
   stub:()=>h('div'),empty:()=>[],detail:(_,__,...x)=>h('details',{},...x)});
 vm.runInContext(source,ctx);vm.runInContext('renderBuild=render;tgBlock=empty;condBlock=stub;dtl=detail',ctx);
@@ -64,3 +64,23 @@ const fixedSingleSel=find(fixedSingleCard,n=>n.attrs.path==='cases.3.strike.mode
 assert.ok(fixedSingleSel.attrs.opts.some(([v])=>v==='fixed'));
 assert.ok(find(fixedSingleCard,n=>n.attrs.path==='cases.3.strike.fixed'));
 console.log('Absolute fixed-strike controls PASS');
+
+// Exact expiry is persisted strategy data, not merely the payoff preview's date selector.
+S.cases[0].legs[0].exp='selected';S.cases[0].legs[0].expiry_date='2026-12-24';
+const datedLeg=vm.runInContext('legCard(0,0)',ctx);
+assert.ok(find(datedLeg,n=>n.attrs.path==='cases.0.legs.0.exp').attrs.opts.some(([v])=>v==='selected'));
+assert.ok(find(datedLeg,n=>n.attrs.path==='cases.0.legs.0.expiry_date'));
+fixedSingle.exp='selected';fixedSingle.expiry_date='2026-12-24';
+const datedSingle=vm.runInContext('caseCard(3)',ctx);
+assert.ok(find(datedSingle,n=>n.attrs.path==='cases.3.expiry_date'));
+const copiedDate=vm.runInContext('legFromCaseJS(S.cases[3])',ctx);
+assert.equal(copiedDate.exp,'selected');assert.equal(copiedDate.expiry_date,'2026-12-24');
+console.log('Explicit selected expiry controls and copied identity PASS');
+
+const matchPreview=vm.runInContext('payoffPreviewMatches',ctx);
+const selectedPreview={source:'historical_dataset',date:'2026-12-03',time:'09:16',expiry:'2026-12-24',
+  base_expiry:'2026-12-10',legs:[{act:'BUY',opt:'CE',ex:'2026-12-24',qty:10,premium:100}]};
+assert.equal(matchPreview(selectedPreview,'2026-12-03','2026-12-10'),true);
+assert.equal(matchPreview(selectedPreview,'2026-12-03','2026-12-17'),false);
+assert.equal(matchPreview({...selectedPreview,base_expiry:'2026-12-31'},'2026-12-03','2026-12-31'),false);
+console.log('Selected payoff actual terminal expiry and base request identity PASS');

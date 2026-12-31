@@ -68,5 +68,14 @@ vm.runInContext(tabs,ctx);
   exact.value='24100';exact.listeners.input();
   assert.deepEqual(JSON.parse(saved.get('ab_S2')).cases[0].strike,{mode:'fixed',off:0,fixed:24100});
   console.log('Builder fixed-strike mode change, blank field and exact draft persistence PASS');
+  const exp=vm.runInContext("selCtl('cases.0.exp',[['near','Near'],['next','Next'],['selected','Selected date']])",ctx);
+  exp.value='selected';exp.listeners.change();
+  const date=vm.runInContext("txtCtl('cases.0.expiry_date','YYYY-MM-DD')",ctx);
+  assert.equal(date.value,'');
+  date.value='2026-12-24';date.listeners.input?.({});
+  const selected=JSON.parse(saved.get('ab_S2')).cases[0];
+  assert.equal(selected.exp,'selected');assert.equal(selected.expiry_date,'2026-12-24');
+  console.log('Builder explicit selected expiry date draft persistence PASS');
+
   console.log('Builder unblurred draft restore, invalid numeric input gate, explicit zero, current Run snapshot and storage failure PASS');
 })().catch(e=>{console.error(e);process.exitCode=1;});

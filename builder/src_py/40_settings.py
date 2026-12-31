@@ -38,7 +38,9 @@ def default_leg(action="BUY", opt="CE", role="main", off=0, lots=1):
 
 def leg_from_case(c):
     """পুরনো একক-লেগ Case-এর সংশ্লিষ্ট ক্ষেত্র থেকে ১টি লেগ"""
-    lg = {"role": "main", "exp": "near", "lots": 1}
+    lg = {"role": "main", "exp":c.get("exp","near"), "lots": 1}
+    if lg["exp"]=="selected":lg["expiry_date"]=c.get("expiry_date")
+    normalize_expiry(lg)
     for k in LEG_KEYS:
         lg[k] = copy.deepcopy(c[k])
     lg["strike"].setdefault("delta", 0.25)
@@ -102,6 +104,45 @@ def strategy_strike(raw,defaults,*,name="Case"):
     return sk
 
 
+def exact_expiry_date(value):
+    if not isinstance(value,str):
+        raise ValueError("Selected expiry must be an exact ISO date")
+    try:parsed=dt.date.fromisoformat(value)
+    except ValueError:raise ValueError("Selected expiry must be an exact ISO date") from None
+    if parsed.isoformat()!=value:raise ValueError("Selected expiry must be an exact ISO date")
+    return value
+
+
+def normalize_expiry(item):
+    role=item.get("exp","near")
+    if isinstance(role,bool) or role not in ("near","next","selected",0,1):
+        raise ValueError("Invalid option leg expiry")
+    item["exp"]="next" if role in ("next",1) else "selected" if role=="selected" else "near"
+    if item["exp"]=="selected":
+        item["expiry_date"]=exact_expiry_date(item.get("expiry_date"))
+    else:
+        item.pop("expiry_date",None)
+    return item
+
+
+def expiry_role(leg):
+    return leg["expiry_date"] if leg["exp"]=="selected" else leg["exp"]
+
+
+def case_expiry_for_day(D, base, day, role):
+    """Resolve exactly the saved relative role or ISO date; never nearest guess."""
+    if role=="near":ex=base
+    elif role=="next":
+        k=bisect.bisect_right(D.expiries,base)
+        ex=D.expiries[k] if k<len(D.expiries) else None
+    else:
+        ex=day_int(exact_expiry_date(role))
+        if ex not in D.expiries:raise ValueError("Selected expiry unavailable: "+role)
+    if ex is None or ex<max(day,base):return None
+    bounds=D.exp_range.get(ex)
+    return ex if bounds and bounds[0]//1440<=day<=bounds[1]//1440 else None
+
+
 def _norm_leg(lg, name="Case"):
     d = default_leg()
     if not isinstance(lg,dict):raise ValueError("Invalid strategy leg")
@@ -111,11 +152,8 @@ def _norm_leg(lg, name="Case"):
     if side not in ("BUY","SELL") or opt not in ("CE","PE"):
         raise ValueError("Invalid option leg identity")
     if out["role"] not in ("main","hedge"):raise ValueError("Invalid option leg role")
-    exp=out["exp"]
-    if exp not in ("near","next",0,1) or isinstance(exp,bool):
-        raise ValueError("Invalid option leg expiry")
+    normalize_expiry(out)
     out["action"],out["opt"]=side,opt
-    out["exp"]="next" if exp in ("next",1) else "near"
     out["lots"]=strategy_number(out["lots"],"option leg lots",minimum=1,maximum=10000,integer=True)
     return out
 
@@ -242,7 +280,7 @@ def norm_settings(inp, *, mapped_binding=None, source_interval=None):
             validate_condition_groups(m[part])
         # ---- Tier-3 লেগ: পুরনো Case-এ legs না থাকলে নিজে থেকে ১-লেগে মোড়ানো (অটো-মাইগ্রেশন) ----
         raw_legs = c.get("legs")
-        if raw_legs is not None and not isinstance(raw_legs,list):raise ValueError("Invalid strategy legs")
+        if raw_legs is not None and (not isinstance(raw_legs,list) or any(not isinstance(lg,dict) for lg in raw_legs)):raise ValueError("Invalid strategy legs")
         if raw_legs and len(raw_legs) == 1 and any(k not in c for k in LEG_KEYS):
             lg1 = _norm_leg(raw_legs[0])            # শুধু legs দেওয়া একক-লেগ (যেমন LLM আউটপুট): লেগই প্রামাণিক
             for k in LEG_KEYS:
@@ -253,6 +291,18 @@ def norm_settings(inp, *, mapped_binding=None, source_interval=None):
             m["action"], m["opt"] = m["legs"][0]["action"], m["legs"][0]["opt"]
         else:
             m["legs"] = [leg_from_case(m)]
+        if len(m["legs"])==1:
+            # New UI saves explicit case expiry; older imported leg-only
+            # snapshots may already carry a non-near expiry. Preserve that
+            # identity instead of silently converting it to nearest.
+            if "exp" not in c and raw_legs and len(raw_legs)==1 and raw_legs[0].get("exp","near") not in ("near",0):
+                m["exp"]=raw_legs[0]["exp"]
+                if m["exp"]=="selected":m["expiry_date"]=raw_legs[0].get("expiry_date")
+            if "exp" in m:
+                normalize_expiry(m)
+                if m["exp"]=="near":m.pop("exp",None)
+            elif "expiry_date" in m:
+                raise ValueError("Selected expiry mode required")
         if m.get("trigger") not in ("cond","time","both"):
             raise ValueError("Invalid case trigger")
         entry_window_minute(m["entry_time"])

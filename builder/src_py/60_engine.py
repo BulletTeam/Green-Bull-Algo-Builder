@@ -598,6 +598,10 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
     d_from = day_int(G["from"]) if G["from"] else -10 ** 9
     d_to = day_int(G["to"]) if G["to"] else 10 ** 9
     exps = D.expiries
+    for cs in st["cases"]:
+        for lg in cs["legs"] if cs["on"] else ():
+            if lg["exp"]=="selected" and day_int(lg["expiry_date"]) not in exps:
+                raise ValueError("Selected expiry unavailable: "+lg["expiry_date"])
     eligible = []
     for d in D.du.tolist():
         if d < d_from or d > d_to:
@@ -611,7 +615,9 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
         if ((d + 3) % 7) not in G["dows"] or ex - d > G["max_dte"]:
             continue
         lo, hi = D.exp_range[ex]
-        if lo <= d * 1440 + 1439 and hi >= d * 1440:
+        if (lo <= d * 1440 + 1439 and hi >= d * 1440) or any(
+                lg["exp"]!="near" and case_expiry_for_day(D,ex,d,expiry_role(lg)) is not None
+                for cs in st["cases"] if cs["on"] for lg in cs["legs"]):
             eligible.append((d, ex))
     if G["ivp_min"] > 0 or G["ivp_max"] < 100 or G["gap_max"] > 0:
         ok_days, sk_f = day_filters(D, eligible, G, hm(G["win_from"]))
@@ -627,9 +633,11 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
         for d, ex in eligible:
             dpi = int(np.searchsorted(D.du, d))
             for _, cs in pcases:
-                pool, _, _ = premium_candidate_pool(D, ex, dpi, cs)
-                required_premium_contracts.update((ex, cs["opt"], sk) for sk in pool)
-    PS=prem_signals(D,st,{ex for _,ex in eligible},delay=premium_delay,
+                chosen=case_expiry_for_day(D,ex,d,expiry_role(cs["legs"][0]))
+                if chosen is None or chosen-d>G["max_dte"] or (G["skip_expiry_day"] and chosen==d):continue
+                pool, _, _ = premium_candidate_pool(D, chosen, dpi, cs)
+                required_premium_contracts.update((chosen, cs["opt"], sk) for sk in pool)
+    PS=prem_signals(D,st,{key[0] for key in required_premium_contracts},delay=premium_delay,
                     required_keys=required_premium_contracts) if pcases else None
     skipped = {"ডেটা নেই (কন্ট্র্যাক্টে বার নেই)": 0, "স্ট্রাইক পাওয়া যায়নি": 0}
     skipped.update(sk_f)
@@ -671,7 +679,7 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
         return (r[0],r[1],s_)
 
     total = max(len(eligible), 1)
-    for di, (d, ex) in enumerate(eligible):
+    for di, (d, base_expiry) in enumerate(eligible):
         if progress and di % 15 == 0:
             progress(di / total)
         i0 = int(np.searchsorted(B.day, d, "left"))
@@ -684,10 +692,15 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
             dpi = int(np.searchsorted(D.du, d))
             for ci, cs in pcases:
                 typ = cs["opt"]
-                pool, X, bd = premium_candidate_pool(D, ex, dpi, cs)
+                chosen=case_expiry_for_day(D,base_expiry,d,expiry_role(cs["legs"][0]))
+                if chosen is None or chosen-d>G["max_dte"] or (G["skip_expiry_day"] and chosen==d):
+                    reason="Selected/next expiry coverage or DTE unavailable"
+                    skipped[reason]=skipped.get(reason,0)+1
+                    continue
+                pool, X, bd = premium_candidate_pool(D, chosen, dpi, cs)
                 lst = []
                 for sk in pool:
-                    rr = PS.get((ex, typ, sk), {}).get(ci)
+                    rr = PS.get((chosen, typ, sk), {}).get(ci)
                     if rr is None:
                         continue
                     a = np.flatnonzero((rr[0] >= d * 1440) & (rr[0] < (d + 1) * 1440))
@@ -695,14 +708,13 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
                         pr = float(rr[1][q])
                         if X is not None and (pr <= 0 or abs(pr - X) > X * bd):
                             continue
-                        lst.append((int(rr[0][q]), abs(pr - X) if X is not None else 0.0, sk, ci, cs))
+                        lst.append((int(rr[0][q]), abs(pr - X) if X is not None else 0.0, sk, ci, cs, chosen))
                 lst.sort(key=lambda e: (e[0], e[1]))
                 evs.append(lst)
         cursor = -1
         ntr = 0
         dpnl = 0.0
         day_end = (d + 1) * 1440
-        lot = D.exp_lot.get(ex, 1)
         while ntr < G["max_trades"]:
             if PM:
                 bestp = None
@@ -714,7 +726,7 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
                             break
                 if bestp is None:
                     break
-                signal_time, _, sk, ci, cs = bestp
+                signal_time, _, sk, ci, cs, ex = bestp
                 # Contract selection and the premium condition use the closed
                 # signal candle; the modeled fill uses the delayed exact bar.
                 te = signal_time + premium_delay
@@ -756,6 +768,12 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
                     break
                 if te >= day_end:
                     break
+                ex=case_expiry_for_day(D,base_expiry,d,expiry_role(cs["legs"][0]))
+                if ex is None or ex-d>G["max_dte"] or (G["skip_expiry_day"] and ex==d):
+                    reason="Selected/next expiry coverage or DTE unavailable"
+                    skipped[reason]=skipped.get(reason,0)+1
+                    cursor=te
+                    continue
                 pk = pick(cs, ex, te, float(B.c[ii]))
                 if pk is None or pk == "nostrike":
                     skipped["ডেটা নেই (কন্ট্র্যাক্টে বার নেই)" if pk is None else "স্ট্রাইক পাওয়া যায়নি"] += 1
@@ -767,6 +785,7 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
                     continue
                 spot_px = float(B.c[ii])
             key=(ex,cs["opt"],float(stk))
+            lot=D.exp_lot.get(ex,1)
             if getattr(D,"_strict_paper",False) and (ex,cs["opt"]) in getattr(D,"_basket_catalog_strikes",{}):
                 exact_lot=getattr(D,"opt_contract_lot",{}).get(key)
                 if not exact_lot:raise ValueError("Exact single-leg contract lot unavailable")
