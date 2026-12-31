@@ -526,6 +526,27 @@ def deliver_recovery_notices(identity,workspace,cursors=None):
     return next_cursors
 
 
+def _deliver_cycle_notices(identity,workspace,incident_cursor,periodic_cursors,recovery_cursors):
+    """Keep independent reporting lanes progressing on an exact local conflict.
+
+    Only an immutable incident receipt/version conflict is isolated; shared
+    service, authorization and database errors still abort the cycle. Preserve
+    completed scan hints, then re-raise the conflict so the heartbeat and
+    retry backoff never falsely report a healthy journal.
+    """
+    conflict=None
+    try:
+        deliver_notices(identity,workspace,incident_cursor)
+    except _NoticeConflict as exc:
+        conflict=exc
+    record_daily_report(identity)
+    next_periodic=deliver_periodic(identity,workspace,periodic_cursors)
+    periodic_cursors.clear();periodic_cursors.update(next_periodic)
+    next_recovery=deliver_recovery_notices(identity,workspace,recovery_cursors)
+    recovery_cursors.clear();recovery_cursors.update(next_recovery)
+    if conflict is not None:raise conflict
+
+
 def main(argv=None):
     from pg_provision import DEFAULT_DIR,credentials
     from credential_vault import LocalVault
@@ -562,10 +583,8 @@ def main(argv=None):
                 samples=collect(pools["identity"],pools["reader"],args.runtime_dir,args.desk_port)
                 for sample in samples.values():sample['evidence']['interval_seconds']=args.interval
                 record_cycle(pools["identity"],samples)
-                deliver_notices(pools["identity"],pools["workspace"],incident_notice_cursor)
-                record_daily_report(pools["identity"])
-                periodic_notice_cursors=deliver_periodic(pools["identity"],pools["workspace"],periodic_notice_cursors)
-                recovery_notice_cursors=deliver_recovery_notices(pools["identity"],pools["workspace"],recovery_notice_cursors)
+                _deliver_cycle_notices(pools["identity"],pools["workspace"],incident_notice_cursor,
+                    periodic_notice_cursors,recovery_notice_cursors)
                 write_heartbeat(directory,interval=args.interval,phase="journal_ok")
                 failures=0
             except Exception:
