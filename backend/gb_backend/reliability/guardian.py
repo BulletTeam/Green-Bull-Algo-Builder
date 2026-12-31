@@ -240,6 +240,14 @@ _NOTICE_RECEIPT_COLUMNS={"opened":"opened_delivery","critical":"critical_deliver
 _NOTICE_RETRY_POLICY="retry_idempotent_job"
 
 
+class _NoticeConflict(RuntimeError):
+    """Exact incident receipt conflicts are local; service failures are not."""
+
+
+class _NoticeRecoveryUnavailable(RuntimeError):
+    """Redacted service failure during a retry; never a local conflict permit."""
+
+
 def _notice_due(row,phase):
     return not row[_NOTICE_RECEIPT_COLUMNS[phase]] and (
         phase=="opened" or (phase=="critical" and row["critical_seen"]) or
@@ -270,12 +278,12 @@ def _write_notice(c,workspace,owner,row,phase):
         verified=w.execute(text("""SELECT event_id FROM gb_private.notifications
             WHERE owner_id=:u AND event_id=:id AND category='system' AND execution_mode='informational'
               AND severity=:severity AND message=:message"""),expected).scalar()
-        if verified!=event_id:raise RuntimeError("notice_reconciliation_failed")
+        if verified!=event_id:raise _NoticeConflict("notice_reconciliation_failed")
     column=_NOTICE_RECEIPT_COLUMNS[phase]
     matched=c.execute(text("UPDATE gb_identity.guardian_incidents SET "+column+
         "=true WHERE incident_id=:i AND last_seen=:v RETURNING incident_id"),
         dict(i=row["incident_id"],v=row["last_seen"])).scalar()
-    if matched!=row["incident_id"]:raise RuntimeError("notice_version_changed")
+    if matched!=row["incident_id"]:raise _NoticeConflict("notice_version_changed")
 
 
 def _recovery_permission(c):
@@ -303,7 +311,9 @@ def _retry_incident_notice(identity,workspace,owner,incident,phase,version,resol
                 dict(r=run,i=incident,p=phase,v=version,pv=policy)).scalar()
             if receipt!=run:return False
     except Exception:
-        return False
+        # A permission/claim transaction outage is not an explicit policy
+        # decline. Do not let a previous local conflict authorize fan-out.
+        raise _NoticeRecoveryUnavailable("notice_retry_unavailable") from None
     try:
         with identity.transaction() as c:
             # Re-read under lock at the real action boundary. A policy change,
@@ -314,12 +324,17 @@ def _retry_incident_notice(identity,workspace,owner,incident,phase,version,resol
                 return False
             _write_notice(c,workspace,owner,row,phase)
             _recovery_result(c,run,"recovered")
-    except Exception:
+    except Exception as exc:
         try:
             with identity.transaction() as c:_recovery_result(c,run,"failed")
         except Exception:
             LOG.warning("Guardian notice retry finish unavailable")
-        return False
+            raise _NoticeRecoveryUnavailable("notice_retry_finish_unavailable") from None
+        # A repeated exact receipt conflict is still local. Any other retry
+        # failure (including its policy/owner/database boundary) stops the
+        # batch, even if the initial regular attempt was a local conflict.
+        if isinstance(exc,_NoticeConflict):return False
+        raise _NoticeRecoveryUnavailable("notice_retry_unavailable") from None
     return True
 
 
@@ -332,6 +347,7 @@ def deliver_notices(identity,workspace):
             FROM gb_identity.guardian_incidents
             WHERE NOT opened_delivery OR (critical_seen AND NOT critical_delivery) OR (resolved_at IS NOT NULL AND NOT resolved_delivery)
             ORDER BY (critical_seen AND NOT critical_delivery) DESC,first_seen,incident_id LIMIT 16""")).mappings().all()
+    conflict=None
     for row in rows:
         for phase in _NOTICE_PHASES:
             if not _notice_due(row,phase):continue
@@ -344,10 +360,19 @@ def deliver_notices(identity,workspace):
                     if current is None:continue
                     attempted=current
                     _write_notice(c,workspace,owner,current,phase)
-            except Exception:
+            except Exception as exc:
                 if not _retry_incident_notice(identity,workspace,owner,row["incident_id"],phase,
                     attempted["last_seen"],attempted["resolved_at"]):
-                    raise
+                    if not isinstance(exc,_NoticeConflict):
+                        # A service, authorization or connection failure may
+                        # affect every row. Do not fan out those failures.
+                        raise
+                    # This fixed event/receipt conflict is local to the
+                    # selected phase. Its existing receipt remains unmarked;
+                    # other selected notices still reauthorize their owners and
+                    # incident locks independently. Keep main's error/backoff.
+                    if conflict is None:conflict=exc
+    if conflict is not None:raise conflict
 
 def main(argv=None):
     from pg_provision import DEFAULT_DIR,credentials
