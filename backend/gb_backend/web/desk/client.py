@@ -380,7 +380,7 @@ function resetPortfolioEdit(){
  const f=$('holding');f.reset();f.elements.id.value='';f.elements.revision.value='';$('holdingSave').textContent='Save holding';$('holdingCancel').hidden=true;
 }
 $('holdingCancel').onclick=()=>{if(!portfolioMutation)resetPortfolioEdit();};
-async function portfolioRefresh(){
+async function portfolioRefresh(warm=false){
  const gen=epoch,rev=++portfolioGeneration,btn=$('portfolioRefresh');
  btn.disabled=true;$('portfolioStatus').textContent='Checking manual records…';clearPortfolioValuation();
  // Keep existing rows visible while the network is pending, but never let a
@@ -390,7 +390,7 @@ async function portfolioRefresh(){
   for(const control of panel.querySelectorAll('button'))control.disabled=true;
  }
  try{
-  const [h,w]=await Promise.all([api('/api/workspace/holdings'),api('/api/workspace/watchlist')]);
+  const [h,w]=(warm===true&&typeof portfolioWarmInputs==='function'?await portfolioWarmInputs():null)??await Promise.all([api('/api/workspace/holdings'),api('/api/workspace/watchlist')]);
   if(gen!==epoch||rev!==portfolioGeneration)return;
   // Portfolio is independently refreshed; do not reset chart, broker or routing UI.
   onPortfolioContext?.(h.items);

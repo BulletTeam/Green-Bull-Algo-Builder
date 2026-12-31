@@ -1360,7 +1360,7 @@ function bounded(request,ms){
    const input=await api('/api/admin/quant-lab/preload',undefined,q.signal).catch(()=>null);
    if(q.active()&&input?.scope==='this_process_last_hour'&&input.preload_inputs_only===true&&input.live_orders_enabled===false){
     const prep=node('section','');prep.append(node('h4','Background input preparation'));
-    for(const [key,title] of [['instrument','Instrument Home and chart inputs'],['builder','Builder Library inputs']]){
+    for(const [key,title] of [['instrument','Instrument Home and chart inputs'],['builder','Builder Library inputs'],['portfolio','Manual Portfolio inputs']]){
      const group=input.groups?.[key];
      if(!group||![group.ready,group.not_ready].every(n=>Number.isInteger(n)&&n>=0&&n<=128))continue;
      if(group.ready&&Number.isFinite(group.average_ready_ms)&&group.average_ready_ms>=0)
@@ -1428,6 +1428,12 @@ const quantSession=(()=>{
     : ['/api/admin/invites','/api/admin/data-center/scheduler'].includes(path));
   if(!principal||!ready||(!ownerAdmin&&!(method==='GET'?getOperations:postOperations).has(operation)))
     throw Error('This data connection is unavailable in the browser test.');
+  if(method==='POST'){
+   if(operation?.startsWith('strategies/')&&['save','import','archive','visibility','adopt'].includes(operation.split('/').pop()))quantWarm.invalidate('builder');
+   if(operation?.startsWith('backtest/')&&operation!=='backtest/coverage')quantWarm.invalidate('builder');
+   if(operation?.startsWith('holdings/')||operation?.startsWith('watchlist/'))quantWarm.invalidate('portfolio');
+   if(operation?.startsWith('watchlist/'))quantWarm.invalidate('instrument');
+  }
   const owner=principal,requestEpoch=epoch;
   const response=await fetch(path,{method,credentials:'same-origin',mode:'same-origin',cache:'no-store',
    redirect:'error',signal,headers:{'X-GB-Principal':owner,...(method==='POST'?{'Content-Type':'application/json'}:{})},
@@ -1445,19 +1451,19 @@ const quantSession=(()=>{
  return {request,account:()=>principal,enable(uid,nextRole=null){if(uid!==principal||nextRole!==role)epoch++;principal=uid;role=nextRole;ready=!!uid;},suspend(){ready=false;epoch++;}};
 })();
 const quantWarm=(()=>{
- const cached=new Map();
+ const cached=new Map(),versions=new Map();
  let timer=null,owner=null,generation=0;
- const name=(surface,selection)=>surface==='builder'?'builder':selection?.exchange+':'+selection?.symbol;
+ const name=(surface,selection)=>surface==='instrument'?'instrument:'+selection?.exchange+':'+selection?.symbol:surface;
  const allowed=()=>!document.hidden&&gbQuantPage==='home'&&navigator.onLine!==false&&
       !navigator.connection?.saveData&&!['slow-2g','2g'].includes(navigator.connection?.effectiveType);
  const stop=()=>{
   generation++;owner=null;clearTimeout(timer);timer=null;
   for(const item of cached.values())item.abort.abort();
-  cached.clear();
+  cached.clear();versions.clear();
  };
  async function background(uid,seq,surface,selection){
   if(!allowed()||owner!==uid||generation!==seq||quantSession.account()!==uid)return;
-  const key=name(surface,selection),abort=new AbortController(),slot={abort,value:null,expires:0};
+  const key=name(surface,selection),abort=new AbortController(),slot={surface,abort,value:null,expires:0};
   if(cached.has(key))return;
   cached.set(key,slot);
   const timeout=setTimeout(()=>abort.abort(),2800);
@@ -1469,7 +1475,9 @@ const quantWarm=(()=>{
    if(surface==='instrument'&&(r.data.exchange!==selection.exchange||r.data.symbol!==selection.symbol||
       r.data.live!==false||r.data.execution_eligible!==false||r.data.source!=='stored_yahoo_daily'||
       !Array.isArray(r.data.bars)||!r.data.bars.length||!r.data.instrument?.id))return;
-   slot.value=r.data;slot.expires=performance.now()+45000;
+   if(surface==='portfolio'&&(r.data.holdings?.source!=='manual_unverified'||
+     ![r.data.holdings,r.data.watchlist].every(x=>Array.isArray(x?.items)&&x.items.length<=100)))return;
+   slot.value=r.data;slot.expires=performance.now()+(surface==='instrument'?45000:12000);
   }catch(_){/* Foreground reads still use the existing API. */}
   finally{clearTimeout(timeout);if(!slot.value&&cached.get(key)===slot)cached.delete(key);}
  }
@@ -1484,17 +1492,35 @@ const quantWarm=(()=>{
    timer=null;
    if(first)await background(uid,seq,'instrument',first);
    if(allowed())await background(uid,seq,'builder',null);
+   if(allowed())await background(uid,seq,'portfolio',null);
   },1000);
  }
- function take(surface,selection=null){
+ function invalidate(surface){
+  versions.set(surface,(versions.get(surface)||0)+1);
+  for(const [key,item] of cached)if(item.surface===surface){item.abort.abort();cached.delete(key);}
+ }
+ async function take(surface,selection=null){
   if(!owner||quantSession.account()!==owner||document.hidden)return null;
   const key=name(surface,selection),item=cached.get(key);
   if(!item)return null;
   cached.delete(key);
   if(!item.value||performance.now()>item.expires){item.abort.abort();return null;}
-  return item.value;
+  const uid=owner,seq=generation,version=versions.get(surface)||0,abort=new AbortController();
+  const timeout=setTimeout(()=>abort.abort(),1800);
+  try{
+   // Cookie may have changed in a different visible tab since preload.
+   const r=await fetch('/api/auth/me',{credentials:'same-origin',mode:'same-origin',cache:'no-store',
+      redirect:'error',signal:abort.signal,headers:{'X-GB-Principal':uid}});
+   const data=r.ok?await r.json():null;
+   if(seq!==generation||owner!==uid||quantSession.account()!==uid||document.hidden)return null;
+   if(r.status===401||(r.ok&&data?.uid!==uid)){clearQuantSession('Session changed');return null;}
+   if(data?.uid!==uid||abort.signal.aborted||performance.now()>item.expires||
+      version!==(versions.get(surface)||0))return null;
+   return item.value;
+  }catch(_){return null;}
+  finally{clearTimeout(timeout);}
  }
- return {start,stop,take};
+ return {start,stop,take,invalidate};
 })();
 
 const quantResearch=(()=>{
@@ -1804,12 +1830,12 @@ const quantLibrary=(()=>{
  const selectSavedTradingRevision=row=>{showQuantPage('paper',false,true);quantPaper.fromLibrary(row);};
  const options={paper:true,openBuilder(row){showQuantPage('quant-builder');quantBuilder.openSavedInBuilder(row);},
   openResults(row){showQuantPage('res',false,true);quantBuilder.openSavedInResults(row);}};
- async function refreshTradingRuns(){
+ async function refreshTradingRuns(warm=false){
   if(!owner)return;
   const gen=epoch,seq=++libraryRevision;
   $('libraryRefresh').disabled=true;
   try{
-   const result=await api('/api/workspace/strategies');
+   const result=(warm===true?await quantWarm.take('builder'):null)??await api('/api/workspace/strategies');
    if(gen!==epoch||seq!==libraryRevision)return;
    if(!Array.isArray(result.items))throw Error('Strategy Library unavailable');
    renderStrategyLibrary(result,[],options);
@@ -1819,7 +1845,7 @@ const quantLibrary=(()=>{
 """ + STRATEGY_LIBRARY_JS + r"""
  return {
   bind(uid){if(uid!==owner||!uid){owner=uid;epoch++;clearStrategyLibrary();}},
-  show(page){if(page==='pre')refreshTradingRuns();}
+  show(page){if(page==='pre')refreshTradingRuns(true);}
  };
 })();
 
@@ -1828,6 +1854,7 @@ const quantPortfolio=(()=>{
  let epoch=0,owner=null;
  const onPortfolioContext=null,afterPortfolioChange=()=>{quantHomeDirty=true;};
  const msg=content=>{$('quantPortfolioNotice').textContent=content;};
+ const portfolioWarmInputs=async()=>{const data=await quantWarm.take('portfolio');return data?[data.holdings,data.watchlist]:null;};
  const instrumentLink=(item,gen)=>h('button',{class:'btn',type:'button',
     on:{click:()=>{if(gen===epoch&&!$('t-pf').hidden)openQuantInstrument(item);}}},item.exchange+' · '+item.symbol);
 """ + PORTFOLIO_JS + r"""
@@ -1840,7 +1867,7 @@ const quantPortfolio=(()=>{
     $('portfolioRefresh').disabled=false;
    }
   },
-  show(page){if(page==='pf')portfolioRefresh();}
+  show(page){if(page==='pf')portfolioRefresh(true);}
  };
 })();
 
@@ -2528,7 +2555,7 @@ async function loadQuantInstrument(selection){
  const rev=quantInstrumentRev,status=$('#quantInstrumentStatus');
  status.textContent='Reading the stored instrument…';
  try{
-  const data=quantWarm.take('instrument',selection)??await quantSession.request('/api/workspace/instrument/research',selection);
+  const data=await quantWarm.take('instrument',selection)??await quantSession.request('/api/workspace/instrument/research',selection);
   if(rev!==quantInstrumentRev)return;
   if(data.symbol!==selection.symbol||data.exchange!==selection.exchange||
      data.source!=='stored_yahoo_daily'||data.live!==false||data.execution_eligible!==false||

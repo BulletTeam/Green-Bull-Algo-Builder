@@ -116,7 +116,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
     # A bounded, anonymous in-process aggregate. Persist neither user identity
     # nor instrument in samples. The short-lived rate bucket is not reported.
     warm_slots=asyncio.Semaphore(2)
-    warm_samples={"instrument":deque(maxlen=128),"builder":deque(maxlen=128)}
+    warm_samples={surface:deque(maxlen=128) for surface in ("instrument","builder","portfolio")}
     warm_budget={}
     enroll_slots=asyncio.Semaphore(2)
     enroll_budget={}
@@ -468,13 +468,13 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
 
     async def warm_inputs(body,token,expected):
         surface=body.get("surface")
-        if surface not in ("instrument","builder") or set(body)!={"surface","selection"}:
+        if surface not in ("instrument","builder","portfolio") or set(body)!={"surface","selection"}:
             return response({"error":"invalid_request"},400)
         me=await run_in_threadpool(auth.me,token)
         if not expected or expected!=me["uid"]:
             return response({"error":"profile_session_changed"},409)
         selection=body["selection"]
-        if surface=="builder":
+        if surface in ("builder","portfolio"):
             if selection is not None:return response({"error":"invalid_request"},400)
         elif (not isinstance(selection,dict) or set(selection)!={"exchange","symbol"} or
               selection["exchange"] not in ("NSE","BSE") or not isinstance(selection["symbol"],str) or
@@ -499,10 +499,22 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
                         return response({"error":"not_found"},404)
                     data=await run_in_threadpool(auth.instrument_research,token,selection)
                     outcome="ready" if data.get("bars") and data.get("live") is False else "unavailable"
-                else:
+                elif surface=="builder":
                     data=await run_in_threadpool(auth.strategy_library,token)
-                    outcome="ready" if isinstance(data.get("items"),list) else "unavailable"
-                return response({"surface":surface,"data":data,"outcome":outcome})
+                    outcome="ready" if isinstance(data.get("items"),list) and len(data["items"])<=100 else "unavailable"
+                else:
+                    h=await run_in_threadpool(auth.holdings,token)
+                    w=await run_in_threadpool(auth.watchlist,token)
+                    data={"holdings":h,"watchlist":w}
+                    outcome="ready" if (h.get("source")=="manual_unverified" and
+                        all(isinstance(x.get("items"),list) and len(x["items"])<=100 for x in (h,w))) else "unavailable"
+                # No private cache payload on a changed/revoked session or an oversized response.
+                if (await run_in_threadpool(auth.me,token))["uid"]!=expected:
+                    outcome="failed"
+                    return response({"error":"profile_session_changed"},409)
+                if outcome=="ready" and len(json.dumps(data,separators=(",",":"),allow_nan=False).encode())>512*1024:
+                    outcome="unavailable"
+                return response({"surface":surface,"data":data if outcome=="ready" else None,"outcome":outcome})
             finally:
                 finished=monotonic()
                 duration=(finished-begun)*1000
