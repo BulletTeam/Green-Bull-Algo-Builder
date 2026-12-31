@@ -901,12 +901,12 @@ def exercise_linked_replay(pools):
     with pools["identity"].transaction() as conn:conn.execute(text("DELETE FROM gb_identity.attempts"))
     auth=PgIdentity(pools["identity"],pools["workspace"],market_reader=pools["reader"])
     origin="https://desk.example";endpoint="/api/workspace/labs/replay"
-    project,lab,group,panel_a,panel_b,foreign_panel=[str(uuid.uuid4()) for _ in range(6)]
+    project,lab,group,panel_a,panel_b,engine_panel,foreign_panel=[str(uuid.uuid4()) for _ in range(7)]
     members=[dict(exchange="NSE",symbol=s,weight="1") for s in ("FIXTUREA","FIXTUREB")]
     layout=dict(active=lab,labs=[dict(id=lab,name="Linked evidence",kind="portfolio",members=members,strategy=None,
         groups=[dict(id=group,name="Replay group",context=dict(members=members,strategy=None))],
         panels=[dict(id=i,tool=tool,wide=False,note="",group_id=group)
-                for i,tool in ((panel_a,"chart"),(panel_b,"table"),(foreign_panel,"trend_engine"))])])
+                for i,tool in ((panel_a,"chart"),(panel_b,"table"),(engine_panel,"trend_engine"),(foreign_panel,"microscope"))])])
     def login(c,name):
         response=c.post("/api/auth/login",json=dict(username=name,password="ci-fixture-password-123"))
         assert response.status_code==200,response.text
@@ -928,7 +928,7 @@ def exercise_linked_replay(pools):
         assert revision.status_code==200,revision.text
         spec=dict(project_id=project,project_revision=1,project_sha256=revision.json()["evidence_sha256"],
                   lab_id=lab,group_id=group,panels=[dict(panel_id=pid,report_id=r["report_id"],report_sha256=r["evidence_sha256"])
-                                               for pid,r in ((panel_a,sa),(panel_b,sb))])
+                                               for pid,r in ((panel_a,sa),(panel_b,sb),(engine_panel,sb))])
         # Prevent latest market lookups, even if a future refactor introduces one.
         with patch.object(auth,"_stored_instrument_research",side_effect=AssertionError("latest market substitution")),patch.object(auth,"workspace_research",side_effect=AssertionError("latest research substitution")):
             prepared=c.post(endpoint+"/prepare",json=spec)
@@ -936,8 +936,13 @@ def exercise_linked_replay(pools):
             r=prepared.json();timeline=sorted({x["day"] for x in a["bars"]+b["bars"]})
             assert r["timeline"]==timeline and not r["point_in_time_verified"] and not r["execution_eligible"]
             assert r["panels"][0]["rows"]==a["bars"] and r["panels"][1]["rows"]==b["bars"]
-            assert r["prefix_counts"]==[[sum(x["day"]<=day for x in report["bars"]) for report in (a,b)] for day in timeline]
+            assert r["prefix_counts"]==[[sum(x["day"]<=day for x in report["bars"]) for report in (a,b,b)] for day in timeline]
             assert any(0 in row for row in r["prefix_counts"]),r["prefix_counts"]
+            engine=r["panels"][2]
+            assert engine["tool"]=="trend_engine" and engine["engine_frames_sha256"]==canonical(engine["engine_frames"])[1]
+            from gb_backend.ai.instrument_research import summarize
+            assert engine["engine_frames"][-1]["summary"]["sma20"]==summarize(b["bars"])["sma20"]
+            assert engine["engine_frames"][0]["summary"]["sma20"] is None
             assert r["checkpoint_sha256"]==canonical(r["checkpoint"])[1]
             checkpoint=dict(r["checkpoint"],cursor_day=timeline[-1],pins=[timeline[0],timeline[-1]])
             envelope=lambda item,digest=None:canonical(dict(checkpoint=item,checkpoint_sha256=digest or canonical(item)[1]))[0]
@@ -962,7 +967,7 @@ def exercise_linked_replay(pools):
                 if path.endswith("/data"):return dict(kind=body["kind"],results=[],live=False,execution_eligible=False)
                 if path.endswith("/evidence"):return dict(items=[],live=False,execution_eligible=False)
                 return dict(error="not part of linked replay fixture")
-            exercise_linked_browser(browser_api,project,[sa["report_id"],sb["report_id"]],r)
+            exercise_linked_browser(browser_api,project,[sa["report_id"],sb["report_id"],sb["report_id"]],r)
             # Exact previously saved revision is now archived, not the latest.
             edited=c.post("/api/workspace/labs/projects/save",json=dict(named,revision=1,name="Changed latest project"))
             assert edited.status_code==200,edited.text
@@ -988,7 +993,7 @@ def exercise_linked_replay(pools):
         assert c.post(endpoint+"/prepare",json=wrong).status_code==404
         assert c.post("/api/auth/logout",json={}).status_code==200
     with pools["identity"].transaction() as conn:conn.execute(text("DELETE FROM gb_identity.attempts"))
-    print("LINKED HISTORICAL REPLAY PASS: staggered immutable own reports, exact archived layout, export/reopen, foreign project/report and tamper refused, no latest research",flush=True)
+    print("LINKED HISTORICAL REPLAY PASS: staggered immutable own reports, Trend engine prefix, exact archived layout, export/reopen, foreign project/report and tamper refused, no latest research",flush=True)
 
 
 def exercise_universe_catalog(pool, identity, first, renamed, absent, relisted, digests):
