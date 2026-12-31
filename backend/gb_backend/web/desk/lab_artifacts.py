@@ -1,4 +1,5 @@
 """Browser controls for private saved research artifacts; no trading endpoints."""
+from .lab_workbook_import import JS as VISIBLE_WORKBOOK_JS
 from .lab_pinned_chart_range import JS as PINNED_CHART_RANGE_JS
 from . import lab_portfolio_scenario_risk
 JS = r"""
@@ -228,4 +229,4 @@ function dockBranchBoard(host,l,p,controls){
 }
 """
 
-JS = lab_portfolio_scenario_risk.JS + JS + PINNED_CHART_RANGE_JS
+JS = lab_portfolio_scenario_risk.JS + JS + PINNED_CHART_RANGE_JS + VISIBLE_WORKBOOK_JS

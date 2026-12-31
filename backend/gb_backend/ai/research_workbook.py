@@ -2,10 +2,12 @@
 
 No external relationships, macros, formula execution or workbook engine.
 Export includes calculated values and provenance as inert inline strings.
-Import accepts only literal numeric/inline-string cells in a single sheet,
-including the Results sheet of our own export; it never imports formulas.
+Single-sheet import remains literal and first-sheet only (including Results export).
+Explicit multi-sheet preview accepts bounded visible unstyled literal worksheets
+only; actual formulas, hidden data or external workbook features are rejected.
 """
 import base64
+import hashlib
 import binascii
 import io
 import re
@@ -84,7 +86,7 @@ def export_workbook(cells,calculated):
     if stream.tell()>MAX_ARCHIVE:raise ValueError("workbook archive exceeds export bound")
     return base64.b64encode(stream.getvalue()).decode("ascii")
 
-def import_workbook(encoded):
+def _import_workbook(encoded,*,multi=False):
     if not isinstance(encoded,str) or len(encoded)>4*((MAX_ARCHIVE+2)//3):raise ValueError("workbook too large")
     try:raw=base64.b64decode(encoded,validate=True)
     except (ValueError,binascii.Error):raise ValueError("invalid workbook encoding") from None
@@ -94,7 +96,8 @@ def import_workbook(encoded):
             entries=z.infolist();names=[i.filename for i in entries]
             if len(entries)>32 or len(set(names))!=len(names) or sum(i.file_size for i in entries)>MAX_XML:
                 raise ValueError("workbook archive bounds")
-            allowed=re.compile(r"(?:\[Content_Types\]\.xml|_rels/\.rels|xl/workbook\.xml|xl/_rels/workbook\.xml\.rels|xl/worksheets/sheet[1-3]\.xml|xl/styles\.xml|xl/sharedStrings\.xml|docProps/(?:app|core)\.xml|xl/theme/theme1\.xml)")
+            sheet_pattern=r"sheet[1-8]\.xml" if multi else r"sheet[1-3]\.xml"
+            allowed=re.compile(r"(?:\[Content_Types\]\.xml|_rels/\.rels|xl/workbook\.xml|xl/_rels/workbook\.xml\.rels|xl/worksheets/"+sheet_pattern+r"|xl/styles\.xml|xl/sharedStrings\.xml|docProps/(?:app|core)\.xml|xl/theme/theme1\.xml)")
             if any(not allowed.fullmatch(n) for n in names):raise ValueError("unsupported workbook part")
             def parse(name):
                 data=z.read(name)
@@ -103,11 +106,30 @@ def import_workbook(encoded):
             for name in names:
                 if name.endswith(".rels"):
                     for rel in parse(name):
-                        if rel.get("TargetMode","Internal")!="Internal" or "://" in rel.get("Target","") or ".." in rel.get("Target","").split("/"):
+                        target=rel.get("Target","")
+                        if rel.get("TargetMode","Internal")!="Internal" or "://" in target or ".." in target.split("/") or multi and ("\\" in target or ":" in target):
                             raise ValueError("external workbook relationship")
             workbook=parse("xl/workbook.xml")
             sheets=workbook.findall(f"{{{NS}}}sheets/{{{NS}}}sheet")
-            if not sheets or len(sheets)>3 or any(s.get("state","visible")!="visible" for s in sheets):raise ValueError("unsupported sheet scope")
+            if not sheets or len(sheets)>(8 if multi else 3) or any(s.get("state","visible")!="visible" for s in sheets):raise ValueError("unsupported or hidden sheet scope")
+            if multi:
+                if workbook.tag!=f"{{{NS}}}workbook" or any(x.tag.rsplit("}",1)[-1] in ("externalReferences","externalReference","definedNames","definedName","pivotCaches","workbookProtection") for x in workbook.iter()):
+                    raise ValueError("unsupported literal workbook feature")
+                for entry in parse("[Content_Types].xml"):
+                    mime=entry.get("ContentType","").lower()
+                    if any(x in mime for x in ("macro","vbaproject","externallink","activex","oleobject")):raise ValueError("unsupported macro or external workbook type")
+                titles=[]
+                for sheet in sheets:
+                    title=sheet.get("name")
+                    if not isinstance(title,str) or not 1<=len(title)<=31 or title!=title.strip() or any(ord(c)<32 or c in "[]:*?/\\" for c in title) or title[0]=="'" or title[-1]=="'" or title.casefold() in titles:
+                        raise ValueError("invalid or duplicate visible worksheet name")
+                    titles.append(title.casefold())
+                if "xl/styles.xml" in names:
+                    styles=parse("xl/styles.xml")
+                    cell_xfs=styles.find(f"{{{NS}}}cellXfs")
+                    if cell_xfs is not None and len(cell_xfs) and cell_xfs[0].get("numFmtId","0")!="0":raise ValueError("non-General default literal cell format")
+                    if any(x.tag.rsplit("}",1)[-1]=="protection" and x.get("hidden","0") not in ("0","false") for x in styles.iter()):raise ValueError("hidden literal workbook style")
+
             # Resolve every visible sheet via its exact internal relationship.
             # Only the first sheet is imported, but formulas anywhere in the
             # workbook violate the literal-interchange contract. The Inputs
@@ -120,51 +142,83 @@ def import_workbook(encoded):
                 if not rid or len(links)!=1:raise ValueError("invalid worksheet relationship")
                 target=links[0].get("Target","")
                 name=target.lstrip("/") if target.startswith("/") else "xl/"+target
-                if not re.fullmatch(r"xl/worksheets/sheet[1-3]\.xml",name) or name in paths:
+                if not re.fullmatch(r"xl/worksheets/"+sheet_pattern,name) or name in paths:
                     raise ValueError("invalid or duplicate worksheet path")
                 root=parse(name)
                 if root.tag!=f"{{{NS}}}worksheet" or any(node.tag.rsplit("}",1)[-1]=="f" for node in root.iter()):
                     raise ValueError("formula or invalid worksheet")
+                if multi:
+                    for item in root.iter():
+                        tag=item.tag.rsplit("}",1)[-1]
+                        if tag in ("hyperlink","hyperlinks","drawing","legacyDrawing","oleObjects","controls","rPh","phoneticPr"):
+                            raise ValueError("unsupported embedded or hidden workbook data")
+                        if any(item.get(a,"0") not in ("0","false") for a in ("hidden","collapsed","zeroHeight")) or tag in ("row","col","c") and any(item.get(k,"0")!="0" for k in ("s","style")):
+                            raise ValueError("hidden or non-default styled literal cells not accepted")
+                        for attribute in ("ht","width","defaultRowHeight","defaultColWidth"):
+                            if attribute in item.attrib:
+                                size=Decimal(item.get(attribute))
+                                if not size.is_finite() or not 0<size<=10000:raise ValueError("hidden or invalid row or column size")
                 paths.append(name);roots.append(root)
             if set(paths)!={n for n in names if n.startswith("xl/worksheets/")}:
                 raise ValueError("unreferenced worksheet part")
-            root=roots[0];strings=[]
+            strings=[]
             if "xl/sharedStrings.xml" in names:
-                strings=["".join(t.text or "" for t in si.iter(f"{{{NS}}}t")) for si in parse("xl/sharedStrings.xml").findall(f"{{{NS}}}si")]
-            out={};seen=set()
-            for c in root.iter(f"{{{NS}}}c"):
-                key=c.get("r");typ=c.get("t","n")
-                if not key or not CELL.fullmatch(key) or key in seen or c.find(f"{{{NS}}}f") is not None:raise ValueError("formula or cell outside literal grid")
-                seen.add(key)
-                values=c.findall(f"{{{NS}}}v")
-                inline=c.findall(f"{{{NS}}}is")
-                if len(values)>1 or len(inline)>1:
-                    raise ValueError("ambiguous literal cell")
-                if any(len(node) for node in values):
-                    raise ValueError("invalid literal cell value")
-                v=values[0].text if values else None
-                if typ=="inlineStr":
-                    if values:raise ValueError("ambiguous inline string")
-                    v="".join(t.text or "" for t in inline[0].iter(f"{{{NS}}}t")) if inline else ""
-                elif typ=="s":
-                    if inline or v is None or not re.fullmatch(r"[0-9]{1,8}",v) or int(v)>=len(strings):
-                        raise ValueError("invalid shared string")
-                    v=strings[int(v)]
-                elif typ=="n":
-                    if inline:raise ValueError("ambiguous numeric cell")
-                    if v is None:continue
-                    # Limit lexical input before Decimal parsing. Reject
-                    # non-OOXML number spellings and unbounded exponents.
-                    if len(v)>96 or not re.fullmatch(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]{1,3})?",v):
-                        raise ValueError("invalid numeric cell")
-                    d=Decimal(v)
-                    if not d.is_finite() or abs(d)>Decimal("1e20") or not -20<=d.as_tuple().exponent<=20:
-                        raise ValueError("numeric cell outside bounds")
-                    v=format(d,"f")
-                else:raise ValueError("unsupported literal cell type")
-                if v and v.lstrip().startswith(("=","+","-","@")) and not re.fullmatch(r"[+-]?[0-9]+(?:\.[0-9]+)?",v):
-                    raise ValueError("formula-like text is not accepted")
-                if v:out[key]=v
-            return validate_cells(out)
+                shared=parse("xl/sharedStrings.xml")
+                if multi and any(x.tag.rsplit("}",1)[-1] in ("rPh","phoneticPr") for x in shared.iter()):raise ValueError("hidden shared-string data")
+                strings=["".join(t.text or "" for t in si.iter(f"{{{NS}}}t")) for si in shared.findall(f"{{{NS}}}si")]
+            if not multi:return _literal_cells(roots[0],strings)
+            from .research_evidence import canonical
+            projected=[]
+            for sheet,root in zip(sheets,roots):
+                cells=_literal_cells(root,strings)
+                item=dict(name=sheet.get("name"),cells=cells)
+                projected.append(dict(item,cell_count=len(cells),sheet_sha256=canonical(item)[1]))
+            return dict(sheets=projected,source_sha256=hashlib.sha256(raw).hexdigest(),
+                        format="visible_literal_workbook_v1",live=False,execution_eligible=False)
     except (zipfile.BadZipFile,KeyError,ET.ParseError,RuntimeError,InvalidOperation,OverflowError) as e:
         raise ValueError("invalid literal workbook") from None
+
+
+def _literal_cells(root,strings):
+    out={};seen=set()
+    for c in root.iter(f"{{{NS}}}c"):
+        key=c.get("r");typ=c.get("t","n")
+        if not key or not CELL.fullmatch(key) or key in seen or c.find(f"{{{NS}}}f") is not None:raise ValueError("formula or cell outside literal grid")
+        seen.add(key)
+        values=c.findall(f"{{{NS}}}v")
+        inline=c.findall(f"{{{NS}}}is")
+        if len(values)>1 or len(inline)>1:
+            raise ValueError("ambiguous literal cell")
+        if any(len(node) for node in values):
+            raise ValueError("invalid literal cell value")
+        v=values[0].text if values else None
+        if typ=="inlineStr":
+            if values:raise ValueError("ambiguous inline string")
+            v="".join(t.text or "" for t in inline[0].iter(f"{{{NS}}}t")) if inline else ""
+        elif typ=="s":
+            if inline or v is None or not re.fullmatch(r"[0-9]{1,8}",v) or int(v)>=len(strings):
+                raise ValueError("invalid shared string")
+            v=strings[int(v)]
+        elif typ=="n":
+            if inline:raise ValueError("ambiguous numeric cell")
+            if v is None:continue
+            # Limit lexical input before Decimal parsing. Reject
+            # non-OOXML number spellings and unbounded exponents.
+            if len(v)>96 or not re.fullmatch(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]{1,3})?",v):
+                raise ValueError("invalid numeric cell")
+            d=Decimal(v)
+            if not d.is_finite() or abs(d)>Decimal("1e20") or not -20<=d.as_tuple().exponent<=20:
+                raise ValueError("numeric cell outside bounds")
+            v=format(d,"f")
+        else:raise ValueError("unsupported literal cell type")
+        if v and v.lstrip().startswith(("=","+","-","@")) and not re.fullmatch(r"[+-]?[0-9]+(?:\.[0-9]+)?",v):
+            raise ValueError("formula-like text is not accepted")
+        if v:out[key]=v
+    return validate_cells(out)
+
+def import_workbook(encoded):
+    return _import_workbook(encoded)
+
+def preview_visible_workbook(encoded):
+    """Preview at most eight bounded visible literal sheets; never mutate a Lab."""
+    return _import_workbook(encoded,multi=True)
