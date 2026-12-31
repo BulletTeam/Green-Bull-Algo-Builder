@@ -96,6 +96,14 @@ def exercise_retained_index_stress(pools):
         assert not retained_events(alice)
         StressObserver(auth,retained_index_alerts=True).cycle()
         assert retained_events(owner)==events
+        for username,visible in (("owner",True),("alice",False)):
+            with client() as c:
+                assert c.post("/api/auth/login",json=dict(username=username,password="ci-fixture-password-123")).status_code==200
+                answer=c.post("/api/workspace/notifications/list",json={"before":None})
+                assert answer.status_code==200,answer.text
+                seen=[x for x in answer.json()["items"] if x["event_id"].startswith("stress_retained_index:")]
+                assert bool(seen)==visible
+                if visible:assert seen[0]["execution_mode"]=="informational" and "alert only" in seen[0]["message"]
     with patch("gb_backend.reliability.retained_index_alerts.stress_clock",return_value=NOW+timedelta(hours=7)):
         StressObserver(auth,retained_index_alerts=True).cycle()
         assert retained_events(owner)==events

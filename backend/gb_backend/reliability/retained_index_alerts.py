@@ -73,6 +73,10 @@ class RetainedIndexAlerts:
             for owner in owners:
                 if due_bucket(stress_clock())!=due:break
                 with self.auth.workspaces.workspace(owner) as c:
+                    # A contended workspace lock may have advanced the ready
+                    # minute since the owner-role lock. Fence once more after
+                    # workspace admission and before the first insert.
+                    if due_bucket(stress_clock())!=due:break
                     for row in rows:
                         c.execute(text("""INSERT INTO gb_private.notifications(owner_id,event_id,category,severity,execution_mode,message)
                             VALUES(:u,:e,'market',:s,'informational',:m) ON CONFLICT DO NOTHING"""),dict(row,u=owner))
