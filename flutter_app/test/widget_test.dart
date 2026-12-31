@@ -66,15 +66,15 @@ void main() {
       notices: NoticeControls(
         state: () async {
           if (++stateCalls == 1) throw StateError('unavailable');
-          return {'permission': 'granted', 'scheduled': false};
+          return {'permission': 'granted', 'scheduled': false, 'system_enabled': true};
         },
         enable: () async {
           enableCalls++;
-          return {'permission': 'granted', 'scheduled': true};
+          return {'permission': 'granted', 'scheduled': true, 'system_enabled': true};
         },
         disable: () async {
           disableCalls++;
-          return {'permission': 'granted', 'scheduled': false};
+          return {'permission': 'granted', 'scheduled': false, 'system_enabled': true};
         },
       ),
     ));
@@ -97,6 +97,92 @@ void main() {
     await tester.pumpAndSettle();
     expect([stateCalls, enableCalls, disableCalls, deskCalls], [2, 1, 1, 1]);
     expect(find.text('নোটিফিকেশন চালু করুন'), findsOneWidget);
+  });
+
+  test('notification status never promises delivery from schedule alone', () {
+    expect(noticeStatusText({'permission': 'granted', 'scheduled': true}),
+        'নোটিফিকেশন অবস্থা জানা যায়নি।');
+    expect(noticeStatusText({'permission': 'denied', 'scheduled': true, 'system_enabled': false}),
+        contains('অনুমতি দেওয়া হয়নি'));
+    expect(noticeStatusText({'permission': 'not_required', 'scheduled': true, 'system_enabled': false}),
+        contains('Android Settings'));
+    expect(noticeStatusText({'permission': 'granted', 'scheduled': true, 'system_enabled': true}),
+        contains('ডেলিভারি নির্ভর করে'));
+  });
+
+  testWidgets('system-blocked unscheduled notification button only refreshes until system is enabled', (tester) async {
+    var globalEnabled = false;
+    var stateCalls = 0;
+    var enableCalls = 0;
+    var disableCalls = 0;
+    await tester.pumpWidget(GreenBullApp(
+      vpsDesk: true,
+      openDesk: () async {},
+      notices: NoticeControls(
+        state: () async {
+          stateCalls++;
+          return {'permission': 'not_required', 'scheduled': false, 'system_enabled': globalEnabled};
+        },
+        enable: () async {
+          enableCalls++;
+          return {'permission': 'not_required', 'scheduled': true, 'system_enabled': globalEnabled};
+        },
+        disable: () async {
+          disableCalls++;
+          return {'permission': 'not_required', 'scheduled': false, 'system_enabled': globalEnabled};
+        },
+      ),
+    ));
+    await acknowledgeRisk(tester);
+    final toggle = find.byKey(const Key('toggleNotices'));
+    await tester.ensureVisible(toggle);
+    expect(find.text('নোটিফিকেশন বন্ধ: Android Settings থেকে এই অ্যাপের নোটিফিকেশন চালু করুন।'), findsOneWidget);
+    expect(find.text('নোটিফিকেশনের অবস্থা যাচাই করুন'), findsOneWidget);
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect([stateCalls, enableCalls, disableCalls], [2, 0, 0]);
+    globalEnabled = true;
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect([stateCalls, enableCalls, disableCalls], [3, 0, 0]);
+    expect(find.text('নোটিফিকেশন চালু করুন'), findsOneWidget);
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect([stateCalls, enableCalls, disableCalls], [3, 1, 0]);
+    expect(find.text('নোটিফিকেশন বন্ধ করুন'), findsOneWidget);
+  });
+
+  testWidgets('resume refresh reports a system-blocked schedule and still allows explicit cancellation', (tester) async {
+    var globalEnabled = true;
+    var enableCalls = 0;
+    var disableCalls = 0;
+    await tester.pumpWidget(GreenBullApp(
+      vpsDesk: true,
+      openDesk: () async {},
+      notices: NoticeControls(
+        state: () async => {'permission': 'granted', 'scheduled': true, 'system_enabled': globalEnabled},
+        enable: () async { enableCalls++; return {}; },
+        disable: () async {
+          disableCalls++;
+          return {'permission': 'granted', 'scheduled': false, 'system_enabled': globalEnabled};
+        },
+      ),
+    ));
+    await acknowledgeRisk(tester);
+    expect(find.textContaining('ডেলিভারি নির্ভর করে'), findsOneWidget);
+    globalEnabled = false;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(find.text('নোটিফিকেশন বন্ধ: Android Settings থেকে এই অ্যাপের নোটিফিকেশন চালু করুন।'), findsOneWidget);
+    final toggle = find.byKey(const Key('toggleNotices'));
+    await tester.ensureVisible(toggle);
+    expect(find.text('নোটিফিকেশন বন্ধ করুন'), findsOneWidget);
+    expect([enableCalls, disableCalls], [0, 0]);
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect([enableCalls, disableCalls], [0, 1]);
+    expect(find.text('নোটিফিকেশনের অবস্থা যাচাই করুন'), findsOneWidget);
   });
 
   testWidgets('VPS Desk start failure offers retry without a local fallback', (tester) async {
@@ -268,7 +354,7 @@ void main() {
           return {'spot': {'BANKNIFTY': {'bars': 375, 'last_day': '2026-12-08'}},
                   'update': {'running': false}};
         },
-        notices: NoticeControls(state: () async => {'permission': 'denied'}),
+        notices: NoticeControls(state: () async => {'permission': 'denied', 'scheduled': false, 'system_enabled': false}),
       ));
       await acknowledgeRisk(tester);
       final desk = find.byKey(const Key('openSecureDesk'));
