@@ -5,6 +5,7 @@ execution. A reviewed regular session defines the minute grid. Unknown
 calendar, unsupported spans and unexpected stored timestamps remain explicit.
 """
 from datetime import datetime, date
+from decimal import Decimal
 from hashlib import sha256
 import json
 from zoneinfo import ZoneInfo
@@ -19,6 +20,63 @@ STATES = ("normal", "warning", "critical", "unavailable")
 
 def _counts():
     return dict.fromkeys(STATES, 0)
+
+
+EPISODE_SCOPE="contiguous_primary_threshold_buckets_not_market_events"
+
+
+def _episodes_unavailable(reason):
+    return dict(state="unavailable",scope=EPISODE_SCOPE,reason=reason,
+                episode_count=None,threshold_bucket_count=None,episodes=[],
+                independently_labelled_market_events=False,actual_detection_latency_measured=False,
+                live=False,execution_eligible=False)
+
+
+def _threshold_episodes(samples,event_count,*,partial):
+    """Group observed primary classifications, not underlying market events.
+
+    A warning to critical escalation in one direction is a single run of
+    classified buckets. Missing/unavailable, normal, direction changes and
+    session end explicitly terminate it. Display peak uses retained rounded
+    evaluator output, never reconstructed tick path or detection latency.
+    """
+    episodes=[];current=None
+    def close(reason):
+        nonlocal current
+        if current is not None:
+            episodes.append(dict(current,closed_by=reason))
+            current=None
+    for stamp,state,event in samples:
+        if state not in ("warning","critical"):
+            close("missing_bucket" if state=="missing_bucket" else
+                  "invalid_bucket" if state=="unavailable" else "below_threshold")
+            continue
+        if (not isinstance(event,dict) or event.get("last_ms")!=stamp or event.get("state")!=state
+                or event.get("direction") not in ("up","down") or event.get("minutes") not in (1,5)):
+            raise ValueError("invalid historical threshold episode evidence")
+        if current is not None:
+            if current["end_ms"]+60000!=stamp:close("noncontiguous_bucket")
+            elif current["direction"]!=event["direction"]:close("direction_changed")
+        if current is None:
+            current=dict(start_ms=stamp,end_ms=stamp,direction=event["direction"],
+                         observed_bucket_count=0,warning_buckets=0,critical_buckets=0,
+                         peak_state=state,peak_return_pct=event["return_pct"],
+                         peak_bucket_ms=stamp,peak_window_minutes=event["minutes"])
+        current["end_ms"]=stamp
+        current["observed_bucket_count"]+=1
+        current[state+"_buckets"]+=1
+        rank=lambda severity,move:(severity=="critical",abs(Decimal(move)))
+        if rank(state,event["return_pct"])>rank(current["peak_state"],current["peak_return_pct"]):
+            current.update(peak_state=state,peak_return_pct=event["return_pct"],
+                           peak_bucket_ms=stamp,peak_window_minutes=event["minutes"])
+    close("session_end")
+    if sum(e["observed_bucket_count"] for e in episodes)!=event_count:
+        raise ValueError("historical threshold partition mismatch")
+    return dict(state="observed_partial_grid" if partial else "observed_complete_grid",
+                scope=EPISODE_SCOPE,episode_count=len(episodes),threshold_bucket_count=event_count,
+                episodes=episodes[-50:],truncated=len(episodes)>50,
+                independently_labelled_market_events=False,actual_detection_latency_measured=False,
+                live=False,execution_eligible=False)
 
 
 def _report(scope, rows, calendar, *, warning, critical):
@@ -52,24 +110,28 @@ def _report(scope, rows, calendar, *, warning, critical):
         live=False, live_orders_enabled=False, execution_eligible=False, policy="historical_replay_only",
         warning_pct=str(w), critical_pct=str(c), window_counts=None, primary_counts=None,
         events=[], event_count=0, diagnostic_events=[], diagnostic_event_count=0,
+        threshold_episodes=_episodes_unavailable("calendar_scope_unavailable"),
         measurement_limits="No independently labelled events, tick arrival or depth/halt evidence; detection latency and false-positive rate are not measured.")
     if not reviewed:
         return dict(out,state="calendar_unreviewed")
     if closed:
         return dict(out,state="unexpected_observations" if rows else "reviewed_closed",
-                    observed_minutes=0,missing_minutes=0,coverage_verified=not rows)
+                    observed_minutes=0,missing_minutes=0,coverage_verified=not rows,
+                    threshold_episodes=_episodes_unavailable("unexpected_observations" if rows else "reviewed_closed"))
     if not regular:
         return dict(out,state="unsupported_reviewed_session")
     observed = len(rows)-unexpected
     out.update(observed_minutes=observed,missing_minutes=expected-observed)
     if unexpected:
-        return dict(out,state="unexpected_observations")
+        return dict(out,state="unexpected_observations",threshold_episodes=_episodes_unavailable("unexpected_observations"))
     primary = _counts(); windows = {"1":_counts(),"5":_counts()}
-    events=[]; diagnostics=[]; invalid=False
+    events=[]; diagnostics=[]; invalid=False; episode_samples=[]
     for minute in range(base+555,base+930):
+        stamp=minute*60000-19800000
         if minute not in by_minute:
             primary["unavailable"]+=1
             for counts in windows.values():counts["unavailable"]+=1
+            episode_samples.append((stamp,"missing_bucket",None))
             continue
         available = [by_minute[k] for k in range(minute-4,minute+1) if k in by_minute]
         r = evaluate(available,warning=w,critical=c)
@@ -78,13 +140,20 @@ def _report(scope, rows, calendar, *, warning, critical):
         seen={str(window["minutes"]):window["state"] for window in r["windows"]}
         for key,counts in windows.items():counts[seen.get(key,"unavailable")]+=1
         diagnostics.extend(additional_alerts(r))
+        event=None
         if r["state"] in ("warning","critical"):
-            events.append({key:r[key] for key in ("state","direction","return_pct","minutes","last_ms")})
+            event={key:r[key] for key in ("state","direction","return_pct","minutes","last_ms")}
+            events.append(event)
+        episode_samples.append((stamp,r["state"],event))
+    threshold_episodes=(_episodes_unavailable("invalid_observations") if invalid else
+                        _episodes_unavailable("no_history") if not rows else
+                        _threshold_episodes(episode_samples,len(events),partial=bool(out["missing_minutes"])))
     return dict(out,state="invalid_observations" if invalid else "no_history" if not rows else
                 "stored_with_gaps" if out["missing_minutes"] else "stored_complete_grid",
                 coverage_verified=not invalid and not out["missing_minutes"],primary_counts=primary,
                 window_counts=windows, events=events[-50:], event_count=len(events),
-                diagnostic_events=diagnostics[-50:], diagnostic_event_count=len(diagnostics))
+                diagnostic_events=diagnostics[-50:], diagnostic_event_count=len(diagnostics),
+                threshold_episodes=threshold_episodes)
 
 
 def read_historical_stress(pool, body, *, today=None, warning=DEFAULT_WARNING, critical=DEFAULT_CRITICAL):
