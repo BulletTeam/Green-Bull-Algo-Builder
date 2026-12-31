@@ -80,6 +80,10 @@ def run():
             panel.get_by_role('button',name='Load listed contracts').click();panel.get_by_label(CE,exact=True).check();panel.get_by_label(PE,exact=True).check();panel.get_by_label('Historical session').fill(DAY);panel.get_by_label('Fixed assumed IV %').fill('20');panel.get_by_label('Assumed rate %').fill('5');panel.get_by_role('button',name='Read completed historical session').click()
         straddle=add('Options Straddle & Synthetic Chart');read_options(straddle);expect(straddle).to_contain_text('Option pairs 3 · spot-matched 2');expect(straddle).to_contain_text('spot_unavailable');expect(straddle.locator('svg')).to_have_count(2)
         parity=add('Straddle & Model Parity');read_options(parity);expect(parity).to_contain_text('Option pairs without spot');expect(parity).to_contain_text('Descriptive parity residual (not executable)');expect(parity.locator('svg')).to_have_count(2)
+        curve=parity.get_by_text('Historical selected-strike IV skew and parity-implied forward',exact=True)
+        expect(curve).to_be_visible();curve.click()
+        expect(parity).to_contain_text('Parity-implied forward')
+        expect(parity).to_contain_text('no observed forward quote or multi-expiry term structure')
         exposure=add('Selected Option Exposure');read_options(exposure);expect(exposure).to_contain_text('Observed contract OI');expect(exposure).to_contain_text('Call volume');expect(exposure.locator('svg')).to_have_count(1)
         fixture.bad_catalog=True
         exposure.get_by_role('button',name='Load historical expiries').click()
