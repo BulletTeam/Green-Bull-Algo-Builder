@@ -786,7 +786,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
                 return response(await run_in_threadpool(desk_ai_request,auth,token,desk_ai[path],body))
             if operational and path in post_ops:
                 method,keys=post_ops[path]
-                allowed=(set(body)==keys or (method=='configured_alert_create' and set(body)==keys|{'timeframe'})
+                allowed=(set(body)==keys or (method=='configured_alert_create' and set(body) in (keys|{'timeframe'},{'name','run_id','operator','threshold','timeframe'}))
                          or (method=='save_holding' and set(body)==keys|{'id','revision'})
                          or (path==STRATEGY_SAVE and set(body)==keys|{'principal_uid'} and isinstance(body['principal_uid'],str) and len(body['principal_uid'])==36)
                          or (method=='gb_ai_command' and set(body)==keys|{'through_day'})
