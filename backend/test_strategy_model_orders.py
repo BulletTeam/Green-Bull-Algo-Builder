@@ -83,6 +83,20 @@ class ModelOrders(unittest.TestCase):
         self.contracts[0]["option_type"]="PE"
         with self.assertRaises(ValueError):self.plan()
 
+    def test_model_refuses_expired_exact_mapping_at_ledger_boundary(self):
+        # A stale saved catalog could still contain an exact matching token.
+        # Neither its entry nor its partial exit may become simulated fills.
+        self.contracts[0]["expiry"]=self.t["expiry"]="2026-12-02"
+        with self.assertRaisesRegex(ValueError,"expired model contract"):
+            self.plan()
+        # Same-day expiry is valid; skip-expiry-day is evaluator policy,
+        # not a ledger assumption.
+        self.contracts[0]["expiry"]=self.t["expiry"]="2026-12-03"
+        order_plan=self.plan()
+        self.assertEqual(len(order_plan),2)
+        self.assertTrue(all(r["contract"]["expiry"]=="2026-12-03"
+                            for r in order_plan.values()))
+
     def test_mark_quantity_and_current_minute_rejected(self):
         self.t["exit_details"][-1]["quantity"]=130
         with self.assertRaises(ValueError):self.plan()
