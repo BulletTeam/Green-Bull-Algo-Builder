@@ -136,6 +136,7 @@ def evaluate(rows,*,warning=DEFAULT_WARNING,critical=DEFAULT_CRITICAL):
             kind="close_return" if change==close_change else "observed_excursion"
             row=dict(minutes=n,state=severity,direction="down" if change<0 else "up" if change>0 else "flat",
                      return_pct=format(change,".4f"),close_return_pct=format(close_change,".4f"),
+                     close_direction=("down" if bars[-1][2]<opening else "up" if bars[-1][2]>opening else "flat"),
                      up_pct=format(up,".4f"),down_pct=format(down,".4f"),
                      up_state=level(up),down_state=level(down),trigger_kind=kind,
                      first_ms=bars[0][0],last_ms=t,first_price=str(opening),last_price=str(bars[-1][2]))
@@ -222,17 +223,32 @@ def evaluate_verified_scopes(snapshots,declared,*,now_ms,warning=DEFAULT_WARNING
                             now_ms=now_ms,warning=warning,critical=critical)
         if e["state"]!="unavailable" and e.get("observation_source")!=expected["source"]:
             e=dict(state="unavailable",reason="observation_provider_mismatch")
-        by[scope].append({"key":key,**{name:e[name] for name in
-            ("state","direction","return_pct","close_return_pct","last_ms","reason") if name in e}})
+        reading={"key":key,**{name:e[name] for name in
+            ("state","direction","return_pct","close_return_pct","last_ms","reason") if name in e}}
+        # Excursion severity can select different 1/5 minute windows for
+        # different instruments. Basket breadth instead uses one shared
+        # exact current-minute open/close direction, never rounded percentages.
+        if e["state"]!="unavailable":
+            minute=next((w for w in e["windows"] if w["minutes"]==1 and w["state"]!="unavailable"),None)
+            if minute is not None:
+                reading.update(one_minute_close_direction=minute["close_direction"],
+                               one_minute_bucket_ms=minute["last_ms"])
+        by[scope].append(reading)
     available=lambda rows:sum(row["state"]!="unavailable" for row in rows)
     coverage={k:"observed" if rows and available(rows)==len(rows) else "partial" if available(rows)
               else "unavailable" for k,rows in by.items()}
     instruments=by["instrument"]
     breadth=dict(state="unavailable",expected=len(instruments),observed=available(instruments))
     if len(instruments)>=3 and breadth["observed"]==len(instruments):
-        changes=[Decimal(row["close_return_pct"]) for row in instruments]
-        breadth.update(state="observed_universe_only",falling=sum(v<0 for v in changes),
-                       rising=sum(v>0 for v in changes),flat=sum(v==0 for v in changes))
+        stamps={row.get("one_minute_bucket_ms") for row in instruments}
+        directions=[row.get("one_minute_close_direction") for row in instruments]
+        if (len(stamps)==1 and None not in stamps and
+                all(v in ("down","up","flat") for v in directions)):
+            breadth.update(state="observed_universe_only",falling=directions.count("down"),
+                           rising=directions.count("up"),flat=directions.count("flat"),
+                           basis="same_observed_current_minute_close_vs_open",bucket_start_ms=next(iter(stamps)))
+        else:
+            breadth["reason"]="misaligned_current_minute_buckets"
     coverage.update(breadth=breadth["state"],depth="unavailable",exchange_halt="unavailable",
                     account_exposure="unavailable")
     return dict(coverage=coverage,breadth=breadth,instruments=instruments,

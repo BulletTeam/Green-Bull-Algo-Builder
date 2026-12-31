@@ -1,7 +1,14 @@
-"""Local exact transform mapping: selected rows, provenance and stale fences."""
+"""Exact transform mapping: real endpoint formulas, provenance and stale fences."""
 from shutil import which
 from subprocess import run
 from unittest import TestCase, skipUnless
+from decimal import Decimal
+from uuid import uuid4
+from gb_backend.ai.dataset_transform import transform
+from gb_backend.ai.research_artifacts import pinned_results
+from gb_backend.ai.research_evidence import canonical
+from gb_backend.ai.research_sheet import evaluate_sheet
+import json
 
 from gb_backend.web.desk.lab_transform_sheet import JS
 
@@ -34,15 +41,24 @@ const dockButton=(text,fn)=>{const b=node('button',text);b.onclick=fn;return b;}
 const dockField=(text,type,value,attrs)=>{const label=node('label',text),input=node('input','');input.value=value;Object.assign(input,attrs);label.append(input);return [label,input];};
 function host(){const x=node('div');x.parent=root;return x;}
 async function api(path,body){requests.push({path,body});return await answer(path,body);}
-const validSnapshot=body=>({snapshot_mode:true,live:false,execution_eligible:false,
- cells:Object.fromEntries(Object.entries(body.cells).map(([k,value])=>[k,{value,error:null}])),
- ...(body.sheet_settings===undefined?{}:{sheet_settings:body.sheet_settings})});
+const validSnapshot=body=>{
+ const lineage={},cells={};
+ for(const [k,value] of Object.entries(body.cells)){
+  if(value.startsWith('=')){
+   const n=k.slice(1),dayText=body.cells['A'+n],priorText=body.cells['C'+n],idx=Number(dayText.slice(-2));
+   cells[k]={value:row(idx).change_from_previous_observed_pct,error:null};
+   lineage[k]=[dayText,priorText].map(day=>({day,report_id,evidence_sha256:sourceHash,exchange:'NSE',symbol:'RELIANCE',field:'CLOSEAT',unit:'INR',
+    fetched_at:day+'T17:01:00+05:30'}));
+  }else cells[k]={value,error:null};
+ }
+ return {snapshot_mode:true,live:false,execution_eligible:false,cells,lineage,...(body.sheet_settings===undefined?{}:{sheet_settings:body.sheet_settings})};
+};
 answer=(path,body)=>validSnapshot(body);
 function day(i){return '2025-01-'+String(i).padStart(2,'0');}
 const rowHash=i=>String(i).padStart(64,'0');
 function row(i){
- return {day:day(i),close:'100.00',volume:null,fetched_at:day(i)+'T17:01:00+05:30',
- change_from_previous_observed_pct:i===1?null:i===2?'0.00000000':'-1.23456789',
+ return {day:day(i),close:i<3?'100.00':'80.00',volume:null,fetched_at:day(i)+'T17:01:00+05:30',
+ change_from_previous_observed_pct:i===1?null:i===3?'-20.00000000':'0.00000000',
  preceding_day:i===1?null:day(i-1),preceding_row_sha256:i===1?null:rowHash(i-1),source_row_sha256:rowHash(i)};
 }
 async function sealed(n=12){
@@ -67,7 +83,8 @@ CASES = r'''
  assert.equal(cells.D1,'sha256:'+sourceHash);
  assert.equal(cells.B2,report_id);
  assert.equal(cells.B4,'Unavailable');assert.equal(cells.C4,'Unavailable');assert.equal(cells.F4,'Unavailable');
- assert.equal(cells.B5,'0.00000000');assert.equal(cells.B6,'-1.23456789');
+ assert.equal(cells.B5,'=(GB.CLOSEAT(F1,A5)/GB.CLOSEAT(F1,C5)-1)*100');assert.equal(cells.B6,'=(GB.CLOSEAT(F1,A6)/GB.CLOSEAT(F1,C6)-1)*100');
+ assert.equal(dockTransformSheetRounded('0.123456785'),'0.12345678');assert.equal(dockTransformSheetRounded('-0.123456795'),'-0.12345680');
  assert.equal(cells.E5,'sha256:'+rowHash(2));assert.equal(cells.F5,'sha256:'+rowHash(1));
  assert.equal(cells.D5,'2025-01-02T17:01:00+05:30');
  assert.throws(()=>dockTransformSheetCells(r,1,10));
@@ -83,9 +100,11 @@ CASES = r'''
  assert.throws(()=>dockTransformSheetCells(badDate,1,2));
  const badCount=structuredClone(r);badCount.rows[0].change_from_previous_observed_pct='=1+1';
  assert.throws(()=>dockTransformSheetCells(badCount,1,2));
- dockTransformSheetChecked(validSnapshot({cells}),cells,undefined);
+ dockTransformSheetChecked(validSnapshot({cells}),cells,undefined,r,1,9);
  const forged=validSnapshot({cells});forged.cells.B5.value='1.00000000';
- assert.throws(()=>dockTransformSheetChecked(forged,cells,undefined));
+ assert.throws(()=>dockTransformSheetChecked(forged,cells,undefined,r,1,9));
+ const wrongPin=validSnapshot({cells});wrongPin.lineage.B5[1].evidence_sha256='0'.repeat(64);
+ assert.throws(()=>dockTransformSheetChecked(wrongPin,cells,undefined,r,1,9));
 
  const h=host();dockTransformSheetTransfer(h,lab,r,()=>active);let w=widgets(h);
  assert.equal(w.map.disabled,true);
@@ -121,7 +140,7 @@ CASES = r'''
 
  // Source scope lost: old mapping cannot make a request.
  active=false;const before=requests.length;await w.map.onclick();assert.equal(requests.length,before);
- console.log('exact transform literal mapping, predecessor provenance, empty destination and stale scope PASS');
+ console.log('exact transform formula mapping, predecessor report lineage, empty destination and stale scope PASS');
 })().catch(e=>{console.error(e);process.exitCode=1;});
 '''
 
@@ -133,7 +152,43 @@ class TransformSheetTests(TestCase):
         self.assertIn('if(digest!==result.evidence_sha256)',rendered)
 
     @skipUnless(which("node"), "Node needed for transform mapping UI regression")
-    def test_exact_literal_mapping_and_stale_scope(self):
+    def test_exact_formula_mapping_and_stale_scope(self):
         result=run(["node","-e",HARNESS+JS+CASES],capture_output=True,text=True,timeout=20)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn("PASS",result.stdout)
+
+    @skipUnless(which("node"), "Node needed for exact formula wire witness")
+    def test_actual_selected_formula_endpoint_lineage(self):
+        # A filtered observation lies between the selected rows. The formula
+        # must still use its actual retained predecessor, not the last selected
+        # row, and both source rows remain pinned to immutable evidence.
+        days=[("2025-01-01","100"),("2025-01-02","120"),("2025-01-03","110"),("2025-01-04","130")]
+        raw=[dict(day=day,close=close,open=close,high=close,low=close,volume="20",
+                  fetched_at="2025-02-01T00:00:00Z") for day,close in days]
+        report=dict(exchange="NSE",symbol="ABC",source="stored_yahoo_daily",timeframe="daily",
+                    bars=raw,as_of=raw[-1]["day"],live=False,execution_eligible=False)
+        receipt=dict(report_id=str(uuid4()),evidence_sha256=canonical(report)[1],report=report,private=True)
+        scope=dict(report_id=receipt["report_id"],report_sha256=receipt["evidence_sha256"],exchange="NSE",symbol="ABC",
+                   start=days[0][0],end=days[-1][0],min_close="105",max_close="115",volume_state="all",
+                   group_by="all",metrics=["change_mean_pct"])
+        result=transform(receipt,scope)
+        self.assertEqual(len(result["rows"]),1)
+        self.assertEqual(result["rows"][0]["preceding_day"],days[1][0])
+        argument="const receipt="+json.dumps(result,ensure_ascii=False)+";"
+        mapped=run(["node","-"],input=argument+JS+"console.log(JSON.stringify(dockTransformSheetCells(receipt,1,1)));",
+                   text=True,capture_output=True,timeout=20)
+        self.assertEqual(mapped.returncode,0,mapped.stderr)
+        cells=json.loads(mapped.stdout)
+        self.assertIn("GB.CLOSEAT",cells["B4"])
+        members=[dict(exchange="NSE",symbol="ABC",weight="1")]
+        reply=dict(evaluate_sheet(cells,pinned_results(members,[receipt])),snapshot_mode=True)
+        actual=reply["cells"]["B4"]
+        self.assertIsNone(actual["error"])
+        self.assertEqual(Decimal(actual["value"]).quantize(Decimal(".00000001")),Decimal(result["rows"][0]["change_from_previous_observed_pct"]))
+        refs=reply["lineage"]["B4"]
+        self.assertEqual({x["day"] for x in refs},{days[1][0],days[2][0]})
+        self.assertTrue(all(x["report_id"]==receipt["report_id"] and x["evidence_sha256"]==receipt["evidence_sha256"] for x in refs))
+        check="const reply="+json.dumps(reply,ensure_ascii=False)+";const cells="+json.dumps(cells,ensure_ascii=False)+";"
+        verified=run(["node","-"],input=argument+check+JS+"dockTransformSheetChecked(reply,cells,undefined,receipt,1,1);",
+                     text=True,capture_output=True,timeout=20)
+        self.assertEqual(verified.returncode,0,verified.stderr)

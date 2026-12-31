@@ -41,6 +41,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(revisions.get_revision('core_103').down_revision, 'core_102')
         self.assertEqual(revisions.get_revision('core_104').down_revision, 'core_103')
         self.assertEqual(revisions.get_revision('core_105').down_revision, 'core_104')
+        self.assertEqual(revisions.get_revision('core_106').down_revision, 'core_105')
         self.assertEqual(len(revisions.get_heads()),1)
 
     def test_offline_sql(self):
@@ -58,7 +59,7 @@ class Tests(unittest.TestCase):
                 self.assertIn("VALUES ('"+name+"_001')", sql)
 
     def test_runtime_schema_acl_migrations(self):
-        self.assertEqual(HEADS, {'core': 'core_105', 'market': 'market_013'})
+        self.assertEqual(HEADS, {'core': 'core_106', 'market': 'market_013'})
         roles = {'core': 'gb_identity_runtime,gb_core_runtime,gb_account_admin',
                  'market': 'gb_market_ingest,gb_market_reader'}
         for name in roles:
@@ -119,6 +120,20 @@ class Tests(unittest.TestCase):
                 latest = next((ROOT / name / 'versions').glob(HEADS[name].split('_')[1] + '_*.py'))
                 with self.assertRaisesRegex(RuntimeError, 'Destructive downgrade disabled'):
                     runpy.run_path(str(latest))['downgrade']()
+
+    def test_chart_drawing_revision_migration_is_owner_append_only(self):
+        output=io.StringIO()
+        command.upgrade(config_for('core',output=output),'core_105:core_106',sql=True)
+        sql=output.getvalue()
+        table='gb_private.chart_drawing_revisions'
+        self.assertIn('CREATE TABLE '+table,sql)
+        self.assertIn('GRANT SELECT,INSERT ON '+table+' TO gb_core_runtime',sql)
+        self.assertIn('ALTER TABLE '+table+' FORCE ROW LEVEL SECURITY',sql)
+        self.assertIn('WITH CHECK(owner_id=',sql)
+        self.assertNotIn('GRANT UPDATE ON '+table,sql)
+        self.assertNotIn('GRANT DELETE ON '+table,sql)
+        self.assertNotIn('INSERT INTO '+table,sql)
+        self.assertIn("SET version_num='core_106'",sql)
 
     def test_vps_core_revisions_preserve_named_checks_and_user_isolation(self):
         output = io.StringIO()

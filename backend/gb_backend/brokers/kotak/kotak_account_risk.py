@@ -3,6 +3,7 @@ import datetime as dt
 import re
 from decimal import Decimal
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 from gb_backend.execution.execution_safety import account_risk_basis
 from kotak_readonly import NeoError, documented_empty
@@ -10,6 +11,7 @@ from kotak_readonly import NeoError, documented_empty
 SEGMENTS={"nse_fo":"NSE","bse_fo":"BSE"}
 TERMINAL={"COMPLETE":"filled","CANCELLED":"cancelled","REJECTED":"rejected"}
 MAX_ROWS=512
+IST=ZoneInfo("Asia/Kolkata")
 
 
 def _book(raw,kind):
@@ -52,10 +54,23 @@ def _price(value):
 
 def _same_day(value,day):
     try:
-        seen=dt.datetime.strptime(value,"%d-%b-%Y %H:%M:%S").date()
+        seen=dt.datetime.strptime(value,"%d-%b-%Y %H:%M:%S").replace(tzinfo=IST)
     except (TypeError,ValueError):
         raise NeoError("kotak_account_observation_time_invalid") from None
-    if seen!=day:raise NeoError("kotak_account_session_changed")
+    if seen.date()!=day:raise NeoError("kotak_account_session_changed")
+    return seen.astimezone(dt.timezone.utc)
+
+
+def _retained_fill_clock(value,day):
+    """Canonical native reconciliation records an aware exchange-fill instant."""
+    try:
+        if not isinstance(value,str) or len(value)>64:raise ValueError()
+        stamp=dt.datetime.fromisoformat(value)
+        if stamp.utcoffset() is None or stamp.astimezone(IST).date()!=day:
+            raise ValueError()
+        return stamp.astimezone(dt.timezone.utc)
+    except (TypeError,ValueError,OverflowError):
+        raise NeoError("invalid_kotak_ledger_fill_time") from None
 
 
 def _index(catalog,day):
@@ -118,7 +133,8 @@ def reconcile_intraday_basis(account_id,day,observations,catalog,*,orders,trades
                 fid=(terms["exchange"],_key(fill["exchange_trade_id"]))
                 if fid in expected_fills or len(expected_fills)>=MAX_ROWS:
                     raise NeoError("invalid_kotak_ledger_evidence")
-                expected_fills[fid]=(oid,_key(fill["exchange_order_id"]),_qty(fill["quantity"]),_price(fill["price"]))
+                expected_fills[fid]=(oid,_key(fill["exchange_order_id"]),_qty(fill["quantity"]),
+                                     _price(fill["price"]),_retained_fill_clock(fill.get("timestamp"),day))
     except (KeyError,TypeError,AttributeError):
         raise NeoError("invalid_kotak_ledger_evidence") from None
     mapped_orders=[]
@@ -141,7 +157,7 @@ def reconcile_intraday_basis(account_id,day,observations,catalog,*,orders,trades
     actual_fills={}
     for row in _book(trades,"trades"):
         key,_=_mapped(row,reverse)
-        _same_day(f"{row.get('flDt')} {row.get('flTm')}",day)
+        fill_clock=_same_day(f"{row.get('flDt')} {row.get('flTm')}",day)
         oid=_key(row.get("nOrdNo"))
         if oid not in known:raise NeoError("untracked_kotak_trade")
         terms,_=known[oid]
@@ -150,13 +166,13 @@ def reconcile_intraday_basis(account_id,day,observations,catalog,*,orders,trades
                 or (terms["exchange"],terms["symbol"])!=key or row.get("GuiOrdId")!=terms["reference"]
                 or row.get("trnsTp")!={"buy":"B","sell":"S"}.get(terms["side"])):
             raise NeoError("kotak_trade_evidence_mismatch")
-        actual_fills[fid]=(oid,_key(row.get("exOrdId")),_qty(row.get("fldQty")),_price(row.get("avgPrc")))
+        actual_fills[fid]=(oid,_key(row.get("exOrdId")),_qty(row.get("fldQty")),_price(row.get("avgPrc")),fill_clock)
     if actual_fills!=expected_fills:raise NeoError("kotak_trade_book_mismatch")
     # Net positions alone cannot distinguish an exactly reconciled book from
     # one with unexplained offsetting buy/sell quantities. The independently
     # observed full trade book already matched immutable fills above.
     confirmed_turnover={}
-    for oid,_,quantity,_ in actual_fills.values():
+    for oid,_,quantity,_,_ in actual_fills.values():
         terms,_=known[oid]
         key=(terms["exchange"],terms["symbol"])
         side=terms["side"]

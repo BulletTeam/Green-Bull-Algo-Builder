@@ -165,7 +165,7 @@ class HeldKotakPositionReviewTests(unittest.TestCase):
         self.observations=[dict(terms=self.held,observation=dict(account_id=str(self.account),
             source="kotak_order_trade_observation",order_binding=self.held,broker_status="CANCELLED",
             state="cancelled",filled_quantity=25,filled_notional="2500.00",
-            fills=[dict(exchange_trade_id="F1",exchange_order_id="E1",quantity=25,price="100.00")]))]
+            fills=[dict(exchange_trade_id="F1",exchange_order_id="E1",quantity=25,price="100.00",timestamp="2026-12-09T04:59:00+00:00")]))]
         common=dict(trdSym="NEO-CE",exSeg="nse_fo",prod="MIS")
         self.order=dict(common,nOrdNo="O1",tok="321",GuiOrdId=self.held["reference"],ordSt="cancelled",
             ordDtTm="09-Dec-2026 10:29:05",trnsTp="B",vldt="DAY",prcTp="L",prc="100.10",qty=50,fldQty=25)
@@ -217,4 +217,12 @@ class HeldKotakPositionReviewTests(unittest.TestCase):
             with self.assertRaisesRegex(NeoError, "kotak_account_position_turnover_mismatch"):
                 self.review()
             self.assertEqual(books.call_count, 3)
+            wire.assert_not_called()
+
+    def test_changed_confirmed_fill_instant_blocks_before_read_only_preflight(self):
+        self.trade["flTm"]="10:29:01"
+        with patch(REVIEW_REQUEST,side_effect=self.books()) as books,patch(PREFLIGHT_REQUEST) as wire:
+            with self.assertRaisesRegex(NeoError,"kotak_trade_book_mismatch"):
+                self.review()
+            self.assertEqual(books.call_count,3)
             wire.assert_not_called()

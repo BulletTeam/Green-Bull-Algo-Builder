@@ -13,6 +13,7 @@ import json
 from ..desk_chart_view import CHART_CSS, CHART_JS, RESEARCH_CLOSE_CHART_JS
 from ..desk_gb_ai import AI_CSS, GB_POPUP_PREVIEW_HTML, WORKSPACE_COPILOT_HTML, WORKSPACE_COPILOT_JS
 from .chart_divergence import JS as DIVERGENCE_JS
+from .multicase_coordination_view import JS as MULTICASE_COORDINATION_JS
 from .retained_index_stress_view import HTML as RETAINED_STRESS_HTML, JS as RETAINED_STRESS_JS
 from .advanced_chart_research import HTML as ADVANCED_RESEARCH_HTML, JS as ADVANCED_RESEARCH_JS, CSS as ADVANCED_RESEARCH_CSS
 from . import historical_stress_view
@@ -20,6 +21,7 @@ from .quant_terminal_theme import CSS as QUANT_TERMINAL_CSS
 from .quant_route_state import JS as QUANT_ROUTE_STATE_JS
 from .quant_blind_audit import HTML as BLIND_AUDIT_HTML, JS as BLIND_AUDIT_JS
 from .prepared_latency_view import JS as PREPARED_LATENCY_JS
+from .configured_alerts import HTML as CONFIGURED_ALERT_HTML, JS as CONFIGURED_ALERT_JS
 from .client import NOTICE_LINE_JS, PORTFOLIO_JS, STRATEGY_LIBRARY_JS
 from .markup import (
     DESK_AUTH_HTML, GB_POPUP_SETTINGS_FIELDS, PORTFOLIO_HEADER, PORTFOLIO_MANUAL, STRATEGY_LIBRARY_HTML,
@@ -643,7 +645,8 @@ const quantPaper=(()=>{
    }
    presentMarks(r);
    if(r.execution_mode==='paper')presentPaperReceipt(paperReceipt);
-   if(observationCases!==null)presentObservationCases(observationCases);
+   if(observationCases!==null){presentObservationCases(observationCases);appendMulticaseCoordination($('quantRunMarks'),r.coordination,r.strategy_revision,observationCases,node);}
+   else if(Object.hasOwn(r,'coordination'))throw Error('Unexpected coordination scope');
   }catch(e){if(rev===selection&&gen===generation){
    $('quantRunMarks').replaceChildren();out.textContent='Stored run unavailable: '+e.message;
   }}
@@ -1688,16 +1691,16 @@ SCAN_BRIDGE_JS = r"""
 const quantSession=(()=>{
  let epoch=0,principal=null,role=null,ready=false;
  const getOperations=new Set([
-  'scans/library','scans/alerts','strategies','holdings','watchlist','brokers','routing','safety','trading/runs','trading/templates','quant-lab/startup','quant-lab/market-intelligence',
-  'notifications/preferences','research/library','research/shares','research/chart/indicators','labs/layout','labs/projects','gb-ai/scorecard','gb-ai/journal',
+  'scans/library','scans/alerts','alerts/rules','strategies','holdings','watchlist','brokers','routing','safety','trading/runs','trading/templates','quant-lab/startup','quant-lab/market-intelligence',
+  'notifications/preferences','research/library','research/shares','research/chart/indicators','labs/layout','labs/projects','labs/citations/chart-drawings','gb-ai/scorecard','gb-ai/journal',
  ]);
  const postOperations=new Set([
-  'scans/run','scans/snapshot','scans/history','scans/save','scans/archive','scans/alerts/set','scans/strategy-setup','scans/strategy-setup/export',
+  'scans/run','scans/snapshot','scans/history','scans/save','scans/archive','scans/alerts/set','alerts/create','scans/strategy-setup','scans/strategy-setup/export',
   'notifications/list','notifications/mark','notifications/preferences/save','notifications/quiet-hours/save','quant-lab/preload',
   'instrument/research','research','research/read','research/save','research/compare','backtest/coverage','backtest/reports','backtest/report',
   'research/shares/create','research/shares/read','research/shares/revoke',
   'charts/stress-bundle','research/chart/calendar-studies','labs/catalog','labs/data','labs/engines','labs/evidence',
-  'labs/replay/acquired/prepare','labs/replay/acquired/reopen','labs/citations/strategy',
+  'labs/replay/acquired/prepare','labs/replay/acquired/reopen','labs/citations/strategy','labs/citations/chart-drawing','labs/citations/scan-matches','labs/citations/scan-match',
   'charts/stress-replay',
   'labs/projects/read','labs/projects/save','labs/projects/history','labs/projects/revision','labs/projects/package',
   'labs/projects/chart-preferences','labs/save','labs/options/catalog','labs/options/model','labs/options/risk',
@@ -2527,6 +2530,7 @@ const quantNoticePreferences=(()=>{
  panel.addEventListener('toggle',()=>{if(panel.open)load();else{generation++;request?.abort();request=null;busy=false;lock(true);}});
  return {show(page){if(page==='alerts'){if(!active){active=true;lock(true);}}else clear();}};
 })();
+""" + CONFIGURED_ALERT_JS + r"""
 const quantAlerts=(()=>{
  const $=id=>document.getElementById(id),node=(tag,t)=>h(tag,{},t),api=quantSession.request;
  const status=$('quantNoticeStatus'),host=$('quantNoticeRows'),reload=$('quantNoticeRefresh'),older=$('quantNoticeOlder');
@@ -2762,7 +2766,7 @@ function showQuantPage(page,loadLibrary=false,enteredWithRevision=false){
  if(changed)quantSearch.dismiss();
  for(const id of Object.keys(quantPages))$('#t-'+id).hidden=page!==id;
  quantResearch.show(page);if(!enteredWithRevision||page!=='res')quantBuilder.show(page);
- quantLibrary.show(page);if(!enteredWithRevision||page!=='paper')quantPaper.show(page);quantSafety.show(page);quantAccount.show(page);quantPortfolio.show(page);quantPortfolioAnalytics.show(page);quantMarket.show(page);quantData.show(page);quantAlerts.show(page);quantNoticePreferences.show(page);quantPopup.render();
+ quantLibrary.show(page);if(!enteredWithRevision||page!=='paper')quantPaper.show(page);quantSafety.show(page);quantAccount.show(page);quantPortfolio.show(page);quantPortfolioAnalytics.show(page);quantMarket.show(page);quantData.show(page);quantAlerts.show(page);quantConfiguredAlerts.show(page);quantNoticePreferences.show(page);quantPopup.render();
  const preview=$('#quantPopupEvidence');preview.replaceChildren();preview.hidden=true;
  quantNavigation.show(page);
  quantRetainedStress.show(page);
@@ -3295,7 +3299,7 @@ function suspendQuantSession(){
  quantNavigation.enable(false);$('#quantCopilot').hidden=true;$('#t-home').hidden=false;$('#quantSignOut').hidden=!logoutUnconfirmed;
  for(const tab of Object.keys(quantPages))if(tab!=='home')$('#t-'+tab).hidden=true;
  quantUnread.clear();quantWarm.stop();quantSession.suspend();quantBuilder.suspend();clearQuantChart();
- quantResearch.suspend();quantResearch.show(null);quantPaper.show(null);quantSafety.show(null);quantAccount.show(null);quantPortfolioAnalytics.show(null);quantMarket.show(null);quantData.show(null);quantAlerts.show(null);quantNoticePreferences.show(null);quantPopup.stop();
+ quantResearch.suspend();quantResearch.show(null);quantPaper.show(null);quantSafety.show(null);quantAccount.show(null);quantPortfolioAnalytics.show(null);quantMarket.show(null);quantData.show(null);quantAlerts.show(null);quantConfiguredAlerts.show(null);quantNoticePreferences.show(null);quantPopup.stop();
  $('#quantPopupEvidence').replaceChildren();$('#quantPopupEvidence').hidden=true;
 }
 function clearStoredAccount(){
@@ -3398,7 +3402,7 @@ def quant_lab_preview_document():
     js+="\n"+CHART_JS+RESEARCH_CLOSE_CHART_JS+builder_javascript(managed=True)+"\n"+HOME_JS
     # Context-only destination, intentionally excluded from the primary menu.
     page_registry["stock"] = ["Instrument", "Instrument Home", "stock"]
-    js+="\nconst quantPages=Object.freeze("+json.dumps(page_registry)+");\n"+RETAINED_STRESS_JS+SCAN_BRIDGE_JS
+    js+="\nconst quantPages=Object.freeze("+json.dumps(page_registry)+");\n"+MULTICASE_COORDINATION_JS+RETAINED_STRESS_JS+SCAN_BRIDGE_JS
     if "</script" in js.lower():
         raise RuntimeError("Unexpected script element terminator in native assets")
     css+="\n#bellbtn,#fsbtn,#avatar,.bar{display:none!important}"
@@ -3742,7 +3746,7 @@ html:has(#drawer[open]){overflow:hidden}
     if template.count(alerts)!=1:
         raise RuntimeError("Original Alerts slot changed")
     template=template.replace(alerts,'<section id="t-alerts" aria-label="Alerts" hidden>'
-        '<h2>Alerts</h2><p>Private notifications from recorded runs and system observations. This is not an emergency push channel.</p>'
+        '<h2>Alerts</h2><p>Private notifications from recorded runs and system observations. This is not an emergency push channel.</p>' + CONFIGURED_ALERT_HTML +
         '<button class="btn" id="quantNoticeRefresh" type="button">Refresh notifications</button>'
         '<p id="quantNoticeStatus" role="status"></p><div id="quantNoticeRows"></div>'
         '<button class="btn" id="quantNoticeOlder" type="button" hidden>Load older notifications</button>'

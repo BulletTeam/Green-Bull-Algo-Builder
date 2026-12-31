@@ -92,4 +92,43 @@ def exercise_saved_scan_alerts(pools):
         assert owner.post(scope+"/archive",json={"scan_id":saved["scan_id"]}).status_code==200
         assert own_rule(owner)==[]
         assert owner.post(alerts+"/set",json=binding).status_code==404
+        # First-class Alert Center uses the same canonical evaluator and store.
+        direct="/api/workspace/alerts"
+        rule=dict(name="Configured close fixture",exchange="NSE",symbol="SCALERTFIXTURE",
+                  field="close",operator="gt",threshold="100",params={})
+        assert owner.post(direct+"/create",json=dict(rule,params={"period":14})).status_code==400
+        added=owner.post(direct+"/create",json=rule);assert added.status_code==200,added.text
+        created=added.json();assert created["enabled"] and created["revision"]==1
+        assert owner.post(direct+"/create",json=rule).json()["scan_id"]==created["scan_id"]
+        def direct_rows(client):
+            r=client.get(direct+"/rules");assert r.status_code==200,r.text
+            return [v for v in r.json()["items"] if v["scan_id"]==created["scan_id"]]
+        assert direct_rows(alice)==[]
+        assert alice.post(alerts+"/set",json=dict(scan_id=created["scan_id"],digest=created["digest"],enabled=False)).status_code==404
+        clock[0]=now;sweep()
+        direct_record,=direct_rows(owner)
+        assert direct_record["latest"]["state"]=="match",direct_record
+        positive=direct_record["positive_receipt"]
+        assert positive==direct_record["latest"]
+        condition,=positive["items"][0]["conditions"]
+        assert float(condition["left"])==120 and float(condition["right"])==100 and condition["matched"] is True
+        assert positive["receipt_sha256"]==canonical({k:v for k,v in positive.items() if k!="receipt_sha256"})[1]
+        clock[0]+=timedelta(days=1);sweep()
+        stale,=direct_rows(owner)
+        assert stale["latest"]["state"]=="unavailable" and stale["positive_receipt"]==positive
+        # Rule quota denial rolls back the scan insertion too.
+        additional=[]
+        for i in range(3):
+            result=owner.post(direct+"/create",json=dict(rule,name="Rule quota fixture "+str(i)))
+            assert result.status_code==200,result.text
+            additional.append(result.json())
+        before=owner.get(scope+"/library").json()
+        denied=owner.post(direct+"/create",json=dict(rule,name="Rejected quota fixture"))
+        assert denied.status_code==400,denied.text
+        assert owner.get(scope+"/library").json()==before
+        for selected in [created,*additional]:
+            binding2=dict(scan_id=selected["scan_id"],digest=selected["digest"],enabled=False)
+            assert owner.post(alerts+"/set",json=binding2).status_code==200
+            assert owner.post(scope+"/archive",json={"scan_id":selected["scan_id"]}).status_code==200
+    print("CONFIGURED DAILY ALERT PG PASS: atomic owner rule activation, exact condition values, immutable receipt after stale day, foreign denial and quota rollback",flush=True)
     print("SAVED DAILY SCAN ALERT PASS: exact owner opt-in, completed retained session, digest and foreign denial, durable restart dedup, stale abstention and archive",flush=True)

@@ -42,12 +42,44 @@ class ScopedStressBundle(TestCase):
         self.assertEqual(out["coverage"]["benchmark"],"observed")
         self.assertEqual(out["coverage"]["sector"],"observed")
         self.assertEqual(out["breadth"],dict(state="observed_universe_only",expected=3,observed=3,
-                                            falling=1,rising=1,flat=1))
+                                            falling=1,rising=1,flat=1,
+                                            basis="same_observed_current_minute_close_vs_open",
+                                            bucket_start_ms=self.now-1000))
         snapshots[("instrument","A")]["chart"]["current"]["start_ms"]-=120000
         out=evaluate_verified_scopes(snapshots,declarations,now_ms=self.now)
         self.assertEqual(out["breadth"]["state"],"unavailable")
         self.assertEqual(out["breadth"]["observed"],2)
         self.assertNotIn("falling",out["breadth"])
+
+    def test_breadth_never_mixes_excursion_windows_or_rounded_directions(self):
+        from decimal import Decimal
+        declarations={};snapshots={}
+        for token,close in (("A","100.000001"),("B","99.999999"),("C","100")):
+            key,decl,snap=self.inputs("instrument",0,token)
+            current=snap["chart"]["current"]
+            current.update(close=close,high=max("100",close,key=Decimal),low=min("100",close,key=Decimal))
+            if token=="A":
+                # A's largest excursion is a *negative* five-minute return,
+                # but its current minute rises. B's minute rounds to -0.0000.
+                # fixture's default 09:15 would cross a session boundary.
+                current["start_ms"]+=4*60000
+                snap["chart"]["closed"]=[dict(current,start_ms=current["start_ms"]-(4-i)*60000,
+                    open="110",high="110",low="100",close="100") for i in range(4)]
+            else:
+                current["start_ms"]+=4*60000
+            declarations[key]=decl;snapshots[key]=snap
+        now=self.now+4*60000
+        result=evaluate_verified_scopes(snapshots,declarations,now_ms=now)
+        a=next(x for x in result["instruments"] if x["key"]=="A")
+        self.assertLess(float(a["close_return_pct"]),0)
+        self.assertEqual(a["one_minute_close_direction"],"up")
+        self.assertEqual((result["breadth"]["rising"],result["breadth"]["falling"],result["breadth"]["flat"]),(1,1,1))
+        # Both 61s-old and current minute buckets are individually admissible,
+        # but no mixed time horizon may label a breadth count.
+        snapshots[("instrument","B")]["chart"]["current"]["start_ms"]-=60000
+        result=evaluate_verified_scopes(snapshots,declarations,now_ms=now)
+        self.assertEqual(result["breadth"],dict(state="unavailable",expected=3,observed=3,
+                                               reason="misaligned_current_minute_buckets"))
 
     def test_readonly_diagnostics_cannot_be_consumed_as_owner_wide_protection(self):
         symbol="a"*64

@@ -789,6 +789,22 @@ def exercise_market(pools,root):
         references=[dict(kind="strategy_revision",**{k:setup_item[k] for k in ("strategy_id","snapshot_hash")}),
                     dict(kind="scan_definition",scan_id=scan_id,digest=scan_meta["digest"],created_at=scan_meta["created_at"]),
                     dict(kind="research_range",report_id=stored["report_id"],evidence_sha256=stored["evidence_sha256"],created_at=stored["created_at"],first=first_day,last=last_day)]
+        # Exact older drawing state survives an edit. Only actual committed
+        # revisions can be cited; an arbitrary prior revision is unavailable.
+        chart_refs=c.get(dock+"/citations/chart-drawings").json()["items"]
+        original_chart=next(x for x in chart_refs if x["revision"]==1)
+        chart_cite={k:v for k,v in original_chart.items() if k!="kind"}
+        chart_before=c.post(dock+"/citations/chart-drawing",json=chart_cite)
+        assert chart_before.status_code==200,chart_before.text
+        assert chart_before.json()["drawings"] and chart_before.json()["execution_eligible"] is False
+        changed_chart=c.post("/api/workspace/charts/drawings/save",json=dict(
+            instrument_id=original_chart["instrument_id"],revision=1,drawings=[]))
+        assert changed_chart.status_code==200,changed_chart.text
+        assert changed_chart.json()["revision"]==2
+        assert c.post(dock+"/citations/chart-drawing",json=chart_cite).json()==chart_before.json()
+        assert c.post(dock+"/citations/chart-drawing",json=dict(chart_cite,evidence_sha256="f"*64)).status_code==404
+        assert c.post(dock+"/citations/chart-drawing",json=dict(chart_cite,revision=100)).status_code==404
+        references.append(original_chart)
         strategy_cite={k:setup_item[k] for k in ("strategy_id","snapshot_hash")}
         identity=c.post(dock+"/citations/strategy",json=strategy_cite)
         assert identity.status_code==200,identity.text
@@ -824,6 +840,25 @@ def exercise_market(pools,root):
         assert c.post(scan+"/snapshot",json=snapshot_body).json()==selected_snapshot
         assert c.post(scan+"/snapshot",json=dict(snapshot_body,expected_page_sha256="0"*64)).status_code==400
         assert c.post(scan+"/snapshot",json=dict(snapshot_body,selected_ids=[str(uuid4())])).status_code==400
+        matches=c.post(dock+"/citations/scan-matches",json=dict(report_id=selected_snapshot["report_id"]))
+        assert matches.status_code==200,matches.text
+        assert selected_row["state"]=="match" and len(matches.json()["items"])==1
+        retained_match=matches.json()["items"][0]
+        assert retained_match["row"]==selected_row
+        assert retained_match["scan_page_sha256"]==exact_page["evidence_sha256"]
+        match_cite={k:v for k,v in retained_match["ref"].items() if k!="kind"}
+        assert c.post(dock+"/citations/scan-match",json=match_cite).json()["row"]==selected_row
+        assert c.post(dock+"/citations/scan-match",json=dict(match_cite,row_sha256="0"*64)).status_code==404
+        assert c.post(dock+"/citations/scan-match",json=dict(match_cite,instrument_id=str(uuid4()))).status_code==404
+        exact_project=deepcopy(cite_project);exact_project["revision"]=3
+        exact_project["layout"]["labs"][0]["panels"][0]["notebook"]["citations"].append(retained_match["ref"])
+        linked=c.post(dock+"/projects/save",json=exact_project)
+        assert linked.status_code==200,linked.text
+        assert c.post(dock+"/projects/read",json=dict(project_id=pid)).json()["layout"]==exact_project["layout"]
+        invalid=deepcopy(exact_project);invalid["revision"]=4
+        invalid["layout"]["labs"][0]["panels"][0]["notebook"]["citations"][-1]["row_sha256"]="0"*64
+        assert c.post(dock+"/projects/save",json=invalid).status_code==404
+        print("EXACT HISTORICAL NOTEBOOK CITATIONS PG PASS: old chart revision after edit, selected retained match row/hash, persisted reopen and tamper denial",flush=True)
         mapping_args=dict(kind="stock",members=member,report_id=selected_snapshot["report_id"],report_sha256=selected_snapshot["evidence_sha256"])
         mapped=c.post(dock+"/dataset/scan",json=mapping_args)
         assert mapped.status_code==200,mapped.text
@@ -886,6 +921,10 @@ def exercise_market(pools,root):
         assert c.get(scan+"/library").json()["items"]==[]
         assert c.post(dock+"/projects/save",json={**cite_project,"project_id":str(uuid4()),"revision":0}).status_code==404
         assert c.post(dock+"/citations/strategy",json=strategy_cite).status_code==404
+        assert c.get(dock+"/citations/chart-drawings").json()["items"]==[]
+        assert c.post(dock+"/citations/chart-drawing",json=chart_cite).status_code==404
+        assert c.post(dock+"/citations/scan-match",json=match_cite).status_code==404
+        assert c.post(dock+"/citations/scan-matches",json=dict(report_id=selected_snapshot["report_id"])).status_code==404
         assert c.post(setup,json=setup_body).status_code==404
         assert c.post(scan+"/run",json=saved_body).status_code==404
         assert c.post(dock+"/projects/save",json=dict(scan_project,project_id=str(uuid4()))).status_code==404

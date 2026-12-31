@@ -4,6 +4,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import unittest
+from gb_backend.web.desk.multicase_coordination_view import JS as COORDINATION_JS
 
 
 class QuantLiveCheckpointUITests(unittest.TestCase):
@@ -122,7 +123,7 @@ const allText=n=>String(n?.textContent??'')+' '+(n?.children??[]).map(allText).j
  assert.ok(calls.every(([p])=>p.endsWith('/runs')||p.endsWith('/templates')||p.endsWith('/chart')));
 })().catch(e=>{console.error(e);process.exitCode=1;});
 """
-        run=subprocess.run(['node'],input=fixture+'\n'+script+'\n'+test,text=True,capture_output=True,timeout=15)
+        run=subprocess.run(['node'],input=fixture+'\n'+COORDINATION_JS+'\n'+script+'\n'+test,text=True,capture_output=True,timeout=15)
         self.assertEqual(run.returncode,0,run.stderr)
 
 
@@ -169,9 +170,14 @@ const allText=n=>String(n?.textContent??'')+' '+(n?.children??[]).map(allText).j
   for(const l of c.legs)assert.ok(text.includes(l.contract_identity.trading_symbol+' · Entry '+l.entry_quantity+' · Remaining '+l.remaining_quantity),text);
  }
  for(const m of receipt.markers)assert.ok(text.includes(m.contract_label),text);
+ assert.match(text,/Global coordination.*observation only/i);
+ assert.match(text,/Long 15.*Short 10.*Premium basis ₹2501/i);
+ assert.match(text,/not marked exposure, complete account position/i);
+ assert.ok(text.includes('pending reconciliation'),text);
+
  assert.ok(calls.every(p=>p.endsWith('/runs')||p.endsWith('/templates')||p.endsWith('/chart')));
 })().catch(e=>{console.error(e);process.exitCode=1});
 """
     data="const item="+json.dumps(item,allow_nan=False)+";\nconst receipt="+json.dumps(receipt,allow_nan=False)+";\n"
-    run=subprocess.run(["node"],input=data+fixture+"\n"+script+"\n"+test,text=True,capture_output=True,timeout=15)
+    run=subprocess.run(["node"],input=data+fixture+"\n"+COORDINATION_JS+"\n"+script+"\n"+test,text=True,capture_output=True,timeout=15)
     if run.returncode!=0:raise AssertionError(run.stderr)
