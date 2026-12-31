@@ -450,6 +450,38 @@ class IdentityReadBoundariesTests(TestCase):
         self.assertEqual(status["checks"][0]["evidence_state"],"invalid_interval")
         self.assertFalse(status["recovery_authority"])
 
+    def test_incident_probe_evidence_is_redacted_again_at_read_boundary(self):
+        from gb_backend.database.pg_identity import _guardian_evidence_row
+        from gb_backend.reliability.guardian import validate_report_evidence
+        sample=dict(check_id="market_db",evidence={"kind":"select_1","reason":"query_unavailable"})
+        clean=_guardian_evidence_row(sample,dict)
+        self.assertEqual(clean["evidence_state"],"observed")
+        self.assertEqual(clean["evidence"]["reason"],"query_unavailable")
+        sample["evidence"]["raw_exception"]="fixture-secret"
+        redacted=_guardian_evidence_row(sample,dict)
+        self.assertEqual(redacted["evidence"],{})
+        self.assertEqual(redacted["evidence_state"],"invalid_evidence")
+        self.assertNotIn("fixture-secret",str(redacted))
+        with self.assertRaises(ValueError):
+            validate_report_evidence({"scope":"observed_5_minute_buckets_not_uptime","samples":{"fixture-secret":1}})
+
+    def test_normal_incident_card_renders_historical_redacted_symptom(self):
+        import shutil,subprocess
+        from gb_backend.web.desk.client import JS
+        node=shutil.which('node')
+        if not node:self.skipTest('Node is required for actual incident rendering helper')
+        code=JS[JS.index('const guardianProbeScope='):JS.index('function renderGuardianHistory(')]
+        script="const a=require('node:assert/strict'); const node=(tag,text)=>({tag,textContent:text});\n"+code+"""
+const recovered={check_id:'market_db',resolved_at:'now',evidence_state:'observed',evidence:{kind:'select_1',reason:'query_unavailable'}};
+const shown=guardianIncidentEvidence(recovered).textContent;
+a.match(shown,/Last incident probe evidence:.*reason: query_unavailable/);a.match(shown,/SELECT 1 probe only/);a.match(shown,/Root cause not established/);
+const malformed={...recovered,evidence_state:'invalid_evidence',evidence:{raw:'fixture-secret'}};
+a.doesNotMatch(guardianIncidentEvidence(malformed).textContent,/fixture-secret/);a.match(guardianIncidentEvidence(malformed).textContent,/Unavailable/);
+"""
+        result=subprocess.run([node],input=script,text=True,capture_output=True,timeout=15)
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertIn('guardianIncidentEvidence(item)',JS[JS.index('for(const item of r.incidents)'):])
+
     def test_notification_body_is_exact_without_owner_overrides(self):
         from gb_backend.database.pg_identity import PgIdentity
         auth=object.__new__(PgIdentity)

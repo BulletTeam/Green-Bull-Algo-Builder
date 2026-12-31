@@ -71,11 +71,12 @@ def exercise_multicase_observation(pools):
     data._strict_paper=True
     data._basket_catalog_strikes=data.strikes.copy()
     a=dict(on=True,name="Case A",entry=[],exit=[],trigger="time",entry_time="09:16",
-        basket={},legs=[dict(action="BUY",opt="CE",role="hedge",exp="near",
+        basket=dict(mtm_tp=20),legs=[dict(action="BUY",opt="CE",role="hedge",exp="near",
                                strike=dict(mode="fixed",fixed=24000)),
                          dict(action="SELL",opt="PE",role="main",exp="near",
                                strike=dict(mode="fixed",fixed=24000))])
-    b=deepcopy(a);b.update(name="Case B");b["legs"][0]["exp"]="next"
+    b=deepcopy(a);b.update(name="Case B");b["basket"]["mtm_tp"]=100
+    b["legs"][0]["exp"]="next"
     settings=dict(general=dict(tf=1,win_from="09:15",sqoff="09:20",slip=0,brokerage=0,
                     charges_pct=0,**{"from":day,"to":day}),ind={},cases=[a,dict(on=False),b])
     w=pools["workspace"]
@@ -190,6 +191,35 @@ def exercise_multicase_observation(pools):
         assert not a_view["missing_leg_ids"] and not b_view["missing_leg_ids"]
         assert {l["leg_id"]:l["remaining_quantity"] for l in a_view["legs"]}=={a_ce[0]:10,a_pe[0]:10}
         assert {l["leg_id"]:l["remaining_quantity"] for l in b_view["legs"]}=={b_ce[0]:5,b_pe[0]:10}
+        # Confirmed case A and B share a PE token, but evaluate each case's
+        # distinct pinned risk rules from the same exact observed prefix.
+        # B has a pending actual partial and must not create an exit review.
+        from gb_backend.execution.pg_order_lifecycle import review_multicase_observation_exits
+        from gb_backend.execution.confirmed_run_review import project_confirmed_review
+        samples={}
+        for group in groups:
+            for pin in group["legs"].values():
+                contract=pin["contract"];px=105. if contract["option_type"]=="CE" else 100.
+                samples[(contract["exchange"],contract["groww_symbol"])]=[
+                    (m,px,px,px,px,1) for m in (start+2,start+3)]
+        reviewed_at=now+timedelta(minutes=2)
+        review=review_multicase_observation_exits(c,owner,run,engine=gb,settings=settings,
+                                                  samples=samples,now=reviewed_at)
+        assert [x["state"] for x in review["case_reviews"]]==["observed_case_exit_signal","pending_reconciliation"],review
+        assert review["case_reviews"][0]["reason"]=="Basket TP"
+        assert review["case_reviews"][0]["trigger_minute"]==start+2
+        assert review["candidates"]==[] and not review["live_orders_enabled"]
+        changed=deepcopy(settings);changed["cases"][0]["basket"]["mtm_tp"]=999
+        _deny(lambda:review_multicase_observation_exits(c,owner,run,engine=gb,settings=changed,
+                         samples=samples,now=reviewed_at),"strategy revision mismatch",ValueError)
+        projected=project_confirmed_review(c,owner,run,state,samples,reviewed_at,engine=gb)
+        assert projected["source"]=="confirmed_run_exit_review" and projected["case_reviews"]==review["case_reviews"]
+        assert projected["candidates"]==[]
+        from test_multicase_exit_review_ui import exercise_multicase_exit_review_payload
+        exercise_multicase_exit_review_payload(dict(run_id=str(run),execution_account_id=str(account),
+            session_day=day,strategy_revision=args["strategy_revision"],exit_review=projected))
+        print("MULTICASE PG STATIC REVIEW PASS: exact full revision, distinct case risk, "
+              "one actual trigger / pending case denied, no actionable terms",flush=True)
         # Close the exact confirmed A PE only; overlapping B PE stays separate.
         exit_id=uuid4();exit_terms=terms(a_pe[1],5,side="buy",price="95.05")
         _deny(lambda:stage_live_order_attempt(c,owner,run,uuid4(),UUID(a_pe[0]),1,
@@ -212,6 +242,19 @@ def exercise_multicase_observation(pools):
         chart=read_chart(c,owner,run)
         assert chart["execution_evidence"]["confirmed_case_groups"]==state["confirmed_case_groups"]
         assert len(chart["markers"])==5 and chart["bars"]==[] and not chart["live_orders_enabled"]
+        # Drive the actual owner workspace chart method and feed its exact
+        # disposable-PG reply to the normal stored-checkpoint button handler.
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+        from gb_backend.workspace.trading import TradingMixin
+        from gb_backend.strategy.pg_paper_checkpoints import list_runs
+        from test_quant_live_checkpoint_ui import exercise_multicase_checkpoint_payload
+        host=SimpleNamespace(workspace=lambda token:nullcontext((c,owner)))
+        receipt=TradingMixin.bound_paper_chart(host,"fixture-owner",{"run_id":str(run)})
+        item=next(row for row in list_runs(c,owner)["items"] if row["run_id"]==str(run))
+        assert receipt["strategy_revision"]==args["strategy_revision"]
+        exercise_multicase_checkpoint_payload(item,receipt)
+        print("MULTICASE PG TO QUANT CHECKPOINT UI PASS: actual owner-scoped receipt, exact revision and case quantities, no order requests",flush=True)
         assert c.execute(text("SELECT count(*) FROM gb_private.broker_dispatch_claims WHERE owner_id=:u"),
                          dict(u=owner)).scalar_one()==0
     with w.workspace(stranger) as c:

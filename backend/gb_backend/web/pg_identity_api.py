@@ -102,12 +102,14 @@ def app_factory():
                 from gb_backend.execution.live_reconciliation import LiveReconciliation
                 worker=LiveReconciliation(auth,reconcile_live=live,recover_paper=paper,review_live=review,full_review=full,active_execution=active)
                 worker.start()
+                auth.reconciliation_monitor=worker
             if os.environ.get("GB_STRESS_OBSERVER")=="alert_only":
                 from gb_backend.reliability.stress import StressObserver,DEFAULT_WARNING,DEFAULT_CRITICAL
                 stress=StressObserver(auth,warning=os.environ.get("GB_STRESS_WARNING_PCT",DEFAULT_WARNING),
                                       critical=os.environ.get("GB_STRESS_CRITICAL_PCT",DEFAULT_CRITICAL))
                 auth.stress_thresholds=(stress.warning,stress.critical)
                 stress.start()
+                auth.stress_observer=stress
             # Public stored-market research is server-owned, independent of
             # the browser and logout. An operator can explicitly pause it.
             mode=os.environ.get("GB_RESEARCH_MONITOR","stored")
