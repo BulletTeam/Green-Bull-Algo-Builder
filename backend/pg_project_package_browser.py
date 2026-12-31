@@ -53,11 +53,34 @@ def exercise_project_package_browser(pools,directory,root,*,chromium_executable=
                 expect(choices).not_to_contain_text("PKG hidden sentinel")
                 expect(p.locator("#dockPackagePreview")).to_be_disabled()
                 choices.get_by_label("PKG visible chosen note",exact=False).check()
+                # The parent note checkbox must not opt into its citations.
+                cite=choices.get_by_label("Redacted research range citation 2",exact=False)
+                expect(cite).to_be_visible();expect(cite).not_to_be_checked()
+                cite.check()
+                with p.expect_response(lambda r:r.url.endswith("/api/workspace/labs/projects/package")) as summary_preview:
+                    p.locator("#dockPackagePreview").click()
+                assert summary_preview.value.ok,summary_preview.value.text()
+                summary_packet=summary_preview.value.json();summary_raw=summary_packet["canonical_json"];summary_report=json.loads(summary_raw)
+                assert len(summary_report["citation_selections"])==1 and summary_report["source_reports"]==[]
+                assert summary_report["citation_selections"][0]["index"]==1
+                assert summary_report["artifacts"][0]["citation_summaries"][0]["summary"]["kind"]=="research_range"
+                assert "bars" not in summary_report["artifacts"][0]["citation_summaries"][0]["summary"]
+                assert pin["report_id"] not in summary_raw
+                expect(p.locator("#dockPackageStatus")).to_contain_text("Preview only")
+                expect(p.locator("#dockPackageReview")).to_contain_text("first_observed_day")
+                expect(p.locator("#dockPackageReview")).not_to_contain_text(pin["report_id"])
+                cite.uncheck();expect(p.locator("#dockPackageSave")).to_be_disabled()
+                expect(p.locator("#dockPackageDownload")).to_be_disabled()
+                # Parent deselection clears child authorization, even if checked.
+                cite.check();choices.get_by_label("PKG visible chosen note",exact=False).uncheck()
+                choices.get_by_label("PKG visible chosen note",exact=False).check();expect(cite).not_to_be_checked()
+                print("ACTUAL MOBILE EXPLICIT NOTEBOOK CITATION PACKAGE PASS: opt-in only, exact redacted selected range, private ID/rows absent, child/parent invalidation",flush=True)
                 choices.get_by_label("PKG chosen sheet",exact=False).check()
                 with p.expect_response(lambda r:r.url.endswith("/api/workspace/labs/projects/package")) as selected:
                     p.locator("#dockPackagePreview").click()
                 assert selected.value.ok,selected.value.text()
                 r=selected.value.json()
+                assert "citation_selections" not in json.loads(r["canonical_json"])
                 expect(p.locator("#dockPackageStatus")).to_contain_text("Preview only")
                 expect(p.locator("#dockPackageReview")).to_contain_text("PKG visible chosen note")
                 expect(p.locator("#dockPackageReview")).not_to_contain_text("PKG other unselected sentinel")

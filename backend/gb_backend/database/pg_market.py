@@ -1669,8 +1669,10 @@ class MarketMixin:
                     stored=q(c,"""INSERT INTO gb_private.research_library(owner_id,report_id,digest,report)
                         VALUES(:u,:i,:d,:r) RETURNING report_id,created_at""",u=owner,i=uuid.uuid4(),d=digest,r=raw).mappings().one()
                 saved=dict(report_id=str(stored["report_id"]),created_at=stored["created_at"].isoformat())
-        return dict(project_id=scope["project_id"],revision=scope["revision"],selections=scope["selections"],
+        result=dict(project_id=scope["project_id"],revision=scope["revision"],selections=scope["selections"],
                     evidence_sha256=digest,canonical_json=raw,saved=saved,private=True,live=False,execution_eligible=False)
+        if scope.get("citation_selections"):result["citation_selections"]=scope["citation_selections"]
+        return result
 
     def _linked_replay(self,token,operation,body,*,acquired=False):
         from gb_backend.ai import linked_replay,acquired_linked_replay
