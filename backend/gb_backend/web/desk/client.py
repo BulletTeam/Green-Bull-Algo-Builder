@@ -132,6 +132,138 @@ function retainedBacktestSources(r){
  if(r.archive_source==='private_legacy')return {spot:'Personal Upstox stored index',options:'Personal legacy archived options'};
  return unknown;
 }
+// Present only fields retained in the immutable completed report. Validation
+// does not rebuild analytics, infer absent observations or run a calculation.
+function retainedBacktestAnalytics(result){
+ const panel=node('section','');panel.append(node('h4','Recorded Backtest analytics'),
+  node('p','These are retained model results only. Missing or inconsistent evidence is unavailable, not zero. No backtest rerun.'));
+ const finite=v=>typeof v==='number'&&Number.isFinite(v);
+ const count=v=>Number.isSafeInteger(v)&&v>=0;
+ const iso=v=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v+'T00:00:00Z'))&&new Date(v+'T00:00:00Z').toISOString().slice(0,10)===v;
+ const year=v=>typeof v==='string'&&/^[1-9]\d{3}$/.test(v);
+ const month=v=>typeof v==='string'&&/^[1-9]\d{3}-(0[1-9]|1[0-2])$/.test(v);
+ const shown=v=>finite(v)?String(v):'Unavailable';
+ const unavailable=(host,what)=>host.append(node('p',what+' unavailable in this retained report.'));
+ const adv=result.an?.adv,tradeCount=result.trades.length;
+ function detail(title,render){
+  const host=node('details','');host.append(node('summary',title));let mounted=false;
+  host.ontoggle=()=>{if(host.open&&!mounted){mounted=true;render(host);}};
+  panel.append(host);
+ }
+ function period(host,key,label,valid,cap){
+  const rows=result[key],seen=new Set();
+  if(!Array.isArray(rows)||rows.length>cap||!rows.every((r,i)=>{
+     if(!r||!valid(r.k)||seen.has(r.k)||(i>0&&rows[i-1]?.k>=r.k)||!count(r.n)||r.n===0||!finite(r.net))return false;
+     seen.add(r.k);return true;
+  })||rows.reduce((total,r)=>total+r.n,0)!==tradeCount){unavailable(host,label);return;}
+  if(!rows.length){host.append(node('p','No recorded traded '+label.toLowerCase()+'.'));return;}
+  savedBacktestTable(host,label+' retained results',['Period','Trades','Gross ₹','Costs ₹','Net ₹'],
+   rows.map(r=>[r.k,String(r.n),shown(r.gross),shown(r.costs),shown(r.net)]));
+ }
+ detail('Recorded monthly / yearly P&L',host=>{
+  host.append(node('p','Observed traded periods only; absent periods are not zero-filled.'));
+  period(host,'monthly','Months',month,1200);period(host,'yearly','Years',year,100);
+ });
+ // SVG coordinates are presentation geometry of the retained points, not a
+ // numerical replay. Separate null runs; no interpolated or inserted data.
+ function lines(host,title,dates,series){
+  const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg');
+  svg.setAttribute('viewBox','0 0 640 160');svg.setAttribute('width','100%');
+  svg.setAttribute('height','160');svg.setAttribute('role','img');svg.setAttribute('aria-label',title);
+  const values=series.flatMap(s=>s.values.filter(finite));
+  if(!values.length)return;
+  const lo=Math.min(...values),hi=Math.max(...values),scale=Math.max(Math.abs(lo),Math.abs(hi),1);
+  const span=hi/scale-lo/scale,start=Date.parse(dates[0]+'T00:00:00Z'),end=Date.parse(dates.at(-1)+'T00:00:00Z');
+  const x=d=>end===start?320:20+600*(Date.parse(d+'T00:00:00Z')-start)/(end-start);
+  const y=v=>span===0?80:140-120*(v/scale-lo/scale)/span;
+  for(const set of series){
+   let points=[];
+   const draw=()=>{
+    if(!points.length)return;
+    const shape=document.createElementNS(ns,points.length===1?'circle':'polyline');
+    if(points.length===1){shape.setAttribute('cx',String(points[0][0]));shape.setAttribute('cy',String(points[0][1]));shape.setAttribute('r','3');shape.setAttribute('fill',set.color);}
+    else{shape.setAttribute('points',points.map(p=>p.join(',')).join(' '));shape.setAttribute('fill','none');shape.setAttribute('stroke',set.color);shape.setAttribute('stroke-width','2');shape.setAttribute('vector-effect','non-scaling-stroke');}
+    svg.append(shape);points=[];
+   };
+   set.values.forEach((v,i)=>{if(finite(v))points.push([x(dates[i]),y(v)]);else draw();});draw();
+  }
+  host.append(node('h5',title),svg,node('p',dates[0]+' → '+dates.at(-1)+' · retained range ₹'+shown(lo)+' to ₹'+shown(hi)));
+ }
+ const sync=adv?.sync;
+ const validSync=Array.isArray(sync?.dates)&&sync.dates.length>0&&sync.dates.length<=1002&&
+  sync.dates.every((d,i)=>iso(d)&&(!i||sync.dates[i-1]<d))&&Array.isArray(sync.eq)&&Array.isArray(sync.dd)&&
+  sync.eq.length===sync.dates.length&&sync.dd.length===sync.dates.length&&
+  sync.eq.every(finite)&&sync.dd.every(v=>finite(v)&&v<=0);
+ detail('Recorded equity / drawdown chart',host=>{
+  if(!validSync){unavailable(host,'Sampled equity and drawdown');return;}
+  const basis=adv?.sample_scope,knownBasis=basis?.equity_basis==='daily_net_model_pnl'&&
+    count(basis.eligible_days)&&basis.eligible_days>=sync.dates.length&&count(basis.traded_days)&&
+    count(basis.zero_trade_days)&&basis.traded_days+basis.zero_trade_days===basis.eligible_days&&basis.exchange_calendar_certified===false;
+  host.append(node('p',knownBasis?'Daily net model P/L · '+basis.eligible_days+' eligible observed days; exchange coverage not certified. Retained sampled points only.':
+    'Retained sampled points; exact observation basis unavailable. No complete calendar or live performance claim.'));
+  const spotValid=Array.isArray(sync.spot)&&sync.spot.length===sync.dates.length&&sync.spot.every(v=>v===null||finite(v))&&count(sync.benchmark_observed)&&
+    (!knownBasis||sync.benchmark_observed<=basis.eligible_days)&&sync.benchmark_observed>=sync.spot.filter(finite).length&&
+    (sync.benchmark_observed===0?sync.benchmark_base_date===null:iso(sync.benchmark_base_date)&&
+      sync.benchmark_base_date>=sync.dates[0]&&sync.benchmark_base_date<=sync.dates.at(-1)&&
+      sync.spot.every((v,i)=>v===null||sync.dates[i]>=sync.benchmark_base_date));
+  const spot=spotValid?sync.spot:null,reference=spot?.some(finite)===true;
+  const sets=[{values:sync.eq,color:'#36d6a0'}];
+  if(reference){sets.push({values:spot,color:'#9fb7ff'});host.append(node('p','Green: modeled equity · Blue: retained spot benchmark reference. Benchmark base '+sync.benchmark_base_date+'; '+sync.benchmark_observed+' observed source dates before sampling. Gaps remain gaps.'));}
+  else host.append(node('p','Recorded spot benchmark unavailable; no substitute.'));
+  lines(host,'Recorded cumulative model P&L (₹)',sync.dates,sets);
+  lines(host,'Recorded drawdown (₹)',sync.dates,[{values:sync.dd,color:'#f6c758'}]);
+  savedBacktestTable(host,'Retained sampled equity and drawdown',['Observed date','Equity ₹','Drawdown ₹','Spot benchmark ₹'],
+   sync.dates.map((d,i)=>[d,shown(sync.eq[i]),shown(sync.dd[i]),spot?shown(spot[i]):'Unavailable']));
+ });
+ detail('Recorded per-trade cumulative P/L',host=>{
+  const equity=result.equity;
+  if(!Array.isArray(equity)||equity.length!==tradeCount||!equity.every(finite)){unavailable(host,'Per-trade cumulative P/L');return;}
+  if(!equity.length){host.append(node('p','No recorded simulated trade points.'));return;}
+  const rows=node('div',''),pager=node('div','');host.append(node('p','Cumulative values stored with each modeled trade, not recalculated from browser totals.'),rows,pager);
+  let offset=0;
+  const paint=()=>{
+   rows.replaceChildren();pager.replaceChildren();
+   const points=equity.slice(offset,offset+25);
+   savedBacktestTable(rows,'Retained per-trade cumulative P/L',['Trade','Recorded date','Cumulative P/L ₹'],
+    points.map((v,i)=>[String(offset+i+1),iso(result.trades[offset+i]?.date)?result.trades[offset+i].date:'Unavailable',shown(v)]));
+   pager.append(node('span',(offset+1)+'–'+(offset+points.length)+' / '+equity.length));
+   for(const [label,delta] of [['Previous equity rows',-25],['Next equity rows',25]]){
+    const button=node('button',label);button.type='button';button.disabled=offset+delta<0||offset+delta>=equity.length;
+    button.onclick=()=>{if(button.disabled||!pager.contains(button))return;offset+=delta;paint();};pager.append(button);
+   }
+  };paint();
+ });
+ detail('Recorded drawdown episodes',host=>{
+  const rows=adv?.top_dd;
+  if(!Array.isArray(rows)||rows.length>5||rows.some(r=>!r||!iso(r.from)||!iso(r.trough)||r.from>r.trough||
+     !(Object.hasOwn(r,'to')&&(r.to===null||iso(r.to)&&r.to>=r.trough))||!finite(r.dd)||r.dd>=0||!count(r.days)||r.days===0)){
+    unavailable(host,'Drawdown episodes');return;
+  }
+  if(!rows.length){host.append(node('p','No drawdown episode recorded in this retained report.'));return;}
+  savedBacktestTable(host,'Retained top drawdown episodes',['From','Trough','Recovered','Drawdown ₹','Observed days'],
+   rows.map(r=>[r.from,r.trough,r.to===null?'Not recovered in retained window':r.to,shown(r.dd),String(r.days)]));
+ });
+ detail('Recorded time / month P&L buckets',host=>{
+  host.append(node('p','Recorded heatmap buckets only. Unobserved combinations are not filled.'));
+  const down={'সোম':'Mon','মঙ্গল':'Tue','বুধ':'Wed','বৃহ':'Thu','শুক্র':'Fri','শনি':'Sat','রবি':'Sun'};
+  const slot=adv?.heat_slot,seen=new Set(),slotOK=Array.isArray(slot)&&slot.length<=336&&slot.every(r=>{
+   if(!r||typeof r.dow!=='string'||!Object.hasOwn(down,r.dow)||typeof r.slot!=='string'||
+      !/^([01]\d|2[0-3]):[0-5]\d$/.test(r.slot)||!finite(r.net))return false;
+   const k=r.dow+' '+r.slot;if(seen.has(k))return false;seen.add(k);return true;
+  });
+  if(slotOK&&slot.length)savedBacktestTable(host,'Retained entry time P&L buckets',['Weekday','Entry slot','Net ₹'],slot.map(r=>[down[r.dow],r.slot,shown(r.net)]));
+  else if(slotOK)host.append(node('p','No recorded entry-time buckets.'));
+  else unavailable(host,'Entry-time buckets');
+  const months=adv?.heat_month,keys=new Set(),monthOK=Array.isArray(months)&&months.length<=1200&&months.every(r=>{
+   if(!r||!year(r.y)||!Number.isInteger(r.m)||r.m<1||r.m>12||!finite(r.net))return false;
+   const k=r.y+'-'+r.m;if(keys.has(k))return false;keys.add(k);return true;
+  });
+  if(monthOK&&months.length)savedBacktestTable(host,'Retained monthly P&L buckets',['Year','Month','Net ₹'],months.map(r=>[r.y,String(r.m),shown(r.net)]));
+  else if(monthOK)host.append(node('p','No recorded monthly P&L buckets.'));
+  else unavailable(host,'Monthly P&L buckets');
+ });
+ return panel;
+}
 function savedBacktestPanel(s,row){
  const panel=node('details','');panel.append(node('summary','Backtest saved revision'));
  const form=node('form',''),output=node('div','');output.setAttribute('role','status');
@@ -204,6 +336,7 @@ function savedBacktestPanel(s,row){
     node('p','Trades '+shown(a.n)+' · Net ₹'+shown(a.net)+' · Win % '+shown(a.win)+' · Drawdown ₹'+shown(a.dd)),
     node('p','Observed sessions '+shown(meta.days)+' · Coverage not certified · No real orders authorized.'));
    if(meta.skipped&&Object.keys(meta.skipped).length)output.append(node('p','Skipped observations: '+JSON.stringify(meta.skipped)));
+   output.append(retainedBacktestAnalytics(r.result));
    if(r.run_id){
     output.append(node('p','Automatically saved run '+r.run_id+' · Reopen from Strategy Library without rerunning.'));
     const download=node('button','Download full saved report JSON');download.type='button';
