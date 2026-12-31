@@ -50,6 +50,7 @@ def exercise_multicase_paper_browser(browser):
     expect(page.locator("#pp-stat tr[data-case-index='0'] td:last-child")).to_have_text("₹60")
     expect(page.locator("#pp-stat tr[data-case-index='2'] td:last-child")).to_have_text("−₹40")
     expect(page.locator("#pp-stat")).to_contain_text("Closed trade P&L ₹0 · Open trade MTM ₹20")
+    expect(page.locator("#pp-stat")).to_contain_text("Case 1 | BUY CE 24000.0 2026-12-10 | T1 10 units")
     # Same aggregate but one closes. Poll must refresh all identities rather
     # than leave stale rows merely because P&L stayed unchanged.
     draw(mixed)
@@ -57,6 +58,14 @@ def exercise_multicase_paper_browser(browser):
     expect(page.locator("#pp-stat tr[data-case-index='0']")).to_have_count(1)
     expect(page.locator("#pp-stat")).to_contain_text("Closed trade P&L −₹40 · Open trade MTM ₹60")
     expect(page.locator("#pp-stat .hero b")).to_have_text("₹20")
+    # Stored event labels are display text, not executable markup.
+    from copy import deepcopy
+    literal=deepcopy(mixed);literal["sess"]["now"]+=1
+    literal["sess"]["events"].append(dict(t="09:19",day="2026-12-03",k="ENTRY",
+        msg='<img id="unsafe-paper-event" src="https://invalid.example/not-fetched">'))
+    draw(literal)
+    expect(page.locator("#pp-stat")).to_contain_text('<img id="unsafe-paper-event"')
+    expect(page.locator("#unsafe-paper-event")).to_have_count(0)
     requests=page.evaluate("fixtureCalls")
     assert requests and all(x=="/api/paper/status?id=fixture" for x in requests)
     assert not errors and not external,(errors,external)

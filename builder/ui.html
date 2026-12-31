@@ -6050,7 +6050,10 @@ function drawPaperStat() {
   }
   if (P.events && P.events.length) {
     root.append(h('h3', {}, 'ঘটনা-লগ'));
-    root.append(h('div', {class: 'card'}, h('div', {class: 'body'}, h('div', {class: 'scroll', style: 'flex:1 1 100%;max-height:230px', html: P.events.slice(-40).reverse().map(e => '<div style="margin:2px 0"><span style="color:var(--mut)">' + e.day.slice(5) + ' ' + e.t + '</span> <b style="color:' + ({ENTRY: '#7fe0a8', EXIT: '#ff9aa4', PARTIAL: '#f5c542'}[e.k] || '#fff') + '">' + e.k + '</b> ' + e.msg + '</div>').join('')}))));
+    const eventRows=P.events.slice(-40).reverse().map(e=>h('div',{style:'margin:2px 0'},
+      h('span',{style:'color:var(--mut)'},e.day.slice(5)+' '+e.t),' ',
+      h('b',{style:'color:'+({ENTRY:'#7fe0a8',EXIT:'#ff9aa4',PARTIAL:'#f5c542'}[e.k]||'#fff')},e.k),' ',e.msg));
+    root.append(h('div',{class:'card'},h('div',{class:'body'},h('div',{class:'scroll',style:'flex:1 1 100%;max-height:230px'},eventRows))));
   }
   if (P.trades && P.trades.length) {
     root.append(h('h3', {}, 'বন্ধ হওয়া ট্রেড (' + P.trades.length + ')'));
