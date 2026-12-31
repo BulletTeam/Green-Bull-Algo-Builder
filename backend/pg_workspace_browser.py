@@ -2004,7 +2004,7 @@ def exercise_browser(pools,directory,root):
                 body=route.request.post_data_json
                 requests_backtest.append(body)
                 route.fulfill(json=dict(strategy_id=saved["strategy_id"],snapshot_hash=saved["snapshot_hash"],
-                    instrument="N50",archive_source="existing_archive",backtest_performed=True,
+                    run_id=body["run_id"],instrument="N50",archive_source="existing_archive",backtest_performed=True,
                     execution_eligible=False,live_orders_enabled=False,dataset=dict(spot_rows=375,option_rows=750,
                                  scope=dict(spot_source="legacy_gb_spot",option_archive="upstox_option")),
                     result=dict(stats=dict(all=dict(n=1,net=40,win=100,dd=0)),meta=dict(days=1,skipped={}),
@@ -2053,6 +2053,7 @@ def exercise_browser(pools,directory,root):
             request=dict(requests_backtest[0])
             run_id=request.pop("run_id")
             assert str(uuid.UUID(run_id))==run_id and uuid.UUID(run_id).version==4
+            expect(strategy).to_contain_text("Automatically saved run "+run_id)
             assert request==dict(strategy_id=saved["strategy_id"],snapshot_hash=saved["snapshot_hash"],
                 archive_source="existing_archive",days=2,coverage_token="b"*64)
             expect(strategy).to_contain_text("Legacy GB stored index")

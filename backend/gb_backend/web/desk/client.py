@@ -343,22 +343,31 @@ function savedBacktestPanel(s,row){
   try{
    const request={...planned,days:requestedDays,coverage_token:requestedToken};
    const key=JSON.stringify(request);
+   let sent=null;
    if(typeof crypto!=='undefined'&&typeof crypto.randomUUID==='function'){
     if(pendingRun?.key!==key)pendingRun={key,id:crypto.randomUUID()};
-    request.run_id=pendingRun.id;
+    sent=pendingRun;request.run_id=sent.id;
    }
    const r=await api('/api/workspace/backtest/saved',request);
+   const matchingScope=!!r&&r.strategy_id===s.strategy_id&&r.snapshot_hash===s.snapshot_hash&&r.instrument===s.instrument&&
+      r.archive_source===planned.archive_source&&r.execution_eligible===false&&r.live_orders_enabled===false&&!!r.dataset;
+   const noRun=matchingScope&&r.backtest_performed===false&&r.result===null;
+   const completed=matchingScope&&r.backtest_performed===true&&Array.isArray(r.result?.trades)&&
+      (sent===null||r.run_id===sent.id);
+   // A completed/definitively unavailable response can settle its own
+   // request even if the user selected a newer visible report. A later
+   // explicit Run should get a fresh key; ambiguous responses keep theirs.
+   if(sent!==null&&pendingRun===sent&&(noRun||completed))pendingRun=null;
    if(!current()){if(stillSelected())clearResult();return;}
-   if(r.strategy_id!==s.strategy_id||r.snapshot_hash!==s.snapshot_hash||r.instrument!==s.instrument||
-      r.archive_source!==planned.archive_source||r.execution_eligible!==false||r.live_orders_enabled!==false||!r.dataset)throw Error('Invalid historical result scope');
+   if(!matchingScope||!noRun&&!completed)throw Error('Invalid historical result scope or run identity');
    const d=r.dataset,spot=d.scope?.spot_source,options=d.scope?.option_archive;
    const labels={upstox_spot:'Upstox stored index',legacy_gb_spot:'Legacy GB stored index',upstox_option:'Upstox exact archived options'};
-   if(r.backtest_performed===false&&r.result===null){
+   if(noRun){
     const reasons={reviewed_calendar_unavailable:'Reviewed exchange calendar unavailable',unsupported_or_conflicting_session:'Session is unsupported or calendars conflict',
      missing_archived_spot_minutes:'Archived index minutes missing',missing_exact_archived_options:'Exact archived options missing',
      same_day_archive_publication_unverified:'Today’s completed archive publication is not verified',
      missing_strategy_expiry_archive:'No verified archived options for this strategy’s expiry on this date'};
-    pendingRun=null;output.replaceChildren(node('h4','Backtest not run: archived inputs unavailable'));
+    output.replaceChildren(node('h4','Backtest not run: archived inputs unavailable'));
     if(spot)output.append(node('p','Stored spot checked: '+(labels[spot]||spot)));
     for(const gap of d.gaps||[])output.append(node('p',gap.date+' · '+(reasons[gap.reason]||'Required historical evidence unavailable')+
      (gap.missing_minutes?(' · '+gap.missing_minutes+' minutes') : '')));
@@ -367,7 +376,7 @@ function savedBacktestPanel(s,row){
     if(!d.gaps?.length&&!d.engine_skips&&d.state!=='no_reviewed_open_sessions')output.append(node('p','No verified historical data could be selected for this window.'));
     return;
    }
-   renderReport(r);pendingRun=null;
+   renderReport(r);
   }catch(error){if(current()){
    output.textContent='Backtest unavailable: '+error.message;
    if(['archive_coverage_changed','backtest_duration_exceeds_archive','archive_coverage_unavailable'].includes(error.message))await check();
