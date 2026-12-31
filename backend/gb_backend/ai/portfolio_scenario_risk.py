@@ -13,6 +13,8 @@ from .lab_analytics import number
 from .research_evidence import canonical,_close_history
 
 MIN_PAIRS=10
+MAX_SOURCE_ROWS=61
+MAX_EVIDENCE_BYTES=262144
 
 def validate_risk_scope(value):
     if (not isinstance(value,dict) or set(value)!={"start","end","reports","correlation_stress_pct"}
@@ -80,6 +82,7 @@ def pinned_portfolio_risk(members,inputs,scope,load_receipt):
         ctx.prec=48
         for key in keys:
             ref=refs[key];info,rows=_source(load_receipt(ref["report_id"]),ref,scope["start"],scope["end"])
+            if len(rows)>MAX_SOURCE_ROWS:raise ValueError("portfolio risk range exceeds 61 retained rows per member; select a narrower interval")
             identity=info["instrument"]["id"];isin=info["instrument"]["isin"]
             if identity in identities or isin in isins:raise ValueError("duplicate exact portfolio identity")
             identities.add(identity);isins.add(isin);sources.append(info)
@@ -121,4 +124,6 @@ def pinned_portfolio_risk(members,inputs,scope,load_receipt):
                 for a in keys for b in keys],
                 baseline_interval_std_pct=pstd(base,covariance),target_interval_std_pct=pstd(target,covariance),
                 stressed_target_interval_std_pct=pstd(target,stressed))
-    return dict(receipt,evidence_sha256=canonical(receipt)[1])
+    raw,digest=canonical(receipt)
+    if len(raw.encode("utf-8"))>MAX_EVIDENCE_BYTES:raise ValueError("portfolio risk evidence exceeds 256 KiB; select a narrower interval")
+    return dict(receipt,evidence_sha256=digest)

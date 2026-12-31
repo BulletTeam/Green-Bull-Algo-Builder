@@ -69,6 +69,25 @@ class PortfolioScenarioTests(TestCase):
             with self.assertRaises(ValueError):pinned_portfolio_risk(self.members,self.inputs,scope,self.by.__getitem__)
         bad=dict(self.by);bad[self.b["report_id"]]=dict(self.b,private=False)
         with self.assertRaises(ValueError):pinned_portfolio_risk(self.members,self.inputs,self.scope,bad.__getitem__)
+    def test_eight_member_bound_and_narrower_interval_no_truncation(self):
+        records=[receipt(f"SYM{i}",f"INE00{i}010011",[1,-2,3,-1]*15) for i in range(8)]
+        members=[dict(exchange="NSE",symbol=r["report"]["symbol"],weight="1") for r in records]
+        refs=[ref(r) for r in records];by={r["report_id"]:r for r in records}
+        scope=dict(start="2025-01-01",end="2025-03-02",reports=refs,correlation_stress_pct=0)
+        exact=pinned_portfolio_risk(members,{},scope,by.__getitem__)
+        self.assertEqual(exact["common_intervals"],60)
+        self.assertEqual(len(exact["matrix"]),64)
+        self.assertLessEqual(len(canonical({k:v for k,v in exact.items() if k!="evidence_sha256"})[0].encode()),262144)
+        one=dict(name="risk",assumptions=dict(spot_shift_pct=0,iv_shift_pp=0,elapsed_days=0,rate_shift_pp=0,cost=0,
+                    portfolio_inputs=dict(risk_scope=scope)),shocks={})
+        with self.assertRaisesRegex(ValueError,"compare fewer branches"):
+            board("portfolio",members,None,[dict(one,name=f"risk{i}") for i in range(6)],load_receipt=by.__getitem__)
+
+        over=receipt("SYM0","INE000010011",[1,-2,3,-1]*15+[1])
+        refs[0]=ref(over);by[over["report_id"]]=over
+        with self.assertRaisesRegex(ValueError,"narrower interval"):
+            pinned_portfolio_risk(members,{},dict(scope,end="2025-03-03",reports=refs),by.__getitem__)
+
     def test_constant_member_no_fake_correlation(self):
         constant=receipt("XYZ","INE000B01002",[0]*20)
         result=pinned_portfolio_risk(self.members,self.inputs,dict(self.scope,reports=[ref(self.a),ref(constant)]),

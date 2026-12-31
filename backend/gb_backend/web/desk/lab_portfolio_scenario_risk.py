@@ -2,7 +2,7 @@
 JS = r"""
 function dockPortfolioRiskInputs(host,l){
  const region=node('section',''),pins={},status=node('p','');
- region.append(node('h4','Pinned portfolio risk and hypothetical rebalancing'),node('p','Choose one exact saved daily report for every selected member, then an explicit observation interval. No current-data fallback, annualization or executable market claim.'));
+ region.append(node('h4','Pinned portfolio risk and hypothetical rebalancing'),node('p','Choose one exact saved daily report for every selected member, then an explicit interval of at most 61 retained rows per member (60 adjacent returns); exact receipt ≤256 KiB and comparison risk receipts ≤512 KiB. No current-data fallback, annualization or executable market claim.'));
  const [startLabel,start]=dockField('Risk interval first day','date',''),[endLabel,end]=dockField('Risk interval last day','date',''),
   [stressLabel,stress]=dockField('Correlation stress toward +1 (%)','number','',{min:'0',max:'100',step:'any'}),
   [costLabel,cost]=dockField('Optional pre-shock rebalance cost (bps)','number','',{min:'0',max:'1000',step:'any'});

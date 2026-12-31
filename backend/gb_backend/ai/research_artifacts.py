@@ -220,7 +220,7 @@ def branches(value):
 
 
 def board(kind,members,draft,rows,*,load_receipt=None):
-    selected,_=selection(kind,members,None);out=[]
+    selected,_=selection(kind,members,None);out=[];risk_bytes=0
     for b in branches(rows):
         a=b['assumptions'];s=b['shocks']
         if not s:
@@ -239,6 +239,8 @@ def board(kind,members,draft,rows,*,load_receipt=None):
                     if load_receipt is None:raise ValueError("authorized saved portfolio risk reports required")
                     r["portfolio_risk"]=pinned_portfolio_risk(selected,ordinary,risk,load_receipt)
                     r["correlation_state"]=r["portfolio_risk"]["state"]
+                    risk_bytes+=len(canonical(r["portfolio_risk"])[0].encode("utf-8"))
+                    if risk_bytes>524288:raise ValueError("portfolio comparison risk evidence exceeds 512 KiB; compare fewer branches or narrower intervals")
                 if rebalance is not None:
                     turnover,net=modeled_turnover(selected,ordinary,a["spot_shift_pct"],rebalance)
                     r["rebalance_evidence"]=turnover
