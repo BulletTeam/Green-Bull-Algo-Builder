@@ -177,6 +177,11 @@ def start_replay_supervisor(directory):
                     raise ValueError("hash mismatch")
             except (ValueError,TypeError,KeyError):
                 sess.update(status="error",msg="Saved strategy revision changed before recovery")
+        if sess["status"]=="running" and not paper_model_revision_matches(sess):
+            # Preserve the exact old checkpoint for review; never launch a
+            # worker that could silently revise its prior modeled quantities.
+            sess.update(status="interrupted",msg="Saved Paper model revision incompatible; checkpoint retained for review",
+                        recovery_disposition="model_revision_changed")
         if sess["status"] == "running" and (sess["replay_data_sha256"] != digest
                 or sess["inst"] != (DATA.get("src") or {}).get("inst", "")):
             sess.update(status="error", msg="Replay workspace changed before recovery")

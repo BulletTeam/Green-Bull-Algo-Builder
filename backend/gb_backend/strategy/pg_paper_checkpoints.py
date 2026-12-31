@@ -52,13 +52,24 @@ def allocate_paper_slot(c,owner):
 def list_runs(c,owner):
     rows=q(c,"""SELECT run_id,strategy_id,instrument,execution_mode,status,version,updated_at,stop_requested,
                   execution_mode='paper' AND status='running' AND updated_at<=clock_timestamp()-make_interval(secs=>:ttl) AS recovery_candidate,
-                  snapshot->>'name' AS name FROM gb_private.strategy_runs WHERE owner_id=:u
+                  snapshot->>'name' AS name,
+                  CASE WHEN execution_mode='paper' AND status='running' AND updated_at<=clock_timestamp()-make_interval(secs=>:ttl)
+                    THEN jsonb_build_object('settings',snapshot->'settings','paper_model_revision',snapshot->'paper_model_revision')
+                    ELSE NULL END AS recovery_model_snapshot FROM gb_private.strategy_runs WHERE owner_id=:u
                   ORDER BY (status='running') DESC,updated_at DESC,run_id LIMIT 101""",u=owner,ttl=RECOVERY_SECONDS).mappings().all()
-    return {"items":[{"run_id":str(r["run_id"]),"strategy_id":str(r["strategy_id"]),
-        "instrument":r["instrument"],"execution_mode":r["execution_mode"],"status":r["status"],
-        "version":r["version"],"name":r["name"],"updated_at":r["updated_at"].isoformat(),
-        "stop_requested":r["stop_requested"],"recovery_candidate":r["recovery_candidate"]}
-        for r in rows[:100]],"truncated":len(rows)>100,"paper_capacity":paper_run_capacity(c,owner),"live_orders_enabled":False}
+    items=[]
+    for r in rows[:100]:
+        item={"run_id":str(r["run_id"]),"strategy_id":str(r["strategy_id"]),
+            "instrument":r["instrument"],"execution_mode":r["execution_mode"],"status":r["status"],
+            "version":r["version"],"name":r["name"],"updated_at":r["updated_at"].isoformat(),
+            "stop_requested":r["stop_requested"],"recovery_candidate":r["recovery_candidate"]}
+        if r["recovery_candidate"]:
+            from .setup_scan import engine_module
+            if not engine_module().paper_model_revision_matches(r["recovery_model_snapshot"]):
+                item["recovery_blocker"]="paper_model_revision_incompatible"
+        items.append(item)
+    return {"items":items,"truncated":len(rows)>100,"paper_capacity":paper_run_capacity(c,owner),"live_orders_enabled":False}
+
 
 def next_expired_paper_run(c,owner,session_day,after=None):
     """One expired same-session Paper checkpoint; round-robin cursor wraps."""
@@ -117,6 +128,12 @@ def recovery_candidate(c,owner,run_id,version,*,allow_owner_interrupt=False):
         raise Denied("recovery_not_available")
     if row["execution_mode"]!="paper" or (row["stop_requested"] and not allow_owner_interrupt):
         raise Denied("recovery_not_available")
+    if not allow_owner_interrupt:
+        # One canonical Builder predicate before any credential/feed binding
+        # or version claim. Explicit owner interruption remains available.
+        from .setup_scan import engine_module
+        if not engine_module().paper_model_revision_matches(row["snapshot"]):
+            raise Denied("paper_model_revision_incompatible")
     return dict(row)
 
 def interrupt_expired(c,owner,run_id,version):

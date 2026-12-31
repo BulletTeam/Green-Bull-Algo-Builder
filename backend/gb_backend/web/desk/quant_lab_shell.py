@@ -564,7 +564,9 @@ const quantPaper=(()=>{
     const block=node('article','');block.className='card';
     block.append(node('h3',item.name||item.instrument),node('p',item.instrument+' · '+item.status+
      ' · Checkpoint '+item.version+' · '+item.updated_at));
-    if(item.recovery_candidate===true)block.append(node('p','Worker heartbeat expired. The saved checkpoint is retained.'));
+    if(item.recovery_candidate===true)block.append(node('p',item.recovery_blocker==='paper_model_revision_incompatible'?
+      'Saved Paper model revision incompatible. No automatic recovery; the old checkpoint remains available for review.':
+      'Worker heartbeat expired. The saved checkpoint is retained.'));
     const open=node('button','View stored checkpoint');open.type='button';open.className='btn';
     open.onclick=()=>{if(gen===generation)checkpoint(item);};
     block.append(open);

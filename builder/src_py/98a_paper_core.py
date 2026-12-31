@@ -7,6 +7,36 @@
 PAPER = {"sess": None, "stop": False, "thread": None}
 PLOCK = threading.Lock()
 
+# Version only the model semantics that changed for previously running
+# sessions. A fixed-size single-lane legacy receipt remains compatible;
+# never pretend an old affected position was created by the new evaluator.
+PAPER_MODEL_REVISION = "settled_cents_and_daily_case_cutoff_v1"
+
+
+def paper_model_revision_required(settings):
+    if not isinstance(settings,dict) or not isinstance(settings.get("general"),dict):return True
+    G=settings["general"]
+    if G.get("size_mode","fixed")!="fixed":return True
+    try:
+        limits=[float(G.get(k,0)) for k in ("day_loss","day_profit")]
+        if not all(math.isfinite(x) for x in limits):return True
+    except (TypeError,ValueError,OverflowError):return True
+    if not any(x>0 for x in limits):return False
+    cases=settings.get("cases",[])
+    if not isinstance(cases,list):return True
+    for case in cases:
+        if not isinstance(case,dict):return True
+        if not case.get("on",True):continue
+        legs=case.get("legs",[])
+        if not isinstance(legs,list) or len(legs)>1:return True
+    return False
+
+
+def paper_model_revision_matches(snapshot):
+    return (isinstance(snapshot,dict) and
+            (not paper_model_revision_required(snapshot.get("settings"))
+             or snapshot.get("paper_model_revision")==PAPER_MODEL_REVISION))
+
 
 def paper_dir():
     src = DATA.get("src") or {}
