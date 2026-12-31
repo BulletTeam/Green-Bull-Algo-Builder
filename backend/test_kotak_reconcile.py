@@ -15,6 +15,9 @@ class Tests(unittest.TestCase):
         r=inspect(fixture())
         self.assertEqual(r["state"],"no_detected_difference")
         self.assertEqual(r["cash_positions_checked"],1)
+        self.assertEqual(r["order_total_comparisons"],1)
+        self.assertEqual(r["order_total_comparisons_abstained"],0)
+        self.assertEqual(r["cash_comparison_scope"],"qualified_cash_day_positions_only")
         self.assertFalse(r["execution_eligible"])
         self.assertFalse(r["full_reconciliation"])
     def test_partial_and_non_atomic(self):
@@ -35,13 +38,21 @@ class Tests(unittest.TestCase):
         f=fixture();t=f["reports"]["trades"]["data"][0]
         t["symbol"]="OTHER-EQ";t["filled_quantity"]=1
         r=inspect(f)
-        for k in ("order_trade_identity_mismatch","cash_position_trade_difference","cash_trade_position_missing"):
-            self.assertIn(k,r["issue_counts"])
-        self.assertNotIn("order_trade_quantity_difference",r["issue_counts"])
+        self.assertEqual(r["issue_counts"]["order_trade_identity_mismatch"],1)
+        for k in ("order_trade_quantity_difference","cash_position_trade_difference","cash_trade_position_missing"):
+            self.assertNotIn(k,r["issue_counts"])
+        self.assertEqual(r["cash_comparison_scope"],"unavailable_disputed_lineage")
+        self.assertEqual(r["cash_positions_checked"],0)
+        self.assertEqual(r["order_total_comparisons"],0)
+        self.assertEqual(r["order_total_comparisons_abstained"],1)
         self.assertNotIn("OTHER-EQ",str(r))
         # Do still compare exact same-scope order/fill quantities.
         f=fixture();f["reports"]["trades"]["data"][0]["filled_quantity"]=1
-        self.assertEqual(inspect(f)["issue_counts"]["order_trade_quantity_difference"],1)
+        same=inspect(f)
+        self.assertEqual(same["issue_counts"]["order_trade_quantity_difference"],1)
+        self.assertEqual(same["issue_counts"]["cash_position_trade_difference"],1)
+        self.assertEqual(same["order_total_comparisons"],1)
+        self.assertEqual(same["cash_positions_checked"],1)
     def test_unknown_and_derivatives_not_reconciled(self):
         f=fixture();del f["reports"]["orders"]["data"][0]["filled_quantity"]
         f["reports"]["positions"]["data"][0]["segment"]="nse_fo"
@@ -136,3 +147,42 @@ class Tests(unittest.TestCase):
         for field,value in (("complete",None),("complete",0),("truncated","false")):
             f=fixture();f["reports"]["trades"][field]=value
             self.assertEqual(inspect(f)["state"],"incomplete")
+
+    def test_malformed_trade_identity_fences_only_attributable_orders_or_all(self):
+        for damaged in ("symbol","order_id"):
+            f=fixture()
+            order=deepcopy(f["reports"]["orders"]["data"][0])
+            order.update(order_id="two",symbol="OTHER-EQ",quantity=4,filled_quantity=4)
+            f["reports"]["orders"]["data"].append(order)
+            # No fill for two; valid comparison should flag it unless the
+            # malformed fill cannot be attributed to a specific order.
+            f["reports"]["trades"]["data"][0][damaged]=None
+            result=inspect(f)
+            self.assertEqual(result["issue_counts"]["invalid_trade_identity"],1)
+            self.assertEqual(result["order_total_comparisons"],1 if damaged=="symbol" else 0)
+            self.assertEqual(result["order_total_comparisons_abstained"],1 if damaged=="symbol" else 2)
+            self.assertEqual(result["issue_counts"].get("order_trade_quantity_difference",0),1 if damaged=="symbol" else 0)
+            self.assertEqual(result["cash_comparison_scope"],"unavailable_disputed_lineage")
+            self.assertEqual(result["cash_positions_checked"],0)
+            self.assertFalse(result["execution_eligible"] or result["full_reconciliation"])
+            self.assertNotIn("OTHER-EQ",str(result))
+
+    def test_malformed_duplicate_order_does_not_qualify_otherwise_valid_identity(self):
+        f=fixture()
+        duplicate=deepcopy(f["reports"]["orders"]["data"][0])
+        duplicate["status"]=None
+        f["reports"]["orders"]["data"].append(duplicate)
+        result=inspect(f)
+        self.assertEqual(result["issue_counts"]["invalid_order_identity"],1)
+        self.assertEqual(result["order_total_comparisons"],0)
+        self.assertEqual(result["order_total_comparisons_abstained"],1)
+        self.assertEqual(result["cash_comparison_scope"],"unavailable_disputed_lineage")
+
+    def test_cash_order_linked_to_derivative_fill_never_compares_cash_scope(self):
+        f=fixture()
+        f["reports"]["trades"]["data"][0].update(segment="nse_fo",product="NRML")
+        result=inspect(f)
+        self.assertEqual(result["issue_counts"]["order_trade_identity_mismatch"],1)
+        self.assertEqual(result["cash_comparison_scope"],"unavailable_disputed_lineage")
+        self.assertNotIn("cash_position_trade_difference",result["issue_counts"])
+        self.assertEqual(result["cash_positions_checked"],0)

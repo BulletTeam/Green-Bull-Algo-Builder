@@ -135,5 +135,51 @@ def exercise_saved_scan_alerts(pools):
             binding2=dict(scan_id=selected["scan_id"],digest=selected["digest"],enabled=False)
             assert owner.post(alerts+"/set",json=binding2).status_code==200
             assert owner.post(scope+"/archive",json={"scan_id":selected["scan_id"]}).status_code==200
+        # exercise_calendar_chart seeded this exact disposable BSE reviewed
+        # source, including the complete March 25–31 week and a missing prior
+        # week. The latter must not be used by a cross/indicator lookback.
+        weekly=dict(name="Configured weekly fixture",exchange="BSE",symbol="PERIODFIXTURE",
+            field="close",operator="gt",threshold="100",params={},timeframe="weekly")
+        clock[0]=datetime(2024,4,1,8,tzinfo=timezone.utc)
+        assert alice.post(direct+"/create",json=weekly,headers=wrong_principal).status_code==409
+        w=owner.post(direct+"/create",json=weekly);assert w.status_code==200,w.text
+        chosen=w.json();assert chosen["criteria"]["timeframe"]=="weekly" and chosen["enabled"]
+        weekly_binding=dict(scan_id=chosen["scan_id"],digest=chosen["digest"],enabled=True)
+        assert alice.post(alerts+"/set",json=weekly_binding).status_code==404
+        def weekly_row(client):
+            rows=client.get(direct+"/rules");assert rows.status_code==200,rows.text
+            return [x for x in rows.json()["items"] if x["scan_id"]==chosen["scan_id"]]
+        assert weekly_row(alice)==[]
+        sweep()
+        row,=weekly_row(owner);fired=row["positive_receipt"]
+        assert fired==row["latest"] and fired["state"]=="match",row
+        assert (fired["week_start"],fired["week_end_exclusive"],fired["observed_day"],fired["dedup_day"])==(
+            "2024-03-25","2024-04-01","2024-03-29","2024-03-25")
+        assert fired["calendar"]["expected_sessions"]==5 and fired["verified_periods"]==1
+        assert len(fired["calendar"]["reviewed_days"])==7
+        assert fired["calendar"]["calendar_evidence_sha256"]==canonical(fired["calendar"]["reviewed_days"])[1]
+        condition,=fired["items"][0]["conditions"]
+        assert float(condition["left"])==110 and float(condition["right"])==100 and condition["matched"] is True
+        assert fired["receipt_sha256"]==canonical({k:v for k,v in fired.items() if k!="receipt_sha256"})[1]
+        event_week="scan:"+canonical([chosen["scan_id"],chosen["digest"],"2024-03-25"])[1]
+        for _ in range(2):
+            clock[0]+=timedelta(minutes=20);sweep()
+        assert weekly_row(owner)[0]["positive_receipt"]==fired
+        def weekly_notices(client):
+            r=client.post("/api/workspace/notifications/list",json={"before":None})
+            assert r.status_code==200,r.text
+            return [x for x in r.json()["items"] if x["event_id"]==event_week]
+        assert len(weekly_notices(owner))==1 and weekly_notices(alice)==[]
+        with pools["workspace"].workspace(uuid.UUID(uid)) as c:
+            records=c.execute(text("""SELECT trade_day,receipt FROM gb_private.saved_scan_alert_receipts
+                WHERE scan_id=:i"""),dict(i=uuid.UUID(chosen["scan_id"]))).mappings().all()
+            assert len(records)==1 and records[0]["trade_day"].isoformat()=="2024-03-25" and records[0]["receipt"]==fired
+        clock[0]+=timedelta(days=7);sweep()
+        stale,=weekly_row(owner)
+        assert stale["latest"]["state"]=="unavailable" and stale["positive_receipt"]==fired
+        assert len(weekly_notices(owner))==1
+        assert owner.post(alerts+"/set",json=dict(weekly_binding,enabled=False)).status_code==200
+        assert owner.post(scope+"/archive",json={"scan_id":chosen["scan_id"]}).status_code==200
+    print("CONFIGURED WEEKLY ALERT PG PASS: exact reviewed prior week, contiguous history, owner isolation, stable week dedup, immutable positive receipt, unknown next week abstention",flush=True)
     print("CONFIGURED DAILY ALERT PG PASS: atomic owner rule activation, exact condition values, immutable receipt after stale day, foreign denial and quota rollback",flush=True)
     print("SAVED DAILY SCAN ALERT PASS: exact owner opt-in, completed retained session, digest and foreign denial, durable restart dedup, stale abstention and archive",flush=True)
