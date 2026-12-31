@@ -114,7 +114,7 @@ class MappedSessionTests(unittest.TestCase):
             self.assertEqual(chart["payoffs"][0]["points"],[{"price":99,"gross":-2*units},{"price":111,"gross":22*units}])
             self.assertEqual(chart["equity"][0]["net"],20*units)
             from gb_backend.strategy.mapped_model import reproduce
-            exported=json.loads(json.dumps(model,allow_nan=False))
+            exported=json.loads(result["model_export"])
             self.assertEqual(reproduce(engine,exported),exported)
             self.db.execute("UPDATE bars SET volume=NULL WHERE series_id=?", (key,))
             self.db.commit()

@@ -118,7 +118,7 @@ formula_browser_acceptance()
 # temporary archive database has been removed.
 def mapped_report_browser_acceptance():
     import json
-    from test_mapped_strategy_session import MappedSessionTests
+    from test_mapped_strategy_session import MappedSessionTests,engine as mapped_engine
     from gb_backend.strategy.mapped_model import reproduce
     fixture=MappedSessionTests()
     fixture.setUp()
@@ -128,6 +128,7 @@ def mapped_report_browser_acceptance():
         fixture.settings["cases"][0].update(trigger="time",entry_time="09:20",exit=[])
         fixture.db.execute("UPDATE bars SET o=110,h=111,l=109,c=110 WHERE series_id=? AND ts=?",
                            (key,fixture.start+15*60))
+        fixture.db.execute("UPDATE bars SET volume=9007199254740992 WHERE series_id=? AND ts=?", (key,fixture.start))
         fixture.db.commit()
         response=fixture.model("FUTSTK","NSE_FNO",65)
         settings=json.loads(json.dumps(fixture.settings))
@@ -166,7 +167,10 @@ def mapped_report_browser_acceptance():
         assert download.suggested_filename=="gb-mapped-model-"+response["model"]["receipt_sha256"][:12]+".json"
         downloaded=json.loads(Path(download.path()).read_text())
         assert downloaded==response["model"]
-        assert reproduce(fixture.engine,downloaded)==downloaded
+        assert downloaded["source_snapshot"]["rows"][0][5]==9007199254740992.0
+        assert type(downloaded["source_snapshot"]["rows"][0][5]) is float
+        assert Path(download.path()).read_text()==response["model_export"]
+        assert reproduce(mapped_engine,downloaded)==downloaded
         assert not errors,errors
         page.close();browser.close()
         print("390 mobile mapped model chart/payoff + downloadable exact independent reproduction PASS")

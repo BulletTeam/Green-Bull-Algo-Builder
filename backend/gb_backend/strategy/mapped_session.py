@@ -166,5 +166,9 @@ def review(engine, home, request):
     sources, bars = session_sources(engine,data,tf,params,available)
     if "model_units" in request:
         result["model"] = simulate(engine, settings, binding, rows, data, sources, bars, available, request["model_units"])
+        # Preserve the producer's exact JSON number representations and full
+        # integer precision: browser JSON.stringify can turn 1.0 into 1 or
+        # round large archived volume values, invalidating receipt hashes.
+        result["model_export"] = json.dumps(result["model"],sort_keys=True,separators=(",",":"),ensure_ascii=False,allow_nan=False)
     return dict(result,state="reviewed",binding=binding,cases=[
         _case(engine,c,g,sources,bars,available,interval) for c in settings["cases"] if c["on"]])

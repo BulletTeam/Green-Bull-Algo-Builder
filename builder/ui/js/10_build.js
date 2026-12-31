@@ -66,6 +66,15 @@ function mappedScenarioReceiptMatches(m,r,units){
   const codeNames=['engine','mapped_model','mapped_session','setup_sources','setup_evidence'];
   const codeValid=!!code&&codeNames.every(k=>code[k]===null||hash(code[k]));
   const reproducible=codeValid&&codeNames.every(k=>hash(code[k]));
+  let exported;
+  try{exported=typeof r.model_export==='string'&&JSON.parse(r.model_export);}catch{return false;}
+  const equal=(a,b)=>{
+    if(a===b)return true;
+    if(!a||!b||typeof a!=='object'||typeof b!=='object'||Array.isArray(a)!==Array.isArray(b))return false;
+    const keys=Object.keys(a);
+    return keys.length===Object.keys(b).length&&keys.every(k=>Object.hasOwn(b,k)&&equal(a[k],b[k]));
+  };
+  if(!exported||!equal(exported,m))return false;
   return !!(m&&codeValid&&m.engine_sha256===code.engine&&m.model_code_sha256===code.mapped_model&&m.reproduction_eligible===reproducible&&m.schema_version===1&&m.scope==='historical_price_scenario'&&m.execution_eligible===false&&
     m.day===r.day&&m.units_per_lot===units&&hash(m.receipt_sha256)&&hash(m.source_sha256)&&
     b&&r.binding&&['source','instrument','segment','security_id','interval','series_id'].every(k=>b[k]===r.binding[k])&&
@@ -74,7 +83,7 @@ function mappedScenarioReceiptMatches(m,r,units){
     Array.isArray(m.chart.markers)&&Array.isArray(m.chart.equity)&&Array.isArray(m.chart.payoffs)&&
     Number.isFinite(m.chart.drawdown)&&m.input_snapshot?.general?.mapped_series?.series_id===b.series_id);
 }
-function mappedScenarioReport(m){
+function mappedScenarioReport(m,exportJson){
   const host=h('section',{class:'card','aria-label':'Mapped historical scenario report',style:'overflow-wrap:anywhere'},
     h('b',{},'Historical model only · '+m.currency),
     h('div',{},'Gross '+m.gross.toFixed(2)+' · costs '+m.costs.toFixed(2)+' · net '+m.net.toFixed(2)),
@@ -111,7 +120,7 @@ function mappedScenarioReport(m){
   for(const limit of m.limitations)host.append(h('div',{class:'note'},limit));
   host.append(h('details',{},h('summary',{},'Recorded model input snapshot'),h('pre',{style:'white-space:pre-wrap;overflow-wrap:anywhere;max-height:360px;overflow:auto'},JSON.stringify(m.input_snapshot,null,2))),
     h('button',{type:'button',class:'btn s',on:{click:()=>{
-      const url=URL.createObjectURL(new Blob([JSON.stringify(m,null,2)],{type:'application/json'}));
+      const url=URL.createObjectURL(new Blob([exportJson],{type:'application/json'}));
       const link=h('a',{href:url,download:'gb-mapped-model-'+m.receipt_sha256.slice(0,12)+'.json'});
       try{document.body.append(link);link.click();}finally{link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}
     }}},m.reproduction_eligible?'Download reproducible model JSON':'Download model evidence JSON'),
@@ -174,7 +183,7 @@ function mappedSessionPanel() {
          (runModel && !mappedScenarioReceiptMatches(r.model,r,Number(units.value)))) throw Error('Historical scenario receipt does not match the request.');
       output.replaceChildren(h('b',{},r.instrument+' · '+r.segment+' '+r.security_id+' · '+r.day+' IST'),
         h('div',{},r.bars+' historical candles · Dhan · '+r.interval+' min'));
-      if (runModel) output.append(mappedScenarioReport(r.model));
+      if (runModel) output.append(mappedScenarioReport(r.model,r.model_export));
       if (!binding) output.append(h('button',{type:'button',class:'btn g',on:{click:()=>{
         if (snapshot!==JSON.stringify(S)) { output.textContent='Draft changed. Review again.'; return; }
         S.general.mapped_series=r.binding; setActive(null); persist(); renderBuild();
