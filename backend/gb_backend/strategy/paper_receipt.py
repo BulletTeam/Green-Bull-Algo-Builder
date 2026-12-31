@@ -46,6 +46,18 @@ def _scope(row,snapshot):
     return strategy,saved,normalized,settings["cases"]
 
 
+def validate_trade_case_identity(trade,cases):
+    """Resolve a modeled trade to its original enabled normalized case."""
+    if not isinstance(trade,dict) or not isinstance(cases,list):
+        raise ValueError("invalid trade case identity")
+    ci=trade.get("case_index");case=trade.get("case")
+    if (type(ci) is not int or not 0<=ci<len(cases) or not isinstance(cases[ci],dict)
+            or cases[ci].get("on") is not True or case!=cases[ci].get("name")
+            or not isinstance(case,str) or not 1<=len(case)<=100):
+        raise ValueError("invalid trade case identity")
+    return ci,case
+
+
 def project_paper_receipt(row,marker_source):
     """Current *stored model* totals reconcile to its last MTM, not live market.
 
@@ -73,12 +85,9 @@ def project_paper_receipt(row,marker_source):
         day=(date.fromordinal(date(1970,1,1).toordinal()+now//1440)).isoformat()
         for prior,items in ((True,closed),(False,today)):
             for t in items:
-                if not isinstance(t,dict):raise ValueError("invalid trade")
-                ci=t["case_index"];case=t["case"];side=t["side"];day_str=t["date"];clock=t["in"]
-                if (type(ci) is not int or not 0<=ci<len(cases) or not isinstance(cases[ci],dict)
-                        or cases[ci].get("on") is not True or case!=cases[ci].get("name")
-                        or not isinstance(case,str) or not 1<=len(case)<=100
-                        or not isinstance(side,str) or not 1<=len(side)<=100
+                ci,case=validate_trade_case_identity(t,cases)
+                side=t["side"];day_str=t["date"];clock=t["in"]
+                if (not isinstance(side,str) or not 1<=len(side)<=100
                         or type(t["open"]) is not bool or (prior and t["open"])):
                     raise ValueError("invalid trade identity")
                 entry=_model_minute(day_str,clock)

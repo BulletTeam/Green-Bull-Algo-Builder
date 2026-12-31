@@ -113,11 +113,42 @@ def exercise_paper_receipt(pools):
                 assert c.execute(text("SELECT count(*) FROM gb_private.order_intents WHERE owner_id=:u AND strategy_run_id=:r"),
                                  dict(u=owner,r=run)).scalar_one()==0
     print("PG PAPER IMMUTABLE SAVE PASS: revision ID/hash, normalized settings, dataset digest; both write paths unchanged",flush=True)
+    # Actual engine output, then independently corrupt one case identity.
+    # Both write boundaries must fail before any ledger or version mutation.
+    rejected_fields=set()
+    def reject_case_mutations(field):
+        with w.workspace(owner) as c:
+            previous=read_run(c,owner,run)
+            count=c.execute(text("SELECT count(*) FROM gb_private.order_intents WHERE owner_id=:u AND strategy_run_id=:r"),
+                            dict(u=owner,r=run)).scalar_one()
+        for change in ({"case_index":1},{"case_index":99},{"case_index":True},{"case":"Wrong label"}):
+            for ledger in (False,True):
+                candidate={k:deepcopy(v) for k,v in sess.items() if not k.startswith("_")}
+                candidate["_uid"]=str(owner)
+                if field=="closed" and not candidate[field]:
+                    # A candidate prior-day ledger can contain a closed trade;
+                    # use actual engine close output, not a fabricated trade.
+                    candidate[field]=[deepcopy(next(t for t in candidate["today"] if not t["open"]))]
+                candidate[field][0].update(change)
+                try:
+                    store.save(candidate,**({"model_contracts":contracts,"exchange":"NSE"} if ledger else {}))
+                except ValueError as exc:
+                    assert str(exc)=="invalid trade case identity",exc
+                else:raise AssertionError(f"invalid {field} case persisted: {change}, ledger={ledger}")
+                assert store.version==previous["version"]
+                with w.workspace(owner) as c:
+                    assert read_run(c,owner,run)==previous
+                    assert c.execute(text("SELECT count(*) FROM gb_private.order_intents WHERE owner_id=:u AND strategy_run_id=:r"),
+                                     dict(u=owner,r=run)).scalar_one()==count
+        rejected_fields.add(field)
     both=None;mixed=None
     with patch.object(gb,"make_feed",side_effect=AssertionError("no provider")), \
          patch.object(gb,"tg_send",side_effect=AssertionError("no external notifications")),patch.object(gb,"send_alert",side_effect=AssertionError("no external notifications")):
         for tick in range(fixture.start+2,fixture.start+7):
             gb.paper_tick(sess,data,tick)
+            for field in ("today","closed"):
+                if (sess[field] or (field=="closed" and any(not t["open"] for t in sess["today"]))) and field not in rejected_fields:
+                    reject_case_mutations(field)
             store.save(sess,model_contracts=contracts,exchange="NSE")
             with w.workspace(owner) as c:
                 host=SimpleNamespace(workspace=lambda token:nullcontext((c,owner)))
@@ -133,6 +164,8 @@ def exercise_paper_receipt(pools):
                 if r["open_count"]==1 and r["closed_count"]==1 and r["total_pnl"]==20:
                     mixed=chart
         assert both is not None and mixed is not None,(both,mixed)
+        assert rejected_fields=={"today","closed"}
+    print("PG PAPER CASE IDENTITY PASS: malformed case index/label rejected before synthetic ledger and plain CAS",flush=True)
     assert [(x["case_index"],x["net"]) for x in both["paper_receipt"]["open_trades"]]==[(0,60),(2,-40)]
     assert mixed["paper_receipt"]["closed_trade_pnl"]==-40 and mixed["paper_receipt"]["open_trade_mtm"]==60
     w.dispose()
