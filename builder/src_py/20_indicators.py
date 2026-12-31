@@ -21,7 +21,20 @@ def get_bars(D, tf):
     B.h = np.maximum.reduceat(D.h, ch)
     B.l = np.minimum.reduceat(D.l, ch)
     B.c = D.c[en - 1]
-    B.v = np.add.reduceat(D.v, ch)
+    if getattr(D,"_exact_archive_counts",False):
+        # Each loaded nominal-session bucket has at most 375 exact integral
+        # source rows, so its sum fits signed int64 before the Float64 bound
+        # check. A rounded sum must not masquerade as observed volume.
+        if np.any(en-ch>375):
+            B.v=np.full(len(ch),np.nan)
+        else:
+            values=D.v
+            valid=np.isfinite(values)&(values>=0)&(values<=MAX_ARCHIVE_EXACT_COUNT)&(values==np.floor(values))
+            exact=np.add.reduceat(np.where(valid,values,0).astype("int64"),ch)
+            known=np.logical_and.reduceat(valid,ch)&(exact<=MAX_ARCHIVE_EXACT_COUNT)
+            B.v=np.where(known,exact.astype("float64"),np.nan)
+    else:
+        B.v = np.add.reduceat(D.v, ch)
     B.t = D.t[ch]
     B.e = B.t + tf
     B.day = D.day[ch]
@@ -283,6 +296,13 @@ SOURCES = [
     ("rvol", "Relative Volume (Volume ÷ Vol SMA)", "প্রাইস অ্যাকশন / SMC"),
     ("vrpz", "VRP z-স্কোর (আগের দিনের ATM IV − Yang-Zhang ভোল, ৬০-দিনের z)", "ভোলাটিলিটি (অপশন ডেটা লাগে)"),
 ]
+# Explicit secondary index sources exist only in pinned historical setup
+# research. The canonical single-instrument compute_sources never fabricates
+# these arrays; normal model/trading boundaries reject a secondary binding.
+SECONDARY_INDEX_CODES=frozenset(("N50","BN","FIN","SEN"))
+SECONDARY_SOURCE_IDS=frozenset(("ref_open","ref_high","ref_low","ref_close","ref_volume"))
+SOURCES += [(key,"Secondary index "+key[4:].title()+" (historical only)","Paired index research")
+            for key in sorted(SECONDARY_SOURCE_IDS)]
 SRC_IDS = {s[0] for s in SOURCES}
 OPS = [("cross_above", "Crosses Above"), ("cross_below", "Crosses Below"), ("above", "Is Above"),
        ("below", "Is Below"), ("rising", "Is Rising"), ("falling", "Is Falling")]

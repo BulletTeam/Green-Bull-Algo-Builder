@@ -306,19 +306,35 @@ def read_dataset(pool,body,*,today=None):
     return _dataset_receipt(scope,spot,contracts,options)
 
 
-def read_setup_dataset(pool,body,keys,*,today=None):
-    """Read only the exact requested setup contracts and spot in one snapshot."""
+def read_setup_dataset(pool,body,keys,*,today=None,secondary_index=None):
+    """Read the exact requested setup contracts and/or secondary index in one snapshot."""
     if pool is None or pool.service!="reader":raise ValueError("market reader required")
     scope,first,last=request_scope(body,today=today)
-    if scope["option_archive"]!="upstox_option":raise ValueError("exact option archive required")
+    if keys and scope["option_archive"]!="upstox_option":
+        raise ValueError("exact option archive required")
+    if not keys and (secondary_index is None or scope["option_archive"] is not None):
+        raise ValueError("exact setup archive scope required")
     exact_keys=tuple((date.fromisoformat(exp),side,strike) for exp,side,strike in keys)
+    secondary_scope=None
+    if secondary_index is not None:
+        if secondary_index not in INSTRUMENTS or secondary_index==scope["instrument"] or scope["spot_source"]!=SOURCE:
+            raise ValueError("invalid secondary index archive binding")
+        secondary_scope=dict(instrument=secondary_index,spot_source=SOURCE,first=scope["first"],
+                             last=scope["last"],option_archive=None)
+    secondary=[]
     with pool.transaction() as c:
         c.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
         spot=_spot_rows(c,scope,first,last)
-        contracts,options=_option_rows(c,scope,first,last,exact_keys=exact_keys)
-    scope["exact_contract_keys"]=[dict(expiry=exp.isoformat(),option_type=side,strike=str(strike))
-                                  for exp,side,strike in exact_keys]
-    return _dataset_receipt(scope,spot,contracts,options)
+        contracts,options=_option_rows(c,scope,first,last,exact_keys=exact_keys) if exact_keys else ([],[])
+        if secondary_scope is not None:
+            secondary=_spot_rows(c,secondary_scope,first,last)
+    scope=dict(scope,exact_contract_keys=[dict(expiry=exp.isoformat(),option_type=side,strike=str(strike))
+                                  for exp,side,strike in exact_keys])
+    data,receipt=_dataset_receipt(scope,spot,contracts,options)
+    if secondary_scope is not None:
+        data["secondary"]=dict(scope=secondary_scope,rows=[_canonical_row(r) for r in secondary])
+        receipt.update(secondary_rows=len(secondary),dataset_sha256=digest(data))
+    return data,receipt
 
 
 def _dataset_receipt(scope,spot,contracts,options,**coverage):
@@ -483,6 +499,7 @@ def saved_backtest_availability(pool,saved,*,today=None,archive_end=None,private
         return dict(identity,state="unavailable",reason=reason,through_date=None,max_days=None,
                     covered_dates=[],coverage_token=None,spot_source=None)
     if pool.service!="reader":raise ValueError("market reader required")
+    if general.get("secondary_index"):return unavailable("secondary_index_research_only")
     if reason:return unavailable(reason)
     if begin>end:return unavailable("saved_revision_outside_completed_archive_window")
     window=dict(instrument=saved["instrument"],first=begin.isoformat(),last=end.isoformat(),option_archive="upstox_option")
@@ -686,6 +703,8 @@ def run_saved_backtest(pool, saved, scope, *, today=None, private_archive=None, 
     if saved["instrument"]!=validated["instrument"]:
         raise ValueError("saved strategy instrument differs from historical scope")
     raw=deepcopy(saved["settings"])
+    if raw["general"].get("secondary_index"):
+        raise Denied("secondary_index_research_only")
     if not raw["cases"]:
         raise ValueError("saved strategy has no cases")
     for field,chosen in (("from",first),("to",last)):

@@ -54,16 +54,35 @@ class TradeStatisticsTests(unittest.TestCase):
         self.assertEqual(info["trades_in_dd"], 0)
 
     def test_basket_grouping_and_excursion_excludes_flat(self):
-        rows = [self.trade(10, side="Basket", basket=True, rret=15),
+        rows = [self.trade(10, side="Basket", basket=True, margin=1000,mtm_low=-40,mtm_peak=200),
                 self.trade(0, mae=100, mfe=100),
                 self.trade(-5, mae=4, mfe=5)]
         result = gb.analyze(rows, 1000, 1)
         self.assertEqual({g["k"] for g in result["by_type"]}, {"BASKET", "CE"})
         exc = result["exc"]
         self.assertEqual((exc["nw"], exc["nl"], exc["flat"]), (1, 1, 1))
-        self.assertEqual(exc["mae_l"], [4]*4)
-        self.assertEqual(exc["give_avg"], 0)
-        self.assertEqual(exc["l_touch"]["10"], 0)
+        self.assertEqual(exc["state"],"mixed_bases")
+        self.assertNotIn("mae_l",exc)
+        groups={g["basis"]:g for g in exc["groups"]}
+        single=groups["single_entry_premium_pct"];basket=groups["basket_model_margin_pct"]
+        self.assertEqual(single["mae_l"],[4]*4)
+        self.assertEqual((single["flat"],single["l_touch"]["10"]),(1,0))
+        self.assertEqual(basket["mae_w"],[4]*4)
+        self.assertEqual(basket["mfe_w"],[20]*4)
+        self.assertAlmostEqual(basket["give_avg"],18.9)
+        self.assertEqual((exc["observed"],exc["unknown"]),(3,0))
+
+    def test_missing_margin_and_joint_marks_are_unknown_not_zero(self):
+        rows=[self.trade(10,basket=True,margin=0,mtm_low=-20,mtm_peak=100,mae=0,mfe=0),
+              self.trade(10,basket=True,margin=1000,mtm_low=1e18,mtm_peak=-1e18,mae=0,mfe=0),
+              self.trade(10,mae=0,mfe=0)]
+        exc=gb.analyze(rows,1000,1)["exc"]
+        self.assertEqual((exc["state"],exc["observed"],exc["unknown"]),("partial",1,2))
+        self.assertIsNone(exc["groups"][0]["eratio"])
+        self.assertNotIn("eratio",exc)
+        self.assertEqual(gb.basket_excursion_values(rows[0]),(None,None))
+        self.assertEqual(gb.basket_excursion_values(rows[1]),(None,None))
+        self.assertEqual(gb.basket_excursion_values(dict(margin=1000,mtm_low=0,mtm_peak=0)),(0,0))
 
     def test_metric_state_distinguishes_unbounded_and_missing(self):
         self.assertEqual(gb.calc_stats([], 1000)["profit_factor_state"], "no_trades")

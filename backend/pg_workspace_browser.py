@@ -148,6 +148,8 @@ def _quant_scanner(browser, origin, alice, bob):
         expect(p.locator("#auth")).to_be_visible()
         expect(p.locator("#quantNav")).to_be_hidden()
         expect(p.locator("#gbQuickBar")).to_be_hidden()
+        expect(p.locator("#quantNoticeBell")).to_be_hidden()
+        expect(p.locator("#quantUnreadBadge")).to_have_text("?")
         expect(p.locator("#t-scan")).to_be_hidden()
         assert p.url==url
 
@@ -544,6 +546,46 @@ def _quant_scanner(browser, origin, alice, bob):
         expect(p.locator("#gbPanel")).to_contain_text("No order or settings change")
         assert len([u for u in requests if "/api/workspace/gb-ai/" in u])==before
         print("QUANT GB AI COMMAND PARITY PASS: fixed-rule replay, walk-forward, levels, gaps from actual canonical stored evidence; unsupported order no request; foreign principal denied",flush=True)
+        p.locator("#gbCommand").fill("structure NSE:FIXTUREB")
+        p.get_by_label("Save this research answer summary privately",exact=True).check()
+        with p.expect_response(lambda r:r.url==origin+"/api/workspace/gb-ai/query") as remembered:
+            p.locator("#gbSubmit").click()
+        assert remembered.value.ok,remembered.value.text()
+        turn=remembered.value.request.post_data_json["remember_turn"]
+        assert remembered.value.json()["memory"]=={"state":"saved","turn_id":turn}
+        expect(p.locator("#gbResult")).to_contain_text("Saved to your private GB AI history")
+        expect(p.get_by_label("Save this research answer summary privately",exact=True)).not_to_be_checked()
+        p.locator("#gbClose").click()
+        p.get_by_role("button",name="Open GB AI chat",exact=True).click()
+        p.locator("#gbPrivateHistory summary").click()
+        p.locator("#gbPrivateHistoryLoad").click()
+        expect(p.locator("#gbPrivateHistoryRows")).to_contain_text("structure NSE:FIXTUREB")
+        assert bob.request.post(origin+"/api/workspace/gb-ai/history",headers={"Origin":origin,"X-GB-Principal":alice_uid},data={"before":None}).status==409
+        bob_history=bob.request.post(origin+"/api/workspace/gb-ai/history",headers={"Origin":origin,"X-GB-Principal":bob_uid},data={"before":None})
+        assert bob_history.ok and turn not in [v["turn_id"] for v in bob_history.json()["items"]]
+        # Hold the actual deletion request, close and reopen the chat before allowing it
+        # through. Same owner must not re-save or forget again during the pending delete.
+        delayed_forget=[]
+        forget_pattern="**/api/workspace/gb-ai/forget"
+        p.route(forget_pattern,lambda route:delayed_forget.append(route))
+        p.once("dialog",lambda d:d.accept())
+        with p.expect_request(lambda r:r.url==origin+"/api/workspace/gb-ai/forget"):
+            p.locator("#gbPrivateHistoryForget").click()
+        assert len(delayed_forget)==1
+        p.locator("#gbClose").click();p.get_by_role("button",name="Open GB AI chat",exact=True).click()
+        p.locator("#gbPrivateHistory summary").click()
+        p.locator("#gbCommand").fill("risk NSE:FIXTUREB")
+        expect(p.get_by_label("Save this research answer summary privately",exact=True)).to_be_disabled()
+        expect(p.locator("#gbPrivateHistoryForget")).to_be_disabled()
+        expect(p.locator("#gbPrivateHistoryLoad")).to_be_disabled()
+        with p.expect_response(lambda r:r.url==origin+"/api/workspace/gb-ai/forget") as forgotten:
+            delayed_forget[0].continue_()
+        p.unroute(forget_pattern)
+        assert forgotten.value.ok and forgotten.value.json()["state"]=="forgotten"
+        expect(p.locator("#gbPrivateHistoryLoad")).to_be_enabled()
+        p.locator("#gbPrivateHistoryLoad").click()
+        expect(p.locator("#gbPrivateHistoryStatus")).to_have_text("No saved answers.")
+        print("QUANT PRIVATE AI MEMORY PASS: explicit exact command consent, receipt, close/reopen, foreign owner denial, confirmed forget",flush=True)
         p.locator("#gbChatMove").press("ArrowLeft")
         assert p.locator("#gbPanel").evaluate("(d)=>d.style.left.endsWith('px')")
         p.locator("#gbClose").click()
@@ -586,10 +628,14 @@ def _quant_scanner(browser, origin, alice, bob):
         expect(p.locator("#dockCommandPalette")).to_be_hidden()
         expect(p.locator("#dockCanvas")).to_contain_text("100.0000")
         assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        from quant_copilot_browser import exercise_quant_copilot
+        exercise_quant_copilot(p,origin,alice_uid,"FIXTUREB")
         from pinned_chart_range_browser import exercise_pinned_chart_range_browser
         exercise_pinned_chart_range_browser(p,origin)
         from option_archive_browser import exercise_option_archive_browser
         exercise_option_archive_browser(p,origin,_open_quant_page)
+        from option_term_browser import exercise_option_term_browser
+        exercise_option_term_browser(p,origin)
         _open_quant_page(p,"Builder")
         expect(p.locator("#builderPrincipal")).to_contain_text("alice")
         label="Quant Lab native Editor"
@@ -675,18 +721,25 @@ def _quant_scanner(browser, origin, alice, bob):
         expect(p.locator("#quantArchiveResult")).to_contain_text("Coverage only")
         assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
         inbox_path=origin+"/api/workspace/notifications/"
+        expect(p.locator("#quantNoticeBell")).to_be_visible()
         with p.expect_response(lambda r:r.url==inbox_path+"list") as inbox:
-            _open_quant_page(p,"Alerts")
+            p.locator("#quantNoticeBell").click()
         assert inbox.value.ok and inbox.value.request.header_value("x-gb-principal")==alice_uid
         expect(p.locator("#t-alerts")).to_be_visible()
         notice=inbox.value.json()
+        expect(p.locator("#quantNoticeBell")).to_have_attribute("aria-label","Alerts · "+str(notice["unread"])+" unread notifications")
+        expect(p.locator("#quantNavAlerts")).to_have_attribute("aria-label","Alerts · "+str(notice["unread"])+" unread notifications")
+        assert p.locator("#quantUnreadBadge").inner_text()==(str(notice["unread"]) if notice["unread"]<=99 else "99+")
         if notice["items"]:
             item=notice["items"][0]
             saved_notice=p.locator("#quantNoticeRows article").first
             expect(saved_notice).to_contain_text(item["message"])
             should_read=item["read_at"] is None
-            with p.expect_response(lambda r:r.url==inbox_path+"mark") as mark_notice:
-                saved_notice.get_by_role("button",name="Mark read" if should_read else "Mark unread",exact=True).click()
+            with p.expect_response(lambda r:r.url==inbox_path+"list") as after_mark:
+                with p.expect_response(lambda r:r.url==inbox_path+"mark") as mark_notice:
+                    saved_notice.get_by_role("button",name="Mark read" if should_read else "Mark unread",exact=True).click()
+            refreshed=after_mark.value.json()["unread"]
+            expect(p.locator("#quantNoticeBell")).to_have_attribute("aria-label","Alerts · "+str(refreshed)+" unread notifications")
             assert mark_notice.value.ok,mark_notice.value.text()
             assert mark_notice.value.json()["event_id"]==item["event_id"]
             assert bool(mark_notice.value.json()["read_at"]) is should_read
@@ -694,6 +747,7 @@ def _quant_scanner(browser, origin, alice, bob):
                 data={"event_id":item["event_id"],"read":True}).status==409
         else:
             expect(p.locator("#quantNoticeStatus")).to_have_text("No recorded notifications")
+        print("QUANT GLOBAL UNREAD PASS: normal header shortcut, owner-bound exact count and mark refresh; signed-out badge cleared",flush=True)
         p.locator("#quantNoticePrefs summary").click()
         expect(p.locator("#quantNoticePrefStatus")).to_contain_text("Saved preferences")
         expect(p.locator("#quantAnnounceForm")).to_be_hidden()
