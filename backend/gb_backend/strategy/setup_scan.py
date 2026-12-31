@@ -189,6 +189,7 @@ def scan(saved, rows, start, end, *, engine=None, contract_data=None,secondary_d
         raise ValueError("setup spot data differs from retained contract snapshot")
     contracts = exact_contracts(saved["instrument"], contract_data,start,end,selected_keys(settings))
     cases,definitions=case_metadata(settings,condition_available,contract_data=contract_data is not None)
+    from .setup_eligibility import gap_evidence,attach_gate_evidence
     days = []
     for offset in range((end-start).days+1):
         day = start + timedelta(days=offset)
@@ -229,6 +230,7 @@ def scan(saved, rows, start, end, *, engine=None, contract_data=None,secondary_d
                 if contract_data is not None and case["on"]:
                     attach_sample_closes(evidence,observed_signals["samples"])
                 daily.append(dict(base,**observed_signals))
+        attach_gate_evidence(daily,cases,general,day,gap_evidence(engine,general,grouped,day,source=spot_source))
         days.append(dict(day=day.isoformat(),minute_count=len(observed),nominal_grid_complete=bars is not None,
                          observation_sha256=canonical(observed)[1],cases=daily,
                          **({"secondary_evidence":secondary_evidence} if secondary_data is not None else {})))
@@ -248,7 +250,7 @@ def scan(saved, rows, start, end, *, engine=None, contract_data=None,secondary_d
                 limitations=["Stored nominal minutes; no historical acquisition cutoff or exchange-session certification.",
                     "Raw OHLC, session-local candle/structure, ORB, finite-window MA/Bollinger/Donchian and observed volume sources only; preceding-session dependencies and recursive indicators remain unknown.",
                     "Missing or non-representable volume counts remain unknown for dependent bars/windows; incomplete cumulative volume invalidates subsequent session VWAP.",
-                    "Expiry, DTE, IV percentile, gap eligibility, leg selection, liquidity, position state and risk gates are not resolved.",
+                    "Known selected-expiry maximum DTE/expiry-day and exact observed spot gap filters are reported separately; raw condition matches are unchanged. Base expiry selection, IV percentile, leg mapping, liquidity, position and risk remain unknown.",
                     "Condition occurrences are not complete strategy setups, backtest trades, orders or fill evidence."] +
                     ([] if contract_data is None else ["Exact retained selected-expiry/fixed-strike option evidence only. Premium conditions require one complete single-contract minute session; no dynamic mapping or complete setup authority."]) +
                     ([] if secondary_data is None else ["Pinned secondary index from the same historical spot source snapshot. Every chart bucket requires all its exact minutes; missing buckets are unknown, never filled. Secondary execution/Backtest/Paper/Live not supported."])))

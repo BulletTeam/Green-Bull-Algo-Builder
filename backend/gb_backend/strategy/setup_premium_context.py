@@ -4,6 +4,8 @@ from gb_backend.ai.scan_receipts import seal_page
 from .setup_scan import engine_module,normalized
 from .setup_contracts import exact_contracts,selected_key
 from .setup_context import scan_context
+from .setup_eligibility import grouped_spot,gap_evidence,gate_evidence
+from datetime import date
 
 
 def premium_context_key(settings):
@@ -33,6 +35,14 @@ def scan_premium_context(saved,dataset,first,start,end,*,engine=None,spot_source
     # Never pass associated spot rows into the canonical premium indicator engine.
     binding={k:identity[k] for k in ("series_id","source_key","metadata_digest","expiry","option_type","strike")}
     result=scan_context(saved,archive,first,start,end,engine=engine,spot_source=spot_source,premium_contract=binding)
+    # Spot gap is a distinct general filter; do not calculate it using
+    # premium prices. No derivative calendar substitutes for spot continuity.
+    grouped=grouped_spot(dataset["spot"])
+    for day in result["days"]:
+        d=date.fromisoformat(day["day"])
+        gap=gap_evidence(engine,settings["general"],grouped,d,source=spot_source)
+        for case in day["cases"]:
+            case["eligibility"]=gate_evidence(settings["cases"][case["case_index"]],settings["general"],d,gap)
     result.update(contract_dataset_sha256=canonical(dataset)[1],method="builder_exact_premium_retained_complete_prefix_v1",
                   associated_spot_observations=len(dataset["spot"]))
     return seal_page(result)

@@ -2851,6 +2851,32 @@ def exercise_browser(pools,directory,root):
                 assert premium_receipt["premium_contract"]["series_id"].encode() in archive.read("xl/worksheets/sheet2.xml")
             page.evaluate("""async item=>api('/api/workspace/strategies/archive',{
               strategy_id:item.strategy_id,visibility_revision:item.visibility_revision})""",premium_item)
+            gate_item=page.evaluate("""async()=>api('/api/workspace/strategies/save',{
+              name:'Browser independently rejected setup',instrument:'N50',
+              settings:{general:{tf:5,fresh:false,win_from:'09:20',win_to:'09:30',gap_max:5,max_dte:0,ivp_min:10},ind:{},
+                cases:[{name:'Raw matches only',exp:'selected',expiry_date:'2023-02-03',strike:{mode:'fixed',fixed:26000},
+                  entry:[{l:'close',op:'above',r:'number',num:150}]}]}})""")
+            page.locator("#setupScanRefresh").click()
+            expect(page.locator("#setupScanStrategy")).to_contain_text("Browser independently rejected setup")
+            page.locator("#setupScanStrategy").select_option(gate_item["strategy_id"])
+            page.locator("#setupScanSource").select_option("upstox_spot")
+            page.locator("#setupScanStart").fill("2023-02-02")
+            page.locator("#setupScanEnd").fill("2023-02-02")
+            page.locator("#setupScanContextStart").fill("2023-02-01")
+            page.locator("#setupScanRun").click()
+            expect(page.locator("#setupScanResults")).to_contain_text("Known filter rejection — condition occurrences remain")
+            expect(page.locator("#setupScanResults")).to_contain_text("spot condition matches")
+            expect(page.locator("#setupScanResults")).to_contain_text("selected_expiry_above_saved_max_dte")
+            with page.expect_download() as gate_download:page.locator("#setupScanExport").click()
+            with open(gate_download.value.path(),encoding="utf-8") as stream:gate_receipt=json.load(stream)
+            assert gate_receipt==seal_page(gate_receipt)
+            assert gate_receipt["days"][0]["cases"][0]["matches"]==3
+            assert gate_receipt["days"][0]["cases"][0]["eligibility"]["known_filter_rejection"]
+            with page.expect_download() as gate_xlsx:page.locator("#setupScanExcel").click()
+            with zipfile.ZipFile(gate_xlsx.value.path()) as archive:
+                assert b"known_filter_rejection" in archive.read("xl/worksheets/sheet1.xml")
+            page.evaluate("""async item=>api('/api/workspace/strategies/archive',{
+              strategy_id:item.strategy_id,visibility_revision:item.visibility_revision})""",gate_item)
             page.locator("#labSymbol").fill("FIXTUREB")
             page.locator("#labForm button").click()
             expect(page.locator("#labStatus")).to_contain_text("120 observations")
