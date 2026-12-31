@@ -70,8 +70,12 @@ def _quant_scanner(browser, origin, alice, bob):
         fresh=p.locator("#login")
         fresh.get_by_label("Username").fill("alice")
         fresh.get_by_label("Password").fill("ci-fixture-password-123")
-        with p.expect_response(lambda r:r.url==origin+"/api/auth/login") as signed:
-            fresh.get_by_role("button",name="Sign in",exact=True).click()
+        with p.expect_response(lambda r:r.url==origin+"/api/workspace/quant-lab/preload" and
+            r.request.post_data_json.get("surface")=="portfolio",timeout=15000) as prepared:
+            with p.expect_response(lambda r:r.url==origin+"/api/auth/login") as signed:
+                fresh.get_by_role("button",name="Sign in",exact=True).click()
+        assert prepared.value.ok and prepared.value.json()["outcome"]=="ready",prepared.value.text()
+        warm_data=prepared.value.json()["data"]
         assert signed.value.ok,signed.value.status
         assert signed.value.json()["uid"]==alice_uid
         cookies_fresh=anonymous.cookies(origin)
@@ -81,6 +85,22 @@ def _quant_scanner(browser, origin, alice, bob):
         expect(fresh.get_by_label("Password")).to_have_value("")
         expect(p.locator("#t-home")).to_contain_text("ওয়াচলিস্ট")
         expect(p.locator("#dinfo")).to_contain_text("alice")
+        # First portfolio navigation consumes the real owner-bound prewarm;
+        # manual refresh deliberately uses both canonical cold endpoints.
+        paths=[]
+        p.on("request",lambda r:paths.append(r.url))
+        _open_quant_page(p,"Portfolio")
+        expect(p.locator("#portfolioStatus")).to_contain_text("Not broker verified")
+        warm_view=tuple(p.locator("#"+id).inner_text() for id in ("portfolioStatus","holdings","watchlist"))
+        assert origin+"/api/workspace/holdings" not in paths and origin+"/api/workspace/watchlist" not in paths,paths
+        with p.expect_response(lambda r:r.url==origin+"/api/workspace/holdings") as cold_h:
+            with p.expect_response(lambda r:r.url==origin+"/api/workspace/watchlist") as cold_w:
+                p.locator("#portfolioRefresh").click()
+        assert cold_h.value.json()==warm_data["holdings"]
+        assert cold_w.value.json()==warm_data["watchlist"]
+        expect(p.locator("#portfolioRefresh")).to_be_enabled()
+        assert tuple(p.locator("#"+id).inner_text() for id in ("portfolioStatus","holdings","watchlist"))==warm_view
+        print("QUANT PORTFOLIO PREWARM PASS: actual owner-bound one-use response matches cold API and rendered rows",flush=True)
         _open_quant_page(p,"Scan")
         expect(p.locator("#t-scan")).to_be_visible()
         with p.expect_response(lambda r:r.url==origin+"/api/auth/logout") as signed_out:

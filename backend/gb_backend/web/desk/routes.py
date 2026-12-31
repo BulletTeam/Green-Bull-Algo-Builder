@@ -133,7 +133,7 @@ function instrumentState(){
   META.info={inst:instrument.value,name:INAME()};
 }
 async function refreshLibrary(gen){
-  const reply=(managedBuilder?quantWarm.take('builder'):null)??await api('/api/workspace/strategies');
+  const reply=(managedBuilder?await quantWarm.take('builder'):null)??await api('/api/workspace/strategies');
   if(gen!==epoch)return;
   if(!Array.isArray(reply.items))throw Error('Strategy Library পড়া যায়নি।');
   items=new Map(reply.items.filter(x=>Object.hasOwn(names,x.instrument)).map(x=>[x.strategy_id,x]));
