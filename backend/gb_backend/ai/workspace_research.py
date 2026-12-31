@@ -396,11 +396,10 @@ def fuse(trend, facts, volume, cycle, volatility, *, genesis=None, financial=Non
                 method="Independent evidence inventory, not a composite score or probability. Different windows, sources and reporting dates are retained. No strategy, entry/exit recommendation or order authorization.")
 
 
-def analyze(data, timeframe, window, *, today=None, history_capped=False):
+def prepare_workspace_scope(data, timeframe, window, *, today=None, history_capped=False):
     selection(timeframe, window)
     today = today or datetime.now(ZoneInfo('Asia/Kolkata')).date()
     daily = data['bars']
-    facts = data.get('facts', [])
     period_quality = None
     if timeframe in ('weekly','monthly'):
         projected,period_quality=completed_periods(daily,data.get('reviewed_calendar',{}),timeframe,today)
@@ -410,10 +409,21 @@ def analyze(data, timeframe, window, *, today=None, history_capped=False):
         period_quality['daily_input_capped']=history_capped
     else:
         full=daily
+    return full,full[-window:],period_quality,today
+
+
+def analyze(data, timeframe, window, *, today=None, history_capped=False, _prepared=None):
+    if _prepared is None:
+        full,bars,period_quality,today=prepare_workspace_scope(data,timeframe,window,today=today,history_capped=history_capped)
+        prepared_metrics=None
+    else:
+        # Server-only exact-source dependency graph; never accepted from API JSON.
+        (full,bars,period_quality,today),prepared_metrics=_prepared
+    daily=data['bars']
+    facts=data.get('facts',[])
     with localcontext() as ctx:
         ctx.prec = 48
-        bars = full[-window:]
-        metrics = summarize(bars)
+        metrics = summarize(bars) if prepared_metrics is None else prepared_metrics
         quant = gb_ai_quant.features(bars)
         regime = gb_ai_regime.analyze(bars, today)
         structure = gb_ai_structure.structure(bars, today, regime=regime)
@@ -421,7 +431,10 @@ def analyze(data, timeframe, window, *, today=None, history_capped=False):
         genesis = trend_genesis.analyze(full,history_capped=history_capped)
         genesis["source_history"]=compact_history(full)
         financial = fundamental_evidence(facts,data.get("financial_history"),daily)
-        risk = risk_metrics(bars)
+        if prepared_metrics is None:risk=risk_metrics(bars)
+        else:
+            from .prepared_public_store import RISK_KEYS
+            risk={key:prepared_metrics[key] for key in RISK_KEYS}
         volume = {k:structure['metrics'][k] for k in ('volume_ratio5_50','amihud60_scaled','mean_turnover_proxy60')}
         volume.update(profile=volume_profile(bars), missing=regime['quality']['missing_volume'],
                       zero=regime['quality']['zero_volume'], direction_groups=participation(bars),

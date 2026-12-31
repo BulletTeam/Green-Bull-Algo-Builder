@@ -9,6 +9,9 @@ from concurrent.futures import Future, TimeoutError as FutureTimeout
 from contextlib import contextmanager
 from contextvars import ContextVar
 from hashlib import sha256
+from functools import lru_cache
+from importlib.resources import files
+import sys
 import json
 from threading import Condition, Lock, local
 from time import monotonic
@@ -38,6 +41,35 @@ def _distribution(values):
     n = len(ordered)
     return dict(samples=n, **{f"p{p}_ms": ordered[(p*n+99)//100-1] if n else None
                               for p in (50, 95, 99)})
+
+
+@lru_cache(maxsize=1)
+def public_math_fingerprint():
+    """Fingerprint only the bounded installed canonical source implementations.
+
+    A method label alone is not a durable algorithm identity. A changed
+    canonical implementation or Python runtime invalidates old disk keys even
+    if a developer accidentally omits a method version bump. If source is not
+    packaged or cannot be read, optional durable reuse remains disabled.
+    """
+    digest=sha256(b"green-bull-public-prepared-implementation-v1\0")
+    digest.update(repr((sys.implementation.name,sys.version_info[:3])).encode("ascii"))
+    try:
+        package=files(__package__)
+        for name in ("instrument_research.py","research_risk.py","prepared_math.py","prepared_public_store.py"):
+            with package.joinpath(name).open("rb") as source:
+                raw=source.read(128*1024+1)
+            if not raw or len(raw)>128*1024:return None
+            digest.update(name.encode("ascii"));digest.update(len(raw).to_bytes(4,"big"));digest.update(raw)
+        return digest.digest()
+    except (OSError,TypeError,AttributeError,ImportError):return None
+
+
+def public_disk_key(key):
+    fingerprint=public_math_fingerprint()
+    if fingerprint is None:return None
+    if type(key) is not bytes or len(key)!=32:raise ValueError("invalid public prepared source digest")
+    return sha256(b"green-bull-public-disk-key-v1\0"+fingerprint+key).digest()
 
 
 @contextmanager
@@ -72,6 +104,9 @@ class PreparedMath:
         self.bytes = 0
         self.active = local()
         self.domain_latency = {method: _latency_bucket() for method in PUBLIC_METHODS}
+        self.public_store = None
+        self.public_store_suppressed = False
+        self.durable_hits = self.durable_writes = 0
         self.counters = dict(hit=0, miss=0, joined=0, evicted=0, bypassed=0,
                              rejected=0, deferred=0, peak_running=0,
                              compute_count=0, compute_ms=0, queue_wait_ms=0)
@@ -272,6 +307,41 @@ class PreparedMath:
                     self.counters["compute_ms"] += round((monotonic() - began) * 1000)
                 self.condition.notify_all()
 
+    def set_public_store(self, store):
+        """Startup-only optional public numerical cache, never private results."""
+        from .prepared_public_store import PublicPreparedStore
+        if store is not None and not isinstance(store, PublicPreparedStore):
+            raise TypeError("expected public prepared store")
+        with self.condition:
+            if self.flights or self.running or self.queue or self.followers:
+                raise PreparedBusy("prepared computation budget busy")
+            self.public_store=store if store is not None and public_math_fingerprint() is not None else None
+            self.public_store_suppressed=False
+
+    def public_daily(self, method, bars):
+        """Only concrete canonical numerical callbacks can enter durable storage."""
+        from .prepared_public_store import METHODS
+        if method not in METHODS:raise ValueError("unsupported public prepared calculation")
+        from .instrument_research import summarize,chart_sma_series
+        from .research_risk import risk_metrics
+        def compute():
+            with self.condition:
+                store=None if self.public_store_suppressed else self.public_store
+            # Optional persistent path only; the default in-memory scheduler
+            # does not need another source digest or source-file read.
+            disk_key=public_disk_key(self.key(method,bars)[0]) if store is not None else None
+            if store is not None and disk_key is not None:
+                saved=store.get(method,disk_key)
+                if saved is not None:
+                    with self.condition:self.durable_hits+=1
+                    return saved
+            value=({**summarize(bars),**risk_metrics(bars)} if method=='daily-metrics-v1'
+                   else chart_sma_series(bars))
+            if store is not None and disk_key is not None and store.put(method,disk_key,value):
+                with self.condition:self.durable_writes+=1
+            return value
+        return self.get(method,bars,compute)
+
     def invalidate_idle(self, authorize_and_record):
         """Bounded public cache recovery under the condition and permission lock.
 
@@ -285,6 +355,7 @@ class PreparedMath:
             busy = bool(self.flights or self.running or self.queue or self.followers)
             outcome = "busy" if busy else "recovered"
             old_entries, old_bytes, old_evictions = self.entries, self.bytes, self.counters["evicted"]
+            old_suppressed=self.public_store_suppressed
             applied = False
             def apply():
                 nonlocal applied
@@ -294,6 +365,9 @@ class PreparedMath:
                     self.counters["evicted"] += len(self.entries)
                     self.entries = OrderedDict()
                     self.bytes = 0
+                    # Guardian recovery is process-scoped. Do not silently delete
+                    # durable files; suppress their use until the next process start.
+                    self.public_store_suppressed=True
                 applied = True
             try:
                 authorize_and_record(outcome, apply)
@@ -301,6 +375,7 @@ class PreparedMath:
                     raise RuntimeError("cache action not authorized")
             except BaseException:
                 self.entries, self.bytes, self.counters["evicted"] = old_entries, old_bytes, old_evictions
+                self.public_store_suppressed=old_suppressed
                 raise
             return outcome
 
@@ -314,14 +389,16 @@ class PreparedMath:
                         domains={method: dict(bucket["counts"],
                                               **{name: _distribution(bucket[name]) for name in
                                                  ("cold", "warm", "joined_latency", "admission")})
-                                 for method, bucket in self.domain_latency.items()})
+                                 for method, bucket in self.domain_latency.items()},
+                        durable_enabled=self.public_store is not None and not self.public_store_suppressed,
+                        durable_hits=self.durable_hits,durable_writes=self.durable_writes)
 
 
 PUBLIC_MATH = PreparedMath()
 
 
 def prepared_daily_metrics(bars):
-    from .instrument_research import summarize
-    from .research_risk import risk_metrics
-    return PUBLIC_MATH.get("daily-metrics-v1", bars,
-                           lambda: {**summarize(bars), **risk_metrics(bars)})
+    return PUBLIC_MATH.public_daily("daily-metrics-v1",bars)
+
+def prepared_chart_sma(bars):
+    return PUBLIC_MATH.public_daily("chart-sma-v1",bars)

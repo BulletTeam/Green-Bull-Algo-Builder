@@ -112,6 +112,30 @@ def exercise_market(pools,root):
             assert data["metrics"]["sample_max_drawdown_pct"]=="0.0000"
             assert data["metrics"]["atr14"] is None and data["metrics"]["return_volatility20_pct"] is None
             assert data["chart_sma"]==[dict(day=b["day"],sma20=None,sma50=None) for b in data["bars"]]
+            if name=="alice":
+                # Actual authenticated endpoint, immutable optional numerical
+                # restart cache and fresh process-local scheduler. No fixture
+                # modifies retained source or preexisting production data.
+                from pathlib import Path
+                from tempfile import TemporaryDirectory
+                from unittest.mock import patch
+                from gb_backend.ai.prepared_math import PreparedMath
+                from gb_backend.ai.prepared_public_store import PublicPreparedStore
+                with TemporaryDirectory(dir=root) as cache_root:
+                    store=PublicPreparedStore(Path(cache_root)/"public-math")
+                    cold=PreparedMath();cold.set_public_store(store)
+                    with patch("gb_backend.ai.prepared_math.PUBLIC_MATH",cold):
+                        assert c.post(research,json={"symbol":"FIXTUREA","exchange":"NSE"}).json()==data
+                        assert cold.stats()["durable_writes"]==2
+                    fresh=PreparedMath();fresh.set_public_store(PublicPreparedStore(store.directory))
+                    with patch("gb_backend.ai.prepared_math.PUBLIC_MATH",fresh):
+                        assert c.post(research,json={"symbol":"FIXTUREA","exchange":"NSE"}).json()==data
+                        assert fresh.stats()["durable_hits"]==2
+                        before=fresh.stats()
+                        with TestClient(create_app(None,origin,auth=auth),base_url=origin,headers={"Origin":origin}) as guest:
+                            assert guest.post(research,json={"symbol":"FIXTUREA","exchange":"NSE"}).status_code==401
+                        assert fresh.stats()==before
+                print("PUBLIC PREPARED CACHE PG PASS: exact authenticated endpoint parity, restart numerical hits, anonymous denied before cache",flush=True)
             draw_read="/api/workspace/charts/drawings/read"
             draw_save="/api/workspace/charts/drawings/save"
             scope={"instrument_id":data["instrument"]["id"]}
