@@ -131,6 +131,35 @@ class PrivateBuilderTests(unittest.TestCase):
             self.assertEqual(code,200,data)
             self.assertEqual(json.loads(data)["state"],"archive_unavailable")
 
+            # Selected complete dates use the same owner mapping and independent
+            # daily model; a foreign session must not obtain either day's rows.
+            second="2025-01-03"
+            start2=int(dt.datetime.fromisoformat(second+"T09:15:00+05:30").timestamp())
+            db=connect(self.root/"alice"/"market"/"gb_dhan.db")
+            try:
+                db.executemany("INSERT INTO bars(series_id,ts,o,h,l,c,volume,fetched_at) VALUES (?,?,?,?,?,?,?,?)",
+                    [(option_series,start2+i*60,95 if i==15 else 100,96 if i==15 else 101,
+                      94 if i==15 else 99,95 if i==15 else 100,2,start2+86400) for i in range(375)])
+                db.commit()
+            finally:
+                db.close()
+            batch=dict(option_request);batch.pop("day");batch["days"]=[second,"2025-01-02"]
+            batch_body=json.dumps(batch).encode()
+            code,_,data=self.call(alice,route,body=batch_body,cookie=cookie_a)
+            self.assertEqual(code,200,data)
+            result=json.loads(data);model=result["model"]
+            self.assertEqual(result["state"],"reviewed_session_set")
+            self.assertEqual(model["dates"],["2025-01-02",second])
+            self.assertEqual([r["net"] for r in model["sessions"]],[1000.,-250.])
+            self.assertEqual(model["net"],750.)
+            self.assertEqual(model["chart"]["drawdown"],250.)
+            self.assertFalse(model["execution_eligible"])
+            self.assertEqual(json.loads(result["model_export"]),model)
+            self.assertEqual(self.call(alice,route,body=batch_body,cookie=cookie_b)[0],401)
+            code,_,data=self.call(bob,route,body=batch_body,cookie=cookie_b)
+            self.assertEqual(code,200,data)
+            self.assertEqual(json.loads(data)["state"],"archive_unavailable")
+
             for host, cookie in ((alice, cookie_a), (bob, cookie_b)):
                 code, _, data = self.call(host, "/api/app/status", cookie=cookie)
                 self.assertEqual(code, 200, data)

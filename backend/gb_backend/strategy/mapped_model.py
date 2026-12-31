@@ -170,6 +170,8 @@ def simulate(engine, settings, binding, rows, data, sources, bars, available, un
                                       state, None, sq, g["slip"], bool(g["sl_first"]))
         if "state" in r:
             raise ValueError("Modeled result unavailable: " + r["state"])
+        if r.get("is_open") or r.get("missing_exit_evidence") or sum(e["quantity"] for e in r["exit_events"])!=r["qty"]:
+            raise ValueError("Completed mapped session requires exact modeled position closure")
         if min(r["entry_eff"], r["exit_eff"], *(e["price"] for e in r["exit_events"])) <= 0:
             raise ValueError("Slippage produced a nonpositive modeled price")
         if not all(math.isfinite(r[k]) for k in ("gross", "costs", "net")):
@@ -215,8 +217,81 @@ def simulate(engine, settings, binding, rows, data, sources, bars, available, un
     return dict(receipt,receipt_sha256=digest(receipt))
 
 
+def aggregate_completed_sessions(engine, receipts):
+    """Canonical cumulative closed P/L from independently evaluated sessions."""
+    if not isinstance(receipts,list) or not 1<=len(receipts)<=10:
+        raise ValueError("Invalid mapped session receipt count")
+    first=receipts[0]
+    binding=first["source_snapshot"]["binding"]
+    days=[r["day"] for r in receipts]
+    if days!=sorted(set(days)) or any(r.get("scope")!="historical_price_scenario" or
+            r["source_snapshot"]["binding"]!=binding or r["input_snapshot"]!=first["input_snapshot"] or
+            r["units_per_lot"]!=first["units_per_lot"] or r["execution_eligible"] is not False or
+            r["component_sha256"]!=first["component_sha256"] or r["price_basis"]!=first["price_basis"] or
+            r["currency"]!=first["currency"] for r in receipts):
+        raise ValueError("Mapped session set identity differs")
+    from fractions import Fraction
+    # Exact arithmetic over the retained nominal model decimal values;
+    # chart/display floats are a rendering of that cumulative series.
+    running=peak=drawdown=Fraction(0)
+    equity=[];summary=[]
+    for r in receipts:
+        summary.append(dict(day=r["day"],bars=len(r["source_snapshot"]["rows"]),trades=len(r["trades"]),
+                            gross=r["gross"],costs=r["costs"],net=r["net"],drawdown=r["chart"]["drawdown"],
+                            receipt_sha256=r["receipt_sha256"]))
+        for t in r["trades"]:
+            running+=Fraction(str(t["net"]))
+            peak=max(peak,running)
+            drawdown=max(drawdown,peak-running)
+            equity.append(dict(day=r["day"],trade_index=len(equity),minute=t["exit_minute"],
+                               net=float(running),drawdown=float(peak-running)))
+    components=component_digests(engine)
+    source=dict(binding=dict(binding),sessions=[dict(day=r["day"],source_sha256=r["source_sha256"]) for r in receipts])
+    aggregate=dict(schema_version=1,scope="independent_historical_session_set",execution_eligible=False,
+                   daily_context_reset=True,calendar_coverage_certified=False,dates=days,
+                   source_binding=dict(binding),source_set_sha256=digest(source),sessions=receipts,
+                   input_snapshot=first["input_snapshot"],units_per_lot=first["units_per_lot"],
+                   currency=first["currency"],price_basis=first["price_basis"],
+                   expiry_payoff_available=False,broker_contract_metadata_verified=False,
+                   quantity_basis=first["quantity_basis"],liquidity_basis=first["liquidity_basis"],
+                   engine_sha256=components["engine"],model_code_sha256=components["mapped_model"],component_sha256=components,
+                   reproduction_eligible=all(components.values()) and all(r["reproduction_eligible"] for r in receipts),
+                   session_summary=summary,gross=math.fsum(t["gross"] for r in receipts for t in r["trades"]),
+                   costs=math.fsum(t["costs"] for r in receipts for t in r["trades"]),
+                   net=float(running),trade_count=len(equity),chart=dict(equity=equity,drawdown=float(drawdown),
+                       drawdown_basis="selected_sessions_closed_trade_cumulative_net"),
+                   limitations=["Explicit selected complete sessions only; no continuous date range or verified trading calendar.",
+                     "Each date is evaluated independently with reset source context, fixed assumed quantity and closed intraday positions; no cross-session warmup or compounding.",
+                     "Daily limits reset each session; no multi-leg, rolling options, Paper, live execution or broker contract certification.",
+                     "Cumulative drawdown uses only modeled closed trades of the selected sessions; dates not selected or unavailable make no assertion.",
+                     "Each embedded session retains exact source rows and private model receipt; independent reproduction requires exact code identity."])
+    return dict(aggregate,receipt_sha256=digest(aggregate))
+
+
+def reproduce_completed_sessions(engine,receipt):
+    if not isinstance(receipt,dict) or receipt.get("schema_version")!=1 or receipt.get("scope")!="independent_historical_session_set":
+        raise ValueError("Unsupported mapped session set receipt")
+    if receipt.get("receipt_sha256")!=digest({k:v for k,v in receipt.items() if k!="receipt_sha256"}):
+        raise ValueError("Mapped session set receipt digest differs")
+    components=component_digests(engine)
+    if receipt.get("reproduction_eligible") is not True or receipt.get("component_sha256")!=components:
+        raise ValueError("Exact mapped session set code revision unavailable")
+    from .mapped_session import selected_completed_dates
+    dates=selected_completed_dates(receipt["dates"])
+    daily=receipt.get("sessions")
+    if not isinstance(daily,list) or len(daily)!=len(dates) or any(not isinstance(r,dict) or
+            r.get("scope")!="historical_price_scenario" or r.get("day")!=d.isoformat() for r,d in zip(daily,dates)):
+        raise ValueError("Mapped session set source dates differ")
+    recreated=[reproduce(engine,r) for r in daily]
+    result=aggregate_completed_sessions(engine,recreated)
+    if result!=receipt:raise ValueError("Mapped session set independent reproduction differs")
+    return result
+
+
 def reproduce(engine, receipt):
     """Independent re-evaluation from exported exact rows, without DB/provider access."""
+    if isinstance(receipt,dict) and receipt.get("scope")=="independent_historical_session_set":
+        return reproduce_completed_sessions(engine,receipt)
     from .mapped_session import IST,session_row_state,session_view,validate_binding
     from .setup_sources import source_plan,session_sources
     if not isinstance(receipt,dict) or receipt.get("schema_version")!=1 or receipt.get("scope")!="historical_price_scenario":
