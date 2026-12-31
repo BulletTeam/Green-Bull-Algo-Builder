@@ -542,6 +542,7 @@ async function dockUseRevision(restore){
 $('dockRestoreRevision').onclick=()=>dockUseRevision(true);
 $('dockExportRevision').onclick=()=>dockUseRevision(false);
 function dockProjectControls(){
+ for(const panel of document.querySelectorAll('[data-notebook-attachments]'))panel.dispatchEvent(new Event('dock-attachment-scope'));
  dockChartControls(dockState?dockCurrent():null);
  const busy=dockPersistenceBusy();
  dockRevisionControls();
