@@ -180,6 +180,75 @@ def exercise_saved_scan_alerts(pools):
         assert len(weekly_notices(owner))==1
         assert owner.post(alerts+"/set",json=dict(weekly_binding,enabled=False)).status_code==200
         assert owner.post(scope+"/archive",json={"scan_id":chosen["scan_id"]}).status_code==200
+        # Exact current-day retained equity minutes, not index chart/spot,
+        # private archive, sampled transport or any provider call.
+        from gb_backend.database.reference_plans import calendar_source_review
+        minute_day="2024-07-09";minute_id=uuid.uuid4();minute_symbol="SCAMINUTEFIXTURE";isin="INE456Z01005"
+        source="https://www.bseindia.com/calendar"
+        cal=session_row("BSE_EQ",minute_day,"open",source,[("09:15","15:30",source)])
+        cal["source_review"]=calendar_source_review(minute_day,dict(fetched_at=minute_day+"T08:00:00+05:30",
+                valid_from=minute_day,valid_through=minute_day))
+        plan=dict(version=1,kind="calendar",source="official_exchange_circular",scope=dict(first=minute_day,last=minute_day),observations=[cal])
+        assert apply_reference(pools["ingest"],plan,reference_report(plan)["sha256"])["state"]=="imported"
+        start=datetime.fromisoformat(minute_day+"T09:15:00+05:30")
+        with pools["ingest"].transaction() as c:
+            c.execute(text("""INSERT INTO gb_market.instruments(instrument_id,exchange,canonical_key,symbol,isin)
+                VALUES(:i,'BSE',:key,:s,:isin)"""),dict(i=minute_id,key="BSE:"+isin,s=minute_symbol,isin=isin))
+            c.execute(text("""INSERT INTO gb_market.minute_instrument_terms(instrument_id,segment,kind,identity_digest)
+                VALUES(:i,'BSE_EQ','equity',:d)"""),dict(i=minute_id,d="1"*64))
+            c.execute(text("""INSERT INTO gb_market.minute_source_mapping(instrument_id,segment,trade_day,provider,source_key,mapping_digest)
+                VALUES(:i,'BSE_EQ',:day,'upstox',:key,:d)"""),dict(i=minute_id,day=minute_day,key="BSE_EQ|"+isin,d="2"*64))
+        def add_minutes(first,last):
+            with pools["ingest"].transaction() as c:
+                for m in range(first,last):
+                    slot=start+timedelta(minutes=m)
+                    c.execute(text("""INSERT INTO gb_market.minute_observations(instrument_id,segment,trade_day,minute_start,
+                        provider,source_key,observed_at,source_digest,finality,open,high,low,close,volume)
+                        VALUES(:i,'BSE_EQ',:day,:slot,'upstox',:key,:at,:d,'provider_final',110,120,100,115,500)"""),
+                        dict(i=minute_id,day=minute_day,slot=slot,key="BSE_EQ|"+isin,at=slot+timedelta(seconds=62),
+                             d=canonical(["synthetic-minute",m])[1]))
+        intraday=dict(name="Configured equity minute fixture",exchange="BSE",symbol=minute_symbol,
+                      field="close",operator="gt",threshold="100",params={},timeframe="intraday")
+        assert owner.post(direct+"/create",json=dict(intraday,field="rsi",params={"period":14})).status_code==400
+        assert alice.post(direct+"/create",json=intraday,headers=wrong_principal).status_code==409
+        r=owner.post(direct+"/create",json=intraday);assert r.status_code==200,r.text
+        chosen=r.json();assert chosen["criteria"]["timeframe"]=="intraday"
+        minute_binding=dict(scan_id=chosen["scan_id"],digest=chosen["digest"],enabled=True)
+        assert alice.post(alerts+"/set",json=minute_binding).status_code==404
+        def minute_row(client):
+            r=client.get(direct+"/rules");assert r.status_code==200,r.text
+            return [x for x in r.json()["items"] if x["scan_id"]==chosen["scan_id"]]
+        assert minute_row(alice)==[]
+        add_minutes(0,2)
+        clock[0]=start+timedelta(minutes=2,seconds=5)
+        sweep()
+        row,=minute_row(owner);first_minute=row["positive_receipt"]
+        assert first_minute==row["latest"] and first_minute["state"]=="match",row
+        assert (first_minute["observed_day"],first_minute["dedup_day"],first_minute["observed_minute"])==(
+            minute_day,minute_day,(start+timedelta(minutes=1)).isoformat())
+        assert first_minute["expected_minutes"]==first_minute["observed_minutes"]==2
+        assert first_minute["items"][0]["instrument_id"]==str(minute_id)
+        assert first_minute["items"][0]["fetched_at"]==(start+timedelta(minutes=2,seconds=2)).isoformat()
+        assert first_minute["items"][0]["mapping_digest"]=="2"*64
+        assert float(first_minute["items"][0]["conditions"][0]["left"])==115
+        event_minute="scan:"+canonical([chosen["scan_id"],chosen["digest"],minute_day])[1]
+        add_minutes(2,22);clock[0]+=timedelta(minutes=20);sweep()
+        latest,=minute_row(owner)
+        assert latest["latest"]["state"]=="match" and latest["latest"]["observed_minutes"]==22
+        assert latest["positive_receipt"]==first_minute and latest["latest"]["observed_minute"]!=first_minute["observed_minute"]
+        clock[0]+=timedelta(minutes=20);sweep()
+        stale,=minute_row(owner)
+        assert stale["latest"]["state"]=="unavailable" and stale["positive_receipt"]==first_minute
+        for client,expected in ((owner,1),(alice,0)):
+            notices=client.post("/api/workspace/notifications/list",json={"before":None}).json()["items"]
+            assert sum(x["event_id"]==event_minute for x in notices)==expected
+        with pools["workspace"].workspace(uuid.UUID(uid)) as c:
+            records=c.execute(text("""SELECT trade_day,receipt FROM gb_private.saved_scan_alert_receipts
+                WHERE scan_id=:i"""),dict(i=uuid.UUID(chosen["scan_id"]))).mappings().all()
+            assert len(records)==1 and records[0]["trade_day"].isoformat()==minute_day and records[0]["receipt"]==first_minute
+        assert owner.post(alerts+"/set",json=dict(minute_binding,enabled=False)).status_code==200
+        assert owner.post(scope+"/archive",json={"scan_id":chosen["scan_id"]}).status_code==200
+    print("CONFIGURED INTRADAY EQUITY ALERT PG PASS: exact day/identity/provider-final minute grid, actual literal condition, stable day dedup, retained receipt, gap abstention and owner isolation",flush=True)
     print("CONFIGURED WEEKLY ALERT PG PASS: exact reviewed prior week, contiguous history, owner isolation, stable week dedup, immutable positive receipt, unknown next week abstention",flush=True)
     print("CONFIGURED DAILY ALERT PG PASS: atomic owner rule activation, exact condition values, immutable receipt after stale day, foreign denial and quota rollback",flush=True)
     print("SAVED DAILY SCAN ALERT PASS: exact owner opt-in, completed retained session, digest and foreign denial, durable restart dedup, stale abstention and archive",flush=True)
