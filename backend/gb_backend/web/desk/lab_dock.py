@@ -143,7 +143,7 @@ function dockNew(kind,template=false){
  if(template)lab.panels=DOCK_TEMPLATES[kind].map(tool=>({id:dockId(),tool,wide:false,note:''}));
  dockState.labs.push(lab);dockState.active=lab.id;dockChange();
 }
-function dockDispose(){dockChartClearCursor();for(const view of dockCharts.values())view.remember();dockCharts.clear();for(const c of dockRenderers)c.dispose();dockRenderers=[];dockReadController?.abort();dockReadController=null;}
+function dockDispose(){dockClearLinkedHighlight();dockChartClearCursor();for(const view of dockCharts.values())view.remember();dockCharts.clear();for(const c of dockRenderers)c.dispose();dockRenderers=[];dockReadController?.abort();dockReadController=null;}
 function clearDock(){
  dockCommandsClose(false);linkedReplayReset();acquiredReplayReset();
  dockStopAutosave();dockShapeReset();dockProjectItems=[];$('dockProjectSearch').value='';$('dockProjectFavoritesOnly').checked=false;dockResetRevisions();dockProjectRequest++;dockProject=null;dockProjectBusy=false;dockLayoutBusy=false;dockFocus=null;dockChartReset();dockChartControls(null);dockEvidenceCache.clear();$('dockProjects').replaceChildren();$('dockProjectName').value='';$('dockProjectStatus').textContent='';$('dockUpdateProject').disabled=true;$('dockOpenProject').disabled=true;$('dockSaveAs').disabled=true;$('dockListProjects').disabled=false;
@@ -620,7 +620,7 @@ async function dockSaveProject(update,auto=false){
  }catch(e){if(gen===epoch&&req===dockProjectRequest){$('dockProjectStatus').textContent=e.message;if($('dockProjectAutosave').checked)dockStopAutosave('Autosave stopped · '+e.message+' · local edits retained.');}}
  finally{if(gen===epoch&&req===dockProjectRequest){dockProjectBusy=false;dockProjectControls();}}
 }
-$('dockProjectName').oninput=()=>{dockMutation++;dockScheduleAutosave();};
+$('dockProjectName').oninput=()=>{dockClearLinkedHighlight();dockMutation++;dockScheduleAutosave();};
 $('dockProjectTags').onchange=dockMetaEdit;$('dockProjectFavorite').onchange=dockMetaEdit;
 $('dockProjectSearch').oninput=()=>dockProjectListRender();$('dockProjectFavoritesOnly').onchange=()=>dockProjectListRender();
 $('dockProjectAutosave').onchange=()=>{if($('dockProjectAutosave').checked){$('dockAutoStatus').textContent='Autosave enabled · named project only';}else dockStopAutosave('Autosave off');};

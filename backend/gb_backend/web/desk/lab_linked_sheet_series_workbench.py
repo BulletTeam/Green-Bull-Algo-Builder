@@ -150,6 +150,44 @@ function dockLinkedSeriesProject(spec,source,packet,inputSHA){
   column:spec.column,first_row:spec.first,last_row:spec.last,rows,method:'Pure same-Lab linked cells traced to exact typed pinned terminal formulas. No arbitrary arithmetic unit inference, latest data, missing-value fill or session-coverage claim.',
   calendar_verified:false,point_in_time_verified:false,live:false,execution_eligible:false};
 }
+
+async function dockLinkedSeriesHighlight(out,l,captured,index,digest,button,status,capturedCurrent){
+ dockClearLinkedHighlight();
+ const request=dockLinkedHighlightRevision,current=()=>request===dockLinkedHighlightRevision&&capturedCurrent()&&out.isConnected&&button.isConnected;
+ if(!current()){status.textContent='Captured range changed; capture again before highlighting.';return;}
+ status.textContent='Revalidating captured graph and immutable source…';
+ try{
+  const row=captured.rows[index];
+  if(!row||row.state!=='observed')throw Error('Only exact observed graph rows can be highlighted');
+  const draft=dockGraphInput(l),inputSHA=await dockGraphDigest(draft);
+  if(!current())return;
+  if(inputSHA!==captured.graph_input_sha256)throw Error('Captured graph input changed');
+  const packet=await api('/api/workspace/labs/sheet/graph',{lab:draft});if(!current())return;
+  await dockGraphMatch(packet,draft,captured.target_sheet_id);if(!current())return;
+  if(packet.evidence_sha256!==captured.graph_evidence_sha256)throw Error('Captured graph evidence changed');
+  const spec=dockLinkedSeriesSpec(packet,captured.target_sheet_id,l,captured.mode,captured.column,captured.first_row,captured.last_row);
+  const source=await dockLinkedSeriesRead(spec,current);if(!source||!current())return;
+  const fresh=dockLinkedSeriesProject(spec,source,packet,inputSHA),freshDigest=await dockSheetReturnDigest(fresh);
+  if(!current())return;
+  if(freshDigest!==digest||fresh.report_id!==captured.report_id||fresh.report_sha256!==captured.report_sha256||
+    replayCanonicalJSON(fresh.rows[index])!==replayCanonicalJSON(row))throw Error('Captured exact typed row or source changed');
+  const steps=dockLinkedSeriesTrace(packet,captured.target_sheet_id,row.cell);
+  const panels=Array.from(document.querySelectorAll('#dockCanvas [data-panel]'));
+  const cells=steps.map(step=>{
+   const id=step.entry.sheet.sheet_id,p=l.panels.find(x=>x.id===id&&x.tool==='sheet'),
+    panel=panels.find(el=>el.dataset.panel===id),input=panel?.querySelector('input[aria-label="Cell '+step.cell+'"]');
+   if(!p||p.collapsed||p.cells?.[step.cell]!==step.raw||!panel?.getClientRects().length||!input?.getClientRects().length||input.value!==step.raw)
+    throw Error('Every exact linked Sheet path cell must be visible and unchanged');
+   const td=input.closest('td');if(!td)throw Error('Linked Sheet cell unavailable');return td;
+  });
+  const sourceRow=out.querySelectorAll('tbody tr')[index];
+  if(!sourceRow||!sourceRow.getClientRects().length||!current())throw Error('Captured Workbench row is not visible');
+  for(const cell of cells){cell.classList.add('dock-linked-target-cell');cell.dataset.linkedEvidence=digest;}
+  sourceRow.classList.add('dock-linked-source-row');sourceRow.dataset.linkedEvidence=digest;
+  button.classList.add('dock-linked-source-button');button.setAttribute('aria-current','true');button.dataset.linkedEvidence=digest;
+  dockLinkedHighlightStatus=status;status.textContent='Highlighted '+cells.length+' exact linked Sheet cells · series SHA-256 '+digest+' · no edits made.';
+ }catch(error){if(current())status.textContent=error.message;}
+}
 function dockLinkedSheetSeriesWorkbench(host,l){
  if(!Array.isArray(l.panels)||typeof dockCurrent!=='function'||dockCurrent()!==l)return;
  const available=l.panels.filter(dockLinkedSeriesEligible);
@@ -164,7 +202,7 @@ function dockLinkedSheetSeriesWorkbench(host,l){
  const [firstLabel,first]=dockField('First linked series row','number','1',{min:'1',max:'12',step:'1'});
  const [lastLabel,last]=dockField('Last linked series row','number','1',{min:'1',max:'12',step:'1'});
  let rev=0,busy=false;
- const invalidate=()=>{rev++;out.replaceChildren();status.textContent='Selection changed; capture again.';};
+ const invalidate=()=>{dockClearLinkedHighlight();rev++;out.replaceChildren();status.textContent='Selection changed; capture again.';};
  pick.onchange=mode.onchange=col.onchange=first.oninput=last.oninput=invalidate;
  const capture=dockButton('Capture exact linked Sheet series chart',async()=>{
   if(busy)return;
@@ -192,6 +230,12 @@ function dockLinkedSheetSeriesWorkbench(host,l){
     rows.map(row=>[row.cell,row.terminal_formula,row.start??'—',row.day,row.value??'Unavailable',row.unit,row.state,
      row.path.map(x=>x.sheet_id+' '+x.cell+' '+x.input_sha256).join(' → '),
      row.sources.map(ref=>ref.day+' · '+ref.report_id+' · '+ref.evidence_sha256+(ref.fetched_at?' · acquired '+ref.fetched_at:' · no observation acquisition')).join(' | ')]));
+   const actions=node('div',''),highlightStatus=node('p','');actions.className='dock-controls';highlightStatus.setAttribute('role','status');
+   for(const [i,row] of rows.entries())if(row.state==='observed'){
+    const show=dockButton('Highlight exact linked '+row.cell,()=>dockLinkedSeriesHighlight(out,l,projected,i,digest,show,highlightStatus,current));
+    actions.append(show);
+   }
+   out.append(actions,highlightStatus);
   }catch(error){if(gen===epoch&&request===rev&&mutation===dockMutation&&box.isConnected&&dockCurrent()===l)status.textContent=error.message;}
   finally{busy=false;if(box.isConnected)capture.disabled=false;}
  });
