@@ -25,7 +25,16 @@ def exercise_saved_scan_alerts(pools):
     criteria=dict(exchange="NSE",as_of=None,timeframe="daily",symbols=["SCALERTFIXTURE"],
         filters=dict(group="all",children=[dict(left=dict(field="close",offset=0),op="gt",right=dict(number="100"))]))
     now=datetime(2024,10,11,8,tzinfo=timezone.utc);clock=[now]
-    worker=SavedScanAlertWorker(auth,clock=lambda:clock[0])
+    def sweep():
+        # A cycle intentionally visits only a bounded active-owner keyset
+        # page. The full ordered runtime fixture creates many more users than
+        # the minimal standalone fixture; a single cycle cannot assert that
+        # an arbitrary UUID owner was visited.
+        worker=SavedScanAlertWorker(auth,clock=lambda:clock[0])
+        for _ in range(128):
+            worker.cycle()
+            if worker.after is None:return
+        raise AssertionError("disposable alert owner sweep did not complete")
     with TestClient(create_app(None,base,auth=auth),base_url=base,headers={"Origin":base}) as owner, \
          TestClient(create_app(None,base,auth=auth),base_url=base,headers={"Origin":base}) as alice:
         assert owner.get(alerts).status_code==401
@@ -38,7 +47,7 @@ def exercise_saved_scan_alerts(pools):
         def own_rule(client):
             return [r for r in client.get(alerts).json()["items"] if r["scan_id"]==saved["scan_id"]]
         assert own_rule(owner)==[]
-        worker.cycle()
+        sweep()
         assert own_rule(owner)==[]
         assert alice.post(alerts+"/set",json=binding).status_code==404
         assert owner.post(alerts+"/set",json=dict(binding,digest="0"*64)).status_code==400
@@ -47,7 +56,7 @@ def exercise_saved_scan_alerts(pools):
         set_result=owner.post(alerts+"/set",json=binding);assert set_result.status_code==200,set_result.text
         assert set_result.json()["revision"]==1 and set_result.json()["enabled"]
         assert owner.post(alerts+"/set",json=binding).json()["revision"]==1
-        worker.cycle()
+        sweep()
         result,=own_rule(owner);receipt=result["latest"]
         assert receipt["state"]=="match",receipt
         assert receipt["observed_day"]==day and receipt["scan_digest"]==saved["digest"]
@@ -59,7 +68,7 @@ def exercise_saved_scan_alerts(pools):
         event="scan:"+canonical([saved["scan_id"],saved["digest"],day])[1]
         for _ in range(2):
             clock[0]+=timedelta(minutes=20)
-            SavedScanAlertWorker(auth,clock=lambda:clock[0]).cycle()
+            sweep()
         def notice(client):
             r=client.post("/api/workspace/notifications/list",json={"before":None})
             assert r.status_code==200,r.text
@@ -74,11 +83,11 @@ def exercise_saved_scan_alerts(pools):
         # Unknown current session produces explicit unavailable, never a new
         # notification based on stale closes from the previous session.
         clock[0]+=timedelta(days=1)
-        SavedScanAlertWorker(auth,clock=lambda:clock[0]).cycle()
+        sweep()
         assert own_rule(owner)[0]["latest"]["state"]=="unavailable"
         assert len(notice(owner))==1
         off=owner.post(alerts+"/set",json=dict(binding,enabled=False)).json();assert off["revision"]==2 and not off["enabled"]
-        clock[0]+=timedelta(minutes=20);SavedScanAlertWorker(auth,clock=lambda:clock[0]).cycle()
+        clock[0]+=timedelta(minutes=20);sweep()
         assert own_rule(owner)[0]["latest"] is None
         assert owner.post(scope+"/archive",json={"scan_id":saved["scan_id"]}).status_code==200
         assert own_rule(owner)==[]
