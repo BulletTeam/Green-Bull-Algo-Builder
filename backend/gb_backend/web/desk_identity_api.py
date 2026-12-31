@@ -387,6 +387,8 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
         if hasattr(auth,'stop_only_paper_checkpoint'):
             post_ops['/api/workspace/trading/paper/stop']=('stop_only_paper_checkpoint',{'run_id'})
         post_ops['/api/workspace/trading/recover']=('recover_bound_paper_run',{'run_id','version'})
+        if hasattr(auth,'guardian_recover_checkpoint'):
+            post_ops['/api/workspace/trading/guardian-recover']=('guardian_recover_checkpoint',{'run_id','version'})
         post_ops['/api/workspace/trading/interrupt']=('interrupt_bound_paper_run',{'run_id','version'})
         if hasattr(auth,'start_paper_template'):
             get_ops['/api/workspace/trading/templates']='paper_strategy_templates'
