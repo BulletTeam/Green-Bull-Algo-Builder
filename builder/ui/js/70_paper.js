@@ -141,7 +141,8 @@ function drawSeries(cv, ys, ts, marks, zero) {
 function drawPaperStat() {
   const root = $('#pp-stat'); if (!root) return;
   const P = PP.last;
-  const sig = JSON.stringify([P && P.status, P && P.msg, P && P.now, P && P.stats && P.stats.n, P && P.live_pnl, P && P.open && P.open.net, P && P.events && P.events.length, P && P.mtm && P.mtm.length, PP.stopping, P && P.days_done, P && P.feed_recovery]);
+  const opens = Array.isArray(P?.open_trades) ? P.open_trades : P?.open ? [P.open] : [];
+  const sig = JSON.stringify([P && P.status, P && P.msg, P && P.now, P && P.stats && P.stats.n, P && P.live_pnl, opens, P?.open_trade_coverage, P && P.events && P.events.length, P && P.mtm && P.mtm.length, PP.stopping, P && P.days_done, P && P.feed_recovery]);
   if (sig === PP.sig) return; PP.sig = sig;
   root.innerHTML = '';
   if (!P) return;
@@ -168,6 +169,10 @@ function drawPaperStat() {
   root.append(h('div', {class: 'kpis'},
     h('div', {class: 'kpi hero ' + (P.live_pnl >= 0 ? 'up' : 'dn')}, h('small', {}, 'মোট P&L (খোলা ট্রেড সহ)'), h('b', {class: cls(P.live_pnl)}, inr(P.live_pnl))),
     [['বন্ধ ট্রেড', st.n], ['Win%', st.win.toFixed(0) + '%'], ['PF', f2(st.pf)], ['সর্বোচ্চ DD', inr(st.dd)]].map(([k, v]) => h('div', {class: 'kpi'}, h('small', {}, k), h('b', {}, String(v))))));
+  if (typeof P.closed_trade_pnl === 'number' && typeof P.open_trade_mtm === 'number')
+    root.append(h('div', {class:'note'}, 'Closed trade P&L '+inr(P.closed_trade_pnl)+' · Open trade MTM '+inr(P.open_trade_mtm)+' (includes booked portions of open baskets)'));
+  if (P.open_trade_coverage === 'legacy_single' || (!Array.isArray(P.open_trades) && P.open))
+    root.append(h('div', {class:'note'}, 'Legacy receipt: only one saved open-trade summary; total/open coverage may be incomplete.'));
   if (P.spot && P.spot.length > 1) {
     root.append(h('h3', {}, '📈 লাইভ স্পট (আজ) ও এন্ট্রি/এক্সিট'));
     const c1 = h('canvas', {style: 'width:100%;height:170px;background:#10151d;border-radius:10px'}); root.append(c1);
@@ -178,15 +183,25 @@ function drawPaperStat() {
     const c2 = h('canvas', {style: 'width:100%;height:150px;background:#10151d;border-radius:10px'}); root.append(c2);
     setTimeout(() => drawSeries(c2, P.mtm.map(x => x[1]), P.mtm.map(x => x[0] % 1440), [], true), 0);
   }
-  if (P.open) {
-    const o = P.open;
-    root.append(h('h3', {}, '🟢 চলমান ট্রেড'));
-    root.append(tbl(['ট্রেড', 'ইন', 'এন্ট্রি', 'বাকি লট', 'Lots × size', 'Qty', 'Prev vol', 'OI', 'Liquidity', 'SL', 'টার্গেট', 'MTM নেট ₹'], [[o.side, o.in, o.entry, o.rem + '/' + o.lots, liqLots(o), liqNum(o.qty), liqVol(o.liquidity), liqNum(o.liquidity?.oi), liqText(o.liquidity), o.slx == null ? '–' : o.slx.toFixed(1), o.tpx == null ? '–' : o.tpx.toFixed(1), pn(o.net)]]));
+  if (opens.length) {
+    root.append(h('h3', {}, '🟢 চলমান ট্রেড ('+opens.length+')'));
+    const headings=['Case', 'ট্রেড', 'ইন', 'এন্ট্রি', 'বাকি লট', 'Lots × size', 'Qty', 'Prev vol', 'OI', 'Liquidity', 'SL', 'টার্গেট', 'MTM নেট ₹'];
+    const rows=opens.map(o=>[
+      Number.isSafeInteger(o.case_index)&&o.case_index>=0?'Case '+(o.case_index+1)+' · '+(o.case||''):(o.case||'Legacy case'),
+      o.side, o.in, o.entry, o.rem + '/' + o.lots, liqLots(o), liqNum(o.qty), liqVol(o.liquidity), liqNum(o.liquidity?.oi),
+      liqText(o.liquidity), o.slx == null ? '–' : o.slx.toFixed(1), o.tpx == null ? '–' : o.tpx.toFixed(1), inr(o.net)]);
+    // Display stored case labels as text, never executable HTML.
+    root.append(h('div',{class:'scroll'},h('table',{},h('thead',{},h('tr',{},headings.map(x=>h('th',{},x)))),
+      h('tbody',{},rows.map((row,i)=>h('tr',{'data-case-index':opens[i].case_index},row.map((cell,j)=>h('td',
+        j===row.length-1?{class:cls(opens[i].net)}:{},String(cell??'–')))))))));
     root.append(h('div', {class: 'note'}, 'MTM = এখনই বেরোলে যা হতো (খরচ সহ)। SL/টার্গেট = এই মুহূর্তের স্তর।'));
   }
   if (P.events && P.events.length) {
     root.append(h('h3', {}, 'ঘটনা-লগ'));
-    root.append(h('div', {class: 'card'}, h('div', {class: 'body'}, h('div', {class: 'scroll', style: 'flex:1 1 100%;max-height:230px', html: P.events.slice(-40).reverse().map(e => '<div style="margin:2px 0"><span style="color:var(--mut)">' + e.day.slice(5) + ' ' + e.t + '</span> <b style="color:' + ({ENTRY: '#7fe0a8', EXIT: '#ff9aa4', PARTIAL: '#f5c542'}[e.k] || '#fff') + '">' + e.k + '</b> ' + e.msg + '</div>').join('')}))));
+    const eventRows=P.events.slice(-40).reverse().map(e=>h('div',{style:'margin:2px 0'},
+      h('span',{style:'color:var(--mut)'},e.day.slice(5)+' '+e.t),' ',
+      h('b',{style:'color:'+({ENTRY:'#7fe0a8',EXIT:'#ff9aa4',PARTIAL:'#f5c542'}[e.k]||'#fff')},e.k),' ',e.msg));
+    root.append(h('div',{class:'card'},h('div',{class:'body'},h('div',{class:'scroll',style:'flex:1 1 100%;max-height:230px'},eventRows))));
   }
   if (P.trades && P.trades.length) {
     root.append(h('h3', {}, 'বন্ধ হওয়া ট্রেড (' + P.trades.length + ')'));

@@ -232,6 +232,136 @@ class StrategyParity(unittest.TestCase):
             self.assertEqual(r["state"],"initial_fixed_case_required")
             self.assertTrue(all("SELECT" in call.args[1] for call in q.call_args_list))
 
+    def multicase_fixture(self):
+        from copy import deepcopy
+        a=self.raw["cases"][0];a["name"]="Same";a["basket"]={}
+        a["legs"][0].update(lots=2,tg=dict(on=True,unit="pct",t1=dict(val=1,qty=50)))
+        b=deepcopy(a);b["legs"][0].update(exp="next",lots=1,tg={"on":False},action="SELL",role="main")
+        b["legs"][1]["action"]="BUY";b["time_stop"]=2
+        self.raw["cases"]=[a,dict(on=False),b]
+        st=gb.norm_settings(self.raw)
+        revision=hashlib.sha256(json.dumps(self.raw,sort_keys=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()
+        sess=dict(settings=st,closed=[],events=[],mode="replay",id="fixture",_uid="fixture-owner",
+                  status="running",saved_strategy_revision=revision)
+        return sess,revision
+
+    def test_multicase_paper_public_totals_and_receipt_match_full_model(self):
+        sess,revision=self.multicase_fixture()
+        slots={("fixture-owner","fixture"):dict(sess=sess,thread=None,stop=False)}
+        with patch.object(gb,"REPLAY_SLOTS",slots),patch.object(gb,"get_current_user",return_value="fixture-owner"), \
+             patch.object(gb,"make_feed",side_effect=AssertionError("no provider")),patch.object(gb,"paper_save"):
+            gb.paper_tick(sess,self.d,self.start+2)
+            receipt=gb.paper_status("fixture")["sess"]
+            self.assertEqual(receipt["live_pnl"],20)  # previously reports +60, misses B -40
+            self.assertEqual(receipt["closed_trade_pnl"],0)
+            self.assertEqual(receipt["open_trade_mtm"],20)
+            self.assertEqual(receipt["open_trade_coverage"],"all_today")
+            self.assertEqual(receipt["saved_strategy_revision"],revision)
+            self.assertEqual([(t["case_index"],t["net"]) for t in receipt["open_trades"]],[(0,60),(2,-40)])
+            self.assertEqual(receipt["mtm"][-1][1],receipt["live_pnl"])
+            self.assertEqual(receipt["open_trades"][0]["legs"][0]["exit_details"][0]["why"],"T1")
+            self.assertEqual(next(l["expiry"] for l in receipt["open_trades"][1]["legs"] if l["opt"]=="CE"),"2026-12-17")
+            # Round-trip exact persisted data, as recovery rebuilds _prev.
+            reopened=json.loads(json.dumps(gb.clean({k:v for k,v in sess.items() if not k.startswith("_")}),allow_nan=False))
+            reopened["_uid"]="fixture-owner"
+            reopened["_prev"]={gb._tkey(t):(bool(t["open"]),gb.paper_progress_count(t)) for t in reopened["today"]}
+            slots[("fixture-owner","fixture")]["sess"]=reopened
+            self.assertEqual(gb.paper_status("fixture")["sess"]["open_trades"],receipt["open_trades"])
+            gb.paper_tick(reopened,self.d,self.start+3)
+            mixed=gb.paper_status("fixture")["sess"]
+            self.assertEqual((mixed["closed_trade_pnl"],mixed["open_trade_mtm"],mixed["live_pnl"]),(-40,60,20))
+            self.assertEqual([t["case_index"] for t in mixed["trades"]],[2])
+            self.assertEqual([t["case_index"] for t in mixed["open_trades"]],[0])
+            gb.paper_tick(reopened,self.d,self.start+6)
+            terminal=gb.paper_status("fixture")["sess"]
+            expected=gb.backtest(self.d,self.raw,light="trades")["trades"]
+            self.assertEqual(terminal["trades"],expected)
+            self.assertEqual((terminal["closed_trade_pnl"],terminal["open_trade_mtm"],terminal["live_pnl"]),(20,0,20))
+            self.assertEqual(terminal["open_trades"],[])
+            gb.paper_finalize_day(reopened,reopened["today"])
+            final=gb.paper_status("fixture")["sess"]
+            self.assertEqual(final["trades"],expected)
+            self.assertEqual(final["live_pnl"],20)
+            # Previously archived summary-only checkpoint: never invent
+            # additional open cases or certify complete totals.
+            slots[("fixture-owner","fixture")]["sess"]=dict(reopened,today=[],open=receipt["open_trades"][0])
+            legacy=gb.paper_status("fixture")["sess"]
+            self.assertEqual(legacy["open_trade_coverage"],"legacy_single")
+            self.assertEqual(legacy["open_trades"],[receipt["open_trades"][0]])
+
+    def test_basket_target_events_are_distinct_per_case_and_retained_on_first_observation(self):
+        from copy import deepcopy
+        a=self.raw["cases"][0];a["name"]="Same";a["basket"]={}
+        a["legs"][0].update(lots=4,tg=dict(on=True,unit="pct",t1=dict(val=1,qty=50),
+                                         t2=dict(on=True,val=2,qty=25)))
+        self.raw["cases"]=[a,dict(on=False),deepcopy(a)]
+        with patch.object(gb,"make_feed",side_effect=AssertionError("no provider")):
+            sess=dict(settings=gb.norm_settings(self.raw),closed=[],events=[],mode="replay",id="fixture")
+            opened=gb.paper_tick(sess,self.d,self.start+2)
+            self.assertEqual([x["case_index"] for x in opened],[0,2])
+            parts=[(x["case_index"],e["why"],e["quantity"])
+                   for x in opened for leg in x["legs"] for e in leg.get("exit_details",[])
+                   if e["kind"]=="exit" and e["why"] in ("T1","T2")]
+            self.assertEqual(parts,[(0,"T1",20),(0,"T2",10),(2,"T1",20),(2,"T2",10)])
+            partials=[e for e in sess["events"] if e["k"]=="PARTIAL"]
+            self.assertEqual(len(partials),4) # old first observation logs only ENTRY
+            for idx,tag,qty in parts:
+                self.assertTrue(any(f"Case {idx+1}" in x["msg"] and tag in x["msg"] and
+                                    f"{qty} units" in x["msg"] for x in partials))
+            first=deepcopy(sess["events"])
+            recovered=json.loads(json.dumps(gb.clean({k:v for k,v in sess.items() if not k.startswith("_")}),allow_nan=False))
+            recovered["_prev"]={gb._tkey(t):(bool(t["open"]),gb.paper_progress_count(t)) for t in recovered["today"]}
+            gb.paper_tick(recovered,self.d,self.start+3)
+            self.assertEqual(recovered["events"],first)
+            gb.paper_tick(recovered,self.d,self.start+6)
+            self.assertEqual([e["k"] for e in recovered["events"]].count("PARTIAL"),4)
+            self.assertEqual([e["k"] for e in recovered["events"]].count("EXIT"),2)
+            # A fresh first observation already contains each completed target
+            # and terminal basket; none can disappear behind the EXIT event.
+            closed=dict(settings=gb.norm_settings(self.raw),closed=[],events=[],mode="replay",id="fixture2")
+            gb.paper_tick(closed,self.d,self.start+6)
+            self.assertEqual([e["k"] for e in closed["events"]],
+                ["ENTRY","PARTIAL","PARTIAL","EXIT","ENTRY","PARTIAL","PARTIAL","EXIT"])
+            prior=deepcopy(closed["events"]);gb.paper_tick(closed,self.d,self.start+6)
+            self.assertEqual(closed["events"],prior)
+            # First target is observed individually. The second target occurs
+            # on each case's terminal minute; it is not hidden by EXIT.
+            for case in self.raw["cases"]:
+                if case.get("on"):case["time_stop"]=2
+            for key,ct in self.d.opt.items():
+                if key[1]=="CE":
+                    for col in ct[1:]:col[2]=col[1]*1.012
+            terminal=dict(settings=gb.norm_settings(self.raw),closed=[],events=[],mode="replay",id="fixture3")
+            with patch.object(gb,"paper_event",wraps=gb.paper_event) as events:
+                gb.paper_tick(terminal,self.d,self.start+2)
+                self.assertEqual([e["k"] for e in terminal["events"]],["ENTRY","PARTIAL","ENTRY","PARTIAL"])
+                gb.paper_tick(terminal,self.d,self.start+3)
+                self.assertEqual([e["k"] for e in terminal["events"]],
+                    ["ENTRY","PARTIAL","ENTRY","PARTIAL","PARTIAL","EXIT","PARTIAL","EXIT"])
+                keys=[c.kwargs["alert_key"] for c in events.call_args_list if c.args[2]=="PARTIAL"]
+                self.assertEqual(len(keys),4);self.assertEqual(len(set(keys)),4)
+                self.assertEqual([t["open"] for t in terminal["today"]],[False,False])
+
+    def test_legacy_basket_target_identity_missing_is_incomplete_not_fabricated(self):
+        from copy import deepcopy
+        sess,_=self.multicase_fixture()
+        actual=gb.paper_tick(sess,self.d,self.start+2)
+        previous=deepcopy(actual)
+        prior_target=next(e for l in previous[0]["legs"] for e in l.get("exit_details",[]) if e["why"]=="T1")
+        prior_target.pop("minute") # legacy summary retained no exact time
+        restored=dict(sess,today=previous,events=[],
+                      _prev={gb._tkey(t):(bool(t["open"]),gb.paper_progress_count(t)) for t in previous})
+        gb.paper_diff(restored,actual,self.start+3)
+        self.assertEqual([e["k"] for e in restored["events"]],["EVIDENCE"])
+        self.assertIn("no target booking inferred",restored["events"][0]["msg"])
+        # The exact repeated target row does not represent an extra fill.
+        duplicated=deepcopy(actual[0])
+        leg=next(l for l in duplicated["legs"] if l.get("exit_details"))
+        leg["exit_details"].insert(1,deepcopy(leg["exit_details"][0]))
+        fresh=dict(events=[],mode="replay",today=[])
+        gb.paper_diff(fresh,[duplicated],self.start+3)
+        self.assertEqual([e["k"] for e in fresh["events"]],["ENTRY","PARTIAL"])
+
     def test_dynamic_live_without_checkpoint_does_not_infer_hedge_fills(self):
         self.raw["cases"][0]["basket"]["auto_hedge"]=True
         trade,=gb.backtest(self.d,self.raw,light="trades")["trades"]

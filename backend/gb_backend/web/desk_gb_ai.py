@@ -100,7 +100,7 @@ def _check_receipt_count(conn, owner, chat, current, limit):
         raise Denied("private_evidence_limit")
 
 
-def _distilled_blind_data(auth, scope, day):
+def _distilled_blind_data(auth, scope, day, *, include_bars=False):
     data = auth._stored_instrument_research(scope, through_day=day)
     bars = data["bars"]
     if (not data["instrument"] or not bars or data["status"] != "stored_history"
@@ -112,7 +112,8 @@ def _distilled_blind_data(auth, scope, day):
         "schema": "gb-blind-market-v1", "cutoff": day.isoformat(), "instrument": data["instrument"],
         "source": data["source"], "bars": bars,
     })[1]
-    return result, data["instrument"]["id"]
+    output=(result,data["instrument"]["id"])
+    return (*output,bars) if include_bars else output
 
 
 def _blind_day(raw):
@@ -133,6 +134,7 @@ def _blind_receipt(raw):
 def desk_blind_request(auth, token, operation, body):
     """Separate blind research evidence from private chat, with frozen server receipts."""
     from gb_backend.ai.gb_ai_memory import AIMemory
+    from gb_backend.ai.blind_calibration import prepare,evaluate,summarize_evaluations,validate_evaluation
     expected = {"blind-lock": {"context", "through_day"},
                 "blind-reveal": {"receipt_id", "through_day"}, "blind-audit": {"before"},
                 "blind-forget": set()}
@@ -145,7 +147,13 @@ def desk_blind_request(auth, token, operation, body):
         chat_id = uuid5(NAMESPACE_URL, "gb-ai/blind-audit/" + str(owner))
         if operation == "blind-audit":
             audit = memory.read_chat(chat_id, limit=15, before=body["before"])
-            return {"state": "owner_audit", "items": [
+            scored = conn.execute(text("""
+                SELECT answer FROM gb_private.ai_chat_turns
+                WHERE owner_id=:owner AND chat_id=:chat AND question='blind_evaluation'
+                ORDER BY created_at,turn_id LIMIT 401
+            """), {"owner":owner,"chat":chat_id}).scalars().all()
+            calibration=summarize_evaluations([json.loads(x) for x in scored])
+            return {"state": "owner_audit", "calibration":calibration, "items": [
                 {"receipt_id": x["turn_id"], "event": x["question"], "summary": json.loads(x["answer"]),
                  "recorded_at": x["created_at"]} for x in audit["items"]],
                 "next": audit["next"], "execution_eligible": False}
@@ -158,15 +166,17 @@ def desk_blind_request(auth, token, operation, body):
             _, scope = parse_command("Hey GB research", body["context"])
             if scope is None:
                 raise ValueError("select an exact instrument")
-            result, instrument_id = _distilled_blind_data(auth, scope, cutoff)
+            result, instrument_id, bars = _distilled_blind_data(auth, scope, cutoff,include_bars=True)
             receipt = uuid4()
             _check_receipt_count(conn, owner, chat_id, receipt, 400)
+            model=prepare(bars,cutoff,result["evidence_sha256"])
             locked = {"cutoff": cutoff.isoformat(), "context": scope, "instrument_id": instrument_id,
                       "source": result["source"], "observation_day": result["as_of"],
-                      "close": result["evidence"][0]["value"], "digest": result["evidence_sha256"]}
+                      "close": result["evidence"][0]["value"], "digest": result["evidence_sha256"],
+                      "calibration_model":model}
             memory.record_turn(chat_id, receipt, question="blind_lock", answer=canonical(locked)[0],
                                source="deterministic", remember=True)
-            return {**result, "receipt_id": str(receipt)}
+            return {**result, "receipt_id": str(receipt), "blind_calibration":{k:v for k,v in model.items() if k!="training_observations"}}
         receipt = _blind_receipt(body["receipt_id"])
         # Bind the reveal to a server-recorded owner receipt. Client dates or close
         # values cannot substitute for the baseline, even across symbol relisting.
@@ -180,11 +190,31 @@ def desk_blind_request(auth, token, operation, body):
         start = _blind_day(locked["cutoff"])
         if not start < cutoff <= start + timedelta(days=90):
             raise ValueError("choose a reveal date up to 90 days after lock")
-        result, instrument_id = _distilled_blind_data(auth, locked["context"], cutoff)
+        result, instrument_id, bars = _distilled_blind_data(auth, locked["context"], cutoff,include_bars=True)
         if result["as_of"] <= locked["cutoff"]:
             raise Denied("no_new_blind_observation")
         if instrument_id != locked["instrument_id"] or result["source"] != locked["source"]:
             raise Denied("stale_or_missing")
+        # First eligible reveal fixes one evaluation per owner lock. Further
+        # reveal horizons still show their requested later observation, but
+        # never replace or double-count the first scored heldout close.
+        evaluation_id=uuid5(receipt,"blind_calibration_v1")
+        existing=conn.execute(text("""
+            SELECT answer FROM gb_private.ai_chat_turns
+            WHERE owner_id=:owner AND chat_id=:chat AND turn_id=:turn AND question='blind_evaluation'
+        """),{"owner":owner,"chat":chat_id,"turn":evaluation_id}).scalar_one_or_none()
+        if existing is not None:
+            evaluation=validate_evaluation(json.loads(existing)["evaluation"],locked["digest"])
+        else:
+            model=locked.get("calibration_model")
+            if model is not None and model.get("cutoff")!=locked["cutoff"]:raise ValueError("blind model cutoff mismatch")
+            evaluation=evaluate(model,bars,cutoff,instrument_id,locked["digest"])
+            if evaluation.get("evaluation_sha256"):
+                _check_receipt_count(conn,owner,chat_id,evaluation_id,400)
+                scored={"baseline":str(receipt),"context":locked["context"],"observation_day":evaluation["test_day"],
+                        "digest":evaluation["evaluation_sha256"],"evaluation":evaluation}
+                memory.record_turn(chat_id,evaluation_id,question="blind_evaluation",answer=canonical(scored)[0],
+                                   source="deterministic",remember=True)
         summary = {"baseline": str(receipt), "cutoff": locked["cutoff"], "context": locked["context"],
                    "baseline_digest": locked["digest"], "digest": result["evidence_sha256"],
                    "through_day": cutoff.isoformat(), "observation_day": result["as_of"],
@@ -193,7 +223,7 @@ def desk_blind_request(auth, token, operation, body):
         _check_receipt_count(conn, owner, chat_id, reveal, 400)
         memory.record_turn(chat_id, reveal, question="blind_reveal", answer=canonical(summary)[0],
                            source="deterministic", remember=True)
-        return {**result, "receipt_id": str(receipt), "baseline_sha256": locked["digest"]}
+        return {**result, "receipt_id": str(receipt), "baseline_sha256": locked["digest"], "blind_calibration":evaluation}
 
 
 POPUP_SETTINGS_KEY = "desk_popup_ui"
@@ -333,7 +363,7 @@ AI_HTML = GB_POPUP_PREVIEW_HTML + """
 <div class="gb-ai-quick"><button type="button" id="gbHelp">Help</button><button type="button" id="gbResearch">Research</button><button type="button" id="gbRisk">Risk</button><button type="button" id="gbBacktest">Backtest</button><button type="button" id="gbWalkforward">Walk-forward</button><button type="button" id="gbRegime">Regime &amp; data audit</button><button type="button" id="gbStructure">Liquidity &amp; mean reversion</button><button type="button" id="gbLevels">Swing levels</button><button type="button" id="gbGaps">Opening gaps</button></div>
 <details id="gbVision"><summary>Chart Vision · local image</summary><p>Use one red/green candlestick chart without overlays or drawings (PNG or JPEG). Images stay in this tab.</p><label>Candlestick screenshot<input id="gbVisionFile" type="file" accept="image/png,image/jpeg"></label><button id="gbVisionScan" type="button" disabled>Analyze screenshot</button><div id="gbVisionResult" role="status"></div><label>Last visible daily candle (IST)<input id="gbVisionLast" type="date"></label><button id="gbVisionMatch" type="button" disabled>Compare with stored daily chart</button><div id="gbVisionMarket" role="status"></div></details>
 <details id="gbOptionReview"><summary>Options LTP · model review</summary><p>Review assumptions from an open Options Lab model. No broker requests or live quotes.</p><button id="gbOptionPanels" type="button">List options models</button><label>Options model panel<select id="gbOptionPanel"></select></label><button id="gbOptionRun" disabled type="button">Review selected model</button><div id="gbOptionResult" role="status"></div></details><details id="gbCopilot"><summary>Workspace evidence review</summary><p>Read stored evidence for one visible stock or portfolio tool and one instrument. Excludes notes, other tools, account secrets and orders.</p><button id="gbCopilotList" type="button">List visible evidence tools</button><label>Workspace evidence tool<select id="gbCopilotTool"></select></label><label>Evidence instrument<select id="gbCopilotMember"></select></label><button id="gbCopilotRead" type="button" disabled>Review selected evidence</button><div id="gbCopilotResult" role="status"></div></details>
-<details id="gbBlind"><summary>Blind Market Research</summary><p>Lock a historical rule at a cutoff. Later observations load only on reveal. Both actions save private evidence. No forecast or full point-in-time replay.</p><label>Analysis cutoff (IST)<input id="gbBlindCutoff" type="date"></label><button id="gbBlindLock" type="button" disabled>Lock historical analysis</button><p id="gbBlindBaseline" role="status"></p><label>Reveal through (IST)<input id="gbBlindThrough" type="date" disabled></label><button id="gbBlindReveal" type="button" disabled>Reveal later observation</button><p id="gbBlindResult" role="status"></p><button id="gbBlindForget" type="button">Delete my blind research receipts</button><div id="gbBlindOwner" hidden><h4>Owner · Evidence audit</h4><button id="gbBlindAudit" type="button">Load my evidence receipts</button><button id="gbBlindAuditMore" disabled type="button">Older receipts</button><p id="gbBlindAuditStatus" role="status"></p><ol id="gbBlindAuditRows"></ol></div></details>
+<details id="gbBlind"><summary>Blind Market Research</summary><p>Lock a historical rule at a cutoff. Later observations load only on reveal. Both actions save private evidence. No forecast or full point-in-time replay.</p><label>Analysis cutoff (IST)<input id="gbBlindCutoff" type="date"></label><button id="gbBlindLock" type="button" disabled>Lock historical analysis</button><p id="gbBlindBaseline" role="status"></p><label>Reveal through (IST)<input id="gbBlindThrough" type="date" disabled></label><button id="gbBlindReveal" type="button" disabled>Reveal later observation</button><p id="gbBlindResult" role="status"></p><button id="gbBlindForget" type="button">Delete my blind research receipts</button><div id="gbBlindOwner" hidden><h4>Owner · Evidence audit</h4><button id="gbBlindAudit" type="button">Load my evidence receipts</button><button id="gbBlindAuditMore" disabled type="button">Older receipts</button><p id="gbBlindAuditStatus" role="status"></p><ol id="gbBlindAuditRows"></ol><ul id="gbBlindCalibrationMetrics" aria-label="Blind research calibration metrics"></ul></div></details>
 <article id="gbJournal"><h3>Analysis Journal</h3><p>Save a server-calculated historical rule. Evaluate observations after capture. Not a forecast.</p><div class="gb-ai-quick"><button type="button" id="gbSaveAnalysis">Save selected instrument analysis</button><button type="button" id="gbLoadJournal">Load journal</button></div><div id="gbJournalResult" role="status"></div><article id="gbScorecard"><h4>Outcome Scorecard</h4><p>Evaluates saved rules, not model accuracy.</p><label><input id="gbAutoScore" type="checkbox"> Refresh every 60 seconds while this panel and tab are visible</label><p>Stored data only. No imports or monitoring after logout.</p><div id="gbScorecardResult" role="status"></div></article></article><div id="gbResult" role="status" aria-live="polite"></div><article id="gbValidation" hidden><h3>Historical Rule Validation</h3><div id="gbValidationResult" role="status"></div></article>
 </section>
 """
@@ -876,7 +906,7 @@ function gbCheckReply(r,query){
 let gbBlindRevision=0,gbBlindReceipt=null,gbBlindAuditRevision=0,gbBlindAuditNext=null;
 function gbResetBlindAudit(){
  gbBlindAuditRevision++;gbBlindAuditNext=null;$('gbBlindAuditStatus').replaceChildren();
- $('gbBlindAuditRows').replaceChildren();$('gbBlindAuditMore').disabled=true;
+ $('gbBlindAuditRows').replaceChildren();$('gbBlindCalibrationMetrics')?.replaceChildren();$('gbBlindAuditMore').disabled=true;
 }
 const gbAdminBox=$('admin');
 if(gbAdminBox?.append){
@@ -884,7 +914,7 @@ if(gbAdminBox?.append){
 }
 async function gbLoadBlindAudit(older){
  if($('gbBlindOwner').hidden||$('admin')?.hidden!==false||$('workspace').hidden)return;
- if(!older){gbBlindAuditNext=null;$('gbBlindAuditRows').replaceChildren();}
+ if(!older){gbBlindAuditNext=null;$('gbBlindAuditRows').replaceChildren();$('gbBlindCalibrationMetrics')?.replaceChildren();}
  if(older&&!gbBlindAuditNext)return;
  const gen=epoch,rev=++gbBlindAuditRevision,host=$('gbBlindAuditStatus');
  const active=()=>gen===epoch&&rev===gbBlindAuditRevision&&$('admin')?.hidden===false&&!$('gbBlindOwner').hidden;
@@ -896,12 +926,21 @@ async function gbLoadBlindAudit(older){
    throw Error('Invalid owner audit response');
   for(const item of r.items){
    const x=item.summary;
-   if(!x||!['blind_lock','blind_reveal'].includes(item.event)||!gbInstrumentKey(x.context)||!/^[a-f0-9]{64}$/.test(x.digest))
+   if(!x||!['blind_lock','blind_reveal','blind_evaluation'].includes(item.event)||!gbInstrumentKey(x.context)||!/^[a-f0-9]{64}$/.test(x.digest))
     throw Error('Invalid evidence receipt');
    $('gbBlindAuditRows').append(node('li',item.event+' · '+gbInstrumentKey(x.context)+' · '+x.observation_day+' · SHA-256 '+x.digest));
   }
   gbBlindAuditNext=r.next??null;$('gbBlindAuditMore').disabled=!gbBlindAuditNext;
-  host.textContent=$('gbBlindAuditRows').children.length?'Private evidence receipts.':'No saved evidence receipts.';
+  const cal=r.calibration;
+  const evidenceText=$('gbBlindAuditRows').children.length?'Private evidence receipts.':'No saved evidence receipts.';
+  if(cal&&cal.version==='blind_prior_signed_return_frequency_v1'){
+   host.textContent=evidenceText+' · Distinct heldout '+cal.unique_samples+' · scored '+cal.scored+' · abstained '+cal.abstained+
+     ' · repeated excluded '+cal.repeated_samples_excluded+' · accuracy '+(cal.accuracy_pct??'Unavailable')+
+     '% · mean Brier '+(cal.mean_multiclass_brier??'Unavailable')+'. '+cal.method;
+   const metrics=$('gbBlindCalibrationMetrics');if(metrics){metrics.replaceChildren();
+    for(const x of cal.by_regime)metrics.append(node('li','Regime '+x.regime+' · scored '+x.scored+' · errors '+x.errors+' · abstained '+x.abstained));
+    for(const x of cal.calibration)metrics.append(node('li','Confidence '+x.confidence_lower_pct+'–'+x.confidence_upper_pct+'% · '+x.count+' samples · mean '+x.mean_confidence_pct+'% · observed accuracy '+x.observed_accuracy_pct+'%'));}
+  }else host.textContent=evidenceText;
  }catch(e){if(active())host.textContent=e.message;}
 }
 $('gbBlindAudit').onclick=()=>gbLoadBlindAudit(false);
@@ -979,7 +1018,8 @@ $('gbBlindLock').onclick=async()=>{
   const x=gbBlindReceipt;
   status.textContent=x.instrument+' · locked through '+cutoff+' · last stored close '+x.close+' ('+x.observationDay+') · '+x.source+
    ' · '+(x.rule?'Historical rule state: '+x.rule:'Historical rule unavailable; insufficient sample')+
-   '. Later data not fetched. Evidence SHA-256 '+x.digest;
+   '. Later data not fetched. Evidence SHA-256 '+x.digest+
+   (r.blind_calibration?' · Retrospective heldout calibration '+r.blind_calibration.state+' · training returns '+r.blind_calibration.training_count:'');
   $('gbBlindThrough').disabled=false;
  }catch(e){if(active())status.textContent=e.message;}
  finally{if(active())$('gbBlindLock').disabled=false;}
@@ -998,7 +1038,11 @@ $('gbBlindReveal').onclick=async()=>{
    throw Error('Server evidence receipt did not match the locked baseline');
   const outcome=gbBlindReveal(r,baseline,day);
   out.textContent='Later stored close '+outcome.close+' on '+outcome.observationDay+' was '+outcome.direction+' versus the locked baseline. '+
-   'Observation only. Not a fill, an accuracy check or a trade result.';
+   'Observation only, not a fill or trade result. ';
+  const cal=r.blind_calibration;
+  if(cal?.state==='scored')out.textContent+='First heldout '+cal.test_day+' · empirical category '+cal.classification+' versus '+cal.actual_direction+' · Brier '+cal.brier+'. Retrospective calibration only; no forecast certification.';
+  else if(cal?.state==='abstained')out.textContent+='Heldout calibration abstained: '+cal.reason+'.';
+  else out.textContent+='No heldout calibration evidence.';
  }catch(e){if(active())out.textContent=e.message==='no_new_blind_observation'?'No new observation after the cutoff in that window':e.message;}
  finally{if(active())$('gbBlindReveal').disabled=false;}
 };
