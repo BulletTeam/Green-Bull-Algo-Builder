@@ -1363,6 +1363,21 @@ class MarketMixin:
             return dict(revision=row["revision"],layout=layout)
         return dict(revision=0,layout=None)
 
+    def lab_strategy_citation(self,token,body):
+        """Inspect retained immutable identity, independent of executability or archive state."""
+        from gb_backend.ai.research_artifacts import notebook_citations
+        from gb_backend.strategy.pg_strategy_library import verify_saved_revision
+        ref=notebook_citations([dict(kind='strategy_revision',**body)])[0]
+        with self.workspace(token) as (c,owner):
+            row=q(c,"""SELECT name,instrument,settings,revision_hash,archived_at FROM gb_private.strategy_library
+                WHERE owner_id=:u AND strategy_id=:s AND revision_hash=:h""",
+                u=owner,s=uuid.UUID(ref['strategy_id']),h=ref['snapshot_hash']).mappings().first()
+            if row is None:raise Denied('not_found')
+            verify_saved_revision(row)
+            return dict(strategy_id=ref['strategy_id'],snapshot_hash=ref['snapshot_hash'],
+                name=row['name'],instrument=row['instrument'],case_count=len(row['settings']['cases']),
+                archived=row['archived_at'] is not None,execution_eligible=False,live_orders_enabled=False)
+
     def _authorize_notebook_citations(self,token,citations,receipt):
         """Verify each retained owner-scoped reference; never recompute a scan or backtest."""
         from gb_backend.ai.research_artifacts import notebook_citations
@@ -1371,14 +1386,7 @@ class MarketMixin:
         for ref in notebook_citations(citations):
             kind=ref['kind']
             if kind=='strategy_revision':
-                # Archived immutable revisions may remain cited in historical notebooks.
-                # Read only the exact owner row and verify the settings hash; never resolve latest.
-                from gb_backend.strategy.pg_strategy_library import verify_saved_revision
-                with self.workspace(token) as (c,owner):
-                    row=q(c,"""SELECT name,instrument,settings,revision_hash FROM gb_private.strategy_library
-                        WHERE owner_id=:u AND strategy_id=:s AND revision_hash=:h""",u=owner,s=uuid.UUID(ref['strategy_id']),h=ref['snapshot_hash']).mappings().first()
-                    if row is None:raise Denied('not_found')
-                    verify_saved_revision(row)
+                self.lab_strategy_citation(token,{k:ref[k] for k in ('strategy_id','snapshot_hash')})
             elif kind in ('backtest_run','scan_definition'):
                 with self.workspace(token) as (c,owner):
                     if kind=='backtest_run':

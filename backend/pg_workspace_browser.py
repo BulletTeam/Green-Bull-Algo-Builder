@@ -2009,6 +2009,8 @@ def exercise_browser(pools,directory,root):
             page.get_by_label("Citation saved strategy revision",exact=True).select_option(saved["strategy_id"]+"|"+saved["snapshot_hash"])
             page.get_by_role("button",name="Link strategy citation",exact=True).click()
             expect(page.get_by_text("Strategy revision "+saved["strategy_id"],exact=False)).to_be_visible()
+            page.get_by_role("button",name="Inspect citation 3",exact=True).click()
+            expect(page.get_by_text("Read-only saved identity",exact=False)).to_contain_text("0 case(s) · execution not evaluated")
             page.get_by_role("button",name="Load citation completed runs",exact=True).click()
             page.get_by_label("Citation completed run",exact=True).select_option(str(citation_run))
             page.get_by_role("button",name="Link completed run citation",exact=True).click()
