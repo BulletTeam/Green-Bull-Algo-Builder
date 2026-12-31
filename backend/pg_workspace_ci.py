@@ -209,6 +209,15 @@ def exercise_workspace(pools,directory):
         guardian="/api/admin/guardian"
         assert a.get(guardian).status_code==403
         with client() as anonymous:assert anonymous.get(guardian).status_code==401
+        bundle="/api/workspace/charts/stress-bundle"
+        post(a,bundle,{},403)
+        with client() as anonymous:post(anonymous,bundle,{},401)
+        post(o,bundle,{"snapshots":[]},400)
+        assert o.post(bundle,json={},headers={"Origin":"https://other.example"}).status_code==403
+        stress=post(o,bundle,{})
+        assert not stress["execution_eligible"] and not stress["live_orders_enabled"]
+        assert stress["declared_count"]==0 and all(v=="unavailable" for v in stress["coverage"].values())
+        print("OWNER CHART STRESS BUNDLE PASS: verified session scope only, unavailable no-data coverage, owner and CSRF guards",flush=True)
         healthy={k:dict(state="healthy",evidence={"interval_seconds":30}) for k in CHECKS}
         record_cycle(pools["identity"],healthy)
         assert o.get(guardian).json()["supervisor_state"]=="observed"
