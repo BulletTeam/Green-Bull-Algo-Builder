@@ -278,6 +278,24 @@ def _quant_scanner(browser, origin, alice, bob):
             assert alice.request.post(origin+"/api/admin/data-center/scheduler",headers={"Origin":origin,"X-GB-Principal":alice_uid},
                 data={"action":"pause"}).status==403
             assert ops.request.get(origin+"/api/admin/data-center",headers={"X-GB-Principal":alice_uid}).status==409
+            _open_quant_page(op,"Alerts")
+            op.locator("#quantNoticePrefs summary").click()
+            expect(op.locator("#quantNoticePrefStatus")).to_contain_text("Saved preferences")
+            expect(op.locator("#quantAnnounceForm")).to_be_visible()
+            op.locator("#quantAnnounceForm").get_by_label("Announcement message").fill("Quant fixture announcement")
+            op.once("dialog",lambda d:d.accept())
+            with op.expect_response(lambda r:r.url==origin+"/api/admin/announcements/create") as published:
+                op.locator("#quantAnnounceForm").get_by_role("button",name="Publish announcement").click()
+            assert published.value.ok and published.value.request.header_value("x-gb-principal")==login.json()["uid"]
+            msg=op.locator("#quantAnnouncements article").filter(has_text="Quant fixture announcement")
+            expect(msg).to_be_visible()
+            assert any(x["id"]==published.value.json()["id"] for x in alice.request.get(origin+"/api/announcements").json()["items"])
+            assert alice.request.post(origin+"/api/admin/announcements/withdraw",headers={"Origin":origin,"X-GB-Principal":alice_uid},data={"announcement_id":published.value.json()["id"]}).status==403
+            op.once("dialog",lambda d:d.accept())
+            with op.expect_response(lambda r:r.url==origin+"/api/admin/announcements/withdraw") as withdrawn:
+                msg.get_by_role("button",name="Withdraw announcement").click()
+            assert withdrawn.value.ok and withdrawn.value.json()["withdrawn"] is True
+            expect(msg).to_have_count(0)
         _open_quant_page(p,"Portfolio")
         expect(p.locator("#portfolioStatus")).to_contain_text("manual holdings")
         ticker="AAQPORTVIEW"
@@ -625,6 +643,33 @@ def _quant_scanner(browser, origin, alice, bob):
                 data={"event_id":item["event_id"],"read":True}).status==409
         else:
             expect(p.locator("#quantNoticeStatus")).to_have_text("No recorded notifications")
+        p.locator("#quantNoticePrefs summary").click()
+        expect(p.locator("#quantNoticePrefStatus")).to_contain_text("Saved preferences")
+        expect(p.locator("#quantAnnounceForm")).to_be_hidden()
+        expect(p.locator("#quantNoticeCategories")).to_contain_text("Critical notices are always delivered")
+        pref=p.get_by_label("Noncritical market notices",exact=True)
+        initial=pref.is_checked()
+        with p.expect_response(lambda r:r.url==inbox_path+"preferences/save") as saved_pref:
+            pref.set_checked(not initial)
+        assert saved_pref.value.ok and saved_pref.value.request.header_value("x-gb-principal")==alice_uid
+        expect(p.locator("#quantNoticePrefStatus")).to_contain_text("Saved preferences")
+        expect(pref).to_be_checked(checked=not initial)
+        assert bob.request.post(inbox_path+"preferences/save",headers={"Origin":origin,"X-GB-Principal":alice_uid},
+            data={"category":"market","enabled":initial}).status==409
+        p.locator("#quantQuietStart").fill("22:00");p.locator("#quantQuietEnd").fill("06:00")
+        with p.expect_response(lambda r:r.url==inbox_path+"quiet-hours/save") as quiet:
+            p.locator("#quantQuietSave").click()
+        assert quiet.value.ok and quiet.value.json()["quiet_hours"]=={"start_minute":1320,"end_minute":360,"tz":"Asia/Kolkata"}
+        expect(p.locator("#quantNoticePrefStatus")).to_contain_text("Saved preferences")
+        _open_quant_page(p,"Settings");_open_quant_page(p,"Alerts");p.locator("#quantNoticePrefs summary").click()
+        expect(p.locator("#quantQuietStart")).to_have_value("22:00")
+        expect(p.locator("#quantQuietEnd")).to_have_value("06:00")
+        expect(pref).to_be_checked(checked=not initial)
+        p.locator("#quantQuietClear").click()
+        expect(p.locator("#quantQuietStart")).to_have_value("")
+        p.get_by_label("Noncritical market notices",exact=True).set_checked(initial)
+        expect(p.locator("#quantNoticePrefStatus")).to_contain_text("Saved preferences")
+        print("QUANT NOTIFICATION PREFERENCES PASS: canonical saved category and IST quiet hours reopen; critical unchanged; owner announcement authorized and withdrawn, other account denied",flush=True)
         expect(p.locator("#quantPaperControls")).to_be_hidden()
         assert not [r for r in requests if r.endswith(("/trading/live-start","/trading/start","/trading/reconcile","/trading/paper/stop"))]
         _open_quant_page(p,"Builder")
