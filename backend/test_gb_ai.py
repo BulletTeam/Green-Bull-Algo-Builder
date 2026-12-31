@@ -67,12 +67,20 @@ class Tests(unittest.TestCase):
             with self.assertRaises(ValueError):parse_command(cmd,ctx)
 
     def test_evidence(self):
+        bars = [
+            {'day':'2026-01-05','fetched_at':'2026-01-05T18:00:00+05:30',
+             'open':'100','high':'101','low':'99','close':'100'},
+            {'day':'2026-01-06','fetched_at':'2026-01-06T18:00:00+05:30',
+             'open':'100','high':'101','low':'89','close':'90'},
+        ]
         data=dict(**S,live=False,execution_eligible=False,source='stored_yahoo_daily',status='stored_history',
-                  bars=[{'day':'2026-01-06','fetched_at':'2026-01-06T18:00:00+05:30'}],metrics={'atr14':None,'sample_max_drawdown_pct':'0.0000'})
+                  bars=bars,metrics={'atr14':'999.0000','sample_max_drawdown_pct':'0.0000'})
         r=reply('risk',S,data)
         self.assertEqual(r['as_of'],'2026-01-06')
         self.assertIsNone(r['evidence'][0]['value'])
-        self.assertEqual(r['evidence'][2]['value'],'0.0000')
+        self.assertEqual(r['evidence'][2]['value'],'10.0000')
+        one=reply('risk',S,{**data,'bars':bars[:1]})
+        self.assertIsNone(one['evidence'][2]['value'])
         self.assertFalse(r['live']);self.assertFalse(r['voice_enabled'])
         for change in ({'symbol':'OTHER'},{'live':True},{'execution_eligible':True}):
             with self.assertRaises(ValueError):reply('risk',S,{**data,**change})
@@ -81,6 +89,63 @@ class Tests(unittest.TestCase):
     def _bars(self):
         rows=[(100,95,98),(102,97,101),(105,99,104),(110,103,108),(106,100,101),(103,96,97),(99,92,93),(96,90,95),(100,93,99),(103,96,102),(104,98,103)]
         return [{'day':'2026-01-%02d'%(i+1),'fetched_at':'2026-01-12T18:00:00+05:30','open':str(c),'high':str(h),'low':str(l),'close':str(c)} for i,(h,l,c) in enumerate(rows)]
+
+
+    def test_direct_reply_derives_display_values_from_exact_raw_observations(self):
+        from gb_backend.ai.prepared_math import prepared_daily_metrics
+        bars=self._bars()
+        data=dict(**S,live=False,execution_eligible=False,source='stored_yahoo_daily',
+                  status='stored_history',bars=bars,
+                  metrics={'latest_close':'999999','sma20':'1','sma50':'1','rsi14':'100',
+                           'change_20_observations_pct':'900'})
+        expected=prepared_daily_metrics(bars)
+        for task in ('research','backtest','walkforward','regime','structure','levels','gaps'):
+            with self.subTest(task=task):
+                result=reply(task,S,data)
+                actual={item['label']:item['value'] for item in result['evidence']}
+                self.assertEqual(actual,{'Stored close':expected['latest_close'],
+                    'SMA 20':expected['sma20'],'SMA 50':expected['sma50'],
+                    'RSI 14':expected['rsi14'],'20-observation return %':expected['change_20_observations_pct']})
+                self.assertFalse(result['execution_eligible'])
+
+    def test_direct_reply_rejects_malformed_observations_and_acquisition_clock(self):
+        bars=self._bars()
+        data=dict(**S,live=False,execution_eligible=False,source='stored_yahoo_daily',
+                  status='stored_history',bars=bars,metrics={'sample_max_drawdown_pct':'1.0000'})
+        bad_rows=[
+            [{k:v for k,v in bars[0].items() if k!='open'}],
+            [{**bars[0],'close':'NaN'}],
+            [bars[0],bars[0]],
+            [bars[1],bars[0]],
+            [{**bars[0],'fetched_at':'2026-01-12T18:00:00'}],
+            [{**bars[0],'fetched_at':'2025-12-31T18:00:00+05:30'}],
+            [{**bars[0],'fetched_at':'2099-01-01T18:00:00+05:30'}],
+            [{k:v for k,v in bars[0].items() if k!='fetched_at'}],
+        ]
+        for rows in bad_rows:
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                reply('risk',S,{**data,'bars':rows})
+        with self.assertRaises(ValueError):
+            reply('risk',S,{**data,'status':'no_history'})
+        with self.assertRaises(ValueError):
+            reply('risk',S,{**data,'bars':[]})
+
+    def test_longer_replay_and_regime_preserve_exact_bounded_summary(self):
+        from datetime import date,timedelta
+        from gb_backend.ai.prepared_math import prepared_daily_metrics
+        start=date(2025,1,1)
+        bars=[{'day':(start+timedelta(days=i)).isoformat(),
+               'fetched_at':'2025-06-01T18:00:00+05:30',
+               'open':str(i+100),'high':str(i+102),'low':str(i+99),'close':str(i+101)}
+              for i in range(130)]
+        data=dict(**S,live=False,execution_eligible=False,source='stored_yahoo_daily',
+                  status='stored_history',bars=bars,metrics={'sma20':'1'})
+        expected=prepared_daily_metrics(bars[-120:])
+        for task in ('walkforward','regime'):
+            result=reply(task,S,data)
+            self.assertEqual(dict((x['label'],x['value']) for x in result['evidence'])['SMA 20'],expected['sma20'])
+        with self.assertRaises(ValueError):
+            reply('risk',S,data)
 
     def test_levels_and_gaps_tasks_are_read_only(self):
         self.assertEqual(parse_command('Hey GB levels NSE:TEST',None)[0],'levels')
