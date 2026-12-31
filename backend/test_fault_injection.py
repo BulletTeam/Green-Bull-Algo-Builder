@@ -125,6 +125,76 @@ class FaultInjection(unittest.TestCase):
         with self.assertRaises(ValueError):
             pb.Playbook("place_order", lambda t, c: None, health=lambda *a: True)
 
+    def test_all_approved_generic_recovery_names_are_fenced_and_reconciled(self):
+        # These are injected, side-effect-free actions, not registered
+        # production service ports. Exercise the same guard for every name.
+        self.assertEqual(set(pb.APPROVED), {"restart_worker", "reconnect_feed",
+            "retry_idempotent_job", "resume_missing_data_fetch", "invalidate_cache",
+            "recover_checkpoint"})
+        for name in pb.APPROVED:
+            with self.subTest(playbook=name):
+                calls=[]
+                r=runner()
+                def action(target, context):
+                    calls.append(("action", target))
+                    context["healthy"]=True
+                def health(target, context):
+                    calls.append(("health", target))
+                    return context.get("healthy") is True
+                def reconcile(target, context):
+                    calls.append(("reconcile", target))
+                    return context["checkpoint_version"]==2
+                r.register(pb.Playbook(name, action, health=health, reconcile=reconcile))
+                valid=dict(expected_checkpoint_version=2,checkpoint_version=2)
+                invalid=(
+                    ({"dependencies":{"db":False}},"dependency_down:db"),
+                    ({"lease_owner":"other"},"ownership_mismatch"),
+                    ({"checkpoint_version":3},"checkpoint_version_mismatch"),
+                    ({"data_integrity_ok":False},"data_integrity_unverified"),
+                    ({"lease_expires_at":99},"lease_invalid"),
+                )
+                for patch_context, reason in invalid:
+                    with self.subTest(reason=reason):
+                        result=r.run(name,"fixture",ctx(**{**valid,**patch_context}))
+                        self.assertEqual((result["outcome"],result["attempts"]),("isolated",0))
+                        self.assertIn(reason,result["failed"])
+                        self.assertEqual(calls,[])
+                r.set_disabled(name,True,"fixture-admin")
+                self.assertEqual(r.run(name,"fixture",ctx(**valid))["outcome"],"disabled")
+                self.assertEqual(calls,[])
+                r.set_disabled(name,False,"fixture-admin")
+                result=r.run(name,"fixture",ctx(**valid))
+                self.assertEqual((result["outcome"],result["attempts"]),("recovered",1))
+                self.assertEqual(calls,[("action","fixture"),("health","fixture"),("reconcile","fixture")])
+
+    def test_all_approved_generic_recovery_names_rollback_on_failed_reconciliation(self):
+        # No real cache/service/feed/checkpoint is touched; each action changes
+        # only an in-memory fixture and is rolled back on reconciliation failure.
+        for name in pb.APPROVED:
+            with self.subTest(playbook=name):
+                calls=[]
+                context=ctx(value="original",expected_checkpoint_version=2,checkpoint_version=2)
+                def action(target, c):
+                    calls.append("action")
+                    c["value"]="changed"
+                def health(target, c):
+                    calls.append("health")
+                    return c["value"]=="changed"
+                def reconcile(target, c):
+                    calls.append("reconcile")
+                    return False
+                def rollback(target, c):
+                    calls.append("rollback")
+                    c["value"]="original"
+                r=runner()
+                r.register(pb.Playbook(name,action,health=health,reconcile=reconcile,
+                                       rollback=rollback,retry_budget=0))
+                result=r.run(name,"fixture",context)
+                self.assertEqual((result["outcome"],result["attempts"]),("rolled_back",1))
+                self.assertIn("reconciliation_failed",result["failed"])
+                self.assertEqual(calls,["action","health","reconcile","rollback"])
+                self.assertEqual(context["value"],"original")
+
     def test_token_expiry_and_broker_timeout_bounded_then_escalated(self):
         calls = []
         r = runner()
