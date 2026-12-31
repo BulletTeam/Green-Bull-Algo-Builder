@@ -248,6 +248,10 @@ def exercise_paper_receipt(pools):
                 host=SimpleNamespace(workspace=lambda token:nullcontext((c,owner)))
                 chart=TradingMixin.bound_paper_chart(host,"fixture",{"run_id":str(run)})
                 r=chart["paper_receipt"]
+                lifecycle=chart["paper_lifecycle"]
+                assert lifecycle["state"]=="reconciled",lifecycle
+                assert lifecycle["checkpoint_version"]==chart["version"] and lifecycle["observed_minute"]==sess["now"]
+                assert {e["id"] for g in lifecycle["cases"] for t in g["trades"] for l in t["legs"] for e in l["events"]}=={m["id"] for m in sess["execution_evidence"]["committed_markers"]}
                 assert r["state"]=="reconciled_model_receipt",r
                 assert r["saved_strategy_revision"]==selected["snapshot_hash"] and r["engine_settings_sha256"]==engine_hash
                 assert r["saved_strategy_revision"]!=latest["snapshot_hash"] and r["strategy_id"]==selected["strategy_id"]
@@ -313,7 +317,7 @@ def exercise_paper_receipt(pools):
         pending_sess.update(id=str(pending_id),settings=pending_settings,strategy_revision=digest,
                             strategy_id=picked["strategy_id"],_checkpoint_store=pending_store)
         pending_store.save(pending_sess,new=True)
-        saw_pending=False;saw_reentry=False
+        saw_pending=False;saw_reentry=False;pending_chart=None;pending_item=None;pending_keys=None
         for tick in range(fixture.start+2,fixture.start+7):
             gb.paper_tick(pending_sess,data,tick)
             for trade in pending_sess["today"]:
@@ -332,7 +336,21 @@ def exercise_paper_receipt(pools):
             pending_store.save(pending_sess,model_contracts=contracts,exchange="NSE")
             if any(t["credit_state"]=="modeled_pending_reentry" for t in pending_sess["today"]):
                 assert not pending_sess["execution_evidence"]["open_legs"]
-            if saw_reentry:break
+                before_read=ledger_state(pending_id)
+                with w.workspace(owner) as c:
+                    host=SimpleNamespace(workspace=lambda token:nullcontext((c,owner)))
+                    pending_chart=TradingMixin.bound_paper_chart(host,"fixture",{"run_id":str(pending_id)})
+                    pending_item=next(x for x in list_runs(c,owner)["items"] if x["run_id"]==str(pending_id))
+                assert ledger_state(pending_id)==before_read
+                t=pending_chart["paper_lifecycle"]["cases"][0]["trades"][0]
+                assert t["state"]=="modeled_pending_reentry" and all(not l["remaining_quantity"] for l in t["legs"])
+                pending_keys=(t["trade_id"],[l["leg_id"] for l in t["legs"]])
+            if saw_reentry:
+                with w.workspace(owner) as c:reentered=read_chart(c,owner,pending_id)["paper_lifecycle"]
+                t=reentered["cases"][0]["trades"][0]
+                assert t["trade_id"]==pending_keys[0] and [l["leg_id"] for l in t["legs"][:2]]==pending_keys[1]
+                assert t["state"]=="modeled_open_mark" and len(t["legs"])>2
+                break
         assert saw_pending and saw_reentry
     print("PG PAPER TERMINAL TRACE PASS: invalid terminal event/mark/credit state unchanged; partial, mixed, closed and actual pending reentry preserved",flush=True)
     print("PG PAPER PLAIN CAS PASS: initial/model/clock/P&L/evidence mutations rejected; valid diagnostics, EOD relocation and open-position stop preserved",flush=True)
@@ -343,6 +361,16 @@ def exercise_paper_receipt(pools):
     with w.workspace(owner) as c:
         reopened=read_chart(c,owner,run)
         assert reopened["paper_receipt"]==chart["paper_receipt"]
+        assert reopened["paper_lifecycle"]["cases"]==chart["paper_lifecycle"]["cases"]
+        assert reopened["paper_lifecycle"]["checkpoint_version"]==reopened["version"]
+        from gb_backend.strategy.paper_lifecycle import read_paper_lifecycle
+        row=dict(c.execute(text("""SELECT snapshot,route_binding,version FROM gb_private.strategy_runs
+                             WHERE owner_id=:u AND run_id=:r"""),dict(u=owner,r=run)).mappings().one())
+        corrupt=deepcopy(row);corrupt["snapshot"]["execution_evidence"]["committed_markers"][0]["quantity"]+=10
+        assert read_paper_lifecycle(c,owner,run,corrupt,reopened["paper_receipt"])["state"]=="unavailable"
+        stale=dict(row,version=row["version"]+1)
+        assert read_paper_lifecycle(c,owner,run,stale,reopened["paper_receipt"])["state"]=="unavailable"
+        assert read_chart(c,owner,run)["paper_lifecycle"]==reopened["paper_lifecycle"]
         item=next(x for x in list_runs(c,owner)["items"] if x["run_id"]==str(run))
         # Use the versions paired to each stored receipt for the reviewed UI.
         both_item=dict(item,version=both["version"])
@@ -356,11 +384,14 @@ def exercise_paper_receipt(pools):
         except Denied:pass
         else:raise AssertionError("cross-owner Paper receipt accepted")
     fixture.doCleanups()
-    exercise_mobile_receipt(both_item,both,mixed_item,mixed)
+    assert [g["case_index"] for g in both["paper_lifecycle"]["cases"]]==[0,2]
+    assert any(e["kind"]=="partial" for g in both["paper_lifecycle"]["cases"] for t in g["trades"] for l in t["legs"] for e in l["events"])
+    exercise_mobile_receipt(both_item,both,mixed_item,mixed,pending_item,pending_chart)
+    print("PG PAPER CASE LIFECYCLE PASS: exact case/leg/event IDs, partial/mixed/closed, pending/reentry continuity, no read mutation, corrupt/stale/foreign unavailable, actual mobile",flush=True)
     print("PG PAPER MULTICASE RECEIPT PASS: selected older immutable Library hash, exact normalized input hash, all-case persisted model P&L, RLS, simulated-only ledger and actual mobile view",flush=True)
 
 
-def exercise_mobile_receipt(item,both,mixed_item,mixed):
+def exercise_mobile_receipt(item,both,mixed_item,mixed,pending_item,pending_chart):
     from playwright.sync_api import sync_playwright,expect
     from gb_backend.web.desk.quant_lab_shell import PAPER_REVIEW_HTML,PAPER_REVIEW_JS
     ui=Path(__file__).resolve().parents[1]/"builder/ui/js/00_core.js"
@@ -396,13 +427,27 @@ def exercise_mobile_receipt(item,both,mixed_item,mixed):
             expect(marks).to_contain_text("Case 3 · Same")
             expect(marks).to_contain_text("₹60.00")
             expect(marks).to_contain_text("−₹40.00")
+            expect(marks).to_contain_text("Lifecycle · Case 1 · Same")
+            expect(marks).to_contain_text("Lifecycle · Case 3 · Same")
+            expect(marks).to_contain_text("partial · 10 × ₹")
+            expect(marks).to_contain_text("Terminal mark")
             page.evaluate("([i,r])=>{fixtureItem=i;fixtureChart=r;}",[mixed_item,mixed])
             button.click()
             expect(marks).to_contain_text("Closed trade P&L −₹40.00 · Open trade MTM ₹60.00")
+            expect(marks).to_contain_text("Closed model trade")
+            page.evaluate("()=>{fixtureChart=structuredClone(fixtureChart);fixtureChart.paper_lifecycle.cases[0].trades[0].legs[0].events[0].quantity+=10;}")
+            button.click()
+            expect(page.locator("#quantRunEvidenceStatus")).to_contain_text("Stored run unavailable")
+            expect(marks).not_to_contain_text("Case-level modeled lifecycle")
+            page.evaluate("([i,r])=>{fixtureItem=i;fixtureChart=r;}",[mixed_item,mixed])
             page.evaluate("()=>{fixtureChart=structuredClone(fixtureChart);fixtureChart.paper_receipt.total_pnl=60;}")
             button.click()
             expect(page.locator("#quantRunEvidenceStatus")).to_contain_text("Stored run unavailable")
             expect(marks).not_to_contain_text("Total model P&L")
+            page.evaluate("([i,r])=>{fixtureItem=i;fixtureChart=r;quantPaper.bind('owner');quantPaper.show('paper');}",[pending_item,pending_chart])
+            button.click()
+            expect(marks).to_contain_text("Pending re-entry · no open model legs")
+            expect(marks).to_contain_text("Remaining 0")
             assert all(p.endswith(("/runs","/templates","/chart")) for p in page.evaluate("fixtureCalls"))
             assert not errors and not external,(errors,external)
             ctx.close()

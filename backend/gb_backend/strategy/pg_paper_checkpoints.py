@@ -330,7 +330,10 @@ def read_chart(c,owner,run_id):
                     **grouped,
                     execution_evidence=evidence,worker_liveness="not_started",live_orders_enabled=False,
                     server_review=live_review_checkpoint_status(row["snapshot"],evidence))
-    return checkpoint_chart(row,run_id)
+    chart=checkpoint_chart(row,run_id)
+    from .paper_lifecycle import read_paper_lifecycle
+    chart["paper_lifecycle"]=read_paper_lifecycle(c,owner,run_id,row,chart["paper_receipt"])
+    return chart
 
 def validate_recovery_binding(row,sess,owner,run_id,binding):
     """Fence the immutable persisted identity before a recovery CAS."""
