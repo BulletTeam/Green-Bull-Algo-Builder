@@ -678,6 +678,26 @@ def _quant_scanner(browser, origin, alice, bob):
         assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
         from quant_copilot_browser import exercise_quant_copilot
         exercise_quant_copilot(p,origin,alice_uid,"FIXTUREB")
+        # Same owner retained the Desk citation fixture earlier; read it from
+        # normal Quant notebook, not a second backtest or a broker request.
+        p.locator("#dockTools").get_by_role("button",name="Research Notepad",exact=True).click()
+        p.get_by_role("button",name="Load citation strategies",exact=True).click()
+        pick=p.get_by_label("Citation saved strategy revision",exact=True)
+        option=pick.locator("option").filter(has_text="BROWSER STRATEGY")
+        expect(option).to_have_count(1)
+        pick.select_option(value=option.get_attribute("value"))
+        with p.expect_response(lambda r:r.url==origin+"/api/workspace/backtest/reports") as runs:
+            p.get_by_role("button",name="Load citation completed runs",exact=True).click()
+        assert runs.value.ok and runs.value.request.header_value("x-gb-principal")==alice_uid
+        retained=runs.value.json()["items"][0]
+        p.get_by_label("Citation completed run",exact=True).select_option(retained["run_id"])
+        p.get_by_role("button",name="Link completed run citation",exact=True).click()
+        expect(p.get_by_text("Completed historical run "+retained["run_id"],exact=False)).to_be_visible()
+        with p.expect_response(lambda r:r.url==origin+"/api/workspace/backtest/report") as opened:
+            p.get_by_role("button",name="Inspect citation 1",exact=True).click()
+        assert opened.value.ok and opened.value.request.header_value("x-gb-principal")==alice_uid
+        expect(p.get_by_text("Retained historical simulation",exact=False)).to_be_visible()
+        print("QUANT COMPLETED RUN CITATION PASS: normal notebook read exact existing retained report without recomputation",flush=True)
         from pinned_chart_range_browser import exercise_pinned_chart_range_browser
         exercise_pinned_chart_range_browser(p,origin)
         from option_archive_browser import exercise_option_archive_browser
@@ -2340,6 +2360,40 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#dockSelection")).to_contain_text("Stress fixture")
             page.get_by_label("Research note",exact=True).fill("browser private research")
             page.get_by_label("Notebook title",exact=True).fill("Research journal")
+            # Actual owner-scoped citation sources. Retain a synthetic completed report through the
+            # canonical persistence service; this is a citation test, not a simulated-order claim.
+            from gb_backend.strategy.pg_backtest_reports import retain as retain_citation_run
+            from gb_backend.strategy.pg_strategy_library import export_owned as citation_strategy
+            citation_owner=uuid.UUID(page.request.get(origin+"/api/auth/me").json()["uid"])
+            citation_run=uuid.uuid4()
+            with auth.workspaces.workspace(citation_owner) as connection:
+                source_strategy=citation_strategy(connection,citation_owner,saved["strategy_id"])
+                retain_citation_run(connection,citation_owner,citation_run,"f"*64,source_strategy,
+                    dict(backtest_performed=True,execution_eligible=False,live_orders_enabled=False,strategy_id=saved["strategy_id"],snapshot_hash=saved["snapshot_hash"],result=dict(stats=dict(all=dict(trades=1))),test_scope="citation_only_fixture"),{})
+            citation_scan=page.evaluate("""async()=>api('/api/workspace/scans/save',{name:'Browser citation scan',criteria:{exchange:'NSE',as_of:null,filters:{group:'all',children:[{left:{field:'close',offset:0},op:'gt',right:{number:'100'}}]}}})""")
+            citation_report=page.evaluate("""async()=>{const x=(await api('/api/workspace/research/library')).items.find(x=>x.timeframe==='daily');return api('/api/workspace/research/read',{report_id:x.report_id});}""")
+            page.get_by_role("button",name="Load citation research snapshots",exact=True).click()
+            page.get_by_label("Citation saved research snapshot",exact=True).select_option(citation_report["report_id"])
+            page.get_by_role("button",name="Link exact research citation",exact=True).click()
+            expect(page.get_by_text("Saved research snapshot · "+citation_report["report_id"],exact=False)).to_be_visible()
+            page.get_by_label("Citation first observed day",exact=True).fill(citation_report["report"]["bars"][0]["day"])
+            page.get_by_label("Citation last observed day",exact=True).fill(citation_report["report"]["bars"][-1]["day"])
+            page.get_by_role("button",name="Link exact research citation",exact=True).click()
+            expect(page.get_by_text("Stored daily range ",exact=False)).to_be_visible()
+            page.get_by_role("button",name="Load citation strategies",exact=True).click()
+            page.get_by_label("Citation saved strategy revision",exact=True).select_option(saved["strategy_id"]+"|"+saved["snapshot_hash"])
+            page.get_by_role("button",name="Link strategy citation",exact=True).click()
+            expect(page.get_by_text("Strategy revision "+saved["strategy_id"],exact=False)).to_be_visible()
+            page.get_by_role("button",name="Inspect citation 3",exact=True).click()
+            expect(page.get_by_text("Read-only saved identity",exact=False)).to_contain_text("0 case(s) · execution not evaluated")
+            page.get_by_role("button",name="Load citation completed runs",exact=True).click()
+            page.get_by_label("Citation completed run",exact=True).select_option(str(citation_run))
+            page.get_by_role("button",name="Link completed run citation",exact=True).click()
+            expect(page.get_by_text("Completed historical run "+str(citation_run),exact=False)).to_be_visible()
+            page.get_by_role("button",name="Load citation saved scans",exact=True).click()
+            page.get_by_label("Citation saved scan definition",exact=True).select_option(citation_scan["scan_id"])
+            page.get_by_role("button",name="Link saved scan definition citation",exact=True).click()
+            expect(page.get_by_text("Saved scan definition (not match) "+citation_scan["scan_id"],exact=False)).to_be_visible()
             page.get_by_label("Research hypothesis",exact=True).fill("Compare evidence")
             page.get_by_role("button",name="Add heading",exact=True).click()
             page.get_by_label("Heading 1",exact=True).fill("Evidence notes")
@@ -2585,6 +2639,10 @@ def exercise_browser(pools,directory,root):
             expect(page.get_by_label("Notebook title",exact=True)).to_have_value("Research journal")
             expect(page.get_by_label("Verify source",exact=True)).to_be_checked()
             expect(page.get_by_label("Heading 1",exact=True)).to_have_value("Evidence notes")
+            for i,expected_citation in enumerate(("Immutable saved source","Stored daily range ·","Read-only saved identity","Retained historical simulation","Saved criteria only"),1):
+                page.get_by_role("button",name="Inspect citation "+str(i),exact=True).click()
+                expect(page.get_by_text(expected_citation,exact=False)).to_be_visible()
+            print("NOTEBOOK TYPED CITATIONS PASS: actual owner snapshot/range, exact revision, retained run and definition links reopen and inspect via user controls; no new run")
             expect(page.get_by_label("Paragraph 2",exact=True)).to_have_value("<script>literal only</script>")
             expect(page.get_by_label("Table 3 row 1 column 1",exact=True)).to_have_value("Risk")
             expect(page.get_by_label("Table 3 row 2 column 1",exact=True)).to_have_value("=1+2")

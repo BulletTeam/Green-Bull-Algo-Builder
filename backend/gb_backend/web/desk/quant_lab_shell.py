@@ -1693,10 +1693,10 @@ const quantSession=(()=>{
  const postOperations=new Set([
   'scans/run','scans/snapshot','scans/history','scans/save','scans/archive','scans/strategy-setup',
   'notifications/list','notifications/mark','notifications/preferences/save','notifications/quiet-hours/save','quant-lab/preload',
-  'instrument/research','research','research/read','research/save','research/compare','backtest/coverage',
+  'instrument/research','research','research/read','research/save','research/compare','backtest/coverage','backtest/reports','backtest/report',
   'research/shares/create','research/shares/read','research/shares/revoke',
   'charts/stress-bundle','research/chart/calendar-studies','labs/catalog','labs/data','labs/engines','labs/evidence',
-  'labs/replay/acquired/prepare','labs/replay/acquired/reopen',
+  'labs/replay/acquired/prepare','labs/replay/acquired/reopen','labs/citations/strategy',
   'labs/projects/read','labs/projects/save','labs/projects/history','labs/projects/revision',
   'labs/projects/chart-preferences','labs/save','labs/options/catalog','labs/options/model','labs/options/risk',
   'labs/options/history/expiries','labs/options/history/contracts','labs/options/history/read','labs/options/history/snapshot','labs/options/history/term',
