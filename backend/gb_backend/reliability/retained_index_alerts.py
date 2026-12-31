@@ -8,12 +8,17 @@ attempt in that observer. Durable event IDs still deduplicate restarts.
 from datetime import datetime,time
 from decimal import Decimal,DecimalException,localcontext
 from threading import Lock
+import re
 from sqlalchemy import text
 from .retained_index_stress import IST,LANES,MINUTE,collect_retained_index_stress,stress_clock
 from .stress import additional_alerts,policy,DEFAULT_WARNING,DEFAULT_CRITICAL
 
 READ_RECHECK_MS=10_000
 MAX_READ_ATTEMPTS=6
+
+
+def _display_pct(raw):
+    return isinstance(raw,str) and re.fullmatch(r"-?\d{1,30}\.\d{4}",raw) is not None
 
 
 def due_bucket(clock):
@@ -69,14 +74,17 @@ def _lane_rows(bundle,clock,lane,symbol,label,warning,critical):
     windows=r.get("windows")
     if not isinstance(windows,list) or len(windows)!=2:return None
     for n,window in zip((1,5),windows):
-        if not isinstance(window,dict) or window.get("minutes")!=n:return None
+        if not isinstance(window,dict) or type(window.get("minutes")) is not int or window["minutes"]!=n:return None
         if expected<n:
             if window.get("state")!="unavailable":return None
         elif (window.get("state") not in ("normal","warning","critical")
-              or window.get("first_ms")!=(due-n+1)*MINUTE or window.get("last_ms")!=due*MINUTE
-              or window.get("direction") not in ("up","down","flat")):return None
+              or type(window.get("first_ms")) is not int or type(window.get("last_ms")) is not int
+              or window["first_ms"]!=(due-n+1)*MINUTE or window["last_ms"]!=due*MINUTE
+              or window.get("direction") not in ("up","down","flat")
+              or any(window.get(k) not in ("normal","warning","critical") for k in ("up_state","down_state"))
+              or not all(_display_pct(window.get(k)) for k in ("return_pct","close_return_pct","up_pct","down_pct"))):return None
     chosen=next((win for win in windows if win["minutes"]==r.get("minutes")),None)
-    if (chosen is None or any(k not in r or k not in chosen or r[k]!=chosen[k]
+    if (type(r.get("minutes")) is not int or chosen is None or any(k not in r or k not in chosen or r[k]!=chosen[k]
                             for k in ("state","direction","return_pct","close_return_pct","trigger_kind"))):
         return None
     gap=r.get("observed_gap")
@@ -84,10 +92,13 @@ def _lane_rows(bundle,clock,lane,symbol,label,warning,critical):
     if expected==1:
         if gap.get("state")!="unavailable":return None
     elif (gap.get("state") not in ("normal","warning","critical")
-          or gap.get("previous_ms")!=(due-1)*MINUTE or gap.get("current_ms")!=due*MINUTE):return None
+          or type(gap.get("previous_ms")) is not int or type(gap.get("current_ms")) is not int
+          or gap["previous_ms"]!=(due-1)*MINUTE or gap["current_ms"]!=due*MINUTE
+          or gap.get("direction") not in ("up","down","flat") or not _display_pct(gap.get("return_pct"))):return None
     try:
         w,c=policy(warning,critical)
-        if Decimal(r["warning_pct"])!=w or Decimal(r["critical_pct"])!=c:return None
+        if (not all(isinstance(r.get(k),str) and 0<len(r[k])<=48 for k in ("warning_pct","critical_pct"))
+                or Decimal(r["warning_pct"])!=w or Decimal(r["critical_pct"])!=c):return None
         alerts=additional_alerts(r)
         if r["state"] in ("warning","critical"):
             alerts.insert(0,dict(kind="primary",direction=r["direction"],state=r["state"],
@@ -97,9 +108,11 @@ def _lane_rows(bundle,clock,lane,symbol,label,warning,critical):
             state,kind,direction,n=a["state"],a["kind"],a["direction"],a["minutes"]
             if (kind not in ("primary","observed_excursion","observed_opening_gap")
                     or state not in ("warning","critical") or direction not in ("up","down")
-                    or type(n) is not int or n not in (1,5) or a["last_ms"]!=due*MINUTE):return None
+                    or type(n) is not int or n not in (1,5) or type(a["last_ms"]) is not int or a["last_ms"]!=due*MINUTE):return None
             threshold=c if state=="critical" else w
-            change=Decimal(a["return_pct"])
+            raw=a["return_pct"]
+            if not _display_pct(raw):return None
+            change=Decimal(raw)
             # Evaluator uses unrounded values; display values have 4 places.
             if not change.is_finite():return None
             with localcontext() as ctx:

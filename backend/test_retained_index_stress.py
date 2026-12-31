@@ -230,6 +230,15 @@ class RetainedIndexStress(TestCase):
         self.assertEqual(notices(altered,NOW),[])
         altered=deepcopy(bundle);altered["benchmarks"][0]["direction"]="up"
         self.assertEqual(notices(altered,NOW),[])
+        for path,field,value in (
+            (("windows",0),"minutes",True), (("windows",0),"last_ms",float(bundle["benchmarks"][0]["last_closed_minute_start_ms"])),
+            (("windows",0),"return_pct","1E999999"), (("windows",0),"up_pct","1E999999"),
+            (("observed_gap",),"current_ms",float(bundle["benchmarks"][0]["last_closed_minute_start_ms"])),
+        ):
+            altered=deepcopy(bundle);target=altered["benchmarks"][0]
+            for part in path:target=target[part]
+            target[field]=value
+            self.assertEqual(notices(altered,NOW),[],(path,field))
 
     def test_uncertain_notice_mutation_is_never_retried_in_same_due_bucket(self):
         from contextlib import contextmanager
