@@ -262,7 +262,7 @@ def partial_target_plan(tg,L,raw_e,side,sl0,tp):
     return books
 
 
-def single_leg_realized_amount(value):
+def model_realized_amount(value):
     """Canonical settled model P&L in exact persisted cents for sizing."""
     from decimal import Decimal,InvalidOperation
     if isinstance(value,bool):raise ValueError("Invalid realized model P&L")
@@ -757,7 +757,7 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
     sl_first = bool(G["sl_first"])
     # Backtest and Paper replay use the exact same serial single-leg equity
     # basis. Prior closed cents can be restored without rounding drift.
-    size_state = {"cum": single_leg_realized_amount(prior_single_pnl)}
+    size_state = {"cum": model_realized_amount(prior_single_pnl)}
 
     def locate(ex, typ, stk, te):
         ct = D.opt.get((ex, typ, float(stk)))
@@ -965,7 +965,7 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
                 break
             dpnl += r["net"]
             cursor = r["exit_t"]
-            size_state["cum"] += single_leg_realized_amount(round(r["net"],2))
+            size_state["cum"] += model_realized_amount(round(r["net"],2))
             if (G["day_loss"] > 0 and dpnl <= -G["day_loss"]) or (G["day_profit"] > 0 and dpnl >= G["day_profit"]):
                 break
 
