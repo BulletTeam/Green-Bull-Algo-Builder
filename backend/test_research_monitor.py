@@ -64,6 +64,38 @@ class ResearchMonitorTests(TestCase):
         third["items"][0]["result"]["regime"]="tampered"
         self.assertNotEqual(self.m.snapshot(self.ids)["items"][0]["result"]["regime"],"tampered")
 
+    def test_actual_monitor_sweep_keeps_foreground_report_and_chart_warm(self):
+        from unittest.mock import patch
+        from gb_backend.ai import prepared_math,workspace_research
+        from gb_backend.database.pg_market import MarketMixin
+        cache=prepared_math.PreparedMath(max_entries=4)
+        data=history(150)
+        data.update(symbol="FOREGROUND",exchange="NSE",instrument=dict(id=str(UUID(int=99)),isin="fixture"))
+        with patch.object(prepared_math,"PUBLIC_MATH",cache),patch.object(workspace_research,"analyze",wraps=workspace_research.analyze) as analysis:
+            report=MarketMixin._prepare_workspace_report(data,"daily",120,TODAY)
+            chart=prepared_math.prepared_chart_sma(data["bars"][-120:])
+            self.assertEqual(analysis.call_count,1)
+            self.m.prepare=lambda d,today:MarketMixin._prepare_workspace_report(d,"daily",120,today)
+            # Actual ResearchMonitor background context enters the same public
+            # canonical dependency graph for all three distinct instruments.
+            self.sweep()
+            self.assertEqual(analysis.call_count,4)
+            monitor=self.m.snapshot(self.ids)
+            self.assertEqual(monitor["completed_sweeps"],1)
+            self.assertEqual(monitor["counters"]["recomputed"],3)
+            self.assertEqual(monitor["counters"]["failed"],0)
+            self.assertEqual([row["state"] for row in monitor["items"]],["checked"]*3)
+            # Public foreground route reopens the exact report, not a summary.
+            self.assertEqual(MarketMixin._prepare_workspace_report(data,"daily",120,TODAY),report)
+            self.assertEqual(analysis.call_count,4,"background sweep evicted foreground report")
+            with patch.object(prepared_math,"public_disk_key",side_effect=AssertionError("unexpected durable access")):
+                before=cache.stats()["domains"]["chart-sma-v1"]["cold_leaders"]
+                self.assertEqual(prepared_math.prepared_chart_sma(data["bars"][-120:]),chart)
+                self.assertEqual(cache.stats()["domains"]["chart-sma-v1"]["cold_leaders"],before)
+            self.assertEqual(cache.stats()["foreground_entries"],3)
+            self.assertLessEqual(cache.stats()["entries"],4)
+            self.assertLessEqual(cache.stats()["bytes"],cache.max_bytes)
+
     def test_failure_isolation_and_removed_identity(self):
         self.bad.add(self.ids[0])
         self.m.cycle()

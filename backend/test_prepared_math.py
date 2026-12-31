@@ -336,6 +336,127 @@ class PreparedMathTests(TestCase):
             self.assertEqual(b.result(timeout=3),2)
         self.assertEqual((c.stats()["fingerprinting"],c.stats()["running"],c.stats()["inflight"]),(0,0,0))
 
+    def test_background_catalog_sweep_preserves_foreground_cross_domain_cache(self):
+        from gb_backend.ai.prepared_math import background_preparation, PUBLIC_METHODS
+        c=PreparedMath(max_entries=4,max_bytes=1024)
+        calls=[]
+        def request(method,source):
+            return c.get(method,source,lambda:(calls.append((method,source)),{"source":source})[1])
+        for domain in (PUBLIC_METHODS[1],PUBLIC_METHODS[3]):
+            request(domain,["foreground"])
+        with background_preparation():
+            for i in range(10):
+                request(PUBLIC_METHODS[0],["monitor",i])
+                request(PUBLIC_METHODS[2],["monitor",i])
+        for domain in (PUBLIC_METHODS[1],PUBLIC_METHODS[3]):
+            self.assertEqual(c.get(domain,["foreground"],lambda:self.fail("monitor evicted foreground")),
+                             {"source":["foreground"]})
+        self.assertEqual(c.stats()["foreground_entries"],2)
+        self.assertEqual(c.stats()["entries"],4)
+        self.assertLessEqual(c.stats()["bytes"],1024)
+        # A foreground hit on prepared background evidence promotes it.
+        request(PUBLIC_METHODS[2],["monitor",9])
+        self.assertEqual(c.stats()["foreground_entries"],3)
+        request(PUBLIC_METHODS[4],["fresh scanner"])
+        self.assertEqual(c.stats()["foreground_entries"],4)
+        # A now-full foreground working set must not be displaced.
+        before=c.stats()
+        with background_preparation():request(PUBLIC_METHODS[0],["monitor",10])
+        self.assertEqual(c.stats()["evicted"],before["evicted"])
+        self.assertEqual(c.stats()["background_retention_skipped"],1)
+        self.assertEqual(c.stats()["foreground_entries"],4)
+        def fail(_,apply):
+            apply()
+            raise RuntimeError("journal rollback")
+        with self.assertRaises(RuntimeError):c.invalidate_idle(fail)
+        self.assertEqual(c.stats()["foreground_entries"],4)
+        self.assertEqual(c.get(PUBLIC_METHODS[4],["fresh scanner"],lambda:self.fail("rollback cache lost")),
+                         {"source":["fresh scanner"]})
+
+    def test_background_byte_pressure_cannot_partially_evict_or_refresh_foreground(self):
+        from gb_backend.ai.prepared_math import background_preparation
+        c=PreparedMath(max_entries=3,max_bytes=64)
+        c.get("foreground",[],lambda:"a"*30)
+        with background_preparation():c.get("small background",[],lambda:"b"*10)
+        before=c.stats()
+        with background_preparation():self.assertEqual(c.get("large background",[],lambda:"c"*40),"c"*40)
+        self.assertEqual(c.stats()["bytes"],before["bytes"])
+        self.assertEqual(c.stats()["evicted"],before["evicted"])
+        self.assertEqual(c.stats()["background_retention_skipped"],1)
+        self.assertEqual(c.get("small background",[],lambda:self.fail("partial eviction")),"b"*10)
+        # With all foreground entries, false recency from a monitor hit
+        # cannot protect the older foreground entry from a real new request.
+        c=PreparedMath(max_entries=2)
+        c.get("old",[],lambda:1);c.get("recent",[],lambda:2)
+        with background_preparation():self.assertEqual(c.get("old",[],lambda:self.fail("old hit")),1)
+        c.get("new",[],lambda:3)
+        self.assertEqual(c.get("recent",[],lambda:self.fail("monitor changed foreground order")),2)
+        self.assertEqual(c.get("old",[],lambda:4),4)
+
+    def test_foreground_follower_promotes_running_background_flight(self):
+        from time import monotonic,sleep
+        from gb_backend.ai.prepared_math import background_preparation
+        c=PreparedMath(max_entries=1,max_inflight=2)
+        c.get("initial",[],lambda:1)
+        entered,release=Event(),Event()
+        def background():
+            with background_preparation():
+                return c.get("shared",[],lambda:(entered.set(),release.wait(5),2)[-1])
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            leader=pool.submit(background)
+            try:
+                self.assertTrue(entered.wait(2))
+                follower=pool.submit(c.get,"shared",[],lambda:self.fail("duplicate compute"))
+                cutoff=monotonic()+1
+                while c.stats()["pending"]!=1 and monotonic()<cutoff:sleep(.001)
+                self.assertEqual(c.stats()["pending"],1)
+            finally:release.set()
+            self.assertEqual(leader.result(timeout=2),2)
+            self.assertEqual(follower.result(timeout=2),2)
+        self.assertEqual(c.stats()["foreground_entries"],1)
+        with background_preparation():c.get("other",[],lambda:3)
+        self.assertEqual(c.get("shared",[],lambda:self.fail("running follower not promoted")),2)
+
+    def test_foreground_follower_promotes_completed_background_exact_bytes(self):
+        from unittest.mock import patch
+        from gb_backend.ai import prepared_math as module
+        from gb_backend.ai.prepared_math import background_preparation
+        c=PreparedMath(max_entries=1,max_inflight=2)
+        c.get("initial",[],lambda:1)
+        entered,release,leader_decode,release_decode=Event(),Event(),Event(),Event()
+        original_loads=module.json.loads
+        raw=c.encode({"v":2})
+        def compute():
+            entered.set()
+            if not release.wait(5):raise RuntimeError("fixture timeout")
+            return {"v":2}
+        def controlled_loads(value,*args,**kwargs):
+            if value==raw and not leader_decode.is_set():
+                leader_decode.set()
+                if not release_decode.wait(5):raise RuntimeError("fixture decode timeout")
+            return original_loads(value,*args,**kwargs)
+        def background():
+            with background_preparation():return c.get("shared",[],compute)
+        with patch.object(module.json,"loads",side_effect=controlled_loads),ThreadPoolExecutor(max_workers=2) as pool:
+            leader=pool.submit(background)
+            try:
+                self.assertTrue(entered.wait(2))
+                release.set()
+                # Late foreground join: the background leader has already
+                # skipped retention, but still owns its completed flight.
+                self.assertTrue(leader_decode.wait(2))
+                follower=pool.submit(c.get,"shared",[],lambda:self.fail("duplicate compute"))
+                self.assertEqual(follower.result(timeout=2),{"v":2})
+                self.assertEqual(c.stats()["foreground_entries"],1)
+            finally:release.set();release_decode.set()
+            self.assertEqual(leader.result(timeout=2),{"v":2})
+        with background_preparation():c.get("other background",[],lambda:5)
+        self.assertEqual(c.get("shared",[],lambda:self.fail("foreground follower was not promoted")),{"v":2})
+        self.assertEqual(c.stats()["entries"],1)
+        self.assertEqual(c.stats()["background_retention_skipped"],2)
+        self.assertEqual(c.invalidate_idle(lambda outcome,apply:apply()),"recovered")
+        self.assertEqual(c.stats()["foreground_entries"],0)
+
     def test_canonical_stream_digest_matches_encoded_source(self):
         from hashlib import sha256
         source=[{"b":"হ্যালো","a":[1,2,3]}]
