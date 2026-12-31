@@ -53,7 +53,9 @@ def exercise_sheet_graph_browser(browser,origin):
         with page.expect_response(lambda r:r.url.endswith("/api/workspace/labs/projects/save")) as saved:
             page.locator("#dockSaveAs").click()
         assert saved.value.ok,saved.value.text()
-        project=saved.value.json()["project_id"]
+        saved_project=saved.value.json()
+        project,revision=saved_project["project_id"],saved_project["revision"]
+        assert type(revision) is int and revision>=1
         with page.expect_response(lambda r:r.url.endswith("/api/workspace/labs/projects")) as listing:
             page.locator("#dockListProjects").click()
         assert listing.value.ok
@@ -62,7 +64,16 @@ def exercise_sheet_graph_browser(browser,origin):
         with page.expect_response(lambda r:r.url.endswith("/api/workspace/labs/projects/read")) as opened:
             page.locator("#dockOpenProject").click()
         assert opened.value.ok,opened.value.text()
+        restored=opened.value.json()
+        assert restored["project_id"]==project and restored["revision"]==revision
+        # The network response alone does not prove the awaited client-side
+        # restore has replaced the old workspace DOM. Old and saved cells are
+        # identical here; wait for the actual UI restore-completion receipt,
+        # emitted after dockChange() has remounted both Sheet panels.
+        expect(page.locator("#dockProjectStatus")).to_have_text(
+            f"Opened project Linked graph browser fixture · revision {revision}")
         expect(target.get_by_label("Cell B1",exact=True)).to_have_value("=A1*2")
+        expect(target.locator("output").filter(has_text="34")).to_have_count(0)
         with page.expect_response(lambda r:r.url.endswith("/api/workspace/labs/sheet/graph")) as reopened:
             target.get_by_role("button",name="Calculate sheet",exact=True).click()
         assert reopened.value.ok and reopened.value.json()["evidence_sha256"]==digest
