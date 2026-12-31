@@ -59,8 +59,12 @@ class MappedReportReconciliation(unittest.TestCase):
         trades=first["trades"]
         # The actual fixture reaches the rounding-sensitive path, rather
         # than relying on synthetic report dictionaries.
-        exact=float(sum((Fraction(str(t["net"])) for t in trades),Fraction(0)))
-        self.assertNotEqual(sum(t["net"] for t in trades),exact)
+        naive=0.;exact=Fraction(0);drift=False
+        for trade in trades:
+            naive+=trade["net"]  # The previous model_charts accumulation.
+            exact+=Fraction(str(trade["net"]))
+            drift |= naive!=float(exact)
+        self.assertTrue(drift,"fixture must exercise sequential float drift")
         self.assert_curve(first,trades)
         one=mapped_model.aggregate_completed_sessions(gb,[first])
         self.assert_curve(one,trades)
