@@ -47,6 +47,21 @@ def _validate(name,instrument,settings):
         elif isinstance(value,list):
             for v in value:walk(v,depth+1)
     walk(settings)
+    # Formula fields have specific executable grammar. Existing legacy
+    # snapshots retain their raw hash and are not re-normalized on load.
+    for case in settings["cases"]:
+        for part in ("entry","exit"):
+            rows=case.get(part,[])
+            if not isinstance(rows,list):continue
+            for slot in rows:
+                if not isinstance(slot,dict):continue
+                if "left_formula" in slot or "right_formula" in slot:
+                    from .setup_scan import engine_module
+                    try:
+                        for side in ("left","right"):
+                            engine_module().condition_formula(slot,side)
+                    except ValueError:
+                        raise Denied("invalid_strategy_formula") from None
     try:
         raw=json.dumps(settings,ensure_ascii=False,sort_keys=True,separators=(",",":"),allow_nan=False)
     except (TypeError,ValueError,RecursionError):

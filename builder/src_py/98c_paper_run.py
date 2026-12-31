@@ -23,8 +23,11 @@ def paper_needs_spot_volume(settings):
         if case["trigger"] != "time":
             conditions = conditions + case["entry"]
         for slot in conditions:
-            if slot["on"] and (slot["l"] in volume_sources or
-                    (slot["op"] not in ("rising", "falling") and slot["r"] in volume_sources)):
+            if not slot["on"]:continue
+            names=set(slot_source_names(slot,"left"))
+            if slot["op"] not in ("rising","falling"):
+                names.update(slot_source_names(slot,"right"))
+            if names & volume_sources:
                 return True
     return False
 
