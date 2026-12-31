@@ -956,10 +956,22 @@ def exercise_linked_replay(pools):
             # Exercise real browser controls over the authorized PostgreSQL
             # endpoints. Unrelated normal latest panels are empty synthetic
             # views here; replay requests must never substitute those results.
+            acquired_spec=dict(spec,panels=spec["panels"][:2])
+            acquired=c.post(endpoint+"/acquired/prepare",json=acquired_spec)
+            assert acquired.status_code==200,acquired.text
+            ar=acquired.json()
+            assert ar["checkpoint"]["mode"]=="retained_acquisition_instants" and not ar["point_in_time_verified"]
+            assert ar["timeline"]==sorted({row["available_at"] for p in ar["panels"] for row in p["rows"]})
+            assert ar["prefix_counts"]==[[sum(row["available_at"]<=t for row in p["rows"]) for p in ar["panels"]] for t in ar["timeline"]]
+            assert all(p["known_acquisition_rows_sha256"]==canonical(p["rows"])[1] for p in ar["panels"])
+            acq_checkpoint=dict(ar["checkpoint"],cursor_at=ar["timeline"][-1],pins=[ar["timeline"][0]])
+            acq_file=envelope(acq_checkpoint)
+            restored_acq=c.post(endpoint+"/acquired/reopen",json=dict(file=acq_file))
+            assert restored_acq.status_code==200 and restored_acq.json()["panels"]==ar["panels"]
             from test_linked_replay import exercise_linked_browser
             browser_paths={"/api/workspace/labs/projects","/api/workspace/labs/projects/read",
                            "/api/workspace/labs/projects/revision","/api/workspace/research/library",
-                           endpoint+"/prepare",endpoint+"/reopen"}
+                           endpoint+"/prepare",endpoint+"/reopen",endpoint+"/acquired/prepare",endpoint+"/acquired/reopen"}
             def browser_api(path,body):
                 if path in browser_paths:
                     response=c.get(path) if body is None else c.post(path,json=body)
@@ -967,7 +979,7 @@ def exercise_linked_replay(pools):
                 if path.endswith("/data"):return dict(kind=body["kind"],results=[],live=False,execution_eligible=False)
                 if path.endswith("/evidence"):return dict(items=[],live=False,execution_eligible=False)
                 return dict(error="not part of linked replay fixture")
-            exercise_linked_browser(browser_api,project,[sa["report_id"],sb["report_id"],sb["report_id"]],r)
+            exercise_linked_browser(browser_api,project,[sa["report_id"],sb["report_id"],sb["report_id"]],r,acquired=ar)
             # Exact previously saved revision is now archived, not the latest.
             edited=c.post("/api/workspace/labs/projects/save",json=dict(named,revision=1,name="Changed latest project"))
             assert edited.status_code==200,edited.text
@@ -976,12 +988,18 @@ def exercise_linked_replay(pools):
             login(c,"bob")
             assert c.post(endpoint+"/reopen",json=dict(file=file)).status_code==404
             assert c.post(endpoint+"/prepare",json=spec).status_code==404
+            assert c.post(endpoint+"/acquired/prepare",json=acquired_spec).status_code==404
+            assert c.post(endpoint+"/acquired/reopen",json=dict(file=acq_file)).status_code==404
+
             assert c.post("/api/auth/logout",json={}).status_code==200
             login(c,"alice")
             reopened=c.post(endpoint+"/reopen",json=dict(file=file))
             assert reopened.status_code==200,reopened.text
             restored=reopened.json()
             assert restored["checkpoint"]==checkpoint and restored["checkpoint_sha256"]==canonical(checkpoint)[1]
+            archived_acquired=c.post(endpoint+"/acquired/reopen",json=dict(file=acq_file))
+            assert archived_acquired.status_code==200 and archived_acquired.json()["checkpoint"]==acq_checkpoint
+
             assert all(restored[k]==r[k] for k in ("timeline","prefix_counts","panels","project_name","lab_name","group_name"))
         assert c.post("/api/auth/logout",json={}).status_code==200
         login(c,"bob")
