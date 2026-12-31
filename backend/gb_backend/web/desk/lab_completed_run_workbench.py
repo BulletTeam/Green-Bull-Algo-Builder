@@ -70,6 +70,113 @@ async function dockRunTradeProjection(r,w,identity,runId,first,last,current){
   coverage_verified:false,live:false,execution_eligible:false};
  return {...result,evidence_sha256:await dockRunRawDigest(replayCanonicalJSON(result))};
 }
+
+function dockRunTradeSheetPlan(r){
+ const w=r?.source;
+ if(r?.version!=='captured_completed_run_trade_range_v1'||r.live!==false||r.execution_eligible!==false||r.coverage_verified!==false||
+    r.unit!=='INR'||!dockRunSHA(r.evidence_sha256)||!w||!dockRunUUID(w.run_id)||!dockRunUUID(w.strategy_id)||
+    !['revision_sha256','model_settings_sha256','engine_sha256','loaded_archive_sha256','source_dataset_sha256','captured_response_sha256'].every(k=>dockRunSHA(w[k]))||
+    typeof w.instrument!=='string'||! /^[A-Z][A-Z0-9_]{0,15}$/.test(w.instrument)||!Number.isSafeInteger(w.total_trades)||
+    !Array.isArray(r.rows)||r.rows.length<1||r.rows.length>6||r.selected_count!==r.rows.length||
+    !Number.isSafeInteger(r.first_trade_number)||!Number.isSafeInteger(r.last_trade_number)||r.first_trade_number<1||
+    r.last_trade_number-r.first_trade_number+1!==r.rows.length||r.last_trade_number>w.total_trades)
+  throw Error('Choose one to six exact contiguous original trade rows; no truncation');
+ const cells={A1:'Completed retained run',B1:w.run_id,C1:'Strategy revision SHA-256',D1:'sha256:'+w.revision_sha256,
+  E1:'Client captured response SHA-256',F1:'sha256:'+w.captured_response_sha256,
+  A2:'Strategy ID',B2:w.strategy_id,C2:'Model settings SHA-256',D2:'sha256:'+w.model_settings_sha256,
+  E2:'Selected dataset SHA-256',F2:'sha256:'+r.evidence_sha256,
+  A3:'Loaded archive SHA-256',B3:'sha256:'+w.loaded_archive_sha256,C3:'Source dataset SHA-256',D3:'sha256:'+w.source_dataset_sha256,
+  E3:'Engine SHA-256',F3:'sha256:'+w.engine_sha256,
+  A4:'Original trade #',B4:'Date entry / exit',C4:'Modeled state',D4:'Closed modeled net INR',E4:'Known closed subtotal INR',F4:'Captured trade row SHA-256',
+  A11:'Selected original range',B11:r.first_trade_number+'–'+r.last_trade_number+' of '+w.total_trades,
+  C11:'Known / open / unavailable',D11:'',E11:'Known closed selected subtotal INR',F11:'',
+  A12:'Client-captured owner report · '+w.instrument,B12:'Not server signature',C12:'No research snapshot pin',
+  D12:'Editable copy; verify again after edits',E12:'Historical model only',F12:'No broker fill or live claim'};
+ let cumulative=0n,known=0,open=0,missing=0;const refs=[];
+ for(const [i,row] of r.rows.entries()){
+  const n=i+5,expected=r.first_trade_number+i;
+  if(row.trade_number!==expected||row.trade_index!==expected-1||row.unit!=='INR'||!dockSheetReturnDay(row.day)||!dockRunTime(row.entry_time)||
+    row.exit_time!==null&&!dockRunTime(row.exit_time)||!dockRunSHA(row.captured_trade_row_sha256)||
+    !['closed_modeled_net','open_model_mark_excluded','modeled_net_unavailable'].includes(row.state))
+   throw Error('Invalid captured modeled trade identity or unit');
+  let net='Unavailable',subtotal='Unavailable';
+  if(row.state==='closed_modeled_net'){
+   if(!row.exit_time||typeof row.modeled_net_inr!=='string'||typeof row.known_closed_subtotal_inr!=='string')
+    throw Error('Closed modeled net evidence unavailable');
+   const cents=dockRunCents(row.modeled_net_inr);
+   if(dockRunINR(cents)!==row.modeled_net_inr)throw Error('Modeled net must be exact retained Decimal cents');
+   cumulative+=cents;known++;
+   if(dockRunINR(cumulative)!==row.known_closed_subtotal_inr)throw Error('Captured known selected subtotal mismatch');
+   refs.push('D'+n);net=row.modeled_net_inr;subtotal='=SUM('+refs.join(',')+')';
+  }else{
+   if(row.modeled_net_inr!==null||row.known_closed_subtotal_inr!==null)throw Error('Open or unavailable modeled values cannot become zero');
+   if(row.state==='open_model_mark_excluded')open++;else missing++;
+  }
+  Object.assign(cells,{['A'+n]:String(expected),['B'+n]:row.day+' '+row.entry_time+' / '+(row.exit_time??'Unavailable'),
+   ['C'+n]:row.state,['D'+n]:net,['E'+n]:subtotal,['F'+n]:'sha256:'+row.captured_trade_row_sha256});
+ }
+ if(known!==r.known_closed_count||open!==r.excluded_open_count||missing!==r.unavailable_count||
+    (known?dockRunINR(cumulative):null)!==r.known_closed_selected_net_inr)
+  throw Error('Captured modeled count or exact subtotal mismatch');
+ cells.D11=known+' / '+open+' / '+missing;cells.F11=refs.length?'=SUM('+refs.join(',')+')':'Unavailable';
+ if(Object.keys(cells).length>72||Object.entries(cells).some(([key,value])=>typeof value!=='string'||value.length>96||/[\x00-\x1f]/.test(value)||
+   value.startsWith('=')&&!/^(E[5-9]|E10|F11)$/.test(key)))
+  throw Error('Modeled trade copy exceeds bounded Sheet cells');
+ return {cells,known_closed:known,open_excluded:open,unavailable:missing,subtotal:known?dockRunINR(cumulative):null};
+}
+function dockRunTradeSheetUnpinned(p){
+ return p?.tool==='sheet'&&(!Object.hasOwn(p,'sheet_pins')||Array.isArray(p.sheet_pins)&&p.sheet_pins.length===0)&&
+  (!Object.hasOwn(p,'sheet_settings')||p.sheet_settings!==null&&typeof p.sheet_settings==='object'&&!Array.isArray(p.sheet_settings)&&Object.keys(p.sheet_settings).length===0);
+}
+function dockRunTradeSheetTransfer(host,l,source,r,capturedCurrent){
+ const box=node('section',''),status=node('p',''),dest=node('select','');status.setAttribute('role','status');dest.setAttribute('aria-label','Destination completed trade Sheet');
+ box.append(node('h4','Selected modeled trades → typed Sheet copy'),
+  node('p','Choose an empty, unpinned Sheet of the same Options strategy revision. This makes an editable local copy of one to six original trades with exact INR cents and known-only subtotal formulas, not a server-pinned source. Verify the copy again after edits.'));
+ function matches(context){return context?.kind==='options'&&context.strategy?.strategy_id===r.source.strategy_id&&context.strategy?.snapshot_hash===r.source.revision_sha256;}
+ function sameTarget(p){return p?.tool==='sheet'&&matches(dockPanelContext(p,l));}
+ function scope(){return box.isConnected&&dockCurrent()===l&&l.kind==='options'&&l.panels.includes(source)&&
+   matches(dockPanelContext(source,l))&&capturedCurrent()&&box.getClientRects().length>0&&!document.hidden;}
+ dest.append(new Option('Choose same-revision Sheet',''),...l.panels.filter(sameTarget).map(p=>new Option(p.sheet_name||('Sheet '+p.id.slice(0,8)),p.id)));
+ let rev=0,busy=false;
+ function target(){const p=l.panels.find(x=>x.id===dest.value);return sameTarget(p)?p:null;}
+ const blank=p=>dockRunTradeSheetUnpinned(p)&&Object.keys(p.cells||{}).length===0;
+ function controls(){
+  let valid=false;try{dockRunTradeSheetPlan(r);valid=true;}catch(_){}
+  const p=target(),ready=!busy&&scope()&&!!p&&valid;
+  map.disabled=!ready||!blank(p);verify.disabled=!ready||!Object.keys(p.cells||{}).length;
+ }
+ async function apply(mode){
+  const p=target();if(busy||!scope()||!p||mode==='map'&&!blank(p)||mode==='verify'&&!Object.keys(p.cells||{}).length)return;
+  const gen=epoch,mutation=dockMutation,request=++rev,stamp=replayCanonicalJSON([p.cells||{},p.sheet_pins??null,p.sheet_settings??null,dockPanelContext(p,l)]);
+  const current=()=>gen===epoch&&mutation===dockMutation&&request===rev&&scope()&&dest.value===p.id&&target()===p&&
+    replayCanonicalJSON([p.cells||{},p.sheet_pins??null,p.sheet_settings??null,dockPanelContext(p,l)])===stamp;
+  busy=true;controls();status.textContent='Checking exact captured typed trade range and destination copy…';
+  try{
+   const plan=dockRunTradeSheetPlan(r),payload={...r};delete payload.evidence_sha256;
+   const digest=await dockRunRawDigest(replayCanonicalJSON(payload));if(!current())return;
+   if(digest!==r.evidence_sha256)throw Error('Captured selected dataset changed; reopen the retained run');
+   if(mode==='verify'){
+    if(!dockRunTradeSheetUnpinned(p)||replayCanonicalJSON(p.cells||{})!==replayCanonicalJSON(plan.cells))
+     throw Error('Copied cells, settings or source markers differ; nothing replaced.');
+    status.textContent='Exact local copy verified against this owner-read captured dataset SHA-256 '+digest+' · no edits made.';
+    return;
+   }
+   if(!blank(p))throw Error('Destination Sheet changed; no edits made.');
+   dockStopAutosave('Autosave paused · modeled trade copy requires explicit save');
+   p.cells={...plan.cells}; // no research report pin, no settings or owner scope changes
+   const message='Mapped '+r.rows.length+' exact modeled trade rows locally · save workspace explicitly.';
+   status.textContent=message;dockChange();if(typeof $==='function'){const banner=$('dockStatus');if(banner)banner.textContent=message;}
+  }catch(error){if(current())status.textContent=error.message;}
+  finally{busy=false;if(box.isConnected)controls();}
+ }
+ const map=dockButton('Copy selected modeled trades into empty Sheet',()=>apply('map')),
+  verify=dockButton('Verify selected modeled trade Sheet copy',()=>apply('verify'));
+ dest.onchange=()=>{rev++;status.textContent='Choose a blank Sheet to copy, or an existing copy to verify.';controls();};
+ box.append(dest,map,verify,status);host.append(box);
+ try{dockRunTradeSheetPlan(r);status.textContent='Choose a same-strategy unpinned destination.';}catch(e){status.textContent=e.message;}
+ controls();
+}
+
 function dockBacktestTradeWorkbench(host,p,l){
  const box=node('section',''),status=node('p',''),out=node('div',''),run=node('select','');status.setAttribute('role','status');run.setAttribute('aria-label','Retained completed Workbench run');
  box.append(node('h4','Completed Backtest trade range → Workbench dataset'),
@@ -137,6 +244,7 @@ function dockBacktestTradeWorkbench(host,p,l){
    else out.append(node('p','No known closed modeled net; chart withheld.'));
    labTable(out,['Original trade number','Date','Entry','Exit','Modeled state','Closed modeled net (INR)','Known selected closed subtotal (INR)','Captured trade row SHA-256'],
     result.rows.map(row=>[row.trade_number,row.day,row.entry_time,row.exit_time??'Unavailable',row.state,row.modeled_net_inr??'Unavailable',row.known_closed_subtotal_inr??'Unavailable',row.captured_trade_row_sha256]));
+   dockRunTradeSheetTransfer(out,l,p,result,current);
   }catch(error){if(current())status.textContent=error.message;else if(active()&&capture===saved)status.textContent='Workbench run selection stale; reopen exact retained run';}
   finally{busy=false;if(box.isConnected)controls();}
  });
