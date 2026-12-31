@@ -128,6 +128,44 @@ def evaluate_page(criteria,page,calendar,now):
                    items=receipts,page_sha256=reported)
     return receipt
 
+def positive_notice(name,receipt):
+    """Exact immutable notification fields for one previously verified match."""
+    items=receipt.get("items")
+    day=receipt.get("observed_day")
+    if (receipt.get("state")!="match" or not isinstance(items,list)
+            or not 1<=len(items)<=MAX_SYMBOLS or not isinstance(day,str)
+            or date.fromisoformat(day).isoformat()!=day
+            or any(not isinstance(x,dict) or x.get("state") not in ("match","no_match") for x in items)):
+        raise ValueError("invalid positive stored scan receipt")
+    count=sum(x["state"]=="match" for x in items)
+    if not count:raise ValueError("empty positive stored scan receipt")
+    return dict(category="market",severity="info",execution_mode="informational",run_id=None,
+                message="Saved daily scan "+name+": "+str(count)+" match(es) on "+day+" (stored observations only)")
+
+
+def _first_notice(name,first,current,event):
+    """Validate original first positive receipt, not a subsequent corrected day."""
+    try:
+        if (not isinstance(first,dict) or first.get("scan_id")!=current["scan_id"]
+                or first.get("scan_digest")!=current["scan_digest"]
+                or first.get("observed_day")!=current["observed_day"]
+                or first.get("receipt_sha256")!=canonical({k:v for k,v in first.items() if k!="receipt_sha256"})[1]
+                or first.get("criteria_sha256")!=current.get("criteria_sha256")
+                or first.get("live") is not False or first.get("execution_eligible") is not False
+                or (("notice_state" in first)!=("notice_event_id" in first))
+                or ("notice_state" in first and (first["notice_state"]!="recorded" or first["notice_event_id"]!=event))):
+            return None
+        return positive_notice(name,first)
+    except (ValueError,TypeError,KeyError):
+        return None
+
+def _exact_notice(c,u,event,expected):
+    if expected is None:return False
+    row=q(c,"""SELECT category,severity,execution_mode,run_id,message
+              FROM gb_private.notifications WHERE owner_id=:u AND event_id=:e FOR SHARE""",u=u,e=event).mappings().first()
+    return row is not None and dict(row)==expected
+
+
 class SavedScanAlertWorker:
     """One bounded owner-keyset sweep; opt-in rules, durable dedup after restart."""
     def __init__(self,auth,*,clock=None,interval=INTERVAL):
@@ -171,7 +209,6 @@ class SavedScanAlertWorker:
     def _publish(self,u,r,receipt,now):
         ident=r["scan_id"];digest=r["digest"]
         receipt=dict(receipt,scan_id=str(ident),scan_digest=digest,checked_at=now.isoformat())
-        receipt["receipt_sha256"]=canonical(receipt)[1]
         with self.auth.paper_worker_workspace(u) as c:
             _lock(c,u)
             s=_scope(c,u,ident)
@@ -179,15 +216,29 @@ class SavedScanAlertWorker:
             current=q(c,"SELECT * FROM gb_private.saved_scan_alerts WHERE owner_id=:u AND scan_id=:i FOR UPDATE",u=u,i=ident).mappings().first()
             if (current is None or not current["enabled"] or current["digest"]!=digest
                     or current["revision"]!=r["revision"] or current["checked_at"]!=r["checked_at"]):return
-            raw=json.dumps(receipt)
+            receipt.update(notice_state="not_applicable",notice_event_id=None)
+            create_receipt=False
             if receipt["state"]=="match":
                 day=receipt["observed_day"];event="scan:"+canonical([str(ident),digest,day])[1]
-                count=sum(x["state"]=="match" for x in receipt["items"])
-                message="Saved daily scan "+s["name"]+": "+str(count)+" match(es) on "+day+" (stored observations only)"
-                q(c,"""INSERT INTO gb_private.notifications(owner_id,event_id,category,severity,execution_mode,message)
-                    VALUES(:u,:e,'market','info','informational',:m) ON CONFLICT DO NOTHING""",u=u,e=event,m=message)
+                first=q(c,"""SELECT event_id,receipt FROM gb_private.saved_scan_alert_receipts
+                              WHERE owner_id=:u AND scan_id=:i AND trade_day=:d""",u=u,i=ident,d=day).mappings().first()
+                if first is not None:
+                    expected=_first_notice(s["name"],first["receipt"],receipt,event) if first["event_id"]==event else None
+                    if _exact_notice(c,u,event,expected):
+                        receipt.update(notice_state="already_recorded",notice_event_id=event)
+                    else:receipt["notice_state"]="conflicting_event"
+                else:
+                    expected=positive_notice(s["name"],receipt)
+                    q(c,"""INSERT INTO gb_private.notifications(owner_id,event_id,category,severity,execution_mode,message)
+                        VALUES(:u,:e,'market','info','informational',:m) ON CONFLICT DO NOTHING""",u=u,e=event,m=expected["message"])
+                    if _exact_notice(c,u,event,expected):
+                        receipt.update(notice_state="recorded",notice_event_id=event);create_receipt=True
+                    else:receipt["notice_state"]="conflicting_event"
+            receipt["receipt_sha256"]=canonical(receipt)[1]
+            raw=json.dumps(receipt)
+            if create_receipt:
                 q(c,"""INSERT INTO gb_private.saved_scan_alert_receipts(owner_id,scan_id,event_id,trade_day,receipt)
-                    VALUES(:u,:i,:e,:d,CAST(:r AS jsonb)) ON CONFLICT DO NOTHING""",u=u,i=ident,e=event,d=day,r=raw)
+                    VALUES(:u,:i,:e,:d,CAST(:r AS jsonb))""",u=u,i=ident,e=event,d=day,r=raw)
             q(c,"""UPDATE gb_private.saved_scan_alerts SET checked_at=:n,latest=CAST(:r AS jsonb)
                 WHERE owner_id=:u AND scan_id=:i""",u=u,i=ident,n=now,r=raw)
     def _loop(self):
