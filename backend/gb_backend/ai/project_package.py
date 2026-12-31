@@ -6,11 +6,12 @@ import tokenize
 from copy import deepcopy
 from .lab_layout import ident,validate
 from .research_evidence import canonical
+from .project_package_source import project_source
 
 KIND="selected_lab_project_package_v1"
 MAX_REPORT=524288
-_SECRET_KEY=re.compile(r"^(?:password|access[_-]?token|refresh[_-]?token|api[_-]?key|client[_-]?secret|private[_-]?key|mpin|otp|totp[_-]?(?:seed|secret)|authorization|broker[_-]?payload|raw[_-]?broker[_-]?payload|account[_-]?id|owner[_-]?id|recipient[_-]?id)$",re.I)
-_SECRET_TEXT=re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----|\bauthorization\s*:\s*bearer\s+\S+|\b(?:password|access[_ -]?token|refresh[_ -]?token|api[_ -]?key|client[_ -]?secret|mpin|totp[_ -]?(?:seed|secret))\s*[:=]\s*\S+",re.I)
+_SECRET_KEY=re.compile(r"^(?:password|access[_-]?token|refresh[_-]?token|api[_-]?key|client[_-]?secret|private[_-]?key|mpin|otp|totp[_-]?(?:seed|secret)|authorization|broker[_-]?payload|raw[_-]?broker[_-]?payload|account[_-]?id|owner[_-]?id|recipient[_-]?id|strategy[_-]?id|run[_-]?id|attachment[_-]?id|blob[_-]?id|session[_-]?id)$",re.I)
+_SECRET_TEXT=re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----|\bauthorization\s*:\s*bearer\s+\S+|\b(?:password|access[_ -]?token|refresh[_ -]?token|api[_ -]?key|client[_ -]?secret|mpin|totp[_ -]?(?:seed|secret)|private[_ -]?(?:strategy|run|account)[_ -]?id|attachment[_ -]?(?:id|filename)|blob[_ -]?id)\s*[:=]\s*\S+",re.I)
 _CELL=re.compile(r"[A-F](?:[1-9]|1[0-2])")
 _ALLOWED_KINDS={"index_archive_snapshot_v1","option_archive_snapshot_v1","scan_result_snapshot_v1"}
 
@@ -54,8 +55,10 @@ def _report(receipt,rid):
         if kind not in _ALLOWED_KINDS:raise ValueError("unsupported or nested project package source")
     elif report.get("timeframe") not in ("daily","weekly","monthly") or report.get("exchange") not in ("NSE","BSE","INDEX"):
         raise ValueError("only exact stored market research sources may be included")
-    _secret_guard(report)
-    return dict(report_id=rid,evidence_sha256=digest,created_at=receipt["created_at"],report=deepcopy(report))
+    projection=project_source(report)
+    _secret_guard(projection)
+    return dict(report_id=rid,evidence_sha256=digest,created_at=receipt["created_at"],
+                projection_sha256=canonical(projection)[1],source_report_complete=False,report=projection)
 
 def _linked_sheet_ids(raw):
     """Tokenize formulas, including ranges; never treat quoted text as a reference."""
@@ -114,7 +117,7 @@ def build_package(body,project,load_report):
             item["note"]=p["note"]
             item["notebook"]={k:deepcopy(notebook[k]) for k in ("title","tags","hypothesis","decision","tasks","blocks") if k in notebook}
             refs=list(notebook.get("reports",[]))
-            omissions.append("attachment bytes, filenames and private run/chart citation payloads excluded")
+            omissions.append("structured attachment records/bytes and private run/chart citation records excluded; selected authored free text may mention personal content")
         elif p["tool"]=="sheet":
             item["sheet"]={k:deepcopy(p[k]) for k in ("sheet_name","cells","sheet_settings") if k in p}
             for raw in p.get("cells",{}).values():
@@ -153,8 +156,8 @@ def build_package(body,project,load_report):
                 selections=scope["selections"],artifacts=artifacts,source_reports=sources,
                 complete_project=False,live=False,execution_eligible=False,
                 limitations=["Selected visible panels only. Not a whole-layout export or a current market result.",
-                    "Private holdings books, broker/account/strategy payloads, unselected panels and attachment bytes excluded.",
-                    "Only exact owner-pinned saved report evidence is materialized; unpinned tools remain configuration."])
+                    "Private holdings books, structured broker/account/strategy/attachment records, unselected panels and attachment bytes excluded. Selected authored free text may contain personal content; review it explicitly.",
+                    "Owner-pinned source report SHA identifies original receipt; included typed source projection has its own SHA and is not a full original report. Omitted original bytes cannot be verified from this package. Unpinned tools remain configuration."])
     _secret_guard(report)
     raw,digest=canonical(report)
     if len(raw.encode("utf-8"))>MAX_REPORT:raise ValueError("selected package exceeds 512 KiB; select fewer panels")

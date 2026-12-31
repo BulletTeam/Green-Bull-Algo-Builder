@@ -1,7 +1,7 @@
 """Explicit selected-panel package review; private save, no implicit sharing."""
 HTML = """
 <section id="dockPackagePanel" hidden aria-label="Selected project evidence package"><h4>Selected revision evidence package</h4>
-<p>Choose only panels you intend to include. Hidden panels, holdings books, private execution references and attachment bytes are excluded. Unpinned tools remain configuration only.</p>
+<p>Choose only panels you intend to include. Hidden panels, holdings books, structured private execution/attachment records and attachment bytes are excluded. Selected free text may contain personal content; review it. Included source data is a typed projection with its own SHA, not the entire original report. Unpinned tools remain configuration only.</p>
 <div id="dockPackageChoices"></div><div class="dock-controls"><button id="dockPackagePreview" type="button" disabled>Preview selected package</button><button id="dockPackageDownload" type="button" disabled>Download selected package JSON</button><button id="dockPackageSave" type="button" disabled>Save selected package privately</button><button id="dockPackageClose" type="button">Close package</button></div><p id="dockPackageStatus" role="status"></p><pre id="dockPackageReview"></pre></section>
 """
 CSS = """
@@ -42,7 +42,7 @@ async function dockPackageValidate(r,scope,selected){
 async function dockPackageSend(save){
  const scope=dockPackageScope,selected=dockPackageSelected(),previous=dockPackageReceipt;
  if(!dockPackageCurrent(scope)||!scope.hash||selected.length<1||selected.length>8||save&&!previous)return;
- if(save&&!confirm('Save this exact selected package privately? It contains the reviewed panels and included pinned source reports. No sharing will occur. SHA-256 '+previous.evidence_sha256))return;
+ if(save&&!confirm('Save this exact selected package privately? It contains the reviewed selected authored text and typed pinned-source projections. No sharing will occur. SHA-256 '+previous.evidence_sha256))return;
  const req=++dockPackageRequest,current=()=>dockPackageCurrent(scope)&&req===dockPackageRequest;
  $('dockPackagePreview').disabled=true;$('dockPackageSave').disabled=true;$('dockPackageDownload').disabled=true;
  try{

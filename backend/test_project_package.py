@@ -32,6 +32,8 @@ class SelectedPackageTest(TestCase):
         self.assertEqual(len(result["artifacts"]),2)
         self.assertEqual(result["source_reports"][0]["report"],r["report"])
         self.assertEqual(result["source_reports"][0]["evidence_sha256"],r["evidence_sha256"])
+        self.assertEqual(result["source_reports"][0]["projection_sha256"],canonical(result["source_reports"][0]["report"])[1])
+        self.assertFalse(result["source_reports"][0]["source_report_complete"])
         self.assertIn("ONLY SELECTED",raw)
         for excluded in ("HIDDEN PRIVATE DATA","UNSELECTED PRIVATE DATA",p["layout"]["labs"][0]["panels"][2]["id"],p["layout"]["labs"][0]["panels"][3]["id"]):
             self.assertNotIn(excluded,raw)
@@ -59,8 +61,21 @@ class SelectedPackageTest(TestCase):
         p["layout"]["labs"][0]["panels"][1]["cells"]={"A1":'=GB.PRICE("GB.CELL")'}
         resign(p,body)
         self.assertEqual(len(build_package(body,p,lambda _:r)[0]["artifacts"]),2)
+    def test_source_projection_omits_unknown_nested_private_fields(self):
+        p,body,r=fixture()
+        r["report"]["opaque_private_extension"]={"owner_id":"private-owner","access_token":"DO_NOT_COPY"}
+        r["report"]["bars"][0]["opaque_private_row"]={"attachment_id":"DO_NOT_COPY"}
+        r["report"]["account_id"]="DO_NOT_COPY"
+        r["evidence_sha256"]=canonical(r["report"])[1]
+        result,raw,_=build_package(body,p,lambda _:r)
+        source=result["source_reports"][0]
+        self.assertNotIn("DO_NOT_COPY",raw)
+        self.assertEqual(source["evidence_sha256"],r["evidence_sha256"])
+        self.assertNotEqual(source["projection_sha256"],source["evidence_sha256"])
+        self.assertEqual(source["projection_sha256"],canonical(source["report"])[1])
+        self.assertFalse(source["source_report_complete"])
     def test_unsupported_nested_private_report_rejected(self):
         p,body,r=fixture()
-        for update in (dict(snapshot_kind="selected_lab_project_package_v1"),dict(account_id="123"),dict(live=True),dict(execution_eligible=True)):
+        for update in (dict(snapshot_kind="selected_lab_project_package_v1"),dict(live=True),dict(execution_eligible=True)):
             rr=deepcopy(r);rr["report"].update(update);rr["evidence_sha256"]=canonical(rr["report"])[1]
             with self.assertRaises(ValueError):build_package(body,p,lambda _:rr)
