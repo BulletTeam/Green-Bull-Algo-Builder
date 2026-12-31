@@ -206,9 +206,16 @@ def exercise_multicase_observation(pools):
         assert {l["leg_id"]:l["remaining_quantity"] for l in b_view["legs"]}[b_pe[0]]==10
         assert Decimal(a_view["realized_gross"])==51 and Decimal(b_view["realized_gross"])==0,(a_view,b_view)
         assert not state["live_orders_enabled"] and not state["execution_eligible"]
+        # Existing owner-scoped Run Chart payload retains case groups. No
+        # provider fetch: read_chart only consumes persisted observations.
+        from gb_backend.strategy.pg_paper_checkpoints import read_chart
+        chart=read_chart(c,owner,run)
+        assert chart["execution_evidence"]["confirmed_case_groups"]==state["confirmed_case_groups"]
+        assert len(chart["markers"])==5 and chart["bars"]==[] and not chart["live_orders_enabled"]
         assert c.execute(text("SELECT count(*) FROM gb_private.broker_dispatch_claims WHERE owner_id=:u"),
                          dict(u=owner)).scalar_one()==0
     with w.workspace(stranger) as c:
         _deny(lambda:read_live_run_state(c,stranger,run),"not_found")
+        _deny(lambda:read_chart(c,stranger,run),"not_found")
     print("MULTICASE PG OBSERVATION PASS: immutable case groups, overlapping token separated, "
           "partial and independent close readback, RLS, no submit/cancel claim, no active promotion",flush=True)
