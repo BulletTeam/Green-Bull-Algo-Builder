@@ -100,7 +100,7 @@ const SCAN_INDICATORS={rsi:{period:[14,2,60]},adx:{period:[14,2,60],smooth:[14,2
 const scanIndicator=v=>({indicator:v,params:Object.fromEntries(Object.entries(SCAN_INDICATORS[v]).map(([k,p])=>[k,p[0]])),offset:0});
 const SCAN_MATH=[['add','+'],['subtract','−'],['multiply','×'],['divide','÷']];
 const SCAN_OPS=[['gt','>'],['gte','≥'],['lt','<'],['lte','≤'],['eq','='],['cross_above','Crosses above'],['cross_below','Crosses below']];
-let scanRevision=0,scanLibraryRev=0,scanPage=null,scanSaved=null,scanBusy=false;
+let scanRevision=0,scanLibraryRev=0,scanPage=null,scanSaved=null,scanSavedCriteria=null,scanBusy=false;
 let scanHistory=null,scanHistoryRev=0,scanPageRequest=null,scanHistoryRequest=null,scanHistoryBusy=false;
 function clearScanHistory(){
  scanHistoryRev++;scanHistoryRequest=null;scanHistoryBusy=false;$('scanHistoryEvidence').disabled=true;$('scanRun').disabled=scanBusy;
@@ -115,7 +115,7 @@ function scanSelect(options,value,change){
 }
 function scanLabel(label,control){const e=node('label',label);control.setAttribute('aria-label',label);e.append(control);return e;}
 function scanButton(label,callback){const e=node('button',label);e.type='button';e.onclick=callback;return e;}
-function invalidateScan(){clearScanHistory();scanRevision++;$('scanXLSX').disabled=true;$('scanEvidence').disabled=true;scanPage=null;scanPageRequest=null;scanSaved=null;scanBusy=false;$('scanResults').replaceChildren();$('scanNext').disabled=true;$('scanCSV').disabled=true;$('scanRun').disabled=false;$('scanSave').disabled=false;$('scanStatus').textContent='';}
+function invalidateScan(){clearScanHistory();scanRevision++;$('scanXLSX').disabled=true;$('scanEvidence').disabled=true;scanPage=null;scanPageRequest=null;scanSaved=null;scanSavedCriteria=null;scanBusy=false;$('scanResults').replaceChildren();$('scanNext').disabled=true;$('scanCSV').disabled=true;$('scanRun').disabled=false;$('scanSave').disabled=false;$('scanStatus').textContent='';}
 function editScan(){invalidateScan();renderScanFilters();}
 function scanOperand(parent,key,label,depth=0){
  const value=parent[key],host=node('div','');host.className='scan-controls';
@@ -169,6 +169,25 @@ function setScanView(view){
  scanColumns=[...(view?.columns??SCAN_DEFAULT_COLUMNS)];$('scanTags').value=(view?.tags??[]).join(', ');$('scanSort').value=view?.sort??'symbol';$('scanState').value=view?.state??'match';renderScanColumns();
 }
 function scanCriteria(){return {exchange:$('scanExchange').value,as_of:$('scanDay').value||null,filters:structuredClone(scanTree),view:scanView(),timeframe:$('scanTimeframe').value,symbols:$('scanSymbols').value.toUpperCase().split(',').map(x=>x.trim()).filter(Boolean)};}
+// A loaded/saved revision is reusable only while the complete visible criteria
+// remain unchanged. Display-only interactions keep the current page, but a new
+// run must use the edited draft. Continuation callers retain their pinned request.
+function scanRequest(){
+ const criteria=scanCriteria(),saved=scanSaved&&scanSavedCriteria===JSON.stringify(criteria);
+ return {criteria:saved?null:criteria,scan_id:saved?scanSaved:null};
+}
+function duplicateScanName(name,items){
+ const used=new Set(items.map(item=>item.name));
+ let i=1,result;
+ do{
+  const suffix=i===1?' copy':' copy '+i;
+  // Reserve room for the suffix before truncating. Never cut a surrogate pair.
+  result=name.slice(0,100-suffix.length).replace(/[\uD800-\uDBFF]$/,'').trimEnd()+suffix;
+  i++;
+ }while(used.has(result));
+ return result;
+}
+
 function setScanScope(criteria){$('scanExchange').value=criteria.exchange;$('scanDay').value=criteria.as_of||'';$('scanTimeframe').value=criteria.timeframe||'daily';$('scanSymbols').value=(criteria.symbols||[]).join(', ');}
 function clearScan(){
  invalidateScan();scanLibraryRev++;scanTree=scanDefault();setScanScope({exchange:'NSE'});$('scanHistoryStart').value='';$('scanHistoryEnd').value='';$('scanName').value='';$('scanSearch').value='';setScanView(null);$('scanLibrary').replaceChildren();$('scanLibraryRefresh').disabled=false;renderScanFilters();
@@ -205,7 +224,7 @@ function renderScanResults(){
 }
 async function runScan(after=null){
  if(scanBusy||scanHistoryBusy||$('workspace').hidden)return;
- const request=after&&scanPageRequest?scanPageRequest:{criteria:scanSaved?null:scanCriteria(),scan_id:scanSaved};
+ const request=after&&scanPageRequest?scanPageRequest:scanRequest();
  const previousHash=after?scanPage?.criteria_sha256:null;
  clearScanHistory();scanPageRequest=null;$('scanXLSX').disabled=true;$('scanEvidence').disabled=true;
  const gen=epoch,rev=++scanRevision;scanBusy=true;$('scanRun').disabled=true;$('scanNext').disabled=true;$('scanCSV').disabled=true;$('scanResults').replaceChildren();scanPage=null;
@@ -238,7 +257,7 @@ async function runScanHistory(after=null,windowStart=null){
  if($('workspace').hidden||scanBusy||scanHistoryBusy)return;
  const start=windowStart||$('scanHistoryStart').value,end=$('scanHistoryEnd').value;
  if(!start||!end||start>end){$('scanHistoryStatus').textContent='Select an ordered historical date range.';return;}
- const continuing=!!(after||windowStart),request=continuing&&scanHistoryRequest?scanHistoryRequest:{criteria:scanSaved?null:scanCriteria(),scan_id:scanSaved};
+ const continuing=!!(after||windowStart),request=continuing&&scanHistoryRequest?scanHistoryRequest:scanRequest();
  const previousHash=continuing?scanHistory?.criteria_sha256:null;
  const gen=epoch,rev=++scanHistoryRev;scanHistoryBusy=true;$('scanRun').disabled=true;scanHistory=null;scanHistoryRequest=null;scanPage=null;scanPageRequest=null;$('scanStatus').textContent='';$('scanXLSX').disabled=true;$('scanEvidence').disabled=true;$('scanHistoryEvidence').disabled=true;$('scanResults').replaceChildren();$('scanCSV').disabled=true;$('scanNext').disabled=true;
  $('scanHistoryRun').disabled=true;$('scanHistoryNext').disabled=true;$('scanHistoryNextDates').disabled=true;$('scanHistoryDay').replaceChildren();$('scanHistorySummary').replaceChildren();$('scanHistoryStatus').textContent='Evaluating historical cutoff snapshots…';
@@ -260,10 +279,14 @@ $('scanHistoryRun').onclick=()=>runScanHistory();$('scanHistoryNext').onclick=()
 $('scanHistoryStart').onchange=$('scanHistoryEnd').onchange=clearScanHistory;
 for(const id of ['scanSearch','scanState','scanSort'])$(id).oninput=renderScanResults;
 $('scanSave').onclick=async()=>{
- const gen=epoch,rev=scanRevision;$('scanSave').disabled=true;
- try{const r=await api('/api/workspace/scans/save',{name:$('scanName').value.trim(),criteria:scanCriteria()});
+ const gen=epoch,rev=scanRevision,name=$('scanName').value.trim(),criteria=scanCriteria(),signature=JSON.stringify(criteria);$('scanSave').disabled=true;
+ try{const r=await api('/api/workspace/scans/save',{name,criteria});
  if(gen!==epoch||rev!==scanRevision)return;
- $('scanStatus').textContent='Saved immutable scan '+r.name+' · '+r.digest;refreshScanLibrary();}
+ if(name===$('scanName').value.trim()&&signature===JSON.stringify(scanCriteria())){
+  scanSaved=r.scan_id;scanSavedCriteria=signature;
+  $('scanStatus').textContent='Saved immutable scan '+r.name+' · '+r.digest;
+ }else $('scanStatus').textContent='Saved previous draft as '+r.name+'; current edits are not saved.';
+ refreshScanLibrary();}
  catch(e){if(gen===epoch&&rev===scanRevision)$('scanStatus').textContent=e.message;}
  finally{if(gen===epoch&&rev===scanRevision)$('scanSave').disabled=false;}
 };
@@ -275,9 +298,9 @@ async function refreshScanLibrary(){
   const host=$('scanLibrary');host.replaceChildren();
   for(const item of r.items){
    const row=node('article','');row.append(node('strong',item.name),node('p',item.criteria.exchange+' · '+(item.criteria.timeframe||'daily')+' · '+(item.criteria.as_of||'Latest stored')+' · '+item.created_at));
-   row.append(scanButton('Load saved scan',()=>{invalidateScan();scanTree=structuredClone(item.criteria.filters);setScanScope(item.criteria);$('scanName').value=item.name;setScanView(item.criteria.view);scanSaved=item.scan_id;renderScanFilters();$('scanStatus').textContent='Loaded immutable saved revision';}));
+   row.append(scanButton('Load saved scan',()=>{invalidateScan();scanTree=structuredClone(item.criteria.filters);setScanScope(item.criteria);$('scanName').value=item.name;setScanView(item.criteria.view);scanSaved=item.scan_id;scanSavedCriteria=JSON.stringify(scanCriteria());renderScanFilters();$('scanStatus').textContent='Loaded immutable saved revision';}));
    if(item.criteria.view?.tags?.length)row.append(node('p','Tags: '+item.criteria.view.tags.join(', ')));
-   row.append(scanButton('Duplicate scan',()=>{invalidateScan();scanTree=structuredClone(item.criteria.filters);setScanScope(item.criteria);$('scanName').value=(item.name+' copy').slice(0,100);setScanView(item.criteria.view);renderScanFilters();$('scanStatus').textContent='Editable duplicate; save as a new revision.';}));
+   row.append(scanButton('Duplicate scan',()=>{invalidateScan();scanTree=structuredClone(item.criteria.filters);setScanScope(item.criteria);$('scanName').value=duplicateScanName(item.name,r.items);setScanView(item.criteria.view);renderScanFilters();$('scanStatus').textContent='Editable duplicate; save as a new revision.';}));
    row.append(scanButton('Archive scan',async()=>{if(gen!==epoch||!confirm('Archive this scan revision?'))return;try{await api('/api/workspace/scans/archive',{scan_id:item.scan_id});if(gen===epoch){if(scanSaved===item.scan_id)invalidateScan();refreshScanLibrary();}}catch(e){if(gen===epoch)$('scanStatus').textContent=e.message;}}));host.append(row);
   }
   if(!r.items.length)host.append(node('p','No saved scan revisions.'));
