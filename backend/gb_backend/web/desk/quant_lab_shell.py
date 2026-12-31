@@ -17,6 +17,7 @@ from .retained_index_stress_view import HTML as RETAINED_STRESS_HTML, JS as RETA
 from .advanced_chart_research import HTML as ADVANCED_RESEARCH_HTML, JS as ADVANCED_RESEARCH_JS, CSS as ADVANCED_RESEARCH_CSS
 from .quant_terminal_theme import CSS as QUANT_TERMINAL_CSS
 from .quant_route_state import JS as QUANT_ROUTE_STATE_JS
+from .quant_blind_audit import HTML as BLIND_AUDIT_HTML, JS as BLIND_AUDIT_JS
 from .client import NOTICE_LINE_JS, PORTFOLIO_JS, STRATEGY_LIBRARY_JS
 from .markup import (
     DESK_AUTH_HTML, GB_POPUP_SETTINGS_FIELDS, PORTFOLIO_HEADER, PORTFOLIO_MANUAL, STRATEGY_LIBRARY_HTML,
@@ -1000,7 +1001,9 @@ SETTINGS_HTML = """
 <button class="btn" id="quantAdminRefresh" type="button">Refresh recorded health</button>
 <p id="quantAdminStatus" role="status"></p><div id="quantAdminChecks"></div><div id="quantAdminIncidents"></div>
 <div id="quantAdminReports"></div>
-<section id="quantAdminScore" aria-label="Saved GB AI outcomes"></section></section>
+<section id="quantAdminScore" aria-label="Saved GB AI outcomes"></section>
+""" + BLIND_AUDIT_HTML + """
+</section>
 <section id="quantAdmin-users" aria-label="Users" hidden><h3>Community Users</h3>
 <p id="quantUserStatus" role="status"></p><div id="quantAdminUsers"></div>
 <button class="btn" id="quantUserMore" type="button" hidden>More members</button>
@@ -1033,7 +1036,7 @@ SETTINGS_HTML = """
 </details></section>
 """
 
-ACCOUNT_JS = r"""
+ACCOUNT_JS = BLIND_AUDIT_JS + r"""
 const quantAccount=(()=>{
  const $=id=>document.getElementById(id),node=(tag,t)=>h(tag,{},t),api=quantSession.request;
  const prefs=$('gbPopupSettings'), fields=prefs.querySelector('fieldset');
@@ -1049,7 +1052,9 @@ const quantAccount=(()=>{
  const controls={start:$('quantSchedulerStart'),pause:$('quantSchedulerPause'),resume:$('quantSchedulerResume')};
  const stateNames={idle:'Idle',starting:'Start requested',active:'Running',paused:'Paused',unavailable:'Unavailable'};
  let adminTab='health',adminReq=null,adminWriting=false,listedAfter=null,schedulerState=null;
+ const blindAudit=quantBlindAudit($,node,api,()=>adminActive()&&adminTab==='health'&&quantSession.isOwner(),()=>session?.uid);
  function adminReset(){
+  blindAudit.reset();
   adminReq?.abort();adminReq=null;adminWriting=false;adminRev++;listedAfter=null;schedulerState=null;
   for(const id of ['quantAdminChecks','quantAdminIncidents','quantAdminStatus','quantAdminReports','quantAdminScore','quantAdminUsers',
                    'quantUserStatus','quantInviteStatus','quantInviteCode','quantAdminDateGrid','quantAdminDateNote','quantAdminIntake','quantSchedulerStatus'])
@@ -1671,7 +1676,7 @@ const quantSession=(()=>{
     throw Error('Quant Lab supports explicit central archive history only.');
   const ownerAdmin=role==='owner'&&(method==='GET'
     ? ['/api/admin/guardian','/api/admin/users','/api/admin/data-center','/api/admin/data-center/archive-dates','/api/admin/data-center/private-upstox-dates','/api/admin/data-center/scheduler','/api/admin/quant-lab/preload','/api/workspace/brokers/upstox-intake-status'].includes(target)
-    : ['/api/admin/invites','/api/admin/data-center/scheduler','/api/admin/announcements/create','/api/admin/announcements/withdraw'].includes(path));
+    : ['/api/admin/invites','/api/admin/data-center/scheduler','/api/admin/announcements/create','/api/admin/announcements/withdraw','/api/admin/gb-ai/blind-research'].includes(path));
   const announcementRead=method==='GET'&&path==='/api/announcements';
   if(!principal||!ready||(!ownerAdmin&&!announcementRead&&!(method==='GET'?getOperations:postOperations).has(operation)))
     throw Error('This data connection is unavailable in the browser test.');

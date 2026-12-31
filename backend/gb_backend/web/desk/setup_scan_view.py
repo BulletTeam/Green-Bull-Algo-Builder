@@ -54,18 +54,42 @@ function setupScanReceiptMatches(r,item,start,end){
    r.secondary_source?.option_archive!==null||! /^[a-f0-9]{64}$/.test(r.secondary_dataset_sha256||'')||
    ! /^[a-f0-9]{64}$/.test(r.paired_input_sha256||'')))return false;
  if(!Array.isArray(r.cases)||!Array.isArray(r.days)||!Array.isArray(r.limitations)||!Array.isArray(r.supported_sources))return false;
- const cases=new Set(r.cases.map(c=>c.case_index));
- if(cases.size!==r.cases.length)return false;
- let prior='';
- for(const day of r.days){
-  if(typeof day.day!=='string'||day.day<start||day.day>end||day.day<=prior||! /^[a-f0-9]{64}$/.test(day.observation_sha256||'')||!Array.isArray(day.cases))return false;
+ // The canonical setup scan emits one row for every requested calendar date
+ // (including an unavailable session), and one result for every saved case.
+ // Missing rows are not evidence of zero matches or an empty setup.
+ const startMs=Date.parse(start+'T00:00:00Z'),endMs=Date.parse(end+'T00:00:00Z'),dayMs=86400000;
+ if(!Number.isFinite(startMs)||!Number.isFinite(endMs)||new Date(startMs).toISOString().slice(0,10)!==start||
+   new Date(endMs).toISOString().slice(0,10)!==end||endMs<startMs||endMs-startMs>=7*dayMs||
+   r.days.length!==(endMs-startMs)/dayMs+1||!r.cases.length)return false;
+ const cases=new Set();
+ for(const [index,c] of r.cases.entries()){
+  if(!c||c.case_index!==index)return false;
+  cases.add(c.case_index);
+ }
+ const tf=r.timeframe_minutes;
+ if(!Number.isSafeInteger(tf)||tf<1||tf>75||375%tf!==0)return false;
+ const count=(value,max)=>Number.isSafeInteger(value)&&value>=0&&value<=max;
+ for(const [index,day] of r.days.entries()){
+  if(!day||day.day!==new Date(startMs+index*dayMs).toISOString().slice(0,10)||
+     ! /^[a-f0-9]{64}$/.test(day.observation_sha256||'')||!Array.isArray(day.cases)||day.cases.length!==cases.size||
+     !count(day.minute_count,1440)||typeof day.nominal_grid_complete!=='boolean'||(day.nominal_grid_complete&&day.minute_count!==375))return false;
   if(paired&&(!day.secondary_evidence||! /^[a-f0-9]{64}$/.test(day.secondary_evidence.observation_sha256||'')))return false;
   const seen=new Set();
   for(const c of day.cases){
-   if(!cases.has(c.case_index)||seen.has(c.case_index)||c.full_setup_state!=='unknown_contract_and_execution_evidence'||!Array.isArray(c.samples))return false;
+   if(!c||!cases.has(c.case_index)||seen.has(c.case_index)||c.full_setup_state!=='unknown_contract_and_execution_evidence'||
+      typeof c.state!=='string'||!Array.isArray(c.samples)||!count(c.matches,375/tf)||
+      c.samples.length!==Math.min(c.matches,10)||c.samples_truncated!==(c.matches>10))return false;
+   if(c.window_bars===null||c.unknown_bars===null){
+    if(c.window_bars!==null||c.unknown_bars!==null||c.matches!==0)return false;
+   }else if(!count(c.window_bars,375/tf)||!count(c.unknown_bars,c.window_bars))return false;
+   let previousSample='';
+   for(const sample of c.samples){
+    if(!sample||typeof sample.closed_at!=='string'||!sample.closed_at.startsWith(day.day+'T')||
+       sample.closed_at<=previousSample||!Array.isArray(sample.conditions))return false;
+    previousSample=sample.closed_at;
+   }
    seen.add(c.case_index);
   }
-  prior=day.day;
  }
  return true;
 }

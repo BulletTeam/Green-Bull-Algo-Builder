@@ -44,7 +44,12 @@ def market_http_probe():
         conn.request("GET","/health",headers={"Connection":"close"})
         response=conn.getresponse()
         body=response.read(1025)
-        if response.status!=200 or len(body)>1024 or json.loads(body)!={"ok":True}:
+        if response.status!=200 or len(body)>1024:
+            return result("critical",kind="http_liveness",reason="unexpected_health_response")
+        # Keep exact JSON object pairs: duplicate keys must not be silently
+        # overwritten, and Python's bool/int equality is not protocol identity.
+        payload=json.loads(body,object_pairs_hook=tuple)
+        if type(payload) is not tuple or len(payload)!=1 or payload[0][0]!="ok" or payload[0][1] is not True:
             return result("critical",kind="http_liveness",reason="unexpected_health_response")
         ms=round((time.monotonic()-start)*1000)
         return result("warning" if ms>=1000 else "healthy",kind="http_liveness",latency_ms=ms)
