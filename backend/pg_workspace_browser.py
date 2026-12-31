@@ -633,10 +633,14 @@ def _quant_scanner(browser, origin, alice, bob):
         expect(p.locator("#dockCommandPalette")).to_be_hidden()
         expect(p.locator("#dockCanvas")).to_contain_text("100.0000")
         assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        from quant_copilot_browser import exercise_quant_copilot
+        exercise_quant_copilot(p,origin,alice_uid,"FIXTUREB")
         from pinned_chart_range_browser import exercise_pinned_chart_range_browser
         exercise_pinned_chart_range_browser(p,origin)
         from option_archive_browser import exercise_option_archive_browser
         exercise_option_archive_browser(p,origin,_open_quant_page)
+        from option_term_browser import exercise_option_term_browser
+        exercise_option_term_browser(p,origin)
         _open_quant_page(p,"Builder")
         expect(p.locator("#builderPrincipal")).to_contain_text("alice")
         label="Quant Lab native Editor"
@@ -814,6 +818,8 @@ def _quant_scanner(browser, origin, alice, bob):
         expect(p.locator("#scanStatus")).to_contain_text("Loaded immutable")
         assert not any(x["scan_id"]==saved["scan_id"] for x in
                        bob.request.get(origin+path+"/library").json()["items"])
+        from saved_scan_dock_browser import exercise_saved_scan_dock_browser
+        exercise_saved_scan_dock_browser(p,origin,saved)
         # A changed session cannot save another account's already-rendered draft.
         alice.add_cookies(bob.cookies())
         assert alice.request.get(origin+"/api/auth/me").json()["uid"]==bob_uid
