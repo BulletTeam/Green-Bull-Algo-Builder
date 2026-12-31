@@ -160,6 +160,10 @@ def exercise_paper_receipt(pools):
     def clone_session(source=sess):
         return dict({k:deepcopy(v) for k,v in source.items() if not k.startswith("_")},_uid=str(owner))
     def plain_mutations():
+        from gb_backend.strategy.pg_paper_checkpoints import _same_json_value
+        assert _same_json_value({"v":[-0.0,1.0]},{"v":[0.0,1]})
+        assert not _same_json_value({"v":[True,1]},{"v":[1,1]})
+        assert not _same_json_value({"v":[0.01,1]},{"v":[0,1]})
         assert sess["today"] and sess["execution_evidence"]
         for key,value in (("now",sess["now"]+1),("day_pnl",999999),
                           ("mtm",[[sess["now"],999999]]),("execution_evidence",{}),

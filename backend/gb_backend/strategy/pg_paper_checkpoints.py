@@ -372,11 +372,26 @@ def _checkpoint_inputs(snapshot):
     return digest,data
 
 
+def _same_json_value(a,b):
+    # JSONB normalizes numeric scale and negative zero; those are not an
+    # economic change. JSON booleans, however, are not numeric values.
+    if type(a) in (int,float) and type(b) in (int,float):
+        from decimal import Decimal
+        return Decimal(str(a))==Decimal(str(b))
+    if type(a) is not type(b):
+        return False
+    if isinstance(a,list):
+        return len(a)==len(b) and all(_same_json_value(x,y) for x,y in zip(a,b))
+    if isinstance(a,dict):
+        return a.keys()==b.keys() and all(_same_json_value(a[k],b[k]) for k in a)
+    return a==b
+
+
 def _same_checkpoint_value(a,b,key):
-    """Compare exact JSON types, not Python's bool/int equality."""
+    """Compare exact JSON data, not numeric spelling or Python bool/int equality."""
     if (key in a)!=(key in b):
         return False
-    return key not in a or json.dumps(a[key],sort_keys=True,separators=(",",":"),allow_nan=False)==json.dumps(b[key],sort_keys=True,separators=(",",":"),allow_nan=False)
+    return key not in a or _same_json_value(a[key],b[key])
 
 
 def _validate_initial_paper_state(snapshot):
