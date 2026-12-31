@@ -141,6 +141,68 @@ def exercise_paper_receipt(pools):
                     assert c.execute(text("SELECT count(*) FROM gb_private.order_intents WHERE owner_id=:u AND strategy_run_id=:r"),
                                      dict(u=owner,r=run)).scalar_one()==count
         rejected_fields.add(field)
+    def ledger_state(rid):
+        with w.workspace(owner) as c:
+            intents=c.execute(text("""SELECT to_jsonb(i) FROM gb_private.order_intents i
+                WHERE owner_id=:u AND strategy_run_id=:r ORDER BY request_id"""),dict(u=owner,r=rid)).scalars().all()
+            events=c.execute(text("""SELECT to_jsonb(e) FROM gb_private.order_execution_events e
+                JOIN gb_private.order_intents i ON i.owner_id=e.owner_id AND i.request_id=e.request_id
+                WHERE i.owner_id=:u AND i.strategy_run_id=:r ORDER BY e.request_id,to_jsonb(e)::text"""),
+                dict(u=owner,r=rid)).scalars().all()
+            return (read_run(c,owner,rid),(intents,events))
+    def reject_plain(candidate,bound=store,rid=run):
+        before=ledger_state(rid)
+        try:bound.save(candidate)
+        except ValueError as exc:
+            assert str(exc)=="paper checkpoint uncommitted model state",exc
+        else:raise AssertionError("plain CAS accepted an uncommitted model state")
+        assert bound.version==before[0]["version"] and ledger_state(rid)==before
+    def clone_session(source=sess):
+        return dict({k:deepcopy(v) for k,v in source.items() if not k.startswith("_")},_uid=str(owner))
+    def plain_mutations():
+        from gb_backend.strategy.pg_paper_checkpoints import _same_json_value
+        assert _same_json_value({"v":[-0.0,1.0]},{"v":[0.0,1]})
+        assert not _same_json_value({"v":[True,1]},{"v":[1,1]})
+        assert not _same_json_value({"v":[0.01,1]},{"v":[0,1]})
+        assert sess["today"] and sess["execution_evidence"]
+        for key,value in (("now",sess["now"]+1),("day_pnl",999999),
+                          ("mtm",[[sess["now"],999999]]),("execution_evidence",{}),
+                          ("today",[])):
+            candidate=clone_session();candidate[key]=value
+            reject_plain(candidate)
+        for key,value in (("net",999999),("qty",999),("entry",999)):
+            candidate=clone_session();candidate["today"][0][key]=value
+            reject_plain(candidate)
+        # Even if the entire still-open trade is moved unmodified, it has
+        # not exited; no-model EOD must never fabricate that disposition.
+        candidate=clone_session()
+        candidate.update(status="done",closed=candidate["closed"]+candidate["today"],today=[],open=None,
+                         days_done=candidate.get("days_done",0)+1)
+        reject_plain(candidate)
+        prior,n=ledger_state(run)
+        sess.update(msg="Feed error: retaining committed model",feed_failures=1)
+        store.save(sess)
+        current,count=ledger_state(run)
+        assert current["version"]==prior["version"]+1 and count==n
+        assert current["snapshot"]["today"]==prior["snapshot"]["today"]
+        assert current["snapshot"]["execution_evidence"]==prior["snapshot"]["execution_evidence"]
+        assert current["snapshot"]["feed_failures"]==1
+    def reject_initial_models():
+        rid=uuid4()
+        for key,value in (("now",fixture.start+2),("execution_evidence",{"synthetic_only":True}),
+                          ("mtm",[[fixture.start+2,123]])):
+            bound=PgPaperCheckpoints(auth,owner,route,saved_revision=selected["snapshot_hash"])
+            candidate=clone_session(before["snapshot"]);candidate.update(id=str(rid),**{key:value})
+            try:bound.save(candidate,new=True)
+            except ValueError as exc:assert str(exc)=="paper checkpoint uncommitted model state",exc
+            else:raise AssertionError("initial Paper run accepted modeled evidence")
+            assert bound.version is None and bound.run_id is None
+            with w.workspace(owner) as c:
+                try:read_run(c,owner,rid)
+                except Denied:pass
+                else:raise AssertionError("invalid initial Paper state persisted")
+    reject_initial_models()
+    checked_plain=False
     both=None;mixed=None
     with patch.object(gb,"make_feed",side_effect=AssertionError("no provider")), \
          patch.object(gb,"tg_send",side_effect=AssertionError("no external notifications")),patch.object(gb,"send_alert",side_effect=AssertionError("no external notifications")):
@@ -150,6 +212,9 @@ def exercise_paper_receipt(pools):
                 if (sess[field] or (field=="closed" and any(not t["open"] for t in sess["today"]))) and field not in rejected_fields:
                     reject_case_mutations(field)
             store.save(sess,model_contracts=contracts,exchange="NSE")
+            if not checked_plain and any(t["open"] for t in sess["today"]):
+                plain_mutations()
+                checked_plain=True
             with w.workspace(owner) as c:
                 host=SimpleNamespace(workspace=lambda token:nullcontext((c,owner)))
                 chart=TradingMixin.bound_paper_chart(host,"fixture",{"run_id":str(run)})
@@ -164,7 +229,45 @@ def exercise_paper_receipt(pools):
                 if r["open_count"]==1 and r["closed_count"]==1 and r["total_pnl"]==20:
                     mixed=chart
         assert both is not None and mixed is not None,(both,mixed)
-        assert rejected_fields=={"today","closed"}
+        assert rejected_fields=={"today","closed"} and checked_plain
+        assert sess["today"] and all(t["open"] is False for t in sess["today"])
+        original,n=ledger_state(run)
+        # Reordering a filled same-day ledger is not a legitimate finalization.
+        candidate=clone_session()
+        candidate.update(status="done",closed=candidate["closed"]+list(reversed(candidate["today"])),
+                         today=[],open=None,days_done=candidate.get("days_done",0)+1)
+        reject_plain(candidate)
+        # Actual engine finalization preserves the model ledger while moving
+        # observed closed trades. Fixture never writes to local storage.
+        with patch.object(gb,"paper_save",side_effect=AssertionError("no local persistence")), \
+             patch.object(gb,"paper_notify",side_effect=lambda *a,**k:None):
+            sess["_slot"]={}
+            gb.paper_finalize_day(sess,sess["today"])
+            sess["status"]="done"
+        store.save(sess)
+        final,n2=ledger_state(run)
+        assert final["version"]==original["version"]+1 and n==n2
+        assert final["snapshot"]["closed"]==original["snapshot"]["closed"]+original["snapshot"]["today"]
+        assert final["snapshot"]["mtm"]==original["snapshot"]["mtm"]
+        assert final["snapshot"]["execution_evidence"]==original["snapshot"]["execution_evidence"]
+        # A distinct bound run demonstrates legitimate stop with an actual
+        # simulated open position, no invented close and no more intents.
+        stop_id=uuid4()
+        stop=PgPaperCheckpoints(auth,owner,route,saved_revision=selected["snapshot_hash"])
+        stop_sess=clone_session(before["snapshot"])
+        stop_sess.update(id=str(stop_id),_checkpoint_store=stop)
+        stop.save(stop_sess,new=True)
+        gb.paper_tick(stop_sess,data,fixture.start+2)
+        stop.save(stop_sess,model_contracts=contracts,exchange="NSE")
+        assert any(t["open"] for t in stop_sess["today"])
+        previous,n=ledger_state(stop_id)
+        stop_sess.update(status="interrupted",msg="Stop observed; saved position retained",stop_observed=True)
+        stop.save(stop_sess)
+        retained,n2=ledger_state(stop_id)
+        assert retained["checkpoint_status"]=="interrupted" and n==n2
+        assert retained["snapshot"]["today"]==previous["snapshot"]["today"]
+        assert retained["snapshot"]["execution_evidence"]==previous["snapshot"]["execution_evidence"]
+    print("PG PAPER PLAIN CAS PASS: initial/model/clock/P&L/evidence mutations rejected; valid diagnostics, EOD relocation and open-position stop preserved",flush=True)
     print("PG PAPER CASE IDENTITY PASS: malformed case index/label rejected before synthetic ledger and plain CAS",flush=True)
     assert [(x["case_index"],x["net"]) for x in both["paper_receipt"]["open_trades"]]==[(0,60),(2,-40)]
     assert mixed["paper_receipt"]["closed_trade_pnl"]==-40 and mixed["paper_receipt"]["open_trade_mtm"]==60
