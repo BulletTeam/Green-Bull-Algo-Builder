@@ -103,6 +103,8 @@ class PreparedMath:
         self.running = 0
         # Warm cached decode uses an independent bounded reader slot.
         self.warm_readers = 0
+        # Fingerprinting is CPU work too; bound it before walking the source.
+        self.fingerprinting = 0
         self.bytes = 0
         self.active = local()
         self.domain_latency = {method: _latency_bucket() for method in PUBLIC_METHODS}
@@ -111,7 +113,7 @@ class PreparedMath:
         self.durable_hits = self.durable_writes = 0
         self.counters = dict(hit=0, miss=0, joined=0, evicted=0, bypassed=0,
                              rejected=0, deferred=0, peak_running=0,
-                             peak_warm_readers=0, compute_count=0, compute_ms=0, queue_wait_ms=0)
+                             peak_warm_readers=0, peak_fingerprinting=0, compute_count=0, compute_ms=0, queue_wait_ms=0)
 
     @staticmethod
     def encode(value):
@@ -161,22 +163,47 @@ class PreparedMath:
             if "admission_ms" in trace:
                 bucket["admission"].append(trace["admission_ms"])
 
+    def _fingerprint(self, method, source, background, trace):
+        # Independent admission: no source walk under the scheduler mutex,
+        # and no unbounded queue of readers before the established work budget.
+        # Nested synchronous calculations never wait for a fingerprint slot.
+        with self.condition:
+            limit = max(1, self.max_inflight - 1) if background else self.max_inflight
+            if self.fingerprinting >= limit:
+                self._busy(background, trace)
+            self.fingerprinting += 1
+            self.counters["peak_fingerprinting"] = max(
+                self.counters["peak_fingerprinting"], self.fingerprinting)
+        try:
+            return self.key(method, source)
+        finally:
+            with self.condition:
+                self.fingerprinting -= 1
+                self.condition.notify_all()
+
     def get(self, method, source, compute):
+        return self._request(method, source, compute)
+
+    def _request(self, method, source, compute, *, keyed=False):
         if not callable(compute):
             raise ValueError("invalid calculation callback")
         trace = {} if isinstance(method, str) and method in PUBLIC_METHODS else None
         started = monotonic() if trace is not None else None
         try:
-            key, size = self.key(method, source)
             active = getattr(self.active, "keys", None)
             if active is None:
                 active = self.active.keys = set()
-            if key in active or len(active) >= 8:
+            if len(active) >= 8:
+                raise ValueError("recursive or excessively nested prepared calculation")
+            background = _background.get()
+            key, size = self._fingerprint(method, source, background, trace)
+            if key in active:
                 raise ValueError("recursive or excessively nested prepared calculation")
             nested = bool(active)
             active.add(key)
             try:
-                result = self._get(key, size, compute, nested, _background.get(), trace)
+                callback = (lambda: compute(key)) if keyed else compute
+                result = self._get(key, size, callback, nested, background, trace)
                 if trace is not None:
                     trace["outcome"] = "completed"
                 return result
@@ -335,7 +362,7 @@ class PreparedMath:
         if store is not None and not isinstance(store, PublicPreparedStore):
             raise TypeError("expected public prepared store")
         with self.condition:
-            if self.flights or self.running or self.queue or self.followers or self.warm_readers:
+            if self.flights or self.running or self.queue or self.followers or self.warm_readers or self.fingerprinting:
                 raise PreparedBusy("prepared computation budget busy")
             self.public_store=store if store is not None and public_math_fingerprint() is not None else None
             self.public_store_suppressed=False
@@ -346,12 +373,12 @@ class PreparedMath:
         if method not in METHODS:raise ValueError("unsupported public prepared calculation")
         from .instrument_research import summarize,chart_sma_series
         from .research_risk import risk_metrics
-        def compute():
+        def compute(key):
             with self.condition:
                 store=None if self.public_store_suppressed else self.public_store
             # Optional persistent path only; the default in-memory scheduler
             # does not need another source digest or source-file read.
-            disk_key=public_disk_key(self.key(method,bars)[0]) if store is not None else None
+            disk_key=public_disk_key(key) if store is not None else None
             if store is not None and disk_key is not None:
                 saved=store.get(method,disk_key)
                 if saved is not None:
@@ -366,7 +393,7 @@ class PreparedMath:
                     self.durable_writes+=1
                     self.domain_latency[method]["counts"]["durable_writes"]+=1
             return value
-        return self.get(method,bars,compute)
+        return self._request(method,bars,compute,keyed=True)
 
     def invalidate_idle(self, authorize_and_record):
         """Bounded public cache recovery under the condition and permission lock.
@@ -378,7 +405,7 @@ class PreparedMath:
         if not callable(authorize_and_record):
             raise ValueError("authorization callback required")
         with self.condition:
-            busy = bool(self.flights or self.running or self.queue or self.followers or self.warm_readers)
+            busy = bool(self.flights or self.running or self.queue or self.followers or self.warm_readers or self.fingerprinting)
             outcome = "busy" if busy else "recovered"
             old_entries, old_bytes, old_evictions = self.entries, self.bytes, self.counters["evicted"]
             old_suppressed=self.public_store_suppressed
@@ -409,7 +436,7 @@ class PreparedMath:
         with self.condition:
             return dict(self.counters, entries=len(self.entries), bytes=self.bytes,
                         inflight=len(self.flights), running=self.running,
-                        warm_readers=self.warm_readers,
+                        warm_readers=self.warm_readers, fingerprinting=self.fingerprinting,
                         pending=len(self.queue)+self.followers,
                         foreground_queued=len(self.queue),
                         domain_sample_limit=LATENCY_SAMPLES,

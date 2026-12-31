@@ -24,8 +24,12 @@ class PublicPreparedStoreTests(TestCase):
         rows=bars();expected={**summarize(rows),**risk_metrics(rows)}
         with TemporaryDirectory() as d:
             store=PublicPreparedStore(Path(d)/'prepared');first=PreparedMath();first.set_public_store(store)
-            self.assertEqual(first.public_daily('daily-metrics-v1',rows),expected)
-            self.assertEqual(first.public_daily('chart-sma-v1',rows),chart_sma_series(rows))
+            # Each cold request fingerprints its complete authorized input once.
+            with patch.object(first,'key',wraps=first.key) as fingerprint:
+                self.assertEqual(first.public_daily('daily-metrics-v1',rows),expected)
+                self.assertEqual(first.public_daily('chart-sma-v1',rows),chart_sma_series(rows))
+                self.assertEqual(fingerprint.call_count,2)
+                self.assertEqual([call.args[0] for call in fingerprint.call_args_list],['daily-metrics-v1','chart-sma-v1'])
             self.assertEqual(first.stats()['durable_writes'],2)
             self.assertEqual(first.stats()['domains']['daily-metrics-v1']['durable_writes'],1)
             self.assertEqual(first.stats()['domains']['chart-sma-v1']['durable_writes'],1)
@@ -34,7 +38,9 @@ class PublicPreparedStoreTests(TestCase):
             self.assertEqual(len(list(store.directory.iterdir())),2)
             with patch('gb_backend.ai.instrument_research.summarize',side_effect=AssertionError('unexpected recompute')):
                 second=PreparedMath();second.set_public_store(PublicPreparedStore(store.directory))
-                self.assertEqual(second.public_daily('daily-metrics-v1',rows),expected)
+                with patch.object(second,'key',wraps=second.key) as fingerprint:
+                    self.assertEqual(second.public_daily('daily-metrics-v1',rows),expected)
+                    self.assertEqual(fingerprint.call_count,1)
                 self.assertEqual(second.stats()['durable_hits'],1)
                 self.assertEqual(second.stats()['domains']['daily-metrics-v1']['durable_hits'],1)
                 self.assertEqual(second.stats()['domains']['chart-sma-v1']['durable_hits'],0)
