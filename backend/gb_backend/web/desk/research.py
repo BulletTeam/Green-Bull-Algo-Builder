@@ -247,12 +247,36 @@ function setScanScope(criteria){$('scanExchange').value=criteria.exchange;$('sca
 function clearScan(){
  invalidateScan();scanLibraryRev++;scanTree=scanDefault();setScanScope({exchange:'NSE'});$('scanHistoryStart').value='';$('scanHistoryEnd').value='';$('scanName').value='';$('scanSearch').value='';setScanView(null);$('scanLibrary').replaceChildren();$('scanLibraryRefresh').disabled=false;renderScanFilters();
 }
+// Retained counts and prices can be exact decimal strings beyond the safe
+// Number integer/precision boundary. Compare the lexical decimal magnitude,
+// not a rounded JS float. No value in the sealed response is changed.
+function scanNumericKey(value){
+ if(typeof value==='number'){
+  if(!Number.isFinite(value)||(Number.isInteger(value)&&!Number.isSafeInteger(value)))return null;
+  value=String(value);
+ }
+ if(typeof value!=='string'||value.length>128)return null;
+ const m=/^([+-]?)(?:(\d+)(?:\.(\d*))?|\.(\d+))(?:[eE]([+-]?\d{1,4}))?$/.exec(value);
+ if(!m)return null;
+ const exponent=Number(m[5]||0);if(Math.abs(exponent)>1000)return null;
+ const whole=m[2]||'',fraction=m[3]??m[4]??'',all=whole+fraction;
+ const digits=all.replace(/^0+/,'');
+ if(!digits)return {sign:0,scale:0,digits:''};
+ return {sign:m[1]==='-'?-1:1,scale:whole.length+exponent-(all.length-digits.length),digits:digits.replace(/0+$/,'')};
+}
+function scanNumericDescending(a,b){
+ if(a===null||b===null)return a===null?(b===null?0:1):-1;
+ if(a.sign!==b.sign)return b.sign-a.sign;
+ if(!a.sign)return 0;
+ const magnitude=b.scale-a.scale||(a.digits===b.digits?0:a.digits<b.digits?1:-1);
+ return a.sign*magnitude;
+}
 function visibleScanRows(){
  if(!scanPage)return [];
  const query=$('scanSearch').value.trim().toUpperCase(),state=$('scanState').value,sort=$('scanSort').value;
  return scanPage.items.filter(r=>(state==='all'||r.state===state)&&r.symbol.includes(query)).sort((a,b)=>{
   if(sort==='symbol')return a.symbol.localeCompare(b.symbol);
-  return (b[sort]===null?-Infinity:Number(b[sort]))-(a[sort]===null?-Infinity:Number(a[sort]))||a.symbol.localeCompare(b.symbol);
+  return scanNumericDescending(scanNumericKey(a[sort]),scanNumericKey(b[sort]))||a.symbol.localeCompare(b.symbol);
  });
 }
 function scanOperandText(value){if(!value)return 'Unavailable';if('number' in value)return value.number;if('pattern' in value)return 'Min-max mean absolute shape distance ('+value.pattern.length+' points, offset '+value.offset+'): '+value.pattern.join(', ');if('field' in value)return value.field+' ['+value.offset+']';if('indicator' in value)return value.indicator+' '+JSON.stringify(value.params)+' ['+value.offset+']';return '('+scanOperandText(value.left)+' '+(SCAN_MATH.find(x=>x[0]===value.math)?.[1]??'?')+' '+scanOperandText(value.right)+')';}
