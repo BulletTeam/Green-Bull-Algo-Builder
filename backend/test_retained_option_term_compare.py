@@ -60,3 +60,27 @@ class RetainedTermTests(TestCase):
         refs=[dict(report_id=rid,evidence_sha256=reports[rid]['evidence_sha256']) for rid in self.ids]
         r=compare(dict(self.body,reports=refs),reports.__getitem__)
         self.assertIsNone(r['rows'][1]['parity_implied_forward']);self.assertEqual(r['rows'][1]['pair_state'],'exact_retained_pair_unavailable')
+
+    def test_resealed_pair_must_bind_unique_exact_raw_contract_closes(self):
+        def reseal(mutator):
+            reports=deepcopy(self.reports);entry=reports[self.ids[0]];report=entry['report']
+            mutator(report)
+            report['source_snapshot_sha256']=canonical(dict(scope=report['source_scope'],spot=report['bars'],
+                series=report['series'],pairs=report['pairs']))[1]
+            entry['canonical_json'],entry['evidence_sha256']=canonical(report)
+            refs=[dict(report_id=rid,evidence_sha256=reports[rid]['evidence_sha256']) for rid in self.ids]
+            return dict(self.body,reports=refs),reports
+        for mutate in (
+                lambda r:r['pairs'][0]['points'][0].update(call_close='20',observed_straddle='20.8',observed_difference='19.2'),
+                lambda r:r['pairs'][0]['points'][0].update(observed_difference='20'),
+                lambda r:r['series'][0]['points'].append(dict(r['series'][0]['points'][0],close='20')),
+                lambda r:r['bars'].append(dict(r['bars'][-1],close='999')),
+                lambda r:r['pairs'][0]['points'].append(dict(r['pairs'][0]['points'][0])),
+                lambda r:r['series'][1].update(points=[])):
+            with self.subTest(mutation=mutate):
+                body,reports=reseal(mutate)
+                with self.assertRaises(ValueError):compare(body,reports.__getitem__)
+        good=compare(dict(self.body,side='PE'),self.reports.__getitem__)
+        for row in good['rows']:
+            self.assertEqual(row['pair_state'],'parity_implied_from_completed_closes')
+            self.assertGreater(D(row['parity_implied_forward']),100)

@@ -11,6 +11,7 @@ from .option_archive_snapshot import KIND,MAX_BYTES,MAX_MINUTES
 from .derivative_research import _engine
 
 IST=ZoneInfo('Asia/Kolkata')
+EPOCH=date(1970,1,1)
 
 
 def _digest(value):
@@ -35,6 +36,30 @@ def _receipt(ref,read):
     return saved,a
 
 
+def _point_map(points,day):
+    """Exact unique retained minute identities, never dict-overwrite duplicates."""
+    if not isinstance(points,list) or len(points)>MAX_MINUTES:
+        raise ValueError('invalid retained point scope')
+    base=(day-EPOCH).days*1440
+    out={};previous=None
+    for p in points:
+        minute=p.get('minute') if isinstance(p,dict) else None
+        ms=p.get('close_ms') if isinstance(p,dict) else None
+        if (type(minute) is not int or not base<=minute<base+1440 or type(ms) is not int or
+                ms!=(minute+1)*60000-19800000 or (previous is not None and ms<=previous) or
+                p.get('close_time')!=datetime.fromtimestamp(ms/1000,IST).isoformat()):
+            raise ValueError('invalid or duplicate retained minute identity')
+        out[ms]=p;previous=ms
+    return out
+
+
+def _contract(series,scope):
+    contract=series['contract']
+    if contract['expiry']!=scope['expiry'] or contract['series_id'] not in scope['contract_ids'] or contract['identity_certified'] is not False:
+        raise ValueError('invalid retained exact contract identity')
+    return contract
+
+
 def compare(body,read,engine=None):
     if not isinstance(body,dict) or set(body)!={'reports','strike','side','rate_pct','expiry_cutoff'}:raise ValueError('invalid retained term comparison fields')
     refs=body['reports'];side=body['side'];strike=decimal(body['strike'],'.01','10000000');rate=decimal(body['rate_pct'],-10,30)
@@ -51,14 +76,23 @@ def compare(body,read,engine=None):
         seen.add(saved['report_id']);expiries.add(expiry)
         selected=[x for x in a['series'] if D(str(x['contract']['strike']))==strike and x['contract']['option_type']==side]
         if len(selected)!=1:raise ValueError('exact selected strike and side required in every retained expiry')
-        contract=selected[0]['contract']
-        if contract['expiry']!=s['expiry'] or contract['series_id'] not in s['contract_ids'] or contract['identity_certified'] is not False:
-            raise ValueError('invalid retained exact contract identity')
-        spot={p['close_ms']:D(p['close']) for p in a['bars']}
-        rows={p['close_ms']:p for p in selected[0]['points'] if p['spot_close'] is not None and p['close_ms'] in spot and D(p['spot_close'])==spot[p['close_ms']]}
+        contract=_contract(selected[0],s)
+        spot={ms:D(p['close']) for ms,p in _point_map(a['bars'],day).items()}
+        selected_rows=_point_map(selected[0]['points'],day)
+        opposite=[x for x in a['series'] if D(str(x['contract']['strike']))==strike and x['contract']['option_type']==('PE' if side=='CE' else 'CE')]
+        if len(opposite)>1:raise ValueError('ambiguous retained opposite contract')
+        other={}
+        if opposite:
+            if _contract(opposite[0],s)['series_id']==contract['series_id']:
+                raise ValueError('ambiguous retained opposite contract')
+            other=_point_map(opposite[0]['points'],day)
+        pairs=[pair for pair in a['pairs'] if D(pair['strike'])==strike]
+        if len(pairs)>1:raise ValueError('ambiguous retained pair scope')
+        pair_rows=_point_map(pairs[0]['points'],day) if pairs else {}
+        rows={ms:p for ms,p in selected_rows.items() if p['spot_close'] is not None and ms in spot and D(p['spot_close'])==spot[ms]}
         cutoff=datetime.combine(expiry,time(15,30),tzinfo=IST)
         rows={ms:p for ms,p in rows.items() if datetime.fromtimestamp(ms/1000,IST)<cutoff}
-        values.append(dict(saved=saved,report=a,scope=s,expiry=expiry,cutoff=cutoff,contract=contract,rows=rows,spot=spot))
+        values.append(dict(saved=saved,report=a,scope=s,expiry=expiry,cutoff=cutoff,contract=contract,rows=rows,spot=spot,other=other,pairs=pair_rows))
     common=set.intersection(*(set(v['rows']) for v in values))
     if not common:raise ValueError('no exact common retained pre-expiry close with matched spot')
     ms=max(common);prices={v['spot'][ms] for v in values}
@@ -79,13 +113,22 @@ def compare(body,read,engine=None):
                     if math.isfinite(mark) and abs(mark-float(premium))<=max(1e-6,float(premium)*1e-6):
                         iv=fmt(D(str(sigma))*100);state='model_implied_from_matched_close'
             growth=(rate/100*D(str(years))).exp();carry=spot*growth;forward=None;pair_state='exact_retained_pair_unavailable'
-            pairs=[pair for pair in a['pairs'] if D(pair['strike'])==strike]
-            if len(pairs)==1:
-                matches=[q for q in pairs[0]['points'] if q['close_ms']==ms]
-                if len(matches)==1:
-                    q=matches[0];value=strike+growth*(D(q['call_close'])-D(q['put_close']))
-                    if value>0:forward=fmt(value);pair_state='parity_implied_from_completed_closes'
-                    else:pair_state='nonpositive_parity_implied_forward'
+            q=v['pairs'].get(ms);other=v['other'].get(ms)
+            # A content digest identifies the saved pair, not its arithmetic.
+            # Independently bind its CE/PE closes to the unique raw series
+            # before computing parity. An absent leg remains unavailable.
+            if (q is None)!=(other is None):
+                raise ValueError('retained pair does not match exact raw option legs')
+            if other is not None:
+                call,put=(premium,D(other['close'])) if side=='CE' else (D(other['close']),premium)
+                if (other.get('spot_close') is None or D(other['spot_close'])!=spot or
+                        q.get('spot_close') is None or D(q['spot_close'])!=spot or
+                        D(q['call_close'])!=call or D(q['put_close'])!=put or
+                        D(q['observed_straddle'])!=call+put or D(q['observed_difference'])!=call-put):
+                    raise ValueError('retained pair does not match exact raw option legs')
+                value=strike+growth*(call-put)
+                if value>0:forward=fmt(value);pair_state='parity_implied_from_completed_closes'
+                else:pair_state='nonpositive_parity_implied_forward'
             rows.append(dict(report_id=v['saved']['report_id'],report_sha256=v['saved']['evidence_sha256'],
                 source_snapshot_sha256=a['source_snapshot_sha256'],contract=v['contract'],expiry=s['expiry'],
                 nominal_expiry_cutoff=v['cutoff'].isoformat(),years_to_cutoff=fmt(D(str(years))),
