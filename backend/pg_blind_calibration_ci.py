@@ -59,9 +59,32 @@ def exercise_blind_calibration(pools):
         assert after["unique_samples"]==before["unique_samples"]+1
         assert after["scored"]==before["scored"]+1
         assert after["repeated_samples_excluded"]==before["repeated_samples_excluded"]+1
+        # Two independent authenticated sessions race the first reveal for a
+        # third lock. The owner advisory transaction lock must serialize them.
+        third=client.post(base+"/blind-lock",json={"context":context,"through_day":cutoff.isoformat()}).json()
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        with TestClient(create_app(None,origin,auth=auth),base_url=origin,headers={"Origin":origin}) as other:
+            assert other.post("/api/auth/login",json={"username":"owner","password":"ci-fixture-password-123"}).status_code==200
+            gate=Barrier(2)
+            def reveal_first(session,day):
+                gate.wait(timeout=10)
+                response=session.post(base+"/blind-reveal",json={"receipt_id":third["receipt_id"],"through_day":day.isoformat()})
+                assert response.status_code==200,response.text
+                return response.json()["blind_calibration"]
+            with ThreadPoolExecutor(max_workers=2) as workers:
+                left=workers.submit(reveal_first,client,first)
+                right=workers.submit(reveal_first,other,later)
+                assert left.result(timeout=20)==right.result(timeout=20)
+            assert other.post("/api/auth/logout",json={}).status_code==200
+        final=client.post(audit_route,json={"before":None}).json()["calibration"]
+        assert final["unique_samples"]==after["unique_samples"]
+        assert final["scored"]==after["scored"]
+        # One additional distinct lock with the same cutoff, not two scores.
+        assert final["repeated_samples_excluded"]==after["repeated_samples_excluded"]+1
         assert client.post("/api/auth/logout",json={}).status_code==200
         assert client.post("/api/auth/login",json={"username":"alice","password":"ci-fixture-password-123"}).status_code==200
         assert client.post(base+"/blind-reveal",json=body).status_code==404
         assert client.post(audit_route,json={"before":None}).status_code==403
         assert client.post("/api/auth/logout",json={}).status_code==200
-    print("BLIND FROZEN CALIBRATION PASS: retained acquisition cutoff, heldout first observation, duplicate horizon/cutoff dedup and owner isolation",flush=True)
+    print("BLIND FROZEN CALIBRATION PASS: retained acquisition cutoff, heldout first observation, concurrent first reveal, duplicate horizon/cutoff dedup and owner isolation",flush=True)
