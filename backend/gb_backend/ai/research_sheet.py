@@ -136,12 +136,19 @@ def prepare_sheet(cells,results,settings=None,*,literal_lineage=None,resolve_cro
                             return value
                         if (isinstance(n.func,ast.Attribute) and isinstance(n.func.value,ast.Name) and n.func.value.id=="GB"
                             and ((n.func.attr in ("PRICE","RSI","SMA20","VOLUME","IV") and len(n.args)==1) or (n.func.attr in ("CLOSEAT","VOLUMEAT") and len(n.args)==2))):
-                            symbol=visit(n.args[0])
+                            # IV permits one literal saved receipt ID; other market
+                            # functions keep their existing cell-ref-only grammar.
+                            symbol=n.args[0].value if n.func.attr=="IV" and isinstance(n.args[0],ast.Constant) and isinstance(n.args[0].value,str) else visit(n.args[0])
                             if not isinstance(symbol,str) or len(by.get(symbol,[]))!=1:raise CellError("UNAVAILABLE")
-                            r=by[symbol][0];bars=r.get("bars",[])
+                            r=by[symbol][0];field=n.func.attr
+                            if field=="IV":
+                                # Explicit immutable model receipt ID, never an ordinary equity or latest quote.
+                                if r.get("model_iv") is None or not r.get("model_iv_evidence"):raise CellError("UNAVAILABLE")
+                                evidence.setdefault(key,[]).append(r["model_iv_evidence"])
+                                return num(r["model_iv"])
+                            bars=r.get("bars",[])
                             if not bars:raise CellError("UNAVAILABLE")
-                            field=n.func.attr;bar=bars[-1]
-                            if field=="IV":raise CellError("UNAVAILABLE")
+                            bar=bars[-1]
                             if field in ("CLOSEAT","VOLUMEAT"):
                                 day=visit(n.args[1])
                                 if not isinstance(day,str) or not r.get("report_id"):raise CellError("UNAVAILABLE")

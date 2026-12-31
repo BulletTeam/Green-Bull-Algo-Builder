@@ -1936,6 +1936,14 @@ def main():
             c.execute(text("DELETE FROM gb_identity.attempts"))
         from pg_workspace_ci import exercise_paired_workspace
         exercise_paired_workspace(pools,directory)
+        with pools["identity"].transaction() as c:
+            c.execute(text("DELETE FROM gb_identity.attempts"))
+        from pg_sheet_model_iv_ci import exercise_sheet_model_iv
+        model_iv_fixture_series=exercise_sheet_model_iv(pools,Path(tmp.name))
+        with pools["identity"].transaction() as c:
+            c.execute(text("DELETE FROM gb_identity.attempts"))
+        from pg_sheet_model_iv_browser import exercise_sheet_model_iv_browser
+        exercise_sheet_model_iv_browser(pools,directory,Path(tmp.name),model_iv_fixture_series)
         # All suites above have stopped writing. Use the same backup CLI code
         # and PostgreSQL major-version clients on the disposable cluster.
         from gb_backend.database import pg_backup
