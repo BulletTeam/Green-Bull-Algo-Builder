@@ -136,3 +136,101 @@ class ScopedStressBundle(TestCase):
         out=collect_owner_diagnostic_scopes(auth,conn,uuid4(),now_ms=self.now)
         self.assertEqual(out["declared_count"],0)
         self.assertTrue(all(v=="unavailable" for v in out["coverage"].values()))
+
+    def test_owner_collector_abstains_after_revocation_or_equal_replacement_mid_collection(self):
+        from threading import Lock
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from uuid import UUID
+        from dedicated_feed_worker import FeedKey
+        from gb_backend.reliability.stress import collect_owner_diagnostic_scopes
+
+        for change in ("revoked","replaced","removed","closed"):
+            with self.subTest(change=change):
+                owner=UUID(int=90)
+                keys=[FeedKey(owner,UUID(int=i+1),"groww") for i in range(3)]
+                entries={key:("valid",("NSE","CASH",str(i+1)),60,"bounded_diagnostic")
+                         for i,key in enumerate(keys)}
+                initial=dict(entries)
+                snapshots={key:self.fixture(str(i+1),(-3,0,2)[i],source="groww_sdk_snapshot")
+                           for i,key in enumerate(keys)}
+                sessions=SimpleNamespace(lock=Lock(),sessions=entries,revoked=set(),closed=False,
+                                         start=Mock(),stop=Mock())
+                def read(key,revision,*,expected):
+                    self.assertIs(expected,initial[key])
+                    if key==keys[1]:
+                        if change=="revoked":sessions.revoked.add(keys[0])
+                        elif change=="replaced":
+                            entries[keys[0]]=tuple(list(initial[keys[0]]))
+                            self.assertEqual(entries[keys[0]],initial[keys[0]])
+                            self.assertIsNot(entries[keys[0]],initial[keys[0]])
+                        elif change=="removed":del entries[keys[0]]
+                        else:sessions.closed=True
+                    return snapshots[key]
+                sessions.snapshot=Mock(side_effect=read)
+                conn=Mock()
+                auth=SimpleNamespace(chart_sessions=sessions,
+                    _chart_account=Mock(return_value=dict(groww_session=b"valid",envelope=b"valid")),
+                    groww_sessions=SimpleNamespace(revision=lambda value:value.decode()))
+                out=collect_owner_diagnostic_scopes(auth,conn,owner,now_ms=self.now)
+                reading=next(row for row in out["instruments"] if row["key"]=="NSE:CASH:1")
+                self.assertEqual((reading["state"],reading["reason"]),("unavailable","lease_changed_during_collection"))
+                self.assertNotIn("return_pct",reading)
+                self.assertEqual(out["declared_count"],3)
+                self.assertEqual(out["breadth"],dict(state="unavailable",expected=3,
+                    observed=0 if change=="closed" else 2,reason="lease_membership_changed_during_collection"))
+                self.assertEqual(out["excluded_changed_leases"],3 if change=="closed" else 1)
+                self.assertTrue(out["lease_membership_changed"])
+                self.assertEqual(out["lease_revalidated_at_ms"],self.now)
+                self.assertFalse(out["execution_eligible"] or out["live_orders_enabled"])
+                self.assertEqual(sessions.snapshot.call_count,3)
+                self.assertNotIn(str(keys[0].account),str(out))
+                self.assertEqual(conn.mock_calls,[])
+                sessions.start.assert_not_called();sessions.stop.assert_not_called()
+
+    def test_owner_collector_never_admits_new_members_or_chooses_new_duplicate_mid_read(self):
+        from threading import Lock
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from uuid import UUID
+        from dedicated_feed_worker import FeedKey
+        from gb_backend.reliability.stress import collect_owner_diagnostic_scopes
+
+        for addition in ("new_scope","duplicate","foreign","run_bound"):
+            with self.subTest(addition=addition):
+                owner=UUID(int=90)
+                keys=[FeedKey(owner,UUID(int=i+1),"groww") for i in range(3)]
+                new=FeedKey(UUID(int=91) if addition=="foreign" else owner,UUID(int=4),"groww")
+                entries={key:("valid",("NSE","CASH",str(i+1)),60,"bounded_diagnostic")
+                         for i,key in enumerate(keys)}
+                snapshots={key:self.fixture(str(i+1),(-3,0,2)[i],source="groww_sdk_snapshot")
+                           for i,key in enumerate(keys)}
+                sessions=SimpleNamespace(lock=Lock(),sessions=entries,revoked=set(),closed=False)
+                def read(key,revision,*,expected):
+                    if key==keys[1]:
+                        entries[new]=("valid",("NSE","CASH","1" if addition=="duplicate" else "4"),
+                                      60,"strategy_run_observation" if addition=="run_bound" else "bounded_diagnostic")
+                    return snapshots[key]
+                sessions.snapshot=Mock(side_effect=read)
+                conn=Mock();auth=SimpleNamespace(chart_sessions=sessions,
+                    _chart_account=Mock(return_value=dict(groww_session=b"valid",envelope=b"valid")),
+                    groww_sessions=SimpleNamespace(revision=lambda value:value.decode()))
+                out=collect_owner_diagnostic_scopes(auth,conn,owner,now_ms=self.now)
+                self.assertEqual(out["declared_count"],3)
+                self.assertEqual(out["excluded_changed_leases"],0)
+                self.assertNotIn("NSE:CASH:4",[row["key"] for row in out["instruments"]])
+                self.assertEqual({call.args[0] for call in sessions.snapshot.call_args_list},set(keys))
+                self.assertEqual(auth._chart_account.call_count,3)
+                if addition in ("new_scope","duplicate"):
+                    self.assertTrue(out["lease_membership_changed"])
+                    self.assertEqual(out["breadth"]["state"],"unavailable")
+                    self.assertEqual(out["breadth"]["reason"],"lease_membership_changed_during_collection")
+                    self.assertEqual(out["breadth"]["observed"],2 if addition=="duplicate" else 3)
+                    self.assertNotIn("rising",out["breadth"])
+                    if addition=="duplicate":
+                        reading=next(row for row in out["instruments"] if row["key"]=="NSE:CASH:1")
+                        self.assertEqual(reading["reason"],"lease_changed_during_collection")
+                else:
+                    self.assertFalse(out["lease_membership_changed"])
+                    self.assertEqual(out["breadth"]["state"],"observed_universe_only")
+                self.assertEqual(conn.mock_calls,[])
