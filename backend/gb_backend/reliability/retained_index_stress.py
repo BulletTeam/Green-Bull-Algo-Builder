@@ -80,7 +80,7 @@ def evaluate_retained_index(lane,symbol,label,report,now,*,warning=DEFAULT_WARNI
         return invalid
     evidence=evaluate(rows[-5:],warning=warning,critical=critical)
     if evidence["state"]=="unavailable":return dict(out,reason=evidence.get("reason","price_window_unavailable"))
-    result={k:evidence[k] for k in ("state","direction","return_pct","close_return_pct","trigger_kind","minutes") if k in evidence}
+    result={k:evidence[k] for k in ("state","direction","return_pct","close_return_pct","trigger_kind","minutes","warning_pct","critical_pct") if k in evidence}
     return dict(out,**result,coverage="observed" if len(rows)==expected else "partial",
                 calendar_digest=digest,last_closed_minute_start_ms=latest,
                 closed_age_seconds=(clock-latest-MINUTE)//1000,
