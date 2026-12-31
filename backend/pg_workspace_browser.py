@@ -2455,6 +2455,65 @@ def exercise_browser(pools,directory,root):
             page.once("dialog",lambda dialog:dialog.accept())
             page.locator("#labShares").get_by_role("button",name="Revoke research share",exact=True).first.click()
             expect(page.locator("#labSharesStatus")).to_contain_text("0 active read-only research shares")
+            # The existing immutable SEN snapshot was saved through actual
+            # authenticated PostgreSQL by exercise_immutable_index_snapshot.
+            # Replay the latest two-row fixture on the normal 390px Library.
+            replay_item=page.locator("#labLibrary article").filter(has_text="INDEX SEN · intraday").first
+            expect(replay_item.get_by_role("button",name="Replay retained minutes",exact=True)).to_be_visible()
+            replay_requests=[]
+            def capture_replay_request(request):
+                if "/api/workspace/research" in request.url:replay_requests.append(request.url)
+            page.on("request",capture_replay_request)
+            try:
+                with page.expect_response(lambda r:r.url.endswith("/api/workspace/research/read")) as opened:
+                    replay_item.get_by_role("button",name="Replay retained minutes",exact=True).click()
+                assert opened.value.ok,opened.value.text()
+                receipt=opened.value.json()
+                exact=receipt["report"]
+                assert exact["snapshot_kind"]=="index_archive_snapshot_v1" and len(exact["chart_minutes"])==2
+                expect(page.locator("#indexArchiveReplay")).to_be_visible()
+                expect(page.locator("#indexArchiveReplayScope")).to_contain_text(receipt["evidence_sha256"])
+                expect(page.locator("#indexArchiveReplayScope")).to_contain_text(exact["source_snapshot_sha256"])
+                expect(page.locator("#indexReplayCursor")).to_contain_text("1/2 retained rows")
+                expect(page.locator("#indexReplayChart [data-candle]").first).to_be_visible()
+                expect(page.locator("#indexReplayTable tbody tr")).to_have_count(1)
+                expect(page.locator("#indexReplayTimeline tbody tr")).to_have_count(1)
+                assert page.evaluate("indexReplayState.chart.bars.length===1 && indexReplayState.chart.researchInput===null")
+                page.locator("#indexReplayPin").click()
+                page.locator("#indexReplayNext").click()
+                expect(page.locator("#indexReplayCursor")).to_contain_text("2/2 retained rows")
+                expect(page.locator("#indexReplayTable tbody tr")).to_have_count(2)
+                expect(page.locator("#indexReplayTimeline tbody tr")).to_have_count(2)
+                assert page.evaluate("indexReplayState.chart.bars.length===2 && indexReplayState.chart.researchInput===null")
+                assert page.evaluate("indexReplayState.chart.bars.map(b=>b.t)")==[r["start_ms"] for r in exact["chart_minutes"]]
+                page.locator("#indexReplayPin").click()
+                page.locator("#indexReplayPrev").click()
+                expect(page.locator("#indexReplayPins")).to_contain_text("Later than cursor; hidden")
+                page.locator("#indexReplayNext").click()
+                with page.expect_download() as checkpoint_download:
+                    page.locator("#indexReplayExport").click()
+                checkpoint_path=checkpoint_download.value.path()
+                with open(checkpoint_path,encoding="utf-8") as stream:
+                    checkpoint=json.load(stream)["checkpoint"]
+                assert checkpoint["report_id"]==receipt["report_id"] and checkpoint["evidence_sha256"]==receipt["evidence_sha256"]
+                assert checkpoint["source_snapshot_sha256"]==exact["source_snapshot_sha256"]
+                assert checkpoint["pins"]==[r["close_ms"] for r in exact["chart_minutes"]]
+                assert "rows" not in checkpoint and not checkpoint["point_in_time_verified"] and not checkpoint["execution_eligible"]
+                page.locator("#indexReplayClose").click()
+                expect(page.locator("#indexArchiveReplay")).to_be_hidden()
+                assert page.evaluate("indexReplayState===null")
+                with page.expect_response(lambda r:r.url.endswith("/api/workspace/research/read")) as reopened:
+                    page.locator("#indexReplayImport").set_input_files(checkpoint_path)
+                assert reopened.value.ok and reopened.value.json()==receipt
+                expect(page.locator("#indexReplayCursor")).to_contain_text("2/2 retained rows")
+                expect(page.locator("#indexReplayPins tbody tr")).to_have_count(2)
+                assert page.evaluate("indexReplayState.chart.researchInput===null")
+                assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+                page.locator("#indexReplayClose").click()
+                expect(page.locator("#indexArchiveReplay")).to_be_hidden()
+                assert replay_requests==[origin+"/api/workspace/research/read"]*2,replay_requests
+            finally:page.remove_listener("request",capture_replay_request)
+            print("INDEX RETAINED REPLAY BROWSER PASS: owner immutable snapshot, common observed close, prefix-only views, checkpoint reopen, no latest source",flush=True)
             page.locator("#labLeft").fill("FIXTUREA")
             page.locator("#labRight").fill("FIXTUREB")
             page.locator("#labCompareForm button").click()
