@@ -1415,6 +1415,24 @@ class MarketMixin:
                      saved_at=row["saved_at"].isoformat(),live=False,execution_eligible=False)
         return dict(payload,evidence_sha256=canonical(payload)[1],current=row["current"])
 
+    def _linked_replay(self,token,operation,body):
+        from gb_backend.ai import linked_replay
+        with self.identity.transaction() as c:
+            owner=self.principal(c,token)["uid"]
+        project=lambda p,r:self.read_lab_project_revision(token,{"project_id":p,"revision":r})
+        report=lambda r:self.read_research(token,{"report_id":r})
+        result=(linked_replay.prepare(body,project,report) if operation=="prepare"
+                else linked_replay.reopen(body["file"],project,report))
+        with self.identity.transaction() as c:
+            if self.principal(c,token)["uid"]!=owner:raise Denied("authentication_required")
+        return result
+
+    def lab_linked_replay_prepare(self,token,body):
+        return self._linked_replay(token,"prepare",body)
+
+    def lab_linked_replay_reopen(self,token,body):
+        return self._linked_replay(token,"reopen",body)
+
     def lab_portfolio_import(self,token,body):
         from gb_backend.ai.lab_layout import ident,selection
         from gb_backend.ai.research_evidence import canonical
