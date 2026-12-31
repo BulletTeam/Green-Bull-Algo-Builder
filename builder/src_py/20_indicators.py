@@ -447,12 +447,39 @@ def session_boundary_values(D):
     return opening,closing
 
 
-def observed_session_gap(D,d):
+def _observed_session_gap_ratio(D,d):
+    """Exact nominal percent of the already loaded model price decimals.
+
+    The source arrays contain floats, not original provider lexemes. Convert
+    their shortest round-trippable decimal strings to exact rationals; do
+    not guess additional price precision or add a comparison tolerance.
+    """
+    from fractions import Fraction
     opening,closing=session_boundary_values(D)
     i=int(np.searchsorted(D.du,d))
     if i<=0 or i>=len(D.du) or D.du[i]!=d:return None
     o,c=opening[i],closing[i-1]
-    return float((o/c-1)*100) if np.isfinite(o) and np.isfinite(c) else None
+    if not (np.isfinite(o) and np.isfinite(c) and o>0 and c>0):return None
+    a,b=Fraction(str(float(o))),Fraction(str(float(c)))
+    return (a-b)*100/b
+
+
+def observed_session_gap(D,d):
+    """Display percent; never use its rounded float as a gate comparison."""
+    gap=_observed_session_gap_ratio(D,d)
+    if gap is None:return None
+    try:return float(gap)
+    except OverflowError:return None
+
+
+def observed_session_gap_exceeds(D,d,limit):
+    """Strict absolute nominal-gap limit; equality is accepted, missing unknown."""
+    from fractions import Fraction
+    maximum=float(limit)
+    if not math.isfinite(maximum) or maximum<0:
+        raise ValueError("Invalid session gap limit")
+    gap=_observed_session_gap_ratio(D,d)
+    return None if gap is None else abs(gap)>Fraction(str(maximum))
 
 
 def compute_sources(D, tf, ind):

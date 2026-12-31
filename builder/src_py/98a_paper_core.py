@@ -104,6 +104,25 @@ def paper_eval(D, settings, now, *, closed=(), closed_rule_observations=None):
             BASE_TF = previous_base
 
 
+# Independent semantic revision: an enabled opening-gap filter can admit
+# a different day at exact equality. Do not reuse another model revision tag.
+PAPER_GAP_FILTER_REVISION = "exact_nominal_gap_v1"
+
+
+def paper_gap_filter_revision_required(settings):
+    try:
+        maximum=float(settings["general"].get("gap_max",0))
+        return not math.isfinite(maximum) or maximum>0
+    except (AttributeError,KeyError,TypeError,ValueError,OverflowError):
+        return True
+
+
+def paper_gap_filter_revision_matches(snapshot):
+    return (isinstance(snapshot,dict) and
+            (not paper_gap_filter_revision_required(snapshot.get("settings")) or
+             snapshot.get("gap_filter_revision")==PAPER_GAP_FILTER_REVISION))
+
+
 def _tkey(t):
     return (t["date"], t["in"], t["side"], t["case"],t.get("case_index",-1))
 
