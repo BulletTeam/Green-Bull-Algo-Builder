@@ -48,3 +48,5 @@ def exercise_quant_route_scroll(browser,origin,open_page):
         assert p.evaluate('window.scrollY')<3
         assert not errors,errors
         print('QUANT ROUTE SCROLL PASS: actual mobile normal menu same-owner 340→180 restoration; logout and other owner resets; zero JS errors',flush=True)
+        from quant_all_navigation_browser import exercise_quant_all_navigation
+        exercise_quant_all_navigation(p,origin,open_page,errors)

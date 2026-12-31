@@ -11,6 +11,7 @@ from gb_backend.web.desk.quant_lab_shell import SCAN_BRIDGE_JS, quant_lab_previe
 FIXTURE = r"""
 const assert=require('node:assert/strict');
 let owner='owner-a',managedBuilder=true,epoch=1;
+Date.now=()=>Date.parse('2026-12-31T00:00:00Z');
 let member={exchange:'NSE',symbol:'AAA'};
 const gbChatPanel={hidden:false};
 const gbChatOwner=()=>owner,quantCopilotContext=()=>member;
@@ -50,6 +51,33 @@ const report=(symbol)=>({exchange:'NSE',symbol,instrument:{id:'id-'+symbol},sour
 CHECKS = r"""
 (async()=>{
  const candidate=rasterCandidate();
+ if(process.argv.includes('acquisition')){
+  const good=gbMatchDaily(candidate,report('AAA'),member,bars.at(-1).day);
+  // Independently enumerated closes: 20 visible candles from 102, 102.5, etc.
+  const exact=bars.reduce((sum,b)=>sum+Number(b.close),0)/20;
+  assert.equal(good.sma20,exact);
+  assert.equal(good.first,'2026-12-01');assert.equal(good.last,'2026-12-20');
+  const failures=['garbage','2026-12-21T10:00:00','2026-11-30T18:29:59Z',
+    '2027-01-01T00:00:00Z','2026-02-30T10:00:00Z','2026-12-21T24:00:00Z'];
+  for(const stamp of failures){
+   const r=report('AAA');r.bars=bars.map((b,i)=>i===0?{...b,fetched_at:stamp}:b);
+   assert.throws(()=>gbMatchDaily(candidate,r,member,bars.at(-1).day),/acquisition/);
+  }
+  // A valid UTC timestamp from the prior UTC day may represent the correct IST day.
+  const cross=report('AAA');cross.bars=bars.map((b,i)=>i===0?{...b,fetched_at:'2026-11-30T18:30:00Z'}:b);
+  assert.equal(gbMatchDaily(candidate,cross,member,bars.at(-1).day).sma20,exact);
+  const duplicate=report('AAA');duplicate.bars=[...bars,bars.at(-1)];
+  assert.throws(()=>gbMatchDaily(candidate,duplicate,member,bars.at(-1).day),/Ambiguous/);
+  gbWirePhoneVision();gbPhoneVisionCandidate=candidate;
+  gbChatEl('gbPhoneVisionLast').value=bars.at(-1).day;gbPhoneVisionRefresh();
+  const button=gbChatEl('gbPhoneVisionMatch'),out=gbChatEl('gbPhoneVisionMarket');
+  let request=button.onclick();const wrong=report('AAA');wrong.bars=bars.map((b,i)=>i===0?{...b,fetched_at:'unverified'}:b);
+  pending.shift().resolve(wrong);await request;
+  assert.match(out.textContent,/acquisition.*No indicators shown/);assert.doesNotMatch(out.textContent,/SMA 20:/);
+  request=button.onclick();pending.shift().resolve(report('AAA'));await request;
+  assert.ok(out.textContent.includes('SMA 20: '+exact.toFixed(4)));
+  return;
+ }
  gbWirePhoneVision();
  gbPhoneVisionCandidate=candidate;
  gbChatEl('gbPhoneVisionLast').value=bars.at(-1).day;
@@ -119,6 +147,10 @@ class PhoneVisionScopeTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "Node required for real Chart Vision handlers")
     def test_pending_match_remains_disabled_on_context_refresh(self):
         self.check("busy")
+
+    @unittest.skipUnless(shutil.which("node"), "Node required for real Chart Vision handlers")
+    def test_only_verified_acquisition_matches_can_display_exact_sma(self):
+        self.check("acquisition")
 
     @unittest.skipUnless(shutil.which("node"), "Node required for real Chart Vision handlers")
     def test_scope_transition_clears_pending_and_completed_evidence(self):
