@@ -188,3 +188,30 @@ class Tests(unittest.TestCase):
         self.assertFalse(r["execution_eligible"] or r["live_orders_enabled"] or r["full_reconciliation"])
         self.assertNotIn("PRIVATE-EQ",str(r));self.assertNotIn("PRIVATE-FO",str(r))
         self.assertEqual([c.args[0] for c in self.s.request.call_args_list],["GET","GET","GET","GET","POST"])
+
+    def test_readonly_report_abstains_from_disputed_cross_scope_comparison(self):
+        def book(rows):return Response({"stat":"Ok","stCode":200,"data":rows})
+        order={"nOrdNo":"private-one","trdSym":"PRIVATE-EQ","qty":3,"fldQty":3,
+               "ordSt":"complete","exSeg":"nse_cm","prod":"CNC","trnsTp":"B"}
+        fill={"nOrdNo":"private-one","trdSym":"OTHER-EQ","qty":3,"fldQty":1,
+              "flId":"private-fill","exSeg":"nse_cm","prod":"CNC","trnsTp":"B"}
+        pos={"trdSym":"PRIVATE-EQ","exSeg":"nse_cm","prod":"CNC","qty":3,
+             "flBuyQty":3,"flSellQty":0}
+        for symbol,disputed in (("OTHER-EQ",True),("PRIVATE-EQ",False)):
+            self.s.reset_mock()
+            self.s.request.side_effect=[Response({"data":[]}),book([pos]),book([order]),
+                book([{**fill,"trdSym":symbol}]),Response({"stat":"Ok","stCode":200,"Net":"100"})]
+            report=k.fetch_reports(self.s,"https://cis.kotaksecurities.com",{})
+            r=report["reconciliation"]
+            self.assertTrue(report["complete"])
+            self.assertEqual(r["state"],"review_required")
+            self.assertEqual(r["order_total_comparisons"],0 if disputed else 1)
+            self.assertEqual(r["order_total_comparisons_abstained"],1 if disputed else 0)
+            self.assertEqual(r["cash_positions_checked"],0 if disputed else 1)
+            self.assertEqual(r["issue_counts"],{"order_trade_identity_mismatch":1} if disputed else
+                {"cash_position_trade_difference":1,"order_trade_quantity_difference":1})
+            self.assertEqual(r["cash_comparison_scope"],"unavailable_disputed_lineage" if disputed else
+                "qualified_cash_day_positions_only")
+            self.assertFalse(r["execution_eligible"] or r["live_orders_enabled"] or r["full_reconciliation"])
+            self.assertNotIn("PRIVATE-EQ",str(r));self.assertNotIn("private-one",str(r))
+            self.assertEqual([c.args[0] for c in self.s.request.call_args_list],["GET","GET","GET","GET","POST"])
