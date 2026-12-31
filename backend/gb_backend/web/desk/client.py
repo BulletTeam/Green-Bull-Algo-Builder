@@ -156,7 +156,8 @@ function savedBacktestPanel(s,row){
    if(r.state!=='verified'||!Number.isInteger(r.max_days)||r.max_days<1||r.max_days>31||
       typeof r.coverage_token!=='string'||!/^[0-9a-f]{64}$/.test(r.coverage_token)||!r.through_date){
     const reasons={archive_cutoff_not_completed:'Choose a completed date, before today in IST.',
-      archive_cutoff_outside_saved_revision:'This date is outside the saved strategy window.'};
+      archive_cutoff_outside_saved_revision:'This date is outside the saved strategy window.',
+      secondary_index_research_only:'Secondary-index rules are historical setup research only. Open Screener → Saved Strategy Historical Entry Conditions.'};
     coverageLine.textContent='Available trading days: unavailable. '+(reasons[r.reason]??'The stored archive could not verify this strategy’s window.');return;
    }
    availability=r;days.max=String(r.max_days);days.disabled=busy;if(!days.value)days.value='1';

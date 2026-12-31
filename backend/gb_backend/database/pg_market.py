@@ -1600,14 +1600,18 @@ class MarketMixin:
         start,end=date_window(body["start"],body["end"],dt.datetime.now(IST).date())
         try:
             data=None
-            keys=selected_keys(normalized(engine_module(),saved["settings"]))
-            if keys:
-                # Same repeatable-read snapshot for spot and exact retained option rows.
+            settings=normalized(engine_module(),saved["settings"])
+            keys=selected_keys(settings);secondary=settings["general"].get("secondary_index")
+            if keys or secondary is not None:
+                # One repeatable-read snapshot, exact primary and secondary
+                # identities, and optional exact selected option keys.
                 from .builder_history import read_setup_dataset
                 data,_=read_setup_dataset(self.market_reader,dict(instrument=saved["instrument"],
-                    first=start.isoformat(),last=end.isoformat(),spot_source=SOURCE,option_archive="upstox_option"),keys)
+                    first=start.isoformat(),last=end.isoformat(),spot_source=SOURCE,
+                    option_archive="upstox_option" if keys else None),keys,secondary_index=secondary)
             rows=data["spot"] if data is not None else setup_scan_minutes(self.market_reader,saved["instrument"],start,end)
-            result=scan(saved,rows,start,end,contract_data=data)
+            result=scan(saved,rows,start,end,contract_data=data if keys else None,
+                        secondary_data=data["secondary"] if secondary is not None else None)
         except (KeyError,AttributeError,OverflowError,IndexError,TypeError,ValueError):
             raise Denied("strategy_setup_research_unavailable") from None
         # Reauthorize immediately before releasing private evidence.

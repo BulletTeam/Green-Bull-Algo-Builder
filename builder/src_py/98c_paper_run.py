@@ -493,6 +493,8 @@ def _paper_start(payload, *, trusted=None, library_owner=None):
                 st=norm_settings(payload["settings"])
             finally:
                 BASE_TF=previous_base
+    if st["general"].get("secondary_index"):
+        raise ValueError("Secondary-index conditions are historical saved setup research only; Paper/Live unavailable")
     if st["general"].get("chart") == "prem":
         raise ValueError("পেপার ট্রেড এখন শুধু স্পট-সিগন্যাল মোডে চলে (প্রিমিয়াম-চার্ট মোডে নয়)")
     if trusted is not None:

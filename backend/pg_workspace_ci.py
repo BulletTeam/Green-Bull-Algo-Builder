@@ -46,6 +46,81 @@ def exercise_setup_receipt(auth,reader,post,alice,bob,client):
         minutes.assert_called_once()
     print("PRIVATE SETUP RECEIPT PASS: exact revision and input digest, owner scope, unknown volume, no execution",flush=True)
 
+def exercise_paired_setup_receipt(auth,reader,ingest,post,alice,bob,client):
+    """Actual two-index PG minute reads + owner revision HTTP; no provider calls."""
+    from datetime import date
+    from unittest.mock import patch
+    from gb_backend.ai.research_evidence import canonical
+    from gb_backend.strategy.setup_scan import engine_module
+    day=date(2023,10,4); base=(day-date(1970,1,1)).days*1440
+    args=[]
+    for instrument in ("N50","BN"):
+        for minute in range(555,930):
+            if instrument=="BN" and minute==562:continue
+            px=101 if instrument=="N50" else 90 if minute<560 else 95 if minute<565 else 110
+            args.append(dict(inst=instrument,m=base+minute,o=px,h=px+1,l=px-1,c=px,v=2))
+    with ingest.transaction() as c:
+        c.execute(text("""INSERT INTO gb_market.index_minute_bars
+          (instrument,source,minute,open,high,low,close,volume)
+          VALUES(:inst,'legacy_gb_spot',:m,:o,:h,:l,:c,:v)"""),args)
+    engine=engine_module();settings=engine.default_settings()
+    settings["general"].update(tf=5,fresh=False,secondary_index="BN",win_from="09:20",win_to="09:30")
+    settings["cases"][0]["entry"]=[engine.slot("close","above","ref_close")]
+    library="/api/workspace/strategies";path="/api/workspace/scans/strategy-setup"
+    saved=post(alice,library+"/save",dict(name="Paired index fixture",instrument="N50",settings=settings))
+    assert saved["research_only"] and saved["secondary_index"]=="BN"
+    body={k:saved[k] for k in ("strategy_id","snapshot_hash")}
+    assert saved in alice.get(library).json()["items"]
+    request=dict(body,start=day.isoformat(),end=day.isoformat())
+    with patch.object(auth,"market_reader",reader):
+        with client() as anonymous:
+            post(anonymous,path,request,401)
+        post(bob,path,request,404)
+        post(alice,path,{**request,"snapshot_hash":"0"*64},404)
+        result=post(alice,path,request)
+        assert result["scope"]=="paired_index_entry_condition_research"
+        assert result["secondary_source"]["instrument"]=="BN"
+        assert not result["execution_eligible"] and not result["live"]
+        assert canonical({k:v for k,v in result.items() if k!="evidence_sha256"})[1]==result["evidence_sha256"]
+        witness,=result["days"]; case,=witness["cases"]
+        assert (case["matches"],case["unknown_bars"],case["window_bars"])==(1,1,3),case
+        sample,=case["samples"]
+        assert sample["closed_at"]=="2023-10-04T09:20:00+05:30"
+        assert sample["secondary_bar"]["ref_close"]=="90.0"
+        assert witness["secondary_evidence"]["missing_minutes"]==1
+        assert post(alice,path,request)==result
+        coverage=post(alice,"/api/workspace/backtest/coverage",body)
+        assert (coverage["state"],coverage["reason"])==("unavailable","secondary_index_research_only")
+        assert not any(x["strategy_id"]==saved["strategy_id"] for x in alice.get("/api/workspace/trading/templates").json()["items"])
+        # Owner-scoped selection is blocked before a route or checkpoint exists.
+        from gb_backend.strategy.pg_paper_start import selected_template
+        from desk_auth import Denied
+        from uuid import UUID
+        owner=UUID(alice.get("/api/auth/me").json()["uid"])
+        with auth.workspaces.workspace(owner) as c:
+            try:selected_template(c,owner,body["strategy_id"],body["strategy_id"],body["snapshot_hash"])
+            except Denied as e:assert str(e)=="secondary_index_research_only",str(e)
+            else:raise AssertionError("research-only saved revision executable")
+        post(alice,library+"/archive",dict(strategy_id=saved["strategy_id"],visibility_revision=saved["visibility_revision"]))
+        post(alice,path,request,404)
+    print("PAIRED INDEX PG PASS: exact primary + secondary, missing bucket unknown, immutable owner receipt, Backtest/Paper/Live denied",flush=True)
+
+
+def exercise_paired_workspace(pools,directory):
+    """Run after other market fixtures; the append-only archive rows persist."""
+    auth=PgIdentity(pools["identity"],pools["workspace"],pools["account"],load_key(directory))
+    origin="https://desk.example"
+    app=create_app(None,origin,auth=auth)
+    def client():return TestClient(app,base_url=origin,headers={"Origin":origin})
+    def post(c,path,data,status=200):
+        r=c.post(path,json=data);assert r.status_code==status,(path,r.status_code,r.text)
+        return r.json()
+    with client() as a,client() as b:
+        for c,name in ((a,"alice"),(b,"bob")):
+            assert c.post("/api/auth/login",json={"username":name,"password":"ci-fixture-password-123"}).status_code==200
+        exercise_paired_setup_receipt(auth,pools["reader"],pools["ingest"],post,a,b,client)
+
+
 def exercise_broker_self_enrollment(pools,key):
     """Workspace's real DB roles and broker proof adapter stub only."""
     from uuid import UUID
