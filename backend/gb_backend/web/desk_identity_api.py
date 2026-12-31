@@ -213,6 +213,8 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
             post_ops['/api/admin/guardian/assign']=('guardian_assign',{'incident_id','username'})
             post_ops['/api/admin/guardian/resolve']=('guardian_resolve',{'incident_id'})
             post_ops['/api/admin/guardian/playbook-policy']=('guardian_playbook_policy',{'playbook','enabled'})
+        if hasattr(auth,'guardian_restart_stress_observer'):
+            post_ops['/api/admin/guardian/restart-stress-observer']=('guardian_restart_stress_observer',set())
         if hasattr(auth,'guardian_invalidate_public_cache'):
             post_ops['/api/admin/guardian/invalidate-public-cache']=('guardian_invalidate_public_cache',set())
 
@@ -600,7 +602,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
                                     '/api/workspace/strategies/','/api/workspace/holdings/','/api/workspace/watchlist/',
                                     '/api/workspace/notifications/'))) or
                 request.method=='POST' and path in desk_ai)
-            admin_bound=path in {'/api/admin/users','/api/admin/invites','/api/admin/data-center',
+            admin_bound=path in {'/api/admin/guardian/restart-stress-observer','/api/admin/users','/api/admin/invites','/api/admin/data-center',
                                  '/api/admin/data-center/scheduler','/api/admin/data-center/archive-dates',
                                  '/api/announcements','/api/admin/announcements/create','/api/admin/announcements/withdraw'}
             if operational and (account_bound or admin_bound or path==QUANT_MARKET) and expected is not None:

@@ -4,6 +4,15 @@ Guardian policy is default-disabled. Ordinary Paper supervisor recovery and
 normal configured market acquisition remain independent of these optional
 operator actions. Enabling a policy does not run an action.
 
+* Failed Desk market-stress diagnostic observer: explicit owner-only Health
+  button when `restart_worker` is enabled by the current owner and its existing
+  diagnostic thread has unexpectedly exited. A durable generation claim is
+  committed before launch; identity, exact policy version and observer scope
+  are rechecked at the launch boundary. One attempt per configured process
+  generation. Intentionally stopped, already-live or never-started observers
+  are not eligible. An uncertain claim/outcome is not retried; a thread-start
+  receipt is not health or market-coverage evidence. No new provider/session,
+  broker call or trading operation is authorized.
 * Public math cache: owner-only button in Reliability Centre, idle process-local
   disposable research results only. Busy work is not stopped.
 * Paper checkpoint: owner-only optional Guardian recovery button for own expired

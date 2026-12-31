@@ -1373,7 +1373,7 @@ function renderGuardianHistory(samples,reports){
 function renderGuardianDomains(workers){
  const host=$('guardianDomains');host.replaceChildren();
  const labels={reconciliation:'Reconciliation / Paper recovery loop',stored_research:'Stored-market research monitor',stress_observer:'Stress observer thread',chart_workers:'Chart worker registry',paper_warmup:'Paper warm-up configuration'};
- const keys=['state','phase','cycle_age_seconds','last_outcome','failures','last_cycle_age_seconds','completed_sweeps','retained','deferred','checked','failed','sessions','worker_alive','connecting','receiving','stopping','stopped','inactive','revoked','unavailable'];
+ const keys=['state','phase','cycle_age_seconds','last_outcome','failures','last_cycle_age_seconds','completed_sweeps','retained','deferred','checked','failed','sessions','worker_alive','connecting','receiving','stopping','stopped','inactive','revoked','unavailable','restart_available','restart_attempted'];
  for(const [name,label] of Object.entries(labels)){
   const snapshot=workers?.[name]||{state:'not_configured'},panel=node('article','');panel.append(node('strong',label));
   panel.append(node('p',keys.filter(k=>snapshot[k]!==undefined&&snapshot[k]!==null).map(k=>k.replaceAll('_',' ')+': '+snapshot[k]).join(' · ')));
@@ -1405,7 +1405,7 @@ async function refreshGuardian(){
   for(const rule of r.playbooks||[]){
    const article=node('article','');const name=rule.playbook.replaceAll('_',' ');
    article.append(node('strong',name),node('p',(rule.enabled?'Enabled':'Disabled')+
-    (({guardian_watchdog:' · isolated Guardian watchdog only',
+    (({guardian_watchdog:' · watchdog and explicit failed diagnostic stress observer only',
        guardian_notice_journal:' · one retry of the private incident notice journal only',
        public_math_cache:' · manual recovery of idle public research math cache only',
        guardian_paper_checkpoint:' · optional owner-only guarded recovery from expired Paper checkpoint (choose in Paper page)',
@@ -1414,6 +1414,21 @@ async function refreshGuardian(){
        ' · no production action is registered')));
    article.append(control((rule.enabled?'Disable ':'Enable ')+name,'playbook-policy',()=>({playbook:rule.playbook,enabled:!rule.enabled})));
    if(rule.runtime==='public_math_cache'&&rule.enabled)article.append(control('Invalidate idle public math cache','invalidate-public-cache',()=>({})));
+   if(rule.runtime==='guardian_watchdog'&&rule.enabled&&r.domain_workers?.stress_observer?.restart_available===true){
+    const restart=node('button','Restart failed diagnostic stress observer');restart.type='button';
+    restart.onclick=async()=>{if(gen!==epoch||rev!==guardianRev||$('admin').hidden)return;restart.disabled=true;
+     try{
+      const result=await api('/api/admin/guardian/restart-stress-observer',{});
+      if(gen!==epoch||$('admin').hidden)return;
+      await refreshGuardian();
+      if(gen!==epoch||$('admin').hidden)return;
+      const label={started:'Thread restart started; health not verified.',failed:'Restart failed; attempt consumed.',
+       fenced:'Restart fenced; no worker launched.',start_uncertain:'Restart uncertain; do not retry.'}[result.outcome]||'Restart outcome unavailable.';
+      $('guardianStatus').textContent+=' · '+label+(result.audit_state==='recorded'?'':' · Audit outcome unavailable; do not retry.');
+     }catch(e){if(gen===epoch)$('guardianStatus').textContent='Recovery unavailable: '+e.message;}
+    };article.append(restart);
+   }
+
    $('guardianPlaybooks').append(article);
   }
   $('guardianActions').replaceChildren();

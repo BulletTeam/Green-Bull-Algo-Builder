@@ -381,7 +381,7 @@ def exercise_core_105_observation_upgrade(engine):
             before=read_live_run_state(c,owner,run)
             old=read_live_run_state(c,owner,legacy)
             c.execute(text("RESET ROLE"))
-            assert migrate(c,"core")=="core_106"
+            assert migrate(c,"core")=="core_107"
             c.execute(text("SET LOCAL ROLE gb_core_runtime"))
             c.execute(text("SELECT set_config('gb.user_id',:u,true)"),dict(u=str(owner)))
             assert read_live_run_state(c,owner,run)==before
@@ -397,4 +397,4 @@ def exercise_core_105_observation_upgrade(engine):
             except DBAPIError as exc:assert exc.orig.sqlstate=="23514"
             else:raise AssertionError("upgraded observation scope was erasable")
         finally:tx.rollback()
-    print("CORE 105 TO 106 OBSERVATION UPGRADE PASS: retained grouped and legacy exact state; no invented reasons; immutable upgraded mode",flush=True)
+    print("CORE 105 TO 107 OBSERVATION UPGRADE PASS: retained grouped and legacy exact state; no invented reasons; immutable upgraded mode",flush=True)

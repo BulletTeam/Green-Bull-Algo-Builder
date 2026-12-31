@@ -189,6 +189,17 @@ class PgIdentity(WorkspaceMixin,MarketMixin,AttachmentMixin):
                     'Guardian journal',NULL::text FROM gb_identity.guardian_notice_recovery_result f
                  JOIN gb_identity.guardian_notice_recovery r ON r.run_id=f.run_id
                  ORDER BY f.finished_at DESC,r.run_id LIMIT 50)
+                UNION ALL
+                (SELECT r.generation,'stress_restart_claimed',NULL::uuid,'restart_worker',r.claimed_at,
+                    u.username,NULL::text FROM gb_identity.guardian_stress_restart r
+                 JOIN gb_identity.users u ON u.uid=r.actor
+                 ORDER BY r.claimed_at DESC,r.generation DESC LIMIT 50)
+                UNION ALL
+                (SELECT f.generation,'stress_restart_'||f.outcome,NULL::uuid,'restart_worker',f.finished_at,
+                    u.username,NULL::text FROM gb_identity.guardian_stress_restart_result f
+                 JOIN gb_identity.guardian_stress_restart r ON r.generation=f.generation
+                 JOIN gb_identity.users u ON u.uid=r.actor
+                 ORDER BY f.finished_at DESC,f.generation DESC LIMIT 50)
                 ) events ORDER BY created_at DESC,event_id LIMIT 50""").mappings().all()
             pending=query(c,"""SELECT count(*) FROM gb_identity.guardian_incidents
                 WHERE NOT opened_delivery OR (critical_seen AND NOT critical_delivery) OR (resolved_at IS NOT NULL AND NOT resolved_delivery)""").scalar_one()
@@ -323,6 +334,24 @@ class PgIdentity(WorkspaceMixin,MarketMixin,AttachmentMixin):
         outcome=PUBLIC_MATH.invalidate_idle(authorize_and_record)
         return dict(playbook="invalidate_cache",target="public_math_cache",outcome=outcome,
                     recovery_authority=False,live_orders_enabled=False)
+
+    def guardian_restart_stress_observer(self,token,body):
+        """One explicit recovery for an already-configured dead diagnostic thread."""
+        from gb_backend.reliability.stress_observer_recovery import recover_failed_stress_observer
+        if body!={}:raise ValueError("unexpected observer recovery target")
+        observer=getattr(self,"stress_observer",None)
+        def authorize(c):
+            actor=self._guardian_owner(c,token)
+            version=query(c,"""SELECT p.updated_at FROM gb_identity.guardian_playbook_policy p
+                JOIN gb_identity.users u ON u.uid=p.updated_by
+                WHERE p.playbook='restart_worker' AND p.enabled AND u.uid=:actor
+                  AND u.active AND u.role='owner' FOR SHARE OF p,u""",actor=actor).scalar_one_or_none()
+            if version is None:raise Denied("forbidden")
+            return actor,version
+        # Authenticate before revealing whether the fixed observer exists.
+        with self.identity.transaction() as c:authorize(c)
+        return recover_failed_stress_observer(self.identity,observer,authorize,
+            lambda:getattr(self,"stress_observer",None) is observer)
 
     def guardian_recover_checkpoint(self,token,body,*,clock=None,sleeper=None):
         """Explicit owner-only opt-in for the existing expired Paper CAS.

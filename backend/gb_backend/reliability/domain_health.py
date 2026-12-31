@@ -54,8 +54,15 @@ def _research(monitor,now):
 
 def _stress(monitor):
     worker=monitor.thread
-    return dict(state="running" if worker is not None and worker.is_alive() else
+    result=dict(state="running" if worker is not None and worker.is_alive() else
         "stopped" if monitor.stop.is_set() else "thread_unavailable" if worker is not None else "not_started")
+    probe=getattr(monitor,"recovery_status",None)
+    if callable(probe):
+        recovery=probe()
+        if set(recovery)!={"restart_available","restart_attempted"} or any(type(v) is not bool for v in recovery.values()):
+            raise ValueError("invalid observer recovery status")
+        result.update(recovery)
+    return result
 
 def _charts(sessions):
     raw=sessions.health_counts()

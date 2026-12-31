@@ -1786,6 +1786,9 @@ def main():
             with engine.begin() as c:command.upgrade(config_for(target,c),'core_105')
             from pg_multicase_observation_ci import exercise_core_105_observation_upgrade
             exercise_core_105_observation_upgrade(engine)
+            with engine.begin() as c:command.upgrade(config_for(target,c),'core_106')
+            from pg_stress_observer_recovery_ci import exercise_stress_observer_upgrade
+            exercise_stress_observer_upgrade(engine,'core_106')
         with engine.begin() as c:migrate(c,target)
         engine.dispose()
     pools={}
@@ -1935,6 +1938,15 @@ def main():
             c.execute(text("DELETE FROM gb_identity.attempts"))
         from test_fault_injection import exercise_guardian_notice_recovery
         exercise_guardian_notice_recovery(pools,directory)
+        with pools["identity"].transaction() as c:
+            c.execute(text("DELETE FROM gb_identity.attempts"))
+        from pg_stress_observer_recovery_ci import exercise_stress_observer_recovery,exercise_stress_observer_recovery_browser
+        exercise_stress_observer_recovery(pools,directory)
+        with pools["identity"].transaction() as c:
+            c.execute(text("DELETE FROM gb_identity.attempts"))
+        exercise_stress_observer_recovery_browser(pools,directory,Path(tmp.name))
+        with pools["identity"].transaction() as c:
+            c.execute(text("DELETE FROM gb_identity.attempts"))
         from pg_reference_ci import exercise_a02_acquisition,exercise_a03_calendar
         exercise_a02_acquisition(pools,Path(tmp.name))
         exercise_a03_calendar(pools,Path(tmp.name))

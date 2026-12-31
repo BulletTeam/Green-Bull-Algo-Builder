@@ -1067,7 +1067,7 @@ SETTINGS_HTML = """
 <button class="btn" id="quantTab-data" type="button" aria-pressed="false">Data Centre</button>
 <button class="btn" id="quantTab-health" type="button" aria-pressed="true">System Health</button></div>
 <section id="quantAdmin-health" aria-label="System Health"><h3>Recorded system health</h3>
-<p>Observer results, not a trading or recovery control.</p>
+<p>Observer results. One explicit owner-approved diagnostic recovery may be available; no trading control.</p>
 <button class="btn" id="quantAdminRefresh" type="button">Refresh recorded health</button>
 <p id="quantAdminStatus" role="status"></p><div id="quantAdminChecks"></div><div id="quantAdminIncidents"></div>
 <div id="quantAdminReports"></div>
@@ -1667,6 +1667,25 @@ function bounded(request,ms){
     checks.append(node('p',x.check_id.replaceAll('_',' ')+' · '+state+' · '+(x.sampled_at??'No stored sample')+age+ms));
    }
    if(checks.childElementCount===1)checks.append(node('p','No observer samples recorded.'));
+   const stress=r.domain_workers?.stress_observer;
+   if(stress&&['running','stopped','thread_unavailable','not_started','not_configured','unavailable'].includes(stress.state)){
+    checks.append(node('p','Desk diagnostic stress observer · '+stress.state.replaceAll('_',' ')+' · not provider readiness'));
+    if(stress.restart_available===true){
+     const enabled=Array.isArray(r.playbooks)&&r.playbooks.some(x=>x.playbook==='restart_worker'&&x.enabled===true);
+     if(enabled){
+      const retry=node('button','Restart failed diagnostic stress observer');retry.type='button';
+      retry.onclick=async()=>{if(!q.active()||retry.disabled)return;retry.disabled=true;
+       try{const result=await api('/api/admin/guardian/restart-stress-observer',{},q.signal);
+        if(!q.active())return;
+        const label={started:'Thread restart started; health not verified.',failed:'Restart failed; attempt consumed.',
+          fenced:'Restart fenced; no worker launched.',start_uncertain:'Restart uncertain; do not retry.'}[result.outcome]||'Restart outcome unavailable.';
+        checks.append(node('p',label+(result.audit_state==='recorded'?'':' · Audit outcome unavailable; do not retry.')));
+       }catch(e){if(q.active())checks.append(node('p','Recovery unavailable: '+e.message));}
+      };checks.append(retry);
+     }else checks.append(node('p','Restart policy disabled. No recovery authority.'));
+    }
+   }
+
    incidents.append(node('h4','Recorded incidents'));
    for(const x of r.incidents.slice(0,25)){
     if(typeof x.check_id!=='string'||typeof x.severity!=='string')continue;
@@ -1754,7 +1773,7 @@ const quantSession=(()=>{
     throw Error('Quant Lab supports explicit central archive history only.');
   const ownerAdmin=role==='owner'&&(method==='GET'
     ? ['/api/admin/guardian','/api/admin/users','/api/admin/data-center','/api/admin/data-center/archive-dates','/api/admin/data-center/private-upstox-dates','/api/admin/data-center/scheduler','/api/admin/quant-lab/preload','/api/workspace/brokers/upstox-intake-status'].includes(target)
-    : ['/api/admin/invites','/api/admin/data-center/scheduler','/api/admin/announcements/create','/api/admin/announcements/withdraw','/api/admin/gb-ai/blind-research'].includes(path));
+    : ['/api/admin/guardian/restart-stress-observer','/api/admin/invites','/api/admin/data-center/scheduler','/api/admin/announcements/create','/api/admin/announcements/withdraw','/api/admin/gb-ai/blind-research'].includes(path));
   const announcementRead=method==='GET'&&path==='/api/announcements';
   if(!principal||!ready||(!ownerAdmin&&!announcementRead&&!(method==='GET'?getOperations:postOperations).has(operation)))
     throw Error('This data connection is unavailable in the browser test.');
