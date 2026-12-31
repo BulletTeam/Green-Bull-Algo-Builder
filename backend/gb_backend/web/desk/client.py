@@ -777,6 +777,65 @@ function notificationSummary(item,dateText){
  const mode=item.execution_mode==='paper'?'Paper · simulated':item.execution_mode==='live'?'Live · actual evidence / saved run':'Informational · no order action';
  return mode+' · '+item.category+' · '+item.severity+' · '+(item.read_at?'Read':'Unread')+' · '+dateText;
 }
+
+function guardianNoticeIdentity(item){
+ if(!item||item.category!=='system'||item.execution_mode!=='informational'||item.run_id!==null||
+    typeof item.event_id!=='string'||typeof item.message!=='string')return null;
+ const m=/^guardian:([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}):(opened|critical|resolved|reminder:\d{4}-\d{2}-\d{2})$/.exec(item.event_id);
+ if(!m)return null;
+ const phase=m[2].startsWith('reminder:')?'reminder':m[2];
+ if(item.severity!==({opened:'warning',critical:'critical',resolved:'info',reminder:'critical'})[phase])return null;
+ const checks=['market_port','builder_port','desk_port','identity_db','market_db','disk','memory','load'];
+ const check=checks.find(c=>item.message===(phase==='reminder'?'Unacknowledged critical incident: '+c:'System observation: '+c+' '+phase));
+ const observed=guardianNoticeTime(item.recorded_at);
+ return check&&observed!==null?{incident:m[1],check,phase,recorded:observed}:null;
+}
+function guardianNoticeTime(value){
+ if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/.test(value))return null;
+ const n=Date.parse(value);return Number.isFinite(n)?n:null;
+}
+function guardianNoticeCurrent(identity,result){
+ if(!identity||!Array.isArray(result?.incidents)||result.incidents.length>100)return null;
+ const matches=result.incidents.filter(i=>i?.incident_id===identity.incident);
+ if(matches.length!==1)return null;
+ const i=matches[0],first=guardianNoticeTime(i.first_seen),last=guardianNoticeTime(i.last_seen),resolved=guardianNoticeTime(i.resolved_at),ack=guardianNoticeTime(i.acknowledged_at);
+ if(i.check_id!==identity.check||i.diagnostic_scope!=='recorded_probe_symptom'||i.root_cause!=='unverified'||
+    !['warning','critical','unavailable'].includes(i.severity)||
+    !Number.isSafeInteger(i.occurrences)||i.occurrences<1||first===null||last===null||last<first||first>identity.recorded||
+    (i.resolved_at!==null&&(resolved===null||resolved<first))||(i.acknowledged_at!==null&&(ack===null||ack<first)))return null;
+ const keys={kind:['tcp_listener','http_liveness','select_1','host_memory','host_load'],
+  reason:['unreachable','unexpected_health_response','health_request_unavailable','not_configured','query_unavailable','disk_probe_unavailable','memory_probe_unavailable','load_probe_unavailable','probe_failed']};
+ const numeric=['port','latency_ms','free_bytes','total_bytes','free_pct','available_bytes','available_pct','load_1m','logical_cpus','interval_seconds'];
+ const evidence=i.evidence_state==='observed'&&i.evidence&&typeof i.evidence==='object'&&!Array.isArray(i.evidence)?Object.entries(i.evidence):[];
+ const valid=evidence.length>0&&evidence.every(([k,v])=>Object.hasOwn(keys,k)?keys[k].includes(v):numeric.includes(k)&&typeof v==='number'&&Number.isFinite(v)&&v>=0&&v<=1e18&&
+   (!['free_pct','available_pct'].includes(k)||v<=100)&&(k!=='interval_seconds'||Number.isInteger(v)&&v>=15&&v<=300));
+ return {check:i.check_id,severity:i.severity,first:i.first_seen,last:i.last_seen,occurrences:i.occurrences,
+         resolved:i.resolved_at,ack:i.acknowledged_at,evidence:valid?evidence.map(([k,v])=>k.replaceAll('_',' ')+': '+v).join(' · '):null};
+}
+function attachGuardianNoticeDetail(row,item,node,read,current){
+ const identity=guardianNoticeIdentity(item);
+ if(!identity||!current())return;
+ const btn=node('button','View recorded incident'),detail=node('p','');btn.type='button';detail.setAttribute('role','status');
+ let pending=false;
+ btn.onclick=async()=>{
+  if(pending||!current()||!row.isConnected)return;
+  pending=true;btn.disabled=true;detail.textContent='Reading current recorded incident…';
+  const owns=()=>current()&&row.isConnected;
+  try{
+   const result=await read('/api/admin/guardian');
+   if(!owns())return;
+   const record=guardianNoticeCurrent(identity,result);
+   if(!record){detail.textContent='Exact current recorded incident unavailable in the bounded history. Probe recovery is not established.';return;}
+   detail.textContent='Current recorded incident · '+record.check.replaceAll('_',' ')+' · '+record.severity+
+     ' · First '+record.first+' · Last '+record.last+' · '+record.occurrences+' observations · '+
+     (record.resolved?'Probe recovery recorded '+record.resolved:'No probe recovery recorded')+' · '+
+     (record.ack?'Acknowledged '+record.ack:'No acknowledgement recorded')+' · Last probe evidence: '+(record.evidence||'Unavailable')+
+     ' · Root cause unverified. No independent current health verification or protective action established. Prior notice is shown separately.';
+  }catch(_){if(owns())detail.textContent='Current incident unavailable. Probe recovery is not established.';}
+  finally{pending=false;if(owns())btn.disabled=false;}
+ };
+ row.append(btn,detail);
+}
 """
 
 JS="""'use strict';
@@ -1782,6 +1841,7 @@ function renderNotification(item,gen){
  else if(item.category==='order'){const link=node('a','Broker reports');link.href='#deskReports';row.append(link);}
  else if(item.category==='system'){const link=node('a','Reliability Centre');link.href='#guardianPanel';row.append(link);}
  else if(item.category==='market'){const link=node('a','Market chart diagnostics');link.href='#deskCharts';row.append(link);}
+ if(deskOwner)attachGuardianNoticeDetail(row,item,node,api,()=>gen===epoch&&deskOwner&&!$('workspace').hidden);
  return row;
 }
 async function loadNotifications(append=false,badgeOnly=false){

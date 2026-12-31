@@ -2715,6 +2715,8 @@ const quantAlerts=(()=>{
    open.onclick=()=>{if(active&&gen===generation&&!busy&&!writing){showQuantPage('paper',false,true);quantPaper.fromAlert(item);}};
    card.append(open);
   }
+  const owner=quantSession.account();
+  if(quantSession.isOwner())attachGuardianNoticeDetail(card,item,node,api,()=>active&&gen===generation&&quantSession.isOwner()&&owner===quantSession.account());
   return card;
  }
  async function load(more=false){
