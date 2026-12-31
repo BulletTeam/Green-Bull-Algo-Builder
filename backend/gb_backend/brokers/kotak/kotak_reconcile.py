@@ -4,13 +4,21 @@ from collections import Counter,defaultdict
 TERMINAL={"complete","cancelled","rejected"}
 CASH={"nse_cm","bse_cm"}
 
+def _identity(value):
+    return isinstance(value,str) and 1<=len(value)<=128 and value==value.strip() and not any(ord(ch)<32 for ch in value)
+
+def _trade_scope(row):
+    return (_identity(row.get("segment")) and _identity(row.get("product")) and row.get("side") in ("B","S"))
+
 def inspect(report):
     books=report.get("reports",{}) if isinstance(report,dict) else {}
     if not isinstance(books,dict):books={}
     issues=Counter()
     def usable(k):
         item=books.get(k)
-        if not isinstance(item,dict) or item.get("ok") is not True or item.get("complete") is False or item.get("truncated") is True:return False
+        if (not isinstance(item,dict) or item.get("ok") is not True or
+                ("complete" in item and item["complete"] is not True) or
+                ("truncated" in item and item["truncated"] is not False)):return False
         data=item.get("data")
         return isinstance(data,dict) if k=="limits" else isinstance(data,list) and all(isinstance(r,dict) for r in data)
     missing=[k for k in ("holdings","limits","orders","trades","positions") if not usable(k)]
@@ -20,12 +28,20 @@ def inspect(report):
     ambiguous_orders=set()
     for r in rows("orders"):
         oid=r.get("order_id")
-        if not isinstance(oid,str) or not oid or not isinstance(r.get("status"),str) or type(r.get("quantity")) is not int or r["quantity"]<0 or not isinstance(r.get("symbol"),str):
+        if not _identity(oid) or not _identity(r.get("status")) or type(r.get("quantity")) is not int or r["quantity"]<0 or not _identity(r.get("symbol")):
             issues["invalid_order_identity"]+=1
             continue
         if oid in orders:
             ambiguous_orders.add(oid)
             issues["duplicate_order_identity"]+=1
+        if not _trade_scope(r):
+            issues["order_scope_missing"]+=1
+            ambiguous_orders.add(oid)
+        elif r["segment"] not in CASH:
+            # These diagnostics compare cash day-position aggregates only.
+            # Even matched derivative order/fill quantities are not proof
+            # of derivative account-position reconciliation.
+            issues["noncash_order_not_reconciled"]+=1
         orders[oid]=r
     trades=rows("trades")
     positions=rows("positions")
@@ -36,13 +52,13 @@ def inspect(report):
     uncertain_cash=False
     for trade in trades:
         oid=trade.get("order_id")
-        if not isinstance(oid,str) or not oid or not isinstance(trade.get("symbol"),str):
+        if not _identity(oid) or not _identity(trade.get("symbol")):
             issues["invalid_trade_identity"]+=1
             uncertain_cash=True
             continue
         fill=trade.get("fill_id")
         segment=trade.get("segment")
-        if not fill or not segment:
+        if not _identity(fill) or not _identity(segment):
             issues["fill_identity_missing"]+=1
             uncertain_orders.add(oid)
             uncertain_cash=True
@@ -60,37 +76,43 @@ def inspect(report):
             uncertain_orders.add(oid)
             uncertain_cash=True
             continue
+        if not _trade_scope(trade):
+            issues["cash_fill_scope_missing" if segment in CASH else "noncash_fill_scope_missing"]+=1
+            uncertain_orders.add(oid);uncertain_cash=True
+            continue
+        if segment not in CASH:issues["noncash_fill_not_reconciled"]+=1
         order_totals[oid]+=qty
         if "orders" not in missing:
             order=orders.get(oid)
             if order is None:
                 issues["unmatched_trade_order"]+=1
-            elif (trade["symbol"]!=order["symbol"] or any(
-                trade.get(k) and order.get(k) and trade[k]!=order[k]
-                for k in ("segment","product","side"))):
+            elif _trade_scope(order) and any(trade[k]!=order[k] for k in ("symbol","segment","product","side")):
                 issues["order_trade_identity_mismatch"]+=1
+                # No meaningful per-order fill total after identity diverges.
+                uncertain_orders.add(oid)
         if segment in CASH:
-            if trade.get("side") not in ("B","S") or not trade.get("product"):
-                uncertain_cash=True
-                issues["cash_fill_scope_missing"]+=1
-            else:
-                cash_totals[segment,trade["symbol"],trade["product"],trade["side"]]+=qty
+            cash_totals[segment,trade["symbol"],trade["product"],trade["side"]]+=qty
     unresolved=0
     for oid,order in orders.items():
         state=order["status"].strip().lower()
         if state not in TERMINAL:unresolved+=1
         filled=order.get("filled_quantity")
+        valid_filled=(type(filled) is int and 0<=filled<=order["quantity"] and
+                      (state!="complete" or filled==order["quantity"]))
         if filled is None:
             issues["order_fill_quantity_missing"]+=1
-        elif type(filled) is not int or filled<0 or filled>order["quantity"] or (state=="complete" and filled!=order["quantity"]):
+        elif not valid_filled:
             issues["order_fill_quantity_invalid"]+=1
-        if "trades" not in missing and oid not in uncertain_orders and type(filled) is int:
+        if "trades" not in missing and oid not in uncertain_orders and valid_filled:
             if order_totals[oid]!=filled:issues["order_trade_quantity_difference"]+=1
     cash_checked=0
     position_keys=set()
+    cash_positions=[]
+    # Preflight all scopes first: a duplicate later in the book must
+    # not cause an order-dependent arbitrary earlier comparison.
     for pos in positions:
         key=tuple(pos.get(k) for k in ("segment","symbol","product"))
-        if any(not isinstance(x,str) or not x for x in key):
+        if any(not _identity(x) for x in key):
             issues["invalid_position_scope"]+=1
             uncertain_cash=True
             continue
@@ -101,9 +123,14 @@ def inspect(report):
         if pos["segment"] not in CASH:
             issues["noncash_position_not_reconciled"]+=1
             continue
+        cash_positions.append((key,pos))
+    for key,pos in cash_positions:
         if "trades" in missing or uncertain_cash:continue
         if any(pos.get(k) is None for k in ("day_buy_quantity","day_sell_quantity")):
             issues["cash_position_day_quantity_missing"]+=1
+            continue
+        if any(type(pos.get(k)) is not int or pos[k]<0 for k in ("day_buy_quantity","day_sell_quantity")):
+            issues["cash_position_day_quantity_invalid"]+=1
             continue
         cash_checked+=1
         if (pos["day_buy_quantity"]!=cash_totals[(*key,"B")] or
