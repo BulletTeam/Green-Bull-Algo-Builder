@@ -6,4 +6,4 @@ GB-13-05: this extends the existing bounded `PUBLIC_MATH` scheduler, not a new n
 
 Guardian's existing idle recovery remains *process-scoped*. A failed authorization/journal commit rolls memory/suppression state back unchanged. A successful idle recovery clears memory and suppresses durable reads/writes for the current process; it does not delete files, and a later process may reuse an unexpired exact-source entry if enabled. No production setting is changed by this PR.
 
-This delivers a bounded public numerical dependency slice and optional exact-source restart reuse; it is not full system-wide private scheduling, persistent device route state, arbitrary strategy/run cache, live authority, or an Android/Termux 60 FPS/resource claim. Physical benchmarks and other domain dependency work remain open. 
+This delivers a bounded public numerical dependency slice and optional exact-source restart reuse; it is not full system-wide private scheduling, persistent device route state, arbitrary strategy/run cache, live authority, or an Android/Termux 60 FPS/resource claim. Physical benchmarks and other domain dependency work remain open.

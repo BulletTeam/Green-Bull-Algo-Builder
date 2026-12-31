@@ -40,6 +40,11 @@ class CompletedRun(unittest.TestCase):
         with tempfile.TemporaryDirectory() as home:
             D,key,start=fixture.Tests().fixture(home)
             day=gb.day_str(start//1440)
+            # Explicitly a representable model float, not raw provider-count
+            # certification. JS JSON.stringify prints this integer differently.
+            big=1000000000000000128
+            D.v[0]=float(big)
+            D.opt_liq[key][0][0]=float(big)
             for opt,closing in (("CE",102),("PE",98)):
                 for column in D.opt[(key[0],opt,key[2])][1:]:
                     column[2]=closing
@@ -64,6 +69,7 @@ class CompletedRun(unittest.TestCase):
                     self.assertEqual(job["status"],"done",job)
                     result=job["result"]
                     self.assertEqual(result["stats"]["all"]["net"],230)
+                    self.assertEqual(result["trades"][0]["legs"][0]["liquidity"]["volume"],big)
                     rid=result["saved_run"]["run_id"]
                     sid=result["saved_run"]["strategy_id"]
                     snapshot=result["report"]["settings"]
@@ -88,6 +94,10 @@ class CompletedRun(unittest.TestCase):
                         receipt=gb.vault_api("run",{"run_id":rid})
                         self.assertEqual(receipt["result"],result)
                         self.assertEqual(receipt["settings"],result["report"]["settings"])
+                        export=gb.vault_api("run_export",{"run_id":rid})
+                        exact=json.loads(json.dumps(export,ensure_ascii=False,allow_nan=False))
+                        self.assertEqual(exact["trades"][0]["legs"][0]["liquidity"]["volume"],big)
+                        self.assertEqual(exact["complete_result"],result)
                         chart=gb.vault_api("run_chart",{"run_id":rid,"trade_index":0,"leg_index":0})
                         self.assertEqual(chart["marks"]["prem"][0]["p"],result["trades"][0]["legs"][0]["entry"])
                         self.assertTrue(chart["spot"] and chart["prem"])
@@ -100,6 +110,7 @@ class CompletedRun(unittest.TestCase):
                         self.assertIsNone(reopened.get_strategy(other,sid))
                         reopened.set_active_user(other)
                         with self.assertRaises(ValueError):gb.vault_api("run",{"run_id":rid})
+                        with self.assertRaises(ValueError):gb.vault_api("run_export",{"run_id":rid})
                 finally:reopened.db.close()
             finally:gb.DATA.update(old)
 

@@ -4,9 +4,45 @@ from desk_gb_ai import AI_JS
 from . import research, quick_nav, market_inspector_view, derivative_archive_view
 BACKTEST_JS=r"""
 function downloadBacktestJson(value,name){
- const url=URL.createObjectURL(new Blob([JSON.stringify(value,null,2)],{type:'application/json'}));
+ let bytes;
+ try{bytes=backtestDownloadBytes(value);}catch(e){return {error:e.message};}
+ return saveBacktestBytes(bytes,name);
+}
+function saveBacktestBytes(bytes,name){
+ const url=URL.createObjectURL(new Blob([bytes],{type:'application/json'}));
  const a=document.createElement('a');a.href=url;a.download=name;document.body.append(a);
  try{a.click();}finally{a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}
+ return {downloaded:true};
+}
+async function downloadBacktestServer(path,body,name,verify,current){
+ try{
+  const response=await fetch(path,{method:'POST',cache:'no-store',credentials:'same-origin',
+    headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const bytes=await response.text(),value=JSON.parse(bytes);
+  if(!current())return {error:'This saved report is no longer selected'};
+  if(!response.ok||value.error||!verify(value))return {error:'Exact authoritative report unavailable'};
+  return saveBacktestBytes(bytes,name);
+ }catch(e){return {error:e.message};}
+}
+function backtestDownloadBytes(value,validateOnly=false){
+ const receipt=value?.result?.report,modelRaw=receipt?.settings_canonical_json,savedRaw=value?.input_snapshot_canonical_json;
+ if(typeof modelRaw!=='string'&&typeof savedRaw!=='string')return validateOnly?null:JSON.stringify(value,null,2);
+ const equal=(a,b)=>{
+  if(a===b)return true;
+  if(!a||!b||typeof a!=='object'||typeof b!=='object'||Array.isArray(a)!==Array.isArray(b))return false;
+  const keys=Object.keys(a);return keys.length===Object.keys(b).length&&keys.every(k=>Object.hasOwn(b,k)&&equal(a[k],b[k]));
+ };
+ const objectJson=(obj,override)=>'{'+Object.entries(obj).flatMap(([key,v])=>{
+   const encoded=Object.hasOwn(override,key)?override[key]:JSON.stringify(v);
+   return encoded===undefined?[]:[JSON.stringify(key)+':'+encoded];
+ }).join(',')+'}';
+ const overrides={};
+ if(typeof modelRaw==='string'&&!equal(JSON.parse(modelRaw),receipt.settings))throw Error('Recorded model input envelope differs');
+ if(typeof savedRaw==='string'&&!equal(JSON.parse(savedRaw),value.input_snapshot))throw Error('Saved revision input envelope differs');
+ if(validateOnly)return null;
+ if(typeof modelRaw==='string')overrides.result=objectJson(value.result,{report:objectJson(receipt,{settings:modelRaw})});
+ if(typeof savedRaw==='string')overrides.input_snapshot=savedRaw;
+ return objectJson(value,overrides);
 }
 // The shared evidence table keeps immutable recorded values. Saved report
 // tables are labelled keyboard/touch-scroll regions, not clipped cell text.
@@ -69,9 +105,20 @@ function savedBacktestPanel(s,row){
    if(r.run_id){
     output.append(node('p','Automatically saved run '+r.run_id+' · Reopen from Strategy Library without rerunning.'));
     const download=node('button','Download full saved report JSON');download.type='button';
-    download.onclick=()=>{if(!attached())return;downloadBacktestJson(r,'gb-backtest-'+r.run_id+'.json');};
-    const snapshot=node('details','');snapshot.append(node('summary','Exact saved input snapshot'),node('pre',JSON.stringify(r.input_snapshot,null,2)));
-    output.append(download,snapshot);
+    const downloadStatus=node('p','');downloadStatus.setAttribute('role','status');
+    download.onclick=async()=>{
+     if(!attached()||!output.contains(download))return;
+     try{backtestDownloadBytes(r,true);}catch(e){downloadStatus.textContent=e.message+' · download withheld.';return;}
+     const current=()=>attached()&&output.contains(download),verify=v=>v.run_id===r.run_id&&v.strategy_id===r.strategy_id&&
+       v.snapshot_hash===r.snapshot_hash&&v.instrument===r.instrument&&v.execution_eligible===false&&v.live_orders_enabled===false&&
+       v.result?.report?.settings_sha256===r.result?.report?.settings_sha256&&
+       v.result?.report?.archive?.dataset_sha256===r.result?.report?.archive?.dataset_sha256;
+     const answer=await downloadBacktestServer('/api/workspace/backtest/report',{run_id:r.run_id},'gb-backtest-'+r.run_id+'.json',verify,current);
+     if(answer?.error&&current())downloadStatus.textContent=answer.error+' · download withheld. No backtest rerun.';
+    };
+    const snapshot=node('details','');snapshot.append(node('summary','Exact saved input snapshot'),node('pre',typeof r.input_snapshot_canonical_json==='string'?r.input_snapshot_canonical_json:JSON.stringify(r.input_snapshot,null,2)));
+    output.append(download,snapshot,downloadStatus);
+    output.append(node('p',typeof r.input_snapshot_canonical_json==='string'&&typeof r.result.report?.settings_canonical_json==='string'?'Download reads the authoritative saved report, including exact model/revision JSON and numeric payload. Loaded model precision is not raw provider-count attestation. Matching source archive and engine required for replay.':'Legacy report: authoritative stored bytes remain downloadable, but exact producer input JSON or saved revision hash evidence may be unavailable.'));
    }
    const tradeHost=node('div',''),pager=node('div',''),chartHost=node('div','');let offset=0,chartSeq=0;
    const openChart=async(index,leg)=>{
@@ -93,7 +140,14 @@ function savedBacktestPanel(s,row){
       savedBacktestTable(details,title+' recorded OHLC',['Time coordinate','Open','High','Low','Close'],bars.map(b=>[new Date(b.t*1000).toISOString().slice(11,16),b.o,b.h,b.l,b.c]));chartHost.append(details);
      }
      const dl=node('button','Download exact saved chart JSON');dl.type='button';
-     dl.onclick=()=>downloadBacktestJson(chart,'gb-chart-'+r.run_id+'-'+index+'-'+leg+'.json');chartHost.append(dl);
+     dl.onclick=async()=>{
+      const current=()=>gen===epoch&&seq===chartSeq&&attached()&&chartHost.contains(dl);
+      if(!current())return;
+      const verify=v=>Array.isArray(v.spot)&&Array.isArray(v.prem)&&JSON.stringify(v)===JSON.stringify(chart);
+      const answer=await downloadBacktestServer('/api/workspace/backtest/report/chart',
+       {run_id:r.run_id,trade_index:index,leg_index:leg},'gb-chart-'+r.run_id+'-'+index+'-'+leg+'.json',verify,current);
+      if(answer?.error&&current())chartHost.append(node('p',answer.error+' · chart download withheld.'));
+     };chartHost.append(dl);
     }catch(e){if(gen===epoch&&seq===chartSeq&&attached())chartHost.replaceChildren(node('p',e.message));}
    };
    const paint=()=>{

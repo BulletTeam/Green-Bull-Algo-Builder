@@ -133,3 +133,18 @@ class PublicPreparedStoreTests(TestCase):
         fixture._stored_instrument_research.reset_mock()
         with self.assertRaises(Denied):MarketMixin.instrument_research(fixture,'fixture-token',{'symbol':'FIXTURE','exchange':'NSE'})
         fixture._stored_instrument_research.assert_not_called()
+
+    def test_reviewed_action_owner_gate_survives_cache_and_role_change(self):
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+        from desk_auth import Denied
+        from unittest.mock import Mock
+        fixture=SimpleNamespace(identity=SimpleNamespace(transaction=lambda:nullcontext(None)))
+        fixture.principal=Mock(side_effect=[{'uid':'alice','role':'owner'},{'uid':'alice','role':'trader'}])
+        fixture._stored_instrument_research=Mock(return_value={'metrics':{'sma20':'100.0000'},'reviewed_actions':[]})
+        with self.assertRaises(Denied):MarketMixin.instrument_research(fixture,'fixture-token',{'symbol':'FIXTURE','exchange':'NSE'},include_reviewed_actions=True)
+        self.assertTrue(fixture._stored_instrument_research.call_args.kwargs['include_reviewed_actions'])
+        fixture.principal=Mock(return_value={'uid':'alice','role':'trader'})
+        fixture._stored_instrument_research.reset_mock()
+        with self.assertRaises(Denied):MarketMixin.instrument_research(fixture,'fixture-token',{'symbol':'FIXTURE','exchange':'NSE'},include_reviewed_actions=True)
+        fixture._stored_instrument_research.assert_not_called()
