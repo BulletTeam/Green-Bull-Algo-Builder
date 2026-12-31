@@ -1,3 +1,5 @@
+**Current independent evidence (2026-12-31):** [Development status](DEVELOPMENT_STATUS.md) records the exact tested integrated main `fee5d8181bd471dc0a6b7bea0548fdfb1f3916f7`, green integrated and Flutter CI, and the scope-specific 181-ID audit (17 software verified, 161 partial, 2 gaps, 1 pending). The frozen plan and historical Blueprint checkboxes below are not equivalent to independent present-day verification. Signed Android, physical-device, production archive, actual market/broker certification remain separately pending; live gates stay closed.
+
 > **Development plan (frozen 2026-12-09):** [AGENTS.md](AGENTS.md) - 688 files = 339 complete + 318 partial + 31 not started; 349 attempts. Agents follow [AGENTS.md](AGENTS.md).
 
 ## Canonical database legacy archive completion — PR #206 (2026-12-06)
