@@ -112,24 +112,29 @@ class RehearsalStore:
               **self._params()).one()
         if count!=row["version"] or (count and (first!=1 or last!=count)):
             raise RehearsalConflict("fixture command version mismatch")
-        rows=_q(c,"""SELECT ordinal,operation,operation_sha256,prior_chain_sha256,chain_sha256,intent_ref,event_ref
-                   FROM gb_fixture.rehearsal_operations
-                   WHERE owner_id=:owner AND run_id=:run ORDER BY ordinal LIMIT :limit""",
+        rows=_q(c,"""SELECT o.ordinal,o.operation,o.operation_sha256,o.prior_chain_sha256,o.chain_sha256,
+                          o.intent_ref,o.event_ref,o.command_id,c.command_sha256,c.version AS command_version
+                   FROM gb_fixture.rehearsal_operations o
+                   JOIN gb_fixture.rehearsal_commands c USING(owner_id,run_id,command_id)
+                   WHERE o.owner_id=:owner AND o.run_id=:run ORDER BY o.ordinal LIMIT :limit""",
                    **self._params(),limit=MAX_OPERATIONS+1).mappings().all()
         if len(rows)!=row["op_count"] or len(rows)>MAX_OPERATIONS:
             raise RehearsalConflict("fixture journal count mismatch")
+        previous_version=0
         for n,r in enumerate(rows,1):
             op=_exact_json(r["operation"]);op_sha=_digest(op)
             if not isinstance(op,dict) or op.get("kind") not in ("model","reserve","transition","abort"):
                 raise RehearsalConflict("fixture invalid operation kind")
-            expected=_digest(dict(previous=chain,operation_sha256=op_sha,ordinal=n))
+            expected=_digest(dict(previous=chain,operation_sha256=op_sha,ordinal=n,
+                command_id=str(r["command_id"]),command_sha256=r["command_sha256"],command_version=r["command_version"]))
             intent_ref=_uuid(op["request_id"]) if op["kind"]=="reserve" else None
             event_ref=_uuid(op["event"]["event_id"]) if op["kind"]=="transition" else None
             if (r["ordinal"]!=n or r["operation_sha256"]!=op_sha
                     or r["prior_chain_sha256"]!=chain or r["chain_sha256"]!=expected
-                    or r["intent_ref"]!=intent_ref or r["event_ref"]!=event_ref):
+                    or r["intent_ref"]!=intent_ref or r["event_ref"]!=event_ref
+                    or not max(previous_version,1)<=r["command_version"]<=row["version"]):
                 raise RehearsalConflict("fixture journal chain mismatch")
-            ops.append(op);chain=expected
+            ops.append(op);chain=expected;previous_version=r["command_version"]
         body=dict(scope=row["scope"],operations=ops)
         if (chain!=row["chain_sha256"] or _digest(body)!=row["journal_sha256"]
                 or len(_canonical(body).encode())>MAX_JOURNAL_BYTES):
@@ -158,14 +163,28 @@ class RehearsalStore:
         cmd=dict(kind=kind,payload=payload,expected_version=expected_version)
         command_sha=_digest(cmd)
         row=self._row(c,lock=True);params=self._params()
-        prior=_q(c,"""SELECT command_sha256,receipt FROM gb_fixture.rehearsal_commands
+        prior=_q(c,"""SELECT command_sha256,receipt,receipt_sha256,version FROM gb_fixture.rehearsal_commands
                      WHERE owner_id=:owner AND run_id=:run AND command_id=:command""",
                      **params,command=command_id).mappings().first()
         if prior is not None:
             if prior["command_sha256"]!=command_sha:raise RehearsalConflict("fixture command identity conflict")
             # Verify current journal integrity even on an idempotent retry.
             self._body(c,row)
-            return dict(_exact_json(prior["receipt"]),duplicate_command=True)
+            old=_exact_json(prior["receipt"])
+            if (not isinstance(old,dict) or _digest(old)!=prior["receipt_sha256"]
+                    or type(old.get("version")) is not int or old["version"]!=prior["version"]
+                    or old["version"]!=expected_version+1 or old["version"]>row["version"]
+                    or old.get("strategy_revision")!=self.binding.revision
+                    or old.get("scope_sha256")!=self.binding.scope_sha256
+                    or old.get("source")!="canonical_model_synthetic_rehearsal"
+                    or old.get("execution_mode")!="paper_rehearsal"
+                    or old.get("synthetic_only") is not True
+                    or old.get("execution_eligible") is not False or old.get("live_orders_enabled") is not False
+                    or old.get("account_risk_verified") is not False
+                    or old.get("account_risk_handoff_required") is not True
+                    or old.get("durable_fixture_only") is not True or old.get("duplicate_command") is not False):
+                raise RehearsalConflict("fixture prior receipt mismatch")
+            return dict(old,duplicate_command=True)
         if row["version"]!=expected_version:raise RehearsalConflict("fixture version conflict")
         body=self._body(c,row);inst=self.binding.restore(body,recover_pending=False)
         if kind=="model" and set(payload)=={"snapshot"}:inst.observe_model(payload["snapshot"])
@@ -183,11 +202,12 @@ class RehearsalStore:
         version=expected_version+1
         receipt=self._receipt(inst,version);chain=row["chain_sha256"]
         _q(c,"""INSERT INTO gb_fixture.rehearsal_commands
-              (owner_id,run_id,command_id,version,command_sha256,receipt)
-              VALUES(:owner,:run,:command,:version,:sha,:receipt)""",
-              **params,command=command_id,version=version,sha=command_sha,receipt=_canonical(receipt))
+              (owner_id,run_id,command_id,version,command_sha256,receipt,receipt_sha256)
+              VALUES(:owner,:run,:command,:version,:sha,:receipt,:receipt_sha)""",
+              **params,command=command_id,version=version,sha=command_sha,receipt=_canonical(receipt),receipt_sha=_digest(receipt))
         for n,op in enumerate(updated["operations"][len(body["operations"]):],len(body["operations"])+1):
-            op_sha=_digest(op);new_chain=_digest(dict(previous=chain,operation_sha256=op_sha,ordinal=n))
+            op_sha=_digest(op);new_chain=_digest(dict(previous=chain,operation_sha256=op_sha,ordinal=n,
+                command_id=str(command_id),command_sha256=command_sha,command_version=version))
             _q(c,"""INSERT INTO gb_fixture.rehearsal_operations
                   (owner_id,run_id,ordinal,command_id,operation,operation_sha256,prior_chain_sha256,chain_sha256,intent_ref,event_ref)
                   VALUES(:owner,:run,:ordinal,:command,:operation,:op_sha,:prior,:chain,:intent,:event)""",

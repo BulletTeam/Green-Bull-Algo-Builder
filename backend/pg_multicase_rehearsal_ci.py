@@ -20,6 +20,7 @@ from sqlalchemy.exc import DBAPIError
 from gb_backend.execution.multicase_rehearsal_store import (
     FIXTURE_DATABASE,FIXTURE_ROLE,RehearsalBinding,RehearsalStore,RehearsalConflict
 )
+from gb_backend.execution.multicase_model_rehearsal import _canonical,_digest
 from test_multicase_model_rehearsal import MulticaseModelRehearsalTests
 
 DDL=(
@@ -35,6 +36,7 @@ DDL=(
     """CREATE TABLE gb_fixture.rehearsal_commands (
         owner_id uuid NOT NULL,run_id uuid NOT NULL,command_id uuid NOT NULL,version integer NOT NULL CHECK(version BETWEEN 1 AND 4096),
         command_sha256 text NOT NULL CHECK(command_sha256 ~ '^[0-9a-f]{64}$'),receipt text NOT NULL CHECK(jsonb_typeof(receipt::jsonb)='object'),
+        receipt_sha256 text NOT NULL CHECK(receipt_sha256 ~ '^[0-9a-f]{64}$'),
         PRIMARY KEY(owner_id,run_id,command_id),UNIQUE(owner_id,run_id,version),
         FOREIGN KEY(owner_id,run_id) REFERENCES gb_fixture.rehearsal_runs(owner_id,run_id))""",
     """CREATE TABLE gb_fixture.rehearsal_operations (
@@ -219,6 +221,38 @@ def _exercise(args):
                     with c.begin_nested():c.execute(text(sql))
                 except DBAPIError:pass
                 else:raise AssertionError("fixture immutable evidence changed")
+        # A command ref reassignment is caught by the hash chain even if
+        # the operation payload itself was left untouched.
+        try:
+            with db.begin() as c:
+                c.execute(text("""UPDATE gb_fixture.rehearsal_operations SET command_id=
+                    (SELECT command_id FROM gb_fixture.rehearsal_commands ORDER BY version DESC LIMIT 1)
+                    WHERE ordinal=1"""))
+                c.execute(text("SET LOCAL ROLE "+FIXTURE_ROLE))
+                c.execute(text("SELECT set_config('gb.rehearsal_owner',:u,true)"),{"u":str(binding.owner)})
+                try:store.read(c)
+                except RehearsalConflict as exc:
+                    assert str(exc)=="fixture journal chain mismatch"
+                    raise RuntimeError("fixture reassignment rolled back")
+                else:raise AssertionError("changed command identity accepted")
+        except RuntimeError as exc:assert str(exc)=="fixture reassignment rolled back"
+        # Even a privileged isolated edit recomputing the receipt digest
+        # cannot relabel a retry's non-authority flags as actual Live.
+        try:
+            with db.begin() as c:
+                old=json.loads(c.execute(text("SELECT receipt FROM gb_fixture.rehearsal_commands WHERE command_id=:id"),
+                                         {"id":restart}).scalar_one())
+                old["live_orders_enabled"]=True
+                c.execute(text("UPDATE gb_fixture.rehearsal_commands SET receipt=:raw,receipt_sha256=:sha WHERE command_id=:id"),
+                          {"raw":_canonical(old),"sha":_digest(old),"id":restart})
+                c.execute(text("SET LOCAL ROLE "+FIXTURE_ROLE))
+                c.execute(text("SELECT set_config('gb.rehearsal_owner',:u,true)"),{"u":str(binding.owner)})
+                try:store.apply(c,command_id=restart,expected_version=3,kind="restart",payload={})
+                except RehearsalConflict as exc:
+                    assert str(exc)=="fixture prior receipt mismatch"
+                    raise RuntimeError("fixture authority tamper rolled back")
+                else:raise AssertionError("forged retry authority accepted")
+        except RuntimeError as exc:assert str(exc)=="fixture authority tamper rolled back"
         # Privileged isolated test corruption is rolled back. The adapter
         # checks exact canonical text and the append-only hash chain on read.
         try:
