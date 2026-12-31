@@ -21060,13 +21060,28 @@ const cls = x => x > 0 ? 'pos' : (x < 0 ? 'neg' : '');
 const f1 = x => (x == null ? '–' : Number(x).toFixed(1)), f2 = x => (x == null ? '–' : Number(x).toFixed(2));
 // Preserve the numerical fields for legacy result consumers, but never display
 // a capped sentinel or empty sample as an observed ratio.
+// One numeric eligibility rule for report display and new Vault summaries.
+const observedStatsRatio = (r, kind) => {
+  const state=kind==='pf'?r.profit_factor_state:r.payoff_ratio_state;
+  const value=r[kind];
+  if(!Number.isSafeInteger(r.n)||r.n<=0||!Number.isFinite(value)||value<0)return null;
+  if(state==='finite')return value;
+  if(state!=null)return null;
+  // In old reports without state, 99 may be a display sentinel, not an
+  // observed profit factor. Do not persist or present it as a measurement.
+  if(kind==='pf'&&value<99)return value;
+  if(kind==='rr'&&r.wins>0&&r.losses>0)return value;
+  return null;
+};
 const statsRatio = (r, kind) => {
   const state=kind==='pf'?r.profit_factor_state:r.payoff_ratio_state;
-  if(state==='unbounded')return '∞ (no losses)';
-  if(state==='capped')return '99+ (display cap)';
-  if(['undefined','no_trades','unavailable'].includes(state))return '–';
-  if(!state&&r.n===0)return '–';
-  return f2(r[kind]);
+  if(['undefined','no_trades','unavailable'].includes(state)||r.n===0)return '–';
+  if(Number.isSafeInteger(r.n)&&r.n>0){
+    if(state==='unbounded')return '∞ (no losses)';
+    if(state==='capped')return '99+ (display cap)';
+  }
+  const measured=observedStatsRatio(r,kind);
+  return measured==null?'Unavailable':f2(measured);
 };
 const statsSample = (values, count) => count>0?values.map(v=>Number.isFinite(v)?v.toFixed(1)+'%':'–'):values.map(()=> '–');
 const excursionBasisLabel=b=>b==='basket_model_margin_pct'?'Basket · modeled margin %':'Single leg · entry premium %';
@@ -21379,9 +21394,8 @@ function backtestVaultSummary(result){
   const a=result?.stats?.all,m=result?.meta;
   if(!a||!m||!Number.isSafeInteger(a.n)||a.n<0||!Number.isFinite(a.net)||!Number.isFinite(a.dd)||
      typeof m.from!=='string'||typeof m.to!=='string')return null;
-  const knownPf=a.n>0&&Number.isFinite(a.pf)&&a.pf>=0&&
-    !['unbounded','capped','undefined','no_trades','unavailable'].includes(a.profit_factor_state);
-  return {n:a.n,net:Math.round(a.net),pf:knownPf?+a.pf.toFixed(2):null,
+  const knownPf=observedStatsRatio(a,'pf');
+  return {n:a.n,net:Math.round(a.net),pf:knownPf!==null?+knownPf.toFixed(2):null,
     win:a.n>0&&Number.isFinite(a.win)?+a.win.toFixed(1):null,dd:Math.round(a.dd),from:m.from,to:m.to};
 }
 function completedBacktestSaveCard(result,settingsJson){
@@ -21755,7 +21769,7 @@ function drawAdv(root, V) {
   const R = V.regime || {}, keys = Object.keys(R);
   if (keys.length) {
     root.append(h('h3', {}, '🌦 মার্কেট রেজিম অনুযায়ী (সিগন্যালের সময়ের মান)'));
-    keys.forEach(k => root.append(tbl(['রেজিম', 'ট্রেড', 'Win%', 'নেট ₹', 'PF', 'গড়/ট্রেড'], R[k].map(r => [r.k, r.n, r.win.toFixed(0) + '%', pn(r.net), f2(r.pf), pn(r.exp)]))));
+    keys.forEach(k => root.append(tbl(['রেজিম', 'ট্রেড', 'Win%', 'নেট ₹', 'PF', 'গড়/ট্রেড'], R[k].map(r => [r.k, r.n, r.win.toFixed(0) + '%', pn(r.net), statsRatio(r,'pf'), pn(r.exp)]))));
     root.append(h('div', {class: 'note'}, 'Entry-time observed regimes are descriptive; ATR uses preceding observations only. Changing rules after inspecting these results requires independent validation.'));
   }
   if (V.sync) {

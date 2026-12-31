@@ -18,6 +18,30 @@ const ctx=vm.createContext({META:{vault:{items:[{id:'original',name:'Original'}]
   renderPresets(){},tabifyResults(){},SCAT_REDRAW:null,drawEq(){},dlCsv(){},setTimeout(){},console});
 vm.runInContext(fs.readFileSync(path.join(__dirname,'../builder/ui/js/20_jobs.js'),'utf8'),ctx);
 vm.runInContext(fs.readFileSync(process.argv[2]||path.join(__dirname,'../builder/ui/js/30_results.js'),'utf8'),ctx);
+// Exact finite/capped/unbounded state is shared by overview, persisted summary and regime table.
+const ratioFixtures=[
+  {k:'Explicit finite 99',n:2,pf:99,profit_factor_state:'finite',win:50,net:98,exp:49,expected:'99.00',saved:99},
+  {k:'Explicit unbounded',n:1,pf:99,profit_factor_state:'unbounded',win:100,net:100,exp:100,expected:'∞ (no losses)',saved:null},
+  {k:'Explicit capped',n:2,pf:99,profit_factor_state:'capped',win:50,net:120,exp:60,expected:'99+ (display cap)',saved:null},
+  {k:'Legacy cap',n:3,pf:99,win:100,net:99,exp:33,expected:'Unavailable',saved:null},
+  {k:'Legacy finite',n:3,pf:2.25,win:67,net:75,exp:25,expected:'2.25',saved:2.25},
+  {k:'No sample',n:0,pf:99,profit_factor_state:'no_trades',win:0,net:0,exp:0,expected:'–',saved:null},
+];
+ctx.ratioFixtures=ratioFixtures;ctx.ratioMeta=run.meta;
+for(const [i,r] of ratioFixtures.entries()){
+  assert.equal(vm.runInContext(`statsRatio(ratioFixtures[${i}],'pf')`,ctx),r.expected,r.k+' display');
+  assert.equal(vm.runInContext(`backtestVaultSummary({stats:{all:{...ratioFixtures[${i}],dd:0}},meta:ratioMeta}).pf`,ctx),r.saved,r.k+' saved');
+}
+vm.runInContext(fs.readFileSync(path.join(__dirname,'../builder/ui/js/32_analytics.js'),'utf8'),ctx);
+ctx.regimeRoot=element('div');ctx.regimeData={ann_pct:0,ann_net:0,daily_win:0,heat_slot:[],heat_month:[],regime:{volatility:ratioFixtures}};
+vm.runInContext('drawAdv(regimeRoot,regimeData)',ctx);
+const regimeTable=find(ctx.regimeRoot,n=>String(n.attrs.html).includes('Legacy cap'));
+assert.ok(regimeTable,'real regime table rendered');
+for(const r of ratioFixtures){
+  const tr=regimeTable.attrs.html.split('</tr>').find(x=>x.includes('<td>'+r.k+'</td>'));
+  assert.ok(tr?.includes('<td>'+r.expected+'</td>'),r.k+' regime display: '+tr);
+}
+
 ctx.run=run;ctx.draft=draft;
 vm.runInContext('LASTRUN=JSON.stringify(draft);VLT.active="original";renderResults(run)',ctx);
 ctx.respond=async(url,body)=>{calls.push({url,body});return {id:'new-copy-'+calls.length,folders:['F'],items:[{id:'original',name:'Original'},{id:'new-copy-'+calls.length,name:body.name,folder:body.folder}]}};
