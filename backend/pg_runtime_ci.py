@@ -1904,6 +1904,8 @@ def main():
         exercise_spot_acquisition(pools,Path(tmp.name))
         from pg_setup_source_ci import exercise_setup_source
         exercise_setup_source(pools)
+        from pg_premium_context_ci import exercise_premium_context
+        exercise_premium_context(pools,Path(tmp.name))
         from pg_workspace_browser import exercise_browser
         exercise_browser(pools,directory,Path(tmp.name))
         with pools["identity"].transaction() as c:

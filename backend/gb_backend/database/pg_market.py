@@ -1623,10 +1623,18 @@ class MarketMixin:
                 from gb_backend.strategy.setup_context import context_window,scan_context
                 from .pg_index_minutes import setup_context_minutes
                 context=context_window(body["context_start"],start,end,dt.datetime.now(IST).date())
-                if settings["general"]["chart"]!="spot":raise Denied("spot_retained_context_requires_spot_chart")
                 if settings["general"].get("secondary_index") is not None:raise Denied("retained_context_requires_single_spot_index")
-                archive=setup_context_minutes(self.market_reader,saved["instrument"],context,end,source=source)
-                result=scan_context(saved,archive,context,start,end,spot_source=source)
+                if settings["general"]["chart"]=="prem":
+                    from gb_backend.strategy.setup_premium_context import premium_context_key,scan_premium_context
+                    from .builder_history import read_setup_dataset
+                    key=premium_context_key(settings)
+                    data,_=read_setup_dataset(self.market_reader,dict(instrument=saved["instrument"],
+                        first=context.isoformat(),last=end.isoformat(),spot_source=source,option_archive="upstox_option"),
+                        [key],premium_context=True)
+                    result=scan_premium_context(saved,data,context,start,end,spot_source=source)
+                else:
+                    archive=setup_context_minutes(self.market_reader,saved["instrument"],context,end,source=source)
+                    result=scan_context(saved,archive,context,start,end,spot_source=source)
             else:
                 data=None
                 keys=selected_keys(settings)

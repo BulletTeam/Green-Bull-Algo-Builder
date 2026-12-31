@@ -64,10 +64,11 @@ def combined_data(engine,sessions):
     return data
 
 
-def scan_context(saved,archive,first,start,end,*,engine=None,spot_source="legacy_gb_spot"):
+def scan_context(saved,archive,first,start,end,*,engine=None,spot_source="legacy_gb_spot",premium_contract=None):
     if spot_source not in ("legacy_gb_spot","upstox_spot"):raise ValueError("invalid exact setup spot source")
     engine=engine or engine_module();settings=normalized(engine,saved["settings"]);general=settings["general"]
-    if general["chart"]!="spot":raise ValueError("retained context requires a saved spot-chart revision")
+    premium=premium_contract is not None
+    if (general["chart"]=="prem")!=premium:raise ValueError("retained context requires a saved spot-chart revision or exact premium contract")
     if general.get("secondary_index") is not None:raise ValueError("retained context requires a single saved spot index")
     if not first<=start<=end or not 0<=(end-first).days<MAX_CONTEXT_DAYS or not 0<=(end-start).days<MAX_DAYS:
         raise ValueError("invalid retained setup context")
@@ -94,6 +95,7 @@ def scan_context(saved,archive,first,start,end,*,engine=None,spot_source="legacy
         data=complete_data(engine,rows,d);complete=data is not None
         if blocked:state="prior_context_gap"
         elif review["status"]=="closed" and not rows:state="reviewed_closed"
+        elif premium and review["status"]=="unknown":state="reviewed_derivative_session_unavailable";blocked=True
         elif review["status"]=="closed" or review["status"]=="open" and review["spans"]!=[[555,930]]:
             state="reviewed_calendar_conflict_or_nonregular_session";blocked=True
         elif not complete:state="missing_or_incomplete_prior_context";blocked=True
@@ -102,8 +104,8 @@ def scan_context(saved,archive,first,start,end,*,engine=None,spot_source="legacy
             seed=seed or day;sessions.append(data)
         context.append(dict(day=day,minute_count=len(rows),nominal_grid_complete=complete,state=state,
             calendar_status=review["status"],calendar_evidence_sha256=review["evidence_digest"],calendar_batch_sha256=review["batch_digest"],
-            observation_sha256=canonical(rows)[1]))
-    params,available=context_plan(engine,settings);cases,definitions=case_metadata(settings,available)
+            observation_sha256=canonical(rows)[1],**({"calendar_segment":review["segment"]} if premium else {})))
+    params,available=context_plan(engine,settings);cases,definitions=case_metadata(settings,available,contract_data=premium)
     data=combined_data(engine,sessions)
     sources,bars=session_sources(engine,data,tf,params,available) if data is not None else ({},None)
     days=[]
@@ -117,15 +119,31 @@ def scan_context(saved,archive,first,start,end,*,engine=None,spot_source="legacy
             if reason or outside or x["state"]!="complete_retained_nominal_session" or bars is None:
                 state=reason or ("outside_saved_date_or_weekday_scope" if outside else x["state"])
                 daily.append(dict(base,state=state,matches=0,unknown_bars=None,window_bars=None,samples=[],samples_truncated=False))
-            else:daily.append(dict(base,**signal_evidence(engine,case,general,sources,bars,d)))
+            else:
+                evidence=signal_evidence(engine,case,general,sources,bars,d,premium=premium)
+                if premium:
+                    close_rows={r["minute"]+1:r for r in grouped[d]}
+                    from datetime import datetime
+                    samples=[]
+                    for sample in evidence["samples"]:
+                        when=datetime.fromisoformat(sample["closed_at"])
+                        minute=(when.date()-EPOCH).days*1440+when.hour*60+when.minute
+                        row=close_rows[minute]
+                        samples.append(dict(sample,retained_contract_close=dict(series_id=premium_contract["series_id"],
+                            close=row["close"],batch_digest=row["batch_digest"])))
+                    evidence["samples"]=samples
+                daily.append(dict(base,**evidence))
         days.append(dict(day=x["day"],minute_count=x["minute_count"],nominal_grid_complete=x["nominal_grid_complete"],
             observation_sha256=x["observation_sha256"],context_state=x["state"],cases=daily))
     return seal_page(dict(strategy_id=saved["strategy_id"],snapshot_hash=saved["snapshot_hash"],instrument=saved["instrument"],
-        timeframe_minutes=tf,start=start.isoformat(),end=end.isoformat(),source=spot_source,scope="spot_retained_context_entry_conditions",
+        timeframe_minutes=tf,start=start.isoformat(),end=end.isoformat(),source=spot_source,scope="premium_retained_context_entry_conditions" if premium else "spot_retained_context_entry_conditions",
+        **({"option_archive":"upstox_option","price_source":"upstox_option","premium_contract":premium_contract} if premium else {}),
         context_start=first.isoformat(),context_seed_day=seed,context_days=context,context_archive_sha256=canonical(archive)[1],
         days=days,cases=definitions,supported_sources=sorted(available),method="builder_retained_complete_prefix_v1",
         contract_mapping_verified=False,calendar_verified=False,provider_verified=False,acquisition_cutoff_verified=False,live=False,execution_eligible=False,
         limitations=["Canonical Builder indicator calculation on explicitly retained finite seed window only, not equivalence to a longer/unbounded history. No inferred prior history.",
-        "Only complete nominal sessions; reviewed closed dates may be skipped, unknown missing/partial or conflicting days block subsequent context. Reviewed calendar evidence shown separately.",
+        "Only complete nominal sessions; reviewed closed dates may be skipped, unknown missing/partial or conflicting days block subsequent context. Reviewed calendar evidence shown separately." if not premium else
+        "Exact reviewed regular derivative session and all 375 option minutes required; unknown calendar, partial/missing or conflicting session blocks subsequent context.",
+        "One exact retained premium contract only; no dynamic strike or expiry, no spot substitution, risk eligibility, order or fill evidence." if premium else
         "Saved spot-chart entry conditions only, including supported recursive and prior-session levels; no premium/contract mapping, risk eligibility, order or fill evidence.",
         "Missing dependent volume remains unknown; per-session VWAP resets only at observed session boundaries. No historical source acquisition timestamp or point-in-time certification."]))
