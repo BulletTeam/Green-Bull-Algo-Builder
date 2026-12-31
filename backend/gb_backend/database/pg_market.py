@@ -1486,6 +1486,29 @@ class MarketMixin:
                      saved_at=row["saved_at"].isoformat(),live=False,execution_eligible=False)
         return dict(payload,evidence_sha256=canonical(payload)[1],current=row["current"])
 
+    def lab_project_package(self,token,body):
+        from gb_backend.ai.project_package import validate_scope,build_package
+        scope=validate_scope(body)
+        with self.workspace(token) as (c,owner):pass
+        project=self.read_lab_project_revision(token,{"project_id":scope["project_id"],"revision":scope["revision"]})
+        report,raw,digest=build_package(scope,project,lambda rid:self.read_research(token,{"report_id":rid}))
+        expected=scope["expected_sha256"]
+        if expected is not None and expected!=digest:raise ValueError("selected package changed; preview again")
+        with self.workspace(token) as (c,after):
+            if after!=owner:raise Denied("stale_or_missing")
+            saved=None
+            if expected is not None:
+                q(c,"SELECT pg_advisory_xact_lock(hashtextextended(:u,573418701))",u=str(owner))
+                stored=q(c,"SELECT report_id,created_at FROM gb_private.research_library WHERE owner_id=:u AND digest=:d",u=owner,d=digest).mappings().first()
+                if stored is None:
+                    if q(c,"SELECT count(*) FROM gb_private.research_library WHERE owner_id=:u",u=owner).scalar_one()>=100:
+                        raise Denied("research_library_full")
+                    stored=q(c,"""INSERT INTO gb_private.research_library(owner_id,report_id,digest,report)
+                        VALUES(:u,:i,:d,:r) RETURNING report_id,created_at""",u=owner,i=uuid.uuid4(),d=digest,r=raw).mappings().one()
+                saved=dict(report_id=str(stored["report_id"]),created_at=stored["created_at"].isoformat())
+        return dict(project_id=scope["project_id"],revision=scope["revision"],selections=scope["selections"],
+                    evidence_sha256=digest,canonical_json=raw,saved=saved,private=True,live=False,execution_eligible=False)
+
     def _linked_replay(self,token,operation,body,*,acquired=False):
         from gb_backend.ai import linked_replay,acquired_linked_replay
         engine=acquired_linked_replay if acquired else linked_replay

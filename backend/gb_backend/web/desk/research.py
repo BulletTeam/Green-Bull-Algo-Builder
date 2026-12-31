@@ -716,6 +716,7 @@ async function refreshResearchLibrary(){
      $('labDetailTitle').textContent='Saved evidence · '+report.exchange+' '+report.symbol;
      $('labDetailBody').replaceChildren(node('p','Immutable snapshot · '+saved.created_at),node('p','SHA-256 '+saved.evidence_sha256),
         node('p',report.snapshot_kind==='scan_result_snapshot_v1'?report.bars.length+' selected scan rows · '+report.as_of:report.snapshot_kind==='option_archive_snapshot_v1'?report.timeline.length+' shared observed minutes · '+report.series.length+' exact option contracts':report.bars.length+' observed bars · '+report.timeframe+' · '+report.as_of),node('p','Original report; not recalculated or live.'));
+     if(report.snapshot_kind==='selected_lab_project_package_v1')$('labDetailBody').replaceChildren(node('p','Immutable selected project package · '+report.artifacts.length+' panels · '+report.source_reports.length+' typed pinned-source projections'),node('p','SHA-256 '+saved.evidence_sha256),node('p','Selected visible panels only; not the entire project.'));
      const pre=node('pre',JSON.stringify(report,null,2));$('labDetailBody').append(pre);
      if(!$('labDetail').open)$('labDetail').showModal();
     }catch(e){if(current())$('labLibraryStatus').textContent=e.message;}
@@ -740,7 +741,7 @@ async function refreshResearchLibrary(){
    const share=dockButton('Share saved evidence',async()=>{
     if(gen!==epoch||rev!==labLibraryRevision||!recipient.value.trim())return;
     const name=recipient.value.trim();
-    if(!confirm('Share this exact saved report with '+name+' for up to 24 hours? Confirm you may redistribute its source data.'))return;
+    if(!confirm(item.timeframe==='project_package'?'Share this exact selected package, reviewed selected authored text and included typed source projections with '+name+' for up to 24 hours? Confirm you have reviewed the packet and may redistribute its data.':'Share this exact saved report with '+name+' for up to 24 hours? Confirm you may redistribute its source data.'))return;
     share.disabled=true;
     try{const grant=await api('/api/workspace/research/shares/create',{report_id:item.report_id,recipient:name});if(gen!==epoch||rev!==labLibraryRevision)return;
      $('labLibraryStatus').textContent='Shared read-only with '+grant.recipient+' · expires '+grant.expires_at;recipient.value='';refreshResearchShares();
