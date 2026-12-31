@@ -4,7 +4,7 @@ No broker orders; recovery is version-fenced and uses the original route.
 """
 import copy
 import json
-from datetime import datetime,date
+from datetime import datetime,date,timezone
 from hashlib import sha256
 from math import isfinite
 from threading import Lock
@@ -289,6 +289,12 @@ def read_chart(c,owner,run_id):
         from gb_backend.execution.pg_order_lifecycle import read_live_run_state,live_chart_spot,live_review_checkpoint_status
         evidence=read_live_run_state(c,owner,run_id)
         spot=live_chart_spot(evidence,row["instrument"])
+        grouped={}
+        if evidence.get("multicase_observation_only") is True:
+            from gb_backend.execution.multicase_coordination_review import safe_coordination_review
+            grouped=dict(strategy_revision=row["strategy_revision"],
+                         coordination=safe_coordination_review(evidence,datetime.now(timezone.utc)))
+
         # The observation-only run has no verified spot history. Preserve exact
         # actual timestamps in the marker list; never fabricate candle data.
         fills=evidence["markers"]
@@ -303,7 +309,7 @@ def read_chart(c,owner,run_id):
                     chart_spot_available=spot is not None,chart_spot=spot,
                     observation_only=row["snapshot"].get("chart_only") is True,
                     marker_source="groww_order_trade_observation",source="live_run_broker_evidence",
-                    **({"strategy_revision":row["strategy_revision"]} if evidence.get("multicase_observation_only") is True else {}),
+                    **grouped,
                     execution_evidence=evidence,worker_liveness="not_started",live_orders_enabled=False,
                     server_review=live_review_checkpoint_status(row["snapshot"],evidence))
     return checkpoint_chart(row,run_id)
