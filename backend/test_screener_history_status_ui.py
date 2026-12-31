@@ -10,6 +10,7 @@ class ScreenerHistoryStatusUITests(unittest.TestCase):
     def test_history_replaces_the_result_and_its_status_together(self):
         src = (Path(__file__).parent / "gb_backend/web/desk/research.py").read_text()
         state = src[src.index("let scanRevision=0"):src.index("const scanCondition=")]
+        request = src[src.index("function scanRequest()"):src.index("function duplicateScanName(")]
         current = src[src.index("async function runScan(after=null)"):src.index("$('scanReset').onclick")]
         history = src[src.index("function showScanHistoryDay()"):src.index("for(const id of ['scanSearch','scanState','scanSort'])")]
         fixture = r"""
@@ -80,7 +81,7 @@ const hist={live:false,execution_eligible:false,days:[day],criteria_sha256:'a',w
 })().catch(e=>{console.error(e);process.exitCode=1;});
 """
         result = subprocess.run(
-            ["node"], input=fixture+"\n"+state+"\n"+current+"\n"+history+"\n"+test,
+            ["node"], input=fixture+"\n"+state+"\n"+request+"\n"+current+"\n"+history+"\n"+test,
             text=True, capture_output=True, timeout=15,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
