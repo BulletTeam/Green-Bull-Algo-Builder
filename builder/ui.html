@@ -1157,6 +1157,7 @@ function mappedScenarioLine(points,marks,label){
 function mappedScenarioReceiptMatches(m,r,units){
   const hash=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
   const b=m?.source_snapshot?.binding,code=m?.component_sha256;
+  const premium=['OPTIDX','OPTSTK'].includes(b?.instrument);
   const codeNames=['engine','mapped_model','mapped_session','setup_sources','setup_evidence'];
   const codeValid=!!code&&codeNames.every(k=>code[k]===null||hash(code[k]));
   const reproducible=codeValid&&codeNames.every(k=>hash(code[k]));
@@ -1171,6 +1172,7 @@ function mappedScenarioReceiptMatches(m,r,units){
   if(!exported||!equal(exported,m))return false;
   return !!(m&&codeValid&&m.engine_sha256===code.engine&&m.model_code_sha256===code.mapped_model&&m.reproduction_eligible===reproducible&&m.schema_version===1&&m.scope==='historical_price_scenario'&&m.execution_eligible===false&&
     m.day===r.day&&m.units_per_lot===units&&hash(m.receipt_sha256)&&hash(m.source_sha256)&&
+    (premium?(m.price_basis==='exact_mapped_option_premium'&&m.expiry_payoff_available===false&&m.broker_contract_metadata_verified===false):(m.price_basis===undefined||m.price_basis==='exact_mapped_ohlc'))&&
     b&&r.binding&&['source','instrument','segment','security_id','interval','series_id'].every(k=>b[k]===r.binding[k])&&
     Array.isArray(m.source_snapshot.rows)&&m.source_snapshot.rows.length===r.bars&&
     Array.isArray(m.trades)&&Array.isArray(m.chart?.candles)&&m.chart.candles.length===r.bars&&
@@ -1178,8 +1180,9 @@ function mappedScenarioReceiptMatches(m,r,units){
     Number.isFinite(m.chart.drawdown)&&m.input_snapshot?.general?.mapped_series?.series_id===b.series_id);
 }
 function mappedScenarioReport(m,exportJson){
+  const premium=m.price_basis==='exact_mapped_option_premium';
   const host=h('section',{class:'card','aria-label':'Mapped historical scenario report',style:'overflow-wrap:anywhere'},
-    h('b',{},'Historical model only · '+m.currency),
+    h('b',{},(premium?'Historical option premium model only':'Historical model only')+' · '+m.currency),
     h('div',{},'Gross '+m.gross.toFixed(2)+' · costs '+m.costs.toFixed(2)+' · net '+m.net.toFixed(2)),
     h('div',{},'Closed-trade drawdown '+m.chart.drawdown.toFixed(2)+' ('+m.currency+')'),
     h('div',{},'Assumed units/lot '+m.units_per_lot+' · source SHA-256 '+m.source_sha256),
@@ -1187,8 +1190,9 @@ function mappedScenarioReport(m,exportJson){
     h('div',{class:'note'},'Engine SHA-256 '+(m.engine_sha256||'Unavailable')+' · model code SHA-256 '+(m.model_code_sha256||'Unavailable')),
     h('div',{class:'note'},m.reproduction_eligible?'Exact code component identities retained for replay.':'Exact reproduction unavailable: one or more code identities are missing.'));
   const marks=m.chart.markers.map(p=>({x:p.minute,y:p.price,kind:p.kind}));
-  host.append(h('p',{class:'note'},'Observed close chart · green entry / amber exit markers are modeled, not actual orders.'),
-    mappedScenarioLine(m.chart.candles.map(p=>({x:p.minute,y:p.close})),marks,'Observed close chart with modeled entry and exit markers'));
+  if(premium)host.append(h('p',{class:'note'},'Exact selected option security '+m.source_snapshot.binding.security_id+' · observed premiums only. Underlying spot, strike, expiry, CE/PE and broker lot metadata are unverified.'));
+  host.append(h('p',{class:'note'},(premium?'Observed premium close chart':'Observed close chart')+' · green entry / amber exit markers are modeled, not actual orders.'),
+    mappedScenarioLine(m.chart.candles.map(p=>({x:p.minute,y:p.close})),marks,premium?'Observed premium close chart with modeled entry and exit markers':'Observed close chart with modeled entry and exit markers'));
   for(const t of m.trades){
     const details=h('details',{},h('summary',{},t.side+' '+t.quantity+' · '+t.entry+' @ '+t.entry_price+' → '+t.exit+' @ '+t.exit_price+' · net '+t.net.toFixed(2)+' · '+t.reason),
       h('p',{},'Entry liquidity: '+t.entry_liquidity+' · gross '+t.gross.toFixed(2)+' · costs '+t.costs.toFixed(2)));
@@ -1205,9 +1209,9 @@ function mappedScenarioReport(m,exportJson){
     const show=()=>{
       const p=m.chart.payoffs[Number(picker.value)]||m.chart.payoffs[0];
       const values=p.points.map(v=>v.gross);
-      payoff.replaceChildren(h('p',{},'Gross-only modeled payoff · initial position · observed price range '+p.observed_low+'–'+p.observed_high),
+      payoff.replaceChildren(h('p',{},(premium?'Gross-only hypothetical exit premium P/L · NOT expiry payoff':'Gross-only modeled payoff')+' · initial position · observed price range '+p.observed_low+'–'+p.observed_high),
         h('div',{},'Gross break-even '+p.break_even_gross+' · range '+Math.min(...values).toFixed(2)+' to '+Math.max(...values).toFixed(2)),
-        mappedScenarioLine(p.points.map(v=>({x:v.price,y:v.gross})),[],'Gross linear hypothetical payoff over observed session price range'));
+        mappedScenarioLine(p.points.map(v=>({x:v.price,y:v.gross})),[],premium?'Gross linear hypothetical exit premium P/L over observed session range':'Gross linear hypothetical payoff over observed session price range'));
     };
     picker.onchange=show;show();host.append(F('Modeled trade payoff',picker),payoff);
   }else host.append(h('p',{class:'note'},'No modeled entry; payoff unavailable. Observed source chart remains available.'));
@@ -1250,7 +1254,7 @@ function mappedSessionPanel() {
   const model=h('button',{class:'btn g',type:'button'},'Run historical price scenario');
   const body = h('div',{class:'body'},F('Instrument',subject),F('Segment',exchange),
     F('Dhan security ID',security),F('Source candle interval',interval),F('Historical date (IST)',date),
-    button,F('Assumed units per lot (not broker lot metadata)',units),model,output,h('div',{class:'note'},'Review counts signal observations. Optional historical price scenario uses one completed 1-minute equity/index/future session, one enabled single-leg case, explicit quantity assumption and modeled fills only.'));
+    button,F('Assumed units per lot (not broker lot metadata)',units),model,output,h('div',{class:'note'},'Review counts signal observations. Optional historical price scenario uses one completed 1-minute equity/index/future or exact mapped option premium session, one enabled single-leg case, explicit quantity assumption and modeled fills only. Option scenario does not infer expiry payoff, strike or broker contract metadata.'));
   if (binding) body.append(h('button',{type:'button',class:'btn s',on:{click:()=>{
     delete S.general.mapped_series; setActive(null); persist(); renderBuild();
   }}},'Detach instrument from draft'));
@@ -1962,6 +1966,7 @@ async function loadDS(inst, from, to, status, workspace) {
     return true;
   } catch (e) { say('ত্রুটি: ' + e.message); alert('ডেটা লোড হয়নি: ' + e.message); return false; }
 }
+const BACKTEST_JOB_IDS=new WeakMap();
 let BUSY = false;
 let LASTRUN = null, LASTCOPYORIGIN = null;
 let VLT = {folder: 'all', q: '', sort: 'upd', active: null, trash: false, trashItems: []};
@@ -2000,7 +2005,7 @@ async function runJob(payload, label) {
       const j = await api('/api/job?id=' + s.id);
       pg.style.width = Math.max(2, (j.progress || 0) * 100) + '%';
       st.textContent = label + ' ' + Math.round((j.progress || 0) * 100) + '%';
-      if (j.status === 'done') { st.textContent = 'শেষ (' + (j.secs || 0).toFixed(1) + ' সেকেন্ড)'; return j.result; }
+      if (j.status === 'done') { st.textContent = 'শেষ (' + (j.secs || 0).toFixed(1) + ' সেকেন্ড)'; if(payload.kind==='run'&&j.result?.report)BACKTEST_JOB_IDS.set(j.result,s.id);return j.result; }
       if (j.status === 'error') throw new Error(j.error);
     }
   } catch (e) {
@@ -2234,24 +2239,75 @@ function backtestReportDocument(result) {
       chart_archive:"Owner-scoped snapshots in Strategy Library; raw full input archive not embedded."}:{})};
 }
 
+// Keep producer number spellings (1.0 vs 1, large exact integers) inside
+// both receipt copies. Never synthesize a canonical hash from JS numbers.
+function backtestReportJson(document,validateOnly=false){
+  const receipt=document.receipt,raw=receipt.settings_canonical_json;
+  if(typeof raw!=='string')return validateOnly?null:JSON.stringify(document,null,2);
+  const parsed=JSON.parse(raw);
+  const equal=(a,b)=>{
+    if(a===b)return true;
+    if(!a||!b||typeof a!=='object'||typeof b!=='object'||Array.isArray(a)!==Array.isArray(b))return false;
+    const keys=Object.keys(a);return keys.length===Object.keys(b).length&&keys.every(k=>Object.hasOwn(b,k)&&equal(a[k],b[k]));
+  };
+  if(!equal(parsed,receipt.settings))throw Error('Recorded input envelope differs');
+  if(document.complete_result&&!equal(document.complete_result.report,receipt))throw Error('Recorded report envelope differs');
+  if(validateOnly)return null;
+  const objectJson=(obj,override)=>'{'+Object.entries(obj).flatMap(([key,v])=>{
+    const encoded=Object.hasOwn(override,key)?override[key]:JSON.stringify(v);
+    return encoded===undefined?[]:[JSON.stringify(key)+':'+encoded];
+  }).join(',')+'}';
+  const producerReceipt=objectJson(receipt,{settings:raw});
+  const overrides={receipt:producerReceipt};
+  if(document.complete_result){
+    if(!equal(document.complete_result.report,receipt))throw Error('Recorded report envelope differs');
+    overrides.complete_result=objectJson(document.complete_result,{report:producerReceipt});
+  }
+  return objectJson(document,overrides);
+}
+
 function backtestReportCard(result) {
   const p=backtestReportDocument(result);
   if(!p) return h('div',{class:'note'},'এই পুরোনো ফলের রান-রিপোর্ট নেই। নতুন ব্যাকটেস্ট চালালে সেটিং ও ডেটার পরিচয় পাওয়া যাবে।');
   const {receipt:r}=p, a=r.archive, c=a.coverage;
   const status={observed:'বার পাওয়া গেছে',archive_missing:'অপশন আর্কাইভ নেই',
     no_option_rows:'এই সময়ে অপশন বার নেই',not_requested:'অপশন লোড করা হয়নি'};
-  const save=()=>{
-    const blob=new Blob([JSON.stringify(p,null,2)],{type:'application/json'});
+  const exportStatus=h('p',{class:'note',role:'status','aria-live':'polite'});
+  const jobId=typeof BACKTEST_JOB_IDS!=='undefined'?BACKTEST_JOB_IDS.get(result):null;
+  const savedCandidate=result.saved_run;
+  const saved=typeof savedCandidate?.run_id==='string'&&/^[a-f0-9]{32}$/.test(savedCandidate.run_id)&&
+    typeof savedCandidate.strategy_id==='string'&&savedCandidate.strategy_id&&
+    savedCandidate.snapshot_hash===r.settings_sha256?savedCandidate.run_id:null;
+  const authoritative=!!(saved||jobId);
+  const save=async()=>{
+    let bytes;
+    try{
+      if(authoritative){
+        backtestReportJson(p,true);
+        const path=saved?'/api/vault/run_export':'/api/job/export?id='+encodeURIComponent(jobId);
+        const response=await fetch(path,{cache:'no-store',credentials:'same-origin',...(saved?{method:'POST',
+          headers:{'Content-Type':'application/json'},body:JSON.stringify({run_id:saved})}:{})});
+        bytes=await response.text();
+        const actual=JSON.parse(bytes);
+        if(LAST!==result)throw Error('This report is no longer selected');
+        if(!response.ok||actual.error||actual.receipt?.settings_sha256!==r.settings_sha256||
+           actual.receipt?.archive?.dataset_sha256!==a.dataset_sha256||
+           (saved&&(actual.saved_run?.run_id!==saved||actual.saved_run?.snapshot_hash!==result.saved_run.snapshot_hash||
+                    actual.saved_run?.strategy_id!==result.saved_run.strategy_id)))throw Error('Exact authoritative report unavailable');
+      }else bytes=backtestReportJson(p);
+    }catch(e){exportStatus.textContent=e.message+' · download withheld. No backtest rerun.';return;}
+    const blob=new Blob([bytes],{type:'application/json'});
     const url=URL.createObjectURL(blob);
-    const link=h('a',{href:url,download:'gb-backtest-'+(result.saved_run?.run_id||r.settings_sha256.slice(0,12))+'.json'});
-    try { document.body.append(link);link.click(); } finally { link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000); }
+    const link=h('a',{href:url,download:'gb-backtest-'+(saved||r.settings_sha256.slice(0,12))+'.json'});
+    try{document.body.append(link);link.click();}finally{link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}
   };
   return h('section',{class:'card','data-result-panel':'ov','aria-label':'Backtest report'},
     h('h3',{},'ব্যাকটেস্ট রিপোর্ট'),
     h('p',{},'ডেটা: '+(a.instrument||'নাম অনুপলব্ধ')+' · '+a.base_minutes+' মিনিট · '+
       (c?((c.observed_from||'–')+' → '+(c.observed_to||'–')+' · '+(status[c.options]||'অপশন কভারেজ অজানা')):'লোড করা দিনের কভারেজ অজানা')),
     h('p', {class:'note'},'রিপোর্টে ব্যবহৃত সেটিং ও ডেটার SHA-256 আছে। ক্যান্ডেল ফাইল এতে নেই। সম্পূর্ণ এক্সচেঞ্জ কভারেজ বা আসল অর্ডার ফিল যাচাই করা হয়নি।'),
-    h('button',{type:'button',class:'btn s',on:{click:save}},'⬇ রান রিপোর্ট JSON'));
+    h('p',{class:'note'},authoritative?'Download reads the authoritative stored or completed server report, including exact numeric payload. Loaded model precision is not raw provider-count attestation; matching archive and engine are required for replay.':'Display copy only: no authoritative server report reference. Exact input digest is retained when available; browser numeric precision and full result replay are not certified.'),
+    h('button',{type:'button',class:'btn s',on:{click:save}},'⬇ রান রিপোর্ট JSON'),exportStatus);
 }
 
 function historicalBasketMarkers(leg,bars) {

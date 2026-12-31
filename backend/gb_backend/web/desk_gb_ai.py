@@ -353,6 +353,7 @@ GB_POPUP_PREVIEW_HTML = """
 <div id="gbAlertActions" hidden><button id="gbAlertSee" type="button">See analysis</button><button id="gbAlertIgnore" type="button">Ignore</button><button id="gbAlertChat" type="button">Open chat</button></div>
 </aside>
 """
+WORKSPACE_COPILOT_HTML = """<details id="gbCopilot"><summary>Workspace evidence review</summary><p>Read stored evidence for one visible stock or portfolio tool and one instrument. Excludes notes, other tools, account secrets and orders.</p><button id="gbCopilotList" type="button">List visible evidence tools</button><label>Workspace evidence tool<select id="gbCopilotTool" aria-label="Workspace evidence tool"></select></label><label>Evidence instrument<select id="gbCopilotMember" aria-label="Evidence instrument"></select></label><button id="gbCopilotRead" type="button" disabled>Review selected evidence</button><div id="gbCopilotResult" role="status"></div></details>"""
 AI_HTML = GB_POPUP_PREVIEW_HTML + """
 <section id="gbPanel" role="dialog" aria-labelledby="gbChatTitle" hidden>
 """ + CHAT_HEADER_HTML + """
@@ -362,7 +363,7 @@ AI_HTML = GB_POPUP_PREVIEW_HTML + """
 <details id="gbHistory"><summary>Private history</summary><p>Opt in per answer. History is not sent to models. Do not enter passwords or tokens.</p><div class="gb-ai-quick"><button id="gbHistoryLoad" type="button">Load history</button><button id="gbHistoryMore" type="button" disabled>Older answers</button><button id="gbHistoryForget" type="button">Forget all chat answers</button></div><p id="gbHistoryStatus" role="status"></p><ol id="gbHistoryList"></ol></details>
 <div class="gb-ai-quick"><button type="button" id="gbHelp">Help</button><button type="button" id="gbResearch">Research</button><button type="button" id="gbRisk">Risk</button><button type="button" id="gbBacktest">Backtest</button><button type="button" id="gbWalkforward">Walk-forward</button><button type="button" id="gbRegime">Regime &amp; data audit</button><button type="button" id="gbStructure">Liquidity &amp; mean reversion</button><button type="button" id="gbLevels">Swing levels</button><button type="button" id="gbGaps">Opening gaps</button></div>
 <details id="gbVision"><summary>Chart Vision · local image</summary><p>Use one red/green candlestick chart without overlays or drawings (PNG or JPEG). Images stay in this tab.</p><label>Candlestick screenshot<input id="gbVisionFile" type="file" accept="image/png,image/jpeg"></label><button id="gbVisionScan" type="button" disabled>Analyze screenshot</button><div id="gbVisionResult" role="status"></div><label>Last visible daily candle (IST)<input id="gbVisionLast" type="date"></label><button id="gbVisionMatch" type="button" disabled>Compare with stored daily chart</button><div id="gbVisionMarket" role="status"></div></details>
-<details id="gbOptionReview"><summary>Options LTP · model review</summary><p>Review assumptions from an open Options Lab model. No broker requests or live quotes.</p><button id="gbOptionPanels" type="button">List options models</button><label>Options model panel<select id="gbOptionPanel"></select></label><button id="gbOptionRun" disabled type="button">Review selected model</button><div id="gbOptionResult" role="status"></div></details><details id="gbCopilot"><summary>Workspace evidence review</summary><p>Read stored evidence for one visible stock or portfolio tool and one instrument. Excludes notes, other tools, account secrets and orders.</p><button id="gbCopilotList" type="button">List visible evidence tools</button><label>Workspace evidence tool<select id="gbCopilotTool"></select></label><label>Evidence instrument<select id="gbCopilotMember"></select></label><button id="gbCopilotRead" type="button" disabled>Review selected evidence</button><div id="gbCopilotResult" role="status"></div></details>
+<details id="gbOptionReview"><summary>Options LTP · model review</summary><p>Review assumptions from an open Options Lab model. No broker requests or live quotes.</p><button id="gbOptionPanels" type="button">List options models</button><label>Options model panel<select id="gbOptionPanel"></select></label><button id="gbOptionRun" disabled type="button">Review selected model</button><div id="gbOptionResult" role="status"></div></details>""" + WORKSPACE_COPILOT_HTML + """
 <details id="gbBlind"><summary>Blind Market Research</summary><p>Lock a historical rule at a cutoff. Later observations load only on reveal. Both actions save private evidence. No forecast or full point-in-time replay.</p><label>Analysis cutoff (IST)<input id="gbBlindCutoff" type="date"></label><button id="gbBlindLock" type="button" disabled>Lock historical analysis</button><p id="gbBlindBaseline" role="status"></p><label>Reveal through (IST)<input id="gbBlindThrough" type="date" disabled></label><button id="gbBlindReveal" type="button" disabled>Reveal later observation</button><p id="gbBlindResult" role="status"></p><button id="gbBlindForget" type="button">Delete my blind research receipts</button><div id="gbBlindOwner" hidden><h4>Owner · Evidence audit</h4><button id="gbBlindAudit" type="button">Load my evidence receipts</button><button id="gbBlindAuditMore" disabled type="button">Older receipts</button><p id="gbBlindAuditStatus" role="status"></p><ol id="gbBlindAuditRows"></ol><ul id="gbBlindCalibrationMetrics" aria-label="Blind research calibration metrics"></ul></div></details>
 <article id="gbJournal"><h3>Analysis Journal</h3><p>Save a server-calculated historical rule. Evaluate observations after capture. Not a forecast.</p><div class="gb-ai-quick"><button type="button" id="gbSaveAnalysis">Save selected instrument analysis</button><button type="button" id="gbLoadJournal">Load journal</button></div><div id="gbJournalResult" role="status"></div><article id="gbScorecard"><h4>Outcome Scorecard</h4><p>Evaluates saved rules, not model accuracy.</p><label><input id="gbAutoScore" type="checkbox"> Refresh every 60 seconds while this panel and tab are visible</label><p>Stored data only. No imports or monitoring after logout.</p><div id="gbScorecardResult" role="status"></div></article></article><div id="gbResult" role="status" aria-live="polite"></div><article id="gbValidation" hidden><h3>Historical Rule Validation</h3><div id="gbValidationResult" role="status"></div></article>
 </section>
@@ -508,6 +509,157 @@ window.visualViewport?.addEventListener('resize',gbChatFit);
 window.visualViewport?.addEventListener('scroll',gbChatFit);
 }
 """
+WORKSPACE_COPILOT_JS = r"""
+const gbCopilotKey=value=>value?String(value.exchange)+':'+String(value.symbol):null;
+let gbCopilotRevision=0;
+const gbCopilotDay=(v)=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&
+ Number.isFinite(Date.parse(v))&&new Date(v).toISOString().slice(0,10)===v;
+function gbCopilotReview(envelope,member){
+ if(envelope?.live!==false||envelope.execution_eligible!==false||envelope.snapshot_atomic!==false||
+    !Array.isArray(envelope.items)||envelope.items.length!==1)throw Error('Unexpected Workspace evidence scope');
+ const [item]=envelope.items,r=item?.report,rows=r?.timeline;
+ if(!item||!['NSE','BSE'].includes(member?.exchange)||typeof member?.symbol!=='string'||
+    !/^[A-Z0-9][A-Z0-9&._-]{0,39}$/.test(member.symbol)||gbCopilotKey(item)!==gbCopilotKey(member)||
+    typeof item.evidence_sha256!=='string'||!/^[a-f0-9]{64}$/.test(item.evidence_sha256)||
+    r?.live===true||r?.execution_eligible===true||!Array.isArray(rows)||rows.length>4000)
+  throw Error('Invalid selected evidence receipt');
+ let prior=null,missingAcquisition=0,calendarGaps=0;
+ for(const row of rows){
+  if(!gbCopilotDay(row?.day)||(prior&&row.day<=prior)||typeof row.close!=='string'||
+     !/^\d{1,18}(?:\.\d{1,18})?$/.test(row.close)||!/[1-9]/.test(row.close))
+   throw Error('Malformed selected observations');
+  if(prior&&(Date.parse(row.day)-Date.parse(prior))/86400000>4)calendarGaps++;
+  if(typeof row.fetched_at!=='string'||!Number.isFinite(Date.parse(row.fetched_at)))missingAcquisition++;
+  prior=row.day;
+ }
+ const instrument=gbCopilotKey(member),receipt=item.evidence_sha256,from=rows[0]?.day??null,through=prior;
+ const caveats=['Stored calendar/session coverage and historical revisions are unverified; gaps are not filled.'];
+ if(calendarGaps)caveats.push(calendarGaps+' intervals span more than four calendar days.');
+ if(missingAcquisition)caveats.push(missingAcquisition+' observations lack a readable acquisition timestamp.');
+ if(rows.length<2)caveats.push('Too few stored closes to compare returns.');
+ const formula=rows.length>=2?'Observation-to-observation change (%) = 100 × (later stored close ÷ earlier stored close − 1). Check dates first; do not label it a daily return when dates are not adjacent sessions.':null;
+ const scenario=rows.length?'If testing downside, use a user-chosen hypothetical price shock and compare against the unchanged close. No shock, forecast or order was selected.':null;
+ const note=[instrument+' · stored evidence · '+rows.length+' observations'+(from?' · '+from+' to '+through:''),
+   'Evidence SHA-256 '+receipt,...caveats,formula,scenario].filter(Boolean).join('\n');
+ return {instrument,receipt,count:rows.length,from,through,caveats,formula,scenario,note,
+  firstClose:rows[0]?.close??null,lastClose:rows.at(-1)?.close??null,executionEligible:false};
+}
+// Construct only schema-compatible, local draft proposals from the reviewed
+// receipt. No imported text, generated code, market fetch or execution path.
+function gbCopilotDraftPanel(review,member,tool,id,shock=null){
+ if(review?.executionEligible!==false||gbCopilotKey(member)!==review.instrument||
+    !/^[a-f0-9]{64}$/.test(review.receipt)||typeof id!=='string')throw Error('Proposal scope mismatch');
+ const panel={id,tool,wide:false,note:''};
+ if(tool==='notes'){panel.note=review.note;if(typeof panel.note!=='string'||panel.note.length>1000)throw Error('Note exceeds bounds');return panel;}
+ panel.context={members:[{exchange:member.exchange,symbol:member.symbol,weight:member.weight}],strategy:null};
+ if(tool==='chart'&&review.count>0)return panel;
+ if(tool==='sheet'&&review.count>=2&&review.formula&&gbCopilotDay(review.from)&&gbCopilotDay(review.through)&&review.from<review.through&&
+   [review.firstClose,review.lastClose].every(v=>typeof v==='string'&&/^\d{1,18}(?:\.\d{1,18})?$/.test(v)&&/[1-9]/.test(v))){
+  panel.sheet_name='Observation change (%)';
+  // Literal verified receipt observations, not GB.PRICE/latest lookup.
+  panel.cells={A1:review.instrument,B1:'Stored close',C1:'Observation change (%)',D1:review.receipt,
+               A2:review.from,B2:review.firstClose,A3:review.through,B3:review.lastClose,C3:'=(B3/B2-1)*100',
+               A4:'Not a daily return unless adjacent reviewed sessions'};
+  return panel;
+ }
+ if(tool==='scenario'&&review.count>0&&review.scenario&&typeof shock==='number'&&Number.isFinite(shock)&&shock>=-90&&shock<=200){
+  panel.branches=[{name:'Reviewed hypothetical shock',assumptions:{spot_shift_pct:shock,iv_shift_pp:0,elapsed_days:0,rate_shift_pp:0,cost:0},shocks:{}}];
+  return panel;
+ }
+ throw Error('Proposal requires matching evidence or a valid user-selected shock');
+}
+function gbCopilotPanels(){
+ if(typeof dockState==='undefined'||!dockState||typeof dockCurrent!=='function')return [];
+ const l=dockCurrent(),canvas=$('dockCanvas');
+ if(!l||!['stock','portfolio'].includes(l.kind)||!canvas?.getClientRects().length)return [];
+ const rendered=new Set([...canvas.querySelectorAll('[data-panel]')].map(x=>x.dataset.panel));
+ return l.panels.filter(p=>rendered.has(p.id)&&!p.collapsed&&DOCK_EVIDENCE_TOOLS.includes(p.tool));
+}
+function gbResetCopilot(){
+ gbCopilotRevision++;$('gbCopilotTool').replaceChildren();$('gbCopilotMember').replaceChildren();$('gbCopilotRead').disabled=true;
+ $('gbCopilotResult').replaceChildren();$('gbCopilot').open=false;
+}
+function gbCopilotTarget(){
+ const panel=gbCopilotPanels().find(p=>p.id===$('gbCopilotTool').value);
+ if(!panel)return null;
+ const lab=dockCurrent(),selected=dockPanelContext(panel,lab),symbol=$('gbCopilotMember').value;
+ const member=selected.members?.find(m=>gbCopilotKey(m)===symbol);
+ return member?{panel,lab,member}:null;
+}
+function gbCopilotMembers(){
+ gbCopilotRevision++;$('gbCopilotResult').replaceChildren();
+ const panel=gbCopilotPanels().find(p=>p.id===$('gbCopilotTool').value),select=$('gbCopilotMember');
+ select.replaceChildren(new Option('Choose an instrument',''));
+ if(panel){
+  const context=dockPanelContext(panel,dockCurrent());
+  for(const m of context.members||[]){const label=gbCopilotKey(m);select.append(new Option(label,label));}
+ }
+ $('gbCopilotRead').disabled=true;
+}
+$('gbCopilot').ontoggle=()=>{if(!$('gbCopilot').open)gbResetCopilot();};
+$('gbCopilotList').onclick=()=>{
+ if(!gbCopilotHostActive())return;
+ const select=$('gbCopilotTool'),panels=gbCopilotPanels();
+ select.replaceChildren(new Option('Choose visible evidence tool',''));
+ for(const [i,p] of panels.entries())select.append(new Option(DOCK_TOOLS[p.tool][0]+' · '+(i+1),p.id));
+ gbCopilotMembers();
+ if(!panels.length)$('gbCopilotResult').textContent='Open a Workspace evidence tool first.';
+};
+$('gbCopilotTool').onchange=gbCopilotMembers;
+$('gbCopilotMember').onchange=()=>{
+ gbCopilotRevision++;$('gbCopilotResult').replaceChildren();$('gbCopilotRead').disabled=!gbCopilotTarget();
+};
+$('gbCopilotRead').onclick=async()=>{
+ const target=gbCopilotTarget(),out=$('gbCopilotResult');
+ if(!target||!gbCopilotHostActive())return;
+ const gen=epoch,req=++gbCopilotRevision,dreq=dockRequest,change=dockMutation;
+ const member={...target.member},memberKey=gbCopilotKey(member);
+ const current=()=>{
+  if(gen!==epoch||req!==gbCopilotRevision||dreq!==dockRequest||change!==dockMutation||!gbCopilotHostActive())return false;
+  const next=gbCopilotTarget();
+  return next?.lab===target.lab&&next.panel===target.panel&&gbCopilotKey(next.member)===memberKey;
+ };
+ $('gbCopilotRead').disabled=true;out.textContent='Loading selected evidence…';
+ try{
+  const data=await api('/api/workspace/labs/evidence',{kind:target.lab.kind,members:[member]});
+  if(!current())return;
+  const review=gbCopilotReview(data,member);
+  out.replaceChildren(node('p',review.instrument+' · '+review.count+' stored observations'),
+   node('p','Evidence SHA-256 '+review.receipt),node('h4','Review before applying'),node('pre','+ '+review.note.replaceAll('\n','\n+ ')));
+  const add=(tool,shock=null)=>{
+   if(!current()){out.textContent='Selection changed. Review before applying.';return;}
+   if(target.lab.panels.length>=8){out.append(node('p','Lab is full; no change applied.'));return;}
+   if(!DOCK_TOOLS[tool]?.[1].includes(target.lab.kind))return;
+   let panel;try{panel=gbCopilotDraftPanel(review,member,tool,dockId(),shock);}catch(e){out.append(node('p',e.message));return;}
+   if(typeof dockStopAutosave==='function'&&$('dockProjectAutosave')?.checked)dockStopAutosave('Autosave paused for explicit GB AI proposal; save manually to persist.');
+   target.lab.panels.push(panel);dockChange();
+   const names={notes:'a new evidence note',chart:'a chart pinned to '+review.instrument,
+     sheet:'a literal-close calculation sheet',scenario:'a scoped hypothetical scenario branch'};
+   out.textContent='Added '+names[tool]+' to the local Lab. Save Workspace to persist.';
+  };
+  out.append(dockButton('Apply new research note',()=>add('notes')));
+  if(review.count&&DOCK_TOOLS.chart?.[1].includes(target.lab.kind))
+   out.append(node('p','+ One chart pinned to '+review.instrument+' · stored chart context, not a claim that chart history is the reviewed receipt'),dockButton('Apply pinned chart',()=>add('chart')));
+  if(review.formula&&DOCK_TOOLS.sheet?.[1].includes(target.lab.kind)){
+   out.append(node('p','+ New calculation sheet · '+review.from+' close '+review.firstClose+' · '+review.through+' close '+review.lastClose),
+    node('pre','A2 = '+review.from+' | B2 = '+review.firstClose+'\nA3 = '+review.through+' | B3 = '+review.lastClose+'\nC3 = (B3/B2-1)*100\nD1 = '+review.receipt),
+    node('p',review.formula),dockButton('Apply formula tool',()=>add('sheet')));
+  }
+  if(review.scenario&&DOCK_TOOLS.scenario?.[1].includes(target.lab.kind)){
+   const label=node('label','Hypothetical price shock (%)'),shock=node('input','');shock.type='number';shock.min='-90';shock.max='200';shock.step='any';shock.setAttribute('aria-label','Copilot hypothetical price shock (%)');label.append(shock);
+   const diff=node('p','No assumed move selected.');const apply=dockButton('Apply What-if tool',()=>add('scenario',Number(shock.value)));apply.disabled=true;
+   shock.oninput=()=>{const valid=shock.value!==''&&shock.checkValidity()&&Number.isFinite(Number(shock.value));apply.disabled=!valid;
+    diff.textContent=valid?'+ Hypothetical '+shock.value+'% price shock · no time, IV, rate or cost change · '+review.instrument:'No valid assumed move selected.';};
+   out.append(node('p','+ New What-if scenario branch scoped to '+review.instrument+' · modeled only, no forecast or order'),label,diff,apply);
+  }
+ }catch(e){if(current())out.textContent=e.message||'Selected research evidence unavailable';}
+ finally{
+  if(gen===epoch&&req===gbCopilotRevision&&gbCopilotHostActive())
+   $('gbCopilotRead').disabled=!gbCopilotTarget();
+ }
+};
+"""
+
 VISION_CORE_JS = r"""
 const gbVisionDay=v=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString().slice(0,10)===v;
 const gbVisionKey=value=>value?String(value.exchange)+':'+String(value.symbol):null;
@@ -747,150 +899,8 @@ $('gbOptionRun').onclick=async()=>{
  }catch(e){if(active())host.textContent=e.message;}
  finally{if(gen===epoch&&rev===gbOptionRev&&!$('gbPanel').hidden)$('gbOptionRun').disabled=!gbVisibleOptionModels().includes(panel);}
 };
-let gbCopilotRevision=0;
-const gbCopilotDay=(v)=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&
- Number.isFinite(Date.parse(v))&&new Date(v).toISOString().slice(0,10)===v;
-function gbCopilotReview(envelope,member){
- if(envelope?.live!==false||envelope.execution_eligible!==false||envelope.snapshot_atomic!==false||
-    !Array.isArray(envelope.items)||envelope.items.length!==1)throw Error('Unexpected Workspace evidence scope');
- const [item]=envelope.items,r=item?.report,rows=r?.timeline;
- if(!item||!['NSE','BSE'].includes(member?.exchange)||typeof member?.symbol!=='string'||
-    !/^[A-Z0-9][A-Z0-9&._-]{0,39}$/.test(member.symbol)||gbInstrumentKey(item)!==gbInstrumentKey(member)||
-    typeof item.evidence_sha256!=='string'||!/^[a-f0-9]{64}$/.test(item.evidence_sha256)||
-    r?.live===true||r?.execution_eligible===true||!Array.isArray(rows)||rows.length>4000)
-  throw Error('Invalid selected evidence receipt');
- let prior=null,missingAcquisition=0,calendarGaps=0;
- for(const row of rows){
-  if(!gbCopilotDay(row?.day)||(prior&&row.day<=prior)||typeof row.close!=='string'||
-     !/^\d{1,18}(?:\.\d{1,18})?$/.test(row.close)||!/[1-9]/.test(row.close))
-   throw Error('Malformed selected observations');
-  if(prior&&(Date.parse(row.day)-Date.parse(prior))/86400000>4)calendarGaps++;
-  if(typeof row.fetched_at!=='string'||!Number.isFinite(Date.parse(row.fetched_at)))missingAcquisition++;
-  prior=row.day;
- }
- const instrument=gbInstrumentKey(member),receipt=item.evidence_sha256,from=rows[0]?.day??null,through=prior;
- const caveats=['Stored calendar/session coverage and historical revisions are unverified; gaps are not filled.'];
- if(calendarGaps)caveats.push(calendarGaps+' intervals span more than four calendar days.');
- if(missingAcquisition)caveats.push(missingAcquisition+' observations lack a readable acquisition timestamp.');
- if(rows.length<2)caveats.push('Too few stored closes to compare returns.');
- const formula=rows.length>=2?'Observation-to-observation change (%) = 100 × (later stored close ÷ earlier stored close − 1). Check dates first; do not label it a daily return when dates are not adjacent sessions.':null;
- const scenario=rows.length?'If testing downside, use a user-chosen hypothetical price shock and compare against the unchanged close. No shock, forecast or order was selected.':null;
- const note=[instrument+' · stored evidence · '+rows.length+' observations'+(from?' · '+from+' to '+through:''),
-   'Evidence SHA-256 '+receipt,...caveats,formula,scenario].filter(Boolean).join('\n');
- return {instrument,receipt,count:rows.length,from,through,caveats,formula,scenario,note,
-  firstClose:rows[0]?.close??null,lastClose:rows.at(-1)?.close??null,executionEligible:false};
-}
-// Construct only schema-compatible, local draft proposals from the reviewed
-// receipt. No imported text, generated code, market fetch or execution path.
-function gbCopilotDraftPanel(review,member,tool,id,shock=null){
- if(review?.executionEligible!==false||gbInstrumentKey(member)!==review.instrument||
-    !/^[a-f0-9]{64}$/.test(review.receipt)||typeof id!=='string')throw Error('Proposal scope mismatch');
- const panel={id,tool,wide:false,note:''};
- if(tool==='notes'){panel.note=review.note;if(typeof panel.note!=='string'||panel.note.length>1000)throw Error('Note exceeds bounds');return panel;}
- panel.context={members:[{exchange:member.exchange,symbol:member.symbol,weight:member.weight}],strategy:null};
- if(tool==='chart'&&review.count>0)return panel;
- if(tool==='sheet'&&review.count>=2&&review.formula&&gbCopilotDay(review.from)&&gbCopilotDay(review.through)&&review.from<review.through&&
-   [review.firstClose,review.lastClose].every(v=>typeof v==='string'&&/^\d{1,18}(?:\.\d{1,18})?$/.test(v)&&/[1-9]/.test(v))){
-  panel.sheet_name='Observation change (%)';
-  // Literal verified receipt observations, not GB.PRICE/latest lookup.
-  panel.cells={A1:review.instrument,B1:'Stored close',C1:'Observation change (%)',D1:review.receipt,
-               A2:review.from,B2:review.firstClose,A3:review.through,B3:review.lastClose,C3:'=(B3/B2-1)*100',
-               A4:'Not a daily return unless adjacent reviewed sessions'};
-  return panel;
- }
- if(tool==='scenario'&&review.count>0&&review.scenario&&typeof shock==='number'&&Number.isFinite(shock)&&shock>=-90&&shock<=200){
-  panel.branches=[{name:'Reviewed hypothetical shock',assumptions:{spot_shift_pct:shock,iv_shift_pp:0,elapsed_days:0,rate_shift_pp:0,cost:0},shocks:{}}];
-  return panel;
- }
- throw Error('Proposal requires matching evidence or a valid user-selected shock');
-}
-function gbCopilotPanels(){
- if(typeof dockState==='undefined'||!dockState||typeof dockCurrent!=='function')return [];
- const l=dockCurrent(),canvas=$('dockCanvas');
- if(!l||!['stock','portfolio'].includes(l.kind)||!canvas?.getClientRects().length)return [];
- const rendered=new Set([...canvas.querySelectorAll('[data-panel]')].map(x=>x.dataset.panel));
- return l.panels.filter(p=>rendered.has(p.id)&&!p.collapsed&&DOCK_EVIDENCE_TOOLS.includes(p.tool));
-}
-function gbResetCopilot(){
- gbCopilotRevision++;$('gbCopilotTool').replaceChildren();$('gbCopilotMember').replaceChildren();$('gbCopilotRead').disabled=true;
- $('gbCopilotResult').replaceChildren();$('gbCopilot').open=false;
-}
-function gbCopilotTarget(){
- const panel=gbCopilotPanels().find(p=>p.id===$('gbCopilotTool').value);
- if(!panel)return null;
- const lab=dockCurrent(),selected=dockPanelContext(panel,lab),symbol=$('gbCopilotMember').value;
- const member=selected.members?.find(m=>gbInstrumentKey(m)===symbol);
- return member?{panel,lab,member}:null;
-}
-function gbCopilotMembers(){
- gbCopilotRevision++;$('gbCopilotResult').replaceChildren();
- const panel=gbCopilotPanels().find(p=>p.id===$('gbCopilotTool').value),select=$('gbCopilotMember');
- select.replaceChildren(new Option('Choose an instrument',''));
- if(panel){
-  const context=dockPanelContext(panel,dockCurrent());
-  for(const m of context.members||[]){const label=gbInstrumentKey(m);select.append(new Option(label,label));}
- }
- $('gbCopilotRead').disabled=true;
-}
-$('gbCopilotList').onclick=()=>{
- const select=$('gbCopilotTool'),panels=gbCopilotPanels();
- select.replaceChildren(new Option('Choose visible evidence tool',''));
- for(const [i,p] of panels.entries())select.append(new Option(DOCK_TOOLS[p.tool][0]+' · '+(i+1),p.id));
- gbCopilotMembers();
- if(!panels.length)$('gbCopilotResult').textContent='Open a Workspace evidence tool first.';
-};
-$('gbCopilotTool').onchange=gbCopilotMembers;
-$('gbCopilotMember').onchange=()=>{
- gbCopilotRevision++;$('gbCopilotResult').replaceChildren();$('gbCopilotRead').disabled=!gbCopilotTarget();
-};
-$('gbCopilotRead').onclick=async()=>{
- const target=gbCopilotTarget(),out=$('gbCopilotResult');
- if(!target||$('workspace').hidden||$('gbPanel').hidden)return;
- const gen=epoch,req=++gbCopilotRevision,dreq=dockRequest,change=dockMutation;
- const member={...target.member},memberKey=gbInstrumentKey(member);
- const current=()=>{
-  if(gen!==epoch||req!==gbCopilotRevision||dreq!==dockRequest||change!==dockMutation||$('workspace').hidden||$('gbPanel').hidden)return false;
-  const next=gbCopilotTarget();
-  return next?.lab===target.lab&&next.panel===target.panel&&gbInstrumentKey(next.member)===memberKey;
- };
- $('gbCopilotRead').disabled=true;out.textContent='Loading selected evidence…';
- try{
-  const data=await api('/api/workspace/labs/evidence',{kind:target.lab.kind,members:[member]});
-  if(!current())return;
-  const review=gbCopilotReview(data,member);
-  out.replaceChildren(node('p',review.instrument+' · '+review.count+' stored observations'),
-   node('p','Evidence SHA-256 '+review.receipt),node('h4','Review before applying'),node('pre','+ '+review.note.replaceAll('\n','\n+ ')));
-  const add=(tool,shock=null)=>{
-   if(!current()){out.textContent='Selection changed. Review before applying.';return;}
-   if(target.lab.panels.length>=8){out.append(node('p','Lab is full; no change applied.'));return;}
-   if(!DOCK_TOOLS[tool]?.[1].includes(target.lab.kind))return;
-   let panel;try{panel=gbCopilotDraftPanel(review,member,tool,dockId(),shock);}catch(e){out.append(node('p',e.message));return;}
-   target.lab.panels.push(panel);dockChange();
-   const names={notes:'a new evidence note',chart:'a chart pinned to '+review.instrument,
-     sheet:'a literal-close calculation sheet',scenario:'a scoped hypothetical scenario branch'};
-   out.textContent='Added '+names[tool]+' to the local Lab. Save Workspace to persist.';
-  };
-  out.append(dockButton('Apply new research note',()=>add('notes')));
-  if(review.count&&DOCK_TOOLS.chart?.[1].includes(target.lab.kind))
-   out.append(node('p','+ One chart pinned to '+review.instrument+' · stored chart context, not a claim that chart history is the reviewed receipt'),dockButton('Apply pinned chart',()=>add('chart')));
-  if(review.formula&&DOCK_TOOLS.sheet?.[1].includes(target.lab.kind)){
-   out.append(node('p','+ New calculation sheet · '+review.from+' close '+review.firstClose+' · '+review.through+' close '+review.lastClose),
-    node('pre','A2 = '+review.from+' | B2 = '+review.firstClose+'\nA3 = '+review.through+' | B3 = '+review.lastClose+'\nC3 = (B3/B2-1)*100\nD1 = '+review.receipt),
-    node('p',review.formula),dockButton('Apply formula tool',()=>add('sheet')));
-  }
-  if(review.scenario&&DOCK_TOOLS.scenario?.[1].includes(target.lab.kind)){
-   const label=node('label','Hypothetical price shock (%)'),shock=node('input','');shock.type='number';shock.min='-90';shock.max='200';shock.step='any';shock.setAttribute('aria-label','Copilot hypothetical price shock (%)');label.append(shock);
-   const diff=node('p','No assumed move selected.');const apply=dockButton('Apply What-if tool',()=>add('scenario',Number(shock.value)));apply.disabled=true;
-   shock.oninput=()=>{const valid=shock.value!==''&&shock.checkValidity()&&Number.isFinite(Number(shock.value));apply.disabled=!valid;
-    diff.textContent=valid?'+ Hypothetical '+shock.value+'% price shock · no time, IV, rate or cost change · '+review.instrument:'No valid assumed move selected.';};
-   out.append(node('p','+ New What-if scenario branch scoped to '+review.instrument+' · modeled only, no forecast or order'),label,diff,apply);
-  }
- }catch(e){if(current())out.textContent=e.message||'Selected research evidence unavailable';}
- finally{
-  if(gen===epoch&&req===gbCopilotRevision&&!$('gbPanel').hidden)
-   $('gbCopilotRead').disabled=!gbCopilotTarget();
- }
-};
+const gbCopilotHostActive=()=>!$('workspace').hidden&&!$('gbPanel').hidden&&$('gbCopilot').open;
+""" + WORKSPACE_COPILOT_JS + r"""
 """ + PROMPT_JS + r"""
 function gbCheckReply(r,query){
  const {task,instrument}=gbCommandScope(query);

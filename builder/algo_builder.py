@@ -49,6 +49,73 @@ class Data:
     pass
 
 
+# Model arithmetic uses float64. Validate exact archive counts before casting,
+# rather than accepting a rounded integer as provider-reported evidence.
+from decimal import Decimal as _ArchiveDecimal, InvalidOperation as _ArchiveCountInvalid
+MAX_ARCHIVE_EXACT_COUNT=2**53
+
+
+def archive_count(value):
+    if value is None or value is pd.NA:
+        return float("nan"),"missing"
+    if isinstance(value,(bool,np.bool_)):
+        return float("nan"),"invalid"
+    if isinstance(value,(int,np.integer)):
+        if value<0:return float("nan"),"invalid"
+        if value>MAX_ARCHIVE_EXACT_COUNT:return float("nan"),"precision_limited"
+        return float(value),"observed"
+    if isinstance(value,(float,np.floating)):
+        v=float(value)
+        if math.isnan(v):return float("nan"),"missing"
+        if not math.isfinite(v) or v<0 or not v.is_integer():
+            return float("nan"),"invalid"
+        # REAL input may have rounded 2**53+1 to 2**53 before this read.
+        if v>=MAX_ARCHIVE_EXACT_COUNT:return float("nan"),"precision_limited"
+        return v,"observed"
+    if not isinstance(value,(str,_ArchiveDecimal)):
+        return float("nan"),"invalid"
+    raw=str(value).strip()
+    if not raw:return float("nan"),"missing"
+    if len(raw)>64:return float("nan"),"invalid"
+    try:v=_ArchiveDecimal(raw)
+    except _ArchiveCountInvalid:return float("nan"),"invalid"
+    if not v.is_finite() or v<0 or v!=v.to_integral_value():
+        return float("nan"),"invalid"
+    if v>MAX_ARCHIVE_EXACT_COUNT:return float("nan"),"precision_limited"
+    return float(v),"observed"
+
+
+def archive_count_tally():
+    return {"observed":0,"missing":0,"invalid":0,"precision_limited":0,"observed_zero":0}
+
+
+def archive_count_array(values,tally):
+    def checked():
+        for raw in values:
+            value,state=archive_count(raw)
+            tally[state]+=1
+            if state=="observed" and value==0:tally["observed_zero"]+=1
+            yield value
+    return np.fromiter(checked(),dtype="float64",count=len(values))
+
+
+def _read_count_csv(path,**kwargs):
+    # Preserve original count lexemes even when a column mixes integers and
+    # blanks. Pandas' inferred float dtype can round before validation.
+    headers=pd.read_csv(path,nrows=0,**kwargs).columns
+    dtypes={c:"string" for c in headers if c.strip().lower() in ("volume","oi","open_interest")}
+    return pd.read_csv(path,dtype=dtypes,**kwargs)
+
+
+def _archive_count_receipt(D,tallies,volume_basis):
+    D._exact_archive_counts=True
+    D.historical_input["count_evidence"]={"model_max_exact_source_integer":MAX_ARCHIVE_EXACT_COUNT,
+          "real_boundary_precision_unknown":True,"unknown_not_zero":True,
+          "grouped_volume_above_exact_limit":"unknown",
+          "derived_volume_indicators":"float_model_not_exact_raw_count_attestation",
+          "volume_model_basis":volume_basis,**tallies}
+
+
 def _to_min(series):
     d = pd.to_datetime(series)
     if getattr(d.dt, "tz", None) is not None:
@@ -188,13 +255,14 @@ def load_data(spot_csv, opt_dir, log=print):
     D = Data()
     D._bars = {}
     D._cache = {}
-    sp = pd.read_csv(spot_csv)
+    tallies={k:archive_count_tally() for k in ("spot_volume","futures_volume","option_volume","option_oi")}
+    sp = _read_count_csv(spot_csv)
     sp.columns = [c.strip().lower() for c in sp.columns]
     for c in ["datetime", "open", "high", "low", "close"]:
         if c not in sp.columns:
             raise ValueError("স্পট CSV-তে '%s' কলাম নেই" % c)
     if "volume" not in sp.columns:
-        sp["volume"] = 0
+        sp["volume"] = pd.NA
     sp["t"] = _to_min(sp["datetime"])
     sp = sp.sort_values("t").drop_duplicates("t")
     mod = sp["t"] % 1440
@@ -204,7 +272,7 @@ def load_data(spot_csv, opt_dir, log=print):
     D.h = sp["high"].to_numpy("float64")
     D.l = sp["low"].to_numpy("float64")
     D.c = sp["close"].to_numpy("float64")
-    D.v = sp["volume"].fillna(0).to_numpy("float64")
+    D.v = archive_count_array(sp["volume"],tallies["spot_volume"])
     _spot_finish(D, log)
 
     D.opt = {}
@@ -218,7 +286,7 @@ def load_data(spot_csv, opt_dir, log=print):
     want = {"datetime", "expiry", "type", "strike", "lot", "open", "high", "low", "close", "volume", "oi", "open_interest"}
     for f in files:
         try:
-            df = pd.read_csv(f, usecols=lambda c: c.strip().lower() in want)
+            df = _read_count_csv(f, usecols=lambda c: c.strip().lower() in want)
         except Exception as e:
             log("  বাদ (পড়া যায়নি): %s %s" % (f, e))
             continue
@@ -241,10 +309,12 @@ def load_data(spot_csv, opt_dir, log=print):
                 D.opt_contract_lot[key] = int(lots[0])
             else:
                 D.opt_contract_lot.pop(key,None)
-            def column(name):
-                return pd.to_numeric(g[name],errors="coerce").to_numpy("float64") if name in g else None
+            def column(name,field):
+                if name not in g:
+                    tallies[field]["missing"]+=len(g);return None
+                return archive_count_array(g[name],tallies[field])
             # CSV has no authoritative candle interval metadata.
-            D.opt_liq[key] = (column("volume"),column("oi" if "oi" in g else "open_interest"),None)
+            D.opt_liq[key] = (column("volume","option_volume"),column("oi" if "oi" in g else "open_interest","option_oi"),None)
         for ex, g in df.groupby("ex"):
             ex = int(ex)
             D.exp_lot[ex] = int(g["lot"].mode().iloc[0])
@@ -256,6 +326,7 @@ def load_data(spot_csv, opt_dir, log=print):
     _opt_finish(D, log)
     _historical_input(D, "csv_archive", None, None,
                       "observed" if D.opt else "no_option_rows")
+    _archive_count_receipt(D,tallies,"spot_csv")
     return D
 
 
@@ -291,17 +362,22 @@ def _load_db_raw(db_dir, inst, d0=None, d1=None, log=print, spot_only=False, opt
         con.close()
     if not rows:
         raise ValueError("%s: এই সময়ে স্পট ডেটা নেই (%s → %s)" % (inst, day_str(day0), day_str(day1)))
-    a = np.array(rows, dtype="float64")
+    tallies={k:archive_count_tally() for k in ("spot_volume","futures_volume","option_volume","option_oi")}
+    a = np.array([r[:5] for r in rows], dtype="float64")
     t = a[:, 0].astype("int64")
     mod = t % 1440
     keep = (mod >= OPEN_MIN) & (mod <= OPEN_MIN + 374)
     D.t = t[keep]
-    D.o, D.h, D.l, D.c, D.v = (a[keep, k].copy() for k in (1, 2, 3, 4, 5))
+    D.o, D.h, D.l, D.c = (a[keep, k].copy() for k in (1, 2, 3, 4))
+    D.v=archive_count_array([row[5] for row,in_session in zip(rows,keep) if in_session],tallies["spot_volume"])
     if fv:      # স্পট ইনডেক্সে ভলিউম নেই, তাই নিকটতম মাসিক ফিউচারের ভলিউম বসাই
-        fa = np.array(fv, dtype="float64")
-        ft = fa[:, 0].astype("int64")
-        idx = np.minimum(np.searchsorted(ft, D.t), len(ft) - 1)
-        D.v = np.where(ft[idx] == D.t, fa[idx, 1], 0.0)
+        ft=np.array([row[0] for row in fv],dtype="int64")
+        values=archive_count_array([row[1] for row in fv],tallies["futures_volume"])
+        idx=np.minimum(np.searchsorted(ft,D.t),len(ft)-1)
+        matched=ft[idx]==D.t
+        # Missing overlay minute is neither observed zero nor a nearest row.
+        D.v=np.where(matched,values[idx],np.nan)
+        tallies["futures_volume"]["unmatched_spot_minutes"]=int(np.count_nonzero(~matched))
     _spot_finish(D, log)
 
     D.opt = {}
@@ -343,8 +419,11 @@ def _load_db_raw(db_dir, inst, d0=None, d1=None, log=print, spot_only=False, opt
                     raise ValueError("Duplicate or unordered option candle minute")
                 D.opt[key] = (b[:, 0].copy(), b[:, 1] / 100.0, b[:, 2] / 100.0,
                               b[:, 3] / 100.0, b[:, 4] / 100.0)
-                D.opt_liq[key] = (np.array([row[5] for row in r],dtype="float64") if "v" in cols else None,
-                                  np.array([row[6] for row in r],dtype="float64") if "oi" in cols else None,1)
+                def count_column(column,offset,field):
+                    if column not in cols:
+                        tallies[field]["missing"]+=len(r);return None
+                    return archive_count_array([row[offset] for row in r],tallies[field])
+                D.opt_liq[key] = (count_column("v",5,"option_volume"),count_column("oi",6,"option_oi"),1)
                 if lot:
                     D.exp_lot[ex] = int(lot)
                     if isinstance(lot,(int,float)) and lot>0 and int(lot)==lot:
@@ -361,6 +440,7 @@ def _load_db_raw(db_dir, inst, d0=None, d1=None, log=print, spot_only=False, opt
     option_state = ("not_requested" if spot_only else "observed" if D.opt else
                     "no_option_rows" if os.path.exists(op_path) else "archive_missing")
     _historical_input(D, "sqlite_archive", d0, d1, option_state)
+    _archive_count_receipt(D,tallies,"futures_exact_minute_overlay" if fv else "spot_sqlite")
     return D
 
 
@@ -480,7 +560,20 @@ def get_bars(D, tf):
     B.h = np.maximum.reduceat(D.h, ch)
     B.l = np.minimum.reduceat(D.l, ch)
     B.c = D.c[en - 1]
-    B.v = np.add.reduceat(D.v, ch)
+    if getattr(D,"_exact_archive_counts",False):
+        # Each loaded nominal-session bucket has at most 375 exact integral
+        # source rows, so its sum fits signed int64 before the Float64 bound
+        # check. A rounded sum must not masquerade as observed volume.
+        if np.any(en-ch>375):
+            B.v=np.full(len(ch),np.nan)
+        else:
+            values=D.v
+            valid=np.isfinite(values)&(values>=0)&(values<=MAX_ARCHIVE_EXACT_COUNT)&(values==np.floor(values))
+            exact=np.add.reduceat(np.where(valid,values,0).astype("int64"),ch)
+            known=np.logical_and.reduceat(valid,ch)&(exact<=MAX_ARCHIVE_EXACT_COUNT)
+            B.v=np.where(known,exact.astype("float64"),np.nan)
+    else:
+        B.v = np.add.reduceat(D.v, ch)
     B.t = D.t[ch]
     B.e = B.t + tf
     B.day = D.day[ch]
@@ -2052,6 +2145,7 @@ def contract_view(D, ct, key=None):
     V._bars, V._cache = {}, {}
     V.t, V.o, V.h, V.l, V.c = t[m], o[m], h[m], l[m], c[m]
     V._option_view = True
+    V._exact_archive_counts=getattr(D,"_exact_archive_counts",False)
     V.base = 1
     V.v = np.full(len(V.t), np.nan)
     options = getattr(D, "opt", {})
@@ -2300,6 +2394,21 @@ def partial_target_plan(tg,L,raw_e,side,sl0,tp):
             books.append([p, n, tag])
             left -= n
     return books
+
+
+def model_realized_amount(value):
+    """Canonical settled model P&L in exact persisted cents for sizing."""
+    from decimal import Decimal,InvalidOperation
+    if isinstance(value,bool):raise ValueError("Invalid realized model P&L")
+    try:amount=Decimal(str(value))
+    except (InvalidOperation,TypeError,ValueError,OverflowError):
+        raise ValueError("Invalid realized model P&L") from None
+    if not amount.is_finite():raise ValueError("Nonfinite trade P&L")
+    try:
+        if amount!=amount.quantize(Decimal(".01")):raise ValueError("Invalid realized model P&L")
+        return amount
+    except (InvalidOperation,TypeError,ValueError,OverflowError):
+        raise ValueError("Invalid realized model P&L") from None
 
 
 def single_leg_size(G, prior_realized, raw_entry, side, stop_mode, stop_value, lot):
@@ -2649,7 +2758,8 @@ def evaluate_leg_trade(cs, xs, ct, j, te, day_end, lot, G, size_state, now, sq, 
                 ret=float((exit_eff - entry_eff) * side / entry_eff * 100) if entry_eff else 0.0,
                 **({"missing_exit_evidence":True} if missing_exit_evidence else {}))
 
-def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=None, closed_rule_observations=None):
+def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=None,
+             prior_single_pnl=0, closed_rule_observations=None):
     st = norm_settings(raw)
     G = st["general"]
     if G.get("secondary_index"):
@@ -2783,7 +2893,9 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
     trades = []
     slip = G["slip"]
     sl_first = bool(G["sl_first"])
-    size_state = {"cum": 0.0}
+    # Backtest and Paper replay use the exact same serial single-leg equity
+    # basis. Prior closed cents can be restored without rounding drift.
+    size_state = {"cum": model_realized_amount(prior_single_pnl)}
 
     def locate(ex, typ, stk, te):
         ct = D.opt.get((ex, typ, float(stk)))
@@ -2991,7 +3103,7 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
                 break
             dpnl += r["net"]
             cursor = r["exit_t"]
-            size_state["cum"] += r["net"]
+            size_state["cum"] += model_realized_amount(round(r["net"],2))
             if (G["day_loss"] > 0 and dpnl <= -G["day_loss"]) or (G["day_profit"] > 0 and dpnl >= G["day_profit"]):
                 break
 
@@ -4080,7 +4192,8 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
     E, X, R = cfg["entry"], cfg["exit"], cfg["rules"]
     # Validate before signal/data filtering, even if there are no trades.
     basket_size_multiplier(cfg,prior_realized)
-    realized=float(prior_realized)
+    # Reuse exact settled model cents for deterministic whole-basket units.
+    realized=model_realized_amount(prior_realized)
     te_m, sq_m = hm(E["time"]), hm(X["time"])
     slip, brk, chg = G["slip"], G["brokerage"], G["charges_pct"]
     d_from = day_int(G["from"]) if G["from"] else -10 ** 9
@@ -4461,7 +4574,7 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
                        "hold": int(t_end - te), "r": round(net / sl_b, 2) if sl_b else None, "ret": 0.0,
                        "entry":round(entry_credit/modeled_units,2),"exit":round(exit_credit/modeled_units,2),"bars":0,
                        "te_abs": int(te), "open": bool(is_open_now), "deployed": round(margin, 0)})
-        if not is_open_now:realized+=trades[-1]["net"]
+        if not is_open_now:realized+=model_realized_amount(trades[-1]["net"])
     cap = G["capital"]
     days_list = [day_str(d) for d, _ in eligible]
     cut = int(len(days_list) * G["split"] / 100.0)
@@ -13495,11 +13608,12 @@ def vault_api(op, b):
         return {"folders": V.folders(), "items": V.list(), "trash": len(V.list(trash=True)), "dir": V.root()}
     if op == "trash_list":
         return {"items": V.list(trash=True)}
-    if op in ("run","run_chart"):
+    if op in ("run","run_export","run_chart"):
         if not isinstance(V,DBVault):raise ValueError("Saved backtest store unavailable")
-        if op=="run":
+        if op in ("run","run_export"):
             if set(b)!={"run_id"}:raise ValueError("Invalid saved run request")
-            return V.S.read_completed_backtest(V._u(),b["run_id"])
+            saved=V.S.read_completed_backtest(V._u(),b["run_id"])
+            return backtest_export_document(saved["result"]) if op=="run_export" else saved
         if set(b)!={"run_id","trade_index","leg_index"}:raise ValueError("Invalid saved chart request")
         return V.S.read_completed_backtest_chart(V._u(),b["run_id"],b["trade_index"],b["leg_index"])
     if op == "get":
@@ -16215,6 +16329,7 @@ def paper_view(D, now, tf, warm=25):
     _spot_finish(V, lambda *a: None, view=True)
     V.opt, V.strikes, V.exp_lot, V.exp_range, V.expiries = D.opt, D.strikes, D.exp_lot, D.exp_range, D.expiries
     V.opt_liq = getattr(D,"opt_liq",{})
+    V._exact_archive_counts=getattr(D,"_exact_archive_counts",False)
     V.opt_contract_lot = getattr(D,"opt_contract_lot",{})
     V._strict_paper=getattr(D,"_strict_paper",False)
     V._basket_catalog_strikes=getattr(D,"_basket_catalog_strikes",{})
@@ -16237,13 +16352,52 @@ def paper_eval(D, settings, now, *, closed=(), closed_rule_observations=None):
             # Replay supplies its committed prior-day closed baskets only.
             # Today's prefix never feeds its own marks back into sizing.
             prior={}
+            single_prior=model_realized_amount(0)
+            seen_single=set()
+            seen_baskets=set()
             for trade in closed:
-                if trade.get("basket") and not trade.get("open") and trade["date"]<G["from"]:
-                    ci=trade["case_index"]
-                    prior[ci]=prior.get(ci,0)+trade["net"]
+                if trade.get("basket"):
+                    if G.get("size_mode","fixed")=="fixed" or trade.get("open") is True:continue
+                    # The basket engine has one basket per original case/day.
+                    # Exact per-case settled cents, never another case's
+                    # capital or an open basket mark.
+                    try:
+                        prior_day=trade["date"]
+                        if dt.date.fromisoformat(prior_day).isoformat()!=prior_day:
+                            raise ValueError("Invalid prior basket date")
+                        if prior_day>=G["from"]:continue
+                        ci=trade["case_index"]
+                        if (trade.get("open") is not False or type(ci) is not int
+                                or not 0<=ci<len(st["cases"]) or (prior_day,ci) in seen_baskets):
+                            raise ValueError("Incomplete or duplicate prior basket")
+                        seen_baskets.add((prior_day,ci))
+                        prior[ci]=prior.get(ci,model_realized_amount(0))+model_realized_amount(trade["net"])
+                    except (KeyError,TypeError,ValueError):
+                        raise ValueError("Exact prior basket realized evidence unavailable") from None
+                    continue
+                if G.get("size_mode","fixed")=="fixed" or trade.get("open") is True:continue
+                # A mark or unrelated basket is never prior single-lane
+                # realized equity. Legacy incomplete/duplicate trade identity
+                # cannot substantiate an exact non-fixed sizing continuation.
+                try:
+                    prior_day=trade["date"]
+                    if dt.date.fromisoformat(prior_day).isoformat()!=prior_day:
+                        raise ValueError("Invalid prior closed trade date")
+                    if prior_day>=G["from"]:continue
+                    if (trade.get("open") is not False or type(trade["case_index"]) is not int
+                            or not 0<=trade["case_index"]<len(st["cases"])
+                            or not isinstance(trade["in"],str) or not isinstance(trade["side"],str)):
+                        raise ValueError("Missing prior closed trade identity")
+                    key=(prior_day,trade["in"],trade["side"],trade["case_index"])
+                    if key in seen_single:raise ValueError("Duplicate prior closed trade")
+                    seen_single.add(key)
+                    single_prior+=model_realized_amount(trade["net"])
+                except (KeyError,ValueError,TypeError):
+                    raise ValueError("Exact prior single-leg realized evidence unavailable") from None
             audit=({"closed_rule_observations":closed_rule_observations}
                    if closed_rule_observations is not None else {})
-            return backtest(V, st, light="trades", now=now,prior_basket_pnl=prior,**audit)["trades"]
+            return backtest(V, st, light="trades", now=now,prior_basket_pnl=prior,
+                            prior_single_pnl=single_prior,**audit)["trades"]
         finally:
             BASE_TF = previous_base
 
@@ -16615,6 +16769,22 @@ REPLAY_STORE = None
 REPLAY_STOPPING = False
 
 
+
+def _archive_group_overflow_possible(times,values):
+    if values is None or len(times)!=len(values) or not len(times):return False
+    v=np.asarray(values,dtype="float64")
+    finite=np.isfinite(v)
+    if np.any(finite&(v>MAX_ARCHIVE_EXACT_COUNT)):return True
+    valid=finite&(v>=0)&(v==np.floor(v))
+    # A complete nominal session has at most 375 observations.
+    if not np.any(valid&(v>MAX_ARCHIVE_EXACT_COUNT/375)):return False
+    days=np.asarray(times,dtype="int64")//1440
+    starts=np.r_[0,np.flatnonzero(days[1:]!=days[:-1])+1]
+    ends=np.r_[starts[1:],len(days)]
+    if np.any(ends-starts>375):return True
+    totals=np.add.reduceat(np.where(valid,v,0).astype("int64"),starts)
+    return bool(np.any(totals>MAX_ARCHIVE_EXACT_COUNT))
+
 def replay_dataset_digest(D):
     digest = hashlib.sha256()
     def add_array(a):
@@ -16637,6 +16807,15 @@ def replay_dataset_digest(D):
         digest.update(repr(sorted(getattr(D,"opt_contract_lot",{}).items())).encode())
     digest.update(repr(sorted(D.exp_lot.items())).encode())
     digest.update(repr(sorted(D.exp_range.items())).encode())
+    # Old local replay checkpoints must not silently continue if an
+    # unchanged source array can now produce a different grouped volume.
+    # Normal bounded archives and unmarked PG/live model inputs retain
+    # their existing identity; actual minute changes already alter it.
+    if getattr(D,"_exact_archive_counts",False) and (
+            _archive_group_overflow_possible(D.t,D.v) or any(
+                key in D.opt and _archive_group_overflow_possible(D.opt[key][0],series[0])
+                for key,series in getattr(D,"opt_liq",{}).items())):
+        digest.update(b"local-exact-grouped-volume-v1")
     return digest.hexdigest()
 
 
@@ -18122,7 +18301,8 @@ def backtest_job_report(D, raw, src, result):
     m = result.get("meta") or {}
     return dict(
         schema_version=1, engine_sha256=engine_sha,
-        settings=settings, settings_sha256=hashlib.sha256(raw_settings.encode("utf-8")).hexdigest(),
+        settings=settings, settings_canonical_json=raw_settings,
+        settings_sha256=hashlib.sha256(raw_settings.encode("utf-8")).hexdigest(),
         archive=dict(instrument=src.get("inst") or None, base_minutes=D.base,
                      dataset_sha256=replay_dataset_digest(D),
                      coverage=getattr(D,"historical_input",None)),
@@ -18130,8 +18310,100 @@ def backtest_job_report(D, raw, src, result):
         coverage_certified=False, live_certified=False,
         limitations=["hash_identifies_loaded_archive_not_embedded_candles",
                      "no_point_in_time_exchange_universe_attestation",
-                     "historical_fill_model_not_broker_execution"],
+                     "historical_fill_model_not_broker_execution",
+                     "model_float_count_precision_not_raw_source_attestation"],
     )
+
+
+def backtest_export_document(result):
+    """Build the existing download envelope from the authoritative Python result."""
+    if not isinstance(result,dict) or not isinstance(result.get("report"),dict) or not isinstance(result.get("trades"),list):
+        raise ValueError("Completed historical report unavailable")
+    receipt=result["report"]
+    document=dict(receipt=receipt,stats=result["stats"],analytics=result.get("an"),
+                  equity=result.get("equity",[]),trades=result["trades"])
+    if result.get("saved_run"):
+        document.update(saved_run=result["saved_run"],complete_result=result,
+            chart_archive="Owner-scoped snapshots in Strategy Library; raw full input archive not embedded.")
+    return document
+
+
+def reproduce_backtest_export(D, document, *, instrument):
+    """Independently replay an exported normal model report against supplied archive.
+
+    No provider/DB acquisition, saved-report mutation, or trading. An archive
+    identity hash identifies observed rows, not exchange coverage or fills.
+    """
+    import hashlib
+    def canonical(value):
+        return json.dumps(value,ensure_ascii=False,sort_keys=True,separators=(",",":"),allow_nan=False)
+    if not isinstance(document,dict):
+        raise ValueError("Invalid exported backtest report")
+    if "receipt" not in document and isinstance(document.get("result"),dict):
+        # Desk exports the owner-scoped persisted HTTP envelope, retaining
+        # both the saved revision settings and the normalized model settings.
+        if (document.get("instrument")!=instrument or document.get("backtest_performed") is not True or
+                document.get("live_orders_enabled") is not False or document.get("execution_eligible") is not False):
+            raise ValueError("Invalid saved historical report scope")
+        snapshot=document.get("input_snapshot")
+        saved_raw=document.get("input_snapshot_canonical_json")
+        if (not isinstance(saved_raw,str) or canonical(snapshot)!=saved_raw or
+                hashlib.sha256(saved_raw.encode("utf-8")).hexdigest()!=document.get("snapshot_hash")):
+            raise ValueError("Saved revision input digest differs")
+        r=document["result"]
+        document=dict(receipt=r.get("report"),stats=r.get("stats"),analytics=r.get("an"),trades=r.get("trades"),equity=r.get("equity"),complete_result=r)
+    if not isinstance(document.get("receipt"),dict):
+        raise ValueError("Invalid exported backtest report")
+    receipt=document["receipt"]
+    if receipt.get("schema_version")!=1 or receipt.get("live_certified") is not False:
+        raise ValueError("Unsupported historical model receipt")
+    raw=receipt.get("settings_canonical_json")
+    if raw is None:
+        # Legacy server receipts can still be checked if exact numeric types
+        # survived transport. Never reconstruct a failed hash heuristically.
+        raw=canonical(receipt.get("settings"))
+    if not isinstance(raw,str) or len(raw.encode("utf-8"))>4*1024*1024:
+        raise ValueError("Invalid canonical model inputs")
+    settings=json.loads(raw)
+    if canonical(settings)!=raw or canonical(receipt.get("settings"))!=raw or hashlib.sha256(raw.encode("utf-8")).hexdigest()!=receipt.get("settings_sha256"):
+        raise ValueError("Exported settings digest differs")
+    with open(__file__,"rb") as f:
+        engine_sha=hashlib.sha256(f.read()).hexdigest()
+    if receipt.get("engine_sha256")!=engine_sha:
+        raise ValueError("Exact backtest engine revision unavailable")
+    archive=receipt.get("archive")
+    if (not isinstance(archive,dict) or archive.get("instrument")!=instrument or
+            archive.get("base_minutes")!=D.base or archive.get("dataset_sha256")!=replay_dataset_digest(D) or
+            archive.get("coverage")!=getattr(D,"historical_input",None)):
+        raise ValueError("Exact supplied historical archive differs")
+    if getattr(D,"_strict_paper",False):
+        raise ValueError("Historical archive required, not Paper session")
+    global BASE_TF
+    # The normal model uses module caches and a source timeframe. Isolate
+    # these from the active Builder workspace; restore even on failure.
+    with RUN_LOCK:
+        previous=BASE_TF
+        old_src,old_adv=SRC_CACHE.copy(),ADV_CACHE.copy()
+        old_bars,old_cache=D._bars,D._cache
+        try:
+            BASE_TF=D.base
+            SRC_CACHE.clear();ADV_CACHE.clear();D._bars={};D._cache={}
+            result=clean(backtest(D,settings))
+        finally:
+            BASE_TF=previous
+            SRC_CACHE.clear();SRC_CACHE.update(old_src);ADV_CACHE.clear();ADV_CACHE.update(old_adv)
+            D._bars,D._cache=old_bars,old_cache
+    for exported,field in (("stats","stats"),("analytics","an"),("trades","trades"),("equity","equity")):
+        if exported not in document or document[exported]!=result[field]:
+            raise ValueError("Independent backtest reproduction differs: "+field)
+    meta=result["meta"]
+    if receipt.get("outcome")!={k:meta[k] for k in ("days","from","to","split_date","skipped","warn") if k in meta}:
+        raise ValueError("Independent backtest reproduction differs: outcome")
+    if "complete_result" in document:
+        complete=document["complete_result"]
+        if not isinstance(complete,dict) or canonical(complete.get("report"))!=canonical(receipt) or any(complete.get(k)!=v for k,v in result.items()):
+            raise ValueError("Independent backtest reproduction differs: complete result")
+    return result
 
 
 # Retain chart evidence at evaluation time, never rebuild it from a later dataset.
@@ -18367,11 +18639,15 @@ class BuilderRequestHandler(BaseHTTPRequestHandler):
                 return self._json({"feeds": list(CHART_FEEDS), "streams": STREAM_STATS})
             if u.path == "/api/paper/list":
                 return self._json(paper_list())
-            if u.path == "/api/job":
+            if u.path in ("/api/job","/api/job/export"):
                 jid = parse_qs(u.query).get("id", [""])[0]
                 j = JOBS.get(jid)
                 if not j or j.get("_owner")!=get_current_user(self):
                     return self._json({"status": "error", "error": "job নেই"})
+                if u.path=="/api/job/export":
+                    if j.get("status")!="done":
+                        return self._json({"error":"Completed historical report unavailable"},404)
+                    return self._json(backtest_export_document(j.get("result")))
                 return self._json({k:v for k,v in j.items() if k!="_owner"})
             return self._send(404, "not found", "text/plain")
         except Exception as e:
@@ -19897,6 +20173,7 @@ function mappedScenarioLine(points,marks,label){
 function mappedScenarioReceiptMatches(m,r,units){
   const hash=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
   const b=m?.source_snapshot?.binding,code=m?.component_sha256;
+  const premium=['OPTIDX','OPTSTK'].includes(b?.instrument);
   const codeNames=['engine','mapped_model','mapped_session','setup_sources','setup_evidence'];
   const codeValid=!!code&&codeNames.every(k=>code[k]===null||hash(code[k]));
   const reproducible=codeValid&&codeNames.every(k=>hash(code[k]));
@@ -19911,6 +20188,7 @@ function mappedScenarioReceiptMatches(m,r,units){
   if(!exported||!equal(exported,m))return false;
   return !!(m&&codeValid&&m.engine_sha256===code.engine&&m.model_code_sha256===code.mapped_model&&m.reproduction_eligible===reproducible&&m.schema_version===1&&m.scope==='historical_price_scenario'&&m.execution_eligible===false&&
     m.day===r.day&&m.units_per_lot===units&&hash(m.receipt_sha256)&&hash(m.source_sha256)&&
+    (premium?(m.price_basis==='exact_mapped_option_premium'&&m.expiry_payoff_available===false&&m.broker_contract_metadata_verified===false):(m.price_basis===undefined||m.price_basis==='exact_mapped_ohlc'))&&
     b&&r.binding&&['source','instrument','segment','security_id','interval','series_id'].every(k=>b[k]===r.binding[k])&&
     Array.isArray(m.source_snapshot.rows)&&m.source_snapshot.rows.length===r.bars&&
     Array.isArray(m.trades)&&Array.isArray(m.chart?.candles)&&m.chart.candles.length===r.bars&&
@@ -19918,8 +20196,9 @@ function mappedScenarioReceiptMatches(m,r,units){
     Number.isFinite(m.chart.drawdown)&&m.input_snapshot?.general?.mapped_series?.series_id===b.series_id);
 }
 function mappedScenarioReport(m,exportJson){
+  const premium=m.price_basis==='exact_mapped_option_premium';
   const host=h('section',{class:'card','aria-label':'Mapped historical scenario report',style:'overflow-wrap:anywhere'},
-    h('b',{},'Historical model only · '+m.currency),
+    h('b',{},(premium?'Historical option premium model only':'Historical model only')+' · '+m.currency),
     h('div',{},'Gross '+m.gross.toFixed(2)+' · costs '+m.costs.toFixed(2)+' · net '+m.net.toFixed(2)),
     h('div',{},'Closed-trade drawdown '+m.chart.drawdown.toFixed(2)+' ('+m.currency+')'),
     h('div',{},'Assumed units/lot '+m.units_per_lot+' · source SHA-256 '+m.source_sha256),
@@ -19927,8 +20206,9 @@ function mappedScenarioReport(m,exportJson){
     h('div',{class:'note'},'Engine SHA-256 '+(m.engine_sha256||'Unavailable')+' · model code SHA-256 '+(m.model_code_sha256||'Unavailable')),
     h('div',{class:'note'},m.reproduction_eligible?'Exact code component identities retained for replay.':'Exact reproduction unavailable: one or more code identities are missing.'));
   const marks=m.chart.markers.map(p=>({x:p.minute,y:p.price,kind:p.kind}));
-  host.append(h('p',{class:'note'},'Observed close chart · green entry / amber exit markers are modeled, not actual orders.'),
-    mappedScenarioLine(m.chart.candles.map(p=>({x:p.minute,y:p.close})),marks,'Observed close chart with modeled entry and exit markers'));
+  if(premium)host.append(h('p',{class:'note'},'Exact selected option security '+m.source_snapshot.binding.security_id+' · observed premiums only. Underlying spot, strike, expiry, CE/PE and broker lot metadata are unverified.'));
+  host.append(h('p',{class:'note'},(premium?'Observed premium close chart':'Observed close chart')+' · green entry / amber exit markers are modeled, not actual orders.'),
+    mappedScenarioLine(m.chart.candles.map(p=>({x:p.minute,y:p.close})),marks,premium?'Observed premium close chart with modeled entry and exit markers':'Observed close chart with modeled entry and exit markers'));
   for(const t of m.trades){
     const details=h('details',{},h('summary',{},t.side+' '+t.quantity+' · '+t.entry+' @ '+t.entry_price+' → '+t.exit+' @ '+t.exit_price+' · net '+t.net.toFixed(2)+' · '+t.reason),
       h('p',{},'Entry liquidity: '+t.entry_liquidity+' · gross '+t.gross.toFixed(2)+' · costs '+t.costs.toFixed(2)));
@@ -19945,9 +20225,9 @@ function mappedScenarioReport(m,exportJson){
     const show=()=>{
       const p=m.chart.payoffs[Number(picker.value)]||m.chart.payoffs[0];
       const values=p.points.map(v=>v.gross);
-      payoff.replaceChildren(h('p',{},'Gross-only modeled payoff · initial position · observed price range '+p.observed_low+'–'+p.observed_high),
+      payoff.replaceChildren(h('p',{},(premium?'Gross-only hypothetical exit premium P/L · NOT expiry payoff':'Gross-only modeled payoff')+' · initial position · observed price range '+p.observed_low+'–'+p.observed_high),
         h('div',{},'Gross break-even '+p.break_even_gross+' · range '+Math.min(...values).toFixed(2)+' to '+Math.max(...values).toFixed(2)),
-        mappedScenarioLine(p.points.map(v=>({x:v.price,y:v.gross})),[],'Gross linear hypothetical payoff over observed session price range'));
+        mappedScenarioLine(p.points.map(v=>({x:v.price,y:v.gross})),[],premium?'Gross linear hypothetical exit premium P/L over observed session range':'Gross linear hypothetical payoff over observed session price range'));
     };
     picker.onchange=show;show();host.append(F('Modeled trade payoff',picker),payoff);
   }else host.append(h('p',{class:'note'},'No modeled entry; payoff unavailable. Observed source chart remains available.'));
@@ -19990,7 +20270,7 @@ function mappedSessionPanel() {
   const model=h('button',{class:'btn g',type:'button'},'Run historical price scenario');
   const body = h('div',{class:'body'},F('Instrument',subject),F('Segment',exchange),
     F('Dhan security ID',security),F('Source candle interval',interval),F('Historical date (IST)',date),
-    button,F('Assumed units per lot (not broker lot metadata)',units),model,output,h('div',{class:'note'},'Review counts signal observations. Optional historical price scenario uses one completed 1-minute equity/index/future session, one enabled single-leg case, explicit quantity assumption and modeled fills only.'));
+    button,F('Assumed units per lot (not broker lot metadata)',units),model,output,h('div',{class:'note'},'Review counts signal observations. Optional historical price scenario uses one completed 1-minute equity/index/future or exact mapped option premium session, one enabled single-leg case, explicit quantity assumption and modeled fills only. Option scenario does not infer expiry payoff, strike or broker contract metadata.'));
   if (binding) body.append(h('button',{type:'button',class:'btn s',on:{click:()=>{
     delete S.general.mapped_series; setActive(null); persist(); renderBuild();
   }}},'Detach instrument from draft'));
@@ -20702,6 +20982,7 @@ async function loadDS(inst, from, to, status, workspace) {
     return true;
   } catch (e) { say('ত্রুটি: ' + e.message); alert('ডেটা লোড হয়নি: ' + e.message); return false; }
 }
+const BACKTEST_JOB_IDS=new WeakMap();
 let BUSY = false;
 let LASTRUN = null, LASTCOPYORIGIN = null;
 let VLT = {folder: 'all', q: '', sort: 'upd', active: null, trash: false, trashItems: []};
@@ -20740,7 +21021,7 @@ async function runJob(payload, label) {
       const j = await api('/api/job?id=' + s.id);
       pg.style.width = Math.max(2, (j.progress || 0) * 100) + '%';
       st.textContent = label + ' ' + Math.round((j.progress || 0) * 100) + '%';
-      if (j.status === 'done') { st.textContent = 'শেষ (' + (j.secs || 0).toFixed(1) + ' সেকেন্ড)'; return j.result; }
+      if (j.status === 'done') { st.textContent = 'শেষ (' + (j.secs || 0).toFixed(1) + ' সেকেন্ড)'; if(payload.kind==='run'&&j.result?.report)BACKTEST_JOB_IDS.set(j.result,s.id);return j.result; }
       if (j.status === 'error') throw new Error(j.error);
     }
   } catch (e) {
@@ -20974,24 +21255,75 @@ function backtestReportDocument(result) {
       chart_archive:"Owner-scoped snapshots in Strategy Library; raw full input archive not embedded."}:{})};
 }
 
+// Keep producer number spellings (1.0 vs 1, large exact integers) inside
+// both receipt copies. Never synthesize a canonical hash from JS numbers.
+function backtestReportJson(document,validateOnly=false){
+  const receipt=document.receipt,raw=receipt.settings_canonical_json;
+  if(typeof raw!=='string')return validateOnly?null:JSON.stringify(document,null,2);
+  const parsed=JSON.parse(raw);
+  const equal=(a,b)=>{
+    if(a===b)return true;
+    if(!a||!b||typeof a!=='object'||typeof b!=='object'||Array.isArray(a)!==Array.isArray(b))return false;
+    const keys=Object.keys(a);return keys.length===Object.keys(b).length&&keys.every(k=>Object.hasOwn(b,k)&&equal(a[k],b[k]));
+  };
+  if(!equal(parsed,receipt.settings))throw Error('Recorded input envelope differs');
+  if(document.complete_result&&!equal(document.complete_result.report,receipt))throw Error('Recorded report envelope differs');
+  if(validateOnly)return null;
+  const objectJson=(obj,override)=>'{'+Object.entries(obj).flatMap(([key,v])=>{
+    const encoded=Object.hasOwn(override,key)?override[key]:JSON.stringify(v);
+    return encoded===undefined?[]:[JSON.stringify(key)+':'+encoded];
+  }).join(',')+'}';
+  const producerReceipt=objectJson(receipt,{settings:raw});
+  const overrides={receipt:producerReceipt};
+  if(document.complete_result){
+    if(!equal(document.complete_result.report,receipt))throw Error('Recorded report envelope differs');
+    overrides.complete_result=objectJson(document.complete_result,{report:producerReceipt});
+  }
+  return objectJson(document,overrides);
+}
+
 function backtestReportCard(result) {
   const p=backtestReportDocument(result);
   if(!p) return h('div',{class:'note'},'এই পুরোনো ফলের রান-রিপোর্ট নেই। নতুন ব্যাকটেস্ট চালালে সেটিং ও ডেটার পরিচয় পাওয়া যাবে।');
   const {receipt:r}=p, a=r.archive, c=a.coverage;
   const status={observed:'বার পাওয়া গেছে',archive_missing:'অপশন আর্কাইভ নেই',
     no_option_rows:'এই সময়ে অপশন বার নেই',not_requested:'অপশন লোড করা হয়নি'};
-  const save=()=>{
-    const blob=new Blob([JSON.stringify(p,null,2)],{type:'application/json'});
+  const exportStatus=h('p',{class:'note',role:'status','aria-live':'polite'});
+  const jobId=typeof BACKTEST_JOB_IDS!=='undefined'?BACKTEST_JOB_IDS.get(result):null;
+  const savedCandidate=result.saved_run;
+  const saved=typeof savedCandidate?.run_id==='string'&&/^[a-f0-9]{32}$/.test(savedCandidate.run_id)&&
+    typeof savedCandidate.strategy_id==='string'&&savedCandidate.strategy_id&&
+    savedCandidate.snapshot_hash===r.settings_sha256?savedCandidate.run_id:null;
+  const authoritative=!!(saved||jobId);
+  const save=async()=>{
+    let bytes;
+    try{
+      if(authoritative){
+        backtestReportJson(p,true);
+        const path=saved?'/api/vault/run_export':'/api/job/export?id='+encodeURIComponent(jobId);
+        const response=await fetch(path,{cache:'no-store',credentials:'same-origin',...(saved?{method:'POST',
+          headers:{'Content-Type':'application/json'},body:JSON.stringify({run_id:saved})}:{})});
+        bytes=await response.text();
+        const actual=JSON.parse(bytes);
+        if(LAST!==result)throw Error('This report is no longer selected');
+        if(!response.ok||actual.error||actual.receipt?.settings_sha256!==r.settings_sha256||
+           actual.receipt?.archive?.dataset_sha256!==a.dataset_sha256||
+           (saved&&(actual.saved_run?.run_id!==saved||actual.saved_run?.snapshot_hash!==result.saved_run.snapshot_hash||
+                    actual.saved_run?.strategy_id!==result.saved_run.strategy_id)))throw Error('Exact authoritative report unavailable');
+      }else bytes=backtestReportJson(p);
+    }catch(e){exportStatus.textContent=e.message+' · download withheld. No backtest rerun.';return;}
+    const blob=new Blob([bytes],{type:'application/json'});
     const url=URL.createObjectURL(blob);
-    const link=h('a',{href:url,download:'gb-backtest-'+(result.saved_run?.run_id||r.settings_sha256.slice(0,12))+'.json'});
-    try { document.body.append(link);link.click(); } finally { link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000); }
+    const link=h('a',{href:url,download:'gb-backtest-'+(saved||r.settings_sha256.slice(0,12))+'.json'});
+    try{document.body.append(link);link.click();}finally{link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}
   };
   return h('section',{class:'card','data-result-panel':'ov','aria-label':'Backtest report'},
     h('h3',{},'ব্যাকটেস্ট রিপোর্ট'),
     h('p',{},'ডেটা: '+(a.instrument||'নাম অনুপলব্ধ')+' · '+a.base_minutes+' মিনিট · '+
       (c?((c.observed_from||'–')+' → '+(c.observed_to||'–')+' · '+(status[c.options]||'অপশন কভারেজ অজানা')):'লোড করা দিনের কভারেজ অজানা')),
     h('p', {class:'note'},'রিপোর্টে ব্যবহৃত সেটিং ও ডেটার SHA-256 আছে। ক্যান্ডেল ফাইল এতে নেই। সম্পূর্ণ এক্সচেঞ্জ কভারেজ বা আসল অর্ডার ফিল যাচাই করা হয়নি।'),
-    h('button',{type:'button',class:'btn s',on:{click:save}},'⬇ রান রিপোর্ট JSON'));
+    h('p',{class:'note'},authoritative?'Download reads the authoritative stored or completed server report, including exact numeric payload. Loaded model precision is not raw provider-count attestation; matching archive and engine are required for replay.':'Display copy only: no authoritative server report reference. Exact input digest is retained when available; browser numeric precision and full result replay are not certified.'),
+    h('button',{type:'button',class:'btn s',on:{click:save}},'⬇ রান রিপোর্ট JSON'),exportStatus);
 }
 
 function historicalBasketMarkers(leg,bars) {

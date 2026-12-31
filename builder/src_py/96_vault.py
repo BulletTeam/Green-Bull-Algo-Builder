@@ -405,11 +405,12 @@ def vault_api(op, b):
         return {"folders": V.folders(), "items": V.list(), "trash": len(V.list(trash=True)), "dir": V.root()}
     if op == "trash_list":
         return {"items": V.list(trash=True)}
-    if op in ("run","run_chart"):
+    if op in ("run","run_export","run_chart"):
         if not isinstance(V,DBVault):raise ValueError("Saved backtest store unavailable")
-        if op=="run":
+        if op in ("run","run_export"):
             if set(b)!={"run_id"}:raise ValueError("Invalid saved run request")
-            return V.S.read_completed_backtest(V._u(),b["run_id"])
+            saved=V.S.read_completed_backtest(V._u(),b["run_id"])
+            return backtest_export_document(saved["result"]) if op=="run_export" else saved
         if set(b)!={"run_id","trade_index","leg_index"}:raise ValueError("Invalid saved chart request")
         return V.S.read_completed_backtest_chart(V._u(),b["run_id"],b["trade_index"],b["leg_index"])
     if op == "get":
