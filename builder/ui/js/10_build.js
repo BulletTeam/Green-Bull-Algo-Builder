@@ -63,6 +63,7 @@ function mappedScenarioLine(points,marks,label){
 function mappedScenarioReceiptMatches(m,r,units){
   const hash=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
   const b=m?.source_snapshot?.binding,code=m?.component_sha256;
+  const premium=['OPTIDX','OPTSTK'].includes(b?.instrument);
   const codeNames=['engine','mapped_model','mapped_session','setup_sources','setup_evidence'];
   const codeValid=!!code&&codeNames.every(k=>code[k]===null||hash(code[k]));
   const reproducible=codeValid&&codeNames.every(k=>hash(code[k]));
@@ -77,6 +78,7 @@ function mappedScenarioReceiptMatches(m,r,units){
   if(!exported||!equal(exported,m))return false;
   return !!(m&&codeValid&&m.engine_sha256===code.engine&&m.model_code_sha256===code.mapped_model&&m.reproduction_eligible===reproducible&&m.schema_version===1&&m.scope==='historical_price_scenario'&&m.execution_eligible===false&&
     m.day===r.day&&m.units_per_lot===units&&hash(m.receipt_sha256)&&hash(m.source_sha256)&&
+    (premium?(m.price_basis==='exact_mapped_option_premium'&&m.expiry_payoff_available===false&&m.broker_contract_metadata_verified===false):(m.price_basis===undefined||m.price_basis==='exact_mapped_ohlc'))&&
     b&&r.binding&&['source','instrument','segment','security_id','interval','series_id'].every(k=>b[k]===r.binding[k])&&
     Array.isArray(m.source_snapshot.rows)&&m.source_snapshot.rows.length===r.bars&&
     Array.isArray(m.trades)&&Array.isArray(m.chart?.candles)&&m.chart.candles.length===r.bars&&
@@ -84,8 +86,9 @@ function mappedScenarioReceiptMatches(m,r,units){
     Number.isFinite(m.chart.drawdown)&&m.input_snapshot?.general?.mapped_series?.series_id===b.series_id);
 }
 function mappedScenarioReport(m,exportJson){
+  const premium=m.price_basis==='exact_mapped_option_premium';
   const host=h('section',{class:'card','aria-label':'Mapped historical scenario report',style:'overflow-wrap:anywhere'},
-    h('b',{},'Historical model only · '+m.currency),
+    h('b',{},(premium?'Historical option premium model only':'Historical model only')+' · '+m.currency),
     h('div',{},'Gross '+m.gross.toFixed(2)+' · costs '+m.costs.toFixed(2)+' · net '+m.net.toFixed(2)),
     h('div',{},'Closed-trade drawdown '+m.chart.drawdown.toFixed(2)+' ('+m.currency+')'),
     h('div',{},'Assumed units/lot '+m.units_per_lot+' · source SHA-256 '+m.source_sha256),
@@ -93,8 +96,9 @@ function mappedScenarioReport(m,exportJson){
     h('div',{class:'note'},'Engine SHA-256 '+(m.engine_sha256||'Unavailable')+' · model code SHA-256 '+(m.model_code_sha256||'Unavailable')),
     h('div',{class:'note'},m.reproduction_eligible?'Exact code component identities retained for replay.':'Exact reproduction unavailable: one or more code identities are missing.'));
   const marks=m.chart.markers.map(p=>({x:p.minute,y:p.price,kind:p.kind}));
-  host.append(h('p',{class:'note'},'Observed close chart · green entry / amber exit markers are modeled, not actual orders.'),
-    mappedScenarioLine(m.chart.candles.map(p=>({x:p.minute,y:p.close})),marks,'Observed close chart with modeled entry and exit markers'));
+  if(premium)host.append(h('p',{class:'note'},'Exact selected option security '+m.source_snapshot.binding.security_id+' · observed premiums only. Underlying spot, strike, expiry, CE/PE and broker lot metadata are unverified.'));
+  host.append(h('p',{class:'note'},(premium?'Observed premium close chart':'Observed close chart')+' · green entry / amber exit markers are modeled, not actual orders.'),
+    mappedScenarioLine(m.chart.candles.map(p=>({x:p.minute,y:p.close})),marks,premium?'Observed premium close chart with modeled entry and exit markers':'Observed close chart with modeled entry and exit markers'));
   for(const t of m.trades){
     const details=h('details',{},h('summary',{},t.side+' '+t.quantity+' · '+t.entry+' @ '+t.entry_price+' → '+t.exit+' @ '+t.exit_price+' · net '+t.net.toFixed(2)+' · '+t.reason),
       h('p',{},'Entry liquidity: '+t.entry_liquidity+' · gross '+t.gross.toFixed(2)+' · costs '+t.costs.toFixed(2)));
@@ -111,9 +115,9 @@ function mappedScenarioReport(m,exportJson){
     const show=()=>{
       const p=m.chart.payoffs[Number(picker.value)]||m.chart.payoffs[0];
       const values=p.points.map(v=>v.gross);
-      payoff.replaceChildren(h('p',{},'Gross-only modeled payoff · initial position · observed price range '+p.observed_low+'–'+p.observed_high),
+      payoff.replaceChildren(h('p',{},(premium?'Gross-only hypothetical exit premium P/L · NOT expiry payoff':'Gross-only modeled payoff')+' · initial position · observed price range '+p.observed_low+'–'+p.observed_high),
         h('div',{},'Gross break-even '+p.break_even_gross+' · range '+Math.min(...values).toFixed(2)+' to '+Math.max(...values).toFixed(2)),
-        mappedScenarioLine(p.points.map(v=>({x:v.price,y:v.gross})),[],'Gross linear hypothetical payoff over observed session price range'));
+        mappedScenarioLine(p.points.map(v=>({x:v.price,y:v.gross})),[],premium?'Gross linear hypothetical exit premium P/L over observed session range':'Gross linear hypothetical payoff over observed session price range'));
     };
     picker.onchange=show;show();host.append(F('Modeled trade payoff',picker),payoff);
   }else host.append(h('p',{class:'note'},'No modeled entry; payoff unavailable. Observed source chart remains available.'));
@@ -156,7 +160,7 @@ function mappedSessionPanel() {
   const model=h('button',{class:'btn g',type:'button'},'Run historical price scenario');
   const body = h('div',{class:'body'},F('Instrument',subject),F('Segment',exchange),
     F('Dhan security ID',security),F('Source candle interval',interval),F('Historical date (IST)',date),
-    button,F('Assumed units per lot (not broker lot metadata)',units),model,output,h('div',{class:'note'},'Review counts signal observations. Optional historical price scenario uses one completed 1-minute equity/index/future session, one enabled single-leg case, explicit quantity assumption and modeled fills only.'));
+    button,F('Assumed units per lot (not broker lot metadata)',units),model,output,h('div',{class:'note'},'Review counts signal observations. Optional historical price scenario uses one completed 1-minute equity/index/future or exact mapped option premium session, one enabled single-leg case, explicit quantity assumption and modeled fills only. Option scenario does not infer expiry payoff, strike or broker contract metadata.'));
   if (binding) body.append(h('button',{type:'button',class:'btn s',on:{click:()=>{
     delete S.general.mapped_series; setActive(null); persist(); renderBuild();
   }}},'Detach instrument from draft'));
