@@ -380,7 +380,7 @@ def _lab_sample(rows,calendar,segment,session_day):
                 excluded_outside_reviewed_grid=extra,calendar=cal)
 
 
-def lab_session(pool,underlying,expiry,selected,session_day):
+def lab_session(pool,underlying,expiry,selected,session_day,*,include_source_evidence=False):
     """One exact stored session, no broker requests, no implicit source fallback."""
     require_reader(pool)
     code=_lab_underlying(underlying);ex=day(expiry);d=day(session_day)
@@ -416,7 +416,7 @@ def lab_session(pool,underlying,expiry,selected,session_day):
             scope=dict(series_id=sid,first=session_day,last=session_day,as_of=None)
             bars=_rows(c,i,scope,1441)
             if len(bars)>1440:raise ValueError("archive contract session exceeds minute bound")
-            sample=[]
+            sample=[];source_by_minute={}
             for r in bars:
                 local=datetime.fromtimestamp(r["ts"],IST)
                 if local.second or local.microsecond:raise ValueError("archive timestamp not minute aligned")
@@ -424,11 +424,14 @@ def lab_session(pool,underlying,expiry,selected,session_day):
                 sample.append((m,*(r[k] for k in ("open","high","low","close")),
                                actual_count(r,"volume"),actual_count(r,"oi")))
                 receipts.add(r["batch_digest"])
+                if include_source_evidence:source_by_minute[str(m)]=dict(batch_digest=r["batch_digest"],observed_at=r["observed_at"],revision_epoch=r["revision_epoch"])
             contract=dict(symbol=sid,label=i["metadata"]["trading_symbol"] or i["source_key"],
                           expiry=expiry,strike=i["strike"],option_type=i["option_type"],exchange=i["segment"].split("_")[0],
                           lot_size=i["lot_size"],tick_size=None,provider_key=i["source_key"],series_id=sid,
                           metadata_digest=i["metadata_digest"],identity_certified=False)
-            items.append(dict(contract=contract,sample=_lab_sample(sample,calendar,i["segment"],session_day)))
+            retained=_lab_sample(sample,calendar,i["segment"],session_day)
+            if include_source_evidence:retained["source_evidence"]={str(row[0]):source_by_minute[str(row[0])] for row in retained["rows"]}
+            items.append(dict(contract=contract,sample=retained))
         acquired=q(c,"SELECT now()").scalar_one().isoformat()
     return dict(underlying=underlying,day=session_day,expiry=expiry,spot=spot,items=items,
                 source="central_upstox_option_archive",calendar_verified=False,

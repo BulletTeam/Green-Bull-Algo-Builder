@@ -267,6 +267,8 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
             post_ops['/api/workspace/labs/options/history/expiries']=('lab_historical_expiries',{'account_id','underlying','year','month'})
             post_ops['/api/workspace/labs/options/history/contracts']=('lab_historical_contracts',{'account_id','underlying','expiry','prefix','after'})
             post_ops['/api/workspace/labs/options/history/read']=('lab_historical_options',{'account_id','underlying','expiry','contracts','day','assumptions'})
+        if hasattr(auth,'lab_option_archive_snapshot'):
+            post_ops['/api/workspace/labs/options/history/snapshot']=('lab_option_archive_snapshot',{'underlying','expiry','contracts','day','expected_sha256'})
         if hasattr(auth,'lab_option_depth'):
             post_ops['/api/workspace/labs/options/depth']=('lab_option_depth',{'account_id','underlying','expiry','option_type','strike','exchange_token','side','quantity'})
         post_ops['/api/workspace/labs/sheet']=('lab_sheet',{'kind','members','cells'})

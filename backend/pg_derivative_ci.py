@@ -244,6 +244,31 @@ def exercise_derivatives(pools,root):
             assert exp["strikes"][0]["points"][0]["call_oi"]==120 and exp["strikes"][0]["points"][0]["put_oi"]==80
             assert exp["strikes"][0]["points"][2]["call_oi"] is None
             assert not pair_report["execution_eligible"] and not pair_report["observed_tick_ltp_available"]
+            # Exact owner-only central archive snapshot preview/save/read.
+            snapshot_args=dict(underlying="BANKNIFTY",expiry=LAST,day=FIRST,contracts=paired_ids,expected_sha256=None)
+            preview=c.post(history+"/snapshot",json=snapshot_args)
+            assert preview.status_code==200,preview.text
+            p=preview.json();saved_body=dict(snapshot_args,expected_sha256=p["evidence_sha256"])
+            from gb_backend.ai.research_evidence import canonical
+            assert p["evidence_sha256"]==canonical(p["report"])[1]
+            assert p["report"]["snapshot_kind"]=="option_archive_snapshot_v1" and not p["report"]["point_in_time_verified"]
+            assert len(p["report"]["pairs"][0]["points"])==3
+            assert p["report"]["pairs"][0]["points"][0]["observed_straddle"]=="180.00000000"
+            assert p["report"]["pairs"][0]["points"][0]["spot_close"] is None
+            assert p["report"]["series"][0]["points"][0]["source_acquired_at"] is None
+            assert c.post(history+"/snapshot",json=dict(saved_body,expected_sha256="0"*64)).status_code==400
+            assert c.post(history+"/snapshot",json=dict(snapshot_args,account_id="not_allowed")).status_code==400
+            if name=="owner":
+                assert c.post("/api/workspace/research/read",json={"report_id":alice_archive_snapshot}).status_code==404
+            saved=c.post(history+"/snapshot",json=saved_body)
+            assert saved.status_code==200,saved.text
+            receipt=saved.json()
+            assert c.post(history+"/snapshot",json=saved_body).json()==receipt
+            stored=c.post("/api/workspace/research/read",json={"report_id":receipt["report_id"]})
+            assert stored.status_code==200 and stored.json()["private"] is True
+            assert stored.json()["report"]==p["report"] and stored.json()["evidence_sha256"]==p["evidence_sha256"]
+            if name=="alice":alice_archive_snapshot=receipt["report_id"]
+            print("OPTION ARCHIVE SNAPSHOT PASS: private exact central rows, paired closes, source hash and idempotence",flush=True)
             assert c.post(history+"/read",json=dict(paired_request,underlying="NIFTY")).status_code==400
             assert c.post(history+"/read",json=dict(request,contracts=[dr])).status_code==400
             assert c.post(base+"/catalog",json=catalog_scope(archive="upstox_option")).status_code==status
