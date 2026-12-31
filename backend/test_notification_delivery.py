@@ -338,4 +338,45 @@ def exercise_delivery(pools, directory):
             row=c.execute(text("""SELECT acknowledged_at,read_at FROM gb_private.notifications
                 WHERE event_id='critical-fixture'""")).one()
             assert row.acknowledged_at and row.read_at is None
+        # GB-14-03 inbox category/mode scope, not actual broker or device delivery.
+        # Distinct fixture events represent each listed family within the four
+        # supported notification categories. No real order/fill is submitted.
+        families=(
+            ("order-ack","order","paper"),("order-fill","order","paper"),
+            ("order-reject","order","paper"),("strategy-start","strategy","paper"),
+            ("strategy-stop","strategy","paper"),("sl-tp","strategy","paper"),
+            ("risk","system","informational"),("broker-session","system","informational"),
+            ("data-freshness","market","informational"),("market","market","informational"),
+            ("system","system","informational"),("admin","system","informational"),
+        )
+        with pools["workspace"].workspace(owner) as c:
+            for event,category,mode in families:
+                c.execute(text("""INSERT INTO gb_private.notifications
+                    (owner_id,event_id,category,severity,execution_mode,message)
+                    VALUES(:u,:event,:category,'info',:mode,:message)
+                    ON CONFLICT DO NOTHING"""),
+                    dict(u=owner,event="family:"+event,category=category,mode=mode,message="Synthetic "+event))
+                c.execute(text("""INSERT INTO gb_private.notifications
+                    (owner_id,event_id,category,severity,execution_mode,message)
+                    VALUES(:u,:event,:category,'info',:mode,:message)
+                    ON CONFLICT DO NOTHING"""),
+                    dict(u=owner,event="family:"+event,category=category,mode=mode,message="Duplicate"))
+        inbox=request(a,prefix+"/list",{"before":None})
+        by_id={item["event_id"]:item for item in inbox["items"] if item["event_id"].startswith("family:")}
+        assert len(by_id)==len(families),by_id
+        assert len([i for i in inbox["items"] if i["event_id"].startswith("family:")])==len(families)
+        for event,category,mode in families:
+            ident="family:"+event
+            row=by_id[ident]
+            assert (row["category"],row["execution_mode"],row["message"])==(category,mode,"Synthetic "+event),row
+            assert row["read_at"] is None and row["run_id"] is None
+            request(b,prefix+"/mark",{"event_id":ident,"read":True},404)
+            request(b,prefix+"/list",{"before":ident},404)
+        assert request(b,prefix+"/list",{"before":None})=={"items":[],"unread":0,"next":None}
+        assert not any(i["event_id"].startswith("family:") for i in request(admin,prefix+"/list",{"before":None})["items"])
+        request(a,prefix+"/mark",{"event_id":"family:order-fill","read":True})
+        after=request(a,prefix+"/list",{"before":None})
+        assert after["unread"]==inbox["unread"]-1
+        assert next(i for i in after["items"] if i["event_id"]=="family:order-fill")["read_at"]
+        print("NOTICE FAMILY INBOX PG PASS: 12 synthetic families, exact category/mode, dedup, owner-only cursor/mark, unread count",flush=True)
     print("ANDROID DELIVERY PG PASS: scoped claims, rate/debounce, escalation, bounded retry, stale/duplicate receipt, explicit acknowledgement",flush=True)
