@@ -26,6 +26,21 @@ class JobReport(unittest.TestCase):
             self.assertNotIn(home,str(receipt))
             self.assertNotIn("not-in-report",str(receipt))
 
+    def test_report_retains_exact_formula_operands_not_unconsumed_fields(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as home:
+            D,key,_=OptionFixture().fixture(home)
+            row=dict(gb.slot("close","above","number",0),left_formula="close - open",
+                     right_formula="ma1 * 1.01",secret="not-in-report")
+            raw={"cases":[{"entry":[row],"exit":[]}]}
+            a=gb.backtest_job_report(D,raw,{"inst":"N50","mode":"db"},{"meta":{}})
+            condition=a["settings"]["cases"][0]["entry"][0]
+            self.assertEqual((condition["left_formula"],condition["right_formula"]),("close - open","ma1 * 1.01"))
+            self.assertNotIn("secret",condition)
+            row["left_formula"]="close - high"
+            b=gb.backtest_job_report(D,raw,{"inst":"N50","mode":"db"},{"meta":{}})
+            self.assertNotEqual(a["settings_sha256"],b["settings_sha256"])
+
     def test_queued_job_rejects_standard_workspace_change(self):
         saved=gb.DATA.copy()
         gb.DATA.update(D=object(),src={"mode":"db"})
