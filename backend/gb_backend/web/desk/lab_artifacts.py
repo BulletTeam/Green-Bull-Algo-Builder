@@ -13,6 +13,72 @@ function dockReportPicker(host,action,filter=()=>true){
  });
  host.append(load,select,status);return {select,status,choose:()=>{if(select.value)action(select.value,status);}};
 }
+function dockNotebookBlocks(host,m,touch){
+ const region=node('section',''),list=node('div',''),status=node('p','');region.append(node('h4','Structured notebook'),node('p','Literal text only; headings and tables never execute Markdown, HTML or formulas.'));
+ function add(block){if((m.blocks||[]).length>=8){status.textContent='Maximum eight blocks';return;}m.blocks=[...(m.blocks||[]),block];touch();show();}
+ function show(){list.replaceChildren();for(const [i,b] of (m.blocks||[]).entries()){
+  const box=node('fieldset','');box.append(node('legend',b.kind+' '+(i+1)));
+  if(b.kind==='table'){
+   const wrapper=node('div','');wrapper.style.overflowX='auto';const table=node('table','');
+   for(const [r,row] of b.rows.entries()){const tr=table.insertRow();for(const [c,value] of row.entries()){
+    const cell=tr.insertCell(),input=node('input','');input.type='text';input.maxLength=80;input.value=value;input.setAttribute('aria-label','Table '+(i+1)+' row '+(r+1)+' column '+(c+1));input.oninput=()=>{row[c]=input.value;touch();};cell.append(input);
+   }}wrapper.append(table);box.append(wrapper,dockButton('Add table row',()=>{if(b.rows.length<8){b.rows.push(Array(b.rows[0].length).fill(''));touch();show();}}),dockButton('Add table column',()=>{if(b.rows[0].length<4){b.rows.forEach(r=>r.push(''));touch();show();}}),dockButton('Remove last row',()=>{if(b.rows.length>1){b.rows.pop();touch();show();}}),dockButton('Remove last column',()=>{if(b.rows[0].length>1){b.rows.forEach(r=>r.pop());touch();show();}}));
+  }else{const input=node(b.kind==='heading'?'input':'textarea','');input.maxLength=b.kind==='heading'?120:500;input.value=b.text;input.setAttribute('aria-label',(b.kind==='heading'?'Heading ':'Paragraph ')+(i+1));input.oninput=()=>{b.text=input.value;touch();};box.append(input);}
+  box.append(dockButton('Remove block '+(i+1),()=>{m.blocks.splice(i,1);touch();show();}));list.append(box);
+ }}
+ region.append(dockButton('Add heading',()=>add({kind:'heading',text:''})),dockButton('Add paragraph',()=>add({kind:'paragraph',text:''})),dockButton('Add table',()=>add({kind:'table',rows:[['',''],['','']]})),status,list);host.append(region);show();
+}
+const DOCK_ATTACHMENT_TYPES={txt:'text/plain',csv:'text/csv',pdf:'application/pdf',png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg'};
+const DOCK_ATTACHMENT_BASE='/api/workspace/labs/attachments';
+function dockAttachmentMeta(m,scope){
+ return m&&m.project_id===scope.project_id&&m.lab_id===scope.lab_id&&m.panel_id===scope.panel_id&&
+  /^[a-f0-9-]{36}$/.test(m.attachment_id||'')&&typeof m.filename==='string'&&m.filename.length<=120&&
+  !/[\\/]/.test(m.filename)&&DOCK_ATTACHMENT_TYPES[m.filename.split('.').at(-1).toLowerCase()]===m.content_type&&
+  Number.isSafeInteger(m.size_bytes)&&m.size_bytes>0&&m.size_bytes<=262144&&
+  /^[a-f0-9]{64}$/.test(m.sha256||'')&&Number.isSafeInteger(m.layout_revision)&&m.layout_revision>0;
+}
+function dockAttachmentBase64(bytes){let binary='';for(let i=0;i<bytes.length;i+=8192)binary+=String.fromCharCode(...bytes.subarray(i,i+8192));return btoa(binary);}
+async function dockAttachmentHash(bytes){return [...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(x=>x.toString(16).padStart(2,'0')).join('');}
+function dockNotebookAttachments(host,p){
+ const region=node('section','');region.dataset.notebookAttachments='true';const list=node('div',''),status=node('p','');status.setAttribute('role','status');
+ const file=node('input','');file.type='file';file.accept='.txt,.csv,.pdf,.png,.jpg,.jpeg';file.setAttribute('aria-label','Notebook attachment file');
+ region.append(node('h4','Private notebook attachments'),node('p','Save this workspace or named project first. TXT/CSV/PDF/PNG/JPEG, max 256 KiB each. Download only; do not attach secrets.'),file);
+ let busy=false,viewKey=null,pending=null;
+ const scope=()=>({project_id:dockProject?.project_id??null,lab_id:dockCurrent()?.id,panel_id:p.id});
+ const revision=()=>dockProject?.revision??dockVersion;
+ const key=()=>JSON.stringify([scope(),revision()]);
+ const current=(gen,k)=>gen===epoch&&region.isConnected&&key()===k;
+ const reset=()=>{const k=key();if(k!==viewKey){viewKey=k;list.replaceChildren();status.textContent='Refresh attachments for the saved notebook scope.';pending=null;file.value='';}};
+ region.addEventListener('dock-attachment-scope',reset);
+ async function refresh(){reset();if(busy)return;busy=true;const gen=epoch,k=key(),selected=scope();
+  try{const r=await api(DOCK_ATTACHMENT_BASE+'/list',selected);if(!current(gen,k))return;
+   if(!Array.isArray(r.items)||r.items.length>8||r.items.some(m=>!dockAttachmentMeta(m,selected)))throw Error('Attachment scope mismatch');
+   list.replaceChildren();for(const m of r.items){const row=node('div','');row.append(node('p',m.filename+' · '+m.size_bytes+' bytes · saved revision '+m.layout_revision),node('code',m.sha256),dockButton('Download '+m.filename,async()=>{
+    if(busy||!current(gen,k))return;busy=true;try{const r=await api(DOCK_ATTACHMENT_BASE+'/read',{attachment_id:m.attachment_id});if(!current(gen,k))return;
+     if(!dockAttachmentMeta(r,selected)||r.attachment_id!==m.attachment_id||r.sha256!==m.sha256||r.filename!==m.filename||r.size_bytes!==m.size_bytes||r.download_only!==true||typeof r.data!=='string'||r.data.length>349528)throw Error('Attachment receipt mismatch');
+     const bytes=Uint8Array.from(atob(r.data),c=>c.charCodeAt(0));if(bytes.length!==m.size_bytes||await dockAttachmentHash(bytes)!==m.sha256)throw Error('Attachment checksum mismatch');
+     if(current(gen,k))dockDownload(m.filename,bytes,'application/octet-stream');
+    }catch(e){if(current(gen,k))status.textContent=e.message;}finally{busy=false;}
+   }),dockButton('Delete '+m.filename,async()=>{
+    if(busy||!current(gen,k)||!confirm('Permanently delete this private notebook attachment?'))return;busy=true;
+    try{const r=await api(DOCK_ATTACHMENT_BASE+'/delete',{attachment_id:m.attachment_id,sha256:m.sha256});if(current(gen,k)){if(r?.deleted!==true||r.attachment_id!==m.attachment_id)throw Error('Attachment deletion receipt mismatch');row.remove();status.textContent='Attachment deleted';}}
+    catch(e){if(current(gen,k))status.textContent=e.message;}finally{busy=false;}
+   }));list.append(row);}status.textContent=r.items.length+' private attachment(s)';
+  }catch(e){if(current(gen,k))status.textContent=e.message;}finally{busy=false;}
+ }
+ region.append(dockButton('Upload selected attachment',async()=>{
+  if(busy)return;const chosen=file.files?.[0],gen=epoch,k=key(),selected=scope(),rev=revision();if(!chosen)return;
+  if(!Number.isSafeInteger(rev)||rev<1){status.textContent='Save the notebook before uploading.';return;}
+  const type=DOCK_ATTACHMENT_TYPES[chosen.name.split('.').at(-1).toLowerCase()];if(!type||chosen.type&&chosen.type!==type||chosen.size<1||chosen.size>262144){status.textContent='Unsupported file or size';return;}
+  busy=true;let uploaded=false;try{const bytes=new Uint8Array(await chosen.arrayBuffer()),hash=await dockAttachmentHash(bytes);if(!current(gen,k)||file.files?.[0]!==chosen)return;
+   const idKey=JSON.stringify([k,chosen.name,type,hash]);if(pending?.key!==idKey)pending={key:idKey,id:dockId()};
+   const r=await api(DOCK_ATTACHMENT_BASE+'/create',{...selected,revision:rev,attachment_id:pending.id,filename:chosen.name,content_type:type,data:dockAttachmentBase64(bytes)});
+   if(!current(gen,k))return;if(!dockAttachmentMeta(r,selected)||r.attachment_id!==pending.id||r.sha256!==hash||r.size_bytes!==bytes.length||r.layout_revision!==rev)throw Error('Attachment upload receipt mismatch');
+   pending=null;file.value='';uploaded=true;
+  }catch(e){if(current(gen,k))status.textContent=e.message+' · refresh before retrying.';}
+  finally{busy=false;if(uploaded&&current(gen,k))await refresh();}
+ }),dockButton('Refresh attachments',refresh),status,list);host.append(region);reset();
+}
 function dockNotebook(host,p){
  const area=node('textarea','');area.maxLength=1000;area.value=p.note;area.setAttribute('aria-label','Research note');area.oninput=()=>{p.note=area.value;dockTouch();};host.append(area);
  const m=p.notebook??{title:'',tags:[],hypothesis:'',decision:'',tasks:[],reports:[]};
@@ -26,6 +92,8 @@ function dockNotebook(host,p){
  function showTasks(){tasks.replaceChildren();for(const [i,t] of m.tasks.entries()){
   const c=node('input','');c.type='checkbox';c.checked=t.done;c.setAttribute('aria-label',t.text);c.onchange=()=>{t.done=c.checked;touch();};const label=node('label',t.text);label.prepend(c);tasks.append(label,dockButton('Remove task '+(i+1),()=>{m.tasks.splice(i,1);touch();showTasks();}));}}
  host.append(taskLabel,dockButton('Add checklist item',()=>{if(task.value.trim()&&m.tasks.length<10){m.tasks.push({text:task.value.trim(),done:false});task.value='';touch();showTasks();}}),tasks);showTasks();
+ dockNotebookBlocks(host,m,touch);
+ dockNotebookAttachments(host,p);
  const refs=node('div','');
  function showRefs(){refs.replaceChildren();for(const id of m.reports){const detail=node('div','');refs.append(node('p','Saved evidence '+id),dockButton('Open evidence '+id.slice(0,8),async()=>{
   const gen=epoch;try{const r=await api('/api/workspace/research/read',{report_id:id});if(gen!==epoch||!host.isConnected||!detail.isConnected)return;detail.replaceChildren();labTable(detail,['Instrument','As of','Evidence hash'],[[r.report.symbol,r.report.as_of,r.evidence_sha256]]);}catch(e){if(gen===epoch&&detail.isConnected)detail.textContent=e.message;}
@@ -79,10 +147,75 @@ function dockTransfer(host,l){
   try{const result=await api('/api/workspace/labs/sheet/snapshot',{kind:l.kind,members:context.members,cells:r.cells,report_ids:[r.report_id]});if(gen!==epoch||rq!==mapRev||!host.isConnected||r!==data||target.value!==p.id||!l.panels.includes(p)||JSON.stringify([p.cells||{},p.sheet_pins||[]])!==old||JSON.stringify(dockPanelContext(p,l))!==contextKey)return;if(result.execution_eligible!==false||result.live!==false||result.snapshot_mode!==true)throw Error('Invalid snapshot validation response');p.cells={...r.cells};p.sheet_pins=[r.report_id];dockChange();}catch(e){if(gen===epoch&&rq===mapRev&&host.isConnected)picker.status.textContent=e.message;}}));
 }
 function dockBranchBoard(host,l,p,controls){
- const [nameLabel,name]=dockField('Scenario branch name','text','',{maxlength:'60'}),status=node('p',''),list=node('div',''),result=node('div','');const shocks={};let rev=0;
- if(l.kind!=='options')for(const m of l.members){const k=m.exchange+':'+m.symbol,[label,input]=dockField('Shock override '+k+' (%)','number','',{min:'-90',max:'200',step:'any'});shocks[k]=input;host.append(label);}
+ const [nameLabel,name]=dockField('Scenario branch name','text','',{maxlength:'60'}),status=node('p',''),list=node('div',''),result=node('div','');
+ const shocks={},typed={},weights={},legs=[];let rev=0;
+ const optional=(target,key,title,min,max,step='any')=>{
+  const [label,input]=dockField(title,'number','',{min:String(min),max:String(max),step});
+  target[key]=input;host.append(label);
+ };
+ if(l.kind!=='options')for(const m of l.members){
+  const k=m.exchange+':'+m.symbol;optional(shocks,k,'Shock override '+k+' (%)',-90,200);
+  if(l.kind==='portfolio')optional(weights,k,'Hypothetical weight '+k,0,100);
+ }
+ if(l.kind==='stock'&&l.members.length===1){
+  host.append(node('p','Optional equity valuation scenario: explicitly supplied EPS, PE and volume; no inferred quote.'));
+  for(const [key,title,min,max] of [['eps','Baseline EPS',.000001,10000000],['pe','Baseline PE',.000001,10000000],
+   ['volume','Baseline volume (units)',0,1000000000000],['earnings_shift_pct','Earnings shock (%)',-90,200],
+   ['multiple_shift_pct','Valuation multiple shock (%)',-90,200],['volume_shift_pct','Volume shock (%)',-100,1000]])
+   optional(typed,key,title,min,max);
+ }else if(l.kind==='portfolio'){
+  host.append(node('p','Optional hypothetical portfolio allocation and cash. Correlation and liquidity require independently verified inputs and remain unavailable.'));
+  optional(typed,'cash_weight_pct','Cash weight (%)',0,100);
+  optional(typed,'cash_shock_pct','Cash shock (%)',-100,200);
+ }else if(l.kind==='options'){
+  host.append(node('p','Optional leg overrides. Changed strike requires an explicit hypothetical entry premium; no broker contract or trade is created.'));
+  for(const [i,leg] of (l.draft?.legs||[]).entries()){
+   const fields={};optional(fields,'strike','Leg '+(i+1)+' hypothetical strike',.01,10000000);
+   optional(fields,'quantity','Leg '+(i+1)+' hypothetical quantity',1,1000000,'1');
+   optional(fields,'entry','Leg '+(i+1)+' hypothetical entry premium',0,10000000);
+   legs.push(fields);
+  }
+ }
+ const values=fields=>Object.fromEntries(Object.entries(fields).filter(([,v])=>v.value!=='').map(([k,v])=>[k,Number(v.value)]));
+ // The server returns normalized numbers; JSON object key order is immaterial.
+ const same=(a,b)=>a===b||(a!==null&&b!==null&&typeof a==='object'&&typeof b==='object'&&
+  Array.isArray(a)===Array.isArray(b)&&Object.keys(a).length===Object.keys(b).length&&
+  Object.keys(a).every(k=>Object.hasOwn(b,k)&&same(a[k],b[k])));
  function show(){list.replaceChildren();for(const [i,b] of (p.branches||[]).entries())list.append(node('p',b.name+' · '+JSON.stringify(b.assumptions)+' · '+JSON.stringify(b.shocks)),dockButton('Remove branch '+(i+1),()=>{p.branches.splice(i,1);rev++;dockTouch();result.replaceChildren();show();}));}
- host.append(nameLabel,dockButton('Add scenario branch',()=>{if(!name.value.trim()||(p.branches||[]).length>=6||(p.branches||[]).some(x=>x.name.toLowerCase()===name.value.trim().toLowerCase())||Object.values(controls).some(x=>!x.checkValidity()||x.value==='')||Object.values(shocks).some(x=>!x.checkValidity())){status.textContent='Enter unique branch name and valid values';return;}
-  p.branches??=[];p.branches.push({name:name.value.trim(),assumptions:Object.fromEntries(Object.entries(controls).map(([k,v])=>[k,Number(v.value)])),shocks:Object.fromEntries(Object.entries(shocks).filter(([k,v])=>v.value!=='').map(([k,v])=>[k,Number(v.value)]))});rev++;name.value='';dockTouch();result.replaceChildren();show();}),list,dockButton('Compare saved branches',async()=>{const gen=epoch,rq=++rev,body={kind:l.kind,members:l.members,draft:l.draft??null,branches:p.branches||[]},stamp=JSON.stringify(body);result.replaceChildren();try{const r=await api('/api/workspace/labs/scenario/board',JSON.parse(stamp));if(gen!==epoch||rq!==rev||!host.isConnected||JSON.stringify({kind:l.kind,members:l.members,draft:l.draft??null,branches:p.branches||[]})!==stamp)return;if(r?.live!==false||r.execution_eligible!==false||!Array.isArray(r.branches)||r.branches.length!==body.branches.length||r.branches.some((x,i)=>x?.live!==false||x.execution_eligible!==false||x.branch?.name!==body.branches[i].name||!/^[a-f0-9]{64}$/.test(x.evidence_sha256||'')))throw Error('Scenario evidence scope mismatch');labTable(result,['Branch','Baseline','Scenario','Difference','Receipt'],r.branches.map(x=>[x.branch.name,x.result.before_pnl??x.result.before_return_pct,x.result.after_pnl??x.result.after_return_pct,x.result.delta_pnl??x.result.delta_return_pct,x.evidence_sha256]));for(const x of r.branches.filter(x=>x.result.contributions))labTable(result,['Member','Weight (%)','Shock (%)','Contribution (pp)'],x.result.contributions.map(y=>[y.instrument,y.weight_pct,y.shock_pct,y.contribution_pp]));result.append(dockButton('Export comparison receipts',()=>dockDownload('greenbull-scenarios.json',JSON.stringify(r,null,2))));status.textContent='Hypothetical results only';}catch(e){if(gen===epoch&&rq===rev&&host.isConnected)status.textContent=e.message;}}),status,result);show();
+ host.append(nameLabel,dockButton('Add scenario branch',()=>{
+  if(!name.value.trim()||(p.branches||[]).length>=6||(p.branches||[]).some(x=>x.name.toLowerCase()===name.value.trim().toLowerCase())||
+   Object.values(controls).some(x=>!x.checkValidity()||x.value==='')||
+   [shocks,typed,weights,...legs].some(fields=>Object.values(fields).some(x=>!x.checkValidity()))){
+   status.textContent='Enter unique branch name and valid values';return;
+  }
+  const assumptions=values(controls),inputs=values(typed),memberWeights=values(weights);
+  let memberShocks=values(shocks);
+  if(l.kind==='stock'&&Object.keys(inputs).length){
+   if(Object.keys(memberShocks).length){status.textContent='Use either equity inputs or individual shock override';return;}
+   assumptions.equity_inputs=inputs;
+  }else if(l.kind==='portfolio'&&(Object.keys(inputs).length||Object.keys(memberWeights).length)){
+   assumptions.portfolio_inputs={...inputs,member_shocks:memberShocks,member_weights:memberWeights};memberShocks={};
+  }else if(l.kind==='options'){
+   const overrides=legs.map((fields,i)=>({leg:i+1,...values(fields)})).filter(x=>Object.keys(x).length>1);
+   if(overrides.length)assumptions.option_overrides=overrides;
+  }
+  p.branches??=[];p.branches.push({name:name.value.trim(),assumptions,shocks:memberShocks});
+  rev++;name.value='';dockTouch();result.replaceChildren();show();
+ }),list,dockButton('Compare saved branches',async()=>{
+  const gen=epoch,rq=++rev,body={kind:l.kind,members:l.members,draft:l.draft??null,branches:p.branches||[]},stamp=JSON.stringify(body);result.replaceChildren();
+  try{const r=await api('/api/workspace/labs/scenario/board',JSON.parse(stamp));
+   if(gen!==epoch||rq!==rev||!host.isConnected||JSON.stringify({kind:l.kind,members:l.members,draft:l.draft??null,branches:p.branches||[]})!==stamp)return;
+   if(r?.live!==false||r.execution_eligible!==false||!Array.isArray(r.branches)||r.branches.length!==body.branches.length||r.branches.some((x,i)=>x?.live!==false||x.execution_eligible!==false||!same(x.branch,body.branches[i])||!/^[a-f0-9]{64}$/.test(x.evidence_sha256||'')))throw Error('Scenario evidence scope mismatch');
+   labTable(result,['Branch','Baseline','Scenario','Difference','Receipt'],r.branches.map(x=>[x.branch.name,x.result.before_pnl??x.result.before_return_pct,x.result.after_pnl??x.result.after_return_pct,x.result.delta_pnl??x.result.delta_return_pct,x.evidence_sha256]));
+   for(const x of r.branches){
+    result.append(node('h4',x.branch.name),node('p',x.result.method));
+    if(x.result.valuation)labTable(result,['Model field','Value'],Object.entries(x.result.valuation).map(([k,v])=>[k,v??'Unavailable']));
+    if(x.result.contributions)labTable(result,['Member','Weight (%)','Shock (%)','Contribution (pp)'],x.result.contributions.map(y=>[y.instrument,y.weight_pct,y.shock_pct,y.contribution_pp]));
+    if(x.result.correlation_state)result.append(node('p','Correlation: '+x.result.correlation_state));
+    if(x.result.waterfall)labTable(result,['Leg','Before strike','After strike','Before quantity','After quantity','P&L difference'],x.result.waterfall.map(y=>[y.leg??y.component,y.before_strike??'—',y.after_strike??'—',y.before_quantity??'—',y.after_quantity??'—',y.delta_pnl]));
+   }
+   result.append(dockButton('Export comparison receipts',()=>dockDownload('greenbull-scenarios.json',JSON.stringify(r,null,2))));status.textContent='Hypothetical results only';
+  }catch(e){if(gen===epoch&&rq===rev&&host.isConnected)status.textContent=e.message;}
+ }),status,result);show();
 }
 """

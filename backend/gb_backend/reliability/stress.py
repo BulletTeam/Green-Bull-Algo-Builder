@@ -240,6 +240,58 @@ def evaluate_verified_scopes(snapshots,declared,*,now_ms,warning=DEFAULT_WARNING
                 execution_eligible=False,live_orders_enabled=False,policy="diagnostic_only")
 
 
+def collect_owner_diagnostic_scopes(auth, connection, owner, *, now_ms=None,
+                                    warning=DEFAULT_WARNING, critical=DEFAULT_CRITICAL):
+    """Read existing server-pinned observation leases only, never create feeds.
+
+    Expected provider and instrument come from the authenticated chart service,
+    not a browser declaration. Revalidate the account under the workspace lock.
+    No credentials, private account IDs or account exposure appear in output.
+    CASH is a generic observation lane, not a verified equity/sector/benchmark
+    classification; any available breadth is just the observed chart basket.
+    """
+    sessions=auth.chart_sessions
+    with sessions.lock:
+        leased=[(key,lease) for key,lease in sessions.sessions.items()
+                if key.owner==owner and key.provider=="groww" and key not in sessions.revoked
+                and lease[2]==60 and lease[3] in ("bounded_diagnostic","market_window_observation")]
+    # Registry allows at most four workers per owner today; defensive bound
+    # still applies if configured differently. Never silently truncate evidence.
+    if len(leased)>16:raise ValueError("diagnostic session limit exceeded")
+    declared={};snapshots={};duplicates=set();excluded=0
+    for key,lease in sorted(leased,key=lambda item:str(item[0].account)):
+        revision,instrument,_,_=lease
+        row=auth._chart_account(connection,owner,key.account)
+        if row is None or auth.groww_sessions.revision(bytes(row["groww_session"] or row["envelope"]))!=revision:
+            excluded+=1
+            continue
+        ex,seg,symbol=instrument
+        scope=("derivatives" if seg=="FNO" else "instrument", ":".join(instrument))
+        if scope in declared:
+            # Two account observations of one instrument are not independent
+            # market breadth and cannot be combined by picking the latest.
+            duplicates.add(scope);snapshots.pop(scope,None)
+            continue
+        declared[scope]=dict(instrument=tuple(instrument),source="groww_sdk_snapshot")
+        snapshots[scope]=sessions.snapshot(key,revision,expected=lease)
+    clock=time_ns()//1000000 if now_ms is None else now_ms
+    if declared:
+        out=evaluate_verified_scopes(snapshots,declared,now_ms=clock,warning=warning,critical=critical)
+        for lane in ("instruments","derivatives"):
+            for reading in out[lane]:
+                if ("derivatives" if lane=="derivatives" else "instrument",reading["key"]) in duplicates:
+                    reading["reason"]="duplicate_account_observation"
+    else:
+        out=dict(coverage={k:"unavailable" for k in ("benchmark","sector","instrument","derivatives",
+                    "breadth","depth","exchange_halt","account_exposure")},
+                 breadth=dict(state="unavailable",expected=0,observed=0),instruments=[],benchmarks=[],
+                 sectors=[],derivatives=[],execution_eligible=False,live_orders_enabled=False,
+                 policy="diagnostic_only")
+    return dict(out,declared_count=len(declared),excluded_unverified=excluded,
+                duplicate_bindings=len(duplicates),source_scope="owner_existing_chart_diagnostics",
+                market_coverage_verified=False,breadth_scope="observed_cash_chart_basket_only")
+
+
 def diagnostic_event_id(scope,kind,bucket,direction,state):
     """Never publish local instrument alerts into the legacy owner-wide gate."""
     return "stress_diagnostic:"+kind+":"+scope+":"+str(bucket)+":"+direction+":"+state

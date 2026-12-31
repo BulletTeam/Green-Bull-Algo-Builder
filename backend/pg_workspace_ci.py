@@ -209,6 +209,15 @@ def exercise_workspace(pools,directory):
         guardian="/api/admin/guardian"
         assert a.get(guardian).status_code==403
         with client() as anonymous:assert anonymous.get(guardian).status_code==401
+        bundle="/api/workspace/charts/stress-bundle"
+        post(a,bundle,{},403)
+        with client() as anonymous:post(anonymous,bundle,{},401)
+        post(o,bundle,{"snapshots":[]},400)
+        assert o.post(bundle,json={},headers={"Origin":"https://other.example"}).status_code==403
+        stress=post(o,bundle,{})
+        assert not stress["execution_eligible"] and not stress["live_orders_enabled"]
+        assert stress["declared_count"]==0 and all(v=="unavailable" for v in stress["coverage"].values())
+        print("OWNER CHART STRESS BUNDLE PASS: verified session scope only, unavailable no-data coverage, owner and CSRF guards",flush=True)
         healthy={k:dict(state="healthy",evidence={"interval_seconds":30}) for k in CHECKS}
         record_cycle(pools["identity"],healthy)
         assert o.get(guardian).json()["supervisor_state"]=="observed"
@@ -1713,6 +1722,64 @@ def exercise_workspace(pools,directory):
                 assert final["checkpoint_status"]=="stopped" and final["stop_requested"]
                 assert final["snapshot"]["today"]==[] and final["snapshot"]["closed"]==[]
                 assert post(new,stop_path,{"run_id":sid})["worker_acknowledged"]
+                # Explicit Guardian checkpoint operation is separate from the
+                # just-proven regular automatic supervisor recovery above.
+                # Use a second orphan, actual CAS/worker, entirely fake feed.
+                guarded_path="/api/workspace/trading/guardian-recover"
+                guardian_controls="/api/admin/guardian/playbook-policy"
+                waiting.clear();release.clear()
+                with patch.object(fresh,"_bind_paper_worker",side_effect=fixture_bind):
+                    guardian_run=fresh.start_bound_paper_run(new.cookies[COOKIE],worker_body,
+                        engine=gb,dataset=D,instrument="N50",strategy_id=adopted["strategy_id"],snapshot_hash=adopted["snapshot_hash"],
+                        name="GUARDIAN-CHECKPOINT-FIXTURE",band=0,clock=lambda:(minute-3,59),sleeper=wait_before_open)
+                gid=guardian_run["run_id"]
+                gslot=next(s for (u,r),s in gb.REPLAY_SLOTS.items() if r==gid)
+                try:
+                    assert waiting.wait(5)
+                    orphan=fresh.bound_paper_run(new.cookies[COOKIE],gid)
+                    gbody={"run_id":gid,"version":orphan["version"]}
+                    gslot.update(shutdown=True,stop=True)
+                    release.set();gslot["thread"].join(10)
+                    assert not gslot["thread"].is_alive()
+                    with fresh.workspace(new.cookies[COOKIE]) as (c,owner):
+                        c.execute(text("UPDATE gb_private.strategy_runs SET updated_at=clock_timestamp()-interval '4 minutes' WHERE run_id=:r"),{"r":gid})
+                    with patch.object(fresh,"_bind_paper_worker",side_effect=fixture_bind) as binder:
+                        post(new,guarded_path,gbody,403) # default disabled
+                        post(a,guarded_path,gbody,403)
+                        post(new,guarded_path,{**gbody,"owner_id":"forged"},400)
+                        binder.assert_not_called()
+                    post(new,guardian_controls,{"playbook":"recover_checkpoint","enabled":True})
+                    fresh.paper_warmup=lambda inst:(gb,D)
+                    actual_guard=fresh.guardian_recover_checkpoint
+                    def timed_guard(*args):
+                        return actual_guard(*args,clock=lambda:(minute-3,59),sleeper=wait_before_open)
+                    def disable_mid_bind(*args,**kwargs):
+                        fresh.guardian_playbook_policy(new.cookies[COOKIE],{"playbook":"recover_checkpoint","enabled":False})
+                        return fixture_bind(*args,**kwargs)
+                    with patch.object(fresh,"guardian_recover_checkpoint",side_effect=timed_guard),                          patch.object(fresh,"_bind_paper_worker",side_effect=disable_mid_bind):
+                        post(new,guarded_path,gbody,403)
+                    assert fresh.bound_paper_run(new.cookies[COOKIE],gid)["version"]==gbody["version"]
+                    post(new,guardian_controls,{"playbook":"recover_checkpoint","enabled":True})
+                    waiting.clear();release.clear()
+                    with patch.object(fresh,"guardian_recover_checkpoint",side_effect=timed_guard),                          patch.object(fresh,"_bind_paper_worker",side_effect=fixture_bind) as binder:
+                        post(new,guarded_path,{**gbody,"version":gbody["version"]+1},400)
+                        binder.assert_not_called()
+                        recovered=post(new,guarded_path,gbody)
+                        assert recovered["run_id"]==gid and recovered["execution_mode"]=="paper" and not recovered["live_orders_enabled"]
+                        assert waiting.wait(5)
+                        post(new,guarded_path,gbody,400) # old version cannot launch duplicate
+                    assert fresh.bound_paper_run(new.cookies[COOKIE],gid)["version"]==gbody["version"]+1
+                    audit=new.get("/api/admin/guardian").json()["action_history"]
+                    assert len([x for x in audit if x["action"]=="checkpoint_claimed"])==1
+                    assert gid not in str([x for x in audit if x["action"]=="checkpoint_claimed"])
+                    post(new,guardian_controls,{"playbook":"recover_checkpoint","enabled":False})
+                    post(new,stop_path,{"run_id":gid})
+                finally:
+                    release.set();gslot["thread"].join(10)
+                    if hasattr(fresh,"paper_warmup"):del fresh.paper_warmup
+                assert not gslot["thread"].is_alive()
+                assert fresh.bound_paper_run(new.cookies[COOKIE],gid)["checkpoint_status"]=="stopped"
+                print("GUARDIAN PAPER CHECKPOINT CLAIM PASS: separate explicit owner scope, default closed, late disable fenced, exact CAS, duplicate denied, redacted audit",flush=True)
                 # Existing evaluator and supervisor; synthetic completed-minute
                 # provider transport, real PostgreSQL execution journal.
                 live_settings={"general":{"tf":1,"sqoff":"09:19","win_from":"09:15",

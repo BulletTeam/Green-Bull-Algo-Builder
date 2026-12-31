@@ -45,6 +45,19 @@ class ResearchArtifactsTests(TestCase):
         with self.assertRaises(ValueError):notebook(dict(n,tags=['A','a']))
         with self.assertRaises(ValueError):notebook(dict(n,reports=[self.ids[0]]*2))
 
+    def test_structured_notebook_blocks_roundtrip_and_bounds(self):
+        base=dict(title='Journal',tags=[],hypothesis='',decision='',tasks=[],reports=[])
+        blocks=[dict(kind='heading',text='Source notes'),dict(kind='paragraph',text='<script>literal</script>'),
+                dict(kind='table',rows=[['Risk','P/L'],['low','=1+2']])]
+        note=dict(base,blocks=blocks)
+        p=dict(id=self.ids[1],tool='notes',wide=False,note='private',notebook=note)
+        layout=dict(active=self.ids[2],labs=[dict(id=self.ids[2],name='Portfolio',kind='portfolio',members=self.members,strategy=None,panels=[p])])
+        self.assertEqual(validate(layout),layout)
+        copied=notebook(note);copied['blocks'][2]['rows'][0][0]='changed';self.assertEqual(blocks[2]['rows'][0][0],'Risk')
+        for bad in ([dict(kind='html',text='bad')],[dict(kind='heading',text='a'*121)],
+                    [dict(kind='table',rows=[['a'],['b','c']])],[dict(kind='table',rows=[['x']*5])],blocks*3):
+            with self.assertRaises(ValueError):notebook(dict(base,blocks=bad))
+
     def test_scenario_branch_receipts_and_isolation(self):
         a=dict(spot_shift_pct=0,iv_shift_pp=0,elapsed_days=0,rate_shift_pp=0,cost=0)
         row=dict(name='Stress',assumptions=a,shocks={'NSE:ABC':-20,'NSE:XYZ':10})

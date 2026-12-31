@@ -1,14 +1,14 @@
 """Saved-strategy spot-condition research inside the existing Screener."""
 HTML = """
 <section aria-labelledby="setupScanHeading">
-<h4 id="setupScanHeading">Saved Strategy · Historical Spot Conditions</h4>
-<p>Read-only research of the exact saved strategy and index archive. Raw OHLC, candle structure, ORB, finite-window MA, Bollinger, Donchian and observed-volume conditions are supported when all necessary inputs exist. Recursive indicators and earlier sessions remain unknown. Option contracts, expiry and full setup eligibility are not verified; a spot occurrence is not a trade or a complete strategy match.</p>
+<h4 id="setupScanHeading">Saved Strategy · Historical Entry Conditions</h4>
+<p>Read-only research of the exact saved strategy and index archive. Raw OHLC, candle structure, ORB, finite-window MA, Bollinger, Donchian and observed-volume conditions are supported when all necessary inputs exist. Recursive indicators and earlier sessions remain unknown. Exact selected-expiry/fixed-strike retained option sessions can provide single-contract premium condition evidence and multi-leg archive coverage. Dynamic mapping, exchange certification and full setup eligibility remain unknown; an occurrence is not a trade.</p>
 <div class="scan-controls">
 <label>Saved strategy revision<select id="setupScanStrategy"><option value="">Select saved strategy</option></select></label>
 <button id="setupScanRefresh" type="button">Refresh strategy revisions</button>
 <label>From date<input type="date" id="setupScanStart"></label>
 <label>Through date<input type="date" id="setupScanEnd"></label>
-<button id="setupScanRun" type="button" disabled>Check saved spot conditions</button>
+<button id="setupScanRun" type="button" disabled>Check saved entry conditions</button>
 <button id="setupScanExport" type="button" disabled>Export setup research evidence</button>
 <button id="setupScanExcel" type="button" disabled>Export setup research Excel</button>
 </div><p id="setupScanStatus" role="status"></p><div id="setupScanResults"></div>
@@ -44,8 +44,9 @@ $('setupScanRefresh').onclick=async()=>{
  finally{if(gen===epoch&&rev===setupScanRefreshGeneration){$('setupScanRefresh').disabled=false;setupScanControls();}}
 };
 function setupScanReceiptMatches(r,item,start,end){
- if(!r||r.strategy_id!==item.strategy_id||r.snapshot_hash!==item.snapshot_hash||r.instrument!==item.instrument||r.start!==start||r.end!==end||r.scope!=='spot_entry_condition_only'||r.execution_eligible!==false||r.live!==false)return false;
+ if(!r||r.strategy_id!==item.strategy_id||r.snapshot_hash!==item.snapshot_hash||r.instrument!==item.instrument||r.start!==start||r.end!==end||!['spot_entry_condition_only','saved_entry_condition_research'].includes(r.scope)||r.execution_eligible!==false||r.live!==false)return false;
  if(r.contract_mapping_verified!==false||r.calendar_verified!==false||r.provider_verified!==false||r.acquisition_cutoff_verified!==false||! /^[a-f0-9]{64}$/.test(r.evidence_sha256||''))return false;
+ if(r.scope==='saved_entry_condition_research'&&(r.option_archive!=='upstox_option'||! /^[a-f0-9]{64}$/.test(r.contract_dataset_sha256||'')))return false;
  if(!Array.isArray(r.cases)||!Array.isArray(r.days)||!Array.isArray(r.limitations)||!Array.isArray(r.supported_sources))return false;
  const cases=new Set(r.cases.map(c=>c.case_index));
  if(cases.size!==r.cases.length)return false;
@@ -70,7 +71,11 @@ function renderSetupScan(r){
  for(const day of r.days){
   const section=node('details','');section.className='research-card';section.open=true;
   section.append(node('summary',day.day+' · '+day.minute_count+' stored minutes'),node('p',day.nominal_grid_complete?'Complete nominal minute grid; exchange calendar unverified.':'Missing or incomplete nominal grid.'),node('p','Input SHA-256 '+day.observation_sha256));
-  labTable(section,['Case','Spot evidence state','Observed matches','Unknown bars','Full setup'],day.cases.map(c=>[cases.get(c.case_index)?.name,c.state.replaceAll('_',' '),c.matches,c.unknown_bars,'Unknown — contracts and eligibility unverified']));
+  labTable(section,['Case','Entry evidence state','Observed matches','Unknown bars','Full setup'],day.cases.map(c=>[cases.get(c.case_index)?.name,c.state.replaceAll('_',' '),c.matches,c.unknown_bars,'Unknown — contracts and eligibility unverified']));
+  for(const c of day.cases)if(c.contract_evidence?.length){
+   section.append(node('p',(cases.get(c.case_index)?.name||'Case')+' · retained contract session evidence'));
+   labTable(section,['Expiry','Side','Strike','State','Stored minutes','Series ID','Observation SHA-256','Sample closes'],c.contract_evidence.map(e=>[e.expiry,e.option_type,e.strike,e.state,e.observed_minutes,e.series_id,e.observation_sha256,JSON.stringify(e.sample_closes||[])]));
+  }
   for(const c of day.cases)if(c.samples.length){
    section.append(node('p',(cases.get(c.case_index)?.name||'Case')+' · sample occurrences'+(c.samples_truncated?' (first 10 only)':'')));
    labTable(section,['Closed at (IST)','Open','High','Low','Close','Condition','Operand evidence'],c.samples.map(x=>[x.closed_at,x.open,x.high,x.low,x.close,x.condition_state,x.conditions.map(v=>'Rule '+(v.slot_index+1)+': '+(v.left??'Unknown')+' / '+(v.right??'Unknown')+' · '+v.state).join('; ')]));
@@ -85,26 +90,26 @@ $('setupScanRun').onclick=async()=>{
  if(!item||!start||!end)return;
  if(start>end){$('setupScanStatus').textContent='Start date must not follow end date.';return;}
  setupScanInvalidate();const gen=epoch,rev=setupScanGeneration;setupScanBusy=true;setupScanControls();
- $('setupScanStatus').textContent='Checking exact saved revision against stored index minutes…';
+ $('setupScanStatus').textContent='Checking exact saved revision against stored minutes…';
  try{
   const r=await api('/api/workspace/scans/strategy-setup',{strategy_id:item.strategy_id,snapshot_hash:item.snapshot_hash,start,end});
   if(gen!==epoch||rev!==setupScanGeneration||$('workspace').hidden)return;
   if(!setupScanReceiptMatches(r,item,start,end))throw Error('Invalid setup research receipt');
-  renderSetupScan(r);setupScanReceipt=r;$('setupScanStatus').textContent='Spot-condition evidence ready. Full strategy setup remains unknown.';
+  renderSetupScan(r);setupScanReceipt=r;$('setupScanStatus').textContent='Entry-condition evidence ready. Full strategy setup remains unknown.';
  }catch(e){if(gen===epoch&&rev===setupScanGeneration&&!$('workspace').hidden){setupScanReceipt=null;$('setupScanResults').replaceChildren();$('setupScanStatus').textContent=e.message;}}
  finally{if(gen===epoch&&rev===setupScanGeneration){setupScanBusy=false;setupScanControls();}}
 };
 $('setupScanExport').onclick=()=>{if(setupScanReceipt&&!$('workspace').hidden)scanDownloadBlob('greenbull-setup-research.json',new Blob([JSON.stringify(setupScanReceipt,null,2)],{type:'application/json'}));};
 $('setupScanExcel').onclick=()=>{
  const r=setupScanReceipt;if(!r||$('workspace').hidden)return;
- const results=[['Day','Case','Spot state','Matches','Unknown bars','Full setup','Stored minutes','Observation SHA256']];
+ const results=[['Day','Case','Entry state','Matches','Unknown bars','Full setup','Stored minutes','Observation SHA256','Contract evidence']];
  const occurrences=[['Day','Case','Closed IST','Open','High','Low','Close','Condition','Operand evidence']];
  for(const d of r.days)for(const c of d.cases){
-  results.push([d.day,c.case_index,c.state,c.matches,c.unknown_bars,c.full_setup_state,d.minute_count,d.observation_sha256]);
+  results.push([d.day,c.case_index,c.state,c.matches,c.unknown_bars,c.full_setup_state,d.minute_count,d.observation_sha256,JSON.stringify(c.contract_evidence||[])]);
   for(const x of c.samples)occurrences.push([d.day,c.case_index,x.closed_at,x.open,x.high,x.low,x.close,x.condition_state,JSON.stringify(x.conditions)]);
  }
  const definitions=[['Case','Name','Trigger','Enabled','Entry conditions','Leg mapping'],...r.cases.map(c=>[c.case_index,c.name,c.trigger,c.enabled,JSON.stringify(c.entry_conditions),JSON.stringify(c.legs)])];
- const provenance=[['Field','Value'],['Strategy revision',r.snapshot_hash],['Instrument',r.instrument],['Timeframe minutes',r.timeframe_minutes],['Start',r.start],['End',r.end],['Source',r.source],['Method',r.method],['Evidence SHA256',r.evidence_sha256],...r.limitations.map(x=>['Limitation',x])];
+ const provenance=[['Field','Value'],['Strategy revision',r.snapshot_hash],['Instrument',r.instrument],['Timeframe minutes',r.timeframe_minutes],['Start',r.start],['End',r.end],['Source',r.source],['Method',r.method],['Evidence SHA256',r.evidence_sha256],['Option archive',r.option_archive||'Unavailable'],['Contract dataset SHA256',r.contract_dataset_sha256||'Unavailable'],...r.limitations.map(x=>['Limitation',x])];
  scanDownloadBlob('greenbull-setup-research.xlsx',scanWorkbook([{name:'Daily evidence',rows:results},{name:'Occurrences',rows:occurrences},{name:'Saved rules',rows:definitions},{name:'Provenance',rows:provenance}]));
 };
 """

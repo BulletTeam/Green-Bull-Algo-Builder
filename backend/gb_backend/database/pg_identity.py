@@ -119,6 +119,15 @@ class PgIdentity(WorkspaceMixin,MarketMixin,AttachmentMixin):
                     instrument=snapshot.get("instrument"),source_scope="existing_chart_diagnostic",
                     observer_enabled=hasattr(self,"stress_thresholds"),live_orders_enabled=False)
 
+    def market_stress_bundle(self,token,body):
+        if body != {}:raise ValueError("unexpected diagnostic scope")
+        from gb_backend.reliability.stress import collect_owner_diagnostic_scopes,DEFAULT_WARNING,DEFAULT_CRITICAL
+        warning,critical=getattr(self,"stress_thresholds",(DEFAULT_WARNING,DEFAULT_CRITICAL))
+        with self.identity.transaction() as c:
+            owner=self._guardian_owner(c,token)
+            with self.workspaces.workspace(owner) as workspace:
+                return collect_owner_diagnostic_scopes(self,workspace,owner,warning=warning,critical=critical)
+
     def guardian_status(self,token):
         with self.identity.transaction() as c:
             if self.principal(c,token)["role"]!="owner":raise Denied("forbidden")
@@ -172,7 +181,9 @@ class PgIdentity(WorkspaceMixin,MarketMixin,AttachmentMixin):
                     supervisor_state="not_observed" if not checks else "stale" if any(r["stale"] for r in checks) else "observed",
                     playbooks=[dict(serialize(r),runtime={"restart_worker":"guardian_watchdog",
                         "retry_idempotent_job":"guardian_notice_journal",
-                        "invalidate_cache":"public_math_cache"}.get(r["playbook"]))
+                        "invalidate_cache":"public_math_cache",
+                        "recover_checkpoint":"guardian_paper_checkpoint",
+                        "resume_missing_data_fetch":"guardian_gap_repair_operator"}.get(r["playbook"]))
                                for r in controls],action_history=[serialize(r) for r in actions],
                     recovery_authority=False)
 
@@ -271,6 +282,37 @@ class PgIdentity(WorkspaceMixin,MarketMixin,AttachmentMixin):
         outcome=PUBLIC_MATH.invalidate_idle(authorize_and_record)
         return dict(playbook="invalidate_cache",target="public_math_cache",outcome=outcome,
                     recovery_authority=False,live_orders_enabled=False)
+
+    def guardian_recover_checkpoint(self,token,body,*,clock=None,sleeper=None):
+        """Explicit owner-only opt-in for the existing expired Paper CAS.
+
+        Not the ordinary Paper supervisor or manual recovery endpoint. No
+        automatic action is registered, and no account switch or Live scope.
+        The first gate precedes even feed binding; policy and owner session
+        are checked again at claim, which cannot be retried under a stale lock.
+        """
+        if not isinstance(body,dict) or set(body)!={"run_id","version"}:
+            raise ValueError("invalid checkpoint action")
+        def allowed(c):
+            actor=self._guardian_owner(c,token)
+            enabled=query(c,"""SELECT enabled FROM gb_identity.guardian_playbook_policy
+                WHERE playbook='recover_checkpoint' FOR SHARE""").scalar_one_or_none()
+            if enabled is not True:raise Denied("forbidden")
+            return actor
+        with self.identity.transaction() as c:
+            actor=allowed(c)
+        @contextmanager
+        def claim_workspace(owner):
+            with self.identity.transaction() as c:
+                if allowed(c)!=actor or owner!=actor:raise Denied("forbidden")
+                # Do not record a claimed checkpoint if the CAS fails. The
+                # workspace commit precedes the identity journal commit; if the
+                # latter fails the worker never launches, and its fenced
+                # retained checkpoint must expire before a new recovery.
+                self._guardian_audit(c,actor,"checkpoint_claimed",playbook="recover_checkpoint")
+                with self.workspaces.workspace(owner) as w:yield w
+        return self.recover_bound_paper_run(token,body,clock=clock,sleeper=sleeper,
+                                          claim_workspace=claim_workspace)
 
     def notification_list(self,token,body):
         if not isinstance(body,dict) or set(body)!={"before"}:

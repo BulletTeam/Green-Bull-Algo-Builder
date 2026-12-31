@@ -212,7 +212,7 @@ def _spot_rows(c,scope,first,last,*,reviewed_days=None,excluded=None):
     return [dict(r) for r in rows]
 
 
-def _option_rows(c,scope,first,last,*,reviewed_days=None,excluded=None):
+def _option_rows(c,scope,first,last,*,reviewed_days=None,excluded=None,exact_keys=None):
     """Select archive inputs without modifying their original records.
 
     Only an automatic backtest with exact, paired session evidence can
@@ -231,10 +231,24 @@ def _option_rows(c,scope,first,last,*,reviewed_days=None,excluded=None):
     # Selection mirrors the existing Builder expiry horizon, but reads only
     # exact retained source keys, never Dhan rolling or nearest-future proxies.
     params=dict(instrument=scope["instrument"],first=first,expiry_limit=last+timedelta(days=45),lo=lo,hi=hi)
+    expiry_clause="AND s.expiry BETWEEN :first AND :expiry_limit"
+    if exact_keys is not None:
+        # Zipped parameter arrays match the whole expiry/type/strike tuple.
+        # Independent IN filters would admit unintended cross-product contracts.
+        if (not exact_keys or len(exact_keys)>64 or any(type(exp)!=date or side not in ("CE","PE") or
+                not isinstance(strike,Decimal) or not strike.is_finite() or strike<=0
+                for exp,side,strike in exact_keys)):
+            raise ValueError("invalid exact setup option keys")
+        expiry_clause="""AND s.expiry>=:first AND EXISTS (SELECT 1
+          FROM unnest(CAST(:selected_expiries AS date[]),CAST(:selected_sides AS text[]),
+                      CAST(:selected_strikes AS numeric[])) AS selected(expiry,side,strike)
+          WHERE selected.expiry=s.expiry AND selected.side=s.option_type AND selected.strike=s.strike)"""
+        params.update(selected_expiries=[k[0] for k in exact_keys],selected_sides=[k[1] for k in exact_keys],
+                      selected_strikes=[k[2] for k in exact_keys])
     raw=q(c,f"""SELECT s.* FROM gb_market.derivative_series s
         WHERE s.archive='upstox_option' AND s.identity_kind='expired_option'
           AND s.underlying=:instrument AND s.interval_minutes=1
-          AND s.expiry BETWEEN :first AND :expiry_limit
+          {expiry_clause}
           AND EXISTS(SELECT 1 FROM gb_market.derivative_observations b
             WHERE b.series_id=s.series_id AND b.ts>=:lo AND b.ts<:hi{day_clause})
         ORDER BY s.expiry,s.option_type,s.strike,s.series_id LIMIT :cap""",
@@ -244,6 +258,8 @@ def _option_rows(c,scope,first,last,*,reviewed_days=None,excluded=None):
     keys=set()
     for item in contracts:
         key=(item["expiry"],item["option_type"],Decimal(item["strike"]))
+        if exact_keys is not None and (date.fromisoformat(key[0]),key[1],key[2]) not in exact_keys:
+            raise ValueError("unexpected exact setup option key")
         if key in keys:raise ValueError("ambiguous retained option identity for Builder strike key")
         keys.add(key)
     if not contracts:return [],[]
@@ -287,6 +303,21 @@ def read_dataset(pool,body,*,today=None):
         c.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
         spot=_spot_rows(c,scope,first,last)
         contracts,options=_option_rows(c,scope,first,last)
+    return _dataset_receipt(scope,spot,contracts,options)
+
+
+def read_setup_dataset(pool,body,keys,*,today=None):
+    """Read only the exact requested setup contracts and spot in one snapshot."""
+    if pool is None or pool.service!="reader":raise ValueError("market reader required")
+    scope,first,last=request_scope(body,today=today)
+    if scope["option_archive"]!="upstox_option":raise ValueError("exact option archive required")
+    exact_keys=tuple((date.fromisoformat(exp),side,strike) for exp,side,strike in keys)
+    with pool.transaction() as c:
+        c.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        spot=_spot_rows(c,scope,first,last)
+        contracts,options=_option_rows(c,scope,first,last,exact_keys=exact_keys)
+    scope["exact_contract_keys"]=[dict(expiry=exp.isoformat(),option_type=side,strike=str(strike))
+                                  for exp,side,strike in exact_keys]
     return _dataset_receipt(scope,spot,contracts,options)
 
 

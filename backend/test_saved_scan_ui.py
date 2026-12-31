@@ -100,3 +100,39 @@ const latest=path=>calls.filter(c=>c.path.endsWith(path)).at(-1).body;
 
 if __name__ == "__main__":
     unittest.main()
+
+    def test_exact_contract_receipt_rendering_and_scope_guard(self):
+        fixture=r"""
+const assert=require('node:assert/strict');
+class El{constructor(tag,text=''){this.tag=tag;this.textContent=text;this.children=[];this.value='';}
+ append(...items){this.children.push(...items)}replaceChildren(...items){this.children=items}
+}
+const fields=new Map(),tables=[];
+const node=(tag,text)=>new El(tag,text),$=id=>{if(!fields.has(id))fields.set(id,new El(id));return fields.get(id)};
+const Option=class{constructor(label,value){this.label=label;this.value=value}};
+const labTable=(host,cols,rows)=>tables.push({cols,rows});
+let epoch=1;const day='2025-10-01',hex='a'.repeat(64),item={strategy_id:'exact',snapshot_hash:hex,instrument:'N50',name:'Case'};
+const receipt={...item,start:day,end:day,scope:'saved_entry_condition_research',option_archive:'upstox_option',contract_dataset_sha256:hex,
+ evidence_sha256:hex,timeframe_minutes:1,live:false,execution_eligible:false,contract_mapping_verified:false,calendar_verified:false,provider_verified:false,acquisition_cutoff_verified:false,
+ supported_sources:['close'],limitations:[],cases:[{case_index:0,name:'Case',trigger:'cond',enabled:true,entry_conditions:[],legs:[]}],
+ days:[{day,minute_count:375,nominal_grid_complete:true,observation_sha256:hex,cases:[{case_index:0,state:'premium_condition_matches',matches:3,unknown_bars:0,
+ full_setup_state:'unknown_contract_and_execution_evidence',samples:[],contract_evidence:[{expiry:'2025-10-02',option_type:'CE',strike:'26000',state:'complete_nominal_contract_session',observed_minutes:375,series_id:hex,observation_sha256:hex}]}]}]};
+let response=receipt;
+async function api(path){return path==='/api/workspace/strategies'?{items:[item]}:response;}
+"""
+        checks=r"""
+(async()=>{
+ await $('setupScanRefresh').onclick();
+ $('setupScanStrategy').value=item.strategy_id;$('setupScanStart').value=day;$('setupScanEnd').value=day;
+ await $('setupScanRun').onclick();
+ assert.equal($('setupScanStatus').textContent,'Entry-condition evidence ready. Full strategy setup remains unknown.');
+ const contractTable=tables.find(t=>t.cols.includes('Series ID'));
+ assert.equal(contractTable.rows[0][2],'26000');assert.equal(contractTable.rows[0][3],'complete_nominal_contract_session');
+ assert.equal(setupScanReceipt.contract_dataset_sha256,hex);
+ response={...receipt,contract_dataset_sha256:'invalid'};await $('setupScanRun').onclick();
+ assert.equal($('setupScanStatus').textContent,'Invalid setup research receipt');assert.equal(setupScanReceipt,null);
+ response={...receipt,execution_eligible:true};await $('setupScanRun').onclick();assert.equal(setupScanReceipt,null);
+})().catch(e=>{console.error(e);process.exitCode=1});
+"""
+        result=subprocess.run(["node"],input=fixture+setup_scan_view.JS+checks,text=True,capture_output=True,timeout=15)
+        self.assertEqual(result.returncode,0,result.stderr)

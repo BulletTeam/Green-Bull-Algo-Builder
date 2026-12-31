@@ -2,7 +2,7 @@
 HTML = """
 <section id="linkedReplay" class="research-card" aria-labelledby="linkedReplayHeading">
 <h3 id="linkedReplayHeading">Linked historical replay</h3>
-<p>Open a saved Stock or Portfolio Lab project revision, choose 2–8 linked chart, table or timeline panels and bind each to an owned daily stored research report. Other tools are unsupported here. Stored observation dates are retrospective, not point-in-time or execution evidence.</p>
+<p>Open a saved Stock or Portfolio Lab project revision, choose 2–8 linked chart, table, timeline or retained research engine panels and bind each to an owned daily stored research report. Engine views recalculate bounded descriptive prefix metrics; they are not full latest-engine reports. Other tools are unsupported here. Stored observation dates are retrospective, not point-in-time or execution evidence.</p>
 <div class="dock-controls"><button id="linkedReplayLoad" type="button">Load opened project revision</button><label>Saved linked group<select id="linkedReplayGroup"></select></label><button id="linkedReplayPrepare" type="button" disabled>Prepare linked replay</button></div>
 <div id="linkedReplaySelection"></div>
 <div class="dock-controls"><label>Reopen exported checkpoint<input id="linkedReplayImport" type="file" accept=".json,application/json"></label></div>
@@ -17,7 +17,8 @@ CSS = """
 @media(max-width:700px){#linkedReplayPanels{grid-template-columns:1fr}}
 """
 JS = r"""
-const LINKED_REPLAY_TOOLS=new Set(['chart','table','timeline']);
+const LINKED_REPLAY_ENGINES=new Set(['trend_engine','participation_engine','cycle_engine','regime_engine','fundamental_engine','research_fusion']);
+const LINKED_REPLAY_TOOLS=new Set(['chart','table','timeline',...LINKED_REPLAY_ENGINES]);
 let linkedReplayState=null,linkedReplayProject=null,linkedReplayGroups=[],linkedReplaySelections=[],linkedReplayReportList=[],linkedReplayRequest=0,linkedReplayTimer=null,linkedReplayViews=[];
 const linkedReplayHash=x=>typeof x==='string'&&/^[0-9a-f]{64}$/.test(x);
 const linkedReplayDay=x=>typeof x==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(x)&&Number.isFinite(Date.parse(x+'T00:00:00Z'))&&new Date(x+'T00:00:00Z').toISOString().slice(0,10)===x;
@@ -92,6 +93,13 @@ function linkedReplayValidate(r,spec){
      Object.keys(ref).some(k=>replayCanonicalJSON(ref[k])!==replayCanonicalJSON(x[k]))||
      !Array.isArray(x.rows)||!x.rows.length||x.rows.length>120||x.rows.some((b,j)=>!linkedReplayDay(b.day)||j>0&&b.day<=x.rows[j-1].day||!t.includes(b.day))||
      x.rows.at(-1).day!==x.report_as_of)throw Error('Invalid linked observation panel');
+  if(LINKED_REPLAY_ENGINES.has(x.tool)){
+   if(!linkedReplayHash(x.engine_frames_sha256)||!Array.isArray(x.engine_frames)||x.engine_frames.length!==x.rows.length||
+     x.engine_frames.some((f,j)=>f.day!==x.rows[j].day||f.observations!==j+1||f.point_in_time_verified!==false||
+       !linkedReplayHash(f.source_prefix_sha256)||!f.summary||Array.isArray(f.summary)||!Array.isArray(f.tables)||
+       f.tables.some(t=>typeof t.name!=='string'||!Array.isArray(t.columns)||!Array.isArray(t.rows)||t.rows.some(row=>!Array.isArray(row)||row.length!==t.columns.length))))
+    throw Error('Invalid linked research prefix frames');
+  }else if(x.engine_frames!==undefined||x.engine_frames_sha256!==undefined)throw Error('Unexpected research prefix frames');
  }
  if(new Set(p.map(x=>x.panel_id)).size!==p.length||counts.some((row,i)=>!Array.isArray(row)||row.length!==p.length||row.some((n,j)=>n!==p[j].rows.filter(x=>x.day<=t[i]).length)))throw Error('Invalid common replay clock');
  return c;
@@ -99,6 +107,7 @@ function linkedReplayValidate(r,spec){
 async function linkedReplayInstall(r,spec,gen,req){
  const c=linkedReplayValidate(r,spec);
  if(await linkedReplayDigest(c)!==r.checkpoint_sha256)throw Error('Linked replay checkpoint hash mismatch');
+ for(const p of r.panels)if(LINKED_REPLAY_ENGINES.has(p.tool)&&await linkedReplayDigest(p.engine_frames)!==p.engine_frames_sha256)throw Error('Linked engine prefix digest mismatch');
  if(!linkedReplayActive(gen,req))return;
  linkedReplayClearOutput();linkedReplayState={receipt:r,cursor:r.timeline.indexOf(c.cursor_day),pins:[...c.pins]};
  for(const p of r.panels){
@@ -131,10 +140,16 @@ function linkedReplayRender(){
   v.info.textContent=last?rows.length+' observations · last stored '+last.day+' · close '+last.close:'No stored observation at or before common date';
   if(v.chart){if(last)v.chart.updateStored({exchange:p.exchange,symbol:p.symbol,instrument:p.instrument,bars:rows,live:false,execution_eligible:false},'daily');else v.chart.clearData();}
   else{v.content.replaceChildren();if(p.tool==='table')labTable(v.content,['Observed day','Open','High','Low','Close','Volume','Acquired'],rows.map(b=>[b.day,b.open,b.high,b.low,b.close,b.volume,b.fetched_at]));
-   else labTable(v.content,['Observed day','Acquisition evidence','Close'],rows.map(b=>[b.day,b.fetched_at,b.close]));}
+   else if(LINKED_REPLAY_ENGINES.has(p.tool)){
+    const frame=counts[j]?p.engine_frames[counts[j]-1]:null;
+    if(frame){v.content.append(node('p','Retained prefix · '+frame.source_prefix_sha256));
+     labTable(v.content,['Metric','Observed value'],Object.entries(frame.summary));
+     for(const table of frame.tables){v.content.append(node('h5',table.name));labTable(v.content,table.columns,table.rows);}
+    }else v.content.append(node('p','No eligible retained prefix'));
+   }else labTable(v.content,['Observed day','Acquisition evidence','Close'],rows.map(b=>[b.day,b.fetched_at,b.close]));}
  }
  const box=$('linkedReplayPins');box.replaceChildren();
- labTable(box,['Common date',...r.panels.map(p=>p.exchange+':'+p.symbol+' '+p.tool)],s.pins.map(pin=>[pin,...r.panels.map((p,j)=>{if(pin>d)return 'Later than cursor; hidden';const n=r.prefix_counts[r.timeline.indexOf(pin)][j],b=n&&p.rows[n-1];return b?b.day+' · close '+b.close:'No stored observation';})]));
+ labTable(box,['Common date',...r.panels.map(p=>p.exchange+':'+p.symbol+' '+p.tool)],s.pins.map(pin=>[pin,...r.panels.map((p,j)=>{if(pin>d)return 'Later than cursor; hidden';const n=r.prefix_counts[r.timeline.indexOf(pin)][j],b=n&&p.rows[n-1];if(!b)return 'No stored observation';if(LINKED_REPLAY_ENGINES.has(p.tool)){const f=p.engine_frames[n-1];return f.day+' · '+Object.entries(f.summary).slice(0,3).map(([k,v])=>k+': '+(v??'Unavailable')).join(' · ');}return b.day+' · close '+b.close;})]));
  for(const d of s.pins)box.append(dockButton('Remove pin '+d,()=>{if(linkedReplayState===s){s.pins=s.pins.filter(x=>x!==d);linkedReplayRender();}}));
 }
 function linkedReplayStep(n){const s=linkedReplayState;if(!s)return;s.cursor=Math.min(s.receipt.timeline.length-1,Math.max(0,s.cursor+n));if(s.cursor===s.receipt.timeline.length-1)linkedReplayPause();linkedReplayRender();}

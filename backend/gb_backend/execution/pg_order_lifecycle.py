@@ -240,15 +240,92 @@ def _require_pinned_case_scope(snapshot,owner,run_id,account,strategy_id,revisio
         raise ValueError("invalid confirmed case leg indices")
 
 
+MULTICASE_OBSERVATION_FLAG="_multicase_observation_only"
+MULTICASE_OBSERVATION_GROUPS="_confirmed_case_groups"
+
+
+def _validate_case_groups(groups,owner,run_id,account,strategy_id,revision,session_day):
+    """Validate the immutable first-minute grouping; never coalesce equal tokens."""
+    from datetime import date
+    if not isinstance(groups,list) or not 1<=len(groups)<=32:
+        raise ValueError("invalid multicase observation groups")
+    case_indices=[];all_legs={};minutes=set()
+    day=(date.fromisoformat(session_day)-date(1970,1,1)).days
+    for group in groups:
+        _require_pinned_case_scope({"_confirmed_case_binding":group},owner,run_id,account,strategy_id,revision)
+        index=group["case_index"]
+        case_indices.append(index)
+        for lid,pin in group["legs"].items():
+            if lid in all_legs or pin["signal_minute"]//1440!=day:
+                raise ValueError("multicase observation leg scope conflict")
+            all_legs[lid]=pin
+            minutes.add(pin["signal_minute"])
+    if case_indices!=sorted(set(case_indices)) or len(all_legs)>32 or len(minutes)!=1:
+        raise ValueError("multicase observation case scope conflict")
+    return all_legs
+
+
+def _multicase_pins(snapshot,owner,run_id,account,strategy_id,revision):
+    if MULTICASE_OBSERVATION_FLAG not in snapshot and MULTICASE_OBSERVATION_GROUPS not in snapshot:
+        return None
+    if (snapshot.get(MULTICASE_OBSERVATION_FLAG) is not True
+            or snapshot.get("source")!="live_observation_only" or snapshot.get("chart_only")
+            or any(key in snapshot for key in ("_confirmed_case_binding","_initial_basket_plan",
+                     "_first_basket_roll","_basket_roll_history","_basket_reentries","_live_cancel_journal"))):
+        raise ValueError("invalid multicase observation run mode")
+    if MULTICASE_OBSERVATION_GROUPS not in snapshot:return {}
+    return _validate_case_groups(snapshot[MULTICASE_OBSERVATION_GROUPS],owner,run_id,account,
+                                 strategy_id,revision,snapshot["session_day"])
+
+
+def pin_multicase_observation_model(c,owner,run_id,*,engine,dataset,route,contracts,now):
+    """Pin fresh model identities only on an explicitly created stopped ledger.
+
+    This records an observation *scope*, not a fill or dispatch candidate.
+    Existing active/legacy runs cannot be converted to this mode.
+    """
+    from .strategy_model_orders import review_initial_live_entry
+    run=_live_run(c,owner,run_id)
+    snapshot=run["snapshot"]
+    if snapshot.get(MULTICASE_OBSERVATION_FLAG) is not True:
+        raise Denied("multicase_observation_required")
+    prior=snapshot.get(MULTICASE_OBSERVATION_GROUPS)
+    review=review_initial_live_entry(c,owner,run_id,engine=engine,dataset=dataset,
+                                      route=route,contracts=contracts,now=now)
+    if review["state"]!="multi_case_initial_model_review" or review["candidates"]:
+        raise Denied("multicase_model_scope_unavailable")
+    groups=review["case_reviews"]
+    _validate_case_groups(groups,owner,run_id,run["execution_account_id"],run["strategy_id"],
+                         run["strategy_revision"],snapshot["session_day"])
+    if prior is not None:
+        if prior!=groups:raise ValueError("multicase observation scope immutable")
+        return prior
+    changed=q(c,"""UPDATE gb_private.strategy_runs
+        SET snapshot=jsonb_set(snapshot,'{_confirmed_case_groups}',CAST(:groups AS jsonb)),
+            version=version+1,updated_at=clock_timestamp()
+        WHERE owner_id=:u AND run_id=:r AND execution_mode='live'
+          AND status='interrupted' AND stop_requested
+          AND snapshot->>'source'='live_observation_only'
+          AND snapshot->'_multicase_observation_only'='true'::jsonb
+          AND NOT (snapshot ? '_confirmed_case_groups')
+          AND NOT EXISTS (SELECT 1 FROM gb_private.broker_run_attempts a
+                          WHERE a.owner_id=:u AND a.run_id=:r)
+        RETURNING version""",u=owner,r=run_id,groups=json.dumps(groups,allow_nan=False)).scalar()
+    if changed is None:raise Denied("multicase_observation_scope_changed")
+    return groups
+
+
 def register_live_observation_run(c,owner,run_id,*,strategy_id,strategy_revision,
-                                  dataset_digest,instrument,name,route,session_day,active=False,chart_only=False,verify_active_execution=None):
+                                  dataset_digest,instrument,name,route,session_day,active=False,chart_only=False,verify_active_execution=None,
+                                  multicase_observation=False):
     """Register an explicitly identified, stopped observation-only run.
 
     Trusted host only. No strategy start, dispatch permission or simulated fills.
     The host must have selected the real strategy revision and original route.
     """
     from datetime import date
-    if type(active) is not bool or type(chart_only) is not bool or (active and chart_only):
+    if (type(active) is not bool or type(chart_only) is not bool or type(multicase_observation) is not bool
+            or (active and chart_only) or (multicase_observation and (active or chart_only))):
         raise ValueError("invalid live run mode")
     from routing_preferences import parse,pin_run_route
     import re
@@ -275,6 +352,8 @@ def register_live_observation_run(c,owner,run_id,*,strategy_id,strategy_revision
         if provider is None:raise Denied("not_found")
         providers[field]=provider
     broker=providers.get("execution_account_id")
+    if multicase_observation and broker!="groww":
+        raise Denied("multicase_observation_provider_unsupported")
     if providers!=route.get("providers") or (not chart_only and broker not in ("groww","kotak")):
         raise ValueError("unsupported execution account")
     data_field="data_account_id" if route["source_role"]=="primary" else "backup_account_id"
@@ -305,6 +384,7 @@ def register_live_observation_run(c,owner,run_id,*,strategy_id,strategy_revision
     snapshot=dict(id=str(run_id),name=name,execution_mode="live",source="live_supervisor" if active else "live_observation_only",
                   session_day=session_day,route_digest=pin.digest,live_orders_enabled=False,execution_eligible=False)
     if chart_only:snapshot["chart_only"]=True
+    if multicase_observation:snapshot[MULTICASE_OBSERVATION_FLAG]=True
     if kotak_active:snapshot["_certified_execution_provider"]="kotak"
     prior=q(c,"""SELECT strategy_id,strategy_revision,dataset_digest,instrument,route_binding,
         snapshot,execution_mode,status,stop_requested FROM gb_private.strategy_runs
@@ -312,6 +392,7 @@ def register_live_observation_run(c,owner,run_id,*,strategy_id,strategy_revision
     if prior is not None:
         _require_pinned_case_scope(prior["snapshot"],owner,run_id,selected["execution_account_id"],
                                    strategy_id,strategy_revision)
+        _multicase_pins(prior["snapshot"],owner,run_id,selected["execution_account_id"],strategy_id,strategy_revision)
         # Existing observation runs predate this evidence digest. Retry still
         # requires all the previous immutable keys and the exact route.
         if "route_digest" not in prior["snapshot"]:
@@ -320,7 +401,7 @@ def register_live_observation_run(c,owner,run_id,*,strategy_id,strategy_revision
                 or prior["strategy_id"]!=strategy_id or prior["strategy_revision"]!=strategy_revision
                 or prior["dataset_digest"]!=dataset_digest or prior["instrument"]!=instrument
                 or prior["route_binding"]!=route or {k:v for k,v in prior["snapshot"].items()
-                    if k not in ("_initial_basket_plan","_first_basket_roll","_basket_roll_history","_basket_abort","_basket_reentries","_live_review_checkpoint","_live_cancel_journal","_confirmed_case_binding")}!=snapshot):
+                    if k not in ("_initial_basket_plan","_first_basket_roll","_basket_roll_history","_basket_abort","_basket_reentries","_live_review_checkpoint","_live_cancel_journal","_confirmed_case_binding",MULTICASE_OBSERVATION_GROUPS)}!=snapshot):
             raise ValueError("run identity conflict")
         return snapshot
     if chart_only and q(c,"""SELECT count(*) FROM gb_private.strategy_runs WHERE owner_id=:u
@@ -353,6 +434,8 @@ def _live_run(c,owner,run_id):
     if "_confirmed_case_binding" in row["snapshot"]:
         _require_pinned_case_scope(row["snapshot"],owner,run_id,row["execution_account_id"],
                                    row["strategy_id"],row["strategy_revision"])
+    pins=_multicase_pins(row["snapshot"],owner,run_id,row["execution_account_id"],row["strategy_id"],row["strategy_revision"])
+    if pins is not None and not observation:raise ValueError("invalid multicase observation status")
     return row
 
 
@@ -476,6 +559,14 @@ def stage_live_order_attempt(c,owner,run_id,attempt_id,leg_id,event_index,expect
             raise Denied("execution_route_changed")
     contract=_run_provider_contract(run["instrument"],terms,catalog,provider=broker,
         certified_kotak=certified_kotak)
+    pins=None
+    if MULTICASE_OBSERVATION_FLAG in run["snapshot"] or MULTICASE_OBSERVATION_GROUPS in run["snapshot"]:
+        pins=_multicase_pins(run["snapshot"],owner,run_id,account,run["strategy_id"],run["strategy_revision"])
+    if pins is not None:
+        pin=pins.get(str(leg_id))
+        if (pin is None or (event_index==0 and (terms["side"]!=pin["side"] or terms["quantity"]!=pin["quantity"]
+                or any(contract.get(key)!=value for key,value in pin["contract"].items() if key!="data_provider")))):
+            raise ValueError("multicase observation attempt binding mismatch")
     prior=q(c,"""SELECT run_id,account_id,leg_id,event_index,terms,contract,target_tag,target_quantity
         FROM gb_private.broker_run_attempts WHERE owner_id=:u AND attempt_id=:b""",
         u=owner,b=attempt_id).mappings().first()
@@ -566,7 +657,17 @@ def read_live_run_state(c,owner,run_id):
     if len(rows)>512:raise ValueError("live run attempt capacity")
     legs={};contracts={};targets={}
     scope=run["snapshot"].get("_confirmed_case_binding")
+    case_pins=None
+    if MULTICASE_OBSERVATION_FLAG in run["snapshot"] or MULTICASE_OBSERVATION_GROUPS in run["snapshot"]:
+        case_pins=_multicase_pins(run["snapshot"],owner,run_id,account,run["strategy_id"],run["strategy_revision"])
     for row in rows:
+        if case_pins is not None:
+            pinned=case_pins.get(str(row["leg_id"]))
+            if (pinned is None or (row["event_index"]==0 and (row["original"]["side"]!=pinned["side"]
+                    or row["original"]["quantity"]!=pinned["quantity"]
+                    or any(row["contract"].get(key)!=value for key,value in pinned["contract"].items()
+                           if key!="data_provider")))):
+                raise ValueError("multicase observation attempt binding mismatch")
         if row["provider"] is not None and row["provider"]!=provider:
             raise ValueError("live run provider scope mismatch")
         if scope and row["event_index"]==0:
@@ -622,6 +723,27 @@ def read_live_run_state(c,owner,run_id):
         case_scope={"confirmed_case_scope":dict(case_index=scope["case_index"],initial_legs=[
             dict(leg_id=lid,model_index=(identity[7] if len(identity)==8 else None))
             for lid,pin in scope["legs"].items() for identity in [json.loads(pin["trade_key"])]])}
+    if case_pins is not None:
+        reviews=[]
+        for group in run["snapshot"].get(MULTICASE_OBSERVATION_GROUPS,[]):
+            expected=set(group["legs"])
+            observed={str(lid):items for lid,items in legs.items() if str(lid) in expected}
+            if observed:
+                projection=project_observed_basket(account,[dict(leg_id=UUID(lid),entry=items[0],exits=items[1:])
+                                                           for lid,items in observed.items()])
+            else:projection=dict(state="awaiting_observation",legs=[],markers=[],pending_bindings=[],
+                                 realized_gross="0",complete_account_position=False,execution_eligible=False,
+                                 live_orders_enabled=False)
+            for leg in projection["legs"]:
+                leg["contract_identity"]=contracts[UUID(leg["leg_id"])]
+            missing=sorted(expected-set(observed))
+            if missing:projection["state"]="awaiting_observation"
+            reviews.append(dict(projection,case_index=group["case_index"],
+                                strategy_id=group["strategy_id"],strategy_revision=group["strategy_revision"],
+                                initial_leg_ids=sorted(expected),missing_leg_ids=missing))
+        if not reviews or any(review["missing_leg_ids"] for review in reviews):
+            state["state"]="awaiting_observation"
+        case_scope={"multicase_observation_only":True,"confirmed_case_groups":reviews}
     return dict(state,**case_scope,**({"cancel_states":cancel_states} if cancel_states else {}),run_id=str(run_id),execution_mode="live",source="live_run_broker_evidence",
                 execution_provider=provider,stop_requested=run["stop_requested"] is True,
                 checkpoint_status=run["status"],recorded_attempts=len(rows),worker_liveness="not_checked" if run["snapshot"].get("source")=="live_supervisor" else "not_started",

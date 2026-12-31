@@ -208,8 +208,20 @@ def strategy_references(layout):
                     seen.add(key)
                     yield dict(strategy)
 
+def project_metadata(value):
+    """Bounded authored metadata only, not private source data or credentials."""
+    if not isinstance(value,dict) or set(value)!={'tags','favorite','checkpoint'} or type(value['favorite']) is not bool:
+        raise ValueError('invalid project metadata')
+    tags=value['tags'];checkpoint=value['checkpoint']
+    if not isinstance(tags,list) or len(tags)>8 or not isinstance(checkpoint,str) or len(checkpoint)>60:
+        raise ValueError('invalid project metadata')
+    tags=[label(t,32) for t in tags]
+    if len({t.casefold() for t in tags})!=len(tags):raise ValueError('duplicate project tags')
+    return dict(tags=tags,favorite=value['favorite'],checkpoint=checkpoint.strip())
+
+
 def validate(layout):
-    if not isinstance(layout,dict) or set(layout)!={"active","labs"} or not isinstance(layout["labs"],list) or not 1<=len(layout["labs"])<=4:raise ValueError("invalid layout")
+    if not isinstance(layout,dict) or set(layout)-{"project_meta"}!={"active","labs"} or not isinstance(layout["labs"],list) or not 1<=len(layout["labs"])<=4:raise ValueError("invalid layout")
     result=[];seen=set()
     for lab in layout["labs"]:
         if not isinstance(lab,dict) or set(lab)-{"draft","engine_scope","groups","benchmark","book","risk_terms"}!={"id","name","kind","members","strategy","panels"}:raise ValueError("invalid lab")
@@ -229,7 +241,7 @@ def validate(layout):
                 groups.append(dict(id=gid,name=name,context=context(lab["kind"],g["context"])))
         panels=[];pids=set()
         for p in lab["panels"]:
-            if not isinstance(p,dict) or set(p)-{"cells","context","collapsed","notebook","sheet_pins","sheet_name","branches","group_id","height"}!={"id","tool","wide","note"}:raise ValueError("invalid tool")
+            if not isinstance(p,dict) or set(p)-{"cells","context","collapsed","notebook","sheet_pins","sheet_name","sheet_settings","branches","group_id","height"}!={"id","tool","wide","note"}:raise ValueError("invalid tool")
             pid=ident(p["id"]);tool=p["tool"]
             if pid in pids or not isinstance(tool,str) or tool not in TOOLS or lab["kind"] not in TOOLS[tool] or type(p["wide"]) is not bool or not isinstance(p["note"],str) or len(p["note"])>1000 or (tool!="notes" and p["note"]):raise ValueError("invalid panel state")
             item=dict(p)
@@ -238,7 +250,8 @@ def validate(layout):
                 if tool!="sheet":raise ValueError("invalid sheet scope")
                 item["cells"]=validate_cells(p["cells"])
             from .research_artifacts import notebook,report_ids,branches
-            for field,allowed,validator in (("notebook","notes",notebook),("sheet_pins","sheet",report_ids),("sheet_name","sheet",lambda v:label(v,60)),("branches","scenario",branches)):
+            from .research_sheet_settings import validate_settings as validate_sheet_settings
+            for field,allowed,validator in (("notebook","notes",notebook),("sheet_pins","sheet",report_ids),("sheet_name","sheet",lambda v:label(v,60)),("sheet_settings","sheet",validate_sheet_settings),("branches","scenario",branches)):
                 if field in p:
                     if tool!=allowed:raise ValueError("invalid artifact scope")
                     item[field]=validator(p[field])
@@ -270,7 +283,9 @@ def validate(layout):
             item["risk_terms"]=normalize_context(lab["kind"],item.get("draft"),lab["risk_terms"])
         result.append(item)
     if ident(layout["active"]) not in seen:raise ValueError("invalid active lab")
-    return dict(active=layout["active"],labs=result)
+    out=dict(active=layout["active"],labs=result)
+    if "project_meta" in layout:out["project_meta"]=project_metadata(layout["project_meta"])
+    return out
 
 def _portfolio_histories(members,results):
     """Exact selected histories; preserve the internal close-only adapter."""

@@ -536,6 +536,7 @@ const quantPaper=(()=>{
   live_execution_provider_unsupported:'Execution provider unsupported.',account_risk_limits_unconfigured:'Account risk limits unconfigured.',
   emergency_latched:'Emergency stop latched.',connect_saved_execution_account_first:'Connect the saved execution account.',
   live_provider_not_certified:'Execution provider not certified.',kotak_executor_not_certified:'Kotak executor not certified.',
+  one_case_required:'Live requires exactly one enabled strategy case.',fixed_size_required:'Live requires fixed sizing.',
   strategy_or_route_unavailable:'Strategy or route unavailable.',invalid_strategy_or_route:'Invalid strategy or route.'};
  const riskFields=[['max_quantity','Order quantity'],['max_gross','Order gross'],['max_account_gross','Account gross'],
   ['max_daily_loss','Daily loss'],['daily_cost_reserve','Daily reserve'],['max_spread_bps','Spread']];
@@ -1414,7 +1415,7 @@ const quantSession=(()=>{
   'labs/projects/read','labs/projects/save','labs/projects/history','labs/projects/revision',
   'labs/projects/chart-preferences','labs/save','labs/options/catalog','labs/options/model','labs/options/risk',
   'strategies/save','strategies/import','strategies/archive','strategies/visibility','strategies/export',
-  'strategies/review','routing','safety/limits','brokers/connect','brokers/enroll','holdings/save','holdings/delete','watchlist/add','watchlist/delete','trading/chart','trading/paper/preflight','trading/live-preflight','trading/start','trading/paper/stop','gb-ai/popup-settings','gb-ai/popup-settings-save','labs/portfolio/import','labs/scenario','labs/scenario/board','labs/dataset','labs/financial-history',
+  'strategies/review','routing','safety/limits','brokers/connect','brokers/enroll','holdings/save','holdings/delete','watchlist/add','watchlist/delete','trading/chart','trading/paper/preflight','trading/live-preflight','trading/start','trading/paper/stop','gb-ai/popup-settings','gb-ai/popup-settings-save','labs/portfolio/import','labs/scenario','labs/scenario/board','labs/dataset','labs/dataset/transform','labs/dataset/correlation','labs/financial-history',
   'labs/equation','labs/cost','labs/execution-quality','labs/sheet','labs/sheet/snapshot',
   'labs/sheet/import','labs/sheet/xlsx/import','labs/sheet/xlsx/export',
  ]);

@@ -55,3 +55,52 @@ class ScopedStressBundle(TestCase):
             event=diagnostic_event_id(symbol,kind,123,"up","critical")
             self.assertTrue(event.startswith("stress_diagnostic:"))
             self.assertFalse(event.startswith("stress:"))
+
+    def test_actual_collector_uses_only_owned_pinned_diagnostic_leases(self):
+        from threading import Lock
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from uuid import uuid4
+        from dedicated_feed_worker import FeedKey
+        from gb_backend.reliability.stress import collect_owner_diagnostic_scopes
+        owner=uuid4();foreign=uuid4()
+        entries={}; snapshots={}; rows={}
+        def add(token,move,*,uid=owner,segment="CASH",mode="bounded_diagnostic",source="groww_sdk_snapshot",revision="valid"):
+            key=FeedKey(uid,uuid4(),"groww")
+            lease=(revision,("NSE",segment,token),60,mode)
+            entries[key]=lease
+            snapshots[key]=self.fixture(token,move,segment=segment,source=source)
+            rows[key.account]=dict(groww_session=b"valid",envelope=b"valid")
+            return key
+        a=add("1",-3); b=add("2",2);c=add("3",0); d=add("4",1,segment="FNO")
+        f=add("FOREIGN",-4,uid=foreign); run=add("RUN",-4,mode="strategy_run_observation")
+        changed=add("CHANGED",-4,revision="outdated")
+        wrong=add("WRONG",-4,source="other")
+        def read(key,revision,*,expected):
+            self.assertIs(expected,entries[key]);return snapshots[key]
+        conn=Mock();sessions=SimpleNamespace(lock=Lock(),sessions=entries,revoked=set(),snapshot=Mock(side_effect=read))
+        auth=SimpleNamespace(chart_sessions=sessions,
+            _chart_account=Mock(side_effect=lambda conn,uid,account:rows[account]),
+            groww_sessions=SimpleNamespace(revision=lambda data:data.decode()))
+        out=collect_owner_diagnostic_scopes(auth,conn,owner,now_ms=self.now)
+        self.assertEqual(out["coverage"]["instrument"],"partial")
+        self.assertEqual(out["coverage"]["derivatives"],"observed")
+        self.assertEqual(out["coverage"]["benchmark"],"unavailable")
+        self.assertEqual(out["excluded_unverified"],1)
+        self.assertFalse(out["execution_eligible"])
+        called={call.args[0] for call in sessions.snapshot.call_args_list}
+        self.assertEqual(called,{a,b,c,d,wrong})
+        self.assertNotIn(f,called);self.assertNotIn(run,called);self.assertNotIn(changed,called)
+        self.assertEqual(out["breadth"]["state"],"unavailable")
+        self.assertNotIn(str(a.account),str(out))
+        self.assertEqual(conn.mock_calls,[])
+        # A second account cannot make the same instrument two breadth votes.
+        duplicate=add("1",5)
+        out=collect_owner_diagnostic_scopes(auth,conn,owner,now_ms=self.now)
+        self.assertEqual(out["duplicate_bindings"],1)
+        reading=next(x for x in out["instruments"] if x["key"]=="NSE:CASH:1")
+        self.assertEqual((reading["state"],reading["reason"]),("unavailable","duplicate_account_observation"))
+        # If no owned sessions exist, report no observed coverage, not normal.
+        out=collect_owner_diagnostic_scopes(auth,conn,uuid4(),now_ms=self.now)
+        self.assertEqual(out["declared_count"],0)
+        self.assertTrue(all(v=="unavailable" for v in out["coverage"].values()))

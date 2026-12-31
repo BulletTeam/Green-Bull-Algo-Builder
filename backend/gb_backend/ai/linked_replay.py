@@ -14,6 +14,7 @@ from .instrument_research import MAX_BARS, _validated_ohlc
 from .lab_layout import ident, validate
 from .research_evidence import canonical
 from .research_replay import Observation, ReplayClock
+from .linked_engine_replay import ENGINES, engine_frames
 
 VERSION=1
 FORMAT="greenbull-linked-historical-replay-v1"
@@ -21,7 +22,7 @@ MODE="retrospective_observed_dates"
 MAX_PANELS=8
 MAX_PINS=12
 MAX_FILE_BYTES=16384
-SUPPORTED={"chart":"stored_chart_prefix_v1","table":"observation_table_prefix_v1","timeline":"evidence_timeline_prefix_v1"}
+SUPPORTED={"chart":"stored_chart_prefix_v1","table":"observation_table_prefix_v1","timeline":"evidence_timeline_prefix_v1",**ENGINES}
 SCOPE={"project_id","project_revision","project_sha256","lab_id","group_id","panels"}
 PANEL_FIELDS={"panel_id","report_id","report_sha256"}
 
@@ -151,23 +152,33 @@ def _report(ref,group,reader):
         observations.append(Observation(_instant(day),acquisition,None,payload,sha256(payload).hexdigest(),verified=False))
     meta=dict(exchange=exchange,symbol=symbol,instrument=dict(id=instrument_id,isin=isin),
               source=source,report_as_of=report["as_of"],report_created_at=receipt["created_at"])
-    return meta,bars,tuple(observations)
+    return meta,bars,tuple(observations),report
 
 
 def _resolve(spec,project_read,report_read,*,cursor=None,pins=None):
     scope=_scope(spec)
     project,lab,group,selected=_project(scope,project_read)
-    sources=[];panels=[];refs=[];by_report={}
+    sources=[];panels=[];refs=[];by_report={};by_engine={}
     for position,panel in selected:
         ref=scope["panels"][panel["id"]]
         key=ref["report_id"],ref["report_sha256"]
         if key not in by_report:by_report[key]=_report(ref,group,report_read)
-        meta,bars,observations=by_report[key]
+        meta,bars,observations,report=by_report[key]
         identity=dict(ref,**meta,tool=panel["tool"],tool_revision=SUPPORTED[panel["tool"]],
                       panel_layout_sha256=canonical(panel)[1],position=position)
+        detail={}
+        if panel["tool"] in ENGINES:
+            engine_key=key,panel["tool"]
+            if engine_key not in by_engine:
+                by_engine[engine_key]=engine_frames(panel["tool"],bars,report,meta["report_created_at"])
+            frames=by_engine[engine_key]
+            identity["engine_frames_sha256"]=canonical(frames)[1]
+            detail["engine_frames"]=frames
         refs.append(identity)
-        panels.append(dict(identity,layout=panel,rows=bars))
+        panels.append(dict(identity,layout=panel,rows=bars,**detail))
         sources.append((panel["id"],observations))
+    if sum(len(canonical(p.get("engine_frames",[]))[0].encode("utf-8")) for p in panels)>2097152:
+        raise ValueError("linked research prefix response exceeds bound")
     timeline=sorted({row.observed_at[:10] for _,values in sources for row in values})
     selected_day=timeline[0] if cursor is None else _day(cursor)
     pins=[] if pins is None else pins

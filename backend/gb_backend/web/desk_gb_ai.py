@@ -741,7 +741,32 @@ function gbCopilotReview(envelope,member){
  const scenario=rows.length?'If testing downside, use a user-chosen hypothetical price shock and compare against the unchanged close. No shock, forecast or order was selected.':null;
  const note=[instrument+' · stored evidence · '+rows.length+' observations'+(from?' · '+from+' to '+through:''),
    'Evidence SHA-256 '+receipt,...caveats,formula,scenario].filter(Boolean).join('\n');
- return {instrument,receipt,count:rows.length,from,through,caveats,formula,scenario,note,executionEligible:false};
+ return {instrument,receipt,count:rows.length,from,through,caveats,formula,scenario,note,
+  firstClose:rows[0]?.close??null,lastClose:rows.at(-1)?.close??null,executionEligible:false};
+}
+// Construct only schema-compatible, local draft proposals from the reviewed
+// receipt. No imported text, generated code, market fetch or execution path.
+function gbCopilotDraftPanel(review,member,tool,id,shock=null){
+ if(review?.executionEligible!==false||gbInstrumentKey(member)!==review.instrument||
+    !/^[a-f0-9]{64}$/.test(review.receipt)||typeof id!=='string')throw Error('Proposal scope mismatch');
+ const panel={id,tool,wide:false,note:''};
+ if(tool==='notes'){panel.note=review.note;if(typeof panel.note!=='string'||panel.note.length>1000)throw Error('Note exceeds bounds');return panel;}
+ panel.context={members:[{exchange:member.exchange,symbol:member.symbol,weight:member.weight}],strategy:null};
+ if(tool==='chart'&&review.count>0)return panel;
+ if(tool==='sheet'&&review.count>=2&&review.formula&&gbCopilotDay(review.from)&&gbCopilotDay(review.through)&&review.from<review.through&&
+   [review.firstClose,review.lastClose].every(v=>typeof v==='string'&&/^\d{1,18}(?:\.\d{1,18})?$/.test(v)&&/[1-9]/.test(v))){
+  panel.sheet_name='Observation change (%)';
+  // Literal verified receipt observations, not GB.PRICE/latest lookup.
+  panel.cells={A1:review.instrument,B1:'Stored close',C1:'Observation change (%)',D1:review.receipt,
+               A2:review.from,B2:review.firstClose,A3:review.through,B3:review.lastClose,C3:'=(B3/B2-1)*100',
+               A4:'Not a daily return unless adjacent reviewed sessions'};
+  return panel;
+ }
+ if(tool==='scenario'&&review.count>0&&review.scenario&&typeof shock==='number'&&Number.isFinite(shock)&&shock>=-90&&shock<=200){
+  panel.branches=[{name:'Reviewed hypothetical shock',assumptions:{spot_shift_pct:shock,iv_shift_pp:0,elapsed_days:0,rate_shift_pp:0,cost:0},shocks:{}}];
+  return panel;
+ }
+ throw Error('Proposal requires matching evidence or a valid user-selected shock');
 }
 function gbCopilotPanels(){
  if(typeof dockState==='undefined'||!dockState||typeof dockCurrent!=='function')return [];
@@ -799,26 +824,31 @@ $('gbCopilotRead').onclick=async()=>{
   const review=gbCopilotReview(data,member);
   out.replaceChildren(node('p',review.instrument+' · '+review.count+' stored observations'),
    node('p','Evidence SHA-256 '+review.receipt),node('h4','Review before applying'),node('pre','+ '+review.note.replaceAll('\n','\n+ ')));
-  const add=(tool,note)=>{
+  const add=(tool,shock=null)=>{
    if(!current()){out.textContent='Selection changed. Review before applying.';return;}
    if(target.lab.panels.length>=8){out.append(node('p','Lab is full; no change applied.'));return;}
    if(!DOCK_TOOLS[tool]?.[1].includes(target.lab.kind))return;
-   const panel={id:dockId(),tool,wide:false,note};
-   if(tool!=='notes')panel.context={members:[member],strategy:null};
+   let panel;try{panel=gbCopilotDraftPanel(review,member,tool,dockId(),shock);}catch(e){out.append(node('p',e.message));return;}
    target.lab.panels.push(panel);dockChange();
    const names={notes:'a new evidence note',chart:'a chart pinned to '+review.instrument,
-     price_equation:'a scoped formula tool',scenario:'a scoped What-if tool with no assumed move'};
+     sheet:'a literal-close calculation sheet',scenario:'a scoped hypothetical scenario branch'};
    out.textContent='Added '+names[tool]+' to the local Lab. Save Workspace to persist.';
   };
-  out.append(dockButton('Apply new research note',()=>add('notes',review.note)));
+  out.append(dockButton('Apply new research note',()=>add('notes')));
   if(review.count&&DOCK_TOOLS.chart?.[1].includes(target.lab.kind))
-   out.append(node('p','+ One chart pinned to '+review.instrument),dockButton('Apply pinned chart',()=>add('chart','')));
-  if(review.formula&&DOCK_TOOLS.price_equation?.[1].includes(target.lab.kind))
-   out.append(node('p','+ Formula tool scoped to '+review.instrument+' · '+review.formula),
-    dockButton('Apply formula tool',()=>add('price_equation',review.formula)));
-  if(review.scenario&&DOCK_TOOLS.scenario?.[1].includes(target.lab.kind))
-   out.append(node('p','+ What-if tool scoped to '+review.instrument+' · No assumption changed.'),
-    dockButton('Apply What-if tool',()=>add('scenario',review.scenario)));
+   out.append(node('p','+ One chart pinned to '+review.instrument+' · stored chart context, not a claim that chart history is the reviewed receipt'),dockButton('Apply pinned chart',()=>add('chart')));
+  if(review.formula&&DOCK_TOOLS.sheet?.[1].includes(target.lab.kind)){
+   out.append(node('p','+ New calculation sheet · '+review.from+' close '+review.firstClose+' · '+review.through+' close '+review.lastClose),
+    node('pre','A2 = '+review.from+' | B2 = '+review.firstClose+'\nA3 = '+review.through+' | B3 = '+review.lastClose+'\nC3 = (B3/B2-1)*100\nD1 = '+review.receipt),
+    node('p',review.formula),dockButton('Apply formula tool',()=>add('sheet')));
+  }
+  if(review.scenario&&DOCK_TOOLS.scenario?.[1].includes(target.lab.kind)){
+   const label=node('label','Hypothetical price shock (%)'),shock=node('input','');shock.type='number';shock.min='-90';shock.max='200';shock.step='any';shock.setAttribute('aria-label','Copilot hypothetical price shock (%)');label.append(shock);
+   const diff=node('p','No assumed move selected.');const apply=dockButton('Apply What-if tool',()=>add('scenario',Number(shock.value)));apply.disabled=true;
+   shock.oninput=()=>{const valid=shock.value!==''&&shock.checkValidity()&&Number.isFinite(Number(shock.value));apply.disabled=!valid;
+    diff.textContent=valid?'+ Hypothetical '+shock.value+'% price shock · no time, IV, rate or cost change · '+review.instrument:'No valid assumed move selected.';};
+   out.append(node('p','+ New What-if scenario branch scoped to '+review.instrument+' · modeled only, no forecast or order'),label,diff,apply);
+  }
  }catch(e){if(current())out.textContent=e.message||'Selected research evidence unavailable';}
  finally{
   if(gen===epoch&&req===gbCopilotRevision&&!$('gbPanel').hidden)

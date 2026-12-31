@@ -320,7 +320,18 @@ class TradingMixin:
         with self.workspace(token) as (c,principal):
             if principal!=owner:raise Denied("not_found")
             from gb_backend.strategy.pg_paper_start import selected_template
-            selected_template(c,owner,b["source_id"],b["strategy_id"],b["snapshot_hash"])
+            template=selected_template(c,owner,b["source_id"],b["strategy_id"],b["snapshot_hash"])
+            # Match the existing active supervisor's supported model shape,
+            # without loading candles or asking the broker for anything.
+            import sys
+            from pathlib import Path
+            from gb_backend.execution.pg_order_lifecycle import _normalized_review_settings
+            builder=str(Path(__file__).resolve().parents[3]/"builder")
+            if builder not in sys.path:sys.path.insert(0,builder)
+            import algo_builder as engine
+            st,cases=_normalized_review_settings(engine,template["settings"])
+            if len(cases)!=1:raise Denied("one_case_required")
+            if st["general"]["size_mode"]!="fixed":raise Denied("fixed_size_required")
             mid=uid(route["execution_account_id"])
             policy=q(c,"""SELECT max_quantity,max_gross,emergency_latched,max_account_gross,
                 max_daily_loss,daily_cost_reserve,max_spread_bps FROM gb_private.execution_safety
@@ -358,7 +369,8 @@ class TradingMixin:
                      "paper_feed_probe_unsupported","connect_saved_broker_first",
                      "invalid_route_override","live_execution_provider_unsupported",
                      "account_risk_limits_unconfigured","emergency_latched",
-                     "connect_saved_execution_account_first","live_provider_not_certified","kotak_executor_not_certified"}
+                     "connect_saved_execution_account_first","live_provider_not_certified","kotak_executor_not_certified",
+                     "one_case_required","fixed_size_required"}
             blockers.append(reason if reason in allowed else "strategy_or_route_unavailable")
         except (ValueError,TypeError,KeyError):
             blockers.append("invalid_strategy_or_route")
@@ -383,13 +395,13 @@ class TradingMixin:
         return dict(run_id=str(rid),execution_mode="live",live_orders_enabled=True)
 
 
-    def recover_bound_paper_run(self,token,b,*,clock=None,sleeper=None):
+    def recover_bound_paper_run(self,token,b,*,clock=None,sleeper=None,claim_workspace=None):
         from pg_paper_checkpoints import recovery_candidate
         run_id=uid(b["run_id"]);version=b["version"]
         with self.workspace(token) as (c,owner):
             row=recovery_candidate(c,owner,run_id,version)
         return self._resume_paper_candidate(owner,row,version,lambda request:self._bind_paper_worker(token,request),
-                                            clock=clock,sleeper=sleeper)
+                                            clock=clock,sleeper=sleeper,claim_workspace=claim_workspace)
 
     def recover_saved_paper_run(self,owner,run_id,version,*,clock=None,sleeper=None):
         """Trusted server recovery; no browser session or implicit account switch."""
@@ -405,7 +417,7 @@ class TradingMixin:
             return owner,binding,self._make_bound_paper_feed(owner,mid,issued,credentials)
         return self._resume_paper_candidate(owner,row,version,bind,clock=clock,sleeper=sleeper)
 
-    def _resume_paper_candidate(self,owner,row,version,bind,*,clock=None,sleeper=None):
+    def _resume_paper_candidate(self,owner,row,version,bind,*,clock=None,sleeper=None,claim_workspace=None):
         from pg_paper_checkpoints import PgPaperCheckpoints
         if row["stop_requested"]:raise Denied("recovery_not_available")
         loader=getattr(self,"paper_warmup",None)
@@ -418,7 +430,7 @@ class TradingMixin:
         actual_owner,binding,feed=bind(request)
         if actual_owner!=owner or binding!=route:raise Denied("recovery_not_available")
         engine,dataset=loader(row["instrument"])
-        store=PgPaperCheckpoints(self,owner,binding)
+        store=PgPaperCheckpoints(self,owner,binding,claim_workspace=claim_workspace)
         sid=engine.recover_bound_paper_run(str(owner),binding,feed,store,dataset,row["snapshot"],version,
                                           clock=clock,sleeper=sleeper)
         return {"run_id":sid,"execution_mode":"paper","live_orders_enabled":False}
