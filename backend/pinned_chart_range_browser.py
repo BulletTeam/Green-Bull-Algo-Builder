@@ -60,3 +60,71 @@ def exercise_pinned_chart_range_browser(page,origin):
     assert Decimal(sheet.get_by_label('Cell C1',exact=True).locator('..').locator('output').inner_text())==Decimal(bars[0]['close'])
     assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
     print('PINNED SAVED CHART RANGE BROWSER PASS: actual immutable report/hash, selected observed dates, stale map invalidation, exact sheet values and owner receipt',flush=True)
+    # Re-preview the already mapped source, then highlight explicitly without
+    # replacing any destination cells or saving/mutating either artifact.
+    work.get_by_role('button',name='Load saved research snapshots',exact=True).first.click()
+    picker=work.get_by_label('Saved research snapshot',exact=True).first
+    expect(picker.locator('option').filter(has_text='NSE:FIXTUREB').first).to_be_attached()
+    picker.select_option(rid)
+    work.get_by_label('Dataset first observation',exact=True).fill(bars[0]['day'])
+    work.get_by_label('Dataset last observation',exact=True).fill(bars[3]['day'])
+    work.get_by_role('button',name='Preview saved dataset',exact=True).click()
+    highlight=work.get_by_role('button',name='Highlight mapped '+bars[0]['day'],exact=True)
+    expect(highlight).to_be_visible()
+    keep=sheet.get_by_label('Cell B1',exact=True).input_value()
+    with page.expect_response(lambda r:r.url.endswith('/api/workspace/labs/sheet/snapshot')) as checked:
+        highlight.click()
+    assert checked.value.ok,checked.value.text()
+    assert checked.value.request.post_data_json['report_ids']==[rid]
+    expect(sheet.locator('.dock-linked-target-cell')).to_have_count(4)
+    expect(work.locator('.dock-linked-source-row')).to_have_count(1)
+    expect(highlight).to_have_attribute('aria-current','true')
+    expect(sheet.get_by_label('Cell B1',exact=True)).to_have_value(keep)
+    assert sheet.locator('.dock-linked-target-cell').first.get_attribute('data-linked-evidence')==saved['evidence_sha256']
+    sheet.get_by_label('Cell B1',exact=True).fill('2020-01-01')
+    expect(sheet.locator('.dock-linked-target-cell')).to_have_count(0)
+    expect(work.locator('.dock-linked-source-row')).to_have_count(0)
+    highlight.click()
+    expect(work).to_contain_text('No exact visible mapped row')
+    expect(sheet.get_by_label('Cell B1',exact=True)).to_have_value('2020-01-01')
+    sheet.get_by_label('Cell B1',exact=True).fill(keep)
+    print('PINNED MAPPED DAILY HIGHLIGHT PASS: exact source digest and row, four visible destination cells, unchanged source/sheet, edit invalidates',flush=True)
+
+    # Existing disposable PG suite saved one selected FIXTUREB scan snapshot.
+    # Map it to a separate worksheet so daily source and destination stay intact.
+    page.locator('#dockTools').get_by_role('button',name='Research Spreadsheet',exact=True).click()
+    scan_sheet=page.locator('#dockCanvas article').filter(has=page.get_by_text('Research Spreadsheet',exact=True)).last
+    scan_id=scan_sheet.get_attribute('data-panel')
+    work.get_by_role('button',name='Load selected scan datasets',exact=True).click()
+    source=work.get_by_label('Saved selected scan dataset',exact=True)
+    option=source.locator('option').nth(1);expect(option).to_be_attached()
+    scan_rid=option.get_attribute('value')
+    source.select_option(scan_rid)
+    work.get_by_label('Destination scan sheet',exact=True).select_option(scan_id)
+    with page.expect_response(lambda r:r.url.endswith('/api/workspace/labs/dataset/scan')) as selected:
+        work.get_by_role('button',name='Preview exact scan mapping',exact=True).click()
+    assert selected.value.ok,selected.value.text()
+    scan_map=selected.value.json();assert scan_map['cells']['A1']=='NSE:FIXTUREB'
+    with page.expect_response(lambda r:r.url.endswith('/api/workspace/labs/sheet/snapshot')) as mapped_scan:
+        work.get_by_role('button',name='Map pinned scan rows to sheet',exact=True).click()
+    assert mapped_scan.value.ok,mapped_scan.value.text()
+    expect(scan_sheet.get_by_label('Cell A1',exact=True)).to_have_value('NSE:FIXTUREB')
+    work.get_by_role('button',name='Load selected scan datasets',exact=True).click()
+    source=work.get_by_label('Saved selected scan dataset',exact=True)
+    expect(source.locator('option').nth(1)).to_be_attached()
+    source.select_option(scan_rid)
+    work.get_by_label('Destination scan sheet',exact=True).select_option(scan_id)
+    work.get_by_role('button',name='Preview exact scan mapping',exact=True).click()
+    highlight_scan=work.get_by_role('button',name='Highlight mapped FIXTUREB',exact=True);expect(highlight_scan).to_be_visible()
+    with page.expect_response(lambda r:r.url.endswith('/api/workspace/labs/sheet/snapshot')) as checked_scan:
+        highlight_scan.click()
+    assert checked_scan.value.ok,checked_scan.value.text()
+    expect(scan_sheet.locator('.dock-linked-target-cell')).to_have_count(6)
+    assert scan_sheet.locator('.dock-linked-target-cell').first.get_attribute('data-linked-evidence')==scan_map['evidence_sha256']
+    expect(work.locator('.dock-linked-source-row')).to_have_count(1)
+    scan_sheet.get_by_label('Cell C1',exact=True).fill('1')
+    expect(scan_sheet.locator('.dock-linked-target-cell')).to_have_count(0)
+    highlight_scan.click();expect(work).to_contain_text('No exact visible mapped row')
+    expect(scan_sheet.get_by_label('Cell C1',exact=True)).to_have_value('1')
+    scan_sheet.get_by_label('Cell C1',exact=True).fill(scan_map['cells']['C1'])
+    print('PINNED MAPPED SCAN HIGHLIGHT PASS: exact selected row/hash and six unchanged literal cells; edit clears and prevents stale highlighting',flush=True)
