@@ -1,0 +1,142 @@
+"""Real disposable PG canonical retained Nifty/Bank Nifty diagnostic lanes."""
+from datetime import date,datetime,time,timedelta
+from hashlib import sha256
+from unittest.mock import patch
+from uuid import uuid4
+
+from sqlalchemy import text
+from starlette.testclient import TestClient
+from gb_backend.database.pg_identity import PgIdentity
+from gb_backend.database.reference_plans import session_row,calendar_source_review,report
+from gb_backend.database.reference_store import apply_reference
+from gb_backend.database.pg_index_minutes import PROVIDER_INDEX_KEYS
+from gb_backend.reliability.retained_index_stress import IST
+from gb_backend.web.desk_identity_api import create_app
+
+NOW=datetime(2024,6,3,9,21,10,tzinfo=IST)
+DAY=NOW.date()
+ORIGIN="https://desk.example"
+ROUTE="/api/workspace/charts/stress-bundle"
+
+def seed(pools):
+    source="https://www.nseindia.com/calendar"
+    day=DAY.isoformat()
+    calendar=session_row("NSE_EQ",day,"open",source,[("09:15","15:30",source)])
+    calendar["source_review"]=calendar_source_review(day,dict(fetched_at="2024-05-31T12:00:00+00:00",
+                                     valid_from="2024-06-01",valid_through="2024-06-30"))
+    plan=dict(version=1,kind="calendar",source="official_exchange_circular",
+              scope=dict(first=day,last=day),observations=[calendar])
+    assert apply_reference(pools["ingest"],plan,report(plan)["sha256"])["state"]=="imported"
+    with pools["ingest"].transaction() as c:
+        for symbol in ("N50","BN"):
+            iid=uuid4();key=PROVIDER_INDEX_KEYS[symbol];digest=sha256(key.encode()).hexdigest()
+            c.execute(text("""INSERT INTO gb_market.instruments(instrument_id,exchange,canonical_key,symbol)
+                VALUES(:i,'NSE',:key,:symbol)"""),dict(i=iid,key="STRESSFIXTURE:"+symbol,symbol="STRESSFIXTURE"+symbol))
+            c.execute(text("""INSERT INTO gb_market.minute_instrument_terms(instrument_id,segment,kind,identity_digest)
+                VALUES(:i,'NSE_EQ','index',:d)"""),dict(i=iid,d=digest))
+            c.execute(text("""INSERT INTO gb_market.minute_source_mapping(instrument_id,segment,trade_day,provider,source_key,mapping_digest)
+                VALUES(:i,'NSE_EQ',:day,'upstox',:key,:d)"""),dict(i=iid,day=DAY,key=key,d=digest))
+            sql=text("""INSERT INTO gb_market.minute_observations(instrument_id,segment,trade_day,minute_start,provider,source_key,observed_at,
+                source_digest,finality,open,high,low,close,volume)
+                VALUES(:i,'NSE_EQ',:day,:minute,'upstox',:key,:at,:digest,:finality,:open,:high,:low,:close,0)""")
+            def put(n,close,kind,at,tag):
+                minute=datetime.combine(DAY,time(9,15),IST)+timedelta(minutes=n)
+                c.execute(sql,dict(i=iid,day=DAY,minute=minute,key=key,at=at,
+                    digest=sha256(f"{symbol}:{n}:{tag}".encode()).hexdigest(),finality=kind,
+                    open=100,high=max(100,close),low=min(100,close),close=close))
+            for n in range(6):
+                if symbol=="BN" and n==4:continue
+                minute=datetime.combine(DAY,time(9,15),IST)+timedelta(minutes=n)
+                put(n,(96 if symbol=="N50" else 101) if n==5 else 100,"provider_final",minute+timedelta(seconds=65),"final")
+            # Worse sampled bar and unavailable future final revision must
+            # not replace the latest accepted provider-final observation.
+            put(5,50,"sampled",NOW,"sampled");put(5,200,"provider_final",NOW+timedelta(seconds=30),"future")
+
+
+def exercise_retained_index_stress(pools):
+    seed(pools)
+    auth=PgIdentity(pools["identity"],pools["workspace"],market_reader=pools["reader"])
+    def client():return TestClient(create_app(None,ORIGIN,auth=auth),base_url=ORIGIN,headers={"Origin":ORIGIN})
+    with patch("gb_backend.reliability.retained_index_stress.stress_clock",return_value=NOW):
+        with client() as c:
+            assert c.post(ROUTE,json={}).status_code==401
+            assert c.post("/api/auth/login",json=dict(username="owner",password="ci-fixture-password-123")).status_code==200
+            received=c.post(ROUTE,json={});assert received.status_code==200,received.text
+            bundle=received.json();a,b=bundle["benchmarks"][0],bundle["sectors"][0]
+            assert a["source_key"]==PROVIDER_INDEX_KEYS["N50"] and a["return_pct"]=="-4.0000" and a["state"]=="critical",a
+            assert a["observed_closed_minutes"]==a["expected_closed_minutes"]==6 and a["coverage"]=="observed"
+            assert b["source_key"]==PROVIDER_INDEX_KEYS["BN"] and b["return_pct"]=="1.0000" and b["state"]=="warning",b
+            assert b["observed_closed_minutes"]==5 and b["missing_closed_minutes"]==1 and b["coverage"]=="partial"
+            assert b["windows"][1]["state"]=="unavailable"
+            assert bundle["coverage"]["sector"]=="partial" and bundle["coverage"]["breadth"]=="unavailable"
+            assert not bundle["market_coverage_verified"] and not bundle["execution_eligible"] and not bundle["retained_index_sources"]["read_snapshots_atomic"]
+            assert c.post(ROUTE,json={"now":NOW.isoformat()}).status_code==400
+            assert c.post(ROUTE,json={},headers={"Origin":"https://other.example"}).status_code==403
+            assert c.post(ROUTE,json={},headers={"X-GB-Principal":str(uuid4())}).status_code==409
+        with client() as c:
+            assert c.post("/api/auth/login",json=dict(username="alice",password="ci-fixture-password-123")).status_code==200
+            assert c.post(ROUTE,json={}).status_code==403
+    # Reuse the real canonical reader at a later closed-session cutoff. It
+    # might contain every stored minute, but cannot claim current stress.
+    from gb_backend.reliability.retained_index_stress import collect_retained_index_stress
+    late=collect_retained_index_stress(pools["reader"],now=NOW+timedelta(hours=7))
+    assert late["benchmarks"][0]["state"]==late["sectors"][0]["state"]=="unavailable"
+    print("RETAINED BENCHMARK SECTOR STRESS PG PASS: exact mapped provider-final Nifty/Bank Nifty, sampled/future revision refused, missing window, owner and session guards, no live channel",flush=True)
+
+
+def exercise_retained_index_stress_browser(pools,directory,root):
+    """Normal 390px owner Chart UI over the same disposable retained lanes."""
+    import socket,subprocess,threading,time as timer,uvicorn
+    from playwright.sync_api import sync_playwright,expect
+    from broker_vault import load_key
+    from pg_workspace_browser import _open_quant_page
+    cert=root/"retained-stress-cert.pem";key=root/"retained-stress-key.pem"
+    subprocess.run(["openssl","req","-x509","-newkey","rsa:2048","-nodes","-days","1","-subj","/CN=127.0.0.1",
+        "-addext","subjectAltName=IP:127.0.0.1","-keyout",str(key),"-out",str(cert)],
+        check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    sock=socket.socket();sock.bind(("127.0.0.1",0));port=sock.getsockname()[1];origin=f"https://127.0.0.1:{port}"
+    auth=PgIdentity(pools["identity"],pools["workspace"],pools["account"],load_key(directory),pools["reader"])
+    server=uvicorn.Server(uvicorn.Config(create_app(None,origin,auth=auth,quant_test_build=True),host="127.0.0.1",
+        port=port,ssl_certfile=str(cert),ssl_keyfile=str(key),log_level="error",access_log=False))
+    thread=threading.Thread(target=lambda:server.run(sockets=[sock]),daemon=True);thread.start()
+    try:
+        deadline=timer.monotonic()+10
+        while not server.started and timer.monotonic()<deadline:timer.sleep(.05)
+        assert server.started
+        with patch("gb_backend.reliability.retained_index_stress.stress_clock",return_value=NOW),sync_playwright() as pw:
+            browser=pw.chromium.launch(headless=True)
+            try:
+                for user in ("owner","alice"):
+                    with browser.new_context(ignore_https_errors=True,viewport={"width":390,"height":844},is_mobile=True,has_touch=True) as ctx:
+                        p=ctx.new_page();errors=[];requests=[]
+                        p.on("pageerror",lambda exc:errors.append(str(exc)));p.on("request",lambda req:requests.append(req.url))
+                        p.goto(origin+"/quant-lab")
+                        form=p.locator("#login");form.get_by_label("Username").fill(user);form.get_by_label("Password").fill("ci-fixture-password-123")
+                        form.get_by_role("button",name="Sign in",exact=True).click()
+                        expect(p.locator("#dinfo")).to_contain_text(user,timeout=15000)
+                        _open_quant_page(p,"Chart")
+                        card=p.locator("#quantRetainedStress")
+                        if user=="owner":
+                            expect(card).to_be_visible()
+                            assert not [url for url in requests if url.endswith(ROUTE)]
+                            card.locator("summary").click()
+                            with p.expect_response(lambda r:r.url.endswith(ROUTE)) as pending:
+                                card.get_by_role("button",name="Review retained stress evidence").click()
+                            assert pending.value.ok,pending.value.text()
+                            assert pending.value.request.header_value("x-gb-principal")==ctx.request.get(origin+"/api/auth/me").json()["uid"]
+                            status=p.locator("#quantRetainedStressStatus")
+                            expect(status).to_contain_text("Nifty 50 benchmark critical -4.0000%")
+                            expect(status).to_contain_text("Nifty Bank banking sector warning 1.0000%")
+                            expect(status).to_contain_text("stored closed minutes 5/6")
+                            expect(status).to_contain_text("not market-wide breadth or account risk")
+                            assert p.evaluate("document.documentElement.scrollWidth<=innerWidth")
+                            _open_quant_page(p,"Home");expect(status).to_be_empty()
+                        else:
+                            expect(card).to_be_hidden()
+                            assert not [url for url in requests if url.endswith(ROUTE)]
+                        assert not errors,errors
+                        assert not [url for url in requests if url.endswith(("/trading/start","/trading/live-start","/trading/paper/stop","/trading/reconcile"))]
+            finally:browser.close()
+    finally:
+        server.should_exit=True;thread.join(10);sock.close();auth.chart_sessions.close()
+    print("RETAINED BENCHMARK SECTOR STRESS MOBILE BROWSER PASS: owner explicit Chart diagnostic, stored five/six count and directions, nonowner hidden, no current broker action",flush=True)

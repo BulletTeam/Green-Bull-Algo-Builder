@@ -2,6 +2,7 @@
 from desk_instrument_view import INSTRUMENT_JS
 from desk_gb_ai import AI_JS
 from . import research, quick_nav, market_inspector_view, derivative_archive_view
+from .retained_index_stress_view import JS as RETAINED_INDEX_STRESS_JS
 BACKTEST_JS=r"""
 function downloadBacktestJson(value,name){
  const url=URL.createObjectURL(new Blob([JSON.stringify(value,null,2)],{type:'application/json'}));
@@ -1813,13 +1814,10 @@ $('chartGuardianReconnect').onclick=async()=>{
 };
 $('chartStressBundle').onclick=async()=>{
  const gen=epoch,btn=$('chartStressBundle');if(!deskOwner||$('workspace').hidden)return;
- btn.disabled=true;$('chartStressBundleStatus').textContent='Checking existing authorized chart observations…';
+ btn.disabled=true;$('chartStressBundleStatus').textContent='Checking existing chart observations and retained index minutes…';
  try{
   const r=await api('/api/workspace/charts/stress-bundle',{});if(gen!==epoch||!deskOwner)return;
-  const readings=[...(r.instruments||[]),...(r.derivatives||[])].map(x=>x.key+' '+x.state+('return_pct' in x?' '+x.return_pct+'%':''));
-  $('chartStressBundleStatus').textContent=(readings.join(' · ')||'No verified existing chart observations')+
-    ' · '+Object.entries(r.coverage||{}).map(([k,v])=>k+' '+v).join(' · ')+
-    ' · Observed chart basket only, not whole-market breadth. Alert only.';
+  $('chartStressBundleStatus').textContent=retainedIndexStressText(r);
  }catch(e){if(gen===epoch&&deskOwner)$('chartStressBundleStatus').textContent=e.message;}
  finally{btn.disabled=false;}
 };
@@ -1835,6 +1833,6 @@ $('chartForm').onsubmit=async e=>{e.preventDefault();clearChart();const gen=epoc
  catch(e){if(gen===epoch&&rev===chartGeneration)$('chartStatus').textContent=e.message;}
  finally{btn.disabled=false;}
 };
-""" + INSTRUMENT_JS + research.JS + AI_JS + quick_nav.JS + market_inspector_view.JS + derivative_archive_view.JS + """
+""" + INSTRUMENT_JS + research.JS + AI_JS + quick_nav.JS + market_inspector_view.JS + derivative_archive_view.JS + RETAINED_INDEX_STRESS_JS + """
 refresh().catch(e=>msg(e.message));
 """
