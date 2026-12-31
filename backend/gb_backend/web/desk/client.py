@@ -1487,10 +1487,11 @@ function renderGuardianHistory(samples,reports){
 function renderGuardianDomains(workers){
  const host=$('guardianDomains');host.replaceChildren();
  const labels={reconciliation:'Reconciliation / Paper recovery loop',stored_research:'Stored-market research monitor',stress_observer:'Stress observer thread',chart_workers:'Chart worker registry',paper_warmup:'Paper warm-up configuration'};
- const keys=['state','phase','cycle_age_seconds','last_outcome','failures','last_cycle_age_seconds','completed_sweeps','retained','deferred','checked','failed','sessions','worker_alive','connecting','receiving','stopping','stopped','inactive','revoked','unavailable'];
+ const keys=['state','phase','cycle_age_seconds','last_outcome','failures','last_cycle_age_seconds','completed_sweeps','retained','deferred','checked','failed','sessions','worker_alive','connecting','receiving','receiving_receipt_fresh','receiving_receipt_stale','receiving_receipt_unavailable','stopping','stopped','inactive','revoked','unavailable'];
  for(const [name,label] of Object.entries(labels)){
   const snapshot=workers?.[name]||{state:'not_configured'},panel=node('article','');panel.append(node('strong',label));
   panel.append(node('p',keys.filter(k=>snapshot[k]!==undefined&&snapshot[k]!==null).map(k=>k.replaceAll('_',' ')+': '+snapshot[k]).join(' · ')));
+  if(name==='chart_workers')panel.append(node('p','Receiving receipt quality: local process receipt age ≤2 seconds; not an exchange tick, market admission or readiness check.'));
   panel.append(node('p','This Desk process only; no provider, ledger, execution or 24-hour health claim.'));host.append(panel);
  }
 }
