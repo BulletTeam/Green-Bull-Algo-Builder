@@ -40,6 +40,7 @@ TOOLS={
     "research_export":("stock","portfolio"),
     "scenario":("stock","portfolio","options"),
     "relative_strength":("stock","portfolio"),
+    "saved_scan":("stock","portfolio"),
     "price_equation":("stock","portfolio"),
     "comparative":("stock","portfolio"),
     "straddle_chart":("options",),
@@ -92,6 +93,7 @@ TOOL_METADATA={
     "research_export":("Research Evidence Export","Data"),
     "scenario":("What-if Comparison","Scenario"),
     "relative_strength":("Relative Strength Matrix","Market research"),
+    "saved_scan":("Saved Advanced Scan / Reverse Search","Market research"),
     "price_equation":("Market Equation Workbench","Mathematics"),
     "comparative":("Comparative & Synthetic Chart","Chart"),
     "straddle_chart":("Options Straddle & Synthetic Chart","Chart"),
@@ -107,6 +109,7 @@ TOOL_METADATA={
 # consumer that can supply the indicated evidence.
 def _requirements(tool):
     if tool=="notes":return ["explicit_authorized_references"]
+    if tool=="saved_scan":return ["explicit_authorized_saved_scan_revision"]
     if tool=="sheet":return ["explicit_authorized_cells"]
     if tool=="strategy":return ["authorized_strategy_revision"]
     # The risk views consume a selected option draft and model terms, not
@@ -125,7 +128,7 @@ def _requirements(tool):
 def tool_registry():
     return {key:dict(required_inputs=_requirements(key),
                     availability="conditional_on_authorized_inputs",
-                    context_binding="explicit_reference" if key in ("notes","sheet") else "lab_or_override",title=TOOL_METADATA[key][0],category=TOOL_METADATA[key][1],
+                    context_binding="explicit_reference" if key in ("notes","sheet","saved_scan") else "lab_or_override",title=TOOL_METADATA[key][0],category=TOOL_METADATA[key][1],
                     kinds=list(kinds),permission="authenticated_owner",execution_eligible=False,
                     freshness="stored observations or explicit model assumptions",
                     max_instances_per_lab=8, max_panels_per_lab=8) for key,kinds in TOOLS.items()}
@@ -241,7 +244,7 @@ def validate(layout):
                 groups.append(dict(id=gid,name=name,context=context(lab["kind"],g["context"])))
         panels=[];pids=set()
         for p in lab["panels"]:
-            if not isinstance(p,dict) or set(p)-{"cells","context","collapsed","notebook","sheet_pins","sheet_name","sheet_settings","branches","group_id","height"}!={"id","tool","wide","note"}:raise ValueError("invalid tool")
+            if not isinstance(p,dict) or set(p)-{"cells","context","collapsed","notebook","sheet_pins","sheet_name","sheet_settings","branches","group_id","height","saved_scan_ref"}!={"id","tool","wide","note"}:raise ValueError("invalid tool")
             pid=ident(p["id"]);tool=p["tool"]
             if pid in pids or not isinstance(tool,str) or tool not in TOOLS or lab["kind"] not in TOOLS[tool] or type(p["wide"]) is not bool or not isinstance(p["note"],str) or len(p["note"])>1000 or (tool!="notes" and p["note"]):raise ValueError("invalid panel state")
             item=dict(p)
@@ -255,13 +258,19 @@ def validate(layout):
                 if field in p:
                     if tool!=allowed:raise ValueError("invalid artifact scope")
                     item[field]=validator(p[field])
+            if "saved_scan_ref" in p:
+                ref=p["saved_scan_ref"]
+                if (tool!="saved_scan" or not isinstance(ref,dict) or set(ref)!={"scan_id","digest"}
+                        or not isinstance(ref["digest"],str) or not re.fullmatch(r"[a-f0-9]{64}",ref["digest"])):
+                    raise ValueError("invalid saved scan revision reference")
+                item["saved_scan_ref"]=dict(scan_id=ident(ref["scan_id"]),digest=ref["digest"])
             if "collapsed" in p and type(p["collapsed"]) is not bool:raise ValueError("invalid collapsed state")
             if "height" in p and (not isinstance(p["height"],str) or p["height"] not in ("compact","regular","tall")):raise ValueError("invalid panel height")
             if "group_id" in p:
-                if tool=="notes" or "context" in p or not isinstance(p["group_id"],str) or p["group_id"] not in gids:
+                if tool in ("notes","saved_scan") or "context" in p or not isinstance(p["group_id"],str) or p["group_id"] not in gids:
                     raise ValueError("invalid linked group reference")
             if "context" in p:
-                if tool=="notes":raise ValueError("notes do not inherit market context")
+                if tool in ("notes","saved_scan"):raise ValueError("explicit reference tool does not inherit market context")
                 item["context"]=context(lab["kind"],p["context"])
             pids.add(pid);panels.append(item)
         item=dict(id=i,name=label(lab["name"],60),kind=lab["kind"],members=members,strategy=strategy,panels=panels)

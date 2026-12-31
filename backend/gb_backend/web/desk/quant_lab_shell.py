@@ -13,6 +13,7 @@ import json
 from ..desk_chart_view import CHART_CSS, CHART_JS, RESEARCH_CLOSE_CHART_JS
 from ..desk_gb_ai import AI_CSS, GB_POPUP_PREVIEW_HTML, WORKSPACE_COPILOT_HTML, WORKSPACE_COPILOT_JS
 from .chart_divergence import JS as DIVERGENCE_JS
+from .retained_index_stress_view import HTML as RETAINED_STRESS_HTML, JS as RETAINED_STRESS_JS
 from .advanced_chart_research import HTML as ADVANCED_RESEARCH_HTML, JS as ADVANCED_RESEARCH_JS, CSS as ADVANCED_RESEARCH_CSS
 from .quant_terminal_theme import CSS as QUANT_TERMINAL_CSS
 from .client import NOTICE_LINE_JS, PORTFOLIO_JS, STRATEGY_LIBRARY_JS
@@ -1648,11 +1649,11 @@ const quantSession=(()=>{
   'notifications/list','notifications/mark','notifications/preferences/save','notifications/quiet-hours/save','quant-lab/preload',
   'instrument/research','research','research/read','research/save','research/compare','backtest/coverage','backtest/reports','backtest/report',
   'research/shares/create','research/shares/read','research/shares/revoke',
-  'research/chart/calendar-studies','labs/catalog','labs/data','labs/engines','labs/evidence',
+  'charts/stress-bundle','research/chart/calendar-studies','labs/catalog','labs/data','labs/engines','labs/evidence',
   'labs/replay/acquired/prepare','labs/replay/acquired/reopen','labs/citations/strategy',
   'labs/projects/read','labs/projects/save','labs/projects/history','labs/projects/revision',
   'labs/projects/chart-preferences','labs/save','labs/options/catalog','labs/options/model','labs/options/risk',
-  'labs/options/history/expiries','labs/options/history/contracts','labs/options/history/read','labs/options/history/snapshot',
+  'labs/options/history/expiries','labs/options/history/contracts','labs/options/history/read','labs/options/history/snapshot','labs/options/history/term',
   'labs/replay/prepare','labs/replay/reopen',
   'strategies/save','strategies/import','strategies/archive','strategies/visibility','strategies/export',
   'strategies/review','routing','safety/limits','brokers/connect','brokers/enroll','holdings/save','holdings/delete','watchlist/add','watchlist/delete','trading/chart','trading/paper/preflight','trading/live-preflight','trading/start','trading/paper/stop','gb-ai/popup-settings','gb-ai/popup-settings-save','labs/portfolio/import','labs/scenario','labs/scenario/board','labs/dataset','labs/dataset/transform','labs/dataset/correlation','labs/dataset/scan','labs/financial-history',
@@ -1693,6 +1694,7 @@ const quantSession=(()=>{
  }
  return {request,account:()=>principal,isOwner:()=>ready&&role==='owner',enable(uid,nextRole=null){if(uid!==principal||nextRole!==role)epoch++;principal=uid;role=nextRole;ready=!!uid;},suspend(){ready=false;epoch++;}};
 })();
+const quantRetainedStress=quantRetainedStressController(quantSession);
 const quantUnread=(()=>{
  const bell=$('#quantNoticeBell'),nav=$('#quantNavAlerts'),badge=$('#quantUnreadBadge');
  const navBadge=h('span',{class:'quant-unread-badge','aria-hidden':'true'},'?');nav.append(navBadge);
@@ -2710,6 +2712,7 @@ function showQuantPage(page,loadLibrary=false,enteredWithRevision=false){
  quantLibrary.show(page);if(!enteredWithRevision||page!=='paper')quantPaper.show(page);quantSafety.show(page);quantAccount.show(page);quantPortfolio.show(page);quantPortfolioAnalytics.show(page);quantMarket.show(page);quantData.show(page);quantAlerts.show(page);quantNoticePreferences.show(page);quantPopup.render();
  const preview=$('#quantPopupEvidence');preview.replaceChildren();preview.hidden=true;
  quantNavigation.show(page);
+ quantRetainedStress.show(page);
  if(changed)window.scrollTo({top:0,behavior:'instant'});
  if(page==='scan'&&loadLibrary)quantResearch.refresh();
 }
@@ -3234,6 +3237,7 @@ async function canonicalAuth(action,body){
  return data;
 }
 function suspendQuantSession(){
+ quantRetainedStress.show(null);
  quantNavigation.enable(false);$('#quantCopilot').hidden=true;$('#t-home').hidden=false;$('#quantSignOut').hidden=!logoutUnconfirmed;
  for(const tab of Object.keys(quantPages))if(tab!=='home')$('#t-'+tab).hidden=true;
  quantUnread.clear();quantWarm.stop();quantSession.suspend();quantBuilder.suspend();clearQuantChart();
@@ -3339,7 +3343,7 @@ def quant_lab_preview_document():
     js+="\n"+CHART_JS+RESEARCH_CLOSE_CHART_JS+builder_javascript(managed=True)+"\n"+HOME_JS
     # Context-only destination, intentionally excluded from the primary menu.
     page_registry["stock"] = ["Instrument", "Instrument Home", "stock"]
-    js+="\nconst quantPages=Object.freeze("+json.dumps(page_registry)+");\n"+SCAN_BRIDGE_JS
+    js+="\nconst quantPages=Object.freeze("+json.dumps(page_registry)+");\n"+RETAINED_STRESS_JS+SCAN_BRIDGE_JS
     if "</script" in js.lower():
         raise RuntimeError("Unexpected script element terminator in native assets")
     css+="\n#bellbtn,#fsbtn,#avatar,.bar{display:none!important}"
@@ -3612,6 +3616,8 @@ html:has(#drawer[open]){overflow:hidden}
         '<header><h3>Saved strategies</h3><button class="btn" type="button" id="quantChartStrategyRefresh">Refresh</button></header>'
         '<p>Matching saved revisions only. Not live signals or orders.</p><p id="quantChartStrategyStatus" role="status"></p>'
         '<div id="quantChartStrategyItems"></div></aside></div><div id="quantAdvancedResearchCard">'+ADVANCED_RESEARCH_HTML+'</div></section>'),1)
+    retained_marker='<p id="quantChartStatus" role="status"></p>'
+    template=template.replace(retained_marker,RETAINED_STRESS_HTML+retained_marker,1)
     marker='<section id="t-stock" aria-label="Instrument Home" hidden>'
     template=template.replace(marker,
         '<section id="t-quant-labs" aria-label="Research Workspace" hidden><h2>Research Workspace</h2>'

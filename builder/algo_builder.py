@@ -2396,6 +2396,21 @@ def partial_target_plan(tg,L,raw_e,side,sl0,tp):
     return books
 
 
+def model_realized_amount(value):
+    """Canonical settled model P&L in exact persisted cents for sizing."""
+    from decimal import Decimal,InvalidOperation
+    if isinstance(value,bool):raise ValueError("Invalid realized model P&L")
+    try:amount=Decimal(str(value))
+    except (InvalidOperation,TypeError,ValueError,OverflowError):
+        raise ValueError("Invalid realized model P&L") from None
+    if not amount.is_finite():raise ValueError("Nonfinite trade P&L")
+    try:
+        if amount!=amount.quantize(Decimal(".01")):raise ValueError("Invalid realized model P&L")
+        return amount
+    except (InvalidOperation,TypeError,ValueError,OverflowError):
+        raise ValueError("Invalid realized model P&L") from None
+
+
 def single_leg_size(G, prior_realized, raw_entry, side, stop_mode, stop_value, lot):
     """Whole-lot model size. Risk mode uses exact nominal stop distance.
 
@@ -2743,7 +2758,8 @@ def evaluate_leg_trade(cs, xs, ct, j, te, day_end, lot, G, size_state, now, sq, 
                 ret=float((exit_eff - entry_eff) * side / entry_eff * 100) if entry_eff else 0.0,
                 **({"missing_exit_evidence":True} if missing_exit_evidence else {}))
 
-def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=None, closed_rule_observations=None):
+def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=None,
+             prior_single_pnl=0, closed_rule_observations=None):
     st = norm_settings(raw)
     G = st["general"]
     if G.get("secondary_index"):
@@ -2877,7 +2893,9 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
     trades = []
     slip = G["slip"]
     sl_first = bool(G["sl_first"])
-    size_state = {"cum": 0.0}
+    # Backtest and Paper replay use the exact same serial single-leg equity
+    # basis. Prior closed cents can be restored without rounding drift.
+    size_state = {"cum": model_realized_amount(prior_single_pnl)}
 
     def locate(ex, typ, stk, te):
         ct = D.opt.get((ex, typ, float(stk)))
@@ -3085,7 +3103,7 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
                 break
             dpnl += r["net"]
             cursor = r["exit_t"]
-            size_state["cum"] += r["net"]
+            size_state["cum"] += model_realized_amount(round(r["net"],2))
             if (G["day_loss"] > 0 and dpnl <= -G["day_loss"]) or (G["day_profit"] > 0 and dpnl >= G["day_profit"]):
                 break
 
@@ -4174,7 +4192,8 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
     E, X, R = cfg["entry"], cfg["exit"], cfg["rules"]
     # Validate before signal/data filtering, even if there are no trades.
     basket_size_multiplier(cfg,prior_realized)
-    realized=float(prior_realized)
+    # Reuse exact settled model cents for deterministic whole-basket units.
+    realized=model_realized_amount(prior_realized)
     te_m, sq_m = hm(E["time"]), hm(X["time"])
     slip, brk, chg = G["slip"], G["brokerage"], G["charges_pct"]
     d_from = day_int(G["from"]) if G["from"] else -10 ** 9
@@ -4555,7 +4574,7 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
                        "hold": int(t_end - te), "r": round(net / sl_b, 2) if sl_b else None, "ret": 0.0,
                        "entry":round(entry_credit/modeled_units,2),"exit":round(exit_credit/modeled_units,2),"bars":0,
                        "te_abs": int(te), "open": bool(is_open_now), "deployed": round(margin, 0)})
-        if not is_open_now:realized+=trades[-1]["net"]
+        if not is_open_now:realized+=model_realized_amount(trades[-1]["net"])
     cap = G["capital"]
     days_list = [day_str(d) for d, _ in eligible]
     cut = int(len(days_list) * G["split"] / 100.0)
@@ -13035,9 +13054,16 @@ def chart_data(D, raw, body):
     if body.get("sl0") is not None:
         marks["sl0"] = float(body["sl0"])
     # --- ভলিউম, FVG বক্স, মাল্টি-ডে প্রেক্ষাপট ---
+    # Retain zero even on an entirely zero-volume session. An incomplete
+    # bucket, unknown count, or count unsafe in a JSON/JS number is not zero.
     vol = []
-    if float(np.nansum(B.v[i0:i1])) > 0:
-        vol = [dict(t=int(T[k]), v=float(B.v[i0 + k]), up=bool(B.c[i0 + k] >= B.o[i0 + k])) for k in range(i1 - i0)]
+    for k in range(i1 - i0):
+        j = i0 + k
+        value = B.v[j]
+        observed = (bool(B.coverage_complete[j]) and np.isfinite(value) and
+                    0 <= value < 2**53 and value == int(value))
+        vol.append(dict(t=int(T[k]), v=int(value) if observed else None,
+                        up=bool(B.c[j] >= B.o[j])))
     fvg = []
     for k in range(2, i1 - i0):
         a_, b_, c_ = i0 + k - 2, i0 + k - 1, i0 + k
@@ -13064,7 +13090,7 @@ def chart_data(D, raw, body):
     pdh = max(b_[1] for b_ in pd_) if pd_ else None
     pdl = min(b_[2] for b_ in pd_) if pd_ else None
     return {"spot": spot, "overlays": overlays, "panes": panes, "prem": prem, "lines": lines, "marks": marks,
-            "vol": vol, "fvg": fvg[-12:], "ctx": ctx, "pdh": pdh, "pdl": pdl,
+            "vol": vol, "volume_evidence_version": 1, "fvg": fvg[-12:], "ctx": ctx, "pdh": pdh, "pdl": pdl,
             "pov": pov, "ppan": ppan, "pmode": PMC,
             "tf": int(G["tf"]), "base": getattr(D, "base", BASE_TF), "open": OPEN_MIN * 60 + d * 86400}
 
@@ -16333,13 +16359,52 @@ def paper_eval(D, settings, now, *, closed=(), closed_rule_observations=None):
             # Replay supplies its committed prior-day closed baskets only.
             # Today's prefix never feeds its own marks back into sizing.
             prior={}
+            single_prior=model_realized_amount(0)
+            seen_single=set()
+            seen_baskets=set()
             for trade in closed:
-                if trade.get("basket") and not trade.get("open") and trade["date"]<G["from"]:
-                    ci=trade["case_index"]
-                    prior[ci]=prior.get(ci,0)+trade["net"]
+                if trade.get("basket"):
+                    if G.get("size_mode","fixed")=="fixed" or trade.get("open") is True:continue
+                    # The basket engine has one basket per original case/day.
+                    # Exact per-case settled cents, never another case's
+                    # capital or an open basket mark.
+                    try:
+                        prior_day=trade["date"]
+                        if dt.date.fromisoformat(prior_day).isoformat()!=prior_day:
+                            raise ValueError("Invalid prior basket date")
+                        if prior_day>=G["from"]:continue
+                        ci=trade["case_index"]
+                        if (trade.get("open") is not False or type(ci) is not int
+                                or not 0<=ci<len(st["cases"]) or (prior_day,ci) in seen_baskets):
+                            raise ValueError("Incomplete or duplicate prior basket")
+                        seen_baskets.add((prior_day,ci))
+                        prior[ci]=prior.get(ci,model_realized_amount(0))+model_realized_amount(trade["net"])
+                    except (KeyError,TypeError,ValueError):
+                        raise ValueError("Exact prior basket realized evidence unavailable") from None
+                    continue
+                if G.get("size_mode","fixed")=="fixed" or trade.get("open") is True:continue
+                # A mark or unrelated basket is never prior single-lane
+                # realized equity. Legacy incomplete/duplicate trade identity
+                # cannot substantiate an exact non-fixed sizing continuation.
+                try:
+                    prior_day=trade["date"]
+                    if dt.date.fromisoformat(prior_day).isoformat()!=prior_day:
+                        raise ValueError("Invalid prior closed trade date")
+                    if prior_day>=G["from"]:continue
+                    if (trade.get("open") is not False or type(trade["case_index"]) is not int
+                            or not 0<=trade["case_index"]<len(st["cases"])
+                            or not isinstance(trade["in"],str) or not isinstance(trade["side"],str)):
+                        raise ValueError("Missing prior closed trade identity")
+                    key=(prior_day,trade["in"],trade["side"],trade["case_index"])
+                    if key in seen_single:raise ValueError("Duplicate prior closed trade")
+                    seen_single.add(key)
+                    single_prior+=model_realized_amount(trade["net"])
+                except (KeyError,ValueError,TypeError):
+                    raise ValueError("Exact prior single-leg realized evidence unavailable") from None
             audit=({"closed_rule_observations":closed_rule_observations}
                    if closed_rule_observations is not None else {})
-            return backtest(V, st, light="trades", now=now,prior_basket_pnl=prior,**audit)["trades"]
+            return backtest(V, st, light="trades", now=now,prior_basket_pnl=prior,
+                            prior_single_pnl=single_prior,**audit)["trades"]
         finally:
             BASE_TF = previous_base
 
@@ -22007,7 +22072,7 @@ function drawPane(cv, o, R) {
   (o.bars || []).forEach(k => { if (barVisible(k.t)) vals.push(k.h, k.l); });
   (o.lines || []).forEach(L => { if (!L.hide) L.data.forEach(p => { if (vis(p.t)) vals.push(p.v); }); });
   (o.steps || []).forEach(L => L.pts.forEach(p => { if (vis(p.t)) vals.push(p.v); })); (o.hl || []).forEach(v => vals.push(v)); (o.hlines || []).forEach(L => vals.push(L.v));
-  (o.hist || []).forEach(k => { if (vis(k.t)) vals.push(k.v, 0); });
+  (o.hist || []).forEach(k => { if (vis(k.t) && volumeCount(k.v)) vals.push(k.v, 0); });
   (o.marks||[]).filter(visibleMark).forEach(m=>vals.push(m.p));
   vals=vals.filter(Number.isFinite);
   g.fillStyle = '#10151d'; g.fillRect(0, 0, W, H);
@@ -22045,7 +22110,7 @@ function drawPane(cv, o, R) {
   }
   // FVG বক্স ও ভলিউম হিস্টোগ্রাম
   (o.boxes || []).forEach(bx => { const xa = X(bx.a), xb = X(bx.b + markStep), y1 = Y(bx.hi), y2 = Y(bx.lo); g.fillStyle = bx.k === 'bull' ? 'rgba(38,194,129,.14)' : 'rgba(255,93,93,.14)'; g.fillRect(xa, y1, Math.max(xb - xa, 2), Math.max(y2 - y1, 1)); g.fillStyle = bx.k === 'bull' ? '#26c281' : '#ff5d5d'; g.font = '9px sans-serif'; g.textAlign = 'left'; g.fillText('FVG', xa + 2, y1 + 8); });
-  (o.hist || []).forEach(k => { if (!vis(k.t)) return; const w = Math.max(1, (X(k.t + o.step) - X(k.t)) * 0.7), xc = X(k.t + o.step / 2); g.fillStyle = k.up ? 'rgba(38,194,129,.7)' : 'rgba(255,93,93,.7)'; g.fillRect(xc - w / 2, Y(k.v), w, Math.max(1, Y(0) - Y(k.v))); });
+  (o.hist || []).forEach(k => { if (!vis(k.t) || !volumeCount(k.v)) return; const w = Math.max(1, (X(k.t + o.step) - X(k.t)) * 0.7), xc = X(k.t + o.step / 2); g.fillStyle = k.up ? 'rgba(38,194,129,.7)' : 'rgba(255,93,93,.7)'; g.fillRect(xc - w / 2, Y(k.v), w, Math.max(1, Y(0) - Y(k.v))); });
   // ক্যান্ডেল
   (o.bars || []).forEach(k => {
     if(!barVisible(k.t))return;
@@ -22316,6 +22381,7 @@ async function openChart(i, legIndex=0, focusLeg=false) {
     displayCache.set(minutes,result);return result;
   };
   let display=displayFor(CHS.displayMinutes),rangeSelect=null;
+  const volume=chartVolumeEvidence(d);
   const zone = mIn && mOut && selected.exit_is_mark!==true ? {a: mIn.t, b: mOut.t + base, color: win ? 'rgba(38,194,129,.07)' : 'rgba(255,93,93,.07)'} : null;
   const lv = nm => (d.lines || []).find(l => l.name === nm);
   const bands = [];
@@ -22351,7 +22417,10 @@ async function openChart(i, legIndex=0, focusLeg=false) {
     if(v!=='prem'&&display.spot.length){
       list.push(['spot',Hm,{title:'Index Spot '+display.spotStep/60+'m',bars:display.spot,step:display.spotStep,markStep:tfs,lstep:tfs,lines:lines(d.overlays,'s:'),zone,boxes:CHS.fvg?d.fvg:[],hlines:[
         d.pdh!=null?{v:d.pdh,name:'PDH',color:'#8b96a8'}:null,d.pdl!=null?{v:d.pdl,name:'PDL',color:'#8b96a8'}:null].filter(Boolean),marks:display.spotMarks.map(m=>Object.assign({win},m))}]);
-      if(CHS.vol&&d.vol&&d.vol.length)list.push(['vol',90,{title:'Volume '+d.tf+'m (RVOL: '+rvolTxt(d)+')',step:tfs,lstep:tfs,hist:d.vol,zone}]);
+      if(CHS.vol){
+        children.push(h('div',{class:'note',id:'gbTradechartVolumeEvidence',role:'status'},'Recorded chart-input volume '+d.tf+'m · Positive '+volume.positive+' · Zero '+volume.zero+' · Unknown '+volume.unknown+' · RVOL '+rvolTxt(d,volume)+' (last recorded / prior same-session bars). Model-input volume can be a futures proxy; not order-book depth.'+(d.volume_evidence_version===1?'':' Legacy retained volume: original count completeness is not verified.')));
+        if(volume.positive+volume.zero)list.push(['vol',90,{title:'Volume '+d.tf+'m (RVOL: '+rvolTxt(d,volume)+')',step:tfs,lstep:tfs,hist:volume.bars,zone}]);
+      }
       (d.panes||[]).forEach((p,k)=>list.push(['sp'+k,110,{title:p.name+' · '+d.tf+'m source',step:tfs,lstep:tfs,lines:[{name:'',data:p.data,color:'#56b6c2'}],hl:p.hl,zone}]));
     }else if(v!=='prem')children.push(h('div',{class:'warn'},'No complete Index Spot display candles at the selected interval.'));
     if(v!=='spot'&&display.prem.length){
@@ -22419,7 +22488,10 @@ async function openChart(i, legIndex=0, focusLeg=false) {
       }));
     };
     infoTime.textContent=hmOf(t)+' IST';
+    const recordedVolume=find(volume.bars,t,tfs);
     info.replaceChildren(prices('Index Spot',a),prices('Option Premium',b),
+      h('section',{},h('b',{class:'gb-tradechart-detail-title'},'Recorded chart-input volume '+d.tf+'m'),
+        row('Volume',volumeCount(recordedVolume?.v)?String(recordedVolume.v):'Unavailable',volumeCount(recordedVolume?.v)?'':'gb-tradechart-unavailable')),
       ...[indicators('Spot indicators',[...(d.overlays||[]),...(d.panes||[])]),
           indicators('Premium indicators',[...(d.pov||[]),...(d.ppan||[])])].filter(Boolean));
   }
@@ -22502,7 +22574,30 @@ async function openChart(i, legIndex=0, focusLeg=false) {
   drawCtl(); build(); drawCtxBox();
   ov.append(h('div', {class: 'note', style: 'margin:0 10px 24px'}, 'Entry = recorded entry (blue); Exit = recorded exit (green/red). MTM is a mark, not an exit. Price-level labels identify the entry level, initial SL, targets and Trail SL; displaced badges connect to their exact recorded anchors. Indicators are those used by this case.'));
 }
-function rvolTxt(d) { try { const v = d.vol.map(x => x.v), n = v.length; if (n < 6) return '–'; const avg = v.slice(0, n - 1).reduce((a, b) => a + b, 0) / (n - 1); return (v[n - 1] / avg).toFixed(2) + '×'; } catch (e) { return '–'; } }
+function volumeCount(v){return Number.isSafeInteger(v)&&v>=0;}
+function chartVolumeEvidence(d){
+  const points=new Map(), duplicates=new Set();
+  for(const p of Array.isArray(d.vol)?d.vol:[]){
+    if(!p||!Number.isSafeInteger(p.t))continue;
+    if(points.has(p.t))duplicates.add(p.t);
+    points.set(p.t,p);
+  }
+  let positive=0,zero=0,unknown=0;
+  const bars=(Array.isArray(d.spot)?d.spot:[]).map(b=>{
+    const p=points.get(b.t),v=p&&!duplicates.has(b.t)&&volumeCount(p.v)?p.v:null;
+    if(v===null)unknown++;else if(v===0)zero++;else positive++;
+    return {t:b.t,v,up:b.c>=b.o};
+  });
+  return {bars,positive,zero,unknown};
+}
+function rvolTxt(d,evidence=chartVolumeEvidence(d)){
+  const {bars,unknown}=evidence,n=bars.length,step=d.tf*60;
+  if(n<6||unknown||!Number.isSafeInteger(step)||step<=0||
+      !Number.isSafeInteger(d.open)||bars.some((b,i)=>b.t!==d.open+i*step))return 'Unavailable';
+  const avg=bars.slice(0,-1).reduce((a,b)=>a+b.v/(n-1),0);
+  const ratio=avg>0?bars[n-1].v/avg:NaN;
+  return Number.isFinite(ratio)?ratio.toFixed(2)+'×':'Unavailable';
+}
 function drawCtx(cv, d) {
   const W = Math.max(cv.parentNode.clientWidth - 20, 220), H = 190, dpr = Math.min(window.devicePixelRatio || 1, 2);
   cv.width = W * dpr; cv.height = H * dpr; cv.style.width = W + 'px'; cv.style.height = H + 'px'; const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0);

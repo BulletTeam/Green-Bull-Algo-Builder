@@ -1,0 +1,48 @@
+"""Explicit owner diagnostic UI; no automatic refresh or execution."""
+HTML="""<details id="quantRetainedStress" class="card" hidden><summary>Chart and retained index stress</summary>
+<p>Existing authorized chart observations and stored Upstox Nifty 50 / Nifty Bank minutes only. No new subscription or protection action.</p>
+<button id="quantRetainedStressRead" type="button">Review retained stress evidence</button>
+<p id="quantRetainedStressStatus" role="status"></p></details>"""
+
+JS=r"""
+function retainedIndexStressText(r){
+ if(r?.live_orders_enabled!==false||r.execution_eligible!==false||r.market_coverage_verified!==false||
+    r.retained_index_sources?.live!==false||r.retained_index_sources.read_snapshots_atomic!==false)
+  throw Error('Unexpected diagnostic evidence scope');
+ const readings=[...(r.instruments||[]),...(r.derivatives||[])].map(x=>x.key+' '+x.state+('return_pct' in x?' '+x.return_pct+'%':''));
+ const lanes=[...(r.benchmarks||[]),...(r.sectors||[])];
+ if(lanes.length!==2||lanes[0].key!=='N50'||lanes[1].key!=='BN')throw Error('Unexpected retained index scope');
+ const texts=lanes.map((x,i)=>{
+  if(x.source!=='stored_upstox_provider_final'||x.source_key!==(i===0?'NSE_INDEX|Nifty 50':'NSE_INDEX|Nifty Bank')||
+     x.scope!==(i===0?'benchmark':'sector')||x.live!==false||x.execution_eligible!==false||x.live_orders_enabled!==false||
+     !['normal','warning','critical','unavailable'].includes(x.state))
+   throw Error('Unexpected retained index lane');
+  const title=i===0?'Nifty 50 benchmark':'Nifty Bank banking sector';
+  return title+' '+x.state+('return_pct' in x?' '+x.return_pct+'%':' · '+(x.reason||'unavailable'))+
+    ' · stored closed minutes '+(x.observed_closed_minutes??0)+'/'+(x.expected_closed_minutes??'?')+
+    ' · '+(x.closed_age_seconds===undefined?'freshness unavailable':x.closed_age_seconds+'s since close');
+ });
+ return 'Owner chart observations: '+(readings.join(' · ')||'unavailable')+
+    ' · Retained Upstox indices (not live): '+texts.join(' · ')+
+    ' · '+Object.entries(r.coverage||{}).map(([k,v])=>k+' '+v).join(' · ')+
+    ' · Banking sector only. Independent stored read snapshots, not market-wide breadth or account risk. Diagnostic only.';
+}
+function quantRetainedStressController(session){
+ const box=document.getElementById('quantRetainedStress'),button=document.getElementById('quantRetainedStressRead'),status=document.getElementById('quantRetainedStressStatus');
+ let revision=0,active=false;
+ function show(page){
+  const enabled=page==='mchart'&&session.isOwner();
+  if(enabled===active)return;
+  active=enabled;revision++;box.open=false;box.hidden=!enabled;button.disabled=false;status.textContent='';
+ }
+ button.onclick=async()=>{
+  if(!active||!session.isOwner())return;
+  const attempt=++revision,account=session.account(),current=()=>active&&revision===attempt&&session.isOwner()&&session.account()===account;
+  button.disabled=true;status.textContent='Reading retained stress evidence…';
+  try{const result=await session.request('/api/workspace/charts/stress-bundle',{});if(current())status.textContent=retainedIndexStressText(result);}
+  catch(e){if(current())status.textContent='Diagnostic unavailable: '+e.message;}
+  finally{if(current())button.disabled=false;}
+ };
+ return {show};
+}
+"""

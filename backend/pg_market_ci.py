@@ -806,6 +806,15 @@ def exercise_market(pools,root):
         assert c.post(dock+"/projects/read",json={"project_id":pid}).json()["revision"]==3
         saved_body={"criteria":None,"scan_id":scan_id,"after":None}
         assert c.post(scan+"/run",json=saved_body).json()["items"]==scanned["items"]
+        scan_lab=dict(id=str(uuid4()),name="Pinned scan Lab",kind="stock",members=[],strategy=None,
+            panels=[dict(id=str(uuid4()),tool="saved_scan",wide=False,note="",saved_scan_ref=dict(scan_id=scan_id,digest=saved_scan.json()["digest"]))])
+        scan_layout=dict(active=scan_lab["id"],labs=[scan_lab])
+        scan_project=dict(project_id=str(uuid4()),revision=0,name="Pinned scan project",layout=scan_layout)
+        persisted=c.post(dock+"/projects/save",json=scan_project)
+        assert persisted.status_code==200,persisted.text
+        wrong=json.loads(json.dumps(scan_project))
+        wrong["project_id"]=str(uuid4());wrong["layout"]["labs"][0]["panels"][0]["saved_scan_ref"]["digest"]="0"*64
+        assert c.post(dock+"/projects/save",json=wrong).status_code==404
         exact_page=c.post(scan+"/run",json=saved_body).json()
         selected_row=next(r for r in exact_page["items"] if r["symbol"]=="FIXTUREB")
         snapshot_body=dict(saved_body,expected_page_sha256=exact_page["evidence_sha256"],selected_ids=[selected_row["instrument_id"]])
@@ -844,6 +853,7 @@ def exercise_market(pools,root):
         assert c.post(dock+"/citations/strategy",json=strategy_cite).status_code==404
         assert c.post(setup,json=setup_body).status_code==404
         assert c.post(scan+"/run",json=saved_body).status_code==404
+        assert c.post(dock+"/projects/save",json=dict(scan_project,project_id=str(uuid4()))).status_code==404
         assert c.post(scan+"/snapshot",json=snapshot_body).status_code==404
         assert c.post(dock+"/dataset/scan",json=mapping_args).status_code==404
         assert c.post(dock+"/sheet/snapshot",json=scan_sheet).status_code==404
@@ -865,6 +875,9 @@ def exercise_market(pools,root):
         assert c.post(scan+"/archive",json={"scan_id":historical_id}).status_code==200
         assert c.post(scan+"/archive",json={"scan_id":scan_id}).json()["archived"]
         assert c.post(scan+"/run",json=saved_body).status_code==404
+        archived_ref=c.post(dock+"/projects/revision",json=dict(project_id=scan_project["project_id"],revision=1))
+        assert archived_ref.status_code==200 and archived_ref.json()["layout"]["labs"][0]["panels"][0]["saved_scan_ref"]==scan_lab["panels"][0]["saved_scan_ref"]
+        print("SAVED SCAN DOCK REFERENCE PASS: private exact persisted hash, foreign/wrong refs denied, archived owned ref reopen without run",flush=True)
         assert c.post(dock+"/dataset/scan",json=mapping_args).json()==mapped
         assert c.post(dock+"/sheet/snapshot",json=scan_sheet).json()==pl
 
