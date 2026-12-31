@@ -129,7 +129,7 @@ def historical_research(bundle,assumptions,engine=None):
                     implied_volatility_pct=None,iv_state="spot_unavailable" if s is None else "unavailable_model_bounds_or_expiry",
                     model_greeks=None,model_greeks_state="spot_unavailable" if s is None else "expiry_unavailable" if not years else "model_calculation_unavailable"))
                 previous=r
-            if greek_inputs:
+            if greek_inputs and callable(getattr(engine,'bs_greeks',None)):
                 # Same exact completed spot close and explicit time-to-expiry as
                 # fixed-IV pricing. No Greek at expiry, no inference from OI.
                 indices,spots,years=zip(*greek_inputs)
