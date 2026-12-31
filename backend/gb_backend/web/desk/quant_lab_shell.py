@@ -1719,12 +1719,12 @@ const quantUnread=(()=>{
 })();
 const quantWarm=(()=>{
  const cached=new Map(),versions=new Map();
- let timer=null,owner=null,generation=0;
+ let timer=null,owner=null,ownerRole=null,generation=0;
  const name=(surface,selection)=>surface==='instrument'?'instrument:'+selection?.exchange+':'+selection?.symbol:surface;
  const allowed=()=>!document.hidden&&gbQuantPage==='home'&&navigator.onLine!==false&&
       !navigator.connection?.saveData&&!['slow-2g','2g'].includes(navigator.connection?.effectiveType);
  const stop=()=>{
-  generation++;owner=null;clearTimeout(timer);timer=null;
+  generation++;owner=null;ownerRole=null;clearTimeout(timer);timer=null;
   for(const item of cached.values())item.abort.abort();
   cached.clear();versions.clear();
  };
@@ -1749,7 +1749,9 @@ const quantWarm=(()=>{
   finally{clearTimeout(timeout);if(!slot.value&&cached.get(key)===slot)cached.delete(key);}
  }
  function start(snapshot){
-  stop();owner=snapshot.uid;
+  stop();
+  if(!snapshot.uid||!['owner','trader','researcher','team_lead'].includes(snapshot.role))return;
+  owner=snapshot.uid;ownerRole=snapshot.role;
   if(!allowed())return;
   const uid=owner,seq=generation;
   const first=snapshot.watch.state==='available'?snapshot.watch.items[0]:null;
@@ -1772,16 +1774,16 @@ const quantWarm=(()=>{
   if(!item)return null;
   cached.delete(key);
   if(!item.value||performance.now()>item.expires){item.abort.abort();return null;}
-  const uid=owner,seq=generation,version=versions.get(surface)||0,abort=new AbortController();
+  const uid=owner,role=ownerRole,seq=generation,version=versions.get(surface)||0,abort=new AbortController();
   const timeout=setTimeout(()=>abort.abort(),1800);
   try{
    // Cookie may have changed in a different visible tab since preload.
    const r=await fetch('/api/auth/me',{credentials:'same-origin',mode:'same-origin',cache:'no-store',
       redirect:'error',signal:abort.signal,headers:{'X-GB-Principal':uid}});
    const data=r.ok?await r.json():null;
-   if(seq!==generation||owner!==uid||quantSession.account()!==uid||document.hidden)return null;
-   if(r.status===401||(r.ok&&data?.uid!==uid)){clearQuantSession('Session changed');return null;}
-   if(data?.uid!==uid||abort.signal.aborted||performance.now()>item.expires||
+   if(seq!==generation||owner!==uid||ownerRole!==role||quantSession.account()!==uid||document.hidden)return null;
+   if(r.status===401||(r.ok&&(data?.uid!==uid||data?.role!==role))){clearQuantSession('Session changed');return null;}
+   if(data?.uid!==uid||data?.role!==role||abort.signal.aborted||performance.now()>item.expires||
       version!==(versions.get(surface)||0))return null;
    return item.value;
   }catch(_){return null;}

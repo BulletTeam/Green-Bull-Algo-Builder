@@ -489,7 +489,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
         if surface not in ("instrument","builder","portfolio") or set(body)!={"surface","selection"}:
             return response({"error":"invalid_request"},400)
         me=await run_in_threadpool(auth.me,token)
-        if not expected or expected!=me["uid"]:
+        if not expected or expected!=me["uid"] or me.get("role") not in ("owner","trader","researcher","team_lead"):
             return response({"error":"profile_session_changed"},409)
         selection=body["selection"]
         if surface in ("builder","portfolio"):
@@ -527,7 +527,8 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
                     outcome="ready" if (h.get("source")=="manual_unverified" and
                         all(isinstance(x.get("items"),list) and len(x["items"])<=100 for x in (h,w))) else "unavailable"
                 # No private cache payload on a changed/revoked session or an oversized response.
-                if (await run_in_threadpool(auth.me,token))["uid"]!=expected:
+                current=await run_in_threadpool(auth.me,token)
+                if current["uid"]!=expected or current.get("role")!=me["role"]:
                     outcome="failed"
                     return response({"error":"profile_session_changed"},409)
                 if outcome=="ready" and len(json.dumps(data,separators=(",",":"),allow_nan=False).encode())>512*1024:
