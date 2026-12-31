@@ -126,6 +126,27 @@ def exercise(pools):
             assert d.post(prefs+"/save",json={"category":"market","enabled":True}).status_code==200
             assert d.post(quiet,json={"start_minute":None,"end_minute":None}).json()=={"quiet_hours":None}
 
+        # GB-12-04/05: use the actual canonical authenticated routes with
+        # migrated DB pools. The ordinary Profile may read its private settings;
+        # it must never reach the central admin data centre, even with an owner UID.
+        market_auth=PgIdentity(pools["identity"],pools["workspace"],market_reader=pools["reader"])
+        market_app=create_app(None,ORIGIN,auth=market_auth)
+        with TestClient(market_app,base_url=ORIGIN,headers={"Origin":ORIGIN}) as ma, \
+             TestClient(market_app,base_url=ORIGIN,headers={"Origin":ORIGIN}) as mt:
+            ma.cookies.set(COOKIE,a.cookies[COOKIE])
+            mt.cookies.set(COOKIE,d.cookies[COOKIE])
+            assert mt.get("/api/auth/me").json()["role"]=="researcher"
+            assert mt.get(profile).status_code==200
+            for path in ("/api/admin/data-center","/api/admin/data-center/reference",
+                         "/api/admin/data-center/archive-dates","/api/admin/data-center/derivatives"):
+                allowed=ma.get(path)
+                assert allowed.status_code==200,(path,allowed.text)
+                assert mt.get(path).status_code==403,path
+                denied=mt.get(path,headers={"X-GB-Principal":owner["uid"]})
+                assert denied.status_code in (403,409),(path,denied.status_code)
+            assert mt.post("/api/admin/data-center/inspect",json={
+                "first":"2026-01-05","last":"2026-01-05","isins":[],"indices":[]}).status_code==403
+        print("ADMIN DATA CENTRE HTTP PASS: actual owner-only archive/reference/derivatives; researcher Profile allowed and forged owner principal denied",flush=True)
         print("ADMIN HTTP PASS: owner account listing/reactivation, old session denied, secure panel assets",flush=True)
         assert a.get("/api/meta").status_code==404
         assert a.get("/api/pm/status").status_code==404
