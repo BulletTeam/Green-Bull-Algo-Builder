@@ -106,7 +106,7 @@ def app_factory():
             if os.environ.get("GB_STRESS_OBSERVER")=="alert_only":
                 from gb_backend.reliability.stress import StressObserver,DEFAULT_WARNING,DEFAULT_CRITICAL
                 stress=StressObserver(auth,warning=os.environ.get("GB_STRESS_WARNING_PCT",DEFAULT_WARNING),
-                                      critical=os.environ.get("GB_STRESS_CRITICAL_PCT",DEFAULT_CRITICAL))
+                                      critical=os.environ.get("GB_STRESS_CRITICAL_PCT",DEFAULT_CRITICAL),retained_index_alerts=True)
                 auth.stress_thresholds=(stress.warning,stress.critical)
                 stress.start()
                 auth.stress_observer=stress

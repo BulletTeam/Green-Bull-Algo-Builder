@@ -338,12 +338,20 @@ def replay(rows,**kwargs):
 
 class StressObserver:
     """One existing scoped chart per cycle, no new subscriptions or order calls."""
-    def __init__(self,auth,*,warning=DEFAULT_WARNING,critical=DEFAULT_CRITICAL,interval=3):
+    def __init__(self,auth,*,warning=DEFAULT_WARNING,critical=DEFAULT_CRITICAL,interval=3,retained_index_alerts=False):
         if type(interval) is not int or not 2<=interval<=30:raise ValueError("invalid interval")
         self.auth=auth;self.warning,self.critical=policy(warning,critical);self.interval=interval
         self.stop=Event();self.thread=None;self.cursor=0
+        if type(retained_index_alerts) is not bool:raise ValueError("invalid retained alert opt-in")
+        self.retained_index_alerts=None
+        if retained_index_alerts:
+            from .retained_index_alerts import RetainedIndexAlerts
+            self.retained_index_alerts=RetainedIndexAlerts(auth,self.warning,self.critical)
 
     def cycle(self):
+        if self.retained_index_alerts is not None:
+            try:self.retained_index_alerts.cycle()
+            except Exception:LOG.warning("Retained index stress alerts unavailable")
         sessions=self.auth.chart_sessions
         with sessions.lock:
             keys=list(sessions.sessions)

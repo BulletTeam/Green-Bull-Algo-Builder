@@ -76,6 +76,38 @@ def exercise_retained_index_stress(pools):
         with client() as c:
             assert c.post("/api/auth/login",json=dict(username="alice",password="ci-fixture-password-123")).status_code==200
             assert c.post(ROUTE,json={}).status_code==403
+    from gb_backend.reliability.stress import StressObserver
+    with auth.identity.transaction() as c:
+        owner=c.execute(text("SELECT uid FROM gb_identity.users WHERE role='owner' AND active AND username='owner'")).scalar_one()
+        alice=c.execute(text("SELECT uid FROM gb_identity.users WHERE username='alice'")).scalar_one()
+    def retained_events(who):
+        with auth.workspaces.workspace(who) as c:
+            return c.execute(text("""SELECT event_id,severity,execution_mode,message FROM gb_private.notifications
+                WHERE event_id LIKE 'stress_retained_index:%' ORDER BY event_id""")).mappings().all()
+    with patch("gb_backend.reliability.retained_index_alerts.stress_clock",return_value=NOW):
+        StressObserver(auth).cycle()
+        assert not retained_events(owner)
+        observer=StressObserver(auth,retained_index_alerts=True)
+        observer.cycle();observer.cycle()
+        events=retained_events(owner)
+        assert len(events)==1 and events[0]["severity"]=="critical" and events[0]["execution_mode"]=="informational",events
+        assert "Nifty 50 benchmark" in events[0]["message"] and "6/6 stored closed minutes" in events[0]["message"]
+        assert "Upstox provider-final; alert only" in events[0]["message"]
+        assert not retained_events(alice)
+        StressObserver(auth,retained_index_alerts=True).cycle()
+        assert retained_events(owner)==events
+        for username,visible in (("owner",True),("alice",False)):
+            with client() as c:
+                assert c.post("/api/auth/login",json=dict(username=username,password="ci-fixture-password-123")).status_code==200
+                answer=c.post("/api/workspace/notifications/list",json={"before":None})
+                assert answer.status_code==200,answer.text
+                seen=[x for x in answer.json()["items"] if x["event_id"].startswith("stress_retained_index:")]
+                assert bool(seen)==visible
+                if visible:assert seen[0]["execution_mode"]=="informational" and "alert only" in seen[0]["message"]
+    with patch("gb_backend.reliability.retained_index_alerts.stress_clock",return_value=NOW+timedelta(hours=7)):
+        StressObserver(auth,retained_index_alerts=True).cycle()
+        assert retained_events(owner)==events
+    print("RETAINED INDEX ALERT ONLY PG PASS: explicit opt-in, complete lane only, active owner RLS, restart dedup, stale no notice",flush=True)
     # Reuse the real canonical reader at a later closed-session cutoff. It
     # might contain every stored minute, but cannot claim current stress.
     from gb_backend.reliability.retained_index_stress import collect_retained_index_stress

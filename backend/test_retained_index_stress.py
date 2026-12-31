@@ -60,3 +60,50 @@ class RetainedIndexStress(TestCase):
         self.assertEqual(evaluate_retained_index(lane,symbol,label,r,NOW)["state"],"unavailable")
         self.assertTrue(all(x["reason"]=="storage_unavailable" for x in
             collect_retained_index_stress(None,now=NOW)["benchmarks"]+collect_retained_index_stress(None,now=NOW)["sectors"]))
+
+    def test_alert_only_requires_complete_fresh_lane_and_opt_in(self):
+        from threading import RLock
+        from types import SimpleNamespace
+        from gb_backend.reliability.retained_index_alerts import notices
+        from gb_backend.reliability.stress import StressObserver
+        with patch("gb_backend.database.pg_index_minutes.provider_final_index_minutes",
+                   side_effect=[receipt("N50"),receipt("BN",gap=True)]):
+            bundle=collect_retained_index_stress(object(),now=NOW)
+        alerts=notices(bundle,NOW)
+        self.assertEqual(len(alerts),2) # Primary down and opposing up excursion.
+        self.assertTrue(all(x["e"].startswith("stress_retained_index:N50:") for x in alerts))
+        self.assertTrue(all("Upstox provider-final; alert only" in x["m"] for x in alerts))
+        self.assertEqual(notices(bundle,NOW+timedelta(minutes=1)),[])
+        self.assertEqual(notices(bundle,NOW+timedelta(hours=7)),[])
+        auth=SimpleNamespace(chart_sessions=SimpleNamespace(lock=RLock(),sessions={}),market_reader=object())
+        with patch("gb_backend.reliability.retained_index_alerts.collect_retained_index_stress",return_value=bundle) as read, \
+             patch("gb_backend.reliability.retained_index_alerts.stress_clock",side_effect=[NOW,NOW+timedelta(minutes=1),NOW]):
+            StressObserver(auth).cycle()
+            read.assert_not_called()
+            obs=StressObserver(auth,retained_index_alerts=True)
+            # Stale publication clock: should return before identity access.
+            obs.cycle();obs.cycle()
+            self.assertEqual(read.call_count,1)
+
+
+    def test_alert_waiting_for_workspace_does_not_publish_previous_bucket(self):
+        from contextlib import contextmanager
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from gb_backend.reliability.retained_index_alerts import RetainedIndexAlerts
+        with patch("gb_backend.database.pg_index_minutes.provider_final_index_minutes",
+                   side_effect=[receipt("N50"),receipt("BN",gap=True)]):
+            bundle=collect_retained_index_stress(object(),now=NOW)
+        identity=Mock();c=Mock()
+        identity.execute.return_value.scalars.return_value.all.return_value=["fixture-owner"]
+        @contextmanager
+        def txn():yield identity
+        @contextmanager
+        def workspace(owner):yield c
+        auth=SimpleNamespace(identity=SimpleNamespace(transaction=txn),
+                             workspaces=SimpleNamespace(workspace=workspace),market_reader=object())
+        with patch("gb_backend.reliability.retained_index_alerts.collect_retained_index_stress",return_value=bundle), \
+             patch("gb_backend.reliability.retained_index_alerts.stress_clock",
+                   side_effect=[NOW,NOW,NOW,NOW+timedelta(minutes=1)]):
+            RetainedIndexAlerts(auth,"0.75","1.50").cycle()
+        c.execute.assert_not_called()
