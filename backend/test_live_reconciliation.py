@@ -186,6 +186,96 @@ class TestLiveReconciliation(unittest.TestCase):
             self.assertEqual(reserve.call_count,2)
 
 
+
+    def test_two_phase_reservation_rechecks_freshness_after_waiting_for_owner_lock(self):
+        from gb_backend.execution.live_reconciliation import coordinate_saved_live_action
+        from datetime import timedelta
+        now=self.worker.clock()
+        state=dict(account_id=str(self.b));fence=(3,"digest")
+        candidate=dict(leg_id=str(uuid4()),contract={"trading_symbol":"TEST"},side="buy",quantity=5)
+        preview=dict(state="fresh_execution_limit_required",candidate=candidate)
+        for quote_time,delay,expected in ((now,timedelta(seconds=6),"stale_or_mismatched_execution_limit"),
+                               (now,timedelta(minutes=1),"decision_window_changed"),
+                               (now,timedelta(seconds=-1),"decision_window_changed"),
+                               (datetime(2026,12,4,18,29,58,tzinfo=timezone.utc),
+                                timedelta(seconds=3),"decision_window_changed")):
+            current=[quote_time]
+            calls=[0]
+            def scope(*args):
+                calls[0]+=1
+                if calls[0]==2:
+                    current[0]+=delay  # owner-lock acquisition delayed after quote returned
+                return {},None,state,fence
+            reserve=Mock(return_value=preview)
+            def reservation(c,owner,run,*,now,limit_evidence=None,**kwargs):
+                if limit_evidence is not None:
+                    return {"state":"reserved_for_review"}
+                return preview
+            reserve.side_effect=reservation
+            with self.subTest(quote_time=quote_time,delay=delay),patch(
+                    "gb_backend.execution.live_reconciliation._saved_action_scope",side_effect=scope),patch(
+                    "gb_backend.execution.live_reconciliation.reserve_next_saved_live_action",reserve):
+                result=coordinate_saved_live_action(self.auth.paper_worker_workspace,self.a,self.run,
+                    clock=lambda:current[0],read_limit=lambda *args:{"observed_at":quote_time},
+                    engine=None,route={},catalog={},samples={})
+                self.assertEqual(result["state"],expected)
+                self.assertFalse(any("limit_evidence" in call.kwargs for call in reserve.call_args_list))
+
+
+    def test_two_phase_reservation_rechecks_freshness_after_recomputing_decision(self):
+        from gb_backend.execution.live_reconciliation import coordinate_saved_live_action
+        from datetime import timedelta
+        now=self.worker.clock()
+        state=dict(account_id=str(self.b));fence=(3,"digest")
+        candidate=dict(leg_id=str(uuid4()),contract={"trading_symbol":"TEST"},side="buy",quantity=5)
+        preview=dict(state="fresh_execution_limit_required",candidate=candidate)
+        current=[now]
+        calls=[0]
+        def reservation(c,owner,run,*,now,limit_evidence=None,**kwargs):
+            calls[0]+=1
+            if limit_evidence is not None:
+                return {"state":"reserved_for_review"}
+            if calls[0]==2:
+                current[0]+=timedelta(seconds=6)
+            return preview
+        with patch("gb_backend.execution.live_reconciliation._saved_action_scope",
+                   return_value=({},None,state,fence)),patch(
+                "gb_backend.execution.live_reconciliation.reserve_next_saved_live_action",
+                side_effect=reservation) as reserve:
+            result=coordinate_saved_live_action(self.auth.paper_worker_workspace,self.a,self.run,
+                clock=lambda:current[0],read_limit=lambda *args:{"observed_at":now},
+                engine=None,route={},catalog={},samples={})
+        self.assertEqual(result["state"],"stale_or_mismatched_execution_limit")
+        self.assertEqual(reserve.call_count,2)
+        self.assertFalse(any("limit_evidence" in call.kwargs for call in reserve.call_args_list))
+
+
+    def test_two_phase_reservation_preserves_exact_five_second_boundary_and_denies_future_quote(self):
+        from gb_backend.execution.live_reconciliation import coordinate_saved_live_action
+        from datetime import timedelta
+        now=self.worker.clock()
+        state=dict(account_id=str(self.b));fence=(3,"digest")
+        candidate=dict(leg_id=str(uuid4()),contract={"trading_symbol":"TEST"},side="buy",quantity=5)
+        preview=dict(state="fresh_execution_limit_required",candidate=candidate)
+        reserved={"state":"reserved_for_review"}
+        for stamp,expected in (
+                (now-timedelta(seconds=5),"reserved_for_review"),
+                (now-timedelta(seconds=5,microseconds=1),"stale_or_mismatched_execution_limit"),
+                (now+timedelta(microseconds=1),"stale_or_mismatched_execution_limit"),
+                (now.replace(tzinfo=None),"stale_or_mismatched_execution_limit"),
+                (None,"stale_or_mismatched_execution_limit")):
+            with self.subTest(stamp=stamp),patch(
+                    "gb_backend.execution.live_reconciliation._saved_action_scope",
+                    return_value=({},None,state,fence)),patch(
+                    "gb_backend.execution.live_reconciliation.reserve_next_saved_live_action",
+                    side_effect=[preview,preview,reserved]) as reserve:
+                result=coordinate_saved_live_action(self.auth.paper_worker_workspace,self.a,self.run,
+                    clock=lambda:now,read_limit=lambda *args:{"observed_at":stamp},
+                    engine=None,route={},catalog={},samples={})
+                self.assertEqual(result["state"],expected)
+                self.assertEqual(any("limit_evidence" in call.kwargs for call in reserve.call_args_list),
+                                 expected=="reserved_for_review")
+
     def test_full_worker_selects_empty_observation_runs(self):
         worker=LiveReconciliation(self.auth,clock=self.worker.clock,owner_page=lambda after:[self.a],
             review_live=True,full_review=True)
