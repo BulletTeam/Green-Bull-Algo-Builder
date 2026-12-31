@@ -425,6 +425,55 @@ def _quant_scanner(browser, origin, alice, bob):
         p.locator("#quantChartOpen").click()
         expect(p.locator("#quantChartPlot svg")).to_be_visible()
         expect(p.locator("#quantChartStatus")).to_contain_text("NSE · FIXTUREB")
+        advanced=p.locator("#quantAdvancedResearchCard")
+        research_requests=[]
+        def track_chart_research(req):
+            if '/api/workspace/labs/equation' in req.url or '/api/workspace/labs/options/history/' in req.url:research_requests.append(req.url)
+        p.on("request",track_chart_research)
+        advanced.get_by_role("button",name="Open chart research",exact=True).click()
+        expect(advanced).to_contain_text("Selected NSE:FIXTUREB")
+        assert not research_requests,"opening chart research implicitly requested data"
+        with p.expect_response(lambda r:r.url.endswith('/api/workspace/labs/equation')) as one:
+            advanced.get_by_role("button",name="Calculate market equation",exact=True).click()
+        assert one.value.ok and one.value.json()["instruments"]==["NSE:FIXTUREB"]
+        expect(advanced.get_by_role("img",name="Exact-date derived price series",exact=True)).to_be_visible()
+        advanced.get_by_label("Chart comparison symbol",exact=True).fill("FIXTUREA")
+        advanced.get_by_role("button",name="Find chart comparison members",exact=True).click()
+        advanced.get_by_role("button",name="Add chart member FIXTUREA",exact=True).click()
+        with p.expect_response(lambda r:r.url.endswith('/api/workspace/labs/equation')) as pair:
+            advanced.get_by_role("button",name="Calculate market equation",exact=True).click()
+        assert pair.value.ok and pair.value.json()["instruments"]==["NSE:FIXTUREB","NSE:FIXTUREA"]
+        assert pair.value.json()["common_days"]==0
+        expect(advanced).to_contain_text("No paired values available")
+        expect(advanced.get_by_role("img",name="Exact-date derived price series",exact=True)).to_have_count(0)
+        # Central PG fixture has an exact paired BANKNIFTY archive; no provider transport.
+        advanced.get_by_label("Chart research view",exact=True).select_option("straddle_chart")
+        advanced.get_by_label("Historical data source",exact=True).select_option("archive")
+        advanced.get_by_label("Underlying",exact=True).select_option("BANKNIFTY")
+        advanced.get_by_label("Expiry year",exact=True).fill("2026")
+        advanced.get_by_label("Expiry month",exact=True).fill("11")
+        advanced.get_by_role("button",name="Load historical expiries",exact=True).click()
+        advanced.get_by_label("Listed expiry",exact=True).select_option("2026-11-27")
+        advanced.get_by_label("Strike prefix",exact=True).fill("24000")
+        advanced.get_by_role("button",name="Load listed contracts",exact=True).click()
+        advanced.get_by_label("BANKNIFTY 24000 CE",exact=True).check()
+        advanced.get_by_label("BANKNIFTY 24000 PE",exact=True).check()
+        advanced.get_by_label("Historical session",exact=True).fill("2026-11-26")
+        advanced.get_by_label("Fixed assumed IV %",exact=True).fill("20")
+        advanced.get_by_label("Assumed rate %",exact=True).fill("5")
+        with p.expect_response(lambda r:r.url.endswith('/api/workspace/labs/options/history/read')) as straddle:
+            advanced.get_by_role("button",name="Read completed historical session",exact=True).click()
+        assert straddle.value.ok,straddle.value.text()
+        result=straddle.value.json();assert result["archive_source"] and result["account_id"] is None and result["execution_eligible"] is False
+        assert result["report"]["straddles"][0]["points"][0]["observed_straddle"]=="180.00000000"
+        expect(advanced.get_by_role("img",name="Exact same-minute straddle",exact=True)).to_be_visible()
+        expect(advanced.get_by_role("img",name="Synthetic signed option-price difference",exact=True)).to_be_visible()
+        expect(advanced).to_contain_text("spot_unavailable")
+        assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        advanced.get_by_role("button",name="Close chart research",exact=True).click()
+        expect(advanced.locator('[data-chart-research-host]')).to_be_empty()
+        p.remove_listener("request",track_chart_research)
+        print("ADVANCED QUANT CHART RESEARCH PASS: canonical stored close series, unavailable common-date pair, central archive exact straddle/synthetic chart and no implicit requests")
         assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
         p.locator("#gbQuickTabs").get_by_role("button",name="FIXTUREB",exact=True).click()
         expect(p.locator("#quantInstrumentTitle")).to_have_text("FIXTUREB")
@@ -537,6 +586,8 @@ def _quant_scanner(browser, origin, alice, bob):
         expect(p.locator("#dockCommandPalette")).to_be_hidden()
         expect(p.locator("#dockCanvas")).to_contain_text("100.0000")
         assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        from pinned_chart_range_browser import exercise_pinned_chart_range_browser
+        exercise_pinned_chart_range_browser(p,origin)
         from option_archive_browser import exercise_option_archive_browser
         exercise_option_archive_browser(p,origin,_open_quant_page)
         _open_quant_page(p,"Builder")
@@ -1949,6 +2000,18 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#storedAdvancedPanel")).to_be_visible()
             expect(page.locator("#storedChart [data-candle]")).to_have_count(2)
             assert page.evaluate("window.storedFetchCount")==0
+            advance_research=page.locator("#deskAdvancedResearchCard")
+            advance_research.get_by_role("button",name="Open chart research",exact=True).click()
+            expect(advance_research).to_contain_text("Selected NSE:FIXTUREA")
+            advance_research.get_by_label("Chart research view",exact=True).select_option("price_equation")
+            with page.expect_response(lambda r:r.url.endswith('/api/workspace/labs/equation')) as derived:
+                advance_research.get_by_role("button",name="Calculate market equation",exact=True).click()
+            assert derived.value.ok and derived.value.json()["rows"][-1]["value"]=="105.00000000"
+            expect(advance_research.get_by_role("img",name="Exact-date derived price series",exact=True)).to_be_visible()
+            expect(page.locator("#storedChart [data-candle]")).to_have_count(2)
+            advance_research.get_by_role("button",name="Close chart research",exact=True).click()
+            expect(advance_research.locator('[data-chart-research-host]')).to_be_empty()
+            print("ADVANCED DESK CHART RESEARCH PASS: canonical signed close equation beside unchanged observed candles")
             page.evaluate("window.fetch=window.storedOriginalFetch")
             page.locator("#storedClear").click()
             page.locator("#storedHorizontal").click()

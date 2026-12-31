@@ -2,6 +2,7 @@
 from pathlib import Path
 
 from .desk_chart_view import RESEARCH_CLOSE_CHART_JS
+from .desk.advanced_chart_research import HTML as ADVANCED_RESEARCH_HTML, JS as ADVANCED_RESEARCH_JS, CSS as ADVANCED_RESEARCH_CSS
 
 INSTRUMENT_HTML = """
 <section id="instrumentHome" hidden><div class="research-top"><button id="instrumentBack" type="button">← Workspace</button>
@@ -21,6 +22,7 @@ INSTRUMENT_HTML = """
 <p id="advancedDiagnosticNote">Read-only chart diagnostic. Enter an exact broker instrument token independently; no verified link to the selected instrument yet. Do not use this chart to infer order identity.</p>
 <section id="storedAdvancedPanel" class="research-card" hidden><h3>Stored historical chart</h3><p>PostgreSQL daily observations · SMA 20 / 50 from research engine · no verified live mapping</p><p id="storedChartStatus" role="status"></p><div id="storedChart"></div><div class="research-row"><button id="storedHorizontal" type="button" disabled>Horizontal line</button><button id="storedTrend" type="button" disabled>Trendline</button><button id="storedClear" type="button" disabled>Clear drawings</button><button id="storedSave" type="button" disabled>Save drawings</button><button id="storedGPU" type="button" aria-pressed="false">WebGL candles</button></div><p id="storedDrawingStatus" role="status"></p></section>
 <div id="advancedChartMount"></div>
+<div id="deskAdvancedResearchCard" hidden>""" + ADVANCED_RESEARCH_HTML + """</div>
 <div id="advancedRunPanel" hidden><p id="advancedRunStatus" role="status"></p><button id="advancedRunRefresh" type="button">Refresh checkpoint</button><div id="advancedRunChart"></div><div id="advancedRunMarkers"></div><div id="runStreamPanel"><h3>Groww market observations</h3><p>One-minute observed candles, internal one-second OHLC. Not a complete tick tape, not execution prices or fills.</p><button id="runStreamStart" type="button">Start market observations</button><button id="runStreamStop" type="button" disabled>Stop observations</button><p id="runStreamStatus" role="status"></p><div id="runStreamChart"></div></div></div>
 <div id="advancedTradeActions" class="trade-actions"><button id="advancedSell" class="sell-ticket" type="button">Sell</button><button id="advancedBuy" class="buy-ticket" type="button">Buy</button></div></section>
 <dialog id="orderTicket" aria-labelledby="ticketTitle"><button id="ticketBack" type="button">Close order popup</button><h2 id="ticketTitle"></h2><p id="ticketIdentity"></p>
@@ -144,7 +146,8 @@ function tbl(headers,rows){
 """
 _run_renderer = ("(() => {"+_payoff_view+_payoff_asset.read_text(encoding="utf-8")
                  +"\nreturn {drawPayoff,impliedCloseIV};})()") if _payoff_asset.is_file() else "null"
-INSTRUMENT_JS = "const runPayoffTools="+_run_renderer+";const drawRunPayoff=runPayoffTools?.drawPayoff;\n" + RESEARCH_CLOSE_CHART_JS + r"""
+INSTRUMENT_CSS += ADVANCED_RESEARCH_CSS
+INSTRUMENT_JS = "const runPayoffTools="+_run_renderer+";const drawRunPayoff=runPayoffTools?.drawPayoff;\n" + RESEARCH_CLOSE_CHART_JS + ADVANCED_RESEARCH_JS + r"""
 let instrumentSelection=null,ticketScope=null,ticketRevision=0,instrumentAccounts=[],instrumentHoldings=[],instrumentRouting=null;
 const instrumentPages=['instrumentHome','instrumentAdvanced'];
 let researchRevision=0,researchData=null,researchRange=60;
@@ -333,7 +336,7 @@ function closeOrderTicket(){
  $('ticketForm').reset();$('ticketResult').replaceChildren();$('ticketAccount').replaceChildren();
  $('ticketTitle').textContent='';$('ticketIdentity').textContent='';
 }
-function hideInstrumentPages(){closeOrderTicket();for(const id of instrumentPages)$(id).hidden=true;}
+function hideInstrumentPages(){closeOrderTicket();for(const id of instrumentPages)$(id).hidden=true;clearAdvancedResearchCard($('deskAdvancedResearchCard'));$('deskAdvancedResearchCard').hidden=true;}
 function restoreChartMount(){if($('chartDiagnostic').parentElement!==$('chartOriginalMount'))$('chartOriginalMount').append($('chartDiagnostic'));}
 function resetInstrumentFlow(){
  clearInstrumentWarm();clearRunChart();resetGB();clearResearch();ticketRevision++;instrumentSelection=null;ticketScope=null;instrumentAccounts=[];instrumentHoldings=[];instrumentRouting=null;
@@ -352,7 +355,7 @@ function showInstrumentPage(id){
  $('workspace').classList.add('instrument-open');
  if(id==='instrumentAdvanced'&&researchData)gbPopupUseContext(researchData);
  gbPopupRenderAlert();
- if(id==='instrumentAdvanced'){$('advancedChartMount').append($('chartDiagnostic'));$('advancedTitle').textContent='Advanced Chart · '+instrumentSelection.symbol;renderStoredHistory();$('advancedBuy').textContent='Buy '+instrumentSelection.symbol+' (preview)';$('advancedSell').textContent='Sell '+instrumentSelection.symbol+' (preview)';}
+ if(id==='instrumentAdvanced'){$('advancedChartMount').append($('chartDiagnostic'));$('advancedTitle').textContent='Advanced Chart · '+instrumentSelection.symbol;renderStoredHistory();$('deskAdvancedResearchCard').hidden=false;const selected=instrumentSelection;bindAdvancedResearchCard($('deskAdvancedResearchCard'),selected,()=>instrumentSelection===selected&&!$('instrumentAdvanced').hidden&&!$('workspace').hidden&&!runChartSelection);$('advancedBuy').textContent='Buy '+instrumentSelection.symbol+' (preview)';$('advancedSell').textContent='Sell '+instrumentSelection.symbol+' (preview)';}
  else restoreChartMount();
 }
 function openInstrument(item){

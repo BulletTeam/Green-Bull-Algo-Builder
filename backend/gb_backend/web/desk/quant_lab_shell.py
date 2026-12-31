@@ -13,6 +13,7 @@ import json
 from ..desk_chart_view import CHART_CSS, CHART_JS, RESEARCH_CLOSE_CHART_JS
 from ..desk_gb_ai import AI_CSS, GB_POPUP_PREVIEW_HTML
 from .chart_divergence import JS as DIVERGENCE_JS
+from .advanced_chart_research import HTML as ADVANCED_RESEARCH_HTML, JS as ADVANCED_RESEARCH_JS, CSS as ADVANCED_RESEARCH_CSS
 from .quant_terminal_theme import CSS as QUANT_TERMINAL_CSS
 from .client import NOTICE_LINE_JS, PORTFOLIO_JS, STRATEGY_LIBRARY_JS
 from .markup import (
@@ -1688,8 +1689,10 @@ const quantResearch=(()=>{
     "for(const v of scanColumns.map(k=>r[k]))tr.insertCell().textContent=v??'Unavailable';",
     "for(const k of scanColumns){const td=tr.insertCell();"
     "if(k==='symbol')td.append(quantInstrumentLink(r));else td.textContent=r[k]??'Unavailable';}",
-) + r"""
+) + ADVANCED_RESEARCH_JS + r"""
 
+ function clearChartResearch(){clearAdvancedResearchCard($('quantAdvancedResearchCard'));}
+ function bindChartResearch(){const selected=quantSelectedInstrument,owner=principal;bindAdvancedResearchCard($('quantAdvancedResearchCard'),selected,()=>principal===owner&&!!owner&&gbQuantPage==='mchart'&&quantSelectedInstrument===selected);}
  let fundRevision=0,fundAbort=null;
  const fundForm=$('quantFundForm'), fundStatus=$('quantFundStatus'), fundEvidence=$('quantFundEvidence');
  function resetFund(clearSelection=false){
@@ -1813,7 +1816,7 @@ const quantResearch=(()=>{
     dockBookFill(d,key,receipt);host.append(d);
    }
   },
-  resetSetupScan,refresh:refreshScanLibrary
+  resetSetupScan,refresh:refreshScanLibrary,clearChartResearch,bindChartResearch
  };
 })();
 const quantNavigation=(()=>{
@@ -2569,7 +2572,7 @@ const quantPopup=(()=>{
 })();
 
 function clearQuantChart(){
- ++quantChartRequest;quantPopup.viewport(null);quantInstrumentChart?.dispose();quantInstrumentChart=null;$('#quantChartPlot').replaceChildren();
+ ++quantChartRequest;quantPopup.viewport(null);quantInstrumentChart?.dispose();quantInstrumentChart=null;$('#quantChartPlot').replaceChildren();if(typeof quantResearch!=='undefined'){quantResearch.clearChartResearch();if(gbQuantPage==='mchart')quantResearch.bindChartResearch();}
  $('#quantChartStrategyItems')?.replaceChildren();
  const status=$('#quantChartStrategyStatus');if(status)status.textContent='Choose an index to see matching saved revisions.';
 }
@@ -3223,7 +3226,7 @@ def quant_lab_preview_document():
     if "</script" in js.lower():
         raise RuntimeError("Unexpected script element terminator in native assets")
     css+="\n#bellbtn,#fsbtn,#avatar,.bar{display:none!important}"
-    css+=RESEARCH_CSS+CHART_CSS+BUILDER_CSS+AI_CSS+"""
+    css+=RESEARCH_CSS+CHART_CSS+BUILDER_CSS+AI_CSS+ADVANCED_RESEARCH_CSS+"""
 #t-home .quant-home-strip{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:0 0 12px}
 #t-home .quant-home-index{display:grid;gap:4px;text-align:left;min-width:0;padding:9px 12px;border:1px solid #25352c;border-radius:6px;background:#131b16;color:#e6f1e9;font:inherit;cursor:pointer}
 #t-home .quant-home-index[aria-pressed=true]{border-color:#42cb7a}
@@ -3483,7 +3486,7 @@ html:has(#drawer[open]){overflow:hidden}
         '<aside class="card" id="quantChartStrategies" aria-label="Matching saved strategies">'
         '<header><h3>Saved strategies</h3><button class="btn" type="button" id="quantChartStrategyRefresh">Refresh</button></header>'
         '<p>Matching saved revisions only. Not live signals or orders.</p><p id="quantChartStrategyStatus" role="status"></p>'
-        '<div id="quantChartStrategyItems"></div></aside></div></section>'),1)
+        '<div id="quantChartStrategyItems"></div></aside></div><div id="quantAdvancedResearchCard">'+ADVANCED_RESEARCH_HTML+'</div></section>'),1)
     marker='<section id="t-stock" aria-label="Instrument Home" hidden>'
     template=template.replace(marker,
         '<section id="t-quant-labs" aria-label="Research Workspace" hidden><h2>Research Workspace</h2>'
