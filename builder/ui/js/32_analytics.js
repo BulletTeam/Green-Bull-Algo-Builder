@@ -91,7 +91,7 @@ function drawAdv(root, V) {
     ['Sortino', f2(V.sortino), 'শুধু লসের ওঠানামা ধরে'],
     ['Calmar (বার্ষিক নেট ÷ Max DD)', f2(V.calmar), '১+ গ্রহণযোগ্য'],
     ['SQN', f2(V.sqn), '২+ ভালো, ৩+ খুব ভালো (১০০+ ট্রেডে অর্থপূর্ণ)'],
-    ['E-ratio (গড় MFE ÷ গড় MAE)', f2(V.eratio), '১-এর বেশি = এন্ট্রিতে সামান্য ধার আছে'],
+    ['E-ratio (গড় MFE ÷ গড় MAE)', (V.excursion_evidence||legacySingleExcursions(LAST?.trades))?f2(V.eratio):'Unavailable', 'Comparable modeled excursion basis only; not proven entry edge'],
     ['বার্ষিক নেট (আনুমানিক)', pn(V.ann_net) + ' (' + V.ann_pct.toFixed(0) + '% মূলধনের)', V.days + ' ট্রেডিং-দিনের ভিত্তিতে'],
     ['সবচেয়ে লম্বা আন্ডারওয়াটার', V.uw_max + ' দিন', 'এখন: ' + V.uw_now + ' দিন'],
     ['গড় নথিভুক্ত মডেল বিনিয়োগ', V.avg_deployed==null?'Unavailable':inr(V.avg_deployed), 'ROI: '+(V.roi_deployed==null?'Unavailable':V.roi_deployed.toFixed(1)+'%')+(V.deployment_coverage?' · '+V.deployment_coverage.observed+'/'+V.deployment_coverage.total+' trades with deployment evidence':'')],
@@ -130,32 +130,51 @@ function drawAdv(root, V) {
     root.append(tbl(['এন্ট্রির পর','Complete horizon / trades','গড় MFE %','গড় MAE %','E-ratio'],V.eratio_decay.map(e=>[e.min+' মিনিট',e.n+' / '+(e.total??'–'),e.mfe.toFixed(1),e.mae.toFixed(1),e.ratio==null?'Unavailable':f2(e.ratio)])));
     root.append(h('div', {class: 'note'}, 'Counterfactual post-entry excursion, not actual trade P&L. Only complete observed horizons are included. Selecting a time-stop here does not establish an out-of-sample edge.'));
   }
-  /* MAE/MFE স্ক্যাটার */
+  /* MAE/MFE scatter: independent denominators, no aggregate overlay. */
   root.append(h('h3', {}, '🎯 MAE বনাম MFE (প্রতি ট্রেড)'));
-  const cv = h('canvas', {style: 'width:100%;height:230px;background:#10151d;border-radius:10px'});
-  root.append(cv);
-  root.append(h('div', {class: 'note'}, 'অনুভূমিক = সর্বোচ্চ উল্টো যাওয়া (MAE %), উল্লম্ব = সর্বোচ্চ ফেভারে যাওয়া (MFE %)। সবুজ = জেতা, লাল = হারা। ঐতিহাসিক বণ্টন দেখে স্টপ বদলানোর সিদ্ধান্ত নেওয়া যায় না। আলাদা ডেটায় নিয়ম যাচাই করুন।'));
-  const draw = () => {
-    if (!cv.isConnected || !cv.clientWidth) return;
-    const W = cv.clientWidth || 340, H = 230, dpr = Math.min(window.devicePixelRatio || 1, 2);
-    cv.width = W * dpr; cv.height = H * dpr; const g = cv.getContext('2d'); g.scale(dpr, dpr);
-    let slv = null, tpv = null;
-    try { const cs = (JSON.parse(LASTRUN || JSON.stringify(S)).cases || []).filter(c => c.on); const c = cs[0]; if (c && !(c.legs && c.legs.length > 1)) { if (c.sl && c.sl.mode === 'pct') slv = +c.sl.val; if (c.tp && c.tp.mode === 'pct') tpv = +c.tp.val; } } catch (e) {}
-    const P = V.scatter, mx = Math.max(10, slv || 0, ...P.map(p => p[0])) * 1.05, my = Math.max(10, tpv || 0, ...P.map(p => p[1])) * 1.05, L = 34, B = 20;
-    g.strokeStyle = '#1c2431'; g.fillStyle = '#7d889b'; g.font = '10px sans-serif';
-    for (let i = 0; i <= 4; i++) {
-      const x = L + (W - L - 6) * i / 4, y = 6 + (H - B - 6) * (1 - i / 4);
-      g.beginPath(); g.moveTo(x, 6); g.lineTo(x, H - B); g.stroke(); g.beginPath(); g.moveTo(L, y); g.lineTo(W - 6, y); g.stroke();
-      g.textAlign = 'center'; g.fillText((mx * i / 4).toFixed(0), x, H - 6); g.textAlign = 'right'; g.fillText((my * i / 4).toFixed(0), L - 3, y + 3);
-    }
-    const XX = v => L + v / mx * (W - L - 6), YY = v => 6 + (H - B - 6) * (1 - v / my);
-    P.forEach(p => { g.fillStyle = p[2] ? 'rgba(38,194,129,.55)' : 'rgba(255,93,93,.55)'; g.beginPath(); g.arc(XX(p[0]), YY(p[1]), 2.6, 0, 6.3); g.fill(); });
-    g.setLineDash([5, 3]); g.lineWidth = 1.3; g.font = 'bold 10px sans-serif';
-    if (slv) { g.strokeStyle = '#ff5d5d'; g.beginPath(); g.moveTo(XX(slv), 6); g.lineTo(XX(slv), H - B); g.stroke(); g.fillStyle = '#ff5d5d'; g.textAlign = 'left'; g.fillText('SL ' + slv + '%', XX(slv) + 3, 16); }
-    if (tpv) { g.strokeStyle = '#26c281'; g.beginPath(); g.moveTo(L, YY(tpv)); g.lineTo(W - 6, YY(tpv)); g.stroke(); g.fillStyle = '#26c281'; g.textAlign = 'right'; g.fillText('TP ' + tpv + '%', W - 8, YY(tpv) - 3); }
-    g.setLineDash([]);
-  };
-  SCAT_REDRAW = draw; setTimeout(draw, 0);
+  const ev=V.excursion_evidence;
+  const groups=Array.isArray(ev?.groups)?ev.groups:(legacySingleExcursions(LAST?.trades)&&Array.isArray(V.scatter)?[
+    {basis:'single_entry_premium_pct',scatter:V.scatter,eratio:V.eratio,observed:V.scatter.length,legacy:true}]:[]);
+  const draws=[];
+  if(ev)root.append(h('div',{class:'note'},'Observed '+ev.observed+' / '+ev.total+' trades · unknown '+ev.unknown+'.'));
+  if(!groups.length)root.append(h('div',{class:'note'},'Comparable excursion evidence unavailable.'));
+  for(const group of groups){
+    root.append(h('h4',{},excursionBasisLabel(group.basis)+' · E-ratio '+f2(group.eratio)+' · '+group.observed+' observations'));
+    const cv=h('canvas',{style:'width:100%;height:230px;background:#10151d;border-radius:10px',role:'img','aria-label':excursionBasisLabel(group.basis)+' MAE/MFE scatter'});
+    root.append(cv,h('div',{class:'note'},'Horizontal MAE %, vertical MFE %. Green = win, red = loss, gray = flat'+(group.legacy?' (legacy loss/flat distinction unavailable)':'')+'. Display up to 1500 observations per group; historical model only.'));
+    const draw=()=>{
+      if(!cv.isConnected||!cv.clientWidth)return;
+      const W=cv.clientWidth||340,H=230,dpr=Math.min(window.devicePixelRatio||1,2);cv.width=W*dpr;cv.height=H*dpr;
+      const g=cv.getContext('2d');g.scale(dpr,dpr);
+      const P=group.scatter,L=34,B=20;
+      let slv=null,tpv=null;
+      // A single active single-leg strategy has comparable premium controls;
+      // never overlay the first case's limits onto heterogeneous strategies.
+      try{
+        const cases=JSON.parse(LASTRUN||JSON.stringify(S)).cases.filter(c=>c.on);
+        const c=cases.length===1?cases[0]:null;
+        if(group.basis==='single_entry_premium_pct'&&c&&!(c.legs?.length>1)){
+          if(c.sl?.mode==='pct'&&Number.isFinite(+c.sl.val)&&+c.sl.val>0)slv=+c.sl.val;
+          if(c.tp?.mode==='pct'&&Number.isFinite(+c.tp.val)&&+c.tp.val>0)tpv=+c.tp.val;
+        }
+      }catch(e){}
+      const mx=Math.max(10,slv||0,...P.map(p=>p[0]))*1.05,my=Math.max(10,tpv||0,...P.map(p=>p[1]))*1.05;
+      g.strokeStyle='#1c2431';g.fillStyle='#7d889b';g.font='10px sans-serif';
+      for(let i=0;i<=4;i++){
+        const x=L+(W-L-6)*i/4,y=6+(H-B-6)*(1-i/4);
+        g.beginPath();g.moveTo(x,6);g.lineTo(x,H-B);g.stroke();g.beginPath();g.moveTo(L,y);g.lineTo(W-6,y);g.stroke();
+        g.textAlign='center';g.fillText((mx*i/4).toFixed(0),x,H-6);g.textAlign='right';g.fillText((my*i/4).toFixed(0),L-3,y+3);
+      }
+      const XX=v=>L+v/mx*(W-L-6),YY=v=>6+(H-B-6)*(1-v/my);
+      P.forEach(p=>{g.fillStyle=p[2]===1?'rgba(38,194,129,.55)':p[2]===-1?'rgba(255,93,93,.55)':'rgba(160,170,180,.55)';g.beginPath();g.arc(XX(p[0]),YY(p[1]),2.6,0,6.3);g.fill();});
+      g.setLineDash([5,3]);g.lineWidth=1.3;g.font='bold 10px sans-serif';
+      if(slv){g.strokeStyle='#ff5d5d';g.beginPath();g.moveTo(XX(slv),6);g.lineTo(XX(slv),H-B);g.stroke();g.fillStyle='#ff5d5d';g.textAlign='left';g.fillText('SL '+slv+'%',XX(slv)+3,16);}
+      if(tpv){g.strokeStyle='#26c281';g.beginPath();g.moveTo(L,YY(tpv));g.lineTo(W-6,YY(tpv));g.stroke();g.fillStyle='#26c281';g.textAlign='right';g.fillText('TP '+tpv+'%',W-8,YY(tpv)-3);}
+      g.setLineDash([]);
+    };
+    draws.push(draw);
+  }
+  SCAT_REDRAW=()=>draws.forEach(draw=>draw());setTimeout(SCAT_REDRAW,0);
   /* হিটম্যাপ: দিন × সময় */
   const slots = [...new Set(V.heat_slot.map(x => x.slot))].sort(), dows = ['সোম', 'মঙ্গল', 'বুধ', 'বৃহ', 'শুক্র'];
   const hm = {}; let m1 = 1; V.heat_slot.forEach(x => { hm[x.dow + x.slot] = x.net; m1 = Math.max(m1, Math.abs(x.net)); });
