@@ -283,6 +283,8 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
         post_ops['/api/workspace/labs/sheet/import']=('lab_sheet_import',{'csv'})
         if hasattr(auth,'lab_sheet_xlsx_import'):
             post_ops['/api/workspace/labs/sheet/xlsx/import']=('lab_sheet_xlsx_import',{'workbook'})
+            if hasattr(auth,'lab_sheet_xlsx_preview_workbook'):
+                post_ops['/api/workspace/labs/sheet/xlsx/preview-workbook']=('lab_sheet_xlsx_preview_workbook',{'workbook'})
             post_ops['/api/workspace/labs/sheet/xlsx/export']=('lab_sheet_xlsx_export',{'kind','members','cells','report_ids'})
         post_ops['/api/workspace/labs/dataset']=('lab_dataset',{'report_id','start','end'})
         if hasattr(auth,'lab_dataset_transform'):
@@ -666,7 +668,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
             if path=='/api/workspace/notifications/delivery/receipt' and path in post_ops:body_limit=18432
             if path in ('/api/workspace/labs/sheet','/api/workspace/labs/sheet/snapshot','/api/workspace/labs/sheet/xlsx/export') and path in post_ops:body_limit=16384
             if path=='/api/workspace/labs/scenario/board' and path in post_ops:body_limit=32768
-            if path=='/api/workspace/labs/sheet/xlsx/import' and operational and hasattr(auth,'lab_sheet_xlsx_import'):body_limit=44000
+            if path in ('/api/workspace/labs/sheet/xlsx/import','/api/workspace/labs/sheet/xlsx/preview-workbook') and path in post_ops and operational:body_limit=44000
             if path=='/api/workspace/labs/attachments/create' and operational and hasattr(auth,'create_lab_attachment'):
                 from gb_backend.database.lab_attachments import MAX_ENCODED
                 body_limit=MAX_ENCODED+4096

@@ -1359,6 +1359,16 @@ class MarketMixin:
         from gb_backend.ai.research_artifacts import dataset
         return dataset(self.read_research(token,{"report_id":body["report_id"]}),body["start"],body["end"])
 
+    def lab_sheet_xlsx_preview_workbook(self,token,body):
+        from gb_backend.ai.research_workbook import preview_visible_workbook
+        from gb_backend.ai.research_evidence import canonical
+        with self.workspace(token) as (c,owner):pass
+        result=preview_visible_workbook(body["workbook"])
+        raw,digest=canonical(result)
+        with self.workspace(token) as (c,after):
+            if after!=owner:raise Denied("stale_or_missing")
+        return dict(canonical_json=raw,evidence_sha256=digest,private=True,live=False,execution_eligible=False)
+
     def lab_sheet_xlsx_import(self,token,body):
         from gb_backend.ai.research_workbook import import_workbook
         with self.identity.transaction() as c:self.principal(c,token)

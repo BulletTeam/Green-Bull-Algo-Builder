@@ -191,6 +191,7 @@ function dockSelector(l){
  rename.onchange=()=>{if(rename.value.trim()){l.name=rename.value.trim();dockChange();}else rename.value=l.name;};
  host.append(rename,dockButton('Close Lab',()=>{if(!confirm('Close this research lab and its local notes?'))return;dockState.labs=dockState.labs.filter(x=>x!==l);if(!dockState.labs.length){dockState=null;dockMutation++;dockRemember();renderDock();return;}dockState.active=dockState.labs[0].id;dockChange();}));
  dockGroups(host,l);
+ dockVisibleWorkbookImport(host,l);
  if(l.kind==='options'){
   dockOptionMaster(host,l);dockRiskMaster(host,l);
   host.append(node('h4','Select saved strategy revision'),node('p','Configuration review only; no automatic conversion into listed contracts.'));
