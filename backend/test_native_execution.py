@@ -143,6 +143,41 @@ class NativeExecutionTests(unittest.TestCase):
                     self.adapter(provider).recover(self.original,self.contract(provider))
                 self.assertTrue(all(call.args[1]=="GET" for call in req.call_args_list))
 
+    def test_partial_cancel_requires_consistent_exchange_identity(self):
+        c=self.contract("dhan");ref=self.original["reference"]
+        profile=self.profile("dhan")
+        order=dict(dhanClientId="TEST",correlationId=ref,exchangeSegment="NSE_FNO",
+            productType="INTRADAY",orderType="LIMIT",validity="DAY",transactionType="BUY",
+            securityId="321",orderId="OID",orderStatus="PART_TRADED",quantity=50,filledQty=20,
+            price="100.05",createTime="2026-12-04 10:29:00")
+        trade=dict(dhanClientId="TEST",orderId="OID",exchangeSegment="NSE_FNO",
+            productType="INTRADAY",orderType="LIMIT",transactionType="BUY",securityId="321",
+            exchangeTradeId="T1",exchangeOrderId="EID",tradedQuantity=10,tradedPrice="100.00",
+            exchangeTime="2026-12-04 10:29:01")
+        ack=dict(orderId="OID",orderStatus="CANCELLED")
+        permit=Mock(return_value=True)
+        wrong=dict(trade,exchangeTradeId="T2",exchangeOrderId="OTHER")
+        with patch(MOD,side_effect=[profile,order,[trade,wrong],order,profile,ack]) as req:
+            with self.assertRaisesRegex(NeoError,"native_exchange_order_mismatch"):
+                self.adapter("dhan",permit).cancel(self.original,c,"OID")
+            permit.assert_not_called()
+            self.assertTrue(all(call.args[1]=="GET" for call in req.call_args_list))
+        good=dict(trade,exchangeTradeId="T2")
+        with patch(MOD,side_effect=[profile,order,[trade,good],order,profile,ack]) as req:
+            result=self.adapter("dhan",permit).cancel(self.original,c,"OID")
+            self.assertFalse(result["confirmed_fill"])
+            self.assertEqual(result["state"],"awaiting_reconciliation")
+            self.assertEqual([call.args[1] for call in req.call_args_list],["GET"]*5+["DELETE"])
+            permit.assert_called_once()
+        cancelled=dict(order,orderStatus="CANCELLED")
+        with patch(MOD,side_effect=[profile,cancelled,[trade,good],cancelled,profile]):
+            observed=self.adapter("dhan").recover(self.original,c,"OID")
+            account=uuid4();observed["account_id"]=str(account)
+            self.assertEqual(reconcile_order_observation(observed["order_binding"],account,
+                                observed,provider="dhan"),observed)
+            self.assertEqual((observed["state"],observed["filled_quantity"],
+                              observed["remaining_quantity"]),("cancelled",20,30))
+
     def test_upstox_lost_ack_recovery_no_new_post(self):
         c=self.contract("upstox")
         order=dict(tag=self.original["reference"],exchange="NSE",product="I",order_type="LIMIT",validity="DAY",
