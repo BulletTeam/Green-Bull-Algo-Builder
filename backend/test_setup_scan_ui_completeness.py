@@ -10,6 +10,7 @@ class SetupScanUICompleteness(TestCase):
     def test_complete_calendar_cases_counts_samples(self):
         src = (Path(__file__).parent / "gb_backend/web/desk/setup_scan_view.py").read_text()
         actual = src[src.index("function setupScanReceiptMatches("):src.index("function renderSetupScan(")]
+        actual += src[src.index("function setupBatchReceiptMatches("):src.index("$('setupBatchRun').onclick")]
         checks = r"""
 const assert=require('node:assert/strict');
 const fixture={
@@ -55,6 +56,18 @@ for(const [name,mutate,expected] of tests){
  const receipt=structuredClone(fixture);mutate(receipt);
  assert.equal(setupScanReceiptMatches(receipt,fixture,fixture.start,fixture.end),expected,name);
 }
+const body={start:fixture.start,end:fixture.end,items:[{strategy_id:fixture.strategy_id,snapshot_hash:fixture.snapshot_hash,spot_source:'legacy_gb_spot'}]};
+const batch={scope:'explicit_saved_setup_revision_batch',start:body.start,end:body.end,live:false,execution_eligible:false,
+ selected_revisions:1,receipt_available_revisions:1,unavailable_revisions:0,evidence_sha256:'f'.repeat(64),limitations:[],
+ case_condition_occurrences:3,case_days_with_unknown_evidence:5,unknown_bars_observed:0,
+ rows:[{request:{...body.items[0],start:body.start,end:body.end},state:'receipt_available',reason:null,receipt:fixture,
+ case_condition_occurrences:3,case_days_with_unknown_evidence:5,unknown_bars_observed:0}]};
+assert.equal(setupBatchReceiptMatches(batch,body,[fixture]),true);
+for(const change of [r=>r.rows[0].receipt.days.pop(),r=>r.rows[0].receipt.instrument='BN',r=>r.rows[0].case_condition_occurrences=4,
+ r=>r.case_days_with_unknown_evidence=0,r=>r.rows[0].receipt.source='upstox_spot',r=>r.rows[0].receipt.execution_eligible=true]){
+ const damaged=structuredClone(batch);change(damaged);assert.equal(setupBatchReceiptMatches(damaged,body,[fixture]),false);
+}
+
 """
         run = subprocess.run(["node","-"], input=actual+checks, text=True, capture_output=True)
         self.assertEqual(run.returncode,0,run.stderr)

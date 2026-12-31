@@ -102,7 +102,7 @@ const latest=path=>calls.filter(c=>c.path.endsWith(path)).at(-1).body;
         fixture=r"""
 const assert=require('node:assert/strict');
 class El{constructor(tag,text=''){this.tag=tag;this.textContent=text;this.children=[];this.value='';}
- append(...items){this.children.push(...items)}replaceChildren(...items){this.children=items}
+ append(...items){this.children.push(...items)}prepend(...items){this.children.unshift(...items)}replaceChildren(...items){this.children=items}setAttribute(k,v){this[k]=v}
 }
 const fields=new Map(),tables=[];
 const node=(tag,text)=>new El(tag,text),$=id=>{if(!fields.has(id))fields.set(id,new El(id));return fields.get(id)};
@@ -143,7 +143,7 @@ async function api(path){return path==='/api/workspace/strategies'?{items:[item]
         fixture=r"""
 const assert=require('node:assert/strict');
 class El{constructor(tag,text=''){this.tag=tag;this.textContent=text;this.children=[];this.value='';}
- append(...items){this.children.push(...items)}replaceChildren(...items){this.children=items}
+ append(...items){this.children.push(...items)}prepend(...items){this.children.unshift(...items)}replaceChildren(...items){this.children=items}setAttribute(k,v){this[k]=v}
  get text(){return [this.textContent,...this.children.map(x=>typeof x==='string'?x:x.text)].join(' ');}
 }
 const fields=new Map(),tables=[];

@@ -1854,6 +1854,32 @@ class MarketMixin:
             owned_revision(c,owner,request["strategy_id"],request["snapshot_hash"])
         return package
 
+    def strategy_setup_batch(self,token,body):
+        """Explicit owner-selected independent saved revision batch; no execution."""
+        from gb_backend.strategy.setup_batch import scope,evaluate_row,seal_batch,unavailable
+        from gb_backend.strategy.revision_review import owned_revision
+        requests=scope(body,dt.datetime.now(IST).date())
+        # Establish the current owner before any data read. The existing scanner
+        # independently authorizes each exact revision and selected source.
+        with self.workspace(token) as (c,owner):pass
+        rows=[evaluate_row(request,lambda item:self.strategy_setup_scan(token,item)) for request in requests]
+        # The batch might take longer than one scan: re-check every successful
+        # revision immediately before release, and separately re-check the
+        # existing strict admin boundary for MAPPED central Dhan source.
+        mapped=any(r["receipt"] is not None and r["receipt"]["instrument"]=="MAPPED" for r in rows)
+        if mapped:
+            try:self._admin_market_reader(token)
+            except Denied:
+                rows=[unavailable(r["request"]) if r["receipt"] is not None and r["receipt"]["instrument"]=="MAPPED" else r for r in rows]
+        with self.workspace(token) as (c,principal):
+            if principal!=owner:raise Denied("not_found")
+            for i,r in enumerate(rows):
+                if r["receipt"] is None:continue
+                request=r["request"]
+                try:owned_revision(c,principal,request["strategy_id"],request["snapshot_hash"])
+                except Denied:rows[i]=unavailable(request)
+        return seal_batch(rows,body["start"],body["end"])
+
     def save_scan_result_snapshot(self,token,body):
         from gb_backend.ai.scan_result_snapshot import prepare
         from gb_backend.ai.research_evidence import canonical

@@ -333,6 +333,8 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
             post_ops['/api/workspace/scans/alerts/set']=('saved_scan_alert_set',{'scan_id','digest','enabled'})
         if hasattr(auth,'strategy_setup_scan'):
             post_ops['/api/workspace/scans/strategy-setup']=('strategy_setup_scan',{'strategy_id','snapshot_hash','start','end'})
+            if hasattr(auth,'strategy_setup_batch'):
+                post_ops['/api/workspace/scans/strategy-setup/batch']=('strategy_setup_batch',{'items','start','end'})
             if hasattr(auth,'strategy_setup_export'):
                 post_ops['/api/workspace/scans/strategy-setup/export']=('strategy_setup_export',{'strategy_id','snapshot_hash','start','end','expected_evidence_sha256'})
 
