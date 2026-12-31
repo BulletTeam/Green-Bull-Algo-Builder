@@ -31,6 +31,8 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.50.1'
+      - name: Test fail-closed release CI admission
+        run: PYTHONDONTWRITEBYTECODE=1 python3 flutter_app/tool/test_release_ci_gate.py
       - run: flutter_app/build.sh --ci-test
         env:
           GB_ANDROID_DESK_ORIGIN: https://gb-vps.example.test
@@ -58,7 +60,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/data-tests.yml/runs?head_sha=$GITHUB_SHA&status=success&per_page=100" --jq '.workflow_runs[].head_sha' | grep -Fx "$GITHUB_SHA"
+          set -euo pipefail
+          gate=flutter_app/tool/release_ci_gate.py
+          runs_api="repos/$GITHUB_REPOSITORY/actions/workflows/data-tests.yml/runs?head_sha=$GITHUB_SHA&branch=main&event=push&per_page=100"
+          gh api --paginate --slurp "$runs_api" > "$RUNNER_TEMP/gb-ci-runs.json"
+          read -r run_id run_attempt < <(python3 "$gate" pick "$RUNNER_TEMP/gb-ci-runs.json" "$GITHUB_SHA")
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/attempts/$run_attempt/jobs?per_page=100" > "$RUNNER_TEMP/gb-ci-jobs.json"
+          python3 "$gate" jobs "$RUNNER_TEMP/gb-ci-jobs.json" "$GITHUB_SHA" "$run_id" "$run_attempt"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" > "$RUNNER_TEMP/gb-ci-run.json"
+          python3 "$gate" run "$RUNNER_TEMP/gb-ci-run.json" "$GITHUB_SHA" "$run_id" "$run_attempt"
+          gh api --paginate --slurp "$runs_api" > "$RUNNER_TEMP/gb-ci-runs-latest.json"
+          python3 "$gate" same-latest "$RUNNER_TEMP/gb-ci-runs-latest.json" "$GITHUB_SHA" "$run_id" "$run_attempt"
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
