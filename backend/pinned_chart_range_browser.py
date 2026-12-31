@@ -174,3 +174,36 @@ def exercise_pinned_chart_range_browser(page,origin):
     show.click();expect(scope).to_contain_text('Captured range changed; capture again before highlighting')
     expect(linked.get_by_label('Cell A1',exact=True)).to_have_value('1')
     print('LINKED TYPED WORKBENCH HIGHLIGHT PASS: actual immutable owner graph, exact visible source and target, unchanged formulas, edit clears',flush=True)
+
+    # Actual complete grouped pivot -> empty Sheet via canonical transform and
+    # snapshot evaluator. All selected rows stay represented, never truncated.
+    page.locator('#dockTools').get_by_role('button',name='Research Spreadsheet',exact=True).click()
+    pivot_sheet=page.locator('#dockCanvas article').filter(has=page.get_by_text('Research Spreadsheet',exact=True)).last
+    pivot_id=pivot_sheet.get_attribute('data-panel')
+    pivot_sheet=page.locator(f'#dockCanvas [data-panel="{pivot_id}"]')
+    transform=work.locator('section').filter(has=page.get_by_text('Pinned dataset filter & pivot',exact=True))
+    transform.get_by_role('button',name='Load saved research snapshots',exact=True).click()
+    transform.get_by_label('Saved research snapshot',exact=True).select_option(rid)
+    transform.get_by_label('Transform first observation',exact=True).fill(bars[0]['day'])
+    transform.get_by_label('Transform last observation',exact=True).fill(bars[2]['day'])
+    transform.get_by_label('Pivot group',exact=True).select_option('all')
+    with page.expect_response(lambda r:r.url.endswith('/api/workspace/labs/dataset/transform')) as transformed:
+        transform.get_by_role('button',name='Transform saved dataset',exact=True).click()
+    assert transformed.value.ok,transformed.value.text()
+    receipt=transformed.value.json();group=receipt['pivot'][0]
+    assert group['observations']==3 and group['source_days']==[x['day'] for x in bars[:3]]
+    pivot=work.locator('section').filter(has=page.get_by_text('Complete pivot group → formula-backed Sheet',exact=True)).last
+    pivot.get_by_label('Complete pivot group',exact=True).select_option('all')
+    pivot.get_by_label('Destination pivot sheet',exact=True).select_option(pivot_id)
+    with page.expect_response(lambda r:r.url.endswith('/api/workspace/labs/sheet/snapshot')) as mapped:
+        pivot.get_by_role('button',name='Map complete pivot group into empty sheet',exact=True).click()
+    assert mapped.value.ok,mapped.value.text()
+    checked=mapped.value.json();assert mapped.value.request.post_data_json['report_ids']==[rid]
+    assert Decimal(checked['cells']['B12']['value']).quantize(Decimal('.00000001'))==Decimal(group['values']['close_mean'])
+    assert {r['day'] for r in checked['lineage']['B12']}==set(group['source_days'])
+    assert all(r['report_id']==rid and r['evidence_sha256']==saved['evidence_sha256'] for r in checked['lineage']['B12'])
+    expect(pivot_sheet.get_by_label('Cell B12',exact=True)).to_have_value('=AVG(B5,B6,B7)')
+    expect(pivot_sheet.get_by_label('Cell D2',exact=True)).to_have_value('sha256:'+group['input_rows_sha256'])
+    expect(pivot_sheet.get_by_label('Cell F1',exact=True)).to_have_value('sha256:'+receipt['evidence_sha256'])
+    expect(sheet.get_by_label('Cell C1',exact=True)).to_have_value('=GB.CLOSEAT(A1,B1)')
+    print('COMPLETE PIVOT SHEET BROWSER PASS: selected full group, exact owner transform, Sheet aggregate and transitive pinned lineage',flush=True)
