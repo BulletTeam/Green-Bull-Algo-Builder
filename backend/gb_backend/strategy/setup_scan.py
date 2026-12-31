@@ -119,8 +119,13 @@ def signal_evidence(engine, case, general, sources, bars, day, *, premium=False)
         known,values=known_slots(engine,sources,case["entry"],bars.n)
         if general["fresh"]:
             prior=np.r_[True,known[:-1]]
+            # Canonical fresh-entry logic resets the previous condition at
+            # the first chart bar of each complete retained session.
+            prior[np.r_[True,bars.day[1:]!=bars.day[:-1]]]=True
             known=known&prior
-    indices = np.flatnonzero(signals & known)
+    target=bars.day==(day-EPOCH).days
+    window &= target
+    indices = np.flatnonzero(signals & known & target)
     def label(m):
         return day.isoformat() + "T%02d:%02d:00+05:30" % ((int(m)%1440)//60, int(m)%60)
     samples = [dict(closed_at=label(bars.e[i]), open=str(float(bars.o[i])), high=str(float(bars.h[i])),
@@ -136,6 +141,18 @@ def signal_evidence(engine, case, general, sources, bars, day, *, premium=False)
                 matches=int(len(indices)), unknown_bars=int(np.count_nonzero(window & ~known)),
                 window_bars=int(np.count_nonzero(window)), samples=samples,
                 samples_truncated=len(indices)>MAX_SAMPLES)
+
+
+def case_metadata(settings,available,*,contract_data=False):
+    cases=[];definitions=[]
+    for i,case in enumerate(settings["cases"]):
+        reason=case_capability(case,settings["general"],available,contract_data=contract_data)
+        cases.append((i,case,reason))
+        definitions.append(dict(case_index=i,name=str(case["name"])[:100],trigger=case["trigger"],
+            enabled=bool(case["on"]),entry_conditions=[slot_definition(slot) for slot in case["entry"]],
+            legs=[dict(action=leg["action"],option_type=leg["opt"],role=leg["role"],expiry=leg["exp"],
+                       lots=str(leg["lots"]),strike_mode=leg["strike"]["mode"]) for leg in case["legs"]]))
+    return cases,definitions
 
 
 def scan(saved, rows, start, end, *, engine=None, contract_data=None,secondary_data=None):
@@ -169,15 +186,7 @@ def scan(saved, rows, start, end, *, engine=None, contract_data=None,secondary_d
     if contract_data is not None and rows != contract_data["spot"]:
         raise ValueError("setup spot data differs from retained contract snapshot")
     contracts = exact_contracts(saved["instrument"], contract_data,start,end,selected_keys(settings))
-    cases = []
-    definitions = []
-    for i, case in enumerate(settings["cases"]):
-        reason = case_capability(case, general, condition_available, contract_data=contract_data is not None)
-        cases.append((i, case, reason))
-        definitions.append(dict(case_index=i,name=str(case["name"])[:100],trigger=case["trigger"],
-            enabled=bool(case["on"]),entry_conditions=[slot_definition(slot) for slot in case["entry"]],
-            legs=[dict(action=leg["action"],option_type=leg["opt"],role=leg["role"],expiry=leg["exp"],
-                       lots=str(leg["lots"]),strike_mode=leg["strike"]["mode"]) for leg in case["legs"]]))
+    cases,definitions=case_metadata(settings,condition_available,contract_data=contract_data is not None)
     days = []
     for offset in range((end-start).days+1):
         day = start + timedelta(days=offset)
