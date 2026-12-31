@@ -2246,6 +2246,19 @@ def partial_target_plan(tg,L,raw_e,side,sl0,tp):
     return books
 
 
+def single_leg_realized_amount(value):
+    """Canonical settled model P&L in exact persisted cents for sizing."""
+    from decimal import Decimal,InvalidOperation
+    if isinstance(value,bool):raise ValueError("Invalid realized model P&L")
+    try:
+        amount=Decimal(str(value))
+        if not amount.is_finite() or amount!=amount.quantize(Decimal(".01")):
+            raise ValueError("Invalid realized model P&L")
+        return amount
+    except (InvalidOperation,TypeError,ValueError,OverflowError):
+        raise ValueError("Invalid realized model P&L") from None
+
+
 def single_leg_size(G, prior_realized, raw_entry, side, stop_mode, stop_value, lot):
     """Whole-lot model size. Risk mode uses exact nominal stop distance.
 
@@ -2593,7 +2606,8 @@ def evaluate_leg_trade(cs, xs, ct, j, te, day_end, lot, G, size_state, now, sq, 
                 ret=float((exit_eff - entry_eff) * side / entry_eff * 100) if entry_eff else 0.0,
                 **({"missing_exit_evidence":True} if missing_exit_evidence else {}))
 
-def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=None, closed_rule_observations=None):
+def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=None,
+             prior_single_pnl=0, closed_rule_observations=None):
     st = norm_settings(raw)
     G = st["general"]
     # Formula checks can reject after candidate computation. Do not publish
@@ -2725,7 +2739,9 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
     trades = []
     slip = G["slip"]
     sl_first = bool(G["sl_first"])
-    size_state = {"cum": 0.0}
+    # Backtest and Paper replay use the exact same serial single-leg equity
+    # basis. Prior closed cents can be restored without rounding drift.
+    size_state = {"cum": single_leg_realized_amount(prior_single_pnl)}
 
     def locate(ex, typ, stk, te):
         ct = D.opt.get((ex, typ, float(stk)))
@@ -2933,7 +2949,7 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
                 break
             dpnl += r["net"]
             cursor = r["exit_t"]
-            size_state["cum"] += r["net"]
+            size_state["cum"] += single_leg_realized_amount(round(r["net"],2))
             if (G["day_loss"] > 0 and dpnl <= -G["day_loss"]) or (G["day_profit"] > 0 and dpnl >= G["day_profit"]):
                 break
 
@@ -16165,13 +16181,37 @@ def paper_eval(D, settings, now, *, closed=(), closed_rule_observations=None):
             # Replay supplies its committed prior-day closed baskets only.
             # Today's prefix never feeds its own marks back into sizing.
             prior={}
+            single_prior=single_leg_realized_amount(0)
+            seen_single=set()
             for trade in closed:
-                if trade.get("basket") and not trade.get("open") and trade["date"]<G["from"]:
-                    ci=trade["case_index"]
-                    prior[ci]=prior.get(ci,0)+trade["net"]
+                if trade.get("basket"):
+                    if not trade.get("open") and trade["date"]<G["from"]:
+                        ci=trade["case_index"]
+                        prior[ci]=prior.get(ci,0)+trade["net"]
+                    continue
+                if G.get("size_mode","fixed")=="fixed" or trade.get("open") is True:continue
+                # A mark or unrelated basket is never prior single-lane
+                # realized equity. Legacy incomplete/duplicate trade identity
+                # cannot substantiate an exact non-fixed sizing continuation.
+                try:
+                    prior_day=trade["date"]
+                    if dt.date.fromisoformat(prior_day).isoformat()!=prior_day:
+                        raise ValueError("Invalid prior closed trade date")
+                    if prior_day>=G["from"]:continue
+                    if (trade.get("open") is not False or type(trade["case_index"]) is not int
+                            or not 0<=trade["case_index"]<len(st["cases"])
+                            or not isinstance(trade["in"],str) or not isinstance(trade["side"],str)):
+                        raise ValueError("Missing prior closed trade identity")
+                    key=(prior_day,trade["in"],trade["side"],trade["case_index"])
+                    if key in seen_single:raise ValueError("Duplicate prior closed trade")
+                    seen_single.add(key)
+                    single_prior+=single_leg_realized_amount(trade["net"])
+                except (KeyError,ValueError,TypeError):
+                    raise ValueError("Exact prior single-leg realized evidence unavailable") from None
             audit=({"closed_rule_observations":closed_rule_observations}
                    if closed_rule_observations is not None else {})
-            return backtest(V, st, light="trades", now=now,prior_basket_pnl=prior,**audit)["trades"]
+            return backtest(V, st, light="trades", now=now,prior_basket_pnl=prior,
+                            prior_single_pnl=single_prior,**audit)["trades"]
         finally:
             BASE_TF = previous_base
 
