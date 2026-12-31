@@ -224,6 +224,34 @@ gbChatPage='res';quickBacktest.onclick();assert.equal(scrolled,1);
         self.assertIn("scope.instrument===context?context:null",doc)
         self.assertIn("gbWireChatMovement()",doc)
 
+    @unittest.skipUnless(shutil.which("node"),"Node required for historical command rendering")
+    def test_mobile_historical_research_rendering_does_not_claim_builder_run(self):
+        doc,_=quant_lab_preview_document()
+        self.assertIn("['research','risk','regime','structure','backtest','walkforward','levels','gaps']",doc)
+        self.assertIn("['levels','gaps'].includes(scope.task)?'/api/workspace/gb-ai/query'",doc)
+        start=doc.index("function gbRenderHistoricalResearch(host,r){")
+        end=doc.index("gbChatEl('gbForm').onsubmit",start)
+        check=r"""
+const assert=require('node:assert/strict'),rows=[];
+const node=(tag,text)=>String(text),host={append:(...items)=>rows.push(...items)};
+"""
+        assertions=r"""
+const safe={live:false,execution_eligible:false,point_in_time_verified:false,status:'insufficient_history'};
+gbRenderHistoricalResearch(host,{task:'backtest',validation:safe});
+assert(rows.some(x=>x.includes('Fixed-rule historical replay')));
+assert(rows.some(x=>x.includes('Not the saved Builder strategy')));
+assert(rows.some(x=>x.includes('No performance estimated')));
+assert.throws(()=>gbRenderHistoricalResearch(host,{task:'backtest',validation:{...safe,live:true}}),/Invalid historical/);
+rows.length=0;gbRenderHistoricalResearch(host,{task:'walkforward',walkforward:safe});
+assert(rows.includes('Chronological walk-forward'));
+rows.length=0;gbRenderHistoricalResearch(host,{task:'levels',levels_analysis:{state:'ok',levels:[{kind:'support',price:100,touches:2}]}});
+assert(rows.some(x=>x.includes('100')&&x.includes('2 observed')));
+rows.length=0;gbRenderHistoricalResearch(host,{task:'gaps',gap_analysis:{state:'ok',up:{n:8,state:'ok',fill_rate_pct:50,fill_rate_wilson_low_pct:21},down:{n:0,state:'insufficient'}}});
+assert(rows.includes('up filled %: 50'));assert(rows.some(x=>x.includes('Insufficient down')));
+"""
+        result=subprocess.run(["node"],input=check+doc[start:end]+assertions,text=True,capture_output=True,timeout=15)
+        self.assertEqual(result.returncode,0,result.stderr)
+
     @unittest.skipUnless(shutil.which("node"),"Node required for visible report context contract")
     def test_copilot_reads_the_current_result_without_requiring_the_same_draft(self):
         doc,_=quant_lab_preview_document()

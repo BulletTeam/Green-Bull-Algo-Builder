@@ -37,6 +37,8 @@ BUILDER_CHAT_HTML="""<button type="button" id="gbLauncher" aria-controls="gbPane
 """ + CHAT_HEADER_HTML + """
 <form id="gbForm"><label>GB AI-কে জিজ্ঞেস করো<input id="gbCommand" maxlength="160" autocomplete="off" required placeholder="আমার স্ট্র্যাটেজিটা চেক করো"></label><button type="submit" id="gbSubmit">Send</button></form>
 <div class="gb-ai-quick"><button type="button" id="gbReviewDraft">বর্তমান স্ট্র্যাটেজি দেখো</button><button type="button" id="gbTuneDraft">রিপোর্ট দেখে টিউনিং প্রস্তাব</button><button type="button" id="gbReadChart" hidden>Research this instrument</button></div>
+<details id="gbResearchCommands" hidden><summary>Historical research commands</summary><p>Use an exact NSE/BSE ticker, e.g. research NSE:RELIANCE. Backtest here means a fixed historical research rule, not a Builder run or an order.</p>
+<p>research · risk · regime · structure · backtest · walkforward · levels · gaps</p></details>
 <div id="gbResult" role="status" aria-live="polite"></div></section>"""
 
 BUILDER_CONTENT = """<p id="status" role="status" aria-live="polite">সেশন যাচাই চলছে…</p>
@@ -416,6 +418,7 @@ function gbChatContextLabel(){
   :context?'খোলা ইন্সট্রুমেন্ট · '+context.exchange+':'+context.symbol:'Selected chart context is not in use. You can type an instrument explicitly.';
  gbChatEl('gbReviewDraft').hidden=!draft;gbChatEl('gbTuneDraft').hidden=!(draft||report);
  gbChatEl('gbReadChart').hidden=!context;
+ gbChatEl('gbResearchCommands').hidden=!managedBuilder;
 }
 
 function gbPopupReset(){
@@ -539,6 +542,52 @@ gbChatEl('gbClose').onclick=gbCloseBuilderChat;
 gbChatPanel.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();e.stopPropagation();gbCloseBuilderChat();}});
 for(const [id,command] of [['gbReviewDraft','আমার স্ট্র্যাটেজিটা চেক করো'],['gbTuneDraft','ব্যাকটেস্ট রিপোর্টটা দেখে স্ট্র্যাটেজি টিউন করো'],['gbReadChart','research']])
  gbChatEl(id).onclick=()=>{gbChatEl('gbCommand').value=command;gbChatEl('gbForm').requestSubmit();};
+function gbRenderHistoricalResearch(host,r){
+ const line=(label,value)=>host.append(node('p',label+': '+(typeof value==='number'&&Number.isFinite(value)||typeof value==='string'||typeof value==='boolean'?value:'Unavailable')));
+ const fields=(value,names)=>{for(const [key,label] of names)line(label,value?.[key]);};
+ const limits=value=>{for(const warning of (Array.isArray(value?.limitations)?value.limitations.slice(0,30):[]))if(typeof warning==='string')host.append(node('p',warning));};
+ const modeled=(v,title)=>{
+  if(!v||v.live!==false||v.execution_eligible!==false||v.point_in_time_verified!==false)throw Error('Invalid historical review scope');
+  host.append(node('h3',title),node('p','Fixed historical research rule only. Not the saved Builder strategy, a Builder run, or an order.'));
+  line('Status',v.status);
+  if(v.status==='insufficient_history')host.append(node('p','Insufficient history. No performance estimated.'));
+ };
+ if(r.task==='backtest'&&r.validation){
+  const v=r.validation;modeled(v,'Fixed-rule historical replay');line('Fixed rule',v.rule);
+  fields(v,[['horizon_observations','Horizon observations'],['cost_bps_per_side','Illustrative cost bps/side'],['sample_count','Non-overlapping periods'],['active_count','Active periods']]);
+  if(v.status!=='insufficient_history'){
+   fields(v.metrics,[['strategy_return_pct','Rule net return %'],['benchmark_return_pct','Rolling benchmark %'],['excess_return_pp','Excess return pp'],['endpoint_drawdown_pct','Endpoint drawdown %'],['active_win_rate_pct','Active win rate %']]);
+   for(const item of (Array.isArray(v.cost_sensitivity)?v.cost_sensitivity.slice(0,10):[]))
+    host.append(node('p','Cost '+item.cost_bps_per_side+' bps/side · Rule '+item.rule_return_pct+'% · Benchmark '+item.benchmark_return_pct+'%'));
+  }
+  limits(v);
+ }else if(r.task==='walkforward'&&r.walkforward){
+  const v=r.walkforward;modeled(v,'Chronological walk-forward');
+  fields(v,[['history_count','Stored observations'],['minimum_history','Minimum observations'],['train_periods','Training periods'],['embargo_periods','Embargo periods'],['test_periods','Test periods per fold'],['cost_bps_per_side','Illustrative cost bps/side']]);
+  if(v.status!=='insufficient_history'){
+   fields(v.metrics,[['tested_periods','Test periods'],['active_periods','Active periods'],['net_return_pct','Test-only return %'],['benchmark_return_pct','Rolling benchmark %'],['excess_return_pp','Excess return pp'],['endpoint_drawdown_pct','Endpoint drawdown %']]);
+   for(const f of (Array.isArray(v.folds)?v.folds.slice(0,100):[]))
+    host.append(node('p','Test '+f.test_signal_start+'–'+f.test_end+' · Frozen ER '+f.threshold+' · Net '+f.test_return_pct+'% · Benchmark '+f.benchmark_return_pct+'%'));
+  }
+  if(v.bootstrap){host.append(node('h4','Historical block resampling (not a forecast)'));line('Resampling status',v.bootstrap.status);
+   fields(v.bootstrap.metrics,[['return_p05_pct','Return P5 %'],['return_p50_pct','Return median %'],['return_p95_pct','Return P95 %']]);limits(v.bootstrap);}
+  limits(v);
+ }else if(r.task==='levels'){
+  const v=r.levels_analysis;host.append(node('h3','Confirmed historical swing levels'));
+  if(v?.state!=='ok'||!Array.isArray(v.levels)||!v.levels.length)host.append(node('p','No confirmed swing levels in the stored sample.'));
+  else for(const x of v.levels.slice(0,30))host.append(node('p',x.kind+' · ₹'+x.price+' · '+x.touches+' observed swing points'));
+  host.append(node('p','Swing confirmation uses later observations; not entry, target or stop orders.'));
+ }else if(r.task==='gaps'){
+  const v=r.gap_analysis;host.append(node('h3','Historical opening gap fills'));
+  if(v?.state!=='ok')host.append(node('p','Gap evidence unavailable for this sample.'));
+  else for(const side of ['up','down']){
+   const x=v[side];line(side+' observed gaps',x?.n);
+   if(x?.state==='ok'){line(side+' filled %',x.fill_rate_pct);line(side+' 95% interval lower bound %',x.fill_rate_wilson_low_pct);}
+   else host.append(node('p','Insufficient '+side+' gap evidence for a fill rate.'));
+  }
+ }
+ limits(r);
+}
 gbChatEl('gbForm').onsubmit=async event=>{
  event.preventDefault();
  const owner=gbChatOwner();
@@ -563,8 +612,9 @@ gbChatEl('gbForm').onsubmit=async event=>{
    if(scope.task==='strategy_review')view.append(node('p','শুধু বর্তমান সেটিংস চেক করা হয়েছে। ব্যাকটেস্ট, সেভ বা অর্ডার নয়।'));
    return;
   }
-  if(scope.task==='news'||(managedBuilder&&['research','risk','regime','structure'].includes(scope.task))){
-   const result=await api('/api/workspace/gb-ai/command',{command,context:scope.instrument===context?context:null});
+  if(scope.task==='news'||(managedBuilder&&['research','risk','regime','structure','backtest','walkforward','levels','gaps'].includes(scope.task))){
+   const route=['levels','gaps'].includes(scope.task)?'/api/workspace/gb-ai/query':'/api/workspace/gb-ai/command';
+   const result=await api(route,{command,context:scope.instrument===context?context:null});
    if(!active())return;
    const same=(a,b)=>a&&b?a.exchange===b.exchange&&a.symbol===b.symbol:!a&&!b;
    if(result.task!==scope.task||result.execution_eligible!==false||result.live!==false||
@@ -579,13 +629,14 @@ gbChatEl('gbForm').onsubmit=async event=>{
       throw Error('ডেটার রসিদ পড়া যায়নি।');
      view.append(node('p',item.label+': '+(item.value??'Unavailable')));
     }
+    gbRenderHistoricalResearch(view,result);
    }
    gbChatBubble('assistant',result.message);return;
   }
   if(scope.task==='swing_review'&&managedBuilder){
    gbChatBubble('assistant','নির্দিষ্ট চার্টের Swing evidence দেখতে Instrument Home-এর Swing evidence খোলো। এই চ্যাট লাইভ এন্ট্রি নিশ্চিত করে না।');return;
   }
-  gbChatBubble('assistant',managedBuilder?'শেয়ারের খবর, research NSE:RELIANCE, বা Builder-এ বর্তমান ড্রাফট চেক করতে বলো।'
+  gbChatBubble('assistant',managedBuilder?'Read-only commands: research, risk, regime, structure, backtest, walkforward, levels, gaps with an exact NSE/BSE ticker (e.g. walkforward NSE:RELIANCE). No order or settings change.'
    :'বর্তমান ড্রাফট চেক, খোলা ব্যাকটেস্ট রিপোর্ট বা কোনো শেয়ারের খবর নিয়ে জিজ্ঞেস করো।');
  }catch(e){if(active())gbChatBubble('assistant',e.message);}
  finally{if(ask===gbBuilderAsk&&owner===gbChatOwner()&&!gbChatPanel.hidden)gbChatEl('gbSubmit').disabled=false;}
