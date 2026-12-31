@@ -425,7 +425,7 @@ def _kotak_active_adapter(auth,owner,attempt_id):
     from gb_backend.brokers.kotak.kotak_egress import ExecutorSession
     from gb_backend.workspace.kotak import (cancel_claimed_kotak_order,
         recover_kotak_saved_strategy_attempt,submit_claimed_kotak_order)
-    from .kotak_readiness import review_saved_kotak_strategy_candidate
+    from .kotak_readiness import review_saved_kotak_strategy_candidate,kotak_broker_evidence_fresh
     from .live_reconciliation import _active_execution_provider
     from .pg_order_lifecycle import require_active_live_run
 
@@ -482,7 +482,7 @@ def _kotak_active_adapter(auth,owner,attempt_id):
             price=Decimal(evidence["limit_price"])
         except (KeyError,TypeError,ValueError,ArithmeticError):
             raise Denied("execution_preflight_stale") from None
-        if stamp.utcoffset() is None or not 0<=(now-stamp).total_seconds()<=5:
+        if not kotak_broker_evidence_fresh(report,now):
             raise Denied("execution_preflight_stale")
         if not price.is_finite() or not 0<price<=Decimal("1e20"):raise Denied("execution_limit_invalid")
         return dict(account_id=str(account),contract=candidate["contract"],side=candidate["side"],
