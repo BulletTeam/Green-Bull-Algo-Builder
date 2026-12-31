@@ -2006,7 +2006,7 @@ def exercise_browser(pools,directory,root):
             page.get_by_role("button",name="Link exact research citation",exact=True).click()
             expect(page.get_by_text("Stored daily range ",exact=False)).to_be_visible()
             page.get_by_role("button",name="Load citation strategies",exact=True).click()
-            page.get_by_label("Citation saved strategy revision",exact=True).select_option(saved["strategy_id"])
+            page.get_by_label("Citation saved strategy revision",exact=True).select_option(saved["strategy_id"]+"|"+saved["snapshot_hash"])
             page.get_by_role("button",name="Link strategy citation",exact=True).click()
             expect(page.get_by_text("Strategy revision "+saved["strategy_id"],exact=False)).to_be_visible()
             page.get_by_role("button",name="Load citation completed runs",exact=True).click()

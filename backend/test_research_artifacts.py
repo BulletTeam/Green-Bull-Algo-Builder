@@ -58,6 +58,21 @@ class ResearchArtifactsTests(TestCase):
                     [dict(kind='table',rows=[['a'],['b','c']])],[dict(kind='table',rows=[['x']*5])],blocks*3):
             with self.assertRaises(ValueError):notebook(dict(base,blocks=bad))
 
+    def test_citation_strategy_picker_requires_composite_exact_revision(self):
+        import shutil,subprocess
+        from gb_backend.web.desk.lab_artifacts import JS
+        if not shutil.which('node'):self.skipTest('Node required for citation picker')
+        js=r"""
+const assert=require('node:assert/strict'),id='12345678-1234-4234-8234-123456789abc';
+const a={strategy_id:id,snapshot_hash:'a'.repeat(64)}, b={strategy_id:id,snapshot_hash:'b'.repeat(64)};
+assert.notEqual(dockCitationStrategyKey(a),dockCitationStrategyKey(b));
+assert.equal(dockCitationStrategySelected([b,a],dockCitationStrategyKey(a)),a);
+assert.equal(dockCitationStrategySelected([a,b],dockCitationStrategyKey(b)),b);
+assert.equal(dockCitationStrategySelected([a,b],id),null);
+"""
+        result=subprocess.run(['node'],input=JS+'\n'+js,text=True,capture_output=True,timeout=15)
+        self.assertEqual(result.returncode,0,result.stderr)
+
     def test_notebook_typed_citations_exact_fields_and_scope_validation(self):
         from gb_backend.ai.research_artifacts import notebook_citations
         base=dict(title='Journal',tags=[],hypothesis='',decision='',tasks=[],reports=[])

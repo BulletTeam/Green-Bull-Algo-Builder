@@ -79,6 +79,8 @@ function dockNotebookAttachments(host,p){
   finally{busy=false;if(uploaded&&current(gen,k))await refresh();}
  }),dockButton('Refresh attachments',refresh),status,list);host.append(region);reset();
 }
+const dockCitationStrategyKey=x=>x.strategy_id+'|'+x.snapshot_hash;
+const dockCitationStrategySelected=(items,key)=>items.find(x=>dockCitationStrategyKey(x)===key)||null;
 function dockNotebookCitations(host,m,touch){
  const region=node('section',''),list=node('div',''),status=node('p','');region.append(node('h4','Exact saved citations'),node('p','Private read-only identities. Scan definitions are not stored scan matches; a daily range is not a verified complete session history.'));
  const key=x=>JSON.stringify(x),hash=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x),uuid=x=>typeof x==='string'&&/^[a-f0-9-]{36}$/.test(x),stamp=x=>typeof x==='string'&&Number.isFinite(Date.parse(x));
@@ -112,10 +114,10 @@ function dockNotebookCitations(host,m,touch){
  region.querySelector('button').textContent='Load citation research snapshots';report.select.setAttribute('aria-label','Citation saved research snapshot');region.append(firstLabel,lastLabel,dockButton('Link exact research citation',report.choose));
  const strategy=node('select',''),runs=node('select',''),scan=node('select','');strategy.setAttribute('aria-label','Citation saved strategy revision');runs.setAttribute('aria-label','Citation completed run');scan.setAttribute('aria-label','Citation saved scan definition');
  let strategies=[],runItems=[],scanItems=[],request=0;
- const selected=()=>strategies.find(x=>x.strategy_id===strategy.value);
+ const selected=()=>dockCitationStrategySelected(strategies,strategy.value);
  strategy.onchange=()=>{request++;runs.replaceChildren();runItems=[];};
  region.append(dockButton('Load citation strategies',async()=>{const gen=epoch,rq=++request;try{const r=await api('/api/workspace/strategies');if(gen!==epoch||rq!==request||!host.isConnected)return;
-  strategies=(r.items||[]).filter(x=>uuid(x.strategy_id)&&hash(x.snapshot_hash)).slice(0,100);strategy.replaceChildren(new Option('Choose saved revision',''),...strategies.map(x=>new Option(x.name+' · '+x.snapshot_hash.slice(0,12),x.strategy_id)));runs.replaceChildren();runItems=[];
+  strategies=(r.items||[]).filter(x=>uuid(x.strategy_id)&&hash(x.snapshot_hash)).slice(0,100);strategy.replaceChildren(new Option('Choose saved revision',''),...strategies.map(x=>new Option(x.name+' · '+x.snapshot_hash.slice(0,12),dockCitationStrategyKey(x))));runs.replaceChildren();runItems=[];
  }catch(e){if(gen===epoch&&host.isConnected)status.textContent=e.message;}}),strategy,dockButton('Link strategy citation',async()=>{const x=selected();if(!x)return;const gen=epoch,rq=++request;try{const r=await api('/api/workspace/strategies/review',{strategy_id:x.strategy_id,snapshot_hash:x.snapshot_hash});if(gen!==epoch||rq!==request||!host.isConnected||selected()!==x)return;
   if(r.strategy_id!==x.strategy_id||r.snapshot_hash!==x.snapshot_hash||r.execution_eligible!==false)throw Error('Citation scope mismatch');add({kind:'strategy_revision',strategy_id:x.strategy_id,snapshot_hash:x.snapshot_hash});
  }catch(e){if(gen===epoch&&host.isConnected)status.textContent=e.message;}}),dockButton('Load citation completed runs',async()=>{const x=selected();if(!x)return;const gen=epoch,rq=++request;try{const r=await api('/api/workspace/backtest/reports',{strategy_id:x.strategy_id,snapshot_hash:x.snapshot_hash});if(gen!==epoch||rq!==request||!host.isConnected||selected()!==x)return;
