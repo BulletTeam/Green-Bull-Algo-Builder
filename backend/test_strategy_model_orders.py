@@ -288,6 +288,8 @@ class ModelOrders(unittest.TestCase):
         from hashlib import sha256
         gb=engine_module()
         settings=gb.clean(gb.norm_settings(dict(general=dict(size_mode="fixed",lots=2))))
+        settings["cases"][0].update(on=True,name="Recovery case")
+        self.t["case"]="Recovery case"
         revision=sha256(json.dumps(settings,sort_keys=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()
         self.s.update(id=str(self.run),_uid=str(owner),execution_mode="paper",mode="live",
                       status="running",live_orders_enabled=False,
