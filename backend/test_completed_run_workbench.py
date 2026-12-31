@@ -1,5 +1,6 @@
 """Exact renderer-only typed retained Backtest segment, no new API or database."""
 from hashlib import sha256
+from decimal import Decimal
 from shutil import which
 from subprocess import run
 from unittest import TestCase, skipUnless
@@ -7,6 +8,7 @@ from uuid import uuid4
 import json
 
 from gb_backend.ai.lab_layout import tool_registry
+from gb_backend.ai.research_sheet import evaluate_sheet
 from gb_backend.web.desk.lab_completed_run_workbench import JS
 from gb_backend.web.desk.lab_sheet_return_workbench import JS as return_js
 from gb_backend.web.desk.lab_tools import JS as tools_js
@@ -16,7 +18,7 @@ from gb_backend.web.desk.lab_dock import JS as dock_js
 HARNESS=r'''
 const assert=require('node:assert/strict'),crypto=require('node:crypto').webcrypto;
 if(!globalThis.crypto)globalThis.crypto=crypto;
-let epoch=1,dockMutation=1,calls=[],active=true,reply=fixture.report;
+let epoch=1,dockMutation=1,calls=[],active=true,reply=fixture.report,paused=0,changes=0;
 const root={isConnected:true};
 class El{
  constructor(tag,text=''){this.tag=tag;this.textContent=text;this.children=[];this.parent=null;this.attrs={};this.value='';this.disabled=false;this.min='';this.max='';this.style={};this.classList={add(){}};}
@@ -24,17 +26,20 @@ class El{
  replaceChildren(...values){for(const el of this.children)el.parent=null;this.children=[];this.value='';this.append(...values);}
  setAttribute(k,v){this.attrs[k]=String(v);}
  get isConnected(){return !!this.parent?.isConnected;}
+ getClientRects(){return this.isConnected?[{}]:[];}
  all(){return [this,...this.children.flatMap(c=>c.all())];}
  checkValidity(){const n=Number(this.value);return this.value!==''&&Number.isSafeInteger(n)&&n>=Number(this.min)&&n<=Number(this.max);}
 }
 class Option extends El{constructor(text,value){super('option',text);this.value=value;}}
-const node=(tag,text)=>new El(tag,text),document={createElementNS:(ns,tag)=>new El(tag,'')};
+const node=(tag,text)=>new El(tag,text),document={hidden:false,createElementNS:(ns,tag)=>new El(tag,'')};
 const dockButton=(text,fn)=>{const b=node('button',text);b.onclick=fn;return b;};
 const dockChoice=(text,choices,value)=>{const label=node('label',text),select=node('select','');for(const [key,name] of choices)select.append(new Option(name,key));select.value=value;label.append(select);return [label,select];};
 const dockField=(text,type,value,attrs={})=>{const label=node('label',text),input=node('input','');input.value=value;Object.assign(input,attrs);label.append(input);return [label,input];};
 const labTable=(h,headers,rows)=>h.append(node('table',JSON.stringify([headers,rows])));
 const identity={strategy_id:fixture.report.strategy_id,snapshot_hash:fixture.report.snapshot_hash};
-const p={id:fixture.panel,tool:'workbench'},lab={kind:'options',strategy:structuredClone(identity),panels:[p]},dockCurrent=()=>active?lab:null,dockPanelContext=()=>lab;
+const p={id:fixture.panel,tool:'workbench'},empty={id:'empty',tool:'sheet',cells:{}},foreign={id:'foreign',tool:'sheet',cells:{},context:{kind:'options',strategy:{...identity,snapshot_hash:'0'.repeat(64)}}},filled={id:'filled',tool:'sheet',cells:{A1:'keep'}};
+const lab={kind:'options',strategy:structuredClone(identity),panels:[p,empty,foreign,filled]},dockCurrent=()=>active?lab:null,dockPanelContext=(p,l)=>p.context||l;
+function dockStopAutosave(){paused++;}function dockChange(){changes++;dockMutation++;}
 async function api(path,body){
  calls.push({path,body});
  if(path==='/api/workspace/backtest/reports'){assert.deepEqual(body,identity);return {items:[{run_id:fixture.report.run_id,created_at:'2025-02-01T00:00:00Z'}],truncated:false};}
@@ -88,7 +93,36 @@ CHECKS=r'''
  response=()=>new Promise(resolve=>{finish=()=>resolve(r);started();});
  const pending=ui.open.onclick();await waiting;dockMutation++;epoch++;dockTypedPivotInvalidateAll();finish();await pending;assert(ui.map.disabled);
  assert(!ui.host.all().some(x=>x.tag==='table'||x.tag==='svg'));
- console.log('OWNER COMPLETED RUN TYPED WORKBENCH PASS: selected original indices, exact retained cents, open/missing, immutable witnesses, no rerun/export and stale scope');
+ // Explicit local copy into a blank same-revision Sheet, then re-open the
+ // same retained range to verify every literal/formula and source digest.
+ response=()=>reply;
+ async function capturedUI(){
+  const u=mount();await u.load.onclick();u.run.value=r.run_id;u.run.onchange();await u.open.onclick();
+  u.first.value='2';u.last.value='5';u.first.oninput();await u.map.onclick();
+  return {u,dest:u.host.all().find(x=>x.attrs['aria-label']==='Destination completed trade Sheet'),
+   copy:u.host.all().find(x=>x.tag==='button'&&x.textContent==='Copy selected modeled trades into empty Sheet'),
+   verify:u.host.all().find(x=>x.tag==='button'&&x.textContent==='Verify selected modeled trade Sheet copy')};
+ }
+ let sheet=await capturedUI();assert(sheet.dest&&sheet.copy&&sheet.verify);
+ assert(!sheet.dest.children.some(x=>x.value===foreign.id));
+ sheet.dest.value=filled.id;sheet.dest.onchange();assert(sheet.copy.disabled);
+ sheet.dest.value=empty.id;sheet.dest.onchange();assert(!sheet.copy.disabled&&sheet.verify.disabled);
+ const expected=dockRunTradeSheetPlan(projected),nCalls=calls.length;
+ await sheet.copy.onclick();assert.equal(calls.length,nCalls);assert.deepEqual(empty.cells,expected.cells);assert.equal(paused,1);assert.equal(changes,1);
+ assert(!Object.hasOwn(empty,'sheet_pins'));assert.equal(filled.cells.A1,'keep');
+ assert.equal(empty.cells.D5,'-10.25');assert.equal(empty.cells.D6,'Unavailable');assert.equal(empty.cells.D7,'Unavailable');assert.equal(empty.cells.D8,'0.00');
+ assert.equal(empty.cells.F11,'=SUM(D5,D8)');assert.equal(empty.cells.F2,'sha256:'+projected.evidence_sha256);
+ assert(!JSON.stringify(empty.cells).includes('PRIVATE_RAW_TRADE_PAYLOAD'));
+ sheet=await capturedUI();sheet.dest.value=empty.id;sheet.dest.onchange();assert(sheet.copy.disabled&&!sheet.verify.disabled);
+ const verifyCalls=calls.length;await sheet.verify.onclick();assert.equal(calls.length,verifyCalls);assert.equal(changes,1);
+ assert(sheet.u.host.all().some(x=>x.textContent.includes('Exact local copy verified')));
+ empty.cells.D5='99.99';await sheet.verify.onclick();assert.equal(empty.cells.D5,'99.99');
+ assert(sheet.u.host.all().some(x=>x.textContent.includes('Copied cells, settings or source markers differ')));
+ empty.cells={...expected.cells,A6:'different'};await sheet.verify.onclick();assert.equal(changes,1);
+ empty.cells={...expected.cells};empty.sheet_pins=['fake'];await sheet.verify.onclick();assert.deepEqual(empty.sheet_pins,['fake']);delete empty.sheet_pins;
+ const fresh={id:'fresh',tool:'sheet',cells:{}};lab.panels.push(fresh);sheet=await capturedUI();sheet.dest.value=fresh.id;sheet.dest.onchange();
+ const copying=sheet.copy.onclick();fresh.cells.A1='race edit';dockMutation++;await copying;assert.equal(fresh.cells.A1,'race edit');assert.equal(changes,1);
+ console.log('OWNER COMPLETED RUN TYPED WORKBENCH PASS: selected original indices, exact retained cents, open/missing, immutable witnesses, local Sheet copy/reverify, no rerun/export and stale scope');
 })().catch(e=>{console.error(e);process.exitCode=1;});
 '''
 
@@ -124,3 +158,26 @@ class CompletedRunWorkbenchTests(TestCase):
         result=run(["node","-"],input=script,text=True,capture_output=True,timeout=40)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn("OWNER COMPLETED RUN TYPED WORKBENCH PASS",result.stdout)
+
+    @skipUnless(which("node"),"Node needed for exact copied Sheet planning")
+    def test_actual_copied_trade_formulas_use_only_local_typed_cents(self):
+        canonical_source=tools_js[tools_js.index("function replayCanonicalJSON("):tools_js.index("async function replayCheckpoint(")]
+        script="const fixture="+json.dumps(self.fixture(),ensure_ascii=False)+";"+HARNESS+canonical_source+return_js+JS+r"""
+(async()=>{
+ const r=fixture.report,w=await dockRunWitness(r,identity,r.run_id);
+ const result=await dockRunTradeProjection(r,w,identity,r.run_id,2,5,()=>true);
+ console.log(JSON.stringify(dockRunTradeSheetPlan(result).cells));
+})().catch(e=>{console.error(e);process.exitCode=1;});
+"""
+        proc=run(["node","-"],input=script,text=True,capture_output=True,timeout=20)
+        self.assertEqual(proc.returncode,0,proc.stdout+proc.stderr)
+        cells=json.loads(proc.stdout)
+        self.assertTrue(all("GB." not in v for v in cells.values()))
+        result=evaluate_sheet(cells,[])
+        self.assertEqual(Decimal(result["cells"]["E5"]["value"]),Decimal("-10.25"))
+        self.assertEqual(result["cells"]["E6"]["value"],"Unavailable")
+        self.assertEqual(result["cells"]["E7"]["value"],"Unavailable")
+        self.assertEqual(Decimal(result["cells"]["E8"]["value"]),Decimal("-10.25"))
+        self.assertEqual(Decimal(result["cells"]["F11"]["value"]),Decimal("-10.25"))
+        self.assertFalse(result["lineage"])
+        self.assertEqual(cells["C12"],"No research snapshot pin")
