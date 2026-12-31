@@ -456,7 +456,6 @@ def exercise_guardian_notice_recovery(pools,directory):
         # Seed more than one bounded page in the disposable DB and exercise
         # crash after workspace commit, replay, older scan and other-owner RLS.
         from contextlib import contextmanager
-        from types import SimpleNamespace
         ids=[uuid4() for _ in range(20)]
         with identity.transaction() as c:
             trader=c.execute(text("SELECT uid FROM gb_identity.users WHERE username='alice' AND active")).scalar_one()
