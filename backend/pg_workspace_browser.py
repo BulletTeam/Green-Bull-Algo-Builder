@@ -617,11 +617,11 @@ def _quant_scanner(browser, origin, alice, bob):
                 p.on("request",track_xray)
                 p.get_by_label("X-Ray observation",exact=True).select_option("0")
                 assert not xray_calls,"selecting a candle caused an implicit request"
-                with p.expect_response(lambda r:r.url==xray_path) as prefix:
+                with p.expect_response(lambda r:r.url==xray_path) as xray_reply:
                     p.locator("#labXray").get_by_role("button",name="Read selected prefix metrics",exact=True).click()
-                assert prefix.value.ok,prefix.value.text()
-                assert prefix.value.request.header_value("x-gb-principal")==alice_uid
-                witness=prefix.value.json();assert witness["source_report_sha256"]==data["evidence_sha256"] and witness["prefix_observations"]==1
+                assert xray_reply.value.ok,xray_reply.value.text()
+                assert xray_reply.value.request.header_value("x-gb-principal")==alice_uid
+                xray_witness=xray_reply.value.json();assert xray_witness["source_report_sha256"]==data["evidence_sha256"] and xray_witness["prefix_observations"]==1
                 expect(p.locator("#labXray")).to_contain_text("Selected prefix metrics")
                 expect(p.locator("#labXray")).to_contain_text("Session-dependent studies unavailable")
                 p.get_by_label("X-Ray observation",exact=True).select_option(str(len(data["bars"])-1))
@@ -2863,8 +2863,8 @@ def exercise_browser(pools,directory,root):
             with page.expect_response(lambda r:r.url==origin+"/api/workspace/research/xray") as selected_prefix:
                 page.locator("#labXray").get_by_role("button",name="Read selected prefix metrics",exact=True).click()
             assert selected_prefix.value.ok,selected_prefix.value.text()
-            context=selected_prefix.value.json();assert context["prefix_observations"]==1 and len(context["metrics"])==30
-            assert next(m for m in context["metrics"] if m["key"]=="sma20")["value"] is None
+            xray_context=selected_prefix.value.json();assert xray_context["prefix_observations"]==1 and len(xray_context["metrics"])==30
+            assert next(m for m in xray_context["metrics"] if m["key"]=="sma20")["value"] is None
             expect(page.locator("#labXray")).to_contain_text("Prefix SHA-256")
             expect(page.locator("#labXray")).to_contain_text("Session-dependent studies unavailable")
             page.locator("#labChart svg").focus()

@@ -579,18 +579,18 @@ def exercise_market(pools,root):
         assert left_saved.status_code==200,left_saved.text
         # Explicit exact selected candle prefix metrics from current and
         # owner immutable report. No future row enters the first prefix.
-        selected=left_report["bars"][0]["day"]
-        args=dict(selection=left_selection,evidence_sha256=left_report["evidence_sha256"],report_id=None,day=selected)
-        witness=c.post("/api/workspace/research/xray",json=args)
-        assert witness.status_code==200,witness.text
-        x=witness.json();assert x["prefix_observations"]==1 and len(x["metrics"])==30 and not x["execution_eligible"]
-        assert next(m for m in x["metrics"] if m["key"]=="sma20")["value"] is None
-        assert x["prefix_sha256"]==canonical(left_report["bars"][:1])[1]
-        stored_args=dict(args,report_id=left_saved.json()["report_id"])
-        saved_x=c.post("/api/workspace/research/xray",json=stored_args)
+        xray_day=left_report["bars"][0]["day"]
+        xray_args=dict(selection=left_selection,evidence_sha256=left_report["evidence_sha256"],report_id=None,day=xray_day)
+        xray_reply=c.post("/api/workspace/research/xray",json=xray_args)
+        assert xray_reply.status_code==200,xray_reply.text
+        xray_payload=xray_reply.json();assert xray_payload["prefix_observations"]==1 and len(xray_payload["metrics"])==30 and not xray_payload["execution_eligible"]
+        assert next(m for m in xray_payload["metrics"] if m["key"]=="sma20")["value"] is None
+        assert xray_payload["prefix_sha256"]==canonical(left_report["bars"][:1])[1]
+        xray_saved_args=dict(xray_args,report_id=left_saved.json()["report_id"])
+        saved_x=c.post("/api/workspace/research/xray",json=xray_saved_args)
         assert saved_x.status_code==200,saved_x.text
-        assert saved_x.json()["metrics"]==x["metrics"] and saved_x.json()["prefix_sha256"]==x["prefix_sha256"]
-        assert c.post("/api/workspace/research/xray",json=dict(args,evidence_sha256="0"*64)).status_code==400
+        assert saved_x.json()["metrics"]==xray_payload["metrics"] and saved_x.json()["prefix_sha256"]==xray_payload["prefix_sha256"]
+        assert c.post("/api/workspace/research/xray",json=dict(xray_args,evidence_sha256="0"*64)).status_code==400
         print("SELECTED MARKET X-RAY PREFIX PASS: exact current/immutable report, one observation, canonical 30 context fields, stale digest denied",flush=True)
         correlation_args=dict(left=dict(report_id=left_saved.json()["report_id"],report_sha256=left_saved.json()["evidence_sha256"],exchange="NSE",symbol="FIXTUREA"),
             right=dict(report_id=stored["report_id"],report_sha256=stored["evidence_sha256"],exchange="NSE",symbol="FIXTUREB"),
@@ -663,7 +663,7 @@ def exercise_market(pools,root):
         assert c.post(dock+"/sheet/snapshot",json=args).status_code==404
         assert c.post(dock+"/dataset/transform",json=transform_args).status_code==404
         assert c.post(dock+"/dataset/correlation",json=correlation_args).status_code==404
-        assert c.post("/api/workspace/research/xray",json=stored_args).status_code==404
+        assert c.post("/api/workspace/research/xray",json=xray_saved_args).status_code==404
         assert c.post(dock+"/sheet/xlsx/export",json=args).status_code==404
         assert c.post(dock+"/dataset",json={"report_id":ds["report_id"],"start":day,"end":day}).status_code==404
         assert c.post(dock+"/projects/save",json={**named,"revision":2}).status_code==400
