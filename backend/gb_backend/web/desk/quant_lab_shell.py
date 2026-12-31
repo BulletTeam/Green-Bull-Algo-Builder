@@ -464,6 +464,111 @@ const quantPaper=(()=>{
     throw Error('Paper open trades do not reconcile');
   return q;
  }
+ function validatedPaperLifecycle(r,q,item){
+  const l=r.paper_lifecycle;
+  if(l===undefined)return null;
+  if(!l||l.projection_version!==1||l.source!=='paper_model_ledger'||l.synthetic_only!==true||
+     l.execution_eligible!==false||l.live_orders_enabled!==false||!['unavailable','reconciled'].includes(l.state))
+   throw Error('Unexpected Paper lifecycle provenance');
+  if(l.state==='unavailable'){
+   if(Object.keys(l).length!==6)throw Error('Unexpected unavailable Paper lifecycle');
+   return null;
+  }
+  if(q?.state!=='reconciled_model_receipt'||l.run_id!==item.run_id||l.checkpoint_version!==r.version||
+     l.observed_minute!==q.observed_minute||!Array.isArray(l.cases)||l.cases.length!==q.cases.length)
+   throw Error('Unexpected Paper lifecycle scope');
+  const markers=new Map(r.execution_evidence.committed_markers.map(m=>[m.id,m]));
+  const seen=new Set(),trades=new Set();
+  const qty=x=>Number.isSafeInteger(x)&&x>=0&&x<=999999999;
+  const price=x=>typeof x==='number'&&Number.isFinite(x)&&x>0;
+  const minute=x=>Number.isSafeInteger(x)&&x>0&&x<q.observed_minute;
+  let previousCase=-1;
+  for(const g of l.cases){
+   const summary=q.cases.find(x=>x.case_index===g?.case_index);
+   if(!summary||g.case_index<=previousCase||g.case_name!==summary.case_name||
+      !Array.isArray(g.trades)||g.trades.length!==summary.closed_count+summary.open_count)
+    throw Error('Unexpected Paper lifecycle case');
+   previousCase=g.case_index;
+   let closed=0;
+   for(const t of g.trades){
+    if(!t||!uuid.test(t.trade_id??'')||trades.has(t.trade_id)||!minute(t.entry_minute)||
+       typeof t.side!=='string'||!t.side.length||t.side.length>100||
+       !['modeled_closed','modeled_open_mark','modeled_pending_reentry'].includes(t.state)||
+       !Array.isArray(t.legs)||!t.legs.length||t.legs.length>128)
+     throw Error('Unexpected Paper lifecycle trade');
+    trades.add(t.trade_id);if(t.state==='modeled_closed')closed++;
+    let outstanding=false;
+    for(const [idx,leg] of t.legs.entries()){
+     if(!leg||leg.leg_index!==idx||!uuid.test(leg.leg_id??'')||
+        !['BUY','SELL'].includes(leg.side)||!['CE','PE'].includes(leg.option_type)||
+        typeof leg.strike!=='string'||leg.strike.length>64||!/^\d+(?:\.\d+)?$/.test(leg.strike)||
+        !price(Number(leg.strike))||!/^\d{4}-\d{2}-\d{2}$/.test(leg.expiry??'')||
+        ![leg.entry_quantity,leg.exited_quantity,leg.remaining_quantity].every(qty)||
+        !leg.entry_quantity||leg.entry_quantity!==leg.exited_quantity+leg.remaining_quantity||
+        leg.terminal_kind!==(leg.remaining_quantity?'mark':'exit')||
+        !minute(leg.terminal_minute)||!price(leg.terminal_premium)||
+        typeof leg.terminal_reason!=='string'||!leg.terminal_reason.length||leg.terminal_reason.length>256||
+        !Array.isArray(leg.events)||!leg.events.length||leg.events.length>1000)
+      throw Error('Unexpected Paper lifecycle leg');
+     outstanding ||= leg.remaining_quantity>0;
+     let exited=0,last=t.entry_minute;
+     for(const [i,e] of leg.events.entries()){
+      const mark=markers.get(e?.id);
+      const side=i?(leg.side==='BUY'?'SELL':'BUY'):leg.side;
+      const label=side+' '+leg.option_type+' '+leg.strike+' '+leg.expiry;
+      if(!mark||seen.has(e.id)||e.index!==i||!minute(e.minute)||e.minute<last||
+         !qty(e.quantity)||!e.quantity||!price(e.premium)||
+         mark.kind!==e.kind||mark.minute!==e.minute||mark.quantity!==e.quantity||
+         mark.premium!==e.premium||mark.contract_label!==label)
+       throw Error('Unexpected Paper lifecycle event');
+      if(i===0){
+       if(e.id!==leg.leg_id||e.kind!=='entry'||e.quantity!==leg.entry_quantity)
+        throw Error('Unexpected Paper lifecycle entry');
+      }else{
+       exited+=e.quantity;
+       if(exited>leg.entry_quantity||e.kind!==(exited===leg.entry_quantity?'exit':'partial'))
+        throw Error('Unexpected Paper lifecycle exit');
+      }
+      seen.add(e.id);last=e.minute;
+     }
+     const end=leg.events.at(-1);
+     if(exited!==leg.exited_quantity||leg.terminal_minute<last||
+        (!leg.remaining_quantity&&(leg.terminal_minute!==end.minute||leg.terminal_premium!==end.premium)))
+      throw Error('Paper lifecycle terminal evidence does not reconcile');
+    }
+    if(outstanding!==(t.state==='modeled_open_mark'))throw Error('Unexpected modeled position state');
+   }
+   if(closed!==summary.closed_count)throw Error('Paper lifecycle case counts do not reconcile');
+  }
+  if(seen.size!==markers.size)throw Error('Paper lifecycle does not account for all simulated fills');
+  return l;
+ }
+ function presentPaperLifecycle(l){
+  const host=$('quantRunMarks');
+  host.append(node('h3','Case-level modeled lifecycle'));
+  if(!l){host.append(node('p','Exact case-level fill and position evidence unavailable.'));return;}
+  host.append(node('p','Saved synthetic ledger only. Terminal marks are observations, not fills or live prices.'));
+  const clock=x=>String(Math.floor(x%1440/60)).padStart(2,'0')+':'+String(x%60).padStart(2,'0');
+  for(const g of l.cases){
+   host.append(node('strong','Lifecycle · Case '+(g.case_index+1)+' · '+g.case_name));
+   for(const [i,t] of g.trades.entries()){
+    const d=node('details');
+    if(i<4)d.open=true;
+    const state=t.state==='modeled_pending_reentry'?'Pending re-entry · no open model legs':
+      t.state==='modeled_open_mark'?'Open model mark':'Closed model trade';
+    d.append(node('summary',clock(t.entry_minute)+' · '+t.side+' · '+state));
+    for(const leg of t.legs){
+     d.append(node('strong','Leg '+(leg.leg_index+1)+' · '+leg.side+' '+leg.option_type+' '+leg.strike+' · '+leg.expiry),
+      node('p','Entered '+leg.entry_quantity+' · Exited '+leg.exited_quantity+' · Remaining '+leg.remaining_quantity),
+      node('p',(leg.terminal_kind==='mark'?'Terminal mark':'Terminal exit')+' · '+clock(leg.terminal_minute)+
+       ' · ₹'+leg.terminal_premium.toFixed(2)+' · '+leg.terminal_reason));
+     for(const e of leg.events)
+      d.append(node('p',clock(e.minute)+' · '+e.kind+' · '+e.quantity+' × ₹'+e.premium.toFixed(2)));
+    }
+    host.append(d);
+   }
+  }
+ }
  function presentPaperReceipt(q){
   const host=$('quantRunMarks');
   host.append(node('h3','Saved Paper run receipt'));
@@ -625,7 +730,7 @@ const quantPaper=(()=>{
    if(r.run_id!==item.run_id||r.instrument!==item.instrument||r.execution_mode!==item.execution_mode||
       r.live_orders_enabled!==false||r.execution_eligible!==false||!Array.isArray(r.markers)||r.markers.length>400)
     throw Error('Unexpected stored run identity');
-   let observationCases=null,paperReceipt=null;
+   let observationCases=null,paperReceipt=null,paperLifecycle=null;
    if(r.execution_mode==='paper'){
     if(r.markers_simulated!==true||!Array.isArray(r.bars)||
        !Number.isSafeInteger(item.version)||item.version<1||
@@ -633,6 +738,7 @@ const quantPaper=(()=>{
       throw Error('Unexpected Paper chart evidence or stale checkpoint version');
     validatePaperLedgerMarkers(r);
     paperReceipt=validatedPaperReceipt(r,item);
+    paperLifecycle=validatedPaperLifecycle(r,paperReceipt,item);
     out.textContent='Paper checkpoint '+r.version+' · '+r.checkpoint_status+' · Simulated, not broker fills';
     if(r.bars.length){
      chart=new DeskCandleChart($('quantRunChart'));
@@ -680,7 +786,7 @@ const quantPaper=(()=>{
      (multicase?' · Observation only (no send authority)':'')+' · Existing evidence only; no broker was contacted';
    }
    presentMarks(r);
-   if(r.execution_mode==='paper')presentPaperReceipt(paperReceipt);
+   if(r.execution_mode==='paper'){presentPaperReceipt(paperReceipt);presentPaperLifecycle(paperLifecycle);}
    if(observationCases!==null){presentObservationCases(observationCases);appendMulticaseCoordination($('quantRunMarks'),r.coordination,r.strategy_revision,observationCases,node);}
    else if(Object.hasOwn(r,'coordination'))throw Error('Unexpected coordination scope');
   }catch(e){if(rev===selection&&gen===generation){
