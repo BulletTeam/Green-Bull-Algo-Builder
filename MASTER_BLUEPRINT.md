@@ -1,3 +1,5 @@
+**Current independent evidence (2026-12-31):** [Development status](DEVELOPMENT_STATUS.md) records the exact tested integrated main `fee5d8181bd471dc0a6b7bea0548fdfb1f3916f7`, green integrated and Flutter CI, and the scope-specific 181-ID audit (17 software verified, 161 partial, 2 gaps, 1 pending). The frozen plan and historical Blueprint checkboxes below are not equivalent to independent present-day verification. Signed Android, physical-device, production archive, actual market/broker certification remain separately pending; live gates stay closed.
+
 # GREEN BULL — MASTER BLUEPRINT / COMPLETION TRACKER
 
 Target architecture agreed in the 2026-12-05 blueprint discussion. This is the canonical feature checklist; [archive/DEVELOPMENT_STATUS.md](archive/DEVELOPMENT_STATUS.md) retains technical progress and evidence, [AGENTS.md](AGENTS.md) governs development, and [builder/ARCHITECTURE.md](builder/ARCHITECTURE.md) records implementation details.
