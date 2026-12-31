@@ -283,6 +283,9 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
         if hasattr(auth,'lab_sheet_graph'):
             post_ops['/api/workspace/labs/sheet/graph']=('lab_sheet_graph',{'lab'})
             post_ops['/api/workspace/labs/sheet/graph/xlsx']=('lab_sheet_graph_export',{'lab','expected_sha256'})
+
+        if hasattr(auth,'lab_sheet_model_iv'):
+            post_ops['/api/workspace/labs/sheet/model-iv']=('lab_sheet_model_iv',{'report_id','series_id','close_ms','rate_pct','expiry_cutoff_ist','expected_sha256'})
         post_ops['/api/workspace/labs/sheet/import']=('lab_sheet_import',{'csv'})
         if hasattr(auth,'lab_sheet_xlsx_import'):
             post_ops['/api/workspace/labs/sheet/xlsx/import']=('lab_sheet_xlsx_import',{'workbook'})

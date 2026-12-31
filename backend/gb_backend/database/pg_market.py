@@ -1323,6 +1323,27 @@ class MarketMixin:
         return dict(results=pinned_results(members,daily),literal_lineage=literals,
                     pins=[dict(report_id=r["report_id"],evidence_sha256=r["evidence_sha256"]) for r in receipts])
 
+    def lab_sheet_model_iv(self,token,body):
+        from gb_backend.ai.sheet_model_iv import parse_scope,prepare
+        from gb_backend.ai.research_evidence import canonical
+        scope=parse_scope(body)
+        with self.workspace(token) as (c,owner):pass
+        report=prepare(self.read_research(token,{"report_id":scope["report_id"]}),scope)
+        raw,digest=canonical(report);expected=scope["expected_sha256"]
+        if expected is not None and expected!=digest:raise ValueError("modeled IV changed; preview again")
+        with self.workspace(token) as (c,after):
+            if after!=owner:raise Denied("stale_or_missing")
+            saved=None
+            if expected is not None:
+                q(c,"SELECT pg_advisory_xact_lock(hashtextextended(:u,573418701))",u=str(owner))
+                row=q(c,"SELECT report_id,created_at FROM gb_private.research_library WHERE owner_id=:u AND digest=:d",u=owner,d=digest).mappings().first()
+                if row is None:
+                    if q(c,"SELECT count(*) FROM gb_private.research_library WHERE owner_id=:u",u=owner).scalar_one()>=100:raise Denied("research_library_full")
+                    row=q(c,"""INSERT INTO gb_private.research_library(owner_id,report_id,digest,report)
+                        VALUES(:u,:i,:d,:r) RETURNING report_id,created_at""",u=owner,i=uuid.uuid4(),d=digest,r=raw).mappings().one()
+                saved=dict(report_id=str(row["report_id"]),created_at=row["created_at"].isoformat())
+        return dict(canonical_json=raw,evidence_sha256=digest,saved=saved,private=True,live=False,execution_eligible=False)
+
     def lab_sheet_snapshot(self,token,body):
         from gb_backend.ai.research_artifacts import report_ids
         from gb_backend.ai.lab_layout import selection
