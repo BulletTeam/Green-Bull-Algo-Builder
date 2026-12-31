@@ -20,7 +20,7 @@ class KotakAccountRiskTests(unittest.TestCase):
         self.observations=[dict(terms=self.terms,observation=dict(account_id=str(self.account),
             source="kotak_order_trade_observation",order_binding=self.terms,broker_status="CANCELLED",
             state="cancelled",filled_quantity=20,filled_notional="2000.00",
-            fills=[dict(exchange_trade_id="F1",exchange_order_id="E1",quantity=20,price="100.00")]))]
+            fills=[dict(exchange_trade_id="F1",exchange_order_id="E1",quantity=20,price="100.00",timestamp="2026-12-08T04:59:00+00:00")]))]
         common=dict(trdSym="KOTAK-TEST-CE",exSeg="nse_fo",prod="MIS")
         order=dict(common,nOrdNo="O1",tok="321",GuiOrdId=self.terms["reference"],ordSt="cancelled",
             ordDtTm="08-Dec-2026 10:29:05",trnsTp="B",vldt="DAY",prcTp="L",prc="100.10",qty=50,fldQty=20)
@@ -99,7 +99,7 @@ class KotakAccountRiskTests(unittest.TestCase):
             order_binding=sell_terms, broker_status="COMPLETE", state="filled",
             filled_quantity=20, filled_notional="2010.00",
             fills=[dict(exchange_trade_id="F2", exchange_order_id="E2", quantity=20,
-                        price="100.50")])))
+                        price="100.50",timestamp="2026-12-08T04:59:00+00:00")])))
         order = self.books["orders"]["data"][0]
         trade = self.books["trades"]["data"][0]
         self.books["orders"] = self.report(order, dict(order, nOrdNo="O2", trnsTp="S",
@@ -110,3 +110,18 @@ class KotakAccountRiskTests(unittest.TestCase):
         self.assertEqual(self.reconcile(positions=flat), ({}, Decimal("10.00")))
         blank = dict(stat="Not_Ok", stCode=5203)
         self.assertEqual(self.reconcile(positions=blank), ({}, Decimal("10.00")))
+
+    def test_same_session_shifted_fill_instant_does_not_reconcile(self):
+        with self.assertRaisesRegex(NeoError,"kotak_trade_book_mismatch"):
+            self.reconcile(trades=self.changed("trades",flTm="10:29:01"))
+        fill=self.observations[0]["observation"]["fills"][0]
+        # Equivalent aware timestamps compare by instant, not string encoding.
+        fill["timestamp"]="2026-12-08T10:29:00+05:30"
+        self.assertEqual(self.reconcile(),({("NSE","GB-CANONICAL-CE"):20},Decimal("-2000.00")))
+        for stamp in (None,"2026-12-08T10:29:00","2026-12-07T04:59:00+00:00","not-a-clock"):
+            fill["timestamp"]=stamp
+            with self.subTest(stamp=stamp),self.assertRaisesRegex(NeoError,"invalid_kotak_ledger_fill_time"):
+                self.reconcile()
+        del fill["timestamp"]
+        with self.assertRaisesRegex(NeoError,"invalid_kotak_ledger_fill_time"):
+            self.reconcile()
