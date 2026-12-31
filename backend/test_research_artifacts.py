@@ -86,6 +86,39 @@ assert.equal(dockCitationStrategySelected([a,b],id),null);
                     [dict(refs[3],first='2025-01-03')],[dict(refs[0],snapshot_hash='x')],[refs[0],refs[0]],refs*3):
             with self.assertRaises(ValueError):notebook_citations(bad)
 
+    def test_historical_chart_and_exact_selected_scan_match_citations(self):
+        from copy import deepcopy
+        from gb_backend.ai.research_artifacts import notebook_citations,retained_scan_matches
+        from gb_backend.ai.scan_result_snapshot import prepare
+        from gb_backend.ai.scan_receipts import seal_page
+        from gb_backend.ai.research_evidence import canonical
+        stamp='2026-01-01T12:00:00Z'
+        chart=dict(kind='chart_drawing_revision',instrument_id=self.ids[0],revision=1,
+                   evidence_sha256='a'*64,created_at=stamp)
+        self.assertEqual(notebook_citations([chart]),[chart])
+        for revision in (0,True,-1,2**53):
+            with self.assertRaises(ValueError):notebook_citations([dict(chart,revision=revision)])
+        criteria=dict(exchange='NSE',as_of=None)
+        items=[dict(instrument_id=i,exchange='NSE',symbol=s,state=state,day='2025-01-01',
+                    close='101',change_pct=None,volume='100',observation_sha256='b'*64,
+                    conditions=[]) for i,s,state in zip(self.ids,('ABC','XYZ','OTHER'),('match','no_match','unknown'))]
+        page=seal_page(dict(criteria=criteria,criteria_sha256=canonical(criteria)[1],method='fixture',
+            items=items,source='stored_yahoo_daily',scanned=3,as_of_cutoff_exclusive='2025-01-02',
+            live=False,execution_eligible=False))
+        report=prepare(page,self.ids,None)
+        receipt=dict(private=True,report_id=self.ids[1],created_at=stamp,
+                     evidence_sha256=canonical(report)[1],report=report)
+        matches=retained_scan_matches(receipt)
+        self.assertEqual(len(matches),1)
+        self.assertEqual(matches[0]['ref']['instrument_id'],self.ids[0])
+        self.assertEqual(matches[0]['ref']['row_sha256'],canonical(items[0])[1])
+        self.assertEqual(matches[0]['scan_page_sha256'],page['evidence_sha256'])
+        self.assertEqual(notebook_citations([matches[0]['ref']]),[matches[0]['ref']])
+        tampered=deepcopy(receipt);tampered['report']['bars'][0]['state']='no_match'
+        with self.assertRaises(ValueError):retained_scan_matches(tampered)
+        with self.assertRaises(ValueError):retained_scan_matches(dict(receipt,private=False))
+        with self.assertRaises(ValueError):notebook_citations([dict(matches[0]['ref'],row_sha256='unverified')])
+
     def test_scenario_branch_receipts_and_isolation(self):
         a=dict(spot_shift_pct=0,iv_shift_pp=0,elapsed_days=0,rate_shift_pp=0,cost=0)
         row=dict(name='Stress',assumptions=a,shocks={'NSE:ABC':-20,'NSE:XYZ':10})
