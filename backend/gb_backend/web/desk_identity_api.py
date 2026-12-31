@@ -254,6 +254,9 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
         if hasattr(auth,'lab_linked_replay_prepare') and hasattr(auth,'lab_linked_replay_reopen'):
             post_ops['/api/workspace/labs/replay/prepare']=('lab_linked_replay_prepare',{'project_id','project_revision','project_sha256','lab_id','group_id','panels'})
             post_ops['/api/workspace/labs/replay/reopen']=('lab_linked_replay_reopen',{'file'})
+        if hasattr(auth,'lab_acquired_replay_prepare') and hasattr(auth,'lab_acquired_replay_reopen'):
+            post_ops['/api/workspace/labs/replay/acquired/prepare']=('lab_acquired_replay_prepare',{'project_id','project_revision','project_sha256','lab_id','group_id','panels'})
+            post_ops['/api/workspace/labs/replay/acquired/reopen']=('lab_acquired_replay_reopen',{'file'})
         if hasattr(auth,'create_lab_attachment'):
             attachment_base='/api/workspace/labs/attachments'
             attachment_scope={'project_id','lab_id','panel_id'}
@@ -303,6 +306,9 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
     if operational and hasattr(auth,'run_advanced_scan'):
         get_ops['/api/workspace/scans/library']='advanced_scan_library'
         post_ops['/api/workspace/scans/run']=('run_advanced_scan',{'criteria','scan_id','after'})
+        if hasattr(auth,'save_scan_result_snapshot'):
+            post_ops['/api/workspace/scans/snapshot']=('save_scan_result_snapshot',{'criteria','scan_id','after','expected_page_sha256','selected_ids'})
+            post_ops['/api/workspace/labs/dataset/scan']=('lab_scan_dataset_mapping',{'kind','members','report_id','report_sha256'})
         post_ops['/api/workspace/scans/history']=('advanced_scan_history',{'criteria','scan_id','after','start','end'})
         post_ops['/api/workspace/scans/save']=('save_advanced_scan',{'name','criteria'})
         post_ops['/api/workspace/scans/archive']=('archive_advanced_scan',{'scan_id'})
@@ -568,7 +574,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
                 or path.startswith(('/api/workspace/scans/','/api/workspace/labs/','/api/workspace/research/',
                                     '/api/workspace/strategies/','/api/workspace/holdings/','/api/workspace/watchlist/',
                                     '/api/workspace/notifications/'))) or
-                request.method=='POST' and path in desk_ai and desk_ai[path] in {'query','popup-settings','popup-settings-save'})
+                request.method=='POST' and path in desk_ai and desk_ai[path] in {'query','history','forget','popup-settings','popup-settings-save'})
             admin_bound=path in {'/api/admin/users','/api/admin/invites','/api/admin/data-center',
                                  '/api/admin/data-center/scheduler','/api/admin/data-center/archive-dates',
                                  '/api/announcements','/api/admin/announcements/create','/api/admin/announcements/withdraw'}
@@ -747,7 +753,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
                 allowed=(set(body)==keys or (method=='save_holding' and set(body)==keys|{'id','revision'})
                          or (path==STRATEGY_SAVE and set(body)==keys|{'principal_uid'} and isinstance(body['principal_uid'],str) and len(body['principal_uid'])==36)
                          or (method=='gb_ai_command' and set(body)==keys|{'through_day'})
-                         or (method=='lab_financial_history' and set(body)==keys|{'through_day'})
+                         or (method=='lab_financial_history' and set(body) in (keys|{'through_day'},keys|{'include_reviewed_actions'},keys|{'through_day','include_reviewed_actions'}))
                          or (method in ('lab_sheet','lab_sheet_snapshot','lab_sheet_xlsx_export') and set(body)==keys|{'sheet_settings'})
                          or (method=='market_inspection' and set(body)==keys|{'index_source'})
                          or (method=='workspace_chart_research' and set(body)==keys|{'studies'})
