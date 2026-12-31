@@ -116,6 +116,22 @@ function savedTradeDetail(t,index,archive){
  }
  return detail;
 }
+// Retained explicit archive choice and stored scope must agree. The private
+// legacy replay uses the same option_archive compatibility marker as Upstox;
+// that marker alone is not provider provenance.
+function retainedBacktestSources(r){
+ const d=r?.dataset?.scope,spot=d?.spot_source,options=d?.option_archive;
+ const unknown={spot:'Unavailable',options:'Unavailable'};
+ if(options!=='upstox_option')return unknown;
+ if(r.archive_source==='existing_archive'){
+  const label={upstox_spot:'Upstox stored index',legacy_gb_spot:'Legacy GB stored index'};
+  return typeof spot==='string'&&Object.hasOwn(label,spot)?{spot:label[spot],options:'Upstox exact archived options'}:unknown;
+ }
+ if(spot!=='owner_private_upstox')return unknown;
+ if(r.archive_source==='private_upstox')return {spot:'Personal Upstox stored index',options:'Personal Upstox exact archived options'};
+ if(r.archive_source==='private_legacy')return {spot:'Personal Upstox stored index',options:'Personal legacy archived options'};
+ return unknown;
+}
 function savedBacktestPanel(s,row){
  const panel=node('details','');panel.append(node('summary','Backtest saved revision'));
  const form=node('form',''),output=node('div','');output.setAttribute('role','status');
@@ -176,15 +192,14 @@ function savedBacktestPanel(s,row){
  };
  let pendingRun=null;
  function renderReport(r){
-   const d=r.dataset,spot=d?.scope?.spot_source,options=d?.scope?.option_archive;
-   const labels={upstox_spot:'Upstox stored index',legacy_gb_spot:'Legacy GB stored index',upstox_option:'Upstox exact archived options'};
+   const d=r.dataset,archiveLabels=retainedBacktestSources(r);
    if(!d||r.strategy_id!==s.strategy_id||r.snapshot_hash!==s.snapshot_hash||r.instrument!==s.instrument||r.execution_eligible!==false||r.live_orders_enabled!==false)throw Error('Invalid historical result scope');
    if(r.backtest_performed!==true||!r.result||!Array.isArray(r.result.trades))throw Error('Invalid historical result scope');
    if(panel.open&&typeof gbAcceptVisibleBacktest==='function')gbAcceptVisibleBacktest(identity,r,panel);
    const a=r.result.stats?.all||{},meta=r.result.meta||{};
    const shown=v=>v==null?'Unavailable':String(v);
    output.replaceChildren(node('h4','Historical simulation · not a live certification'),
-    node('p','Stored sources: '+(labels[spot]||'Unavailable')+' · '+(labels[options]||'Unavailable')),
+    node('p','Stored sources: '+archiveLabels.spot+' · '+archiveLabels.options),
     node('p','Revision '+s.snapshot_hash.slice(0,12)+' · Spot rows '+shown(d.spot_rows)+' · Option rows '+shown(d.option_rows)),
     node('p','Trades '+shown(a.n)+' · Net ₹'+shown(a.net)+' · Win % '+shown(a.win)+' · Drawdown ₹'+shown(a.dd)),
     node('p','Observed sessions '+shown(meta.days)+' · Coverage not certified · No real orders authorized.'));
@@ -273,7 +288,7 @@ function savedBacktestPanel(s,row){
      const legs=node('details','');legs.append(node('summary','Basket '+shown(t.date)+' '+shown(t.in)));
      savedBacktestTable(legs,'Recorded basket legs',['Leg','Strike','Expiry','Entry','Exit','Qty','Liquidity'],t.legs.map(k=>[
        [k.act,k.opt].join(' '),shown(k.strike),shown(k.expiry),shown(k.entry),shown(k.exit),shown(k.qty),shown(k.liquidity?.state)]));tradeHost.append(legs);}
-    rows.forEach((t,i)=>tradeHost.append(savedTradeDetail(t,offset+i,{spot:labels[spot]||'Unavailable',options:labels[options]||'Unavailable'})));
+    rows.forEach((t,i)=>tradeHost.append(savedTradeDetail(t,offset+i,archiveLabels)));
     if(r.run_id)rows.forEach((t,i)=>{
       const n=t.basket&&Array.isArray(t.legs)?t.legs.length:1;
       for(let leg=0;leg<n;leg++){const index=offset+i,btn=node('button','Trade '+(index+1)+(n>1?' · Leg '+(leg+1):'')+' · Saved chart');btn.type='button';btn.onclick=()=>openChart(index,leg);tradeHost.append(btn);}
@@ -1487,10 +1502,11 @@ function renderGuardianHistory(samples,reports){
 function renderGuardianDomains(workers){
  const host=$('guardianDomains');host.replaceChildren();
  const labels={reconciliation:'Reconciliation / Paper recovery loop',stored_research:'Stored-market research monitor',stress_observer:'Stress observer thread',chart_workers:'Chart worker registry',paper_warmup:'Paper warm-up configuration'};
- const keys=['state','phase','cycle_age_seconds','last_outcome','failures','last_cycle_age_seconds','completed_sweeps','retained','deferred','checked','failed','sessions','worker_alive','connecting','receiving','stopping','stopped','inactive','revoked','unavailable'];
+ const keys=['state','phase','cycle_age_seconds','last_outcome','failures','last_cycle_age_seconds','completed_sweeps','retained','deferred','checked','failed','sessions','worker_alive','connecting','receiving','receiving_receipt_fresh','receiving_receipt_stale','receiving_receipt_unavailable','stopping','stopped','inactive','revoked','unavailable'];
  for(const [name,label] of Object.entries(labels)){
   const snapshot=workers?.[name]||{state:'not_configured'},panel=node('article','');panel.append(node('strong',label));
   panel.append(node('p',keys.filter(k=>snapshot[k]!==undefined&&snapshot[k]!==null).map(k=>k.replaceAll('_',' ')+': '+snapshot[k]).join(' · ')));
+  if(name==='chart_workers')panel.append(node('p','Receiving receipt quality: local process receipt age ≤2 seconds; not an exchange tick, market admission or readiness check.'));
   panel.append(node('p','This Desk process only; no provider, ledger, execution or 24-hour health claim.'));host.append(panel);
  }
 }

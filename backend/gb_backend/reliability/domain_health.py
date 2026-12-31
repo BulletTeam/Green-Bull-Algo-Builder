@@ -79,9 +79,13 @@ def _charts(sessions):
     if state=="unavailable":return dict(state=state)
     keys=("sessions","worker_alive","connecting","receiving","stopping","stopped","failed","inactive","revoked","unavailable")
     clean={k:_count(raw[k]) for k in keys}
-    if clean["sessions"]>64 or clean["worker_alive"]>clean["sessions"] or sum(clean[k] for k in keys[2:])!=clean["sessions"]:
+    receipt_keys=("receiving_receipt_fresh","receiving_receipt_stale","receiving_receipt_unavailable")
+    receipts={k:_count(raw[k]) for k in receipt_keys}
+    if (clean["sessions"]>64 or clean["worker_alive"]>clean["sessions"] or
+            sum(clean[k] for k in keys[2:])!=clean["sessions"] or
+            clean["receiving"]>clean["worker_alive"] or sum(receipts.values())!=clean["receiving"]):
         raise ValueError("invalid chart worker health")
-    return dict(state=state,**clean)
+    return dict(state=state,**clean,**receipts)
 
 
 def collect_desk_domain_health(auth,*,now=None):

@@ -955,6 +955,41 @@ def _quant_scanner(browser, origin, alice, bob):
         assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
         assert alice.request.post(origin+"/api/workspace/scans/archive",headers={"Origin":origin},
             data={"scan_id":chosen["scan_id"]}).ok
+        # Minute rule is deliberately price/volume only; the UI disables all
+        # unsupported indicators before saving, including on timeframe switch.
+        config.locator("[name=name]").fill("Phone explicit minute rule")
+        config.locator("[name=symbol]").fill("FIXTUREB")
+        config.locator("[name=field]").select_option("rsi")
+        config.locator("[name=timeframe]").select_option("intraday")
+        expect(config.locator("[name=field]")).to_have_value("close")
+        assert config.locator('[name=field] option[value=rsi]').is_disabled()
+        config.locator("[name=threshold]").fill("100")
+        with p.expect_response(lambda r:r.url.endswith("/api/workspace/alerts/create")) as minute:
+            config.get_by_role("button",name="Save and enable rule",exact=True).click()
+        assert minute.value.request.post_data_json==dict(name="Phone explicit minute rule",exchange="NSE",
+            symbol="FIXTUREB",field="close",operator="gt",threshold="100",params={},timeframe="intraday")
+        assert minute.value.ok,minute.value.text()
+        chosen=minute.value.json();assert chosen["criteria"]["timeframe"]=="intraday" and chosen["enabled"]
+        minute_item=config.locator("article").filter(has_text="Phone explicit minute rule")
+        expect(minute_item).to_contain_text("intraday")
+        assert bob.request.post(origin+"/api/workspace/alerts/create",headers=wrong_principal,
+            data=minute.value.request.post_data_json).status==409
+        with p.expect_response(lambda r:r.url.endswith("/api/workspace/scans/alerts/set")) as off_minute:
+            minute_item.get_by_role("button",name="Disable rule",exact=True).click()
+        assert off_minute.value.ok and not off_minute.value.json()["enabled"]
+        expect(minute_item).to_contain_text("Disabled")
+        _open_quant_page(p,"Scan")
+        library_minute=p.locator("#scanLibrary article").filter(has_text="Phone explicit minute rule")
+        expect(library_minute).to_contain_text("manage in Alerts Center")
+        expect(library_minute.get_by_role("button",name="Load saved scan",exact=True)).to_have_count(0)
+        expect(library_minute.get_by_role("button",name="Duplicate scan",exact=True)).to_have_count(0)
+        _open_quant_page(p,"Alerts")
+        config.get_by_text("Configure retained market alerts",exact=True).click()
+        expect(minute_item).to_contain_text("Disabled")
+        assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        assert alice.request.post(origin+"/api/workspace/scans/archive",headers={"Origin":origin},
+            data={"scan_id":chosen["scan_id"]}).ok
+        print("CONFIGURED INTRADAY EQUITY ALERT MOBILE PASS: exact price/volume only, explicit timeframe and symbol, owner-bound create and toggle",flush=True)
         config.get_by_text("Configure retained market alerts",exact=True).click()
         print("CONFIGURED WEEKLY ALERT MOBILE PASS: explicit weekly timeframe and symbol, owner-bound create and toggle",flush=True)
         print("CONFIGURED DAILY ALERT MOBILE PASS: create, exact private condition, toggle, reopen and foreign denial",flush=True)
@@ -2100,6 +2135,38 @@ def exercise_browser(pools,directory,root):
             expect(strategy).to_contain_text("Legacy GB stored index")
             expect(strategy).to_contain_text("Upstox exact archived options")
             print("SAVED BACKTEST COVERAGE RETRY MOBILE PASS: explicit busy recovery, exact unavailable reason/window, no duplicate check or run",flush=True)
+            # Synthetic retained private-source receipts exercise actual Library
+            # history reopen and recorded detail. No private archive is read.
+            private_history_ids=[str(uuid.uuid4()),str(uuid.uuid4())]
+            private_history_reads=[]
+            def fixture_saved_history(route):
+                assert route.request.post_data_json==dict(strategy_id=saved["strategy_id"],snapshot_hash=saved["snapshot_hash"])
+                route.fulfill(json=dict(items=[dict(run_id=rid,created_at="Fixture",stats=dict(net=40)) for rid in private_history_ids]))
+            def fixture_saved_report(route):
+                rid=route.request.post_data_json["run_id"]
+                assert rid in private_history_ids
+                private_history_reads.append(rid)
+                source="private_legacy" if rid==private_history_ids[0] else "private_upstox"
+                route.fulfill(json=dict(strategy_id=saved["strategy_id"],snapshot_hash=saved["snapshot_hash"],
+                    run_id=rid,instrument="N50",archive_source=source,backtest_performed=True,
+                    execution_eligible=False,live_orders_enabled=False,dataset=dict(spot_rows=375,option_rows=750,
+                                 scope=dict(spot_source="owner_private_upstox",option_archive="upstox_option")),
+                    result=dict(stats=dict(all=dict(n=1,net=40,win=100,dd=0)),meta=dict(days=1,skipped={}),
+                        trades=[dict(date="2026-11-26",**{"in":"09:30","out":"10:00"},side="BUY CE",qty=65,net=40,
+                                     liquidity=dict(state="unknown"))]),limitations=["Historical only"]))
+            page.route("**/api/workspace/backtest/reports",fixture_saved_history)
+            page.route("**/api/workspace/backtest/report",fixture_saved_report)
+            strategy.get_by_role("button",name="Saved completed backtest reports",exact=True).click()
+            for rid,options in zip(private_history_ids,("Personal legacy archived options","Personal Upstox exact archived options")):
+                strategy.get_by_role("button",name="Fixture · Net ₹40 · "+rid,exact=True).click()
+                provenance="Personal Upstox stored index · "+options
+                expect(strategy.get_by_text("Stored sources: "+provenance,exact=True)).to_be_visible()
+                strategy.get_by_text("Trade 1 · recorded details",exact=True).click()
+                expect(strategy.get_by_text("Retained report source: "+provenance+".",exact=False)).to_be_visible()
+            assert private_history_reads==private_history_ids and len(requests_backtest)==1
+            page.unroute("**/api/workspace/backtest/reports",fixture_saved_history)
+            page.unroute("**/api/workspace/backtest/report",fixture_saved_report)
+            print("SAVED BACKTEST RETAINED SOURCE PROVENANCE MOBILE PASS: private legacy/Upstox history and recorded details, no rerun",flush=True)
             page.unroute("**/api/workspace/backtest/saved")
             page.unroute("**/api/workspace/backtest/coverage")
             strategy.get_by_role("button",name="Select for Paper / Live").click()

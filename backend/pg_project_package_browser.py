@@ -75,6 +75,20 @@ def exercise_project_package_browser(pools,directory,root,*,chromium_executable=
                 cite.check();choices.get_by_label("PKG visible chosen note",exact=False).uncheck()
                 choices.get_by_label("PKG visible chosen note",exact=False).check();expect(cite).not_to_be_checked()
                 print("ACTUAL MOBILE EXPLICIT NOTEBOOK CITATION PACKAGE PASS: opt-in only, exact redacted selected range, private ID/rows absent, child/parent invalidation",flush=True)
+                chart=choices.get_by_label("Redacted historical chart revision citation 3",exact=False)
+                expect(chart).to_be_visible();expect(chart).not_to_be_checked()
+                chart.check()
+                with p.expect_response(lambda r:r.url.endswith("/api/workspace/labs/projects/package")) as chart_preview:
+                    p.locator("#dockPackagePreview").click()
+                assert chart_preview.value.ok,chart_preview.value.text()
+                chart_raw=chart_preview.value.json()["canonical_json"];chart_report=json.loads(chart_raw)
+                chart_ref=project["layout"]["labs"][0]["panels"][0]["notebook"]["citations"][2]
+                chart_summary=chart_report["artifacts"][0]["citation_summaries"][0]["summary"]
+                assert chart_summary["source_evidence_sha256"]==chart_ref["evidence_sha256"] and chart_summary["revision"]==chart_ref["revision"]
+                assert chart_ref["instrument_id"] not in chart_raw and "anchors" not in chart_raw and "789123" not in chart_raw
+                expect(p.locator("#dockPackageStatus")).to_contain_text("Preview only")
+                chart.uncheck();expect(p.locator("#dockPackageSave")).to_be_disabled()
+                print("ACTUAL MOBILE HISTORICAL CHART CITATION PACKAGE PASS: explicit prior revision metadata only; private UUID/points absent",flush=True)
                 choices.get_by_label("PKG chosen sheet",exact=False).check()
                 with p.expect_response(lambda r:r.url.endswith("/api/workspace/labs/projects/package")) as selected:
                     p.locator("#dockPackagePreview").click()

@@ -1,11 +1,11 @@
-"""Owner-configured daily and reviewed weekly rules using the PostgreSQL scan worker."""
+"""Owner-configured daily, reviewed weekly and retained equity minute rules using the PostgreSQL scan worker."""
 HTML=r"""<details class="card" id="quantConfiguredAlerts"><summary>Configure retained market alerts</summary>
-<p>Exact owner rules on completed retained equity sessions. Conditions are checked using the shared scanner; no tick alerts, orders, automatic trades or external channel guarantee. Daily rules cover a completed reviewed session. Weekly rules require the preceding complete reviewed week and contiguous qualified history, never the current week. Each matching day/week produces at most one notice per rule; disabled rules stop future evaluations.</p>
+<p>Exact owner rules on completed retained equity sessions. Conditions are checked using the shared scanner; no tick alerts, orders, automatic trades or external channel guarantee. Daily rules cover a completed reviewed session. Weekly rules require the preceding complete reviewed week and contiguous qualified history, never the current week. Retained equity 1-minute price/volume rules use only the exact latest provider-final completed minute of the current reviewed day, require a complete elapsed grid, never use tick/live data or index/indicator values, and check on the existing periodic sweep (not every minute). Crosses require adjacent minutes in the same span. At most one positive notice per rule/day or week; disabled rules stop future evaluations.</p>
 <form id="quantConfiguredAlertForm"><fieldset disabled><legend>New rule</legend>
 <label>Name <input name="name" maxlength="100" required></label>
 <label>Exchange <select name="exchange"><option>NSE</option><option>BSE</option></select></label>
 <label>Exact symbol <input name="symbol" maxlength="40" required autocomplete="off"></label>
-<label>Timeframe <select name="timeframe"><option value="daily">Completed daily session</option><option value="weekly">Completed reviewed week</option></select></label>
+<label>Timeframe <select name="timeframe"><option value="daily">Completed daily session</option><option value="weekly">Completed reviewed week</option><option value="intraday">Retained equity 1-minute price/volume</option></select></label>
 <label>Field / indicator <select name="field"><option value="close">Close price</option><option value="open">Open price</option><option value="high">High price</option><option value="low">Low price</option><option value="volume">Observed volume</option><option value="sma20">SMA 20</option><option value="sma50">SMA 50</option><option value="rsi14">RSI 14</option><option value="atr14">ATR 14</option><option value="rsi">RSI (custom period)</option><option value="adx">ADX (custom)</option><option value="macd">MACD line</option><option value="macd_signal">MACD signal</option><option value="macd_hist">MACD histogram</option><option value="bb_upper">Bollinger upper</option><option value="bb_mid">Bollinger mid</option><option value="bb_lower">Bollinger lower</option></select></label>
 <div id="quantAlertOperands"></div>
 <label>Comparator <select name="operator"><option value="gt">Above</option><option value="gte">At or above</option><option value="lt">Below</option><option value="lte">At or below</option><option value="eq">Equal</option><option value="cross_above">Cross above</option><option value="cross_below">Cross below</option></select></label>
@@ -20,6 +20,7 @@ JS=r"""const quantConfiguredAlerts=(()=>{
  const node=(tag,txt)=>{const elm=document.createElement(tag);elm.textContent=txt;return elm;};
  const rsi=[['period',14,2,60]],adx=[...rsi,['smooth',14,2,60]],macd=[['fast',12,2,40],['slow',26,3,80],['signal',9,2,30]],bb=[['period',20,2,60],['width',2,.1,5]];
  let active=false,generation=0,busy=false,controller=null;
+ function timeframeFields(){const minute=form.elements.timeframe.value==='intraday',raw=['open','high','low','close','volume'];for(const opt of form.elements.field.options)opt.disabled=minute&&!raw.includes(opt.value);if(form.elements.field.selectedOptions[0]?.disabled)form.elements.field.value='close';paintParams();}
  function paramSpecs(){const name=form.elements.field.value;return name==='rsi'?rsi:name==='adx'?adx:name.startsWith('macd')?macd:name.startsWith('bb_')?bb:[];}
  function paintParams(){
   inputs.replaceChildren();
@@ -29,14 +30,14 @@ JS=r"""const quantConfiguredAlerts=(()=>{
  }
  const current=(g,u)=>active&&panel.open&&g===generation&&u===quantSession.account();
  function lock(v){fields.disabled=v;refresh.disabled=v;for(const b of rows.querySelectorAll('button'))b.disabled=v;}
- function clear(){generation++;controller?.abort();controller=null;busy=false;rows.replaceChildren();status.textContent='';form.reset();paintParams();lock(true);}
+ function clear(){generation++;controller?.abort();controller=null;busy=false;rows.replaceChildren();status.textContent='';form.reset();timeframeFields();lock(true);}
  function valid(r){return r&&uuid.test(r.scan_id)&&hash.test(r.digest)&&typeof r.name==='string'&&typeof r.enabled==='boolean'&&Number.isSafeInteger(r.revision)&&r.revision>0&&r.criteria&&Array.isArray(r.criteria.symbols);}
  function receiptView(r,title){
   const section=node('details','');section.append(node('summary',title));
   if(!r){section.append(node('p','No retained evidence yet.'));return section;}
   const known=['match','no_match','unavailable'].includes(r.state)&&hash.test(r.receipt_sha256)&&r.live===false&&r.execution_eligible===false;
   if(!known){section.append(node('p','Unverified receipt shape; refresh required.'));return section;}
-  section.append(node('p',r.state+' · reviewed day '+(r.observed_day||'unavailable')+' · SHA-256 '+r.receipt_sha256));
+  section.append(node('p',r.state+' · reviewed day '+(r.observed_day||'unavailable')+(r.observed_minute?' · minute '+r.observed_minute:'')+' · SHA-256 '+r.receipt_sha256));
   const pre=node('pre',JSON.stringify(r,null,2));pre.style.whiteSpace='pre-wrap';pre.style.overflowWrap='anywhere';section.append(pre);return section;
  }
  function render(r,g,u){
@@ -66,12 +67,12 @@ JS=r"""const quantConfiguredAlerts=(()=>{
   try{const res=await api(path,body,controller.signal);if(!current(g,u))return;check(res);busy=false;controller=null;await load();}
   catch(e){if(current(g,u)){status.textContent='Rule change not confirmed: '+String(e.message||e)+'. Refresh to check.';busy=false;controller=null;lock(false);}}
  }
- form.elements.field.onchange=paintParams;paintParams();
+ form.elements.field.onchange=paintParams;form.elements.timeframe.onchange=timeframeFields;timeframeFields();
  form.onsubmit=e=>{e.preventDefault();const value=k=>form.elements.namedItem(k)?.value??'',params={};for(const [k] of paramSpecs())params[k]=Number(value(k));
   const body={name:value('name').trim(),exchange:value('exchange'),symbol:value('symbol').trim().toUpperCase(),field:value('field'),operator:value('operator'),threshold:value('threshold'),params};
-  if(value('timeframe')==='weekly')body.timeframe='weekly';
+  if(value('timeframe')!=='daily')body.timeframe=value('timeframe');
   if(!body.name||!body.symbol||!body.threshold)return;
-  mutate('/api/workspace/alerts/create',body,r=>{if(!valid(r)||r.enabled!==true||r.live!==false||r.execution_eligible!==false)throw Error('Activation not confirmed');form.reset();paintParams();});
+  mutate('/api/workspace/alerts/create',body,r=>{if(!valid(r)||r.enabled!==true||r.live!==false||r.execution_eligible!==false)throw Error('Activation not confirmed');form.reset();timeframeFields();});
  };
  refresh.onclick=load;panel.addEventListener('toggle',()=>{if(panel.open&&active)load();else clear();});
  return {show(page){if(page==='alerts'){if(!active){active=true;if(panel.open)load();}}else{active=false;clear();panel.open=false;}}};

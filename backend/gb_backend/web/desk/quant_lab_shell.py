@@ -1997,10 +1997,10 @@ const gbCopilotHostActive=()=>!!principal&&!document.hidden&&!$('t-quant-labs').
     $('labDetailTitle').textContent='';$('labDetailBody').replaceChildren();
    }
    principal=uid;},
-  suspend(){resetFund(true);if($('labDetail').open)$('labDetail').close();gbResetCopilot();},
+  suspend(){dockClearLinkedHighlight();resetFund(true);if($('labDetail').open)$('labDetail').close();gbResetCopilot();},
   show(page){
    $('workspace').hidden=page!=='scan';
-   if(page!=='quant-labs')gbResetCopilot();
+   if(page!=='quant-labs'){dockClearLinkedHighlight();gbResetCopilot();}
    if(page!=='fund'&&fundAbort)resetFund();
    if($('labDetail').open)$('labDetail').close();
   },

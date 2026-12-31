@@ -7,7 +7,8 @@ def exercise_pinned_chart_range_browser(page,origin):
     def add(name):
         page.locator('#dockTools').get_by_role('button',name=name,exact=True).click()
         return page.locator('#dockCanvas article').filter(has=page.get_by_text(name,exact=True))
-    sheet=add('Research Spreadsheet');work=add('Cross-tool Data Workbench')
+    sheet=add('Research Spreadsheet');terminal_id=sheet.get_attribute('data-panel')
+    sheet=page.locator(f'#dockCanvas [data-panel="{terminal_id}"]');work=add('Cross-tool Data Workbench')
     work.get_by_role('button',name='Load saved research snapshots',exact=True).first.click()
     picker=work.get_by_label('Saved research snapshot',exact=True).first
     options=picker.locator('option').filter(has_text='NSE:FIXTUREB')
@@ -128,3 +129,48 @@ def exercise_pinned_chart_range_browser(page,origin):
     expect(scan_sheet.get_by_label('Cell C1',exact=True)).to_have_value('1')
     scan_sheet.get_by_label('Cell C1',exact=True).fill(scan_map['cells']['C1'])
     print('PINNED MAPPED SCAN HIGHLIGHT PASS: exact selected row/hash and six unchanged literal cells; edit clears and prevents stale highlighting',flush=True)
+
+    # Actual captured graph Workbench row highlights both exact linked cells;
+    # terminal data is the same owner-pinned daily receipt, never latest.
+    page.locator('#dockTools').get_by_role('button',name='Research Spreadsheet',exact=True).click()
+    linked=page.locator('#dockCanvas article').filter(has=page.get_by_text('Research Spreadsheet',exact=True)).last
+    linked_id=linked.get_attribute('data-panel')
+    formula=f'=GB.CELL("{terminal_id}","C1")'
+    linked.get_by_label('Cell A1',exact=True).fill(formula)
+    page.locator('#dockRefresh').click()
+    linked=page.locator(f'#dockCanvas [data-panel="{linked_id}"]')
+    sheet=page.locator(f'#dockCanvas [data-panel="{terminal_id}"]')
+    scope=work.locator('section').filter(has=page.get_by_text('Linked Sheet typed range → Workbench chart',exact=True))
+    scope.get_by_label('Linked source target sheet',exact=True).select_option(linked_id)
+    with page.expect_response(lambda r:r.url.endswith('/api/workspace/labs/sheet/graph')) as captured:
+        scope.get_by_role('button',name='Capture exact linked Sheet series chart',exact=True).click()
+    assert captured.value.ok,captured.value.text()
+    expect(scope.get_by_role('img',name='Linked Sheet Stored close (INR) — exact selected cells')).to_be_visible()
+    show=scope.get_by_role('button',name='Highlight exact linked A1',exact=True)
+    with page.expect_response(lambda r:r.url.endswith('/api/workspace/labs/sheet/graph')) as rechecked:
+        show.click()
+    assert rechecked.value.ok and rechecked.value.json()['evidence_sha256']==captured.value.json()['evidence_sha256']
+    expect(show).to_have_attribute('aria-current','true')
+    expect(sheet.locator('.dock-linked-target-cell')).to_have_count(1)
+    expect(linked.locator('.dock-linked-target-cell')).to_have_count(1)
+    expect(scope.locator('.dock-linked-source-row')).to_have_count(1)
+    mark=show.get_attribute('data-linked-evidence')
+    assert mark and len(mark)==64
+    assert sheet.locator('.dock-linked-target-cell').get_attribute('data-linked-evidence')==mark
+    assert linked.locator('.dock-linked-target-cell').get_attribute('data-linked-evidence')==mark
+    expect(linked.get_by_label('Cell A1',exact=True)).to_have_value(formula)
+    expect(sheet.get_by_label('Cell C1',exact=True)).to_have_value('=GB.CLOSEAT(A1,B1)')
+    from pg_workspace_browser import _open_quant_page
+    _open_quant_page(page,"Home")
+    expect(page.locator('#t-quant-labs')).to_be_hidden()
+    expect(page.locator('#dockCanvas .dock-linked-target-cell')).to_have_count(0)
+    expect(page.locator('#dockCanvas .dock-linked-source-row')).to_have_count(0)
+    _open_quant_page(page,"Labs")
+    expect(page.locator('#t-quant-labs')).to_be_visible()
+    show.click();expect(show).to_have_attribute('aria-current','true')
+    linked.get_by_label('Cell A1',exact=True).fill('1')
+    expect(page.locator('#dockCanvas .dock-linked-target-cell')).to_have_count(0)
+    expect(scope.locator('.dock-linked-source-row')).to_have_count(0)
+    show.click();expect(scope).to_contain_text('Captured range changed; capture again before highlighting')
+    expect(linked.get_by_label('Cell A1',exact=True)).to_have_value('1')
+    print('LINKED TYPED WORKBENCH HIGHLIGHT PASS: actual immutable owner graph, exact visible source and target, unchanged formulas, edit clears',flush=True)
