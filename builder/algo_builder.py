@@ -7276,13 +7276,15 @@ def build_fno_plan(inst, fno_state, capital=500000, risk_pct=1.0, style="auto", 
         atr_s = _ai_num(feat, "atr", 0.0) or 0.0
         slp = min(0.25 * entry, delta * 1.2 * atr_s) if atr_s > 0 else 0.25 * entry
         slp = max(slp, 0.05 * entry)
-        mae = bt.get("mae_w")
         notes = []
-        if isinstance(mae, (list, tuple)) and len(mae) > 2 and mae[2]:
-            mae_abs = entry * float(mae[2]) / 100.0
-            if mae_abs > slp:
-                slp = min(0.35 * entry, mae_abs * 1.05)
-                notes.append("ব্যাকটেস্টে বিজয়ী ট্রেডের P90 MAE (%.1f%%) বেশি হওয়ায় SL প্রশস্ত করা হয়েছে" % float(mae[2]))
+        # Historical percentiles describe different modeled outcomes, not an
+        # instruction to widen today's stop or change the trailing rule.
+        if bt.get("excursion_basis")=="single_entry_premium_pct":
+            mae=bt.get("mae_w")
+            if isinstance(mae,(list,tuple)) and len(mae)>2:
+                p90=_ai_num({"value":mae[2]},"value")
+                if p90 is not None and p90>=0:
+                    notes.append("Historical premium-based winning-trade P90 MAE %.1f%%; descriptive only, stop unchanged." % p90)
         R = slp
         sl = entry - R
         t1 = entry + 1.2 * R
@@ -7291,8 +7293,9 @@ def build_fno_plan(inst, fno_state, capital=500000, risk_pct=1.0, style="auto", 
         tg = min(entry + 3.5 * R, tg_cap)
         tg = max(tg, t1 + 0.05)
         t2 = min(t2, tg)
-        give = _ai_num(bt, "give_med")
-        trail = (give / 100.0) if (give and 8.0 <= give <= 30.0) else 0.12
+        # Giveback is percentage points of modeled return, not a percentage
+        # fall from peak premium. Do not translate it into a trailing order.
+        trail = 0.12
         sgn = 1 if typ == "CE" else -1
         spot_at = lambda p: spot + sgn * (p - entry) / delta
         tstop = 10 if dte == 0 else 20
@@ -9055,7 +9058,8 @@ def advise(D, raw, opts, progress=None):
     an = res_fin.get("an", {})
     ex_ = an.get("exc", {})
     reach = {}
-    if tf_ and ex_.get("state")=="available":
+    premium_diag=ex_.get("state")=="available" and ex_.get("basis")=="single_entry_premium_pct"
+    if tf_ and premium_diag:
         buckets,_=excursion_partition(tf_)
         mf = np.array([r[1] for r in next(iter(buckets.values()))],float)
         reach = {str(x): float(100 * np.mean(mf >= x)) for x in (10, 15, 20, 30, 40, 50, 75, 100)}
@@ -9080,7 +9084,10 @@ def advise(D, raw, opts, progress=None):
             "validation": {"level": level, "msgs": msgs},
             "mc": {"final": mc_f, "base": mc_b},
             "diag": {"buckets": _bucket_diag(tf_), "reach": reach,
-                     "mae_w": ex_.get("mae_w"), "mfe_w": ex_.get("mfe_w"), "give_med": ex_.get("give_med"),
+                     "excursion_basis":"single_entry_premium_pct" if premium_diag else None,
+                     "mae_w": ex_.get("mae_w") if premium_diag else None,
+                     "mfe_w": ex_.get("mfe_w") if premium_diag else None,
+                     "give_med": ex_.get("give_med") if premium_diag else None,
                      "by_reason": an.get("by_reason", [])},
             "warnings": warns,
             "apply": [{"path": p, "value": v} for c in changes for p, v in c["muts"]],

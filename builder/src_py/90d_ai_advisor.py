@@ -585,7 +585,8 @@ def advise(D, raw, opts, progress=None):
     an = res_fin.get("an", {})
     ex_ = an.get("exc", {})
     reach = {}
-    if tf_ and ex_.get("state")=="available":
+    premium_diag=ex_.get("state")=="available" and ex_.get("basis")=="single_entry_premium_pct"
+    if tf_ and premium_diag:
         buckets,_=excursion_partition(tf_)
         mf = np.array([r[1] for r in next(iter(buckets.values()))],float)
         reach = {str(x): float(100 * np.mean(mf >= x)) for x in (10, 15, 20, 30, 40, 50, 75, 100)}
@@ -610,7 +611,10 @@ def advise(D, raw, opts, progress=None):
             "validation": {"level": level, "msgs": msgs},
             "mc": {"final": mc_f, "base": mc_b},
             "diag": {"buckets": _bucket_diag(tf_), "reach": reach,
-                     "mae_w": ex_.get("mae_w"), "mfe_w": ex_.get("mfe_w"), "give_med": ex_.get("give_med"),
+                     "excursion_basis":"single_entry_premium_pct" if premium_diag else None,
+                     "mae_w": ex_.get("mae_w") if premium_diag else None,
+                     "mfe_w": ex_.get("mfe_w") if premium_diag else None,
+                     "give_med": ex_.get("give_med") if premium_diag else None,
                      "by_reason": an.get("by_reason", [])},
             "warnings": warns,
             "apply": [{"path": p, "value": v} for c in changes for p, v in c["muts"]],
