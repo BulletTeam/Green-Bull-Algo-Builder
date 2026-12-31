@@ -692,6 +692,40 @@ function renderChartXray(r){
  };
  const select=chart(inspect);pick.onchange=()=>select?.(Number(pick.value));
 }
+function renderIndexArchiveEvidence(r){
+ const host=$('labEvidenceViews'),status=$('labEvidenceStatus'),scope=r.source_scope;
+ labReport=null;labSaved=null;$('labEvidence').hidden=false;$('labSave').disabled=true;$('labExport').disabled=true;
+ host.replaceChildren();
+ const last=r.chart_minutes?.at?.(-1),first=r.chart_minutes?.[0];
+ const valid=r.snapshot_kind==='index_archive_snapshot_v1'&&r.snapshot_saveable===true&&
+  r.exchange==='INDEX'&&r.timeframe==='intraday'&&['N50','BN','FIN','SEN'].includes(r.symbol)&&[5,10,20].includes(r.window)&&
+  r.source==='legacy_gb_spot'&&r.live===false&&r.execution_eligible===false&&r.point_in_time_verified===false&&
+  typeof r.evidence_sha256==='string'&&labReceiptDigest.test(r.evidence_sha256)&&
+  typeof r.source_snapshot_sha256==='string'&&labReceiptDigest.test(r.source_snapshot_sha256)&&
+  Array.isArray(r.bars)&&r.bars.length>0&&r.bars.length<=120&&
+  Array.isArray(r.chart_minutes)&&r.chart_minutes.length>0&&r.chart_minutes.length<=480&&
+  typeof r.as_of==='string'&&/(?:Z|[+]00:00)$/.test(r.as_of)&&Number.isSafeInteger(last?.close_ms)&&
+  Date.parse(r.as_of)===last.close_ms&&scope?.exchange===r.exchange&&scope.symbol===r.symbol&&
+  scope.source===r.source&&scope.interval_seconds===60&&scope.window_days===r.window&&
+  scope.retained_chart_only===true&&scope.source_acquisition_available===false&&
+  scope.observation_basis==='completed_minute_close_retrospective'&&
+  scope.retained_chart_observations===r.chart_minutes.length&&Number.isSafeInteger(scope.archive_observations)&&
+  scope.archive_observations>=scope.retained_chart_observations&&scope.last_observed_close_ms===last.close_ms&&
+  Number.isSafeInteger(first?.close_ms)&&scope.first_observed_close_ms===first.close_ms;
+ if(!valid){
+  status.textContent='Exact archived minute snapshot unavailable for saving. No saved evidence receipt.';
+  return;
+ }
+ labReport=r;$('labSave').disabled=false;
+ status.textContent='Archived minute snapshot · Evidence SHA-256 '+r.evidence_sha256;
+ const part=evidenceSection(host,'Immutable index-minute research evidence',
+   'Retrospective retained archive only. Original source acquisition timestamps unavailable; not point-in-time verified, live, or execution eligible.');
+ labTable(part,['Measure','Evidence'],[
+  ['Instrument',r.exchange+' '+r.symbol],['Source',r.source],['Archive days requested',r.window],
+  ['Observed archive minutes',scope.archive_observations],['Retained chart rows',scope.retained_chart_observations],
+  ['Scope first day',scope.scope_first_day],['Scope last day',scope.scope_last_day],['Last observed close (UTC)',r.as_of],
+  ['Source snapshot SHA-256',r.source_snapshot_sha256],['Evidence SHA-256',r.evidence_sha256]]);
+}
 function renderLab(r){
  if(r.timeframe==='intraday'){
   $('labStatus').textContent=[r.symbol,r.source,r.observations+' stored minutes',r.sessions+' observed sessions',
@@ -723,6 +757,7 @@ function renderLab(r){
    labTable(stress,['Sample classification','Count'],Object.entries(replay.counts));
    labTable(stress,['Time (IST)','Direction','Severity','Observed return (%)','Minute buckets'],replay.events.map(e=>[new Date(e.last_ms).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'}),e.direction,e.state,e.return_pct,e.minutes]));
   }
+  renderIndexArchiveEvidence(r);
   return;
  }
  if(r.exchange==='INDEX'){
