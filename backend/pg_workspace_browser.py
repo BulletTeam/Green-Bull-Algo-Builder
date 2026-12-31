@@ -955,6 +955,33 @@ def _quant_scanner(browser, origin, alice, bob):
         assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
         assert alice.request.post(origin+"/api/workspace/scans/archive",headers={"Origin":origin},
             data={"scan_id":chosen["scan_id"]}).ok
+        # Minute rule is deliberately price/volume only; the UI disables all
+        # unsupported indicators before saving, including on timeframe switch.
+        config.locator("[name=name]").fill("Phone explicit minute rule")
+        config.locator("[name=symbol]").fill("FIXTUREB")
+        config.locator("[name=field]").select_option("rsi")
+        config.locator("[name=timeframe]").select_option("intraday")
+        expect(config.locator("[name=field]")).to_have_value("close")
+        assert config.locator('[name=field] option[value=rsi]').is_disabled()
+        config.locator("[name=threshold]").fill("100")
+        with p.expect_response(lambda r:r.url.endswith("/api/workspace/alerts/create")) as minute:
+            config.get_by_role("button",name="Save and enable rule",exact=True).click()
+        assert minute.value.request.post_data_json==dict(name="Phone explicit minute rule",exchange="NSE",
+            symbol="FIXTUREB",field="close",operator="gt",threshold="100",params={},timeframe="intraday")
+        assert minute.value.ok,minute.value.text()
+        chosen=minute.value.json();assert chosen["criteria"]["timeframe"]=="intraday" and chosen["enabled"]
+        minute_item=config.locator("article").filter(has_text="Phone explicit minute rule")
+        expect(minute_item).to_contain_text("intraday")
+        assert bob.request.post(origin+"/api/workspace/alerts/create",headers=wrong_principal,
+            data=minute.value.request.post_data_json).status==409
+        with p.expect_response(lambda r:r.url.endswith("/api/workspace/scans/alerts/set")) as off_minute:
+            minute_item.get_by_role("button",name="Disable rule",exact=True).click()
+        assert off_minute.value.ok and not off_minute.value.json()["enabled"]
+        expect(minute_item).to_contain_text("Disabled")
+        assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        assert alice.request.post(origin+"/api/workspace/scans/archive",headers={"Origin":origin},
+            data={"scan_id":chosen["scan_id"]}).ok
+        print("CONFIGURED INTRADAY EQUITY ALERT MOBILE PASS: exact price/volume only, explicit timeframe and symbol, owner-bound create and toggle",flush=True)
         config.get_by_text("Configure retained market alerts",exact=True).click()
         print("CONFIGURED WEEKLY ALERT MOBILE PASS: explicit weekly timeframe and symbol, owner-bound create and toggle",flush=True)
         print("CONFIGURED DAILY ALERT MOBILE PASS: create, exact private condition, toggle, reopen and foreign denial",flush=True)
