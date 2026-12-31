@@ -1962,6 +1962,14 @@ def main():
         exercise_paired_workspace(pools,directory)
         with pools["identity"].transaction() as c:
             c.execute(text("DELETE FROM gb_identity.attempts"))
+        from pg_sheet_model_iv_ci import exercise_sheet_model_iv
+        model_iv_fixture_series=exercise_sheet_model_iv(pools,Path(tmp.name))
+        with pools["identity"].transaction() as c:
+            c.execute(text("DELETE FROM gb_identity.attempts"))
+        from pg_sheet_model_iv_browser import exercise_sheet_model_iv_browser
+        exercise_sheet_model_iv_browser(pools,directory,Path(tmp.name),model_iv_fixture_series)
+        with pools["identity"].transaction() as c:
+            c.execute(text("DELETE FROM gb_identity.attempts"))
         from pg_visible_workbook_browser import exercise_visible_workbook_browser
         exercise_visible_workbook_browser(pools,directory,Path(tmp.name))
         # All suites above have stopped writing. Use the same backup CLI code

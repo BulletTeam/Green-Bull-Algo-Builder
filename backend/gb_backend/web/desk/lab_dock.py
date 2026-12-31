@@ -153,7 +153,7 @@ function clearDock(){
  $('dockCanvas').append(node('p','Create a blank Lab or restore your saved workspace.'));dockResetHistory();
 }
 function dockChange(){dockClearLinkedHighlight();dockMutation++;dockSelectionRequest++;dockRemember();renderDock();dockScheduleAutosave();}
-function dockTouch(){dockClearLinkedHighlight();dockMutation++;dockRemember();dockShapeControls();dockScheduleAutosave();}
+function dockTouch(){dockClearLinkedHighlight();dockMutation++;dockInvalidateLinkedSheets();dockRemember();dockShapeControls();dockScheduleAutosave();}
 function dockContext(l=dockCurrent()){const value={kind:l.kind,members:l.members,strategy:l.strategy};if(l.kind==='portfolio'&&l.benchmark)value.benchmark=l.benchmark;if(l.kind==='portfolio'&&l.book)value.book=l.book;return value;}
 function dockPanelContext(p,l){const group=l.groups?.find(g=>g.id===p.group_id);return group?{kind:l.kind,...group.context}:p.context?{kind:l.kind,...p.context}:l;}
 function dockCapture(l){const value={members:l.members,strategy:l.strategy};if(l.draft)value.draft=l.draft;if(l.engine_scope)value.engine_scope=l.engine_scope;if(l.benchmark)value.benchmark=l.benchmark;if(l.book)value.book=l.book;if(l.risk_terms)value.risk_terms=l.risk_terms;return structuredClone(value);}
@@ -304,7 +304,7 @@ function dockPanel(p,index,l){
  if(p.collapsed){body.hidden=true;return panel;}
  if(p.tool==='notes'){
   dockNotebook(body,p);
- }else if(p.tool==='sheet')dockSheet(body,p,selected);
+ }else if(p.tool==='sheet')dockSheet(body,p,selected,l);
  else if(p.tool==='saved_scan')dockSavedScan(body,p);
  else if(p.tool==='saved_setup')dockSavedSetup(body,p,selected);
  else if(DOCK_DIRECT_TOOLS.includes(p.tool))dockDirectTool(body,p,selected);

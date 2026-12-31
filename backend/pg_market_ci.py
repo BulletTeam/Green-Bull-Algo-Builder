@@ -819,6 +819,41 @@ def exercise_market(pools,root):
         edited=c.post(dock+"/sheet/snapshot",json=dict(scan_sheet,cells=dict(scan_sheet["cells"],C1="1")))
         assert edited.status_code==200 and "C1" not in edited.json()["lineage"] and "F2" not in edited.json()["lineage"]
         print("PINNED SCAN MAPPING PASS: exact selected page, private literal grid and transitive lineage, edits invalidate source",flush=True)
+        # A separate named same-Lab sheet links the exact mapped cell. No
+        # reread of latest scan/daily data or synthetic implied value.
+        graph_lab,source_sheet,target_sheet,project=[str(uuid4()) for _ in range(4)]
+        source_panel=dict(id=source_sheet,tool="sheet",wide=False,note="",sheet_name="Exact scan source",
+                          cells=dict(mapped["cells"]),sheet_pins=[mapped["report_id"]])
+        target_panel=dict(id=target_sheet,tool="sheet",wide=False,note="",sheet_name="Linked calculation",
+                          cells={"A1":f'=GB.CELL("{source_sheet}","C1")',"B1":"=A1*2"})
+        graph=dict(lab=dict(id=graph_lab,name="Exact linked workbook",kind="stock",members=member,
+                           strategy=None,panels=[source_panel,target_panel]))
+        response=c.post(dock+"/sheet/graph",json=graph);assert response.status_code==200,response.text
+        graph_receipt=response.json()
+        assert graph_receipt["evidence_sha256"]==canonical({k:v for k,v in graph_receipt.items() if k!="evidence_sha256"})[1]
+        destination=next(s for s in graph_receipt["sheets"] if s["sheet"]["sheet_id"]==target_sheet)
+        result=destination["result"]
+        assert Decimal(result["cells"]["B1"]["value"])==Decimal(mapped["cells"]["C1"])*2
+        assert result["lineage"]["B1"][0]["scan_page_sha256"]==exact_page["evidence_sha256"]
+        assert destination["references"]["A1"][0]["sheet_id"]==source_sheet
+        graph_export=c.post(dock+"/sheet/graph/xlsx",json=dict(graph,expected_sha256=graph_receipt["evidence_sha256"]))
+        assert graph_export.status_code==200 and graph_export.json()["evidence_sha256"]==graph_receipt["evidence_sha256"],graph_export.text
+        assert c.post(dock+"/sheet/graph/xlsx",json=dict(graph,expected_sha256="0"*64)).status_code==400
+        layout_graph=dict(active=graph_lab,labs=[graph["lab"]])
+        saved_graph=c.post(dock+"/projects/save",json=dict(project_id=project,name="Exact linked workbook",revision=0,layout=layout_graph))
+        assert saved_graph.status_code==200,saved_graph.text
+        reopen=c.post(dock+"/projects/revision",json=dict(project_id=project,revision=1))
+        assert reopen.status_code==200,reopen.text
+        persisted=reopen.json()["layout"]["labs"][0]
+        assert c.post(dock+"/sheet/graph",json=dict(lab=persisted)).json()==graph_receipt
+        cycle_graph=dict(lab=dict(graph["lab"],panels=[dict(source_panel,cells=dict(source_panel["cells"],
+                    C1=f'=GB.CELL("{target_sheet}","A1")')),target_panel]))
+        cycle=c.post(dock+"/sheet/graph",json=cycle_graph)
+        assert cycle.status_code==200,cycle.text
+        for z in cycle.json()["sheets"]:
+            if z["sheet"]["sheet_id"]==target_sheet:assert z["result"]["cells"]["A1"]["error"]=="CYCLE"
+        print("LINKED SHEET GRAPH PASS: exact saved scan literal lineage across cells, persisted reopen and cycle",flush=True)
+
 
         assert c.post(scan+"/run",json={**body,"owner_id":"other"}).status_code==400
         historical=c.post(scan+"/run",json={**body,"criteria":{**criteria,"as_of":"2025-09-30"}}).json()
@@ -834,6 +869,7 @@ def exercise_market(pools,root):
         assert c.post(scan+"/snapshot",json=snapshot_body).status_code==404
         assert c.post(dock+"/dataset/scan",json=mapping_args).status_code==404
         assert c.post(dock+"/sheet/snapshot",json=scan_sheet).status_code==404
+        assert c.post(dock+"/sheet/graph",json=graph).status_code==404
 
         assert c.post(scan+"/history",json={**saved_body,"start":"2025-09-29","end":"2025-10-01"}).status_code==404
         assert c.post(scan+"/archive",json={"scan_id":scan_id}).status_code==404

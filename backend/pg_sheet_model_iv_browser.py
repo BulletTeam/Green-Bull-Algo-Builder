@@ -1,0 +1,81 @@
+"""Normal phone Quant spreadsheet exact modeled IV acceptance on disposable PG."""
+import socket,subprocess,threading,time,json
+import uvicorn
+from starlette.testclient import TestClient
+from playwright.sync_api import sync_playwright,expect
+from broker_vault import load_key
+from pg_identity import PgIdentity
+from desk_identity_api import create_app
+from pg_sheet_model_iv_ci import save_model_iv_source
+
+def exercise_sheet_model_iv_browser(pools,directory,root,series,*,chromium_executable=None):
+    auth=PgIdentity(pools["identity"],pools["workspace"],pools["account"],load_key(directory),pools["reader"])
+    tmp_origin="https://desk.example";pw="ci-fixture-password-123"
+    with TestClient(create_app(None,tmp_origin,auth=auth),base_url=tmp_origin,headers={"Origin":tmp_origin}) as test:
+        assert test.post("/api/auth/login",json={"username":"alice","password":pw}).status_code==200
+        source,archive=save_model_iv_source(test,series)
+    cert=root/"sheet-model-iv-cert.pem";key=root/"sheet-model-iv-key.pem"
+    subprocess.run(["openssl","req","-x509","-newkey","rsa:2048","-nodes","-days","1","-subj","/CN=127.0.0.1",
+                    "-addext","subjectAltName=IP:127.0.0.1","-keyout",str(key),"-out",str(cert)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    sock=socket.socket();sock.bind(("127.0.0.1",0));port=sock.getsockname()[1];origin=f"https://127.0.0.1:{port}"
+    server=uvicorn.Server(uvicorn.Config(create_app(None,origin,auth=auth,quant_test_build=True),host="127.0.0.1",port=port,
+        ssl_certfile=str(cert),ssl_keyfile=str(key),log_level="error",access_log=False))
+    thread=threading.Thread(target=lambda:server.run(sockets=[sock]),daemon=True);thread.start()
+    try:
+        deadline=time.monotonic()+10
+        while not server.started and time.monotonic()<deadline:time.sleep(.05)
+        assert server.started
+        with sync_playwright() as playwright:
+            opts={"headless":True}
+            if chromium_executable is not None:opts["executable_path"]=chromium_executable
+            browser=playwright.chromium.launch(**opts)
+            ctx=browser.new_context(ignore_https_errors=True,viewport={"width":390,"height":844},is_mobile=True,has_touch=True)
+            try:
+                p=ctx.new_page();errors=[];p.on("pageerror",lambda e:errors.append(str(e)))
+                p.goto(origin+"/quant-lab");expect(p.locator("#auth")).to_be_visible()
+                p.locator("#login").get_by_label("Username").fill("alice");p.locator("#login").get_by_label("Password").fill(pw)
+                p.locator("#login").get_by_role("button",name="Sign in",exact=True).click()
+                expect(p.locator("#t-home")).to_contain_text("ওয়াচলিস্ট",timeout=10000)
+                from pg_workspace_browser import _open_quant_page
+                _open_quant_page(p,"Labs")
+                for _ in range(4):
+                    close=p.get_by_role("button",name="Close Lab",exact=True)
+                    if not close.count():break
+                    p.once("dialog",lambda d:d.accept());close.click()
+                p.locator("#dockKind").select_option("options");p.locator("#dockNew").click()
+                p.locator("#dockTools").get_by_role("button",name="Research Spreadsheet",exact=True).click()
+                panel=p.locator("#dockCanvas .dock-panel").filter(has_text="Research Spreadsheet")
+                panel.get_by_role("button",name="Load saved option archive snapshots",exact=True).click()
+                src=panel.get_by_label("Saved option replay source",exact=True)
+                expect(src).to_contain_text("FINNIFTY")
+                src.select_option(source["report_id"])
+                c=panel.get_by_label("Exact retained option contract",exact=True)
+                expect(c.locator("option")).to_have_count(2);c.select_option(series)
+                m=panel.get_by_label("Exact matched close minute",exact=True)
+                expect(m.locator("option")).to_have_count(2)
+                m.select_option(str(archive["timeline"][-1]))
+                panel.get_by_label("Explicit risk-free rate (%)",exact=True).fill("6")
+                panel.get_by_label("Assumed expiry cutoff (IST HH:MM)",exact=True).fill("15:30")
+                endpoint="/api/workspace/labs/sheet/model-iv"
+                with p.expect_response(lambda r:r.url.endswith(endpoint)) as preview:
+                    panel.get_by_role("button",name="Preview modeled IV",exact=True).click()
+                assert preview.value.ok,preview.value.text()
+                packet=preview.value.json();value=json.loads(packet["canonical_json"])["implied_volatility_pct"]
+                assert abs(float(value)-20)<.15
+                expect(panel).to_contain_text("not provider IV")
+                p.once("dialog",lambda d:d.accept())
+                with p.expect_response(lambda r:r.url.endswith(endpoint)) as saved:
+                    panel.get_by_role("button",name="Pin modeled IV and insert formula",exact=True).click()
+                assert saved.value.ok,saved.value.text()
+                rid=saved.value.json()["saved"]["report_id"]
+                expect(panel.get_by_label("Cell A1",exact=True)).to_have_value('=GB.IV("'+rid+'")')
+                panel.get_by_label("Cell A2",exact=True).fill("=A1*2")
+                with p.expect_response(lambda r:r.url.endswith("/api/workspace/labs/sheet/snapshot")) as calculated:
+                    panel.get_by_role("button",name="Calculate sheet",exact=True).click()
+                assert calculated.value.ok,calculated.value.text()
+                actual=calculated.value.json()
+                assert actual["cells"]["A1"]["value"]==value and actual["lineage"]["A2"][0]["source_report_sha256"]==source["evidence_sha256"]
+                assert not errors,errors
+                print("ACTUAL MOBILE MODELED IV SHEET PASS: selected exact private retained source/contract/minute, visible rate and nominal cutoff, canonical preview+pin, safe formula and dependent lineage",flush=True)
+            finally:ctx.close();browser.close()
+    finally:server.should_exit=True;thread.join(15);sock.close()

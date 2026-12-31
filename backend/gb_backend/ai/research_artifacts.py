@@ -107,7 +107,12 @@ def pinned_results(members,receipts):
     members,_=selection("portfolio",members,None)
     if not isinstance(receipts,list) or len(receipts)>8:raise ValueError("invalid report references")
     allowed={(m["exchange"],m["symbol"]) for m in members};seen=set();ids=set();result=[]
+    from .sheet_model_iv import KIND as IV_KIND,pinned_value
     for receipt in receipts:
+        if isinstance(receipt,dict) and isinstance(receipt.get("report"),dict) and receipt["report"].get("snapshot_kind")==IV_KIND:
+            modeled=pinned_value(receipt)
+            if modeled["report_id"] in ids:raise ValueError("duplicate modeled IV pin")
+            ids.add(modeled["report_id"]);result.append(modeled);continue
         report_id,digest,r,metrics=_daily_receipt(receipt)
         key=(r["exchange"],r["symbol"])
         if key not in allowed or key in seen or report_id in ids:
