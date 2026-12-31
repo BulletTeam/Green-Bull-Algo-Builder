@@ -887,19 +887,51 @@ class MarketMixin:
                     raise ValueError("invalid price")
             if len(anchors)==2 and anchors[0]["time_ms"]==anchors[1]["time_ms"]:
                 raise ValueError("identical trend timestamps")
+        from .chart_drawing_history import retain
         with self.workspace(token) as (c,owner):
             instrument=self._drawing_instrument(body)
             if version==0:
                 new=q(c,"""INSERT INTO gb_private.chart_drawings(owner_id,instrument_id,drawings)
-                    VALUES(:u,:i,CAST(:d AS jsonb)) ON CONFLICT DO NOTHING RETURNING revision""",
-                    u=owner,i=instrument,d=json.dumps(drawings,allow_nan=False)).scalar()
+                    VALUES(:u,:i,CAST(:d AS jsonb)) ON CONFLICT DO NOTHING RETURNING revision,drawings,updated_at""",
+                    u=owner,i=instrument,d=json.dumps(drawings,allow_nan=False)).mappings().first()
             else:
+                prior=q(c,"""SELECT revision,drawings,updated_at FROM gb_private.chart_drawings
+                    WHERE owner_id=:u AND instrument_id=:i AND revision=:r FOR UPDATE""",
+                    u=owner,i=instrument,r=version).mappings().first()
+                if prior is None:raise Denied("stale_or_missing")
+                retain(c,owner,instrument,prior)
                 new=q(c,"""UPDATE gb_private.chart_drawings SET drawings=CAST(:d AS jsonb),
                     revision=revision+1,updated_at=clock_timestamp()
-                    WHERE owner_id=:u AND instrument_id=:i AND revision=:r RETURNING revision""",
-                    u=owner,i=instrument,d=json.dumps(drawings,allow_nan=False),r=version).scalar()
+                    WHERE owner_id=:u AND instrument_id=:i AND revision=:r RETURNING revision,drawings,updated_at""",
+                    u=owner,i=instrument,d=json.dumps(drawings,allow_nan=False),r=version).mappings().first()
             if new is None:raise Denied("stale_or_missing")
-        return dict(instrument_id=str(instrument),revision=new,drawings=drawings)
+            retain(c,owner,instrument,new)
+        return dict(instrument_id=str(instrument),revision=new["revision"],drawings=drawings)
+
+    def lab_chart_drawing_citations(self,token):
+        from .chart_drawing_history import list_owned
+        with self.workspace(token) as (c,owner):
+            return dict(items=list_owned(c,owner),private=True,execution_eligible=False)
+
+    def lab_chart_drawing_citation(self,token,body):
+        from .chart_drawing_history import inspect
+        from gb_backend.ai.research_artifacts import notebook_citations
+        ref=notebook_citations([dict(kind='chart_drawing_revision',**body)])[0]
+        with self.workspace(token) as (c,owner):
+            return inspect(c,owner,ref)
+
+    def lab_scan_match_citations(self,token,body):
+        from gb_backend.ai.research_artifacts import retained_scan_matches
+        receipt=self.read_research(token,body)
+        return dict(items=retained_scan_matches(receipt),private=True,execution_eligible=False)
+
+    def lab_scan_match_citation(self,token,body):
+        from gb_backend.ai.research_artifacts import notebook_citations
+        ref=notebook_citations([dict(kind='scan_match',**body)])[0]
+        matches=self.lab_scan_match_citations(token,dict(report_id=ref['report_id']))
+        for match in matches['items']:
+            if match['ref']==ref:return dict(match,private=True,execution_eligible=False)
+        raise Denied('not_found')
 
     def workspace_research(self,token,body):
         from gb_backend.ai.workspace_research import selection
@@ -1494,6 +1526,10 @@ class MarketMixin:
             kind=ref['kind']
             if kind=='strategy_revision':
                 self.lab_strategy_citation(token,{k:ref[k] for k in ('strategy_id','snapshot_hash')})
+            elif kind=='chart_drawing_revision':
+                self.lab_chart_drawing_citation(token,{k:v for k,v in ref.items() if k!='kind'})
+            elif kind=='scan_match':
+                self.lab_scan_match_citation(token,{k:v for k,v in ref.items() if k!='kind'})
             elif kind in ('backtest_run','scan_definition'):
                 with self.workspace(token) as (c,owner):
                     if kind=='backtest_run':

@@ -728,6 +728,37 @@ def _quant_scanner(browser, origin, alice, bob):
         assert opened.value.ok and opened.value.request.header_value("x-gb-principal")==alice_uid
         expect(p.get_by_text("Retained historical simulation",exact=False)).to_be_visible()
         print("QUANT COMPLETED RUN CITATION PASS: normal notebook read exact existing retained report without recomputation",flush=True)
+        # Native Quant drawer and same authenticated request path must support
+        # the new historical identities, not only the legacy Desk notebook.
+        with p.expect_response(lambda r:r.url==origin+"/api/workspace/labs/citations/chart-drawings") as chart_history:
+            p.get_by_role("button",name="Load citation chart revisions",exact=True).click()
+        assert chart_history.value.ok and chart_history.value.request.header_value("x-gb-principal")==alice_uid
+        chart_ref=next(x for x in chart_history.value.json()["items"] if x["revision"]==1)
+        chart_value=chart_ref["instrument_id"]+"|"+str(chart_ref["revision"])+"|"+chart_ref["evidence_sha256"]
+        p.get_by_label("Citation chart drawing revision",exact=True).select_option(chart_value)
+        p.get_by_role("button",name="Link chart revision citation",exact=True).click()
+        expect(p.get_by_text("Chart drawing revision "+chart_ref["instrument_id"],exact=False)).to_be_visible()
+        with p.expect_response(lambda r:r.url==origin+"/api/workspace/labs/citations/chart-drawing") as inspected_chart:
+            p.get_by_role("button",name="Inspect citation 2",exact=True).click()
+        assert inspected_chart.value.ok and inspected_chart.value.request.header_value("x-gb-principal")==alice_uid
+        expect(p.get_by_text("Historical drawing annotations",exact=False)).to_be_visible()
+        with p.expect_response(lambda r:r.url==origin+"/api/workspace/research/library") as datasets:
+            p.get_by_role("button",name="Load citation retained scan datasets",exact=True).click()
+        assert datasets.value.ok
+        dataset=next(x for x in datasets.value.json()["items"] if x["timeframe"]=="scan_result")
+        p.get_by_label("Citation retained scan dataset",exact=True).select_option(dataset["report_id"])
+        with p.expect_response(lambda r:r.url==origin+"/api/workspace/labs/citations/scan-matches") as selected_matches:
+            p.get_by_role("button",name="Load citation retained matches",exact=True).click()
+        assert selected_matches.value.ok and selected_matches.value.request.header_value("x-gb-principal")==alice_uid
+        matched=selected_matches.value.json()["items"][0]["ref"]
+        p.get_by_label("Citation retained scan match",exact=True).select_option(matched["instrument_id"]+"|"+matched["row_sha256"])
+        p.get_by_role("button",name="Link retained scan match citation",exact=True).click()
+        expect(p.get_by_text("Retained scan match "+matched["instrument_id"],exact=False)).to_be_visible()
+        with p.expect_response(lambda r:r.url==origin+"/api/workspace/labs/citations/scan-match") as inspected_match:
+            p.get_by_role("button",name="Inspect citation 3",exact=True).click()
+        assert inspected_match.value.ok and inspected_match.value.request.header_value("x-gb-principal")==alice_uid
+        expect(p.get_by_text("Retained exact scan match",exact=False)).to_be_visible()
+        print("QUANT HISTORICAL NOTEBOOK CITATIONS PASS: actual chart revision and exact retained scan matching row via native mobile request path",flush=True)
         from pinned_chart_range_browser import exercise_pinned_chart_range_browser
         exercise_pinned_chart_range_browser(p,origin)
         from option_archive_browser import exercise_option_archive_browser
@@ -2445,6 +2476,41 @@ def exercise_browser(pools,directory,root):
             page.get_by_label("Citation saved scan definition",exact=True).select_option(citation_scan["scan_id"])
             page.get_by_role("button",name="Link saved scan definition citation",exact=True).click()
             expect(page.get_by_text("Saved scan definition (not match) "+citation_scan["scan_id"],exact=False)).to_be_visible()
+            # Actual Notebook UI cites retained historical drawings and a selected
+            # match. The second drawing revision does not replace the older one.
+            refs=page.evaluate("""async()=>{
+                const instrument_id=(await api('/api/workspace/instrument/research',{symbol:'FIXTUREB',exchange:'NSE'})).instrument.id;
+                const route='/api/workspace/charts/drawings/';
+                const cur=await api(route+'read',{instrument_id});
+                const saved=await api(route+'save',{instrument_id,revision:cur.revision,
+                    drawings:[{kind:'horizontal',anchors:[{time_ms:1767225600000,price:123}]}]});
+                const after=await api(route+'save',{instrument_id,revision:saved.revision,drawings:[]});
+                return {instrument_id,revision:saved.revision,after:after.revision};
+            }""")
+            assert refs["after"]==refs["revision"]+1
+            page.get_by_role("button",name="Load citation chart revisions",exact=True).click()
+            charts=page.get_by_label("Citation chart drawing revision",exact=True)
+            chart=charts.locator("option").filter(has_text=refs["instrument_id"]+" · revision "+str(refs["revision"])+" ·")
+            expect(chart).to_have_count(1)
+            charts.select_option(value=chart.get_attribute("value"))
+            page.get_by_role("button",name="Link chart revision citation",exact=True).click()
+            expect(page.get_by_text("Chart drawing revision "+refs["instrument_id"],exact=False)).to_be_visible()
+            retained=page.evaluate("""async scan=>{
+                const args={criteria:null,scan_id:scan,after:null},page=await api('/api/workspace/scans/run',args);
+                const match=page.items.find(x=>x.state==='match'&&x.symbol==='FIXTUREB');
+                if(!match)throw Error('Expected stored fixture match');
+                const saved=await api('/api/workspace/scans/snapshot',{...args,expected_page_sha256:page.evidence_sha256,selected_ids:[match.instrument_id]});
+                return {...saved,selected_instrument_id:match.instrument_id};
+            }""",citation_scan["scan_id"])
+            page.get_by_role("button",name="Load citation retained scan datasets",exact=True).click()
+            page.get_by_label("Citation retained scan dataset",exact=True).select_option(retained["report_id"])
+            page.get_by_role("button",name="Load citation retained matches",exact=True).click()
+            matches=page.get_by_label("Citation retained scan match",exact=True)
+            exact=matches.locator("option").filter(has_text="NSE:FIXTUREB")
+            expect(exact).to_have_count(1)
+            matches.select_option(value=exact.get_attribute("value"))
+            page.get_by_role("button",name="Link retained scan match citation",exact=True).click()
+            expect(page.get_by_text("Retained scan match "+retained["selected_instrument_id"],exact=False)).to_be_visible()
             page.get_by_label("Research hypothesis",exact=True).fill("Compare evidence")
             page.get_by_role("button",name="Add heading",exact=True).click()
             page.get_by_label("Heading 1",exact=True).fill("Evidence notes")
@@ -2690,10 +2756,12 @@ def exercise_browser(pools,directory,root):
             expect(page.get_by_label("Notebook title",exact=True)).to_have_value("Research journal")
             expect(page.get_by_label("Verify source",exact=True)).to_be_checked()
             expect(page.get_by_label("Heading 1",exact=True)).to_have_value("Evidence notes")
-            for i,expected_citation in enumerate(("Immutable saved source","Stored daily range ·","Read-only saved identity","Retained historical simulation","Saved criteria only"),1):
+            for i,expected_citation in enumerate(("Immutable saved source","Stored daily range ·","Read-only saved identity","Retained historical simulation","Saved criteria only","Historical drawing annotations","Retained exact scan match"),1):
                 page.get_by_role("button",name="Inspect citation "+str(i),exact=True).click()
                 expect(page.get_by_text(expected_citation,exact=False)).to_be_visible()
-            print("NOTEBOOK TYPED CITATIONS PASS: actual owner snapshot/range, exact revision, retained run and definition links reopen and inspect via user controls; no new run")
+            expect(page.get_by_text("Historical drawing annotations",exact=False)).to_contain_text("1767225600000 @ 123")
+            expect(page.get_by_text("Retained exact scan match",exact=False)).to_contain_text("NSE:FIXTUREB")
+            print("NOTEBOOK TYPED CITATIONS PASS: actual owner snapshot/range, exact revision, retained run, historical chart and exact stored match links reopen and inspect via user controls; no new run")
             expect(page.get_by_label("Paragraph 2",exact=True)).to_have_value("<script>literal only</script>")
             expect(page.get_by_label("Table 3 row 1 column 1",exact=True)).to_have_value("Risk")
             expect(page.get_by_label("Table 3 row 2 column 1",exact=True)).to_have_value("=1+2")

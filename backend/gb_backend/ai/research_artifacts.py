@@ -26,6 +26,8 @@ def notebook_citations(value):
         'strategy_revision':{'strategy_id','snapshot_hash'},
         'backtest_run':{'run_id','strategy_id','snapshot_hash','created_at'},
         'scan_definition':{'scan_id','digest','created_at'},
+        'scan_match':{'report_id','instrument_id','evidence_sha256','row_sha256','created_at'},
+        'chart_drawing_revision':{'instrument_id','revision','evidence_sha256','created_at'},
         'research_snapshot':{'report_id','evidence_sha256','created_at'},
         'research_range':{'report_id','evidence_sha256','created_at','first','last'},
     }
@@ -35,8 +37,9 @@ def notebook_citations(value):
             raise ValueError('invalid citation type or fields')
         for k,v in item.items():
             if k.endswith('_id'):ident(v)
-            elif k in ('digest','evidence_sha256','snapshot_hash') and (not isinstance(v,str) or not re.fullmatch('[a-f0-9]{64}',v)):
+            elif k in ('digest','evidence_sha256','snapshot_hash','row_sha256') and (not isinstance(v,str) or not re.fullmatch('[a-f0-9]{64}',v)):
                 raise ValueError('invalid citation hash')
+            elif k=='revision' and (type(v) is not int or not 0<v<2**53):raise ValueError('invalid chart revision')
             elif k=='created_at':
                 if not isinstance(v,str) or len(v)>64:raise ValueError('invalid citation timestamp')
                 try:stamp=datetime.fromisoformat(v.replace('Z','+00:00'))
@@ -49,6 +52,25 @@ def notebook_citations(value):
         raw=canonical(item)[0]
         if raw in seen:raise ValueError('duplicate citation')
         seen.add(raw);out.append(dict(item))
+    return out
+
+
+def retained_scan_matches(receipt):
+    """Exact selected match rows from immutable owner receipts, never a new scan."""
+    from .scan_result_snapshot import mapping
+    rows=receipt.get('report',{}).get('bars')
+    if not isinstance(rows,list) or not all(isinstance(r,dict) for r in rows):
+        raise ValueError('invalid retained scan rows')
+    members=[dict(exchange=r.get('exchange'),symbol=r.get('symbol')) for r in rows]
+    verified=mapping(receipt,members)
+    out=[]
+    for row in verified['rows']:
+        if row['state']!='match':continue
+        ref=dict(kind='scan_match',report_id=verified['report_id'],
+                 instrument_id=row['instrument_id'],evidence_sha256=verified['evidence_sha256'],
+                 row_sha256=canonical(row)[1],created_at=receipt['created_at'])
+        notebook_citations([ref])
+        out.append(dict(ref=ref,row=row,scan_page_sha256=verified['scan_page_sha256']))
     return out
 
 
