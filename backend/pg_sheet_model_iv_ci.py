@@ -7,6 +7,7 @@ from desk_identity_api import create_app
 from gb_backend.ai.derivative_research import _engine
 from gb_backend.ai.sheet_model_iv import IST
 from gb_backend.ai.research_evidence import canonical
+from pg_disposable_fixture_identity import sign_in_fresh_project_fixture
 from gb_backend.database import derivative_plans as plans,derivative_store as store,pg_index_minutes as spot_store
 
 DAY="2024-06-03";EXPIRY="2024-07-04";STRIKE=100;UNDERLYING="FINNIFTY"
@@ -41,7 +42,7 @@ def exercise_sheet_model_iv(pools,root):
     auth=PgIdentity(pools["identity"],pools["workspace"],market_reader=pools["reader"])
     origin="https://desk.example";pw="ci-fixture-password-123";endpoint="/api/workspace/labs/sheet/model-iv";sheet="/api/workspace/labs/sheet/snapshot"
     with TestClient(create_app(None,origin,auth=auth),base_url=origin,headers={"Origin":origin}) as c:
-        assert c.post("/api/auth/login",json=dict(username="owner",password=pw)).is_success
+        sign_in_fresh_project_fixture(c,"model_iv_api",pw)
         saved,archive=save_model_iv_source(c,series)
         body=dict(report_id=saved["report_id"],series_id=series,close_ms=archive["timeline"][-1],rate_pct="6",expiry_cutoff_ist="15:30",expected_sha256=None)
         out=c.post(endpoint,json=body);assert out.is_success,out.text

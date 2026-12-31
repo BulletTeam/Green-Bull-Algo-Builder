@@ -6,6 +6,7 @@ from desk_identity_api import create_app
 from gb_backend.database import pg_market as market
 from gb_backend.ai.research_evidence import canonical
 from uuid import uuid4
+from pg_disposable_fixture_identity import sign_in_fresh_project_fixture
 import json
 
 def seed_package(pools):
@@ -42,7 +43,7 @@ def exercise_project_package(pools):
         def login(name):
             c.post("/api/auth/logout",json={})
             result=c.post("/api/auth/login",json=dict(username=name,password=pw));assert result.is_success,result.text
-        login("owner")
+        sign_in_fresh_project_fixture(c,"package_api",pw)
         project,body,pin,hidden=create_package_project(c,"Selected package owner fixture")
         before=c.get("/api/workspace/research/library").json()
         preview=c.post(endpoint,json=body);assert preview.is_success,preview.text
@@ -72,7 +73,7 @@ def exercise_project_package(pools):
         shared=shared.json();assert shared["report"]==report and shared["evidence_sha256"]==preview["evidence_sha256"] and shared["permission"]=="read_only"
         assert c.post("/api/workspace/research/read",json=dict(report_id=rid)).status_code==404
         assert c.post("/api/workspace/research/shares/revoke",json=dict(share_id=share)).status_code==404
-        login("owner")
+        login("package_api")
         revoked=c.post("/api/workspace/research/shares/revoke",json=dict(share_id=share));assert revoked.is_success
         login("bob");assert c.post("/api/workspace/research/shares/read",json=dict(share_id=share)).status_code==404
     print("SELECTED PROJECT PACKAGE PG PASS: exact historical revision, selected notes/sheet and pinned source, private idempotence, stale hash, foreign read and revoke",flush=True)

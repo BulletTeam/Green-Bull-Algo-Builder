@@ -7,12 +7,13 @@ from broker_vault import load_key
 from pg_identity import PgIdentity
 from desk_identity_api import create_app
 from pg_project_package_ci import create_package_project
+from pg_disposable_fixture_identity import sign_in_fresh_project_fixture
 
 def exercise_project_package_browser(pools,directory,root,*,chromium_executable=None):
     auth=PgIdentity(pools["identity"],pools["workspace"],pools["account"],load_key(directory),pools["reader"])
     tmp_origin="https://desk.example";pw="ci-fixture-password-123";name="Selected package phone fixture"
     with TestClient(create_app(None,tmp_origin,auth=auth),base_url=tmp_origin,headers={"Origin":tmp_origin}) as test:
-        assert test.post("/api/auth/login",json={"username":"alice","password":pw}).status_code==200
+        sign_in_fresh_project_fixture(test,"package_phone",pw)
         project,scope,pin,_=create_package_project(test,name)
     cert=root/"project-package-cert.pem";key=root/"project-package-key.pem"
     subprocess.run(["openssl","req","-x509","-newkey","rsa:2048","-nodes","-days","1","-subj","/CN=127.0.0.1",
@@ -34,7 +35,7 @@ def exercise_project_package_browser(pools,directory,root,*,chromium_executable=
                 p=ctx.new_page();errors=[];p.on("pageerror",lambda e:errors.append(str(e)))
                 p.goto(origin+"/quant-lab")
                 expect(p.locator("#auth")).to_be_visible()
-                p.locator("#login").get_by_label("Username").fill("alice");p.locator("#login").get_by_label("Password").fill(pw)
+                p.locator("#login").get_by_label("Username").fill("package_phone");p.locator("#login").get_by_label("Password").fill(pw)
                 p.locator("#login").get_by_role("button",name="Sign in",exact=True).click()
                 expect(p.locator("#t-home")).to_contain_text("ওয়াচলিস্ট",timeout=10000)
                 from pg_workspace_browser import _open_quant_page
