@@ -144,7 +144,7 @@ def exercise_minutes(pools,root):
     except ValueError:pass
     assert research_minutes(pools["reader"],"FIN",5,today)["observations"]==1
     exercise_index_gap_receipts(pools['reader'],r,today,days[0])
-    exercise_immutable_index_snapshot(pools,root)
+    exercise_immutable_index_snapshot(pools)
     print("INDEX MINUTE PASS: explicit import, idempotence, conflict rollback, reader isolation and complete warm-up",flush=True)
 
 
@@ -180,7 +180,7 @@ def exercise_index_gap_receipts(pool,nifty,today,extended_day):
     else:raise AssertionError("Uncompleted session accepted")
     print("INDEX GAP RECEIPTS PASS: no synthetic rows, reviewed-day coverage and closed-only cutoff",flush=True)
 
-def exercise_immutable_index_snapshot(pools,root):
+def exercise_immutable_index_snapshot(pools):
     """Same owner-authenticated archive endpoint/save/read; exact retained snapshot."""
     from gb_backend.ai.research_evidence import canonical
     from pg_identity import PgIdentity
@@ -190,14 +190,13 @@ def exercise_immutable_index_snapshot(pools,root):
     from gb_backend.database import pg_index_minutes
     # Separate old fixture dates, safely outside the 2026 calendar and derivative
     # fixtures. This function runs only on the disposable PG integration cluster.
-    path=root/"immutable-index-snapshot-fixture.db"
     day=date(2001,1,8)
     base=(day-EPOCH).days*1440
-    with sqlite3.connect(path) as db:
-        db.execute("CREATE TABLE bars(instr text,t integer,o real,h real,l real,c real,v integer,PRIMARY KEY(instr,t))")
-        db.execute("INSERT INTO bars VALUES('SEN',?,100,102,99,101,0)",(base+555,))
+    observations=[(base+555,100,102,99,101,0)]
     def publish():
-        plan=read_plan(path,"SEN",day.isoformat(),day.isoformat(),today=date(2026,12,3))
+        plan=dict(version=1,source=pg_index_minutes.SOURCE,instrument="SEN",
+                  first=day.isoformat(),last=day.isoformat(),
+                  rows=pg_index_minutes.normalize_rows(observations,base,base+1440))
         assert apply_plan(pools["ingest"],plan,report(plan)["sha256"])["state"]=="imported"
     auth=PgIdentity(pools["identity"],pools["workspace"],pools["account"],None,pools["reader"])
     origin="https://desk.example"
@@ -230,8 +229,7 @@ def exercise_immutable_index_snapshot(pools,root):
         body=dict(selection=selection,evidence_sha256=exact["evidence_sha256"])
         saved=post(alice,prefix+"/save",body)
         assert saved==post(alice,prefix+"/save",body)
-        with sqlite3.connect(path) as db:
-            db.execute("INSERT INTO bars VALUES('SEN',?,101,103,100,102,5)",(base+556,))
+        observations.append((base+556,101,103,100,102,5))
         publish()
         updated=post(alice,prefix,selection)
         assert len(updated["chart_minutes"])==2
