@@ -263,6 +263,21 @@ def partial_target_plan(tg,L,raw_e,side,sl0,tp):
     return books
 
 
+def single_leg_realized_amount(value):
+    """Canonical settled model P&L in exact persisted cents for sizing."""
+    from decimal import Decimal,InvalidOperation
+    if isinstance(value,bool):raise ValueError("Invalid realized model P&L")
+    try:amount=Decimal(str(value))
+    except (InvalidOperation,TypeError,ValueError,OverflowError):
+        raise ValueError("Invalid realized model P&L") from None
+    if not amount.is_finite():raise ValueError("Nonfinite trade P&L")
+    try:
+        if amount!=amount.quantize(Decimal(".01")):raise ValueError("Invalid realized model P&L")
+        return amount
+    except (InvalidOperation,TypeError,ValueError,OverflowError):
+        raise ValueError("Invalid realized model P&L") from None
+
+
 def single_leg_size(G, prior_realized, raw_entry, side, stop_mode, stop_value, lot):
     """Whole-lot model size. Risk mode uses exact nominal stop distance.
 
@@ -610,7 +625,8 @@ def evaluate_leg_trade(cs, xs, ct, j, te, day_end, lot, G, size_state, now, sq, 
                 ret=float((exit_eff - entry_eff) * side / entry_eff * 100) if entry_eff else 0.0,
                 **({"missing_exit_evidence":True} if missing_exit_evidence else {}))
 
-def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=None, closed_rule_observations=None):
+def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=None,
+             prior_single_pnl=0, closed_rule_observations=None):
     st = norm_settings(raw)
     G = st["general"]
     if G.get("secondary_index"):
@@ -744,7 +760,9 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
     trades = []
     slip = G["slip"]
     sl_first = bool(G["sl_first"])
-    size_state = {"cum": 0.0}
+    # Backtest and Paper replay use the exact same serial single-leg equity
+    # basis. Prior closed cents can be restored without rounding drift.
+    size_state = {"cum": single_leg_realized_amount(prior_single_pnl)}
 
     def locate(ex, typ, stk, te):
         ct = D.opt.get((ex, typ, float(stk)))
@@ -952,7 +970,7 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
                 break
             dpnl += r["net"]
             cursor = r["exit_t"]
-            size_state["cum"] += r["net"]
+            size_state["cum"] += single_leg_realized_amount(round(r["net"],2))
             if (G["day_loss"] > 0 and dpnl <= -G["day_loss"]) or (G["day_profit"] > 0 and dpnl >= G["day_profit"]):
                 break
 
