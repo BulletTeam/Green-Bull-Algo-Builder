@@ -54,13 +54,28 @@ def paper_eval(D, settings, now, *, closed=(), closed_rule_observations=None):
             # Replay supplies its committed prior-day closed baskets only.
             # Today's prefix never feeds its own marks back into sizing.
             prior={}
-            single_prior=single_leg_realized_amount(0)
+            single_prior=model_realized_amount(0)
             seen_single=set()
+            seen_baskets=set()
             for trade in closed:
                 if trade.get("basket"):
-                    if not trade.get("open") and trade["date"]<G["from"]:
+                    if G.get("size_mode","fixed")=="fixed" or trade.get("open") is True:continue
+                    # The basket engine has one basket per original case/day.
+                    # Exact per-case settled cents, never another case's
+                    # capital or an open basket mark.
+                    try:
+                        prior_day=trade["date"]
+                        if dt.date.fromisoformat(prior_day).isoformat()!=prior_day:
+                            raise ValueError("Invalid prior basket date")
+                        if prior_day>=G["from"]:continue
                         ci=trade["case_index"]
-                        prior[ci]=prior.get(ci,0)+trade["net"]
+                        if (trade.get("open") is not False or type(ci) is not int
+                                or not 0<=ci<len(st["cases"]) or (prior_day,ci) in seen_baskets):
+                            raise ValueError("Incomplete or duplicate prior basket")
+                        seen_baskets.add((prior_day,ci))
+                        prior[ci]=prior.get(ci,model_realized_amount(0))+model_realized_amount(trade["net"])
+                    except (KeyError,TypeError,ValueError):
+                        raise ValueError("Exact prior basket realized evidence unavailable") from None
                     continue
                 if G.get("size_mode","fixed")=="fixed" or trade.get("open") is True:continue
                 # A mark or unrelated basket is never prior single-lane
@@ -78,7 +93,7 @@ def paper_eval(D, settings, now, *, closed=(), closed_rule_observations=None):
                     key=(prior_day,trade["in"],trade["side"],trade["case_index"])
                     if key in seen_single:raise ValueError("Duplicate prior closed trade")
                     seen_single.add(key)
-                    single_prior+=single_leg_realized_amount(trade["net"])
+                    single_prior+=model_realized_amount(trade["net"])
                 except (KeyError,ValueError,TypeError):
                     raise ValueError("Exact prior single-leg realized evidence unavailable") from None
             audit=({"closed_rule_observations":closed_rule_observations}

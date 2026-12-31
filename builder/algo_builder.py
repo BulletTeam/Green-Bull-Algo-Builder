@@ -2396,7 +2396,7 @@ def partial_target_plan(tg,L,raw_e,side,sl0,tp):
     return books
 
 
-def single_leg_realized_amount(value):
+def model_realized_amount(value):
     """Canonical settled model P&L in exact persisted cents for sizing."""
     from decimal import Decimal,InvalidOperation
     if isinstance(value,bool):raise ValueError("Invalid realized model P&L")
@@ -2895,7 +2895,7 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
     sl_first = bool(G["sl_first"])
     # Backtest and Paper replay use the exact same serial single-leg equity
     # basis. Prior closed cents can be restored without rounding drift.
-    size_state = {"cum": single_leg_realized_amount(prior_single_pnl)}
+    size_state = {"cum": model_realized_amount(prior_single_pnl)}
 
     def locate(ex, typ, stk, te):
         ct = D.opt.get((ex, typ, float(stk)))
@@ -3103,7 +3103,7 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
                 break
             dpnl += r["net"]
             cursor = r["exit_t"]
-            size_state["cum"] += single_leg_realized_amount(round(r["net"],2))
+            size_state["cum"] += model_realized_amount(round(r["net"],2))
             if (G["day_loss"] > 0 and dpnl <= -G["day_loss"]) or (G["day_profit"] > 0 and dpnl >= G["day_profit"]):
                 break
 
@@ -4192,7 +4192,8 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
     E, X, R = cfg["entry"], cfg["exit"], cfg["rules"]
     # Validate before signal/data filtering, even if there are no trades.
     basket_size_multiplier(cfg,prior_realized)
-    realized=float(prior_realized)
+    # Reuse exact settled model cents for deterministic whole-basket units.
+    realized=model_realized_amount(prior_realized)
     te_m, sq_m = hm(E["time"]), hm(X["time"])
     slip, brk, chg = G["slip"], G["brokerage"], G["charges_pct"]
     d_from = day_int(G["from"]) if G["from"] else -10 ** 9
@@ -4573,7 +4574,7 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
                        "hold": int(t_end - te), "r": round(net / sl_b, 2) if sl_b else None, "ret": 0.0,
                        "entry":round(entry_credit/modeled_units,2),"exit":round(exit_credit/modeled_units,2),"bars":0,
                        "te_abs": int(te), "open": bool(is_open_now), "deployed": round(margin, 0)})
-        if not is_open_now:realized+=trades[-1]["net"]
+        if not is_open_now:realized+=model_realized_amount(trades[-1]["net"])
     cap = G["capital"]
     days_list = [day_str(d) for d, _ in eligible]
     cut = int(len(days_list) * G["split"] / 100.0)
@@ -16351,13 +16352,28 @@ def paper_eval(D, settings, now, *, closed=(), closed_rule_observations=None):
             # Replay supplies its committed prior-day closed baskets only.
             # Today's prefix never feeds its own marks back into sizing.
             prior={}
-            single_prior=single_leg_realized_amount(0)
+            single_prior=model_realized_amount(0)
             seen_single=set()
+            seen_baskets=set()
             for trade in closed:
                 if trade.get("basket"):
-                    if not trade.get("open") and trade["date"]<G["from"]:
+                    if G.get("size_mode","fixed")=="fixed" or trade.get("open") is True:continue
+                    # The basket engine has one basket per original case/day.
+                    # Exact per-case settled cents, never another case's
+                    # capital or an open basket mark.
+                    try:
+                        prior_day=trade["date"]
+                        if dt.date.fromisoformat(prior_day).isoformat()!=prior_day:
+                            raise ValueError("Invalid prior basket date")
+                        if prior_day>=G["from"]:continue
                         ci=trade["case_index"]
-                        prior[ci]=prior.get(ci,0)+trade["net"]
+                        if (trade.get("open") is not False or type(ci) is not int
+                                or not 0<=ci<len(st["cases"]) or (prior_day,ci) in seen_baskets):
+                            raise ValueError("Incomplete or duplicate prior basket")
+                        seen_baskets.add((prior_day,ci))
+                        prior[ci]=prior.get(ci,model_realized_amount(0))+model_realized_amount(trade["net"])
+                    except (KeyError,TypeError,ValueError):
+                        raise ValueError("Exact prior basket realized evidence unavailable") from None
                     continue
                 if G.get("size_mode","fixed")=="fixed" or trade.get("open") is True:continue
                 # A mark or unrelated basket is never prior single-lane
@@ -16375,7 +16391,7 @@ def paper_eval(D, settings, now, *, closed=(), closed_rule_observations=None):
                     key=(prior_day,trade["in"],trade["side"],trade["case_index"])
                     if key in seen_single:raise ValueError("Duplicate prior closed trade")
                     seen_single.add(key)
-                    single_prior+=single_leg_realized_amount(trade["net"])
+                    single_prior+=model_realized_amount(trade["net"])
                 except (KeyError,ValueError,TypeError):
                     raise ValueError("Exact prior single-leg realized evidence unavailable") from None
             audit=({"closed_rule_observations":closed_rule_observations}
