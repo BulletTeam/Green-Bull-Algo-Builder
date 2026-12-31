@@ -181,7 +181,10 @@ async function sendToSecureLibrary(options={}){
   const current=()=>active()&&!editor.hidden&&(!managedBuilder||gbChatPage==='quant-builder')&&
     label.value.trim()===draftName&&instrument.value===inst&&JSON.stringify(S)===draft;
   const copyNotice='A new private Backtest copy "'+name+'" will be saved in '+user.username+'’s Strategy Library before checking archive availability. The original saved strategy and the current draft are unchanged. The copy remains if the archive is unavailable. Continue?';
-  if(!confirm(forBacktest?copyNotice:'এই ড্রাফটটি '+user.username+'-এর Strategy Library-তে নতুন private revision হিসেবে সেভ হবে।'))return;
+  if(!confirm(forBacktest?copyNotice:'এই ড্রাফটটি '+user.username+'-এর Strategy Library-তে নতুন private revision হিসেবে সেভ হবে।')){
+    if(forBacktest)toastMsg('No Backtest copy created. Backtest করতে আগে Strategy Library-তে ড্রাফটটা সেভ করো।');
+    return;
+  }
   setBuilderBusy(true);toastMsg(forBacktest?'Creating private Backtest copy…':'সেভ হচ্ছে…');
   let copySent=false;
   try{
@@ -797,21 +800,43 @@ _QUANT_BUILDER_HOST = r"""
 const resultsChoice=document.getElementById('quantResultsChoice'),resultsReport=document.getElementById('quantResultsReport');
 const resultsStatus=document.getElementById('quantResultsStatus');
 const quickBacktest=document.getElementById('quantBuilderBacktest');
-quickBacktest.onclick=async()=>{
- if(!builderScope||user?.uid!==builderScope||gbChatPage!=='quant-builder'||editor.hidden||busy)return;
- const gen=epoch,scope=scopeRevision,owner=builderScope;
+function showBacktestCopyOffer(){
+ if(!builderScope||user?.uid!==builderScope||gbChatPage!=='quant-builder'||editor.hidden||busy||!S)return;
+ const gen=epoch,scope=scopeRevision,owner=builderScope,draft=JSON.stringify(S),
+  draftName=label.value.trim(),inst=instrument.value;
  const current=()=>gen===epoch&&scope===scopeRevision&&builderScope===owner&&user?.uid===owner&&
-   gbChatPage==='quant-builder'&&!editor.hidden;
- let panel=actions.querySelector('details');
- if(!savedRevision||dirty||!panel){
+   gbChatPage==='quant-builder'&&!editor.hidden&&label.value.trim()===draftName&&instrument.value===inst&&JSON.stringify(S)===draft;
+ const copyButton=h('button',{type:'button',class:'btn p',on:{click:async()=>{
+  if(!current()||busy||!actions.contains(copyButton))return;
   const copy=await sendToSecureLibrary({forBacktest:true});
   if(!copy||!current()||dirty||savedRevision?.strategy_id!==copy.strategy_id||
      savedRevision?.snapshot_hash!==copy.snapshot_hash)return;
-  panel=actions.querySelector('details');
+  const panel=actions.querySelector('details');
+  if(panel){panel.open=true;panel.querySelector('summary')?.focus({preventScroll:true});panel.scrollIntoView({block:'start',behavior:'instant'});}
+ }}},'Create private Backtest copy');
+ const cancel=h('button',{type:'button',class:'btn',on:{click:()=>{
+  if(!current()||busy||!actions.contains(copyButton))return;
+  actions.replaceChildren();
+  toastMsg('No Backtest copy created. Backtest করতে আগে Strategy Library-তে ড্রাফটটা সেভ করো।');
+ }}},'Cancel');
+ actions.replaceChildren(node('p','Create a separate private Backtest copy to check archive availability. The current draft and original saved strategy will not change. The copy remains if the archive is unavailable.'),copyButton,cancel);
+ copyButton.focus({preventScroll:true});actions.scrollIntoView({block:'start',behavior:'instant'});
+}
+// The initial Backtest click is navigation/review only. The separately
+// labelled copy action above requires another explicit user interaction.
+actions.addEventListener('gb-private-backtest-copy-offer',showBacktestCopyOffer);
+quickBacktest.onclick=()=>{
+ if(!builderScope||user?.uid!==builderScope||gbChatPage!=='quant-builder'||editor.hidden||busy)return;
+ const panel=actions.querySelector('details');
+ if(!savedRevision||dirty||!panel){
+  toastMsg('Backtest করতে আগে Strategy Library-তে ড্রাফটটা সেভ করো।');
+  const save=Array.from(document.querySelectorAll('#t-build button')).find(b=>b.textContent==='Save to Secure Library');
+  (save||label).focus();
+  actions.dispatchEvent?.(new Event('gb-private-backtest-copy-offer'));
+  return;
  }
- if(!panel||!current())return;
- // Open the existing exact saved revision form. It checks coverage but
- // does not automatically submit a Backtest, place orders or activate Live.
+ // Reopen the existing saved revision form. It checks coverage, but does
+ // not submit a Backtest, place an order or make any settings change.
  panel.open=true;
  panel.querySelector('summary')?.focus({preventScroll:true});
  panel.scrollIntoView({block:'start',behavior:'instant'});

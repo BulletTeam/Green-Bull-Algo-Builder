@@ -18,7 +18,7 @@ class BuilderPrivateBacktestCopyTests(unittest.TestCase):
         start = editor.index("function backtestCopySettingsEqual")
         end = editor.index("async function loadSavedRevision", start)
         host = scripts["_QUANT_BUILDER_HOST"]
-        begin = host.index("quickBacktest.onclick=")
+        begin = host.index("function showBacktestCopyOffer")
         end_host = host.index("let resultRevision=", begin)
         handlers = editor[start:end] + "\nfunction bindQuick(){\n" + host[begin:end_host] + "\n}\n"
         scenario = r"""
@@ -26,8 +26,15 @@ const assert=require('node:assert/strict');
 const originalId='11111111-1111-4111-8111-111111111111',copyId='22222222-2222-4222-8222-222222222222';
 const hash='a'.repeat(64),copyHash='b'.repeat(64);
 let S,user,epoch,scopeRevision,builderScope,managedBuilder=true,gbChatPage,editor,items,busy,dirty,savedRevision;
-let label,instrument,library,copyLegs,panel,quickBacktest,toast,confirmAnswer,confirmations,requests,records,mode,gate,checkGate,checks,opened;
-const actions={querySelector:tag=>tag==='details'?panel:null};
+let label,instrument,library,copyLegs,panel,quickBacktest,toast,confirmAnswer,confirmations,requests,records,mode,gate,checkGate,checks,opened,offer,cancelOffer,offerListener;
+const actions={querySelector:tag=>tag==='details'?panel:null,
+ addEventListener:(type,listener)=>{assert.equal(type,'gb-private-backtest-copy-offer');offerListener=listener;},
+ dispatchEvent:event=>{assert.equal(event.type,'gb-private-backtest-copy-offer');offerListener();},
+ replaceChildren:(...children)=>{panel=null;offer=children.find(x=>x.text==='Create private Backtest copy')||null;cancelOffer=children.find(x=>x.text==='Cancel')||null;},
+ contains:node=>node===offer||node===cancelOffer,scrollIntoView(){}};
+const document={querySelectorAll:()=>[]};
+function h(tag,props,text){return {tag,text,onclick:props?.on?.click,focus(){}};}
+function node(tag,text){return h(tag,{},text);}
 const original={strategy_id:originalId,source_id:originalId,snapshot_hash:hash,name:'Original',instrument:'BN',is_public:false,
  settings:{general:{capital:100},ind:{},cases:[{entry:[{l:'old'}],exit:[]}]}};
 const clone=x=>JSON.parse(JSON.stringify(x));
@@ -36,7 +43,7 @@ function setup(){
  S=initial();user={uid:'owner',username:'Alice'};epoch=1;scopeRevision=2;builderScope='owner';gbChatPage='quant-builder';
  editor={hidden:false};items=new Map([[originalId,clone(original)]]);busy=false;dirty=true;savedRevision=null;
  label={value:'Original',focus(){}};instrument={value:'BN'};library={value:originalId};copyLegs={disabled:false};
- panel=null;quickBacktest={};toast='';confirmAnswer=true;confirmations=[];requests=[];records=new Map([[originalId,clone(original)]]);
+ panel=null;offer=null;cancelOffer=null;offerListener=null;quickBacktest={};toast='';confirmAnswer=true;confirmations=[];requests=[];records=new Map([[originalId,clone(original)]]);
  mode='ok';gate=null;checkGate=null;checks=0;opened=0;
  bindQuick();
 }
@@ -47,7 +54,7 @@ function conditionGroupSummary(){return {error:false};}
 async function check(){checks++;if(checkGate){const pending=checkGate;checkGate=null;await pending.promise;}return user;}
 const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {resolve,promise};};
 function showSavedActions(r){
- savedRevision=r;
+ savedRevision=r;offer=null;cancelOffer=null;
  let state=false;
  panel={get open(){return state;},set open(value){if(value&&!state)opened++;state=value;},
  querySelector:()=>({focus(){}}),scrollIntoView(){}};
@@ -82,12 +89,19 @@ async function api(path,body){
 }
 const flush=async()=>{for(let i=0;i<8;i++)await Promise.resolve();};
 function paths(){return requests.map(x=>x.path);}
+function chooseCopy(){quickBacktest.onclick();assert.ok(offer,'explicit private copy offer missing');return offer.onclick();}
 function noOriginalMutation(){assert.deepEqual(records.get(originalId),original);}
 (async()=>{
- setup();confirmAnswer=false;await quickBacktest.onclick();
- assert.equal(requests.length,0);assert.equal(opened,0);
+ setup();quickBacktest.onclick();
+ assert.equal(requests.length,0);assert.equal(opened,0);assert.equal(confirmations.length,0);
+ assert.ok(offer);assert.match(toast,/ড্রাফটটা সেভ করো/);
+ cancelOffer.onclick();assert.equal(offer,null);assert.match(toast,/No Backtest copy created/);
+ assert.equal(requests.length,0);
+ setup();confirmAnswer=false;await chooseCopy();
+ assert.equal(requests.length,0);assert.equal(opened,0);assert.match(toast,/No Backtest copy created/);
  assert.match(confirmations[0],/original saved strategy and the current draft are unchanged/);
- setup();const working=clone(S);const first=quickBacktest.onclick(),duplicate=quickBacktest.onclick();
+ setup();const working=clone(S);quickBacktest.onclick();const button=offer;
+ const first=button.onclick(),duplicate=button.onclick();
  await Promise.all([first,duplicate]);
  assert.deepEqual(paths(),['/api/workspace/strategies/save','/api/workspace/strategies/export']);
  assert.equal(confirmations.length,1);assert.equal(opened,1);assert.equal(dirty,false);
@@ -97,22 +111,22 @@ function noOriginalMutation(){assert.deepEqual(records.get(originalId),original)
  assert.equal(records.get(copyId).is_public,false);
  await quickBacktest.onclick();assert.equal(requests.length,2);assert.equal(opened,1);
  for(const bad of ['original','badHash','public','badSettings','badRevision','badSource']){
-  setup();mode=bad;await quickBacktest.onclick();
+  setup();mode=bad;await chooseCopy();
   assert.equal(opened,0);assert.equal(dirty,true);assert.equal(savedRevision,null);noOriginalMutation();
   assert.match(toast,/Check Library before retrying/);
   assert.equal(requests.length,['original','badHash','public'].includes(bad)?1:2);
  }
- setup();mode='ambiguous';await quickBacktest.onclick();
+ setup();mode='ambiguous';await chooseCopy();
  assert.equal(opened,0);assert.equal(requests.length,1);assert.match(toast,/copy may already be saved/);noOriginalMutation();
- setup();checkGate=deferred();const before=checkGate,preflight=quickBacktest.onclick();scopeRevision++;
+ setup();checkGate=deferred();const before=checkGate,preflight=chooseCopy();scopeRevision++;
  before.resolve();await preflight;assert.equal(requests.length,0);assert.equal(opened,0);
- setup();gate=deferred();const saveWait=gate,draftChanged=quickBacktest.onclick();await flush();
+ setup();gate=deferred();const saveWait=gate,draftChanged=chooseCopy();await flush();
  assert.equal(requests.length,1);S.general.capital=300;saveWait.resolve();await draftChanged;
  assert.equal(requests.length,1);assert.equal(opened,0);assert.equal(dirty,true);noOriginalMutation();
  setup();mode='staleExport';
  // Gate export by creating a gate after the save starts (save itself resolves immediately).
  const exportWait=deferred();
- const stale=quickBacktest.onclick();
+ const stale=chooseCopy();
  await Promise.resolve(); // check() resumes and starts save
  gate=exportWait;
  await flush();assert.equal(requests.length,2);
