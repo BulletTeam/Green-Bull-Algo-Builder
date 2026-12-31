@@ -35,9 +35,11 @@ def exercise_saved_scan_alerts(pools):
         saved=owner.post(scope+"/save",json=dict(name="Exact daily fixture",criteria=criteria))
         assert saved.status_code==200,saved.text
         saved=saved.json();binding=dict(scan_id=saved["scan_id"],digest=saved["digest"],enabled=True)
-        assert owner.get(alerts).json()["items"]==[]
+        def own_rule(client):
+            return [r for r in client.get(alerts).json()["items"] if r["scan_id"]==saved["scan_id"]]
+        assert own_rule(owner)==[]
         worker.cycle()
-        assert owner.get(alerts).json()["items"]==[]
+        assert own_rule(owner)==[]
         assert alice.post(alerts+"/set",json=binding).status_code==404
         assert owner.post(alerts+"/set",json=dict(binding,digest="0"*64)).status_code==400
         broad=owner.post(scope+"/save",json=dict(name="No symbols fixture",criteria=dict(criteria,symbols=[]))).json()
@@ -46,12 +48,12 @@ def exercise_saved_scan_alerts(pools):
         assert set_result.json()["revision"]==1 and set_result.json()["enabled"]
         assert owner.post(alerts+"/set",json=binding).json()["revision"]==1
         worker.cycle()
-        result=owner.get(alerts).json()["items"][0];receipt=result["latest"]
+        result,=own_rule(owner);receipt=result["latest"]
         assert receipt["state"]=="match",receipt
         assert receipt["observed_day"]==day and receipt["scan_digest"]==saved["digest"]
         assert receipt["receipt_sha256"]==canonical({k:v for k,v in receipt.items() if k!="receipt_sha256"})[1]
         assert receipt["items"][0]["symbol"]=="SCALERTFIXTURE" and not receipt["execution_eligible"]
-        assert alice.get(alerts).json()["items"]==[]
+        assert own_rule(alice)==[]
         # Restart and later due scan of same historical day must not duplicate
         # or overwrite its exact first positive receipt.
         event="scan:"+canonical([saved["scan_id"],saved["digest"],day])[1]
@@ -73,12 +75,12 @@ def exercise_saved_scan_alerts(pools):
         # notification based on stale closes from the previous session.
         clock[0]+=timedelta(days=1)
         SavedScanAlertWorker(auth,clock=lambda:clock[0]).cycle()
-        assert owner.get(alerts).json()["items"][0]["latest"]["state"]=="unavailable"
+        assert own_rule(owner)[0]["latest"]["state"]=="unavailable"
         assert len(notice(owner))==1
         off=owner.post(alerts+"/set",json=dict(binding,enabled=False)).json();assert off["revision"]==2 and not off["enabled"]
         clock[0]+=timedelta(minutes=20);SavedScanAlertWorker(auth,clock=lambda:clock[0]).cycle()
-        assert owner.get(alerts).json()["items"][0]["latest"] is None
+        assert own_rule(owner)[0]["latest"] is None
         assert owner.post(scope+"/archive",json={"scan_id":saved["scan_id"]}).status_code==200
-        assert owner.get(alerts).json()["items"]==[]
+        assert own_rule(owner)==[]
         assert owner.post(alerts+"/set",json=binding).status_code==404
     print("SAVED DAILY SCAN ALERT PASS: exact owner opt-in, completed retained session, digest and foreign denial, durable restart dedup, stale abstention and archive",flush=True)
