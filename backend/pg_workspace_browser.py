@@ -412,6 +412,26 @@ def _quant_scanner(browser, origin, alice, bob):
         p.locator("#dockTools").get_by_role("button",name="Portfolio Allocation",exact=True).click()
         expect(p.locator("#dockCanvas")).to_contain_text("100.0000")
         assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        # Same owner retained the Desk citation fixture earlier; read it from
+        # normal Quant notebook, not a second backtest or a broker request.
+        p.locator("#dockTools").get_by_role("button",name="Research Notepad",exact=True).click()
+        p.get_by_role("button",name="Load citation strategies",exact=True).click()
+        pick=p.get_by_label("Citation saved strategy revision",exact=True)
+        option=pick.locator("option").filter(has_text="BROWSER STRATEGY")
+        expect(option).to_have_count(1)
+        pick.select_option(value=option.get_attribute("value"))
+        with p.expect_response(lambda r:r.url==origin+"/api/workspace/backtest/reports") as runs:
+            p.get_by_role("button",name="Load citation completed runs",exact=True).click()
+        assert runs.value.ok and runs.value.request.header_value("x-gb-principal")==alice_uid
+        retained=runs.value.json()["items"][0]
+        p.get_by_label("Citation completed run",exact=True).select_option(retained["run_id"])
+        p.get_by_role("button",name="Link completed run citation",exact=True).click()
+        expect(p.get_by_text("Completed historical run "+retained["run_id"],exact=False)).to_be_visible()
+        with p.expect_response(lambda r:r.url==origin+"/api/workspace/backtest/report") as opened:
+            p.get_by_role("button",name="Inspect citation 1",exact=True).click()
+        assert opened.value.ok and opened.value.request.header_value("x-gb-principal")==alice_uid
+        expect(p.get_by_text("Retained historical simulation",exact=False)).to_be_visible()
+        print("QUANT COMPLETED RUN CITATION PASS: normal notebook read exact existing retained report without recomputation",flush=True)
         _open_quant_page(p,"Builder")
         expect(p.locator("#builderPrincipal")).to_contain_text("alice")
         label="Quant Lab native Editor"

@@ -1408,7 +1408,7 @@ const quantSession=(()=>{
  const postOperations=new Set([
   'scans/run','scans/history','scans/save','scans/archive','scans/strategy-setup',
   'notifications/list','notifications/mark','quant-lab/preload',
-  'instrument/research','research','research/read','research/save','research/compare','backtest/coverage',
+  'instrument/research','research','research/read','research/save','research/compare','backtest/coverage','backtest/reports','backtest/report',
   'research/shares/create','research/shares/read','research/shares/revoke',
   'research/chart/calendar-studies','labs/catalog','labs/data','labs/engines','labs/evidence',
   'labs/citations/strategy','labs/projects/read','labs/projects/save','labs/projects/history','labs/projects/revision',
