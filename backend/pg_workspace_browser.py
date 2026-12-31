@@ -838,6 +838,8 @@ def _signed_in_strategy_builder(browser, origin):
             assert all(set(item)=={"symbol","exchange"} for item in watch["items"])
             assert ready["execution_eligible"] is False
         _quant_scanner(browser,origin,context,other)
+        from quant_route_scroll_browser import exercise_quant_route_scroll
+        exercise_quant_route_scroll(browser,origin,_open_quant_page)
         removed=context.request.post(origin+"/api/workspace/watchlist/delete",headers={"Origin":origin},
                                      data={"id":home_watch_id})
         assert removed.ok,removed.text()

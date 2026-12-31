@@ -15,6 +15,7 @@ from ..desk_gb_ai import AI_CSS, GB_POPUP_PREVIEW_HTML
 from .chart_divergence import JS as DIVERGENCE_JS
 from .advanced_chart_research import HTML as ADVANCED_RESEARCH_HTML, JS as ADVANCED_RESEARCH_JS, CSS as ADVANCED_RESEARCH_CSS
 from .quant_terminal_theme import CSS as QUANT_TERMINAL_CSS
+from .quant_route_state import JS as QUANT_ROUTE_STATE_JS
 from .client import NOTICE_LINE_JS, PORTFOLIO_JS, STRATEGY_LIBRARY_JS
 from .markup import (
     DESK_AUTH_HTML, GB_POPUP_SETTINGS_FIELDS, PORTFOLIO_HEADER, PORTFOLIO_MANUAL, STRATEGY_LIBRARY_HTML,
@@ -2539,6 +2540,7 @@ const quantAlerts=(()=>{
  return {show(page){if(page==='alerts'){if(!active){active=true;load(false);}}else reset();}};
 })();
 """ + PAPER_REVIEW_JS + SAFETY_SETTINGS_JS + ACCOUNT_JS + r"""
+"""+QUANT_ROUTE_STATE_JS+r"""
 let gbQuantPage='home',quantSelectedInstrument=null,quantIndexSnapshot=null,quantInstrumentReport=null,quantInstrumentChart=null,quantInstrumentRev=0,quantChartRequest=0;
 function quantCopilotContext(){
  if(!['stock','mchart'].includes(gbQuantPage)||!quantInstrumentReport?.instrument?.id)return null;
@@ -2699,6 +2701,7 @@ function clearQuantInstrument(clearSelection=true){
 function showQuantPage(page,loadLibrary=false,enteredWithRevision=false){
  if(!Object.hasOwn(quantPages,page))return;
  const changed=gbQuantPage!==page;
+ const scrollReveal=quantRouteState.begin(page,quantSelectedInstrument,changed,enteredWithRevision);
  if(gbQuantPage==='mchart'&&page!=='mchart')clearQuantChart();
  gbQuantPage=page;
  if(changed)quantSearch.dismiss();
@@ -2707,7 +2710,7 @@ function showQuantPage(page,loadLibrary=false,enteredWithRevision=false){
  quantLibrary.show(page);if(!enteredWithRevision||page!=='paper')quantPaper.show(page);quantSafety.show(page);quantAccount.show(page);quantPortfolio.show(page);quantPortfolioAnalytics.show(page);quantMarket.show(page);quantData.show(page);quantAlerts.show(page);quantNoticePreferences.show(page);quantPopup.render();
  const preview=$('#quantPopupEvidence');preview.replaceChildren();preview.hidden=true;
  quantNavigation.show(page);
- if(changed)window.scrollTo({top:0,behavior:'instant'});
+ quantRouteState.complete(scrollReveal);
  if(page==='scan'&&loadLibrary)quantResearch.refresh();
 }
 const quantSymbolPattern=/^[A-Z0-9][A-Z0-9&._-]{0,39}$/;
@@ -3231,14 +3234,14 @@ async function canonicalAuth(action,body){
  return data;
 }
 function suspendQuantSession(){
- quantNavigation.enable(false);$('#quantCopilot').hidden=true;$('#t-home').hidden=false;$('#quantSignOut').hidden=!logoutUnconfirmed;
+ quantRouteState.suspend();quantNavigation.enable(false);$('#quantCopilot').hidden=true;$('#t-home').hidden=false;$('#quantSignOut').hidden=!logoutUnconfirmed;
  for(const tab of Object.keys(quantPages))if(tab!=='home')$('#t-'+tab).hidden=true;
  quantUnread.clear();quantWarm.stop();quantSession.suspend();quantBuilder.suspend();clearQuantChart();
  quantResearch.suspend();quantResearch.show(null);quantPaper.show(null);quantSafety.show(null);quantAccount.show(null);quantPortfolioAnalytics.show(null);quantMarket.show(null);quantData.show(null);quantAlerts.show(null);quantNoticePreferences.show(null);quantPopup.stop();
  $('#quantPopupEvidence').replaceChildren();$('#quantPopupEvidence').hidden=true;
 }
 function clearStoredAccount(){
- quantNavigation.resetHistory();quantNavigation.resetWorkMode();quantAppearance.reset();quantPopup.stop(true);quantSession.enable(null);quantResearch.enable(null);quantBuilder.bind(null);quantLibrary.bind(null);quantPaper.bind(null);quantSafety.bind(null);quantAccount.bind(null);quantPortfolio.bind(null);
+ quantRouteState.reset();quantNavigation.resetHistory();quantNavigation.resetWorkMode();quantAppearance.reset();quantPopup.stop(true);quantSession.enable(null);quantResearch.enable(null);quantBuilder.bind(null);quantLibrary.bind(null);quantPaper.bind(null);quantSafety.bind(null);quantAccount.bind(null);quantPortfolio.bind(null);
  clearQuantInstrument();quantIndexSnapshot=null;gbQuantPage='home';$('#dinfo').replaceChildren();
 }
 function clearQuantSession(notice=''){
@@ -3256,7 +3259,7 @@ async function bootQuantShell(expected=null){
  if(!snapshot){clearStoredAccount();return;}
  if(snapshot.uid!==quantSession.account()){quantNavigation.resetHistory();quantNavigation.resetWorkMode();quantAppearance.reset();clearQuantInstrument();gbQuantPage='home';}
  quantIndexSnapshot=snapshot.rows;
- quantSession.enable(snapshot.uid,snapshot.role);quantUnread.bind(snapshot.uid);quantResearch.enable(snapshot.uid);quantBuilder.bind(snapshot);quantLibrary.bind(snapshot.uid);quantPaper.bind(snapshot.uid);quantSafety.bind(snapshot.uid);quantAccount.bind(snapshot);quantPortfolio.bind(snapshot.uid);$('#quantCopilot').hidden=false;quantPopup.bind(snapshot.uid);
+ quantSession.enable(snapshot.uid,snapshot.role);quantRouteState.bind(snapshot.uid,snapshot.role);quantUnread.bind(snapshot.uid);quantResearch.enable(snapshot.uid);quantBuilder.bind(snapshot);quantLibrary.bind(snapshot.uid);quantPaper.bind(snapshot.uid);quantSafety.bind(snapshot.uid);quantAccount.bind(snapshot);quantPortfolio.bind(snapshot.uid);$('#quantCopilot').hidden=false;quantPopup.bind(snapshot.uid);
  quantNavigation.enable(true);$('#quantSignOut').hidden=false;
  if(gbQuantPage==='mchart')openQuantChart();else showQuantPage(gbQuantPage,gbQuantPage==='scan');
  quantWarm.start(snapshot);
