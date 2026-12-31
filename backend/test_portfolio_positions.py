@@ -184,3 +184,12 @@ class PortfolioPositionAnalyticsTests(TestCase):
                          canonical({k:v for k,v in pinned.items() if k!="evidence_sha256"})[1])
         self.assertFalse(pinned["live"])
         self.assertFalse(pinned["execution_eligible"])
+
+    def test_unqualified_member_or_benchmark_bars_cannot_supply_prices(self):
+        for receipt in (self.a,self.benchmark):
+            for bad in (dict(receipt,status="no_history"),dict(receipt,status="unavailable"),
+                        dict(receipt,status="unknown"),{k:v for k,v in receipt.items() if k!="status"}):
+                with self.subTest(symbol=receipt["symbol"],status=bad.get("status")),self.assertRaises(ValueError):
+                    analyze(self.members,[bad if receipt is self.a else self.a,self.b],self.book,
+                            self.ref,bad if receipt is self.benchmark else self.benchmark)
+        self.assertEqual(self.report(self.ref,self.benchmark)["valuation"]["total_value"],"580.0000")

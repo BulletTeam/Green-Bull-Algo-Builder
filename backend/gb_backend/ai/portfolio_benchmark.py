@@ -10,7 +10,7 @@ from .lab_layout import portfolio,selection,benchmark_selection
 from .research_evidence import canonical,paired_return_statistics
 
 
-def validated_close_history(result,member):
+def validated_close_history(result,member,*,require_stored_status=False):
     """Exact selected identity and strictly ordered stored price observations."""
     if (not isinstance(result,dict) or result.get("exchange")!=member["exchange"]
             or result.get("symbol")!=member["symbol"]
@@ -20,6 +20,12 @@ def validated_close_history(result,member):
     bars=result.get("bars")
     if not isinstance(bars,list) or len(bars)>MAX_BARS:
         raise ValueError("invalid portfolio observation bound")
+    # The public stored-price paths must not compute from carried-over bars
+    # when a provider/evidence receipt says unavailable, or has no status.
+    # The internal close-only math adapter still allows status-free inputs;
+    # any explicit contradictory status is rejected there as well.
+    if bars and (require_stored_status or "status" in result) and result.get("status")!="stored_history":
+        raise ValueError("portfolio history status contradicts retained observations")
     out={};last=None
     for bar in bars:
         try:
@@ -63,8 +69,8 @@ def comparison(members, results, reference, benchmark):
     def fmt(x):return format(x,".4f")
     with localcontext() as ctx:
         ctx.prec=40
-        histories=[validated_close_history(r,m) for m,r in zip(members,results)]
-        if benchmark is not None:histories.append(validated_close_history(benchmark,reference))
+        histories=[validated_close_history(r,m,require_stored_status=True) for m,r in zip(members,results)]
+        if benchmark is not None:histories.append(validated_close_history(benchmark,reference,require_stored_status=True))
         common=sorted(set.intersection(*(set(h) for h in histories))) if members else []
         scope=set(common)
         filtered=[dict(bars=[b for b in r["bars"] if b["day"] in scope]) for r in results]

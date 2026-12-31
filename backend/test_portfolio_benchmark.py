@@ -120,3 +120,25 @@ class PortfolioBenchmarkTests(TestCase):
         self.assertEqual(snapshot["evidence_sha256"],
                          canonical({k:v for k,v in snapshot.items() if k!="evidence_sha256"})[1])
         self.assertFalse(snapshot["execution_eligible"])
+
+    def test_unavailable_or_unqualified_rows_never_yield_portfolio_returns(self):
+        m=dict(exchange="NSE",symbol="A",weight="1")
+        a=result([("2025-01-01",100),("2025-01-02",110)])
+        ref=dict(exchange="NSE",symbol="B")
+        b=result([("2025-01-01",100),("2025-01-02",105)],"B")
+        for receipt in (a,b):
+            for status in ("no_history","unavailable","provider_unavailable","unknown",None,False):
+                bad=dict(receipt,status=status)
+                with self.subTest(symbol=receipt["symbol"],status=status),self.assertRaises(ValueError):
+                    comparison([m],[bad if receipt is a else a],ref,bad if receipt is b else b)
+            absent={k:v for k,v in receipt.items() if k!="status"}
+            with self.subTest(symbol=receipt["symbol"],status="missing"),self.assertRaises(ValueError):
+                comparison([m],[absent if receipt is a else a],ref,absent if receipt is b else b)
+        self.assertEqual(comparison([m],[a],ref,b)["excess_return_pp"],"5.0000")
+
+    def test_internal_close_only_math_keeps_absence_but_rejects_declared_unavailable(self):
+        from gb_backend.ai.lab_layout import portfolio
+        m=dict(exchange="NSE",symbol="A",weight="1")
+        a=result([("2025-01-01",100),("2025-01-02",110)])
+        self.assertEqual(portfolio([m],[{"bars":a["bars"]}])["return_pct"],"10.0000")
+        with self.assertRaises(ValueError):portfolio([m],[dict(a,status="unavailable")])
