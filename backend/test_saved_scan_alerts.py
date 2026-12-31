@@ -1,6 +1,6 @@
 from datetime import datetime,timezone
 from unittest import TestCase
-from gb_backend.database.saved_scan_alerts import eligible,evaluate_page
+from gb_backend.database.saved_scan_alerts import eligible,evaluate_page,positive_notice,_first_notice
 from gb_backend.ai.scan_receipts import seal_page
 from gb_backend.ai.research_evidence import canonical
 
@@ -31,3 +31,22 @@ class SavedAlertTests(TestCase):
         self.assertEqual(evaluate_page(self.criteria,tampered,self.calendar,self.now)["state"],"unavailable")
         for page in (dict(self.page,items=[]),dict(self.page,items=[self.row,self.row]),dict(self.page,missing_catalog_symbols=["B"])):
             self.assertEqual(self.evaluate(page)["state"],"unavailable")
+
+    def test_first_exact_notice_survives_later_match_count_and_detects_tamper(self):
+        original=dict(self.evaluate(),scan_id="test",scan_digest="b"*64)
+        event="scan:"+"c"*64
+        def sealed(value):
+            r={k:v for k,v in value.items() if k!="receipt_sha256"}
+            return dict(r,receipt_sha256=canonical(r)[1])
+        legacy=sealed(original)
+        first=sealed(dict(original,notice_state="recorded",notice_event_id=event))
+        corrected=dict(original,items=[self.row,dict(self.row,symbol="SECOND")])
+        expected=positive_notice("test",original)
+        self.assertIn("1 match(es)",expected["message"])
+        self.assertIn("2 match(es)",positive_notice("test",corrected)["message"])
+        self.assertEqual(_first_notice("test",legacy,corrected,event),expected)
+        self.assertEqual(_first_notice("test",first,corrected,event),expected)
+        self.assertIsNone(_first_notice("test",dict(first,items=corrected["items"]),corrected,event))
+        self.assertIsNone(_first_notice("test",sealed(dict(first,notice_event_id="other")),corrected,event))
+        self.assertIsNone(_first_notice("test",sealed(dict(first,notice_state="conflicting_event")),corrected,event))
+        self.assertIsNone(_first_notice("test",sealed(dict(first,scan_digest="0"*64)),corrected,event))
