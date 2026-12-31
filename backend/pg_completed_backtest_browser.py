@@ -116,6 +116,13 @@ def exercise_completed_backtest_browser(browser, origin, *, password="ci-fixture
             """(nodes)=>nodes.map(n=>[n.dataset.backtestScope,n.dataset.backtestMarker,
                                       n.dataset.backtestTime,n.dataset.backtestPrice])"""))
         assert got == expected, (got, expected)
+        from datetime import datetime,timezone
+        wall=lambda t:datetime.fromtimestamp(t,timezone.utc).strftime("%H:%M")
+        for m in chart["marks"]["spot"]:
+            assert m["reference"] in ("signal_close","entry_context_close","exit_context_close")
+            label={"signal_close":"Spot signal close","entry_context_close":"Spot entry context close","exit_context_close":"Spot exit context close"}[m["reference"]]
+            title=label+" · source "+wall(m["t"])+"–"+wall(m["source_end"])+" IST · premium "+("entry" if m["k"]=="in" else "exit")+" "+wall(m["event_t"])+" IST · ₹"+(str(int(m["p"])) if m["p"]==int(m["p"]) else str(m["p"]))
+            expect(page.locator('[data-backtest-scope="spot"][data-backtest-marker="'+m["k"]+'"]')).to_have_attribute("aria-label",title)
         # Do not classify retained historical simulation as actual Paper/Live
         # fills, and never silently snap a mark to a different timestamp.
         assert not page.locator("[data-actual-marker]").count()
@@ -139,6 +146,20 @@ def exercise_completed_backtest_browser(browser, origin, *, password="ci-fixture
                    ["part","1759310160","101.5"],["out","1759310160","101.5"]], diagnostic
         assert "Not plotted: exact recorded bar unavailable" in diagnostic["text"]
         assert "1 invalid retained marker(s) not plotted." in diagnostic["text"] and not diagnostic["actual"]
+        source_diagnostic=page.evaluate("""()=>{
+            const host=document.createElement('div'),cursor=document.createElement('p'),t=1759310100;
+            const bars=[{day:'09:15',t,open:100,high:100,low:99,close:100},
+                        {day:'09:16',t:t+60,open:102,high:102,low:101,close:102}];
+            renderResearchCloseChart(bars,host,cursor,'intraday',null,{scope:'spot',spot_reference_evidence:{entry:'signal_close',exit:'unavailable'},marks:[
+                {k:'in',t,p:100,reference:'signal_close',source_end:t+60,event_t:t+120},
+                {k:'out',t:t+60,p:99},
+                {k:'out',t:t+120,p:104,reference:'exit_context_close',source_end:t+180,event_t:t+120}
+            ]});
+            return {labels:[...host.querySelectorAll('[data-backtest-marker]')].map(n=>n.getAttribute('aria-label')),text:host.textContent};
+        }""")
+        assert len(source_diagnostic["labels"])==1 and "Spot signal close" in source_diagnostic["labels"][0]
+        assert "1 invalid retained marker(s) not plotted." in source_diagnostic["text"]
+        assert "Not plotted: exact recorded bar unavailable" in source_diagnostic["text"]
 
     def check_trade_table(panel, report):
         # Real rendered text on a 390px touch viewport, not just DOM values.

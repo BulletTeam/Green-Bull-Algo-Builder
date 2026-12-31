@@ -81,6 +81,7 @@ jobs:
           python backend/paper_multicase_browser.py
           python backend/canonical_backtest_browser.py
           python backend/lab_market_workbench_browser.py
+          python backend/spot_marker_browser.py
       - name: Upload visual review evidence
         if: always() && matrix.python-version == '3.11'
         uses: actions/upload-artifact@v4
