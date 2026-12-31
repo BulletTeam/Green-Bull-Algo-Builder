@@ -66,8 +66,8 @@ JS=r"""const quantConfiguredAlerts=(()=>{
   catch(e){if(current(g,u)){status.textContent='Rule change not confirmed: '+String(e.message||e)+'. Refresh to check.';busy=false;controller=null;lock(false);}}
  }
  form.elements.field.onchange=paintParams;paintParams();
- form.onsubmit=e=>{e.preventDefault();const f=new FormData(form),params={};for(const [k] of paramSpecs())params[k]=Number(f.get(k));
-  const body={name:String(f.get('name')).trim(),exchange:String(f.get('exchange')),symbol:String(f.get('symbol')).trim().toUpperCase(),field:String(f.get('field')),operator:String(f.get('operator')),threshold:String(f.get('threshold')),params};
+ form.onsubmit=e=>{e.preventDefault();const value=k=>form.elements.namedItem(k)?.value??'',params={};for(const [k] of paramSpecs())params[k]=Number(value(k));
+  const body={name:value('name').trim(),exchange:value('exchange'),symbol:value('symbol').trim().toUpperCase(),field:value('field'),operator:value('operator'),threshold:value('threshold'),params};
   if(!body.name||!body.symbol||!body.threshold)return;
   mutate('/api/workspace/alerts/create',body,r=>{if(!valid(r)||r.enabled!==true||r.live!==false||r.execution_eligible!==false)throw Error('Activation not confirmed');form.reset();paintParams();});
  };

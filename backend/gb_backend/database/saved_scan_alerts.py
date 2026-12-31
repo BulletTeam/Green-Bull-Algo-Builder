@@ -119,7 +119,9 @@ def _explicit_condition(criteria):
             and len(criteria.get("symbols",[]))==1)
 
 def create_rule(auth,token,body):
-    name,criteria=rule_definition(body);digest=canonical(dict(name=name,criteria=criteria))[1]
+    try:name,criteria=rule_definition(body)
+    except ValueError:raise Denied("invalid_alert_definition") from None
+    digest=canonical(dict(name=name,criteria=criteria))[1]
     with auth.workspace(token) as (c,u):
         _lock(c,u)
         q(c,"SELECT pg_advisory_xact_lock(hashtextextended(:u,573418702))",u=str(u))
@@ -134,7 +136,9 @@ def create_rule(auth,token,body):
             if s["archived_at"] is not None:raise Denied("scan_revision_archived")
             ident=s["scan_id"]
         # Same transaction: no orphan scan if activation intersects the rule cap.
-        result=_set_locked(c,u,ident,digest,True)
+        try:result=_set_locked(c,u,ident,digest,True)
+        except ValueError as exc:
+            raise Denied("alert_rule_limit" if str(exc)=="enabled alert limit reached" else "alert_rule_binding_mismatch") from None
         return dict(result,name=name,criteria=criteria,live=False,execution_eligible=False)
 
 def _verified_receipt(receipt,row,positive=False):

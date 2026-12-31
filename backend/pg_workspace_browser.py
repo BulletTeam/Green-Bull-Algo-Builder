@@ -858,7 +858,9 @@ def _quant_scanner(browser, origin, alice, bob):
         config.locator("[name=threshold]").fill("100")
         with p.expect_response(lambda r:r.url.endswith("/api/workspace/alerts/create")) as configured:
             config.get_by_role("button",name="Save and enable rule",exact=True).click()
-        assert configured.value.ok,configured.value.text()
+        assert configured.value.request.post_data_json==dict(name="Phone explicit close rule",exchange="NSE",
+            symbol="FIXTUREB",field="close",operator="gt",threshold="100",params={}),configured.value.request.post_data_json
+        assert configured.value.ok,(configured.value.text(),configured.value.request.post_data_json)
         assert configured.value.request.header_value("x-gb-principal")==alice_uid
         created=configured.value.json()
         assert created["criteria"]["filters"]=={"left":{"field":"close","offset":0},"op":"gt","right":{"number":"100"}}
