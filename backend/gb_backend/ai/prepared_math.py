@@ -69,12 +69,15 @@ class PreparedMath:
         self.queue = deque()
         self.followers = 0
         self.running = 0
+        # Decoding a warm cached result consumes memory independently of a
+        # cold computation slot. Bound readers without holding the lock.
+        self.warm_readers = 0
         self.bytes = 0
         self.active = local()
         self.domain_latency = {method: _latency_bucket() for method in PUBLIC_METHODS}
         self.counters = dict(hit=0, miss=0, joined=0, evicted=0, bypassed=0,
                              rejected=0, deferred=0, peak_running=0,
-                             compute_count=0, compute_ms=0, queue_wait_ms=0)
+                             peak_warm_readers=0, compute_count=0, compute_ms=0, queue_wait_ms=0)
 
     @staticmethod
     def encode(value):
@@ -158,6 +161,7 @@ class PreparedMath:
         ticket = None
         follower = False
         outer = False
+        cached = None
         cacheable = size <= self.max_bytes
         with self.condition:
             if not cacheable:
@@ -166,11 +170,20 @@ class PreparedMath:
                 while True:
                     cached = self.entries.get(key)
                     if cached is not None:
+                        warm_limit = max(1, self.max_inflight - 1) if background else self.max_inflight
+                        if self.warm_readers >= warm_limit:
+                            self._busy(background, trace)
+                        self.warm_readers += 1
+                        self.counters["peak_warm_readers"] = max(
+                            self.counters["peak_warm_readers"], self.warm_readers)
                         self.entries.move_to_end(key)
                         self.counters["hit"] += 1
                         if trace is not None:
                             trace["path"] = "warm"
-                        return json.loads(cached)
+                        # The LRU stores immutable bytes. Retain a reference
+                        # and release the shared scheduler lock before decode;
+                        # a large warm result must not block another domain.
+                        break
                     future = self.flights.get(key)
                     if future is not None:
                         # A nested callback must never wait on another leader:
@@ -215,19 +228,29 @@ class PreparedMath:
                     if remaining <= 0:
                         self._busy(False, trace)
                     self.condition.wait(remaining)
-                if not follower:
+                if cached is None and not follower:
                     future = Future()
                     self.flights[key] = future
                     self.counters["miss"] += 1
                     if trace is not None:
                         trace["path"] = "cold"
-                self.counters["queue_wait_ms"] += round((monotonic() - started) * 1000)
+                if cached is None:
+                    self.counters["queue_wait_ms"] += round((monotonic() - started) * 1000)
             finally:
                 if trace is not None:
                     trace["admission_ms"] = max(0, round((monotonic() - started) * 1000, 3))
                 if ticket is not None:
                     self.queue.remove(ticket)
                 self.condition.notify_all()
+
+        if cached is not None:
+            # Warm decoding is part of end-to-end warm latency, not admission.
+            try:
+                return json.loads(cached)
+            finally:
+                with self.condition:
+                    self.warm_readers -= 1
+                    self.condition.notify_all()
 
         if follower:
             try:
@@ -282,7 +305,7 @@ class PreparedMath:
         if not callable(authorize_and_record):
             raise ValueError("authorization callback required")
         with self.condition:
-            busy = bool(self.flights or self.running or self.queue or self.followers)
+            busy = bool(self.flights or self.running or self.queue or self.followers or self.warm_readers)
             outcome = "busy" if busy else "recovered"
             old_entries, old_bytes, old_evictions = self.entries, self.bytes, self.counters["evicted"]
             applied = False
@@ -308,6 +331,7 @@ class PreparedMath:
         with self.condition:
             return dict(self.counters, entries=len(self.entries), bytes=self.bytes,
                         inflight=len(self.flights), running=self.running,
+                        warm_readers=self.warm_readers,
                         pending=len(self.queue)+self.followers,
                         foreground_queued=len(self.queue),
                         domain_sample_limit=LATENCY_SAMPLES,
