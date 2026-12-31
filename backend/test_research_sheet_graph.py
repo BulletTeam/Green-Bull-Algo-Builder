@@ -61,6 +61,15 @@ class LinkedSheetTests(TestCase):
         refs=by(r,B)["result"]["lineage"]["A3"]
         self.assertEqual({x["report_id"] for x in refs},{pin,scan})
         self.assertEqual({x["cell"] for refs in by(r,B)["references"].values() for x in refs},{"B1","C1"})
+    def test_browser_canonical_hash_contract_rejects_float_and_unsafe_integer(self):
+        from gb_backend.ai.research_sheet_graph import browser_canonical_safe
+        browser_canonical_safe({"decimal":"1.0","integer":1,"bool":True,"name":"বাংলা","nullable":None})
+        for invalid in ({"float":1.0},{"integer":2**53},{"বাংলা":"unsafe key"}):
+            with self.assertRaises(ValueError):browser_canonical_safe(invalid)
+        p=panel(A,"Pinned",{"A1":"1"})
+        with self.assertRaises(ValueError):
+            run([p],{A:dict(results=[],literal_lineage={"A1":[{"future_float":1.0}]},pins=[])})
+
     def test_inert_xlsx_exact_graph_manifest(self):
         from gb_backend.ai.research_workbook import export_graph_workbook
         from io import BytesIO

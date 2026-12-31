@@ -7,6 +7,21 @@ from .research_evidence import canonical
 MAX_EDGES=512
 MAX_CROSS_DEPTH=32
 
+def browser_canonical_safe(value):
+    """Exact Python/JS graph hash contract: no lexical float or unsafe integer."""
+    if value is None or type(value) in (str,bool):return
+    if type(value) is int and abs(value)<=2**53-1:return
+    if isinstance(value,list):
+        for item in value:browser_canonical_safe(item)
+        return
+    if isinstance(value,dict):
+        for key,item in value.items():
+            if not isinstance(key,str) or not key.isascii():raise ValueError("noncanonical linked graph key")
+            browser_canonical_safe(item)
+        return
+    raise ValueError("noncanonical linked graph value; use exact decimal strings")
+
+
 def graph_scope(lab):
     """Validate only one explicit draft Lab; no cross-workspace lookup."""
     if not isinstance(lab,dict) or set(lab)-{"groups"}!={"id","name","kind","members","strategy","panels"}:
@@ -67,4 +82,5 @@ def evaluate_graph(lab_id, sheets, sources):
                 result=out[i],references=references[i]) for i in sorted(ids)],
                 method="bounded_same_lab_sheet_graph_v1",market_inputs="owned_immutable_report_pins_only",
                 execution_eligible=False,live=False,external_links=False)
+    browser_canonical_safe(packet)
     return dict(packet,evidence_sha256=canonical(packet)[1])
