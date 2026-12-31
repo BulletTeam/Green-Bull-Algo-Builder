@@ -17,6 +17,14 @@ class LabTests(TestCase):
         a["members"].pop()
         b["panels"][0]["tool"]="allocation"
         with self.assertRaises(ValueError):validate(layout)
+    def test_project_metadata_is_bounded_and_owner_authored(self):
+        a=lab();layout=dict(active=a['id'],labs=[a],project_meta=dict(tags=[' Research ','Risk'],favorite=True,checkpoint='Initial'))
+        result=validate(layout);self.assertEqual(result['project_meta'],dict(tags=['Research','Risk'],favorite=True,checkpoint='Initial'))
+        result['project_meta']['tags'].append('x');self.assertEqual(len(layout['project_meta']['tags']),2)
+        for bad in (dict(tags=['X','x'],favorite=True,checkpoint=''),dict(tags=['x'],favorite=1,checkpoint=''),
+                    dict(tags=['x'],favorite=True,checkpoint='a'*61),dict(tags=['x'],favorite=True,checkpoint='',token='secret')):
+            with self.assertRaises(ValueError):validate(dict(layout,project_meta=bad))
+
     def test_portfolio_fixed_weights_and_missing_dates(self):
         a=lab()
         results=[dict(bars=[dict(day="2025-01-01",close="100"),dict(day="2025-01-02",close="120")]),

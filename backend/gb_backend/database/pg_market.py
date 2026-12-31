@@ -1386,23 +1386,25 @@ class MarketMixin:
         return layout
 
     def lab_projects(self,token):
+        from gb_backend.ai.lab_layout import project_metadata
         with self.workspace(token) as (c,owner):
-            rows=q(c,"""SELECT project_id,name,revision,updated_at FROM gb_private.lab_projects
+            rows=q(c,"""SELECT project_id,name,revision,updated_at,layout->'project_meta' AS project_meta FROM gb_private.lab_projects
                          WHERE owner_id=:u ORDER BY updated_at DESC,project_id LIMIT 12""",u=owner).mappings().all()
         return dict(items=[dict(project_id=str(r["project_id"]),name=r["name"],revision=r["revision"],
-                                updated_at=r["updated_at"].isoformat()) for r in rows])
+                                updated_at=r["updated_at"].isoformat(),
+                                project_meta=project_metadata(r["project_meta"]) if r["project_meta"] is not None else None) for r in rows])
 
     def lab_project_history(self,token,body):
-        from gb_backend.ai.lab_layout import ident
+        from gb_backend.ai.lab_layout import ident,project_metadata
         project=uuid.UUID(ident(body["project_id"]))
         with self.workspace(token) as (c,owner):
-            rows=q(c,"""SELECT revision,name,updated_at AS saved_at,true AS current
+            rows=q(c,"""SELECT revision,name,updated_at AS saved_at,true AS current,layout->'project_meta' AS project_meta
                          FROM gb_private.lab_projects WHERE owner_id=:u AND project_id=:p
                          UNION ALL
-                         SELECT revision,name,saved_at,false AS current FROM gb_private.lab_project_revisions
+                         SELECT revision,name,saved_at,false AS current,layout->'project_meta' AS project_meta FROM gb_private.lab_project_revisions
                          WHERE owner_id=:u AND project_id=:p ORDER BY revision DESC LIMIT 65""",u=owner,p=project).mappings().all()
             if not rows:raise Denied("not_found")
-        return dict(project_id=str(project),items=[dict(r,saved_at=r["saved_at"].isoformat()) for r in rows])
+        return dict(project_id=str(project),items=[dict(r,saved_at=r["saved_at"].isoformat(),project_meta=project_metadata(r["project_meta"]) if r["project_meta"] is not None else None) for r in rows])
 
     def read_lab_project_revision(self,token,body):
         from gb_backend.ai.lab_layout import ident
