@@ -2100,6 +2100,38 @@ def exercise_browser(pools,directory,root):
             expect(strategy).to_contain_text("Legacy GB stored index")
             expect(strategy).to_contain_text("Upstox exact archived options")
             print("SAVED BACKTEST COVERAGE RETRY MOBILE PASS: explicit busy recovery, exact unavailable reason/window, no duplicate check or run",flush=True)
+            # Synthetic retained private-source receipts exercise actual Library
+            # history reopen and recorded detail. No private archive is read.
+            private_history_ids=[str(uuid.uuid4()),str(uuid.uuid4())]
+            private_history_reads=[]
+            def fixture_saved_history(route):
+                assert route.request.post_data_json==dict(strategy_id=saved["strategy_id"],snapshot_hash=saved["snapshot_hash"])
+                route.fulfill(json=dict(items=[dict(run_id=rid,created_at="Fixture",stats=dict(net=40)) for rid in private_history_ids]))
+            def fixture_saved_report(route):
+                rid=route.request.post_data_json["run_id"]
+                assert rid in private_history_ids
+                private_history_reads.append(rid)
+                source="private_legacy" if rid==private_history_ids[0] else "private_upstox"
+                route.fulfill(json=dict(strategy_id=saved["strategy_id"],snapshot_hash=saved["snapshot_hash"],
+                    run_id=rid,instrument="N50",archive_source=source,backtest_performed=True,
+                    execution_eligible=False,live_orders_enabled=False,dataset=dict(spot_rows=375,option_rows=750,
+                                 scope=dict(spot_source="owner_private_upstox",option_archive="upstox_option")),
+                    result=dict(stats=dict(all=dict(n=1,net=40,win=100,dd=0)),meta=dict(days=1,skipped={}),
+                        trades=[dict(date="2026-11-26",**{"in":"09:30","out":"10:00"},side="BUY CE",qty=65,net=40,
+                                     liquidity=dict(state="unknown"))]),limitations=["Historical only"]))
+            page.route("**/api/workspace/backtest/reports",fixture_saved_history)
+            page.route("**/api/workspace/backtest/report",fixture_saved_report)
+            strategy.get_by_role("button",name="Saved completed backtest reports",exact=True).click()
+            for rid,options in zip(private_history_ids,("Personal legacy archived options","Personal Upstox exact archived options")):
+                strategy.get_by_role("button",name="Fixture · Net ₹40 · "+rid,exact=True).click()
+                provenance="Personal Upstox stored index · "+options
+                expect(strategy.get_by_text("Stored sources: "+provenance,exact=True)).to_be_visible()
+                strategy.get_by_text("Trade 1 · recorded details",exact=True).click()
+                expect(strategy.get_by_text("Retained report source: "+provenance+".",exact=False)).to_be_visible()
+            assert private_history_reads==private_history_ids and len(requests_backtest)==1
+            page.unroute("**/api/workspace/backtest/reports",fixture_saved_history)
+            page.unroute("**/api/workspace/backtest/report",fixture_saved_report)
+            print("SAVED BACKTEST RETAINED SOURCE PROVENANCE MOBILE PASS: private legacy/Upstox history and recorded details, no rerun",flush=True)
             page.unroute("**/api/workspace/backtest/saved")
             page.unroute("**/api/workspace/backtest/coverage")
             strategy.get_by_role("button",name="Select for Paper / Live").click()
