@@ -1,4 +1,5 @@
 """Research-only dock adapters for option scenarios and spreadsheets."""
+from . import lab_sheet_graph
 CSS = """
 .dock-sheet-wrap{overflow:auto;max-height:28rem}.dock-sheet{border-collapse:collapse;width:100%;min-width:22rem}.dock-sheet th,.dock-sheet td{border:1px solid #64748b;padding:3px;vertical-align:top}.dock-sheet input{box-sizing:border-box;min-width:4rem;width:100%}.dock-sheet output{display:block;font-size:.82em;min-height:1.2em;overflow-wrap:anywhere}.dock-option-grid{display:flex;flex-wrap:wrap;gap:6px;align-items:end}.dock-option-grid label{flex:1 1 7rem;min-width:0}.dock-option-grid input,.dock-option-grid select{width:100%;box-sizing:border-box}.dock-curve{display:block;width:100%;max-height:14rem}.dock-model-note{font-size:.88em}
 """
@@ -370,13 +371,14 @@ function sheetRelativeFill(cells,source,target){
  }
  return output;
 }
-function dockSheet(host,p,l){
- p.cells??={};let revision=0,last=null;
+function dockSheet(host,p,l,workspace=l){
+ p.cells??={};let revision=0,last=null,lastGraph=null,graphPending=false;
  const status=node('p','Editable 12 × 6 research grid. =A1+B1, =SUM(A1:B2), =AVG(A1:B2), =GB.PRICE(A1), =GB.RSI(A1), =GB.SMA20(A1), =GB.VOLUME(A1). Market functions use selected Lab members only; daily stored observations.');
  const wrap=node('div','');wrap.className='dock-sheet-wrap';const table=node('table','');table.className='dock-sheet';
  const head=table.createTHead().insertRow();head.append(node('th',''));for(const col of 'ABCDEF')head.append(node('th',col));
  const outputs={},inputs={};const body=table.createTBody(),viewHost=node('div','');
- function invalidate(){revision++;last=null;viewHost.replaceChildren();for(const output of Object.values(outputs)){output.textContent='';output.title='';}status.textContent='Edited · calculate to refresh formula results.';}
+ function invalidate(){revision++;last=null;lastGraph=null;viewHost.replaceChildren();for(const output of Object.values(outputs)){output.textContent='';output.title='';}status.textContent='Edited · calculate to refresh formula results.';}
+ dockLinkedSheetViews.set(p.id,{host,invalidate:()=>{if(lastGraph||graphPending)invalidate();}});
  for(let i=1;i<=12;i++){
   const tr=body.insertRow();tr.append(node('th',String(i)));
   for(const col of 'ABCDEF'){
@@ -466,16 +468,21 @@ function dockSheet(host,p,l){
  }
  const calc=dockButton('Calculate sheet',async()=>{
   invalidate();const gen=epoch,req=++revision;calc.disabled=true;status.textContent='Calculating with current Lab selection…';
-  try{const args={kind:l.kind,members:l.members,cells:structuredClone(p.cells)};if(p.sheet_settings&&Object.keys(p.sheet_settings).length)args.sheet_settings=structuredClone(p.sheet_settings);const r=p.sheet_pins?.length?await api('/api/workspace/labs/sheet/snapshot',{...args,report_ids:p.sheet_pins}):await api('/api/workspace/labs/sheet',args);
+  try{const args={kind:l.kind,members:l.members,cells:structuredClone(p.cells)};if(p.sheet_settings&&Object.keys(p.sheet_settings).length)args.sheet_settings=structuredClone(p.sheet_settings);
+   let r,graph=null,chosen=null;
+   if(dockGraphNeeded(workspace)){
+    const mutation=dockMutation;graphPending=true;const lab=dockGraphInput(workspace);graph=await api('/api/workspace/labs/sheet/graph',{lab});
+    chosen=await dockGraphMatch(graph,lab,p.id);if(mutation!==dockMutation||!host.isConnected)return;r=chosen.result;
+   }else r=p.sheet_pins?.length?await api('/api/workspace/labs/sheet/snapshot',{...args,report_ids:p.sheet_pins}):await api('/api/workspace/labs/sheet',args);
    if(gen!==epoch||req!==revision||!host.isConnected)return;
    const same=(a,b)=>a===b||(a!==null&&b!==null&&typeof a==='object'&&typeof b==='object'&&Array.isArray(a)===Array.isArray(b)&&Object.keys(a).length===Object.keys(b).length&&Object.keys(a).every(k=>Object.hasOwn(b,k)&&same(a[k],b[k])));
    if(args.sheet_settings&&!same(args.sheet_settings,r.sheet_settings))throw Error('Sheet settings evidence mismatch');
    const refsByCell=sheetEvidenceForGrid(r,outputs);
    const titles=Object.fromEntries(Object.entries(refsByCell).map(([key,refs])=>[key,refs.map(x=>x.exchange+':'+x.symbol+' '+x.field+' '+x.day+' acquired '+x.fetched_at+(x.report_id?' · saved '+x.report_id+' · '+x.evidence_sha256:'')).join('; ')]));
-   for(const [key,out] of Object.entries(outputs)){const cell=r.cells[key];out.textContent=cell?(cell.error?'#'+cell.error:cell.display??cell.value??''):'';out.title=titles[key]||'';}
-   renderView(r);last=r;status.textContent=(r.snapshot_mode?'Pinned saved snapshots':'Calculated')+' · '+Object.keys(refsByCell).length+' source-linked cells';
+   for(const [key,out] of Object.entries(outputs)){const cell=r.cells[key];out.textContent=cell?(cell.error?'#'+cell.error:cell.display??cell.value??''):'';const links=(chosen?.references?.[key]||[]).map(x=>'Sheet '+x.sheet_id+' '+x.cell+' input '+x.input_sha256);out.title=[titles[key],...links].filter(Boolean).join('; ');}
+   renderView(r);last=r;lastGraph=graph;status.textContent=(graph?'Linked pinned workbook '+graph.evidence_sha256.slice(0,12):r.snapshot_mode?'Pinned saved snapshots':'Calculated')+' · '+Object.keys(refsByCell).length+' source-linked cells';
   }catch(e){if(gen===epoch&&req===revision&&host.isConnected)status.textContent=e.message;}
-  finally{if(gen===epoch&&host.isConnected)calc.disabled=false;}
+  finally{graphPending=false;if(gen===epoch&&host.isConnected)calc.disabled=false;}
  });
  const insert=dockButton('Insert selected symbols in A column',()=>{
   if(!l.members.length)return;
@@ -501,6 +508,18 @@ function dockSheet(host,p,l){
   }catch(e){if(gen===epoch&&req===revision&&host.isConnected)status.textContent=e.message;}finally{if(host.isConnected)importXlsx.disabled=false;}
  });
  const exportXlsx=dockButton('Export calculated XLSX',async()=>{
+  if(dockGraphNeeded(workspace)){
+   if(!lastGraph){status.textContent='Calculate linked workbook before exporting';return;}
+   const gen=epoch,req=++revision,mutation=dockMutation,expected=lastGraph.evidence_sha256;exportXlsx.disabled=true;
+   try{
+    const r=await api('/api/workspace/labs/sheet/graph/xlsx',{lab:dockGraphInput(workspace),expected_sha256:expected});
+    if(gen!==epoch||req!==revision||mutation!==dockMutation||!host.isConnected||lastGraph?.evidence_sha256!==expected)return;
+    if(r.execution_eligible!==false||r.live!==false||r.evidence_sha256!==expected)throw Error('Linked workbook export receipt mismatch');
+    const bytes=Uint8Array.from(atob(r.workbook),ch=>ch.charCodeAt(0));dockDownload('greenbull-linked-workbook.xlsx',bytes,'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    status.textContent='Linked workbook XLSX exported · '+expected.slice(0,12)+' · formulas are inert input strings';
+   }catch(e){if(gen===epoch&&req===revision&&host.isConnected)status.textContent=e.message;}finally{if(host.isConnected)exportXlsx.disabled=false;}
+   return;
+  }
   const gen=epoch,req=++revision;exportXlsx.disabled=true;
   try{const body={kind:l.kind,members:l.members,cells:structuredClone(p.cells),report_ids:p.sheet_pins||[]};if(p.sheet_settings)body.sheet_settings=structuredClone(p.sheet_settings);const r=await api('/api/workspace/labs/sheet/xlsx/export',body);
    if(gen!==epoch||req!==revision||!host.isConnected)return;
@@ -508,6 +527,13 @@ function dockSheet(host,p,l){
    const bytes=Uint8Array.from(atob(r.workbook),ch=>ch.charCodeAt(0));dockDownload('greenbull-research.xlsx',bytes,'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');status.textContent='Workbook exported · '+r.evidence_sha256.slice(0,12);
   }catch(e){if(gen===epoch&&req===revision&&host.isConnected)status.textContent=e.message;}finally{if(host.isConnected)exportXlsx.disabled=false;}
  });
- host.append(calc,insert,exportButton,xlsx,importXlsx,exportXlsx);dockSheetArtifacts(host,p,l,invalidate,inputs);
+ const exportGraph=dockButton('Export linked workbook JSON',()=>{
+  if(!lastGraph){status.textContent='Calculate linked sheets before exporting';return;}
+  dockDownload('greenbull-linked-workbook.json',JSON.stringify(lastGraph,null,2));
+ });
+ host.append(calc,insert,exportButton,xlsx,importXlsx,exportXlsx,exportGraph);dockSheetArtifacts(host,p,l,invalidate,inputs);
+ dockGraphPicker(host,p,workspace,inputs,invalidate,status);
 }
 """
+
+JS = lab_sheet_graph.JS + JS
