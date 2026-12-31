@@ -166,3 +166,25 @@ class Tests(unittest.TestCase):
         self.assertEqual(totals["holding_market_value"]["value"],"24")
         self.assertFalse(totals["account_identity_verified"])
         self.assertIsNone(totals["account_total_pnl"])
+
+    def test_readonly_report_reconciliation_rejects_missing_order_and_derivative_scope(self):
+        # End-to-end existing report pack with mock HTTP only. Every book
+        # fetched, but no complete reconciliation or order permit follows.
+        order={"nOrdNo":"one","trdSym":"PRIVATE-EQ","qty":3,"fldQty":3,"ordSt":"complete"}
+        fill={"nOrdNo":"one","trdSym":"PRIVATE-EQ","qty":3,"fldQty":3,"flId":"fill1","exSeg":"nse_cm","prod":"CNC","trnsTp":"B"}
+        position={"trdSym":"PRIVATE-EQ","exSeg":"nse_cm","prod":"CNC","qty":3,"flBuyQty":3,"flSellQty":0}
+        derivative_order={"nOrdNo":"two","trdSym":"PRIVATE-FO","qty":2,"fldQty":2,"ordSt":"complete","exSeg":"nse_fo","prod":"NRML","trnsTp":"B"}
+        derivative_fill={"nOrdNo":"two","trdSym":"PRIVATE-FO","qty":2,"fldQty":2,"flId":"fill2","exSeg":"nse_fo","prod":"NRML","trnsTp":"B"}
+        def book(rows):return Response({"stat":"Ok","stCode":200,"data":rows})
+        self.s.request.side_effect=[Response({"data":[]}),book([position]),
+            book([order,derivative_order]),book([fill,derivative_fill]),Response({"stat":"Ok","stCode":200,"Net":"100"})]
+        report=k.fetch_reports(self.s,"https://cis.kotaksecurities.com",{})
+        r=report["reconciliation"]
+        self.assertTrue(report["complete"])
+        self.assertEqual(r["state"],"review_required")
+        self.assertEqual(r["issue_counts"]["order_scope_missing"],1)
+        self.assertEqual(r["issue_counts"]["noncash_order_not_reconciled"],1)
+        self.assertEqual(r["issue_counts"]["noncash_fill_not_reconciled"],1)
+        self.assertFalse(r["execution_eligible"] or r["live_orders_enabled"] or r["full_reconciliation"])
+        self.assertNotIn("PRIVATE-EQ",str(r));self.assertNotIn("PRIVATE-FO",str(r))
+        self.assertEqual([c.args[0] for c in self.s.request.call_args_list],["GET","GET","GET","GET","POST"])
