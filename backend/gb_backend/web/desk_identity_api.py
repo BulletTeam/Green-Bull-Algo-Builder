@@ -207,6 +207,8 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
             post_ops['/api/admin/guardian/assign']=('guardian_assign',{'incident_id','username'})
             post_ops['/api/admin/guardian/resolve']=('guardian_resolve',{'incident_id'})
             post_ops['/api/admin/guardian/playbook-policy']=('guardian_playbook_policy',{'playbook','enabled'})
+        if hasattr(auth,'guardian_invalidate_public_cache'):
+            post_ops['/api/admin/guardian/invalidate-public-cache']=('guardian_invalidate_public_cache',set())
 
     if operational and hasattr(auth,'notification_list'):
         post_ops['/api/workspace/notifications/list']=('notification_list',{'before'})

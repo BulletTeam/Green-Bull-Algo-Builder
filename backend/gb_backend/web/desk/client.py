@@ -1313,9 +1313,11 @@ async function refreshGuardian(){
    const article=node('article','');const name=rule.playbook.replaceAll('_',' ');
    article.append(node('strong',name),node('p',(rule.enabled?'Enabled':'Disabled')+
     (({guardian_watchdog:' · isolated Guardian watchdog only',
-       guardian_notice_journal:' · one retry of the private incident notice journal only'})[rule.runtime]||
+       guardian_notice_journal:' · one retry of the private incident notice journal only',
+       public_math_cache:' · manual recovery of idle public research math cache only'})[rule.runtime]||
        ' · no production action is registered')));
    article.append(control((rule.enabled?'Disable ':'Enable ')+name,'playbook-policy',()=>({playbook:rule.playbook,enabled:!rule.enabled})));
+   if(rule.runtime==='public_math_cache'&&rule.enabled)article.append(control('Invalidate idle public math cache','invalidate-public-cache',()=>({})));
    $('guardianPlaybooks').append(article);
   }
   $('guardianActions').replaceChildren();

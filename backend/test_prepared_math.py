@@ -16,6 +16,38 @@ class PreparedMathTests(TestCase):
         self.assertEqual(c.stats()["evicted"],1)
         self.assertLessEqual(c.stats()["bytes"],1024)
 
+    def test_idle_recovery_preserves_cache_on_denial_or_failed_commit(self):
+        c=PreparedMath()
+        c.get("m",[1],lambda:1)
+        before=c.stats()
+        def deny(*_):raise PermissionError()
+        def fail(outcome,apply):
+            self.assertEqual(outcome,"recovered")
+            apply()
+            raise RuntimeError("commit failed")
+        for callback in (deny,fail):
+            with self.assertRaises((PermissionError,RuntimeError)):
+                c.invalidate_idle(callback)
+            self.assertEqual(c.stats(),before)
+        self.assertEqual(c.invalidate_idle(lambda outcome,apply:apply()),"recovered")
+        self.assertEqual(c.stats()["entries"],0)
+        self.assertEqual(c.get("m",[1],lambda:2),2)
+
+    def test_busy_recovery_does_not_cancel_or_invalidate(self):
+        c=PreparedMath();c.get("cached",[],lambda:1)
+        entered=Event();release=Event()
+        def compute():
+            entered.set();release.wait(5);return 2
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending=pool.submit(c.get,"busy",[],compute)
+            self.assertTrue(entered.wait(1))
+            try:
+                self.assertEqual(c.invalidate_idle(lambda outcome,apply:apply()),"busy")
+                self.assertEqual(c.stats()["entries"],1)
+            finally:release.set()
+            self.assertEqual(pending.result(timeout=5),2)
+        self.assertEqual(c.stats()["entries"],2)
+
     def test_singleflight_failure_and_retry(self):
         c=PreparedMath()
         started=Event();release=Event()
