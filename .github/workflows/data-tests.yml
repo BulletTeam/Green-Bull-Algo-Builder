@@ -76,6 +76,7 @@ jobs:
           python -m pip install playwright
           python -m playwright install --with-deps chromium
           python backend/dashboard_browser.py
+          python backend/chart_volume_browser.py
           python backend/payoff_browser.py
           python backend/paper_multicase_browser.py
           python backend/lab_market_workbench_browser.py
