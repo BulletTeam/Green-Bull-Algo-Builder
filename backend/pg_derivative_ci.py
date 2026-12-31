@@ -254,6 +254,14 @@ def exercise_derivatives(pools,root):
             evidence=replay.json()
             assert evidence["archive_source"] and evidence["acquired_at"] is None and evidence["account_id"] is None
             assert evidence["report"]["series"][0]["observations"]==4
+            attribution=evidence["report"]["series"][0]["premium_attribution"]
+            assert (attribution["eligible_pairs"],attribution["nonconsecutive_pairs"],attribution["unmatched_spot_pairs"])==(2,1,0),attribution
+            components=attribution["component_sums"]
+            from decimal import Decimal
+            assert Decimal(components["observed_change"])==Decimal("4.5")
+            assert Decimal(components["observed_change"])==sum(Decimal(components[key]) for key in ("model_spot_change","model_time_change","unexplained_change"))
+            assert not attribution["execution_eligible"] and not attribution["calibrated"]
+            print("HISTORICAL PREMIUM ATTRIBUTION PG PASS: exact consecutive NIFTY pairs, gap excluded, matched-close model residual",flush=True)
             paired_response=c.post(history+"/read",json=paired_request)
             assert paired_response.status_code==200,paired_response.text
             pair_report=paired_response.json()["report"]
@@ -264,10 +272,8 @@ def exercise_derivatives(pools,root):
             assert pair_report["parity_summary"][0]["missing_spot"]==1
             for series in pair_report["series"]:
                 attribution=series["premium_attribution"]
-                assert attribution["eligible_pairs"]==1 and attribution["unmatched_spot_pairs"]==1,attribution
-                components=attribution["component_sums"]
-                from decimal import Decimal
-                assert Decimal(components["observed_change"])==sum(Decimal(components[key]) for key in ("model_spot_change","model_time_change","unexplained_change"))
+                assert (attribution["eligible_pairs"],attribution["nonconsecutive_pairs"],attribution["unmatched_spot_pairs"])==(0,1,1),attribution
+                assert attribution["latest_pair"] is None and all(v is None for v in attribution["component_sums"].values())
                 assert not attribution["execution_eligible"] and not attribution["calibrated"]
             exp=pair_report["exposure_map"];assert not exp["market_wide"] and not exp["signed_positions_available"]
             assert exp["strikes"][0]["points"][0]["call_oi"]==120 and exp["strikes"][0]["points"][0]["put_oi"]==80
