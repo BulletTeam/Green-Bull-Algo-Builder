@@ -104,14 +104,14 @@ let scanRevision=0,scanLibraryRev=0,scanPage=null,scanSaved=null,scanSavedCriter
 let scanHistory=null,scanHistoryRev=0,scanPageRequest=null,scanHistoryRequest=null,scanHistoryBusy=false;
 let scanTimelineOpen=null;
 function scanTimelineReset(){if(scanTimelineOpen){scanTimelineOpen=null;if($('labDetail').open)$('labDetail').close();}}
-const SCAN_HISTORY_PREVIOUS_LIMIT=8;let scanHistoryPrevious=[],scanHistoryEpoch=null,scanHistoryRangeStart=null,scanHistoryRangeEnd=null,scanHistoryWindowStart=null;
+const SCAN_HISTORY_PREVIOUS_LIMIT=8;let scanHistoryPrevious=[],scanHistoryEpoch=null,scanHistoryRangeStart=null,scanHistoryRangeEnd=null,scanHistoryWindowStart=null,scanHistoryCursor=null;
 let scanDatasetSelected=new Set(),scanDatasetCursor=null,scanDatasetBusy=false;
 const SCAN_PREVIOUS_PAGE_LIMIT=32;let scanPreviousPages=[],scanPageEpoch=null;
 function scanDatasetReset(){scanDatasetSelected.clear();scanDatasetCursor=null;scanDatasetBusy=false;$('scanDatasetSave').disabled=true;$('scanDatasetStatus').textContent='';}
 function scanDatasetReady(){return scanPageRequest!==null&&!!scanPage&&!scanPage.cutoff_day&&/^[a-f0-9]{64}$/.test(scanPage.evidence_sha256||'');}
 function scanDatasetRefresh(){ $('scanDatasetSave').disabled=scanDatasetBusy||!scanDatasetReady()||!scanDatasetSelected.size;$('scanDatasetStatus').textContent=scanDatasetSelected.size?scanDatasetSelected.size+' selected exact rows (maximum 12)':''; }
 
-function scanHistoryResetPrevious(){scanHistoryPrevious=[];scanHistoryEpoch=null;scanHistoryRangeStart=scanHistoryRangeEnd=scanHistoryWindowStart=null;$('scanHistoryPrevious').disabled=true;}
+function scanHistoryResetPrevious(){scanHistoryPrevious=[];scanHistoryEpoch=null;scanHistoryRangeStart=scanHistoryRangeEnd=scanHistoryWindowStart=scanHistoryCursor=null;$('scanHistoryPrevious').disabled=true;}
 function clearScanHistory(){
  scanTimelineReset();scanHistoryResetPrevious();scanHistoryRev++;scanHistoryRequest=null;scanHistoryBusy=false;$('scanHistoryEvidence').disabled=true;$('scanRun').disabled=scanBusy;
  if(scanHistory?.days.includes(scanPage)){$('scanXLSX').disabled=true;$('scanEvidence').disabled=true;scanPage=null;$('scanResults').replaceChildren();$('scanStatus').textContent='';$('scanCSV').disabled=true;$('scanNext').disabled=true;}
@@ -315,9 +315,12 @@ function scanRowCurrent(page,r,ownerEpoch){
 }
 function renderScanConditions(page,r,ownerEpoch){
  if(!scanRowCurrent(page,r,ownerEpoch))return false;
- scanTimelineReset();
+ scanTimelineReset();return renderScanConditionContent(page,r,false);
+}
+function renderScanConditionContent(page,r,earlier){
    $('labDetailTitle').textContent=r.exchange+' '+r.symbol+' · '+r.state+(page.cutoff_day?' · retained cutoff '+page.cutoff_day:'');
    const d=$('labDetailBody');d.replaceChildren(node('p','Source acquired: '+(r.fetched_at||'Unavailable')+' · Observations '+r.observations),node('p','Observation input SHA-256: '+(r.observation_sha256||'Unavailable')));
+   if(earlier)d.append(node('p','Earlier compatible retained window only. The active Scanner page is unchanged; not a new query.'));
    if(page.cutoff_day)d.append(node('p','Historical cutoff '+page.cutoff_day+' · page SHA-256 '+page.evidence_sha256+' · exact retained row only; no current observation substituted.'));
    labTable(d,['Condition path','Left expression','Left value','Operator','Right expression','Right value','Prior left','Prior right','Result'],r.conditions.map(x=>[x.path.join('.'),scanOperandText(x.left_operand),x.left,x.op,scanOperandText(x.right_operand),x.right,x.previous_left,x.previous_right,x.disabled?'Disabled':x.matched===null?'Unknown':x.matched?'Match':'No match']));
    const patternWindows=r.conditions.flatMap(x=>(x.pattern_windows||[]).map(p=>[x.path.join('.'),p.path.join('.'),p.method,p.requested_observations,p.available_observations,p.first_day,p.last_day,p.candidate_sha256]));
@@ -345,7 +348,7 @@ function scanTimelineFor(history,page,row){
 }
 function scanTimelineCurrent(witness){
  return witness===scanTimelineOpen&&witness.ownerEpoch===epoch&&witness.history===scanHistory&&
-    witness.revision===scanHistoryRev&&witness.request===scanHistoryRequest&&
+    witness.revision===scanHistoryRev&&witness.request===scanHistoryRequest&&witness.cursor===scanHistoryCursor&&
     scanHistoryEpoch===epoch&&scanRowCurrent(witness.anchorPage,witness.anchorRow,witness.ownerEpoch);
 }
 function scanTimelineSelect(witness,entry){
@@ -354,12 +357,66 @@ function scanTimelineSelect(witness,entry){
  showScanHistoryDay();
  return scanPage===entry.page&&renderScanConditions(entry.page,entry.row,witness.ownerEpoch);
 }
+// Explicit optional prior windows. Same exact catalog identity vector and
+// cursor, same retained owner/request/range; no fetch or cross-page stitching.
+function scanTimelinePriorEntries(witness){
+ const result={entries:[],conflicts:[],excluded:0,compatible:0};
+ if(!scanTimelineCurrent(witness))return result;
+ const anchor=witness.anchorPage,history=witness.history;
+ const vector=page=>Array.isArray(page?.items)?JSON.stringify(page.items.map(x=>[x.instrument_id,x.symbol,x.exchange])):null;
+ const expected=vector(anchor),dates=new Map(),conflict=new Set();
+ for(const retained of scanHistoryPrevious.slice(-SCAN_HISTORY_PREVIOUS_LIMIT)){
+  const h=retained.history;
+  if(!h||retained.epoch!==epoch||retained.request!==witness.request||retained.start!==scanHistoryRangeStart||
+     retained.end!==scanHistoryRangeEnd||retained.cursor!==witness.cursor||h.criteria_sha256!==history.criteria_sha256||
+     h.range_end!==history.range_end||h.next!==history.next||retained.windowStart!==h.window_start||
+     h.window_end>=history.window_start||!Array.isArray(h.days)||!h.days.length||!expected||
+     h.days.some(p=>vector(p)!==expected||p.next!==anchor.next)){
+   result.excluded++;continue;
+  }
+  const first=h.days[0],found=first.items.filter(x=>x.instrument_id===witness.anchorRow.instrument_id);
+  const exact=found.length===1?scanTimelineFor(h,first,found[0]):null;
+  if(!exact||exact[0].row.symbol!==witness.anchorRow.symbol||exact[0].row.exchange!==witness.anchorRow.exchange){
+   result.excluded++;continue;
+  }
+  result.compatible++;
+  for(const entry of exact){
+   const date=entry.page.cutoff_day;
+   if(date<scanHistoryRangeStart||date>=history.window_start||conflict.has(date))continue;
+   const old=dates.get(date);
+   if(old&&(old.page.evidence_sha256!==entry.page.evidence_sha256||JSON.stringify(old.row)!==JSON.stringify(entry.row))){dates.delete(date);conflict.add(date);continue;}
+   if(!old)dates.set(date,{...entry,retained});
+  }
+ }
+ result.entries=[...dates.values()].sort((a,b)=>a.page.cutoff_day.localeCompare(b.page.cutoff_day));
+ result.conflicts=[...conflict].sort();
+ return result;
+}
+function scanTimelineSelectPrior(witness,entry){
+ if(!scanTimelineCurrent(witness)||!witness.priorEntries?.includes(entry))return false;
+ const fresh=scanTimelinePriorEntries(witness);
+ if(!fresh.entries.some(x=>x.retained===entry.retained&&x.page===entry.page&&x.row===entry.row))return false;
+ scanTimelineReset();return renderScanConditionContent(entry.page,entry.row,true);
+}
+function scanTimelineIncludePrior(witness,host){
+ if(!scanTimelineCurrent(witness))return false;
+ const prior=scanTimelinePriorEntries(witness);witness.priorEntries=prior.entries;
+ host.replaceChildren(node('p',prior.entries.length+' earlier retained cutoff dates from '+prior.compatible+' compatible cached windows. '+prior.excluded+' incompatible windows excluded. Different windows were acquired separately (not atomic); missing dates are not filled. Maximum 63 retained cutoff dates including the current window, not full requested-range or universe coverage.'));
+ if(prior.conflicts.length)host.append(node('p','Conflicting retained cutoff evidence withheld: '+prior.conflicts.join(', ')));
+ if(!prior.entries.length)return true;
+ labTable(host,['Earlier cutoff','Retained window','State','Transition','Observed day','Source acquired','Close','Change (%)','Volume','Observations','Observation SHA-256','Page SHA-256'],
+   prior.entries.map(({page:p,row:r,retained})=>[p.cutoff_day,retained.history.window_start+' to '+retained.history.window_end,r.state.replaceAll('_',' '),r.transition?.state?.replaceAll('_',' ')||'unknown',
+      r.day,r.fetched_at,r.close,r.change_pct,r.volume,r.observations,r.observation_sha256,p.evidence_sha256]));
+ const buttons=node('div','');buttons.className='scan-controls';buttons.setAttribute('aria-label','Inspect earlier retained cutoff conditions without changing current page');
+ for(const entry of prior.entries)buttons.append(scanButton(entry.page.cutoff_day+' · '+entry.row.state.replaceAll('_',' '),()=>scanTimelineSelectPrior(witness,entry)));
+ host.append(buttons);return true;
+}
 function renderScanTimeline(page,row,ownerEpoch){
  if(!page.cutoff_day||!scanRowCurrent(page,row,ownerEpoch))return false;
  const entries=scanTimelineFor(scanHistory,page,row);
  if(!entries)return false;
  scanTimelineReset();
- const witness={ownerEpoch,history:scanHistory,revision:scanHistoryRev,request:scanHistoryRequest,anchorPage:page,anchorRow:row,entries};
+ const witness={ownerEpoch,history:scanHistory,revision:scanHistoryRev,request:scanHistoryRequest,cursor:scanHistoryCursor,anchorPage:page,anchorRow:row,entries};
  scanTimelineOpen=witness;
  $('labDetailTitle').textContent=row.exchange+' '+row.symbol+' · retained cutoff history';
  const d=$('labDetailBody');
@@ -372,6 +429,8 @@ function renderScanTimeline(page,row,ownerEpoch){
  actions.setAttribute('aria-label','Open exact retained instrument conditions by cutoff');
  for(const entry of entries)actions.append(scanButton(entry.page.cutoff_day+' · '+entry.row.state.replaceAll('_',' '),()=>scanTimelineSelect(witness,entry)));
  d.append(actions);
+ const earlier=node('section','');
+ d.append(scanButton('Include compatible earlier retained windows',()=>scanTimelineIncludePrior(witness,earlier)),earlier);
  if(!$('labDetail').open)$('labDetail').showModal();
  return true;
 }
@@ -555,7 +614,7 @@ function scanHistoryRetainedEntry(){
     new Date(last).toISOString().slice(0,10)!==r.window_end||r.window_start<scanHistoryRangeStart||r.window_end>scanHistoryRangeEnd||
     last<begin||r.days.length!==(last-begin)/step+1||
     r.days.some((x,i)=>x.cutoff_day!==new Date(begin+i*step).toISOString().slice(0,10)||! /^[a-f0-9]{64}$/.test(x.evidence_sha256||'')))return null;
- return {history:r,request:scanHistoryRequest,day,epoch:scanHistoryEpoch,start:scanHistoryRangeStart,end:scanHistoryRangeEnd,windowStart:scanHistoryWindowStart};
+ return {history:r,request:scanHistoryRequest,day,epoch:scanHistoryEpoch,start:scanHistoryRangeStart,end:scanHistoryRangeEnd,windowStart:scanHistoryWindowStart,cursor:scanHistoryCursor};
 }
 function scanHistoryPreviousAllowed(entry){
  return !!entry&&entry.epoch===epoch&&entry.start===$('scanHistoryStart').value&&entry.end===$('scanHistoryEnd').value&&
@@ -565,7 +624,7 @@ function scanHistoryPreviousControls(){
  $('scanHistoryPrevious').disabled=scanHistoryBusy||scanBusy||!scanHistoryPreviousAllowed(scanHistoryPrevious.at(-1));
 }
 function scanShowHistory(entry,retained=false){
- scanTimelineReset();const r=entry.history;scanHistory=r;scanHistoryRequest=entry.request;scanHistoryEpoch=entry.epoch;scanHistoryRangeStart=entry.start;scanHistoryRangeEnd=entry.end;scanHistoryWindowStart=entry.windowStart;
+ scanTimelineReset();const r=entry.history;scanHistory=r;scanHistoryRequest=entry.request;scanHistoryEpoch=entry.epoch;scanHistoryRangeStart=entry.start;scanHistoryRangeEnd=entry.end;scanHistoryWindowStart=entry.windowStart;scanHistoryCursor=entry.cursor??null;
  $('scanHistoryEvidence').disabled=false;$('scanHistoryDay').replaceChildren();$('scanHistorySummary').replaceChildren();
  for(const day of r.days)$('scanHistoryDay').append(new Option(day.cutoff_day,day.cutoff_day));
  labTable($('scanHistorySummary'),['Cutoff day','Scanned','Matched','No match','Unknown','Matched cutoff observation','Matched older observation','No observations','New observation match','Continuing match','Prior unknown match'],r.days.map(d=>[d.cutoff_day,d.scanned,d.counts.match,d.counts.no_match,d.counts.unknown,d.coverage.matched_on_cutoff,d.coverage.matched_older,d.coverage.unavailable,d.transition_counts?.new_observation_match,d.transition_counts?.continuing_match,d.transition_counts?.prior_unknown_match]));
@@ -599,7 +658,7 @@ async function runScanHistory(after=null,windowStart=null){
   if(gen!==epoch||rev!==scanHistoryRev||rangeStart!==$('scanHistoryStart').value||end!==$('scanHistoryEnd').value)return;
   if(!scanHistoryReceiptMatches(r,scanScope(request),after,start,end))throw Error('Invalid scan history: incomplete or mismatched receipt');
   if(previousHash&&r.criteria_sha256!==previousHash)throw Error('Historical criteria changed; restart the scan.');
-  scanShowHistory({history:r,request,day:null,epoch:gen,start:rangeStart,end,windowStart:start});
+  scanShowHistory({history:r,request,day:null,epoch:gen,start:rangeStart,end,windowStart:start,cursor:after});
  }catch(e){if(gen===epoch&&rev===scanHistoryRev)$('scanHistoryStatus').textContent=e.message;}
  finally{if(gen===epoch&&rev===scanHistoryRev){scanHistoryBusy=false;$('scanRun').disabled=scanBusy;$('scanHistoryRun').disabled=false;scanHistoryPreviousControls();}}
 }
