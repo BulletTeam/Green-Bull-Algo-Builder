@@ -109,6 +109,10 @@ function dockBranchBoard(host,l,p,controls){
   }
  }
  const values=fields=>Object.fromEntries(Object.entries(fields).filter(([,v])=>v.value!=='').map(([k,v])=>[k,Number(v.value)]));
+ // The server returns normalized numbers; JSON object key order is immaterial.
+ const same=(a,b)=>a===b||(a!==null&&b!==null&&typeof a==='object'&&typeof b==='object'&&
+  Array.isArray(a)===Array.isArray(b)&&Object.keys(a).length===Object.keys(b).length&&
+  Object.keys(a).every(k=>Object.hasOwn(b,k)&&same(a[k],b[k])));
  function show(){list.replaceChildren();for(const [i,b] of (p.branches||[]).entries())list.append(node('p',b.name+' · '+JSON.stringify(b.assumptions)+' · '+JSON.stringify(b.shocks)),dockButton('Remove branch '+(i+1),()=>{p.branches.splice(i,1);rev++;dockTouch();result.replaceChildren();show();}));}
  host.append(nameLabel,dockButton('Add scenario branch',()=>{
   if(!name.value.trim()||(p.branches||[]).length>=6||(p.branches||[]).some(x=>x.name.toLowerCase()===name.value.trim().toLowerCase())||
@@ -133,7 +137,7 @@ function dockBranchBoard(host,l,p,controls){
   const gen=epoch,rq=++rev,body={kind:l.kind,members:l.members,draft:l.draft??null,branches:p.branches||[]},stamp=JSON.stringify(body);result.replaceChildren();
   try{const r=await api('/api/workspace/labs/scenario/board',JSON.parse(stamp));
    if(gen!==epoch||rq!==rev||!host.isConnected||JSON.stringify({kind:l.kind,members:l.members,draft:l.draft??null,branches:p.branches||[]})!==stamp)return;
-   if(r?.live!==false||r.execution_eligible!==false||!Array.isArray(r.branches)||r.branches.length!==body.branches.length||r.branches.some((x,i)=>x?.live!==false||x.execution_eligible!==false||x.branch?.name!==body.branches[i].name||!/^[a-f0-9]{64}$/.test(x.evidence_sha256||'')))throw Error('Scenario evidence scope mismatch');
+   if(r?.live!==false||r.execution_eligible!==false||!Array.isArray(r.branches)||r.branches.length!==body.branches.length||r.branches.some((x,i)=>x?.live!==false||x.execution_eligible!==false||!same(x.branch,body.branches[i])||!/^[a-f0-9]{64}$/.test(x.evidence_sha256||'')))throw Error('Scenario evidence scope mismatch');
    labTable(result,['Branch','Baseline','Scenario','Difference','Receipt'],r.branches.map(x=>[x.branch.name,x.result.before_pnl??x.result.before_return_pct,x.result.after_pnl??x.result.after_return_pct,x.result.delta_pnl??x.result.delta_return_pct,x.evidence_sha256]));
    for(const x of r.branches){
     result.append(node('h4',x.branch.name),node('p',x.result.method));

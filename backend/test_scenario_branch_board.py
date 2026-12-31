@@ -95,7 +95,7 @@ const node=(tag,text)=>new E(text), fields={},tables=[],calls=[],downloads=[];
 const dockField=(title,type,value,attrs)=>{const label=new E(title),input=new E();input.value=value;fields[title]=input;label.append(input);return [label,input];};
 const dockButton=(name,onclick)=>{const e=new E(name);e.onclick=onclick;return e;};
 const dockTouch=()=>{},labTable=(host,head,rows)=>tables.push({head,rows}),dockDownload=(name,body)=>downloads.push(JSON.parse(body));
-let epoch=1;const response=JSON.parse(process.argv[1]);const api=async(path,body)=>{calls.push(body);return response;};
+let epoch=1;const response=JSON.parse(process.argv[1]);let returned=response;const api=async(path,body)=>{calls.push(body);return returned;};
 const all=(e)=>[e,...e.children.flatMap(all)];
 const btn=(h,name)=>all(h).find(e=>e.textContent===name&&e.onclick);
 """
@@ -112,6 +112,9 @@ const btn=(h,name)=>all(h).find(e=>e.textContent===name&&e.onclick);
  assert.deepEqual(calls[0].branches,panel.branches);
  assert(tables.some(x=>x.head[0]==='Model field'&&x.rows.some(y=>y[0]==='scenario_model_price'&&y[1]===120)));
  btn(host,'Export comparison receipts').onclick();assert.deepEqual(downloads[0],response);
+ returned=structuredClone(response);returned.branches[0].branch.assumptions.equity_inputs.eps=6;
+ await btn(host,'Compare saved branches').onclick();
+ assert(!btn(host,'Export comparison receipts'));assert(all(host).some(e=>e.textContent==='Scenario evidence scope mismatch'));
 })().catch(e=>{console.error(e);process.exitCode=1;});
 """
         subprocess.run(['node','-e',script+JS+checks,json.dumps(response)],check=True,timeout=15)
