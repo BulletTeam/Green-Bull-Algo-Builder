@@ -38,15 +38,26 @@ def _notification_key(value):
     return value
 
 
+def _guardian_evidence_row(row,serialize,*,report=False):
+    from gb_backend.reliability.guardian import validate_probe_evidence,validate_report_evidence
+    clean=serialize({k:v for k,v in row.items() if k!="evidence"})
+    try:
+        evidence=(validate_report_evidence if report else validate_probe_evidence)(row["evidence"])
+    except ValueError:
+        return dict(clean,evidence={"samples":{},"scope":"unavailable"} if report else {},evidence_state="invalid_evidence")
+    return dict(clean,evidence=evidence,evidence_state="observed")
+
+
 def _guardian_sample(row, serialize):
+    clean=_guardian_evidence_row(row,serialize)
     evidence=row["evidence"]
-    if not isinstance(evidence,dict):
-        return dict(serialize(row),stale=True,evidence_state="invalid_interval")
-    interval=evidence.get("interval_seconds",30)
-    if type(interval) is not int or not 1<=interval<=86400:
-        return dict(serialize(row),stale=True,evidence_state="invalid_interval")
-    return dict(serialize(row),stale=row["age_seconds"]>max(120,3*interval),
+    interval=evidence.get("interval_seconds",30) if isinstance(evidence,dict) else None
+    if type(interval) is not int or not 15<=interval<=300:
+        return dict(clean,stale=True,evidence_state="invalid_interval")
+    if clean["evidence_state"]!="observed":return dict(clean,stale=True)
+    return dict(clean,stale=row["age_seconds"]>max(120,3*interval),
                 evidence_state="observed" if "interval_seconds" in evidence else "interval_unreported")
+
 
 def public(row):
     return {"uid":str(row["uid"]),"username":row["username"],"role":row["role"]}
@@ -176,8 +187,8 @@ class PgIdentity(WorkspaceMixin,MarketMixin,AttachmentMixin):
                     for k,v in row.items()}
         checks=[_guardian_sample(r,serialize) for r in health]
         from gb_backend.ai.prepared_math import PUBLIC_MATH
-        return dict(prepared_math=PUBLIC_MATH.stats(),checks=checks,incidents=[serialize(r) for r in incidents],pending_delivery=pending,
-                    heartbeat=heartbeat,resource_samples=[serialize(r) for r in samples],daily_reports=[serialize(r) for r in reports],
+        return dict(prepared_math=PUBLIC_MATH.stats(),checks=checks,incidents=[dict(_guardian_evidence_row(r,serialize),root_cause="unverified",diagnostic_scope="recorded_probe_symptom") for r in incidents],pending_delivery=pending,
+                    heartbeat=heartbeat,resource_samples=[_guardian_evidence_row(r,serialize) for r in samples],daily_reports=[_guardian_evidence_row(r,serialize,report=True) for r in reports],
                     supervisor_state="not_observed" if not checks else "stale" if any(r["stale"] for r in checks) else "observed",
                     playbooks=[dict(serialize(r),runtime={"restart_worker":"guardian_watchdog",
                         "retry_idempotent_job":"guardian_notice_journal",
