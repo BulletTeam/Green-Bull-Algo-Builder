@@ -108,6 +108,13 @@ def scan_context(saved,archive,first,start,end,*,engine=None,spot_source="legacy
     params,available=context_plan(engine,settings);cases,definitions=case_metadata(settings,available,contract_data=premium)
     data=combined_data(engine,sessions)
     sources,bars=session_sources(engine,data,tf,params,available) if data is not None else ({},None)
+    from .setup_eligibility import gap_evidence,attach_gate_evidence
+    previous_complete={}
+    prior=None
+    for day_evidence in context:
+        day=date.fromisoformat(day_evidence["day"])
+        if day_evidence["state"]=="complete_retained_nominal_session":
+            previous_complete[day]=prior;prior=day
     days=[]
     for x in context:
         d=date.fromisoformat(x["day"])
@@ -133,6 +140,11 @@ def scan_context(saved,archive,first,start,end,*,engine=None,spot_source="legacy
                             close=row["close"],batch_digest=row["batch_digest"])))
                     evidence["samples"]=samples
                 daily.append(dict(base,**evidence))
+        # Premium conditions may never derive the spot gap from premium OHLC.
+        # The premium wrapper evaluates independently from the associated spot rows.
+        gap=gap_evidence(engine,general,{} if premium or d not in previous_complete else grouped,d,source=spot_source,
+                         prior_day=None if premium else previous_complete.get(d))
+        attach_gate_evidence(daily,cases,general,d,gap)
         days.append(dict(day=x["day"],minute_count=x["minute_count"],nominal_grid_complete=x["nominal_grid_complete"],
             observation_sha256=x["observation_sha256"],context_state=x["state"],cases=daily))
     return seal_page(dict(strategy_id=saved["strategy_id"],snapshot_hash=saved["snapshot_hash"],instrument=saved["instrument"],
@@ -146,4 +158,5 @@ def scan_context(saved,archive,first,start,end,*,engine=None,spot_source="legacy
         "Exact reviewed regular derivative session and all 375 option minutes required; unknown calendar, partial/missing or conflicting session blocks subsequent context.",
         "One exact retained premium contract only; no dynamic strike or expiry, no spot substitution, risk eligibility, order or fill evidence." if premium else
         "Saved spot-chart entry conditions only, including supported recursive and prior-session levels; no premium/contract mapping, risk eligibility, order or fill evidence.",
+        "Selected expiry date and exact observed spot gap filters are separate evidence; raw matches are unchanged, base expiry/IVP/risk remain unknown.",
         "Missing dependent volume remains unknown; per-session VWAP resets only at observed session boundaries. No historical source acquisition timestamp or point-in-time certification."]))

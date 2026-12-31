@@ -67,6 +67,7 @@ function setupScanReceiptMatches(r,item,start,end,contextStart=null,source='lega
   const seen=new Set();
   for(const c of day.cases){
    if(!cases.has(c.case_index)||seen.has(c.case_index)||c.full_setup_state!=='unknown_contract_and_execution_evidence'||!Array.isArray(c.samples))return false;
+   if(c.eligibility&&(!['case_disabled','known_filter_rejection','full_eligibility_unknown'].includes(c.eligibility.state)||typeof c.eligibility.known_filter_rejection!=='boolean'||(c.eligibility.state==='known_filter_rejection')!==c.eligibility.known_filter_rejection))return false;
    if(r.premium_contract&&c.samples.some(x=>x.retained_contract_close?.series_id!==r.premium_contract.series_id||! /^[a-f0-9]{64}$/.test(x.retained_contract_close?.batch_digest||'')||typeof x.retained_contract_close?.close!=='string'))return false;
    seen.add(c.case_index);
   }
@@ -94,7 +95,13 @@ function renderSetupScan(r){
      ' · complete chart buckets '+(e.complete_chart_buckets??'Unknown')+' / '+(e.aligned_chart_buckets??'Unknown')+
      ' · volume-known buckets '+(e.volume_known_buckets??'Unknown')),node('p','Secondary observation SHA-256 '+e.observation_sha256));
   }
-  labTable(section,['Case','Entry evidence state','Observed matches','Unknown bars','Full setup'],day.cases.map(c=>[cases.get(c.case_index)?.name,c.state.replaceAll('_',' '),c.matches,c.unknown_bars,'Unknown — contracts and eligibility unverified']));
+  labTable(section,['Case','Entry evidence state','Observed matches','Unknown bars','Independent saved filters','Full setup'],day.cases.map(c=>[cases.get(c.case_index)?.name,c.state.replaceAll('_',' '),c.matches,c.unknown_bars,c.eligibility?.state==='known_filter_rejection'?'Known filter rejection — condition occurrences remain':c.eligibility?.state?.replaceAll('_',' ')||'Unknown','Unknown — contracts and eligibility unverified']));
+  for(const c of day.cases)if(c.eligibility&&c.eligibility.state!=='case_disabled'){
+   const e=c.eligibility;
+   section.append(node('p',(cases.get(c.case_index)?.name||'Case')+' · independent saved eligibility evidence (not a trade)'));
+   labTable(section,['Leg','Expiry','DTE calendar days','Saved max DTE','Skip expiry day','Date filter state','Reason'],e.selected_expiry_date_filters.map(l=>[l.leg_index+1,l.expiry||l.expiry_role,l.dte_calendar_days??'Unknown',l.max_dte??'Unknown',l.skip_expiry_day??'Unknown',l.state,l.reason]));
+   labTable(section,['Filter','State','Evidence'],[['Spot gap',e.spot_gap_filter.state,JSON.stringify(e.spot_gap_filter)],['IV percentile',e.iv_percentile_filter.state,JSON.stringify(e.iv_percentile_filter)],['Base expiry selection',e.base_expiry_selection.state,JSON.stringify(e.base_expiry_selection)]]);
+  }
   for(const c of day.cases)if(c.contract_evidence?.length){
    section.append(node('p',(cases.get(c.case_index)?.name||'Case')+' · retained contract session evidence'));
    labTable(section,['Expiry','Side','Strike','State','Stored minutes','Series ID','Observation SHA-256','Sample closes'],c.contract_evidence.map(e=>[e.expiry,e.option_type,e.strike,e.state,e.observed_minutes,e.series_id,e.observation_sha256,JSON.stringify(e.sample_closes||[])]));
@@ -129,10 +136,10 @@ $('setupScanRun').onclick=async()=>{
 $('setupScanExport').onclick=()=>{if(setupScanReceipt&&!$('workspace').hidden)scanDownloadBlob('greenbull-setup-research.json',new Blob([JSON.stringify(setupScanReceipt,null,2)],{type:'application/json'}));};
 $('setupScanExcel').onclick=()=>{
  const r=setupScanReceipt;if(!r||$('workspace').hidden)return;
- const results=[['Day','Case','Entry state','Matches','Unknown bars','Full setup','Stored minutes','Observation SHA256','Contract evidence','Secondary alignment']];
+ const results=[['Day','Case','Entry state','Matches','Unknown bars','Full setup','Stored minutes','Observation SHA256','Contract evidence','Secondary alignment','Independent saved eligibility evidence']];
  const occurrences=[['Day','Case','Closed IST','Open','High','Low','Close','Condition','Operand evidence','Secondary closed bucket',...(r.premium_contract?['Exact retained premium close']:[])]];
  for(const d of r.days)for(const c of d.cases){
-  results.push([d.day,c.case_index,c.state,c.matches,c.unknown_bars,c.full_setup_state,d.minute_count,d.observation_sha256,JSON.stringify(c.contract_evidence||[]),JSON.stringify(d.secondary_evidence||{})]);
+  results.push([d.day,c.case_index,c.state,c.matches,c.unknown_bars,c.full_setup_state,d.minute_count,d.observation_sha256,JSON.stringify(c.contract_evidence||[]),JSON.stringify(d.secondary_evidence||{}),JSON.stringify(c.eligibility||{})]);
   for(const x of c.samples)occurrences.push([d.day,c.case_index,x.closed_at,x.open,x.high,x.low,x.close,x.condition_state,JSON.stringify(x.conditions),JSON.stringify(x.secondary_bar||{}),...(r.premium_contract?[JSON.stringify(x.retained_contract_close||{})]:[])]);
  }
  const definitions=[['Case','Name','Trigger','Enabled','Entry conditions','Leg mapping'],...r.cases.map(c=>[c.case_index,c.name,c.trigger,c.enabled,JSON.stringify(c.entry_conditions),JSON.stringify(c.legs)])];
