@@ -436,8 +436,13 @@ class IdentityReadBoundariesTests(TestCase):
         from gb_backend.database.pg_identity import PgIdentity
         auth=object.__new__(PgIdentity)
         auth.identity=SimpleNamespace(transaction=lambda:nullcontext(object()))
-        auth.principal=lambda c,t:{"role":"owner"}
+        from uuid import uuid4
+        current_owner=uuid4()
+        auth.principal=lambda c,t:{"role":"owner","uid":current_owner}
         def query(c,statement,**params):
+            if "FROM gb_identity.guardian_playbook_policy" in statement:
+                self.assertEqual(params,{"a":current_owner})
+                self.assertIn("COALESCE(updated_by=:a,false)",statement)
             r=Mock()
             data=[dict(check_id="disk",state="healthy",evidence={"interval_seconds":None},
                        age_seconds=1,sampled_at=datetime(2026,12,4))] if "FROM gb_identity.guardian_health" in statement else []
