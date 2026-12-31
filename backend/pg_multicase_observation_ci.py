@@ -125,7 +125,8 @@ def exercise_multicase_observation(pools):
                    and not case["markers"] for case in model_scope["confirmed_case_groups"])
         # Corrupt stored scope in a savepoint. A flag without observation mode
         # or with a missing flag is rejected, not promoted to legacy dispatch.
-        for expression in ("jsonb_set(snapshot,'{_multicase_observation_only}','false')","snapshot - '_multicase_observation_only'"):
+        for expression in ("jsonb_set(snapshot,'{_multicase_observation_only}','false')","snapshot - '_multicase_observation_only'",
+                           "jsonb_set(snapshot,'{_confirmed_case_groups,0,case_index}','2')"):
             tx=c.begin_nested()
             try:
                 c.execute(text("UPDATE gb_private.strategy_runs SET snapshot="+expression+
@@ -191,7 +192,13 @@ def exercise_multicase_observation(pools):
         assert {l["leg_id"]:l["remaining_quantity"] for l in b_view["legs"]}=={b_ce[0]:5,b_pe[0]:10}
         # Close the exact confirmed A PE only; overlapping B PE stays separate.
         exit_id=uuid4();exit_terms=terms(a_pe[1],5,side="buy",price="95.05")
+        _deny(lambda:stage_live_order_attempt(c,owner,run,uuid4(),UUID(a_pe[0]),1,
+                         terms(a_ce[1],6,side="buy",price="95.05"),catalog),
+              "live exit contract or side mismatch",ValueError)
         stage_live_order_attempt(c,owner,run,exit_id,UUID(a_pe[0]),1,exit_terms,catalog)
+        # An otherwise identical-token attempt cannot be reassigned to B.
+        _deny(lambda:stage_live_order_attempt(c,owner,run,exit_id,UUID(b_pe[0]),1,exit_terms,catalog),
+              "live attempt identity conflict",ValueError)
         observed(c,exit_id,exit_terms,5,price="95.00")
         state=read_live_run_state(c,owner,run)
         a_view,b_view=state["confirmed_case_groups"]
