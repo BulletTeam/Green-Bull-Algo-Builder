@@ -5,6 +5,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SERVICE = (ROOT / "flutter_app/android_src/NotificationService.kt").read_text()
 DART = (ROOT / "flutter_app/lib/main.dart").read_text()
+MAIN = (ROOT / "flutter_app/android_src/MainActivity.kt").read_text()
 
 
 class AndroidNotificationLaunch(unittest.TestCase):
@@ -30,10 +31,22 @@ class AndroidNotificationLaunch(unittest.TestCase):
         self.assertEqual(DART.count("_NoticeControlsPanel(controls: widget.notices)"), 2)
         panel = DART.split("class _NoticeControlsPanelState", 1)[1].split("class MarketStatus", 1)[0]
         self.assertIn("load(widget.controls.state)", panel)
-        self.assertIn("noticeState == null", panel)
+        self.assertIn("refreshOnly", panel)
         self.assertIn("? widget.controls.state", panel)
         self.assertIn("scheduled ? widget.controls.disable : widget.controls.enable", panel)
         self.assertIn("onPressed: busy ? null", panel)
+
+    def test_app_wide_switch_is_shared_by_state_schedule_and_poll(self):
+        self.assertIn('"system_enabled" to NotificationService.systemNotificationsEnabled(this)', MAIN)
+        self.assertIn("?.areNotificationsEnabled() == true", SERVICE)
+        self.assertIn("if (!canPost(context) || !systemNotificationsEnabled(context)) return false", SERVICE)
+        self.assertIn("if (!canPost(this)) return", SERVICE)
+        self.assertIn("if (!systemNotificationsEnabled(this)) return", SERVICE)
+        self.assertIn("if (NotificationService.canPost(this) && NotificationService.systemNotificationsEnabled(this))", MAIN)
+        panel = DART.split("class _NoticeControlsPanelState", 1)[1].split("class MarketStatus", 1)[0]
+        self.assertIn("AppLifecycleState.resumed", panel)
+        self.assertIn("load(widget.controls.state)", panel)
+        self.assertIn("systemBlocked && !scheduled", panel)
 
 
 if __name__ == "__main__":
