@@ -94,6 +94,7 @@ class AndroidBuildReceipt(unittest.TestCase):
         signer.parent.mkdir(parents=True)
         analyzer.parent.mkdir(parents=True)
         self.tool(self.bin / "flutter", r"""
+import os
 import sys
 from pathlib import Path
 if sys.argv[1] == 'create':
@@ -104,6 +105,9 @@ if sys.argv[1] == 'create':
     (a/'src/main/AndroidManifest.xml').write_text('<manifest><application/></manifest>')
     (a/'build.gradle.kts').write_text('    buildTypes {\n        signingConfig = signingConfigs.getByName("debug")\n')
 elif sys.argv[1:3] == ['build','apk']:
+    if os.environ.get('GB_ANDROID_VERSION_NAME'):
+        assert '--build-name=' + os.environ['GB_ANDROID_VERSION_NAME'] in sys.argv
+        assert '--build-number=' + os.environ['GB_ANDROID_VERSION_CODE'] in sys.argv
     apk = Path('build/app/outputs/flutter-apk/app-release.apk')
     apk.parent.mkdir(parents=True)
     apk.write_bytes(b'fixture APK bytes, NOT an installable APK')
@@ -120,10 +124,22 @@ if '-exportcert' in sys.argv:
 import os
 print('Signer #1 certificate SHA-256 digest: ' + os.environ.get('FIXTURE_SIGNER', {self.cert_hash!r}))
 """)
-        self.tool(analyzer, r"""
+        self.tool(signer.parent / "aapt2", r"""
+import os
 import sys
+from pathlib import Path
+import xml.etree.ElementTree as ET
+assert sys.argv[1:3] == ['dump', 'resources']
+assert Path(sys.argv[3]).is_file()
+origin = ET.parse('android/app/src/main/res/values/gb_private_desk.xml').getroot().find('string').text
+print('    resource 0x7f040001 string/gb_private_desk_origin')
+print('      () "' + os.environ.get('FIXTURE_EMBEDDED_ORIGIN', origin) + '"')
+""")
+        self.tool(analyzer, r"""
+import os, sys
 print({'debuggable':'false', 'application-id':'app.greenbull.green_bull',
-       'version-code':'42', 'version-name':'1.0.0'}[sys.argv[2]])
+       'version-code':os.environ.get('FIXTURE_MANIFEST_CODE','42'),
+       'version-name':os.environ.get('FIXTURE_MANIFEST_NAME','1.0.0')}[sys.argv[2]])
 """)
         keystore = self.root / "fixture-keystore"
         keystore.write_bytes(b"fixture, not a key")
@@ -133,8 +149,10 @@ print({'debuggable':'false', 'application-id':'app.greenbull.green_bull',
                         GB_ANDROID_STORE_PASSWORD="fixture",
                         GB_ANDROID_KEY_PASSWORD="fixture",
                         GB_ANDROID_CERT_SHA256=self.cert_hash, GITHUB_SHA=self.commit,
-                        PYTHONDONTWRITEBYTECODE="1")
-        self.env.pop("FIXTURE_SIGNER", None)
+                        GB_ANDROID_VERSION_NAME="1.0.0", GB_ANDROID_VERSION_CODE="42",
+                        GB_ANDROID_PREVIOUS_VERSION_CODE="41", PYTHONDONTWRITEBYTECODE="1")
+        for name in ("FIXTURE_SIGNER", "FIXTURE_EMBEDDED_ORIGIN", "FIXTURE_MANIFEST_CODE", "FIXTURE_MANIFEST_NAME"):
+            self.env.pop(name, None)
         self.output = self.root / "flutter_app" / "build"
 
     @staticmethod
@@ -166,6 +184,7 @@ print({'debuggable':'false', 'application-id':'app.greenbull.green_bull',
         self.assertEqual(report["manifest_version_name"], "1.0.0")
         self.assertEqual(report["desk_origin_sha256"],
                          hashlib.sha256(b"https://127.0.0.1:8443").hexdigest())
+        self.assertEqual(report["embedded_desk_origin_verified"], "true")
         self.assertEqual(report["live_orders_enabled"], "false")
         self.assertEqual(report["backend_bundled"], "false")
         self.assertEqual((self.output / "green-bull-release.apk").read_bytes(), self.apk)
@@ -175,7 +194,13 @@ print({'debuggable':'false', 'application-id':'app.greenbull.green_bull',
     def test_candidate_rejects_unverified_identity_before_artifact_publication(self):
         for key, value in (("FIXTURE_SIGNER", "a" * 64),
                            ("GB_ANDROID_CERT_SHA256", "b" * 64),
-                           ("GITHUB_SHA", "d" * 40)):
+                           ("GITHUB_SHA", "d" * 40),
+                           ("GB_ANDROID_PREVIOUS_VERSION_CODE", "42"),
+                           ("GB_ANDROID_VERSION_CODE", ""),
+                           ("GB_ANDROID_VERSION_NAME", ""),
+                           ("FIXTURE_MANIFEST_CODE", "41"),
+                           ("FIXTURE_MANIFEST_NAME", "1.0.1"),
+                           ("FIXTURE_EMBEDDED_ORIGIN", "https://other.example.test")):
             with self.subTest(key=key):
                 result = self.run_build("--release", **{key:value})
                 self.assertNotEqual(result.returncode, 0)
@@ -183,11 +208,13 @@ print({'debuggable':'false', 'application-id':'app.greenbull.green_bull',
                 self.assertFalse((self.output / "release-verification.txt").exists())
 
     def test_ci_verification_never_distributes_a_candidate(self):
-        result = self.run_build("--ci-test")
+        result = self.run_build("--ci-test", GB_ANDROID_VERSION_NAME="", GB_ANDROID_VERSION_CODE="",
+                                GB_ANDROID_PREVIOUS_VERSION_CODE="")
         self.assertEqual(result.returncode, 0, result.stderr)
         report = self.parse_receipt()
         self.assertEqual(report["mode"], "release-build-ci-only")
         self.assertEqual(report["distributable"], "false")
+        self.assertEqual(report["embedded_desk_origin_verified"], "true")
         self.assertEqual(report["apk_signer_sha256"], self.cert_hash)
         self.assertFalse((self.output / "green-bull-release.apk").exists())
         self.assertFalse((self.output / "SHA256SUMS").exists())
