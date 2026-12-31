@@ -166,9 +166,16 @@ def chart_data(D, raw, body):
     if body.get("sl0") is not None:
         marks["sl0"] = float(body["sl0"])
     # --- ভলিউম, FVG বক্স, মাল্টি-ডে প্রেক্ষাপট ---
+    # Retain zero even on an entirely zero-volume session. An incomplete
+    # bucket, unknown count, or count unsafe in a JSON/JS number is not zero.
     vol = []
-    if float(np.nansum(B.v[i0:i1])) > 0:
-        vol = [dict(t=int(T[k]), v=float(B.v[i0 + k]), up=bool(B.c[i0 + k] >= B.o[i0 + k])) for k in range(i1 - i0)]
+    for k in range(i1 - i0):
+        j = i0 + k
+        value = B.v[j]
+        observed = (bool(B.coverage_complete[j]) and np.isfinite(value) and
+                    0 <= value < 2**53 and value == int(value))
+        vol.append(dict(t=int(T[k]), v=int(value) if observed else None,
+                        up=bool(B.c[j] >= B.o[j])))
     fvg = []
     for k in range(2, i1 - i0):
         a_, b_, c_ = i0 + k - 2, i0 + k - 1, i0 + k
@@ -195,7 +202,7 @@ def chart_data(D, raw, body):
     pdh = max(b_[1] for b_ in pd_) if pd_ else None
     pdl = min(b_[2] for b_ in pd_) if pd_ else None
     return {"spot": spot, "overlays": overlays, "panes": panes, "prem": prem, "lines": lines, "level_evidence": level_evidence, "marks": marks,
-            "vol": vol, "fvg": fvg[-12:], "ctx": ctx, "pdh": pdh, "pdl": pdl,
+            "vol": vol, "volume_evidence_version": 1, "fvg": fvg[-12:], "ctx": ctx, "pdh": pdh, "pdl": pdl,
             "pov": pov, "ppan": ppan, "pmode": PMC,
             "tf": int(G["tf"]), "base": getattr(D, "base", BASE_TF), "open": OPEN_MIN * 60 + d * 86400}
 

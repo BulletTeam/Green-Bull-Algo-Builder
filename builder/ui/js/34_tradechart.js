@@ -94,7 +94,7 @@ function drawPane(cv, o, R) {
   (o.bars || []).forEach(k => { if (barVisible(k.t)) vals.push(k.h, k.l); });
   (o.lines || []).forEach(L => { if (!L.hide) L.data.forEach(p => { if (vis(p.t)) vals.push(p.v); }); });
   (o.steps || []).forEach(L => L.pts.forEach(p => { if (vis(p.t)) vals.push(p.v); })); (o.hl || []).forEach(v => vals.push(v)); (o.hlines || []).forEach(L => vals.push(L.v));
-  (o.hist || []).forEach(k => { if (vis(k.t)) vals.push(k.v, 0); });
+  (o.hist || []).forEach(k => { if (vis(k.t) && volumeCount(k.v)) vals.push(k.v, 0); });
   (o.marks||[]).filter(visibleMark).forEach(m=>vals.push(m.p));
   vals=vals.filter(Number.isFinite);
   g.fillStyle = '#10151d'; g.fillRect(0, 0, W, H);
@@ -132,7 +132,7 @@ function drawPane(cv, o, R) {
   }
   // FVG বক্স ও ভলিউম হিস্টোগ্রাম
   (o.boxes || []).forEach(bx => { const xa = X(bx.a), xb = X(bx.b + markStep), y1 = Y(bx.hi), y2 = Y(bx.lo); g.fillStyle = bx.k === 'bull' ? 'rgba(38,194,129,.14)' : 'rgba(255,93,93,.14)'; g.fillRect(xa, y1, Math.max(xb - xa, 2), Math.max(y2 - y1, 1)); g.fillStyle = bx.k === 'bull' ? '#26c281' : '#ff5d5d'; g.font = '9px sans-serif'; g.textAlign = 'left'; g.fillText('FVG', xa + 2, y1 + 8); });
-  (o.hist || []).forEach(k => { if (!vis(k.t)) return; const w = Math.max(1, (X(k.t + o.step) - X(k.t)) * 0.7), xc = X(k.t + o.step / 2); g.fillStyle = k.up ? 'rgba(38,194,129,.7)' : 'rgba(255,93,93,.7)'; g.fillRect(xc - w / 2, Y(k.v), w, Math.max(1, Y(0) - Y(k.v))); });
+  (o.hist || []).forEach(k => { if (!vis(k.t) || !volumeCount(k.v)) return; const w = Math.max(1, (X(k.t + o.step) - X(k.t)) * 0.7), xc = X(k.t + o.step / 2); g.fillStyle = k.up ? 'rgba(38,194,129,.7)' : 'rgba(255,93,93,.7)'; g.fillRect(xc - w / 2, Y(k.v), w, Math.max(1, Y(0) - Y(k.v))); });
   // ক্যান্ডেল
   (o.bars || []).forEach(k => {
     if(!barVisible(k.t))return;
@@ -413,6 +413,7 @@ async function openChart(i, legIndex=0, focusLeg=false) {
     displayCache.set(minutes,result);return result;
   };
   let display=displayFor(CHS.displayMinutes),rangeSelect=null;
+  const volume=chartVolumeEvidence(d);
   const zone = mIn && mOut && selected.exit_is_mark!==true ? {a: mIn.t, b: mOut.t + base, color: win ? 'rgba(38,194,129,.07)' : 'rgba(255,93,93,.07)'} : null;
   const recordedLegLevels=T.basket?retainedBasketLevelLines(d,selected.chart_levels):null;
   const legLevels=T.basket?recordedLegLevels||[]:d.lines||[];
@@ -453,7 +454,10 @@ async function openChart(i, legIndex=0, focusLeg=false) {
     if(v!=='prem'&&display.spot.length){
       list.push(['spot',Hm,{title:'Index Spot '+display.spotStep/60+'m',bars:display.spot,step:display.spotStep,markStep:tfs,lstep:tfs,lines:lines(d.overlays,'s:'),zone,boxes:CHS.fvg?d.fvg:[],hlines:[
         d.pdh!=null?{v:d.pdh,name:'PDH',color:'#8b96a8'}:null,d.pdl!=null?{v:d.pdl,name:'PDL',color:'#8b96a8'}:null].filter(Boolean),marks:display.spotMarks.map(m=>Object.assign({win},m))}]);
-      if(CHS.vol&&d.vol&&d.vol.length)list.push(['vol',90,{title:'Volume '+d.tf+'m (RVOL: '+rvolTxt(d)+')',step:tfs,lstep:tfs,hist:d.vol,zone}]);
+      if(CHS.vol){
+        children.push(h('div',{class:'note',id:'gbTradechartVolumeEvidence',role:'status'},'Recorded chart-input volume '+d.tf+'m · Positive '+volume.positive+' · Zero '+volume.zero+' · Unknown '+volume.unknown+' · RVOL '+rvolTxt(d,volume)+' (last recorded / prior same-session bars). Model-input volume can be a futures proxy; not order-book depth.'+(d.volume_evidence_version===1?'':' Legacy retained volume: original count completeness is not verified.')));
+        if(volume.positive+volume.zero)list.push(['vol',90,{title:'Volume '+d.tf+'m (RVOL: '+rvolTxt(d,volume)+')',step:tfs,lstep:tfs,hist:volume.bars,zone}]);
+      }
       (d.panes||[]).forEach((p,k)=>list.push(['sp'+k,110,{title:p.name+' · '+d.tf+'m source',step:tfs,lstep:tfs,lines:[{name:'',data:p.data,color:'#56b6c2'}],hl:p.hl,zone}]));
     }else if(v!=='prem')children.push(h('div',{class:'warn'},'No complete Index Spot display candles at the selected interval.'));
     if(v!=='spot'&&display.prem.length){
@@ -521,7 +525,10 @@ async function openChart(i, legIndex=0, focusLeg=false) {
       }));
     };
     infoTime.textContent=hmOf(t)+' IST';
+    const recordedVolume=find(volume.bars,t,tfs);
     info.replaceChildren(prices('Index Spot',a),prices('Option Premium',b),
+      h('section',{},h('b',{class:'gb-tradechart-detail-title'},'Recorded chart-input volume '+d.tf+'m'),
+        row('Volume',volumeCount(recordedVolume?.v)?String(recordedVolume.v):'Unavailable',volumeCount(recordedVolume?.v)?'':'gb-tradechart-unavailable')),
       ...[indicators('Spot indicators',[...(d.overlays||[]),...(d.panes||[])]),
           indicators('Premium indicators',[...(d.pov||[]),...(d.ppan||[])])].filter(Boolean));
   }
@@ -604,7 +611,30 @@ async function openChart(i, legIndex=0, focusLeg=false) {
   drawCtl(); build(); drawCtxBox();
   ov.append(h('div', {class: 'note', style: 'margin:0 10px 24px'}, 'Entry = recorded entry (blue); Exit = recorded exit (green/red). MTM is a mark, not an exit. Price-level labels identify the entry level, initial SL, targets and Trail SL; displaced badges connect to their exact recorded anchors. Indicators are those used by this case.'));
 }
-function rvolTxt(d) { try { const v = d.vol.map(x => x.v), n = v.length; if (n < 6) return '–'; const avg = v.slice(0, n - 1).reduce((a, b) => a + b, 0) / (n - 1); return (v[n - 1] / avg).toFixed(2) + '×'; } catch (e) { return '–'; } }
+function volumeCount(v){return Number.isSafeInteger(v)&&v>=0;}
+function chartVolumeEvidence(d){
+  const points=new Map(), duplicates=new Set();
+  for(const p of Array.isArray(d.vol)?d.vol:[]){
+    if(!p||!Number.isSafeInteger(p.t))continue;
+    if(points.has(p.t))duplicates.add(p.t);
+    points.set(p.t,p);
+  }
+  let positive=0,zero=0,unknown=0;
+  const bars=(Array.isArray(d.spot)?d.spot:[]).map(b=>{
+    const p=points.get(b.t),v=p&&!duplicates.has(b.t)&&volumeCount(p.v)?p.v:null;
+    if(v===null)unknown++;else if(v===0)zero++;else positive++;
+    return {t:b.t,v,up:b.c>=b.o};
+  });
+  return {bars,positive,zero,unknown};
+}
+function rvolTxt(d,evidence=chartVolumeEvidence(d)){
+  const {bars,unknown}=evidence,n=bars.length,step=d.tf*60;
+  if(n<6||unknown||!Number.isSafeInteger(step)||step<=0||
+      !Number.isSafeInteger(d.open)||bars.some((b,i)=>b.t!==d.open+i*step))return 'Unavailable';
+  const avg=bars.slice(0,-1).reduce((a,b)=>a+b.v/(n-1),0);
+  const ratio=avg>0?bars[n-1].v/avg:NaN;
+  return Number.isFinite(ratio)?ratio.toFixed(2)+'×':'Unavailable';
+}
 function drawCtx(cv, d) {
   const W = Math.max(cv.parentNode.clientWidth - 20, 220), H = 190, dpr = Math.min(window.devicePixelRatio || 1, 2);
   cv.width = W * dpr; cv.height = H * dpr; cv.style.width = W + 'px'; cv.style.height = H + 'px'; const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0);

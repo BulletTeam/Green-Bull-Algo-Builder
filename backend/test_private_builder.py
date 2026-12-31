@@ -96,6 +96,34 @@ class PrivateBuilderTests(unittest.TestCase):
             self.assertEqual(code,200,data)
             self.assertEqual(json.loads(data)["state"],"archive_unavailable")
 
+            # Exact option security mapped privately, never inferred expiry
+            # payoff/lot or substituted from the future series above.
+            optspec=json.dumps(dict(securityId="13",exchangeSegment="NSE_FNO",instrument="OPTIDX",interval="1"),sort_keys=True,separators=(",",":"))
+            option_series=hashlib.sha256(("intraday"+optspec).encode()).hexdigest()
+            db=connect(self.root/"alice"/"market"/"gb_dhan.db")
+            try:
+                db.execute("INSERT INTO series VALUES (?,?,?)",(option_series,"intraday",optspec))
+                db.executemany("INSERT INTO bars(series_id,ts,o,h,l,c,volume,fetched_at) VALUES (?,?,?,?,?,?,?,?)",
+                    [(option_series,start+i*60,120 if i==15 else 100,121 if i==15 else 101,
+                      119 if i==15 else 99,120 if i==15 else 100,2,start+86400) for i in range(375)])
+                db.commit()
+            finally:
+                db.close()
+            option_request=dict(scenario,instrument="OPTIDX",model_units=50)
+            option_body=json.dumps(option_request).encode()
+            code,_,data=self.call(alice,route,body=option_body,cookie=cookie_a)
+            self.assertEqual(code,200,data)
+            result=json.loads(data);model=result["model"]
+            self.assertEqual(model["net"],1000.)
+            self.assertEqual(model["price_basis"],"exact_mapped_option_premium")
+            self.assertEqual(model["source_snapshot"]["binding"]["series_id"],option_series)
+            self.assertFalse(model["expiry_payoff_available"] or model["broker_contract_metadata_verified"] or model["execution_eligible"])
+            self.assertEqual(json.loads(result["model_export"]),model)
+            self.assertEqual(self.call(alice,route,body=option_body,cookie=cookie_b)[0],401)
+            code,_,data=self.call(bob,route,body=option_body,cookie=cookie_b)
+            self.assertEqual(code,200,data)
+            self.assertEqual(json.loads(data)["state"],"archive_unavailable")
+
             for host, cookie in ((alice, cookie_a), (bob, cookie_b)):
                 code, _, data = self.call(host, "/api/app/status", cookie=cookie)
                 self.assertEqual(code, 200, data)
