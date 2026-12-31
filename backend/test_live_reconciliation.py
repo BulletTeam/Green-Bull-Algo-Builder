@@ -626,8 +626,10 @@ class SavedExecutionAdapterTests(unittest.TestCase):
         preflight=dict(run_id=str(self.run),account_id=str(self.account),
             session_day=terms["session_day"],observed_at=self.now.isoformat(),state="review_passed",
             execution_eligible=False,live_orders_enabled=False,account_risk_digest=risk["digest"],
+            oldest_broker_observed_at=self.now.isoformat(),
             risk={"blockers":[]},contract=native,preflight=dict(reference=terms["reference"],
-                instrument_key="321",side="buy",quantity=50,limit_price="100.05"))
+                instrument_key="321",side="buy",quantity=50,limit_price="100.05",
+                broker_observed_at=self.now.isoformat()))
         claims={}
         projected={}
         candidate=dict(contract=identity,side="buy",quantity=50)
@@ -815,7 +817,7 @@ class SavedLiveLaunchTests(unittest.TestCase):
 class KotakWholeRouteTests(unittest.TestCase):
     def setUp(self):
         self.owner,self.run,self.attempt,self.account=(uuid4() for _ in range(4))
-        self.now=datetime.now(timezone.utc)
+        self.now=datetime(2026,12,9,5,tzinfo=timezone.utc)
         self.auth=SimpleNamespace(paper_worker_workspace=self.workspace,reconcile_saved_live_attempt=Mock())
 
     @contextmanager
@@ -861,6 +863,19 @@ class KotakWholeRouteTests(unittest.TestCase):
             self.auth.certify_kotak_live_attempt=Mock()
             adapter=live_dispatch.active_execution_adapter(self.auth,self.owner,"kotak")
             adapter.require_saved_session("db",self.account)
+            # A valid aggregate clock cannot hide a stale broker source clock.
+            from datetime import timedelta
+            proof=dict(account_id=str(self.account),state="review_passed",execution_eligible=False,
+                account_risk_verified=True,risk={"blockers":[]},session_day=self.now.date().isoformat(),
+                observed_at=self.now.isoformat(),
+                oldest_broker_observed_at=(self.now-timedelta(seconds=2)).isoformat(),
+                preflight=dict(broker_observed_at=(self.now-timedelta(seconds=1)).isoformat(),
+                    side="buy",quantity=25,limit_price="100.05"))
+            candidate=dict(contract={"trading_symbol":"FIXTURE"},side="buy",quantity=25)
+            self.assertEqual(adapter.validate_limit(proof,self.account,candidate,
+                self.now+timedelta(seconds=3))["limit_price"],"100.05")
+            with self.assertRaisesRegex(Denied,"execution_preflight_stale"):
+                adapter.validate_limit(proof,self.account,candidate,self.now+timedelta(seconds=4))
             with self.assertRaisesRegex(Denied,"kotak_executor_not_certified"):
                 adapter.require_saved_session("db",uuid4())
             context["broker_whitelist_verified"]=False

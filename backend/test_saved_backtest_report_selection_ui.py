@@ -16,7 +16,8 @@ class SavedBacktestReportSelectionUITests(unittest.TestCase):
                        any(getattr(target, "id", None) == "BACKTEST_JS" for target in item.targets))
         scenario = r"""
 const assert=require('node:assert/strict');
-let epoch=7,evidence=null;
+let epoch=7,evidence=null,uuidCounter=0;
+const crypto={randomUUID:()=> '00000000-0000-4000-8000-'+String(++uuidCounter).padStart(12,'0')};
 function node(tag,text){
  return {tag,_text:text,children:[],value:'',validity:{valid:true},disabled:false,isConnected:true,
   get textContent(){return this._text;},set textContent(text){this._text=text;this.children=[];},
@@ -33,7 +34,7 @@ function api(path,scope){
  return new Promise((resolve,reject)=>requests.push({path,scope,resolve,reject}));
 }
 function receipt(run,scope={}){
- return {...id,run_id:run,archive_source:scope.archive_source||'existing_archive',backtest_performed:true,
+ return {...id,run_id:scope.run_id||run,archive_source:scope.archive_source||'existing_archive',backtest_performed:true,
   execution_eligible:false,live_orders_enabled:false,dataset:{scope:{},spot_rows:12,option_rows:20},
   result:{trades:[],stats:{all:{n:0,net:0,win:0,dd:0}},meta:{days:scope.days||1}}};
 }
@@ -68,15 +69,42 @@ const assertRun=runId=>{assert.equal(evidence?.run,runId);assert.ok(output.child
  // A newer explicit run beats an earlier historical read.
  const historical=open('A').onclick(),historicalReq=last(),fresh=submit(),freshReq=last();
  assert.ok(freshReq.path.endsWith('/saved'));
- freshReq.resolve(receipt('Fresh',freshReq.scope));await fresh;assertRun('Fresh');
- historicalReq.resolve(receipt('A'));await historical;assertRun('Fresh');
+ freshReq.resolve(receipt('Fresh',freshReq.scope));await fresh;assertRun(freshReq.scope.run_id);
+ historicalReq.resolve(receipt('A'));await historical;assertRun(freshReq.scope.run_id);
  // An explicitly selected historical report can win while a previous
  // execution completes; completion must not erase newer evidence.
  const pending=submit(),pendingReq=last(),latest=open('B').onclick(),latestReq=last();
  latestReq.resolve(receipt('B'));await latest;assertRun('B');
  pendingReq.resolve(receipt('Other',pendingReq.scope));await pending;assertRun('B');assert.equal(run.disabled,false);
  const failureRun=submit(),failureReq=last(),latestAfter=open('A').onclick(),latestAfterReq=last();
+ assert.notEqual(failureReq.scope.run_id,pendingReq.scope.run_id,'confirmed superseded run must not reuse its completed ID');
  latestAfterReq.resolve(receipt('A'));await latestAfter;failureReq.reject(Error('old run timeout'));await failureRun;assertRun('A');
+ // Unconfirmed POST keeps its original request ID for a safe retry, even
+ // after the newer visible historical report won.
+ const retry=submit(),retryReq=last();
+ assert.equal(retryReq.scope.run_id,failureReq.scope.run_id);
+ // A mismatched success receipt is ambiguous; it must not settle the key or
+ // become the visible report.
+ retryReq.resolve({...receipt('wrong',retryReq.scope),run_id:'wrong-run'});await retry;
+ assert.equal(evidence,null);assert.match(output.textContent,/Invalid historical result scope or run identity/);
+ const stillRetry=submit(),stillRetryReq=last();
+ assert.equal(stillRetryReq.scope.run_id,failureReq.scope.run_id);
+ stillRetryReq.resolve(receipt('confirmed',stillRetryReq.scope));await stillRetry;assertRun(stillRetryReq.scope.run_id);
+ // Definitive "not run" response also settles only its own request while
+ // retaining the newer history selection.
+ const missingRun=submit(),missingReq=last(),newHistory=open('B').onclick(),newHistoryReq=last();
+ assert.notEqual(missingReq.scope.run_id,stillRetryReq.scope.run_id);
+ newHistoryReq.resolve(receipt('B'));await newHistory;assertRun('B');
+ missingReq.resolve({...receipt('missing',missingReq.scope),backtest_performed:false,result:null});await missingRun;assertRun('B');
+ const afterMissing=submit(),afterMissingReq=last();
+ assert.notEqual(afterMissingReq.scope.run_id,missingReq.scope.run_id);
+ // A superseded malformed/mismatched receipt must not clear an ambiguous ID.
+ const newestHistory=open('A').onclick(),newestHistoryReq=last();
+ newestHistoryReq.resolve(receipt('A'));await newestHistory;assertRun('A');
+ afterMissingReq.resolve({...receipt('wrong',afterMissingReq.scope),run_id:'wrong-superseded'});await afterMissing;assertRun('A');
+ const afterWrong=submit(),afterWrongReq=last();
+ assert.equal(afterWrongReq.scope.run_id,afterMissingReq.scope.run_id);
+ afterWrongReq.resolve(receipt('confirmed',afterWrongReq.scope));await afterWrong;assertRun(afterWrongReq.scope.run_id);
  // Changes to verified scope invalidate pending historical reads as well.
  const stale=open('B').onclick(),staleReq=last();
  days.value='2';days.oninput();

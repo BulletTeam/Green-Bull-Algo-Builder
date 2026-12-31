@@ -358,6 +358,8 @@ class StressObserver:
         if type(interval) is not int or not 2<=interval<=30:raise ValueError("invalid interval")
         self.auth=auth;self.warning,self.critical=policy(warning,critical);self.interval=interval
         self.stop=Event();self.thread=None;self.cursor=0
+        from .stress_health import StressHeartbeat
+        self._heartbeat=StressHeartbeat(interval)
         if type(retained_index_alerts) is not bool:raise ValueError("invalid retained alert opt-in")
         self.retained_index_alerts=None
         if retained_index_alerts:
@@ -365,9 +367,18 @@ class StressObserver:
             self.retained_index_alerts=RetainedIndexAlerts(auth,self.warning,self.critical)
 
     def cycle(self):
+        retained_unavailable=False
         if self.retained_index_alerts is not None:
             try:self.retained_index_alerts.cycle()
-            except Exception:LOG.warning("Retained index stress alerts unavailable")
+            except Exception:
+                retained_unavailable=True
+                LOG.warning("Retained index stress alerts unavailable")
+        self._observe_charts()
+        # Completion is process progress only. It does not certify a source
+        # or a notice; retain the explicit partial failure if known.
+        return "partial" if retained_unavailable else "completed"
+
+    def _observe_charts(self):
         sessions=self.auth.chart_sessions
         with sessions.lock:
             if sessions.closed:return
@@ -416,14 +427,25 @@ class StressObserver:
                         VALUES(:u,:e,'market',:s,'informational',:m) ON CONFLICT DO NOTHING"""),
                         dict(u=key.owner,e=eid,s=alert["state"],m=msg))
 
+    def health(self):
+        return self._heartbeat.snapshot(self.thread,stop_requested=self.stop.is_set())
+
+    def _supervised_cycle(self):
+        if self.stop.is_set() or not self._heartbeat.begin():return
+        try:outcome=self.cycle()
+        except Exception:
+            LOG.warning("Market stress observation unavailable")
+            outcome="unavailable"
+        self._heartbeat.finish(outcome)
+
     def _loop(self):
         while not self.stop.is_set():
-            try:self.cycle()
-            except Exception:LOG.warning("Market stress observation unavailable")
+            self._supervised_cycle()
             self.stop.wait(self.interval)
 
     def start(self):
         if self.thread is not None or self.stop.is_set():raise ValueError("observer already used")
+        self._heartbeat.launched()
         self.thread=Thread(target=self._loop,name="gb-market-stress-observer",daemon=True);self.thread.start()
 
     def close(self):
