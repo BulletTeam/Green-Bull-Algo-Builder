@@ -78,10 +78,11 @@ def model_charts(engine, rows, data, trades):
 
 def simulate(engine, settings, binding, rows, data, sources, bars, available, units):
     kind = binding["instrument"]
+    premium_option=kind in ("OPTIDX","OPTSTK")
     if (type(units) is not int or not 1 <= units <= 100000 or
-            kind not in ("EQUITY", "INDEX", "FUTIDX", "FUTSTK") or
+            kind not in ("EQUITY", "INDEX", "FUTIDX", "FUTSTK", "OPTIDX", "OPTSTK") or
             (kind in ("EQUITY", "INDEX") and units != 1) or binding["interval"] != 1):
-        raise ValueError("Model requires a one-minute equity/index/future series and explicit units (equity/index = 1)")
+        raise ValueError("Model requires an exact one-minute equity/index/future/option premium series and explicit units (equity/index = 1)")
     g = settings["general"]
     cases = [c for c in settings["cases"] if c["on"]]
     defaults = engine.default_settings()["general"]
@@ -95,7 +96,9 @@ def simulate(engine, settings, binding, rows, data, sources, bars, available, un
             case["legs"][0]["exp"] != "near" or case["strike"]["mode"] != "offset" or
             case["strike"]["off"] != 0):
         raise ValueError("Option selection, basket, margin-based sizing or derivative filters are outside this model")
-    # Only a single observed series, not contract-specific option premiums.
+    # Exactly the selected archive series. For a mapped option this is
+    # its observed premium price; CE/PE, strike and expiry controls cannot
+    # identify or replace the pinned Dhan security. No expiry payoff model.
     np = engine.np
     n = bars.n
     complete, adjacent = engine.model_bar_evidence(bars)
@@ -163,6 +166,8 @@ def simulate(engine, settings, binding, rows, data, sources, bars, available, un
     components=component_digests(engine)
     receipt=dict(schema_version=1,scope="historical_price_scenario", execution_eligible=False,
                 quantity_basis="user_assumption_not_broker_metadata", units_per_lot=units,
+                price_basis="exact_mapped_option_premium" if premium_option else "exact_mapped_ohlc",
+                expiry_payoff_available=False, broker_contract_metadata_verified=False,
                 currency="model_points" if kind == "INDEX" else "model_INR",
                 day=datetime.fromtimestamp(rows[0][0],IST).date().isoformat(),
                 engine_sha256=components["engine"],model_code_sha256=components["mapped_model"],component_sha256=components,
@@ -174,7 +179,9 @@ def simulate(engine, settings, binding, rows, data, sources, bars, available, un
                     "Observed OHLC prices and assumed quantities/costs, not actual fills, margin or market depth.",
                     "Liquidity observations never filter, resize or modify modeled P/L.",
                     "Gross payoff is static initial quantity within observed price bounds; no future fees, fills or predictions.",
-                    "Stored observations, not independently certified acquisition history; export is an integrity receipt, not broker authority."])
+                    "Stored observations, not independently certified acquisition history; export is an integrity receipt, not broker authority."] +
+                    (["Selected exact Dhan security premium only. No underlying spot, expiry, strike, CE/PE classification or actual lot metadata is inferred from the series.",
+                      "Linear gross P/L varies hypothetical exit premium within the observed session range; this is NOT an option expiry payoff, maximum loss, margin or exercise settlement model."] if premium_option else []))
     return dict(receipt,receipt_sha256=digest(receipt))
 
 
