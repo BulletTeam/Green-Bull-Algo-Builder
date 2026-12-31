@@ -12,11 +12,21 @@ def slot_definition(slot):
         raise ValueError("invalid condition group boundary")
     return dict(on=bool(slot["on"]),join=str(slot["join"]),l=str(slot["l"]),
                 ls=str(slot["ls"]),op=str(slot["op"]),r=str(slot["r"]),rs=str(slot["rs"]),
-                mul=str(slot["mul"]),num=str(slot["num"]),**groups)
+                mul=str(slot["mul"]),num=str(slot["num"]),**groups,
+                **{k:slot[k] for k in ("left_formula","right_formula") if k in slot})
 
 
 def slot_supported(slot,available):
-    return (slot["l"] in available and slot["r"] in available|{"number"}
+    if slot.get("left_formula") or slot.get("right_formula"):
+        from .setup_scan import engine_module
+        engine=engine_module()
+        names=set(engine.slot_source_names(slot,"left"))
+        if slot["op"] not in ("rising","falling"):
+            names.update(engine.slot_source_names(slot,"right"))
+        supported=names<=available
+    else:
+        supported=slot["l"] in available and slot["r"] in available|{"number"}
+    return (supported
             and slot["op"] in OPS and slot["join"] in ("AND","OR")
             and math.isfinite(slot["num"]) and math.isfinite(slot["mul"])
             and 0<=slot["ls"]<=375 and 0<=slot["rs"]<=375)
@@ -24,6 +34,9 @@ def slot_supported(slot,available):
 
 def operands(engine,sources,slot,n):
     np=engine.np
+    if slot.get("left_formula") or slot.get("right_formula"):
+        left,right=engine.slot_operands(sources,slot,n)
+        return left,right if right is not None else np.full(n,np.nan)
     left=engine.shift_arr(sources[slot["l"]],slot["ls"])
     right=(np.full(n,slot["num"]) if slot["r"]=="number" else
            engine.shift_arr(sources[slot["r"]],slot["rs"])*slot["mul"])

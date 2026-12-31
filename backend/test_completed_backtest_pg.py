@@ -105,7 +105,7 @@ def exercise_core_100_upgrade(engine):
             saved=save(c,owner,"Before 101","N50",settings)
             before=export_owned(c,owner,saved["strategy_id"])
             c.execute(text("RESET ROLE"))
-            assert migrate(c,"core")=="core_103"
+            assert migrate(c,"core")=="core_104"
             c.execute(text("SET LOCAL ROLE gb_core_runtime"))
             c.execute(text("SELECT set_config('gb.user_id',:u,true)"),dict(u=str(owner)))
             assert export_owned(c,owner,saved["strategy_id"])==before
@@ -113,4 +113,4 @@ def exercise_core_100_upgrade(engine):
             assert list_owned(c,owner,saved["strategy_id"],saved["snapshot_hash"])=={"items":[],"truncated":False}
         finally:
             tx.rollback()
-    print("CORE 100 TO 103 UPGRADE PASS: saved revision reopens unchanged; no invented historical reports",flush=True)
+    print("CORE 100 TO 104 UPGRADE PASS: saved revision reopens unchanged; no invented historical reports",flush=True)

@@ -144,6 +144,7 @@ class PrivateDeskStartTests(unittest.TestCase):
         instrument={"exchange":"NSE","symbol":"OWN"}
         auth.watchlist.return_value={"items":[instrument]}
         auth.strategy_library.return_value={"items":[]}
+        auth.holdings.return_value={"source":"manual_unverified","items":[{"symbol":"OWN","quantity":"2"}]}
         auth.instrument_research.return_value={**instrument,"source":"stored_yahoo_daily",
             "instrument":{"id":"fixture"},"bars":[{"day":"2026-12-10"}],"live":False,"execution_eligible":False}
         app=create_app(None,origin,auth=auth,quant_test_build=True)
@@ -159,6 +160,13 @@ class PrivateDeskStartTests(unittest.TestCase):
             self.assertEqual(data.json()["outcome"],"ready")
             self.assertEqual(c.post(writer,json={"surface":"instrument","selection":instrument},headers=headers).status_code,429)
             self.assertEqual(c.post(writer,json={"surface":"builder","selection":None},headers=headers).status_code,200)
+            self.assertEqual(c.post(writer,json={"surface":"portfolio","selection":instrument},headers=headers).status_code,400)
+            portfolio=c.post(writer,json={"surface":"portfolio","selection":None},headers=headers)
+            self.assertEqual(portfolio.status_code,200,portfolio.text)
+            self.assertEqual(portfolio.json()["data"],{"holdings":auth.holdings.return_value,"watchlist":auth.watchlist.return_value})
+            self.assertEqual(c.post(writer,json={"surface":"portfolio","selection":None},headers=headers).status_code,429)
+            self.assertEqual(c.post(writer,json={"surface":"portfolio","selection":None},headers={**headers,"X-GB-Principal":"other"}).status_code,409)
+            self.assertEqual(auth.holdings.call_count,1)
             self.assertEqual(auth.instrument_research.call_count,1)
             auth.me.return_value={"uid":uid,"role":"owner"}
             summary=c.get(report,headers=headers)
@@ -166,8 +174,8 @@ class PrivateDeskStartTests(unittest.TestCase):
             out=summary.json()
             self.assertEqual(out["scope"],"this_process_last_hour")
             self.assertTrue(out["preload_inputs_only"])
-            self.assertEqual([out["groups"][s]["ready"] for s in ("instrument","builder")],[1,1])
-            self.assertEqual([out["groups"][s]["not_ready"] for s in ("instrument","builder")],[0,0])
+            self.assertEqual([out["groups"][s]["ready"] for s in ("instrument","builder","portfolio")],[1,1,1])
+            self.assertEqual([out["groups"][s]["not_ready"] for s in ("instrument","builder","portfolio")],[0,0,0])
             self.assertNotIn(uid,summary.text)
             self.assertNotIn("OWN",summary.text)
             self.assertEqual(c.get(report,headers={**headers,"X-GB-Principal":"another"}).status_code,409)

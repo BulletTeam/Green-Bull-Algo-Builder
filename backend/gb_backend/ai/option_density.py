@@ -42,7 +42,7 @@ def empirical_minute_returns(spot):
                 calibrated=False,method="Historical empirical frequencies from observed consecutive spot minute closes only; not a terminal expiry distribution.")
 
 
-def _diagnostic_side(selected,spot,rate,expiry_cutoff):
+def _diagnostic_side(selected,spot,rate,expiry_cutoff,source_lookup,batches):
     keys=[set(p["minute"] for p in row["points"]) for row in selected]
     union=set.union(*keys);common=set.intersection(*keys)&set(spot)
     base=dict(side=selected[0]["contract"]["option_type"],
@@ -75,6 +75,25 @@ def _diagnostic_side(selected,spot,rate,expiry_cutoff):
         return unavailable("invalid_observed_premium")
     if any(not k.is_finite() or k<=0 for k in ks) or any(a>=b for a,b in zip(ks,ks[1:])):
         return unavailable("invalid_strike_grid")
+    # Exact retained option rows, rather than merely an aggregate batch list.
+    from .research_evidence import canonical
+    source_rows=[]
+    for row,premium in zip(selected,premiums):
+        sid=row["contract"]["series_id"];source=source_lookup.get(sid)
+        if not source or source["contract"]!=row["contract"]:
+            return unavailable("exact_retained_row_provenance_unavailable")
+        sample=source["sample"]
+        raw=next((x for x in sample["rows"] if x[0]==minute),None)
+        proof=sample.get("source_evidence",{}).get(str(minute))
+        if (raw is None or D(str(raw[4]))!=premium or not isinstance(proof,dict)
+                or set(proof)!={"batch_digest","observed_at","revision_epoch"}
+                or proof["batch_digest"] not in batches or proof["observed_at"] is not None
+                or type(proof["revision_epoch"]) is not int or proof["revision_epoch"]!=0):
+            return unavailable("exact_retained_row_provenance_unavailable")
+        source_rows.append(dict(series_id=sid,metadata_sha256=row["contract"]["metadata_digest"],
+                                minute=minute,observed_close=str(premium),source_batch_sha256=proof["batch_digest"],
+                                source_acquired_at=None,retained_row_sha256=canonical(list(raw))[1]))
+
     with localcontext() as ctx:
         ctx.prec=40
         tau=D(str((expiry_cutoff-clock).total_seconds()))/D(365*86400)
@@ -102,7 +121,8 @@ def _diagnostic_side(selected,spot,rate,expiry_cutoff):
                                triangular_weighted_mass_diagnostic=_fmt((right-left)/discount)))
         return dict(base,state="finite_strike_diagnostic",reason=None,close_time=stamp,
                     observed_spot=str(S),discount_factor=_fmt(discount),points=points,
-                    terminal_mass_normalized=False,unobserved_tails=None)
+                    terminal_mass_normalized=False,unobserved_tails=None,
+                    exact_option_rows=source_rows,spot_retained_row_sha256=canonical(list(spot[minute]))[1])
 
 
 def retained_probability_evidence(bundle,series,spot,rate,expiry_cutoff):
@@ -134,6 +154,7 @@ def retained_probability_evidence(bundle,series,spot,rate,expiry_cutoff):
             return dict(base,state="unavailable",reason="exact_archived_contract_provenance_unavailable",sides=[])
         seen.add(c["series_id"])
         groups[c["option_type"]].append(row)
+    source_lookup={item["contract"]["series_id"]:item for item in bundle["items"]}
     sides=[]
     for side,rows in groups.items():
         if len(rows)<3:continue
@@ -141,7 +162,7 @@ def retained_probability_evidence(bundle,series,spot,rate,expiry_cutoff):
             sides.append(dict(side=side,state="unavailable",reason="reviewed_contract_calendar_unavailable",points=[]))
             continue
         ordered=sorted(rows,key=lambda row:D(str(row["contract"]["strike"])))
-        sides.append(_diagnostic_side(ordered,spot,rate,expiry_cutoff))
+        sides.append(_diagnostic_side(ordered,spot,rate,expiry_cutoff,source_lookup,set(digests)))
     available=any(r["state"]=="finite_strike_diagnostic" for r in sides)
     return dict(base,state="finite_strike_diagnostic" if available else "unavailable",
                 reason=None if available else "select_three_or_more_same_side_strikes_or_review_bounds",sides=sides)

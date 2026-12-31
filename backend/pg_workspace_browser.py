@@ -46,6 +46,44 @@ def _open_quant_page(page,nav_id):
     page.locator("#quantNav"+nav_id).click()
 
 
+def _assert_quant_broker_slots(page,registry):
+    """Inspect the actual responsive Profile, using only its server registry."""
+    cards=page.locator("#quantBrokerRows [data-broker-slot]")
+    expect(cards).to_have_count(6)
+    assert [slot["provider"] for slot in registry["slots"]]==["dhan","upstox","kotak","groww",None,None]
+    for slot in registry["slots"]:
+        card=page.locator(f'#quantBrokerRows [data-broker-slot="{slot["slot"]}"]')
+        expect(card).to_be_visible()
+        expect(card.locator("h4")).to_have_text(f'Slot {slot["slot"]} · {slot["display_name"]}')
+        accounts=[item for item in registry["items"] if item["provider"]==slot["provider"]]
+        if slot["reserved"]:
+            expect(card).to_contain_text("Reserved for future broker integration")
+            expect(card.locator("button")).to_have_count(0)
+        elif not accounts:
+            expect(card).to_contain_text("No saved account for this slot")
+            expect(card.locator("button")).to_have_count(0)
+        else:
+            expect(card.locator("article")).to_have_count(len(accounts))
+            expect(card.get_by_role("button",name="Verify read-only connection")).to_have_count(
+                sum(item["configured"] is True for item in accounts))
+            # The profile masks each stored broker identity; full identifiers
+            # do not appear in the slot text even in the authorized owner view.
+            for item in accounts:
+                if len(item["account"])>4:
+                    assert item["account"] not in card.inner_text()
+    legacy=[item for item in registry["items"] if item["provider"] not in
+            {slot["provider"] for slot in registry["slots"]}]
+    unsupported=page.locator("#quantBrokerRows [data-broker-legacy]")
+    expect(unsupported).to_have_count(1 if legacy else 0)
+    if legacy:
+        expect(unsupported).to_contain_text("Unsupported providers")
+        expect(unsupported.locator("article")).to_have_count(len(legacy))
+        expect(unsupported.locator("button")).to_have_count(0)
+    for name in ("data_account_id","backup_account_id","execution_account_id"):
+        expect(page.locator(f'#quantRouteForm select[name="{name}"] option')).to_have_count(1+len(registry["items"]))
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
 def _quant_scanner(browser, origin, alice, bob):
     # Exercise the actual opt-in HTTPS route and canonical PostgreSQL session.
     url=origin+"/quant-lab"
@@ -70,8 +108,12 @@ def _quant_scanner(browser, origin, alice, bob):
         fresh=p.locator("#login")
         fresh.get_by_label("Username").fill("alice")
         fresh.get_by_label("Password").fill("ci-fixture-password-123")
-        with p.expect_response(lambda r:r.url==origin+"/api/auth/login") as signed:
-            fresh.get_by_role("button",name="Sign in",exact=True).click()
+        with p.expect_response(lambda r:r.url==origin+"/api/workspace/quant-lab/preload" and
+            r.request.post_data_json.get("surface")=="portfolio",timeout=15000) as prepared:
+            with p.expect_response(lambda r:r.url==origin+"/api/auth/login") as signed:
+                fresh.get_by_role("button",name="Sign in",exact=True).click()
+        assert prepared.value.ok and prepared.value.json()["outcome"]=="ready",prepared.value.text()
+        warm_data=prepared.value.json()["data"]
         assert signed.value.ok,signed.value.status
         assert signed.value.json()["uid"]==alice_uid
         cookies_fresh=anonymous.cookies(origin)
@@ -81,6 +123,22 @@ def _quant_scanner(browser, origin, alice, bob):
         expect(fresh.get_by_label("Password")).to_have_value("")
         expect(p.locator("#t-home")).to_contain_text("ওয়াচলিস্ট")
         expect(p.locator("#dinfo")).to_contain_text("alice")
+        # First portfolio navigation consumes the real owner-bound prewarm;
+        # manual refresh deliberately uses both canonical cold endpoints.
+        paths=[]
+        p.on("request",lambda r:paths.append(r.url))
+        _open_quant_page(p,"Portfolio")
+        expect(p.locator("#portfolioStatus")).to_contain_text("Not broker verified")
+        warm_view=tuple(p.locator("#"+id).inner_text() for id in ("portfolioStatus","holdings","watchlist"))
+        assert origin+"/api/workspace/holdings" not in paths and origin+"/api/workspace/watchlist" not in paths,paths
+        with p.expect_response(lambda r:r.url==origin+"/api/workspace/holdings") as cold_h:
+            with p.expect_response(lambda r:r.url==origin+"/api/workspace/watchlist") as cold_w:
+                p.locator("#portfolioRefresh").click()
+        assert cold_h.value.json()==warm_data["holdings"]
+        assert cold_w.value.json()==warm_data["watchlist"]
+        expect(p.locator("#portfolioRefresh")).to_be_enabled()
+        assert tuple(p.locator("#"+id).inner_text() for id in ("portfolioStatus","holdings","watchlist"))==warm_view
+        print("QUANT PORTFOLIO PREWARM PASS: actual owner-bound one-use response matches cold API and rendered rows",flush=True)
         _open_quant_page(p,"Scan")
         expect(p.locator("#t-scan")).to_be_visible()
         with p.expect_response(lambda r:r.url==origin+"/api/auth/logout") as signed_out:
@@ -109,6 +167,9 @@ def _quant_scanner(browser, origin, alice, bob):
         assert bob.request.get(origin+"/api/workspace/routing",headers={"X-GB-Principal":alice_uid}).status==409
         expect(p.locator("#quantProfileName")).to_have_text("alice")
         expect(p.locator("#quantBrokerStatus")).to_contain_text("Status only")
+        registry=alice.request.get(origin+"/api/workspace/brokers",headers={"X-GB-Principal":alice_uid})
+        assert registry.ok
+        _assert_quant_broker_slots(p,registry.json())
         with p.expect_response(lambda r:r.url==origin+"/api/workspace/gb-ai/popup-settings") as prefs:
             _open_quant_page(p,"Settings")
         assert prefs.value.ok and prefs.value.request.header_value("x-gb-principal")==alice_uid
@@ -148,6 +209,19 @@ def _quant_scanner(browser, origin, alice, bob):
             expect(op.locator("#t-quant-builder")).to_be_visible()
             expect(op.locator("#gbQuickContext")).to_have_text("Strategy Builder")
             assert op.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            profile_requests=[]
+            def note_profile_request(request):profile_requests.append(request.url)
+            op.on("request",note_profile_request)
+            with op.expect_response(lambda r:r.url==origin+"/api/workspace/brokers") as profile:
+                _open_quant_page(op,"Profile")
+            assert profile.value.ok and profile.value.request.header_value("x-gb-principal")==login.json()["uid"]
+            expect(op.locator("#quantBrokerStatus")).to_contain_text("Status only")
+            _assert_quant_broker_slots(op,profile.value.json())
+            assert not any(path.endswith(("/brokers/connect","/brokers/enroll","/brokers/upstox/begin"))
+                           for path in profile_requests)
+            op.remove_listener("request",note_profile_request)
+            print("QUANT MOBILE PROFILE SIX BROKER SLOTS PASS: actual owner-scoped registry, "
+                  "reserved/empty states, masked accounts, no automatic verification, 390px",flush=True)
             menu.click()
             op.locator("#drawer #quantNavSettings").click()
             expect(op.locator("#drawer")).to_be_hidden()
@@ -373,6 +447,36 @@ def _quant_scanner(browser, origin, alice, bob):
         assert native_chat.value.json()["execution_eligible"] is False
         expect(p.locator("#gbResult")).to_contain_text("NSE:FIXTUREB")
         expect(p.locator("#gbResult")).to_contain_text("stored_yahoo_daily")
+        expect(p.locator("#gbResearchCommands")).to_be_visible()
+        for task,route,heading,field in (
+            ("backtest","command","Fixed-rule historical replay","validation"),
+            ("walkforward","command","Chronological walk-forward","walkforward"),
+            ("levels","query","Confirmed historical swing levels","levels_analysis"),
+            ("gaps","query","Historical opening gap fills","gap_analysis"),
+        ):
+            p.locator("#gbCommand").fill(task+" NSE:FIXTUREB")
+            with p.expect_response(lambda r:r.url==origin+"/api/workspace/gb-ai/"+route) as answer:
+                p.locator("#gbSubmit").click()
+            assert answer.value.ok,answer.value.text()
+            assert answer.value.request.header_value("x-gb-principal")==alice_uid
+            assert answer.value.request.post_data_json=={"command":task+" NSE:FIXTUREB","context":None}
+            payload=answer.value.json()
+            assert payload["task"]==task and payload["live"] is False and payload["execution_eligible"] is False
+            assert field in payload and payload["instrument"]=={"exchange":"NSE","symbol":"FIXTUREB"}
+            expect(p.locator("#gbResult")).to_contain_text(heading)
+            if task in ("backtest","walkforward"):
+                expect(p.locator("#gbResult")).to_contain_text("Not the saved Builder strategy")
+                if payload[field]["status"]=="insufficient_history":
+                    expect(p.locator("#gbResult")).to_contain_text("No performance estimated")
+        assert bob.request.post(origin+"/api/workspace/gb-ai/query",headers={"X-GB-Principal":alice_uid},
+                    data={"command":"levels NSE:FIXTUREB","context":None}).status==409
+        before=len([u for u in requests if "/api/workspace/gb-ai/" in u])
+        p.locator("#gbCommand").fill("place order NSE:FIXTUREB")
+        p.locator("#gbSubmit").click()
+        expect(p.locator("#gbResult")).to_be_empty()
+        expect(p.locator("#gbPanel")).to_contain_text("No order or settings change")
+        assert len([u for u in requests if "/api/workspace/gb-ai/" in u])==before
+        print("QUANT GB AI COMMAND PARITY PASS: fixed-rule replay, walk-forward, levels, gaps from actual canonical stored evidence; unsupported order no request; foreign principal denied",flush=True)
         p.locator("#gbChatMove").press("ArrowLeft")
         assert p.locator("#gbPanel").evaluate("(d)=>d.style.left.endsWith('px')")
         p.locator("#gbClose").click()
@@ -412,6 +516,8 @@ def _quant_scanner(browser, origin, alice, bob):
         p.locator("#dockTools").get_by_role("button",name="Portfolio Allocation",exact=True).click()
         expect(p.locator("#dockCanvas")).to_contain_text("100.0000")
         assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        from option_archive_browser import exercise_option_archive_browser
+        exercise_option_archive_browser(p,origin,_open_quant_page)
         _open_quant_page(p,"Builder")
         expect(p.locator("#builderPrincipal")).to_contain_text("alice")
         label="Quant Lab native Editor"

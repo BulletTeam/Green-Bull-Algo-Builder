@@ -33,7 +33,9 @@ def archive_fixture(premiums=("15","8","4")):
         sid=str(i+1)*64
         contract=dict(symbol=sid,series_id=sid,metadata_digest=str(i+4)*64,provider_key="fixture:"+str(i),
                       expiry=EXPIRY,strike=str(strike),option_type="CE",identity_certified=False)
-        items.append(dict(contract=contract,sample=sample([(MINUTE,premium,premium,premium,premium,10,20)])))
+        retained=sample([(MINUTE,premium,premium,premium,premium,10,20)])
+        retained["source_evidence"]={str(MINUTE):dict(batch_digest="f"*64,observed_at=None,revision_epoch=0)}
+        items.append(dict(contract=contract,sample=retained))
     return dict(archive_session=True,underlying="NIFTY",day=DAY,expiry=EXPIRY,
                 source="central_upstox_option_archive",contract_source="upstox_option",
                 spot_source="fixture_spot",spot=sample(spot),items=items,expiry_end_minute=930,
@@ -53,6 +55,10 @@ class OptionDensityTests(unittest.TestCase):
         self.assertEqual((point["strike"],point["implied_local_density_per_inr"],
                           point["triangular_weighted_mass_diagnostic"]),("100","0.03000000","0.30000000"))
         self.assertEqual(side["close_time"],CLOSE)
+        self.assertEqual(len(side["exact_option_rows"]),3)
+        self.assertTrue(all(x["source_batch_sha256"]=="f"*64 and x["source_acquired_at"] is None for x in side["exact_option_rows"]))
+        missing=deepcopy(bundle);missing["items"][0]["sample"].pop("source_evidence")
+        self.assertEqual(historical_research(missing,dict(iv_pct="20",rate_pct="0"))["probability_distribution_evidence"]["sides"][0]["reason"],"exact_retained_row_provenance_unavailable")
         self.assertFalse(side["terminal_mass_normalized"])
         self.assertFalse(p["terminal_distribution_complete"]);self.assertIsNone(p["tail_probability"])
         self.assertFalse(p["simultaneous_executable_quotes"]);self.assertFalse(p["execution_eligible"])
