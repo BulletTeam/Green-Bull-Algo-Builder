@@ -352,6 +352,28 @@ function savedBacktestPanel(s,row){
    Number.isFinite(Date.parse(value+'T00:00:00Z'))&&new Date(value+'T00:00:00Z').toISOString().slice(0,10)===value;
  const checkedArchiveSpan=r=>isoArchiveDay(r.checked_first)&&isoArchiveDay(r.checked_last)&&r.checked_first<=r.checked_last?
    ' Checked archive window: '+r.checked_first+' → '+r.checked_last+'.':'';
+ // Current receipts include the exact newest-first eligible suffix. An old
+ // receipt may omit it, but an explicitly inconsistent list is never usable.
+ const coveredDateMap=(r,planned)=>{
+  if(!Object.hasOwn(r,'covered_dates'))return {state:'unavailable'};
+  const dates=r.covered_dates;
+  if(!Array.isArray(dates)||dates.length!==r.max_days||dates[0]!==r.through_date||
+     !dates.every((d,i)=>isoArchiveDay(d)&&(!i||dates[i-1]>d)))return {state:'invalid'};
+  const checked=Object.hasOwn(r,'checked_first')||Object.hasOwn(r,'checked_last');
+  if(checked&&(!isoArchiveDay(r.checked_first)||!isoArchiveDay(r.checked_last)||r.checked_first>r.checked_last||
+     dates.some(d=>d<r.checked_first||d>r.checked_last)))return {state:'invalid'};
+  if(planned.archive_end&&(!isoArchiveDay(planned.archive_end)||dates[0]>planned.archive_end||
+     checked&&r.checked_last>planned.archive_end))return {state:'invalid'};
+  return {state:'verified',dates:dates.slice(),checked:checked?[r.checked_first,r.checked_last]:null};
+ };
+ const datePreview=node('div',''),dateSelection=node('p',''),dateNote=node('p',''),dateDetails=node('details','');
+ datePreview.hidden=true;dateSelection.setAttribute('role','status');datePreview.append(dateNote,dateSelection,dateDetails);
+ let eligibleDateMap=null;
+ const clearDatePreview=()=>{
+  eligibleDateMap=null;datePreview.hidden=true;dateNote.textContent='';dateSelection.textContent='';
+  dateDetails.replaceChildren();dateDetails.open=false;dateDetails.hidden=true;
+ };
+
  const identity={strategy_id:s.strategy_id,snapshot_hash:s.snapshot_hash};
  const selected=()=>({...identity,archive_source:archive.value,...(cutoff.value?{archive_end:cutoff.value}:{})});
  let availability=null,busy=false,token=0,durationRevision=0,lastDuration=days.value,coveragePending=null;
@@ -375,6 +397,25 @@ function savedBacktestPanel(s,row){
  const verified=()=>availability?.state==='verified'&&(availability.archive_end??'')===cutoff.value&&availability.archive_source===archive.value;
  const usable=()=>verified()&&days.validity.valid&&Number.isInteger(Number(days.value))
     &&Number(days.value)>=1&&Number(days.value)<=availability.max_days;
+ const renderDatePreview=()=>{
+  if(!verified()||!eligibleDateMap){datePreview.hidden=true;return;}
+  datePreview.hidden=false;
+  if(eligibleDateMap.state!=='verified'){
+   dateNote.textContent='Exact eligible session dates unavailable in this receipt; the server still requires the verified count and archive token.';
+   dateSelection.textContent='Selected exact date window unavailable.';
+   dateDetails.hidden=true;dateDetails.replaceChildren();return;
+  }
+  const dates=eligibleDateMap.dates,n=Number(days.value),selected=usable()?n:0;
+  dateNote.textContent=(eligibleDateMap.checked?'Checked archive window: '+eligibleDateMap.checked[0]+' → '+eligibleDateMap.checked[1]+'. ':
+    'Checked archive window unavailable in this receipt. ')+'Only listed sessions are verified; other dates are not classified as missing or closed.';
+  dateSelection.textContent=selected?'Selected archive date window: '+dates[selected-1]+' → '+dates[0]+' · '+selected+' listed session'+(selected===1?'':'s')+' (IST).':
+    'Choose a valid trading-day count to preview the exact date window.';
+  const list=node('ol','');
+  dates.forEach((d,i)=>list.append(node('li',d+(i<selected?' · Selected':''))));
+  dateDetails.replaceChildren(node('summary','Exact eligible sessions ('+dates.length+') · newest first'),list);
+  dateDetails.hidden=false;
+ };
+
  const clearResult=()=>{
   checkPin();reportSeq++;visibleComparison=null;output.replaceChildren();
   if(typeof gbForgetVisibleBacktest==='function')gbForgetVisibleBacktest(panel);
@@ -383,7 +424,7 @@ function savedBacktestPanel(s,row){
   if(days.value!==lastDuration){
    lastDuration=days.value;durationRevision++;clearResult();
   }
-  run.disabled=busy||!usable();
+  run.disabled=busy||!usable();renderDatePreview();
  };
  let pendingRun=null;
  function renderReport(r){
@@ -552,7 +593,7 @@ function savedBacktestPanel(s,row){
   const planned=selected(),key=JSON.stringify(planned);
   if(coveragePending?.key===key)return; // opening the same panel cannot duplicate an in-flight proof
   const gen=epoch,req=++token;const pending={key};coveragePending=pending;
-  availability=null;days.disabled=true;run.disabled=true;retry.disabled=true;
+  availability=null;days.disabled=true;run.disabled=true;retry.disabled=true;clearDatePreview();
   coverageLine.textContent='Checking stored trading sessions…';
   try{
    const r=await api('/api/workspace/backtest/coverage',planned);
@@ -560,33 +601,38 @@ function savedBacktestPanel(s,row){
    if(r.strategy_id!==s.strategy_id||r.snapshot_hash!==s.snapshot_hash||r.instrument!==s.instrument||
       (r.archive_end??'')!==(planned.archive_end??'')||r.archive_source!==planned.archive_source||r.execution_eligible!==false||r.live_orders_enabled!==false)throw Error('Invalid archive coverage response');
    if(r.state!=='verified'||!Number.isInteger(r.max_days)||r.max_days<1||r.max_days>31||
-      typeof r.coverage_token!=='string'||!/^[0-9a-f]{64}$/.test(r.coverage_token)||!r.through_date){
+      typeof r.coverage_token!=='string'||!/^[0-9a-f]{64}$/.test(r.coverage_token)||!isoArchiveDay(r.through_date)){
     coverageLine.textContent='Available trading days: unavailable. '+archiveReason(r.reason,
       'The stored archive could not verify this strategy’s window.')+checkedArchiveSpan(r);return;
    }
+   const dateMap=coveredDateMap(r,planned);
+   if(dateMap.state==='invalid'){
+    coverageLine.textContent='Available trading days: unavailable. Archive eligible session date list is inconsistent. Check availability again.';return;
+   }
+   eligibleDateMap=dateMap;
    availability=r;days.max=String(r.max_days);days.disabled=busy;if(!days.value)days.value='1';
    lastDuration=days.value;
    const source={upstox_spot:'Upstox stored index',legacy_gb_spot:'Legacy GB stored index',owner_private_upstox:'Personal Upstox spot'}[r.spot_source]||'Verified archive';
    coverageLine.textContent='Available: '+r.max_days+' trading day'+(r.max_days===1?'':'s')+
      ' through '+r.through_date+' (IST) · '+source+' · exact archived options. Today is excluded unless archive publication is verified.';
-   run.disabled=busy||!usable();
+   run.disabled=busy||!usable();renderDatePreview();
   }catch(e){if(gen===epoch&&req===token&&attached())coverageLine.textContent='Available trading days: unavailable. '+archiveReason(e.message,e.message);}
   finally{if(coveragePending===pending)coveragePending=null;if(gen===epoch&&req===token&&attached())retry.disabled=busy;}
  }
  retry.onclick=()=>{
   if(busy||retry.disabled||!attached())return;
-  if(!cutoff.validity.valid){coverageLine.textContent='Choose a valid archive cutoff.';return;}
+  if(!cutoff.validity.valid){++token;coveragePending=null;availability=null;clearDatePreview();days.disabled=true;run.disabled=true;coverageLine.textContent='Choose a valid archive cutoff.';return;}
   return check();
  };
  cutoff.onchange=()=>{
   if(busy)return;
   days.value='';lastDuration=days.value;durationRevision++;clearResult();
   if(cutoff.validity.valid)check();
-  else{++token;coveragePending=null;availability=null;days.disabled=true;run.disabled=true;retry.disabled=false;coverageLine.textContent='Choose a valid archive cutoff.';}
+  else{++token;coveragePending=null;availability=null;clearDatePreview();days.disabled=true;run.disabled=true;retry.disabled=false;coverageLine.textContent='Choose a valid archive cutoff.';}
  };
  archive.onchange=cutoff.onchange;
  panel.ontoggle=()=>{if(panel.open){checkPin();if(!busy)check();}else{resetPin();if(typeof gbForgetVisibleBacktest==='function')gbForgetVisibleBacktest(panel);}};
- form.append(archiveLabel,cutoffLabel,cutoffHint,coverageLine,label,run,retry);panel.append(form,output,history);
+ form.append(archiveLabel,cutoffLabel,cutoffHint,coverageLine,label,run,retry,datePreview);panel.append(form,output,history);
  form.onsubmit=async e=>{
   e.preventDefault();if(busy||!attached())return;
   if(!usable()){
