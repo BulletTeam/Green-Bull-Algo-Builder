@@ -165,6 +165,16 @@ class ConditionalPlanTests(unittest.TestCase):
         self.assertFalse(good["execution_eligible"])
         self.assertEqual(good["evidence_state"],"model_only")
 
+    def test_excursion_summary_does_not_widen_stop_or_translate_giveback(self):
+        st=self.option()
+        baseline=gb.build_fno_plan("FIXTURE",st)
+        for basis in (None,"basket_model_margin_pct","single_entry_premium_pct"):
+            diag=dict(excursion_basis=basis,mae_w=[30,50,90,100],give_med=25)
+            candidate=gb.build_fno_plan("FIXTURE",st,bt_diag=diag)
+            self.assertEqual(candidate["sl"],baseline["sl"])
+            self.assertEqual(candidate["trail"],baseline["trail"])
+            self.assertFalse(candidate["execution_eligible"])
+
     def test_short_risk_is_not_a_stop_sized_maximum(self):
         st=dict(self.option(),regime="MEAN_REVERT_RANGE",dte=1)
         naked=gb.build_fno_plan("FIXTURE",st,style="sell")

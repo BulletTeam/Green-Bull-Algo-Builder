@@ -574,7 +574,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
                 or path.startswith(('/api/workspace/scans/','/api/workspace/labs/','/api/workspace/research/',
                                     '/api/workspace/strategies/','/api/workspace/holdings/','/api/workspace/watchlist/',
                                     '/api/workspace/notifications/'))) or
-                request.method=='POST' and path in desk_ai and desk_ai[path] in {'query','popup-settings','popup-settings-save'})
+                request.method=='POST' and path in desk_ai and desk_ai[path] in {'query','history','forget','popup-settings','popup-settings-save'})
             admin_bound=path in {'/api/admin/users','/api/admin/invites','/api/admin/data-center',
                                  '/api/admin/data-center/scheduler','/api/admin/data-center/archive-dates',
                                  '/api/announcements','/api/admin/announcements/create','/api/admin/announcements/withdraw'}
@@ -753,7 +753,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
                 allowed=(set(body)==keys or (method=='save_holding' and set(body)==keys|{'id','revision'})
                          or (path==STRATEGY_SAVE and set(body)==keys|{'principal_uid'} and isinstance(body['principal_uid'],str) and len(body['principal_uid'])==36)
                          or (method=='gb_ai_command' and set(body)==keys|{'through_day'})
-                         or (method=='lab_financial_history' and set(body)==keys|{'through_day'})
+                         or (method=='lab_financial_history' and set(body) in (keys|{'through_day'},keys|{'include_reviewed_actions'},keys|{'through_day','include_reviewed_actions'}))
                          or (method=='strategy_setup_scan' and set(body)==keys|{'context_start'})
                          or (method in ('lab_sheet','lab_sheet_snapshot','lab_sheet_xlsx_export') and set(body)==keys|{'sheet_settings'})
                          or (method=='market_inspection' and set(body)==keys|{'index_source'})
