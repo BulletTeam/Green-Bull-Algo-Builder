@@ -34,7 +34,7 @@ function api(path,scope){
  return new Promise((resolve,reject)=>pending.push({resolve,reject,scope}));
 }
 function receipt(scope){
- return {...id,archive_source:scope.archive_source,backtest_performed:true,
+ return {...id,run_id:scope.run_id,archive_source:scope.archive_source,backtest_performed:true,
   execution_eligible:false,live_orders_enabled:false,dataset:{scope:{},spot_rows:12,option_rows:20},
   result:{trades:[],stats:{all:{n:0,net:0,win:0,dd:0}},meta:{days:scope.days}}};
 }
