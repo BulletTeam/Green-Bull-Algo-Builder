@@ -338,6 +338,10 @@ def norm_settings(inp, *, mapped_binding=None, source_interval=None):
         G["size_mode"] = "fixed"
     if type(base_tf) is not int or base_tf<1:raise ValueError("Invalid source candle interval")
     if G["chart"] not in ("spot","prem"):raise ValueError("Invalid strategy chart basis")
+    secondary=G.get("secondary_index")
+    if "secondary_index" in G and (not isinstance(secondary,str) or secondary not in SECONDARY_INDEX_CODES
+            or G["chart"]!="spot" or mapped_binding is not None):
+        raise ValueError("Secondary index requires an exact supported historical spot-index binding")
     if G["tf"] % base_tf != 0 or G["tf"] < base_tf:
         raise ValueError("চার্ট TF %d মিনিটের গুণিতক হতে হবে (ডেটার ক্যান্ডেল %d মিনিট)" % (base_tf, base_tf))
     for c in st["cases"]:
@@ -390,6 +394,9 @@ def norm_settings(inp, *, mapped_binding=None, source_interval=None):
                 for side in ("left","right"):
                     if side+"_formula" in s:
                         s[side+"_formula"]=condition_formula(s,side)
+                referenced=set(slot_source_names(s,"left"))|set(slot_source_names(s,"right"))
+                if referenced & SECONDARY_SOURCE_IDS and secondary is None:
+                    raise ValueError("Secondary condition sources require a pinned secondary index")
     return st
 
 
