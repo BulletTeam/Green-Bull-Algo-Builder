@@ -2855,7 +2855,16 @@ def exercise_browser(pools,directory,root):
             page.locator("#setupScanContextStart").fill("2026-11-26")
             page.locator("#setupScanRun").click()
             expect(page.locator("#setupScanStatus")).to_contain_text("Full strategy setup remains unknown")
-            expect(page.locator("#setupScanResults")).to_contain_text("actual seed 2026-11-26")
+            # The earlier reference fixture deliberately marks Nov27 closed,
+            # despite retained legacy rows. The product must refuse context.
+            expect(page.locator("#setupScanResults")).to_contain_text("reviewed calendar conflict or nonregular session")
+            # Separate complete contiguous sessions with no reviewed conflict.
+            page.locator("#setupScanStart").fill("2026-12-01")
+            page.locator("#setupScanEnd").fill("2026-12-01")
+            page.locator("#setupScanContextStart").fill("2026-11-30")
+            page.locator("#setupScanRun").click()
+            expect(page.locator("#setupScanStatus")).to_contain_text("Full strategy setup remains unknown")
+            expect(page.locator("#setupScanResults")).to_contain_text("actual seed 2026-11-30")
             expect(page.locator("#setupScanResults")).to_contain_text("spot condition matches")
             with page.expect_download() as context_download:
                 page.locator("#setupScanExport").click()
@@ -2869,7 +2878,7 @@ def exercise_browser(pools,directory,root):
             with zipfile.ZipFile(context_xlsx.value.path()) as archive:
                 assert archive.testzip() is None and context_receipt["context_archive_sha256"].encode() in archive.read("xl/worksheets/sheet4.xml")
                 assert [x.attrib["name"] for x in ET.fromstring(archive.read("xl/workbook.xml")).findall(".//s:sheet",ns)][-1]=="Retained context"
-            page.locator("#setupScanContextStart").fill("2026-11-25")
+            page.locator("#setupScanContextStart").fill("2026-11-29")
             expect(page.locator("#setupScanExport")).to_be_disabled()
             page.locator("#setupScanRun").click()
             expect(page.locator("#setupScanResults")).to_contain_text("prior context gap")
