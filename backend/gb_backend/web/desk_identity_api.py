@@ -331,6 +331,9 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
         if hasattr(auth,'saved_scan_alert_list'):
             get_ops['/api/workspace/scans/alerts']='saved_scan_alert_list'
             post_ops['/api/workspace/scans/alerts/set']=('saved_scan_alert_set',{'scan_id','digest','enabled'})
+        if hasattr(auth,'configured_alert_rules'):
+            get_ops['/api/workspace/alerts/rules']='configured_alert_rules'
+            post_ops['/api/workspace/alerts/create']=('configured_alert_create',{'name','exchange','symbol','field','operator','threshold','params'})
         if hasattr(auth,'strategy_setup_scan'):
             post_ops['/api/workspace/scans/strategy-setup']=('strategy_setup_scan',{'strategy_id','snapshot_hash','start','end'})
             if hasattr(auth,'strategy_setup_export'):
@@ -598,7 +601,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
                          '/api/admin/guardian'}
                 or path.startswith(('/api/workspace/scans/','/api/workspace/labs/','/api/workspace/research/',
                                     '/api/workspace/strategies/','/api/workspace/holdings/','/api/workspace/watchlist/',
-                                    '/api/workspace/notifications/'))) or
+                                    '/api/workspace/notifications/','/api/workspace/alerts/'))) or
                 request.method=='POST' and path in desk_ai and desk_ai[path] in {'query','history','forget','popup-settings','popup-settings-save'})
             admin_bound=path in {'/api/admin/users','/api/admin/invites','/api/admin/data-center',
                                  '/api/admin/data-center/scheduler','/api/admin/data-center/archive-dates',

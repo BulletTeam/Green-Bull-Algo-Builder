@@ -2030,6 +2030,14 @@ class MarketMixin:
         from .saved_scan_alerts import set_alert
         return set_alert(self,token,body)
 
+    def configured_alert_rules(self,token):
+        from .saved_scan_alerts import configured_rules
+        return configured_rules(self,token)
+
+    def configured_alert_create(self,token,body):
+        from .saved_scan_alerts import create_rule
+        return create_rule(self,token,body)
+
     def advanced_scan_library(self,token):
         with self.workspace(token) as (c,owner):
             rows=q(c,"""SELECT scan_id,name,digest,criteria,created_at FROM gb_private.saved_scans
