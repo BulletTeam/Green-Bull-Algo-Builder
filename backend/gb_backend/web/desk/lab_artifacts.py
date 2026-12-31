@@ -1,4 +1,5 @@
 """Browser controls for private saved research artifacts; no trading endpoints."""
+from . import lab_portfolio_scenario_risk
 JS = r"""
 function dockReportPicker(host,action,filter=()=>true){
  const select=node('select',''),status=node('p','');select.setAttribute('aria-label','Saved research snapshot');
@@ -148,7 +149,7 @@ function dockTransfer(host,l){
 }
 function dockBranchBoard(host,l,p,controls){
  const [nameLabel,name]=dockField('Scenario branch name','text','',{maxlength:'60'}),status=node('p',''),list=node('div',''),result=node('div','');
- const shocks={},typed={},weights={},legs=[];let rev=0;
+ const shocks={},typed={},weights={},legs=[];let rev=0;let portfolioRisk=null;
  const optional=(target,key,title,min,max,step='any')=>{
   const [label,input]=dockField(title,'number','',{min:String(min),max:String(max),step});
   target[key]=input;host.append(label);
@@ -164,9 +165,10 @@ function dockBranchBoard(host,l,p,controls){
    ['multiple_shift_pct','Valuation multiple shock (%)',-90,200],['volume_shift_pct','Volume shock (%)',-100,1000]])
    optional(typed,key,title,min,max);
  }else if(l.kind==='portfolio'){
-  host.append(node('p','Optional hypothetical portfolio allocation and cash. Correlation and liquidity require independently verified inputs and remain unavailable.'));
+  host.append(node('p','Optional hypothetical portfolio allocation and cash. Exact pinned synchronized correlation is descriptive; executable liquidity remains unknown.'));
   optional(typed,'cash_weight_pct','Cash weight (%)',0,100);
   optional(typed,'cash_shock_pct','Cash shock (%)',-100,200);
+  portfolioRisk=dockPortfolioRiskInputs(host,l);
  }else if(l.kind==='options'){
   host.append(node('p','Optional leg overrides. Changed strike requires an explicit hypothetical entry premium; no broker contract or trade is created.'));
   for(const [i,leg] of (l.draft?.legs||[]).entries()){
@@ -189,6 +191,7 @@ function dockBranchBoard(host,l,p,controls){
    status.textContent='Enter unique branch name and valid values';return;
   }
   const assumptions=values(controls),inputs=values(typed),memberWeights=values(weights);
+  if(portfolioRisk){try{Object.assign(inputs,portfolioRisk());}catch(e){status.textContent=e.message;return;}}
   let memberShocks=values(shocks);
   if(l.kind==='stock'&&Object.keys(inputs).length){
    if(Object.keys(memberShocks).length){status.textContent='Use either equity inputs or individual shock override';return;}
@@ -212,10 +215,13 @@ function dockBranchBoard(host,l,p,controls){
     if(x.result.valuation)labTable(result,['Model field','Value'],Object.entries(x.result.valuation).map(([k,v])=>[k,v??'Unavailable']));
     if(x.result.contributions)labTable(result,['Member','Weight (%)','Shock (%)','Contribution (pp)'],x.result.contributions.map(y=>[y.instrument,y.weight_pct,y.shock_pct,y.contribution_pp]));
     if(x.result.correlation_state)result.append(node('p','Correlation: '+x.result.correlation_state));
+    const riskView=node('div','');await dockPortfolioScenarioEvidence(riskView,x.result,x.branch.assumptions);if(gen!==epoch||rq!==rev||!host.isConnected||JSON.stringify({kind:l.kind,members:l.members,draft:l.draft??null,branches:p.branches||[]})!==stamp)return;result.append(riskView);
     if(x.result.waterfall)labTable(result,['Leg','Before strike','After strike','Before quantity','After quantity','P&L difference'],x.result.waterfall.map(y=>[y.leg??y.component,y.before_strike??'—',y.after_strike??'—',y.before_quantity??'—',y.after_quantity??'—',y.delta_pnl]));
    }
    result.append(dockButton('Export comparison receipts',()=>dockDownload('greenbull-scenarios.json',JSON.stringify(r,null,2))));status.textContent='Hypothetical results only';
-  }catch(e){if(gen===epoch&&rq===rev&&host.isConnected)status.textContent=e.message;}
+  }catch(e){if(gen===epoch&&rq===rev&&host.isConnected){result.replaceChildren();status.textContent=e.message;}}
  }),status,result);show();
 }
 """
+
+JS = lab_portfolio_scenario_risk.JS + JS

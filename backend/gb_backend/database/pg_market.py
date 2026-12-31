@@ -1368,9 +1368,16 @@ class MarketMixin:
 
     def lab_scenario_board(self,token,body):
         from gb_backend.ai.research_artifacts import board
-        with self.identity.transaction() as c:self.principal(c,token)
-        result=board(body["kind"],body["members"],body["draft"],body["branches"])
-        with self.identity.transaction() as c:self.principal(c,token)
+        with self.workspace(token) as (c,owner):pass
+        receipts={}
+        def load(rid):
+            if rid not in receipts:
+                if len(receipts)>=16:raise ValueError("portfolio risk saved report limit exceeded")
+                receipts[rid]=self.read_research(token,{"report_id":rid})
+            return receipts[rid]
+        result=board(body["kind"],body["members"],body["draft"],body["branches"],load_receipt=load)
+        with self.workspace(token) as (c,after):
+            if after!=owner:raise Denied("stale_or_missing")
         return result
 
     def lab_layout(self,token):
@@ -1396,6 +1403,15 @@ class MarketMixin:
                 if panel.get("sheet_pins"):
                     # Validate ownership even if current master selection changed; calculation itself fails closed.
                     for i in panel["sheet_pins"]:receipt(i)
+                for branch in panel.get("branches",[]):
+                    risk=branch["assumptions"].get("portfolio_inputs",{}).get("risk_scope")
+                    if risk:
+                        for ref in risk["reports"]:
+                            r=receipt(ref["report_id"])
+                            if (r.get("private") is not True or r["report"].get("timeframe")!="daily" or
+                                r["evidence_sha256"]!=ref["report_sha256"] or
+                                (r["report"].get("exchange"),r["report"].get("symbol"))!=(ref["exchange"],ref["symbol"])):
+                                raise ValueError("scenario risk pinned report mismatch")
         return layout
 
     def lab_projects(self,token):
