@@ -28,7 +28,7 @@ SECURITY_HEADERS={
     "Referrer-Policy":"no-referrer",
     "X-Frame-Options":"DENY",
     "Cross-Origin-Resource-Policy":"same-origin",
-    "Content-Security-Policy":"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+    "Content-Security-Policy":"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self' blob:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
 }
 
 _BUILDER_ROOT = Path(__file__).resolve().parents[4] / "builder"
