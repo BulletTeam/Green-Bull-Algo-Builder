@@ -742,6 +742,13 @@ SOURCES = [
     ("rvol", "Relative Volume (Volume ÷ Vol SMA)", "প্রাইস অ্যাকশন / SMC"),
     ("vrpz", "VRP z-স্কোর (আগের দিনের ATM IV − Yang-Zhang ভোল, ৬০-দিনের z)", "ভোলাটিলিটি (অপশন ডেটা লাগে)"),
 ]
+# Explicit secondary index sources exist only in pinned historical setup
+# research. The canonical single-instrument compute_sources never fabricates
+# these arrays; normal model/trading boundaries reject a secondary binding.
+SECONDARY_INDEX_CODES=frozenset(("N50","BN","FIN","SEN"))
+SECONDARY_SOURCE_IDS=frozenset(("ref_open","ref_high","ref_low","ref_close","ref_volume"))
+SOURCES += [(key,"Secondary index "+key[4:].title()+" (historical only)","Paired index research")
+            for key in sorted(SECONDARY_SOURCE_IDS)]
 SRC_IDS = {s[0] for s in SOURCES}
 OPS = [("cross_above", "Crosses Above"), ("cross_below", "Crosses Below"), ("above", "Is Above"),
        ("below", "Is Below"), ("rising", "Is Rising"), ("falling", "Is Falling")]
@@ -1583,6 +1590,10 @@ def norm_settings(inp, *, mapped_binding=None, source_interval=None):
         G["size_mode"] = "fixed"
     if type(base_tf) is not int or base_tf<1:raise ValueError("Invalid source candle interval")
     if G["chart"] not in ("spot","prem"):raise ValueError("Invalid strategy chart basis")
+    secondary=G.get("secondary_index")
+    if "secondary_index" in G and (not isinstance(secondary,str) or secondary not in SECONDARY_INDEX_CODES
+            or G["chart"]!="spot" or mapped_binding is not None):
+        raise ValueError("Secondary index requires an exact supported historical spot-index binding")
     if G["tf"] % base_tf != 0 or G["tf"] < base_tf:
         raise ValueError("চার্ট TF %d মিনিটের গুণিতক হতে হবে (ডেটার ক্যান্ডেল %d মিনিট)" % (base_tf, base_tf))
     for c in st["cases"]:
@@ -1635,6 +1646,9 @@ def norm_settings(inp, *, mapped_binding=None, source_interval=None):
                 for side in ("left","right"):
                     if side+"_formula" in s:
                         s[side+"_formula"]=condition_formula(s,side)
+                referenced=set(slot_source_names(s,"left"))|set(slot_source_names(s,"right"))
+                if referenced & SECONDARY_SOURCE_IDS and secondary is None:
+                    raise ValueError("Secondary condition sources require a pinned secondary index")
     return st
 
 
@@ -1711,6 +1725,65 @@ def calc_stats(trs, capital):
 
 def _pctl(a, q):
     return float(np.percentile(a, q)) if len(a) else 0.0
+
+
+def _finite_number(value):
+    return isinstance(value,(int,float,np.integer,np.floating)) and not isinstance(value,(bool,np.bool_)) and np.isfinite(value)
+
+
+def basket_excursion_values(t):
+    """Gross modeled joint-mark excursion, relative to positive modeled margin."""
+    margin,low,peak=t.get("margin"),t.get("mtm_low"),t.get("mtm_peak")
+    if not all(_finite_number(x) for x in (margin,low,peak)) or margin<=0 or low>peak:
+        return None,None
+    return round(max(-low,0)/margin*100,2),round(max(peak,0)/margin*100,2)
+
+
+def excursion_partition(trades):
+    """Do not average premium returns with modeled basket-margin returns."""
+    groups={};unknown=0
+    for t in trades:
+        basket=bool(t.get("basket"))
+        basis="basket_model_margin_pct" if basket else "single_entry_premium_pct"
+        if basket:
+            adverse,favorable=basket_excursion_values(t)
+            rret=t.get("gross")
+            rret=100*rret/t["margin"] if adverse is not None and _finite_number(rret) else None
+        else:
+            adverse,favorable=t.get("mae"),t.get("mfe")
+            rret=t.get("rret",t.get("ret"))
+            if not _finite_number(t.get("entry")) or t["entry"]<=0:adverse=favorable=None
+        if not all(_finite_number(x) and x>=0 for x in (adverse,favorable)):
+            unknown+=1;continue
+        groups.setdefault(basis,[]).append((float(adverse),float(favorable),float(t["net"]),
+                                             float(rret) if _finite_number(rret) else None))
+    return groups,unknown
+
+
+def excursion_summary(trades):
+    buckets,unknown=excursion_partition(trades)
+    groups=[]
+    for basis,values in sorted(buckets.items()):
+        mae=np.array([r[0] for r in values]);mfe=np.array([r[1] for r in values]);pn=np.array([r[2] for r in values])
+        w=pn>0;lost=pn<0
+        gb=[max(mfe[i]-r[3],0) for i,r in enumerate(values) if w[i] and r[3] is not None]
+        groups.append(dict(basis=basis,observed=len(values),nw=int(w.sum()),nl=int(lost.sum()),flat=int((pn==0).sum()),
+            mae_w=[_pctl(mae[w],q) for q in (50,75,90,100)],mae_l=[_pctl(mae[lost],q) for q in (50,75,90,100)],
+            mfe_w=[_pctl(mfe[w],q) for q in (25,50,75,90)],mfe_l=[_pctl(mfe[lost],q) for q in (25,50,75,90)],
+            give_med=_pctl(gb,50) if gb else None,give_avg=float(np.mean(gb)) if gb else None,give_count=len(gb),
+            l_touch={str(x):float(100*np.mean(mfe[lost]>=x)) if lost.any() else None for x in (5,10,20,30)},
+            eratio=float(mfe.mean()/mae.mean()) if mae.mean()>0 else None,
+            scatter=[[round(a,1),round(f,1),1 if p>0 else -1 if p<0 else 0] for a,f,p,_ in values[:1500]]))
+    state="unavailable" if not groups else "mixed_bases" if len(groups)>1 else "partial" if unknown else "available"
+    result=dict(state=state,total=len(trades),observed=len(trades)-unknown,unknown=unknown,groups=groups,
+        nw=sum(t["net"]>0 for t in trades),nl=sum(t["net"]<0 for t in trades),flat=sum(t["net"]==0 for t in trades),
+        coverage={"winning_trades":sum(t["net"]>0 for t in trades),"losing_trades":sum(t["net"]<0 for t in trades),
+                  "excursions_are_trade_model_observations":True})
+    # Old homogeneous, fully observed consumers retain their fields. Mixed or
+    # incomplete samples never receive aggregate compatibility values.
+    if state=="available":
+        result.update({k:v for k,v in groups[0].items() if k not in ("scatter","observed")})
+    return result
 
 
 DOWN = ["সোম", "মঙ্গল", "বুধ", "বৃহ", "শুক্র", "শনি", "রবি"]
@@ -1836,24 +1909,7 @@ def analyze(trades, cap, base):
     out["days"] = {"n": len(dv), "win": float(100 * np.mean([x > 0 for x in dv])), "best": float(max(dv)),
                    "worst": float(min(dv)), "avg": float(np.mean(dv)), "mcl": int(mx),
                    "tpd": float(len(trades) / len(dv))}
-    # MAE / MFE
-    mae = np.array([t["mae"] for t in trades], float)
-    mfe = np.array([t["mfe"] for t in trades], float)
-    ret = np.array([t["ret"] for t in trades], float)
-    w = pn > 0
-    lost = pn < 0
-    rr_ = np.array([t.get("rret", t["ret"]) for t in trades], float)    # স্লিপেজ ছাড়া, MFE-র সাথে একই ভিত্তি
-    gb = np.maximum(mfe - rr_, 0)[w]
-    out["exc"] = {
-        "mae_w": [_pctl(mae[w], q) for q in (50, 75, 90, 100)],
-        "mae_l": [_pctl(mae[lost], q) for q in (50, 75, 90, 100)],
-        "mfe_w": [_pctl(mfe[w], q) for q in (25, 50, 75, 90)],
-        "mfe_l": [_pctl(mfe[lost], q) for q in (25, 50, 75, 90)],
-        "give_med": _pctl(gb, 50), "give_avg": float(gb.mean()) if len(gb) else 0.0,
-        "l_touch": {str(x): float(100 * np.mean(mfe[lost] >= x)) if lost.any() else 0.0 for x in (5, 10, 20, 30)},
-        "nw": int(w.sum()), "nl": int(lost.sum()), "flat": int(np.sum(pn == 0)),
-        "coverage": {"winning_trades": int(w.sum()), "losing_trades": int(lost.sum()),
-                     "excursions_are_trade_model_observations": True}}
+    out["exc"]=excursion_summary(trades)
     return out
 
 
@@ -2596,6 +2652,8 @@ def evaluate_leg_trade(cs, xs, ct, j, te, day_end, lot, G, size_state, now, sq, 
 def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=None, closed_rule_observations=None):
     st = norm_settings(raw)
     G = st["general"]
+    if G.get("secondary_index"):
+        raise ValueError("Secondary-index conditions are historical saved setup research only; Backtest/Paper/Live unavailable")
     # Formula checks can reject after candidate computation. Do not publish
     # incomplete audit observations to the caller when a model run fails.
     original_formula_audit=None
@@ -2916,7 +2974,7 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
                 "gross": round(r["gross"], 2), "costs": round(r["costs"], 2), "net": round(r["net"], 2),
                 "ret": round(r["ret"], 2), "spot": round(spot_px, 2), "bars": r["bars"],
                 "hold": max(int(D.base), int(r["exit_t"] - te)), "ib": int(ii), "mae": round(r["mae"], 2), "mfe": round(r["mfe"], 2),
-                "rret": round(r["rret"], 2),
+                "rret": round(r["rret"], 2), "excursion_basis":"single_entry_premium_pct",
                 "r": round(r["net"] / r["risk"], 2) if r["risk"] else None,
                 "dte": int(ex - d), "dow": DOWN[(d + 3) % 7], "legs": r["legs"],
                 "deployed": round((float(G["margin_naked"]) * (r["qty"] // max(lot, 1))) if cs["action"] == "SELL" else r["entry_eff"] * r["qty"], 0),
@@ -2962,12 +3020,13 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
         for t in rb["trades"]:
             te_ = t.pop("te_abs")
             formula_exit_evidence(case_formula_exits.get(ci,set()),te_,te_+int(t["hold"]),cs)
-            mg = t.get("margin") or 0.0
+            mg = t.get("margin")
+            margin_known=_finite_number(mg) and mg>0
+            adverse,favorable=basket_excursion_values(t)
             t.update(case=cs["name"], side="BASKET %d লেগ" % len(cs["legs"]),
-                     ret=round(100.0 * t["net"] / mg, 2) if mg else 0.0, bars=int(t["hold"] // max(int(D.base), 1)),
-                     ib=max(int(np.searchsorted(B.e, te_, side="right")) - 1, 0), mae=round(abs(min(t.get("mtm_low") or 0, 0)) / mg * 100, 2) if mg else 0.0,
-                     mfe=round(max(t.get("mtm_peak") or 0, 0) / mg * 100, 2) if mg else 0.0, rem=0, slx=None, tpx=None, slh=[], sl0=None, basket=True,
-                     rret=round(100.0 * t["net"] / mg, 2) if mg else 0.0,
+                     ret=round(100.0 * t["net"] / mg, 2) if margin_known else None, bars=int(t["hold"] // max(int(D.base), 1)),
+                     ib=max(int(np.searchsorted(B.e, te_, side="right")) - 1, 0), mae=adverse, mfe=favorable, excursion_basis="basket_model_margin_pct", rem=0, slx=None, tpx=None, slh=[], sl0=None, basket=True,
+                     rret=round(100.0 * t["gross"] / mg, 2) if margin_known else None,
                      case_index=int(ci),entry_minute=int(te_))
             trades.append(t)
     if mcases:
@@ -3045,10 +3104,8 @@ def advanced_stats(trades, cap, days_list, Sx=None, D=None):
     rs = np.array([t["r"] for t in trades if t.get("r") is not None], float)
     base_r = rs if len(rs) >= max(10, 0.8 * len(trades)) else np.array([t["net"] for t in trades], float)
     sqn = float(np.sqrt(len(base_r)) * base_r.mean() / base_r.std(ddof=1)) if len(base_r) > 1 and base_r.std(ddof=1) > 0 else 0.0
-    # E-ratio = গড় MFE ÷ গড় MAE (শতাংশে, দুটোই ধনাত্মক ধরে)
-    mfe = np.array([abs(t["mfe"]) for t in trades], float)
-    mae = np.array([abs(t["mae"]) for t in trades], float)
-    eratio = float(mfe.mean() / mae.mean()) if mae.mean() > 0 else 0.0
+    excursions=excursion_summary(trades)
+    eratio=excursions.get("eratio")
     # Do not substitute a signed basket credit or an assumed margin for
     # missing deployment evidence. A zero or unknown denominator is not ROI.
     deployment = []
@@ -3241,7 +3298,9 @@ def advanced_stats(trades, cap, days_list, Sx=None, D=None):
     for t in trades:
         mh[(t["date"][:4], int(t["date"][5:7]))] = mh.get((t["date"][:4], int(t["date"][5:7])), 0.0) + t["net"]
     out["heat_month"] = [{"y": k[0], "m": k[1], "net": v} for k, v in sorted(mh.items())]
-    out["scatter"] = [[round(abs(t["mae"]), 1), round(abs(t["mfe"]), 1), 1 if t["net"] > 0 else 0] for t in trades][:1500]
+    out["excursion_evidence"]={"state":excursions["state"],"observed":excursions["observed"],
+        "unknown":excursions["unknown"],"total":excursions["total"],"groups":excursions["groups"]}
+    out["scatter"] = excursions["groups"][0]["scatter"] if excursions["state"]=="available" else []
     return out
 
 
@@ -4718,7 +4777,7 @@ def _json_caller(caller, system, text, key):
 
 def copilot_idea(text, key, caller=None):
     """ট্রেডিং-আইডিয়া → একক বা মাল্টি-লেগ Case। LLM শুধু কাঠামো দেয়; প্রতিটি ক্ষেত্র whitelist ও norm_settings-এ যাচাই।"""
-    src = ", ".join(sorted(SRC_IDS - {"number"}))
+    src = ", ".join(sorted(SRC_IDS - SECONDARY_SOURCE_IDS - {"number"}))
     ops = ", ".join(o[0] for o in OPS)
     system = ("তুমি Green Bull Algo Builder-এর জন্য ট্রেডিং-আইডিয়াকে সেটিংস JSON-এ রূপান্তর করো। শুধু একটি JSON অবজেক্ট ফেরত দাও, অন্য কিছু নয়।\n"
               "একক-লেগ: {\"name\":str,\"action\":\"BUY\"|\"SELL\",\"opt\":\"CE\"|\"PE\",\"strike\":{\"mode\":\"offset\",\"off\":int}, "
@@ -4742,9 +4801,11 @@ def copilot_idea(text, key, caller=None):
         if part in out:
             lst = []
             for x in out[part] or []:
-                if x.get("l") not in SRC_IDS or x.get("l") == "number" or x.get("op") not in {o[0] for o in OPS}:
+                if x.get("l") not in SRC_IDS-SECONDARY_SOURCE_IDS or x.get("l") == "number" or x.get("op") not in {o[0] for o in OPS}:
                     raise ValueError("LLM অবৈধ শর্ত দিয়েছে: %s" % json.dumps(x, ensure_ascii=False)[:100])
                 r = x.get("r", "number")
+                if r in SECONDARY_SOURCE_IDS:
+                    raise ValueError("Secondary-index rules require explicit historical research binding")
                 if r not in SRC_IDS:
                     r = "number"
                 lst.append(slot(x["l"], x["op"], r, float(x.get("num", 0) or 0), join=("OR" if str(x.get("join", "AND")).upper() == "OR" else "AND")))
@@ -7233,13 +7294,15 @@ def build_fno_plan(inst, fno_state, capital=500000, risk_pct=1.0, style="auto", 
         atr_s = _ai_num(feat, "atr", 0.0) or 0.0
         slp = min(0.25 * entry, delta * 1.2 * atr_s) if atr_s > 0 else 0.25 * entry
         slp = max(slp, 0.05 * entry)
-        mae = bt.get("mae_w")
         notes = []
-        if isinstance(mae, (list, tuple)) and len(mae) > 2 and mae[2]:
-            mae_abs = entry * float(mae[2]) / 100.0
-            if mae_abs > slp:
-                slp = min(0.35 * entry, mae_abs * 1.05)
-                notes.append("ব্যাকটেস্টে বিজয়ী ট্রেডের P90 MAE (%.1f%%) বেশি হওয়ায় SL প্রশস্ত করা হয়েছে" % float(mae[2]))
+        # Historical percentiles describe different modeled outcomes, not an
+        # instruction to widen today's stop or change the trailing rule.
+        if bt.get("excursion_basis")=="single_entry_premium_pct":
+            mae=bt.get("mae_w")
+            if isinstance(mae,(list,tuple)) and len(mae)>2:
+                p90=_ai_num({"value":mae[2]},"value")
+                if p90 is not None and p90>=0:
+                    notes.append("Historical premium-based winning-trade P90 MAE %.1f%%; descriptive only, stop unchanged." % p90)
         R = slp
         sl = entry - R
         t1 = entry + 1.2 * R
@@ -7248,8 +7311,9 @@ def build_fno_plan(inst, fno_state, capital=500000, risk_pct=1.0, style="auto", 
         tg = min(entry + 3.5 * R, tg_cap)
         tg = max(tg, t1 + 0.05)
         t2 = min(t2, tg)
-        give = _ai_num(bt, "give_med")
-        trail = (give / 100.0) if (give and 8.0 <= give <= 30.0) else 0.12
+        # Giveback is percentage points of modeled return, not a percentage
+        # fall from peak premium. Do not translate it into a trailing order.
+        trail = 0.12
         sgn = 1 if typ == "CE" else -1
         spot_at = lambda p: spot + sgn * (p - entry) / delta
         tstop = 10 if dte == 0 else 20
@@ -9012,8 +9076,10 @@ def advise(D, raw, opts, progress=None):
     an = res_fin.get("an", {})
     ex_ = an.get("exc", {})
     reach = {}
-    if tf_:
-        mf = np.array([t["mfe"] for t in tf_], float)
+    premium_diag=ex_.get("state")=="available" and ex_.get("basis")=="single_entry_premium_pct"
+    if tf_ and premium_diag:
+        buckets,_=excursion_partition(tf_)
+        mf = np.array([r[1] for r in next(iter(buckets.values()))],float)
         reach = {str(x): float(100 * np.mean(mf >= x)) for x in (10, 15, 20, 30, 40, 50, 75, 100)}
     warns = []
     if f_all["n"] < 100:
@@ -9036,7 +9102,10 @@ def advise(D, raw, opts, progress=None):
             "validation": {"level": level, "msgs": msgs},
             "mc": {"final": mc_f, "base": mc_b},
             "diag": {"buckets": _bucket_diag(tf_), "reach": reach,
-                     "mae_w": ex_.get("mae_w"), "mfe_w": ex_.get("mfe_w"), "give_med": ex_.get("give_med"),
+                     "excursion_basis":"single_entry_premium_pct" if premium_diag else None,
+                     "mae_w": ex_.get("mae_w") if premium_diag else None,
+                     "mfe_w": ex_.get("mfe_w") if premium_diag else None,
+                     "give_med": ex_.get("give_med") if premium_diag else None,
                      "by_reason": an.get("by_reason", [])},
             "warnings": warns,
             "apply": [{"path": p, "value": v} for c in changes for p, v in c["muts"]],
@@ -10353,15 +10422,18 @@ def _advise_core(D, raw, opts, progress=None, v4=False):
 
     # ============ ৮) Quant Doctor ডায়াগনসিস (বর্তমান সেটিংয়ের) ============
     diag = []
-    mfe = np.array([abs(t["mfe"]) for t in bt], float)
-    mae = np.array([abs(t["mae"]) for t in bt], float)
-    er = float(mfe.mean() / mae.mean()) if mae.mean() > 0 else 0.0
-    diag.append({"k": "এন্ট্রি এজ (E-ratio)", "val": round(er, 2), "flag": "good" if er >= 1.3 else ("warn" if er >= 1.0 else "bad"),
-                 "txt": "গড় MFE ÷ গড় MAE। ১-এর নিচে মানে এন্ট্রিতে নিজস্ব ধার নেই — লাভ কেবল এক্সিট-কৌশল থেকে আসছে।"})
-    gb = [max(0.0, (t["mfe"] - t["ret"]) / t["mfe"]) for t in bt if t["mfe"] > 1]
-    gbp = float(100 * np.mean(gb)) if gb else 0.0
-    diag.append({"k": "প্রফিট গিভব্যাক", "val": "%.0f%%" % gbp, "flag": "good" if gbp < 40 else ("warn" if gbp < 65 else "bad"),
-                 "txt": "ট্রেডে পাওয়া সর্বোচ্চ লাভের কত অংশ ফেরত গেছে। বেশি হলে ট্রেইলিং/টার্গেট/BE শক্ত করার জায়গা আছে।"})
+    exc=excursion_summary(bt)
+    for group in exc["groups"]:
+        label="premium %" if group["basis"]=="single_entry_premium_pct" else "modeled margin %"
+        er=group["eratio"]
+        diag.append({"k":"E-ratio ("+label+")","val":round(er,2) if er is not None else "Unavailable",
+                     "flag":"warn","txt":f"Historical modeled evidence: {group['observed']} observations; not a prediction or execution proof."})
+        give=group["give_med"]
+        diag.append({"k":"Modeled median giveback ("+label+")","val":f"{give:.1f} pp" if give is not None else "Unavailable",
+                     "flag":"warn","txt":f"Observed winners with comparable return: {group['give_count']}; no cross-basis average."})
+    if exc["unknown"]:
+        diag.append({"k":"Excursion evidence","val":f"{exc['unknown']} unavailable","flag":"warn",
+                     "txt":"Missing modeled excursion or positive margin; never treated as zero."})
     nets = np.array(sorted([t["net"] for t in bt], reverse=True), float)
     k5 = max(1, int(round(0.05 * len(nets))))
     tot = float(nets.sum())
@@ -16188,17 +16260,63 @@ def paper_progress_count(t):
                          if e.get("kind")=="exit" and e.get("why") in ("T1","T2"))
 
 
+def paper_basket_target_parts(t):
+    """Exact modeled target parts, ordered by completed minute and leg index.
+
+    The model retains initial leg order and appends each re-entry/roll leg.
+    The ordinal distinguishes identical contracts even in one case. Never
+    treat a retained mark/runner exit or a dynamic leg count as a target.
+    """
+    if not t or not t.get("basket"):return []
+    legs=t.get("legs")
+    if not isinstance(legs,list):return None
+    parts=[];seen=set()
+    for i,leg in enumerate(legs):
+        if not isinstance(leg,dict):return None
+        details=leg.get("exit_details",[])
+        if not isinstance(details,list):return None
+        for event in details:
+            if not isinstance(event,dict):return None
+            if event.get("why") not in ("T1","T2"):continue
+            # Old checkpoints may contain only a target label and quantity.
+            # They cannot establish exact target identity or safe dedup.
+            try:
+                if (event.get("kind")!="exit" or leg["act"] not in ("BUY","SELL")
+                        or leg["opt"] not in ("CE","PE") or type(leg["strike"]) not in (int,float)
+                        or not math.isfinite(leg["strike"]) or leg["strike"]<=0
+                        or dt.date.fromisoformat(leg["expiry"]).isoformat()!=leg["expiry"]
+                        or type(leg["entry_minute"]) is not int or type(event["minute"]) is not int
+                        or not 0<leg["entry_minute"]<=event["minute"]
+                        or type(event["quantity"]) is not int or event["quantity"]<=0
+                        or type(event["lots"]) is not int or event["lots"]<=0
+                        or type(event["price"]) not in (int,float) or not math.isfinite(event["price"])
+                        or event["price"]<=0 or event["time"]!=hm_str(event["minute"]%1440)):
+                    return None
+                identity=(i,leg["act"],leg["opt"],leg["strike"],leg["expiry"],leg["entry_minute"],
+                          event["why"],event["minute"],event["quantity"],event["price"])
+            except (KeyError,TypeError,ValueError,OverflowError):return None
+            if identity in seen:continue
+            seen.add(identity);parts.append((identity,leg,event))
+    return sorted(parts,key=lambda x:(x[0][7],x[0][0],x[0][6]))
+
+
 def paper_diff(sess, today, now):
     """আগের টিকের সাথে তুলনা করে ঘটনা-লগ (ENTRY / PARTIAL / EXIT) বানায়।"""
     prev = sess.get("_prev", {})
+    # The preceding exact receipt survives checkpoint/recovery, unlike an
+    # inferred aggregate count which cannot identify distinct target slices.
+    prior_trades={_tkey(t):t for t in sess.get("today", [])}
     cur = {}
     for t in today:
         k = _tkey(t)
         nl = paper_progress_count(t)
         cur[k] = (bool(t["open"]), nl)
         new = k not in prev
+        ci=t.get("case_index")
+        basket_label=("Case %d"%(ci+1) if type(ci) is int and ci>=0 else "Basket case") if t.get("basket") else None
         if new:
-            paper_event(sess, now, "ENTRY", "%s %s | ইন %s @ %.2f | %d লট" % (t["case"], t["side"], t["in"], t["entry"], t["lots"]))
+            label=("%s · %s"%(basket_label,t["case"])) if basket_label else t["case"]
+            paper_event(sess, now, "ENTRY", "%s %s | ইন %s @ %.2f | %d লট" % (label, t["side"], t["in"], t["entry"], t["lots"]))
         if not t.get("basket"):
             # Single-leg model receipts can contain T1/T2 in the same bar,
             # including a terminal runner exit. The last leg is the runner
@@ -16214,15 +16332,31 @@ def paper_diff(sess, today, now):
                 if not t["open"]:
                     paper_event(sess, now, "EXIT", "%s | %s @ %.2f | নেট %+.0f" % (t["side"], t["reason"], t["exit"], t["net"]))
             continue
-        if new:
+        po, _ = prev.get(k, (True, 0))
+        if po:
+            previous=prior_trades.get(k)
+            prior=paper_basket_target_parts(previous) if previous or new else None
+            current=paper_basket_target_parts(t)
+            if prior is None or current is None:
+                paper_event(sess,now,"EVIDENCE","%s | Incomplete stored target identity; no target booking inferred"%basket_label)
+                prior=[];current=[]
+            prior_parts={identity for identity,_,_ in prior}
+            # On first observation the receipt may already include both
+            # targets and terminal exit. On recovery compare exact retained
+            # target identities, not the count of newly appended legs.
+            for ident,leg,event in current:
+                if ident in prior_parts:continue
+                paper_event(sess,now,"PARTIAL","%s | %s %s %s %s | %s %d units (%d lots) @ %.2f | %s" %
+                    (basket_label,leg["act"],leg["opt"],leg["strike"],leg["expiry"],event["why"],
+                     event["quantity"],event["lots"],event["price"],event["time"]),
+                    alert_key=(sess.get("id"),k,"basket_target",ident))
             if not t["open"]:
-                paper_event(sess, now, "EXIT", "%s | %s @ %.2f | নেট %+.0f" % (t["side"], t["reason"], t["exit"], t["net"]))
-        else:
-            po, pl = prev[k]
-            if po and not t["open"]:
-                paper_event(sess, now, "EXIT", "%s | %s @ %.2f | নেট %+.0f" % (t["side"], t["reason"], t["exit"], t["net"]))
-            elif t["open"] and nl > pl:
-                paper_event(sess, now, "PARTIAL", "%s | আংশিক বুকিং (লেগ %d)" % (t["side"], nl))
+                paper_event(sess, now, "EXIT", "%s · %s | %s @ %.2f | নেট %+.0f" % (basket_label,t["side"], t["reason"], t["exit"], t["net"]))
+            elif not new and previous and len(t.get("legs") or [])>len(previous.get("legs") or []):
+                # Preserve existing event visibility for leg additions, but
+                # do not call a roll/re-entry an observed target booking.
+                paper_event(sess,now,"PARTIAL","%s · %s | Basket leg count increased (%d)" %
+                            (basket_label,t["side"],len(t.get("legs") or [])))
     sess["_prev"] = cur
 
 
@@ -17732,6 +17866,8 @@ def _paper_start(payload, *, trusted=None, library_owner=None):
                 st=norm_settings(payload["settings"])
             finally:
                 BASE_TF=previous_base
+    if st["general"].get("secondary_index"):
+        raise ValueError("Secondary-index conditions are historical saved setup research only; Paper/Live unavailable")
     if st["general"].get("chart") == "prem":
         raise ValueError("পেপার ট্রেড এখন শুধু স্পট-সিগন্যাল মোডে চলে (প্রিমিয়াম-চার্ট মোডে নয়)")
     if trusted is not None:
@@ -17836,13 +17972,28 @@ def paper_status(session_id=None):
     with PLOCK:
         out = {k: v for k, v in sess.items() if not k.startswith("_") and k not in ("settings", "closed")}
         closed = list(sess["closed"])
-        today_closed = [t for t in sess.get("today", []) if not t["open"]]
+        today = list(sess.get("today", []))
+        today_closed = [t for t in today if not t["open"]]
+        open_trades = [t for t in today if t["open"]]
+        open_coverage = "all_today"
+        # Old exports may retain only one open summary rather than today's
+        # complete ledger. Show what was saved, never invent other positions.
+        if not today and isinstance(sess.get("open"), dict):
+            open_trades = [sess["open"]]
+            open_coverage = "legacy_single"
     allc = closed + today_closed
     cap = sess.get("capital") or (sess.get("settings") or {}).get("general", {}).get("capital", 0)
     out["stats"] = calc_stats(allc, cap)
     out["trades"] = allc
     out["equity"] = [round(x, 2) for x in np.cumsum([t["net"] for t in allc]).tolist()] if allc else []
-    out["live_pnl"] = float(sum(t["net"] for t in allc) + (out["open"]["net"] if out.get("open") else 0.0))
+    out["open_trades"] = open_trades
+    out["open_trade_coverage"] = open_coverage
+    # Compatibility only: older consumers still receive the first open row.
+    # The complete current total is always derived from all modeled trades.
+    out["open"] = open_trades[0] if open_trades else None
+    out["closed_trade_pnl"] = float(sum(t["net"] for t in allc))
+    out["open_trade_mtm"] = float(sum(t["net"] for t in open_trades))
+    out["live_pnl"] = out["closed_trade_pnl"] + out["open_trade_mtm"]
     out["running"] = bool(slot["thread"] is not None and slot["thread"].is_alive())
     return {"sess": out,"sessions":summaries}
 
@@ -19724,6 +19875,92 @@ function dtl(key, def, ...kids) {
 }
 // The historical subject is independent of the active options workspace.
 const mappedDraft = {asset:'EQUITY', segment:'NSE_EQ', security_id:'', interval:'15', day:''};
+function mappedScenarioLine(points,marks,label){
+  const canvas=h('canvas',{width:640,height:185,role:'img','aria-label':label,style:'display:block;width:100%;max-width:640px;height:auto'});
+  const ctx=canvas.getContext?.('2d');
+  const series=[...points,...marks].filter(p=>Number.isFinite(p.x)&&Number.isFinite(p.y));
+  if(!ctx||!points.length||!series.length)return canvas;
+  const xs=series.map(p=>p.x),ys=series.map(p=>p.y);
+  const x0=Math.min(...xs),x1=Math.max(...xs),y0=Math.min(...ys),y1=Math.max(...ys);
+  const px=x=>55+(x-x0)/(x1-x0||1)*570,py=y=>160-(y-y0)/(y1-y0||1)*145;
+  ctx.fillStyle='#111c2b';ctx.fillRect(0,0,640,185);ctx.strokeStyle='#526174';ctx.lineWidth=1;
+  for(const y of [y0,y1]){ctx.beginPath();ctx.moveTo(55,py(y));ctx.lineTo(625,py(y));ctx.stroke();}
+  ctx.fillStyle='#e2e8f0';ctx.font='11px sans-serif';ctx.fillText(y1.toFixed(2),4,15);ctx.fillText(y0.toFixed(2),4,160);
+  if(y0<0&&y1>0){ctx.beginPath();ctx.moveTo(55,py(0));ctx.lineTo(625,py(0));ctx.stroke();}
+  ctx.beginPath();ctx.strokeStyle='#69b5f5';ctx.lineWidth=2;
+  points.forEach((p,i)=>{if(i===0)ctx.moveTo(px(p.x),py(p.y));else ctx.lineTo(px(p.x),py(p.y));});
+  ctx.stroke();
+  if(points.length===1){ctx.fillStyle="#69b5f5";ctx.beginPath();ctx.arc(px(points[0].x),py(points[0].y),3,0,Math.PI*2);ctx.fill();}
+  for(const p of marks){ctx.fillStyle=p.kind==='model_entry'?'#6ee7a7':'#fbbf24';ctx.beginPath();ctx.arc(px(p.x),py(p.y),4,0,Math.PI*2);ctx.fill();}
+  return canvas;
+}
+function mappedScenarioReceiptMatches(m,r,units){
+  const hash=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
+  const b=m?.source_snapshot?.binding,code=m?.component_sha256;
+  const codeNames=['engine','mapped_model','mapped_session','setup_sources','setup_evidence'];
+  const codeValid=!!code&&codeNames.every(k=>code[k]===null||hash(code[k]));
+  const reproducible=codeValid&&codeNames.every(k=>hash(code[k]));
+  let exported;
+  try{exported=typeof r.model_export==='string'&&JSON.parse(r.model_export);}catch{return false;}
+  const equal=(a,b)=>{
+    if(a===b)return true;
+    if(!a||!b||typeof a!=='object'||typeof b!=='object'||Array.isArray(a)!==Array.isArray(b))return false;
+    const keys=Object.keys(a);
+    return keys.length===Object.keys(b).length&&keys.every(k=>Object.hasOwn(b,k)&&equal(a[k],b[k]));
+  };
+  if(!exported||!equal(exported,m))return false;
+  return !!(m&&codeValid&&m.engine_sha256===code.engine&&m.model_code_sha256===code.mapped_model&&m.reproduction_eligible===reproducible&&m.schema_version===1&&m.scope==='historical_price_scenario'&&m.execution_eligible===false&&
+    m.day===r.day&&m.units_per_lot===units&&hash(m.receipt_sha256)&&hash(m.source_sha256)&&
+    b&&r.binding&&['source','instrument','segment','security_id','interval','series_id'].every(k=>b[k]===r.binding[k])&&
+    Array.isArray(m.source_snapshot.rows)&&m.source_snapshot.rows.length===r.bars&&
+    Array.isArray(m.trades)&&Array.isArray(m.chart?.candles)&&m.chart.candles.length===r.bars&&
+    Array.isArray(m.chart.markers)&&Array.isArray(m.chart.equity)&&Array.isArray(m.chart.payoffs)&&
+    Number.isFinite(m.chart.drawdown)&&m.input_snapshot?.general?.mapped_series?.series_id===b.series_id);
+}
+function mappedScenarioReport(m,exportJson){
+  const host=h('section',{class:'card','aria-label':'Mapped historical scenario report',style:'overflow-wrap:anywhere'},
+    h('b',{},'Historical model only · '+m.currency),
+    h('div',{},'Gross '+m.gross.toFixed(2)+' · costs '+m.costs.toFixed(2)+' · net '+m.net.toFixed(2)),
+    h('div',{},'Closed-trade drawdown '+m.chart.drawdown.toFixed(2)+' ('+m.currency+')'),
+    h('div',{},'Assumed units/lot '+m.units_per_lot+' · source SHA-256 '+m.source_sha256),
+    h('div',{},'Receipt SHA-256 '+m.receipt_sha256),
+    h('div',{class:'note'},'Engine SHA-256 '+(m.engine_sha256||'Unavailable')+' · model code SHA-256 '+(m.model_code_sha256||'Unavailable')),
+    h('div',{class:'note'},m.reproduction_eligible?'Exact code component identities retained for replay.':'Exact reproduction unavailable: one or more code identities are missing.'));
+  const marks=m.chart.markers.map(p=>({x:p.minute,y:p.price,kind:p.kind}));
+  host.append(h('p',{class:'note'},'Observed close chart · green entry / amber exit markers are modeled, not actual orders.'),
+    mappedScenarioLine(m.chart.candles.map(p=>({x:p.minute,y:p.close})),marks,'Observed close chart with modeled entry and exit markers'));
+  for(const t of m.trades){
+    const details=h('details',{},h('summary',{},t.side+' '+t.quantity+' · '+t.entry+' @ '+t.entry_price+' → '+t.exit+' @ '+t.exit_price+' · net '+t.net.toFixed(2)+' · '+t.reason),
+      h('p',{},'Entry liquidity: '+t.entry_liquidity+' · gross '+t.gross.toFixed(2)+' · costs '+t.costs.toFixed(2)));
+    for(const e of t.exits)details.append(h('div',{},'Modeled exit · '+e.quantity+' @ '+e.price+' · '+e.liquidity));
+    host.append(details);
+  }
+  if(m.chart.equity.length){
+    host.append(h('p',{class:'note'},'Closed-trade cumulative modeled net'),
+      mappedScenarioLine([{x:-1,y:0},...m.chart.equity.map(p=>({x:p.trade_index,y:p.net}))],[],'Closed-trade modeled net curve'));
+  }
+  if(m.chart.payoffs.length){
+    const payoff=h('div',{}),picker=h('select',{'aria-label':'Modeled trade payoff'},...m.chart.payoffs.map((p,i)=>
+      h('option',{value:i},'Trade '+(p.trade_index+1)+' · '+m.trades[p.trade_index].side)));
+    const show=()=>{
+      const p=m.chart.payoffs[Number(picker.value)]||m.chart.payoffs[0];
+      const values=p.points.map(v=>v.gross);
+      payoff.replaceChildren(h('p',{},'Gross-only modeled payoff · initial position · observed price range '+p.observed_low+'–'+p.observed_high),
+        h('div',{},'Gross break-even '+p.break_even_gross+' · range '+Math.min(...values).toFixed(2)+' to '+Math.max(...values).toFixed(2)),
+        mappedScenarioLine(p.points.map(v=>({x:v.price,y:v.gross})),[],'Gross linear hypothetical payoff over observed session price range'));
+    };
+    picker.onchange=show;show();host.append(F('Modeled trade payoff',picker),payoff);
+  }else host.append(h('p',{class:'note'},'No modeled entry; payoff unavailable. Observed source chart remains available.'));
+  for(const limit of m.limitations)host.append(h('div',{class:'note'},limit));
+  host.append(h('details',{},h('summary',{},'Recorded model input snapshot'),h('pre',{style:'white-space:pre-wrap;overflow-wrap:anywhere;max-height:360px;overflow:auto'},JSON.stringify(m.input_snapshot,null,2))),
+    h('button',{type:'button',class:'btn s',on:{click:()=>{
+      const url=URL.createObjectURL(new Blob([exportJson],{type:'application/json'}));
+      const link=h('a',{href:url,download:'gb-mapped-model-'+m.receipt_sha256.slice(0,12)+'.json'});
+      try{document.body.append(link);link.click();}finally{link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}
+    }}},m.reproduction_eligible?'Download reproducible model JSON':'Download model evidence JSON'),
+    h('p',{class:'note'},'Export includes exact stored source rows, consumed settings and report evidence. This private model is not a saved Strategy Library backtest or an execution authorization.'));
+  return host;
+}
 function mappedSessionPanel() {
   const segments = {EQUITY:['NSE_EQ','BSE_EQ'], INDEX:['IDX_I'], FUTIDX:['NSE_FNO','BSE_FNO'],
     FUTSTK:['NSE_FNO','BSE_FNO'], OPTIDX:['NSE_FNO','BSE_FNO'], OPTSTK:['NSE_FNO','BSE_FNO']};
@@ -19777,17 +20014,10 @@ function mappedSessionPanel() {
       if (r.state!=='reviewed') { output.textContent=r.state.replaceAll('_',' '); return; }
       if(r.instrument!==subject.value||r.segment!==exchange.value||r.security_id!==security.value||
          r.day!==date.value||r.interval!==Number(interval.value)||r.execution_eligible!==false||
-         (runModel && (!r.model||r.model.scope!=='historical_price_scenario'||r.model.execution_eligible!==false||
-                         r.model.units_per_lot!==Number(units.value)))) throw Error('Historical scenario receipt does not match the request.');
+         (runModel && !mappedScenarioReceiptMatches(r.model,r,Number(units.value)))) throw Error('Historical scenario receipt does not match the request.');
       output.replaceChildren(h('b',{},r.instrument+' · '+r.segment+' '+r.security_id+' · '+r.day+' IST'),
         h('div',{},r.bars+' historical candles · Dhan · '+r.interval+' min'));
-      if (r.model) {
-        const m=r.model;
-        output.append(h('b',{},'Historical model only · '+m.currency),h('div',{},'Gross '+m.gross.toFixed(2)+' · costs '+m.costs.toFixed(2)+' · net '+m.net.toFixed(2)),
-          h('div',{},'Assumed units/lot '+m.units_per_lot+' · source SHA-256 '+m.source_sha256));
-        for(const t of m.trades) output.append(h('div',{},t.side+' '+t.quantity+' · '+t.entry+' @ '+t.entry_price+' → '+t.exit+' @ '+t.exit_price+' · net '+t.net.toFixed(2)+' · '+t.reason));
-        for(const limit of m.limitations) output.append(h('div',{},limit));
-      }
+      if (runModel) output.append(mappedScenarioReport(r.model,r.model_export));
       if (!binding) output.append(h('button',{type:'button',class:'btn g',on:{click:()=>{
         if (snapshot!==JSON.stringify(S)) { output.textContent='Draft changed. Review again.'; return; }
         S.general.mapped_series=r.binding; setActive(null); persist(); renderBuild();
@@ -19810,6 +20040,27 @@ function mappedSessionPanel() {
     'Historical instrument rule review';
   return dtl('mapped-session', !!binding, h('summary',{},title), body);
 }
+function pairedIndexPanel(){
+  const codes=['N50','BN','FIN','SEN'],primary=META?.info?.inst,selected=S.general.secondary_index||'';
+  const mapped=!!S.general.mapped_series,enabled=codes.includes(primary)&&!mapped;
+  const choices=codes.filter(x=>x!==primary&&enabled);
+  if(selected&&!choices.includes(selected))choices.push(selected);
+  const control=h('select',{'aria-label':'Pinned secondary index (historical research only)',disabled:!enabled&&!selected},
+    h('option',{value:'',selected:!selected},'None'),
+    ...choices.map(x=>h('option',{value:x,selected:x===selected,disabled:x===primary||!enabled},x+(x===primary||!enabled?' (unavailable)':''))));
+  control.onchange=()=>{
+    const next=control.value;
+    if(next&&!codes.includes(next)||next&&(next===primary||!enabled)){
+      control.value=selected;return;
+    }
+    if(next)S.general.secondary_index=next;else delete S.general.secondary_index;
+    setActive(null);persist();renderBuild();
+  };
+  return h('div',{class:'card'},h('div',{class:'body'},
+    F('Pinned secondary index (historical research only)',control),
+    h('div',{class:'note'},'Primary '+(codes.includes(primary)?primary:'unavailable')+' · exact legacy index-minute source. Use ref_open / ref_high / ref_low / ref_close / ref_volume in saved spot rules or formulas.'),
+    h('div',{class:'note'},'Save to Secure Library, then Screener → Saved Strategy Historical Entry Conditions. Both index sessions are read in one historical snapshot; missing minutes remain unknown. Standard Backtest, Paper and Live are unavailable for a secondary binding.')));
+}
 function renderBuild() {
   SW = [];
   const root = $('#t-build');
@@ -19823,6 +20074,7 @@ function renderBuild() {
     h('button', {id:'strategy_payoff', class:'btn g', disabled:!S.cases.length || !!S.general.mapped_series, on:{click:()=>openPayoff(Math.max(0,S.cases.findIndex(c=>c.on)))}}, 'Payoff & Risk'),
     h('div', {class:'note', style:'flex:1 1 100%'}, 'Single BUY/SELL বা multi-leg case বেছে hypothetical payoff দেখুন। Historical preview; live expiry/quote নয়।'))));
   if (document.body.dataset.privateBuilder) root.append(mappedSessionPanel());
+  root.append(pairedIndexPanel());
   root.append(dtl('gen', true, h('summary', {}, '① সাধারণ সেটিংস'),
     h('div', {class: 'body'},
       META.datasets ? F('ইনডেক্স (কোন ডেটায় ব্যাকটেস্ট)', h('select', {on: {change: async ev => { ev.target.disabled = true; const ok = await loadDS(ev.target.value); if (!ok) renderBuild(); }}}, ...META.datasets.map(d => h('option', {value: d.inst, selected: d.inst === META.info.inst}, d.name + (d.contracts ? '' : ' (অপশন নেই)'))))) : null,
@@ -19896,8 +20148,10 @@ try{
 }catch(_){}
 function conditionSourceCatalog(){
   const rows=Array.isArray(META?.sources)?META.sources:[];
-  const seen=new Set();
+  const seen=new Set(),used=conditionSourcesUsed();
   return rows.filter(row=>{
+    if(Array.isArray(row)&&typeof row[0]==='string'&&row[0].startsWith('ref_')&&
+       !S?.general?.secondary_index&&!used.has(row[0]))return false;
     if(!Array.isArray(row)||typeof row[0]!=='string'||typeof row[1]!=='string'||typeof row[2]!=='string'||seen.has(row[0]))return false;
     seen.add(row[0]);return true;
   });
@@ -20066,10 +20320,10 @@ const MIR_SWAP = {orbh: 'orbl', orbl: 'orbh', donhi: 'donlo', donlo: 'donhi', bb
 const MIR_OP = {cross_above: 'cross_below', cross_below: 'cross_above', above: 'below', below: 'above', rising: 'falling', falling: 'rising'};
 const MIR_NEUTRAL = new Set(['adx', 'atr', 'volume', 'volsma', 'bbw', 'rng', 'body', 'bodyp', 'bodyatr', 'uw', 'lw', 'uwp', 'lwp', 'minsopen', 'cprw', 'orbr', 'gap', 'insb', 'nr7', 'rvol', 'number']);
 function caseHasFormula(c){
-  return ['entry','exit'].some(part=>(c[part]||[]).some(s=>s.left_formula||s.right_formula));
+  return ['entry','exit'].some(part=>(c[part]||[]).some(s=>s.left_formula||s.right_formula||String(s.l).startsWith('ref_')||String(s.r).startsWith('ref_')));
 }
 function mirrorCase(c) {
-  if(caseHasFormula(c))throw Error('Custom formulas must be mirrored explicitly by the user.');
+  if(caseHasFormula(c))throw Error('Custom formulas and secondary-index conditions must be mirrored explicitly by the user.');
   const m = JSON.parse(JSON.stringify(c));
   m.opt = c.opt === 'CE' ? 'PE' : 'CE'; m.name = c.name + ' → ' + m.opt + ' মিরর';
   const fl = s => {
@@ -20330,7 +20584,7 @@ function caseCard(ci) {
   const body = h('div', {class: 'body'});
   body.append(h('div', {style: 'flex:1 1 100%;display:flex;gap:7px;flex-wrap:wrap'},
     h('button', {class: 'btn s', on: {click: () => { S.cases.splice(ci + 1, 0, JSON.parse(JSON.stringify(c))); S.cases[ci + 1].name += ' copy'; persist(); renderBuild(); $('#status').textContent = '✓ Case কপি হয়েছে (নিচে)'; }}}, '⎘ হুবহু কপি'),
-    h('button', {class: 'btn s', disabled:caseHasFormula(c),title:caseHasFormula(c)?'Custom formulas require manual mirroring':'',on: {click: () => { S.cases.splice(ci + 1, 0, mirrorCase(c)); persist(); renderBuild(); $('#status').textContent = '✓ ' + (c.opt === 'CE' ? 'PE' : 'CE') + ' মিরর তৈরি — শর্তগুলো চোখে দেখে নিন'; }}}, '🔁 ' + (c.opt === 'CE' ? 'PE' : 'CE') + ' মিরর কপি')),
+    h('button', {class: 'btn s', disabled:caseHasFormula(c),title:caseHasFormula(c)?'Custom formulas and secondary rules require manual mirroring':'',on: {click: () => { S.cases.splice(ci + 1, 0, mirrorCase(c)); persist(); renderBuild(); $('#status').textContent = '✓ ' + (c.opt === 'CE' ? 'PE' : 'CE') + ' মিরর তৈরি — শর্তগুলো চোখে দেখে নিন'; }}}, '🔁 ' + (c.opt === 'CE' ? 'PE' : 'CE') + ' মিরর কপি')),
     F('Case নাম', txtCtl(p + '.name')),
     FC('চালু', chkCtl(p + '.on')),
     F('⚡ Quick Template', (() => { const sl = h('select', {}, h('option', {value: ''}, '— বেছে নিন —'), ...Object.keys(META.case_templates).map(k => h('option', {value: k}, META.case_templates[k].name))); sl.addEventListener('change', () => { if (sl.value && confirm('এই Case-এর ট্রিগার/বাস্কেট/লেগ টেমপ্লেট দিয়ে বদলাবে। চালিয়ে যাবেন?')) applyTemplate(ci, sl.value); else sl.value = ''; }); return sl; })()),
@@ -20514,6 +20768,34 @@ const statsRatio = (r, kind) => {
   return f2(r[kind]);
 };
 const statsSample = (values, count) => count>0?values.map(v=>Number.isFinite(v)?v.toFixed(1)+'%':'–'):values.map(()=> '–');
+const excursionBasisLabel=b=>b==='basket_model_margin_pct'?'Basket · modeled margin %':'Single leg · entry premium %';
+function tradeExcursionKnown(t){
+  if(!t||!Number.isFinite(t.mae)||!Number.isFinite(t.mfe)||t.mae<0||t.mfe<0)return false;
+  return t.basket?Number.isFinite(t.margin)&&t.margin>0&&Number.isFinite(t.mtm_low)&&Number.isFinite(t.mtm_peak)&&t.mtm_low<=t.mtm_peak:
+    Number.isFinite(t.entry)&&t.entry>0;
+}
+function legacySingleExcursions(trades){return Array.isArray(trades)&&trades.length>0&&trades.every(t=>!t.basket&&tradeExcursionKnown(t));}
+function renderExcursionEvidence(root,X,trades){
+  if(!X)return;
+  root.append(h('h3',{},'MAE / MFE · Historical excursion evidence'));
+  root.append(h('div',{class:'note'},'Single-leg premium % and modeled basket margin % have different denominators. Groups are not averaged; unknown observations are excluded and shown separately.'));
+  const legacy=!Array.isArray(X.groups);
+  const groups=legacy?(legacySingleExcursions(trades)?[{...X,basis:'single_entry_premium_pct',observed:trades.length,give_count:X.nw}]:[]):X.groups;
+  if(legacy&&!groups.length){root.append(h('div',{class:'note'},'Legacy mixed-basis or incomplete excursion aggregation is unavailable. Open the original observations or run a new report explicitly.'));return;}
+  if(!legacy)root.append(h('div',{class:'note'},'Observed '+X.observed+' / '+X.total+' trades · unknown '+X.unknown+'.'));
+  for(const G of groups){
+    root.append(h('h4',{},excursionBasisLabel(G.basis)+' · '+G.observed+' observed trades'));
+    const q=(a,n)=>statsSample(a,n);
+    root.append(tbl(['','মধ্যম','৭৫%','৯০%','সর্বোচ্চ'],[
+      ['জেতা ট্রেডের MAE ('+G.nw+'টি)'].concat(q(G.mae_w,G.nw)),['হারা ট্রেডের MAE ('+G.nl+'টি)'].concat(q(G.mae_l,G.nl))]));
+    root.append(tbl(['','২৫%','মধ্যম','৭৫%','৯০%'],[
+      ['জেতা ট্রেডের MFE'].concat(q(G.mfe_w,G.nw)),['হারা ট্রেডের MFE'].concat(q(G.mfe_l,G.nl))]));
+    const give=G.give_count>0&&G.give_med!=null?('Median '+f1(G.give_med)+' pp, mean '+f1(G.give_avg)+' pp ('+G.give_count+' winners)'):'No comparable winning-trade sample';
+    const touch=G.nl>0?f1(G.l_touch['10'])+'% reached +10%; '+f1(G.l_touch['20'])+'% reached +20%':'No losing-trade sample';
+    root.append(h('div',{class:'note'},'Modeled giveback: '+give+'. Losing-trade excursion: '+touch+'. Flat trades excluded: '+(G.flat??0)+'.'));
+  }
+  root.append(h('div',{class:'note'},'Descriptive evidence only. Counterfactual SL, target and trailing changes require independent user-directed engine runs and out-of-sample evaluation; no guarantee of execution or profitability.'));
+}
 const ddPeakLabel=I=>I.peak_at_initial_capital?'Initial capital':I.peak_date||'–';
 const ddRecoveryLabel=I=>I.state==='no_drawdown'?'No drawdown':I.recovered?(I.rec_date||'Recovered'):'Not yet recovered';
 const tbl = (head, rows, mh) => h('div', {class: 'scroll', style: 'max-height:' + (mh || 'none'), html: '<table><tr>' + head.map(x => '<th>' + x + '</th>').join('') + '</tr>' + rows.map(r => '<tr>' + r.map(c => '<td>' + c + '</td>').join('') + '</tr>').join('') + '</table>'});
@@ -20877,21 +21159,7 @@ function renderResultContent(res) {
   grpTable(root,'Days to expiry (DTE)',N.by_dte,'dte',A.n,A.net);
   grpTable(root,'Holding duration',N.by_hold,'holding',A.n,A.net);
   grpTable(root,'Entry premium (₹)',N.by_prem,'premium',A.n,A.net);
-  const X = N.exc;
-  if (X) {
-    root.append(h('h3', {}, 'MAE / MFE · Historical excursion evidence'));
-    root.append(h('div', {class: 'note'}, 'MAE/MFE describe modeled adverse/favorable excursion: premium % for single legs, margin-relative % for baskets where available. Mixed bases are not directly comparable; flat trades are separate.'));
-    const q = (a,n) => statsSample(a,n);
-    root.append(tbl(['', 'মধ্যম', '৭৫%', '৯০%', 'সর্বোচ্চ'], [
-      ['জেতা ট্রেডের MAE (' + X.nw + 'টি)'].concat(q(X.mae_w,X.nw)), ['হারা ট্রেডের MAE (' + X.nl + 'টি)'].concat(q(X.mae_l,X.nl))]));
-    root.append(h('div', {class: 'note'}, 'These historical percentiles do not establish a safe stop-loss level or predict future results.'));
-    root.append(tbl(['', '২৫%', 'মধ্যম', '৭৫%', '৯০%'], [
-      ['জেতা ট্রেডের MFE'].concat(q(X.mfe_w,X.nw)), ['হারা ট্রেডের MFE'].concat(q(X.mfe_l,X.nl))]));
-    const give=X.nw>0?'Median '+f1(X.give_med)+'%, mean '+f1(X.give_avg)+'%':'No winning-trade sample';
-    const touch=X.nl>0?f1(X.l_touch['10'])+'% reached +10%; '+f1(X.l_touch['20'])+'% reached +20%':'No losing-trade sample';
-    root.append(h('div',{class:'note'},'Modeled giveback: '+give+'. Losing-trade excursion: '+touch+'.'+(Number.isInteger(X.flat)?' Flat trades excluded: '+X.flat+'.':'')));
-    root.append(h('div', {class: 'note'}, 'Descriptive evidence only. Counterfactual SL, target and trailing changes require independent user-directed engine runs and out-of-sample evaluation; no guarantee of execution or profitability.'));
-  }
+  renderExcursionEvidence(root,N.exc,res.trades);
   const sk = Object.entries(M.skipped).filter(([, v]) => v > 0);
   if (sk.length) root.append(h('div', {class: 'note'}, 'বাদ পড়া সিগন্যাল: ' + sk.map(([k, v]) => k + ' ' + v).join(', ')));
   if(N.adv&&!N.adv.err)drawAdv(root,N.adv);
@@ -20945,7 +21213,7 @@ function renderResultContent(res) {
     const rows=visible.slice(start,end).map(({trade:t,index})=>h('tr',{'data-i':String(index),tabindex:0,'aria-label':'Replay trade '+(index+1),style:'cursor:pointer'},
       td(index+1),td(t.date),td(t.side),td(t.in),td(t.out),td(t.entry),td(t.exit),
       td(liqLots(t)),td(liqNum(t.qty)),td(liqVol(t.liquidity)),td(liqNum(t.liquidity?.oi)),
-      td(tradeEntryVolumeLabel(t)),td(legTxt(t)),td(t.mae),td(t.mfe),td(t.r),
+      td(tradeEntryVolumeLabel(t)),td(legTxt(t)),td(tradeExcursionKnown(t)?t.mae:null),td(tradeExcursionKnown(t)?t.mfe:null),td(t.r),
       td(Number.isFinite(t.net)?t.net.toFixed(2):'–',{class:cls(t.net)})));
     if(!rows.length)rows.push(h('tr',{},td('No trades in this selected date',{colspan:17,class:'note'})));
     tbody.replaceChildren(...rows);
@@ -21127,7 +21395,7 @@ function drawAdv(root, V) {
     ['Sortino', f2(V.sortino), 'শুধু লসের ওঠানামা ধরে'],
     ['Calmar (বার্ষিক নেট ÷ Max DD)', f2(V.calmar), '১+ গ্রহণযোগ্য'],
     ['SQN', f2(V.sqn), '২+ ভালো, ৩+ খুব ভালো (১০০+ ট্রেডে অর্থপূর্ণ)'],
-    ['E-ratio (গড় MFE ÷ গড় MAE)', f2(V.eratio), '১-এর বেশি = এন্ট্রিতে সামান্য ধার আছে'],
+    ['E-ratio (গড় MFE ÷ গড় MAE)', (V.excursion_evidence||legacySingleExcursions(LAST?.trades))?f2(V.eratio):'Unavailable', 'Comparable modeled excursion basis only; not proven entry edge'],
     ['বার্ষিক নেট (আনুমানিক)', pn(V.ann_net) + ' (' + V.ann_pct.toFixed(0) + '% মূলধনের)', V.days + ' ট্রেডিং-দিনের ভিত্তিতে'],
     ['সবচেয়ে লম্বা আন্ডারওয়াটার', V.uw_max + ' দিন', 'এখন: ' + V.uw_now + ' দিন'],
     ['গড় নথিভুক্ত মডেল বিনিয়োগ', V.avg_deployed==null?'Unavailable':inr(V.avg_deployed), 'ROI: '+(V.roi_deployed==null?'Unavailable':V.roi_deployed.toFixed(1)+'%')+(V.deployment_coverage?' · '+V.deployment_coverage.observed+'/'+V.deployment_coverage.total+' trades with deployment evidence':'')],
@@ -21166,32 +21434,51 @@ function drawAdv(root, V) {
     root.append(tbl(['এন্ট্রির পর','Complete horizon / trades','গড় MFE %','গড় MAE %','E-ratio'],V.eratio_decay.map(e=>[e.min+' মিনিট',e.n+' / '+(e.total??'–'),e.mfe.toFixed(1),e.mae.toFixed(1),e.ratio==null?'Unavailable':f2(e.ratio)])));
     root.append(h('div', {class: 'note'}, 'Counterfactual post-entry excursion, not actual trade P&L. Only complete observed horizons are included. Selecting a time-stop here does not establish an out-of-sample edge.'));
   }
-  /* MAE/MFE স্ক্যাটার */
+  /* MAE/MFE scatter: independent denominators, no aggregate overlay. */
   root.append(h('h3', {}, '🎯 MAE বনাম MFE (প্রতি ট্রেড)'));
-  const cv = h('canvas', {style: 'width:100%;height:230px;background:#10151d;border-radius:10px'});
-  root.append(cv);
-  root.append(h('div', {class: 'note'}, 'অনুভূমিক = সর্বোচ্চ উল্টো যাওয়া (MAE %), উল্লম্ব = সর্বোচ্চ ফেভারে যাওয়া (MFE %)। সবুজ = জেতা, লাল = হারা। ঐতিহাসিক বণ্টন দেখে স্টপ বদলানোর সিদ্ধান্ত নেওয়া যায় না। আলাদা ডেটায় নিয়ম যাচাই করুন।'));
-  const draw = () => {
-    if (!cv.isConnected || !cv.clientWidth) return;
-    const W = cv.clientWidth || 340, H = 230, dpr = Math.min(window.devicePixelRatio || 1, 2);
-    cv.width = W * dpr; cv.height = H * dpr; const g = cv.getContext('2d'); g.scale(dpr, dpr);
-    let slv = null, tpv = null;
-    try { const cs = (JSON.parse(LASTRUN || JSON.stringify(S)).cases || []).filter(c => c.on); const c = cs[0]; if (c && !(c.legs && c.legs.length > 1)) { if (c.sl && c.sl.mode === 'pct') slv = +c.sl.val; if (c.tp && c.tp.mode === 'pct') tpv = +c.tp.val; } } catch (e) {}
-    const P = V.scatter, mx = Math.max(10, slv || 0, ...P.map(p => p[0])) * 1.05, my = Math.max(10, tpv || 0, ...P.map(p => p[1])) * 1.05, L = 34, B = 20;
-    g.strokeStyle = '#1c2431'; g.fillStyle = '#7d889b'; g.font = '10px sans-serif';
-    for (let i = 0; i <= 4; i++) {
-      const x = L + (W - L - 6) * i / 4, y = 6 + (H - B - 6) * (1 - i / 4);
-      g.beginPath(); g.moveTo(x, 6); g.lineTo(x, H - B); g.stroke(); g.beginPath(); g.moveTo(L, y); g.lineTo(W - 6, y); g.stroke();
-      g.textAlign = 'center'; g.fillText((mx * i / 4).toFixed(0), x, H - 6); g.textAlign = 'right'; g.fillText((my * i / 4).toFixed(0), L - 3, y + 3);
-    }
-    const XX = v => L + v / mx * (W - L - 6), YY = v => 6 + (H - B - 6) * (1 - v / my);
-    P.forEach(p => { g.fillStyle = p[2] ? 'rgba(38,194,129,.55)' : 'rgba(255,93,93,.55)'; g.beginPath(); g.arc(XX(p[0]), YY(p[1]), 2.6, 0, 6.3); g.fill(); });
-    g.setLineDash([5, 3]); g.lineWidth = 1.3; g.font = 'bold 10px sans-serif';
-    if (slv) { g.strokeStyle = '#ff5d5d'; g.beginPath(); g.moveTo(XX(slv), 6); g.lineTo(XX(slv), H - B); g.stroke(); g.fillStyle = '#ff5d5d'; g.textAlign = 'left'; g.fillText('SL ' + slv + '%', XX(slv) + 3, 16); }
-    if (tpv) { g.strokeStyle = '#26c281'; g.beginPath(); g.moveTo(L, YY(tpv)); g.lineTo(W - 6, YY(tpv)); g.stroke(); g.fillStyle = '#26c281'; g.textAlign = 'right'; g.fillText('TP ' + tpv + '%', W - 8, YY(tpv) - 3); }
-    g.setLineDash([]);
-  };
-  SCAT_REDRAW = draw; setTimeout(draw, 0);
+  const ev=V.excursion_evidence;
+  const groups=Array.isArray(ev?.groups)?ev.groups:(legacySingleExcursions(LAST?.trades)&&Array.isArray(V.scatter)?[
+    {basis:'single_entry_premium_pct',scatter:V.scatter,eratio:V.eratio,observed:V.scatter.length,legacy:true}]:[]);
+  const draws=[];
+  if(ev)root.append(h('div',{class:'note'},'Observed '+ev.observed+' / '+ev.total+' trades · unknown '+ev.unknown+'.'));
+  if(!groups.length)root.append(h('div',{class:'note'},'Comparable excursion evidence unavailable.'));
+  for(const group of groups){
+    root.append(h('h4',{},excursionBasisLabel(group.basis)+' · E-ratio '+f2(group.eratio)+' · '+group.observed+' observations'));
+    const cv=h('canvas',{style:'width:100%;height:230px;background:#10151d;border-radius:10px',role:'img','aria-label':excursionBasisLabel(group.basis)+' MAE/MFE scatter'});
+    root.append(cv,h('div',{class:'note'},'Horizontal MAE %, vertical MFE %. Green = win, red = loss, gray = flat'+(group.legacy?' (legacy loss/flat distinction unavailable)':'')+'. Display up to 1500 observations per group; historical model only.'));
+    const draw=()=>{
+      if(!cv.isConnected||!cv.clientWidth)return;
+      const W=cv.clientWidth||340,H=230,dpr=Math.min(window.devicePixelRatio||1,2);cv.width=W*dpr;cv.height=H*dpr;
+      const g=cv.getContext('2d');g.scale(dpr,dpr);
+      const P=group.scatter,L=34,B=20;
+      let slv=null,tpv=null;
+      // A single active single-leg strategy has comparable premium controls;
+      // never overlay the first case's limits onto heterogeneous strategies.
+      try{
+        const cases=JSON.parse(LASTRUN||JSON.stringify(S)).cases.filter(c=>c.on);
+        const c=cases.length===1?cases[0]:null;
+        if(group.basis==='single_entry_premium_pct'&&c&&!(c.legs?.length>1)){
+          if(c.sl?.mode==='pct'&&Number.isFinite(+c.sl.val)&&+c.sl.val>0)slv=+c.sl.val;
+          if(c.tp?.mode==='pct'&&Number.isFinite(+c.tp.val)&&+c.tp.val>0)tpv=+c.tp.val;
+        }
+      }catch(e){}
+      const mx=Math.max(10,slv||0,...P.map(p=>p[0]))*1.05,my=Math.max(10,tpv||0,...P.map(p=>p[1]))*1.05;
+      g.strokeStyle='#1c2431';g.fillStyle='#7d889b';g.font='10px sans-serif';
+      for(let i=0;i<=4;i++){
+        const x=L+(W-L-6)*i/4,y=6+(H-B-6)*(1-i/4);
+        g.beginPath();g.moveTo(x,6);g.lineTo(x,H-B);g.stroke();g.beginPath();g.moveTo(L,y);g.lineTo(W-6,y);g.stroke();
+        g.textAlign='center';g.fillText((mx*i/4).toFixed(0),x,H-6);g.textAlign='right';g.fillText((my*i/4).toFixed(0),L-3,y+3);
+      }
+      const XX=v=>L+v/mx*(W-L-6),YY=v=>6+(H-B-6)*(1-v/my);
+      P.forEach(p=>{g.fillStyle=p[2]===1?'rgba(38,194,129,.55)':p[2]===-1?'rgba(255,93,93,.55)':'rgba(160,170,180,.55)';g.beginPath();g.arc(XX(p[0]),YY(p[1]),2.6,0,6.3);g.fill();});
+      g.setLineDash([5,3]);g.lineWidth=1.3;g.font='bold 10px sans-serif';
+      if(slv){g.strokeStyle='#ff5d5d';g.beginPath();g.moveTo(XX(slv),6);g.lineTo(XX(slv),H-B);g.stroke();g.fillStyle='#ff5d5d';g.textAlign='left';g.fillText('SL '+slv+'%',XX(slv)+3,16);}
+      if(tpv){g.strokeStyle='#26c281';g.beginPath();g.moveTo(L,YY(tpv));g.lineTo(W-6,YY(tpv));g.stroke();g.fillStyle='#26c281';g.textAlign='right';g.fillText('TP '+tpv+'%',W-8,YY(tpv)-3);}
+      g.setLineDash([]);
+    };
+    draws.push(draw);
+  }
+  SCAT_REDRAW=()=>draws.forEach(draw=>draw());setTimeout(SCAT_REDRAW,0);
   /* হিটম্যাপ: দিন × সময় */
   const slots = [...new Set(V.heat_slot.map(x => x.slot))].sort(), dows = ['সোম', 'মঙ্গল', 'বুধ', 'বৃহ', 'শুক্র'];
   const hm = {}; let m1 = 1; V.heat_slot.forEach(x => { hm[x.dow + x.slot] = x.net; m1 = Math.max(m1, Math.abs(x.net)); });
@@ -21664,7 +21951,7 @@ async function openChart(i, legIndex=0, focusLeg=false) {
       h('span', {style: 'font-weight:600'}, T.side), h('b', {style: 'font-size:20px;color:' + pc}, inr(T.net))),
     h('div', {style: 'font-size:12px;color:#8b96a8;margin-top:4px'}, 'এক্সপায়ারি ' + T.expiry + ' · DTE ' + T.dte),
     h('div', {style: 'display:flex;flex-wrap:wrap;gap:6px;margin-top:8px'},
-      [['ইন', T.in + ' @ ' + T.entry], ['আউট', T.out + ' @ ' + T.exit], ['কারণ', T.reason], ['হোল্ড', T.hold + ' মি'], ['MAE', T.mae + '%'], ['MFE', T.mfe + '%'], ['R', T.r == null ? '–' : T.r]]
+      [['ইন', T.in + ' @ ' + T.entry], ['আউট', T.out + ' @ ' + T.exit], ['কারণ', T.reason], ['হোল্ড', T.hold + ' মি'], ['MAE', Number.isFinite(T.mae)&&T.mae>=0&&Number.isFinite(T.entry)&&T.entry>0?T.mae+'%':'Unavailable'], ['MFE', Number.isFinite(T.mfe)&&T.mfe>=0&&Number.isFinite(T.entry)&&T.entry>0?T.mfe+'%':'Unavailable'], ['R', T.r == null ? '–' : T.r]]
         .map(([k, v]) => h('span', {style: 'font-size:11px;background:#1b2330;border:1px solid #2a3445;border-radius:6px;padding:2px 7px'}, k + ' ', h('b', {}, String(v))))),
     (T.legs && !T.basket) ? h('div', {style: 'margin-top:8px;font-size:11px;color:#8b96a8'}, 'আংশিক বুকিং: ', T.legs.map(l => h('span', {style: 'display:inline-block;margin:2px 6px 0 0;background:#1b2330;border:1px solid #2a3445;border-radius:6px;padding:2px 7px;color:#e8ebf0'}, l.why + ' ×' + l.q + ' লট @ ' + l.px + ' (' + l.t + ')'))) : null));
   ov.append(h('section',{id:'tradeLiquidityDetails',style:'margin:8px 10px'},h('h3',{},'Trade Details · Entry / Exit liquidity & quantity'),
@@ -24503,7 +24790,8 @@ function drawSeries(cv, ys, ts, marks, zero) {
 function drawPaperStat() {
   const root = $('#pp-stat'); if (!root) return;
   const P = PP.last;
-  const sig = JSON.stringify([P && P.status, P && P.msg, P && P.now, P && P.stats && P.stats.n, P && P.live_pnl, P && P.open && P.open.net, P && P.events && P.events.length, P && P.mtm && P.mtm.length, PP.stopping, P && P.days_done, P && P.feed_recovery]);
+  const opens = Array.isArray(P?.open_trades) ? P.open_trades : P?.open ? [P.open] : [];
+  const sig = JSON.stringify([P && P.status, P && P.msg, P && P.now, P && P.stats && P.stats.n, P && P.live_pnl, opens, P?.open_trade_coverage, P && P.events && P.events.length, P && P.mtm && P.mtm.length, PP.stopping, P && P.days_done, P && P.feed_recovery]);
   if (sig === PP.sig) return; PP.sig = sig;
   root.innerHTML = '';
   if (!P) return;
@@ -24530,6 +24818,10 @@ function drawPaperStat() {
   root.append(h('div', {class: 'kpis'},
     h('div', {class: 'kpi hero ' + (P.live_pnl >= 0 ? 'up' : 'dn')}, h('small', {}, 'মোট P&L (খোলা ট্রেড সহ)'), h('b', {class: cls(P.live_pnl)}, inr(P.live_pnl))),
     [['বন্ধ ট্রেড', st.n], ['Win%', st.win.toFixed(0) + '%'], ['PF', f2(st.pf)], ['সর্বোচ্চ DD', inr(st.dd)]].map(([k, v]) => h('div', {class: 'kpi'}, h('small', {}, k), h('b', {}, String(v))))));
+  if (typeof P.closed_trade_pnl === 'number' && typeof P.open_trade_mtm === 'number')
+    root.append(h('div', {class:'note'}, 'Closed trade P&L '+inr(P.closed_trade_pnl)+' · Open trade MTM '+inr(P.open_trade_mtm)+' (includes booked portions of open baskets)'));
+  if (P.open_trade_coverage === 'legacy_single' || (!Array.isArray(P.open_trades) && P.open))
+    root.append(h('div', {class:'note'}, 'Legacy receipt: only one saved open-trade summary; total/open coverage may be incomplete.'));
   if (P.spot && P.spot.length > 1) {
     root.append(h('h3', {}, '📈 লাইভ স্পট (আজ) ও এন্ট্রি/এক্সিট'));
     const c1 = h('canvas', {style: 'width:100%;height:170px;background:#10151d;border-radius:10px'}); root.append(c1);
@@ -24540,15 +24832,25 @@ function drawPaperStat() {
     const c2 = h('canvas', {style: 'width:100%;height:150px;background:#10151d;border-radius:10px'}); root.append(c2);
     setTimeout(() => drawSeries(c2, P.mtm.map(x => x[1]), P.mtm.map(x => x[0] % 1440), [], true), 0);
   }
-  if (P.open) {
-    const o = P.open;
-    root.append(h('h3', {}, '🟢 চলমান ট্রেড'));
-    root.append(tbl(['ট্রেড', 'ইন', 'এন্ট্রি', 'বাকি লট', 'Lots × size', 'Qty', 'Prev vol', 'OI', 'Liquidity', 'SL', 'টার্গেট', 'MTM নেট ₹'], [[o.side, o.in, o.entry, o.rem + '/' + o.lots, liqLots(o), liqNum(o.qty), liqVol(o.liquidity), liqNum(o.liquidity?.oi), liqText(o.liquidity), o.slx == null ? '–' : o.slx.toFixed(1), o.tpx == null ? '–' : o.tpx.toFixed(1), pn(o.net)]]));
+  if (opens.length) {
+    root.append(h('h3', {}, '🟢 চলমান ট্রেড ('+opens.length+')'));
+    const headings=['Case', 'ট্রেড', 'ইন', 'এন্ট্রি', 'বাকি লট', 'Lots × size', 'Qty', 'Prev vol', 'OI', 'Liquidity', 'SL', 'টার্গেট', 'MTM নেট ₹'];
+    const rows=opens.map(o=>[
+      Number.isSafeInteger(o.case_index)&&o.case_index>=0?'Case '+(o.case_index+1)+' · '+(o.case||''):(o.case||'Legacy case'),
+      o.side, o.in, o.entry, o.rem + '/' + o.lots, liqLots(o), liqNum(o.qty), liqVol(o.liquidity), liqNum(o.liquidity?.oi),
+      liqText(o.liquidity), o.slx == null ? '–' : o.slx.toFixed(1), o.tpx == null ? '–' : o.tpx.toFixed(1), inr(o.net)]);
+    // Display stored case labels as text, never executable HTML.
+    root.append(h('div',{class:'scroll'},h('table',{},h('thead',{},h('tr',{},headings.map(x=>h('th',{},x)))),
+      h('tbody',{},rows.map((row,i)=>h('tr',{'data-case-index':opens[i].case_index},row.map((cell,j)=>h('td',
+        j===row.length-1?{class:cls(opens[i].net)}:{},String(cell??'–')))))))));
     root.append(h('div', {class: 'note'}, 'MTM = এখনই বেরোলে যা হতো (খরচ সহ)। SL/টার্গেট = এই মুহূর্তের স্তর।'));
   }
   if (P.events && P.events.length) {
     root.append(h('h3', {}, 'ঘটনা-লগ'));
-    root.append(h('div', {class: 'card'}, h('div', {class: 'body'}, h('div', {class: 'scroll', style: 'flex:1 1 100%;max-height:230px', html: P.events.slice(-40).reverse().map(e => '<div style="margin:2px 0"><span style="color:var(--mut)">' + e.day.slice(5) + ' ' + e.t + '</span> <b style="color:' + ({ENTRY: '#7fe0a8', EXIT: '#ff9aa4', PARTIAL: '#f5c542'}[e.k] || '#fff') + '">' + e.k + '</b> ' + e.msg + '</div>').join('')}))));
+    const eventRows=P.events.slice(-40).reverse().map(e=>h('div',{style:'margin:2px 0'},
+      h('span',{style:'color:var(--mut)'},e.day.slice(5)+' '+e.t),' ',
+      h('b',{style:'color:'+({ENTRY:'#7fe0a8',EXIT:'#ff9aa4',PARTIAL:'#f5c542'}[e.k]||'#fff')},e.k),' ',e.msg));
+    root.append(h('div',{class:'card'},h('div',{class:'body'},h('div',{class:'scroll',style:'flex:1 1 100%;max-height:230px'},eventRows))));
   }
   if (P.trades && P.trades.length) {
     root.append(h('h3', {}, 'বন্ধ হওয়া ট্রেড (' + P.trades.length + ')'));
@@ -25017,6 +25319,7 @@ window.addEventListener('hashchange',()=>{
   if(CUR_TAB!==target||raw!==target)showTab(raw);
 });
 $('#run').addEventListener('click',async()=>{
+  if(S?.general?.secondary_index){const status=$('#status');if(status)status.textContent='Secondary-index rules are historical saved setup research only. Save to Secure Library and open Screener → Saved Strategy Historical Entry Conditions.';return;}
   if(GB_DRAFT_RECOVERY){const status=$('#status');if(status)status.textContent=GB_DRAFT_RECOVERY_BLOCKED;return;}
   const invalid=$('#t-build input[data-gb-draft-number][aria-invalid="true"]');
   if(invalid){

@@ -283,6 +283,13 @@ SOURCES = [
     ("rvol", "Relative Volume (Volume ÷ Vol SMA)", "প্রাইস অ্যাকশন / SMC"),
     ("vrpz", "VRP z-স্কোর (আগের দিনের ATM IV − Yang-Zhang ভোল, ৬০-দিনের z)", "ভোলাটিলিটি (অপশন ডেটা লাগে)"),
 ]
+# Explicit secondary index sources exist only in pinned historical setup
+# research. The canonical single-instrument compute_sources never fabricates
+# these arrays; normal model/trading boundaries reject a secondary binding.
+SECONDARY_INDEX_CODES=frozenset(("N50","BN","FIN","SEN"))
+SECONDARY_SOURCE_IDS=frozenset(("ref_open","ref_high","ref_low","ref_close","ref_volume"))
+SOURCES += [(key,"Secondary index "+key[4:].title()+" (historical only)","Paired index research")
+            for key in sorted(SECONDARY_SOURCE_IDS)]
 SRC_IDS = {s[0] for s in SOURCES}
 OPS = [("cross_above", "Crosses Above"), ("cross_below", "Crosses Below"), ("above", "Is Above"),
        ("below", "Is Below"), ("rising", "Is Rising"), ("falling", "Is Falling")]

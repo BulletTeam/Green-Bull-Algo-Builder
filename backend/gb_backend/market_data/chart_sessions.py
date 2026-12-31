@@ -69,6 +69,29 @@ class ChartSessions:
                 self.recovery_deadlines[key]=(lease,deadline)
             return True
 
+    def health_counts(self):
+        """Aggregate bounded registry liveness, never expose owners or tokens."""
+        states=("connecting","receiving","stopping","stopped","failed","inactive","revoked","unavailable")
+        counts=dict.fromkeys(states,0);alive=0
+        with self.lock:
+            if len(self.sessions)>64:return dict(state="unavailable")
+            for key,lease in self.sessions.items():
+                if key in self.revoked:
+                    counts["revoked"]+=1
+                    continue
+                try:status=self.engine.status(key,lease[0])
+                except Exception:status=None
+                if (not isinstance(status,dict) or status.get("state") not in states[:5]
+                        or type(status.get("worker_alive")) is not bool):
+                    counts["unavailable"]+=1;continue
+                state=status["state"]
+                if not status["worker_alive"] and state in ("connecting","receiving","stopping"):
+                    state="unavailable"
+                counts[state]+=1
+                alive+=int(status["worker_alive"])
+            return dict(state="closed" if self.closed else "observed" if self.sessions else "idle",
+                        sessions=len(self.sessions),worker_alive=alive,**counts)
+
     def recovery_lease(self,key,revision):
         """Return an exact trusted process lease, never an arbitrary browser scope."""
         with self.lock:
