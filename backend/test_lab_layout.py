@@ -158,6 +158,21 @@ class LabTests(TestCase):
         self.assertEqual(registry["sheet"]["context_binding"],"explicit_reference")
         self.assertEqual(registry["strategy"]["required_inputs"],["authorized_strategy_revision"])
         self.assertIn("exact_contract_identity",registry["depth"]["required_inputs"])
+        for key in ("option_risk","option_sensitivity"):
+            self.assertEqual(registry[key]["required_inputs"],
+                             ["compatible_selection","explicit_model_assumptions"])
+        self.assertEqual(registry["transaction_cost"]["required_inputs"],
+                         ["explicit_model_assumptions_or_authorized_run_receipt"])
+        # The entire canonical registry is emitted to Desk before its adapter
+        # JS; verify the same input contract is exposed, not a divergent copy.
+        import json
+        from gb_backend.web.desk import lab_dock
+        prefix="const DOCK_REGISTRY="
+        self.assertTrue(lab_dock.JS.startswith(prefix))
+        emitted,end=json.JSONDecoder().raw_decode(lab_dock.JS[len(prefix):])
+        self.assertEqual(emitted,registry)
+        self.assertEqual(lab_dock.JS[len(prefix)+end],";")
+
         for tool in registry.values():
             self.assertEqual(tool["availability"],"conditional_on_authorized_inputs")
             self.assertEqual(tool["max_panels_per_lab"],8)

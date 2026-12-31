@@ -109,7 +109,11 @@ def _requirements(tool):
     if tool=="notes":return ["explicit_authorized_references"]
     if tool=="sheet":return ["explicit_authorized_cells"]
     if tool=="strategy":return ["authorized_strategy_revision"]
-    if tool in ("payoff","greeks","premium","vol_scenario","time_scenario","exposure","parity","surface","scenario"):
+    # The risk views consume a selected option draft and model terms, not
+    # observed quotes. The cost view has two alternative entry points:
+    # hypothetical assumptions, or an explicitly authorized existing run.
+    if tool=="transaction_cost":return ["explicit_model_assumptions_or_authorized_run_receipt"]
+    if tool in ("payoff","greeks","premium","vol_scenario","time_scenario","exposure","parity","surface","scenario","option_risk","option_sensitivity"):
         return ["compatible_selection","explicit_model_assumptions"]
     if tool in ("strikes","depth","straddle_chart","historical_options","oi_timeflow","option_levels"):
         return ["exact_contract_identity","authorized_derivative_evidence"]
