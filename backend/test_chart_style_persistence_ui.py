@@ -17,6 +17,7 @@ const assert=require('node:assert/strict');
 let quantChartRequest=0,quantInstrumentRev=0,gbQuantPage='mchart',quantInstrumentReport=null;
 let quantSelectedInstrument={exchange:'INDEX',symbol:'BN'},quantInstrumentChart=null,owner='owner-a';
 const quantPopup={viewport(){}},quantSession={account:()=>owner};
+let visionRefreshes=0;const quantBuilder={refreshChartContext(){assert.equal(quantInstrumentReport,null);visionRefreshes++;}};
 const nodes=new Map();
 const $=id=>{if(!nodes.has(id))nodes.set(id,{replaceChildren(){}});return nodes.get(id);};
 function chart(){
@@ -39,7 +40,7 @@ const e=reopen('archive');assert.equal(e.displayStyle,'candlestick');choose(e,'h
 quantSelectedInstrument={exchange:'INDEX',symbol:'BN'};
 assert.equal(reopen('archive').displayStyle,'line');
 const f=quantInstrumentChart;choose(f,'invalid-style');assert.equal(f.displayStyle,'line');
-owner='owner-b';choose(f,'ohlc');clearQuantInstrument(true);
+owner='owner-b';choose(f,'ohlc');clearQuantInstrument(true);assert.equal(visionRefreshes,1);
 quantSelectedInstrument={exchange:'INDEX',symbol:'BN'};
 assert.equal(reopen('archive').displayStyle,'candlestick');
 assert.equal(reopen('provider-minutes').displayStyle,'candlestick');

@@ -427,6 +427,37 @@ def _quant_scanner(browser, origin, alice, bob):
         p.locator("#quantChartOpen").click()
         expect(p.locator("#quantChartPlot svg")).to_be_visible()
         expect(p.locator("#quantChartStatus")).to_contain_text("NSE · FIXTUREB")
+        # Same pure Desk image engine, on normal phone chart entry. Image bytes
+        # stay inside the tab; only explicit matching sends exact ticker scope.
+        from base64 import b64decode
+        png=p.evaluate("""() => {
+            const c=document.createElement('canvas'); c.width=380;c.height=225;
+            const ctx=c.getContext('2d');ctx.fillStyle='#101820';ctx.fillRect(0,0,c.width,c.height);
+            const ys=[118,112,94,82,97,101,112,104,79,65,75,90,97,82,71,48,62,77,85,66];
+            for(let i=0;i<ys.length;i++){const x=24+16*i,y=ys[i];ctx.fillStyle=i%3?'#089981':'#f23645';ctx.fillRect(x,y,1,26);ctx.fillRect(x-3,y+5,7,14);}
+            return c.toDataURL('image/png').split(',')[1];
+        }""")
+        p.locator("#gbLauncher").click()
+        p.locator("#gbPhoneVision summary").click()
+        expect(p.locator("#gbPhoneVisionScope")).to_contain_text("NSE:FIXTUREB")
+        count_before=sum(x.endswith("/api/workspace/instrument/research") for x in requests)
+        p.locator("#gbPhoneVisionFile").set_input_files({"name":"raw-candle-fixture.png","mimeType":"image/png","buffer":b64decode(png)})
+        p.locator("#gbPhoneVisionScan").click()
+        expect(p.locator("#gbPhoneVisionResult")).to_contain_text("Recent visible swings rise")
+        expect(p.locator("#gbPhoneVisionResult")).to_contain_text("stored market-data match are unverified")
+        expect(p.locator("#gbPhoneVisionResult canvas")).to_have_count(1)
+        assert sum(x.endswith("/api/workspace/instrument/research") for x in requests)==count_before
+        p.locator("#gbPhoneVisionLast").fill(body["bars"][-1]["day"])
+        with p.expect_response(lambda r:r.url==origin+"/api/workspace/instrument/research") as compared:
+            p.locator("#gbPhoneVisionMatch").click()
+        assert compared.value.ok and compared.value.request.header_value("x-gb-principal")==alice_uid
+        assert compared.value.request.post_data_json=={"exchange":"NSE","symbol":"FIXTUREB"}
+        expect(p.locator("#gbPhoneVisionMarket")).to_contain_text("No indicators shown.")
+        p.locator("#gbClose").click()
+        expect(p.locator("#gbPhoneVisionFile")).to_have_value("")
+        expect(p.locator("#gbPhoneVisionResult")).to_be_empty()
+        print("QUANT PHONE CHART VISION PASS: exact shared local geometry, no upload; explicit current equity scope; unverified basis/mismatch denied; close clears image",flush=True)
+
         advanced=p.locator("#quantAdvancedResearchCard")
         research_requests=[]
         def track_chart_research(req):
@@ -586,6 +617,23 @@ def _quant_scanner(browser, origin, alice, bob):
         p.locator("#gbPrivateHistoryLoad").click()
         expect(p.locator("#gbPrivateHistoryStatus")).to_have_text("No saved answers.")
         print("QUANT PRIVATE AI MEMORY PASS: explicit exact command consent, receipt, close/reopen, foreign owner denial, confirmed forget",flush=True)
+        p.locator("#gbCommand").fill("research NSE:FIXTUREB")
+        model=p.get_by_label("Highlight verified evidence with local model",exact=True)
+        expect(model).not_to_be_checked()
+        model.check()
+        with p.expect_response(lambda r:r.url==origin+"/api/workspace/gb-ai/query") as explained:
+            p.locator("#gbSubmit").click()
+        assert explained.value.ok,explained.value.text()
+        assert explained.value.request.post_data_json=={"command":"research NSE:FIXTUREB","context":None,"explain":True}
+        # Disposable CI deliberately configures no local model transport.
+        assert explained.value.json()["model_review"]=={"state":"not_configured","items":[]}
+        expect(p.locator("#gbResult")).to_contain_text("Local model not configured.")
+        expect(model).not_to_be_checked()
+        p.locator("#gbCommand").fill("risk NSE:FIXTUREB")
+        with p.expect_response(lambda r:r.url==origin+"/api/workspace/gb-ai/command") as deterministic:
+            p.locator("#gbSubmit").click()
+        assert deterministic.value.ok and "explain" not in deterministic.value.request.post_data_json
+        print("QUANT OPTIONAL LOCAL MODEL REVIEW PASS: exact explicit request, not configured disclosed, next deterministic command sends no model request",flush=True)
         p.locator("#gbChatMove").press("ArrowLeft")
         assert p.locator("#gbPanel").evaluate("(d)=>d.style.left.endsWith('px')")
         p.locator("#gbClose").click()
@@ -884,6 +932,8 @@ def _signed_in_strategy_builder(browser, origin):
             assert all(set(item)=={"symbol","exchange"} for item in watch["items"])
             assert ready["execution_eligible"] is False
         _quant_scanner(browser,origin,context,other)
+        from quant_route_scroll_browser import exercise_quant_route_scroll
+        exercise_quant_route_scroll(browser,origin,_open_quant_page)
         removed=context.request.post(origin+"/api/workspace/watchlist/delete",headers={"Origin":origin},
                                      data={"id":home_watch_id})
         assert removed.ok,removed.text()
