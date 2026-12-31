@@ -1,6 +1,7 @@
 """Explicit, read-only grouped/pivot view of a privately stored dataset."""
 from .lab_scan_dataset import JS as SCAN_DATASET_JS
 from .lab_dataset_correlation import JS as CORRELATION_JS
+from .lab_transform_sheet import JS as TRANSFORM_SHEET_JS
 JS=r"""
 function dockDatasetTransform(host,l){
  const box=node('section',''),out=node('div',''),status=node('p','');
@@ -40,6 +41,7 @@ function dockDatasetTransform(host,l){
     labTable(out,['Date','Close','Volume','Prior-observed change (%)','Prior observation','Acquired','Source row SHA-256'],result.rows.map(x=>[x.day,x.close,x.volume,x.change_from_previous_observed_pct,x.preceding_day,x.fetched_at,x.source_row_sha256]));
    }else out.append(node('p','No retained observations match these explicit filters.'));
    out.append(dockButton('Export exact filter/pivot receipt',()=>{if(alive())dockDownload('greenbull-dataset-transform.json',replayCanonicalJSON(result));}));
+   dockTransformSheetTransfer(out,l,result,alive);
   }catch(e){if(alive())status.textContent=e.message;}
  },x=>x.timeframe==='daily'&&l.members.some(m=>m.exchange===x.exchange&&m.symbol===x.symbol));
  picker.select.onchange=invalidate;
@@ -50,4 +52,4 @@ function dockDatasetTransform(host,l){
  if(l.members.length>=2)dockPinnedDatasetCorrelation(host,l);
 }
 """
-JS+=SCAN_DATASET_JS+CORRELATION_JS
+JS+=SCAN_DATASET_JS+CORRELATION_JS+TRANSFORM_SHEET_JS

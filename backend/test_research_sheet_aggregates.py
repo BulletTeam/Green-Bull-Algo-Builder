@@ -59,3 +59,25 @@ class AggregateTests(TestCase):
         self.assertEqual(out["B2"]["error"],"NUM")
         source["bars"][0]["close"]=Decimal("0e-9999")
         self.assertEqual(evaluate_sheet({"B1":"NSE:FIXTURE","B2":"=GB.PRICE(B1)"},[source])["cells"]["B2"]["value"],"0")
+
+    def test_formula_display_and_view_are_independent_of_caller_decimal_context(self):
+        from decimal import Inexact,ROUND_UP,ROUND_DOWN,localcontext
+        cells={"A1":"=1/3","A2":"=2/3","A3":"=AVG(A1:A2)",
+               "B1":"123456","B2":"=B1*2","C1":"NSE:FIXTURE",
+               "C2":"=GB.PRICE(C1)/3"}
+        settings={"formats":{"A1":{"kind":"percent","decimals":2},"C2":{"kind":"number","decimals":3}},
+                  "view":{"sort_column":"A","direction":"asc","chart_column":"A"}}
+        source=dict(exchange="NSE",symbol="FIXTURE",bars=[dict(day="2025-01-01",
+                    fetched_at="2025-01-02T00:00:00Z",close="100",volume="10")],metrics={})
+        expected=evaluate_sheet(cells,[source],settings)
+        self.assertEqual(expected["cells"]["A1"]["value"],"0.3333333333333333333333333333")
+        self.assertEqual(expected["cells"]["A1"]["display"],"33.33%")
+        self.assertEqual(expected["cells"]["B2"]["value"],"246912")
+        self.assertEqual(expected["cells"]["C2"]["display"],"33.333")
+        self.assertEqual(expected["lineage"]["C2"],expected["evidence"]["C2"])
+        for rounding in (ROUND_UP,ROUND_DOWN):
+            with self.subTest(rounding=rounding),localcontext() as caller:
+                caller.prec=9;caller.rounding=rounding;caller.Emax=4;caller.traps[Inexact]=True
+                self.assertEqual(evaluate_sheet(cells,[source],settings),expected)
+                self.assertEqual((caller.prec,caller.rounding,caller.Emax,caller.traps[Inexact]),
+                                 (9,rounding,4,True))
