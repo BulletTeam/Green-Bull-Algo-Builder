@@ -71,6 +71,14 @@ def _assert_quant_broker_slots(page,registry):
             for item in accounts:
                 if len(item["account"])>4:
                     assert item["account"] not in card.inner_text()
+    legacy=[item for item in registry["items"] if item["provider"] not in
+            {slot["provider"] for slot in registry["slots"]}]
+    unsupported=page.locator("#quantBrokerRows [data-broker-legacy]")
+    expect(unsupported).to_have_count(1 if legacy else 0)
+    if legacy:
+        expect(unsupported).to_contain_text("Unsupported providers")
+        expect(unsupported.locator("article")).to_have_count(len(legacy))
+        expect(unsupported.locator("button")).to_have_count(0)
     for name in ("data_account_id","backup_account_id","execution_account_id"):
         expect(page.locator(f'#quantRouteForm select[name="{name}"] option')).to_have_count(1+len(registry["items"]))
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")

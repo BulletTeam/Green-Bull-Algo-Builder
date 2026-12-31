@@ -1213,19 +1213,23 @@ function bounded(request,ms){
   // The server registry is the authoritative six-slot product contract. An
   // absent/invalid slot list is not a connected broker or a usable route.
   const expected=['dhan','upstox','kotak','groww',null,null];
+  // Previously assigned legacy providers can still be owner-visible stored
+  // account records, but are not active six-slot integrations or verifiable.
+  const legacy=new Set(['angel','fyers','breeze','shoonya','zerodha','flattrade']);
   if(!Array.isArray(r.slots)||r.slots.length!==expected.length||
      r.slots.some((slot,i)=>!slot||slot.slot!==i+1||slot.provider!==expected[i]||
        slot.reserved!==(expected[i]===null)||typeof slot.display_name!=='string'||
        !slot.display_name.trim()||slot.display_name.length>64)||
      !Array.isArray(r.items)||r.items.length>100||
      r.items.some(x=>!accountId.test(x?.id??'')||x.live_orders_enabled!==false||
-       !supported.has(x.provider)||typeof x.configured!=='boolean')||
+       (!supported.has(x.provider)&&!legacy.has(x.provider))||typeof x.configured!=='boolean')||
      new Set(r.items.map(x=>x.id)).size!==r.items.length)
    throw Error('Unexpected broker report scope');
-  return r.slots.map(slot=>({slot,accounts:r.items.filter(x=>x.provider===slot.provider)}));
+  return {slots:r.slots.map(slot=>({slot,accounts:r.items.filter(x=>x.provider===slot.provider)})),
+          legacy:r.items.filter(x=>legacy.has(x.provider))};
  }
  function renderBrokerSlots(groups,out,n){
-  for(const {slot,accounts} of groups){
+  for(const {slot,accounts} of groups.slots){
    const card=node('section','');card.setAttribute('data-broker-slot',slot.slot);
    card.setAttribute('aria-label','Broker slot '+slot.slot+' '+slot.display_name);
    card.append(node('h4','Slot '+slot.slot+' · '+slot.display_name));
@@ -1244,6 +1248,21 @@ function bounded(request,ms){
      const button=node('button','Verify read-only connection');button.type='button';button.className='btn';
      button.onclick=()=>verification(x,line,button,n);row.append(button);
     }
+    card.append(row);
+   }
+   out.append(card);
+  }
+  if(groups.legacy.length){
+   const card=node('section','');card.setAttribute('data-broker-legacy','true');
+   card.append(node('h4','Other saved accounts · Unsupported providers'),
+    node('p','These are existing assigned account records, not active six-slot integrations. No verification available.'));
+   for(const x of groups.legacy){
+    // Preserve an existing saved route reference without presenting a
+    // legacy provider as supported by Paper or Live execution.
+    profileAccounts.set(x.id,x);
+    for(const k of routeFields)routing.elements[k].append(new Option(masked(x)+' · Unsupported',x.id));
+    const row=node('article','');row.append(node('strong',masked(x)),
+     node('p',x.configured?'Configuration saved · Unsupported provider':'Not configured · Unsupported provider'));
     card.append(row);
    }
    out.append(card);

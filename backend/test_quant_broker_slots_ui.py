@@ -69,7 +69,17 @@ function all(n,fn){return [ ...(fn(n)?[n]:[]),...n.children.flatMap(x=>x?.childr
    assert.equal(out.children.length,0);assert.equal(profileAccounts.size,0);
    assert.match(status.textContent,/unavailable/i);assert.equal(enrollFields.disabled,true);
  }
- assert.equal(routeLoads,1);assert.ok(calls.every(p=>p==='/api/workspace/brokers'));
+ assert.equal(routeLoads,1);
+ // Existing assigned legacy account stays owner-visible and route-readable
+ // without being mistaken for an active/reserved slot or a verify action.
+ report={slots,items:[make(5,'angel',true)],self_enrollment_available:true};await brokers();
+ assert.equal(out.children.filter(x=>x.attrs['data-broker-slot']).length,6);
+ const legacy=out.children.find(x=>x.attrs['data-broker-legacy']==='true');
+ assert.ok(legacy);assert.ok(all(legacy,x=>/Unsupported provider/.test(x.textContent)).length);
+ assert.equal(all(legacy,x=>x.tag==='button').length,0);
+ assert.deepEqual([...profileAccounts.keys()],[id(5)]);
+ for(const k of routeFields)assert.match(routing.elements[k].children[0].text,/Unsupported/);
+ assert.equal(routeLoads,2);assert.ok(calls.every(p=>p==='/api/workspace/brokers'));
 })().catch(e=>{console.error(e);process.exitCode=1});
 """
         result=subprocess.run(["node"],input=fixture+script+test,text=True,capture_output=True,timeout=15)
