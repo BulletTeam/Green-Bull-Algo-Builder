@@ -5,6 +5,27 @@ HTML="""<details id="quantRetainedStress" class="card" hidden><summary>Chart and
 <p id="quantRetainedStressStatus" role="status"></p></details>"""
 
 JS=r"""
+function retainedRangeText(x){
+ const rr=x.realized_range;
+ if(rr===undefined)return 'realized range unavailable';
+ if(!rr||rr.execution_eligible!==false||rr.policy!=='diagnostic_only'||
+    rr.basis!=='same_reviewed_closed_minute_true_range_pct'||rr.baseline_minutes!==15||rr.threshold_ratio!=='3')
+  throw Error('Unexpected realized range scope');
+ if(rr.state==='unavailable'){
+  const reasons={retained_session_unavailable:'retained session unavailable',incomplete_retained_session:'incomplete retained session',
+   insufficient_same_session_minutes:'insufficient same-session minutes',zero_prior_range_baseline:'zero prior range baseline',
+   invalid_contiguous_range_evidence:'invalid contiguous range evidence'};
+  if(!Object.hasOwn(reasons,rr.reason))throw Error('Unexpected realized range state');
+  return 'realized range unavailable: '+reasons[rr.reason];
+ }
+ if(!['elevated','below_threshold'].includes(rr.state)||
+    ![rr.current_range_pct,rr.median_prior_range_pct,rr.range_ratio].every(v=>typeof v==='string'&&/^\d{1,48}\.\d{6}$/.test(v))||
+    rr.last_closed_minute_start_ms!==x.last_closed_minute_start_ms)
+  throw Error('Unexpected realized range evidence');
+ return 'realized range '+rr.state.replaceAll('_',' ')+' '+rr.range_ratio+'x (current '+rr.current_range_pct+
+   '% vs median prior 15 minutes '+rr.median_prior_range_pct+'%; 3x threshold, rounded)';
+}
+
 function retainedIndexStressText(r){
  if(r?.live_orders_enabled!==false||r.execution_eligible!==false||r.market_coverage_verified!==false||
     r.retained_index_sources?.live!==false||r.retained_index_sources.read_snapshots_atomic!==false)
@@ -20,7 +41,8 @@ function retainedIndexStressText(r){
   const title=i===0?'Nifty 50 benchmark':'Nifty Bank banking sector';
   return title+' '+x.state+('return_pct' in x?' '+x.return_pct+'%':' · '+(x.reason||'unavailable'))+
     ' · stored closed minutes '+(x.observed_closed_minutes??0)+'/'+(x.expected_closed_minutes??'?')+
-    ' · '+(x.closed_age_seconds===undefined?'freshness unavailable':x.closed_age_seconds+'s since close');
+    ' · '+(x.closed_age_seconds===undefined?'freshness unavailable':x.closed_age_seconds+'s since close')+
+    ' · '+retainedRangeText(x);
  });
  return 'Owner chart observations: '+(readings.join(' · ')||'unavailable')+
     ' · Retained Upstox indices (not live): '+texts.join(' · ')+
