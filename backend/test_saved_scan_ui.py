@@ -24,7 +24,7 @@ const node=(tag,text)=>new Element(tag,text),$=id=>{if(!fields.has(id))fields.se
 const Option=class{constructor(label,value){this.label=label;this.value=value}};
 let epoch=1;const scanRowActions=[];const labTable=()=>{};
 const originalName='A'.repeat(100);
-const criteria={exchange:'NSE',as_of:null,filters:{group:'all',children:[{left:{field:'close',offset:0},op:'gt',right:{number:'100'}}]},view:{tags:['Momentum'],columns:['symbol','state','close','change_pct','volume','day'],sort:'symbol',state:'match'},timeframe:'daily',symbols:['FIXTURE']};
+const criteria={exchange:'NSE',as_of:null,filters:{group:'all',children:[{left:{field:'close',offset:0},op:'gt',right:{number:'100'}}]},view:{tags:['Momentum'],columns:['symbol','state','close','change_pct','volume','day'],sort:'symbol',state:'match'},timeframe:'daily',symbols:[]};
 const items=[{name:originalName,scan_id:'original',criteria:structuredClone(criteria),digest:'orig',created_at:'fixture'}],calls=[];
 let pendingSave=null,releaseSave=null;
 async function api(path,body){
@@ -37,8 +37,14 @@ async function api(path,body){
   if(pendingSave)await pendingSave;
   return result;
  }
- if(path.endsWith('/run'))return {live:false,execution_eligible:false,items:[],next:'00000000-0000-0000-0000-000000000001',criteria_sha256:'a'.repeat(64),evidence_sha256:'b'.repeat(64),scanned:0,counts:{match:0,no_match:0,unknown:0},as_of_cutoff_exclusive:'2026-12-23T00:00:00Z'};
- if(path.endsWith('/history'))return {live:false,execution_eligible:false,days:[],criteria_sha256:'fixture',window_start:'2026-12-01',window_end:'2026-12-02',range_end:'2026-12-02',method:'fixture',next:null,next_start:null};
+ if(path.endsWith('/run')){
+  const scope=body.criteria??items.find(x=>x.scan_id===body.scan_id).criteria;
+  const n=body.after?50:0,uid=i=>'00000000-0000-0000-0000-'+String(i).padStart(12,'0');
+  return {live:false,execution_eligible:false,criteria:scope,timeframe:'daily',source:'stored_yahoo_daily',missing_catalog_symbols:[],
+   items:Array.from({length:50},(_,i)=>({symbol:'FIX'+(n+i+1),instrument_id:uid(n+i+1),exchange:'NSE',observation_sha256:'c'.repeat(64),state:'unknown',conditions:[],observations:0,day:null,fetched_at:null})),
+   next:body.after?null:uid(50),criteria_sha256:'a'.repeat(64),evidence_sha256:'b'.repeat(64),scanned:50,counts:{match:0,no_match:0,unknown:50},as_of_cutoff_exclusive:'2026-12-23'};
+ }
+ if(path.endsWith('/history'))return {live:false,execution_eligible:false,criteria:body.criteria,days:[],criteria_sha256:'a'.repeat(64),evidence_sha256:'b'.repeat(64),window_start:'2026-12-01',window_end:'2026-12-02',range_end:'2026-12-02',method:'fixture',next:null,next_start:null};
  if(path.endsWith('/archive'))return {};
  throw Error(path);
 }
@@ -65,9 +71,9 @@ const latest=path=>calls.filter(c=>c.path.endsWith(path)).at(-1).body;
  $('scanTags').value='Momentum, Swing';
  $('scanSort').value='close';$('scanState').value='all';
  scanColumns=scanColumns.filter(key=>key!=='volume');
- await runScan('00000000-0000-0000-0000-000000000001');
+ await runScan('00000000-0000-0000-0000-000000000050');
  assert.equal(latest('/run').scan_id,'original');
- assert.equal(latest('/run').after,'00000000-0000-0000-0000-000000000001');
+ assert.equal(latest('/run').after,'00000000-0000-0000-0000-000000000050');
  await runScan();
  assert.equal(latest('/run').scan_id,null);
  assert.deepEqual(latest('/run').criteria.view.tags,['Momentum','Swing']);
