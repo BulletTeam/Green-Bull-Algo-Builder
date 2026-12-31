@@ -202,6 +202,31 @@ def exercise_paper_receipt(pools):
                 except Denied:pass
                 else:raise AssertionError("invalid initial Paper state persisted")
     reject_initial_models()
+    checked_trace=False
+    def reject_terminal_traces():
+        prior=ledger_state(run)
+        def reject(mutate):
+            candidate=clone_session()
+            trade=candidate["today"][0]
+            leg=next(l for l in trade["legs"] if l.get("exit_details") and l["exit_is_mark"])
+            event=leg["exit_details"][-1]
+            mutate(trade,leg,event)
+            try:store.save(candidate,model_contracts=contracts,exchange="NSE")
+            except ValueError as exc:assert str(exc)=="invalid paper model terminal trace",exc
+            else:raise AssertionError("contradictory model terminal trace persisted")
+            assert store.version==prior[0]["version"] and ledger_state(run)==prior
+        for mutate in (
+            lambda t,l,e:l.update(exit=l["exit"]+1),
+            lambda t,l,e:l.update(out="09:14"),
+            lambda t,l,e:l.update(exit_minute=l["exit_minute"]+1),
+            lambda t,l,e:l.update(why="Wrong terminal reason"),
+            lambda t,l,e:e.update(lots=e["lots"]+1),
+            lambda t,l,e:e.update(time="09:14"),
+            lambda t,l,e:e.update(kind="exit"),
+            lambda t,l,e:(l.update(exit=-1),e.update(price=-1)),
+            lambda t,l,e:t.update(credit_state="modeled_closed"),
+        ):
+            reject(mutate)
     checked_plain=False
     both=None;mixed=None
     with patch.object(gb,"make_feed",side_effect=AssertionError("no provider")), \
@@ -211,6 +236,10 @@ def exercise_paper_receipt(pools):
             for field in ("today","closed"):
                 if (sess[field] or (field=="closed" and any(not t["open"] for t in sess["today"]))) and field not in rejected_fields:
                     reject_case_mutations(field)
+            if (not checked_trace and sess["today"]
+                    and any(l.get("exit_details") and l["exit_is_mark"] for l in sess["today"][0]["legs"])):
+                reject_terminal_traces()
+                checked_trace=True
             store.save(sess,model_contracts=contracts,exchange="NSE")
             if not checked_plain and any(t["open"] for t in sess["today"]):
                 plain_mutations()
@@ -229,7 +258,7 @@ def exercise_paper_receipt(pools):
                 if r["open_count"]==1 and r["closed_count"]==1 and r["total_pnl"]==20:
                     mixed=chart
         assert both is not None and mixed is not None,(both,mixed)
-        assert rejected_fields=={"today","closed"} and checked_plain
+        assert rejected_fields=={"today","closed"} and checked_plain and checked_trace
         assert sess["today"] and all(t["open"] is False for t in sess["today"])
         original,n=ledger_state(run)
         # Reordering a filled same-day ledger is not a legitimate finalization.
@@ -267,6 +296,45 @@ def exercise_paper_receipt(pools):
         assert retained["checkpoint_status"]=="interrupted" and n==n2
         assert retained["snapshot"]["today"]==previous["snapshot"]["today"]
         assert retained["snapshot"]["execution_evidence"]==previous["snapshot"]["execution_evidence"]
+        # Both adverse legs stop together and a pinned re-entry remains
+        # pending for the next completed minute. This is not an open mark.
+        pending_case=deepcopy(b)
+        pending_case.update(time_stop=0,basket=dict(reentry=1,reentry_mode="asap",on_leg_sl="none"))
+        for leg in pending_case["legs"]:
+            leg.update(sl=dict(mode="pts",val=1),tp=dict(mode="none"),tg=dict(on=False))
+        pending_raw=dict(raw,cases=[pending_case])
+        pending_settings=gb.norm_settings(pending_raw)
+        digest=sha256(json.dumps(pending_settings,sort_keys=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()
+        with w.workspace(owner) as c:
+            picked=save(c,owner,"Pending reentry fixture","N50",pending_raw)
+        pending_id=uuid4()
+        pending_store=PgPaperCheckpoints(auth,owner,route,saved_revision=picked["snapshot_hash"])
+        pending_sess=clone_session(before["snapshot"])
+        pending_sess.update(id=str(pending_id),settings=pending_settings,strategy_revision=digest,
+                            strategy_id=picked["strategy_id"],_checkpoint_store=pending_store)
+        pending_store.save(pending_sess,new=True)
+        saw_pending=False;saw_reentry=False
+        for tick in range(fixture.start+2,fixture.start+7):
+            gb.paper_tick(pending_sess,data,tick)
+            for trade in pending_sess["today"]:
+                if trade["credit_state"]=="modeled_pending_reentry":
+                    assert trade["open"] and not any(l["exit_is_mark"] for l in trade["legs"])
+                    saw_pending=True
+                    prior=ledger_state(pending_id)
+                    forged=clone_session(pending_sess)
+                    forged["today"][0]["credit_state"]="modeled_open_mark"
+                    try:pending_store.save(forged,model_contracts=contracts,exchange="NSE")
+                    except ValueError as exc:assert str(exc)=="invalid paper model terminal trace",exc
+                    else:raise AssertionError("pending reentry falsely admitted as an open mark")
+                    assert pending_store.version==prior[0]["version"] and ledger_state(pending_id)==prior
+                if saw_pending and len(trade["legs"])>2 and any(l["exit_is_mark"] for l in trade["legs"]):
+                    saw_reentry=True
+            pending_store.save(pending_sess,model_contracts=contracts,exchange="NSE")
+            if any(t["credit_state"]=="modeled_pending_reentry" for t in pending_sess["today"]):
+                assert not pending_sess["execution_evidence"]["open_legs"]
+            if saw_reentry:break
+        assert saw_pending and saw_reentry
+    print("PG PAPER TERMINAL TRACE PASS: invalid terminal event/mark/credit state unchanged; partial, mixed, closed and actual pending reentry preserved",flush=True)
     print("PG PAPER PLAIN CAS PASS: initial/model/clock/P&L/evidence mutations rejected; valid diagnostics, EOD relocation and open-position stop preserved",flush=True)
     print("PG PAPER CASE IDENTITY PASS: malformed case index/label rejected before synthetic ledger and plain CAS",flush=True)
     assert [(x["case_index"],x["net"]) for x in both["paper_receipt"]["open_trades"]]==[(0,60),(2,-40)]
