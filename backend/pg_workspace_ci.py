@@ -251,6 +251,39 @@ def exercise_workspace(pools,directory):
         audit=o.get(guardian).json()["action_history"]
         assert [x["action"] for x in reversed(audit)]==["acknowledge","assign","assign","assign","resolve","enable","restart_started","disable"]
         assert all(x["actor"]==("Guardian watchdog" if x["action"]=="restart_started" else "owner") for x in audit)
+        # Exercise the actual owner-only fixed idle-public-cache action.
+        from gb_backend.ai.prepared_math import PUBLIC_MATH
+        cache_action=guardian+"/invalidate-public-cache"
+        PUBLIC_MATH.get("guardian-ci",[1],lambda:1)
+        post(a,cache_action,{},403)
+        with client() as anonymous:post(anonymous,cache_action,{},401)
+        post(o,cache_action,{},403) # default disabled
+        assert PUBLIC_MATH.get("guardian-ci",[1],lambda:2)==1
+        post(o,controls,{"playbook":"invalidate_cache","enabled":True})
+        post(o,cache_action,{"target":"private"},400)
+        assert o.post(cache_action,json={},headers={"Origin":"https://other.example"}).status_code==403
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+        entered=Event();release=Event()
+        def held_compute():
+            entered.set()
+            assert release.wait(5)
+            return 3
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            held=executor.submit(PUBLIC_MATH.get,"guardian-inflight",[],held_compute)
+            assert entered.wait(1)
+            try:
+                assert post(o,cache_action,{})["outcome"]=="busy"
+                assert PUBLIC_MATH.get("guardian-ci",[1],lambda:2)==1
+            finally:release.set()
+            assert held.result(timeout=5)==3
+        assert any(x["action"]=="cache_busy" for x in o.get(guardian).json()["action_history"])
+        assert post(o,cache_action,{})["outcome"]=="recovered"
+        assert PUBLIC_MATH.get("guardian-ci",[1],lambda:2)==2
+        assert any(x["action"]=="cache_recovered" and x["actor"]=="owner" for x in o.get(guardian).json()["action_history"])
+        post(o,controls,{"playbook":"invalidate_cache","enabled":False})
+        post(o,cache_action,{},403)
+        print("GUARDIAN PUBLIC CACHE RECOVERY PASS: owner, persisted policy, scope, audit, default closed",flush=True)
         try:
             with pool.transaction() as conn:conn.execute(text("DELETE FROM gb_identity.guardian_actions"))
         except DBAPIError as exc:assert exc.orig.sqlstate=="42501"

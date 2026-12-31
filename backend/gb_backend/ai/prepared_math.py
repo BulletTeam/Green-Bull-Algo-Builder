@@ -207,6 +207,38 @@ class PreparedMath:
                     self.counters["compute_ms"] += round((monotonic() - began) * 1000)
                 self.condition.notify_all()
 
+    def invalidate_idle(self, authorize_and_record):
+        """Bounded public cache recovery under the condition and permission lock.
+
+        Callback must authorize, record and invoke apply within its transaction.
+        A failed journal or commit restores the exact original idle cache. Busy
+        computations are never interrupted, waited on, or retried.
+        """
+        if not callable(authorize_and_record):
+            raise ValueError("authorization callback required")
+        with self.condition:
+            busy = bool(self.flights or self.running or self.queue or self.followers)
+            outcome = "busy" if busy else "recovered"
+            old_entries, old_bytes, old_evictions = self.entries, self.bytes, self.counters["evicted"]
+            applied = False
+            def apply():
+                nonlocal applied
+                if applied:
+                    raise RuntimeError("duplicate cache action")
+                if not busy:
+                    self.counters["evicted"] += len(self.entries)
+                    self.entries = OrderedDict()
+                    self.bytes = 0
+                applied = True
+            try:
+                authorize_and_record(outcome, apply)
+                if not applied:
+                    raise RuntimeError("cache action not authorized")
+            except BaseException:
+                self.entries, self.bytes, self.counters["evicted"] = old_entries, old_bytes, old_evictions
+                raise
+            return outcome
+
     def stats(self):
         with self.condition:
             return dict(self.counters, entries=len(self.entries), bytes=self.bytes,

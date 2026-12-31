@@ -171,7 +171,8 @@ class PgIdentity(WorkspaceMixin,MarketMixin,AttachmentMixin):
                     heartbeat=heartbeat,resource_samples=[serialize(r) for r in samples],daily_reports=[serialize(r) for r in reports],
                     supervisor_state="not_observed" if not checks else "stale" if any(r["stale"] for r in checks) else "observed",
                     playbooks=[dict(serialize(r),runtime={"restart_worker":"guardian_watchdog",
-                        "retry_idempotent_job":"guardian_notice_journal"}.get(r["playbook"]))
+                        "retry_idempotent_job":"guardian_notice_journal",
+                        "invalidate_cache":"public_math_cache"}.get(r["playbook"]))
                                for r in controls],action_history=[serialize(r) for r in actions],
                     recovery_authority=False)
 
@@ -250,6 +251,26 @@ class PgIdentity(WorkspaceMixin,MarketMixin,AttachmentMixin):
                     updated_at=clock_timestamp(),updated_by=:a WHERE playbook=:p""",v=enabled,a=actor,p=name)
                 self._guardian_audit(c,actor,"enable" if enabled else "disable",playbook=name)
         return dict(playbook=name,enabled=enabled,recovery_authority=False)
+
+    def guardian_invalidate_public_cache(self,token,body):
+        # Fixed disposable cache only, never credentials, account data, live
+        # infrastructure, files, or arbitrary targets. Permission is checked
+        # again under a persisted lock at the exact side-effect boundary.
+        from gb_backend.ai.prepared_math import PUBLIC_MATH
+        if body != {}:raise ValueError("unexpected recovery target")
+        with self.identity.transaction() as c:
+            self._guardian_owner(c,token)
+        def authorize_and_record(outcome,apply):
+            with self.identity.transaction() as c:
+                actor=self._guardian_owner(c,token)
+                enabled=query(c,"""SELECT enabled FROM gb_identity.guardian_playbook_policy
+                    WHERE playbook='invalidate_cache' FOR SHARE""").scalar_one_or_none()
+                if enabled is not True:raise Denied("forbidden")
+                self._guardian_audit(c,actor,"cache_"+outcome,playbook="invalidate_cache")
+                apply()
+        outcome=PUBLIC_MATH.invalidate_idle(authorize_and_record)
+        return dict(playbook="invalidate_cache",target="public_math_cache",outcome=outcome,
+                    recovery_authority=False,live_orders_enabled=False)
 
     def notification_list(self,token,body):
         if not isinstance(body,dict) or set(body)!={"before"}:
