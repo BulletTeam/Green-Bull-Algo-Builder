@@ -457,6 +457,8 @@ def _quant_scanner(browser, origin, alice, bob):
         p.locator("#quantChartOpen").click()
         expect(p.locator("#quantChartPlot svg")).to_be_visible()
         expect(p.locator("#quantChartStatus")).to_contain_text("NSE · FIXTUREB")
+        from mobile_chart_pinch_browser import exercise_mobile_chart_pinch
+        exercise_mobile_chart_pinch(p)
         # Same pure Desk image engine, on normal phone chart entry. Image bytes
         # stay inside the tab; only explicit matching sends exact ticker scope.
         from base64 import b64decode
