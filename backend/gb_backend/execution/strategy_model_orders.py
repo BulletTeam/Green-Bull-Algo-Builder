@@ -112,6 +112,8 @@ def model_orders(run_id,snapshot,contracts,exchange):
             raise ValueError("unsupported model leg")
         contract=catalog.get((t["expiry"],typ,positive(t["option_strike"])))
         if contract is None:raise ValueError("exact option identity missing")
+        if date.fromisoformat(contract["expiry"])<date.fromisoformat(t["date"]):
+            raise ValueError("expired model contract")
         lot=contract["lot_size"];qty=quantity(t["qty"],lot)
         if t["lot_size"]!=lot or type(t["open"]) is not bool:
             raise ValueError("model lot mismatch")
