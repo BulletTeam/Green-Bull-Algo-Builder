@@ -51,7 +51,7 @@ JS=r"""const quantConfiguredAlerts=(()=>{
   const card=node('article','');card.className='card';card.style.overflowWrap='anywhere';card.append(node('h3',r.name),node('p',(r.enabled?'Enabled':'Disabled')+' · revision '+r.revision+' · '+(r.criteria.timeframe||'daily')+' · '+(r.criteria.timeframe==='paper_run'?'Synthetic Paper run '+r.criteria.run_id:r.criteria.exchange+' '+r.criteria.symbols.join(', '))));
   const definition=node('details','');const condition=node('pre',JSON.stringify(r.criteria.timeframe==='paper_run'?r.criteria:r.criteria.filters,null,2));condition.style.whiteSpace='pre-wrap';condition.style.overflowWrap='anywhere';definition.append(node('summary','Exact stored condition · '+r.digest.slice(0,12)),condition);card.append(definition);
   card.append(receiptView(r.latest,'Latest evaluation'),receiptView(r.positive_receipt,'Newest immutable positive receipt'));
-  const toggle=node('button',r.enabled?'Disable rule':'Enable rule');toggle.type='button';
+  const toggle=node('button',r.enabled?'Disable rule':'Enable rule');toggle.type='button';toggle.disabled=busy;
   toggle.onclick=()=>{if(!current(g,u)||busy)return;return mutate('/api/workspace/scans/alerts/set',{scan_id:r.scan_id,digest:r.digest,enabled:!r.enabled},result=>{
     if(result.scan_id!==r.scan_id||result.digest!==r.digest||result.enabled===r.enabled)throw Error('Rule change not confirmed.');
   });};

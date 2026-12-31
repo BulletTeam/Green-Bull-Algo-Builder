@@ -52,7 +52,74 @@ function dockSavedSetupReceiptValid(r,item,review,first,last,source='legacy_gb_s
  }
  return true;
 }
-function dockSavedSetupRender(output,r){
+function dockSavedSetupCaseWitness(r,day,index){
+ if(!r||!Array.isArray(r.days)||!Array.isArray(r.cases)||!Number.isSafeInteger(index)||index<0)return null;
+ const definitions=r.cases.filter(x=>x.case_index===index),days=r.days.filter(x=>x.day===day);
+ if(definitions.length!==1||days.length!==1)return null;
+ const definition=definitions[0],d=days[0];
+ if(!Array.isArray(d.cases)||typeof definition.name!=='string')return null;
+ const matches=d.cases.filter(x=>x&&x.case_index===index);
+ if(matches.length!==1||!dockSavedSetupHash(r.evidence_sha256)||!dockSavedSetupHash(d.observation_sha256))return null;
+ const c=matches[0];
+ if(!Array.isArray(c.samples)||!Number.isSafeInteger(c.matches)||c.matches<0||
+    c.samples.length!==Math.min(c.matches,10)||c.samples_truncated!==(c.matches>10)||
+    !Array.isArray(definition.entry_conditions)||definition.entry_conditions.length>16||definition.entry_conditions.some(x=>!x||typeof x.on!=='boolean')||!Array.isArray(definition.legs))return null;
+ const enabled=definition.entry_conditions.map((slot,i)=>slot.on===true?i:null).filter(i=>i!==null);
+ let previous='';
+ for(const sample of c.samples){
+  if(!sample||typeof sample.closed_at!=='string'||!sample.closed_at.startsWith(day+'T')||sample.closed_at<=previous||typeof sample.close!=='string'||
+     !Array.isArray(sample.conditions)||sample.conditions.length>16)return null;
+  const seen=new Set();
+  for(const rule of sample.conditions){
+   if(!rule||!Number.isSafeInteger(rule.slot_index)||!enabled.includes(rule.slot_index)||seen.has(rule.slot_index)||
+      !['match','no_match','unknown'].includes(rule.state)||
+      (rule.left!==null&&typeof rule.left!=='string')||(rule.right!==null&&typeof rule.right!=='string'))return null;
+   seen.add(rule.slot_index);
+  }
+  if(definition.trigger==='time'?seen.size!==0:seen.size!==enabled.length)return null;
+  previous=sample.closed_at;
+ }
+ const evidence=c.contract_evidence??[];
+ if(!Array.isArray(evidence)||(evidence.length&&evidence.length!==definition.legs.length))return null;
+ for(const leg of evidence){
+  if(!leg||typeof leg.state!=='string')return null;
+  if(leg.sample_closes!==undefined){
+   if(!Array.isArray(leg.sample_closes)||leg.sample_closes.length!==c.samples.length||leg.sample_closes.length>10||
+      !dockSavedSetupHash(leg.observation_sha256)||!dockSavedSetupHash(leg.series_id))return null;
+   let last='';
+   for(const close of leg.sample_closes){
+    if(!close||typeof close.close!=='string'||typeof close.closed_at!=='string'||close.closed_at<=last||
+       !c.samples.some(x=>x.closed_at===close.closed_at))return null;
+    last=close.closed_at;
+   }
+  }
+ }
+ return {r,d,c,definition,evidence};
+}
+function dockSavedSetupInspect(host,witness){
+ const {r,d,c,definition,evidence}=witness;
+ host.replaceChildren(node('h4',d.day+' · '+definition.name),node('p','Exact receipt SHA-256 '+r.evidence_sha256+' · observation SHA-256 '+d.observation_sha256),
+  node('p',c.state.replaceAll('_',' ')+' · '+c.matches+' observed condition occurrences · '+(c.unknown_bars??'Unknown')+' unknown bars · '+c.samples.length+' retained samples'+(c.samples_truncated?' (first 10 only; additional occurrences not included)':'')+'. Not trades or full setup eligibility.'));
+ labTable(host,['Saved rule','Enabled','Join/group','Left expression','Left offset','Operator','Right expression','Right offset','Number/multiplier'],
+   definition.entry_conditions.map((slot,i)=>[i+1,slot.on?'Yes':'No',slot.join+' ('+(slot.group_open??0)+' / '+(slot.group_close??0)+')',
+   slot.left_formula?JSON.stringify(slot.left_formula):slot.l,slot.ls,slot.op,slot.right_formula?JSON.stringify(slot.right_formula):slot.r,slot.rs,(slot.num??'Unknown')+' / '+(slot.mul??'Unknown')]));
+ if(!c.samples.length)host.append(node('p','No retained sample in this case/day. Read the reported state and unknown count; no full occurrence or setup classification.')); 
+ else{
+  labTable(host,['Closed IST','Close','Condition state'],c.samples.map(x=>[x.closed_at,x.close,x.condition_state]));
+  const operands=c.samples.flatMap(x=>x.conditions.map(rule=>[x.closed_at,rule.slot_index+1,definition.entry_conditions[rule.slot_index].op,
+    rule.left??'Unknown',['rising','falling'].includes(definition.entry_conditions[rule.slot_index].op)?'Not used':rule.right??'Unknown',rule.state]));
+  if(operands.length)labTable(host,['Closed IST','Saved rule','Operator','Left observed','Right observed','Rule state'],operands);
+ }
+ labTable(host,['Saved leg','Action','Option side','Role','Expiry rule','Strike mode','Lots'],definition.legs.map((leg,i)=>[i+1,leg.action,leg.option_type,leg.role,leg.expiry,leg.strike_mode,leg.lots]));
+ for(const [i,leg] of evidence.entries()){
+  host.append(node('p','Retained leg '+(i+1)+' · '+leg.state.replaceAll('_',' ')+' · '+(leg.expiry??'Unresolved expiry')+' '+(leg.option_type??'Unresolved side')+' '+(leg.strike??'Unresolved strike')+' · observations '+(leg.observed_minutes??'Unknown')+' · SHA-256 '+(leg.observation_sha256??'Unavailable')));
+  if(leg.sample_closes?.length)labTable(host,['Retained leg','Closed IST','Archived close','Series ID'],leg.sample_closes.map(x=>[i+1,x.closed_at,x.close,leg.series_id]));
+ }
+ if(r.premium_contract&&c.samples.length)labTable(host,['Closed IST','Exact retained premium close','Series ID'],c.samples.map(x=>[x.closed_at,x.retained_contract_close?.close,x.retained_contract_close?.series_id]));
+ if(c.eligibility)labTable(host,['Independent saved filter state (not setup eligibility)','Retained filter evidence'],[[c.eligibility.state,JSON.stringify(c.eligibility)]]);
+ host.append(node('p','Full setup, dynamic contract mapping, execution and any eligibility beyond these retained observations remain unknown.'));
+}
+function dockSavedSetupRender(output,r,isCurrent=()=>true){
  const names=new Map(r.cases.map(c=>[c.case_index,c.name]));
  output.replaceChildren(node('p',r.instrument+' · '+r.timeframe_minutes+' minute · '+r.source),
   node('p','Reported evidence SHA-256 '+r.evidence_sha256));
@@ -66,6 +133,18 @@ function dockSavedSetupRender(output,r){
   output.append(node('p','Retained context start '+r.context_start+' · actual seed '+(r.context_seed_day||'Unavailable')+' · archive SHA-256 '+r.context_archive_sha256));
   labTable(output,['Retained context day','Stored minutes','Context state','Reviewed calendar','Calendar evidence SHA-256','Observation SHA-256'],
     r.context_days.map(d=>[d.day,d.minute_count,d.state,d.calendar_status,d.calendar_evidence_sha256,d.observation_sha256]));
+ }
+ const detail=node('section',''),caseControls=node('div','');caseControls.className='dock-controls';
+ caseControls.setAttribute('aria-label','Inspect exact retained day and saved case');
+ output.append(node('h4','Inspect exact retained day and saved case'),caseControls,detail);
+ for(const d of r.days)for(const c of d.cases){
+  const button=dockButton(d.day+' · '+names.get(c.case_index),()=>{
+   if(!isCurrent()||!output.isConnected)return;
+   const witness=dockSavedSetupCaseWitness(r,d.day,c.case_index);
+   if(!witness){detail.replaceChildren(node('p','Exact case/sample evidence unavailable.'));return;}
+   dockSavedSetupInspect(detail,witness);
+  });
+  caseControls.append(button);
  }
  for(const d of r.days){
   if(d.secondary_evidence)output.append(node('p',d.day+' · secondary observation SHA-256 '+d.secondary_evidence.observation_sha256));
@@ -124,7 +203,7 @@ function dockSavedSetup(host,p,selected){
    const r=await api('/api/workspace/scans/strategy-setup',{...ref,start:first,end:last,spot_source:archive,...(contextStart?{context_start:contextStart}:{})});
    if(!valid())return;
    if(!dockSavedSetupReceiptValid(r,item,review,first,last,archive,contextStart))throw Error('Invalid or changed setup research receipt.');
-   dockSavedSetupRender(output,r);receipt=r;save.disabled=false;status.textContent='Historical condition evidence ready; full setup remains unknown.';
+   dockSavedSetupRender(output,r,()=>valid()&&receipt===r);receipt=r;save.disabled=false;status.textContent='Historical condition evidence ready; full setup remains unknown.';
   }catch(e){if(valid()){receipt=null;save.disabled=true;output.replaceChildren();status.textContent=e.message;}}
   finally{if(scoped()&&token===serial){busy=false;run.disabled=false;}}
  });
