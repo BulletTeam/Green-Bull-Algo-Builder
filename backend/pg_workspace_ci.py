@@ -306,6 +306,20 @@ def exercise_workspace(pools,directory):
         updated=next(x for x in o.get(guardian).json()["incidents"] if x["incident_id"]==incident_id)
         assert updated["resolved_at"] and updated["critical_seen"] and updated["critical_delivery"]
         assert updated["occurrences"]==3 and updated["acknowledged_at"]
+        assert updated["evidence_state"]=="observed" and updated["evidence"]["free_bytes"]==1000000
+        assert updated["root_cause"]=="unverified" and updated["diagnostic_scope"]=="recorded_probe_symptom"
+        # A historical bad/legacy journal payload cannot escape the owner
+        # endpoint through incident details after the current probe recovered.
+        with pools["identity"].transaction() as c:
+            c.execute(text("UPDATE gb_identity.guardian_incidents SET evidence=CAST(:bad AS jsonb) WHERE incident_id=:i"),dict(i=incident_id,bad='{"raw_exception":"fixture-secret"}'))
+        redacted_response=o.get(guardian)
+        assert 'fixture-secret' not in redacted_response.text
+        redacted=next(x for x in redacted_response.json()["incidents"] if x["incident_id"]==incident_id)
+        assert redacted["evidence"]=={} and redacted["evidence_state"]=="invalid_evidence"
+        with pools["identity"].transaction() as c:
+            c.execute(text("UPDATE gb_identity.guardian_incidents SET evidence=CAST(:valid AS jsonb) WHERE incident_id=:i"),dict(i=incident_id,valid='{"free_bytes":1000000,"interval_seconds":30}'))
+        assert 'guardianIncidentEvidence' in o.get('/desk.js').text
+        print("GUARDIAN INCIDENT EVIDENCE PASS: recovered historical symptom retained, root cause unverified, malformed legacy value redacted",flush=True)
         notices="/api/workspace/notifications/list"
         owner_events=[x for x in post(o,notices,{"before":None})["items"] if x["category"]=="system" and incident_id in x["event_id"]]
         assert len(owner_events)==3 and {x["severity"] for x in owner_events}=={"warning","critical","info"}
