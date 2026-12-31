@@ -322,6 +322,8 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
     if operational and hasattr(auth,'run_advanced_scan'):
         get_ops['/api/workspace/scans/library']='advanced_scan_library'
         post_ops['/api/workspace/scans/run']=('run_advanced_scan',{'criteria','scan_id','after'})
+        if hasattr(auth,'export_scan_reproduction'):
+            post_ops['/api/workspace/scans/reproduction']=('export_scan_reproduction',{'criteria','scan_id','after','expected_page_sha256'})
         if hasattr(auth,'save_scan_result_snapshot'):
             post_ops['/api/workspace/scans/snapshot']=('save_scan_result_snapshot',{'criteria','scan_id','after','expected_page_sha256','selected_ids'})
             post_ops['/api/workspace/labs/dataset/scan']=('lab_scan_dataset_mapping',{'kind','members','report_id','report_sha256'})
