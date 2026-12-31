@@ -761,6 +761,11 @@ def exercise_workspace(pools,directory):
         with auth.workspace(a.cookies["__Host-gb_session"]) as (c,u):
             denied=begin_paper_intent(c,u,UUID(intent["request_id"]))
             assert denied["state"]=="blocked" and denied["reason"]=="emergency_latched"
+            blocked_notice=c.execute(text("""SELECT category,severity,execution_mode,run_id,message
+                FROM gb_private.notifications WHERE owner_id=:u AND event_id=:e"""),
+                dict(u=u,e="paper-order:"+intent["request_id"]+":0")).mappings().one()
+            assert dict(blocked_notice)==dict(category="order",severity="warning",execution_mode="paper",run_id=None,
+                message="Paper simulated order blocked by configured risk policy: "+intent["side"].upper()+" "+intent["symbol"])
         with auth.workspace(b.cookies["__Host-gb_session"]) as (c,u):
             assert c.execute(text("SELECT count(*) FROM gb_private.order_execution_events")).scalar_one()==0
         token="ci-fake-token-not-real"
@@ -836,6 +841,37 @@ def exercise_workspace(pools,directory):
         with auth.workspace(a.cookies[COOKIE]) as (c,u):
             try:read_paper_intent(c,u,rid);raise AssertionError("cross-owner ledger read")
             except Denied:pass
+        # Canonical owner-private inbox receives exactly one explicitly
+        # simulated notice per committed Paper lifecycle version, including
+        # critical unknown, without a broker transport or duplicate retry.
+        prefix=f"paper-order:{rid}:"
+        event_rows=[x for x in post(o,"/api/workspace/notifications/list",{"before":None})["items"]
+                    if x["event_id"].startswith(prefix)]
+        assert len(event_rows)==4 and {x["event_id"] for x in event_rows}=={prefix+str(v) for v in range(4)}
+        by_version={int(x["event_id"].rsplit(":",1)[1]):x for x in event_rows}
+        assert all(x["category"]=="order" and x["execution_mode"]=="paper" and x["run_id"] is None for x in event_rows)
+        assert "Paper simulated order accepted" in by_version[0]["message"]
+        assert "partially filled" in by_version[1]["message"] and "1/3 simulated quantity" in by_version[1]["message"]
+        assert by_version[2]["severity"]=="critical" and "outcome unknown" in by_version[2]["message"]
+        assert "cancelled" in by_version[3]["message"]
+        assert not any(x["event_id"].startswith(prefix) for x in post(a,"/api/workspace/notifications/list",{"before":None})["items"])
+        post(a,"/api/workspace/notifications/mark",{"event_id":prefix+"0","read":True},404)
+        # Privileged isolated collision cannot falsely link a notice or leave
+        # an appended state behind, even if the caller catches ValueError.
+        collision=post(o,intent_path,{**preview,"account_id":ka,"request_id":str(uuid4())})
+        collision_id=UUID(collision["request_id"]);collision_event=f"paper-order:{collision_id}:0"
+        with auth.workspace(o.cookies[COOKIE]) as (c,u):
+            c.execute(text("""INSERT INTO gb_private.notifications(owner_id,event_id,category,severity,execution_mode,message)
+                VALUES(:u,:e,'market','info','informational','Unrelated collision fixture')"""),dict(u=u,e=collision_event))
+            try:begin_paper_intent(c,u,collision_id);raise AssertionError("Paper collision accepted")
+            except ValueError as exc:assert str(exc)=="Paper notice identity conflict"
+            assert read_paper_intent(c,u,collision_id) is None
+            assert c.execute(text("SELECT count(*) FROM gb_private.order_execution_events WHERE owner_id=:u AND request_id=:r"),
+                             dict(u=u,r=collision_id)).scalar_one()==0
+            notice=c.execute(text("SELECT category,execution_mode,message FROM gb_private.notifications WHERE owner_id=:u AND event_id=:e"),
+                             dict(u=u,e=collision_event)).mappings().one()
+            assert dict(notice)==dict(category="market",execution_mode="informational",message="Unrelated collision fixture")
+        print("PAPER ORDER NOTICES PG PASS: simulated accepted/partial/unknown/cancel/blocked, immutable dedup, owner-only inbox and atomic collision rollback",flush=True)
         post(o,"/api/workspace/brokers/token",{"id":ka,"access_token":"kotak-fixture-only"})
         kp="/api/workspace/kotak/snapshot"
         body={"id":ka,"mobile":"9000000000","mpin":"654321","totp":"123456"}
