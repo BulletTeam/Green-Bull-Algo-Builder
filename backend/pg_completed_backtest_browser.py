@@ -269,6 +269,51 @@ def exercise_completed_backtest_browser(browser, origin, *, password="ci-fixture
             assert reopened.value.ok and reopened.value.json() == report
             expect(panel.get_by_text("Trades 1 · Net ₹130", exact=False)).to_be_visible()
             check_trade_table(panel, report)
+            # Reopened full receipt contains exact modeled trade details, never
+            # an invented order/fill. No additional report request or rerun.
+            detail=panel.locator("details").filter(has=page.get_by_text("Trade 1 · recorded details",exact=True)).last
+            expect(detail).to_have_count(1)
+            detail.locator("summary").first.click()
+            trade=report["result"]["trades"][0]
+            value=lambda v: "Unavailable" if v is None else format(v,"g") if isinstance(v,float) else str(v)
+            fields=detail.get_by_role("region",name="Recorded trade 1 model fields",exact=True)
+            for field,key in (("Entry modeled premium ₹","entry"),("Exit modeled average premium ₹","exit"),
+                              ("Entry time (IST)","in"),("Exit time (IST)","out"),("Quantity","qty")):
+                expect(fields.get_by_role("row").filter(has=page.get_by_role("cell",name=field,exact=True)).locator("td").last).to_have_text(value(trade.get(key)))
+            liquidity=detail.get_by_role("region",name="Recorded trade 1 entry liquidity",exact=True)
+            for field,key in (("Prior completed candle time (IST)","candle_time"),("Provider-reported volume","volume"),("Provider-reported OI","oi")):
+                expect(liquidity.get_by_role("row").filter(has=page.get_by_role("cell",name=field,exact=True)).locator("td").last).to_have_text(value(trade.get("liquidity",{}).get(key)))
+            events=trade["exit_details"]
+            assert events
+            event_table=detail.get_by_role("region",name="Recorded trade 1 exit events",exact=True)
+            expect(event_table.locator("tbody tr")).to_have_count(len(events))
+            for i,event in enumerate(events):
+                expected=[value(event.get(k)) for k in ("kind","time","lots","quantity","price","why")]
+                expected.extend(value((event.get("liquidity") or {}).get(k)) for k in ("candle_time","volume","oi","volume_unit","state"))
+                expect(event_table.locator("tbody tr").nth(i).locator("td")).to_have_text(expected)
+            expect(detail).to_contain_text("no broker orders or fills")
+            # Rendering an intentionally incomplete old summary does not assert
+            # a quantity or event; retained basket fields remain separate.
+            from gb_backend.web.desk.client import BACKTEST_JS
+            from gb_backend.web.desk.research import LAB_TABLE_JS
+            # The production renderer sits in a private Desk closure. Run its
+            # exact helper and table implementation in this detached DOM probe.
+            helpers=BACKTEST_JS[BACKTEST_JS.index("function savedBacktestTable"):BACKTEST_JS.index("function savedBacktestPanel")]
+            diagnostic=page.evaluate("""()=>{
+                function node(tag,text){const e=document.createElement(tag);e.textContent=text;return e;}
+                """+LAB_TABLE_JS+helpers+"""
+                const sources={spot:'fixture',options:'fixture'};
+                const legacy=savedTradeDetail({side:'Legacy',net:12,legs:[{q:1,t:'09:22',px:10,why:'partial'}]},0,sources);
+                const basket=savedTradeDetail({basket:true,legs:[{act:'BUY',opt:'CE',strike:24000,qty:65,entry:100,
+                    liquidity:{volume:'9007199254740993',oi:9007199254740992,volume_unit:'provider_reported'}}]},0,sources);
+                return [legacy.textContent,basket.textContent];
+            }""")
+            assert "Exact exit-event list unavailable" in diagnostic[0]
+            assert "Unavailable" in diagnostic[0] and "09:22" in diagnostic[0]
+            assert "9007199254740993" in diagnostic[1] and "Unavailable in browser numeric projection" in diagnostic[1]
+            assert "no event reconstructed" in diagnostic[1]
+            detail.locator("summary").first.click()
+            print("SAVED TRADE DETAIL PASS: fresh Library exact price/time/quantity, prior liquidity and exit events; legacy and basket guarded",flush=True)
             with page.expect_response(lambda r: r.url.endswith("/api/workspace/backtest/report/chart")) as reopened_chart:
                 panel.get_by_role("button", name="Trade 1 · Saved chart", exact=True).click()
             assert reopened_chart.value.ok and reopened_chart.value.json() == chart

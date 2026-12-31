@@ -56,6 +56,66 @@ function savedBacktestTable(panel,label,headers,rows){
  scroll.classList.add('saved-backtest-table');
  scroll.tabIndex=0;scroll.setAttribute('role','region');scroll.setAttribute('aria-label',label);
 }
+// Render retained trade evidence only. In particular, a summary-only
+// legacy observation does not acquire a fabricated exit event, quantity,
+// source candle or order/fill by reopening the report.
+function savedTradeDetail(t,index,archive){
+ const detail=node('details',''),prefix='Recorded trade '+(index+1);
+ detail.append(node('summary','Trade '+(index+1)+' · recorded details'));
+ const shown=v=>v==null?'Unavailable':String(v);
+ const count=v=>v==null?'Unavailable':typeof v==='number'?(Number.isSafeInteger(v)&&v>=0?String(v):'Unavailable in browser numeric projection; see exact report export'):
+    typeof v==='string'&&/^\d+$/.test(v)?v:'Unavailable';
+ const fields=(host,label,items)=>savedBacktestTable(host,label,['Field','Recorded value'],items);
+ const liquidity=(l)=>[shown(l?.candle_time),count(l?.volume),count(l?.oi),shown(l?.volume_unit),shown(l?.state)];
+ const evidence=(host,label,l)=>fields(host,label,[
+   ['Prior completed candle time (IST)',shown(l?.candle_time)],['Provider-reported volume',count(l?.volume)],
+   ['Provider-reported OI',count(l?.oi)],['Volume unit',shown(l?.volume_unit)],['Liquidity state',shown(l?.state)],
+   ['Stored contract lot size',count(l?.contract_lot_size)],['Lot status',shown(l?.lot_status)]]);
+ const exitRows=(host,label,record)=>{
+   const events=record.exit_details;
+   if(Array.isArray(events)&&events.length){
+    savedBacktestTable(host,label,['Kind','Time (IST)','Lots','Quantity','Premium ₹','Reason','Prior candle (IST)','Volume','OI','Volume unit','Liquidity'],
+       events.map(e=>[shown(e?.kind),shown(e?.time),count(e?.lots),count(e?.quantity),shown(e?.price),shown(e?.why),...liquidity(e?.liquidity)]));
+   }else{
+    host.append(node('p','Exact exit-event list unavailable in this retained report; no event reconstructed.'));
+    if(record.exit_liquidity)evidence(host,label+' · retained final exit liquidity',record.exit_liquidity);
+   }
+ };
+ detail.append(node('p','Historical modeled observations only; no broker orders or fills. Retained report source: '+archive.spot+' · '+archive.options+'. Liquidity counts are provider-reported, not executable depth.'));
+ fields(detail,prefix+' model fields',[
+   ['Date (IST)',shown(t.date)],['Case',shown(t.case)],['Contract / basket',shown(t.side)],
+   ['Expiry',shown(t.expiry)],['Entry time (IST)',shown(t.in)],['Exit time (IST)',shown(t.out)],
+   ...(!t.basket?[['Entry modeled premium ₹',shown(t.entry)],['Exit modeled average premium ₹',shown(t.exit)]]:[]),
+   [t.basket?'Basket multiplier':'Lots',count(t.lots)],[t.basket?'Basket reference lot size':'Model lot size',count(t.lot_size)],
+   [t.basket?'Retained basket quantity':'Quantity',count(t.qty)],['Quantity basis',shown(t.qty_basis)],
+   ['Reason',shown(t.reason)],['Gross ₹',shown(t.gross)],['Costs ₹',shown(t.costs)],['Net ₹',shown(t.net)],
+   ['Position state',typeof t.open==='boolean'?(t.open?'Open mark / pending':'Closed modeled position'):'Unavailable']]);
+ if(t.basket){
+   if(!Array.isArray(t.legs)||!t.legs.length)detail.append(node('p','Retained basket leg details unavailable.'));
+   else t.legs.forEach((leg,i)=>{
+    const sub=node('details',''),name=prefix+' leg '+(i+1);
+    sub.append(node('summary','Leg '+(i+1)+' · '+shown(leg.act)+' '+shown(leg.opt)+' '+shown(leg.strike)));
+    fields(sub,name+' model fields',[
+      ['Action',shown(leg.act)],['Option type',shown(leg.opt)],['Role',shown(leg.role)],['Strike',shown(leg.strike)],['Expiry',shown(leg.expiry)],
+      ['Entry time (IST)',shown(leg.in)],['Exit time (IST)',shown(leg.out)],['Entry modeled premium ₹',shown(leg.entry)],
+      ['Last modeled exit premium ₹',shown(leg.exit)],['Average modeled exit premium ₹',shown(leg.exit_avg)],
+      ['Lots',count(leg.lots)],['Model lot size',count(leg.lot_size)],['Quantity',count(leg.qty)],
+      ['Reason',shown(leg.why)],['Gross modeled leg P/L ₹',shown(leg.pnl)],
+      ['Exit is mark',typeof leg.exit_is_mark==='boolean'?(leg.exit_is_mark?'Yes':'No'):'Unavailable']]);
+    evidence(sub,name+' entry liquidity',leg.liquidity);exitRows(sub,name+' exit events',leg);
+    detail.append(sub);
+   });
+ }else{
+   evidence(detail,prefix+' entry liquidity',t.liquidity);
+   exitRows(detail,prefix+' exit events',t);
+   // Older reports sometimes retained only partial lot/price/time/reason.
+   // These are explicitly legacy summaries, never inferred order quantities.
+   if(!Array.isArray(t.exit_details)&&Array.isArray(t.legs)&&t.legs.length)
+    savedBacktestTable(detail,prefix+' legacy partial summaries',['Lots','Time (IST)','Premium ₹','Reason'],
+     t.legs.map(e=>[count(e?.q),shown(e?.t),shown(e?.px),shown(e?.why)]));
+ }
+ return detail;
+}
 function savedBacktestPanel(s,row){
  const panel=node('details','');panel.append(node('summary','Backtest saved revision'));
  const form=node('form',''),output=node('div','');output.setAttribute('role','status');
@@ -173,6 +233,7 @@ function savedBacktestPanel(s,row){
      const legs=node('details','');legs.append(node('summary','Basket '+shown(t.date)+' '+shown(t.in)));
      savedBacktestTable(legs,'Recorded basket legs',['Leg','Strike','Expiry','Entry','Exit','Qty','Liquidity'],t.legs.map(k=>[
        [k.act,k.opt].join(' '),shown(k.strike),shown(k.expiry),shown(k.entry),shown(k.exit),shown(k.qty),shown(k.liquidity?.state)]));tradeHost.append(legs);}
+    rows.forEach((t,i)=>tradeHost.append(savedTradeDetail(t,offset+i,{spot:labels[spot]||'Unavailable',options:labels[options]||'Unavailable'})));
     if(r.run_id)rows.forEach((t,i)=>{
       const n=t.basket&&Array.isArray(t.legs)?t.legs.length:1;
       for(let leg=0;leg<n;leg++){const index=offset+i,btn=node('button','Trade '+(index+1)+(n>1?' · Leg '+(leg+1):'')+' · Saved chart');btn.type='button';btn.onclick=()=>openChart(index,leg);tradeHost.append(btn);}
