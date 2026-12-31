@@ -84,7 +84,7 @@ void main() {
     await acknowledgeRisk(tester);
     expect([stateCalls, enableCalls, disableCalls, deskCalls], [1, 0, 0, 1]);
     final toggle = find.byKey(const Key('toggleNotices'));
-    expect(find.text('নোটিফিকেশনের অবস্থা জানা যায়নি।'), findsOneWidget);
+    expect(find.text('নোটিফিকেশন অবস্থা জানা যায়নি।'), findsOneWidget);
     await tester.ensureVisible(toggle);
     await tester.tap(toggle);
     await tester.pumpAndSettle();
