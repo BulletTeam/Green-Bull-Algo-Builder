@@ -13,7 +13,12 @@ class MarketFixture(Fixture):
         if path.endswith('/financial-history'):
             fact=dict(dataset='info',metric='pe',value='12.5',source='fixture',observed_at='2025-01-05T12:00:00+05:30',published_day=None,period='2024-12-31',version='a'*64,unit='ratio')
             cutoff=b.get('through_day'); rows=[x for x in BARS if not cutoff or x['day']<=cutoff]
-            return seal(dict(report=financial_history(rows,[fact] if not cutoff or cutoff>='2025-01-05' else []),truncated=[],through_day=cutoff))
+            from gb_backend.ai.reviewed_action_replay import reviewed_action_replay,unavailable
+            from test_reviewed_action_replay import observation
+            archive=unavailable('owner_scope_required')
+            if getattr(self,'owner_action_fixture',False):
+                archive=reviewed_action_replay(rows,dict(status='available',observations=[observation()],window_first=rows[0]['day'],window_last=rows[-1]['day'],cutoff='2025-02-01T00:00:00Z',truncated=False))
+            return seal(dict(report=financial_history(rows,[fact] if not cutoff or cutoff>='2025-01-05' else []),action_history=archive,truncated=[],through_day=cutoff))
         if path.endswith('/cost'):return transaction_cost(b['assumptions'])
         if path.endswith('/brokers'):return dict(items=[dict(provider='groww',configured=True,account='fixture',id=ID)])
         if path.endswith('/history/expiries'):
@@ -70,6 +75,12 @@ def run():
         eq.get_by_label('Coefficient NSE:FIXTURE').fill('2');expect(eq).not_to_contain_text('112.00000000');eq.get_by_role('button',name='Calculate market equation').click();expect(eq).to_contain_text('224.00000000')
         val=add('Earnings & Valuation Bands');val.get_by_role('button',name='Read reported financial history').click();expect(val).to_contain_text('12.5');expect(val.locator('svg')).to_be_visible();val.get_by_label('Completed IST day (optional)').fill('2025-01-04');val.get_by_role('button',name='Read reported financial history').click();expect(val).to_contain_text('Evidence cutoff: 2025-01-04');expect(val).not_to_contain_text('12.5')
         event=add('Market Event Replay');event.get_by_role('button',name='Read reported financial history').click();expect(event).to_contain_text('acquisition · 2025-01-05');expect(event.locator('svg')).to_be_visible()
+        expect(event).to_contain_text('Owner-only reviewed archive; unavailable to this workspace role.')
+        fixture.owner_action_fixture=True;event.get_by_role('button',name='Read reported financial history').click()
+        expect(event.get_by_label('Reviewed corporate action event',exact=True)).to_be_visible()
+        expect(event).to_contain_text('Exact event payload SHA-256 '+'a'*64)
+        expect(event).to_contain_text('corporate-action adjustment, causation and point-in-time certification are not inferred')
+        fixture.owner_action_fixture=False
         cost=add('Transaction Cost & Execution Quality');
         for label,value in [('Units','2'),('Assumed reference price','10'),('Assumed fill price','11'),('Brokerage per fill','1'),('Sell turnover charge %','0'),('Additional cost','0')]:cost.get_by_label(label,exact=True).fill(value)
         cost.get_by_role('button',name='Calculate hypothetical cost').click();expect(cost).to_contain_text('3.00000000')
@@ -80,6 +91,10 @@ def run():
             panel.get_by_role('button',name='Load listed contracts').click();panel.get_by_label(CE,exact=True).check();panel.get_by_label(PE,exact=True).check();panel.get_by_label('Historical session').fill(DAY);panel.get_by_label('Fixed assumed IV %').fill('20');panel.get_by_label('Assumed rate %').fill('5');panel.get_by_role('button',name='Read completed historical session').click()
         straddle=add('Options Straddle & Synthetic Chart');read_options(straddle);expect(straddle).to_contain_text('Option pairs 3 · spot-matched 2');expect(straddle).to_contain_text('spot_unavailable');expect(straddle.locator('svg')).to_have_count(2)
         parity=add('Straddle & Model Parity');read_options(parity);expect(parity).to_contain_text('Option pairs without spot');expect(parity).to_contain_text('Descriptive parity residual (not executable)');expect(parity.locator('svg')).to_have_count(2)
+        curve=parity.get_by_text('Historical selected-strike IV skew and parity-implied forward',exact=True)
+        expect(curve).to_be_visible();curve.click()
+        expect(parity).to_contain_text('Parity-implied forward')
+        expect(parity).to_contain_text('no observed forward quote or multi-expiry term structure')
         exposure=add('Selected Option Exposure');read_options(exposure);expect(exposure).to_contain_text('Observed contract OI');expect(exposure).to_contain_text('Call volume');expect(exposure.locator('svg')).to_have_count(1)
         fixture.bad_catalog=True
         exposure.get_by_role('button',name='Load historical expiries').click()
@@ -89,4 +104,7 @@ def run():
         exposure.get_by_role('button',name='Load historical expiries').click()
         expect(exposure.get_by_label('Listed expiry').locator('option')).to_have_count(2)
         assert not errors,errors;browser.close();print('MARKET WORKBENCH BROWSER PASS (fixture API)')
-if __name__=='__main__':run()
+if __name__=='__main__':
+    run()
+    from option_attribution_browser import run as run_attribution
+    run_attribution()

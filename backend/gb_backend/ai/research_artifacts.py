@@ -164,7 +164,7 @@ def _scenario_inputs(assumptions):
         result['equity_inputs']={k:number(v,*bounds[k]) for k,v in inputs.items()}
     if 'portfolio_inputs' in a:
         inputs=a['portfolio_inputs']
-        if not isinstance(inputs,dict) or not inputs or set(inputs)-{'member_shocks','member_weights','cash_weight_pct','cash_shock_pct'}:
+        if not isinstance(inputs,dict) or not inputs or set(inputs)-{'member_shocks','member_weights','cash_weight_pct','cash_shock_pct','risk_scope','rebalance_cost_bps'}:
             raise ValueError('invalid portfolio inputs')
         typed={}
         for k,v in inputs.items():
@@ -174,6 +174,11 @@ def _scenario_inputs(assumptions):
                     raise ValueError('invalid portfolio input scope')
                 limits=(-90,200) if k=='member_shocks' else (0,100)
                 typed[k]={i:number(n,*limits) for i,n in v.items()}
+            elif k=='risk_scope':
+                from .portfolio_scenario_risk import validate_risk_scope
+                typed[k]=validate_risk_scope(v)
+            elif k=='rebalance_cost_bps':
+                typed[k]=number(v,0,1000)
             else:
                 typed[k]=number(v,0,100) if k=='cash_weight_pct' else number(v,-100,200)
         result['portfolio_inputs']=typed
@@ -214,12 +219,35 @@ def branches(value):
     return out
 
 
-def board(kind,members,draft,rows):
-    selected,_=selection(kind,members,None);out=[]
+def board(kind,members,draft,rows,*,load_receipt=None):
+    selected,_=selection(kind,members,None);out=[];risk_bytes=0
     for b in branches(rows):
         a=b['assumptions'];s=b['shocks']
         if not s:
-            r=scenario_compare(kind,selected,draft,a)
+            inputs=a.get("portfolio_inputs",{})
+            risk=inputs.get("risk_scope")
+            rebalance=inputs.get("rebalance_cost_bps")
+            if risk is not None or rebalance is not None:
+                if kind!="portfolio" or draft is not None:raise ValueError("portfolio branch inputs require portfolio Lab")
+                ordinary={k:v for k,v in inputs.items() if k not in ("risk_scope","rebalance_cost_bps")}
+                calculation=dict(a,portfolio_inputs=ordinary)
+                r=scenario_compare(kind,selected,draft,calculation)
+                from .portfolio_scenario_risk import pinned_portfolio_risk,modeled_turnover
+                from .lab_analytics import _scenario_receipt
+                r.pop("version",None);r["assumptions"]=a
+                if risk is not None:
+                    if load_receipt is None:raise ValueError("authorized saved portfolio risk reports required")
+                    r["portfolio_risk"]=pinned_portfolio_risk(selected,ordinary,risk,load_receipt)
+                    r["correlation_state"]=r["portfolio_risk"]["state"]
+                    risk_bytes+=len(canonical(r["portfolio_risk"])[0].encode("utf-8"))
+                    if risk_bytes>524288:raise ValueError("portfolio comparison risk evidence exceeds 512 KiB; compare fewer branches or narrower intervals")
+                if rebalance is not None:
+                    turnover,net=modeled_turnover(selected,ordinary,a["spot_shift_pct"],rebalance)
+                    r["rebalance_evidence"]=turnover
+                    r["rebalance"]="explicit hypothetical pre-shock rebalance"
+                    r["after_return_pct"]=r["delta_return_pct"]=round(float(net),8)
+                r=_scenario_receipt(r,None)
+            else:r=scenario_compare(kind,selected,draft,a)
         else:
             keys={m['exchange']+':'+m['symbol'] for m in selected}
             if kind=='options' or not selected or set(s)-keys or draft is not None or any(a[k] for k in ('iv_shift_pp','elapsed_days','rate_shift_pp','cost')):

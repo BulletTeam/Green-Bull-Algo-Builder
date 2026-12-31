@@ -39,6 +39,18 @@ class BacktestAnalyticsEvidenceTests(unittest.TestCase):
         self.assertEqual(out["avg_deployed"],1000)
         self.assertIsNone(out["roi_deployed"])
 
+    def test_excursion_scatter_and_ratio_never_pool_distinct_denominators(self):
+        trades=[self.trade(net=10,mae=2,mfe=8),self.trade(net=-5,basket=True,margin=1000,mtm_low=-100,mtm_peak=200),
+                self.trade(net=0,basket=True,margin=None,mtm_low=-50,mtm_peak=100)]
+        r=gb.advanced_stats(trades,10000,["2026-01-05"])
+        self.assertIsNone(r["eratio"]);self.assertEqual(r["scatter"],[])
+        ev=r["excursion_evidence"];self.assertEqual((ev["observed"],ev["unknown"],ev["total"]),(2,1,3))
+        g={x["basis"]:x for x in ev["groups"]}
+        self.assertEqual(g["single_entry_premium_pct"]["eratio"],4.)
+        self.assertEqual(g["single_entry_premium_pct"]["scatter"],[[2.,8.,1]])
+        self.assertEqual(g["basket_model_margin_pct"]["eratio"],2.)
+        self.assertEqual(g["basket_model_margin_pct"]["scatter"],[[10.,20.,-1]])
+
     def test_benchmark_gaps_never_use_next_session_price(self):
         first,last="2026-01-05","2026-01-07"
         days=[first,"2026-01-06",last]

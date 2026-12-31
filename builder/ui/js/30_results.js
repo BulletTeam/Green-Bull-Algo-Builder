@@ -13,6 +13,34 @@ const statsRatio = (r, kind) => {
   return f2(r[kind]);
 };
 const statsSample = (values, count) => count>0?values.map(v=>Number.isFinite(v)?v.toFixed(1)+'%':'–'):values.map(()=> '–');
+const excursionBasisLabel=b=>b==='basket_model_margin_pct'?'Basket · modeled margin %':'Single leg · entry premium %';
+function tradeExcursionKnown(t){
+  if(!t||!Number.isFinite(t.mae)||!Number.isFinite(t.mfe)||t.mae<0||t.mfe<0)return false;
+  return t.basket?Number.isFinite(t.margin)&&t.margin>0&&Number.isFinite(t.mtm_low)&&Number.isFinite(t.mtm_peak)&&t.mtm_low<=t.mtm_peak:
+    Number.isFinite(t.entry)&&t.entry>0;
+}
+function legacySingleExcursions(trades){return Array.isArray(trades)&&trades.length>0&&trades.every(t=>!t.basket&&tradeExcursionKnown(t));}
+function renderExcursionEvidence(root,X,trades){
+  if(!X)return;
+  root.append(h('h3',{},'MAE / MFE · Historical excursion evidence'));
+  root.append(h('div',{class:'note'},'Single-leg premium % and modeled basket margin % have different denominators. Groups are not averaged; unknown observations are excluded and shown separately.'));
+  const legacy=!Array.isArray(X.groups);
+  const groups=legacy?(legacySingleExcursions(trades)?[{...X,basis:'single_entry_premium_pct',observed:trades.length,give_count:X.nw}]:[]):X.groups;
+  if(legacy&&!groups.length){root.append(h('div',{class:'note'},'Legacy mixed-basis or incomplete excursion aggregation is unavailable. Open the original observations or run a new report explicitly.'));return;}
+  if(!legacy)root.append(h('div',{class:'note'},'Observed '+X.observed+' / '+X.total+' trades · unknown '+X.unknown+'.'));
+  for(const G of groups){
+    root.append(h('h4',{},excursionBasisLabel(G.basis)+' · '+G.observed+' observed trades'));
+    const q=(a,n)=>statsSample(a,n);
+    root.append(tbl(['','মধ্যম','৭৫%','৯০%','সর্বোচ্চ'],[
+      ['জেতা ট্রেডের MAE ('+G.nw+'টি)'].concat(q(G.mae_w,G.nw)),['হারা ট্রেডের MAE ('+G.nl+'টি)'].concat(q(G.mae_l,G.nl))]));
+    root.append(tbl(['','২৫%','মধ্যম','৭৫%','৯০%'],[
+      ['জেতা ট্রেডের MFE'].concat(q(G.mfe_w,G.nw)),['হারা ট্রেডের MFE'].concat(q(G.mfe_l,G.nl))]));
+    const give=G.give_count>0&&G.give_med!=null?('Median '+f1(G.give_med)+' pp, mean '+f1(G.give_avg)+' pp ('+G.give_count+' winners)'):'No comparable winning-trade sample';
+    const touch=G.nl>0?f1(G.l_touch['10'])+'% reached +10%; '+f1(G.l_touch['20'])+'% reached +20%':'No losing-trade sample';
+    root.append(h('div',{class:'note'},'Modeled giveback: '+give+'. Losing-trade excursion: '+touch+'. Flat trades excluded: '+(G.flat??0)+'.'));
+  }
+  root.append(h('div',{class:'note'},'Descriptive evidence only. Counterfactual SL, target and trailing changes require independent user-directed engine runs and out-of-sample evaluation; no guarantee of execution or profitability.'));
+}
 const ddPeakLabel=I=>I.peak_at_initial_capital?'Initial capital':I.peak_date||'–';
 const ddRecoveryLabel=I=>I.state==='no_drawdown'?'No drawdown':I.recovered?(I.rec_date||'Recovered'):'Not yet recovered';
 const tbl = (head, rows, mh) => h('div', {class: 'scroll', style: 'max-height:' + (mh || 'none'), html: '<table><tr>' + head.map(x => '<th>' + x + '</th>').join('') + '</tr>' + rows.map(r => '<tr>' + r.map(c => '<td>' + c + '</td>').join('') + '</tr>').join('') + '</table>'});
@@ -191,24 +219,75 @@ function backtestReportDocument(result) {
       chart_archive:"Owner-scoped snapshots in Strategy Library; raw full input archive not embedded."}:{})};
 }
 
+// Keep producer number spellings (1.0 vs 1, large exact integers) inside
+// both receipt copies. Never synthesize a canonical hash from JS numbers.
+function backtestReportJson(document,validateOnly=false){
+  const receipt=document.receipt,raw=receipt.settings_canonical_json;
+  if(typeof raw!=='string')return validateOnly?null:JSON.stringify(document,null,2);
+  const parsed=JSON.parse(raw);
+  const equal=(a,b)=>{
+    if(a===b)return true;
+    if(!a||!b||typeof a!=='object'||typeof b!=='object'||Array.isArray(a)!==Array.isArray(b))return false;
+    const keys=Object.keys(a);return keys.length===Object.keys(b).length&&keys.every(k=>Object.hasOwn(b,k)&&equal(a[k],b[k]));
+  };
+  if(!equal(parsed,receipt.settings))throw Error('Recorded input envelope differs');
+  if(document.complete_result&&!equal(document.complete_result.report,receipt))throw Error('Recorded report envelope differs');
+  if(validateOnly)return null;
+  const objectJson=(obj,override)=>'{'+Object.entries(obj).flatMap(([key,v])=>{
+    const encoded=Object.hasOwn(override,key)?override[key]:JSON.stringify(v);
+    return encoded===undefined?[]:[JSON.stringify(key)+':'+encoded];
+  }).join(',')+'}';
+  const producerReceipt=objectJson(receipt,{settings:raw});
+  const overrides={receipt:producerReceipt};
+  if(document.complete_result){
+    if(!equal(document.complete_result.report,receipt))throw Error('Recorded report envelope differs');
+    overrides.complete_result=objectJson(document.complete_result,{report:producerReceipt});
+  }
+  return objectJson(document,overrides);
+}
+
 function backtestReportCard(result) {
   const p=backtestReportDocument(result);
   if(!p) return h('div',{class:'note'},'এই পুরোনো ফলের রান-রিপোর্ট নেই। নতুন ব্যাকটেস্ট চালালে সেটিং ও ডেটার পরিচয় পাওয়া যাবে।');
   const {receipt:r}=p, a=r.archive, c=a.coverage;
   const status={observed:'বার পাওয়া গেছে',archive_missing:'অপশন আর্কাইভ নেই',
     no_option_rows:'এই সময়ে অপশন বার নেই',not_requested:'অপশন লোড করা হয়নি'};
-  const save=()=>{
-    const blob=new Blob([JSON.stringify(p,null,2)],{type:'application/json'});
+  const exportStatus=h('p',{class:'note',role:'status','aria-live':'polite'});
+  const jobId=typeof BACKTEST_JOB_IDS!=='undefined'?BACKTEST_JOB_IDS.get(result):null;
+  const savedCandidate=result.saved_run;
+  const saved=typeof savedCandidate?.run_id==='string'&&/^[a-f0-9]{32}$/.test(savedCandidate.run_id)&&
+    typeof savedCandidate.strategy_id==='string'&&savedCandidate.strategy_id&&
+    savedCandidate.snapshot_hash===r.settings_sha256?savedCandidate.run_id:null;
+  const authoritative=!!(saved||jobId);
+  const save=async()=>{
+    let bytes;
+    try{
+      if(authoritative){
+        backtestReportJson(p,true);
+        const path=saved?'/api/vault/run_export':'/api/job/export?id='+encodeURIComponent(jobId);
+        const response=await fetch(path,{cache:'no-store',credentials:'same-origin',...(saved?{method:'POST',
+          headers:{'Content-Type':'application/json'},body:JSON.stringify({run_id:saved})}:{})});
+        bytes=await response.text();
+        const actual=JSON.parse(bytes);
+        if(LAST!==result)throw Error('This report is no longer selected');
+        if(!response.ok||actual.error||actual.receipt?.settings_sha256!==r.settings_sha256||
+           actual.receipt?.archive?.dataset_sha256!==a.dataset_sha256||
+           (saved&&(actual.saved_run?.run_id!==saved||actual.saved_run?.snapshot_hash!==result.saved_run.snapshot_hash||
+                    actual.saved_run?.strategy_id!==result.saved_run.strategy_id)))throw Error('Exact authoritative report unavailable');
+      }else bytes=backtestReportJson(p);
+    }catch(e){exportStatus.textContent=e.message+' · download withheld. No backtest rerun.';return;}
+    const blob=new Blob([bytes],{type:'application/json'});
     const url=URL.createObjectURL(blob);
-    const link=h('a',{href:url,download:'gb-backtest-'+(result.saved_run?.run_id||r.settings_sha256.slice(0,12))+'.json'});
-    try { document.body.append(link);link.click(); } finally { link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000); }
+    const link=h('a',{href:url,download:'gb-backtest-'+(saved||r.settings_sha256.slice(0,12))+'.json'});
+    try{document.body.append(link);link.click();}finally{link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}
   };
   return h('section',{class:'card','data-result-panel':'ov','aria-label':'Backtest report'},
     h('h3',{},'ব্যাকটেস্ট রিপোর্ট'),
     h('p',{},'ডেটা: '+(a.instrument||'নাম অনুপলব্ধ')+' · '+a.base_minutes+' মিনিট · '+
       (c?((c.observed_from||'–')+' → '+(c.observed_to||'–')+' · '+(status[c.options]||'অপশন কভারেজ অজানা')):'লোড করা দিনের কভারেজ অজানা')),
     h('p', {class:'note'},'রিপোর্টে ব্যবহৃত সেটিং ও ডেটার SHA-256 আছে। ক্যান্ডেল ফাইল এতে নেই। সম্পূর্ণ এক্সচেঞ্জ কভারেজ বা আসল অর্ডার ফিল যাচাই করা হয়নি।'),
-    h('button',{type:'button',class:'btn s',on:{click:save}},'⬇ রান রিপোর্ট JSON'));
+    h('p',{class:'note'},authoritative?'Download reads the authoritative stored or completed server report, including exact numeric payload. Loaded model precision is not raw provider-count attestation; matching archive and engine are required for replay.':'Display copy only: no authoritative server report reference. Exact input digest is retained when available; browser numeric precision and full result replay are not certified.'),
+    h('button',{type:'button',class:'btn s',on:{click:save}},'⬇ রান রিপোর্ট JSON'),exportStatus);
 }
 
 function historicalBasketMarkers(leg,bars) {
@@ -376,21 +455,7 @@ function renderResultContent(res) {
   grpTable(root,'Days to expiry (DTE)',N.by_dte,'dte',A.n,A.net);
   grpTable(root,'Holding duration',N.by_hold,'holding',A.n,A.net);
   grpTable(root,'Entry premium (₹)',N.by_prem,'premium',A.n,A.net);
-  const X = N.exc;
-  if (X) {
-    root.append(h('h3', {}, 'MAE / MFE · Historical excursion evidence'));
-    root.append(h('div', {class: 'note'}, 'MAE/MFE describe modeled adverse/favorable excursion: premium % for single legs, margin-relative % for baskets where available. Mixed bases are not directly comparable; flat trades are separate.'));
-    const q = (a,n) => statsSample(a,n);
-    root.append(tbl(['', 'মধ্যম', '৭৫%', '৯০%', 'সর্বোচ্চ'], [
-      ['জেতা ট্রেডের MAE (' + X.nw + 'টি)'].concat(q(X.mae_w,X.nw)), ['হারা ট্রেডের MAE (' + X.nl + 'টি)'].concat(q(X.mae_l,X.nl))]));
-    root.append(h('div', {class: 'note'}, 'These historical percentiles do not establish a safe stop-loss level or predict future results.'));
-    root.append(tbl(['', '২৫%', 'মধ্যম', '৭৫%', '৯০%'], [
-      ['জেতা ট্রেডের MFE'].concat(q(X.mfe_w,X.nw)), ['হারা ট্রেডের MFE'].concat(q(X.mfe_l,X.nl))]));
-    const give=X.nw>0?'Median '+f1(X.give_med)+'%, mean '+f1(X.give_avg)+'%':'No winning-trade sample';
-    const touch=X.nl>0?f1(X.l_touch['10'])+'% reached +10%; '+f1(X.l_touch['20'])+'% reached +20%':'No losing-trade sample';
-    root.append(h('div',{class:'note'},'Modeled giveback: '+give+'. Losing-trade excursion: '+touch+'.'+(Number.isInteger(X.flat)?' Flat trades excluded: '+X.flat+'.':'')));
-    root.append(h('div', {class: 'note'}, 'Descriptive evidence only. Counterfactual SL, target and trailing changes require independent user-directed engine runs and out-of-sample evaluation; no guarantee of execution or profitability.'));
-  }
+  renderExcursionEvidence(root,N.exc,res.trades);
   const sk = Object.entries(M.skipped).filter(([, v]) => v > 0);
   if (sk.length) root.append(h('div', {class: 'note'}, 'বাদ পড়া সিগন্যাল: ' + sk.map(([k, v]) => k + ' ' + v).join(', ')));
   if(N.adv&&!N.adv.err)drawAdv(root,N.adv);
@@ -444,7 +509,7 @@ function renderResultContent(res) {
     const rows=visible.slice(start,end).map(({trade:t,index})=>h('tr',{'data-i':String(index),tabindex:0,'aria-label':'Replay trade '+(index+1),style:'cursor:pointer'},
       td(index+1),td(t.date),td(t.side),td(t.in),td(t.out),td(t.entry),td(t.exit),
       td(liqLots(t)),td(liqNum(t.qty)),td(liqVol(t.liquidity)),td(liqNum(t.liquidity?.oi)),
-      td(tradeEntryVolumeLabel(t)),td(legTxt(t)),td(t.mae),td(t.mfe),td(t.r),
+      td(tradeEntryVolumeLabel(t)),td(legTxt(t)),td(tradeExcursionKnown(t)?t.mae:null),td(tradeExcursionKnown(t)?t.mfe:null),td(t.r),
       td(Number.isFinite(t.net)?t.net.toFixed(2):'–',{class:cls(t.net)})));
     if(!rows.length)rows.push(h('tr',{},td('No trades in this selected date',{colspan:17,class:'note'})));
     tbody.replaceChildren(...rows);

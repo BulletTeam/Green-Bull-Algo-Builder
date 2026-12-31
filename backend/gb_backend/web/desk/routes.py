@@ -14,7 +14,8 @@ from desk_gb_ai import AI_CSS
 from .markup import HTML
 from .styles import CSS
 from .client import JS, BACKTEST_JS
-from ..desk_gb_ai import CHAT_HEADER_HTML, CHAT_CORE_JS, PROMPT_JS
+from ..desk_gb_ai import CHAT_HEADER_HTML, CHAT_CORE_JS, PROMPT_JS, VISION_CORE_JS
+from .phone_vision import HTML as PHONE_VISION_HTML, JS as PHONE_VISION_JS
 from .research import LAB_TABLE_JS
 
 # Immutable public shell only. Compose once, not on every navigation.
@@ -38,6 +39,7 @@ BUILDER_CHAT_HTML="""<button type="button" id="gbLauncher" aria-controls="gbPane
 <form id="gbForm"><label>GB AI-কে জিজ্ঞেস করো<input id="gbCommand" maxlength="160" autocomplete="off" required placeholder="আমার স্ট্র্যাটেজিটা চেক করো"></label><button type="submit" id="gbSubmit">Send</button><label id="gbRememberLabel" hidden><input id="gbRememberResearch" type="checkbox" disabled> Save this research answer summary privately</label><label id="gbModelReviewLabel" hidden><input id="gbModelReview" type="checkbox" disabled> Highlight verified evidence with local model</label></form>
 <details id="gbPrivateHistory" hidden><summary>Private saved answers</summary><p>Opt in for each exact historical instrument command. Saves answer text and verified summary evidence, not a full strategy report. No Builder draft, unsupported prompt, account secrets or chat history sent to models. Shared with your own Desk GB AI history only.</p><div class="gb-ai-quick"><button id="gbPrivateHistoryLoad" type="button">Load saved answers</button><button id="gbPrivateHistoryMore" type="button" disabled>Older saved answers</button><button id="gbPrivateHistoryForget" type="button">Forget saved GB AI answers</button></div><p id="gbPrivateHistoryStatus" role="status"></p><ol id="gbPrivateHistoryRows"></ol></details>
 <div class="gb-ai-quick"><button type="button" id="gbReviewDraft">বর্তমান স্ট্র্যাটেজি দেখো</button><button type="button" id="gbTuneDraft">রিপোর্ট দেখে টিউনিং প্রস্তাব</button><button type="button" id="gbReadChart" hidden>Research this instrument</button></div>
+""" + PHONE_VISION_HTML + """
 <details id="gbResearchCommands" hidden><summary>Historical research commands</summary><p>Use an exact NSE/BSE ticker, e.g. research NSE:RELIANCE. Backtest here means a fixed historical research rule, not a Builder run or an order.</p>
 <p>research · risk · regime · structure · backtest · walkforward · levels · gaps</p><p>Optional local model selects verified numeric evidence only. No question text, account details, image or saved history is sent. It cannot forecast or execute, and may be unavailable.</p></details>
 <div id="gbResult" role="status" aria-live="polite"></div></section>"""
@@ -62,6 +64,7 @@ _BUILDER_PAGE = """<!doctype html><html lang="bn"><meta charset="utf-8">
 """ + BUILDER_CONTENT + "</main></html>"
 
 BUILDER_CSS = """
+#gbPhoneVision canvas{display:block;max-width:100%;height:auto}#gbPhoneVision input{max-width:100%}
 .gb-builder{--tx:#e4efe8;max-width:1120px;margin:0 auto;line-height:1.45}
 .gb-builder .desk-brand{flex-wrap:wrap}.gb-builder .desk-brand a{color:#9eeaca;margin-left:auto}
 .gb-builder .builder-toolbar,.gb-builder .body,.gb-builder .r1{display:flex;align-items:flex-start;flex-wrap:wrap;gap:.7rem}
@@ -490,7 +493,7 @@ function gbChatContextLabel(){
   :report?'খোলা Backtest Results · '+resultRow.name+' · '+resultRow.snapshot_hash.slice(0,12)
   :context?'খোলা ইন্সট্রুমেন্ট · '+context.exchange+':'+context.symbol:'Selected chart context is not in use. You can type an instrument explicitly.';
  gbChatEl('gbReviewDraft').hidden=!draft;gbChatEl('gbTuneDraft').hidden=!(draft||report);
- gbChatEl('gbReadChart').hidden=!context;gbRememberControl();
+ gbChatEl('gbReadChart').hidden=!context;gbRememberControl();gbPhoneVisionRefresh();
  gbChatEl('gbResearchCommands').hidden=!managedBuilder;
 }
 
@@ -500,7 +503,7 @@ function gbPopupReset(){
 }
 function gbCloseBuilderChat(){
  const target=gbChatReturnFocus;
- gbBuilderAsk++;gbChatHints=null;gbChatPanel.hidden=true;gbChatPointer=null;gbChatEl('gbRememberResearch').checked=false;gbChatEl('gbModelReview').checked=false;gbClearPrivateHistory(true);
+ gbBuilderAsk++;gbChatHints=null;gbChatPanel.hidden=true;gbChatPointer=null;gbChatEl('gbRememberResearch').checked=false;gbChatEl('gbModelReview').checked=false;gbClearPrivateHistory(true);gbResetPhoneVision();
  gbChatEl('gbLauncher').setAttribute('aria-expanded','false');
  gbChatEl('gbSubmit').disabled=false;
  if(gbChatOwner()&&target?.isConnected&&target.getClientRects().length)target.focus({preventScroll:true});
@@ -611,6 +614,7 @@ function gbTuneVisibleBacktest(){
 }
 gbWireChatMovement();
 gbWirePrivateHistory();
+gbWirePhoneVision();
 gbChatEl('gbLauncher').onclick=gbOpenBuilderChat;
 gbChatEl('gbClose').onclick=gbCloseBuilderChat;
 gbChatPanel.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();e.stopPropagation();gbCloseBuilderChat();}});
@@ -877,7 +881,7 @@ def builder_javascript(managed=False):
     prefix=("const quantBuilder=(()=>{\nconst managedBuilder=true;\n" if managed else
             CHART_JS + "\n" + RESEARCH_CLOSE_CHART_JS + "\n(()=>{\nconst managedBuilder=false;\n")
     return (prefix + _BUILDER_APP + core + "\n" + controls + "\n" + payoff +
-            "\n" + LAB_TABLE_JS + BACKTEST_JS + CHAT_CORE_JS + PROMPT_JS + _BUILDER_GB_AI_JS + "\nMETA=" +
+            "\n" + LAB_TABLE_JS + BACKTEST_JS + CHAT_CORE_JS + PROMPT_JS + VISION_CORE_JS + PHONE_VISION_JS + _BUILDER_GB_AI_JS + "\nMETA=" +
             json.dumps(metadata, ensure_ascii=True) + ";\n" +
             "openPayoff=savedPayoff;\n" +
             (_QUANT_BUILDER_HOST if managed else "boot();\n") + "})();\n")

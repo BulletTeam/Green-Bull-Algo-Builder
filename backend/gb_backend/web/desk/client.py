@@ -4,9 +4,45 @@ from desk_gb_ai import AI_JS
 from . import research, quick_nav, market_inspector_view, derivative_archive_view
 BACKTEST_JS=r"""
 function downloadBacktestJson(value,name){
- const url=URL.createObjectURL(new Blob([JSON.stringify(value,null,2)],{type:'application/json'}));
+ let bytes;
+ try{bytes=backtestDownloadBytes(value);}catch(e){return {error:e.message};}
+ return saveBacktestBytes(bytes,name);
+}
+function saveBacktestBytes(bytes,name){
+ const url=URL.createObjectURL(new Blob([bytes],{type:'application/json'}));
  const a=document.createElement('a');a.href=url;a.download=name;document.body.append(a);
  try{a.click();}finally{a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}
+ return {downloaded:true};
+}
+async function downloadBacktestServer(path,body,name,verify,current){
+ try{
+  const response=await fetch(path,{method:'POST',cache:'no-store',credentials:'same-origin',
+    headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const bytes=await response.text(),value=JSON.parse(bytes);
+  if(!current())return {error:'This saved report is no longer selected'};
+  if(!response.ok||value.error||!verify(value))return {error:'Exact authoritative report unavailable'};
+  return saveBacktestBytes(bytes,name);
+ }catch(e){return {error:e.message};}
+}
+function backtestDownloadBytes(value,validateOnly=false){
+ const receipt=value?.result?.report,modelRaw=receipt?.settings_canonical_json,savedRaw=value?.input_snapshot_canonical_json;
+ if(typeof modelRaw!=='string'&&typeof savedRaw!=='string')return validateOnly?null:JSON.stringify(value,null,2);
+ const equal=(a,b)=>{
+  if(a===b)return true;
+  if(!a||!b||typeof a!=='object'||typeof b!=='object'||Array.isArray(a)!==Array.isArray(b))return false;
+  const keys=Object.keys(a);return keys.length===Object.keys(b).length&&keys.every(k=>Object.hasOwn(b,k)&&equal(a[k],b[k]));
+ };
+ const objectJson=(obj,override)=>'{'+Object.entries(obj).flatMap(([key,v])=>{
+   const encoded=Object.hasOwn(override,key)?override[key]:JSON.stringify(v);
+   return encoded===undefined?[]:[JSON.stringify(key)+':'+encoded];
+ }).join(',')+'}';
+ const overrides={};
+ if(typeof modelRaw==='string'&&!equal(JSON.parse(modelRaw),receipt.settings))throw Error('Recorded model input envelope differs');
+ if(typeof savedRaw==='string'&&!equal(JSON.parse(savedRaw),value.input_snapshot))throw Error('Saved revision input envelope differs');
+ if(validateOnly)return null;
+ if(typeof modelRaw==='string')overrides.result=objectJson(value.result,{report:objectJson(receipt,{settings:modelRaw})});
+ if(typeof savedRaw==='string')overrides.input_snapshot=savedRaw;
+ return objectJson(value,overrides);
 }
 // The shared evidence table keeps immutable recorded values. Saved report
 // tables are labelled keyboard/touch-scroll regions, not clipped cell text.
@@ -69,9 +105,20 @@ function savedBacktestPanel(s,row){
    if(r.run_id){
     output.append(node('p','Automatically saved run '+r.run_id+' · Reopen from Strategy Library without rerunning.'));
     const download=node('button','Download full saved report JSON');download.type='button';
-    download.onclick=()=>{if(!attached())return;downloadBacktestJson(r,'gb-backtest-'+r.run_id+'.json');};
-    const snapshot=node('details','');snapshot.append(node('summary','Exact saved input snapshot'),node('pre',JSON.stringify(r.input_snapshot,null,2)));
-    output.append(download,snapshot);
+    const downloadStatus=node('p','');downloadStatus.setAttribute('role','status');
+    download.onclick=async()=>{
+     if(!attached()||!output.contains(download))return;
+     try{backtestDownloadBytes(r,true);}catch(e){downloadStatus.textContent=e.message+' · download withheld.';return;}
+     const current=()=>attached()&&output.contains(download),verify=v=>v.run_id===r.run_id&&v.strategy_id===r.strategy_id&&
+       v.snapshot_hash===r.snapshot_hash&&v.instrument===r.instrument&&v.execution_eligible===false&&v.live_orders_enabled===false&&
+       v.result?.report?.settings_sha256===r.result?.report?.settings_sha256&&
+       v.result?.report?.archive?.dataset_sha256===r.result?.report?.archive?.dataset_sha256;
+     const answer=await downloadBacktestServer('/api/workspace/backtest/report',{run_id:r.run_id},'gb-backtest-'+r.run_id+'.json',verify,current);
+     if(answer?.error&&current())downloadStatus.textContent=answer.error+' · download withheld. No backtest rerun.';
+    };
+    const snapshot=node('details','');snapshot.append(node('summary','Exact saved input snapshot'),node('pre',typeof r.input_snapshot_canonical_json==='string'?r.input_snapshot_canonical_json:JSON.stringify(r.input_snapshot,null,2)));
+    output.append(download,snapshot,downloadStatus);
+    output.append(node('p',typeof r.input_snapshot_canonical_json==='string'&&typeof r.result.report?.settings_canonical_json==='string'?'Download reads the authoritative saved report, including exact model/revision JSON and numeric payload. Loaded model precision is not raw provider-count attestation. Matching source archive and engine required for replay.':'Legacy report: authoritative stored bytes remain downloadable, but exact producer input JSON or saved revision hash evidence may be unavailable.'));
    }
    const tradeHost=node('div',''),pager=node('div',''),chartHost=node('div','');let offset=0,chartSeq=0;
    const openChart=async(index,leg)=>{
@@ -93,7 +140,14 @@ function savedBacktestPanel(s,row){
       savedBacktestTable(details,title+' recorded OHLC',['Time coordinate','Open','High','Low','Close'],bars.map(b=>[new Date(b.t*1000).toISOString().slice(11,16),b.o,b.h,b.l,b.c]));chartHost.append(details);
      }
      const dl=node('button','Download exact saved chart JSON');dl.type='button';
-     dl.onclick=()=>downloadBacktestJson(chart,'gb-chart-'+r.run_id+'-'+index+'-'+leg+'.json');chartHost.append(dl);
+     dl.onclick=async()=>{
+      const current=()=>gen===epoch&&seq===chartSeq&&attached()&&chartHost.contains(dl);
+      if(!current())return;
+      const verify=v=>Array.isArray(v.spot)&&Array.isArray(v.prem)&&JSON.stringify(v)===JSON.stringify(chart);
+      const answer=await downloadBacktestServer('/api/workspace/backtest/report/chart',
+       {run_id:r.run_id,trade_index:index,leg_index:leg},'gb-chart-'+r.run_id+'-'+index+'-'+leg+'.json',verify,current);
+      if(answer?.error&&current())chartHost.append(node('p',answer.error+' · chart download withheld.'));
+     };chartHost.append(dl);
     }catch(e){if(gen===epoch&&seq===chartSeq&&attached())chartHost.replaceChildren(node('p',e.message));}
    };
    const paint=()=>{
@@ -156,7 +210,8 @@ function savedBacktestPanel(s,row){
    if(r.state!=='verified'||!Number.isInteger(r.max_days)||r.max_days<1||r.max_days>31||
       typeof r.coverage_token!=='string'||!/^[0-9a-f]{64}$/.test(r.coverage_token)||!r.through_date){
     const reasons={archive_cutoff_not_completed:'Choose a completed date, before today in IST.',
-      archive_cutoff_outside_saved_revision:'This date is outside the saved strategy window.'};
+      archive_cutoff_outside_saved_revision:'This date is outside the saved strategy window.',
+      secondary_index_research_only:'Secondary-index rules are historical setup research only. Open Screener → Saved Strategy Historical Entry Conditions.'};
     coverageLine.textContent='Available trading days: unavailable. '+(reasons[r.reason]??'The stored archive could not verify this strategy’s window.');return;
    }
    availability=r;days.max=String(r.max_days);days.disabled=busy;if(!days.value)days.value='1';
@@ -1264,12 +1319,18 @@ $('intentRefresh').onclick=intentJournal;
 let guardianRev=0,guardianTimer=null;
 function clearGuardian(){
  guardianRev++;clearTimeout(guardianTimer);guardianTimer=null;
- for(const id of ['guardianStatus','guardianChecks','guardianIncidents','guardianHistory','guardianReports','guardianPlaybooks','guardianActions'])$(id).replaceChildren();
+ for(const id of ['guardianStatus','guardianChecks','guardianDomains','guardianIncidents','guardianHistory','guardianReports','guardianPlaybooks','guardianActions'])$(id).replaceChildren();
  $('guardianRefresh').disabled=false;
 }
 function scheduleGuardian(){
  clearTimeout(guardianTimer);
  if(!$('admin').hidden&&!document.hidden)guardianTimer=setTimeout(refreshGuardian,30000);
+}
+const guardianProbeScope={market_port:'Fixed loopback HTTP liveness only',builder_port:'Loopback TCP listener only',desk_port:'Loopback TCP listener only',identity_db:'Identity database SELECT 1 probe only',market_db:'Market database SELECT 1 probe only',disk:'Host filesystem free space',memory:'Host memory availability',load:'Host one-minute load, not CPU utilization'};
+function guardianIncidentEvidence(item){
+ const evidence=item.evidence_state==='observed'&&item.evidence&&Object.entries(item.evidence).length?
+  Object.entries(item.evidence).map(([k,v])=>k.replaceAll('_',' ')+': '+v).join(' · '):'Unavailable or not recorded';
+ return node('p','Last incident probe evidence: '+evidence+' · '+(guardianProbeScope[item.check_id]||'Observed probe')+' · Root cause not established');
 }
 function renderGuardianHistory(samples,reports){
  const host=$('guardianHistory');host.replaceChildren();$('guardianReports').replaceChildren();
@@ -1287,8 +1348,18 @@ function renderGuardianHistory(samples,reports){
    const dot=document.createElementNS(svg.namespaceURI,'circle');dot.setAttribute('cx',x);dot.setAttribute('cy',y);dot.setAttribute('r','2');dot.setAttribute('fill','currentColor');svg.append(dot);last=t;}
   flush();panel.append(svg,node('p',rows.length+' observed buckets · Latest '+rows.at(-1).evidence[key]+' · gaps not interpolated'));host.append(panel);
  }
- for(const r of reports){$('guardianReports').append(node('article',r.report_day+' · '+Object.entries(r.evidence.samples).map(([k,v])=>k+' '+v).join(' · ')+' · '+(r.delivered?'Delivered':'Pending delivery')));}
+ for(const r of reports){$('guardianReports').append(node('article',r.report_day+' · '+(r.evidence_state==='observed'?Object.entries(r.evidence.samples).map(([k,v])=>k+' '+v).join(' · '):'Evidence unavailable')+' · '+(r.delivered?'Delivered':'Pending delivery')));}
  if(!reports.length)$('guardianReports').append(node('p','No previous-day report recorded.'));
+}
+function renderGuardianDomains(workers){
+ const host=$('guardianDomains');host.replaceChildren();
+ const labels={reconciliation:'Reconciliation / Paper recovery loop',stored_research:'Stored-market research monitor',stress_observer:'Stress observer thread',chart_workers:'Chart worker registry',paper_warmup:'Paper warm-up configuration'};
+ const keys=['state','phase','cycle_age_seconds','last_outcome','failures','last_cycle_age_seconds','completed_sweeps','retained','deferred','checked','failed','sessions','worker_alive','connecting','receiving','stopping','stopped','inactive','revoked','unavailable'];
+ for(const [name,label] of Object.entries(labels)){
+  const snapshot=workers?.[name]||{state:'not_configured'},panel=node('article','');panel.append(node('strong',label));
+  panel.append(node('p',keys.filter(k=>snapshot[k]!==undefined&&snapshot[k]!==null).map(k=>k.replaceAll('_',' ')+': '+snapshot[k]).join(' · ')));
+  panel.append(node('p','This Desk process only; no provider, ledger, execution or 24-hour health claim.'));host.append(panel);
+ }
 }
 async function refreshGuardian(){
  if($('admin').hidden||document.hidden)return;
@@ -1299,7 +1370,7 @@ async function refreshGuardian(){
   if(gen!==epoch||rev!==guardianRev||$('admin').hidden)return;
   $('guardianStatus').textContent='Observer: '+r.supervisor_state.replaceAll('_',' ')+' · '+r.pending_delivery+' pending incident deliveries · no trade recovery authority';
   if(r.heartbeat)$('guardianStatus').textContent+=' · Local heartbeat: '+r.heartbeat.state+(r.heartbeat.age_seconds===undefined?'':' ('+r.heartbeat.age_seconds+'s old)');
-  renderGuardianHistory(r.resource_samples||[],r.daily_reports||[]);
+  renderGuardianHistory(r.resource_samples||[],r.daily_reports||[]);renderGuardianDomains(r.domain_workers);
   $('guardianChecks').replaceChildren();$('guardianIncidents').replaceChildren();
   function control(label,path,payload){
    const btn=node('button',label);btn.type='button';btn.onclick=async()=>{
@@ -1336,13 +1407,15 @@ async function refreshGuardian(){
   for(const check of r.checks){
    const a=node('article','');a.append(node('strong',check.check_id.replaceAll('_',' ')),
     node('p',(check.stale?'Stale sample · ':'')+check.state+' · '+check.age_seconds+' seconds old'),
+    node('p',guardianProbeScope[check.check_id]||'Observed probe'),
     node('p',Object.entries(check.evidence).map(([k,v])=>k.replaceAll('_',' ')+': '+v).join(' · ')));
    $('guardianChecks').append(a);
   }
   if(!r.checks.length)$('guardianChecks').append(node('p','No observer samples recorded. Start the independent Guardian process.'));
   for(const item of r.incidents){
    const a=node('article','');a.append(node('strong',item.check_id.replaceAll('_',' ')+' · '+item.severity),
-    node('p',(item.resolved_at?'Recovered '+item.resolved_at:'Open')+' · '+item.occurrences+' samples · First seen '+item.first_seen+' · Last seen '+item.last_seen),
+    node('p',(item.resolved_at?'Recovered (probe only) '+item.resolved_at:'Open')+' · '+item.occurrences+' samples · First seen '+item.first_seen+' · Last seen '+item.last_seen),
+    guardianIncidentEvidence(item),
     node('p',item.acknowledged_at?'Acknowledged '+item.acknowledged_at:'Awaiting acknowledgement'),
     node('p',item.assigned_username?'Assigned to '+item.assigned_username:'Unassigned'),
     node('p',item.workflow_resolved_at?'Admin workflow closed '+item.workflow_resolved_at:'Admin workflow open'));
@@ -1362,7 +1435,7 @@ async function refreshGuardian(){
    $('guardianIncidents').append(a);
   }
   if(!r.incidents.length)$('guardianIncidents').append(node('p','No recorded incidents.'));
- }catch(e){if(gen===epoch&&rev===guardianRev){for(const id of ['guardianChecks','guardianIncidents','guardianHistory','guardianReports','guardianPlaybooks','guardianActions'])$(id).replaceChildren();$('guardianStatus').textContent='Observation unavailable: '+e.message;}}
+ }catch(e){if(gen===epoch&&rev===guardianRev){for(const id of ['guardianChecks','guardianDomains','guardianIncidents','guardianHistory','guardianReports','guardianPlaybooks','guardianActions'])$(id).replaceChildren();$('guardianStatus').textContent='Observation unavailable: '+e.message;}}
  finally{if(gen===epoch&&rev===guardianRev){$('guardianRefresh').disabled=false;scheduleGuardian();}}
 }
 $('guardianRefresh').onclick=refreshGuardian;

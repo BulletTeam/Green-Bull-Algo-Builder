@@ -1,4 +1,6 @@
 """Browser controls for private saved research artifacts; no trading endpoints."""
+from .lab_pinned_chart_range import JS as PINNED_CHART_RANGE_JS
+from . import lab_portfolio_scenario_risk
 JS = r"""
 function dockReportPicker(host,action,filter=()=>true){
  const select=node('select',''),status=node('p','');select.setAttribute('aria-label','Saved research snapshot');
@@ -139,16 +141,19 @@ function dockDatasetMatches(receipt,id,start,end,members){
 function dockTransfer(host,l){
  const [startLabel,start]=dockField('Dataset first observation','date',''),[endLabel,end]=dockField('Dataset last observation','date','');
  const target=node('select','');target.setAttribute('aria-label','Destination research sheet');for(const p of l.panels.filter(p=>p.tool==='sheet'))target.append(new Option(p.sheet_name||('Sheet '+p.id.slice(0,8)),p.id));
- let data=null,rev=0,mapRev=0;const preview=node('div','');
- const picker=dockReportPicker(host,async(id,status)=>{const gen=epoch,rq=++rev,first=start.value,last=end.value;mapRev++;data=null;preview.replaceChildren();try{const r=await api('/api/workspace/labs/dataset',{report_id:id,start:first,end:last});if(gen!==epoch||rq!==rev||!host.isConnected)return;if(!dockDatasetMatches(r,id,first,last,l.members))throw Error('Dataset evidence scope mismatch');data=r;labTable(preview,['Date','Close','Volume','Acquired'],r.rows.map(x=>[x.day,x.close,x.volume,x.fetched_at]));status.textContent='Saved evidence '+r.evidence_sha256;}catch(e){if(gen===epoch&&rq===rev&&host.isConnected)status.textContent=e.message;}},x=>x.timeframe==='daily'&&l.members.some(m=>m.exchange===x.exchange&&m.symbol===x.symbol));
- start.oninput=end.oninput=picker.select.onchange=()=>{rev++;mapRev++;data=null;preview.replaceChildren();};
+ let data=null,chartPin=null,rev=0,mapRev=0;const preview=node('div','');
+ const picker=dockReportPicker(host,async(id,status)=>{const gen=epoch,rq=++rev,first=start.value,last=end.value;mapRev++;data=null;preview.replaceChildren();try{const r=await api('/api/workspace/labs/dataset',{report_id:id,start:first,end:last});if(gen!==epoch||rq!==rev||!host.isConnected)return;if(!dockDatasetMatches(r,id,first,last,l.members)||chartPin&&(chartPin.report_id!==id||chartPin.evidence_sha256!==r.evidence_sha256||replayCanonicalJSON(chartPin.rows)!==replayCanonicalJSON(r.rows)))throw Error('Dataset evidence scope mismatch');data=r;labTable(preview,['Date','Close','Volume','Acquired'],r.rows.map(x=>[x.day,x.close,x.volume,x.fetched_at]));status.textContent='Saved evidence '+r.evidence_sha256;}catch(e){if(gen===epoch&&rq===rev&&host.isConnected)status.textContent=e.message;}},x=>x.timeframe==='daily'&&l.members.some(m=>m.exchange===x.exchange&&m.symbol===x.symbol));
+ const resetPreview=()=>{rev++;mapRev++;data=null;preview.replaceChildren();};
+ const chart=dockPinnedChartRange(host,l,picker,pin=>{resetPreview();chartPin=pin;start.value=pin.rows[0].day;end.value=pin.rows.at(-1).day;picker.status.textContent='Chart rows selected; preview exact dataset.';},()=>{chartPin=null;resetPreview();});
+ start.oninput=end.oninput=()=>{chartPin=null;resetPreview();};
+ picker.select.onchange=()=>{chartPin=null;chart.invalidate();resetPreview();};
  target.onchange=()=>{mapRev++;};
  host.append(startLabel,endLabel,target,dockButton('Preview saved dataset',picker.choose),preview,dockButton('Map dataset to sheet',async()=>{const p=l.panels.find(x=>x.id===target.value&&x.tool==='sheet'),r=data;if(!p||!r){picker.status.textContent='Choose sheet and preview data';return;}if(!confirm('Replace destination sheet and pin exact saved report?'))return;const gen=epoch,rq=++mapRev,old=JSON.stringify([p.cells||{},p.sheet_pins||[]]),context=dockPanelContext(p,l),contextKey=JSON.stringify(context);
   try{const result=await api('/api/workspace/labs/sheet/snapshot',{kind:l.kind,members:context.members,cells:r.cells,report_ids:[r.report_id]});if(gen!==epoch||rq!==mapRev||!host.isConnected||r!==data||target.value!==p.id||!l.panels.includes(p)||JSON.stringify([p.cells||{},p.sheet_pins||[]])!==old||JSON.stringify(dockPanelContext(p,l))!==contextKey)return;if(result.execution_eligible!==false||result.live!==false||result.snapshot_mode!==true)throw Error('Invalid snapshot validation response');p.cells={...r.cells};p.sheet_pins=[r.report_id];dockChange();}catch(e){if(gen===epoch&&rq===mapRev&&host.isConnected)picker.status.textContent=e.message;}}));
 }
 function dockBranchBoard(host,l,p,controls){
  const [nameLabel,name]=dockField('Scenario branch name','text','',{maxlength:'60'}),status=node('p',''),list=node('div',''),result=node('div','');
- const shocks={},typed={},weights={},legs=[];let rev=0;
+ const shocks={},typed={},weights={},legs=[];let rev=0;let portfolioRisk=null;
  const optional=(target,key,title,min,max,step='any')=>{
   const [label,input]=dockField(title,'number','',{min:String(min),max:String(max),step});
   target[key]=input;host.append(label);
@@ -164,9 +169,10 @@ function dockBranchBoard(host,l,p,controls){
    ['multiple_shift_pct','Valuation multiple shock (%)',-90,200],['volume_shift_pct','Volume shock (%)',-100,1000]])
    optional(typed,key,title,min,max);
  }else if(l.kind==='portfolio'){
-  host.append(node('p','Optional hypothetical portfolio allocation and cash. Correlation and liquidity require independently verified inputs and remain unavailable.'));
+  host.append(node('p','Optional hypothetical portfolio allocation and cash. Exact pinned synchronized correlation is descriptive; executable liquidity remains unknown.'));
   optional(typed,'cash_weight_pct','Cash weight (%)',0,100);
   optional(typed,'cash_shock_pct','Cash shock (%)',-100,200);
+  portfolioRisk=dockPortfolioRiskInputs(host,l);
  }else if(l.kind==='options'){
   host.append(node('p','Optional leg overrides. Changed strike requires an explicit hypothetical entry premium; no broker contract or trade is created.'));
   for(const [i,leg] of (l.draft?.legs||[]).entries()){
@@ -189,6 +195,7 @@ function dockBranchBoard(host,l,p,controls){
    status.textContent='Enter unique branch name and valid values';return;
   }
   const assumptions=values(controls),inputs=values(typed),memberWeights=values(weights);
+  if(portfolioRisk){try{Object.assign(inputs,portfolioRisk());}catch(e){status.textContent=e.message;return;}}
   let memberShocks=values(shocks);
   if(l.kind==='stock'&&Object.keys(inputs).length){
    if(Object.keys(memberShocks).length){status.textContent='Use either equity inputs or individual shock override';return;}
@@ -212,10 +219,13 @@ function dockBranchBoard(host,l,p,controls){
     if(x.result.valuation)labTable(result,['Model field','Value'],Object.entries(x.result.valuation).map(([k,v])=>[k,v??'Unavailable']));
     if(x.result.contributions)labTable(result,['Member','Weight (%)','Shock (%)','Contribution (pp)'],x.result.contributions.map(y=>[y.instrument,y.weight_pct,y.shock_pct,y.contribution_pp]));
     if(x.result.correlation_state)result.append(node('p','Correlation: '+x.result.correlation_state));
+    const riskView=node('div','');await dockPortfolioScenarioEvidence(riskView,x.result,x.branch.assumptions);if(gen!==epoch||rq!==rev||!host.isConnected||JSON.stringify({kind:l.kind,members:l.members,draft:l.draft??null,branches:p.branches||[]})!==stamp)return;result.append(riskView);
     if(x.result.waterfall)labTable(result,['Leg','Before strike','After strike','Before quantity','After quantity','P&L difference'],x.result.waterfall.map(y=>[y.leg??y.component,y.before_strike??'—',y.after_strike??'—',y.before_quantity??'—',y.after_quantity??'—',y.delta_pnl]));
    }
    result.append(dockButton('Export comparison receipts',()=>dockDownload('greenbull-scenarios.json',JSON.stringify(r,null,2))));status.textContent='Hypothetical results only';
-  }catch(e){if(gen===epoch&&rq===rev&&host.isConnected)status.textContent=e.message;}
+  }catch(e){if(gen===epoch&&rq===rev&&host.isConnected){result.replaceChildren();status.textContent=e.message;}}
  }),status,result);show();
 }
 """
+
+JS = lab_portfolio_scenario_risk.JS + JS + PINNED_CHART_RANGE_JS

@@ -114,6 +114,18 @@ gbChatPage='res';quickBacktest.onclick();assert.equal(scrolled,1);
         self.assertIn("res:['quant-builder','pre','mchart','paper','data']",doc)
         self.assertIn('quantNavigation.enable(false)',doc)
 
+    def test_advanced_chart_mounts_existing_research_without_automatic_request(self):
+        from gb_backend.web.desk_instrument_view import INSTRUMENT_HTML
+        from gb_backend.web.desk.advanced_chart_research import JS
+        doc,_=quant_lab_preview_document()
+        self.assertIn('id="quantAdvancedResearchCard"',doc)
+        self.assertIn('id="deskAdvancedResearchCard"',INSTRUMENT_HTML)
+        self.assertIn('dockEquation(panel,',JS)
+        self.assertIn('dockHistoricalResearch(panel,',JS)
+        self.assertNotIn('/api/workspace/labs/options/history/read',JS)
+        self.assertNotIn('/api/workspace/labs/equation',JS)
+        self.assertNotIn('api(',JS[JS.index('function bindAdvancedResearchCard'):JS.index('function mountAdvancedResearch')])
+
     def test_stock_universe_search_and_context_page_use_existing_scoped_routes(self):
         doc,_=quant_lab_preview_document()
         self.assertIn('aria-label="Search Stock Universe"',doc)
@@ -275,6 +287,32 @@ assert(rows.includes('Local model not configured.'));
         result=subprocess.run(["node"],input=harness+doc[a:b]+checks,text=True,capture_output=True,timeout=15)
         self.assertEqual(result.returncode,0,result.stderr)
 
+    @unittest.skipUnless(shutil.which("node"),"Node required for unread badge privacy")
+    def test_quant_global_unread_badge_has_owner_and_request_fence(self):
+        doc,_=quant_lab_preview_document()
+        self.assertEqual(doc.count('id="quantNoticeBell"'),1)
+        a=doc.index("const quantUnread=(()=>{")
+        b=doc.index("\nconst quantWarm=",a)
+        harness=r"""
+const assert=require('node:assert/strict');
+const make=()=>({hidden:false,dataset:{},setAttribute(k,v){this[k]=v},append(){},prepend(){},textContent:''});
+const bell=make(),nav=make(),badge=make(),document={hidden:false};
+const $=id=>({'#quantNoticeBell':bell,'#quantNavAlerts':nav,'#quantUnreadBadge':badge}[id]);
+const h=()=>make(),ic=()=>'',showQuantPage=()=>{},quantSession={account:()=>uid};
+let uid='owner-a';
+"""
+        checks=r"""
+quantUnread.bind(uid);assert.equal(bell.hidden,false);assert.equal(badge.textContent,'?');
+const old=quantUnread.begin(),fresh=quantUnread.begin();quantUnread.finish(old,100);assert.equal(badge.textContent,'?');
+quantUnread.finish(fresh,7);assert.equal(badge.textContent,'7');assert.match(bell['aria-label'],/7 unread/);
+const reset=quantUnread.begin(true);assert.equal(badge.textContent,'?');quantUnread.finish(reset,0);assert.equal(badge.textContent,'0');
+const stale=quantUnread.begin();quantUnread.clear();uid='owner-b';quantUnread.bind(uid);quantUnread.finish(stale,7);assert.equal(badge.textContent,'?');
+const latest=quantUnread.begin();quantUnread.finish(latest,null);assert.equal(badge.dataset.state,'unknown');
+quantUnread.clear();assert.equal(bell.hidden,true);assert.equal(badge.textContent,'?');
+"""
+        result=subprocess.run(["node"],input=harness+doc[a:b]+checks,text=True,capture_output=True,timeout=15)
+        self.assertEqual(result.returncode,0,result.stderr)
+
     @unittest.skipUnless(shutil.which("node"),"Node required for historical command rendering")
     def test_mobile_historical_research_rendering_does_not_claim_builder_run(self):
         doc,_=quant_lab_preview_document()
@@ -419,7 +457,8 @@ assert.throws(()=>planLibraryLegCopy(current,bad),/quantity/);
         self.assertEqual(set(__import__("re").findall(r'/api/admin/[a-z-/]+',doc)),{
             "/api/admin/guardian","/api/admin/users","/api/admin/invites","/api/admin/data-center",
             "/api/admin/data-center/archive-dates","/api/admin/data-center/private-upstox-dates",
-            "/api/admin/data-center/scheduler","/api/admin/quant-lab/preload"})
+            "/api/admin/data-center/scheduler","/api/admin/quant-lab/preload",
+            "/api/admin/announcements/create","/api/admin/announcements/withdraw"})
         for key in ("quantAdmin-health","quantAdmin-users","quantAdmin-data","quantInviteForm","quantSchedulerPause"):
             self.assertEqual(doc.count(f'id="{key}"'),1)
         self.assertNotIn("/api/admin/brokers",doc)

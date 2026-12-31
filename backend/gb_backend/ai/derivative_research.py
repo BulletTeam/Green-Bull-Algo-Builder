@@ -10,6 +10,8 @@ from decimal import Decimal as D,DecimalException,localcontext
 from pathlib import Path
 import sys
 from .market_workbench import decimal,fmt,seal,IST,iso_day
+from .option_premium_attribution import premium_attribution
+from .historical_curve_diagnostics import historical_curve_diagnostics
 
 EPOCH=date(1970,1,1)
 
@@ -143,6 +145,12 @@ def historical_research(bundle,assumptions,engine=None):
             sample=item['sample']
             result=dict(contract=contract,points=points,observations=len(points),oi_observations=sum(p['oi'] is not None for p in points),
                 expected_minutes=sample['expected_minutes'],missing_minutes=missing,reported_missing_minutes=sample['missing_minutes'],coverage_state=coverage,accuracy=stats,implied_volatility=iv_summary)
+            def reprice_previous_time(minute,price):
+                years=max((expiry_cutoff-timestamp(minute)).total_seconds(),0)/(365*86400)
+                value=max(D(0),price-strike if side=='CE' else strike-price) if not years else D(str(engine.bs_price(float(price),float(strike),years,float(iv/100),side,r=float(rate/100))))
+                if not value.is_finite() or value<0:raise ValueError('nonfinite canonical pricing result')
+                return value
+            result['premium_attribution']=premium_attribution(points,reprice_previous_time)
             if archived:
                 result.update(calendar=sample['calendar'],
                               excluded_outside_reviewed_grid=sample['excluded_outside_reviewed_grid'])
@@ -236,6 +244,8 @@ def historical_research(bundle,assumptions,engine=None):
             exposure_map=dict(strikes=exposure,market_wide=False,signed_positions_available=False),
             method='Exact provider-listed contracts; completed minute closes, not ticks. Model uses canonical European zero-dividend pricing, fixed user IV/rate and nominal expiry time. Same-minute close parity is descriptive, not simultaneous executable quotes. OI changes require consecutive minutes; OI maxima over selected strikes are candidate levels, not market-wide exposure or buyer/seller direction. Prior-level touch and next-close outcomes are retrospective, not a calibrated reversal forecast. Missing inputs remain unavailable.')
         if archived:
+            from .option_density import retained_probability_evidence
+            result["probability_distribution_evidence"]=retained_probability_evidence(bundle,series,spot,rate,expiry_cutoff)
             result.update(archive_session=True,spot_source=bundle['spot_source'],
                 contract_source=bundle['contract_source'],source_acquisition_available=False,
                 expiry_end_minute=end_minute,expiry_calendar=bundle['expiry_calendar'],
@@ -244,6 +254,8 @@ def historical_research(bundle,assumptions,engine=None):
                 batch_digests=bundle['batch_digests'],read_at=bundle['read_at'],
                 source_note=bundle['source_note'])
             result['method']=result['method'].replace('Exact provider-listed contracts','Exact archived source keys').replace('nominal expiry time','explicit reviewed-or-nominal expiry cutoff')+' '+bundle['source_note']+' Reviewed session evidence is used when present; expiry cutoff is '+('reviewed' if bundle['expiry_calendar'] else 'nominal assumption')+'.'
+        result['selected_curve_diagnostics']=historical_curve_diagnostics(series,straddles,bundle['expiry'],rate,
+            lambda minute:max((expiry_cutoff-timestamp(minute)).total_seconds(),0)/(365*86400))
         # JavaScript's Number cannot preserve arbitrary int64 counters.
         # Keep existing small numeric values; transport large quantities as text.
         def exact(value):

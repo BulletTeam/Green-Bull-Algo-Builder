@@ -41,6 +41,19 @@ class SavedBacktestAuthorizationTests(unittest.TestCase):
         self.route=route.start()
         self.addCleanup(route.stop)
 
+    def test_legacy_snapshot_stays_readable_without_false_canonical_witness(self):
+        from gb_backend.strategy import pg_backtest_reports
+        import hashlib
+        raw=dict(general={"slip":1.0},ind={},cases=[])
+        row=dict(report={"result":{"stats":{"all":{"net":130}}}},input_snapshot=raw,revision_hash="0"*64)
+        reopened=pg_backtest_reports._response(row,self.sid)
+        self.assertEqual(reopened["input_snapshot"],raw)
+        self.assertIsNone(reopened["input_snapshot_canonical_json"])
+        self.assertEqual(reopened["result"]["stats"]["all"]["net"],130)
+        row["revision_hash"]=hashlib.sha256(pg_backtest_reports.canonical(raw).encode()).hexdigest()
+        verified=pg_backtest_reports._response(row,self.sid)
+        self.assertEqual(verified["input_snapshot_canonical_json"],pg_backtest_reports.canonical(raw))
+
     def test_exact_revision_is_rechecked_before_release(self):
         result=dict(backtest_performed=True,execution_eligible=False,live_orders_enabled=False,result={},_completed_charts={})
         with patch.object(revision_review,"owned_revision",return_value=self.saved) as select, \

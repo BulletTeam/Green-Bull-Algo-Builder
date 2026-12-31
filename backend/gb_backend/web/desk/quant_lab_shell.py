@@ -11,8 +11,9 @@ import base64
 import json
 
 from ..desk_chart_view import CHART_CSS, CHART_JS, RESEARCH_CLOSE_CHART_JS
-from ..desk_gb_ai import AI_CSS, GB_POPUP_PREVIEW_HTML
+from ..desk_gb_ai import AI_CSS, GB_POPUP_PREVIEW_HTML, WORKSPACE_COPILOT_HTML, WORKSPACE_COPILOT_JS
 from .chart_divergence import JS as DIVERGENCE_JS
+from .advanced_chart_research import HTML as ADVANCED_RESEARCH_HTML, JS as ADVANCED_RESEARCH_JS, CSS as ADVANCED_RESEARCH_CSS
 from .quant_terminal_theme import CSS as QUANT_TERMINAL_CSS
 from .client import NOTICE_LINE_JS, PORTFOLIO_JS, STRATEGY_LIBRARY_JS
 from .markup import (
@@ -367,6 +368,94 @@ const quantPaper=(()=>{
   host.append(table);
   if(r.markers_truncated===true)host.append(node('p','Display limited to a bounded number of markers.'));
  }
+ function validatedPaperReceipt(r,item){
+  // An older server/summary may not have a revision receipt. Never display
+  // the current Library hash, a guessed case or a total from a partial list.
+  const q=r.paper_receipt;
+  if(q===undefined)return null;
+  const states=['revision_unavailable','not_sampled','model_evidence_incomplete','reconciled_model_receipt','retained_model_summary'];
+  const base=['source','synthetic_only','execution_eligible','live_orders_enabled','state'];
+  const identity=['strategy_id','saved_strategy_revision','engine_settings_sha256'];
+  const summary=['observed_minute','closed_trade_pnl','open_trade_mtm','total_pnl','closed_count','open_count','cases','open_trades'];
+  if(!q||q.source!=='persisted_paper_model'||q.synthetic_only!==true||q.execution_eligible!==false||
+     q.live_orders_enabled!==false||!states.includes(q.state))throw Error('Unexpected Paper receipt provenance');
+  if(q.state==='revision_unavailable'){
+   if(Object.keys(q).some(k=>!base.includes(k)))throw Error('Unexpected unverified Paper revision');
+   return q;
+  }
+  if(!uuid.test(item.strategy_id??'')||q.strategy_id!==item.strategy_id||
+     !hash.test(q.saved_strategy_revision??'')||!hash.test(q.engine_settings_sha256??''))
+   throw Error('Unexpected saved Paper revision');
+  const complete=['reconciled_model_receipt','retained_model_summary'].includes(q.state);
+  if(Object.keys(q).some(k=>![...base,...identity,...(complete?summary:[])].includes(k)))
+   throw Error('Unexpected Paper receipt fields');
+  if(!complete)return q;
+  if(q.state==='reconciled_model_receipt'&&(r.marker_source!=='paper_model_ledger'||
+     r.execution_evidence?.source!=='paper_model_ledger'||r.execution_evidence.synthetic_only!==true||
+     r.execution_evidence.live_orders_enabled!==false))throw Error('Unexpected synthetic ledger evidence');
+  const count=x=>Number.isSafeInteger(x)&&x>=0&&x<=1000;
+  const money=x=>typeof x==='number'&&Number.isFinite(x)&&Math.abs(x)<=1e12&&
+     Math.abs(x*100-Math.round(x*100))<.02;
+  const cents=x=>Math.round(x*100);
+  if(!Number.isSafeInteger(q.observed_minute)||q.observed_minute<=0||q.observed_minute!==r.observed_minute||
+     !count(q.closed_count)||!count(q.open_count)||q.closed_count+q.open_count>1000||
+     ![q.closed_trade_pnl,q.open_trade_mtm,q.total_pnl].every(money)||
+     cents(q.closed_trade_pnl)+cents(q.open_trade_mtm)!==cents(q.total_pnl)||
+     !Array.isArray(q.cases)||q.cases.length>32||!Array.isArray(q.open_trades)||q.open_trades.length!==q.open_count||
+     q.open_trades.length>128)throw Error('Unexpected Paper model totals');
+  const groups=new Map(),openCounts=new Map(),openTotals=new Map(),seen=new Set();
+  let last=-1,cc=0,oc=0,cp=0,op=0;
+  for(const g of q.cases){
+   if(!g||!Number.isSafeInteger(g.case_index)||g.case_index<=last||g.case_index>=32||
+      typeof g.case_name!=='string'||!g.case_name.length||g.case_name.length>100||
+      !count(g.closed_count)||!count(g.open_count)||!g.closed_count&&!g.open_count||
+      !money(g.closed_trade_pnl)||!money(g.open_trade_mtm)||
+      (!g.closed_count&&g.closed_trade_pnl!==0)||(!g.open_count&&g.open_trade_mtm!==0))
+    throw Error('Unexpected Paper case totals');
+   last=g.case_index;groups.set(g.case_index,g);cc+=g.closed_count;oc+=g.open_count;
+   cp+=cents(g.closed_trade_pnl);op+=cents(g.open_trade_mtm);
+  }
+  if(cc!==q.closed_count||oc!==q.open_count||cp!==cents(q.closed_trade_pnl)||op!==cents(q.open_trade_mtm))
+   throw Error('Paper case totals do not reconcile');
+  for(const t of q.open_trades){
+   if(!t||!groups.has(t.case_index)||!money(t.net)||typeof t.side!=='string'||!t.side.length||t.side.length>100||
+      !/^\d{4}-\d{2}-\d{2}$/.test(t.trade_date??'')||!/^([01]\d|2[0-3]):[0-5]\d$/.test(t.entry_time??''))
+    throw Error('Unexpected stored Paper open trade');
+   const key=JSON.stringify([t.case_index,t.trade_date,t.entry_time,t.side]);
+   if(seen.has(key))throw Error('Duplicate stored Paper trade');
+   seen.add(key);openCounts.set(t.case_index,(openCounts.get(t.case_index)||0)+1);
+   openTotals.set(t.case_index,(openTotals.get(t.case_index)||0)+cents(t.net));
+  }
+  for(const g of q.cases)
+   if((openCounts.get(g.case_index)||0)!==g.open_count||(openTotals.get(g.case_index)||0)!==cents(g.open_trade_mtm))
+    throw Error('Paper open trades do not reconcile');
+  return q;
+ }
+ function presentPaperReceipt(q){
+  const host=$('quantRunMarks');
+  host.append(node('h3','Saved Paper run receipt'));
+  if(!q||q.state==='revision_unavailable'){
+   host.append(node('p','Saved revision evidence unavailable in this checkpoint. No current or latest revision assumed.'));return;
+  }
+  const saved=node('p','Saved Library revision · '+q.saved_strategy_revision);
+  const engine=node('p','Normalized engine input SHA-256 · '+q.engine_settings_sha256);
+  for(const line of [saved,engine])line.setAttribute('style','overflow-wrap:anywhere');
+  host.append(saved,engine);
+  if(q.state==='not_sampled'){host.append(node('p','No completed model sample retained yet.'));return;}
+  if(q.state==='model_evidence_incomplete'){host.append(node('p','Model totals or open position evidence incomplete; no complete total inferred.'));return;}
+  const money=x=>(x<0?'−':'')+'₹'+Math.abs(x).toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2});
+  host.append(node('p',q.state==='reconciled_model_receipt'?'Persisted simulated fill ledger and model MTM; not broker fills.':
+    'Retained model summary only; simulated ledger proof unavailable.'),
+    node('strong','Total model P&L '+money(q.total_pnl)),
+    node('p','Closed trade P&L '+money(q.closed_trade_pnl)+' · Open trade MTM '+money(q.open_trade_mtm)),
+    node('p','Open trade MTM includes booked portions of open baskets. Stored model values, not a live quote.'));
+  for(const g of q.cases){
+   host.append(node('strong','Case '+(g.case_index+1)+' · '+g.case_name),
+    node('p',g.closed_count+' closed · '+g.open_count+' open · Closed '+money(g.closed_trade_pnl)+' · Open MTM '+money(g.open_trade_mtm)));
+   for(const t of q.open_trades.filter(t=>t.case_index===g.case_index))
+    host.append(node('p',t.trade_date+' '+t.entry_time+' · '+t.side+' · '+money(t.net)));
+  }
+ }
  function validatedObservationCases(e,item,r){
   // Grouped case evidence is available only for an explicitly stopped
   // observation ledger, never as a Live configuration or a send permit.
@@ -467,9 +556,10 @@ const quantPaper=(()=>{
    if(r.run_id!==item.run_id||r.instrument!==item.instrument||r.execution_mode!==item.execution_mode||
       r.live_orders_enabled!==false||r.execution_eligible!==false||!Array.isArray(r.markers)||r.markers.length>400)
     throw Error('Unexpected stored run identity');
-   let observationCases=null;
+   let observationCases=null,paperReceipt=null;
    if(r.execution_mode==='paper'){
     if(r.markers_simulated!==true||!Array.isArray(r.bars))throw Error('Unexpected Paper chart evidence');
+    paperReceipt=validatedPaperReceipt(r,item);
     out.textContent='Paper checkpoint '+r.version+' · '+r.checkpoint_status+' · Simulated, not broker fills';
     if(r.bars.length){
      chart=new DeskCandleChart($('quantRunChart'));
@@ -517,6 +607,7 @@ const quantPaper=(()=>{
      (multicase?' · Observation only (no send authority)':'')+' · Existing evidence only; no broker was contacted';
    }
    presentMarks(r);
+   if(r.execution_mode==='paper')presentPaperReceipt(paperReceipt);
    if(observationCases!==null)presentObservationCases(observationCases);
   }catch(e){if(rev===selection&&gen===generation){
    $('quantRunMarks').replaceChildren();out.textContent='Stored run unavailable: '+e.message;
@@ -1550,20 +1641,21 @@ const quantSession=(()=>{
  let epoch=0,principal=null,role=null,ready=false;
  const getOperations=new Set([
   'scans/library','strategies','holdings','watchlist','brokers','routing','safety','trading/runs','trading/templates','quant-lab/startup','quant-lab/market-intelligence',
-  'research/library','research/shares','research/chart/indicators','labs/layout','labs/projects','gb-ai/scorecard','gb-ai/journal',
+  'notifications/preferences','research/library','research/shares','research/chart/indicators','labs/layout','labs/projects','gb-ai/scorecard','gb-ai/journal',
  ]);
  const postOperations=new Set([
-  'scans/run','scans/history','scans/save','scans/archive','scans/strategy-setup',
-  'notifications/list','notifications/mark','quant-lab/preload',
+  'scans/run','scans/snapshot','scans/history','scans/save','scans/archive','scans/strategy-setup',
+  'notifications/list','notifications/mark','notifications/preferences/save','notifications/quiet-hours/save','quant-lab/preload',
   'instrument/research','research','research/read','research/save','research/compare','backtest/coverage',
   'research/shares/create','research/shares/read','research/shares/revoke',
   'research/chart/calendar-studies','labs/catalog','labs/data','labs/engines','labs/evidence',
+  'labs/replay/acquired/prepare','labs/replay/acquired/reopen',
   'labs/projects/read','labs/projects/save','labs/projects/history','labs/projects/revision',
   'labs/projects/chart-preferences','labs/save','labs/options/catalog','labs/options/model','labs/options/risk',
   'labs/options/history/expiries','labs/options/history/contracts','labs/options/history/read','labs/options/history/snapshot',
   'labs/replay/prepare','labs/replay/reopen',
   'strategies/save','strategies/import','strategies/archive','strategies/visibility','strategies/export',
-  'strategies/review','routing','safety/limits','brokers/connect','brokers/enroll','holdings/save','holdings/delete','watchlist/add','watchlist/delete','trading/chart','trading/paper/preflight','trading/live-preflight','trading/start','trading/paper/stop','gb-ai/popup-settings','gb-ai/popup-settings-save','labs/portfolio/import','labs/scenario','labs/scenario/board','labs/dataset','labs/dataset/transform','labs/dataset/correlation','labs/financial-history',
+  'strategies/review','routing','safety/limits','brokers/connect','brokers/enroll','holdings/save','holdings/delete','watchlist/add','watchlist/delete','trading/chart','trading/paper/preflight','trading/live-preflight','trading/start','trading/paper/stop','gb-ai/popup-settings','gb-ai/popup-settings-save','labs/portfolio/import','labs/scenario','labs/scenario/board','labs/dataset','labs/dataset/transform','labs/dataset/correlation','labs/dataset/scan','labs/financial-history',
   'labs/equation','labs/cost','labs/execution-quality','labs/sheet','labs/sheet/snapshot',
   'labs/sheet/import','labs/sheet/xlsx/import','labs/sheet/xlsx/export',
  ]);
@@ -1575,8 +1667,9 @@ const quantSession=(()=>{
     throw Error('Quant Lab supports explicit central archive history only.');
   const ownerAdmin=role==='owner'&&(method==='GET'
     ? ['/api/admin/guardian','/api/admin/users','/api/admin/data-center','/api/admin/data-center/archive-dates','/api/admin/data-center/private-upstox-dates','/api/admin/data-center/scheduler','/api/admin/quant-lab/preload','/api/workspace/brokers/upstox-intake-status'].includes(target)
-    : ['/api/admin/invites','/api/admin/data-center/scheduler'].includes(path));
-  if(!principal||!ready||(!ownerAdmin&&!(method==='GET'?getOperations:postOperations).has(operation)))
+    : ['/api/admin/invites','/api/admin/data-center/scheduler','/api/admin/announcements/create','/api/admin/announcements/withdraw'].includes(path));
+  const announcementRead=method==='GET'&&path==='/api/announcements';
+  if(!principal||!ready||(!ownerAdmin&&!announcementRead&&!(method==='GET'?getOperations:postOperations).has(operation)))
     throw Error('This data connection is unavailable in the browser test.');
   if(method==='POST'){
    if(operation?.startsWith('strategies/')&&['save','import','archive','visibility','adopt'].includes(operation.split('/').pop()))quantWarm.invalidate('builder');
@@ -1598,7 +1691,29 @@ const quantSession=(()=>{
   if(!response.ok||result?.error)throw Error(result?.error||'Stored workspace request unavailable');
   return result;
  }
- return {request,account:()=>principal,enable(uid,nextRole=null){if(uid!==principal||nextRole!==role)epoch++;principal=uid;role=nextRole;ready=!!uid;},suspend(){ready=false;epoch++;}};
+ return {request,account:()=>principal,isOwner:()=>ready&&role==='owner',enable(uid,nextRole=null){if(uid!==principal||nextRole!==role)epoch++;principal=uid;role=nextRole;ready=!!uid;},suspend(){ready=false;epoch++;}};
+})();
+const quantUnread=(()=>{
+ const bell=$('#quantNoticeBell'),nav=$('#quantNavAlerts'),badge=$('#quantUnreadBadge');
+ const navBadge=h('span',{class:'quant-unread-badge','aria-hidden':'true'},'?');nav.append(navBadge);
+ let owner=null,revision=0;
+ const paint=count=>{
+  const known=Number.isSafeInteger(count)&&count>=0;
+  const value=known?(count>99?'99+':String(count)):'?';
+  badge.textContent=navBadge.textContent=value;
+  const label=known?'Alerts · '+count+' unread notifications':'Alerts · unread count unavailable';
+  bell.setAttribute('aria-label',label);nav.setAttribute('aria-label',label);
+  bell.title=label;badge.dataset.state=navBadge.dataset.state=known?'known':'unknown';
+ };
+ function clear(){owner=null;revision++;paint(null);bell.hidden=true;}
+ function bind(uid){clear();if(uid&&quantSession.account()===uid){owner=uid;bell.hidden=false;}}
+ function begin(invalidate=false){if(!owner||quantSession.account()!==owner)return null;
+  if(invalidate)paint(null);return {owner,revision:++revision};}
+ function finish(ticket,count){if(!ticket||ticket.owner!==owner||ticket.revision!==revision||quantSession.account()!==owner||document.hidden)return;
+  paint(Number.isSafeInteger(count)&&count>=0?count:null);}
+ bell.onclick=()=>{if(owner&&quantSession.account()===owner)showQuantPage('alerts');};
+ bell.prepend(h('span',{html:ic('bell'),'aria-hidden':'true'}));
+ clear();return {bind,clear,begin,finish};
 })();
 const quantWarm=(()=>{
  const cached=new Map(),versions=new Map();
@@ -1683,12 +1798,16 @@ const quantResearch=(()=>{
 """ + ANALYSIS_JS.replace(
     "member.append(node('strong',m.exchange+' '+m.symbol))",
     "member.append(quantInstrumentLink(m,m.exchange+' · '+m.symbol))",
-) + SCAN_JS.replace(
+) + r"""
+const gbCopilotHostActive=()=>!!principal&&!document.hidden&&!$('t-quant-labs').hidden&&$('gbCopilot').open;
+""" + WORKSPACE_COPILOT_JS + SCAN_JS.replace(
     "for(const v of scanColumns.map(k=>r[k]))tr.insertCell().textContent=v??'Unavailable';",
     "for(const k of scanColumns){const td=tr.insertCell();"
     "if(k==='symbol')td.append(quantInstrumentLink(r));else td.textContent=r[k]??'Unavailable';}",
-) + r"""
+) + ADVANCED_RESEARCH_JS + r"""
 
+ function clearChartResearch(){clearAdvancedResearchCard($('quantAdvancedResearchCard'));}
+ function bindChartResearch(){const selected=quantSelectedInstrument,owner=principal;bindAdvancedResearchCard($('quantAdvancedResearchCard'),selected,()=>principal===owner&&!!owner&&gbQuantPage==='mchart'&&quantSelectedInstrument===selected);}
  let fundRevision=0,fundAbort=null;
  const fundForm=$('quantFundForm'), fundStatus=$('quantFundStatus'), fundEvidence=$('quantFundEvidence');
  function resetFund(clearSelection=false){
@@ -1783,13 +1902,14 @@ const quantResearch=(()=>{
   }finally{if(rev===fundRevision)fundAbort=null;}
  };
  return {
-  enable(uid){if(!uid||uid!==principal){epoch++;clearLab(true);resetFund(true);
+  enable(uid){if(!uid||uid!==principal){epoch++;clearLab(true);resetFund(true);gbResetCopilot();
     $('labDetailTitle').textContent='';$('labDetailBody').replaceChildren();
    }
    principal=uid;},
-  suspend(){resetFund(true);if($('labDetail').open)$('labDetail').close();},
+  suspend(){resetFund(true);if($('labDetail').open)$('labDetail').close();gbResetCopilot();},
   show(page){
    $('workspace').hidden=page!=='scan';
+   if(page!=='quant-labs')gbResetCopilot();
    if(page!=='fund'&&fundAbort)resetFund();
    if($('labDetail').open)$('labDetail').close();
   },
@@ -1812,7 +1932,7 @@ const quantResearch=(()=>{
     dockBookFill(d,key,receipt);host.append(d);
    }
   },
-  resetSetupScan,refresh:refreshScanLibrary
+  resetSetupScan,refresh:refreshScanLibrary,clearChartResearch,bindChartResearch
  };
 })();
 const quantNavigation=(()=>{
@@ -2278,6 +2398,83 @@ const quantData=(()=>{
 })();
 
 """ + NOTICE_LINE_JS + r"""
+const quantNoticePreferences=(()=>{
+ const $=id=>document.getElementById(id),node=(tag,t)=>h(tag,{},t),api=quantSession.request;
+ const panel=$('quantNoticePrefs'),host=$('quantNoticeCategories'),status=$('quantNoticePrefStatus'),
+   start=$('quantQuietStart'),end=$('quantQuietEnd'),announcements=$('quantAnnouncements'),form=$('quantAnnounceForm');
+ const categories=['strategy','order','system','market'],uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+ let active=false,generation=0,busy=false,request=null,loaded=false;
+ const validQuiet=q=>q===null||q?.tz==='Asia/Kolkata'&&[q.start_minute,q.end_minute].every(x=>Number.isInteger(x)&&x>=0&&x<1440)&&q.start_minute!==q.end_minute;
+ const hhmm=m=>String(Math.floor(m/60)).padStart(2,'0')+':'+String(m%60).padStart(2,'0');
+ const minutes=value=>{const m=/^([0-9]{2}):([0-9]{2})$/.exec(value||'');return m?Number(m[1])*60+Number(m[2]):null;};
+ const current=(gen,owner)=>active&&gen===generation&&owner===quantSession.account()&&panel.open;
+ function lock(value){for(const control of panel.querySelectorAll('button,input,select'))control.disabled=value;}
+ function clear(){generation++;request?.abort();request=null;busy=false;loaded=false;panel.open=false;active=false;host.replaceChildren();
+  announcements.replaceChildren();form.reset();form.hidden=true;start.value=end.value='';status.textContent='';lock(true);}
+ function showQuiet(q){if(!validQuiet(q))throw Error('Unexpected quiet hours');
+  start.value=q?hhmm(q.start_minute):'';end.value=q?hhmm(q.end_minute):'';quantPopup.setQuiet(q);}
+ function showAnnouncements(items,gen,owner){
+  if(!Array.isArray(items)||items.length>20||!items.every(x=>uuid.test(x.id)&&typeof x.message==='string'&&x.message.length<=500&&
+     ['info','warning'].includes(x.severity)&&Number.isFinite(Date.parse(x.created_at))&&(x.expires_at===null||Number.isFinite(Date.parse(x.expires_at)))))
+    throw Error('Invalid announcement receipt');
+  announcements.replaceChildren();
+  for(const item of items){const row=node('article',''),date=new Date(item.created_at).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'});
+   row.append(node('strong',item.severity.toUpperCase()+' · '+item.message),node('p',date+' IST'+(item.expires_at?' · until '+new Date(item.expires_at).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'})+' IST':'')));
+   if(quantSession.isOwner()){
+    const withdraw=node('button','Withdraw announcement');withdraw.type='button';
+    withdraw.onclick=()=>{if(current(gen,owner)&&quantSession.isOwner()&&!busy&&confirm('Withdraw this announcement for all users?'))
+      mutate('/api/admin/announcements/withdraw',{announcement_id:item.id},r=>{if(r.id!==item.id||r.withdrawn!==true)throw Error('Withdrawal not confirmed');},true);};
+    row.append(withdraw);
+   }
+   announcements.append(row);
+  }
+  if(!items.length)announcements.append(node('p','No active announcements.'));
+  form.hidden=!quantSession.isOwner();
+ }
+ async function load(note=''){
+  if(!active||!panel.open||busy||!quantSession.account())return;
+  const gen=generation,owner=quantSession.account(),controller=new AbortController();request=controller;busy=true;loaded=false;lock(true);status.textContent='Reading saved preferences…';
+  try{
+   const [p,a]=await Promise.all([api('/api/workspace/notifications/preferences',undefined,controller.signal),api('/api/announcements',undefined,controller.signal)]);
+   if(!current(gen,owner))return;
+   if(p.critical_always_delivered!==true||!Array.isArray(p.categories)||p.categories.length!==4||
+     !categories.every(k=>p.categories.filter(x=>x.category===k&&typeof x.enabled==='boolean').length===1)||
+     p.channels?.in_app!=='available'||!validQuiet(p.quiet_hours))throw Error('Invalid notification preferences');
+   host.replaceChildren();
+   for(const category of categories){
+    const item=p.categories.find(x=>x.category===category),label=node('label',category+' '),box=node('input','');
+    box.type='checkbox';box.checked=item.enabled;box.setAttribute('aria-label','Noncritical '+category+' notices');
+    box.onchange=()=>{const enabled=box.checked;mutate('/api/workspace/notifications/preferences/save',{category,enabled},r=>{
+      if(r.category!==category||r.enabled!==enabled)throw Error('Preference not confirmed');
+    },true);};
+    label.append(box);host.append(label);
+   }
+   host.append(node('p','Critical notices are always delivered. In-app available. Android background: permission and signed-in session required. External channels: Builder profile only.'));
+   showQuiet(p.quiet_hours);showAnnouncements(a.items,gen,owner);loaded=true;status.textContent=(typeof note==='string'&&note?note+' · ':'')+'Saved preferences · IST';
+  }catch(e){if(current(gen,owner)){host.replaceChildren();announcements.replaceChildren();form.hidden=true;start.value=end.value='';status.textContent='Preferences unavailable: '+e.message;}}
+  finally{if(current(gen,owner)){busy=false;request=null;lock(!loaded);$('quantNoticePrefsRefresh').disabled=false;}}
+ }
+ async function mutate(path,body,check,refresh){
+  if(!active||!panel.open||busy||!loaded||!quantSession.account())return;
+  const gen=generation,owner=quantSession.account(),controller=new AbortController();request=controller;busy=true;lock(true);status.textContent='Saving…';
+  let note='Saved · critical notices unchanged';
+  try{const r=await api(path,body,controller.signal);if(!current(gen,owner))return;check(r);status.textContent='Saved · critical notices unchanged';}
+  catch(e){if(current(gen,owner))note='Change not confirmed: '+e.message;}
+  finally{if(current(gen,owner)){busy=false;request=null;lock(false);if(refresh)load(note);else status.textContent=note;}}
+ }
+ $('quantNoticePrefsRefresh').onclick=load;
+ $('quantQuietSave').onclick=()=>{const a=minutes(start.value),b=minutes(end.value);if(a===null||b===null||a===b){status.textContent='Enter two different IST times.';return;}
+  mutate('/api/workspace/notifications/quiet-hours/save',{start_minute:a,end_minute:b},r=>{if(r.quiet_hours?.start_minute!==a||r.quiet_hours?.end_minute!==b)throw Error('Quiet hours not confirmed');showQuiet(r.quiet_hours);},true);};
+ $('quantQuietClear').onclick=()=>mutate('/api/workspace/notifications/quiet-hours/save',{start_minute:null,end_minute:null},r=>{if(r.quiet_hours!==null)throw Error('Quiet hours not cleared');showQuiet(null);},true);
+ form.onsubmit=event=>{event.preventDefault();if(!quantSession.isOwner()||!active||!panel.open||busy)return;
+  const f=new FormData(form),message=String(f.get('message')).trim(),severity=String(f.get('severity')),raw=f.get('hours'),expires_hours=raw===''?null:Number(raw);
+  if(!message||message.length>500||!['info','warning'].includes(severity)||expires_hours!==null&&(!Number.isInteger(expires_hours)||expires_hours<1||expires_hours>720))return;
+  if(!confirm('Publish this announcement to all signed-in users?'))return;
+  mutate('/api/admin/announcements/create',{message,severity,expires_hours},r=>{if(!uuid.test(r.id))throw Error('Publication not confirmed');form.reset();},true);
+ };
+ panel.addEventListener('toggle',()=>{if(panel.open)load();else{generation++;request?.abort();request=null;busy=false;lock(true);}});
+ return {show(page){if(page==='alerts'){if(!active){active=true;lock(true);}}else clear();}};
+})();
 const quantAlerts=(()=>{
  const $=id=>document.getElementById(id),node=(tag,t)=>h(tag,{},t),api=quantSession.request;
  const status=$('quantNoticeStatus'),host=$('quantNoticeRows'),reload=$('quantNoticeRefresh'),older=$('quantNoticeOlder');
@@ -2306,7 +2503,7 @@ const quantAlerts=(()=>{
   card.append(node('strong',item.message),node('p',notificationSummary(item,time.format(new Date(item.recorded_at))+' IST')),mark);
   mark.onclick=async()=>{
    if(!active||gen!==generation||busy||writing)return;
-   const read=item.read_at===null,controller=new AbortController();request=controller;writing=true;lock(true);
+   const read=item.read_at===null,controller=new AbortController();request=controller;writing=true;lock(true);quantUnread.begin(true);
    try{
     const answer=await api('/api/workspace/notifications/mark',{event_id:item.event_id,read},controller.signal);
     if(!active||gen!==generation)return;
@@ -2324,7 +2521,7 @@ const quantAlerts=(()=>{
  }
  async function load(more=false){
   if(!active||busy||writing||(more&&!cursor))return;
-  const n=generation, before=more?cursor:null,controller=new AbortController();request=controller;busy=true;
+  const n=generation, before=more?cursor:null,controller=new AbortController(),unread=quantUnread.begin();request=controller;busy=true;
   lock(true);status.textContent='Reading private notifications…';
   try{
    const result=await api('/api/workspace/notifications/list',{before},controller.signal);
@@ -2333,11 +2530,12 @@ const quantAlerts=(()=>{
       !Number.isSafeInteger(result.unread)||result.unread<0||
       (result.next!==null&&(!id.test(result.next)||result.next!==result.items.at(-1)?.event_id||result.next===before)))
     throw Error('Invalid alert history');
+   quantUnread.finish(unread,result.unread);
    if(!more){host.replaceChildren();seen.clear();quantPopup.takeNotices(result.items);}
    for(const item of result.items)if(!seen.has(item.event_id)){seen.add(item.event_id);host.append(row(item,n));}
    cursor=result.next;older.hidden=!cursor;
    status.textContent=seen.size?result.unread+' unread · '+seen.size+' shown':'No recorded notifications';
-  }catch(_){if(active&&n===generation)status.textContent='Private notifications unavailable. Try refreshing.';}
+  }catch(_){if(active&&n===generation){quantUnread.finish(unread,null);status.textContent='Private notifications unavailable. Try refreshing.';}}
   finally{if(active&&n===generation){busy=false;request=null;lock(false);}}
  }
  reload.onclick=()=>load(false);older.onclick=()=>load(true);
@@ -2379,6 +2577,10 @@ const quantPopup=(()=>{
   preferencesRev++;prefs=r.settings;quiet=q??null;
   if(!prefs.analysis||!prefs.screen_context)cached=null;
   render();
+ }
+ function setQuiet(q){
+  if(!owner||q!==null&&(![q.start_minute,q.end_minute].every(x=>Number.isInteger(x)&&x>=0&&x<1440)||q.start_minute===q.end_minute))return;
+  preferencesRev++;quiet=q;render();
  }
  function isQuiet(now){
   if(!quiet)return false;
@@ -2430,7 +2632,7 @@ const quantPopup=(()=>{
  }
  async function check(){
   if(!owner||document.hidden||query)return;
-  const uid=owner,current=new AbortController(),prefsVersion=preferencesRev;
+  const uid=owner,current=new AbortController(),prefsVersion=preferencesRev,unread=quantUnread.begin();
   query=current;
   const active=()=>uid===owner&&query===current;
   try{
@@ -2443,8 +2645,8 @@ const quantPopup=(()=>{
     try{if(pref.status!=='fulfilled')throw Error();update(pref.value);}
     catch(_){prefs=null;clearPreview();}
    }
-   if(r.status==='fulfilled')takeNotices(r.value.items);
-   else{notices=[];render();}
+   if(r.status==='fulfilled'){takeNotices(r.value.items);quantUnread.finish(unread,r.value.unread);}
+   else{notices=[];quantUnread.finish(unread,null);render();}
   }finally{if(active()){query=null;timer=setTimeout(check,minutes);}}
  }
  function bind(uid){
@@ -2483,11 +2685,11 @@ const quantPopup=(()=>{
     node('p','No orders were sent by this preview.'));
  };
  new MutationObserver(render).observe(panel,{attributes:true,attributeFilter:['hidden']});
- return {update,bind,stop,render,viewport,takeNotices};
+ return {update,bind,stop,render,viewport,takeNotices,setQuiet};
 })();
 
 function clearQuantChart(){
- ++quantChartRequest;quantPopup.viewport(null);quantInstrumentChart?.dispose();quantInstrumentChart=null;$('#quantChartPlot').replaceChildren();
+ ++quantChartRequest;quantPopup.viewport(null);quantInstrumentChart?.dispose();quantInstrumentChart=null;$('#quantChartPlot').replaceChildren();if(typeof quantResearch!=='undefined'){quantResearch.clearChartResearch();if(gbQuantPage==='mchart')quantResearch.bindChartResearch();}
  $('#quantChartStrategyItems')?.replaceChildren();
  const status=$('#quantChartStrategyStatus');if(status)status.textContent='Choose an index to see matching saved revisions.';
 }
@@ -2505,7 +2707,7 @@ function showQuantPage(page,loadLibrary=false,enteredWithRevision=false){
  if(changed)quantSearch.dismiss();
  for(const id of Object.keys(quantPages))$('#t-'+id).hidden=page!==id;
  quantResearch.show(page);if(!enteredWithRevision||page!=='res')quantBuilder.show(page);
- quantLibrary.show(page);if(!enteredWithRevision||page!=='paper')quantPaper.show(page);quantSafety.show(page);quantAccount.show(page);quantPortfolio.show(page);quantPortfolioAnalytics.show(page);quantMarket.show(page);quantData.show(page);quantAlerts.show(page);quantPopup.render();
+ quantLibrary.show(page);if(!enteredWithRevision||page!=='paper')quantPaper.show(page);quantSafety.show(page);quantAccount.show(page);quantPortfolio.show(page);quantPortfolioAnalytics.show(page);quantMarket.show(page);quantData.show(page);quantAlerts.show(page);quantNoticePreferences.show(page);quantPopup.render();
  const preview=$('#quantPopupEvidence');preview.replaceChildren();preview.hidden=true;
  quantNavigation.show(page);
  if(changed)window.scrollTo({top:0,behavior:'instant'});
@@ -3034,8 +3236,8 @@ async function canonicalAuth(action,body){
 function suspendQuantSession(){
  quantNavigation.enable(false);$('#quantCopilot').hidden=true;$('#t-home').hidden=false;$('#quantSignOut').hidden=!logoutUnconfirmed;
  for(const tab of Object.keys(quantPages))if(tab!=='home')$('#t-'+tab).hidden=true;
- quantWarm.stop();quantSession.suspend();quantBuilder.suspend();clearQuantChart();
- quantResearch.suspend();quantResearch.show(null);quantPaper.show(null);quantSafety.show(null);quantAccount.show(null);quantPortfolioAnalytics.show(null);quantMarket.show(null);quantData.show(null);quantAlerts.show(null);quantPopup.stop();
+ quantUnread.clear();quantWarm.stop();quantSession.suspend();quantBuilder.suspend();clearQuantChart();
+ quantResearch.suspend();quantResearch.show(null);quantPaper.show(null);quantSafety.show(null);quantAccount.show(null);quantPortfolioAnalytics.show(null);quantMarket.show(null);quantData.show(null);quantAlerts.show(null);quantNoticePreferences.show(null);quantPopup.stop();
  $('#quantPopupEvidence').replaceChildren();$('#quantPopupEvidence').hidden=true;
 }
 function clearStoredAccount(){
@@ -3057,7 +3259,7 @@ async function bootQuantShell(expected=null){
  if(!snapshot){clearStoredAccount();return;}
  if(snapshot.uid!==quantSession.account()){quantNavigation.resetHistory();quantNavigation.resetWorkMode();quantAppearance.reset();clearQuantInstrument();gbQuantPage='home';}
  quantIndexSnapshot=snapshot.rows;
- quantSession.enable(snapshot.uid,snapshot.role);quantResearch.enable(snapshot.uid);quantBuilder.bind(snapshot);quantLibrary.bind(snapshot.uid);quantPaper.bind(snapshot.uid);quantSafety.bind(snapshot.uid);quantAccount.bind(snapshot);quantPortfolio.bind(snapshot.uid);$('#quantCopilot').hidden=false;quantPopup.bind(snapshot.uid);
+ quantSession.enable(snapshot.uid,snapshot.role);quantUnread.bind(snapshot.uid);quantResearch.enable(snapshot.uid);quantBuilder.bind(snapshot);quantLibrary.bind(snapshot.uid);quantPaper.bind(snapshot.uid);quantSafety.bind(snapshot.uid);quantAccount.bind(snapshot);quantPortfolio.bind(snapshot.uid);$('#quantCopilot').hidden=false;quantPopup.bind(snapshot.uid);
  quantNavigation.enable(true);$('#quantSignOut').hidden=false;
  if(gbQuantPage==='mchart')openQuantChart();else showQuantPage(gbQuantPage,gbQuantPage==='scan');
  quantWarm.start(snapshot);
@@ -3141,7 +3343,7 @@ def quant_lab_preview_document():
     if "</script" in js.lower():
         raise RuntimeError("Unexpected script element terminator in native assets")
     css+="\n#bellbtn,#fsbtn,#avatar,.bar{display:none!important}"
-    css+=RESEARCH_CSS+CHART_CSS+BUILDER_CSS+AI_CSS+"""
+    css+=RESEARCH_CSS+CHART_CSS+BUILDER_CSS+AI_CSS+ADVANCED_RESEARCH_CSS+"""
 #t-home .quant-home-strip{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:0 0 12px}
 #t-home .quant-home-index{display:grid;gap:4px;text-align:left;min-width:0;padding:9px 12px;border:1px solid #25352c;border-radius:6px;background:#131b16;color:#e6f1e9;font:inherit;cursor:pointer}
 #t-home .quant-home-index[aria-pressed=true]{border-color:#42cb7a}
@@ -3231,6 +3433,12 @@ header.top .sub1{display:block;font-size:10px;letter-spacing:0}
 #gbQuickContext{overflow:hidden;text-overflow:ellipsis;max-width:28%}
 #gbQuickTabs{scroll-padding-inline:4px}
 #quantSignOut{margin-inline-start:auto;font-size:12px;padding-inline:8px}
+#quantNoticeBell[hidden]{display:none!important}
+#quantNoticeBell{display:inline-flex;align-items:center;justify-content:center;min-height:44px;min-width:44px;gap:2px;flex:none;padding:4px;order:8}
+#quantNoticeBell svg{width:19px;height:19px}
+.quant-unread-badge{font-size:10px;font-variant-numeric:tabular-nums;border:1px solid var(--qt-border,#254336);border-radius:12px;min-width:18px;padding:2px 3px;text-align:center}
+#quantNoticeBell:focus-visible{outline:2px solid var(--qt-focus,#3fe49d);outline-offset:-2px}
+.quant-unread-badge[data-state=unknown]{color:#a5bcb0}
 #quantWorkMode[hidden]{display:none!important}
 #quantWorkMode{font-size:12px;padding-inline:8px;min-height:42px;white-space:nowrap}
 #quantWorkMode[aria-pressed=true]{border-color:var(--qt-focus);color:var(--qt-focus)}
@@ -3372,6 +3580,8 @@ html:has(#drawer[open]){overflow:hidden}
         '<h2 id="deskSignInTitle">Sign in</h2><p id="quantAuthNotice" role="status"></p>',1)
     session_control=('<button class="btn" id="quantWorkMode" type="button" aria-pressed="false" '
                      'title="Work Mode: collapse navigation bars, keep full Menu and quick links" hidden>Work Mode</button>'
+                     '<button id="quantNoticeBell" type="button" class="ibtn" aria-label="Alerts · unread count unavailable" hidden>'
+                     '<span id="quantUnreadBadge" class="quant-unread-badge" aria-hidden="true">?</span></button>'
                      '<button class="btn" id="quantSignOut" type="button" hidden>Sign out</button>')
     test_badge='<p id="quantBuildMark" class="note">BROWSER TEST BUILD · Live order placement is disabled.</p>'
     template=template.replace('</header>',session_control+'</header>',1)
@@ -3401,12 +3611,12 @@ html:has(#drawer[open]){overflow:hidden}
         '<aside class="card" id="quantChartStrategies" aria-label="Matching saved strategies">'
         '<header><h3>Saved strategies</h3><button class="btn" type="button" id="quantChartStrategyRefresh">Refresh</button></header>'
         '<p>Matching saved revisions only. Not live signals or orders.</p><p id="quantChartStrategyStatus" role="status"></p>'
-        '<div id="quantChartStrategyItems"></div></aside></div></section>'),1)
+        '<div id="quantChartStrategyItems"></div></aside></div><div id="quantAdvancedResearchCard">'+ADVANCED_RESEARCH_HTML+'</div></section>'),1)
     marker='<section id="t-stock" aria-label="Instrument Home" hidden>'
     template=template.replace(marker,
         '<section id="t-quant-labs" aria-label="Research Workspace" hidden><h2>Research Workspace</h2>'
         '<p>Uses stored inputs. Broker-backed history and depth are not connected in this test.</p>'+
-        WORKSPACE_HTML+'</section>'
+        WORKSPACE_HTML+'<section class="card" aria-label="GB AI Workspace Copilot"><h3>GB AI · Workspace Copilot</h3>'+WORKSPACE_COPILOT_HTML+'</section></section>'
         '<section id="t-quant-analysis" aria-label="Instrument AI Analysis" hidden>'
         '<h2>Instrument AI Analysis</h2><p>Stored research evidence, not live signals or forecast accuracy.</p>'+
         INSTRUMENT_ANALYSIS_HTML.replace('<!-- Quant Lab AI evidence slot -->',
@@ -3471,7 +3681,16 @@ html:has(#drawer[open]){overflow:hidden}
         '<h2>Alerts</h2><p>Private notifications from recorded runs and system observations. This is not an emergency push channel.</p>'
         '<button class="btn" id="quantNoticeRefresh" type="button">Refresh notifications</button>'
         '<p id="quantNoticeStatus" role="status"></p><div id="quantNoticeRows"></div>'
-        '<button class="btn" id="quantNoticeOlder" type="button" hidden>Load older notifications</button></section>',1)
+        '<button class="btn" id="quantNoticeOlder" type="button" hidden>Load older notifications</button>'
+        '<details class="card" id="quantNoticePrefs"><summary>Notification preferences and announcements</summary>'
+        '<p>Critical notices always delivered. Change noncritical categories and quiet hours only.</p>'
+        '<button type="button" id="quantNoticePrefsRefresh">Refresh preferences</button><div id="quantNoticeCategories"></div>'
+        '<label>Quiet from (IST)<input id="quantQuietStart" type="time"></label><label>Quiet to (IST)<input id="quantQuietEnd" type="time"></label>'
+        '<button type="button" id="quantQuietSave">Save quiet hours</button><button type="button" id="quantQuietClear">Clear quiet hours</button>'
+        '<p id="quantNoticePrefStatus" role="status"></p><h3>Announcements</h3><div id="quantAnnouncements"></div>'
+        '<form id="quantAnnounceForm" hidden><label>Announcement message<input name="message" maxlength="500" required></label>'
+        '<label>Level<select name="severity"><option value="info">Info</option><option value="warning">Warning</option></select></label>'
+        '<label>Expires (hours, blank = none)<input name="hours" type="number" min="1" max="720"></label><button type="submit">Publish announcement</button></form></details></section>',1)
     data='<section id="t-data" hidden></section>'
     if template.count(data)!=1:
         raise RuntimeError("Original Data Manager slot changed")
