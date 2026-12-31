@@ -144,6 +144,7 @@ gbChatPage='res';quickBacktest.onclick();assert.equal(scrolled,1);
         self.assertIn(SCAN_HTML,doc)
         self.assertIn("function renderScanResults()",doc)
         self.assertIn("if(k==='symbol')td.append(quantInstrumentLink(r))",doc)
+        self.assertIn("else td.textContent=scanDisplayedValue(r,k)??'Unavailable'",doc)
         self.assertIn('id="quantNav" aria-label="Quant Lab pages" hidden',doc)
         self.assertIn("'X-GB-Principal':owner",doc)
         self.assertNotIn('/api/mkt/scan',doc)

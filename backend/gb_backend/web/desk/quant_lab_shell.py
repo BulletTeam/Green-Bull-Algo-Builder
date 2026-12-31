@@ -1843,9 +1843,9 @@ const quantResearch=(()=>{
 ) + r"""
 const gbCopilotHostActive=()=>!!principal&&!document.hidden&&!$('t-quant-labs').hidden&&$('gbCopilot').open;
 """ + WORKSPACE_COPILOT_JS + SCAN_JS.replace(
-    "for(const v of scanColumns.map(k=>r[k]))tr.insertCell().textContent=v??'Unavailable';",
+    "for(const v of scanColumns.map(k=>scanDisplayedValue(r,k)))tr.insertCell().textContent=v??'Unavailable';",
     "for(const k of scanColumns){const td=tr.insertCell();"
-    "if(k==='symbol')td.append(quantInstrumentLink(r));else td.textContent=r[k]??'Unavailable';}",
+    "if(k==='symbol')td.append(quantInstrumentLink(r));else td.textContent=scanDisplayedValue(r,k)??'Unavailable';}",
 ) + ADVANCED_RESEARCH_JS + r"""
 
  function clearChartResearch(){clearAdvancedResearchCard($('quantAdvancedResearchCard'));}
