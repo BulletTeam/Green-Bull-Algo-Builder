@@ -267,22 +267,29 @@ def collect_owner_diagnostic_scopes(auth, connection, owner, *, now_ms=None,
     classification; any available breadth is just the observed chart basket.
     """
     sessions=auth.chart_sessions
-    with sessions.lock:
-        leased=[(key,lease) for key,lease in sessions.sessions.items()
+    def eligible():
+        if getattr(sessions,"closed",False):return {}
+        return {key:lease for key,lease in sessions.sessions.items()
                 if key.owner==owner and key.provider=="groww" and key not in sessions.revoked
-                and lease[2]==60 and lease[3] in ("bounded_diagnostic","market_window_observation")]
+                and lease[2]==60 and lease[3] in ("bounded_diagnostic","market_window_observation")}
+    def diagnostic_scope(lease):
+        instrument=lease[1]
+        return ("derivatives" if instrument[1]=="FNO" else "instrument",":".join(instrument))
+    with sessions.lock:
+        initial=eligible()
+        leased=list(initial.items())
     # Registry allows at most four workers per owner today; defensive bound
     # still applies if configured differently. Never silently truncate evidence.
     if len(leased)>16:raise ValueError("diagnostic session limit exceeded")
-    declared={};snapshots={};duplicates=set();excluded=0
+    declared={};snapshots={};duplicates=set();excluded=0;members={}
     for key,lease in sorted(leased,key=lambda item:str(item[0].account)):
         revision,instrument,_,_=lease
         row=auth._chart_account(connection,owner,key.account)
         if row is None or auth.groww_sessions.revision(bytes(row["groww_session"] or row["envelope"]))!=revision:
             excluded+=1
             continue
-        ex,seg,symbol=instrument
-        scope=("derivatives" if seg=="FNO" else "instrument", ":".join(instrument))
+        scope=diagnostic_scope(lease)
+        members.setdefault(scope,[]).append((key,lease))
         if scope in declared:
             # Two account observations of one instrument are not independent
             # market breadth and cannot be combined by picking the latest.
@@ -290,13 +297,38 @@ def collect_owner_diagnostic_scopes(auth, connection, owner, *, now_ms=None,
             continue
         declared[scope]=dict(instrument=tuple(instrument),source="groww_sdk_snapshot")
         snapshots[scope]=sessions.snapshot(key,revision,expected=lease)
-    clock=time_ns()//1000000 if now_ms is None else now_ms
+    # Snapshot reads are independent and can take time. A previously
+    # valid lease may be revoked/replaced before the rest of the basket
+    # is collected. Revalidate exact objects (not equal tuples) under the
+    # registry lock at one cutoff; never reread or admit a new lease.
+    with sessions.lock:
+        final=eligible()
+        changed_initial={key for key,lease in leased if final.get(key) is not lease}
+        added_or_replaced={key for key,lease in final.items() if initial.get(key) is not lease}
+        changed_scopes={scope for scope,items in members.items()
+                        if any(key in changed_initial or final.get(key) is not lease for key,lease in items)}
+        # A newly added duplicate is also ambiguous; keeping the earlier
+        # observation would silently choose one of two independent accounts.
+        changed_scopes.update(scope for key in added_or_replaced
+                              if (scope:=diagnostic_scope(final[key])) in declared)
+        for scope in changed_scopes:snapshots.pop(scope,None)
+        membership_changed=bool(changed_initial or added_or_replaced)
+        clock=time_ns()//1000000 if now_ms is None else now_ms
     if declared:
         out=evaluate_verified_scopes(snapshots,declared,now_ms=clock,warning=warning,critical=critical)
         for lane in ("instruments","derivatives"):
             for reading in out[lane]:
-                if ("derivatives" if lane=="derivatives" else "instrument",reading["key"]) in duplicates:
+                scope=("derivatives" if lane=="derivatives" else "instrument",reading["key"])
+                if scope in changed_scopes:
+                    reading["reason"]="lease_changed_during_collection"
+                elif scope in duplicates:
                     reading["reason"]="duplicate_account_observation"
+        if membership_changed:
+            # Keep the originally declared denominator and observed count,
+            # but do not present a complete basket vote across memberships.
+            out["breadth"]=dict(state="unavailable",expected=out["breadth"]["expected"],
+                                observed=out["breadth"]["observed"],reason="lease_membership_changed_during_collection")
+            out["coverage"]["breadth"]="unavailable"
     else:
         out=dict(coverage={k:"unavailable" for k in ("benchmark","sector","instrument","derivatives",
                     "breadth","depth","exchange_halt","account_exposure")},
@@ -305,6 +337,8 @@ def collect_owner_diagnostic_scopes(auth, connection, owner, *, now_ms=None,
                  policy="diagnostic_only")
     return dict(out,declared_count=len(declared),excluded_unverified=excluded,
                 duplicate_bindings=len(duplicates),source_scope="owner_existing_chart_diagnostics",
+                excluded_changed_leases=len(changed_initial),lease_membership_changed=membership_changed,
+                lease_revalidated_at_ms=clock,
                 market_coverage_verified=False,breadth_scope="observed_cash_chart_basket_only")
 
 

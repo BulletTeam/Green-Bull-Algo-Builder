@@ -36,7 +36,7 @@ TOOLS={
     "distribution":("stock","portfolio"),
     "timeline":("stock","portfolio"),
     "replay":("stock","portfolio"),
-    "workbench":("stock","portfolio"),
+    "workbench":("stock","portfolio","options"),
     "financial":("stock","portfolio"),
     "research_export":("stock","portfolio"),
     "scenario":("stock","portfolio","options"),
