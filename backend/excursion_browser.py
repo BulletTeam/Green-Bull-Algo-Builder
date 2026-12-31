@@ -85,6 +85,31 @@ def run(executable_path=None):
             for field in ("mae","mfe","ret","rret"):assert row[field]==""
             assert row["excursion_basis"]=="basket_model_margin_pct"
             assert not errors,errors
+            # Retained report display-only projections: synthetic legacy metadata
+            # is deliberately incomplete, unlike the actual model above. No
+            # P/L or saved receipt is changed by formatting the evidence.
+            variants=[("Legacy cap",None,99,"Unavailable",None),("Explicit finite 99","finite",99,"99.00",99),
+                ("Explicit unbounded","unbounded",99,"∞ (no losses)",None),("Explicit capped","capped",99,"99+ (display cap)",None),
+                ("Legacy finite",None,2.25,"2.25",2.25)]
+            for name,state,pf,visible,measured in variants:
+                projection=json.loads(json.dumps(result));summary=projection["stats"]["all"]
+                summary["pf"]=pf
+                if state is None:summary.pop("profit_factor_state",None)
+                else:summary["profit_factor_state"]=state
+                projection["an"]["adv"]["regime"]={"fixture":[dict(k=name,n=summary["n"],pf=pf,
+                    win=summary["win"],net=summary["net"],exp=summary["exp"],
+                    **({"profit_factor_state":state} if state is not None else {}))]}
+                page.evaluate("(value)=>renderResults(value)",projection)
+                page.get_by_role("tab",name="Overview").click()
+                pf_card=page.locator(".kpi").filter(has=page.get_by_text("Profit Factor",exact=True))
+                assert pf_card.locator("b").inner_text()==visible,(name,pf_card.inner_text())
+                assert page.evaluate("()=>backtestVaultSummary(LAST).pf")==measured
+                assert page.evaluate("()=>LAST.stats.all.net")==result["stats"]["all"]["net"]
+                page.get_by_role("tab",name="Risk Lab").click()
+                regime=page.get_by_role("row").filter(has=page.get_by_text(name,exact=True))
+                assert regime.locator("td").nth(4).inner_text()==visible,(name,regime.inner_text())
+                assert not errors,errors
+            print(width,"Results PF: exact finite vs unbounded/capped/unknown legacy, regime and Vault summary; unchanged P/L PASS",flush=True)
             print(width,"Results tab: exact separate excursion groups, E-ratios, unknown trade, legacy guarded PASS",flush=True)
             page.close()
         browser.close()
