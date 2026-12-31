@@ -407,7 +407,7 @@ def research_minutes(pool, instrument, days, today, *, study_warmup=False):
                 status='stored_history' if rows else 'no_history',live=False,execution_eligible=False,
                 observations=len(rows),sessions=session_count,first=label(rows[0]['minute']) if rows else None,
                 last=label(end) if end is not None else None,calendar_verified=False,provider_verified=False,
-                session_coverage=coverage,buckets=intraday_cycles(rows),cycle_evidence=intraday_cycle_evidence(rows,calendar,INDEX_SEGMENTS[instrument]),
+                session_coverage=coverage,buckets=intraday_cycles(rows),cycle_evidence=intraday_cycle_evidence(rows,calendar,INDEX_SEGMENTS[instrument],selected_days=calendar_days),
                 chart_minutes=chart_minutes,stress_replay=replay(chart_minutes),bars=[dict(day=label(r['minute']), **{
                     k:str(r[k]) if r[k] is not None else None for k in ('open','high','low','close','volume')})
                     for r in rows[-120:]])

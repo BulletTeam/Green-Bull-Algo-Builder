@@ -461,7 +461,7 @@ def intraday_cycles(rows):
             for minute,values in sorted(buckets.items())]
 
 
-def intraday_cycle_evidence(rows,calendar,segment):
+def intraday_cycle_evidence(rows,calendar,segment,*,selected_days=()):
     """Gap-aware intraday cycle analysis over the full selected archive window.
 
     Reviewed session boundaries take precedence. Unknown calendars are kept
@@ -471,6 +471,12 @@ def intraday_cycle_evidence(rows,calendar,segment):
     from datetime import date,timedelta
     epoch=date(1970,1,1)
     if len(rows)>20*1440:raise ValueError("intraday evidence bound")
+    if not isinstance(selected_days,(list,tuple)) or len(selected_days)>20:
+        raise ValueError("invalid cycle selected dates")
+    if any(not isinstance(day,str) or date.fromisoformat(day).isoformat()!=day for day in selected_days):
+        raise ValueError("invalid cycle selected date")
+    if list(selected_days)!=sorted(set(selected_days)):
+        raise ValueError("invalid cycle selected date order")
     sessions={};by_bucket=defaultdict(list);pairs=defaultdict(list);excluded=0
     previous=None
     with localcontext() as ctx:
@@ -532,6 +538,12 @@ def intraday_cycle_evidence(rows,calendar,segment):
             if seg!=segment or day in sessions:continue
             expected=sum(b-a for a,b in review["spans"]) if review["status"]=="open" else 0
             sessions[day]=dict(day=day,calendar="reviewed",calendar_digest=review.get("evidence_digest"),expected=expected,rows={})
+        # Empty dates without a reviewed calendar are still part of the
+        # selected archive window. Show zero observations with unknown expected
+        # and missing counts, never infer an open/closed session from absence.
+        for day in selected_days:
+            sessions.setdefault(day,dict(day=day,calendar="nominal_unverified",
+                calendar_digest=None,expected=None,rows={}))
         for day,session in sorted(sessions.items()):
             count=len(session["rows"]);expected=session["expected"]
             coverage.append(dict(day=day,calendar=session["calendar"],calendar_digest=session["calendar_digest"],
