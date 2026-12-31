@@ -6,8 +6,74 @@ One completed minute session; no option selection or execution authorization.
 import hashlib
 import json
 import math
+from pathlib import Path
+from datetime import date, datetime, time
 
 from .setup_evidence import known_slots, slot_supported
+
+
+def digest(value):
+    raw=json.dumps(value,sort_keys=True,separators=(",",":"),ensure_ascii=False,allow_nan=False)
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def file_digest(path):
+    try:return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    except (TypeError,OSError):return None
+
+
+def component_digests(engine):
+    from . import mapped_session,setup_sources,setup_evidence
+    return dict(engine=file_digest(getattr(engine,"__file__",None)),mapped_model=file_digest(__file__),
+                mapped_session=file_digest(mapped_session.__file__),setup_sources=file_digest(setup_sources.__file__),
+                setup_evidence=file_digest(setup_evidence.__file__))
+
+
+def report_inputs(engine, settings, binding):
+    """Export only inputs the shared evaluator consumes, not arbitrary extras."""
+    def select(value,schema):
+        return {k:(select(value[k],shape) if isinstance(shape,dict) and isinstance(value[k],dict)
+                   else value[k]) for k,shape in schema.items() if k in value}
+    defaults=engine.default_settings()
+    result=select(settings,{k:v for k,v in defaults.items() if k!="cases"})
+    result["general"]["mapped_series"]=dict(binding)
+    result["cases"]=[]
+    case_schema={k:v for k,v in engine.default_case().items() if k not in ("entry","exit","legs")}
+    leg_schema=engine.leg_from_case(engine.default_case())
+    condition_schema=dict(engine.slot(),group_open=0,group_close=0,left_formula="",right_formula="")
+    for case in settings["cases"]:
+        kept=select(case,case_schema)
+        for part in ("entry","exit"):
+            kept[part]=[select(row,condition_schema) for row in case[part]]
+        kept["legs"]=[select(leg,leg_schema) for leg in case["legs"]]
+        result["cases"].append(kept)
+    return result
+
+
+def model_charts(engine, rows, data, trades):
+    """Observed minute close/OHLC plus explicitly modeled trade markers/payoff."""
+    candles=[dict(minute=int(m),time=engine.hm_str(int(m)),open=r[1],high=r[2],low=r[3],close=r[4],volume=r[5])
+             for m,r in zip(data.t,rows)]
+    markers=[];payoffs=[];equity=[];running=peak=drawdown=0.
+    lo=min(r[3] for r in rows);hi=max(r[2] for r in rows)
+    for i,t in enumerate(trades):
+        markers.append(dict(trade_index=i,kind="model_entry",minute=t["entry_minute"],
+                            price=t["entry_price"],quantity=t["quantity"]))
+        for event in t["exits"]:
+            markers.append(dict(trade_index=i,kind="model_exit",minute=event["minute"],
+                                price=event["price"],quantity=event["quantity"]))
+        running+=t["net"];peak=max(peak,running);drawdown=max(drawdown,peak-running)
+        equity.append(dict(trade_index=i,minute=t["exit_minute"],net=running,drawdown=peak-running))
+        side=1 if t["side"]=="BUY" else -1
+        # This is a static initial-position gross payoff at hypothetical
+        # effective exit prices within observed session bounds, not a future
+        # target, partial exits, net fee prediction or margin calculation.
+        payoffs.append(dict(trade_index=i,basis="initial_quantity_gross_no_future_costs",
+                            break_even_gross=t["entry_price"],observed_low=lo,observed_high=hi,
+                            points=[dict(price=p,gross=(p-t["entry_price"])*side*t["quantity"])
+                                    for p in sorted({lo,hi})]))
+    return dict(candles=candles,markers=markers,equity=equity,drawdown=drawdown,
+                drawdown_basis="closed_trade_cumulative_net",payoffs=payoffs)
 
 
 def simulate(engine, settings, binding, rows, data, sources, bars, available, units):
@@ -91,13 +157,59 @@ def simulate(engine, settings, binding, rows, data, sources, bars, available, un
                            gross=r["gross"], costs=r["costs"], net=r["net"],
                            entry_liquidity=liquidity(te),
                            exits=[dict(e, liquidity=liquidity(e["minute"])) for e in r["exit_events"]]))
-    payload = json.dumps({"binding": binding, "rows": rows}, sort_keys=True, separators=(",", ":"), allow_nan=False)
-    return dict(scope="historical_price_scenario", execution_eligible=False,
+    from .mapped_session import IST
+    source=dict(binding=dict(binding),rows=[list(r) for r in rows])
+    charts=model_charts(engine,rows,data,trades)
+    components=component_digests(engine)
+    receipt=dict(schema_version=1,scope="historical_price_scenario", execution_eligible=False,
                 quantity_basis="user_assumption_not_broker_metadata", units_per_lot=units,
                 currency="model_points" if kind == "INDEX" else "model_INR",
-                source_sha256=hashlib.sha256(payload.encode()).hexdigest(),
-                input_snapshot=settings, trades=trades, gross=sum(t["gross"] for t in trades),
-                costs=sum(t["costs"] for t in trades), net=state["cum"],
-                limitations=["One completed session; one single-leg case; no portfolio or expiry selection.",
-                             "Observed OHLC prices and assumed quantities/costs, not actual fills, margin or market depth.",
-                             "Liquidity observations never filter, resize or modify modeled P/L."])
+                day=datetime.fromtimestamp(rows[0][0],IST).date().isoformat(),
+                engine_sha256=components["engine"],model_code_sha256=components["mapped_model"],component_sha256=components,
+                reproduction_eligible=all(components.values()),
+                source_sha256=digest(source),source_snapshot=source,
+                input_snapshot=report_inputs(engine,settings,binding), trades=trades,
+                gross=sum(t["gross"] for t in trades),costs=sum(t["costs"] for t in trades),net=state["cum"],
+                chart=charts,limitations=["One completed session; one single-leg case; no portfolio or expiry selection.",
+                    "Observed OHLC prices and assumed quantities/costs, not actual fills, margin or market depth.",
+                    "Liquidity observations never filter, resize or modify modeled P/L.",
+                    "Gross payoff is static initial quantity within observed price bounds; no future fees, fills or predictions.",
+                    "Stored observations, not independently certified acquisition history; export is an integrity receipt, not broker authority."])
+    return dict(receipt,receipt_sha256=digest(receipt))
+
+
+def reproduce(engine, receipt):
+    """Independent re-evaluation from exported exact rows, without DB/provider access."""
+    from .mapped_session import IST,session_row_state,session_view,validate_binding
+    from .setup_sources import source_plan,session_sources
+    if not isinstance(receipt,dict) or receipt.get("schema_version")!=1 or receipt.get("scope")!="historical_price_scenario":
+        raise ValueError("Unsupported mapped model receipt")
+    if receipt.get("receipt_sha256")!=digest({k:v for k,v in receipt.items() if k!="receipt_sha256"}):
+        raise ValueError("Mapped model receipt digest differs")
+    components=component_digests(engine)
+    if (receipt.get("reproduction_eligible") is not True or not all(components.values()) or receipt.get("component_sha256")!=components or
+            receipt.get("engine_sha256")!=components["engine"] or receipt.get("model_code_sha256")!=components["mapped_model"]):
+        raise ValueError("Exact mapped model code revision unavailable")
+    source=receipt["source_snapshot"];binding=source["binding"];rows=source["rows"]
+    validate_binding(binding)
+    day=date.fromisoformat(receipt["day"])
+    start=int(datetime.combine(day,time(9,15),IST).timestamp())
+    if (day.isoformat()!=receipt["day"] or day>=datetime.now(IST).date() or
+            binding["interval"]!=1 or session_row_state(rows,start,1) or
+            receipt["source_sha256"]!=digest(source)):
+        raise ValueError("Mapped model source evidence differs")
+    settings=engine.norm_settings(receipt["input_snapshot"],mapped_binding=binding,source_interval=1)
+    general=settings["general"];tf=general["tf"]
+    if (day.weekday() not in general["dows"] or
+            general["from"] and day.isoformat()<general["from"] or
+            general["to"] and day.isoformat()>general["to"]):
+        raise ValueError("Mapped model date is outside the saved strategy scope")
+    if tf<1 or 375%tf:
+        raise ValueError("Invalid mapped model timeframe")
+    data=session_view(engine,rows,1)
+    params,available=source_plan(engine,settings)
+    sources,bars=session_sources(engine,data,tf,params,available)
+    result=simulate(engine,settings,binding,rows,data,sources,bars,available,receipt["units_per_lot"])
+    if result!=receipt:
+        raise ValueError("Mapped model independent reproduction differs")
+    return result
