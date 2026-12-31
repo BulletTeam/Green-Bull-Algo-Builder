@@ -785,6 +785,32 @@ def exercise_market(pools,root):
         assert c.post(scan+"/save",json={"name":"CI daily scan","criteria":criteria}).json()==saved_scan.json()
         saved_body={"criteria":None,"scan_id":scan_id,"after":None}
         assert c.post(scan+"/run",json=saved_body).json()["items"]==scanned["items"]
+        exact_page=c.post(scan+"/run",json=saved_body).json()
+        selected_row=next(r for r in exact_page["items"] if r["symbol"]=="FIXTUREB")
+        snapshot_body=dict(saved_body,expected_page_sha256=exact_page["evidence_sha256"],selected_ids=[selected_row["instrument_id"]])
+        selected_snapshot=c.post(scan+"/snapshot",json=snapshot_body)
+        assert selected_snapshot.status_code==200,selected_snapshot.text
+        selected_snapshot=selected_snapshot.json()
+        assert c.post(scan+"/snapshot",json=snapshot_body).json()==selected_snapshot
+        assert c.post(scan+"/snapshot",json=dict(snapshot_body,expected_page_sha256="0"*64)).status_code==400
+        assert c.post(scan+"/snapshot",json=dict(snapshot_body,selected_ids=[str(uuid4())])).status_code==400
+        mapping_args=dict(kind="stock",members=member,report_id=selected_snapshot["report_id"],report_sha256=selected_snapshot["evidence_sha256"])
+        mapped=c.post(dock+"/dataset/scan",json=mapping_args)
+        assert mapped.status_code==200,mapped.text
+        mapped=mapped.json()
+        assert mapped["cells"]["A1"]=="NSE:FIXTUREB" and mapped["lineage"]["C1"][0]["observation_sha256"]==selected_row["observation_sha256"]
+        assert c.post(dock+"/dataset/scan",json=dict(mapping_args,report_sha256="0"*64)).status_code==400
+        assert c.post(dock+"/dataset/scan",json=dict(mapping_args,members=[])).status_code==400
+        scan_sheet=dict(kind="stock",members=member,cells=dict(mapped["cells"],F2="=C1*2"),report_ids=[mapped["report_id"]])
+        pinned_literal=c.post(dock+"/sheet/snapshot",json=scan_sheet)
+        assert pinned_literal.status_code==200,pinned_literal.text
+        pl=pinned_literal.json()
+        assert pl["lineage"]["F2"][0]["scan_page_sha256"]==exact_page["evidence_sha256"]
+        assert Decimal(pl["cells"]["F2"]["value"])==Decimal(mapped["cells"]["C1"])*2
+        edited=c.post(dock+"/sheet/snapshot",json=dict(scan_sheet,cells=dict(scan_sheet["cells"],C1="1")))
+        assert edited.status_code==200 and "C1" not in edited.json()["lineage"] and "F2" not in edited.json()["lineage"]
+        print("PINNED SCAN MAPPING PASS: exact selected page, private literal grid and transitive lineage, edits invalidate source",flush=True)
+
         assert c.post(scan+"/run",json={**body,"owner_id":"other"}).status_code==400
         historical=c.post(scan+"/run",json={**body,"criteria":{**criteria,"as_of":"2025-09-30"}}).json()
         assert next(r for r in historical["items"] if r["symbol"]=="FIXTUREB")["state"]=="unknown"
@@ -795,6 +821,10 @@ def exercise_market(pools,root):
         assert c.get(scan+"/library").json()["items"]==[]
         assert c.post(setup,json=setup_body).status_code==404
         assert c.post(scan+"/run",json=saved_body).status_code==404
+        assert c.post(scan+"/snapshot",json=snapshot_body).status_code==404
+        assert c.post(dock+"/dataset/scan",json=mapping_args).status_code==404
+        assert c.post(dock+"/sheet/snapshot",json=scan_sheet).status_code==404
+
         assert c.post(scan+"/history",json={**saved_body,"start":"2025-09-29","end":"2025-10-01"}).status_code==404
         assert c.post(scan+"/archive",json={"scan_id":scan_id}).status_code==404
         assert c.post("/api/auth/logout",json={}).status_code==200
@@ -812,6 +842,9 @@ def exercise_market(pools,root):
         assert c.post(scan+"/archive",json={"scan_id":historical_id}).status_code==200
         assert c.post(scan+"/archive",json={"scan_id":scan_id}).json()["archived"]
         assert c.post(scan+"/run",json=saved_body).status_code==404
+        assert c.post(dock+"/dataset/scan",json=mapping_args).json()==mapped
+        assert c.post(dock+"/sheet/snapshot",json=scan_sheet).json()==pl
+
         assert c.post(lab,json={**selection,"owner_id":"other"}).status_code==400
         assert c.post(lab,json={**selection,"window":21}).status_code==400
         weekly=c.post(lab,json={**selection,"timeframe":"weekly","window":20}).json()
@@ -981,10 +1014,22 @@ def exercise_linked_replay(pools):
             # Exercise real browser controls over the authorized PostgreSQL
             # endpoints. Unrelated normal latest panels are empty synthetic
             # views here; replay requests must never substitute those results.
+            acquired_spec=dict(spec,panels=spec["panels"][:2])
+            acquired=c.post(endpoint+"/acquired/prepare",json=acquired_spec)
+            assert acquired.status_code==200,acquired.text
+            ar=acquired.json()
+            assert ar["checkpoint"]["mode"]=="retained_acquisition_instants" and not ar["point_in_time_verified"]
+            assert ar["timeline"]==sorted({row["available_at"] for p in ar["panels"] for row in p["rows"]})
+            assert ar["prefix_counts"]==[[sum(row["available_at"]<=t for row in p["rows"]) for p in ar["panels"]] for t in ar["timeline"]]
+            assert all(p["known_acquisition_rows_sha256"]==canonical(p["rows"])[1] for p in ar["panels"])
+            acq_checkpoint=dict(ar["checkpoint"],cursor_at=ar["timeline"][-1],pins=[ar["timeline"][0]])
+            acq_file=envelope(acq_checkpoint)
+            restored_acq=c.post(endpoint+"/acquired/reopen",json=dict(file=acq_file))
+            assert restored_acq.status_code==200 and restored_acq.json()["panels"]==ar["panels"]
             from test_linked_replay import exercise_linked_browser
             browser_paths={"/api/workspace/labs/projects","/api/workspace/labs/projects/read",
                            "/api/workspace/labs/projects/revision","/api/workspace/research/library",
-                           endpoint+"/prepare",endpoint+"/reopen"}
+                           endpoint+"/prepare",endpoint+"/reopen",endpoint+"/acquired/prepare",endpoint+"/acquired/reopen"}
             def browser_api(path,body):
                 if path in browser_paths:
                     response=c.get(path) if body is None else c.post(path,json=body)
@@ -992,7 +1037,7 @@ def exercise_linked_replay(pools):
                 if path.endswith("/data"):return dict(kind=body["kind"],results=[],live=False,execution_eligible=False)
                 if path.endswith("/evidence"):return dict(items=[],live=False,execution_eligible=False)
                 return dict(error="not part of linked replay fixture")
-            exercise_linked_browser(browser_api,project,[sa["report_id"],sb["report_id"],sb["report_id"]],r)
+            exercise_linked_browser(browser_api,project,[sa["report_id"],sb["report_id"],sb["report_id"]],r,acquired=ar)
             # Exact previously saved revision is now archived, not the latest.
             edited=c.post("/api/workspace/labs/projects/save",json=dict(named,revision=1,name="Changed latest project"))
             assert edited.status_code==200,edited.text
@@ -1001,12 +1046,18 @@ def exercise_linked_replay(pools):
             login(c,"bob")
             assert c.post(endpoint+"/reopen",json=dict(file=file)).status_code==404
             assert c.post(endpoint+"/prepare",json=spec).status_code==404
+            assert c.post(endpoint+"/acquired/prepare",json=acquired_spec).status_code==404
+            assert c.post(endpoint+"/acquired/reopen",json=dict(file=acq_file)).status_code==404
+
             assert c.post("/api/auth/logout",json={}).status_code==200
             login(c,"alice")
             reopened=c.post(endpoint+"/reopen",json=dict(file=file))
             assert reopened.status_code==200,reopened.text
             restored=reopened.json()
             assert restored["checkpoint"]==checkpoint and restored["checkpoint_sha256"]==canonical(checkpoint)[1]
+            archived_acquired=c.post(endpoint+"/acquired/reopen",json=dict(file=acq_file))
+            assert archived_acquired.status_code==200 and archived_acquired.json()["checkpoint"]==acq_checkpoint
+
             assert all(restored[k]==r[k] for k in ("timeline","prefix_counts","panels","project_name","lab_name","group_name"))
         assert c.post("/api/auth/logout",json={}).status_code==200
         login(c,"bob")

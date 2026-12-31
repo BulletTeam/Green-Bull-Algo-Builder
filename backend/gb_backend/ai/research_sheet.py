@@ -21,10 +21,13 @@ def validate_cells(cells):
 
 class CellError(ValueError):pass
 
-def evaluate_sheet(cells,results,settings=None):
+def evaluate_sheet(cells,results,settings=None,*,literal_lineage=None):
     from .research_sheet_settings import validate_settings,accepts,display,view_projection
     settings=validate_settings(settings)
     cells=validate_cells(cells);cache={};active=set();evidence={};dependencies={}
+    # Internal-only verified mapping supplied by the server from an owned
+    # immutable scan report. Never accepted through ordinary sheet API input.
+    literal_lineage=literal_lineage or {}
     validation=settings.get("validation",{});named=settings.get("named_ranges",{})
     by={}
     for r in results:
@@ -140,6 +143,8 @@ def evaluate_sheet(cells,results,settings=None):
             else:
                 value=num(raw) if re.fullmatch(r"[+-]?[0-9]+(?:\.[0-9]+)?",raw) else raw
             if not accepts(value,validation.get(key)):raise CellError("VALIDATION")
+            if not raw.startswith("=") and key in literal_lineage:
+                evidence.setdefault(key,[]).extend(literal_lineage[key])
             cache[key]=value;return value
         except CellError as e:cache[key]=e;raise
         except (DecimalException,OverflowError,RecursionError):cache[key]=CellError("NUM");raise cache[key] from None

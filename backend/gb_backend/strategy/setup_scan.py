@@ -13,6 +13,7 @@ from gb_backend.ai.scan_receipts import seal_page
 from .setup_sources import source_plan, session_sources
 from .setup_evidence import slot_supported, slot_definition, known_slots, sample_conditions
 from .setup_contracts import exact_contracts, leg_evidence, selected_key, selected_keys, attach_sample_closes
+from .setup_paired_index import validate_secondary, aligned_secondary, REFERENCE_IDS
 
 EPOCH = date(1970, 1, 1)
 MAX_DAYS = 7
@@ -127,13 +128,17 @@ def signal_evidence(engine, case, general, sources, bars, day, *, premium=False)
                     condition_state="time_trigger" if conditions is None else "premium_condition_true" if premium else "spot_condition_true",
                     conditions=sample_conditions(engine,sources,values,i,bars.n))
                for i in indices[:MAX_SAMPLES]]
+    if "ref_close" in sources:
+        for item,i in zip(samples,indices[:MAX_SAMPLES]):
+            item["secondary_bar"]={key:(str(float(sources[key][i])) if np.isfinite(sources[key][i]) else None)
+                                   for key in sorted(REFERENCE_IDS)}
     return dict(state=("premium_condition_matches" if premium else "spot_condition_matches") if len(indices) else "unknown" if np.any(window & ~known) else ("no_observed_premium_match" if premium else "no_observed_spot_match"),
                 matches=int(len(indices)), unknown_bars=int(np.count_nonzero(window & ~known)),
                 window_bars=int(np.count_nonzero(window)), samples=samples,
                 samples_truncated=len(indices)>MAX_SAMPLES)
 
 
-def scan(saved, rows, start, end, *, engine=None, contract_data=None):
+def scan(saved, rows, start, end, *, engine=None, contract_data=None,secondary_data=None):
     engine = engine or engine_module()
     settings = normalized(engine, saved["settings"])
     if not 0<=(end-start).days<MAX_DAYS:raise ValueError("invalid setup scan window")
@@ -159,13 +164,15 @@ def scan(saved, rows, start, end, *, engine=None, contract_data=None):
         if value and (not isinstance(value,str) or date.fromisoformat(value).isoformat()!=value):
             raise ValueError("invalid saved date scope")
     params,available=source_plan(engine,settings)
+    paired=validate_secondary(saved,settings,start,end,secondary_data)
+    condition_available=available|REFERENCE_IDS if secondary_data is not None else available
     if contract_data is not None and rows != contract_data["spot"]:
         raise ValueError("setup spot data differs from retained contract snapshot")
     contracts = exact_contracts(saved["instrument"], contract_data,start,end,selected_keys(settings))
     cases = []
     definitions = []
     for i, case in enumerate(settings["cases"]):
-        reason = case_capability(case, general, available, contract_data=contract_data is not None)
+        reason = case_capability(case, general, condition_available, contract_data=contract_data is not None)
         cases.append((i, case, reason))
         definitions.append(dict(case_index=i,name=str(case["name"])[:100],trigger=case["trigger"],
             enabled=bool(case["on"]),entry_conditions=[slot_definition(slot) for slot in case["entry"]],
@@ -177,6 +184,10 @@ def scan(saved, rows, start, end, *, engine=None, contract_data=None):
         observed = grouped.get(day, [])
         data = complete_data(engine, observed, day)
         sources,bars=session_sources(engine,data,tf,params,available) if data is not None else ({},None)
+        secondary_evidence={}
+        if secondary_data is not None:
+            references,secondary_evidence=aligned_secondary(engine,bars,paired.get(day,[]),day)
+            sources.update(references)
         daily = []
         for i, case, reason in cases:
             base = dict(case_index=i, full_setup_state="unknown_contract_and_execution_evidence")
@@ -208,12 +219,19 @@ def scan(saved, rows, start, end, *, engine=None, contract_data=None):
                     attach_sample_closes(evidence,observed_signals["samples"])
                 daily.append(dict(base,**observed_signals))
         days.append(dict(day=day.isoformat(),minute_count=len(observed),nominal_grid_complete=bars is not None,
-                         observation_sha256=canonical(observed)[1],cases=daily))
+                         observation_sha256=canonical(observed)[1],cases=daily,
+                         **({"secondary_evidence":secondary_evidence} if secondary_data is not None else {})))
     return seal_page(dict(strategy_id=saved["strategy_id"],snapshot_hash=saved["snapshot_hash"],
                 instrument=saved["instrument"],timeframe_minutes=tf,start=start.isoformat(),end=end.isoformat(),
-                source="legacy_gb_spot",scope="spot_entry_condition_only" if contract_data is None else "saved_entry_condition_research",cases=definitions,days=days,
+                source="legacy_gb_spot",scope=("paired_index_entry_condition_research" if secondary_data is not None else
+                     "spot_entry_condition_only" if contract_data is None else "saved_entry_condition_research"),cases=definitions,days=days,
                 **({} if contract_data is None else {"option_archive":"upstox_option","contract_dataset_sha256":canonical(contract_data)[1]}),
-                supported_sources=sorted(available),method="builder_session_local_v2" if contract_data is None else "builder_session_local_exact_option_v1",
+                **({} if secondary_data is None else {"secondary_source":secondary_data["scope"],
+                     "secondary_dataset_sha256":canonical(secondary_data)[1],
+                     "paired_input_sha256":canonical({"primary_instrument":saved["instrument"],"primary":rows,
+                                                        "secondary":secondary_data})[1]}),
+                supported_sources=sorted(condition_available),method=("builder_session_local_paired_index_v1" if secondary_data is not None else
+                            "builder_session_local_v2" if contract_data is None else "builder_session_local_exact_option_v1"),
                 contract_mapping_verified=False,calendar_verified=False,provider_verified=False,
                 acquisition_cutoff_verified=False,live=False,execution_eligible=False,
                 limitations=["Stored nominal minutes; no historical acquisition cutoff or exchange-session certification.",
@@ -221,4 +239,5 @@ def scan(saved, rows, start, end, *, engine=None, contract_data=None):
                     "Missing or non-representable volume counts remain unknown for dependent bars/windows; incomplete cumulative volume invalidates subsequent session VWAP.",
                     "Expiry, DTE, IV percentile, gap eligibility, leg selection, liquidity, position state and risk gates are not resolved.",
                     "Condition occurrences are not complete strategy setups, backtest trades, orders or fill evidence."] +
-                    ([] if contract_data is None else ["Exact retained selected-expiry/fixed-strike option evidence only. Premium conditions require one complete single-contract minute session; no dynamic mapping or complete setup authority."])))
+                    ([] if contract_data is None else ["Exact retained selected-expiry/fixed-strike option evidence only. Premium conditions require one complete single-contract minute session; no dynamic mapping or complete setup authority."]) +
+                    ([] if secondary_data is None else ["Pinned secondary index from the same historical spot source snapshot. Every chart bucket requires all its exact minutes; missing buckets are unknown, never filled. Secondary execution/Backtest/Paper/Live not supported."])))

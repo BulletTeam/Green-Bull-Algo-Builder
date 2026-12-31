@@ -73,6 +73,65 @@ def _pctl(a, q):
     return float(np.percentile(a, q)) if len(a) else 0.0
 
 
+def _finite_number(value):
+    return isinstance(value,(int,float,np.integer,np.floating)) and not isinstance(value,(bool,np.bool_)) and np.isfinite(value)
+
+
+def basket_excursion_values(t):
+    """Gross modeled joint-mark excursion, relative to positive modeled margin."""
+    margin,low,peak=t.get("margin"),t.get("mtm_low"),t.get("mtm_peak")
+    if not all(_finite_number(x) for x in (margin,low,peak)) or margin<=0 or low>peak:
+        return None,None
+    return round(max(-low,0)/margin*100,2),round(max(peak,0)/margin*100,2)
+
+
+def excursion_partition(trades):
+    """Do not average premium returns with modeled basket-margin returns."""
+    groups={};unknown=0
+    for t in trades:
+        basket=bool(t.get("basket"))
+        basis="basket_model_margin_pct" if basket else "single_entry_premium_pct"
+        if basket:
+            adverse,favorable=basket_excursion_values(t)
+            rret=t.get("gross")
+            rret=100*rret/t["margin"] if adverse is not None and _finite_number(rret) else None
+        else:
+            adverse,favorable=t.get("mae"),t.get("mfe")
+            rret=t.get("rret",t.get("ret"))
+            if not _finite_number(t.get("entry")) or t["entry"]<=0:adverse=favorable=None
+        if not all(_finite_number(x) and x>=0 for x in (adverse,favorable)):
+            unknown+=1;continue
+        groups.setdefault(basis,[]).append((float(adverse),float(favorable),float(t["net"]),
+                                             float(rret) if _finite_number(rret) else None))
+    return groups,unknown
+
+
+def excursion_summary(trades):
+    buckets,unknown=excursion_partition(trades)
+    groups=[]
+    for basis,values in sorted(buckets.items()):
+        mae=np.array([r[0] for r in values]);mfe=np.array([r[1] for r in values]);pn=np.array([r[2] for r in values])
+        w=pn>0;lost=pn<0
+        gb=[max(mfe[i]-r[3],0) for i,r in enumerate(values) if w[i] and r[3] is not None]
+        groups.append(dict(basis=basis,observed=len(values),nw=int(w.sum()),nl=int(lost.sum()),flat=int((pn==0).sum()),
+            mae_w=[_pctl(mae[w],q) for q in (50,75,90,100)],mae_l=[_pctl(mae[lost],q) for q in (50,75,90,100)],
+            mfe_w=[_pctl(mfe[w],q) for q in (25,50,75,90)],mfe_l=[_pctl(mfe[lost],q) for q in (25,50,75,90)],
+            give_med=_pctl(gb,50) if gb else None,give_avg=float(np.mean(gb)) if gb else None,give_count=len(gb),
+            l_touch={str(x):float(100*np.mean(mfe[lost]>=x)) if lost.any() else None for x in (5,10,20,30)},
+            eratio=float(mfe.mean()/mae.mean()) if mae.mean()>0 else None,
+            scatter=[[round(a,1),round(f,1),1 if p>0 else -1 if p<0 else 0] for a,f,p,_ in values[:1500]]))
+    state="unavailable" if not groups else "mixed_bases" if len(groups)>1 else "partial" if unknown else "available"
+    result=dict(state=state,total=len(trades),observed=len(trades)-unknown,unknown=unknown,groups=groups,
+        nw=sum(t["net"]>0 for t in trades),nl=sum(t["net"]<0 for t in trades),flat=sum(t["net"]==0 for t in trades),
+        coverage={"winning_trades":sum(t["net"]>0 for t in trades),"losing_trades":sum(t["net"]<0 for t in trades),
+                  "excursions_are_trade_model_observations":True})
+    # Old homogeneous, fully observed consumers retain their fields. Mixed or
+    # incomplete samples never receive aggregate compatibility values.
+    if state=="available":
+        result.update({k:v for k,v in groups[0].items() if k not in ("scatter","observed")})
+    return result
+
+
 DOWN = ["সোম", "মঙ্গল", "বুধ", "বৃহ", "শুক্র", "শনি", "রবি"]
 
 
@@ -196,24 +255,7 @@ def analyze(trades, cap, base):
     out["days"] = {"n": len(dv), "win": float(100 * np.mean([x > 0 for x in dv])), "best": float(max(dv)),
                    "worst": float(min(dv)), "avg": float(np.mean(dv)), "mcl": int(mx),
                    "tpd": float(len(trades) / len(dv))}
-    # MAE / MFE
-    mae = np.array([t["mae"] for t in trades], float)
-    mfe = np.array([t["mfe"] for t in trades], float)
-    ret = np.array([t["ret"] for t in trades], float)
-    w = pn > 0
-    lost = pn < 0
-    rr_ = np.array([t.get("rret", t["ret"]) for t in trades], float)    # স্লিপেজ ছাড়া, MFE-র সাথে একই ভিত্তি
-    gb = np.maximum(mfe - rr_, 0)[w]
-    out["exc"] = {
-        "mae_w": [_pctl(mae[w], q) for q in (50, 75, 90, 100)],
-        "mae_l": [_pctl(mae[lost], q) for q in (50, 75, 90, 100)],
-        "mfe_w": [_pctl(mfe[w], q) for q in (25, 50, 75, 90)],
-        "mfe_l": [_pctl(mfe[lost], q) for q in (25, 50, 75, 90)],
-        "give_med": _pctl(gb, 50), "give_avg": float(gb.mean()) if len(gb) else 0.0,
-        "l_touch": {str(x): float(100 * np.mean(mfe[lost] >= x)) if lost.any() else 0.0 for x in (5, 10, 20, 30)},
-        "nw": int(w.sum()), "nl": int(lost.sum()), "flat": int(np.sum(pn == 0)),
-        "coverage": {"winning_trades": int(w.sum()), "losing_trades": int(lost.sum()),
-                     "excursions_are_trade_model_observations": True}}
+    out["exc"]=excursion_summary(trades)
     return out
 
 

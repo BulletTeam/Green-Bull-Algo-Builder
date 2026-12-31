@@ -28,7 +28,7 @@ def archived_templates(c,owner):
 def templates(c,owner):
     saved=own_items(c,owner)
     archived=archived_templates(c,owner)
-    return {"items":[x for x in saved["items"] if x["instrument"] in INSTRUMENTS],
+    return {"items":[x for x in saved["items"] if x["instrument"] in INSTRUMENTS and not x.get("research_only")],
             "archived_items":archived["items"],"truncated":saved["truncated"] or archived["truncated"]}
 
 def selected_template(c,owner,source_id,strategy_id,snapshot_hash):
@@ -57,6 +57,8 @@ def selected_template(c,owner,source_id,strategy_id,snapshot_hash):
     # The immutable content is checked again at this start boundary, then copied
     # so a mutable caller cannot modify the selected settings by aliasing them.
     verify_saved_revision(dict(saved,revision_hash=snapshot_hash))
+    if saved["settings"]["general"].get("secondary_index"):
+        raise Denied("secondary_index_research_only")
     return deepcopy(saved)
 
 
