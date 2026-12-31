@@ -84,6 +84,31 @@ class BasketSummaryEvidenceTests(unittest.TestCase):
         self.assertEqual(trade['qty_basis'],'initial_leg_units')
         self.assertEqual(trade['modeled_entry_credit']-trade['modeled_exit_credit'],trade['gross'])
 
+    def test_all_buy_actual_no_margin_has_no_margin_relative_percent(self):
+        D,raw=self.fixture()
+        raw["general"].update(margin_naked=0,margin_hedged=0)
+        trade=self.run_model(D,raw)
+        # This model's sell-margin estimator has no short position basis.
+        self.assertEqual(trade["margin"],0)
+        self.assertEqual(trade["gross"],25.)
+        self.assertIsNone(trade["mae"]);self.assertIsNone(trade["mfe"])
+        self.assertEqual(gb.excursion_summary([trade])["unknown"],1)
+
+    def test_actual_model_missing_margin_withholds_excursions_without_changing_trade(self):
+        D,raw=self.fixture(second_action="SELL")
+        raw["general"].update(margin_naked=0,margin_hedged=0)
+        known=self.run_model(D,raw)
+        self.assertGreater(known["margin"],0)
+        self.assertEqual((known["mae"],known["mfe"]),gb.basket_excursion_values(known))
+        with patch.object(gb,"sell_margin",return_value=0):
+            unknown=self.run_model(D,raw)
+        self.assertEqual(unknown["margin"],0)
+        self.assertIsNone(unknown["mae"]);self.assertIsNone(unknown["mfe"])
+        self.assertIsNone(unknown["ret"]);self.assertIsNone(unknown["rret"])
+        for key in ("gross","costs","net","legs","in","out"):
+            self.assertEqual(known[key],unknown[key],key)
+        self.assertEqual(gb.excursion_summary([unknown])["unknown"],1)
+
     def test_open_basket_summary_remains_mark_only_and_reconciled(self):
         D,raw=self.fixture()
         trade=self.run_model(D,raw,now=gb.day_int('2026-12-03')*1440+562)

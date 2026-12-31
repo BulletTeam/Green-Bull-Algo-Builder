@@ -585,8 +585,9 @@ def advise(D, raw, opts, progress=None):
     an = res_fin.get("an", {})
     ex_ = an.get("exc", {})
     reach = {}
-    if tf_:
-        mf = np.array([t["mfe"] for t in tf_], float)
+    if tf_ and ex_.get("state")=="available":
+        buckets,_=excursion_partition(tf_)
+        mf = np.array([r[1] for r in next(iter(buckets.values()))],float)
         reach = {str(x): float(100 * np.mean(mf >= x)) for x in (10, 15, 20, 30, 40, 50, 75, 100)}
     warns = []
     if f_all["n"] < 100:
@@ -1926,15 +1927,18 @@ def _advise_core(D, raw, opts, progress=None, v4=False):
 
     # ============ ৮) Quant Doctor ডায়াগনসিস (বর্তমান সেটিংয়ের) ============
     diag = []
-    mfe = np.array([abs(t["mfe"]) for t in bt], float)
-    mae = np.array([abs(t["mae"]) for t in bt], float)
-    er = float(mfe.mean() / mae.mean()) if mae.mean() > 0 else 0.0
-    diag.append({"k": "এন্ট্রি এজ (E-ratio)", "val": round(er, 2), "flag": "good" if er >= 1.3 else ("warn" if er >= 1.0 else "bad"),
-                 "txt": "গড় MFE ÷ গড় MAE। ১-এর নিচে মানে এন্ট্রিতে নিজস্ব ধার নেই — লাভ কেবল এক্সিট-কৌশল থেকে আসছে।"})
-    gb = [max(0.0, (t["mfe"] - t["ret"]) / t["mfe"]) for t in bt if t["mfe"] > 1]
-    gbp = float(100 * np.mean(gb)) if gb else 0.0
-    diag.append({"k": "প্রফিট গিভব্যাক", "val": "%.0f%%" % gbp, "flag": "good" if gbp < 40 else ("warn" if gbp < 65 else "bad"),
-                 "txt": "ট্রেডে পাওয়া সর্বোচ্চ লাভের কত অংশ ফেরত গেছে। বেশি হলে ট্রেইলিং/টার্গেট/BE শক্ত করার জায়গা আছে।"})
+    exc=excursion_summary(bt)
+    for group in exc["groups"]:
+        label="premium %" if group["basis"]=="single_entry_premium_pct" else "modeled margin %"
+        er=group["eratio"]
+        diag.append({"k":"E-ratio ("+label+")","val":round(er,2) if er is not None else "Unavailable",
+                     "flag":"warn","txt":f"Historical modeled evidence: {group['observed']} observations; not a prediction or execution proof."})
+        give=group["give_med"]
+        diag.append({"k":"Modeled median giveback ("+label+")","val":f"{give:.1f} pp" if give is not None else "Unavailable",
+                     "flag":"warn","txt":f"Observed winners with comparable return: {group['give_count']}; no cross-basis average."})
+    if exc["unknown"]:
+        diag.append({"k":"Excursion evidence","val":f"{exc['unknown']} unavailable","flag":"warn",
+                     "txt":"Missing modeled excursion or positive margin; never treated as zero."})
     nets = np.array(sorted([t["net"] for t in bt], reverse=True), float)
     k5 = max(1, int(round(0.05 * len(nets))))
     tot = float(nets.sum())
