@@ -2792,8 +2792,17 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#tradingTemplate option")).to_have_count(2)
             expect(page.locator("#tradingStartStatus")).to_contain_text("warm-up source not configured")
             expect(page.locator("#tradingStart")).to_be_disabled()
-            # Real stored run from the earlier PostgreSQL worker integration.
-            expect(page.locator("#tradingRuns").get_by_role("button",name="Show Trades on Chart")).to_have_count(9)
+            # Match every persisted owner Paper run from the authenticated API,
+            # including the extra independently recovered Guardian fixture.
+            # Never hide, duplicate, or blindly count an obsolete fixture set.
+            paper_rows=page.evaluate("""async()=>{const r=await fetch('/api/workspace/trading/runs',{credentials:'same-origin',cache:'no-store'});
+                if(!r.ok)throw Error('Unable to read owner Paper runs');return (await r.json()).items.filter(x=>x.execution_mode==='paper');}""")
+            guarded=[r for r in paper_rows if r["name"]=="GUARDIAN-CHECKPOINT-FIXTURE"]
+            assert len(guarded)==1 and guarded[0]["status"]=="stopped"
+            expect(page.locator("#tradingRuns").get_by_role("button",name="Show Trades on Chart")).to_have_count(len(paper_rows))
+            visible_ids=page.locator("#tradingRuns article[data-run-id]").evaluate_all("rows=>rows.map(x=>x.dataset.runId)")
+            assert sorted(visible_ids)==sorted(r["run_id"] for r in paper_rows)
+            expect(page.locator('#tradingRuns article[data-run-id="'+guarded[0]["run_id"]+'"]')).to_contain_text("stopped")
             expect(page.locator("#tradingStatus")).to_contain_text("0 / 4 active Paper checkpoints")
             for index in range(4):
                 expect(page.locator("#tradingRuns article").filter(has_text="CONCURRENT-"+str(index))).to_contain_text("stopped")
