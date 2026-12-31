@@ -6,7 +6,7 @@ const source=fs.readFileSync(process.argv[2]||path.join(__dirname,'../builder/ui
 const nodes=[],stored=new Map();
 function find(n,p){return n&&typeof n==='object'&&(p(n)?n:n.children.map(x=>find(x,p)).find(Boolean));}
 function h(tag,attrs={},...kids){
-  const n={tag,attrs,children:kids.flat(9).filter(x=>x!=null),listeners:attrs.on||{},value:String(attrs.value??''),checked:!!attrs.checked,disabled:!!attrs.disabled,textContent:'',
+  const n={tag,attrs,children:kids.flat(9).filter(x=>x!=null),listeners:attrs.on||{},style:{},value:String(attrs.value??''),checked:!!attrs.checked,disabled:!!attrs.disabled,textContent:'',
     append(...xs){this.children.push(...xs.flat(9).filter(x=>x!=null));},replaceChildren(...xs){this.children=[];this.append(...xs);},
     addEventListener(k,f){this.listeners[k]=f;},set innerHTML(v){this.children=[];},get innerHTML(){return '';},
     setAttribute(k,v){this.attrs[k]=String(v);}};nodes.push(n);return n;
@@ -48,3 +48,25 @@ assert.equal(unknown.value,'legacy_unavailable');assert.ok(options(unknown).incl
 assert.ok(find(unknown,n=>n.tag==='option'&&n.attrs.value==='legacy_unavailable').attrs.disabled);
 assert.deepEqual([...stored.keys()],['gb_builder_condition_sources'],'only UI selection preference is stored, no draft mutation');
 console.log('Condition source selection, used/disabled preservation, search and unavailable source PASS');
+
+// Exercise the actual Builder rule-row formula controls and actual text control
+// setter, not a separate parser or fake persistence action.
+const core=fs.readFileSync(path.join(__dirname,'../builder/ui/js/00_core.js'),'utf8');
+ctx.setp=(p,v)=>{const keys=p.split('.');let target=S;for(const k of keys.slice(0,-1))target=target[k];target[keys.at(-1)]=v;};
+ctx.numCtl=(p)=>h('input',{type:'number','data-path':p,value:getp(p)});
+ctx.selCtl=(p)=>h('select',{'data-path':p,value:getp(p)});
+ctx.chkCtl=(p)=>h('input',{type:'checkbox','data-path':p,checked:!!getp(p)});
+ctx.renderBuild=()=>{};ctx.persist=()=>{};META.ops=[['above','Above']];
+vm.runInContext(core.slice(core.indexOf('function txtCtl('),core.indexOf('function chkCtl(')),ctx);
+Object.assign(S.cases[0].entry[0],{l:'close',r:'number',ls:0,rs:0,num:0,left_formula:'',right_formula:'bbup * 1.01'});
+const row=vm.runInContext("condRow('cases.0.entry',S.cases[0].entry,0,'Case 1','Entry')",ctx);
+const leftFormula=find(row,n=>n.attrs['aria-label']==='Case 1 Entry#1 left formula');
+const rightFormula=find(row,n=>n.attrs['aria-label']==='Case 1 Entry#1 right formula');
+assert.ok(leftFormula&&rightFormula);assert.equal(rightFormula.value,'bbup * 1.01');
+assert.ok(find(row,n=>n.attrs['data-path']==='cases.0.entry.0.rs'),'right formula exposes existing right shift even when fallback is number');
+leftFormula.value='(close-open)/open*100 + macd_l';leftFormula.listeners.input();leftFormula.listeners.change();
+assert.equal(S.cases[0].entry[0].left_formula,'(close-open)/open*100 + macd_l');
+assert.ok(vm.runInContext("conditionSourcesUsed().has('macd_l')",ctx),'formula source pins its indicator');
+assert.ok(vm.runInContext("caseHasFormula(S.cases[0])",ctx));
+assert.throws(()=>vm.runInContext("mirrorCase(S.cases[0])",ctx),/mirrored explicitly/);
+console.log('Custom formula input, exact draft persistence, right shift and mirror guard PASS');

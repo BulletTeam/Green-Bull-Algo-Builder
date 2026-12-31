@@ -201,6 +201,8 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
         post_ops['/api/workspace/charts/stress']=('market_stress_preview',{'id'})
     if operational and hasattr(auth,'market_stress_bundle'):
         post_ops['/api/workspace/charts/stress-bundle']=('market_stress_bundle',set())
+    if operational and hasattr(auth,'guardian_reconnect_chart'):
+        post_ops['/api/workspace/charts/guardian-reconnect']=('guardian_reconnect_chart',{'id'})
 
     if operational and hasattr(auth,'guardian_status'):
         get_ops['/api/admin/guardian']='guardian_status'
@@ -280,6 +282,8 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
         post_ops['/api/workspace/labs/dataset']=('lab_dataset',{'report_id','start','end'})
         if hasattr(auth,'lab_dataset_transform'):
             post_ops['/api/workspace/labs/dataset/transform']=('lab_dataset_transform',{'report_id','report_sha256','exchange','symbol','start','end','min_close','max_close','volume_state','group_by','metrics'})
+        if hasattr(auth,'lab_dataset_correlation'):
+            post_ops['/api/workspace/labs/dataset/correlation']=('lab_dataset_correlation',{'left','right','start','end'})
         post_ops['/api/workspace/labs/scenario/board']=('lab_scenario_board',{'kind','members','draft','branches'})
         post_ops['/api/workspace/labs/save']=('save_lab_layout',{'revision','layout'})
         post_ops['/api/workspace/labs/catalog']=('lab_catalog',{'prefix','exchange'})
@@ -387,6 +391,8 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
         if hasattr(auth,'stop_only_paper_checkpoint'):
             post_ops['/api/workspace/trading/paper/stop']=('stop_only_paper_checkpoint',{'run_id'})
         post_ops['/api/workspace/trading/recover']=('recover_bound_paper_run',{'run_id','version'})
+        if hasattr(auth,'guardian_recover_checkpoint'):
+            post_ops['/api/workspace/trading/guardian-recover']=('guardian_recover_checkpoint',{'run_id','version'})
         post_ops['/api/workspace/trading/interrupt']=('interrupt_bound_paper_run',{'run_id','version'})
         if hasattr(auth,'start_paper_template'):
             get_ops['/api/workspace/trading/templates']='paper_strategy_templates'
@@ -637,6 +643,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
                 await run_in_threadpool(auth.me,token)
                 body_limit=132000
             if path=='/api/workspace/notifications/delivery/receipt' and path in post_ops:body_limit=18432
+            if path in ('/api/workspace/labs/sheet','/api/workspace/labs/sheet/snapshot','/api/workspace/labs/sheet/xlsx/export') and path in post_ops:body_limit=16384
             if path=='/api/workspace/labs/sheet/xlsx/import' and operational and hasattr(auth,'lab_sheet_xlsx_import'):body_limit=44000
             if path=='/api/workspace/labs/attachments/create' and operational and hasattr(auth,'create_lab_attachment'):
                 from gb_backend.database.lab_attachments import MAX_ENCODED
@@ -726,6 +733,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
                          or (path==STRATEGY_SAVE and set(body)==keys|{'principal_uid'} and isinstance(body['principal_uid'],str) and len(body['principal_uid'])==36)
                          or (method=='gb_ai_command' and set(body)==keys|{'through_day'})
                          or (method=='lab_financial_history' and set(body)==keys|{'through_day'})
+                         or (method in ('lab_sheet','lab_sheet_snapshot','lab_sheet_xlsx_export') and set(body)==keys|{'sheet_settings'})
                          or (method=='market_inspection' and set(body)==keys|{'index_source'})
                          or (method=='workspace_chart_research' and set(body)==keys|{'studies'})
                          or (method=='backtest_saved_strategy' and keys<=set(body)<=keys|{'archive_end','archive_source'}|({'run_id'} if path=='/api/workspace/backtest/saved' else set())

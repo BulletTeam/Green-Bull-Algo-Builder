@@ -213,9 +213,16 @@ def _bucket_diag(trades):
     return out
 
 
+def advisor_formula_guard(settings):
+    if any(condition_has_formula(slot) for c in settings["cases"] if c["on"]
+           for part in ("entry","exit") for slot in c[part] if slot["on"]):
+        raise ValueError("Advisor suggestions for custom formulas are unavailable; use explicit Backtest comparisons.")
+
+
 def advise(D, raw, opts, progress=None):
     t0 = time.time()
     base = norm_settings(raw)
+    advisor_formula_guard(base)
     G = base["general"]
     quick = (opts or {}).get("mode") == "quick"
     on_cases = [i for i, c in enumerate(base["cases"]) if c["on"]]
@@ -668,6 +675,7 @@ def _daily_curve(trades, dates):
 def advise2(D, raw, opts, progress=None):
     t0 = time.time()
     base = norm_settings(raw)
+    advisor_formula_guard(base)
     G = base["general"]
     cap = G["capital"]
     on_cases = [i for i, c in enumerate(base["cases"]) if c["on"]]
@@ -1231,6 +1239,7 @@ def _advise_core(D, raw, opts, progress=None, v4=False):
     advisor_stop_bounds(REQ)
     keep_ratio=advisor_trade_retention_ratio(REQ)
     base = norm_settings(raw)
+    advisor_formula_guard(base)
     G = base["general"]
     cap = float(G["capital"])
     on_cases = [i for i, c in enumerate(base["cases"]) if c["on"]]

@@ -116,11 +116,72 @@ def premium_candidate_pool(D, ex, dpi, cs):
     return ([float(stks[kk])] if 0 <= kk < len(stks) else []), None, None
 
 
-def prem_signals(D, st, exset, *, delay=0, required_keys=None):
+def formula_model_evidence(S,B,G,cs,days,delay,*,premium=False,now=None,geometry=None):
+    """Fail explicitly for undefined formula operands in reachable closed bars.
+
+    Historical/Paper evaluation cannot describe unknown mathematical results
+    as no-match. Entry uncertainty fails here; exit uncertainty is returned
+    for checking against the actual modeled exposure. Unrelated dates/times
+    and not-yet-closed bars are excluded.
+    """
+    if not days or not any(sl["on"] and condition_has_formula(sl) for part in ("entry","exit") for sl in cs[part]):
+        return set()
+    complete,adjacent=model_bar_evidence(B) if geometry is None else geometry
+    closed=np.isin(B.day,list(days))
+    if now is not None:closed &= B.e<=now
+    emod=B.e%1440
+    explicit=bool(cs.get("entry_start") or cs.get("entry_end"))
+    trig=cs["trigger"] if not premium or explicit else "cond"
+    effective=cs if trig==cs["trigger"] else dict(cs,trigger=trig)
+    start,end=case_entry_bounds(G,effective)
+    square=hm(G["sqoff"])
+    entry=closed&(emod>=start)&(emod<=end)&(emod+delay<square)
+    if cs.get("entry_end"):entry &= emod+delay<=end
+    # Record unknown exits, but do not reject a bar at which no position
+    # actually exists. The trade path checks the observed exposure interval.
+    exit_window=closed & (emod>start) & (emod<square)
+    exit_unknown=set()
+    for part,mask in (("entry",entry),("exit",exit_window)):
+        if part=="entry" and trig=="time":continue
+        for sl in cs[part]:
+            if not sl["on"] or not condition_has_formula(sl) or not mask.any():continue
+            left,right=slot_operands(S,sl,B.n,complete=complete,adjacent=adjacent)
+            known=np.isfinite(left)
+            if right is not None:known &= np.isfinite(right)
+            op=sl["op"]
+            if op not in ("above","below"):
+                known &= np.isfinite(shift_arr(left,1))
+                if right is not None:known &= np.isfinite(shift_arr(right,1))
+                if adjacent is not None:known &= adjacent
+            if part=="entry" and G["fresh"] and B.n:
+                first=np.r_[True,B.day[1:]!=B.day[:-1]]
+                prior=np.r_[False,known[:-1]]
+                if adjacent is not None:prior &= adjacent
+                known &= first|prior
+            if part=="exit":
+                exit_unknown.update(int(t) for t in B.e[mask & ~known])
+            elif np.any(mask & ~known):
+                raise ValueError("Custom formula operands unknown in "+cs["name"]+" entry window")
+    return exit_unknown
+
+
+def formula_exit_evidence(unknown,entry,exit_time,case):
+    if any(entry<t<=exit_time for t in unknown):
+        raise ValueError("Custom formula operands unknown in "+case["name"]+" exit window")
+
+
+def prem_signals(D, st, exset, *, delay=0, required_keys=None, formula_days=None,now=None):
     """প্রতিটা কন্ট্র্যাক্টের প্রিমিয়াম চার্টে সিগন্যাল/এক্সিট সময় বের করে (ছোট অ্যারে হিসেবে ক্যাশ হয়)"""
     G = st["general"]
     ck = json.dumps([G["tf"], G["fresh"], G["win_from"], G["win_to"], st["ind"],
                      G["sqoff"], delay, [[c["opt"], c["on"], len(c["legs"]), c["trigger"], c["entry_time"], c["entry_start"], c["entry_end"], c["entry"], c["exit"]] for c in st["cases"]]], sort_keys=True)
+    formula_cases={i for i,cs in premium_backtest_cases(st)
+                   if any(sl["on"] and condition_has_formula(sl) for part in ("entry","exit") for sl in cs[part])}
+    if formula_cases:
+        # A narrower prior scan must not cache away uncertainty in a later
+        # broader interval, or count an open future candle in Paper replay.
+        ck += json.dumps([G["from"],G["to"],G["dows"],now,
+              sorted((list(key),ci,sorted(days)) for (key,ci),days in (formula_days or {}).items())],sort_keys=True)
     pc = D.__dict__.setdefault("_pc", {})
     store = pc.setdefault(ck, {})
     if len(pc) > 3:
@@ -139,7 +200,7 @@ def prem_signals(D, st, exset, *, delay=0, required_keys=None):
             continue
         res = {}
         V = contract_view(D, ct, (ex, typ, stk))
-        if len(V.t) > 5:
+        if len(V.t) > 5 or (len(V.t)>0 and any(ci in formula_cases for ci,_ in by_type[typ])):
             if typ in condition_types:
                 S, B = compute_sources(V, G["tf"], st["ind"])
             else:
@@ -149,8 +210,16 @@ def prem_signals(D, st, exset, *, delay=0, required_keys=None):
             for ci, cs in by_type[typ]:
                 ent = eval_cond(S, cs["entry"], B.n,complete=complete,adjacent=adjacent)
                 ent = case_entry_signals(G,cs,B,ent,delay=delay,premium=True,geometry=geometry)
+                unknown_exit=set()
+                if ci in formula_cases:
+                    key=(ex,typ,stk)
+                    days=(formula_days.get((key,ci),set()) if formula_days is not None else
+                          {int(d) for d in B.day if ((d+3)%7) in G["dows"]
+                           and (not G["from"] or d>=day_int(G["from"])) and (not G["to"] or d<=day_int(G["to"]))})
+                    unknown_exit=formula_model_evidence(S,B,G,cs,days,delay,premium=True,now=now,geometry=geometry)
                 xx = eval_cond(S, cs["exit"], B.n,complete=complete,adjacent=adjacent)
                 res[ci] = (B.e[ent], B.c[ent], B.e[xx] if xx is not None else np.zeros(0, "int64"))
+                if ci in formula_cases:res[ci]+=(unknown_exit,)
         V._cache.clear()
         store[(ex, typ, stk)] = res
     return store
@@ -543,6 +612,14 @@ def evaluate_leg_trade(cs, xs, ct, j, te, day_end, lot, G, size_state, now, sq, 
 def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=None, closed_rule_observations=None):
     st = norm_settings(raw)
     G = st["general"]
+    # Formula checks can reject after candidate computation. Do not publish
+    # incomplete audit observations to the caller when a model run fails.
+    original_formula_audit=None
+    if (light=="trades" and type(closed_rule_observations) is list and
+            any(c["on"] and any(sl["on"] and condition_has_formula(sl)
+                for part in ("entry","exit") for sl in c[part]) for c in st["cases"])):
+        original_formula_audit=closed_rule_observations
+        closed_rule_observations=list(closed_rule_observations)
     PM = G.get("chart") == "prem"
     ck = (G["tf"], json.dumps(st["ind"], sort_keys=True))
     # Premium rule sources are computed from each reachable contract, not
@@ -626,19 +703,39 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
     else:
         sk_f = {}
 
+    # The date/DTE/day filters are now resolved. Strict formula checks use
+    # only candidate days for this case, not the archive's unrelated bars.
+    case_formula_exits={}
+    if not PM:
+        for ci,cs,sg,_ in cases+mcases:
+            if not any(sl["on"] and condition_has_formula(sl) for part in ("entry","exit") for sl in cs[part]):
+                continue
+            days=set()
+            for d,ex in eligible:
+                chosen=[case_expiry_for_day(D,ex,d,expiry_role(lg)) for lg in cs["legs"]]
+                if all(x is not None and x-d<=G["max_dte"] and
+                       (not G["skip_expiry_day"] or x!=d) for x in chosen):
+                    days.add(d)
+            case_formula_exits[ci]=formula_model_evidence(S,B,G,cs,days,G["delay"]*int(D.base),now=now,geometry=geometry)
+
     pcases=premium_backtest_cases(st) if PM else []
     premium_delay=G["delay"]*int(D.base) if pcases else 0
     required_premium_contracts = set()
+    formula_days={}
     if pcases:
         for d, ex in eligible:
             dpi = int(np.searchsorted(D.du, d))
-            for _, cs in pcases:
+            for ci, cs in pcases:
                 chosen=case_expiry_for_day(D,ex,d,expiry_role(cs["legs"][0]))
                 if chosen is None or chosen-d>G["max_dte"] or (G["skip_expiry_day"] and chosen==d):continue
                 pool, _, _ = premium_candidate_pool(D, chosen, dpi, cs)
-                required_premium_contracts.update((chosen, cs["opt"], sk) for sk in pool)
+                for sk in pool:
+                    key=(chosen,cs["opt"],sk)
+                    required_premium_contracts.add(key)
+                    if any(sl["on"] and condition_has_formula(sl) for part in ("entry","exit") for sl in cs[part]):
+                        formula_days.setdefault((key,ci),set()).add(d)
     PS=prem_signals(D,st,{key[0] for key in required_premium_contracts},delay=premium_delay,
-                    required_keys=required_premium_contracts) if pcases else None
+                    required_keys=required_premium_contracts,formula_days=formula_days,now=now) if pcases else None
     skipped = {"ডেটা নেই (কন্ট্র্যাক্টে বার নেই)": 0, "স্ট্রাইক পাওয়া যায়নি": 0}
     skipped.update(sk_f)
     trades = []
@@ -802,6 +899,15 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
                     raise ValueError("Exact selected historical contract lot is unavailable or conflicts with the expiry lot. Review archive metadata.")
                 lot=exact_lot
             r = evaluate_leg_trade(cs,xs,ct,j,te,day_end,lot,G,size_state,now,sq,slip,sl_first)
+            if PM:
+                cached=PS[key][ci]
+                unknown_exit=cached[3] if len(cached)>3 else set()
+            else:
+                unknown_exit=case_formula_exits.get(ci,set())
+            if "state" not in r:
+                formula_exit_evidence(unknown_exit,te,r["exit_t"],cs)
+            elif r.get("entry_occurred"):
+                formula_exit_evidence(unknown_exit,te,min(now if now is not None else day_end,day_end),cs)
             if "state" in r:
                 reason = r["state"]
                 skipped[reason] = skipped.get(reason, 0) + 1
@@ -871,6 +977,7 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
             skipped["[%s] %s" % (cs["name"], k_)] = skipped.get("[%s] %s" % (cs["name"], k_), 0) + v_
         for t in rb["trades"]:
             te_ = t.pop("te_abs")
+            formula_exit_evidence(case_formula_exits.get(ci,set()),te_,te_+int(t["hold"]),cs)
             mg = t.get("margin") or 0.0
             t.update(case=cs["name"], side="BASKET %d লেগ" % len(cs["legs"]),
                      ret=round(100.0 * t["net"] / mg, 2) if mg else 0.0, bars=int(t["hold"] // max(int(D.base), 1)),
@@ -891,6 +998,8 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
                      if G["lots"] < 2 and any(c["on"] and c["tg"]["on"] for c in st["cases"]) else [])}
     if light == "trades":
         validate_model_trade_pnl(trades)
+        if original_formula_audit is not None:
+            original_formula_audit[:]=closed_rule_observations
         return {"trades": trades, "meta": meta}
     tr_tr = [t for t in trades if split_date and t["date"] < split_date] if split_date else trades
     tr_te = [t for t in trades if split_date and t["date"] >= split_date] if split_date else []

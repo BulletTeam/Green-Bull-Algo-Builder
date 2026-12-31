@@ -92,18 +92,18 @@ def completed_condition_minutes(engine,st,case,rows,day,first,cutoff):
     for slot in enabled:
         lhs,rhs=slot["l"],slot["r"]
         if lhs=="number":raise ValueError("invalid condition source")
-        sources.add(lhs)
+        sources.update(engine.slot_source_names(slot,"left"))
         op=slot["op"]
         if op not in ("above","below","cross_above","cross_below","rising","falling"):
             raise ValueError("invalid condition operator")
         if op not in ("rising","falling"):
-            sources.add(rhs)
+            sources.update(engine.slot_source_names(slot,"right"))
         ls,rs=slot["ls"],slot["rs"]
         if any(type(x) is not int or not 0<=x<=375 for x in (ls,rs)):
             raise ValueError("invalid condition shift")
         if not all(isfinite(float(slot[k])) for k in ("mul","num")):
             raise ValueError("invalid condition value")
-        lag=max(ls,rs if rhs!="number" and op not in ("rising","falling") else 0)
+        lag=max(ls,rs if (rhs!="number" or slot.get("right_formula")) and op not in ("rising","falling") else 0)
         lookback=max(lookback,lag+(op not in ("above","below")))
     allowed=_SESSION_PRICE_SOURCES|set(_ROLLING_GROUPS)|{"number","volume","vwap"}
     if not sources<=allowed:return "condition_source_requires_warmup",set()
@@ -145,6 +145,13 @@ def completed_condition_minutes(engine,st,case,rows,day,first,cutoff):
             # a false rule. Include the previous operand for crossing/slope.
             for slot in enabled:
                 op=slot["op"]
+                if engine.condition_has_formula(slot):
+                    left,right=engine.slot_operands(S,slot,B.n)
+                    indices=relevant if op in ("above","below") else np.concatenate((relevant,relevant-1))
+                    values=(left,) if right is None else (left,right)
+                    if any(not np.isfinite(v[indices]).all() for v in values):
+                        return "condition_formula_operands_unknown",set()
+                    continue
                 operands=[(slot["l"],slot["ls"])]
                 if op not in ("rising","falling"):
                     operands.append((slot["r"],slot["rs"]))

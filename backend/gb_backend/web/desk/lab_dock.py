@@ -7,7 +7,7 @@ HTML = """
 <h3 id="dockHeading">Modular Research Workspace</h3>
 <p>Research-only · saved selections are not orders or actual holdings.</p>
 <div class="dock-controls"><label>New Lab<select id="dockKind"><option value="stock">Stock Lab</option><option value="portfolio">Portfolio Lab</option><option value="options">Options Lab</option></select></label><button id="dockNew" type="button">New blank Lab</button><button id="dockTemplate" type="button">New starter template</button><button id="dockUndo" type="button" disabled>Undo workspace edit</button><button id="dockRedo" type="button" disabled>Redo workspace edit</button><button id="dockSave" type="button">Save workspace</button><button id="dockLoad" type="button">Restore workspace</button><button id="dockRefresh" type="button">Refresh observations</button></div>
-<div class="dock-controls"><label>Project name<input id="dockProjectName" maxlength="60"></label><button id="dockSaveAs" type="button">Save as project</button><button id="dockUpdateProject" type="button" disabled>Update project</button><button id="dockListProjects" type="button">List saved projects</button><label>Saved projects<select id="dockProjects"></select></label><button id="dockOpenProject" type="button" disabled>Open project</button></div><p id="dockProjectStatus" role="status"></p><div class="dock-controls"><button id="dockLoadRevisions" type="button" disabled>Project revision history</button><label>Saved revision<select id="dockRevisions" aria-label="Saved project revision"></select></label><button id="dockRestoreRevision" type="button" disabled>Restore revision locally</button><button id="dockExportRevision" type="button" disabled>Export revision JSON</button></div><p id="dockRevisionStatus" role="status"></p><p id="dockStatus" role="status"></p><p id="dockDataStatus" role="status"></p><div id="dockTabs" class="dock-controls"></div>
+<div class="dock-controls"><label>Project name<input id="dockProjectName" maxlength="60"></label><button id="dockSaveAs" type="button">Save as project</button><button id="dockUpdateProject" type="button" disabled>Update project</button><button id="dockListProjects" type="button">List saved projects</button><label>Saved projects<select id="dockProjects"></select></label><button id="dockOpenProject" type="button" disabled>Open project</button></div><div class="dock-controls"><label>Project tags<input id="dockProjectTags" maxlength="263" placeholder="Comma-separated tags"></label><label><input id="dockProjectFavorite" type="checkbox"> Favorite project</label><label>Checkpoint name (next manual save)<input id="dockProjectCheckpoint" maxlength="60"></label><label><input id="dockProjectAutosave" type="checkbox" disabled> Autosave this named project</label><label>Search saved projects<input id="dockProjectSearch" type="search" maxlength="60"></label><label><input id="dockProjectFavoritesOnly" type="checkbox"> Favorites only</label></div><p id="dockAutoStatus" role="status"></p><p id="dockProjectStatus" role="status"></p><div class="dock-controls"><button id="dockLoadRevisions" type="button" disabled>Project revision history</button><label>Saved revision<select id="dockRevisions" aria-label="Saved project revision"></select></label><button id="dockRestoreRevision" type="button" disabled>Restore revision locally</button><button id="dockExportRevision" type="button" disabled>Export revision JSON</button></div><p id="dockRevisionStatus" role="status"></p><p id="dockStatus" role="status"></p><p id="dockDataStatus" role="status"></p><div id="dockTabs" class="dock-controls"></div>
 <div id="dockSelection"></div>
 <fieldset id="dockChartControls" hidden><legend>Workspace charts</legend>
 <label>Chart mode<select id="dockChartMode"><option value="independent">Independent</option><option value="linked">Linked</option></select></label>
@@ -28,6 +28,30 @@ const DOCK_TOOLS=Object.fromEntries(Object.entries(DOCK_REGISTRY).map(([key,r])=
 const DOCK_EVIDENCE_TOOLS=["microscope","telescope","dna","movement","distribution","timeline","replay","workbench","financial","research_export"];
 let dockState=null,dockVersion=0,dockMutation=0,dockRequest=0,dockSelectionRequest=0,dockPersist=0,dockRenderers=[],dockCache=null,dockDataTask=null;
 let dockProject=null,dockProjectRequest=0,dockProjectBusy=false,dockLayoutBusy=false,dockFocus=null,dockReadController=null;
+let dockProjectItems=[],dockAutoTimer=null,dockAutoLast=0;
+function dockStopAutosave(reason=''){clearTimeout(dockAutoTimer);dockAutoTimer=null;$('dockProjectAutosave').checked=false;$('dockAutoStatus').textContent=reason;}
+function dockScheduleAutosave(){
+ clearTimeout(dockAutoTimer);dockAutoTimer=null;
+ if(!$('dockProjectAutosave').checked||!dockProject||!dockState)return;
+ const gen=epoch,project=dockProject.project_id;
+ $('dockAutoStatus').textContent='Unsaved changes · scheduled autosave';
+ dockAutoTimer=setTimeout(()=>{dockAutoTimer=null;if(gen!==epoch||dockProject?.project_id!==project||!$('dockProjectAutosave').checked)return;
+  if(dockPersistenceBusy()){dockScheduleAutosave();return;}dockSaveProject(true,true);
+ },Math.max(3000,15000-(Date.now()-dockAutoLast)));
+}
+function dockMetadata(){const tags=$('dockProjectTags').value.split(',').map(x=>x.trim()).filter(Boolean);
+ if(tags.length>8||tags.some(x=>x.length>32)||new Set(tags.map(x=>x.toLowerCase())).size!==tags.length)throw Error('Use up to eight distinct tags, 32 characters each');
+ return {tags,favorite:$('dockProjectFavorite').checked,checkpoint:''};
+}
+function dockMetaRestore(){const m=dockState?.project_meta;$('dockProjectTags').value=m?.tags.join(', ')||'';$('dockProjectFavorite').checked=m?.favorite===true;$('dockProjectCheckpoint').value='';}
+function dockMetaEdit(){if(!dockState)return;try{dockState.project_meta=dockMetadata();dockTouch();}catch(e){dockStopAutosave(e.message);$('dockProjectStatus').textContent=e.message;}}
+function dockProjectListRender(preferred=$('dockProjects').value){const select=$('dockProjects'),search=$('dockProjectSearch').value.trim().toLowerCase(),favorites=$('dockProjectFavoritesOnly').checked;
+ select.replaceChildren();for(const item of dockProjectItems){const m=item.project_meta;
+  if(favorites&&m?.favorite!==true||search&&![item.name,...(m?.tags||[]),m?.checkpoint||''].join(' ').toLowerCase().includes(search))continue;
+  select.append(new Option((m?.favorite?'★ ':'')+item.name+' · revision '+item.revision+(m?.tags?.length?' · '+m.tags.join(', '):''),item.project_id));}
+ if([...select.options].some(x=>x.value===preferred))select.value=preferred;dockProjectControls();
+}
+
 const dockPersistenceBusy=()=>dockProjectBusy||dockLayoutBusy||dockChartPrefBusy;
 const dockChartDefaults=()=>({mode:'independent',crosshair:false,timeframe:false});
 let dockChartPrefs=dockChartDefaults(),dockChartPrefBusy=false,dockChartPrefRequest=0,dockChartCursor=null;
@@ -104,7 +128,7 @@ function dockResetHistory(){dockUndoStack=[];dockRedoStack=[];dockLastState=stru
 function dockHistoryStep(undo){
  const from=undo?dockUndoStack:dockRedoStack,to=undo?dockRedoStack:dockUndoStack;if(!from.length)return;
  to.push(structuredClone(dockState));dockState=from.pop();dockLastState=structuredClone(dockState);
- dockFocus=null;dockMutation++;dockSelectionRequest++;renderDock();dockHistoryControls();
+ dockFocus=null;dockMutation++;dockSelectionRequest++;dockMetaRestore();renderDock();dockHistoryControls();dockScheduleAutosave();
 }
 $('dockUndo').onclick=()=>dockHistoryStep(true);$('dockRedo').onclick=()=>dockHistoryStep(false);
 const dockEvidenceCache=new Map();
@@ -122,14 +146,14 @@ function dockNew(kind,template=false){
 function dockDispose(){dockChartClearCursor();for(const view of dockCharts.values())view.remember();dockCharts.clear();for(const c of dockRenderers)c.dispose();dockRenderers=[];dockReadController?.abort();dockReadController=null;}
 function clearDock(){
  dockCommandsClose(false);linkedReplayReset();
- dockResetRevisions();dockProjectRequest++;dockProject=null;dockProjectBusy=false;dockLayoutBusy=false;dockFocus=null;dockChartReset();dockChartControls(null);dockEvidenceCache.clear();$('dockProjects').replaceChildren();$('dockProjectName').value='';$('dockProjectStatus').textContent='';$('dockUpdateProject').disabled=true;$('dockOpenProject').disabled=true;$('dockSaveAs').disabled=true;$('dockListProjects').disabled=false;
- dockRequest++;dockSelectionRequest++;dockPersist++;dockMutation++;dockDispose();dockCache=null;dockDataTask=null;dockModelCache=null;dockVersion=0;dockState=null;
+ dockStopAutosave();dockProjectItems=[];$('dockProjectSearch').value='';$('dockProjectFavoritesOnly').checked=false;dockResetRevisions();dockProjectRequest++;dockProject=null;dockProjectBusy=false;dockLayoutBusy=false;dockFocus=null;dockChartReset();dockChartControls(null);dockEvidenceCache.clear();$('dockProjects').replaceChildren();$('dockProjectName').value='';$('dockProjectStatus').textContent='';$('dockUpdateProject').disabled=true;$('dockOpenProject').disabled=true;$('dockSaveAs').disabled=true;$('dockListProjects').disabled=false;
+ dockRequest++;dockSelectionRequest++;dockPersist++;dockMutation++;dockDispose();dockCache=null;dockDataTask=null;dockModelCache=null;dockVersion=0;dockState=null;dockMetaRestore();
  for(const id of ['dockTabs','dockSelection','dockTools','dockCanvas','dockStatus','dockDataStatus'])$(id).replaceChildren();
  $('dockSearch').value='';$('dockSlot').replaceChildren();$('dockKind').value='stock';$('dockSave').disabled=true;$('dockLoad').disabled=false;$('dockRefresh').disabled=true;
  $('dockCanvas').append(node('p','Create a blank Lab or restore your saved workspace.'));dockResetHistory();
 }
-function dockChange(){dockMutation++;dockSelectionRequest++;dockRemember();renderDock();}
-function dockTouch(){dockMutation++;dockRemember();}
+function dockChange(){dockMutation++;dockSelectionRequest++;dockRemember();renderDock();dockScheduleAutosave();}
+function dockTouch(){dockMutation++;dockRemember();dockScheduleAutosave();}
 function dockContext(l=dockCurrent()){const value={kind:l.kind,members:l.members,strategy:l.strategy};if(l.kind==='portfolio'&&l.benchmark)value.benchmark=l.benchmark;if(l.kind==='portfolio'&&l.book)value.book=l.book;return value;}
 function dockPanelContext(p,l){const group=l.groups?.find(g=>g.id===p.group_id);return group?{kind:l.kind,...group.context}:p.context?{kind:l.kind,...p.context}:l;}
 function dockCapture(l){const value={members:l.members,strategy:l.strategy};if(l.draft)value.draft=l.draft;if(l.engine_scope)value.engine_scope=l.engine_scope;if(l.benchmark)value.benchmark=l.benchmark;if(l.book)value.book=l.book;if(l.risk_terms)value.risk_terms=l.risk_terms;return structuredClone(value);}
@@ -502,11 +526,12 @@ $('dockSave').onclick=async()=>{
 $('dockLoad').onclick=async()=>{
  if(dockPersistenceBusy())return;
  if(dockState&&!confirm('Restore saved workspace? Unsaved local changes will be replaced.'))return;
+ dockStopAutosave();
  const gen=epoch,req=++dockPersist,mutation=dockMutation;dockLayoutBusy=true;dockProjectControls();
  try{const r=await api('/api/workspace/labs/layout');if(gen!==epoch||req!==dockPersist)return;
   if(mutation!==dockMutation){$('dockStatus').textContent='Workspace changed during restore · local edits retained';return;}
   if(!Number.isSafeInteger(r?.revision)||r.revision<0||(r.revision===0?r.layout!==null:!r.layout||!Array.isArray(r.layout.labs)))throw Error('Invalid workspace restore receipt');
-  dockVersion=r.revision;dockState=r.layout;dockProject=null;dockChartReset();dockResetRevisions();dockFocus=null;dockEvidenceCache.clear();dockCache=null;dockDataTask=null;dockModelCache=null;dockChange();dockResetHistory();$('dockStatus').textContent=r.layout?'Restored revision '+r.revision:'No saved workspace';
+  dockVersion=r.revision;dockState=r.layout;dockProject=null;dockMetaRestore();dockChartReset();dockResetRevisions();dockFocus=null;dockEvidenceCache.clear();dockCache=null;dockDataTask=null;dockModelCache=null;dockChange();dockResetHistory();$('dockStatus').textContent=r.layout?'Restored revision '+r.revision:'No saved workspace';
  }catch(e){if(gen===epoch&&req===dockPersist)$('dockStatus').textContent=e.message;}
  finally{if(gen===epoch&&req===dockPersist){dockLayoutBusy=false;dockProjectControls();}}
 };
@@ -524,18 +549,19 @@ $('dockLoadRevisions').onclick=async()=>{
  if(!dockProject||dockPersistenceBusy())return;
  const gen=epoch,req=++dockRevisionRequest,id=dockProject.project_id;dockRevisionProject=null;$('dockRevisions').replaceChildren();dockRevisionControls();
  try{const r=await api('/api/workspace/labs/projects/history',{project_id:id});if(gen!==epoch||req!==dockRevisionRequest||dockProject?.project_id!==id)return;
-  dockRevisionProject=id;for(const x of r.items)$('dockRevisions').append(new Option('Revision '+x.revision+' · '+x.name+(x.current?' · current':''),String(x.revision)));
+  dockRevisionProject=id;for(const x of r.items)$('dockRevisions').append(new Option('Revision '+x.revision+' · '+x.name+(x.project_meta?.checkpoint?' · checkpoint '+x.project_meta.checkpoint:'')+(x.current?' · current':''),String(x.revision)));
   $('dockRevisionStatus').textContent=r.items.length+' saved revisions';
  }catch(e){if(gen===epoch&&req===dockRevisionRequest)$('dockRevisionStatus').textContent=e.message;}finally{if(gen===epoch&&req===dockRevisionRequest)dockRevisionControls();}
 };
 async function dockUseRevision(restore){
  if(!dockProject||dockPersistenceBusy()||dockRevisionProject!==dockProject.project_id||!$('dockRevisions').value)return;
  if(restore&&!confirm('Replace the local workspace with this revision? Update project explicitly to save as a new revision.'))return;
+ if(restore)dockStopAutosave();
  const gen=epoch,req=++dockRevisionRequest,project=dockProject,mutation=dockMutation,revision=Number($('dockRevisions').value);
  dockProjectBusy=true;dockProjectControls();
  try{const r=await api('/api/workspace/labs/projects/revision',{project_id:project.project_id,revision});
   if(gen!==epoch||req!==dockRevisionRequest||dockProject!==project||r.project_id!==project.project_id||r.revision!==revision)return;
-  if(restore){if(mutation!==dockMutation)return;dockState=r.layout;$('dockProjectName').value=r.name;dockFocus=null;dockEvidenceCache.clear();dockModelCache=null;dockChange();dockResetHistory();$('dockRevisionStatus').textContent='Restored locally · original history unchanged · Update project to save';}
+  if(restore){if(mutation!==dockMutation)return;dockState=r.layout;dockMetaRestore();$('dockProjectName').value=r.name;dockFocus=null;dockEvidenceCache.clear();dockModelCache=null;dockChange();dockResetHistory();$('dockRevisionStatus').textContent='Restored locally · original history unchanged · Update project to save';}
   else dockDownload('greenbull-project-revision.json',JSON.stringify(r,null,2));
  }catch(e){if(gen===epoch&&req===dockRevisionRequest)$('dockRevisionStatus').textContent=e.message;}
  finally{if(gen===epoch&&req===dockRevisionRequest){dockProjectBusy=false;dockProjectControls();}}
@@ -551,6 +577,7 @@ function dockProjectControls(){
  $('dockLoad').disabled=busy;
  $('dockSaveAs').disabled=!dockState||busy;
  $('dockUpdateProject').disabled=!dockState||!dockProject||busy;
+ $('dockProjectAutosave').disabled=!dockState||!dockProject||busy;
  $('dockListProjects').disabled=busy;
  $('dockOpenProject').disabled=busy||!$('dockProjects').value;
 }
@@ -560,32 +587,39 @@ async function dockListProjects(){
  dockProjectBusy=true;dockProjectControls();
  try{
   const r=await api('/api/workspace/labs/projects');if(gen!==epoch||req!==dockProjectRequest)return;
-  const select=$('dockProjects'),previous=select.value;select.replaceChildren();
-  for(const item of r.items)select.append(new Option(item.name+' · revision '+item.revision,item.project_id));
-  if([...select.options].some(x=>x.value===previous))select.value=previous;
+  if(!Array.isArray(r.items)||r.items.length>12)throw Error('Invalid project listing');dockProjectItems=r.items;dockProjectListRender();
   $('dockProjectStatus').textContent=r.items.length+' saved projects';
  }catch(e){if(gen===epoch&&req===dockProjectRequest)$('dockProjectStatus').textContent=e.message;}
  finally{if(gen===epoch&&req===dockProjectRequest){dockProjectBusy=false;dockProjectControls();}}
 }
-async function dockSaveProject(update){
+async function dockSaveProject(update,auto=false){
  if(!dockState||dockPersistenceBusy()||update&&!dockProject)return;
- const name=$('dockProjectName').value.trim();if(!name){$('dockProjectStatus').textContent='Enter project name';return;}
+ const name=$('dockProjectName').value.trim();if(!name){$('dockProjectStatus').textContent='Enter project name';if(auto)dockStopAutosave('Autosave stopped · project name required');return;}
+ let meta;try{meta=dockMetadata();}catch(e){$('dockProjectStatus').textContent=e.message;if(auto)dockStopAutosave('Autosave stopped · invalid metadata');return;}
+ if(!auto)meta.checkpoint=$('dockProjectCheckpoint').value.trim();
+ clearTimeout(dockAutoTimer);dockAutoTimer=null;if(!update)dockStopAutosave();
+ const snapshot=structuredClone(dockState);if(snapshot.project_meta||meta.tags.length||meta.favorite||meta.checkpoint)snapshot.project_meta=meta;
  const gen=epoch,req=++dockProjectRequest,mutation=dockMutation,project=update?dockProject:{project_id:dockId(),revision:0};
  const prefs=dockChartPrefs;
  dockProjectBusy=true;dockProjectControls();
  try{
-  const r=await api('/api/workspace/labs/projects/save',{...project,name,layout:structuredClone(dockState)});
+  const r=await api('/api/workspace/labs/projects/save',{...project,name,layout:snapshot});
   if(gen!==epoch||req!==dockProjectRequest)return;
   if(r?.project_id!==project.project_id||r.revision!==project.revision+1)throw Error('Invalid project save receipt');
-  dockProject={project_id:r.project_id,revision:r.revision};dockResetRevisions();
+  dockProject={project_id:r.project_id,revision:r.revision};dockAutoLast=Date.now();dockResetRevisions();
+  if(!auto)$('dockProjectCheckpoint').value='';
+  if(auto)$('dockAutoStatus').textContent='Autosaved revision '+r.revision;
   $('dockProjectStatus').textContent='Saved project '+r.name+' · revision '+r.revision+(mutation!==dockMutation?' · local edits not saved':'');
-  const select=$('dockProjects'),old=[...select.options].find(x=>x.value===r.project_id);
-  if(old)old.textContent=r.name+' · revision '+r.revision;else select.append(new Option(r.name+' · revision '+r.revision,r.project_id));
-  select.value=r.project_id;
+  dockProjectItems=[{project_id:r.project_id,name:r.name,revision:r.revision,project_meta:r.layout?.project_meta??null},...dockProjectItems.filter(x=>x.project_id!==r.project_id)];dockProjectListRender(r.project_id);
+  if(mutation!==dockMutation)dockScheduleAutosave();
   if(!update)await dockChartSave(prefs);
- }catch(e){if(gen===epoch&&req===dockProjectRequest)$('dockProjectStatus').textContent=e.message;}
+ }catch(e){if(gen===epoch&&req===dockProjectRequest){$('dockProjectStatus').textContent=e.message;if($('dockProjectAutosave').checked)dockStopAutosave('Autosave stopped · '+e.message+' · local edits retained.');}}
  finally{if(gen===epoch&&req===dockProjectRequest){dockProjectBusy=false;dockProjectControls();}}
 }
+$('dockProjectName').oninput=()=>{dockMutation++;dockScheduleAutosave();};
+$('dockProjectTags').onchange=dockMetaEdit;$('dockProjectFavorite').onchange=dockMetaEdit;
+$('dockProjectSearch').oninput=()=>dockProjectListRender();$('dockProjectFavoritesOnly').onchange=()=>dockProjectListRender();
+$('dockProjectAutosave').onchange=()=>{if($('dockProjectAutosave').checked){$('dockAutoStatus').textContent='Autosave enabled · named project only';}else dockStopAutosave('Autosave off');};
 $('dockListProjects').onclick=dockListProjects;
 $('dockProjects').onchange=dockProjectControls;
 $('dockSaveAs').onclick=()=>dockSaveProject(false);
@@ -593,13 +627,14 @@ $('dockUpdateProject').onclick=()=>dockSaveProject(true);
 $('dockOpenProject').onclick=async()=>{
  const project_id=$('dockProjects').value;if(!project_id||dockPersistenceBusy())return;
  if(dockState&&!confirm('Open saved project? Unsaved local changes will be replaced.'))return;
+ dockStopAutosave();
  const gen=epoch,req=++dockProjectRequest,mutation=dockMutation;dockProjectBusy=true;dockProjectControls();
  try{
   const r=await api('/api/workspace/labs/projects/read',{project_id});
   if(gen!==epoch||req!==dockProjectRequest||mutation!==dockMutation)return;
   if(r?.project_id!==project_id||!Number.isSafeInteger(r.revision)||r.revision<1||!Array.isArray(r.layout?.labs))throw Error('Invalid project restore receipt');
   if(!dockChartValid(r.chart_preferences))throw Error('Invalid chart preference receipt');
-  dockProject={project_id:r.project_id,revision:r.revision};dockChartReset(r.chart_preferences);dockResetRevisions();$('dockProjectName').value=r.name;dockState=r.layout;dockFocus=null;dockEvidenceCache.clear();dockModelCache=null;dockChange();dockResetHistory();
+  dockProject={project_id:r.project_id,revision:r.revision};dockChartReset(r.chart_preferences);dockResetRevisions();$('dockProjectName').value=r.name;dockState=r.layout;dockMetaRestore();dockFocus=null;dockEvidenceCache.clear();dockModelCache=null;dockChange();dockResetHistory();
   $('dockProjectStatus').textContent='Opened project '+r.name+' · revision '+r.revision;
  }catch(e){if(gen===epoch&&req===dockProjectRequest)$('dockProjectStatus').textContent=e.message;}
  finally{if(gen===epoch&&req===dockProjectRequest){dockProjectBusy=false;dockProjectControls();}}

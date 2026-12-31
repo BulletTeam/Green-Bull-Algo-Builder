@@ -1,4 +1,5 @@
 """Explicit, read-only grouped/pivot view of a privately stored dataset."""
+from .lab_dataset_correlation import JS as CORRELATION_JS
 JS=r"""
 function dockDatasetTransform(host,l){
  const box=node('section',''),out=node('div',''),status=node('p','');
@@ -44,5 +45,7 @@ function dockDatasetTransform(host,l){
  for(const c of [start,end,min,max,vol,group,...fields.map(x=>x.c)])c.oninput=c.onchange=invalidate;
  const controls=node('div','');controls.className='dock-controls';controls.append(startLabel,endLabel,minLabel,maxLabel,volLabel,groupLabel);
  box.append(controls,...fields.map(x=>x.h),dockButton('Transform saved dataset',picker.choose),status,out);host.append(box);
+ if(l.members.length>=2)dockPinnedDatasetCorrelation(host,l);
 }
 """
+JS+=CORRELATION_JS

@@ -21,8 +21,11 @@ def validate_cells(cells):
 
 class CellError(ValueError):pass
 
-def evaluate_sheet(cells,results):
+def evaluate_sheet(cells,results,settings=None):
+    from .research_sheet_settings import validate_settings,accepts,display,view_projection
+    settings=validate_settings(settings)
     cells=validate_cells(cells);cache={};active=set();evidence={};dependencies={}
+    validation=settings.get("validation",{});named=settings.get("named_ranges",{})
     by={}
     for r in results:
         for key in (r["symbol"],r["exchange"]+":"+r["symbol"]):
@@ -48,7 +51,9 @@ def evaluate_sheet(cells,results):
             if isinstance(v,CellError):raise v
             return v
         raw=cells.get(key,"")
-        if not raw:return ""
+        if not raw:
+            if not accepts("",validation.get(key)):raise CellError("VALIDATION")
+            return ""
         active.add(key)
         try:
             if raw.startswith("="):
@@ -58,6 +63,13 @@ def evaluate_sheet(cells,results):
                     a,b=m.group(2),m.group(3)
                     x1,x2=sorted((ord(a[0]),ord(b[0])));y1,y2=sorted((int(a[1:]),int(b[1:])))
                     return m.group(1)+"("+",".join(chr(x)+str(y) for y in range(y1,y2+1) for x in range(x1,x2+1))+")"
+                # Named ranges are accepted only as the single argument to
+                # allowlisted aggregates; arbitrary names/attribute access stay forbidden.
+                def named_range(m):
+                    pair=named.get(m.group(2))
+                    if pair is None:raise CellError("NAME")
+                    return f"{m.group(1)}({pair[0]}:{pair[1]})"
+                formula=re.sub(r"\b(SUM|AVG|MIN|MAX|COUNT|STDEV|MEDIAN)\(\s*(R_[A-Z][A-Z0-9_]{0,19})\s*\)",named_range,formula)
                 formula=re.sub(r"\b(SUM|AVG|MIN|MAX|COUNT|STDEV|MEDIAN)\(\s*([A-F](?:[1-9]|1[0-2]))\s*:\s*([A-F](?:[1-9]|1[0-2]))\s*\)",expand,formula)
                 try:tree=ast.parse(formula,mode="eval")
                 except (SyntaxError,ValueError):raise CellError("FORMULA") from None
@@ -101,12 +113,13 @@ def evaluate_sheet(cells,results):
                                 return bounded((sum((v-avg)**2 for v in values)/(len(values)-1)).sqrt())
                             return bounded(sum(values) if fn=="SUM" else sum(values)/len(values) if fn=="AVG" else min(values) if fn=="MIN" else max(values))
                         if (isinstance(n.func,ast.Attribute) and isinstance(n.func.value,ast.Name) and n.func.value.id=="GB"
-                            and ((n.func.attr in ("PRICE","RSI","SMA20","VOLUME") and len(n.args)==1) or (n.func.attr in ("CLOSEAT","VOLUMEAT") and len(n.args)==2))):
+                            and ((n.func.attr in ("PRICE","RSI","SMA20","VOLUME","IV") and len(n.args)==1) or (n.func.attr in ("CLOSEAT","VOLUMEAT") and len(n.args)==2))):
                             symbol=visit(n.args[0])
                             if not isinstance(symbol,str) or len(by.get(symbol,[]))!=1:raise CellError("UNAVAILABLE")
                             r=by[symbol][0];bars=r.get("bars",[])
                             if not bars:raise CellError("UNAVAILABLE")
                             field=n.func.attr;bar=bars[-1]
+                            if field=="IV":raise CellError("UNAVAILABLE")
                             if field in ("CLOSEAT","VOLUMEAT"):
                                 day=visit(n.args[1])
                                 if not isinstance(day,str) or not r.get("report_id"):raise CellError("UNAVAILABLE")
@@ -126,24 +139,31 @@ def evaluate_sheet(cells,results):
                 if not isinstance(value,Decimal):raise CellError("VALUE")
             else:
                 value=num(raw) if re.fullmatch(r"[+-]?[0-9]+(?:\.[0-9]+)?",raw) else raw
+            if not accepts(value,validation.get(key)):raise CellError("VALIDATION")
             cache[key]=value;return value
         except CellError as e:cache[key]=e;raise
         except (DecimalException,OverflowError,RecursionError):cache[key]=CellError("NUM");raise cache[key] from None
         finally:active.remove(key)
-    out={}
+    out={};numeric={}
     with localcontext() as ctx:
         ctx.prec=28
-        for key in cells:
+        for key in dict.fromkeys([*cells,*validation]):
             try:
                 v=read(key)
                 out[key]=dict(value=format(v,"f") if isinstance(v,Decimal) else v,error=None)
+                if isinstance(v,Decimal):numeric[key]=v
+                formatted=display(v,settings.get("formats",{}).get(key))
+                if formatted is not None:out[key]["display"]=formatted
             except CellError as e:out[key]=dict(value=None,error=str(e))
     def inherited(key,seen):
         if key in seen:return []
         seen.add(key);found=list(evidence.get(key,[]))
         for dep in sorted(dependencies.get(key,set())):found.extend(inherited(dep,seen))
         return found
-    lineage={key:inherited(key,set()) for key in cells}
-    return dict(cells=out,evidence=evidence,lineage={k:v for k,v in lineage.items() if v},
+    lineage={key:inherited(key,set()) for key in out}
+    result=dict(cells=out,evidence=evidence,lineage={k:v for k,v in lineage.items() if v},
                 dependencies={k:sorted(v) for k,v in dependencies.items()},
                 live=False,execution_eligible=False,method="bounded_decimal_sheet_v3")
+    if settings:
+        result.update(sheet_settings=settings,view=view_projection(out,numeric,settings))
+    return result

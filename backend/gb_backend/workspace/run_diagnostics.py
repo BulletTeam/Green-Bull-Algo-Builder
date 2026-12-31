@@ -150,7 +150,7 @@ _REVIEW_BLOCKERS=frozenset((
     "saved_revision_unavailable","outside_regular_session","session_changed",
     "one_case_required","initial_fixed_case_required","case_leg_mapping_unavailable",
     "condition_history_incomplete","condition_volume_unavailable",
-    "condition_source_requires_warmup","condition_prior_session_required",
+    "condition_source_requires_warmup","condition_prior_session_required","condition_formula_operands_unknown",
     "condition_timeframe_unavailable","condition_exit_evidence_required",
     "execution_evidence_changed","market_bundle_unavailable","route_binding_changed",
     "account_risk_blocked","execution_preflight_unavailable","broker_evidence_after_review",
