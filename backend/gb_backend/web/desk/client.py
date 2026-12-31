@@ -1498,7 +1498,7 @@ document.addEventListener('visibilitychange',()=>{if(document.hidden)clearTimeou
 async function refresh(){
  clear();const gen=epoch;let me;try{me=await api('/api/auth/me');if(gen!==epoch)return;}catch(e){if(e.message!=='authentication_required')msg(e.message);return;}
  $('auth').hidden=true;$('workspace').hidden=false;$('principal').textContent=me.username+' · '+me.role;
- deskOwner=me.role==='owner';$('deskAdminOpen').hidden=!deskOwner;$('chartStressBundle').hidden=!deskOwner;$('chartGuardianReconnect').hidden=!deskOwner;$('chartStressBundleStatus').textContent='';
+ deskOwner=me.role==='owner';$('deskAdminOpen').hidden=!deskOwner;$('chartStressBundle').hidden=!deskOwner;$('chartGuardianReconnect').hidden=!deskOwner;$('chartGuardianReconnectStatus').textContent='';$('chartStressBundleStatus').textContent='';
  loadNotifications();refreshProfileSharing();gbPopupLoadSettings();
  // Independent authorized reads warm concurrently; never start a run or broker action speculatively.
  const historyRead=api('/api/workspace/history').then(value=>({value}),error=>({error}));
@@ -1682,7 +1682,7 @@ $('next').onclick=async()=>{try{if(cursor)await users(cursor);}catch(e){msg(e.me
 for(const [id,path] of [['logout','logout'],['logoutAll','logout-all']])$(id).onclick=async()=>{try{epoch++;clearBrokerReport();resetInstrumentFlow();clearChart();$('workspace').hidden=true;$('admin').hidden=true;await api('/api/auth/'+path,{});clear();msg('Signed out');}catch(e){clear();msg('Sign out failed: '+e.message);}};
 let chartGeneration=0,chartTimer=null,chartRenderer=null,chartRequest=null,chartWanted=false;
 function cancelChartRead(){chartGeneration++;clearTimeout(chartTimer);chartTimer=null;if(chartRequest)chartRequest.abort();chartRequest=null;}
-function clearChart(){$('chartStressStatus').textContent='';$('chartStressBundleStatus').textContent='';$('chartStressBundle').hidden=!deskOwner;$('chartGuardianReconnect').hidden=!deskOwner;chartWanted=false;cancelChartRead();chartRenderer?.dispose();chartRenderer=null;$('chartView').replaceChildren();$('chartStatus').textContent=$('chartAccount').options.length?'':'No configured Groww account';}
+function clearChart(){$('chartStressStatus').textContent='';$('chartStressBundleStatus').textContent='';$('chartStressBundle').hidden=!deskOwner;$('chartGuardianReconnect').hidden=!deskOwner;$('chartGuardianReconnectStatus').textContent='';chartWanted=false;cancelChartRead();chartRenderer?.dispose();chartRenderer=null;$('chartView').replaceChildren();$('chartStatus').textContent=$('chartAccount').options.length?'':'No configured Groww account';}
 function chartAccounts(accounts){
  const prior=$('chartAccount').value;clearChart();$('chartAccount').replaceChildren();
  for(const a of accounts.filter(x=>x.provider==='groww'&&x.configured)){const o=node('option',a.account);o.value=a.id;$('chartAccount').append(o);}
@@ -1785,8 +1785,9 @@ $('chartGuardianReconnect').onclick=async()=>{
  try{
   const r=await api('/api/workspace/charts/guardian-reconnect',{id});if(gen!==epoch||!deskOwner||id!==$('chartAccount').value)return;
   if(!r.started||r.live_orders_enabled!==false||r.execution_eligible!==false)throw Error('Unexpected reconnect response');
-  clearChart();$('chartStatus').textContent='Reconnect requested within original window · '+r.max_session_seconds+'s remaining';readChart();
- }catch(e){if(gen===epoch&&deskOwner)$('chartStatus').textContent=e.message;}
+  clearChart();$('chartGuardianReconnectStatus').textContent='Reconnect requested within original window · '+r.max_session_seconds+'s remaining'+
+   (r.audit_state==='recorded'?' · Audit recorded':' · Audit outcome unavailable; do not repeat reconnect');readChart();
+ }catch(e){if(gen===epoch&&deskOwner&&id===$('chartAccount').value)$('chartGuardianReconnectStatus').textContent=e.message;}
  finally{btn.disabled=false;}
 };
 $('chartStressBundle').onclick=async()=>{

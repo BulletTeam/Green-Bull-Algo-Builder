@@ -18,6 +18,24 @@ class ChartProjectionTests(unittest.TestCase):
         done=subprocess.run([node],input=CHART_JS+'\n'+checks,text=True,capture_output=True,timeout=15)
         self.assertEqual(done.returncode,0,done.stderr)
 
+    def test_guardian_reconnect_ui_distinguishes_uncertain_audit_without_retry(self):
+        from gb_backend.web.desk.client import JS
+        node=shutil.which('node')
+        if not node:self.skipTest('Node is required for Guardian UI handler')
+        handler=JS.split("$('chartGuardianReconnect').onclick=",1)[1].split("$('chartStressBundle').onclick=",1)[0]
+        script="""
+const a=require('node:assert/strict');
+const fields={chartAccount:{value:'fixture'},chartGuardianReconnect:{},chartGuardianReconnectStatus:{textContent:''},workspace:{hidden:false}};
+const $=id=>fields[id];let epoch=1,deskOwner=true,calls=0,read=0;
+const clearChart=()=>{fields.chartGuardianReconnectStatus.textContent='';};
+const readChart=()=>{read++;};
+const api=async(path,body)=>{calls++;a.equal(path,'/api/workspace/charts/guardian-reconnect');a.deepEqual(body,{id:'fixture'});return {started:true,live_orders_enabled:false,execution_eligible:false,max_session_seconds:10,audit_state:'outcome_unavailable'};};
+"""+"$('chartGuardianReconnect').onclick="+handler+"""
+(async()=>{await fields.chartGuardianReconnect.onclick();a.equal(calls,1);a.equal(read,1);a.match(fields.chartGuardianReconnectStatus.textContent,/Audit outcome unavailable; do not repeat reconnect/);a.equal(fields.chartGuardianReconnect.disabled,false);})().catch(e=>{console.error(e);process.exit(1);});
+"""
+        done=subprocess.run([node],input=script,text=True,capture_output=True,timeout=15)
+        self.assertEqual(done.returncode,0,done.stderr)
+
     def test_minute_projection_corrects_cache_without_claiming_unknown_calendar(self):
         self._desk_javascript(r"""
 const assert=require('node:assert/strict');
