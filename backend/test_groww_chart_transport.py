@@ -99,4 +99,12 @@ class Tests(unittest.TestCase):
         self.assertEqual(adapter.normalize(snapshot(now,"100"),now),[])
         self.assertEqual(adapter.normalize(snapshot(now+1,"102"),now+1)[0]["ltp"],"102")
 
+    def test_guardian_transport_never_extends_original_deadline(self):
+        from time import monotonic
+        deadline=monotonic()+20
+        factory=chart_factory('fake','FIXTURE',seconds=120,absolute_deadline=deadline)
+        self.assertEqual(factory.recovery_deadline,deadline)
+        for value in (False,float('inf'),float('nan'),monotonic()-1):
+            with self.assertRaises(ValueError):chart_factory('fake','FIXTURE',absolute_deadline=value)
+
 if __name__=='__main__':unittest.main()

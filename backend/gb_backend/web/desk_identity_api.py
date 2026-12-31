@@ -201,6 +201,8 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
         post_ops['/api/workspace/charts/stress']=('market_stress_preview',{'id'})
     if operational and hasattr(auth,'market_stress_bundle'):
         post_ops['/api/workspace/charts/stress-bundle']=('market_stress_bundle',set())
+    if operational and hasattr(auth,'guardian_reconnect_chart'):
+        post_ops['/api/workspace/charts/guardian-reconnect']=('guardian_reconnect_chart',{'id'})
 
     if operational and hasattr(auth,'guardian_status'):
         get_ops['/api/admin/guardian']='guardian_status'

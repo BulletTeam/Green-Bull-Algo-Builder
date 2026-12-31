@@ -10,6 +10,11 @@ operator actions. Enabling a policy does not run an action.
   exact-version Paper run. Same existing checkpoint CAS and receipt path; no
   Live or broker orders. Policy/session rechecked at claim. Ordinary Paper
   recovery remains available under its existing contract.
+* Bounded diagnostic feed: owner-only optional chart-page reconnect for an
+  exact failed/dead Groww diagnostic with remaining original authorization.
+  Revalidates current account/session revision, one extra attempt before its
+  original absolute expiry; never restarts an active, naturally completed,
+  revoked, run-bound or market-window chart. No extension or trading authority.
 * Missing shared Upstox minute data: an authorized local server operator may run
   `python backend/central_sync.py guardian-gap-repair` from the reviewed release
   after owner enables `resume_missing_data_fetch` in Reliability Centre AND the

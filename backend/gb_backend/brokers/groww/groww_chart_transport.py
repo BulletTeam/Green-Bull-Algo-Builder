@@ -77,8 +77,8 @@ class _Relay:
         return self.snapshot
 
 
-def chart_factory(token, ucc, *, seconds=120, startup_seconds=15, child=sdk_child):
-    return _relay_factory(token, ucc, seconds, 120, startup_seconds, child)
+def chart_factory(token, ucc, *, seconds=120, startup_seconds=15, child=sdk_child, absolute_deadline=None):
+    return _relay_factory(token, ucc, seconds, 120, startup_seconds, child, absolute_deadline=absolute_deadline)
 
 
 def market_chart_factory(token, ucc, *, seconds, startup_seconds=15, child=sdk_child):
@@ -86,7 +86,7 @@ def market_chart_factory(token, ucc, *, seconds, startup_seconds=15, child=sdk_c
     return _relay_factory(token, ucc, seconds, MAX_MARKET_SECONDS, startup_seconds, child)
 
 
-def _relay_factory(token, ucc, seconds, maximum, startup_seconds, child):
+def _relay_factory(token, ucc, seconds, maximum, startup_seconds, child, *, absolute_deadline=None):
     """Return an inbox factory for MarketDataEngine.start_groww(callback_mode=True).
 
     Only a trusted caller may obtain the token and bind it to a verified owner.
@@ -100,6 +100,11 @@ def _relay_factory(token, ucc, seconds, maximum, startup_seconds, child):
 
     # The entire diagnostic, including retries, shares one absolute deadline.
     deadline = monotonic()+seconds
+    if absolute_deadline is not None:
+        from math import isfinite
+        if type(absolute_deadline) not in (int,float) or not isfinite(absolute_deadline) or absolute_deadline<=monotonic():
+            raise ValueError("invalid original transport deadline")
+        deadline=min(deadline,absolute_deadline)
 
     def open_feed(inbox):
         remaining = deadline-monotonic()
@@ -168,6 +173,8 @@ def _relay_factory(token, ucc, seconds, maximum, startup_seconds, child):
             inbox.close()
             cleanup()
             raise
+    # Trusted process-local metadata only; never expose the factory or token.
+    open_feed.recovery_deadline=deadline
     return open_feed
 
 
