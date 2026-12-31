@@ -161,7 +161,7 @@ class PgIdentity(WorkspaceMixin,MarketMixin,AttachmentMixin):
 
     def guardian_status(self,token):
         with self.identity.transaction() as c:
-            if self.principal(c,token)["role"]!="owner":raise Denied("forbidden")
+            owner=self._guardian_owner(c,token)
             health=query(c,"""SELECT check_id,state,evidence,sampled_at,
                 GREATEST(0,extract(epoch FROM clock_timestamp()-sampled_at))::bigint AS age_seconds
                 FROM gb_identity.guardian_health ORDER BY check_id""").mappings().all()
@@ -172,8 +172,8 @@ class PgIdentity(WorkspaceMixin,MarketMixin,AttachmentMixin):
                 FROM gb_identity.guardian_incidents i
                 LEFT JOIN gb_identity.users u ON u.uid=i.assigned_to
                 ORDER BY (i.resolved_at IS NULL) DESC,i.last_seen DESC,i.incident_id LIMIT 100""").mappings().all()
-            controls=query(c,"""SELECT playbook,enabled,updated_at FROM gb_identity.guardian_playbook_policy
-                ORDER BY playbook""").mappings().all()
+            controls=query(c,"""SELECT playbook,(enabled AND COALESCE(updated_by=:a,false)) AS enabled,
+                updated_at FROM gb_identity.guardian_playbook_policy ORDER BY playbook""",a=owner).mappings().all()
             actions=query(c,"""SELECT action,incident_id,playbook,created_at,actor,assignee FROM (
                 (SELECT e.event_id,e.action,e.incident_id,e.playbook,e.created_at,
                     COALESCE(actor.username,'Guardian watchdog') AS actor, assignee.username AS assignee
@@ -224,6 +224,16 @@ class PgIdentity(WorkspaceMixin,MarketMixin,AttachmentMixin):
         actor=self.principal(c,token)
         if actor["role"]!="owner":raise Denied("forbidden")
         return actor["uid"]
+
+    def _guardian_policy_enabled(self,c,actor,name):
+        # The principal is already locked as current owner. Match the exact
+        # author of the persisted enable receipt as well, not just a flag.
+        # Do not inherit stale, missing or foreign authorization.
+        enabled=query(c,"""SELECT p.enabled FROM gb_identity.guardian_playbook_policy p
+            JOIN gb_identity.users u ON u.uid=p.updated_by
+            WHERE p.playbook=:p AND u.uid=:a AND u.active AND u.role='owner'
+            FOR SHARE OF p,u""",p=name,a=actor).scalar_one_or_none()
+        if enabled is not True:raise Denied("forbidden")
 
     def _guardian_audit(self,c,actor,action,*,incident=None,assignee=None,playbook=None):
         query(c,"""INSERT INTO gb_identity.guardian_actions
@@ -287,10 +297,10 @@ class PgIdentity(WorkspaceMixin,MarketMixin,AttachmentMixin):
             actor=self._guardian_owner(c,token)
             name,enabled=body["playbook"],body["enabled"]
             if name not in APPROVED or type(enabled) is not bool:raise ValueError("invalid playbook policy")
-            current=query(c,"""SELECT enabled FROM gb_identity.guardian_playbook_policy
-                WHERE playbook=:p FOR UPDATE""",p=name).scalar_one_or_none()
+            current=query(c,"""SELECT enabled,updated_by FROM gb_identity.guardian_playbook_policy
+                WHERE playbook=:p FOR UPDATE""",p=name).mappings().first()
             if current is None:raise Denied("not_found")
-            if current!=enabled:
+            if current["enabled"]!=enabled or (enabled and current["updated_by"]!=actor):
                 query(c,"""UPDATE gb_identity.guardian_playbook_policy SET enabled=:v,
                     updated_at=clock_timestamp(),updated_by=:a WHERE playbook=:p""",v=enabled,a=actor,p=name)
                 self._guardian_audit(c,actor,"enable" if enabled else "disable",playbook=name)
@@ -307,9 +317,7 @@ class PgIdentity(WorkspaceMixin,MarketMixin,AttachmentMixin):
         def authorize_and_record(outcome,apply):
             with self.identity.transaction() as c:
                 actor=self._guardian_owner(c,token)
-                enabled=query(c,"""SELECT enabled FROM gb_identity.guardian_playbook_policy
-                    WHERE playbook='invalidate_cache' FOR SHARE""").scalar_one_or_none()
-                if enabled is not True:raise Denied("forbidden")
+                self._guardian_policy_enabled(c,actor,"invalidate_cache")
                 self._guardian_audit(c,actor,"cache_"+outcome,playbook="invalidate_cache")
                 apply()
         outcome=PUBLIC_MATH.invalidate_idle(authorize_and_record)
@@ -328,9 +336,7 @@ class PgIdentity(WorkspaceMixin,MarketMixin,AttachmentMixin):
             raise ValueError("invalid checkpoint action")
         def allowed(c):
             actor=self._guardian_owner(c,token)
-            enabled=query(c,"""SELECT enabled FROM gb_identity.guardian_playbook_policy
-                WHERE playbook='recover_checkpoint' FOR SHARE""").scalar_one_or_none()
-            if enabled is not True:raise Denied("forbidden")
+            self._guardian_policy_enabled(c,actor,"recover_checkpoint")
             return actor
         with self.identity.transaction() as c:
             actor=allowed(c)
@@ -356,9 +362,7 @@ class PgIdentity(WorkspaceMixin,MarketMixin,AttachmentMixin):
         try:
             with self.identity.transaction() as c:
                 owner=self._guardian_owner(c,token)
-                enabled=query(c,"""SELECT enabled FROM gb_identity.guardian_playbook_policy
-                    WHERE playbook='reconnect_feed' FOR SHARE""").scalar_one_or_none()
-                if enabled is not True:raise Denied("forbidden")
+                self._guardian_policy_enabled(c,owner,"reconnect_feed")
                 with self.workspaces.workspace(owner) as w:
                     row=self._chart_account(w,owner,mid)
                     if row is None:raise Denied("not_found")

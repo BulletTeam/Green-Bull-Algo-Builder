@@ -1,8 +1,10 @@
 """Real disposable PG canonical retained Nifty/Bank Nifty diagnostic lanes."""
 from datetime import date,datetime,time,timedelta
+from contextlib import contextmanager
+from decimal import Decimal
 from hashlib import sha256
 from unittest.mock import patch
-from uuid import uuid4
+from uuid import UUID,uuid4
 
 from sqlalchemy import text
 from starlette.testclient import TestClient
@@ -65,6 +67,36 @@ def seed(pools):
                     high=106 if spike else 101,low=94 if spike else 99)
 
 
+@contextmanager
+def fixture_chart_basket(auth,owner,clock):
+    """Synthetic pinned Groww diagnostic observations; no provider connection."""
+    from dedicated_feed_worker import FeedKey
+    owner=UUID(str(owner))
+    key_by_token={};leases={};snapshots={}
+    stamp=int(clock.timestamp()*1000)//60000*60000
+    envelope=b"fixture exact chart basket"
+    revision=auth.groww_sessions.revision(envelope)
+    for token,close in (("901","100.000001"),("902","99.999999"),("903","100")):
+        key=FeedKey(owner,uuid4(),"groww");key_by_token[token]=key
+        instrument=("NSE","CASH",token)
+        lease=(revision,instrument,60,"bounded_diagnostic");leases[key]=lease
+        row=dict(start_ms=stamp,open="100",high=max("100",close,key=Decimal),low=min("100",close,key=Decimal),
+                 close=close,source="groww_sdk_snapshot",segment="nse_cm",token=token)
+        closed=[dict(row,start_ms=stamp-(4-i)*60000,open="110",high="110",low="100",close="100")
+                for i in range(4)] if token=="901" else []
+        snapshots[key]=dict(state="receiving",interval_seconds=60,mode="bounded_diagnostic",instrument=list(instrument),
+            chart=dict(closed=closed,current=row,generation=1,execution_eligible=False))
+    def account(c,uid,mid):
+        assert uid==owner and mid in {key.account for key in leases}
+        return dict(groww_session=envelope)
+    def snapshot(key,actual_revision,*,expected):
+        assert actual_revision==revision and expected is leases[key]
+        return snapshots[key]
+    with patch.object(auth.chart_sessions,"sessions",leases),patch.object(auth.chart_sessions,"snapshot",side_effect=snapshot), \
+         patch.object(auth,"_chart_account",side_effect=account):
+        yield snapshots[key_by_token["902"]]["chart"]["current"]
+
+
 def exercise_retained_index_stress(pools):
     seed(pools)
     auth=PgIdentity(pools["identity"],pools["workspace"],market_reader=pools["reader"])
@@ -87,6 +119,19 @@ def exercise_retained_index_stress(pools):
             assert c.post(ROUTE,json={},headers={"X-GB-Principal":str(uuid4())}).status_code==409
             assert a["realized_range"]["reason"]=="insufficient_same_session_minutes"
             assert b["realized_range"]["reason"]=="incomplete_retained_session"
+            owner_uid=c.get("/api/auth/me").json()["uid"]
+            basket_clock=NOW.replace(second=1)
+            with patch("gb_backend.reliability.retained_index_stress.stress_clock",return_value=basket_clock), \
+                 fixture_chart_basket(auth,owner_uid,basket_clock) as misalign:
+                observed=c.post(ROUTE,json={});assert observed.status_code==200,observed.text
+                breadth=observed.json()["breadth"]
+                assert (breadth["rising"],breadth["falling"],breadth["flat"])==(1,1,1),breadth
+                assert breadth["basis"]=="same_observed_current_minute_close_vs_open"
+                assert not observed.json()["market_coverage_verified"] and not observed.json()["execution_eligible"]
+                misalign["start_ms"]-=60000
+                mismatch=c.post(ROUTE,json={});assert mismatch.status_code==200,mismatch.text
+                assert mismatch.json()["breadth"]==dict(state="unavailable",expected=3,observed=3,reason="misaligned_current_minute_buckets")
+                print("EXACT OWNER OBSERVED BASKET BREADTH API PASS: same current minute, unrounded direction, mixed bucket abstention",flush=True)
             with patch("gb_backend.reliability.retained_index_stress.stress_clock",return_value=RANGE_NOW):
                 ranged=c.post(ROUTE,json={})
                 assert ranged.status_code==200,ranged.text
@@ -188,6 +233,21 @@ def exercise_retained_index_stress_browser(pools,directory,root):
                             expect(status).to_contain_text("stored closed minutes 5/6")
                             expect(status).to_contain_text("not market-wide breadth or account risk")
                             expect(status).to_contain_text("realized range unavailable: insufficient same-session minutes")
+                            expect(status).to_contain_text("Observed chart basket breadth unavailable (0/0)")
+                            owner_uid=ctx.request.get(origin+"/api/auth/me").json()["uid"]
+                            basket_clock=NOW.replace(second=1);clock.return_value=basket_clock
+                            with fixture_chart_basket(auth,owner_uid,basket_clock) as misalign:
+                                with p.expect_response(lambda r:r.url.endswith(ROUTE)) as basket:
+                                    card.get_by_role("button",name="Review retained stress evidence").click()
+                                assert basket.value.ok,basket.value.text()
+                                expect(status).to_contain_text("Observed chart basket breadth 1 rising / 1 falling / 1 flat (3/3)")
+                                expect(status).to_contain_text("not exchange-wide breadth")
+                                misalign["start_ms"]-=60000
+                                with p.expect_response(lambda r:r.url.endswith(ROUTE)) as changed:
+                                    card.get_by_role("button",name="Review retained stress evidence").click()
+                                assert changed.value.ok,changed.value.text()
+                                expect(status).to_contain_text("Observed chart basket breadth unavailable (3/3) · current minute buckets differ")
+                            print("EXACT OBSERVED BASKET BREADTH MOBILE PASS: same-minute direction count and misalignment abstention, owner explicit diagnostic only",flush=True)
                             clock.return_value=RANGE_NOW
                             with p.expect_response(lambda r:r.url.endswith(ROUTE)) as ranged:
                                 card.get_by_role("button",name="Review retained stress evidence").click()
