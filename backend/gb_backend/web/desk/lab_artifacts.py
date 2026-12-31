@@ -2,6 +2,7 @@
 from .lab_workbook_import import JS as VISIBLE_WORKBOOK_JS
 from .lab_linked_highlights import JS as LINKED_HIGHLIGHTS_JS
 from .lab_pinned_chart_range import JS as PINNED_CHART_RANGE_JS
+from .lab_notebook_search import JS as NOTEBOOK_SEARCH_JS
 from . import lab_portfolio_scenario_risk
 JS = r"""
 function dockReportPicker(host,action,filter=()=>true){
@@ -25,9 +26,9 @@ function dockNotebookBlocks(host,m,touch){
   if(b.kind==='table'){
    const wrapper=node('div','');wrapper.style.overflowX='auto';const table=node('table','');
    for(const [r,row] of b.rows.entries()){const tr=table.insertRow();for(const [c,value] of row.entries()){
-    const cell=tr.insertCell(),input=node('input','');input.type='text';input.maxLength=80;input.value=value;input.setAttribute('aria-label','Table '+(i+1)+' row '+(r+1)+' column '+(c+1));input.oninput=()=>{row[c]=input.value;touch();};cell.append(input);
+    const cell=tr.insertCell(),input=node('input','');input.type='text';input.maxLength=80;input.value=value;input.setAttribute('aria-label','Table '+(i+1)+' row '+(r+1)+' column '+(c+1));input.dataset.notebookFindKey='block-'+i+'-r-'+r+'-c-'+c;input.oninput=()=>{row[c]=input.value;touch();};cell.append(input);
    }}wrapper.append(table);box.append(wrapper,dockButton('Add table row',()=>{if(b.rows.length<8){b.rows.push(Array(b.rows[0].length).fill(''));touch();show();}}),dockButton('Add table column',()=>{if(b.rows[0].length<4){b.rows.forEach(r=>r.push(''));touch();show();}}),dockButton('Remove last row',()=>{if(b.rows.length>1){b.rows.pop();touch();show();}}),dockButton('Remove last column',()=>{if(b.rows[0].length>1){b.rows.forEach(r=>r.pop());touch();show();}}));
-  }else{const input=node(b.kind==='heading'?'input':'textarea','');input.maxLength=b.kind==='heading'?120:500;input.value=b.text;input.setAttribute('aria-label',(b.kind==='heading'?'Heading ':'Paragraph ')+(i+1));input.oninput=()=>{b.text=input.value;touch();};box.append(input);}
+  }else{const input=node(b.kind==='heading'?'input':'textarea','');input.maxLength=b.kind==='heading'?120:500;input.value=b.text;input.setAttribute('aria-label',(b.kind==='heading'?'Heading ':'Paragraph ')+(i+1));input.dataset.notebookFindKey='block-'+i;input.oninput=()=>{b.text=input.value;touch();};box.append(input);}
   box.append(dockButton('Remove block '+(i+1),()=>{m.blocks.splice(i,1);touch();show();}));list.append(box);
  }}
  region.append(dockButton('Add heading',()=>add({kind:'heading',text:''})),dockButton('Add paragraph',()=>add({kind:'paragraph',text:''})),dockButton('Add table',()=>add({kind:'table',rows:[['',''],['','']]})),status,list);host.append(region);show();
@@ -84,17 +85,18 @@ function dockNotebookAttachments(host,p){
  }),dockButton('Refresh attachments',refresh),status,list);host.append(region);reset();
 }
 function dockNotebook(host,p){
- const area=node('textarea','');area.maxLength=1000;area.value=p.note;area.setAttribute('aria-label','Research note');area.oninput=()=>{p.note=area.value;dockTouch();};host.append(area);
+ const area=node('textarea','');area.maxLength=1000;area.value=p.note;area.setAttribute('aria-label','Research note');area.dataset.notebookFindKey='note';area.oninput=()=>{p.note=area.value;dockTouch();find.refresh();};host.append(area);
  const m=p.notebook??{title:'',tags:[],hypothesis:'',decision:'',tasks:[],reports:[]};
- const touch=()=>{p.notebook=m;dockTouch();};
+ const find=dockNotebookSearch(host,p,m);
+ const touch=()=>{p.notebook=m;dockTouch();find.refresh();};
  const [titleLabel,title]=dockField('Notebook title','text',m.title,{maxlength:'80'}),[tagsLabel,tags]=dockField('Notebook tags','text',m.tags.join(', '),{maxlength:'263'});
- title.onchange=()=>{m.title=title.value;touch();};tags.onchange=()=>{const t=tags.value.split(',').map(x=>x.trim()).filter(Boolean);if(t.length<=8&&t.every(x=>x.length<=32)&&new Set(t.map(x=>x.toLowerCase())).size===t.length){m.tags=t;touch();}else tags.value=m.tags.join(', ');};host.append(titleLabel,tagsLabel);
+ title.dataset.notebookFindKey='title';tags.dataset.notebookFindKey='tags';title.onchange=()=>{m.title=title.value;touch();};tags.onchange=()=>{const t=tags.value.split(',').map(x=>x.trim()).filter(Boolean);if(t.length<=8&&t.every(x=>x.length<=32)&&new Set(t.map(x=>x.toLowerCase())).size===t.length){m.tags=t;touch();}else tags.value=m.tags.join(', ');};host.append(titleLabel,tagsLabel);
  for(const [key,label] of [['hypothesis','Research hypothesis'],['decision','Decision journal']]){
-  const a=node('textarea','');a.maxLength=500;a.value=m[key];a.setAttribute('aria-label',label);a.oninput=()=>{m[key]=a.value;touch();};const box=node('label',label);box.append(a);host.append(box);
+  const a=node('textarea','');a.maxLength=500;a.value=m[key];a.setAttribute('aria-label',label);a.dataset.notebookFindKey=key;a.oninput=()=>{m[key]=a.value;touch();};const box=node('label',label);box.append(a);host.append(box);
  }
  const tasks=node('div',''),[taskLabel,task]=dockField('Checklist item','text','',{maxlength:'120'});
  function showTasks(){tasks.replaceChildren();for(const [i,t] of m.tasks.entries()){
-  const c=node('input','');c.type='checkbox';c.checked=t.done;c.setAttribute('aria-label',t.text);c.onchange=()=>{t.done=c.checked;touch();};const label=node('label',t.text);label.prepend(c);tasks.append(label,dockButton('Remove task '+(i+1),()=>{m.tasks.splice(i,1);touch();showTasks();}));}}
+  const c=node('input','');c.type='checkbox';c.checked=t.done;c.setAttribute('aria-label',t.text);c.dataset.notebookFindKey='task-'+i;c.onchange=()=>{t.done=c.checked;touch();};const label=node('label',t.text);label.prepend(c);tasks.append(label,dockButton('Remove task '+(i+1),()=>{m.tasks.splice(i,1);touch();showTasks();}));}}
  host.append(taskLabel,dockButton('Add checklist item',()=>{if(task.value.trim()&&m.tasks.length<10){m.tasks.push({text:task.value.trim(),done:false});task.value='';touch();showTasks();}}),tasks);showTasks();
  dockNotebookBlocks(host,m,touch);
  dockNotebookAttachments(host,p);
@@ -230,4 +232,4 @@ function dockBranchBoard(host,l,p,controls){
 }
 """
 
-JS = lab_portfolio_scenario_risk.JS + JS + PINNED_CHART_RANGE_JS + VISIBLE_WORKBOOK_JS + LINKED_HIGHLIGHTS_JS
+JS = lab_portfolio_scenario_risk.JS + NOTEBOOK_SEARCH_JS + JS + PINNED_CHART_RANGE_JS + VISIBLE_WORKBOOK_JS + LINKED_HIGHLIGHTS_JS
