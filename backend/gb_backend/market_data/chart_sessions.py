@@ -4,6 +4,9 @@ from time import monotonic
 from math import isfinite
 
 CHART_INTERVALS = (60, 300, 900, 3600)
+# Same local receipt budget as the default chart observation reader. This
+# is not an exchange timestamp, source admission or trading readiness.
+CHART_HEALTH_RECEIPT_MAX_MS = 2000
 
 
 def reviewed_calendar_day(calendar, segment, day):
@@ -73,6 +76,7 @@ class ChartSessions:
         """Aggregate bounded registry liveness, never expose owners or tokens."""
         states=("connecting","receiving","stopping","stopped","failed","inactive","revoked","unavailable")
         counts=dict.fromkeys(states,0);alive=0
+        receipts=dict.fromkeys(("receiving_receipt_fresh","receiving_receipt_stale","receiving_receipt_unavailable"),0)
         with self.lock:
             if len(self.sessions)>64:return dict(state="unavailable")
             for key,lease in self.sessions.items():
@@ -89,8 +93,17 @@ class ChartSessions:
                     state="unavailable"
                 counts[state]+=1
                 alive+=int(status["worker_alive"])
+                if state=="receiving":
+                    age=status.get("local_receipt_age_ms")
+                    if type(age) not in (int,float) or not 0<=age<=10**12 or not isfinite(age):
+                        receipt="unavailable"
+                    elif age<=CHART_HEALTH_RECEIPT_MAX_MS:
+                        receipt="fresh"
+                    else:
+                        receipt="stale"
+                    receipts["receiving_receipt_"+receipt]+=1
             return dict(state="closed" if self.closed else "observed" if self.sessions else "idle",
-                        sessions=len(self.sessions),worker_alive=alive,**counts)
+                        sessions=len(self.sessions),worker_alive=alive,**counts,**receipts)
 
     def recovery_lease(self,key,revision):
         """Return an exact trusted process lease, never an arbitrary browser scope."""

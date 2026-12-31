@@ -490,7 +490,8 @@ async function refreshScanLibrary(){
   const host=$('scanLibrary');host.replaceChildren();
   for(const item of r.items){
    const row=node('article','');row.append(node('strong',item.name),node('p',item.criteria.exchange+' · '+(item.criteria.timeframe||'daily')+' · '+(item.criteria.as_of||'Latest stored')+' · '+item.created_at));
-   row.append(scanButton('Load saved scan',()=>{invalidateScan();scanTree=structuredClone(item.criteria.filters);setScanScope(item.criteria);$('scanName').value=item.name;setScanView(item.criteria.view);scanSaved=item.scan_id;scanSavedCriteria=JSON.stringify(scanCriteria());renderScanFilters();$('scanStatus').textContent='Loaded immutable saved revision';}));
+   const minuteRule=item.criteria.timeframe==='intraday';
+   if(!minuteRule)row.append(scanButton('Load saved scan',()=>{invalidateScan();scanTree=structuredClone(item.criteria.filters);setScanScope(item.criteria);$('scanName').value=item.name;setScanView(item.criteria.view);scanSaved=item.scan_id;scanSavedCriteria=JSON.stringify(scanCriteria());renderScanFilters();$('scanStatus').textContent='Loaded immutable saved revision';}));
    if(item.criteria.view?.tags?.length)row.append(node('p','Tags: '+item.criteria.view.tags.join(', ')));
    const alert=alertRules?.get(item.scan_id);
    const canAlert=item.criteria.as_of===null&&(item.criteria.timeframe||'daily')==='daily'&&Array.isArray(item.criteria.symbols)&&item.criteria.symbols.length>=1&&item.criteria.symbols.length<=8;
@@ -508,10 +509,11 @@ async function refreshScanLibrary(){
      });
      row.append(button);
     }
-   }else if(!canAlert&&item.criteria.timeframe==='weekly'&&alert)row.append(node('p','Reviewed weekly configured rule '+(alert.enabled?'enabled':'off')+' · manage in Alerts Center.'));
-   else if(!canAlert)row.append(node('p','Daily match alert requires latest daily scan with 1–8 explicit symbols. Configure verified weekly rules in Alerts Center.'));
+   }else if(minuteRule)row.append(node('p','Retained equity 1-minute rule '+(alert?.enabled?'enabled':alert?'off':'status unavailable')+' · manage in Alerts Center; not a daily or weekly scan.'));
+   else if(!canAlert&&item.criteria.timeframe==='weekly'&&alert)row.append(node('p','Reviewed weekly configured rule '+(alert.enabled?'enabled':'off')+' · manage in Alerts Center.'));
+   else if(!canAlert)row.append(node('p','Daily match alert requires latest daily scan with 1–8 explicit symbols. Configure verified weekly or retained equity minute rules in Alerts Center.'));
    else row.append(node('p','Daily match alert service unavailable.'));
-   row.append(scanButton('Duplicate scan',()=>{invalidateScan();scanTree=structuredClone(item.criteria.filters);setScanScope(item.criteria);$('scanName').value=duplicateScanName(item.name,r.items);setScanView(item.criteria.view);renderScanFilters();$('scanStatus').textContent='Editable duplicate; save as a new revision.';}));
+   if(!minuteRule)row.append(scanButton('Duplicate scan',()=>{invalidateScan();scanTree=structuredClone(item.criteria.filters);setScanScope(item.criteria);$('scanName').value=duplicateScanName(item.name,r.items);setScanView(item.criteria.view);renderScanFilters();$('scanStatus').textContent='Editable duplicate; save as a new revision.';}));
    row.append(scanButton('Archive scan',async()=>{if(gen!==epoch||!confirm('Archive this scan revision?'))return;try{await api('/api/workspace/scans/archive',{scan_id:item.scan_id});if(gen===epoch){if(scanSaved===item.scan_id)invalidateScan();refreshScanLibrary();}}catch(e){if(gen===epoch)$('scanStatus').textContent=e.message;}}));host.append(row);
   }
   if(!r.items.length)host.append(node('p','No saved scan revisions.'));

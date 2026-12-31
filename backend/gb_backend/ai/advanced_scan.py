@@ -199,7 +199,14 @@ def validate(tree):
     if normalized.get("enabled") is False:raise ValueError("scan requires an enabled condition")
     return normalized
 
-def evaluate(rows,tree):
+def evaluate(rows,tree,*,intraday_price_only=False):
+    # Intraday callers must use the same comparator, without attributing daily
+    # metrics/indicators to a minute grid. The canonical source qualifies bars.
+    if type(intraday_price_only) is not bool:raise ValueError('invalid evaluator scope')
+    if intraday_price_only and (set(tree)!={"left","op","right"} or set(tree["left"])!={"field","offset"}
+            or tree["left"]["field"] not in ("open","high","low","close","volume")
+            or tree["left"]["offset"]!=0 or set(tree["right"])!={"number"} or validate(tree)!=tree):
+        raise ValueError('intraday evaluator accepts literal price/volume only')
     cache={}
     def values(offset):
         if offset not in cache:
@@ -208,7 +215,7 @@ def evaluate(rows,tree):
             else:
                 subset=subset[-120:]
                 cache[offset]={**{k:subset[-1].get(k) for k in ("open","high","low","close","volume")},
-                               **prepared_daily_metrics(subset)}
+                               **({} if intraday_price_only else prepared_daily_metrics(subset))}
         return cache[offset]
     def val(operand,shift=0):
         if "number" in operand:return Decimal(operand["number"])
@@ -273,8 +280,8 @@ def evaluate(rows,tree):
         return ok
     result=visit(tree,[]) if rows else None
     return dict(state="unknown" if result is None else "match" if result else "no_match",conditions=evidence,
-                observations=len(rows),day=rows[-1]["day"] if rows else None,
-                fetched_at=rows[-1]["fetched_at"] if rows else None,close=rows[-1]["close"] if rows else None,
+                observations=len(rows),day=rows[-1]["day"] if rows and not intraday_price_only else None,
+                fetched_at=rows[-1]["fetched_at"] if rows and not intraday_price_only else None,close=rows[-1]["close"] if rows else None,
                 volume=rows[-1]["volume"] if rows else None,
                 change_pct=values(0).get("last_observation_change_pct") if rows else None)
 
