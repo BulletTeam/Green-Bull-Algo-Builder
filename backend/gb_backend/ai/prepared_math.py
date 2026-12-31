@@ -97,6 +97,10 @@ class PreparedMath:
         self.lock = Lock()
         self.condition = Condition(self.lock)
         self.entries = OrderedDict()
+        # Background catalog sweeps may use spare capacity, never displace a
+        # result already requested by foreground work.
+        self.foreground_entries = set()
+        self.foreground_flights = set()
         self.flights = {}
         self.queue = deque()
         self.followers = 0
@@ -113,7 +117,7 @@ class PreparedMath:
         self.durable_hits = self.durable_writes = 0
         self.counters = dict(hit=0, miss=0, joined=0, evicted=0, bypassed=0,
                              rejected=0, deferred=0, peak_running=0,
-                             peak_warm_readers=0, peak_fingerprinting=0, compute_count=0, compute_ms=0, queue_wait_ms=0)
+                             peak_warm_readers=0, peak_fingerprinting=0, background_retention_skipped=0, compute_count=0, compute_ms=0, queue_wait_ms=0)
 
     @staticmethod
     def encode(value):
@@ -237,7 +241,12 @@ class PreparedMath:
                         self.warm_readers += 1
                         self.counters["peak_warm_readers"] = max(
                             self.counters["peak_warm_readers"], self.warm_readers)
-                        self.entries.move_to_end(key)
+                        if not background:
+                            self.foreground_entries.add(key)
+                        # A background sweep must not refresh the foreground
+                        # recency order and displace a more recently used chart.
+                        if not background or key not in self.foreground_entries:
+                            self.entries.move_to_end(key)
                         self.counters["hit"] += 1
                         if trace is not None:
                             trace["path"] = "warm"
@@ -259,6 +268,9 @@ class PreparedMath:
                         if len(self.queue) + self.followers >= self.max_pending:
                             self._busy(False, trace)
                         self.followers += 1
+                        # An admitted foreground caller following a background
+                        # leader makes this exact in-flight result foreground.
+                        self.foreground_flights.add(key)
                         self.counters["joined"] += 1
                         if trace is not None:
                             trace["path"] = "joined_latency"
@@ -323,7 +335,19 @@ class PreparedMath:
                     else:
                         with self.condition:
                             self._busy(False, trace)
-                return json.loads(raw)
+                value = json.loads(raw)
+                with self.condition:
+                    current = self.entries.get(key)
+                    if current == raw:
+                        self.foreground_entries.add(key)
+                        self.entries.move_to_end(key)
+                    elif (current is None and cacheable and len(raw) <= self.max_bytes
+                          and self.flights.get(key) in (None, future)):
+                        # A foreground caller can join a completed background
+                        # flight after its retention decision. Promote the
+                        # exact bytes only if no different flight is present.
+                        self._retain(key, raw, foreground=True)
+                return value
             finally:
                 with self.condition:
                     self.followers -= 1
@@ -334,13 +358,7 @@ class PreparedMath:
             value = self.encode(compute())
             with self.condition:
                 if cacheable and len(value) <= self.max_bytes:
-                    while self.entries and (self.bytes + len(value) > self.max_bytes
-                                            or len(self.entries) >= self.max_entries):
-                        _, removed = self.entries.popitem(last=False)
-                        self.bytes -= len(removed)
-                        self.counters["evicted"] += 1
-                    self.entries[key] = value
-                    self.bytes += len(value)
+                    self._retain(key, value, foreground=not background or key in self.foreground_flights)
             future.set_result(value)
             return json.loads(value)
         except BaseException as exc:
@@ -350,11 +368,44 @@ class PreparedMath:
         finally:
             with self.condition:
                 self.flights.pop(key, None)
+                self.foreground_flights.discard(key)
                 if outer:
                     self.running -= 1
                     self.counters["compute_count"] += 1
                     self.counters["compute_ms"] += round((monotonic() - began) * 1000)
                 self.condition.notify_all()
+
+    def _retain(self, key, value, *, foreground):
+        """Called with the condition held; plan eviction before mutating LRU."""
+        # Within each class, retain the existing least-recently-used order.
+        # Foreground may reclaim background first; background may only reclaim
+        # other background entries. If it cannot fit, leave all entries intact.
+        needed_bytes = max(0, self.bytes + len(value) - self.max_bytes)
+        needed_entries = max(0, len(self.entries) + 1 - self.max_entries)
+        candidates = []
+        if needed_bytes or needed_entries:
+            candidates = [k for k in self.entries if k not in self.foreground_entries]
+            if foreground:
+                candidates.extend(k for k in self.entries if k in self.foreground_entries)
+        victims, freed = [], 0
+        for candidate in candidates:
+            if freed >= needed_bytes and len(victims) >= needed_entries:
+                break
+            victims.append(candidate)
+            freed += len(self.entries[candidate])
+        if freed < needed_bytes or len(victims) < needed_entries:
+            # A background result still returns to its caller/monitor; only
+            # opportunistic process-local retention is skipped.
+            self.counters["background_retention_skipped"] += 1
+            return
+        for victim in victims:
+            self.bytes -= len(self.entries.pop(victim))
+            self.foreground_entries.discard(victim)
+            self.counters["evicted"] += 1
+        self.entries[key] = value
+        self.bytes += len(value)
+        if foreground:
+            self.foreground_entries.add(key)
 
     def set_public_store(self, store):
         """Startup-only optional public numerical cache, never private results."""
@@ -409,6 +460,7 @@ class PreparedMath:
             outcome = "busy" if busy else "recovered"
             old_entries, old_bytes, old_evictions = self.entries, self.bytes, self.counters["evicted"]
             old_suppressed=self.public_store_suppressed
+            old_foreground=self.foreground_entries
             applied = False
             def apply():
                 nonlocal applied
@@ -417,6 +469,7 @@ class PreparedMath:
                 if not busy:
                     self.counters["evicted"] += len(self.entries)
                     self.entries = OrderedDict()
+                    self.foreground_entries = set()
                     self.bytes = 0
                     # Guardian recovery is process-scoped. Do not silently delete
                     # durable files; suppress their use until the next process start.
@@ -429,6 +482,7 @@ class PreparedMath:
             except BaseException:
                 self.entries, self.bytes, self.counters["evicted"] = old_entries, old_bytes, old_evictions
                 self.public_store_suppressed=old_suppressed
+                self.foreground_entries=old_foreground
                 raise
             return outcome
 
@@ -437,6 +491,7 @@ class PreparedMath:
             return dict(self.counters, entries=len(self.entries), bytes=self.bytes,
                         inflight=len(self.flights), running=self.running,
                         warm_readers=self.warm_readers, fingerprinting=self.fingerprinting,
+                        foreground_entries=len(self.foreground_entries),
                         pending=len(self.queue)+self.followers,
                         foreground_queued=len(self.queue),
                         domain_sample_limit=LATENCY_SAMPLES,
