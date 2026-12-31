@@ -180,6 +180,33 @@ class PrivateDeskStartTests(unittest.TestCase):
             self.assertNotIn("OWN",summary.text)
             self.assertEqual(c.get(report,headers={**headers,"X-GB-Principal":"another"}).status_code,409)
 
+    def test_quant_preload_refuses_same_uid_role_change_during_private_read(self):
+        from unittest.mock import Mock
+        from starlette.testclient import TestClient
+        from desk_identity_api import create_app
+        from pg_identity import PgIdentity
+
+        origin="https://desk.example.test"
+        uid="c99cb52f-d655-4dbf-b0a6-965b6019d1a6"
+        auth=Mock(spec=PgIdentity)
+        auth.market_reader=object()
+        auth.live_execution_enabled=False
+        auth.me.return_value={"uid":uid,"role":"trader"}
+        auth.watchlist.return_value={"items":[]}
+        def holdings(token):
+            auth.me.return_value={"uid":uid,"role":"researcher"}
+            return {"source":"manual_unverified","items":[{"symbol":"OWN","quantity":"2"}]}
+        auth.holdings.side_effect=holdings
+        app=create_app(None,origin,auth=auth,quant_test_build=True)
+        with TestClient(app,base_url=origin) as c:
+            result=c.post("/api/workspace/quant-lab/preload",
+                          json={"surface":"portfolio","selection":None},
+                          headers={"X-GB-Principal":uid,"Origin":origin})
+            self.assertEqual(result.status_code,409,result.text)
+            self.assertEqual(result.json(),{"error":"profile_session_changed"})
+            self.assertNotIn("OWN",result.text)
+            auth.holdings.assert_called_once()
+
     def test_browser_test_runtime_refuses_live_before_vault_access(self):
         from gb_backend.web import pg_identity_api
         with patch.dict(os.environ, {"GB_AUTH_ORIGIN":"https://desk.example.test",
