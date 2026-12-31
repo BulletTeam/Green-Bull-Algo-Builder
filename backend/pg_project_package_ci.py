@@ -27,7 +27,17 @@ def create_package_project(c,name):
     report=observed.json()
     snapshot=dict(kind="research_snapshot",report_id=pin["report_id"],evidence_sha256=pin["evidence_sha256"],created_at=pin["created_at"])
     exact_range=dict(snapshot,kind="research_range",first=report["bars"][0]["day"],last=report["bars"][-1]["day"])
-    panels=[dict(id=note,tool="notes",wide=False,note="PKG visible chosen note",notebook=dict(title="PKG visible chosen note",tags=[],hypothesis="",decision="",tasks=[],reports=[],citations=[snapshot,exact_range])),
+    private=c.post("/api/workspace/research/read",json=dict(report_id=pin["report_id"]));assert private.is_success
+    instrument=private.json()["report"]["instrument"]["id"]
+    draw_endpoint="/api/workspace/charts/drawings/save"
+    first_drawings=[dict(kind="horizontal",anchors=[dict(time_ms=1717200000000,price=789123)])]
+    second_drawings=[dict(kind="horizontal",anchors=[dict(time_ms=1717200000000,price=654321)])]
+    first=c.post(draw_endpoint,json=dict(instrument_id=instrument,revision=0,drawings=first_drawings));assert first.is_success,first.text
+    refs=c.get("/api/workspace/labs/citations/chart-drawings");assert refs.is_success,refs.text
+    drawing=next(r for r in refs.json()["items"] if r["instrument_id"]==instrument and r["revision"]==first.json()["revision"])
+    second=c.post(draw_endpoint,json=dict(instrument_id=instrument,revision=first.json()["revision"],drawings=second_drawings));assert second.is_success,second.text
+    assert second.json()["revision"]>drawing["revision"]
+    panels=[dict(id=note,tool="notes",wide=False,note="PKG visible chosen note",notebook=dict(title="PKG visible chosen note",tags=[],hypothesis="",decision="",tasks=[],reports=[],citations=[snapshot,exact_range,drawing])),
             dict(id=sheet,tool="sheet",wide=False,note="",sheet_name="PKG chosen sheet",cells={"A1":"15"},sheet_pins=[pin["report_id"]]),
             dict(id=hidden,tool="notes",wide=False,note="PKG hidden sentinel",collapsed=True),
             dict(id=other,tool="notes",wide=False,note="PKG other unselected sentinel")]
@@ -104,6 +114,31 @@ def exercise_project_package(pools):
         login("bob");assert c.post("/api/workspace/research/shares/read",json=dict(share_id=cite_share)).status_code==404
         login("package_api")
         print("EXPLICIT NOTEBOOK CITATION PACKAGE PG PASS: default absent, exact selected range metadata, no private IDs/rows, stale/hidden/foreign/collision denial, exact recipient read and revoke",flush=True)
+        # Historical drawing metadata is independently opted in and never replaced by current drawings.
+        chart_ref=note["notebook"]["citations"][2]
+        chart_selected=dict(lab_id=lab["id"],panel_id=note["id"],index=2,ref_sha256=canonical(chart_ref)[1])
+        chart_scope=dict(note_scope,citation_selections=[chart_selected])
+        chart_preview=c.post(endpoint,json=chart_scope);assert chart_preview.is_success,chart_preview.text
+        chart_preview=chart_preview.json();chart_raw=chart_preview["canonical_json"];chart_report=json.loads(chart_raw)
+        chart_summary=chart_report["artifacts"][0]["citation_summaries"][0]["summary"]
+        assert chart_summary["revision"]==chart_ref["revision"] and chart_summary["source_evidence_sha256"]==chart_ref["evidence_sha256"]
+        assert chart_summary["source_created_at"]==chart_ref["created_at"] and chart_report["source_reports"]==[]
+        assert chart_ref["instrument_id"] not in chart_raw and "789123" not in chart_raw and "654321" not in chart_raw and "anchors" not in chart_raw
+        assert c.post(endpoint,json=dict(chart_scope,citation_selections=[dict(chart_selected,ref_sha256="0"*64)])).status_code==400
+        assert c.post(endpoint,json=dict(chart_scope,selections=[dict(lab_id=lab["id"],panel_id=hidden)],citation_selections=[dict(chart_selected,panel_id=hidden)])).status_code==400
+        chart_saved=c.post(endpoint,json=dict(chart_scope,expected_sha256=chart_preview["evidence_sha256"]));assert chart_saved.is_success,chart_saved.text
+        chart_id=chart_saved.json()["saved"]["report_id"]
+        chart_grant=c.post("/api/workspace/research/shares/create",json=dict(report_id=chart_id,recipient="bob"));assert chart_grant.is_success,chart_grant.text
+        chart_share=chart_grant.json()["share_id"]
+        login("alice");assert c.post(endpoint,json=chart_scope).status_code==404
+        login("bob")
+        chart_received=c.post("/api/workspace/research/shares/read",json=dict(share_id=chart_share));assert chart_received.is_success,chart_received.text
+        assert chart_received.json()["report"]==chart_report and chart_received.json()["evidence_sha256"]==chart_preview["evidence_sha256"]
+        assert c.post("/api/workspace/labs/citations/chart-drawing",json={k:v for k,v in chart_ref.items() if k!="kind"}).status_code==404
+        login("package_api");assert c.post("/api/workspace/research/shares/revoke",json=dict(share_id=chart_share)).is_success
+        login("bob");assert c.post("/api/workspace/research/shares/read",json=dict(share_id=chart_share)).status_code==404
+        login("package_api")
+        print("EXPLICIT HISTORICAL CHART CITATION PACKAGE PG PASS: retained prior revision, metadata only, stale/hidden/foreign denied, recipient read/revoke",flush=True)
         later=c.post("/api/workspace/labs/projects/save",json=dict(project,revision=1,name="New current package fixture"));assert later.is_success,later.text
         assert c.post(endpoint,json=body).json()==preview
         assert c.post(endpoint,json=dict(body,revision=2)).status_code==400

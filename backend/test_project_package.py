@@ -224,3 +224,34 @@ class ExplicitNotebookCitationSummaryTest(TestCase):
         changed=deepcopy(p);scope=deepcopy(body);ref=changed["layout"]["labs"][0]["panels"][0]["notebook"]["citations"][2]
         ref["row_sha256"]="0"*64;resign(changed,scope)
         with self.assertRaises(ValueError):build_package(dict(scope,citation_selections=[dict(choices[2],ref_sha256=canonical(ref)[1])]),changed,load)
+
+
+class HistoricalChartCitationSummaryTest(TestCase):
+    def test_exact_metadata_and_fail_closed(self):
+        p,body,_=fixture();lab=p["layout"]["labs"][0];note=lab["panels"][0]
+        iid=str(uuid4());stamp="2026-01-01T10:00:00+00:00"
+        drawings=[dict(kind="horizontal",anchors=[dict(time_ms=1767261600000,price=789123)])]
+        payload=dict(instrument_id=iid,revision=1,created_at=stamp,drawings=drawings)
+        ref=dict(kind="chart_drawing_revision",instrument_id=iid,revision=1,created_at=stamp,evidence_sha256=canonical(payload)[1])
+        receipt=dict(ref=ref,drawings=drawings,private=True,execution_eligible=False)
+        note["notebook"]=dict(title="Historical drawing",tags=[],hypothesis="",decision="",tasks=[],reports=[],citations=[ref])
+        body["selections"]=[dict(lab_id=lab["id"],panel_id=note["id"])]
+        resign(p,body)
+        choice=dict(lab_id=lab["id"],panel_id=note["id"],index=0,ref_sha256=canonical(ref)[1])
+        scope=dict(body,citation_selections=[choice])
+        def none(_):self.fail("unexpected market source lookup")
+        legacy=build_package(body,p,none,load_chart=none)
+        self.assertEqual(build_package(dict(body,citation_selections=[]),p,none,load_chart=none),legacy)
+        report,raw,_=build_package(scope,p,none,load_chart=lambda exact:receipt if exact==ref else None)
+        summary=report["artifacts"][0]["citation_summaries"][0]["summary"]
+        self.assertEqual(summary["source_evidence_sha256"],ref["evidence_sha256"])
+        self.assertEqual(summary["revision"],1);self.assertEqual(summary["source_created_at"],stamp)
+        self.assertNotIn(iid,raw);self.assertNotIn("789123",raw);self.assertNotIn("anchors",raw)
+        self.assertEqual(report["source_reports"],[])
+        for bad in (None,dict(receipt,private=False),dict(receipt,execution_eligible=True),
+                    dict(receipt,ref=dict(ref,revision=2)),dict(receipt,drawings=[])):
+            with self.assertRaises(ValueError):build_package(scope,p,none,load_chart=lambda _:bad)
+        with self.assertRaises(ValueError):build_package(scope,p,none)
+        note["note"]="Forbidden identity "+iid;resign(p,body)
+        with self.assertRaisesRegex(ValueError,"private citation identity"):
+            build_package(dict(body,citation_selections=[choice]),p,none,load_chart=lambda _:receipt)

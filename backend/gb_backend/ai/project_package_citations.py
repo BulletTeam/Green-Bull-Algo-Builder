@@ -5,7 +5,7 @@ from .research_artifacts import notebook_citations,retained_scan_matches
 from .research_evidence import canonical
 from .project_package_source import _fields
 
-SUPPORTED=frozenset(("research_snapshot","research_range","scan_match"))
+SUPPORTED=frozenset(("research_snapshot","research_range","scan_match","chart_drawing_revision"))
 
 def _stamp(value):
     if not isinstance(value,str) or len(value)>64:raise ValueError("invalid citation timestamp")
@@ -19,11 +19,25 @@ def _maybe_uuid(value):
     try:return str(UUID(value))
     except ValueError:return None
 
-def project_notebook_citation(ref,load_report):
+def project_notebook_citation(ref,load_report,*,load_chart=None):
     """Revalidate exact owner snapshot/row identity; project only typed metadata."""
     ref=notebook_citations([ref])[0]
     kind=ref["kind"]
     if kind not in SUPPORTED:raise ValueError("citation kind cannot be included in a redacted evidence package")
+    if kind=="chart_drawing_revision":
+        if load_chart is None:raise ValueError("authorized exact chart revision reader required")
+        receipt=load_chart(ref)
+        if (not isinstance(receipt,dict) or receipt.get("private") is not True
+                or receipt.get("execution_eligible") is not False or receipt.get("ref")!=ref
+                or not isinstance(receipt.get("drawings"),list)):
+            raise ValueError("exact private chart revision required")
+        payload=dict(instrument_id=ref["instrument_id"],revision=ref["revision"],
+                     drawings=receipt["drawings"],created_at=ref["created_at"])
+        if canonical(payload)[1]!=ref["evidence_sha256"]:raise ValueError("chart revision integrity mismatch")
+        return dict(kind=kind,source_evidence_sha256=ref["evidence_sha256"],
+                    source_created_at=ref["created_at"],revision=ref["revision"],
+                    source_report_complete=False,live=False,execution_eligible=False,
+                    limitation="Exact retained chart revision metadata only; instrument identity, drawings, points and prices excluded."),{ref["instrument_id"]}
     rid=ref["report_id"];receipt=load_report(rid)
     if (not isinstance(receipt,dict) or receipt.get("private") is not True or receipt.get("report_id")!=rid
             or receipt.get("evidence_sha256")!=ref["evidence_sha256"] or not isinstance(receipt.get("report"),dict)):
