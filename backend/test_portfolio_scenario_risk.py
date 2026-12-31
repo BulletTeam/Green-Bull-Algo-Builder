@@ -9,6 +9,9 @@ from gb_backend.ai.research_evidence import canonical
 
 def receipt(symbol,isin,returns,skip=()):
     rows=[];p=D(100)
+    # A synthetic saved archive is acquired after its entire observation window.
+    # Longer fixtures must not claim a February acquisition for March rows.
+    acquired=(date(2025,1,1)+timedelta(days=len(returns)+1)).isoformat()+"T00:00:00Z"
     with localcontext() as ctx:
         ctx.prec=40
         for i,r in enumerate([0,*returns]):
@@ -16,7 +19,7 @@ def receipt(symbol,isin,returns,skip=()):
             if i in skip:continue
             value=format(p,".20f")
             rows.append(dict(day=(date(2025,1,1)+timedelta(days=i)).isoformat(),
-                open=value,high=value,low=value,close=value,volume="100",fetched_at="2025-02-01T00:00:00Z"))
+                open=value,high=value,low=value,close=value,volume="100",fetched_at=acquired))
     report=dict(exchange="NSE",symbol=symbol,source="stored_yahoo_daily",timeframe="daily",bars=rows,
                 as_of=rows[-1]["day"],instrument=dict(id=str(uuid4()),isin=isin),live=False,execution_eligible=False)
     return dict(private=True,report_id=str(uuid4()),evidence_sha256=canonical(report)[1],report=report)
