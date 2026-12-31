@@ -568,7 +568,8 @@ def basket_open_leg(lg,raw_e,qty,lot_size,minute,slip,re_left):
     leg=dict(lg,side=side,lot_size=int(lot_size),qty=int(qty),entry_raw=raw_e,
              entry=raw_e+side*slip,open=True,exit=None,exit_raw=None,t_in=int(minute),
              t_out=None,why=None,last=raw_e,sl_px=None,tp_px=None,
-             orig=lg.get("orig",raw_e),re_left=int(re_left),best=raw_e)
+             orig=lg.get("orig",raw_e),re_left=int(re_left),best=raw_e,
+             model_leg_parent_index=None,model_leg_transition="initial")
     for key in ("partial_plan","partial_records","remaining_qty","exit_is_mark","reent","adj"):
         leg.pop(key,None)
     sm,tm=leg.get("sl_mode","pct"),leg.get("tp_mode","pct")
@@ -933,6 +934,8 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
                                         nl=basket_open_leg(dict(win,strike=strike,ct=found[0],j0=found[1],orig=price),
                                             price,remaining,lot_new,t,slip,win["re_left"])
                                         nl["adj"]=True
+                                        nl.update(model_leg_parent_index=next(i for i,x in enumerate(all_legs) if x is win),
+                                                  model_leg_transition="roll")
                                         all_legs.append(nl)
                                         bars[id(nl)]=_bar_at(nl["ct"],t)
                                         nadj+=1
@@ -951,6 +954,8 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
                 if go:
                     nl=basket_open_leg(x0,b[0],x0["qty"],x0["lot_size"],t,slip,pr["left"]-1)
                     nl["reent"]=True
+                    nl.update(model_leg_parent_index=next(i for i,x in enumerate(all_legs) if x is x0),
+                              model_leg_transition="reentry")
                     all_legs.append(nl)
                     bars[id(nl)] = b
                     pend.remove(pr)
@@ -1102,6 +1107,7 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
                          "exit_liquidity":exit_evidence, "exit_is_mark":bool(x.get("exit_is_mark",False)),
                          "in": hm_str(x["t_in"] % 1440), "out": hm_str(x["t_out"] % 1440),
                          "entry_minute":int(x["t_in"]),"exit_minute":int(x["t_out"]),
+                         "model_leg_parent_index":x["model_leg_parent_index"],"model_leg_transition":x["model_leg_transition"],
                          "entry": round(x["entry"], 2), "exit": round(x["exit"], 2), "exit_avg":round(exit_notional/x["qty"],2),
                          "pnl": round(g, 2), "why": x["why"], "role": x["role"],
                          # Presentation evidence from this exact modeled entry,
