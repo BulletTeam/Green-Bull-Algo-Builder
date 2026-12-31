@@ -1046,7 +1046,7 @@ def _normalized_review_settings(engine,settings):
     return st,[x for x in st["cases"] if x["on"]]
 
 
-def pinned_static_case_order(state, settings):
+def pinned_static_case_order(state, settings, *, observation_case_index=None):
     """Resolve immutable initial model indices back to the saved spec order.
 
     The shared basket engine stably sorts BUY legs before SELL legs at entry.
@@ -1061,7 +1061,11 @@ def pinned_static_case_order(state, settings):
         raise ValueError("invalid case scope")
     cases=settings["cases"]
     index=scope["case_index"]
-    if not 0<=index<len(cases) or cases[index]["on"] is not True or sum(cs["on"] is True for cs in cases)!=1:
+    grouped=(observation_case_index is not None and state.get("multicase_observation_only") is True
+             and state.get("multicase_case_index")==observation_case_index==index)
+    if (not 0<=index<len(cases) or cases[index]["on"] is not True
+            or (observation_case_index is not None and not grouped)
+            or (not grouped and sum(cs["on"] is True for cs in cases)!=1)):
         raise ValueError("case scope does not match immutable revision")
     specs=cases[index]["legs"]
     actual={l["leg_id"]:l for l in state["legs"]}
@@ -1098,7 +1102,148 @@ def pinned_static_case_order(state, settings):
     return ordered
 
 
+def _observed_static_case_context(run,state,owner,run_id,engine,st,index):
+    """Scope actual fills to exactly one pinned case of a stopped ledger.
+
+    The caller has already verified the hash of the complete saved revision;
+    do not filter, rehash, or infer the case from matching contract symbols.
+    """
+    snapshot=run["snapshot"]
+    if (snapshot.get(MULTICASE_OBSERVATION_FLAG) is not True
+            or state.get("multicase_observation_only") is not True
+            or state.get("checkpoint_status")!="interrupted" or state.get("stop_requested") is not True):
+        raise Denied("multicase_observation_required")
+    pins=_multicase_pins(snapshot,owner,run_id,run["execution_account_id"],run["strategy_id"],run["strategy_revision"])
+    group=next((g for g in snapshot.get(MULTICASE_OBSERVATION_GROUPS,[]) if g["case_index"]==index),None)
+    if group is None or type(index) is not int or not 0<=index<len(st["cases"]) or st["cases"][index]["on"] is not True:
+        raise ValueError("multicase observation case scope conflict")
+    cs=st["cases"][index]
+    if st["general"]["size_mode"]!="fixed":raise Denied("fixed_size_required")
+    if any(x.get("on",True) for x in cs["exit"]):raise Denied("condition_exit_evidence_required")
+    if len(cs["legs"])>1:
+        cfg=engine.sell_norm(engine.unified_to_sell_cfg(st,cs))
+        rules=cfg["rules"]
+        if rules["auto_hedge"] or rules["adjust"] or rules["reentry_max"]:
+            raise Denied("dynamic_case_review_unavailable")
+    expected=set(group["legs"])
+    actual=[l for l in state["legs"] if l["leg_id"] in expected]
+    if {l["leg_id"] for l in actual}!=expected:raise Denied("multicase_leg_evidence_incomplete")
+    for l in actual:
+        pin=pins[l["leg_id"]]
+        if (l["entry_side"]!=pin["side"] or l["entry_quantity"]>pin["quantity"]
+                or any(l["contract_identity"].get(k)!=v for k,v in pin["contract"].items()
+                       if k!="data_provider")):
+            raise ValueError("multicase observation attempt binding mismatch")
+    scoped=dict(state,legs=actual,markers=[m for m in state["markers"] if m["leg_id"] in expected],
+        pending_bindings=[bid for l in actual for bid in l["pending_bindings"]],
+        confirmed_case_scope=dict(case_index=index,initial_legs=[
+            dict(leg_id=lid,model_index=(identity[7] if len(identity)==8 else None))
+            for lid,pin in group["legs"].items() for identity in [json.loads(pin["trade_key"])]]),
+        multicase_case_index=index)
+    order=pinned_static_case_order(scoped,st,observation_case_index=index)
+    return scoped,st,cs,index,order
+
+
+def review_multicase_observation_exits(c,owner,run_id,*,engine,settings,samples,now,expected_state=None):
+    """Read-only static per-case exit review of real retained observations.
+
+    Scope every case to the immutable complete strategy hash and exact leg
+    pins, then reuse the existing confirmed-fill evaluators. Results contain
+    no proposed order terms, no quantities/prices to submit, no dispatch
+    candidates. Dynamic roll/re-entry/hedge and conditional exit evaluation
+    remain explicitly unavailable in this limited observation path.
+    """
+    from datetime import datetime,date
+    from math import isfinite
+    from groww_paper_candles import IST
+    if not isinstance(now,datetime) or now.utcoffset() is None:
+        raise ValueError("invalid observation review time")
+    state=_confirmed_review_state(c,owner,run_id,settings)
+    if expected_state is not None and state!=expected_state:
+        raise ValueError("observed case scope changed")
+    run=_live_run(c,owner,run_id)
+    if (run["snapshot"].get(MULTICASE_OBSERVATION_FLAG) is not True
+            or state.get("multicase_observation_only") is not True
+            or state.get("checkpoint_status")!="interrupted" or state.get("stop_requested") is not True):
+        raise Denied("multicase_observation_required")
+    _multicase_pins(run["snapshot"],owner,run_id,run["execution_account_id"],run["strategy_id"],run["strategy_revision"])
+    base=dict(source="confirmed_multicase_observation_review",run_id=str(run_id),account_id=state["account_id"],
+              session_day=state["session_day"],reviewed_at=now.isoformat(),execution_eligible=False,
+              live_orders_enabled=False,candidates=[],multicase_observation_only=True,
+              strategy_revision=run["strategy_revision"])
+    local=now.astimezone(IST)
+    if local.date().isoformat()!=state["session_day"]:return dict(base,state="session_changed",case_reviews=[])
+    if not isinstance(samples,dict):raise ValueError("invalid observed samples")
+    st,_=_normalized_review_settings(engine,settings)
+    results=[]
+    for group in run["snapshot"].get(MULTICASE_OBSERVATION_GROUPS,[]):
+        index=group["case_index"]
+        identity=dict(case_index=index,strategy_id=group["strategy_id"],strategy_revision=group["strategy_revision"],
+                      execution_eligible=False,live_orders_enabled=False,candidates=[])
+        try:ctx=_observed_static_case_context(run,state,owner,run_id,engine,st,index)
+        except Denied as exc:
+            results.append(dict(identity,state=str(exc)));continue
+        scoped,_,case,_,order=ctx
+        if scoped["pending_bindings"]:
+            results.append(dict(identity,state="pending_reconciliation"));continue
+        if scoped.get("basket_abort_requested"):
+            results.append(dict(identity,state="basket_recovery_required"));continue
+        if not any(l["remaining_quantity"] for l in scoped["legs"]):
+            results.append(dict(identity,state="flat"));continue
+        entries=[datetime.fromisoformat(m["timestamp"]).astimezone(IST)
+                 for m in scoped["markers"] if m["kind"]=="entry"]
+        if not entries:
+            results.append(dict(identity,state="entry_time_unavailable"));continue
+        last=max(entries)
+        day=(local.date()-date(1970,1,1)).days*1440
+        first=day+last.hour*60+last.minute+1;cutoff=day+min(local.hour*60+local.minute,930)
+        if last.date()!=local.date() or last>=local or first>=cutoff:
+            results.append(dict(identity,state="awaiting_completed_post_fill_bar"));continue
+        by_leg={l["leg_id"]:l for l in scoped["legs"]}
+        selected=[by_leg[lid] for lid in order]
+        leg_samples={};bad=False
+        for leg in selected:
+            contract=leg["contract_identity"];key=(contract["exchange"],contract["groww_symbol"])
+            rows=samples.get(key)
+            if (not isinstance(rows,(list,tuple)) or len(rows)>375
+                    or any(not isinstance(row,(list,tuple)) or len(row) not in (5,6) or type(row[0]) is not int for row in rows)):
+                bad=True;break
+            window=[tuple(row[:5]) for row in rows if first<=row[0]<cutoff]
+            if ([r[0] for r in window]!=list(range(first,cutoff))
+                    or any(any(type(v) not in (float,int) or not isfinite(v) or v<=0 for v in r[1:])
+                           or not r[3]<=min(r[1],r[4])<=max(r[1],r[4])<=r[2] for r in window)):
+                bad=True;break
+            leg_samples[key]=window
+        if bad:
+            results.append(dict(identity,state="incomplete_post_fill_bars" if len(selected)==1 else "incomplete_basket_marks"));continue
+        if len(selected)==1:
+            contract=selected[0]["contract_identity"];key=(contract["exchange"],contract["groww_symbol"])
+            outcome=_review_confirmed_single_leg_exit(c,owner,run_id,UUID(order[0]),engine=engine,
+                settings=settings,contract=contract,bars=leg_samples[key],now=now,_observation_context=ctx)
+        else:
+            marks=[(first+i,{key:window[i][4] for key,window in leg_samples.items()})
+                   for i in range(cutoff-first)]
+            outcome=_review_confirmed_basket_exit(c,owner,run_id,engine=engine,settings=settings,
+                leg_ids=[UUID(lid) for lid in order],bars=marks,leg_samples=leg_samples,now=now,_observation_context=ctx)
+        # Explicit read-only state name and only the reason/completed minute;
+        # never propagate evaluator order candidates, price or quantity.
+        if outcome["state"] in ("exit_signal_review","basket_exit_signal_review"):
+            results.append(dict(identity,state="observed_case_exit_signal",reason=outcome["reason"],
+                                trigger_minute=outcome["trigger_minute"]))
+        elif outcome["state"] in ("basket_adjustment_signal_review","basket_reentry_signal_review"):
+            results.append(dict(identity,state="dynamic_case_review_unavailable"))
+        else:results.append(dict(identity,state=outcome["state"]))
+    return dict(base,state="multicase_observation_review",case_reviews=results)
+
+
 def review_confirmed_single_leg_exit(c,owner,run_id,leg_id,*,engine,settings,contract,bars,now,exit_signal_minutes=None):
+    """Trusted normal single-case exit review; never a broker execution permit."""
+    return _review_confirmed_single_leg_exit(c,owner,run_id,leg_id,engine=engine,settings=settings,
+                contract=contract,bars=bars,now=now,exit_signal_minutes=exit_signal_minutes)
+
+
+def _review_confirmed_single_leg_exit(c,owner,run_id,leg_id,*,engine,settings,contract,bars,now,
+                                     exit_signal_minutes=None,_observation_context=None):
     """Trusted host review using the existing Builder single-leg evaluator.
 
     Input candles and signal minutes must come from the exact verified data
@@ -1111,7 +1256,7 @@ def review_confirmed_single_leg_exit(c,owner,run_id,leg_id,*,engine,settings,con
     from groww_paper_candles import IST
     if not isinstance(leg_id,UUID) or not isinstance(now,datetime) or now.utcoffset() is None:
         raise ValueError("invalid confirmed leg review scope")
-    state=_confirmed_review_state(c,owner,run_id,settings)
+    state=_confirmed_review_state(c,owner,run_id,settings) if _observation_context is None else _observation_context[0]
     leg=next((l for l in state["legs"] if l["leg_id"]==str(leg_id)),None)
     if leg is None:raise Denied("not_found")
     if contract!=leg["contract_identity"]:raise ValueError("review contract mismatch")
@@ -1147,12 +1292,15 @@ def review_confirmed_single_leg_exit(c,owner,run_id,leg_id,*,engine,settings,con
         raise ValueError("invalid completed exit signal minutes")
     # Use the original single-leg settings; never reinterpret a basket's
     # combined MTM/roll decisions as independent leg orders.
-    st,cases=_normalized_review_settings(engine,settings)
+    if _observation_context is None:
+        st,cases=_normalized_review_settings(engine,settings);observation_case_index=None
+    else:
+        _,st,case,observation_case_index,_=_observation_context;cases=[case]
     if len(cases)!=1 or len(cases[0]["legs"])!=1:
         return blocked("single_leg_strategy_required")
     cs=cases[0];G=st["general"]
     if state.get("confirmed_case_scope") is not None:
-        try:order=pinned_static_case_order(state,st)
+        try:order=pinned_static_case_order(state,st,observation_case_index=observation_case_index)
         except (ValueError,TypeError,KeyError,IndexError):return blocked("case_leg_mapping_unavailable")
         if order!=[str(leg_id)]:return blocked("case_leg_mapping_unavailable")
     target_progress=leg["target_progress"]
@@ -1242,6 +1390,13 @@ def confirmed_delta_inputs(engine,leg_specs,spot_samples,day,cutoff,session_date
 
 
 def review_confirmed_basket_exit(c,owner,run_id,*,engine,settings,leg_ids,bars,now,spot_samples=None,leg_samples=None,_risk_only=False):
+    """Trusted normal single-case basket exit review; no order submission."""
+    return _review_confirmed_basket_exit(c,owner,run_id,engine=engine,settings=settings,leg_ids=leg_ids,
+        bars=bars,now=now,spot_samples=spot_samples,leg_samples=leg_samples,_risk_only=_risk_only)
+
+
+def _review_confirmed_basket_exit(c,owner,run_id,*,engine,settings,leg_ids,bars,now,spot_samples=None,
+                                  leg_samples=None,_risk_only=False,_observation_context=None):
     """Read-only whole-basket risk review, not a broker execution instruction.
 
     Trusted host supplies exact case-leg mapping and complete, route-verified
@@ -1255,7 +1410,7 @@ def review_confirmed_basket_exit(c,owner,run_id,*,engine,settings,leg_ids,bars,n
     from groww_paper_candles import IST
     if not isinstance(now,datetime) or now.utcoffset() is None:
         raise ValueError("invalid basket review time")
-    state=_confirmed_review_state(c,owner,run_id,settings)
+    state=_confirmed_review_state(c,owner,run_id,settings) if _observation_context is None else _observation_context[0]
     base=dict(source="confirmed_basket_exit_review",run_id=str(run_id),
               account_id=state["account_id"],execution_eligible=False,live_orders_enabled=False)
     def blocked(reason):return dict(base,state=reason,legs=[])
@@ -1270,7 +1425,10 @@ def review_confirmed_basket_exit(c,owner,run_id,*,engine,settings,leg_ids,bars,n
         return blocked("flat")
     local=now.astimezone(IST)
     if local.date().isoformat()!=state["session_day"]:return blocked("session_changed")
-    st,cases=_normalized_review_settings(engine,settings)
+    if _observation_context is None:
+        st,cases=_normalized_review_settings(engine,settings);observation_case_index=None
+    else:
+        _,st,case,observation_case_index,_=_observation_context;cases=[case]
     if len(cases)!=1 or len(cases[0]["legs"])<2:
         return blocked("one_basket_case_required")
     cs=cases[0]
@@ -1311,7 +1469,7 @@ def review_confirmed_basket_exit(c,owner,run_id,*,engine,settings,leg_ids,bars,n
         except (KeyError,TypeError,ValueError,InvalidOperation,ZeroDivisionError):
             return blocked("auto_hedge_checkpoint_unavailable")
     if state.get("confirmed_case_scope") is not None and not (reentry or mixed or R["auto_hedge"]):
-        try:order=pinned_static_case_order(state,st)
+        try:order=pinned_static_case_order(state,st,observation_case_index=observation_case_index)
         except (ValueError,TypeError,KeyError,IndexError):return blocked("case_leg_mapping_unavailable")
         if not isinstance(leg_ids,list) or [str(x) for x in leg_ids]!=order:
             return blocked("case_leg_mapping_unavailable")
