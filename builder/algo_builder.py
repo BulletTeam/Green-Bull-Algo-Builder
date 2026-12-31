@@ -742,6 +742,13 @@ SOURCES = [
     ("rvol", "Relative Volume (Volume ÷ Vol SMA)", "প্রাইস অ্যাকশন / SMC"),
     ("vrpz", "VRP z-স্কোর (আগের দিনের ATM IV − Yang-Zhang ভোল, ৬০-দিনের z)", "ভোলাটিলিটি (অপশন ডেটা লাগে)"),
 ]
+# Explicit secondary index sources exist only in pinned historical setup
+# research. The canonical single-instrument compute_sources never fabricates
+# these arrays; normal model/trading boundaries reject a secondary binding.
+SECONDARY_INDEX_CODES=frozenset(("N50","BN","FIN","SEN"))
+SECONDARY_SOURCE_IDS=frozenset(("ref_open","ref_high","ref_low","ref_close","ref_volume"))
+SOURCES += [(key,"Secondary index "+key[4:].title()+" (historical only)","Paired index research")
+            for key in sorted(SECONDARY_SOURCE_IDS)]
 SRC_IDS = {s[0] for s in SOURCES}
 OPS = [("cross_above", "Crosses Above"), ("cross_below", "Crosses Below"), ("above", "Is Above"),
        ("below", "Is Below"), ("rising", "Is Rising"), ("falling", "Is Falling")]
@@ -1583,6 +1590,10 @@ def norm_settings(inp, *, mapped_binding=None, source_interval=None):
         G["size_mode"] = "fixed"
     if type(base_tf) is not int or base_tf<1:raise ValueError("Invalid source candle interval")
     if G["chart"] not in ("spot","prem"):raise ValueError("Invalid strategy chart basis")
+    secondary=G.get("secondary_index")
+    if "secondary_index" in G and (not isinstance(secondary,str) or secondary not in SECONDARY_INDEX_CODES
+            or G["chart"]!="spot" or mapped_binding is not None):
+        raise ValueError("Secondary index requires an exact supported historical spot-index binding")
     if G["tf"] % base_tf != 0 or G["tf"] < base_tf:
         raise ValueError("চার্ট TF %d মিনিটের গুণিতক হতে হবে (ডেটার ক্যান্ডেল %d মিনিট)" % (base_tf, base_tf))
     for c in st["cases"]:
@@ -1635,6 +1646,9 @@ def norm_settings(inp, *, mapped_binding=None, source_interval=None):
                 for side in ("left","right"):
                     if side+"_formula" in s:
                         s[side+"_formula"]=condition_formula(s,side)
+                referenced=set(slot_source_names(s,"left"))|set(slot_source_names(s,"right"))
+                if referenced & SECONDARY_SOURCE_IDS and secondary is None:
+                    raise ValueError("Secondary condition sources require a pinned secondary index")
     return st
 
 
@@ -2596,6 +2610,8 @@ def evaluate_leg_trade(cs, xs, ct, j, te, day_end, lot, G, size_state, now, sq, 
 def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=None, closed_rule_observations=None):
     st = norm_settings(raw)
     G = st["general"]
+    if G.get("secondary_index"):
+        raise ValueError("Secondary-index conditions are historical saved setup research only; Backtest/Paper/Live unavailable")
     # Formula checks can reject after candidate computation. Do not publish
     # incomplete audit observations to the caller when a model run fails.
     original_formula_audit=None
@@ -4718,7 +4734,7 @@ def _json_caller(caller, system, text, key):
 
 def copilot_idea(text, key, caller=None):
     """ট্রেডিং-আইডিয়া → একক বা মাল্টি-লেগ Case। LLM শুধু কাঠামো দেয়; প্রতিটি ক্ষেত্র whitelist ও norm_settings-এ যাচাই।"""
-    src = ", ".join(sorted(SRC_IDS - {"number"}))
+    src = ", ".join(sorted(SRC_IDS - SECONDARY_SOURCE_IDS - {"number"}))
     ops = ", ".join(o[0] for o in OPS)
     system = ("তুমি Green Bull Algo Builder-এর জন্য ট্রেডিং-আইডিয়াকে সেটিংস JSON-এ রূপান্তর করো। শুধু একটি JSON অবজেক্ট ফেরত দাও, অন্য কিছু নয়।\n"
               "একক-লেগ: {\"name\":str,\"action\":\"BUY\"|\"SELL\",\"opt\":\"CE\"|\"PE\",\"strike\":{\"mode\":\"offset\",\"off\":int}, "
@@ -4742,9 +4758,11 @@ def copilot_idea(text, key, caller=None):
         if part in out:
             lst = []
             for x in out[part] or []:
-                if x.get("l") not in SRC_IDS or x.get("l") == "number" or x.get("op") not in {o[0] for o in OPS}:
+                if x.get("l") not in SRC_IDS-SECONDARY_SOURCE_IDS or x.get("l") == "number" or x.get("op") not in {o[0] for o in OPS}:
                     raise ValueError("LLM অবৈধ শর্ত দিয়েছে: %s" % json.dumps(x, ensure_ascii=False)[:100])
                 r = x.get("r", "number")
+                if r in SECONDARY_SOURCE_IDS:
+                    raise ValueError("Secondary-index rules require explicit historical research binding")
                 if r not in SRC_IDS:
                     r = "number"
                 lst.append(slot(x["l"], x["op"], r, float(x.get("num", 0) or 0), join=("OR" if str(x.get("join", "AND")).upper() == "OR" else "AND")))
@@ -16188,17 +16206,63 @@ def paper_progress_count(t):
                          if e.get("kind")=="exit" and e.get("why") in ("T1","T2"))
 
 
+def paper_basket_target_parts(t):
+    """Exact modeled target parts, ordered by completed minute and leg index.
+
+    The model retains initial leg order and appends each re-entry/roll leg.
+    The ordinal distinguishes identical contracts even in one case. Never
+    treat a retained mark/runner exit or a dynamic leg count as a target.
+    """
+    if not t or not t.get("basket"):return []
+    legs=t.get("legs")
+    if not isinstance(legs,list):return None
+    parts=[];seen=set()
+    for i,leg in enumerate(legs):
+        if not isinstance(leg,dict):return None
+        details=leg.get("exit_details",[])
+        if not isinstance(details,list):return None
+        for event in details:
+            if not isinstance(event,dict):return None
+            if event.get("why") not in ("T1","T2"):continue
+            # Old checkpoints may contain only a target label and quantity.
+            # They cannot establish exact target identity or safe dedup.
+            try:
+                if (event.get("kind")!="exit" or leg["act"] not in ("BUY","SELL")
+                        or leg["opt"] not in ("CE","PE") or type(leg["strike"]) not in (int,float)
+                        or not math.isfinite(leg["strike"]) or leg["strike"]<=0
+                        or dt.date.fromisoformat(leg["expiry"]).isoformat()!=leg["expiry"]
+                        or type(leg["entry_minute"]) is not int or type(event["minute"]) is not int
+                        or not 0<leg["entry_minute"]<=event["minute"]
+                        or type(event["quantity"]) is not int or event["quantity"]<=0
+                        or type(event["lots"]) is not int or event["lots"]<=0
+                        or type(event["price"]) not in (int,float) or not math.isfinite(event["price"])
+                        or event["price"]<=0 or event["time"]!=hm_str(event["minute"]%1440)):
+                    return None
+                identity=(i,leg["act"],leg["opt"],leg["strike"],leg["expiry"],leg["entry_minute"],
+                          event["why"],event["minute"],event["quantity"],event["price"])
+            except (KeyError,TypeError,ValueError,OverflowError):return None
+            if identity in seen:continue
+            seen.add(identity);parts.append((identity,leg,event))
+    return sorted(parts,key=lambda x:(x[0][7],x[0][0],x[0][6]))
+
+
 def paper_diff(sess, today, now):
     """আগের টিকের সাথে তুলনা করে ঘটনা-লগ (ENTRY / PARTIAL / EXIT) বানায়।"""
     prev = sess.get("_prev", {})
+    # The preceding exact receipt survives checkpoint/recovery, unlike an
+    # inferred aggregate count which cannot identify distinct target slices.
+    prior_trades={_tkey(t):t for t in sess.get("today", [])}
     cur = {}
     for t in today:
         k = _tkey(t)
         nl = paper_progress_count(t)
         cur[k] = (bool(t["open"]), nl)
         new = k not in prev
+        ci=t.get("case_index")
+        basket_label=("Case %d"%(ci+1) if type(ci) is int and ci>=0 else "Basket case") if t.get("basket") else None
         if new:
-            paper_event(sess, now, "ENTRY", "%s %s | ইন %s @ %.2f | %d লট" % (t["case"], t["side"], t["in"], t["entry"], t["lots"]))
+            label=("%s · %s"%(basket_label,t["case"])) if basket_label else t["case"]
+            paper_event(sess, now, "ENTRY", "%s %s | ইন %s @ %.2f | %d লট" % (label, t["side"], t["in"], t["entry"], t["lots"]))
         if not t.get("basket"):
             # Single-leg model receipts can contain T1/T2 in the same bar,
             # including a terminal runner exit. The last leg is the runner
@@ -16214,15 +16278,31 @@ def paper_diff(sess, today, now):
                 if not t["open"]:
                     paper_event(sess, now, "EXIT", "%s | %s @ %.2f | নেট %+.0f" % (t["side"], t["reason"], t["exit"], t["net"]))
             continue
-        if new:
+        po, _ = prev.get(k, (True, 0))
+        if po:
+            previous=prior_trades.get(k)
+            prior=paper_basket_target_parts(previous) if previous or new else None
+            current=paper_basket_target_parts(t)
+            if prior is None or current is None:
+                paper_event(sess,now,"EVIDENCE","%s | Incomplete stored target identity; no target booking inferred"%basket_label)
+                prior=[];current=[]
+            prior_parts={identity for identity,_,_ in prior}
+            # On first observation the receipt may already include both
+            # targets and terminal exit. On recovery compare exact retained
+            # target identities, not the count of newly appended legs.
+            for ident,leg,event in current:
+                if ident in prior_parts:continue
+                paper_event(sess,now,"PARTIAL","%s | %s %s %s %s | %s %d units (%d lots) @ %.2f | %s" %
+                    (basket_label,leg["act"],leg["opt"],leg["strike"],leg["expiry"],event["why"],
+                     event["quantity"],event["lots"],event["price"],event["time"]),
+                    alert_key=(sess.get("id"),k,"basket_target",ident))
             if not t["open"]:
-                paper_event(sess, now, "EXIT", "%s | %s @ %.2f | নেট %+.0f" % (t["side"], t["reason"], t["exit"], t["net"]))
-        else:
-            po, pl = prev[k]
-            if po and not t["open"]:
-                paper_event(sess, now, "EXIT", "%s | %s @ %.2f | নেট %+.0f" % (t["side"], t["reason"], t["exit"], t["net"]))
-            elif t["open"] and nl > pl:
-                paper_event(sess, now, "PARTIAL", "%s | আংশিক বুকিং (লেগ %d)" % (t["side"], nl))
+                paper_event(sess, now, "EXIT", "%s · %s | %s @ %.2f | নেট %+.0f" % (basket_label,t["side"], t["reason"], t["exit"], t["net"]))
+            elif not new and previous and len(t.get("legs") or [])>len(previous.get("legs") or []):
+                # Preserve existing event visibility for leg additions, but
+                # do not call a roll/re-entry an observed target booking.
+                paper_event(sess,now,"PARTIAL","%s · %s | Basket leg count increased (%d)" %
+                            (basket_label,t["side"],len(t.get("legs") or [])))
     sess["_prev"] = cur
 
 
@@ -17732,6 +17812,8 @@ def _paper_start(payload, *, trusted=None, library_owner=None):
                 st=norm_settings(payload["settings"])
             finally:
                 BASE_TF=previous_base
+    if st["general"].get("secondary_index"):
+        raise ValueError("Secondary-index conditions are historical saved setup research only; Paper/Live unavailable")
     if st["general"].get("chart") == "prem":
         raise ValueError("পেপার ট্রেড এখন শুধু স্পট-সিগন্যাল মোডে চলে (প্রিমিয়াম-চার্ট মোডে নয়)")
     if trusted is not None:
@@ -19904,6 +19986,27 @@ function mappedSessionPanel() {
     'Historical instrument rule review';
   return dtl('mapped-session', !!binding, h('summary',{},title), body);
 }
+function pairedIndexPanel(){
+  const codes=['N50','BN','FIN','SEN'],primary=META?.info?.inst,selected=S.general.secondary_index||'';
+  const mapped=!!S.general.mapped_series,enabled=codes.includes(primary)&&!mapped;
+  const choices=codes.filter(x=>x!==primary&&enabled);
+  if(selected&&!choices.includes(selected))choices.push(selected);
+  const control=h('select',{'aria-label':'Pinned secondary index (historical research only)',disabled:!enabled&&!selected},
+    h('option',{value:'',selected:!selected},'None'),
+    ...choices.map(x=>h('option',{value:x,selected:x===selected,disabled:x===primary||!enabled},x+(x===primary||!enabled?' (unavailable)':''))));
+  control.onchange=()=>{
+    const next=control.value;
+    if(next&&!codes.includes(next)||next&&(next===primary||!enabled)){
+      control.value=selected;return;
+    }
+    if(next)S.general.secondary_index=next;else delete S.general.secondary_index;
+    setActive(null);persist();renderBuild();
+  };
+  return h('div',{class:'card'},h('div',{class:'body'},
+    F('Pinned secondary index (historical research only)',control),
+    h('div',{class:'note'},'Primary '+(codes.includes(primary)?primary:'unavailable')+' · exact legacy index-minute source. Use ref_open / ref_high / ref_low / ref_close / ref_volume in saved spot rules or formulas.'),
+    h('div',{class:'note'},'Save to Secure Library, then Screener → Saved Strategy Historical Entry Conditions. Both index sessions are read in one historical snapshot; missing minutes remain unknown. Standard Backtest, Paper and Live are unavailable for a secondary binding.')));
+}
 function renderBuild() {
   SW = [];
   const root = $('#t-build');
@@ -19917,6 +20020,7 @@ function renderBuild() {
     h('button', {id:'strategy_payoff', class:'btn g', disabled:!S.cases.length || !!S.general.mapped_series, on:{click:()=>openPayoff(Math.max(0,S.cases.findIndex(c=>c.on)))}}, 'Payoff & Risk'),
     h('div', {class:'note', style:'flex:1 1 100%'}, 'Single BUY/SELL বা multi-leg case বেছে hypothetical payoff দেখুন। Historical preview; live expiry/quote নয়।'))));
   if (document.body.dataset.privateBuilder) root.append(mappedSessionPanel());
+  root.append(pairedIndexPanel());
   root.append(dtl('gen', true, h('summary', {}, '① সাধারণ সেটিংস'),
     h('div', {class: 'body'},
       META.datasets ? F('ইনডেক্স (কোন ডেটায় ব্যাকটেস্ট)', h('select', {on: {change: async ev => { ev.target.disabled = true; const ok = await loadDS(ev.target.value); if (!ok) renderBuild(); }}}, ...META.datasets.map(d => h('option', {value: d.inst, selected: d.inst === META.info.inst}, d.name + (d.contracts ? '' : ' (অপশন নেই)'))))) : null,
@@ -19990,8 +20094,10 @@ try{
 }catch(_){}
 function conditionSourceCatalog(){
   const rows=Array.isArray(META?.sources)?META.sources:[];
-  const seen=new Set();
+  const seen=new Set(),used=conditionSourcesUsed();
   return rows.filter(row=>{
+    if(Array.isArray(row)&&typeof row[0]==='string'&&row[0].startsWith('ref_')&&
+       !S?.general?.secondary_index&&!used.has(row[0]))return false;
     if(!Array.isArray(row)||typeof row[0]!=='string'||typeof row[1]!=='string'||typeof row[2]!=='string'||seen.has(row[0]))return false;
     seen.add(row[0]);return true;
   });
@@ -20160,10 +20266,10 @@ const MIR_SWAP = {orbh: 'orbl', orbl: 'orbh', donhi: 'donlo', donlo: 'donhi', bb
 const MIR_OP = {cross_above: 'cross_below', cross_below: 'cross_above', above: 'below', below: 'above', rising: 'falling', falling: 'rising'};
 const MIR_NEUTRAL = new Set(['adx', 'atr', 'volume', 'volsma', 'bbw', 'rng', 'body', 'bodyp', 'bodyatr', 'uw', 'lw', 'uwp', 'lwp', 'minsopen', 'cprw', 'orbr', 'gap', 'insb', 'nr7', 'rvol', 'number']);
 function caseHasFormula(c){
-  return ['entry','exit'].some(part=>(c[part]||[]).some(s=>s.left_formula||s.right_formula));
+  return ['entry','exit'].some(part=>(c[part]||[]).some(s=>s.left_formula||s.right_formula||String(s.l).startsWith('ref_')||String(s.r).startsWith('ref_')));
 }
 function mirrorCase(c) {
-  if(caseHasFormula(c))throw Error('Custom formulas must be mirrored explicitly by the user.');
+  if(caseHasFormula(c))throw Error('Custom formulas and secondary-index conditions must be mirrored explicitly by the user.');
   const m = JSON.parse(JSON.stringify(c));
   m.opt = c.opt === 'CE' ? 'PE' : 'CE'; m.name = c.name + ' → ' + m.opt + ' মিরর';
   const fl = s => {
@@ -20424,7 +20530,7 @@ function caseCard(ci) {
   const body = h('div', {class: 'body'});
   body.append(h('div', {style: 'flex:1 1 100%;display:flex;gap:7px;flex-wrap:wrap'},
     h('button', {class: 'btn s', on: {click: () => { S.cases.splice(ci + 1, 0, JSON.parse(JSON.stringify(c))); S.cases[ci + 1].name += ' copy'; persist(); renderBuild(); $('#status').textContent = '✓ Case কপি হয়েছে (নিচে)'; }}}, '⎘ হুবহু কপি'),
-    h('button', {class: 'btn s', disabled:caseHasFormula(c),title:caseHasFormula(c)?'Custom formulas require manual mirroring':'',on: {click: () => { S.cases.splice(ci + 1, 0, mirrorCase(c)); persist(); renderBuild(); $('#status').textContent = '✓ ' + (c.opt === 'CE' ? 'PE' : 'CE') + ' মিরর তৈরি — শর্তগুলো চোখে দেখে নিন'; }}}, '🔁 ' + (c.opt === 'CE' ? 'PE' : 'CE') + ' মিরর কপি')),
+    h('button', {class: 'btn s', disabled:caseHasFormula(c),title:caseHasFormula(c)?'Custom formulas and secondary rules require manual mirroring':'',on: {click: () => { S.cases.splice(ci + 1, 0, mirrorCase(c)); persist(); renderBuild(); $('#status').textContent = '✓ ' + (c.opt === 'CE' ? 'PE' : 'CE') + ' মিরর তৈরি — শর্তগুলো চোখে দেখে নিন'; }}}, '🔁 ' + (c.opt === 'CE' ? 'PE' : 'CE') + ' মিরর কপি')),
     F('Case নাম', txtCtl(p + '.name')),
     FC('চালু', chkCtl(p + '.on')),
     F('⚡ Quick Template', (() => { const sl = h('select', {}, h('option', {value: ''}, '— বেছে নিন —'), ...Object.keys(META.case_templates).map(k => h('option', {value: k}, META.case_templates[k].name))); sl.addEventListener('change', () => { if (sl.value && confirm('এই Case-এর ট্রিগার/বাস্কেট/লেগ টেমপ্লেট দিয়ে বদলাবে। চালিয়ে যাবেন?')) applyTemplate(ci, sl.value); else sl.value = ''; }); return sl; })()),
@@ -24654,7 +24760,10 @@ function drawPaperStat() {
   }
   if (P.events && P.events.length) {
     root.append(h('h3', {}, 'ঘটনা-লগ'));
-    root.append(h('div', {class: 'card'}, h('div', {class: 'body'}, h('div', {class: 'scroll', style: 'flex:1 1 100%;max-height:230px', html: P.events.slice(-40).reverse().map(e => '<div style="margin:2px 0"><span style="color:var(--mut)">' + e.day.slice(5) + ' ' + e.t + '</span> <b style="color:' + ({ENTRY: '#7fe0a8', EXIT: '#ff9aa4', PARTIAL: '#f5c542'}[e.k] || '#fff') + '">' + e.k + '</b> ' + e.msg + '</div>').join('')}))));
+    const eventRows=P.events.slice(-40).reverse().map(e=>h('div',{style:'margin:2px 0'},
+      h('span',{style:'color:var(--mut)'},e.day.slice(5)+' '+e.t),' ',
+      h('b',{style:'color:'+({ENTRY:'#7fe0a8',EXIT:'#ff9aa4',PARTIAL:'#f5c542'}[e.k]||'#fff')},e.k),' ',e.msg));
+    root.append(h('div',{class:'card'},h('div',{class:'body'},h('div',{class:'scroll',style:'flex:1 1 100%;max-height:230px'},eventRows))));
   }
   if (P.trades && P.trades.length) {
     root.append(h('h3', {}, 'বন্ধ হওয়া ট্রেড (' + P.trades.length + ')'));
@@ -25123,6 +25232,7 @@ window.addEventListener('hashchange',()=>{
   if(CUR_TAB!==target||raw!==target)showTab(raw);
 });
 $('#run').addEventListener('click',async()=>{
+  if(S?.general?.secondary_index){const status=$('#status');if(status)status.textContent='Secondary-index rules are historical saved setup research only. Save to Secure Library and open Screener → Saved Strategy Historical Entry Conditions.';return;}
   if(GB_DRAFT_RECOVERY){const status=$('#status');if(status)status.textContent=GB_DRAFT_RECOVERY_BLOCKED;return;}
   const invalid=$('#t-build input[data-gb-draft-number][aria-invalid="true"]');
   if(invalid){

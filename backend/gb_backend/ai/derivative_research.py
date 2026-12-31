@@ -237,6 +237,8 @@ def historical_research(bundle,assumptions,engine=None):
             exposure_map=dict(strikes=exposure,market_wide=False,signed_positions_available=False),
             method='Exact provider-listed contracts; completed minute closes, not ticks. Model uses canonical European zero-dividend pricing, fixed user IV/rate and nominal expiry time. Same-minute close parity is descriptive, not simultaneous executable quotes. OI changes require consecutive minutes; OI maxima over selected strikes are candidate levels, not market-wide exposure or buyer/seller direction. Prior-level touch and next-close outcomes are retrospective, not a calibrated reversal forecast. Missing inputs remain unavailable.')
         if archived:
+            from .option_density import retained_probability_evidence
+            result["probability_distribution_evidence"]=retained_probability_evidence(bundle,series,spot,rate,expiry_cutoff)
             result.update(archive_session=True,spot_source=bundle['spot_source'],
                 contract_source=bundle['contract_source'],source_acquisition_available=False,
                 expiry_end_minute=end_minute,expiry_calendar=bundle['expiry_calendar'],

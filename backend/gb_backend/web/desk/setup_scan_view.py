@@ -2,7 +2,7 @@
 HTML = """
 <section aria-labelledby="setupScanHeading">
 <h4 id="setupScanHeading">Saved Strategy · Historical Entry Conditions</h4>
-<p>Read-only research of the exact saved strategy and index archive. Raw OHLC, candle structure, ORB, finite-window MA, Bollinger, Donchian and observed-volume conditions are supported when all necessary inputs exist. Recursive indicators and earlier sessions remain unknown. Exact selected-expiry/fixed-strike retained option sessions can provide single-contract premium condition evidence and multi-leg archive coverage. Dynamic mapping, exchange certification and full setup eligibility remain unknown; an occurrence is not a trade.</p>
+<p>Read-only research of the exact saved strategy and index archive. Raw OHLC, candle structure, ORB, finite-window MA, Bollinger, Donchian and observed-volume conditions are supported when all necessary inputs exist. Recursive indicators and earlier sessions remain unknown. Exact selected-expiry/fixed-strike retained option sessions can provide single-contract premium condition evidence and multi-leg archive coverage. An optional pinned different secondary index supports exact closed paired OHLC/volume buckets, not Backtest/Paper/Live. Dynamic mapping, exchange certification and full setup eligibility remain unknown; an occurrence is not a trade.</p>
 <div class="scan-controls">
 <label>Saved strategy revision<select id="setupScanStrategy"><option value="">Select saved strategy</option></select></label>
 <button id="setupScanRefresh" type="button">Refresh strategy revisions</button>
@@ -38,21 +38,28 @@ $('setupScanRefresh').onclick=async()=>{
   if(gen!==epoch||rev!==setupScanRefreshGeneration||$('workspace').hidden)return;
   if(!Array.isArray(r.items)||r.items.some(i=>typeof i.strategy_id!=='string'||typeof i.snapshot_hash!=='string'||! /^[a-f0-9]{64}$/.test(i.snapshot_hash)))throw Error('Invalid saved strategy list');
   setupScanItems=r.items;
-  for(const item of setupScanItems)$('setupScanStrategy').append(new Option(item.name+' · '+item.instrument+' · '+item.snapshot_hash.slice(0,12),item.strategy_id));
+  for(const item of setupScanItems)$('setupScanStrategy').append(new Option(item.name+' · '+item.instrument+(item.secondary_index?' + '+item.secondary_index+' (historical only)':'')+' · '+item.snapshot_hash.slice(0,12),item.strategy_id));
   $('setupScanStatus').textContent=setupScanItems.length+' authorized saved revisions'+(r.truncated?' (bounded list)':'')+'.';
  }catch(e){if(gen===epoch&&rev===setupScanRefreshGeneration&&!$('workspace').hidden)$('setupScanStatus').textContent=e.message;}
  finally{if(gen===epoch&&rev===setupScanRefreshGeneration){$('setupScanRefresh').disabled=false;setupScanControls();}}
 };
 function setupScanReceiptMatches(r,item,start,end){
- if(!r||r.strategy_id!==item.strategy_id||r.snapshot_hash!==item.snapshot_hash||r.instrument!==item.instrument||r.start!==start||r.end!==end||!['spot_entry_condition_only','saved_entry_condition_research'].includes(r.scope)||r.execution_eligible!==false||r.live!==false)return false;
+ if(!r||r.strategy_id!==item.strategy_id||r.snapshot_hash!==item.snapshot_hash||r.instrument!==item.instrument||r.start!==start||r.end!==end||!['spot_entry_condition_only','saved_entry_condition_research','paired_index_entry_condition_research'].includes(r.scope)||r.execution_eligible!==false||r.live!==false)return false;
  if(r.contract_mapping_verified!==false||r.calendar_verified!==false||r.provider_verified!==false||r.acquisition_cutoff_verified!==false||! /^[a-f0-9]{64}$/.test(r.evidence_sha256||''))return false;
- if(r.scope==='saved_entry_condition_research'&&(r.option_archive!=='upstox_option'||! /^[a-f0-9]{64}$/.test(r.contract_dataset_sha256||'')))return false;
+ if((r.scope==='saved_entry_condition_research'||r.option_archive)&&(r.option_archive!=='upstox_option'||! /^[a-f0-9]{64}$/.test(r.contract_dataset_sha256||'')))return false;
+ const paired=r.scope==='paired_index_entry_condition_research';
+ if(paired!==!!item.secondary_index)return false;
+ if(paired&&(r.secondary_source?.instrument!==item.secondary_index||r.secondary_source?.instrument===r.instrument||
+   r.secondary_source?.spot_source!=='legacy_gb_spot'||r.secondary_source?.first!==start||r.secondary_source?.last!==end||
+   r.secondary_source?.option_archive!==null||! /^[a-f0-9]{64}$/.test(r.secondary_dataset_sha256||'')||
+   ! /^[a-f0-9]{64}$/.test(r.paired_input_sha256||'')))return false;
  if(!Array.isArray(r.cases)||!Array.isArray(r.days)||!Array.isArray(r.limitations)||!Array.isArray(r.supported_sources))return false;
  const cases=new Set(r.cases.map(c=>c.case_index));
  if(cases.size!==r.cases.length)return false;
  let prior='';
  for(const day of r.days){
   if(typeof day.day!=='string'||day.day<start||day.day>end||day.day<=prior||! /^[a-f0-9]{64}$/.test(day.observation_sha256||'')||!Array.isArray(day.cases))return false;
+  if(paired&&(!day.secondary_evidence||! /^[a-f0-9]{64}$/.test(day.secondary_evidence.observation_sha256||'')))return false;
   const seen=new Set();
   for(const c of day.cases){
    if(!cases.has(c.case_index)||seen.has(c.case_index)||c.full_setup_state!=='unknown_contract_and_execution_evidence'||!Array.isArray(c.samples))return false;
@@ -64,6 +71,8 @@ function setupScanReceiptMatches(r,item,start,end){
 }
 function renderSetupScan(r){
  const host=$('setupScanResults');host.replaceChildren(node('p',r.instrument+' · '+r.timeframe_minutes+' minute · exact revision '+r.snapshot_hash),node('p','Receipt SHA-256 '+r.evidence_sha256));
+ if(r.secondary_source)host.append(node('p','Pinned secondary index '+r.secondary_source.instrument+' · '+r.secondary_source.spot_source),
+    node('p','Paired input SHA-256 '+r.paired_input_sha256),node('p','Secondary dataset SHA-256 '+r.secondary_dataset_sha256));
  for(const line of r.limitations)host.append(node('p',line));
  host.append(node('p','Supported sources for this revision: '+r.supported_sources.join(', ')));
  const cases=new Map(r.cases.map(c=>[c.case_index,c]));
@@ -71,6 +80,12 @@ function renderSetupScan(r){
  for(const day of r.days){
   const section=node('details','');section.className='research-card';section.open=true;
   section.append(node('summary',day.day+' · '+day.minute_count+' stored minutes'),node('p',day.nominal_grid_complete?'Complete nominal minute grid; exchange calendar unverified.':'Missing or incomplete nominal grid.'),node('p','Input SHA-256 '+day.observation_sha256));
+  if(day.secondary_evidence){
+   const e=day.secondary_evidence;
+   section.append(node('p','Secondary stored minutes '+e.minute_count+' / 375 · missing '+e.missing_minutes+
+     ' · complete chart buckets '+(e.complete_chart_buckets??'Unknown')+' / '+(e.aligned_chart_buckets??'Unknown')+
+     ' · volume-known buckets '+(e.volume_known_buckets??'Unknown')),node('p','Secondary observation SHA-256 '+e.observation_sha256));
+  }
   labTable(section,['Case','Entry evidence state','Observed matches','Unknown bars','Full setup'],day.cases.map(c=>[cases.get(c.case_index)?.name,c.state.replaceAll('_',' '),c.matches,c.unknown_bars,'Unknown — contracts and eligibility unverified']));
   for(const c of day.cases)if(c.contract_evidence?.length){
    section.append(node('p',(cases.get(c.case_index)?.name||'Case')+' · retained contract session evidence'));
@@ -78,7 +93,7 @@ function renderSetupScan(r){
   }
   for(const c of day.cases)if(c.samples.length){
    section.append(node('p',(cases.get(c.case_index)?.name||'Case')+' · sample occurrences'+(c.samples_truncated?' (first 10 only)':'')));
-   labTable(section,['Closed at (IST)','Open','High','Low','Close','Condition','Operand evidence'],c.samples.map(x=>[x.closed_at,x.open,x.high,x.low,x.close,x.condition_state,x.conditions.map(v=>'Rule '+(v.slot_index+1)+': '+(v.left??'Unknown')+' / '+(v.right??'Unknown')+' · '+v.state).join('; ')]));
+   labTable(section,['Closed at (IST)','Open','High','Low','Close','Condition','Operand evidence',...(r.secondary_source?['Secondary closed bucket']:[])],c.samples.map(x=>[x.closed_at,x.open,x.high,x.low,x.close,x.condition_state,x.conditions.map(v=>'Rule '+(v.slot_index+1)+': '+(v.left??'Unknown')+' / '+(v.right??'Unknown')+' · '+v.state).join('; '),...(r.secondary_source?[JSON.stringify(x.secondary_bar||{})]:[])]));
   }
   host.append(section);
  }
@@ -102,14 +117,14 @@ $('setupScanRun').onclick=async()=>{
 $('setupScanExport').onclick=()=>{if(setupScanReceipt&&!$('workspace').hidden)scanDownloadBlob('greenbull-setup-research.json',new Blob([JSON.stringify(setupScanReceipt,null,2)],{type:'application/json'}));};
 $('setupScanExcel').onclick=()=>{
  const r=setupScanReceipt;if(!r||$('workspace').hidden)return;
- const results=[['Day','Case','Entry state','Matches','Unknown bars','Full setup','Stored minutes','Observation SHA256','Contract evidence']];
- const occurrences=[['Day','Case','Closed IST','Open','High','Low','Close','Condition','Operand evidence']];
+ const results=[['Day','Case','Entry state','Matches','Unknown bars','Full setup','Stored minutes','Observation SHA256','Contract evidence','Secondary alignment']];
+ const occurrences=[['Day','Case','Closed IST','Open','High','Low','Close','Condition','Operand evidence','Secondary closed bucket']];
  for(const d of r.days)for(const c of d.cases){
-  results.push([d.day,c.case_index,c.state,c.matches,c.unknown_bars,c.full_setup_state,d.minute_count,d.observation_sha256,JSON.stringify(c.contract_evidence||[])]);
-  for(const x of c.samples)occurrences.push([d.day,c.case_index,x.closed_at,x.open,x.high,x.low,x.close,x.condition_state,JSON.stringify(x.conditions)]);
+  results.push([d.day,c.case_index,c.state,c.matches,c.unknown_bars,c.full_setup_state,d.minute_count,d.observation_sha256,JSON.stringify(c.contract_evidence||[]),JSON.stringify(d.secondary_evidence||{})]);
+  for(const x of c.samples)occurrences.push([d.day,c.case_index,x.closed_at,x.open,x.high,x.low,x.close,x.condition_state,JSON.stringify(x.conditions),JSON.stringify(x.secondary_bar||{})]);
  }
  const definitions=[['Case','Name','Trigger','Enabled','Entry conditions','Leg mapping'],...r.cases.map(c=>[c.case_index,c.name,c.trigger,c.enabled,JSON.stringify(c.entry_conditions),JSON.stringify(c.legs)])];
- const provenance=[['Field','Value'],['Strategy revision',r.snapshot_hash],['Instrument',r.instrument],['Timeframe minutes',r.timeframe_minutes],['Start',r.start],['End',r.end],['Source',r.source],['Method',r.method],['Evidence SHA256',r.evidence_sha256],['Option archive',r.option_archive||'Unavailable'],['Contract dataset SHA256',r.contract_dataset_sha256||'Unavailable'],...r.limitations.map(x=>['Limitation',x])];
+ const provenance=[['Field','Value'],['Strategy revision',r.snapshot_hash],['Instrument',r.instrument],['Timeframe minutes',r.timeframe_minutes],['Start',r.start],['End',r.end],['Source',r.source],['Method',r.method],['Evidence SHA256',r.evidence_sha256],['Option archive',r.option_archive||'Unavailable'],['Contract dataset SHA256',r.contract_dataset_sha256||'Unavailable'],['Secondary source',JSON.stringify(r.secondary_source||{})],['Secondary dataset SHA256',r.secondary_dataset_sha256||'Unavailable'],['Paired input SHA256',r.paired_input_sha256||'Unavailable'],...r.limitations.map(x=>['Limitation',x])];
  scanDownloadBlob('greenbull-setup-research.xlsx',scanWorkbook([{name:'Daily evidence',rows:results},{name:'Occurrences',rows:occurrences},{name:'Saved rules',rows:definitions},{name:'Provenance',rows:provenance}]));
 };
 """
