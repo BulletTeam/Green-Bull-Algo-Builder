@@ -467,8 +467,8 @@ def exercise_paper_alert(pools,owner,other,run,expected):
                 form=page.locator("#quantPaperAlertForm")
                 expect(form.locator('[name=run_id] option[value="'+str(run)+'"]')).to_have_count(1)
                 expect(form.locator('[name=run_id] option[value="'+str(live)+'"]')).to_have_count(0)
-                form.locator('[name=name]').fill(definition["name"]);form.locator('[name=run_id]').select_option(str(run))
-                form.locator('[name=operator]').select_option("gte");form.locator('[name=threshold]').fill(threshold)
+                form.locator('[name=paper_name]').fill(definition["name"]);form.locator('[name=run_id]').select_option(str(run))
+                form.locator('[name=paper_operator]').select_option("gte");form.locator('[name=paper_threshold]').fill(threshold)
                 with page.expect_response(lambda r:r.url.endswith(scope+"/create")) as created:
                     form.get_by_role("button",name="Save and enable Paper rule",exact=True).click()
                 assert created.value.ok,created.value.text()

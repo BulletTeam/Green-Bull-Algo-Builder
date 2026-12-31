@@ -12,10 +12,10 @@ HTML=r"""<details class="card" id="quantConfiguredAlerts"><summary>Configure ret
 <label>Threshold <input name="threshold" type="number" step="any" required></label>
 <button type="submit">Save and enable rule</button></fieldset></form>
 <form id="quantPaperAlertForm"><fieldset disabled><legend>Retained Paper model P&amp;L rule</legend><p>Informational threshold on one selected persisted synthetic Paper run. Not a trade, real position, or strategy SL/target event. At most one positive notice per modeled session day; no provider or external delivery.</p>
-<label>Name <input name="name" maxlength="100" required></label>
+<label>Name <input name="paper_name" maxlength="100" required></label>
 <label>Exact Paper run <select name="run_id" required style="width:100%;max-width:100%"><option value="">No reconciled run selected</option></select></label>
-<label>Model total P&amp;L <select name="operator"><option value="lte">At or below (loss threshold)</option><option value="gte">At or above (profit threshold)</option></select></label>
-<label>Signed threshold (₹) <input name="threshold" type="number" step="0.01" required></label>
+<label>Model total P&amp;L <select name="paper_operator"><option value="lte">At or below (loss threshold)</option><option value="gte">At or above (profit threshold)</option></select></label>
+<label>Signed threshold (₹) <input name="paper_threshold" type="number" step="0.01" required></label>
 <button type="submit">Save and enable Paper rule</button></fieldset></form>
 <button type="button" id="quantConfiguredAlertRefresh">Refresh rules and evidence</button>
 <p id="quantConfiguredAlertStatus" role="status"></p><div id="quantConfiguredAlertRows"></div></details>"""
@@ -90,7 +90,7 @@ JS=r"""const quantConfiguredAlerts=(()=>{
   mutate('/api/workspace/alerts/create',body,r=>{if(!valid(r)||r.enabled!==true||r.live!==false||r.execution_eligible!==false)throw Error('Activation not confirmed');form.reset();timeframeFields();});
  };
  paperForm.onsubmit=e=>{e.preventDefault();const value=k=>paperForm.elements.namedItem(k)?.value??'';
-  const body={name:value('name').trim(),run_id:value('run_id'),operator:value('operator'),threshold:value('threshold'),timeframe:'paper_run'};
+  const body={name:value('paper_name').trim(),run_id:value('run_id'),operator:value('paper_operator'),threshold:value('paper_threshold'),timeframe:'paper_run'};
   if(!body.name||!uuid.test(body.run_id)||!body.threshold)return;
   mutate('/api/workspace/alerts/create',body,r=>{if(!valid(r)||r.enabled!==true||r.live!==false||r.execution_eligible!==false||r.criteria.timeframe!=='paper_run'||r.criteria.run_id!==body.run_id)throw Error('Paper rule activation not confirmed');paperForm.reset();});
  };
