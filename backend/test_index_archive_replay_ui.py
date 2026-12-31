@@ -64,7 +64,7 @@ const report={exchange:'INDEX',symbol:'N50',source:'legacy_gb_spot',timeframe:'i
  source_snapshot_sha256:'70eada849edcedd2a661f5568ac0b48c9ed4b570b394299a22f65facfa1d0cfb',
  bars:[{day:'2025-10-21 09:15'},{day:'2025-10-21 09:17'}]};
 const hash=x=>createHash('sha256').update(x).digest('hex');
-const receiptOf=r=>({report_id:'11111111-2222-3333-4444-555555555555',created_at:'2026-12-31T00:00:00+00:00',
+const receiptOf=r=>({report_id:'11111111-2222-3333-4444-555555555555',created_at:'2026-12-31T05:30:00.123456+05:30',
  private:true,canonical_json:replayCanonicalJSON(r),evidence_sha256:hash(replayCanonicalJSON(r))});
 let receipt,libraryItem,deny=false,pending=null,defer=false;
 async function api(path,body){
@@ -82,6 +82,13 @@ const fileOf=raw=>({size:Buffer.byteLength(raw),text:async()=>raw});
  receipt=receiptOf(report);libraryItem={report_id:receipt.report_id,created_at:receipt.created_at,digest:receipt.evidence_sha256,
   exchange:report.exchange,symbol:report.symbol,timeframe:report.timeframe,as_of:report.as_of};
  assert.equal(await indexReplayDigest({scope:sourceScope,rows}),report.source_snapshot_sha256);
+ assert.equal(indexReplayReceiptClock('2026-12-31T00:00:00Z'),true);
+ assert.equal(indexReplayReceiptClock('2026-12-31T05:30:00.123456+05:30'),true);
+ assert.equal(indexReplayReceiptClock('2026-12-30T19:00:00-05:00'),true);
+ assert.equal(indexReplayReceiptClock('2026-12-31T05:30:00'),false);
+ assert.equal(indexReplayReceiptClock('2026-12-31T05:30:00+25:00'),false);
+ assert.equal(indexReplayUTC('2026-12-31T05:30:00+05:30'),false); // source close must remain UTC
+
  await refreshResearchLibrary();
  const row=$('labLibrary').children[0],replay=row.children.find(x=>x.textContent==='Replay retained minutes');
  assert.ok(replay);await replay.onclick();

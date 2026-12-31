@@ -26,6 +26,12 @@ const indexReplayDay=x=>typeof x==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(x)&&
  Number.isFinite(Date.parse(x+'T00:00:00Z'))&&new Date(x+'T00:00:00Z').toISOString().slice(0,10)===x;
 const indexReplayMinute=x=>Number.isSafeInteger(x)&&x>=0&&x<=4102444800000&&x%60000===0;
 const indexReplayUTC=x=>typeof x==='string'&&/(?:Z|[+]00:00)$/.test(x)&&Number.isFinite(Date.parse(x));
+// Saved receipt creation time comes from PostgreSQL timestamptz and may
+// legitimately carry the session's explicit offset (e.g. +05:30). Keep the
+// exact bytes for receipt/checkpoint identity; observation as_of remains UTC.
+const indexReplayReceiptClock=x=>typeof x==='string'&&
+ /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.test(x)&&Number.isFinite(Date.parse(x));
+
 const indexReplayKeys=(x,keys)=>!!x&&typeof x==='object'&&!Array.isArray(x)&&
  Object.keys(x).length===keys.length&&keys.every(k=>Object.hasOwn(x,k));
 const indexReplaySourceKeys=['exchange','symbol','source','interval_seconds','scope_first_day','scope_last_day','window_days',
@@ -50,7 +56,7 @@ async function indexReplayDigest(value){
 async function indexReplayValidate(report,receipt){
  const r=report,s=r?.source_scope,rows=r?.chart_minutes,n=rows?.length,first=rows?.[0],last=rows?.at?.(-1);
  if(!receipt||receipt.private!==true||!indexReplayUUID(receipt.report_id)||!indexReplayHash(receipt.evidence_sha256)||
-    !indexReplayUTC(receipt.created_at)||r?.snapshot_kind!=='index_archive_snapshot_v1'||r.snapshot_saveable!==true||
+    !indexReplayReceiptClock(receipt.created_at)||r?.snapshot_kind!=='index_archive_snapshot_v1'||r.snapshot_saveable!==true||
     r.exchange!=='INDEX'||r.timeframe!=='intraday'||!['N50','BN','FIN','SEN'].includes(r.symbol)||r.source!=='legacy_gb_spot'||
     ![5,10,20].includes(r.window)||!['point_in_time_verified','live','execution_eligible'].every(k=>r[k]===false)||
     !indexReplayHash(r.source_snapshot_sha256)||!indexReplayUTC(r.as_of)||!Array.isArray(rows)||n<1||n>480||
@@ -90,7 +96,7 @@ function indexReplayCheckpoint(state){
 function indexReplayValidateCheckpoint(c){
  if(!indexReplayKeys(c,indexReplayCheckpointKeys)||c.version!==1||c.mode!==INDEX_REPLAY_MODE||
     !indexReplayUUID(c.report_id)||!indexReplayHash(c.evidence_sha256)||!indexReplayHash(c.source_snapshot_sha256)||
-    !indexReplayUTC(c.created_at)||c.exchange!=='INDEX'||c.timeframe!=='intraday'||!['N50','BN','FIN','SEN'].includes(c.symbol)||
+    !indexReplayReceiptClock(c.created_at)||c.exchange!=='INDEX'||c.timeframe!=='intraday'||!['N50','BN','FIN','SEN'].includes(c.symbol)||
     c.source!=='legacy_gb_spot'||![5,10,20].includes(c.window)||!indexReplayUTC(c.as_of)||
     !indexReplayMinute(c.cursor_close_ms)||!Array.isArray(c.pins)||c.pins.length>12||
     c.pins.some(x=>!indexReplayMinute(x))||new Set(c.pins).size!==c.pins.length||
