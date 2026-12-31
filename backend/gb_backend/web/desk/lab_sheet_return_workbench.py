@@ -1,4 +1,5 @@
 """Explicit typed, read-only capture of a pinned Sheet return range in Workbench."""
+from .lab_typed_series_pivot import JS as TYPED_PIVOT_JS
 JS = r"""
 const dockSheetReturnSHA=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const dockSheetReturnUUID=x=>typeof x==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(x);
@@ -110,9 +111,12 @@ function dockPinnedSheetReturnWorkbench(host,l){
    dockNumericChart(out,chartRows,[['Selected endpoint return (%)',row=>row.value]],'Pinned Sheet endpoint return (%) — exact selected cells');
    labTable(out,['Sheet cell','Exact formula','From','Through','Return (%)','Unit','Source endpoints and acquisition'],
     rows.map(row=>[row.cell,row.formula,row.start,row.end,row.value,row.unit,row.lineage.map(x=>x.day+' · acquired '+x.fetched_at+' · '+x.report_id+' · '+x.evidence_sha256).join(' | ')]));
+   dockTypedSeriesPivot(out,projection,digest,current);
   }catch(error){if(gen===epoch&&request===rev&&mutation===dockMutation&&box.isConnected&&dockCurrent()===l)status.textContent=error.message;}
   finally{busy=false;if(box.isConnected)capture.disabled=false;}
  });
  box.append(pick,colLabel,firstLabel,lastLabel,capture,status,out);host.append(box);
 }
 """
+
+JS+=TYPED_PIVOT_JS

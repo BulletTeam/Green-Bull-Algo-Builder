@@ -143,7 +143,7 @@ function dockNew(kind,template=false){
  if(template)lab.panels=DOCK_TEMPLATES[kind].map(tool=>({id:dockId(),tool,wide:false,note:''}));
  dockState.labs.push(lab);dockState.active=lab.id;dockChange();
 }
-function dockDispose(){dockClearLinkedHighlight();dockChartClearCursor();for(const view of dockCharts.values())view.remember();dockCharts.clear();for(const c of dockRenderers)c.dispose();dockRenderers=[];dockReadController?.abort();dockReadController=null;}
+function dockDispose(){dockClearLinkedHighlight();dockTypedPivotInvalidateAll();dockChartClearCursor();for(const view of dockCharts.values())view.remember();dockCharts.clear();for(const c of dockRenderers)c.dispose();dockRenderers=[];dockReadController?.abort();dockReadController=null;}
 function clearDock(){
  dockCommandsClose(false);linkedReplayReset();acquiredReplayReset();
  dockStopAutosave();dockShapeReset();dockProjectItems=[];$('dockProjectSearch').value='';$('dockProjectFavoritesOnly').checked=false;dockResetRevisions();dockProjectRequest++;dockProject=null;dockProjectBusy=false;dockLayoutBusy=false;dockFocus=null;dockChartReset();dockChartControls(null);dockEvidenceCache.clear();$('dockProjects').replaceChildren();$('dockProjectName').value='';$('dockProjectStatus').textContent='';$('dockUpdateProject').disabled=true;$('dockOpenProject').disabled=true;$('dockSaveAs').disabled=true;$('dockListProjects').disabled=false;
@@ -153,7 +153,7 @@ function clearDock(){
  $('dockCanvas').append(node('p','Create a blank Lab or restore your saved workspace.'));dockResetHistory();
 }
 function dockChange(){dockClearLinkedHighlight();dockMutation++;dockSelectionRequest++;dockRemember();renderDock();dockScheduleAutosave();}
-function dockTouch(){dockClearLinkedHighlight();dockMutation++;dockInvalidateLinkedSheets();dockRemember();dockShapeControls();dockScheduleAutosave();}
+function dockTouch(){dockClearLinkedHighlight();dockTypedPivotInvalidateAll();dockMutation++;dockInvalidateLinkedSheets();dockRemember();dockShapeControls();dockScheduleAutosave();}
 function dockContext(l=dockCurrent()){const value={kind:l.kind,members:l.members,strategy:l.strategy};if(l.kind==='portfolio'&&l.benchmark)value.benchmark=l.benchmark;if(l.kind==='portfolio'&&l.book)value.book=l.book;return value;}
 function dockPanelContext(p,l){const group=l.groups?.find(g=>g.id===p.group_id);return group?{kind:l.kind,...group.context}:p.context?{kind:l.kind,...p.context}:l;}
 function dockCapture(l){const value={members:l.members,strategy:l.strategy};if(l.draft)value.draft=l.draft;if(l.engine_scope)value.engine_scope=l.engine_scope;if(l.benchmark)value.benchmark=l.benchmark;if(l.book)value.book=l.book;if(l.risk_terms)value.risk_terms=l.risk_terms;return structuredClone(value);}
@@ -620,7 +620,7 @@ async function dockSaveProject(update,auto=false){
  }catch(e){if(gen===epoch&&req===dockProjectRequest){$('dockProjectStatus').textContent=e.message;if($('dockProjectAutosave').checked)dockStopAutosave('Autosave stopped · '+e.message+' · local edits retained.');}}
  finally{if(gen===epoch&&req===dockProjectRequest){dockProjectBusy=false;dockProjectControls();}}
 }
-$('dockProjectName').oninput=()=>{dockClearLinkedHighlight();dockMutation++;dockScheduleAutosave();};
+$('dockProjectName').oninput=()=>{dockClearLinkedHighlight();dockTypedPivotInvalidateAll();dockMutation++;dockScheduleAutosave();};
 $('dockProjectTags').onchange=dockMetaEdit;$('dockProjectFavorite').onchange=dockMetaEdit;
 $('dockProjectSearch').oninput=()=>dockProjectListRender();$('dockProjectFavoritesOnly').onchange=()=>dockProjectListRender();
 $('dockProjectAutosave').onchange=()=>{if($('dockProjectAutosave').checked){$('dockAutoStatus').textContent='Autosave enabled · named project only';}else dockStopAutosave('Autosave off');};

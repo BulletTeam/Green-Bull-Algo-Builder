@@ -96,6 +96,11 @@ CHECKS=r'''
  assert.deepEqual(projection.rows.map(x=>x.value),['9007199254740993',null,null,'0']);
  assert.deepEqual(projection.rows.map(x=>x.state),['observed','reported_volume_null','observation_absent_in_pinned_report','observed']);
  assert.equal(projection.graph_evidence_sha256,fixture.packet.evidence_sha256);
+ const digest=await dockSheetReturnDigest(projection),grouped=await dockTypedPivotProject(projection,digest,1,4,'month','sum',()=>true);
+ assert.equal(grouped.groups[0].values.sum,'9007199254740993');assert.equal(grouped.source_graph_sha256,fixture.packet.evidence_sha256);
+ assert.equal(grouped.groups[0].members[0].path.length,3);assert.equal(grouped.groups[0].members[0].path[2].sheet_id,fixture.terminal);
+ const swapped=structuredClone(projection);swapped.rows[0].sources[0].report_id=fixture.target;
+ await assert.rejects(()=>dockTypedPivotProject(swapped,digest,1,4,'month','sum',()=>true));
  const forged=structuredClone(fixture.packet);forged.sheets.find(x=>x.sheet.sheet_id===fixture.target).result.cells.A1.value='9007199254740992';
  await assert.rejects(()=>dockGraphMatch(forged,draft,fixture.target));
  assert.throws(()=>dockLinkedSeriesSpec(forged,fixture.target,lab,'volume','A',1,4));
@@ -111,6 +116,10 @@ CHECKS=r'''
  assert(table.textContent.includes('9007199254740993')&&table.textContent.includes('reported_volume_null')&&table.textContent.includes('observation_absent_in_pinned_report'));
  assert([fixture.target,fixture.middle,fixture.terminal].every(id=>table.textContent.includes(id)));
  assert(!w.host.all().some(x=>x.textContent.includes('raw archive memo hidden')));
+ const pivot=button(w.host,'Group selected captured typed rows');assert(pivot);await pivot.onclick();assert.equal(calls.length,2);
+ assert(w.host.all().some(x=>x.attrs['aria-label']==='Captured typed pivot — Known reported volume sum (count)'));
+ assert(w.host.all().some(x=>x.tag==='table'&&x.textContent.includes(fixture.terminal)&&x.textContent.includes('9007199254740993')));
+ dockTypedPivotInvalidateAll();assert(pivot.disabled);assert(!w.host.all().some(x=>x.attrs['aria-label']==='Captured typed pivot — Known reported volume sum (count)'));
  const highlight=button(w.host,'Highlight exact linked A1');
  assert(highlight&&!button(w.host,'Highlight exact linked A2')&&!button(w.host,'Highlight exact linked A3'));
  const before=JSON.stringify(lab);

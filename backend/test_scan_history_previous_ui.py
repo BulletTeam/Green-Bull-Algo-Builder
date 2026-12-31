@@ -11,7 +11,7 @@ class HistoricalScanPreviousUITests(TestCase):
         src = (Path(__file__).parent / "gb_backend/web/desk/research.py").read_text()
         state = src[src.index("let scanRevision=0"):src.index("const scanCondition=")]
         request = src[src.index("function scanRequest()"):src.index("function duplicateScanName(")]
-        current = src[src.index("function scanResetPreviousPages()"):src.index("$('scanReset').onclick")]
+        current = src[src.index("function scanDateKey("):src.index("$('scanReset').onclick")]
         history = src[src.index("function showScanHistoryDay()"):src.index("for(const id of ['scanSearch','scanState','scanSort'])")]
         fixture = r"""
 
@@ -26,7 +26,7 @@ function node(tag,text=''){
 const $=id=>{if(!nodes.has(id))nodes.set(id,node(id));return nodes.get(id);};
 const Option=function(text,value){return {...node('option',text),value};};
 const scanButton=(label,onclick)=>({...node('button',label),onclick});
-const scanCriteria=()=>({exchange:'NSE',timeframe:'daily',filters:{group:'all',children:[]}});
+const scanCriteria=()=>({exchange:'NSE',as_of:null,timeframe:'daily',symbols:[],filters:{group:'all',children:[]}});
 const api=(path,payload)=>new Promise((resolve,reject)=>pending.push({path,payload,resolve,reject}));
 const labTable=(host,h,rows)=>host.append({rows});
 let epoch=1;
@@ -41,14 +41,24 @@ const hist={live:false,execution_eligible:false,days:[day],criteria_sha256:'a',w
 
 """
         checks = r"""
-const hex='a'.repeat(64),cursor='00000000-0000-0000-0000-000000000001';
+const hex='a'.repeat(64),uid=n=>'00000000-0000-0000-0000-'+String(n).padStart(12,'0'),cursor=uid(50);
 const rangeStart='2026-12-01',rangeEnd='2026-12-12';
-const dayRow=(date,symbol)=>({...day,cutoff_day:date,evidence_sha256:'b'.repeat(64),items:[{symbol}]});
-const window=(start,count,next,nextStart,symbol)=>({live:false,execution_eligible:false,criteria_sha256:hex,evidence_sha256:'c'.repeat(64),window_start:start,
- window_end:new Date(Date.parse(start+'T00:00:00Z')+(count-1)*86400000).toISOString().slice(0,10),range_end:rangeEnd,method:'Exact stored daily',next,next_start:nextStart,
- days:Array.from({length:count},(_,i)=>dayRow(new Date(Date.parse(start+'T00:00:00Z')+i*86400000).toISOString().slice(0,10),symbol+i))});
-const first=window(rangeStart,7,cursor,'2026-12-08','FIRST'),second=window(rangeStart,7,null,'2026-12-08','SECOND'),later=window('2026-12-08',5,null,null,'LATER');
+const dateAt=(start,i)=>new Date(Date.parse(start+'T00:00:00Z')+i*86400000).toISOString().slice(0,10);
+const dayRow=(date,symbol,num,next)=>({...day,cutoff_day:date,evidence_sha256:'b'.repeat(64),criteria_sha256:hex,criteria:{...scanCriteria(),as_of:date},
+ source:'stored_yahoo_daily',as_of_cutoff_exclusive:dateAt(date,1),next,scanned:50,counts:{match:50,no_match:0,unknown:0},coverage:{observed_on_cutoff:50,older_observation:0,unavailable:0,matched_on_cutoff:50,matched_older:0},
+ transition_counts:{new_observation_match:0,continuing_match:50,prior_unknown_match:0,older_match:0,no_match:0,unknown:0},
+ items:Array.from({length:50},(_,i)=>({symbol:symbol+i,instrument_id:uid(num+i+1),exchange:'NSE',state:'match',observation_sha256:hex,conditions:[],observations:1,day:date,fetched_at:date+'T14:00:00+05:30',transition:{state:'continuing_match',prior_conditions:[]}}))});
+const window=(start,count,next,nextStart,symbol,num=0)=>({live:false,execution_eligible:false,criteria:scanCriteria(),criteria_sha256:hex,evidence_sha256:'c'.repeat(64),window_start:start,
+ window_end:dateAt(start,count-1),range_end:rangeEnd,method:'Exact stored daily',next,next_start:nextStart,
+ days:Array.from({length:count},(_,i)=>dayRow(dateAt(start,i),symbol,num,next))});
+const first=window(rangeStart,7,cursor,'2026-12-08','FIRST'),second=window(rangeStart,7,null,'2026-12-08','SECOND',50),later=window('2026-12-08',5,null,null,'LATER');
 async function check(){
+ assert.equal(scanHistoryReceiptMatches(first,scanCriteria(),null,rangeStart,rangeEnd),true);
+ for(const alter of [r=>r.days.pop(),r=>r.days[1].cutoff_day=r.days[0].cutoff_day,r=>r.window_end='2026-12-06',
+   r=>r.days[1].items[0].symbol='OTHER',r=>r.days[0].coverage.unavailable=1,r=>r.days[0].transition_counts.continuing_match=49,
+   r=>r.days[0].items[0].fetched_at='2026-12-02T00:00:00+05:30',r=>r.next_start='2026-12-09']){
+   const broken=structuredClone(first);alter(broken);assert.equal(scanHistoryReceiptMatches(broken,scanCriteria(),null,rangeStart,rangeEnd),false);
+ }
  $('scanHistoryStart').value=rangeStart;$('scanHistoryEnd').value=rangeEnd;
  let action=$('scanHistoryRun').onclick(),p=next('/api/workspace/scans/history');p.resolve(first);await action;
  assert.equal(scanHistory,first);assert.equal($('scanHistoryPrevious').disabled,true);const req=scanHistoryRequest;
@@ -68,9 +78,9 @@ async function check(){
  action=$('scanHistoryNext').onclick();p=next('/api/workspace/scans/history');p.resolve(second);await action;epoch++;$('scanHistoryPrevious').onclick();assert.equal(scanHistory,second);assert.equal(scanHistoryPrevious.length,0);
  clearScanHistory();assert.equal(scanHistory,null);assert.equal($('scanHistoryPrevious').disabled,true);
  action=$('scanHistoryRun').onclick();p=next('/api/workspace/scans/history');p.resolve({...first,evidence_sha256:'invalid'});await action;
- action=$('scanHistoryNext').onclick();p=next('/api/workspace/scans/history');p.resolve(second);await action;assert.equal($('scanHistoryPrevious').disabled,true);
+ assert.equal(scanHistory,null);assert.equal($('scanHistoryNext').disabled,true);assert.equal($('scanHistoryPrevious').disabled,true);
  action=$('scanHistoryRun').onclick();p=next('/api/workspace/scans/history');p.resolve(first);await action;
- for(let i=0;i<10;i++){action=$('scanHistoryNext').onclick();p=next('/api/workspace/scans/history');p.resolve(window(rangeStart,7,cursor,'2026-12-08','PAGE'+i));await action;}
+ for(let i=0;i<10;i++){action=$('scanHistoryNext').onclick();p=next('/api/workspace/scans/history');p.resolve(window(rangeStart,7,uid((i+2)*50),'2026-12-08','PAGE'+i,(i+1)*50));await action;}
  assert.equal(scanHistoryPrevious.length,8);
  action=$('scanHistoryNext').onclick();p=next('/api/workspace/scans/history');$('scanHistoryStart').value='2026-12-02';$('scanHistoryStart').onchange();p.resolve(second);await action;
  assert.equal(scanHistory,null);assert.equal(scanHistoryPrevious.length,0);assert.equal($('scanHistoryPrevious').disabled,true);
