@@ -19,7 +19,126 @@ HTML=r"""<details class="card" id="quantConfiguredAlerts"><summary>Configure ret
 <button type="submit">Save and enable Paper rule</button></fieldset></form>
 <button type="button" id="quantConfiguredAlertRefresh">Refresh rules and evidence</button>
 <p id="quantConfiguredAlertStatus" role="status"></p><div id="quantConfiguredAlertRows"></div></details>"""
-JS=r"""const quantConfiguredAlerts=(()=>{
+JS=r"""// Read-only presentation of the two receipts already verified by the server.
+// This checks presentation scope and shape; it does not recompute the server
+// SHA-256 or assert a fresh/real-time market or Paper worker observation.
+function gbRetainedAlertReceipt(rule,receipt,positive=false){
+ const hash=/^[a-f0-9]{64}$/,uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+ const day=value=>typeof value==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(value)&&Number.isFinite(Date.parse(value+'T00:00:00Z'))&&new Date(value+'T00:00:00Z').toISOString().slice(0,10)===value;
+ const stamp=value=>typeof value==='string'&&value.length<=40&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/.test(value)&&Number.isFinite(Date.parse(value));
+ const scalar=value=>typeof value==='string'&&value.length<=128&&/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(value)&&Number.isFinite(Number(value));
+ const same=(a,b)=>{if(a===b)return true;if(!a||!b||typeof a!=='object'||typeof b!=='object'||Array.isArray(a)!==Array.isArray(b))return false;const ak=Object.keys(a).sort(),bk=Object.keys(b).sort();return ak.length===bk.length&&ak.every((k,i)=>k===bk[i]&&same(a[k],b[k]));};
+ const cents=v=>typeof v==='string'&&/^-?\d{1,13}\.\d{2}$/.test(v)?BigInt(v.replace('.','')):null;
+ const reviewed=(row,segment,key)=>{if(!row||row.segment!==segment||row.trade_day!==key||!day(key)||!hash.test(row.evidence_digest)||!hash.test(row.batch_digest)||!Array.isArray(row.spans))return false;if(row.status==='closed')return row.spans.length===0;if(row.status!=='open'||!row.spans.length)return false;let last=-1;for(const span of row.spans){if(!Array.isArray(span)||span.length!==2||!span.every(Number.isSafeInteger)||span[0]<0||span[1]>1440||span[0]>=span[1]||span[0]<last)return false;last=span[1];}return true;};
+ const close=row=>Date.parse(row.trade_day+'T00:00:00+05:30')+row.spans.at(-1)[1]*60000;
+ const invalid=()=>({kind:'invalid',lines:['Receipt scope or evidence is inconsistent; refresh required.'],rows:[]});
+ if(receipt==null)return {kind:'absent',lines:['No retained evidence yet.'],rows:[]};
+ try{
+  const c=rule.criteria,r=receipt,frame=c.timeframe||'daily',paper=frame==='paper_run';
+  const expected=({daily:'stored_yahoo_daily',weekly:'stored_yahoo_daily',intraday:'stored_upstox_equity_provider_final',paper_run:'persisted_paper_model_ledger'})[frame];
+  if(!expected||!uuid.test(rule.scan_id)||!hash.test(rule.digest)||r.scan_id!==rule.scan_id||r.scan_digest!==rule.digest||
+     r.source!==expected||(r.timeframe||'daily')!==frame||!hash.test(r.receipt_sha256)||!hash.test(r.criteria_sha256)||
+     !stamp(r.checked_at)||r.live!==false||r.execution_eligible!==false||!Array.isArray(r.items)||
+     !['match','no_match','unavailable'].includes(r.state)||(positive&&r.state!=='match'))return invalid();
+  const source=paper?'Persisted simulated Paper model ledger':frame==='intraday'?'Stored Upstox provider-final equity minutes':'Stored Yahoo daily equity observations';
+  const lines=[source,'Checked '+r.checked_at,'Receipt SHA-256 '+r.receipt_sha256],rows=[];
+  if(paper){
+   if(r.synthetic_only!==true||r.live_orders_enabled!==false||
+      !['run_id','strategy_id','saved_strategy_revision','engine_settings_sha256','dataset_sha256'].every(k=>typeof c[k]==='string'&&r[k]===c[k])||
+      !uuid.test(c.run_id)||!uuid.test(c.strategy_id)||!hash.test(c.saved_strategy_revision)||!hash.test(c.engine_settings_sha256)||!hash.test(c.dataset_sha256)||
+      r.dedup_day!==r.model_day)return invalid();
+  }
+  if(r.state==='unavailable'){
+   if(r.items.length!==0||r.observed_day!=null&&!day(r.observed_day))return invalid();
+   lines.push('Unavailable: no matching observation established.');
+   if(typeof r.reason==='string'&&r.reason.length<=128)lines.push('Recorded reason: '+r.reason);
+   if(r.observed_day)lines.push('Candidate observation day '+r.observed_day+' (not accepted as a match)');
+   return {kind:'accepted',state:r.state,sha:r.receipt_sha256,lines,rows,day:r.observed_day,checked:r.checked_at};
+  }
+  if(!day(r.observed_day))return invalid();
+  lines.push((paper?'Model session day ':'Observed session day ')+r.observed_day);
+  if(paper){
+   if(r.model_day!==r.observed_day||r.dedup_day!==r.model_day||!stamp(r.observed_minute)||!stamp(r.updated_at)||
+      Date.parse(r.observed_minute)>Date.parse(r.checked_at)||Date.parse(r.updated_at)>Date.parse(r.checked_at)||
+      !Number.isSafeInteger(r.model_minute)||r.model_minute<=0||r.observed_minute.slice(0,10)!==r.model_day||
+      !r.observed_minute.endsWith('+05:30')||r.model_minute!==(Date.parse(r.observed_minute)+19800000)/60000||!Number.isSafeInteger(r.version)||r.version<=0||
+      !Number.isSafeInteger(r.committed_orders)||r.committed_orders<1||r.committed_orders>1000||
+      !hash.test(r.checkpoint_receipt_sha256)||!hash.test(r.ledger_sha256)||r.items.length!==1)return invalid();
+   const i=r.items[0],cond=i?.condition,total=cents(i?.model_total_pnl),closed=cents(r.closed_trade_pnl),open=cents(r.open_trade_mtm),threshold=cents(c.threshold);
+   if(total===null||closed===null||open===null||threshold===null||closed+open!==total||
+      !['gte','lte'].includes(c.operator)||i.state!==r.state||cond?.field!=='model_total_pnl'||cond.operator!==c.operator||
+      cond.threshold!==c.threshold||cond.matched!==(r.state==='match')||
+      (c.operator==='gte'?total>=threshold:total<=threshold)!==cond.matched)return invalid();
+   lines.push('Model observation '+r.observed_minute+' · checkpoint v'+r.version,'Simulated orders '+r.committed_orders+' · not actual execution',
+      'Run '+r.run_id,'Saved Library revision '+r.saved_strategy_revision,'Engine input SHA-256 '+r.engine_settings_sha256,
+      'Dataset SHA-256 '+r.dataset_sha256,'Checkpoint receipt SHA-256 '+r.checkpoint_receipt_sha256,'Model ledger SHA-256 '+r.ledger_sha256);
+   rows.push(['Model total P&L ₹'+i.model_total_pnl,c.operator+' ₹'+c.threshold,'Closed ₹'+r.closed_trade_pnl+' · open MTM ₹'+r.open_trade_mtm]);
+  }else{
+   if(!Array.isArray(c.symbols)||!c.symbols.length||c.symbols.length>8||new Set(c.symbols).size!==c.symbols.length||
+      !['NSE','BSE'].includes(c.exchange)||r.items.length!==c.symbols.length||
+      new Set(r.items.map(x=>x?.symbol)).size!==c.symbols.length||new Set(r.items.map(x=>x?.instrument_id)).size!==c.symbols.length)return invalid();
+   const calendar=r.calendar,segment=c.exchange+'_EQ';
+   if(frame==='daily'){
+    if(!reviewed(calendar,segment,r.observed_day)||calendar.status!=='open')return invalid();
+    lines.push('Retained completed-session scan · '+c.symbols.length+' exact symbol(s)');
+   }else if(frame==='weekly'){
+    const rd=calendar?.reviewed_days,n=calendar?.expected_sessions;
+    if(!day(r.week_start)||!day(r.week_end_exclusive)||r.dedup_day!==r.week_start||calendar?.week_start!==r.week_start||
+       calendar.week_end_exclusive!==r.week_end_exclusive||Date.parse(r.week_end_exclusive)-Date.parse(r.week_start)!==7*86400000||
+       !Array.isArray(rd)||rd.length!==7||!Number.isSafeInteger(n)||n<1||n>7||
+       rd.some((x,i)=>!reviewed(x,segment,x?.trade_day)||Date.parse(x.trade_day)!==Date.parse(r.week_start)+i*86400000)||
+       rd.filter(x=>x.status==='open').length!==n||rd.filter(x=>x.status==='open').at(-1)?.trade_day!==r.observed_day||
+       !Number.isSafeInteger(r.verified_periods)||r.verified_periods<1||r.verified_periods>131||!day(r.history_first)||
+       r.history_first>r.week_start||!hash.test(calendar.calendar_evidence_sha256)||!hash.test(r.observation_evidence_sha256)||!hash.test(r.input_sha256))return invalid();
+    lines.push('Reviewed week '+r.week_start+' to '+r.week_end_exclusive+' (end exclusive)',
+      n+' reviewed sessions · '+r.verified_periods+' contiguous qualified week(s)','Calendar evidence SHA-256 '+calendar.calendar_evidence_sha256);
+   }else{
+    if(!reviewed(calendar,segment,r.observed_day)||calendar.status!=='open'||r.trade_day!==r.observed_day||r.dedup_day!==r.trade_day||
+       r.interval_seconds!==60||!stamp(r.observed_minute)||r.observed_minute.slice(0,10)!==r.observed_day||
+       !Number.isSafeInteger(r.expected_minutes)||r.expected_minutes<1||r.expected_minutes>1440||
+       r.observed_minutes!==r.expected_minutes||!Number.isSafeInteger(r.span_minutes)||r.span_minutes<1||
+       r.span_minutes>r.observed_minutes||!hash.test(r.input_sha256))return invalid();
+    const midnight=Date.parse(r.trade_day+'T00:00:00+05:30'),cutoff=Date.parse(r.checked_at);let total=0,last=null,lastSpan=0;
+    for(const [a,b] of calendar.spans){let observed=0;for(let m=a;m<b;m++)if(midnight+m*60000+65000<=cutoff){observed++;last=midnight+m*60000;}if(observed){total+=observed;lastSpan=observed;}}
+    if(total!==r.expected_minutes||lastSpan!==r.span_minutes||last!==Date.parse(r.observed_minute))return invalid();
+    lines.push('Last retained completed minute '+r.observed_minute,r.observed_minutes+'/'+r.expected_minutes+' completed minutes · '+r.span_minutes+' in latest reviewed span');
+   }
+   for(const i of r.items){
+    if(!i||!c.symbols.includes(i.symbol)||i.exchange!==c.exchange||i.day!==r.observed_day||
+       !uuid.test(i.instrument_id)||!['match','no_match'].includes(i.state)||!stamp(i.fetched_at)||
+       Date.parse(i.fetched_at)>Date.parse(r.checked_at)||!hash.test(i.observation_sha256))return invalid();
+    if(frame!=='intraday'&&Date.parse(i.fetched_at)<close(frame==='daily'?calendar:calendar.reviewed_days.filter(x=>x.status==='open').at(-1)))return invalid();
+    if(frame==='intraday'&&(i.minute_start!==r.observed_minute||Date.parse(i.fetched_at)<Date.parse(r.observed_minute)+60000||
+       Date.parse(r.checked_at)<Date.parse(r.observed_minute)+65000||!hash.test(i.source_digest)||!hash.test(i.identity_digest)||!hash.test(i.mapping_digest)))return invalid();
+    const summary=[i.exchange+' '+i.symbol+' · '+i.state,'Acquired '+i.fetched_at,'Observation SHA-256 '+i.observation_sha256];
+    if(i.conditions!==undefined){
+     const f=c.filters,cond=i.conditions?.[0];
+     if(!Array.isArray(i.conditions)||i.conditions.length!==1||!cond||!f||!['gt','gte','lt','lte','eq','cross_above','cross_below'].includes(cond.op)||
+        cond.op!==f.op||!same(cond.left_operand,f.left)||!same(cond.right_operand,f.right)||
+        !scalar(cond.left)||!scalar(cond.right)||cond.matched!==(i.state==='match'))return invalid();
+     summary.push('Observed '+cond.left+' '+cond.op+' '+cond.right);
+     if(cond.op.startsWith('cross_')){
+      if(!scalar(cond.previous_left)||!scalar(cond.previous_right))return invalid();
+      summary.push('Previous '+cond.previous_left+' vs '+cond.previous_right);
+     }
+    }else summary.push('Literal condition values not retained for this scan.');
+    rows.push(summary);
+   }
+   if((r.state==='match')!==r.items.some(x=>x.state==='match'))return invalid();
+  }
+  return {kind:'accepted',state:r.state,sha:r.receipt_sha256,lines,rows,day:r.observed_day,checked:r.checked_at};
+ }catch(_){return invalid();}
+}
+function gbRetainedAlertComparison(latest,positive){
+ if(latest.kind==='invalid'||positive.kind==='invalid')return 'Evidence not comparable; refresh required.';
+ if(positive.kind==='absent')return latest.state==='match'?'Matching evaluation has no retained positive receipt; refresh required.':'No immutable positive receipt retained.';
+ if(latest.kind==='absent')return 'No current evaluation; prior positive receipt retained separately.';
+ if(latest.state==='unavailable')return 'Latest evaluation unavailable. Prior positive is historical evidence, not a current match.';
+ if(latest.state==='no_match')return 'Latest evaluation did not match. Prior positive remains retained separately.';
+ if(latest.sha===positive.sha)return 'Latest evaluation and immutable positive are the same receipt.';
+ return 'Latest evaluation matches; the separately retained positive receipt is not replaced by this evaluation.';
+}
+const quantConfiguredAlerts=(()=>{
  const panel=document.getElementById('quantConfiguredAlerts'),form=document.getElementById('quantConfiguredAlertForm');
  const paperForm=document.getElementById('quantPaperAlertForm'),paperFields=paperForm.querySelector('fieldset'),runSelect=paperForm.elements.run_id;
  const fields=form.querySelector('fieldset'),inputs=document.getElementById('quantAlertOperands'),status=document.getElementById('quantConfiguredAlertStatus'),rows=document.getElementById('quantConfiguredAlertRows'),refresh=document.getElementById('quantConfiguredAlertRefresh');
@@ -39,18 +158,19 @@ JS=r"""const quantConfiguredAlerts=(()=>{
  function lock(v){fields.disabled=v;paperFields.disabled=v||runSelect.options.length<=1;refresh.disabled=v;for(const b of rows.querySelectorAll('button'))b.disabled=v;}
  function clear(){generation++;controller?.abort();controller=null;busy=false;rows.replaceChildren();status.textContent='';form.reset();timeframeFields();paperForm.reset();runSelect.replaceChildren(new Option('No reconciled run selected',''));lock(true);}
  function valid(r){return r&&uuid.test(r.scan_id)&&hash.test(r.digest)&&typeof r.name==='string'&&typeof r.enabled==='boolean'&&Number.isSafeInteger(r.revision)&&r.revision>0&&r.criteria&&(Array.isArray(r.criteria.symbols)||(r.criteria.timeframe==='paper_run'&&uuid.test(r.criteria.run_id)&&hash.test(r.criteria.saved_strategy_revision)&&hash.test(r.criteria.engine_settings_sha256)&&hash.test(r.criteria.dataset_sha256)));}
- function receiptView(r,title){
-  const section=node('details','');section.append(node('summary',title));
-  if(!r){section.append(node('p','No retained evidence yet.'));return section;}
-  const known=['match','no_match','unavailable'].includes(r.state)&&hash.test(r.receipt_sha256)&&r.live===false&&r.execution_eligible===false;
-  if(!known){section.append(node('p','Unverified receipt shape; refresh required.'));return section;}
-  section.append(node('p',r.state+(r.timeframe==='paper_run'?' · model session day ':' · reviewed day ')+(r.observed_day||'unavailable')+(r.observed_minute?' · minute '+r.observed_minute:'')+' · SHA-256 '+r.receipt_sha256));
-  const pre=node('pre',JSON.stringify(r,null,2));pre.style.whiteSpace='pre-wrap';pre.style.overflowWrap='anywhere';section.append(pre);return section;
+ function receiptView(r,view,title){
+  const section=node('details','');section.append(node('summary',title));if(view.state)section.append(node('p','State: '+view.state));
+  for(const line of view.lines){const p=node('p',line);p.style.overflowWrap='anywhere';section.append(p);}
+  for(const row of view.rows){const group=node('div','');group.className='card';for(const line of row){const p=node('p',line);p.style.overflowWrap='anywhere';group.append(p);}section.append(group);}
+  if(view.kind!=='accepted')return section;
+  const raw=node('details',''),pre=node('pre',JSON.stringify(r,null,2));pre.style.whiteSpace='pre-wrap';pre.style.overflowWrap='anywhere';raw.append(node('summary','Exact server-retained receipt JSON'),pre);section.append(raw);
+  return section;
  }
  function render(r,g,u){
   const card=node('article','');card.className='card';card.style.overflowWrap='anywhere';card.append(node('h3',r.name),node('p',(r.enabled?'Enabled':'Disabled')+' · revision '+r.revision+' · '+(r.criteria.timeframe||'daily')+' · '+(r.criteria.timeframe==='paper_run'?'Synthetic Paper run '+r.criteria.run_id:r.criteria.exchange+' '+r.criteria.symbols.join(', '))));
   const definition=node('details','');const condition=node('pre',JSON.stringify(r.criteria.timeframe==='paper_run'?r.criteria:r.criteria.filters,null,2));condition.style.whiteSpace='pre-wrap';condition.style.overflowWrap='anywhere';definition.append(node('summary','Exact stored condition · '+r.digest.slice(0,12)),condition);card.append(definition);
-  card.append(receiptView(r.latest,'Latest evaluation'),receiptView(r.positive_receipt,'Newest immutable positive receipt'));
+  const latest=gbRetainedAlertReceipt(r,r.latest),positive=gbRetainedAlertReceipt(r,r.positive_receipt,true);
+  card.append(node('p',gbRetainedAlertComparison(latest,positive)),receiptView(r.latest,latest,'Latest evaluation'),receiptView(r.positive_receipt,positive,'Newest immutable positive receipt'));
   const toggle=node('button',r.enabled?'Disable rule':'Enable rule');toggle.type='button';
   toggle.onclick=()=>{if(!current(g,u)||busy)return;return mutate('/api/workspace/scans/alerts/set',{scan_id:r.scan_id,digest:r.digest,enabled:!r.enabled},result=>{
     if(result.scan_id!==r.scan_id||result.digest!==r.digest||result.enabled===r.enabled)throw Error('Rule change not confirmed.');
