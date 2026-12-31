@@ -371,6 +371,32 @@ const quantPaper=(()=>{
   host.append(table);
   if(r.markers_truncated===true)host.append(node('p','Display limited to a bounded number of markers.'));
  }
+ function validatePaperLedgerMarkers(r){
+  if(r.marker_source!=='paper_model_ledger')return;
+  const e=r.execution_evidence,fills=e?.committed_markers,seen=new Set();
+  // The server returns the retained synthetic ledger as well as its bounded
+  // display projection. A changed or duplicated display marker is not proof.
+  if(e?.source!=='paper_model_ledger'||e.synthetic_only!==true||e.live_orders_enabled!==false||
+     !Array.isArray(fills)||fills.length>1000||e.committed_orders!==fills.length||
+     r.markers.length!==Math.min(fills.length,400)||r.markers_truncated!==(fills.length>400))
+   throw Error('Unexpected stored Paper fill ledger');
+  const expected=fills.map(f=>{
+   const time=f?.minute*60000-19800000;
+   if(!f||!uuid.test(f.id??'')||seen.has(f.id)||f.source!=='paper_model_ledger'||
+      !['entry','partial','exit'].includes(f.kind)||!Number.isSafeInteger(f.minute)||f.minute<=0||
+      !Number.isSafeInteger(r.observed_minute)||f.minute>=r.observed_minute||
+      Math.floor(f.minute/1440)!==Math.floor(r.observed_minute/1440)||
+      !Number.isSafeInteger(time)||time<0||!Number.isSafeInteger(f.quantity)||f.quantity<=0||
+      typeof f.premium!=='number'||!Number.isFinite(f.premium)||f.premium<=0||
+      typeof f.contract_label!=='string'||!f.contract_label.length||f.contract_label.length>100)
+    throw Error('Unexpected stored Paper model fill');
+   seen.add(f.id);
+   return {id:f.id,kind:f.kind,time_ms:time,contract_label:f.contract_label,quantity:f.quantity,
+           premium:f.premium,source:f.source};
+  }).slice(-400).sort((a,b)=>a.time_ms-b.time_ms);
+  if(r.markers.some((m,i)=>!m||Object.keys(expected[i]).some(key=>m[key]!==expected[i][key])))
+   throw Error('Unexpected stored Paper marker projection');
+ }
  function validatedPaperReceipt(r,item){
   // An older server/summary may not have a revision receipt. Never display
   // the current Library hash, a guessed case or a total from a partial list.
@@ -565,6 +591,7 @@ const quantPaper=(()=>{
        !Number.isSafeInteger(item.version)||item.version<1||
        !Number.isSafeInteger(r.version)||r.version<item.version)
       throw Error('Unexpected Paper chart evidence or stale checkpoint version');
+    validatePaperLedgerMarkers(r);
     paperReceipt=validatedPaperReceipt(r,item);
     out.textContent='Paper checkpoint '+r.version+' · '+r.checkpoint_status+' · Simulated, not broker fills';
     if(r.bars.length){

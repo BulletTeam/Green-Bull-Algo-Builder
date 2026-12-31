@@ -4,7 +4,7 @@ from .instrument_research import summarize, MAX_BARS
 from datetime import date
 from decimal import InvalidOperation
 from .research_evidence import canonical
-from gb_ai_quant import cost_sensitivity
+from gb_ai_quant import cost_sensitivity, CALC_CONTEXT as REPLAY_CONTEXT
 
 RULE = 'v5_sma20_50_v4_kaufman14_v1'
 COST = D('0.001')  # Illustrative 10 bps per side, not a broker tariff.
@@ -33,7 +33,8 @@ def validated_replay_history(rows,limit=MAX_BARS):
         # Use the existing canonical OHLC summary validator. The optional
         # private helper introduced in another branch is not a dependency.
         try:
-            summarize(chunk)
+            with localcontext(REPLAY_CONTEXT):
+                summarize(chunk)
             for r in chunk:
                 if date.fromisoformat(r['day']).isoformat()!=r['day']:
                     raise ValueError('noncanonical observation date')
@@ -60,8 +61,7 @@ def current_rule(rows):
     closes,_=validated_replay_history(rows)
     if len(rows) < WARMUP:
         return None
-    with localcontext() as ctx:
-        ctx.prec = 40
+    with localcontext(REPLAY_CONTEXT):
         bullish, er = _signal(closes)
         return dict(rule=RULE, signal='long' if bullish else 'cash', as_of=rows[-1]['day'],
                     efficiency_ratio14=format(er.quantize(D('0.0001')), 'f'),
@@ -82,8 +82,7 @@ def replay(rows):
                       'Drawdown measured only at period endpoints, not intraperiod.'])
     if len(rows) < WARMUP+6*HORIZON+1:
         return result
-    with localcontext() as ctx:
-        ctx.prec = 40
+    with localcontext(REPLAY_CONTEXT):
         strategy = benchmark = peak = D(1)
         maxdd = D(0)
         wins = active = 0

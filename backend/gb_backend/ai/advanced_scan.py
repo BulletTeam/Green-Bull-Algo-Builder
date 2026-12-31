@@ -140,7 +140,7 @@ def validate_universe(symbols):
     if len(set(symbols))!=len(symbols):raise ValueError("duplicate scan symbol")
     return sorted(symbols)
 MATH=("add","subtract","multiply","divide")
-DISPLAY_COLUMNS=("symbol","state","exchange","close","change_pct","volume","day","fetched_at")
+DISPLAY_COLUMNS=("symbol","state","exchange","close","change_pct","volume","day","fetched_at","matched_conditions")
 DISPLAY_SORTS=("symbol","close","change_pct","volume")
 DISPLAY_STATES=("all","match","no_match","unknown")
 
