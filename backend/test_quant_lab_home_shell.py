@@ -160,7 +160,35 @@ gbChatPage='res';quickBacktest.onclick();assert.equal(scrolled,1);
         allowlist=doc.split("const postOperations=new Set([",1)[1].split("]);",1)[0]
         self.assertIn("'labs/engines'",allowlist)
         self.assertNotIn("options/depth",allowlist)
-        self.assertNotIn("options/history",allowlist)
+        for op in ("labs/options/history/expiries","labs/options/history/contracts","labs/options/history/read",
+                   "labs/options/history/snapshot","labs/replay/prepare","labs/replay/reopen"):
+            self.assertIn("'"+op+"'",allowlist)
+        self.assertIn("body?.account_id!==null",doc)
+        if shutil.which("node"):
+            session=doc[doc.index("const quantSession=(()=>{"):doc.index("return {request,account:()=>principal",doc.index("const quantSession=(()=>{"))]
+            end=doc.index("})();",doc.index("return {request,account:()=>principal",doc.index("const quantSession=(()=>{")))+len("})();")
+            session=doc[doc.index("const quantSession=(()=>{"):end]
+            fixture=r"""
+const assert=require('node:assert/strict'),calls=[];
+const fetch=async(path,args)=>{calls.push({path,args});return {status:200,ok:true,json:async()=>({live:false})};};
+const clearQuantSession=()=>{};
+"""
+            check=r"""
+(async()=>{
+ quantSession.enable('fixture-owner');
+ for(const path of ['expiries','contracts','read']) {
+   await quantSession.request('/api/workspace/labs/options/history/'+path,{account_id:null});
+   await assert.rejects(()=>quantSession.request('/api/workspace/labs/options/history/'+path,{account_id:'real-account'}),/central archive history only/);
+   await assert.rejects(()=>quantSession.request('/api/workspace/labs/options/history/'+path,{}),/central archive history only/);
+ }
+ await quantSession.request('/api/workspace/labs/options/history/snapshot',{expected_sha256:null});
+ await quantSession.request('/api/workspace/labs/replay/prepare',{});
+ await quantSession.request('/api/workspace/labs/replay/reopen',{});
+ assert.equal(calls.length,6);assert.ok(calls.every(x=>x.args.headers['X-GB-Principal']==='fixture-owner'));
+})().catch(e=>{console.error(e);process.exitCode=1;});
+"""
+            run=subprocess.run(["node","-"],input=fixture+session+check,text=True,capture_output=True,timeout=15)
+            self.assertEqual(run.returncode,0,run.stderr)
         self.assertNotIn("orders",allowlist)
 
     def test_fundamentals_uses_existing_native_view_and_atomic_archive(self):
