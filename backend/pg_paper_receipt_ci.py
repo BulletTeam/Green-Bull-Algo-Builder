@@ -17,7 +17,7 @@ from sqlalchemy import text
 from desk_auth import Denied
 from routing_preferences import public
 from gb_backend.strategy.pg_strategy_library import save
-from gb_backend.strategy.pg_paper_checkpoints import PgPaperCheckpoints,list_runs,read_chart
+from gb_backend.strategy.pg_paper_checkpoints import PgPaperCheckpoints,list_runs,read_chart,read_run
 from gb_backend.workspace.trading import TradingMixin
 from test_strategy_parity import StrategyParity,gb
 
@@ -71,6 +71,30 @@ def exercise_paper_receipt(pools):
     with w.workspace(owner) as c:
         initial=read_chart(c,owner,run)["paper_receipt"]
         assert initial["state"]=="not_sampled" and initial["saved_strategy_revision"]==selected["snapshot_hash"]
+    # A successful CAS must not let a mutable worker re-bind its saved run.
+    # Exercise each changed input independently against the real PostgreSQL row.
+    with w.workspace(owner) as c:
+        before=read_run(c,owner,run)
+    for field,value in (
+        ("saved_strategy_revision",latest["snapshot_hash"]),
+        ("strategy_id",latest["strategy_id"]),
+        ("strategy_revision","9"*64),
+        ("replay_data_sha256","a"*64),
+        ("settings",gb.norm_settings(newer)),
+    ):
+        for ledger in (False,True):
+            candidate=dict(deepcopy(before["snapshot"]),_uid=str(owner))
+            candidate[field]=value
+            try:
+                store.save(candidate,**({"model_contracts":contracts,"exchange":"NSE"} if ledger else {}))
+            except (ValueError,Denied):pass
+            else:raise AssertionError(f"immutable {field} mutation accepted (model ledger={ledger})")
+            assert store.version==before["version"]
+            with w.workspace(owner) as c:
+                assert read_run(c,owner,run)==before
+                assert c.execute(text("SELECT count(*) FROM gb_private.order_intents WHERE owner_id=:u AND strategy_run_id=:r"),
+                                 dict(u=owner,r=run)).scalar_one()==0
+    print("PG PAPER IMMUTABLE SAVE PASS: revision ID/hash, normalized settings, dataset digest; both write paths unchanged",flush=True)
     both=None;mixed=None
     with patch.object(gb,"make_feed",side_effect=AssertionError("no provider")), \
          patch.object(gb,"tg_send",side_effect=AssertionError("no external notifications")),patch.object(gb,"send_alert",side_effect=AssertionError("no external notifications")):
