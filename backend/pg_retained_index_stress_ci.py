@@ -15,6 +15,7 @@ from gb_backend.web.desk_identity_api import create_app
 
 NOW=datetime(2024,6,3,9,21,10,tzinfo=IST)
 DAY=NOW.date()
+RANGE_NOW=NOW+timedelta(minutes=16)
 ORIGIN="https://desk.example"
 ROUTE="/api/workspace/charts/stress-bundle"
 
@@ -39,11 +40,12 @@ def seed(pools):
             sql=text("""INSERT INTO gb_market.minute_observations(instrument_id,segment,trade_day,minute_start,provider,source_key,observed_at,
                 source_digest,finality,open,high,low,close,volume)
                 VALUES(:i,'NSE_EQ',:day,:minute,'upstox',:key,:at,:digest,:finality,:open,:high,:low,:close,0)""")
-            def put(n,close,kind,at,tag):
+            def put(n,close,kind,at,tag,high=None,low=None):
                 minute=datetime.combine(DAY,time(9,15),IST)+timedelta(minutes=n)
                 c.execute(sql,dict(i=iid,day=DAY,minute=minute,key=key,at=at,
                     digest=sha256(f"{symbol}:{n}:{tag}".encode()).hexdigest(),finality=kind,
-                    open=100,high=max(100,close),low=min(100,close),close=close))
+                    open=100,high=max(100,close) if high is None else high,
+                    low=min(100,close) if low is None else low,close=close))
             for n in range(6):
                 if symbol=="BN" and n==4:continue
                 minute=datetime.combine(DAY,time(9,15),IST)+timedelta(minutes=n)
@@ -51,6 +53,16 @@ def seed(pools):
             # Worse sampled bar and unavailable future final revision must
             # not replace the latest accepted provider-final observation.
             put(5,50,"sampled",NOW,"sampled");put(5,200,"provider_final",NOW+timedelta(seconds=30),"future")
+            # At a later cutoff the previous 15 ranges are all 2% except
+            # the first has a previous-price discontinuity. The median is
+            # still 2%; N50's final observed true range is exactly 12%.
+            # BN retains the earlier missing minute and must not claim a
+            # complete-session range even though its latest 17 are contiguous.
+            for n in range(6,22):
+                minute=datetime.combine(DAY,time(9,15),IST)+timedelta(minutes=n)
+                spike=symbol=="N50" and n==21
+                put(n,100,"provider_final",minute+timedelta(seconds=65),"range",
+                    high=106 if spike else 101,low=94 if spike else 99)
 
 
 def exercise_retained_index_stress(pools):
@@ -73,6 +85,20 @@ def exercise_retained_index_stress(pools):
             assert c.post(ROUTE,json={"now":NOW.isoformat()}).status_code==400
             assert c.post(ROUTE,json={},headers={"Origin":"https://other.example"}).status_code==403
             assert c.post(ROUTE,json={},headers={"X-GB-Principal":str(uuid4())}).status_code==409
+            assert a["realized_range"]["reason"]=="insufficient_same_session_minutes"
+            assert b["realized_range"]["reason"]=="incomplete_retained_session"
+            with patch("gb_backend.reliability.retained_index_stress.stress_clock",return_value=RANGE_NOW):
+                ranged=c.post(ROUTE,json={})
+                assert ranged.status_code==200,ranged.text
+                benchmark,sector=ranged.json()["benchmarks"][0],ranged.json()["sectors"][0]
+                observed=benchmark["realized_range"]
+                assert benchmark["observed_closed_minutes"]==22 and observed["state"]=="elevated",observed
+                assert observed["median_prior_range_pct"]=="2.000000"
+                assert observed["current_range_pct"]=="12.000000" and observed["range_ratio"]=="6.000000"
+                assert observed["last_closed_minute_start_ms"]==benchmark["last_closed_minute_start_ms"]
+                assert observed["execution_eligible"] is False and observed["policy"]=="diagnostic_only"
+                assert sector["observed_closed_minutes"]==21 and sector["realized_range"]["reason"]=="incomplete_retained_session"
+                print("RETAINED REALIZED RANGE PG PASS: same reviewed complete session 22/22, current true range 12%, prior 15 median 2%, ratio 6x, partial lane unavailable, diagnostic only",flush=True)
         with client() as c:
             assert c.post("/api/auth/login",json=dict(username="alice",password="ci-fixture-password-123")).status_code==200
             assert c.post(ROUTE,json={}).status_code==403
@@ -135,7 +161,7 @@ def exercise_retained_index_stress_browser(pools,directory,root):
         deadline=timer.monotonic()+10
         while not server.started and timer.monotonic()<deadline:timer.sleep(.05)
         assert server.started
-        with patch("gb_backend.reliability.retained_index_stress.stress_clock",return_value=NOW),sync_playwright() as pw:
+        with patch("gb_backend.reliability.retained_index_stress.stress_clock",return_value=NOW) as clock,sync_playwright() as pw:
             browser=pw.chromium.launch(headless=True)
             try:
                 for user in ("owner","alice"):
@@ -161,6 +187,16 @@ def exercise_retained_index_stress_browser(pools,directory,root):
                             expect(status).to_contain_text("Nifty Bank banking sector warning 1.0000%")
                             expect(status).to_contain_text("stored closed minutes 5/6")
                             expect(status).to_contain_text("not market-wide breadth or account risk")
+                            expect(status).to_contain_text("realized range unavailable: insufficient same-session minutes")
+                            clock.return_value=RANGE_NOW
+                            with p.expect_response(lambda r:r.url.endswith(ROUTE)) as ranged:
+                                card.get_by_role("button",name="Review retained stress evidence").click()
+                            assert ranged.value.ok,ranged.value.text()
+                            expect(status).to_contain_text("realized range elevated 6.000000x")
+                            expect(status).to_contain_text("current 12.000000% vs median prior 15 minutes 2.000000%; 3x threshold")
+                            expect(status).to_contain_text("realized range unavailable: incomplete retained session")
+                            expect(status).to_contain_text("not market-wide breadth or account risk")
+                            print("RETAINED REALIZED RANGE MOBILE BROWSER PASS: exact ratio and partial/insufficient lane visible, owner explicit diagnostic only",flush=True)
                             assert p.evaluate("document.documentElement.scrollWidth<=innerWidth")
                             _open_quant_page(p,"Home");expect(status).to_be_empty()
                         else:

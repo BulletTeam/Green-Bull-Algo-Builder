@@ -17,16 +17,16 @@ class QuantLabHomeShellTests(unittest.TestCase):
         end=doc.index("\nconst quantResearch=",start)
         fixture=r"""
 const assert=require('node:assert/strict');
-let uid='owner-a',actual='owner-a',gbQuantPage='home',cleared=0,now=100,queued=null;
+let uid='owner-a',actual='owner-a',role='trader',actualRole='trader',gbQuantPage='home',cleared=0,now=100,queued=null;
 const document={hidden:false},navigator={onLine:true};
 const performance={now:()=>now};
 const setTimeout=(f,ms)=>{if(ms===1000)queued=f;return 1;},clearTimeout=()=>{};
 let duringAuth=null;
 const data={holdings:{source:'manual_unverified',items:[{symbol:'OWN'}]},watchlist:{items:[]}};
 const quantSession={account:()=>uid,request:async(path,{surface})=>({surface,outcome:'ready',data:surface==='builder'?{items:[]}:data})};
-const fetch=async()=>{if(duringAuth)duringAuth();return {ok:true,status:200,json:async()=>({uid:actual})};};
+const fetch=async()=>{if(duringAuth)duringAuth();return {ok:true,status:200,json:async()=>({uid:actual,role:actualRole})};};
 const clearQuantSession=()=>{cleared++;};
-async function warm(){quantWarm.start({uid,watch:{state:'unavailable'}});await queued();}
+async function warm(){quantWarm.start({uid,role,watch:{state:'unavailable'}});await queued();}
 """
         checks=r"""
 (async()=>{
@@ -36,8 +36,11 @@ async function warm(){quantWarm.start({uid,watch:{state:'unavailable'}});await q
  await warm();duringAuth=()=>quantWarm.invalidate('portfolio');assert.equal(await quantWarm.take('portfolio'),null);duringAuth=null;
  await warm();now+=12001;assert.equal(await quantWarm.take('portfolio'),null);
  await warm();actual='owner-b';assert.equal(await quantWarm.take('portfolio'),null);assert.equal(cleared,1);actual=uid;
+ await warm();actualRole='researcher';assert.equal(await quantWarm.take('portfolio'),null);assert.equal(cleared,2);actualRole=role;
+ await warm();actualRole=undefined;assert.equal(await quantWarm.take('portfolio'),null);assert.equal(cleared,3);actualRole=role;
  await warm();quantWarm.stop();assert.equal(await quantWarm.take('portfolio'),null);
  await warm();document.hidden=true;assert.equal(await quantWarm.take('portfolio'),null);
+ document.hidden=false;queued=null;quantWarm.start({uid,role:'unknown',watch:{state:'unavailable'}});assert.equal(queued,null);
 })().catch(e=>{console.error(e);process.exitCode=1;});
 """
         out=subprocess.run(["node"],input=fixture+doc[start:end]+checks,text=True,capture_output=True,timeout=15)
@@ -263,6 +266,29 @@ const clearQuantSession=()=>{};
         self.assertIn("['stock','mchart'].includes(gbQuantPage)",doc)
         self.assertIn("scope.instrument===context?context:null",doc)
         self.assertIn("gbWireChatMovement()",doc)
+
+    @unittest.skipUnless(shutil.which("node"),"Node required for bounded model citation display")
+    def test_quant_optional_model_review_displays_only_exact_existing_evidence(self):
+        doc,_=quant_lab_preview_document()
+        self.assertIn("...(explain?{explain:true}:{})",doc)
+        a=doc.index("function gbRenderQuantModelReview(")
+        b=doc.index("function gbRenderHistoricalResearch(",a)
+        harness=r"""
+const assert=require('node:assert/strict'),rows=[];
+const node=(tag,value)=>String(value),host={append:(...v)=>rows.push(...v)};
+"""
+        checks=r"""
+const base={evidence:[{label:'Stored close',value:105},{label:'ATR 14',value:null}]};
+gbRenderQuantModelReview(host,{...base,model_review:{state:'selected_evidence',items:[{label:'Stored close',value:'105'}]}});
+assert(rows.includes('Evidence selected by the local model')&&rows.includes('Stored close: 105'));
+rows.length=0;gbRenderQuantModelReview(host,{...base,model_review:{state:'selected_evidence',items:[{label:'Invented target',value:'999'}]}});
+assert(!rows.some(x=>x.includes('999'))&&rows.some(x=>x.includes('not verified')));
+rows.length=0;gbRenderQuantModelReview(host,{...base,model_review:{state:'selected_evidence',items:[{label:'ATR 14',value:'null'}]}});assert(rows.some(x=>x.includes('not verified')));
+rows.length=0;gbRenderQuantModelReview(host,{...base,model_review:{state:'not_configured',items:[]}});
+assert(rows.includes('Local model not configured.'));
+"""
+        result=subprocess.run(["node"],input=harness+doc[a:b]+checks,text=True,capture_output=True,timeout=15)
+        self.assertEqual(result.returncode,0,result.stderr)
 
     @unittest.skipUnless(shutil.which("node"),"Node required for unread badge privacy")
     def test_quant_global_unread_badge_has_owner_and_request_fence(self):

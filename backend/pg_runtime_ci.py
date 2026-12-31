@@ -1952,6 +1952,8 @@ def main():
         exercise_retained_index_stress(pools)
         from pg_retained_index_stress_ci import exercise_retained_index_stress_browser
         exercise_retained_index_stress_browser(pools,directory,Path(tmp.name))
+        from pg_stress_scenario_rehearsal_ci import exercise_stress_scenario_notices
+        exercise_stress_scenario_notices(pools)
         # This fixture appends exact index minutes, so it follows the existing
         # archive suites that assert an initially empty market/minute history.
         with pools["identity"].transaction() as c:

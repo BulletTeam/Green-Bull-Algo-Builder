@@ -660,9 +660,9 @@ $('gbCopilotRead').onclick=async()=>{
 };
 """
 
-AI_JS = r"""
-let gbRevision=0,gbJournalRevision=0,gbScoreRequest=0,gbScoreTimer=null,gbContextMode='instrument';
-let gbVisionRevision=0;
+VISION_CORE_JS = r"""
+const gbVisionDay=v=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString().slice(0,10)===v;
+const gbVisionKey=value=>value?String(value.exchange)+':'+String(value.symbol):null;
 const GB_VISION_MAX_FILE=5*1024*1024;
 function gbVisionHeader(bytes){
  const view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
@@ -747,11 +747,10 @@ function gbVisionGeometry(width,height,rgba){
  return {state:'image_structure_only',candles:pieces,pivots:[...peaks,...troughs].sort((a,b)=>a.x-b.x),
   structure,marketDataMatched:false,instrument:null,interval:null,priceLevels:null,indicators:null,live:false,executionEligible:false};
 }
-let gbVisionCandidate=null;
 function gbMatchDaily(candles, report, scope, lastDay){
- if(!Array.isArray(candles)||candles.length<12||candles.length>120||!gbCopilotDay(lastDay)||
+ if(!Array.isArray(candles)||candles.length<12||candles.length>120||!gbVisionDay(lastDay)||
     report?.live!==false||report.execution_eligible!==false||report.status!=='stored_history'||
-    gbInstrumentKey(report)!==gbInstrumentKey(scope)||!report.instrument?.id||
+    gbVisionKey(report)!==gbVisionKey(scope)||!report.instrument?.id||
     report.source!=='stored_yahoo_daily'||!Array.isArray(report.bars)||report.bars.length>6000)
   throw Error('Verified daily observations unavailable for the selected instrument');
  const idx=report.bars.findIndex(b=>b.day===lastDay);
@@ -760,7 +759,7 @@ function gbMatchDaily(candles, report, scope, lastDay){
  const values=[],pixels=[],bkeys=['open','high','low','close'],ckeys=['openY','highY','lowY','closeY'];
  for(let i=0;i<bars.length;i++){
   const b=bars[i],c=candles[i];
-  if(!gbCopilotDay(b.day)||(i&&b.day<=bars[i-1].day)||b.price_basis!=='auto_adjust_false'||
+  if(!gbVisionDay(b.day)||(i&&b.day<=bars[i-1].day)||b.price_basis!=='auto_adjust_false'||
      !b.fetched_at||!bkeys.every(k=>typeof b[k]==='string'&&/^\d{1,12}(?:\.\d{1,12})?$/.test(b[k])&&Number(b[k])>0)||
      !ckeys.every(k=>Number.isFinite(c[k])))throw Error('Stored dates, prices or price basis are unverified');
   const [o,h,l,k]=bkeys.map(key=>Number(b[key]));
@@ -782,6 +781,13 @@ function gbMatchDaily(candles, report, scope, lastDay){
  return {count:bars.length,first:bars[0].day,last:bars.at(-1).day,fetched:bars.at(-1).fetched_at,
   sma20:closes.length>=20?avg(closes.slice(-20)):null,low:lo,high:hi};
 }
+"""
+
+AI_JS = r"""
+let gbRevision=0,gbJournalRevision=0,gbScoreRequest=0,gbScoreTimer=null,gbContextMode='instrument';
+let gbVisionRevision=0;
+let gbVisionCandidate=null;
+""" + VISION_CORE_JS + r"""
 function gbClearVisionMatch(){
  $('gbVisionMarket').replaceChildren();$('gbVisionMatch').disabled=!gbVisionCandidate||!instrumentSelection||!gbCopilotDay($('gbVisionLast').value);
 }
