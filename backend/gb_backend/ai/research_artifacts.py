@@ -118,19 +118,80 @@ def literal_csv(raw):
     return validate_cells(cells)
 
 
+def _scenario_inputs(assumptions):
+    """Validate persisted typed model inputs without consulting live data.
+
+    Kind/member/leg binding is checked again by scenario_compare when run.
+    Keep each branch JSON bounded; never interpret arbitrary expressions.
+    """
+    required={'spot_shift_pct','iv_shift_pp','elapsed_days','rate_shift_pp','cost'}
+    extras={'equity_inputs','portfolio_inputs','option_overrides'}
+    if (not isinstance(assumptions,dict) or not required<=set(assumptions)
+            or set(assumptions)-required-extras or len(set(assumptions)&extras)>1):
+        raise ValueError('invalid assumptions')
+    a=assumptions
+    if type(a['elapsed_days']) is not int or not 0<=a['elapsed_days']<=365:
+        raise ValueError('invalid elapsed days')
+    result=dict(spot_shift_pct=number(a['spot_shift_pct'],-90,200),
+                iv_shift_pp=number(a['iv_shift_pp'],-100,100),elapsed_days=a['elapsed_days'],
+                rate_shift_pp=number(a['rate_shift_pp'],-20,20),cost=number(a['cost'],0,1e9))
+    if 'equity_inputs' in a:
+        inputs=a['equity_inputs']
+        bounds={'eps':(.000001,10000000),'pe':(.000001,10000000),
+                'volume':(0,1000000000000),'earnings_shift_pct':(-90,200),
+                'multiple_shift_pct':(-90,200),'volume_shift_pct':(-100,1000)}
+        if not isinstance(inputs,dict) or not inputs or set(inputs)-set(bounds):
+            raise ValueError('invalid equity inputs')
+        result['equity_inputs']={k:number(v,*bounds[k]) for k,v in inputs.items()}
+    if 'portfolio_inputs' in a:
+        inputs=a['portfolio_inputs']
+        if not isinstance(inputs,dict) or not inputs or set(inputs)-{'member_shocks','member_weights','cash_weight_pct','cash_shock_pct'}:
+            raise ValueError('invalid portfolio inputs')
+        typed={}
+        for k,v in inputs.items():
+            if k in ('member_shocks','member_weights'):
+                if (not isinstance(v,dict) or len(v)>8 or any(not isinstance(i,str) or
+                        not re.fullmatch(r'(NSE|BSE):[A-Z0-9][A-Z0-9&._-]{0,39}',i) for i in v)):
+                    raise ValueError('invalid portfolio input scope')
+                limits=(-90,200) if k=='member_shocks' else (0,100)
+                typed[k]={i:number(n,*limits) for i,n in v.items()}
+            else:
+                typed[k]=number(v,0,100) if k=='cash_weight_pct' else number(v,-100,200)
+        result['portfolio_inputs']=typed
+    if 'option_overrides' in a:
+        overrides=a['option_overrides']
+        if not isinstance(overrides,list) or not 1<=len(overrides)<=8:
+            raise ValueError('invalid option overrides')
+        seen=set();typed=[]
+        for row in overrides:
+            if (not isinstance(row,dict) or not {'leg'}<set(row) or
+                    set(row)-{'leg','strike','quantity','entry'} or type(row['leg']) is not int or
+                    not 1<=row['leg']<=8 or row['leg'] in seen):
+                raise ValueError('invalid option override')
+            item={'leg':row['leg']};seen.add(row['leg'])
+            if 'strike' in row:item['strike']=number(row['strike'],.01,10000000)
+            if 'entry' in row:item['entry']=number(row['entry'],0,10000000)
+            if 'quantity' in row:
+                if type(row['quantity']) is not int or not 1<=row['quantity']<=1000000:
+                    raise ValueError('invalid unit quantity')
+                item['quantity']=row['quantity']
+            typed.append(item)
+        result['option_overrides']=typed
+    return result
+
+
 def branches(value):
     if not isinstance(value,list) or len(value)>6:raise ValueError('scenario limit')
     out=[];seen=set()
     for row in value:
         if not isinstance(row,dict) or set(row)!={'name','assumptions','shocks'}:raise ValueError('invalid scenario')
-        name=label(row['name'],60);a=row['assumptions'];s=row['shocks']
+        name=label(row['name'],60);a=_scenario_inputs(row['assumptions']);s=row['shocks']
         if name.casefold() in seen:raise ValueError('duplicate scenario')
         seen.add(name.casefold())
-        if not isinstance(a,dict) or set(a)!={'spot_shift_pct','iv_shift_pp','elapsed_days','rate_shift_pp','cost'}:raise ValueError('invalid assumptions')
-        if type(a['elapsed_days']) is not int or not 0<=a['elapsed_days']<=365:raise ValueError('invalid elapsed days')
         if not isinstance(s,dict) or len(s)>8 or any(not isinstance(k,str) or not re.fullmatch(r'(NSE|BSE):[A-Z0-9][A-Z0-9&._-]{0,39}',k) for k in s):raise ValueError('invalid shock scope')
-        out.append(dict(name=name,assumptions=dict(spot_shift_pct=number(a['spot_shift_pct'],-90,200),iv_shift_pp=number(a['iv_shift_pp'],-100,100),
-                    elapsed_days=a['elapsed_days'],rate_shift_pp=number(a['rate_shift_pp'],-20,20),cost=number(a['cost'],0,1e9)),shocks={k:number(v,-90,200) for k,v in s.items()}))
+        if s and set(a)&{'equity_inputs','portfolio_inputs','option_overrides'}:
+            raise ValueError('legacy member shocks cannot be combined with typed inputs')
+        out.append(dict(name=name,assumptions=a,shocks={k:number(v,-90,200) for k,v in s.items()}))
     return out
 
 
