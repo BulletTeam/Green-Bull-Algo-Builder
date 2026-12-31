@@ -20,9 +20,15 @@ def integer(value, lo, hi):
 
 
 def price_params(p, timeframe):
-    return (isinstance(p,dict) and integer(p.get("len"),1,375)
-            and type(p.get("tf")) is int and p["tf"] in (0,timeframe)
-            and p.get("src") in PRICE)
+    if not (isinstance(p,dict) and integer(p.get("len"),1,375)
+            and type(p.get("tf")) is int and p.get("src") in PRICE):
+        return False
+    tf=p["tf"]
+    # Existing Builder tf_apply aligns completed higher-timeframe bars to
+    # closed chart bars. Admit only exact regular-session divisors and whole
+    # multiples of the chart (and therefore of the original source interval).
+    # A lower interval silently substitutes chart data in tf_apply, so refuse.
+    return tf in (0,timeframe) or (timeframe<tf<=375 and tf%timeframe==0 and 375%tf==0)
 
 
 def source_plan(engine, settings):
