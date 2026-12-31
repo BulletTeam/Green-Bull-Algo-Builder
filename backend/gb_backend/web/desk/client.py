@@ -639,7 +639,49 @@ $('holding').onsubmit=async e=>{e.preventDefault();const b=Object.fromEntries(ne
 $('watch').onsubmit=async e=>{e.preventDefault();const b=Object.fromEntries(new FormData($('watch')));b.symbol=b.symbol.trim().toUpperCase();await portfolioWrite('/api/workspace/watchlist/add',b,$('watch').querySelector('button'),()=>$('watch').reset(),'Watchlist saved');};
 """
 
-NOTICE_LINE_JS=r"""
+NOTICE_LINE_JS=r"""// Read only the exact retained-index notice producer's stored message. This
+// is presentation of recorded text, not a live feed, trigger verification,
+// current account exposure, or protective-action receipt.
+function retainedIndexNoticeEvidence(item){
+ const event=/^stress_retained_index:(N50|BN):(primary|observed_excursion|observed_opening_gap):(\d{1,16}):(up|down):(warning|critical)$/;
+ const message=/^(Nifty 50 benchmark|Nifty Bank banking sector) (up|down) (primary|observed_excursion|observed_opening_gap): (-?\d{1,30}\.\d{4})% \/ (1|5) minute\(s\), threshold (\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)%; (\d{1,3})\/(\d{1,3}) stored closed minutes, (\d{4}-\d{2}-\d{2}) (\d{2}):(\d{2}) IST\. Upstox provider-final; alert only, market-wide and account risk unverified\.$/;
+ if(!item||typeof item.event_id!=='string'||!item.event_id.startsWith('stress_retained_index:'))return null;
+ const invalid={state:'unavailable'};
+ try{
+  if(item.category!=='market'||item.execution_mode!=='informational'||item.run_id!==null||
+     !['warning','critical'].includes(item.severity)||typeof item.message!=='string'||item.message.length>256)return invalid;
+  const e=event.exec(item.event_id),m=message.exec(item.message);if(!e||!m)return invalid;
+  const [,symbol,kind,bucket,direction,severity]=e,[,label,textDirection,textKind,change,window,threshold,observed,expected,day,hh,mm]=m;
+  const expectedLabel=symbol==='N50'?'Nifty 50 benchmark':'Nifty Bank banking sector';
+  if(label!==expectedLabel||textDirection!==direction||textKind!==kind||severity!==item.severity)return invalid;
+  const h=Number(hh),minute=Number(mm),local=h*60+minute,seen=Number(observed),want=Number(expected),n=Number(window);
+  const at=Date.parse(day+'T'+hh+':'+mm+':00+05:30'),midnight=Date.parse(day+'T00:00:00Z');
+  if(!Number.isFinite(at)||!Number.isFinite(midnight)||new Date(midnight).toISOString().slice(0,10)!==day||
+     [0,6].includes(new Date(midnight).getUTCDay())||h>23||minute>59||local<555||local>=930||
+     !Number.isSafeInteger(Number(bucket))||String(Math.floor(at/300000))!==bucket||
+     !Number.isSafeInteger(seen)||seen!==want||seen!==local-555+1||seen<n||seen>375||
+     (kind==='observed_opening_gap'&&(n!==1||seen<2)))return invalid;
+  const c=Number(change),limit=Number(threshold);
+  if(threshold.length>48||!Number.isFinite(c)||!Number.isFinite(limit)||limit<.1||limit>20||
+     (direction==='up'?c<=0:c>=0)||Math.abs(c)+.00005+Number.EPSILON*Math.max(1,limit)<limit)return invalid;
+  if(typeof item.recorded_at!=='string'||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/.test(item.recorded_at)||
+     !Number.isFinite(Date.parse(item.recorded_at))||Date.parse(item.recorded_at)<at+65000)return invalid;
+  return {state:'recorded',instrument:symbol,label,direction,kind,severity,change,window:n,threshold,observed:seen,expected:want,
+          observed_ist:day+' '+hh+':'+mm+' IST',source:'Upstox provider-final (recorded notice)',event_id:item.event_id,
+          protection:'Alert only; protective action not evidenced.',uncertainty:'Market-wide and account risk unverified.'};
+ }catch(_){return invalid;}
+}
+function retainedNoticeEvidenceLines(item){
+ const r=retainedIndexNoticeEvidence(item);
+ if(!r)return item&&['warning','critical'].includes(item.severity)?['Structured trigger evidence unavailable in this notice view; raw message only.']:[];
+ if(r.state!=='recorded')return ['Structured retained-index notice fields inconsistent; raw message only.'];
+ return ['Recorded notice evidence (not independent trigger verification)',
+  'Affected instrument: '+r.label+' ('+r.instrument+') · '+r.severity.toUpperCase(),
+  'Observed '+r.direction+' '+r.kind.replaceAll('_',' ')+': '+r.change+'% / '+r.window+' minute(s) · threshold '+r.threshold+'%',
+  'Stored closed minutes '+r.observed+'/'+r.expected+' · '+r.observed_ist,
+  'Source: '+r.source,'Event ID: '+r.event_id,r.uncertainty,r.protection];
+}
+
 function notificationSummary(item,dateText){
  const mode=item.execution_mode==='paper'?'Paper · simulated':item.execution_mode==='live'?'Live · actual evidence / saved run':'Informational · no order action';
  return mode+' · '+item.category+' · '+item.severity+' · '+(item.read_at?'Read':'Unread')+' · '+dateText;
@@ -1633,6 +1675,7 @@ async function openNotificationRun(item,gen){
 function renderNotification(item,gen){
  const row=node('article','');row.dataset.notificationId=item.event_id;
  row.append(node('strong',item.message),node('p',notificationSummary(item,new Date(item.recorded_at).toLocaleString())));
+ for(const line of retainedNoticeEvidenceLines(item)){const p=node('p',line);p.style.overflowWrap='anywhere';row.append(p);}
  const mark=node('button',item.read_at?'Mark unread':'Mark read');mark.type='button';
  mark.onclick=async()=>{if(gen!==epoch||notificationWriting)return;
   // Invalidate any list response already in flight before committing a change.

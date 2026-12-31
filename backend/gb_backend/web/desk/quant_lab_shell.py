@@ -2698,7 +2698,9 @@ const quantAlerts=(()=>{
  function row(item,gen){
   const card=node('article','');card.className='card';
   const mark=node('button',item.read_at===null?'Mark read':'Mark unread');mark.type='button';
-  card.append(node('strong',item.message),node('p',notificationSummary(item,time.format(new Date(item.recorded_at))+' IST')),mark);
+  card.append(node('strong',item.message),node('p',notificationSummary(item,time.format(new Date(item.recorded_at))+' IST')));
+  for(const line of retainedNoticeEvidenceLines(item)){const p=node('p',line);p.style.overflowWrap='anywhere';card.append(p);}
+  card.append(mark);
   mark.onclick=async()=>{
    if(!active||gen!==generation||busy||writing)return;
    const read=item.read_at===null,controller=new AbortController();request=controller;writing=true;lock(true);quantUnread.begin(true);
