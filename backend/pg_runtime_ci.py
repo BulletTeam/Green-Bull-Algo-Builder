@@ -1904,6 +1904,14 @@ def main():
         exercise_browser(pools,directory,Path(tmp.name))
         with pools["identity"].transaction() as c:
             c.execute(text("DELETE FROM gb_identity.attempts"))
+        from pg_project_package_ci import exercise_project_package
+        exercise_project_package(pools)
+        with pools["identity"].transaction() as c:
+            c.execute(text("DELETE FROM gb_identity.attempts"))
+        from pg_project_package_browser import exercise_project_package_browser
+        exercise_project_package_browser(pools,directory,Path(tmp.name))
+        with pools["identity"].transaction() as c:
+            c.execute(text("DELETE FROM gb_identity.attempts"))
         from test_fault_injection import exercise_guardian_notice_recovery
         exercise_guardian_notice_recovery(pools,directory)
         from pg_reference_ci import exercise_a02_acquisition,exercise_a03_calendar

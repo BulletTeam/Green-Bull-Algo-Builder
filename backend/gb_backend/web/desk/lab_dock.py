@@ -1,5 +1,5 @@
 """User-added research docks. Existing data and chart adapters, no execution."""
-from . import lab_tools, lab_artifacts, lab_market_workbench, lab_engine_views, portfolio_book_view, option_risk_view, lab_linked_replay, lab_dataset_transform, lab_commands
+from . import lab_tools, lab_artifacts, lab_market_workbench, lab_engine_views, portfolio_book_view, option_risk_view, lab_linked_replay, lab_dataset_transform, lab_commands, lab_project_package
 from gb_backend.ai.lab_layout import tool_registry
 import json
 HTML = """
@@ -7,7 +7,7 @@ HTML = """
 <h3 id="dockHeading">Modular Research Workspace</h3>
 <p>Research-only · saved selections are not orders or actual holdings.</p>
 <div class="dock-controls"><label>New Lab<select id="dockKind"><option value="stock">Stock Lab</option><option value="portfolio">Portfolio Lab</option><option value="options">Options Lab</option></select></label><button id="dockNew" type="button">New blank Lab</button><button id="dockTemplate" type="button">New starter template</button><button id="dockUndo" type="button" disabled>Undo workspace edit</button><button id="dockRedo" type="button" disabled>Redo workspace edit</button><button id="dockSave" type="button">Save workspace</button><button id="dockLoad" type="button">Restore workspace</button><button id="dockRefresh" type="button">Refresh observations</button></div>
-<div class="dock-controls"><label>Project name<input id="dockProjectName" maxlength="60"></label><button id="dockSaveAs" type="button">Save as project</button><button id="dockUpdateProject" type="button" disabled>Update project</button><button id="dockListProjects" type="button">List saved projects</button><label>Saved projects<select id="dockProjects"></select></label><button id="dockOpenProject" type="button" disabled>Open project</button></div><div class="dock-controls"><label>Project tags<input id="dockProjectTags" maxlength="263" placeholder="Comma-separated tags"></label><label><input id="dockProjectFavorite" type="checkbox"> Favorite project</label><label>Checkpoint name (next manual save)<input id="dockProjectCheckpoint" maxlength="60"></label><label><input id="dockProjectAutosave" type="checkbox" disabled> Autosave this named project</label><label>Search saved projects<input id="dockProjectSearch" type="search" maxlength="60"></label><label><input id="dockProjectFavoritesOnly" type="checkbox"> Favorites only</label></div><p id="dockAutoStatus" role="status"></p><p id="dockProjectStatus" role="status"></p><div class="dock-controls"><button id="dockLoadRevisions" type="button" disabled>Project revision history</button><label>Saved revision<select id="dockRevisions" aria-label="Saved project revision"></select></label><button id="dockRestoreRevision" type="button" disabled>Restore revision locally</button><button id="dockExportRevision" type="button" disabled>Export revision JSON</button></div><p id="dockRevisionStatus" role="status"></p><p id="dockStatus" role="status"></p><p id="dockDataStatus" role="status"></p><div id="dockTabs" class="dock-controls"></div>
+<div class="dock-controls"><label>Project name<input id="dockProjectName" maxlength="60"></label><button id="dockSaveAs" type="button">Save as project</button><button id="dockUpdateProject" type="button" disabled>Update project</button><button id="dockListProjects" type="button">List saved projects</button><label>Saved projects<select id="dockProjects"></select></label><button id="dockOpenProject" type="button" disabled>Open project</button></div><div class="dock-controls"><label>Project tags<input id="dockProjectTags" maxlength="263" placeholder="Comma-separated tags"></label><label><input id="dockProjectFavorite" type="checkbox"> Favorite project</label><label>Checkpoint name (next manual save)<input id="dockProjectCheckpoint" maxlength="60"></label><label><input id="dockProjectAutosave" type="checkbox" disabled> Autosave this named project</label><label>Search saved projects<input id="dockProjectSearch" type="search" maxlength="60"></label><label><input id="dockProjectFavoritesOnly" type="checkbox"> Favorites only</label></div><p id="dockAutoStatus" role="status"></p><p id="dockProjectStatus" role="status"></p><div class="dock-controls"><button id="dockLoadRevisions" type="button" disabled>Project revision history</button><label>Saved revision<select id="dockRevisions" aria-label="Saved project revision"></select></label><button id="dockRestoreRevision" type="button" disabled>Restore revision locally</button><button id="dockExportRevision" type="button" disabled>Export revision JSON</button><button id="dockPreparePackage" type="button" disabled>Prepare selected evidence package</button></div><p id="dockRevisionStatus" role="status"></p>""" + lab_project_package.HTML + """<p id="dockStatus" role="status"></p><p id="dockDataStatus" role="status"></p><div id="dockTabs" class="dock-controls"></div>
 <div id="dockSelection"></div>
 <fieldset id="dockChartControls" hidden><legend>Workspace charts</legend>
 <label>Chart mode<select id="dockChartMode"><option value="independent">Independent</option><option value="linked">Linked</option></select></label>
@@ -536,18 +536,19 @@ $('dockLoad').onclick=async()=>{
  finally{if(gen===epoch&&req===dockPersist){dockLayoutBusy=false;dockProjectControls();}}
 };
 function dockResetRevisions(){
+ dockPackageReset();
  dockRevisionRequest++;dockRevisionProject=null;$('dockRevisions').replaceChildren();$('dockRevisionStatus').textContent='';
- $('dockLoadRevisions').disabled=true;$('dockRestoreRevision').disabled=true;$('dockExportRevision').disabled=true;
+ $('dockLoadRevisions').disabled=true;$('dockRestoreRevision').disabled=true;$('dockExportRevision').disabled=true;$('dockPreparePackage').disabled=true;
 }
 function dockRevisionControls(){
  $('dockLoadRevisions').disabled=!dockProject||dockPersistenceBusy();
  const ready=dockProject&&!dockPersistenceBusy()&&dockRevisionProject===dockProject.project_id&&$('dockRevisions').value;
- $('dockRestoreRevision').disabled=!ready;$('dockExportRevision').disabled=!ready;
+ $('dockRestoreRevision').disabled=!ready;$('dockExportRevision').disabled=!ready;$('dockPreparePackage').disabled=!ready;
 }
-$('dockRevisions').onchange=dockRevisionControls;
+$('dockRevisions').onchange=()=>{dockPackageReset();dockRevisionControls();};
 $('dockLoadRevisions').onclick=async()=>{
  if(!dockProject||dockPersistenceBusy())return;
- const gen=epoch,req=++dockRevisionRequest,id=dockProject.project_id;dockRevisionProject=null;$('dockRevisions').replaceChildren();dockRevisionControls();
+ dockPackageReset();const gen=epoch,req=++dockRevisionRequest,id=dockProject.project_id;dockRevisionProject=null;$('dockRevisions').replaceChildren();dockRevisionControls();
  try{const r=await api('/api/workspace/labs/projects/history',{project_id:id});if(gen!==epoch||req!==dockRevisionRequest||dockProject?.project_id!==id)return;
   dockRevisionProject=id;for(const x of r.items)$('dockRevisions').append(new Option('Revision '+x.revision+' · '+x.name+(x.project_meta?.checkpoint?' · checkpoint '+x.project_meta.checkpoint:'')+(x.current?' · current':''),String(x.revision)));
   $('dockRevisionStatus').textContent=r.items.length+' saved revisions';
@@ -641,6 +642,6 @@ $('dockOpenProject').onclick=async()=>{
 };
 """
 HTML += lab_linked_replay.HTML
-CSS += lab_commands.CSS + lab_linked_replay.CSS + lab_tools.CSS + portfolio_book_view.CSS + option_risk_view.CSS + '''\n.dock-panel.dock-size-compact .dock-body{max-height:240px;overflow:auto}.dock-panel.dock-size-regular .dock-body{max-height:420px;overflow:auto}.dock-panel.dock-size-tall .dock-body{max-height:640px;overflow:auto}.dock-panel header select{max-width:100%}.dock-panel header label{min-width:0}#dockSelection label{max-width:100%}\n'''
-JS = 'const DOCK_REGISTRY='+json.dumps(tool_registry(),ensure_ascii=True)+';\n'+lab_tools.JS + lab_artifacts.JS + lab_market_workbench.JS + lab_engine_views.JS + portfolio_book_view.JS + option_risk_view.JS + JS + lab_linked_replay.JS + lab_dataset_transform.JS + lab_commands.JS + '\nclearDock();\n'
+CSS += lab_project_package.CSS + lab_commands.CSS + lab_linked_replay.CSS + lab_tools.CSS + portfolio_book_view.CSS + option_risk_view.CSS + '''\n.dock-panel.dock-size-compact .dock-body{max-height:240px;overflow:auto}.dock-panel.dock-size-regular .dock-body{max-height:420px;overflow:auto}.dock-panel.dock-size-tall .dock-body{max-height:640px;overflow:auto}.dock-panel header select{max-width:100%}.dock-panel header label{min-width:0}#dockSelection label{max-width:100%}\n'''
+JS = 'const DOCK_REGISTRY='+json.dumps(tool_registry(),ensure_ascii=True)+';\n'+lab_tools.JS + lab_artifacts.JS + lab_market_workbench.JS + lab_engine_views.JS + portfolio_book_view.JS + option_risk_view.JS + JS + lab_linked_replay.JS + lab_dataset_transform.JS + lab_commands.JS + lab_project_package.JS + '\nclearDock();\n'
 

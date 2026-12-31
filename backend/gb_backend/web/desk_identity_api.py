@@ -251,6 +251,8 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
         if hasattr(auth,'lab_project_history'):
             post_ops['/api/workspace/labs/projects/history']=('lab_project_history',{'project_id'})
             post_ops['/api/workspace/labs/projects/revision']=('read_lab_project_revision',{'project_id','revision'})
+        if hasattr(auth,'lab_project_package'):
+            post_ops['/api/workspace/labs/projects/package']=('lab_project_package',{'project_id','revision','project_sha256','selections','expected_sha256'})
         if hasattr(auth,'lab_linked_replay_prepare') and hasattr(auth,'lab_linked_replay_reopen'):
             post_ops['/api/workspace/labs/replay/prepare']=('lab_linked_replay_prepare',{'project_id','project_revision','project_sha256','lab_id','group_id','panels'})
             post_ops['/api/workspace/labs/replay/reopen']=('lab_linked_replay_reopen',{'file'})
