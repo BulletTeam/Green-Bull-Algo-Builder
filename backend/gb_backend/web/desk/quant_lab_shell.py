@@ -1727,7 +1727,7 @@ const quantSession=(()=>{
  let epoch=0,principal=null,role=null,ready=false;
  const getOperations=new Set([
   'scans/library','scans/alerts','strategies','holdings','watchlist','brokers','routing','safety','trading/runs','trading/templates','quant-lab/startup','quant-lab/market-intelligence',
-  'notifications/preferences','research/library','research/shares','research/chart/indicators','labs/layout','labs/projects','gb-ai/scorecard','gb-ai/journal',
+  'notifications/preferences','research/library','research/shares','research/chart/indicators','labs/layout','labs/projects','labs/citations/chart-drawings','gb-ai/scorecard','gb-ai/journal',
  ]);
  const postOperations=new Set([
   'scans/run','scans/snapshot','scans/history','scans/save','scans/archive','scans/alerts/set','scans/strategy-setup','scans/strategy-setup/export',
@@ -1735,7 +1735,7 @@ const quantSession=(()=>{
   'instrument/research','research','research/read','research/save','research/compare','research/xray','backtest/coverage','backtest/reports','backtest/report',
   'research/shares/create','research/shares/read','research/shares/revoke',
   'charts/stress-bundle','research/chart/calendar-studies','labs/catalog','labs/data','labs/engines','labs/evidence',
-  'labs/replay/acquired/prepare','labs/replay/acquired/reopen','labs/citations/strategy',
+  'labs/replay/acquired/prepare','labs/replay/acquired/reopen','labs/citations/strategy','labs/citations/chart-drawing','labs/citations/scan-matches','labs/citations/scan-match',
   'charts/stress-replay',
   'labs/projects/read','labs/projects/save','labs/projects/history','labs/projects/revision','labs/projects/package',
   'labs/projects/chart-preferences','labs/save','labs/options/catalog','labs/options/model','labs/options/risk',

@@ -117,9 +117,12 @@ def exercise_core_100_upgrade(engine):
     from alembic.migration import MigrationContext
     from gb_backend.strategy.pg_strategy_library import save, export_owned
     from gb_backend.strategy.pg_backtest_reports import list_owned
-    from pg_migrate import migrate
+    from pg_migrate import config_for,migrate
+    from alembic import command
+    from gb_backend.database.chart_drawing_history import list_owned as drawing_refs,inspect as inspect_drawing,retain as retain_drawing
+    from desk_auth import Denied
 
-    owner=uuid4()
+    owner=uuid4();instrument=uuid4();stranger=uuid4()
     settings=dict(general={"tf":5},ind={},cases=[])
     with engine.connect() as c:
         tx=c.begin()
@@ -133,13 +136,45 @@ def exercise_core_100_upgrade(engine):
             c.execute(text("SELECT set_config('gb.user_id',:u,true)"),dict(u=str(owner)))
             saved=save(c,owner,"Before 101","N50",settings)
             before=export_owned(c,owner,saved["strategy_id"])
+            # Upgrade the disposable rollback-only DB through the real
+            # Core106 multicase-journal predecessor before adding chart history.
             c.execute(text("RESET ROLE"))
-            assert migrate(c,"core")=="core_106"
+            command.upgrade(config_for("core",connection=c),"core_106")
+            assert MigrationContext.configure(c).get_current_revision()=="core_106"
+            c.execute(text("SET LOCAL ROLE gb_core_runtime"))
+            c.execute(text("SELECT set_config('gb.user_id',:u,true)"),dict(u=str(owner)))
+            c.execute(text("""INSERT INTO gb_private.chart_drawings(owner_id,instrument_id,revision,drawings)
+                VALUES(:u,:i,3,CAST(:d AS jsonb))"""),dict(u=owner,i=instrument,d=json.dumps([dict(kind="horizontal",anchors=[dict(time_ms=1767225600000,price=123)])])))
+            c.execute(text("RESET ROLE"))
+            assert migrate(c,"core")=="core_107"
             c.execute(text("SET LOCAL ROLE gb_core_runtime"))
             c.execute(text("SELECT set_config('gb.user_id',:u,true)"),dict(u=str(owner)))
             assert export_owned(c,owner,saved["strategy_id"])==before
             assert before["settings"]==settings
             assert list_owned(c,owner,saved["strategy_id"],saved["snapshot_hash"])=={"items":[],"truncated":False}
+            # Legacy current chart stays readable, but revision 1/2 never
+            # becomes invented history; the new table starts empty.
+            assert c.execute(text("SELECT count(*) FROM gb_private.chart_drawing_revisions")).scalar_one()==0
+            refs=drawing_refs(c,owner);assert len(refs)==1 and refs[0]["instrument_id"]==str(instrument) and refs[0]["revision"]==3
+            original=inspect_drawing(c,owner,refs[0])
+            assert original["drawings"][0]["anchors"][0]["price"]==123
+            try:inspect_drawing(c,owner,dict(refs[0],revision=2));raise AssertionError("Invented prior chart revision")
+            except Denied:pass
+            legacy=c.execute(text("""SELECT revision,drawings,updated_at FROM gb_private.chart_drawings
+                WHERE owner_id=:u AND instrument_id=:i"""),dict(u=owner,i=instrument)).mappings().one()
+            retain_drawing(c,owner,instrument,legacy)
+            assert c.execute(text("SELECT count(*) FROM gb_private.chart_drawing_revisions")).scalar_one()==1
+            assert inspect_drawing(c,owner,refs[0])==original
+            for sql in ("UPDATE gb_private.chart_drawing_revisions SET drawings='[]'::jsonb WHERE false",
+                        "DELETE FROM gb_private.chart_drawing_revisions WHERE false"):
+                try:
+                    with c.begin_nested():c.execute(text(sql))
+                    raise AssertionError("Chart history mutation permitted")
+                except DBAPIError:pass
+            c.execute(text("SELECT set_config('gb.user_id',:u,true)"),dict(u=str(stranger)))
+            assert drawing_refs(c,stranger)==[]
+            try:inspect_drawing(c,stranger,refs[0]);raise AssertionError("Foreign chart history")
+            except Denied:pass
         finally:
             tx.rollback()
-    print("CORE 100 TO 106 UPGRADE PASS: saved revision reopens unchanged; no invented historical reports",flush=True)
+    print("CORE 100 THROUGH 106 JOURNAL TO 107 UPGRADE PASS: saved revision and legacy chart reopen unchanged; no invented prior chart or reports; owner isolation",flush=True)
