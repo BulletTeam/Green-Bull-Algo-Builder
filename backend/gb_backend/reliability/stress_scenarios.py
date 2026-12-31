@@ -33,10 +33,10 @@ class Scenario:
 
 def _snapshot(*,open="100",high="100.20",low="99.80",close="100",missing=False):
     def bar(stamp,o="100",h="100.20",l="99.80",c="100"):
-        return dict(start_ms=stamp,open=o,high=h,low=l,close=c,source="groww",
+        return dict(start_ms=stamp,open=o,high=h,low=l,close=c,source="groww_sdk_snapshot",
                     segment="nse_cm",token=INSTRUMENT[2])
     closed=[bar(CURRENT-i*MINUTE) for i in (4,3,2,1) if not(missing and i==1)]
-    return dict(state="receiving",interval_seconds=60,instrument=list(INSTRUMENT),
+    return dict(state="receiving",interval_seconds=60,mode="bounded_diagnostic",instrument=list(INSTRUMENT),
                 chart=dict(closed=closed,current=bar(CURRENT,open,high,low,close),
                            generation=1,execution_eligible=False))
 

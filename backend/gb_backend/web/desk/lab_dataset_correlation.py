@@ -1,4 +1,5 @@
 """Read two exact owner-stored daily datasets, never the current market."""
+from .lab_correlation_sheet import JS as CORRELATION_SHEET_JS
 JS=r"""
 function dockPinnedDatasetCorrelation(host,l){
  const box=node('section',''),out=node('div',''),status=node('p',''),left=node('select',''),right=node('select','');
@@ -39,8 +40,11 @@ function dockPinnedDatasetCorrelation(host,l){
     x.observations.map(o=>[o.start,o.end,o.left_pct,o.right_pct,o.left_endpoints.map(p=>p.day+' '+p.source_row_sha256).join(' | '),o.right_endpoints.map(p=>p.day+' '+p.source_row_sha256).join(' | ')]));
    labTable(out,['Observation lag','Pairs','Correlation'],x.lags.map(o=>[o.lag,o.pairs,o.correlation]));
    out.append(dockButton('Export exact pinned correlation',()=>{if(alive())dockDownload('greenbull-pinned-correlation.json',replayCanonicalJSON(r));}));
+   dockCorrelationSheetTransfer(out,l,r,alive);
   }catch(e){if(alive())status.textContent=e.message;}
  });
  box.append(node('h4','Pinned two-dataset relationships'),node('p','Compare exact saved reports from this selected Lab. No latest market lookup, forward fill, extrapolated sessions or causal claim.'),load,left,right,firstLabel,lastLabel,run,status,out);host.append(box);
 }
 """
+
+JS+=CORRELATION_SHEET_JS

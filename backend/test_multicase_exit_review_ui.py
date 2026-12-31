@@ -4,12 +4,13 @@ from pathlib import Path
 import shutil
 import subprocess
 import unittest
+from gb_backend.web.desk.multicase_coordination_view import JS as COORDINATION_JS
 
 
 def _script():
     src=(Path(__file__).parent/"gb_backend/web/desk_instrument_view.py").read_text()
     start=src.index("function appendConfirmedRunReview(")
-    return src[start:src.index("function appendActualRunPayoff(",start)]
+    return COORDINATION_JS+src[start:src.index("function appendActualRunPayoff(",start)]
 
 
 FIXTURE=r"""
@@ -31,6 +32,7 @@ for(const c of history.exit_review.case_reviews){
  if(c.reason)assert.ok(text.includes(c.reason),text);
 }
 assert.doesNotMatch(text,/Reviewed residual exits/i);
+assert.match(text,/Global coordination.*observation only/i);
 """
     result=subprocess.run(["node"],input=script,text=True,capture_output=True,timeout=15)
     if result.returncode!=0:raise AssertionError(result.stderr)
