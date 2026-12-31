@@ -52,6 +52,9 @@ class PreparedMath:
         self.running = 0
         self.bytes = 0
         self.active = local()
+        self.public_store = None
+        self.public_store_suppressed = False
+        self.durable_hits = self.durable_writes = 0
         self.counters = dict(hit=0, miss=0, joined=0, evicted=0, bypassed=0,
                              rejected=0, deferred=0, peak_running=0,
                              compute_count=0, compute_ms=0, queue_wait_ms=0)
@@ -207,6 +210,39 @@ class PreparedMath:
                     self.counters["compute_ms"] += round((monotonic() - began) * 1000)
                 self.condition.notify_all()
 
+    def set_public_store(self, store):
+        """Startup-only optional public numerical cache, never private results."""
+        from .prepared_public_store import PublicPreparedStore
+        if store is not None and not isinstance(store, PublicPreparedStore):
+            raise TypeError("expected public prepared store")
+        with self.condition:
+            if self.flights or self.running or self.queue or self.followers:
+                raise PreparedBusy("prepared computation budget busy")
+            self.public_store=store
+            self.public_store_suppressed=False
+
+    def public_daily(self, method, bars):
+        """Only concrete canonical numerical callbacks can enter durable storage."""
+        from .prepared_public_store import METHODS
+        if method not in METHODS:raise ValueError("unsupported public prepared calculation")
+        from .instrument_research import summarize,chart_sma_series
+        from .research_risk import risk_metrics
+        key,_=self.key(method,bars)
+        def compute():
+            with self.condition:
+                store=None if self.public_store_suppressed else self.public_store
+            if store is not None:
+                saved=store.get(method,key)
+                if saved is not None:
+                    with self.condition:self.durable_hits+=1
+                    return saved
+            value=({**summarize(bars),**risk_metrics(bars)} if method=='daily-metrics-v1'
+                   else chart_sma_series(bars))
+            if store is not None and store.put(method,key,value):
+                with self.condition:self.durable_writes+=1
+            return value
+        return self.get(method,bars,compute)
+
     def invalidate_idle(self, authorize_and_record):
         """Bounded public cache recovery under the condition and permission lock.
 
@@ -220,6 +256,7 @@ class PreparedMath:
             busy = bool(self.flights or self.running or self.queue or self.followers)
             outcome = "busy" if busy else "recovered"
             old_entries, old_bytes, old_evictions = self.entries, self.bytes, self.counters["evicted"]
+            old_suppressed=self.public_store_suppressed
             applied = False
             def apply():
                 nonlocal applied
@@ -229,6 +266,9 @@ class PreparedMath:
                     self.counters["evicted"] += len(self.entries)
                     self.entries = OrderedDict()
                     self.bytes = 0
+                    # Guardian recovery is process-scoped. Do not silently delete
+                    # durable files; suppress their use until the next process start.
+                    self.public_store_suppressed=True
                 applied = True
             try:
                 authorize_and_record(outcome, apply)
@@ -236,6 +276,7 @@ class PreparedMath:
                     raise RuntimeError("cache action not authorized")
             except BaseException:
                 self.entries, self.bytes, self.counters["evicted"] = old_entries, old_bytes, old_evictions
+                self.public_store_suppressed=old_suppressed
                 raise
             return outcome
 
@@ -244,14 +285,16 @@ class PreparedMath:
             return dict(self.counters, entries=len(self.entries), bytes=self.bytes,
                         inflight=len(self.flights), running=self.running,
                         pending=len(self.queue)+self.followers,
-                        foreground_queued=len(self.queue))
+                        foreground_queued=len(self.queue),
+                        durable_enabled=self.public_store is not None and not self.public_store_suppressed,
+                        durable_hits=self.durable_hits,durable_writes=self.durable_writes)
 
 
 PUBLIC_MATH = PreparedMath()
 
 
 def prepared_daily_metrics(bars):
-    from .instrument_research import summarize
-    from .research_risk import risk_metrics
-    return PUBLIC_MATH.get("daily-metrics-v1", bars,
-                           lambda: {**summarize(bars), **risk_metrics(bars)})
+    return PUBLIC_MATH.public_daily("daily-metrics-v1",bars)
+
+def prepared_chart_sma(bars):
+    return PUBLIC_MATH.public_daily("chart-sma-v1",bars)
