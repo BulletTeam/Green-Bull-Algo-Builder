@@ -2956,6 +2956,27 @@ def exercise_browser(pools,directory,root):
                 assert b"known_filter_rejection" in archive.read("xl/worksheets/sheet1.xml")
             page.evaluate("""async item=>api('/api/workspace/strategies/archive',{
               strategy_id:item.strategy_id,visibility_revision:item.visibility_revision})""",gate_item)
+            replay_item=page.evaluate("""async()=>api('/api/workspace/strategies/save',{
+              name:'Browser setup reproducible package',instrument:'N50',
+              settings:{general:{tf:5,fresh:false,win_from:'09:20',win_to:'09:30'},ind:{},
+                cases:[{name:'Exact raw inputs',entry:[{l:'close',op:'above',r:'number',num:300}]}]}})""")
+            page.locator("#setupScanRefresh").click()
+            expect(page.locator("#setupScanStrategy")).to_contain_text("Browser setup reproducible package")
+            page.locator("#setupScanStrategy").select_option(replay_item["strategy_id"])
+            page.locator("#setupScanStart").fill("2023-02-06")
+            page.locator("#setupScanEnd").fill("2023-02-06")
+            page.locator("#setupScanRun").click()
+            expect(page.locator("#setupScanResults")).to_contain_text("spot condition matches")
+            with page.expect_download() as replay_download:page.locator("#setupScanPackage").click()
+            with open(replay_download.value.path(),encoding="utf-8") as stream:raw_package=stream.read()
+            from gb_backend.strategy.setup_reproduction import reproduce
+            replay_result=reproduce(raw_package)
+            assert replay_result["receipt"]["snapshot_hash"]==replay_item["snapshot_hash"]
+            assert replay_result["receipt"]["days"][0]["cases"][0]["matches"]==3
+            from hashlib import sha256 as package_digest
+            expect(page.locator("#setupScanStatus")).to_contain_text(package_digest(raw_package.encode()).hexdigest())
+            page.evaluate("""async item=>api('/api/workspace/strategies/archive',{
+              strategy_id:item.strategy_id,visibility_revision:item.visibility_revision})""",replay_item)
             page.locator("#labSymbol").fill("FIXTUREB")
             page.locator("#labForm button").click()
             expect(page.locator("#labStatus")).to_contain_text("120 observations")

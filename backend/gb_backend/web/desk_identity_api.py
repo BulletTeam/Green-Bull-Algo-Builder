@@ -314,6 +314,8 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
         post_ops['/api/workspace/scans/archive']=('archive_advanced_scan',{'scan_id'})
         if hasattr(auth,'strategy_setup_scan'):
             post_ops['/api/workspace/scans/strategy-setup']=('strategy_setup_scan',{'strategy_id','snapshot_hash','start','end'})
+            if hasattr(auth,'strategy_setup_export'):
+                post_ops['/api/workspace/scans/strategy-setup/export']=('strategy_setup_export',{'strategy_id','snapshot_hash','start','end','expected_evidence_sha256'})
 
     if operational and hasattr(auth,'research_library'):
         get_ops['/api/workspace/research/library']='research_library'
@@ -754,7 +756,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
                          or (path==STRATEGY_SAVE and set(body)==keys|{'principal_uid'} and isinstance(body['principal_uid'],str) and len(body['principal_uid'])==36)
                          or (method=='gb_ai_command' and set(body)==keys|{'through_day'})
                          or (method=='lab_financial_history' and set(body) in (keys|{'through_day'},keys|{'include_reviewed_actions'},keys|{'through_day','include_reviewed_actions'}))
-                         or (method=='strategy_setup_scan' and keys<=set(body)<=keys|{'context_start','spot_source'})
+                         or (method in ('strategy_setup_scan','strategy_setup_export') and keys<=set(body)<=keys|{'context_start','spot_source'})
                          or (method in ('lab_sheet','lab_sheet_snapshot','lab_sheet_xlsx_export') and set(body)==keys|{'sheet_settings'})
                          or (method=='market_inspection' and set(body)==keys|{'index_source'})
                          or (method=='workspace_chart_research' and set(body)==keys|{'studies'})

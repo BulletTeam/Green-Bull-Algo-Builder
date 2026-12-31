@@ -1604,7 +1604,7 @@ class MarketMixin:
             else:criteria=self._scan_criteria(body["criteria"])
         return criteria
 
-    def strategy_setup_scan(self,token,body):
+    def strategy_setup_scan(self,token,body,*,capture_inputs=False):
         """Saved revision spot-condition research, with no order or run authority."""
         from gb_backend.strategy.revision_review import owned_revision
         from gb_backend.strategy.setup_scan import date_window,scan,normalized,engine_module
@@ -1629,7 +1629,7 @@ class MarketMixin:
             self._admin_market_reader(token)
             with self.workspace(token) as (c,owner):
                 owned_revision(c,owner,body["strategy_id"],body["snapshot_hash"])
-            return result
+            return (saved,dict(kind="mapped",archive=data),result) if capture_inputs else result
         try:
             source=body.get("spot_source",SOURCE)
             if not isinstance(source,str) or source not in SOURCES:raise ValueError("invalid spot archive source")
@@ -1649,9 +1649,11 @@ class MarketMixin:
                         first=context.isoformat(),last=end.isoformat(),spot_source=source,option_archive="upstox_option"),
                         [key],premium_context=True)
                     result=scan_premium_context(saved,data,context,start,end,spot_source=source)
+                    if capture_inputs:inputs=dict(kind="premium_context",dataset=data)
                 else:
                     archive=setup_context_minutes(self.market_reader,saved["instrument"],context,end,source=source)
                     result=scan_context(saved,archive,context,start,end,spot_source=source)
+                    if capture_inputs:inputs=dict(kind="spot_context",archive=archive)
             else:
                 data=None
                 keys=selected_keys(settings)
@@ -1665,12 +1667,33 @@ class MarketMixin:
                 rows=data["spot"] if data is not None else setup_scan_minutes(self.market_reader,saved["instrument"],start,end,**({} if source==SOURCE else {"source":source}))
                 result=scan(saved,rows,start,end,contract_data=data if keys else None,
                             secondary_data=data["secondary"] if secondary is not None else None,spot_source=source)
+                if capture_inputs:
+                    # The exact combined dataset already includes primary and
+                    # optional secondary rows; avoid serializing them twice.
+                    inputs=dict(kind="session_local",dataset=data) if data is not None else dict(kind="session_local",spot_rows=rows)
         except (KeyError,AttributeError,OverflowError,IndexError,TypeError,ValueError):
             raise Denied("strategy_setup_research_unavailable") from None
         # Reauthorize immediately before releasing private evidence.
         with self.workspace(token) as (c,owner):
             owned_revision(c,owner,body["strategy_id"],body["snapshot_hash"])
-        return result
+        return (saved,inputs,result) if capture_inputs else result
+
+    def strategy_setup_export(self,token,body):
+        """Explicit expected receipt identity; no latest substitution or write."""
+        from gb_backend.strategy.setup_reproduction import prepare,require_hash
+        from gb_backend.strategy.revision_review import owned_revision
+        expected=require_hash(body["expected_evidence_sha256"])
+        request={k:v for k,v in body.items() if k!="expected_evidence_sha256"}
+        saved,inputs,receipt=self.strategy_setup_scan(token,request,capture_inputs=True)
+        if receipt["evidence_sha256"]!=expected:raise Denied("setup_research_evidence_changed")
+        try:package=prepare(saved,request,inputs,receipt)
+        except ValueError as exc:
+            if str(exc)=="setup_reproduction_size_limit":raise Denied("setup_reproduction_size_limit") from None
+            raise Denied("setup_reproduction_unavailable") from None
+        if saved["instrument"]=="MAPPED":self._admin_market_reader(token)
+        with self.workspace(token) as (c,owner):
+            owned_revision(c,owner,request["strategy_id"],request["snapshot_hash"])
+        return package
 
     def save_scan_result_snapshot(self,token,body):
         from gb_backend.ai.scan_result_snapshot import prepare
