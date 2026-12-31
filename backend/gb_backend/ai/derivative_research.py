@@ -246,6 +246,8 @@ def historical_research(bundle,assumptions,engine=None):
         if archived:
             from .option_density import retained_probability_evidence
             result["probability_distribution_evidence"]=retained_probability_evidence(bundle,series,spot,rate,expiry_cutoff)
+            from .assumed_option_distribution import retained_assumed_terminal
+            result["assumed_terminal_price_scenario"]=retained_assumed_terminal(bundle,series,spot,rate,iv,expiry_cutoff)
             result.update(archive_session=True,spot_source=bundle['spot_source'],
                 contract_source=bundle['contract_source'],source_acquisition_available=False,
                 expiry_end_minute=end_minute,expiry_calendar=bundle['expiry_calendar'],

@@ -371,6 +371,11 @@ def exercise_derivatives(pools,root):
             assert all(r["source_batch_sha256"] in density_report["batch_digests"] and r["source_acquired_at"] is None for r in side["exact_option_rows"])
             assert not density_report["terminal_distribution_complete"] and not density_report["execution_eligible"]
             assert density_report["tail_probability"] is None and not density_report["simultaneous_executable_quotes"]
+            assumed=density_response.json()["report"]["assumed_terminal_price_scenario"]
+            assert assumed["state"]=="assumed_terminal_price_scenario",assumed
+            assert assumed["anchor_spot"]=="100.00000000" and assumed["unrounded_model_mass_pct"]=="100.00000000"
+            assert {x["series_id"] for x in assumed["exact_selected_option_rows"]}==set(density_ids)
+            assert not assumed["market_implied"] and not assumed["calibrated"] and not assumed["execution_eligible"]
             assert c.post(history+"/read",json=dict(paired_request,underlying="NIFTY")).status_code==400
             assert c.post(history+"/read",json=dict(request,contracts=[dr])).status_code==400
             assert c.post(base+"/catalog",json=catalog_scope(archive="upstox_option")).status_code==status
