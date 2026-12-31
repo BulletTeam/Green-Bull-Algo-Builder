@@ -747,7 +747,18 @@ function gbVisionGeometry(width,height,rgba){
  return {state:'image_structure_only',candles:pieces,pivots:[...peaks,...troughs].sort((a,b)=>a.x-b.x),
   structure,marketDataMatched:false,instrument:null,interval:null,priceLevels:null,indicators:null,live:false,executionEligible:false};
 }
-function gbMatchDaily(candles, report, scope, lastDay){
+function gbVisionAcquired(day,stamp,nowMs){
+ // A stored-history label or nonempty timestamp is not acquisition evidence.
+ // Require a canonical dated, timezone-aware receipt and a completed IST day.
+ if(!gbVisionDay(day)||typeof stamp!=='string'||
+    !/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,6})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.test(stamp)||
+    !gbVisionDay(stamp.slice(0,10))||!Number.isFinite(nowMs))return false;
+ const at=Date.parse(stamp);
+ if(!Number.isFinite(at)||at>nowMs)return false;
+ const ist=ms=>new Date(ms+19800000).toISOString().slice(0,10);
+ return ist(at)>=day&&day<ist(nowMs);
+}
+function gbMatchDaily(candles, report, scope, lastDay, nowMs=Date.now()){
  if(!Array.isArray(candles)||candles.length<12||candles.length>120||!gbVisionDay(lastDay)||
     report?.live!==false||report.execution_eligible!==false||report.status!=='stored_history'||
     gbVisionKey(report)!==gbVisionKey(scope)||!report.instrument?.id||
@@ -755,13 +766,14 @@ function gbMatchDaily(candles, report, scope, lastDay){
   throw Error('Verified daily observations unavailable for the selected instrument');
  const idx=report.bars.findIndex(b=>b.day===lastDay);
  if(idx<candles.length-1)throw Error('Not enough stored daily candles through the selected date');
+ if(report.bars.some((b,i)=>i!==idx&&b?.day===lastDay))throw Error('Ambiguous stored daily cutoff');
  const bars=report.bars.slice(idx+1-candles.length,idx+1);
  const values=[],pixels=[],bkeys=['open','high','low','close'],ckeys=['openY','highY','lowY','closeY'];
  for(let i=0;i<bars.length;i++){
   const b=bars[i],c=candles[i];
   if(!gbVisionDay(b.day)||(i&&b.day<=bars[i-1].day)||b.price_basis!=='auto_adjust_false'||
-     !b.fetched_at||!bkeys.every(k=>typeof b[k]==='string'&&/^\d{1,12}(?:\.\d{1,12})?$/.test(b[k])&&Number(b[k])>0)||
-     !ckeys.every(k=>Number.isFinite(c[k])))throw Error('Stored dates, prices or price basis are unverified');
+     !gbVisionAcquired(b.day,b.fetched_at,nowMs)||!bkeys.every(k=>typeof b[k]==='string'&&/^\d{1,12}(?:\.\d{1,12})?$/.test(b[k])&&Number(b[k])>0)||
+     !ckeys.every(k=>Number.isFinite(c[k])))throw Error('Stored dates, prices, acquisition or price basis are unverified');
   const [o,h,l,k]=bkeys.map(key=>Number(b[key]));
   if(h<Math.max(o,k)||l>Math.min(o,k)||o===k||c.direction!==(k>o?'up':'down'))
    throw Error('Candle directions or price ranges do not match');
