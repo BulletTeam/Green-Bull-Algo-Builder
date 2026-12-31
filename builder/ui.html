@@ -1160,31 +1160,41 @@ function mappedSessionPanel() {
   subject.onchange = () => { mappedDraft.asset=subject.value; exchanges(); };
   let revision = 0;
   const button = h('button',{class:'btn g',type:'button'},'Review draft conditions');
+  const units=h('input',{type:'number',min:1,max:100000,step:1,placeholder:'1 for equity/index', 'aria-label':'Assumed units per lot'});
+  const model=h('button',{class:'btn g',type:'button'},'Run historical price scenario');
   const body = h('div',{class:'body'},F('Instrument',subject),F('Segment',exchange),
     F('Dhan security ID',security),F('Source candle interval',interval),F('Historical date (IST)',date),
-    button,output,h('div',{class:'note'},'Uses the selected instrument’s historical candles for entry and exit conditions. Counts are signal observations. Position sizing and simulated fills are outside this review.'));
+    button,F('Assumed units per lot (not broker lot metadata)',units),model,output,h('div',{class:'note'},'Review counts signal observations. Optional historical price scenario uses one completed 1-minute equity/index/future session, one enabled single-leg case, explicit quantity assumption and modeled fills only.'));
   if (binding) body.append(h('button',{type:'button',class:'btn s',on:{click:()=>{
     delete S.general.mapped_series; setActive(null); persist(); renderBuild();
   }}},'Detach instrument from draft'));
   body.addEventListener('input', () => {
     Object.assign(mappedDraft,{security_id:security.value,day:date.value,interval:interval.value,segment:exchange.value});
-    revision++; output.replaceChildren(); button.disabled=false;
+    revision++; output.replaceChildren(); button.disabled=model.disabled=false;
   });
-  button.onclick = async () => {
+  const requestScenario = async (runModel) => {
     if (!/^[0-9]{1,20}$/.test(security.value) || !date.value) {
       output.textContent='Enter a security ID and historical date.'; return;
     }
+    if (runModel && (!/^[0-9]+$/.test(units.value) || Number(units.value)<1 || Number(units.value)>100000)) { output.textContent='Enter explicit whole assumed units per lot.'; return; }
     const version=++revision, snapshot=JSON.stringify(S);
-    button.disabled=true; output.textContent='Reading historical session…';
+    button.disabled=model.disabled=true; output.textContent='Reading historical session…';
     try {
       const r=await api('/api/strategy/mapped-session',{instrument:subject.value,segment:exchange.value,
-        security_id:security.value,interval:Number(interval.value),day:date.value,settings:JSON.parse(snapshot)});
+        security_id:security.value,interval:Number(interval.value),day:date.value,settings:JSON.parse(snapshot),...(runModel?{model_units:Number(units.value)}:{})});
       if (version!==revision) return;
       if (snapshot!==JSON.stringify(S)) { output.textContent='Draft changed. Review again.'; return; }
       if (r.error) throw new Error(r.error);
       if (r.state!=='reviewed') { output.textContent=r.state.replaceAll('_',' '); return; }
       output.replaceChildren(h('b',{},r.instrument+' · '+r.segment+' '+r.security_id+' · '+r.day+' IST'),
         h('div',{},r.bars+' historical candles · Dhan · '+r.interval+' min'));
+      if (r.model) {
+        const m=r.model;
+        output.append(h('b',{},'Historical model only · '+m.currency),h('div',{},'Gross '+m.gross.toFixed(2)+' · costs '+m.costs.toFixed(2)+' · net '+m.net.toFixed(2)),
+          h('div',{},'Assumed units/lot '+m.units_per_lot+' · source SHA-256 '+m.source_sha256));
+        for(const t of m.trades) output.append(h('div',{},t.side+' '+t.quantity+' · '+t.entry+' @ '+t.entry_price+' → '+t.exit+' @ '+t.exit_price+' · net '+t.net.toFixed(2)+' · '+t.reason));
+        for(const limit of m.limitations) output.append(h('div',{},limit));
+      }
       if (!binding) output.append(h('button',{type:'button',class:'btn g',on:{click:()=>{
         if (snapshot!==JSON.stringify(S)) { output.textContent='Draft changed. Review again.'; return; }
         S.general.mapped_series=r.binding; setActive(null); persist(); renderBuild();
@@ -1200,8 +1210,9 @@ function mappedSessionPanel() {
         }
       }
     } catch (err) { if (version===revision) output.textContent=err.message; }
-    finally { if (version===revision) button.disabled=false; }
+    finally { if (version===revision) button.disabled=model.disabled=false; }
   };
+  button.onclick=()=>requestScenario(false); model.onclick=()=>requestScenario(true);
   const title = binding ? 'Bound instrument · '+binding.instrument+' · '+binding.segment+' '+binding.security_id :
     'Historical instrument rule review';
   return dtl('mapped-session', !!binding, h('summary',{},title), body);

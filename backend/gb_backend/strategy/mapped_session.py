@@ -9,6 +9,7 @@ import sqlite3
 
 from .setup_evidence import known_slots, slot_supported
 from .setup_sources import ORB, session_sources, source_plan
+from .mapped_model import simulate
 
 IST = timezone(timedelta(hours=5, minutes=30))
 SEGMENTS = {
@@ -144,5 +145,7 @@ def review(engine, home, request):
     if params["orb"]["mins"] % interval:
         available = available - ORB
     sources, bars = session_sources(engine,data,tf,params,available)
+    if "model_units" in request:
+        result["model"] = simulate(engine, settings, binding, rows, data, sources, bars, available, request["model_units"])
     return dict(result,state="reviewed",binding=binding,cases=[
         _case(engine,c,g,sources,bars,available,interval) for c in settings["cases"] if c["on"]])

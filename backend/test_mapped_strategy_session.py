@@ -81,6 +81,51 @@ class MappedSessionTests(unittest.TestCase):
         self.settings["cases"][0]["entry"] = [engine.slot(num=250)]
         self.assertEqual(self.review("FUTSTK","NSE_FNO")["cases"][0]["entry_matches"],0)
 
+    def model(self, kind, segment, units):
+        return mapped_session.review(engine, self.home, dict(instrument=kind, segment=segment,
+            security_id="13", interval=1, day=self.day, settings=self.settings, model_units=units))
+
+    def test_historical_model_exact_open_exit_quantities_and_liquidity(self):
+        self.settings["general"].update(tf=5, lots=2, sqoff="09:30", brokerage=0,
+                                        slip=0, charges_pct=0)
+        self.settings["cases"][0].update(trigger="time", entry_time="09:20", exit=[])
+        for kind, segment, units in (("EQUITY","NSE_EQ",1), ("FUTSTK","NSE_FNO",65),
+                                     ("INDEX","IDX_I",1)):
+            key=self.seed(kind,segment)
+            self.db.execute("UPDATE bars SET o=110,h=111,l=109,c=110 WHERE series_id=? AND ts=?",
+                            (key,self.start+15*60))
+            self.db.commit()
+            result=self.model(kind,segment,units)
+            model=result["model"]
+            self.assertFalse(model["execution_eligible"])
+            self.assertEqual(model["units_per_lot"],units)
+            self.assertEqual(model["net"],20*units)
+            t,=model["trades"]
+            self.assertEqual((t["entry"],t["exit"],t["quantity"],t["entry_price"],t["exit_price"]),
+                             ("09:20","09:30",2*units,100,110))
+            self.assertEqual(t["entry_liquidity"],"observed_positive")
+            self.db.execute("UPDATE bars SET volume=NULL WHERE series_id=?", (key,))
+            self.db.commit()
+            replay=self.model(kind,segment,units)["model"]
+            self.assertEqual(replay["net"],model["net"])
+            self.assertEqual(replay["trades"][0]["entry_liquidity"],"unknown")
+            self.assertNotEqual(replay["source_sha256"],model["source_sha256"])
+
+    def test_historical_model_refuses_unknown_source_units_and_basket(self):
+        self.seed("EQUITY","NSE_EQ")
+        with self.assertRaisesRegex(ValueError,"explicit units"):
+            self.model("EQUITY","NSE_EQ",65)
+        with self.assertRaisesRegex(ValueError,"explicit units"):
+            self.model("EQUITY","NSE_EQ",True)
+        c=self.settings["cases"][0]
+        c["entry"]=[engine.slot(l="rsi",num=40)]
+        with self.assertRaisesRegex(ValueError,"unavailable historical source"):
+            self.model("EQUITY","NSE_EQ",1)
+        c["entry"]=[engine.slot(num=50)]
+        c["basket"]["mtm_sl"]=100
+        with self.assertRaisesRegex(ValueError,"outside this model"):
+            self.model("EQUITY","NSE_EQ",1)
+
     def test_uncertain_volume_does_not_become_zero_matches(self):
         self.seed("INDEX","IDX_I")
         self.db.execute("UPDATE bars SET volume=NULL")
