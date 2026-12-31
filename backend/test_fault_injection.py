@@ -446,6 +446,60 @@ def exercise_guardian_notice_recovery(pools,directory):
         toggle(False)
         print("GUARDIAN NOTICE RETRY OUTAGE PG PASS: scoped failed retry audited once, global error redacted, later receipt untouched",flush=True)
 
+        # A full page of old immutable conflicts must not hide a later valid
+        # incident indefinitely. Keep all synthetic conflict receipts intact.
+        rotation_ids=[uuid4() for _ in range(17)]
+        with identity.transaction() as c:
+            for i,incident in enumerate(rotation_ids):
+                c.execute(text("""INSERT INTO gb_identity.guardian_incidents
+                    (incident_id,check_id,severity,evidence,first_seen,resolved_at,
+                     opened_delivery,resolved_delivery,critical_seen)
+                    VALUES(:i,'load','critical','{}',
+                           clock_timestamp()-make_interval(mins=>:m),clock_timestamp(),
+                           true,true,true)"""),dict(i=incident,m=120-i))
+        conflict_events=["guardian:"+str(incident)+":critical" for incident in rotation_ids[:-1]]
+        valid_event="guardian:"+str(rotation_ids[-1])+":critical"
+        with workspace.workspace(owner) as c:
+            for event in conflict_events:
+                c.execute(text("""INSERT INTO gb_private.notifications
+                    (owner_id,event_id,category,severity,execution_mode,message)
+                    VALUES(:u,:e,'system','critical','informational','Rotation conflict fixture')"""),dict(u=owner,e=event))
+        rotation_cursor={}
+        def rotation_conflict():
+            try:guardian.deliver_notices(identity,workspace,rotation_cursor)
+            except RuntimeError as exc:assert str(exc)=="notice_reconciliation_failed",str(exc)
+            else:raise AssertionError("Immutable conflicting receipts were not reported")
+        rotation_conflict()
+        assert rotation_cursor["after"][2]==rotation_ids[-2]
+        with workspace.workspace(owner) as c:
+            assert c.execute(text("SELECT count(*) FROM gb_private.notifications WHERE event_id=:e"),dict(e=valid_event)).scalar_one()==0
+        with identity.transaction() as c:
+            assert c.execute(text("""SELECT critical_delivery FROM gb_identity.guardian_incidents
+                WHERE incident_id=:i"""),dict(i=rotation_ids[-1])).scalar_one() is False
+        # A shared sink outage must stop the selected batch and preserve the
+        # scan hint so recovery can retry the exact same page.
+        @contextmanager
+        def rotation_outage(uid):
+            assert uid==owner
+            raise RuntimeError("rotation sink outage")
+            yield
+        prior_cursor=rotation_cursor.copy()
+        try:guardian.deliver_notices(identity,SimpleNamespace(workspace=rotation_outage),rotation_cursor)
+        except RuntimeError as exc:assert str(exc)=="rotation sink outage"
+        else:raise AssertionError("Global outage masked")
+        assert rotation_cursor==prior_cursor
+        rotation_conflict()
+        with identity.transaction() as c:
+            for incident in rotation_ids:
+                assert c.execute(text("""SELECT critical_delivery FROM gb_identity.guardian_incidents
+                    WHERE incident_id=:i"""),dict(i=incident)).scalar_one() is (incident==rotation_ids[-1])
+        assert all(audit(incident)==[] for incident in rotation_ids)
+        with workspace.workspace(owner) as c:
+            for event in conflict_events:
+                assert c.execute(text("SELECT message FROM gb_private.notifications WHERE event_id=:e"),dict(e=event)).scalar_one()=="Rotation conflict fixture"
+            assert c.execute(text("SELECT message FROM gb_private.notifications WHERE event_id=:e"),dict(e=valid_event)).scalar_one()=="System observation: load critical"
+        print("GUARDIAN INCIDENT ROTATION PG PASS: sixteen pending immutable conflicts, next exact notice and outage cursor fence",flush=True)
+
         for table in ("guardian_notice_recovery","guardian_notice_recovery_result"):
             try:
                 with identity.transaction() as c:c.execute(text("DELETE FROM gb_identity."+table))
@@ -491,7 +545,87 @@ def exercise_guardian_notice_recovery(pools,directory):
         guardian.deliver_recovery_notices(identity,workspace)
         assert delivered(owner)==all_notices
         print("GUARDIAN RECOVERY NOTICES PG PASS: redacted start/claim vs outcome, bounded older scan, replay dedup, owner RLS",flush=True)
+    exercise_guardian_periodic_receipts(pools)
     print("GUARDIAN NOTICE RECOVERY PG PASS: durable opt-in, owner scope, before/after version, idempotence and one audited retry",flush=True)
+
+
+def exercise_guardian_periodic_receipts(pools):
+    """Real PostgreSQL: immutable conflicts cannot falsely certify delivery."""
+    from datetime import timedelta
+    from uuid import uuid4
+    from sqlalchemy import text
+    identity,workspace=pools["identity"],pools["workspace"]
+    with identity.transaction() as c:
+        owner=c.execute(text("SELECT uid FROM gb_identity.users WHERE role='owner' AND active")).scalar_one()
+        trader=c.execute(text("SELECT uid FROM gb_identity.users WHERE username='alice'")).scalar_one()
+        day=c.execute(text("SELECT (clock_timestamp() AT TIME ZONE 'Asia/Kolkata')::date")).scalar_one()
+        older,other=day-timedelta(days=7),day-timedelta(days=6)
+        for d in (older,other):
+            c.execute(text("""INSERT INTO gb_identity.guardian_daily_reports(report_day,evidence)
+                VALUES(:d,jsonb_build_object('samples',jsonb_build_object('warning',1),'scope','observed_5_minute_buckets_not_uptime'))"""),dict(d=d))
+        first,second=uuid4(),uuid4()
+        for incident,check in ((first,"market_port"),(second,"builder_port")):
+            c.execute(text("""INSERT INTO gb_identity.guardian_health(check_id,state,evidence)
+                VALUES(:check,'critical',jsonb_build_object('interval_seconds',30)) ON CONFLICT DO NOTHING"""),dict(check=check))
+            c.execute(text("""INSERT INTO gb_identity.guardian_incidents
+                (incident_id,check_id,severity,evidence,first_seen,opened_delivery,critical_seen,critical_delivery)
+                VALUES(:id,:check,'critical',jsonb_build_object('interval_seconds',30),clock_timestamp()-interval '20 minutes',true,true,true)"""),
+                dict(id=incident,check=check))
+    daily_bad="guardian:daily:"+str(older);daily_good="guardian:daily:"+str(other)
+    reminder_bad="guardian:"+str(first)+":reminder:"+str(day)
+    reminder_good="guardian:"+str(second)+":reminder:"+str(day)
+    expected_daily="Daily reliability "+str(other)+": warning 1 observed buckets; not uptime."
+    expected_reminder="Unacknowledged critical incident: builder_port"
+    insert=text("""INSERT INTO gb_private.notifications(owner_id,event_id,category,severity,execution_mode,message)
+        VALUES(:u,:id,'system',:severity,'informational',:m)""")
+    with workspace.workspace(owner) as c:
+        for eid,severity,message in ((daily_bad,"info","Conflicting fixture daily summary"),
+                                     (daily_good,"info",expected_daily),
+                                     (reminder_bad,"critical","Conflicting fixture reminder")):
+            c.execute(insert,dict(u=owner,id=eid,severity=severity,m=message))
+    with workspace.workspace(trader) as c:
+        c.execute(insert,dict(u=trader,id=reminder_good,severity="critical",m="Foreign fixture event"))
+    for _ in range(2):
+        guardian.deliver_periodic(identity,workspace)
+        with identity.transaction() as c:
+            reports=dict(c.execute(text("SELECT report_day,delivered FROM gb_identity.guardian_daily_reports WHERE report_day IN (:a,:b)"),
+                dict(a=older,b=other)).all())
+            reminders=dict(c.execute(text("SELECT incident_id,last_reminder_day FROM gb_identity.guardian_incidents WHERE incident_id IN (:a,:b)"),
+                dict(a=first,b=second)).all())
+            assert reports=={older:False,other:True},reports
+            assert reminders=={first:None,second:day},reminders
+        for uid,expected in ((owner,{daily_bad:"Conflicting fixture daily summary",daily_good:expected_daily,
+                                     reminder_bad:"Conflicting fixture reminder",reminder_good:expected_reminder}),
+                             (trader,{reminder_good:"Foreign fixture event"})):
+            with workspace.workspace(uid) as c:
+                notices=dict(c.execute(text("SELECT event_id,message FROM gb_private.notifications WHERE event_id IN (:a,:b,:c,:d)"),
+                    dict(a=daily_bad,b=daily_good,c=reminder_bad,d=reminder_good)).all())
+            assert notices==expected,notices
+    # More than one entire pending page of immutable conflicts must not
+    # starve a later summary. Each sweep remains fixed and bounded.
+    blocked_days=[day-timedelta(days=n) for n in (13,12,11,10)]
+    later=day-timedelta(days=5)
+    with identity.transaction() as c:
+        for d in (*blocked_days,later):
+            c.execute(text("""INSERT INTO gb_identity.guardian_daily_reports(report_day,evidence)
+                VALUES(:d,jsonb_build_object('samples',jsonb_build_object('warning',1),'scope','observed_5_minute_buckets_not_uptime'))"""),dict(d=d))
+    with workspace.workspace(owner) as c:
+        for d in blocked_days:
+            c.execute(insert,dict(u=owner,id="guardian:daily:"+str(d),severity="info",m="Conflicting fixture summary"))
+    cursor=guardian.deliver_periodic(identity,workspace,{})
+    assert cursor["reports"]==blocked_days[-1],cursor
+    with identity.transaction() as c:
+        assert not c.execute(text("SELECT delivered FROM gb_identity.guardian_daily_reports WHERE report_day=:d"),dict(d=later)).scalar_one()
+    guardian.deliver_periodic(identity,workspace,cursor)
+    with identity.transaction() as c:
+        assert c.execute(text("SELECT delivered FROM gb_identity.guardian_daily_reports WHERE report_day=:d"),dict(d=later)).scalar_one()
+        assert c.execute(text("SELECT count(*) FROM gb_identity.guardian_daily_reports WHERE report_day<:d AND NOT delivered"),dict(d=other)).scalar_one()==5
+    # Avoid leaving artificial open critical incidents in the later
+    # runtime integration fixtures; the notices themselves stay immutable.
+    with identity.transaction() as c:
+        c.execute(text("""UPDATE gb_identity.guardian_incidents
+            SET resolved_at=clock_timestamp(),resolved_delivery=true WHERE incident_id IN (:a,:b)"""),dict(a=first,b=second))
+    print("GUARDIAN PERIODIC NOTICE RECEIPTS PG PASS: immutable conflicting summary/reminder remain pending, exact replay verified, bounded rotation and later receipt delivered, owner RLS",flush=True)
 
 if __name__ == "__main__":
     unittest.main()

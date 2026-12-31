@@ -209,50 +209,79 @@ def record_daily_report(identity):
             WHERE bucket IN (SELECT bucket FROM gb_identity.guardian_samples
                 WHERE bucket<clock_timestamp()-interval '7 days' ORDER BY bucket LIMIT 256)"""))
 
-def deliver_periodic(identity,workspace):
-    """Deliver pending reports and one reminder per unacknowledged critical incident per IST day."""
+def _verified_periodic_notice(workspace,owner,event_id,severity,message):
+    """Immutable owner receipt must match exact informational content."""
+    params=dict(u=owner,id=event_id,s=severity,m=message)
+    with workspace.workspace(owner) as w:
+        w.execute(text("""INSERT INTO gb_private.notifications(owner_id,event_id,category,severity,execution_mode,message)
+            VALUES(:u,:id,'system',:s,'informational',:m) ON CONFLICT DO NOTHING"""),params)
+        verified=w.execute(text("""SELECT event_id FROM gb_private.notifications
+            WHERE owner_id=:u AND event_id=:id AND category='system' AND severity=:s
+              AND execution_mode='informational' AND message=:m AND run_id IS NULL"""),params).scalar()
+    if verified!=event_id:
+        LOG.warning("Guardian periodic notice receipt conflict")
+        return False
+    return True
+
+
+def deliver_periodic(identity,workspace,cursors=None):
+    """Bounded daily summaries/reminders, exact receipt or remain pending.
+
+    Per-process keyset cursors rotate through pending rows, including old
+    immutable conflicts, so a bounded page cannot permanently starve later
+    observations. They carry no delivery authority. Every write is rechecked.
+    """
+    cursors=cursors or {}
     with identity.transaction() as c:
         day=c.execute(text("SELECT (clock_timestamp() AT TIME ZONE 'Asia/Kolkata')::date")).scalar_one()
         owner=c.execute(text("SELECT uid FROM gb_identity.users WHERE role='owner' AND active")).scalar_one_or_none()
-        if owner is None:return
-        reports=c.execute(text("""SELECT report_day,evidence FROM gb_identity.guardian_daily_reports
-            WHERE NOT delivered ORDER BY report_day LIMIT 4""")).mappings().all()
-        incidents=c.execute(text("""SELECT incident_id,check_id FROM gb_identity.guardian_incidents
+        if owner is None:return {}
+        reports_sql="SELECT report_day FROM gb_identity.guardian_daily_reports WHERE NOT delivered"
+        after=cursors.get("reports")
+        if after is not None:reports_sql+=" AND report_day>:after"
+        reports=c.execute(text(reports_sql+" ORDER BY report_day LIMIT 4"),
+            {} if after is None else dict(after=after)).mappings().all()
+        incidence_sql="""SELECT incident_id,first_seen FROM gb_identity.guardian_incidents
             WHERE critical_seen AND acknowledged_at IS NULL AND resolved_at IS NULL
               AND first_seen<clock_timestamp()-interval '15 minutes'
-              AND (last_reminder_day IS NULL OR last_reminder_day<:day)
-            ORDER BY first_seen LIMIT 8"""),dict(day=day)).mappings().all()
+              AND (last_reminder_day IS NULL OR last_reminder_day<:day)"""
+        reminder_after=cursors.get("reminders")
+        args=dict(day=day)
+        if reminder_after is not None:
+            incidence_sql+=" AND (first_seen,incident_id)>(:at,:id)"
+            args.update(at=reminder_after[0],id=reminder_after[1])
+        incidents=c.execute(text(incidence_sql+" ORDER BY first_seen,incident_id LIMIT 8"),args).mappings().all()
+    next_cursors=dict(reports=reports[-1]["report_day"] if len(reports)==4 else None,
+        reminders=(incidents[-1]["first_seen"],incidents[-1]["incident_id"]) if len(incidents)==8 else None)
     for r in reports:
-        try:
-            counts=validate_report_evidence(r["evidence"])["samples"]
-            summary=", ".join(k+" "+str(v) for k,v in sorted(counts.items()))+" observed buckets"
-        except ValueError:
-            # A legacy malformed report must not publish arbitrary values or
-            # permanently starve the next valid bounded daily-report page.
-            summary="recorded evidence unavailable"
-        message="Daily reliability "+str(r["report_day"])+": "+summary+"; not uptime."
         with identity.transaction() as c:
-            if not c.execute(text("SELECT uid FROM gb_identity.users WHERE uid=:u AND role='owner' AND active FOR SHARE"),dict(u=owner)).scalar():return
-            with workspace.workspace(owner) as w:
-                w.execute(text("""INSERT INTO gb_private.notifications(owner_id,event_id,category,severity,execution_mode,message)
-                    VALUES(:u,:id,'system','info','informational',:m) ON CONFLICT DO NOTHING"""),
-                    dict(u=owner,id="guardian:daily:"+str(r["report_day"]),m=message))
+            if not c.execute(text("SELECT uid FROM gb_identity.users WHERE uid=:u AND role='owner' AND active FOR SHARE"),dict(u=owner)).scalar():return {}
+            current=c.execute(text("""SELECT evidence FROM gb_identity.guardian_daily_reports
+                WHERE report_day=:d AND NOT delivered FOR UPDATE"""),dict(d=r["report_day"])).scalar()
+            if current is None:continue
+            try:
+                counts=validate_report_evidence(current)["samples"]
+                summary=", ".join(k+" "+str(v) for k,v in sorted(counts.items()))+" observed buckets"
+            except ValueError:
+                # Malformed legacy evidence is never emitted as arbitrary text.
+                summary="recorded evidence unavailable"
+            message="Daily reliability "+str(r["report_day"])+": "+summary+"; not uptime."
+            if not _verified_periodic_notice(workspace,owner,"guardian:daily:"+str(r["report_day"]),"info",message):continue
             c.execute(text("UPDATE gb_identity.guardian_daily_reports SET delivered=true WHERE report_day=:d"),dict(d=r["report_day"]))
     for r in incidents:
         with identity.transaction() as c:
-            if not c.execute(text("SELECT uid FROM gb_identity.users WHERE uid=:u AND role='owner' AND active FOR SHARE"),dict(u=owner)).scalar():return
+            if not c.execute(text("SELECT uid FROM gb_identity.users WHERE uid=:u AND role='owner' AND active FOR SHARE"),dict(u=owner)).scalar():return {}
             current=c.execute(text("""SELECT check_id FROM gb_identity.guardian_incidents WHERE incident_id=:id
                 AND critical_seen AND acknowledged_at IS NULL AND resolved_at IS NULL
+                AND first_seen<clock_timestamp()-interval '15 minutes'
                 AND (last_reminder_day IS NULL OR last_reminder_day<:day) FOR UPDATE"""),
                 dict(id=r["incident_id"],day=day)).scalar()
             if current is None:continue
-            with workspace.workspace(owner) as w:
-                w.execute(text("""INSERT INTO gb_private.notifications(owner_id,event_id,category,severity,execution_mode,message)
-                    VALUES(:u,:id,'system','critical','informational',:m) ON CONFLICT DO NOTHING"""),
-                    dict(u=owner,id="guardian:"+str(r["incident_id"])+":reminder:"+str(day),
-                         m="Unacknowledged critical incident: "+current))
+            event_id="guardian:"+str(r["incident_id"])+":reminder:"+str(day)
+            if not _verified_periodic_notice(workspace,owner,event_id,"critical","Unacknowledged critical incident: "+current):continue
             c.execute(text("UPDATE gb_identity.guardian_incidents SET last_reminder_day=:day WHERE incident_id=:id"),
                       dict(day=day,id=r["incident_id"]))
+    return next_cursors
 
 _NOTICE_PHASES=("opened","critical","resolved")
 _NOTICE_RECEIPT_COLUMNS={"opened":"opened_delivery","critical":"critical_delivery","resolved":"resolved_delivery"}
@@ -357,15 +386,31 @@ def _retry_incident_notice(identity,workspace,owner,incident,phase,version,resol
     return True
 
 
-def deliver_notices(identity,workspace):
-    """Deliver a bounded private inbox batch, with an opt-in single retry."""
+def deliver_notices(identity,workspace,cursor=None):
+    """Deliver a bounded private inbox batch, with an opt-in single retry.
+
+    A caller-owned scan hint rotates through immutable local conflicts. It
+    carries no authority; a global outage leaves the current page unchanged.
+    """
     with identity.transaction() as c:
         owner=c.execute(text("SELECT uid FROM gb_identity.users WHERE role='owner' AND active")).scalar_one_or_none()
-        if owner is None:return
-        rows=c.execute(text("""SELECT incident_id,last_seen,resolved_at,opened_delivery,resolved_delivery,critical_seen,critical_delivery
+        if owner is None:
+            if cursor is not None:cursor.clear()
+            return
+        sql="""SELECT incident_id,last_seen,resolved_at,opened_delivery,resolved_delivery,critical_seen,critical_delivery,
+                   first_seen,NOT (critical_seen AND NOT critical_delivery) AS noncritical
             FROM gb_identity.guardian_incidents
-            WHERE NOT opened_delivery OR (critical_seen AND NOT critical_delivery) OR (resolved_at IS NOT NULL AND NOT resolved_delivery)
-            ORDER BY (critical_seen AND NOT critical_delivery) DESC,first_seen,incident_id LIMIT 16""")).mappings().all()
+            WHERE (NOT opened_delivery OR (critical_seen AND NOT critical_delivery) OR
+                   (resolved_at IS NOT NULL AND NOT resolved_delivery))"""
+        order=" ORDER BY noncritical,first_seen,incident_id LIMIT 16"
+        after=cursor.get("after") if cursor is not None else None
+        if after is not None:
+            rows=c.execute(text(sql+" AND (NOT (critical_seen AND NOT critical_delivery),first_seen,incident_id)>(:low,:at,:id)"+order),
+                dict(low=after[0],at=after[1],id=after[2])).mappings().all()
+            # If previous selection exhausted the tail, wrap without a blank
+            # success cycle while unresolved older conflicts still exist.
+            if not rows:rows=c.execute(text(sql+order)).mappings().all()
+        else:rows=c.execute(text(sql+order)).mappings().all()
     conflict=None
     for row in rows:
         for phase in _NOTICE_PHASES:
@@ -391,6 +436,11 @@ def deliver_notices(identity,workspace):
                     # other selected notices still reauthorize their owners and
                     # incident locks independently. Keep main's error/backoff.
                     if conflict is None:conflict=exc
+    if cursor is not None:
+        if len(rows)==16:
+            last=rows[-1]
+            cursor["after"]=(last["noncritical"],last["first_seen"],last["incident_id"])
+        else:cursor.clear()
     if conflict is not None:raise conflict
 
 # Fixed redacted descriptions. A claim or launch is not recovered health, and
@@ -500,15 +550,17 @@ def main(argv=None):
             pools[service]=RuntimePool(service,pw[service],port=args.pg_port,pool_size=1)
         failures=0
         recovery_notice_cursors={}
+        periodic_notice_cursors={}
+        incident_notice_cursor={}
         while not stop.is_set():
             write_heartbeat(directory,interval=args.interval,phase="sampling")
             try:
                 samples=collect(pools["identity"],pools["reader"],args.runtime_dir,args.desk_port)
                 for sample in samples.values():sample['evidence']['interval_seconds']=args.interval
                 record_cycle(pools["identity"],samples)
-                deliver_notices(pools["identity"],pools["workspace"])
+                deliver_notices(pools["identity"],pools["workspace"],incident_notice_cursor)
                 record_daily_report(pools["identity"])
-                deliver_periodic(pools["identity"],pools["workspace"])
+                periodic_notice_cursors=deliver_periodic(pools["identity"],pools["workspace"],periodic_notice_cursors)
                 recovery_notice_cursors=deliver_recovery_notices(pools["identity"],pools["workspace"],recovery_notice_cursors)
                 write_heartbeat(directory,interval=args.interval,phase="journal_ok")
                 failures=0
