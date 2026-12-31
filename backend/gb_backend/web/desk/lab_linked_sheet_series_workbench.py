@@ -236,6 +236,7 @@ function dockLinkedSheetSeriesWorkbench(host,l){
     actions.append(show);
    }
    out.append(actions,highlightStatus);
+   dockTypedSeriesPivot(out,projected,digest,current);
   }catch(error){if(gen===epoch&&request===rev&&mutation===dockMutation&&box.isConnected&&dockCurrent()===l)status.textContent=error.message;}
   finally{busy=false;if(box.isConnected)capture.disabled=false;}
  });

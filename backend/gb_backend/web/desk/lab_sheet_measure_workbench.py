@@ -190,6 +190,7 @@ function dockPinnedSheetMeasureWorkbench(host,l){
    labTable(out,['Sheet cell','Exact formula','Observed day','Exact value','Unit','State','Source evidence'],
     rows.map(row=>[row.cell,row.formula,row.day,row.value??'Unavailable',row.unit,row.state,
      row.source.witness+' · '+row.source.report_id+' · '+row.source.evidence_sha256+(row.source.fetched_at?' · acquired '+row.source.fetched_at:' · no observation acquisition')]));
+   dockTypedSeriesPivot(out,projection,digest,current);
   }catch(error){if(gen===epoch&&request===rev&&mutation===dockMutation&&box.isConnected&&dockCurrent()===l)status.textContent=error.message;}
   finally{busy=false;if(box.isConnected)capture.disabled=false;}
  });
