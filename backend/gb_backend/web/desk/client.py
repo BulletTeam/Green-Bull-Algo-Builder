@@ -1613,24 +1613,82 @@ function guardianIncidentEvidence(item){
   Object.entries(item.evidence).map(([k,v])=>k.replaceAll('_',' ')+': '+v).join(' · '):'Unavailable or not recorded';
  return node('p','Last incident probe evidence: '+evidence+' · '+(guardianProbeScope[item.check_id]||'Observed probe')+' · Root cause not established');
 }
+// Resource samples are exact five-minute Guardian buckets, not uptime
+// samples. These bounds follow the existing owner endpoint (220 resource
+// rows, 7 reports) and Guardian probe evidence contract.
+const guardianHistoryStates=['healthy','warning','critical','unavailable'];
+const guardianDailyMaxSamples=8*288; // 8 registered checks × 288 IST-day 5-minute slots
+function guardianHistoryDay(value){
+ if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(value))return false;
+ const t=Date.parse(value+'T00:00:00Z');
+ return Number.isFinite(t)&&new Date(t).toISOString().slice(0,10)===value;
+}
+function guardianHistoryBucket(value){
+ if(typeof value!=='string')return null;
+ const m=/^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.0{1,6})?(Z|[+-]\d{2}:\d{2})$/.exec(value);
+ if(!m||!guardianHistoryDay(m[1])||Number(m[2])>23||Number(m[3])>59||Number(m[4])>59)return null;
+ const t=Date.parse(value);
+ return Number.isSafeInteger(t)&&t%300000===0?t:null;
+}
+function guardianHistoryRows(samples,kind,key,maximum){
+ if(!Array.isArray(samples)||samples.length>220||samples.some(r=>!r||!['disk','memory','load'].includes(r.check_id)))return null;
+ let previous=null;const rows=[];
+ for(const r of samples){
+  if(r.check_id!==kind)continue;
+  const t=guardianHistoryBucket(r.bucket),e=r.evidence;
+  if(t===null||(previous!==null&&t<=previous)||!guardianHistoryStates.includes(r.state)||
+     r.evidence_state!=='observed'||!e||typeof e!=='object'||Array.isArray(e))return null;
+  previous=t;
+  // An unavailable measurement is a gap; it is never a zero or a
+  // substitute resource value. Contradictory numeric evidence abstains.
+  if(!Object.hasOwn(e,key))continue;
+  const value=e[key];
+  if(r.state==='unavailable'||typeof value!=='number'||!Number.isFinite(value)||value<0||
+     value>(maximum===null?1e18:maximum))return null;
+  rows.push({t,value});
+ }
+ return rows;
+}
+function guardianHistoryReportText(r,duplicate){
+ const day=guardianHistoryDay(r?.report_day)?r.report_day:null;
+ const e=r?.evidence,s=e?.samples;
+ if(!day||duplicate||r.evidence_state!=='observed'||e?.scope!=='observed_5_minute_buckets_not_uptime'||
+    !s||typeof s!=='object'||Array.isArray(s)||typeof r.delivered!=='boolean')
+  return (day||'Report day unavailable')+' · Evidence unavailable · Delivery status unavailable';
+ const counts=Object.entries(s);
+ const total=counts.reduce((n,[,v])=>n+(Number.isSafeInteger(v)&&v>=0?v:0),0);
+ if(!counts.length||counts.some(([k,v])=>!guardianHistoryStates.includes(k)||!Number.isSafeInteger(v)||v<0)||
+    total<1||total>guardianDailyMaxSamples)
+  return day+' · Evidence unavailable · Delivery status unavailable';
+ return day+' · '+counts.map(([k,v])=>k+' '+v).join(' · ')+
+  ' · '+total+' observed check-buckets; not uptime · '+(r.delivered?'Delivered':'Pending delivery');
+}
 function renderGuardianHistory(samples,reports){
  const host=$('guardianHistory');host.replaceChildren();$('guardianReports').replaceChildren();
  const configs=[['disk','free_pct','Storage free (%)',100],['memory','available_pct','Available RAM (%)',100],['load','load_1m','System load (1 min)',null]];
  for(const [kind,key,label,maximum] of configs){
-  const rows=samples.filter(r=>r.check_id===kind&&typeof r.evidence[key]==='number'&&Number.isFinite(r.evidence[key]));
+  const rows=guardianHistoryRows(samples,kind,key,maximum);
   const panel=node('article','');panel.append(node('strong',label));
+  if(rows===null){panel.append(node('p','Resource evidence unavailable'));host.append(panel);continue;}
   if(!rows.length){panel.append(node('p','No measured samples'));host.append(panel);continue;}
   const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 320 90');svg.setAttribute('width','100%');svg.setAttribute('role','img');svg.setAttribute('aria-label',label+' observed samples');
-  const t0=Date.parse(rows[0].bucket),end=Date.parse(rows.at(-1).bucket),scale=maximum||Math.max(1,...rows.map(r=>r.evidence[key]));
+  const t0=rows[0].t,end=rows.at(-1).t,scale=maximum??Math.max(1,...rows.map(r=>r.value));
   let segment=[],last=null;
   const flush=()=>{if(!segment.length)return;const line=document.createElementNS(svg.namespaceURI,'polyline');line.setAttribute('points',segment.join(' '));line.setAttribute('stroke','currentColor');line.setAttribute('stroke-width','2');line.setAttribute('fill','none');svg.append(line);segment=[];};
-  for(const r of rows){const t=Date.parse(r.bucket),v=r.evidence[key];if(last!==null&&t-last>300000)flush();
-   const x=8+304*(t-t0)/Math.max(300000,end-t0),y=82-74*Math.min(1,Math.max(0,v/scale));segment.push(x+','+y);
+  for(const r of rows){const t=r.t,v=r.value;if(last!==null&&t-last!==300000)flush();
+   const x=8+304*(t-t0)/Math.max(300000,end-t0),y=82-74*(v/scale);segment.push(x+','+y);
    const dot=document.createElementNS(svg.namespaceURI,'circle');dot.setAttribute('cx',x);dot.setAttribute('cy',y);dot.setAttribute('r','2');dot.setAttribute('fill','currentColor');svg.append(dot);last=t;}
-  flush();panel.append(svg,node('p',rows.length+' observed buckets · Latest '+rows.at(-1).evidence[key]+' · gaps not interpolated'));host.append(panel);
+  flush();panel.append(svg,node('p',rows.length+' observed buckets · Latest '+rows.at(-1).value+' · gaps not interpolated'));host.append(panel);
  }
- for(const r of reports){$('guardianReports').append(node('article',r.report_day+' · '+(r.evidence_state==='observed'?Object.entries(r.evidence.samples).map(([k,v])=>k+' '+v).join(' · '):'Evidence unavailable')+' · '+(r.delivered?'Delivered':'Pending delivery')));}
- if(!reports.length)$('guardianReports').append(node('p','No previous-day report recorded.'));
+ if(!Array.isArray(reports)||reports.length>7){
+  $('guardianReports').append(node('p','Daily report evidence unavailable.'));
+ }else if(!reports.length){
+  $('guardianReports').append(node('p','No previous-day report recorded.'));
+ }else{
+  const days=new Map();
+  for(const r of reports)if(guardianHistoryDay(r?.report_day))days.set(r.report_day,(days.get(r.report_day)||0)+1);
+  for(const r of reports)$('guardianReports').append(node('article',guardianHistoryReportText(r,days.get(r?.report_day)>1)));
+ }
 }
 function renderGuardianDomains(workers){
  const host=$('guardianDomains');host.replaceChildren();

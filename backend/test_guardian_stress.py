@@ -497,3 +497,89 @@ a.doesNotMatch(guardianIncidentEvidence(malformed).textContent,/fixture-secret/)
                      {"event_id":"ok","read":True,"owner_id":"synthetic"}):
             with self.subTest(body=body),self.assertRaises(ValueError):
                 auth.notification_mark("fixture",body)
+
+    def test_guardian_history_renderer_rejects_unqualified_rows_and_preserves_real_gaps(self):
+        import shutil,subprocess
+        from gb_backend.reliability.guardian import CHECKS
+        from gb_backend.web.desk.client import JS
+        executable=shutil.which("node")
+        if not executable:self.skipTest("Node required for actual history renderer")
+        self.assertIn("guardianDailyMaxSamples="+str(len(CHECKS))+"*288",JS)
+        code=JS[JS.index("const guardianHistoryStates="):JS.index("function renderGuardianDomains(")]
+        fixture=r"""
+const a=require('node:assert/strict');
+function element(tag,text=''){return {tag,textContent:text,namespaceURI:'http://www.w3.org/2000/svg',attrs:{},children:[],
+ append(...x){this.children.push(...x);},replaceChildren(){this.children=[];},
+ setAttribute(k,v){this.attrs[k]=String(v);}};}
+const hosts={guardianHistory:element('div'),guardianReports:element('div')};
+const $=id=>hosts[id],node=element,document={createElementNS:(_ns,tag)=>element(tag)};
+const text=x=>String(x.textContent||'')+' '+x.children.map(text).join(' ');
+const dots=x=>x.children.flatMap(c=>[c,...dots(c)]);
+"""
+        test=r"""const sample=(kind,bucket,evidence,state='healthy')=>({check_id:kind,bucket,evidence,state,evidence_state:'observed'});
+const disk=sample('disk','2026-12-30T00:00:00+00:00',{free_pct:0});
+const memory=sample('memory','2026-12-30T00:05:00+00:00',{available_pct:50});
+const load=sample('load','2026-12-30T05:35:00+05:30',{load_1m:2});
+const validReport={report_day:'2026-12-29',evidence_state:'observed',
+ evidence:{scope:'observed_5_minute_buckets_not_uptime',samples:{healthy:20,warning:1}},delivered:true};
+const render=(samples,reports=[validReport])=>renderGuardianHistory(samples,reports);
+render([disk,sample('disk','2026-12-30T00:05:00Z',{free_pct:10}),memory,load,
+ sample('disk','2026-12-30T00:10:00Z',{reason:'disk_probe_unavailable'},'unavailable'),
+ sample('disk','2026-12-30T00:15:00Z',{free_pct:20})]);
+let panel=hosts.guardianHistory.children[0],shape=dots(panel);
+a.match(text(panel),/3 observed buckets.*Latest 20.*gaps not interpolated/);
+a.equal(shape.filter(x=>x.tag==='circle').length,3);
+a.equal(shape.filter(x=>x.tag==='polyline').length,2);
+a.match(text(hosts.guardianHistory.children[1]),/1 observed buckets/);
+a.match(text(hosts.guardianHistory.children[2]),/Latest 2/);
+a.match(text(hosts.guardianReports),/21 observed check-buckets; not uptime.*Delivered/);
+const bad=[
+ [disk,{...disk}], // duplicate bucket
+ [sample('disk','2026-12-30T00:05:00Z',{free_pct:20}),disk],
+ [{...disk,bucket:'2026-12-30T00:00:00'}], // no timezone
+ [{...disk,bucket:'2026-02-30T00:00:00Z'}], // normalized invalid date
+ [{...disk,bucket:'2026-12-30T00:01:00Z'}], // not a bucket
+ [{...disk,bucket:'2026-12-30T00:00:00.001Z'}],
+ [{...disk,evidence:{free_pct:-1}}],[{...disk,evidence:{free_pct:101}}],
+ [{...disk,evidence:{free_pct:'20'}}],[{...disk,evidence:null}],
+ [{...disk,state:'unavailable'}],[{...disk,evidence_state:'invalid_evidence'}]
+];
+for(const samples of bad){
+ render([...samples,memory,load]);
+ panel=hosts.guardianHistory.children[0];
+ a.match(text(panel),/Resource evidence unavailable/);
+ a.equal(dots(panel).filter(x=>x.tag==='circle'||x.tag==='polyline').length,0);
+ a.match(text(hosts.guardianHistory.children[1]),/Latest 50/);
+ a.match(text(hosts.guardianReports),/Delivered/);
+}
+render([disk,memory,{...load,evidence:{load_1m:1e19}}]);
+a.match(text(hosts.guardianHistory.children[2]),/Resource evidence unavailable/);
+a.match(text(hosts.guardianHistory.children[0]),/Latest 0/);
+render([sample('disk','2026-12-30T00:00:00Z',{reason:'disk_probe_unavailable'},'unavailable')]);
+a.match(text(hosts.guardianHistory.children[0]),/No measured samples/);
+const invalidReports=[
+ {...validReport,report_day:'2026-02-30'},
+ {...validReport,evidence:{...validReport.evidence,scope:'uptime'}},
+ {...validReport,evidence:{...validReport.evidence,samples:{healthy:true}}},
+ {...validReport,evidence:{...validReport.evidence,samples:{healthy:2304,warning:1}}},
+ {...validReport,evidence:{...validReport.evidence,samples:{'fixture-secret':20}}},
+ {...validReport,delivered:'yes'},
+ {...validReport,evidence:null},
+ {...validReport,evidence_state:'invalid_evidence'}
+];
+for(const bad of invalidReports){
+ render([disk],[bad, {...validReport,report_day:'2026-12-28'}]);
+ const invalid=hosts.guardianReports.children[0];
+ a.match(text(invalid),/Evidence unavailable/);a.doesNotMatch(text(invalid),/fixture-secret|observed check-buckets/);
+ a.match(text(hosts.guardianReports.children[1]),/21 observed check-buckets/);
+ a.match(text(hosts.guardianHistory.children[0]),/Latest 0/);
+}
+render([disk],[validReport,{...validReport}]);
+a.ok(hosts.guardianReports.children.every(x=>/Evidence unavailable/.test(text(x))));
+render(null,null);
+a.equal(hosts.guardianHistory.children.length,3);
+a.ok(hosts.guardianHistory.children.every(x=>/Resource evidence unavailable/.test(text(x))));
+a.match(text(hosts.guardianReports),/Daily report evidence unavailable/);
+"""
+        result=subprocess.run([executable],input=fixture+code+test,text=True,capture_output=True,timeout=15)
+        self.assertEqual(result.returncode,0,result.stderr)
