@@ -1504,11 +1504,11 @@ const quantSession=(()=>{
  let epoch=0,principal=null,role=null,ready=false;
  const getOperations=new Set([
   'scans/library','strategies','holdings','watchlist','brokers','routing','safety','trading/runs','trading/templates','quant-lab/startup','quant-lab/market-intelligence',
-  'research/library','research/shares','research/chart/indicators','labs/layout','labs/projects','gb-ai/scorecard','gb-ai/journal',
+  'notifications/preferences','research/library','research/shares','research/chart/indicators','labs/layout','labs/projects','gb-ai/scorecard','gb-ai/journal',
  ]);
  const postOperations=new Set([
   'scans/run','scans/history','scans/save','scans/archive','scans/strategy-setup',
-  'notifications/list','notifications/mark','quant-lab/preload',
+  'notifications/list','notifications/mark','notifications/preferences/save','notifications/quiet-hours/save','quant-lab/preload',
   'instrument/research','research','research/read','research/save','research/compare','backtest/coverage',
   'research/shares/create','research/shares/read','research/shares/revoke',
   'research/chart/calendar-studies','labs/catalog','labs/data','labs/engines','labs/evidence',
@@ -1525,8 +1525,9 @@ const quantSession=(()=>{
   const target=path.split('?',1)[0];
   const ownerAdmin=role==='owner'&&(method==='GET'
     ? ['/api/admin/guardian','/api/admin/users','/api/admin/data-center','/api/admin/data-center/archive-dates','/api/admin/data-center/private-upstox-dates','/api/admin/data-center/scheduler','/api/admin/quant-lab/preload','/api/workspace/brokers/upstox-intake-status'].includes(target)
-    : ['/api/admin/invites','/api/admin/data-center/scheduler'].includes(path));
-  if(!principal||!ready||(!ownerAdmin&&!(method==='GET'?getOperations:postOperations).has(operation)))
+    : ['/api/admin/invites','/api/admin/data-center/scheduler','/api/admin/announcements/create','/api/admin/announcements/withdraw'].includes(path));
+  const announcementRead=method==='GET'&&path==='/api/announcements';
+  if(!principal||!ready||(!ownerAdmin&&!announcementRead&&!(method==='GET'?getOperations:postOperations).has(operation)))
     throw Error('This data connection is unavailable in the browser test.');
   const owner=principal,requestEpoch=epoch;
   const response=await fetch(path,{method,credentials:'same-origin',mode:'same-origin',cache:'no-store',
@@ -1542,7 +1543,7 @@ const quantSession=(()=>{
   if(!response.ok||result?.error)throw Error(result?.error||'Stored workspace request unavailable');
   return result;
  }
- return {request,account:()=>principal,enable(uid,nextRole=null){if(uid!==principal||nextRole!==role)epoch++;principal=uid;role=nextRole;ready=!!uid;},suspend(){ready=false;epoch++;}};
+ return {request,account:()=>principal,isOwner:()=>ready&&role==='owner',enable(uid,nextRole=null){if(uid!==principal||nextRole!==role)epoch++;principal=uid;role=nextRole;ready=!!uid;},suspend(){ready=false;epoch++;}};
 })();
 const quantWarm=(()=>{
  const cached=new Map();
@@ -2201,6 +2202,83 @@ const quantData=(()=>{
 })();
 
 """ + NOTICE_LINE_JS + r"""
+const quantNoticePreferences=(()=>{
+ const $=id=>document.getElementById(id),node=(tag,t)=>h(tag,{},t),api=quantSession.request;
+ const panel=$('quantNoticePrefs'),host=$('quantNoticeCategories'),status=$('quantNoticePrefStatus'),
+   start=$('quantQuietStart'),end=$('quantQuietEnd'),announcements=$('quantAnnouncements'),form=$('quantAnnounceForm');
+ const categories=['strategy','order','system','market'],uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+ let active=false,generation=0,busy=false,request=null,loaded=false;
+ const validQuiet=q=>q===null||q?.tz==='Asia/Kolkata'&&[q.start_minute,q.end_minute].every(x=>Number.isInteger(x)&&x>=0&&x<1440)&&q.start_minute!==q.end_minute;
+ const hhmm=m=>String(Math.floor(m/60)).padStart(2,'0')+':'+String(m%60).padStart(2,'0');
+ const minutes=value=>{const m=/^([0-9]{2}):([0-9]{2})$/.exec(value||'');return m?Number(m[1])*60+Number(m[2]):null;};
+ const current=(gen,owner)=>active&&gen===generation&&owner===quantSession.account()&&panel.open;
+ function lock(value){for(const control of panel.querySelectorAll('button,input,select'))control.disabled=value;}
+ function clear(){generation++;request?.abort();request=null;busy=false;loaded=false;panel.open=false;active=false;host.replaceChildren();
+  announcements.replaceChildren();form.reset();form.hidden=true;start.value=end.value='';status.textContent='';lock(true);}
+ function showQuiet(q){if(!validQuiet(q))throw Error('Unexpected quiet hours');
+  start.value=q?hhmm(q.start_minute):'';end.value=q?hhmm(q.end_minute):'';quantPopup.setQuiet(q);}
+ function showAnnouncements(items,gen,owner){
+  if(!Array.isArray(items)||items.length>20||!items.every(x=>uuid.test(x.id)&&typeof x.message==='string'&&x.message.length<=500&&
+     ['info','warning'].includes(x.severity)&&Number.isFinite(Date.parse(x.created_at))&&(x.expires_at===null||Number.isFinite(Date.parse(x.expires_at)))))
+    throw Error('Invalid announcement receipt');
+  announcements.replaceChildren();
+  for(const item of items){const row=node('article',''),date=new Date(item.created_at).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'});
+   row.append(node('strong',item.severity.toUpperCase()+' · '+item.message),node('p',date+' IST'+(item.expires_at?' · until '+new Date(item.expires_at).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'})+' IST':'')));
+   if(quantSession.isOwner()){
+    const withdraw=node('button','Withdraw announcement');withdraw.type='button';
+    withdraw.onclick=()=>{if(current(gen,owner)&&quantSession.isOwner()&&!busy&&confirm('Withdraw this announcement for all users?'))
+      mutate('/api/admin/announcements/withdraw',{announcement_id:item.id},r=>{if(r.id!==item.id||r.withdrawn!==true)throw Error('Withdrawal not confirmed');},true);};
+    row.append(withdraw);
+   }
+   announcements.append(row);
+  }
+  if(!items.length)announcements.append(node('p','No active announcements.'));
+  form.hidden=!quantSession.isOwner();
+ }
+ async function load(note=''){
+  if(!active||!panel.open||busy||!quantSession.account())return;
+  const gen=generation,owner=quantSession.account(),controller=new AbortController();request=controller;busy=true;loaded=false;lock(true);status.textContent='Reading saved preferences…';
+  try{
+   const [p,a]=await Promise.all([api('/api/workspace/notifications/preferences',undefined,controller.signal),api('/api/announcements',undefined,controller.signal)]);
+   if(!current(gen,owner))return;
+   if(p.critical_always_delivered!==true||!Array.isArray(p.categories)||p.categories.length!==4||
+     !categories.every(k=>p.categories.filter(x=>x.category===k&&typeof x.enabled==='boolean').length===1)||
+     p.channels?.in_app!=='available'||!validQuiet(p.quiet_hours))throw Error('Invalid notification preferences');
+   host.replaceChildren();
+   for(const category of categories){
+    const item=p.categories.find(x=>x.category===category),label=node('label',category+' '),box=node('input','');
+    box.type='checkbox';box.checked=item.enabled;box.setAttribute('aria-label','Noncritical '+category+' notices');
+    box.onchange=()=>{const enabled=box.checked;mutate('/api/workspace/notifications/preferences/save',{category,enabled},r=>{
+      if(r.category!==category||r.enabled!==enabled)throw Error('Preference not confirmed');
+    },true);};
+    label.append(box);host.append(label);
+   }
+   host.append(node('p','Critical notices are always delivered. In-app available. Android background: permission and signed-in session required. External channels: Builder profile only.'));
+   showQuiet(p.quiet_hours);showAnnouncements(a.items,gen,owner);loaded=true;status.textContent=(typeof note==='string'&&note?note+' · ':'')+'Saved preferences · IST';
+  }catch(e){if(current(gen,owner)){host.replaceChildren();announcements.replaceChildren();form.hidden=true;start.value=end.value='';status.textContent='Preferences unavailable: '+e.message;}}
+  finally{if(current(gen,owner)){busy=false;request=null;lock(!loaded);$('quantNoticePrefsRefresh').disabled=false;}}
+ }
+ async function mutate(path,body,check,refresh){
+  if(!active||!panel.open||busy||!loaded||!quantSession.account())return;
+  const gen=generation,owner=quantSession.account(),controller=new AbortController();request=controller;busy=true;lock(true);status.textContent='Saving…';
+  let note='Saved · critical notices unchanged';
+  try{const r=await api(path,body,controller.signal);if(!current(gen,owner))return;check(r);status.textContent='Saved · critical notices unchanged';}
+  catch(e){if(current(gen,owner))note='Change not confirmed: '+e.message;}
+  finally{if(current(gen,owner)){busy=false;request=null;lock(false);if(refresh)load(note);else status.textContent=note;}}
+ }
+ $('quantNoticePrefsRefresh').onclick=load;
+ $('quantQuietSave').onclick=()=>{const a=minutes(start.value),b=minutes(end.value);if(a===null||b===null||a===b){status.textContent='Enter two different IST times.';return;}
+  mutate('/api/workspace/notifications/quiet-hours/save',{start_minute:a,end_minute:b},r=>{if(r.quiet_hours?.start_minute!==a||r.quiet_hours?.end_minute!==b)throw Error('Quiet hours not confirmed');showQuiet(r.quiet_hours);},true);};
+ $('quantQuietClear').onclick=()=>mutate('/api/workspace/notifications/quiet-hours/save',{start_minute:null,end_minute:null},r=>{if(r.quiet_hours!==null)throw Error('Quiet hours not cleared');showQuiet(null);},true);
+ form.onsubmit=event=>{event.preventDefault();if(!quantSession.isOwner()||!active||!panel.open||busy)return;
+  const f=new FormData(form),message=String(f.get('message')).trim(),severity=String(f.get('severity')),raw=f.get('hours'),expires_hours=raw===''?null:Number(raw);
+  if(!message||message.length>500||!['info','warning'].includes(severity)||expires_hours!==null&&(!Number.isInteger(expires_hours)||expires_hours<1||expires_hours>720))return;
+  if(!confirm('Publish this announcement to all signed-in users?'))return;
+  mutate('/api/admin/announcements/create',{message,severity,expires_hours},r=>{if(!uuid.test(r.id))throw Error('Publication not confirmed');form.reset();},true);
+ };
+ panel.addEventListener('toggle',()=>{if(panel.open)load();else{generation++;request?.abort();request=null;busy=false;lock(true);}});
+ return {show(page){if(page==='alerts'){if(!active){active=true;lock(true);}}else clear();}};
+})();
 const quantAlerts=(()=>{
  const $=id=>document.getElementById(id),node=(tag,t)=>h(tag,{},t),api=quantSession.request;
  const status=$('quantNoticeStatus'),host=$('quantNoticeRows'),reload=$('quantNoticeRefresh'),older=$('quantNoticeOlder');
@@ -2302,6 +2380,10 @@ const quantPopup=(()=>{
   preferencesRev++;prefs=r.settings;quiet=q??null;
   if(!prefs.analysis||!prefs.screen_context)cached=null;
   render();
+ }
+ function setQuiet(q){
+  if(!owner||q!==null&&(![q.start_minute,q.end_minute].every(x=>Number.isInteger(x)&&x>=0&&x<1440)||q.start_minute===q.end_minute))return;
+  preferencesRev++;quiet=q;render();
  }
  function isQuiet(now){
   if(!quiet)return false;
@@ -2406,7 +2488,7 @@ const quantPopup=(()=>{
     node('p','No orders were sent by this preview.'));
  };
  new MutationObserver(render).observe(panel,{attributes:true,attributeFilter:['hidden']});
- return {update,bind,stop,render,viewport,takeNotices};
+ return {update,bind,stop,render,viewport,takeNotices,setQuiet};
 })();
 
 function clearQuantChart(){
@@ -2428,7 +2510,7 @@ function showQuantPage(page,loadLibrary=false,enteredWithRevision=false){
  if(changed)quantSearch.dismiss();
  for(const id of Object.keys(quantPages))$('#t-'+id).hidden=page!==id;
  quantResearch.show(page);if(!enteredWithRevision||page!=='res')quantBuilder.show(page);
- quantLibrary.show(page);if(!enteredWithRevision||page!=='paper')quantPaper.show(page);quantSafety.show(page);quantAccount.show(page);quantPortfolio.show(page);quantPortfolioAnalytics.show(page);quantMarket.show(page);quantData.show(page);quantAlerts.show(page);quantPopup.render();
+ quantLibrary.show(page);if(!enteredWithRevision||page!=='paper')quantPaper.show(page);quantSafety.show(page);quantAccount.show(page);quantPortfolio.show(page);quantPortfolioAnalytics.show(page);quantMarket.show(page);quantData.show(page);quantAlerts.show(page);quantNoticePreferences.show(page);quantPopup.render();
  const preview=$('#quantPopupEvidence');preview.replaceChildren();preview.hidden=true;
  quantNavigation.show(page);
  if(changed)window.scrollTo({top:0,behavior:'instant'});
@@ -2958,7 +3040,7 @@ function suspendQuantSession(){
  quantNavigation.enable(false);$('#quantCopilot').hidden=true;$('#t-home').hidden=false;$('#quantSignOut').hidden=!logoutUnconfirmed;
  for(const tab of Object.keys(quantPages))if(tab!=='home')$('#t-'+tab).hidden=true;
  quantWarm.stop();quantSession.suspend();quantBuilder.suspend();clearQuantChart();
- quantResearch.suspend();quantResearch.show(null);quantPaper.show(null);quantSafety.show(null);quantAccount.show(null);quantPortfolioAnalytics.show(null);quantMarket.show(null);quantData.show(null);quantAlerts.show(null);quantPopup.stop();
+ quantResearch.suspend();quantResearch.show(null);quantPaper.show(null);quantSafety.show(null);quantAccount.show(null);quantPortfolioAnalytics.show(null);quantMarket.show(null);quantData.show(null);quantAlerts.show(null);quantNoticePreferences.show(null);quantPopup.stop();
  $('#quantPopupEvidence').replaceChildren();$('#quantPopupEvidence').hidden=true;
 }
 function clearStoredAccount(){
@@ -3394,7 +3476,16 @@ html:has(#drawer[open]){overflow:hidden}
         '<h2>Alerts</h2><p>Private notifications from recorded runs and system observations. This is not an emergency push channel.</p>'
         '<button class="btn" id="quantNoticeRefresh" type="button">Refresh notifications</button>'
         '<p id="quantNoticeStatus" role="status"></p><div id="quantNoticeRows"></div>'
-        '<button class="btn" id="quantNoticeOlder" type="button" hidden>Load older notifications</button></section>',1)
+        '<button class="btn" id="quantNoticeOlder" type="button" hidden>Load older notifications</button>'
+        '<details class="card" id="quantNoticePrefs"><summary>Notification preferences and announcements</summary>'
+        '<p>Critical notices always delivered. Change noncritical categories and quiet hours only.</p>'
+        '<button type="button" id="quantNoticePrefsRefresh">Refresh preferences</button><div id="quantNoticeCategories"></div>'
+        '<label>Quiet from (IST)<input id="quantQuietStart" type="time"></label><label>Quiet to (IST)<input id="quantQuietEnd" type="time"></label>'
+        '<button type="button" id="quantQuietSave">Save quiet hours</button><button type="button" id="quantQuietClear">Clear quiet hours</button>'
+        '<p id="quantNoticePrefStatus" role="status"></p><h3>Announcements</h3><div id="quantAnnouncements"></div>'
+        '<form id="quantAnnounceForm" hidden><label>Announcement message<input name="message" maxlength="500" required></label>'
+        '<label>Level<select name="severity"><option value="info">Info</option><option value="warning">Warning</option></select></label>'
+        '<label>Expires (hours, blank = none)<input name="hours" type="number" min="1" max="720"></label><button type="submit">Publish announcement</button></form></details></section>',1)
     data='<section id="t-data" hidden></section>'
     if template.count(data)!=1:
         raise RuntimeError("Original Data Manager slot changed")
