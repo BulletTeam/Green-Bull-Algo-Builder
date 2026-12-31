@@ -58,8 +58,39 @@ class Tests(unittest.TestCase):
         self.assertTrue(r['metrics']['active_profitable'])
 
     def test_cash_abstention(self):
-        p,_=snapshot(data());p['rule']['signal']='cash';r=evaluate(p,date(2025,4,1),rows(6,date(2025,4,2)))
+        frozen=data()
+        for row in frozen['bars']:
+            row.update(open='100',high='100',low='100',close='100')
+        p,_=snapshot(frozen)
+        self.assertEqual(p['rule']['signal'],'cash')
+        r=evaluate(p,date(2025,4,1),rows(6,date(2025,4,2)))
         self.assertEqual(r['metrics']['rule_return_pct'],'0.0000');self.assertIsNone(r['metrics']['active_profitable'])
+
+    def test_frozen_rule_must_be_reproducible_from_retained_basis_and_values(self):
+        from copy import deepcopy
+        from gb_ai_validation import current_rule
+        frozen=data()
+        for row in frozen['bars']:
+            row['price_basis']='unadjusted'
+        p,_=snapshot(frozen)
+        self.assertEqual(p['rule'],current_rule(p['evidence']))
+        self.assertTrue(all(row['price_basis']=='unadjusted' for row in p['evidence']))
+        capture=date(2025,4,1); future=rows(6,date(2025,4,2))
+        self.assertEqual(evaluate(p,capture,future)['status'],'historical_outcome')
+        changes=(
+            lambda q:q['rule'].update(signal='cash'),
+            lambda q:q['rule'].update(efficiency_ratio14='0.1234'),
+            lambda q:q['rule'].update(observation_sha256='0'*64),
+            lambda q:q['rule'].update(execution_eligible=True),
+            lambda q:q['rule'].update(live=0),
+            lambda q:q['evidence'][-1].pop('price_basis'),
+            lambda q:q['evidence'][0].update(open='101',high='101',low='101',close='101'),
+        )
+        for change in changes:
+            q=deepcopy(p);change(q)
+            for outcomes in ([],future):
+                with self.subTest(change=change,outcome_count=len(outcomes)),self.assertRaisesRegex(ValueError,'frozen evidence'):
+                    evaluate(q,capture,outcomes)
 
     def test_no_retroactive_outcome(self):
         p,_=snapshot(data())

@@ -48,7 +48,9 @@ def snapshot(research):
         rule=current_rule(rows)
     if rule is None:
         raise ValueError('insufficient history')
-    evidence=[{k:r[k] for k in ('day','fetched_at','open','high','low','close')} for r in rows]
+    # The rule's history digest includes price_basis. Retain the exact optional
+    # basis too, rather than creating a frozen receipt that cannot be replayed.
+    evidence=[{k:r[k] for k in ('day','fetched_at','open','high','low','close','price_basis') if k in r} for r in rows]
     payload=dict(rule=rule,evidence=evidence,source='stored_yahoo_daily',
                  instrument={k:instrument[k] for k in ('id','isin')},
                  horizon_observations=HORIZON,cost_bps_per_side=10,execution_eligible=False)
@@ -78,8 +80,16 @@ def evaluate(payload, recorded_day, rows):
     if signal not in ('long','cash') or payload['rule'].get('rule')!=RULE or len(evidence)!=WARMUP:
         raise ValueError('unknown rule contract')
     _validate_bars(evidence,provenance=True)
-    if payload['rule'].get('as_of')!=evidence[-1]['day']:
-        raise ValueError('journal rule differs from evidence cutoff')
+    # A retained hash proves content identity, not that its claimed signal was
+    # actually computed from the frozen support. Refuse contradictory or
+    # incomplete legacy receipts instead of scoring an invented prediction.
+    with localcontext(CALC_CONTEXT):
+        expected_rule=current_rule(evidence)
+    claimed_rule=payload['rule']
+    if (expected_rule is None or set(claimed_rule)!=set(expected_rule)
+            or any(type(claimed_rule[k]) is not type(v) or claimed_rule[k]!=v
+                   for k,v in expected_rule.items())):
+        raise ValueError('journal rule differs from frozen evidence')
     if date.fromisoformat(evidence[-1]['day'])>recorded_day:
         raise ValueError('journal evidence after capture day')
     result = dict(status='awaiting_observations', observed_count=len(rows), required_count=HORIZON+1,
