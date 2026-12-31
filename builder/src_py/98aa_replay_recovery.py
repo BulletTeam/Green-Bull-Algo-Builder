@@ -213,6 +213,9 @@ def start_replay_supervisor(directory):
         if sess["status"]=="running" and not paper_gap_filter_revision_matches(sess):
             sess.update(status="interrupted",msg="Saved Paper gap filter revision incompatible; checkpoint retained for review",
                         gap_filter_recovery="unverified_model_revision")
+        if sess["status"]=="running" and not paper_fresh_entry_revision_matches(sess):
+            sess.update(status="interrupted",msg="Saved Paper fresh condition revision incompatible; checkpoint retained for review",
+                        fresh_entry_recovery="unverified_model_revision")
         if sess["status"] != "running":
             archive_replay(sess)
             continue

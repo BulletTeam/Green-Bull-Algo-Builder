@@ -86,12 +86,12 @@ def fixture(directory, phase):
     gb.PaperReplayStore.save = save
     gb.start_replay_supervisor(checkpoint_dir)
     if phase in ("crash", "precision-crash", "baseline", "stop", "feed-crash", "feed-baseline", "feed-running-gap", "feed-stale"):
-        sid=gb.STORE.save_strategy("local_admin","Saved fixture",{"general":{"min_dte":0,"tf":5,"sqoff":"09:22","capital":100},"cases":[]},inst=gb.DATA["src"]["inst"])
+        sid=gb.STORE.save_strategy("local_admin","Saved fixture",{"general":{"min_dte":0,"tf":5,"sqoff":"09:22","capital":100,"fresh":False,"chart":"spot"},"cases":[]},inst=gb.DATA["src"]["inst"])
         gb.paper_start({"strategy_id":sid,"snapshot_hash":gb.paper_snapshot_hash(gb.STORE.get_strategy("local_admin",sid)["settings"]),"mode":"live" if live else "replay","feed":"upstox" if live else None,
                         "from":gb.day_str(1),"to":gb.day_str(2),"step":1,"delay":10 if phase=="stop" else 0},
                        **({"test_clock":clock,"test_sleep":lambda _:None} if phase in ("feed-running-gap","feed-stale") else {}))
     if phase in ("multi-stop","multi-crash"):
-        settings={"general":{"tf":5,"sqoff":"09:22","capital":100},"cases":[]}
+        settings={"general":{"tf":5,"sqoff":"09:22","capital":100,"fresh":False,"chart":"spot"},"cases":[]}
         first_id=gb.STORE.save_strategy("local_admin","First",settings,inst=gb.DATA["src"]["inst"])
         second_id=gb.STORE.save_strategy("local_admin","Second",settings,inst=gb.DATA["src"]["inst"])
         payload={"snapshot_hash":gb.paper_snapshot_hash(settings),"mode":"replay","from":gb.day_str(1),"to":gb.day_str(2),"step":1,"delay":.25}

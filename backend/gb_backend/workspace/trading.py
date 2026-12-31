@@ -425,6 +425,8 @@ class TradingMixin:
         from ..strategy.setup_scan import engine_module
         if not engine_module().paper_gap_filter_revision_matches(row.get("snapshot")):
             raise Denied("paper_gap_filter_revision_incompatible")
+        if not engine_module().paper_fresh_entry_revision_matches(row.get("snapshot")):
+            raise Denied("paper_fresh_entry_revision_incompatible")
         loader=getattr(self,"paper_warmup",None)
         if not callable(loader):raise Denied("warmup_unavailable")
         route=row["route_binding"];role=route["source_role"]

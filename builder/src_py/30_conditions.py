@@ -137,24 +137,30 @@ def slot_operands(S, sl, n, *, complete=None, adjacent=None):
     return lv,rv
 
 
-def eval_slot(S, sl, n, *, complete=None, adjacent=None):
-    """Observed finite operands; unknown arithmetic never becomes a signal."""
+def eval_slot_evidence(S, sl, n, *, complete=None, adjacent=None):
+    """Observed truth and knownness; an unknown operand is not observed false."""
     lv,rv=slot_operands(S,sl,n,complete=complete,adjacent=adjacent)
     op=sl["op"]
     with np.errstate(invalid="ignore",over="ignore"):
         if op in ("rising","falling"):
             lp=shift_arr(lv,1)
-            result=np.isfinite(lv)&np.isfinite(lp)&(lv>lp if op=="rising" else lv<lp)
-            return result if adjacent is None else result&adjacent
-        finite=np.isfinite(lv)&np.isfinite(rv)
-        if op=="above":return finite&(lv>rv)
-        if op=="below":return finite&(lv<rv)
+            known=np.isfinite(lv)&np.isfinite(lp)
+            if adjacent is not None:known &= adjacent
+            return known&(lv>lp if op=="rising" else lv<lp),known
+        known=np.isfinite(lv)&np.isfinite(rv)
+        if op=="above":return known&(lv>rv),known
+        if op=="below":return known&(lv<rv),known
         lp,rp=shift_arr(lv,1),shift_arr(rv,1)
-        known=finite&np.isfinite(lp)&np.isfinite(rp)
+        known &= np.isfinite(lp)&np.isfinite(rp)
         if adjacent is not None:known &= adjacent
-        if op=="cross_above":return known&(lv>rv)&(lp<=rp)
-        if op=="cross_below":return known&(lv<rv)&(lp>=rp)
+        if op=="cross_above":return known&(lv>rv)&(lp<=rp),known
+        if op=="cross_below":return known&(lv<rv)&(lp>=rp),known
     raise ValueError("অজানা অপারেটর: %s" % op)
+
+
+def eval_slot(S, sl, n, *, complete=None, adjacent=None):
+    """Compatible boolean interface: only observed true is a signal."""
+    return eval_slot_evidence(S,sl,n,complete=complete,adjacent=adjacent)[0]
 
 
 def validate_condition_groups(slots):
@@ -183,24 +189,31 @@ def validate_condition_groups(slots):
     if depth:raise ValueError("Unclosed condition group")
 
 
-def eval_cond(S, slots, n, *, complete=None, adjacent=None):
+def eval_cond_evidence(S, slots, n, *, complete=None, adjacent=None):
+    """Kleene group logic: known false AND unknown is false, known true OR
+    unknown is true, otherwise uncertainty remains explicit. Existing ordered
+    groups retain their evaluated truth mask for ordinary non-fresh entries.
+    """
     validate_condition_groups(slots)
     acc=None
     stack=[]
     def combine(left,right,join):
         if left is None:return right
-        return left|right if join=="OR" else left&right
+        lt,lk=left;rt,rk=right
+        if join=="OR":return lt|rt,(lk&rk)|lt|rt
+        return lt&rt,(lk&rk)|(lk&~lt)|(rk&~rt)
     for sl in slots:
-        if not sl.get("on",True):
-            continue
+        if not sl.get("on",True):continue
         join=sl.get("join","AND")
         for _ in range(sl.get("group_open",0)):
-            stack.append((acc,join))
-            acc=None
-            join="AND"
-        acc=combine(acc,eval_slot(S,sl,n,complete=complete,adjacent=adjacent),join)
+            stack.append((acc,join));acc=None;join="AND"
+        acc=combine(acc,eval_slot_evidence(S,sl,n,complete=complete,adjacent=adjacent),join)
         for _ in range(sl.get("group_close",0)):
-            previous,join=stack.pop()
-            acc=combine(previous,acc,join)
-    return acc
+            previous,join=stack.pop();acc=combine(previous,acc,join)
+    return (None,None) if acc is None else acc
+
+
+def eval_cond(S, slots, n, *, complete=None, adjacent=None):
+    """Legacy truth-mask API; unknown remains false only as a non-signal."""
+    return eval_cond_evidence(S,slots,n,complete=complete,adjacent=adjacent)[0]
 

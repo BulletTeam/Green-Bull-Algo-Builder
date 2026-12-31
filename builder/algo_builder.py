@@ -1303,24 +1303,30 @@ def slot_operands(S, sl, n, *, complete=None, adjacent=None):
     return lv,rv
 
 
-def eval_slot(S, sl, n, *, complete=None, adjacent=None):
-    """Observed finite operands; unknown arithmetic never becomes a signal."""
+def eval_slot_evidence(S, sl, n, *, complete=None, adjacent=None):
+    """Observed truth and knownness; an unknown operand is not observed false."""
     lv,rv=slot_operands(S,sl,n,complete=complete,adjacent=adjacent)
     op=sl["op"]
     with np.errstate(invalid="ignore",over="ignore"):
         if op in ("rising","falling"):
             lp=shift_arr(lv,1)
-            result=np.isfinite(lv)&np.isfinite(lp)&(lv>lp if op=="rising" else lv<lp)
-            return result if adjacent is None else result&adjacent
-        finite=np.isfinite(lv)&np.isfinite(rv)
-        if op=="above":return finite&(lv>rv)
-        if op=="below":return finite&(lv<rv)
+            known=np.isfinite(lv)&np.isfinite(lp)
+            if adjacent is not None:known &= adjacent
+            return known&(lv>lp if op=="rising" else lv<lp),known
+        known=np.isfinite(lv)&np.isfinite(rv)
+        if op=="above":return known&(lv>rv),known
+        if op=="below":return known&(lv<rv),known
         lp,rp=shift_arr(lv,1),shift_arr(rv,1)
-        known=finite&np.isfinite(lp)&np.isfinite(rp)
+        known &= np.isfinite(lp)&np.isfinite(rp)
         if adjacent is not None:known &= adjacent
-        if op=="cross_above":return known&(lv>rv)&(lp<=rp)
-        if op=="cross_below":return known&(lv<rv)&(lp>=rp)
+        if op=="cross_above":return known&(lv>rv)&(lp<=rp),known
+        if op=="cross_below":return known&(lv<rv)&(lp>=rp),known
     raise ValueError("অজানা অপারেটর: %s" % op)
+
+
+def eval_slot(S, sl, n, *, complete=None, adjacent=None):
+    """Compatible boolean interface: only observed true is a signal."""
+    return eval_slot_evidence(S,sl,n,complete=complete,adjacent=adjacent)[0]
 
 
 def validate_condition_groups(slots):
@@ -1349,26 +1355,33 @@ def validate_condition_groups(slots):
     if depth:raise ValueError("Unclosed condition group")
 
 
-def eval_cond(S, slots, n, *, complete=None, adjacent=None):
+def eval_cond_evidence(S, slots, n, *, complete=None, adjacent=None):
+    """Kleene group logic: known false AND unknown is false, known true OR
+    unknown is true, otherwise uncertainty remains explicit. Existing ordered
+    groups retain their evaluated truth mask for ordinary non-fresh entries.
+    """
     validate_condition_groups(slots)
     acc=None
     stack=[]
     def combine(left,right,join):
         if left is None:return right
-        return left|right if join=="OR" else left&right
+        lt,lk=left;rt,rk=right
+        if join=="OR":return lt|rt,(lk&rk)|lt|rt
+        return lt&rt,(lk&rk)|(lk&~lt)|(rk&~rt)
     for sl in slots:
-        if not sl.get("on",True):
-            continue
+        if not sl.get("on",True):continue
         join=sl.get("join","AND")
         for _ in range(sl.get("group_open",0)):
-            stack.append((acc,join))
-            acc=None
-            join="AND"
-        acc=combine(acc,eval_slot(S,sl,n,complete=complete,adjacent=adjacent),join)
+            stack.append((acc,join));acc=None;join="AND"
+        acc=combine(acc,eval_slot_evidence(S,sl,n,complete=complete,adjacent=adjacent),join)
         for _ in range(sl.get("group_close",0)):
-            previous,join=stack.pop()
-            acc=combine(previous,acc,join)
-    return acc
+            previous,join=stack.pop();acc=combine(previous,acc,join)
+    return (None,None) if acc is None else acc
+
+
+def eval_cond(S, slots, n, *, complete=None, adjacent=None):
+    """Legacy truth-mask API; unknown remains false only as a non-signal."""
+    return eval_cond_evidence(S,slots,n,complete=complete,adjacent=adjacent)[0]
 
 # =====================================================================
 #  ডিফল্ট সেটিংস
@@ -2205,7 +2218,7 @@ def contract_view(D, ct, key=None):
     return V
 
 
-def case_entry_signals(G,cs,B,ent,*,delay=0,premium=False,geometry=None):
+def case_entry_signals(G,cs,B,ent,*,delay=0,premium=False,geometry=None,entry_known=None):
     """Restrict entries only; preserve legacy premium triggers if no window."""
     emod=B.e%1440
     if B.n==0:return np.zeros(0,dtype=bool)
@@ -2234,6 +2247,12 @@ def case_entry_signals(G,cs,B,ent,*,delay=0,premium=False,geometry=None):
             prev=np.r_[False,ent[:-1]]
             prev[first]=False
             sig=ent&~prev
+            if entry_known is not None:
+                known=np.asarray(entry_known,dtype=bool)
+                if known.shape!=(B.n,):raise ValueError("Condition evidence length mismatch")
+                prior_known=np.r_[True,known[:-1]]
+                prior_known[first]=True  # preserve the explicit session reset
+                sig &= known & prior_known
             if adjacent is not None:sig &= (adjacent|first)
     mask=sig&(emod>=start)&(emod<=end)
     if complete is not None:mask &= complete
@@ -2369,8 +2388,8 @@ def prem_signals(D, st, exset, *, delay=0, required_keys=None, formula_days=None
             geometry=model_bar_evidence(B)
             complete,adjacent=geometry
             for ci, cs in by_type[typ]:
-                ent = eval_cond(S, cs["entry"], B.n,complete=complete,adjacent=adjacent)
-                ent = case_entry_signals(G,cs,B,ent,delay=delay,premium=True,geometry=geometry)
+                ent,known = eval_cond_evidence(S, cs["entry"], B.n,complete=complete,adjacent=adjacent)
+                ent = case_entry_signals(G,cs,B,ent,delay=delay,premium=True,geometry=geometry,entry_known=known)
                 unknown_exit=set()
                 if ci in formula_cases:
                     key=(ex,typ,stk)
@@ -2964,13 +2983,13 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
             cc=json.dumps([cs["entry"],cs["exit"]],sort_keys=True)
             hit=condition_cache.get(cc)
             if hit is None:
-                hit=(eval_cond(S,cs["entry"],n,complete=complete,adjacent=adjacent),
-                     eval_cond(S,cs["exit"],n,complete=complete,adjacent=adjacent))
+                ent,known=eval_cond_evidence(S,cs["entry"],n,complete=complete,adjacent=adjacent)
+                hit=(ent,eval_cond(S,cs["exit"],n,complete=complete,adjacent=adjacent),known)
                 if len(condition_cache)>6:condition_cache.clear()
                 condition_cache[cc]=hit
             ent=hit[0]
             if ent is None and cs["trigger"]!="time":continue
-            sg_=case_entry_signals(G,cs,B,ent,delay=G["delay"]*int(D.base),geometry=geometry)
+            sg_=case_entry_signals(G,cs,B,ent,delay=G["delay"]*int(D.base),geometry=geometry,entry_known=hit[2])
             ex=hit[1];xs=set(B.e[ex].tolist()) if ex is not None else set()
             if daily_signals is not None:daily_signals["cases"][ci]=(sg_,xs)
         # Optional inert audit sink: capture the rule's completed candle before
@@ -14621,7 +14640,7 @@ def paper_archive_state(session):
             "paper_model_revision", "recovery_disposition",
             "execution_mode", "live_orders_enabled", "execution_eligible")
     state = {key: clean(session[key]) for key in keys if key in session}
-    state.update({key:clean(session[key]) for key in ("gap_filter_revision","gap_filter_recovery") if key in session})
+    state.update({key:clean(session[key]) for key in ("gap_filter_revision","gap_filter_recovery","fresh_entry_revision","fresh_entry_recovery") if key in session})
     if "today" in state:
         state["today"] = [t for t in state["today"] if t["open"]]
     return state
@@ -16728,6 +16747,32 @@ def paper_gap_filter_revision_matches(snapshot):
              snapshot.get("gap_filter_revision")==PAPER_GAP_FILTER_REVISION))
 
 
+# Fresh false-to-true entries previously treated missing prior observations as
+# false. Only affected checkpoint scopes require this new immutable evidence.
+PAPER_FRESH_ENTRY_REVISION="known_false_edge_v1"
+
+
+def _paper_fresh_entry_scope(settings):
+    try:
+        general=settings["general"];fresh=general["fresh"];chart=general["chart"];cases=settings["cases"]
+        if type(fresh) is not bool or chart not in ("spot","prem") or not isinstance(cases,list):return None
+        if any(type(case.get("on")) is not bool or case.get("trigger") not in ("time","cond","both") for case in cases):return None
+        if not fresh:return False
+        return any(case["on"] and (case["trigger"]!="time" or
+                   chart=="prem" and not (case.get("entry_start") or case.get("entry_end"))) for case in cases)
+    except (AttributeError,KeyError,TypeError):return None
+
+
+def paper_fresh_entry_revision_required(settings):
+    return _paper_fresh_entry_scope(settings) is not False
+
+
+def paper_fresh_entry_revision_matches(snapshot):
+    if not isinstance(snapshot,dict):return False
+    scope=_paper_fresh_entry_scope(snapshot.get("settings"))
+    return scope is not None and (not scope or snapshot.get("fresh_entry_revision")==PAPER_FRESH_ENTRY_REVISION)
+
+
 def _tkey(t):
     return (t["date"], t["in"], t["side"], t["case"],t.get("case_index",-1))
 
@@ -17226,6 +17271,9 @@ def start_replay_supervisor(directory):
         if sess["status"]=="running" and not paper_gap_filter_revision_matches(sess):
             sess.update(status="interrupted",msg="Saved Paper gap filter revision incompatible; checkpoint retained for review",
                         gap_filter_recovery="unverified_model_revision")
+        if sess["status"]=="running" and not paper_fresh_entry_revision_matches(sess):
+            sess.update(status="interrupted",msg="Saved Paper fresh condition revision incompatible; checkpoint retained for review",
+                        fresh_entry_recovery="unverified_model_revision")
         if sess["status"] != "running":
             archive_replay(sess)
             continue
@@ -18291,6 +18339,8 @@ def recover_bound_paper_run(owner,route,feed,store,dataset,snapshot,version,*,cl
         raise ValueError("Saved strategy, route or historical data changed")
     if not paper_gap_filter_revision_matches(sess):
         raise ValueError("Saved Paper gap filter revision incompatible; checkpoint retained for review")
+    if not paper_fresh_entry_revision_matches(sess):
+        raise ValueError("Saved Paper fresh condition revision incompatible; checkpoint retained for review")
     now=(clock or ist_now)()[0];last=sess.get("now")
     if (sess.get("feed_day")!=now//1440 or now%1440>=hm(sess["settings"]["general"]["sqoff"])
             or type(last) is not int or last<0):
@@ -18466,6 +18516,8 @@ def _paper_start(payload, *, trusted=None, library_owner=None):
         sess["_clock"], sess["_sleep"] = payload["_test_clock"], payload["_test_sleep"]
     if paper_gap_filter_revision_required(st):
         sess["gap_filter_revision"]=PAPER_GAP_FILTER_REVISION
+    if paper_fresh_entry_revision_required(st):
+        sess["fresh_entry_revision"]=PAPER_FRESH_ENTRY_REVISION
     if trusted is not None or REPLAY_STORE is not None:
         if mode == "live":
             started_minute=(sess.get("_clock") or ist_now)()[0]

@@ -405,6 +405,8 @@ def recover_bound_paper_run(owner,route,feed,store,dataset,snapshot,version,*,cl
         raise ValueError("Saved strategy, route or historical data changed")
     if not paper_gap_filter_revision_matches(sess):
         raise ValueError("Saved Paper gap filter revision incompatible; checkpoint retained for review")
+    if not paper_fresh_entry_revision_matches(sess):
+        raise ValueError("Saved Paper fresh condition revision incompatible; checkpoint retained for review")
     now=(clock or ist_now)()[0];last=sess.get("now")
     if (sess.get("feed_day")!=now//1440 or now%1440>=hm(sess["settings"]["general"]["sqoff"])
             or type(last) is not int or last<0):
@@ -580,6 +582,8 @@ def _paper_start(payload, *, trusted=None, library_owner=None):
         sess["_clock"], sess["_sleep"] = payload["_test_clock"], payload["_test_sleep"]
     if paper_gap_filter_revision_required(st):
         sess["gap_filter_revision"]=PAPER_GAP_FILTER_REVISION
+    if paper_fresh_entry_revision_required(st):
+        sess["fresh_entry_revision"]=PAPER_FRESH_ENTRY_REVISION
     if trusted is not None or REPLAY_STORE is not None:
         if mode == "live":
             started_minute=(sess.get("_clock") or ist_now)()[0]

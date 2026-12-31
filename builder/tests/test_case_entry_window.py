@@ -72,7 +72,7 @@ class EntryWindowTests(unittest.TestCase):
             settings=gb.norm_settings(dict(general=dict(tf=1,chart="prem"),cases=[
                 dict(legs=[gb.default_leg("SELL","CE"),gb.default_leg("BUY","PE","hedge")]),
                 dict(action="BUY",opt="CE")]))
-        with patch.object(gb,"contract_view",return_value=v),              patch.object(gb,"compute_sources",return_value=({},self.B)),              patch.object(gb,"eval_cond",return_value=self.ent):
+        with patch.object(gb,"contract_view",return_value=v),              patch.object(gb,"compute_sources",return_value=({},self.B)),              patch.object(gb,"eval_cond_evidence",return_value=(self.ent,np.ones_like(self.ent))), patch.object(gb,"eval_cond",return_value=self.ent):
             reports=gb.prem_signals(data,settings,{expiry})
         self.assertEqual(set(reports[key]),{1})
 
