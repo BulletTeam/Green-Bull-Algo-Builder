@@ -15,6 +15,7 @@ from ..desk_gb_ai import AI_CSS, GB_POPUP_PREVIEW_HTML, WORKSPACE_COPILOT_HTML, 
 from .chart_divergence import JS as DIVERGENCE_JS
 from .retained_index_stress_view import HTML as RETAINED_STRESS_HTML, JS as RETAINED_STRESS_JS
 from .advanced_chart_research import HTML as ADVANCED_RESEARCH_HTML, JS as ADVANCED_RESEARCH_JS, CSS as ADVANCED_RESEARCH_CSS
+from . import historical_stress_view
 from .quant_terminal_theme import CSS as QUANT_TERMINAL_CSS
 from .quant_route_state import JS as QUANT_ROUTE_STATE_JS
 from .quant_blind_audit import HTML as BLIND_AUDIT_HTML, JS as BLIND_AUDIT_JS
@@ -1687,23 +1688,24 @@ SCAN_BRIDGE_JS = r"""
 const quantSession=(()=>{
  let epoch=0,principal=null,role=null,ready=false;
  const getOperations=new Set([
-  'scans/library','strategies','holdings','watchlist','brokers','routing','safety','trading/runs','trading/templates','quant-lab/startup','quant-lab/market-intelligence',
+  'scans/library','scans/alerts','strategies','holdings','watchlist','brokers','routing','safety','trading/runs','trading/templates','quant-lab/startup','quant-lab/market-intelligence',
   'notifications/preferences','research/library','research/shares','research/chart/indicators','labs/layout','labs/projects','gb-ai/scorecard','gb-ai/journal',
  ]);
  const postOperations=new Set([
-  'scans/run','scans/snapshot','scans/history','scans/save','scans/archive','scans/strategy-setup',
+  'scans/run','scans/snapshot','scans/history','scans/save','scans/archive','scans/alerts/set','scans/strategy-setup','scans/strategy-setup/export',
   'notifications/list','notifications/mark','notifications/preferences/save','notifications/quiet-hours/save','quant-lab/preload',
-  'instrument/research','research','research/read','research/save','research/compare','backtest/coverage',
+  'instrument/research','research','research/read','research/save','research/compare','backtest/coverage','backtest/reports','backtest/report',
   'research/shares/create','research/shares/read','research/shares/revoke',
   'charts/stress-bundle','research/chart/calendar-studies','labs/catalog','labs/data','labs/engines','labs/evidence',
-  'labs/replay/acquired/prepare','labs/replay/acquired/reopen',
-  'labs/projects/read','labs/projects/save','labs/projects/history','labs/projects/revision',
+  'labs/replay/acquired/prepare','labs/replay/acquired/reopen','labs/citations/strategy',
+  'charts/stress-replay',
+  'labs/projects/read','labs/projects/save','labs/projects/history','labs/projects/revision','labs/projects/package',
   'labs/projects/chart-preferences','labs/save','labs/options/catalog','labs/options/model','labs/options/risk',
   'labs/options/history/expiries','labs/options/history/contracts','labs/options/history/read','labs/options/history/snapshot','labs/options/history/term',
   'labs/replay/prepare','labs/replay/reopen',
   'strategies/save','strategies/import','strategies/archive','strategies/visibility','strategies/export',
   'strategies/review','routing','safety/limits','brokers/connect','brokers/enroll','holdings/save','holdings/delete','watchlist/add','watchlist/delete','trading/chart','trading/paper/preflight','trading/live-preflight','trading/start','trading/paper/stop','gb-ai/popup-settings','gb-ai/popup-settings-save','labs/portfolio/import','labs/scenario','labs/scenario/board','labs/dataset','labs/dataset/transform','labs/dataset/correlation','labs/dataset/scan','labs/financial-history',
-  'labs/equation','labs/cost','labs/execution-quality','labs/sheet','labs/sheet/snapshot',
+  'labs/equation','labs/cost','labs/execution-quality','labs/sheet','labs/sheet/snapshot','labs/sheet/graph','labs/sheet/graph/xlsx','labs/sheet/model-iv',
   'labs/sheet/import','labs/sheet/xlsx/import','labs/sheet/xlsx/preview-workbook','labs/sheet/xlsx/export',
  ]);
  const routeBase='/api/workspace/';
@@ -2594,6 +2596,7 @@ const quantAlerts=(()=>{
 """ + PAPER_REVIEW_JS + SAFETY_SETTINGS_JS + ACCOUNT_JS + r"""
 """+QUANT_ROUTE_STATE_JS+r"""
 let gbQuantPage='home',quantSelectedInstrument=null,quantIndexSnapshot=null,quantInstrumentReport=null,quantInstrumentChart=null,quantInstrumentRev=0,quantChartRequest=0;
+const quantHistoricalStress=historicalStressForm('quantHistoricalStress',quantSession.request,()=>gbQuantPage==='mchart'?quantSession.account():null);
 function quantCopilotContext(){
  if(!['stock','mchart'].includes(gbQuantPage)||!quantInstrumentReport?.instrument?.id)return null;
  const {exchange,symbol}=quantInstrumentReport;
@@ -2754,7 +2757,7 @@ function showQuantPage(page,loadLibrary=false,enteredWithRevision=false){
  if(!Object.hasOwn(quantPages,page))return;
  const changed=gbQuantPage!==page;
  const scrollReveal=quantRouteState.begin(page,quantSelectedInstrument,changed,enteredWithRevision);
- if(gbQuantPage==='mchart'&&page!=='mchart')clearQuantChart();
+ if(gbQuantPage==='mchart'&&page!=='mchart'){quantHistoricalStress.clear(true);clearQuantChart();}
  gbQuantPage=page;
  if(changed)quantSearch.dismiss();
  for(const id of Object.keys(quantPages))$('#t-'+id).hidden=page!==id;
@@ -3287,6 +3290,7 @@ async function canonicalAuth(action,body){
  return data;
 }
 function suspendQuantSession(){
+ quantHistoricalStress.clear(true);
  quantRouteState.suspend();quantRetainedStress.show(null);
  quantNavigation.enable(false);$('#quantCopilot').hidden=true;$('#t-home').hidden=false;$('#quantSignOut').hidden=!logoutUnconfirmed;
  for(const tab of Object.keys(quantPages))if(tab!=='home')$('#t-'+tab).hidden=true;
@@ -3387,6 +3391,7 @@ def quant_lab_preview_document():
     )
     css=assets+"\n".join(p.read_text(encoding="utf-8") for p in sorted((_ROOT/"css").glob("*.css")))
     js="\n".join((_ROOT/"js"/name).read_text(encoding="utf-8") for name in _HOME_LIBRARIES)
+    js+="\n"+historical_stress_view.JS
     # Only integrated destinations are visible in the private preview.
     page_registry = {page: [key, label, icon] for _, pages in _QUANT_NAV_GROUPS
                      for page, key, label, icon in pages}
@@ -3666,6 +3671,9 @@ html:has(#drawer[open]){overflow:hidden}
         '<header><h3>Saved strategies</h3><button class="btn" type="button" id="quantChartStrategyRefresh">Refresh</button></header>'
         '<p>Matching saved revisions only. Not live signals or orders.</p><p id="quantChartStrategyStatus" role="status"></p>'
         '<div id="quantChartStrategyItems"></div></aside></div><div id="quantAdvancedResearchCard">'+ADVANCED_RESEARCH_HTML+'</div></section>'),1)
+    # Independent current and stored-history diagnostics, not tied to a new chart lease.
+    replay_marker='<div id="quantChartStrategyItems"></div></aside></div>'
+    template=template.replace(replay_marker,replay_marker+historical_stress_view.html('quantHistoricalStress'),1)
     retained_marker='<p id="quantChartStatus" role="status"></p>'
     template=template.replace(retained_marker,RETAINED_STRESS_HTML+retained_marker,1)
     marker='<section id="t-stock" aria-label="Instrument Home" hidden>'

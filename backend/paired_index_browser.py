@@ -53,7 +53,7 @@ def run(*,executable_path=None):
             assert page.get_by_text("Pinned secondary index BN · legacy_gb_spot",exact=True).is_visible()
             assert page.get_by_text("Secondary stored minutes 374 / 375 · missing 1 · complete chart buckets 74 / 75",exact=False).is_visible()
             assert page.get_by_text("Secondary closed bucket",exact=True).is_visible()
-            assert page.evaluate("lastScanRequest")==dict(strategy_id=item["strategy_id"],snapshot_hash=item["snapshot_hash"],start=receipt["start"],end=receipt["end"])
+            assert page.evaluate("lastScanRequest")==dict(strategy_id=item["strategy_id"],snapshot_hash=item["snapshot_hash"],start=receipt["start"],end=receipt["end"],spot_source="legacy_gb_spot")
             assert not errors,errors
             page.close()
             print(width,"paired historical research selector, receipt, missing minutes PASS",flush=True)

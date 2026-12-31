@@ -484,11 +484,32 @@ async function refreshScanLibrary(){
  const gen=epoch,rev=++scanLibraryRev;$('scanLibraryRefresh').disabled=true;
  try{
   const r=await api('/api/workspace/scans/library');if(gen!==epoch||rev!==scanLibraryRev)return;
+  let alertRules=null;
+  try{const a=await api('/api/workspace/scans/alerts');alertRules=new Map(a.items.map(x=>[x.scan_id,x]));}catch(_){}
+  if(gen!==epoch||rev!==scanLibraryRev)return;
   const host=$('scanLibrary');host.replaceChildren();
   for(const item of r.items){
    const row=node('article','');row.append(node('strong',item.name),node('p',item.criteria.exchange+' · '+(item.criteria.timeframe||'daily')+' · '+(item.criteria.as_of||'Latest stored')+' · '+item.created_at));
    row.append(scanButton('Load saved scan',()=>{invalidateScan();scanTree=structuredClone(item.criteria.filters);setScanScope(item.criteria);$('scanName').value=item.name;setScanView(item.criteria.view);scanSaved=item.scan_id;scanSavedCriteria=JSON.stringify(scanCriteria());renderScanFilters();$('scanStatus').textContent='Loaded immutable saved revision';}));
    if(item.criteria.view?.tags?.length)row.append(node('p','Tags: '+item.criteria.view.tags.join(', ')));
+   const alert=alertRules?.get(item.scan_id);
+   const canAlert=item.criteria.as_of===null&&(item.criteria.timeframe||'daily')==='daily'&&Array.isArray(item.criteria.symbols)&&item.criteria.symbols.length>=1&&item.criteria.symbols.length<=8;
+   if(canAlert&&alertRules!==null){
+    row.append(node('p','Stored daily match alert: '+(alert?.enabled?'enabled':'off')+(alert?.latest?' · last check '+alert.latest.state+' · '+(alert.latest.observed_day||'session unverified'):'')));
+    if(alert?.digest&&alert.digest!==item.digest)row.append(node('p','Alert revision mismatch; cannot change.'));
+    else{
+     const button=scanButton(alert?.enabled?'Disable daily match alert':'Enable daily match alert',async()=>{
+      if(gen!==epoch||rev!==scanLibraryRev)return;
+      const enabled=!alert?.enabled;
+      if(enabled&&!confirm('Enable private daily match alerts for this exact saved scan revision? Stored completed daily observations only, no execution.'))return;
+      button.disabled=true;
+      try{await api('/api/workspace/scans/alerts/set',{scan_id:item.scan_id,digest:item.digest,enabled});if(gen===epoch&&rev===scanLibraryRev)refreshScanLibrary();}
+      catch(e){if(gen===epoch&&rev===scanLibraryRev){button.disabled=false;$('scanStatus').textContent=e.message;}}
+     });
+     row.append(button);
+    }
+   }else if(!canAlert)row.append(node('p','Daily match alert requires latest daily scan with 1–8 explicit symbols.'));
+   else row.append(node('p','Daily match alert service unavailable.'));
    row.append(scanButton('Duplicate scan',()=>{invalidateScan();scanTree=structuredClone(item.criteria.filters);setScanScope(item.criteria);$('scanName').value=duplicateScanName(item.name,r.items);setScanView(item.criteria.view);renderScanFilters();$('scanStatus').textContent='Editable duplicate; save as a new revision.';}));
    row.append(scanButton('Archive scan',async()=>{if(gen!==epoch||!confirm('Archive this scan revision?'))return;try{await api('/api/workspace/scans/archive',{scan_id:item.scan_id});if(gen===epoch){if(scanSaved===item.scan_id)invalidateScan();refreshScanLibrary();}}catch(e){if(gen===epoch)$('scanStatus').textContent=e.message;}}));host.append(row);
   }
@@ -716,6 +737,7 @@ async function refreshResearchLibrary(){
      $('labDetailTitle').textContent='Saved evidence · '+report.exchange+' '+report.symbol;
      $('labDetailBody').replaceChildren(node('p','Immutable snapshot · '+saved.created_at),node('p','SHA-256 '+saved.evidence_sha256),
         node('p',report.snapshot_kind==='scan_result_snapshot_v1'?report.bars.length+' selected scan rows · '+report.as_of:report.snapshot_kind==='option_archive_snapshot_v1'?report.timeline.length+' shared observed minutes · '+report.series.length+' exact option contracts':report.bars.length+' observed bars · '+report.timeframe+' · '+report.as_of),node('p','Original report; not recalculated or live.'));
+     if(report.snapshot_kind==='selected_lab_project_package_v1')$('labDetailBody').replaceChildren(node('p','Immutable selected project package · '+report.artifacts.length+' panels · '+report.source_reports.length+' typed pinned-source projections'),node('p','SHA-256 '+saved.evidence_sha256),node('p','Selected visible panels only; not the entire project.'));
      const pre=node('pre',JSON.stringify(report,null,2));$('labDetailBody').append(pre);
      if(!$('labDetail').open)$('labDetail').showModal();
     }catch(e){if(current())$('labLibraryStatus').textContent=e.message;}
@@ -740,7 +762,7 @@ async function refreshResearchLibrary(){
    const share=dockButton('Share saved evidence',async()=>{
     if(gen!==epoch||rev!==labLibraryRevision||!recipient.value.trim())return;
     const name=recipient.value.trim();
-    if(!confirm('Share this exact saved report with '+name+' for up to 24 hours? Confirm you may redistribute its source data.'))return;
+    if(!confirm(item.timeframe==='project_package'?'Share this exact selected package, reviewed selected authored text and included typed source projections with '+name+' for up to 24 hours? Confirm you have reviewed the packet and may redistribute its data.':'Share this exact saved report with '+name+' for up to 24 hours? Confirm you may redistribute its source data.'))return;
     share.disabled=true;
     try{const grant=await api('/api/workspace/research/shares/create',{report_id:item.report_id,recipient:name});if(gen!==epoch||rev!==labLibraryRevision)return;
      $('labLibraryStatus').textContent='Shared read-only with '+grant.recipient+' · expires '+grant.expires_at;recipient.value='';refreshResearchShares();

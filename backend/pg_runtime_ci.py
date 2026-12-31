@@ -1908,8 +1908,26 @@ def main():
             c.execute(text("DELETE FROM gb_identity.attempts"))
         from pg_reference_ci import exercise_spot_acquisition
         exercise_spot_acquisition(pools,Path(tmp.name))
+        from pg_setup_source_ci import exercise_setup_source
+        exercise_setup_source(pools)
+        from pg_premium_context_ci import exercise_premium_context
+        exercise_premium_context(pools,Path(tmp.name))
+        from pg_setup_eligibility_ci import exercise_setup_eligibility
+        exercise_setup_eligibility(pools)
+        from pg_mapped_setup_ci import exercise_mapped_setup
+        exercise_mapped_setup(pools,Path(tmp.name))
+        from pg_setup_reproduction_ci import exercise_setup_reproduction
+        exercise_setup_reproduction(pools)
         from pg_workspace_browser import exercise_browser
         exercise_browser(pools,directory,Path(tmp.name))
+        with pools["identity"].transaction() as c:
+            c.execute(text("DELETE FROM gb_identity.attempts"))
+        from pg_project_package_ci import exercise_project_package
+        exercise_project_package(pools)
+        with pools["identity"].transaction() as c:
+            c.execute(text("DELETE FROM gb_identity.attempts"))
+        from pg_project_package_browser import exercise_project_package_browser
+        exercise_project_package_browser(pools,directory,Path(tmp.name))
         with pools["identity"].transaction() as c:
             c.execute(text("DELETE FROM gb_identity.attempts"))
         from test_fault_injection import exercise_guardian_notice_recovery
@@ -1938,8 +1956,20 @@ def main():
         exercise_portfolio_scenario_risk_browser(pools,directory,Path(tmp.name))
         with pools["identity"].transaction() as c:
             c.execute(text("DELETE FROM gb_identity.attempts"))
+
+        from pg_historical_stress_browser import exercise_historical_stress_browser
+        exercise_historical_stress_browser(pools,directory,Path(tmp.name))
+        with pools["identity"].transaction() as c:
+            c.execute(text("DELETE FROM gb_identity.attempts"))
         from pg_workspace_browser import exercise_calendar_browser
         exercise_calendar_browser(pools,directory,Path(tmp.name))
+        # Saved scan alerts use their own reviewed latest-day fixture and
+        # bounded owner sweep. Keep this after calendar and other market UI
+        # fixtures so it cannot change their expected notification inventory.
+        with pools["identity"].transaction() as c:
+            c.execute(text("DELETE FROM gb_identity.attempts"))
+        from pg_saved_scan_alert_ci import exercise_saved_scan_alerts
+        exercise_saved_scan_alerts(pools)
         # Separate synthetic blind research fixture; reset disposable login
         # throttling as for other authenticated fixture suites.
         with pools["identity"].transaction() as c:
@@ -1960,6 +1990,14 @@ def main():
             c.execute(text("DELETE FROM gb_identity.attempts"))
         from pg_workspace_ci import exercise_paired_workspace
         exercise_paired_workspace(pools,directory)
+        with pools["identity"].transaction() as c:
+            c.execute(text("DELETE FROM gb_identity.attempts"))
+        from pg_sheet_model_iv_ci import exercise_sheet_model_iv
+        model_iv_fixture_series=exercise_sheet_model_iv(pools,Path(tmp.name))
+        with pools["identity"].transaction() as c:
+            c.execute(text("DELETE FROM gb_identity.attempts"))
+        from pg_sheet_model_iv_browser import exercise_sheet_model_iv_browser
+        exercise_sheet_model_iv_browser(pools,directory,Path(tmp.name),model_iv_fixture_series)
         with pools["identity"].transaction() as c:
             c.execute(text("DELETE FROM gb_identity.attempts"))
         from pg_visible_workbook_browser import exercise_visible_workbook_browser

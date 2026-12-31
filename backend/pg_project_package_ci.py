@@ -1,0 +1,79 @@
+"""Disposable PG exact revision selected evidence and recipient ACL witness."""
+from datetime import date,timedelta
+from starlette.testclient import TestClient
+from pg_identity import PgIdentity
+from desk_identity_api import create_app
+from gb_backend.database import pg_market as market
+from gb_backend.ai.research_evidence import canonical
+from uuid import uuid4
+from pg_disposable_fixture_identity import sign_in_fresh_project_fixture
+import json
+
+def seed_package(pools):
+    start=date(2024,6,1);ins=market.instrument("INEPKG010011","PKGFIXTURE")
+    observations=[]
+    for i in range(20):
+        day=(start+timedelta(days=i)).isoformat();p=100+i
+        observations.append(market.daily_observation(ins,day,p,p,p,p,50,day+"T18:00:00+05:30",p,0,0,"auto_adjust_false",None))
+    plan=dict(version=1,kind="daily",instruments=[ins],start=start.isoformat(),end=(start+timedelta(days=19)).isoformat(),observations=observations)
+    assert market.apply_plan(pools["ingest"],plan,market.report(plan)["sha256"])["state"]=="imported"
+
+def create_package_project(c,name):
+    choose=dict(exchange="NSE",symbol="PKGFIXTURE",timeframe="daily",window=20)
+    observed=c.post("/api/workspace/research",json=choose);assert observed.is_success,observed.text
+    saved=c.post("/api/workspace/research/save",json=dict(selection=choose,evidence_sha256=observed.json()["evidence_sha256"]));assert saved.is_success,saved.text
+    pin=saved.json()
+    project,lab,note,sheet,hidden,other=[str(uuid4()) for _ in range(6)]
+    panels=[dict(id=note,tool="notes",wide=False,note="PKG visible chosen note"),
+            dict(id=sheet,tool="sheet",wide=False,note="",sheet_name="PKG chosen sheet",cells={"A1":"15"},sheet_pins=[pin["report_id"]]),
+            dict(id=hidden,tool="notes",wide=False,note="PKG hidden sentinel",collapsed=True),
+            dict(id=other,tool="notes",wide=False,note="PKG other unselected sentinel")]
+    layout=dict(active=lab,labs=[dict(id=lab,name="Package Lab",kind="stock",members=[dict(exchange="NSE",symbol="PKGFIXTURE",weight="1")],strategy=None,panels=panels)])
+    request=dict(project_id=project,revision=0,name=name,layout=layout)
+    result=c.post("/api/workspace/labs/projects/save",json=request);assert result.is_success,result.text
+    revision=c.post("/api/workspace/labs/projects/revision",json=dict(project_id=project,revision=1));assert revision.is_success,revision.text
+    body=dict(project_id=project,revision=1,project_sha256=revision.json()["evidence_sha256"],selections=[dict(lab_id=lab,panel_id=x) for x in (note,sheet)],expected_sha256=None)
+    return request,body,pin,hidden
+
+def exercise_project_package(pools):
+    seed_package(pools)
+    auth=PgIdentity(pools["identity"],pools["workspace"],market_reader=pools["reader"])
+    origin="https://desk.example";pw="ci-fixture-password-123";endpoint="/api/workspace/labs/projects/package"
+    with TestClient(create_app(None,origin,auth=auth),base_url=origin,headers={"Origin":origin}) as c:
+        def login(name):
+            c.post("/api/auth/logout",json={})
+            result=c.post("/api/auth/login",json=dict(username=name,password=pw));assert result.is_success,result.text
+        sign_in_fresh_project_fixture(c,"package_api",pw)
+        project,body,pin,hidden=create_package_project(c,"Selected package owner fixture")
+        before=c.get("/api/workspace/research/library").json()
+        preview=c.post(endpoint,json=body);assert preview.is_success,preview.text
+        preview=preview.json();report=json.loads(preview["canonical_json"])
+        assert preview["saved"] is None and c.get("/api/workspace/research/library").json()==before
+        assert len(report["artifacts"])==2 and report["source_reports"][0]["evidence_sha256"]==pin["evidence_sha256"]
+        assert "PKG hidden sentinel" not in preview["canonical_json"] and "PKG other unselected sentinel" not in preview["canonical_json"]
+        assert canonical(report)[1]==preview["evidence_sha256"]
+        assert c.post(endpoint,json=dict(body,expected_sha256="0"*64)).status_code==400
+        assert c.post(endpoint,json=dict(body,selections=[dict(lab_id=project["layout"]["active"],panel_id=hidden)])).status_code==400
+        later=c.post("/api/workspace/labs/projects/save",json=dict(project,revision=1,name="New current package fixture"));assert later.is_success,later.text
+        assert c.post(endpoint,json=body).json()==preview
+        assert c.post(endpoint,json=dict(body,revision=2)).status_code==400
+        saved=c.post(endpoint,json=dict(body,expected_sha256=preview["evidence_sha256"]));assert saved.is_success,saved.text
+        saved=saved.json();rid=saved["saved"]["report_id"]
+        assert c.post(endpoint,json=dict(body,expected_sha256=preview["evidence_sha256"])).json()==saved
+        exact=c.post("/api/workspace/research/read",json=dict(report_id=rid));assert exact.is_success
+        assert exact.json()["canonical_json"]==preview["canonical_json"]
+        grant=c.post("/api/workspace/research/shares/create",json=dict(report_id=rid,recipient="bob"));assert grant.is_success,grant.text
+        grant=grant.json();share=grant["share_id"]
+        login("alice")
+        assert c.post(endpoint,json=body).status_code==404
+        assert c.post("/api/workspace/research/shares/read",json=dict(share_id=share)).status_code==404
+        assert c.post("/api/workspace/research/shares/create",json=dict(report_id=rid,recipient="bob")).status_code==404
+        login("bob")
+        shared=c.post("/api/workspace/research/shares/read",json=dict(share_id=share));assert shared.is_success,shared.text
+        shared=shared.json();assert shared["report"]==report and shared["evidence_sha256"]==preview["evidence_sha256"] and shared["permission"]=="read_only"
+        assert c.post("/api/workspace/research/read",json=dict(report_id=rid)).status_code==404
+        assert c.post("/api/workspace/research/shares/revoke",json=dict(share_id=share)).status_code==404
+        login("package_api")
+        revoked=c.post("/api/workspace/research/shares/revoke",json=dict(share_id=share));assert revoked.is_success
+        login("bob");assert c.post("/api/workspace/research/shares/read",json=dict(share_id=share)).status_code==404
+    print("SELECTED PROJECT PACKAGE PG PASS: exact historical revision, selected notes/sheet and pinned source, private idempotence, stale hash, foreign read and revoke",flush=True)

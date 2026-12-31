@@ -201,6 +201,8 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
         post_ops['/api/workspace/charts/stress']=('market_stress_preview',{'id'})
     if operational and hasattr(auth,'market_stress_bundle'):
         post_ops['/api/workspace/charts/stress-bundle']=('market_stress_bundle',set())
+    if operational and hasattr(auth,'historical_stress_replay'):
+        post_ops['/api/workspace/charts/stress-replay']=('historical_stress_replay',{'instrument','day','source'})
     if operational and hasattr(auth,'guardian_reconnect_chart'):
         post_ops['/api/workspace/charts/guardian-reconnect']=('guardian_reconnect_chart',{'id'})
 
@@ -242,6 +244,8 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
 
     if operational and hasattr(auth,'lab_layout'):
         get_ops['/api/workspace/labs/layout']='lab_layout'
+        if hasattr(auth,'lab_strategy_citation'):
+            post_ops['/api/workspace/labs/citations/strategy']=('lab_strategy_citation',{'strategy_id','snapshot_hash'})
         get_ops['/api/workspace/labs/projects']='lab_projects'
         post_ops['/api/workspace/labs/projects/read']=('read_lab_project',{'project_id'})
         post_ops['/api/workspace/labs/projects/save']=('save_lab_project',{'project_id','name','revision','layout'})
@@ -251,6 +255,8 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
         if hasattr(auth,'lab_project_history'):
             post_ops['/api/workspace/labs/projects/history']=('lab_project_history',{'project_id'})
             post_ops['/api/workspace/labs/projects/revision']=('read_lab_project_revision',{'project_id','revision'})
+        if hasattr(auth,'lab_project_package'):
+            post_ops['/api/workspace/labs/projects/package']=('lab_project_package',{'project_id','revision','project_sha256','selections','expected_sha256'})
         if hasattr(auth,'lab_linked_replay_prepare') and hasattr(auth,'lab_linked_replay_reopen'):
             post_ops['/api/workspace/labs/replay/prepare']=('lab_linked_replay_prepare',{'project_id','project_revision','project_sha256','lab_id','group_id','panels'})
             post_ops['/api/workspace/labs/replay/reopen']=('lab_linked_replay_reopen',{'file'})
@@ -282,6 +288,12 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
             post_ops['/api/workspace/labs/options/depth']=('lab_option_depth',{'account_id','underlying','expiry','option_type','strike','exchange_token','side','quantity'})
         post_ops['/api/workspace/labs/sheet']=('lab_sheet',{'kind','members','cells'})
         post_ops['/api/workspace/labs/sheet/snapshot']=('lab_sheet_snapshot',{'kind','members','cells','report_ids'})
+        if hasattr(auth,'lab_sheet_graph'):
+            post_ops['/api/workspace/labs/sheet/graph']=('lab_sheet_graph',{'lab'})
+            post_ops['/api/workspace/labs/sheet/graph/xlsx']=('lab_sheet_graph_export',{'lab','expected_sha256'})
+
+        if hasattr(auth,'lab_sheet_model_iv'):
+            post_ops['/api/workspace/labs/sheet/model-iv']=('lab_sheet_model_iv',{'report_id','series_id','close_ms','rate_pct','expiry_cutoff_ist','expected_sha256'})
         post_ops['/api/workspace/labs/sheet/import']=('lab_sheet_import',{'csv'})
         if hasattr(auth,'lab_sheet_xlsx_import'):
             post_ops['/api/workspace/labs/sheet/xlsx/import']=('lab_sheet_xlsx_import',{'workbook'})
@@ -316,8 +328,13 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
         post_ops['/api/workspace/scans/history']=('advanced_scan_history',{'criteria','scan_id','after','start','end'})
         post_ops['/api/workspace/scans/save']=('save_advanced_scan',{'name','criteria'})
         post_ops['/api/workspace/scans/archive']=('archive_advanced_scan',{'scan_id'})
+        if hasattr(auth,'saved_scan_alert_list'):
+            get_ops['/api/workspace/scans/alerts']='saved_scan_alert_list'
+            post_ops['/api/workspace/scans/alerts/set']=('saved_scan_alert_set',{'scan_id','digest','enabled'})
         if hasattr(auth,'strategy_setup_scan'):
             post_ops['/api/workspace/scans/strategy-setup']=('strategy_setup_scan',{'strategy_id','snapshot_hash','start','end'})
+            if hasattr(auth,'strategy_setup_export'):
+                post_ops['/api/workspace/scans/strategy-setup/export']=('strategy_setup_export',{'strategy_id','snapshot_hash','start','end','expected_evidence_sha256'})
 
     if operational and hasattr(auth,'research_library'):
         get_ops['/api/workspace/research/library']='research_library'
@@ -569,7 +586,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
                          '/api/workspace/charts/stress-bundle',
                          '/api/workspace/trading/start','/api/workspace/trading/paper/preflight','/api/workspace/trading/live-preflight',
                          '/api/workspace/trading/paper/stop',
-                         '/api/workspace/instrument/research','/api/workspace/research',
+                         '/api/workspace/instrument/research','/api/workspace/research','/api/workspace/charts/stress-replay',
                          '/api/workspace/strategies/save','/api/workspace/strategies/export',
                          '/api/workspace/backtest/coverage','/api/workspace/backtest/saved','/api/workspace/backtest/payoff',
                          '/api/workspace/backtest/reports','/api/workspace/backtest/report','/api/workspace/backtest/report/chart',
@@ -671,6 +688,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
                 body_limit=132000
             if path=='/api/workspace/notifications/delivery/receipt' and path in post_ops:body_limit=18432
             if path in ('/api/workspace/labs/sheet','/api/workspace/labs/sheet/snapshot','/api/workspace/labs/sheet/xlsx/export') and path in post_ops:body_limit=16384
+            if path in ('/api/workspace/labs/sheet/graph','/api/workspace/labs/sheet/graph/xlsx') and path in post_ops:body_limit=96000
             if path=='/api/workspace/labs/scenario/board' and path in post_ops:body_limit=32768
             if path in ('/api/workspace/labs/sheet/xlsx/import','/api/workspace/labs/sheet/xlsx/preview-workbook') and path in post_ops and operational:body_limit=44000
             if path=='/api/workspace/labs/attachments/create' and operational and hasattr(auth,'create_lab_attachment'):
@@ -761,6 +779,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
                          or (path==STRATEGY_SAVE and set(body)==keys|{'principal_uid'} and isinstance(body['principal_uid'],str) and len(body['principal_uid'])==36)
                          or (method=='gb_ai_command' and set(body)==keys|{'through_day'})
                          or (method=='lab_financial_history' and set(body) in (keys|{'through_day'},keys|{'include_reviewed_actions'},keys|{'through_day','include_reviewed_actions'}))
+                         or (method in ('strategy_setup_scan','strategy_setup_export') and keys<=set(body)<=keys|{'context_start','spot_source'})
                          or (method in ('lab_sheet','lab_sheet_snapshot','lab_sheet_xlsx_export') and set(body)==keys|{'sheet_settings'})
                          or (method=='market_inspection' and set(body)==keys|{'index_source'})
                          or (method=='workspace_chart_research' and set(body)==keys|{'studies'})

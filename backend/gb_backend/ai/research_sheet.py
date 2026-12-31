@@ -30,10 +30,11 @@ def evaluate_sheet(cells,results,settings=None,*,literal_lineage=None):
     # Include metadata validation, view ordering and display conversion in
     # the same private context; restore the caller's context after return.
     with localcontext(SHEET_CONTEXT):
-        return _evaluate_sheet(cells,results,settings,literal_lineage=literal_lineage)
+        return prepare_sheet(cells,results,settings,literal_lineage=literal_lineage)["finish"]()
 
 
-def _evaluate_sheet(cells,results,settings=None,*,literal_lineage=None):
+def prepare_sheet(cells,results,settings=None,*,literal_lineage=None,resolve_cross=None):
+    """Internal lazy calculator; ordinary sheet callers never get cross-sheet scope."""
     from .research_sheet_settings import validate_settings,accepts,display,view_projection
     settings=validate_settings(settings)
     cells=validate_cells(cells);cache={};active=set();evidence={};dependencies={}
@@ -127,14 +128,36 @@ def _evaluate_sheet(cells,results,settings=None,*,literal_lineage=None):
                                 avg=sum(values)/len(values)
                                 return bounded((sum((v-avg)**2 for v in values)/(len(values)-1)).sqrt())
                             return bounded(sum(values) if fn=="SUM" else sum(values)/len(values) if fn=="AVG" else min(values) if fn=="MIN" else max(values))
+                        if (isinstance(n.func,ast.Attribute) and isinstance(n.func.value,ast.Name)
+                            and n.func.value.id=="GB" and n.func.attr=="CELL"):
+                            if resolve_cross is None:raise CellError("REF")
+                            if (len(n.args)!=2 or any(not isinstance(a,ast.Constant) or not isinstance(a.value,str) for a in n.args)):
+                                raise CellError("REF")
+                            value,refs=resolve_cross(key,n.args[0].value,n.args[1].value)
+                            if refs:
+                                combined=evidence.get(key,[])+refs
+                                # Canonical small evidence set; never amplify linked
+                                # source provenance exponentially through references.
+                                from .research_evidence import canonical
+                                unique={canonical(x)[1]:x for x in combined}
+                                if len(unique)>64:raise CellError("LIMIT")
+                                evidence[key]=list(unique.values())
+                            return value
                         if (isinstance(n.func,ast.Attribute) and isinstance(n.func.value,ast.Name) and n.func.value.id=="GB"
                             and ((n.func.attr in ("PRICE","RSI","SMA20","VOLUME","IV") and len(n.args)==1) or (n.func.attr in ("CLOSEAT","VOLUMEAT") and len(n.args)==2))):
-                            symbol=visit(n.args[0])
+                            # IV permits one literal saved receipt ID; other market
+                            # functions keep their existing cell-ref-only grammar.
+                            symbol=n.args[0].value if n.func.attr=="IV" and isinstance(n.args[0],ast.Constant) and isinstance(n.args[0].value,str) else visit(n.args[0])
                             if not isinstance(symbol,str) or len(by.get(symbol,[]))!=1:raise CellError("UNAVAILABLE")
-                            r=by[symbol][0];bars=r.get("bars",[])
+                            r=by[symbol][0];field=n.func.attr
+                            if field=="IV":
+                                # Explicit immutable model receipt ID, never an ordinary equity or latest quote.
+                                if r.get("model_iv") is None or not r.get("model_iv_evidence"):raise CellError("UNAVAILABLE")
+                                evidence.setdefault(key,[]).append(r["model_iv_evidence"])
+                                return num(r["model_iv"])
+                            bars=r.get("bars",[])
                             if not bars:raise CellError("UNAVAILABLE")
-                            field=n.func.attr;bar=bars[-1]
-                            if field=="IV":raise CellError("UNAVAILABLE")
+                            bar=bars[-1]
                             if field in ("CLOSEAT","VOLUMEAT"):
                                 day=visit(n.args[1])
                                 if not isinstance(day,str) or not r.get("report_id"):raise CellError("UNAVAILABLE")
@@ -161,26 +184,28 @@ def _evaluate_sheet(cells,results,settings=None,*,literal_lineage=None):
         except CellError as e:cache[key]=e;raise
         except (DecimalException,OverflowError,RecursionError):cache[key]=CellError("NUM");raise cache[key] from None
         finally:active.remove(key)
-    out={};numeric={}
-    with localcontext() as ctx:
-        ctx.prec=28
-        for key in dict.fromkeys([*cells,*validation]):
-            try:
-                v=read(key)
-                out[key]=dict(value=format(v,"f") if isinstance(v,Decimal) else v,error=None)
-                if isinstance(v,Decimal):numeric[key]=v
-                formatted=display(v,settings.get("formats",{}).get(key))
-                if formatted is not None:out[key]["display"]=formatted
-            except CellError as e:out[key]=dict(value=None,error=str(e))
     def inherited(key,seen):
         if key in seen:return []
         seen.add(key);found=list(evidence.get(key,[]))
         for dep in sorted(dependencies.get(key,set())):found.extend(inherited(dep,seen))
         return found
-    lineage={key:inherited(key,set()) for key in out}
-    result=dict(cells=out,evidence=evidence,lineage={k:v for k,v in lineage.items() if v},
-                dependencies={k:sorted(v) for k,v in dependencies.items()},
-                live=False,execution_eligible=False,method="bounded_decimal_sheet_v3")
-    if settings:
-        result.update(sheet_settings=settings,view=view_projection(out,numeric,settings))
-    return result
+    def finish():
+        out={};numeric={}
+        with localcontext() as ctx:
+            ctx.prec=28
+            for key in dict.fromkeys([*cells,*validation]):
+                try:
+                    v=read(key)
+                    out[key]=dict(value=format(v,"f") if isinstance(v,Decimal) else v,error=None)
+                    if isinstance(v,Decimal):numeric[key]=v
+                    formatted=display(v,settings.get("formats",{}).get(key))
+                    if formatted is not None:out[key]["display"]=formatted
+                except CellError as e:out[key]=dict(value=None,error=str(e))
+        lineage={key:inherited(key,set()) for key in out}
+        result=dict(cells=out,evidence=evidence,lineage={k:v for k,v in lineage.items() if v},
+                    dependencies={k:sorted(v) for k,v in dependencies.items()},
+                    live=False,execution_eligible=False,method="bounded_decimal_sheet_v3")
+        if settings:
+            result.update(sheet_settings=settings,view=view_projection(out,numeric,settings))
+        return result
+    return dict(read=read,lineage=lambda key:inherited(key,set()),finish=finish)
