@@ -19,7 +19,7 @@ def report_ids(ids):
 
 
 def notebook(value):
-    if not isinstance(value,dict) or set(value)!={'title','tags','hypothesis','decision','tasks','reports'}:
+    if not isinstance(value,dict) or set(value)-{'blocks'}!={'title','tags','hypothesis','decision','tasks','reports'}:
         raise ValueError('invalid notebook')
     def text(v,n):
         if not isinstance(v,str) or len(v)>n:raise ValueError('invalid notebook text')
@@ -31,8 +31,27 @@ def notebook(value):
     if len({t.casefold() for t in tags})!=len(tags):raise ValueError('duplicate tags')
     for task in tasks:
         if not isinstance(task,dict) or set(task)!={'text','done'} or type(task['done']) is not bool:raise ValueError('invalid task')
-    return dict(title=text(value['title'],80),tags=tags,hypothesis=text(value['hypothesis'],500),decision=text(value['decision'],500),
+    out=dict(title=text(value['title'],80),tags=tags,hypothesis=text(value['hypothesis'],500),decision=text(value['decision'],500),
                 tasks=[dict(text=label(t['text'],120),done=t['done']) for t in tasks],reports=report_ids(value['reports']))
+    if 'blocks' in value:
+        blocks=value['blocks']
+        if not isinstance(blocks,list) or len(blocks)>8:raise ValueError('notebook block limit')
+        result=[]
+        for block in blocks:
+            if not isinstance(block,dict):raise ValueError('invalid notebook block')
+            kind=block.get('kind')
+            if kind in ('heading','paragraph') and set(block)=={'kind','text'}:
+                result.append(dict(kind=kind,text=text(block['text'],120 if kind=='heading' else 500)))
+            elif kind=='table' and set(block)=={'kind','rows'}:
+                rows=block['rows']
+                if not isinstance(rows,list) or not 1<=len(rows)<=8 or any(not isinstance(r,list) for r in rows):
+                    raise ValueError('invalid notebook table')
+                cols=len(rows[0])
+                if not 1<=cols<=4 or any(len(r)!=cols for r in rows):raise ValueError('invalid notebook table width')
+                result.append(dict(kind=kind,rows=[[text(cell,80) for cell in row] for row in rows]))
+            else:raise ValueError('invalid notebook block')
+        out['blocks']=result
+    return out
 
 
 def _daily_receipt(receipt):
