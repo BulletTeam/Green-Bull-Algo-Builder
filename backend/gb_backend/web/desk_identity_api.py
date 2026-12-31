@@ -751,6 +751,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
                          or (path==STRATEGY_SAVE and set(body)==keys|{'principal_uid'} and isinstance(body['principal_uid'],str) and len(body['principal_uid'])==36)
                          or (method=='gb_ai_command' and set(body)==keys|{'through_day'})
                          or (method=='lab_financial_history' and set(body)==keys|{'through_day'})
+                         or (method=='strategy_setup_scan' and set(body)==keys|{'context_start'})
                          or (method in ('lab_sheet','lab_sheet_snapshot','lab_sheet_xlsx_export') and set(body)==keys|{'sheet_settings'})
                          or (method=='market_inspection' and set(body)==keys|{'index_source'})
                          or (method=='workspace_chart_research' and set(body)==keys|{'studies'})

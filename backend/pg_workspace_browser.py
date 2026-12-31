@@ -2763,6 +2763,38 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#setupScanExcel")).to_be_disabled()
             page.evaluate("""async item=>api('/api/workspace/strategies/archive',{
               strategy_id:item.strategy_id,visibility_revision:item.visibility_revision})""",setup_item)
+            context_item=page.evaluate("""async()=>api('/api/workspace/strategies/save',{
+              name:'Browser retained context fixture',instrument:'N50',
+              settings:{general:{tf:5,fresh:false,win_from:'09:20',win_to:'09:30'},ind:{},
+                cases:[{name:'Previous close known',entry:[{l:'pdc',op:'above',r:'number',num:23000}]}]}})""")
+            page.locator("#setupScanRefresh").click()
+            expect(page.locator("#setupScanStrategy")).to_contain_text("Browser retained context fixture")
+            page.locator("#setupScanStrategy").select_option(context_item["strategy_id"])
+            page.locator("#setupScanStart").fill("2026-11-27")
+            page.locator("#setupScanEnd").fill("2026-11-27")
+            page.locator("#setupScanContextStart").fill("2026-11-26")
+            page.locator("#setupScanRun").click()
+            expect(page.locator("#setupScanStatus")).to_contain_text("Full strategy setup remains unknown")
+            expect(page.locator("#setupScanResults")).to_contain_text("actual seed 2026-11-26")
+            expect(page.locator("#setupScanResults")).to_contain_text("spot condition matches")
+            with page.expect_download() as context_download:
+                page.locator("#setupScanExport").click()
+            with open(context_download.value.path(),encoding="utf-8") as stream:
+                context_receipt=json.load(stream)
+            assert context_receipt==seal_page(context_receipt) and context_receipt["snapshot_hash"]==context_item["snapshot_hash"]
+            assert len(context_receipt["context_days"])==2 and context_receipt["days"][0]["cases"][0]["matches"]==3
+            assert context_receipt["days"][0]["cases"][0]["samples"][0]["conditions"][0]["left"]=="24000.0"
+            with page.expect_download() as context_xlsx:
+                page.locator("#setupScanExcel").click()
+            with zipfile.ZipFile(context_xlsx.value.path()) as archive:
+                assert archive.testzip() is None and context_receipt["context_archive_sha256"].encode() in archive.read("xl/worksheets/sheet4.xml")
+                assert [x.attrib["name"] for x in ET.fromstring(archive.read("xl/workbook.xml")).findall(".//s:sheet",ns)][-1]=="Retained context"
+            page.locator("#setupScanContextStart").fill("2026-11-25")
+            expect(page.locator("#setupScanExport")).to_be_disabled()
+            page.locator("#setupScanRun").click()
+            expect(page.locator("#setupScanResults")).to_contain_text("prior context gap")
+            page.evaluate("""async item=>api('/api/workspace/strategies/archive',{
+              strategy_id:item.strategy_id,visibility_revision:item.visibility_revision})""",context_item)
             page.locator("#labSymbol").fill("FIXTUREB")
             page.locator("#labForm button").click()
             expect(page.locator("#labStatus")).to_contain_text("120 observations")
