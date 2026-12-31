@@ -56,7 +56,7 @@ def _coverage(members,results,book):
 
 
 def _aligned(members,results,book):
-    histories={key(m):validated_close_history(r,m) for m,r in zip(members,results)}
+    histories={key(m):validated_close_history(r,m,require_stored_status=True) for m,r in zip(members,results)}
     if not histories or len(book["positions"])!=len(members):
         return histories,[]
     return histories,sorted(set.intersection(*(set(h) for h in histories.values())))
@@ -164,7 +164,7 @@ def _performance(positions,histories,days,cash):
 
 def _benchmark(positions,histories,days,cash,reference,result):
     if reference is None:return None
-    bh=validated_close_history(result,reference) if result is not None else {}
+    bh=validated_close_history(result,reference,require_stored_status=True) if result is not None else {}
     common=[d for d in days if d in bh]
     output=dict(reference=reference,observations=len(bh),common_days=len(common),
                 state="unavailable" if result is None else "insufficient_common_observations",series=[],basket_return_pct=None,
@@ -232,7 +232,7 @@ def analyze(members,results,book,reference=None,benchmark=None):
     if not isinstance(results,list) or len(members)!=len(results) or (benchmark is not None and reference is None):
         raise ValueError("portfolio evidence mismatch")
     # Validate the benchmark even when the portfolio has no common dates.
-    if benchmark is not None:validated_close_history(benchmark,reference)
+    if benchmark is not None:validated_close_history(benchmark,reference,require_stored_status=True)
     with localcontext() as ctx:
         ctx.prec=48
         cash=Decimal(book["cash"])
