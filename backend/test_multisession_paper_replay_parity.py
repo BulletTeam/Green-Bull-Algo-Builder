@@ -63,15 +63,24 @@ class MultisessionPaperReplayParity(unittest.TestCase):
         self.assertEqual(self.run_fixture(),report)
 
     def test_current_eod_discard_is_reported_not_mistaken_for_historical_no_trade(self):
-        # Remove every potential CE exit after the first session's scheduled
-        # close. Paper sees an existing open mark; historical backtest cannot
-        # realize it. The current replay finalizer advances and erases the
-        # unresolved trade; the independent witness must surface the defect.
+        # Use the existing single-leg missing-deadline fixture, which
+        # explicitly retains a Paper mark after the scheduled exit. The
+        # basket evaluator may decline entry entirely on missing coverage.
+        self.data=fixture_module.fixture()
+        self.data._strict_paper=True
+        raw=fixture_module.settings()
+        raw["general"].update(sqoff="09:24",win_to="09:23",max_trades=1,
+                              **{"from":"2026-12-07","to":"2026-12-09"})
+        raw["cases"][0].update(entry_end="09:23",time_stop=2)
+        with patch.object(gb,"BASE_TF",1):self.settings=gb.norm_settings(raw)
+        gb._historical_input(self.data,"fixture","2026-12-07","2026-12-09","observed")
         first=gb.day_int("2026-12-07")
         for key,ct in list(self.data.opt.items()):
             if key[1]=="CE":
                 keep=(ct[0]//1440!=first)|(ct[0]%1440<562)
                 self.data.opt[key]=tuple(a[keep] for a in ct)
+        direct=gb.paper_eval(self.data,self.settings,first*1440+563)
+        self.assertTrue(any(t["open"] for t in direct),direct)
         self.assertEqual(self.run_fixture()["reason"],"fixture_identity_mismatch")
         report=self.run_fixture(replay_fixture_identity(gb,self.data,self.settings))
         self.assertEqual(report["state"],"mismatch",report)
