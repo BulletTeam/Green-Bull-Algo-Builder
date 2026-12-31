@@ -5,7 +5,7 @@ SCAN_HTML = """
 <h3 id="scanHeading">Advanced Screener · Reverse Market Search</h3><p>Stored daily observations only. Historical dates use acquisition-time cutoff; catalog membership and exchange sessions are not historically certified. Unknown evidence is not a match. No trading action.</p>
 <div class="scan-controls"><label>Exchange<select id="scanExchange"><option>NSE</option><option>BSE</option></select></label><label>Timeframe<select id="scanTimeframe"><option value="daily">Daily</option><option value="weekly">Completed weeks</option></select></label><label>Explicit symbols (optional, comma-separated)<input id="scanSymbols" maxlength="2049" placeholder="RELIANCE, INFY"></label><label>Historical cutoff day (optional)<input type="date" id="scanDay"></label><label>Scan name<input id="scanName" maxlength="100" placeholder="Name this scan"></label></div>
 <div class="scan-controls"><label>Observed behavior<select id="scanBehavior"><option value="trend">Rising trend: close above SMA20</option><option value="breakout">Break above previous 20-observation range</option><option value="momentum">RSI crosses above 50</option><option value="expansion">Close crosses above upper Bollinger Band</option><option value="pattern">Draw or upload price pattern</option></select></label><button id="scanBehaviorDraft" type="button">Load editable behavior draft</button></div><p>Behavior drafts are descriptive filters, not recommended trades. Review or edit every condition before running.</p><div id="scanFilters"></div><div class="scan-controls"><label>Scan tags (comma-separated)<input id="scanTags" maxlength="199" placeholder="Momentum, Swing"></label></div><fieldset id="scanColumns"><legend>Result columns</legend></fieldset><div class="scan-controls"><button id="scanRun" type="button">Run scan</button><button id="scanSave" type="button">Save scan revision</button><button id="scanReset" type="button">Reset filters</button><button id="scanLibraryRefresh" type="button">Refresh saved scans</button></div><p id="scanStatus" role="status"></p><div id="scanLibrary"></div>
-<div class="scan-controls"><label>Result search<input id="scanSearch" maxlength="40"></label><label>State<select id="scanState"><option value="match">Matches</option><option value="all">All states</option><option value="unknown">Unknown</option><option value="no_match">No match</option></select></label><label>Sort<select id="scanSort"><option value="symbol">Symbol</option><option value="close">Close descending</option><option value="change_pct">Change descending</option><option value="volume">Volume descending</option></select></label><button id="scanCSV" type="button" disabled>Export displayed page CSV</button><button id="scanXLSX" type="button" disabled>Export displayed page Excel</button><button id="scanEvidence" type="button" disabled>Export exact page evidence</button><button id="scanPrevious" type="button" disabled>Previous catalog page</button><button id="scanNext" type="button" disabled>Next catalog page</button><button id="scanDatasetSave" type="button" disabled>Save selected rows to Workbench</button></div><p id="scanDatasetStatus" role="status"></p><div id="scanResults"></div><section><h4>Historical scan snapshots</h4><p>Select up to 366 calendar days. Each request evaluates at most seven cutoff days per catalog page. The same filter runs on data acquired before each cutoff. A match is not a trade or necessarily a new occurrence.</p><div class="scan-controls"><label>From cutoff day<input type="date" id="scanHistoryStart"></label><label>Through cutoff day<input type="date" id="scanHistoryEnd"></label><button id="scanHistoryRun" type="button">Run historical scan</button><button id="scanHistoryPrevious" type="button" disabled>Previous retained historical result</button><button id="scanHistoryNext" type="button" disabled>Next historical catalog page</button><button id="scanHistoryNextDates" type="button" disabled>Next date window</button><label>Historical result day<select id="scanHistoryDay"></select></label></div><p id="scanHistoryStatus" role="status"></p><div id="scanHistorySummary"></div><button id="scanHistoryEvidence" type="button" disabled>Export historical window evidence</button></section>
+<div class="scan-controls"><label>Result search<input id="scanSearch" maxlength="40"></label><label>State<select id="scanState"><option value="match">Matches</option><option value="all">All states</option><option value="unknown">Unknown</option><option value="no_match">No match</option></select></label><label>Sort<select id="scanSort"><option value="symbol">Symbol</option><option value="close">Close descending</option><option value="change_pct">Change descending</option><option value="volume">Volume descending</option></select></label><button id="scanCSV" type="button" disabled>Export displayed page CSV</button><button id="scanXLSX" type="button" disabled>Export displayed page Excel</button><button id="scanEvidence" type="button" disabled>Export exact page evidence</button><button id="scanReproduction" type="button" disabled>Export reproducible page inputs</button><button id="scanPrevious" type="button" disabled>Previous catalog page</button><button id="scanNext" type="button" disabled>Next catalog page</button><button id="scanDatasetSave" type="button" disabled>Save selected rows to Workbench</button></div><p id="scanDatasetStatus" role="status"></p><p id="scanReproductionStatus" role="status"></p><div id="scanResults"></div><section><h4>Historical scan snapshots</h4><p>Select up to 366 calendar days. Each request evaluates at most seven cutoff days per catalog page. The same filter runs on data acquired before each cutoff. A match is not a trade or necessarily a new occurrence.</p><div class="scan-controls"><label>From cutoff day<input type="date" id="scanHistoryStart"></label><label>Through cutoff day<input type="date" id="scanHistoryEnd"></label><button id="scanHistoryRun" type="button">Run historical scan</button><button id="scanHistoryPrevious" type="button" disabled>Previous retained historical result</button><button id="scanHistoryNext" type="button" disabled>Next historical catalog page</button><button id="scanHistoryNextDates" type="button" disabled>Next date window</button><label>Historical result day<select id="scanHistoryDay"></select></label></div><p id="scanHistoryStatus" role="status"></p><div id="scanHistorySummary"></div><button id="scanHistoryEvidence" type="button" disabled>Export historical window evidence</button></section>
 """ + setup_scan_view.HTML + """
 </section>
 """
@@ -105,14 +105,18 @@ let scanHistory=null,scanHistoryRev=0,scanPageRequest=null,scanHistoryRequest=nu
 const SCAN_HISTORY_PREVIOUS_LIMIT=8;let scanHistoryPrevious=[],scanHistoryEpoch=null,scanHistoryRangeStart=null,scanHistoryRangeEnd=null,scanHistoryWindowStart=null;
 let scanDatasetSelected=new Set(),scanDatasetCursor=null,scanDatasetBusy=false;
 const SCAN_PREVIOUS_PAGE_LIMIT=32;let scanPreviousPages=[],scanPageEpoch=null;
-function scanDatasetReset(){scanDatasetSelected.clear();scanDatasetCursor=null;scanDatasetBusy=false;$('scanDatasetSave').disabled=true;$('scanDatasetStatus').textContent='';}
+let scanReproductionBusy=false;
+function scanReproductionReady(){return !scanReproductionBusy&&scanPageRequest!==null&&!!scanPage&&!scanPage.cutoff_day&&/^[a-f0-9]{64}$/.test(scanPage.evidence_sha256||'');}
+function scanReproductionReset(){scanReproductionBusy=false;$('scanReproduction').disabled=true;$('scanReproductionStatus').textContent='';}
+
+function scanDatasetReset(){scanReproductionReset();scanDatasetSelected.clear();scanDatasetCursor=null;scanDatasetBusy=false;$('scanDatasetSave').disabled=true;$('scanDatasetStatus').textContent='';}
 function scanDatasetReady(){return scanPageRequest!==null&&!!scanPage&&!scanPage.cutoff_day&&/^[a-f0-9]{64}$/.test(scanPage.evidence_sha256||'');}
 function scanDatasetRefresh(){ $('scanDatasetSave').disabled=scanDatasetBusy||!scanDatasetReady()||!scanDatasetSelected.size;$('scanDatasetStatus').textContent=scanDatasetSelected.size?scanDatasetSelected.size+' selected exact rows (maximum 12)':''; }
 
 function scanHistoryResetPrevious(){scanHistoryPrevious=[];scanHistoryEpoch=null;scanHistoryRangeStart=scanHistoryRangeEnd=scanHistoryWindowStart=null;$('scanHistoryPrevious').disabled=true;}
 function clearScanHistory(){
  scanHistoryResetPrevious();scanHistoryRev++;scanHistoryRequest=null;scanHistoryBusy=false;$('scanHistoryEvidence').disabled=true;$('scanRun').disabled=scanBusy;
- if(scanHistory?.days.includes(scanPage)){$('scanXLSX').disabled=true;$('scanEvidence').disabled=true;scanPage=null;$('scanResults').replaceChildren();$('scanStatus').textContent='';$('scanCSV').disabled=true;$('scanNext').disabled=true;}
+ if(scanHistory?.days.includes(scanPage)){scanReproductionReset();$('scanXLSX').disabled=true;$('scanEvidence').disabled=true;scanPage=null;$('scanResults').replaceChildren();$('scanStatus').textContent='';$('scanCSV').disabled=true;$('scanNext').disabled=true;}
  scanHistory=null;$('scanHistoryRun').disabled=false;$('scanHistoryNext').disabled=true;$('scanHistoryNextDates').disabled=true;$('scanHistoryDay').replaceChildren();$('scanHistorySummary').replaceChildren();$('scanHistoryStatus').textContent='';
 }
 const scanCondition=()=>({left:{field:'close',offset:0},op:'gt',right:{number:'100'}});
@@ -308,7 +312,7 @@ function scanDisplayedValue(row,key){
  }catch(_){return 'Unavailable — incomplete matched leaf evidence';}
 }
 function renderScanResults(){
- const host=$('scanResults');host.replaceChildren();$('scanXLSX').disabled=true;$('scanEvidence').disabled=true;scanDatasetRefresh();if(!scanPage)return;
+ const host=$('scanResults');host.replaceChildren();$('scanXLSX').disabled=true;$('scanEvidence').disabled=true;$('scanReproduction').disabled=!scanReproductionReady();scanDatasetRefresh();if(!scanPage)return;
  const rows=visibleScanRows();$('scanCSV').disabled=!rows.length;$('scanXLSX').disabled=!rows.length;$('scanEvidence').disabled=false;
  const table=node('table',''),head=table.createTHead().insertRow();
  for(const h of [...scanColumns.map(k=>SCAN_DISPLAY.find(x=>x[0]===k)[1]),...(scanPage.cutoff_day?['Cutoff transition']:[]),'Evidence']){const th=node('th',h);th.scope='col';head.append(th);}
@@ -562,6 +566,27 @@ $('scanXLSX').onclick=()=>{
  scanDownloadBlob('greenbull-scan-page.xlsx',scanWorkbook([{name:'Results',rows:data},{name:'Conditions',rows:conditionRows},{name:'Provenance',rows:meta}]));
 };
 $('scanEvidence').onclick=()=>{if(scanPage)scanDownloadBlob('greenbull-scan-evidence.json',new Blob([JSON.stringify(scanPage,null,2)],{type:'application/json'}));};
+$('scanReproduction').onclick=async()=>{
+ if(!scanReproductionReady())return;
+ const gen=epoch,rev=scanRevision,page=scanPage,request=scanPageRequest,cursor=scanDatasetCursor;
+ scanReproductionBusy=true;$('scanReproduction').disabled=true;$('scanReproductionStatus').textContent='Rechecking exact retained page inputs…';
+ const current=()=>gen===epoch&&rev===scanRevision&&scanPage===page&&scanPageRequest===request;
+ try{
+  const r=await api('/api/workspace/scans/reproduction',{...request,after:cursor,expected_page_sha256:page.evidence_sha256});
+  if(!current())return;
+  if(r.method!=='advanced_scan_reproduction_v1'||r.evidence_sha256!==page.evidence_sha256||r.live!==false||r.execution_eligible!==false||typeof r.export_json!=='string'||!/^[a-f0-9]{64}$/.test(r.package_sha256||'')||!/^[a-f0-9]{64}$/.test(r.file_sha256||''))throw Error('Exact scan package receipt mismatch');
+  const bytes=new TextEncoder().encode(r.export_json);
+  if(bytes.length!==r.byte_count||bytes.length>4*1024*1024)throw Error('Exact scan package size mismatch');
+  if(!globalThis.crypto?.subtle)throw Error('Secure context required to verify exact package digest');
+  const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),v=>v.toString(16).padStart(2,'0')).join('');
+  if(!current())return;
+  if(digest!==r.file_sha256)throw Error('Exact scan package file digest mismatch');
+  scanDownloadBlob('greenbull-scan-reproduction.json',new Blob([bytes],{type:'application/json'}));
+  $('scanReproductionStatus').textContent='Exact page package downloaded · SHA-256 '+digest+' · Offline replay verifies the retained row arithmetic, not catalog completeness or trades.';
+ }catch(e){if(current())$('scanReproductionStatus').textContent=e.message+' · Re-run the exact scan if evidence changed; narrow symbols if the page exceeds the package limit.';}
+ finally{if(current()){scanReproductionBusy=false;$('scanReproduction').disabled=!scanReproductionReady();}}
+};
+
 $('scanHistoryEvidence').onclick=()=>{if(scanHistory)scanDownloadBlob('greenbull-scan-history.json',new Blob([JSON.stringify(scanHistory,null,2)],{type:'application/json'}));};
 renderScanFilters();renderScanColumns();
 """ + setup_scan_view.JS

@@ -1913,13 +1913,31 @@ class MarketMixin:
     def run_advanced_scan(self,token,body):
         return self._scan_page(token,self._resolve_scan(token,body),body["after"])
 
-    def _scan_page(self,token,criteria,after):
+    def export_scan_reproduction(self,token,body):
+        """Reproduce a previously displayed exact page; never silently move to latest."""
+        from gb_backend.ai.scan_reproduction import prepare,require_hash,ScanReproductionSizeLimit
+        expected=require_hash(body["expected_page_sha256"])
+        with self.workspace(token) as (c,owner):pass
+        criteria=self._resolve_scan(token,body)
+        captured=[]
+        page=self._scan_page(token,criteria,body["after"],capture=captured)
+        if page["evidence_sha256"]!=expected:raise Denied("scan_changed_refresh")
+        try:package=prepare(page,captured,body["after"])
+        except ScanReproductionSizeLimit:raise Denied("scan_reproduction_size_limit") from None
+        # Recheck the exact original principal and saved criteria after the
+        # bounded calculation; no export of an archived/foreign saved scan.
+        with self.workspace(token) as (c,after_owner):
+            if after_owner!=owner:raise Denied("stale_or_missing")
+        if self._resolve_scan(token,body)!=criteria:raise Denied("scan_changed_refresh")
+        return package
+
+    def _scan_page(self,token,criteria,after,*,capture=None):
         with self.identity.transaction() as c:self.principal(c,token)
-        result=self._scan_page_public(criteria,after)
+        result=self._scan_page_public(criteria,after) if capture is None else self._scan_page_public(criteria,after,capture=capture)
         with self.identity.transaction() as c:self.principal(c,token)
         return result
 
-    def _scan_page_public(self,criteria,after):
+    def _scan_page_public(self,criteria,after,*,capture=None):
         """Server-internal stored market evaluator; never accepts a caller principal."""
         from gb_backend.ai.advanced_scan import evaluate,VERSION
         from gb_backend.ai.research_evidence import canonical
@@ -1960,6 +1978,9 @@ class MarketMixin:
         items=[];counts=dict(match=0,no_match=0,unknown=0)
         for r in selected:
             ident=str(r["instrument_id"]);rows=grouped[ident]
+            if capture is not None:
+                capture.append(dict(instrument_id=ident,symbol=r["symbol"],has_catalog_isin=bool(r["isin"]),
+                                    retained_rows=rows if r["isin"] else []))
             if timeframe=="weekly":rows=weekly_bars(rows,limit,len(rows)==history_limit)[-131:]
             inputs=rows if r["isin"] else []
             result=evaluate(inputs,criteria["filters"])
