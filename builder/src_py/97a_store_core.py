@@ -116,6 +116,7 @@ def paper_snapshot_hash(settings):
 def paper_archive_state(session):
     keys = ("today", "open", "now", "day", "day_pnl", "days_done", "n_days", "msg", "killed", "kill_why", "feed_recovery", "feed",
             "strategy_id", "strategy_revision", "saved_strategy_revision", "saved_strategy_snapshot",
+            "paper_model_revision", "recovery_disposition",
             "execution_mode", "live_orders_enabled", "execution_eligible")
     state = {key: clean(session[key]) for key in keys if key in session}
     if "today" in state:

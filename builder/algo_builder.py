@@ -14333,6 +14333,7 @@ def paper_snapshot_hash(settings):
 def paper_archive_state(session):
     keys = ("today", "open", "now", "day", "day_pnl", "days_done", "n_days", "msg", "killed", "kill_why", "feed_recovery", "feed",
             "strategy_id", "strategy_revision", "saved_strategy_revision", "saved_strategy_snapshot",
+            "paper_model_revision", "recovery_disposition",
             "execution_mode", "live_orders_enabled", "execution_eligible")
     state = {key: clean(session[key]) for key in keys if key in session}
     if "today" in state:
@@ -16295,6 +16296,36 @@ def profile_api(path, body, uid):
 PAPER = {"sess": None, "stop": False, "thread": None}
 PLOCK = threading.Lock()
 
+# Version only the model semantics that changed for previously running
+# sessions. A fixed-size single-lane legacy receipt remains compatible;
+# never pretend an old affected position was created by the new evaluator.
+PAPER_MODEL_REVISION = "settled_cents_and_daily_case_cutoff_v1"
+
+
+def paper_model_revision_required(settings):
+    if not isinstance(settings,dict) or not isinstance(settings.get("general"),dict):return True
+    G=settings["general"]
+    if G.get("size_mode","fixed")!="fixed":return True
+    try:
+        limits=[float(G.get(k,0)) for k in ("day_loss","day_profit")]
+        if not all(math.isfinite(x) for x in limits):return True
+    except (TypeError,ValueError,OverflowError):return True
+    if not any(x>0 for x in limits):return False
+    cases=settings.get("cases",[])
+    if not isinstance(cases,list):return True
+    for case in cases:
+        if not isinstance(case,dict):return True
+        if not case.get("on",True):continue
+        legs=case.get("legs",[])
+        if not isinstance(legs,list) or len(legs)>1:return True
+    return False
+
+
+def paper_model_revision_matches(snapshot):
+    return (isinstance(snapshot,dict) and
+            (not paper_model_revision_required(snapshot.get("settings"))
+             or snapshot.get("paper_model_revision")==PAPER_MODEL_REVISION))
+
 
 def paper_dir():
     src = DATA.get("src") or {}
@@ -16791,6 +16822,11 @@ def start_replay_supervisor(directory):
                     raise ValueError("hash mismatch")
             except (ValueError,TypeError,KeyError):
                 sess.update(status="error",msg="Saved strategy revision changed before recovery")
+        if sess["status"]=="running" and not paper_model_revision_matches(sess):
+            # Preserve the exact old checkpoint for review; never launch a
+            # worker that could silently revise its prior modeled quantities.
+            sess.update(status="interrupted",msg="Saved Paper model revision incompatible; checkpoint retained for review",
+                        recovery_disposition="model_revision_changed")
         if sess["status"] == "running" and (sess["replay_data_sha256"] != digest
                 or sess["inst"] != (DATA.get("src") or {}).get("inst", "")):
             sess.update(status="error", msg="Replay workspace changed before recovery")
@@ -17812,6 +17848,8 @@ def recover_bound_paper_run(owner,route,feed,store,dataset,snapshot,version,*,cl
     Never reconstruct a new run, change mode, skip a minute or invent a fill.
     """
     sess=copy.deepcopy(snapshot)
+    if not paper_model_revision_matches(sess):
+        raise ValueError("Saved Paper model revision incompatible; checkpoint retained for review")
     if (sess.get("status")!="running" or sess.get("execution_mode")!="paper"
             or sess.get("mode")!="live" or sess.get("live_orders_enabled") is not False
             or type(sess.get("execution_started_minute")) is not int
@@ -17977,6 +18015,7 @@ def _paper_start(payload, *, trusted=None, library_owner=None):
             "feed": provider, "band": int(payload.get("band") or 3),
             "kill_loss": float(payload.get("kill_loss") or 0), "kill_feed": int(payload.get("kill_feed") or 0),
             "_uid": uid, "_tg": {"token": (payload.get("tg_token") or "").strip(), "chat": (payload.get("tg_chat") or "").strip()}}
+    sess["paper_model_revision"]=PAPER_MODEL_REVISION
     if trusted is not None:
         revision=hashlib.sha256(json.dumps(st,sort_keys=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()
         sess.update(execution_mode="paper",strategy_id=trusted["strategy_id"],strategy_revision=revision,

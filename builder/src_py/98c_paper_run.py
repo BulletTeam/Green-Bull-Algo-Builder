@@ -358,6 +358,8 @@ def recover_bound_paper_run(owner,route,feed,store,dataset,snapshot,version,*,cl
     Never reconstruct a new run, change mode, skip a minute or invent a fill.
     """
     sess=copy.deepcopy(snapshot)
+    if not paper_model_revision_matches(sess):
+        raise ValueError("Saved Paper model revision incompatible; checkpoint retained for review")
     if (sess.get("status")!="running" or sess.get("execution_mode")!="paper"
             or sess.get("mode")!="live" or sess.get("live_orders_enabled") is not False
             or type(sess.get("execution_started_minute")) is not int
@@ -523,6 +525,7 @@ def _paper_start(payload, *, trusted=None, library_owner=None):
             "feed": provider, "band": int(payload.get("band") or 3),
             "kill_loss": float(payload.get("kill_loss") or 0), "kill_feed": int(payload.get("kill_feed") or 0),
             "_uid": uid, "_tg": {"token": (payload.get("tg_token") or "").strip(), "chat": (payload.get("tg_chat") or "").strip()}}
+    sess["paper_model_revision"]=PAPER_MODEL_REVISION
     if trusted is not None:
         revision=hashlib.sha256(json.dumps(st,sort_keys=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()
         sess.update(execution_mode="paper",strategy_id=trusted["strategy_id"],strategy_revision=revision,
