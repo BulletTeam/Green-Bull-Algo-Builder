@@ -26,6 +26,24 @@ function retainedRangeText(x){
    '% vs median prior 15 minutes '+rr.median_prior_range_pct+'%; 3x threshold, rounded)';
 }
 
+function observedBasketBreadthText(x){
+ if(!x||!Number.isSafeInteger(x.expected)||!Number.isSafeInteger(x.observed)||
+    x.expected<0||x.observed<0||x.observed>x.expected)
+  throw Error('Unexpected observed basket breadth');
+ if(x.state==='unavailable')
+  return 'Observed chart basket breadth unavailable ('+x.observed+'/'+x.expected+')'+
+    (x.reason==='misaligned_current_minute_buckets'?' · current minute buckets differ':'');
+ if(x.state!=='observed_universe_only'||x.expected<3||x.observed!==x.expected||
+    x.basis!=='same_observed_current_minute_close_vs_open'||
+    !Number.isSafeInteger(x.bucket_start_ms)||x.bucket_start_ms%60000!==0||
+    ![x.rising,x.falling,x.flat].every(n=>Number.isSafeInteger(n)&&n>=0)||
+    x.rising+x.falling+x.flat!==x.observed)
+  throw Error('Unexpected observed basket breadth scope');
+ return 'Observed chart basket breadth '+x.rising+' rising / '+x.falling+' falling / '+x.flat+
+  ' flat ('+x.observed+'/'+x.expected+'); same current minute close vs open, '+new Date(x.bucket_start_ms).toISOString()+
+  ' UTC · observation only, not exchange-wide breadth';
+}
+
 function retainedIndexStressText(r){
  if(r?.live_orders_enabled!==false||r.execution_eligible!==false||r.market_coverage_verified!==false||
     r.retained_index_sources?.live!==false||r.retained_index_sources.read_snapshots_atomic!==false)
@@ -46,6 +64,7 @@ function retainedIndexStressText(r){
  });
  return 'Owner chart observations: '+(readings.join(' · ')||'unavailable')+
     ' · Retained Upstox indices (not live): '+texts.join(' · ')+
+    ' · '+observedBasketBreadthText(r.breadth)+
     ' · '+Object.entries(r.coverage||{}).map(([k,v])=>k+' '+v).join(' · ')+
     ' · Banking sector only. Independent stored read snapshots, not market-wide breadth or account risk. Diagnostic only.';
 }
