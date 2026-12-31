@@ -406,7 +406,7 @@ def deliver_notices(identity,workspace,cursor=None):
             FROM gb_identity.guardian_incidents
             WHERE (NOT opened_delivery OR (critical_seen AND NOT critical_delivery) OR
                    (resolved_at IS NOT NULL AND NOT resolved_delivery))"""
-        order=" ORDER BY noncritical,first_seen,incident_id LIMIT 16"
+        order=" ORDER BY (critical_seen AND NOT critical_delivery) DESC,first_seen,incident_id LIMIT 16"
         after=cursor.get("after") if cursor is not None else None
         if after is not None:
             rows=c.execute(text(sql+" AND (NOT (critical_seen AND NOT critical_delivery),first_seen,incident_id)>(:low,:at,:id)"+order),
