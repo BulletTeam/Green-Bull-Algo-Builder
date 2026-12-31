@@ -12,6 +12,73 @@ def html(prefix):
 
 
 JS=r"""
+function historicalThresholdEpisodes(r){
+ const e=r?.threshold_episodes;
+ const unavailable=()=>({state:'unavailable',summary:'Observed threshold-bucket episodes unavailable.',rows:[]});
+ if(!e||e.scope!=='contiguous_primary_threshold_buckets_not_market_events'||
+    e.independently_labelled_market_events!==false||e.actual_detection_latency_measured!==false||
+    e.live!==false||e.execution_eligible!==false)return unavailable();
+ if(e.state==='unavailable')return unavailable();
+ const partial=e.state==='observed_partial_grid';
+ if((!partial&&e.state!=='observed_complete_grid')||r.expected_minutes!==375||
+    (partial?(r.state!=='stored_with_gaps'||!Number.isSafeInteger(r.missing_minutes)||r.missing_minutes<=0):
+             (r.state!=='stored_complete_grid'||r.missing_minutes!==0||r.coverage_verified!==true))||
+    !Number.isSafeInteger(e.episode_count)||e.episode_count<0||e.episode_count>375||
+    !Number.isSafeInteger(e.threshold_bucket_count)||e.threshold_bucket_count<e.episode_count||
+    e.threshold_bucket_count>375||e.threshold_bucket_count!==r.event_count||
+    e.truncated!==(e.episode_count>50)||!Array.isArray(e.episodes)||
+    e.episodes.length!==Math.min(e.episode_count,50))return unavailable();
+ const start=Date.parse(r.day+'T09:15:00+05:30'),end=start+375*60000;
+ if(!Number.isSafeInteger(start))return unavailable();
+ const closure=['below_threshold','missing_bucket','invalid_bucket','direction_changed','noncontiguous_bucket','session_end'];
+ // Cross-check the existing bounded tail of primary events where it
+ // overlaps this episode summary. Do not invent omitted older buckets.
+ if(!Array.isArray(r.events)||r.events.length!==Math.min(r.event_count,50))return unavailable();
+ const tail=new Map();let priorEvent=-1;
+ for(const v of r.events){
+  if(!v||!Number.isSafeInteger(v.last_ms)||v.last_ms%60000!==0||v.last_ms<start||v.last_ms>=end||
+     v.last_ms<=priorEvent||!['up','down'].includes(v.direction)||!['warning','critical'].includes(v.state)||
+     typeof v.return_pct!=='string'||! /^-?\d{1,48}\.\d{4}$/.test(v.return_pct)||![1,5].includes(v.minutes))
+   return unavailable();
+  tail.set(v.last_ms,v);priorEvent=v.last_ms;
+ }
+ const firstVisible=r.events.length?r.events[0].last_ms:null;
+ let last=-1,shown=0;const rows=[];
+ const stamp=t=>new Date(t).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'});
+ for(const x of e.episodes){
+  if(!x||!['up','down'].includes(x.direction)||!closure.includes(x.closed_by)||
+     ![x.start_ms,x.end_ms,x.peak_bucket_ms].every(t=>Number.isSafeInteger(t)&&t%60000===0&&t>=start&&t<end)||
+     x.start_ms<=last||x.end_ms<x.start_ms||x.peak_bucket_ms<x.start_ms||x.peak_bucket_ms>x.end_ms||
+     ![x.observed_bucket_count,x.warning_buckets,x.critical_buckets].every(n=>Number.isSafeInteger(n)&&n>=0)||
+     x.observed_bucket_count!==(x.end_ms-x.start_ms)/60000+1||
+     x.warning_buckets+x.critical_buckets!==x.observed_bucket_count||
+     x.peak_state!==(x.critical_buckets?'critical':'warning')||![1,5].includes(x.peak_window_minutes)||
+     typeof x.peak_return_pct!=='string'||! /^-?\d{1,48}\.\d{4}$/.test(x.peak_return_pct)||
+     (x.direction==='down')!==x.peak_return_pct.startsWith('-')||
+     (x.closed_by==='session_end'&&x.end_ms!==end-60000))return unavailable();
+  const peak=tail.get(x.peak_bucket_ms);
+  if((firstVisible!==null&&x.peak_bucket_ms>=firstVisible&&!peak)||
+     (peak&&(peak.direction!==x.direction||peak.state!==x.peak_state||
+             peak.return_pct!==x.peak_return_pct||peak.minutes!==x.peak_window_minutes)))return unavailable();
+  if(firstVisible!==null&&x.start_ms>=firstVisible){
+   const visible=r.events.filter(v=>v.last_ms>=x.start_ms&&v.last_ms<=x.end_ms);
+   if(visible.length!==x.observed_bucket_count||
+      visible.filter(v=>v.state==='warning').length!==x.warning_buckets||
+      visible.filter(v=>v.state==='critical').length!==x.critical_buckets)return unavailable();
+  }
+  last=x.end_ms;shown+=x.observed_bucket_count;
+  rows.push([stamp(x.start_ms),stamp(x.end_ms),x.direction,x.observed_bucket_count,
+   x.warning_buckets,x.critical_buckets,x.peak_state,x.peak_return_pct+'% / '+x.peak_window_minutes+'m',
+   x.closed_by.replaceAll('_',' ')]);
+ }
+ if(r.events.some(v=>!e.episodes.some(x=>v.last_ms>=x.start_ms&&v.last_ms<=x.end_ms&&v.direction===x.direction)))return unavailable();
+ if((!e.truncated&&shown!==e.threshold_bucket_count)||
+    (e.truncated&&e.threshold_bucket_count-shown<e.episode_count-e.episodes.length))return unavailable();
+ return {state:e.state,summary:e.episode_count+' observed threshold-bucket runs from '+e.threshold_bucket_count+
+  ' primary classified buckets · '+(partial?'partial stored grid':'complete stored grid')+
+  ' · Grouped contiguous same-direction buckets only; not independently labelled market events or measured duration/latency.',
+  rows,episode_count:e.episode_count};
+}
 function historicalStressForm(prefix,request,context){
  const form=document.getElementById(prefix+'Form'),status=document.getElementById(prefix+'Status'),host=document.getElementById(prefix+'Result');
  let revision=0;
@@ -44,7 +111,11 @@ function historicalStressForm(prefix,request,context){
    if(r.window_counts&&r.primary_counts)table('Minute classifications',['Window',...states],
       [['Primary',...states.map(k=>r.primary_counts[k])],...['1','5'].map(w=>[w+' minute',...states.map(k=>r.window_counts[w][k])])]);
    const stamp=x=>new Date(x).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'});
-   if(r.event_count)table('Primary observed events · latest '+r.events.length+' of '+r.event_count,['Time IST','Direction','Severity','Return %','Minutes'],
+   const episodes=historicalThresholdEpisodes(r);
+   append('p',episodes.summary);
+   if(episodes.rows.length)table('Observed threshold-bucket runs · latest '+episodes.rows.length+' of '+episodes.episode_count,
+     ['First bucket IST','Last bucket IST','Direction','Buckets','Warning','Critical','Peak state','Peak rounded return / window','Ended by'],episodes.rows);
+   if(r.event_count)table('Primary observed threshold buckets · latest '+r.events.length+' of '+r.event_count,['Time IST','Direction','Severity','Return %','Minutes'],
       r.events.map(x=>[stamp(x.last_ms),x.direction,x.state,x.return_pct,x.minutes]));
    if(r.diagnostic_event_count)table('Supplemental observed events · latest '+r.diagnostic_events.length+' of '+r.diagnostic_event_count,['Time IST','Kind','Direction','Severity','Return %'],
       r.diagnostic_events.map(x=>[stamp(x.last_ms),x.kind.replaceAll('_',' '),x.direction,x.state,x.return_pct]));
