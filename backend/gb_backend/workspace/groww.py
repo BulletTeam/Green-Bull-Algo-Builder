@@ -98,7 +98,7 @@ class GrowwMixin:
         if body['account_id'] is None:
             from gb_backend.database.derivative_reader import lab_session
             return self._lab_archived_read(token,lambda p:dict(report=historical_research(
-                lab_session(p,body['underlying'],body['expiry'],body['contracts'],body['day']),a)))
+                lab_session(p,body['underlying'],body['expiry'],body['contracts'],body['day'],include_source_evidence=True),a)))
         def read(s,t,n):
             result=completed_session(s,t,body['underlying'],body['expiry'],body['contracts'],body['day'],n)
             return dict(report=historical_research(result,a))

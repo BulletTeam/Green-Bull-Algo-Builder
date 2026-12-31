@@ -13,6 +13,34 @@ const statsRatio = (r, kind) => {
   return f2(r[kind]);
 };
 const statsSample = (values, count) => count>0?values.map(v=>Number.isFinite(v)?v.toFixed(1)+'%':'–'):values.map(()=> '–');
+const excursionBasisLabel=b=>b==='basket_model_margin_pct'?'Basket · modeled margin %':'Single leg · entry premium %';
+function tradeExcursionKnown(t){
+  if(!t||!Number.isFinite(t.mae)||!Number.isFinite(t.mfe)||t.mae<0||t.mfe<0)return false;
+  return t.basket?Number.isFinite(t.margin)&&t.margin>0&&Number.isFinite(t.mtm_low)&&Number.isFinite(t.mtm_peak)&&t.mtm_low<=t.mtm_peak:
+    Number.isFinite(t.entry)&&t.entry>0;
+}
+function legacySingleExcursions(trades){return Array.isArray(trades)&&trades.length>0&&trades.every(t=>!t.basket&&tradeExcursionKnown(t));}
+function renderExcursionEvidence(root,X,trades){
+  if(!X)return;
+  root.append(h('h3',{},'MAE / MFE · Historical excursion evidence'));
+  root.append(h('div',{class:'note'},'Single-leg premium % and modeled basket margin % have different denominators. Groups are not averaged; unknown observations are excluded and shown separately.'));
+  const legacy=!Array.isArray(X.groups);
+  const groups=legacy?(legacySingleExcursions(trades)?[{...X,basis:'single_entry_premium_pct',observed:trades.length,give_count:X.nw}]:[]):X.groups;
+  if(legacy&&!groups.length){root.append(h('div',{class:'note'},'Legacy mixed-basis or incomplete excursion aggregation is unavailable. Open the original observations or run a new report explicitly.'));return;}
+  if(!legacy)root.append(h('div',{class:'note'},'Observed '+X.observed+' / '+X.total+' trades · unknown '+X.unknown+'.'));
+  for(const G of groups){
+    root.append(h('h4',{},excursionBasisLabel(G.basis)+' · '+G.observed+' observed trades'));
+    const q=(a,n)=>statsSample(a,n);
+    root.append(tbl(['','মধ্যম','৭৫%','৯০%','সর্বোচ্চ'],[
+      ['জেতা ট্রেডের MAE ('+G.nw+'টি)'].concat(q(G.mae_w,G.nw)),['হারা ট্রেডের MAE ('+G.nl+'টি)'].concat(q(G.mae_l,G.nl))]));
+    root.append(tbl(['','২৫%','মধ্যম','৭৫%','৯০%'],[
+      ['জেতা ট্রেডের MFE'].concat(q(G.mfe_w,G.nw)),['হারা ট্রেডের MFE'].concat(q(G.mfe_l,G.nl))]));
+    const give=G.give_count>0&&G.give_med!=null?('Median '+f1(G.give_med)+' pp, mean '+f1(G.give_avg)+' pp ('+G.give_count+' winners)'):'No comparable winning-trade sample';
+    const touch=G.nl>0?f1(G.l_touch['10'])+'% reached +10%; '+f1(G.l_touch['20'])+'% reached +20%':'No losing-trade sample';
+    root.append(h('div',{class:'note'},'Modeled giveback: '+give+'. Losing-trade excursion: '+touch+'. Flat trades excluded: '+(G.flat??0)+'.'));
+  }
+  root.append(h('div',{class:'note'},'Descriptive evidence only. Counterfactual SL, target and trailing changes require independent user-directed engine runs and out-of-sample evaluation; no guarantee of execution or profitability.'));
+}
 const ddPeakLabel=I=>I.peak_at_initial_capital?'Initial capital':I.peak_date||'–';
 const ddRecoveryLabel=I=>I.state==='no_drawdown'?'No drawdown':I.recovered?(I.rec_date||'Recovered'):'Not yet recovered';
 const tbl = (head, rows, mh) => h('div', {class: 'scroll', style: 'max-height:' + (mh || 'none'), html: '<table><tr>' + head.map(x => '<th>' + x + '</th>').join('') + '</tr>' + rows.map(r => '<tr>' + r.map(c => '<td>' + c + '</td>').join('') + '</tr>').join('') + '</table>'});
@@ -376,21 +404,7 @@ function renderResultContent(res) {
   grpTable(root,'Days to expiry (DTE)',N.by_dte,'dte',A.n,A.net);
   grpTable(root,'Holding duration',N.by_hold,'holding',A.n,A.net);
   grpTable(root,'Entry premium (₹)',N.by_prem,'premium',A.n,A.net);
-  const X = N.exc;
-  if (X) {
-    root.append(h('h3', {}, 'MAE / MFE · Historical excursion evidence'));
-    root.append(h('div', {class: 'note'}, 'MAE/MFE describe modeled adverse/favorable excursion: premium % for single legs, margin-relative % for baskets where available. Mixed bases are not directly comparable; flat trades are separate.'));
-    const q = (a,n) => statsSample(a,n);
-    root.append(tbl(['', 'মধ্যম', '৭৫%', '৯০%', 'সর্বোচ্চ'], [
-      ['জেতা ট্রেডের MAE (' + X.nw + 'টি)'].concat(q(X.mae_w,X.nw)), ['হারা ট্রেডের MAE (' + X.nl + 'টি)'].concat(q(X.mae_l,X.nl))]));
-    root.append(h('div', {class: 'note'}, 'These historical percentiles do not establish a safe stop-loss level or predict future results.'));
-    root.append(tbl(['', '২৫%', 'মধ্যম', '৭৫%', '৯০%'], [
-      ['জেতা ট্রেডের MFE'].concat(q(X.mfe_w,X.nw)), ['হারা ট্রেডের MFE'].concat(q(X.mfe_l,X.nl))]));
-    const give=X.nw>0?'Median '+f1(X.give_med)+'%, mean '+f1(X.give_avg)+'%':'No winning-trade sample';
-    const touch=X.nl>0?f1(X.l_touch['10'])+'% reached +10%; '+f1(X.l_touch['20'])+'% reached +20%':'No losing-trade sample';
-    root.append(h('div',{class:'note'},'Modeled giveback: '+give+'. Losing-trade excursion: '+touch+'.'+(Number.isInteger(X.flat)?' Flat trades excluded: '+X.flat+'.':'')));
-    root.append(h('div', {class: 'note'}, 'Descriptive evidence only. Counterfactual SL, target and trailing changes require independent user-directed engine runs and out-of-sample evaluation; no guarantee of execution or profitability.'));
-  }
+  renderExcursionEvidence(root,N.exc,res.trades);
   const sk = Object.entries(M.skipped).filter(([, v]) => v > 0);
   if (sk.length) root.append(h('div', {class: 'note'}, 'বাদ পড়া সিগন্যাল: ' + sk.map(([k, v]) => k + ' ' + v).join(', ')));
   if(N.adv&&!N.adv.err)drawAdv(root,N.adv);
@@ -444,7 +458,7 @@ function renderResultContent(res) {
     const rows=visible.slice(start,end).map(({trade:t,index})=>h('tr',{'data-i':String(index),tabindex:0,'aria-label':'Replay trade '+(index+1),style:'cursor:pointer'},
       td(index+1),td(t.date),td(t.side),td(t.in),td(t.out),td(t.entry),td(t.exit),
       td(liqLots(t)),td(liqNum(t.qty)),td(liqVol(t.liquidity)),td(liqNum(t.liquidity?.oi)),
-      td(tradeEntryVolumeLabel(t)),td(legTxt(t)),td(t.mae),td(t.mfe),td(t.r),
+      td(tradeEntryVolumeLabel(t)),td(legTxt(t)),td(tradeExcursionKnown(t)?t.mae:null),td(tradeExcursionKnown(t)?t.mfe:null),td(t.r),
       td(Number.isFinite(t.net)?t.net.toFixed(2):'–',{class:cls(t.net)})));
     if(!rows.length)rows.push(h('tr',{},td('No trades in this selected date',{colspan:17,class:'note'})));
     tbody.replaceChildren(...rows);

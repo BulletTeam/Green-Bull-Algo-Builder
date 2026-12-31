@@ -132,6 +132,8 @@ review("backend/legacy_import_ci.py", AUDIT, "Legacy identity migration fixture"
 review("backend/pg_index_minutes_ci.py", AUDIT, "Minute migration and conflict fixtures",
        ("exercise_minutes", "sqlite3.connect(path)", 3),
        ("exercise_minutes", "sqlite3.connect(special)"))
+review("backend/pg_premium_context_ci.py", AUDIT, "Disposable synthetic exact premium contract fixture imported into isolated PostgreSQL; no runtime local store",
+       ("exercise_premium_context", "sqlite3.connect(path)"))
 review("backend/pg_derivative_ci.py", AUDIT, "Derivative migration conflict and paired options fixtures",
        ("exercise_derivatives", "sqlite3.connect(dhan)"),
        ("exercise_derivatives", "sqlite3.connect(paired)"))
