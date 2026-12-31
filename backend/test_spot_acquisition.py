@@ -194,11 +194,14 @@ class IndexArchiveCoverageTests(unittest.TestCase):
         return result,reviewed
 
     def test_reviewed_and_unknown_gaps_stay_distinct(self):
-        from gb_backend.database.reference_plans import session_row
+        from gb_backend.database.reference_plans import session_row,calendar_source_review
         url="https://www.nseindia.com/market-data/holiday-calendar"
         closed=(FIRST-dt.timedelta(days=1)).isoformat()
-        reviewed=session_row("NSE_EQ",DAY,"open",url,[("09:15","09:18",url)])
-        holiday=session_row("NSE_EQ",closed,"closed",url,[])
+        source=dict(fetched_at="2025-10-22T18:00:00+05:30",valid_from=closed,valid_through=DAY)
+        reviewed=dict(session_row("NSE_EQ",DAY,"open",url,[("09:15","09:18",url)]),
+                      source_review=calendar_source_review(DAY,source))
+        holiday=dict(session_row("NSE_EQ",closed,"closed",url,[]),
+                     source_review=calendar_source_review(closed,source))
         day_minute=(FIRST-pg.EPOCH).days*1440
         rows=[dict(minute=day_minute+offset,open=100,high=101,low=99,close=100,volume=v)
               for offset,v in ((555,None),(557,0))]
@@ -225,6 +228,19 @@ class IndexArchiveCoverageTests(unittest.TestCase):
                 self.assertEqual(cycle_days[day],dict(day=day,calendar="nominal_unverified",
                     calendar_digest=None,observations=0,expected_minutes=None,missing_minutes=None))
         self.assertFalse(result["execution_eligible"])
+
+    def test_cycle_report_keeps_unreviewed_calendar_as_nominal(self):
+        from gb_backend.database.reference_plans import session_row
+        url="https://www.nseindia.com/market-data/holiday-calendar"
+        unqualified=dict(session_row("NSE_EQ",DAY,"closed",url,[]),source_review=None)
+        day_minute=(FIRST-pg.EPOCH).days*1440
+        row=dict(minute=day_minute+555,open=100,high=101,low=99,close=100,volume=0)
+        result,_=self._read(FIRST+dt.timedelta(days=1),[row],{("NSE_EQ",DAY):unqualified})
+        cycle=result["cycle_evidence"]
+        selected=next(x for x in cycle["coverage"] if x["day"]==DAY)
+        self.assertEqual(selected,dict(day=DAY,calendar="nominal_unverified",calendar_digest=None,
+            observations=1,expected_minutes=None,missing_minutes=None))
+        self.assertEqual(cycle["excluded_minutes"],0)
 
     def test_no_archive_does_not_synthesize_candles_or_a_last_session(self):
         today=FIRST+dt.timedelta(days=1)
