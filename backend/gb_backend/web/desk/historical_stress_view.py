@@ -1,6 +1,6 @@
 """Shared Desk/Quant read-only archive stress form and safe rendering."""
 def html(prefix):
-    return f"""<section class="card" aria-label="Historical price stress replay">
+    return f"""<div class="card" role="region" aria-label="Historical price stress replay">
 <h3>Historical price stress replay</h3>
 <p>One completed IST date and one exact stored index/source. No provider request, current alert or protection action.</p>
 <form id="{prefix}Form">
@@ -8,7 +8,7 @@ def html(prefix):
 <label>Archive <select name="source"><option value="legacy_gb_spot">Legacy GB stored spot</option><option value="upstox_spot">Stored Upstox spot</option></select></label>
 <label>Completed date (IST) <input name="day" type="date" required min="2000-01-01"></label>
 <button type="submit">Replay archived stress</button>
-</form><p id="{prefix}Status" role="status"></p><div id="{prefix}Result"></div></section>"""
+</form><p id="{prefix}Status" role="status"></p><div id="{prefix}Result"></div></div>"""
 
 
 JS=r"""

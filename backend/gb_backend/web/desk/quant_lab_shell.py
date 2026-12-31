@@ -3488,8 +3488,8 @@ html:has(#drawer[open]){overflow:hidden}
         '<p>Matching saved revisions only. Not live signals or orders.</p><p id="quantChartStrategyStatus" role="status"></p>'
         '<div id="quantChartStrategyItems"></div></aside></div></section>'),1)
     # Independent stored-history diagnostic, not tied to the current chart lease.
-    replay_marker='<p id="quantChartStatus" role="status"></p>'
-    template=template.replace(replay_marker,historical_stress_view.html('quantHistoricalStress')+replay_marker,1)
+    replay_marker='<div id="quantChartStrategyItems"></div></aside></div>'
+    template=template.replace(replay_marker,replay_marker+historical_stress_view.html('quantHistoricalStress'),1)
     marker='<section id="t-stock" aria-label="Instrument Home" hidden>'
     template=template.replace(marker,
         '<section id="t-quant-labs" aria-label="Research Workspace" hidden><h2>Research Workspace</h2>'
