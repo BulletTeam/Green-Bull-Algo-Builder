@@ -284,10 +284,15 @@ class ModelOrders(unittest.TestCase):
 
         owner,account=uuid4(),uuid4()
         route={"live_orders_enabled":False,"execution_account_id":str(account)}
+        from gb_backend.strategy.setup_scan import engine_module
+        from hashlib import sha256
+        gb=engine_module()
+        settings=gb.clean(gb.norm_settings(dict(general=dict(size_mode="fixed",lots=2))))
+        revision=sha256(json.dumps(settings,sort_keys=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()
         self.s.update(id=str(self.run),_uid=str(owner),execution_mode="paper",mode="live",
                       status="running",live_orders_enabled=False,
                       feed_binding={"owner":str(owner),"route":route},saved_strategy_revision="a"*64,
-                      strategy_id=str(uuid4()),strategy_revision="b"*64,inst="N50",
+                      strategy_id=str(uuid4()),strategy_revision=revision,settings=settings,inst="N50",
                       replay_data_sha256="c"*64,feed_day=self.start//1440)
         module="gb_backend.execution.strategy_model_orders"
         c=MagicMock()
@@ -357,6 +362,14 @@ class ModelOrders(unittest.TestCase):
         wrong=copy.deepcopy(self.s);wrong["_uid"]=str(uuid4())
         with self.assertRaisesRegex(ValueError,"scope mismatch"):
             store.claim_recovery(wrong,8)
+        # An ambiguous synthetic legacy fixture without its immutable
+        # settings is now denied before any version claim; known fixed
+        # settings preserve the established exactly-once exit test below.
+        missing=checkpoint["snapshot"].pop("settings")
+        with self.assertRaisesRegex(Denied,"paper_model_revision_incompatible"):
+            store.claim_recovery(self.s,8)
+        self.assertEqual(checkpoint["version"],8)
+        checkpoint["snapshot"]["settings"]=missing
         store.claim_recovery(self.s,8)
         self.assertEqual(store.version,9)
         self.assertTrue(store.recovery_pending)

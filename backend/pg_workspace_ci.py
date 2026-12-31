@@ -343,6 +343,20 @@ def exercise_workspace(pools,directory):
         from gb_backend.reliability.playbooks import with_durable_permission
         pool=pools["identity"]
         assert with_durable_permission(pool,"restart_worker",lambda:"started") is None
+        # A flag without current active-owner provenance is not durable permission.
+        # Use only disposable fixture rows, then restore the default state before
+        # normal owner HTTPS enable/disable and action audit assertions.
+        for author in (None,"alice"):
+            with pool.transaction() as c:
+                c.execute(text("""UPDATE gb_identity.guardian_playbook_policy SET enabled=true,
+                    updated_by=(SELECT uid FROM gb_identity.users WHERE username=:n)
+                    WHERE playbook='restart_worker'"""),dict(n=author))
+            launches=[]
+            assert with_durable_permission(pool,"restart_worker",lambda:launches.append(True),record_restart=True) is None
+            assert not launches
+        with pool.transaction() as c:
+            c.execute(text("UPDATE gb_identity.guardian_playbook_policy SET enabled=false,updated_by=NULL "
+                           "WHERE playbook='restart_worker'"))
         controls=guardian+"/playbook-policy"
         post(o,controls,{"playbook":"start_orders","enabled":True},400)
         post(o,controls,{"playbook":"restart_worker","enabled":"true"},400)

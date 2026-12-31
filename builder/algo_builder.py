@@ -2758,12 +2758,132 @@ def evaluate_leg_trade(cs, xs, ct, j, te, day_end, lot, G, size_state, now, sq, 
                 ret=float((exit_eff - entry_eff) * side / entry_eff * 100) if entry_eff else 0.0,
                 **({"missing_exit_evidence":True} if missing_exit_evidence else {}))
 
+# A bounded planning pass is used only when a basket and a configured
+# strategy-wide daily realized limit coexist. The default/single-lane path
+# retains its existing behaviour. No broker or intraminute risk authority.
+MAX_DAILY_PORTFOLIO_SESSIONS=3000
+MAX_DAILY_PORTFOLIO_TRADES=100000
+
+
+def _daily_portfolio_cutoff(trades,G,day):
+    """First completed-minute whole-trade net threshold, latched for the day.
+
+    All closes at the same model minute are aggregated; intraminute order
+    is not observed. Do not retrospectively exclude an entry in that same
+    minute. Open marks/partially booked but open baskets are not closed net.
+    """
+    from decimal import Decimal
+    exits={}
+    for trade in trades:
+        if trade.get("date")!=day_str(day) or type(trade.get("open")) is not bool:
+            raise ValueError("Invalid daily portfolio trade evidence")
+        if trade["open"]:continue
+        entry=trade.get("entry_minute")
+        out=trade.get("out")
+        if not isinstance(out,str) or hm_str(hm(out))!=out or type(entry) is not int:
+            raise ValueError("Invalid daily portfolio exit timing")
+        minute=day*1440+hm(out)
+        if not day*1440<=entry<=minute<(day+1)*1440:
+            raise ValueError("Invalid daily portfolio exit timing")
+        exits[minute]=exits.get(minute,model_realized_amount(0))+model_realized_amount(trade["net"])
+    loss=Decimal(str(G["day_loss"]));profit=Decimal(str(G["day_profit"]))
+    cumulative=model_realized_amount(0)
+    for minute,net in sorted(exits.items()):
+        cumulative+=net
+        reason="daily_loss" if loss>0 and cumulative<=-loss else (
+               "daily_profit" if profit>0 and cumulative>=profit else None)
+        if reason:
+            return dict(date=day_str(day),minute=minute,time=hm_str(minute),
+                        reason=reason,closed_model_net=float(cumulative))
+    return None
+
+
+def _daily_plan_expected(trades,cutoff):
+    """Verification oracle only: the actual result is independently rerun."""
+    return [t for t in trades if cutoff is None or t["entry_minute"]<=cutoff["minute"]]
+
+
+def _backtest_daily_portfolio_plan(D,raw,st,light,progress,now,prior_basket_pnl,
+                                  prior_single_pnl,closed_rule_observations):
+    G=st["general"]
+    first=day_int(G["from"]) if G["from"] else -10**9
+    last=day_int(G["to"]) if G["to"] else 10**9
+    if now is not None:last=min(last,now//1440)
+    days=D.du[np.searchsorted(D.du,first,"left"):np.searchsorted(D.du,last,"right")].tolist()
+    if len(days)>MAX_DAILY_PORTFOLIO_SESSIONS:
+        raise ValueError("Daily portfolio realized-limit plan exceeds supported observed-session capacity")
+    cutoffs={};expected=[]
+    # Snapshot-local, never global: all provisional passes have identical
+    # immutable model rule/input scope except selected date bounds.
+    signal_plan={}
+    if G["size_mode"]=="fixed":
+        # Fixed size has no interday equity dependency: one provisional pass
+        # suffices. Never return filtered provisional trades; the final full
+        # evaluator rejects the actual later entry candidates itself.
+        provisional=backtest(D,raw,light="trades",now=now,prior_basket_pnl=prior_basket_pnl,
+            prior_single_pnl=prior_single_pnl,_daily_portfolio_cutoffs={},_daily_signal_plan=signal_plan)["trades"]
+        if len(provisional)>MAX_DAILY_PORTFOLIO_TRADES:
+            raise ValueError("Daily portfolio realized-limit plan exceeds supported trade capacity")
+        by_day={}
+        for t in provisional:by_day.setdefault(t["date"],[]).append(t)
+        for day in days:
+            rows=by_day.get(day_str(day),[])
+            cutoff=_daily_portfolio_cutoff(rows,G,day)
+            if cutoff:cutoffs[day]=cutoff
+            expected.extend(_daily_plan_expected(rows,cutoff))
+        if progress:progress(.7)
+    else:
+        # Whole-lot risk/compound sizes depend on the exact prior accepted
+        # closed receipts. Date slicing keeps eligibility work local to the
+        # requested observed day; source caches retain shared archive data.
+        prior={i:model_realized_amount(v) for i,v in (prior_basket_pnl or {}).items()}
+        single=model_realized_amount(prior_single_pnl)
+        for i,day in enumerate(days):
+            day_raw=copy.deepcopy(raw)
+            day_raw.setdefault("general",{}).update({"from":day_str(day),"to":day_str(day)})
+            provisional=backtest(D,day_raw,light="trades",now=now,prior_basket_pnl=prior,
+                prior_single_pnl=single,_daily_portfolio_cutoffs={},_daily_signal_plan=signal_plan)["trades"]
+            cutoff=_daily_portfolio_cutoff(provisional,G,day)
+            expected_day=_daily_plan_expected(provisional,cutoff)
+            if cutoff:
+                cutoffs[day]=cutoff
+                if len(expected_day)!=len(provisional):
+                    accepted=backtest(D,day_raw,light="trades",now=now,prior_basket_pnl=prior,
+                        prior_single_pnl=single,_daily_portfolio_cutoffs={day:cutoff},_daily_signal_plan=signal_plan)["trades"]
+                    if accepted!=expected_day:raise ValueError("Daily portfolio accepted-trade recomputation disagreed")
+                else:accepted=provisional
+            else:accepted=provisional
+            # Only actually accepted model receipts seed future sizing.
+            for t in accepted:
+                if t["open"]:continue
+                net=model_realized_amount(t["net"])
+                if t.get("basket"):
+                    ci=t["case_index"];prior[ci]=prior.get(ci,model_realized_amount(0))+net
+                else:single+=net
+            expected.extend(accepted)
+            if len(expected)>MAX_DAILY_PORTFOLIO_TRADES:
+                raise ValueError("Daily portfolio realized-limit plan exceeds supported trade capacity")
+            if progress and i%10==0:progress(.7*(i+1)/max(1,len(days)))
+    if len(expected)>MAX_DAILY_PORTFOLIO_TRADES:
+        raise ValueError("Daily portfolio realized-limit plan exceeds supported trade capacity")
+    return backtest(D,raw,light=light,progress=(lambda p:progress(.7+.3*p)) if progress else None,now=now,
+        prior_basket_pnl=prior_basket_pnl,prior_single_pnl=prior_single_pnl,
+        closed_rule_observations=closed_rule_observations,_daily_portfolio_cutoffs=cutoffs,
+        _daily_portfolio_expected=expected,_daily_signal_plan=signal_plan)
+
+
 def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=None,
-             prior_single_pnl=0, closed_rule_observations=None):
+             prior_single_pnl=0, closed_rule_observations=None, _daily_portfolio_cutoffs=None,
+             _daily_portfolio_expected=None,_daily_signal_plan=None):
     st = norm_settings(raw)
     G = st["general"]
     if G.get("secondary_index"):
         raise ValueError("Secondary-index conditions are historical saved setup research only; Backtest/Paper/Live unavailable")
+    if (_daily_portfolio_cutoffs is None and G.get("chart")!="prem"
+            and (G["day_loss"]>0 or G["day_profit"]>0)
+            and any(c["on"] and len(c["legs"])>1 for c in st["cases"])):
+        return _backtest_daily_portfolio_plan(D,raw,st,light,progress,now,prior_basket_pnl,
+                                              prior_single_pnl,closed_rule_observations)
     # Formula checks can reject after candidate computation. Do not publish
     # incomplete audit observations to the caller when a model run fails.
     original_formula_audit=None
@@ -2774,21 +2894,34 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
         closed_rule_observations=list(closed_rule_observations)
     PM = G.get("chart") == "prem"
     ck = (G["tf"], json.dumps(st["ind"], sort_keys=True))
-    # Premium rule sources are computed from each reachable contract, not
-    # spot. Time-only models without active conditions need the bar geometry
-    # but no indicator values. Avoid publishing a partial SRC_CACHE entry.
-    if light=="trades" and (PM or not has_enabled_model_conditions(c for c in st["cases"] if c["on"])):
-        S, B = {}, get_bars(D,G["tf"])
-        condition_cache = {}
+    daily_signals=_daily_signal_plan if light=="trades" and not PM else None
+    if daily_signals is not None:
+        # Full entry/exit rule arrays do not depend on selected from/to.
+        # Date-specific custom formula completeness checks below still run
+        # for each requested day; never cache away missing operands.
+        identity=(id(D),json.dumps(dict(st,general={k:v for k,v in G.items() if k not in ("from","to")}),
+                                    sort_keys=True,separators=(",",":"),allow_nan=False))
+        if daily_signals and daily_signals.get("identity")!=identity:
+            raise ValueError("Daily risk plan signal scope changed")
+    if daily_signals and "source" in daily_signals:
+        S,B,condition_cache,geometry=daily_signals["source"]
     else:
-        if SRC_CACHE.get("D") is D and SRC_CACHE.get("k") == ck:
-            S, B = SRC_CACHE["v"]
+        # Premium rule sources are computed from each reachable contract,
+        # not spot. Time-only models need geometry but not indicator values.
+        if light=="trades" and (PM or not has_enabled_model_conditions(c for c in st["cases"] if c["on"])):
+            S,B={},get_bars(D,G["tf"])
+            condition_cache={}
         else:
-            S, B = compute_sources(D, G["tf"], st["ind"])
-            SRC_CACHE.update(D=D, k=ck, v=(S, B), cond={})
-        condition_cache = SRC_CACHE["cond"]
-    n = B.n
-    geometry=model_bar_evidence(B)
+            if SRC_CACHE.get("D") is D and SRC_CACHE.get("k")==ck:
+                S,B=SRC_CACHE["v"]
+            else:
+                S,B=compute_sources(D,G["tf"],st["ind"])
+                SRC_CACHE.update(D=D,k=ck,v=(S,B),cond={})
+            condition_cache=SRC_CACHE["cond"]
+        geometry=model_bar_evidence(B)
+        if daily_signals is not None:
+            daily_signals.update(identity=identity,source=(S,B,condition_cache,geometry),cases={})
+    n=B.n
     complete,adjacent=geometry
     w0, w1, sq = hm(G["win_from"]), hm(G["win_to"]), hm(G["sqoff"])
 
@@ -2797,18 +2930,22 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
     for ci, cs in enumerate(st["cases"]):
         if not cs["on"] or PM:
             continue
-        cc = json.dumps([cs["entry"], cs["exit"]], sort_keys=True)
-        hit = condition_cache.get(cc)
-        if hit is None:
-            hit = (eval_cond(S, cs["entry"], n,complete=complete,adjacent=adjacent),
-                   eval_cond(S, cs["exit"], n,complete=complete,adjacent=adjacent))
-            if len(condition_cache) > 6:
-                condition_cache.clear()
-            condition_cache[cc] = hit
-        ent = hit[0]
-        if ent is None and cs["trigger"]!="time":
-            continue
-        sg_ = case_entry_signals(G,cs,B,ent,delay=G["delay"]*int(D.base),geometry=geometry)
+        cached=daily_signals["cases"].get(ci) if daily_signals is not None else None
+        if cached is not None:
+            sg_,xs=cached
+        else:
+            cc=json.dumps([cs["entry"],cs["exit"]],sort_keys=True)
+            hit=condition_cache.get(cc)
+            if hit is None:
+                hit=(eval_cond(S,cs["entry"],n,complete=complete,adjacent=adjacent),
+                     eval_cond(S,cs["exit"],n,complete=complete,adjacent=adjacent))
+                if len(condition_cache)>6:condition_cache.clear()
+                condition_cache[cc]=hit
+            ent=hit[0]
+            if ent is None and cs["trigger"]!="time":continue
+            sg_=case_entry_signals(G,cs,B,ent,delay=G["delay"]*int(D.base),geometry=geometry)
+            ex=hit[1];xs=set(B.e[ex].tolist()) if ex is not None else set()
+            if daily_signals is not None:daily_signals["cases"][ci]=(sg_,xs)
         # Optional inert audit sink: capture the rule's completed candle before
         # contract selection, fill delay, or a model/broker order can occur.
         if (type(closed_rule_observations) is list and type(now) is int
@@ -2820,8 +2957,6 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
                 closed_rule_observations.append((ci,int(B.anchor_t[i]),int(B.anchor_end[i]),int(B.tf)))
             del closed_rule_observations[:-128]
 
-        ex = hit[1]
-        xs = set(B.e[ex].tolist()) if ex is not None else set()
         (mcases if len(cs["legs"]) > 1 else cases).append((ci, cs, sg_, xs))
 
     d_from = day_int(G["from"]) if G["from"] else -10 ** 9
@@ -2832,9 +2967,7 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
             if lg["exp"]=="selected" and day_int(lg["expiry_date"]) not in exps:
                 raise ValueError("Selected expiry unavailable: "+lg["expiry_date"])
     eligible = []
-    for d in D.du.tolist():
-        if d < d_from or d > d_to:
-            continue
+    for d in D.du[np.searchsorted(D.du,d_from,"left"):np.searchsorted(D.du,d_to,"right")].tolist():
         k = bisect.bisect_left(exps, d + G["min_dte"])
         if k >= len(exps):
             continue
@@ -2981,6 +3114,10 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
                 # Contract selection and the premium condition use the closed
                 # signal candle; the modeled fill uses the delayed exact bar.
                 te = signal_time + premium_delay
+                cutoff=(_daily_portfolio_cutoffs or {}).get(d)
+                if cutoff and te>cutoff["minute"]:
+                    skipped["Daily portfolio realized limit: later single entry blocked"]=skipped.get("Daily portfolio realized limit: later single entry blocked",0)+1
+                    break
                 if now is not None and (te > now or (getattr(D,"_strict_paper",False) and te==now)):
                     break
                 if te >= day_end:
@@ -3015,6 +3152,10 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
                 ii, k = best
                 ci, cs, sg, xs = cases[k]
                 te = int(B.e[ii]) + G["delay"] * int(D.base)          # delay>0: দেরিতে এন্ট্রি (স্ট্রেস টেস্ট)
+                cutoff=(_daily_portfolio_cutoffs or {}).get(d)
+                if cutoff and te>cutoff["minute"]:
+                    skipped["Daily portfolio realized limit: later single entry blocked"]=skipped.get("Daily portfolio realized limit: later single entry blocked",0)+1
+                    break
                 if now is not None and (te > now or (getattr(D,"_strict_paper",False) and te==now)):
                     break
                 if te >= day_end:
@@ -3104,7 +3245,8 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
             dpnl += r["net"]
             cursor = r["exit_t"]
             size_state["cum"] += model_realized_amount(round(r["net"],2))
-            if (G["day_loss"] > 0 and dpnl <= -G["day_loss"]) or (G["day_profit"] > 0 and dpnl >= G["day_profit"]):
+            if _daily_portfolio_cutoffs is None and ((G["day_loss"] > 0 and dpnl <= -G["day_loss"]) or
+                    (G["day_profit"] > 0 and dpnl >= G["day_profit"])):
                 break
 
     unsupported_baskets=sum(c["on"] and len(c["legs"])>1 for c in st["cases"]) if PM else 0
@@ -3117,7 +3259,11 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
             idx = np.flatnonzero(sg[i0:i1])
             if len(idx):
                 te_ = int(B.e[i0 + int(idx[0])]) + G["delay"] * int(D.base)
-                if te_ < (d + 1) * 1440:
+                cutoff=(_daily_portfolio_cutoffs or {}).get(d)
+                if cutoff and te_>cutoff["minute"]:
+                    reason="Daily portfolio realized limit: later basket entry blocked"
+                    skipped[reason]=skipped.get(reason,0)+1
+                elif te_ < (d + 1) * 1440:
                     etimes[d] = te_
         if not etimes:
             continue
@@ -3143,6 +3289,8 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
             trades.append(t)
     if mcases:
         trades.sort(key=lambda t: (t["date"], t["in"]))
+    if _daily_portfolio_expected is not None and trades!=_daily_portfolio_expected:
+        raise ValueError("Daily portfolio full-report recomputation disagreed with accepted model receipts")
     days_list = [day_str(d) for d, _ in eligible]
     cut = int(len(days_list) * G["split"] / 100.0)
     split_date = days_list[cut] if 0 < cut < len(days_list) else None
@@ -3151,6 +3299,17 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
             "skipped": skipped, "cases_active": (len(pcases) if PM else len(cases) + len(mcases)),
             "warn": (["আংশিক প্রফিট বুকিং চালু, কিন্তু লট ১ — ভাগ করা যায় না। লট কমপক্ষে ২ দিন।"]
                      if G["lots"] < 2 and any(c["on"] and c["tg"]["on"] for c in st["cases"]) else [])}
+    if _daily_portfolio_expected is not None:
+        meta["daily_portfolio_realized_limit"]={"basis":"closed_model_trade_net_by_completed_minute",
+            "same_minute_entries":"not_retroactively_blocked",
+            "entry_scope":"new_case_or_serial_trade_start_only",
+            "existing_basket_actions":"continue_saved_exit_roll_reentry_rules",
+            "account_exposure_gate":False,
+            "plan_mode":"fixed_full_prepass" if G["size_mode"]=="fixed" else "exact_daily_recomputation",
+            "cutoffs":[_daily_portfolio_cutoffs[d] for d in sorted(_daily_portfolio_cutoffs)],
+            "execution_eligible":False,"live_orders_enabled":False}
+        meta["warn"].append("Model closed-trade daily cutoff: %d observed session(s); later new case/trade starts gated. Existing basket exit, roll and re-entry rules continue. Not a no-new-exposure, MTM or broker risk stop."%
+                            len(_daily_portfolio_cutoffs))
     if light == "trades":
         validate_model_trade_pnl(trades)
         if original_formula_audit is not None:
@@ -4200,9 +4359,7 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
     d_to = day_int(G["to"]) if G["to"] else 10 ** 9
     exps = D.expiries
     eligible = []
-    for d in D.du.tolist():
-        if d < d_from or d > d_to:
-            continue
+    for d in D.du[np.searchsorted(D.du,d_from,"left"):np.searchsorted(D.du,d_to,"right")].tolist():
         if ((d + 3) % 7) not in [int(x) for x in E["dows"]]:
             continue
         k = bisect.bisect_left(exps, d + int(E["min_dte"]))
@@ -14362,6 +14519,7 @@ def paper_snapshot_hash(settings):
 def paper_archive_state(session):
     keys = ("today", "open", "now", "day", "day_pnl", "days_done", "n_days", "msg", "killed", "kill_why", "feed_recovery", "feed",
             "strategy_id", "strategy_revision", "saved_strategy_revision", "saved_strategy_snapshot",
+            "paper_model_revision", "recovery_disposition",
             "execution_mode", "live_orders_enabled", "execution_eligible")
     state = {key: clean(session[key]) for key in keys if key in session}
     if "today" in state:
@@ -16324,6 +16482,36 @@ def profile_api(path, body, uid):
 PAPER = {"sess": None, "stop": False, "thread": None}
 PLOCK = threading.Lock()
 
+# Version only the model semantics that changed for previously running
+# sessions. A fixed-size single-lane legacy receipt remains compatible;
+# never pretend an old affected position was created by the new evaluator.
+PAPER_MODEL_REVISION = "settled_cents_and_daily_case_cutoff_v1"
+
+
+def paper_model_revision_required(settings):
+    if not isinstance(settings,dict) or not isinstance(settings.get("general"),dict):return True
+    G=settings["general"]
+    if G.get("size_mode","fixed")!="fixed":return True
+    try:
+        limits=[float(G.get(k,0)) for k in ("day_loss","day_profit")]
+        if not all(math.isfinite(x) for x in limits):return True
+    except (TypeError,ValueError,OverflowError):return True
+    if not any(x>0 for x in limits):return False
+    cases=settings.get("cases",[])
+    if not isinstance(cases,list):return True
+    for case in cases:
+        if not isinstance(case,dict):return True
+        if not case.get("on",True):continue
+        legs=case.get("legs",[])
+        if not isinstance(legs,list) or len(legs)>1:return True
+    return False
+
+
+def paper_model_revision_matches(snapshot):
+    return (isinstance(snapshot,dict) and
+            (not paper_model_revision_required(snapshot.get("settings"))
+             or snapshot.get("paper_model_revision")==PAPER_MODEL_REVISION))
+
 
 def paper_dir():
     src = DATA.get("src") or {}
@@ -16908,6 +17096,11 @@ def start_replay_supervisor(directory):
                     raise ValueError("hash mismatch")
             except (ValueError,TypeError,KeyError):
                 sess.update(status="error",msg="Saved strategy revision changed before recovery")
+        if sess["status"]=="running" and not paper_model_revision_matches(sess):
+            # Preserve the exact old checkpoint for review; never launch a
+            # worker that could silently revise its prior modeled quantities.
+            sess.update(status="interrupted",msg="Saved Paper model revision incompatible; checkpoint retained for review",
+                        recovery_disposition="model_revision_changed")
         if sess["status"] == "running" and (sess["replay_data_sha256"] != digest
                 or sess["inst"] != (DATA.get("src") or {}).get("inst", "")):
             sess.update(status="error", msg="Replay workspace changed before recovery")
@@ -17929,6 +18122,8 @@ def recover_bound_paper_run(owner,route,feed,store,dataset,snapshot,version,*,cl
     Never reconstruct a new run, change mode, skip a minute or invent a fill.
     """
     sess=copy.deepcopy(snapshot)
+    if not paper_model_revision_matches(sess):
+        raise ValueError("Saved Paper model revision incompatible; checkpoint retained for review")
     if (sess.get("status")!="running" or sess.get("execution_mode")!="paper"
             or sess.get("mode")!="live" or sess.get("live_orders_enabled") is not False
             or type(sess.get("execution_started_minute")) is not int
@@ -18096,6 +18291,7 @@ def _paper_start(payload, *, trusted=None, library_owner=None):
             "feed": provider, "band": int(payload.get("band") or 3),
             "kill_loss": float(payload.get("kill_loss") or 0), "kill_feed": int(payload.get("kill_feed") or 0),
             "_uid": uid, "_tg": {"token": (payload.get("tg_token") or "").strip(), "chat": (payload.get("tg_chat") or "").strip()}}
+    sess["paper_model_revision"]=PAPER_MODEL_REVISION
     if trusted is not None:
         revision=hashlib.sha256(json.dumps(st,sort_keys=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()
         sess.update(execution_mode="paper",strategy_id=trusted["strategy_id"],strategy_revision=revision,
@@ -20392,8 +20588,9 @@ function renderBuild() {
       F('এন্ট্রি শেষ', txtCtl('general.win_to')),
       F('স্কয়ার-অফ', txtCtl('general.sqoff')),
       G('max_trades', 'দিনে সর্বোচ্চ ট্রেড', 1),
-      G('day_loss', 'দৈনিক লস লিমিট ₹ (0=বন্ধ)', 100),
-      G('day_profit', 'দৈনিক প্রফিট লিমিট ₹ (0=বন্ধ)', 100),
+      G('day_loss', 'বন্ধ ট্রেডের দৈনিক লস · নতুন কেস/ট্রেড শুরু সীমা ₹ (0=বন্ধ)', 100),
+      G('day_profit', 'বন্ধ ট্রেডের দৈনিক প্রফিট · নতুন কেস/ট্রেড শুরু সীমা ₹ (0=বন্ধ)', 100),
+      h('div',{class:'note',style:'grid-column:1/-1'},'মডেলের বন্ধ ট্রেডের নেট সীমা ছুঁলে পরের মিনিটের নতুন কেস/ট্রেড শুরু বন্ধ। চলমান বাস্কেটের নিজস্ব এক্সিট, রোল ও রি-এন্ট্রি নিয়ম চলবে। এটি নতুন লেগ-এক্সপোজার, MTM বা বাস্তব অ্যাকাউন্টের কিল সুইচ নয়। একই মিনিটের অদেখা ক্রম অনুমান করা হয় না।'),
       G('min_dte', 'এক্সপায়ারি কত দিন দূরে (min DTE)', 1),
       G('max_dte', 'সর্বোচ্চ DTE (এর বেশি দূরে ট্রেড নয়)', 1),
       F('ট্রেডের বার', dowCtl()),

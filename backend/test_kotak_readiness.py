@@ -208,3 +208,13 @@ class HeldKotakPositionReviewTests(unittest.TestCase):
         with patch(REVIEW_REQUEST,side_effect=self.books()),patch(PREFLIGHT_REQUEST) as wire:
             with self.assertRaisesRegex(NeoError,"kotak_account_risk_reconciliation_failed"):self.review()
             wire.assert_not_called()
+
+    def test_unexplained_offsetting_position_turnover_blocks_before_preflight(self):
+        self.position["flBuyQty"] = "26"
+        self.position["flSellQty"] = "1"
+        with patch(REVIEW_REQUEST, side_effect=self.books()*2) as books, patch(
+                PREFLIGHT_REQUEST, side_effect=[self.depth, self.depth, self.margin, self.depth]) as wire:
+            with self.assertRaisesRegex(NeoError, "kotak_account_position_turnover_mismatch"):
+                self.review()
+            self.assertEqual(books.call_count, 3)
+            wire.assert_not_called()
