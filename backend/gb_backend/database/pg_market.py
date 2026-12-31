@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from desk_auth import Denied
-from instrument_research import summarize,MAX_BARS,chart_sma_series
+from instrument_research import summarize,MAX_BARS
 from research_risk import risk_metrics
 from . import financial_facts
 from gb_ai import parse_command, reply
@@ -920,7 +920,9 @@ class MarketMixin:
         limit = MAX_HISTORY
         data = self.instrument_research(token, body, history_limit=limit, include_facts=True,
                                         include_financial_history=True,include_calendar=timeframe in ("weekly","monthly"))
-        return self._prepare_workspace_report(data,timeframe,window,dt.datetime.now(IST).date())
+        result=self._prepare_workspace_report(data,timeframe,window,dt.datetime.now(IST).date())
+        with self.identity.transaction() as c:self.principal(c,token)
+        return result
 
     def workspace_index_provider_minutes(self,token,body):
         """Signed-in Chart Terminal, separate from strategy and archive reads."""
@@ -1091,11 +1093,17 @@ class MarketMixin:
 
     @staticmethod
     def _prepare_workspace_report(data,timeframe,window,today):
-        from gb_backend.ai.workspace_research import analyze
-        from gb_backend.ai.prepared_math import PUBLIC_MATH
+        from gb_backend.ai.workspace_research import analyze,prepare_workspace_scope
+        from gb_backend.ai.prepared_math import PUBLIC_MATH,prepared_daily_metrics
         from gb_backend.ai.research_evidence import canonical
+        capped=len(data["bars"])==MAX_HISTORY
+        # Resolve the exact completed observation dependency before entering the
+        # full report flight; unchanged bars share the same daily math across
+        # Scanner, Chart, Labs and financial fact revisions. No nested waiting.
+        scope=prepare_workspace_scope(data,timeframe,window,today=today,history_capped=capped)
+        dependency=prepared_daily_metrics(scope[1])
         def prepare():
-            report=analyze(data,timeframe,window,today=today,history_capped=len(data["bars"])==MAX_HISTORY)
+            report=analyze(data,timeframe,window,today=today,history_capped=capped,_prepared=(scope,dependency))
             report["evidence_sha256"]=canonical(report)[1]
             return report
         return PUBLIC_MATH.get("workspace-calendar-periods-v6",[data,timeframe,window,MAX_HISTORY,today.isoformat()],prepare)
@@ -1981,9 +1989,17 @@ class MarketMixin:
         with self.identity.transaction() as c:
             actor=self.principal(c,token)
             if include_reviewed_actions and actor["role"]!="owner":raise Denied("forbidden")
-        return self._stored_instrument_research(body,history_limit=history_limit,through_day=through_day,
+            owner=actor["uid"]
+        result=self._stored_instrument_research(body,history_limit=history_limit,through_day=through_day,
                     include_facts=include_facts,include_financial_history=include_financial_history,include_calendar=include_calendar,
                     include_reviewed_actions=include_reviewed_actions)
+        # Even a warm or restart-cache hit is not a capability: reauthorize
+        # before releasing the canonical retained evidence to the caller.
+        with self.identity.transaction() as c:
+            actor=self.principal(c,token)
+            if actor["uid"]!=owner:raise Denied("stale_or_missing")
+            if include_reviewed_actions and actor["role"]!="owner":raise Denied("forbidden")
+        return result
 
     def _stored_instrument_research(self,body,*,history_limit=MAX_BARS,through_day=None,include_facts=False,
                                     include_financial_history=False,today=None,include_calendar=False,include_reviewed_actions=False):
@@ -2063,9 +2079,9 @@ class MarketMixin:
                "price_basis":x["basis"] or "unknown",
                **{k:str(x[k]) if x[k] is not None else None for k in ("adjusted_close","dividends","stock_splits")}}
               for x in reversed(rows)]
-        from gb_backend.ai.prepared_math import PUBLIC_MATH,prepared_daily_metrics
+        from gb_backend.ai.prepared_math import prepared_daily_metrics,prepared_chart_sma
         sample=bars[-MAX_BARS:]
-        prepared=dict(metrics=prepared_daily_metrics(sample),chart_sma=PUBLIC_MATH.get("chart-sma-v1",sample,lambda:chart_sma_series(sample)))
+        prepared=dict(metrics=prepared_daily_metrics(sample),chart_sma=prepared_chart_sma(sample))
         result.update(bars=bars,status="stored_history" if bars else "no_history",
                       price_basis=(bars[0]["price_basis"] if bars and len({b["price_basis"] for b in bars})==1 else "mixed" if bars else "unknown"),
                       explicit_price_basis_observations=sum(b["price_basis"]!="unknown" for b in bars),
