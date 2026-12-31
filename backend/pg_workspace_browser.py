@@ -233,6 +233,11 @@ def _quant_scanner(browser, origin, alice, bob):
                 op.locator("#quantAdmin > summary").click()
             assert health.value.ok and health.value.request.header_value("x-gb-principal")==login.json()["uid"]
             expect(op.locator("#quantAdminStatus")).to_contain_text("Observer:")
+            domains=health.value.json()["prepared_math"]["domains"]
+            assert domains["daily-metrics-v1"]["requests"]>0
+            expect(op.locator("#quantAdminChecks")).to_contain_text("Stored daily summary/risk")
+            expect(op.locator("#quantAdminChecks")).to_contain_text("Measured process scheduler only")
+            expect(op.locator("#quantAdminChecks")).to_contain_text("p99")
             expect(op.locator("#quantAdminScore")).to_contain_text("This signed-in account only.")
             expect(op.locator("#quantAdminScore")).to_contain_text("not AI prediction accuracy")
             owner_score=ops.request.get(origin+"/api/workspace/gb-ai/scorecard",headers={"X-GB-Principal":login.json()["uid"]})
@@ -3177,6 +3182,9 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#guardianStatus")).to_contain_text("Observer: observed")
             expect(page.locator("#guardianChecks article")).to_have_count(9)
             expect(page.locator("#guardianChecks")).to_contain_text("Prepared research math")
+            expect(page.locator("#guardianChecks")).to_contain_text("Measured process scheduler only")
+            expect(page.locator("#guardianChecks")).to_contain_text("Stored daily summary/risk")
+            expect(page.locator("#guardianChecks")).to_contain_text("p95")
             expect(page.locator("#guardianHistory article")).to_have_count(3)
             expect(page.locator("#guardianReports")).to_contain_text("Delivered")
             expect(page.locator("#guardianIncidents")).to_contain_text("Recovered")

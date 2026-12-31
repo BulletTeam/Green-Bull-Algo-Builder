@@ -16,6 +16,7 @@ from .chart_divergence import JS as DIVERGENCE_JS
 from .retained_index_stress_view import HTML as RETAINED_STRESS_HTML, JS as RETAINED_STRESS_JS
 from .advanced_chart_research import HTML as ADVANCED_RESEARCH_HTML, JS as ADVANCED_RESEARCH_JS, CSS as ADVANCED_RESEARCH_CSS
 from .quant_terminal_theme import CSS as QUANT_TERMINAL_CSS
+from .prepared_latency_view import JS as PREPARED_LATENCY_JS
 from .client import NOTICE_LINE_JS, PORTFOLIO_JS, STRATEGY_LIBRARY_JS
 from .markup import (
     DESK_AUTH_HTML, GB_POPUP_SETTINGS_FIELDS, PORTFOLIO_HEADER, PORTFOLIO_MANUAL, STRATEGY_LIBRARY_HTML,
@@ -1030,7 +1031,7 @@ SETTINGS_HTML = """
 </details></section>
 """
 
-ACCOUNT_JS = r"""
+ACCOUNT_JS = PREPARED_LATENCY_JS+r"""
 const quantAccount=(()=>{
  const $=id=>document.getElementById(id),node=(tag,t)=>h(tag,{},t),api=quantSession.request;
  const prefs=$('gbPopupSettings'), fields=prefs.querySelector('fieldset');
@@ -1584,6 +1585,7 @@ function bounded(request,ms){
     checks.append(node('p',x.check_id.replaceAll('_',' ')+' · '+x.state+' · '+(x.sampled_at??'No stored sample')+ms));
    }
    if(checks.childElementCount===1)checks.append(node('p','No observer samples recorded.'));
+   if(r.prepared_math)checks.append(preparedMathDiagnostics(r.prepared_math,node));
    incidents.append(node('h4','Recorded incidents'));
    for(const x of r.incidents.slice(0,25)){
     if(typeof x.check_id!=='string'||typeof x.severity!=='string')continue;

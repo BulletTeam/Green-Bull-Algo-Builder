@@ -23,6 +23,24 @@ class PreparedBusy(RuntimeError):
 
 _background = ContextVar("prepared_background", default=False)
 
+# Fixed public method labels only. Never use caller-provided method/source,
+# owner, strategy, instrument or provider identity as a telemetry dimension.
+PUBLIC_METHODS=("daily-metrics-v1","chart-sma-v1","workspace-calendar-periods-v6",
+                "lab-evidence-v4","scan-configurable-indicator-v1")
+LATENCY_SAMPLES=128
+
+
+def _domain_bucket():
+    return dict(counts=dict(requests=0,warm_hits=0,cold_leaders=0,joined=0,
+                            rejected=0,deferred=0,errors=0,durable_hits=0,durable_writes=0),
+                cold=deque(maxlen=LATENCY_SAMPLES),warm=deque(maxlen=LATENCY_SAMPLES),
+                joined=deque(maxlen=LATENCY_SAMPLES),admission=deque(maxlen=LATENCY_SAMPLES))
+
+
+def _percentiles(samples):
+    ordered=sorted(samples);n=len(ordered)
+    return dict(samples=n,**{f"p{p}_ms":ordered[(p*n+99)//100-1] if n else None for p in (50,95,99)})
+
 
 @lru_cache(maxsize=1)
 def public_math_fingerprint():
@@ -87,6 +105,7 @@ class PreparedMath:
         self.public_store = None
         self.public_store_suppressed = False
         self.durable_hits = self.durable_writes = 0
+        self.domain_latency={method:_domain_bucket() for method in PUBLIC_METHODS}
         self.counters = dict(hit=0, miss=0, joined=0, evicted=0, bypassed=0,
                              rejected=0, deferred=0, peak_running=0,
                              compute_count=0, compute_ms=0, queue_wait_ms=0)
@@ -114,23 +133,49 @@ class PreparedMath:
         self.counters["deferred" if background else "rejected"] += 1
         raise PreparedBusy("prepared computation budget busy")
 
+    def _record_domain(self, method, trace, started):
+        if trace is None:return
+        elapsed=max(0,round((monotonic()-started)*1000,3))
+        with self.condition:
+            bucket=self.domain_latency[method];counts=bucket["counts"]
+            counts["requests"]+=1
+            if trace.get("leader"):counts["cold_leaders"]+=1
+            if trace.get("joined"):counts["joined"]+=1
+            outcome=trace.get("outcome")
+            if outcome=="warm":counts["warm_hits"]+=1
+            elif outcome in ("rejected","deferred","errors"):counts[outcome]+=1
+            if outcome in ("warm","cold","joined"):bucket[outcome].append(elapsed)
+            admission=trace.get("admission_ms")
+            if admission is not None:bucket["admission"].append(admission)
+
     def get(self, method, source, compute):
         if not callable(compute):
             raise ValueError("invalid calculation callback")
-        key, size = self.key(method, source)
-        active = getattr(self.active, "keys", None)
-        if active is None:
-            active = self.active.keys = set()
-        if key in active or len(active) >= 8:
-            raise ValueError("recursive or excessively nested prepared calculation")
-        nested = bool(active)
-        active.add(key)
+        trace={} if isinstance(method,str) and method in self.domain_latency else None
+        started=monotonic() if trace is not None else None
         try:
-            return self._get(key, size, compute, nested, _background.get())
+            key, size = self.key(method, source)
+            active = getattr(self.active, "keys", None)
+            if active is None:
+                active = self.active.keys = set()
+            if key in active or len(active) >= 8:
+                raise ValueError("recursive or excessively nested prepared calculation")
+            nested = bool(active)
+            active.add(key)
+            try:
+                return self._get(key, size, compute, nested, _background.get(),trace)
+            finally:
+                active.remove(key)
+        except PreparedBusy:
+            if trace is not None:trace["outcome"]="deferred" if _background.get() else "rejected"
+            raise
+        except BaseException:
+            if trace is not None:trace["outcome"]="errors"
+            raise
         finally:
-            active.remove(key)
+            self._record_domain(method,trace,started)
 
-    def _get(self, key, size, compute, nested, background):
+    def _get(self, key, size, compute, nested, background, trace=None):
         started = monotonic()
         deadline = started + self.wait_seconds
         ticket = None
@@ -146,6 +191,7 @@ class PreparedMath:
                     if cached is not None:
                         self.entries.move_to_end(key)
                         self.counters["hit"] += 1
+                        if trace is not None:trace["outcome"]="warm"
                         return json.loads(cached)
                     future = self.flights.get(key)
                     if future is not None:
@@ -162,6 +208,7 @@ class PreparedMath:
                             self._busy(False)
                         self.followers += 1
                         self.counters["joined"] += 1
+                        if trace is not None:trace.update(joined=True,outcome="joined")
                         follower = True
                         break
                     if nested:
@@ -193,8 +240,11 @@ class PreparedMath:
                     future = Future()
                     self.flights[key] = future
                     self.counters["miss"] += 1
+                    if trace is not None:trace.update(leader=True,outcome="cold")
                 self.counters["queue_wait_ms"] += round((monotonic() - started) * 1000)
             finally:
+                if trace is not None and trace.get("outcome") not in ("warm","joined"):
+                    trace["admission_ms"]=max(0,round((monotonic()-started)*1000,3))
                 if ticket is not None:
                     self.queue.remove(ticket)
                 self.condition.notify_all()
@@ -268,12 +318,14 @@ class PreparedMath:
             if store is not None and disk_key is not None:
                 saved=store.get(method,disk_key)
                 if saved is not None:
-                    with self.condition:self.durable_hits+=1
+                    with self.condition:
+                        self.durable_hits+=1;self.domain_latency[method]["counts"]["durable_hits"]+=1
                     return saved
             value=({**summarize(bars),**risk_metrics(bars)} if method=='daily-metrics-v1'
                    else chart_sma_series(bars))
             if store is not None and disk_key is not None and store.put(method,disk_key,value):
-                with self.condition:self.durable_writes+=1
+                with self.condition:
+                    self.durable_writes+=1;self.domain_latency[method]["counts"]["durable_writes"]+=1
             return value
         return self.get(method,bars,compute)
 
@@ -321,7 +373,10 @@ class PreparedMath:
                         pending=len(self.queue)+self.followers,
                         foreground_queued=len(self.queue),
                         durable_enabled=self.public_store is not None and not self.public_store_suppressed,
-                        durable_hits=self.durable_hits,durable_writes=self.durable_writes)
+                        durable_hits=self.durable_hits,durable_writes=self.durable_writes,
+                        domain_sample_limit=LATENCY_SAMPLES,
+                        domains={method:dict(bucket["counts"],**{("joined_latency" if name=="joined" else name):_percentiles(bucket[name]) for name in ("cold","warm","joined","admission")})
+                                 for method,bucket in self.domain_latency.items()})
 
 
 PUBLIC_MATH = PreparedMath()
