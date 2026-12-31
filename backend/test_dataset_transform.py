@@ -85,7 +85,9 @@ const api=async(path,body)=>{calls.push([path,body]);return path.endsWith('/read
  assert.deepEqual(calls[1][1],fixture.spec);
  const box=host.children[0],out=box.children.at(-1);
  assert.equal(out.children[1].rows.length,2);
- out.children.at(-1).fn();assert.deepEqual(download,fixture.result);
+ const exportButtons=out.children.filter(x=>x.tag==='button'&&x.textContent==='Export exact filter/pivot receipt');
+ assert.equal(exportButtons.length,1);assert.equal(typeof exportButtons[0].fn,'function');
+ exportButtons[0].fn();assert.deepEqual(download,fixture.result);assert.equal(calls.length,2);
  // Edited inputs remove old receipt and export control immediately.
  controls['Minimum close (optional)'].oninput();assert.equal(out.children.length,0);
 })().catch(e=>{console.error(e);process.exitCode=1;});
