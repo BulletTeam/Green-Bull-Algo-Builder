@@ -19,7 +19,19 @@ function dockSavedScan(host,p){
   if(r.missing_catalog_symbols?.length)out.append(node('p','Unknown catalog symbols: '+r.missing_catalog_symbols.join(', ')));
   labTable(out,['Instrument','State','Observed day','Stored close','Volume','Source acquired','Observation input SHA-256'],shown.map(x=>[x.exchange+':'+x.symbol,x.state,x.day,x.close,x.volume,x.fetched_at,x.observation_sha256]));
   for(const x of shown){const detail=node('details','');detail.append(node('summary','Conditions · '+x.exchange+':'+x.symbol+' · '+x.state));
-   labTable(detail,['Path','Left value','Operator','Right value','Prior left','Prior right','Result'],x.conditions.map(v=>[v.path.join('.'),v.left,v.op,v.right,v.previous_left,v.previous_right,v.disabled?'Disabled':v.matched===null?'Unknown':v.matched?'Match':'No match']));out.append(detail);}
+   labTable(detail,['Path','Left value','Operator','Right value','Prior left','Prior right','Result'],x.conditions.map(v=>[v.path.join('.'),v.left,v.op,v.right,v.previous_left,v.previous_right,v.disabled?'Disabled':v.matched===null?'Unknown':v.matched?'Match':'No match']));
+   // Reverse-search receipts carry the exact candidate window, including an
+   // incomplete window for unknown matches. Expose it rather than implying a
+   // numeric distance or a verified exchange session from the overall state.
+   const windows=x.conditions.flatMap(v=>Array.isArray(v.pattern_windows)?v.pattern_windows.filter(w=>w&&Array.isArray(w.path)&&
+    w.method==='minmax_mean_absolute_distance_v1'&&Number.isSafeInteger(w.requested_observations)&&w.requested_observations>=4&&w.requested_observations<=60&&
+    Number.isSafeInteger(w.available_observations)&&w.available_observations>=0&&w.available_observations<=w.requested_observations&&
+    hash(w.candidate_sha256)&&w.session_coverage_verified===false).map(w=>[v.path.join('.'),w.path.join('.'),w.method,w.requested_observations,w.available_observations,w.first_day,w.last_day,w.candidate_sha256,'Unverified']):[]);
+   if(windows.length){
+    detail.append(node('p','Exact retained observation windows; equal observation counts are not verified exchange-session coverage or a prediction.'));
+    labTable(detail,['Condition','Operand','Distance method','Query points','Available observations','First observed','Last observed','Candidate input SHA-256','Session coverage'],windows);
+   }
+   out.append(detail);}
  }
  async function choose(item,gen,req,remember){
   if(!item||await digest({name:item.name,criteria:item.criteria})!==item.digest)throw Error('Saved scan revision digest mismatch');
