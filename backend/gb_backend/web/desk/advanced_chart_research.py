@@ -27,8 +27,10 @@ function mountAdvancedResearch(host,selection,active){
  const valid=x=>x&&['NSE','BSE'].includes(x.exchange)&&typeof x.symbol==='string'&&/^[A-Z0-9][A-Z0-9&._-]{0,39}$/.test(x.symbol);
  if(valid(selection))members=[{exchange:selection.exchange,symbol:selection.symbol,weight:'1'}];
  const [modeLabel,mode]=dockChoice('Chart research view',[['comparative','Compare rebased closes'],['price_equation','Synthetic signed price equation'],['straddle_chart','Option straddle / synthetic pair'],['historical_options','Observed premium / model IV'],['oi_timeflow','Reported open interest / model IV']],'comparative');
+ mode.setAttribute('aria-label','Chart research view');
  const status=node('p',''),selectionBox=node('div',''),searchResults=node('div',''),selected=node('div',''),content=node('div','');
  const [exchangeLabel,exchange]=dockChoice('Chart comparison exchange',[['NSE','NSE'],['BSE','BSE']],'NSE'),[searchLabel,prefix]=dockField('Chart comparison symbol','text','',{maxlength:'40'});
+ exchange.setAttribute('aria-label','Chart comparison exchange');prefix.setAttribute('aria-label','Chart comparison symbol');
  function current(gen,r){return gen===epoch&&r===revision&&root.isConnected&&active();}
  function render(){
   revision++;searchResults.replaceChildren();selected.replaceChildren();content.replaceChildren();
