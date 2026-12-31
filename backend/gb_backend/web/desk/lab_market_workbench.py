@@ -140,6 +140,18 @@ function dockCost(host){
  host.append(node('h4','Selected run execution quality'),load,runs,dockButton('Read exact run fills',read),fills,price,dockButton('Apply benchmark',()=>{if(fills.value&&price.value){refs={...refs,[fills.value]:price.value};read();}}),status,out);
 }
 function dockHistoricalResult(out,r,tool){const a=r.report;out.append(node('p',a.method),node('p',(r.archive_source?'Central read '+r.central_read_at+' · Source acquisition unavailable':'Acquired '+r.acquired_at)+' · '+a.source+' · Spot observations '+a.spot_observations));
+ if(a.probability_distribution_evidence){
+  const prob=a.probability_distribution_evidence;
+  out.append(node('h4','Empirical returns versus observed finite-strike diagnostic'),node('p',prob.method),
+   node('p','Empirical observations '+prob.empirical.samples+' · skipped nonconsecutive pairs '+prob.empirical.gap_pairs_skipped+' · '+prob.empirical.method));
+  labTable(out,['Empirical return lower %','Upper %','Observed count','Frequency %'],prob.empirical.bins.map(x=>[x.lower,x.upper,x.count,x.frequency_pct]));
+  out.append(node('h5','Option-implied finite-strike diagnostic'),node('p',prob.state+(prob.reason?' · '+prob.reason:'')));
+  for(const side of prob.sides){
+   out.append(node('h5',side.side+' · '+side.state),node('p',(side.reason||'Latest exact common completed close: '+side.close_time)+' · common '+(side.exact_common_spot_minutes??'Unavailable')+' / observed '+(side.option_observed_minutes??'Unavailable')+' minutes'));
+   labTable(out,['Left strike','Interior strike','Right strike','Left premium','Interior premium','Right premium','Density / INR','Triangular-weighted mass diagnostic'],side.points.map(x=>[x.left_strike,x.strike,x.right_strike,x.left_premium,x.premium,x.right_premium,x.implied_local_density_per_inr,x.triangular_weighted_mass_diagnostic]));
+  }
+  out.append(node('p','Terminal distribution and unobserved tails unavailable; not an executable price, forecast, or normalized probability.'));
+ }
  if(a.volatility_evidence){
   out.append(node('h4','Historical contract-matched implied volatility'),node('p',a.volatility_evidence.method));
   labTable(out,['Exact contract','Known IV','Unavailable IV','Min IV %','Median IV %','Max IV %','Last IV %'],a.volatility_evidence.contracts.map(x=>[x.contract.label||x.contract.symbol,x.known,x.unavailable,x.minimum_pct,x.median_pct,x.maximum_pct,x.latest_pct]));
