@@ -2,6 +2,7 @@
 from pathlib import Path
 
 from .desk_chart_view import RESEARCH_CLOSE_CHART_JS
+from .desk.multicase_coordination_view import JS as MULTICASE_COORDINATION_JS
 from .desk.advanced_chart_research import HTML as ADVANCED_RESEARCH_HTML, JS as ADVANCED_RESEARCH_JS, CSS as ADVANCED_RESEARCH_CSS
 
 INSTRUMENT_HTML = """
@@ -147,7 +148,7 @@ function tbl(headers,rows){
 _run_renderer = ("(() => {"+_payoff_view+_payoff_asset.read_text(encoding="utf-8")
                  +"\nreturn {drawPayoff,impliedCloseIV};})()") if _payoff_asset.is_file() else "null"
 INSTRUMENT_CSS += ADVANCED_RESEARCH_CSS
-INSTRUMENT_JS = "const runPayoffTools="+_run_renderer+";const drawRunPayoff=runPayoffTools?.drawPayoff;\n" + RESEARCH_CLOSE_CHART_JS + ADVANCED_RESEARCH_JS + r"""
+INSTRUMENT_JS = "const runPayoffTools="+_run_renderer+";const drawRunPayoff=runPayoffTools?.drawPayoff;\n" + RESEARCH_CLOSE_CHART_JS + ADVANCED_RESEARCH_JS + MULTICASE_COORDINATION_JS + r"""
 let instrumentSelection=null,ticketScope=null,ticketRevision=0,instrumentAccounts=[],instrumentHoldings=[],instrumentRouting=null;
 const instrumentPages=['instrumentHome','instrumentAdvanced'];
 let researchRevision=0,researchData=null,researchRange=60;
@@ -579,7 +580,14 @@ function appendConfirmedRunReview(host,h){
   }
   card.append(node('p','Observation only · each immutable case reviewed separately; never a dispatch instruction.'));
   if(!r.case_reviews.length)card.append(node('p','No pinned case review available.'));
+  appendMulticaseCoordination(card,r.coordination,h.strategy_revision);
   host.append(card);return;
+ }
+ if(Object.hasOwn(r,'coordination')){
+  if(r.candidates.length||!(/^[a-f0-9]{64}$/).test(h.strategy_revision??'')||
+     !['awaiting_observation','basket_recovery_required','session_changed','flat','review_evidence_unavailable','saved_revision_unavailable','broker_fill_timeline_conflict','review_contract_budget_exceeded'].includes(r.state))
+   throw Error('Unexpected blocked coordination scope');
+  appendMulticaseCoordination(card,r.coordination,h.strategy_revision);host.append(card);return;
  }
  if(r.condition_evidence==='completed_session_bars')card.append(node('p','Condition evidence: complete same-session bars · shared Backtest rules.'));
  if(r.reason)card.append(node('p','Observed strategy trigger: '+r.reason+

@@ -13,6 +13,7 @@ import json
 from ..desk_chart_view import CHART_CSS, CHART_JS, RESEARCH_CLOSE_CHART_JS
 from ..desk_gb_ai import AI_CSS, GB_POPUP_PREVIEW_HTML
 from .chart_divergence import JS as DIVERGENCE_JS
+from .multicase_coordination_view import JS as MULTICASE_COORDINATION_JS
 from .advanced_chart_research import HTML as ADVANCED_RESEARCH_HTML, JS as ADVANCED_RESEARCH_JS, CSS as ADVANCED_RESEARCH_CSS
 from .quant_terminal_theme import CSS as QUANT_TERMINAL_CSS
 from .client import NOTICE_LINE_JS, PORTFOLIO_JS, STRATEGY_LIBRARY_JS
@@ -518,7 +519,8 @@ const quantPaper=(()=>{
      (multicase?' · Observation only (no send authority)':'')+' · Existing evidence only; no broker was contacted';
    }
    presentMarks(r);
-   if(observationCases!==null)presentObservationCases(observationCases);
+   if(observationCases!==null){presentObservationCases(observationCases);appendMulticaseCoordination($('quantRunMarks'),r.coordination,r.strategy_revision,observationCases,node);}
+   else if(Object.hasOwn(r,'coordination'))throw Error('Unexpected coordination scope');
   }catch(e){if(rev===selection&&gen===generation){
    $('quantRunMarks').replaceChildren();out.textContent='Stored run unavailable: '+e.message;
   }}
@@ -3222,7 +3224,7 @@ def quant_lab_preview_document():
     js+="\n"+CHART_JS+RESEARCH_CLOSE_CHART_JS+builder_javascript(managed=True)+"\n"+HOME_JS
     # Context-only destination, intentionally excluded from the primary menu.
     page_registry["stock"] = ["Instrument", "Instrument Home", "stock"]
-    js+="\nconst quantPages=Object.freeze("+json.dumps(page_registry)+");\n"+SCAN_BRIDGE_JS
+    js+="\nconst quantPages=Object.freeze("+json.dumps(page_registry)+");\n"+MULTICASE_COORDINATION_JS+SCAN_BRIDGE_JS
     if "</script" in js.lower():
         raise RuntimeError("Unexpected script element terminator in native assets")
     css+="\n#bellbtn,#fsbtn,#avatar,.bar{display:none!important}"
