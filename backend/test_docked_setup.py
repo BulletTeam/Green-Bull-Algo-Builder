@@ -14,7 +14,7 @@ class DockedSetupTests(TestCase):
         item=tool_registry()["saved_setup"]
         self.assertEqual(item["kinds"],["options"])
         self.assertEqual(item["context_binding"],"lab_or_override")
-        self.assertEqual(item["required_inputs"],["authorized_strategy_revision","explicit_closed_date_range","retained_legacy_spot_observations"])
+        self.assertEqual(item["required_inputs"],["authorized_strategy_revision","explicit_closed_date_range","explicit_retained_spot_archive"])
         self.assertFalse(item["execution_eligible"])
         lab=str(uuid4());panel=str(uuid4());ref=dict(strategy_id=str(uuid4()),snapshot_hash="a"*64)
         layout=validate(dict(active=lab,labs=[dict(id=lab,name="Options",kind="options",members=[],strategy=ref,
@@ -48,7 +48,7 @@ const ref={strategy_id:'12345678-1234-1234-1234-123456789abc',snapshot_hash:'a'.
 const p={id:'saved-panel',tool:'saved_setup',wide:false,collapsed:false};
 const lab={kind:'options',strategy:ref,panels:[p],draft:{legs:[{hypothetical:true}]}};
 const dockCurrent=()=>lab,dockPanelContext=(panel,l)=>panel.context||l;
-const review={...ref,instrument:'N50',timeframe:5,source:'shared_builder_normalization',
+const review={...ref,instrument:'N50',timeframe:5,signal_chart:'spot',source:'shared_builder_normalization',
  normalized_only:true,execution_eligible:false,backtest_performed:false,live_orders_enabled:false,
  cases:[{case_index:0,enabled:true,trigger:'condition',entry_conditions:1,legs:[{}]}]};
 const listed={items:[{...ref,instrument:'N50',secondary_index:null}]};
@@ -69,6 +69,8 @@ async function api(path,body){
 }
 const widgets=panel=>({from:panel.all().find(x=>x.attrs['aria-label']==='Saved setup from date'),
  through:panel.all().find(x=>x.attrs['aria-label']==='Saved setup through date'),
+ source:panel.all().find(x=>x.attrs['aria-label']==='Saved setup retained spot archive'),
+ context:panel.all().find(x=>x.attrs['aria-label']==='Saved setup context from date'),
  run:panel.all().find(x=>x.textContent==='Check saved entry conditions'),
  save:panel.all().find(x=>x.textContent==='Export exact saved setup evidence')});
 """
@@ -77,6 +79,9 @@ const widgets=panel=>({from:panel.all().find(x=>x.attrs['aria-label']==='Saved s
  assert.equal(dockSavedSetupCompletedRange('2025-02-30',day),false);
  assert.equal(dockSavedSetupCompletedRange(day,'2025-01-09'),false);
  assert.equal(dockSavedSetupCompletedRange(day,'2025-01-08'),true);
+ assert.equal(dockSavedSetupContextRange(day,day,'2024-12-04'),true);
+ assert.equal(dockSavedSetupContextRange(day,day,'2024-12-03'),false);
+ assert.equal(dockSavedSetupContextRange(day,day,'2025-01-03'),false);
  const item=dockSavedSetupReviewedItem(listed,review,ref);
  assert.equal(dockSavedSetupReceiptValid(receipt,item,review,day,day),true);
  assert.equal(dockSavedSetupReceiptValid({...receipt,source:'other'},item,review,day,day),false);
@@ -99,11 +104,33 @@ const widgets=panel=>({from:panel.all().find(x=>x.attrs['aria-label']==='Saved s
  assert.deepEqual(calls,[
   ['/api/workspace/strategies',undefined],
   ['/api/workspace/strategies/review',ref],
-  ['/api/workspace/scans/strategy-setup',{...ref,start:day,end:day}]
+  ['/api/workspace/scans/strategy-setup',{...ref,start:day,end:day,spot_source:'legacy_gb_spot'}]
  ]);
  assert.equal(w.save.disabled,false);w.save.onclick();assert.deepEqual(downloads[0],receipt);
  assert.equal(tables[0].rows[0][3],3);assert.equal(tables[0].rows[0][6],'Unknown');
 
+ // Explicit retained source and context use canonical existing request, not fallback.
+ w.source.value='upstox_spot';w.source.onchange();assert.equal(w.save.disabled,true);
+ await w.run.onclick();assert.equal(w.save.disabled,true); // legacy reply cannot satisfy Upstox
+ response={...receipt,source:'upstox_spot'};await w.run.onclick();assert.equal(w.save.disabled,false);
+ assert.deepEqual(calls.at(-1),['/api/workspace/scans/strategy-setup',{...ref,start:day,end:day,spot_source:'upstox_spot'}]);
+ const seed='2025-01-01',contextReply={...response,scope:'spot_retained_context_entry_conditions',context_start:seed,context_seed_day:seed,context_archive_sha256:'f'.repeat(64),
+ context_days:[seed,day].map(d=>({day:d,minute_count:375,state:'complete',calendar_status:'open',calendar_evidence_sha256:'d'.repeat(64),observation_sha256:'e'.repeat(64)})),
+ days:[{...receipt.days[0],cases:[{...receipt.days[0].cases[0],eligibility:{state:'known_filter_rejection',known_filter_rejection:true,full_setup_verified:false,execution_eligible:false}}]}]};
+ w.context.value=seed;w.context.onchange();assert.equal(w.save.disabled,true);
+ response=contextReply;await w.run.onclick();assert.equal(w.save.disabled,false);
+ assert.deepEqual(calls.at(-1),['/api/workspace/scans/strategy-setup',{...ref,start:day,end:day,spot_source:'upstox_spot',context_start:seed}]);
+ assert.equal(tables.findLast(t=>t.cols.includes('Retained context day')).rows[0][0],seed);
+ assert.equal(tables.findLast(t=>t.cols.includes('Independent saved filters (not setup eligibility)')).rows[0][2],'Known filter rejection — condition occurrences remain');
+ const premium={...contextReply,scope:'premium_retained_context_entry_conditions',price_source:'upstox_option',option_archive:'upstox_option',contract_dataset_sha256:'d'.repeat(64),premium_contract:{series_id:'e'.repeat(64),metadata_digest:'f'.repeat(64),expiry:'2025-01-03',option_type:'CE',strike:'26000'},
+ days:[{...contextReply.days[0],cases:[{...contextReply.days[0].cases[0],state:'premium_condition_matches',samples:contextReply.days[0].cases[0].samples.map(x=>({...x,close:'25',condition_state:'premium_condition_true',retained_contract_close:{series_id:'e'.repeat(64),batch_digest:'a'.repeat(64),close:'25'}}))}]}]};
+ response=premium;await w.run.onclick();assert.equal(w.save.disabled,true);
+ reviewReply={...review,signal_chart:'prem'};await w.run.onclick();assert.equal(w.save.disabled,false);
+ assert.equal(JSON.parse(tables.findLast(t=>t.cols.includes('Exact retained premium close')).rows[0].at(-1)).close,'25');
+ reviewReply=review;response={...contextReply,context_start:'2024-12-31'};await w.run.onclick();assert.equal(w.save.disabled,true);
+ listReply={items:[{...listed.items[0],secondary_index:'BN'}]};
+ const blocked=calls.length;await w.run.onclick();assert.equal(calls.length,blocked+2);assert.equal(w.save.disabled,true);
+ listReply=listed;w.source.value='legacy_gb_spot';w.context.value='';w.context.onchange();response=receipt;
  // Exact revision and readiness mismatch must disable export.
  response={...receipt,snapshot_hash:'0'.repeat(64)};await w.run.onclick();assert.equal(w.save.disabled,true);
  response=receipt;reviewReply={...review,snapshot_hash:'0'.repeat(64)};

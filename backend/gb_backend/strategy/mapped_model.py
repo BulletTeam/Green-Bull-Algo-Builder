@@ -111,54 +111,58 @@ def simulate(engine, settings, binding, rows, data, sources, bars, available, un
             (kind in ("EQUITY", "INDEX") and units != 1) or binding["interval"] != 1):
         raise ValueError("Model requires an exact one-minute equity/index/future/option premium series and explicit units (equity/index = 1)")
     g = settings["general"]
-    cases = [c for c in settings["cases"] if c["on"]]
+    cases = [(ci,c) for ci,c in enumerate(settings["cases"]) if c["on"]]
     defaults = engine.default_settings()["general"]
-    # Don't silently substitute a different strategy for unsupported settings.
-    if len(cases) != 1 or len(cases[0]["legs"]) != 1:
-        raise ValueError("Model requires exactly one enabled single-leg case")
-    case = cases[0]
+    # Exact mapped series is still a serial single-leg model, not a basket,
+    # portfolio, option selector or simultaneous execution simulator.
+    if not 1<=len(cases)<=32 or any(len(c["legs"])!=1 for _,c in cases):
+        raise ValueError("Model requires enabled single-leg cases")
     if (g["chart"] != "spot" or g["size_mode"] != "fixed" or
-            any(g[k] != defaults[k] for k in ("min_dte", "max_dte", "skip_expiry_day", "ivp_min", "ivp_max", "gap_max")) or
-            case["basket"] != engine.default_case()["basket"] or
-            case["legs"][0]["exp"] != "near" or case["strike"]["mode"] != "offset" or
-            case["strike"]["off"] != 0):
+            any(g[k] != defaults[k] for k in ("min_dte", "max_dte", "skip_expiry_day", "ivp_min", "ivp_max", "gap_max"))
+            or any(case["basket"] != engine.default_case()["basket"] or
+                   case["legs"][0]["exp"] != "near" or case["strike"]["mode"] != "offset" or
+                   case["strike"]["off"] != 0 for _,case in cases)):
         raise ValueError("Option selection, basket, margin-based sizing or derivative filters are outside this model")
-    # Exactly the selected archive series. For a mapped option this is
-    # its observed premium price; CE/PE, strike and expiry controls cannot
-    # identify or replace the pinned Dhan security. No expiry payoff model.
+    # Use the same completed-bar signals and serial ordering as the shared
+    # Backtest single-leg lane: earliest signal, then original case index.
+    # Delayed fills do not queue a signal emitted while another trade was open.
     np = engine.np
     n = bars.n
     complete, adjacent = engine.model_bar_evidence(bars)
-    signals = {}
-    for part in ("entry", "exit"):
-        active = [s for s in case[part] if s["on"]]
-        if part == "entry" and case["trigger"] == "time":
-            signals[part] = None
-            continue
-        if not active:
-            signals[part] = None
-            continue
-        if any(not slot_supported(s, available) for s in active):
-            raise ValueError("Selected condition requires unavailable historical source")
-        known, _ = known_slots(engine, sources, active, n)
-        # A missing operand must not become a false entry/exit or a false P/L.
-        # This conservative single-session model refuses warmup uncertainty.
-        if not known.all():
-            raise ValueError("Historical condition includes unknown observations")
-        signals[part] = engine.eval_cond(sources, active, n, complete=complete, adjacent=adjacent)
-    ent = engine.case_entry_signals(g, case, bars, signals["entry"], delay=g["delay"],
-                                   geometry=(complete, adjacent))
-    xs = set(bars.e[signals["exit"]].tolist()) if signals["exit"] is not None else set()
+    candidates = []
+    for ci, case in cases:
+        signals = {}
+        for part in ("entry", "exit"):
+            active = [s for s in case[part] if s["on"]]
+            if part == "entry" and case["trigger"] == "time":
+                signals[part] = None
+                continue
+            if not active:
+                signals[part] = None
+                continue
+            if any(not slot_supported(s, available) for s in active):
+                raise ValueError("Selected condition requires unavailable historical source")
+            known, _ = known_slots(engine, sources, active, n)
+            # A missing operand must not become a false entry/exit or P/L.
+            # Refuse the entire bounded model if any selected case is unknown.
+            if not known.all():
+                raise ValueError("Historical condition includes unknown observations")
+            signals[part] = engine.eval_cond(sources, active, n, complete=complete, adjacent=adjacent)
+        ent = engine.case_entry_signals(g, case, bars, signals["entry"], delay=g["delay"],
+                                       geometry=(complete, adjacent))
+        xs = set(bars.e[signals["exit"]].tolist()) if signals["exit"] is not None else set()
+        candidates.extend((int(bars.e[i]),ci,case,xs) for i in np.flatnonzero(ent))
+    candidates.sort(key=lambda candidate:(candidate[0],candidate[1]))
     ct = (data.t, data.o, data.h, data.l, data.c)
     sq = engine.hm(g["sqoff"])
     day_end = int(data.t[0]) // 1440 * 1440 + 1440
     cursor = int(data.t[0]) - 1
     trades = []
     state = {"cum": 0.0}
-    for i in np.flatnonzero(ent):
-        te = int(bars.e[i]) + g["delay"]
-        if te <= cursor:
+    for signal_minute,ci,case,xs in candidates:
+        if signal_minute <= cursor:
             continue
+        te = signal_minute + g["delay"]
         if (len(trades) >= g["max_trades"] or
                 (g["day_loss"] and state["cum"] <= -g["day_loss"]) or
                 (g["day_profit"] and state["cum"] >= g["day_profit"])):
@@ -183,7 +187,9 @@ def simulate(engine, settings, binding, rows, data, sources, bars, available, un
         for e in r["exit_events"]:
             evidence=mapped_liquidity_evidence(engine,rows,data,e["minute"])
             exits.append(dict(e,liquidity=evidence["state"],liquidity_evidence=evidence))
-        trades.append(dict(entry=engine.hm_str(te), exit=engine.hm_str(cursor),
+        trades.append(dict(case_index=ci,case_name=case["name"],
+                           signal_minute=signal_minute,signal_time=engine.hm_str(signal_minute),
+                           entry=engine.hm_str(te), exit=engine.hm_str(cursor),
                            entry_price=r["entry_eff"], exit_price=r["exit_eff"],
                            entry_minute=te, exit_minute=cursor, side=case["action"],
                            lots=r["qty"] // units, quantity=r["qty"], reason=r["reason"],
@@ -206,7 +212,7 @@ def simulate(engine, settings, binding, rows, data, sources, bars, available, un
                 source_sha256=digest(source),source_snapshot=source,
                 input_snapshot=report_inputs(engine,settings,binding), trades=trades,
                 gross=sum(t["gross"] for t in trades),costs=sum(t["costs"] for t in trades),net=state["cum"],
-                chart=charts,limitations=["One completed session; one single-leg case; no portfolio or expiry selection.",
+                chart=charts,limitations=["One completed session; serial single-leg cases on the same mapped series; no simultaneous positions, basket, portfolio or expiry selection.",
                     "Observed OHLC prices and assumed quantities/costs, not actual fills, margin or market depth.",
                     "Previous completed minute count evidence only; invalid/unsafe counts unknown; never order-book depth or actual fills.",
                     "Liquidity observations never filter, resize or modify modeled P/L.",
