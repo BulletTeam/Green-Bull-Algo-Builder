@@ -1,4 +1,5 @@
 """Read-only panels for the shared five-engine report."""
+from .lab_fundamental_ratio_sheet import JS as RATIO_SHEET_JS
 JS=r"""
 const DOCK_ENGINE_TOOLS=['trend_engine','fundamental_engine','participation_engine','cycle_engine','regime_engine','research_fusion'];
 function engineDetails(host,title,render){
@@ -193,6 +194,7 @@ function dockEngineView(host,tool,receipt){
   out.append(node('p',r.financial.method));for(const [dataset,facts] of Object.entries(r.financial.groups)){out.append(node('h4',dataset));labTable(out,['Metric','Reported value','Unit','Period','Published','Acquired','Source'],facts.map(f=>[f.metric,f.value,f.unit,f.period,f.published_day,f.observed_at,f.source]));}
   labTable(out,['Ratio','Frequency','Value','Unit','Reason'],r.financial.ratios.map(x=>[x.metric,x.frequency,x.value,x.unit,x.reason]));if(!Object.keys(r.financial.groups).length)out.append(node('p','No reported financial facts available.'));
   renderFundamentalEvidence(out,r.financial.analysis);
+  dockFundamentalRatioTransfer(out,lab,panel,receipt,r);
  }
  if(tool==='participation_engine'){engineScalars(out,r.volume);labTable(out,['Close-price bin lower','Upper','Observed volume','Known','Missing'],r.volume.profile.map(b=>[b.lower,b.upper,b.volume,b.known,b.missing]));renderParticipationEvidence(out,r.volume);}
  if(tool==='cycle_engine')renderCycleEvidence(out,r.cycle);
@@ -201,4 +203,4 @@ function dockEngineView(host,tool,receipt){
  out.append(dockButton('Export engine evidence',()=>dockDownload('greenbull-engine-evidence.json',JSON.stringify(r,null,2))));
  };pick.onchange=render;render();
 }
-"""
+""" + RATIO_SHEET_JS
