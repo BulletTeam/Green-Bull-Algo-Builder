@@ -194,4 +194,4 @@ def lock_active_revision(c,owner,strategy_id,revision_hash,*,instrument=None):
         AND (CAST(:inst AS text) IS NULL OR instrument=:inst)
         FOR SHARE""",u=owner,sid=strategy_id,h=revision_hash,inst=instrument).mappings().first()
     if row is None:raise Denied("not_found")
-    verify_saved_revision(row)
+    return verify_saved_revision(row)

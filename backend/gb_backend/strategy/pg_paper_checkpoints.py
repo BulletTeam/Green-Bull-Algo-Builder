@@ -446,9 +446,26 @@ class PgPaperCheckpoints:
                 with self.auth.paper_worker_workspace(self.owner) as c:
                     if self.saved_revision is None:raise Denied("not_found")
                     from .pg_strategy_library import lock_active_revision
-                    lock_active_revision(c,self.owner,UUID(sess["strategy_id"]),self.saved_revision,instrument=sess["inst"])
+                    selected=lock_active_revision(c,self.owner,UUID(sess["strategy_id"]),self.saved_revision,
+                                                  instrument=sess["inst"])
                     snapshot["saved_strategy_revision"]=self.saved_revision
-                    _checkpoint_inputs(snapshot)
+                    engine_digest,_=_checkpoint_inputs(snapshot)
+                    # Independently normalize the locked original Library
+                    # settings exactly as the bound Paper start does. A
+                    # self-consistent but different engine digest must not
+                    # be saved under this selected revision's identity.
+                    from .setup_scan import engine_module
+                    engine=engine_module()
+                    with engine.RUN_LOCK:
+                        previous=engine.BASE_TF
+                        try:
+                            engine.BASE_TF=1
+                            expected=engine.norm_settings(selected["settings"])
+                        finally:engine.BASE_TF=previous
+                    expected_digest=sha256(json.dumps(expected,sort_keys=True,separators=(",",":"),
+                                                     allow_nan=False).encode()).hexdigest()
+                    if engine_digest!=expected_digest:
+                        raise ValueError("paper checkpoint selected strategy input mismatch")
                     raw=encode()
                     slot=allocate_paper_slot(c,self.owner)
                     q(c,"""INSERT INTO gb_private.strategy_runs(owner_id,run_id,strategy_id,strategy_revision,
