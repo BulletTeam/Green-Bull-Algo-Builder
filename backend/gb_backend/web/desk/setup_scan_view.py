@@ -16,11 +16,11 @@ HTML = """
 <button id="setupScanPackage" type="button" disabled>Export reproducible setup inputs (bounded)</button>
 </div><p id="setupScanMappedHint" hidden>Mapped revision uses its exact retained central Dhan archive (owner only), not the index spot selector or retained context.</p><p id="setupScanStatus" role="status"></p><div id="setupScanResults"></div>
 </section>
-<section aria-labelledby="setupBatchHeading"><h4 id="setupBatchHeading">Compare exact saved strategy revisions</h4>
+<section aria-labelledby="setupBatchHeading"><h4 id="setupBatchHeading">Compare pinned revision batch</h4>
 <p>Select up to eight authorized immutable revisions below after refreshing the Strategy Library. Each runs independently on its own saved instrument binding and chosen retained source; no rule transfer, automatic universe or execution. Common evaluation range, max 32 total retained calendar days across the batch.</p>
 <div id="setupBatchChoices"></div><div class="scan-controls">
-<label>Batch from date<input type="date" id="setupBatchStart"></label>
-<label>Batch through date<input type="date" id="setupBatchEnd"></label>
+<label>Batch evaluation start<input type="date" id="setupBatchStart"></label>
+<label>Batch evaluation end<input type="date" id="setupBatchEnd"></label>
 <button id="setupBatchRun" type="button" disabled>Check selected saved revisions</button>
 <button id="setupBatchExport" type="button" disabled>Export exact batch evidence</button>
 </div><p id="setupBatchStatus" role="status"></p><div id="setupBatchResults"></div>
