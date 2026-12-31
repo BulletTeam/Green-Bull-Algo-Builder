@@ -420,6 +420,11 @@ class TradingMixin:
     def _resume_paper_candidate(self,owner,row,version,bind,*,clock=None,sleeper=None,claim_workspace=None):
         from pg_paper_checkpoints import PgPaperCheckpoints
         if row["stop_requested"]:raise Denied("recovery_not_available")
+        # Old enabled-gap checkpoints must be rejected before engaging the
+        # historical warmup or authenticated data binding/credentials.
+        from ..strategy.setup_scan import engine_module
+        if not engine_module().paper_gap_filter_revision_matches(row.get("snapshot")):
+            raise Denied("paper_gap_filter_revision_incompatible")
         loader=getattr(self,"paper_warmup",None)
         if not callable(loader):raise Denied("warmup_unavailable")
         route=row["route_binding"];role=route["source_role"]

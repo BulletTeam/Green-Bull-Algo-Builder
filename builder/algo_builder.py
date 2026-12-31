@@ -986,12 +986,39 @@ def session_boundary_values(D):
     return opening,closing
 
 
-def observed_session_gap(D,d):
+def _observed_session_gap_ratio(D,d):
+    """Exact nominal percent of the already loaded model price decimals.
+
+    The source arrays contain floats, not original provider lexemes. Convert
+    their shortest round-trippable decimal strings to exact rationals; do
+    not guess additional price precision or add a comparison tolerance.
+    """
+    from fractions import Fraction
     opening,closing=session_boundary_values(D)
     i=int(np.searchsorted(D.du,d))
     if i<=0 or i>=len(D.du) or D.du[i]!=d:return None
     o,c=opening[i],closing[i-1]
-    return float((o/c-1)*100) if np.isfinite(o) and np.isfinite(c) else None
+    if not (np.isfinite(o) and np.isfinite(c) and o>0 and c>0):return None
+    a,b=Fraction(str(float(o))),Fraction(str(float(c)))
+    return (a-b)*100/b
+
+
+def observed_session_gap(D,d):
+    """Display percent; never use its rounded float as a gate comparison."""
+    gap=_observed_session_gap_ratio(D,d)
+    if gap is None:return None
+    try:return float(gap)
+    except OverflowError:return None
+
+
+def observed_session_gap_exceeds(D,d,limit):
+    """Strict absolute nominal-gap limit; equality is accepted, missing unknown."""
+    from fractions import Fraction
+    maximum=float(limit)
+    if not math.isfinite(maximum) or maximum<0:
+        raise ValueError("Invalid session gap limit")
+    gap=_observed_session_gap_ratio(D,d)
+    return None if gap is None else abs(gap)>Fraction(str(maximum))
 
 
 def compute_sources(D, tf, ind):
@@ -3993,8 +4020,8 @@ def day_filters(D, eligible, G, te_m):
                 skipped["IV ফিল্টার"] = skipped.get("IV ফিল্টার", 0) + 1
                 continue
         if G["gap_max"] > 0:
-            gp=observed_session_gap(D,d)
-            reason=("Exact session gap unavailable" if gp is None else "গ্যাপ ফিল্টার" if abs(gp)>G["gap_max"] else None)
+            exceeds=observed_session_gap_exceeds(D,d,G["gap_max"])
+            reason=("Exact session gap unavailable" if exceeds is None else "গ্যাপ ফিল্টার" if exceeds else None)
             if reason is not None:
                 skipped[reason]=skipped.get(reason,0)+1
                 continue
@@ -4253,11 +4280,11 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
             sk("IV ফিল্টার")
             continue
         if E["gap_max"] > 0:
-            gp=observed_session_gap(D,d)
-            if gp is None:
+            exceeds=observed_session_gap_exceeds(D,d,E["gap_max"])
+            if exceeds is None:
                 sk("Exact session gap unavailable")
                 continue
-            if abs(gp)>E["gap_max"]:
+            if exceeds:
                 sk("গ্যাপ ফিল্টার")
                 continue
         legs0, spot = _sell_day_setup(D, cfg, d, ex, te)
@@ -14352,6 +14379,7 @@ def paper_archive_state(session):
             "strategy_id", "strategy_revision", "saved_strategy_revision", "saved_strategy_snapshot",
             "execution_mode", "live_orders_enabled", "execution_eligible")
     state = {key: clean(session[key]) for key in keys if key in session}
+    state.update({key:clean(session[key]) for key in ("gap_filter_revision","gap_filter_recovery") if key in session})
     if "today" in state:
         state["today"] = [t for t in state["today"] if t["open"]]
     return state
@@ -16409,6 +16437,25 @@ def paper_eval(D, settings, now, *, closed=(), closed_rule_observations=None):
             BASE_TF = previous_base
 
 
+# Independent semantic revision: an enabled opening-gap filter can admit
+# a different day at exact equality. Do not reuse another model revision tag.
+PAPER_GAP_FILTER_REVISION = "exact_nominal_gap_v1"
+
+
+def paper_gap_filter_revision_required(settings):
+    try:
+        maximum=float(settings["general"].get("gap_max",0))
+        return not math.isfinite(maximum) or maximum>0
+    except (AttributeError,KeyError,TypeError,ValueError,OverflowError):
+        return True
+
+
+def paper_gap_filter_revision_matches(snapshot):
+    return (isinstance(snapshot,dict) and
+            (not paper_gap_filter_revision_required(snapshot.get("settings")) or
+             snapshot.get("gap_filter_revision")==PAPER_GAP_FILTER_REVISION))
+
+
 def _tkey(t):
     return (t["date"], t["in"], t["side"], t["case"],t.get("case_index",-1))
 
@@ -16899,6 +16946,9 @@ def start_replay_supervisor(directory):
         if sess["status"] == "running" and (sess["replay_data_sha256"] != digest
                 or sess["inst"] != (DATA.get("src") or {}).get("inst", "")):
             sess.update(status="error", msg="Replay workspace changed before recovery")
+        if sess["status"]=="running" and not paper_gap_filter_revision_matches(sess):
+            sess.update(status="interrupted",msg="Saved Paper gap filter revision incompatible; checkpoint retained for review",
+                        gap_filter_recovery="unverified_model_revision")
         if sess["status"] != "running":
             archive_replay(sess)
             continue
@@ -17930,6 +17980,8 @@ def recover_bound_paper_run(owner,route,feed,store,dataset,snapshot,version,*,cl
             or sess.get("strategy_revision")!=hashlib.sha256(json.dumps(sess["settings"],
                  sort_keys=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()):
         raise ValueError("Saved strategy, route or historical data changed")
+    if not paper_gap_filter_revision_matches(sess):
+        raise ValueError("Saved Paper gap filter revision incompatible; checkpoint retained for review")
     now=(clock or ist_now)()[0];last=sess.get("now")
     if (sess.get("feed_day")!=now//1440 or now%1440>=hm(sess["settings"]["general"]["sqoff"])
             or type(last) is not int or last<0):
@@ -18102,6 +18154,8 @@ def _paper_start(payload, *, trusted=None, library_owner=None):
         sess["feed_binding"] = paper_feed_binding(sess)
     if payload.get("_test_clock"):
         sess["_clock"], sess["_sleep"] = payload["_test_clock"], payload["_test_sleep"]
+    if paper_gap_filter_revision_required(st):
+        sess["gap_filter_revision"]=PAPER_GAP_FILTER_REVISION
     if trusted is not None or REPLAY_STORE is not None:
         if mode == "live":
             started_minute=(sess.get("_clock") or ist_now)()[0]

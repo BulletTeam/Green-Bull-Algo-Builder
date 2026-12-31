@@ -118,6 +118,7 @@ def paper_archive_state(session):
             "strategy_id", "strategy_revision", "saved_strategy_revision", "saved_strategy_snapshot",
             "execution_mode", "live_orders_enabled", "execution_eligible")
     state = {key: clean(session[key]) for key in keys if key in session}
+    state.update({key:clean(session[key]) for key in ("gap_filter_revision","gap_filter_recovery") if key in session})
     if "today" in state:
         state["today"] = [t for t in state["today"] if t["open"]]
     return state
