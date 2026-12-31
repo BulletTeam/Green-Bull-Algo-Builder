@@ -1,6 +1,7 @@
 """Browser controls for private saved research artifacts; no trading endpoints."""
 from .lab_workbook_import import JS as VISIBLE_WORKBOOK_JS
 from .lab_linked_highlights import JS as LINKED_HIGHLIGHTS_JS
+from .lab_sheet_model_iv import JS as SHEET_MODEL_IV_JS
 from .lab_pinned_chart_range import JS as PINNED_CHART_RANGE_JS
 from .lab_notebook_search import JS as NOTEBOOK_SEARCH_JS
 from . import lab_portfolio_scenario_risk
@@ -115,8 +116,9 @@ function dockSheetArtifacts(host,p,l,invalidate,inputs){
  const picker=dockReportPicker(host,async(id,status)=>{
   if(busy)return;busy=true;const gen=epoch,ids=[...new Set([...(p.sheet_pins||[]),id])];
   try{await api('/api/workspace/labs/sheet/snapshot',{kind:l.kind,members:l.members,cells:{},report_ids:ids});if(gen!==epoch||!host.isConnected)return;p.sheet_pins=ids;invalidate();dockTouch();show();}catch(e){if(gen===epoch&&host.isConnected)status.textContent=e.message;}finally{busy=false;}
- },x=>x.timeframe==='daily'&&l.members.some(m=>m.exchange===x.exchange&&m.symbol===x.symbol));
+ },x=>x.exchange==='OPTION_MODEL_IV'&&x.timeframe==='model_iv'||x.timeframe==='daily'&&l.members.some(m=>m.exchange===x.exchange&&m.symbol===x.symbol));
  host.append(dockButton('Pin selected snapshot',picker.choose),pins);show();
+ dockSheetModelIv(host,p,l,invalidate,inputs,show);
  const csv=node('textarea',''),status=node('p','');csv.maxLength=6000;csv.setAttribute('aria-label','CSV literal values');
  const imp=dockButton('Import CSV values',async()=>{if(Object.keys(p.cells).length&&!confirm('Replace sheet cells with literal CSV?'))return;const gen=epoch,old=JSON.stringify(p.cells);imp.disabled=true;
   try{const r=await api('/api/workspace/labs/sheet/import',{csv:csv.value});if(gen!==epoch||!host.isConnected||JSON.stringify(p.cells)!==old)return;p.cells=r.cells;for(const [k,input] of Object.entries(inputs))input.value=p.cells[k]||'';invalidate();dockTouch();status.textContent='Literal CSV imported';}catch(e){if(gen===epoch&&host.isConnected)status.textContent=e.message;}finally{if(host.isConnected)imp.disabled=false;}});
@@ -232,4 +234,4 @@ function dockBranchBoard(host,l,p,controls){
 }
 """
 
-JS = lab_portfolio_scenario_risk.JS + NOTEBOOK_SEARCH_JS + JS + PINNED_CHART_RANGE_JS + VISIBLE_WORKBOOK_JS + LINKED_HIGHLIGHTS_JS
+JS = lab_portfolio_scenario_risk.JS + NOTEBOOK_SEARCH_JS + JS + PINNED_CHART_RANGE_JS + VISIBLE_WORKBOOK_JS + LINKED_HIGHLIGHTS_JS + SHEET_MODEL_IV_JS

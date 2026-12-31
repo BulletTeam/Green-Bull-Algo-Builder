@@ -1703,7 +1703,7 @@ const quantSession=(()=>{
   'labs/replay/prepare','labs/replay/reopen',
   'strategies/save','strategies/import','strategies/archive','strategies/visibility','strategies/export',
   'strategies/review','routing','safety/limits','brokers/connect','brokers/enroll','holdings/save','holdings/delete','watchlist/add','watchlist/delete','trading/chart','trading/paper/preflight','trading/live-preflight','trading/start','trading/paper/stop','gb-ai/popup-settings','gb-ai/popup-settings-save','labs/portfolio/import','labs/scenario','labs/scenario/board','labs/dataset','labs/dataset/transform','labs/dataset/correlation','labs/dataset/scan','labs/financial-history',
-  'labs/equation','labs/cost','labs/execution-quality','labs/sheet','labs/sheet/snapshot',
+  'labs/equation','labs/cost','labs/execution-quality','labs/sheet','labs/sheet/snapshot','labs/sheet/graph','labs/sheet/graph/xlsx','labs/sheet/model-iv',
   'labs/sheet/import','labs/sheet/xlsx/import','labs/sheet/xlsx/preview-workbook','labs/sheet/xlsx/export',
  ]);
  const routeBase='/api/workspace/';
