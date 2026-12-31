@@ -907,6 +907,33 @@ def exercise_workspace(pools,directory):
         post(b,shares+"/read",ref,404)
         post(b,shares+"/import",{"code":grant["code"]},404)
         assert b.get(shares).json()["incoming"]==[]
+        # A previously imported, now-expired grant must also fail closed. Seed
+        # historical timestamps under the usual owner/recipient RLS roles;
+        # never change the runtime clock or wait for a real expiry.
+        from hashlib import sha256
+        expired_id=uuid4()
+        expired_code="12345678901234567890123456789012"
+        expired_ref={"share_id":str(expired_id)}
+        with auth.workspace(a.cookies["__Host-gb_session"]) as (c,owner):
+            c.execute(text("""INSERT INTO gb_private.run_diagnostic_shares
+                (share_id,owner_id,run_id,recipient_id,code_digest,created_at,expires_at)
+                VALUES(:s,:u,:r,:v,:h,statement_timestamp()-interval '2 hours',
+                    statement_timestamp()-interval '1 hour')"""),
+                {"s":expired_id,"u":owner,"r":diag_run,"v":UUID(bob_id),
+                 "h":sha256(expired_code.encode("ascii")).digest()})
+        # Import history can exist from before expiry without reviving a grant.
+        with auth.workspace(b.cookies["__Host-gb_session"]) as (c,viewer):
+            c.execute(text("""INSERT INTO gb_private.run_diagnostic_imports
+                (share_id,recipient_id,imported_at)
+                VALUES(:s,:u,statement_timestamp()-interval '90 minutes')"""),
+                {"s":expired_id,"u":viewer})
+        assert a.get(shares).json()["outgoing"]==[]
+        assert b.get(shares).json()["incoming"]==[]
+        post(b,shares+"/import",{"code":expired_code},404)
+        post(b,shares+"/read",expired_ref,404)
+        post(o,shares+"/read",expired_ref,404)
+        post(b,shares+"/revoke",expired_ref,404)
+        print("RUN SHARE EXPIRY PASS: imported expired grant hidden and denied, foreign recipient denied",flush=True)
         with auth.workspace(b.cookies["__Host-gb_session"]) as (c,owner):
             assert c.execute(text("SELECT count(*) FROM gb_private.strategy_runs WHERE run_id=:r"),{"r":diag_run}).scalar_one()==0
         gp="/api/workspace/groww/snapshot"
