@@ -18,6 +18,7 @@ from .advanced_chart_research import HTML as ADVANCED_RESEARCH_HTML, JS as ADVAN
 from .quant_terminal_theme import CSS as QUANT_TERMINAL_CSS
 from .quant_route_state import JS as QUANT_ROUTE_STATE_JS
 from .quant_blind_audit import HTML as BLIND_AUDIT_HTML, JS as BLIND_AUDIT_JS
+from .prepared_latency_view import JS as PREPARED_LATENCY_JS
 from .client import NOTICE_LINE_JS, PORTFOLIO_JS, STRATEGY_LIBRARY_JS
 from .markup import (
     DESK_AUTH_HTML, GB_POPUP_SETTINGS_FIELDS, PORTFOLIO_HEADER, PORTFOLIO_MANUAL, STRATEGY_LIBRARY_HTML,
@@ -1638,6 +1639,8 @@ function bounded(request,ms){
     if(/^\d{4}-\d{2}-\d{2}$/.test(day.report_day??''))reports.append(node('p',day.report_day+' · '+(day.delivered===true?'Delivered':'Recorded')));
    if(reports.childElementCount===1)reports.append(node('p','No recorded daily reports.'));
    reports.append(node('p','Full chart and page rendering time is not measured here.'));
+   if(r.prepared_math&&typeof r.prepared_math==='object'&&!Array.isArray(r.prepared_math))
+    reports.append(preparedMathDiagnostics(r.prepared_math,node));
    const input=await api('/api/admin/quant-lab/preload',undefined,q.signal).catch(()=>null);
    if(q.active()&&input?.scope==='this_process_last_hour'&&input.preload_inputs_only===true&&input.live_orders_enabled===false){
     const prep=node('section','');prep.append(node('h4','Background input preparation'));
@@ -2444,7 +2447,7 @@ const quantData=(()=>{
  return {show(page){if(page==='data')refresh();else forget();}};
 })();
 
-""" + NOTICE_LINE_JS + r"""
+""" + PREPARED_LATENCY_JS + NOTICE_LINE_JS + r"""
 const quantNoticePreferences=(()=>{
  const $=id=>document.getElementById(id),node=(tag,t)=>h(tag,{},t),api=quantSession.request;
  const panel=$('quantNoticePrefs'),host=$('quantNoticeCategories'),status=$('quantNoticePrefStatus'),
