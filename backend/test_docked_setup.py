@@ -52,11 +52,11 @@ const review={...ref,instrument:'N50',timeframe:5,signal_chart:'spot',source:'sh
  normalized_only:true,execution_eligible:false,backtest_performed:false,live_orders_enabled:false,
  cases:[{case_index:0,enabled:true,trigger:'condition',entry_conditions:1,legs:[{}]}]};
 const listed={items:[{...ref,instrument:'N50',secondary_index:null}]};
-const sample=i=>({closed_at:day+'T09:'+String(20+i*5).padStart(2,'0')+':00+05:30',close:'100.0',conditions:[]});
+const sample=i=>({closed_at:day+'T09:'+String(20+i*5).padStart(2,'0')+':00+05:30',close:'100.0',condition_state:'spot_condition_true',conditions:[{slot_index:0,left:'100.0',right:'90.0',state:'match'}]});
 const receipt={...ref,instrument:'N50',source:'legacy_gb_spot',scope:'spot_entry_condition_only',start:day,end:day,
  live:false,execution_eligible:false,provider_verified:false,calendar_verified:false,contract_mapping_verified:false,
  acquisition_cutoff_verified:false,evidence_sha256:'b'.repeat(64),timeframe_minutes:5,limitations:['No full setup evidence.'],
- supported_sources:['close'],cases:[{case_index:0,name:'Case',enabled:true,trigger:'condition',entry_conditions:[{on:true}],legs:[{}]}],
+ supported_sources:['close'],cases:[{case_index:0,name:'Case',enabled:true,trigger:'condition',entry_conditions:[{on:true,join:'AND',group_open:0,group_close:0,l:'close',ls:'0',op:'above',r:'number',rs:'0',num:'90',mul:'1'}],legs:[{action:'BUY',option_type:'CE',role:'main',expiry:'selected',strike_mode:'fixed',lots:'1'}]}],
  days:[{day,minute_count:375,nominal_grid_complete:true,observation_sha256:'c'.repeat(64),
  cases:[{case_index:0,state:'spot_condition_matches',matches:3,unknown_bars:0,window_bars:3,
  full_setup_state:'unknown_contract_and_execution_evidence',samples:[sample(0),sample(1),sample(2)],samples_truncated:false}]}]};
@@ -108,9 +108,26 @@ const widgets=panel=>({from:panel.all().find(x=>x.attrs['aria-label']==='Saved s
  ]);
  assert.equal(w.save.disabled,false);w.save.onclick();assert.deepEqual(downloads[0],receipt);
  assert.equal(tables[0].rows[0][3],3);assert.equal(tables[0].rows[0][6],'Unknown');
+ const inspect=panel.all().find(x=>x.textContent===day+' · Case');assert.equal(typeof inspect.onclick,'function');inspect.onclick();
+ assert.equal(tables.findLast(t=>t.cols.includes('Left observed')).rows[0][3],'100.0');
+ assert.equal(tables.findLast(t=>t.cols.includes('Saved rule')&&t.cols.includes('Enabled')).rows[0][4],'0');
+ assert.equal(tables.findLast(t=>t.cols.includes('Saved leg')).rows[0][1],'BUY');
+ const qualified=dockSavedSetupCaseWitness(receipt,day,0);assert.equal(qualified.c.matches,3);
+ assert.equal(dockSavedSetupCaseWitness(receipt,day,1),null);
+ const invalid=structuredClone(receipt);invalid.days[0].cases[0].samples[0].conditions[0].slot_index=8;
+ assert.equal(dockSavedSetupCaseWitness(invalid,day,0),null);
+ const truncated=structuredClone(receipt);truncated.days[0].cases[0].matches=11;
+ assert.equal(dockSavedSetupCaseWitness(truncated,day,0),null);
+ const contract=structuredClone(receipt);contract.days[0].cases[0].contract_evidence=[{state:'complete_nominal_contract_session',expiry:'2025-01-03',option_type:'CE',strike:'26000',series_id:'f'.repeat(64),observed_minutes:375,observation_sha256:'a'.repeat(64),
+ sample_closes:contract.days[0].cases[0].samples.map(x=>({closed_at:x.closed_at,close:'25'}))}];
+ const witness=dockSavedSetupCaseWitness(contract,day,0);assert.equal(witness.evidence.length,1);
+ dockSavedSetupInspect(node('div',''),witness);assert.equal(tables.findLast(t=>t.cols.includes('Archived close')).rows[0][2],'25');
+ contract.days[0].cases[0].contract_evidence[0].sample_closes[0].closed_at='2025-01-02T09:19:00+05:30';
+ assert.equal(dockSavedSetupCaseWitness(contract,day,0),null);
 
  // Explicit retained source and context use canonical existing request, not fallback.
  w.source.value='upstox_spot';w.source.onchange();assert.equal(w.save.disabled,true);
+ const staleTables=tables.length;inspect.onclick();assert.equal(tables.length,staleTables);
  await w.run.onclick();assert.equal(w.save.disabled,true); // legacy reply cannot satisfy Upstox
  response={...receipt,source:'upstox_spot'};await w.run.onclick();assert.equal(w.save.disabled,false);
  assert.deepEqual(calls.at(-1),['/api/workspace/scans/strategy-setup',{...ref,start:day,end:day,spot_source:'upstox_spot'}]);
