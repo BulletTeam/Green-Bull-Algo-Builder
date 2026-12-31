@@ -257,6 +257,12 @@ def exercise_derivatives(pools,root):
             paired_response=c.post(history+"/read",json=paired_request)
             assert paired_response.status_code==200,paired_response.text
             pair_report=paired_response.json()["report"]
+            curves=pair_report["selected_curve_diagnostics"]
+            assert not curves["observed_forward_quote"] and not curves["multi_expiry_term_structure"]
+            forward=curves["parity_implied_forward"][0]
+            assert forward["call_contract"]["option_type"]=="CE" and forward["put_contract"]["option_type"]=="PE"
+            assert forward["exact_minute_pairs"]==3 and forward["positive_preexpiry_pairs"]==3
+            assert forward["latest"]["close_time"]==pair_report["straddles"][0]["points"][-1]["close_time"]
             pair=pair_report["straddles"][0];assert pair["matched"]==3 and pair["spot_matched"]==2
             first=pair["points"][0];assert first["observed_straddle"]=="180.00000000"
             assert first["observed_difference"]=="20.00000000" and first["spot_close"] is None

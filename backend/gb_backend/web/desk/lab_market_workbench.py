@@ -140,6 +140,11 @@ function dockCost(host){
  host.append(node('h4','Selected run execution quality'),load,runs,dockButton('Read exact run fills',read),fills,price,dockButton('Apply benchmark',()=>{if(fills.value&&price.value){refs={...refs,[fills.value]:price.value};read();}}),status,out);
 }
 function dockHistoricalResult(out,r,tool){const a=r.report;out.append(node('p',a.method),node('p',(r.archive_source?'Central read '+r.central_read_at+' · Source acquisition unavailable':'Acquired '+r.acquired_at)+' · '+a.source+' · Spot observations '+a.spot_observations));
+ if(a.selected_curve_diagnostics&&['historical_options','parity','straddle_chart'].includes(tool))engineDetails(out,'Historical selected-strike IV skew and parity-implied forward',part=>{
+  const c=a.selected_curve_diagnostics;part.append(node('p',c.method),node('p','Single exact expiry '+c.expiry+' · assumed rate '+c.rate_pct+'% · no observed forward quote or multi-expiry term structure.'));
+  labTable(part,['Side','Left contract','Right contract','Exact pairs','Known model IV pairs','Latest exact close','Left IV %','Right IV %','Right − left pp'],c.skew.map(x=>[x.side,x.left_contract.label||x.left_contract.symbol,x.right_contract.label||x.right_contract.symbol,x.exact_minute_pairs,x.model_iv_pairs,x.latest?.close_time,x.latest?.left_model_implied_iv_pct,x.latest?.right_model_implied_iv_pct,x.latest?.right_minus_left_iv_pp]));
+  labTable(part,['Call','Put','Exact pairs','Valid pre-expiry pairs','Latest exact close','CE−PE close','Parity-implied forward','Spot-carry model','Difference'],c.parity_implied_forward.map(x=>[x.call_contract.label||x.call_contract.symbol,x.put_contract.label||x.put_contract.symbol,x.exact_minute_pairs,x.positive_preexpiry_pairs,x.latest?.close_time,x.latest?.observed_ce_minus_pe,x.latest?.parity_implied_forward,x.latest?.model_spot_carry_forward,x.latest?.implied_minus_spot_carry]));
+ });
  if(a.volatility_evidence){
   out.append(node('h4','Historical contract-matched implied volatility'),node('p',a.volatility_evidence.method));
   labTable(out,['Exact contract','Known IV','Unavailable IV','Min IV %','Median IV %','Max IV %','Last IV %'],a.volatility_evidence.contracts.map(x=>[x.contract.label||x.contract.symbol,x.known,x.unavailable,x.minimum_pct,x.median_pct,x.maximum_pct,x.latest_pct]));
