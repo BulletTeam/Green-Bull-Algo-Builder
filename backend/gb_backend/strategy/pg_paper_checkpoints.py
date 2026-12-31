@@ -372,6 +372,18 @@ def _checkpoint_inputs(snapshot):
     return digest,data
 
 
+def _validate_checkpoint_trade_cases(snapshot):
+    """Fence modeled identities before ledger mutation or checkpoint CAS."""
+    from .paper_receipt import validate_trade_case_identity
+    cases=snapshot["settings"].get("cases")
+    for field in ("closed","today"):
+        trades=snapshot.get(field,[])
+        if not isinstance(trades,list):
+            raise ValueError("invalid trade case identity")
+        for trade in trades:
+            validate_trade_case_identity(trade,cases)
+
+
 def _validate_checkpoint_inputs(row,snapshot,saved_revision,binding):
     """Validate both immutable row columns and retained snapshot before any write."""
     old=row.get("snapshot")
@@ -391,6 +403,8 @@ def _validate_checkpoint_inputs(row,snapshot,saved_revision,binding):
             or snapshot.get("execution_eligible",False) is not False
             or _checkpoint_inputs(old)!=_checkpoint_inputs(snapshot)):
         raise ValueError("paper checkpoint immutable input mismatch")
+    _validate_checkpoint_trade_cases(old)
+    _validate_checkpoint_trade_cases(snapshot)
 
 
 class PgPaperCheckpoints:
@@ -467,6 +481,7 @@ class PgPaperCheckpoints:
                     if engine_digest!=expected_digest:
                         raise ValueError("paper checkpoint selected strategy input mismatch")
                     raw=encode()
+                    _validate_checkpoint_trade_cases(json.loads(raw))
                     slot=allocate_paper_slot(c,self.owner)
                     q(c,"""INSERT INTO gb_private.strategy_runs(owner_id,run_id,strategy_id,strategy_revision,
                         execution_mode,instrument,data_account_id,backup_account_id,execution_account_id,
