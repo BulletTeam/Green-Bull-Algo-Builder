@@ -190,6 +190,69 @@ def _rows(c,identity,scope,limit):
     return [_bar(r) for r in q(c,sql,**params).mappings().all()]
 
 
+def _retained_revision_rows(c,identity,scope):
+    """All retained exact keys, not latest bars or import attempt counts."""
+    a,b=day(scope["first"]),day(scope["last"])
+    lo,hi=epoch_bounds(a,b)
+    params=dict(sid=identity["series_id"],lo=lo,hi=hi,a=a,b=b)
+    cutoff=cutoff_epoch(identity,scope)
+    condition=""
+    if cutoff is not None:
+        condition=" AND revision_epoch>0 AND revision_epoch<=:cutoff"
+        params["cutoff"]=cutoff
+    return q(c,"""SELECT trade_day,count(*) AS retained_rows,
+              count(DISTINCT ts) AS timestamp_count,
+              count(DISTINCT (ts,revision_epoch)) AS exact_key_count,
+              count(*) FILTER (WHERE revision_epoch=0) AS unknown_acquisition_rows,
+              min(revision_epoch) FILTER (WHERE revision_epoch>0) AS first_acquisition_epoch,
+              max(revision_epoch) FILTER (WHERE revision_epoch>0) AS latest_acquisition_epoch
+        FROM gb_market.derivative_observations
+        WHERE series_id=:sid AND ts>=:lo AND ts<:hi AND trade_day BETWEEN :a AND :b"""+condition+"""
+        GROUP BY trade_day ORDER BY trade_day""",**params).mappings().all()
+
+
+def retained_revision_evidence(dates,aggregate,quality,scope):
+    """Cross-check selected timestamp counts against latest eligible bars."""
+    indexed={}
+    for row in aggregate:
+        d=row["trade_day"].isoformat()
+        if d not in dates or d in indexed:raise ValueError("invalid retained revision day")
+        indexed[d]=row
+    observed={row["day"]:row["observations"] for row in quality["days"]}
+    if set(observed)!=set(dates):raise ValueError("retained evidence date mismatch")
+    result=[]
+    cutoff=int(datetime.fromisoformat(scope["as_of"]).timestamp()) if scope["as_of"] else None
+    for d in dates:
+        raw=indexed.get(d,{})
+        n,t,k,u=(raw.get(key,0) for key in ("retained_rows","timestamp_count","exact_key_count","unknown_acquisition_rows"))
+        first,last=(raw.get(key) for key in ("first_acquisition_epoch","latest_acquisition_epoch"))
+        if (any(type(x) is not int or not 0<=x<=2**53-1 for x in (n,t,k,u))
+                or not t<=k<=n or u>n or t!=observed[d] or (raw and not t)
+                or (cutoff is not None and u)):
+            raise ValueError("invalid retained revision counts")
+        if n==u:
+            if first is not None or last is not None:raise ValueError("unknown acquisition cannot have timestamps")
+        elif (type(first) is not int or type(last) is not int or not 0<first<=last
+                or (cutoff is not None and last>cutoff)):
+            raise ValueError("invalid retained acquisition scope")
+        # Revisions and exact-key duplicates are deliberately distinct.
+        # PK(series_id, ts, revision_epoch) prevents duplicate exact keys;
+        # this read does not count rejected retry attempts.
+        result.append(dict(day=d,retained_rows=n,distinct_timestamps=t,
+                        additional_revision_keys=k-t,duplicate_exact_keys=n-k,
+                        unknown_acquisition_rows=u,
+                        first_acquired_at=datetime.fromtimestamp(first,timezone.utc).isoformat() if first else None,
+                        latest_acquired_at=datetime.fromtimestamp(last,timezone.utc).isoformat() if last else None,
+                        state="no_retained_observations" if not n else
+                              "exact_duplicate_keys_detected" if n>k else
+                              "acquisition_unknown" if u==n else
+                              "acquisition_partial" if u else "acquisition_observed"))
+    return dict(days=result,cutoff_applied=cutoff is not None,
+                retention_scope="exact selected provider series and requested completed days",
+                import_attempt_counts_included=False,coverage_verified=False,
+                note="Additional retained acquisition revisions are not duplicate exact keys; legacy revision zero has unknown acquisition, and empty retained dates do not prove no market activity.")
+
+
 def bars(pool,body):
     require_reader(pool)
     scope=read_scope(body,page=True)
@@ -273,6 +336,7 @@ def inspect(pool,body):
         identity=_load_series(c,scope["series_id"])
         rows=_rows(c,identity,scope,MAX_SUMMARY_ROWS+1)
         if len(rows)>MAX_SUMMARY_ROWS:raise ValueError("archive summary row bound exceeded")
+        revisions=_retained_revision_rows(c,identity,scope)
         cal=calendar_rows(c,scope["first"],scope["last"])
         jobs=_job_rows(c,identity,scope)
         future_contract_evidence=_future_evidence(c,identity,scope)
@@ -280,6 +344,7 @@ def inspect(pool,body):
         read_at=q(c,"SELECT now()").scalar_one().isoformat()
     quality=summarize(identity,dates,rows,cal)
     return seal(dict(scope=scope,identity=identity,quality=quality,jobs=jobs,
+                     retained_revisions=retained_revision_evidence(dates,revisions,quality,scope),
                      future_contract_evidence=future_contract_evidence,
                      option_contract_evidence=option_contract_evidence,read_at=read_at,
                      **identity_flags(identity),snapshot_atomic=True,
