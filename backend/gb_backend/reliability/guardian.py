@@ -129,8 +129,32 @@ EVIDENCE_TEXT={
 EVIDENCE_NUMERIC=frozenset(("port","latency_ms","free_bytes","total_bytes","free_pct",
                             "available_bytes","available_pct","load_1m","logical_cpus","interval_seconds"))
 
-def validate_cycle(samples):
+def validate_probe_evidence(evidence):
+    """Redact at both journal write and presentation boundaries."""
     import math
+    if not isinstance(evidence,dict):raise ValueError("invalid health evidence")
+    for key,value in evidence.items():
+        if key in EVIDENCE_TEXT:
+            if not isinstance(value,str) or value not in EVIDENCE_TEXT[key]:raise ValueError("invalid health evidence")
+        elif key in EVIDENCE_NUMERIC:
+            if type(value) not in (int,float) or not 0<=value<=10**18 or not math.isfinite(value):
+                raise ValueError("invalid health evidence")
+            if key in ("free_pct","available_pct") and value>100:raise ValueError("invalid health evidence")
+            if key=="interval_seconds" and (type(value) is not int or not 15<=value<=300):raise ValueError("invalid health evidence")
+        else:raise ValueError("invalid health evidence")
+    return dict(evidence)
+
+
+def validate_report_evidence(evidence):
+    if (not isinstance(evidence,dict) or set(evidence)!={"samples","scope"}
+            or evidence["scope"]!="observed_5_minute_buckets_not_uptime"
+            or not isinstance(evidence["samples"],dict)
+            or any(k not in STATES or type(v) is not int or not 0<=v<=100000 for k,v in evidence["samples"].items())):
+        raise ValueError("invalid report evidence")
+    return dict(samples=dict(evidence["samples"]),scope=evidence["scope"])
+
+
+def validate_cycle(samples):
     if not isinstance(samples,dict) or set(samples)!=set(CHECKS):
         raise ValueError("invalid health checks")
     validated={}
@@ -138,20 +162,9 @@ def validate_cycle(samples):
         sample=samples[name]
         if not isinstance(sample,dict) or set(sample)!={"state","evidence"} or sample["state"] not in STATES:
             raise ValueError("invalid health state")
-        evidence=sample["evidence"]
-        if not isinstance(evidence,dict):raise ValueError("invalid health evidence")
-        for key,value in evidence.items():
-            if key in EVIDENCE_TEXT:
-                if not isinstance(value,str) or value not in EVIDENCE_TEXT[key]:raise ValueError("invalid health evidence")
-            elif key in EVIDENCE_NUMERIC:
-                if type(value) not in (int,float) or not 0<=value<=10**18 or not math.isfinite(value):
-                    raise ValueError("invalid health evidence")
-                if key in ("free_pct","available_pct") and value>100:raise ValueError("invalid health evidence")
-                if key=="interval_seconds" and (type(value) is not int or not 15<=value<=300):
-                    raise ValueError("invalid health evidence")
-            else:raise ValueError("invalid health evidence")
-        validated[name]=dict(state=sample["state"],evidence=dict(evidence))
+        validated[name]=dict(state=sample["state"],evidence=validate_probe_evidence(sample["evidence"]))
     return validated
+
 
 def record_cycle(identity,samples):
     samples=validate_cycle(samples)
@@ -210,8 +223,14 @@ def deliver_periodic(identity,workspace):
               AND (last_reminder_day IS NULL OR last_reminder_day<:day)
             ORDER BY first_seen LIMIT 8"""),dict(day=day)).mappings().all()
     for r in reports:
-        counts=r["evidence"]["samples"]
-        message="Daily reliability "+str(r["report_day"])+": "+", ".join(k+" "+str(v) for k,v in sorted(counts.items()))+" observed buckets; not uptime."
+        try:
+            counts=validate_report_evidence(r["evidence"])["samples"]
+            summary=", ".join(k+" "+str(v) for k,v in sorted(counts.items()))+" observed buckets"
+        except ValueError:
+            # A legacy malformed report must not publish arbitrary values or
+            # permanently starve the next valid bounded daily-report page.
+            summary="recorded evidence unavailable"
+        message="Daily reliability "+str(r["report_day"])+": "+summary+"; not uptime."
         with identity.transaction() as c:
             if not c.execute(text("SELECT uid FROM gb_identity.users WHERE uid=:u AND role='owner' AND active FOR SHARE"),dict(u=owner)).scalar():return
             with workspace.workspace(owner) as w:

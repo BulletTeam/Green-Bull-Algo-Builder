@@ -1478,14 +1478,15 @@ class MarketMixin:
                      saved_at=row["saved_at"].isoformat(),live=False,execution_eligible=False)
         return dict(payload,evidence_sha256=canonical(payload)[1],current=row["current"])
 
-    def _linked_replay(self,token,operation,body):
-        from gb_backend.ai import linked_replay
+    def _linked_replay(self,token,operation,body,*,acquired=False):
+        from gb_backend.ai import linked_replay,acquired_linked_replay
+        engine=acquired_linked_replay if acquired else linked_replay
         with self.identity.transaction() as c:
             owner=self.principal(c,token)["uid"]
         project=lambda p,r:self.read_lab_project_revision(token,{"project_id":p,"revision":r})
         report=lambda r:self.read_research(token,{"report_id":r})
-        result=(linked_replay.prepare(body,project,report) if operation=="prepare"
-                else linked_replay.reopen(body["file"],project,report))
+        result=(engine.prepare(body,project,report) if operation=="prepare"
+                else engine.reopen(body["file"],project,report))
         with self.identity.transaction() as c:
             if self.principal(c,token)["uid"]!=owner:raise Denied("authentication_required")
         return result
@@ -1495,6 +1496,12 @@ class MarketMixin:
 
     def lab_linked_replay_reopen(self,token,body):
         return self._linked_replay(token,"reopen",body)
+
+    def lab_acquired_replay_prepare(self,token,body):
+        return self._linked_replay(token,"prepare",body,acquired=True)
+
+    def lab_acquired_replay_reopen(self,token,body):
+        return self._linked_replay(token,"reopen",body,acquired=True)
 
     def lab_portfolio_import(self,token,body):
         from gb_backend.ai.lab_layout import ident,selection
@@ -1635,14 +1642,18 @@ class MarketMixin:
         start,end=date_window(body["start"],body["end"],dt.datetime.now(IST).date())
         try:
             data=None
-            keys=selected_keys(normalized(engine_module(),saved["settings"]))
-            if keys:
-                # Same repeatable-read snapshot for spot and exact retained option rows.
+            settings=normalized(engine_module(),saved["settings"])
+            keys=selected_keys(settings);secondary=settings["general"].get("secondary_index")
+            if keys or secondary is not None:
+                # One repeatable-read snapshot, exact primary and secondary
+                # identities, and optional exact selected option keys.
                 from .builder_history import read_setup_dataset
                 data,_=read_setup_dataset(self.market_reader,dict(instrument=saved["instrument"],
-                    first=start.isoformat(),last=end.isoformat(),spot_source=SOURCE,option_archive="upstox_option"),keys)
+                    first=start.isoformat(),last=end.isoformat(),spot_source=SOURCE,
+                    option_archive="upstox_option" if keys else None),keys,secondary_index=secondary)
             rows=data["spot"] if data is not None else setup_scan_minutes(self.market_reader,saved["instrument"],start,end)
-            result=scan(saved,rows,start,end,contract_data=data)
+            result=scan(saved,rows,start,end,contract_data=data if keys else None,
+                        secondary_data=data["secondary"] if secondary is not None else None)
         except (KeyError,AttributeError,OverflowError,IndexError,TypeError,ValueError):
             raise Denied("strategy_setup_research_unavailable") from None
         # Reauthorize immediately before releasing private evidence.

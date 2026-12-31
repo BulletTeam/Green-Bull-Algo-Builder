@@ -612,6 +612,8 @@ def evaluate_leg_trade(cs, xs, ct, j, te, day_end, lot, G, size_state, now, sq, 
 def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=None, closed_rule_observations=None):
     st = norm_settings(raw)
     G = st["general"]
+    if G.get("secondary_index"):
+        raise ValueError("Secondary-index conditions are historical saved setup research only; Backtest/Paper/Live unavailable")
     # Formula checks can reject after candidate computation. Do not publish
     # incomplete audit observations to the caller when a model run fails.
     original_formula_audit=None

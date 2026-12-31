@@ -76,17 +76,63 @@ def paper_progress_count(t):
                          if e.get("kind")=="exit" and e.get("why") in ("T1","T2"))
 
 
+def paper_basket_target_parts(t):
+    """Exact modeled target parts, ordered by completed minute and leg index.
+
+    The model retains initial leg order and appends each re-entry/roll leg.
+    The ordinal distinguishes identical contracts even in one case. Never
+    treat a retained mark/runner exit or a dynamic leg count as a target.
+    """
+    if not t or not t.get("basket"):return []
+    legs=t.get("legs")
+    if not isinstance(legs,list):return None
+    parts=[];seen=set()
+    for i,leg in enumerate(legs):
+        if not isinstance(leg,dict):return None
+        details=leg.get("exit_details",[])
+        if not isinstance(details,list):return None
+        for event in details:
+            if not isinstance(event,dict):return None
+            if event.get("why") not in ("T1","T2"):continue
+            # Old checkpoints may contain only a target label and quantity.
+            # They cannot establish exact target identity or safe dedup.
+            try:
+                if (event.get("kind")!="exit" or leg["act"] not in ("BUY","SELL")
+                        or leg["opt"] not in ("CE","PE") or type(leg["strike"]) not in (int,float)
+                        or not math.isfinite(leg["strike"]) or leg["strike"]<=0
+                        or dt.date.fromisoformat(leg["expiry"]).isoformat()!=leg["expiry"]
+                        or type(leg["entry_minute"]) is not int or type(event["minute"]) is not int
+                        or not 0<leg["entry_minute"]<=event["minute"]
+                        or type(event["quantity"]) is not int or event["quantity"]<=0
+                        or type(event["lots"]) is not int or event["lots"]<=0
+                        or type(event["price"]) not in (int,float) or not math.isfinite(event["price"])
+                        or event["price"]<=0 or event["time"]!=hm_str(event["minute"]%1440)):
+                    return None
+                identity=(i,leg["act"],leg["opt"],leg["strike"],leg["expiry"],leg["entry_minute"],
+                          event["why"],event["minute"],event["quantity"],event["price"])
+            except (KeyError,TypeError,ValueError,OverflowError):return None
+            if identity in seen:continue
+            seen.add(identity);parts.append((identity,leg,event))
+    return sorted(parts,key=lambda x:(x[0][7],x[0][0],x[0][6]))
+
+
 def paper_diff(sess, today, now):
     """আগের টিকের সাথে তুলনা করে ঘটনা-লগ (ENTRY / PARTIAL / EXIT) বানায়।"""
     prev = sess.get("_prev", {})
+    # The preceding exact receipt survives checkpoint/recovery, unlike an
+    # inferred aggregate count which cannot identify distinct target slices.
+    prior_trades={_tkey(t):t for t in sess.get("today", [])}
     cur = {}
     for t in today:
         k = _tkey(t)
         nl = paper_progress_count(t)
         cur[k] = (bool(t["open"]), nl)
         new = k not in prev
+        ci=t.get("case_index")
+        basket_label=("Case %d"%(ci+1) if type(ci) is int and ci>=0 else "Basket case") if t.get("basket") else None
         if new:
-            paper_event(sess, now, "ENTRY", "%s %s | ইন %s @ %.2f | %d লট" % (t["case"], t["side"], t["in"], t["entry"], t["lots"]))
+            label=("%s · %s"%(basket_label,t["case"])) if basket_label else t["case"]
+            paper_event(sess, now, "ENTRY", "%s %s | ইন %s @ %.2f | %d লট" % (label, t["side"], t["in"], t["entry"], t["lots"]))
         if not t.get("basket"):
             # Single-leg model receipts can contain T1/T2 in the same bar,
             # including a terminal runner exit. The last leg is the runner
@@ -102,15 +148,31 @@ def paper_diff(sess, today, now):
                 if not t["open"]:
                     paper_event(sess, now, "EXIT", "%s | %s @ %.2f | নেট %+.0f" % (t["side"], t["reason"], t["exit"], t["net"]))
             continue
-        if new:
+        po, _ = prev.get(k, (True, 0))
+        if po:
+            previous=prior_trades.get(k)
+            prior=paper_basket_target_parts(previous) if previous or new else None
+            current=paper_basket_target_parts(t)
+            if prior is None or current is None:
+                paper_event(sess,now,"EVIDENCE","%s | Incomplete stored target identity; no target booking inferred"%basket_label)
+                prior=[];current=[]
+            prior_parts={identity for identity,_,_ in prior}
+            # On first observation the receipt may already include both
+            # targets and terminal exit. On recovery compare exact retained
+            # target identities, not the count of newly appended legs.
+            for ident,leg,event in current:
+                if ident in prior_parts:continue
+                paper_event(sess,now,"PARTIAL","%s | %s %s %s %s | %s %d units (%d lots) @ %.2f | %s" %
+                    (basket_label,leg["act"],leg["opt"],leg["strike"],leg["expiry"],event["why"],
+                     event["quantity"],event["lots"],event["price"],event["time"]),
+                    alert_key=(sess.get("id"),k,"basket_target",ident))
             if not t["open"]:
-                paper_event(sess, now, "EXIT", "%s | %s @ %.2f | নেট %+.0f" % (t["side"], t["reason"], t["exit"], t["net"]))
-        else:
-            po, pl = prev[k]
-            if po and not t["open"]:
-                paper_event(sess, now, "EXIT", "%s | %s @ %.2f | নেট %+.0f" % (t["side"], t["reason"], t["exit"], t["net"]))
-            elif t["open"] and nl > pl:
-                paper_event(sess, now, "PARTIAL", "%s | আংশিক বুকিং (লেগ %d)" % (t["side"], nl))
+                paper_event(sess, now, "EXIT", "%s · %s | %s @ %.2f | নেট %+.0f" % (basket_label,t["side"], t["reason"], t["exit"], t["net"]))
+            elif not new and previous and len(t.get("legs") or [])>len(previous.get("legs") or []):
+                # Preserve existing event visibility for leg additions, but
+                # do not call a roll/re-entry an observed target booking.
+                paper_event(sess,now,"PARTIAL","%s · %s | Basket leg count increased (%d)" %
+                            (basket_label,t["side"],len(t.get("legs") or [])))
     sess["_prev"] = cur
 
 

@@ -41,6 +41,92 @@ function dtl(key, def, ...kids) {
 }
 // The historical subject is independent of the active options workspace.
 const mappedDraft = {asset:'EQUITY', segment:'NSE_EQ', security_id:'', interval:'15', day:''};
+function mappedScenarioLine(points,marks,label){
+  const canvas=h('canvas',{width:640,height:185,role:'img','aria-label':label,style:'display:block;width:100%;max-width:640px;height:auto'});
+  const ctx=canvas.getContext?.('2d');
+  const series=[...points,...marks].filter(p=>Number.isFinite(p.x)&&Number.isFinite(p.y));
+  if(!ctx||!points.length||!series.length)return canvas;
+  const xs=series.map(p=>p.x),ys=series.map(p=>p.y);
+  const x0=Math.min(...xs),x1=Math.max(...xs),y0=Math.min(...ys),y1=Math.max(...ys);
+  const px=x=>55+(x-x0)/(x1-x0||1)*570,py=y=>160-(y-y0)/(y1-y0||1)*145;
+  ctx.fillStyle='#111c2b';ctx.fillRect(0,0,640,185);ctx.strokeStyle='#526174';ctx.lineWidth=1;
+  for(const y of [y0,y1]){ctx.beginPath();ctx.moveTo(55,py(y));ctx.lineTo(625,py(y));ctx.stroke();}
+  ctx.fillStyle='#e2e8f0';ctx.font='11px sans-serif';ctx.fillText(y1.toFixed(2),4,15);ctx.fillText(y0.toFixed(2),4,160);
+  if(y0<0&&y1>0){ctx.beginPath();ctx.moveTo(55,py(0));ctx.lineTo(625,py(0));ctx.stroke();}
+  ctx.beginPath();ctx.strokeStyle='#69b5f5';ctx.lineWidth=2;
+  points.forEach((p,i)=>{if(i===0)ctx.moveTo(px(p.x),py(p.y));else ctx.lineTo(px(p.x),py(p.y));});
+  ctx.stroke();
+  if(points.length===1){ctx.fillStyle="#69b5f5";ctx.beginPath();ctx.arc(px(points[0].x),py(points[0].y),3,0,Math.PI*2);ctx.fill();}
+  for(const p of marks){ctx.fillStyle=p.kind==='model_entry'?'#6ee7a7':'#fbbf24';ctx.beginPath();ctx.arc(px(p.x),py(p.y),4,0,Math.PI*2);ctx.fill();}
+  return canvas;
+}
+function mappedScenarioReceiptMatches(m,r,units){
+  const hash=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
+  const b=m?.source_snapshot?.binding,code=m?.component_sha256;
+  const codeNames=['engine','mapped_model','mapped_session','setup_sources','setup_evidence'];
+  const codeValid=!!code&&codeNames.every(k=>code[k]===null||hash(code[k]));
+  const reproducible=codeValid&&codeNames.every(k=>hash(code[k]));
+  let exported;
+  try{exported=typeof r.model_export==='string'&&JSON.parse(r.model_export);}catch{return false;}
+  const equal=(a,b)=>{
+    if(a===b)return true;
+    if(!a||!b||typeof a!=='object'||typeof b!=='object'||Array.isArray(a)!==Array.isArray(b))return false;
+    const keys=Object.keys(a);
+    return keys.length===Object.keys(b).length&&keys.every(k=>Object.hasOwn(b,k)&&equal(a[k],b[k]));
+  };
+  if(!exported||!equal(exported,m))return false;
+  return !!(m&&codeValid&&m.engine_sha256===code.engine&&m.model_code_sha256===code.mapped_model&&m.reproduction_eligible===reproducible&&m.schema_version===1&&m.scope==='historical_price_scenario'&&m.execution_eligible===false&&
+    m.day===r.day&&m.units_per_lot===units&&hash(m.receipt_sha256)&&hash(m.source_sha256)&&
+    b&&r.binding&&['source','instrument','segment','security_id','interval','series_id'].every(k=>b[k]===r.binding[k])&&
+    Array.isArray(m.source_snapshot.rows)&&m.source_snapshot.rows.length===r.bars&&
+    Array.isArray(m.trades)&&Array.isArray(m.chart?.candles)&&m.chart.candles.length===r.bars&&
+    Array.isArray(m.chart.markers)&&Array.isArray(m.chart.equity)&&Array.isArray(m.chart.payoffs)&&
+    Number.isFinite(m.chart.drawdown)&&m.input_snapshot?.general?.mapped_series?.series_id===b.series_id);
+}
+function mappedScenarioReport(m,exportJson){
+  const host=h('section',{class:'card','aria-label':'Mapped historical scenario report',style:'overflow-wrap:anywhere'},
+    h('b',{},'Historical model only · '+m.currency),
+    h('div',{},'Gross '+m.gross.toFixed(2)+' · costs '+m.costs.toFixed(2)+' · net '+m.net.toFixed(2)),
+    h('div',{},'Closed-trade drawdown '+m.chart.drawdown.toFixed(2)+' ('+m.currency+')'),
+    h('div',{},'Assumed units/lot '+m.units_per_lot+' · source SHA-256 '+m.source_sha256),
+    h('div',{},'Receipt SHA-256 '+m.receipt_sha256),
+    h('div',{class:'note'},'Engine SHA-256 '+(m.engine_sha256||'Unavailable')+' · model code SHA-256 '+(m.model_code_sha256||'Unavailable')),
+    h('div',{class:'note'},m.reproduction_eligible?'Exact code component identities retained for replay.':'Exact reproduction unavailable: one or more code identities are missing.'));
+  const marks=m.chart.markers.map(p=>({x:p.minute,y:p.price,kind:p.kind}));
+  host.append(h('p',{class:'note'},'Observed close chart · green entry / amber exit markers are modeled, not actual orders.'),
+    mappedScenarioLine(m.chart.candles.map(p=>({x:p.minute,y:p.close})),marks,'Observed close chart with modeled entry and exit markers'));
+  for(const t of m.trades){
+    const details=h('details',{},h('summary',{},t.side+' '+t.quantity+' · '+t.entry+' @ '+t.entry_price+' → '+t.exit+' @ '+t.exit_price+' · net '+t.net.toFixed(2)+' · '+t.reason),
+      h('p',{},'Entry liquidity: '+t.entry_liquidity+' · gross '+t.gross.toFixed(2)+' · costs '+t.costs.toFixed(2)));
+    for(const e of t.exits)details.append(h('div',{},'Modeled exit · '+e.quantity+' @ '+e.price+' · '+e.liquidity));
+    host.append(details);
+  }
+  if(m.chart.equity.length){
+    host.append(h('p',{class:'note'},'Closed-trade cumulative modeled net'),
+      mappedScenarioLine([{x:-1,y:0},...m.chart.equity.map(p=>({x:p.trade_index,y:p.net}))],[],'Closed-trade modeled net curve'));
+  }
+  if(m.chart.payoffs.length){
+    const payoff=h('div',{}),picker=h('select',{'aria-label':'Modeled trade payoff'},...m.chart.payoffs.map((p,i)=>
+      h('option',{value:i},'Trade '+(p.trade_index+1)+' · '+m.trades[p.trade_index].side)));
+    const show=()=>{
+      const p=m.chart.payoffs[Number(picker.value)]||m.chart.payoffs[0];
+      const values=p.points.map(v=>v.gross);
+      payoff.replaceChildren(h('p',{},'Gross-only modeled payoff · initial position · observed price range '+p.observed_low+'–'+p.observed_high),
+        h('div',{},'Gross break-even '+p.break_even_gross+' · range '+Math.min(...values).toFixed(2)+' to '+Math.max(...values).toFixed(2)),
+        mappedScenarioLine(p.points.map(v=>({x:v.price,y:v.gross})),[],'Gross linear hypothetical payoff over observed session price range'));
+    };
+    picker.onchange=show;show();host.append(F('Modeled trade payoff',picker),payoff);
+  }else host.append(h('p',{class:'note'},'No modeled entry; payoff unavailable. Observed source chart remains available.'));
+  for(const limit of m.limitations)host.append(h('div',{class:'note'},limit));
+  host.append(h('details',{},h('summary',{},'Recorded model input snapshot'),h('pre',{style:'white-space:pre-wrap;overflow-wrap:anywhere;max-height:360px;overflow:auto'},JSON.stringify(m.input_snapshot,null,2))),
+    h('button',{type:'button',class:'btn s',on:{click:()=>{
+      const url=URL.createObjectURL(new Blob([exportJson],{type:'application/json'}));
+      const link=h('a',{href:url,download:'gb-mapped-model-'+m.receipt_sha256.slice(0,12)+'.json'});
+      try{document.body.append(link);link.click();}finally{link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}
+    }}},m.reproduction_eligible?'Download reproducible model JSON':'Download model evidence JSON'),
+    h('p',{class:'note'},'Export includes exact stored source rows, consumed settings and report evidence. This private model is not a saved Strategy Library backtest or an execution authorization.'));
+  return host;
+}
 function mappedSessionPanel() {
   const segments = {EQUITY:['NSE_EQ','BSE_EQ'], INDEX:['IDX_I'], FUTIDX:['NSE_FNO','BSE_FNO'],
     FUTSTK:['NSE_FNO','BSE_FNO'], OPTIDX:['NSE_FNO','BSE_FNO'], OPTSTK:['NSE_FNO','BSE_FNO']};
@@ -94,17 +180,10 @@ function mappedSessionPanel() {
       if (r.state!=='reviewed') { output.textContent=r.state.replaceAll('_',' '); return; }
       if(r.instrument!==subject.value||r.segment!==exchange.value||r.security_id!==security.value||
          r.day!==date.value||r.interval!==Number(interval.value)||r.execution_eligible!==false||
-         (runModel && (!r.model||r.model.scope!=='historical_price_scenario'||r.model.execution_eligible!==false||
-                         r.model.units_per_lot!==Number(units.value)))) throw Error('Historical scenario receipt does not match the request.');
+         (runModel && !mappedScenarioReceiptMatches(r.model,r,Number(units.value)))) throw Error('Historical scenario receipt does not match the request.');
       output.replaceChildren(h('b',{},r.instrument+' · '+r.segment+' '+r.security_id+' · '+r.day+' IST'),
         h('div',{},r.bars+' historical candles · Dhan · '+r.interval+' min'));
-      if (r.model) {
-        const m=r.model;
-        output.append(h('b',{},'Historical model only · '+m.currency),h('div',{},'Gross '+m.gross.toFixed(2)+' · costs '+m.costs.toFixed(2)+' · net '+m.net.toFixed(2)),
-          h('div',{},'Assumed units/lot '+m.units_per_lot+' · source SHA-256 '+m.source_sha256));
-        for(const t of m.trades) output.append(h('div',{},t.side+' '+t.quantity+' · '+t.entry+' @ '+t.entry_price+' → '+t.exit+' @ '+t.exit_price+' · net '+t.net.toFixed(2)+' · '+t.reason));
-        for(const limit of m.limitations) output.append(h('div',{},limit));
-      }
+      if (runModel) output.append(mappedScenarioReport(r.model,r.model_export));
       if (!binding) output.append(h('button',{type:'button',class:'btn g',on:{click:()=>{
         if (snapshot!==JSON.stringify(S)) { output.textContent='Draft changed. Review again.'; return; }
         S.general.mapped_series=r.binding; setActive(null); persist(); renderBuild();
@@ -127,6 +206,27 @@ function mappedSessionPanel() {
     'Historical instrument rule review';
   return dtl('mapped-session', !!binding, h('summary',{},title), body);
 }
+function pairedIndexPanel(){
+  const codes=['N50','BN','FIN','SEN'],primary=META?.info?.inst,selected=S.general.secondary_index||'';
+  const mapped=!!S.general.mapped_series,enabled=codes.includes(primary)&&!mapped;
+  const choices=codes.filter(x=>x!==primary&&enabled);
+  if(selected&&!choices.includes(selected))choices.push(selected);
+  const control=h('select',{'aria-label':'Pinned secondary index (historical research only)',disabled:!enabled&&!selected},
+    h('option',{value:'',selected:!selected},'None'),
+    ...choices.map(x=>h('option',{value:x,selected:x===selected,disabled:x===primary||!enabled},x+(x===primary||!enabled?' (unavailable)':''))));
+  control.onchange=()=>{
+    const next=control.value;
+    if(next&&!codes.includes(next)||next&&(next===primary||!enabled)){
+      control.value=selected;return;
+    }
+    if(next)S.general.secondary_index=next;else delete S.general.secondary_index;
+    setActive(null);persist();renderBuild();
+  };
+  return h('div',{class:'card'},h('div',{class:'body'},
+    F('Pinned secondary index (historical research only)',control),
+    h('div',{class:'note'},'Primary '+(codes.includes(primary)?primary:'unavailable')+' · exact legacy index-minute source. Use ref_open / ref_high / ref_low / ref_close / ref_volume in saved spot rules or formulas.'),
+    h('div',{class:'note'},'Save to Secure Library, then Screener → Saved Strategy Historical Entry Conditions. Both index sessions are read in one historical snapshot; missing minutes remain unknown. Standard Backtest, Paper and Live are unavailable for a secondary binding.')));
+}
 function renderBuild() {
   SW = [];
   const root = $('#t-build');
@@ -140,6 +240,7 @@ function renderBuild() {
     h('button', {id:'strategy_payoff', class:'btn g', disabled:!S.cases.length || !!S.general.mapped_series, on:{click:()=>openPayoff(Math.max(0,S.cases.findIndex(c=>c.on)))}}, 'Payoff & Risk'),
     h('div', {class:'note', style:'flex:1 1 100%'}, 'Single BUY/SELL বা multi-leg case বেছে hypothetical payoff দেখুন। Historical preview; live expiry/quote নয়।'))));
   if (document.body.dataset.privateBuilder) root.append(mappedSessionPanel());
+  root.append(pairedIndexPanel());
   root.append(dtl('gen', true, h('summary', {}, '① সাধারণ সেটিংস'),
     h('div', {class: 'body'},
       META.datasets ? F('ইনডেক্স (কোন ডেটায় ব্যাকটেস্ট)', h('select', {on: {change: async ev => { ev.target.disabled = true; const ok = await loadDS(ev.target.value); if (!ok) renderBuild(); }}}, ...META.datasets.map(d => h('option', {value: d.inst, selected: d.inst === META.info.inst}, d.name + (d.contracts ? '' : ' (অপশন নেই)'))))) : null,
@@ -213,8 +314,10 @@ try{
 }catch(_){}
 function conditionSourceCatalog(){
   const rows=Array.isArray(META?.sources)?META.sources:[];
-  const seen=new Set();
+  const seen=new Set(),used=conditionSourcesUsed();
   return rows.filter(row=>{
+    if(Array.isArray(row)&&typeof row[0]==='string'&&row[0].startsWith('ref_')&&
+       !S?.general?.secondary_index&&!used.has(row[0]))return false;
     if(!Array.isArray(row)||typeof row[0]!=='string'||typeof row[1]!=='string'||typeof row[2]!=='string'||seen.has(row[0]))return false;
     seen.add(row[0]);return true;
   });
@@ -383,10 +486,10 @@ const MIR_SWAP = {orbh: 'orbl', orbl: 'orbh', donhi: 'donlo', donlo: 'donhi', bb
 const MIR_OP = {cross_above: 'cross_below', cross_below: 'cross_above', above: 'below', below: 'above', rising: 'falling', falling: 'rising'};
 const MIR_NEUTRAL = new Set(['adx', 'atr', 'volume', 'volsma', 'bbw', 'rng', 'body', 'bodyp', 'bodyatr', 'uw', 'lw', 'uwp', 'lwp', 'minsopen', 'cprw', 'orbr', 'gap', 'insb', 'nr7', 'rvol', 'number']);
 function caseHasFormula(c){
-  return ['entry','exit'].some(part=>(c[part]||[]).some(s=>s.left_formula||s.right_formula));
+  return ['entry','exit'].some(part=>(c[part]||[]).some(s=>s.left_formula||s.right_formula||String(s.l).startsWith('ref_')||String(s.r).startsWith('ref_')));
 }
 function mirrorCase(c) {
-  if(caseHasFormula(c))throw Error('Custom formulas must be mirrored explicitly by the user.');
+  if(caseHasFormula(c))throw Error('Custom formulas and secondary-index conditions must be mirrored explicitly by the user.');
   const m = JSON.parse(JSON.stringify(c));
   m.opt = c.opt === 'CE' ? 'PE' : 'CE'; m.name = c.name + ' → ' + m.opt + ' মিরর';
   const fl = s => {
@@ -647,7 +750,7 @@ function caseCard(ci) {
   const body = h('div', {class: 'body'});
   body.append(h('div', {style: 'flex:1 1 100%;display:flex;gap:7px;flex-wrap:wrap'},
     h('button', {class: 'btn s', on: {click: () => { S.cases.splice(ci + 1, 0, JSON.parse(JSON.stringify(c))); S.cases[ci + 1].name += ' copy'; persist(); renderBuild(); $('#status').textContent = '✓ Case কপি হয়েছে (নিচে)'; }}}, '⎘ হুবহু কপি'),
-    h('button', {class: 'btn s', disabled:caseHasFormula(c),title:caseHasFormula(c)?'Custom formulas require manual mirroring':'',on: {click: () => { S.cases.splice(ci + 1, 0, mirrorCase(c)); persist(); renderBuild(); $('#status').textContent = '✓ ' + (c.opt === 'CE' ? 'PE' : 'CE') + ' মিরর তৈরি — শর্তগুলো চোখে দেখে নিন'; }}}, '🔁 ' + (c.opt === 'CE' ? 'PE' : 'CE') + ' মিরর কপি')),
+    h('button', {class: 'btn s', disabled:caseHasFormula(c),title:caseHasFormula(c)?'Custom formulas and secondary rules require manual mirroring':'',on: {click: () => { S.cases.splice(ci + 1, 0, mirrorCase(c)); persist(); renderBuild(); $('#status').textContent = '✓ ' + (c.opt === 'CE' ? 'PE' : 'CE') + ' মিরর তৈরি — শর্তগুলো চোখে দেখে নিন'; }}}, '🔁 ' + (c.opt === 'CE' ? 'PE' : 'CE') + ' মিরর কপি')),
     F('Case নাম', txtCtl(p + '.name')),
     FC('চালু', chkCtl(p + '.on')),
     F('⚡ Quick Template', (() => { const sl = h('select', {}, h('option', {value: ''}, '— বেছে নিন —'), ...Object.keys(META.case_templates).map(k => h('option', {value: k}, META.case_templates[k].name))); sl.addEventListener('change', () => { if (sl.value && confirm('এই Case-এর ট্রিগার/বাস্কেট/লেগ টেমপ্লেট দিয়ে বদলাবে। চালিয়ে যাবেন?')) applyTemplate(ci, sl.value); else sl.value = ''; }); return sl; })()),

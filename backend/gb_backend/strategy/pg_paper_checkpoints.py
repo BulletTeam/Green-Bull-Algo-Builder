@@ -270,16 +270,18 @@ def checkpoint_chart(row,run_id):
                 marker_source="paper_model_ledger"
     if len(markers)>400:truncated=True;markers=markers[-400:]
     markers.sort(key=lambda m:m["time_ms"])
+    from .paper_receipt import project_paper_receipt
+    receipt=project_paper_receipt(row,marker_source)
     return {"run_id":str(run_id),"execution_mode":"paper","instrument":row["instrument"],
         "route_binding":row["route_binding"],"checkpoint_status":row["status"],
         "version":row["version"],"observed_minute":now,"bars":bars,"markers":markers,
         "markers_truncated":truncated,"marker_source":marker_source,"source":"checkpoint_completed_spot",
-        "execution_evidence":s.get("execution_evidence"),
+        "execution_evidence":s.get("execution_evidence"),"paper_receipt":receipt,
         "builder_signals":builder_signal_projection(s.get("_builder_entry_rules"),row,run_id,bars),
         "worker_liveness":"not_checked","live_orders_enabled":False}
 
 def read_chart(c,owner,run_id):
-    row=q(c,"""SELECT snapshot,execution_mode,instrument,route_binding,status,version,strategy_revision
+    row=q(c,"""SELECT snapshot,execution_mode,instrument,route_binding,status,version,strategy_id,strategy_revision
                FROM gb_private.strategy_runs WHERE owner_id=:u AND run_id=:r""",
           u=owner,r=run_id).mappings().first()
     if row is None:raise Denied("not_found")
