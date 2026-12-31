@@ -178,3 +178,39 @@ class DailyPortfolioLimits(unittest.TestCase):
                 finally:
                     gb.stop_replay_supervisor();gb.REPLAY_SLOTS.clear()
             store.db.close()
+
+    def test_existing_basket_reentry_and_roll_are_explicitly_not_global_exposure_stop(self):
+        D,first=self.fixture()
+        a=self.basket("A")
+        b=self.basket("B existing",stop=0);b["basket"]={"reentry":1,"reentry_mode":"asap"}
+        b["legs"][0]["sl"]={"mode":"pts","val":10}
+        raw=self.settings([a,b,self.basket("C later","09:24")],
+                          **{"from":gb.day_str(first),"to":gb.day_str(first)})
+        r=self.run_model(D,raw,light="trades")
+        gate=r["meta"]["daily_portfolio_realized_limit"]
+        self.assertEqual(gate["entry_scope"],"new_case_or_serial_trade_start_only")
+        self.assertEqual(gate["existing_basket_actions"],"continue_saved_exit_roll_reentry_rules")
+        self.assertFalse(gate["account_exposure_gate"])
+        self.assertEqual([t["case_index"] for t in r["trades"]],[0,1])
+        self.assertTrue(any(l["entry_minute"]>gate["cutoffs"][0]["minute"] for l in r["trades"][1]["legs"]))
+        self.assertTrue(any("রি-এন্ট্রি" in e for e in r["trades"][1]["events"]))
+        # Separate exact roll fixture: new case C remains blocked but B's
+        # existing saved adjustment closes old PE/replaces with PE 96.
+        D,first=self.fixture()
+        for key,ct in list(D.opt.items()):
+            t=ct[0];p=gb.np.full(len(t),100. if key[1]=="CE" else 50.)
+            p[(t//1440==first)&(t%1440>=562)]=102. if key[1]=="CE" else 48.
+            if key[1]=="PE" and key[2]==96.:p[(t//1440==first)&(t%1440>=563)]=101.
+            D.opt[key]=(t,p.copy(),p.copy(),p.copy(),p.copy())
+        a=self.basket("A",side="SELL")
+        b=self.basket("B existing",stop=0,side="SELL")
+        b["legs"][1]["action"]="SELL"
+        for leg in b["legs"]:leg["role"]="main"
+        b["basket"]=dict(adjust=True,adj_ratio=2.05,adj_delta=0,adj_max=1,adjust_search_steps=2)
+        raw=self.settings([a,b,self.basket("C later","09:24")],day_loss=20,
+                          **{"from":gb.day_str(first),"to":gb.day_str(first)})
+        r=self.run_model(D,raw,light="trades")
+        self.assertEqual([t["case_index"] for t in r["trades"]],[0,1])
+        self.assertTrue(any("Roll PE 95 → 96" in e for e in r["trades"][1]["events"]))
+        self.assertTrue(any(l["strike"]==96. and l["entry_minute"]>r["meta"]["daily_portfolio_realized_limit"]["cutoffs"][0]["minute"]
+                            for l in r["trades"][1]["legs"]))

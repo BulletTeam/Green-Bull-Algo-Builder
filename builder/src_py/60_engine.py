@@ -1163,10 +1163,13 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
     if _daily_portfolio_expected is not None:
         meta["daily_portfolio_realized_limit"]={"basis":"closed_model_trade_net_by_completed_minute",
             "same_minute_entries":"not_retroactively_blocked",
+            "entry_scope":"new_case_or_serial_trade_start_only",
+            "existing_basket_actions":"continue_saved_exit_roll_reentry_rules",
+            "account_exposure_gate":False,
             "plan_mode":"fixed_full_prepass" if G["size_mode"]=="fixed" else "exact_daily_recomputation",
             "cutoffs":[_daily_portfolio_cutoffs[d] for d in sorted(_daily_portfolio_cutoffs)],
             "execution_eligible":False,"live_orders_enabled":False}
-        meta["warn"].append("Model closed-trade daily entry cutoff: %d observed session(s); later entries gated, existing trades retained; not intraminute or broker risk."%
+        meta["warn"].append("Model closed-trade daily cutoff: %d observed session(s); later new case/trade starts gated. Existing basket exit, roll and re-entry rules continue. Not a no-new-exposure, MTM or broker risk stop."%
                             len(_daily_portfolio_cutoffs))
     if light == "trades":
         validate_model_trade_pnl(trades)
