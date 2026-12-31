@@ -50,9 +50,36 @@ def report_inputs(engine, settings, binding):
     return result
 
 
+def mapped_volume_count(value):
+    """Retained integer or safe integral REAL only; never round an unsafe count.
+
+    Dhan's ordinary SQLite archive uses REAL affinity. A REAL at/above 2^53
+    cannot prove the original integer, unlike a retained INTEGER from an
+    exact typed archive. This is source evidence, not order-book depth.
+    """
+    if type(value) is int:
+        return value if 0<=value<2**63 else None
+    if type(value) is float and math.isfinite(value) and 0<=value<2**53 and value.is_integer():
+        return int(value)
+    return None
+
+
+def mapped_liquidity_evidence(engine,rows,data,minute):
+    previous=int(minute)-1
+    idx=int(engine.np.searchsorted(data.t,previous))
+    observed=(previous//1440==int(minute)//1440 and idx<len(rows) and int(data.t[idx])==previous)
+    raw=rows[idx][5] if observed else None
+    count=mapped_volume_count(raw)
+    return dict(state="unknown" if count is None else "observed_positive" if count>0 else "observed_zero",
+                basis="previous_completed_source_minute",expected_minute=previous,
+                source_minute=previous if observed else None,volume=count,
+                volume_exact=str(count) if count is not None else None,
+                count_origin=("retained_integer" if type(raw) is int else "safe_integral_real") if count is not None else None)
+
+
 def model_charts(engine, rows, data, trades):
     """Observed minute close/OHLC plus explicitly modeled trade markers/payoff."""
-    candles=[dict(minute=int(m),time=engine.hm_str(int(m)),open=r[1],high=r[2],low=r[3],close=r[4],volume=r[5])
+    candles=[dict(minute=int(m),time=engine.hm_str(int(m)),open=r[1],high=r[2],low=r[3],close=r[4],volume=mapped_volume_count(r[5]))
              for m,r in zip(data.t,rows)]
     markers=[];payoffs=[];equity=[];running=peak=drawdown=0.
     lo=min(r[3] for r in rows);hi=max(r[2] for r in rows)
@@ -149,23 +176,25 @@ def simulate(engine, settings, binding, rows, data, sources, bars, available, un
             raise ValueError("Non-finite modeled result")
         cursor = r["exit_t"]
         state["cum"] += r["net"]
-        def liquidity(minute):
-            idx = int(np.searchsorted(data.t, minute))
-            volume = rows[idx][5] if idx < len(rows) and int(data.t[idx]) == minute else None
-            return "unknown" if volume is None else "observed_positive" if volume > 0 else "observed_zero"
+        entry_evidence=mapped_liquidity_evidence(engine,rows,data,te)
+        exits=[]
+        for e in r["exit_events"]:
+            evidence=mapped_liquidity_evidence(engine,rows,data,e["minute"])
+            exits.append(dict(e,liquidity=evidence["state"],liquidity_evidence=evidence))
         trades.append(dict(entry=engine.hm_str(te), exit=engine.hm_str(cursor),
                            entry_price=r["entry_eff"], exit_price=r["exit_eff"],
                            entry_minute=te, exit_minute=cursor, side=case["action"],
                            lots=r["qty"] // units, quantity=r["qty"], reason=r["reason"],
                            gross=r["gross"], costs=r["costs"], net=r["net"],
-                           entry_liquidity=liquidity(te),
-                           exits=[dict(e, liquidity=liquidity(e["minute"])) for e in r["exit_events"]]))
+                           entry_liquidity=entry_evidence["state"],entry_liquidity_evidence=entry_evidence,
+                           exits=exits))
     from .mapped_session import IST
     source=dict(binding=dict(binding),rows=[list(r) for r in rows])
     charts=model_charts(engine,rows,data,trades)
     components=component_digests(engine)
     receipt=dict(schema_version=1,scope="historical_price_scenario", execution_eligible=False,
                 quantity_basis="user_assumption_not_broker_metadata", units_per_lot=units,
+                liquidity_basis="previous_completed_source_minute",
                 price_basis="exact_mapped_option_premium" if premium_option else "exact_mapped_ohlc",
                 expiry_payoff_available=False, broker_contract_metadata_verified=False,
                 currency="model_points" if kind == "INDEX" else "model_INR",
@@ -177,6 +206,7 @@ def simulate(engine, settings, binding, rows, data, sources, bars, available, un
                 gross=sum(t["gross"] for t in trades),costs=sum(t["costs"] for t in trades),net=state["cum"],
                 chart=charts,limitations=["One completed session; one single-leg case; no portfolio or expiry selection.",
                     "Observed OHLC prices and assumed quantities/costs, not actual fills, margin or market depth.",
+                    "Previous completed minute count evidence only; invalid/unsafe counts unknown; never order-book depth or actual fills.",
                     "Liquidity observations never filter, resize or modify modeled P/L.",
                     "Gross payoff is static initial quantity within observed price bounds; no future fees, fills or predictions.",
                     "Stored observations, not independently certified acquisition history; export is an integrity receipt, not broker authority."] +

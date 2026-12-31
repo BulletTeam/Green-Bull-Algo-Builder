@@ -128,6 +128,16 @@ def mapped_report_browser_acceptance(kind="FUTSTK",width=390):
         fixture.settings["cases"][0].update(trigger="time",entry_time="09:20",exit=[])
         fixture.db.execute("UPDATE bars SET o=110,h=111,l=109,c=110 WHERE series_id=? AND ts=?",
                            (key,fixture.start+15*60))
+        if kind=="OPTSTK":
+            fixture.make_integer_volume_archive()
+            fixture.db.execute("UPDATE bars SET volume=? WHERE series_id=? AND ts=?", (2**53+1,key,fixture.start+4*60))
+            fixture.db.execute("UPDATE bars SET volume=0 WHERE series_id=? AND ts=?", (key,fixture.start+14*60))
+        else:
+            fixture.db.execute("UPDATE bars SET volume=? WHERE series_id=? AND ts=?",
+                               (0 if kind=="FUTSTK" else 2,key,fixture.start+4*60))
+            fixture.db.execute("UPDATE bars SET volume=? WHERE series_id=? AND ts=?",
+                               (.5 if kind=="FUTSTK" else None,key,fixture.start+14*60))
+        fixture.db.execute("UPDATE bars SET volume=999999 WHERE series_id=? AND ts=?", (key,fixture.start+5*60))
         fixture.db.execute("UPDATE bars SET volume=9007199254740992 WHERE series_id=? AND ts=?", (key,fixture.start))
         fixture.db.commit()
         response=fixture.model(kind,"NSE_FNO",65)
@@ -166,6 +176,10 @@ def mapped_report_browser_acceptance(kind="FUTSTK",width=390):
         else:
             assert report.get_by_role("img",name="Observed close chart with modeled entry and exit markers").is_visible()
             assert report.get_by_role("img",name="Gross linear hypothetical payoff over observed session price range").is_visible()
+        report.locator("details").filter(has_text="Entry liquidity:").first.locator("summary").click()
+        count={"FUTSTK":"0","OPTIDX":"2","OPTSTK":"9007199254740993"}[kind]
+        assert report.get_by_text("Previous completed 09:19 IST · Volume "+count,exact=False).is_visible()
+        assert report.get_by_text("Previous completed 09:29 IST · Volume "+("0" if kind=="OPTSTK" else "unavailable"),exact=False).is_visible()
         assert page.evaluate("lastMappedRequest.body.model_units")==65
         assert page.evaluate("lastMappedRequest.body.instrument")==kind
         with page.expect_download() as download_info:
@@ -175,7 +189,11 @@ def mapped_report_browser_acceptance(kind="FUTSTK",width=390):
         downloaded=json.loads(Path(download.path()).read_text())
         assert downloaded==response["model"]
         assert downloaded["source_snapshot"]["rows"][0][5]==9007199254740992.0
-        assert type(downloaded["source_snapshot"]["rows"][0][5]) is float
+        assert type(downloaded["source_snapshot"]["rows"][0][5]) is (int if kind=="OPTSTK" else float)
+        if kind=="OPTSTK":
+            assert downloaded["source_snapshot"]["rows"][4][5]==2**53+1
+            assert type(downloaded["source_snapshot"]["rows"][4][5]) is int
+            assert downloaded["trades"][0]["entry_liquidity_evidence"]["volume_exact"]=="9007199254740993"
         assert Path(download.path()).read_text()==response["model_export"]
         assert reproduce(mapped_engine,downloaded)==downloaded
         assert not errors,errors
