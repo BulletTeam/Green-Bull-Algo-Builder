@@ -377,6 +377,20 @@ def _quant_scanner(browser, origin, alice, bob):
         expect(advanced.get_by_role("img",name="Exact same-minute straddle",exact=True)).to_be_visible()
         expect(advanced.get_by_role("img",name="Synthetic signed option-price difference",exact=True)).to_be_visible()
         expect(advanced).to_contain_text("spot_unavailable")
+        greek_source=result["report"]["greeks_evidence"]
+        assert greek_source["provider_reported"] is False and greek_source["per_unit"] is True
+        assert all(x["known"]==2 and x["unavailable"]==1 for x in greek_source["contracts"])
+        ce_series=next(x for x in result["report"]["series"] if x["contract"]["option_type"]=="CE")
+        assert ce_series["points"][0]["model_greeks"] is None
+        n=len(research_requests)
+        greek=advanced.locator("details").filter(has=p.get_by_text("Modeled Greeks · BANKNIFTY 24000 CE",exact=True))
+        greek.get_by_text("Modeled Greeks · BANKNIFTY 24000 CE",exact=True).click()
+        greek.get_by_label("Model Greek measure",exact=True).select_option("gamma")
+        expect(greek.get_by_role("img",name="Fixed-assumption model Gamma timeflow",exact=True)).to_be_visible()
+        expect(greek).to_contain_text("spot_unavailable")
+        expect(greek).to_contain_text("per option unit · fixed user IV/rate")
+        assert len(research_requests)==n,"model Greek switching unexpectedly made a data request"
+        print("HISTORICAL MODEL GREEKS PASS: same matched source, fixed assumptions, explicit unavailable, lazy Gamma chart with no new request")
         assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
         advanced.get_by_role("button",name="Close chart research",exact=True).click()
         expect(advanced.locator('[data-chart-research-host]')).to_be_empty()

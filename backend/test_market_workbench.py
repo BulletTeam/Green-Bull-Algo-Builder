@@ -122,6 +122,26 @@ class MarketWorkbenchTests(unittest.TestCase):
         self.assertFalse(r["volatility_evidence"]["provider_reported"])
         self.assertFalse(r["volatility_evidence"]["execution_eligible"])
 
+    def test_historical_model_greeks_match_canonical_fixed_inputs_and_unavailable(self):
+        from gb_backend.ai.derivative_research import _engine
+        from gb_backend.ai.model_greeks import unit_model_greeks,GREEK_UNITS
+        engine=_engine();report=historical_research(bundle(),dict(iv_pct='20',rate_pct='5'),engine=engine)
+        source=report['greeks_evidence'];self.assertFalse(source['provider_reported']);self.assertTrue(source['per_unit']);self.assertEqual(source['assumptions_basis'],'fixed_user_iv_rate')
+        years=(datetime.fromisoformat(EXP+'T15:30:00+05:30')-datetime.fromisoformat(DAY+'T09:16:00+05:30')).total_seconds()/(365*86400)
+        for series,side in zip(report['series'],('CE','PE')):
+            point=series['points'][0];expected=unit_model_greeks(engine,100,100,years,.2,side,.05)
+            self.assertEqual(set(point['model_greeks']),set(GREEK_UNITS))
+            self.assertEqual(point['model_greeks_state'],'fixed_user_assumptions')
+            for k in GREEK_UNITS:self.assertAlmostEqual(float(point['model_greeks'][k]),float(expected[k]),places=9)
+            self.assertIsNone(series['points'][-1]['model_greeks']);self.assertEqual(series['points'][-1]['model_greeks_state'],'spot_unavailable')
+        self.assertTrue(all(x['known']==2 and x['unavailable']==1 for x in source['contracts']))
+        expired=bundle();expired['expiry']=DAY;minute=BASE+374
+        expired['spot']=sample([(minute,100,100,100,100,1)])
+        for item in expired['items']:
+            item['contract']['expiry']=DAY;item['sample']=sample([(minute,1,1,1,1,1,1)])
+        result=historical_research(expired,dict(iv_pct='20',rate_pct='5'),engine=engine)
+        self.assertTrue(all(s['points'][0]['model_greeks'] is None and s['points'][0]['model_greeks_state']=='expiry_unavailable' for s in result['series']))
+
     def test_historical_exact_pairs_oi_and_model_accuracy(self):
         r=historical_research(bundle(),dict(iv_pct='20',rate_pct='5'))
         s=r['series'][0];self.assertEqual(s['accuracy']['paired'],2);self.assertEqual(s['points'][1]['oi_delta'],20);self.assertIsNone(s['points'][2]['oi_delta']);self.assertIsNone(s['points'][2]['model_close']);self.assertEqual(r['straddles'][0]['matched'],3);self.assertEqual(Decimal(r['straddles'][0]['points'][0]['observed_straddle']),10);self.assertEqual(r['levels'][0]['support_candidates'][0]['strike'],'100');self.assertFalse(r['observed_tick_ltp_available']);self.assertTrue(r['reversals']);self.assertEqual(r['oi_coverage'][0]['known'],2);self.assertEqual(r['oi_coverage'][0]['consecutive_net_change'],20);self.assertEqual(r['parity_summary'][0]['matched'],2);self.assertFalse(r['parity_summary'][0]['simultaneous_executable_quotes'])

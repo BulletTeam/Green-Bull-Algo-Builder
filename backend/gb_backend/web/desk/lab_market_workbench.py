@@ -149,6 +149,18 @@ function dockHistoricalResult(out,r,tool){const a=r.report;out.append(node('p',a
    labTable(part,['Close time','Option close','Spot close','Model-implied IV %','State'],s.points.map(x=>[x.close_time,x.observed_close,x.spot_close,x.implied_volatility_pct,x.iv_state]));
   });
  }
+ if(a.greeks_evidence){
+  const g=a.greeks_evidence;if(g.provider_reported!==false||g.assumptions_basis!=='fixed_user_iv_rate'||g.per_unit!==true||g.live!==false||g.execution_eligible!==false)throw Error('Invalid model Greek scope');
+  out.append(node('h4','Fixed-assumption model Greeks'),node('p',g.method));
+  labTable(out,['Exact contract','Known model Greeks','Unavailable'],g.contracts.map(x=>[x.contract.label||x.contract.symbol,x.known,x.unavailable]));
+  for(const s of a.series)engineDetails(out,'Modeled Greeks · '+(s.contract.label||s.contract.symbol),part=>{
+   const names={delta:'Delta',gamma:'Gamma',vega:'Vega',theta:'Theta',rho:'Rho'},[label,pick]=dockChoice('Model Greek measure',Object.entries(names),'delta'),view=node('div','');
+   const draw=()=>{view.replaceChildren(node('p',g.units[pick.value]+' · per option unit · fixed user IV/rate'));
+    dockNumericChart(view,s.points,[[names[pick.value],x=>x.model_greeks?.[pick.value]??null]],'Fixed-assumption model '+names[pick.value]+' timeflow');
+    labTable(view,['Close time','Matched spot','Model '+names[pick.value],'State'],s.points.map(x=>[x.close_time,x.spot_close,x.model_greeks?.[pick.value]??null,x.model_greeks_state]));};
+   pick.onchange=draw;part.append(label,view);draw();
+  });
+ }
  if(tool==='oi_timeflow')labTable(out,['Exact contract','Known OI minutes','Missing OI minutes','First OI','Last OI','Consecutive pairs','Sum of consecutive changes'],(a.oi_coverage||[]).map(x=>[x.contract,x.known,x.missing,x.first_oi,x.last_oi,x.consecutive_pairs,x.consecutive_net_change]));
  if(tool==='option_levels'){out.append(node('p','Retrospective selected-strike outcomes; not a reversal probability forecast.'));labTable(out,['Level kind','Observed outcomes','Reversed','Observed fraction (%)'],(a.outcome_summary||[]).map(x=>[x.kind,x.samples,x.reversed,x.observed_fraction_pct]));}
  if(tool==='parity')labTable(out,['Strike','Spot-matched closes','Option pairs without spot','Mean residual','Mean absolute residual','Simultaneous executable quotes'],(a.parity_summary||[]).map(x=>[x.strike,x.matched,x.missing_spot,x.mean_residual,x.mean_absolute_residual,String(x.simultaneous_executable_quotes)]));
