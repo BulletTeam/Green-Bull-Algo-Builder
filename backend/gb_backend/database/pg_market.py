@@ -1604,6 +1604,23 @@ class MarketMixin:
         with self.workspace(token) as (c,owner):
             saved=owned_revision(c,owner,body["strategy_id"],body["snapshot_hash"])
         start,end=date_window(body["start"],body["end"],dt.datetime.now(IST).date())
+        if saved["instrument"]=="MAPPED":
+            # This central Dhan archive is an owner/admin Data Centre source,
+            # not ordinary Workspace market data. Never attempt local/provider access.
+            reader=self._admin_market_reader(token)
+            if "context_start" in body or "spot_source" in body:raise Denied("mapped_setup_requires_exact_saved_source")
+            from .mapped_setup_archive import read_mapped_setup_archive
+            from gb_backend.strategy.setup_mapped_archive import evaluate_mapped
+            try:
+                binding=saved["settings"]["general"]["mapped_series"]
+                data=read_mapped_setup_archive(reader,binding,start,end)
+                result=evaluate_mapped(saved,data,start,end)
+            except (KeyError,AttributeError,OverflowError,IndexError,TypeError,ValueError):
+                raise Denied("mapped_setup_research_unavailable") from None
+            self._admin_market_reader(token)
+            with self.workspace(token) as (c,owner):
+                owned_revision(c,owner,body["strategy_id"],body["snapshot_hash"])
+            return result
         try:
             source=body.get("spot_source",SOURCE)
             if not isinstance(source,str) or source not in SOURCES:raise ValueError("invalid spot archive source")

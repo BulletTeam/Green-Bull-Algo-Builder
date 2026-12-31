@@ -2,7 +2,7 @@
 HTML = """
 <section aria-labelledby="setupScanHeading">
 <h4 id="setupScanHeading">Saved Strategy · Historical Entry Conditions</h4>
-<p>Read-only research of the exact saved strategy and index archive. Choose one retained spot archive explicitly; missing rows never substitute another archive. Raw OHLC, candle structure, ORB, finite-window MA, Bollinger, Donchian and observed-volume conditions are supported when all necessary inputs exist. Default mode keeps recursive indicators and earlier sessions unknown. Optional retained context uses an explicitly bounded complete chronological minute prefix and canonical Builder recursive/previous-session calculations; unknown missing days block context, no unbounded-history parity. The premium variant requires exactly one enabled saved condition case, one fixed-strike selected-expiry contract and reviewed complete derivative sessions. Exact selected-expiry/fixed-strike retained option sessions can provide single-contract premium condition evidence and multi-leg archive coverage. A separately supported pinned secondary index uses exact closed paired OHLC/volume buckets in default mode; retained context only supports one spot index. Dynamic mapping, exchange certification and full setup eligibility remain unknown; an occurrence is not a trade.</p>
+<p>Read-only research of the exact saved strategy and index archive. Choose one retained spot archive explicitly; missing rows never substitute another archive. Raw OHLC, candle structure, ORB, finite-window MA, Bollinger, Donchian and observed-volume conditions are supported when all necessary inputs exist. Default mode keeps recursive indicators and earlier sessions unknown. Optional retained context uses an explicitly bounded complete chronological minute prefix and canonical Builder recursive/previous-session calculations; unknown missing days block context, no unbounded-history parity. The premium variant requires exactly one enabled saved condition case, one fixed-strike selected-expiry contract and reviewed complete derivative sessions. Exact selected-expiry/fixed-strike retained option sessions can provide single-contract premium condition evidence and multi-leg archive coverage. A separately supported pinned secondary index uses exact closed paired OHLC/volume buckets in default mode; retained context only supports one spot index. Owner-only saved MAPPED equity/future revisions can use their exact centrally retained Dhan source on reviewed complete sessions. Dynamic mapping, exchange certification and full setup eligibility remain unknown; an occurrence is not a trade.</p>
 <div class="scan-controls">
 <label>Saved strategy revision<select id="setupScanStrategy"><option value="">Select saved strategy</option></select></label>
 <button id="setupScanRefresh" type="button">Refresh strategy revisions</button>
@@ -13,12 +13,14 @@ HTML = """
 <button id="setupScanRun" type="button" disabled>Check saved entry conditions</button>
 <button id="setupScanExport" type="button" disabled>Export setup research evidence</button>
 <button id="setupScanExcel" type="button" disabled>Export setup research Excel</button>
-</div><p id="setupScanStatus" role="status"></p><div id="setupScanResults"></div>
+</div><p id="setupScanMappedHint" hidden>Mapped revision uses its exact retained central Dhan archive (owner only), not the index spot selector or retained context.</p><p id="setupScanStatus" role="status"></p><div id="setupScanResults"></div>
 </section>
 """
 JS = r"""
 let setupScanGeneration=0,setupScanRefreshGeneration=0,setupScanItems=[],setupScanReceipt=null,setupScanBusy=false;
 function setupScanControls(){
+ const item=setupScanItems.find(i=>i.strategy_id===$('setupScanStrategy').value),mapped=item?.instrument==='MAPPED';
+ $('setupScanSource').disabled=mapped;$('setupScanContextStart').disabled=mapped;$('setupScanMappedHint').hidden=!mapped;if(mapped)$('setupScanContextStart').value='';
  $('setupScanRun').disabled=setupScanBusy||!$('setupScanStrategy').value||!$('setupScanStart').value||!$('setupScanEnd').value;
  $('setupScanExport').disabled=!setupScanReceipt;$('setupScanExcel').disabled=!setupScanReceipt;
 }
@@ -46,7 +48,10 @@ $('setupScanRefresh').onclick=async()=>{
  finally{if(gen===epoch&&rev===setupScanRefreshGeneration){$('setupScanRefresh').disabled=false;setupScanControls();}}
 };
 function setupScanReceiptMatches(r,item,start,end,contextStart=null,source='legacy_gb_spot'){
- if(!r||r.strategy_id!==item.strategy_id||r.snapshot_hash!==item.snapshot_hash||r.instrument!==item.instrument||r.source!==source||r.start!==start||r.end!==end||!(contextStart? ['spot_retained_context_entry_conditions','premium_retained_context_entry_conditions'].includes(r.scope):['spot_entry_condition_only','saved_entry_condition_research','paired_index_entry_condition_research'].includes(r.scope))||r.execution_eligible!==false||r.live!==false)return false;
+ const mapped=item.instrument==='MAPPED';
+ if(!r||r.strategy_id!==item.strategy_id||r.snapshot_hash!==item.snapshot_hash||r.instrument!==item.instrument||r.source!==source||r.start!==start||r.end!==end||!(mapped?r.scope==='mapped_saved_entry_conditions'&&!contextStart:contextStart? ['spot_retained_context_entry_conditions','premium_retained_context_entry_conditions'].includes(r.scope):['spot_entry_condition_only','saved_entry_condition_research','paired_index_entry_condition_research'].includes(r.scope))||r.execution_eligible!==false||r.live!==false)return false;
+ if(mapped&&(!r.mapped_binding||r.mapped_binding.source!=='dhan_intraday'||! /^[a-f0-9]{64}$/.test(r.mapped_binding.series_id||'')||! /^[a-f0-9]{64}$/.test(r.mapped_dataset_sha256||'')||r.mapped_identity&&
+   (r.mapped_identity.source_key!==r.mapped_binding.series_id||r.mapped_identity.archive!=='dhan'||r.mapped_identity.segment!==r.mapped_binding.segment||r.mapped_identity.instrument_kind!==r.mapped_binding.instrument||r.mapped_identity.interval_minutes!==r.mapped_binding.interval||! /^[a-f0-9]{64}$/.test(r.mapped_identity.series_id||''))))return false;
  if(contextStart&&(r.context_start!==contextStart||! /^[a-f0-9]{64}$/.test(r.context_archive_sha256||'')||!Array.isArray(r.context_days)||r.context_days.length<1||r.context_days.length>30||r.context_days[0].day!==contextStart||r.context_days.at(-1).day!==end||r.context_days.some((d,i)=>! /^[a-f0-9]{64}$/.test(d.observation_sha256||'')||i&&d.day<=r.context_days[i-1].day)))return false;
  if(r.contract_mapping_verified!==false||r.calendar_verified!==false||r.provider_verified!==false||r.acquisition_cutoff_verified!==false||! /^[a-f0-9]{64}$/.test(r.evidence_sha256||''))return false;
  if(r.scope==='premium_retained_context_entry_conditions'&&(r.price_source!=='upstox_option'||!r.premium_contract||! /^[a-f0-9]{64}$/.test(r.premium_contract.series_id||'')||! /^[a-f0-9]{64}$/.test(r.premium_contract.metadata_digest||'')))return false;
@@ -69,6 +74,7 @@ function setupScanReceiptMatches(r,item,start,end,contextStart=null,source='lega
    if(!cases.has(c.case_index)||seen.has(c.case_index)||c.full_setup_state!=='unknown_contract_and_execution_evidence'||!Array.isArray(c.samples))return false;
    if(c.eligibility&&(!['case_disabled','known_filter_rejection','full_eligibility_unknown'].includes(c.eligibility.state)||typeof c.eligibility.known_filter_rejection!=='boolean'||(c.eligibility.state==='known_filter_rejection')!==c.eligibility.known_filter_rejection))return false;
    if(r.premium_contract&&c.samples.some(x=>x.retained_contract_close?.series_id!==r.premium_contract.series_id||! /^[a-f0-9]{64}$/.test(x.retained_contract_close?.batch_digest||'')||typeof x.retained_contract_close?.close!=='string'))return false;
+   if(mapped&&c.samples.some(x=>!r.mapped_identity||x.retained_mapped_close?.series_id!==r.mapped_identity.series_id||x.retained_mapped_close?.source_key!==r.mapped_binding.series_id||! /^[a-f0-9]{64}$/.test(x.retained_mapped_close?.batch_digest||'')))return false;
    seen.add(c.case_index);
   }
   prior=day.day;
@@ -77,6 +83,7 @@ function setupScanReceiptMatches(r,item,start,end,contextStart=null,source='lega
 }
 function renderSetupScan(r){
  const host=$('setupScanResults');host.replaceChildren(node('p',r.instrument+' · '+r.timeframe_minutes+' minute · retained '+r.source+' · exact revision '+r.snapshot_hash),node('p','Receipt SHA-256 '+r.evidence_sha256));
+ if(r.mapped_binding)host.append(node('p','Exact retained Dhan '+r.mapped_binding.instrument+' · '+r.mapped_binding.segment+' · security ID '+r.mapped_binding.security_id+' · '+r.source_interval_minutes+' minute source'),node('p','Mapped series '+(r.mapped_identity?.series_id||'Unavailable')+' · source key '+r.mapped_binding.series_id+' · dataset SHA-256 '+r.mapped_dataset_sha256));
  if(r.premium_contract)host.append(node('p','Retained premium price source '+r.price_source+' · exact contract '+r.premium_contract.expiry+' '+r.premium_contract.option_type+' '+r.premium_contract.strike+' · series ID '+r.premium_contract.series_id),node('p','Associated spot archive only; no spot prices substituted into premium conditions.'));
  if(r.secondary_source)host.append(node('p','Pinned secondary index '+r.secondary_source.instrument+' · '+r.secondary_source.spot_source),
     node('p','Paired input SHA-256 '+r.paired_input_sha256),node('p','Secondary dataset SHA-256 '+r.secondary_dataset_sha256));
@@ -88,7 +95,7 @@ function renderSetupScan(r){
  labTable(host,['Case','Trigger','Enabled','Entry conditions','Leg mapping'],r.cases.map(c=>[c.name,c.trigger,c.enabled?'Yes':'No',JSON.stringify(c.entry_conditions),JSON.stringify(c.legs)]));
  for(const day of r.days){
   const section=node('details','');section.className='research-card';section.open=true;
-  section.append(node('summary',day.day+' · '+day.minute_count+' stored minutes'),node('p',day.nominal_grid_complete?'Complete nominal minute grid; exchange calendar unverified.':'Missing or incomplete nominal grid.'),node('p','Input SHA-256 '+day.observation_sha256+(day.context_state?' · '+day.context_state:'')));
+  section.append(node('summary',day.day+' · '+(r.mapped_binding?day.source_candle_count+' stored '+r.source_interval_minutes+' minute candles':day.minute_count+' stored minutes')),node('p',day.nominal_grid_complete?(r.mapped_binding?'Complete reviewed nominal source-candle grid.':'Complete nominal minute grid; exchange calendar unverified.'):'Missing or incomplete nominal grid.'),node('p','Input SHA-256 '+day.observation_sha256+(day.context_state?' · '+day.context_state:'')));
   if(day.secondary_evidence){
    const e=day.secondary_evidence;
    section.append(node('p','Secondary stored minutes '+e.minute_count+' / 375 · missing '+e.missing_minutes+
@@ -108,7 +115,7 @@ function renderSetupScan(r){
   }
   for(const c of day.cases)if(c.samples.length){
    section.append(node('p',(cases.get(c.case_index)?.name||'Case')+' · sample occurrences'+(c.samples_truncated?' (first 10 only)':'')));
-   labTable(section,['Closed at (IST)','Open','High','Low','Close','Condition','Operand evidence',...(r.secondary_source?['Secondary closed bucket']:[]),...(r.premium_contract?['Exact retained premium close']:[])],c.samples.map(x=>[x.closed_at,x.open,x.high,x.low,x.close,x.condition_state,x.conditions.map(v=>'Rule '+(v.slot_index+1)+': '+(v.left??'Unknown')+' / '+(v.right??'Unknown')+' · '+v.state).join('; '),...(r.secondary_source?[JSON.stringify(x.secondary_bar||{})]:[]),...(r.premium_contract?[JSON.stringify(x.retained_contract_close||{})]:[])]));
+   labTable(section,['Closed at (IST)','Open','High','Low','Close','Condition','Operand evidence',...(r.secondary_source?['Secondary closed bucket']:[]),...(r.premium_contract?['Exact retained premium close']:[]),...(r.mapped_binding?['Exact mapped source close']:[])],c.samples.map(x=>[x.closed_at,x.open,x.high,x.low,x.close,x.condition_state,x.conditions.map(v=>'Rule '+(v.slot_index+1)+': '+(v.left??'Unknown')+' / '+(v.right??'Unknown')+' · '+v.state).join('; '),...(r.secondary_source?[JSON.stringify(x.secondary_bar||{})]:[]),...(r.premium_contract?[JSON.stringify(x.retained_contract_close||{})]:[]),...(r.mapped_binding?[JSON.stringify(x.retained_mapped_close||{})]:[])]));
   }
   host.append(section);
  }
@@ -116,17 +123,17 @@ function renderSetupScan(r){
 $('setupScanRun').onclick=async()=>{
  if($('workspace').hidden||setupScanBusy)return;
  const item=setupScanItems.find(i=>i.strategy_id===$('setupScanStrategy').value);
- const start=$('setupScanStart').value,end=$('setupScanEnd').value,contextStart=$('setupScanContextStart').value||null,source=$('setupScanSource').value;
+ const mapped=item?.instrument==='MAPPED',start=$('setupScanStart').value,end=$('setupScanEnd').value,contextStart=mapped?null:$('setupScanContextStart').value||null,source=mapped?'dhan_intraday':$('setupScanSource').value;
  if(!item||!start||!end)return;
  if(start>end){$('setupScanStatus').textContent='Start date must not follow end date.';return;}
- if(!['legacy_gb_spot','upstox_spot'].includes(source)){$('setupScanStatus').textContent='Select a retained spot archive.';return;}
+ if(!mapped&&!['legacy_gb_spot','upstox_spot'].includes(source)){$('setupScanStatus').textContent='Select a retained spot archive.';return;}
  if(source!=='legacy_gb_spot'&&item.secondary_index){$('setupScanStatus').textContent='Paired index research requires the Legacy GB spot archive.';return;}
  if(contextStart&&item.secondary_index){$('setupScanStatus').textContent='Retained context requires a single saved spot index; clear context start for paired index research.';return;}
  if(contextStart&&contextStart>start){$('setupScanStatus').textContent='Context start must not follow evaluation start.';return;}
  setupScanInvalidate();const gen=epoch,rev=setupScanGeneration;setupScanBusy=true;setupScanControls();
  $('setupScanStatus').textContent='Checking exact saved revision against stored minutes…';
  try{
-  const r=await api('/api/workspace/scans/strategy-setup',{strategy_id:item.strategy_id,snapshot_hash:item.snapshot_hash,start,end,spot_source:source,...(contextStart?{context_start:contextStart}:{})});
+  const r=await api('/api/workspace/scans/strategy-setup',{strategy_id:item.strategy_id,snapshot_hash:item.snapshot_hash,start,end,...(mapped?{}:{spot_source:source}),...(contextStart?{context_start:contextStart}:{})});
   if(gen!==epoch||rev!==setupScanGeneration||$('workspace').hidden)return;
   if(!setupScanReceiptMatches(r,item,start,end,contextStart,source))throw Error('Invalid setup research receipt');
   renderSetupScan(r);setupScanReceipt=r;$('setupScanStatus').textContent='Entry-condition evidence ready. Full strategy setup remains unknown.';
@@ -136,14 +143,14 @@ $('setupScanRun').onclick=async()=>{
 $('setupScanExport').onclick=()=>{if(setupScanReceipt&&!$('workspace').hidden)scanDownloadBlob('greenbull-setup-research.json',new Blob([JSON.stringify(setupScanReceipt,null,2)],{type:'application/json'}));};
 $('setupScanExcel').onclick=()=>{
  const r=setupScanReceipt;if(!r||$('workspace').hidden)return;
- const results=[['Day','Case','Entry state','Matches','Unknown bars','Full setup','Stored minutes','Observation SHA256','Contract evidence','Secondary alignment','Independent saved eligibility evidence']];
- const occurrences=[['Day','Case','Closed IST','Open','High','Low','Close','Condition','Operand evidence','Secondary closed bucket',...(r.premium_contract?['Exact retained premium close']:[])]];
+ const results=[['Day','Case','Entry state','Matches','Unknown bars','Full setup','Stored minutes','Observation SHA256','Contract evidence','Secondary alignment','Independent saved eligibility evidence',...(r.mapped_binding?['Mapped source candles','Mapped calendar evidence']:[])]];
+ const occurrences=[['Day','Case','Closed IST','Open','High','Low','Close','Condition','Operand evidence','Secondary closed bucket',...(r.premium_contract?['Exact retained premium close']:[]),...(r.mapped_binding?['Exact mapped source close']:[])]];
  for(const d of r.days)for(const c of d.cases){
-  results.push([d.day,c.case_index,c.state,c.matches,c.unknown_bars,c.full_setup_state,d.minute_count,d.observation_sha256,JSON.stringify(c.contract_evidence||[]),JSON.stringify(d.secondary_evidence||{}),JSON.stringify(c.eligibility||{})]);
-  for(const x of c.samples)occurrences.push([d.day,c.case_index,x.closed_at,x.open,x.high,x.low,x.close,x.condition_state,JSON.stringify(x.conditions),JSON.stringify(x.secondary_bar||{}),...(r.premium_contract?[JSON.stringify(x.retained_contract_close||{})]:[])]);
+  results.push([d.day,c.case_index,c.state,c.matches,c.unknown_bars,c.full_setup_state,d.minute_count,d.observation_sha256,JSON.stringify(c.contract_evidence||[]),JSON.stringify(d.secondary_evidence||{}),JSON.stringify(c.eligibility||{}),...(r.mapped_binding?[d.source_candle_count,d.calendar_evidence_sha256]:[])]);
+  for(const x of c.samples)occurrences.push([d.day,c.case_index,x.closed_at,x.open,x.high,x.low,x.close,x.condition_state,JSON.stringify(x.conditions),JSON.stringify(x.secondary_bar||{}),...(r.premium_contract?[JSON.stringify(x.retained_contract_close||{})]:[]),...(r.mapped_binding?[JSON.stringify(x.retained_mapped_close||{})]:[])]);
  }
  const definitions=[['Case','Name','Trigger','Enabled','Entry conditions','Leg mapping'],...r.cases.map(c=>[c.case_index,c.name,c.trigger,c.enabled,JSON.stringify(c.entry_conditions),JSON.stringify(c.legs)])];
- const provenance=[['Field','Value'],['Strategy revision',r.snapshot_hash],['Instrument',r.instrument],['Timeframe minutes',r.timeframe_minutes],['Start',r.start],['End',r.end],['Source',r.source],['Method',r.method],['Evidence SHA256',r.evidence_sha256],['Option archive',r.option_archive||'Unavailable'],['Contract dataset SHA256',r.contract_dataset_sha256||'Unavailable'],['Premium contract',JSON.stringify(r.premium_contract||{})],['Premium price source',r.price_source||'Not requested'],['Secondary source',JSON.stringify(r.secondary_source||{})],['Secondary dataset SHA256',r.secondary_dataset_sha256||'Unavailable'],['Paired input SHA256',r.paired_input_sha256||'Unavailable'],['Retained context start',r.context_start||'Not requested'],['Actual context seed',r.context_seed_day||'Unavailable'],['Context archive SHA256',r.context_archive_sha256||'Unavailable'],...r.limitations.map(x=>['Limitation',x])];
+ const provenance=[['Field','Value'],['Strategy revision',r.snapshot_hash],['Instrument',r.instrument],['Timeframe minutes',r.timeframe_minutes],['Start',r.start],['End',r.end],['Source',r.source],['Method',r.method],['Evidence SHA256',r.evidence_sha256],['Option archive',r.option_archive||'Unavailable'],['Contract dataset SHA256',r.contract_dataset_sha256||'Unavailable'],['Mapped binding',JSON.stringify(r.mapped_binding||{})],['Mapped archive identity',JSON.stringify(r.mapped_identity||{})],['Mapped dataset SHA256',r.mapped_dataset_sha256||'Unavailable'],['Premium contract',JSON.stringify(r.premium_contract||{})],['Premium price source',r.price_source||'Not requested'],['Secondary source',JSON.stringify(r.secondary_source||{})],['Secondary dataset SHA256',r.secondary_dataset_sha256||'Unavailable'],['Paired input SHA256',r.paired_input_sha256||'Unavailable'],['Retained context start',r.context_start||'Not requested'],['Actual context seed',r.context_seed_day||'Unavailable'],['Context archive SHA256',r.context_archive_sha256||'Unavailable'],...r.limitations.map(x=>['Limitation',x])];
  scanDownloadBlob('greenbull-setup-research.xlsx',scanWorkbook([{name:'Daily evidence',rows:results},{name:'Occurrences',rows:occurrences},{name:'Saved rules',rows:definitions},{name:'Provenance',rows:provenance},...(r.context_days?[{name:'Retained context',rows:[['Day','Stored minutes','Context state','Calendar state','Calendar SHA256','Observation SHA256'],...r.context_days.map(d=>[d.day,d.minute_count,d.state,d.calendar_status,d.calendar_evidence_sha256,d.observation_sha256])]}]:[])]));
 };
 """
