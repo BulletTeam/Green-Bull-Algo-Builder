@@ -27,7 +27,7 @@ let now=10000;const fakeDate=class extends Date{static now(){return now;}};
 async function fixture(){
   const body=element('body'),frames=[];let snapshot=[];
   const context=vm.createContext({Date:fakeDate,window:{addEventListener(){},removeEventListener(){}},
-    document:{body},$:()=>null,h:element,LAST:{trades:[trade]},LASTRUN:'{}',META:{info:{}},
+    document:{body},$:()=>null,h:element,LAST:{trades:[trade]},LASTRUN:JSON.stringify({cases:[{name:trade.case,on:true}]}),META:{info:{}},
     api:async (url)=>{assert.equal(url,'/api/chart');return d;},inr:String,tradeLiquidityDetails:()=>element('div'),
     requestAnimationFrame(fn){frames.push(fn);return frames.length;}, capture:(cv,o,R)=>{
       cv._inv=y=>y; o._leg=[{n:'RSI',a:90,b:130}];snapshot.push({id:cv._id,...R});

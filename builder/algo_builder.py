@@ -12812,7 +12812,7 @@ PLAIN_PRICE = {"close", "open", "high", "low", "hl2", "hlc3", "ohlc4"}
 
 
 def chart_data(D, raw, body):
-    st = norm_settings(raw)
+    st = norm_settings(raw, source_interval=getattr(D,"base",BASE_TF))
     G = st["general"]
     S, B = compute_sources(D, G["tf"], st["ind"])
     d = day_int(body["date"])
@@ -12822,10 +12822,22 @@ def chart_data(D, raw, body):
         raise ValueError("এই দিনের স্পট ডেটা নেই")
     labels = {x[0]: x[1] for x in SOURCES}
     cs = None
-    for c in st["cases"]:
-        if c["name"] == body.get("case"):
-            cs = c
-    cases = [cs] if cs else [c for c in st["cases"] if c["on"]]
+    requested_index, requested_name = body.get("case_index"), body.get("case")
+    matched = ([i for i,c in enumerate(st["cases"]) if c["name"] == requested_name]
+               if isinstance(requested_name,str) and requested_name.strip() else [])
+    case_evidence = dict(state="unavailable", reason="recorded case identity ambiguous or unmatched")
+    # Name is a user-editable label, not unique case identity. An explicitly
+    # recorded engine index must match the immutable settings and exact name.
+    if requested_index is not None:
+        if type(requested_index) is int and requested_index in matched and st["cases"][requested_index]["on"]:
+            cs = st["cases"][requested_index]
+            case_evidence = dict(state="exact_case_index",case_index=requested_index,case_name=requested_name)
+    elif len(matched)==1 and st["cases"][matched[0]]["on"]:
+        cs = st["cases"][matched[0]]
+        case_evidence = dict(state="unique_legacy_name",case_index=matched[0],case_name=requested_name)
+    # Preserve candles and actual recorded trade markers even when case
+    # identity cannot be established. Never show another case's indicators.
+    cases = [cs] if cs else []
     ids, hl = [], {}
     for c in cases:
         for part in ("entry", "exit"):
@@ -12972,7 +12984,7 @@ def chart_data(D, raw, body):
     return {"spot": spot, "overlays": overlays, "panes": panes, "prem": prem, "lines": lines, "marks": marks,
             "vol": vol, "fvg": fvg[-12:], "ctx": ctx, "pdh": pdh, "pdl": pdl,
             "pov": pov, "ppan": ppan, "pmode": PMC,
-            "tf": int(G["tf"]), "base": getattr(D, "base", BASE_TF), "open": OPEN_MIN * 60 + d * 86400}
+            "tf": int(G["tf"]), "base": getattr(D, "base", BASE_TF), "open": OPEN_MIN * 60 + d * 86400, "case_evidence": case_evidence}
 
 # =====================================================================
 #  প্রিসেট
@@ -18243,6 +18255,7 @@ def completed_backtest_charts(D, settings, result):
                             legs=[dict(t=e["time"], px=e["price"], q=e["lots"], why=e.get("why",""))
                                   for e in leg.get("exit_details",[])
                                   if all(k in e for k in ("time","price","lots"))])
+            body["case_index"] = trade.get("case_index")
             try:
                 chart = clean(chart_data(D, settings, body))
                 if not chart.get("spot") or not chart.get("prem"):
@@ -22042,6 +22055,22 @@ function recordedEntryPayoff(trade) {
     T_days:first.T_days,atm_iv:null,rf:0.07,margin:trade.margin??null};
 }
 // Builder timestamps use exchange-session day/minute coordinates (no browser timezone conversion).
+function retainedChartCase(chart,trade,runSettings){
+  try{
+    const cases=JSON.parse(runSettings)?.cases;
+    if(!Array.isArray(cases)||typeof trade.case!=='string')return null;
+    const matches=cases.map((c,i)=>c?.name===trade.case?i:-1).filter(i=>i>=0);
+    const hasIndex=trade.case_index!==undefined&&trade.case_index!==null;
+    const index=hasIndex?trade.case_index:matches.length===1?matches[0]:-1;
+    if(!Number.isSafeInteger(index)||!matches.includes(index)||cases[index].on!==true)return null;
+    const evidence=chart.case_evidence;
+    // Older retained chart payloads had only a case name. With duplicates
+    // even a later trade index cannot prove which case's chart was retained.
+    if(evidence==null)return matches.length===1?{state:'legacy_unique_name'}:null;
+    return evidence.case_name===trade.case&&evidence.case_index===index&&
+      evidence.state===(hasIndex?'exact_case_index':'unique_legacy_name')?evidence:null;
+  }catch(_){return null;}
+}
 function tradeChartIdentity(t){
   const ymd=x=>typeof x==='string' && /^\d{4}-\d{2}-\d{2}$/.test(x) && Number.isFinite(Date.parse(x+'T00:00:00Z')) &&
     new Date(x+'T00:00:00Z').toISOString().slice(0,10)===x;
@@ -22152,7 +22181,7 @@ async function openChart(i, legIndex=0, focusLeg=false) {
   }
   let d;
   try {
-    d=result.saved_run?await api('/api/vault/run_chart',{run_id:result.saved_run.run_id,trade_index:i,leg_index:T.basket?legIndex:0}):await api('/api/chart',{settings:JSON.parse(runSettings),date:selected.date,side:selected.side,
+    d=result.saved_run?await api('/api/vault/run_chart',{run_id:result.saved_run.run_id,trade_index:i,leg_index:T.basket?legIndex:0}):await api('/api/chart',{settings:JSON.parse(runSettings),date:selected.date,side:selected.side,case_index:T.case_index,
       expiry:selected.expiry,in:selected.in,out:selected.out,entry:selected.entry,exit:selected.exit,
       case:selected.case,legs:selected.legs,slh:selected.slh,sl0:selected.sl0});
   } catch (_) {d=null;}
@@ -22164,6 +22193,17 @@ async function openChart(i, legIndex=0, focusLeg=false) {
   if(!tradeChartEvidence(d,selected)){
     fail('Chart unavailable: historical candles or recorded markers could not be matched.'); return;
   }
+  const chartCase=retainedChartCase(d,T,runSettings);
+  if(!chartCase){
+    // Preserve independent recorded candles and trade markers. A newer
+    // basket initial-plan receipt is independent of case-conditioned lines.
+    d={...d,overlays:[],panes:[],pov:[],ppan:[],
+      lines:T.basket&&d.level_evidence==='recorded_basket_initial_plan'?d.lines:[]};
+    ov.append(h('div',{class:'note',id:'gbTradechartCaseEvidence',role:'status'},
+      'Case-conditioned indicators and levels unavailable: retained case identity is ambiguous or unmatched. Recorded candles and trade markers are unchanged.'));
+  }else ov.append(h('div',{class:'note',id:'gbTradechartCaseEvidence',role:'status'},
+    chartCase.state==='exact_case_index'?'Recorded strategy case #'+(chartCase.case_index+1)+' · '+chartCase.case_name:
+      'Legacy case name unique in the recorded settings; no exact case-index chart receipt.'));
   const t0=d.open, t1=t0+375*60, full=t1-t0, base=d.base*60, tfs=d.tf*60;
   const win=(T.basket ? T.legs[legIndex].pnl : T.net)>0;
   // Do not pin any marker to a substitute candle when that minute is missing.

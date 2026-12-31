@@ -176,6 +176,7 @@ def completed_backtest_charts(D, settings, result):
                             legs=[dict(t=e["time"], px=e["price"], q=e["lots"], why=e.get("why",""))
                                   for e in leg.get("exit_details",[])
                                   if all(k in e for k in ("time","price","lots"))])
+            body["case_index"] = trade.get("case_index")
             try:
                 chart = clean(chart_data(D, settings, body))
                 if not chart.get("spot") or not chart.get("prem"):

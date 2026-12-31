@@ -107,6 +107,9 @@ def exercise_completed_backtest_browser(browser, origin, *, password="ci-fixture
             field.fill(value)
 
     def check_markers(page, chart):
+        case=chart["case_evidence"]
+        assert case["state"]=="exact_case_index"
+        expect(page.get_by_text("Recorded strategy case #"+str(case["case_index"]+1)+" · "+case["case_name"],exact=True)).to_be_visible()
         expected = sorted((scope, m["k"], str(m["t"]), m["p"])
                           for scope in ("spot", "prem") for m in chart["marks"][scope]
                           if any(m["t"] == b["t"] for b in chart[scope]))
