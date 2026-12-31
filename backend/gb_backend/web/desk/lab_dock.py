@@ -1,5 +1,5 @@
 """User-added research docks. Existing data and chart adapters, no execution."""
-from . import lab_tools, lab_artifacts, lab_market_workbench, lab_engine_views, portfolio_book_view, option_risk_view, lab_linked_replay, lab_dataset_transform, lab_commands, lab_acquired_replay, lab_saved_scan
+from . import lab_tools, lab_artifacts, lab_market_workbench, lab_engine_views, portfolio_book_view, option_risk_view, lab_linked_replay, lab_dataset_transform, lab_commands, lab_acquired_replay, lab_saved_scan, lab_saved_setup
 from gb_backend.ai.lab_layout import tool_registry
 import json
 HTML = """
@@ -305,13 +305,14 @@ function dockPanel(p,index,l){
   dockNotebook(body,p);
  }else if(p.tool==='sheet')dockSheet(body,p,selected);
  else if(p.tool==='saved_scan')dockSavedScan(body,p);
+ else if(p.tool==='saved_setup')dockSavedSetup(body,p,selected);
  else if(DOCK_DIRECT_TOOLS.includes(p.tool))dockDirectTool(body,p,selected);
  else body.textContent='Waiting for master context…';
  return panel;
 }
 function dockFill(data,l,panels=l.panels){
  for(const p of panels){
-  if(['notes','sheet','saved_scan'].includes(p.tool))continue;
+  if(['notes','sheet','saved_scan','saved_setup'].includes(p.tool))continue;
   const host=$('dockCanvas').querySelector('[data-panel="'+p.id+'"] .dock-body');if(!host)continue;host.replaceChildren();
   if(DOCK_ENGINE_TOOLS.includes(p.tool)){dockEngineView(host,p.tool,data.engines);continue;}
   if(p.tool==='depth'){dockDepth(host,dockPanelContext(p,l));continue;}
@@ -431,7 +432,7 @@ function dockFill(data,l,panels=l.panels){
 }
 async function dockRead(force=false){
  const l=dockCurrent(),gen=epoch,req=++dockRequest;
- const panels=l.panels.filter(p=>!p.collapsed&&(!dockFocus||dockFocus===p.id)&&!['notes','sheet','saved_scan',...DOCK_DIRECT_TOOLS].includes(p.tool));
+ const panels=l.panels.filter(p=>!p.collapsed&&(!dockFocus||dockFocus===p.id)&&!['notes','sheet','saved_scan','saved_setup',...DOCK_DIRECT_TOOLS].includes(p.tool));
  if(!panels.length)return;
  const controller=new AbortController();dockReadController=controller;
  const valid=()=>gen===epoch&&req===dockRequest&&!controller.signal.aborted;
@@ -643,5 +644,5 @@ $('dockOpenProject').onclick=async()=>{
 """
 HTML += lab_linked_replay.HTML + lab_acquired_replay.HTML
 CSS += lab_commands.CSS + lab_linked_replay.CSS + lab_acquired_replay.CSS + lab_tools.CSS + portfolio_book_view.CSS + option_risk_view.CSS + '''\n.dock-panel.dock-size-compact .dock-body{max-height:240px;overflow:auto}.dock-panel.dock-size-regular .dock-body{max-height:420px;overflow:auto}.dock-panel.dock-size-tall .dock-body{max-height:640px;overflow:auto}.dock-panel header select{max-width:100%}.dock-panel header label{min-width:0}#dockSelection label{max-width:100%}\n'''
-JS = 'const DOCK_REGISTRY='+json.dumps(tool_registry(),ensure_ascii=True)+';\n'+lab_tools.JS + lab_artifacts.JS + lab_market_workbench.JS + lab_engine_views.JS + portfolio_book_view.JS + option_risk_view.JS + JS + lab_linked_replay.JS + lab_acquired_replay.JS + lab_dataset_transform.JS + lab_commands.JS + lab_saved_scan.JS + '\nclearDock();\n'
+JS = 'const DOCK_REGISTRY='+json.dumps(tool_registry(),ensure_ascii=True)+';\n'+lab_tools.JS + lab_artifacts.JS + lab_market_workbench.JS + lab_engine_views.JS + portfolio_book_view.JS + option_risk_view.JS + JS + lab_linked_replay.JS + lab_acquired_replay.JS + lab_dataset_transform.JS + lab_commands.JS + lab_saved_scan.JS + lab_saved_setup.JS + '\nclearDock();\n'
 

@@ -10,6 +10,7 @@ TOOLS={
     "allocation":("portfolio",),
     "performance":("portfolio",),
     "strategy":("options",),
+    "saved_setup":("options",),
     "notes":("stock","portfolio","options"),
     "table":("stock","portfolio"),
     "sheet":("stock","portfolio","options"),
@@ -63,6 +64,7 @@ TOOL_METADATA={
     "allocation":("Portfolio Allocation","Portfolio"),
     "performance":("Portfolio Performance","Portfolio"),
     "strategy":("Saved Strategy Configuration","Strategy"),
+    "saved_setup":("Saved Strategy Historical Entry Conditions","Strategy"),
     "notes":("Research Notepad","Project"),
     "table":("Observation Data Table","Data"),
     "sheet":("Research Spreadsheet","Project"),
@@ -112,6 +114,7 @@ def _requirements(tool):
     if tool=="saved_scan":return ["explicit_authorized_saved_scan_revision"]
     if tool=="sheet":return ["explicit_authorized_cells"]
     if tool=="strategy":return ["authorized_strategy_revision"]
+    if tool=="saved_setup":return ["authorized_strategy_revision","explicit_closed_date_range","retained_legacy_spot_observations"]
     # The risk views consume a selected option draft and model terms, not
     # observed quotes. The cost view has two alternative entry points:
     # hypothetical assumptions, or an explicitly authorized existing run.

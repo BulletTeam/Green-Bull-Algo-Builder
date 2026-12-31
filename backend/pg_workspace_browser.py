@@ -632,6 +632,8 @@ def _quant_scanner(browser, origin, alice, bob):
         exercise_quant_copilot(p,origin,alice_uid,"FIXTUREB")
         from pinned_chart_range_browser import exercise_pinned_chart_range_browser
         exercise_pinned_chart_range_browser(p,origin)
+        from docked_setup_browser import exercise_docked_setup_browser
+        exercise_docked_setup_browser(p,origin)
         from option_archive_browser import exercise_option_archive_browser
         exercise_option_archive_browser(p,origin,_open_quant_page)
         from option_term_browser import exercise_option_term_browser
