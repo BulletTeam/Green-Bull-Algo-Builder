@@ -49,6 +49,73 @@ class Data:
     pass
 
 
+# Model arithmetic uses float64. Validate exact archive counts before casting,
+# rather than accepting a rounded integer as provider-reported evidence.
+from decimal import Decimal as _ArchiveDecimal, InvalidOperation as _ArchiveCountInvalid
+MAX_ARCHIVE_EXACT_COUNT=2**53
+
+
+def archive_count(value):
+    if value is None or value is pd.NA:
+        return float("nan"),"missing"
+    if isinstance(value,(bool,np.bool_)):
+        return float("nan"),"invalid"
+    if isinstance(value,(int,np.integer)):
+        if value<0:return float("nan"),"invalid"
+        if value>MAX_ARCHIVE_EXACT_COUNT:return float("nan"),"precision_limited"
+        return float(value),"observed"
+    if isinstance(value,(float,np.floating)):
+        v=float(value)
+        if math.isnan(v):return float("nan"),"missing"
+        if not math.isfinite(v) or v<0 or not v.is_integer():
+            return float("nan"),"invalid"
+        # REAL input may have rounded 2**53+1 to 2**53 before this read.
+        if v>=MAX_ARCHIVE_EXACT_COUNT:return float("nan"),"precision_limited"
+        return v,"observed"
+    if not isinstance(value,(str,_ArchiveDecimal)):
+        return float("nan"),"invalid"
+    raw=str(value).strip()
+    if not raw:return float("nan"),"missing"
+    if len(raw)>64:return float("nan"),"invalid"
+    try:v=_ArchiveDecimal(raw)
+    except _ArchiveCountInvalid:return float("nan"),"invalid"
+    if not v.is_finite() or v<0 or v!=v.to_integral_value():
+        return float("nan"),"invalid"
+    if v>MAX_ARCHIVE_EXACT_COUNT:return float("nan"),"precision_limited"
+    return float(v),"observed"
+
+
+def archive_count_tally():
+    return {"observed":0,"missing":0,"invalid":0,"precision_limited":0,"observed_zero":0}
+
+
+def archive_count_array(values,tally):
+    def checked():
+        for raw in values:
+            value,state=archive_count(raw)
+            tally[state]+=1
+            if state=="observed" and value==0:tally["observed_zero"]+=1
+            yield value
+    return np.fromiter(checked(),dtype="float64",count=len(values))
+
+
+def _read_count_csv(path,**kwargs):
+    # Preserve original count lexemes even when a column mixes integers and
+    # blanks. Pandas' inferred float dtype can round before validation.
+    headers=pd.read_csv(path,nrows=0,**kwargs).columns
+    dtypes={c:"string" for c in headers if c.strip().lower() in ("volume","oi","open_interest")}
+    return pd.read_csv(path,dtype=dtypes,**kwargs)
+
+
+def _archive_count_receipt(D,tallies,volume_basis):
+    D._exact_archive_counts=True
+    D.historical_input["count_evidence"]={"model_max_exact_source_integer":MAX_ARCHIVE_EXACT_COUNT,
+          "real_boundary_precision_unknown":True,"unknown_not_zero":True,
+          "grouped_volume_above_exact_limit":"unknown",
+          "derived_volume_indicators":"float_model_not_exact_raw_count_attestation",
+          "volume_model_basis":volume_basis,**tallies}
+
+
 def _to_min(series):
     d = pd.to_datetime(series)
     if getattr(d.dt, "tz", None) is not None:
@@ -188,13 +255,14 @@ def load_data(spot_csv, opt_dir, log=print):
     D = Data()
     D._bars = {}
     D._cache = {}
-    sp = pd.read_csv(spot_csv)
+    tallies={k:archive_count_tally() for k in ("spot_volume","futures_volume","option_volume","option_oi")}
+    sp = _read_count_csv(spot_csv)
     sp.columns = [c.strip().lower() for c in sp.columns]
     for c in ["datetime", "open", "high", "low", "close"]:
         if c not in sp.columns:
             raise ValueError("স্পট CSV-তে '%s' কলাম নেই" % c)
     if "volume" not in sp.columns:
-        sp["volume"] = 0
+        sp["volume"] = pd.NA
     sp["t"] = _to_min(sp["datetime"])
     sp = sp.sort_values("t").drop_duplicates("t")
     mod = sp["t"] % 1440
@@ -204,7 +272,7 @@ def load_data(spot_csv, opt_dir, log=print):
     D.h = sp["high"].to_numpy("float64")
     D.l = sp["low"].to_numpy("float64")
     D.c = sp["close"].to_numpy("float64")
-    D.v = sp["volume"].fillna(0).to_numpy("float64")
+    D.v = archive_count_array(sp["volume"],tallies["spot_volume"])
     _spot_finish(D, log)
 
     D.opt = {}
@@ -218,7 +286,7 @@ def load_data(spot_csv, opt_dir, log=print):
     want = {"datetime", "expiry", "type", "strike", "lot", "open", "high", "low", "close", "volume", "oi", "open_interest"}
     for f in files:
         try:
-            df = pd.read_csv(f, usecols=lambda c: c.strip().lower() in want)
+            df = _read_count_csv(f, usecols=lambda c: c.strip().lower() in want)
         except Exception as e:
             log("  বাদ (পড়া যায়নি): %s %s" % (f, e))
             continue
@@ -241,10 +309,12 @@ def load_data(spot_csv, opt_dir, log=print):
                 D.opt_contract_lot[key] = int(lots[0])
             else:
                 D.opt_contract_lot.pop(key,None)
-            def column(name):
-                return pd.to_numeric(g[name],errors="coerce").to_numpy("float64") if name in g else None
+            def column(name,field):
+                if name not in g:
+                    tallies[field]["missing"]+=len(g);return None
+                return archive_count_array(g[name],tallies[field])
             # CSV has no authoritative candle interval metadata.
-            D.opt_liq[key] = (column("volume"),column("oi" if "oi" in g else "open_interest"),None)
+            D.opt_liq[key] = (column("volume","option_volume"),column("oi" if "oi" in g else "open_interest","option_oi"),None)
         for ex, g in df.groupby("ex"):
             ex = int(ex)
             D.exp_lot[ex] = int(g["lot"].mode().iloc[0])
@@ -256,6 +326,7 @@ def load_data(spot_csv, opt_dir, log=print):
     _opt_finish(D, log)
     _historical_input(D, "csv_archive", None, None,
                       "observed" if D.opt else "no_option_rows")
+    _archive_count_receipt(D,tallies,"spot_csv")
     return D
 
 
@@ -291,17 +362,22 @@ def _load_db_raw(db_dir, inst, d0=None, d1=None, log=print, spot_only=False, opt
         con.close()
     if not rows:
         raise ValueError("%s: এই সময়ে স্পট ডেটা নেই (%s → %s)" % (inst, day_str(day0), day_str(day1)))
-    a = np.array(rows, dtype="float64")
+    tallies={k:archive_count_tally() for k in ("spot_volume","futures_volume","option_volume","option_oi")}
+    a = np.array([r[:5] for r in rows], dtype="float64")
     t = a[:, 0].astype("int64")
     mod = t % 1440
     keep = (mod >= OPEN_MIN) & (mod <= OPEN_MIN + 374)
     D.t = t[keep]
-    D.o, D.h, D.l, D.c, D.v = (a[keep, k].copy() for k in (1, 2, 3, 4, 5))
+    D.o, D.h, D.l, D.c = (a[keep, k].copy() for k in (1, 2, 3, 4))
+    D.v=archive_count_array([row[5] for row,in_session in zip(rows,keep) if in_session],tallies["spot_volume"])
     if fv:      # স্পট ইনডেক্সে ভলিউম নেই, তাই নিকটতম মাসিক ফিউচারের ভলিউম বসাই
-        fa = np.array(fv, dtype="float64")
-        ft = fa[:, 0].astype("int64")
-        idx = np.minimum(np.searchsorted(ft, D.t), len(ft) - 1)
-        D.v = np.where(ft[idx] == D.t, fa[idx, 1], 0.0)
+        ft=np.array([row[0] for row in fv],dtype="int64")
+        values=archive_count_array([row[1] for row in fv],tallies["futures_volume"])
+        idx=np.minimum(np.searchsorted(ft,D.t),len(ft)-1)
+        matched=ft[idx]==D.t
+        # Missing overlay minute is neither observed zero nor a nearest row.
+        D.v=np.where(matched,values[idx],np.nan)
+        tallies["futures_volume"]["unmatched_spot_minutes"]=int(np.count_nonzero(~matched))
     _spot_finish(D, log)
 
     D.opt = {}
@@ -343,8 +419,11 @@ def _load_db_raw(db_dir, inst, d0=None, d1=None, log=print, spot_only=False, opt
                     raise ValueError("Duplicate or unordered option candle minute")
                 D.opt[key] = (b[:, 0].copy(), b[:, 1] / 100.0, b[:, 2] / 100.0,
                               b[:, 3] / 100.0, b[:, 4] / 100.0)
-                D.opt_liq[key] = (np.array([row[5] for row in r],dtype="float64") if "v" in cols else None,
-                                  np.array([row[6] for row in r],dtype="float64") if "oi" in cols else None,1)
+                def count_column(column,offset,field):
+                    if column not in cols:
+                        tallies[field]["missing"]+=len(r);return None
+                    return archive_count_array([row[offset] for row in r],tallies[field])
+                D.opt_liq[key] = (count_column("v",5,"option_volume"),count_column("oi",6,"option_oi"),1)
                 if lot:
                     D.exp_lot[ex] = int(lot)
                     if isinstance(lot,(int,float)) and lot>0 and int(lot)==lot:
@@ -361,6 +440,7 @@ def _load_db_raw(db_dir, inst, d0=None, d1=None, log=print, spot_only=False, opt
     option_state = ("not_requested" if spot_only else "observed" if D.opt else
                     "no_option_rows" if os.path.exists(op_path) else "archive_missing")
     _historical_input(D, "sqlite_archive", d0, d1, option_state)
+    _archive_count_receipt(D,tallies,"futures_exact_minute_overlay" if fv else "spot_sqlite")
     return D
 
 
@@ -480,7 +560,20 @@ def get_bars(D, tf):
     B.h = np.maximum.reduceat(D.h, ch)
     B.l = np.minimum.reduceat(D.l, ch)
     B.c = D.c[en - 1]
-    B.v = np.add.reduceat(D.v, ch)
+    if getattr(D,"_exact_archive_counts",False):
+        # Each loaded nominal-session bucket has at most 375 exact integral
+        # source rows, so its sum fits signed int64 before the Float64 bound
+        # check. A rounded sum must not masquerade as observed volume.
+        if np.any(en-ch>375):
+            B.v=np.full(len(ch),np.nan)
+        else:
+            values=D.v
+            valid=np.isfinite(values)&(values>=0)&(values<=MAX_ARCHIVE_EXACT_COUNT)&(values==np.floor(values))
+            exact=np.add.reduceat(np.where(valid,values,0).astype("int64"),ch)
+            known=np.logical_and.reduceat(valid,ch)&(exact<=MAX_ARCHIVE_EXACT_COUNT)
+            B.v=np.where(known,exact.astype("float64"),np.nan)
+    else:
+        B.v = np.add.reduceat(D.v, ch)
     B.t = D.t[ch]
     B.e = B.t + tf
     B.day = D.day[ch]
@@ -2052,6 +2145,7 @@ def contract_view(D, ct, key=None):
     V._bars, V._cache = {}, {}
     V.t, V.o, V.h, V.l, V.c = t[m], o[m], h[m], l[m], c[m]
     V._option_view = True
+    V._exact_archive_counts=getattr(D,"_exact_archive_counts",False)
     V.base = 1
     V.v = np.full(len(V.t), np.nan)
     options = getattr(D, "opt", {})
@@ -2300,6 +2394,21 @@ def partial_target_plan(tg,L,raw_e,side,sl0,tp):
             books.append([p, n, tag])
             left -= n
     return books
+
+
+def model_realized_amount(value):
+    """Canonical settled model P&L in exact persisted cents for sizing."""
+    from decimal import Decimal,InvalidOperation
+    if isinstance(value,bool):raise ValueError("Invalid realized model P&L")
+    try:amount=Decimal(str(value))
+    except (InvalidOperation,TypeError,ValueError,OverflowError):
+        raise ValueError("Invalid realized model P&L") from None
+    if not amount.is_finite():raise ValueError("Nonfinite trade P&L")
+    try:
+        if amount!=amount.quantize(Decimal(".01")):raise ValueError("Invalid realized model P&L")
+        return amount
+    except (InvalidOperation,TypeError,ValueError,OverflowError):
+        raise ValueError("Invalid realized model P&L") from None
 
 
 def single_leg_size(G, prior_realized, raw_entry, side, stop_mode, stop_value, lot):
@@ -2649,7 +2758,8 @@ def evaluate_leg_trade(cs, xs, ct, j, te, day_end, lot, G, size_state, now, sq, 
                 ret=float((exit_eff - entry_eff) * side / entry_eff * 100) if entry_eff else 0.0,
                 **({"missing_exit_evidence":True} if missing_exit_evidence else {}))
 
-def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=None, closed_rule_observations=None):
+def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=None,
+             prior_single_pnl=0, closed_rule_observations=None):
     st = norm_settings(raw)
     G = st["general"]
     if G.get("secondary_index"):
@@ -2783,7 +2893,9 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
     trades = []
     slip = G["slip"]
     sl_first = bool(G["sl_first"])
-    size_state = {"cum": 0.0}
+    # Backtest and Paper replay use the exact same serial single-leg equity
+    # basis. Prior closed cents can be restored without rounding drift.
+    size_state = {"cum": model_realized_amount(prior_single_pnl)}
 
     def locate(ex, typ, stk, te):
         ct = D.opt.get((ex, typ, float(stk)))
@@ -2991,7 +3103,7 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
                 break
             dpnl += r["net"]
             cursor = r["exit_t"]
-            size_state["cum"] += r["net"]
+            size_state["cum"] += model_realized_amount(round(r["net"],2))
             if (G["day_loss"] > 0 and dpnl <= -G["day_loss"]) or (G["day_profit"] > 0 and dpnl >= G["day_profit"]):
                 break
 
@@ -4080,7 +4192,8 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
     E, X, R = cfg["entry"], cfg["exit"], cfg["rules"]
     # Validate before signal/data filtering, even if there are no trades.
     basket_size_multiplier(cfg,prior_realized)
-    realized=float(prior_realized)
+    # Reuse exact settled model cents for deterministic whole-basket units.
+    realized=model_realized_amount(prior_realized)
     te_m, sq_m = hm(E["time"]), hm(X["time"])
     slip, brk, chg = G["slip"], G["brokerage"], G["charges_pct"]
     d_from = day_int(G["from"]) if G["from"] else -10 ** 9
@@ -4461,7 +4574,7 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
                        "hold": int(t_end - te), "r": round(net / sl_b, 2) if sl_b else None, "ret": 0.0,
                        "entry":round(entry_credit/modeled_units,2),"exit":round(exit_credit/modeled_units,2),"bars":0,
                        "te_abs": int(te), "open": bool(is_open_now), "deployed": round(margin, 0)})
-        if not is_open_now:realized+=trades[-1]["net"]
+        if not is_open_now:realized+=model_realized_amount(trades[-1]["net"])
     cap = G["capital"]
     days_list = [day_str(d) for d, _ in eligible]
     cut = int(len(days_list) * G["split"] / 100.0)
@@ -12941,9 +13054,16 @@ def chart_data(D, raw, body):
     if body.get("sl0") is not None:
         marks["sl0"] = float(body["sl0"])
     # --- ভলিউম, FVG বক্স, মাল্টি-ডে প্রেক্ষাপট ---
+    # Retain zero even on an entirely zero-volume session. An incomplete
+    # bucket, unknown count, or count unsafe in a JSON/JS number is not zero.
     vol = []
-    if float(np.nansum(B.v[i0:i1])) > 0:
-        vol = [dict(t=int(T[k]), v=float(B.v[i0 + k]), up=bool(B.c[i0 + k] >= B.o[i0 + k])) for k in range(i1 - i0)]
+    for k in range(i1 - i0):
+        j = i0 + k
+        value = B.v[j]
+        observed = (bool(B.coverage_complete[j]) and np.isfinite(value) and
+                    0 <= value < 2**53 and value == int(value))
+        vol.append(dict(t=int(T[k]), v=int(value) if observed else None,
+                        up=bool(B.c[j] >= B.o[j])))
     fvg = []
     for k in range(2, i1 - i0):
         a_, b_, c_ = i0 + k - 2, i0 + k - 1, i0 + k
@@ -12970,7 +13090,7 @@ def chart_data(D, raw, body):
     pdh = max(b_[1] for b_ in pd_) if pd_ else None
     pdl = min(b_[2] for b_ in pd_) if pd_ else None
     return {"spot": spot, "overlays": overlays, "panes": panes, "prem": prem, "lines": lines, "marks": marks,
-            "vol": vol, "fvg": fvg[-12:], "ctx": ctx, "pdh": pdh, "pdl": pdl,
+            "vol": vol, "volume_evidence_version": 1, "fvg": fvg[-12:], "ctx": ctx, "pdh": pdh, "pdl": pdl,
             "pov": pov, "ppan": ppan, "pmode": PMC,
             "tf": int(G["tf"]), "base": getattr(D, "base", BASE_TF), "open": OPEN_MIN * 60 + d * 86400}
 
@@ -16216,6 +16336,7 @@ def paper_view(D, now, tf, warm=25):
     _spot_finish(V, lambda *a: None, view=True)
     V.opt, V.strikes, V.exp_lot, V.exp_range, V.expiries = D.opt, D.strikes, D.exp_lot, D.exp_range, D.expiries
     V.opt_liq = getattr(D,"opt_liq",{})
+    V._exact_archive_counts=getattr(D,"_exact_archive_counts",False)
     V.opt_contract_lot = getattr(D,"opt_contract_lot",{})
     V._strict_paper=getattr(D,"_strict_paper",False)
     V._basket_catalog_strikes=getattr(D,"_basket_catalog_strikes",{})
@@ -16238,13 +16359,52 @@ def paper_eval(D, settings, now, *, closed=(), closed_rule_observations=None):
             # Replay supplies its committed prior-day closed baskets only.
             # Today's prefix never feeds its own marks back into sizing.
             prior={}
+            single_prior=model_realized_amount(0)
+            seen_single=set()
+            seen_baskets=set()
             for trade in closed:
-                if trade.get("basket") and not trade.get("open") and trade["date"]<G["from"]:
-                    ci=trade["case_index"]
-                    prior[ci]=prior.get(ci,0)+trade["net"]
+                if trade.get("basket"):
+                    if G.get("size_mode","fixed")=="fixed" or trade.get("open") is True:continue
+                    # The basket engine has one basket per original case/day.
+                    # Exact per-case settled cents, never another case's
+                    # capital or an open basket mark.
+                    try:
+                        prior_day=trade["date"]
+                        if dt.date.fromisoformat(prior_day).isoformat()!=prior_day:
+                            raise ValueError("Invalid prior basket date")
+                        if prior_day>=G["from"]:continue
+                        ci=trade["case_index"]
+                        if (trade.get("open") is not False or type(ci) is not int
+                                or not 0<=ci<len(st["cases"]) or (prior_day,ci) in seen_baskets):
+                            raise ValueError("Incomplete or duplicate prior basket")
+                        seen_baskets.add((prior_day,ci))
+                        prior[ci]=prior.get(ci,model_realized_amount(0))+model_realized_amount(trade["net"])
+                    except (KeyError,TypeError,ValueError):
+                        raise ValueError("Exact prior basket realized evidence unavailable") from None
+                    continue
+                if G.get("size_mode","fixed")=="fixed" or trade.get("open") is True:continue
+                # A mark or unrelated basket is never prior single-lane
+                # realized equity. Legacy incomplete/duplicate trade identity
+                # cannot substantiate an exact non-fixed sizing continuation.
+                try:
+                    prior_day=trade["date"]
+                    if dt.date.fromisoformat(prior_day).isoformat()!=prior_day:
+                        raise ValueError("Invalid prior closed trade date")
+                    if prior_day>=G["from"]:continue
+                    if (trade.get("open") is not False or type(trade["case_index"]) is not int
+                            or not 0<=trade["case_index"]<len(st["cases"])
+                            or not isinstance(trade["in"],str) or not isinstance(trade["side"],str)):
+                        raise ValueError("Missing prior closed trade identity")
+                    key=(prior_day,trade["in"],trade["side"],trade["case_index"])
+                    if key in seen_single:raise ValueError("Duplicate prior closed trade")
+                    seen_single.add(key)
+                    single_prior+=model_realized_amount(trade["net"])
+                except (KeyError,ValueError,TypeError):
+                    raise ValueError("Exact prior single-leg realized evidence unavailable") from None
             audit=({"closed_rule_observations":closed_rule_observations}
                    if closed_rule_observations is not None else {})
-            return backtest(V, st, light="trades", now=now,prior_basket_pnl=prior,**audit)["trades"]
+            return backtest(V, st, light="trades", now=now,prior_basket_pnl=prior,
+                            prior_single_pnl=single_prior,**audit)["trades"]
         finally:
             BASE_TF = previous_base
 
@@ -16616,6 +16776,22 @@ REPLAY_STORE = None
 REPLAY_STOPPING = False
 
 
+
+def _archive_group_overflow_possible(times,values):
+    if values is None or len(times)!=len(values) or not len(times):return False
+    v=np.asarray(values,dtype="float64")
+    finite=np.isfinite(v)
+    if np.any(finite&(v>MAX_ARCHIVE_EXACT_COUNT)):return True
+    valid=finite&(v>=0)&(v==np.floor(v))
+    # A complete nominal session has at most 375 observations.
+    if not np.any(valid&(v>MAX_ARCHIVE_EXACT_COUNT/375)):return False
+    days=np.asarray(times,dtype="int64")//1440
+    starts=np.r_[0,np.flatnonzero(days[1:]!=days[:-1])+1]
+    ends=np.r_[starts[1:],len(days)]
+    if np.any(ends-starts>375):return True
+    totals=np.add.reduceat(np.where(valid,v,0).astype("int64"),starts)
+    return bool(np.any(totals>MAX_ARCHIVE_EXACT_COUNT))
+
 def replay_dataset_digest(D):
     digest = hashlib.sha256()
     def add_array(a):
@@ -16638,6 +16814,15 @@ def replay_dataset_digest(D):
         digest.update(repr(sorted(getattr(D,"opt_contract_lot",{}).items())).encode())
     digest.update(repr(sorted(D.exp_lot.items())).encode())
     digest.update(repr(sorted(D.exp_range.items())).encode())
+    # Old local replay checkpoints must not silently continue if an
+    # unchanged source array can now produce a different grouped volume.
+    # Normal bounded archives and unmarked PG/live model inputs retain
+    # their existing identity; actual minute changes already alter it.
+    if getattr(D,"_exact_archive_counts",False) and (
+            _archive_group_overflow_possible(D.t,D.v) or any(
+                key in D.opt and _archive_group_overflow_possible(D.opt[key][0],series[0])
+                for key,series in getattr(D,"opt_liq",{}).items())):
+        digest.update(b"local-exact-grouped-volume-v1")
     return digest.hexdigest()
 
 
@@ -19995,6 +20180,7 @@ function mappedScenarioLine(points,marks,label){
 function mappedScenarioReceiptMatches(m,r,units){
   const hash=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
   const b=m?.source_snapshot?.binding,code=m?.component_sha256;
+  const premium=['OPTIDX','OPTSTK'].includes(b?.instrument);
   const codeNames=['engine','mapped_model','mapped_session','setup_sources','setup_evidence'];
   const codeValid=!!code&&codeNames.every(k=>code[k]===null||hash(code[k]));
   const reproducible=codeValid&&codeNames.every(k=>hash(code[k]));
@@ -20009,6 +20195,7 @@ function mappedScenarioReceiptMatches(m,r,units){
   if(!exported||!equal(exported,m))return false;
   return !!(m&&codeValid&&m.engine_sha256===code.engine&&m.model_code_sha256===code.mapped_model&&m.reproduction_eligible===reproducible&&m.schema_version===1&&m.scope==='historical_price_scenario'&&m.execution_eligible===false&&
     m.day===r.day&&m.units_per_lot===units&&hash(m.receipt_sha256)&&hash(m.source_sha256)&&
+    (premium?(m.price_basis==='exact_mapped_option_premium'&&m.expiry_payoff_available===false&&m.broker_contract_metadata_verified===false):(m.price_basis===undefined||m.price_basis==='exact_mapped_ohlc'))&&
     b&&r.binding&&['source','instrument','segment','security_id','interval','series_id'].every(k=>b[k]===r.binding[k])&&
     Array.isArray(m.source_snapshot.rows)&&m.source_snapshot.rows.length===r.bars&&
     Array.isArray(m.trades)&&Array.isArray(m.chart?.candles)&&m.chart.candles.length===r.bars&&
@@ -20016,8 +20203,9 @@ function mappedScenarioReceiptMatches(m,r,units){
     Number.isFinite(m.chart.drawdown)&&m.input_snapshot?.general?.mapped_series?.series_id===b.series_id);
 }
 function mappedScenarioReport(m,exportJson){
+  const premium=m.price_basis==='exact_mapped_option_premium';
   const host=h('section',{class:'card','aria-label':'Mapped historical scenario report',style:'overflow-wrap:anywhere'},
-    h('b',{},'Historical model only · '+m.currency),
+    h('b',{},(premium?'Historical option premium model only':'Historical model only')+' · '+m.currency),
     h('div',{},'Gross '+m.gross.toFixed(2)+' · costs '+m.costs.toFixed(2)+' · net '+m.net.toFixed(2)),
     h('div',{},'Closed-trade drawdown '+m.chart.drawdown.toFixed(2)+' ('+m.currency+')'),
     h('div',{},'Assumed units/lot '+m.units_per_lot+' · source SHA-256 '+m.source_sha256),
@@ -20025,8 +20213,9 @@ function mappedScenarioReport(m,exportJson){
     h('div',{class:'note'},'Engine SHA-256 '+(m.engine_sha256||'Unavailable')+' · model code SHA-256 '+(m.model_code_sha256||'Unavailable')),
     h('div',{class:'note'},m.reproduction_eligible?'Exact code component identities retained for replay.':'Exact reproduction unavailable: one or more code identities are missing.'));
   const marks=m.chart.markers.map(p=>({x:p.minute,y:p.price,kind:p.kind}));
-  host.append(h('p',{class:'note'},'Observed close chart · green entry / amber exit markers are modeled, not actual orders.'),
-    mappedScenarioLine(m.chart.candles.map(p=>({x:p.minute,y:p.close})),marks,'Observed close chart with modeled entry and exit markers'));
+  if(premium)host.append(h('p',{class:'note'},'Exact selected option security '+m.source_snapshot.binding.security_id+' · observed premiums only. Underlying spot, strike, expiry, CE/PE and broker lot metadata are unverified.'));
+  host.append(h('p',{class:'note'},(premium?'Observed premium close chart':'Observed close chart')+' · green entry / amber exit markers are modeled, not actual orders.'),
+    mappedScenarioLine(m.chart.candles.map(p=>({x:p.minute,y:p.close})),marks,premium?'Observed premium close chart with modeled entry and exit markers':'Observed close chart with modeled entry and exit markers'));
   for(const t of m.trades){
     const details=h('details',{},h('summary',{},t.side+' '+t.quantity+' · '+t.entry+' @ '+t.entry_price+' → '+t.exit+' @ '+t.exit_price+' · net '+t.net.toFixed(2)+' · '+t.reason),
       h('p',{},'Entry liquidity: '+t.entry_liquidity+' · gross '+t.gross.toFixed(2)+' · costs '+t.costs.toFixed(2)));
@@ -20043,9 +20232,9 @@ function mappedScenarioReport(m,exportJson){
     const show=()=>{
       const p=m.chart.payoffs[Number(picker.value)]||m.chart.payoffs[0];
       const values=p.points.map(v=>v.gross);
-      payoff.replaceChildren(h('p',{},'Gross-only modeled payoff · initial position · observed price range '+p.observed_low+'–'+p.observed_high),
+      payoff.replaceChildren(h('p',{},(premium?'Gross-only hypothetical exit premium P/L · NOT expiry payoff':'Gross-only modeled payoff')+' · initial position · observed price range '+p.observed_low+'–'+p.observed_high),
         h('div',{},'Gross break-even '+p.break_even_gross+' · range '+Math.min(...values).toFixed(2)+' to '+Math.max(...values).toFixed(2)),
-        mappedScenarioLine(p.points.map(v=>({x:v.price,y:v.gross})),[],'Gross linear hypothetical payoff over observed session price range'));
+        mappedScenarioLine(p.points.map(v=>({x:v.price,y:v.gross})),[],premium?'Gross linear hypothetical exit premium P/L over observed session range':'Gross linear hypothetical payoff over observed session price range'));
     };
     picker.onchange=show;show();host.append(F('Modeled trade payoff',picker),payoff);
   }else host.append(h('p',{class:'note'},'No modeled entry; payoff unavailable. Observed source chart remains available.'));
@@ -20088,7 +20277,7 @@ function mappedSessionPanel() {
   const model=h('button',{class:'btn g',type:'button'},'Run historical price scenario');
   const body = h('div',{class:'body'},F('Instrument',subject),F('Segment',exchange),
     F('Dhan security ID',security),F('Source candle interval',interval),F('Historical date (IST)',date),
-    button,F('Assumed units per lot (not broker lot metadata)',units),model,output,h('div',{class:'note'},'Review counts signal observations. Optional historical price scenario uses one completed 1-minute equity/index/future session, one enabled single-leg case, explicit quantity assumption and modeled fills only.'));
+    button,F('Assumed units per lot (not broker lot metadata)',units),model,output,h('div',{class:'note'},'Review counts signal observations. Optional historical price scenario uses one completed 1-minute equity/index/future or exact mapped option premium session, one enabled single-leg case, explicit quantity assumption and modeled fills only. Option scenario does not infer expiry payoff, strike or broker contract metadata.'));
   if (binding) body.append(h('button',{type:'button',class:'btn s',on:{click:()=>{
     delete S.general.mapped_series; setActive(null); persist(); renderBuild();
   }}},'Detach instrument from draft'));
@@ -21883,7 +22072,7 @@ function drawPane(cv, o, R) {
   (o.bars || []).forEach(k => { if (barVisible(k.t)) vals.push(k.h, k.l); });
   (o.lines || []).forEach(L => { if (!L.hide) L.data.forEach(p => { if (vis(p.t)) vals.push(p.v); }); });
   (o.steps || []).forEach(L => L.pts.forEach(p => { if (vis(p.t)) vals.push(p.v); })); (o.hl || []).forEach(v => vals.push(v)); (o.hlines || []).forEach(L => vals.push(L.v));
-  (o.hist || []).forEach(k => { if (vis(k.t)) vals.push(k.v, 0); });
+  (o.hist || []).forEach(k => { if (vis(k.t) && volumeCount(k.v)) vals.push(k.v, 0); });
   (o.marks||[]).filter(visibleMark).forEach(m=>vals.push(m.p));
   vals=vals.filter(Number.isFinite);
   g.fillStyle = '#10151d'; g.fillRect(0, 0, W, H);
@@ -21921,7 +22110,7 @@ function drawPane(cv, o, R) {
   }
   // FVG বক্স ও ভলিউম হিস্টোগ্রাম
   (o.boxes || []).forEach(bx => { const xa = X(bx.a), xb = X(bx.b + markStep), y1 = Y(bx.hi), y2 = Y(bx.lo); g.fillStyle = bx.k === 'bull' ? 'rgba(38,194,129,.14)' : 'rgba(255,93,93,.14)'; g.fillRect(xa, y1, Math.max(xb - xa, 2), Math.max(y2 - y1, 1)); g.fillStyle = bx.k === 'bull' ? '#26c281' : '#ff5d5d'; g.font = '9px sans-serif'; g.textAlign = 'left'; g.fillText('FVG', xa + 2, y1 + 8); });
-  (o.hist || []).forEach(k => { if (!vis(k.t)) return; const w = Math.max(1, (X(k.t + o.step) - X(k.t)) * 0.7), xc = X(k.t + o.step / 2); g.fillStyle = k.up ? 'rgba(38,194,129,.7)' : 'rgba(255,93,93,.7)'; g.fillRect(xc - w / 2, Y(k.v), w, Math.max(1, Y(0) - Y(k.v))); });
+  (o.hist || []).forEach(k => { if (!vis(k.t) || !volumeCount(k.v)) return; const w = Math.max(1, (X(k.t + o.step) - X(k.t)) * 0.7), xc = X(k.t + o.step / 2); g.fillStyle = k.up ? 'rgba(38,194,129,.7)' : 'rgba(255,93,93,.7)'; g.fillRect(xc - w / 2, Y(k.v), w, Math.max(1, Y(0) - Y(k.v))); });
   // ক্যান্ডেল
   (o.bars || []).forEach(k => {
     if(!barVisible(k.t))return;
@@ -22192,6 +22381,7 @@ async function openChart(i, legIndex=0, focusLeg=false) {
     displayCache.set(minutes,result);return result;
   };
   let display=displayFor(CHS.displayMinutes),rangeSelect=null;
+  const volume=chartVolumeEvidence(d);
   const zone = mIn && mOut && selected.exit_is_mark!==true ? {a: mIn.t, b: mOut.t + base, color: win ? 'rgba(38,194,129,.07)' : 'rgba(255,93,93,.07)'} : null;
   const lv = nm => (d.lines || []).find(l => l.name === nm);
   const bands = [];
@@ -22227,7 +22417,10 @@ async function openChart(i, legIndex=0, focusLeg=false) {
     if(v!=='prem'&&display.spot.length){
       list.push(['spot',Hm,{title:'Index Spot '+display.spotStep/60+'m',bars:display.spot,step:display.spotStep,markStep:tfs,lstep:tfs,lines:lines(d.overlays,'s:'),zone,boxes:CHS.fvg?d.fvg:[],hlines:[
         d.pdh!=null?{v:d.pdh,name:'PDH',color:'#8b96a8'}:null,d.pdl!=null?{v:d.pdl,name:'PDL',color:'#8b96a8'}:null].filter(Boolean),marks:display.spotMarks.map(m=>Object.assign({win},m))}]);
-      if(CHS.vol&&d.vol&&d.vol.length)list.push(['vol',90,{title:'Volume '+d.tf+'m (RVOL: '+rvolTxt(d)+')',step:tfs,lstep:tfs,hist:d.vol,zone}]);
+      if(CHS.vol){
+        children.push(h('div',{class:'note',id:'gbTradechartVolumeEvidence',role:'status'},'Recorded chart-input volume '+d.tf+'m · Positive '+volume.positive+' · Zero '+volume.zero+' · Unknown '+volume.unknown+' · RVOL '+rvolTxt(d,volume)+' (last recorded / prior same-session bars). Model-input volume can be a futures proxy; not order-book depth.'+(d.volume_evidence_version===1?'':' Legacy retained volume: original count completeness is not verified.')));
+        if(volume.positive+volume.zero)list.push(['vol',90,{title:'Volume '+d.tf+'m (RVOL: '+rvolTxt(d,volume)+')',step:tfs,lstep:tfs,hist:volume.bars,zone}]);
+      }
       (d.panes||[]).forEach((p,k)=>list.push(['sp'+k,110,{title:p.name+' · '+d.tf+'m source',step:tfs,lstep:tfs,lines:[{name:'',data:p.data,color:'#56b6c2'}],hl:p.hl,zone}]));
     }else if(v!=='prem')children.push(h('div',{class:'warn'},'No complete Index Spot display candles at the selected interval.'));
     if(v!=='spot'&&display.prem.length){
@@ -22295,7 +22488,10 @@ async function openChart(i, legIndex=0, focusLeg=false) {
       }));
     };
     infoTime.textContent=hmOf(t)+' IST';
+    const recordedVolume=find(volume.bars,t,tfs);
     info.replaceChildren(prices('Index Spot',a),prices('Option Premium',b),
+      h('section',{},h('b',{class:'gb-tradechart-detail-title'},'Recorded chart-input volume '+d.tf+'m'),
+        row('Volume',volumeCount(recordedVolume?.v)?String(recordedVolume.v):'Unavailable',volumeCount(recordedVolume?.v)?'':'gb-tradechart-unavailable')),
       ...[indicators('Spot indicators',[...(d.overlays||[]),...(d.panes||[])]),
           indicators('Premium indicators',[...(d.pov||[]),...(d.ppan||[])])].filter(Boolean));
   }
@@ -22378,7 +22574,30 @@ async function openChart(i, legIndex=0, focusLeg=false) {
   drawCtl(); build(); drawCtxBox();
   ov.append(h('div', {class: 'note', style: 'margin:0 10px 24px'}, 'Entry = recorded entry (blue); Exit = recorded exit (green/red). MTM is a mark, not an exit. Price-level labels identify the entry level, initial SL, targets and Trail SL; displaced badges connect to their exact recorded anchors. Indicators are those used by this case.'));
 }
-function rvolTxt(d) { try { const v = d.vol.map(x => x.v), n = v.length; if (n < 6) return '–'; const avg = v.slice(0, n - 1).reduce((a, b) => a + b, 0) / (n - 1); return (v[n - 1] / avg).toFixed(2) + '×'; } catch (e) { return '–'; } }
+function volumeCount(v){return Number.isSafeInteger(v)&&v>=0;}
+function chartVolumeEvidence(d){
+  const points=new Map(), duplicates=new Set();
+  for(const p of Array.isArray(d.vol)?d.vol:[]){
+    if(!p||!Number.isSafeInteger(p.t))continue;
+    if(points.has(p.t))duplicates.add(p.t);
+    points.set(p.t,p);
+  }
+  let positive=0,zero=0,unknown=0;
+  const bars=(Array.isArray(d.spot)?d.spot:[]).map(b=>{
+    const p=points.get(b.t),v=p&&!duplicates.has(b.t)&&volumeCount(p.v)?p.v:null;
+    if(v===null)unknown++;else if(v===0)zero++;else positive++;
+    return {t:b.t,v,up:b.c>=b.o};
+  });
+  return {bars,positive,zero,unknown};
+}
+function rvolTxt(d,evidence=chartVolumeEvidence(d)){
+  const {bars,unknown}=evidence,n=bars.length,step=d.tf*60;
+  if(n<6||unknown||!Number.isSafeInteger(step)||step<=0||
+      !Number.isSafeInteger(d.open)||bars.some((b,i)=>b.t!==d.open+i*step))return 'Unavailable';
+  const avg=bars.slice(0,-1).reduce((a,b)=>a+b.v/(n-1),0);
+  const ratio=avg>0?bars[n-1].v/avg:NaN;
+  return Number.isFinite(ratio)?ratio.toFixed(2)+'×':'Unavailable';
+}
 function drawCtx(cv, d) {
   const W = Math.max(cv.parentNode.clientWidth - 20, 220), H = 190, dpr = Math.min(window.devicePixelRatio || 1, 2);
   cv.width = W * dpr; cv.height = H * dpr; cv.style.width = W + 'px'; cv.style.height = H + 'px'; const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0);

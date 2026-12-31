@@ -133,11 +133,20 @@ class PgIdentity(WorkspaceMixin,MarketMixin,AttachmentMixin):
     def market_stress_bundle(self,token,body):
         if body != {}:raise ValueError("unexpected diagnostic scope")
         from gb_backend.reliability.stress import collect_owner_diagnostic_scopes,DEFAULT_WARNING,DEFAULT_CRITICAL
+        from gb_backend.reliability.retained_index_stress import stress_clock,collect_retained_index_stress,add_retained_index_scope
         warning,critical=getattr(self,"stress_thresholds",(DEFAULT_WARNING,DEFAULT_CRITICAL))
+        clock=stress_clock()
         with self.identity.transaction() as c:
             owner=self._guardian_owner(c,token)
             with self.workspaces.workspace(owner) as workspace:
-                return collect_owner_diagnostic_scopes(self,workspace,owner,warning=warning,critical=critical)
+                charts=collect_owner_diagnostic_scopes(self,workspace,owner,now_ms=int(clock.timestamp()*1000),
+                                                        warning=warning,critical=critical)
+        # Existing canonical market reader only; no new subscriptions or
+        # provider requests. Do not hold identity/workspace locks for reads.
+        indices=collect_retained_index_stress(self.market_reader,now=clock,warning=warning,critical=critical)
+        with self.identity.transaction() as c:
+            if self._guardian_owner(c,token)!=owner:raise Denied("stale_or_missing")
+        return add_retained_index_scope(charts,indices)
 
     def guardian_status(self,token):
         with self.identity.transaction() as c:
