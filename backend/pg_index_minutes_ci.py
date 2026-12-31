@@ -105,6 +105,37 @@ def exercise_minutes(pools,root):
         stale=browser.post(path_ai,json=dict(body_ai,anchor_ms=body_ai["anchor_ms"]-60000)).json()
         assert stale["state"]=="stale" and stale["quality"]["reason"]=="chart_anchor_changed" and stale["bars"]==[]
         assert browser.post(path_ai,json=dict(body_ai,timeframe_seconds=86400)).status_code==400
+        # Owner-bound finite seed; the index archive fixture has two contiguous
+        # complete sessions on Nov 26 and 27. Prior close is 24000.
+        created=browser.post("/api/workspace/strategies/save",json=dict(name="Retained context fixture",instrument="N50",
+            settings=dict(general=dict(tf=5,fresh=False,win_from="09:20",win_to="09:30"),ind={},
+                          cases=[dict(entry=[dict(l="close",op="above",r="pdc"),dict(l="rsi",op="above",r="number",num=0)])])))
+        assert created.status_code==200,created.text
+        item=created.json()
+        # Close equals pdc so use a separate successful previous-close
+        # comparison against another retained known field below.
+        request=dict(strategy_id=item["strategy_id"],snapshot_hash=item["snapshot_hash"],start=days[1].isoformat(),end=days[1].isoformat())
+        route="/api/workspace/scans/strategy-setup"
+        old=browser.post(route,json=request)
+        assert old.status_code==200 and old.json()["days"][0]["cases"][0]["state"]=="condition_source_or_operator_unavailable",old.text
+        response=browser.post(route,json=dict(request,context_start=days[0].isoformat()))
+        assert response.status_code==200,response.text
+        receipt=response.json()
+        from gb_backend.ai.scan_receipts import seal_page
+        assert receipt==seal_page(receipt) and receipt["context_seed_day"]==days[0].isoformat(),receipt
+        assert all(d["state"]=="complete_retained_nominal_session" and d["minute_count"]==375 for d in receipt["context_days"])
+        assert receipt["days"][0]["cases"][0]["state"]=="no_observed_spot_match",receipt
+        assert "pdc" in receipt["supported_sources"] and "rsi" in receipt["supported_sources"]
+        assert not receipt["execution_eligible"] and not receipt["acquisition_cutoff_verified"]
+        assert browser.post(route,json=dict(request,context_start=days[0].isoformat(),snapshot_hash="0"*64)).status_code==404
+        assert browser.post("/api/auth/logout",json={}).status_code==200
+        assert browser.post("/api/auth/login",json={"username":"bob","password":"ci-fixture-password-123"}).status_code==200
+        assert browser.post(route,json=dict(request,context_start=days[0].isoformat())).status_code==404
+        assert browser.post("/api/auth/logout",json={}).status_code==200
+        assert browser.post("/api/auth/login",json={"username":"alice","password":"ci-fixture-password-123"}).status_code==200
+        assert browser.post("/api/workspace/strategies/archive",json=dict(strategy_id=item["strategy_id"],visibility_revision=item["visibility_revision"])).status_code==200
+        assert browser.post("/api/auth/logout",json={}).status_code==200
+    print("RETAINED SETUP CONTEXT PG PASS: owner exact revision, atomic source+calendar read, old unsupported and canonical finite prefix",flush=True)
     print("EXACT TIMEFRAME RESEARCH PG PASS: session-bound HTTPS, canonical archive minutes and no daily fallback",flush=True)
 
     stress=r["stress_replay"]

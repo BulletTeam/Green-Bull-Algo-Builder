@@ -83,7 +83,13 @@ def session_sources(engine, data, timeframe, params, available):
     if "vwap" in selected:
         # Session VWAP cannot recover after a missing constituent, unlike
         # finite-window indicators. Never expose the zero-volume fallback.
-        prefix=np.logical_and.accumulate(valid)
-        total=np.cumsum(np.where(valid,bars.v,0))
-        selected["vwap"]=np.where(prefix&(total>0)&np.isfinite(selected["vwap"]),selected["vwap"],np.nan)
+        # VWAP resets only at each session boundary. A missing volume
+        # invalidates that session's remaining prefix, not the next session.
+        ready=np.zeros(bars.n,dtype=bool)
+        for day in np.unique(bars.day):
+            mask=bars.day==day
+            prefix=np.logical_and.accumulate(valid[mask])
+            total=np.cumsum(np.where(valid[mask],bars.v[mask],0))
+            ready[mask]=prefix&(total>0)
+        selected["vwap"]=np.where(ready&np.isfinite(selected["vwap"]),selected["vwap"],np.nan)
     return selected,bars
