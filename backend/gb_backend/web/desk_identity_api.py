@@ -561,6 +561,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None, quant_test_b
                 path in {'/api/workspace/strategies','/api/workspace/holdings','/api/workspace/watchlist','/api/workspace/brokers',
                          '/api/workspace/routing','/api/workspace/brokers/connect',QUANT_BROKER_ENROLL,
                          '/api/workspace/trading/runs','/api/workspace/trading/templates','/api/workspace/trading/chart',
+                         '/api/workspace/charts/stress-bundle',
                          '/api/workspace/trading/start','/api/workspace/trading/paper/preflight','/api/workspace/trading/live-preflight',
                          '/api/workspace/trading/paper/stop',
                          '/api/workspace/instrument/research','/api/workspace/research',

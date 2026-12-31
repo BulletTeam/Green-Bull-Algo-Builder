@@ -1,0 +1,62 @@
+"""Retained benchmark/sector scope and freshness, no provider/fill claims."""
+from datetime import datetime,timedelta
+from unittest import TestCase
+from unittest.mock import patch
+from gb_backend.reliability.retained_index_stress import (
+    IST,LANES,evaluate_retained_index,collect_retained_index_stress,add_retained_index_scope,
+)
+from gb_backend.database.pg_index_minutes import PROVIDER_INDEX_KEYS,PROVIDER_FINAL_INDEX_SOURCE
+
+NOW=datetime(2024,6,3,9,21,10,tzinfo=IST)
+START=int(datetime(2024,6,3,9,15,tzinfo=IST).timestamp()*1000)
+
+def receipt(symbol,*,gap=False,stale=False,wrong_source=False):
+    rows=[]
+    for n in range(6 if not stale else 5):
+        if n==4 and gap:continue
+        t=START+n*60000
+        rows.append(dict(start_ms=t,calendar_known=True,calendar_digest="a"*64,
+            session_start_ms=START,session_end_ms=START+375*60000,open="100",high="101" if n==5 else "100",
+            low="96" if n==5 else "100",close="96" if n==5 else "100",volume=None))
+    return dict(symbol=symbol,source="wrong" if wrong_source else PROVIDER_FINAL_INDEX_SOURCE,exchange="INDEX",
+        trade_day=NOW.date().isoformat(),state="stored_behind_expected" if stale else "stored_with_gaps" if gap else "stored_closed_minutes",
+        closed_minutes_expected=6,latest_ist=datetime.fromtimestamp(rows[-1]["start_ms"]/1000,IST).isoformat(),
+        chart_minutes=rows,live=False,execution_eligible=False)
+
+
+class RetainedIndexStress(TestCase):
+    def test_actual_lanes_are_distinct_closed_sources(self):
+        with patch("gb_backend.database.pg_index_minutes.provider_final_index_minutes",
+                   side_effect=[receipt("N50"),receipt("BN",gap=True)]) as read:
+            bundle=collect_retained_index_stress(object(),now=NOW)
+        self.assertEqual([c.args[1] for c in read.call_args_list],["N50","BN"])
+        self.assertTrue(all(c.kwargs["now"]==NOW for c in read.call_args_list))
+        a,b=bundle["benchmarks"][0],bundle["sectors"][0]
+        self.assertEqual((a["scope"],a["source_key"],a["state"],a["direction"]),
+                         ("benchmark",PROVIDER_INDEX_KEYS["N50"],"critical","down"))
+        self.assertEqual(a["coverage"],"observed")
+        self.assertEqual(b["coverage"],"partial")
+        self.assertEqual(b["missing_closed_minutes"],1)
+        self.assertEqual(b["windows"][1]["state"],"unavailable")
+        self.assertFalse(bundle["read_snapshots_atomic"] or bundle["live"] or bundle["execution_eligible"])
+        charts=dict(coverage=dict(benchmark="unavailable",sector="unavailable",breadth="unavailable",instrument="unavailable"),
+                    instruments=[],derivatives=[],breadth=dict(state="unavailable"),declared_count=0)
+        out=add_retained_index_scope(charts,bundle)
+        self.assertEqual(out["coverage"],dict(benchmark="observed",sector="partial",breadth="unavailable",instrument="unavailable"))
+        self.assertEqual(out["declared_count"],0)
+        self.assertFalse(out["market_coverage_verified"])
+
+    def test_stale_closed_and_wrong_mapping_remain_unavailable(self):
+        lane,symbol,label=LANES[0]
+        for report,now in ((receipt(symbol,stale=True),NOW),(receipt(symbol,wrong_source=True),NOW),
+                           (receipt(symbol),NOW+timedelta(hours=7))):
+            with self.subTest(report=report["state"],time=now):
+                r=evaluate_retained_index(lane,symbol,label,report,now)
+                self.assertEqual(r["state"],"unavailable")
+                self.assertNotIn("return_pct",r)
+        r=receipt(symbol);r["chart_minutes"][-1]["calendar_digest"]="b"*64
+        self.assertEqual(evaluate_retained_index(lane,symbol,label,r,NOW)["state"],"unavailable")
+        r=receipt(symbol);r["latest_ist"]=r["latest_ist"].split("+")[0]
+        self.assertEqual(evaluate_retained_index(lane,symbol,label,r,NOW)["state"],"unavailable")
+        self.assertTrue(all(x["reason"]=="storage_unavailable" for x in
+            collect_retained_index_stress(None,now=NOW)["benchmarks"]+collect_retained_index_stress(None,now=NOW)["sectors"]))

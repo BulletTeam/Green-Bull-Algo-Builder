@@ -1940,6 +1940,12 @@ def main():
             c.execute(text("DELETE FROM gb_identity.attempts"))
         from pg_blind_calibration_ci import exercise_blind_calibration
         exercise_blind_calibration(pools)
+        with pools["identity"].transaction() as c:
+            c.execute(text("DELETE FROM gb_identity.attempts"))
+        from pg_retained_index_stress_ci import exercise_retained_index_stress
+        exercise_retained_index_stress(pools)
+        from pg_retained_index_stress_ci import exercise_retained_index_stress_browser
+        exercise_retained_index_stress_browser(pools,directory,Path(tmp.name))
         # This fixture appends exact index minutes, so it follows the existing
         # archive suites that assert an initially empty market/minute history.
         with pools["identity"].transaction() as c:
