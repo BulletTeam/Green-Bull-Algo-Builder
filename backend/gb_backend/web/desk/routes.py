@@ -413,18 +413,20 @@ const gbReportDraftMatches=r=>Boolean(r.draftAtReceipt!==null&&S&&savedRevision&
  JSON.stringify(S)===r.draftAtReceipt);
 const gbChartContext=()=>managedBuilder&&gbChatHints?.screen_context===true?quantCopilotContext():null;
 const gbMemoryTasks=new Set(['research','risk','regime','structure','backtest','walkforward','levels','gaps']);
-let gbPrivateHistoryRevision=0,gbPrivateHistoryCursor=null,gbPrivateHistoryBusy=false,gbMemorySaving=null;
+let gbPrivateHistoryRevision=0,gbPrivateHistoryCursor=null,gbPrivateHistoryBusy=false;
+const gbMemorySaving=new Map(),gbMemoryForgetting=new Map();
+const gbMemoryWritePending=owner=>gbMemorySaving.has(owner)||gbMemoryForgetting.has(owner);
 function gbMemoryAllowed(scope){return managedBuilder&&gbMemoryTasks.has(scope.task)&&!!scope.instrument;}
 function gbRememberControl(){
  const box=gbChatEl('gbRememberResearch'),scope=gbCommandScope({command:gbChatEl('gbCommand').value,context:gbChartContext()});
  gbChatEl('gbRememberLabel').hidden=!managedBuilder;
- box.disabled=!gbMemoryAllowed(scope)||gbPrivateHistoryBusy||gbMemorySaving?.owner===gbChatOwner();if(box.disabled)box.checked=false;
+ box.disabled=!gbMemoryAllowed(scope)||gbPrivateHistoryBusy||gbMemoryWritePending(gbChatOwner());if(box.disabled)box.checked=false;
  gbChatEl('gbPrivateHistory').hidden=!managedBuilder;
 }
 function gbClearPrivateHistory(close=false){
  gbPrivateHistoryRevision++;gbPrivateHistoryCursor=null;gbPrivateHistoryBusy=false;
  gbChatEl('gbPrivateHistoryRows').replaceChildren();gbChatEl('gbPrivateHistoryStatus').textContent='';
- gbChatEl('gbPrivateHistoryMore').disabled=true;gbChatEl('gbPrivateHistoryLoad').disabled=false;gbChatEl('gbPrivateHistoryForget').disabled=false;
+ const owner=gbChatOwner();gbChatEl('gbPrivateHistoryMore').disabled=true;gbChatEl('gbPrivateHistoryLoad').disabled=gbMemoryForgetting.has(owner);gbChatEl('gbPrivateHistoryForget').disabled=gbMemoryWritePending(owner);
  if(close)gbChatEl('gbPrivateHistory').open=false;
 }
 function gbHistoryActive(gen,request,owner){
@@ -433,7 +435,7 @@ function gbHistoryActive(gen,request,owner){
 const gbMemoryUuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 async function gbLoadPrivateHistory(older=false){
  const panel=gbChatEl('gbPrivateHistory'),owner=gbChatOwner();
- if(!managedBuilder||!owner||gbChatPanel.hidden||!panel.open||gbPrivateHistoryBusy||older&&!gbPrivateHistoryCursor)return;
+ if(!managedBuilder||!owner||gbChatPanel.hidden||!panel.open||gbPrivateHistoryBusy||gbMemoryForgetting.has(owner)||older&&!gbPrivateHistoryCursor)return;
  if(!older)gbClearPrivateHistory();
  const gen=epoch,request=++gbPrivateHistoryRevision,before=older?gbPrivateHistoryCursor:null,out=gbChatEl('gbPrivateHistoryStatus'),rows=gbChatEl('gbPrivateHistoryRows');
  const active=()=>gbHistoryActive(gen,request,owner);
@@ -451,21 +453,28 @@ async function gbLoadPrivateHistory(older=false){
   for(const x of r.items){const row=node('li','');row.append(node('strong',x.question),node('pre',x.answer),node('p',new Date(x.created_at).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'})+' IST'));rows.append(row);}
   out.textContent=rows.children.length?'Private saved answers only.':'No saved answers.';
  }catch(e){if(active()){gbPrivateHistoryCursor=null;out.textContent='Private history unavailable: '+e.message;}}
- finally{if(active()){gbPrivateHistoryBusy=false;gbChatEl('gbPrivateHistoryLoad').disabled=gbChatEl('gbPrivateHistoryForget').disabled=gbMemorySaving?.owner===owner;gbChatEl('gbPrivateHistoryMore').disabled=!gbPrivateHistoryCursor;}}
+ finally{if(active()){gbPrivateHistoryBusy=false;gbChatEl('gbPrivateHistoryLoad').disabled=gbMemoryForgetting.has(owner);gbChatEl('gbPrivateHistoryForget').disabled=gbMemoryWritePending(owner);gbChatEl('gbPrivateHistoryMore').disabled=!gbPrivateHistoryCursor;}}
 }
 gbChatEl('gbPrivateHistoryLoad').onclick=()=>gbLoadPrivateHistory(false);
 gbChatEl('gbPrivateHistoryMore').onclick=()=>gbLoadPrivateHistory(true);
 gbChatEl('gbPrivateHistory').ontoggle=()=>{if(!gbChatEl('gbPrivateHistory').open)gbClearPrivateHistory();};
 gbChatEl('gbPrivateHistoryForget').onclick=async()=>{
  const owner=gbChatOwner();
- if(!managedBuilder||!owner||gbChatPanel.hidden||!gbChatEl('gbPrivateHistory').open||gbPrivateHistoryBusy||gbMemorySaving?.owner===owner||
+ if(!managedBuilder||!owner||gbChatPanel.hidden||!gbChatEl('gbPrivateHistory').open||gbPrivateHistoryBusy||gbMemoryWritePending(owner)||
     !confirm('Permanently forget all your saved GB AI chat answers (Desk and Quant)? This does not remove strategies, reports or trading records.'))return;
  gbClearPrivateHistory();const gen=epoch,request=++gbPrivateHistoryRevision,out=gbChatEl('gbPrivateHistoryStatus');
- const active=()=>gbHistoryActive(gen,request,owner);gbPrivateHistoryBusy=true;
+ const active=()=>gbHistoryActive(gen,request,owner);gbPrivateHistoryBusy=true;gbMemoryForgetting.set(owner,request);gbRememberControl();
  gbChatEl('gbPrivateHistoryLoad').disabled=gbChatEl('gbPrivateHistoryMore').disabled=gbChatEl('gbPrivateHistoryForget').disabled=true;
  try{const r=await api('/api/workspace/gb-ai/forget',{});if(active())out.textContent=r.state==='forgotten'&&r.execution_eligible===false?'Saved GB AI answers removed.':'Forget confirmation unavailable.';}
  catch(e){if(active())out.textContent='Could not confirm removal: '+e.message;}
- finally{if(active()){gbPrivateHistoryBusy=false;gbChatEl('gbPrivateHistoryLoad').disabled=gbChatEl('gbPrivateHistoryForget').disabled=false;}}
+ finally{
+  if(gbMemoryForgetting.get(owner)===request)gbMemoryForgetting.delete(owner);
+  if(active())gbPrivateHistoryBusy=false;
+  if(gbChatOwner()===owner&&!gbChatPanel.hidden&&!gbPrivateHistoryBusy){
+   gbChatEl('gbPrivateHistoryLoad').disabled=gbMemoryForgetting.has(owner);gbChatEl('gbPrivateHistoryForget').disabled=gbMemoryWritePending(owner);
+   gbRememberControl();
+  }
+ }
 };
 gbChatEl('gbCommand').addEventListener('input',gbRememberControl);
 
@@ -494,7 +503,7 @@ function gbOpenBuilderChat(){
  const owner=gbChatOwner();
  if(!owner||(!managedBuilder&&!gbDraftVisible()))return;
  const req=++gbBuilderAsk;gbChatHints=null;
- gbChatSession();gbChatReturnFocus=document.activeElement;gbChatPanel.hidden=false;
+ gbChatSession();gbChatReturnFocus=document.activeElement;gbChatPanel.hidden=false;gbClearPrivateHistory(true);
  gbChatEl('gbLauncher').setAttribute('aria-expanded','true');
  gbChatContextLabel();gbChatFit();gbChatEl('gbCommand').focus({preventScroll:true});
  if(managedBuilder)api('/api/workspace/gb-ai/popup-settings',{}).then(r=>{
@@ -657,7 +666,7 @@ gbChatEl('gbForm').onsubmit=async event=>{
    !gbChatPanel.hidden&&JSON.stringify(context)===JSON.stringify(gbChartContext());
  const scope=gbCommandScope({command,context});
  const remember=gbMemoryAllowed(scope)&&gbChatEl('gbRememberResearch').checked;gbChatEl('gbRememberResearch').checked=false;
- if(remember&&(gbPrivateHistoryBusy||gbMemorySaving?.owner===owner)){gbChatBubble('assistant','Private history is busy; please retry explicitly to save the answer.');return;}
+ if(remember&&(gbPrivateHistoryBusy||gbMemoryWritePending(owner))){gbChatBubble('assistant','Private history is busy; please retry explicitly to save the answer.');return;}
  gbChatBubble('user',command);gbChatEl('gbCommand').value='';
  view.replaceChildren();gbChatEl('gbSubmit').disabled=true;
  try{
@@ -675,7 +684,7 @@ gbChatEl('gbForm').onsubmit=async event=>{
   if(scope.task==='news'||(managedBuilder&&['research','risk','regime','structure','backtest','walkforward','levels','gaps'].includes(scope.task))){
    const route=remember||['levels','gaps'].includes(scope.task)?'/api/workspace/gb-ai/query':'/api/workspace/gb-ai/command';
    const turn=remember?crypto.randomUUID():null;
-   if(turn){gbMemorySaving={owner,turn,ask};gbChatEl('gbPrivateHistoryForget').disabled=true;}
+   if(turn){gbMemorySaving.set(owner,ask);gbChatEl('gbPrivateHistoryForget').disabled=true;}
    const result=await api(route,{command,context:scope.instrument===context?context:null,...(turn?{remember_turn:turn}:{})});
    if(!active())return;
    const same=(a,b)=>a&&b?a.exchange===b.exchange&&a.symbol===b.symbol:!a&&!b;
@@ -703,7 +712,7 @@ gbChatEl('gbForm').onsubmit=async event=>{
   gbChatBubble('assistant',managedBuilder?'Read-only commands: research, risk, regime, structure, backtest, walkforward, levels, gaps with an exact NSE/BSE ticker (e.g. walkforward NSE:RELIANCE). No order or settings change.'
    :'বর্তমান ড্রাফট চেক, খোলা ব্যাকটেস্ট রিপোর্ট বা কোনো শেয়ারের খবর নিয়ে জিজ্ঞেস করো।');
  }catch(e){if(active())gbChatBubble('assistant',e.message);}
- finally{if(gbMemorySaving?.ask===ask){gbMemorySaving=null;if(!gbPrivateHistoryBusy)gbChatEl('gbPrivateHistoryForget').disabled=false;}if(ask===gbBuilderAsk&&owner===gbChatOwner()&&!gbChatPanel.hidden){gbChatEl('gbSubmit').disabled=false;gbRememberControl();}}
+ finally{if(gbMemorySaving.get(owner)===ask){gbMemorySaving.delete(owner);if(gbChatOwner()===owner&&!gbPrivateHistoryBusy){gbChatEl('gbPrivateHistoryForget').disabled=gbMemoryWritePending(owner);gbRememberControl();}}if(ask===gbBuilderAsk&&owner===gbChatOwner()&&!gbChatPanel.hidden){gbChatEl('gbSubmit').disabled=false;gbRememberControl();}}
 };
 """
 

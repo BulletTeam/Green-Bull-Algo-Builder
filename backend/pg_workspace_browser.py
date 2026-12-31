@@ -494,11 +494,26 @@ def _quant_scanner(browser, origin, alice, bob):
         assert bob.request.post(origin+"/api/workspace/gb-ai/history",headers={"Origin":origin,"X-GB-Principal":alice_uid},data={"before":None}).status==409
         bob_history=bob.request.post(origin+"/api/workspace/gb-ai/history",headers={"Origin":origin,"X-GB-Principal":bob_uid},data={"before":None})
         assert bob_history.ok and turn not in [v["turn_id"] for v in bob_history.json()["items"]]
+        # Hold the actual deletion request, close and reopen the chat before allowing it
+        # through. Same owner must not re-save or forget again during the pending delete.
+        delayed_forget=[]
+        forget_pattern="**/api/workspace/gb-ai/forget"
+        p.route(forget_pattern,lambda route:delayed_forget.append(route))
         p.once("dialog",lambda d:d.accept())
-        with p.expect_response(lambda r:r.url==origin+"/api/workspace/gb-ai/forget") as forgotten:
+        with p.expect_request(lambda r:r.url==origin+"/api/workspace/gb-ai/forget"):
             p.locator("#gbPrivateHistoryForget").click()
+        assert len(delayed_forget)==1
+        p.locator("#gbClose").click();p.get_by_role("button",name="Open GB AI chat",exact=True).click()
+        p.locator("#gbPrivateHistory summary").click()
+        p.locator("#gbCommand").fill("risk NSE:FIXTUREB")
+        expect(p.get_by_label("Save this research answer summary privately",exact=True)).to_be_disabled()
+        expect(p.locator("#gbPrivateHistoryForget")).to_be_disabled()
+        expect(p.locator("#gbPrivateHistoryLoad")).to_be_disabled()
+        with p.expect_response(lambda r:r.url==origin+"/api/workspace/gb-ai/forget") as forgotten:
+            delayed_forget[0].continue_()
+        p.unroute(forget_pattern)
         assert forgotten.value.ok and forgotten.value.json()["state"]=="forgotten"
-        expect(p.locator("#gbPrivateHistoryStatus")).to_contain_text("Saved GB AI answers removed.")
+        expect(p.locator("#gbPrivateHistoryLoad")).to_be_enabled()
         p.locator("#gbPrivateHistoryLoad").click()
         expect(p.locator("#gbPrivateHistoryStatus")).to_have_text("No saved answers.")
         print("QUANT PRIVATE AI MEMORY PASS: explicit exact command consent, receipt, close/reopen, foreign owner denial, confirmed forget",flush=True)
