@@ -301,10 +301,10 @@ function drawDeskStudyLine(add,item,line,x,y,step,{eventY,baseline=0,slot=5}={})
 }
 class DeskCandleChart {
  constructor(host,{onCursor,liveRunTimeframes=false,displayStyles=false}={}){
-  this.host=host;this.onCursor=onCursor;this.linkedTime=null;this.bars=[];this.count=60;this.offset=0;this.hover=null;this.drag=null;this.identity='';this.totalSlots=0;this.slot=1;this.markers=[];
+  this.host=host;this.onCursor=onCursor;this.linkedTime=null;this.bars=[];this.count=60;this.offset=0;this.hover=null;this.drag=null;this.touchPointers=new Map();this.pinch=null;this.touchBlocked=false;this.identity='';this.totalSlots=0;this.slot=1;this.markers=[];
   this.toolbar=document.createElement('div');this.toolbar.className='gb-chart-toolbar';
   this.info=document.createElement('div');this.info.className='gb-chart-info';
-  this.plot=document.createElement('div');this.plot.className='gb-chart-plot';this.plot.tabIndex=0;this.plot.setAttribute('aria-label','Candlestick chart. Drag to pan or use zoom buttons.');
+  this.plot=document.createElement('div');this.plot.className='gb-chart-plot';this.plot.tabIndex=0;this.plot.setAttribute('aria-label','Candlestick chart. Drag to pan, pinch to zoom, or use zoom buttons.');
   this.measurements=document.createElement('div');this.measurements.className='gb-chart-measurements';this.measurements.setAttribute('aria-label','Mathematical drawing measurements');this.measurements.hidden=true;
   this.layers=document.createElement('div');this.layers.className='gb-chart-layers';this.layers.hidden=true;
   this.builderLayer=document.createElement('div');this.builderLayer.hidden=true;
@@ -401,6 +401,7 @@ class DeskCandleChart {
   this.updateControls();
   this.plot.addEventListener('pointerdown',e=>{
    if(this.drawMode&&this.projectAnchor){
+    if(e.pointerType==='touch'&&e.isPrimary===false)return;
     const rect=this.plot.getBoundingClientRect(),a=this.projectAnchor(e.clientX-rect.left,e.clientY-rect.top);
     if(!a||this.drawings.length>=32)return;
     if(this.drawMode==='horizontal'){this.rememberDrawing();this.drawings.push({kind:'horizontal',anchors:[a]});this.drawMode=null;}
@@ -408,14 +409,87 @@ class DeskCandleChart {
     else if(a.time_ms!==this.anchor.time_ms){this.rememberDrawing();this.drawings.push({kind:'trendline',anchors:[this.anchor,a]});this.anchor=null;this.drawMode=null;}
     this.render();return;
    }
-   this.stopLiveMotion();this.drag={x:e.clientX,offset:this.offset};this.plot.setPointerCapture(e.pointerId);});
-  this.plot.addEventListener('pointermove',e=>{
-   const rect=this.plot.getBoundingClientRect();this.hover={x:e.clientX-rect.left,y:e.clientY-rect.top};
-   if(this.drag){this.offset=this.drag.offset+Math.round((e.clientX-this.drag.x)/Math.max(1,this.slot||1));this.clamp();}this.requestViewRender();
+   if(e.pointerType==='touch'){
+    if(this.touchPointers.size>=2||this.touchPointers.has(e.pointerId))return;
+    this.touchPointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+    this.stopLiveMotion();
+    try{this.plot.setPointerCapture(e.pointerId);}catch(_){}
+    if(this.touchPointers.size===2){
+     this.drag=null;this.hover=null;this.onCursor?.(null);
+     this.startTouchPinch();return;
+    }
+    if(this.touchBlocked)return;
+   }else{
+    if(this.touchPointers.size)return;
+    this.stopLiveMotion();
+    try{this.plot.setPointerCapture(e.pointerId);}catch(_){}
+   }
+   this.drag={pointerId:e.pointerId,x:e.clientX,offset:this.offset};
   });
-  for(const event of ['pointerup','pointercancel','lostpointercapture'])this.plot.addEventListener(event,()=>{this.drag=null;});
-  this.plot.addEventListener('pointerleave',()=>{if(!this.drag){this.hover=null;this.onCursor?.(null);this.render();}});
+  this.plot.addEventListener('pointermove',e=>{
+   if(e.pointerType==='touch'){
+    if(!this.touchPointers.has(e.pointerId))return;
+    this.touchPointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+    if(this.drawMode||this.touchBlocked)return;
+    if(this.pinch){this.moveTouchPinch();return;}
+    if(this.touchPointers.size!==1)return;
+   }else if(this.touchPointers.size)return;
+   const rect=this.plot.getBoundingClientRect();this.hover={x:e.clientX-rect.left,y:e.clientY-rect.top};
+   if(this.drag&&this.drag.pointerId===e.pointerId){this.offset=this.drag.offset+Math.round((e.clientX-this.drag.x)/Math.max(1,this.slot||1));this.clamp();}
+   this.requestViewRender();
+  });
+  for(const event of ['pointerup','pointercancel','lostpointercapture'])this.plot.addEventListener(event,e=>this.endViewPointer(e));
+  this.plot.addEventListener('pointerleave',()=>{if(!this.drag&&!this.pinch){this.hover=null;this.onCursor?.(null);this.render();}});
   this.plot.addEventListener('keydown',e=>{if(e.key==='ArrowLeft'){e.preventDefault();this.pan(5);}if(e.key==='ArrowRight'){e.preventDefault();this.pan(-5);}});
+ }
+ // Use chart-slot coordinates (including explicit gaps), not a second
+ // dataset or a new chart instance. Preserve the initial observed time
+ // under the moving two-finger midpoint while scaling the visible window.
+ touchMidFraction(x){
+  const rect=this.plot.getBoundingClientRect(),width=Math.max(240,Math.floor(this.plot.clientWidth||rect.width||320));
+  if(!Number.isFinite(x)||!Number.isFinite(rect.width)||rect.width<=0)return null;
+  const value=((x-rect.left)*width/rect.width-8)/Math.max(1,width-82);
+  return Math.max(0,Math.min(1,value));
+ }
+ touchPair(){
+  if(this.touchPointers.size!==2)return null;
+  const [a,b]=this.touchPointers.values();
+  const distance=Math.hypot(a.x-b.x,a.y-b.y),fraction=this.touchMidFraction((a.x+b.x)/2);
+  return Number.isFinite(distance)&&distance>=8&&fraction!==null?{distance,fraction}:null;
+ }
+ startTouchPinch(){
+  const pair=this.touchPair(),last=this.bars.at(-1)?.t;
+  if(!pair||!Number.isFinite(last)||this.drawMode){this.pinch=null;this.touchBlocked=true;return;}
+  this.pinch={distance:pair.distance,count:this.count,
+   anchor:this.offset+(1-pair.fraction)*this.count-.5,last,
+   identity:this.identity,step:this.step,calendarFrame:this.calendarFrame};
+ }
+ moveTouchPinch(){
+  const p=this.pinch,pair=this.touchPair(),last=this.bars.at(-1)?.t;
+  if(!p||!pair)return;
+  if(this.identity!==p.identity||this.step!==p.step||this.calendarFrame!==p.calendarFrame||!Number.isFinite(last)){
+   this.cancelViewGesture();return;
+  }
+  const entered=this.slotDistance(p.last,last);
+  if(!Number.isFinite(entered)){this.cancelViewGesture();return;}
+  const count=Math.max(8,Math.min(240,Math.round(p.count*p.distance/pair.distance)));
+  const offset=Math.round(p.anchor+entered-(1-pair.fraction)*count+.5);
+  this.count=count;this.offset=offset;this.clamp();this.requestViewRender();
+ }
+ endViewPointer(e){
+  if(e.pointerType==='touch'||this.touchPointers?.has(e.pointerId)){
+   if(!this.touchPointers?.delete(e.pointerId))return;
+   const hadPinch=Boolean(this.pinch)||this.touchBlocked;
+   if(hadPinch){this.pinch=null;this.drag=null;this.hover=null;this.touchBlocked=this.touchPointers.size>0;}
+   else if(this.drag?.pointerId===e.pointerId)this.drag=null;
+   if(!this.touchPointers.size)this.touchBlocked=false;
+   return;
+  }
+  if(this.drag?.pointerId===e.pointerId)this.drag=null;
+ }
+ cancelViewGesture(){
+  // A finger still down after a pinch/cancel must not jump into pan.
+  this.drag=null;this.pinch=null;this.hover=null;this.touchBlocked=Boolean(this.touchPointers?.size);
  }
  setLiveMotionSource(result,data,id,bars){
   const raw=bars.at(-1),previous=this.liveMotionSource;
@@ -447,7 +521,7 @@ class DeskCandleChart {
  }
  motionCanDraw(){
   return !this.disposed&&this.host?.isConnected&&this.plot?.clientWidth>0&&
-   !document.hidden&&!this.motionMedia?.matches&&!this.drag&&typeof requestAnimationFrame==='function';
+   !document.hidden&&!this.motionMedia?.matches&&!this.drag&&!this.pinch&&typeof requestAnimationFrame==='function';
  }
  paintLiveGeometry(geometry,points){
   geometry.visual=points;
@@ -966,7 +1040,7 @@ class DeskCandleChart {
  }
  seekReplay(index){
   if(!this.replaySource||!Number.isInteger(index)||index<0||index>=this.replaySource.length)return;
-  this.replayAt=index;const rows=this.replaySource.slice(0,index+1);
+  this.cancelViewGesture();this.replayAt=index;const rows=this.replaySource.slice(0,index+1);
   this.bars=this.minuteMode?aggregateDeskMinutes(rows,this.displayInterval):rows;
   this.offset=0;this.totalSlots=this.slotDistance(this.bars[0].t,this.bars.at(-1).t)+1;
   this.render();
@@ -1058,6 +1132,7 @@ class DeskCandleChart {
   const id=JSON.stringify([this.masterIdentity,this.displayInterval]);
   const previousEnd=this.bars.at(-1)?.t-this.offset*(this.step||step);
   if(id!==this.identity){
+   this.cancelViewGesture();
    const sameSource=this.identity&&this.identity.startsWith('['+JSON.stringify(this.masterIdentity)+',');
    this.offset=sameSource&&this.offset>0&&Number.isFinite(previousEnd)?Math.max(0,Math.round((bars.at(-1).t-previousEnd)/step)):0;
    this.hover=null;
@@ -1084,6 +1159,7 @@ class DeskCandleChart {
  }
  clearData(){
   this.calendarFrame=null;this.calendarStudyInput=null;
+  this.cancelViewGesture();this.touchPointers?.clear();this.touchBlocked=false;
   this.stopLiveMotion();this.liveGeometry=null;this.liveMotionSource=null;this.displayCache=null;
   this.researchInput=null;this.researchClosed=null;this.researchClosedRevision=null;this.runLayerMode=null;this.builderSignals=null;this.markerMinuteTimes=null;this.indicatorOrigin=null;this.cancelResearch();this.cancelIndicators({redraw:false});
   this.endReplay({restore:false});this.bars=[];this.markers=[];this.projectAnchor=null;this.linkedTime=null;
@@ -1129,7 +1205,7 @@ class DeskCandleChart {
   // actual interval and discard any previously cached master observations.
   this.masterMinutes=null;this.masterIdentity=null;this.masterSignature=null;this.timeframeCache.clear();this.fullBars=bars;
   const changedIdentity=id!==this.identity;
-  if(changedIdentity){this.identity=id;this.offset=0;this.hover=null;}
+  if(changedIdentity){this.cancelViewGesture();this.identity=id;this.offset=0;this.hover=null;}
   else if(this.offset>0&&oldLast!==undefined)this.offset+=Math.max(0,frame==='monthly'?deskMonthOrdinal(bars.at(-1).t)-deskMonthOrdinal(oldLast):Math.round((bars.at(-1).t-oldLast)/step));
   this.markers=deskRunMarkers(result);
   this.step=step;this.bars=bars;this.instrument=result.instrument;this.totalSlots=this.slotDistance(bars[0].t,bars.at(-1).t)+1;this.clamp();
@@ -1162,7 +1238,7 @@ class DeskCandleChart {
   const title=DESK_DRAW_STYLES[style]+(derived?' (derived drawing; observed OHLC remains exact)':'')+
    ' chart with IST time and INR price axes';
   deskSetAttr(this.svg,'aria-label',title);
-  deskSetAttr(this.plot,'aria-label',title+'. Drag to pan or use zoom buttons.');
+  deskSetAttr(this.plot,'aria-label',title+'. Drag to pan, pinch to zoom, or use zoom buttons.');
   if(this.viewFrame!==null){cancelAnimationFrame(this.viewFrame);this.viewFrame=null;}
   if(this.paintTimer!==null){clearTimeout(this.paintTimer);this.paintTimer=null;}
   this.lastPaint=performance.now();
