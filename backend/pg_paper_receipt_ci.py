@@ -67,6 +67,24 @@ def exercise_paper_receipt(pools):
     for i,(expiry,opt,strike) in enumerate(data.opt):
         contracts.append(dict(expiry=gb.day_str(expiry),option_type=opt,strike=strike,lot_size=10,
                               tick_size="0.05",groww_symbol="NSE-PAPERRECEIPT"+str(i),exchange_token=str(i+10)))
+    # Correctly self-hashed B settings are still wrong when the selected
+    # immutable Library revision is A. Test the actual initial insert.
+    bad_run=uuid4()
+    wrong_settings=gb.norm_settings(newer)
+    wrong_hash=sha256(json.dumps(wrong_settings,sort_keys=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()
+    assert wrong_hash!=engine_hash
+    wrong=PgPaperCheckpoints(auth,owner,route,saved_revision=selected["snapshot_hash"])
+    bad=dict({k:deepcopy(v) for k,v in sess.items() if not k.startswith("_")},
+             id=str(bad_run),_uid=str(owner),settings=wrong_settings,strategy_revision=wrong_hash)
+    try:wrong.save(bad,new=True)
+    except (ValueError,Denied):pass
+    else:raise AssertionError("initial engine settings B accepted for selected Library revision A")
+    assert wrong.version is None and wrong.run_id is None
+    with w.workspace(owner) as c:
+        try:read_run(c,owner,bad_run)
+        except Denied:pass
+        else:raise AssertionError("mismatched initial Paper run persisted")
+    print("PG PAPER INITIAL BINDING PASS: selected A raw revision rejects self-consistent normalized B before run creation",flush=True)
     store.save(sess,new=True)
     with w.workspace(owner) as c:
         initial=read_chart(c,owner,run)["paper_receipt"]
