@@ -20157,7 +20157,7 @@ function dtl(key, def, ...kids) {
   return e;
 }
 // The historical subject is independent of the active options workspace.
-const mappedDraft = {asset:'EQUITY', segment:'NSE_EQ', security_id:'', interval:'15', day:''};
+const mappedDraft = {asset:'EQUITY', segment:'NSE_EQ', security_id:'', interval:'15', day:'',extra_dates:''};
 function mappedScenarioLine(points,marks,label){
   const canvas=h('canvas',{width:640,height:185,role:'img','aria-label':label,style:'display:block;width:100%;max-width:640px;height:auto'});
   const ctx=canvas.getContext?.('2d');
@@ -20177,22 +20177,25 @@ function mappedScenarioLine(points,marks,label){
   for(const p of marks){ctx.fillStyle=p.kind==='model_entry'?'#6ee7a7':'#fbbf24';ctx.beginPath();ctx.arc(px(p.x),py(p.y),4,0,Math.PI*2);ctx.fill();}
   return canvas;
 }
-function mappedScenarioReceiptMatches(m,r,units){
-  const hash=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
-  const b=m?.source_snapshot?.binding,code=m?.component_sha256;
-  const premium=['OPTIDX','OPTSTK'].includes(b?.instrument);
-  const codeNames=['engine','mapped_model','mapped_session','setup_sources','setup_evidence'];
-  const codeValid=!!code&&codeNames.every(k=>code[k]===null||hash(code[k]));
-  const reproducible=codeValid&&codeNames.every(k=>hash(code[k]));
+function mappedExportMatches(m,text){
   let exported;
-  try{exported=typeof r.model_export==='string'&&JSON.parse(r.model_export);}catch{return false;}
+  try{exported=typeof text==='string'&&JSON.parse(text);}catch{return false;}
   const equal=(a,b)=>{
     if(a===b)return true;
     if(!a||!b||typeof a!=='object'||typeof b!=='object'||Array.isArray(a)!==Array.isArray(b))return false;
     const keys=Object.keys(a);
     return keys.length===Object.keys(b).length&&keys.every(k=>Object.hasOwn(b,k)&&equal(a[k],b[k]));
   };
-  if(!exported||!equal(exported,m))return false;
+  return !!exported&&equal(exported,m);
+}
+function mappedScenarioReceiptMatches(m,r,units,embedded=false){
+  const hash=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
+  const b=m?.source_snapshot?.binding,code=m?.component_sha256;
+  const premium=['OPTIDX','OPTSTK'].includes(b?.instrument);
+  const codeNames=['engine','mapped_model','mapped_session','setup_sources','setup_evidence'];
+  const codeValid=!!code&&codeNames.every(k=>code[k]===null||hash(code[k]));
+  const reproducible=codeValid&&codeNames.every(k=>hash(code[k]));
+  if(!embedded&&!mappedExportMatches(m,r.model_export))return false;
   return !!(m&&codeValid&&m.engine_sha256===code.engine&&m.model_code_sha256===code.mapped_model&&m.reproduction_eligible===reproducible&&m.schema_version===1&&m.scope==='historical_price_scenario'&&m.execution_eligible===false&&
     m.day===r.day&&m.units_per_lot===units&&hash(m.receipt_sha256)&&hash(m.source_sha256)&&
     (premium?(m.price_basis==='exact_mapped_option_premium'&&m.expiry_payoff_available===false&&m.broker_contract_metadata_verified===false):(m.price_basis===undefined||m.price_basis==='exact_mapped_ohlc'))&&
@@ -20250,13 +20253,61 @@ function mappedScenarioReport(m,exportJson){
     picker.onchange=show;show();host.append(F('Modeled trade payoff',picker),payoff);
   }else host.append(h('p',{class:'note'},'No modeled entry; payoff unavailable. Observed source chart remains available.'));
   for(const limit of m.limitations)host.append(h('div',{class:'note'},limit));
-  host.append(h('details',{},h('summary',{},'Recorded model input snapshot'),h('pre',{style:'white-space:pre-wrap;overflow-wrap:anywhere;max-height:360px;overflow:auto'},JSON.stringify(m.input_snapshot,null,2))),
-    h('button',{type:'button',class:'btn s',on:{click:()=>{
+  host.append(h('details',{},h('summary',{},'Recorded model input snapshot'),h('pre',{style:'white-space:pre-wrap;overflow-wrap:anywhere;max-height:360px;overflow:auto'},JSON.stringify(m.input_snapshot,null,2))));
+  if(typeof exportJson==='string')host.append(h('button',{type:'button',class:'btn s',on:{click:()=>{
       const url=URL.createObjectURL(new Blob([exportJson],{type:'application/json'}));
       const link=h('a',{href:url,download:'gb-mapped-model-'+m.receipt_sha256.slice(0,12)+'.json'});
       try{document.body.append(link);link.click();}finally{link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}
     }}},m.reproduction_eligible?'Download reproducible model JSON':'Download model evidence JSON'),
     h('p',{class:'note'},'Export includes exact stored source rows, consumed settings and report evidence. This private model is not a saved Strategy Library backtest or an execution authorization.'));
+  else host.append(h('p',{class:'note'},'This exact daily receipt is embedded in the whole selected-session export; no browser-reconstructed child export.'));
+  return host;
+}
+function mappedSessionSetReceiptMatches(m,r,units,days){
+  const hash=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
+  const same=(a,b)=>Array.isArray(a)&&a.length===b.length&&a.every((x,i)=>x===b[i]);
+  const b=m?.source_binding, keys=['source','instrument','segment','security_id','interval','series_id'];
+  if(!m||m.schema_version!==1||m.scope!=='independent_historical_session_set'||m.execution_eligible!==false||
+      m.daily_context_reset!==true||m.calendar_coverage_certified!==false||m.expiry_payoff_available!==false||
+      m.broker_contract_metadata_verified!==false||m.units_per_lot!==units||!hash(m.receipt_sha256)||!hash(m.source_set_sha256)||
+      !same(m.dates,days)||!same(r.days,days)||!b||!r.binding||!keys.every(k=>b[k]===r.binding[k])||
+      !Array.isArray(m.sessions)||m.sessions.length!==days.length||!Array.isArray(m.session_summary)||
+      m.session_summary.length!==days.length||!Array.isArray(m.chart?.equity)||!Number.isFinite(m.chart.drawdown)||
+      ![m.gross,m.costs,m.net].every(Number.isFinite)||!mappedExportMatches(m,r.model_export))return false;
+  let total=0;
+  for(let i=0;i<days.length;i++){
+    const day=m.sessions[i],summary=m.session_summary[i];
+    if(!mappedScenarioReceiptMatches(day,{day:days[i],bars:375,binding:r.binding},units,true)||
+        day.currency!==m.currency||day.price_basis!==m.price_basis||day.engine_sha256!==m.engine_sha256||
+        day.model_code_sha256!==m.model_code_sha256||
+        !summary||summary.day!==days[i]||summary.receipt_sha256!==day.receipt_sha256||
+        summary.bars!==375||summary.trades!==day.trades.length||summary.net!==day.net||
+        summary.gross!==day.gross||summary.costs!==day.costs||summary.drawdown!==day.chart.drawdown)return false;
+    total+=day.trades.length;
+  }
+  return m.trade_count===total&&m.chart.equity.length===total&&
+    m.reproduction_eligible===m.sessions.every(x=>x.reproduction_eligible===true);
+}
+function mappedSessionSetReport(m,exportJson){
+  const host=h('section',{class:'card','aria-label':'Mapped historical session set report',style:'overflow-wrap:anywhere'},
+    h('b',{},'Independent completed historical sessions · '+m.currency),
+    h('div',{},'Selected '+m.dates.length+' dates · '+m.trade_count+' modeled trades'),
+    h('div',{},'Gross '+m.gross.toFixed(2)+' · costs '+m.costs.toFixed(2)+' · net '+m.net.toFixed(2)),
+    h('div',{},'Selected-session closed-trade drawdown '+m.chart.drawdown.toFixed(2)),
+    h('p',{class:'note'},'Daily context, assumed quantity and entry limits reset. No continuous-trading-calendar inference, broker orders or actual fills.'));
+  m.session_summary.forEach(s=>host.append(h('div',{},s.day+' IST · '+s.trades+' trades · net '+s.net.toFixed(2)+' · day drawdown '+s.drawdown.toFixed(2))));
+  if(m.chart.equity.length)host.append(h('p',{class:'note'},'Selected-session cumulative closed modeled net'),
+      mappedScenarioLine([{x:-1,y:0},...m.chart.equity.map(p=>({x:p.trade_index,y:p.net}))],[],'Selected-session modeled cumulative net curve'));
+  const picker=h('select',{'aria-label':'Inspect completed modeled session'},...m.dates.map((d,i)=>h('option',{value:i},d)));
+  const detail=h('div',{});
+  const show=()=>detail.replaceChildren(mappedScenarioReport(m.sessions[Number(picker.value)]||m.sessions[0],null));
+  picker.onchange=show;show();host.append(F('Inspect completed modeled session',picker),detail);
+  m.limitations.forEach(v=>host.append(h('p',{class:'note'},v)));
+  host.append(h('button',{type:'button',class:'btn s',on:{click:()=>{
+    const url=URL.createObjectURL(new Blob([exportJson],{type:'application/json'}));
+    const link=h('a',{href:url,download:'gb-mapped-session-set-'+m.receipt_sha256.slice(0,12)+'.json'});
+    try{document.body.append(link);link.click();}finally{link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}
+  }}},'Download exact selected-session model JSON'),h('p',{class:'note'},'Whole export retains exact embedded daily inputs, source rows and receipts for independent reproduction.'));
   return host;
 }
 function mappedSessionPanel() {
@@ -20279,6 +20330,8 @@ function mappedSessionPanel() {
   exchanges();
   const security = h('input',{type:'text',disabled:!!binding,inputmode:'numeric',maxlength:20,value:mappedDraft.security_id});
   const date = h('input',{type:'date',value:mappedDraft.day});
+  const extra=h('textarea',{'aria-label':'Additional completed dates',value:mappedDraft.extra_dates,placeholder:'Optional: YYYY-MM-DD, YYYY-MM-DD',rows:2,maxlength:110});
+  extra.value=mappedDraft.extra_dates;
   const interval = h('select',{'aria-label':'Source candle interval',disabled:!!binding}, ...[1,5,15,25].map(n =>
     h('option',{value:n,selected:String(n)===mappedDraft.interval},n+' min')));
   subject.onchange = () => { mappedDraft.asset=subject.value; exchanges(); };
@@ -20288,12 +20341,15 @@ function mappedSessionPanel() {
   const model=h('button',{class:'btn g',type:'button'},'Run historical price scenario');
   const body = h('div',{class:'body'},F('Instrument',subject),F('Segment',exchange),
     F('Dhan security ID',security),F('Source candle interval',interval),F('Historical date (IST)',date),
-    button,F('Assumed units per lot (not broker lot metadata)',units),model,output,h('div',{class:'note'},'Review counts signal observations. Optional historical price scenario uses one completed 1-minute equity/index/future or exact mapped option premium session, one enabled single-leg case, explicit quantity assumption and modeled fills only. Option scenario does not infer expiry payoff, strike or broker contract metadata.'));
+    button,F('Assumed units per lot (not broker lot metadata)',units),F('Additional completed dates (model only)',extra),model,output,h('div',{class:'note'},'Review counts signal observations. Optional historical price scenario uses 1–10 explicitly selected completed 1-minute equity/index/future or exact mapped option premium sessions, one enabled single-leg case, explicit quantity assumption, independent daily context reset and modeled fills only. Option scenario does not infer expiry payoff, strike or broker contract metadata.'));
   if (binding) body.append(h('button',{type:'button',class:'btn s',on:{click:()=>{
     delete S.general.mapped_series; setActive(null); persist(); renderBuild();
   }}},'Detach instrument from draft'));
-  body.addEventListener('input', () => {
-    Object.assign(mappedDraft,{security_id:security.value,day:date.value,interval:interval.value,segment:exchange.value});
+  body.addEventListener('input', event => {
+    // Report-local session/payoff selectors inspect retained output; only
+    // changes to scenario inputs invalidate the producer receipt.
+    if(![subject,exchange,security,date,extra,interval,units].includes(event.target))return;
+    Object.assign(mappedDraft,{security_id:security.value,day:date.value,extra_dates:extra.value,interval:interval.value,segment:exchange.value});
     revision++; output.replaceChildren(); button.disabled=model.disabled=false;
   });
   const requestScenario = async (runModel) => {
@@ -20301,14 +20357,37 @@ function mappedSessionPanel() {
       output.textContent='Enter a security ID and historical date.'; return;
     }
     if (runModel && (!/^[0-9]+$/.test(units.value) || Number(units.value)<1 || Number(units.value)>100000)) { output.textContent='Enter explicit whole assumed units per lot.'; return; }
+    const chosen=runModel&&extra.value.trim()?[date.value,...extra.value.trim().split(/[,;\s]+/)]:null;
+    if(chosen&&(chosen.length>10||new Set(chosen).size!==chosen.length||chosen.some(x=>!/^\d{4}-\d{2}-\d{2}$/.test(x)))){
+      output.textContent='Choose up to 10 distinct completed dates (YYYY-MM-DD).';return;
+    }
+    if(chosen)chosen.sort();
     const version=++revision, snapshot=JSON.stringify(S);
-    button.disabled=model.disabled=true; output.textContent='Reading historical session…';
+    button.disabled=model.disabled=true; output.textContent=chosen?'Reading selected completed sessions…':'Reading historical session…';
     try {
       const r=await api('/api/strategy/mapped-session',{instrument:subject.value,segment:exchange.value,
-        security_id:security.value,interval:Number(interval.value),day:date.value,settings:JSON.parse(snapshot),...(runModel?{model_units:Number(units.value)}:{})});
+        security_id:security.value,interval:Number(interval.value),...(chosen?{days:chosen}:{day:date.value}),settings:JSON.parse(snapshot),...(runModel?{model_units:Number(units.value)}:{})});
       if (version!==revision) return;
       if (snapshot!==JSON.stringify(S)) { output.textContent='Draft changed. Review again.'; return; }
       if (r.error) throw new Error(r.error);
+      if(chosen){
+        if(r.state!=='reviewed_session_set'){
+          output.replaceChildren(h('p',{},'No aggregate model generated: '+String(r.state).replaceAll('_',' ')),
+            ...(r.sessions||[]).map(x=>h('p',{},x.day+' · '+x.bars+' candles · '+String(x.state).replaceAll('_',' '))),
+            ...(r.unavailable_day?[h('p',{},r.unavailable_day+' · '+(r.reason||'Model unavailable'))]:[]));
+          return;
+        }
+        if(r.instrument!==subject.value||r.segment!==exchange.value||r.security_id!==security.value||
+            r.interval!==Number(interval.value)||r.execution_eligible!==false||
+            !mappedSessionSetReceiptMatches(r.model,r,Number(units.value),chosen))throw Error('Historical session set receipt does not match the request.');
+        output.replaceChildren(h('b',{},r.instrument+' · '+r.segment+' '+r.security_id+' · exact selected dates'),
+            mappedSessionSetReport(r.model,r.model_export));
+        if(!binding)output.append(h('button',{type:'button',class:'btn g',on:{click:()=>{
+          if(snapshot!==JSON.stringify(S)){output.textContent='Draft changed. Review again.';return;}
+          S.general.mapped_series=r.binding;setActive(null);persist();renderBuild();
+        }}},'Bind this instrument to draft'));
+        return;
+      }
       if (r.state!=='reviewed') { output.textContent=r.state.replaceAll('_',' '); return; }
       if(r.instrument!==subject.value||r.segment!==exchange.value||r.security_id!==security.value||
          r.day!==date.value||r.interval!==Number(interval.value)||r.execution_eligible!==false||

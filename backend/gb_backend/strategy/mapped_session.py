@@ -9,7 +9,7 @@ import sqlite3
 
 from .setup_evidence import known_slots, slot_supported
 from .setup_sources import ORB, session_sources, source_plan
-from .mapped_model import simulate, mapped_volume_count
+from .mapped_model import simulate, mapped_volume_count, aggregate_completed_sessions
 
 IST = timezone(timedelta(hours=5, minutes=30))
 SEGMENTS = {
@@ -49,28 +49,44 @@ def validate_binding(binding):
 
 def _read(home, kind, segment, security, interval, day):
     candidates = _specs(kind, segment, security, interval)
+    multi=isinstance(day,list)
+    dates=day if multi else [day]
     path = home / "gb_dhan.db"
     if path.is_symlink() or not path.is_file():
-        return {"state": "archive_unavailable"}, []
-    start = int(datetime.combine(day, time(9, 15), IST).timestamp())
+        return {"state": "archive_unavailable"}, {} if multi else []
+    rows_by_day, states = {}, []
     with closing(sqlite3.connect(path.as_uri()+"?mode=ro", uri=True, timeout=2)) as db:
+        # Both identity and every explicitly chosen completed session come
+        # from this one read transaction: no inter-session revision mix.
         db.execute("BEGIN")
         keys = ",".join("?" for _ in candidates)
         mapped = db.execute(f"SELECT id,endpoint,spec FROM series WHERE id IN ({keys})",
                             tuple(candidates)).fetchall()
         if not mapped:
-            return {"state": "unmapped"}, []
+            return {"state": "unmapped"}, {} if multi else []
         if len(mapped) != 1:
-            return {"state": "ambiguous_mapping"}, []
+            return {"state": "ambiguous_mapping"}, {} if multi else []
         key, endpoint, raw = mapped[0]
         if endpoint != "intraday" or raw != candidates[key]:
-            return {"state": "invalid_mapping"}, []
-        rows = db.execute("""SELECT ts,o,h,l,c,volume FROM bars
-            WHERE series_id=? AND ts>=? AND ts<? ORDER BY ts LIMIT 376""",
-            (key, start, start+375*60)).fetchall()
-    result = dict(series_id=key, source="dhan_intraday", bars=len(rows))
-    state=session_row_state(rows,start,interval)
-    return (dict(result,state=state),[]) if state else (result,rows)
+            return {"state": "invalid_mapping"}, {} if multi else []
+        for selected in dates:
+            start = int(datetime.combine(selected, time(9, 15), IST).timestamp())
+            rows = db.execute("""SELECT ts,o,h,l,c,volume FROM bars
+                WHERE series_id=? AND ts>=? AND ts<? ORDER BY ts LIMIT 376""",
+                (key, start, start+375*60)).fetchall()
+            state=session_row_state(rows,start,interval)
+            states.append(dict(day=selected.isoformat(),bars=len(rows),state=state or "complete"))
+            if not state:rows_by_day[selected.isoformat()]=rows
+    result = dict(series_id=key, source="dhan_intraday")
+    if multi:
+        result["sessions"]=states
+        result["bars"]=sum(x["bars"] for x in states)
+        if len(rows_by_day)!=len(dates):
+            return dict(result,state="requested_sessions_unavailable"),{}
+        return result,rows_by_day
+    result["bars"]=states[0]["bars"]
+    if states[0]["state"]!="complete":return dict(result,state=states[0]["state"]),[]
+    return result,rows_by_day[dates[0].isoformat()]
 
 
 def session_row_state(rows,start,interval):
@@ -137,7 +153,69 @@ def _case(engine, case, general, sources, bars, available, interval):
     return result
 
 
+def selected_completed_dates(values):
+    if not isinstance(values,list) or not 1<=len(values)<=10:
+        raise ValueError("Choose 1–10 explicit completed historical dates")
+    parsed=[]
+    for item in values:
+        if not isinstance(item,str):raise ValueError("Invalid historical date")
+        d=date.fromisoformat(item)
+        if d.isoformat()!=item or d>=datetime.now(IST).date():
+            raise ValueError("Choose exact completed historical dates")
+        parsed.append(d)
+    if len(set(parsed))!=len(parsed):
+        raise ValueError("Selected historical dates must be distinct")
+    return sorted(parsed)
+
+
+def review_completed_sessions(engine,home,request):
+    """Independent fixed-size intraday sessions, not a continuous date range."""
+    if "day" in request or type(request.get("model_units")) is not int:
+        raise ValueError("A session set requires explicit dates and model units")
+    dates=selected_completed_dates(request["days"])
+    kind,segment,security,interval=(request[k] for k in ("instrument","segment","security_id","interval"))
+    if type(interval) is not int or interval!=1:
+        raise ValueError("Session set requires exact one-minute source")
+    raw=request["settings"]
+    cases=raw["cases"]
+    if (not isinstance(cases,list) or not 1<=len(cases)<=32 or
+            any(len(c.get(p,[]))>16 for c in cases for p in ("entry","exit"))):
+        raise ValueError("Choose 1–32 cases with up to 16 conditions per group")
+    result,rows_by_day=_read(home,kind,segment,security,interval,dates)
+    result.update(days=[d.isoformat() for d in dates],instrument=kind,segment=segment,
+                  security_id=security,interval=interval,scope="independent_historical_session_set",
+                  execution_eligible=False)
+    if not rows_by_day:return result
+    binding={k:result[k] for k in ("source","instrument","segment","security_id","interval","series_id")}
+    if "mapped_series" in raw["general"] and raw["general"]["mapped_series"]!=binding:
+        raise ValueError("Instrument binding differs from the reviewed archive series")
+    settings=engine.norm_settings(raw,mapped_binding=binding,source_interval=1)
+    g=settings["general"];tf=g["tf"]
+    if tf<1 or 375%tf:
+        raise ValueError("Chart timeframe must group complete source candles within the session")
+    if any(d.weekday() not in g["dows"] or (g["from"] and d.isoformat()<g["from"]) or
+           (g["to"] and d.isoformat()>g["to"]) for d in dates):
+        return dict(result,state="outside_strategy_dates",binding=binding)
+    params,available=source_plan(engine,settings)
+    receipts=[]
+    for d in dates:
+        rows=rows_by_day[d.isoformat()]
+        data=session_view(engine,rows,1)
+        sources,bars=session_sources(engine,data,tf,params,available)
+        try:
+            receipts.append(simulate(engine,settings,binding,rows,data,sources,bars,available,request["model_units"]))
+        except ValueError as exc:
+            # A partial session set is never presented as a complete
+            # aggregate result. Keep the exact unavailable session identity.
+            return dict(result,state="session_model_unavailable",binding=binding,
+                        unavailable_day=d.isoformat(),reason=str(exc))
+    model=aggregate_completed_sessions(engine,receipts)
+    return dict(result,state="reviewed_session_set",binding=binding,model=model,
+                model_export=json.dumps(model,sort_keys=True,separators=(",",":"),ensure_ascii=False,allow_nan=False))
+
+
 def review(engine, home, request):
+    if "days" in request:return review_completed_sessions(engine,home,request)
     kind, segment, security, interval = (request[k] for k in ("instrument","segment","security_id","interval"))
     day = date.fromisoformat(request["day"])
     if day.isoformat()!=request["day"] or day >= datetime.now(IST).date():

@@ -208,3 +208,70 @@ mapped_report_browser_acceptance("OPTSTK",1280)
 
 from paired_index_browser import run as paired_index_browser_acceptance
 paired_index_browser_acceptance()
+
+
+def mapped_session_set_browser_acceptance(width):
+    import json
+    from test_mapped_completed_sessions import MappedCompletedSessionsTests,engine as mapped_engine
+    from gb_backend.strategy.mapped_model import reproduce
+    fixture=MappedCompletedSessionsTests()
+    fixture.setUp()
+    try:
+        first,second=fixture.first,fixture.second
+        response=fixture.run_set([second,first])
+        missing=fixture.run_set([first,"2025-01-06"])
+        settings=json.loads(json.dumps(fixture.f.settings))
+    finally:
+        fixture.doCleanups()
+    with sync_playwright() as pw:
+        browser=pw.chromium.launch(headless=True)
+        page=browser.new_page(viewport={"width":width,"height":850},accept_downloads=True)
+        errors=[]
+        page.on("pageerror",lambda e:errors.append(str(e)))
+        page.route("https://mapped-sessions-fixture.test/**",lambda route:route.fulfill(
+            content_type="text/html",body='<div id="t-build"></div><p id="status"></p>'))
+        page.goto("https://mapped-sessions-fixture.test/")
+        page.add_script_tag(content="\n".join(Path("builder/ui/js/"+name+".js").read_text(encoding="utf-8")
+                                              for name in ("00_core","10_build")))
+        page.evaluate("""({settings,response,missing})=>{
+          S=settings;
+          api=async(path,body)=>{window.lastMappedRequest={path,body};return body.days.includes('2025-01-06')?missing:response;};
+          document.getElementById('t-build').append(mappedSessionPanel());
+        }""",dict(settings=settings,response=response,missing=missing))
+        page.get_by_text("Historical instrument rule review",exact=True).click()
+        page.get_by_label("Instrument",exact=True).select_option("OPTIDX")
+        page.get_by_label("Dhan security ID",exact=True).fill("13")
+        page.get_by_label("Source candle interval",exact=True).select_option("1")
+        page.get_by_label("Historical date (IST)",exact=True).fill(first)
+        page.get_by_label("Additional completed dates",exact=True).fill(second)
+        page.get_by_label("Assumed units per lot",exact=True).fill("65")
+        page.get_by_text("Run historical price scenario",exact=True).click()
+        report=page.get_by_role("region",name="Mapped historical session set report")
+        assert report.get_by_text("Selected 2 dates · 2 modeled trades",exact=True).is_visible()
+        assert report.get_by_text("Gross 325.00 · costs 0.00 · net 325.00",exact=True).is_visible()
+        assert report.get_by_text("Selected-session closed-trade drawdown 325.00",exact=True).is_visible()
+        assert report.get_by_role("img",name="Selected-session modeled cumulative net curve").is_visible()
+        assert page.evaluate("lastMappedRequest.body.days")==[first,second]
+        assert page.evaluate("!('day' in lastMappedRequest.body)")
+        report.get_by_label("Inspect completed modeled session",exact=True).select_option("1")
+        day=report.get_by_role("region",name="Mapped historical scenario report")
+        assert day.get_by_text("Gross -325.00 · costs 0.00 · net -325.00",exact=True).is_visible()
+        assert day.get_by_role("img",name="Observed premium close chart with modeled entry and exit markers").is_visible()
+        assert not day.get_by_text("Download reproducible model JSON",exact=True).count()
+        with page.expect_download() as download_info:
+            report.get_by_text("Download exact selected-session model JSON",exact=True).click()
+        download=Path(download_info.value.path()).read_text()
+        assert download==response["model_export"]
+        assert reproduce(mapped_engine,json.loads(download))==response["model"]
+        page.get_by_label("Additional completed dates",exact=True).fill("2025-01-06")
+        page.get_by_text("Run historical price scenario",exact=True).click()
+        assert page.get_by_text("No aggregate model generated: requested sessions unavailable",exact=True).is_visible()
+        assert page.get_by_text("2025-01-06 · 0 candles · missing session",exact=True).is_visible()
+        assert not report.count()
+        assert not errors,errors
+        page.close();browser.close()
+        print(width,"selected completed mapped sessions aggregate + per-session chart + exact export/replay PASS")
+
+
+mapped_session_set_browser_acceptance(390)
+mapped_session_set_browser_acceptance(1280)
