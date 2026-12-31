@@ -31,6 +31,9 @@ def _scope(c,owner,ident):
 def _digest(row):return canonical({"name":row["name"],"criteria":row["criteria"]})[1]
 
 def eligible(criteria):
+    if isinstance(criteria,dict) and criteria.get("timeframe")=="paper_run":
+        from .paper_alert_evidence import eligible as paper_eligible
+        return paper_eligible(criteria)
     return (isinstance(criteria,dict) and criteria.get("as_of") is None
             and isinstance(criteria.get("symbols"),list)
             and 1<=len(criteria["symbols"])<=MAX_SYMBOLS
@@ -66,7 +69,7 @@ def _set_locked(c,u,ident,digest,enabled):
     s=_scope(c,u,ident)
     if s is None or s["archived_at"] is not None:raise Denied("not_found")
     if s["digest"]!=digest or _digest(s)!=digest:raise ValueError("saved scan digest mismatch")
-    if enabled and not eligible(s["criteria"]):raise ValueError("alert requires latest daily scan (1–8 symbols), reviewed weekly exact single condition or retained equity minute price/volume")
+    if enabled and not eligible(s["criteria"]):raise ValueError("alert requires retained daily, weekly, equity minute or exact Paper model rule")
     old=q(c,"SELECT * FROM gb_private.saved_scan_alerts WHERE owner_id=:u AND scan_id=:i",u=u,i=ident).mappings().first()
     if old is not None and old["digest"]!=digest:raise ValueError("stored alert digest mismatch")
     if enabled and (old is None or not old["enabled"]):
@@ -131,11 +134,17 @@ def _explicit_condition(criteria):
             and len(criteria.get("symbols",[]))==1)
 
 def create_rule(auth,token,body):
-    try:name,criteria=rule_definition(body)
-    except ValueError:raise Denied("invalid_alert_definition") from None
-    digest=canonical(dict(name=name,criteria=criteria))[1]
+    from decimal import DecimalException
     with auth.workspace(token) as (c,u):
         _lock(c,u)
+        try:
+            if isinstance(body,dict) and body.get("timeframe")=="paper_run":
+                from .paper_alert_evidence import rule_definition as paper_definition
+                name,criteria=paper_definition(c,u,body,datetime.now(timezone.utc))
+            else:name,criteria=rule_definition(body)
+        except (ValueError,TypeError,KeyError,AttributeError,DecimalException,OverflowError):
+            raise Denied("invalid_alert_definition") from None
+        digest=canonical(dict(name=name,criteria=criteria))[1]
         q(c,"SELECT pg_advisory_xact_lock(hashtextextended(:u,573418702))",u=str(u))
         s=q(c,"SELECT scan_id,archived_at FROM gb_private.saved_scans WHERE owner_id=:u AND digest=:d FOR SHARE",u=u,d=digest).mappings().first()
         if s is None:
@@ -169,6 +178,14 @@ def _verified_receipt(receipt,row,positive=False):
              or receipt.get("dedup_day")!=receipt.get("trade_day")
              or (receipt["state"]=="match" and receipt.get("observed_day")!=receipt.get("trade_day")))):
         raise Denied("alert_receipt_integrity")
+    if row["criteria"].get("timeframe")=="paper_run":
+        from .paper_alert_evidence import PINS,SOURCE
+        if (receipt.get("timeframe")!="paper_run" or receipt.get("source")!=SOURCE
+                or receipt.get("synthetic_only") is not True or receipt.get("live_orders_enabled") is not False
+                or any(receipt.get(k)!=row["criteria"][k] for k in PINS)
+                or receipt.get("dedup_day")!=receipt.get("model_day")
+                or (receipt["state"]=="match" and receipt.get("observed_day")!=receipt.get("model_day"))):
+            raise Denied("alert_receipt_integrity")
     return receipt
 
 def configured_rules(auth,token):
@@ -281,7 +298,7 @@ class SavedScanAlertWorker:
         for r in rows:
             if self.stop.is_set():return
             if not eligible(r["criteria"]) or _digest(r)!=r["digest"]:continue
-            criteria=r["criteria"];weekly=criteria.get("timeframe")=="weekly";intraday=criteria.get("timeframe")=="intraday"
+            criteria=r["criteria"];weekly=criteria.get("timeframe")=="weekly";intraday=criteria.get("timeframe")=="intraday";paper=criteria.get("timeframe")=="paper_run"
             try:
                 if weekly:
                     from gb_backend.ai.gb_ai_walkforward import MAX_HISTORY
@@ -292,6 +309,9 @@ class SavedScanAlertWorker:
                 elif intraday:
                     from .intraday_alert_evidence import read_equity_minutes,intraday_receipt
                     receipt=intraday_receipt(criteria,read_equity_minutes(self.auth.market_reader,criteria,now),now)
+                elif paper:
+                    from .paper_alert_evidence import paper_receipt
+                    with self.auth.paper_worker_workspace(u) as c:receipt=paper_receipt(c,u,criteria,now)
                 else:
                     calendar=latest_completed(self.auth.market_reader,criteria["exchange"],now)
                     page=self.auth._scan_page_public(criteria,None) if calendar else {}
@@ -303,6 +323,9 @@ class SavedScanAlertWorker:
                 elif intraday:
                     from .intraday_alert_evidence import unavailable
                     receipt=unavailable(criteria,now)
+                elif paper:
+                    from .paper_alert_evidence import unavailable
+                    receipt=unavailable(criteria)
                 else:
                     receipt=dict(state="unavailable",source="stored_yahoo_daily",calendar=None,
                         criteria_sha256=canonical(criteria)[1],observed_day=None,items=[],live=False,execution_eligible=False)
@@ -314,6 +337,7 @@ class SavedScanAlertWorker:
             # Stable week identity, not the last observed day (calendar corrections may shift it).
             receipt["dedup_day"]=receipt["week_start"]
         elif r["criteria"].get("timeframe")=="intraday":receipt["dedup_day"]=receipt["trade_day"]
+        elif r["criteria"].get("timeframe")=="paper_run":receipt["dedup_day"]=receipt["model_day"]
         receipt["receipt_sha256"]=canonical(receipt)[1]
         with self.auth.paper_worker_workspace(u) as c:
             _lock(c,u)
@@ -331,6 +355,8 @@ class SavedScanAlertWorker:
                     message="Saved weekly scan "+s["name"]+": "+str(count)+" match(es) for week starting "+bucket+" (last reviewed session "+day+"; stored only)"
                 elif receipt.get("timeframe")=="intraday":
                     message="Stored equity minute rule "+s["name"]+" matched at "+receipt["observed_minute"]+" (at most once per reviewed day; stored only)"
+                elif receipt.get("timeframe")=="paper_run":
+                    message="Stored Paper model P&L rule "+s["name"]+" matched on "+day+" (synthetic only; not a trade or strategy exit)"
                 else:
                     message="Saved daily scan "+s["name"]+": "+str(count)+" match(es) on "+day+" (stored observations only)"
                 q(c,"""INSERT INTO gb_private.notifications(owner_id,event_id,category,severity,execution_mode,message)
