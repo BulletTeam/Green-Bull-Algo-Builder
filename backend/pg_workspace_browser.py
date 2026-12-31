@@ -280,6 +280,36 @@ def _quant_scanner(browser, origin, alice, bob):
             assert alice.request.post(origin+"/api/admin/data-center/scheduler",headers={"Origin":origin,"X-GB-Principal":alice_uid},
                 data={"action":"pause"}).status==403
             assert ops.request.get(origin+"/api/admin/data-center",headers={"X-GB-Principal":alice_uid}).status==409
+            import json,zipfile
+            from pg_mapped_setup_ci import mapped_binding,mapped_settings,EQUITY
+            from gb_backend.ai.scan_receipts import seal_page
+            saved_mapped=ops.request.post(origin+"/api/workspace/strategies/save",headers={"Origin":origin,"X-GB-Principal":login.json()["uid"]},
+                data=dict(name="Owner browser mapped fixture",instrument="MAPPED",settings=mapped_settings(mapped_binding(EQUITY))))
+            assert saved_mapped.ok,saved_mapped.text()
+            mapped_item=saved_mapped.json()
+            _open_quant_page(op,"Scan")
+            op.locator("#setupScanRefresh").click()
+            expect(op.locator("#setupScanStrategy")).to_contain_text("Owner browser mapped fixture")
+            op.locator("#setupScanStrategy").select_option(mapped_item["strategy_id"])
+            expect(op.locator("#setupScanMappedHint")).to_be_visible()
+            expect(op.locator("#setupScanSource")).to_be_disabled()
+            expect(op.locator("#setupScanContextStart")).to_be_disabled()
+            op.locator("#setupScanStart").fill("2023-02-02")
+            op.locator("#setupScanEnd").fill("2023-02-02")
+            op.locator("#setupScanRun").click()
+            expect(op.locator("#setupScanResults")).to_contain_text("Exact retained Dhan EQUITY")
+            expect(op.locator("#setupScanResults")).to_contain_text("spot condition matches")
+            expect(op.locator("#setupScanResults")).to_contain_text("Exact mapped source close")
+            with op.expect_download() as mapped_download:op.locator("#setupScanExport").click()
+            with open(mapped_download.value.path(),encoding="utf-8") as stream:mapped_receipt=json.load(stream)
+            assert mapped_receipt==seal_page(mapped_receipt)
+            assert mapped_receipt["scope"]=="mapped_saved_entry_conditions"
+            assert float(mapped_receipt["days"][0]["cases"][0]["samples"][0]["retained_mapped_close"]["close"])==125
+            with op.expect_download() as mapped_xlsx:op.locator("#setupScanExcel").click()
+            with zipfile.ZipFile(mapped_xlsx.value.path()) as archive:
+                assert mapped_receipt["mapped_identity"]["series_id"].encode() in archive.read("xl/worksheets/sheet2.xml")
+            assert ops.request.post(origin+"/api/workspace/strategies/archive",headers={"Origin":origin,"X-GB-Principal":login.json()["uid"]},
+                data=dict(strategy_id=mapped_item["strategy_id"],visibility_revision=mapped_item["visibility_revision"])).ok
             _open_quant_page(op,"Alerts")
             op.locator("#quantNoticePrefs summary").click()
             expect(op.locator("#quantNoticePrefStatus")).to_contain_text("Saved preferences")

@@ -103,16 +103,17 @@ def complete_data(engine, rows, day):
     return data
 
 
-def signal_evidence(engine, case, general, sources, bars, day, *, premium=False):
+def signal_evidence(engine, case, general, sources, bars, day, *, premium=False,source_interval=1):
     np = engine.np
+    delay=general["delay"]*source_interval
     conditions = None if case["trigger"] == "time" else engine.eval_cond(sources, case["entry"], bars.n)
-    signals = engine.case_entry_signals(general, case, bars, conditions, delay=general["delay"],premium=premium)
+    signals = engine.case_entry_signals(general, case, bars, conditions, delay=delay,premium=premium)
     effective = dict(case,trigger="cond") if premium and not (case.get("entry_start") or case.get("entry_end")) else case
     start, end = engine.case_entry_bounds(general, effective)
     window = (bars.e % 1440 >= start) & (bars.e % 1440 <= end)
-    window &= bars.e % 1440 + general["delay"] < engine.hm(general["sqoff"])
+    window &= bars.e % 1440 + delay < engine.hm(general["sqoff"])
     if case.get("entry_end"):
-        window &= bars.e % 1440 + general["delay"] <= end
+        window &= bars.e % 1440 + delay <= end
     if conditions is None:
         known=np.ones(bars.n,dtype=bool);values=[]
     else:

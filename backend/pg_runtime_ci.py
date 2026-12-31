@@ -1908,6 +1908,8 @@ def main():
         exercise_premium_context(pools,Path(tmp.name))
         from pg_setup_eligibility_ci import exercise_setup_eligibility
         exercise_setup_eligibility(pools)
+        from pg_mapped_setup_ci import exercise_mapped_setup
+        exercise_mapped_setup(pools,Path(tmp.name))
         from pg_workspace_browser import exercise_browser
         exercise_browser(pools,directory,Path(tmp.name))
         with pools["identity"].transaction() as c:
