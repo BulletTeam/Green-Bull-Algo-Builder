@@ -46,6 +46,36 @@ def _open_quant_page(page,nav_id):
     page.locator("#quantNav"+nav_id).click()
 
 
+def _assert_quant_broker_slots(page,registry):
+    """Inspect the actual responsive Profile, using only its server registry."""
+    cards=page.locator("#quantBrokerRows [data-broker-slot]")
+    expect(cards).to_have_count(6)
+    assert [slot["provider"] for slot in registry["slots"]]==["dhan","upstox","kotak","groww",None,None]
+    for slot in registry["slots"]:
+        card=page.locator(f'#quantBrokerRows [data-broker-slot="{slot["slot"]}"]')
+        expect(card).to_be_visible()
+        expect(card.locator("h4")).to_have_text(f'Slot {slot["slot"]} · {slot["display_name"]}')
+        accounts=[item for item in registry["items"] if item["provider"]==slot["provider"]]
+        if slot["reserved"]:
+            expect(card).to_contain_text("Reserved for future broker integration")
+            expect(card.locator("button")).to_have_count(0)
+        elif not accounts:
+            expect(card).to_contain_text("No saved account for this slot")
+            expect(card.locator("button")).to_have_count(0)
+        else:
+            expect(card.locator("article")).to_have_count(len(accounts))
+            expect(card.get_by_role("button",name="Verify read-only connection")).to_have_count(
+                sum(item["configured"] is True for item in accounts))
+            # The profile masks each stored broker identity; full identifiers
+            # do not appear in the slot text even in the authorized owner view.
+            for item in accounts:
+                if len(item["account"])>4:
+                    assert item["account"] not in card.inner_text()
+    for name in ("data_account_id","backup_account_id","execution_account_id"):
+        expect(page.locator(f'#quantRouteForm select[name="{name}"] option')).to_have_count(1+len(registry["items"]))
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
 def _quant_scanner(browser, origin, alice, bob):
     # Exercise the actual opt-in HTTPS route and canonical PostgreSQL session.
     url=origin+"/quant-lab"
@@ -109,6 +139,9 @@ def _quant_scanner(browser, origin, alice, bob):
         assert bob.request.get(origin+"/api/workspace/routing",headers={"X-GB-Principal":alice_uid}).status==409
         expect(p.locator("#quantProfileName")).to_have_text("alice")
         expect(p.locator("#quantBrokerStatus")).to_contain_text("Status only")
+        registry=alice.request.get(origin+"/api/workspace/brokers",headers={"X-GB-Principal":alice_uid})
+        assert registry.ok
+        _assert_quant_broker_slots(p,registry.json())
         with p.expect_response(lambda r:r.url==origin+"/api/workspace/gb-ai/popup-settings") as prefs:
             _open_quant_page(p,"Settings")
         assert prefs.value.ok and prefs.value.request.header_value("x-gb-principal")==alice_uid
@@ -148,6 +181,19 @@ def _quant_scanner(browser, origin, alice, bob):
             expect(op.locator("#t-quant-builder")).to_be_visible()
             expect(op.locator("#gbQuickContext")).to_have_text("Strategy Builder")
             assert op.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            profile_requests=[]
+            def note_profile_request(request):profile_requests.append(request.url)
+            op.on("request",note_profile_request)
+            with op.expect_response(lambda r:r.url==origin+"/api/workspace/brokers") as profile:
+                _open_quant_page(op,"Profile")
+            assert profile.value.ok and profile.value.request.header_value("x-gb-principal")==login.json()["uid"]
+            expect(op.locator("#quantBrokerStatus")).to_contain_text("Status only")
+            _assert_quant_broker_slots(op,profile.value.json())
+            assert not any(path.endswith(("/brokers/connect","/brokers/enroll","/brokers/upstox/begin"))
+                           for path in profile_requests)
+            op.remove_listener("request",note_profile_request)
+            print("QUANT MOBILE PROFILE SIX BROKER SLOTS PASS: actual owner-scoped registry, "
+                  "reserved/empty states, masked accounts, no automatic verification, 390px",flush=True)
             menu.click()
             op.locator("#drawer #quantNavSettings").click()
             expect(op.locator("#drawer")).to_be_hidden()

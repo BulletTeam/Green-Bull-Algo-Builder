@@ -1209,6 +1209,46 @@ function bounded(request,ms){
 
  const prefsActive=()=>session&&!$('t-settings').hidden&&!document.hidden;
  const adminActive=()=>prefsActive()&&session.role==='owner'&&$('quantAdmin').open&&!$('quantAdmin').hidden;
+ function brokerSlotGroups(r){
+  // The server registry is the authoritative six-slot product contract. An
+  // absent/invalid slot list is not a connected broker or a usable route.
+  const expected=['dhan','upstox','kotak','groww',null,null];
+  if(!Array.isArray(r.slots)||r.slots.length!==expected.length||
+     r.slots.some((slot,i)=>!slot||slot.slot!==i+1||slot.provider!==expected[i]||
+       slot.reserved!==(expected[i]===null)||typeof slot.display_name!=='string'||
+       !slot.display_name.trim()||slot.display_name.length>64)||
+     !Array.isArray(r.items)||r.items.length>100||
+     r.items.some(x=>!accountId.test(x?.id??'')||x.live_orders_enabled!==false||
+       !supported.has(x.provider)||typeof x.configured!=='boolean')||
+     new Set(r.items.map(x=>x.id)).size!==r.items.length)
+   throw Error('Unexpected broker report scope');
+  return r.slots.map(slot=>({slot,accounts:r.items.filter(x=>x.provider===slot.provider)}));
+ }
+ function renderBrokerSlots(groups,out,n){
+  for(const {slot,accounts} of groups){
+   const card=node('section','');card.setAttribute('data-broker-slot',slot.slot);
+   card.setAttribute('aria-label','Broker slot '+slot.slot+' '+slot.display_name);
+   card.append(node('h4','Slot '+slot.slot+' · '+slot.display_name));
+   if(slot.reserved){
+    card.append(node('p','Reserved for future broker integration. No account or verification available.'));
+    out.append(card);continue;
+   }
+   if(!accounts.length)card.append(node('p','No saved account for this slot.'));
+   for(const x of accounts){
+    profileAccounts.set(x.id,x);
+    for(const k of routeFields)routing.elements[k].append(new Option(masked(x),x.id));
+    const row=node('article',''),line=node('p',x.configured?'Configuration saved · not verified here':'Not configured');
+    line.setAttribute('role','status');
+    row.append(node('strong',masked(x)),line);
+    if(x.configured&&supported.has(x.provider)){
+     const button=node('button','Verify read-only connection');button.type='button';button.className='btn';
+     button.onclick=()=>verification(x,line,button,n);row.append(button);
+    }
+    card.append(row);
+   }
+   out.append(card);
+  }
+ }
  async function brokers(){
   if(!profileActive()||enrollWait)return;
   enrollFields.disabled=true;
@@ -1233,28 +1273,15 @@ function bounded(request,ms){
   try{
    const r=await api('/api/workspace/brokers');
    if(!profileActive()||n!==profileRev)return;
-   if(!Array.isArray(r.items)||r.items.length>100||
-      r.items.some(x=>!accountId.test(x?.id??'')||x.live_orders_enabled!==false||typeof x.provider!=='string'||typeof x.configured!=='boolean')||
-      new Set(r.items.map(x=>x.id)).size!==r.items.length)
-    throw Error('Unexpected broker report scope');
+   const groups=brokerSlotGroups(r);
    if(r.self_enrollment_available===true){enrollHost.hidden=false;enrollFields.disabled=false;enrollMode();}
    else clearEnrollment();
    status.textContent=r.items.length+' saved account'+(r.items.length===1?'':'s')+' · Status only';
-   if(!r.items.length)out.append(node('p','No stored broker accounts for this profile.'));
-   for(const x of r.items){
-    profileAccounts.set(x.id,x);
-    for(const k of routeFields)routing.elements[k].append(new Option(masked(x),x.id));
-    const row=node('article',''),line=node('p',x.configured?'Configuration saved · not verified here':'Not configured');
-    line.setAttribute('role','status');
-    row.append(node('strong',masked(x)),line);
-    if(x.configured&&supported.has(x.provider)){
-     const button=node('button','Verify read-only connection');button.type='button';button.className='btn';
-     button.onclick=()=>verification(x,line,button,n);row.append(button);
-    }
-    out.append(row);
-   }
+   renderBrokerSlots(groups,out,n);
    await loadRoute(n);
-  }catch(_){if(profileActive()&&n===profileRev)status.textContent='Stored broker status unavailable.';}
+  }catch(_){if(profileActive()&&n===profileRev){
+    clearRoute();clearEnrollment();out.replaceChildren();status.textContent='Stored broker status unavailable.';
+  }}
   finally{if(profileActive()&&n===profileRev)btn.disabled=false;}
  }
  function applyPrefs(r){
