@@ -127,6 +127,7 @@ document.addEventListener('keydown',event=>{
  const target=event.target;
  // Preserve native editor undo/redo, including nested editable controls.
  if(target?.isContentEditable||target?.closest?.('input,textarea,select,[contenteditable]'))return;
+ if(target!==document.body&&!target?.closest?.('#labDock'))return;
  const id=key==='z'?(event.shiftKey?'dockRedo':'dockUndo'):key==='y'?'dockRedo':null;
  if(id&&!$(id).disabled){event.preventDefault();dockCommandsClose(false);$(id).click();}
 });

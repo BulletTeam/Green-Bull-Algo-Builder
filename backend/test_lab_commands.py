@@ -20,9 +20,9 @@ class E{
  focus(){document.activeElement=this;}
  click(){if(!this.disabled)this.onclick?.();}
  addEventListener(k,fn){this.handlers[k]=fn;}
- closest(q){return ['input','textarea','select'].includes(this.tag)?this:null;}
+ closest(q){if(q==='#labDock')return this.id==='labDock'?this:null;return ['input','textarea','select'].includes(this.tag)?this:null;}
 }
-const $=id=>{if(!ids.has(id))ids.set(id,new E('div'));return ids.get(id)};
+const $=id=>{if(!ids.has(id))ids.set(id,Object.assign(new E('div'),{id}));return ids.get(id)};
 const node=(tag,t)=>new E(tag,t);
 const dockButton=(text,onclick)=>Object.assign(new E('button',text),{onclick});
 const document={activeElement:null,body:new E('body'),addEventListener:(k,fn)=>listeners[k]=fn};
@@ -63,6 +63,8 @@ assert.equal($('dockCommandPalette').hidden,true);
 $('labDock').visible=true;
 listeners.keydown(ev('z',$('dockCommandSearch'),{ctrlKey:true}));
 assert.deepEqual(actions,['notes']); // native editor undo is not captured
+listeners.keydown(ev('z',new E('button'),{ctrlKey:true}));
+assert.deepEqual(actions,['notes']); // unrelated focused controls/modal not captured
 listeners.keydown(ev('z',$('labDock'),{ctrlKey:true}));
 assert.deepEqual(actions,['notes','dockUndo']);
 $('dockCommandOpen').click();key(ev('Escape',$('dockCommandSearch')));
