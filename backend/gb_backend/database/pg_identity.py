@@ -119,6 +119,15 @@ class PgIdentity(WorkspaceMixin,MarketMixin,AttachmentMixin):
                     instrument=snapshot.get("instrument"),source_scope="existing_chart_diagnostic",
                     observer_enabled=hasattr(self,"stress_thresholds"),live_orders_enabled=False)
 
+    def market_stress_bundle(self,token,body):
+        if body != {}:raise ValueError("unexpected diagnostic scope")
+        from gb_backend.reliability.stress import collect_owner_diagnostic_scopes,DEFAULT_WARNING,DEFAULT_CRITICAL
+        warning,critical=getattr(self,"stress_thresholds",(DEFAULT_WARNING,DEFAULT_CRITICAL))
+        with self.identity.transaction() as c:
+            owner=self._guardian_owner(c,token)
+            with self.workspaces.workspace(owner) as workspace:
+                return collect_owner_diagnostic_scopes(self,workspace,owner,warning=warning,critical=critical)
+
     def guardian_status(self,token):
         with self.identity.transaction() as c:
             if self.principal(c,token)["role"]!="owner":raise Denied("forbidden")
