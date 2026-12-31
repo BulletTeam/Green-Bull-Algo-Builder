@@ -59,6 +59,21 @@ class PlaybookTests(unittest.TestCase):
         self.assertEqual(out["outcome"], "isolated")
         self.assertIn("dependencies_unknown", out["failed"])
 
+    def test_nonfinite_or_non_numeric_recovery_timing_is_rejected(self):
+        invalid=(float("nan"),float("inf"),float("-inf"),True,"1",None,10**1000)
+        for value in invalid:
+            with self.subTest(backoff=type(value).__name__):
+                with self.assertRaises(ValueError):
+                    book(backoff=(value,))
+            with self.subTest(cooldown=type(value).__name__):
+                with self.assertRaises(ValueError):
+                    book(breaker_cooldown=value)
+        for bad in (None,False,"123"):
+            with self.subTest(backoff=bad), self.assertRaises(ValueError):
+                book(backoff=bad)
+        self.assertEqual(book(backoff=iter((0,1.5))).backoff,(0,1.5))
+        self.assertEqual(book(breaker_cooldown=300).breaker_cooldown,300.0)
+
     def test_retry_budget_is_bounded_with_backoff(self):
         sleeps, calls = [], []
         r = pb.PlaybookRunner(clock=self.clock, sleep=sleeps.append)
