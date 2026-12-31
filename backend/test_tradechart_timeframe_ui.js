@@ -16,7 +16,7 @@ function h(tag,attrs={},...kids){return {tag,attrs,children:kids.flat(8).filter(
 function find(n,p){return n&&typeof n==='object'&&(p(n)?n:n.children.map(x=>find(x,p)).find(Boolean));}
 function text(n){return typeof n==='object'?(n.textContent||'')+' '+n.children.map(text).join(' '):String(n);}
 const body=h('body'),frames=[],calls=[],rendered=[];
-const ctx=vm.createContext({window:{addEventListener(){},removeEventListener(){}},document:{body},$:()=>null,h,LAST:{trades:[trade]},LASTRUN:'{}',META:{info:{}},
+const ctx=vm.createContext({window:{addEventListener(){},removeEventListener(){}},document:{body},$:()=>null,h,LAST:{trades:[trade]},LASTRUN:JSON.stringify({cases:[{name:trade.case,on:true}]}),META:{info:{}},
   api:async(url,payload)=>{calls.push({url,payload});return d;},inr:String,tradeLiquidityDetails:()=>h('div'),
   requestAnimationFrame(fn){frames.push(fn);return frames.length;},capture:(cv,o,R)=>{rendered.push({id:cv._id,o,R:{...R}});}});
 vm.runInContext(source,ctx);vm.runInContext('drawPane=(cv,o,R)=>capture(cv,o,R)',ctx);

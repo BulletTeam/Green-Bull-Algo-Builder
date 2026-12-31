@@ -1963,6 +1963,10 @@ def main():
             c.execute(text("DELETE FROM gb_identity.attempts"))
         from pg_workspace_ci import exercise_paired_workspace
         exercise_paired_workspace(pools,directory)
+        with pools["identity"].transaction() as c:
+            c.execute(text("DELETE FROM gb_identity.attempts"))
+        from pg_visible_workbook_browser import exercise_visible_workbook_browser
+        exercise_visible_workbook_browser(pools,directory,Path(tmp.name))
         # All suites above have stopped writing. Use the same backup CLI code
         # and PostgreSQL major-version clients on the disposable cluster.
         from gb_backend.database import pg_backup

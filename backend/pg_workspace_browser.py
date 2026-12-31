@@ -828,13 +828,21 @@ def _quant_scanner(browser, origin, alice, bob):
                        bob.request.get(origin+path+"/library").json()["items"])
         from saved_scan_dock_browser import exercise_saved_scan_dock_browser
         exercise_saved_scan_dock_browser(p,origin,saved)
+        # Returning to Scan normally starts library + alert refresh. Await the
+        # old owner's settled visible controls before intentionally replacing
+        # the cookie; otherwise that in-flight GET legitimately clears the page
+        # before this deliberate stale WRITE acceptance can exercise its fence.
+        expect(p.locator("#t-scan")).to_be_visible()
+        expect(p.locator("#scanLibraryRefresh")).to_be_enabled()
+        expect(row).to_contain_text(name)
+        expect(p.locator("#scanName")).to_be_visible()
+        p.locator("#scanName").fill("Must not be saved under the changed session")
         # A changed session cannot save another account's already-rendered draft.
         alice.add_cookies(bob.cookies())
         assert alice.request.get(origin+"/api/auth/me").json()["uid"]==bob_uid
         stale=alice.request.get(origin+"/api/workspace/labs/layout",headers={"X-GB-Principal":alice_uid})
         assert stale.status==409 and stale.json()["error"]=="profile_session_changed"
 
-        p.locator("#scanName").fill("Must not be saved under the changed session")
         with p.expect_response(lambda r:r.url==origin+path+"/save") as denied:
             p.locator("#scanSave").click()
         assert denied.value.status==409,denied.value.text()
@@ -3160,6 +3168,13 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#admin")).to_be_hidden()
             expect(page.locator("#deskSettings #deskAdminOpen")).to_be_visible()
             assert not admin_reads, admin_reads
+            # The earlier offline acceptance checks real stale detection and
+            # then records these synthetic healthy probes. Long preceding
+            # browser scenarios can legitimately age them beyond the product
+            # freshness window; inject a new synthetic observation now via
+            # the normal recorder, not a relaxed product clock or predicate.
+            from gb_backend.reliability.guardian import CHECKS,record_cycle
+            record_cycle(pools["identity"],{k:dict(state="healthy",evidence={"interval_seconds":30}) for k in CHECKS})
             page.locator("#deskAdminOpen").click()
             expect(page.locator("#deskSettings #admin")).to_be_visible()
             page.locator("#deskAdminClose").click()
