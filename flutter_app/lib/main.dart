@@ -208,12 +208,21 @@ class NoticeControls {
   final Future<Map<String, dynamic>> Function() disable;
 }
 
+bool _knownNoticeState(Map<String, dynamic>? state) =>
+    state != null &&
+    const ['granted', 'denied', 'not_required'].contains(state['permission']) &&
+    state['scheduled'] is bool && state['system_enabled'] is bool;
+
 String noticeStatusText(Map<String, dynamic>? s) {
-  if (s == null) return 'নোটিফিকেশন অবস্থা জানা যায়নি।';
-  final permission = s['permission'];
-  final scheduled = s['scheduled'] == true;
-  if (permission == 'denied') return 'নোটিফিকেশন বন্ধ: Android অনুমতি দেওয়া হয়নি।';
-  if (scheduled) return 'অ্যাপ বন্ধ থাকলেও নোটিশ আসবে (প্রায় ১৫ মিনিট পরপর, সাইন-ইন থাকলে)। লক স্ক্রিনে কোনো ট্রেডিং তথ্য দেখায় না।';
+  if (!_knownNoticeState(s)) return 'নোটিফিকেশন অবস্থা জানা যায়নি।';
+  final state = s!;
+  if (state['permission'] == 'denied') return 'নোটিফিকেশন বন্ধ: Android অনুমতি দেওয়া হয়নি।';
+  if (state['system_enabled'] == false) {
+    return 'নোটিফিকেশন বন্ধ: Android Settings থেকে এই অ্যাপের নোটিফিকেশন চালু করুন।';
+  }
+  if (state['scheduled'] == true) {
+    return 'পটভূমিতে নোটিশ চেক চালু (প্রায় ১৫ মিনিট পরপর, সাইন-ইন থাকলে)। Android Settings ও সংযোগের ওপর ডেলিভারি নির্ভর করে। লক স্ক্রিনে কোনো ট্রেডিং তথ্য দেখায় না।';
+  }
   return 'নোটিফিকেশন চালু করা হয়নি।';
 }
 
@@ -227,14 +236,28 @@ class _NoticeControlsPanel extends StatefulWidget {
   State<_NoticeControlsPanel> createState() => _NoticeControlsPanelState();
 }
 
-class _NoticeControlsPanelState extends State<_NoticeControlsPanel> {
+class _NoticeControlsPanelState extends State<_NoticeControlsPanel> with WidgetsBindingObserver {
   bool busy = false;
   Map<String, dynamic>? noticeState;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     load(widget.controls.state);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted) {
+      load(widget.controls.state);
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
   }
 
   Future<void> load(Future<Map<String, dynamic>> Function() action) async {
@@ -253,7 +276,11 @@ class _NoticeControlsPanelState extends State<_NoticeControlsPanel> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final scheduled = noticeState?['scheduled'] == true;
+    final known = _knownNoticeState(noticeState);
+    final scheduled = known && noticeState!['scheduled'] == true;
+    final systemBlocked = known && noticeState!['permission'] != 'denied'
+        && noticeState!['system_enabled'] == false;
+    final refreshOnly = !known || (systemBlocked && !scheduled);
     return _ShellPanel(children: [
       Text('ডিভাইস নোটিফিকেশন', style: theme.textTheme.titleMedium),
       const SizedBox(height: 5),
@@ -263,10 +290,10 @@ class _NoticeControlsPanelState extends State<_NoticeControlsPanel> {
       const SizedBox(height: 8),
       OutlinedButton(
         key: const Key('toggleNotices'),
-        onPressed: busy ? null : () => load(noticeState == null
+        onPressed: busy ? null : () => load(refreshOnly
           ? widget.controls.state
           : scheduled ? widget.controls.disable : widget.controls.enable),
-        child: Text(noticeState == null ? 'নোটিফিকেশনের অবস্থা যাচাই করুন'
+        child: Text(refreshOnly ? 'নোটিফিকেশনের অবস্থা যাচাই করুন'
           : scheduled ? 'নোটিফিকেশন বন্ধ করুন' : 'নোটিফিকেশন চালু করুন'),
       ),
     ]);

@@ -18,11 +18,14 @@ class MainActivity : FlutterActivity() {
             NotificationService.canPost(this) -> "granted"
             else -> "denied"
         },
-        "scheduled" to NotificationService.isScheduled(this)
+        "scheduled" to NotificationService.isScheduled(this),
+        "system_enabled" to NotificationService.systemNotificationsEnabled(this)
     )
 
     private fun scheduleIfAllowed() {
-        if (NotificationService.canPost(this)) NotificationService.schedule(this)
+        if (NotificationService.canPost(this) && NotificationService.systemNotificationsEnabled(this)) {
+            NotificationService.schedule(this)
+        }
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
